@@ -5,10 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client/review"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -124,4 +128,153 @@ func FetchArgs(h Host, root, branch, into string, force bool) []string {
 		spec = "+" + spec
 	}
 	return []string{"fetch", "--no-tags", h.SSH + ":" + root, spec}
+}
+
+// FetchPullReviewSecrets best-effort fetches locally configured secret values
+// for s without prompting, so pull and conversation review can flag accidental
+// secret leaks in added lines (spec 7.1). Secrets that are unconfigured or
+// require terminal interaction are silently skipped so pull never blocks.
+func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) map[string]string {
+	if s == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, list := range [][]string{s.Secrets, s.BoundSecrets, s.ExposedSecrets} {
+		for _, n := range list {
+			if n != "" && !seen[n] && ValidSecretName(n) {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(names))
+	for _, name := range names {
+		cfg, ok, err := settings.SecretConfig(name)
+		if err != nil || !ok || cfg.Run == "" || cfg.Kind == SecretKindSSHKey {
+			continue
+		}
+		vals, err := FetchSecrets(ctx, settings, []string{name}, false)
+		if err != nil {
+			continue
+		}
+		if v := string(vals[name]); v != "" {
+			out[name] = v
+		}
+	}
+	return out
+}
+
+// PullLegacySSH fetches a session's branch over SSH from an older host helper
+// that lacks pull-bundle, while still enforcing quarantine fetch, fsck object
+// validation, flagged-file review and atomic branch updates.
+func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
+	if h.SSH == "" {
+		return PullBundleResult{}, &UserError{
+			Msg:  fmt.Sprintf("pull needs SSH, and %s is reached through %s", h.Name, h.Target()),
+			Hint: "Push the branch from the session to a remote you share, then fetch it here.",
+			Code: "needs_ssh",
+		}
+	}
+	if opt.LocalRepo == "" {
+		opt.LocalRepo = "."
+	}
+	repo, err := SessionRepo(ctx, h, s.Cwd)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+	if repo.Branch == "" || repo.Branch == "HEAD" {
+		return PullBundleResult{}, &UserError{
+			Msg:  CleanLine(s.Name) + " has no branch checked out (a detached HEAD)",
+			Hint: "Create a branch in the session, then pull again.",
+			Code: "detached_head",
+		}
+	}
+	if err := validateGitBranchName(ctx, opt.LocalRepo, repo.Branch, "protocol", "Check the branch name on "+h.Name+"."); err != nil {
+		return PullBundleResult{}, err
+	}
+	into := opt.Into
+	if into == "" {
+		into = repo.Branch
+	}
+	if err := validateGitBranchName(ctx, opt.LocalRepo, into, "bad_branch", "Pass a valid git branch name with --into."); err != nil {
+		return PullBundleResult{}, err
+	}
+	if err := checkBranchNotCheckedOut(ctx, opt.LocalRepo, into); err != nil {
+		return PullBundleResult{}, err
+	}
+	sshCmd, err := GitSSHCommandContext(ctx, h)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+
+	base, _ := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", "HEAD")
+	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s-%s", brand.Name, h.Name, s.ID, repo.Branch, stageQuarantineNonce())
+	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
+	refspec := "+refs/heads/" + repo.Branch + ":" + qRef
+
+	fetchCmd := exec.CommandContext(ctx, "git",
+		"-C", opt.LocalRepo,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "transfer.fsckObjects=true",
+		"-c", "fetch.fsckObjects=true",
+		"fetch", "--no-tags", h.SSH+":"+repo.Root, refspec,
+	)
+	fetchCmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+sshCmd)
+	fetchCmd.WaitDelay = 2 * time.Second
+	var outBuf bytes.Buffer
+	fetchCmd.Stdout = &limitedBuffer{buf: &outBuf, max: localGitMaxStderrBytes}
+	fetchCmd.Stderr = &limitedBuffer{buf: &outBuf, max: localGitMaxStderrBytes}
+	if err := fetchCmd.Run(); err != nil {
+		msg := strings.TrimSpace(outBuf.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return PullBundleResult{}, &UserError{
+			Msg:  "git fetch failed: " + CleanLine(msg),
+			Hint: "Check that " + SSHCommand(h.SSH) + " works, then run the git fetch yourself.",
+			Code: "fetch_failed",
+		}
+	}
+
+	qSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", qRef)
+	if err != nil {
+		return PullBundleResult{}, fmt.Errorf("resolve %s: %w", qRef, err)
+	}
+	reviewBase := ""
+	if base != "" {
+		if mb, merr := localGitOut(ctx, opt.LocalRepo, "merge-base", base, qSHA); merr == nil && mb != "" {
+			reviewBase = mb
+		}
+	}
+	stat := computePullDiffStat(ctx, opt.LocalRepo, reviewBase, qSHA)
+	rev, err := review.ReviewGitDiffWithOptions(ctx, opt.LocalRepo, reviewBase, qSHA, review.Options{
+		Secrets: opt.Secrets,
+	})
+	if err != nil {
+		return PullBundleResult{}, fmt.Errorf("review pulled changes: %w", err)
+	}
+	if err := enforcePullReview(h, s, reviewBase, qRef, rev, opt); err != nil {
+		return PullBundleResult{}, err
+	}
+	qSHA, ahead, err := applyPulledBranch(ctx, opt, h, s.ID, repo.Branch, into, qSHA, prevQSHAs)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+	return PullBundleResult{
+		Branch:        repo.Branch,
+		Into:          into,
+		Head:          qSHA,
+		CommitHead:    qSHA,
+		QuarantineRef: qRef,
+		ReviewBase:    reviewBase,
+		Dirty:         repo.Dirty,
+		Ahead:         ahead,
+		Stat:          stat,
+		Review:        rev,
+	}, nil
 }

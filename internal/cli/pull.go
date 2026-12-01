@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -77,11 +76,20 @@ func pullCmd() *cobra.Command {
 					firePullLaptopHook(ctx, cmd, h.Name, *s, mode, gitRes)
 					return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
 				}
+				var priorChanges []string
+				if gitRes != nil && !gitRes.NothingNew {
+					if apply {
+						priorChanges = append(priorChanges, fmt.Sprintf("applied changes from %s to the working tree", shownShort(nameOf(*s))))
+					} else {
+						priorChanges = append(priorChanges, fmt.Sprintf("updated local branch %s", shownShort(gitRes.Into)))
+					}
+				}
 				if err := offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
 					Mode:         api.PullModeAsk,
 					Explicit:     conversation,
 					Force:        force,
 					AllowFlagged: allowFlagged,
+					PriorChanges: priorChanges,
 				}); err != nil {
 					return err
 				}
@@ -157,30 +165,31 @@ func checkPullFlags(into string, force, apply bool) error {
 }
 
 func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) (*client.PullBundleResult, error) {
-	if conn.HasFeature(api.FeaturePullBundle) {
-		return pullBundle(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply)
-	}
-	if includeDirty || apply {
+	useBundle := conn.HasFeature(api.FeaturePullBundle)
+	if !useBundle && (includeDirty || apply || repo != "") {
 		flag := "--include-dirty"
-		if apply {
+		switch {
+		case apply:
 			flag = "--apply"
+		case repo != "":
+			flag = "--repo"
 		}
 		return nil, &client.UserError{
 			Msg:  "the helper on " + h.Name + " is too old for " + flag,
-			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Hint: brand.Name + " host upgrade " + client.ShellWord(h.Name),
 			Code: "helper_old",
 		}
 	}
-	return pull(ctx, cmd, h, s, into, force)
+	return pullSessionGit(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply, useBundle)
 }
 
-func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) (*client.PullBundleResult, error) {
-	settings := client.LoadSettings()
+func pullSessionGit(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply, useBundle bool) (*client.PullBundleResult, error) {
+	settings := storeOf(cmd).LoadSettings()
 	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
 	if err != nil {
 		return nil, err
 	}
-	secrets := fetchPullReviewSecrets(ctx, settings, s)
+	secrets := client.FetchPullReviewSecrets(ctx, settings, s)
 	defer clear(secrets)
 
 	p := prompts(cmd)
@@ -194,7 +203,7 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 		}
 		return p.yesNo("Update the local branch with these flagged changes?", false)
 	}
-	res, err := client.PullBundle(ctx, h, s, client.PullBundleOptions{
+	opt := client.PullBundleOptions{
 		LocalRepo:      ".",
 		Into:           into,
 		Repo:           repo,
@@ -205,11 +214,17 @@ func pullBundle(cmd *cobra.Command, ctx context.Context, h client.Host, conn *cl
 		MaxBytes:       maxBytes,
 		Secrets:        secrets,
 		ConfirmFlagged: confirm,
-	})
+	}
+	var res client.PullBundleResult
+	if useBundle {
+		res, err = client.PullBundle(ctx, h, s, opt)
+	} else {
+		res, err = client.PullLegacySSH(ctx, h, s, opt)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if !res.NothingNew {
+	if useBundle && !res.NothingNew {
 		recordHead := res.CommitHead
 		if recordHead == "" && !res.HasDirty {
 			recordHead = res.Head
@@ -284,96 +299,8 @@ func formatPullDiffStat(s client.PullDiffStat) string {
 	return fmt.Sprintf("%d %s, +%d -%d", s.Files, plural(s.Files, "file", "files"), s.Insertions, s.Deletions)
 }
 
-// fetchPullReviewSecrets best-effort fetches locally configured secret values
-// for the session without prompting, so review can flag accidental secret leaks
-// in added lines (spec 7.1). Secrets that are unconfigured or require terminal
-// interaction are silently skipped so pull never blocks on them.
 func fetchPullReviewSecrets(ctx context.Context, settings client.Settings, s *client.Session) map[string]string {
-	if s == nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var names []string
-	for _, list := range [][]string{s.Secrets, s.BoundSecrets, s.ExposedSecrets} {
-		for _, n := range list {
-			if n != "" && !seen[n] && client.ValidSecretName(n) {
-				seen[n] = true
-				names = append(names, n)
-			}
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(names))
-	for _, name := range names {
-		cfg, ok, err := settings.SecretConfig(name)
-		if err != nil || !ok || cfg.Run == "" || cfg.Kind == client.SecretKindSSHKey {
-			continue
-		}
-		vals, err := client.FetchSecrets(ctx, settings, []string{name}, false)
-		if err != nil {
-			continue
-		}
-		if v := string(vals[name]); v != "" {
-			out[name] = v
-		}
-	}
-	return out
-}
-
-func pull(ctx context.Context, cmd *cobra.Command, h client.Host, s *client.Session, into string, force bool) (*client.PullBundleResult, error) {
-	if h.SSH == "" {
-		return nil, &client.UserError{Msg: fmt.Sprintf("pull needs SSH, and %s is reached through %s", h.Name, h.Target()), Hint: "Push the branch from the session to a remote you share, then fetch it here.", Code: "needs_ssh"}
-	}
-	repo, err := client.SessionRepo(ctx, h, s.Cwd)
-	if err != nil {
-		return nil, err
-	}
-	if repo.Branch == "HEAD" {
-		return nil, &client.UserError{Msg: client.CleanLine(s.Name) + " has no branch checked out (a detached HEAD)", Hint: "Create a branch in the session, then pull again.", Code: "detached_head"}
-	}
-	if into == "" {
-		into = repo.Branch
-	}
-	if cur, _ := gitOut(ctx, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == into {
-		return nil, &client.UserError{Msg: client.CleanLine(into) + " is the branch you have checked out here", Hint: "Pull into another branch with --into, or switch branches first.", Code: "branch_checked_out"}
-	}
-	sshCmd, err := client.GitSSHCommandContext(ctx, h)
-	if err != nil {
-		return nil, err
-	}
-	git := exec.CommandContext(ctx, "git", client.FetchArgs(h, repo.Root, repo.Branch, into, force)...)
-	git.Env = append(os.Environ(), "GIT_SSH_COMMAND="+sshCmd)
-	out, err := git.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "rejected") {
-			return nil, &client.UserError{Msg: fmt.Sprintf("%s here has commits that %s on %s does not", client.CleanLine(into), client.CleanLine(repo.Branch), h.Name), Hint: "Pull into another branch with --into, or replace it with --force.", Code: "branch_diverged"}
-		}
-		return nil, &client.UserError{Msg: "git fetch failed: " + client.CleanLine(msg), Hint: "Check that ssh " + h.SSH + " works, then run the git fetch yourself.", Code: "fetch_failed"}
-	}
-	errOut := ioOf(cmd).ErrOut
-	ahead, _ := gitOut(ctx, "rev-list", "--count", into, "^HEAD")
-	head, _ := gitOut(ctx, "rev-parse", "--verify", "refs/heads/"+into)
-	if !jsonOn(cmd) {
-		fmt.Fprintf(errOut, "Fetched %s from %s on %s into %s", shown(repo.Branch), shown(nameOf(*s)), shown(h.Name), shown(into))
-		if ahead != "" && ahead != "0" {
-			fmt.Fprintf(errOut, ": %s commits that your current branch does not have", ahead)
-		}
-		fmt.Fprintln(errOut, ".")
-		if repo.Dirty > 0 {
-			fmt.Fprintf(errOut, "The session has %d files with uncommitted changes; they stay on the host until they are committed there.\n", repo.Dirty)
-		}
-		fmt.Fprintf(errOut, "Next: git diff HEAD...%s\n", client.ShellQuote(into))
-	}
-	return &client.PullBundleResult{
-		Branch: repo.Branch,
-		Into:   into,
-		Head:   head,
-		Dirty:  repo.Dirty,
-		Ahead:  ahead,
-	}, nil
+	return client.FetchPullReviewSecrets(ctx, settings, s)
 }
 
 func gitHere(ctx context.Context, args ...string) error {

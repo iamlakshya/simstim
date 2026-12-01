@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -122,6 +123,7 @@ type pullConversationOpts struct {
 	Explicit     bool   // true when `pull --conversation` was passed
 	Force        bool
 	AllowFlagged bool
+	PriorChanges []string // completed earlier steps (e.g. git pull) reported if a later prompt cancels
 }
 
 func checkPullConversationEligible(h client.Host, conn *client.Conn, s *client.Session, opt pullConversationOpts) (agents.Agent, bool, error) {
@@ -206,7 +208,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		}
 	}
 
-	settings := client.LoadSettings()
+	settings := storeOf(cmd).LoadSettings()
 	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
 	if err != nil {
 		return nil, err
@@ -217,6 +219,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 
 	reuseConn := probeSessionConversation == nil && pullSessionConversation == nil && (opt.Explicit || opt.Mode == api.PullModeAuto)
 	var sharedSC *sftp.Client
+	var sharedCloser io.Closer
 	if reuseConn {
 		octx, ocancel := context.WithTimeout(ctx, 2*time.Minute)
 		sc, closer, oerr := client.OpenSessionSFTPForRead(octx, h, s)
@@ -226,9 +229,10 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		}
 		defer closer.Close()
 		sharedSC = sc
+		sharedCloser = closer
 	}
 
-	probe, err := runConvProbe(ctx, sharedSC, h, s, localDir, maxBytes)
+	probe, err := runConvProbe(ctx, sharedSC, sharedCloser, h, s, localDir, maxBytes)
 	if err != nil {
 		return nil, handleConvProbeError(cmd, h, s, opt, err)
 	}
@@ -258,12 +262,15 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	}
 
 	p := prompts(cmd)
+	for _, ch := range opt.PriorChanges {
+		p.changes().Add("%s", ch)
+	}
 	proceed, err := confirmOfferPullConversation(cmd, p, h, s, agent, probe, opt)
 	if err != nil || !proceed {
 		return nil, err
 	}
 
-	secrets := fetchPullReviewSecrets(ctx, settings, s)
+	secrets := client.FetchPullReviewSecrets(ctx, settings, s)
 	defer clear(secrets)
 
 	confirmFlagged := func(res review.Result) (bool, error) {
@@ -280,7 +287,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		Secrets:        secrets,
 		ConfirmFlagged: confirmFlagged,
 	}
-	res, err := runConvPull(ctx, sharedSC, h, s, localDir, pullOpt)
+	res, err := runConvPull(ctx, sharedSC, sharedCloser, h, s, localDir, pullOpt)
 	if err != nil {
 		return nil, err
 	}
@@ -289,25 +296,43 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	return mapPullConversationResult(res, true, upToDate), nil
 }
 
-func runConvProbe(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string, maxBytes int64) (client.ConversationProbe, error) {
+func runConvProbe(ctx context.Context, sharedSC *sftp.Client, sharedCloser io.Closer, h client.Host, s *client.Session, localDir string, maxBytes int64) (client.ConversationProbe, error) {
 	opt := client.ProbeConversationOptions{MaxBytes: maxBytes}
-	if sharedSC != nil {
-		return client.ProbeSessionConversationOnWithOptions(sharedSC, s, localDir, opt)
-	}
 	pctx, pcancel := context.WithTimeout(ctx, 45*time.Second)
 	defer pcancel()
+	if sharedSC != nil {
+		var stopCancel func() bool
+		if sharedCloser != nil {
+			stopCancel = context.AfterFunc(pctx, func() { _ = sharedCloser.Close() })
+			defer stopCancel()
+		}
+		probe, err := client.ProbeSessionConversationOnContext(pctx, sharedSC, s, localDir, opt)
+		if err != nil && pctx.Err() != nil {
+			return client.ConversationProbe{}, pctx.Err()
+		}
+		return probe, err
+	}
 	if probeSessionConversation != nil {
 		return probeSessionConversation(pctx, h, s, localDir, "")
 	}
 	return client.ProbeSessionConversationWithOptions(pctx, h, s, localDir, opt)
 }
 
-func runConvPull(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string, opt client.PullConversationOptions) (client.PullConversationResult, error) {
-	if sharedSC != nil {
-		return client.PullSessionConversationOnContext(ctx, sharedSC, s, localDir, opt)
-	}
+func runConvPull(ctx context.Context, sharedSC *sftp.Client, sharedCloser io.Closer, h client.Host, s *client.Session, localDir string, opt client.PullConversationOptions) (client.PullConversationResult, error) {
 	pullCtx, pullCancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer pullCancel()
+	if sharedSC != nil {
+		var stopCancel func() bool
+		if sharedCloser != nil {
+			stopCancel = context.AfterFunc(pullCtx, func() { _ = sharedCloser.Close() })
+			defer stopCancel()
+		}
+		res, err := client.PullSessionConversationOnContext(pullCtx, sharedSC, s, localDir, opt)
+		if err != nil && pullCtx.Err() != nil {
+			return client.PullConversationResult{}, pullCtx.Err()
+		}
+		return res, err
+	}
 	if pullSessionConversation != nil {
 		return pullSessionConversation(pullCtx, h, s, localDir, opt)
 	}

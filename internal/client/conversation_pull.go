@@ -78,7 +78,13 @@ func ProbeSessionConversationWithOptions(ctx context.Context, h Host, s *Session
 		return ConversationProbe{}, err
 	}
 	defer closer.Close()
-	return ProbeSessionConversationOnWithOptions(sc, s, localProjectDir, opt)
+	stopCancel := context.AfterFunc(ctx, func() { _ = closer.Close() })
+	defer stopCancel()
+	probe, err := ProbeSessionConversationOnContext(ctx, sc, s, localProjectDir, opt)
+	if err != nil && ctx.Err() != nil {
+		return ConversationProbe{}, ctx.Err()
+	}
+	return probe, err
 }
 
 // ProbeSessionConversationOn probes remote conversation files over an open SFTP client.
@@ -89,6 +95,15 @@ func ProbeSessionConversationOn(sc *sftp.Client, s *Session, localProjectDir, ho
 // ProbeSessionConversationOnWithOptions probes remote conversation files over
 // an open SFTP client using the copy limits and home folder specified in opt.
 func ProbeSessionConversationOnWithOptions(sc *sftp.Client, s *Session, localProjectDir string, opt ProbeConversationOptions) (ConversationProbe, error) {
+	return ProbeSessionConversationOnContext(context.Background(), sc, s, localProjectDir, opt)
+}
+
+// ProbeSessionConversationOnContext behaves like
+// ProbeSessionConversationOnWithOptions while honouring ctx cancellation.
+func ProbeSessionConversationOnContext(ctx context.Context, sc *sftp.Client, s *Session, localProjectDir string, opt ProbeConversationOptions) (ConversationProbe, error) {
+	if err := ctx.Err(); err != nil {
+		return ConversationProbe{}, err
+	}
 	if s == nil {
 		return ConversationProbe{}, nil
 	}
@@ -110,6 +125,9 @@ func ProbeSessionConversationOnWithOptions(sc *sftp.Client, s *Session, localPro
 	}
 	files, targetDir, _, err := listRemoteConversationFiles(sc, s, agent, localProjectDir, maxBytes, maxEntries)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ConversationProbe{}, ctx.Err()
+		}
 		return ConversationProbe{}, err
 	}
 	probe := ConversationProbe{
@@ -122,6 +140,9 @@ func ProbeSessionConversationOnWithOptions(sc *sftp.Client, s *Session, localPro
 		defer root.Close()
 	}
 	for _, rf := range files {
+		if err := ctx.Err(); err != nil {
+			return ConversationProbe{}, err
+		}
 		if isRemoteConvUpdated(sc, root, rf) {
 			probe.NewFiles++
 			probe.NewBytes += rf.size
@@ -145,7 +166,13 @@ func PullSessionConversation(ctx context.Context, h Host, s *Session, localProje
 		return PullConversationResult{}, err
 	}
 	defer closer.Close()
-	return pullSessionConversationOn(ctx, sc, s, localProjectDir, opt)
+	stopCancel := context.AfterFunc(ctx, func() { _ = closer.Close() })
+	defer stopCancel()
+	res, err := pullSessionConversationOn(ctx, sc, s, localProjectDir, opt)
+	if err != nil && ctx.Err() != nil {
+		return PullConversationResult{}, ctx.Err()
+	}
+	return res, err
 }
 
 // PullSessionConversationOn copies remote conversation files over an open SFTP
@@ -163,6 +190,9 @@ func PullSessionConversationOnContext(ctx context.Context, sc *sftp.Client, s *S
 }
 
 func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return PullConversationResult{}, err
+	}
 	if s == nil {
 		return PullConversationResult{}, errors.New("missing session")
 	}
@@ -250,6 +280,10 @@ func stageRemoteConversations(ctx context.Context, sc *sftp.Client, root *os.Roo
 
 	remaining := maxBytes
 	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return stagedConversations{}, nil, review.Result{}, 0, nil, err
+		}
 		if err := ensureNoSymlinkAncestors(root, f.destRel); err != nil {
 			cleanup()
 			return stagedConversations{}, nil, review.Result{}, 0, nil, err
