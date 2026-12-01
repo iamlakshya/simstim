@@ -255,7 +255,7 @@ func (e *Engine) reconcileSessionLayers(
 		}
 	}
 	if (needResecret || !slices.Equal(mergedSecrets, req.Secrets) || !slices.Equal(mergedSSHKeys, req.SSHKeys)) &&
-		!(req.PreFetchedSecrets != nil && req.FetchSecrets != nil) {
+		(req.PreFetchedSecrets == nil || req.FetchSecrets == nil) {
 		mergedReq := req
 		mergedReq.PreFetchedSecrets = nil
 		mergedReq.Secrets = mergedSecrets

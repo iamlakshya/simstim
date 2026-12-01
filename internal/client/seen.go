@@ -353,13 +353,9 @@ func writeTemp(p string, b []byte) (string, error) {
 	return tmp, nil
 }
 
-// removeStaleTemps removes the temporary files of the cache that a writer
+// removeStaleTempsAt removes the temporary files of the cache that a writer
 // left, as at a crash, once they are older than staleTemp. A writer that
 // runs now has a newer one.
-func removeStaleTemps() {
-	removeStaleTempsAt(cachePath(), lastPath())
-}
-
 func removeStaleTempsAt(paths ...string) {
 	for _, p := range paths {
 		dir, prefix := filepath.Dir(p), filepath.Base(p)+"."

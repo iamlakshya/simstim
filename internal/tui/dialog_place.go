@@ -43,6 +43,55 @@ type autoPlacedMsg struct {
 	err   error
 }
 
+type placeHostSnap struct {
+	host     client.Host
+	online   bool
+	conn     Conn
+	info     *client.HostInfo
+	sessions []client.Session
+	rtt      time.Duration
+}
+
+func fetchLauncherPoolFacts(fctx context.Context, pool []client.Host, byName map[string]placeHostSnap, deadline time.Duration) map[string]client.FactsResult {
+	const maxWorkers = 8
+	res := make(map[string]client.FactsResult, len(pool))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxWorkers)
+	for _, ph := range pool {
+		sn, ok := byName[ph.Name]
+		if !ok || !sn.online || sn.conn == nil {
+			mu.Lock()
+			res[ph.Name] = client.FactsResult{Host: ph, Err: offlineErr(&hostConn{host: ph})}
+			mu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func(ph client.Host, sn placeHostSnap) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-fctx.Done():
+				mu.Lock()
+				res[ph.Name] = client.FactsResult{Host: ph, Err: fctx.Err()}
+				mu.Unlock()
+				return
+			}
+			f, rtt, ferr := launcherHostFacts(fctx, sn.host, sn.conn, sn.info, sn.sessions, sn.rtt, deadline)
+			mu.Lock()
+			if ferr != nil {
+				res[ph.Name] = client.FactsResult{Host: ph, RTT: rtt, Err: ferr}
+			} else {
+				res[ph.Name] = client.FactsResult{Host: ph, Facts: &f, RTT: rtt, Awake: true}
+			}
+			mu.Unlock()
+		}(ph, sn)
+	}
+	wg.Wait()
+	return res
+}
+
 // startAutoSession picks the best connected host via client.Filter + client.Rank
 // (isolation spec 14.10.5) and starts the session on it with placed_by="auto".
 func (m *Model) startAutoSession(r startReq) tea.Cmd {
@@ -58,26 +107,18 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
 	}
 
-	type snap struct {
-		host     client.Host
-		online   bool
-		conn     Conn
-		info     *client.HostInfo
-		sessions []client.Session
-		rtt      time.Duration
-	}
-	snaps := make([]snap, 0, len(m.hosts))
+	byName := make(map[string]placeHostSnap, len(m.hosts))
 	hosts := make([]client.Host, 0, len(m.hosts))
 	for _, hc := range m.hosts {
 		hosts = append(hosts, hc.host)
-		snaps = append(snaps, snap{
+		byName[hc.host.Name] = placeHostSnap{
 			host:     hc.host,
 			online:   hc.online(),
 			conn:     hc.conn,
 			info:     hc.info,
 			sessions: append([]client.Session(nil), hc.sessions...),
 			rtt:      hc.rtt.mid,
-		})
+		}
 	}
 	need, err := autoLauncherNeed(s, r.args.Agent, minLevel)
 	if err != nil {
@@ -96,49 +137,9 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 	store := m.eng.Store()
 
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
-		byName := make(map[string]snap, len(snaps))
-		for _, sn := range snaps {
-			byName[sn.host.Name] = sn
-		}
 		out, perr := client.Place(client.WithStore(ctx, store), hosts, req, client.PlaceHooks{
 			FetchFacts: func(fctx context.Context, pool []client.Host, deadline time.Duration) map[string]client.FactsResult {
-				const maxWorkers = 8
-				res := make(map[string]client.FactsResult, len(pool))
-				var mu sync.Mutex
-				var wg sync.WaitGroup
-				sem := make(chan struct{}, maxWorkers)
-				for _, ph := range pool {
-					sn, ok := byName[ph.Name]
-					if !ok || !sn.online || sn.conn == nil {
-						mu.Lock()
-						res[ph.Name] = client.FactsResult{Host: ph, Err: offlineErr(&hostConn{host: ph})}
-						mu.Unlock()
-						continue
-					}
-					wg.Add(1)
-					go func(ph client.Host, sn snap) {
-						defer wg.Done()
-						select {
-						case sem <- struct{}{}:
-							defer func() { <-sem }()
-						case <-fctx.Done():
-							mu.Lock()
-							res[ph.Name] = client.FactsResult{Host: ph, Err: fctx.Err()}
-							mu.Unlock()
-							return
-						}
-						f, rtt, ferr := launcherHostFacts(fctx, sn.host, sn.conn, sn.info, sn.sessions, sn.rtt, deadline)
-						mu.Lock()
-						if ferr != nil {
-							res[ph.Name] = client.FactsResult{Host: ph, RTT: rtt, Err: ferr}
-						} else {
-							res[ph.Name] = client.FactsResult{Host: ph, Facts: &f, RTT: rtt, Awake: true}
-						}
-						mu.Unlock()
-					}(ph, sn)
-				}
-				wg.Wait()
-				return res
+				return fetchLauncherPoolFacts(fctx, pool, byName, deadline)
 			},
 		})
 		if perr != nil {
