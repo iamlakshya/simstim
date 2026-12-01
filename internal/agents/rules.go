@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"sort"
@@ -69,39 +70,84 @@ var (
 	errRules  error
 )
 
-// LoadRules parses the embedded rule files. It is called once.
+// LoadRules parses the embedded rule files once and returns a defensive copy.
 func LoadRules() (map[string][]Rule, error) {
+	all, err := loadRulesCached()
+	if err != nil {
+		return nil, err
+	}
+	return cloneRuleMap(all), nil
+}
+
+func loadRulesCached() (map[string][]Rule, error) {
 	rulesOnce.Do(func() {
-		rules = map[string][]Rule{}
-		entries, err := ruleFiles.ReadDir("rules")
-		if err != nil {
-			errRules = err
-			return
-		}
-		for _, e := range entries {
-			b, err := ruleFiles.ReadFile("rules/" + e.Name())
-			if err != nil {
-				errRules = err
-				return
-			}
-			var f ruleFile
-			dec := toml.NewDecoder(bytes.NewReader(b))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&f); err != nil {
-				errRules = fmt.Errorf("%s: %w", e.Name(), err)
-				return
-			}
-			for i := range f.Rules {
-				if err := f.Rules[i].compile(); err != nil {
-					errRules = fmt.Errorf("%s rule %s: %w", e.Name(), f.Rules[i].ID, err)
-					return
-				}
-			}
-			sort.SliceStable(f.Rules, func(i, j int) bool { return f.Rules[i].Priority > f.Rules[j].Priority })
-			rules[f.Agent] = f.Rules
-		}
+		rules, errRules = loadRulesFromFS(ruleFiles)
 	})
 	return rules, errRules
+}
+
+func loadRulesFromFS(fsys fs.FS) (map[string][]Rule, error) {
+	loaded := map[string][]Rule{}
+	entries, err := fs.ReadDir(fsys, "rules")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded agent rules dir: %w", err)
+	}
+	for _, e := range entries {
+		b, err := fs.ReadFile(fsys, "rules/"+e.Name())
+		if err != nil {
+			return nil, fmt.Errorf("read agent rules %s: %w", e.Name(), err)
+		}
+		var f ruleFile
+		dec := toml.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&f); err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		for i := range f.Rules {
+			if err := f.Rules[i].compile(); err != nil {
+				return nil, fmt.Errorf("%s rule %s: %w", e.Name(), f.Rules[i].ID, err)
+			}
+		}
+		sort.SliceStable(f.Rules, func(i, j int) bool { return f.Rules[i].Priority > f.Rules[j].Priority })
+		loaded[f.Agent] = f.Rules
+	}
+	return loaded, nil
+}
+
+func cloneRuleMap(src map[string][]Rule) map[string][]Rule {
+	out := make(map[string][]Rule, len(src))
+	for k, list := range src {
+		cp := make([]Rule, len(list))
+		for i, r := range list {
+			r.Condition = cloneCondition(r.Condition)
+			cp[i] = r
+		}
+		out[k] = cp
+	}
+	return out
+}
+
+func cloneCondition(c Condition) Condition {
+	out := Condition{
+		Contains:  slices.Clone(c.Contains),
+		Regex:     slices.Clone(c.Regex),
+		LineRegex: slices.Clone(c.LineRegex),
+		re:        slices.Clone(c.re),
+		lineRe:    slices.Clone(c.lineRe),
+	}
+	if len(c.Any) > 0 {
+		out.Any = make([]Condition, len(c.Any))
+		for i, sub := range c.Any {
+			out.Any[i] = cloneCondition(sub)
+		}
+	}
+	if len(c.Not) > 0 {
+		out.Not = make([]Condition, len(c.Not))
+		for i, sub := range c.Not {
+			out.Not[i] = cloneCondition(sub)
+		}
+	}
+	return out
 }
 
 func (c *Condition) compile() error {
@@ -133,14 +179,21 @@ func (c *Condition) compile() error {
 }
 
 // Detect returns the state the agent's screen shows, and the rule that said so.
-// ok is false when no rule matched, or the agent has no rules.
+// ok is false when no rule matched, or the agent has no rules. Embedded rules
+// are compile-time static data verified by TestRulesLoad; if loading ever fails,
+// Detect returns no match rather than panicking on the holder poll path.
 func Detect(kind string, s Screen) (state, rule string, ok bool) {
-	all, err := LoadRules()
+	all, err := loadRulesCached()
 	if err != nil {
 		return "", "", false
 	}
-	for _, r := range all[kind] {
-		lines := region(r.Region, s)
+	kindRules := all[kind]
+	if len(kindRules) == 0 {
+		return "", "", false
+	}
+	sr := screenRegions{s: s}
+	for _, r := range kindRules {
+		lines := sr.lines(r.Region)
 		text := strings.Join(lines, "\n")
 		if r.holds(text, lines) {
 			return r.State, r.ID, true
@@ -149,32 +202,49 @@ func Detect(kind string, s Screen) (state, rule string, ok bool) {
 	return "", "", false
 }
 
-func region(name string, s Screen) []string {
+type screenRegions struct {
+	s             Screen
+	nonEmpty      []string
+	nonEmptyBuilt bool
+	titleBuf      [1]string
+}
+
+func (sr *screenRegions) lines(name string) []string {
 	if name == "title" {
-		return []string{s.Title}
+		sr.titleBuf[0] = sr.s.Title
+		return sr.titleBuf[:]
 	}
-	var nonEmpty []string
-	for _, l := range s.Lines {
-		if strings.TrimSpace(l) != "" {
-			nonEmpty = append(nonEmpty, l)
-		}
+	if name == "" || name == "screen" {
+		return sr.s.Lines
 	}
 	kind, n, _ := strings.Cut(name, ":")
+	if kind != "bottom" && kind != "top" {
+		return sr.s.Lines
+	}
+	nonEmpty := sr.nonEmptyLines()
 	count, _ := strconv.Atoi(n)
-	switch kind {
-	case "bottom":
+	if kind == "bottom" {
 		if count > 0 && count < len(nonEmpty) {
 			return nonEmpty[len(nonEmpty)-count:]
 		}
 		return nonEmpty
-	case "top":
-		if count > 0 && count < len(nonEmpty) {
-			return nonEmpty[:count]
-		}
-		return nonEmpty
-	default:
-		return s.Lines
 	}
+	if count > 0 && count < len(nonEmpty) {
+		return nonEmpty[:count]
+	}
+	return nonEmpty
+}
+
+func (sr *screenRegions) nonEmptyLines() []string {
+	if !sr.nonEmptyBuilt {
+		sr.nonEmptyBuilt = true
+		for _, l := range sr.s.Lines {
+			if strings.TrimSpace(l) != "" {
+				sr.nonEmpty = append(sr.nonEmpty, l)
+			}
+		}
+	}
+	return sr.nonEmpty
 }
 
 func (c *Condition) holds(text string, lines []string) bool {
