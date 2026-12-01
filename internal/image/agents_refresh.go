@@ -1,22 +1,137 @@
 package image
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/Microsoft/hcsshim/ext4/tar2ext4"
 )
 
 // AgentsDiskFormat names the filesystem image format of a built agents disk.
 const (
-	AgentsFormatEROFS = "erofs"
-	AgentsFormatExt4  = "ext4"
+	AgentsFormatEROFS  = "erofs"
+	AgentsFormatExt4   = "ext4"
+	maxMkfsStderrBytes = 64 << 10
+	readDirBatchSize   = 1024
 )
+
+var errAgentsSourceChanged = errors.New("agent source file changed during build")
+
+type cappedBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   bytes.Buffer
+	cut   bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.cut = true
+		return len(p), nil
+	}
+	if len(p) > rem {
+		b.buf.Write(p[:rem])
+		b.cut = true
+		return len(p), nil
+	}
+	b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.cut {
+		return b.buf.String() + "... (truncated)"
+	}
+	return b.buf.String()
+}
+
+func isBrokenPipeErr(err error) bool {
+	return errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.EPIPE)
+}
+
+func readDirBounded(ctx context.Context, f *os.File, kind, rel string, maxTotal, remaining int) ([]fs.DirEntry, error) {
+	var out []fs.DirEntry
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("list %s folder %s: %w", kind, rel, err)
+		}
+		rem := remaining - len(out)
+		if rem <= 0 {
+			extra, rerr := f.ReadDir(1)
+			if len(extra) > 0 {
+				return nil, agentsDiskError(fmt.Sprintf("%s's install folders hold more than %d files", kind, maxTotal), "", nil)
+			}
+			if rerr != nil && !errors.Is(rerr, io.EOF) {
+				return nil, agentsDiskError(fmt.Sprintf("list %s folder %s: %v", kind, rel, rerr), "", rerr)
+			}
+			return out, nil
+		}
+		batch, rerr := f.ReadDir(min(readDirBatchSize, rem))
+		out = append(out, batch...)
+		if errors.Is(rerr, io.EOF) {
+			return out, nil
+		}
+		if rerr != nil {
+			return nil, agentsDiskError(fmt.Sprintf("list %s folder %s: %v", kind, rel, rerr), "", rerr)
+		}
+	}
+}
+
+func writePlannedRegularFile(ctx context.Context, tw *tar.Writer, hdr *tar.Header, e agentTarEntry) error {
+	f, err := e.root.Open(e.relPath)
+	if err != nil {
+		return agentsDiskError(fmt.Sprintf("open %s: %v", e.name, err), "", err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return agentsDiskError(fmt.Sprintf("stat %s: %v", e.name, err), "", err)
+	}
+	if !matchesPlannedStat(st, e) {
+		return fmt.Errorf("%w: %s", errAgentsSourceChanged, e.name)
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return fmt.Errorf("write agents tar header %q: %w", e.name, err)
+	}
+	if err := copyNContext(ctx, tw, f, e.size); err != nil {
+		return fmt.Errorf("copy %s into agents tar: %w", e.name, err)
+	}
+	var extra [1]byte
+	if n, rerr := f.Read(extra[:]); n > 0 || (rerr != nil && !errors.Is(rerr, io.EOF)) {
+		return fmt.Errorf("%w: %s grew while reading", errAgentsSourceChanged, e.name)
+	}
+	stAfter, err := f.Stat()
+	if err != nil {
+		return agentsDiskError(fmt.Sprintf("stat %s after read: %v", e.name, err), "", err)
+	}
+	if !matchesPlannedStat(stAfter, e) {
+		return fmt.Errorf("%w: %s changed while reading", errAgentsSourceChanged, e.name)
+	}
+	return nil
+}
+
+func matchesPlannedStat(st fs.FileInfo, e agentTarEntry) bool {
+	if !st.Mode().IsRegular() || st.Size() != e.size || !st.ModTime().UTC().Equal(e.modTime) {
+		return false
+	}
+	ctimeNS, ino := statIdentity(st)
+	return ctimeNS == e.ctimeNS && ino == e.ino
+}
 
 func agentsDiskCaps(opts AgentsDiskOptions) (maxBytes int64, maxEntries int) {
 	maxBytes = opts.MaxBytes
@@ -81,8 +196,8 @@ func runMkfsErofs(ctx context.Context, mkfsBin, outPath string, plan *agentsPlan
 		outPath,
 	}
 	cmd := exec.CommandContext(ctx, mkfsBin, args...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &cappedBuffer{limit: maxMkfsStderrBytes}
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open mkfs.erofs pipe: %w", err)
@@ -96,11 +211,8 @@ func runMkfsErofs(ctx context.Context, mkfsBin, outPath string, plan *agentsPlan
 	closeErr := stdin.Close()
 	waitErr := cmd.Wait()
 
-	if writeErr != nil {
+	if writeErr != nil && !isBrokenPipeErr(writeErr) {
 		return writeErr
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close mkfs.erofs stdin: %w", closeErr)
 	}
 	if waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
@@ -108,6 +220,12 @@ func runMkfsErofs(ctx context.Context, mkfsBin, outPath string, plan *agentsPlan
 			msg = waitErr.Error()
 		}
 		return agentsDiskError("mkfs.erofs failed: "+msg, "", waitErr)
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close mkfs.erofs stdin: %w", closeErr)
 	}
 	return nil
 }
@@ -147,11 +265,14 @@ func runTar2Ext4(ctx context.Context, outPath string, plan *agentsPlan, maxBytes
 	syncErr := f.Sync()
 	closeErr := f.Close()
 
-	if writeErr != nil {
+	if writeErr != nil && !isBrokenPipeErr(writeErr) {
 		return writeErr
 	}
 	if convErr != nil {
 		return agentsDiskError(fmt.Sprintf("convert agents tar to ext4: %v", convErr), "", convErr)
+	}
+	if writeErr != nil {
+		return writeErr
 	}
 	if syncErr != nil {
 		return fmt.Errorf("sync ext4 agents disk: %w", syncErr)

@@ -228,7 +228,7 @@ func TestBuildPinnedAgentsDiskContainsNoHostPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan, kinds, err := collectAgentsPlan([]AgentSource{
+	plan, kinds, err := collectAgentsPlan(context.Background(), []AgentSource{
 		{Kind: "claude", BinaryName: "claude", BinaryPath: claudeBin, Pinned: true},
 		{Kind: "gemini", BinaryName: "gemini", BinaryPath: geminiWrap, PackageDir: geminiPkg, Pinned: true},
 	}, MaxAgentsDiskBytes, MaxAgentsDiskEntries)

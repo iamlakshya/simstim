@@ -178,7 +178,7 @@ func TestRunTar2Ext4AbortsOnContextCancelMidStream(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan, _, err := collectAgentsPlan([]AgentSource{{
+	plan, _, err := collectAgentsPlan(context.Background(), []AgentSource{{
 		Kind:       "big",
 		BinaryName: "big-agent",
 		BinaryPath: bigPath,

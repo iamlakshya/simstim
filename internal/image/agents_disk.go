@@ -47,6 +47,8 @@ type AgentsDiskOptions struct {
 // AgentsDir returns the agents-disk directory inside the store.
 func (s *Store) AgentsDir() string { return filepath.Join(s.Dir, "agents") }
 
+const maxAgentsRebuildAttempts = 3
+
 // EnsureAgentsDisk returns the newest read-only agents disk for sources,
 // reusing latest.json without rebuilding when its source digest and format
 // still match and the image file exists on disk. When any installed agent was
@@ -54,21 +56,21 @@ func (s *Store) AgentsDir() string { return filepath.Join(s.Dir, "agents") }
 // builds and records a new disk (spec 20.4).
 func (s *Store) EnsureAgentsDisk(ctx context.Context, sources []AgentSource, opts AgentsDiskOptions) (rec api.AgentsDiskRecord, rebuilt bool, err error) {
 	maxBytes, maxEntries := agentsDiskCaps(opts)
-	plan, agentKinds, err := collectAgentsPlan(sources, maxBytes, maxEntries)
+	plan, _, err := collectAgentsPlan(ctx, sources, maxBytes, maxEntries)
 	if err != nil {
 		return api.AgentsDiskRecord{}, false, err
 	}
-	defer plan.close()
+	srcDigest := plan.sourceDigest()
+	plan.close()
 
 	_, desiredFormat, err := resolveAgentsBuilder(opts)
 	if err != nil {
 		return api.AgentsDiskRecord{}, false, err
 	}
-	srcDigest := plan.sourceDigest()
 	if latest, ok := s.reusableAgentsDisk(srcDigest, desiredFormat); ok {
 		return latest, false, nil
 	}
-	return s.buildAgentsDiskFromPlan(ctx, plan, agentKinds, srcDigest, opts, true)
+	return s.buildAgentsDiskLocked(ctx, sources, opts, true)
 }
 
 func (s *Store) reusableAgentsDisk(srcDigest, desiredFormat string) (api.AgentsDiskRecord, bool) {
@@ -117,23 +119,16 @@ func (s *Store) ResolveAgentsDisk(digest string) (string, error) {
 // mkfs.erofs is absent) and stores the resulting read-only image at
 // `<store>/agents/<sha256>.{erofs,img}` (reuse.md part A, spec 20.4).
 func (s *Store) BuildAgentsDisk(ctx context.Context, sources []AgentSource, opts AgentsDiskOptions) (api.AgentsDiskRecord, error) {
-	maxBytes, maxEntries := agentsDiskCaps(opts)
-	plan, agentKinds, err := collectAgentsPlan(sources, maxBytes, maxEntries)
-	if err != nil {
-		return api.AgentsDiskRecord{}, err
-	}
-	defer plan.close()
-
-	rec, _, err := s.buildAgentsDiskFromPlan(ctx, plan, agentKinds, plan.sourceDigest(), opts, false)
+	rec, _, err := s.buildAgentsDiskLocked(ctx, sources, opts, false)
 	return rec, err
 }
 
-func (s *Store) buildAgentsDiskFromPlan(ctx context.Context, plan *agentsPlan, agentKinds []string, srcDigest string, opts AgentsDiskOptions, reuseIfCurrent bool) (api.AgentsDiskRecord, bool, error) {
+func (s *Store) buildAgentsDiskLocked(ctx context.Context, sources []AgentSource, opts AgentsDiskOptions, reuseIfCurrent bool) (api.AgentsDiskRecord, bool, error) {
 	mkfsBin, format, err := resolveAgentsBuilder(opts)
 	if err != nil {
 		return api.AgentsDiskRecord{}, false, err
 	}
-	maxBytes, _ := agentsDiskCaps(opts)
+	maxBytes, maxEntries := agentsDiskCaps(opts)
 
 	agentsDir := s.AgentsDir()
 	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
@@ -145,16 +140,44 @@ func (s *Store) buildAgentsDiskFromPlan(ctx context.Context, plan *agentsPlan, a
 	}
 	defer unlock()
 
-	if reuseIfCurrent {
-		if latest, ok := s.reusableAgentsDisk(srcDigest, format); ok {
-			return latest, false, nil
+	var lastErr error
+	for attempt := range maxAgentsRebuildAttempts {
+		plan, agentKinds, perr := collectAgentsPlan(ctx, sources, maxBytes, maxEntries)
+		if perr != nil {
+			return api.AgentsDiskRecord{}, false, perr
+		}
+		srcDigest := plan.sourceDigest()
+		if reuseIfCurrent {
+			if latest, ok := s.reusableAgentsDisk(srcDigest, format); ok {
+				plan.close()
+				return latest, false, nil
+			}
+		}
+		rec, berr := s.writeAgentsDiskLocked(ctx, agentsDir, mkfsBin, format, maxBytes, plan, agentKinds, srcDigest)
+		plan.close()
+		if berr == nil {
+			return rec, true, nil
+		}
+		if !errors.Is(berr, errAgentsSourceChanged) {
+			return api.AgentsDiskRecord{}, false, berr
+		}
+		lastErr = berr
+		if attempt == maxAgentsRebuildAttempts-1 {
+			break
 		}
 	}
+	return api.AgentsDiskRecord{}, false, agentsDiskError(
+		"agent files changed repeatedly while building the agents disk",
+		"Wait for any running agent install to finish and try again.",
+		lastErr,
+	)
+}
 
+func (s *Store) writeAgentsDiskLocked(ctx context.Context, agentsDir, mkfsBin, format string, maxBytes int64, plan *agentsPlan, agentKinds []string, srcDigest string) (api.AgentsDiskRecord, error) {
 	ext := agentsDiskExt(format)
 	tmpFile, err := os.CreateTemp(agentsDir, ".agents-*"+ext)
 	if err != nil {
-		return api.AgentsDiskRecord{}, false, fmt.Errorf("create temporary agents disk: %w", err)
+		return api.AgentsDiskRecord{}, fmt.Errorf("create temporary agents disk: %w", err)
 	}
 	tmpPath := tmpFile.Name()
 	_ = tmpFile.Close()
@@ -167,27 +190,27 @@ func (s *Store) buildAgentsDiskFromPlan(ctx context.Context, plan *agentsPlan, a
 
 	if format == AgentsFormatExt4 {
 		if err := runTar2Ext4(ctx, tmpPath, plan, maxBytes); err != nil {
-			return api.AgentsDiskRecord{}, false, err
+			return api.AgentsDiskRecord{}, err
 		}
 	} else {
 		if err := runMkfsErofs(ctx, mkfsBin, tmpPath, plan); err != nil {
-			return api.AgentsDiskRecord{}, false, err
+			return api.AgentsDiskRecord{}, err
 		}
 	}
 
 	hexDigest, size, err := supply.FileDigest(tmpPath)
 	if err != nil {
-		return api.AgentsDiskRecord{}, false, fmt.Errorf("hash agents disk: %w", err)
+		return api.AgentsDiskRecord{}, fmt.Errorf("hash agents disk: %w", err)
 	}
 	if size > maxBytes {
-		return api.AgentsDiskRecord{}, false, agentsDiskError(
+		return api.AgentsDiskRecord{}, agentsDiskError(
 			fmt.Sprintf("agents disk is %d bytes, over the %d byte limit", size, maxBytes),
 			"", nil,
 		)
 	}
 	//nolint:gosec // G302: read-only disk image, mode 0444 per spec 20.4
 	if err := os.Chmod(tmpPath, 0o444); err != nil {
-		return api.AgentsDiskRecord{}, false, fmt.Errorf("set agents disk mode: %w", err)
+		return api.AgentsDiskRecord{}, fmt.Errorf("set agents disk mode: %w", err)
 	}
 
 	finalPath := filepath.Join(agentsDir, hexDigest+ext)
@@ -196,7 +219,7 @@ func (s *Store) buildAgentsDiskFromPlan(ctx context.Context, plan *agentsPlan, a
 		cleanup = false
 	} else {
 		if err := os.Rename(tmpPath, finalPath); err != nil {
-			return api.AgentsDiskRecord{}, false, fmt.Errorf("install agents disk: %w", err)
+			return api.AgentsDiskRecord{}, fmt.Errorf("install agents disk: %w", err)
 		}
 		cleanup = false
 	}
@@ -211,9 +234,9 @@ func (s *Store) buildAgentsDiskFromPlan(ctx context.Context, plan *agentsPlan, a
 		BuiltAt:      s.now(),
 	}
 	if err := writeJSONAtomic(filepath.Join(agentsDir, "latest.json"), rec); err != nil {
-		return api.AgentsDiskRecord{}, false, fmt.Errorf("save latest agents disk record: %w", err)
+		return api.AgentsDiskRecord{}, fmt.Errorf("save latest agents disk record: %w", err)
 	}
-	return rec, true, nil
+	return rec, nil
 }
 
 // LatestAgentsDisk returns the newest built agents disk record, if present.
@@ -252,10 +275,16 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 		return nil, fmt.Errorf("read agents disks: %w", err)
 	}
 	latestHex := ""
-	if rec, err := s.LatestAgentsDisk(); err == nil {
+	rec, err := s.LatestAgentsDisk()
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("prune agents disks: %w", err)
+		}
+	} else {
 		latestHex = strings.TrimPrefix(rec.Digest, "sha256:")
 	}
 	var removed []string
+	var removeErrs []error
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -267,12 +296,17 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 		if hexName == latestHex || keepHexes[hexName] {
 			continue
 		}
-		if err := os.Remove(filepath.Join(agentsDir, e.Name())); err == nil {
-			removed = append(removed, "sha256:"+hexName)
+		if rerr := os.Remove(filepath.Join(agentsDir, e.Name())); rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				continue
+			}
+			removeErrs = append(removeErrs, fmt.Errorf("remove agents disk %s: %w", e.Name(), rerr))
+			continue
 		}
+		removed = append(removed, "sha256:"+hexName)
 	}
 	sort.Strings(removed)
-	return removed, nil
+	return removed, errors.Join(removeErrs...)
 }
 
 func writeJSONAtomic(dst string, v any) error {

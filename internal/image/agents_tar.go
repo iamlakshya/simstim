@@ -84,7 +84,10 @@ func (p *agentsPlan) ensureParents(tarPath, kind string) error {
 	return nil
 }
 
-func collectAgentsPlan(sources []AgentSource, maxBytes int64, maxEntries int) (*agentsPlan, []string, error) {
+func collectAgentsPlan(ctx context.Context, sources []AgentSource, maxBytes int64, maxEntries int) (*agentsPlan, []string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, fmt.Errorf("plan agents disk: %w", err)
+	}
 	p := &agentsPlan{
 		entries: make(map[string]agentTarEntry),
 		maxB:    maxBytes,
@@ -102,7 +105,11 @@ func collectAgentsPlan(sources []AgentSource, maxBytes int64, maxEntries int) (*
 	})
 
 	for _, src := range sorted {
-		if err := p.addSource(src); err != nil {
+		if err := ctx.Err(); err != nil {
+			p.close()
+			return nil, nil, fmt.Errorf("plan agents disk: %w", err)
+		}
+		if err := p.addSource(ctx, src); err != nil {
 			p.close()
 			return nil, nil, err
 		}
@@ -114,9 +121,9 @@ func collectAgentsPlan(sources []AgentSource, maxBytes int64, maxEntries int) (*
 	return p, kinds, nil
 }
 
-func (p *agentsPlan) addSource(src AgentSource) error {
+func (p *agentsPlan) addSource(ctx context.Context, src AgentSource) error {
 	if src.Pinned {
-		return p.addPinnedSource(src)
+		return p.addPinnedSource(ctx, src)
 	}
 	if src.BinaryPath == "" {
 		return agentsDiskError(
@@ -139,6 +146,9 @@ func (p *agentsPlan) addSource(src AgentSource) error {
 	}
 
 	for _, dir := range src.InstallDirs {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("plan %s disk: %w", src.Kind, err)
+		}
 		if dir == "" {
 			continue
 		}
@@ -153,7 +163,7 @@ func (p *agentsPlan) addSource(src AgentSource) error {
 		if err != nil || !st.IsDir() {
 			continue
 		}
-		if err := p.collectDir(absDir, src.Kind); err != nil {
+		if err := p.collectDir(ctx, absDir, src.Kind); err != nil {
 			return err
 		}
 	}
@@ -180,7 +190,7 @@ func (p *agentsPlan) addSource(src AgentSource) error {
 	}, src.Kind)
 }
 
-func (p *agentsPlan) addPinnedSource(src AgentSource) error {
+func (p *agentsPlan) addPinnedSource(ctx context.Context, src AgentSource) error {
 	if src.BinaryPath == "" {
 		return agentsDiskError(src.Kind+" has no verified binary in the artefact cache", "Start a walled session with "+src.Kind+" to fetch and verify its pinned release.", nil)
 	}
@@ -198,7 +208,7 @@ func (p *agentsPlan) addPinnedSource(src AgentSource) error {
 		if err != nil {
 			return agentsDiskError(fmt.Sprintf("resolve %s package dir: %v", src.Kind, err), "", err)
 		}
-		if err := p.collectDirAt(absPkg, "pkg/"+src.Kind, src.Kind); err != nil {
+		if err := p.collectDirAt(ctx, absPkg, "pkg/"+src.Kind, src.Kind); err != nil {
 			return err
 		}
 		// Place the verified launcher wrapper directly at bin/<binName>.
@@ -253,11 +263,14 @@ func (p *agentsPlan) addRegularFile(hostPath, tarPath string, mode int64, kind, 
 	}, kind)
 }
 
-func (p *agentsPlan) collectDir(absDir, kind string) error {
-	return p.collectDirAt(absDir, hostToRootTarPath(absDir), kind)
+func (p *agentsPlan) collectDir(ctx context.Context, absDir, kind string) error {
+	return p.collectDirAt(ctx, absDir, hostToRootTarPath(absDir), kind)
 }
 
-func (p *agentsPlan) collectDirAt(absDir, baseTar, kind string) error {
+func (p *agentsPlan) collectDirAt(ctx context.Context, absDir, baseTar, kind string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("plan %s folder %s: %w", kind, absDir, err)
+	}
 	r, err := os.OpenRoot(absDir)
 	if err != nil {
 		return agentsDiskError(fmt.Sprintf("open %s folder %s: %v", kind, absDir, err), "", err)
@@ -277,22 +290,28 @@ func (p *agentsPlan) collectDirAt(absDir, baseTar, kind string) error {
 			return err
 		}
 	}
-	return p.walkRoot(r, ".", baseTar, kind)
+	return p.walkRoot(ctx, r, ".", baseTar, kind)
 }
 
-func (p *agentsPlan) walkRoot(r *os.Root, rel, tarPrefix, kind string) error {
+func (p *agentsPlan) walkRoot(ctx context.Context, r *os.Root, rel, tarPrefix, kind string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("list %s folder %s: %w", kind, rel, err)
+	}
 	f, err := r.Open(rel)
 	if err != nil {
 		return agentsDiskError(fmt.Sprintf("read %s folder %s: %v", kind, rel, err), "", err)
 	}
-	entries, rerr := f.ReadDir(-1)
+	entries, rerr := readDirBounded(ctx, f, kind, rel, p.maxE, p.maxE-len(p.entries))
 	_ = f.Close()
 	if rerr != nil {
-		return agentsDiskError(fmt.Sprintf("list %s folder %s: %v", kind, rel, rerr), "", rerr)
+		return rerr
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 
 	for _, de := range entries {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("plan %s folder %s: %w", kind, rel, err)
+		}
 		childRel := de.Name()
 		if rel != "." {
 			childRel = rel + "/" + de.Name()
@@ -316,7 +335,7 @@ func (p *agentsPlan) walkRoot(r *os.Root, rel, tarPrefix, kind string) error {
 			}, kind); err != nil {
 				return err
 			}
-			if err := p.walkRoot(r, childRel, childTar, kind); err != nil {
+			if err := p.walkRoot(ctx, r, childRel, childTar, kind); err != nil {
 				return err
 			}
 		case mode&fs.ModeSymlink != 0:
@@ -378,19 +397,14 @@ func writeAgentsTar(ctx context.Context, w io.Writer, plan *agentsPlan) error {
 			ModTime:  e.modTime,
 			Format:   tar.FormatPAX,
 		}
+		if e.typeflag == tar.TypeReg {
+			if err := writePlannedRegularFile(ctx, tw, hdr, e); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return fmt.Errorf("write agents tar header %q: %w", e.name, err)
-		}
-		if e.typeflag == tar.TypeReg {
-			f, err := e.root.Open(e.relPath)
-			if err != nil {
-				return agentsDiskError(fmt.Sprintf("open %s: %v", e.name, err), "", err)
-			}
-			cerr := copyNContext(ctx, tw, f, e.size)
-			_ = f.Close()
-			if cerr != nil {
-				return fmt.Errorf("copy %s into agents tar: %w", e.name, cerr)
-			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
