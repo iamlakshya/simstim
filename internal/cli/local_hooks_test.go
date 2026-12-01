@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func TestSupportsMirrorWall(t *testing.T) {
@@ -80,5 +83,45 @@ func TestApplyPreparedP114Sizing(t *testing.T) {
 	applyPreparedP114Sizing(&a, prep)
 	if a.CPUs != 4 || a.MemoryMax != 2<<30 || a.DiskMax != 10<<30 || a.IdleStop != "30m" || a.MaxRunSeconds != 7200 || a.Env["FOO"] != "bar" {
 		t.Fatalf("unexpected sizing result: %+v", a)
+	}
+}
+
+func TestToEnginePrepareMirrorNilCmdHonorsContextAndObserver(t *testing.T) {
+	engHooks := defaultLocalSessionHooks().toEngine(nil)
+	agent, ok := agents.Find("claude")
+	if !ok {
+		t.Fatal("claude agent missing")
+	}
+	h := client.Host{Name: "box", SSH: "dev@box"}
+	settings := client.DefaultSettings()
+	dir := t.TempDir()
+
+	// 1. Cancelled ctx during PrepareMirror returns context.Canceled without panicking on cmd == nil.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := engHooks.PrepareMirror(cctx, nil, h, settings, agent, dir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PrepareMirror(cancelled ctx, nil cmd) = %v, want context.Canceled", err)
+	}
+
+	// 2. Live PrepareMirror with nil cmd succeeds and StartSession respects cancelled startCtx.
+	var steps []engine.Step
+	obs := engine.FuncObserver{
+		OnStep: func(s engine.Step) { steps = append(steps, s) },
+	}
+	plan, err := engHooks.PrepareMirror(context.Background(), obs, h, settings, agent, dir)
+	if err != nil {
+		t.Fatalf("PrepareMirror(live ctx, nil cmd): %v", err)
+	}
+	defer plan.CleanupPlan()
+
+	sctx, scancel := context.WithCancel(context.Background())
+	scancel()
+	if _, err := plan.StartSession(sctx, nil, h, client.NewArgs{Agent: agent.Kind, Wall: api.LevelProcess}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("StartSession(cancelled startCtx) = %v, want context.Canceled", err)
+	}
+
+	// 3. Unwalled --continue refuses cleanly without panicking on cmd == nil.
+	if _, err := plan.StartSession(context.Background(), nil, h, client.NewArgs{Agent: agent.Kind, Wall: api.LevelNone, Continue: true}); err == nil || !strings.Contains(err.Error(), "--continue needs a walled session") {
+		t.Fatalf("StartSession(unwalled --continue, nil cmd) = %v, want continue_wall error", err)
 	}
 }

@@ -109,9 +109,30 @@ func askSessionQuestion(ctx context.Context, cmd *cobra.Command, p *prompter, q 
 		return engine.Answer{Confirmed: ok}, err
 	case engine.PromptUpgradeRuntime.ID:
 		return askRuntimeUpgradeQuestion(ctx, p, q)
+	case engine.PromptCarryConversation.ID:
+		return askCarryConversationQuestion(ctx, cmd, p, q)
 	default:
 		return p.observer().Ask(ctx, q)
 	}
+}
+
+func askCarryConversationQuestion(ctx context.Context, cmd *cobra.Command, qp *prompter, q engine.Question) (engine.Answer, error) {
+	if !qp.on {
+		return engine.Answer{Confirmed: false, UsedDefault: true}, nil
+	}
+	agentKind, _ := q.Detail["agent_kind"].(string)
+	summary, _ := q.Detail["summary"].(string)
+	if agentKind != "" && summary != "" {
+		fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: local %s conversation files may hold pasted secrets: %s.\n", agentKind, summary)
+	}
+	ok, err := qp.yesNo(ctx, q.Text, false)
+	if err != nil {
+		return engine.Answer{}, err
+	}
+	if stopped(ctx) {
+		return engine.Answer{}, errInterrupted
+	}
+	return engine.Answer{Confirmed: ok}, nil
 }
 
 func askFolderSessionQuestion(ctx context.Context, qp *prompter, q engine.Question) (engine.Answer, error) {

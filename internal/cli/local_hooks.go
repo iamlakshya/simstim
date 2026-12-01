@@ -2,17 +2,33 @@ package cli
 
 import (
 	"context"
-	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/agents"
-	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 )
+
+type mirrorObserverKey struct{}
+
+func withMirrorObserver(ctx context.Context, obs engine.Observer) context.Context {
+	if obs == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, mirrorObserverKey{}, obs)
+}
+
+func mirrorObserverFromContext(ctx context.Context) engine.Observer {
+	if ctx == nil {
+		return nil
+	}
+	obs, _ := ctx.Value(mirrorObserverKey{}).(engine.Observer)
+	return obs
+}
 
 // localMirrorPlan holds the prepared workspace mirroring, path and settings
 // configuration for a `<brand> <agent>` start (decision 0061, T0192).
@@ -115,8 +131,8 @@ func (h localSessionHooks) toEngine(cmd *cobra.Command) engine.LocalHooks {
 	var out engine.LocalHooks
 	if h.PrepareMirror != nil {
 		fn := h.PrepareMirror
-		out.PrepareMirror = func(ctx context.Context, _ engine.Observer, host client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*engine.MirrorPlan, error) {
-			plan, err := fn(ctx, cmd, host, settings, agent, laptopDir)
+		out.PrepareMirror = func(ctx context.Context, obs engine.Observer, host client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*engine.MirrorPlan, error) {
+			plan, err := fn(withMirrorObserver(ctx, obs), cmd, host, settings, agent, laptopDir)
 			if err != nil || plan == nil {
 				return nil, err
 			}
@@ -181,72 +197,44 @@ func defaultPrepareLocalResume(ctx context.Context, _ *cobra.Command, _ client.H
 // defaultPrepareLocalMirror applies host and config sandbox defaults and, for
 // walled sessions, mirrors the laptop folder, absolute paths, non-secret agent
 // settings and git identity into the sandbox (decision 0061).
-func defaultPrepareLocalMirror(_ context.Context, cmd *cobra.Command, h client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*localMirrorPlan, error) {
-	prep, err := prepareNewP114(cmd, h, settings, "~", false, newP114Opts{}) //nolint:contextcheck // prepareNewP114 reads cmd.Context()
-	if err != nil {
+func defaultPrepareLocalMirror(ctx context.Context, cmd *cobra.Command, h client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*localMirrorPlan, error) {
+	obs := mirrorObserverFromContext(ctx)
+	if obs == nil && cmd != nil {
+		obs = sessionObserver(cmd)
+	}
+	interactive := cmd != nil && prompts(cmd).on
+	eng := engineForContextOrCmd(ctx, cmd)
+	plan, err := eng.PrepareLocalMirror(ctx, obs, h, settings, agent, laptopDir, engine.MirrorStartOptions{
+		Interactive:     interactive,
+		RuntimeManifest: runtimeManifestFunc,
+		RememberSetup:   cliRememberSetup,
+		RememberGrants:  cliRememberGrants,
+	})
+	if err != nil || plan == nil {
 		return nil, err
 	}
 	return &localMirrorPlan{
-		Cwd:  "~",
-		Prep: prep,
-		StartSession: func(startCtx context.Context, conn *client.Conn, host client.Host, a client.NewArgs) (*client.Session, error) {
-			if a.Continue && !supportsMirrorWall(a.Wall) {
-				return nil, &client.UserError{
-					Msg:  "--continue needs a walled session so paths match your laptop",
-					Hint: fmt.Sprintf("Run without --wall %s, such as %s run --continue %s.", a.Wall, brand.Name, agent.Kind),
-					Code: "continue_wall",
-					Kind: client.KindRefused,
-				}
-			}
-			if !supportsMirrorWall(a.Wall) {
-				return startNewWithP114(cmd, conn, host, a, prep) //nolint:contextcheck // startNewWithP114 reads cmd.Context()
-			}
-			applyPreparedP114Sizing(&a, prep)
-			scanSecrets := apiSecretsToStrings(a.Secrets)
-			defer clear(scanSecrets)
-			errOut := ioOf(cmd).ErrOut
-			pm, err := client.PrepareMirrorFolderWithOptions(startCtx, laptopDir, agent.Kind, settings, host, client.MirrorOptions{
-				Continue: a.Continue,
-				Secrets:  scanSecrets,
-			}, func(ev client.SeedProgress) {
-				switch ev.Kind {
-				case client.SeedProgressUntracked:
-					if len(ev.Files) > 0 {
-						fmt.Fprintf(errOut, "Sending %d untracked file(s) from %s.\n", len(ev.Files), ev.Repo)
-					}
-				case client.SeedProgressLeftOnLaptop:
-					if len(ev.Files) > 0 {
-						fmt.Fprintf(errOut, "Left on this laptop: %s\n", strings.Join(ev.Files, ", "))
-					}
-				}
-			})
-			if err != nil {
-				return nil, err
-			}
-			defer pm.Cleanup()
-			if pm.Conversations != nil {
-				if err := confirmAndNoteCarriedConversation(startCtx, cmd, host.Name, pm.Conversations); err != nil {
-					return nil, err
-				}
-			}
-			if prep != nil && len(prep.CopyItems) > 0 {
-				pm.CopyItems = prep.CopyItems
-				pm.CopyInMax = prep.CopyMax
-			}
-			return client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(_ context.Context, args client.NewArgs) (*client.Session, error) {
-				return startSession(cmd, conn, host, args) //nolint:contextcheck // startSession reads cmd.Context()
-			})
-		},
+		Cwd:          plan.Cwd,
+		DefaultName:  plan.DefaultName,
+		PrepareArgs:  plan.PrepareArgs,
+		StartSession: plan.StartSession,
+		Prep:         plan.Resources,
+		Cleanup:      plan.Cleanup,
 	}, nil
 }
 
-func supportsMirrorWall(level string) bool {
-	switch level {
-	case api.LevelProcess, api.LevelGVisor, api.LevelMicroVM:
-		return true
-	default:
-		return false
+func engineForContextOrCmd(ctx context.Context, cmd *cobra.Command) *engine.Engine {
+	if appAttached(ctx) {
+		return appFromContext(ctx).engine
 	}
+	if cmd != nil && appAttached(cmd.Context()) {
+		return appFrom(cmd).engine
+	}
+	return defaultApp().engine
+}
+
+func supportsMirrorWall(level string) bool {
+	return engine.SupportsMirrorWall(level)
 }
 
 func applyPreparedP114Sizing(a *client.NewArgs, prep *preparedNewP114) {

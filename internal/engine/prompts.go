@@ -39,6 +39,7 @@ var (
 	PromptAllowWake             = Prompt{ID: "new.allow_wake", Command: "new", Flag: "--allow-wake", Field: "allow_wake", AnswerKind: AnswerBool}
 	PromptTrustHost             = Prompt{ID: "session.trust_host", Command: "new", Flag: "", Field: "trust_host", AnswerKind: AnswerBool, Default: false, Keep: true}
 	PromptUpgradeRuntime        = Prompt{ID: "session.upgrade_runtime", Command: "new", Flag: "", Field: "upgrade_runtime", AnswerKind: AnswerBool, Default: false, Keep: true}
+	PromptCarryConversation     = Prompt{ID: "session.carry_conversation", Command: "run", Flag: "", Field: "carry_conversation", AnswerKind: AnswerBool, Default: false, Keep: true}
 	PromptFix                   = Prompt{ID: "doctor.fix", Command: "doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
 	PromptHostFix               = Prompt{ID: "host.doctor.fix", Command: "host doctor", Flag: "-y", Field: "confirm_fixes", AnswerKind: AnswerBool}
 	PromptDestroy               = Prompt{ID: "host.destroy.confirm", Command: "host destroy", Flag: "-y", Field: "confirm", AnswerKind: AnswerBool}
@@ -76,6 +77,7 @@ var promptTable = []Prompt{
 	PromptAllowWake,
 	PromptTrustHost,
 	PromptUpgradeRuntime,
+	PromptCarryConversation,
 	PromptFix,
 	PromptHostFix,
 	PromptDestroy,
