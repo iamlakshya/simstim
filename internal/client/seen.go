@@ -54,6 +54,13 @@ type HostList struct {
 // cacheNow is the clock of the cache. Tests set it.
 var cacheNow = time.Now
 
+func (s *Store) cacheTime() time.Time {
+	if s != nil && s.roots.Now != nil {
+		return s.roots.Now()
+	}
+	return cacheNow()
+}
+
 // staleTemp is the age after which a temporary file that a writer left,
 // as at a crash, is removed.
 const staleTemp = time.Hour
@@ -112,7 +119,7 @@ func (s *Store) RememberLists(lists map[string]HostList) {
 	changed := false
 	for h, l := range lists {
 		old := c.Seen[h]
-		if l.At.IsZero() || l.At.Before(old) && !old.After(s.now()) {
+		if l.At.IsZero() || l.At.Before(old) && !old.After(s.cacheTime()) {
 			continue
 		}
 		if c.Sessions == nil {
@@ -275,7 +282,7 @@ func (s *Store) RememberLast(host, id, name string) {
 	if dir == "" {
 		return
 	}
-	_ = writeCacheFile(filepath.Join(dir, "last.json"), LastSession{Host: host, ID: id, Name: name, At: s.now()})
+	_ = writeCacheFile(filepath.Join(dir, "last.json"), LastSession{Host: host, ID: id, Name: name, At: s.cacheTime()})
 }
 
 // LoadLast delegates to the default Store.

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -273,13 +274,16 @@ func TestSavedImageMarkedMadeOnHost(t *testing.T) {
 
 	// Rewriting images.lock on disk must not cause View() helpers to perform
 	// synchronous disk I/O until an asynchronous refresh arrives.
+	if err := os.Remove(client.ImagesLockPath()); err != nil {
+		t.Fatalf("Remove images.lock: %v", err)
+	}
 	if _, err := image.PinSaved(client.ImagesLockPath(), "devtools", digest, "other-box", image.LockPlatform{
 		Arch:       "amd64",
 		Digest:     digest,
 		RootHash:   strings.Repeat("b", 64),
 		DataBlocks: 64,
 		RootFrom:   "other-box",
-	}, true); err != nil {
+	}, false); err != nil {
 		t.Fatalf("PinSaved overwrite: %v", err)
 	}
 	if line2 := ansi.Strip(hs.m.sessionDetail(hc, sess, 140, false)); !strings.Contains(line2, "image devtools (made on box)") {
