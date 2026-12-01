@@ -179,25 +179,13 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 	if _, jerr := s.armClassifierJudgeKey(received); jerr != nil {
 		return nil, jerr
 	}
+	var sshNames []string
 	nonSSH := make([]string, 0, len(want))
 	for _, name := range want {
 		if sshSet[name] {
-			val, ok := received[name]
-			if !ok {
-				continue
+			if _, ok := received[name]; ok {
+				sshNames = append(sshNames, name)
 			}
-			if s.sshAgent == nil {
-				return nil, errors.New("supervisor SSH agent store is not initialized")
-			}
-			fp, aerr := s.sshAgent.Arm(name, []byte(val))
-			if aerr != nil {
-				return nil, aerr
-			}
-			s.audit.Record(AuditEntry{
-				Event:   "ssh_key_armed",
-				Session: s.id,
-				Detail:  fmt.Sprintf("key=%s fingerprint=%s", name, fp),
-			})
 			continue
 		}
 		// A classifier-only key stays strictly in egress memory unless it is
@@ -209,6 +197,9 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 		}
 		nonSSH = append(nonSSH, name)
 	}
+	if _, perr := s.armSSHKeys(sshNames, received); perr != nil {
+		return nil, errors.New(perr.Message)
+	}
 
 	creds, _, exposedEnv, err := s.buildBoundCredentials(boundMap, nonSSH, received)
 	defer clearBoundCredentials(creds)
@@ -216,26 +207,31 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 		clear(exposedEnv)
 		return nil, err
 	}
+	if err := s.armEgressCredentials(creds, fmt.Sprintf("routes=%d", len(creds))); err != nil {
+		clear(exposedEnv)
+		return nil, err
+	}
+	return exposedEnv, nil
+}
 
+func (s *Supervisor) armEgressCredentials(creds []egress.BoundCredential, auditDetail string) error {
 	if len(creds) == 0 {
-		return exposedEnv, nil
+		return nil
 	}
 	if s.egress == nil {
-		clear(exposedEnv)
-		return nil, errors.New("egress process is not running; bound secrets cannot be armed")
+		return errors.New("egress process is not running; bound secrets cannot be armed")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.egress.ArmSecrets(ctx, creds); err != nil {
-		clear(exposedEnv)
-		return nil, fmt.Errorf("arm bound secrets in egress: %w", err)
+		return fmt.Errorf("arm bound secrets in egress: %w", err)
 	}
 	s.audit.Record(AuditEntry{
 		Event:   "secrets_armed",
 		Session: s.id,
-		Detail:  fmt.Sprintf("routes=%d", len(creds)),
+		Detail:  auditDetail,
 	})
-	return exposedEnv, nil
+	return nil
 }
 
 // hostSubscriptionCredential loads the host user's pre-existing subscription
@@ -292,25 +288,28 @@ func (s *Supervisor) armHostSubscription() string {
 	}
 	creds := []egress.BoundCredential{cred}
 	defer clearBoundCredentials(creds)
+	agentKind, _ := s.manifestWall()
+	agent, _ := agents.Find(agentKind)
+	label := "Subscription sign-in"
+	if agent.Title != "" {
+		label = agent.Title + " subscription sign-in"
+	}
 	if err != nil {
 		s.log.Warn("host subscription login unavailable", "err", err)
-		return fmt.Sprintf("ChatGPT sign-in could not be loaded on the host (%s). Try: run %s agents login codex <host> or configure CODEX_AUTH_JSON.", err.Error(), brand.Name)
+		hint := fmt.Sprintf("run %s agents login %s <host>", brand.Name, agentKind)
+		if agent.SubscriptionGateway != nil && agent.SubscriptionGateway.SecretEnv != "" {
+			hint += " or configure " + agent.SubscriptionGateway.SecretEnv
+		}
+		return fmt.Sprintf("%s could not be loaded on the host (%s). Try: %s.", label, err.Error(), hint)
 	}
 	s.rememberBoundCredential(cred)
 	if s.egress == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.egress.ArmSecrets(ctx, creds); err != nil {
+	if err := s.armEgressCredentials(creds, "subscription=host route="+cred.Route); err != nil {
 		s.log.Error("arm host subscription failed", "err", err)
-		return fmt.Sprintf("ChatGPT sign-in could not be armed on the gateway (%s). Try: restart the session.", err.Error())
+		return fmt.Sprintf("%s could not be armed on the gateway (%s). Try: restart the session.", label, err.Error())
 	}
-	s.audit.Record(AuditEntry{
-		Event:   "secrets_armed",
-		Session: s.id,
-		Detail:  "subscription=host route=" + cred.Route,
-	})
 	return ""
 }
 
@@ -441,13 +440,10 @@ func (s *Supervisor) handleArm(w *proto.Writer, req proto.Request) {
 			reply(nil, &proto.Error{Code: "unsupported", Message: "this session has no egress gateway to arm", Hint: "Start the session with --wall process."})
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.egress.ArmSecrets(ctx, creds); err != nil {
+		if err := s.armEgressCredentials(creds, fmt.Sprintf("routes=%d", len(creds))); err != nil {
 			reply(nil, &proto.Error{Code: "arm_failed", Message: err.Error(), Hint: "Retry arming the session."})
 			return
 		}
-		s.audit.Record(AuditEntry{Event: "secrets_armed", Session: s.id, Detail: fmt.Sprintf("routes=%d", len(creds))})
 		armed = append(armed, boundArmed...)
 	}
 	if len(armed) == 0 {
