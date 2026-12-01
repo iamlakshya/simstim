@@ -31,6 +31,14 @@ func isInternalHelperBinary(base string) bool {
 	return base == brand.HostBinary || base == brand.VTBinary || base == brand.LaunchBinary
 }
 
+type pluginCandidate struct {
+	name     string
+	words    []string
+	binary   string
+	path     string
+	priority int
+}
+
 // DiscoverPlugins scans directories in pathEnv (in PATH order) for executables
 // named <brand>-<name>, returning them sorted by Name. Internal helper
 // binaries and any plugin whose first command word appears in reserved are
@@ -49,52 +57,7 @@ func DiscoverPlugins(pathEnv, pathExt string, reserved map[string]bool) []Plugin
 		if dir == "" {
 			continue
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		type cand struct {
-			name     string
-			words    []string
-			binary   string
-			path     string
-			priority int
-		}
-		var dirCands []cand
-		for _, de := range entries {
-			entryName := de.Name()
-			base, prio, ok := matchPluginEntryName(entryName, prefix, exts)
-			if !ok || isInternalHelperBinary(base) {
-				continue
-			}
-			words, ok := parsePluginWords(strings.TrimPrefix(base, prefix))
-			if !ok {
-				continue
-			}
-			if isReservedPluginWords(words, reserved) {
-				continue
-			}
-			fullPath := filepath.Join(dir, entryName)
-			if !isExecutablePluginFile(fullPath) {
-				continue
-			}
-			dirCands = append(dirCands, cand{
-				name:     strings.Join(words, " "),
-				words:    words,
-				binary:   base,
-				path:     fullPath,
-				priority: prio,
-			})
-		}
-		// Order by extension priority then entry name within a directory so
-		// PATHEXT precedence is deterministic on Windows.
-		sort.Slice(dirCands, func(i, j int) bool {
-			if dirCands[i].priority != dirCands[j].priority {
-				return dirCands[i].priority < dirCands[j].priority
-			}
-			return dirCands[i].path < dirCands[j].path
-		})
-		for _, c := range dirCands {
+		for _, c := range discoverPluginsInDir(dir, prefix, exts, reserved) {
 			if _, exists := seen[c.name]; exists {
 				continue
 			}
@@ -110,6 +73,45 @@ func DiscoverPlugins(pathEnv, pathExt string, reserved map[string]bool) []Plugin
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func discoverPluginsInDir(dir, prefix string, exts []string, reserved map[string]bool) []pluginCandidate {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var cands []pluginCandidate
+	for _, de := range entries {
+		entryName := de.Name()
+		base, prio, ok := matchPluginEntryName(entryName, prefix, exts)
+		if !ok || isInternalHelperBinary(base) {
+			continue
+		}
+		words, ok := parsePluginWords(strings.TrimPrefix(base, prefix))
+		if !ok || isReservedPluginWords(words, reserved) {
+			continue
+		}
+		fullPath := filepath.Join(dir, entryName)
+		if !isExecutablePluginFile(fullPath) {
+			continue
+		}
+		cands = append(cands, pluginCandidate{
+			name:     strings.Join(words, " "),
+			words:    words,
+			binary:   base,
+			path:     fullPath,
+			priority: prio,
+		})
+	}
+	// Order by extension priority then entry name within a directory so
+	// PATHEXT precedence is deterministic on Windows.
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].priority != cands[j].priority {
+			return cands[i].priority < cands[j].priority
+		}
+		return cands[i].path < cands[j].path
+	})
+	return cands
 }
 
 // ResolvePlugin matches the longest leading non-flag sequence in args against

@@ -16,7 +16,7 @@ func matchPluginEntryName(entryName, prefix string, _ []string) (base string, pr
 
 func isExecutablePluginFile(path string) bool {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	return info.Mode().Perm()&0o111 != 0

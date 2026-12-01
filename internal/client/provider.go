@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +12,15 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/schema"
+)
+
+const (
+	providerActionTimeout = 2 * time.Minute
+	providerWaitDelay     = 2 * time.Second
+	providerMaxStdout     = 1 << 20
+	providerMaxStderr     = 64 << 10
+	providerWakeTimeout   = 4 * time.Minute
+	providerWakeInterval  = 5 * time.Second
 )
 
 // Provider lets a host be started and stopped by a script the user writes, so
@@ -46,23 +54,42 @@ type ProviderStatus struct {
 // RunProvider runs one provider action for h.
 func RunProvider(ctx context.Context, h Host, action string) ([]byte, error) {
 	if h.Provider == nil || h.Provider.Script == "" {
-		return nil, &UserError{Msg: h.Name + " has no provider script", Hint: brand.Name + " host add " + h.Name + " --provider-script <path>", Code: "no_provider_script"}
+		return nil, &UserError{
+			Msg:  h.Name + " has no provider script",
+			Hint: brand.Name + " host add " + ShellQuote(h.Name) + " --provider-script <path>",
+			Code: "no_provider_script",
+		}
 	}
 	job, err := json.Marshal(providerJob(h, action))
 	if err != nil {
 		return nil, fmt.Errorf("encode provider job: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, expand(h.Provider.Script), action)
+	actCtx, cancel := context.WithTimeout(ctx, providerActionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(actCtx, expand(h.Provider.Script), action)
+	cmd.WaitDelay = providerWaitDelay
 	cmd.Stdin = bytes.NewReader(job)
 	cmd.Env = append(os.Environ(), brand.Env("HOST")+"="+h.Name, brand.Env("ACTION")+"="+action)
 	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.Stdout = &limitedBuffer{buf: &out, max: providerMaxStdout + 1}
+	cmd.Stderr = &limitedBuffer{buf: &errb, max: providerMaxStderr}
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
+		msg := CleanLine(strings.TrimSpace(errb.String()))
 		if msg == "" {
-			msg = err.Error()
+			msg = CleanLine(err.Error())
 		}
-		return nil, &UserError{Msg: fmt.Sprintf("the provider script could not %s %s: %s", action, h.Name, msg), Hint: "Run " + pathWord(h.Provider.Script) + " " + action + " by hand to see what fails.", Code: "provider_script"}
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("the provider script could not %s %s: %s", action, h.Name, msg),
+			Hint: "Run " + pathWord(h.Provider.Script) + " " + action + " by hand to see what fails.",
+			Code: "provider_script",
+		}
+	}
+	if out.Len() > providerMaxStdout {
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("the provider script for %s wrote more than %d bytes on %s", h.Name, providerMaxStdout, action),
+			Hint: "Run " + pathWord(h.Provider.Script) + " " + action + " by hand to see what it prints.",
+			Code: "provider_script",
+		}
 	}
 	return out.Bytes(), nil
 }
@@ -81,12 +108,17 @@ func providerJob(h Host, action string) schema.ProviderJob {
 
 // wake starts a stopped host through its provider, then waits until SSH works.
 func wake(ctx context.Context, h Host) error {
+	return wakeWithTiming(ctx, h, providerWakeTimeout, providerWakeInterval)
+}
+
+func wakeWithTiming(ctx context.Context, h Host, waitFor, pollInterval time.Duration) error {
 	if _, err := RunProvider(ctx, h, "start"); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(4 * time.Minute)
+	store := explicitStoreFromContext(ctx)
+	deadline := time.Now().Add(waitFor)
 	for time.Now().Before(deadline) {
-		s := &SSH{Host: h}
+		s := &SSH{Host: h, Store: store}
 		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_, err := s.Run(pctx, "true", nil)
 		cancel()
@@ -96,8 +128,13 @@ func wake(ctx context.Context, h Host) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(pollInterval):
 		}
 	}
-	return errors.New("the host did not answer within 4 minutes of starting")
+	return &UserError{
+		Msg:  fmt.Sprintf("%s did not answer within %s of starting", h.Name, waitFor),
+		Hint: "Run " + pathWord(h.Provider.Script) + " status by hand to check its state.",
+		Code: "wake_timeout",
+		Kind: KindTimeout,
+	}
 }

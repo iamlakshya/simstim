@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -176,5 +177,99 @@ func TestDialHonoursWithoutWakeForProviderScript(t *testing.T) {
 	got, rerr := os.ReadFile(marker)
 	if rerr != nil || strings.TrimSpace(string(got)) != "start" {
 		t.Fatalf("provider marker = %q (err=%v), want 'start'", string(got), rerr)
+	}
+}
+
+func TestRunProviderCapsOutputCleansStderrAndHonoursWaitDelay(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test scripts are POSIX shell")
+	}
+	dir := t.TempDir()
+
+	// 1. Oversized stdout is capped and rejected cleanly.
+	loud := filepath.Join(dir, "loud.sh")
+	if err := os.WriteFile(loud, []byte("#!/bin/sh\ndd if=/dev/zero bs=4096 count=300 2>/dev/null | tr '\\0' 'x'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := RunProvider(context.Background(), Host{Name: "box", Provider: &Provider{Script: loud}}, "status")
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "provider_script" || !strings.Contains(ue.Msg, "more than") {
+		t.Fatalf("loud stdout err = %v, want provider_script size error", err)
+	}
+
+	// 2. Stderr containing ANSI escapes is cleaned before embedding in UserError.
+	ansi := filepath.Join(dir, "ansi.sh")
+	if err := os.WriteFile(ansi, []byte("#!/bin/sh\nprintf '\\033[31mbad\\033[0m error\\n' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunProvider(context.Background(), Host{Name: "box", Provider: &Provider{Script: ansi}}, "start")
+	if !errors.As(err, &ue) || strings.Contains(ue.Msg, "\x1b") || !strings.Contains(ue.Msg, "bad") || !strings.Contains(ue.Msg, "error") {
+		t.Fatalf("ansi stderr err = %v, want cleaned message without ESC", err)
+	}
+
+	// 3. Background descendant keeping stdout open does not hang past WaitDelay.
+	bg := filepath.Join(dir, "bg.sh")
+	if err := os.WriteFile(bg, []byte("#!/bin/sh\nsleep 30 &\necho '{\"state\":\"running\"}'\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = RunProvider(context.Background(), Host{Name: "box", Provider: &Provider{Script: bg}}, "status")
+	elapsed := time.Since(start)
+	if elapsed > 8*time.Second {
+		t.Fatalf("RunProvider hung %s waiting for background descendant holding stdout (err=%v)", elapsed, err)
+	}
+}
+
+func TestWakeTimeoutReturnsUserErrorAndUsesStore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test scripts are POSIX shell")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(dir, "ssh.args")
+	fakeSSH := filepath.Join(binDir, "ssh")
+	fakeSSHScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + argsLog + "'\nexit 255\n"
+	if err := os.WriteFile(fakeSSH, []byte(fakeSSHScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	providerScript := filepath.Join(dir, "start.sh")
+	if err := os.WriteFile(providerScript, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewStore(Roots{
+		ConfigDir: filepath.Join(dir, "store-cfg"),
+		StateDir:  filepath.Join(dir, "store-state"),
+		CacheDir:  filepath.Join(dir, "store-cache"),
+		HomeDir:   filepath.Join(dir, "store-home"),
+	})
+	pinPath, err := st.PinPath("sleepy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pinPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pinPath, []byte("sleepy.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := Host{Name: "sleepy", SSH: "sleepy.example", Provider: &Provider{Script: providerScript, WakeOnAttach: true}}
+	err = wakeWithTiming(WithStore(context.Background(), st), h, 40*time.Millisecond, 10*time.Millisecond)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "wake_timeout" || ue.Kind != KindTimeout || ue.Hint == "" {
+		t.Fatalf("wake timeout err = %v, want UserError(wake_timeout, KindTimeout) with hint", err)
+	}
+	argsBytes, rerr := os.ReadFile(argsLog)
+	if rerr != nil {
+		t.Fatalf("fake ssh was never called: %v", rerr)
+	}
+	if !strings.Contains(string(argsBytes), pinPath) {
+		t.Errorf("wake did not pass Store pin path %q to ssh; args=%q", pinPath, string(argsBytes))
 	}
 }
