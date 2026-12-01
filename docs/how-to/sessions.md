@@ -207,7 +207,7 @@ When the program finishes, the host removes the session. If the session holds co
 
 Without a terminal, such as in CI, `new <host> -- <command>` does not attach. It starts the session, runs `<command>` through `exec`, streams stdout and stderr, removes the session when `--rm` is set (unless commits are not pulled), and exits with `<command>`'s exit code. Without `-- <command>`, `new` still needs a terminal unless you pass `--detach`.
 
-Pass `--count <n>` to start `n` sessions with the same flags, named `<name>-1` to `<name>-<n>`:
+Pass `--count <n>` to start `n` sessions (up to 64 per command) with the same flags, named `<name>-1` to `<name>-<n>`:
 
 <!-- test: help (starts sessions) -->
 ```sh
