@@ -5,11 +5,15 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/muesli/cancelreader"
 
 	"github.com/iamlakshya/simstim/internal/pty"
 )
@@ -50,5 +54,19 @@ printf '%s\r\n' '` + tok + `'
 	}
 	if strings.Contains(out.String(), "RealTTYInputCancelTest") {
 		t.Fatalf("real TTY output leaked token:\n%s", out.String())
+	}
+}
+
+func TestRunTokenLoginPropagatesInputReaderError(t *testing.T) {
+	oldOpen := openTokenLoginReader
+	sentinel := errors.New("boom cancelreader")
+	openTokenLoginReader = func(io.Reader) (cancelreader.CancelReader, error) {
+		return nil, sentinel
+	}
+	t.Cleanup(func() { openTokenLoginReader = oldOpen })
+
+	err := runTokenLoginPlatform(context.Background(), []string{"/bin/true"}, strings.NewReader("x"), NewTokenStreamFilter("sk-", io.Discard))
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("runTokenLoginPlatform err = %v, want wrapping %v", err, sentinel)
 	}
 }

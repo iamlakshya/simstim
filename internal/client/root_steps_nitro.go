@@ -99,34 +99,78 @@ func planNitroRootSteps(p api.CapProbe, user string, applied map[string]bool, no
 	return steps, unlocked
 }
 
+// nitroUdevLockedBlock wraps body in a POSIX subshell that refuses symlinks on
+// rulesPath and its companion lock file, serialises concurrent editors using
+// flock (falling back to an atomic mkdir lock where flock is unavailable), and
+// cleans up any uncommitted temp file or mkdir lock on exit.
+func nitroUdevLockedBlock(rulesPath, indent string, requireDir bool, body []string) string {
+	var b strings.Builder
+	w := func(line string) {
+		b.WriteString(indent)
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	w("(")
+	w("  _rules=" + SingleQuotePOSIX(rulesPath))
+	w(`  _lock="${_rules}.lock"`)
+	w(`  _tmp=""`)
+	w(`  _lockdir=""`)
+	w(`  _cleanup() { if [ -n "$_tmp" ]; then rm -f -- "$_tmp"; fi; if [ -n "$_lockdir" ]; then rmdir -- "$_lockdir" 2>/dev/null || true; fi; }`)
+	w("  trap _cleanup EXIT")
+	w(`  if [ -L "$_rules" ] || [ -L "$_lock" ]; then exit 1; fi`)
+	if requireDir {
+		w(`  if [ ! -d "$(dirname "$_rules")" ]; then exit 0; fi`)
+	}
+	w("  if command -v flock >/dev/null 2>&1; then")
+	w(`    exec 9>"$_lock"`)
+	w("    flock -w 30 9")
+	w("  else")
+	w(`    _lockdir="${_lock}.d"`)
+	w("    _i=0")
+	w(`    while ! mkdir -- "$_lockdir" 2>/dev/null; do`)
+	w("      _i=$((_i + 1))")
+	w(`      if [ "$_i" -ge 300 ]; then exit 1; fi`)
+	w("      sleep 0.1 2>/dev/null || sleep 1")
+	w("    done")
+	w("  fi")
+	for _, line := range body {
+		w("  " + line)
+	}
+	b.WriteString(indent)
+	b.WriteString(")")
+	return b.String()
+}
+
 func buildNitroUdevStep(user string) RootStepItem {
 	rulesPath := nitroUdevRulesPath()
 	ruleLine := fmt.Sprintf(`KERNEL=="nitro_enclaves", RUN+="/usr/bin/setfacl -m u:%s:rw %s"`, user, wallpins.NitroDevicePath)
 	qRule := SingleQuotePOSIX(ruleLine)
-	qRules := SingleQuotePOSIX(rulesPath)
-	qRulesNew := SingleQuotePOSIX(rulesPath + ".new")
 
 	// Per ADR 0049, preserve other users' and slot accounts' entries in the
 	// shared udev rules file on both apply and undo, removing the file only
 	// when no non-empty rule lines remain.
-	applyCmd := strings.Join([]string{
-		fmt.Sprintf("if [ -f %s ]; then grep -Fvx -- %s %s > %s || true; else : > %s; fi", qRules, qRule, qRules, qRulesNew, qRulesNew),
-		fmt.Sprintf("printf '%%s\\n' %s >> %s", qRule, qRulesNew),
-		fmt.Sprintf("chown root:root %s && chmod 0644 %s && mv -f %s %s", qRulesNew, qRulesNew, qRulesNew, qRules),
+	applyCmd := nitroUdevLockedBlock(rulesPath, "", false, []string{
+		`_tmp=$(mktemp "${_rules}.XXXXXX")`,
+		fmt.Sprintf(`if [ -f "$_rules" ]; then grep -Fvx -- %s "$_rules" > "$_tmp" || true; else : > "$_tmp"; fi`, qRule),
+		fmt.Sprintf(`printf '%%s\n' %s >> "$_tmp"`, qRule),
+		`chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
+		`_tmp=""`,
 		"udevadm control --reload-rules 2>/dev/null || true",
-	}, "\n")
+	})
 
-	undoCmd := strings.Join([]string{
-		fmt.Sprintf("if [ -f %s ]; then", qRules),
-		fmt.Sprintf("  grep -Fvx -- %s %s > %s || true", qRule, qRules, qRulesNew),
-		fmt.Sprintf("  if grep -q '[^[:space:]]' %s; then", qRulesNew),
-		fmt.Sprintf("    chown root:root %s && chmod 0644 %s && mv -f %s %s", qRulesNew, qRulesNew, qRulesNew, qRules),
+	undoCmd := nitroUdevLockedBlock(rulesPath, "", false, []string{
+		`if [ -f "$_rules" ]; then`,
+		`  _tmp=$(mktemp "${_rules}.XXXXXX")`,
+		fmt.Sprintf(`  grep -Fvx -- %s "$_rules" > "$_tmp" || true`, qRule),
+		`  if grep -q '[^[:space:]]' "$_tmp"; then`,
+		`    chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
+		`    _tmp=""`,
 		"  else",
-		fmt.Sprintf("    rm -f -- %s %s", qRulesNew, qRules),
+		`    rm -f -- "$_rules"`,
 		"  fi",
 		"fi",
 		"udevadm control --reload-rules 2>/dev/null || true",
-	}, "\n")
+	})
 
 	return RootStepItem{
 		ID:      "nitro-udev",

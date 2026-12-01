@@ -13,11 +13,11 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -141,11 +141,6 @@ func extractClientBinary(archive []byte, name string) ([]byte, error) {
 	return nil, fmt.Errorf("archive does not contain %s", name)
 }
 
-type semver struct {
-	major, minor, patch int
-	prerelease          string
-}
-
 // NormalizeReleaseTag validates a release version or tag (with or without a
 // leading "v") and returns both the canonical tag ("vX.Y.Z") and bare version
 // ("X.Y.Z").
@@ -160,7 +155,7 @@ func NormalizeReleaseTag(raw string) (tag, ver string, err error) {
 		}
 	}
 	ver = strings.TrimPrefix(s, "v")
-	if _, ok := parseSemver(ver); !ok {
+	if _, err := launch.ParseSemver(ver); err != nil {
 		return "", "", &UserError{
 			Msg:  fmt.Sprintf("invalid release version %q", raw),
 			Hint: "Pass a semantic version such as v0.2.0 or 0.2.0.",
@@ -175,138 +170,11 @@ func NormalizeReleaseTag(raw string) (tag, ver string, err error) {
 // returns (-1/0/+1, true) when both parse as SemVer 2.0, or (0, false) when
 // either is a development or non-semver string.
 func CompareSemver(a, b string) (int, bool) {
-	sa, okA := parseSemver(strings.TrimPrefix(strings.TrimSpace(a), "v"))
-	sb, okB := parseSemver(strings.TrimPrefix(strings.TrimSpace(b), "v"))
-	if !okA || !okB {
+	va := strings.TrimPrefix(strings.TrimSpace(a), "v")
+	vb := strings.TrimPrefix(strings.TrimSpace(b), "v")
+	c, err := launch.CompareSemver(va, vb)
+	if err != nil {
 		return 0, false
 	}
-	if sa.major != sb.major {
-		return cmpInt(sa.major, sb.major), true
-	}
-	if sa.minor != sb.minor {
-		return cmpInt(sa.minor, sb.minor), true
-	}
-	if sa.patch != sb.patch {
-		return cmpInt(sa.patch, sb.patch), true
-	}
-	return comparePrerelease(sa.prerelease, sb.prerelease), true
-}
-
-func parseSemver(s string) (semver, bool) {
-	if s == "" {
-		return semver{}, false
-	}
-	core, build, hasBuild := strings.Cut(s, "+")
-	if hasBuild && !validSemverIdent(build) {
-		return semver{}, false
-	}
-	core, pre, hasPre := strings.Cut(core, "-")
-	if hasPre && !validSemverIdent(pre) {
-		return semver{}, false
-	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
-		return semver{}, false
-	}
-	nums := [3]int{}
-	for i, p := range parts {
-		if !validSemverNum(p) {
-			return semver{}, false
-		}
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return semver{}, false
-		}
-		nums[i] = n
-	}
-	return semver{major: nums[0], minor: nums[1], patch: nums[2], prerelease: pre}, true
-}
-
-func validSemverNum(s string) bool {
-	if s == "" || (len(s) > 1 && s[0] == '0') {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func validSemverIdent(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, part := range strings.Split(s, ".") {
-		if part == "" {
-			return false
-		}
-		for i := range len(part) {
-			c := part[i]
-			isAlnum := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'
-			if !isAlnum {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func comparePrerelease(a, b string) int {
-	if a == b {
-		return 0
-	}
-	if a == "" {
-		return 1
-	}
-	if b == "" {
-		return -1
-	}
-	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		if pa[i] == pb[i] {
-			continue
-		}
-		numA := isDigitsOnly(pa[i])
-		numB := isDigitsOnly(pb[i])
-		switch {
-		case numA && numB:
-			na, errA := strconv.Atoi(pa[i])
-			nb, errB := strconv.Atoi(pb[i])
-			if errA == nil && errB == nil {
-				return cmpInt(na, nb)
-			}
-			return strings.Compare(pa[i], pb[i])
-		case numA:
-			return -1
-		case numB:
-			return 1
-		default:
-			return strings.Compare(pa[i], pb[i])
-		}
-	}
-	return cmpInt(len(pa), len(pb))
-}
-
-func isDigitsOnly(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func cmpInt(a, b int) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
+	return c, true
 }

@@ -152,6 +152,10 @@ type EnsureRuntimeResult struct {
 // No host ever receives a runtime file from another host, or any credential for
 // another host.
 func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (EnsureRuntimeResult, error) {
+	return ensureRuntimeWithStatus(ctx, conn, opts, nil)
+}
+
+func ensureRuntimeWithStatus(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions, preverified *api.RuntimeStatusResult) (EnsureRuntimeResult, error) {
 	modeRaw := opts.Mode
 	if strings.TrimSpace(modeRaw) == "" {
 		st, err := storeFromContext(ctx).LoadSettingsStrict()
@@ -187,7 +191,7 @@ func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (
 		return EnsureRuntimeResult{}, err
 	}
 
-	missing, already, artefactDir, err := findMissingRuntimeAssets(ctx, conn, manifest, normItems)
+	missing, already, artefactDir, err := findMissingRuntimeAssets(ctx, conn, manifest, normItems, preverified)
 	if err != nil {
 		return EnsureRuntimeResult{}, err
 	}
@@ -218,14 +222,20 @@ func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (
 	return res, nil
 }
 
-func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.RuntimeManifest, normItems []api.RuntimeAsset) ([]api.RuntimeAsset, int, string, error) {
-	digests := make([]string, 0, len(normItems))
-	for _, it := range normItems {
-		digests = append(digests, it.SHA256)
-	}
-	status, err := conn.RuntimeStatusVerified(ctx, digests)
-	if err != nil {
-		return nil, 0, "", err
+func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.RuntimeManifest, normItems []api.RuntimeAsset, preverified *api.RuntimeStatusResult) ([]api.RuntimeAsset, int, string, error) {
+	var status api.RuntimeStatusResult
+	if preverified != nil {
+		status = *preverified
+	} else {
+		digests := make([]string, 0, len(normItems))
+		for _, it := range normItems {
+			digests = append(digests, it.SHA256)
+		}
+		var err error
+		status, err = conn.RuntimeStatusVerified(ctx, digests)
+		if err != nil {
+			return nil, 0, "", err
+		}
 	}
 	var missing []api.RuntimeAsset
 	already := 0
@@ -366,34 +376,41 @@ func deliverRuntimeViaHost(
 		pollEvery = defaultRuntimePollInterval
 	}
 
-	pollCtx, stopPoll := context.WithCancel(ctx)
-	pollDone := make(chan struct{})
-	go func() {
-		defer close(pollDone)
-		ticker := time.NewTicker(pollEvery)
-		defer ticker.Stop()
-		lastBytes := map[string]int64{}
-		for {
-			select {
-			case <-pollCtx.Done():
-				return
-			case <-ticker.C:
-				reqCtx, cancel := context.WithTimeout(pollCtx, 2*time.Second)
-				st, err := conn.RuntimeStatus(reqCtx)
-				cancel()
-				if err != nil || opts.Out == nil {
-					continue
-				}
-				for _, tr := range st.Active {
-					if tr.Bytes > lastBytes[tr.SHA256] {
-						lastBytes[tr.SHA256] = tr.Bytes
-						fmt.Fprintf(opts.Out, "  fetching %s (%s / %s)\n",
-							CleanLine(tr.Name), formatRuntimeBytes(tr.Bytes), formatRuntimeBytes(tr.Size))
+	var (
+		stopPoll context.CancelFunc
+		pollDone chan struct{}
+	)
+	if opts.Out != nil {
+		var pollCtx context.Context
+		pollCtx, stopPoll = context.WithCancel(ctx)
+		pollDone = make(chan struct{})
+		go func() {
+			defer close(pollDone)
+			ticker := time.NewTicker(pollEvery)
+			defer ticker.Stop()
+			lastBytes := map[string]int64{}
+			for {
+				select {
+				case <-pollCtx.Done():
+					return
+				case <-ticker.C:
+					reqCtx, cancel := context.WithTimeout(pollCtx, 2*time.Second)
+					st, err := conn.RuntimeStatus(reqCtx)
+					cancel()
+					if err != nil {
+						continue
+					}
+					for _, tr := range st.Active {
+						if tr.Bytes > lastBytes[tr.SHA256] {
+							lastBytes[tr.SHA256] = tr.Bytes
+							fmt.Fprintf(opts.Out, "  fetching %s (%s / %s)\n",
+								CleanLine(tr.Name), formatRuntimeBytes(tr.Bytes), formatRuntimeBytes(tr.Size))
+						}
 					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
 	start := time.Now()
 	installRes, err := conn.RuntimeFetch(ctx, api.RuntimeFetchArgs{
@@ -402,8 +419,10 @@ func deliverRuntimeViaHost(
 		Items:      missing,
 		LabelItems: allItems,
 	})
-	stopPoll()
-	<-pollDone
+	if stopPoll != nil {
+		stopPoll()
+		<-pollDone
+	}
 	if err != nil {
 		return EnsureRuntimeResult{}, err
 	}

@@ -8,17 +8,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/muesli/cancelreader"
-	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/pty"
 )
+
+var openTokenLoginReader = cancelreader.NewReader
 
 func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, filter *TokenStreamFilter) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -26,29 +25,41 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 
 	ws := &pty.Winsize{Rows: 24, Cols: 120}
 	var inFile *os.File
-	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+	if f, ok := in.(*os.File); ok && isTerminal(f) {
 		inFile = f
-		if w, h, err := term.GetSize(int(f.Fd())); err == nil && w > 0 && h > 0 {
+		if w, h, ok := termSizeChecked(f); ok {
 			ws = &pty.Winsize{Rows: uint16(min(h, 65535)), Cols: uint16(min(w, 65535))}
 		}
 	}
 	filter.SetCols(int(ws.Cols))
 
+	var cr cancelreader.CancelReader
+	if in != nil {
+		var err error
+		cr, err = openTokenLoginReader(in)
+		if err != nil {
+			return fmt.Errorf("open login input reader: %w", err)
+		}
+	}
+
 	ptmx, err := pty.StartWithSize(cmd, ws)
 	if err != nil {
+		if cr != nil {
+			_ = cr.Close()
+		}
 		return fmt.Errorf("start pty for %s: %w", argv[0], err)
 	}
 	defer func() { _ = ptmx.Close() }()
 
 	if inFile != nil {
-		if oldState, err := term.MakeRaw(int(inFile.Fd())); err == nil {
-			defer func() { _ = term.Restore(int(inFile.Fd()), oldState) }()
+		if restore, err := makeRaw(inFile); err == nil {
+			defer restore()
 		}
 		stopResize := forwardPTYResize(inFile, ptmx, filter)
 		defer stopResize()
 	}
 
-	stopInput := startPTYInput(in, ptmx)
+	stopInput := startPTYInput(in, cr, ptmx)
 	defer stopInput()
 
 	doneOut := make(chan struct{})
@@ -71,8 +82,7 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 }
 
 func forwardPTYResize(tty, ptmx *os.File, filter *TokenStreamFilter) func() {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, syscall.SIGWINCH)
+	resizes, stopWatch := watchResize(tty)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -80,9 +90,9 @@ func forwardPTYResize(tty, ptmx *os.File, filter *TokenStreamFilter) func() {
 		defer wg.Done()
 		for {
 			select {
-			case <-ch:
+			case <-resizes:
 				_ = pty.InheritSize(tty, ptmx)
-				if w, _, err := term.GetSize(int(tty.Fd())); err == nil && w > 0 {
+				if w, _, ok := termSizeChecked(tty); ok {
 					filter.SetCols(w)
 				}
 			case <-done:
@@ -93,19 +103,15 @@ func forwardPTYResize(tty, ptmx *os.File, filter *TokenStreamFilter) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			signal.Stop(ch)
+			stopWatch()
 			close(done)
 			wg.Wait()
 		})
 	}
 }
 
-func startPTYInput(in io.Reader, ptmx *os.File) func() {
-	if in == nil {
-		return func() {}
-	}
-	cr, err := cancelreader.NewReader(in)
-	if err != nil {
+func startPTYInput(in io.Reader, cr cancelreader.CancelReader, ptmx *os.File) func() {
+	if cr == nil {
 		return func() {}
 	}
 	done := make(chan struct{})

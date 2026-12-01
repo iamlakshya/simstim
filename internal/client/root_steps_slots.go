@@ -9,8 +9,16 @@ import (
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
+func slotSuffixList(count int) string {
+	parts := make([]string, count)
+	for i := range count {
+		parts[i] = fmt.Sprintf("%02d", i)
+	}
+	return strings.Join(parts, " ")
+}
+
 // SlotsRootStep constructs the optional `slots` root step of isolation spec
-// 14.4.6 and 21.9 (H18): creates 16 system slot accounts (<brand>-s00..s15),
+// 14.4.6 and 21.9 (H18): creates system slot accounts (<brand>-s00..sNN),
 // adds them to kvm (and grants Nitro Enclaves ACL/udev access where
 // /dev/nitro_enclaves exists), and creates the root-owned runtime store and
 // slot/session/vm directories under /var/lib/<brand>. Its undo removes slot
@@ -43,10 +51,8 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 	qSessions := SingleQuotePOSIX(sessionsDir)
 	qVMs := SingleQuotePOSIX(vmsDir)
 	qNitroDev := SingleQuotePOSIX(nitroDev)
-	qNitroRules := SingleQuotePOSIX(nitroRules)
-	qNitroRulesNew := SingleQuotePOSIX(nitroRules + ".new")
 
-	slotNums := "00 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15"
+	slotNums := slotSuffixList(launch.SlotCount)
 
 	var cmd strings.Builder
 	for _, dir := range []string{qBase, qStore, qSHA, qIncoming, qSlots, qSessions, qVMs} {
@@ -67,19 +73,18 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 	fmt.Fprintf(&cmd, "  for _n in %s; do\n", slotNums)
 	fmt.Fprintf(&cmd, "    setfacl -m \"u:%s${_n}:rw\" %s\n", prefix, qNitroDev)
 	cmd.WriteString("  done\n")
-	fmt.Fprintf(&cmd, "  if [ -f %s ] && [ ! -L %s ]; then\n", qNitroRules, qNitroRules)
-	fmt.Fprintf(&cmd, "    rm -f -- %s\n", qNitroRulesNew)
-	fmt.Fprintf(&cmd, "    cp %s %s\n", qNitroRules, qNitroRulesNew)
-	fmt.Fprintf(&cmd, "    for _n in %s; do\n", slotNums)
-	fmt.Fprintf(&cmd, "      _rule='KERNEL==\"nitro_enclaves\", RUN+=\"/usr/bin/setfacl -m u:%s'\"$_n\"':rw %s\"'\n", prefix, nitroDev)
-	fmt.Fprintf(&cmd, "      if ! grep -Fxq -- \"$_rule\" %s; then printf '%%s\\n' \"$_rule\" >> %s; fi\n", qNitroRulesNew, qNitroRulesNew)
-	cmd.WriteString("    done\n")
-	fmt.Fprintf(&cmd, "    chown root:root %s\n", qNitroRulesNew)
-	fmt.Fprintf(&cmd, "    chmod 0644 %s\n", qNitroRulesNew)
-	fmt.Fprintf(&cmd, "    mv -f %s %s\n", qNitroRulesNew, qNitroRules)
-	cmd.WriteString("    udevadm control --reload-rules 2>/dev/null || true\n")
-	cmd.WriteString("  fi\n")
-	cmd.WriteString("fi")
+	cmd.WriteString(nitroUdevLockedBlock(nitroRules, "  ", true, []string{
+		`_tmp=$(mktemp "${_rules}.XXXXXX")`,
+		`if [ -f "$_rules" ]; then cp "$_rules" "$_tmp"; else : > "$_tmp"; fi`,
+		fmt.Sprintf("for _n in %s; do", slotNums),
+		fmt.Sprintf(`  _rule='KERNEL=="nitro_enclaves", RUN+="/usr/bin/setfacl -m u:%s'"$_n"':rw %s"'`, prefix, nitroDev),
+		`  if ! grep -Fxq -- "$_rule" "$_tmp"; then printf '%s\n' "$_rule" >> "$_tmp"; fi`,
+		"done",
+		`chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
+		`_tmp=""`,
+		"udevadm control --reload-rules 2>/dev/null || true",
+	}))
+	cmd.WriteString("\nfi")
 
 	var undo strings.Builder
 	undo.WriteString("_keep_slots=0\n")
@@ -90,18 +95,20 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 	fmt.Fprintf(&undo, "      setfacl -x \"u:%s${_n}\" %s 2>/dev/null || true\n", prefix, qNitroDev)
 	undo.WriteString("    done\n")
 	undo.WriteString("  fi\n")
-	fmt.Fprintf(&undo, "  if [ -f %s ] && [ ! -L %s ]; then\n", qNitroRules, qNitroRules)
-	fmt.Fprintf(&undo, "    rm -f -- %s\n", qNitroRulesNew)
-	fmt.Fprintf(&undo, "    grep -Ev 'RUN\\+=\"/usr/bin/setfacl -m u:%s[0-9][0-9]:rw ' %s > %s || true\n", prefix, qNitroRules, qNitroRulesNew)
-	fmt.Fprintf(&undo, "    if grep -q '[^[:space:]]' %s; then\n", qNitroRulesNew)
-	fmt.Fprintf(&undo, "      chown root:root %s\n", qNitroRulesNew)
-	fmt.Fprintf(&undo, "      chmod 0644 %s\n", qNitroRulesNew)
-	fmt.Fprintf(&undo, "      mv -f %s %s\n", qNitroRulesNew, qNitroRules)
-	undo.WriteString("    else\n")
-	fmt.Fprintf(&undo, "      rm -f -- %s %s\n", qNitroRulesNew, qNitroRules)
-	undo.WriteString("    fi\n")
-	undo.WriteString("    udevadm control --reload-rules 2>/dev/null || true\n")
-	undo.WriteString("  fi\n")
+	undo.WriteString(nitroUdevLockedBlock(nitroRules, "  ", true, []string{
+		`if [ -f "$_rules" ]; then`,
+		`  _tmp=$(mktemp "${_rules}.XXXXXX")`,
+		fmt.Sprintf(`  grep -Ev 'RUN\+="/usr/bin/setfacl -m u:%s[0-9][0-9]*:rw ' "$_rules" > "$_tmp" || true`, prefix),
+		`  if grep -q '[^[:space:]]' "$_tmp"; then`,
+		`    chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
+		`    _tmp=""`,
+		"  else",
+		`    rm -f -- "$_rules"`,
+		"  fi",
+		"  udevadm control --reload-rules 2>/dev/null || true",
+		"fi",
+	}))
+	undo.WriteString("\n")
 	fmt.Fprintf(&undo, "  for _n in %s; do\n", slotNums)
 	fmt.Fprintf(&undo, "    _acct=%s\"$_n\"\n", qPrefix)
 	undo.WriteString("    if id -u \"$_acct\" >/dev/null 2>&1; then userdel \"$_acct\" 2>/dev/null || true; fi\n")

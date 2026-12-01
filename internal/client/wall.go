@@ -277,7 +277,13 @@ func ProbeConnWallFloor(ctx context.Context, conn *Conn) (string, error) {
 		return api.LevelNone, err
 	}
 	nowName, _ := api.LevelsFor(p, api.RuntimeStatus{})
-	lvl, _ := api.ParseLevel(nowName)
+	if strings.TrimSpace(nowName) == "" {
+		return api.LevelNone, nil
+	}
+	lvl, err := api.ParseLevel(nowName)
+	if err != nil {
+		return api.LevelNone, fmt.Errorf("parse probed wall floor %q: %w", nowName, err)
+	}
 	return lvl.String(), nil
 }
 
@@ -291,7 +297,13 @@ func ResolveWallByName(h Host, s Settings, flagWall string, downgrade bool, prob
 			if err != nil {
 				return api.WallNone, err
 			}
-			lvl, _ := api.ParseLevel(name)
+			if strings.TrimSpace(name) == "" {
+				return api.WallNone, nil
+			}
+			lvl, err := api.ParseLevel(name)
+			if err != nil {
+				return api.WallNone, fmt.Errorf("parse probed wall level %q: %w", name, err)
+			}
 			return lvl, nil
 		}
 	}

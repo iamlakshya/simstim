@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	tokenRedactedNotice = "[token captured]"
-	minTokenSuffixLen   = 20
-	maxTokenTotalLen    = 512
-	maxWrapIndent       = 4
-	tokenIdleFlushDelay = 75 * time.Millisecond
+	tokenRedactedNotice   = "[token captured]"
+	minTokenSuffixLen     = 20
+	maxTokenTotalLen      = 512
+	maxPendingPrefixBytes = 256
+	maxWrapRawBytes       = maxTokenTotalLen + 256
+	maxWrapIndent         = 4
+	tokenIdleFlushDelay   = 75 * time.Millisecond
 )
 
 type ansiState int
@@ -242,6 +244,11 @@ func (f *TokenStreamFilter) stepScan(b byte, inEscape bool) {
 	}
 	f.pending = append(f.pending, b)
 	if inEscape || b == '\r' || b == '\n' {
+		if len(f.pending) > maxPendingPrefixBytes {
+			f.emitRaw(f.pending)
+			f.pending = f.pending[:0]
+			f.matched = 0
+		}
 		return
 	}
 	if b == f.prefix[f.matched] {
@@ -294,6 +301,12 @@ func (f *TokenStreamFilter) stepToken(b byte, inEscape bool) {
 
 func (f *TokenStreamFilter) stepWrap(b byte, inEscape bool) {
 	f.wrapRaw = append(f.wrapRaw, b)
+	if len(f.wrapRaw) > maxWrapRawBytes {
+		raw := append([]byte(nil), f.wrapRaw...)
+		f.finishToken()
+		f.replayScan(raw)
+		return
+	}
 	if inEscape {
 		return
 	}
@@ -326,6 +339,11 @@ func (f *TokenStreamFilter) stepWrap(b byte, inEscape bool) {
 		return
 	}
 	f.wrapVis = append(f.wrapVis, b)
+	if len(f.tokenBuf)+len(f.wrapVis) > maxTokenTotalLen {
+		raw := append([]byte(nil), f.wrapRaw...)
+		f.finishToken()
+		f.replayScan(raw)
+	}
 }
 
 func (f *TokenStreamFilter) resolveWrapAtBoundary(eof bool) {

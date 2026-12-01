@@ -105,7 +105,11 @@ func UpgradeRuntimeOnUse(ctx context.Context, conn *Conn, opts UpgradeRuntimeOpt
 	if eopts.Out == nil && !opts.Quiet {
 		eopts.Out = opts.Out
 	}
-	res, err := EnsureRuntime(ctx, conn, eopts)
+	var preverified *api.RuntimeStatusResult
+	if !IsSharedHost(opts.Host) {
+		preverified = &status
+	}
+	res, err := ensureRuntimeWithStatus(ctx, conn, eopts, preverified)
 	if err != nil {
 		return UpgradeRuntimeResult{}, err
 	}
