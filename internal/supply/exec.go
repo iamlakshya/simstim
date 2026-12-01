@@ -73,36 +73,46 @@ func (e *DigestMismatchError) Error() string {
 	return fmt.Sprintf("%s: %s. Try: %s", e.Code, e.Msg, e.Hint)
 }
 
-// OpenReadOnlyNoFollow opens path through os.Root with O_RDONLY and O_NOFOLLOW
-// and verifies it is a regular file. The supervisor uses it to pass read-only
-// disks (tools, rootfs image and agents disk) to the VMM by descriptor so a
-// rename in the store after the open changes nothing (isolation spec 20.5).
+// OpenReadOnlyNoFollow opens path through os.Root with O_RDONLY, O_NOFOLLOW
+// and O_NONBLOCK (on Unix) and verifies it is a regular file before clearing
+// O_NONBLOCK. The supervisor uses it to pass read-only disks (tools, rootfs
+// image and agents disk) to the VMM by descriptor so a rename in the store
+// after the open changes nothing (isolation spec 20.5).
 func OpenReadOnlyNoFollow(path string) (*os.File, error) {
+	f, _, err := openReadOnlyNoFollowStat(path)
+	return f, err
+}
+
+func openReadOnlyNoFollowStat(path string) (*os.File, os.FileInfo, error) {
 	clean := filepath.Clean(path)
 	if clean == "" || !filepath.IsAbs(clean) {
-		return nil, fmt.Errorf("supply: %q must be an absolute path. Try: pass an absolute runtime path", path)
+		return nil, nil, fmt.Errorf("supply: %q must be an absolute path. Try: pass an absolute runtime path", path)
 	}
 	root, err := os.OpenRoot(filepath.Dir(clean))
 	if err != nil {
-		return nil, fmt.Errorf("supply: open directory for %s: %w", clean, err)
+		return nil, nil, fmt.Errorf("supply: open directory for %s: %w", clean, err)
 	}
 	defer func() { _ = root.Close() }()
 
 	base := filepath.Base(clean)
 	f, err := openRootNoFollow(root, base)
 	if err != nil {
-		return nil, fmt.Errorf("supply: open %s: %w", clean, err)
+		return nil, nil, fmt.Errorf("supply: open %s: %w", clean, err)
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("supply: stat %s: %w", clean, err)
+		return nil, nil, fmt.Errorf("supply: stat %s: %w", clean, err)
 	}
 	if !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, fmt.Errorf("supply: %s is not a regular file", clean)
+		return nil, nil, fmt.Errorf("supply: %s is not a regular file", clean)
 	}
-	return f, nil
+	if err := clearNonBlock(f); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("supply: configure %s: %w", clean, err)
+	}
+	return f, fi, nil
 }
 
 // IsDigestMismatch reports whether err wraps a DigestMismatchError.

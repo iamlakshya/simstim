@@ -16,14 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-func openRootNoFollow(root *os.Root, name string) (*os.File, error) {
-	f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open %s with O_NOFOLLOW: %w", name, err)
-	}
-	return f, nil
-}
-
 // OpenVerified opens path from the host store with os.Root and O_RDONLY|O_NOFOLLOW
 // and returns an immutable verified file descriptor suitable for execve or read
 // via /proc/self/fd/<n> (isolation spec 20.5):

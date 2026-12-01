@@ -76,26 +76,15 @@ func EnableFSVerity(path string, finalMode os.FileMode) (bool, error) {
 
 func enableFSVerityWith(path string, finalMode os.FileMode, ops fsverityIOOps) (bool, error) {
 	clean := filepath.Clean(path)
-	root, err := os.OpenRoot(filepath.Dir(clean))
+	abs, err := filepath.Abs(clean)
 	if err != nil {
-		return false, fmt.Errorf("supply: open directory for %s: %w", clean, err)
+		return false, fmt.Errorf("supply: resolve %s for fs-verity: %w", clean, err)
 	}
-	defer func() { _ = root.Close() }()
-
-	base := filepath.Base(clean)
-	f, err := root.OpenFile(base, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	f, fi, err := openReadOnlyNoFollowStat(abs)
 	if err != nil {
-		return false, fmt.Errorf("supply: open %s for fs-verity: %w", clean, err)
+		return false, err
 	}
 	defer func() { _ = f.Close() }()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return false, fmt.Errorf("supply: stat %s: %w", clean, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return false, fmt.Errorf("supply: %s is not a regular file", clean)
-	}
 
 	curPerm := fi.Mode().Perm()
 	if curPerm&0o200 == 0 {

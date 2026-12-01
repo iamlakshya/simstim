@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -124,7 +123,7 @@ func LoadTrustedRoot(path string) (*root.TrustedRoot, []byte, error) {
 }
 
 func readTrustedRootFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openRegularNonBlock(path)
 	if err != nil {
 		return nil, fmt.Errorf("open trusted_root %q: %w", path, err)
 	}
@@ -135,6 +134,9 @@ func readTrustedRootFile(path string) ([]byte, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("trusted_root %q must be a regular file", path)
+	}
+	if err := clearNonBlock(f); err != nil {
+		return nil, fmt.Errorf("configure trusted_root %q: %w", path, err)
 	}
 	if fi.Size() > MaxTrustedRootBytes {
 		return nil, fmt.Errorf("trusted_root %q exceeds %d bytes", path, MaxTrustedRootBytes)

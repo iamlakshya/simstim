@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -271,4 +272,54 @@ func TestFSVerityPathInjectedIoctlsAndModeHandling(t *testing.T) {
 	if !IsDigestMismatch(err) {
 		t.Fatalf("mismatched fs-verity err = %v, want DigestMismatchError", err)
 	}
+}
+
+func TestRejectsFIFOWithoutHanging(t *testing.T) {
+	dir := t.TempDir()
+	fifoPath := filepath.Join(dir, "hang.fifo")
+	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	assertRejectsPromptly := func(name string, fn func() error) {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() {
+			done <- fn()
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("%s accepted FIFO, want regular-file error", name)
+			}
+			if !strings.Contains(err.Error(), "regular file") {
+				t.Fatalf("%s error = %v, want regular-file rejection", name, err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			// Unblock the reader so the test process exits cleanly.
+			if w, err := os.OpenFile(fifoPath, os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+				_ = w.Close()
+			}
+			<-done
+			t.Fatalf("%s hung opening FIFO without O_NONBLOCK", name)
+		}
+	}
+
+	assertRejectsPromptly("OpenReadOnlyNoFollow", func() error {
+		f, err := OpenReadOnlyNoFollow(fifoPath)
+		if f != nil {
+			_ = f.Close()
+		}
+		return err
+	})
+	assertRejectsPromptly("enableFSVerityWith", func() error {
+		_, err := enableFSVerityWith(fifoPath, 0o444, fsverityIOOps{
+			enable: func(uintptr) error { return nil },
+		})
+		return err
+	})
+	assertRejectsPromptly("LoadTrustedRoot", func() error {
+		_, _, err := LoadTrustedRoot(fifoPath)
+		return err
+	})
 }
