@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -147,5 +151,73 @@ func TestRunCLIErrorHintFormatting(t *testing.T) {
 	writeCLIError(&stderr, errors.New("plain failure"))
 	if !strings.Contains(stderr.String(), "Error: plain failure\n\nTry: ") {
 		t.Fatalf("plain error stderr = %q, want fallback Try hint", stderr.String())
+	}
+}
+
+func TestStrictFlagParsingForHostSubcommands(t *testing.T) {
+	hosttest.New(t)
+
+	// Place aged helper directories so any unintended prune execution would
+	// remove the oldest entries.
+	oldTime := time.Now().Add(-48 * time.Hour)
+	agedDirs := make([]string, 0, 4)
+	for _, ver := range []string{"0.0.1", "0.0.2", "0.0.3", "0.0.4"} {
+		dir := filepath.Join(paths.BinDir(), ver)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+		agedDirs = append(agedDirs, dir)
+	}
+
+	cases := []struct {
+		name string
+		run  func([]string) error
+		bad  [][]string
+	}{
+		{
+			name: "ls",
+			run:  runLs,
+			bad:  [][]string{{"--help"}, {"--bogus"}, {"--json", "extra"}, {"extra"}},
+		},
+		{
+			name: "doctor",
+			run:  runDoctor,
+			bad:  [][]string{{"--help"}, {"--bogus"}, {"--json", "extra"}, {"extra"}},
+		},
+		{
+			name: "wall probe",
+			run:  runWall,
+			bad:  [][]string{{"probe", "--help"}, {"probe", "--bogus"}, {"probe", "--json", "extra"}, {"probe", "extra"}},
+		},
+		{
+			name: "restore",
+			run:  runRestore,
+			bad:  [][]string{{"--help"}, {"--dry-run"}, {"--bogus"}, {"--all", "extra"}, {"extra"}},
+		},
+		{
+			name: "prune",
+			run:  runPrune,
+			bad:  [][]string{{"--help"}, {"--dry-run"}, {"--json"}, {"--bogus"}, {"extra"}},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, args := range tc.bad {
+			err := tc.run(args)
+			var pe *proto.Error
+			if !errors.As(err, &pe) || pe.Code != "usage" || pe.Hint == "" {
+				t.Errorf("%s(%v) = %v, want usage *proto.Error with hint", tc.name, args, err)
+			}
+		}
+	}
+
+	// Confirm rejected prune flags did not delete any aged helper directory.
+	for _, dir := range agedDirs {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("rejected prune deleted %s: %v", dir, err)
+		}
 	}
 }

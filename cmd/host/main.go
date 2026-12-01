@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,7 +22,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supervisor"
 	"github.com/iamlakshya/simstim/internal/version"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 const usage = `%[1]s keeps agent sessions alive on this host. The client runs it over SSH.
@@ -207,11 +205,15 @@ func runPullBundle(args []string) error {
 }
 
 func runLs(args []string) error {
+	flags, err := parseFlagsOnly("ls", args, fmt.Sprintf("run %s ls [--json]", brand.HostBinary), "--json")
+	if err != nil {
+		return err
+	}
 	list, err := host.List()
 	if err != nil {
 		return err
 	}
-	if hasFlag(args, "--json") {
+	if flags["--json"] {
 		return printJSON(list)
 	}
 	for _, s := range list {
@@ -352,20 +354,13 @@ func runRm(args []string) error {
 	return nil
 }
 
-func formatWallProbeStatus(ok bool, version, reason string) (mark, detail string) {
-	if !ok {
-		return "✕", reason
-	}
-	detail = "ready"
-	if version != "" {
-		detail += " (" + version + ")"
-	}
-	return "✓", detail
-}
-
 func runDoctor(args []string) error {
+	flags, err := parseFlagsOnly("doctor", args, fmt.Sprintf("run %s doctor [--json]", brand.HostBinary), "--json")
+	if err != nil {
+		return err
+	}
 	d := host.Doctor()
-	if hasFlag(args, "--json") {
+	if flags["--json"] {
 		return printJSON(d)
 	}
 	fmt.Printf("%s %s on %s (%s, %s/%s)\n", brand.HostBinary, d.Version, d.Hostname, d.Distro, d.OS, d.Arch)
@@ -401,33 +396,6 @@ func runDoctor(args []string) error {
 	return nil
 }
 
-func runWall(args []string) error {
-	usageErr := host.UserError("usage",
-		fmt.Sprintf("usage: %s wall <probe [--json] | install <gvisor|microvm|firecracker>>", brand.HostBinary),
-		fmt.Sprintf("run %s wall probe or %s wall install microvm", brand.HostBinary, brand.HostBinary))
-	if len(args) == 0 {
-		return usageErr
-	}
-	if args[0] == "install" {
-		return runWallInstall(args[1:])
-	}
-	if args[0] != "probe" {
-		return usageErr
-	}
-	probes := wall.ProbeDrivers(context.Background(), host.AllWallDrivers())
-	if hasFlag(args[1:], "--json") {
-		return printJSON(wall.ToAPIProbes(probes))
-	}
-	for _, p := range probes {
-		mark, detail := formatWallProbeStatus(p.OK, p.Version, p.Reason)
-		fmt.Printf("  %s %-10s %-8s %s\n", mark, p.Driver, p.Level, detail)
-		if !p.OK && p.Fix != "" {
-			fmt.Printf("    Try: %s\n", p.Fix)
-		}
-	}
-	return nil
-}
-
 func runHook(args []string) error {
 	if len(args) >= 1 {
 		host.RunHook(args[0], args[1:])
@@ -436,12 +404,16 @@ func runHook(args []string) error {
 }
 
 func runRestore(args []string) error {
+	flags, err := parseFlagsOnly("restore", args, fmt.Sprintf("run %s restore [--all] [--json]", brand.HostBinary), "--all", "--json")
+	if err != nil {
+		return err
+	}
 	// Restore starts sessions again: not from inside a session.
 	if err := host.CheckCaller(); err != nil {
 		return err
 	}
-	res := host.Restore(hasFlag(args, "--all"))
-	if hasFlag(args, "--json") {
+	res := host.Restore(flags["--all"])
+	if flags["--json"] {
 		return printJSON(res)
 	}
 	for _, r := range res {
@@ -450,7 +422,10 @@ func runRestore(args []string) error {
 	return nil
 }
 
-func runPrune([]string) error {
+func runPrune(args []string) error {
+	if _, err := parseFlagsOnly("prune", args, fmt.Sprintf("run %s prune", brand.HostBinary)); err != nil {
+		return err
+	}
 	removed, err := host.Prune()
 	if err != nil {
 		return err
@@ -477,8 +452,19 @@ func printUsage([]string) error {
 	return nil
 }
 
-func hasFlag(args []string, f string) bool {
-	return slices.Contains(args, f)
+func parseFlagsOnly(name string, args []string, hint string, allowed ...string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(allowed))
+	for _, a := range args {
+		if slices.Contains(allowed, a) {
+			seen[a] = true
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			return nil, host.UserError("usage", fmt.Sprintf("%s: unknown flag %q", name, a), hint)
+		}
+		return nil, host.UserError("usage", fmt.Sprintf("%s: unexpected argument %q", name, a), hint)
+	}
+	return seen, nil
 }
 
 func printJSON(v any) error {

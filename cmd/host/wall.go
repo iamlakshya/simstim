@@ -9,11 +9,54 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
+
+func formatWallProbeStatus(ok bool, version, reason string) (mark, detail string) {
+	if !ok {
+		return "✕", reason
+	}
+	detail = "ready"
+	if version != "" {
+		detail += " (" + version + ")"
+	}
+	return "✓", detail
+}
+
+func runWall(args []string) error {
+	usageErr := host.UserError("usage",
+		fmt.Sprintf("usage: %s wall <probe [--json] | install <gvisor|microvm|firecracker>>", brand.HostBinary),
+		fmt.Sprintf("run %s wall probe or %s wall install microvm", brand.HostBinary, brand.HostBinary))
+	if len(args) == 0 {
+		return usageErr
+	}
+	if args[0] == "install" {
+		return runWallInstall(args[1:])
+	}
+	if args[0] != "probe" {
+		return usageErr
+	}
+	flags, err := parseFlagsOnly("wall probe", args[1:], fmt.Sprintf("run %s wall probe [--json]", brand.HostBinary), "--json")
+	if err != nil {
+		return err
+	}
+	probes := wall.ProbeDrivers(context.Background(), host.AllWallDrivers())
+	if flags["--json"] {
+		return printJSON(wall.ToAPIProbes(probes))
+	}
+	for _, p := range probes {
+		mark, detail := formatWallProbeStatus(p.OK, p.Version, p.Reason)
+		fmt.Printf("  %s %-10s %-8s %s\n", mark, p.Driver, p.Level, detail)
+		if !p.OK && p.Fix != "" {
+			fmt.Printf("    Try: %s\n", p.Fix)
+		}
+	}
+	return nil
+}
 
 func runWallInstall(args []string) error {
 	if len(args) != 1 {
