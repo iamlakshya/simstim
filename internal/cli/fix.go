@@ -213,6 +213,8 @@ func fixHost(cmd *cobra.Command, conn *client.Conn, h client.Host, yes bool) err
 	return offerFixes(cmd.Context(), prompts(cmd), qHostFix, fixes, yes, func(ids []string) ([]api.Fix, error) {
 		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		return conn.HostFixes(actx, true, ids)
+		res, err := conn.HostFixes(actx, true, ids)
+		applyHostFixTarget(res, h.SSH)
+		return res, err
 	})
 }

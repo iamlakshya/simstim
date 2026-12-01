@@ -69,12 +69,12 @@ func hostTestCmd() *cobra.Command {
 
 func runHostTest(cmd *cobra.Command, hostArg string, reconnect bool, sampleCount int, showSamples, speed, asJSON bool) error {
 	ctx := cmd.Context()
-	h, err := client.FindHost(hostArg)
+	h, err := storeOf(cmd).FindHost(hostArg)
 	if err != nil {
 		return err
 	}
 	if reconnect {
-		(&client.SSH{Host: h}).ExitMaster(ctx)
+		client.NewSSH(ctx, h, false).ExitMaster(ctx)
 	}
 
 	start := time.Now()

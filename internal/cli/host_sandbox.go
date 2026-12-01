@@ -216,11 +216,44 @@ func nitroUnlocksMicroVMDisplay(p api.CapProbe, now, afterRoot string) bool {
 }
 
 func aclInstallCommand(distro string) string {
+	return pkgInstallCommand(distro, "acl")
+}
+
+func pkgInstallCommand(distro string, pkgs ...string) string {
 	low := strings.ToLower(distro)
-	if strings.Contains(low, "debian") || strings.Contains(low, "ubuntu") {
-		return "sudo apt install acl"
+	mapped := make([]string, len(pkgs))
+	for i, pkg := range pkgs {
+		mapped[i] = mapHostPackageName(low, pkg)
 	}
-	return "sudo dnf install -y acl"
+	joined := strings.Join(mapped, " ")
+	switch {
+	case strings.Contains(low, "debian"), strings.Contains(low, "ubuntu"):
+		return "sudo apt install " + joined
+	case strings.Contains(low, "alpine"):
+		return "sudo apk add " + joined
+	case strings.Contains(low, "arch"):
+		return "sudo pacman -S " + joined
+	case strings.Contains(low, "suse"):
+		return "sudo zypper install -y " + joined
+	default:
+		return "sudo dnf install -y " + joined
+	}
+}
+
+func mapHostPackageName(lowDistro, pkg string) string {
+	if pkg != "uidmap" {
+		return pkg
+	}
+	switch {
+	case strings.Contains(lowDistro, "debian"), strings.Contains(lowDistro, "ubuntu"):
+		return "uidmap"
+	case strings.Contains(lowDistro, "alpine"):
+		return "shadow-uidmap"
+	case strings.Contains(lowDistro, "arch"):
+		return "shadow"
+	default:
+		return "shadow-utils"
+	}
 }
 
 func printMicroVMLine(rows io.Writer, p api.CapProbe) {

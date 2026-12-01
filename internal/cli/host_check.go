@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -13,11 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider/lima"
-	"github.com/iamlakshya/simstim/internal/schema"
 )
-
-// The host commands that check a host or report on it: test, doctor,
-// restore, and the provider's start, stop and status.
 
 // hostRouteFunc resolves a host's SSH route from `ssh -G`. Tests may replace it.
 var hostRouteFunc = client.HostRoute
@@ -59,7 +54,7 @@ func hostDoctorCmd() *cobra.Command {
 				// With --json nothing is asked, so -y must answer for each fix.
 				return prompts(cmd).needs(qHostFix, "a yes for each fix")
 			}
-			h, err := client.FindHost(args[0])
+			h, err := storeOf(cmd).FindHost(args[0])
 			if err != nil {
 				return err
 			}
@@ -115,10 +110,17 @@ func collectHostDoctor(ctx context.Context, h client.Host) (client.HostInfo, *cl
 			conn.Close()
 			return client.HostInfo{}, nil, perr
 		}
-		d.Checks = append(d.Checks, sandboxProbeFailCheck(h.Name, perr))
+		d.Checks = append(d.Checks, hostProbeFailCheck("sandbox-probe", "sandbox probe", h.Name, perr))
 	}
-	sessions := appendAdvisoryDoctorChecks(ctx, conn, h, &d)
-	appendHostHealthReport(ctx, conn, h, &d, sessions)
+	sessions, sessionsErr := appendAdvisoryDoctorChecks(ctx, conn, h, &d)
+	if sessionsErr != nil && (errors.Is(sessionsErr, context.Canceled) || stopped(ctx)) {
+		conn.Close()
+		return client.HostInfo{}, nil, sessionsErr
+	}
+	if rtErr := appendHostHealthReport(ctx, conn, h, &d, d.Sandbox, sessions, sessionsErr, true); rtErr != nil && (errors.Is(rtErr, context.Canceled) || stopped(ctx)) {
+		conn.Close()
+		return client.HostInfo{}, nil, rtErr
+	}
 	return d, conn, nil
 }
 
@@ -127,7 +129,7 @@ func collectHostDoctor(ctx context.Context, h client.Host) (client.HostInfo, *cl
 // session and picks up updated group membership (such as joining kvm).
 func stopSSHMaster(ctx context.Context, h client.Host) {
 	if h.SSH != "" {
-		(&client.SSH{Host: h}).StopMaster(ctx)
+		client.NewSSH(ctx, h, false).StopMaster(ctx)
 	}
 }
 
@@ -158,7 +160,7 @@ func probeDoctorSandbox(ctx context.Context, conn *client.Conn, _ client.Host, d
 	return nil
 }
 
-func appendAdvisoryDoctorChecks(ctx context.Context, conn *client.Conn, h client.Host, d *client.HostInfo) []client.Session {
+func appendAdvisoryDoctorChecks(ctx context.Context, conn *client.Conn, h client.Host, d *client.HostInfo) ([]client.Session, error) {
 	rm := runtimeManifestFunc()
 	if pinChecks := client.RuntimePinChecksFromManifest(rm, time.Now()); len(pinChecks) > 0 {
 		filtered := make([]api.Check, 0, len(d.Checks)+len(pinChecks))
@@ -180,48 +182,84 @@ func appendAdvisoryDoctorChecks(ctx context.Context, conn *client.Conn, h client
 	defer cancel()
 	sessions, err := conn.Sessions(sctx)
 	if err != nil {
-		return nil
+		d.Checks = append(d.Checks, hostProbeFailCheck("sessions-probe", "sessions", h.Name, err))
+		return nil, err
 	}
 	if len(advisories) > 0 {
 		if check, ok := client.AdvisoryHealthCheck(sessions, advisories); ok {
 			d.Checks = append(d.Checks, check)
 		}
 	}
-	return sessions
+	return sessions, nil
 }
 
-func appendHostHealthReport(ctx context.Context, conn *client.Conn, h client.Host, d *client.HostInfo, sessions []client.Session) {
+func appendHostHealthReport(ctx context.Context, conn *client.Conn, h client.Host, d *client.HostInfo, probe *api.CapProbe, sessions []client.Session, sessionsErr error, recordChecks bool) error {
 	var rtStatus *api.RuntimeStatusResult
+	var rtErr error
 	if conn != nil && conn.HasFeature("runtime") {
 		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		if st, err := conn.RuntimeStatus(rctx); err == nil {
-			rtStatus = &st
-		}
+		st, err := conn.RuntimeStatus(rctx)
 		cancel()
+		if err == nil {
+			rtStatus = &st
+		} else {
+			rtErr = err
+			if recordChecks {
+				d.Checks = append(d.Checks, hostProbeFailCheck("runtime-status", "runtime status", h.Name, err))
+			}
+		}
 	}
+	st := client.StoreFromContext(ctx)
+	preserveCachedHealthItems(st, h.Name, d, sessionsErr != nil, rtErr != nil)
 	macBatt, macSleep := client.LocalMacHostPowerHealth(ctx, h)
 	d.Health = client.EvaluateHostHealth(client.HostHealthInput{
-		Host:          h,
-		Info:          d,
-		Probe:         d.Sandbox,
-		RuntimeStatus: rtStatus,
-		Sessions:      sessions,
-		Manifest:      runtimeManifestFunc(),
-		MacBattery:    macBatt,
-		MacSleepOn:    macSleep,
+		Host:            h,
+		Info:            d,
+		Probe:           probe,
+		RuntimeStatus:   rtStatus,
+		Sessions:        sessions,
+		SessionsUnknown: sessionsErr != nil,
+		RuntimeUnknown:  rtErr != nil,
+		Manifest:        runtimeManifestFunc(),
+		MacBattery:      macBatt,
+		MacSleepOn:      macSleep,
 	})
-	client.SaveHostHealth(h.Name, d.Drain, d.Health)
+	st.SaveHostHealth(h.Name, d.Drain, d.Health)
+	return rtErr
 }
 
-func sandboxProbeFailCheck(hostName string, err error) api.Check {
+func preserveCachedHealthItems(st *client.Store, hostName string, d *client.HostInfo, keepAdvisory, keepRuntimeMissing bool) {
+	if (!keepAdvisory && !keepRuntimeMissing) || d == nil {
+		return
+	}
+	cached, ok := st.LoadHealthCache()[hostName]
+	if !ok || len(cached.Health) == 0 {
+		return
+	}
+	have := make(map[string]bool, len(d.Health))
+	for _, h := range d.Health {
+		have[h.ID] = true
+	}
+	for _, h := range cached.Health {
+		if have[h.ID] {
+			continue
+		}
+		if (keepAdvisory && h.ID == "advisory") || (keepRuntimeMissing && h.ID == "runtime-missing") {
+			d.Health = append(d.Health, h)
+			have[h.ID] = true
+		}
+	}
+}
+
+func hostProbeFailCheck(id, name, hostName string, err error) api.Check {
 	r := describe(err, nil)
 	try := r.try
 	if try == "" || try == debugHint {
 		try = brand.Name + " host doctor " + client.ShellQuote(hostName)
 	}
 	return api.Check{
-		ID:     "sandbox-probe",
-		Name:   "sandbox probe",
+		ID:     id,
+		Name:   name,
 		OK:     false,
 		Detail: r.msg,
 		Fix:    try,
@@ -257,192 +295,18 @@ func hostFixesJSON(ctx context.Context, conn *client.Conn, h client.Host, d clie
 	if err != nil {
 		return err
 	}
+	applyHostFixTarget(fixes, h.SSH)
 	// A cancel that comes while the host lists its fixes sends no apply:
 	// no request goes after a cancel (Conn.Call).
 	res, err := applyAll(fixes, func(ids []string) ([]api.Fix, error) {
-		return conn.HostFixes(cctx, true, ids)
+		applied, aerr := conn.HostFixes(cctx, true, ids)
+		applyHostFixTarget(applied, h.SSH)
+		return applied, aerr
 	})
 	if err != nil {
 		return err
-	}
-	for i := range res {
-		// A command to run by hand names the host as the user reaches it.
-		res[i].Command = strings.ReplaceAll(res[i].Command, "<host>", h.SSH)
 	}
 	return writeJSON(ioFrom(ctx).Out, mapHostDoctor(d, res, true))
-}
-
-func hostRestoreCmd() *cobra.Command {
-	var all, asJSON bool
-	cmd := &cobra.Command{
-		Use:     "restore <host>",
-		Short:   "Start again the sessions that a host restart stopped",
-		Long:    "Starts again the sessions that a host restart stopped. The host also does this when it starts.",
-		Example: "  " + brand.Name + " host restore my-vps\n  " + brand.Name + " host restore my-vps --all --json",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
-			defer cancel()
-			conn, err := client.Dial(ctx, h, true)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			res, err := conn.Restore(ctx, all)
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				return printJSONCmd(cmd, schema.HostRestoreResult{
-					V:       schema.Version,
-					Host:    h.Name,
-					Results: mapRestoreItems(res),
-				})
-			}
-			if len(res) == 0 {
-				say(cmd, "Nothing to restore on %s.\n", h.Name)
-			}
-			printRestore(ioOf(cmd).Out, res)
-			return nil
-		},
-	}
-	addAll(cmd, &all, "also restart sessions that crashed without a host restart")
-	addJSON(cmd, &asJSON)
-	return cmd
-}
-
-func hostProviderCmd(action, short, long string) *cobra.Command {
-	var asJSON bool
-	cmd := &cobra.Command{
-		Use:     action + " <host>",
-		Short:   short,
-		Long:    long,
-		Example: "  " + brand.Name + " host " + action + " my-vps\n  " + brand.Name + " host " + action + " my-vps --json",
-		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
-			defer cancel()
-			if asJSON {
-				switch action {
-				case "start":
-					return hostStartJSON(ctx, h)
-				case "stop":
-					return hostStopJSON(ctx, h)
-				default:
-					return hostStatusJSON(ctx, h)
-				}
-			}
-			if h.Machine != nil {
-				return machineAction(ctx, h, action)
-			}
-			out, err := client.RunProvider(ctx, h, action)
-			if err != nil {
-				return err
-			}
-			if s := strings.TrimSpace(string(out)); s != "" {
-				outPrintf(cmd, "%s\n", s)
-			} else {
-				say(cmd, "%s: %s done.\n", h.Name, action)
-			}
-			return nil
-		},
-	}
-	addJSON(cmd, &asJSON)
-	return cmd
-}
-
-func hostStartJSON(ctx context.Context, h client.Host) error {
-	outW := ioFrom(ctx).Out
-	if h.Machine != nil {
-		if err := machineActionQuiet(ctx, h, "start"); err != nil {
-			return err
-		}
-		return writeJSON(outW, schema.HostStartResult{
-			V:        schema.Version,
-			Host:     h.Name,
-			Action:   "start",
-			State:    client.MachineRunning,
-			Provider: h.Machine.Provider,
-			ID:       h.Machine.ID,
-		})
-	}
-	out, err := client.RunProvider(ctx, h, "start")
-	if err != nil {
-		return err
-	}
-	return writeJSON(outW, schema.HostStartResult{
-		V:      schema.Version,
-		Host:   h.Name,
-		Action: "start",
-		Output: strings.TrimSpace(string(out)),
-	})
-}
-
-func hostStopJSON(ctx context.Context, h client.Host) error {
-	outW := ioFrom(ctx).Out
-	if h.Machine != nil {
-		if err := machineActionQuiet(ctx, h, "stop"); err != nil {
-			return err
-		}
-		return writeJSON(outW, schema.HostStopResult{
-			V:        schema.Version,
-			Host:     h.Name,
-			Action:   "stop",
-			State:    client.MachineStopped,
-			Provider: h.Machine.Provider,
-			ID:       h.Machine.ID,
-		})
-	}
-	out, err := client.RunProvider(ctx, h, "stop")
-	if err != nil {
-		return err
-	}
-	return writeJSON(outW, schema.HostStopResult{
-		V:      schema.Version,
-		Host:   h.Name,
-		Action: "stop",
-		Output: strings.TrimSpace(string(out)),
-	})
-}
-
-// hostStatusJSON prints whether h runs, for scripts: the state of a machine
-// that `host create` made, or what the provider script printed.
-func hostStatusJSON(ctx context.Context, h client.Host) error {
-	outW := ioFrom(ctx).Out
-	if h.Machine != nil {
-		lc, err := client.OpenMachineContext(ctx, h)
-		if err != nil {
-			return err
-		}
-		st, err := lc.Status(ctx)
-		if err != nil {
-			return err
-		}
-		return writeJSON(outW, schema.HostStatusResult{
-			V:        schema.Version,
-			Host:     h.Name,
-			ID:       h.Machine.ID,
-			Provider: h.Machine.Provider,
-			State:    st,
-		})
-	}
-	out, err := client.RunProvider(ctx, h, "status")
-	if err != nil {
-		return err
-	}
-	return writeJSON(outW, schema.HostStatusResult{
-		V:      schema.Version,
-		Host:   h.Name,
-		Output: strings.TrimSpace(string(out)),
-	})
 }
 
 // machineChecks run provider-specific security checks on this computer.

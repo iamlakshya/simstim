@@ -16,15 +16,17 @@ const hostClockSkewLimit = 5 * time.Minute
 // HostHealthInput holds the host-reported and laptop-side data used to build a
 // host's complete health report (isolation spec 14.11.1).
 type HostHealthInput struct {
-	Host          Host
-	Info          *HostInfo
-	Probe         *api.CapProbe
-	RuntimeStatus *api.RuntimeStatusResult
-	Sessions      []Session
-	Manifest      api.RuntimeManifest
-	Now           time.Time
-	MacBattery    bool
-	MacSleepOn    bool
+	Host            Host
+	Info            *HostInfo
+	Probe           *api.CapProbe
+	RuntimeStatus   *api.RuntimeStatusResult
+	Sessions        []Session
+	SessionsUnknown bool
+	RuntimeUnknown  bool
+	Manifest        api.RuntimeManifest
+	Now             time.Time
+	MacBattery      bool
+	MacSleepOn      bool
 }
 
 // EvaluateHostHealth merges host-reported health items with laptop-side checks
@@ -72,8 +74,10 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 	if h, ok := evalLevelDriftHealth(in.Host, in.Info, in.Probe); ok {
 		set(h)
 	}
-	if h, ok := evalRuntimeMissingHealth(in.Host, in.Info, in.Probe, in.RuntimeStatus, manifest); ok {
-		set(h)
+	if !in.RuntimeUnknown {
+		if h, ok := evalRuntimeMissingHealth(in.Host, in.Info, in.Probe, in.RuntimeStatus, manifest); ok {
+			set(h)
+		}
 	}
 	// Evaluate runtime-eol against the client's release manifest so an updated
 	// laptop manifest wins over an older host binary's compiled-in pin table.
@@ -82,10 +86,12 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 	} else {
 		delete(byID, "runtime-eol")
 	}
-	if h, ok := evalAdvisoryHealth(in.Sessions, AdvisoriesFromManifest(manifest)); ok {
-		set(h)
-	} else {
-		delete(byID, "advisory")
+	if !in.SessionsUnknown {
+		if h, ok := evalAdvisoryHealth(in.Sessions, AdvisoriesFromManifest(manifest)); ok {
+			set(h)
+		} else {
+			delete(byID, "advisory")
+		}
 	}
 	if h, ok := evalClockHealth(in.Info, now); ok {
 		set(h)

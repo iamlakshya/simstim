@@ -27,7 +27,7 @@ func hostShowCmd() *cobra.Command {
 		Example: "  " + brand.Name + " host show my-vps\n  " + brand.Name + " host show my-vps --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
+			h, err := storeOf(cmd).FindHost(args[0])
 			if err != nil {
 				return err
 			}
@@ -43,13 +43,17 @@ func hostShowCmd() *cobra.Command {
 }
 
 type hostShowState struct {
-	reachable    bool
-	dialErr      error
-	info         *client.HostInfo
-	hasSandbox   bool
-	sandbox      *api.CapProbe
-	sandboxErr   error
-	sessionCount int
+	reachable     bool
+	dialErr       error
+	info          *client.HostInfo
+	doctorErr     error
+	hasSandbox    bool
+	sandbox       *api.CapProbe
+	sandboxErr    error
+	sessionsKnown bool
+	sessionsErr   error
+	runtimeErr    error
+	sessionCount  int
 }
 
 func fetchHostShow(ctx context.Context, h client.Host) (hostShowState, error) {
@@ -87,11 +91,20 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 		// The launcher does not ask for agent_checks, so host show omits them too (cli-spec 11.2, rule 4).
 		d.AgentChecks = nil
 		st.info = &d
+	} else if errors.Is(err, context.Canceled) || stopped(ctx) {
+		return st, err
+	} else {
+		st.doctorErr = err
 	}
 	var sessions []client.Session
 	if list, err := conn.Sessions(dctx); err == nil {
 		sessions = list
+		st.sessionsKnown = true
 		st.sessionCount = len(list)
+	} else if errors.Is(err, context.Canceled) || stopped(ctx) {
+		return st, err
+	} else {
+		st.sessionsErr = err
 	}
 	st.hasSandbox = conn.HasFeature("sandbox")
 	if st.hasSandbox {
@@ -106,26 +119,12 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 		}
 	}
 	if st.info != nil {
-		var rtStatus *api.RuntimeStatusResult
-		if conn.HasFeature("runtime") {
-			rctx, cancel := context.WithTimeout(dctx, 5*time.Second)
-			if rt, err := conn.RuntimeStatus(rctx); err == nil {
-				rtStatus = &rt
+		if rtErr := appendHostHealthReport(dctx, conn, h, st.info, st.sandbox, sessions, st.sessionsErr, false); rtErr != nil {
+			if errors.Is(rtErr, context.Canceled) || stopped(ctx) {
+				return st, rtErr
 			}
-			cancel()
+			st.runtimeErr = rtErr
 		}
-		macBatt, macSleep := client.LocalMacHostPowerHealth(dctx, h)
-		st.info.Health = client.EvaluateHostHealth(client.HostHealthInput{
-			Host:          h,
-			Info:          st.info,
-			Probe:         st.sandbox,
-			RuntimeStatus: rtStatus,
-			Sessions:      sessions,
-			Manifest:      runtimeManifestFunc(),
-			MacBattery:    macBatt,
-			MacSleepOn:    macSleep,
-		})
-		client.SaveHostHealth(h.Name, st.info.Drain, st.info.Health)
 	}
 	return st, nil
 }
@@ -133,7 +132,16 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 func renderHostShow(cmd *cobra.Command, h client.Host, st hostShowState, asJSON bool) error {
 	ios := ioOf(cmd)
 	if asJSON {
-		return showHostJSON(ios.Out, h, st.reachable, st.dialErr, st.info, st.sandbox, st.sandboxErr, st.sessionCount)
+		if st.doctorErr != nil {
+			note(cmd, "host_info_failed", fmt.Sprintf("could not inspect %s: %s", h.Name, describe(st.doctorErr, nil).msg))
+		}
+		if st.sessionsErr != nil {
+			note(cmd, "sessions_failed", fmt.Sprintf("could not list sessions on %s: %s", h.Name, describe(st.sessionsErr, nil).msg))
+		}
+		if st.runtimeErr != nil {
+			note(cmd, "runtime_status_failed", fmt.Sprintf("could not inspect runtime files on %s: %s", h.Name, describe(st.runtimeErr, nil).msg))
+		}
+		return showHostJSON(ios.Out, h, st)
 	}
 	det := client.BuildHostDetails(h, st.info, st.sessionCount)
 	printHostDetails(ios.Out, det)
@@ -151,6 +159,21 @@ func renderHostShow(cmd *cobra.Command, h client.Host, st hostShowState, asJSON 
 		}
 		fmt.Fprintf(ios.ErrOut, "Try: %s\n", try)
 		return nil
+	}
+	if st.doctorErr != nil {
+		r := describe(st.doctorErr, nil)
+		fmt.Fprintf(ios.Out, "\nHost info failed: %s\n", r.msg)
+		try := r.try
+		if try == "" || try == debugHint {
+			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
+		}
+		fmt.Fprintf(ios.ErrOut, "Try: %s\n", try)
+	}
+	if st.sessionsErr != nil {
+		fmt.Fprintf(ios.ErrOut, "Warning: could not list sessions on %s: %s\n", h.Name, describe(st.sessionsErr, nil).msg)
+	}
+	if st.runtimeErr != nil {
+		fmt.Fprintf(ios.ErrOut, "Warning: could not inspect runtime files on %s: %s\n", h.Name, describe(st.runtimeErr, nil).msg)
 	}
 	if st.info != nil {
 		printHostHealthSection(ios.Out, ios.ErrOut, h.Name, st.info.Health)
@@ -207,14 +230,10 @@ func printMissingHostPackages(rows, hints io.Writer, p api.CapProbe) {
 		return
 	}
 	fmt.Fprintf(rows, "\nOptional host packages missing: %s\n", strings.Join(pkgs, ", "))
-	if nitroNeedsACL && !p.KVM.Present {
-		fmt.Fprintf(hints, "  Try: %s\n", aclInstallCommand(p.Distro))
-		return
-	}
-	fmt.Fprintf(hints, "  Try: sudo apt install %s\n", strings.Join(pkgs, " "))
+	fmt.Fprintf(hints, "  Try: %s\n", pkgInstallCommand(p.Distro, pkgs...))
 }
 
-func showHostJSON(w io.Writer, h client.Host, reachable bool, dialErr error, info *client.HostInfo, sandbox *api.CapProbe, sandboxErr error, sessionCount int) error {
+func showHostJSON(w io.Writer, h client.Host, st hostShowState) error {
 	base := mapHost(h)
 	obj := schema.HostShow{
 		V:          schema.Version,
@@ -227,7 +246,7 @@ func showHostJSON(w io.Writer, h client.Host, reachable bool, dialErr error, inf
 		Place:      base.Place,
 		Prepared:   base.Prepared,
 		Provider:   base.Provider,
-		Reachable:  reachable,
+		Reachable:  st.reachable,
 		Repos:      base.Repos,
 		Secrets:    base.Secrets,
 		SSH:        base.SSH,
@@ -235,8 +254,8 @@ func showHostJSON(w io.Writer, h client.Host, reachable bool, dialErr error, inf
 		Trusted:    h.Trusted,
 		WallFloor:  base.WallFloor,
 	}
-	if !reachable && dialErr != nil {
-		r := describe(dialErr, nil)
+	if !st.reachable && st.dialErr != nil {
+		r := describe(st.dialErr, nil)
 		obj.Error = r.msg
 		try := r.try
 		if try == "" || try == debugHint {
@@ -244,17 +263,27 @@ func showHostJSON(w io.Writer, h client.Host, reachable bool, dialErr error, inf
 		}
 		obj.Try = try
 	} else {
-		count := sessionCount
-		obj.SessionCount = &count
-		if info != nil {
-			cp := *info
+		if st.sessionsKnown {
+			count := st.sessionCount
+			obj.SessionCount = &count
+		}
+		if st.info != nil {
+			cp := *st.info
 			cp.AgentChecks = nil
 			obj.Info = mapHostInfo(&cp)
+		} else if st.doctorErr != nil {
+			r := describe(st.doctorErr, nil)
+			obj.Error = r.msg
+			try := r.try
+			if try == "" || try == debugHint {
+				try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
+			}
+			obj.Try = try
 		}
-		if sandbox != nil {
-			obj.Sandbox = mapSandboxProbe(sandbox)
-		} else if sandboxErr != nil {
-			r := describe(sandboxErr, nil)
+		if st.sandbox != nil {
+			obj.Sandbox = mapSandboxProbe(st.sandbox)
+		} else if st.sandboxErr != nil {
+			r := describe(st.sandboxErr, nil)
 			obj.SandboxError = r.msg
 		}
 	}

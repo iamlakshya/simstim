@@ -607,3 +607,51 @@ func TestUpgradeRuntimeOnUseSkipsDownloadWhenHostDraining(t *testing.T) {
 		t.Fatalf("downloaded %d file(s) despite host draining", hits.Load())
 	}
 }
+
+func TestEvaluateHostHealthPreservesAdvisoryWhenSessionsUnknown(t *testing.T) {
+	adv := api.Health{
+		ID:       "advisory",
+		Severity: api.HealthWarn,
+		Text:     "running sessions exposed to known advisories: web (CVE-2099-0001)",
+		Try:      "end the exposed sessions when idle and start new ones",
+	}
+	info := &HostInfo{Health: []api.Health{adv}}
+	kept := EvaluateHostHealth(HostHealthInput{
+		Host:            Host{Name: "box"},
+		Info:            info,
+		SessionsUnknown: true,
+		Now:             time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+	})
+	found := false
+	for _, h := range kept {
+		if h.ID == "advisory" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("EvaluateHostHealth(SessionsUnknown=true) dropped advisory: %+v", kept)
+	}
+
+	cleared := EvaluateHostHealth(HostHealthInput{
+		Host:            Host{Name: "box"},
+		Info:            info,
+		SessionsUnknown: false,
+		Now:             time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+	})
+	for _, h := range cleared {
+		if h.ID == "advisory" {
+			t.Fatalf("EvaluateHostHealth(SessionsUnknown=false, Sessions=nil) kept stale advisory: %+v", cleared)
+		}
+	}
+
+	// Verify Store-scoped health cache isolation.
+	stA := NewStore(Roots{CacheDir: filepath.Join(t.TempDir(), "a")})
+	stB := NewStore(Roots{CacheDir: filepath.Join(t.TempDir(), "b")})
+	stA.SaveHostHealth("box", nil, []api.Health{adv})
+	if got := stA.LoadHealthCache()["box"].Health; len(got) != 1 || got[0].ID != "advisory" {
+		t.Fatalf("stA health cache = %+v, want advisory", got)
+	}
+	if got := stB.LoadHealthCache()["box"].Health; len(got) != 0 {
+		t.Fatalf("stB health cache leaked from stA: %+v", got)
+	}
+}

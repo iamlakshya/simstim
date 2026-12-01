@@ -32,7 +32,7 @@ type CachedHostHealth struct {
 	Health   []api.Health `json:"health,omitempty"`
 }
 
-func healthCachePath() string { return filepath.Join(CacheDir(), "health.json") }
+func (s *Store) healthCachePath() string { return filepath.Join(s.CacheDir(), "health.json") }
 
 func loadHealthCacheStrict(p string) (map[string]CachedHostHealth, error) {
 	f, err := os.Open(p)
@@ -60,10 +60,10 @@ func loadHealthCacheStrict(p string) (map[string]CachedHostHealth, error) {
 	return out, nil
 }
 
-// LoadHealthCache returns the cached per-host health map, or an empty map when
-// absent or unreadable.
-func LoadHealthCache() map[string]CachedHostHealth {
-	out, err := loadHealthCacheStrict(healthCachePath())
+// LoadHealthCache returns the cached per-host health map under s, or an empty
+// map when absent or unreadable.
+func (s *Store) LoadHealthCache() map[string]CachedHostHealth {
+	out, err := loadHealthCacheStrict(s.healthCachePath())
 	if err != nil {
 		DebugLog().Debug("health cache unreadable", "err", err)
 		return map[string]CachedHostHealth{}
@@ -71,15 +71,22 @@ func LoadHealthCache() map[string]CachedHostHealth {
 	return out
 }
 
-// SaveHostHealth stores the latest observed health and drain state for hostName.
-func SaveHostHealth(hostName string, drain *api.DrainResult, items []api.Health) {
+// LoadHealthCache returns the cached per-host health map, or an empty map when
+// absent or unreadable.
+func LoadHealthCache() map[string]CachedHostHealth {
+	return DefaultStore().LoadHealthCache()
+}
+
+// SaveHostHealth stores the latest observed health and drain state for hostName
+// under s.
+func (s *Store) SaveHostHealth(hostName string, drain *api.DrainResult, items []api.Health) {
 	hostName = strings.TrimSpace(hostName)
 	if hostName == "" {
 		return
 	}
-	if err := updateHealthCache(func(cache map[string]CachedHostHealth) {
+	if err := s.updateHealthCache(func(cache map[string]CachedHostHealth) {
 		entry := CachedHostHealth{
-			At:     time.Now().UTC(),
+			At:     s.now().UTC(),
 			Health: CleanHealth(items),
 		}
 		if drain != nil && drain.Draining {
@@ -91,16 +98,21 @@ func SaveHostHealth(hostName string, drain *api.DrainResult, items []api.Health)
 	}
 }
 
-// UpdateCachedHostDrain updates the cached drain status for hostName after
-// `host set <host> drain=...` without discarding other cached warnings.
-func UpdateCachedHostDrain(hostName string, drain api.DrainResult) {
+// SaveHostHealth stores the latest observed health and drain state for hostName.
+func SaveHostHealth(hostName string, drain *api.DrainResult, items []api.Health) {
+	DefaultStore().SaveHostHealth(hostName, drain, items)
+}
+
+// UpdateCachedHostDrain updates the cached drain status for hostName under s
+// without discarding other cached warnings.
+func (s *Store) UpdateCachedHostDrain(hostName string, drain api.DrainResult) {
 	hostName = strings.TrimSpace(hostName)
 	if hostName == "" {
 		return
 	}
-	if err := updateHealthCache(func(cache map[string]CachedHostHealth) {
+	if err := s.updateHealthCache(func(cache map[string]CachedHostHealth) {
 		entry := cache[hostName]
-		entry.At = time.Now().UTC()
+		entry.At = s.now().UTC()
 		var filtered []api.Health
 		for _, h := range entry.Health {
 			if h.ID != "drain" {
@@ -125,11 +137,17 @@ func UpdateCachedHostDrain(hostName string, drain api.DrainResult) {
 	}
 }
 
-func updateHealthCache(edit func(map[string]CachedHostHealth)) error {
+// UpdateCachedHostDrain updates the cached drain status for hostName after
+// `host set <host> drain=...` without discarding other cached warnings.
+func UpdateCachedHostDrain(hostName string, drain api.DrainResult) {
+	DefaultStore().UpdateCachedHostDrain(hostName, drain)
+}
+
+func (s *Store) updateHealthCache(edit func(map[string]CachedHostHealth)) error {
 	healthCacheMu.Lock()
 	defer healthCacheMu.Unlock()
 
-	p := healthCachePath()
+	p := s.healthCachePath()
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", dir, err)
