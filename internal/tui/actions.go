@@ -380,43 +380,33 @@ func (m *Model) deleteSession(host string, s client.Session) tea.Cmd {
 	if !h.online() {
 		return m.toastErr(offlineErr(h))
 	}
-	id, c, be, settings := s.ID, h.conn, m.be, m.settings
+	id, c, be, eng, hostCfg, settings := s.ID, h.conn, m.be, m.eng, h.host, m.settings
 	return m.bgCmd(func(ctx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		res, err := c.DeleteNamed(cctx, id, s.Name)
 		var hookFails []client.HookFailure
-		if err == nil && len(settings.Hooks) > 0 {
-			if runner, ok := be.(laptopHookRunner); ok {
-				ev := client.BuildHookEvent(client.HookInput{
-					Event:   client.LaptopHookRm,
-					Host:    host,
-					Session: client.HookSession(s),
-				})
-				hookFails = append(hookFails, runner.RunLaptopHooks(cctx, settings, ev)...)
-				for _, cs := range res.Sessions {
-					if cs.ID == s.ID {
-						continue
-					}
-					cev := client.BuildHookEvent(client.HookInput{
-						Event:   client.LaptopHookRm,
-						Host:    host,
-						Session: client.HookSession(cs),
-					})
-					hookFails = append(hookFails, runner.RunLaptopHooks(cctx, settings, cev)...)
-				}
-			}
-		}
+		sctx := withTUIHookSink(cctx, be, &hookFails)
+		sCopy := settings
+		delRes, err := eng.DeleteSession(sctx, engine.DeleteSessionRequest{
+			Host:     hostCfg,
+			Conn:     tuiConnAdapter{c: c},
+			Session:  s,
+			Settings: &sCopy,
+		})
+		res := delRes.Result
 		ok := fmt.Sprintf("Deleted %s on %s.", client.CleanLine(s.Name), client.CleanLine(host))
+		if delRes.MachineDestroyed && hostCfg.Machine != nil {
+			ok += fmt.Sprintf(" Destroyed %s machine %s and forgot %s.", client.CleanLine(hostCfg.Machine.Provider), client.CleanLine(hostCfg.Machine.ID), client.CleanLine(host))
+		}
 		note, hint := client.WorktreeNote(host, res)
 		if note != "" {
 			ok += " " + sentence(note)
 		}
 		if hint != "" {
 			// An error kept the worktree: a warning, with what to try.
-			return opDoneMsg{host: host, warn: ok, hint: hint, err: err, drop: id, hookFails: hookFails}
+			return opDoneMsg{host: host, warn: ok, hint: hint, err: err, drop: id, removeHost: delRes.MachineDestroyed, hookFails: hookFails}
 		}
-		return opDoneMsg{host: host, ok: ok, err: err, drop: id, hookFails: hookFails}
+		return opDoneMsg{host: host, ok: ok, err: err, drop: id, removeHost: delRes.MachineDestroyed, hookFails: hookFails}
 	})
 }
 

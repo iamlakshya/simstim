@@ -19,7 +19,9 @@ func (m *Model) onOpDone(msg opDoneMsg) tea.Cmd {
 	case msg.ok != "":
 		cmd = m.toast(toastSuccess, msg.ok)
 	}
-	if h := m.hostByName(msg.host); h != nil {
+	if msg.err == nil && msg.removeHost {
+		cmd = tea.Batch(cmd, m.removeHost(msg.host))
+	} else if h := m.hostByName(msg.host); h != nil {
 		h.changes++
 		if msg.err == nil && msg.drop != "" {
 			h.sessions = slices.DeleteFunc(h.sessions, func(s client.Session) bool { return s.ID == msg.drop })

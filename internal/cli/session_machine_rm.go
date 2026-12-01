@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -13,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // rollbackSessionMachine destroys a per-session machine created during a
@@ -67,20 +67,8 @@ func destroyMachineIgnoringMissing(ctx context.Context, lc client.Lifecycle) err
 // destroySessionMachine destroys h's provider machine (treating an already-gone
 // machine as success) and forgets h from hosts.toml (spec 21.8 step 9).
 func destroySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Host) error {
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-	defer cancel()
-	lc, err := client.OpenMachineContext(dctx, h)
-	if err != nil {
+	if err := appFromContext(ctx).engine.DestroySessionMachine(ctx, h); err != nil {
 		return err
-	}
-	if err := destroyMachineIgnoringMissing(dctx, lc); err != nil {
-		return err
-	}
-	if err := client.StoreFromContext(dctx).ForgetHost(dctx, h.Name); err != nil {
-		var ue *client.UserError
-		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
-			return err
-		}
 	}
 	if !jsonOn(cmd) {
 		say(cmd, "Destroyed %s machine %s and forgot %s.\n", shown(h.Machine.Provider), shown(h.Machine.ID), shown(h.Name))
@@ -89,25 +77,8 @@ func destroySessionMachine(ctx context.Context, cmd *cobra.Command, h client.Hos
 }
 
 func sessionMachineOwnerID(st *client.Store, h client.Host) string {
-	if !h.IsSessionMachine() {
-		return ""
-	}
-	if id := strings.TrimSpace(h.Machine.SessionID); id != "" {
-		return id
-	}
-	return st.LoadSessionMachineOwner(h.Name)
+	return engine.SessionMachineOwnerID(st, h)
 }
-
-func sessionMachineOwnsSession(st *client.Store, h client.Host, s *client.Session) bool {
-	if !h.IsSessionMachine() || s == nil {
-		return false
-	}
-	if id := sessionMachineOwnerID(st, h); id != "" {
-		return s.ID == id
-	}
-	return s.Name == h.Machine.Session
-}
-
 func isMachineGoneError(err error) bool {
 	var ue *client.UserError
 	return errors.As(err, &ue) && ue.Code == "machine_gone"

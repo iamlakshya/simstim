@@ -10,6 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // rm deletes a session (docs/contributing/cli-spec.md 9.5). It asks first
@@ -96,43 +97,18 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 		}
 		// The host deletes only while the name is the one confirmed.
 		beforeDelete(f)
-		res, err := f.conn.DeleteNamed(dctx, f.s.ID, f.s.Name)
+		delRes, err := appFromContext(dctx).engine.DeleteSession(withHookCommand(dctx, cmd), engine.DeleteSessionRequest{
+			Host:    f.host,
+			Conn:    f.conn,
+			Session: *f.s,
+		})
 		if err != nil {
 			return err
 		}
-		st := client.StoreFromContext(ctx)
-		removedIDs := make([]string, 0, 1+len(res.Sessions))
-		removedIDs = append(removedIDs, f.s.ID)
-		_ = client.ForgetFolderSessionsByID(f.host.Name, f.s.ID)
-		stopSessionSync(dctx, f.host.Name, f.s.ID)
-		for _, cs := range res.Sessions {
-			removedIDs = append(removedIDs, cs.ID)
-			_ = client.ForgetFolderSessionsByID(f.host.Name, cs.ID)
-			stopSessionSync(dctx, f.host.Name, cs.ID)
+		if delRes.MachineDestroyed && !jsonOn(cmd) {
+			say(cmd, "Destroyed %s machine %s and forgot %s.\n", shown(f.host.Machine.Provider), shown(f.host.Machine.ID), shown(f.host.Name))
 		}
-		st.ForgetSessions(f.host.Name, removedIDs)
-		if f.host.IsSessionMachine() && sessionMachineOwnsSession(st, f.host, f.s) {
-			f.conn.Close()
-			if err := destroySessionMachine(dctx, cmd, f.host); err != nil {
-				return err
-			}
-		}
-		fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
-			Event:   client.LaptopHookRm,
-			Host:    f.host.Name,
-			Session: client.HookSession(*f.s),
-		})
-		for _, cs := range res.Sessions {
-			if cs.ID == f.s.ID {
-				continue
-			}
-			fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
-				Event:   client.LaptopHookRm,
-				Host:    f.host.Name,
-				Session: client.HookSession(cs),
-			})
-		}
-		return printRemoveSessionOutput(cmd, f, res)
+		return printRemoveSessionOutput(cmd, f, delRes.Result)
 	})
 	if err != nil && a.host.IsSessionMachine() && isMachineGoneError(err) {
 		return rmGoneSessionMachine(cmd.Context(), cmd, a, yes)

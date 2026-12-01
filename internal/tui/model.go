@@ -257,10 +257,11 @@ func (m *Model) Init() tea.Cmd {
 type (
 	previewTickMsg struct{ seq int }
 	opDoneMsg      struct {
-		host string
-		ok   string
-		err  error
-		drop string // a session to take off the list
+		host       string
+		ok         string
+		err        error
+		drop       string // a session to take off the list
+		removeHost bool   // remove host from the launcher (destroyed per-session machine)
 		// warn, when set, replaces ok: the operation worked, with a
 		// problem that hint says how to fix.
 		warn, hint string

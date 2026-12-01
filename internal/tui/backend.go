@@ -400,6 +400,10 @@ func (a tuiConnAdapter) Sessions(ctx context.Context) ([]client.Session, error) 
 	return a.c.Sessions(ctx)
 }
 
+func (a tuiConnAdapter) DeleteNamed(ctx context.Context, id, name string) (client.DeleteResult, error) {
+	return a.c.DeleteNamed(ctx, id, name)
+}
+
 func (a tuiConnAdapter) Close() { a.c.Close() }
 
 func (a tuiConnAdapter) RawClientConn() *client.Conn {
