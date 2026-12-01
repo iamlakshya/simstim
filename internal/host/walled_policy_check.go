@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
@@ -22,7 +23,15 @@ func CheckPolicyManifest(m *Manifest, a api.PolicyCheckArgs) api.PolicyDecision 
 	if agent == "" && m != nil {
 		agent = m.Agent.Kind
 	}
-	pol := mergedPolicyForManifest(m)
+	pol, err := mergedPolicyForManifest(m)
+	if err != nil {
+		return api.PolicyDecision{
+			Action: "deny",
+			Door:   door,
+			Target: a.Target,
+			Reason: "policy layers could not be merged: " + err.Error(),
+		}
+	}
 	if pol == nil && m != nil && m.Wall != nil {
 		pol = &api.Policy{
 			Sandbox: api.LayerSandbox{Wall: m.Wall.Level, Preset: m.Wall.Preset, Profile: m.Wall.Profile},
@@ -43,8 +52,8 @@ func EnrichPolicyDecision(dec api.PolicyDecision, m *Manifest) api.PolicyDecisio
 	if m == nil {
 		return dec
 	}
-	pol := mergedPolicyForManifest(m)
-	if pol == nil {
+	pol, err := mergedPolicyForManifest(m)
+	if err != nil || pol == nil {
 		return dec
 	}
 	if dec.Door != string(api.DoorNet) && dec.Door != string(api.DoorPush) {
@@ -114,8 +123,8 @@ func PolicyAllowedPorts(m *Manifest) []int {
 	if m == nil {
 		return nil
 	}
-	pol := mergedPolicyForManifest(m)
-	if pol == nil {
+	pol, err := mergedPolicyForManifest(m)
+	if err != nil || pol == nil {
 		return nil
 	}
 	now := time.Now()
@@ -187,34 +196,64 @@ func appendNonEgressRules(out []api.PolicyRule, pol *api.Policy) []api.PolicyRul
 	return out
 }
 
-func seedLayersFromWall(m *Manifest) []api.Layer {
+func seedLayersFromWall(m *Manifest) ([]api.Layer, error) {
 	if m == nil || m.Wall == nil {
-		return nil
+		return nil, nil
 	}
-	preset := m.Wall.Preset
-	if preset == "" {
-		preset = api.DefaultSandboxPreset
+	var cfg egress.Config
+	hasTOML := strings.TrimSpace(m.Wall.PolicyTOML) != ""
+	if hasTOML {
+		parsed, err := egress.ParsePolicy([]byte(m.Wall.PolicyTOML))
+		if err != nil {
+			return nil, UserError("bad_policy", "stored session policy could not be parsed: "+err.Error(), "Check the session policy before editing rules.")
+		}
+		cfg = parsed
+	}
+	preset := fallbackString(string(cfg.Sandbox.Preset), fallbackString(m.Wall.Preset, api.DefaultSandboxPreset))
+	pkgMgrs := fallbackString(cfg.Sandbox.PackageManagers, m.Wall.PackageManagers)
+	lan := cfg.Network.LAN
+	if lan == nil {
+		lan = m.Wall.NetworkLAN
 	}
 	nw := &api.LayerNetwork{
-		Unknown:       m.Wall.Unknown,
-		LAN:           m.Wall.NetworkLAN,
-		Hold:          m.Wall.Hold,
-		AskOpen:       m.Wall.AskOpen,
-		UploadBudget:  m.Wall.UploadBudget,
-		MinReleaseAge: m.Wall.MinReleaseAge,
+		Allow:         slices.Clone(cfg.Network.Allow),
+		Deny:          slices.Clone(cfg.Network.Deny),
+		Push:          slices.Clone(cfg.Network.Push),
+		LAN:           cloneBoolPtrHost(lan),
+		Unknown:       fallbackString(string(cfg.Network.Unknown), m.Wall.Unknown),
+		Hold:          fallbackString(cfg.Network.Hold, m.Wall.Hold),
+		AskOpen:       fallbackString(cfg.Network.AskOpen, m.Wall.AskOpen),
+		UploadBudget:  fallbackString(cfg.Network.UploadBudget, m.Wall.UploadBudget),
+		MinReleaseAge: fallbackString(cfg.Network.MinReleaseAge, m.Wall.MinReleaseAge),
+		ModelTools:    cloneModelToolsMap(cfg.Network.ModelTools),
 	}
-	if m.Wall.ModelBudget > 0 {
-		b := m.Wall.ModelBudget
+	modelBudget := cfg.Network.ModelBudget
+	if modelBudget <= 0 {
+		modelBudget = m.Wall.ModelBudget
+	}
+	if modelBudget > 0 {
+		b := modelBudget
 		nw.ModelBudget = &b
 	}
-	return []api.Layer{{
+	layer := api.Layer{
 		Kind: api.LayerAll,
 		Sandbox: &api.LayerSandbox{
 			Preset:          preset,
-			PackageManagers: m.Wall.PackageManagers,
+			PackageManagers: pkgMgrs,
 		},
 		Network: nw,
-	}}
+	}
+	if !cfg.Classifier.IsZero() {
+		clCfg := cfg.Classifier
+		layer.Classifier = layerClassifierFromConfig(&clCfg)
+	}
+	lockDenies := slices.Concat(cfg.Lock.Deny, cfg.Lock.Network.Deny)
+	if len(lockDenies) > 0 {
+		layer.Lock = &api.Lock{
+			Network: &api.LayerNetwork{Deny: lockDenies},
+		}
+	}
+	return []api.Layer{layer}, nil
 }
 
 func fallbackString(val, fallback string) string {

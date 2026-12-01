@@ -68,7 +68,11 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	policyTOML, liveLayers := s.snapshotPolicyForFork(ctx, &parentSnap)
+	policyTOML, liveLayers, perr := s.snapshotPolicyForFork(ctx, &parentSnap)
+	if perr != nil {
+		fail("bad_policy", "could not rebuild session policy for fork: "+perr.Error(), "Check the session policy layers before forking.")
+		return
+	}
 
 	cleanupUnfinished := func() {
 		for _, cid := range a.Children {
@@ -252,7 +256,7 @@ func (s *Supervisor) startFreezeRenewer(parentCtx context.Context, maxMS int) (s
 // snapshotPolicyForFork returns the parent's fork-safe PolicyTOML and (when
 // layered) cloned policy layers merged with active, non-once, non-expired
 // session-layer grants from the live egress process (isolation spec 6.5).
-func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Manifest) (string, []api.Layer) {
+func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Manifest) (string, []api.Layer, error) {
 	var snap api.PolicySnapshot
 	haveSnap := false
 	if s.egress != nil {
@@ -274,9 +278,13 @@ func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Man
 		}
 		tmp := *parent
 		tmp.Layers = liveLayers
-		return host.RebuildPolicyTOML(&tmp), liveLayers
+		tomlDoc, err := host.RebuildPolicyTOML(&tmp)
+		if err != nil {
+			return "", nil, err
+		}
+		return tomlDoc, liveLayers, nil
 	}
-	return snapshotLegacyPolicyTOML(parent.Wall, snap, haveSnap), nil
+	return snapshotLegacyPolicyTOML(parent.Wall, snap, haveSnap), nil, nil
 }
 
 func snapshotLegacyPolicyTOML(w *host.WallRecord, snap api.PolicySnapshot, haveSnap bool) string {

@@ -719,7 +719,10 @@ func TestForkClonesPolicyLayersExcludesOnceAndExpired(t *testing.T) {
 	}, now)
 	ApplyForkPolicyLayers(child, merged)
 
-	tomlDoc := RebuildPolicyTOML(child)
+	tomlDoc, err := RebuildPolicyTOML(child)
+	if err != nil {
+		t.Fatalf("RebuildPolicyTOML(child): %v", err)
+	}
 	for _, want := range []string{"locked.evil.example", "profile.allowed.example", "persist.session.example", "live.hold.example"} {
 		if !strings.Contains(tomlDoc, want) {
 			t.Errorf("rebuilt child PolicyTOML missing %q:\n%s", want, tomlDoc)

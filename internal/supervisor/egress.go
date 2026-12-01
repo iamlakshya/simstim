@@ -51,7 +51,12 @@ func (s *Supervisor) initEgress() error {
 		repoName = s.m.Wall.Repo
 		wsHost = s.m.Wall.WorkspaceHost
 		if len(s.m.Layers) > 0 {
-			policyTOML = host.RebuildPolicyTOML(s.m)
+			var rerr error
+			policyTOML, rerr = host.RebuildPolicyTOML(s.m)
+			if rerr != nil {
+				s.mu.Unlock()
+				return fmt.Errorf("supervisor: rebuild egress policy: %w", rerr)
+			}
 		} else {
 			policyTOML = s.m.Wall.PolicyTOML
 			if policyTOML == "" && (s.m.Wall.Preset != "" || s.m.Wall.NetworkLAN != nil) {

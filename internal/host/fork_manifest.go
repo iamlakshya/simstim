@@ -335,14 +335,14 @@ func ApplyForkPolicyLayers(m *Manifest, layers []api.Layer) {
 	}
 	filtered := CloneLayersForFork(layers, time.Now())
 	m.Layers = filtered
-	if pol, err := mergeHostLayers(filtered); err == nil {
+	if pol, err := mergeManifestLayers(m, filtered); err == nil {
 		m.Layers = pol.Layers
 		m.Policy = pol
 		if m.Wall != nil && pol.Sandbox.Preset != "" {
 			m.Wall.Preset = pol.Sandbox.Preset
 		}
 	}
-	if tomlDoc := RebuildPolicyTOML(m); m.Wall != nil && tomlDoc != "" {
+	if tomlDoc, err := RebuildPolicyTOML(m); err == nil && m.Wall != nil && tomlDoc != "" {
 		m.Wall.PolicyTOML = tomlDoc
 	}
 }

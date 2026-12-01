@@ -418,7 +418,10 @@ func TestHandlePolicyReloadSyncsLayersAndSurvivesWake(t *testing.T) {
 	if reloaded.Policy == nil || reloaded.Policy.Sandbox.Preset != "balanced" {
 		t.Fatalf("reloaded Policy not synchronized: %+v", reloaded.Policy)
 	}
-	rebuilt := host.RebuildPolicyTOML(reloaded)
+	rebuilt, err := host.RebuildPolicyTOML(reloaded)
+	if err != nil {
+		t.Fatalf("RebuildPolicyTOML after reload: %v", err)
+	}
 	if !strings.Contains(rebuilt, "api.example.test") || !strings.Contains(rebuilt, "model_budget = 500") {
 		t.Fatalf("RebuildPolicyTOML after reload lost reloaded policy:\n%s", rebuilt)
 	}

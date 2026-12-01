@@ -894,7 +894,11 @@ lan = false
 	if err != nil {
 		t.Fatalf("LoadManifest layered: %v", err)
 	}
-	for _, tomlDoc := range []string{mL.Wall.PolicyTOML, RebuildPolicyTOML(mL)} {
+	rebuiltTOML, err := RebuildPolicyTOML(mL)
+	if err != nil {
+		t.Fatalf("RebuildPolicyTOML(mL): %v", err)
+	}
+	for _, tomlDoc := range []string{mL.Wall.PolicyTOML, rebuiltTOML} {
 		cfg, err := egress.ParsePolicy([]byte(tomlDoc))
 		if err != nil {
 			t.Fatalf("egress.ParsePolicy(layered PolicyTOML): %v\n%s", err, tomlDoc)

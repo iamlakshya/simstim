@@ -131,7 +131,10 @@ func TestManifestLayersPersistenceAndPolicyOps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadManifest 2: %v", err)
 	}
-	rebuilt := RebuildPolicyTOML(reloaded)
+	rebuilt, err := RebuildPolicyTOML(reloaded)
+	if err != nil {
+		t.Fatalf("RebuildPolicyTOML: %v", err)
+	}
 	if _, err := egress.ParsePolicy([]byte(rebuilt)); err != nil {
 		t.Fatalf("RebuildPolicyTOML invalid: %v\n%s", err, rebuilt)
 	}
@@ -355,5 +358,197 @@ func TestResolveWalledPolicyLockdownPreservesFlatSettings(t *testing.T) {
 		cfg.Classifier.Key != "JUDGE_KEY" {
 		t.Fatalf("lockdown dropped flat settings: sandbox=%+v network=%+v classifier=%+v",
 			cfg.Sandbox, cfg.Network, cfg.Classifier)
+	}
+}
+
+func TestSeedLayersFromWallPreservesExistingPolicyTOML(t *testing.T) {
+	m := &Manifest{
+		ID: "legacy1",
+		Wall: &WallRecord{
+			Level:  "process",
+			Preset: "balanced",
+			PolicyTOML: `[sandbox]
+preset = "balanced"
+package_managers = "strict"
+
+[network]
+unknown = "deny"
+allow = ["good.example"]
+deny = ["evil.example"]
+push = ["github.com/org/repo"]
+
+[network.model_tools]
+"api.anthropic.com" = ["web_fetch"]
+
+[classifier]
+judge = "model"
+endpoint = "http://127.0.0.1:11434/v1"
+model = "qwen2.5:7b"
+key = "JUDGE_KEY"
+
+[lock.network]
+deny = ["locked.example"]
+`,
+		},
+	}
+	_, tomlOut, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		Action: "allow",
+		Door:   string(api.DoorPort),
+		Target: "8080",
+	})
+	if err != nil {
+		t.Fatalf("ApplySessionRuleToManifest: %v", err)
+	}
+	cfg, err := egress.ParsePolicy([]byte(tomlOut))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v\n%s", err, tomlOut)
+	}
+	if !slices.Contains(cfg.Network.Allow, "good.example") ||
+		!slices.Contains(cfg.Network.Deny, "evil.example") ||
+		!slices.Contains(cfg.Network.Push, "github.com/org/repo") ||
+		!slices.Contains(cfg.Network.ModelTools["api.anthropic.com"], "web_fetch") ||
+		cfg.Classifier.Key != "JUDGE_KEY" ||
+		!slices.Contains(cfg.Lock.Network.Deny, "locked.example") {
+		t.Fatalf("seedLayersFromWall dropped rules from PolicyTOML:\ncfg=%+v\ntoml=\n%s", cfg, tomlOut)
+	}
+}
+
+func TestRemoveSessionPushRuleDoesNotRegenerate(t *testing.T) {
+	m := &Manifest{
+		ID:   "pushrm1",
+		Wall: &WallRecord{Level: "process", Preset: "balanced"},
+		Layers: []api.Layer{{
+			Kind:    api.LayerSession,
+			Network: &api.LayerNetwork{Push: []string{"github.com/org/repo"}},
+		}},
+	}
+	initTOML, err := RebuildPolicyTOML(m)
+	if err != nil {
+		t.Fatalf("RebuildPolicyTOML: %v", err)
+	}
+	m.Wall.PolicyTOML = initTOML
+	if !strings.Contains(initTOML, "github.com/org/repo") {
+		t.Fatalf("initial TOML missing push rule:\n%s", initTOML)
+	}
+	removed, afterTOML, err := RemoveSessionRuleFromManifest(m, "github.com/org/repo")
+	if err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest: %v", err)
+	}
+	if removed.Target != "github.com/org/repo" {
+		t.Fatalf("removed = %+v", removed)
+	}
+	if strings.Contains(afterTOML, "github.com/org/repo") {
+		t.Fatalf("removed push rule regenerated in PolicyTOML:\n%s", afterTOML)
+	}
+}
+
+func TestSessionToolGrantsValidatedPersistedAndRemovable(t *testing.T) {
+	m := &Manifest{
+		ID:   "tools1",
+		Wall: &WallRecord{Level: "process", Preset: "balanced"},
+	}
+	// Unknown tool grant must fail without mutating m.
+	_, _, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		Action: "allow",
+		Target: "api.openai.com",
+		Tools:  []string{"bogus_tool"},
+	})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "model_tools_invalid" {
+		t.Fatalf("bad tool err = %v, want model_tools_invalid", err)
+	}
+	if len(m.Layers) != 0 {
+		t.Fatalf("failed tool grant mutated m.Layers: %+v", m.Layers)
+	}
+
+	// Valid tool grant writes [network.model_tools], NOT plain allow, and survives Rebuild + Snapshot.
+	rule, tomlOut, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		Action: "allow",
+		Target: "api.openai.com",
+		Tools:  []string{"web_search"},
+	})
+	if err != nil {
+		t.Fatalf("ApplySessionRuleToManifest(tools): %v", err)
+	}
+	cfg, err := egress.ParsePolicy([]byte(tomlOut))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v\n%s", err, tomlOut)
+	}
+	if !slices.Contains(cfg.Network.ModelTools["api.openai.com"], "web_search") {
+		t.Fatalf("PolicyTOML missing model_tools web_search:\n%s", tomlOut)
+	}
+	if slices.Contains(cfg.Network.Allow, "api.openai.com") {
+		t.Fatalf("tool grant turned into ordinary network allow:\n%s", tomlOut)
+	}
+	snap := PolicySnapshotFromManifest(m)
+	foundTool := false
+	for _, r := range snap.Rules {
+		if r.Target == "api.openai.com" && slices.Contains(r.Tools, "web_search") && r.ID == rule.ID {
+			foundTool = true
+		}
+	}
+	if !foundTool {
+		t.Fatalf("PolicySnapshotFromManifest dropped tool grant %+v: %+v", rule, snap.Rules)
+	}
+
+	// Removing by rule ID clears the tool grant from PolicyTOML.
+	_, tomlAfter, err := RemoveSessionRuleFromManifest(m, rule.ID)
+	if err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest(tools): %v", err)
+	}
+	if strings.Contains(tomlAfter, "web_search") {
+		t.Fatalf("removed tool grant stayed in PolicyTOML:\n%s", tomlAfter)
+	}
+}
+
+func TestRebuildAndCheckFailClosedOnMergeError(t *testing.T) {
+	stalePol := &api.Policy{
+		Rules: []api.Rule{{Action: "allow", Door: string(api.DoorPort), Target: "8080"}},
+	}
+	m := &Manifest{
+		ID:     "mergeerr1",
+		Policy: stalePol,
+		Wall:   &WallRecord{Level: "process", PolicyTOML: "# stale\n"},
+		Layers: []api.Layer{
+			{Kind: api.LayerAll, Lock: &api.Lock{Sandbox: &api.LayerSandbox{PackageManagers: "strict"}}},
+			{Kind: api.LayerSession, Sandbox: &api.LayerSandbox{PackageManagers: "off"}},
+		},
+	}
+	if got, err := RebuildPolicyTOML(m); err == nil {
+		t.Fatalf("RebuildPolicyTOML succeeded with %q, want merge error", got)
+	}
+	if ports := PolicyAllowedPorts(m); len(ports) != 0 {
+		t.Fatalf("PolicyAllowedPorts fell back to stale policy: %v", ports)
+	}
+	dec := CheckPolicyManifest(m, api.PolicyCheckArgs{Door: string(api.DoorPort), Target: "8080"})
+	if dec.Action != "deny" || !strings.Contains(dec.Reason, "could not be merged") {
+		t.Fatalf("CheckPolicyManifest = %+v, want fail-closed deny", dec)
+	}
+}
+
+func TestApplyAndRemovePreserveWallFloor(t *testing.T) {
+	m := &Manifest{
+		ID:   "floor1",
+		Wall: &WallRecord{Level: "microvm", Preset: "balanced", Floor: "microvm"},
+		Layers: []api.Layer{{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Wall: "process", Preset: "balanced"},
+		}},
+	}
+	rule, _, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		Action: "allow",
+		Target: "api.example.com",
+	})
+	if err != nil {
+		t.Fatalf("ApplySessionRuleToManifest: %v", err)
+	}
+	if m.Policy == nil || m.Policy.Sandbox.Wall != "microvm" {
+		t.Fatalf("m.Policy.Sandbox.Wall after apply = %+v, want microvm floor enforced", m.Policy)
+	}
+	if _, _, err := RemoveSessionRuleFromManifest(m, rule.ID); err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest: %v", err)
+	}
+	if m.Policy == nil || m.Policy.Sandbox.Wall != "microvm" {
+		t.Fatalf("m.Policy.Sandbox.Wall after remove = %+v, want microvm floor enforced", m.Policy)
 	}
 }
