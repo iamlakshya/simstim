@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/wallpins"
+	"github.com/iamlakshya/simstim/internal/apparmor"
 )
 
 const systemBwrapPath = "/usr/bin/bwrap"
@@ -12,7 +12,7 @@ const systemBwrapPath = "/usr/bin/bwrap"
 func missingBwrapFix(osInfo osReleaseInfo, lookPath func(string) (string, error), appArmorRestrict, hasProfile, hasExtraProfile bool) string {
 	if appArmorRestrict && !hasProfile {
 		if isAptDistro(osInfo, lookPath) {
-			return wallpins.AppArmorInstallCmd(true, hasExtraProfile)
+			return apparmor.InstallCmd(true, hasExtraProfile)
 		}
 		return installBwrapCmd(osInfo, lookPath) + " (then load your distribution's AppArmor profile for " + systemBwrapPath + ")"
 	}
@@ -27,7 +27,7 @@ func appArmorBwrapDiagnosis(st probeState, lookPath func(string) (string, error)
 				return reason, installBwrapCmd(st.osInfo, lookPath)
 			}
 			if isAptDistro(st.osInfo, lookPath) {
-				return reason, wallpins.AppArmorInstallCmd(true, st.hasExtraProfile)
+				return reason, apparmor.InstallCmd(true, st.hasExtraProfile)
 			}
 			return reason, installBwrapCmd(st.osInfo, lookPath) + " (then load your distribution's AppArmor profile for " + systemBwrapPath + ")"
 		}
@@ -43,7 +43,7 @@ func appArmorBwrapDiagnosis(st probeState, lookPath func(string) (string, error)
 	case st.hasExtraProfile:
 		return reason, fmt.Sprintf("sudo sh -c 'install -m 0644 %s %s && apparmor_parser -r %s'", appArmorBwrapExtra, appArmorBwrapRestrict, appArmorBwrapRestrict)
 	case isAptDistro(st.osInfo, lookPath):
-		return reason, wallpins.AppArmorFallbackCmd()
+		return reason, apparmor.FallbackCmd()
 	default:
 		return reason, "install your distribution's AppArmor profile for " + systemBwrapPath + " and reload it with sudo apparmor_parser -r"
 	}

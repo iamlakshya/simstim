@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/apparmor"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/wallpins"
@@ -353,7 +354,7 @@ func printUserNSLine(rows, hints io.Writer, p api.CapProbe, proc *api.WallProbe)
 			if procFailedOnUserNS(p, proc) && proc.Fix != "" {
 				fmt.Fprintf(hints, "    Try: %s\n", proc.Fix)
 			} else if p.Bwrap {
-				fmt.Fprintf(hints, "    Try: %s\n", wallpins.AppArmorFallbackCmd())
+				fmt.Fprintf(hints, "    Try: %s\n", apparmor.FallbackCmd())
 			}
 			return
 		}

@@ -8,11 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	tomlv2 "github.com/pelletier/go-toml/v2"
 )
 
 func isSHA256Hex(s string) bool {
@@ -92,46 +93,129 @@ func TestPinLookupsAndImmutability(t *testing.T) {
 
 func errOnly[T any](_ T, err error) error { return err }
 
-func TestAppArmorCommandsAndProvisionScript(t *testing.T) {
-	fallback := AppArmorFallbackCmd()
-	if strings.Count(fallback, "sudo") != 1 {
-		t.Errorf("AppArmorFallbackCmd must be one sudo command: %q", fallback)
+func TestWallpinsMatchSupplyLock(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "guest", "supply.lock"))
+	if err != nil {
+		t.Fatalf("read guest/supply.lock: %v", err)
 	}
-	if fallback != AppArmorInstallCmd(false, false) {
-		t.Errorf("AppArmorFallbackCmd = %q, want AppArmorInstallCmd(false, false)", fallback)
+	var lock struct {
+		Pin []struct {
+			Name   string `toml:"name"`
+			Ref    string `toml:"ref"`
+			Commit string `toml:"commit"`
+		} `toml:"pin"`
+		Kernel struct {
+			KataVersion   string `toml:"kata_version"`
+			Version       string `toml:"version"`
+			ArchiveMember string `toml:"archive_member"`
+			ConfigMember  string `toml:"config_member"`
+			AMD64         struct {
+				URL           string `toml:"url"`
+				ArchiveSHA256 string `toml:"archive_sha256"`
+				ArchiveSize   int64  `toml:"archive_size"`
+				SHA256        string `toml:"sha256"`
+				Size          int64  `toml:"size"`
+				ConfigSHA256  string `toml:"config_sha256"`
+				ConfigSize    int64  `toml:"config_size"`
+			} `toml:"amd64"`
+			ARM64 struct {
+				URL           string `toml:"url"`
+				ArchiveSHA256 string `toml:"archive_sha256"`
+				ArchiveSize   int64  `toml:"archive_size"`
+				SHA256        string `toml:"sha256"`
+				Size          int64  `toml:"size"`
+				ConfigSHA256  string `toml:"config_sha256"`
+				ConfigSize    int64  `toml:"config_size"`
+			} `toml:"arm64"`
+		} `toml:"kernel"`
+		VMM []struct {
+			Name          string `toml:"name"`
+			Version       string `toml:"version"`
+			AdvisoryFloor string `toml:"advisory_floor"`
+			HostKernel    string `toml:"host_kernel"`
+			AMD64         struct {
+				URL           string `toml:"url"`
+				ArchiveSHA256 string `toml:"archive_sha256"`
+				ArchiveSize   int64  `toml:"archive_size"`
+				ArchiveMember string `toml:"archive_member"`
+				SHA256        string `toml:"sha256"`
+				Size          int64  `toml:"size"`
+			} `toml:"amd64"`
+			ARM64 struct {
+				URL           string `toml:"url"`
+				ArchiveSHA256 string `toml:"archive_sha256"`
+				ArchiveSize   int64  `toml:"archive_size"`
+				ArchiveMember string `toml:"archive_member"`
+				SHA256        string `toml:"sha256"`
+				Size          int64  `toml:"size"`
+			} `toml:"arm64"`
+			RemoteAMD64 struct {
+				URL    string `toml:"url"`
+				SHA256 string `toml:"sha256"`
+				Size   int64  `toml:"size"`
+			} `toml:"remote_amd64"`
+			RemoteARM64 struct {
+				URL    string `toml:"url"`
+				SHA256 string `toml:"sha256"`
+				Size   int64  `toml:"size"`
+			} `toml:"remote_arm64"`
+		} `toml:"vmm"`
 	}
-	if strings.Contains(fallback, "bubblewrap") {
-		t.Errorf("AppArmorFallbackCmd should not reinstall bubblewrap: %q", fallback)
-	}
-	withBwrap := AppArmorInstallCmd(true, false)
-	if !strings.Contains(withBwrap, "bubblewrap apparmor-profiles apparmor-utils") {
-		t.Errorf("AppArmorInstallCmd(true, false) = %q", withBwrap)
-	}
-	extraOnly := AppArmorInstallCmd(false, true)
-	if strings.Contains(extraOnly, "apt-get") {
-		t.Errorf("AppArmorInstallCmd(false, true) should not invoke apt-get: %q", extraOnly)
+	if err := tomlv2.Unmarshal(raw, &lock); err != nil {
+		t.Fatalf("parse guest/supply.lock: %v", err)
 	}
 
-	script := UbuntuProvisionScript()
-	for _, want := range []string{
-		"#!/bin/sh",
-		"bubblewrap apparmor-profiles apparmor-utils",
-		AppArmorBwrapRestrict,
-		AppArmorBwrapPlain,
-		AppArmorBwrapExtra,
-		"apparmor_parser -r",
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("UbuntuProvisionScript missing %q:\n%s", want, script)
-		}
+	pinsByName := map[string]struct{ ref, commit string }{}
+	for _, p := range lock.Pin {
+		pinsByName[p.Name] = struct{ ref, commit string }{p.Ref, p.Commit}
 	}
-	if runtime.GOOS != "windows" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/sh", "-n")
-		cmd.Stdin = strings.NewReader(script)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("sh -n rejected UbuntuProvisionScript: %v\n%s", err, out)
+	if gv := pinsByName["gvisor"]; gv.ref != GVisorRelease || gv.commit != GVisorCommit {
+		t.Errorf("gVisor pin (%s, %s) != supply.lock (%s, %s)", GVisorRelease, GVisorCommit, gv.ref, gv.commit)
+	}
+	if chvPin := pinsByName["cloud-hypervisor"]; chvPin.ref != "v"+CHVVersion {
+		t.Errorf("CHVVersion v%s != supply.lock %s", CHVVersion, chvPin.ref)
+	}
+	if fcPin := pinsByName["firecracker"]; fcPin.ref != "v"+FirecrackerVersion {
+		t.Errorf("FirecrackerVersion v%s != supply.lock %s", FirecrackerVersion, fcPin.ref)
+	}
+	if kataPin := pinsByName["kata-kernel"]; kataPin.ref != CHVKataVersion {
+		t.Errorf("CHVKataVersion %s != supply.lock %s", CHVKataVersion, kataPin.ref)
+	}
+	if lock.Kernel.KataVersion != CHVKataVersion || lock.Kernel.Version != CHVKernelVersion ||
+		lock.Kernel.ArchiveMember != kataKernelFile || lock.Kernel.ConfigMember != kataConfigFile {
+		t.Errorf("kernel metadata mismatch against supply.lock: %+v", lock.Kernel)
+	}
+
+	for _, v := range lock.VMM {
+		switch v.Name {
+		case "cloud-hypervisor":
+			if v.Version != CHVVersion || v.AdvisoryFloor != CHVAdvisoryFloor || v.HostKernel != CHVHostKernel {
+				t.Errorf("CHV metadata mismatch: %+v", v)
+			}
+			amd, _ := CHVForArch("amd64")
+			if amd.VMM.URL != v.AMD64.URL || amd.VMM.SHA256 != v.AMD64.SHA256 || amd.VMM.Size != v.AMD64.Size ||
+				amd.CHRemote.URL != v.RemoteAMD64.URL || amd.CHRemote.SHA256 != v.RemoteAMD64.SHA256 || amd.CHRemote.Size != v.RemoteAMD64.Size {
+				t.Errorf("CHV amd64 pins diverged from supply.lock")
+			}
+			arm, _ := CHVForArch("arm64")
+			if arm.VMM.URL != v.ARM64.URL || arm.VMM.SHA256 != v.ARM64.SHA256 || arm.VMM.Size != v.ARM64.Size ||
+				arm.CHRemote.URL != v.RemoteARM64.URL || arm.CHRemote.SHA256 != v.RemoteARM64.SHA256 || arm.CHRemote.Size != v.RemoteARM64.Size {
+				t.Errorf("CHV arm64 pins diverged from supply.lock")
+			}
+		case "firecracker":
+			if v.Version != FirecrackerVersion || v.AdvisoryFloor != FirecrackerAdvisoryFloor || v.HostKernel != FirecrackerHostKernels {
+				t.Errorf("Firecracker metadata mismatch: %+v", v)
+			}
+			amd, _ := FirecrackerForArch("amd64")
+			if amd.VMM.URL != v.AMD64.URL || amd.VMM.ArchiveSHA256 != v.AMD64.ArchiveSHA256 || amd.VMM.ArchiveSize != v.AMD64.ArchiveSize ||
+				amd.VMM.ArchiveMember != v.AMD64.ArchiveMember || amd.VMM.SHA256 != v.AMD64.SHA256 || amd.VMM.Size != v.AMD64.Size {
+				t.Errorf("Firecracker amd64 pins diverged from supply.lock")
+			}
+			arm, _ := FirecrackerForArch("arm64")
+			if arm.VMM.URL != v.ARM64.URL || arm.VMM.ArchiveSHA256 != v.ARM64.ArchiveSHA256 || arm.VMM.ArchiveSize != v.ARM64.ArchiveSize ||
+				arm.VMM.ArchiveMember != v.ARM64.ArchiveMember || arm.VMM.SHA256 != v.ARM64.SHA256 || arm.VMM.Size != v.ARM64.Size {
+				t.Errorf("Firecracker arm64 pins diverged from supply.lock")
+			}
 		}
 	}
 }

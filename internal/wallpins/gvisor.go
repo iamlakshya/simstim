@@ -8,10 +8,10 @@ import (
 
 // Pinned upstream gVisor release metadata matching guest/supply.lock.
 const (
-	// GVisorRelease is the pinned upstream gVisor release tag.
-	GVisorRelease = "release-20261123.1"
 	// GVisorVersion is the upstream storage path release identifier.
 	GVisorVersion = "20261123.1"
+	// GVisorRelease is the pinned upstream gVisor release tag.
+	GVisorRelease = "release-" + GVisorVersion
 	// GVisorCommit is the git commit of GVisorRelease in google/gvisor.
 	GVisorCommit = "81f68cb7d4661a9313d891a1758a765abe8eb27e"
 	// GVisorRuntimeArtifactName is the directory and receipt stem under artefacts/runtime/.

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/wallpins"
+	"github.com/iamlakshya/simstim/internal/apparmor"
 )
 
 type provisionEntry struct {
@@ -24,7 +24,7 @@ func ProvisionScript() string {
 		"  done",
 		"fi",
 	}, "\n") + "\n"
-	return wallpins.UbuntuProvisionScript() + kvmStep
+	return apparmor.UbuntuProvisionScript() + kvmStep
 }
 
 // provisionSetArg builds the limactl --set expression that appends the system

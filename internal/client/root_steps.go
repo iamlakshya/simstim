@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/apparmor"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // RootStepItem describes one privileged one-time host setup step shown to the
@@ -160,7 +160,7 @@ func kvmUnlocksMicroVM(p api.CapProbe, afterRoot string) bool {
 // usernsAppArmorCommand returns the client's fixed AppArmor setup command.
 // Remote probe text never enters the root script (isolation spec 14.4.3).
 func usernsAppArmorCommand() string {
-	raw := wallpins.AppArmorFallbackCmd()
+	raw := apparmor.FallbackCmd()
 	if rest, ok := strings.CutPrefix(raw, "sudo sh -c "); ok {
 		if unq, ok := unquoteSinglePOSIX(rest); ok {
 			return unq
