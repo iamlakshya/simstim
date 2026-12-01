@@ -15,9 +15,11 @@ import (
 )
 
 type fakeCgroup struct {
-	freezeErr error
-	thawErr   error
-	thawed    bool
+	freezeErr   error
+	thawErr     error
+	thawed      bool
+	removeErrs  []error
+	removeCalls int
 }
 
 func (f *fakeCgroup) Freeze(context.Context) error { return f.freezeErr }
@@ -25,7 +27,14 @@ func (f *fakeCgroup) Thaw() error {
 	f.thawed = true
 	return f.thawErr
 }
-func (f *fakeCgroup) Remove() error { return nil }
+func (f *fakeCgroup) Remove() error {
+	idx := f.removeCalls
+	f.removeCalls++
+	if idx < len(f.removeErrs) {
+		return f.removeErrs[idx]
+	}
+	return nil
+}
 
 func TestSandboxPostExitKillAndFreezeDoNotSignalRecycledPID(t *testing.T) {
 	// Spawn an unrelated background process group simulating a host process
@@ -69,11 +78,10 @@ func TestSandboxPostExitKillAndFreezeDoNotSignalRecycledPID(t *testing.T) {
 	}
 }
 
-func TestSandboxFreezeThawsCgroupOnError(t *testing.T) {
-	thawErr := errors.New("thaw write failed")
+func TestSandboxFreezeDelegatesWithoutDoubleThaw(t *testing.T) {
 	cg := &fakeCgroup{
 		freezeErr: context.DeadlineExceeded,
-		thawErr:   thawErr,
+		thawErr:   errors.New("should not be called"),
 	}
 	sb := NewSandbox(Spec{SessionID: "cgfreeze"})
 	sb.started = true
@@ -83,10 +91,33 @@ func TestSandboxFreezeThawsCgroupOnError(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Freeze err = %v, want DeadlineExceeded", err)
 	}
-	if !cg.thawed {
-		t.Fatal("Freeze did not call Thaw rollback after Freeze error")
+	if cg.thawed {
+		t.Fatal("Freeze invoked redundant Thaw on top of ChildCgroup.Freeze rollback")
 	}
-	if !errors.Is(err, thawErr) {
-		t.Fatalf("Freeze err = %v, want joined thaw error %v", err, thawErr)
+}
+
+func TestSandboxDestroyRetainsCgroupOnErrorAndRetries(t *testing.T) {
+	busy := errors.New("cgroup busy")
+	cg := &fakeCgroup{removeErrs: []error{busy, nil}}
+	sb := NewSandbox(Spec{SessionID: "cgretry"})
+	sb.cgroup = cg
+
+	if err := sb.Destroy(); !errors.Is(err, busy) {
+		t.Fatalf("first Destroy err = %v, want %v", err, busy)
+	}
+	if cg.removeCalls != 1 {
+		t.Fatalf("removeCalls after first Destroy = %d, want 1", cg.removeCalls)
+	}
+	if err := sb.Destroy(); err != nil {
+		t.Fatalf("second Destroy err = %v, want nil", err)
+	}
+	if cg.removeCalls != 2 {
+		t.Fatalf("removeCalls after second Destroy = %d, want 2", cg.removeCalls)
+	}
+	if err := sb.Destroy(); err != nil {
+		t.Fatalf("third Destroy err = %v, want nil", err)
+	}
+	if cg.removeCalls != 2 {
+		t.Fatalf("removeCalls after third Destroy = %d, want 2 (already cleared)", cg.removeCalls)
 	}
 }

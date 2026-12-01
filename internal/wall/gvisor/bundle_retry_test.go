@@ -157,6 +157,57 @@ func TestBuildBundlePlanParentCacheDoesNotShadowChildStateDir(t *testing.T) {
 	}
 }
 
+func TestAppendHomeParentTmpfsStopsAtAncestorBindMount(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	stateHost := filepath.Join(tmp, "state")
+	cacheHost := filepath.Join(tmp, "caches")
+	rootfs := filepath.Join(tmp, "rootfs")
+	helper := filepath.Join(tmp, "bin", brand.HostBinary)
+	for _, d := range []string{ws, stateHost, cacheHost, rootfs, filepath.Dir(helper)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(helper, []byte("ELF"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := BuildBundlePlan(filepath.Join(tmp, "bundle"), Spec{
+		SessionID:      "gvnest1",
+		SessionDir:     tmp,
+		HelperExe:      helper,
+		Rootfs:         rootfs,
+		WorkspaceHost:  ws,
+		WorkspaceGuest: "/work/repo",
+		StateHost:      stateHost,
+		StateDirs:      []string{".local/share/vendor/app"},
+		CacheHost:      cacheHost,
+		CacheDirs:      []string{".local/share"},
+		HostUID:        1000,
+		HostGID:        1000,
+	})
+	if err != nil {
+		t.Fatalf("BuildBundlePlan: %v", err)
+	}
+
+	var sawLocalTmpfs, sawVendorTmpfs bool
+	for _, m := range plan.Config.Mounts {
+		if m.Type == "tmpfs" && m.Destination == "/home/agent/.local" {
+			sawLocalTmpfs = true
+		}
+		if m.Type == "tmpfs" && m.Destination == "/home/agent/.local/share/vendor" {
+			sawVendorTmpfs = true
+		}
+	}
+	if !sawLocalTmpfs {
+		t.Fatal("missing expected parent tmpfs for /home/agent/.local above /home/agent/.local/share bind")
+	}
+	if sawVendorTmpfs {
+		t.Fatal("unexpected shadowed tmpfs emitted for /home/agent/.local/share/vendor inside /home/agent/.local/share bind")
+	}
+}
+
 func TestGVisorDoesNotImportProcessDriver(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {

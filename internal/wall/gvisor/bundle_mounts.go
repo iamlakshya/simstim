@@ -58,7 +58,10 @@ func appendHomeParentTmpfs(mounts []ociMount, guestHome string, bindDests []stri
 		cur := homeClean
 		for _, seg := range segs[:len(segs)-1] {
 			cur += "/" + seg
-			if bindSet[cur] || seen[cur] {
+			if bindSet[cur] {
+				break
+			}
+			if seen[cur] {
 				continue
 			}
 			seen[cur] = true

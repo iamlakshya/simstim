@@ -28,20 +28,22 @@ import (
 type Sandbox struct {
 	spec Spec
 
-	mu          sync.Mutex
-	started     bool
-	runscPath   string
-	rootDir     string
-	bundleDir   string
-	containerID string
-	cmd         *exec.Cmd
-	cgroup      procrun.CgroupController
-	stoppedPIDs []int
-	exited      chan struct{}
-	done        chan struct{}
-	exit        wall.Exit
-	proc        procrun.ProcessGuard
-	stderr      procrun.BoundedBuffer
+	mu            sync.Mutex
+	destroyMu     sync.Mutex
+	started       bool
+	runscPath     string
+	rootDir       string
+	bundleDir     string
+	containerID   string
+	deletePending bool
+	cmd           *exec.Cmd
+	cgroup        procrun.CgroupController
+	stoppedPIDs   []int
+	exited        chan struct{}
+	done          chan struct{}
+	exit          wall.Exit
+	proc          procrun.ProcessGuard
+	stderr        procrun.BoundedBuffer
 }
 
 // NewSandbox creates an unstarted gVisor wall sandbox for spec.
@@ -159,14 +161,48 @@ func (s *Sandbox) reap(ctx context.Context, cmd *exec.Cmd, runscPath, rootDir, c
 	close(s.exited)
 	ex := procrun.ExitFrom(err)
 	// Ensure no stale container directory lingers in rootDir after exit.
-	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	_ = exec.CommandContext(dctx, runscPath, DeleteArgs(rootDir, cid)...).Run()
-	cancel()
+	delErr := deleteRunscContainer(ctx, runscPath, rootDir, cid)
+	if delErr != nil {
+		if ex.Err == nil {
+			ex.Err = delErr
+			if ex.Code == 0 {
+				ex.Code = 1
+			}
+		} else {
+			ex.Err = errors.Join(ex.Err, delErr)
+		}
+	}
 	s.mu.Lock()
 	s.exit = ex
 	s.cmd = nil
+	s.deletePending = delErr != nil
 	s.mu.Unlock()
 	close(s.done)
+}
+
+func deleteRunscContainer(ctx context.Context, runscPath, rootDir, cid string) error {
+	if runscPath == "" || rootDir == "" || cid == "" {
+		return nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(dctx, runscPath, DeleteArgs(rootDir, cid)...).CombinedOutput()
+	if err == nil || isContainerNotFound(string(out)) {
+		return nil
+	}
+	msg := procrun.FirstNonEmptyLine(string(out))
+	if msg != "" {
+		return fmt.Errorf("delete gVisor container %s: %w (%s). Try: run %s delete --force --root %s %s", cid, err, msg, runscPath, rootDir, cid)
+	}
+	return fmt.Errorf("delete gVisor container %s: %w. Try: run %s delete --force --root %s %s", cid, err, runscPath, rootDir, cid)
+}
+
+func isContainerNotFound(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "does not exist") ||
+		strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "cannot find container") ||
+		strings.Contains(lower, "no such file or directory")
 }
 
 // Stderr returns bounded diagnostic stderr captured from runsc.
@@ -288,7 +324,7 @@ func (s *Sandbox) Freeze(ctx context.Context) error {
 		return errors.New("sandbox has not started")
 	}
 	if cg != nil {
-		return procrun.FreezeCgroup(ctx, cg)
+		return cg.Freeze(ctx)
 	}
 	var stopped []int
 	ran, err := s.proc.WithLivePID(s.exited, func(pid int) error {
@@ -332,14 +368,39 @@ func (s *Sandbox) Thaw() error {
 // Destroy cleans up the transient runsc root and OCI bundle directories in the
 // session folder while keeping /work and kept StateDirs intact across stops.
 func (s *Sandbox) Destroy() error {
+	s.destroyMu.Lock()
+	defer s.destroyMu.Unlock()
+
 	s.mu.Lock()
+	runscPath := s.runscPath
 	rootDir := s.rootDir
 	bundleDir := s.bundleDir
+	cid := s.containerID
+	deletePending := s.deletePending
 	cg := s.cgroup
-	s.cgroup = nil
 	s.mu.Unlock()
+
+	var errs []error
+	if deletePending {
+		if err := deleteRunscContainer(context.Background(), runscPath, rootDir, cid); err != nil {
+			errs = append(errs, err)
+		} else {
+			deletePending = false
+			s.mu.Lock()
+			s.deletePending = false
+			s.mu.Unlock()
+		}
+	}
 	if cg != nil {
-		_ = cg.Remove()
+		if err := cg.Remove(); err != nil {
+			errs = append(errs, err)
+		} else {
+			s.mu.Lock()
+			if s.cgroup == cg {
+				s.cgroup = nil
+			}
+			s.mu.Unlock()
+		}
 	}
 	if rootDir == "" && s.spec.SessionDir != "" {
 		rootDir = filepath.Join(s.spec.SessionDir, "runsc")
@@ -347,16 +408,19 @@ func (s *Sandbox) Destroy() error {
 	if bundleDir == "" && s.spec.SessionDir != "" {
 		bundleDir = filepath.Join(s.spec.SessionDir, "bundle")
 	}
-	var firstErr error
-	for _, dir := range []string{rootDir, bundleDir} {
-		if dir == "" {
-			continue
-		}
-		if err := os.RemoveAll(dir); err != nil && firstErr == nil {
-			firstErr = err
+	// Retain rootDir while container deletion is still pending so a subsequent
+	// Destroy retry can still locate the container state under rootDir.
+	if !deletePending && rootDir != "" {
+		if err := os.RemoveAll(rootDir); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return firstErr
+	if bundleDir != "" {
+		if err := os.RemoveAll(bundleDir); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func containerIDFor(sessionID string) string {

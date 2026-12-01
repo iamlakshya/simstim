@@ -2,7 +2,6 @@ package procrun
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,29 +50,6 @@ func TestBoundedBufferRetainsPrefix(t *testing.T) {
 	}
 	if got := b.String(); got != "abcde" {
 		t.Fatalf("String() = %q, want %q", got, "abcde")
-	}
-}
-
-type stubCgroup struct {
-	freezeErr error
-	thawErr   error
-	thawed    bool
-}
-
-func (s *stubCgroup) Freeze(context.Context) error { return s.freezeErr }
-func (s *stubCgroup) Thaw() error {
-	s.thawed = true
-	return s.thawErr
-}
-func (s *stubCgroup) Remove() error { return nil }
-
-func TestFreezeCgroupThawsOnFailure(t *testing.T) {
-	cg := &stubCgroup{freezeErr: context.DeadlineExceeded}
-	if err := FreezeCgroup(context.Background(), cg); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("FreezeCgroup err = %v, want DeadlineExceeded", err)
-	}
-	if !cg.thawed {
-		t.Fatal("FreezeCgroup did not thaw on freeze error")
 	}
 }
 

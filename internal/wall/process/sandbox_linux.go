@@ -28,6 +28,7 @@ type Sandbox struct {
 	spec Spec
 
 	mu          sync.Mutex
+	destroyMu   sync.Mutex
 	started     bool
 	cmd         *exec.Cmd
 	cgroup      procrun.CgroupController
@@ -256,7 +257,7 @@ func (s *Sandbox) Freeze(ctx context.Context) error {
 		return errors.New("sandbox has not started")
 	}
 	if cg != nil {
-		return procrun.FreezeCgroup(ctx, cg)
+		return cg.Freeze(ctx)
 	}
 	var stopped []int
 	ran, err := s.proc.WithLivePID(s.done, func(pid int) error {
@@ -301,14 +302,24 @@ func (s *Sandbox) Thaw() error {
 // Session workspace and kept StateDirs belong to the session folder and stay
 // across stops until session deletion.
 func (s *Sandbox) Destroy() error {
+	s.destroyMu.Lock()
+	defer s.destroyMu.Unlock()
+
 	s.mu.Lock()
 	cg := s.cgroup
-	s.cgroup = nil
 	s.mu.Unlock()
 	if cg == nil {
 		return nil
 	}
-	return cg.Remove()
+	if err := cg.Remove(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.cgroup == cg {
+		s.cgroup = nil
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 func sandboxCgroupName(id string) string {

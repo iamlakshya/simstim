@@ -24,18 +24,6 @@ type CgroupController interface {
 	Remove() error
 }
 
-// FreezeCgroup freezes cg and, if Freeze fails or times out, restores
-// cgroup.freeze to "0" via Thaw so the sandbox is never left stuck frozen.
-func FreezeCgroup(ctx context.Context, cg CgroupController) error {
-	if err := cg.Freeze(ctx); err != nil {
-		if thawErr := cg.Thaw(); thawErr != nil {
-			return errors.Join(err, fmt.Errorf("rollback cgroup freeze: %w", thawErr))
-		}
-		return err
-	}
-	return nil
-}
-
 // ExitFrom converts an exec.Cmd.Wait error into a wall.Exit value.
 func ExitFrom(err error) wall.Exit {
 	if err == nil {
