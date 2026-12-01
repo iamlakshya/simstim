@@ -139,7 +139,7 @@ func (s *Supervisor) collectSaveSecrets(clientSecrets map[string]api.Secret) map
 	return out
 }
 
-func (s *Supervisor) collectSaveSentinels(ctx context.Context) map[string]string {
+func (s *Supervisor) collectSaveSentinels(ctx context.Context) (map[string]string, error) {
 	out := make(map[string]string, len(s.opt.Sentinels)+4)
 	for k, v := range s.opt.Sentinels {
 		if k != "" && v != "" {
@@ -150,15 +150,17 @@ func (s *Supervisor) collectSaveSentinels(ctx context.Context) map[string]string
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		got, err := s.egress.Sentinels(sctx)
 		cancel()
-		if err == nil {
-			for k, v := range got {
-				if k != "" && v != "" {
-					out[k] = v
-				}
+		if err != nil {
+			clear(out)
+			return nil, fmt.Errorf("query egress sentinels: %w", err)
+		}
+		for k, v := range got {
+			if k != "" && v != "" {
+				out[k] = v
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *Supervisor) collectSaveDecoys() map[string]string {

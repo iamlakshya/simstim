@@ -126,13 +126,14 @@ func runJailedSaveConverter(
 	_ = cfgR.Close()
 	jail.CloseInternalFiles(cmd, len(spec.Files))
 
-	copyDone := make(chan struct{})
+	copyDone := make(chan error, 1)
 	go func() {
-		defer close(copyDone)
+		var copyErr error
 		if tarStream != nil {
-			_, _ = io.Copy(stdinPipe, tarStream)
+			_, copyErr = io.Copy(stdinPipe, tarStream)
 		}
 		_ = stdinPipe.Close()
+		copyDone <- copyErr
 	}()
 
 	writeDone := make(chan error, 1)
@@ -153,14 +154,14 @@ func runJailedSaveConverter(
 	if tarStream != nil {
 		_ = tarStream.Close()
 	}
-	<-copyDone
+	copyErr := <-copyDone
 	<-writeDone
 
 	stopped := sessionStopped != nil && sessionStopped()
-	return decodeSaveConverterResult(ctx, stdout.Bytes(), stderr.String(), waitErr, cfg.Ref, hostLabel, stopped)
+	return decodeSaveConverterResult(ctx, stdout.Bytes(), stderr.String(), waitErr, copyErr, cfg.Ref, hostLabel, stopped)
 }
 
-func decodeSaveConverterResult(ctx context.Context, stdoutBytes []byte, stderrText string, waitErr error, ref, hostLabel string, stopped bool) (image.SaveMeta, error) {
+func decodeSaveConverterResult(ctx context.Context, stdoutBytes []byte, stderrText string, waitErr, copyErr error, ref, hostLabel string, stopped bool) (image.SaveMeta, error) {
 	var rep converterReply
 	if len(stdoutBytes) > 0 && json.Unmarshal(stdoutBytes, &rep) == nil {
 		if rep.Error != nil {
@@ -174,6 +175,12 @@ func decodeSaveConverterResult(ctx context.Context, stdoutBytes []byte, stderrTe
 			}
 		}
 		if waitErr == nil && rep.Meta != nil {
+			if copyErr != nil {
+				if stopped || isLostSaveLinkError(copyErr) {
+					return image.SaveMeta{}, errSaveLinkLost
+				}
+				return image.SaveMeta{}, fmt.Errorf("read guest filesystem stream: %w", copyErr)
+			}
 			return *rep.Meta, nil
 		}
 	}

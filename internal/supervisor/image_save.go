@@ -109,7 +109,9 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), saveImageTimeout)
 	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-s.doneCh:
 			cancel()
@@ -119,6 +121,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	defer func() {
 		close(stopWatch)
 		cancel()
+		<-watchDone
 	}()
 
 	guestHome := snap.Wall.GuestHome
@@ -138,7 +141,11 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 
 	secrets := s.collectSaveSecrets(a.Secrets)
 	defer clear(secrets)
-	sentinels := s.collectSaveSentinels(ctx)
+	sentinels, err := s.collectSaveSentinels(ctx)
+	if err != nil {
+		fail("image_save_failed", fmt.Sprintf("read active egress sentinels: %v", err), "Check that the session egress process is running and try again.")
+		return
+	}
 	defer clear(sentinels)
 	decoys := s.collectSaveDecoys()
 	defer clear(decoys)
