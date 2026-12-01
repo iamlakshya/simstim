@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -337,5 +339,98 @@ func TestStopAndIdleStopUpdateChildSessionManifests(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRemoveOnExitKeptSessionFinalizesChildren verifies Agy #16: when a --rm
+// session exits with unpulled commits and is kept as stopped instead of
+// deleted, its child session manifests are also finalized to StateStopped.
+func TestRemoveOnExitKeptSessionFinalizesChildren(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	th := hosttest.New(t)
+	repo := filepath.Join(th.Home, "rm-repo")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, repo, "add", "base.txt")
+	gitMust(t, repo, "commit", "-q", "-m", "base")
+	baseSHA := gitMust(t, repo, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(repo, "unpulled.txt"), []byte("b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitMust(t, repo, "add", "unpulled.txt")
+	gitMust(t, repo, "commit", "-q", "-m", "unpulled")
+
+	const pID = "rmpa2345"
+	const cID = "rmca2345"
+	now := time.Now().UTC()
+	pm := &host.Manifest{
+		Schema:       1,
+		ID:           pID,
+		Name:         "rm-primary",
+		CreatedAt:    now,
+		Agent:        host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:          repo,
+		RemoveOnExit: true,
+		SeedRepos:    []api.SeedRepoRecord{{Name: "rm-repo", Dir: repo, Branch: "main", SeedHead: baseSHA}},
+		Term:         host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
+		Status:       host.Status{State: host.StateStarting, Since: now},
+		Wall:         &host.WallRecord{Level: api.LevelProcess, Driver: "plain", WorkspaceHost: repo, WorkspaceGuest: repo},
+	}
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(paths.SessionDir(cID))
+		_ = os.RemoveAll(paths.SessionDir(pID))
+	})
+
+	sb := newFakeSandbox(t)
+	done := runSupervisorBG(t, pID, sb, supervisor.Options{
+		HeartbeatTimeout: 5 * time.Second,
+		TickInterval:     50 * time.Millisecond,
+		StopGrace:        100 * time.Millisecond,
+		DiskUsageFunc:    abundantTestDiskUsage,
+	})
+	_, ctlW := startFakeGuestLinkWithSpawn(t, sb)
+
+	spawnPayload := host.SpawnSocketRequest{
+		Manifest: host.Manifest{
+			Schema: 1, ID: cID, Name: "rm-child", SandboxOf: pID,
+			CreatedAt: now,
+			Agent:     host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Term:      host.TermInfo{Term: "xterm-256color", Cols: 80, Rows: 24},
+		},
+	}
+	if _, err := host.HolderRequest(pID, "spawn", spawnPayload, 3*time.Second); err != nil {
+		t.Fatalf("spawn child: %v", err)
+	}
+
+	// Primary agent exits cleanly with no client attached -> triggers stopKindRemoveOnExit.
+	_ = ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "ended", Session: pID, ExitCode: 0})
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunWith returned error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor did not exit on remove_on_exit")
+	}
+
+	for _, id := range []string{pID, cID} {
+		m, err := host.LoadManifest(id)
+		if err != nil {
+			t.Fatalf("load kept manifest %s: %v", id, err)
+		}
+		if m.Status.State != host.StateStopped || m.Run.HolderPID != 0 || m.Run.AgentPID != 0 {
+			t.Fatalf("kept manifest %s = (state=%q run=%+v), want stopped with zeroed PIDs", id, m.Status.State, m.Run)
+		}
 	}
 }

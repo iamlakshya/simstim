@@ -96,6 +96,7 @@ func (s *Supervisor) handleStopKeepMemory(w *proto.Writer, req proto.Request) {
 }
 
 func (s *Supervisor) runIdlePauseMemory(after time.Duration) {
+	defer s.cpWG.Done()
 	defer s.idlePauseBusy.Store(false)
 	if perr := s.prepareMemorySnapshot(true); perr != nil {
 		s.mu.Lock()
@@ -275,11 +276,12 @@ func (s *Supervisor) buildMemorySnapshotMeta(m *host.Manifest) host.MemorySnapsh
 	return meta
 }
 
-func (s *Supervisor) finishPauseMemory(sr stopRequest) {
+func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) {
 	stopStart := time.Now()
 	close(s.doneCh)
 	s.mu.Lock()
 	s.stopping = true
+	s.cpClosed = true
 	s.mu.Unlock()
 	s.cpWG.Wait()
 
@@ -295,6 +297,9 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest) {
 		cancel()
 	} else {
 		_ = s.sb.Kill()
+	}
+	if sbExit != nil {
+		<-sbExit
 	}
 	_ = s.sb.Destroy()
 

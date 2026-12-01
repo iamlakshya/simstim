@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -41,9 +42,9 @@ func (s *Supervisor) requestStopKind(kind stopKind, reason string, system bool) 
 	})
 }
 
-func (s *Supervisor) finishHostSignal(sigVal os.Signal) {
+func (s *Supervisor) finishHostSignal(sigVal os.Signal, sbExit <-chan Exit) {
 	s.log.Info("stopping on signal", "signal", sigVal.String())
-	s.finishStopReq(stopRequest{kind: stopKindHostStop, reason: "stopped with the host", system: true})
+	s.finishStopReq(stopRequest{kind: stopKindHostStop, reason: "stopped with the host", system: true}, sbExit)
 }
 
 // waitEnd waits for the first shutdown trigger, draining any host-shutdown
@@ -51,20 +52,20 @@ func (s *Supervisor) finishHostSignal(sigVal os.Signal) {
 func (s *Supervisor) waitEnd(sig <-chan os.Signal, sbExit <-chan Exit) {
 	select {
 	case sigVal := <-sig:
-		s.finishHostSignal(sigVal)
+		s.finishHostSignal(sigVal, sbExit)
 		return
 	default:
 	}
 
 	select {
 	case sr := <-s.stopCh:
-		s.finishStopReq(sr)
+		s.finishStopReq(sr, sbExit)
 	case sigVal := <-sig:
-		s.finishHostSignal(sigVal)
+		s.finishHostSignal(sigVal, sbExit)
 	case ex := <-sbExit:
 		s.finishSandboxExit(ex)
 	case <-s.link.Done():
-		s.finishLinkClosed()
+		s.finishLinkClosed(sbExit)
 	}
 }
 
@@ -73,15 +74,16 @@ func (s *Supervisor) waitEnd(sig <-chan os.Signal, sbExit <-chan Exit) {
 // the egress process and sockets, removes temporary VMM/runtime files via
 // Destroy (keeping disk.img and state), and updates the trusted manifest.
 // Stop keeps no screen and makes no memory snapshot (questions 10 and 11).
-func (s *Supervisor) finishStopReq(sr stopRequest) {
+func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 	if sr.kind == stopKindPauseMemory || sr.kind == stopKindIdlePauseMemory {
-		s.finishPauseMemory(sr)
+		s.finishPauseMemory(sr, sbExit)
 		return
 	}
 	stopStart := time.Now()
 	close(s.doneCh)
 	s.mu.Lock()
 	s.stopping = true
+	s.cpClosed = true
 	s.mu.Unlock()
 	s.cpWG.Wait()
 
@@ -90,37 +92,39 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	_, ctlErr := s.ctlCall(ctlCtx, "stop", guest.StopReq{GraceMS: int(s.opt.StopGrace / time.Millisecond)})
 	ctlCancel()
 
+	drainSBExit := func() {
+		if sbExit != nil {
+			<-sbExit
+		}
+	}
+
 	// If ctl "stop" was acknowledged, wall-init is already running its own
 	// shutdown with StopGrace plus keep-file persistence; give it that window
 	// plus a short buffer before escalating with Stop.
 	if ctlErr == nil {
-		waitCh := make(chan struct{})
-		go func() {
-			_ = s.sb.Wait()
-			close(waitCh)
-		}()
 		rem := time.Until(deadline) + 2*time.Second
-		if rem > 0 {
+		if sbExit != nil && rem > 0 {
 			t := time.NewTimer(rem)
 			select {
-			case <-waitCh:
+			case <-sbExit:
 				t.Stop()
 			case <-t.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				_ = s.sb.Stop(ctx, 2*time.Second)
 				cancel()
-				<-waitCh
+				<-sbExit
 			}
 		} else {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = s.sb.Stop(ctx, 2*time.Second)
 			cancel()
-			<-waitCh
+			drainSBExit()
 		}
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), s.opt.StopGrace)
 		_ = s.sb.Stop(ctx, s.opt.StopGrace)
 		cancel()
+		drainSBExit()
 	}
 
 	s.closeAllPorts()
@@ -149,8 +153,12 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 			s.m.Guest = nil
 			s.ended = true
 			s.m.Status = host.Status{State: host.StateStopped, Since: now, Source: "supervisor", Reason: stopReason, Claimed: false}
+			childCopies := s.finalizeChildrenLocked(stopRequest{kind: stopKindStop, reason: stopReason, system: true}, now)
 			s.mu.Unlock()
 			_ = s.save(true)
+			for _, cc := range childCopies {
+				_ = cc.Save()
+			}
 			s.emitSandboxStopped("unpulled_commits")
 			s.closeAlerts()
 			s.closeChildSockets()
@@ -193,12 +201,6 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 		stopEventReason = "max_run"
 	case stopKindDiskFull:
 		auditEvent = "disk_full_stop"
-	case stopKindPauseMemory:
-		auditEvent = "pause_memory"
-		stopEventReason = "stop"
-	case stopKindIdlePauseMemory:
-		auditEvent = "idle_pause_memory"
-		stopEventReason = "idle_stop"
 	}
 	if stopEventReason != "" {
 		s.emitSandboxStopped(stopEventReason)
@@ -212,6 +214,86 @@ func (s *Supervisor) finishStopReq(sr stopRequest) {
 	s.closeSocket()
 	<-s.acceptDone
 	s.clearSecretRules()
+}
+
+func (s *Supervisor) finishSandboxExit(ex Exit) {
+	close(s.doneCh)
+	_ = s.link.Close()
+	s.waitActiveImageSaves(2 * time.Second)
+	s.mu.Lock()
+	s.cpClosed = true
+	s.mu.Unlock()
+	s.closeAllPorts()
+	s.closeAllConns()
+	s.cpWG.Wait()
+	s.wg.Wait()
+	s.closeEgress()
+	_ = s.sb.Destroy()
+
+	var sandboxErrReason string
+	var sandboxErrCode *int
+	var sandboxErrSig string
+	s.mu.Lock()
+	s.m.GrantedPorts = nil
+	s.m.SSHConnections = 0
+	if !s.ended && !s.stopping {
+		s.ended = true
+		newKills := s.mem.Reap(s.id)
+		oom := newKills && ex.Signal == syscall.SIGKILL.String()
+		code := ex.Code
+		if code == 0 && ex.Err != nil {
+			code = 1
+		}
+		st := host.Status{
+			State:    host.StateErrored,
+			Since:    time.Now().UTC(),
+			ExitCode: &code,
+			Signal:   ex.Signal,
+			OOM:      oom,
+			Source:   "sandbox",
+			Reason:   "the sandbox exited unexpectedly",
+			Claimed:  false,
+		}
+		if oom {
+			st.Reason = "oom"
+		}
+		s.m.Status = st
+		if !s.alertedEnd {
+			s.alertedEnd = true
+			s.alertEnded(code, ex.Signal, oom)
+		}
+		sandboxErrReason = st.Reason
+		sandboxErrCode = &code
+		sandboxErrSig = ex.Signal
+		s.audit.Record(AuditEntry{Event: "link_error", Session: s.id, ExitCode: &code, Signal: ex.Signal, OOM: oom})
+	}
+	childCopies := s.finalizeChildrenLocked(stopRequest{kind: stopKindKill, reason: "the sandbox exited unexpectedly"}, time.Now().UTC())
+	s.mu.Unlock()
+	if sandboxErrReason != "" {
+		s.emitSandboxError(sandboxErrReason, sandboxErrCode, sandboxErrSig)
+	}
+	s.closeAlerts()
+	_ = s.save(true)
+	for _, cc := range childCopies {
+		_ = cc.Save()
+	}
+	s.closeChildSockets()
+	s.closeSocket()
+	<-s.acceptDone
+	s.clearSecretRules()
+}
+
+func (s *Supervisor) finishLinkClosed(sbExit <-chan Exit) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = s.sb.Stop(ctx, 2*time.Second)
+	cancel()
+	var ex Exit
+	if sbExit != nil {
+		ex = <-sbExit
+	} else {
+		ex = s.sb.Wait()
+	}
+	s.finishSandboxExit(ex)
 }
 
 // applyStopToManifest updates a primary or child session manifest according to
@@ -300,11 +382,16 @@ func (s *Supervisor) checkIdleStop(now time.Time) {
 	nextBusyAt, shouldStop := host.SessionIdleDecide(now, s.idleBusyAt, busy, after)
 	s.idleBusyAt = nextBusyAt
 	keepMem := shouldStop && s.shouldIdleKeepMemoryLocked()
+	startIdlePause := false
+	if shouldStop && keepMem && !s.cpClosed && s.idlePauseBusy.CompareAndSwap(false, true) {
+		s.cpWG.Add(1)
+		startIdlePause = true
+	}
 	s.mu.Unlock()
 
 	if shouldStop {
 		if keepMem {
-			if s.idlePauseBusy.CompareAndSwap(false, true) {
+			if startIdlePause {
 				s.log.Info("pausing sandbox with memory: idle_stop", "after", after.String())
 				go s.runIdlePauseMemory(after)
 			}

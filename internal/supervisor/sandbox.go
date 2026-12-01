@@ -22,11 +22,7 @@ import (
 )
 
 // Exit describes how a sandbox process ended.
-type Exit struct {
-	Code   int
-	Signal string
-	Err    error
-}
+type Exit = wall.Exit
 
 // Sandbox is the minimal wall boundary contract between the supervisor and a
 // sandbox driver (matching spec 5.1's wall.Sandbox).
