@@ -501,6 +501,65 @@ func TestSessionToolGrantsValidatedPersistedAndRemovable(t *testing.T) {
 	}
 }
 
+func TestSessionToolGrantRemovableByMergedIDWithLowerLayer(t *testing.T) {
+	m := &Manifest{
+		ID:   "tools-merged",
+		Wall: &WallRecord{Level: "process", Preset: "balanced"},
+		Layers: []api.Layer{{
+			Kind: api.LayerAll,
+			Network: &api.LayerNetwork{
+				ModelTools: map[string][]string{
+					"api.openai.com": {"web_search"},
+				},
+			},
+		}},
+	}
+	rule, tomlOut, err := ApplySessionRuleToManifest(m, api.PolicyAddArgs{
+		Action: "allow",
+		Target: "api.openai.com",
+		Tools:  []string{"web_fetch"},
+	})
+	if err != nil {
+		t.Fatalf("ApplySessionRuleToManifest: %v", err)
+	}
+	cfg, err := egress.ParsePolicy([]byte(tomlOut))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v\n%s", err, tomlOut)
+	}
+	if !slices.Contains(cfg.Network.ModelTools["api.openai.com"], "web_search") ||
+		!slices.Contains(cfg.Network.ModelTools["api.openai.com"], "web_fetch") {
+		t.Fatalf("merged PolicyTOML missing tools: %+v", cfg.Network.ModelTools)
+	}
+
+	// Snapshot must report the same merged ID and mark it removable.
+	snap := PolicySnapshotFromManifest(m)
+	found := false
+	for _, r := range snap.Rules {
+		if r.ID == rule.ID && r.Target == "api.openai.com" && r.Removable {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("PolicySnapshotFromManifest missing removable merged tool rule %+v: %+v", rule, snap.Rules)
+	}
+
+	// Removing by the merged rule ID must drop only the session tool and keep the lower-layer tool.
+	removed, afterTOML, err := RemoveSessionRuleFromManifest(m, rule.ID)
+	if err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest(%q): %v", rule.ID, err)
+	}
+	if removed.ID != rule.ID || !slices.Equal(removed.Tools, []string{"web_fetch"}) {
+		t.Fatalf("removed = %+v, want ID=%q Tools=[web_fetch]", removed, rule.ID)
+	}
+	afterCfg, err := egress.ParsePolicy([]byte(afterTOML))
+	if err != nil {
+		t.Fatalf("ParsePolicy after remove: %v\n%s", err, afterTOML)
+	}
+	if !slices.Equal(afterCfg.Network.ModelTools["api.openai.com"], []string{"web_search"}) {
+		t.Fatalf("ModelTools after remove = %v, want [web_search]", afterCfg.Network.ModelTools["api.openai.com"])
+	}
+}
+
 func TestRebuildAndCheckFailClosedOnMergeError(t *testing.T) {
 	stalePol := &api.Policy{
 		Rules: []api.Rule{{Action: "allow", Door: string(api.DoorPort), Target: "8080"}},

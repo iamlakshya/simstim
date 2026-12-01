@@ -259,6 +259,10 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 	if key == "" {
 		return api.Rule{}, "", UserError("bad_request", "rule ID or target is empty", "Pass a rule ID (such as g7k2m4q) or target.")
 	}
+	var preModelTools map[string][]string
+	if prePol, perr := mergedPolicyForManifest(m); perr == nil && prePol != nil {
+		preModelTools = prePol.Network.ModelTools
+	}
 	layers := cloneLayers(m.Layers)
 	removed := 0
 	var removedRule api.Rule
@@ -286,7 +290,7 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 			nw.Push = nil
 			if len(nw.ModelTools) > 0 {
 				var mtRemoved int
-				nw.ModelTools, mtRemoved, removedRule = removeSessionModelTools(nw.ModelTools, key, removed == 0, removedRule)
+				nw.ModelTools, mtRemoved, removedRule = removeSessionModelTools(nw.ModelTools, preModelTools, key, removed == 0, removedRule)
 				removed += mtRemoved
 			}
 			layers[i].Network = &nw
@@ -302,7 +306,7 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 	return removedRule, tomlDoc, nil
 }
 
-func removeSessionModelTools(raw map[string][]string, key string, captureFirst bool, prev api.Rule) (map[string][]string, int, api.Rule) {
+func removeSessionModelTools(raw, merged map[string][]string, key string, captureFirst bool, prev api.Rule) (map[string][]string, int, api.Rule) {
 	mt := cloneModelToolsMap(raw)
 	hosts := make([]string, 0, len(mt))
 	for h := range mt {
@@ -314,10 +318,23 @@ func removeSessionModelTools(raw map[string][]string, key string, captureFirst b
 	for _, h := range hosts {
 		tools := sortedUniqueStrings(mt[h])
 		toolID := api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(tools, ","))
-		if toolID == key || strings.EqualFold(h, key) {
+		mergedRaw := merged[h]
+		if len(mergedRaw) == 0 {
+			mergedRaw = merged[strings.ToLower(strings.TrimSpace(h))]
+		}
+		mergedTools := sortedUniqueStrings(mergedRaw)
+		mergedID := ""
+		if len(mergedTools) > 0 {
+			mergedID = api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(mergedTools, ","))
+		}
+		if toolID == key || (mergedID != "" && mergedID == key) || strings.EqualFold(h, key) {
 			if captureFirst && removed == 0 {
+				matchedID := toolID
+				if mergedID != "" && mergedID == key {
+					matchedID = mergedID
+				}
 				first = api.Rule{
-					ID:     toolID,
+					ID:     matchedID,
 					Action: "allow",
 					Door:   api.DefaultPolicyDoor,
 					Target: h,
