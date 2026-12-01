@@ -137,3 +137,60 @@ func TestCollectRefsAndTurnDoneEmission(t *testing.T) {
 		t.Fatalf("second event = %+v, want turn_done alert", ev2)
 	}
 }
+
+func TestCollectRefsWorksWithEmptyPATH(t *testing.T) {
+	gitPath := ""
+	for _, candidate := range []string{"/usr/bin/git", "/usr/local/bin/git", "/bin/git"} {
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			gitPath = candidate
+			break
+		}
+	}
+	if gitPath == "" {
+		t.Skip("no standard system git path available")
+	}
+
+	workDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(gitPath, append([]string{"-C", workDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(workDir, "a.txt"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "a.txt")
+	runGit("commit", "-m", "init")
+	mainOID := runGit("rev-parse", "refs/heads/main")
+
+	t.Setenv("PATH", "")
+
+	r := &runner{
+		runDir:  t.TempDir(),
+		managed: map[int]struct{}{},
+		holders: map[string]*managedHolder{
+			"abcd2345": {
+				id:             "abcd2345",
+				cwd:            workDir,
+				workspaceGuest: workDir,
+				env:            []string{"PATH="},
+			},
+		},
+	}
+
+	got := r.collectRefs(context.Background(), "abcd2345")
+	if got["main"] != mainOID {
+		t.Fatalf("collectRefs with empty PATH = %v, want main=%s", got, mainOID)
+	}
+}
