@@ -3,9 +3,11 @@ package guest
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -253,4 +255,110 @@ func TestGuestInitDNSStubUDPAndTCPThroughLink(t *testing.T) {
 	_ = supLink.Close()
 	<-initDone
 	bridgeWG.Wait()
+}
+
+type blockingDNSOpener struct {
+	entered chan struct{}
+	release chan struct{}
+	active  atomic.Int32
+	peak    atomic.Int32
+}
+
+func (b *blockingDNSOpener) OpenDNS(ctx context.Context) (*link.Stream, error) {
+	cur := b.active.Add(1)
+	defer b.active.Add(-1)
+	for {
+		old := b.peak.Load()
+		if cur <= old || b.peak.CompareAndSwap(old, cur) {
+			break
+		}
+	}
+	select {
+	case b.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return nil, context.Canceled
+}
+
+func TestDNSStubBoundsConcurrentUDPAndTCP(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	opener := &blockingDNSOpener{
+		entered: make(chan struct{}, 16),
+		release: make(chan struct{}),
+	}
+	stub, err := ListenDNS(ctx, opener, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("ListenDNS: %v", err)
+	}
+	stub.maxUDP = 2
+	stub.maxTCP = 2
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stub.Serve(ctx)
+	}()
+
+	// Flood 12 UDP packets while OpenDNS blocks: concurrency must never exceed maxUDP (2).
+	udpConn, err := net.Dial("udp", stub.Addr().String())
+	if err != nil {
+		t.Fatalf("dial UDP: %v", err)
+	}
+	q := makeDNSQuery(t, 1, "example.com.", dnsmessage.TypeA)
+	for range 12 {
+		_, _ = udpConn.Write(q)
+	}
+	for range 2 {
+		select {
+		case <-opener.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for UDP handlers to enter OpenDNS")
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if peak := opener.peak.Load(); peak > 2 {
+		t.Fatalf("UDP concurrent OpenDNS peak = %d, want <= 2", peak)
+	}
+	_ = udpConn.Close()
+	close(opener.release)
+
+	// Open maxTCP (2) idle TCP connections, then verify a 3rd excess TCP
+	// connection is rejected immediately instead of spawning an unbounded handler.
+	c1, err := net.DialTimeout("tcp", stub.TCPAddr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial TCP 1: %v", err)
+	}
+	defer c1.Close()
+	c2, err := net.DialTimeout("tcp", stub.TCPAddr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial TCP 2: %v", err)
+	}
+	defer c2.Close()
+
+	// Wait briefly so serveTCP accepts both connections and fills tcpSem.
+	time.Sleep(50 * time.Millisecond)
+
+	c3, err := net.DialTimeout("tcp", stub.TCPAddr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial TCP 3: %v", err)
+	}
+	defer c3.Close()
+	_ = c3.SetReadDeadline(time.Now().Add(time.Second))
+	var one [1]byte
+	if _, rerr := c3.Read(one[:]); rerr == nil || errors.Is(rerr, os.ErrDeadlineExceeded) {
+		t.Fatalf("3rd excess TCP connection was not closed immediately: err=%v", rerr)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("DNSStub.Serve did not exit on cancel")
+	}
 }

@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	maxGuestDNSBytes = 4096
-	dnsStreamTimeout = 10 * time.Second
+	maxGuestDNSBytes         = 4096
+	dnsStreamTimeout         = 10 * time.Second
+	defaultMaxDNSUDPInFlight = 64
+	defaultMaxDNSTCPConns    = 32
 )
 
 // DNSOpener opens a KindDNS link stream to the trusted egress process.
@@ -30,7 +32,23 @@ type DNSStub struct {
 	opener DNSOpener
 	pc     net.PacketConn
 	ln     net.Listener
+	maxUDP int
+	maxTCP int
 	wg     sync.WaitGroup
+}
+
+func (d *DNSStub) udpLimit() int {
+	if d.maxUDP > 0 {
+		return d.maxUDP
+	}
+	return defaultMaxDNSUDPInFlight
+}
+
+func (d *DNSStub) tcpLimit() int {
+	if d.maxTCP > 0 {
+		return d.maxTCP
+	}
+	return defaultMaxDNSTCPConns
 }
 
 // ListenDNS binds matching UDP and TCP listeners on addr inside the sandbox's
@@ -103,6 +121,7 @@ func (d *DNSStub) Serve(ctx context.Context) {
 		}()
 	}
 
+	udpSem := make(chan struct{}, d.udpLimit())
 	buf := make([]byte, maxGuestDNSBytes)
 	for {
 		n, peer, err := d.pc.ReadFrom(buf)
@@ -112,11 +131,19 @@ func (d *DNSStub) Serve(ctx context.Context) {
 		if n == 0 || n > maxGuestDNSBytes {
 			continue
 		}
+		select {
+		case udpSem <- struct{}{}:
+		default:
+			continue
+		}
 		query := make([]byte, n)
 		copy(query, buf[:n])
 		d.wg.Add(1)
 		go func(q []byte, dst net.Addr) {
-			defer d.wg.Done()
+			defer func() {
+				<-udpSem
+				d.wg.Done()
+			}()
 			if resp, ok := d.roundTrip(ctx, q); ok {
 				_, _ = d.pc.WriteTo(resp, dst)
 			}
@@ -126,14 +153,24 @@ func (d *DNSStub) Serve(ctx context.Context) {
 }
 
 func (d *DNSStub) serveTCP(ctx context.Context) {
+	tcpSem := make(chan struct{}, d.tcpLimit())
 	for {
 		conn, err := d.ln.Accept()
 		if err != nil {
 			return
 		}
+		select {
+		case tcpSem <- struct{}{}:
+		default:
+			_ = conn.Close()
+			continue
+		}
 		d.wg.Add(1)
 		go func(c net.Conn) {
-			defer d.wg.Done()
+			defer func() {
+				<-tcpSem
+				d.wg.Done()
+			}()
 			d.handleTCPConn(ctx, c)
 		}(conn)
 	}
