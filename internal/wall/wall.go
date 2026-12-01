@@ -170,6 +170,7 @@ type Probe struct {
 	Driver  string            `json:"driver"`
 	Level   Level             `json:"level"`
 	OK      bool              `json:"ok"`
+	Code    string            `json:"code,omitempty"`
 	Reason  string            `json:"reason,omitempty"`
 	Fix     string            `json:"fix,omitempty"`
 	Version string            `json:"version,omitempty"`

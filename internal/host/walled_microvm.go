@@ -139,7 +139,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	cacheDirs, err := resolveMicroVMCaches(a.KeepCaches, a.Caches)
+	cacheDirs, err := resolveWalledCaches(a.KeepCaches, a.Caches)
 	if err != nil {
 		return nil, err
 	}
@@ -327,17 +327,14 @@ func resolveMicroVMCheckpoints(id string, asked *int) (int, string, error) {
 	return keep, "", nil
 }
 
-func resolveMicroVMCaches(keep *bool, extra []string) ([]string, error) {
+func resolveWalledCaches(keep *bool, extra []string) ([]string, error) {
 	keepCaches := true
 	if keep != nil {
 		keepCaches = *keep
 	}
 	cacheDirs, err := sandbox.ResolveCaches(keepCaches, extra)
 	if err != nil {
-		msg, hint := err.Error(), "Check sandbox.caches in config.toml or hosts.toml."
-		if before, after, hasTry := strings.Cut(msg, ". Try: "); hasTry {
-			msg, hint = before, after
-		}
+		msg, hint := splitTryHint(err, "Check sandbox.caches in config.toml or hosts.toml.")
 		return nil, UserError("cache_path_invalid", msg, hint)
 	}
 	return cacheDirs, nil

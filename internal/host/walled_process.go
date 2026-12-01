@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"os"
 	"path"
@@ -16,7 +15,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -51,17 +49,9 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	if err != nil {
 		return nil, err
 	}
-	keepCaches := true
-	if a.KeepCaches != nil {
-		keepCaches = *a.KeepCaches
-	}
-	cacheDirs, err := sandbox.ResolveCaches(keepCaches, a.Caches)
+	cacheDirs, err := resolveWalledCaches(a.KeepCaches, a.Caches)
 	if err != nil {
-		msg, hint := err.Error(), "Check sandbox.caches in config.toml or hosts.toml."
-		if before, after, ok := strings.Cut(msg, ". Try: "); ok {
-			msg, hint = before, after
-		}
-		return nil, UserError("cache_path_invalid", msg, hint)
+		return nil, err
 	}
 	keepFiles, err := validateKeepFiles(a.Keep)
 	if err != nil {
@@ -444,28 +434,16 @@ func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, a
 		pathDirs = appendUnique(pathDirs, d)
 	}
 	vars := map[string]string{
-		"HOME":                   guestHome,
-		"USER":                   "agent",
-		"LOGNAME":                "agent",
-		"LANG":                   "C.UTF-8",
-		"PATH":                   strings.Join(pathDirs, string(os.PathListSeparator)),
-		"TERM":                   term,
-		"COLORTERM":              colorterm,
-		brand.Env("SESSION"):     id,
-		"HTTP_PROXY":             process.GuestProxyURL,
-		"HTTPS_PROXY":            process.GuestProxyURL,
-		"ALL_PROXY":              process.GuestProxyURL,
-		"http_proxy":             process.GuestProxyURL,
-		"https_proxy":            process.GuestProxyURL,
-		"all_proxy":              process.GuestProxyURL,
-		"NO_PROXY":               "localhost,127.0.0.1,::1",
-		"no_proxy":               "localhost,127.0.0.1,::1",
-		"NODE_USE_ENV_PROXY":     "1",
-		"npm_config_proxy":       process.GuestProxyURL,
-		"npm_config_https_proxy": process.GuestProxyURL,
-		"CARGO_HTTP_PROXY":       process.GuestProxyURL,
+		"HOME":               guestHome,
+		"USER":               "agent",
+		"LOGNAME":            "agent",
+		"LANG":               "C.UTF-8",
+		"PATH":               strings.Join(pathDirs, string(os.PathListSeparator)),
+		"TERM":               term,
+		"COLORTERM":          colorterm,
+		brand.Env("SESSION"): id,
 	}
-	maps.Copy(vars, agent.ProxyEnv)
+	maps.Copy(vars, sandbox.ProxyEnv(process.GuestProxyURL, agent.ProxyEnv))
 	maps.Copy(vars, agent.SandboxEnv)
 	if a.TermProgram != "" {
 		vars["TERM_PROGRAM"] = a.TermProgram
@@ -503,16 +481,8 @@ func resolveSandboxedWallImage(a NewArgs) (api.ImageRecord, string, error) {
 	if err != nil {
 		return api.ImageRecord{}, "", err
 	}
-	if want := strings.TrimSpace(a.ImageRootHash); want != "" && !strings.EqualFold(strings.TrimSpace(imgRec.RootHash), want) {
-		got := strings.TrimSpace(imgRec.RootHash)
-		if got == "" {
-			got = "none"
-		}
-		return api.ImageRecord{}, "", UserError(
-			image.CodeRootMismatch,
-			fmt.Sprintf("image %s has root hash %s on this host, expected %s", imgRec.Ref, got, want),
-			fmt.Sprintf("Remove it with `%s image rm %s <host>` and save or pull it again.", brand.Name, imgRec.PlatformDigest),
-		)
+	if err := verifyExpectedRootHash(imgRec, a.ImageRootHash); err != nil {
+		return api.ImageRecord{}, "", err
 	}
 	return imgRec, rootfsDir, nil
 }

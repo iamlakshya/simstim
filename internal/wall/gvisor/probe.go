@@ -196,18 +196,22 @@ func diagnoseProbe(p *wall.Probe, st probeState) {
 		p.Reason = fmt.Sprintf("kernel %s is older than Linux 5.6", st.release)
 		p.Fix = "upgrade the host kernel to Linux 5.6 or later"
 	case st.runscErr != nil || st.runscPath == "":
+		p.Code = "runtime_missing"
 		p.Reason = fmt.Sprintf("pinned runsc %s is not installed in the artefact store", PinnedRelease)
 		if errors.Is(st.runscErr, ErrDigestMismatch) {
 			p.Reason = "pinned runsc in the artefact store failed SHA-256 verification"
 		}
 		p.Fix = brand.HostBinary + " wall install gvisor"
 	case !st.smokeOK && st.hasMaxUserNS && st.maxUserNS == 0:
+		p.Code = "wall_setup"
 		p.Reason = "user namespaces are disabled (user.max_user_namespaces = 0)"
 		p.Fix = procrun.UserNSSysctlFix("user.max_user_namespaces", "15000")
 	case !st.smokeOK && st.hasUnprivClone && st.unprivClone == 0:
+		p.Code = "wall_setup"
 		p.Reason = "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone = 0)"
 		p.Fix = procrun.UserNSSysctlFix("kernel.unprivileged_userns_clone", "1")
 	case !st.smokeOK && st.appArmorRestrict:
+		p.Code = "wall_setup"
 		p.Reason = "Ubuntu's AppArmor user-namespace restriction blocks runsc (kernel.apparmor_restrict_unprivileged_userns = 1)"
 		if st.profileMatchesRunsc {
 			p.Fix = "sudo apparmor_parser -r " + AppArmorProfilePath()

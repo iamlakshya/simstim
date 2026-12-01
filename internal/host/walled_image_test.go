@@ -414,3 +414,90 @@ func TestResolvePinnedImageRejectsEmptyOrMismatchedRootHash(t *testing.T) {
 	_, _, err = resolveSandboxedWallImage(NewArgs{Image: "devtools", ImageDigest: platDigest, ImageRootHash: wantRoot})
 	checkMismatch(t, "wall empty stored root_hash", err)
 }
+
+func TestResolveInRootfsAbsoluteSymlinksAndSafety(t *testing.T) {
+	rf := t.TempDir()
+	for _, dir := range []string{"usr/bin", "etc/alternatives"} {
+		if err := os.MkdirAll(filepath.Join(rf, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "mawk"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Debian update-alternatives style chained absolute symlinks inside rootfs.
+	if err := os.Symlink("/usr/bin/mawk", filepath.Join(rf, "etc", "alternatives", "awk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/alternatives/awk", filepath.Join(rf, "usr", "bin", "awk")); err != nil {
+		t.Fatal(err)
+	}
+	// Symlinked directory using an absolute guest target.
+	if err := os.Symlink("/usr/bin", filepath.Join(rf, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	// Loop and escaping relative symlink must be rejected.
+	if err := os.Symlink("/usr/bin/loopb", filepath.Join(rf, "usr", "bin", "loopa")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/loopa", filepath.Join(rf, "usr", "bin", "loopb")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../../bin/sh", filepath.Join(rf, "usr", "bin", "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := resolveInRootfs(rf, "awk"); !ok || got != "/usr/bin/awk" {
+		t.Fatalf("resolveInRootfs(awk) = (%q, %v), want (/usr/bin/awk, true)", got, ok)
+	}
+	if got, ok := resolveInRootfs(rf, "/bin/awk"); !ok || got != "/bin/awk" {
+		t.Fatalf("resolveInRootfs(/bin/awk) = (%q, %v), want (/bin/awk, true)", got, ok)
+	}
+	if _, ok := resolveInRootfs(rf, "loopa"); ok {
+		t.Fatal("resolveInRootfs followed a symlink loop")
+	}
+	if _, ok := resolveInRootfs(rf, "escape"); ok {
+		t.Fatal("resolveInRootfs followed a .. escaping symlink")
+	}
+}
+
+func TestResolveMicroVMImageDefaultRequiresPinnedAndMapsNotFound(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	store := ImageStore()
+	otherHex := strings.Repeat("a", 64)
+	imgDir := filepath.Join(store.Dir, otherHex)
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec := api.ImageRecord{
+		Ref:            "ghcr.io/example/unrelated:latest",
+		Digest:         "sha256:" + otherHex,
+		PlatformDigest: "sha256:" + otherHex,
+		Arch:           runtime.GOARCH,
+		ConvertedAt:    time.Now().UTC(),
+		UsedAt:         time.Now().UTC(),
+	}
+	b, _ := json.Marshal(rec)
+	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.img"), []byte("img"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default and empty requests must NOT silently pick an unrelated MRU image.
+	for _, ref := range []string{"", "default"} {
+		_, err := resolveMicroVMImagePinned(ref, "", "")
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "image_missing" {
+			t.Fatalf("resolveMicroVMImagePinned(%q) err = %v, want image_missing", ref, err)
+		}
+	}
+
+	// Missing named microVM image maps consistently to image_missing (not raw not_found).
+	_, err := resolveMicroVMImagePinned("ghcr.io/example/missing:v1", "", "")
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "image_missing" {
+		t.Fatalf("resolveMicroVMImagePinned(missing named) err = %v, want image_missing", err)
+	}
+}

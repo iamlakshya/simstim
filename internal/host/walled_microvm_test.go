@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
@@ -179,9 +180,13 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 		t.Fatalf("missing image err = %v, want image_missing", err)
 	}
 
-	// 3. With a stored rootfs image and runtime bundle, DeferStart builds a
+	// 3. With the pinned default rootfs image and runtime bundle, DeferStart builds a
 	// complete microvm manifest with idle_stop off by default.
-	platHex := strings.Repeat("c", 64)
+	dp, err := image.DefaultForArch(runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("DefaultForArch(%s): %v", runtime.GOARCH, err)
+	}
+	platHex := strings.TrimPrefix(dp.PlatformDigest, "sha256:")
 	imgDir := filepath.Join(paths.ImagesDir(), platHex)
 	if err := os.MkdirAll(imgDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -190,11 +195,11 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	imgRec := api.ImageRecord{
-		Ref:            "docker.io/library/buildpack-deps:trixie-scm",
-		Digest:         "sha256:" + platHex,
-		PlatformDigest: "sha256:" + platHex,
+		Ref:            image.DefaultRef,
+		Digest:         image.DefaultDigest,
+		PlatformDigest: dp.PlatformDigest,
 		Arch:           runtime.GOARCH,
-		RootHash:       strings.Repeat("d", 64),
+		RootHash:       dp.RootHash,
 	}
 	ib, _ := json.Marshal(imgRec)
 	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), ib, 0o600); err != nil {

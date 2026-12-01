@@ -17,16 +17,38 @@ import (
 // host's content-addressed read-only rootfs cache. Tests may replace it.
 var ensureWallRootfs = defaultEnsureWallRootfs
 
+const maxRootfsSymlinkHops = 40
+
+func imageMissingOrProtoError(err error) error {
+	if ie, ok := image.AsError(err); ok && ie.Code == image.CodeNotFound {
+		return UserError("image_missing", ie.Message, ie.Hint)
+	}
+	return imageProtoError(err)
+}
+
+func verifyExpectedRootHash(rec api.ImageRecord, expected string) error {
+	want := strings.TrimSpace(expected)
+	if want == "" || strings.EqualFold(strings.TrimSpace(rec.RootHash), want) {
+		return nil
+	}
+	got := strings.TrimSpace(rec.RootHash)
+	if got == "" {
+		got = "none"
+	}
+	return UserError(
+		image.CodeRootMismatch,
+		fmt.Sprintf("image %s has root hash %s on this host, expected %s", rec.Ref, got, want),
+		fmt.Sprintf("Remove it with `%s image rm %s <host>` and save or pull it again.", brand.Name, rec.PlatformDigest),
+	)
+}
+
 func defaultEnsureWallRootfs(ctx context.Context, query string) (api.ImageRecord, string, error) {
 	rec, rfDir, err := ImageStore().EnsureRootfs(ctx, image.PullRequest{
 		Ref:  strings.TrimSpace(query),
 		Arch: runtime.GOARCH,
 	})
 	if err != nil {
-		if ie, ok := image.AsError(err); ok && ie.Code == image.CodeNotFound {
-			return api.ImageRecord{}, "", UserError("image_missing", ie.Message, ie.Hint)
-		}
-		return api.ImageRecord{}, "", imageProtoError(err)
+		return api.ImageRecord{}, "", imageMissingOrProtoError(err)
 	}
 	return rec, rfDir, nil
 }
@@ -52,17 +74,16 @@ func ResolveWallRootfs(m *Manifest) (string, error) {
 	}
 	_, rfDir, err := ImageStore().VerifiedRootfs(query, m.Image.RootHash)
 	if err != nil {
-		if ie, ok := image.AsError(err); ok && ie.Code == image.CodeNotFound {
-			return "", UserError("image_missing", ie.Message, ie.Hint)
-		}
-		return "", imageProtoError(err)
+		return "", imageMissingOrProtoError(err)
 	}
 	return rfDir, nil
 }
 
 // resolveInRootfs checks whether cmd exists as an executable inside rootfs
 // (either as an absolute path or on the default in-image PATH) without
-// following any symlink outside rootfs.
+// following any symlink outside rootfs. Absolute symlink targets inside the
+// unpacked rootfs (such as Debian's update-alternatives links) are resolved
+// relative to rootfs.
 func resolveInRootfs(rootfs, cmd string) (string, bool) {
 	if rootfs == "" || cmd == "" {
 		return "", false
@@ -73,21 +94,9 @@ func resolveInRootfs(rootfs, cmd string) (string, bool) {
 	}
 	defer root.Close()
 
-	check := func(guestPath string) bool {
-		rel := strings.TrimPrefix(path.Clean(guestPath), "/")
-		if rel == "" || rel == "." {
-			return false
-		}
-		fi, serr := root.Stat(rel)
-		if serr != nil || fi.IsDir() {
-			return false
-		}
-		return fi.Mode()&0o111 != 0
-	}
-
 	if strings.HasPrefix(cmd, "/") {
 		clean := path.Clean(cmd)
-		if check(clean) {
+		if rootfsExecutable(root, clean) {
 			return clean, true
 		}
 		return "", false
@@ -97,11 +106,77 @@ func resolveInRootfs(rootfs, cmd string) (string, bool) {
 	}
 	for _, dir := range []string{"/usr/local/bin", "/usr/bin", "/bin"} {
 		cand := dir + "/" + cmd
-		if check(cand) {
+		if rootfsExecutable(root, cand) {
 			return cand, true
 		}
 	}
 	return "", false
+}
+
+func rootfsExecutable(root *os.Root, guestPath string) bool {
+	pending := splitGuestPath(guestPath)
+	if len(pending) == 0 {
+		return false
+	}
+	var resolved []string
+	hops := 0
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			if len(resolved) == 0 {
+				return false
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+		cand := path.Join(append(resolved, comp)...)
+		fi, err := root.Lstat(cand)
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxRootfsSymlinkHops {
+				return false
+			}
+			target, rerr := root.Readlink(cand)
+			if rerr != nil || target == "" {
+				return false
+			}
+			if strings.HasPrefix(target, "/") {
+				resolved = nil
+			}
+			targetComps := splitGuestPath(target)
+			next := make([]string, 0, len(targetComps)+len(pending))
+			next = append(next, targetComps...)
+			next = append(next, pending...)
+			pending = next
+			continue
+		}
+		resolved = append(resolved, comp)
+		if len(pending) == 0 {
+			return fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
+		}
+		if !fi.IsDir() {
+			return false
+		}
+	}
+	return false
+}
+
+func splitGuestPath(p string) []string {
+	raw := strings.Split(p, "/")
+	out := make([]string, 0, len(raw))
+	for _, part := range raw {
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func resolveMicroVMImage(query string) (api.ImageRecord, error) {
@@ -128,41 +203,27 @@ func resolveMicroVMImagePinned(ref, digest, expectedRootHash string) (api.ImageR
 			}
 		}
 	default:
-		if dp, derr := image.DefaultForArch(runtime.GOARCH); derr == nil {
-			if got, _, gerr := store.Get(dp.PlatformDigest); gerr == nil {
-				rec = got
-				break
+		dp, derr := image.DefaultForArch(runtime.GOARCH)
+		if derr != nil {
+			return api.ImageRecord{}, imageMissingOrProtoError(derr)
+		}
+		rec, _, err = store.Get(dp.PlatformDigest)
+		if err != nil {
+			if ie, ok := image.AsError(err); ok && ie.Code == image.CodeNotFound {
+				return api.ImageRecord{}, UserError(
+					"image_missing",
+					fmt.Sprintf("default microvm root image for %s is not stored on this host", runtime.GOARCH),
+					brand.Name+" image pull default <host>",
+				)
 			}
-		}
-		list, lerr := store.List()
-		if lerr != nil {
-			return api.ImageRecord{}, imageProtoError(lerr)
-		}
-		found := false
-		for _, item := range list {
-			if item.Arch == "" || item.Arch == runtime.GOARCH {
-				rec = item
-				found = true
-				break
-			}
-		}
-		if !found {
-			return api.ImageRecord{}, UserError("image_missing", "no microvm root image is stored on this host", brand.Name+" image pull default <host>")
+			return api.ImageRecord{}, imageProtoError(err)
 		}
 	}
 	if err != nil {
-		return api.ImageRecord{}, imageProtoError(err)
+		return api.ImageRecord{}, imageMissingOrProtoError(err)
 	}
-	if want := strings.TrimSpace(expectedRootHash); want != "" && !strings.EqualFold(strings.TrimSpace(rec.RootHash), want) {
-		got := strings.TrimSpace(rec.RootHash)
-		if got == "" {
-			got = "none"
-		}
-		return api.ImageRecord{}, UserError(
-			image.CodeRootMismatch,
-			fmt.Sprintf("image %s has root hash %s on this host, expected %s", rec.Ref, got, want),
-			fmt.Sprintf("Remove it with `%s image rm %s <host>` and save or pull it again.", brand.Name, rec.PlatformDigest),
-		)
+	if err := verifyExpectedRootHash(rec, expectedRootHash); err != nil {
+		return api.ImageRecord{}, err
 	}
 	return rec, nil
 }
