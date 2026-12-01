@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
@@ -20,6 +19,17 @@ var guaranteedRootfsTopDirs = map[string]bool{
 	"/var":  true,
 	"/tmp":  true,
 	"/run":  true,
+}
+
+type mountLayout struct {
+	guestHome       string
+	homeTop         string
+	wsTop           string
+	wsTmpBase       string
+	wsInTmp         bool
+	wsInsideHome    bool
+	homeParentTmpfs bool
+	varOverlay      bool
 }
 
 func topLevelDir(p string) string {
@@ -155,7 +165,17 @@ func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, 
 		}
 	}
 
-	args = appendWorkspaceMounts(args, spec, guestHome, homeTop, wsTop, wsTmpBase, wsInTmp, wsInsideHome, homeParentTmpfs, varOverlay, workRW, fsOps)
+	layout := mountLayout{
+		guestHome:       guestHome,
+		homeTop:         homeTop,
+		wsTop:           wsTop,
+		wsTmpBase:       wsTmpBase,
+		wsInTmp:         wsInTmp,
+		wsInsideHome:    wsInsideHome,
+		homeParentTmpfs: homeParentTmpfs,
+		varOverlay:      varOverlay,
+	}
+	args = appendWorkspaceMounts(args, spec, layout, workRW, fsOps)
 	if homeParentTmpfs {
 		args = append(args, "--remount-ro", homeTop)
 	}
@@ -219,22 +239,22 @@ func appendHomeSubMounts(args []string, spec Spec, guestRun, guestHome string) (
 	return args, statePaths, cachePaths
 }
 
-func appendWorkspaceMounts(args []string, spec Spec, guestHome, homeTop, wsTop, wsTmpBase string, wsInTmp, wsInsideHome, homeParentTmpfs, varOverlay bool, workRW []Mount, fsOps planFS) []string {
+func appendWorkspaceMounts(args []string, spec Spec, layout mountLayout, workRW []Mount, fsOps planFS) []string {
 	switch {
-	case wsInsideHome:
-		args = appendIntermediateDirs(args, guestHome, spec.WorkspaceGuest)
+	case layout.wsInsideHome:
+		args = appendIntermediateDirs(args, layout.guestHome, spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
 		args = appendWorkExtraMounts(args, workRW)
-	case wsInTmp:
-		args = appendIntermediateDirs(args, wsTmpBase, spec.WorkspaceGuest)
+	case layout.wsInTmp:
+		args = appendIntermediateDirs(args, layout.wsTmpBase, spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
 		args = appendWorkExtraMounts(args, workRW)
-	case varOverlay && wsTop == "/var":
+	case layout.varOverlay && layout.wsTop == "/var":
 		args = appendIntermediateDirs(args, "/var", spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
 		args = appendWorkExtraMounts(args, workRW)
-	case wsTop == homeTop && homeParentTmpfs:
-		args = appendIntermediateDirs(args, homeTop, spec.WorkspaceGuest)
+	case layout.wsTop == layout.homeTop && layout.homeParentTmpfs:
+		args = appendIntermediateDirs(args, layout.homeTop, spec.WorkspaceGuest)
 		args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
 		args = appendWorkExtraMounts(args, workRW)
 	case spec.WorkspaceGuest == "/work" || strings.HasPrefix(spec.WorkspaceGuest, "/work/"):
@@ -250,14 +270,14 @@ func appendWorkspaceMounts(args []string, spec Spec, guestHome, homeTop, wsTop, 
 			args = append(args, "--remount-ro", "/work")
 		}
 	default:
-		if rootfsHasTopDir(spec.Rootfs, wsTop, fsOps) {
-			if spec.WorkspaceGuest == wsTop {
-				args = append(args, "--bind", spec.WorkspaceHost, wsTop)
+		if rootfsHasTopDir(spec.Rootfs, layout.wsTop, fsOps) {
+			if spec.WorkspaceGuest == layout.wsTop {
+				args = append(args, "--bind", spec.WorkspaceHost, layout.wsTop)
 			} else {
-				args = append(args, "--perms", "0755", "--tmpfs", wsTop)
-				args = appendIntermediateDirs(args, wsTop, spec.WorkspaceGuest)
+				args = append(args, "--perms", "0755", "--tmpfs", layout.wsTop)
+				args = appendIntermediateDirs(args, layout.wsTop, spec.WorkspaceGuest)
 				args = append(args, "--bind", spec.WorkspaceHost, spec.WorkspaceGuest)
-				args = append(args, "--remount-ro", wsTop)
+				args = append(args, "--remount-ro", layout.wsTop)
 			}
 		} else {
 			args = appendIntermediateDirs(args, "/", spec.WorkspaceGuest)
@@ -309,59 +329,6 @@ func appendIntermediateDirs(args []string, base, target string) []string {
 		args = append(args, "--perms", "0755", "--dir", cur)
 	}
 	return args
-}
-
-func appendEnvArgs(args []string, spec Spec, guestRun, guestHome, llJSON string) []string {
-	guestPATH := spec.GuestPATH
-	if guestPATH == "" {
-		guestPATH = "/usr/local/bin:/usr/bin:/bin"
-	}
-	args = append(args,
-		"--clearenv",
-		"--setenv", "HOME", guestHome,
-		"--setenv", "USER", "agent",
-		"--setenv", "LOGNAME", "agent",
-		"--setenv", "LANG", "C.UTF-8",
-		"--setenv", "PATH", guestPATH,
-		"--setenv", brand.Env("GUEST_RUN_DIR"), guestRun,
-		"--setenv", brand.Env("GUEST_ISOLATED_PIDNS"), "1",
-		"--setenv", LandlockEnvVar(), llJSON,
-	)
-	for _, kv := range spec.ExtraEnv {
-		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
-			args = append(args, "--setenv", k, v)
-		}
-	}
-	return args
-}
-
-func buildLandlockConfig(spec Spec, guestRun, guestHome string, fsOps planFS) LandlockConfig {
-	rwDirs := make([]string, 0, 5+len(spec.ExtraRW))
-	var rwFiles []string
-	rwDirs = append(rwDirs,
-		spec.WorkspaceGuest,
-		guestHome,
-		"/tmp",
-		"/var/tmp",
-		guestRun,
-	)
-	for _, m := range spec.ExtraRW {
-		if fi, err := fsOps.stat(m.Source); err == nil && !fi.IsDir() {
-			rwFiles = append(rwFiles, m.Dest)
-			continue
-		}
-		rwDirs = append(rwDirs, m.Dest)
-	}
-	return LandlockConfig{
-		// The mount namespace mounts the session image read-only at / and hides
-		// host home, host runtime sockets, host /usr and foreign sessions.
-		// Allowing read-only on "/" permits directory listings and reading the
-		// image and mounted agent trees while blocking every write outside
-		// rwDirs and /dev/{pts,shm,null,...}.
-		RODirs:  []string{"/"},
-		RWDirs:  rwDirs,
-		RWFiles: rwFiles,
-	}
 }
 
 // WorkspaceGuestPath returns the guest path under /work/ for a host workspace.

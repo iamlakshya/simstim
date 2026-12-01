@@ -42,3 +42,32 @@ func LandlockFromEnv() (cfg LandlockConfig, ok bool, err error) {
 	}
 	return cfg, true, nil
 }
+
+func buildLandlockConfig(spec Spec, guestRun, guestHome string, fsOps planFS) LandlockConfig {
+	rwDirs := make([]string, 0, 5+len(spec.ExtraRW))
+	var rwFiles []string
+	rwDirs = append(rwDirs,
+		spec.WorkspaceGuest,
+		guestHome,
+		"/tmp",
+		"/var/tmp",
+		guestRun,
+	)
+	for _, m := range spec.ExtraRW {
+		if fi, err := fsOps.stat(m.Source); err == nil && !fi.IsDir() {
+			rwFiles = append(rwFiles, m.Dest)
+			continue
+		}
+		rwDirs = append(rwDirs, m.Dest)
+	}
+	return LandlockConfig{
+		// The mount namespace mounts the session image read-only at / and hides
+		// host home, host runtime sockets, host /usr and foreign sessions.
+		// Allowing read-only on "/" permits directory listings and reading the
+		// image and mounted agent trees while blocking every write outside
+		// rwDirs and /dev/{pts,shm,null,...}.
+		RODirs:  []string{"/"},
+		RWDirs:  rwDirs,
+		RWFiles: rwFiles,
+	}
+}
