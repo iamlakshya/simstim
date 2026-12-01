@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,8 +19,14 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
+
+// ErrDigestMismatch indicates a pinned gVisor archive or binary failed SHA-256
+// verification.
+var ErrDigestMismatch = errors.New("SHA-256 mismatch")
 
 const (
 	// PinnedRelease is the pinned upstream gVisor release tag (guest/supply.lock).
@@ -67,10 +72,14 @@ func VerifyRuntimeDir(dir, arch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return verifyRuntimeDirWithPin(dir, pin)
+}
+
+func verifyRuntimeDirWithPin(dir string, pin RuntimePin) (string, error) {
 	for _, rel := range wallpins.GVisorRequiredBinaries() {
 		want := pin.Binaries[rel]
 		p := filepath.Join(dir, filepath.FromSlash(rel))
-		got, herr := fileSHA256(p)
+		got, _, herr := supply.FileDigest(p)
 		if herr != nil {
 			if errors.Is(herr, os.ErrNotExist) {
 				return "", fmt.Errorf("gvisor: pinned runsc %s (%s) is missing from %s: %w. Try: install the pinned gVisor runtime on this host", pin.Release, rel, dir, herr)
@@ -78,7 +87,7 @@ func VerifyRuntimeDir(dir, arch string) (string, error) {
 			return "", fmt.Errorf("gvisor: read pinned binary %s: %w. Try: reinstall the pinned gVisor runtime", rel, herr)
 		}
 		if got != want {
-			return "", fmt.Errorf("gvisor: SHA-256 mismatch for %s (got %s, want %s). Try: reinstall the pinned gVisor runtime", rel, got, want)
+			return "", fmt.Errorf("gvisor: %w for %s (got %s, want %s). Try: reinstall the pinned gVisor runtime", ErrDigestMismatch, rel, got, want)
 		}
 	}
 	return filepath.Join(dir, "runsc"), nil
@@ -109,26 +118,24 @@ func EnsureRuntime(ctx context.Context, arch string) (string, error) {
 	tmpPath := tmpFile.Name()
 	defer func() { _ = os.Remove(tmpPath) }()
 
-	if err := downloadHTTPS(ctx, pin.TarballURL, tmpFile); err != nil {
+	if err := downloadHTTPS(ctx, pin.TarballURL, pin.TarballSize, tmpFile); err != nil {
 		_ = tmpFile.Close()
 		return "", err
 	}
 	if err := tmpFile.Close(); err != nil {
 		return "", fmt.Errorf("close downloaded archive: %w", err)
 	}
-	if err := InstallFromTarball(tmpPath, RuntimeDir(), arch); err != nil {
+	destDir := RuntimeDir()
+	if err := installFromTarballWithPin(ctx, tmpPath, destDir, pin, true); err != nil {
 		return "", err
 	}
-	if err := writeRuntimeReceipt(filepath.Dir(RuntimeDir()), pin); err != nil {
-		return "", err
-	}
-	return filepath.Join(RuntimeDir(), "runsc"), nil
+	return filepath.Join(destDir, "runsc"), nil
 }
 
 // InstallFromArtefact ensures RuntimeDir() holds the verified runsc binary and
 // gvisor-bin sidecars extracted from a verified gvisor.tar.bz2 in H9's artefact
 // store, writing the runtime receipt beside RuntimeDir().
-func InstallFromArtefact(tarballPath, arch string) error {
+func InstallFromArtefact(ctx context.Context, tarballPath, arch string) error {
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
@@ -139,61 +146,118 @@ func InstallFromArtefact(tarballPath, arch string) error {
 	if err != nil {
 		return err
 	}
-	if err := InstallFromTarball(tarballPath, RuntimeDir(), arch); err != nil {
-		return err
-	}
-	return writeRuntimeReceipt(filepath.Dir(RuntimeDir()), pin)
+	return installFromTarballWithPin(ctx, tarballPath, RuntimeDir(), pin, true)
 }
 
 // InstallFromTarball verifies tarballPath against arch's pinned SHA-256 digest,
 // extracts only the allowlisted runsc and gvisor-bin binaries into destDir, and
 // verifies every extracted binary's SHA-256 digest.
 func InstallFromTarball(tarballPath, destDir, arch string) error {
+	return InstallFromTarballContext(context.Background(), tarballPath, destDir, arch)
+}
+
+// InstallFromTarballContext is the context-aware form of InstallFromTarball.
+// It serialises publication under an exclusive lock, retains an already
+// verified destination, supports cancellation during extraction, and publishes
+// destDir via atomic backup-and-swap without deleting a working installation
+// before the replacement is ready.
+func InstallFromTarballContext(ctx context.Context, tarballPath, destDir, arch string) error {
 	pin, err := PinForArch(arch)
 	if err != nil {
 		return err
 	}
-	gotTar, err := fileSHA256(tarballPath)
+	return installFromTarballWithPin(ctx, tarballPath, destDir, pin, false)
+}
+
+func installFromTarballWithPin(ctx context.Context, tarballPath, destDir string, pin RuntimePin, withReceipt bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("install gVisor runtime cancelled: %w", err)
+	}
+	cleanDest := filepath.Clean(destDir)
+	parent := filepath.Dir(cleanDest)
+	if err := paths.EnsurePrivateDir(parent); err != nil {
+		return err
+	}
+
+	unlock, err := procrun.LockFile(ctx, filepath.Join(parent, ".gvisor-install.lock"), true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	// Recheck under the lock so a concurrent winner is retained intact instead
+	// of torn down or overwritten.
+	if _, err := verifyRuntimeDirWithPin(cleanDest, pin); err == nil {
+		if withReceipt {
+			return writeRuntimeReceipt(parent, pin)
+		}
+		return nil
+	}
+
+	gotTar, gotSize, err := supply.FileDigest(tarballPath)
 	if err != nil {
 		return fmt.Errorf("hash gVisor archive: %w", err)
 	}
 	if gotTar != pin.TarballSHA256 {
-		return fmt.Errorf("gvisor: archive SHA-256 mismatch (got %s, want %s). Try: retry the download", gotTar, pin.TarballSHA256)
+		return fmt.Errorf("gvisor: archive %w (got %s, want %s). Try: retry the download", ErrDigestMismatch, gotTar, pin.TarballSHA256)
+	}
+	if pin.TarballSize > 0 && gotSize != pin.TarballSize {
+		return fmt.Errorf("gvisor: archive size mismatch (got %d, want %d). Try: retry the download", gotSize, pin.TarballSize)
 	}
 
-	parent := filepath.Dir(destDir)
-	if err := paths.EnsurePrivateDir(parent); err != nil {
-		return err
-	}
 	stage, err := os.MkdirTemp(parent, ".gvisor-stage-*")
 	if err != nil {
 		return fmt.Errorf("create gVisor staging dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 
-	if err := extractAllowlistedTarBZ2(tarballPath, stage, pin.Binaries); err != nil {
+	if err := extractAllowlistedTarBZ2(ctx, tarballPath, stage, pin.Binaries); err != nil {
 		return err
 	}
-	if _, err := VerifyRuntimeDir(stage, arch); err != nil {
+	if _, err := verifyRuntimeDirWithPin(stage, pin); err != nil {
 		return err
 	}
-	_ = os.RemoveAll(destDir)
-	if err := os.Rename(stage, destDir); err != nil {
-		return fmt.Errorf("install gVisor runtime at %s: %w", destDir, err)
+	if err := procrun.PublishDirAtomic(stage, cleanDest); err != nil {
+		return fmt.Errorf("install gVisor runtime at %s: %w", cleanDest, err)
+	}
+	if withReceipt {
+		return writeRuntimeReceipt(parent, pin)
 	}
 	return nil
 }
 
-func extractAllowlistedTarBZ2(tarballPath, stageDir string, want map[string]string) error {
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := c.r.Read(p)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return n, io.EOF
+		}
+		return n, fmt.Errorf("read gVisor archive: %w", err)
+	}
+	return n, nil
+}
+
+func extractAllowlistedTarBZ2(ctx context.Context, tarballPath, stageDir string, want map[string]string) error {
 	f, err := os.Open(tarballPath)
 	if err != nil {
 		return fmt.Errorf("open gVisor archive: %w", err)
 	}
 	defer f.Close()
 
-	tr := tar.NewReader(bzip2.NewReader(f))
+	tr := tar.NewReader(bzip2.NewReader(ctxReader{ctx: ctx, r: f}))
 	extracted := map[string]bool{}
 	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("extract gVisor archive cancelled: %w", err)
+		}
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -209,7 +273,7 @@ func extractAllowlistedTarBZ2(tarballPath, stageDir string, want map[string]stri
 		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("gvisor: archive entry %s is not a regular file", clean)
 		}
-		if err := writeVerifiedEntry(stageDir, clean, tr, wantDigest); err != nil {
+		if err := writeVerifiedEntry(ctx, stageDir, clean, tr, wantDigest); err != nil {
 			return err
 		}
 		extracted[clean] = true
@@ -222,7 +286,7 @@ func extractAllowlistedTarBZ2(tarballPath, stageDir string, want map[string]stri
 	return nil
 }
 
-func writeVerifiedEntry(stageDir, rel string, r io.Reader, wantDigest string) error {
+func writeVerifiedEntry(ctx context.Context, stageDir, rel string, r io.Reader, wantDigest string) error {
 	dest := filepath.Join(stageDir, filepath.FromSlash(rel))
 	if err := paths.EnsurePrivateDir(filepath.Dir(dest)); err != nil {
 		return err
@@ -232,7 +296,7 @@ func writeVerifiedEntry(stageDir, rel string, r io.Reader, wantDigest string) er
 		return fmt.Errorf("create %s: %w", rel, err)
 	}
 	h := sha256.New()
-	limited := io.LimitReader(r, maxBinaryBytes+1)
+	limited := io.LimitReader(ctxReader{ctx: ctx, r: r}, maxBinaryBytes+1)
 	n, copyErr := io.Copy(io.MultiWriter(out, h), limited)
 	closeErr := out.Close()
 	if copyErr != nil {
@@ -246,12 +310,12 @@ func writeVerifiedEntry(stageDir, rel string, r io.Reader, wantDigest string) er
 	}
 	got := hex.EncodeToString(h.Sum(nil))
 	if got != wantDigest {
-		return fmt.Errorf("gvisor: SHA-256 mismatch for %s (got %s, want %s)", rel, got, wantDigest)
+		return fmt.Errorf("gvisor: %w for %s (got %s, want %s)", ErrDigestMismatch, rel, got, wantDigest)
 	}
 	return nil
 }
 
-func downloadHTTPS(ctx context.Context, rawURL string, dst io.Writer) error {
+func downloadHTTPS(ctx context.Context, rawURL string, wantSize int64, dst io.Writer) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return fmt.Errorf("prepare gVisor download: %w", err)
@@ -276,12 +340,19 @@ func downloadHTTPS(ctx context.Context, rawURL string, dst io.Writer) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download gVisor runtime: HTTP %d. Try: check outbound HTTPS access to storage.googleapis.com", resp.StatusCode)
 	}
-	n, err := io.Copy(dst, io.LimitReader(resp.Body, maxTarballBytes+1))
+	limit := int64(maxTarballBytes)
+	if wantSize > 0 && wantSize < limit {
+		limit = wantSize
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("save gVisor archive: %w", err)
 	}
-	if n > maxTarballBytes {
+	if n > limit {
 		return errors.New("gvisor: downloaded archive exceeds size limit")
+	}
+	if wantSize > 0 && n != wantSize {
+		return fmt.Errorf("gvisor: downloaded archive size mismatch (got %d, want %d). Try: retry the download", n, wantSize)
 	}
 	return nil
 }
@@ -304,30 +375,8 @@ func writeRuntimeReceipt(runtimeRoot string, pin RuntimePin) error {
 		TarballSHA256: pin.TarballSHA256,
 		Binaries:      pin.Binaries,
 	}
-	b, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode gVisor receipt: %w", err)
-	}
-	root, err := os.OpenRoot(runtimeRoot)
-	if err != nil {
-		return fmt.Errorf("open runtime dir: %w", err)
-	}
-	defer root.Close()
-	if err := root.WriteFile(RuntimeArtifactName+".json", append(b, '\n'), 0o600); err != nil {
+	if err := procrun.WriteJSONAtomic(runtimeRoot, RuntimeArtifactName+".json", doc, 0o600); err != nil {
 		return fmt.Errorf("write gVisor receipt: %w", err)
 	}
 	return nil
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("open %s: %w", path, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("hash %s: %w", path, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }

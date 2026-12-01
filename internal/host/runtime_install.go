@@ -246,7 +246,7 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		if err != nil {
 			return api.RuntimeInstalledFile{}, err
 		}
-		if err := ensureGVisorFromArtefact(dst, item); err != nil {
+		if err := ensureGVisorFromArtefact(ctx, dst, item); err != nil {
 			return api.RuntimeInstalledFile{}, err
 		}
 		return api.RuntimeInstalledFile{
@@ -293,7 +293,7 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
-	if err := ensureGVisorFromArtefact(dst, item); err != nil {
+	if err := ensureGVisorFromArtefact(ctx, dst, item); err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
 	return api.RuntimeInstalledFile{
@@ -363,7 +363,7 @@ func downloadRuntimeToIncoming(ctx context.Context, hc *http.Client, name, rawUR
 	return partPath, nil
 }
 
-func ensureGVisorFromArtefact(dst string, item api.RuntimeAsset) error {
+func ensureGVisorFromArtefact(ctx context.Context, dst string, item api.RuntimeAsset) error {
 	if item.Kind != "gvisor" || !item.IsBundleArchive() {
 		return nil
 	}
@@ -374,7 +374,7 @@ func ensureGVisorFromArtefact(dst string, item api.RuntimeAsset) error {
 	if arch != runtime.GOARCH {
 		return nil
 	}
-	return gvisor.InstallFromArtefact(dst, arch)
+	return gvisor.InstallFromArtefact(ctx, dst, arch)
 }
 
 func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeInstalledFile, error) {
@@ -437,7 +437,7 @@ func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeI
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
-	if err := ensureGVisorFromArtefact(dst, item); err != nil {
+	if err := ensureGVisorFromArtefact(context.Background(), dst, item); err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
 	return api.RuntimeInstalledFile{

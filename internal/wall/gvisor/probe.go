@@ -3,6 +3,7 @@ package gvisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -205,7 +206,7 @@ func diagnoseProbe(p *wall.Probe, st probeState) {
 		p.Fix = "upgrade the host kernel to Linux 5.6 or later"
 	case st.runscErr != nil || st.runscPath == "":
 		p.Reason = fmt.Sprintf("pinned runsc %s is not installed in the artefact store", PinnedRelease)
-		if st.runscErr != nil && strings.Contains(st.runscErr.Error(), "SHA-256 mismatch") {
+		if errors.Is(st.runscErr, ErrDigestMismatch) {
 			p.Reason = "pinned runsc in the artefact store failed SHA-256 verification"
 		}
 		p.Fix = brand.HostBinary + " wall install gvisor"
