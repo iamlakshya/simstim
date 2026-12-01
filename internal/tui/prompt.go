@@ -155,7 +155,7 @@ func (m *Model) results() []sessRow {
 		_, hostHit := fuzzy(q, h.name())
 		for _, s := range h.sessions {
 			if q == "" || hostHit || matchSession(q, s) {
-				out = append(out, sessRow{kind: rowSession, h: h, s: s})
+				out = append(out, m.makeSessRow(h, s, false))
 			}
 		}
 	}

@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -61,16 +62,21 @@ func CachedSessions(hosts []string) []PickRow {
 
 // picker is the picker's model.
 type picker struct {
-	title   string
-	hosts   []string // the hosts that it asks, for the line while it looks
-	rows    []PickRow
-	filter  []rune
-	cur     int // the selected row, in the filtered list
-	top     int // the first filtered row on screen
-	width   int
-	loading bool
-	now     func() time.Time
-	chosen  *PickRow
+	title             string
+	hosts             []string // the hosts that it asks, for the line while it looks
+	rows              []PickRow
+	lowerAddrs        []string
+	cachedFilterRunes []rune
+	cachedRowsLen     int
+	cachedMatches     []PickRow
+	cacheValid        bool
+	filter            []rune
+	cur               int // the selected row, in the filtered list
+	top               int // the first filtered row on screen
+	width             int
+	loading           bool
+	now               func() time.Time
+	chosen            *PickRow
 	// failed is why the picker closed without a pick: ErrNoSessions, or the
 	// error of hosts that did not answer.
 	failed error
@@ -125,13 +131,17 @@ func (p *picker) setRows(rows []PickRow) {
 		keep = sel.Host + "/" + sel.Session.ID
 	}
 	p.rows = p.rows[:0]
+	p.lowerAddrs = p.lowerAddrs[:0]
 	for _, h := range hosts {
 		list := client.ValidSessions(h, byHost[h])
 		sortSessions(list)
 		for _, s := range list {
-			p.rows = append(p.rows, PickRow{Host: h, Session: s})
+			r := PickRow{Host: h, Session: s}
+			p.rows = append(p.rows, r)
+			p.lowerAddrs = append(p.lowerAddrs, strings.ToLower(r.Address()))
 		}
 	}
+	p.cacheValid = false
 	p.cur, p.top = 0, 0
 	for i, r := range p.matches() {
 		if r.Host+"/"+r.Session.ID == keep {
@@ -141,15 +151,33 @@ func (p *picker) setRows(rows []PickRow) {
 	p.scroll()
 }
 
-// matches is the rows whose address holds the filter, in any case.
+// matches is the rows whose address holds the filter, in any case. Results are
+// cached until p.filter or p.rows changes.
 func (p *picker) matches() []PickRow {
+	if p.cacheValid && p.cachedRowsLen == len(p.rows) && slices.Equal(p.filter, p.cachedFilterRunes) {
+		return p.cachedMatches
+	}
 	q := strings.ToLower(string(p.filter))
 	var out []PickRow
-	for _, r := range p.rows {
-		if strings.Contains(strings.ToLower(r.Address()), q) {
-			out = append(out, r)
+	if q == "" {
+		out = p.rows
+	} else {
+		for i, r := range p.rows {
+			addr := ""
+			if i < len(p.lowerAddrs) {
+				addr = p.lowerAddrs[i]
+			} else {
+				addr = strings.ToLower(r.Address())
+			}
+			if strings.Contains(addr, q) {
+				out = append(out, r)
+			}
 		}
 	}
+	p.cachedFilterRunes = append(p.cachedFilterRunes[:0], p.filter...)
+	p.cachedRowsLen = len(p.rows)
+	p.cachedMatches = out
+	p.cacheValid = true
 	return out
 }
 

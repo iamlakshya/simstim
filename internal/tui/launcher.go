@@ -422,12 +422,12 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		name = append(name, seg{"  ", sPlain})
 		nameW = max(nameW-2, 4)
 	}
-	exposedAdv := len(client.SessionAdvisories(r.s)) > 0
+	exposedAdv := r.hasAdvisory
 	if !c.wallMark && (exposedAdv || (s.Wall != nil && s.Wall.DowngradedFrom != "")) {
 		name = append(name, seg{"! ", sWarning.Bold(true)})
 		nameW = max(nameW-2, 4)
 	}
-	if m.sessionPolicyDrifted(r.h, r.s) {
+	if r.policyDrifted {
 		name = append(name, seg{"~ ", sFaint})
 		nameW = max(nameW-2, 4)
 	}

@@ -107,8 +107,10 @@ type Model struct {
 
 	traces     map[sessKey][]time.Time // moments of output, for each row's trace
 	traceIdx   traceIndex              // latest trace timestamps per host and overall (signal.go)
+	hostTraces map[string][]time.Time  // merged per-host traces, updated on session lists
 	activity   map[sessKey]activity    // what each session is doing, from its screen
 	activityAt time.Time               // when an activity line last changed
+	rowCache   rowsCache               // cached ordered sessions list and row badges
 	geo        boxGeo                  // where the launcher's box was last drawn
 	modalGeo   boxGeo                  // and the dialog on top
 
@@ -163,6 +165,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 		lastAgent:     map[string]string{},
 		unpinnedNoted: map[string]bool{},
 		traces:        map[sessKey][]time.Time{},
+		hostTraces:    map[string][]time.Time{},
 		activity:      map[sessKey]activity{},
 		conns:         newConnSet(),
 		exec:          tea.Exec,

@@ -103,13 +103,9 @@ func (m *Model) hostRow(h *hostConn, n int, selected bool, cw, nameW, rttW int) 
 	return listRow(selected, segs...)
 }
 
-// hostTrace is the trace of all of a host's sessions together.
+// hostTrace is the precomputed trace of all of a host's sessions together.
 func (m *Model) hostTrace(h *hostConn) string {
-	all := make([]timeList, 0, len(h.sessions))
-	for _, s := range h.sessions {
-		all = append(all, m.traces[sessKey{h.name(), s.ID}])
-	}
-	ev := mergeTimes(all)
+	ev := m.hostTraces[h.name()]
 	st := sFaint
 	if h.online() && len(ev) > 0 {
 		st = sAccent

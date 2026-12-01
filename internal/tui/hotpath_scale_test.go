@@ -1,0 +1,136 @@
+package tui
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+func TestRowsCacheZeroAllocsOnMoveSelAndRebuildsOnChange(t *testing.T) {
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	list := make([]client.Session, 300)
+	for i := range list {
+		list[i] = client.Session{
+			ID:        fmt.Sprintf("s%07d", i),
+			Name:      fmt.Sprintf("work-%03d", i),
+			Agent:     "claude",
+			Cwd:       "/work/app",
+			State:     api.StateIdle,
+			Alive:     true,
+			StartedAt: now.Add(-time.Duration(i) * time.Minute),
+		}
+	}
+	be.state["box"] = &fakeHost{sessions: list}
+	hs := newHarness(t, be, 120, 36)
+	hs.key("enter") // open box
+
+	// Warm the cache once.
+	rows1 := hs.m.rows()
+	if len(rows1) != 300 {
+		t.Fatalf("len(rows) = %d, want 300", len(rows1))
+	}
+
+	// Navigation must hit the cached slice with 0 heap allocations even with 300 sessions.
+	allocs := testing.AllocsPerRun(50, func() {
+		hs.m.moveSel(1)
+		hs.m.moveSel(-1)
+	})
+	if allocs != 0 {
+		t.Fatalf("moveSel allocated %.1f times/op with cached rows, want 0", allocs)
+	}
+
+	// Changing hideExited invalidates the cache immediately.
+	h := hs.m.hostByName("box")
+	h.sessions = append(h.sessions, client.Session{ID: "ended123", Name: "done", State: api.StateExited, Alive: false})
+	if got := len(hs.m.rows()); got != 301 {
+		t.Fatalf("len(rows) after adding exited session = %d, want 301", got)
+	}
+	hs.m.hideExited = true
+	if got := len(hs.m.rows()); got != 300 {
+		t.Fatalf("len(rows) after hideExited=true = %d, want 300", got)
+	}
+}
+
+func TestTracesAndActivityPrunedOnDisappearedSessionsAndRemovedHost(t *testing.T) {
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	sessions := make([]client.Session, 20)
+	for i := range sessions {
+		sessions[i] = client.Session{
+			ID:             fmt.Sprintf("a%07d", i),
+			Name:           fmt.Sprintf("sess-%d", i),
+			State:          api.StateWorking,
+			Alive:          true,
+			LastActivityAt: now.Add(-2 * time.Second),
+		}
+	}
+	be.state["box"] = &fakeHost{sessions: sessions}
+	hs := newHarness(t, be, 100, 24)
+
+	h := hs.m.hostByName("box")
+	for _, s := range sessions {
+		hs.m.onActivity(activityMsg{key: sessKey{"box", s.ID}, text: "working"})
+	}
+	if len(hs.m.traces) != 20 || len(hs.m.activity) != 20 || len(hs.m.hostTraces["box"]) == 0 {
+		t.Fatalf("initial state: traces=%d activity=%d hostTraces=%d", len(hs.m.traces), len(hs.m.activity), len(hs.m.hostTraces["box"]))
+	}
+
+	// Rendering hostTrace must NOT insert aggregate keys into m.traces.
+	beforeTraces := len(hs.m.traces)
+	_ = hs.m.hostTrace(h)
+	if len(hs.m.traces) != beforeTraces {
+		t.Fatalf("hostTrace mutated m.traces: %d -> %d", beforeTraces, len(hs.m.traces))
+	}
+	if _, leaked := hs.m.traces[sessKey{"box", ""}]; leaked {
+		t.Fatal("hostTrace inserted aggregate key into m.traces")
+	}
+
+	// Refresh with an empty session list prunes all vanished sessions.
+	hs.m.noteActivity(h, nil)
+	if len(hs.m.traces) != 0 || len(hs.m.activity) != 0 || len(hs.m.hostTraces) != 0 {
+		t.Fatalf("after empty list: traces=%d activity=%d hostTraces=%d, want all 0",
+			len(hs.m.traces), len(hs.m.activity), len(hs.m.hostTraces))
+	}
+	if hs.m.tracing() {
+		t.Fatal("m.tracing() remained true after all sessions disappeared")
+	}
+
+	// Re-populate and remove the host: removeHost must purge all host state.
+	hs.m.noteActivity(h, sessions[:5])
+	hs.m.onActivity(activityMsg{key: sessKey{"box", sessions[0].ID}, text: "running"})
+	hs.m.removeHost("box")
+	if len(hs.m.traces) != 0 || len(hs.m.activity) != 0 || len(hs.m.hostTraces) != 0 {
+		t.Fatalf("after removeHost: traces=%d activity=%d hostTraces=%d, want all 0",
+			len(hs.m.traces), len(hs.m.activity), len(hs.m.hostTraces))
+	}
+}
+
+func TestPickerMatchesCachedAcrossNavigation(t *testing.T) {
+	rows := make([]PickRow, 200)
+	for i := range rows {
+		rows[i] = PickRow{
+			Host:    "box",
+			Session: client.Session{ID: fmt.Sprintf("p%07d", i), Name: fmt.Sprintf("task-%03d", i), State: api.StateIdle, Alive: true},
+		}
+	}
+	p := newPicker("Pick", rows, func() time.Time { return now })
+	p.filter = []rune("task-1")
+	first := p.matches()
+	if len(first) == 0 {
+		t.Fatal("expected non-empty filtered picker matches")
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		p.cur++
+		p.scroll()
+		_, _ = p.selected()
+		_ = p.matches()
+	})
+	if allocs != 0 {
+		t.Fatalf("picker navigation allocated %.1f times/op with cached matches, want 0", allocs)
+	}
+}

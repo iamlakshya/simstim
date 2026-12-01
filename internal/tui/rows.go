@@ -16,13 +16,82 @@ const (
 
 // sessRow is one row of the sessions list.
 type sessRow struct {
-	kind   rowKind
-	h      *hostConn
-	s      client.Session
-	indent bool // true for child sessions drawn under their sandbox's primary session
+	kind          rowKind
+	h             *hostConn
+	s             client.Session
+	indent        bool // true for child sessions drawn under their sandbox's primary session
+	hasAdvisory   bool
+	policyDrifted bool
 }
 
 func (r sessRow) key() sessKey { return sessKey{r.h.name(), r.s.ID} }
+
+// rowsHostStamp snapshots O(1) metadata for one host so rows() can validate
+// its cached slice in O(hosts) with zero allocations on navigation or frames.
+type rowsHostStamp struct {
+	h          *hostConn
+	status     hostStatus
+	changes    int
+	ptr        *client.Session
+	length     int
+	firstID    string
+	firstState string
+	lastID     string
+	lastState  string
+}
+
+type rowsCache struct {
+	valid      bool
+	screen     screen
+	cur        string
+	hideExited bool
+	settings   uint64
+	configWarn string
+	stamps     []rowsHostStamp
+	rows       []sessRow
+}
+
+func hostStampOf(h *hostConn) rowsHostStamp {
+	st := rowsHostStamp{
+		h:       h,
+		status:  h.status,
+		changes: h.changes,
+		length:  len(h.sessions),
+	}
+	if n := len(h.sessions); n > 0 {
+		st.ptr = &h.sessions[0]
+		st.firstID = h.sessions[0].ID
+		st.firstState = h.sessions[0].State
+		st.lastID = h.sessions[n-1].ID
+		st.lastState = h.sessions[n-1].State
+	}
+	return st
+}
+
+func (m *Model) rowsCacheValid() bool {
+	c := &m.rowCache
+	if !c.valid || c.screen != m.screen || c.cur != m.cur || c.hideExited != m.hideExited ||
+		c.settings != m.settingsSeq || c.configWarn != m.configWarn || len(c.stamps) != len(m.hosts) {
+		return false
+	}
+	for i, h := range m.hosts {
+		if c.stamps[i] != hostStampOf(h) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Model) makeSessRow(h *hostConn, s client.Session, indent bool) sessRow {
+	return sessRow{
+		kind:          rowSession,
+		h:             h,
+		s:             s,
+		indent:        indent,
+		hasAdvisory:   len(client.SessionAdvisories(s)) > 0,
+		policyDrifted: m.sessionPolicyDrifted(h, s),
+	}
+}
 
 // sessionPolicyDrifted reports whether a running walled primary session's
 // recorded LayersHash differs from the launcher's current good config.toml
@@ -56,26 +125,45 @@ func matchSession(q string, row client.Session) bool {
 }
 
 // rows lists the sessions screen: one host's sessions, or every host's
-// grouped under its name.
+// grouped under its name. The ordered list and per-row badges are cached until
+// sessions, hosts, view filters, or settings change.
 func (m *Model) rows() []sessRow {
 	if m.screen != scrSessions {
 		return nil
 	}
-	if h := m.selectedHost(); h != nil {
-		return groupSandboxRows(h, m.sessionsOf(h))
+	if m.rowsCacheValid() {
+		return m.rowCache.rows
 	}
 	var out []sessRow
-	for _, h := range m.hosts {
-		list := m.sessionsOf(h)
-		switch {
-		case len(list) > 0:
-			out = append(out, sessRow{kind: rowHeader, h: h})
-			out = append(out, groupSandboxRows(h, list)...)
-		case h.status == stFailed:
-			out = append(out, sessRow{kind: rowHeader, h: h}, sessRow{kind: rowNote, h: h})
-		case h.status == stOffline:
-			out = append(out, sessRow{kind: rowHeader, h: h})
+	if h := m.selectedHost(); h != nil {
+		out = m.groupSandboxRows(h, m.sessionsOf(h))
+	} else {
+		for _, h := range m.hosts {
+			list := m.sessionsOf(h)
+			switch {
+			case len(list) > 0:
+				out = append(out, sessRow{kind: rowHeader, h: h})
+				out = append(out, m.groupSandboxRows(h, list)...)
+			case h.status == stFailed:
+				out = append(out, sessRow{kind: rowHeader, h: h}, sessRow{kind: rowNote, h: h})
+			case h.status == stOffline:
+				out = append(out, sessRow{kind: rowHeader, h: h})
+			}
 		}
+	}
+	stamps := m.rowCache.stamps[:0]
+	for _, h := range m.hosts {
+		stamps = append(stamps, hostStampOf(h))
+	}
+	m.rowCache = rowsCache{
+		valid:      true,
+		screen:     m.screen,
+		cur:        m.cur,
+		hideExited: m.hideExited,
+		settings:   m.settingsSeq,
+		configWarn: m.configWarn,
+		stamps:     stamps,
+		rows:       out,
 	}
 	return out
 }
@@ -83,7 +171,7 @@ func (m *Model) rows() []sessRow {
 // groupSandboxRows orders sessions of one host so every child session whose
 // primary session is visible sits directly underneath its primary session,
 // indented (isolation spec 6.11).
-func groupSandboxRows(h *hostConn, list []client.Session) []sessRow {
+func (m *Model) groupSandboxRows(h *hostConn, list []client.Session) []sessRow {
 	present := make(map[string]bool, len(list))
 	for _, s := range list {
 		present[s.ID] = true
@@ -99,9 +187,9 @@ func groupSandboxRows(h *hostConn, list []client.Session) []sessRow {
 	}
 	out := make([]sessRow, 0, len(list))
 	for _, r := range roots {
-		out = append(out, sessRow{kind: rowSession, h: h, s: r})
+		out = append(out, m.makeSessRow(h, r, false))
 		for _, c := range children[r.ID] {
-			out = append(out, sessRow{kind: rowSession, h: h, s: c, indent: true})
+			out = append(out, m.makeSessRow(h, c, true))
 		}
 	}
 	return out
