@@ -170,17 +170,14 @@ func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opt
 	if err := tmp.Close(); err != nil {
 		return res, rf, fmt.Errorf("close image file: %w", err)
 	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		return res, rf, fmt.Errorf("install image file: %w", err)
+	}
 	if rootfsOutDir != "" {
 		if err := installRootfsDir(rfStage, rootfsOutDir); err != nil {
 			return res, rf, err
 		}
 		rfStage = ""
-	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		if rootfsOutDir != "" {
-			_ = RemoveTree(rootfsOutDir)
-		}
-		return res, rf, fmt.Errorf("install image file: %w", err)
 	}
 	cleanup = false
 
@@ -256,13 +253,5 @@ func InspectExt4Verity(rs io.ReadSeeker) (rootHash string, dataBlocks uint64, to
 // installRootfsDir replaces dest with the unpacked rootfs at stage, then
 // seals dest's own folder read-only (its contents are sealed already).
 func installRootfsDir(stage, dest string) error {
-	if _, err := os.Lstat(dest); err == nil {
-		if err := RemoveTree(dest); err != nil {
-			return fmt.Errorf("replace rootfs directory: %w", err)
-		}
-	}
-	if err := os.Rename(stage, dest); err != nil {
-		return fmt.Errorf("install rootfs directory: %w", err)
-	}
-	return sealRootfsTop(dest)
+	return replaceDirWithRollback(stage, dest, true)
 }

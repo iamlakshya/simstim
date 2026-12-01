@@ -2,6 +2,7 @@ package image
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -226,5 +227,53 @@ func TestStoreFindMatchesFindByRefNewestConverted(t *testing.T) {
 	gotLib, _, err := store.Find("ubuntu:24.04", "amd64")
 	if err != nil || gotLib.PlatformDigest != "sha256:"+libNew {
 		t.Fatalf("Find(ubuntu:24.04) = (%s, %v), want sha256:%s", gotLib.PlatformDigest, err, libNew)
+	}
+}
+
+func TestExtractRootfsSkipsHardLinkToFIFOAndRollsBackOnSwapError(t *testing.T) {
+	// 1. A tar with a FIFO and a hard link to that FIFO passes FilterTar and must also extract cleanly.
+	var raw bytes.Buffer
+	tw := tar.NewWriter(&raw)
+	for _, hdr := range []*tar.Header{
+		{Name: "var/run", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "var/run/a.fifo", Typeflag: tar.TypeFifo, Mode: 0o644},
+		{Name: "var/run/b.fifo", Typeflag: tar.TypeLink, Linkname: "var/run/a.fifo"},
+		{Name: "etc/hello.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: 5},
+	} {
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			if _, err := tw.Write([]byte("world")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var filtered bytes.Buffer
+	if _, err := FilterTar(&raw, &filtered, "test:fifo", Limits{}); err != nil {
+		t.Fatalf("FilterTar: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "rootfs")
+	if _, err := ExtractRootfs(&filtered, "test:fifo", dest, Limits{}); err != nil {
+		t.Fatalf("ExtractRootfs with hard-linked FIFO failed: %v", err)
+	}
+	t.Cleanup(func() { _ = RemoveTree(dest) })
+	got, err := os.ReadFile(filepath.Join(dest, "etc", "hello.txt"))
+	if err != nil || string(got) != "world" {
+		t.Fatalf("extracted etc/hello.txt = %q (%v), want world", string(got), err)
+	}
+
+	// 2. replaceDirWithRollback preserves prior destDir when renaming stage fails.
+	missingStage := filepath.Join(filepath.Dir(dest), "does-not-exist-stage")
+	if err := replaceDirWithRollback(missingStage, dest, true); err == nil {
+		t.Fatal("replaceDirWithRollback succeeded with missing stage")
+	}
+	got, err = os.ReadFile(filepath.Join(dest, "etc", "hello.txt"))
+	if err != nil || string(got) != "world" {
+		t.Fatalf("prior rootfs lost after failed swap: %q (%v)", string(got), err)
 	}
 }

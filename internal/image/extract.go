@@ -2,6 +2,7 @@ package image
 
 import (
 	"archive/tar"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -57,16 +58,61 @@ func ExtractRootfs(r io.Reader, ref, destDir string, lim Limits) (RootfsRecord, 
 	if err := sealRootfsReadOnly(stage); err != nil {
 		return RootfsRecord{}, err
 	}
-	if _, serr := os.Lstat(destDir); serr == nil {
-		if err := RemoveTree(destDir); err != nil {
-			return RootfsRecord{}, fmt.Errorf("replace existing rootfs: %w", err)
-		}
-	}
-	if err := os.Rename(stage, destDir); err != nil {
-		return RootfsRecord{}, fmt.Errorf("install rootfs directory: %w", err)
+	if err := replaceDirWithRollback(stage, destDir, false); err != nil {
+		return RootfsRecord{}, err
 	}
 	cleanup = false
 	return rec, nil
+}
+
+// replaceDirWithRollback swaps stage into destDir without deleting any prior
+// destDir before stage is ready, rolling back the prior directory if the final
+// rename fails. When sealDest is true, destDir's top directory is sealed
+// read-only (0555) after the swap.
+func replaceDirWithRollback(stage, destDir string, sealDest bool) error {
+	var backup string
+	var hadPrior bool
+	if fi, serr := os.Lstat(destDir); serr == nil {
+		hadPrior = true
+		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			// Restore owner write bit on top dir so macOS allows renaming it.
+			_ = os.Chmod(destDir, 0o755) //nolint:gosec // G302: temporary write bit for rename
+		}
+		var rnd [8]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return fmt.Errorf("generate rootfs backup name: %w", err)
+		}
+		backup = filepath.Join(filepath.Dir(destDir), ".rootfs-prev-"+hex.EncodeToString(rnd[:]))
+		if err := os.Rename(destDir, backup); err != nil {
+			if sealDest && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+				_ = sealRootfsTop(destDir)
+			}
+			return fmt.Errorf("stage existing rootfs aside: %w", err)
+		}
+	}
+	if err := os.Rename(stage, destDir); err != nil {
+		if hadPrior {
+			_ = os.Rename(backup, destDir)
+			if sealDest {
+				_ = sealRootfsTop(destDir)
+			}
+		}
+		return fmt.Errorf("install rootfs directory: %w", err)
+	}
+	if sealDest {
+		if err := sealRootfsTop(destDir); err != nil {
+			_ = RemoveTree(destDir)
+			if hadPrior {
+				_ = os.Rename(backup, destDir)
+				_ = sealRootfsTop(destDir)
+			}
+			return err
+		}
+	}
+	if hadPrior {
+		_ = RemoveTree(backup)
+	}
+	return nil
 }
 
 func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsRecord, error) {
@@ -79,6 +125,7 @@ func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsR
 	hasher := sha256.New()
 	tr := tar.NewReader(io.TeeReader(r, hasher))
 	copyBuf := make([]byte, 32<<10)
+	skipped := map[string]bool{}
 	var entries, totalBytes int64
 	for {
 		hdr, err := tr.Next()
@@ -99,7 +146,7 @@ func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsR
 		if entries > lim.MaxEntries {
 			return RootfsRecord{}, tooLarge(ref, fmt.Sprintf("rootfs exceeds %d entries", lim.MaxEntries))
 		}
-		n, err := extractOneEntry(root, tr, hdr, cleanName, ref, lim, copyBuf)
+		n, err := extractOneEntry(root, tr, hdr, cleanName, ref, lim, copyBuf, skipped)
 		if err != nil {
 			return RootfsRecord{}, err
 		}
@@ -118,20 +165,23 @@ func extractRootfsIntoStage(r io.Reader, ref, stage string, lim Limits) (RootfsR
 	}, nil
 }
 
-func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, ref string, lim Limits, copyBuf []byte) (int64, error) {
+func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, ref string, lim Limits, copyBuf []byte, skipped map[string]bool) (int64, error) {
 	tf := hdr.Typeflag
 	if tf == 0 {
 		tf = tar.TypeReg
 	}
 	switch tf {
 	case tar.TypeDir:
+		delete(skipped, cleanName)
 		if err := ensureRootDirs(root, cleanName); err != nil {
 			return 0, fmt.Errorf("mkdir %s: %w", cleanName, err)
 		}
 		return 0, nil
 	case tar.TypeReg:
+		delete(skipped, cleanName)
 		return extractRegularFile(root, tr, hdr, cleanName, copyBuf)
 	case tar.TypeSymlink:
+		delete(skipped, cleanName)
 		if err := ensureParentRootDirs(root, cleanName); err != nil {
 			return 0, fmt.Errorf("mkdir parent of symlink %s: %w", cleanName, err)
 		}
@@ -145,9 +195,11 @@ func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, 
 		if err != nil {
 			return 0, err
 		}
-		if rootfsSkippedPath(target) {
+		if rootfsSkippedPath(target) || skipped[target] {
+			skipped[cleanName] = true
 			return 0, nil
 		}
+		delete(skipped, cleanName)
 		if err := ensureParentRootDirs(root, cleanName); err != nil {
 			return 0, fmt.Errorf("mkdir parent of hardlink %s: %w", cleanName, err)
 		}
@@ -158,6 +210,7 @@ func extractOneEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, cleanName, 
 		return 0, nil
 	case tar.TypeFifo, tar.TypeChar, tar.TypeBlock:
 		// Device nodes and static FIFOs are not needed inside read-only sandboxes.
+		skipped[cleanName] = true
 		return 0, nil
 	default:
 		return 0, badLayer(ref, fmt.Sprintf("unsupported tar entry type %q for %s", tf, cleanName), nil)
