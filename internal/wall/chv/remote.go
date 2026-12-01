@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const (
@@ -99,13 +99,10 @@ func runCHRemoteTimeout(ctx context.Context, timeout time.Duration, chRemoteBin,
 	argv := make([]string, 0, 2+len(subargs))
 	argv = append(argv, "--api-socket", apiSocket)
 	argv = append(argv, subargs...)
-	cmd := exec.CommandContext(tctx, chRemoteBin, argv...)
 	stdout := &limitedBuffer{limit: maxCHRemoteStdoutBytes}
 	stderr := microvm.NewTailBuffer(maxCHRemoteStderrBytes)
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
 	subcmd := subargs[0]
-	if err := cmd.Run(); err != nil {
+	if err := procrun.RunCmdIO(tctx, stdout, stderr, chRemoteBin, argv...); err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.buf.String())

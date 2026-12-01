@@ -3,6 +3,7 @@ package microvm
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // DevKVMPath is the Linux KVM character device path.
@@ -24,13 +26,10 @@ func DefaultCurrentUser() string {
 	return ""
 }
 
-// DefaultRunCmd executes name with args and returns its combined output.
+// DefaultRunCmd executes name with args bounded by ctx, process-group
+// cancellation and a 64 KiB output cap.
 func DefaultRunCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("run %s: %w", name, err)
-	}
-	return out, nil
+	return procrun.RunCmd(ctx, name, args...)
 }
 
 // DetectVirt queries systemd-detect-virt when installed, returning "" for none.
@@ -41,8 +40,9 @@ func DetectVirt(ctx context.Context) string {
 	}
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(tctx, p).Output()
-	v := strings.TrimSpace(string(out))
+	stdout := procrun.NewBoundedBuffer(4096)
+	err = procrun.RunCmdIO(tctx, stdout, io.Discard, p)
+	v := strings.TrimSpace(stdout.String())
 	if v == "" || v == "none" || (err != nil && v == "") {
 		return ""
 	}

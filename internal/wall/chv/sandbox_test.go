@@ -310,3 +310,19 @@ func TestSandboxStopAndShutdownVMMFallbackPromptlyOnCHRemoteFailure(t *testing.T
 		t.Fatalf("sb2.ShutdownVMM waited %v instead of killing immediately on failed ch-remote", elapsed)
 	}
 }
+
+func TestRunCHRemoteTimeoutDoesNotHangOnDescendant(t *testing.T) {
+	dir := shortSockDir(t)
+	stub := filepath.Join(dir, "hang-ch-remote")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 5 &\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := runCHRemoteTimeout(context.Background(), 150*time.Millisecond, stub, filepath.Join(dir, "vm.vmm"), "info")
+	if err == nil {
+		t.Fatal("runCHRemoteTimeout returned nil, want timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("runCHRemoteTimeout waited %v past 150ms timeout due to background descendant", elapsed)
+	}
+}

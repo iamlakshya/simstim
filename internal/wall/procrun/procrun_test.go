@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/wall"
 )
@@ -120,5 +121,23 @@ func TestRunCmdCapsOutput(t *testing.T) {
 	}
 	if len(out) != defaultRunCmdOutputLimit {
 		t.Fatalf("RunCmd output len = %d, want capped %d", len(out), defaultRunCmdOutputLimit)
+	}
+}
+
+func TestRunCmdIODoesNotHangOnDescendant(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell process-group test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	out := NewBoundedBuffer(1024)
+	errBuf := NewBoundedBuffer(1024)
+	start := time.Now()
+	err := RunCmdIO(ctx, out, errBuf, "/bin/sh", "-c", "sleep 5 & sleep 5")
+	if err == nil {
+		t.Fatal("RunCmdIO returned nil, want timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RunCmdIO waited %v past 150ms timeout due to background descendant", elapsed)
 	}
 }
