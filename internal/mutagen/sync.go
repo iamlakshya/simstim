@@ -3,7 +3,6 @@ package mutagen
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +24,7 @@ const (
 	syncFlushTimeout   = 60 * time.Second
 	syncStopFlushWait  = 4 * time.Second
 	syncTerminateWait  = 6 * time.Second
+	syncCleanupTimeout = 20 * time.Second
 	mutagenWaitDelay   = 2 * time.Second
 )
 
@@ -92,71 +92,21 @@ func (h *Handle) Name() string {
 
 // Stop flushes best-effort and permanently terminates the Mutagen sync session,
 // removing its state entry and stopping the private daemon if no syncs remain.
+// If termination fails, the handle stays retryable and state records remain.
 func (h *Handle) Stop(ctx context.Context) error {
 	if h == nil {
 		return nil
 	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.stopped {
-		h.mu.Unlock()
 		return nil
 	}
+	if err := stopManagedSync(ctx, h.dataDir, h.bin, h.env, h.name, h.target); err != nil {
+		return err
+	}
 	h.stopped = true
-	h.mu.Unlock()
-
-	return stopManagedSync(ctx, h.dataDir, h.bin, h.env, h.name, h.target)
-}
-
-// WarnOnce writes SyncWarningText to w once per stateDir using an atomic
-// marker file, returning true when the warning was emitted.
-func WarnOnce(stateDir string, w io.Writer) bool {
-	if w == nil || stateDir == "" {
-		return false
-	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		fmt.Fprintln(w, SyncWarningText)
-		return true
-	}
-	marker := filepath.Join(stateDir, "sync-warned")
-	f, err := os.OpenFile(filepath.Clean(marker), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return false
-		}
-		fmt.Fprintln(w, SyncWarningText)
-		return true
-	}
-	_, _ = f.WriteString("warned\n")
-	_ = f.Close()
-	fmt.Fprintln(w, SyncWarningText)
-	return true
-}
-
-// SessionName builds a deterministic, Mutagen-safe session name for (host, id).
-func SessionName(hostName, sessionID string) string {
-	return sanitizeSyncName(brand.Name + "-" + hostName + "-" + sessionID)
-}
-
-func sanitizeSyncName(raw string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	s := strings.Trim(b.String(), "-")
-	for strings.Contains(s, "--") {
-		s = strings.ReplaceAll(s, "--", "-")
-	}
-	if s == "" {
-		return brand.Name + "-sync"
-	}
-	if len(s) > 63 {
-		s = strings.TrimRight(s[:63], "-")
-	}
-	return s
+	return nil
 }
 
 // Start ensures pinned Mutagen and ssh-proxy config are ready, starts the
@@ -220,11 +170,27 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 			Code: "sync_failed",
 		}
 	}
-	if err := SaveSessionHome(homesPath, target, remoteHome); err != nil {
-		return nil, err
+	name := SessionName(opt.HostName, opt.SessionID)
+	rec := ActiveSync{
+		Name:       name,
+		Host:       opt.HostName,
+		SessionID:  opt.SessionID,
+		Target:     target,
+		LaptopDir:  opt.LaptopDir,
+		RemoteDir:  remoteWorkspace,
+		StartedAt:  time.Now().UTC(),
+		MutagenBin: bin,
+	}
+	if err := registerStartState(ctx, dataDir, homesPath, target, remoteHome, rec); err != nil {
+		return nil, &client.UserError{
+			Msg:  "could not record live sync state: " + client.CleanLine(err.Error()),
+			Hint: "Check permissions on your client state folder, or run without --sync to pull changes on detach.",
+			Code: "sync_failed",
+		}
 	}
 	env := mutagenEnv(dataDir, sshBinDir)
 	if err := runMutagen(ctx, daemonStartTimeout, bin, env, "daemon", "start"); err != nil {
+		cleanupFailedStart(ctx, dataDir, bin, env, name, target, false)
 		return nil, &client.UserError{
 			Msg:  "could not start the Mutagen sync daemon: " + client.CleanLine(err.Error()),
 			Hint: "Run without --sync to use pull instead.",
@@ -232,7 +198,6 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		}
 	}
 
-	name := SessionName(opt.HostName, opt.SessionID)
 	// Clear any stale session of the same name before creating a fresh sync.
 	_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
 
@@ -254,8 +219,7 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 	}
 	createArgs = append(createArgs, opt.LaptopDir, remoteSpec)
 	if err := createSyncWithRetry(ctx, bin, env, name, createArgs); err != nil {
-		_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
-		RemoveSessionHome(homesPath, target)
+		cleanupFailedStart(ctx, dataDir, bin, env, name, target, true)
 		return nil, &client.UserError{
 			Msg:  "could not start live two-way sync: " + client.CleanLine(err.Error()),
 			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
@@ -263,25 +227,13 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		}
 	}
 	if err := runMutagen(ctx, syncFlushTimeout, bin, env, "sync", "flush", name); err != nil {
-		_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
-		RemoveSessionHome(homesPath, target)
+		cleanupFailedStart(ctx, dataDir, bin, env, name, target, true)
 		return nil, &client.UserError{
 			Msg:  "initial live sync failed: " + client.CleanLine(err.Error()),
 			Hint: "Run without --sync to bring changes home with pull instead.",
 			Code: "sync_failed",
 		}
 	}
-
-	_ = recordActiveSync(SessionsPath(dataDir), ActiveSync{
-		Name:       name,
-		Host:       opt.HostName,
-		SessionID:  opt.SessionID,
-		Target:     target,
-		LaptopDir:  opt.LaptopDir,
-		RemoteDir:  remoteWorkspace,
-		StartedAt:  time.Now().UTC(),
-		MutagenBin: bin,
-	})
 	return &Handle{
 		name:     name,
 		target:   target,
@@ -292,6 +244,44 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		sessID:   opt.SessionID,
 		stateDir: opt.StateDir,
 	}, nil
+}
+
+func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteHome string, rec ActiveSync) error {
+	return withStateLock(ctx, dataDir, func() error {
+		prevHome, hadPrev := loadHomes(homesPath)[target]
+		if err := saveSessionHomeUnlocked(homesPath, target, remoteHome); err != nil {
+			return err
+		}
+		if err := recordActiveSyncUnlocked(SessionsPath(dataDir), rec); err != nil {
+			if hadPrev {
+				_ = saveSessionHomeUnlocked(homesPath, target, prevHome)
+			} else {
+				removeSessionHomeUnlocked(homesPath, target)
+			}
+			return err
+		}
+		return nil
+	})
+}
+
+func cleanupFailedStart(ctx context.Context, dataDir, bin string, env []string, name, target string, terminateSync bool) {
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncCleanupTimeout)
+	defer cancel()
+	if terminateSync && bin != "" {
+		if err := runMutagen(cleanCtx, syncTerminateWait, bin, env, "sync", "terminate", name); err != nil && !isMissingSyncError(err) {
+			// Leave sessions.json and homes.json intact so a later stop or rm
+			// can still find and terminate the live sync session.
+			return
+		}
+	}
+	_ = withStateLock(cleanCtx, dataDir, func() error {
+		remaining := removeActiveSyncUnlocked(SessionsPath(dataDir), name)
+		removeSessionHomeUnlocked(HomesPath(dataDir), target)
+		if remaining == 0 && bin != "" {
+			_ = runMutagen(cleanCtx, syncTerminateWait, bin, env, "daemon", "stop")
+		}
+		return nil
+	})
 }
 
 func validateStartOptions(opt StartOptions) error {
@@ -357,14 +347,27 @@ func StopForSession(ctx context.Context, stateDir, hostName, sessionID string) e
 		return nil
 	}
 	dataDir := DataDir(stateDir)
-	list := loadActiveSyncs(SessionsPath(dataDir))
+	sessPath := SessionsPath(dataDir)
+	if _, err := os.Stat(sessPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat Mutagen sessions registry: %w", err)
+	}
 	name := SessionName(hostName, sessionID)
 	var match *ActiveSync
-	for i := range list {
-		if list[i].Name == name || (list[i].Host == hostName && list[i].SessionID == sessionID) {
-			match = &list[i]
-			break
+	if err := withStateLock(ctx, dataDir, func() error {
+		list := loadActiveSyncs(sessPath)
+		for i := range list {
+			if list[i].Name == name || (list[i].Host == hostName && list[i].SessionID == sessionID) {
+				found := list[i]
+				match = &found
+				break
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if match == nil {
 		return nil
@@ -380,29 +383,39 @@ func StopForSession(ctx context.Context, stateDir, hostName, sessionID string) e
 	return stopManagedSync(ctx, dataDir, bin, mutagenEnv(dataDir, sshBinDir), match.Name, match.Target)
 }
 
+func isMissingSyncError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unable to locate") || strings.Contains(msg, "no matching")
+}
+
 func stopManagedSync(ctx context.Context, dataDir, bin string, env []string, name, target string) error {
 	baseCtx := ctx
 	if baseCtx.Err() != nil {
 		baseCtx = context.WithoutCancel(ctx)
 	}
-	var termErr error
 	if bin != "" {
 		// Best-effort short flush before terminating; ignore errors when the
 		// remote session has already stopped.
 		_ = runMutagen(baseCtx, syncStopFlushWait, bin, env, "sync", "flush", name)
 		if err := runMutagen(baseCtx, syncTerminateWait, bin, env, "sync", "terminate", name); err != nil {
-			if !strings.Contains(strings.ToLower(err.Error()), "unable to locate") &&
-				!strings.Contains(strings.ToLower(err.Error()), "no matching") {
-				termErr = err
+			if !isMissingSyncError(err) {
+				return err
 			}
 		}
 	}
-	remaining := removeActiveSync(SessionsPath(dataDir), name)
-	RemoveSessionHome(HomesPath(dataDir), target)
-	if remaining == 0 && bin != "" {
-		_ = runMutagen(baseCtx, syncTerminateWait, bin, env, "daemon", "stop")
-	}
-	return termErr
+	lockCtx, cancel := context.WithTimeout(baseCtx, stateLockTimeout)
+	defer cancel()
+	return withStateLock(lockCtx, dataDir, func() error {
+		remaining := removeActiveSyncUnlocked(SessionsPath(dataDir), name)
+		removeSessionHomeUnlocked(HomesPath(dataDir), target)
+		if remaining == 0 && bin != "" {
+			_ = runMutagen(baseCtx, syncTerminateWait, bin, env, "daemon", "stop")
+		}
+		return nil
+	})
 }
 
 // ListActive returns the currently tracked sync sessions for stateDir.
@@ -445,42 +458,4 @@ func runMutagen(ctx context.Context, timeout time.Duration, bin string, env []st
 		return fmt.Errorf("mutagen %s: %s", strings.Join(args[:min(2, len(args))], " "), msg)
 	}
 	return nil
-}
-
-func loadActiveSyncs(path string) []ActiveSync {
-	b, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
-		return nil
-	}
-	var list []ActiveSync
-	_ = json.Unmarshal(b, &list)
-	return list
-}
-
-func recordActiveSync(path string, rec ActiveSync) error {
-	list := loadActiveSyncs(path)
-	out := make([]ActiveSync, 0, len(list)+1)
-	for _, item := range list {
-		if item.Name != rec.Name {
-			out = append(out, item)
-		}
-	}
-	out = append(out, rec)
-	return writeJSONAtomic(path, out)
-}
-
-func removeActiveSync(path, name string) int {
-	list := loadActiveSyncs(path)
-	out := make([]ActiveSync, 0, len(list))
-	for _, item := range list {
-		if item.Name != name {
-			out = append(out, item)
-		}
-	}
-	if len(out) == 0 {
-		_ = os.Remove(path)
-		return 0
-	}
-	_ = writeJSONAtomic(path, out)
-	return len(out)
 }

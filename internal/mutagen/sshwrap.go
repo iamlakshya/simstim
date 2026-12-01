@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,51 +40,6 @@ func DataDir(stateDir string) string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("%s-m-%d-%s", brand.Name, os.Getuid(), tag))
 }
 
-// HomesPath returns the JSON map file storing target -> remote HOME for
-// mutagen-scp wrappers inside dataDir.
-func HomesPath(dataDir string) string { return filepath.Join(dataDir, "homes.json") }
-
-// SessionsPath returns the JSON registry of active sync sessions inside dataDir.
-func SessionsPath(dataDir string) string { return filepath.Join(dataDir, "sessions.json") }
-
-// SaveSessionHome records target -> remoteHome in homesPath atomically.
-func SaveSessionHome(homesPath, target, remoteHome string) error {
-	if target == "" || remoteHome == "" {
-		return nil
-	}
-	m := loadHomes(homesPath)
-	m[target] = remoteHome
-	return writeJSONAtomic(homesPath, m)
-}
-
-// RemoveSessionHome removes target from homesPath.
-func RemoveSessionHome(homesPath, target string) {
-	if target == "" {
-		return
-	}
-	m := loadHomes(homesPath)
-	if _, ok := m[target]; !ok {
-		return
-	}
-	delete(m, target)
-	_ = writeJSONAtomic(homesPath, m)
-}
-
-// LookupSessionHome returns the recorded remote HOME for target, or "".
-func LookupSessionHome(homesPath, target string) string {
-	return loadHomes(homesPath)[target]
-}
-
-func loadHomes(path string) map[string]string {
-	m := map[string]string{}
-	b, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
-		return m
-	}
-	_ = json.Unmarshal(b, &m)
-	return m
-}
-
 // WriteSSHWrappers creates private ssh and scp shims inside dataDir/sshbin
 // that route Mutagen's OpenSSH calls through `<exe> mutagen-ssh` and
 // `<exe> mutagen-scp` using the client's generated ssh-config file.
@@ -96,8 +49,10 @@ func WriteSSHWrappers(dataDir, exePath, cfgPath, homesPath string) (string, erro
 		return "", fmt.Errorf("create Mutagen ssh wrapper dir: %w", err)
 	}
 	if runtime.GOOS == "windows" {
-		sshBody := fmt.Sprintf("@echo off\r\n\"%s\" mutagen-ssh --config \"%s\" -- %%*\r\n", exePath, cfgPath)
-		scpBody := fmt.Sprintf("@echo off\r\n\"%s\" mutagen-scp --config \"%s\" --homes \"%s\" -- %%*\r\n", exePath, cfgPath, homesPath)
+		sshBody, scpBody, err := renderWindowsWrappers(exePath, cfgPath, homesPath)
+		if err != nil {
+			return "", err
+		}
 		if err := writeExecAtomic(filepath.Join(binDir, "ssh.cmd"), []byte(sshBody)); err != nil {
 			return "", err
 		}
@@ -115,6 +70,31 @@ func WriteSSHWrappers(dataDir, exePath, cfgPath, homesPath string) (string, erro
 		return "", err
 	}
 	return binDir, nil
+}
+
+func renderWindowsWrappers(exePath, cfgPath, homesPath string) (sshBody, scpBody string, err error) {
+	qExe, err := cmdQuote(exePath)
+	if err != nil {
+		return "", "", err
+	}
+	qCfg, err := cmdQuote(cfgPath)
+	if err != nil {
+		return "", "", err
+	}
+	qHomes, err := cmdQuote(homesPath)
+	if err != nil {
+		return "", "", err
+	}
+	sshBody = fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n%s mutagen-ssh --config %s -- %%*\r\n", qExe, qCfg)
+	scpBody = fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n%s mutagen-scp --config %s --homes %s -- %%*\r\n", qExe, qCfg, qHomes)
+	return sshBody, scpBody, nil
+}
+
+func cmdQuote(s string) (string, error) {
+	if strings.ContainsAny(s, "\"\r\n\x00") {
+		return "", fmt.Errorf("path %q contains characters unsafe for a Windows command wrapper", s)
+	}
+	return `"` + strings.ReplaceAll(s, "%", "%%") + `"`, nil
 }
 
 // sshOptionTakesValue lists OpenSSH `ssh` single-letter flags that consume
@@ -302,52 +282,6 @@ func wrapExecExit(err error) error {
 
 func posixQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func writeExecAtomic(dst string, data []byte) error {
-	return writeFileModeAtomic(dst, data, 0o700)
-}
-
-func writeJSONAtomic(dst string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode json: %w", err)
-	}
-	return writeFileModeAtomic(dst, append(b, '\n'), 0o600)
-}
-
-func writeFileModeAtomic(dst string, data []byte, mode fs.FileMode) error {
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file in %s: %w", dir, err)
-	}
-	tmpName := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod %s: %w", dst, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", dst, err)
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		return fmt.Errorf("install %s: %w", dst, err)
-	}
-	keep = true
-	return nil
 }
 
 // ExitCodeFromError extracts a process exit code from err if available.
