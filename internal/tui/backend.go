@@ -270,7 +270,6 @@ type connSet struct {
 	mu        sync.Mutex
 	conns     map[Conn]struct{}
 	unadopted map[Conn]struct{}
-	closing   map[Conn]struct{}
 	closed    bool
 }
 
@@ -278,20 +277,6 @@ func newConnSet() *connSet {
 	return &connSet{
 		conns:     map[Conn]struct{}{},
 		unadopted: map[Conn]struct{}{},
-		closing:   map[Conn]struct{}{},
-	}
-}
-
-func isConnDone(c Conn) bool {
-	done := c.Done()
-	if done == nil {
-		return false
-	}
-	select {
-	case <-done:
-		return true
-	default:
-		return false
 	}
 }
 
@@ -332,9 +317,7 @@ func (s *connSet) adopt(c Conn) bool {
 	if s.closed {
 		return false
 	}
-	if _, closing := s.closing[c]; closing || isConnDone(c) {
-		delete(s.unadopted, c)
-		delete(s.conns, c)
+	if _, ok := s.unadopted[c]; !ok {
 		return false
 	}
 	delete(s.unadopted, c)
@@ -353,18 +336,12 @@ func (s *connSet) dropUnadopted() {
 	for c := range s.unadopted {
 		stale = append(stale, c)
 		delete(s.conns, c)
-		s.closing[c] = struct{}{}
 	}
 	clear(s.unadopted)
 	s.mu.Unlock()
 	for _, c := range stale {
 		c.Close()
 	}
-	s.mu.Lock()
-	for _, c := range stale {
-		delete(s.closing, c)
-	}
-	s.mu.Unlock()
 }
 
 func (s *connSet) count() int {

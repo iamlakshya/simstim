@@ -107,9 +107,9 @@ func TestConnSetDropUnadoptedIsBoundedAndRejectsDropped(t *testing.T) {
 		}
 	}
 	cs.mu.Lock()
-	connsN, unadoptedN, closingN := len(cs.conns), len(cs.unadopted), len(cs.closing)
+	connsN, unadoptedN := len(cs.conns), len(cs.unadopted)
 	cs.mu.Unlock()
-	if connsN != 0 || unadoptedN != 0 || closingN != 0 {
-		t.Fatalf("connSet retained entries after dropUnadopted: conns=%d unadopted=%d closing=%d", connsN, unadoptedN, closingN)
+	if connsN != 0 || unadoptedN != 0 {
+		t.Fatalf("connSet retained entries after dropUnadopted: conns=%d unadopted=%d", connsN, unadoptedN)
 	}
 }
