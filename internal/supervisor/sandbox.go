@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -205,14 +206,19 @@ func (p *plainSandbox) Freeze(ctx context.Context) error {
 
 func (p *plainSandbox) Thaw() error {
 	p.mu.Lock()
-	stopped := p.stoppedPIDs
-	p.stoppedPIDs = nil
+	stopped := slices.Clone(p.stoppedPIDs)
 	var pid int
 	if p.cmd != nil && p.cmd.Process != nil {
 		pid = p.cmd.Process.Pid
 	}
 	p.mu.Unlock()
-	return wall.ThawProcessTree(pid, stopped)
+	if err := wall.ThawProcessTree(pid, stopped); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.stoppedPIDs = nil
+	p.mu.Unlock()
+	return nil
 }
 
 func plainGuestEnv(runDir string) []string {

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -279,8 +280,7 @@ func (s *Sandbox) Freeze(ctx context.Context) error {
 func (s *Sandbox) Thaw() error {
 	s.mu.Lock()
 	cg := s.cgroup
-	stopped := s.stoppedPIDs
-	s.stoppedPIDs = nil
+	stopped := slices.Clone(s.stoppedPIDs)
 	s.mu.Unlock()
 	if cg != nil {
 		return cg.Thaw()
@@ -288,7 +288,13 @@ func (s *Sandbox) Thaw() error {
 	_, err := s.proc.WithLivePID(s.done, func(pid int) error {
 		return wall.ThawProcessTree(pid, stopped)
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.stoppedPIDs = nil
+	s.mu.Unlock()
+	return nil
 }
 
 // Destroy releases any temporary sandbox resources after Wait returns.

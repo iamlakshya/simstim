@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -256,13 +257,18 @@ func (s *Sandbox) Freeze(ctx context.Context) error {
 // Thaw resumes guest init and its descendants via SIGCONT.
 func (s *Sandbox) Thaw() error {
 	s.mu.Lock()
-	stopped := s.stoppedPIDs
-	s.stoppedPIDs = nil
+	stopped := slices.Clone(s.stoppedPIDs)
 	s.mu.Unlock()
 	_, err := s.proc.WithLivePID(s.done, func(pid int) error {
 		return wall.ThawProcessTree(pid, stopped)
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.stoppedPIDs = nil
+	s.mu.Unlock()
+	return nil
 }
 
 // ChildPID returns the guest init process ID, or 0 before Start or after exit.

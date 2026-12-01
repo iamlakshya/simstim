@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -61,8 +62,8 @@ func ReadCache(path, bootID, helperVersion string) ([]Probe, bool) {
 	return c.Probes, true
 }
 
-// WriteCache atomically writes probes to path, keyed by bootID and
-// helperVersion.
+// WriteCache atomically writes probes to path under an advisory file lock,
+// keyed by bootID and helperVersion.
 func WriteCache(path, bootID, helperVersion string, probes []Probe) error {
 	if probes == nil {
 		probes = []Probe{}
@@ -71,35 +72,16 @@ func WriteCache(path, bootID, helperVersion string, probes []Probe) error {
 	if err := paths.EnsurePrivateDir(dir); err != nil {
 		return fmt.Errorf("prepare probe cache directory: %w", err)
 	}
-	b, err := json.MarshalIndent(cachedProbes{
+	lockCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	unlock, err := LockFile(lockCtx, path+".lock", true)
+	if err != nil {
+		return fmt.Errorf("lock probe cache: %w", err)
+	}
+	defer unlock()
+	return WriteJSONAtomic(path, cachedProbes{
 		BootID:        bootID,
 		HelperVersion: helperVersion,
 		Probes:        probes,
-	}, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode probe cache: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".walls-*")
-	if err != nil {
-		return fmt.Errorf("create temp probe cache: %w", err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return fmt.Errorf("chmod temp probe cache: %w", err)
-	}
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return fmt.Errorf("write probe cache: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmp.Name())
-		return fmt.Errorf("close probe cache: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		os.Remove(tmp.Name())
-		return fmt.Errorf("rename probe cache: %w", err)
-	}
-	return nil
+	}, 0o600)
 }
