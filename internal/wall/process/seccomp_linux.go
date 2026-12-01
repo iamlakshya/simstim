@@ -3,32 +3,27 @@
 package process
 
 import (
-	"bytes"
-	"encoding/binary"
-	"fmt"
 	"syscall"
 
 	seccomp "github.com/elastic/go-seccomp-bpf"
-	"github.com/elastic/go-seccomp-bpf/arch"
-	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
+
+	seccompcompile "github.com/iamlakshya/simstim/internal/seccomp"
 )
 
 const (
-	// seccompArchOffset is offsetof(struct seccomp_data, arch).
-	seccompArchOffset = 4
-
-	// cloneNewMask matches every CLONE_NEW* namespace creation flag passed to clone(2).
+	// cloneNewMask matches every CLONE_NEW* namespace creation flag valid on
+	// clone(2). CLONE_NEWTIME (0x80) is omitted because bits 0..7 are CSIGNAL
+	// on clone(2); unshare(2) and clone3(2) are blocked unconditionally.
 	cloneNewMask uint64 = unix.CLONE_NEWNS |
 		unix.CLONE_NEWUTS |
 		unix.CLONE_NEWIPC |
 		unix.CLONE_NEWUSER |
 		unix.CLONE_NEWPID |
 		unix.CLONE_NEWNET |
-		unix.CLONE_NEWCGROUP |
-		unix.CLONE_NEWTIME
+		unix.CLONE_NEWCGROUP
 
-	actionEPERM  = seccomp.ActionErrno
+	actionEPERM  = seccomp.ActionErrno | seccomp.Action(syscall.EPERM)
 	actionENOSYS = seccomp.ActionErrno | seccomp.Action(syscall.ENOSYS)
 )
 
@@ -117,45 +112,9 @@ func SeccompPolicy() seccomp.Policy {
 // aarch64) into native-endian struct sock_filter bytes ready for bwrap
 // --seccomp <fd>.
 func SeccompBPF() ([]byte, error) {
-	info, err := arch.GetInfo("")
+	raw, err := seccompcompile.CompilePolicy(SeccompPolicy())
 	if err != nil {
-		return nil, fmt.Errorf("seccomp: detect host architecture: %w. Try: run on Linux amd64 or arm64", err)
+		return nil, err
 	}
-	pol := SeccompPolicy()
-	policyInsts, err := pol.Assemble()
-	if err != nil {
-		return nil, fmt.Errorf("seccomp: assemble policy: %w. Try: check the host architecture and seccomp rules", err)
-	}
-
-	// go-seccomp-bpf sends a foreign arch to DefaultAction (Allow). Prepend a
-	// 3-instruction host-ABI guard that kills any foreign ABI immediately
-	// (spec 4.1: blocks i386 int 0x80 and 32-bit ARM). Every jump in
-	// policyInsts is relative, so prepending keeps all offsets valid.
-	insts := make([]bpf.Instruction, 0, 3+len(policyInsts))
-	insts = append(insts,
-		bpf.LoadAbsolute{Off: seccompArchOffset, Size: 4},
-		bpf.JumpIf{Cond: bpf.JumpEqual, Val: uint32(info.ID), SkipTrue: 1},
-		bpf.RetConstant{Val: uint32(seccomp.ActionKillProcess)},
-	)
-	insts = append(insts, policyInsts...)
-
-	raw, err := bpf.Assemble(insts)
-	if err != nil {
-		return nil, fmt.Errorf("seccomp: assemble BPF: %w. Try: report this bug with the host architecture", err)
-	}
-	return encodeSockFilters(raw), nil
-}
-
-// encodeSockFilters serialises raw BPF instructions as native-endian Linux
-// struct sock_filter records (8 bytes each: u16 code, u8 jt, u8 jf, u32 k).
-func encodeSockFilters(raw []bpf.RawInstruction) []byte {
-	var buf bytes.Buffer
-	buf.Grow(len(raw) * 8)
-	for _, ins := range raw {
-		_ = binary.Write(&buf, binary.NativeEndian, ins.Op)
-		buf.WriteByte(ins.Jt)
-		buf.WriteByte(ins.Jf)
-		_ = binary.Write(&buf, binary.NativeEndian, ins.K)
-	}
-	return buf.Bytes()
+	return seccompcompile.EncodeSockFilters(raw), nil
 }
