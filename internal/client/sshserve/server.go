@@ -220,19 +220,26 @@ func handleDirectTCPIP(ctx context.Context, newChan ssh.NewChannel, backend Back
 		_ = remote.Close()
 		return
 	}
+	var closeRemoteOnce sync.Once
+	closeRemote := func() {
+		closeRemoteOnce.Do(func() {
+			_ = remote.Close()
+		})
+	}
 	var reqWG sync.WaitGroup
 	reqWG.Add(1)
 	go func() {
 		defer reqWG.Done()
 		ssh.DiscardRequests(chReqs)
+		closeRemote()
 	}()
 	stop := context.AfterFunc(ctx, func() {
-		_ = remote.Close()
+		closeRemote()
 		_ = ch.Close()
 	})
 	defer func() {
 		stop()
-		_ = remote.Close()
+		closeRemote()
 		_ = ch.Close()
 		reqWG.Wait()
 	}()

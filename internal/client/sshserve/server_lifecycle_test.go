@@ -480,3 +480,118 @@ func TestServeConcurrentChannelLimit(t *testing.T) {
 	cancel()
 	<-srvDone
 }
+
+type trackCloseRWC struct {
+	r         *io.PipeReader
+	w         *io.PipeWriter
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+func newTrackCloseRWC() *trackCloseRWC {
+	r, _ := io.Pipe()
+	_, w := io.Pipe()
+	return &trackCloseRWC{r: r, w: w, closed: make(chan struct{})}
+}
+
+func (c *trackCloseRWC) Read(p []byte) (int, error)  { return c.r.Read(p) }
+func (c *trackCloseRWC) Write(p []byte) (int, error) { return c.w.Write(p) }
+func (c *trackCloseRWC) CloseWrite() error           { return c.w.Close() }
+func (c *trackCloseRWC) Close() error {
+	c.closeOnce.Do(func() {
+		_ = c.r.Close()
+		_ = c.w.Close()
+		close(c.closed)
+	})
+	return nil
+}
+
+func TestHandleDirectTCPIPClientCloseReleasesSlotAndRemote(t *testing.T) {
+	old := maxConcurrentChannels
+	maxConcurrentChannels = 1
+	t.Cleanup(func() { maxConcurrentChannels = old })
+
+	var firstRemote *trackCloseRWC
+	var dialCount atomic.Int32
+	cli, cancel, srvDone := startTestSSHServer(t, &lifecycleBackend{
+		onDial: func() (io.ReadWriteCloser, error) {
+			n := dialCount.Add(1)
+			if n == 1 {
+				// Silent remote peer that never writes or closes on its own.
+				firstRemote = newTrackCloseRWC()
+				return firstRemote, nil
+			}
+			// Second dial verifies TCP half-close still works: waits for client EOF, then replies.
+			c2sR, c2sW := io.Pipe()
+			s2cR, s2cW := io.Pipe()
+			go func() {
+				_, _ = io.ReadAll(c2sR)
+				_, _ = s2cW.Write([]byte("after-eof"))
+				_ = s2cW.Close()
+			}()
+			return &halfClosePipeRWC{r: s2cR, w: c2sW}, nil
+		},
+	})
+
+	tc1, err := cli.Dial("tcp", "127.0.0.1:8080")
+	if err != nil {
+		t.Fatalf("first Dial: %v", err)
+	}
+	if err := tc1.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+
+	select {
+	case <-firstRemote.closed:
+	case <-time.After(2 * time.Second):
+		_ = firstRemote.Close()
+		t.Fatal("handleDirectTCPIP leaked silent remote stream after client channel close")
+	}
+
+	// Single concurrency slot must be free immediately; test half-close over a direct-tcpip channel.
+	payload := ssh.Marshal(struct {
+		DestAddr   string
+		DestPort   uint32
+		OriginAddr string
+		OriginPort uint32
+	}{"127.0.0.1", 8080, "127.0.0.1", 12345})
+	var ch ssh.Channel
+	var reqs <-chan *ssh.Request
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ch, reqs, err = cli.OpenChannel("direct-tcpip", payload)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second OpenChannel(direct-tcpip) never recovered slot: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	go ssh.DiscardRequests(reqs)
+	if err := ch.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	got, err := io.ReadAll(ch)
+	if err != nil || string(got) != "after-eof" {
+		t.Fatalf("half-close read = (%q, %v), want (%q, nil)", got, err, "after-eof")
+	}
+	_ = ch.Close()
+
+	_ = cli.Close()
+	cancel()
+	<-srvDone
+}
+
+type halfClosePipeRWC struct {
+	r *io.PipeReader
+	w *io.PipeWriter
+}
+
+func (p *halfClosePipeRWC) Read(b []byte) (int, error)  { return p.r.Read(b) }
+func (p *halfClosePipeRWC) Write(b []byte) (int, error) { return p.w.Write(b) }
+func (p *halfClosePipeRWC) CloseWrite() error           { return p.w.Close() }
+func (p *halfClosePipeRWC) Close() error {
+	_ = p.r.Close()
+	return p.w.Close()
+}

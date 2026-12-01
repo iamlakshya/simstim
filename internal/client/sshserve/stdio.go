@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -11,6 +12,11 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+)
+
+type (
+	readDeadliner  interface{ SetReadDeadline(time.Time) error }
+	writeDeadliner interface{ SetWriteDeadline(time.Time) error }
 )
 
 type stdioAddr struct{}
@@ -21,6 +27,7 @@ func (stdioAddr) String() string  { return "stdio" }
 type stdioConn struct {
 	r         io.Reader
 	w         io.Writer
+	extra     []func() error
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -30,17 +37,25 @@ func (c *stdioConn) Write(p []byte) (int, error) { return c.w.Write(p) } //nolin
 
 func (c *stdioConn) Close() error {
 	c.closeOnce.Do(func() {
-		if d, ok := c.r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if d, ok := c.r.(readDeadliner); ok {
 			_ = d.SetReadDeadline(time.Now())
 		}
-		var rErr, wErr error
+		if d, ok := c.w.(writeDeadliner); ok {
+			_ = d.SetWriteDeadline(time.Now())
+		}
+		var errs []error
 		if cl, ok := c.r.(io.Closer); ok {
-			rErr = cl.Close()
+			errs = append(errs, cl.Close())
 		}
-		if cl, ok := c.w.(io.Closer); ok {
-			wErr = cl.Close()
+		if cl, ok := c.w.(io.Closer); ok && any(c.w) != any(c.r) {
+			errs = append(errs, cl.Close())
 		}
-		c.closeErr = errors.Join(rErr, wErr)
+		for _, fn := range c.extra {
+			if err := fn(); err != nil && !errors.Is(err, os.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		c.closeErr = errors.Join(errs...)
 	})
 	return c.closeErr
 }
@@ -53,30 +68,71 @@ func (c *stdioConn) SetDeadline(t time.Time) error {
 }
 
 func (c *stdioConn) SetReadDeadline(t time.Time) error {
-	if d, ok := c.r.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if err := d.SetReadDeadline(t); err != nil && !errors.Is(err, os.ErrNoDeadline) {
-			return err
-		}
+	d, ok := c.r.(readDeadliner)
+	if !ok {
+		return os.ErrNoDeadline
 	}
-	return nil
+	return d.SetReadDeadline(t)
 }
 
 func (c *stdioConn) SetWriteDeadline(t time.Time) error {
-	if d, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		if err := d.SetWriteDeadline(t); err != nil && !errors.Is(err, os.ErrNoDeadline) {
-			return err
+	d, ok := c.w.(writeDeadliner)
+	if !ok {
+		return os.ErrNoDeadline
+	}
+	return d.SetWriteDeadline(t)
+}
+
+func isInterruptibleReader(r io.Reader) bool {
+	if d, ok := r.(readDeadliner); ok {
+		if err := d.SetReadDeadline(time.Time{}); err == nil {
+			return true
 		}
 	}
-	return nil
+	_, ok := r.(io.Closer)
+	return ok
 }
 
 // ServeStdio serves SSH over in and out for OpenSSH ProxyCommand.
+// Non-nil input streams must support closing or read deadlines so handshake
+// timeouts and context cancellation can unblock reads.
 func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Signer, backend Backend) error {
+	var extra []func() error
 	if in == nil {
 		in = bytes.NewReader(nil)
+	} else {
+		if f, ok := in.(*os.File); ok {
+			pf, cleanup, err := prepareStdioFile(f, true)
+			if err != nil {
+				return err
+			}
+			in = pf
+			if cleanup != nil {
+				extra = append(extra, cleanup)
+			}
+		} else if !isInterruptibleReader(in) {
+			return fmt.Errorf("stdio input stream %T must support closing or read deadlines", in)
+		}
 	}
 	if out == nil {
 		out = io.Discard
+	} else if f, ok := out.(*os.File); ok {
+		pf, cleanup, err := prepareStdioFile(f, false)
+		if err != nil {
+			if cl, ok := in.(io.Closer); ok {
+				_ = cl.Close()
+			}
+			for _, fn := range extra {
+				_ = fn()
+			}
+			return err
+		}
+		out = pf
+		if cleanup != nil {
+			extra = append(extra, cleanup)
+		}
 	}
-	return Serve(ctx, &stdioConn{r: in, w: out}, hostKey, backend)
+	conn := &stdioConn{r: in, w: out, extra: extra}
+	defer func() { _ = conn.Close() }()
+	return Serve(ctx, conn, hostKey, backend)
 }

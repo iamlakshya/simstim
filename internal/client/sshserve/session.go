@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 
@@ -271,20 +272,39 @@ func pumpExec(ch ssh.Channel, es ExecStream) {
 		stdinWG.Wait()
 	}()
 
+	var abortOnce sync.Once
+	var copyFailed atomic.Bool
+	abortOutput := func() {
+		copyFailed.Store(true)
+		abortOnce.Do(func() {
+			if cl, ok := es.Stdout().(io.Closer); ok {
+				_ = cl.Close()
+			}
+			if cl, ok := es.Stderr().(io.Closer); ok {
+				_ = cl.Close()
+			}
+			_ = es.Close()
+		})
+	}
+
 	var outWG sync.WaitGroup
 	outWG.Add(2)
 	go func() {
 		defer outWG.Done()
-		_, _ = io.Copy(ch, es.Stdout())
+		if _, err := io.Copy(ch, es.Stdout()); err != nil {
+			abortOutput()
+		}
 	}()
 	go func() {
 		defer outWG.Done()
-		_, _ = io.Copy(ch.Stderr(), es.Stderr())
+		if _, err := io.Copy(ch.Stderr(), es.Stderr()); err != nil {
+			abortOutput()
+		}
 	}()
 	outWG.Wait()
 
 	code, err := es.Wait()
-	if err != nil || code < 0 || code > math.MaxUint32 {
+	if err != nil || copyFailed.Load() || code < 0 || code > math.MaxUint32 {
 		if code <= 0 || code > math.MaxUint32 {
 			code = 255
 		}
