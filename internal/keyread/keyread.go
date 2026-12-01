@@ -101,6 +101,9 @@ type Reader struct {
 	readDone chan struct{}
 	// back holds bytes that a key read but did not use, for the next key.
 	back []byte
+	// pendingErr is an error returned alongside bytes from src.Read, kept
+	// until back is drained so the next read delivers it without blocking.
+	pendingErr error
 	// after is time.After, and now time.Now. Tests replace both with a
 	// clock of their own.
 	after func(time.Duration) <-chan time.Time
@@ -125,6 +128,7 @@ type result struct {
 var (
 	readersMu sync.Mutex
 	readers   = map[*os.File]*Reader{}
+	releasing = map[*os.File]chan struct{}{}
 	// Open makes the reader of a file. On Windows it flushes the console's
 	// input, and changes the console's modes, so For calls it once for each
 	// file, after it saves the terminal's state. Tests replace it with a
@@ -151,15 +155,32 @@ var (
 // state of f's terminal, if f is one: on Windows, making the reader changes
 // the console's modes, and Raw's restore must undo that too.
 func For(f *os.File) (*Reader, error) {
-	if err := CheckStuck(f); err != nil {
-		return nil, fmt.Errorf("read the terminal: %w", err)
-	}
 	readersMu.Lock()
+	for {
+		if ch, ok := releasing[f]; ok {
+			readersMu.Unlock()
+			<-ch
+			readersMu.Lock()
+			continue
+		}
+		toClose, cause := checkStuckLocked(f)
+		if len(toClose) > 0 {
+			readersMu.Unlock()
+			closeAll(toClose)
+			if cause != nil {
+				return nil, fmt.Errorf("read the terminal: %w", stuckError{cause: cause})
+			}
+			readersMu.Lock()
+			continue
+		}
+		if cause != nil {
+			readersMu.Unlock()
+			return nil, fmt.Errorf("read the terminal: %w", stuckError{cause: cause})
+		}
+		break
+	}
 	defer readersMu.Unlock()
 	if r, ok := readers[f]; ok {
-		if r.stuck != nil {
-			return nil, fmt.Errorf("read the terminal: %w", stuckError{cause: r.stuck})
-		}
 		return r, nil
 	}
 	fd := int(f.Fd())
@@ -203,62 +224,48 @@ var (
 // Release must come after the Reader's last ReadKey. The client never
 // releases its own terminal: its read may wait until the process ends.
 func Release(f *os.File) error {
-	var closeHeld, closeStuck func() error
 	readersMu.Lock()
-	if hr, ok := heldReaders[f]; ok {
-		if hr.done == nil {
+	for {
+		if ch, ok := releasing[f]; ok {
 			readersMu.Unlock()
-			return hr.cause
+			<-ch
+			readersMu.Lock()
+			continue
 		}
-		select {
-		case <-hr.done:
-			delete(heldReaders, f)
-			closeHeld = hr.closeFn
-		default:
+		toClose, cause := checkStuckLocked(f)
+		if cause != nil {
 			readersMu.Unlock()
-			return hr.cause
+			closeAll(toClose)
+			return cause
 		}
-	}
-	r, ok := readers[f]
-	if ok && r.stuck != nil {
-		if r.stuckDone != nil {
-			select {
-			case <-r.stuckDone:
-				delete(readers, f)
-				closeStuck = r.src.Close
-				ok = false
-			default:
-			}
-		}
-		if ok {
-			err := r.stuck
+		if len(toClose) > 0 {
 			readersMu.Unlock()
-			if closeHeld != nil {
-				_ = closeHeld()
-			}
-			return err
+			closeAll(toClose)
+			readersMu.Lock()
+			continue
 		}
-	}
-	readersMu.Unlock()
-	if closeHeld != nil {
-		_ = closeHeld()
-	}
-	if closeStuck != nil {
-		_ = closeStuck()
-	}
-	if !ok {
-		return nil
-	}
-	if done, err := r.end(); err != nil {
+		r, ok := readers[f]
+		if !ok {
+			readersMu.Unlock()
+			return nil
+		}
+		delete(readers, f)
+		done := make(chan struct{})
+		releasing[f] = done
+		readersMu.Unlock()
+
+		stuckDone, err := r.end()
+
 		readersMu.Lock()
-		r.stuck, r.stuckDone = err, done
+		if err != nil {
+			r.stuck, r.stuckDone = err, stuckDone
+			readers[f] = r
+		}
+		delete(releasing, f)
+		close(done)
 		readersMu.Unlock()
 		return err
 	}
-	readersMu.Lock()
-	delete(readers, f)
-	readersMu.Unlock()
-	return nil
 }
 
 // Raw puts the terminal of r in raw mode, and returns what restores it:
@@ -312,6 +319,12 @@ func (r *Reader) next(ctx context.Context, wait time.Duration) (byte, error) {
 	if r.closed {
 		r.mu.Unlock()
 		return 0, fmt.Errorf("read the terminal: %w", cancelreader.ErrCanceled)
+	}
+	if r.pendingErr != nil {
+		err := r.pendingErr
+		r.pendingErr = nil
+		r.mu.Unlock()
+		return 0, fmt.Errorf("read the terminal: %w", err)
 	}
 	// The wait starts before the read, so that a read that has started
 	// always has its wait.

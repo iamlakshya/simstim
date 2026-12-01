@@ -48,12 +48,23 @@ func CheckStuck(f *os.File) error {
 	if f == nil {
 		return nil
 	}
-	var toClose []func() error
 	readersMu.Lock()
+	toClose, cause := checkStuckLocked(f)
+	readersMu.Unlock()
+	closeAll(toClose)
+	if cause != nil {
+		return stuckError{cause: cause}
+	}
+	return nil
+}
+
+// checkStuckLocked clears finished stuck readers on f with readersMu held,
+// returning close callbacks to run after unlocking and any still-active stuck
+// cause.
+func checkStuckLocked(f *os.File) (toClose []func() error, cause error) {
 	if hr, ok := heldReaders[f]; ok {
 		if hr.done == nil {
-			readersMu.Unlock()
-			return stuckError{cause: hr.cause}
+			return nil, hr.cause
 		}
 		select {
 		case <-hr.done:
@@ -62,34 +73,26 @@ func CheckStuck(f *os.File) error {
 				toClose = append(toClose, hr.closeFn)
 			}
 		default:
-			readersMu.Unlock()
-			return stuckError{cause: hr.cause}
+			return nil, hr.cause
 		}
 	}
 	if r, ok := readers[f]; ok && r.stuck != nil {
 		if r.stuckDone == nil {
-			readersMu.Unlock()
-			for _, fn := range toClose {
-				_ = fn()
-			}
-			return stuckError{cause: r.stuck}
+			return toClose, r.stuck
 		}
 		select {
 		case <-r.stuckDone:
 			delete(readers, f)
 			toClose = append(toClose, r.src.Close)
 		default:
-			err := r.stuck
-			readersMu.Unlock()
-			for _, fn := range toClose {
-				_ = fn()
-			}
-			return stuckError{cause: err}
+			return toClose, r.stuck
 		}
 	}
-	readersMu.Unlock()
-	for _, fn := range toClose {
+	return toClose, nil
+}
+
+func closeAll(fns []func() error) {
+	for _, fn := range fns {
 		_ = fn()
 	}
-	return nil
 }

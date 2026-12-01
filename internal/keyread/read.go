@@ -86,10 +86,15 @@ func (r *Reader) end() (<-chan struct{}, error) {
 }
 
 // took ends the read in flight with res, and returns its bytes. A read
-// with bytes counts, also with an error: the next read gives the error.
+// with bytes counts, also with an error: the error is preserved in
+// pendingErr and delivered once any buffered bytes from this result have
+// been consumed.
 func (r *Reader) took(res result) ([]byte, error) {
 	r.mu.Lock()
 	r.inFlight = false
+	if len(res.data) > 0 && res.err != nil && r.pendingErr == nil {
+		r.pendingErr = res.err
+	}
 	r.mu.Unlock()
 	if len(res.data) == 0 {
 		return nil, fmt.Errorf("read the terminal: %w", res.err)

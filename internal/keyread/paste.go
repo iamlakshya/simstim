@@ -96,6 +96,12 @@ func (r *Reader) block(ctx context.Context, n int) ([]byte, error) {
 		r.mu.Unlock()
 		return nil, fmt.Errorf("read the terminal: %w", cancelreader.ErrCanceled)
 	}
+	if r.pendingErr != nil {
+		err := r.pendingErr
+		r.pendingErr = nil
+		r.mu.Unlock()
+		return nil, fmt.Errorf("read the terminal: %w", err)
+	}
 	r.start(n)
 	r.mu.Unlock()
 	select {
