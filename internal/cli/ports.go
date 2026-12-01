@@ -105,7 +105,7 @@ func runPortsOpen(cmd *cobra.Command, target, rawPort string, asJSON bool) error
 		if err := ensurePortListening(h, s, ports, remotePort); err != nil {
 			return err
 		}
-		p, berr := buildForwardPlan(cmd, ctx, conn, h, s, target, []string{strconv.Itoa(remotePort)})
+		p, berr := buildForwardPlan(ctx, cmd, conn, h, s, target, []string{strconv.Itoa(remotePort)})
 		if berr != nil {
 			return berr
 		}
@@ -114,7 +114,7 @@ func runPortsOpen(cmd *cobra.Command, target, rawPort string, asJSON bool) error
 		}
 		u, uerr := client.ForwardOriginURL(s.ID, p.pairs[0].Local)
 		if uerr != nil {
-			revokeWithConn(ctx, conn, s.ID, p.ownedGrants)
+			revokeWithConn(ctx, conn, h.Name, s.ID, p.ownedGrants, p.leaseID)
 			return uerr
 		}
 		plan = p
@@ -134,7 +134,7 @@ func runPortsOpen(cmd *cobra.Command, target, rawPort string, asJSON bool) error
 	if len(plan.pairs) == 0 {
 		return nil
 	}
-	defer revokeForwardGrants(cmd.Context(), plan.host, plan.sessionID, plan.ownedGrants)
+	defer revokeForwardGrants(cmd.Context(), plan.host, plan.sessionID, plan.ownedGrants, plan.leaseID)
 	return runForwardAndOpen(cmd.Context(), plan, openURL)
 }
 

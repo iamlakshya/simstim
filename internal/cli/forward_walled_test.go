@@ -123,3 +123,72 @@ func TestPrintPortsWalledMarkers(t *testing.T) {
 		}
 	}
 }
+
+func TestForwardWalledConcurrentLeasesAndRevokeWarning(t *testing.T) {
+	th := newTestHost(t)
+	s, err := host.New(host.NewArgs{
+		Name: "walled-concurrent",
+		Cwd:  "~",
+		Wall: "plain",
+		Argv: []string{"/bin/sh", "-c", "exec sleep 60"},
+	})
+	if err != nil {
+		t.Fatalf("new walled session: %v", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	ctx := context.Background()
+	conn, err := client.Dial(ctx, th.ch, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	pair := []struct {
+		lp, rp   int
+		explicit bool
+	}{{lp: 45683, rp: port, explicit: true}}
+	plan1, err := grantWalledPairs(ctx, conn, th.ch, s.ID, pair)
+	if err != nil {
+		t.Fatalf("grantWalledPairs 1: %v", err)
+	}
+	plan2, err := grantWalledPairs(ctx, conn, th.ch, s.ID, pair)
+	if err != nil {
+		t.Fatalf("grantWalledPairs 2: %v", err)
+	}
+	if plan1.leaseID == "" || plan2.leaseID == "" || plan1.leaseID == plan2.leaseID {
+		t.Fatalf("leaseIDs = (%q, %q), want distinct non-empty leases", plan1.leaseID, plan2.leaseID)
+	}
+	if len(plan1.ownedGrants) != 1 || len(plan2.ownedGrants) != 1 {
+		t.Fatalf("ownedGrants = (%v, %v), want both to own port %d", plan1.ownedGrants, plan2.ownedGrants, port)
+	}
+
+	wantSock := paths.PortSocket(s.ID, port)
+	// First forward exits: socket must remain alive for the second forward.
+	revokeForwardGrants(ctx, plan1.host, plan1.sessionID, plan1.ownedGrants, plan1.leaseID)
+	if _, err := os.Stat(wantSock); err != nil {
+		t.Fatalf("port socket removed while second forward still held lease: %v", err)
+	}
+
+	// Second forward exits: socket is removed.
+	revokeForwardGrants(ctx, plan2.host, plan2.sessionID, plan2.ownedGrants, plan2.leaseID)
+	if _, err := os.Stat(wantSock); !os.IsNotExist(err) {
+		t.Fatalf("port socket still exists after final forward exited: %v", err)
+	}
+
+	// Failing cleanup dial warns on stderr instead of dropping errors silently.
+	var errOut bytes.Buffer
+	wctx := withIO(ctx, &IOStreams{ErrOut: &errOut})
+	badHost := client.Host{Name: "unreachable-box", SSH: "127.0.0.1:1"}
+	revokeForwardGrants(wctx, badHost, s.ID, []int{port}, "lease-warn")
+	if !strings.Contains(errOut.String(), "Warning: could not revoke forwarded port(s)") ||
+		!strings.Contains(errOut.String(), strconv.Itoa(port)) {
+		t.Fatalf("expected revoke warning on stderr, got: %q", errOut.String())
+	}
+}

@@ -32,7 +32,15 @@ func (b *bridge) handlePortGrant(req proto.Request) {
 		b.reply(req.ID, nil, UserError("bad_request", "port grants apply only to walled sessions", "Forward an unwalled session's TCP port directly."))
 		return
 	}
-	res, err := HolderRequest(a.ID, req.Op, map[string]int{"port": a.Port}, 5*time.Second)
+	if len(a.Lease) > 128 {
+		b.reply(req.ID, nil, UserError("bad_request", "port lease identifier is too long", "Retry the forward command."))
+		return
+	}
+	payload := struct {
+		Port  int    `json:"port"`
+		Lease string `json:"lease,omitempty"`
+	}{Port: a.Port, Lease: a.Lease}
+	res, err := HolderRequest(a.ID, req.Op, payload, 5*time.Second)
 	if err != nil {
 		b.reply(req.ID, nil, err)
 		return

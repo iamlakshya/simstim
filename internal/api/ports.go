@@ -42,10 +42,13 @@ type Port struct {
 }
 
 // PortGrantArgs asks the host to grant or revoke forwarding for one port of a
-// walled session ("port.grant" and "port.revoke").
+// walled session ("port.grant" and "port.revoke"). Lease identifies one
+// forwarding client so concurrent forwards share a port socket without one
+// client's exit revoking another's grant.
 type PortGrantArgs struct {
-	ID   string `json:"id"`
-	Port int    `json:"port"`
+	ID    string `json:"id"`
+	Port  int    `json:"port"`
+	Lease string `json:"lease,omitempty"`
 }
 
 // PortGrantResult is the answer to "port.grant": the host-side Unix socket
@@ -54,6 +57,9 @@ type PortGrantResult struct {
 	Port           int    `json:"port"`
 	Socket         string `json:"socket"`
 	AlreadyGranted bool   `json:"already_granted,omitempty"`
+	// Lease echoes the caller's lease identifier when the supervisor tracks
+	// per-lease RPC ownership.
+	Lease string `json:"lease,omitempty"`
 	// FirstForward is true on the first port grant of a walled session's run,
 	// so the client can display the browser localhost cookie notice once.
 	FirstForward bool `json:"first_forward,omitempty"`

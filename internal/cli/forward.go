@@ -2,6 +2,9 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -21,6 +24,7 @@ type forwardPlan struct {
 	sessionID    string
 	walled       bool
 	firstForward bool
+	leaseID      string
 	ownedGrants  []int
 	pairs        []client.ForwardPair
 }
@@ -42,7 +46,7 @@ func forwardCmd() *cobra.Command {
 			var plan forwardPlan
 			err := withSession(cmd, args[0], func(ctx context.Context, hh client.Host, conn *client.Conn, s *client.Session) error {
 				var err error
-				plan, err = buildForwardPlan(cmd, ctx, conn, hh, s, args[0], args[1:])
+				plan, err = buildForwardPlan(ctx, cmd, conn, hh, s, args[0], args[1:])
 				return err
 			})
 			if err != nil {
@@ -51,7 +55,7 @@ func forwardCmd() *cobra.Command {
 			if len(plan.pairs) == 0 {
 				return nil
 			}
-			defer revokeForwardGrants(cmd.Context(), plan.host, plan.sessionID, plan.ownedGrants)
+			defer revokeForwardGrants(cmd.Context(), plan.host, plan.sessionID, plan.ownedGrants, plan.leaseID)
 			return runForward(cmd.Context(), plan)
 		},
 	}
@@ -63,9 +67,9 @@ var sessionPorts = func(ctx context.Context, conn *client.Conn, id string) ([]cl
 	return conn.Ports(ctx, id)
 }
 
-func buildForwardPlan(cmd *cobra.Command, ctx context.Context, conn *client.Conn, h client.Host, s *client.Session, target string, want []string) (forwardPlan, error) {
+func buildForwardPlan(ctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, s *client.Session, target string, want []string) (forwardPlan, error) {
 	if api.IsWalled(s.Wall) {
-		return walledForwardPlan(cmd, ctx, conn, h, s, target, want)
+		return walledForwardPlan(ctx, cmd, conn, h, s, target, want)
 	}
 	pairs, err := forwardPairs(ctx, conn, h, s, target, want)
 	if err != nil {
@@ -110,7 +114,7 @@ func forwardPairs(ctx context.Context, conn *client.Conn, h client.Host, s *clie
 // walledForwardPlan builds a forward plan for a walled session (spec 7.4).
 // It never auto-forwards guest-claimed ports without an explicit choice, and
 // asks the supervisor to open a private host Unix socket for each port.
-func walledForwardPlan(cmd *cobra.Command, ctx context.Context, conn *client.Conn, h client.Host, s *client.Session, target string, want []string) (forwardPlan, error) {
+func walledForwardPlan(ctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, s *client.Session, target string, want []string) (forwardPlan, error) {
 	if h.SSH == "" {
 		return forwardPlan{}, needsSSHError(h)
 	}
@@ -123,7 +127,7 @@ func walledForwardPlan(cmd *cobra.Command, ctx context.Context, conn *client.Con
 	}
 	if len(want) == 0 {
 		var err error
-		want, err = chooseWalledPorts(cmd, ctx, conn, h, s, target)
+		want, err = chooseWalledPorts(ctx, cmd, conn, h, s, target)
 		if err != nil || len(want) == 0 {
 			return forwardPlan{}, err
 		}
@@ -145,7 +149,7 @@ func walledForwardPlan(cmd *cobra.Command, ctx context.Context, conn *client.Con
 	return grantWalledPairs(ctx, conn, h, s.ID, parsed)
 }
 
-func chooseWalledPorts(cmd *cobra.Command, ctx context.Context, conn *client.Conn, h client.Host, s *client.Session, target string) ([]string, error) {
+func chooseWalledPorts(ctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, s *client.Session, target string) ([]string, error) {
 	ports, err := sessionPorts(ctx, conn, s.ID)
 	if err != nil {
 		return nil, err
@@ -203,18 +207,33 @@ func resolvePortSelection(ans, host string, s *client.Session, ports []client.Po
 	return out, nil
 }
 
+func newForwardLeaseID() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(buf[:])
+}
+
 func grantWalledPairs(ctx context.Context, conn *client.Conn, h client.Host, sessionID string, parsed []struct {
 	lp, rp   int
 	explicit bool
 }) (forwardPlan, error) {
-	plan := forwardPlan{host: h, sessionID: sessionID, walled: true}
+	plan := forwardPlan{
+		host:      h,
+		sessionID: sessionID,
+		walled:    true,
+		leaseID:   newForwardLeaseID(),
+	}
+	ownedSet := map[int]bool{}
 	for _, item := range parsed {
-		grant, err := conn.GrantPort(ctx, sessionID, item.rp)
+		grant, err := conn.GrantPortLease(ctx, sessionID, item.rp, plan.leaseID)
 		if err != nil {
-			revokeWithConn(ctx, conn, sessionID, plan.ownedGrants)
+			revokeWithConn(ctx, conn, h.Name, sessionID, plan.ownedGrants, plan.leaseID)
 			return forwardPlan{}, err
 		}
-		if !grant.AlreadyGranted {
+		if (grant.Lease != "" || !grant.AlreadyGranted) && !ownedSet[item.rp] {
+			ownedSet[item.rp] = true
 			plan.ownedGrants = append(plan.ownedGrants, item.rp)
 		}
 		if grant.FirstForward {
@@ -229,15 +248,28 @@ func grantWalledPairs(ctx context.Context, conn *client.Conn, h client.Host, ses
 	return plan, nil
 }
 
-func revokeWithConn(ctx context.Context, conn *client.Conn, sessionID string, ports []int) {
+func revokeWithConn(ctx context.Context, conn *client.Conn, hostName, sessionID string, ports []int, leaseID string) {
+	if len(ports) == 0 {
+		return
+	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	var failed []int
+	var firstErr error
 	for _, port := range ports {
-		_ = conn.RevokePort(rctx, sessionID, port)
+		if err := conn.RevokePortLease(rctx, sessionID, port, leaseID); err != nil && !isPortGrantAlreadyGone(err) {
+			failed = append(failed, port)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if len(failed) > 0 {
+		warnForwardRevokeFailed(ctx, hostName, sessionID, failed, firstErr)
 	}
 }
 
-func revokeForwardGrants(ctx context.Context, h client.Host, sessionID string, ports []int) {
+func revokeForwardGrants(ctx context.Context, h client.Host, sessionID string, ports []int, leaseID string) {
 	if len(ports) == 0 {
 		return
 	}
@@ -245,12 +277,28 @@ func revokeForwardGrants(ctx context.Context, h client.Host, sessionID string, p
 	defer cancel()
 	conn, err := client.Dial(rctx, h, false)
 	if err != nil {
+		warnForwardRevokeFailed(ctx, h.Name, sessionID, ports, err)
 		return
 	}
 	defer conn.Close()
-	for _, port := range ports {
-		_ = conn.RevokePort(rctx, sessionID, port)
+	revokeWithConn(ctx, conn, h.Name, sessionID, ports, leaseID)
+}
+
+func isPortGrantAlreadyGone(err error) bool {
+	var ue *client.UserError
+	if !errors.As(err, &ue) {
+		return false
 	}
+	return ue.Code == "session_gone" || ue.Code == "not_found"
+}
+
+func warnForwardRevokeFailed(ctx context.Context, hostName, sessionID string, ports []int, err error) {
+	nums := make([]string, len(ports))
+	for i, p := range ports {
+		nums[i] = strconv.Itoa(p)
+	}
+	fmt.Fprintf(ioFrom(ctx).ErrOut, "Warning: could not revoke forwarded port(s) %s on %s/%s: %s\n",
+		strings.Join(nums, ", "), shown(hostName), shown(sessionID), client.CleanLine(err.Error()))
 }
 
 func parsePortPair(w, host string, s *client.Session) (lp, rp int, explicitLocal bool, err error) {

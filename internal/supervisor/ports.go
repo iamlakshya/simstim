@@ -31,12 +31,17 @@ type portGrant struct {
 	ln         net.Listener
 	done       chan struct{}
 	fromRPC    bool
+	rpcLeases  map[string]struct{}
 	fromPolicy bool
 
 	mu      sync.Mutex
 	closed  bool
 	conns   map[net.Conn]struct{}
 	streams map[*link.Stream]struct{}
+}
+
+func (g *portGrant) hasRPC() bool {
+	return g.fromRPC || len(g.rpcLeases) > 0
 }
 
 func (g *portGrant) track(c net.Conn) bool {
@@ -109,9 +114,10 @@ func (g *portGrant) closeAll() {
 
 func (s *Supervisor) handlePortGrant(w *proto.Writer, req proto.Request) {
 	var args struct {
-		Port int `json:"port"`
+		Port  int    `json:"port"`
+		Lease string `json:"lease,omitempty"`
 	}
-	if json.Unmarshal(req.Args, &args) != nil || args.Port < 1 || args.Port > 65535 {
+	if json.Unmarshal(req.Args, &args) != nil || args.Port < 1 || args.Port > 65535 || len(args.Lease) > 128 {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
 			Error: &proto.Error{Code: "bad_request", Message: "a TCP port between 1 and 65535 is needed", Hint: "Pass a valid port number."},
@@ -126,7 +132,7 @@ func (s *Supervisor) handlePortGrant(w *proto.Writer, req proto.Request) {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: perr})
 		return
 	}
-	res, perr := s.grantPort(args.Port)
+	res, perr := s.grantPortLease(args.Port, args.Lease)
 	resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
 	if res != nil {
 		resp.Result, _ = json.Marshal(res)
@@ -165,25 +171,30 @@ func (s *Supervisor) checkPortGrantPolicy(port int) *proto.Error {
 
 func (s *Supervisor) handlePortRevoke(w *proto.Writer, req proto.Request) {
 	var args struct {
-		Port int `json:"port"`
+		Port  int    `json:"port"`
+		Lease string `json:"lease,omitempty"`
 	}
-	if json.Unmarshal(req.Args, &args) != nil || args.Port < 1 || args.Port > 65535 {
+	if json.Unmarshal(req.Args, &args) != nil || args.Port < 1 || args.Port > 65535 || len(args.Lease) > 128 {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
 			Error: &proto.Error{Code: "bad_request", Message: "a TCP port between 1 and 65535 is needed", Hint: "Pass a valid port number."},
 		})
 		return
 	}
-	revoked := s.revokePort(args.Port)
+	revoked := s.revokePortLease(args.Port, args.Lease)
 	res, _ := json.Marshal(api.PortRevokeResult{Port: args.Port, Revoked: revoked})
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
 }
 
 func (s *Supervisor) grantPort(port int) (*api.PortGrantResult, *proto.Error) {
-	return s.openPortGrant(port, true, false, true)
+	return s.grantPortLease(port, "")
 }
 
-func (s *Supervisor) openPortGrant(port int, fromRPC, fromPolicy, persist bool) (*api.PortGrantResult, *proto.Error) {
+func (s *Supervisor) grantPortLease(port int, lease string) (*api.PortGrantResult, *proto.Error) {
+	return s.openPortGrant(port, true, lease, false, true)
+}
+
+func (s *Supervisor) openPortGrant(port int, fromRPC bool, lease string, fromPolicy, persist bool) (*api.PortGrantResult, *proto.Error) {
 	s.portMu.Lock()
 	if s.portsClosed {
 		s.portMu.Unlock()
@@ -191,14 +202,21 @@ func (s *Supervisor) openPortGrant(port int, fromRPC, fromPolicy, persist bool) 
 	}
 	if existing, ok := s.portGrants[port]; ok {
 		if fromRPC {
-			existing.fromRPC = true
+			if lease != "" {
+				if existing.rpcLeases == nil {
+					existing.rpcLeases = map[string]struct{}{}
+				}
+				existing.rpcLeases[lease] = struct{}{}
+			} else {
+				existing.fromRPC = true
+			}
 		}
 		if fromPolicy {
 			existing.fromPolicy = true
 		}
 		sock := existing.socket
 		s.portMu.Unlock()
-		return &api.PortGrantResult{Port: port, Socket: sock, AlreadyGranted: true}, nil
+		return &api.PortGrantResult{Port: port, Socket: sock, AlreadyGranted: true, Lease: lease}, nil
 	}
 	dir := paths.PortDir(s.id)
 	if err := paths.EnsurePrivateDir(dir); err != nil {
@@ -213,12 +231,17 @@ func (s *Supervisor) openPortGrant(port int, fromRPC, fromPolicy, persist bool) 
 	}
 	first := !s.hadPortForward
 	s.hadPortForward = true
+	var leases map[string]struct{}
+	if fromRPC && lease != "" {
+		leases = map[string]struct{}{lease: {}}
+	}
 	g := &portGrant{
 		port:       port,
 		socket:     sock,
 		ln:         ln,
 		done:       make(chan struct{}),
-		fromRPC:    fromRPC,
+		fromRPC:    fromRPC && lease == "",
+		rpcLeases:  leases,
 		fromPolicy: fromPolicy,
 		conns:      map[net.Conn]struct{}{},
 	}
@@ -230,18 +253,26 @@ func (s *Supervisor) openPortGrant(port int, fromRPC, fromPolicy, persist bool) 
 
 	s.saveGrantedPorts(granted, persist)
 	s.audit.Record(AuditEntry{Event: "port_grant", Session: s.id, Detail: fmt.Sprintf("port %d", port)})
-	return &api.PortGrantResult{Port: port, Socket: sock, FirstForward: first}, nil
+	return &api.PortGrantResult{Port: port, Socket: sock, FirstForward: first, Lease: lease}, nil
 }
 
 func (s *Supervisor) revokePort(port int) bool {
+	return s.revokePortLease(port, "")
+}
+
+func (s *Supervisor) revokePortLease(port int, lease string) bool {
 	s.portMu.Lock()
 	g, ok := s.portGrants[port]
 	if !ok {
 		s.portMu.Unlock()
 		return false
 	}
-	g.fromRPC = false
-	if g.fromPolicy {
+	if lease != "" {
+		delete(g.rpcLeases, lease)
+	} else {
+		g.fromRPC = false
+	}
+	if g.fromPolicy || g.hasRPC() {
 		s.portMu.Unlock()
 		return false
 	}
@@ -292,7 +323,7 @@ func (s *Supervisor) syncPolicyPorts(m *host.Manifest, persist bool) {
 	allowed := make(map[int]bool, len(allowedList))
 	for _, p := range allowedList {
 		allowed[p] = true
-		if _, perr := s.openPortGrant(p, false, true, persist); perr != nil {
+		if _, perr := s.openPortGrant(p, false, "", true, persist); perr != nil {
 			s.log.Warn("policy port grant failed", "port", p, "err", perr.Message)
 		}
 	}
@@ -324,7 +355,7 @@ func (s *Supervisor) syncPolicyPorts(m *host.Manifest, persist bool) {
 				toRevoke = append(toRevoke, p)
 			} else if g.fromPolicy {
 				g.fromPolicy = false
-				if !g.fromRPC {
+				if !g.hasRPC() {
 					toRevoke = append(toRevoke, p)
 				}
 			}

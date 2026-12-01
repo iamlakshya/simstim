@@ -213,3 +213,38 @@ func TestPortRevokeClosesQuietGuestRelayStream(t *testing.T) {
 		t.Fatalf("expected guest port stream to observe full close (PeerGone=true)")
 	}
 }
+
+func TestPortGrantConcurrentLeasesKeepSocketOpenUntilLastRevokes(t *testing.T) {
+	s := setupPortGrantSupervisor(t)
+
+	res1, perr := s.grantPortLease(8082, "fwd-1")
+	if perr != nil || res1 == nil || res1.AlreadyGranted || res1.Lease != "fwd-1" {
+		t.Fatalf("grantPortLease(fwd-1) = (%+v, %+v)", res1, perr)
+	}
+	// Repeat grant with same lease is idempotent.
+	res1Dup, perr := s.grantPortLease(8082, "fwd-1")
+	if perr != nil || res1Dup == nil || !res1Dup.AlreadyGranted || res1Dup.Lease != "fwd-1" {
+		t.Fatalf("grantPortLease(fwd-1 dup) = (%+v, %+v)", res1Dup, perr)
+	}
+	// Second concurrent forward acquires a second lease on the same port.
+	res2, perr := s.grantPortLease(8082, "fwd-2")
+	if perr != nil || res2 == nil || !res2.AlreadyGranted || res2.Lease != "fwd-2" || res2.Socket != res1.Socket {
+		t.Fatalf("grantPortLease(fwd-2) = (%+v, %+v)", res2, perr)
+	}
+
+	// Revoking fwd-1 must NOT tear down the socket while fwd-2 holds a lease.
+	if revoked := s.revokePortLease(8082, "fwd-1"); revoked {
+		t.Fatalf("revokePortLease(fwd-1) = true while fwd-2 is still active")
+	}
+	if _, err := os.Stat(res1.Socket); err != nil {
+		t.Fatalf("socket missing while fwd-2 still holds lease: %v", err)
+	}
+
+	// Revoking fwd-2 releases the last lease and tears down the socket.
+	if revoked := s.revokePortLease(8082, "fwd-2"); !revoked {
+		t.Fatalf("revokePortLease(fwd-2) = false, want true")
+	}
+	if _, err := os.Stat(res1.Socket); !os.IsNotExist(err) {
+		t.Fatalf("socket still exists after last lease revoked: %v", err)
+	}
+}
