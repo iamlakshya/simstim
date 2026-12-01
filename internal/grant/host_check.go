@@ -392,10 +392,12 @@ func parseCIDRPrefix(s string) (netip.Prefix, error) {
 }
 
 func isPrivatePrefix(pfx netip.Prefix) bool {
-	if ap, err := BuiltinAddressPolicy(); err == nil {
-		return ap.CheckPrefixPolicy(pfx, false, nil) != nil
+	ap, err := loadBuiltinAddrs()
+	if err != nil || ap == nil {
+		// Fail closed: treat addresses as private/refused if built-in ranges cannot load.
+		return true
 	}
-	return false
+	return ap.CheckPrefixPolicy(pfx, false, nil) != nil
 }
 
 func normalizeHostName(raw string) (string, error) {

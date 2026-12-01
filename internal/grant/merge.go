@@ -120,6 +120,11 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 	// Apply locked scalar values immediately as authoritative defaults.
 	applyLockedScalars(p, lockedVals)
 
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+
 	// Second pass: merge each layer in precedence order.
 	wallState := &wallTrack{}
 	if lw, ok := lockedVals["sandbox.wall"]; ok {
@@ -127,7 +132,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 		wallState.configWallSrc = "lock:" + p.LockedKeys["sandbox.wall"]
 	}
 	for _, l := range ordered {
-		if err := mergeOneLayer(p, l, opts, lockedVals, wallState, &allRules); err != nil {
+		if err := mergeOneLayer(p, l, opts, now, lockedVals, wallState, &allRules); err != nil {
 			return nil, err
 		}
 	}
@@ -149,7 +154,7 @@ type wallTrack struct {
 	sessionWall   string
 }
 
-func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, lockedVals map[string]string, wt *wallTrack, allRules *[]api.Rule) error {
+func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, now time.Time, lockedVals map[string]string, wt *wallTrack, allRules *[]api.Rule) error {
 	cp := l
 	cp.Rules = NormalizeLayerRules(l)
 	p.Layers = append(p.Layers, cp)
@@ -161,7 +166,7 @@ func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, lockedVals map
 	}
 
 	if l.Kind == api.LayerRepoFile {
-		if err := mergeRepoFile(p, cp, opts.AcceptedProposals, lockedVals, p.Locks, allRules); err != nil {
+		if err := mergeRepoFile(p, cp, opts.AcceptedProposals, now, lockedVals, p.Locks, allRules); err != nil {
 			return err
 		}
 		if _, locked := lockedVals["sandbox.wall"]; !locked &&
@@ -184,12 +189,9 @@ func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, lockedVals map
 		}
 	}
 	for _, r := range cp.Rules {
-		if r.Action == "allow" && r.Door == string(api.DoorNet) {
-			if lockRule, blocked := findBlockingLock(p.Locks, r.Target); blocked {
-				return newLockedRuleError(lockRule, r.Target)
-			}
+		if err := appendMergedRule(p.Locks, r, origin, now, allRules); err != nil {
+			return err
 		}
-		*allRules = append(*allRules, r)
 	}
 	return nil
 }
@@ -209,6 +211,13 @@ func collectLocks(origin string, kind api.LayerKind, name string, lk *api.Lock, 
 	}
 	addDeny := func(targets []string) {
 		for _, target := range targets {
+			if firstErr != nil {
+				return
+			}
+			if _, err := ParseNetRule(target, true); err != nil {
+				firstErr = err
+				return
+			}
 			r := FillRuleID(api.Rule{
 				Action:    "deny",
 				Door:      string(api.DoorNet),

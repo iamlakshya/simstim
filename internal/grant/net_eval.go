@@ -76,7 +76,15 @@ func EvaluateNet(p NetPolicy, opts NetEvalOptions) NetEvalResult {
 	}
 	addrs := opts.Addrs
 	if addrs == nil {
-		addrs, _ = BuiltinAddressPolicy()
+		var aerr error
+		addrs, aerr = loadBuiltinAddrs()
+		if aerr != nil || addrs == nil {
+			reason := "built-in address policy unavailable"
+			if aerr != nil {
+				reason = aerr.Error()
+			}
+			return invalidNetResult(target, host, reason)
+		}
 	}
 
 	if res, ok := evalNetHardDenies(p, target, host, pfx, isIP, port, opts.Method, opts.Path, addrs); ok {

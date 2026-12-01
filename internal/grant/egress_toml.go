@@ -6,26 +6,47 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+func appendMergedRule(locks []api.Rule, r api.Rule, origin string, now time.Time, allRules *[]api.Rule) error {
+	if r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+		return nil
+	}
+	if r.Door == string(api.DoorNet) {
+		if r.Action == "deny" {
+			if _, err := ParseNetRule(r.Target, true); err != nil {
+				return fmt.Errorf("invalid deny rule %q in %s: %w", r.Target, origin, err)
+			}
+		}
+		if r.Action == "allow" {
+			lockRule, blocked, err := findBlockingLock(locks, r.Target)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				return newLockedRuleError(lockRule, r.Target)
+			}
+		}
+	}
+	*allRules = append(*allRules, r)
+	return nil
+}
+
 // mergeRepoFile applies an untrusted repository file (spec 8.2 rule 6, 8.5):
 // it only narrows (stronger wall, tighter preset, stricter unknown, denies).
 // Allows apply only when listed in acceptedProposals; classifier and lock are ignored.
-func mergeRepoFile(p *api.Policy, l api.Layer, accepted map[string]bool, lockedVals map[string]string, locks []api.Rule, allRules *[]api.Rule) error {
-	mergeRepoFileScalars(p, l, LayerLabel(l.Kind, l.Name), lockedVals)
+func mergeRepoFile(p *api.Policy, l api.Layer, accepted map[string]bool, now time.Time, lockedVals map[string]string, locks []api.Rule, allRules *[]api.Rule) error {
+	origin := LayerLabel(l.Kind, l.Name)
+	mergeRepoFileScalars(p, l, origin, lockedVals)
 	for _, r := range l.Rules {
-		if r.Action == "deny" {
-			*allRules = append(*allRules, r)
-			continue
-		}
-		if r.Action == "allow" && accepted[r.Target] {
-			if lockRule, blocked := findBlockingLock(locks, r.Target); blocked {
-				return newLockedRuleError(lockRule, r.Target)
+		if r.Action == "deny" || (r.Action == "allow" && accepted[r.Target]) {
+			if err := appendMergedRule(locks, r, origin, now, allRules); err != nil {
+				return err
 			}
-			*allRules = append(*allRules, r)
 		}
 	}
 	return nil

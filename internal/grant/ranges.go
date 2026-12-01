@@ -36,10 +36,11 @@ type rangeEntry struct {
 }
 
 var (
-	loadRangesOnce sync.Once
-	defaultRanges  []refusedRange
-	builtinAddrs   *AddressPolicy
-	errLoadRanges  error
+	loadRangesOnce   sync.Once
+	defaultRanges    []refusedRange
+	builtinAddrs     *AddressPolicy
+	errLoadRanges    error
+	loadBuiltinAddrs = BuiltinAddressPolicy
 
 	// Special IPv6 prefixes that embed an IPv4 address (RFC 6052, RFC 3056,
 	// RFC 4380, RFC 2765).

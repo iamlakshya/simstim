@@ -1,6 +1,7 @@
 package grant
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -65,7 +66,17 @@ func decideNet(p *api.Policy, target, agentKind string, now time.Time, addrs *Ad
 			Reason: err.Error(),
 		}
 	}
-	netPol := buildNetPolicyFromMerged(p, agentKind, now)
+	netPol, err := buildNetPolicyFromMerged(p, agentKind, now)
+	if err != nil {
+		return Decision{
+			Action: "deny",
+			Door:   string(api.DoorNet),
+			Target: cand.Canonical,
+			Rule:   "invalid",
+			Layer:  "built-in",
+			Reason: err.Error(),
+		}
+	}
 	opts := NetEvalOptions{
 		Host:   cand.Host,
 		Port:   cand.Port,
@@ -81,7 +92,7 @@ func decideNet(p *api.Policy, target, agentKind string, now time.Time, addrs *Ad
 	return EvaluateNet(netPol, opts).Decision
 }
 
-func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) NetPolicy {
+func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) (NetPolicy, error) {
 	preset := p.Sandbox.Preset
 	if preset == "" {
 		preset = api.DefaultSandboxPreset
@@ -90,12 +101,27 @@ func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) Ne
 	if p.Network.LAN != nil {
 		lan = *p.Network.LAN
 	}
-	gwHosts, _ := DefaultGatewayHosts()
-	presetMap, _ := PresetNetRules()
+	gwHosts, err := DefaultGatewayHosts()
+	if err != nil {
+		return NetPolicy{}, err
+	}
+	presetMap, err := PresetNetRules()
+	if err != nil {
+		return NetPolicy{}, err
+	}
 
-	locks := compilePolicyNetRules(p.Locks, "", true, now)
-	denies := compilePolicyNetRules(p.Rules, "deny", true, now)
-	allows := compilePolicyNetRules(p.Rules, "allow", false, now)
+	locks, err := compilePolicyNetRules(p.Locks, "", true, now)
+	if err != nil {
+		return NetPolicy{}, err
+	}
+	denies, err := compilePolicyNetRules(p.Rules, "deny", true, now)
+	if err != nil {
+		return NetPolicy{}, err
+	}
+	allows, err := compilePolicyNetRules(p.Rules, "allow", false, now)
+	if err != nil {
+		return NetPolicy{}, err
+	}
 	pushHosts := compilePolicyPushHosts(p)
 
 	return NetPolicy{
@@ -112,10 +138,10 @@ func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) Ne
 		PresetRules:   presetMap[preset],
 		PushHosts:     pushHosts,
 		GatewayHosts:  gwHosts,
-	}
+	}, nil
 }
 
-func compilePolicyNetRules(rules []api.Rule, wantAction string, isDeny bool, now time.Time) []NetRule {
+func compilePolicyNetRules(rules []api.Rule, wantAction string, isDeny bool, now time.Time) ([]NetRule, error) {
 	out := make([]NetRule, 0, len(rules))
 	for _, r := range rules {
 		if r.Door != string(api.DoorNet) {
@@ -129,6 +155,9 @@ func compilePolicyNetRules(rules []api.Rule, wantAction string, isDeny bool, now
 		}
 		nr, err := ParseNetRule(r.Target, isDeny)
 		if err != nil {
+			if isDeny {
+				return nil, fmt.Errorf("invalid deny/lock rule %q: %w", r.Target, err)
+			}
 			continue
 		}
 		nr.ID = r.ID
@@ -147,7 +176,7 @@ func compilePolicyNetRules(rules []api.Rule, wantAction string, isDeny bool, now
 	slices.SortStableFunc(out, func(a, b NetRule) int {
 		return b.LayerRank - a.LayerRank
 	})
-	return out
+	return out, nil
 }
 
 func compileAgentNetRules(agentKind string) []NetRule {
@@ -287,10 +316,13 @@ func decideOtherDoorMergedList(p *api.Policy, door, target string) (Decision, bo
 	return Decision{}, false
 }
 
-func findBlockingLock(locks []api.Rule, candidateTarget string) (api.Rule, bool) {
+func findBlockingLock(locks []api.Rule, candidateTarget string) (api.Rule, bool, error) {
+	if len(locks) == 0 {
+		return api.Rule{}, false, nil
+	}
 	cand, err := ParseNetRule(candidateTarget, false)
 	if err != nil {
-		return api.Rule{}, false
+		return api.Rule{}, false, nil
 	}
 	for _, r := range locks {
 		if r.Door != string(api.DoorNet) {
@@ -298,13 +330,13 @@ func findBlockingLock(locks []api.Rule, candidateTarget string) (api.Rule, bool)
 		}
 		lr, err := ParseNetRule(r.Target, true)
 		if err != nil {
-			continue
+			return api.Rule{}, false, fmt.Errorf("invalid lock rule %q: %w", r.Target, err)
 		}
 		if locked, _ := MatchesAnyNetLock([]NetRule{lr}, cand); locked {
-			return r, true
+			return r, true, nil
 		}
 	}
-	return api.Rule{}, false
+	return api.Rule{}, false, nil
 }
 
 // IsPrivateAddr reports whether raw IP string is inside an RFC 1918 / private range.
