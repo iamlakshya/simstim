@@ -96,7 +96,7 @@ type planFS struct {
 var defaultPlanFS = planFS{
 	lstat:    os.Lstat,
 	stat:     os.Stat,
-	readFile: os.ReadFile,
+	readFile: func(p string) ([]byte, error) { return guestenv.ReadFileBounded(p, guestenv.MaxResolvConfBytes) },
 	readlink: os.Readlink,
 	readDir:  os.ReadDir,
 	lookPath: exec.LookPath,
@@ -146,7 +146,7 @@ func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
 	}
 
 	writableRoot := needsWritableRoot(spec, guestHome, fsOps)
-	bindData := syntheticEtcFiles(spec.ShareNet, guestHome)
+	bindData := syntheticEtcFiles(spec.ShareNet, guestHome, fsOps.readFile)
 	args := namespaceArgs(spec)
 	args, err = appendRootfsMounts(args, spec.Rootfs, bindData, writableRoot, fsOps)
 	if err != nil {

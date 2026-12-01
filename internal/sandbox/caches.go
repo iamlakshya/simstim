@@ -35,11 +35,23 @@ type cachesFile struct {
 }
 
 // refusedGitConfigPaths lists git configuration paths that must never persist
-// as package caches (isolation spec 6.11, 7.1, 17.5). Shell startup files come
-// from internal/api and agent hook files from internal/agents.
+// as package caches or state folders (isolation spec 6.11, 7.1, 17.5). Shell
+// startup files come from internal/api and agent hook files from internal/agents.
 var refusedGitConfigPaths = []string{
 	".gitconfig",
 	".config/git",
+}
+
+// OverlapsRefusedGitConfigPath reports whether clean (a cleaned POSIX relative
+// path under the guest home) matches, lies inside, or is an ancestor of any
+// refused git configuration path.
+func OverlapsRefusedGitConfigPath(clean string) (string, bool) {
+	for _, gitPath := range refusedGitConfigPaths {
+		if hasPrefixPath(clean, gitPath) || hasPrefixPath(gitPath, clean) {
+			return gitPath, true
+		}
+	}
+	return "", false
 }
 
 // refusedExecRoots lists folders that hold executables or toolchains (spec 17.5).

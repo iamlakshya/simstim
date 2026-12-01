@@ -271,7 +271,7 @@ func fromGVisorMounts(in []Mount) []guestenv.PreparedMount {
 }
 
 func syntheticEtcMap(guestHome string) map[string][]byte {
-	files := guestenv.SyntheticEtcFiles(guestHome, false)
+	files := guestenv.SyntheticEtcFiles(guestHome, false, nil)
 	out := make(map[string][]byte, len(files))
 	for _, f := range files {
 		out[f.Name] = f.Data

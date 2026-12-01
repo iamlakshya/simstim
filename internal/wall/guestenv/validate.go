@@ -203,10 +203,8 @@ func ValidateStateDir(wallLabel, rel string) error {
 		}
 		return fmt.Errorf("%s: refusing to persist %q because it overlaps startup path %q. Try: persist a data subfolder instead", wallLabel, rel, matched)
 	}
-	for _, gitPath := range []string{".gitconfig", ".config/git"} {
-		if clean == gitPath || strings.HasPrefix(clean, gitPath+"/") || strings.HasPrefix(gitPath, clean+"/") {
-			return fmt.Errorf("%s: refusing to persist %q because it overlaps git configuration %q. Try: keep data folders only", wallLabel, rel, gitPath)
-		}
+	if gitPath, bad := sandbox.OverlapsRefusedGitConfigPath(clean); bad {
+		return fmt.Errorf("%s: refusing to persist %q because it overlaps git configuration %q. Try: keep data folders only", wallLabel, rel, gitPath)
 	}
 	return nil
 }

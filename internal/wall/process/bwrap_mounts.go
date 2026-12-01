@@ -101,8 +101,8 @@ func needsWritableRoot(spec Spec, guestHome string, fsOps planFS) bool {
 	return false
 }
 
-func syntheticEtcFiles(shareNet bool, guestHome string) []BindData {
-	files := guestenv.SyntheticEtcFiles(guestHome, shareNet)
+func syntheticEtcFiles(shareNet bool, guestHome string, readFile func(string) ([]byte, error)) []BindData {
+	files := guestenv.SyntheticEtcFiles(guestHome, shareNet, readFile)
 	out := make([]BindData, len(files))
 	for i, f := range files {
 		out[i] = BindData{

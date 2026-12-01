@@ -70,11 +70,7 @@ func PlanHomeSubMounts(stateHost string, stateDirs []string, cacheHost string, c
 		if di != dj {
 			return di < dj
 		}
-		if mounts[i].Rel != mounts[j].Rel {
-			return mounts[i].Rel < mounts[j].Rel
-		}
-		// Cache before state on identical depth+path (already deduplicated above).
-		return mounts[i].IsCache && !mounts[j].IsCache
+		return mounts[i].Rel < mounts[j].Rel
 	})
 	return mounts, statePaths, cachePaths
 }
@@ -110,11 +106,13 @@ func PrepareSessionDirs(wallLabel string, wspec wall.Spec) (PreparedSession, err
 	}
 	wsHost := filepath.Join(wspec.SessionDir, "work")
 	wsGuest := "/work/scratch"
+	hasWorkspace := false
 	var extraRO, extraRW []PreparedMount
 	for _, m := range wspec.Mounts {
-		if m.Write && strings.HasPrefix(m.Guest, "/work/") && wsGuest == "/work/scratch" {
+		if m.Write && strings.HasPrefix(m.Guest, "/work/") && !hasWorkspace {
 			wsHost = m.Host
 			wsGuest = m.Guest
+			hasWorkspace = true
 			continue
 		}
 		pm := PreparedMount{Source: m.Host, Dest: m.Guest, ReadOnly: !m.Write}
@@ -124,7 +122,7 @@ func PrepareSessionDirs(wallLabel string, wspec wall.Spec) (PreparedSession, err
 			extraRO = append(extraRO, pm)
 		}
 	}
-	if wsGuest == "/work/scratch" {
+	if !hasWorkspace {
 		if err := paths.EnsurePrivateDir(wsHost); err != nil {
 			return PreparedSession{}, err
 		}

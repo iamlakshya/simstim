@@ -51,6 +51,7 @@ func fakeFS(home string, dirs, files []string) planFS {
 			}
 			return nil, os.ErrNotExist
 		},
+		readFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		readlink: func(string) (string, error) { return "", os.ErrNotExist },
 		lookPath: func(name string) (string, error) {
 			if name == "bwrap" {
@@ -364,4 +365,39 @@ func TestBuildPlanVarOverlayPropagatesReadDirAndReadlinkErrors(t *testing.T) {
 			t.Fatalf("buildPlanWithFS readlink error = %v, want %v", err, ioErr)
 		}
 	})
+}
+
+func TestBuildPlanShareNetUsesInjectedReadFileForResolvConf(t *testing.T) {
+	rootfs := "/home/dev/.local/share/tool/images/deadbeef/rootfs"
+	fsOps := fakeFS("/home/dev", []string{rootfs}, []string{"/usr/bin/helper"})
+	wantResolv := "nameserver 203.0.113.53\n"
+	fsOps.readFile = func(p string) ([]byte, error) {
+		if p == "/etc/resolv.conf" {
+			return []byte(wantResolv), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	plan, err := buildPlanWithFS(Spec{
+		SessionID:      "resolvtest",
+		HelperExe:      "/usr/bin/helper",
+		Rootfs:         rootfs,
+		WorkspaceHost:  "/tmp/ws",
+		WorkspaceGuest: "/work/ws",
+		ShareNet:       true,
+	}, fsOps)
+	if err != nil {
+		t.Fatalf("buildPlanWithFS: %v", err)
+	}
+	found := false
+	for _, bd := range plan.BindData {
+		if bd.Dest == "/etc/resolv.conf" {
+			found = true
+			if string(bd.Data) != wantResolv {
+				t.Fatalf("/etc/resolv.conf = %q, want injected %q", bd.Data, wantResolv)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("plan missing /etc/resolv.conf BindData")
+	}
 }
