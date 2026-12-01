@@ -115,12 +115,13 @@ func MatchesAnyNetLock(locks []NetRule, candidate NetRule) (bool, string) {
 		if !netRuleHostsOverlap(l, candidate) {
 			continue
 		}
-		if !l.IsHTTPScoped() {
+		if !l.IsHTTPScoped() || !candidate.IsHTTPScoped() {
 			return true, l.Raw
 		}
-		if candidate.IsHTTPScoped() &&
-			(l.Method == "" || strings.EqualFold(l.Method, candidate.Method)) &&
-			(l.Path == "" || l.Path == candidate.Path || MatchPathPattern(l.Path, candidate.Path)) {
+		if l.Method != "" && candidate.Method != "" && !strings.EqualFold(l.Method, candidate.Method) {
+			continue
+		}
+		if l.Path == "" || candidate.Path == "" || pathPatternsOverlap(l.Path, candidate.Path) {
 			return true, l.Raw
 		}
 	}
@@ -129,12 +130,15 @@ func MatchesAnyNetLock(locks []NetRule, candidate NetRule) (bool, string) {
 
 func netRuleHostsOverlap(l, candidate NetRule) bool {
 	switch {
+	case l.Kind == NetRulePrefix && candidate.Kind == NetRulePrefix:
+		return l.Prefix.Overlaps(candidate.Prefix)
+	case l.Kind == NetRuleWildcardHost && candidate.Kind == NetRuleWildcardHost:
+		return l.Host == candidate.Host ||
+			strings.HasSuffix(candidate.Host, "."+l.Host) ||
+			strings.HasSuffix(l.Host, "."+candidate.Host)
 	case candidate.Kind == NetRuleExactHost && l.MatchesHost(candidate.Host):
 		return true
-	case candidate.Kind == NetRuleWildcardHost && l.Kind == NetRuleWildcardHost &&
-		(candidate.Host == l.Host || strings.HasSuffix(candidate.Host, "."+l.Host)):
-		return true
-	case candidate.Kind == NetRulePrefix && l.Kind == NetRulePrefix && l.Prefix.Overlaps(candidate.Prefix):
+	case l.Kind == NetRuleExactHost && candidate.MatchesHost(l.Host):
 		return true
 	default:
 		return false
@@ -235,102 +239,6 @@ func isNetCIDRTarget(s string) bool {
 	}
 	_, err = ParseCIDR(hostPart)
 	return err == nil
-}
-
-// ValidatePathPattern checks that pat is a canonical HTTP path pattern without
-// query strings, fragments, backslashes, control characters or dot segments.
-func ValidatePathPattern(pat string) error {
-	if !strings.HasPrefix(pat, "/") {
-		return errors.New("path pattern must start with '/'. Try: prefix the path with '/'")
-	}
-	if strings.ContainsAny(pat, "?#\\\r\n\x00") || hasControlChar(pat) {
-		return errors.New("path pattern must not contain query strings, fragments, backslashes or control characters. Try: match the canonical path only")
-	}
-	for seg := range strings.SplitSeq(pat, "/") {
-		if seg == "." || seg == ".." {
-			return errors.New("path pattern must not contain '.' or '..' segments. Try: write a canonical path pattern")
-		}
-	}
-	return nil
-}
-
-func hasControlChar(s string) bool {
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
-// MatchPathPattern matches canonPath against pattern:
-//   - exact path ("/v1/items")
-//   - trailing slash prefix ("/v1/" matches "/v1/" and "/v1/a/b")
-//   - single-segment glob "*" ("/repos/*/issues")
-//   - multi-segment glob "**" ("/v1/**" matches "/v1", "/v1/" and "/v1/a/b")
-func MatchPathPattern(pattern, canonPath string) bool {
-	if pattern == "" || pattern == "/**" {
-		return true
-	}
-	if strings.HasSuffix(pattern, "/") && !strings.Contains(pattern, "*") {
-		return strings.HasPrefix(canonPath, pattern)
-	}
-	return matchPathSegments(splitPathSegs(pattern), splitPathSegs(canonPath))
-}
-
-func splitPathSegs(p string) []string {
-	trimmed := strings.Trim(p, "/")
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "/")
-}
-
-func matchPathSegments(pat, pathSegs []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			for len(pat) > 1 && pat[1] == "**" {
-				pat = pat[1:]
-			}
-			if len(pat) == 1 {
-				return true
-			}
-			for i := 0; i <= len(pathSegs); i++ {
-				if matchPathSegments(pat[1:], pathSegs[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(pathSegs) == 0 || !matchSegWildcard(pat[0], pathSegs[0]) {
-			return false
-		}
-		pat = pat[1:]
-		pathSegs = pathSegs[1:]
-	}
-	return len(pathSegs) == 0
-}
-
-func matchSegWildcard(pat, seg string) bool {
-	if pat == "*" {
-		return true
-	}
-	if !strings.Contains(pat, "*") {
-		return pat == seg
-	}
-	parts := strings.Split(pat, "*")
-	if !strings.HasPrefix(seg, parts[0]) {
-		return false
-	}
-	rem := seg[len(parts[0]):]
-	for _, mid := range parts[1 : len(parts)-1] {
-		idx := strings.Index(rem, mid)
-		if idx < 0 {
-			return false
-		}
-		rem = rem[idx+len(mid):]
-	}
-	return strings.HasSuffix(rem, parts[len(parts)-1])
 }
 
 func splitNetTargetHostPort(s string, isDeny bool) (string, int, error) {
