@@ -11,7 +11,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+func isProtoErrorCode(err error, code string) bool {
+	var pe *proto.Error
+	return errors.As(err, &pe) && pe != nil && pe.Code == code
+}
 
 // lockFile is the file in a session's folder that its lock holds.
 const lockFile = "op.lock"

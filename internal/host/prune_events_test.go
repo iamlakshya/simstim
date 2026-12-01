@@ -102,14 +102,14 @@ func TestUnpulledCommitsAndFinishSession(t *testing.T) {
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if got := UnpulledCommits(m); got != 0 {
-		t.Fatalf("UnpulledCommits at seed base = %d, want 0", got)
+	if got, err := UnpulledCommits(m); err != nil || got != 0 {
+		t.Fatalf("UnpulledCommits at seed base = (%d, %v), want (0, nil)", got, err)
 	}
 
 	addTestGitCommit(t, repoDir, "b.txt", "c1\n", "commit 1")
 	head2 := addTestGitCommit(t, repoDir, "c.txt", "c2\n", "commit 2")
-	if got := UnpulledCommits(m); got != 2 {
-		t.Fatalf("UnpulledCommits after 2 commits = %d, want 2", got)
+	if got, err := UnpulledCommits(m); err != nil || got != 2 {
+		t.Fatalf("UnpulledCommits after 2 commits = (%d, %v), want (2, nil)", got, err)
 	}
 
 	fin, err := FinishSession(id)
@@ -135,8 +135,8 @@ func TestUnpulledCommitsAndFinishSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := UnpulledCommits(after); got != 0 {
-		t.Fatalf("UnpulledCommits after RecordPulled = %d, want 0", got)
+	if got, err := UnpulledCommits(after); err != nil || got != 0 {
+		t.Fatalf("UnpulledCommits after RecordPulled = (%d, %v), want (0, nil)", got, err)
 	}
 
 	fin, err = FinishSession(id)

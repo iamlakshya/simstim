@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -67,190 +66,56 @@ func Purge(a api.PurgeArgs) (api.PurgeResult, error) {
 	if err != nil {
 		return api.PurgeResult{}, err
 	}
+	prevDrain, hadPrevDrain := readDrainMark()
 	if err := writeDrainMark(DrainReasonPurge); err != nil {
 		unlock()
 		return api.PurgeResult{}, fmt.Errorf("write purge drain mark: %w", err)
 	}
 	unlock()
 
+	restoreDrain := func() {
+		u2, lerr := lockPlace()
+		if lerr == nil {
+			defer u2()
+		}
+		if hadPrevDrain {
+			_ = writeDrainMarkAt(prevDrain.Reason, prevDrain.Since)
+			return
+		}
+		if lerr == nil {
+			_ = clearDrainMark()
+		} else {
+			_ = os.Remove(paths.DrainFile())
+		}
+	}
+
 	if !a.Force {
 		if unsaved := findUnsavedForPurge(); len(unsaved) > 0 {
-			if u2, lerr := lockPlace(); lerr == nil {
-				_ = clearDrainMark()
-				u2()
-			} else {
-				_ = os.Remove(paths.DrainFile())
-			}
+			restoreDrain()
+			return api.PurgeResult{}, unsavedPurgeError(unsaved)
+		}
+		// Stop live sessions before the final unsaved-work check so running
+		// agents cannot write uncommitted or unpulled work after preflight.
+		stopAllSessionsForPurge()
+		if unsaved := findUnsavedForPurge(); len(unsaved) > 0 {
+			restoreDrain()
 			return api.PurgeResult{}, unsavedPurgeError(unsaved)
 		}
 	}
 
-	footprintEntries, _ := LoadFootprint()
 	res := api.PurgeResult{
 		LoginFiles: existingAgentLoginFiles(),
 	}
+	footprintEntries, fpErr := LoadFootprint()
+	if fpErr != nil {
+		res.Warnings = append(res.Warnings, "footprint ledger: "+fpErr.Error())
+	}
 
-	purgeAllSessions(a.Force, &res)
+	keepWorktrees, keepStateDir := purgeAllSessions(a.Force, &res)
 	purgeUnitsAndSlice(&res)
 	undoFootprint(footprintEntries, &res)
-	purgeHostDirs(&res)
+	purgeHostDirs(a.Force, keepWorktrees, keepStateDir, &res)
 	return res, nil
-}
-
-// findUnsavedForPurge inspects every session and leftover worktree for
-// uncommitted/unpushed work or unpulled commits (isolation spec 14.12).
-func findUnsavedForPurge() []api.PurgeUnsaved {
-	checkedWorktrees := map[string]bool{}
-	out := findUnsavedSessions(checkedWorktrees)
-	out = append(out, findUnsavedOrphanWorktrees(checkedWorktrees)...)
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Path != out[j].Path {
-			return out[i].Path < out[j].Path
-		}
-		return out[i].SessionID < out[j].SessionID
-	})
-	return out
-}
-
-func findUnsavedSessions(checkedWorktrees map[string]bool) []api.PurgeUnsaved {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
-		return nil
-	}
-	var out []api.PurgeUnsaved
-	for _, e := range entries {
-		if !e.IsDir() || !validID(e.Name()) {
-			continue
-		}
-		m, err := LoadManifest(e.Name())
-		if err != nil || m.SandboxOf != "" {
-			continue
-		}
-		if item, ok := checkSessionUnsaved(m, checkedWorktrees); ok {
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
-func checkSessionUnsaved(m *Manifest, checkedWorktrees map[string]bool) (api.PurgeUnsaved, bool) {
-	if m.Git != nil && m.Git.CreatedBy && m.Git.Worktree != "" && exists(m.Git.Worktree) {
-		checkedWorktrees[filepath.Clean(m.Git.Worktree)] = true
-		detail, err := checkWorktreeUnsaved(&worktreeCheckArgs{
-			RepoRoot: m.Git.RepoRoot,
-			Worktree: m.Git.Worktree,
-			Branch:   m.Git.Branch,
-			BaseSHA:  m.Git.BaseSHA,
-		})
-		if err != nil {
-			return api.PurgeUnsaved{
-				SessionID:   m.ID,
-				SessionName: m.Name,
-				Kind:        "worktree",
-				Path:        m.Git.Worktree,
-				Detail:      "could not check worktree: " + err.Error(),
-			}, true
-		}
-		if detail != "" {
-			return api.PurgeUnsaved{
-				SessionID:   m.ID,
-				SessionName: m.Name,
-				Kind:        "worktree",
-				Path:        m.Git.Worktree,
-				Detail:      detail,
-			}, true
-		}
-	}
-	if n := UnpulledCommits(m); n > 0 {
-		return api.PurgeUnsaved{
-			SessionID:   m.ID,
-			SessionName: m.Name,
-			Kind:        "sandbox",
-			Path:        m.HostDir(),
-			Detail:      plural(n, "commit not pulled", "commits not pulled"),
-		}, true
-	}
-	return api.PurgeUnsaved{}, false
-}
-
-func findUnsavedOrphanWorktrees(checkedWorktrees map[string]bool) []api.PurgeUnsaved {
-	repoDirs, err := os.ReadDir(WorktreesDir())
-	if err != nil {
-		return nil
-	}
-	var out []api.PurgeUnsaved
-	for _, rd := range repoDirs {
-		if !rd.IsDir() {
-			continue
-		}
-		wtParent := filepath.Join(WorktreesDir(), rd.Name())
-		wts, err := os.ReadDir(wtParent)
-		if err != nil {
-			continue
-		}
-		for _, wt := range wts {
-			if !wt.IsDir() {
-				continue
-			}
-			wtPath := filepath.Clean(filepath.Join(wtParent, wt.Name()))
-			if checkedWorktrees[wtPath] || !exists(filepath.Join(wtPath, ".git")) {
-				continue
-			}
-			checkedWorktrees[wtPath] = true
-			if item, ok := checkOrphanWorktree(wtPath); ok {
-				out = append(out, item)
-			}
-		}
-	}
-	return out
-}
-
-func checkOrphanWorktree(wtPath string) (api.PurgeUnsaved, bool) {
-	detail, err := checkWorktreeUnsaved(&worktreeCheckArgs{Worktree: wtPath})
-	if err != nil {
-		return api.PurgeUnsaved{
-			Kind:   "worktree",
-			Path:   wtPath,
-			Detail: "could not check worktree: " + err.Error(),
-		}, true
-	}
-	if detail == "" {
-		return api.PurgeUnsaved{}, false
-	}
-	return api.PurgeUnsaved{
-		Kind:   "worktree",
-		Path:   wtPath,
-		Detail: detail,
-	}, true
-}
-
-func unsavedPurgeError(items []api.PurgeUnsaved) error {
-	parts := make([]string, 0, len(items))
-	for _, it := range items {
-		label := homeRel(it.Path, "")
-		if label == "" {
-			label = it.SessionName
-		}
-		if it.SessionID != "" {
-			if it.SessionName != "" {
-				label = fmt.Sprintf("%s (%s)", label, it.SessionID)
-			} else {
-				label = it.SessionID
-			}
-		}
-		parts = append(parts, fmt.Sprintf("%s (%s)", label, it.Detail))
-	}
-	msg := "this host has unsaved work: " + strings.Join(parts, "; ")
-	if len(items) == 1 && items[0].Kind == "worktree" {
-		msg = fmt.Sprintf("this host has a worktree with work that is not pushed: %s (%s)", homeRel(items[0].Path, ""), items[0].Detail)
-	}
-	hint := "Pull or push the work and run purge again, or add --force."
-	if len(items) > 0 && items[0].SessionID != "" {
-		hint = fmt.Sprintf("Run `%s pull <host>/%s` then purge again, or add --force.", brand.Name, items[0].SessionID)
-	}
-	pe := UserError("unsaved", msg, hint)
-	pe.Data, _ = json.Marshal(items)
-	return pe
 }
 
 func existingAgentLoginFiles() []string {
@@ -286,47 +151,73 @@ func existingAgentLoginFiles() []string {
 	return out
 }
 
-func purgeAllSessions(force bool, res *api.PurgeResult) {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err == nil {
-		var primaries, children []string
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			id := e.Name()
-			if m, merr := LoadManifest(id); merr == nil && m.SandboxOf != "" {
-				children = append(children, id)
-			} else {
-				primaries = append(primaries, id)
-			}
+func stopAllSessionsForPurge() {
+	for _, id := range listSessionIDs() {
+		unlock, err := lockSessionWait(id, 5*time.Second)
+		if err != nil {
+			continue
 		}
-		sort.Strings(primaries)
-		sort.Strings(children)
-		for _, id := range append(primaries, children...) {
-			purgeOneSession(id, force, res)
+		m, _ := LoadManifest(id)
+		if alive(id) {
+			stopHolder(id, m)
 		}
+		unlock()
 	}
-	stopRemainingSessionUnits(res)
 }
 
-func purgeOneSession(id string, force bool, res *api.PurgeResult) {
+func purgeAllSessions(force bool, res *api.PurgeResult) (keepWorktrees, keepStateDir bool) {
+	var primaries, children []string
+	for _, id := range listSessionIDs() {
+		if m, merr := LoadManifest(id); merr == nil && m.SandboxOf != "" {
+			children = append(children, id)
+		} else {
+			primaries = append(primaries, id)
+		}
+	}
+	sort.Strings(children)
+	sort.Strings(primaries)
+	// Remove child sessions before primaries so child manifests and sockets
+	// are cleaned up before their parent sandbox directory disappears.
+	for _, id := range append(children, primaries...) {
+		kw, ks := purgeOneSession(id, force, res)
+		keepWorktrees = keepWorktrees || kw
+		keepStateDir = keepStateDir || ks
+	}
+	stopRemainingSessionUnits(res)
+	return keepWorktrees, keepStateDir
+}
+
+func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree, keepStateDir bool) {
 	dir := paths.SessionDir(id)
 	if !exists(dir) {
-		return
+		return false, false
 	}
+	unlock, lerr := lockSessionWait(id, 5*time.Second)
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) || isProtoErrorCode(lerr, "not_found") {
+			return false, false
+		}
+		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), lerr))
+		return false, true
+	}
+	defer unlock()
+
 	m, _ := LoadManifest(id)
 	stopHolder(id, m)
+	destroyOwnAccountSession(id, m)
 	if m != nil && m.SandboxOf == "" && m.Git != nil && m.Git.CreatedBy && exists(m.Git.Worktree) {
 		if force {
 			if _, err := gitOp(gitOpWorktreeDiscard, gitOpRequest{Git: m.Git}); err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("worktree %s: %v", homeRel(m.Git.Worktree, ""), err))
 			}
 		} else if _, kept := removeWorktree(m.Git); kept != nil {
+			keepWorktree = true
 			res.Warnings = append(res.Warnings, fmt.Sprintf("worktree %s: %s", homeRel(m.Git.Worktree, ""), kept.Message))
+			res.Kept = append(res.Kept, fmt.Sprintf("%s (%s)", homeRel(m.Git.Worktree, ""), kept.Message))
 		}
 	}
 	if err := removeSessionDir(dir); err != nil {
+		keepStateDir = true
 		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), err))
 	} else {
 		res.RemovedSessions = append(res.RemovedSessions, id)
@@ -337,6 +228,7 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) {
 	_ = os.Remove(paths.Socket(id))
 	_ = os.Remove(paths.HookSocket(id))
 	RemoveResourceStats(id)
+	return keepWorktree, keepStateDir
 }
 
 func stopRemainingSessionUnits(res *api.PurgeResult) {
@@ -398,8 +290,37 @@ func purgeUnitsAndSlice(res *api.PurgeResult) {
 	}
 }
 
-func purgeHostDirs(res *api.PurgeResult) {
+func hasRemainingWorktrees(wtDir string) bool {
+	repoDirs, err := os.ReadDir(wtDir)
+	if err != nil {
+		return false
+	}
+	for _, rd := range repoDirs {
+		if !rd.IsDir() {
+			continue
+		}
+		wts, err := os.ReadDir(filepath.Join(wtDir, rd.Name()))
+		if err != nil {
+			continue
+		}
+		for _, wt := range wts {
+			if wt.IsDir() && exists(filepath.Join(wtDir, rd.Name(), wt.Name(), ".git")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func purgeHostDirs(force, keepWorktrees, keepStateDir bool, res *api.PurgeResult) {
 	home, _ := os.UserHomeDir()
+	wtDir := filepath.Clean(WorktreesDir())
+	dataDir := filepath.Clean(paths.DataDir())
+	stateDir := filepath.Clean(paths.StateDir())
+	if !force && !keepWorktrees && hasRemainingWorktrees(wtDir) {
+		keepWorktrees = true
+		res.Kept = append(res.Kept, fmt.Sprintf("%s (contains retained worktrees)", homeRel(wtDir, home)))
+	}
 	// Remove helper subdirectories and state/config folders before DataDir
 	// itself (spec 14.12 step 2.5–2.6). Removing DataDir last unlinks our own
 	// binary while we still execute in memory so we can send the reply.
@@ -423,6 +344,29 @@ func purgeHostDirs(res *api.PurgeResult) {
 		}
 		seen[clean] = true
 		if !exists(clean) {
+			continue
+		}
+		if keepWorktrees && clean == wtDir {
+			continue
+		}
+		if keepStateDir && clean == stateDir {
+			continue
+		}
+		if keepWorktrees && clean == dataDir && strings.HasPrefix(wtDir, dataDir+string(filepath.Separator)) {
+			// Remove non-worktree siblings inside DataDir while preserving WorktreesDir.
+			if entries, err := os.ReadDir(dataDir); err == nil {
+				for _, e := range entries {
+					p := filepath.Join(dataDir, e.Name())
+					if filepath.Clean(p) == wtDir {
+						continue
+					}
+					if err := removeSessionDir(p); err != nil {
+						res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(p, home), err))
+					} else {
+						res.Removed = append(res.Removed, homeRel(p, home))
+					}
+				}
+			}
 			continue
 		}
 		if err := removeSessionDir(clean); err != nil {

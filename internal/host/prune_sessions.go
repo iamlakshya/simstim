@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -65,23 +67,32 @@ func unpulledCount(a *unpulledArgs) (int, error) {
 // UnpulledCommits counts commits in session m's seeded repositories, managed
 // worktree, or session work directory that have not yet been pulled to the
 // laptop (spec 17.6). Every git call runs through git-op (spec 19.3).
-func UnpulledCommits(m *Manifest) int {
+// It returns a non-nil error whenever repository inspection fails (including
+// microVM guest-disk repositories that cannot be checked on the host), so
+// destructive callers fail closed and preserve the session.
+func UnpulledCommits(m *Manifest) (int, error) {
 	if m == nil {
-		return 0
+		return 0, nil
+	}
+	if isMicroVM(m) && (len(m.SeedRepos) > 0 || len(m.SeedHeads) > 0) {
+		return 0, fmt.Errorf("microvm session %s repositories live inside the guest disk and cannot be inspected on the host", m.ID)
 	}
 	total := 0
 	checked := map[string]bool{}
-	countDir := func(dir, base string) {
+	countDir := func(dir, base string, requireRepo bool) error {
 		if dir == "" {
-			return
+			return nil
 		}
 		clean := filepath.Clean(dir)
 		if checked[clean] {
-			return
+			return nil
 		}
 		checked[clean] = true
 		if _, err := os.Stat(filepath.Join(clean, ".git")); err != nil {
-			return
+			if errors.Is(err, os.ErrNotExist) && !requireRepo {
+				return nil
+			}
+			return fmt.Errorf("inspect repository %s: %w", clean, err)
 		}
 		if base == "" && len(m.SeedHeads) > 0 {
 			if sha := m.SeedHeads[hostToGuestPath(m, clean)]; sha != "" {
@@ -93,21 +104,42 @@ func UnpulledCommits(m *Manifest) int {
 		ans, err := gitOp(gitOpUnpulledCount, gitOpRequest{
 			Unpulled: &unpulledArgs{Dir: clean, Base: base, Pulled: m.Pulled},
 		})
-		if err == nil && ans.Count > 0 {
+		if err != nil {
+			return fmt.Errorf("count unpulled commits in %s: %w", clean, err)
+		}
+		if ans.Count > 0 {
 			total += ans.Count
 		}
+		return nil
 	}
 
 	for _, r := range m.SeedRepos {
-		countDir(r.Dir, r.SeedHead)
+		if err := countDir(r.Dir, r.SeedHead, true); err != nil {
+			return 0, err
+		}
 	}
 	if m.Git != nil && m.Git.Worktree != "" {
-		countDir(m.Git.Worktree, m.Git.BaseSHA)
+		if err := countDir(m.Git.Worktree, m.Git.BaseSHA, false); err != nil {
+			return 0, err
+		}
 	}
 	if m.Wall != nil && m.Wall.WorkspaceHost != "" && isInsideWorkDir(m.ID, m.Wall.WorkspaceHost) {
-		countDir(m.Wall.WorkspaceHost, "")
+		if err := countDir(m.Wall.WorkspaceHost, "", false); err != nil {
+			return 0, err
+		}
 	}
-	return total
+	return total, nil
+}
+
+func unpulledKeepMessage(name string, n int, err error) string {
+	if err != nil {
+		return fmt.Sprintf("%s could not be checked for unpulled commits (%v), so it stopped instead of being removed", name, err)
+	}
+	noun := "commits"
+	if n == 1 {
+		noun = "commit"
+	}
+	return fmt.Sprintf("%s has %d %s that you have not pulled, so it stopped instead of being removed", name, n, noun)
 }
 
 func isInsideWorkDir(id, p string) bool {
@@ -134,21 +166,16 @@ func FinishSession(id string) (api.SessionFinishResult, error) {
 	if name == "" {
 		name = m.ID
 	}
-	if n := UnpulledCommits(m); n > 0 {
+	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
 		if _, err := Stop(api.StopArgs{ID: id}); err != nil {
 			return api.SessionFinishResult{}, err
 		}
-		noun := "commits"
-		if n == 1 {
-			noun = "commit"
-		}
-		msg := fmt.Sprintf("%s has %d %s that you have not pulled, so it stopped instead of being removed", name, n, noun)
 		return api.SessionFinishResult{
 			ID:              id,
 			Name:            name,
 			Action:          "stopped",
 			UnpulledCommits: n,
-			Message:         msg,
+			Message:         unpulledKeepMessage(name, n, uerr),
 		}, nil
 	}
 	if _, err := Delete(id); err != nil {
@@ -168,16 +195,12 @@ func PruneSessions(a api.PruneArgs) (api.PruneResult, error) {
 	if err := CheckCaller(); err != nil {
 		return api.PruneResult{}, err
 	}
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil && !os.IsNotExist(err) {
+	if _, err := os.Stat(paths.SessionsDir()); err != nil && !os.IsNotExist(err) {
 		return api.PruneResult{}, fmt.Errorf("read sessions: %w", err)
 	}
 	var candidates []*Manifest
-	for _, e := range entries {
-		if !e.IsDir() || !validID(e.Name()) {
-			continue
-		}
-		m, err := LoadManifest(e.Name())
+	for _, id := range listSessionIDs() {
+		m, err := LoadManifest(id)
 		if err != nil {
 			continue
 		}
@@ -195,36 +218,13 @@ func PruneSessions(a api.PruneArgs) (api.PruneResult, error) {
 
 	res := api.PruneResult{Sessions: []api.PruneSession{}}
 	for _, m := range candidates {
-		row := api.PruneSession{
-			ID:        m.ID,
-			Name:      m.Name,
-			Agent:     m.Agent.Kind,
-			State:     m.Status.State,
-			StoppedAt: m.Status.Since,
-		}
-		if n := UnpulledCommits(m); n > 0 {
-			noun := "commits"
-			if n == 1 {
-				noun = "commit"
-			}
-			row.UnpulledCommits = n
-			row.Action = "kept"
-			row.Reason = fmt.Sprintf("%d %s not pulled", n, noun)
-			res.Sessions = append(res.Sessions, row)
-			continue
-		}
 		if a.DryRun {
-			row.Action = "would_remove"
-			res.Sessions = append(res.Sessions, row)
+			res.Sessions = append(res.Sessions, pruneDryRunRow(m))
 			continue
 		}
-		if _, err := DeleteNamed(m.ID, m.Name); err != nil {
-			row.Action = "error"
-			row.Error = err.Error()
-		} else {
-			row.Action = "removed"
+		if row, include := pruneOneCandidate(m, a.StoppedBefore); include {
+			res.Sessions = append(res.Sessions, row)
 		}
-		res.Sessions = append(res.Sessions, row)
 	}
 	if !a.DryRun {
 		if removed, err := PruneImages(); err == nil && len(removed) > 0 {
@@ -234,6 +234,103 @@ func PruneSessions(a api.PruneArgs) (api.PruneResult, error) {
 	return res, nil
 }
 
+func pruneDryRunRow(m *Manifest) api.PruneSession {
+	row := api.PruneSession{
+		ID:        m.ID,
+		Name:      m.Name,
+		Agent:     m.Agent.Kind,
+		State:     m.Status.State,
+		StoppedAt: m.Status.Since,
+	}
+	n, err := UnpulledCommits(m)
+	if err != nil {
+		row.Action = "kept"
+		row.Reason = "could not check unpulled commits: " + err.Error()
+		return row
+	}
+	if n > 0 {
+		noun := "commits"
+		if n == 1 {
+			noun = "commit"
+		}
+		row.UnpulledCommits = n
+		row.Action = "kept"
+		row.Reason = fmt.Sprintf("%d %s not pulled", n, noun)
+		return row
+	}
+	row.Action = "would_remove"
+	return row
+}
+
+// pruneOneCandidate holds op.lock across reloading the manifest, re-checking
+// stopped state, cutoff, and unpulled commits, and deleting the session so a
+// session resumed after initial selection is never deleted.
+func pruneOneCandidate(cand *Manifest, cutoff *time.Time) (api.PruneSession, bool) {
+	row := api.PruneSession{
+		ID:        cand.ID,
+		Name:      cand.Name,
+		Agent:     cand.Agent.Kind,
+		State:     cand.Status.State,
+		StoppedAt: cand.Status.Since,
+	}
+	unlock, err := lockSession(cand.ID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || isProtoErrorCode(err, "not_found") {
+			return api.PruneSession{}, false
+		}
+		row.Action = "error"
+		row.Error = err.Error()
+		return row, true
+	}
+	defer unlock()
+
+	m, err := LoadManifest(cand.ID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return api.PruneSession{}, false
+		}
+		row.Action = "error"
+		row.Error = err.Error()
+		return row, true
+	}
+	if m.SandboxOf != "" || alive(m.ID) || m.Status.State != StateStopped {
+		return api.PruneSession{}, false
+	}
+	if cutoff != nil && !m.Status.Since.Before(*cutoff) {
+		return api.PruneSession{}, false
+	}
+	row.Name = m.Name
+	row.Agent = m.Agent.Kind
+	row.State = m.Status.State
+	row.StoppedAt = m.Status.Since
+
+	n, uerr := UnpulledCommits(m)
+	if uerr != nil {
+		row.Action = "kept"
+		row.Reason = "could not check unpulled commits: " + uerr.Error()
+		return row, true
+	}
+	if n > 0 {
+		noun := "commits"
+		if n == 1 {
+			noun = "commit"
+		}
+		row.UnpulledCommits = n
+		row.Action = "kept"
+		row.Reason = fmt.Sprintf("%d %s not pulled", n, noun)
+		return row, true
+	}
+	var delRes DeleteResult
+	expectedName := m.Name
+	if err := deleteSessionLocked(m.ID, &expectedName, &delRes); err != nil {
+		row.Action = "error"
+		row.Error = err.Error()
+		return row, true
+	}
+	row.Action = "removed"
+	return row, true
+}
+
 // finishDetachedOnExit removes or stops an unwalled throwaway (`new --rm`)
 // session when its program exits with no client attached (spec 17.6).
 func (h *Holder) finishDetachedOnExit() {
@@ -241,12 +338,8 @@ func (h *Holder) finishDetachedOnExit() {
 	if err != nil {
 		return
 	}
-	if n := UnpulledCommits(m); n > 0 {
-		noun := "commits"
-		if n == 1 {
-			noun = "commit"
-		}
-		reason := fmt.Sprintf("%s has %d %s that you have not pulled, so it stopped instead of being removed", m.Name, n, noun)
+	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
+		reason := unpulledKeepMessage(m.Name, n, uerr)
 		h.mu.Lock()
 		h.m.Status = Status{
 			State:  StateStopped,
@@ -288,16 +381,13 @@ func FinishDetachedWalledOnExitWith(id string, beforeRemove func()) (removed boo
 	if err != nil {
 		return false, ""
 	}
-	if n := UnpulledCommits(m); n > 0 {
-		noun := "commits"
-		if n == 1 {
-			noun = "commit"
-		}
-		return false, fmt.Sprintf("%s has %d %s that you have not pulled, so it stopped instead of being removed", m.Name, n, noun)
+	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
+		return false, unpulledKeepMessage(m.Name, n, uerr)
 	}
 	if beforeRemove != nil {
 		beforeRemove()
 	}
+	destroyOwnAccountSession(id, m)
 	if m.Git != nil {
 		_, _ = removeWorktree(m.Git)
 	}

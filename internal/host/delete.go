@@ -49,6 +49,10 @@ func deleteSession(id string, expectedName *string, res *DeleteResult) error {
 	}
 	// The folder goes, with the lock's file in it, while the lock holds.
 	defer unlock()
+	return deleteSessionLocked(id, expectedName, res)
+}
+
+func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) error {
 	m, loadErr := LoadManifest(id)
 	if expectedName != nil {
 		if loadErr != nil {
@@ -63,11 +67,7 @@ func deleteSession(id string, expectedName *string, res *DeleteResult) error {
 		}
 	}
 	stopHolder(id, m)
-	if m != nil && m.Wall != nil && m.Wall.OwnAccount {
-		dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
-		_ = LauncherDestroy(dctx, id)
-		dcancel()
-	}
+	destroyOwnAccountSession(id, m)
 	if m != nil && m.SandboxOf == "" {
 		childInfos, cerr := deleteSandboxChildren(id)
 		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, childInfos...)
@@ -88,6 +88,18 @@ func deleteSession(id string, expectedName *string, res *DeleteResult) error {
 	recordSessionRemoved(id, m)
 	res.Deleted = true
 	return nil
+}
+
+// launcherDestroyFn tears down root-owned OwnAccount slots. Tests may replace it.
+var launcherDestroyFn = LauncherDestroy
+
+func destroyOwnAccountSession(id string, m *Manifest) {
+	if m == nil || m.Wall == nil || !m.Wall.OwnAccount {
+		return
+	}
+	dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Second)
+	_ = launcherDestroyFn(dctx, id)
+	dcancel()
 }
 
 func recordSessionRemoved(id string, m *Manifest) {
