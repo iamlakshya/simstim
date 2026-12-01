@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -77,7 +78,7 @@ func DoctorContext(ctx context.Context) HostInfo {
 			Fix:    "Check your login shell startup files for errors or slow commands.",
 		})
 	}
-	sd := SystemdUser()
+	sd := SystemdUser() //nolint:contextcheck // SystemdUser uses bounded internal probes
 	linger := false
 	info.Checks = append(info.Checks, Check{ID: "systemd-user-manager", Name: "systemd user manager", OK: sd,
 		Detail: map[bool]string{true: "sessions run as user services with memory caps", false: "sessions run as detached processes without memory caps"}[sd]})
@@ -90,20 +91,20 @@ func DoctorContext(ctx context.Context) HostInfo {
 		info.Checks = append(info.Checks, Check{ID: "memory-caps", Name: "memory caps", OK: mem,
 			Detail: map[bool]string{true: "cgroup v2 memory controller is delegated", false: "the memory controller is not delegated to the user manager"}[mem]})
 		if mem {
-			info.Checks = append(info.Checks, sessionsMemoryCheck())
+			info.Checks = append(info.Checks, sessionsMemoryCheck()) //nolint:contextcheck // sliceLimit uses bounded systemd queries
 			info.Checks = append(info.Checks, AgentMemoryChecks(info.Agents, info.MemTotal, info.MemoryMax)...)
 		}
 	}
-	info.Checks = append(info.Checks, socketsCheck(sd, weakHolders()))
-	info.Checks = append(info.Checks, gitScopeCheck()...)
+	info.Checks = append(info.Checks, socketsCheck(sd, weakHolders())) //nolint:contextcheck // weakHolders uses bounded per-holder timeouts
+	info.Checks = append(info.Checks, gitScopeCheck()...)              //nolint:contextcheck // gitScopeCheck uses bounded systemd probes
 	gt := HasTerminfoContext(ctx, "xterm-ghostty")
 	info.Checks = append(info.Checks, Check{ID: "ghostty-terminfo", Name: "Ghostty terminfo", OK: gt,
 		Detail: map[bool]string{true: "xterm-ghostty is installed", false: "xterm-ghostty is missing; sessions fall back to xterm-256color"}[gt],
 		Fix:    "infocmp -x xterm-ghostty | ssh <host> tic -x -"})
 	info.Checks = append(info.Checks, Check{ID: "runtime-folder", Name: "runtime folder", OK: true, Detail: paths.RuntimeDir()})
 	info.Checks = append(info.Checks, AgentsDiskCheck()...)
-	info.Checks = append(info.Checks, IdleDoctor()...)
-	kbChecks, kbResults := KernelBugChecks()
+	info.Checks = append(info.Checks, IdleDoctor()...) //nolint:contextcheck // IdleDoctor uses bounded internal probes
+	kbChecks, kbResults := KernelBugChecks()           //nolint:contextcheck // KernelBugChecks uses bounded internal probes
 	info.Checks = append(info.Checks, kbChecks...)
 	info.KernelBugs = kbResults
 	info.Checks = append(info.Checks, RuntimePinChecks(time.Now())...)
@@ -169,7 +170,7 @@ func lingerOnContext(ctx context.Context) bool {
 	if err != nil || u == nil || strings.TrimSpace(u.Username) == "" {
 		return false
 	}
-	out, err := runBoundedOutput(ctx, 3*time.Second, 4<<10, "loginctl", "show-user", u.Username, "-p", "Linger", "--value")
+	out, err := runBoundedOutput(ctx, 4<<10, "loginctl", "show-user", u.Username, "-p", "Linger", "--value")
 	return err == nil && strings.TrimSpace(string(out)) == "yes"
 }
 
@@ -187,7 +188,7 @@ func Setup(a SetupArgs) SetupResult {
 // SetupContext is Setup bounded by ctx and per-command deadlines.
 func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 	var res SetupResult
-	if a.Linger && SystemdUser() {
+	if a.Linger && SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes
 		if lingerOnContext(ctx) {
 			res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: true, Detail: "already on"})
 		} else {
@@ -204,11 +205,11 @@ func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 			} else {
 				_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
 				detail := "turned on"
-				_, err := runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "loginctl", "enable-linger", u.Username)
+				_, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
 				if err != nil {
 					// sudo -n never asks for a password: it works only where sudo
 					// needs none, and the step says that it was used.
-					_, err = runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "sudo", "-n", "loginctl", "enable-linger", u.Username)
+					_, err = runBoundedCombinedOutput(ctx, "sudo", "-n", "loginctl", "enable-linger", u.Username)
 					detail = "turned on with sudo -n loginctl enable-linger " + u.Username
 				}
 				ok := err == nil && lingerOnContext(ctx)
@@ -221,7 +222,7 @@ func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 		}
 	}
 	if a.Linger {
-		res.Steps = append(res.Steps, InstallRestoreUnit())
+		res.Steps = append(res.Steps, InstallRestoreUnit()) //nolint:contextcheck // InstallRestoreUnit uses bounded systemd calls
 	}
 	for name, src := range a.Terminfo {
 		id := "terminfo-" + api.CheckSlug(name)
@@ -250,7 +251,7 @@ func installTerminfoNamedContext(ctx context.Context, name, src string) error {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		if err == nil {
-			err = fmt.Errorf("empty home directory")
+			err = errors.New("empty home directory")
 		}
 		return fmt.Errorf("resolve home directory for terminfo: %w", err)
 	}
@@ -285,7 +286,7 @@ func installTerminfoNamedContext(ctx context.Context, name, src string) error {
 			Before: beforeState,
 		})
 	}
-	out, err := runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "tic", "-x", "-o", tiDir, tmpPath)
+	out, err := runBoundedCombinedOutput(ctx, "tic", "-x", "-o", tiDir, tmpPath)
 	if err != nil {
 		return fmt.Errorf("tic: %w: %s", err, strings.TrimSpace(string(out)))
 	}

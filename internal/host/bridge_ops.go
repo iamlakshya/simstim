@@ -24,31 +24,31 @@ func (b *bridge) handleMore(ctx context.Context, req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		v, err := Resume(a)
+		v, err := Resume(a) //nolint:contextcheck // Resume manages bounded internal timeouts
 		b.reply(req.ID, v, err)
 	case api.OpStop:
 		var a api.StopArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		v, err := Stop(a)
+		v, err := Stop(a) //nolint:contextcheck // Stop manages bounded internal timeouts
 		b.reply(req.ID, v, err)
 	case api.OpPortGrant, api.OpPortRevoke:
-		b.handlePortGrant(req)
+		b.handlePortGrant(req) //nolint:contextcheck // HolderRequest carries a 5s timeout
 	case api.OpPolicyLs, api.OpPolicyCheck, api.OpPolicyAdd, api.OpPolicyRm, api.OpPolicyRefuse, api.OpPolicyReplace, api.OpHoldAnswer:
-		b.handlePolicy(req)
+		b.handlePolicy(req) //nolint:contextcheck // HolderRequest carries a 5s timeout
 	case api.OpPolicyLockdown:
-		b.handlePolicyLockdown(req)
+		b.handlePolicyLockdown(req) //nolint:contextcheck // ApplyHostLockdown uses bounded internal timeouts
 	case api.OpPolicyLog:
 		b.handlePolicyLog(req)
 	case api.OpLogs:
-		b.handleSessionLogs(req)
+		b.handleSessionLogs(req) //nolint:contextcheck // supervisor redaction uses bounded internal timeouts
 	case api.OpSessionStart:
 		var a api.SessionStartArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		v, err := StartDeferred(a)
+		v, err := StartDeferred(a) //nolint:contextcheck // StartDeferred manages bounded internal timeouts
 		b.reply(req.ID, v, err)
 	case api.OpCopyApply:
 		var a api.CopyApplyArgs
@@ -69,21 +69,21 @@ func (b *bridge) handleMore(ctx context.Context, req proto.Request) bool {
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
-		v, err := PruneSessions(a)
+		v, err := PruneSessions(a) //nolint:contextcheck // PruneSessions uses bounded internal socket checks
 		b.reply(req.ID, v, err)
 	case api.OpSessionFinish:
 		var a api.SessionFinishArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		v, err := FinishSession(a.ID)
+		v, err := FinishSession(a.ID) //nolint:contextcheck // FinishSession uses bounded git timeouts
 		b.reply(req.ID, v, err)
 	case api.OpPulled:
 		var a api.PulledArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		err := RecordPulled(a)
+		err := RecordPulled(a) //nolint:contextcheck // HolderRequest carries a bounded timeout
 		if err != nil {
 			b.reply(req.ID, nil, err)
 			return true

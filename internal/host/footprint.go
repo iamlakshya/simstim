@@ -89,7 +89,7 @@ func writeDrainMark(reason string) error {
 		return fmt.Errorf("encode drain mark: %w", err)
 	}
 	b = append(b, '\n')
-	return writeFileAtomic(paths.DrainFile(), b, 0o600)
+	return writeFileAtomic(paths.DrainFile(), b)
 }
 
 // clearDrainMark removes drain.json if present. Callers must hold lockPlace.
@@ -169,7 +169,7 @@ func RecordFootprint(e FootprintEntry) error {
 		return fmt.Errorf("encode footprint ledger: %w", err)
 	}
 	b = append(b, '\n')
-	return writeFileAtomic(paths.FootprintFile(), b, 0o600)
+	return writeFileAtomic(paths.FootprintFile(), b)
 }
 
 // LoadFootprint reads all entries recorded in footprint.json. Missing files
@@ -193,7 +193,7 @@ func readFootprintEntries() ([]FootprintEntry, error) {
 	return doc.Entries, nil
 }
 
-func writeFileAtomic(dst string, data []byte, mode os.FileMode) error {
+func writeFileAtomic(dst string, data []byte) error {
 	dir := filepath.Dir(dst)
 	f, err := os.CreateTemp(dir, filepath.Base(dst)+".tmp-*")
 	if err != nil {
@@ -206,7 +206,7 @@ func writeFileAtomic(dst string, data []byte, mode os.FileMode) error {
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(mode); err != nil {
+	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("chmod %s: %w", dst, err)
 	}

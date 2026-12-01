@@ -63,15 +63,15 @@ func FixesContext(ctx context.Context, a api.FixArgs) []api.Fix {
 
 func findFixes(ctx context.Context, a api.FixArgs) []fixItem {
 	var out []fixItem
-	if SystemdUser() {
+	if SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes
 		out = append(out, lingerFix(ctx)...)
 		out = append(out, restoreUnitFix(ctx)...)
 	}
 	out = append(out, terminfoFixContext(ctx, a.Terminfo["xterm-ghostty"])...)
 	out = append(out, currentLinkFix()...)
 	out = append(out, staleSocketsFix(ctx)...)
-	out = append(out, oldHelpersFix()...)
-	out = append(out, oldRuntimeFix()...)
+	out = append(out, oldHelpersFix()...) //nolint:contextcheck // oldHelpersFix uses bounded socket checks
+	out = append(out, oldRuntimeFix()...) //nolint:contextcheck // oldRuntimeFix uses bounded socket checks
 	out = append(out, bwrapFixContext(ctx)...)
 	out = append(out, kvmFixContext(ctx)...)
 	out = append(out, nitroFixContext(ctx)...)
@@ -91,7 +91,7 @@ func lingerFix(ctx context.Context) []fixItem {
 		Action: "turn on linger for " + u.Username + " with loginctl, without sudo; if the host needs root for it, the fix says so", Command: cmd},
 		run: func() error {
 			_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
-			out, err := runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "loginctl", "enable-linger", u.Username)
+			out, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
 			if err == nil && lingerOnContext(ctx) {
 				return nil
 			}
@@ -107,7 +107,7 @@ func restoreUnitFix(ctx context.Context) []fixItem {
 		problem = "the unit that restores sessions after a restart is missing"
 	} else if string(b) != restoreUnitText() {
 		problem = "the unit that restores sessions after a restart is out of date"
-	} else if out, _ := runBoundedOutput(ctx, 3*time.Second, 4<<10, "systemctl", "--user", "is-enabled", restoreUnit()); strings.TrimSpace(string(out)) != "enabled" {
+	} else if out, _ := runBoundedOutput(ctx, 4<<10, "systemctl", "--user", "is-enabled", restoreUnit()); strings.TrimSpace(string(out)) != "enabled" {
 		problem = "the unit that restores sessions after a restart is not enabled"
 	}
 	if problem == "" {

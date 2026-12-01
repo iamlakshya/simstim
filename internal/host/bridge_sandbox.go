@@ -34,7 +34,7 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 			b.reply(req.ID, nil, err)
 			return true
 		}
-		res, err := HolderRequest(a.ID, api.OpArm, secretsMsg{Env: a.Secrets}, 5*time.Second)
+		res, err := HolderRequest(a.ID, api.OpArm, secretsMsg{Env: a.Secrets}, 5*time.Second) //nolint:contextcheck // HolderRequest carries a 5s timeout
 		b.reply(req.ID, res, err)
 	case api.OpRuntimeStatus:
 		var a api.RuntimeStatusArgs
@@ -54,7 +54,7 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		res, err := InstallRuntime(a)
+		res, err := InstallRuntime(a) //nolint:contextcheck // InstallRuntime uses bounded local verification
 		b.reply(req.ID, res, err)
 	case api.OpFeedInstall:
 		var a api.FeedInstallArgs
@@ -68,17 +68,17 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		v, err := SpawnInSandbox(a)
+		v, err := SpawnInSandbox(a) //nolint:contextcheck // SpawnInSandbox manages bounded internal timeouts
 		b.reply(req.ID, v, err)
 	case api.OpRepoInfo:
 		var a api.RepoInfoArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		info, err := RepoInfoForDir(a.Dir, a.Changes)
+		info, err := RepoInfoForDir(a.Dir, a.Changes) //nolint:contextcheck // RepoInfoForDir uses bounded git timeouts
 		b.reply(req.ID, info, err)
 	case api.OpHostPurge:
-		b.handleHostPurge(req)
+		b.handleHostPurge(req) //nolint:contextcheck // Purge uses bounded internal timeouts
 	case api.OpHostDrain:
 		b.handleHostDrain(req)
 	case api.OpFork:
@@ -87,14 +87,14 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 			return true
 		}
 		defer clear(a.Secrets)
-		res, err := Fork(a)
+		res, err := Fork(a) //nolint:contextcheck // Fork manages bounded internal timeouts
 		b.reply(req.ID, res, err)
 	case api.OpCheckpoints:
 		var a api.CheckpointsArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		res, err := ListCheckpoints(a)
+		res, err := ListCheckpoints(a) //nolint:contextcheck // ListCheckpoints uses bounded socket checks
 		b.reply(req.ID, res, err)
 	case api.OpRewind:
 		var a api.RewindArgs
@@ -102,10 +102,10 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 			return true
 		}
 		defer clear(a.Secrets)
-		res, err := Rewind(a)
+		res, err := Rewind(a) //nolint:contextcheck // Rewind manages bounded internal timeouts
 		b.reply(req.ID, res, err)
 	case api.OpHostFacts:
-		b.reply(req.ID, Facts(), nil)
+		b.reply(req.ID, Facts(), nil) //nolint:contextcheck // Facts uses bounded internal probes
 	default:
 		return false
 	}

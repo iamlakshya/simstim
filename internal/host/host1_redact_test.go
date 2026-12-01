@@ -182,6 +182,7 @@ func TestSessionLogsFailClosedOnSupervisorRedactionError(t *testing.T) {
 							ID:    req.ID,
 							Error: &proto.Error{Code: "internal", Message: "redactor unavailable"},
 						})
+					default:
 					}
 				}
 			}(conn)

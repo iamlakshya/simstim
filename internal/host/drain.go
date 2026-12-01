@@ -150,7 +150,7 @@ func writeDrainMarkAt(reason string, since time.Time) error {
 		return fmt.Errorf("encode drain mark: %w", err)
 	}
 	b = append(b, '\n')
-	return writeFileAtomic(paths.DrainFile(), b, 0o600)
+	return writeFileAtomic(paths.DrainFile(), b)
 }
 
 func appendDrainLog(entry DrainLogEntry) error {

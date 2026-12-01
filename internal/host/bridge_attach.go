@@ -79,42 +79,44 @@ func (b *bridge) attach(ctx context.Context, a proto.Attach) error {
 	b.holder, b.hw = conn, hw
 	b.mu.Unlock()
 	b.wg.Add(1)
-	go func() {
-		defer b.wg.Done()
-		for {
-			f, err := proto.Read(hr)
-			if err != nil {
-				b.mu.Lock()
-				mine := b.holder == conn
-				if mine {
-					b.holder, b.hw = nil, nil
+	go b.relayHolder(conn, hr)
+	return nil
+}
+
+func (b *bridge) relayHolder(conn net.Conn, hr *bufio.Reader) {
+	defer b.wg.Done()
+	for {
+		f, err := proto.Read(hr)
+		if err != nil {
+			b.mu.Lock()
+			mine := b.holder == conn
+			if mine {
+				b.holder, b.hw = nil, nil
+			}
+			b.mu.Unlock()
+			conn.Close()
+			if mine {
+				if werr := b.w.WriteJSON(proto.TError, proto.Error{
+					Code:    "session_gone",
+					Message: "the session stopped",
+					Hint:    "List sessions to check its status, or start a new one.",
+				}); werr != nil {
+					b.failTransport()
 				}
-				b.mu.Unlock()
+			}
+			return
+		}
+		switch f.Type {
+		case proto.TAttached, proto.TOutput, proto.TSnapshot, proto.TEnded, proto.TError:
+			if err := b.w.Write(f.Type, f.Payload); err != nil {
+				b.failTransport()
 				conn.Close()
-				if mine {
-					if werr := b.w.WriteJSON(proto.TError, proto.Error{
-						Code:    "session_gone",
-						Message: "the session stopped",
-						Hint:    "List sessions to check its status, or start a new one.",
-					}); werr != nil {
-						b.failTransport()
-					}
-				}
 				return
 			}
-			switch f.Type {
-			case proto.TAttached, proto.TOutput, proto.TSnapshot, proto.TEnded, proto.TError:
-				if err := b.w.Write(f.Type, f.Payload); err != nil {
-					b.failTransport()
-					conn.Close()
-					return
-				}
-			default:
-				// Other frames from the holder are not for the client.
-			}
+		default:
+			// Other frames from the holder are not for the client.
 		}
-	}()
-	return nil
+	}
 }
 
 func (b *bridge) forward(f proto.Frame) {

@@ -298,91 +298,53 @@ func (b *bridge) reply(id uint64, v any, err error) {
 func (b *bridge) handle(ctx context.Context, req proto.Request) {
 	switch req.Op {
 	case api.OpLs:
-		v, err := List()
+		v, err := List() //nolint:contextcheck // List uses bounded per-socket dial timeouts
 		b.reply(req.ID, v, err)
 	case api.OpNew:
 		var a NewArgs
 		if !b.decodeArgs(req, &a) {
 			return
 		}
-		v, err := New(a)
+		v, err := New(a) //nolint:contextcheck // New manages session startup with internal deadlines
 		b.reply(req.ID, v, err)
 	case api.OpDelete:
-		var a api.DeleteArgs
-		if !b.decodeArgs(req, &a) {
-			return
-		}
-		var res DeleteResult
-		var err error
-		if a.Name != nil {
-			res, err = DeleteNamed(a.ID, *a.Name)
-		} else {
-			res, err = Delete(a.ID)
-		}
-		b.reply(req.ID, res, err)
+		b.handleDelete(req) //nolint:contextcheck // Delete manages bounded holder/launcher teardown
 	case api.OpRename:
 		var a api.RenameArgs
 		if !b.decodeArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, api.RenameResult{Name: a.Name}, Rename(a.ID, a.Name))
+		b.reply(req.ID, api.RenameResult{Name: a.Name}, Rename(a.ID, a.Name)) //nolint:contextcheck // Rename uses bounded socket checks
 	case api.OpPeek:
 		var a api.PeekArgs
 		if !b.decodeArgs(req, &a) {
 			return
 		}
-		if !validID(a.ID) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, "List sessions to find its ID."))
-			return
-		}
-		res, err := HolderRequest(a.ID, api.OpPeek, map[string]int{"bytes": a.Bytes}, 3*time.Second)
-		if err != nil {
-			b.reply(req.ID, nil, err)
-			return
-		}
-		b.reply(req.ID, res, nil)
+		b.forwardSimpleHolderOp(req.ID, a.ID, api.OpPeek, map[string]int{"bytes": a.Bytes}) //nolint:contextcheck // HolderRequest carries a 3s timeout
 	case api.OpSend:
 		var a api.SendArgs
 		if !b.decodeArgs(req, &a) {
 			return
 		}
-		if !validID(a.ID) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, "List sessions to find its ID."))
-			return
-		}
-		res, err := HolderRequest(a.ID, api.OpSend, map[string]any{"text": a.Text, "enter": a.Enter}, 3*time.Second)
-		if err != nil {
-			b.reply(req.ID, nil, err)
-			return
-		}
-		b.reply(req.ID, res, nil)
+		b.forwardSimpleHolderOp(req.ID, a.ID, api.OpSend, map[string]any{"text": a.Text, "enter": a.Enter}) //nolint:contextcheck // HolderRequest carries a 3s timeout
 	case api.OpPorts:
 		var a api.PortsArgs
 		if !b.decodeArgs(req, &a) {
 			return
 		}
-		if !validID(a.ID) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, "List sessions to find its ID."))
-			return
-		}
-		res, err := HolderRequest(a.ID, api.OpPorts, nil, 3*time.Second)
-		if err != nil {
-			b.reply(req.ID, nil, err)
-			return
-		}
-		b.reply(req.ID, res, nil)
+		b.forwardSimpleHolderOp(req.ID, a.ID, api.OpPorts, nil) //nolint:contextcheck // HolderRequest carries a 3s timeout
 	case api.OpFolders:
 		var a api.FoldersArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, Folders(a.Prefix, a.Limit), nil)
+		b.reply(req.ID, Folders(a.Prefix, a.Limit), nil) //nolint:contextcheck // Folders uses bounded internal walks and socket checks
 	case api.OpRestore:
 		var a api.RestoreArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, Restore(a.All), nil)
+		b.reply(req.ID, Restore(a.All), nil) //nolint:contextcheck // Restore manages bounded session starts
 	case api.OpDoctor:
 		b.reply(req.ID, DoctorContext(ctx), nil)
 	case api.OpSetup:
@@ -395,10 +357,40 @@ func (b *bridge) handle(ctx context.Context, req proto.Request) {
 		v, err := alertsRequest(ctx, req.Op, req.Args)
 		b.reply(req.ID, v, err)
 	default:
-		if !b.handleMore(ctx, req) && !b.handleSandbox(ctx, req) && !b.handleDebug(req) && !b.handleImages(ctx, req) {
+		if !b.handleMore(ctx, req) && !b.handleSandbox(ctx, req) && !b.handleDebug(req) && !b.handleImages(ctx, req) { //nolint:contextcheck // handleDebug uses bounded holder timeouts
 			b.reply(req.ID, nil, UserError("unknown_op", "unknown request "+req.Op, "Update the host helper."))
 		}
 	}
+}
+
+func (b *bridge) handleDelete(req proto.Request) {
+	var a api.DeleteArgs
+	if !b.decodeArgs(req, &a) {
+		return
+	}
+	var (
+		res DeleteResult
+		err error
+	)
+	if a.Name != nil {
+		res, err = DeleteNamed(a.ID, *a.Name)
+	} else {
+		res, err = Delete(a.ID)
+	}
+	b.reply(req.ID, res, err)
+}
+
+func (b *bridge) forwardSimpleHolderOp(reqID uint64, sessionID, op string, body any) {
+	if !validID(sessionID) {
+		b.reply(reqID, nil, UserError("not_found", "no session "+sessionID, "List sessions to find its ID."))
+		return
+	}
+	res, err := HolderRequest(sessionID, op, body, 3*time.Second)
+	if err != nil {
+		b.reply(reqID, nil, err)
+		return
+	}
+	b.reply(reqID, res, nil)
 }
 
 func safeName(n string) string {

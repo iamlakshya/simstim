@@ -73,7 +73,7 @@ func CapabilityProbeContext(parentCtx context.Context, releaseURL string) api.Ca
 	}
 
 	p.Systemd = probeSystemdVersion(ctx)
-	p.UserManager = SystemdUser()
+	p.UserManager = SystemdUser() //nolint:contextcheck // SystemdUser uses bounded internal probes
 	if p.UserManager {
 		p.Linger = lingerOnContext(ctx)
 	}
@@ -140,7 +140,7 @@ func applyProcessFacts(p *api.CapProbe, probes []wall.Probe) {
 }
 
 func probeKernel(ctx context.Context) string {
-	b, err := runBoundedOutput(ctx, 3*time.Second, 4<<10, "uname", "-r")
+	b, err := runBoundedOutput(ctx, 4<<10, "uname", "-r")
 	if err != nil {
 		return ""
 	}
@@ -176,7 +176,7 @@ func parseOSReleasePrettyName(b []byte) string {
 }
 
 func probeSystemdVersion(ctx context.Context) int {
-	out, err := runBoundedOutput(ctx, 3*time.Second, 16<<10, "systemctl", "--version")
+	out, err := runBoundedOutput(ctx, 16<<10, "systemctl", "--version")
 	if err != nil {
 		return 0
 	}
@@ -246,7 +246,7 @@ func probeVirt(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	out, err := runBoundedOutput(ctx, 3*time.Second, 4<<10, p)
+	out, err := runBoundedOutput(ctx, 4<<10, p)
 	v := strings.TrimSpace(string(out))
 	if err != nil && (v == "" || v == "none") {
 		return ""

@@ -21,10 +21,10 @@ var supportedAgents = []Agent{
 		SessionIDFlag:      "--session-id",
 		SessionSelectFlags: []string{"--resume", "-r", "--continue", "-c", "--session-id"},
 		Resume:             []string{"claude", "--resume", "{agent_session_id}"},
-		Fork:      []string{"claude", "--resume", "{agent_session_id}", "--fork-session"},
-		Continue:  []string{"claude", "--continue"},
-		IDCapture: "choose",
-		Hooks:     []string{"--settings", claudeHooks},
+		Fork:               []string{"claude", "--resume", "{agent_session_id}", "--fork-session"},
+		Continue:           []string{"claude", "--continue"},
+		IDCapture:          "choose",
+		Hooks:              []string{"--settings", claudeHooks},
 		// --session-id "must be a valid UUID":
 		// https://code.claude.com/docs/en/cli-reference.
 		IDPattern: uuidPattern,

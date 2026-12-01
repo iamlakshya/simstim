@@ -20,6 +20,9 @@ import (
 const (
 	maxLoginEnvOutput = 2 << 20 // 2 MiB cap for login-shell env capture
 	defaultCmdWait    = time.Second
+	diagCmdTimeout    = 3 * time.Second
+	setupCmdTimeout   = 10 * time.Second
+	setupCmdMaxOutput = 64 << 10
 )
 
 // cappedBuffer writes up to max bytes and silently discards anything beyond
@@ -45,11 +48,11 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 
 func (c *cappedBuffer) Bytes() []byte { return c.buf.Bytes() }
 
-// runBoundedOutput executes name with args under a deadline derived from ctx
-// and captures stdout up to maxBytes, setting WaitDelay so descendants holding
-// pipes open cannot hang diagnostics or fixes.
-func runBoundedOutput(ctx context.Context, timeout time.Duration, maxBytes int, name string, args ...string) ([]byte, error) {
-	tctx, cancel := context.WithTimeout(ctx, timeout)
+// runBoundedOutput executes name with args under a 3-second diagnostic
+// deadline derived from ctx and captures stdout up to maxBytes, setting
+// WaitDelay so descendants holding pipes open cannot hang diagnostics.
+func runBoundedOutput(ctx context.Context, maxBytes int, name string, args ...string) ([]byte, error) {
+	tctx, cancel := context.WithTimeout(ctx, diagCmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, name, args...)
 	out := &cappedBuffer{max: maxBytes}
@@ -60,13 +63,14 @@ func runBoundedOutput(ctx context.Context, timeout time.Duration, maxBytes int, 
 	return out.Bytes(), err
 }
 
-// runBoundedCombinedOutput is runBoundedOutput capturing stdout and stderr
-// together up to maxBytes.
-func runBoundedCombinedOutput(ctx context.Context, timeout time.Duration, maxBytes int, name string, args ...string) ([]byte, error) {
-	tctx, cancel := context.WithTimeout(ctx, timeout)
+// runBoundedCombinedOutput executes name with args under a 10-second setup/fix
+// deadline derived from ctx and captures stdout and stderr together up to
+// setupCmdMaxOutput.
+func runBoundedCombinedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
+	tctx, cancel := context.WithTimeout(ctx, setupCmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, name, args...)
-	out := &cappedBuffer{max: maxBytes}
+	out := &cappedBuffer{max: setupCmdMaxOutput}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.WaitDelay = defaultCmdWait

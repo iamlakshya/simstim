@@ -35,7 +35,7 @@ func alertsRequest(ctx context.Context, op string, args json.RawMessage) (any, e
 		if err := json.Unmarshal(args, &a); err != nil {
 			return nil, UserError("bad_request", "the alerts config did not arrive whole", "Try again.")
 		}
-		return AlertsSet(a)
+		return AlertsSet(a) //nolint:contextcheck // alerts.Update/Save enforce bounded internal lock timeouts
 	case api.OpAlertsTest:
 		var a api.AlertsTestArgs
 		if len(bytes.TrimSpace(args)) > 0 {
@@ -51,7 +51,7 @@ func alertsRequest(ctx context.Context, op string, args json.RawMessage) (any, e
 				return nil, UserError("bad_request", "the "+op+" request is not valid JSON", "Update the client.")
 			}
 		}
-		return AlertsLog(a)
+		return AlertsLog(a) //nolint:contextcheck // DeliveryLog.Tail uses bounded internal lock timeout
 	case api.OpAlertsOff:
 		return AlertsOff()
 	}
@@ -126,7 +126,7 @@ func AlertsTestContext(ctx context.Context, a api.AlertsTestArgs) ([]api.AlertRe
 	if loginErr != nil {
 		env = os.Environ()
 	}
-	res, err := alerts.SendNow(alerts.Options{Env: env, Dir: home}, ev)
+	res, err := alerts.SendNow(alerts.Options{Env: env, Dir: home}, ev) //nolint:contextcheck // alerts.SendNow enforces per-destination timeouts internally
 	if err != nil {
 		return nil, alertsError(err)
 	}

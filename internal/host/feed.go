@@ -87,7 +87,7 @@ func InstallFeed(args api.FeedInstallArgs) (api.FeedInstallResult, error) {
 		return api.FeedInstallResult{}, UserError("bad_request", fmt.Sprintf("malicious-package feed is invalid: %v", err), retryHint)
 	}
 	dst := paths.FeedFile()
-	if err := writeFileAtomic(dst, raw, 0o600); err != nil {
+	if err := writeFileAtomic(dst, raw); err != nil {
 		return api.FeedInstallResult{}, fmt.Errorf("install malicious-package feed: %w", err)
 	}
 	return api.FeedInstallResult{

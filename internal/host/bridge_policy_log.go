@@ -94,7 +94,7 @@ func (b *bridge) servePolicyLogWatch(ctx context.Context, req proto.Request, r *
 			}
 			outLine, merr := json.Marshal(e)
 			if merr != nil {
-				return nil
+				return nil //nolint:nilerr // skip unencodable entry rather than aborting stream
 			}
 			_, werr := st.Write(append(outLine, '\n'))
 			return werr
@@ -182,32 +182,16 @@ func readPolicyLogEntries(logPath, door string, since time.Time, limit int) ([]a
 		return nil, 0, 0, fmt.Errorf("stat audit log: %w", err)
 	}
 	inode := fileInode(fi)
-	var offset int64
-	if fi.Size() > maxPolicyLogFileBytes {
-		offset = fi.Size() - maxPolicyLogFileBytes
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return nil, 0, 0, fmt.Errorf("seek audit log: %w", err)
-		}
+	r, offset, done, err := openPolicyLogTailReader(f, fi.Size())
+	if err != nil {
+		return nil, 0, 0, err
 	}
-	r := bufio.NewReaderSize(io.LimitReader(f, maxPolicyLogFileBytes), 64<<10)
-	if offset > 0 {
-		// Discard the partial first line after seeking into the tail window.
-		_, complete, _, rawLen, rerr := readBoundedLine(r, maxPolicyLogLineBytes)
-		if !complete {
-			return []api.PolicyLogEntry{}, offset, inode, nil
-		}
-		offset += rawLen
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return []api.PolicyLogEntry{}, offset, inode, nil
-			}
-			return nil, 0, 0, fmt.Errorf("scan audit log: %w", rerr)
-		}
+	if done {
+		return []api.PolicyLogEntry{}, offset, inode, nil
 	}
 
-	ring := make([]api.PolicyLogEntry, 0, min(limit, 128))
-	head := 0
-	wrapped := false
+	var ring policyLogRing
+	ring.limit = limit
 	for {
 		line, complete, oversized, rawLen, rerr := readBoundedLine(r, maxPolicyLogLineBytes)
 		if rawLen > 0 {
@@ -218,13 +202,7 @@ func readPolicyLogEntries(logPath, door string, since time.Time, limit int) ([]a
 			offset += rawLen
 			if !oversized {
 				if e, ok := decodePolicyLogLine(bytes.TrimSpace(line), door, since); ok {
-					if len(ring) < limit {
-						ring = append(ring, e)
-					} else {
-						ring[head] = e
-						head = (head + 1) % limit
-						wrapped = true
-					}
+					ring.push(e)
 				}
 			}
 		}
@@ -235,13 +213,63 @@ func readPolicyLogEntries(logPath, door string, since time.Time, limit int) ([]a
 			return nil, 0, 0, fmt.Errorf("scan audit log: %w", rerr)
 		}
 	}
-	if !wrapped {
-		return ring, offset, inode, nil
+	return ring.entries(), offset, inode, nil
+}
+
+func openPolicyLogTailReader(f *os.File, size int64) (r *bufio.Reader, offset int64, done bool, err error) {
+	if size > maxPolicyLogFileBytes {
+		offset = size - maxPolicyLogFileBytes
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, 0, false, fmt.Errorf("seek audit log: %w", err)
+		}
 	}
-	entries := make([]api.PolicyLogEntry, 0, limit)
-	entries = append(entries, ring[head:]...)
-	entries = append(entries, ring[:head]...)
-	return entries, offset, inode, nil
+	r = bufio.NewReaderSize(io.LimitReader(f, maxPolicyLogFileBytes), 64<<10)
+	if offset == 0 {
+		return r, 0, false, nil
+	}
+	// Discard the partial first line after seeking into the tail window.
+	_, complete, _, rawLen, rerr := readBoundedLine(r, maxPolicyLogLineBytes)
+	if !complete {
+		return r, offset, true, nil
+	}
+	offset += rawLen
+	if rerr != nil {
+		if errors.Is(rerr, io.EOF) {
+			return r, offset, true, nil
+		}
+		return nil, 0, false, fmt.Errorf("scan audit log: %w", rerr)
+	}
+	return r, offset, false, nil
+}
+
+type policyLogRing struct {
+	limit   int
+	items   []api.PolicyLogEntry
+	head    int
+	wrapped bool
+}
+
+func (r *policyLogRing) push(e api.PolicyLogEntry) {
+	if len(r.items) < r.limit {
+		r.items = append(r.items, e)
+		return
+	}
+	r.items[r.head] = e
+	r.head = (r.head + 1) % r.limit
+	r.wrapped = true
+}
+
+func (r *policyLogRing) entries() []api.PolicyLogEntry {
+	if r.items == nil {
+		return []api.PolicyLogEntry{}
+	}
+	if !r.wrapped {
+		return r.items
+	}
+	out := make([]api.PolicyLogEntry, 0, r.limit)
+	out = append(out, r.items[r.head:]...)
+	out = append(out, r.items[:r.head]...)
+	return out
 }
 
 func decodePolicyLogLine(line []byte, door string, since time.Time) (api.PolicyLogEntry, bool) {

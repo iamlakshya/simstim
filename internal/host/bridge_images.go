@@ -40,11 +40,11 @@ func (b *bridge) handleImages(ctx context.Context, req proto.Request) bool {
 		rec, _, err := EnsureAgentsDisk(ctx)
 		b.reply(req.ID, rec, imageProtoError(err))
 	case api.OpImageSave:
-		b.handleImageSave(req)
+		b.handleImageSave(req) //nolint:contextcheck // image save manages its own bounded deadlines
 	case api.OpImageKeep:
-		b.handleImageKeep(req)
+		b.handleImageKeep(req) //nolint:contextcheck // image keep manages its own bounded deadlines
 	case api.OpImageDrop:
-		b.handleImageDrop(req)
+		b.handleImageDrop(req) //nolint:contextcheck // image drop manages its own bounded deadlines
 	default:
 		return false
 	}

@@ -126,7 +126,7 @@ func placeFromStage(stageRoot *os.Root, stageRel, baseDir, dstRel, guestPath str
 			return UserError("cp_path", "refused non-regular staged file", "Copy regular files and folders only.")
 		}
 		if dstRel == "" || dstRel == "." {
-			return UserError("cp_path", fmt.Sprintf("invalid file copy destination %s", api.CleanText(guestPath, 120)),
+			return UserError("cp_path", "invalid file copy destination "+api.CleanText(guestPath, 120),
 				"Name a file path inside /home/agent, /work or /mnt.")
 		}
 		if err := copyFileBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, st.Mode().Perm()); err != nil {

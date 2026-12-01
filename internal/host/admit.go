@@ -218,32 +218,8 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		return e
 	}
 
-	if opts.Need != nil && len(opts.Need.Runtime) > 0 {
-		if missing, ok := checkNeedRuntimes(opts.Need.Runtime); !ok {
-			e := UserError(api.CodeRuntimeMissing,
-				fmt.Sprintf("runtime artefact %s is not installed on this host", shortDigestLabel(missing)),
-				brand.Name+" host prepare <host>")
-			attachFactsData(e, freshFacts())
-			return e
-		}
-	}
-
-	if opts.Need != nil && strings.TrimSpace(opts.Need.MinLevel) != "" {
-		minLevel := strings.ToLower(strings.TrimSpace(opts.Need.MinLevel))
-		needRank, valid := admitLevelRank(minLevel)
-		hostLevel, _ := factsWallLevel()
-		haveRank, _ := admitLevelRank(hostLevel)
-		if !valid || haveRank < needRank {
-			shownLevel := hostLevel
-			if shownLevel == "" {
-				shownLevel = api.LevelNone
-			}
-			e := UserError(api.CodeLevelBelow,
-				fmt.Sprintf("this host runs %s sandboxes now, below the requested %s level", shownLevel, minLevel),
-				fmt.Sprintf("%s host doctor <host> (or pick a host that supports %s)", brand.Name, minLevel))
-			attachFactsData(e, freshFacts())
-			return e
-		}
+	if err := checkAdmitNeeds(opts.Need, freshFacts); err != nil {
+		return err
 	}
 
 	needed := sandboxAdmissionMemory(m, opts.Need)
@@ -303,6 +279,39 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		return err
 	}
 	return m.Save()
+}
+
+func checkAdmitNeeds(need *api.Need, freshFacts func() api.HostFacts) error {
+	if need == nil {
+		return nil
+	}
+	if len(need.Runtime) > 0 {
+		if missing, ok := checkNeedRuntimes(need.Runtime); !ok {
+			e := UserError(api.CodeRuntimeMissing,
+				fmt.Sprintf("runtime artefact %s is not installed on this host", shortDigestLabel(missing)),
+				brand.Name+" host prepare <host>")
+			attachFactsData(e, freshFacts())
+			return e
+		}
+	}
+	if strings.TrimSpace(need.MinLevel) != "" {
+		minLevel := strings.ToLower(strings.TrimSpace(need.MinLevel))
+		needRank, valid := admitLevelRank(minLevel)
+		hostLevel, _ := factsWallLevel()
+		haveRank, _ := admitLevelRank(hostLevel)
+		if !valid || haveRank < needRank {
+			shownLevel := hostLevel
+			if shownLevel == "" {
+				shownLevel = api.LevelNone
+			}
+			e := UserError(api.CodeLevelBelow,
+				fmt.Sprintf("this host runs %s sandboxes now, below the requested %s level", shownLevel, minLevel),
+				fmt.Sprintf("%s host doctor <host> (or pick a host that supports %s)", brand.Name, minLevel))
+			attachFactsData(e, freshFacts())
+			return e
+		}
+	}
+	return nil
 }
 
 // sandboxAdmissionMemory returns the declared memory reservation required for

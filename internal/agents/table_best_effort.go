@@ -12,11 +12,11 @@ var bestEffortAgents = []Agent{
 		SessionIDFlag:      "--session-id",
 		SessionSelectFlags: []string{"--resume", "-r", "--session-id"},
 		Resume:             []string{"gemini", "--resume", "{agent_session_id}"},
-		Continue:     []string{"gemini", "--resume"},
-		IDCapture:    "choose",
-		Support:      BestEffort, // consumer plans moved to Antigravity CLI
-		ProjectFiles: []string{".gemini/**", "GEMINI.md"},
-		CAEnv:        []string{"NODE_EXTRA_CA_CERTS"},
+		Continue:           []string{"gemini", "--resume"},
+		IDCapture:          "choose",
+		Support:            BestEffort, // consumer plans moved to Antigravity CLI
+		ProjectFiles:       []string{".gemini/**", "GEMINI.md"},
+		CAEnv:              []string{"NODE_EXTRA_CA_CERTS"},
 		Setup: &Setup{
 			Install: "npm install -g @google/gemini-cli",
 			Source:  "https://github.com/google-gemini/gemini-cli#readme",

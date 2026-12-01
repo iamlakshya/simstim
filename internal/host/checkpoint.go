@@ -251,34 +251,36 @@ func pruneCheckpointsIn(dir, extraDiskDir string, keep int, protectName string) 
 	var pruneErrs []error
 	kept := 0
 	for _, n := range sorted {
-		if n == protectName {
+		if n == protectName || kept < keep {
 			kept++
 			continue
 		}
-		if kept < keep {
-			kept++
-			continue
-		}
-		var diskErrs []error
-		if err := os.Remove(filepath.Join(dir, n+".disk")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			diskErrs = append(diskErrs, fmt.Errorf("remove checkpoint disk %s: %w", n, err))
-		}
-		if extraRoot != nil {
-			if err := extraRoot.Remove(n + ".disk"); err != nil && !errors.Is(err, os.ErrNotExist) {
-				diskErrs = append(diskErrs, fmt.Errorf("remove slot checkpoint disk %s: %w", n, err))
-			}
-		}
-		if len(diskErrs) > 0 {
-			// Keep the JSON sidecar until its disk image is actually removed so
-			// the checkpoint remains visible and retryable.
-			pruneErrs = append(pruneErrs, diskErrs...)
-			continue
-		}
-		if err := os.Remove(filepath.Join(dir, n+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			pruneErrs = append(pruneErrs, fmt.Errorf("remove checkpoint sidecar %s: %w", n, err))
+		if err := removePrunedCheckpoint(dir, extraRoot, n); err != nil {
+			pruneErrs = append(pruneErrs, err)
 		}
 	}
 	return errors.Join(pruneErrs...)
+}
+
+func removePrunedCheckpoint(dir string, extraRoot *os.Root, n string) error {
+	var diskErrs []error
+	if err := os.Remove(filepath.Join(dir, n+".disk")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		diskErrs = append(diskErrs, fmt.Errorf("remove checkpoint disk %s: %w", n, err))
+	}
+	if extraRoot != nil {
+		if err := extraRoot.Remove(n + ".disk"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			diskErrs = append(diskErrs, fmt.Errorf("remove slot checkpoint disk %s: %w", n, err))
+		}
+	}
+	if len(diskErrs) > 0 {
+		// Keep the JSON sidecar until its disk image is actually removed so
+		// the checkpoint remains visible and retryable.
+		return errors.Join(diskErrs...)
+	}
+	if err := os.Remove(filepath.Join(dir, n+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove checkpoint sidecar %s: %w", n, err)
+	}
+	return nil
 }
 
 func collectCheckpointStems(dir string, names map[string]struct{}) error {

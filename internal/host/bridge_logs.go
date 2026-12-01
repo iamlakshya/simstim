@@ -90,7 +90,7 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 		b.reply(req.ID, nil, err)
 		return false
 	}
-	if err := redactEntriesWithSupervisor(m, entries); err != nil {
+	if err := redactEntriesWithSupervisor(m, entries); err != nil { //nolint:contextcheck // supervisor check uses bounded internal timeouts
 		b.reply(req.ID, nil, err)
 		return false
 	}
@@ -107,7 +107,7 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 		}
 		return nil
 	}
-	onChange := func(st *link.Stream) error {
+	onChange := func(st *link.Stream) error { //nolint:contextcheck // supervisor redaction uses bounded internal timeouts
 		batch := make([]mergedLogRecord, 0, len(states))
 		for _, state := range states {
 			batch = append(batch, state.drain(secrets, since)...)
@@ -296,12 +296,13 @@ func decodeSessionLogLine(raw []byte, src sessionLogSource, secrets []redact.Rul
 // before host or supervisor redaction runs.
 func capSessionLogEntries(entries []api.SessionLogEntry) {
 	for i := range entries {
-		if len(entries[i].Message) > maxSessionLogLineBytes {
-			entries[i].Message = entries[i].Message[:maxSessionLogLineBytes]
+		entry := &entries[i]
+		if len(entry.Message) > maxSessionLogLineBytes {
+			entry.Message = entry.Message[:maxSessionLogLineBytes]
 		}
-		for k, v := range entries[i].Fields {
+		for k, v := range entry.Fields {
 			if len(v) > maxSessionLogLineBytes {
-				entries[i].Fields[k] = v[:maxSessionLogLineBytes]
+				entry.Fields[k] = v[:maxSessionLogLineBytes]
 			}
 		}
 	}

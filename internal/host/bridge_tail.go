@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -240,7 +241,7 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) (line []byte, complete, over
 		if errors.Is(ferr, io.EOF) {
 			return buf, false, oversized, rawLen, io.EOF
 		}
-		return buf, false, oversized, rawLen, ferr
+		return buf, false, oversized, rawLen, fmt.Errorf("read line: %w", ferr)
 	}
 }
 
@@ -259,12 +260,12 @@ type boundedFileTailer struct {
 func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os.FileInfo) error) error {
 	f, err := diag.OpenPlain(t.path)
 	if err != nil {
-		return nil //nolint:nilerr // file may not exist yet or be mid-rotation
+		return nil
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil //nolint:nilerr // retry on next event
+		return nil
 	}
 	ino := fileInode(fi)
 	if (t.inode != 0 && ino != 0 && ino != t.inode) || fi.Size() < t.offset {
@@ -277,7 +278,7 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 		return nil
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
-		return nil //nolint:nilerr // retry on next event
+		return nil
 	}
 	maxChunk := t.maxChunkBytes
 	if maxChunk <= 0 {
@@ -289,7 +290,7 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxChunk))
 	if err != nil && len(data) == 0 {
-		return nil //nolint:nilerr // transient read failure; retry on next event
+		return nil
 	}
 	t.offset += int64(len(data))
 	t.inode = ino
@@ -317,7 +318,8 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 			}
 			continue
 		}
-		line := append(t.partial, chunk...)
+		t.partial = append(t.partial, chunk...)
+		line := t.partial
 		t.partial = nil
 		if err := onLine(line, false, fi); err != nil {
 			return err
