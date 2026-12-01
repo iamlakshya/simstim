@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 	"github.com/iamlakshya/simstim/internal/screen"
 )
 
@@ -187,7 +188,7 @@ func sessionDetails(s client.Session) []detail {
 	add("Unit", s.Unit)
 	add(memoryDetail(s))
 	if !client.Ended(s) && s.CPUPercent != nil {
-		add("CPU", api.FormatCPUPercent(s.CPUPercent))
+		add("CPU", render.FormatCPUPercent(s.CPUPercent))
 	}
 	add("Host helper", s.HostVersion)
 	if advs := client.SessionAdvisories(s); len(advs) > 0 {
@@ -259,7 +260,7 @@ func addSandboxDetails(add func(string, string), s client.Session) {
 func memoryDetail(s client.Session) (label, value string) {
 	switch {
 	case !client.Ended(s) && s.MemoryCurrent > 0:
-		return "Memory", api.FormatMemoryUsage(s.MemoryCurrent, s.MemoryMax)
+		return "Memory", render.FormatMemoryUsage(s.MemoryCurrent, s.MemoryMax)
 	case s.MemoryMax > 0:
 		return "Memory cap", showSize(s.MemoryMax)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/feed"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
@@ -26,7 +27,7 @@ func TestInstallFeedVerifiesDigestAndInstallsAtomically(t *testing.T) {
 			{ID: "MAL-2026-5678", Ecosystem: "PyPI", Package: "bad_pkg", AllVersions: true},
 		},
 	}
-	gz, err := api.EncodeFeedGzip(doc)
+	gz, err := feed.EncodeGzip(doc)
 	if err != nil {
 		t.Fatalf("EncodeFeedGzip: %v", err)
 	}
@@ -70,7 +71,7 @@ func TestInstallFeedVerifiesDigestAndInstallsAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotDoc, err := api.ParseFeedBytes(raw)
+	gotDoc, err := feed.ParseBytes(raw)
 	if err != nil {
 		t.Fatalf("ParseFeedBytes: %v", err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -131,7 +132,7 @@ func adjustNewCountNoRoomHint(err error, count, started int, microVM bool) error
 	avail, needed, isVM, hasAvail := extractNoRoomRoom(err, ue.Data, microVM)
 	if started > 0 && count > 1 {
 		cp := *ue
-		cp.Hint = api.NoRoomHint(api.NoRoomHintOptions{
+		cp.Hint = sandbox.NoRoomHint(sandbox.NoRoomHintOptions{
 			Verb:    "new",
 			Count:   count,
 			Started: started,
@@ -144,7 +145,7 @@ func adjustNewCountNoRoomHint(err error, count, started int, microVM bool) error
 	if !hasAvail {
 		if strings.Contains(strings.ToLower(ue.Hint), "fewer copies") {
 			cp := *ue
-			cp.Hint = api.NoRoomHint(api.NoRoomHintOptions{
+			cp.Hint = sandbox.NoRoomHint(sandbox.NoRoomHintOptions{
 				Verb:    "new",
 				Count:   count,
 				Started: 0,
@@ -156,7 +157,7 @@ func adjustNewCountNoRoomHint(err error, count, started int, microVM bool) error
 		return err
 	}
 	cp := *ue
-	cp.Hint = api.NoRoomHint(api.NoRoomHintOptions{
+	cp.Hint = sandbox.NoRoomHint(sandbox.NoRoomHintOptions{
 		Verb:    "new",
 		Count:   count,
 		Started: 0,

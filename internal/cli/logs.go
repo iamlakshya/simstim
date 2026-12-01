@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -101,7 +102,7 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 			return nil
 		}
 		for _, e := range res.Entries {
-			fmt.Fprintln(out, api.FormatSessionLogLine(e, time.Local))
+			fmt.Fprintln(out, render.FormatSessionLogLine(e, time.Local))
 		}
 		return nil
 	})
@@ -140,7 +141,7 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 		if asJSON {
 			return writeSessionLogJSONLine(out, e)
 		}
-		if _, werr := fmt.Fprintln(out, api.FormatSessionLogLine(e, time.Local)); werr != nil {
+		if _, werr := fmt.Fprintln(out, render.FormatSessionLogLine(e, time.Local)); werr != nil {
 			return fmt.Errorf("write log line: %w", werr)
 		}
 		return nil

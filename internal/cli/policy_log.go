@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -165,5 +166,5 @@ func writePolicyLogJSONLine(w io.Writer, e api.PolicyLogEntry) error {
 }
 
 func formatPolicyLogLine(e api.PolicyLogEntry, loc *time.Location) string {
-	return api.FormatPolicyLogLine(e, loc)
+	return render.FormatPolicyLogLine(e, loc)
 }

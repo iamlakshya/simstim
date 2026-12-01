@@ -1,8 +1,11 @@
-package api
+package sandbox
 
 import (
 	"strings"
 	"testing"
+	"unicode"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func TestMaxGuestMemoryAndFormatMemoryFitNeverExceedsRoom(t *testing.T) {
@@ -33,9 +36,9 @@ func TestMaxGuestMemoryAndFormatMemoryFitNeverExceedsRoom(t *testing.T) {
 		for _, room := range rooms {
 			maxGuest := MaxGuestMemoryForRoom(room, microVM)
 			fit := FormatMemoryFit(maxGuest)
-			minRoom := int64(MinMemoryMax)
+			minRoom := int64(api.MinMemoryMax)
 			if microVM {
-				minRoom = MicroVMUnitMemoryMax(MinMemoryMax)
+				minRoom = MicroVMUnitMemoryMax(api.MinMemoryMax)
 			}
 			if room < minRoom {
 				if maxGuest != 0 || fit != "" {
@@ -43,14 +46,14 @@ func TestMaxGuestMemoryAndFormatMemoryFitNeverExceedsRoom(t *testing.T) {
 				}
 				continue
 			}
-			if maxGuest < MinMemoryMax || fit == "" {
+			if maxGuest < api.MinMemoryMax || fit == "" {
 				t.Fatalf("microVM=%v room=%d: got maxGuest=%d fit=%q, want valid fit", microVM, room, maxGuest, fit)
 			}
-			parsed, err := ParseMemoryMax(fit)
+			parsed, err := api.ParseMemoryMax(fit)
 			if err != nil {
 				t.Fatalf("microVM=%v room=%d: ParseMemoryMax(%q) err = %v", microVM, room, fit, err)
 			}
-			if parsed < MinMemoryMax {
+			if parsed < api.MinMemoryMax {
 				t.Errorf("microVM=%v room=%d: ParseMemoryMax(%q) = %d < MinMemoryMax", microVM, room, fit, parsed)
 			}
 			footprint := parsed
@@ -63,7 +66,6 @@ func TestMaxGuestMemoryAndFormatMemoryFitNeverExceedsRoom(t *testing.T) {
 		}
 	}
 
-	// Spot-check clean human-readable strings.
 	if got := FormatMemoryFit(1 * gib); got != "1G" {
 		t.Errorf("FormatMemoryFit(1 GiB) = %q, want 1G", got)
 	}
@@ -95,7 +97,7 @@ func TestNoRoomHint(t *testing.T) {
 			opts: NoRoomHintOptions{
 				Verb: "fork", Count: 1, Started: 0, Avail: 1305 * mib, Needed: 1536 * mib,
 			},
-			wantContains: []string{"fork with --memory 1.2G"},
+			wantContains: []string{"Run fork with --memory 1.2G"},
 			wantAbsent:   []string{"fewer copies"},
 		},
 		{
@@ -103,7 +105,7 @@ func TestNoRoomHint(t *testing.T) {
 			opts: NoRoomHintOptions{
 				Verb: "fork", Count: 2, Started: 0, Avail: 2 * gib, Needed: hostACap,
 			},
-			wantContains: []string{"fork with --memory 1G"},
+			wantContains: []string{"Run fork with --memory 1G"},
 			wantAbsent:   []string{"fewer copies"},
 		},
 		{
@@ -111,7 +113,7 @@ func TestNoRoomHint(t *testing.T) {
 			opts: NoRoomHintOptions{
 				Verb: "fork", Count: 2, Started: 0, Avail: 400 * mib, Needed: 2 * gib,
 			},
-			wantContains: []string{"fork with --memory 400M and fewer copies"},
+			wantContains: []string{"Run fork with --memory 400M and fewer copies"},
 		},
 		{
 			name: "fork count=2 on host-a with running default-limit source has 0 room",
@@ -128,6 +130,14 @@ func TestNoRoomHint(t *testing.T) {
 			},
 			wantContains: []string{"stop the source session first"},
 			wantAbsent:   []string{"fewer copies"},
+		},
+		{
+			name: "fork count=8 huge Needed does not overflow int64 into stop-source-first hint",
+			opts: NoRoomHintOptions{
+				Verb: "fork", Count: 8, Started: 0, Avail: 0, Needed: 1 << 60, SourceReclaimable: 1 * gib,
+			},
+			wantContains: []string{"fork with --memory 1G"},
+			wantAbsent:   []string{"stop the source session first"},
 		},
 		{
 			name: "fork count=2 zero started with stopped source and 0 room",
@@ -149,7 +159,7 @@ func TestNoRoomHint(t *testing.T) {
 			opts: NoRoomHintOptions{
 				Verb: "new", Count: 3, Started: 0, Avail: 1536 * mib, Needed: 2 * gib,
 			},
-			wantContains: []string{"new with --memory 512M"},
+			wantContains: []string{"Run new with --memory 512M"},
 			wantAbsent:   []string{"fewer copies"},
 		},
 		{
@@ -157,7 +167,7 @@ func TestNoRoomHint(t *testing.T) {
 			opts: NoRoomHintOptions{
 				Verb: "new", Count: 3, Started: 0, Avail: 400 * mib, Needed: 2 * gib,
 			},
-			wantContains: []string{"new with --memory 400M and fewer copies"},
+			wantContains: []string{"Run new with --memory 400M and fewer copies"},
 		},
 		{
 			name: "new count=3 zero started with 0 room does not suggest fewer copies",
@@ -179,7 +189,7 @@ func TestNoRoomHint(t *testing.T) {
 			opts: NoRoomHintOptions{
 				Verb: "fork", Count: 1, Started: 0, Avail: 1 * gib, Needed: 2 * gib, MicroVM: true,
 			},
-			wantContains: []string{"fork with --memory 892M"},
+			wantContains: []string{"Run fork with --memory 892M"},
 			wantAbsent:   []string{"fewer copies"},
 		},
 	}
@@ -187,6 +197,9 @@ func TestNoRoomHint(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := NoRoomHint(tc.opts)
+			if got == "" || !unicode.IsUpper([]rune(got)[0]) || !strings.HasSuffix(got, ".") {
+				t.Errorf("NoRoomHint(%+v) = %q, want capitalised sentence ending with '.'", tc.opts, got)
+			}
 			for _, want := range tc.wantContains {
 				if !strings.Contains(got, want) {
 					t.Errorf("NoRoomHint(%+v) = %q, want substring %q", tc.opts, got, want)

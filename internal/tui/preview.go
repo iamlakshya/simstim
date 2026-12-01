@@ -9,7 +9,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/render"
 	plainscreen "github.com/iamlakshya/simstim/internal/screen"
 )
 
@@ -88,7 +88,7 @@ func (p *previewModal) view(m *Model) string {
 		hints = hints[1:]
 	} else {
 		mem = fmtMemory(s.MemoryCurrent, s.MemoryMax)
-		if c := api.FormatCPUPercent(s.CPUPercent); c != "" {
+		if c := render.FormatCPUPercent(s.CPUPercent); c != "" {
 			cpu = "CPU " + c
 		}
 	}

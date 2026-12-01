@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 func TestLsSessionExtraDecoyIndicator(t *testing.T) {
@@ -40,7 +41,7 @@ func TestPolicyLogDecoyEntryFormatsUnderSecretDoor(t *testing.T) {
 	if door := api.PolicyLogEntryDoor(e); door != "secret" {
 		t.Fatalf("PolicyLogEntryDoor(decoy) = %q, want secret", door)
 	}
-	line := api.FormatPolicyLogLine(e, time.UTC)
+	line := render.FormatPolicyLogLine(e, time.UTC)
 	if !strings.Contains(line, "decoy aws, sent to sts.amazonaws.com") {
 		t.Fatalf("formatted line = %q", line)
 	}

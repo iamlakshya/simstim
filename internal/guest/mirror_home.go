@@ -15,6 +15,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // applyStartMirrorHome writes non-secret laptop agent settings files and
@@ -60,7 +61,7 @@ func applyStartMirrorHome(a StartReq, env []string) error {
 		if err != nil {
 			return err
 		}
-		data, err := api.SanitizeMirrorHomeFileData(clean, f.Data)
+		data, err := sandbox.SanitizeMirrorHomeFileData(clean, f.Data)
 		if err != nil {
 			return err
 		}
@@ -168,7 +169,7 @@ func mergeTOMLGatewayConfig(target string, overlay []byte) []byte {
 	if err := toml.Unmarshal(overlay, &overMap); err != nil || overMap == nil {
 		return overlay
 	}
-	api.StripSensitiveTOMLKeys(baseMap)
+	sandbox.StripSensitiveTOMLKeys(baseMap)
 	merged := deepMergeMaps(baseMap, overMap)
 	out, err := toml.Marshal(merged)
 	if err != nil {

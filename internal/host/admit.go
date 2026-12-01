@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
@@ -230,7 +231,7 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		if needed > room {
 			avail := max(room, 0)
 			microVM := isMicroVM(m)
-			hint := api.NoRoomHint(api.NoRoomHintOptions{
+			hint := sandbox.NoRoomHint(sandbox.NoRoomHintOptions{
 				Verb:              opts.Verb,
 				Count:             opts.Count,
 				Started:           opts.Admitted,

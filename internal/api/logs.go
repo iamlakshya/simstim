@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -239,66 +238,4 @@ func formatJSONLogField(v any) string {
 		}
 		return string(b)
 	}
-}
-
-// FormatSessionLogLine renders one session log entry as a single aligned,
-// terminal-cleaned line in loc.
-func FormatSessionLogLine(e SessionLogEntry, loc *time.Location) string {
-	ts := formatSessionLogTime(e.Time, loc)
-	src := CleanText(strings.TrimSpace(e.Source), 16)
-	if src == "" {
-		src = LogSourceHolder
-	}
-	lvl := CleanText(strings.ToLower(strings.TrimSpace(e.Level)), 8)
-	if lvl == "" {
-		lvl = "-"
-	}
-	msg := CleanText(strings.TrimSpace(e.Message), 512)
-	fields := formatSessionLogFields(e.Fields)
-	body := msg
-	if fields != "" {
-		if body != "" {
-			body += "  " + fields
-		} else {
-			body = fields
-		}
-	}
-	if body == "" {
-		return fmt.Sprintf("%s  %-10s  %s", ts, src, lvl)
-	}
-	return fmt.Sprintf("%s  %-10s  %-5s  %s", ts, src, lvl, body)
-}
-
-func formatSessionLogTime(raw string, loc *time.Location) string {
-	if raw == "" {
-		return "--:--:--"
-	}
-	t, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		return "--:--:--"
-	}
-	if loc == nil {
-		loc = time.UTC
-	}
-	return t.In(loc).Format("15:04:05")
-}
-
-func formatSessionLogFields(fields map[string]string) string {
-	if len(fields) == 0 {
-		return ""
-	}
-	keys := slices.Sorted(maps.Keys(fields))
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		ck := CleanText(strings.TrimSpace(k), 64)
-		if ck == "" {
-			continue
-		}
-		cv := CleanText(fields[k], 256)
-		if strings.ContainsAny(cv, " \t=\"") || cv == "" {
-			cv = strconv.Quote(cv)
-		}
-		parts = append(parts, ck+"="+cv)
-	}
-	return strings.Join(parts, " ")
 }

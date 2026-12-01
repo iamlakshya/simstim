@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/feed"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
@@ -84,7 +85,7 @@ func InstallFeed(args api.FeedInstallArgs) (api.FeedInstallResult, error) {
 	if gotHex != normHex {
 		return api.FeedInstallResult{}, UserError("digest_mismatch", fmt.Sprintf("malicious-package feed SHA-256 mismatch (got %s, want %s)", gotHex[:12], normHex[:12]), "Retry `host upgrade --feed`.")
 	}
-	doc, err := api.ParseFeedBytes(raw)
+	doc, err := feed.ParseBytes(raw)
 	if err != nil {
 		return api.FeedInstallResult{}, UserError("bad_request", fmt.Sprintf("malicious-package feed is invalid: %v", err), "Retry `host upgrade --feed`.")
 	}

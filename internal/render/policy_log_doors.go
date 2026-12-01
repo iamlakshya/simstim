@@ -1,11 +1,13 @@
-package api
+package render
 
 import (
 	"fmt"
 	"strings"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
-func formatPullLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatPullLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	if ev == "pulled" {
 		summary := ""
 		if d != nil && len(d.Repos) > 0 {
@@ -38,7 +40,7 @@ func formatPullLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: "pull", Summary: strings.Join(parts, "  ")}
 }
 
-func formatPortLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatPortLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action, warn := cleanLogVal(strings.TrimPrefix(ev, "port_")), false
 	if action == "refused" {
 		action, warn = "refuse", true
@@ -58,7 +60,7 @@ func formatPortLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: action, Summary: strings.Join(parts, "  "), Warn: warn}
 }
 
-func formatSSHLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatSSHLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action := "sign"
 	switch ev {
 	case "ssh_key_armed":
@@ -88,7 +90,7 @@ func formatSSHLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: action, Summary: strings.Join(parts, "  ")}
 }
 
-func formatSecretLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatSecretLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	if ev == "decoy" {
 		summary := ""
 		if d != nil {
@@ -128,7 +130,7 @@ func formatSecretLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: "armed", Summary: summary}
 }
 
-func formatExecLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatExecLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	switch ev {
 	case "exec", "exec_open":
 		cmd := ""
@@ -151,7 +153,7 @@ func formatExecLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	}
 }
 
-func formatSFTPLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatSFTPLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	if ev == "upload" {
 		file := ""
 		if d != nil {
@@ -162,7 +164,7 @@ func formatSFTPLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: "open"}
 }
 
-func formatWallPolicyLog(door, ev string, e PolicyLogEntry, d *PolicyLogDetail) PolicyLogFormatted {
+func formatWallPolicyLog(door, ev string, e api.PolicyLogEntry, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action, warn := wallAction(ev)
 	var parts []string
 	if e.Wall != "" {
@@ -225,7 +227,7 @@ func wallAction(ev string) (string, bool) {
 	}
 }
 
-func appendWallDetailParts(parts []string, ev string, d *PolicyLogDetail) []string {
+func appendWallDetailParts(parts []string, ev string, d *api.PolicyLogDetail) []string {
 	if d == nil {
 		return parts
 	}
@@ -250,7 +252,7 @@ func appendWallDetailParts(parts []string, ev string, d *PolicyLogDetail) []stri
 }
 
 func cleanLogVal(s string) string {
-	return CleanText(strings.TrimSpace(s), policyLogCleanMax)
+	return api.CleanText(strings.TrimSpace(s), policyLogCleanMax)
 }
 
 func formatPolicyLogBytes(b int64) string {

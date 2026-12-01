@@ -10,9 +10,9 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 // cells is the width of s in terminal cells, ignoring escape sequences.
@@ -152,7 +152,7 @@ func fmtSize(b int64) string {
 // fmtMemory is the memory line of a session: "6.1 of 8 GiB".
 func fmtMemory(cur, limit int64) string {
 	if cur > 0 {
-		return api.FormatMemoryUsage(cur, limit)
+		return render.FormatMemoryUsage(cur, limit)
 	}
 	if limit > 0 {
 		return "limit " + fmtSize(limit)

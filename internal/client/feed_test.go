@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/feed"
 )
 
 func buildTestOSVZip(t *testing.T, files map[string]string) []byte {
@@ -96,7 +96,7 @@ func TestSyncFeedDownloadsOnlyMALRecordsAndInstallsOnHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read installed feed: %v", err)
 	}
-	doc, err := api.ParseFeedBytes(raw)
+	doc, err := feed.ParseBytes(raw)
 	if err != nil {
 		t.Fatalf("ParseFeedBytes: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestSyncFeedAbortsOnMalformedMALEntryAndEnforcesBudgets(t *testing.T) {
 	}
 	if _, err := extractMALFromOSVZipWithBudget(zipPath, "npm", &feedExtractBudget{
 		maxRawBytes:     maxOSVTotalRawBytes,
-		maxDecodedBytes: api.MaxFeedDecodedBytes,
+		maxDecodedBytes: feed.MaxDecodedBytes,
 		maxRecords:      1,
 	}); err == nil || !strings.Contains(err.Error(), "record cap") {
 		t.Fatalf("record cap err = %v, want record cap error", err)

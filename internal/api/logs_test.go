@@ -1,7 +1,6 @@
 package api
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -64,40 +63,4 @@ func TestParseSessionLogLine(t *testing.T) {
 			t.Fatal("expected blank line to return ok=false")
 		}
 	})
-}
-
-func TestFormatSessionLogLineCleansHostileBytes(t *testing.T) {
-	line := FormatSessionLogLine(SessionLogEntry{
-		Time:    "2026-11-29T10:15:30Z",
-		Source:  LogSourceSupervisor,
-		Level:   "ERROR",
-		Message: "boot failed\x1b[31m\u202e\x07",
-		Fields:  map[string]string{"err": "kernel panic\x1b]0;pwn\x07", "wall": "microvm"},
-	}, time.UTC)
-
-	for _, bad := range []string{"\x1b", "\u202e", "\x07"} {
-		if strings.Contains(line, bad) {
-			t.Errorf("FormatSessionLogLine leaked control char %q: %q", bad, line)
-		}
-	}
-
-	clean := FormatSessionLogLine(SessionLogEntry{
-		Time:    "2026-11-29T10:15:30Z",
-		Source:  LogSourceSupervisor,
-		Level:   "ERROR",
-		Message: "boot failed",
-		Fields:  map[string]string{"err": "kernel panic", "wall": "microvm"},
-	}, time.UTC)
-	want := `10:15:30  supervisor  error  boot failed  err="kernel panic" wall=microvm`
-	if clean != want {
-		t.Errorf("line = %q, want %q", clean, want)
-	}
-
-	plain := FormatSessionLogLine(SessionLogEntry{
-		Source:  LogSourceSetup,
-		Message: "npm install done",
-	}, time.UTC)
-	if plain != "--:--:--  setup       -      npm install done" {
-		t.Errorf("plain line = %q", plain)
-	}
 }

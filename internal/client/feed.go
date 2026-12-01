@@ -20,6 +20,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/feed"
 )
 
 const (
@@ -42,7 +43,7 @@ type feedExtractBudget struct {
 func defaultFeedExtractBudget() *feedExtractBudget {
 	return &feedExtractBudget{
 		maxRawBytes:     maxOSVTotalRawBytes,
-		maxDecodedBytes: api.MaxFeedDecodedBytes,
+		maxDecodedBytes: feed.MaxDecodedBytes,
 		maxRecords:      maxFeedRecords,
 	}
 }
@@ -164,7 +165,7 @@ func SyncFeed(ctx context.Context, conn *Conn, opts SyncFeedOptions) (api.FeedIn
 		GeneratedAt: nowFn().UTC(),
 		Records:     allRecords,
 	}
-	gz, err := api.EncodeFeedGzip(doc)
+	gz, err := feed.EncodeGzip(doc)
 	if err != nil {
 		return api.FeedInstallResult{}, feedUnavailableErr(conn.Host.Name, err)
 	}
@@ -320,9 +321,9 @@ func parseOSVZipEntry(f *zip.File, defaultEcosystem string, budget *feedExtractB
 }
 
 func buildOSVFeedRecord(id string, aff osvAffectedEntry, defaultEcosystem string) (api.FeedRecord, bool) {
-	eco := api.NormalizeFeedEcosystem(aff.Package.Ecosystem)
+	eco := feed.NormalizeEcosystem(aff.Package.Ecosystem)
 	if eco == "" {
-		eco = api.NormalizeFeedEcosystem(defaultEcosystem)
+		eco = feed.NormalizeEcosystem(defaultEcosystem)
 	}
 	name := strings.TrimSpace(aff.Package.Name)
 	if eco == "" || name == "" {

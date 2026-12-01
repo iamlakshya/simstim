@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 const (
@@ -154,7 +155,7 @@ func writeMirrorHomeStage(tmpDir string, files []api.HomeFile) error {
 		if err != nil {
 			return mirrorPathError(err)
 		}
-		data, err := api.SanitizeMirrorHomeFileData(clean, f.Data)
+		data, err := sandbox.SanitizeMirrorHomeFileData(clean, f.Data)
 		if err != nil {
 			return mirrorPathError(err)
 		}

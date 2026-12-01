@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 type savedImagesMsg struct{ index client.SavedImageIndex }
@@ -58,7 +59,7 @@ func (m *Model) sessionDetail(h *hostConn, s client.Session, cw int, withHost bo
 		// After the agent ends, what the session's unit holds is not the
 		// agent's: the holder, any process the agent left, and page cache.
 		mem = fmtMemory(s.MemoryCurrent, s.MemoryMax)
-		if c := api.FormatCPUPercent(s.CPUPercent); c != "" {
+		if c := render.FormatCPUPercent(s.CPUPercent); c != "" {
 			cpu = "CPU " + c
 		}
 	}

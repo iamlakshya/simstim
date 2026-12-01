@@ -1,4 +1,6 @@
-package api
+// Package render formats wire types from internal/api into terminal-safe human
+// display strings shared by the CLI and launcher.
+package render
 
 import (
 	"fmt"
@@ -6,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const policyLogCleanMax = 256
@@ -21,13 +25,13 @@ type PolicyLogFormatted struct {
 
 // FormatPolicyLog converts e into cleaned, human-readable door, action and
 // summary fields.
-func FormatPolicyLog(e PolicyLogEntry) PolicyLogFormatted {
-	door := CleanText(PolicyLogEntryDoor(e), 12)
+func FormatPolicyLog(e api.PolicyLogEntry) PolicyLogFormatted {
+	door := api.CleanText(api.PolicyLogEntryDoor(e), 12)
 	if door == "" {
 		door = "wall"
 	}
 	ev := strings.ToLower(strings.TrimSpace(e.Event))
-	d := ParsePolicyLogDetail(e)
+	d := api.ParsePolicyLogDetail(e)
 
 	switch {
 	case ev == "egress" && d != nil:
@@ -56,8 +60,8 @@ func FormatPolicyLog(e PolicyLogEntry) PolicyLogFormatted {
 }
 
 // FormatPolicyLogLine formats e as one aligned plain-text line in loc.
-func FormatPolicyLogLine(e PolicyLogEntry, loc *time.Location) string {
-	ts := FormatPolicyLogTime(e.Time, loc)
+func FormatPolicyLogLine(e api.PolicyLogEntry, loc *time.Location) string {
+	ts := FormatLogTime(e.Time, loc)
 	p := FormatPolicyLog(e)
 	if p.Summary == "" {
 		return fmt.Sprintf("%s  %-6s  %s", ts, p.Door, p.Action)
@@ -65,9 +69,9 @@ func FormatPolicyLogLine(e PolicyLogEntry, loc *time.Location) string {
 	return fmt.Sprintf("%s  %-6s  %-7s  %s", ts, p.Door, p.Action, p.Summary)
 }
 
-// FormatPolicyLogTime formats an audit entry's RFC 3339 timestamp as HH:MM:SS
-// in loc, or "--:--:--" when missing or invalid.
-func FormatPolicyLogTime(raw string, loc *time.Location) string {
+// FormatLogTime formats an RFC 3339 log timestamp as HH:MM:SS in loc, or
+// "--:--:--" when missing or invalid. Shared by policy logs and session logs.
+func FormatLogTime(raw string, loc *time.Location) string {
 	if raw == "" {
 		return "--:--:--"
 	}
@@ -81,7 +85,7 @@ func FormatPolicyLogTime(raw string, loc *time.Location) string {
 	return t.In(loc).Format("15:04:05")
 }
 
-func formatEgressPolicyLog(door string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatEgressPolicyLog(door string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action, warn := egressAction(d)
 	if d.Rule == "secret_minted" {
 		return formatSecretMintedLog(door, d)
@@ -114,7 +118,7 @@ func formatEgressPolicyLog(door string, d *PolicyLogDetail) PolicyLogFormatted {
 	}
 }
 
-func egressAction(d *PolicyLogDetail) (string, bool) {
+func egressAction(d *api.PolicyLogDetail) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(d.Decision)) {
 	case "allow", "allow-unknown":
 		return "allow", false
@@ -130,7 +134,7 @@ func egressAction(d *PolicyLogDetail) (string, bool) {
 	}
 }
 
-func formatEgressTarget(d *PolicyLogDetail) string {
+func formatEgressTarget(d *api.PolicyLogDetail) string {
 	host := cleanLogVal(d.Host)
 	if host == "" {
 		return ""
@@ -144,7 +148,7 @@ func formatEgressTarget(d *PolicyLogDetail) string {
 	return host
 }
 
-func formatEgressRequest(d *PolicyLogDetail) string {
+func formatEgressRequest(d *api.PolicyLogDetail) string {
 	method := cleanLogVal(d.Method)
 	path := cleanLogVal(d.Path)
 	switch {
@@ -159,7 +163,7 @@ func formatEgressRequest(d *PolicyLogDetail) string {
 	}
 }
 
-func formatPolicyLogTokens(d *PolicyLogDetail) string {
+func formatPolicyLogTokens(d *api.PolicyLogDetail) string {
 	if d.Tokens == nil || d.Tokens.TotalTokens <= 0 {
 		return ""
 	}
@@ -170,7 +174,7 @@ func formatPolicyLogTokens(d *PolicyLogDetail) string {
 	return fmt.Sprintf("%s%d tokens", prefix, d.Tokens.TotalTokens)
 }
 
-func appendEgressOutcome(parts []string, action string, d *PolicyLogDetail) []string {
+func appendEgressOutcome(parts []string, action string, d *api.PolicyLogDetail) []string {
 	reason := cleanLogVal(d.Reason)
 	rule := cleanLogVal(d.Rule)
 	if action == "deny" || action == "error" {
@@ -191,7 +195,7 @@ func appendEgressOutcome(parts []string, action string, d *PolicyLogDetail) []st
 	return parts
 }
 
-func formatSecretMintedLog(door string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatSecretMintedLog(door string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	noun := "tokens"
 	if d.Minted == 1 {
 		noun = "token"
@@ -209,7 +213,7 @@ func formatSecretMintedLog(door string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: "minted", Summary: strings.Join(parts, "  "), Warn: true}
 }
 
-func formatOAuthRefreshLog(door string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatOAuthRefreshLog(door string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	warn := strings.ToLower(d.Decision) != "allow"
 	action := "refresh"
 	if warn {
@@ -225,7 +229,7 @@ func formatOAuthRefreshLog(door string, d *PolicyLogDetail) PolicyLogFormatted {
 	return PolicyLogFormatted{Door: door, Action: action, Summary: strings.Join(parts, "  "), Warn: warn}
 }
 
-func formatLegacyEgressPolicyLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatLegacyEgressPolicyLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action, warn := "allow", false
 	switch ev {
 	case "egress_denied":
@@ -244,7 +248,7 @@ func formatLegacyEgressPolicyLog(door, ev string, d *PolicyLogDetail) PolicyLogF
 	return PolicyLogFormatted{Door: door, Action: action, Summary: summary, Warn: warn}
 }
 
-func formatPolicyRuleLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatPolicyRuleLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action, warn := "allow", false
 	switch ev {
 	case "policy_deny":
@@ -263,7 +267,7 @@ func formatPolicyRuleLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted
 	return PolicyLogFormatted{Door: door, Action: action, Summary: summary, Warn: warn}
 }
 
-func formatHoldLog(door, ev string, d *PolicyLogDetail) PolicyLogFormatted {
+func formatHoldLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 	action, warn := "refuse", true
 	if strings.HasPrefix(ev, "hold_") {
 		action = cleanLogVal(strings.TrimPrefix(ev, "hold_"))

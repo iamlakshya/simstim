@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // CollectAgentSettings reads the non-secret laptop settings declared in the
@@ -108,7 +109,7 @@ func (c *mirrorSettingsCollector) addFile(rel string) error {
 	if err != nil {
 		return fmt.Errorf("read mirrored setting %s: %w", clean, err)
 	}
-	data, err = api.SanitizeMirrorHomeFileData(clean, data)
+	data, err = sandbox.SanitizeMirrorHomeFileData(clean, data)
 	if err != nil {
 		return mirrorClientPathErr(err)
 	}

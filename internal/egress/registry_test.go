@@ -18,6 +18,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/feed"
 )
 
 type registryTestHarness struct {
@@ -535,7 +536,7 @@ func TestRegistryGateMaliciousFeedBuiltinAndOverlay(t *testing.T) {
 	}
 
 	// Host-installed gzipped feed overlay (StartArgs.FeedData) overrides the embedded feed.
-	gz, err := api.EncodeFeedGzip(api.FeedDocument{
+	gz, err := feed.EncodeGzip(api.FeedDocument{
 		Source:  "test",
 		Licence: "Apache-2.0",
 		Records: []api.FeedRecord{

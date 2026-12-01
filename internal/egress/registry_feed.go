@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/feed"
 )
 
 type feedKey struct {
@@ -59,7 +60,7 @@ func BuiltinFeedIndex() (*FeedIndex, error) {
 
 // LoadFeedIndex decodes raw JSON or gzipped JSON feed bytes into a FeedIndex.
 func LoadFeedIndex(raw []byte) (*FeedIndex, error) {
-	doc, err := api.ParseFeedBytes(raw)
+	doc, err := feed.ParseBytes(raw)
 	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
@@ -72,8 +73,8 @@ func BuildFeedIndex(doc api.FeedDocument) *FeedIndex {
 	count := 0
 	for _, rec := range doc.Records {
 		id := strings.TrimSpace(rec.ID)
-		eco := api.NormalizeFeedEcosystem(rec.Ecosystem)
-		pkg := api.NormalizeFeedPackage(eco, rec.Package)
+		eco := feed.NormalizeEcosystem(rec.Ecosystem)
+		pkg := feed.NormalizePackage(eco, rec.Package)
 		if id == "" || eco == "" || pkg == "" {
 			continue
 		}
@@ -114,8 +115,8 @@ func (f *FeedIndex) Lookup(ecosystem, pkg, version string) (malID string, found 
 	if f == nil || len(f.entries) == 0 {
 		return "", false
 	}
-	eco := api.NormalizeFeedEcosystem(ecosystem)
-	normPkg := api.NormalizeFeedPackage(eco, pkg)
+	eco := feed.NormalizeEcosystem(ecosystem)
+	normPkg := feed.NormalizePackage(eco, pkg)
 	normVer := normalizeFeedVersion(eco, version)
 	if eco == "" || normPkg == "" {
 		return "", false

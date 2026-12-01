@@ -5,7 +5,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/feed"
 )
 
 // PackageDownload describes a single package archive download extracted from
@@ -130,7 +130,7 @@ func parsePyPIDownload(canonPath string) (PackageDownload, bool) {
 		if len(parts) < 5 || parts[0] == "" || parts[1] == "" {
 			return PackageDownload{}, false
 		}
-		normName := api.NormalizePEP503(parts[0])
+		normName := feed.NormalizePEP503(parts[0])
 		if normName == "" {
 			return PackageDownload{}, false
 		}
@@ -158,7 +158,7 @@ func parsePyPIDownload(canonPath string) (PackageDownload, bool) {
 	if !ok {
 		return PackageDownload{}, false
 	}
-	normName := api.NormalizePEP503(rawName)
+	normName := feed.NormalizePEP503(rawName)
 	if normName == "" {
 		return PackageDownload{}, false
 	}

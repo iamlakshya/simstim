@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 // policyLogConn is the optional connection surface for reading a walled
@@ -194,8 +195,8 @@ func (p *policyLogSheet) renderBody(m *Model, cw int) []string {
 }
 
 func renderPolicyLogRow(e api.PolicyLogEntry, cw int) string {
-	ts := api.FormatPolicyLogTime(e.Time, time.Local)
-	p := api.FormatPolicyLog(e)
+	ts := render.FormatLogTime(e.Time, time.Local)
+	p := render.FormatPolicyLog(e)
 	evSt := sBold
 	if p.Warn {
 		evSt = sWarning
