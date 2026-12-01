@@ -12,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
@@ -51,13 +52,13 @@ func TestAWordOfAnIDsFormIsAnID(t *testing.T) {
 	}
 	hosts := []client.Host{{Name: "box"}, {Name: "nuc"}}
 	lists := map[string][]client.Session{"box": list, "nuc": {{ID: "n2n2n2n2", Name: "qqqq2345"}, {ID: "n3n3n3n3", Name: "frontend"}}}
-	if m := matchesOf(hosts, lists, "qqqq2345"); len(m) != 0 {
+	if m := engine.MatchBareSessions(hosts, lists, "qqqq2345"); len(m) != 0 {
 		t.Errorf("a word of an ID's form matched names: %+v", m)
 	}
-	if m := matchesOf(hosts, lists, "abcd2345"); len(m) != 1 || m[0].s.ID != "abcd2345" {
+	if m := engine.MatchBareSessions(hosts, lists, "abcd2345"); len(m) != 1 || m[0].Sess.ID != "abcd2345" {
 		t.Errorf("a word of an ID's form matched %+v", m)
 	}
-	if m := matchesOf(hosts, lists, "frontend"); len(m) != 2 {
+	if m := engine.MatchBareSessions(hosts, lists, "frontend"); len(m) != 2 {
 		t.Errorf("a name of 8 letters matched %+v", m)
 	}
 	text, code = reportOf(noSessionNamed("qqqq2345", lists))

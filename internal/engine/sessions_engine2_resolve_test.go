@@ -139,7 +139,30 @@ func TestOpenBareSessionBoundsConcurrencySortsDeterministicallyAndSurfacesFailur
 			t.Fatalf("single match with partial failure = %#v, want session_unsure", err)
 		}
 		if !strings.Contains(ee.Try.FormatCLI(), "alpha/abcd2345") {
-			t.Fatalf("Try = %q, want qualified address alpha/abcd2345", ee.Try.FormatCLI())
+			t.Fatalf("Try = %q, want alpha/abcd2345", ee.Try.FormatCLI())
+		}
+	})
+
+	t.Run("bare lookup prefers ID over name on the same host", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{{Name: "alpha", SSH: "alpha"}}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, _ client.Host, _ bool) (SessionConn, error) {
+				return &stubConn{sessions: []client.Session{
+					{ID: "app", Name: "other", Alive: true},
+					{ID: "zzzz9999", Name: "app", Alive: true},
+				}}, nil
+			},
+		})
+		res, err := eng.ShowSession(context.Background(), ShowSessionRequest{Session: "app"})
+		if err != nil {
+			t.Fatalf("ShowSession(app) = %v, want ID match to win over same-host name", err)
+		}
+		if res.Session.ID != "app" {
+			t.Fatalf("ShowSession(app).ID = %q, want app", res.Session.ID)
 		}
 	})
 }

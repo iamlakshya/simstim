@@ -7,7 +7,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
@@ -28,7 +27,7 @@ func configCmd() *cobra.Command {
 			"  " + brand.Name + " config keymap --json",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s := client.LoadSettings()
+			s := storeOf(cmd).LoadSettings()
 			if _, ok := s.Keymap["session: preview"]; ok {
 				warnOld(cmd, oldKeymapPreview)
 			}
@@ -54,7 +53,7 @@ func configCmd() *cobra.Command {
 		Example: "  " + brand.Name + " config path\n  " + brand.Name + " config path --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dir := client.ConfigDir()
+			dir := storeOf(cmd).ConfigDir()
 			if pathJSON {
 				return printJSONCmd(cmd, mapConfigPathResult(dir))
 			}

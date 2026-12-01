@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -13,20 +12,14 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // Addresses (docs/contributing/cli-spec.md 9.2). An address names a
 // session in one of three forms: <host>/<session>, <session> alone, or -,
-// the session last attached to. The session part is a session's ID or its
-// name. A word of the form of an ID that the helper makes, 8 characters of
-// api.SessionIDAlphabet with a digit, is always an ID and never a name: no
-// name may have that form, so an address with it means one session. A bare
-// word is always a session, also when a host has that name.
-//
-// The session cache only helps to find which host to ask. What a command
-// acts on is decided by that host's own list, when the command dials it,
-// from the word that the user typed: a session renamed since the cache saw
-// it is not found, and a new session of that name is found.
+// the session last attached to. Parsing, bare-name lookup and session
+// matching live in internal/engine (decision 0066); this file adapts those
+// results to CLI suggestions, warnings and live-list verification.
 
 // staleAfter is the age after which an address without a host re-queries hosts (C-3).
 const staleAfter = 60 * time.Second
@@ -48,26 +41,53 @@ type address struct {
 	gone string
 }
 
-// resolveAddress reads word, an address. An address without a host learns
-// from the session cache which host to ask. strict is for a command that
-// deletes: an address without a host then fails when a host did not
-// answer, because that host may have a session of the same name.
+// resolveAddress reads word, an address, through the shared engine resolver.
+// An address without a host consults the session cache before re-querying
+// hosts. strict is for a command that deletes: an address without a host then
+// fails when a host did not answer, because that host may have a session of
+// the same name.
 func resolveAddress(cmd *cobra.Command, word string, strict bool) (address, error) {
-	switch {
-	case word == "-":
-		return lastAddress()
-	case word == "" || strings.Contains(word, "/"):
-		hn, ref, err := client.SplitTarget(word)
-		if err != nil {
-			return address{}, err
-		}
-		h, err := client.FindHost(hn)
-		if err != nil {
-			return address{}, err
-		}
-		return address{host: h, ref: ref}, nil
+	ctx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		ctx = cmd.Context()
 	}
-	return lookupBare(cmd, word, strict)
+	res, err := appFrom(cmd).engine.ResolveSessionAddress(ctx, word, engine.ResolveSessionOptions{
+		UseCache: true,
+		CacheTTL: staleAfter,
+		Strict:   strict,
+		ListHosts: func(lctx context.Context, hosts []client.Host) []engine.HostLookupResult {
+			raw := listAll(lctx, hosts)
+			out := make([]engine.HostLookupResult, len(raw))
+			for i, r := range raw {
+				out[i] = engine.HostLookupResult{
+					Host:     r.Host,
+					Sessions: r.Sessions,
+					At:       r.at,
+					Err:      r.err,
+				}
+			}
+			return out
+		},
+	})
+	if err != nil {
+		var bareErr *engine.BareSessionResolutionError
+		if errors.As(err, &bareErr) {
+			return address{}, formatBareResolutionError(cmd, bareErr)
+		}
+		return address{}, err
+	}
+	if len(res.Unanswered) > 0 {
+		note(cmd, "hosts_unreached", fmt.Sprintf("%s did not answer, so %s as last seen.", joinAnd(res.Unanswered), plural(len(res.Unanswered), "its sessions are", "their sessions are")))
+	}
+	a := address{host: res.Host, ref: res.Ref, byID: res.ByID}
+	if res.ByID {
+		name := res.LastName
+		if name == "" {
+			name = "the session"
+		}
+		a.gone = fmt.Sprintf("the last session, %s on %s, is gone", shown(name), shown(res.Host.Name))
+	}
+	return a, nil
 }
 
 // sessionArg is the address that the command line names, or, with none,
@@ -79,160 +99,21 @@ func sessionArg(cmd *cobra.Command, args []string, strict bool) (address, error)
 	return pickSession(cmd, "<host>/<session>")
 }
 
-// lastAddress is the address "-": the session last attached to. Only a
-// host that is no longer saved changes the error. Any other, such as a
-// hosts.toml that does not decode, stays as it is.
-func lastAddress() (address, error) {
-	last, ok := client.LoadLast()
-	if !ok {
-		return address{}, &client.UserError{Msg: "no session has been attached yet", Hint: brand.Name + " ls", Code: "no_last_session", Kind: client.KindNotFound}
-	}
-	h, err := client.FindHost(last.Host)
-	var unknown *client.UnknownNameError
-	switch {
-	case errors.As(err, &unknown):
-		return address{}, &client.UserError{Msg: fmt.Sprintf("the last session was on %q, which is no longer a saved host", last.Host),
-			Hint: brand.Name + " ls", Code: "host_not_found", Kind: client.KindNotFound}
-	case err != nil:
-		return address{}, err
-	}
-	name := last.Name
-	if name == "" {
-		name = "the session"
-	}
-	return address{host: h, ref: last.ID, byID: true, gone: fmt.Sprintf("the last session, %s on %s, is gone", shown(name), shown(h.Name))}, nil
-}
-
-// match is a session that a bare word names.
-type match struct {
-	host client.Host
-	s    client.Session
-	byID bool
-}
-
-// full is the match's address as a person reads it: host/ID.
-func (m match) full() string { return m.host.Name + "/" + m.s.ID }
-
-// lookupBare finds the host of a session named without one (cli-spec 9.2,
-// question C-3). On each saved host the word matches a session's ID first,
-// then its name. Matches on one host give the host to ask, with the word
-// itself: that host's live list then finds the session, or finds two.
-// Matches on more than one host are a usage error that lists them.
-func lookupBare(cmd *cobra.Command, word string, strict bool) (address, error) {
-	hosts, err := client.LoadHosts()
-	if err != nil {
-		return address{}, err
-	}
-	if len(hosts) == 0 {
-		return address{}, &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
-	}
-	l := cachedLists(hosts)
-	l.ask(cmd.Context(), l.stale)
-	matches := matchesOf(hosts, l.lists, word)
-	if len(matches) == 0 {
-		// A list that the cache has just seen may lack a session made since:
-		// ask the hosts that it saved us asking.
-		l.ask(cmd.Context(), l.notAsked(hosts))
-		matches = matchesOf(hosts, l.lists, word)
-	}
-	oneHost := len(matches) > 0 && !slices.ContainsFunc(matches, func(m match) bool { return m.host.Name != matches[0].host.Name })
-	if oneHost && strict && len(l.unanswered) > 0 {
-		return address{}, unsureMatch(cmd, word, matches[0], l.unanswered)
-	}
-	if len(l.unanswered) > 0 {
-		note(cmd, "hosts_unreached", fmt.Sprintf("%s did not answer, so %s as last seen.", joinAnd(l.unanswered), plural(len(l.unanswered), "its sessions are", "their sessions are")))
-	}
-	switch {
-	case len(matches) == 0:
-		return address{}, noSessionNamed(word, l.lists)
-	case oneHost:
-		return address{host: matches[0].host, ref: word}, nil
-	}
-	return address{}, ambiguousMatches(cmd, word, matches)
-}
-
-// hostLists is each saved host's sessions, for a lookup: from the session
-// cache, and from the host itself when it was asked.
-type hostLists struct {
-	lists map[string][]client.Session
-	// stale holds the hosts whose cached list is missing, older than
-	// staleAfter, or from the future, as after the clock was set back.
-	stale []client.Host
-	// asked holds the hosts asked, and unanswered those that did not answer.
-	asked      map[string]bool
-	unanswered []string
-}
-
-// cachedLists is each host's list as the session cache has it.
-func cachedLists(hosts []client.Host) *hostLists {
-	cache := client.LoadSessionCache()
-	l := &hostLists{lists: map[string][]client.Session{}, asked: map[string]bool{}}
-	now := time.Now()
-	for _, h := range hosts {
-		l.lists[h.Name] = cache.Sessions[h.Name]
-		if seen, ok := cache.Seen[h.Name]; !ok || seen.After(now) || now.Sub(seen) > staleAfter {
-			l.stale = append(l.stale, h)
+func formatBareResolutionError(cmd *cobra.Command, err *engine.BareSessionResolutionError) error {
+	switch err.Kind {
+	case engine.BareResolutionUnsure:
+		return unsureMatch(cmd, err.Ref, err.Matches[0], err.Unanswered)
+	case engine.BareResolutionAmbiguous:
+		if len(err.Unanswered) > 0 {
+			note(cmd, "hosts_unreached", fmt.Sprintf("%s did not answer, so %s as last seen.", joinAnd(err.Unanswered), plural(len(err.Unanswered), "its sessions are", "their sessions are")))
 		}
-	}
-	return l
-}
-
-// ask asks hosts for their lists at once, without waking a stopped host,
-// within the time limit of ls, and writes the answers to the cache. A host
-// that does not answer keeps its cached list, whatever its age.
-func (l *hostLists) ask(ctx context.Context, hosts []client.Host) {
-	if len(hosts) == 0 {
-		return
-	}
-	results := listAll(ctx, hosts)
-	rememberLists(results)
-	for _, r := range results {
-		l.asked[r.Host] = true
-		if r.err != nil {
-			if !slices.Contains(l.unanswered, r.Host) {
-				l.unanswered = append(l.unanswered, r.Host)
-			}
-			continue
+		return ambiguousMatches(cmd, err.Ref, err.Matches)
+	default:
+		if len(err.Unanswered) > 0 {
+			note(cmd, "hosts_unreached", fmt.Sprintf("%s did not answer, so %s as last seen.", joinAnd(err.Unanswered), plural(len(err.Unanswered), "its sessions are", "their sessions are")))
 		}
-		l.lists[r.Host] = r.Sessions
+		return noSessionNamed(err.Ref, err.Lists)
 	}
-}
-
-// notAsked is the hosts that l has not asked.
-func (l *hostLists) notAsked(hosts []client.Host) []client.Host {
-	var out []client.Host
-	for _, h := range hosts {
-		if !l.asked[h.Name] {
-			out = append(out, h)
-		}
-	}
-	return out
-}
-
-// matchesOf is the sessions that word names on hosts. On each host, the
-// sessions with that ID win over those with that name, and a word that
-// looks like an ID matches IDs alone. Then the hosts' matches add up, so
-// an ID on one host and a name on another are two.
-func matchesOf(hosts []client.Host, lists map[string][]client.Session, word string) []match {
-	idOnly := api.LooksLikeID(word)
-	var all []match
-	for _, h := range hosts {
-		var ids, names []match
-		for _, s := range lists[h.Name] {
-			switch {
-			case word == s.ID:
-				ids = append(ids, match{h, s, true})
-			case word == s.Name && !idOnly:
-				names = append(names, match{h, s, false})
-			}
-		}
-		if len(ids) > 0 {
-			all = append(all, ids...)
-		} else {
-			all = append(all, names...)
-		}
-	}
-	return all
 }
 
 // noSessionNamed is the error of a bare word that names no session, with
@@ -275,14 +156,14 @@ func suggestSessions(word string, lists map[string][]client.Session) (addrs, lab
 
 // ambiguousMatches is the error of a bare word that names more than one
 // session. It lists each full address, and the Try: line holds the first.
-func ambiguousMatches(cmd *cobra.Command, word string, matches []match) error {
+func ambiguousMatches(cmd *cobra.Command, word string, matches []engine.BareSessionMatch) error {
 	addrs := make([]string, len(matches))
 	hosts := map[string]bool{}
 	ids := 0
 	for i, m := range matches {
-		addrs[i] = m.full()
-		hosts[m.host.Name] = true
-		if m.byID {
+		addrs[i] = m.Host.Name + "/" + m.Sess.ID
+		hosts[m.Host.Name] = true
+		if m.ByID {
 			ids++
 		}
 	}
@@ -295,11 +176,11 @@ func ambiguousMatches(cmd *cobra.Command, word string, matches []match) error {
 	}
 	where := ""
 	if len(hosts) == 1 {
-		where = " on " + matches[0].host.Name
+		where = " on " + matches[0].Host.Name
 	}
 	return &client.UserError{
 		Msg:  fmt.Sprintf("%d sessions %s %q%s: %s", len(matches), what, word, where, strings.Join(addrs, ", ")),
-		Hint: tryAddress(cmd, matches[0].host.Name, matches[0].s.ID), Code: "session_ambiguous", Kind: client.KindUsage,
+		Hint: tryAddress(cmd, matches[0].Host.Name, matches[0].Sess.ID), Code: "session_ambiguous", Kind: client.KindUsage,
 	}
 }
 
@@ -308,11 +189,11 @@ func ambiguousMatches(cmd *cobra.Command, word string, matches []match) error {
 // have a session of the same name. When it is the match's own host, its
 // list may be out of date. The Try: line holds the session's host and ID,
 // which mean that session alone.
-func unsureMatch(cmd *cobra.Command, word string, m match, unanswered []string) error {
+func unsureMatch(cmd *cobra.Command, word string, m engine.BareSessionMatch, unanswered []string) error {
 	var others []string
 	own := false
 	for _, h := range unanswered {
-		if h == m.host.Name {
+		if h == m.Host.Name {
 			own = true
 		} else {
 			others = append(others, h)
@@ -325,46 +206,15 @@ func unsureMatch(cmd *cobra.Command, word string, m match, unanswered []string) 
 	var msg string
 	switch {
 	case own && len(others) == 0:
-		msg = fmt.Sprintf("%q is on %s as last seen, but %s did not answer, so its list may be out of date", word, m.host.Name, m.host.Name)
+		msg = fmt.Sprintf("%q is on %s as last seen, but %s did not answer, so its list may be out of date", word, m.Host.Name, m.Host.Name)
 	case own:
 		msg = fmt.Sprintf("%q is on %s as last seen, but %s did not answer, so the list may be out of date, and another host may have a session of that %s",
-			word, m.host.Name, joinAnd(unanswered), that)
+			word, m.Host.Name, joinAnd(unanswered), that)
 	default:
 		msg = fmt.Sprintf("%q is on %s, but %s did not answer, so %s may have a session of that %s too",
-			word, m.host.Name, joinAnd(others), plural(len(others), "it", "they"), that)
+			word, m.Host.Name, joinAnd(others), plural(len(others), "it", "they"), that)
 	}
-	return &client.UserError{Msg: msg, Hint: tryAddress(cmd, m.host.Name, m.s.ID), Code: "session_unsure", Kind: client.KindUsage}
-}
-
-// oldCommands holds the new form of each old command of cli-spec 3.2: its
-// new name, and the flags that give the old meaning.
-var oldCommands = map[string][]string{"kill": {"rm", "-y"}, "flip": {"attach"}}
-
-// newForm is line, the command line of cmd, in the new form of an old
-// command (cli-spec 3.2): kill becomes rm -y, and flip becomes attach. The
-// flags go before any "--" that ends the flags. Any other line stays as it
-// is.
-func newForm(cmd *cobra.Command, line []string) []string {
-	form, ok := oldCommands[cmd.Name()]
-	if !ok || cmd.Parent() != cmd.Root() {
-		return line
-	}
-	at := plain(cmd, line)
-	if len(at) == 0 {
-		return line
-	}
-	out := slices.Clone(line)
-	out[at[0]] = form[0]
-	return slices.Insert(out, flagsAt(cmd, out), form[1:]...)
-}
-
-// newPath is cmd's path without the product's name, in its new form when
-// cmd is an old command: "rm -y" for kill.
-func newPath(cmd *cobra.Command) string {
-	if form, ok := oldCommands[cmd.Name()]; ok && cmd.Parent() == cmd.Root() {
-		return strings.Join(form, " ")
-	}
-	return shortPath(cmd)
+	return &client.UserError{Msg: msg, Hint: tryAddress(cmd, m.Host.Name, m.Sess.ID), Code: "session_unsure", Kind: client.KindUsage}
 }
 
 // found is the session that an address names, on its host.
@@ -393,7 +243,7 @@ func (a address) open(ctx context.Context, cmd *cobra.Command, fn func(context.C
 	if err != nil {
 		return err
 	}
-	client.RememberLists(map[string]client.HostList{a.host.Name: {Sessions: list, At: time.Now()}})
+	storeOf(cmd).RememberLists(map[string]client.HostList{a.host.Name: {Sessions: list, At: time.Now()}})
 	s, err := a.find(cmd, list) //nolint:contextcheck // its Try: line parses a command line, which builds the command tree and runs nothing
 	if err != nil {
 		return err
@@ -443,28 +293,17 @@ func withSession(cmd *cobra.Command, word string, fn func(context.Context, clien
 	})
 }
 
-// findIn finds a session of host in list by its ID, or by its name when no
-// session has that ID. A word that looks like an ID finds an ID alone,
-// never a name. A name that two sessions share is a usage error, with the
-// address of each by ID. A word that names none is not found, and the
-// error repeats only that word, with the sessions that it may mean, by ID.
+// findIn finds a session of host in list using the shared api.MatchSession
+// rule and formats CLI-specific suggestions and Try hints when not found or
+// ambiguous.
 func findIn(cmd *cobra.Command, list []client.Session, ref, host string) (*client.Session, error) {
-	idOnly := api.LooksLikeID(ref)
-	var byName []client.Session
-	for _, s := range list {
-		if s.ID == ref {
-			return &s, nil
-		}
-		if s.Name == ref && !idOnly {
-			byName = append(byName, s)
-		}
+	matched, byName, ok := api.MatchSession(list, ref)
+	if ok {
+		return &matched, nil
 	}
-	switch len(byName) {
-	case 1:
-		return &byName[0], nil
-	case 0:
+	if len(byName) == 0 {
 		msg := fmt.Sprintf("no session %q on %s", ref, host)
-		if idOnly {
+		if api.LooksLikeID(ref) {
 			msg = fmt.Sprintf("no session has the ID %q on %s", ref, host)
 		}
 		addrs, labels := suggestSessions(ref, map[string][]client.Session{host: list})
@@ -473,28 +312,9 @@ func findIn(cmd *cobra.Command, list []client.Session, ref, host string) (*clien
 			suggestions: addrs, labels: labels,
 		}
 	}
-	addrs := make([]string, len(byName))
-	for i, s := range byName {
-		addrs[i] = host + "/" + s.ID
-	}
+	addrs := api.SessionAddresses(host, byName)
 	return nil, &client.UserError{
 		Msg:  fmt.Sprintf("%d sessions are named %q on %s: %s", len(byName), ref, host, strings.Join(addrs, ", ")),
 		Hint: tryAddress(cmd, host, byName[0].ID), Code: "session_ambiguous", Kind: client.KindUsage,
 	}
-}
-
-// joinAnd joins words as a sentence does: "a", "a and b", "a, b and c".
-func joinAnd(words []string) string {
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
-}
-
-// plural is one when n is 1, and many otherwise.
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }

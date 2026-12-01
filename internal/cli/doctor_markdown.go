@@ -87,7 +87,7 @@ func runDoctorMarkdown(cmd *cobra.Command, hostName string) error {
 		Fixes:      client.LocalFixes(false, nil),
 	}
 	if hostName != "" {
-		h, err := client.FindHost(hostName)
+		h, err := storeOf(cmd).FindHost(hostName)
 		if err != nil {
 			return err
 		}

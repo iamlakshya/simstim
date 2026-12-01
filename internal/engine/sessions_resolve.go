@@ -23,8 +23,7 @@ type openedSession struct {
 }
 
 func (e *Engine) openSession(ctx context.Context, rawRef string, allowWake bool) (openedSession, error) {
-	ref := strings.TrimSpace(rawRef)
-	if ref == "" {
+	if strings.TrimSpace(rawRef) == "" {
 		return openedSession{}, &Error{
 			Code:    "missing_arg",
 			Kind:    client.KindUsage,
@@ -32,7 +31,12 @@ func (e *Engine) openSession(ctx context.Context, rawRef string, allowWake bool)
 			Try:     Try{Text: "Pass <host>/<session> or a unique session name."},
 		}
 	}
-	if ref == "-" {
+	parsed, err := ParseSessionAddress(rawRef)
+	if err != nil {
+		return openedSession{}, FromError(err)
+	}
+	switch parsed.Kind {
+	case SessionAddressLast:
 		last, ok := e.store.LoadLast()
 		if !ok || last.Host == "" || last.ID == "" {
 			return openedSession{}, &Error{
@@ -43,19 +47,11 @@ func (e *Engine) openSession(ctx context.Context, rawRef string, allowWake bool)
 			}
 		}
 		return e.openSessionOnHost(ctx, last.Host, last.ID, allowWake)
+	case SessionAddressExplicit:
+		return e.openSessionOnHost(ctx, parsed.Host, parsed.Ref, allowWake)
+	default:
+		return e.openBareSession(ctx, parsed.Ref, allowWake)
 	}
-	if hostName, sessRef, ok := strings.Cut(ref, "/"); ok {
-		if strings.TrimSpace(hostName) == "" || strings.TrimSpace(sessRef) == "" {
-			return openedSession{}, &Error{
-				Code:    "bad_address",
-				Kind:    client.KindUsage,
-				Message: fmt.Sprintf("%q is not a valid <host>/<session> address", ref),
-				Try:     Try{Text: "Pass <host>/<session>, for example my-vps/app."},
-			}
-		}
-		return e.openSessionOnHost(ctx, hostName, sessRef, allowWake)
-	}
-	return e.openBareSession(ctx, ref, allowWake)
 }
 
 func (e *Engine) openSessionOnHost(ctx context.Context, hostName, sessRef string, allowWake bool) (openedSession, error) {
@@ -127,12 +123,10 @@ func (e *Engine) findBareMatchesOnHost(ctx context.Context, host client.Host, re
 	if err != nil {
 		return nil, err
 	}
-	idOnly := api.LooksLikeID(ref)
-	var out []bareSessionMatch
-	for _, s := range list {
-		if s.ID == ref || (!idOnly && s.Name == ref) {
-			out = append(out, bareSessionMatch{host: host, sess: s})
-		}
+	found := MatchBareSessions([]client.Host{host}, map[string][]client.Session{host.Name: list}, ref)
+	out := make([]bareSessionMatch, len(found))
+	for i, m := range found {
+		out[i] = bareSessionMatch{host: m.Host, sess: m.Sess}
 	}
 	return out, nil
 }

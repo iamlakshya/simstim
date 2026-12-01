@@ -13,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
@@ -300,7 +301,7 @@ func TestAddressOnTwoHosts(t *testing.T) {
 func TestAddressIDOnOneHostNameOnAnother(t *testing.T) {
 	hosts := []client.Host{{Name: "box"}, {Name: "nuc"}}
 	lists := map[string][]client.Session{"box": {{ID: "x1", Name: "a"}}, "nuc": {{ID: "n1", Name: "x1"}}}
-	got, code := reportOf(ambiguousMatches(nil, "x1", matchesOf(hosts, lists, "x1")))
+	got, code := reportOf(ambiguousMatches(nil, "x1", engine.MatchBareSessions(hosts, lists, "x1")))
 	if code != 2 || !strings.Contains(got, `2 sessions match "x1": box/x1, nuc/n1.`) {
 		t.Errorf("an ID of another form on box, and a name on nuc: exit %d\n%s", code, got)
 	}

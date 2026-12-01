@@ -78,7 +78,8 @@ func waitingTimestamp(s client.Session) time.Time {
 // returns the address of the session that has waited longest for input. When
 // hosts answer and none waits, it returns KindNotFound (exit code 3).
 func nextWaitingAddress(ctx context.Context) (address, error) {
-	hosts, err := client.LoadHosts()
+	st := client.StoreFromContext(ctx)
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return address{}, err
 	}
@@ -90,7 +91,7 @@ func nextWaitingAddress(ctx context.Context) (address, error) {
 		}
 	}
 	results := attachListAll(ctx, hosts)
-	rememberLists(results)
+	rememberListsOn(st, results)
 
 	answered := false
 	var firstErr error
@@ -115,7 +116,7 @@ func nextWaitingAddress(ctx context.Context) (address, error) {
 			Kind: client.KindNotFound,
 		}
 	}
-	h, err := client.FindHost(cand.Host)
+	h, err := st.FindHost(cand.Host)
 	if err != nil {
 		return address{}, err
 	}
@@ -134,7 +135,8 @@ func nextWaitingDetachLine(ctx context.Context, excludeHost, excludeID string) s
 	if ctx.Err() != nil {
 		return ""
 	}
-	hosts, err := client.LoadHosts()
+	st := client.StoreFromContext(ctx)
+	hosts, err := st.LoadHosts()
 	if err != nil || len(hosts) == 0 {
 		return ""
 	}
@@ -142,7 +144,7 @@ func nextWaitingDetachLine(ctx context.Context, excludeHost, excludeID string) s
 	defer cancel()
 
 	results := attachListAll(qctx, hosts)
-	rememberLists(results)
+	rememberListsOn(st, results)
 	cand, ok := pickLongestWaiting(results, excludeHost, excludeID)
 	if !ok {
 		return ""

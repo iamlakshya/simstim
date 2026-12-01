@@ -60,7 +60,7 @@ func runBundle(cmd *cobra.Command, args []string, ssh bool) (*bundle.Result, err
 		if hn == "" || slash && ref == "" {
 			return nil, &client.UserError{Msg: fmt.Sprintf("%q is not a host or host/session", args[0]), Hint: brand.Name + " ls", Code: "bad_address", Kind: client.KindUsage}
 		}
-		h, err := client.FindHost(hn)
+		h, err := storeOf(cmd).FindHost(hn)
 		if err != nil {
 			return nil, err
 		}

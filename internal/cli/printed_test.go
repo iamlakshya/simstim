@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -187,13 +188,13 @@ func TestPrintedCommandsFindTheirSession(t *testing.T) {
 			}
 			// rm without a host, when a host did not answer.
 			for _, unanswered := range [][]string{{"nuc"}, {host}} {
-				m := match{host: client.Host{Name: host}, s: s}
+				m := engine.BareSessionMatch{Host: client.Host{Name: host}, Sess: s}
 				check("rm's unsure match", tryOf(t, unsureMatch(typed(t, "rm", s.Name, "-y"), s.Name, m, unanswered)))
 				check("kill's unsure match", tryOf(t, unsureMatch(typed(t, "kill", s.Name), s.Name, m, unanswered)))
 			}
 			// A word that names two sessions: the first is the one tried.
-			other := match{host: client.Host{Name: "nuc"}, s: client.Session{ID: "z7z7z7z7", Name: s.Name}}
-			check("an ambiguous word", tryOf(t, ambiguousMatches(typed(t, "attach", s.Name), s.Name, []match{{host: client.Host{Name: host}, s: s}, other})))
+			other := engine.BareSessionMatch{Host: client.Host{Name: "nuc"}, Sess: client.Session{ID: "z7z7z7z7", Name: s.Name}}
+			check("an ambiguous word", tryOf(t, ambiguousMatches(typed(t, "attach", s.Name), s.Name, []engine.BareSessionMatch{{Host: client.Host{Name: host}, Sess: s}, other})))
 			// The notes and the hints of commands that found it.
 			check("the debug command", sessionCommand(host, s.ID, "debug start"))
 			check("forward's hint", sessionCommand(host, s.ID, "forward", "3000"))

@@ -393,3 +393,71 @@ func TestRememberFolderSessionOrWarnReportsImmutableAddressOnError(t *testing.T)
 		t.Fatalf("rememberFolderSessionOrWarn stderr = %q, want Warning + box/abcd2345 + Try:", got)
 	}
 }
+
+func TestAddressResolutionAndCompletionsUseInjectedStoreAndProviders(t *testing.T) {
+	hosttest.New(t) // default store has no host named "iso"
+	isoRoot := t.TempDir()
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(isoRoot, "config"),
+		CacheDir:  filepath.Join(isoRoot, "cache"),
+		StateDir:  filepath.Join(isoRoot, "state"),
+		HomeDir:   isoRoot,
+	})
+	tr := &clienttest.Transport{Sessions: []client.Session{{ID: "abcd2345", Name: "s1", Alive: true}}}
+	m := clienttest.NewMachine(client.MachineRunning, tr)
+	if err := isoStore.SaveHosts(context.Background(), []client.Host{{
+		Name:    "iso",
+		Machine: &client.Machine{Provider: "iso-prov", ID: "iso-1"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(engine.Deps{
+		Store:     isoStore,
+		Providers: []provider.Provider{isolatedProvider{name: "iso-prov", m: m}},
+	}, localSessionHooks{})
+
+	cmd := Root()
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetContext(withIO(withApp(context.Background(), a), &IOStreams{
+		In:     strings.NewReader(""),
+		Out:    &out,
+		ErrOut: &errOut,
+	}))
+
+	// Trimmed whitespace and injected Store work identically to engine.
+	addr, err := resolveAddress(cmd, " iso/s1 ", false)
+	if err != nil || addr.host.Name != "iso" || addr.ref != "s1" {
+		t.Fatalf("resolveAddress(iso/s1) = (%+v, %v), want host=iso ref=s1", addr, err)
+	}
+	if _, _, _, err := resolveEventsTarget(cmd, []string{"iso/s1"}, false); err != nil {
+		t.Fatalf("resolveEventsTarget(iso/s1) with injected Store failed: %v", err)
+	}
+	hosts, _ := completeHosts(cmd, nil, "")
+	if len(hosts) != 1 || !strings.HasPrefix(hosts[0], "iso\t") {
+		t.Fatalf("completeHosts with injected Store = %v, want [iso...]", hosts)
+	}
+	provs, _ := completeProviders(cmd, nil, "")
+	if len(provs) != 1 || provs[0] != "iso-prov" {
+		t.Fatalf("completeProviders with injected Providers = %v, want [iso-prov]", provs)
+	}
+	h, err := agentHost(cmd, []string{"claude"}, "")
+	if err != nil || h.Name != "iso" {
+		t.Fatalf("agentHost with injected Store = (%+v, %v), want iso", h, err)
+	}
+	// config path uses storeOf(cmd).ConfigDir().
+	pathCmd, _, err := cmd.Find([]string{"config", "path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pathCmd.SetOut(&out)
+	pathCmd.SetErr(&errOut)
+	pathCmd.SetContext(cmd.Context())
+	if err := pathCmd.RunE(pathCmd, nil); err != nil {
+		t.Fatalf("config path: %v", err)
+	}
+	if !strings.Contains(out.String(), isoStore.ConfigDir()) {
+		t.Fatalf("config path output = %q, want %q", out.String(), isoStore.ConfigDir())
+	}
+}

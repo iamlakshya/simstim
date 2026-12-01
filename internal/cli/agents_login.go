@@ -161,7 +161,7 @@ func logIn(ctx context.Context, h client.Host, a agents.Agent, attachOK bool) er
 		return nil
 	}
 	// Both kinds of attach name the detach key of config.toml.
-	leave := fmt.Sprintf("Answer it there, or press %s to leave it running.", client.CleanLine(client.LoadSettings().Attach.DetachKey))
+	leave := fmt.Sprintf("Answer it there, or press %s to leave it running.", client.CleanLine(client.StoreFromContext(ctx).LoadSettings().Attach.DetachKey))
 	if running {
 		fmt.Fprintf(errOut, "The login of %s already runs in %s. Attaching to it. %s\n", a.Title, target, leave)
 	} else {

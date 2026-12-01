@@ -71,7 +71,7 @@ func completeEventsArg(cmd *cobra.Command, args []string, toComplete string) ([]
 		return completeSessions(cmd, args, toComplete)
 	}
 	hosts, _ := completeHosts(cmd, args, toComplete)
-	sessions := cachedSessionCompletions(toComplete, "")
+	sessions := cachedSessionCompletions(cmd, toComplete, "")
 	return append(hosts, sessions...), cobra.ShellCompDirectiveNoFileComp
 }
 

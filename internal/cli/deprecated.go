@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -174,6 +175,37 @@ func (o oldForm) end() (string, time.Time) {
 		panic("deprecated.go: release " + o.Version + " of " + o.Old + " has no day in releaseDays")
 	}
 	return twoReleasesAfter(o.Version), day.AddDate(1, 0, 0)
+}
+
+// oldCommands holds the new form of each old command of cli-spec 3.2: its
+// new name, and the flags that give the old meaning.
+var oldCommands = map[string][]string{"kill": {"rm", "-y"}, "flip": {"attach"}}
+
+// newForm is line, the command line of cmd, in the new form of an old
+// command (cli-spec 3.2): kill becomes rm -y, and flip becomes attach. The
+// flags go before any "--" that ends the flags. Any other line stays as it
+// is.
+func newForm(cmd *cobra.Command, line []string) []string {
+	form, ok := oldCommands[cmd.Name()]
+	if !ok || cmd.Parent() != cmd.Root() {
+		return line
+	}
+	at := plain(cmd, line)
+	if len(at) == 0 {
+		return line
+	}
+	out := slices.Clone(line)
+	out[at[0]] = form[0]
+	return slices.Insert(out, flagsAt(cmd, out), form[1:]...)
+}
+
+// newPath is cmd's path without the product's name, in its new form when
+// cmd is an old command: "rm -y" for kill.
+func newPath(cmd *cobra.Command) string {
+	if form, ok := oldCommands[cmd.Name()]; ok && cmd.Parent() == cmd.Root() {
+		return strings.Join(form, " ")
+	}
+	return shortPath(cmd)
 }
 
 // oldNamesOf lists the old names of the command c that still work, such

@@ -139,6 +139,35 @@ func findAgent(kind string, known []string) (agents.Agent, error) {
 	}
 }
 
+// selectSavedHost resolves a named host from st or picks the sole saved host.
+// wrapLookup decorates an UnknownNameError (for example with positional or flag
+// provenance) and manyErr builds the command-specific error when multiple hosts
+// are saved.
+func selectSavedHost(st *client.Store, name string, wrapLookup func(error) error, manyErr func([]string) error) (client.Host, error) {
+	if name != "" {
+		h, err := st.FindHost(name)
+		if err != nil && wrapLookup != nil {
+			return h, wrapLookup(err)
+		}
+		return h, err
+	}
+	hosts, err := st.LoadHosts()
+	if err != nil {
+		return client.Host{}, err
+	}
+	switch len(hosts) {
+	case 0:
+		return client.Host{}, &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
+	case 1:
+		return hosts[0], nil
+	}
+	names := make([]string, len(hosts))
+	for i, h := range hosts {
+		names[i] = h.Name
+	}
+	return client.Host{}, manyErr(names)
+}
+
 // agentHost is the host of agents install and agents login: the second
 // argument, --host, or the only saved host (cli-spec 12.1).
 func agentHost(cmd *cobra.Command, args []string, flag string) (client.Host, error) {
@@ -146,64 +175,47 @@ func agentHost(cmd *cobra.Command, args []string, flag string) (client.Host, err
 	if len(args) > 1 {
 		arg = args[1]
 	}
-	switch {
-	case arg != "" && flag != "" && arg != flag:
+	if arg != "" && flag != "" && arg != flag {
 		return client.Host{}, &client.UserError{
 			Msg:  fmt.Sprintf("%s got two hosts: %s, and %s with --host", shortPath(cmd), arg, flag),
 			Hint: "Name the host once: as the second word, or with --host.",
 			Code: "host_conflict",
 			Kind: client.KindUsage,
 		}
-	case arg != "":
-		h, err := client.FindHost(arg)
-		return h, fromArg(err, 1)
-	case flag != "":
-		h, err := client.FindHost(flag)
-		return h, fromFlag(err, "host")
 	}
-	hosts, err := client.LoadHosts()
-	if err != nil {
-		return client.Host{}, err
+	name, wrap := flag, func(err error) error { return fromFlag(err, "host") }
+	if arg != "" {
+		name, wrap = arg, func(err error) error { return fromArg(err, 1) }
 	}
-	switch len(hosts) {
-	case 0:
-		return client.Host{}, &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
-	case 1:
-		return hosts[0], nil
-	}
-	names := make([]string, len(hosts))
-	for i, h := range hosts {
-		names[i] = h.Name
-	}
-	return client.Host{}, &client.UserError{
-		Msg:  fmt.Sprintf("%s needs a host: you have %s", shortPath(cmd), strings.Join(names, ", ")),
-		Hint: withHostWord(cmd, args[0], names[0]),
-		Code: "host_needed",
-		Kind: client.KindUsage,
-	}
+	return selectSavedHost(storeOf(cmd), name, wrap, func(names []string) error {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("%s needs a host: you have %s", shortPath(cmd), strings.Join(names, ", ")),
+			Hint: withHostWord(cmd, args[0], names[0]),
+			Code: "host_needed",
+			Kind: client.KindUsage,
+		}
+	})
 }
 
-// pickHost is the named host, or the only one.
+// pickHost is the named host, or the only one, from the default store.
 func pickHost(name string) (client.Host, error) {
-	if name != "" {
-		h, err := client.FindHost(name)
-		return h, fromFlag(err, "host")
-	}
-	hosts, err := client.LoadHosts()
-	if err != nil {
-		return client.Host{}, err
-	}
-	switch len(hosts) {
-	case 0:
-		return client.Host{}, &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
-	case 1:
-		return hosts[0], nil
-	}
-	names := make([]string, len(hosts))
-	for i, h := range hosts {
-		names[i] = h.Name
-	}
-	return client.Host{}, &client.UserError{Msg: "which host? You have " + strings.Join(names, ", "), Hint: "Add --host <name>.", Code: "host_needed", Kind: client.KindUsage}
+	return pickHostFrom(client.DefaultStore(), name)
+}
+
+// pickHostCmd is the named host, or the only one, from cmd's store.
+func pickHostCmd(cmd *cobra.Command, name string) (client.Host, error) {
+	return pickHostFrom(storeOf(cmd), name)
+}
+
+func pickHostFrom(st *client.Store, name string) (client.Host, error) {
+	return selectSavedHost(st, name, func(err error) error { return fromFlag(err, "host") }, func(names []string) error {
+		return &client.UserError{
+			Msg:  "which host? You have " + strings.Join(names, ", "),
+			Hint: "Add --host <name>.",
+			Code: "host_needed",
+			Kind: client.KindUsage,
+		}
+	})
 }
 
 // fromArg says that the unknown name of err, if it has one, is the

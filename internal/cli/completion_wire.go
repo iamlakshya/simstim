@@ -386,7 +386,7 @@ func completeHostDefaultArg(cmd *cobra.Command, args []string, toComplete string
 }
 
 func completeHostsWithAuto(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	saved, err := client.LoadHosts()
+	saved, err := storeOf(cmd).LoadHosts()
 	if err != nil || len(saved) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -395,7 +395,7 @@ func completeHostsWithAuto(cmd *cobra.Command, args []string, toComplete string)
 	return append(auto, hosts...), dir
 }
 
-func completeNeedFlag(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func completeNeedFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	prefix := toComplete[:strings.LastIndex(toComplete, ",")+1]
 	seen := map[string]bool{}
 	for _, part := range strings.Split(prefix, ",") {
@@ -408,7 +408,7 @@ func completeNeedFlag(_ *cobra.Command, _ []string, toComplete string) ([]string
 		{val: "arch=arm64", desc: "Require an arm64 host"},
 		{val: "tier=shared", desc: "Include shared hosts in the pool"},
 	}
-	if hosts, err := client.LoadHosts(); err == nil {
+	if hosts, err := storeOf(cmd).LoadHosts(); err == nil {
 		featSeen := map[string]bool{}
 		for _, h := range hosts {
 			if h.Place == nil {

@@ -31,6 +31,10 @@ type hostSessions struct {
 // cache, each with the time when it arrived, so that the picker, the
 // launcher and bare session addresses read them at once.
 func rememberLists(results []hostSessions) {
+	rememberListsOn(client.DefaultStore(), results)
+}
+
+func rememberListsOn(st *client.Store, results []hostSessions) {
 	lists := map[string]client.HostList{}
 	for _, r := range results {
 		if r.err == nil {
@@ -41,7 +45,7 @@ func rememberLists(results []hostSessions) {
 			lists[r.Host] = client.HostList{Sessions: r.Sessions, At: at}
 		}
 	}
-	client.RememberLists(lists)
+	st.RememberLists(lists)
 }
 
 // listAll asks every host for its sessions concurrently, bounded to

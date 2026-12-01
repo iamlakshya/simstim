@@ -213,7 +213,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	if err != nil {
 		return nil, err
 	}
-	if maxBytes, err = cpMaxFor(h, maxBytes); err != nil {
+	if maxBytes, err = cpMaxFor(settings, h, maxBytes); err != nil {
 		return nil, err
 	}
 

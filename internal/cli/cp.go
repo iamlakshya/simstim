@@ -51,7 +51,7 @@ func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bo
 			Kind: client.KindUsage,
 		}
 	}
-	settings := client.LoadSettings()
+	settings := storeOf(cmd).LoadSettings()
 	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
 	if err != nil {
 		return err
@@ -70,15 +70,15 @@ func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bo
 		},
 	}
 	if srcRemote {
-		return runCPDirection(cmd, srcHost+"/"+srcSess, "from_session", args[0], args[1], srcPath, opt, asJSON)
+		return runCPDirection(cmd, settings, srcHost+"/"+srcSess, "from_session", args[0], args[1], srcPath, opt, asJSON)
 	}
-	return runCPDirection(cmd, dstHost+"/"+dstSess, "to_session", args[0], args[1], dstPath, opt, asJSON)
+	return runCPDirection(cmd, settings, dstHost+"/"+dstSess, "to_session", args[0], args[1], dstPath, opt, asJSON)
 }
 
-func runCPDirection(cmd *cobra.Command, target, direction, srcArg, dstArg, remotePath string, opt client.CopyOptions, asJSON bool) error {
+func runCPDirection(cmd *cobra.Command, settings client.Settings, target, direction, srcArg, dstArg, remotePath string, opt client.CopyOptions, asJSON bool) error {
 	return runCP(cmd, target, func(ctx context.Context, h client.Host, s *client.Session) error {
 		var err error
-		if opt.MaxBytes, err = cpMaxFor(h, opt.MaxBytes); err != nil {
+		if opt.MaxBytes, err = cpMaxFor(settings, h, opt.MaxBytes); err != nil {
 			return err
 		}
 		sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
@@ -109,8 +109,8 @@ func runCPDirection(cmd *cobra.Command, target, direction, srcArg, dstArg, remot
 // cpMaxFor returns the cp cap for h: the host's own sandbox size when one is
 // set, otherwise base. A size that does not parse is an error, so a broken
 // setting is never replaced by a default without a word.
-func cpMaxFor(h client.Host, base int64) (int64, error) {
-	sizes, err := client.ResolveSandboxSizes(client.LoadSettings(), h)
+func cpMaxFor(settings client.Settings, h client.Host, base int64) (int64, error) {
+	sizes, err := client.ResolveSandboxSizes(settings, h)
 	if err != nil {
 		return 0, err
 	}

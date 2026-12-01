@@ -33,7 +33,7 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 	if err != nil {
 		return nil, err
 	}
-	client.RememberLists(map[string]client.HostList{h.Name: {Sessions: list, At: time.Now()}})
+	storeOf(cmd).RememberLists(map[string]client.HostList{h.Name: {Sessions: list, At: time.Now()}})
 
 	s := byID(list, rec.SessionID)
 	if s == nil {

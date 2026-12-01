@@ -139,7 +139,7 @@ func runKeyTester(ctx context.Context, ios *IOStreams, asJSON bool) error {
 		return &client.UserError{Msg: "the key tester needs a terminal", Hint: "Run it from a terminal.", Code: "no_terminal", Kind: client.KindUsage}
 	}
 	fd := int(inFile.Fd())
-	s := client.LoadSettings()
+	s := client.StoreFromContext(ctx).LoadSettings()
 	dk, err := keys.Parse(s.Attach.DetachKey)
 	if err != nil {
 		return &client.UserError{Msg: "bad detach key: " + err.Error(), Hint: "Fix attach.detach_key in the config.", Code: "bad_config", Kind: client.KindUsage}

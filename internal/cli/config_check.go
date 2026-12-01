@@ -147,12 +147,12 @@ func formatSuggestions(sugg []string) string {
 func configSummary(errs, warns, files int) string {
 	var parts []string
 	if errs > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", errs, pluralWord(errs, "error", "errors")))
+		parts = append(parts, fmt.Sprintf("%d %s", errs, plural(errs, "error", "errors")))
 	}
 	if warns > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", warns, pluralWord(warns, "warning", "warnings")))
+		parts = append(parts, fmt.Sprintf("%d %s", warns, plural(warns, "warning", "warnings")))
 	}
-	return fmt.Sprintf("%s in %d %s.", strings.Join(parts, " and "), files, pluralWord(files, "file", "files"))
+	return fmt.Sprintf("%s in %d %s.", strings.Join(parts, " and "), files, plural(files, "file", "files"))
 }
 
 func configCheckTryHint(findings []configFinding, errFiles []string) string {
@@ -171,11 +171,4 @@ func configCheckTryHint(findings []configFinding, errFiles []string) string {
 		return fmt.Sprintf("fix the errors in %s and run %s config check", errFiles[0], brand.Name)
 	}
 	return fmt.Sprintf("fix the errors above and run %s config check", brand.Name)
-}
-
-func pluralWord(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }

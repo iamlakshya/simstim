@@ -60,7 +60,7 @@ func hostAlertsCmd() *cobra.Command {
 
 // withHost connects to a saved host and runs fn.
 func withHost(ctx context.Context, name string, fn func(context.Context, client.Host, *client.Conn) error) error {
-	h, err := client.FindHost(name)
+	h, err := client.StoreFromContext(ctx).FindHost(name)
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func alertsSetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			h, err := client.FindHost(args[0])
+			h, err := storeOf(cmd).FindHost(args[0])
 			if err != nil {
 				return err
 			}

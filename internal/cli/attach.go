@@ -40,12 +40,13 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 	if !ios.IsTerminal() {
 		return client.AttachResult{}, &client.UserError{Msg: "attach needs a terminal", Hint: "Run it from a terminal, not a pipe.", Code: "no_terminal", Kind: client.KindUsage}
 	}
-	client.RememberLast(h.Name, id, name)
+	st := client.StoreFromContext(ctx)
+	st.RememberLast(h.Name, id, name)
 	rawName := name
 	// The name comes from the host: it is cleaned before it is drawn. The
 	// session's own bytes pass as they are.
 	name = shown(name)
-	settings := client.LoadSettings()
+	settings := st.LoadSettings()
 	res, err := client.Attach(ctx, client.AttachOptions{
 		Host: h, Session: id, Settings: settings, Interactive: true,
 		In: ios.InFile(), Out: ios.OutFile(), Err: ios.ErrOut,
@@ -294,7 +295,8 @@ func pickSession(cmd *cobra.Command, want string) (address, error) {
 	if !inputOn(cmd) {
 		return address{}, missingArgument(cmd, "a session, as "+want)
 	}
-	hosts, err := client.LoadHosts()
+	st := storeOf(cmd)
+	hosts, err := st.LoadHosts()
 	if err != nil {
 		return address{}, err
 	}
@@ -318,13 +320,17 @@ func pickSession(cmd *cobra.Command, want string) (address, error) {
 	case err != nil:
 		return address{}, err
 	}
-	return pickedAddress(picked)
+	return pickedAddressFrom(st, picked)
 }
 
 // pickedAddress is the address of a picked row: its session's ID, which
 // the host's list finds by its ID alone.
 func pickedAddress(picked tui.PickRow) (address, error) {
-	h, err := client.FindHost(picked.Host)
+	return pickedAddressFrom(client.DefaultStore(), picked)
+}
+
+func pickedAddressFrom(st *client.Store, picked tui.PickRow) (address, error) {
+	h, err := st.FindHost(picked.Host)
 	if err != nil {
 		return address{}, err
 	}
@@ -338,7 +344,7 @@ func pickedAddress(picked tui.PickRow) (address, error) {
 func pickRefresh(hosts []client.Host, cached []tui.PickRow) func(context.Context) ([]tui.PickRow, error) {
 	return func(ctx context.Context) ([]tui.PickRow, error) {
 		results := listAll(ctx, hosts)
-		rememberLists(results)
+		rememberListsOn(client.StoreFromContext(ctx), results)
 		var rows []tui.PickRow
 		var unreached error
 		answered := false

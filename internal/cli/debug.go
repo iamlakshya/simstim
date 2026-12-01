@@ -59,7 +59,7 @@ func warnBrokenConfig(cmd *cobra.Command, args []string) {
 	if !cmd.HasParent() || (name == "flip" && len(args) == 0) {
 		return
 	}
-	if _, warn := client.LoadSettingsChecked(); warn != "" {
+	if _, warn := storeOf(cmd).LoadSettingsChecked(); warn != "" {
 		note(cmd, "bad_config", warn+". Run "+brand.Name+" config check to see where.")
 	}
 }

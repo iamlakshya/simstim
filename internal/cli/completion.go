@@ -46,8 +46,8 @@ func completeSessionAt(pos int) cobra.CompletionFunc {
 	}
 }
 
-func completeHosts(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	hosts, err := client.LoadHosts()
+func completeHosts(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	hosts, err := storeOf(cmd).LoadHosts()
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -76,15 +76,15 @@ func completeConfirmHost(cmd *cobra.Command, args []string, toComplete string) (
 	return completeHosts(cmd, args, toComplete)
 }
 
-func completeSessions(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	return cachedSessionCompletions(toComplete, ""), cobra.ShellCompDirectiveNoFileComp
+func completeSessions(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return cachedSessionCompletions(cmd, toComplete, ""), cobra.ShellCompDirectiveNoFileComp
 }
 
 // cachedSessionCompletions returns cached sessions formatted as
 // "<host>/<name><suffix>\t<desc>", falling back to "<host>/<id>" when a session
 // has no usable name or shares a name with another session on the same host.
-func cachedSessionCompletions(toComplete, suffix string) []string {
-	cache := client.LoadSessionCache()
+func cachedSessionCompletions(cmd *cobra.Command, toComplete, suffix string) []string {
+	cache := storeOf(cmd).LoadSessionCache()
 	if len(cache.Sessions) == 0 {
 		return nil
 	}
@@ -259,9 +259,10 @@ func completeHostSet(cmd *cobra.Command, args []string, toComplete string) ([]st
 	}
 }
 
-func completeProviders(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	out := make([]string, 0, len(providers))
-	for _, p := range providers {
+func completeProviders(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	list := providersOf(cmd)
+	out := make([]string, 0, len(list))
+	for _, p := range list {
 		name := p.Name()
 		if strings.HasPrefix(name, toComplete) {
 			out = append(out, name)
@@ -305,26 +306,26 @@ func completeDebugBundleArgs(cmd *cobra.Command, args []string, toComplete strin
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	hosts, _ := completeHosts(cmd, args, toComplete)
-	sessions := cachedSessionCompletions(toComplete, "")
+	sessions := cachedSessionCompletions(cmd, toComplete, "")
 	out := make([]string, 0, len(hosts)+len(sessions))
 	out = append(out, hosts...)
 	out = append(out, sessions...)
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
-func completeCPArgs(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func completeCPArgs(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	switch len(args) {
 	case 0:
 		if isLocalCPPrefix(toComplete) {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
-		return cachedSessionCompletions(toComplete, ":"), cobra.ShellCompDirectiveNoSpace
+		return cachedSessionCompletions(cmd, toComplete, ":"), cobra.ShellCompDirectiveNoSpace
 	case 1:
 		_, _, _, srcRemote := parseCPSpec(args[0])
 		if srcRemote {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
-		return cachedSessionCompletions(toComplete, ":"), cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
+		return cachedSessionCompletions(cmd, toComplete, ":"), cobra.ShellCompDirectiveNoFileComp | cobra.ShellCompDirectiveNoSpace
 	default:
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -334,8 +335,8 @@ func isLocalCPPrefix(s string) bool {
 	return strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || strings.HasPrefix(s, "~")
 }
 
-func completeSecrets(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := client.LoadSettings()
+func completeSecrets(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := storeOf(cmd).LoadSettings()
 	if len(s.Secrets) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -358,8 +359,8 @@ func completeSecretAt(pos int) cobra.CompletionFunc {
 	}
 }
 
-func completeSSHKeys(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := client.LoadSettings()
+func completeSSHKeys(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := storeOf(cmd).LoadSettings()
 	if len(s.Secrets) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -377,8 +378,8 @@ func completeSSHKeys(_ *cobra.Command, _ []string, toComplete string) ([]string,
 	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
-func completeProfiles(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := client.LoadSettings()
+func completeProfiles(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := storeOf(cmd).LoadSettings()
 	if len(s.Profiles) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -392,8 +393,8 @@ func completeProfiles(_ *cobra.Command, _ []string, toComplete string) ([]string
 	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
-func completeRepos(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := client.LoadSettings()
+func completeRepos(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	s := storeOf(cmd).LoadSettings()
 	names := make([]string, 0, len(s.Repos)+1)
 	if toComplete == "" || toComplete == "." {
 		names = append(names, compEntry(".", "This repository"))
