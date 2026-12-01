@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestFindDockerd(t *testing.T) {
@@ -137,5 +139,137 @@ srv.serve_forever()
 	mgr.Stop(2 * time.Second)
 	if _, err := os.Stat(pubSock); !os.IsNotExist(err) {
 		t.Errorf("public socket left behind after Stop: %v", err)
+	}
+}
+
+func writeFakeDockerdScript(t *testing.T, dir string) string {
+	t.Helper()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required for fake dockerd test")
+	}
+	fakeDockerd := filepath.Join(dir, "fake-dockerd")
+	script := "#!" + py + "\n" + `
+import os, signal, socket, sys, time
+
+sock = ""
+for arg in sys.argv[1:]:
+    if arg.startswith("--host=unix://"):
+        sock = arg[len("--host=unix://"):]
+if not sock:
+    sys.exit(2)
+if os.path.exists(sock):
+    os.unlink(sock)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sock)
+s.listen(8)
+signal.signal(signal.SIGTERM, lambda *a: os._exit(0))
+conns = []
+while True:
+    c, _ = s.accept()
+    conns.append(c)
+`
+	if err := os.WriteFile(fakeDockerd, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return fakeDockerd
+}
+
+func TestDockerStopUnblocksIdleClientAndTracksPID(t *testing.T) {
+	var nilMgr *dockerManager
+	if nilMgr.isManagedPID(123) {
+		t.Fatal("nil dockerManager.isManagedPID = true, want false")
+	}
+
+	dir := testhome.TempDir(t, "dk") // short: holds docker.sock (macOS allows 104 bytes)
+	fakeDockerd := writeFakeDockerdScript(t, dir)
+	pubSock := filepath.Join(dir, "docker.sock")
+
+	// Start with context.Background() just like runMicroVMInit in production.
+	mgr, err := startDockerActivator(context.Background(), dockerOptions{
+		DockerdPath: fakeDockerd,
+		PublicSock:  pubSock,
+		DaemonSock:  filepath.Join(dir, "dockerd.sock"),
+		DataRoot:    filepath.Join(dir, "data"),
+		ExecRoot:    filepath.Join(dir, "exec"),
+		PIDFile:     filepath.Join(dir, "docker.pid"),
+		StartWait:   5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("startDockerActivator: %v", err)
+	}
+
+	// Open a client connection and keep it completely idle (neither writing
+	// nor closing its write half).
+	idleConn, err := net.DialTimeout("unix", pubSock, 2*time.Second)
+	if err != nil {
+		mgr.Stop(200 * time.Millisecond)
+		t.Fatalf("dial idle client: %v", err)
+	}
+	defer idleConn.Close()
+
+	// Wait until fake dockerd has started and its PID is tracked.
+	deadline := time.Now().Add(5 * time.Second)
+	var trackedPID int
+	for time.Now().Before(deadline) {
+		mgr.mu.Lock()
+		trackedPID = mgr.pid
+		mgr.mu.Unlock()
+		if trackedPID > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if trackedPID <= 0 || !mgr.isManagedPID(trackedPID) {
+		mgr.Stop(200 * time.Millisecond)
+		t.Fatalf("dockerd PID not tracked: pid=%d isManaged=%v", trackedPID, mgr.isManagedPID(trackedPID))
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		mgr.Stop(200 * time.Millisecond)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dockerManager.Stop hung with an idle client connection")
+	}
+	if mgr.isManagedPID(trackedPID) {
+		t.Fatalf("dockerd PID %d still tracked after Stop", trackedPID)
+	}
+}
+
+func TestDockerContextCancelExitsAcceptLoop(t *testing.T) {
+	dir := testhome.TempDir(t, "dk") // short: holds docker.sock (macOS allows 104 bytes)
+	fakeDockerd := filepath.Join(dir, "dockerd")
+	if err := os.WriteFile(fakeDockerd, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pubSock := filepath.Join(dir, "docker.sock")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr, err := startDockerActivator(ctx, dockerOptions{
+		DockerdPath: fakeDockerd,
+		PublicSock:  pubSock,
+		DaemonSock:  filepath.Join(dir, "dockerd.sock"),
+		DataRoot:    filepath.Join(dir, "data"),
+		ExecRoot:    filepath.Join(dir, "exec"),
+		PIDFile:     filepath.Join(dir, "docker.pid"),
+	})
+	if err != nil {
+		t.Fatalf("startDockerActivator: %v", err)
+	}
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		mgr.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dockerManager.acceptLoop did not exit on ctx cancellation")
 	}
 }

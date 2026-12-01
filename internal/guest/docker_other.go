@@ -29,3 +29,5 @@ func startDockerActivator(context.Context, dockerOptions) (*dockerManager, error
 }
 
 func (*dockerManager) Stop(time.Duration) {}
+
+func (*dockerManager) isManagedPID(int) bool { return false }

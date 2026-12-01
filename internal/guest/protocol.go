@@ -43,6 +43,7 @@ type RunOptions struct {
 	ThawFS             func(handle any) error
 	AcceptNext         func() (net.Conn, error) // accepts replacement supervisor links after a memory pause (DX 17)
 	CloseAccept        func() error             // closes AcceptNext on shutdown
+	ExtraManaged       func(pid int) bool       // additional child PIDs owned outside runner.managed (e.g. dockerd)
 }
 
 // HolderHeader is the JSON header of a link.KindHolder stream.

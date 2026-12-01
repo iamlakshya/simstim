@@ -224,6 +224,7 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		GuestHome:       mstate.homeMount,
 		AcceptNext:      ln.Accept,
 		CloseAccept:     ln.Close,
+		ExtraManaged:    dockerMgr.isManagedPID,
 	})
 	close(doneRun)
 	shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))

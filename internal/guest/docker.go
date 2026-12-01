@@ -63,11 +63,13 @@ type dockerOptions struct {
 // dockerManager listens on /run/docker.sock (0660 root:docker) and starts the
 // image's dockerd lazily on first client connection (isolation spec 7.5).
 type dockerManager struct {
-	opts dockerOptions
-	ln   net.Listener
+	opts   dockerOptions
+	ln     net.Listener
+	cancel context.CancelFunc
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
+	pid     int
 	done    chan struct{}
 	stopped bool
 
@@ -126,11 +128,14 @@ func startDockerActivator(ctx context.Context, opts dockerOptions) (*dockerManag
 		ensureVarRunDockerSock(opts.PublicSock)
 	}
 
-	m := &dockerManager{opts: opts, ln: ln}
+	runCtx, cancel := context.WithCancel(ctx)
+	m := &dockerManager{opts: opts, ln: ln, cancel: cancel}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.acceptLoop(ctx)
+		stopLn := context.AfterFunc(runCtx, func() { _ = ln.Close() })
+		defer stopLn()
+		m.acceptLoop(runCtx)
 	}()
 	return m, nil
 }
@@ -161,6 +166,9 @@ func (m *dockerManager) acceptLoop(ctx context.Context) {
 
 func (m *dockerManager) handleConn(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
+	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stopClient()
+
 	if err := m.ensureRunning(ctx); err != nil {
 		return
 	}
@@ -171,11 +179,8 @@ func (m *dockerManager) handleConn(ctx context.Context, client net.Conn) {
 	}
 	defer func() { _ = backend.Close() }()
 
-	stop := context.AfterFunc(ctx, func() {
-		_ = client.Close()
-		_ = backend.Close()
-	})
-	defer stop()
+	stopBackend := context.AfterFunc(ctx, func() { _ = backend.Close() })
+	defer stopBackend()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -238,16 +243,32 @@ func (m *dockerManager) ensureRunning(ctx context.Context) error {
 		m.mu.Unlock()
 		return fmt.Errorf("start dockerd: %w", err)
 	}
+	pid := cmd.Process.Pid
 	done := make(chan struct{})
 	m.cmd = cmd
+	m.pid = pid
 	m.done = done
 	m.mu.Unlock()
 
 	go func() {
 		_ = cmd.Wait()
+		m.mu.Lock()
+		if m.pid == pid {
+			m.pid = 0
+		}
+		m.mu.Unlock()
 		close(done)
 	}()
 	return waitForUnixSocket(ctx, m.opts.DaemonSock, m.opts.StartWait, done)
+}
+
+func (m *dockerManager) isManagedPID(pid int) bool {
+	if m == nil || pid <= 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pid == pid
 }
 
 func dockerdEnv(proxyURL string) []string {
@@ -301,8 +322,12 @@ func (m *dockerManager) Stop(grace time.Duration) {
 	m.stopped = true
 	cmd := m.cmd
 	done := m.done
+	cancel := m.cancel
 	m.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	if m.ln != nil {
 		_ = m.ln.Close()
 	}

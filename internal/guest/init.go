@@ -185,7 +185,9 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 		return err
 	}
 
-	reapStop := startReaper(r.isManaged)
+	reapStop := startReaper(func(pid int) bool {
+		return r.isManaged(pid) || (opts.ExtraManaged != nil && opts.ExtraManaged(pid))
+	})
 	defer reapStop()
 
 	sig := make(chan os.Signal, 2)
