@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
 // HostKeyPath is the path to the laptop's Ed25519 host key for ssh-proxy.
@@ -25,15 +26,24 @@ func HostKeyPath(stateDir string) string {
 	return filepath.Join(stateDir, "ssh-host-key")
 }
 
+func readHostKey(path string) (ssh.Signer, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // callers inspect os.ErrNotExist and wrap with context
+	}
+	signer, err := ssh.ParsePrivateKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("parse SSH host key %s: %w", path, err)
+	}
+	return signer, nil
+}
+
 // EnsureHostKey loads the laptop's Ed25519 host key from stateDir, generating
-// and saving it (mode 0600) when missing.
+// and saving it atomically (mode 0600) under a process lock when missing so
+// concurrent callers never overwrite the key or observe divergent identities.
 func EnsureHostKey(stateDir string) (ssh.Signer, error) {
 	p := HostKeyPath(stateDir)
-	if b, err := os.ReadFile(p); err == nil {
-		signer, err := ssh.ParsePrivateKey(b)
-		if err != nil {
-			return nil, fmt.Errorf("parse SSH host key %s: %w", p, err)
-		}
+	if signer, err := readHostKey(p); err == nil {
 		return signer, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read SSH host key %s: %w", p, err)
@@ -41,6 +51,19 @@ func EnsureHostKey(stateDir string) (ssh.Signer, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state folder %s: %w", stateDir, err)
 	}
+	unlock, err := filelock.Lock(p+".lock", sshConfigLockWait, true)
+	if err != nil {
+		return nil, fmt.Errorf("lock SSH host key %s: %w", p, err)
+	}
+	defer unlock()
+
+	// Re-read after acquiring the lock so a concurrent winner is reused.
+	if signer, err := readHostKey(p); err == nil {
+		return signer, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read SSH host key %s: %w", p, err)
+	}
+
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate Ed25519 host key: %w", err)
@@ -50,27 +73,7 @@ func EnsureHostKey(stateDir string) (ssh.Signer, error) {
 		return nil, fmt.Errorf("encode SSH host key: %w", err)
 	}
 	pemBytes := pem.EncodeToMemory(block)
-	tmp, err := os.CreateTemp(stateDir, ".ssh-host-key-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp host key: %w", err)
-	}
-	tmpName := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return nil, fmt.Errorf("chmod host key: %w", err)
-	}
-	if _, err := tmp.Write(pemBytes); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return nil, fmt.Errorf("write host key: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return nil, fmt.Errorf("close host key: %w", err)
-	}
-	if err := os.Rename(tmpName, p); err != nil {
-		_ = os.Remove(tmpName)
+	if err := writeAtomic(p, pemBytes); err != nil {
 		return nil, fmt.Errorf("save host key: %w", err)
 	}
 	signer, err := ssh.NewSignerFromKey(priv)

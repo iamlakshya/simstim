@@ -8,9 +8,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -148,6 +150,172 @@ func TestCheckOpenSSHDetectsVulnerableSSH(t *testing.T) {
 	cancel()
 	if err := CheckOpenSSH(cctx, goodSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
 		t.Errorf("cancelled check = %v, want context error", err)
+	}
+	// Timeout AFTER child starts must fail with DeadlineExceeded, not pass as ExitError.
+	slowSSH := filepath.Join(dir, "slow-ssh")
+	if err := os.WriteFile(slowSSH, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tctx, tcancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer tcancel()
+	if err := CheckOpenSSH(tctx, slowSSH); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("timed-out running ssh = %v, want context.DeadlineExceeded", err)
+	}
+	// Non-255 crash (for example missing shared library -> exit 127) must fail.
+	crashSSH := filepath.Join(dir, "crash-ssh")
+	if err := os.WriteFile(crashSSH, []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOpenSSH(context.Background(), crashSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
+		t.Errorf("crashing ssh = %v, want error", err)
+	}
+	// Signal kill must fail rather than passing.
+	sigSSH := filepath.Join(dir, "sig-ssh")
+	if err := os.WriteFile(sigSSH, []byte("#!/bin/sh\nkill -9 $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckOpenSSH(context.Background(), sigSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
+		t.Errorf("signal-killed ssh = %v, want error", err)
+	}
+}
+
+func TestScopedIncludePromotedToGlobalScope(t *testing.T) {
+	home := t.TempDir()
+	key, err := EnsureHostKey(filepath.Join(home, "state"))
+	if err != nil {
+		t.Fatalf("EnsureHostKey: %v", err)
+	}
+	if _, _, err := WriteFiles(home, key, ""); err != nil {
+		t.Fatalf("WriteFiles: %v", err)
+	}
+	_, _, _, userCfg := ConfigPaths(home)
+	scoped := "Host work\n  User alice\n  " + IncludeLine() + "\n"
+	if err := os.WriteFile(userCfg, []byte(scoped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsConfigured(home) {
+		t.Fatal("IsConfigured = true for Include scoped inside Host block, want false")
+	}
+	changed, err := EnsureInclude(home)
+	if err != nil || !changed {
+		t.Fatalf("EnsureInclude(scoped) = (%v, %v), want (true, nil)", changed, err)
+	}
+	if !IsConfigured(home) {
+		t.Fatal("IsConfigured = false after EnsureInclude promoted Include to global scope")
+	}
+	got, err := os.ReadFile(userCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(got)
+	if !strings.HasPrefix(text, IncludeLine()+"\n") {
+		t.Errorf("user config does not start with global Include:\n%s", text)
+	}
+	if strings.Count(text, IncludeLine()) != 1 {
+		t.Errorf("expected single Include line after promotion, got:\n%s", text)
+	}
+	if !strings.Contains(text, "Host work\n  User alice") {
+		t.Errorf("existing Host block was lost:\n%s", text)
+	}
+	if changed2, err := EnsureInclude(home); err != nil || changed2 {
+		t.Fatalf("second EnsureInclude = (%v, %v), want (false, nil)", changed2, err)
+	}
+}
+
+func TestConcurrentEnsureHostKeyReturnsSingleIdentity(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	const workers = 16
+	start := make(chan struct{})
+	fps := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			signer, err := EnsureHostKey(state)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			fps[idx] = ssh.FingerprintSHA256(signer.PublicKey())
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d EnsureHostKey: %v", i, err)
+		}
+	}
+	disk, err := EnsureHostKey(state)
+	if err != nil {
+		t.Fatalf("final EnsureHostKey: %v", err)
+	}
+	want := ssh.FingerprintSHA256(disk.PublicKey())
+	for i, fp := range fps {
+		if fp != want {
+			t.Fatalf("worker %d got host key %s, disk has %s", i, fp, want)
+		}
+	}
+}
+
+func TestWriteFilesProxyCmdQuotingAndControlRejection(t *testing.T) {
+	home := t.TempDir()
+	key, err := EnsureHostKey(filepath.Join(home, "state"))
+	if err != nil {
+		t.Fatalf("EnsureHostKey: %v", err)
+	}
+	if _, _, err := WriteFiles(home, key, brand.Name+"\nProxyCommand evil"); err == nil {
+		t.Fatal("WriteFiles accepted newline in proxyCmd")
+	}
+	if _, _, err := WriteFiles(home, key, brand.Name+"\x00bad"); err == nil {
+		t.Fatal("WriteFiles accepted NUL in proxyCmd")
+	}
+	// Raw path with spaces is safely single-quoted.
+	cfgPath, _, err := WriteFiles(home, key, "/My Apps/"+brand.Name)
+	if err != nil {
+		t.Fatalf("WriteFiles raw space path: %v", err)
+	}
+	got, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "ProxyCommand '/My Apps/" + brand.Name + "' ssh-proxy %n"
+	if !strings.Contains(string(got), wantLine) {
+		t.Errorf("config missing %q:\n%s", wantLine, got)
+	}
+	// Already single-quoted word is not double-quoted.
+	cfgPath, _, err = WriteFiles(home, key, "'/My Apps/"+brand.Name+"'")
+	if err != nil {
+		t.Fatalf("WriteFiles pre-quoted path: %v", err)
+	}
+	got, err = os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), wantLine) {
+		t.Errorf("pre-quoted path was altered:\n%s", got)
+	}
+}
+
+func TestRemovePropagatesStatError(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 0000 permission check requires non-root Unix")
+	}
+	home := t.TempDir()
+	dir, _, _, _ := ConfigPaths(home)
+	sshDir := filepath.Dir(dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sshDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sshDir, 0o700) })
+	if _, _, err := Remove(home); err == nil {
+		t.Fatal("Remove succeeded despite unreadable ~/.ssh directory, want error")
 	}
 }
 

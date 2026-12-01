@@ -329,8 +329,8 @@ func prepareSyncSSH(ctx context.Context, opt StartOptions, dataDir, homesPath st
 		}
 	}
 	proxyBin := opt.ProxyBin
-	if proxyBin == "" {
-		proxyBin = opt.ExePath
+	if proxyBin == "" && opt.ExePath != "" {
+		proxyBin = client.ShellWord(opt.ExePath)
 	}
 	cfgPath, _, err = sshserve.WriteFiles(homeDir, key, proxyBin)
 	if err != nil {
