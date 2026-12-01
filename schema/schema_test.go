@@ -375,6 +375,13 @@ func TestValidateAcceptsAndRejectsPayloads(t *testing.T) {
 			V: schema.Version, OK: true, Files: []schema.ConfigFile{}, Findings: []schema.ConfigFinding{},
 			Layers: []string{},
 		},
+		"secret_set": schema.SecretSetResult{
+			V: schema.Version, Name: "GITHUB_TOKEN", Backend: "secret-service",
+			Service: brand.Name, Account: "GITHUB_TOKEN",
+			Command:  "secret-tool lookup service " + brand.Name + " account GITHUB_TOKEN",
+			Config:   "~/.config/" + brand.Name + "/config.toml",
+			ConfigOK: true,
+		},
 		"version": schema.VersionResult{
 			V: schema.Version, Version: "0.2.0", Protocol: "1.0", Helper: "0.2.0",
 		},

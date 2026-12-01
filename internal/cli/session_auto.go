@@ -208,7 +208,7 @@ func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings,
 		ConfirmPaidWake: func(h client.Host) (bool, error) {
 			p := prompts(cmd)
 			q := fmt.Sprintf("No awake host can take it. Wake %s (%s, billed while it runs)?", h.Name, h.WakeDescription())
-			return p.confirm(qAllowWake, q, "a yes to wake "+h.Name)
+			return p.confirm(cmd.Context(), qAllowWake, q, "a yes to wake "+h.Name)
 		},
 		Wake: func(ctx context.Context, h client.Host) error {
 			say(cmd, "Waking %s…\n", shown(h.Name))

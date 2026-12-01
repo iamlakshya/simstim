@@ -967,7 +967,7 @@ func TestHostPrepareRootStepEdgeCases(t *testing.T) {
 	t.Run("untrusted and shared hosts refuse --yes --root-step run even in interactive TTY", func(t *testing.T) {
 		ctx := context.Background()
 		var outBuf, promptOut bytes.Buffer
-		pr := &prompter{ctx: ctx, in: strings.NewReader("sharedbox\n"), out: &promptOut, on: true}
+		pr := &prompter{in: strings.NewReader("sharedbox\n"), out: &promptOut, on: true}
 		req := engine.AddHostRequest{CommandName: "host prepare", SeparateAccounts: true, RootStepMode: "run", InstallYes: true, Interactive: pr.on}
 		obs := hostAddObserver(&outBuf, pr, nil, nil)
 		plan := client.RootStepPlan{ScriptSHA256: strings.Repeat("e", 64)}

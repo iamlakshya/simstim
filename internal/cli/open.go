@@ -142,6 +142,7 @@ func ensureOpenSSHConfig(cmd *cobra.Command, hostName, sessionID string, yes boo
 	}
 	if !yes {
 		ok, perr := sessionPrompts(cmd, hostName, sessionID).confirm(
+			cmd.Context(),
 			qOpenSSHConfig,
 			fmt.Sprintf("Set up SSH configuration for *.%s in ~/.ssh/config?", brand.Name),
 			"a yes to set up SSH configuration",

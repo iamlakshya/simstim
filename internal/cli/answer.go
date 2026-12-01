@@ -14,7 +14,6 @@ import (
 	"syscall"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/cancelreader"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keyread"
@@ -77,12 +76,16 @@ func answer(ctx context.Context, in io.Reader) (string, error) {
 // runs in its own goroutine, so a read that cannot be cancelled, as from a
 // pipe or on some Windows consoles, never keeps it.
 func answerOn(ctx context.Context, in io.Reader, echo io.Writer, q string) (string, error) {
+	return answerOnMode(ctx, in, echo, q, false)
+}
+
+func answerOnMode(ctx context.Context, in io.Reader, echo io.Writer, q string, hidden bool) (string, error) {
 	if stopped(ctx) {
 		return "", errInterrupted
 	}
 	sctx, cancel := stopping(ctx)
 	defer cancel()
-	line, err := readLineOf(sctx, in, echo, q)
+	line, err := readLineOf(sctx, in, echo, q, hidden)
 	beforeChoice()
 	if stopped(ctx) || errors.Is(err, errPromptSignal) || err != nil && sctx.Err() != nil {
 		return "", errInterrupted
@@ -96,9 +99,9 @@ func answerOn(ctx context.Context, in io.Reader, echo io.Writer, q string) (stri
 
 // readLineOf writes q, and reads one line from in, with its newline: from
 // a terminal in raw mode, or else a byte at a time from in as it is.
-func readLineOf(ctx context.Context, in io.Reader, echo io.Writer, q string) (string, error) {
+func readLineOf(ctx context.Context, in io.Reader, echo io.Writer, q string, hidden bool) (string, error) {
 	if f, ok := in.(*os.File); ok && isTerminal(f) {
-		return readTerminalLine(ctx, f, echo, q)
+		return readTerminalLine(ctx, f, echo, q, hidden)
 	}
 	_, _ = io.WriteString(echo, q)
 	var line []byte
@@ -118,7 +121,7 @@ const keyEsc = 0x1b
 // must be exact (typedName). Esc in a line from a pipe cancels, as does
 // the end of input before any text.
 func readLine(ctx context.Context, in io.Reader, echo io.Writer, q string) (string, error) {
-	line, err := answerOn(ctx, in, echo, q)
+	line, err := answerOnMode(ctx, in, echo, q, false)
 	switch {
 	case err != nil:
 		return "", err
@@ -126,6 +129,21 @@ func readLine(ctx context.Context, in io.Reader, echo io.Writer, q string) (stri
 		return "", cancelled()
 	}
 	return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"), nil
+}
+
+// readHiddenLine writes q on echo and reads a secret line from in through the
+// shared raw-mode key reader without echoing typed runes, honouring ctx
+// cancellation and signals.
+func readHiddenLine(ctx context.Context, in io.Reader, echo io.Writer, q string) ([]byte, error) {
+	line, err := answerOnMode(ctx, in, echo, q, true)
+	switch {
+	case err != nil:
+		return nil, err
+	case line == "", strings.ContainsRune(line, keyEsc):
+		return nil, cancelled()
+	}
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	return []byte(line), nil
 }
 
 // promptSignals end a question in raw mode. In raw mode ctrl+c is a key,
@@ -181,7 +199,7 @@ func terminalReadError(err error) error {
 // starts before the raw mode, bracketed paste goes off, the terminal is
 // restored, the handler stops, and a signal that came before the stop is
 // a cancel (errPromptSignal), never an answer.
-func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string) (string, error) {
+func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string, hidden bool) (string, error) {
 	keys, err := keyread.For(f)
 	if err != nil {
 		return "", terminalReadError(err)
@@ -206,7 +224,7 @@ func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string)
 	}
 	// Raw mode turns off the terminal's own carriage return at a new line.
 	_, _ = io.WriteString(echo, strings.ReplaceAll(q, "\n", "\r\n"))
-	line, err := editLine(ctx, keys, sigs, echo)
+	line, err := editLine(ctx, keys, sigs, echo, hidden)
 	pasteEnd()
 	_ = restore()
 	promptStage("restored")
@@ -227,10 +245,10 @@ func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string)
 }
 
 // editLine reads keys from a terminal in raw mode until the line is done
-// or cancelled, and echoes it on echo. A signal in sigs while it reads ends
-// it with errPromptSignal. It returns once it has stopped looking at sigs,
-// so that a signal after it stays in sigs for its caller.
-func editLine(ctx context.Context, keys *keyread.Reader, sigs <-chan os.Signal, echo io.Writer) (string, error) {
+// or cancelled, and echoes it on echo unless hidden is true. A signal in sigs
+// while it reads ends it with errPromptSignal. It returns once it has stopped
+// looking at sigs, so that a signal after it stays in sigs for its caller.
+func editLine(ctx context.Context, keys *keyread.Reader, sigs <-chan os.Signal, echo io.Writer, hidden bool) (string, error) {
 	rctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var got atomic.Bool
@@ -244,7 +262,7 @@ func editLine(ctx context.Context, keys *keyread.Reader, sigs <-chan os.Signal, 
 		case <-rctx.Done():
 		}
 	}()
-	line, err := editKeys(rctx, keys, echo)
+	line, err := editKeys(rctx, keys, echo, hidden)
 	stop()
 	<-watched
 	if got.Load() {
@@ -254,8 +272,9 @@ func editLine(ctx context.Context, keys *keyread.Reader, sigs <-chan os.Signal, 
 }
 
 // editKeys reads keys until the line is done or cancelled.
-func editKeys(ctx context.Context, keys *keyread.Reader, echo io.Writer) (string, error) {
+func editKeys(ctx context.Context, keys *keyread.Reader, echo io.Writer, hidden bool) (string, error) {
 	var e lineEditor
+	defer clear(e.line)
 	for {
 		k, err := keys.ReadKey(ctx)
 		if err != nil {
@@ -270,7 +289,9 @@ func editKeys(ctx context.Context, keys *keyread.Reader, echo io.Writer) (string
 			return "", fmt.Errorf("read the answer: %w", err)
 		}
 		out, done, cancel := e.key(k)
-		fmt.Fprint(echo, out)
+		if !hidden {
+			fmt.Fprint(echo, out)
+		}
 		switch {
 		case cancel:
 			fmt.Fprint(echo, "\r\n")
@@ -341,112 +362,6 @@ func (e *lineEditor) lastWord() int {
 		i--
 	}
 	return len(e.line) - i
-}
-
-// newKeyReader opens a terminal for the key tester and the terminal check,
-// so that a cancel can stop a read that waits. Tests replace it. A
-// question never uses it: it reads through keyread.For.
-var newKeyReader = func(f *os.File) (cancelreader.CancelReader, error) { return cancelreader.NewReader(f) }
-
-// inputOf is in as a reader whose waiting read a cancel may stop: one of
-// newKeyReader on a terminal, else in as it is, which no cancel stops. It
-// also returns what finishes its ownership. A read that a cancel could not
-// stop, or whose cancel reported success without ending it, stays open and
-// is registered until it actually ends.
-func inputOf(in io.Reader) (keys.CancelReader, func(), error) {
-	if f, ok := in.(*os.File); ok && isTerminal(f) {
-		if err := keyread.CheckStuck(f); err != nil {
-			return nil, nil, terminalReadError(err)
-		}
-		cr, err := newKeyReader(f)
-		if err != nil {
-			return nil, nil, terminalReadError(err)
-		}
-		s := &stoppable{cr: cr}
-		return s, func() { s.finish(f) }, nil
-	}
-	return plainInput{in}, func() {}, nil
-}
-
-// stoppable is a terminal's reader that tracks in-flight reads and registers
-// HoldStuck when a read cannot be cancelled, so it is never closed under an
-// active read and no later reader starts on the same terminal.
-type stoppable struct {
-	cr         cancelreader.CancelReader
-	mu         sync.Mutex
-	reading    bool
-	stopping   bool
-	readDone   chan struct{}
-	cancelOnce sync.Once
-	cancelOK   bool
-	finishOnce sync.Once
-	closeOnce  sync.Once
-}
-
-func (s *stoppable) Read(p []byte) (int, error) {
-	s.mu.Lock()
-	if s.stopping {
-		s.mu.Unlock()
-		return 0, cancelreader.ErrCanceled
-	}
-	done := make(chan struct{})
-	s.reading, s.readDone = true, done
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.reading = false
-		close(done)
-		s.mu.Unlock()
-	}()
-	return s.cr.Read(p) //nolint:wrapcheck // a reader passes its reader's errors on as they are
-}
-
-func (s *stoppable) Cancel() bool {
-	s.cancelOnce.Do(func() {
-		s.mu.Lock()
-		s.stopping = true
-		s.mu.Unlock()
-		s.cancelOK = s.cr.Cancel()
-	})
-	return s.cancelOK
-}
-
-func (s *stoppable) finish(f *os.File) {
-	s.finishOnce.Do(func() {
-		cancelled := s.Cancel()
-		s.mu.Lock()
-		reading, done := s.reading, s.readDone
-		s.mu.Unlock()
-		if !reading {
-			_ = s.close()
-			return
-		}
-		cause := keyread.ErrCannotCancel
-		if cancelled {
-			cause = keyread.ErrReadGoesOn
-		}
-		keyread.HoldStuck(f, s.close, done, cause)
-	})
-}
-
-func (s *stoppable) close() error {
-	s.closeOnce.Do(func() { _ = s.cr.Close() })
-	return nil
-}
-
-// plainInput is a reader that no cancel stops.
-type plainInput struct{ io.Reader }
-
-func (plainInput) Cancel() bool { return false }
-
-// oneByte reads at most one byte at a time.
-type oneByte struct{ keys.CancelReader }
-
-func (o oneByte) Read(p []byte) (int, error) {
-	if len(p) > 1 {
-		p = p[:1]
-	}
-	return o.CancelReader.Read(p) //nolint:wrapcheck // a reader passes its reader's errors on as they are
 }
 
 // stoppingWatch is called as stopping's watcher of signals starts. Tests

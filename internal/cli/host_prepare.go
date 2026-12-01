@@ -80,10 +80,10 @@ func hostAddObserver(w io.Writer, pr *prompter, consent func(q string) (bool, er
 				}
 			case engine.PromptAddRootStep.ID:
 				hostName, _ := q.Detail["host"].(string)
-				choice, err := askAddRootStepChoice(pr, hostName)
+				choice, err := askAddRootStepChoice(ctx, pr, hostName)
 				return engine.Answer{Text: choice}, err
 			case engine.PromptAddRootStepConfirm.ID:
-				ok, err := pr.typedName(q.Text, q.Target)
+				ok, err := pr.typedName(ctx, q.Text, q.Target)
 				return engine.Answer{Confirmed: ok}, err
 			}
 			if pr != nil {

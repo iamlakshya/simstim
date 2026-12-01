@@ -243,7 +243,7 @@ func restartAgent(ctx context.Context, cmd *cobra.Command, f found, restart bool
 		return nil, endedError(f.host, *f.s)
 	}
 	if !restart {
-		ok, err := askRestart(sessionPrompts(cmd, f.host.Name, f.s.ID), f.host.Name, *f.s)
+		ok, err := askRestart(ctx, sessionPrompts(cmd, f.host.Name, f.s.ID), f.host.Name, *f.s)
 		if err != nil {
 			return nil, err
 		}
@@ -267,9 +267,9 @@ func restartAgent(ctx context.Context, cmd *cobra.Command, f found, restart bool
 // askRestart asks whether to start the ended agent of the session s of
 // host again. The question names the session by its name. The Try: line
 // of p, when input is off, names it by host/ID (sessionPrompts).
-func askRestart(p *prompter, host string, s client.Session) (bool, error) {
+func askRestart(ctx context.Context, p *prompter, host string, s client.Session) (bool, error) {
 	where, agent := shown(nameOf(s))+" on "+shown(host), shown(s.Agent)
-	return p.confirm(qRestart, fmt.Sprintf("Start %s again in %s?", agent, where), fmt.Sprintf("a yes to start %s again in %s", agent, where))
+	return p.confirm(ctx, qRestart, fmt.Sprintf("Start %s again in %s?", agent, where), fmt.Sprintf("a yes to start %s again in %s", agent, where))
 }
 
 // declined is the answer no at the question of an ended agent: it says why

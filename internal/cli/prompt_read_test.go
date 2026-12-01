@@ -101,8 +101,8 @@ func askOn(t *testing.T, term *hosttest.Terminal) chan asked {
 	t.Helper()
 	got := make(chan asked, 1)
 	go func() {
-		p := &prompter{ctx: context.Background(), in: term.TTY, out: term.TTY, on: true}
-		a, err := p.ask("Name? ")
+		p := &prompter{in: term.TTY, out: term.TTY, on: true}
+		a, err := p.ask(context.Background(), "Name? ")
 		got <- asked{a, err}
 	}()
 	return got
@@ -212,8 +212,8 @@ func TestAQuestionTurnsBracketedPasteOn(t *testing.T) {
 		got := make(chan asked, 1)
 		go func() {
 			// sent gets each write first, so it holds what the terminal shows.
-			p := &prompter{ctx: ctx, in: term.TTY, out: io.MultiWriter(&sent, term.TTY), on: true}
-			a, err := p.ask("Name? ")
+			p := &prompter{in: term.TTY, out: io.MultiWriter(&sent, term.TTY), on: true}
+			a, err := p.ask(ctx, "Name? ")
 			got <- asked{a, err}
 		}()
 		term.WaitFor("Name? ")
@@ -260,8 +260,8 @@ func TestNoBracketedPasteAtADumbTerminal(t *testing.T) {
 	var sent lockedBuffer
 	got := make(chan asked, 1)
 	go func() {
-		p := &prompter{ctx: context.Background(), in: term.TTY, out: io.MultiWriter(&sent, term.TTY), on: true}
-		a, err := p.ask("Name? ")
+		p := &prompter{in: term.TTY, out: io.MultiWriter(&sent, term.TTY), on: true}
+		a, err := p.ask(context.Background(), "Name? ")
 		got <- asked{a, err}
 	}()
 	term.WaitFor("Name? ")
@@ -281,10 +281,10 @@ func TestBytesAfterEnterStay(t *testing.T) {
 	term := hosttest.NewTerminal(t, 80, 10)
 	got := make(chan []string, 1)
 	go func() {
-		p := &prompter{ctx: context.Background(), in: term.TTY, out: term.TTY, on: true}
+		p := &prompter{in: term.TTY, out: term.TTY, on: true}
 		var answers []string
 		for range 3 {
-			a, err := p.ask("Q? ")
+			a, err := p.ask(context.Background(), "Q? ")
 			if err != nil {
 				answers = append(answers, err.Error())
 				break
@@ -309,8 +309,8 @@ func TestBytesAfterEnterStay(t *testing.T) {
 // fourth hint.
 func TestThirdBadAnswerCancelsAtOnce(t *testing.T) {
 	var out strings.Builder
-	p := &prompter{ctx: context.Background(), in: strings.NewReader("x\nmaybe\n?\n"), out: &out, on: true}
-	if _, err := p.yesNo("Go on?", false); !isCancel(err) {
+	p := &prompter{in: strings.NewReader("x\nmaybe\n?\n"), out: &out, on: true}
+	if _, err := p.yesNo(context.Background(), "Go on?", false); !isCancel(err) {
 		t.Fatalf("err = %v", err)
 	}
 	if n := strings.Count(out.String(), "Type y or n"); n != 2 {

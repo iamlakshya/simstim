@@ -162,7 +162,7 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 	fmt.Fprintf(w, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 	// Making the host counts as the yes to its helper, so nothing is asked.
 	var addOut hostAddOutcome
-	if err := addHostWithOptions(ctx, &prompter{ctx: ctx, out: w}, h, hostAddOpts{
+	if err := addHostWithOptions(ctx, &prompter{out: w}, h, hostAddOpts{
 		requestedFloor: floor,
 		installYes:     true,
 		skipAgents:     true,

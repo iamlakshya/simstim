@@ -124,7 +124,7 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 	p := sessionPrompts(cmd, f.host.Name, f.s.ID)
 	idx := o.index
 	if idx == 0 {
-		picked, err := pickCheckpointIndex(p, f.host.Name, *f.s, listRes, listHint)
+		picked, err := pickCheckpointIndex(ctx, p, f.host.Name, *f.s, listRes, listHint)
 		if err != nil {
 			return err
 		}
@@ -141,7 +141,7 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 	chosen := listRes.Checkpoints[idx-1]
 
 	if !o.yes {
-		if err := confirmRewind(p, sessName, idx, chosen, listRes.CurrentRefs); err != nil {
+		if err := confirmRewind(ctx, p, sessName, idx, chosen, listRes.CurrentRefs); err != nil {
 			return err
 		}
 	}
@@ -178,7 +178,7 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 	return nil
 }
 
-func pickCheckpointIndex(p *prompter, hostName string, s client.Session, listRes api.CheckpointsResult, listHint string) (int, error) {
+func pickCheckpointIndex(ctx context.Context, p *prompter, hostName string, s client.Session, listRes api.CheckpointsResult, listHint string) (int, error) {
 	if !p.on {
 		return 0, &client.UserError{
 			Msg:  "rewind needs a checkpoint number, and input is off",
@@ -188,7 +188,7 @@ func pickCheckpointIndex(p *prompter, hostName string, s client.Session, listRes
 		}
 	}
 	writeCheckpointList(p.out, hostName, s, listRes)
-	ans, err := p.ask(fmt.Sprintf("Choose a checkpoint (1-%d), or press Enter to cancel: ", len(listRes.Checkpoints)))
+	ans, err := p.ask(ctx, fmt.Sprintf("Choose a checkpoint (1-%d), or press Enter to cancel: ", len(listRes.Checkpoints)))
 	if err != nil {
 		return 0, err
 	}
@@ -207,7 +207,7 @@ func pickCheckpointIndex(p *prompter, hostName string, s client.Session, listRes
 	return n, nil
 }
 
-func confirmRewind(p *prompter, sessName string, idx int, chosen api.CheckpointMeta, currentRefs map[string]string) error {
+func confirmRewind(ctx context.Context, p *prompter, sessName string, idx int, chosen api.CheckpointMeta, currentRefs map[string]string) error {
 	ts := showCheckpointTime(chosen.CreatedAt)
 	if p.on {
 		fmt.Fprintf(p.out, "Checkpoint %d (%s, %s):\n", idx, ts, chosen.Name)
@@ -220,7 +220,7 @@ func confirmRewind(p *prompter, sessName string, idx int, chosen api.CheckpointM
 			}
 		}
 	}
-	ok, err := p.confirm(qRewind, fmt.Sprintf("Rewind %s to checkpoint %d (%s)?", sessName, idx, ts), "a yes to rewind")
+	ok, err := p.confirm(ctx, qRewind, fmt.Sprintf("Rewind %s to checkpoint %d (%s)?", sessName, idx, ts), "a yes to rewind")
 	if err != nil {
 		return err
 	}

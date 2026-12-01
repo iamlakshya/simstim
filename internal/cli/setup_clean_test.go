@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -18,9 +19,9 @@ func TestSetupQuestionsCleanEveryHostField(t *testing.T) {
 			p.on = input
 			var err error
 			if folder {
-				_, err = askMakeFolder(p, "HOST\nHLINE"+bad, client.FolderQuestion{Folder: "FOLDER\rFLINE" + bad})
+				_, err = askMakeFolder(context.Background(), p, "HOST\nHLINE"+bad, client.FolderQuestion{Folder: "FOLDER\rFLINE" + bad})
 			} else {
-				_, err = askSetup(p, "HOST\nHLINE"+bad, client.SetupQuestion{Repo: "REPO\rRLINE" + bad, Script: "SCRIPT\nSLINE" + bad}, client.SetupNotTrusted)
+				_, err = askSetup(context.Background(), p, "HOST\nHLINE"+bad, client.SetupQuestion{Repo: "REPO\rRLINE" + bad, Script: "SCRIPT\nSLINE" + bad}, client.SetupNotTrusted)
 			}
 			var ue *client.UserError
 			text := out.String()

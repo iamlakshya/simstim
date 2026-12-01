@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,14 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 // installFakeSecretTool places an executable fake `secret-tool` script on PATH
@@ -152,6 +155,9 @@ func TestSecretSetJSONOutput(t *testing.T) {
 	if cmdStr, _ := doc["command"].(string); !strings.Contains(cmdStr, "secret-tool lookup") {
 		t.Fatalf("unexpected command in JSON: %q", cmdStr)
 	}
+	if err := schema.ValidateCLIOutput("secret_set", []byte(out)); err != nil {
+		t.Fatalf("secret set --json failed schema validation: %v\n%s", err, out)
+	}
 }
 
 func TestSecretSetValidationAndErrors(t *testing.T) {
@@ -183,12 +189,15 @@ func TestSecretSetInteractivePrompt(t *testing.T) {
 	hosttest.New(t)
 	installFakeSecretTool(t)
 
-	oldTerm, oldRead := secretStdinIsTTY, readSecretPassword
+	oldTerm, oldRead := secretStdinIsTTY, readSecretLine
 	secretStdinIsTTY = func() bool { return true }
-	readSecretPassword = func(int) ([]byte, error) { return []byte("prompted-secret-value"), nil }
+	readSecretLine = func(_ context.Context, _ io.Reader, echo io.Writer, q string) ([]byte, error) {
+		_, _ = io.WriteString(echo, q+"\n")
+		return []byte("prompted-secret-value"), nil
+	}
 	t.Cleanup(func() {
 		secretStdinIsTTY = oldTerm
-		readSecretPassword = oldRead
+		readSecretLine = oldRead
 	})
 
 	out, errOut, code := mainRun(t, "secret", "set", "PROMPT_SECRET")
@@ -202,6 +211,99 @@ func TestSecretSetInteractivePrompt(t *testing.T) {
 	if err != nil || string(got["PROMPT_SECRET"]) != "prompted-secret-value" {
 		t.Fatalf("FetchSecrets = %v, %v", got, err)
 	}
+}
+
+func TestSecretSetHiddenPTYNoEchoEditAndCancel(t *testing.T) {
+	t.Run("reads hidden value with backspace and never echoes secret", func(t *testing.T) {
+		term := hosttest.NewTerminal(t, 80, 10)
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		cmd.SetIn(term.TTY)
+		cmd.SetOut(&out)
+		cmd.SetErr(term.TTY)
+		t.Setenv(noInputEnv, "")
+
+		type result struct {
+			val []byte
+			err error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			v, err := readSecretValue(cmd, "HIDDEN_KEY")
+			ch <- result{v, err}
+		}()
+		term.WaitFor("Enter value for HIDDEN_KEY: ")
+		term.Type("secX\x7fret-val\r")
+		select {
+		case r := <-ch:
+			if r.err != nil {
+				t.Fatalf("readSecretValue: %v", r.err)
+			}
+			if string(r.val) != "secret-val" {
+				t.Fatalf("got %q, want secret-val", string(r.val))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out reading hidden secret")
+		}
+		if shownOut := string(term.Output()); strings.Contains(shownOut, "secret") || strings.Contains(shownOut, "secX") {
+			t.Fatalf("terminal echoed hidden secret: %q", shownOut)
+		}
+	})
+
+	t.Run("context cancel aborts hidden prompt with errInterrupted", func(t *testing.T) {
+		term := hosttest.NewTerminal(t, 80, 10)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cmd := &cobra.Command{}
+		cmd.SetContext(ctx)
+		cmd.SetIn(term.TTY)
+		cmd.SetOut(term.TTY)
+		cmd.SetErr(term.TTY)
+		t.Setenv(noInputEnv, "")
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := readSecretValue(cmd, "CANCEL_KEY")
+			errCh <- err
+		}()
+		term.WaitFor("Enter value for CANCEL_KEY: ")
+		cancel()
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, errInterrupted) {
+				t.Fatalf("cancelled secret prompt err = %v, want errInterrupted", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("hidden secret prompt ignored context cancellation")
+		}
+	})
+
+	t.Run("ctrl+c cancels hidden prompt without read_failed", func(t *testing.T) {
+		term := hosttest.NewTerminal(t, 80, 10)
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		cmd.SetIn(term.TTY)
+		cmd.SetOut(term.TTY)
+		cmd.SetErr(term.TTY)
+		t.Setenv(noInputEnv, "")
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := readSecretValue(cmd, "CTRLC_KEY")
+			errCh <- err
+		}()
+		term.WaitFor("Enter value for CTRLC_KEY: ")
+		term.Type("\x03")
+		select {
+		case err := <-errCh:
+			if !isCancel(err) {
+				t.Fatalf("ctrl+c secret prompt err = %v, want cancel", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("hidden secret prompt ignored Ctrl+C")
+		}
+	})
 }
 
 func TestAgentsLoginTokenValidationAndErrors(t *testing.T) {

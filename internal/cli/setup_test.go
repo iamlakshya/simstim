@@ -23,14 +23,14 @@ import (
 
 // testPrompts is a prompter with input on, which reads in and writes to out.
 func testPrompts(in string, out *bytes.Buffer) *prompter {
-	return &prompter{ctx: context.Background(), in: strings.NewReader(in), out: out, on: true, line: []string{"new", "box"}, flagsAt: 2}
+	return &prompter{in: strings.NewReader(in), out: out, on: true, line: []string{"new", "box"}, flagsAt: 2}
 }
 
 func TestAskSetup(t *testing.T) {
 	q := client.SetupQuestion{Repo: "/home/me/src/app", Script: "/home/me/src/app/.x/setup", Hash: "h"}
 	for in, want := range map[string]bool{"y\n": true, "yes\n": true, "\n": false, "n\n": false} {
 		var out bytes.Buffer
-		if got, err := askSetup(testPrompts(in, &out), "box", q, client.SetupNotTrusted); got != want || err != nil {
+		if got, err := askSetup(context.Background(), testPrompts(in, &out), "box", q, client.SetupNotTrusted); got != want || err != nil {
 			t.Errorf("%q: %v %v, want %v", in, got, err, want)
 		}
 		s := out.String()
@@ -42,7 +42,7 @@ func TestAskSetup(t *testing.T) {
 	}
 	// The end of input cancels.
 	var out bytes.Buffer
-	if _, err := askSetup(testPrompts("", &out), "box", q, client.SetupNotTrusted); !isCancel(err) {
+	if _, err := askSetup(context.Background(), testPrompts("", &out), "box", q, client.SetupNotTrusted); !isCancel(err) {
 		t.Errorf("no answer: %v, want a cancel", err)
 	}
 	if setupValue(true) != api.SetupRun || setupValue(false) != api.SetupSkip {
@@ -60,7 +60,7 @@ func TestAskSetupAfterAChange(t *testing.T) {
 		client.SetupUnchecked: "You trusted the setup script of /home/me/src/app on box before this version checked its content:\n\n    /home/me/src/app/.x/setup\n\n",
 	} {
 		var out bytes.Buffer
-		if yes, err := askSetup(testPrompts("y\n", &out), "box", q, past); !yes || err != nil {
+		if yes, err := askSetup(context.Background(), testPrompts("y\n", &out), "box", q, past); !yes || err != nil {
 			t.Fatalf("yes read as %v, %v", yes, err)
 		}
 		if s := out.String(); !strings.HasPrefix(s, want) {
@@ -202,7 +202,7 @@ func TestAskMakeFolder(t *testing.T) {
 	q := client.FolderQuestion{Folder: "/home/me/src/new-app"}
 	for in, want := range map[string]bool{"y\n": true, "yes\n": true, "\n": false, "n\n": false} {
 		var out bytes.Buffer
-		if got, err := askMakeFolder(testPrompts(in, &out), "box", q); got != want || err != nil {
+		if got, err := askMakeFolder(context.Background(), testPrompts(in, &out), "box", q); got != want || err != nil {
 			t.Errorf("%q: %v %v, want %v", in, got, err, want)
 		}
 		if s := out.String(); s != "The folder /home/me/src/new-app does not exist on box.\nMake it? [y/N] " {
@@ -213,7 +213,7 @@ func TestAskMakeFolder(t *testing.T) {
 	var out bytes.Buffer
 	p := testPrompts("", &out)
 	p.on = false
-	_, err := askMakeFolder(p, "box", q)
+	_, err := askMakeFolder(context.Background(), p, "box", q)
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Kind != client.KindNeedsAnswer || ue.Hint != brand.Name+" new box --mkdir" ||
 		ue.Msg != "new needs a yes to make the folder /home/me/src/new-app, which does not exist on box, and input is off" || out.Len() != 0 {

@@ -139,8 +139,8 @@ func TestAnswerGivesUpAtACancel(t *testing.T) {
 
 	// A signal before the question: no read starts, and the input waits.
 	buffered := bufio.NewReader(strings.NewReader("yes\n"))
-	p := &prompter{ctx: context.Background(), in: buffered, out: io.Discard, on: true}
-	if _, err := p.yesNo("Fix it?", false); !errors.Is(err, errInterrupted) || buffered.Buffered() != 0 {
+	p := &prompter{in: buffered, out: io.Discard, on: true}
+	if _, err := p.yesNo(context.Background(), "Fix it?", false); !errors.Is(err, errInterrupted) || buffered.Buffered() != 0 {
 		t.Errorf("a question after a signal = %v", err)
 	}
 	if rest, _ := io.ReadAll(buffered); string(rest) != "yes\n" {
@@ -490,8 +490,8 @@ func TestASignalAfterTheLastYesAppliesNoFix(t *testing.T) {
 		}
 	}
 	applied := false
-	p := &prompter{ctx: context.Background(), in: strings.NewReader("y\n"), out: io.Discard, on: true}
-	err := offerFixes(p, qFix, sampleFixes[:1], false, func([]string) ([]api.Fix, error) {
+	p := &prompter{in: strings.NewReader("y\n"), out: io.Discard, on: true}
+	err := offerFixes(context.Background(), p, qFix, sampleFixes[:1], false, func([]string) ([]api.Fix, error) {
 		applied = true
 		return nil, nil
 	})
@@ -511,7 +511,7 @@ func TestACancelAfterTheYesInstallsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	afterAnswer = func(string) { cancel() }
-	p := &prompter{ctx: ctx, in: strings.NewReader("y\n"), out: io.Discard, on: true}
+	p := &prompter{in: strings.NewReader("y\n"), out: io.Discard, on: true}
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
 	err := addHost(ctx, p, box, false)
 	if !errors.Is(err, errInterrupted) {
@@ -535,7 +535,7 @@ func TestTheInstallConsentLooksForACancel(t *testing.T) {
 		ctx  context.Context
 		want bool
 	}{{context.Background(), true}, {ctx, false}} {
-		p := &prompter{ctx: context.Background(), in: strings.NewReader("y\n"), out: io.Discard, on: true}
+		p := &prompter{in: strings.NewReader("y\n"), out: io.Discard, on: true}
 		ok, err := installConsent(c.ctx, p, client.Host{Name: "box"}, false)("Install it?")
 		if ok != c.want || !c.want && !errors.Is(err, errInterrupted) {
 			t.Errorf("a yes with the context ended %v: %v, %v", !c.want, ok, err)
@@ -556,7 +556,7 @@ func TestACancelDuringHostAddsLastRequestSavesNothing(t *testing.T) {
 			cancel()
 		}
 	}
-	p := &prompter{ctx: ctx, in: strings.NewReader(""), out: io.Discard, on: true}
+	p := &prompter{in: strings.NewReader(""), out: io.Discard, on: true}
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
 	if err := addHost(ctx, p, box, true); !errors.Is(err, context.Canceled) {
 		t.Errorf("host add with a cancel during its last request = %v", err)
@@ -589,7 +589,7 @@ func TestASignalAfterTheYesDestroysNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	afterAnswer = func(string) { cancel() }
-	p := &prompter{ctx: ctx, in: in, out: io.Discard, on: true}
+	p := &prompter{in: in, out: io.Discard, on: true}
 	if err := destroyHost(ctx, p, "box", true, false); !errors.Is(err, errInterrupted) {
 		t.Errorf("destroyHost = %v, want a cancel", err)
 	}

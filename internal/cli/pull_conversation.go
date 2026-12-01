@@ -97,7 +97,7 @@ func confirmAndNoteCarriedConversation(cmd *cobra.Command, hostName string, conv
 		}
 		fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: local %s conversation files may hold pasted secrets: %s.\n",
 			conv.AgentKind, client.CleanLine(summary))
-		ok, err := p.yesNo(fmt.Sprintf("Copy this conversation to %s anyway?", shownShort(hostName)), false)
+		ok, err := p.yesNo(cmd.Context(), fmt.Sprintf("Copy this conversation to %s anyway?", shownShort(hostName)), false)
 		if err != nil {
 			return err
 		}
@@ -265,7 +265,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	for _, ch := range opt.PriorChanges {
 		p.changes().Add("%s", ch)
 	}
-	proceed, err := confirmOfferPullConversation(cmd, p, h, s, agent, probe, opt)
+	proceed, err := confirmOfferPullConversation(ctx, cmd, p, h, s, agent, probe, opt)
 	if err != nil || !proceed {
 		return nil, err
 	}
@@ -278,7 +278,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 			return false, nil
 		}
 		fmt.Fprintf(ioOf(cmd).ErrOut, "Flagged conversation content: %s\n", client.CleanLine(res.Summary()))
-		return p.yesNo("Copy this conversation to your laptop anyway?", false)
+		return p.yesNo(ctx, "Copy this conversation to your laptop anyway?", false)
 	}
 	pullOpt := client.PullConversationOptions{
 		Force:          opt.Force,
@@ -351,7 +351,7 @@ func handleConvProbeError(cmd *cobra.Command, h client.Host, s *client.Session, 
 	return nil
 }
 
-func confirmOfferPullConversation(cmd *cobra.Command, p *prompter, h client.Host, s *client.Session, agent agents.Agent, probe client.ConversationProbe, opt pullConversationOpts) (bool, error) {
+func confirmOfferPullConversation(ctx context.Context, cmd *cobra.Command, p *prompter, h client.Host, s *client.Session, agent agents.Agent, probe client.ConversationProbe, opt pullConversationOpts) (bool, error) {
 	if opt.Explicit || opt.Mode == api.PullModeAuto {
 		return true, nil
 	}
@@ -367,7 +367,7 @@ func confirmOfferPullConversation(cmd *cobra.Command, p *prompter, h client.Host
 	}
 	q := fmt.Sprintf("Bring back %s conversation (%d %s, %s) to %s?",
 		agent.Kind, count, plural(count, "file", "files"), formatHumanBytes(probe.NewBytes), client.CleanPath(probe.LocalTarget))
-	return p.yesNo(q, false)
+	return p.yesNo(ctx, q, false)
 }
 
 func reportPullConversationResult(cmd *cobra.Command, h client.Host, s *client.Session, agent agents.Agent, opt pullConversationOpts, res client.PullConversationResult) {

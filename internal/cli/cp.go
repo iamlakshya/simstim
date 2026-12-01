@@ -66,7 +66,7 @@ func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bo
 				return false, nil
 			}
 			errPrintf(cmd, "Flagged files: %s\n", client.CleanLine(res.Summary()))
-			return p.yesNo("Copy the listed files that can run code or contain hidden text?", false)
+			return p.yesNo(cmd.Context(), "Copy the listed files that can run code or contain hidden text?", false)
 		},
 	}
 	if srcRemote {

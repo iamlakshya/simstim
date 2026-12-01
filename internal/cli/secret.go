@@ -1,20 +1,22 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
-// Test hooks for hidden password input and TTY detection.
+// Test hooks for hidden secret input and TTY detection.
 var (
-	readSecretPassword = term.ReadPassword
-	secretStdinIsTTY   func() bool
+	readSecretLine   = readHiddenLine
+	secretStdinIsTTY func() bool
 )
 
 func secretCmd() *cobra.Command {
@@ -87,14 +89,16 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 				Kind: client.KindNeedsAnswer,
 			}
 		}
-		fmt.Fprintf(ios.ErrOut, "Enter value for %s: ", name)
-		fd := -1
-		if f := ios.InFile(); f != nil {
-			fd = int(f.Fd())
-		}
-		b, err := readSecretPassword(fd)
-		fmt.Fprintln(ios.ErrOut)
+		prompt := fmt.Sprintf("Enter value for %s: ", name)
+		b, err := readSecretLine(cmd.Context(), ios.In, ios.ErrOut, prompt)
 		if err != nil {
+			if isCancel(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			var ue *client.UserError
+			if errors.As(err, &ue) {
+				return nil, err
+			}
 			return nil, &client.UserError{
 				Msg:  "could not read value for " + name,
 				Hint: fmt.Sprintf("Try again in a terminal, or pipe the value on stdin to %s secret set %s.", brand.Name, name),
@@ -113,15 +117,17 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 
 func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON bool, extraNote string) error {
 	rep := runConfigCheck(cmd)
+	cfgPath := storeOf(cmd).AbbrevPath(res.Config)
 	if asJSON {
-		out := map[string]any{
-			"name":      res.Name,
-			"backend":   res.Backend,
-			"service":   res.Service,
-			"account":   res.Account,
-			"command":   res.Command,
-			"config":    client.AbbrevPath(res.Config),
-			"config_ok": rep.OK,
+		out := schema.SecretSetResult{
+			V:        schema.Version,
+			Name:     res.Name,
+			Backend:  res.Backend,
+			Service:  res.Service,
+			Account:  res.Account,
+			Command:  res.Command,
+			Config:   cfgPath,
+			ConfigOK: rep.OK,
 		}
 		if err := printJSONCmd(cmd, out); err != nil {
 			return err
@@ -133,11 +139,11 @@ func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON boo
 	}
 	say(cmd, "Stored %s in your OS keychain (%s).\n", res.Name, res.Backend)
 	if !rep.OK {
-		say(cmd, "Updated [secrets] in %s, but config check reported problems:\n", client.AbbrevPath(res.Config))
+		say(cmd, "Updated [secrets] in %s, but config check reported problems:\n", cfgPath)
 		printConfigCheck(cmd, rep)
 		return silentError{code: 1}
 	}
-	say(cmd, "Updated [secrets] in %s (config check: ok).\n", client.AbbrevPath(res.Config))
+	say(cmd, "Updated [secrets] in %s (config check: ok).\n", cfgPath)
 	if extraNote != "" {
 		say(cmd, "%s", extraNote)
 	}

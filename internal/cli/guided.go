@@ -51,7 +51,7 @@ func setupCmd() *cobra.Command {
 			defer stop()
 			g := newGuide(ctx, o, onboard.System{Providers: providersOf(cmd)})
 			g.p = prompts(cmd)
-			g.p.ctx, g.p.log = ctx, g.log
+			g.p.log = g.log
 			g.tty = g.p.on
 			return g.run()
 		},
@@ -94,7 +94,7 @@ func newGuide(ctx context.Context, o guideOpts, local onboard.Local) *guide {
 	ios := ioFrom(ctx)
 	tty := ios.AllTerminals()
 	g := &guide{ctx: ctx, in: ios.In, out: ios.ErrOut, tty: tty,
-		local: local, o: o, log: &onboard.Log{}, p: &prompter{ctx: ctx, in: ios.In, out: ios.ErrOut, on: tty, path: brand.Name + " setup"}}
+		local: local, o: o, log: &onboard.Log{}, p: &prompter{in: ios.In, out: ios.ErrOut, on: tty, path: brand.Name + " setup"}}
 	g.session, g.checks = g.runSession, g.agentChecks
 	return g
 }

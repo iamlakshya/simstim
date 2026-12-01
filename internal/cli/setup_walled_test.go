@@ -47,8 +47,8 @@ func TestRunSetupScriptFlagsConflictAndParse(t *testing.T) {
 
 func TestAskSetupWalledVsUnwalledWording(t *testing.T) {
 	var buf bytes.Buffer
-	p := &prompter{ctx: context.Background(), in: strings.NewReader("n\n"), out: &buf, on: true}
-	_, err := askSetup(p, "box", client.SetupQuestion{
+	p := &prompter{in: strings.NewReader("n\n"), out: &buf, on: true}
+	_, err := askSetup(context.Background(), p, "box", client.SetupQuestion{
 		Repo:   "/home/me/src/app",
 		Script: "/home/me/src/app/.x/setup",
 		Hash:   "abc",

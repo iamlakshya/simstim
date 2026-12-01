@@ -96,7 +96,7 @@ func runImageSave(cmd *cobra.Command, ctx context.Context, f found, ref string, 
 		approved := false
 		p := prompts(cmd)
 		if !asJSON && p.on {
-			ok, perr := p.yesNo("Save this image with these flagged changes?", false)
+			ok, perr := p.yesNo(ctx, "Save this image with these flagged changes?", false)
 			if perr != nil {
 				dropStagedImage(ctx, f.conn, f.s.ID, stage.SaveID)
 				return perr

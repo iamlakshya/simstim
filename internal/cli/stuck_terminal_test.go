@@ -124,7 +124,7 @@ func TestGuidedSetupStopsBeforeQuestionWhenInstallerReaderStuck(t *testing.T) {
 	var out syncBuffer
 	g := newGuide(ctx, guideOpts{}, &guideLocal{})
 	g.in, g.out, g.tty = term.TTY, &out, true
-	g.p = &prompter{ctx: g.ctx, in: term.TTY, out: &out, on: true, path: brand.Name + " setup"}
+	g.p = &prompter{in: term.TTY, out: &out, on: true, path: brand.Name + " setup"}
 	g.checks = func(client.Host) ([]api.AgentCheck, error) {
 		return []api.AgentCheck{
 			readyCheck("claude", "Claude Code", api.LoginNo),
@@ -255,14 +255,13 @@ func TestTerminalPromptNeverFallsBackToPlainLineOnReaderFailure(t *testing.T) {
 
 		var out bytes.Buffer
 		p := &prompter{
-			ctx:     context.Background(),
 			in:      term.TTY,
 			out:     &out,
 			on:      true,
 			line:    []string{"rm", "box/ss"},
 			flagsAt: 2,
 		}
-		ok, err := p.yesNo("Delete auth-fix on box?", false)
+		ok, err := p.yesNo(context.Background(), "Delete auth-fix on box?", false)
 		var ue *client.UserError
 		if ok || !errors.As(err, &ue) || ue.Code != "terminal_failed" || ue.Hint == "" {
 			t.Fatalf("yesNo on broken terminal = (%v, %v), want false + terminal_failed", ok, err)
@@ -310,7 +309,7 @@ func TestTerminalPromptNeverFallsBackToPlainLineOnReaderFailure(t *testing.T) {
 		var out bytes.Buffer
 		p := testPrompts("", &out)
 		p.in = term.TTY
-		ok, err := p.yesNo("Delete auth-fix on box?", false)
+		ok, err := p.yesNo(context.Background(), "Delete auth-fix on box?", false)
 		var ue *client.UserError
 		if ok || !errors.As(err, &ue) || ue.Code != "terminal_failed" || ue.Hint == "" {
 			t.Errorf("yesNo after raw-mode failure = (%v, %v), want false + terminal_failed with a hint", ok, err)
@@ -353,14 +352,13 @@ func TestTerminalPromptNeverFallsBackToPlainLineOnReaderFailure(t *testing.T) {
 
 		var out bytes.Buffer
 		p := &prompter{
-			ctx:     context.Background(),
 			in:      term.TTY,
 			out:     &out,
 			on:      true,
 			line:    []string{"rm", "box/ss"},
 			flagsAt: 2,
 		}
-		ok, err := p.yesNo("Delete auth-fix on box?", false)
+		ok, err := p.yesNo(context.Background(), "Delete auth-fix on box?", false)
 		var ue *client.UserError
 		if ok || !errors.As(err, &ue) || ue.Code != "terminal_busy" || ue.Hint == "" {
 			t.Fatalf("yesNo on busy terminal = (%v, %v), want false + terminal_busy", ok, err)

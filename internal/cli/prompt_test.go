@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
@@ -76,7 +77,7 @@ func TestInputOffByFlags(t *testing.T) {
 func promptIn(t *testing.T, keys string, ask func(p *prompter) (bool, error)) (bool, string, error) {
 	t.Helper()
 	term := hosttest.NewTerminal(t, 80, 10)
-	p := &prompter{ctx: context.Background(), in: term.TTY, out: term.TTY, on: true}
+	p := &prompter{in: term.TTY, out: term.TTY, on: true}
 	type result struct {
 		ok  bool
 		err error
@@ -103,7 +104,7 @@ func promptIn(t *testing.T, keys string, ask func(p *prompter) (bool, error)) (b
 // Yes, no, the default, three bad answers, esc and ctrl+c, on a terminal.
 func TestYesNoOnATerminal(t *testing.T) {
 	q := func(def bool) func(p *prompter) (bool, error) {
-		return func(p *prompter) (bool, error) { return p.yesNo("Delete it?", def) }
+		return func(p *prompter) (bool, error) { return p.yesNo(context.Background(), "Delete it?", def) }
 	}
 	for _, c := range []struct {
 		name, keys string
@@ -148,7 +149,7 @@ func TestYesNoOnATerminal(t *testing.T) {
 // confirms, Enter keeps the thing, and any other text cancels.
 func TestTypedName(t *testing.T) {
 	ask := func(p *prompter) (bool, error) {
-		return p.typedName("Type box to delete the machine, or press Enter to keep it: [box]", "box")
+		return p.typedName(context.Background(), "Type box to delete the machine, or press Enter to keep it: [box]", "box")
 	}
 	for _, c := range []struct {
 		keys   string
@@ -187,7 +188,7 @@ func TestTypedNameFromAPipe(t *testing.T) {
 		"\r\n":    {false, false},
 	} {
 		var out bytes.Buffer
-		ok, err := testPrompts(in, &out).typedName("Type box to delete it, or press Enter to keep it:", "box")
+		ok, err := testPrompts(in, &out).typedName(context.Background(), "Type box to delete it, or press Enter to keep it:", "box")
 		if ok != want.ok || isCancel(err) != want.cancel || err != nil && !want.cancel {
 			t.Errorf("%q: %v, %v", in, ok, err)
 		}
@@ -199,22 +200,24 @@ func TestTypedNameFromAPipe(t *testing.T) {
 func TestPromptWithoutATerminal(t *testing.T) {
 	for in, want := range map[string]string{"y\n": "y", "  no  \n": "no", "last": "last", "\n": ""} {
 		var out bytes.Buffer
-		if got, err := testPrompts(in, &out).ask("Q? "); err != nil || got != want {
+		if got, err := testPrompts(in, &out).ask(context.Background(), "Q? "); err != nil || got != want {
 			t.Errorf("%q: %q, %v, want %q", in, got, err, want)
 		}
 	}
 	for _, in := range []string{"", "\x1b\n"} {
 		var out bytes.Buffer
-		if _, err := testPrompts(in, &out).ask("Q? "); !isCancel(err) {
+		if _, err := testPrompts(in, &out).ask(context.Background(), "Q? "); !isCancel(err) {
 			t.Errorf("%q: %v, want a cancel", in, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	p := testPrompts("y\n", &bytes.Buffer{})
-	p.ctx = ctx
-	if _, err := p.ask("Q? "); !errors.Is(err, context.Canceled) {
+	if _, err := p.ask(ctx, "Q? "); !errors.Is(err, context.Canceled) {
 		t.Errorf("a stopped context: %v", err)
+	}
+	if _, err := p.observer().Ask(ctx, engine.Question{Prompt: engine.PromptInstallHelper, Text: "Install it?"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("observer Ask with a stopped per-call context: %v", err)
 	}
 }
 
@@ -286,8 +289,8 @@ func TestPromptsWithInputOff(t *testing.T) {
 	for _, row := range promptQuestions() {
 		q := row
 		var out bytes.Buffer
-		p := &prompter{ctx: context.Background(), in: strings.NewReader("y\n"), out: &out, line: strings.Fields(q.Command), flagsAt: len(strings.Fields(q.Command))}
-		ok, err := p.confirm(&q, "Go on?", "a yes to go on")
+		p := &prompter{in: strings.NewReader("y\n"), out: &out, line: strings.Fields(q.Command), flagsAt: len(strings.Fields(q.Command))}
+		ok, err := p.confirm(context.Background(), &q, "Go on?", "a yes to go on")
 		if out.Len() != 0 {
 			t.Errorf("%s: asked %q with input off", q.Command, out.String())
 		}
@@ -468,15 +471,15 @@ func TestGoldenPrompts(t *testing.T) {
 		}
 	}
 	show("new: a missing folder", "\n", func(p *prompter) error {
-		_, err := askMakeFolder(p, "box", client.FolderQuestion{Folder: "/home/dev/src/new-app"})
+		_, err := askMakeFolder(context.Background(), p, "box", client.FolderQuestion{Folder: "/home/dev/src/new-app"})
 		return err
 	})
 	show("new: a setup script", "y\n", func(p *prompter) error {
-		_, err := askSetup(p, "box", client.SetupQuestion{Repo: "/home/dev/src/app", Script: "/home/dev/src/app/.<name>/setup"}, client.SetupNotTrusted)
+		_, err := askSetup(context.Background(), p, "box", client.SetupQuestion{Repo: "/home/dev/src/app", Script: "/home/dev/src/app/.<name>/setup"}, client.SetupNotTrusted)
 		return err
 	})
 	show("doctor --fix", "y\n", func(p *prompter) error {
-		return offerFixes(p, qFix, sampleFixes[:1], false, func([]string) ([]client.Fix, error) { return nil, nil })
+		return offerFixes(context.Background(), p, qFix, sampleFixes[:1], false, func([]string) ([]client.Fix, error) { return nil, nil })
 	})
 	_ = saveHost(context.Background(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}})
 	show("host rm: created host (Enter keeps machine)", "\n", func(p *prompter) error {
@@ -497,16 +500,16 @@ func TestGoldenPrompts(t *testing.T) {
 		return err
 	})
 	show("three answers that are not one", "x\nmaybe\n?\n", func(p *prompter) error {
-		_, err := p.yesNo("Install it?", false)
+		_, err := p.yesNo(context.Background(), "Install it?", false)
 		return err
 	})
 	show("a typed name", "box\n", func(p *prompter) error {
-		_, err := p.typedName("Type box to delete the machine, or press Enter to keep it:", "box")
+		_, err := p.typedName(context.Background(), "Type box to delete the machine, or press Enter to keep it:", "box")
 		return err
 	})
 	running := client.Session{ID: "abcd2345", Name: "auth-fix", Agent: "claude", Cwd: "/home/dev/src/app", State: "working"}
 	show("rm", "\n", func(p *prompter) error {
-		ok, err := askDelete(p, "box", running)
+		ok, err := askDelete(context.Background(), p, "box", running)
 		if err == nil && ok {
 			return errors.New("Enter deleted")
 		}
@@ -514,11 +517,11 @@ func TestGoldenPrompts(t *testing.T) {
 	})
 	ended := client.Session{ID: "abcd2345", Name: "auth-fix", Agent: "claude", Cwd: "/home/dev/src/app", State: "exited", ExitCode: new(0)}
 	show("rm: an ended agent", "y\n", func(p *prompter) error {
-		_, err := askDelete(p, "box", ended)
+		_, err := askDelete(context.Background(), p, "box", ended)
 		return err
 	})
 	show("attach: an ended agent", "\n", func(p *prompter) error {
-		ok, err := askRestart(p, "box", ended)
+		ok, err := askRestart(context.Background(), p, "box", ended)
 		if err == nil && !ok {
 			return errors.New("Enter did not start it again")
 		}

@@ -97,31 +97,27 @@ func sessionObserver(cmd *cobra.Command) engine.Observer {
 }
 
 func askSessionQuestion(ctx context.Context, cmd *cobra.Command, p *prompter, q engine.Question) (engine.Answer, error) {
-	qp := *p
-	if ctx != nil {
-		qp.ctx = ctx
-	}
 	switch q.Prompt.ID {
 	case engine.PromptMakeFolder.ID:
-		return askFolderSessionQuestion(ctx, &qp, q)
+		return askFolderSessionQuestion(ctx, p, q)
 	case engine.PromptRepoGrants.ID:
-		return askGrantSessionQuestion(ctx, &qp, q)
+		return askGrantSessionQuestion(ctx, p, q)
 	case engine.PromptSetupScript.ID:
-		return askSetupSessionQuestion(ctx, &qp, q)
+		return askSetupSessionQuestion(ctx, p, q)
 	case "session.trust_host":
-		ok, err := secretPrompter(ctx, cmd).yesNo(q.Text, false)
+		ok, err := secretPrompter(cmd).yesNo(ctx, q.Text, false)
 		return engine.Answer{Confirmed: ok}, err
 	case "session.upgrade_runtime":
-		return askRuntimeUpgradeQuestion(ctx, &qp, q)
+		return askRuntimeUpgradeQuestion(ctx, p, q)
 	default:
-		return qp.observer().Ask(ctx, q)
+		return p.observer().Ask(ctx, q)
 	}
 }
 
 func askFolderSessionQuestion(ctx context.Context, qp *prompter, q engine.Question) (engine.Answer, error) {
 	host, _ := q.Detail["host"].(string)
 	fq, _ := q.Detail["question"].(client.FolderQuestion)
-	yes, err := askMakeFolder(qp, host, fq)
+	yes, err := askMakeFolder(ctx, qp, host, fq)
 	if err != nil {
 		return engine.Answer{}, err
 	}
@@ -141,7 +137,7 @@ func askGrantSessionQuestion(ctx context.Context, qp *prompter, q engine.Questio
 	host, _ := q.Detail["host"].(string)
 	gq, _ := q.Detail["question"].(client.GrantQuestion)
 	past, _ := q.Detail["past"].(client.GrantPast)
-	ansMap, err := askGrants(qp, host, gq, past)
+	ansMap, err := askGrants(ctx, qp, host, gq, past)
 	if err != nil {
 		return engine.Answer{}, err
 	}
@@ -164,7 +160,7 @@ func askSetupSessionQuestion(ctx context.Context, qp *prompter, q engine.Questio
 	host, _ := q.Detail["host"].(string)
 	sq, _ := q.Detail["question"].(client.SetupQuestion)
 	past, _ := q.Detail["past"].(client.SetupPast)
-	run, err := askSetup(qp, host, sq, past)
+	run, err := askSetup(ctx, qp, host, sq, past)
 	if err != nil {
 		return engine.Answer{}, err
 	}
@@ -178,7 +174,7 @@ func askRuntimeUpgradeQuestion(ctx context.Context, qp *prompter, q engine.Quest
 	if !qp.on {
 		return engine.Answer{Confirmed: false, UsedDefault: true}, nil
 	}
-	ok, err := qp.yesNo(q.Text, false)
+	ok, err := qp.yesNo(ctx, q.Text, false)
 	if err != nil {
 		return engine.Answer{}, err
 	}

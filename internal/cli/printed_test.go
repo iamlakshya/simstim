@@ -178,11 +178,11 @@ func TestPrintedCommandsFindTheirSession(t *testing.T) {
 			}
 			// The questions, with input off, after the user typed the name.
 			for _, args := range [][]string{{"attach", s.Name, "--no-input"}, {"attach", "--no-input"}, {"flip", s.Name}} {
-				_, err := askRestart(sessionPrompts(typed(t, args...), host, s.ID), host, s)
+				_, err := askRestart(context.Background(), sessionPrompts(typed(t, args...), host, s.ID), host, s)
 				check("attach's question after "+strings.Join(args, " "), tryOf(t, err))
 			}
 			for _, args := range [][]string{{"rm", s.Name}, {"rm"}, {"--debug-file", strings.Repeat("x", 3990), "rm", s.Name}} {
-				_, err := askDelete(sessionPrompts(typed(t, args...), host, s.ID), host, s)
+				_, err := askDelete(context.Background(), sessionPrompts(typed(t, args...), host, s.ID), host, s)
 				check("rm's question after "+args[0], tryOf(t, err))
 			}
 			// rm without a host, when a host did not answer.

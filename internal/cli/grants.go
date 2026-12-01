@@ -15,9 +15,8 @@ import (
 // secretPrompter returns a prompter bound to stdin/stderr for secret grant
 // confirmation. Unlike prompts(cmd), it allows asking when stdout is
 // redirected as long as stdin and stderr are terminals and input is not off.
-func secretPrompter(ctx context.Context, cmd *cobra.Command) *prompter {
+func secretPrompter(cmd *cobra.Command) *prompter {
 	p := prompts(cmd)
-	p.ctx = ctx
 	p.on = secretTerminal(cmd)
 	return p
 }
@@ -39,12 +38,12 @@ func ensureSecretGrant(ctx context.Context, cmd *cobra.Command, settings client.
 	if !errors.As(err, &ue) || !secretTerminal(cmd) {
 		return err
 	}
-	p := secretPrompter(ctx, cmd)
+	p := secretPrompter(cmd)
 	prompt := fmt.Sprintf(
 		"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
 		h.Name, strings.Join(ue.Secrets, ", "), h.Name,
 	)
-	ok, perr := p.yesNo(prompt, false)
+	ok, perr := p.yesNo(ctx, prompt, false)
 	if perr != nil {
 		return perr
 	}

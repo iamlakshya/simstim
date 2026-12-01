@@ -68,7 +68,7 @@ func TestOfferFixesCleansHostText(t *testing.T) {
 	fixes := []api.Fix{{ID: "x\u200b", Problem: "linger is off" + hostile, Action: "turn on\x1b[2J linger", Command: "loginctl\u202e enable-linger me"}}
 	var out bytes.Buffer
 	var asked []string
-	err := offerFixes(testPrompts("y\n", &out), qFix, fixes, false, func(ids []string) ([]api.Fix, error) {
+	err := offerFixes(context.Background(), testPrompts("y\n", &out), qFix, fixes, false, func(ids []string) ([]api.Fix, error) {
 		asked = ids
 		res := append([]api.Fix(nil), fixes...)
 		res[0].Error = "it failed: " + hostile
@@ -136,10 +136,10 @@ func TestQuestionsShowHostPaths(t *testing.T) {
 	q := client.SetupQuestion{Repo: "/home/dev/src/app\x1b]52;c;aGk=\x07\u202e", Script: "/home/dev/src/app/.setup\u200b"}
 	// Each wording of the setup question, and the note without a terminal.
 	for _, past := range []client.SetupPast{client.SetupNotTrusted, client.SetupChanged, client.SetupUnchecked} {
-		_, _ = askSetup(testPrompts("n\n", &out), "box", q, past)
+		_, _ = askSetup(context.Background(), testPrompts("n\n", &out), "box", q, past)
 		out.WriteString(skipNote("box", q, past) + "\n")
 	}
-	_, _ = askMakeFolder(testPrompts("n\n", &out), "box", client.FolderQuestion{Folder: "/home/dev/src/mi\u200cnd"})
+	_, _ = askMakeFolder(context.Background(), testPrompts("n\n", &out), "box", client.FolderQuestion{Folder: "/home/dev/src/mi\u200cnd"})
 	noHostBits(t, "the questions", out.String())
 	for _, want := range []string{`"/home/dev/src/app\x1b]52;c;aGk=\a\u202e"`, `"/home/dev/src/app/.setup\u200b"`, `"/home/dev/src/mi\u200cnd"`} {
 		if !strings.Contains(out.String(), want) {
@@ -147,7 +147,7 @@ func TestQuestionsShowHostPaths(t *testing.T) {
 		}
 	}
 	out.Reset()
-	_, _ = askMakeFolder(testPrompts("n\n", &out), "box", client.FolderQuestion{Folder: "/home/dev/src/new-app"})
+	_, _ = askMakeFolder(context.Background(), testPrompts("n\n", &out), "box", client.FolderQuestion{Folder: "/home/dev/src/new-app"})
 	if !strings.Contains(out.String(), "The folder /home/dev/src/new-app does not exist") {
 		t.Errorf("a clean folder is quoted:\n%s", out.String())
 	}

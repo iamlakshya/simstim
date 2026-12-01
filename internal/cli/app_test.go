@@ -144,7 +144,6 @@ func TestDescribeEngineErrorAndNeedsAnswer(t *testing.T) {
 func TestPrompterObserverInputOff(t *testing.T) {
 	var out bytes.Buffer
 	p := &prompter{
-		ctx:     context.Background(),
 		in:      strings.NewReader("y\n"),
 		out:     &out,
 		on:      false,
@@ -172,7 +171,6 @@ func TestPrompterObserverInputOff(t *testing.T) {
 
 	// AnswerString with Target includes the target value after the flag.
 	pRm := &prompter{
-		ctx:     context.Background(),
 		in:      strings.NewReader(""),
 		out:     &out,
 		on:      false,

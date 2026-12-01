@@ -14,14 +14,14 @@ import (
 
 // prompter asks the setup's questions.
 func (g *guide) prompter() *prompter {
-	return &prompter{ctx: g.ctx, in: g.in, out: g.out, on: true}
+	return &prompter{in: g.in, out: g.out, on: true}
 }
 
 // ask prints a question and reads the answer.
-func (g *guide) ask(q string) (string, error) { return g.prompter().ask(q) }
+func (g *guide) ask(q string) (string, error) { return g.prompter().ask(g.ctx, q) }
 
 // yesNo asks a yes-or-no question. An empty answer is def.
-func (g *guide) yesNo(q string, def bool) (bool, error) { return g.prompter().yesNo(q, def) }
+func (g *guide) yesNo(q string, def bool) (bool, error) { return g.prompter().yesNo(g.ctx, q, def) }
 
 // pick asks for a number from 1 to n, again until it gets one. With text,
 // any other answer that is not empty comes back as it is.

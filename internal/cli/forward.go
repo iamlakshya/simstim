@@ -162,10 +162,10 @@ func chooseWalledPorts(cmd *cobra.Command, ctx context.Context, conn *client.Con
 			Kind: client.KindNeedsAnswer,
 		}
 	}
-	return askWalledPorts(p, h, s, target, ports)
+	return askWalledPorts(ctx, p, h, s, target, ports)
 }
 
-func askWalledPorts(p *prompter, h client.Host, s *client.Session, _ string, ports []client.Port) ([]string, error) {
+func askWalledPorts(ctx context.Context, p *prompter, h client.Host, s *client.Session, _ string, ports []client.Port) ([]string, error) {
 	fmt.Fprintf(p.out, "Ports in %s on %s:\n", shown(nameOf(*s)), shown(h.Name))
 	for i, pt := range ports {
 		proc := client.CleanLine(pt.Process)
@@ -174,7 +174,7 @@ func askWalledPorts(p *prompter, h client.Host, s *client.Session, _ string, por
 		}
 		fmt.Fprintf(p.out, "  %d) %-6d %-16s %s [%s]\n", i+1, pt.Port, client.CleanLine(pt.Address), proc, portStateTag(pt))
 	}
-	ans, err := p.ask("Forward which port(s)? (number, port, or Enter for none): ")
+	ans, err := p.ask(ctx, "Forward which port(s)? (number, port, or Enter for none): ")
 	if err != nil {
 		return nil, err
 	}

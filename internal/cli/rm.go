@@ -167,7 +167,7 @@ func confirmDelete(cmd *cobra.Command, p *prompter, f found) (bool, error) {
 		warnOld(cmd, oldRmWithoutYes)
 		return false, nil
 	}
-	ok, err := askDeleteWithChildren(p, f.host.Name, *f.s, sandboxChildrenOf(f.list, f.s.ID))
+	ok, err := askDeleteWithChildren(cmd.Context(), p, f.host.Name, *f.s, sandboxChildrenOf(f.list, f.s.ID))
 	if err != nil {
 		return true, err
 	}
@@ -220,11 +220,11 @@ func stillTheSame(ctx context.Context, f found) error {
 // askDelete asks whether to delete the session s of host, with what stops
 // and what stays. The question names the session by its name. The Try:
 // line of p, when input is off, names it by host/ID (sessionPrompts).
-func askDelete(p *prompter, host string, s client.Session) (bool, error) {
-	return askDeleteWithChildren(p, host, s, nil)
+func askDelete(ctx context.Context, p *prompter, host string, s client.Session) (bool, error) {
+	return askDeleteWithChildren(ctx, p, host, s, nil)
 }
 
-func askDeleteWithChildren(p *prompter, host string, s client.Session, children []client.Session) (bool, error) {
+func askDeleteWithChildren(ctx context.Context, p *prompter, host string, s client.Session, children []client.Session) (bool, error) {
 	where := shown(nameOf(s)) + " on " + shown(host)
 	lines := make([]string, 0, 5+len(children))
 	lines = append(lines, "Delete "+where+"?")
@@ -236,7 +236,7 @@ func askDeleteWithChildren(p *prompter, host string, s client.Session, children 
 		}
 	}
 	lines = append(lines, "Delete it?")
-	return p.confirm(qDelete, strings.Join(lines, "\n"), "a yes to delete "+where)
+	return p.confirm(ctx, qDelete, strings.Join(lines, "\n"), "a yes to delete "+where)
 }
 
 // nameOf is a session's name, or its ID when it has none.

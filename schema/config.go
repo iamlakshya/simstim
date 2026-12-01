@@ -181,6 +181,18 @@ type ConfigCheckResult struct {
 	Layers   []string        `json:"layers" jsonschema:"Active policy layers for the current directory when valid."`
 }
 
+// SecretSetResult is the output of `secret set --json`.
+type SecretSetResult struct {
+	V        int    `json:"v" jsonschema:"Schema version number (1)."`
+	Name     string `json:"name" jsonschema:"Configured secret environment variable name."`
+	Backend  string `json:"backend" jsonschema:"OS keychain backend used to store the secret."`
+	Service  string `json:"service" jsonschema:"Keychain service label."`
+	Account  string `json:"account" jsonschema:"Keychain account label."`
+	Command  string `json:"command" jsonschema:"Lookup command written to [secrets] in config.toml."`
+	Config   string `json:"config" jsonschema:"Abbreviated path to config.toml."`
+	ConfigOK bool   `json:"config_ok" jsonschema:"Whether config check passed after writing the entry."`
+}
+
 // ImageRecord is one converted OCI or saved session image returned by
 // `image ls --json`, `image pull --json` and `image rm --json`.
 type ImageRecord struct {

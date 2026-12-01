@@ -33,9 +33,9 @@ func TestHostWordsAreCleaned(t *testing.T) {
 	running := s
 	running.State = "working"
 	for name, ask := range map[string]func(p *prompter) (bool, error){
-		"rm":                     func(p *prompter) (bool, error) { return askDelete(p, "box", running) },
-		"rm, an ended agent":     func(p *prompter) (bool, error) { return askDelete(p, "box", s) },
-		"attach, an ended agent": func(p *prompter) (bool, error) { return askRestart(p, "box", s) },
+		"rm":                     func(p *prompter) (bool, error) { return askDelete(context.Background(), p, "box", running) },
+		"rm, an ended agent":     func(p *prompter) (bool, error) { return askDelete(context.Background(), p, "box", s) },
+		"attach, an ended agent": func(p *prompter) (bool, error) { return askRestart(context.Background(), p, "box", s) },
 	} {
 		var out bytes.Buffer
 		if _, err := ask(testPrompts("n\n", &out)); err != nil {
@@ -50,7 +50,7 @@ func TestHostWordsAreCleaned(t *testing.T) {
 	}
 	// The question's text when input is off, as the error shows it.
 	p := quietPrompts(context.Background())
-	_, err := askDelete(p, "box", running)
+	_, err := askDelete(context.Background(), p, "box", running)
 	if got, _ := reportOf(err); !clean(got) {
 		t.Errorf("the error printed %q", got)
 	}

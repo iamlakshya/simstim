@@ -162,7 +162,7 @@ func TestRewindCLIListConfirmExecuteAndErrors(t *testing.T) {
 		var out bytes.Buffer
 		p := testPrompts("y\n", &out)
 		chosen := api.CheckpointMeta{Index: 2, Name: cp2Name, CreatedAt: cp2Time, Refs: map[string]string{"main": oidCP2}}
-		if err := confirmRewind(p, "auth-fix", 2, chosen, map[string]string{"main": oidCur, "wip": oidCur}); err != nil {
+		if err := confirmRewind(context.Background(), p, "auth-fix", 2, chosen, map[string]string{"main": oidCur, "wip": oidCur}); err != nil {
 			t.Fatalf("confirmRewind: %v", err)
 		}
 		s := out.String()

@@ -254,7 +254,7 @@ func said(t *testing.T, fn func() error) (string, error) {
 
 // quietPrompts is a prompter with input off, which asks nothing.
 func quietPrompts(ctx context.Context) *prompter {
-	return &prompter{ctx: ctx, in: strings.NewReader(""), out: io.Discard, path: "<name> test"}
+	return &prompter{in: strings.NewReader(""), out: io.Discard, path: "<name> test"}
 }
 
 func TestAddHost(t *testing.T) {

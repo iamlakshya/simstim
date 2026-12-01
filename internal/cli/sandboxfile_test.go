@@ -30,7 +30,7 @@ func TestAskGrantsPromptAndPerHostAnswers(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	ans, err := askGrants(testPrompts("y\nn\n", &out), "box", q, client.GrantNotAnswered)
+	ans, err := askGrants(context.Background(), testPrompts("y\nn\n", &out), "box", q, client.GrantNotAnswered)
 	if err != nil {
 		t.Fatalf("askGrants: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestAskGrantsPromptAndPerHostAnswers(t *testing.T) {
 
 	// Changed wording when a previous answer existed for another hash.
 	out.Reset()
-	ans, err = askGrants(testPrompts("\n\n", &out), "box", q, client.GrantChanged)
+	ans, err = askGrants(context.Background(), testPrompts("\n\n", &out), "box", q, client.GrantChanged)
 	if err != nil {
 		t.Fatalf("askGrants changed: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestAskGrantsPromptAndPerHostAnswers(t *testing.T) {
 
 	// EOF cancels cleanly.
 	out.Reset()
-	if _, err := askGrants(testPrompts("", &out), "box", q, client.GrantNotAnswered); !isCancel(err) {
+	if _, err := askGrants(context.Background(), testPrompts("", &out), "box", q, client.GrantNotAnswered); !isCancel(err) {
 		t.Errorf("EOF err = %v, want cancel", err)
 	}
 }

@@ -180,7 +180,7 @@ func confirmRaiseTrust(ctx context.Context, p *prompter, h client.Host, parsed p
 	if !p.on {
 		return p.needs(qHostSetTrust, "the typed host name to mark "+h.Name+" trusted", "--confirm", h.Name)
 	}
-	ok, err := p.typedName(fmt.Sprintf("Type %s to mark it trusted, or press Enter to keep it untrusted:", h.Name), h.Name)
+	ok, err := p.typedName(ctx, fmt.Sprintf("Type %s to mark it trusted, or press Enter to keep it untrusted:", h.Name), h.Name)
 	if err != nil {
 		return err
 	}

@@ -25,7 +25,7 @@ var fixStage = func(string) {}
 // and prints how each went, all on p's output. A manual fix is printed for
 // the user to run. With input off and without yes, the first question
 // fails, and names -y.
-func offerFixes(p *prompter, q *question, fixes []api.Fix, yes bool, apply func(ids []string) ([]api.Fix, error)) error {
+func offerFixes(ctx context.Context, p *prompter, q *question, fixes []api.Fix, yes bool, apply func(ids []string) ([]api.Fix, error)) error {
 	w := p.out
 	if len(fixes) == 0 {
 		fmt.Fprintln(w, "\nNothing to fix.")
@@ -44,7 +44,7 @@ func offerFixes(p *prompter, q *question, fixes []api.Fix, yes bool, apply func(
 		ok := yes
 		if !ok {
 			var err error
-			if ok, err = p.confirm(q, "   Fix it?", "a yes for each fix"); err != nil {
+			if ok, err = p.confirm(ctx, q, "   Fix it?", "a yes for each fix"); err != nil {
 				return err
 			}
 		}
@@ -56,7 +56,7 @@ func offerFixes(p *prompter, q *question, fixes []api.Fix, yes bool, apply func(
 		fmt.Fprintln(w, "\nNothing was changed.")
 		return nil
 	}
-	if stopped(p.ctx) {
+	if stopped(ctx) {
 		// A signal that came with the last answer, or before the first
 		// fix when nothing was asked: fix nothing.
 		if yes {
@@ -196,7 +196,7 @@ func fixHost(cmd *cobra.Command, conn *client.Conn, h client.Host, yes bool) err
 	for i := range fixes {
 		fixes[i].Command = strings.ReplaceAll(fixes[i].Command, "<host>", h.SSH)
 	}
-	return offerFixes(prompts(cmd), qHostFix, fixes, yes, func(ids []string) ([]api.Fix, error) {
+	return offerFixes(cmd.Context(), prompts(cmd), qHostFix, fixes, yes, func(ids []string) ([]api.Fix, error) {
 		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		return conn.HostFixes(actx, true, ids)

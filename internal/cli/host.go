@@ -242,7 +242,7 @@ func installConsent(ctx context.Context, p *prompter, h client.Host, yes bool) f
 		if yes {
 			return true, nil
 		}
-		ok, err := p.confirm(qInstallHelper, q, "a yes to install the helper on "+h.Name)
+		ok, err := p.confirm(ctx, qInstallHelper, q, "a yes to install the helper on "+h.Name)
 		switch {
 		case err != nil:
 			return false, err

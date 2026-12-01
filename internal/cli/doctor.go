@@ -75,7 +75,7 @@ func doctorCmd() *cobra.Command {
 				}
 				return nil
 			}
-			return offerFixes(prompts(cmd), qFix, fixes, yes, func(ids []string) ([]client.Fix, error) {
+			return offerFixes(cmd.Context(), prompts(cmd), qFix, fixes, yes, func(ids []string) ([]client.Fix, error) {
 				return applyLocal(cmd.Context(), ids)
 			})
 		},

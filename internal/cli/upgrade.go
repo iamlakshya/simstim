@@ -283,7 +283,7 @@ func maybeUpgradeOutdatedHosts(
 		if len(needIdx) == 1 {
 			question = fmt.Sprintf("Run %s host upgrade %s now?", brand.Name, client.ShellQuote(statuses[needIdx[0]].Host))
 		}
-		ok, err := p.confirm(qUpgradeHosts, question, "")
+		ok, err := p.confirm(ctx, qUpgradeHosts, question, "")
 		if err != nil {
 			if isCancel(err) {
 				return nil, p.cancel()

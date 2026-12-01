@@ -141,7 +141,7 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 			warnOld(cmd, oldRmWithoutYes)
 		} else {
 			where := shown(name) + " on " + shown(h.Name)
-			ok, err := p.confirm(qDelete, fmt.Sprintf("Forget %s?\nThe %s machine %s is already gone.\nForget it?", where, shown(m.Provider), shown(m.ID)), "a yes to delete "+where)
+			ok, err := p.confirm(ctx, qDelete, fmt.Sprintf("Forget %s?\nThe %s machine %s is already gone.\nForget it?", where, shown(m.Provider), shown(m.ID)), "a yes to delete "+where)
 			if err != nil {
 				return err
 			}

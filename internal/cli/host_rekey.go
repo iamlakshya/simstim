@@ -91,7 +91,7 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 		if !p.on {
 			return schema.HostRekeyResult{}, p.needs(qHostRekey, "the typed host name to replace the pinned host key of "+h.Name, "--confirm", h.Name)
 		}
-		ok, err := p.typedName(fmt.Sprintf("Type %s to replace its pinned host key, or press Enter to keep it:", h.Name), h.Name)
+		ok, err := p.typedName(ctx, fmt.Sprintf("Type %s to replace its pinned host key, or press Enter to keep it:", h.Name), h.Name)
 		if err != nil {
 			return schema.HostRekeyResult{}, err
 		}

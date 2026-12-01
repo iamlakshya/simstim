@@ -380,7 +380,7 @@ func offerLocalMacHost(cmd *cobra.Command, agentKind string) (client.Host, error
 			Kind: client.KindNeedsAnswer,
 		}
 	}
-	ok, err := p.yesNo("No hosts yet. Set up this Mac as a local host now?", true)
+	ok, err := p.yesNo(cmd.Context(), "No hosts yet. Set up this Mac as a local host now?", true)
 	if err != nil {
 		return client.Host{}, err
 	}

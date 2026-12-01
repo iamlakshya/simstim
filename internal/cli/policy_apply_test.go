@@ -753,8 +753,8 @@ func TestPolicyLearnSelectionDryRunNoInputAndPolicyEdit(t *testing.T) {
 	errCh := make(chan error, 1)
 	props := extractLearnedRules(sb.logs)
 	go func() {
-		p := &prompter{ctx: context.Background(), in: term.TTY, out: term.TTY, on: true}
-		sel, err := pickLearnedRulesWith(p, props, false)
+		p := &prompter{in: term.TTY, out: term.TTY, on: true}
+		sel, err := pickLearnedRulesWith(context.Background(), p, props, false)
 		if err != nil {
 			errCh <- err
 			return

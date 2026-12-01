@@ -219,7 +219,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 			return false, nil
 		}
 		fmt.Fprintf(errOut, "Flagged changes: %s\n", client.CleanLine(res.Summary()))
-		return p.yesNo("Update "+client.CleanLine(branch)+" with these flagged changes?", false)
+		return p.yesNo(ctx, "Update "+client.CleanLine(branch)+" with these flagged changes?", false)
 	}
 
 	// Refuse hard-blocked findings (such as .gitmodules with CR) immediately
@@ -239,7 +239,7 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 			return nil
 		}
 		question := fmt.Sprintf("%s: %s. Pull into %s?", shownShort(nameOf(out.Session)), summary, client.CleanLine(branch))
-		ok, perr := p.yesNo(question, false)
+		ok, perr := p.yesNo(ctx, question, false)
 		if perr != nil {
 			return perr
 		}

@@ -98,7 +98,7 @@ func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) (add
 	addInclude := yes
 	if !yes {
 		p := prompts(cmd)
-		ok, perr := p.confirm(qSSHConfig, fmt.Sprintf("Add %q to the top of ~/.ssh/config?", sshserve.IncludeLine()), "a yes to edit ~/.ssh/config")
+		ok, perr := p.confirm(cmd.Context(), qSSHConfig, fmt.Sprintf("Add %q to the top of ~/.ssh/config?", sshserve.IncludeLine()), "a yes to edit ~/.ssh/config")
 		if perr != nil {
 			return false, false, perr
 		}

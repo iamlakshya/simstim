@@ -116,7 +116,7 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 		return nil
 	}
 
-	picked, err := pickLearnedRulesWith(sessionPrompts(cmd, sessHost, sessID), proposals, yes)
+	picked, err := pickLearnedRulesWith(cmd.Context(), sessionPrompts(cmd, sessHost, sessID), proposals, yes)
 	if err != nil {
 		return err
 	}
@@ -266,14 +266,14 @@ func learnedSource(d *api.PolicyLogDetail) string {
 	}
 }
 
-func pickLearnedRulesWith(p *prompter, proposals []learnedRule, yes bool) ([]learnedRule, error) {
+func pickLearnedRulesWith(ctx context.Context, p *prompter, proposals []learnedRule, yes bool) ([]learnedRule, error) {
 	if yes {
 		return proposals, nil
 	}
 	if !p.on {
 		return nil, p.needs(qPolicyLearn, "a rule selection")
 	}
-	ans, err := p.ask("Pick rules to write (numbers like 1,3, or all; Enter cancels): ")
+	ans, err := p.ask(ctx, "Pick rules to write (numbers like 1,3, or all; Enter cancels): ")
 	if err != nil {
 		return nil, err
 	}

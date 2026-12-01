@@ -244,7 +244,7 @@ func createAndStartSessionMachine(
 	// `run` without a prompt (spec 21.8 step 3, Q29). When the caller asks for
 	// `--wall none --downgrade`, skip the sandbox test boot so a failing
 	// template can still run at none with a recorded downgrade from gvisor.
-	pr := &prompter{ctx: ctx, out: w}
+	pr := &prompter{out: w}
 	consent := func(string) (bool, error) { return true, nil }
 	opts := hostAddOpts{
 		noSandbox:    strings.EqualFold(strings.TrimSpace(o.wallLevel), api.LevelNone) && o.downgrade,

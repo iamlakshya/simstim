@@ -98,12 +98,12 @@ func TestForwardWalledSession(t *testing.T) {
 	// and resolves index or port selection.
 	listed := []client.Port{{Port: 3000, Address: "127.0.0.1", Process: "node", PID: 12, Claimed: true}}
 	var buf bytes.Buffer
-	gotNone, err := askWalledPorts(testPrompts("\n", &buf), th.ch, &client.Session{ID: s.ID, Name: "walled-web"}, "box/walled-web", listed)
+	gotNone, err := askWalledPorts(context.Background(), testPrompts("\n", &buf), th.ch, &client.Session{ID: s.ID, Name: "walled-web"}, "box/walled-web", listed)
 	if err != nil || len(gotNone) != 0 || !strings.Contains(buf.String(), "No ports forwarded.") {
 		t.Fatalf("askWalledPorts Enter = %v, %v\n%s", gotNone, err, buf.String())
 	}
 	buf.Reset()
-	gotPick, err := askWalledPorts(testPrompts("1 8080:3000\n", &buf), th.ch, &client.Session{ID: s.ID, Name: "walled-web"}, "box/walled-web", listed)
+	gotPick, err := askWalledPorts(context.Background(), testPrompts("1 8080:3000\n", &buf), th.ch, &client.Session{ID: s.ID, Name: "walled-web"}, "box/walled-web", listed)
 	if err != nil || strings.Join(gotPick, ",") != "3000,8080:3000" {
 		t.Fatalf("askWalledPorts pick = %v, %v", gotPick, err)
 	}

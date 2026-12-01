@@ -199,9 +199,9 @@ func pullSessionGit(cmd *cobra.Command, ctx context.Context, h client.Host, conn
 		}
 		errPrintf(cmd, "Flagged changes: %s\n", client.CleanLine(res.Summary()))
 		if apply {
-			return p.yesNo("Apply these flagged changes to the working tree?", false)
+			return p.yesNo(ctx, "Apply these flagged changes to the working tree?", false)
 		}
-		return p.yesNo("Update the local branch with these flagged changes?", false)
+		return p.yesNo(ctx, "Update the local branch with these flagged changes?", false)
 	}
 	opt := client.PullBundleOptions{
 		LocalRepo:      ".",

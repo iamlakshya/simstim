@@ -50,7 +50,7 @@ func rememberAnswer(ctx context.Context, w io.Writer, host string, q client.Setu
 	return err
 }
 
-func askGrants(p *prompter, host string, q client.GrantQuestion, past client.GrantPast) (map[string]bool, error) {
+func askGrants(ctx context.Context, p *prompter, host string, q client.GrantQuestion, past client.GrantPast) (map[string]bool, error) {
 	repo := client.ShowPath(q.Repo)
 	file := client.ShowPath(q.File)
 	short := client.ShortGrantHash(q.Hash)
@@ -69,7 +69,7 @@ func askGrants(p *prompter, host string, q client.GrantQuestion, past client.Gra
 	out := make(map[string]bool, len(q.Allow))
 	for _, target := range q.Allow {
 		label := formatGrantTarget(target)
-		yes, err := p.confirm(qRepoGrants, "Allow "+label+"?", "an answer for the proposed network grants of "+repo)
+		yes, err := p.confirm(ctx, qRepoGrants, "Allow "+label+"?", "an answer for the proposed network grants of "+repo)
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +91,7 @@ func setupValue(run bool) string {
 	return api.SetupSkip
 }
 
-func askSetup(p *prompter, host string, q client.SetupQuestion, past client.SetupPast) (bool, error) {
+func askSetup(ctx context.Context, p *prompter, host string, q client.SetupQuestion, past client.SetupPast) (bool, error) {
 	repo, script := client.ShowPath(q.Repo), client.ShowPath(q.Script)
 	host = shownShort(host)
 	if p.on {
@@ -109,14 +109,14 @@ func askSetup(p *prompter, host string, q client.SetupQuestion, past client.Setu
 			fmt.Fprintf(p.out, "It runs in the session before the agent, as you, with the session's environment and\nsecrets. Say yes only for a repository you trust. The answer is kept for this\nrepository on %s until the script changes; --setup-script and --no-setup-script override it.\n\n", host)
 		}
 	}
-	return p.confirm(qSetupScript, "Run it?", "an answer for the setup script of "+repo)
+	return p.confirm(ctx, qSetupScript, "Run it?", "an answer for the setup script of "+repo)
 }
 
-func askMakeFolder(p *prompter, host string, q client.FolderQuestion) (bool, error) {
+func askMakeFolder(ctx context.Context, p *prompter, host string, q client.FolderQuestion) (bool, error) {
 	folder := client.ShowPath(q.Folder)
 	host = shownShort(host)
 	if p.on {
 		fmt.Fprintf(p.out, "The folder %s does not exist on %s.\n", folder, host)
 	}
-	return p.confirm(qMakeFolder, "Make it?", fmt.Sprintf("a yes to make the folder %s, which does not exist on %s", folder, host))
+	return p.confirm(ctx, qMakeFolder, "Make it?", fmt.Sprintf("a yes to make the folder %s, which does not exist on %s", folder, host))
 }

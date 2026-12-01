@@ -162,6 +162,7 @@ type (
 	ConfigFile               = pub.ConfigFile
 	ConfigFinding            = pub.ConfigFinding
 	ConfigCheckResult        = pub.ConfigCheckResult
+	SecretSetResult          = pub.SecretSetResult
 	ProviderJobHost          = pub.ProviderJobHost
 	ProviderJob              = pub.ProviderJob
 	AlertEventSession        = pub.AlertEventSession

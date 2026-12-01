@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -49,10 +50,10 @@ func printAddRootStepPlan(w io.Writer, hostName string, plan client.RootStepPlan
 	}
 }
 
-func askAddRootStepChoice(pr *prompter, hostName string) (string, error) {
+func askAddRootStepChoice(ctx context.Context, pr *prompter, hostName string) (string, error) {
 	prompt := fmt.Sprintf("Run it now with sudo on %s? You type your password into sudo, not into %s. [y/N/p=print] ", hostName, brand.Name)
 	for try := 1; ; try++ {
-		a, err := pr.ask(prompt)
+		a, err := pr.ask(ctx, prompt)
 		if err != nil {
 			return "", err
 		}

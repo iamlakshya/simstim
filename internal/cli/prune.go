@@ -151,6 +151,7 @@ func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, as
 		noun = "session"
 	}
 	ok, err := prompts(cmd).confirm(
+		cmd.Context(),
 		qPrune,
 		fmt.Sprintf("Remove %d stopped %s?", removable, noun),
 		fmt.Sprintf("a yes to remove %d stopped %s", removable, noun),

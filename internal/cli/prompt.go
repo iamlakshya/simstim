@@ -96,7 +96,6 @@ func promptQuestions() []engine.Prompt { return engine.Prompts() }
 // prompter asks a command's questions on stderr, and reads the answers from
 // stdin.
 type prompter struct {
-	ctx context.Context
 	in  io.Reader
 	out io.Writer
 	// on is true when input is on.
@@ -134,7 +133,7 @@ func prompts(cmd *cobra.Command) *prompter {
 	if cmd != nil && jsonOn(cmd) {
 		out = io.Discard
 	}
-	return &prompter{ctx: cmd.Context(), in: ios.In, out: out, on: inputOn(cmd),
+	return &prompter{in: ios.In, out: out, on: inputOn(cmd),
 		line: line, flagsAt: flagsAt(cmd, line), path: cmd.CommandPath(), help: helpOf(cmd)}
 }
 
@@ -218,14 +217,14 @@ func (p *prompter) cancel() error { return cancelled(p.changes().Lines()...) }
 // allows, for the error when input is off: "a yes to install the helper on
 // box". With input off, a question that keeps its default returns it, and
 // any other fails with exit code 4.
-func (p *prompter) confirm(q *question, text, need string) (bool, error) {
+func (p *prompter) confirm(ctx context.Context, q *question, text, need string) (bool, error) {
 	if !p.on {
 		if q.Keep {
 			return q.Default, nil
 		}
 		return false, p.needs(q, need)
 	}
-	return p.yesNo(text, q.Default)
+	return p.yesNo(ctx, text, q.Default)
 }
 
 // asks reports whether p asks q, for a question that is more than a yes or
@@ -265,7 +264,7 @@ func (p *prompter) observer() engine.Observer {
 				fmt.Fprintf(p.out, "%s\n", s.Message)
 			}
 		},
-		OnAsk: func(_ context.Context, q engine.Question) (engine.Answer, error) {
+		OnAsk: func(ctx context.Context, q engine.Question) (engine.Answer, error) {
 			pr := q.Prompt
 			if !p.on {
 				if pr.Keep {
@@ -283,7 +282,7 @@ func (p *prompter) observer() engine.Observer {
 				return engine.Answer{}, na
 			}
 			if q.Target != "" {
-				ok, err := p.typedName(q.Text, q.Target)
+				ok, err := p.typedName(ctx, q.Text, q.Target)
 				if err != nil {
 					return engine.Answer{}, err
 				}
@@ -293,7 +292,7 @@ func (p *prompter) observer() engine.Observer {
 				}
 				return ans, nil
 			}
-			ok, err := p.yesNo(q.Text, pr.Default)
+			ok, err := p.yesNo(ctx, q.Text, pr.Default)
 			return engine.Answer{Confirmed: ok}, err
 		},
 	}
@@ -302,13 +301,13 @@ func (p *prompter) observer() engine.Observer {
 // yesNo asks text with its default in capitals, and reads the answer. Enter
 // takes def. y, yes, n and no work in any case. Any other answer asks
 // again. The third such answer cancels.
-func (p *prompter) yesNo(text string, def bool) (bool, error) {
+func (p *prompter) yesNo(ctx context.Context, text string, def bool) (bool, error) {
 	opts := " [y/N] "
 	if def {
 		opts = " [Y/n] "
 	}
 	for try := 1; ; try++ {
-		a, err := p.ask(text + opts)
+		a, err := p.ask(ctx, text+opts)
 		if err != nil {
 			return false, err
 		}
@@ -332,8 +331,8 @@ func (p *prompter) yesNo(text string, def bool) (bool, error) {
 // other text. Enter keeps the thing, and returns false. Any other text
 // cancels, spaces alone too. text holds the question, such as "Type box to
 // delete the machine, or press Enter to keep it:".
-func (p *prompter) typedName(text, name string) (bool, error) {
-	a, err := p.askLine(text + " ")
+func (p *prompter) typedName(ctx context.Context, text, name string) (bool, error) {
+	a, err := p.askLine(ctx, text+" ")
 	if err != nil {
 		return false, err
 	}
@@ -349,16 +348,19 @@ func (p *prompter) typedName(text, name string) (bool, error) {
 // ask writes q and reads one line, through answerOn, without the spaces at
 // its ends. A cancel that comes after the line, before the caller acts on
 // it, wins too. A cancel says what changed before it.
-func (p *prompter) ask(q string) (string, error) {
-	a, err := p.askLine(q)
+func (p *prompter) ask(ctx context.Context, q string) (string, error) {
+	a, err := p.askLine(ctx, q)
 	return strings.TrimSpace(a), err
 }
 
 // askLine is ask with the line as it was typed, except for its line
 // ending.
-func (p *prompter) askLine(q string) (string, error) {
-	a, err := readLine(p.ctx, p.in, p.out, q)
-	if err == nil && stopped(p.ctx) {
+func (p *prompter) askLine(ctx context.Context, q string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a, err := readLine(ctx, p.in, p.out, q)
+	if err == nil && stopped(ctx) {
 		err = errInterrupted
 	}
 	if isCancel(err) && len(p.changes().Lines()) > 0 {

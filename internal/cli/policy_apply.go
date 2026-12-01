@@ -78,7 +78,7 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	}
 	if !yes {
 		noun := pluralSandboxes(len(diffs))
-		ok, err := prompts(cmd).confirm(qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
+		ok, err := prompts(cmd).confirm(cmd.Context(), qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
 		if err != nil {
 			return err
 		}
@@ -417,7 +417,7 @@ func confirmLockdownOff(cmd *cobra.Command, confirm string) error {
 			Kind: client.KindNeedsAnswer,
 		}
 	}
-	ok, err := prompts(cmd).typedName("Type lockdown to lift the lockdown, or press Enter to keep it:", "lockdown")
+	ok, err := prompts(cmd).typedName(cmd.Context(), "Type lockdown to lift the lockdown, or press Enter to keep it:", "lockdown")
 	if err != nil {
 		return err
 	}
@@ -448,7 +448,7 @@ func finishPolicyApplyNoDiffs(cmd *cobra.Command, dryRun, yes, asJSON bool, unre
 	}
 	if !yes {
 		names := strings.Join(unreached, ", ")
-		ok, err := prompts(cmd).confirm(qPolicyApply, "Queue policy changes for unreachable hosts ("+names+")?", "a yes to queue policy changes for unreachable hosts")
+		ok, err := prompts(cmd).confirm(cmd.Context(), qPolicyApply, "Queue policy changes for unreachable hosts ("+names+")?", "a yes to queue policy changes for unreachable hosts")
 		if err != nil {
 			return err
 		}
