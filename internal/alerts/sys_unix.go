@@ -45,12 +45,24 @@ func checkPrivateInfo(path string, st fs.FileInfo) error {
 func ownGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return killGroup(cmd)
 	}
 	cmd.WaitDelay = 2 * time.Second
+}
+
+// killGroup terminates every remaining process in cmd's own process group.
+func killGroup(cmd *exec.Cmd) error {
+	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+		return nil
+	}
+	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stop alert command group %d: %w", cmd.Process.Pid, err)
+	}
+	return nil
 }
 
 // shell is the program that runs a command destination.

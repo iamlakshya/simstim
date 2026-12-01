@@ -26,6 +26,9 @@ func checkPrivateInfo(path string, st fs.FileInfo) error {
 // ownGroup gives a command a short time to finish its output after a timeout.
 func ownGroup(cmd *exec.Cmd) { cmd.WaitDelay = 2 * time.Second }
 
+// killGroup is a no-op where commands do not run in Unix process groups.
+func killGroup(*exec.Cmd) error { return nil }
+
 // shell is the program that runs a command destination.
 const shell = "sh"
 

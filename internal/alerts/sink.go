@@ -278,6 +278,7 @@ func (c *commandSink) send(ctx context.Context, ev Event) (string, error) {
 	cmd.Stdout, cmd.Stderr = out, out
 	ownGroup(cmd)
 	err := cmd.Run()
+	_ = killGroup(cmd)
 	text := strings.TrimSpace(out.String())
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
