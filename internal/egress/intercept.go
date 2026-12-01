@@ -123,6 +123,10 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
+	if sdec.Rule != "" {
+		dec.Rule = sdec.Rule
+		dec.snap = sdec.snap
+	}
 
 	if gdec := s.Registry.CheckRequest(r.Context(), target.host, canon.Method, canon.Path, canon.WireRawPath, r.Header.Get("User-Agent")); !gdec.Allowed {
 		drainSmallBody(r)
@@ -242,9 +246,10 @@ func (s *Server) decideInterceptRequest(
 		Path:   canon.Path,
 		Header: r.Header,
 	})
-	if dec.Action != ActionAllow && s.Engine.mayReuseTunnelDecision(dec, target.tunnelDec) {
-		dec = target.tunnelDec
-		dec.Mode = ModeIntercept
+	if dec.Action != ActionAllow {
+		if reused, ok := s.Engine.reuseTunnelDecision(dec, target.tunnelDec, target.host, target.port, canon.Method, canon.Path); ok {
+			dec = reused
+		}
 	}
 	if dec.Action == ActionAllow {
 		if denyDec, denied := s.checkClassifierPath(target.host, canon.Method, canon.Path, dec.Rule, target.tunnelDec.Rule); denied {

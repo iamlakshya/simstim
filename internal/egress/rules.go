@@ -331,7 +331,7 @@ func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decisi
 	}
 	if dec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
 		if consumeOnce {
-			if raw, _, snap, ok := e.consumeOnceHTTP(host, req.Port, method, canonPath, true); ok {
+			if raw, snap, ok := e.consumeScopedOnceHTTP(host, req.Port, method, canonPath); ok {
 				return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: true}
 			}
 		}
@@ -350,8 +350,8 @@ func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port in
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
 	}
 	if consumeOnce {
-		if raw, isScoped, snap, ok := e.consumeOnceHTTP(host, port, method, canonPath, false); ok {
-			return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: isScoped}
+		if dec, ok := e.decideHTTPOnceForUnallowedHost(s, host, port, method, canonPath, onceMode); ok {
+			return dec
 		}
 	}
 	if hasScopedAllowForHost(s, host, port, now) || e.hasActiveScopedOnce(host, port) || s.hasPushHostGrant(host) {

@@ -133,17 +133,37 @@ func (e *Engine) peekScopedOnce(host string, port int) (string, *policySnapshot,
 	return "", nil, false
 }
 
-func (e *Engine) consumeOnceHTTP(host string, port int, method, canonPath string, scopedOnly bool) (string, bool, *policySnapshot, bool) {
+func (e *Engine) hasMatchingUnscopedOnce(host string, port int) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
 	addrs, aerr := e.addressPolicy()
 	if aerr != nil {
-		return "", false, nil, false
+		return false
+	}
+	for _, or := range e.onceRules {
+		if or.remaining <= 0 || or.rule.IsHTTPScoped() || !or.rule.Matches(host, port) {
+			continue
+		}
+		if !e.onceLiteralIPAllowed(s, addrs, host, or.rule) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (e *Engine) consumeScopedOnceHTTP(host string, port int, method, canonPath string) (string, *policySnapshot, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.snap.Load()
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return "", nil, false
 	}
 	for i := range e.onceRules {
 		or := &e.onceRules[i]
-		if or.remaining <= 0 || (scopedOnly && !or.rule.IsHTTPScoped()) {
+		if or.remaining <= 0 || !or.rule.IsHTTPScoped() {
 			continue
 		}
 		if !or.rule.MatchesHTTP(host, port, method, canonPath) {
@@ -153,14 +173,35 @@ func (e *Engine) consumeOnceHTTP(host string, port int, method, canonPath string
 			continue
 		}
 		raw := or.rule.Raw
-		scoped := or.rule.IsHTTPScoped()
 		or.remaining--
 		if or.remaining <= 0 {
 			e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 		}
-		return raw, scoped, s, true
+		return raw, s, true
 	}
-	return "", false, nil, false
+	return "", nil, false
+}
+
+func (e *Engine) decideHTTPOnceForUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string, onceMode Mode) (Decision, bool) {
+	// Explicit HTTP-scoped --once grants deliberately lift class and static
+	// service denies, matching explicit scoped allow/grant rules.
+	if raw, snap, ok := e.consumeScopedOnceHTTP(host, port, method, canonPath); ok {
+		return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: true}, true
+	}
+	// An unscoped host --once grant behaves like an unscoped host allow:
+	// built-in class rules (object_store, registry) and static service denies
+	// still apply, and a refusal does not burn the one-shot grant.
+	if !e.hasMatchingUnscopedOnce(host, port) {
+		return Decision{}, false
+	}
+	dec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, port, method, canonPath)
+	if denied {
+		return dec, true
+	}
+	if raw, snap, ok := e.consumeOnce(host, port); ok {
+		return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, serviceChecked: svcChecked}, true
+	}
+	return Decision{}, false
 }
 
 func (e *Engine) hasActiveScopedOnce(host string, port int) bool {
@@ -189,6 +230,23 @@ func (e *Engine) mayReuseTunnelDecision(dec, tunnelDec Decision) bool {
 	if tunnelDec.Action != ActionAllow || strings.HasPrefix(tunnelDec.Rule, "once:scope:") {
 		return false
 	}
-	return dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify" ||
-		(dec.Rule == "unknown:deny" && strings.HasPrefix(tunnelDec.Rule, "once:"))
+	if dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify" {
+		return true
+	}
+	return (dec.Rule == "unknown:deny" || dec.Rule == "method_path") && strings.HasPrefix(tunnelDec.Rule, "once:")
+}
+
+func (e *Engine) reuseTunnelDecision(dec, tunnelDec Decision, host string, port int, method, canonPath string) (Decision, bool) {
+	if !e.mayReuseTunnelDecision(dec, tunnelDec) {
+		return Decision{}, false
+	}
+	s := e.snap.Load()
+	denyDec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, port, method, canonPath)
+	if denied {
+		return denyDec, true
+	}
+	reused := tunnelDec
+	reused.Mode = ModeIntercept
+	reused.serviceChecked = svcChecked
+	return reused, true
 }

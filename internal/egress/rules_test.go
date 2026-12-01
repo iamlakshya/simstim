@@ -239,6 +239,267 @@ func TestScopedOnceEndToEndInterceptTLS(t *testing.T) {
 	}
 }
 
+func TestUnscopedOnceRespectsClassAndServiceRules(t *testing.T) {
+	t.Run("plain_http_decide", func(t *testing.T) {
+		for _, unknown := range []UnknownAction{UnknownDeny, UnknownAsk} {
+			t.Run("unknown_"+string(unknown), func(t *testing.T) {
+				cases := []struct {
+					host       string
+					denyMethod string
+					denyPath   string
+					wantRule   string
+					okPath     string
+				}{
+					{"s3.amazonaws.com", http.MethodPut, "/bucket/exfil", "class:object_store", "/bucket/file"},
+					{"rubygems.org", http.MethodPost, "/api/v1/gems", "class:registry", "/specs.4.8.gz"},
+					{"api.github.com", http.MethodPost, "/user/repos", "service:github", "/repos/acme/app"},
+				}
+				for _, tc := range cases {
+					eng, err := NewEngine(Config{
+						Session: "devbox/unscoped-once",
+						Sandbox: SandboxConfig{Preset: PresetLocked},
+						Network: NetworkConfig{Unknown: unknown},
+					})
+					if err != nil {
+						t.Fatalf("NewEngine: %v", err)
+					}
+					target := tc.host + ":80"
+					if err := eng.AllowOnce(target, 1); err != nil {
+						t.Fatalf("AllowOnce(%s): %v", target, err)
+					}
+
+					// Forbidden write must be refused by class/service rule without consuming --once.
+					if d := eng.DecideHTTPForFlow(Request{Host: tc.host, Port: 80, Method: tc.denyMethod, Path: tc.denyPath}); d.Action != ActionDeny || d.Rule != tc.wantRule {
+						t.Fatalf("%s %s%s = %+v, want deny %s", tc.denyMethod, tc.host, tc.denyPath, d, tc.wantRule)
+					}
+					// Safe GET must still succeed once using the preserved --once grant.
+					if d := eng.DecideHTTPForFlow(Request{Host: tc.host, Port: 80, Method: http.MethodGet, Path: tc.okPath}); d.Action != ActionAllow || d.Rule != "once:"+target {
+						t.Fatalf("GET %s%s = %+v, want allow once:%s", tc.host, tc.okPath, d, target)
+					}
+					// Second GET must be refused once consumed.
+					if d := eng.DecideHTTPForFlow(Request{Host: tc.host, Port: 80, Method: http.MethodGet, Path: tc.okPath}); d.Action != ActionDeny {
+						t.Fatalf("second GET %s%s = %+v, want deny", tc.host, tc.okPath, d)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("intercept_tls", func(t *testing.T) {
+		cases := []struct {
+			host       string
+			denyMethod string
+			denyPath   string
+			wantRule   string
+			okPath     string
+		}{
+			{"s3.amazonaws.com", http.MethodPut, "/bucket/exfil", "class:object_store", "/bucket/file"},
+			{"rubygems.org", http.MethodPost, "/api/v1/gems", "class:registry", "/specs.4.8.gz"},
+			{"api.github.com", http.MethodPost, "/user/repos", "service:github", "/repos/acme/app"},
+		}
+		for _, unknown := range []UnknownAction{UnknownDeny, UnknownAsk} {
+			for _, tc := range cases {
+				t.Run(string(unknown)+"_"+tc.host, func(t *testing.T) {
+					h := newInterceptHarness(t, Config{
+						Session:   "devbox/unscoped-tls",
+						SessionID: "unt23456",
+						Sandbox:   SandboxConfig{Preset: PresetLocked},
+						Network:   NetworkConfig{Unknown: unknown},
+					}, true)
+					if err := h.engine.AllowOnce(tc.host, 1); err != nil {
+						t.Fatalf("AllowOnce(%s): %v", tc.host, err)
+					}
+					client := h.client(t, false)
+
+					reqDeny, _ := http.NewRequest(tc.denyMethod, "https://"+tc.host+tc.denyPath, strings.NewReader("payload"))
+					respDeny, err := client.Do(reqDeny)
+					if err != nil {
+						t.Fatalf("%s https://%s%s: %v", tc.denyMethod, tc.host, tc.denyPath, err)
+					}
+					_, _ = io.Copy(io.Discard, respDeny.Body)
+					_ = respDeny.Body.Close()
+					if respDeny.StatusCode != http.StatusForbidden {
+						t.Fatalf("%s https://%s%s = %d, want 403", tc.denyMethod, tc.host, tc.denyPath, respDeny.StatusCode)
+					}
+					if h.upstreamHits.Load() != 0 {
+						t.Fatalf("forbidden %s reached upstream: hits=%d", tc.denyMethod, h.upstreamHits.Load())
+					}
+					waitForAuditEvent(t, h, tc.wantRule, func(ev AuditEvent) bool {
+						return ev.Host == tc.host && ev.Decision == string(ActionDeny) && ev.Rule == tc.wantRule
+					})
+
+					// GET on the same intercepted tunnel still succeeds.
+					respOK, err := client.Get("https://" + tc.host + tc.okPath)
+					if err != nil {
+						t.Fatalf("GET https://%s%s: %v", tc.host, tc.okPath, err)
+					}
+					_, _ = io.Copy(io.Discard, respOK.Body)
+					_ = respOK.Body.Close()
+					if respOK.StatusCode != http.StatusOK {
+						t.Fatalf("GET https://%s%s = %d, want 200", tc.host, tc.okPath, respOK.StatusCode)
+					}
+					if h.upstreamHits.Load() != 1 {
+						t.Fatalf("upstreamHits = %d, want 1", h.upstreamHits.Load())
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("scoped_once_lifts_class_write_once", func(t *testing.T) {
+		h := newInterceptHarness(t, Config{
+			Session:   "devbox/scoped-s3",
+			SessionID: "scs23456",
+			Sandbox:   SandboxConfig{Preset: PresetLocked},
+			Network:   NetworkConfig{Unknown: UnknownDeny},
+		}, true)
+		if err := h.engine.AllowOnce("PUT s3.amazonaws.com/bucket/*", 1); err != nil {
+			t.Fatalf("AllowOnce: %v", err)
+		}
+		client := h.client(t, false)
+
+		req1, _ := http.NewRequest(http.MethodPut, "https://s3.amazonaws.com/bucket/a.bin", strings.NewReader("ok"))
+		resp1, err := client.Do(req1)
+		if err != nil {
+			t.Fatalf("first PUT: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp1.Body)
+		_ = resp1.Body.Close()
+		if resp1.StatusCode != http.StatusOK {
+			t.Fatalf("first PUT = %d, want 200", resp1.StatusCode)
+		}
+
+		req2, _ := http.NewRequest(http.MethodPut, "https://s3.amazonaws.com/bucket/b.bin", strings.NewReader("nope"))
+		resp2, err := client.Do(req2)
+		if err != nil {
+			t.Fatalf("second PUT: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp2.Body)
+		_ = resp2.Body.Close()
+		if resp2.StatusCode != http.StatusForbidden {
+			t.Fatalf("second PUT = %d, want 403", resp2.StatusCode)
+		}
+		if h.upstreamHits.Load() != 1 {
+			t.Fatalf("upstreamHits = %d, want 1", h.upstreamHits.Load())
+		}
+	})
+}
+
+func TestScopedOnceLiftsBodyInspectedGitHubDenies(t *testing.T) {
+	h := newInterceptHarness(t, Config{
+		Session:   "devbox/once-gh-body",
+		SessionID: "ghb23456",
+		Sandbox:   SandboxConfig{Preset: PresetBalanced},
+	}, true)
+	if err := h.engine.AllowOnce("POST api.github.com/graphql", 1); err != nil {
+		t.Fatalf("AllowOnce graphql: %v", err)
+	}
+	if err := h.engine.AllowOnce("PUT api.github.com/repos/o/r/contents/.github/workflows/*", 1); err != nil {
+		t.Fatalf("AllowOnce workflows: %v", err)
+	}
+	if err := h.engine.AllowOnce("POST github.com/acme/app.git/git-receive-pack", 1); err != nil {
+		t.Fatalf("AllowOnce receive-pack: %v", err)
+	}
+	client := h.client(t, false)
+
+	// Safe read-only GraphQL query succeeds without burning the --once grant.
+	safeBody := `{"query":"query { viewer { login } }"}`
+	reqSafe, _ := http.NewRequest(http.MethodPost, "https://api.github.com/graphql", strings.NewReader(safeBody))
+	reqSafe.Header.Set("Content-Type", "application/json")
+	respSafe, err := client.Do(reqSafe)
+	if err != nil {
+		t.Fatalf("safe GraphQL: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respSafe.Body)
+	_ = respSafe.Body.Close()
+	if respSafe.StatusCode != http.StatusOK {
+		t.Fatalf("safe GraphQL = %d, want 200", respSafe.StatusCode)
+	}
+
+	// First forbidden GraphQL mutation consumes the --once grant and succeeds.
+	mutBody := `{"query":"mutation { deleteRef(input:{refId:\"x\"}) { clientMutationId } }"}`
+	reqMut1, _ := http.NewRequest(http.MethodPost, "https://api.github.com/graphql", strings.NewReader(mutBody))
+	reqMut1.Header.Set("Content-Type", "application/json")
+	respMut1, err := client.Do(reqMut1)
+	if err != nil {
+		t.Fatalf("first GraphQL mutation: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respMut1.Body)
+	_ = respMut1.Body.Close()
+	if respMut1.StatusCode != http.StatusOK {
+		t.Fatalf("first GraphQL mutation = %d, want 200", respMut1.StatusCode)
+	}
+	waitForAuditEvent(t, h, "once:POST api.github.com/graphql", func(ev AuditEvent) bool {
+		return ev.Host == "api.github.com" && ev.Path == "/graphql" && ev.Decision == string(ActionAllow) && ev.Rule == "once:POST api.github.com/graphql"
+	})
+
+	// Second forbidden GraphQL mutation is refused after the --once grant is spent.
+	reqMut2, _ := http.NewRequest(http.MethodPost, "https://api.github.com/graphql", strings.NewReader(mutBody))
+	reqMut2.Header.Set("Content-Type", "application/json")
+	respMut2, err := client.Do(reqMut2)
+	if err != nil {
+		t.Fatalf("second GraphQL mutation: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respMut2.Body)
+	_ = respMut2.Body.Close()
+	if respMut2.StatusCode != http.StatusForbidden {
+		t.Fatalf("second GraphQL mutation = %d, want 403", respMut2.StatusCode)
+	}
+
+	// Body-inspected workflow write lifts once and denies on the second attempt.
+	wfBody := `{"branch":"main","message":"ci","content":"eA=="}`
+	reqWF1, _ := http.NewRequest(http.MethodPut, "https://api.github.com/repos/o/r/contents/.github/workflows/ci.yml", strings.NewReader(wfBody))
+	reqWF1.Header.Set("Content-Type", "application/json")
+	respWF1, err := client.Do(reqWF1)
+	if err != nil {
+		t.Fatalf("first workflow PUT: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respWF1.Body)
+	_ = respWF1.Body.Close()
+	if respWF1.StatusCode != http.StatusOK {
+		t.Fatalf("first workflow PUT = %d, want 200", respWF1.StatusCode)
+	}
+	reqWF2, _ := http.NewRequest(http.MethodPut, "https://api.github.com/repos/o/r/contents/.github/workflows/ci.yml", strings.NewReader(wfBody))
+	reqWF2.Header.Set("Content-Type", "application/json")
+	respWF2, err := client.Do(reqWF2)
+	if err != nil {
+		t.Fatalf("second workflow PUT: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respWF2.Body)
+	_ = respWF2.Body.Close()
+	if respWF2.StatusCode != http.StatusForbidden {
+		t.Fatalf("second workflow PUT = %d, want 403", respWF2.StatusCode)
+	}
+
+	// git-receive-pack push door must never be bypassed by a scoped --once grant.
+	reqPush, _ := http.NewRequest(http.MethodPost, "https://github.com/acme/app.git/git-receive-pack", strings.NewReader("0000"))
+	respPush, err := client.Do(reqPush)
+	if err != nil {
+		t.Fatalf("POST git-receive-pack: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, respPush.Body)
+	_ = respPush.Body.Close()
+	if respPush.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST git-receive-pack = %d, want 403 (push_door must hold)", respPush.StatusCode)
+	}
+}
+
+func waitForAuditEvent(t *testing.T, h *interceptHarness, desc string, match func(AuditEvent) bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		for _, ev := range h.events() {
+			if match(ev) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for audit event %q, got %+v", desc, h.events())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestHasPathRuleIgnoresExpiredGrants(t *testing.T) {
 	eng, err := NewEngine(Config{
 		Session: "box/path-expiry",

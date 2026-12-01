@@ -354,6 +354,7 @@ type ServiceDecision struct {
 	Rule            string
 	Why             string
 	SkipUploadLimit bool // true for allowed pushes to granted push remotes (spec 7.2)
+	snap            *policySnapshot
 }
 
 // CheckServiceRequest evaluates service rules (GitHub REST/GraphQL,
@@ -477,5 +478,13 @@ func (e *Engine) checkServiceForDecision(dec Decision, host string, port int, me
 			return ServiceDecision{Allowed: true}
 		}
 	}
-	return e.CheckServiceRequest(host, port, method, canonPath, body)
+	sdec := e.CheckServiceRequest(host, port, method, canonPath, body)
+	if !sdec.Allowed {
+		if _, isPush := ExtractGitReceivePackRepo(canonPath); !strings.EqualFold(method, "POST") || !isPush {
+			if raw, snap, ok := e.consumeScopedOnceHTTP(host, port, method, canonPath); ok {
+				return ServiceDecision{Allowed: true, Rule: "once:" + raw, snap: snap}
+			}
+		}
+	}
+	return sdec
 }

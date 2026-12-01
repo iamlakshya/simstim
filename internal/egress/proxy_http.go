@@ -112,6 +112,10 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 	if denyResp != nil {
 		return r, denyResp
 	}
+	if sdec.Rule != "" {
+		dec.Rule = sdec.Rule
+		dec.snap = sdec.snap
+	}
 
 	if gdec := s.Registry.CheckRequest(r.Context(), normHost, canon.Method, canon.Path, canon.WireRawPath, r.Header.Get("User-Agent")); !gdec.Allowed {
 		drainSmallBody(r)
