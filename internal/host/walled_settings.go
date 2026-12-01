@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/version"
 )
 
 type walledSettings struct {
@@ -302,4 +305,113 @@ func buildSessionPolicyTOML(preset string, ws walledSettings) string {
 		}
 	}
 	return grant.BuildEgressTOML(pol, "", "")
+}
+
+type walledManifestSpec struct {
+	args             NewArgs
+	id               string
+	name             string
+	kind             string
+	argv             []string
+	guestCwd         string
+	env              []string
+	term             string
+	imgRec           api.ImageRecord
+	rpol             resolvedWalledPolicy
+	ws               walledSettings
+	level            string
+	driver           string
+	version          string
+	wsHost           string
+	wsGuest          string
+	guestHome        string
+	stateDirs        []string
+	cacheDirs        []string
+	keepFiles        []string
+	extraRO          []WallMount
+	boundSecrets     []api.SecretBind
+	exposedSecrets   []string
+	sshKeys          []string
+	subscriptionAuth string
+	repoName         string
+	secrets          []string
+}
+
+func buildWalledManifest(s walledManifestSpec) *Manifest {
+	now := time.Now().UTC()
+	m := &Manifest{
+		Schema: 1, ID: s.id, Name: s.name, CreatedAt: now, HostVersion: version.Version,
+		Agent:        AgentInfo{Kind: s.kind, Argv: s.argv},
+		Cwd:          s.guestCwd,
+		Env:          s.env,
+		Term:         TermInfo{Term: s.term, Cols: s.args.Cols, Rows: s.args.Rows},
+		Limits:       resolveSessionLimits(s.args.MemoryMax, s.args.CPUs, s.args.DiskMax, s.kind, true),
+		Run:          Runtime{Socket: paths.Socket(s.id), BootID: BootID()},
+		Status:       Status{State: StateStarting, Since: now},
+		Restart:      Restart{Policy: "resume", MaxAttempts: 3},
+		Task:         strings.TrimSpace(s.args.Task),
+		Layers:       s.rpol.layers,
+		Policy:       s.rpol.policy,
+		RepoSections: slices.Clone(s.args.RepoSections),
+		Image: &ManifestImage{
+			Ref:            s.imgRec.Ref,
+			Digest:         s.imgRec.Digest,
+			PlatformDigest: s.imgRec.PlatformDigest,
+			RootHash:       s.imgRec.RootHash,
+		},
+		Wall: &WallRecord{
+			Level:            s.level,
+			Driver:           s.driver,
+			Version:          s.version,
+			Floor:            s.args.WallFloor,
+			DowngradedFrom:   s.args.DowngradedFrom,
+			Preset:           s.rpol.preset,
+			WorkspaceHost:    s.wsHost,
+			WorkspaceGuest:   s.wsGuest,
+			GuestHome:        storedGuestHome(s.args.GuestHome, s.guestHome),
+			GitUserName:      api.CleanGitIdentityValue(s.args.GitUserName),
+			GitUserEmail:     api.CleanGitIdentityValue(s.args.GitUserEmail),
+			StateDirs:        s.stateDirs,
+			CacheDirs:        s.cacheDirs,
+			ExtraRO:          s.extraRO,
+			At:               now,
+			PolicyTOML:       s.rpol.policyTOML,
+			PackageManagers:  s.rpol.pkgLevel,
+			MinReleaseAge:    s.rpol.minAge,
+			ModelBudget:      s.rpol.modelBudget,
+			UploadBudget:     s.rpol.uploadBudget,
+			SandboxEnv:       filterSandboxEnv(s.args.Env, s.args.SandboxEnv),
+			BoundSecrets:     s.boundSecrets,
+			ExposedSecrets:   s.exposedSecrets,
+			SSHKeys:          s.sshKeys,
+			SubscriptionAuth: s.subscriptionAuth,
+			IdleStop:         s.ws.idleStop,
+			ImageRef:         s.args.Image,
+			Keep:             s.keepFiles,
+			Shell:            strings.TrimSpace(s.args.Shell),
+			NetworkLAN:       s.rpol.lan,
+			Decoys:           s.rpol.decoys,
+			Unknown:          s.rpol.unknown,
+			Hold:             s.rpol.hold,
+			AskOpen:          s.rpol.askOpen,
+			Profile:          strings.TrimSpace(s.args.Profile),
+			Repo:             s.repoName,
+			ClassifierKey:    s.rpol.classifierKey,
+		},
+		HostName:         s.args.HostName,
+		SandboxName:      s.name,
+		CopyIn:           s.args.CopyIn,
+		RemoveOnExit:     s.args.RemoveOnExit,
+		RemoveWaitAttach: s.args.RemoveWaitAttach,
+		PlacedBy:         strings.TrimSpace(s.args.PlacedBy),
+		PlaceReason:      strings.TrimSpace(s.args.PlaceReason),
+	}
+	if s.args.MaxRunSeconds > 0 {
+		m.Limits.MaxRunSeconds = s.args.MaxRunSeconds
+	}
+	if s.rpol.modelBudget > 0 {
+		m.Usage = &api.SessionUsage{Budget: s.rpol.modelBudget}
+	}
+	m.Secrets = s.secrets
+	return m
 }

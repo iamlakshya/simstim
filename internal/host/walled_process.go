@@ -17,7 +17,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
-	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -129,84 +128,39 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	if err != nil {
 		return nil, err
 	}
-	preset := rpol.preset
-	now := time.Now().UTC()
-	m := &Manifest{
-		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
-		Agent:   AgentInfo{Kind: kind, Argv: argv},
-		Cwd:     guestCwd,
-		Env:     env,
-		Term:    TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
-		Limits:  resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, true),
-		Run:     Runtime{Socket: paths.Socket(id), BootID: BootID()},
-		Status:  Status{State: StateStarting, Since: now},
-		Restart: Restart{Policy: "resume", MaxAttempts: 3},
-		Task:    strings.TrimSpace(a.Task),
-		Image: &ManifestImage{
-			Ref:            imgRec.Ref,
-			Digest:         imgRec.Digest,
-			PlatformDigest: imgRec.PlatformDigest,
-			RootHash:       imgRec.RootHash,
-		},
-		Layers:       rpol.layers,
-		Policy:       rpol.policy,
-		RepoSections: slices.Clone(a.RepoSections),
-		Wall: &WallRecord{
-			Level:            level,
-			Driver:           driver,
-			Version:          ver,
-			Floor:            a.WallFloor,
-			DowngradedFrom:   a.DowngradedFrom,
-			Preset:           preset,
-			WorkspaceHost:    wsHost,
-			WorkspaceGuest:   wsGuest,
-			GuestHome:        storedGuestHome(a.GuestHome, guestHome),
-			GitUserName:      api.CleanGitIdentityValue(a.GitUserName),
-			GitUserEmail:     api.CleanGitIdentityValue(a.GitUserEmail),
-			StateDirs:        allAgentStateDirs(),
-			CacheDirs:        cacheDirs,
-			ExtraRO:          extraRO,
-			At:               now,
-			PolicyTOML:       rpol.policyTOML,
-			PackageManagers:  rpol.pkgLevel,
-			MinReleaseAge:    rpol.minAge,
-			ModelBudget:      rpol.modelBudget,
-			UploadBudget:     rpol.uploadBudget,
-			SandboxEnv:       filterSandboxEnv(a.Env, a.SandboxEnv),
-			BoundSecrets:     boundSecrets,
-			ExposedSecrets:   exposedSecrets,
-			SSHKeys:          sshKeys,
-			SubscriptionAuth: subscriptionAuth,
-			IdleStop:         ws.idleStop,
-			ImageRef:         a.Image,
-			Keep:             keepFiles,
-			Shell:            strings.TrimSpace(a.Shell),
-			NetworkLAN:       rpol.lan,
-			Decoys:           rpol.decoys,
-			Unknown:          rpol.unknown,
-			Hold:             rpol.hold,
-			AskOpen:          rpol.askOpen,
-			Profile:          strings.TrimSpace(a.Profile),
-			Repo:             repoName,
-			ClassifierKey:    rpol.classifierKey,
-		},
-		HostName:         a.HostName,
-		SandboxName:      name,
-		CopyIn:           a.CopyIn,
-		RemoveOnExit:     a.RemoveOnExit,
-		RemoveWaitAttach: a.RemoveWaitAttach,
-		PlacedBy:         strings.TrimSpace(a.PlacedBy),
-		PlaceReason:      strings.TrimSpace(a.PlaceReason),
-	}
-	m.Limits.MaxRunSeconds = a.MaxRunSeconds
-	if rpol.modelBudget > 0 {
-		m.Usage = &api.SessionUsage{Budget: rpol.modelBudget}
-	}
+	m := buildWalledManifest(walledManifestSpec{
+		args:             a,
+		id:               id,
+		name:             name,
+		kind:             kind,
+		argv:             argv,
+		guestCwd:         guestCwd,
+		env:              env,
+		term:             term,
+		imgRec:           imgRec,
+		rpol:             rpol,
+		ws:               ws,
+		level:            level,
+		driver:           driver,
+		version:          ver,
+		wsHost:           wsHost,
+		wsGuest:          wsGuest,
+		guestHome:        guestHome,
+		stateDirs:        allAgentStateDirs(),
+		cacheDirs:        cacheDirs,
+		keepFiles:        keepFiles,
+		extraRO:          extraRO,
+		boundSecrets:     boundSecrets,
+		exposedSecrets:   exposedSecrets,
+		sshKeys:          sshKeys,
+		subscriptionAuth: subscriptionAuth,
+		repoName:         repoName,
+		secrets:          secrets,
+	})
 	m.Git = gi
 	if gi != nil && gi.BaseSHA != "" {
 		m.SeedHeads = map[string]string{m.Cwd: gi.BaseSHA}
 	}
-	m.Secrets = secrets
 	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {

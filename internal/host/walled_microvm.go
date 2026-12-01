@@ -13,7 +13,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
-	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
@@ -213,95 +212,48 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	preset := rpol.preset
 	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, a.Checkpoints)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
-	m := &Manifest{
-		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
-		Agent:        AgentInfo{Kind: kind, Argv: argv},
-		Cwd:          guestCwd,
-		Env:          env,
-		Term:         TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
-		Limits:       resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, true),
-		Run:          Runtime{Socket: paths.Socket(id), BootID: BootID()},
-		Status:       Status{State: StateStarting, Since: now},
-		Restart:      Restart{Policy: "resume", MaxAttempts: 3},
-		Task:         strings.TrimSpace(a.Task),
-		Layers:       rpol.layers,
-		Policy:       rpol.policy,
-		RepoSections: slices.Clone(a.RepoSections),
-		Image: &ManifestImage{
-			Ref:            imgRec.Ref,
-			Digest:         imgRec.Digest,
-			PlatformDigest: imgRec.PlatformDigest,
-			RootHash:       imgRec.RootHash,
-		},
-		Agents: agentsDigest,
-		Wall: &WallRecord{
-			Level:            api.LevelMicroVM,
-			Driver:           driver,
-			Version:          vmmVer,
-			Floor:            a.WallFloor,
-			DowngradedFrom:   a.DowngradedFrom,
-			Preset:           preset,
-			WorkspaceGuest:   wsGuest,
-			GuestHome:        storedGuestHome(a.GuestHome, guestHome),
-			GitUserName:      api.CleanGitIdentityValue(a.GitUserName),
-			GitUserEmail:     api.CleanGitIdentityValue(a.GitUserEmail),
-			StateDirs:        slices.Clone(agent.StateDirs),
-			CacheDirs:        cacheDirs,
-			At:               now,
-			PolicyTOML:       rpol.policyTOML,
-			PackageManagers:  rpol.pkgLevel,
-			MinReleaseAge:    rpol.minAge,
-			ModelBudget:      rpol.modelBudget,
-			UploadBudget:     rpol.uploadBudget,
-			SandboxEnv:       filterSandboxEnv(a.Env, a.SandboxEnv),
-			BoundSecrets:     boundSecrets,
-			ExposedSecrets:   exposedSecrets,
-			SSHKeys:          sshKeys,
-			SubscriptionAuth: subscriptionAuth,
-			Keep:             keepFiles,
-			Shell:            strings.TrimSpace(a.Shell),
-			IdleStop:         ws.idleStop,
-			IdleKeepMemory:   ws.idleKeepMemory,
-			Runtime:          runtimeLabel,
-			RuntimeFiles:     runtimeFiles,
-			RuntimeAssets:    runtimeAssets,
-			System:           systemMode,
-			Sudo:             a.Sudo,
-			Docker:           a.Docker,
-			ImageRef:         a.Image,
-			NetworkLAN:       rpol.lan,
-			Decoys:           rpol.decoys,
-			Unknown:          rpol.unknown,
-			Hold:             rpol.hold,
-			AskOpen:          rpol.askOpen,
-			Profile:          strings.TrimSpace(a.Profile),
-			Repo:             strings.TrimSpace(a.Repo),
-			Checkpoints:      &cpKeep,
-			CheckpointsOff:   cpOff,
-			ClassifierKey:    rpol.classifierKey,
-			OwnAccount:       SeparateAccountsActive(),
-		},
-		HostName:         a.HostName,
-		SandboxName:      name,
-		CopyIn:           a.CopyIn,
-		RemoveOnExit:     a.RemoveOnExit,
-		RemoveWaitAttach: a.RemoveWaitAttach,
-		PlacedBy:         strings.TrimSpace(a.PlacedBy),
-		PlaceReason:      strings.TrimSpace(a.PlaceReason),
-	}
-	if a.MaxRunSeconds > 0 {
-		m.Limits.MaxRunSeconds = a.MaxRunSeconds
-	}
-	if rpol.modelBudget > 0 {
-		m.Usage = &api.SessionUsage{Budget: rpol.modelBudget}
-	}
-	m.Secrets = secrets
+	m := buildWalledManifest(walledManifestSpec{
+		args:             a,
+		id:               id,
+		name:             name,
+		kind:             kind,
+		argv:             argv,
+		guestCwd:         guestCwd,
+		env:              env,
+		term:             term,
+		imgRec:           imgRec,
+		rpol:             rpol,
+		ws:               ws,
+		level:            api.LevelMicroVM,
+		driver:           driver,
+		version:          vmmVer,
+		wsGuest:          wsGuest,
+		guestHome:        guestHome,
+		stateDirs:        slices.Clone(agent.StateDirs),
+		cacheDirs:        cacheDirs,
+		keepFiles:        keepFiles,
+		boundSecrets:     boundSecrets,
+		exposedSecrets:   exposedSecrets,
+		sshKeys:          sshKeys,
+		subscriptionAuth: subscriptionAuth,
+		repoName:         strings.TrimSpace(a.Repo),
+		secrets:          secrets,
+	})
+	m.Agents = agentsDigest
+	m.Wall.IdleKeepMemory = ws.idleKeepMemory
+	m.Wall.Runtime = runtimeLabel
+	m.Wall.RuntimeFiles = runtimeFiles
+	m.Wall.RuntimeAssets = runtimeAssets
+	m.Wall.System = systemMode
+	m.Wall.Sudo = a.Sudo
+	m.Wall.Docker = a.Docker
+	m.Wall.Checkpoints = &cpKeep
+	m.Wall.CheckpointsOff = cpOff
+	m.Wall.OwnAccount = SeparateAccountsActive()
 	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
