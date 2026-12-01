@@ -203,7 +203,7 @@ func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 					Fix: "sudo loginctl enable-linger $USER",
 				})
 			} else {
-				_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
+				_ = RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
 				detail := "turned on"
 				_, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
 				if err != nil {
@@ -279,7 +279,7 @@ func installTerminfoNamedContext(ctx context.Context, name, src string) error {
 		beforeSet[p] = true
 	}
 	if name != "" {
-		_ = RecordFootprint(FootprintEntry{
+		_ = RecordFootprintContext(ctx, FootprintEntry{
 			Kind:   FootprintTerminfo,
 			Target: name,
 			Path:   expectedTerminfoPath(tiDir, name),
@@ -296,7 +296,7 @@ func installTerminfoNamedContext(ctx context.Context, name, src string) error {
 			if target == "" {
 				target = filepath.Base(p)
 			}
-			_ = RecordFootprint(FootprintEntry{
+			_ = RecordFootprintContext(ctx, FootprintEntry{
 				Kind:   FootprintTerminfo,
 				Target: target,
 				Path:   p,

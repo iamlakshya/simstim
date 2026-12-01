@@ -250,7 +250,7 @@ func agentVersion(parentCtx context.Context, bin string, env []string) string {
 	cmd := agentCmd(ctx, bin, []string{"--version"}, env)
 	// A child that keeps the output open must not hold up the doctor.
 	cmd.WaitDelay = defaultCmdWait
-	out := &cappedBuffer{max: 64 << 10}
+	out := newCappedBuffer(64<<10, nil)
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	err := cmd.Run()

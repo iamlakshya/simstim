@@ -25,29 +25,6 @@ const (
 	setupCmdMaxOutput = 64 << 10
 )
 
-// cappedBuffer writes up to max bytes and silently discards anything beyond
-// max while still returning len(p), nil so subprocesses never stall or SIGPIPE.
-type cappedBuffer struct {
-	max int
-	buf bytes.Buffer
-}
-
-func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if c.max > 0 {
-		rem := c.max - c.buf.Len()
-		if rem > 0 {
-			if len(p) > rem {
-				c.buf.Write(p[:rem])
-			} else {
-				c.buf.Write(p)
-			}
-		}
-	}
-	return len(p), nil
-}
-
-func (c *cappedBuffer) Bytes() []byte { return c.buf.Bytes() }
-
 // runBoundedOutput executes name with args under a 3-second diagnostic
 // deadline derived from ctx and captures stdout up to maxBytes, setting
 // WaitDelay so descendants holding pipes open cannot hang diagnostics.
@@ -55,7 +32,7 @@ func runBoundedOutput(ctx context.Context, maxBytes int, name string, args ...st
 	tctx, cancel := context.WithTimeout(ctx, diagCmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, name, args...)
-	out := &cappedBuffer{max: maxBytes}
+	out := newCappedBuffer(maxBytes, nil)
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = defaultCmdWait
@@ -70,7 +47,7 @@ func runBoundedCombinedOutput(ctx context.Context, name string, args ...string) 
 	tctx, cancel := context.WithTimeout(ctx, setupCmdTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, name, args...)
-	out := &cappedBuffer{max: setupCmdMaxOutput}
+	out := newCappedBuffer(setupCmdMaxOutput, nil)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.WaitDelay = defaultCmdWait
@@ -119,7 +96,7 @@ func LoginEnvContext(ctx context.Context, timeout time.Duration) ([]string, erro
 		defer devnull.Close()
 		cmd.Stdin = devnull
 	}
-	out := &cappedBuffer{max: maxLoginEnvOutput}
+	out := newCappedBuffer(maxLoginEnvOutput, nil)
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	cmd.Env = os.Environ()

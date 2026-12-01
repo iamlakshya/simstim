@@ -185,7 +185,7 @@ func IdleSetup(after string) (string, error) {
 		if exists(p) {
 			before = "present"
 		}
-		if err := RecordFootprint(FootprintEntry{Kind: FootprintUnit, Target: name, Path: p, Before: before}); err != nil {
+		if err := RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintUnit, Target: name, Path: p, Before: before}); err != nil {
 			return "", fmt.Errorf("record idle unit %s in footprint ledger: %w", name, err)
 		}
 	}
