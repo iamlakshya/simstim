@@ -100,13 +100,15 @@ func TestSSHAgentBridgeRelaysBytesAndCleansUp(t *testing.T) {
 func TestWriteGuestSSHProxyConfig(t *testing.T) {
 	home := t.TempDir()
 	helperPath := "/run/sandbox-helper/tools/init"
-	writeGuestSSHProxyConfig(home, helperPath, false)
+	if err := writeGuestSSHProxyConfig(home, helperPath, false); err != nil {
+		t.Fatalf("writeGuestSSHProxyConfig: %v", err)
+	}
 	cfgPath := filepath.Join(home, ".ssh", "config")
 	got, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read ~/.ssh/config: %v", err)
 	}
-	if !strings.Contains(string(got), "ProxyCommand "+helperPath+" proxy-connect %h %p") {
+	if !strings.Contains(string(got), "ProxyCommand '"+helperPath+"' proxy-connect %h %p") {
 		t.Fatalf("unexpected ssh config:\n%s", string(got))
 	}
 
@@ -115,13 +117,24 @@ func TestWriteGuestSSHProxyConfig(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(custom), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeGuestSSHProxyConfig(home, "/other/helper", false)
+	if err := writeGuestSSHProxyConfig(home, "/other/helper", false); err != nil {
+		t.Fatalf("writeGuestSSHProxyConfig on existing file: %v", err)
+	}
 	after, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(after) != custom {
 		t.Fatalf("existing ~/.ssh/config overwritten: %q", string(after))
+	}
+
+	// Write errors must be surfaced rather than dropped.
+	badHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badHome, ".ssh"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGuestSSHProxyConfig(badHome, helperPath, false); err == nil {
+		t.Fatal("expected error when ~/.ssh is a regular file")
 	}
 }
 
@@ -188,8 +201,138 @@ func TestRunProxyConnectAndServerCloseNoDeadlock(t *testing.T) {
 	stderr.Reset()
 	if err := RunProxyConnect([]string{"denied.example", "22"}, bytes.NewReader(nil), &stdout, &stderr); err == nil {
 		t.Fatal("expected refusal error on 403")
+	} else if !strings.Contains(err.Error(), "Try:") {
+		t.Errorf("403 refusal error missing Try: hint: %v", err)
 	}
 	if !strings.Contains(stderr.String(), "denied") {
 		t.Errorf("stderr = %q, want denied", stderr.String())
+	}
+}
+
+func TestSSHAgentBridgeCloseClosesActiveConnectionsAndJoinsHandlers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tmp := testhome.TempDir(t, "gs")
+	c1, c2 := net.Pipe()
+	_ = c1.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = c2.SetDeadline(time.Now().Add(10 * time.Second))
+	supSess := link.New(c1, link.Supervisor, link.Options{})
+	guestSess := link.New(c2, link.Guest, link.Options{})
+	defer func() {
+		_ = supSess.Close()
+		_ = guestSess.Close()
+	}()
+
+	supReadDone := make(chan struct{})
+	go func() {
+		st, err := supSess.Accept(ctx)
+		if err != nil {
+			return
+		}
+		defer st.Close()
+		_, _ = io.Copy(io.Discard, st)
+		close(supReadDone)
+	}()
+
+	opened := make(chan struct{})
+	sockPath := SSHAgentSocketPath(tmp)
+	br, err := ListenSSHAgent(ctx, funcAgentOpener(func(ctx context.Context) (*link.Stream, error) {
+		st, err := guestSess.Open(ctx, link.KindAgent, struct{}{})
+		if err == nil {
+			close(opened)
+		}
+		return st, err
+	}), sockPath, false)
+	if err != nil {
+		t.Fatalf("ListenSSHAgent: %v", err)
+	}
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		br.Serve(ctx)
+	}()
+
+	conn, err := net.DialTimeout("unix", sockPath, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial agent socket: %v", err)
+	}
+	defer conn.Close()
+
+	select {
+	case <-opened:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OpenAgent")
+	}
+
+	// Close the bridge while ctx is still live: Close must cancel/close active
+	// connections and join Serve/forward handlers before returning.
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- br.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close hung waiting for active connection teardown")
+	}
+
+	// Active client connection must be closed by br.Close().
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var buf [1]byte
+	if _, err := conn.Read(buf[:]); err == nil {
+		t.Fatal("active client connection remained open after br.Close()")
+	}
+	select {
+	case <-supReadDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor KindAgent stream stayed open after br.Close()")
+	}
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not exit after br.Close()")
+	}
+}
+
+func TestRunProxyConnectReadErrorIncludesTryHint(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_ = c.Close()
+	}()
+	t.Setenv("HTTP_PROXY", "http://"+ln.Addr().String())
+
+	err = RunProxyConnect([]string{"github.com", "22"}, bytes.NewReader(nil), io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("expected error when proxy closes without responding")
+	}
+	if !strings.Contains(err.Error(), "Try:") {
+		t.Errorf("read response error missing Try: hint: %v", err)
+	}
+}
+
+func TestWriteGuestSSHProxyConfigQuotesHelperPath(t *testing.T) {
+	home := t.TempDir()
+	helperPath := "/tmp/my tools/100%'s/init"
+	if err := writeGuestSSHProxyConfig(home, helperPath, false); err != nil {
+		t.Fatalf("writeGuestSSHProxyConfig: %v", err)
+	}
+	cfgPath := filepath.Join(home, ".ssh", "config")
+	got, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read ~/.ssh/config: %v", err)
+	}
+	want := "ProxyCommand '/tmp/my tools/100%%'\\''s/init' proxy-connect %h %p"
+	if !strings.Contains(string(got), want) {
+		t.Fatalf("ssh config = %q, want substring %q", string(got), want)
 	}
 }

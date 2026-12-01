@@ -3,6 +3,7 @@ package guest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -254,7 +255,9 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 		}
 		agentEnv = withEnvVar(agentEnv, "SSH_AUTH_SOCK", sockPath)
 		if a.ProxyURL != "" {
-			writeGuestSSHProxyConfig(envLookup(agentEnv, "HOME"), helperExe, r.opts.MicroVM)
+			if werr := writeGuestSSHProxyConfig(envLookup(agentEnv, "HOME"), helperExe, r.opts.MicroVM); werr != nil {
+				fmt.Fprintf(os.Stderr, "guest: write ssh proxy config: %v\n", werr)
+			}
 		}
 	} else {
 		agentEnv = withoutEnvVar(agentEnv, "SSH_AUTH_SOCK")
