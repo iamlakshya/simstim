@@ -121,11 +121,18 @@ func (m *screenModel) escByte(i int) int {
 		m.followEsc(b)
 		m.keepPending(i)
 	case b == 0x7f:
-		// vt skips DEL here.
+		// vt skips DEL here; cap held bytes so a DEL flood cannot grow rt.held unboundedly.
+		if len(rt.held)+i-rt.s >= screenMaxHeld {
+			m.passOn(0x30)
+		}
 	case b == 0x1b:
 		m.dropPending(i)
 	case b < 0x20 && b != 0x18 && b != 0x1a:
 		// Carry out the C0 control now, and keep the ESC waiting.
+		if len(rt.held)+i-rt.s >= screenMaxHeld {
+			m.passOn(0x30)
+			return i
+		}
 		m.flushTo(rt.s)
 		rt.held = append(rt.held, rt.p[rt.s:i]...)
 		m.pass(rt.p[i : i+1])
@@ -239,7 +246,10 @@ func (m *screenModel) seqControl(i int, from byte) int {
 		m.dropPending(i)
 		rt.state = routeEsc
 	case b == 0x7f:
-		// vt skips DEL here.
+		// vt skips DEL here; cap held bytes so a DEL flood cannot grow rt.held unboundedly.
+		if len(rt.held)+i-rt.s >= screenMaxHeld {
+			m.passOn(from)
+		}
 	case b < 0x20 && b != 0x18 && b != 0x1a:
 		// vt carries out the C0 control, and keeps its byte as the start of
 		// the command. The final byte then joins that byte, so vt reads

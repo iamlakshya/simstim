@@ -300,3 +300,157 @@ func TestVTBinaryCommit(t *testing.T) {
 		t.Errorf("a binary that fails has the commit %q", got)
 	}
 }
+
+func TestVTRejectsOversizedAndUnknownChildFrames(t *testing.T) {
+	old := vtBackoff
+	vtBackoff = []time.Duration{5 * time.Second}
+	t.Cleanup(func() { vtBackoff = old })
+
+	cases := []struct {
+		name    string
+		hdr     [5]byte
+		wantLog string
+	}{
+		{
+			name:    "oversized length",
+			hdr:     [5]byte{vtFrameSnapshot, 0xff, 0xff, 0xff, 0x7f}, // ~2 GiB
+			wantLog: "oversized frame",
+		},
+		{
+			name:    "unknown frame kind",
+			hdr:     [5]byte{'Z', 0x00, 0x00, 0x00, 0x00},
+			wantLog: "unknown frame type",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bad-vt")
+			var pre strings.Builder
+			for _, b := range tc.hdr {
+				fmt.Fprintf(&pre, "\\%03o", b)
+			}
+			// Startup sends R (13B) + Q (6B) = 19B; wait for byte 20 from v.Feed
+			// so v.child is guaranteed installed before the malformed header arrives.
+			script := "#!/bin/sh\ndd bs=1 count=20 >/dev/null 2>&1\nprintf '" + pre.String() + "'\nexec sleep 30\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var logs lineLog
+			v, err := StartVT(VTOptions{Path: bin, Log: logs.logger()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer v.Close()
+			v.Feed(0, []byte("trigger"))
+			waitUntil(t, func() bool { return logs.has(tc.wantLog) })
+			if err := v.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+		})
+	}
+}
+
+func TestVTPendingCapAndChunkingDuringStart(t *testing.T) {
+	path, log := fakeVT(t)
+	var v *VT
+	var err error
+	histEntered := make(chan struct{})
+	histRelease := make(chan struct{})
+	startDone := make(chan error, 1)
+
+	v = &VT{
+		opt: VTOptions{
+			Path: path,
+			History: func() ([]byte, int64) {
+				close(histEntered)
+				<-histRelease
+				return []byte("hist"), 0
+			},
+		},
+		log:       (&lineLog{}).logger(),
+		maxBehind: 300 << 10,
+		done:      make(chan struct{}),
+		cols:      80,
+		rows:      24,
+	}
+	go func() { startDone <- v.start() }()
+
+	<-histEntered
+	// Feed more than v.maxBehind and larger than vtChunk while collecting.
+	v.Feed(4, bytes.Repeat([]byte("a"), 200<<10))
+	v.Feed(4+(200<<10), bytes.Repeat([]byte("b"), 280<<10))
+	v.mu.Lock()
+	pb := v.pendingBytes
+	v.mu.Unlock()
+	if pb > v.maxBehind {
+		t.Fatalf("pendingBytes = %d, exceeds maxBehind %d", pb, v.maxBehind)
+	}
+	close(histRelease)
+	if err = <-startDone; err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer v.Close()
+	if err := v.sync(); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	// Verify every D frame written to the child respects vtChunk.
+	deadline := time.Now().Add(5 * time.Second)
+	var raw []byte
+	for {
+		raw, _ = os.ReadFile(log)
+		if bytes.Contains(raw, []byte{'Y', 0, 0, 0, 0}) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	dataFrames := 0
+	for len(raw) >= 5 {
+		n := int(binary.LittleEndian.Uint32(raw[1:5]))
+		if len(raw) < 5+n {
+			break
+		}
+		if raw[0] == vtFrameData {
+			dataFrames++
+			if n > vtChunk {
+				t.Fatalf("received D frame of %d bytes, exceeds vtChunk %d", n, vtChunk)
+			}
+		}
+		raw = raw[5+n:]
+	}
+	if dataFrames < 3 {
+		t.Fatalf("expected hist + chunked pending D frames (>=3), got %d", dataFrames)
+	}
+}
+
+func TestVTControlQueueBackpressureRestartsStalledChild(t *testing.T) {
+	old := vtBackoff
+	vtBackoff = []time.Duration{5 * time.Second}
+	t.Cleanup(func() { vtBackoff = old })
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "stalled-vt")
+	// Never reads stdin and never writes stdout until killed; exec replaces sh
+	// so killing the child immediately closes stdout/stderr.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var logs lineLog
+	v, err := StartVT(VTOptions{Path: bin, Log: logs.logger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+
+	// Exhaust the waiter limit on a child that never answers.
+	for range vtMaxWaiters {
+		_, _, _ = v.request(vtFrameSync, nil, time.Millisecond)
+	}
+	if _, _, err := v.request(vtFrameSync, nil, 100*time.Millisecond); err == nil {
+		t.Fatal("expected ErrVTDown once control waiters saturate")
+	}
+	waitUntil(t, func() bool { return logs.has("control queue saturated") })
+	if err := v.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

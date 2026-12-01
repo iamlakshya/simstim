@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -43,6 +42,12 @@ const (
 	vtMaxBehind = 2 * RingSize
 	// vtChunk is the largest data frame sent to the child.
 	vtChunk = 256 << 10
+	// vtMaxReadFrame caps the payload size accepted from the shadow terminal
+	// child before allocating, preventing OOM on a corrupted or hostile child.
+	vtMaxReadFrame = 32 << 20
+	// vtMaxWaiters caps concurrent pending control requests on one child so a
+	// stalled child cannot accumulate unbounded waiter channels.
+	vtMaxWaiters = 64
 	// vtStableAfter is how long a child must live for its restart delay
 	// to start again from the shortest.
 	vtStableAfter = time.Minute
@@ -165,18 +170,20 @@ type VT struct {
 	log       *slog.Logger // opt.Log, or one that drops every line
 	maxBehind int
 
-	mu         sync.Mutex
-	child      *vtChild
-	closed     bool
-	done       chan struct{}
-	cols, rows int
-	xpx, ypx   int
-	answering  bool
-	profile    []byte // JSON, nil if none was set
-	fed        int64  // the stream offset after the last byte fed
-	collecting bool   // true while a restart reads the history
-	pending    []vtChunkAt
-	crashes    int // crashes since the last stable child
+	mu           sync.Mutex
+	restartWG    sync.WaitGroup
+	child        *vtChild
+	closed       bool
+	done         chan struct{}
+	cols, rows   int
+	xpx, ypx     int
+	answering    bool
+	profile      []byte // JSON, nil if none was set
+	fed          int64  // the stream offset after the last byte fed
+	collecting   bool   // true while a restart reads the history
+	pending      []vtChunkAt
+	pendingBytes int
+	crashes      int // crashes since the last stable child
 }
 
 type vtChunkAt struct {
@@ -186,10 +193,12 @@ type vtChunkAt struct {
 
 // vtChild is one run of the shadow terminal process.
 type vtChild struct {
+	mu         *sync.Mutex
 	cmd        *exec.Cmd
 	stdin      io.WriteCloser
 	started    time.Time
 	wake       chan struct{}
+	stopWrite  chan struct{} // closed once under VT.mu when dead becomes true
 	gone       chan struct{} // closed when the process has exited
 	writerDone chan struct{}
 	readerDone chan struct{}
@@ -244,27 +253,23 @@ func (v *VT) Feed(off int64, p []byte) {
 	}
 	v.fed = max(v.fed, off+int64(len(p)))
 	if v.collecting {
-		// A restart is reading the history. Keep what may come after it.
-		v.pending = append(v.pending, vtChunkAt{off, bytes.Clone(p)})
+		// A restart is reading the history. Keep what may come after it,
+		// capped at v.maxBehind so output bursts cannot grow unboundedly.
+		v.appendPendingLocked(off, p)
 	}
 	c := v.child
-	if c == nil {
+	if c == nil || c.dropped || c.dead {
 		return
 	}
-	if c.dropped {
-		return
-	}
-	if c.queued+len(p) > c.limit {
+	if c.limit > 0 && c.queued+len(p) > c.limit {
 		// It is stuck or too slow. The history will catch up a new one.
-		v.log.Warn("shadow terminal fell behind, restarting it", "queued", c.queued)
-		c.dropped = true
-		c.kill()
+		v.dropChildLocked(c, "shadow terminal fell behind, restarting it")
 		return
 	}
 	for len(p) > 0 {
 		n := min(len(p), vtChunk)
-		if err := c.pushFrame(vtFrame(vtFrameData, p[:n])); err != nil {
-			c.dropped = true
+		f, err := vtFrame(vtFrameData, p[:n])
+		if err := v.pushFrameLocked(c, f, err); err != nil {
 			v.log.Warn("shadow terminal rejected output", "err", err)
 			return
 		}
@@ -283,7 +288,8 @@ func (v *VT) Resize(cols, rows, xpx, ypx int) {
 	defer v.mu.Unlock()
 	v.cols, v.rows, v.xpx, v.ypx = cols, rows, xpx, ypx
 	if v.child != nil {
-		if err := v.child.pushFrame(v.resizeFrame()); err != nil {
+		f, err := v.resizeFrame()
+		if err := v.pushFrameLocked(v.child, f, err); err != nil {
 			v.log.Warn("shadow terminal rejected resize", "err", err)
 		}
 	}
@@ -328,7 +334,8 @@ func (v *VT) AnswerQueries(on bool) {
 	defer v.mu.Unlock()
 	v.answering = on
 	if v.child != nil {
-		if err := v.child.pushFrame(v.queriesFrame()); err != nil {
+		f, err := v.queriesFrame()
+		if err := v.pushFrameLocked(v.child, f, err); err != nil {
 			v.log.Warn("shadow terminal rejected query control", "err", err)
 		}
 	}
@@ -348,7 +355,7 @@ func (v *VT) SetProfile(p VTProfile) error {
 	defer v.mu.Unlock()
 	v.profile = b
 	if v.child != nil {
-		v.child.push(frame)
+		v.pushBoundedLocked(v.child, frame)
 	}
 	return nil
 }
@@ -365,19 +372,25 @@ func (v *VT) Close() error {
 	c := v.child
 	v.child = nil
 	if c != nil {
+		c.markDead()
 		c.fail(ErrVTDown)
 	}
 	v.mu.Unlock()
 	if c != nil {
-		// End of input makes the child exit. Kill it if it does not.
-		_ = c.stdin.Close()
+		// Marking c dead tells writeLoop to close c.stdin so a healthy child
+		// exits cleanly. Kill it if it does not exit in time.
+		timer := time.NewTimer(time.Second)
 		select {
 		case <-c.gone:
-		case <-time.After(time.Second):
+			timer.Stop()
+		case <-timer.C:
 			c.kill()
 			<-c.gone
 		}
+		<-c.readerDone
+		<-c.writerDone
 	}
+	v.restartWG.Wait()
 	return nil
 }
 
@@ -408,13 +421,21 @@ func (v *VT) request(kind byte, payload []byte, timeout time.Duration) ([]byte, 
 	ch := make(chan vtReply, 1)
 	v.mu.Lock()
 	c := v.child
-	if c == nil || v.closed {
+	if c == nil || v.closed || c.dead || c.dropped {
+		v.mu.Unlock()
+		return nil, 0, ErrVTDown
+	}
+	if c.waiterCount() >= vtMaxWaiters {
+		v.dropChildLocked(c, "shadow terminal control queue saturated, restarting it")
+		v.mu.Unlock()
+		return nil, 0, ErrVTDown
+	}
+	if !v.pushBoundedLocked(c, frame) {
 		v.mu.Unlock()
 		return nil, 0, ErrVTDown
 	}
 	fed := v.fed
 	c.waiters[kind] = append(c.waiters[kind], ch)
-	c.push(frame)
 	v.mu.Unlock()
 
 	t := time.NewTimer(timeout)

@@ -9,33 +9,39 @@ import (
 
 func TestScannerSignals(t *testing.T) {
 	cases := map[string][]outSignal{
-		"plain text":                                   nil,
-		"\x07":                                         {sigBell},
-		"\x1b]9;Build finished\x07":                    {sigNotify},
-		"\x1b]9;9;/home/me\x1b\\":                      nil, // ConEmu: report the folder
-		"\x1b]9;4;1;50\x07":                            {sigProgressBusy},
-		"\x1b]9;4;0\x07":                               {sigProgressDone},
-		"\x1b]777;notify;Title;Body\x1b\\":             {sigNotify},
-		"\x1b]99;i=x:p=?;\x1b\\":                       nil, // kitty: capability query
-		"\x1b]99;i=1:d=0;Hello\x1b\\":                  {sigNotify},
-		"\x1b]0;title with \x07":                       {sigTitle}, // BEL ends the OSC, it is not a bell
-		"\x1b[31mred\x1b[0m\x1b]8;;url\x07x":           nil,
-		"\x1b]7501;?\x1b\\":                            nil, // OSC 7501 capability query
-		"\x1b]7501;state=working\x1b\\":                {sigStatus7501},
-		"\x1b]7501;state=blocked:kind=permission\x07":  {sigStatus7501},
-		"\x1b]7501;state=error:msg=build failed\x1b\\": {sigStatus7501},
-		"\x1b]7501;state=clear\x1b\\":                  {sigStatus7501},
-		"\x1b]7501;state=working:id=sub\x1b\\":         nil, // scoped subtask update leaves root status alone
-		"\x1b]7501;state=blocked:id=sub:msg=ok\x1b\\":  nil, // scoped subtask blocked leaves root status alone
-		"\x1b]7501;state=error:id=sub:msg=fail\x1b\\":  nil, // scoped subtask error leaves root status alone
-		"\x1b]7501;state=clear:id=sub\x1b\\":           nil, // child clear leaves root status alone
-		"\x1b]7501;state=bogus\x1b\\":                  nil,
-		"\x1b]133;A\x07":                               {sigPromptStart},
-		"\x1b]133;B\x1b\\":                             {sigPromptEnd},
-		"\x1b]133;C\x07":                               {sigCmdStart},
-		"\x1b]133;D;0\x07":                             {sigCmdDone},
-		"\x1b]133;D;2;aid=99\x1b\\":                    {sigCmdDone},
-		"\x1b]133;P;k=i\x07":                           nil,
+		"plain text":                                            nil,
+		"\x07":                                                  {sigBell},
+		"\x1b]9;Build finished\x07":                             {sigNotify},
+		"\x1b]9;9;/home/me\x1b\\":                               nil, // ConEmu: report the folder
+		"\x1b]9;4;1;50\x07":                                     {sigProgressBusy},
+		"\x1b]9;4;0\x07":                                        {sigProgressDone},
+		"\x1b]777;notify;Title;Body\x1b\\":                      {sigNotify},
+		"\x1b]99;i=x:p=?;\x1b\\":                                nil, // kitty: capability query
+		"\x1b]99;i=1:d=0;Hello\x1b\\":                           {sigNotify},
+		"\x1b]0;title with \x07":                                {sigTitle}, // BEL ends the OSC, it is not a bell
+		"\x1b[31mred\x1b[0m\x1b]8;;url\x07x":                    nil,
+		"\x1b]7501;?\x1b\\":                                     nil, // OSC 7501 capability query
+		"\x1b]7501;state=working\x1b\\":                         {sigStatus7501},
+		"\x1b]7501;state=blocked:kind=permission\x07":           {sigStatus7501},
+		"\x1b]7501;state=error:msg=build failed\x1b\\":          {sigStatus7501},
+		"\x1b]7501;state=clear\x1b\\":                           {sigStatus7501},
+		"\x1b]7501;state=working:id=sub\x1b\\":                  nil, // scoped subtask update leaves root status alone
+		"\x1b]7501;state=blocked:id=sub:msg=ok\x1b\\":           nil, // scoped subtask blocked leaves root status alone
+		"\x1b]7501;state=error:id=sub:msg=fail\x1b\\":           nil, // scoped subtask error leaves root status alone
+		"\x1b]7501;state=clear:id=sub\x1b\\":                    nil, // child clear leaves root status alone
+		"\x1b]7501;state=bogus\x1b\\":                           nil,
+		"\x1b]133;A\x07":                                        {sigPromptStart},
+		"\x1b]133;B\x1b\\":                                      {sigPromptEnd},
+		"\x1b]133;C\x07":                                        {sigCmdStart},
+		"\x1b]133;D;0\x07":                                      {sigCmdDone},
+		"\x1b]133;D;2;aid=99\x1b\\":                             {sigCmdDone},
+		"\x1b]133;P;k=i\x07":                                    nil,
+		"\x1b_Ga=T,f=100;AAAA\x07\x1b]9;spoofed\x07\x1b\\":      nil, // Kitty APC ignores letters, BEL and inner OSC until ST
+		"\x1bPtmux;\x1b\x1b]7501;state=error\x07\x1b\\":         nil, // tmux DCS ignores letters, doubled ESC and inner OSC until ST
+		"\x1b^private message\x07\x1b\\":                        nil, // PM control string ignores BEL until ST
+		"\x1bXsos string\x07\x1b\\":                             nil, // SOS control string ignores BEL until ST
+		"\x1b_Ga=T;data\x1b\\\x07\x1b]7501;state=working\x1b\\": {sigBell, sigStatus7501},
+		"\x1b_Ga=T;aborted\x18\x07":                             {sigBell}, // CAN ends APC
 	}
 	for in, want := range cases {
 		var s scanner

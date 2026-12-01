@@ -37,7 +37,9 @@ const (
 	sEsc
 	sOSC
 	sOSCEsc
-	sOther // inside CSI or another sequence we skip
+	sCSI       // inside CSI (ESC [ ... 0x40-0x7e)
+	sString    // inside DCS, APC, PM or SOS (terminated by ST ESC \, CAN or SUB)
+	sStringEsc // after ESC inside a control string
 )
 
 // outSignal is something the scanner found.
@@ -66,52 +68,89 @@ const (
 // sigCmdDone, s.cmdExitCode and s.hasCmdExitCode hold the command exit code.
 func (s *scanner) feed(p []byte, fn func(outSignal)) {
 	for _, c := range p {
-		switch s.state {
-		case sNormal:
-			switch c {
-			case 0x1b:
-				s.state = sEsc
-			case 0x07:
-				fn(sigBell)
-			}
-		case sEsc:
-			switch c {
-			case ']':
-				s.state = sOSC
-				s.osc = s.osc[:0]
-				s.oscTrunc = false
-			case '[', 'P', '_', '^', 'X':
-				s.state = sOther
-			default:
-				s.state = sNormal
-			}
-		case sOther:
-			// CSI ends with a byte in 0x40–0x7e. DCS, APC, PM and SOS end with ST (ESC \) or BEL.
-			if c == 0x1b {
-				s.state = sEsc
-			} else if c == 0x07 || (c >= 0x40 && c <= 0x7e) {
-				s.state = sNormal
-			}
-		case sOSC:
-			switch c {
-			case 0x07:
-				s.endOSC(fn)
-			case 0x1b:
-				s.state = sOSCEsc
-			default:
-				if len(s.osc) < maxOSC {
-					s.osc = append(s.osc, c)
-				} else {
-					s.oscTrunc = true
-				}
-			}
-		case sOSCEsc:
-			if c == '\\' {
-				s.endOSC(fn)
-			} else {
-				s.state = sEsc
-				s.feed([]byte{c}, fn)
-			}
+		s.feedByte(c, fn)
+	}
+}
+
+func (s *scanner) feedByte(c byte, fn func(outSignal)) {
+	switch s.state {
+	case sNormal:
+		switch c {
+		case 0x1b:
+			s.state = sEsc
+		case 0x07:
+			fn(sigBell)
+		}
+	case sEsc:
+		s.feedEsc(c)
+	case sCSI:
+		if c == 0x1b {
+			s.state = sEsc
+		} else if c == 0x18 || c == 0x1a || (c >= 0x40 && c <= 0x7e) {
+			s.state = sNormal
+		}
+	case sString:
+		s.feedString(c)
+	case sStringEsc:
+		s.feedStringEsc(c)
+	case sOSC:
+		s.feedOSC(c, fn)
+	case sOSCEsc:
+		if c == '\\' {
+			s.endOSC(fn)
+		} else {
+			s.state = sEsc
+			s.feedByte(c, fn)
+		}
+	}
+}
+
+func (s *scanner) feedEsc(c byte) {
+	switch c {
+	case ']':
+		s.state = sOSC
+		s.osc = s.osc[:0]
+		s.oscTrunc = false
+	case '[':
+		s.state = sCSI
+	case 'P', '_', '^', 'X':
+		s.state = sString
+	default:
+		s.state = sNormal
+	}
+}
+
+func (s *scanner) feedString(c byte) {
+	switch c {
+	case 0x1b:
+		s.state = sStringEsc
+	case 0x18, 0x1a:
+		s.state = sNormal
+	}
+}
+
+func (s *scanner) feedStringEsc(c byte) {
+	switch c {
+	case '\\', 0x18, 0x1a:
+		s.state = sNormal
+	case 0x1b:
+		s.state = sStringEsc
+	default:
+		s.state = sString
+	}
+}
+
+func (s *scanner) feedOSC(c byte, fn func(outSignal)) {
+	switch c {
+	case 0x07:
+		s.endOSC(fn)
+	case 0x1b:
+		s.state = sOSCEsc
+	default:
+		if len(s.osc) < maxOSC {
+			s.osc = append(s.osc, c)
+		} else {
+			s.oscTrunc = true
 		}
 	}
 }
