@@ -173,3 +173,39 @@ func (s *Store) updateHealthCache(edit func(map[string]CachedHostHealth)) error 
 	}
 	return writeFileAtomic(p, b)
 }
+
+// FormatHealthSummary returns a concise single-line summary of non-ok health
+// items for `host ls` and the launcher host row, or "" when healthy.
+func FormatHealthSummary(items []api.Health) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var drainingText string
+	var blocks []string
+	warns := 0
+	for _, h := range items {
+		switch h.Severity {
+		case api.HealthBlocksNew:
+			if h.ID == "drain" {
+				drainingText = h.Text
+			} else {
+				blocks = append(blocks, h.ID)
+			}
+		case api.HealthWarn:
+			warns++
+		}
+	}
+	var parts []string
+	if drainingText != "" {
+		parts = append(parts, drainingText)
+	}
+	if len(blocks) > 0 {
+		parts = append(parts, "blocked: "+strings.Join(blocks, ", "))
+	}
+	if warns == 1 {
+		parts = append(parts, "1 warning")
+	} else if warns > 1 {
+		parts = append(parts, fmt.Sprintf("%d warnings", warns))
+	}
+	return strings.Join(parts, ", ")
+}
