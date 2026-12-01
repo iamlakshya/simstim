@@ -170,7 +170,10 @@ func TestKeepLeaseSurfacesErrorsAndStopsOnClose(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for keepLease Sessions call")
 	}
-	close(releaseLs)
+	go func() {
+		<-conn2.bgCtx.Done()
+		close(releaseLs)
+	}()
 	conn2.Close()
 	select {
 	case <-done2:

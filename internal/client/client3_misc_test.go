@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,6 +144,29 @@ func TestEnvDrivenSessionArgsAndNotifyServiceStoreIsolation(t *testing.T) {
 	}
 	if !strings.Contains(string(plist), "/custom/bin:/usr/bin") || !strings.Contains(string(plist), filepath.Join(root, "state", "notify.log")) {
 		t.Fatalf("plist did not use Store PATH/StateDir:\n%s", plist)
+	}
+
+	// Installing launchd service with empty StateDir must create st.StateDir(), not default StateDir().
+	defaultState := filepath.Join(t.TempDir(), "default-state")
+	t.Setenv("XDG_STATE_HOME", defaultState)
+	res, err := InstallNotifyService(t.Context(), NotifyServiceConfig{
+		Store:   st,
+		GOOS:    "darwin",
+		UID:     501,
+		ExePath: "/bin/tool",
+		Run:     func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatalf("InstallNotifyService(darwin): %v", err)
+	}
+	if info, err := os.Stat(st.StateDir()); err != nil || !info.IsDir() {
+		t.Fatalf("expected Store StateDir %q to be created, stat err=%v", st.StateDir(), err)
+	}
+	if _, err := os.Stat(filepath.Join(defaultState, brand.Name)); !os.IsNotExist(err) {
+		t.Fatalf("InstallNotifyService created default state dir %q instead of Store.StateDir()", defaultState)
+	}
+	if _, err := os.Stat(res.Path); err != nil {
+		t.Fatalf("expected launchd plist at %q: %v", res.Path, err)
 	}
 }
 

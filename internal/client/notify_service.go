@@ -277,7 +277,7 @@ func installLaunchdNotify(ctx context.Context, cfg NotifyServiceConfig, path str
 	}
 	stateDir := cfg.StateDir
 	if stateDir == "" {
-		stateDir = StateDir()
+		stateDir = cfg.Store.StateDir()
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return NotifyServiceResult{}, serviceWriteErr(stateDir, err)
