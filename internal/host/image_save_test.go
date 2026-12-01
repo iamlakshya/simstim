@@ -299,8 +299,8 @@ func TestBridgeImageSaveLostHolderLinkMapsToStoppedMessage(t *testing.T) {
 			if strings.Contains(resp.Error.Message, "proto: read a frame") {
 				t.Errorf("leaked raw proto frame error: %q", resp.Error.Message)
 			}
-			if !strings.Contains(resp.Error.Hint, "show my-vps/tiny-vm") || !strings.Contains(resp.Error.Hint, "resume my-vps/tiny-vm") {
-				t.Errorf("expected show + resume in hint, got %q", resp.Error.Hint)
+			if !strings.Contains(resp.Error.Hint, "show my-vps/brlf2345") || !strings.Contains(resp.Error.Hint, "resume my-vps/brlf2345") {
+				t.Errorf("expected show + resume with stable session ID in hint, got %q", resp.Error.Hint)
 			}
 		})
 	}

@@ -142,3 +142,14 @@ func ValidSessionID(id string) bool {
 func hintError(msg, hint string) error {
 	return fmt.Errorf("%s. Try: %s", strings.TrimSuffix(msg, "."), hint)
 }
+
+// ShellQuote quotes s as one word for a POSIX shell. A non-empty word made
+// only of ASCII letters, digits and . _ / - stays as it is; everything else
+// (including empty strings, whitespace, control characters and shell
+// metacharacters) is single-quoted with embedded single quotes escaped.
+func ShellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

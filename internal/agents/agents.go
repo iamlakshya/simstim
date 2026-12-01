@@ -39,6 +39,9 @@ type Agent struct {
 	// Hooks are extra arguments that make the agent report its status and session
 	// ID to the holder. {hook} is replaced by the command that forwards an event.
 	Hooks []string `json:"hooks,omitempty"`
+	// HookRules maps agent-specific hook event payloads (such as Codex's notify
+	// callback) to holder status and conversation-ID updates.
+	HookRules []HookEventRule `json:"hook_rules,omitempty"`
 	// IDPattern is a regular expression for the agent's own session ID. An ID
 	// enters a resume command only when it matches. The host checks it when a
 	// hook reports it, and again before each resume, so it also checks an ID
@@ -278,6 +281,7 @@ func cloneAgent(a Agent) Agent {
 	out.Fork = slices.Clone(a.Fork)
 	out.Continue = slices.Clone(a.Continue)
 	out.Hooks = slices.Clone(a.Hooks)
+	out.HookRules = cloneHookRules(a.HookRules)
 	out.DangerFlags = slices.Clone(a.DangerFlags)
 	out.DangerText = slices.Clone(a.DangerText)
 	out.Inline = Inline{
@@ -421,4 +425,35 @@ func OverlapsRefusedPersistPath(clean string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// HookEventRule describes how one agent-specific hook event maps to holder
+// status and conversation-ID updates.
+type HookEventRule struct {
+	Event         string   `json:"event"`
+	TypeField     string   `json:"type_field,omitempty"`
+	TurnDoneTypes []string `json:"turn_done_types,omitempty"`
+	PromptTypes   []string `json:"prompt_types,omitempty"`
+	NotifyTypes   []string `json:"notify_types,omitempty"`
+	IDField       string   `json:"id_field,omitempty"`
+	MessageField  string   `json:"message_field,omitempty"`
+}
+
+func cloneHookRules(src []HookEventRule) []HookEventRule {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]HookEventRule, len(src))
+	for i, r := range src {
+		out[i] = HookEventRule{
+			Event:         r.Event,
+			TypeField:     r.TypeField,
+			TurnDoneTypes: slices.Clone(r.TurnDoneTypes),
+			PromptTypes:   slices.Clone(r.PromptTypes),
+			NotifyTypes:   slices.Clone(r.NotifyTypes),
+			IDField:       r.IDField,
+			MessageField:  r.MessageField,
+		}
+	}
+	return out
 }

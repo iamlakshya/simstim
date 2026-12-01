@@ -1,7 +1,6 @@
 package host
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -114,7 +113,7 @@ func CheckImageSaveRoomSnapshot(snap SaveRoomSnapshot, needMem, baseImageBytes i
 		return UserError(
 			image.CodeNoRoom,
 			fmt.Sprintf("this host has %s of free disk space for images, and saving this image needs %s", formatSaveBytes(snap.DiskFree), formatSaveBytes(needDisk)),
-			fmt.Sprintf("Free disk space on %s or run `%s-host prune`, then save again.", hostLabel, brand.Name),
+			fmt.Sprintf("Free disk space on %s or run `%s prune`, then save again.", hostLabel, brand.Name),
 		)
 	}
 	return nil
@@ -139,8 +138,7 @@ func StoredImageSize(store *image.Store, m *Manifest) int64 {
 
 func (b *bridge) handleImageSave(req proto.Request) {
 	var a api.ImageSaveArgs
-	if err := json.Unmarshal(req.Args, &a); err != nil {
-		b.reply(req.ID, nil, UserError("bad_request", "the image.save request is not valid JSON", "Update the client."))
+	if !b.decodeArgs(req, &a) {
 		return
 	}
 	defer clear(a.Secrets)
@@ -161,8 +159,7 @@ func (b *bridge) handleImageSave(req proto.Request) {
 
 func (b *bridge) handleImageKeep(req proto.Request) {
 	var a api.ImageKeepArgs
-	if err := json.Unmarshal(req.Args, &a); err != nil {
-		b.reply(req.ID, nil, UserError("bad_request", "the image.keep request is not valid JSON", "Update the client."))
+	if !b.decodeArgs(req, &a) {
 		return
 	}
 	m, err := checkImageSaveSession(a.ID)
@@ -176,8 +173,7 @@ func (b *bridge) handleImageKeep(req proto.Request) {
 
 func (b *bridge) handleImageDrop(req proto.Request) {
 	var a api.ImageDropArgs
-	if err := json.Unmarshal(req.Args, &a); err != nil {
-		b.reply(req.ID, nil, UserError("bad_request", "the image.drop request is not valid JSON", "Update the client."))
+	if !b.decodeArgs(req, &a) {
 		return
 	}
 	if !validID(a.ID) {
@@ -216,14 +212,14 @@ func checkImageSaveSession(id string) (*Manifest, error) {
 		return nil, UserError(
 			image.CodeWall,
 			fmt.Sprintf("image save needs a microvm sandbox, and %s runs at %s", label, level),
-			fmt.Sprintf("%s new %s --wall microvm, set it up there, then save", brand.Name, hostLabel),
+			fmt.Sprintf("%s new %s --wall microvm, set it up there, then save.", brand.Name, imageSaveHostArg(hostLabel)),
 		)
 	}
 	if !alive(m.ID) {
 		return nil, UserError(
 			"sandbox_stopped",
 			label+" is stopped; start it before saving an image",
-			fmt.Sprintf("%s resume %s/%s", brand.Name, hostLabel, label),
+			fmt.Sprintf("%s resume %s", brand.Name, imageSaveCommandTarget(m)),
 		)
 	}
 	return m, nil
@@ -238,13 +234,12 @@ func imageSaveHolderError(m *Manifest, err error) error {
 		return pe
 	}
 	if isLostHolderLinkError(err) {
-		hostLabel := manifestHostLabel(m)
-		label := manifestSessionLabel(m)
+		target := imageSaveCommandTarget(m)
 		return UserError(
 			"sandbox_stopped",
 			"the session stopped during the save",
-			fmt.Sprintf("Check why with `%s show %s/%s`, restart it with `%s resume %s/%s`, then save again.",
-				brand.Name, hostLabel, label, brand.Name, hostLabel, label),
+			fmt.Sprintf("Check why with `%s show %s`, restart it with `%s resume %s`, then save again.",
+				brand.Name, target, brand.Name, target),
 		)
 	}
 	return imageProtoError(err)
@@ -287,6 +282,27 @@ func manifestHostLabel(m *Manifest) string {
 		}
 	}
 	return "<host>"
+}
+
+func imageSaveHostArg(hostLabel string) string {
+	if hostLabel == "<host>" {
+		return hostLabel
+	}
+	return api.ShellQuote(api.CleanText(hostLabel, 120))
+}
+
+// imageSaveCommandTarget formats host/<id> for copy-pasteable CLI hints using
+// the stable session ID and POSIX shell quoting (cli-spec §9.2, style.md).
+func imageSaveCommandTarget(m *Manifest) string {
+	hostLabel := manifestHostLabel(m)
+	id := "<session>"
+	if m != nil && strings.TrimSpace(m.ID) != "" {
+		id = strings.TrimSpace(m.ID)
+	}
+	if hostLabel == "<host>" || id == "<session>" {
+		return hostLabel + "/" + id
+	}
+	return api.ShellQuote(api.CleanText(hostLabel+"/"+id, 200))
 }
 
 func formatSaveBytes(n int64) string {

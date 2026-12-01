@@ -8,10 +8,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -47,12 +49,7 @@ func hookArgsWithBin(args []string, bin string) []string {
 	return out
 }
 
-func shellQuote(s string) string {
-	if !strings.ContainsAny(s, " '\"\\$`!*?[]{}()<>|&;") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func shellQuote(s string) string { return api.ShellQuote(s) }
 
 // RunHook is the `hook <event>` command that agents call. It forwards the event
 // to the session's holder and always exits quickly and cleanly, so a hook can
@@ -64,7 +61,7 @@ func RunHook(event string, args []string) {
 	}
 	var payload []byte
 	if len(args) > 0 && strings.HasPrefix(strings.TrimSpace(args[len(args)-1]), "{") {
-		payload = []byte(args[len(args)-1]) // Codex passes JSON as the last argument
+		payload = []byte(args[len(args)-1]) // some agents pass JSON as the last argument
 	} else if st, err := os.Stdin.Stat(); err == nil && st.Mode()&os.ModeCharDevice == 0 {
 		done := make(chan []byte, 1)
 		go func() {
@@ -133,15 +130,21 @@ func withHookSocketPath(env []string, hookSock string) []string {
 // applyHook updates the holder's view of the session from a hook event.
 // The caller holds h.mu.
 func (h *Holder) applyHook(ev HookEvent) {
+	now := time.Now().UTC()
+	if agent, ok := agents.Find(h.m.Agent.Kind); ok {
+		for _, rule := range agent.HookRules {
+			if rule.Event == ev.Event {
+				h.applyAgentHookRule(rule, ev, now)
+				return
+			}
+		}
+	}
 	var p struct {
 		SessionID string `json:"session_id"`
 		Source    string `json:"source"`
 		Message   string `json:"message"`
-		Type      string `json:"type"`
-		ThreadID  string `json:"thread-id"`
 	}
 	_ = json.Unmarshal(ev.Payload, &p)
-	now := time.Now().UTC()
 	switch ev.Event {
 	case "session-start":
 		if !h.keepAgentID(p.SessionID, p.Source, now) {
@@ -157,12 +160,44 @@ func (h *Holder) applyHook(ev HookEvent) {
 	case "notification":
 		h.needInput = true
 		h.notifyMsg = p.Message
-	case "codex-notify":
-		if p.Type == "agent-turn-complete" {
-			h.hookBusy = false
-			h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
-			h.lastTurnEnd = now
+	}
+	h.hookSeen = true
+	h.dirty = true
+}
+
+func (h *Holder) applyAgentHookRule(rule agents.HookEventRule, ev HookEvent, now time.Time) {
+	var fields map[string]any
+	_ = json.Unmarshal(ev.Payload, &fields)
+	strField := func(key string) string {
+		if key == "" || fields == nil {
+			return ""
 		}
+		if s, ok := fields[key].(string); ok {
+			return s
+		}
+		return ""
+	}
+	if rule.IDField != "" {
+		if id := strField(rule.IDField); id != "" {
+			_ = h.keepAgentID(id, ev.Event, now)
+		}
+	}
+	typeField := rule.TypeField
+	if typeField == "" {
+		typeField = "type"
+	}
+	evType := strField(typeField)
+	switch {
+	case slices.Contains(rule.TurnDoneTypes, evType):
+		h.hookBusy = false
+		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
+		h.lastTurnEnd = now
+	case slices.Contains(rule.PromptTypes, evType):
+		h.hookBusy, h.needInput, h.notifyMsg = true, false, ""
+		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
+	case slices.Contains(rule.NotifyTypes, evType):
+		h.needInput = true
+		h.notifyMsg = strField(rule.MessageField)
 	}
 	h.hookSeen = true
 	h.dirty = true

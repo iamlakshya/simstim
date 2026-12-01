@@ -69,12 +69,7 @@ func CommandTarget(host, id string) string { return ShellQuote(CleanLine(host + 
 
 // ShellQuote quotes s as one word for a POSIX shell. A word of letters,
 // digits and . _ / - stays as it is.
-func ShellQuote(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
+func ShellQuote(s string) string { return api.ShellQuote(s) }
 
 // cleanWriter passes what a host writes for the user's terminal on, such
 // as ssh's stderr, cleaned (api.CleanText). It keeps each line break, and

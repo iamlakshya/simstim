@@ -109,6 +109,12 @@ var supportedAgents = []Agent{
 		IDCapture: "hook",
 		// Codex runs the notify program after each turn, with a JSON argument.
 		Hooks: []string{"-c", `notify=["{hook_bin}","hook","codex-notify"]`},
+		HookRules: []HookEventRule{{
+			Event:         "codex-notify",
+			TypeField:     "type",
+			TurnDoneTypes: []string{"agent-turn-complete"},
+			IDField:       "thread-id",
+		}},
 		// "Codex-generated thread IDs are UUIDv7"
 		// (codex-rs/protocol/src/thread_id.rs, tag rust-v0.167.0).
 		IDPattern: uuidPattern,
