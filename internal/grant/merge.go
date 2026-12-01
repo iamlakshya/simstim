@@ -122,6 +122,10 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 
 	// Second pass: merge each layer in precedence order.
 	wallState := &wallTrack{}
+	if lw, ok := lockedVals["sandbox.wall"]; ok {
+		wallState.configWall = lw
+		wallState.configWallSrc = "lock:" + p.LockedKeys["sandbox.wall"]
+	}
 	for _, l := range ordered {
 		if err := mergeOneLayer(p, l, opts, lockedVals, wallState, &allRules); err != nil {
 			return nil, err
@@ -129,7 +133,9 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 	}
 
 	// Resolve effective wall level against host floor (spec 8.2 rule 5, Q90).
-	resolveWallLevel(p, wallState.configWall, wallState.configWallSrc, wallState.sessionWall, opts)
+	if err := resolveWallLevel(p, wallState.configWall, wallState.configWallSrc, wallState.sessionWall, lockedVals, opts); err != nil {
+		return nil, err
+	}
 
 	p.Rules = dedupAndSortRules(allRules)
 	rebuildMergedNetworkLists(p)
@@ -158,7 +164,8 @@ func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, lockedVals map
 		if err := mergeRepoFile(p, cp, opts.AcceptedProposals, lockedVals, p.Locks, allRules); err != nil {
 			return err
 		}
-		if cp.Sandbox != nil && cp.Sandbox.Wall != "" && cp.Sandbox.Wall != "auto" && wallRank(cp.Sandbox.Wall) > wallRank(wt.configWall) {
+		if _, locked := lockedVals["sandbox.wall"]; !locked &&
+			cp.Sandbox != nil && cp.Sandbox.Wall != "" && cp.Sandbox.Wall != "auto" && wallRank(cp.Sandbox.Wall) > wallRank(wt.configWall) {
 			wt.configWall = cp.Sandbox.Wall
 			wt.configWallSrc = origin
 		}
@@ -251,10 +258,7 @@ func collectLocks(origin string, kind api.LayerKind, name string, lk *api.Lock, 
 		addDeny(nw.Deny)
 	}
 	if lk.Classifier != nil {
-		cl := lk.Classifier
-		setLock("classifier.judge", cl.Judge)
-		setLock("classifier.unsure", cl.Unsure)
-		setLock("classifier.max_scope", cl.MaxScope)
+		collectClassifierLocks(lk.Classifier, setLock)
 	}
 	return firstErr
 }
@@ -262,52 +266,48 @@ func collectLocks(origin string, kind api.LayerKind, name string, lk *api.Lock, 
 func applyLockedScalars(p *api.Policy, lockedVals map[string]string) {
 	for k, v := range lockedVals {
 		src := "lock:" + p.LockedKeys[k]
-		switch k {
-		case "sandbox.wall":
-			p.Sandbox.Wall = v
-		case "sandbox.preset":
-			p.Sandbox.Preset = v
-		case "sandbox.system":
-			p.Sandbox.System = v
-		case "sandbox.paste":
-			p.Sandbox.Paste = v
-		case "sandbox.package_managers":
-			p.Sandbox.PackageManagers = v
-		case "sandbox.sudo":
-			b := v == "true"
-			p.Sandbox.Sudo = &b
-		case "sandbox.docker":
-			b := v == "true"
-			p.Sandbox.Docker = &b
-		case "sandbox.push":
-			b := v == "true"
-			p.Sandbox.Push = &b
-		case "sandbox.checkpoints":
-			if n, err := strconv.Atoi(v); err == nil {
-				p.Sandbox.Checkpoints = &n
+		if !applyClassifierLockScalar(&p.Classifier, k, v) {
+			switch k {
+			case "sandbox.wall":
+				p.Sandbox.Wall = v
+			case "sandbox.preset":
+				p.Sandbox.Preset = v
+			case "sandbox.system":
+				p.Sandbox.System = v
+			case "sandbox.paste":
+				p.Sandbox.Paste = v
+			case "sandbox.package_managers":
+				p.Sandbox.PackageManagers = v
+			case "sandbox.sudo":
+				b := v == "true"
+				p.Sandbox.Sudo = &b
+			case "sandbox.docker":
+				b := v == "true"
+				p.Sandbox.Docker = &b
+			case "sandbox.push":
+				b := v == "true"
+				p.Sandbox.Push = &b
+			case "sandbox.checkpoints":
+				if n, err := strconv.Atoi(v); err == nil {
+					p.Sandbox.Checkpoints = &n
+				}
+			case "sandbox.decoys":
+				b := v == "true"
+				p.Sandbox.Decoys = &b
+			case "network.unknown":
+				p.Network.Unknown = v
+			case "network.lan":
+				b := v == "true"
+				p.Network.LAN = &b
+			case "network.min_release_age":
+				p.Network.MinReleaseAge = v
+			case "network.upload_budget":
+				p.Network.UploadBudget = v
+			case "network.model_budget":
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+					p.Network.ModelBudget = &n
+				}
 			}
-		case "sandbox.decoys":
-			b := v == "true"
-			p.Sandbox.Decoys = &b
-		case "network.unknown":
-			p.Network.Unknown = v
-		case "network.lan":
-			b := v == "true"
-			p.Network.LAN = &b
-		case "network.min_release_age":
-			p.Network.MinReleaseAge = v
-		case "network.upload_budget":
-			p.Network.UploadBudget = v
-		case "network.model_budget":
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-				p.Network.ModelBudget = &n
-			}
-		case "classifier.judge":
-			p.Classifier.Judge = v
-		case "classifier.unsure":
-			p.Classifier.Unsure = v
-		case "classifier.max_scope":
-			p.Classifier.MaxScope = v
 		}
 		p.ValueSources[k] = src
 	}

@@ -80,12 +80,20 @@ func mergeAdditiveList(base, add []string) []string {
 	return out
 }
 
-func resolveWallLevel(p *api.Policy, configWall, configWallSrc, sessionWall string, opts MergeOptions) {
+func resolveWallLevel(p *api.Policy, configWall, configWallSrc, sessionWall string, lockedVals map[string]string, opts MergeOptions) error {
+	if lockedWall, locked := lockedVals["sandbox.wall"]; locked && lockedWall != "" {
+		if opts.Floor != "" && !opts.Downgrade && wallRank(lockedWall) < wallRank(opts.Floor) {
+			return newLockedValueError(p.LockedKeys["sandbox.wall"], "sandbox.wall", lockedWall, opts.Floor)
+		}
+		p.Sandbox.Wall = lockedWall
+		p.ValueSources["sandbox.wall"] = "lock:" + p.LockedKeys["sandbox.wall"]
+		return nil
+	}
 	if sessionWall != "" && sessionWall != "auto" {
 		if opts.Downgrade || wallRank(sessionWall) >= wallRank(opts.Floor) {
 			p.Sandbox.Wall = sessionWall
 			p.ValueSources["sandbox.wall"] = "session"
-			return
+			return nil
 		}
 	}
 	floorRank := wallRank(opts.Floor)
@@ -104,6 +112,7 @@ func resolveWallLevel(p *api.Policy, configWall, configWallSrc, sessionWall stri
 		p.Sandbox.Wall = opts.Floor
 		p.ValueSources["sandbox.wall"] = "host-floor"
 	}
+	return nil
 }
 
 func rebuildMergedNetworkLists(p *api.Policy) {
@@ -342,35 +351,75 @@ func newLockedRuleError(lockRule api.Rule, attempt string) *PolicyLockedError {
 	}
 }
 
+type classifierStrField struct {
+	key string
+	ptr func(*api.LayerClassifier) *string
+}
+
+// classifierStrFields is the single table of string classifier settings used
+// by lock collection, lock application and layer merging so they never drift.
+var classifierStrFields = []classifierStrField{
+	{"classifier.judge", func(c *api.LayerClassifier) *string { return &c.Judge }},
+	{"classifier.endpoint", func(c *api.LayerClassifier) *string { return &c.Endpoint }},
+	{"classifier.model", func(c *api.LayerClassifier) *string { return &c.Model }},
+	{"classifier.key", func(c *api.LayerClassifier) *string { return &c.Key }},
+	{"classifier.command", func(c *api.LayerClassifier) *string { return &c.Command }},
+	{"classifier.unsure", func(c *api.LayerClassifier) *string { return &c.Unsure }},
+	{"classifier.max_scope", func(c *api.LayerClassifier) *string { return &c.MaxScope }},
+	{"classifier.timeout", func(c *api.LayerClassifier) *string { return &c.Timeout }},
+	{"classifier.popularity", func(c *api.LayerClassifier) *string { return &c.Popularity }},
+}
+
+func collectClassifierLocks(cl *api.LayerClassifier, setLock func(key, val string)) {
+	for _, f := range classifierStrFields {
+		setLock(f.key, *f.ptr(cl))
+	}
+	if cl.Rate != nil {
+		setLock("classifier.rate", strconv.Itoa(*cl.Rate))
+	}
+	if cl.RDAP != nil {
+		setLock("classifier.rdap", strconv.FormatBool(*cl.RDAP))
+	}
+}
+
+func applyClassifierLockScalar(dst *api.LayerClassifier, key, val string) bool {
+	for _, f := range classifierStrFields {
+		if f.key == key {
+			*f.ptr(dst) = val
+			return true
+		}
+	}
+	switch key {
+	case "classifier.rate":
+		if n, err := strconv.Atoi(val); err == nil {
+			dst.Rate = &n
+		}
+		return true
+	case "classifier.rdap":
+		b := val == "true"
+		dst.RDAP = &b
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *layerMerger) mergeClassifier(cl *api.LayerClassifier) error {
-	for _, pair := range []struct {
-		dst *string
-		key string
-		val string
-	}{
-		{&m.p.Classifier.Judge, "classifier.judge", cl.Judge},
-		{&m.p.Classifier.Endpoint, "classifier.endpoint", cl.Endpoint},
-		{&m.p.Classifier.Model, "classifier.model", cl.Model},
-		{&m.p.Classifier.Key, "classifier.key", cl.Key},
-		{&m.p.Classifier.Command, "classifier.command", cl.Command},
-		{&m.p.Classifier.Unsure, "classifier.unsure", cl.Unsure},
-		{&m.p.Classifier.MaxScope, "classifier.max_scope", cl.MaxScope},
-		{&m.p.Classifier.Timeout, "classifier.timeout", cl.Timeout},
-		{&m.p.Classifier.Popularity, "classifier.popularity", cl.Popularity},
-	} {
-		if err := m.setStr(pair.dst, pair.key, pair.val); err != nil {
+	for _, f := range classifierStrFields {
+		if err := m.setStr(f.ptr(&m.p.Classifier), f.key, *f.ptr(cl)); err != nil {
 			return err
 		}
 	}
 	if cl.Rate != nil {
+		if err := m.checkScalar("classifier.rate", strconv.Itoa(*cl.Rate)); err != nil {
+			return err
+		}
 		r := *cl.Rate
 		m.p.Classifier.Rate = &r
 		m.p.ValueSources["classifier.rate"] = m.origin
 	}
-	if cl.RDAP != nil {
-		b := *cl.RDAP
-		m.p.Classifier.RDAP = &b
-		m.p.ValueSources["classifier.rdap"] = m.origin
+	if err := m.setBool(&m.p.Classifier.RDAP, "classifier.rdap", cl.RDAP); err != nil {
+		return err
 	}
 	return nil
 }
