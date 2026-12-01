@@ -353,7 +353,7 @@ func openBridgeEventsStream(t *testing.T, args api.EventsWatchArgs) (*link.Strea
 	_ = cliConn.SetDeadline(time.Time{})
 
 	lnk := link.New(&bufferedNetConn{Conn: cliConn, br: br}, link.Guest, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

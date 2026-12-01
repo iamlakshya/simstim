@@ -63,7 +63,7 @@ func (b *bridge) servePolicyLogWatch(req proto.Request, r *bufio.Reader, out io.
 
 	conn := newBridgeStdioConn(r, out)
 	cliLink := link.New(conn, link.Supervisor, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

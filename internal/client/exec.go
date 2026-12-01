@@ -96,7 +96,7 @@ func OpenStreamOp(ctx context.Context, h Host, interactive bool, op, requiredFea
 
 	pconn := &procNetConn{proc: proc, br: r}
 	ls := link.New(pconn, link.Guest, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 	})
 	var once sync.Once

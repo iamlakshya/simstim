@@ -227,7 +227,7 @@ func TestBridgeSessionLogsWatchFollowsAppendsAndRotation(t *testing.T) {
 	}
 
 	cliLink := link.New(&bufferedNetConn{Conn: cliConn, br: br}, link.Guest, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

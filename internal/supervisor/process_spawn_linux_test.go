@@ -181,7 +181,7 @@ func TestProcessWallShellExecMultiSessionAndKeep(t *testing.T) {
 		if err := json.Unmarshal(rf.Payload, &resp); err != nil || !resp.OK {
 			t.Fatalf("exec failed: %+v", resp.Error)
 		}
-		ls := link.New(&bufferedConn{Conn: conn, r: r}, link.Guest, link.Options{Opener: link.BridgeOpener, AllowVersionMismatch: true})
+		ls := link.New(&bufferedConn{Conn: conn, r: r}, link.Guest, link.Options{Opener: link.BridgeOpener(), AllowVersionMismatch: true})
 		defer ls.Close()
 		st, err := ls.Accept(ctx)
 		if err != nil {

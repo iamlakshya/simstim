@@ -19,7 +19,7 @@ func TestBridgeOpenerAndVersionMismatch(t *testing.T) {
 	defer b.Close()
 
 	sup := New(a, Supervisor, Options{
-		Opener:               BridgeOpener,
+		Opener:               BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,
@@ -84,8 +84,8 @@ func TestVersionMismatchStillRefusedByDefault(t *testing.T) {
 
 func TestPeerGoneDistinguishesHalfCloseAndFullClose(t *testing.T) {
 	a, b := net.Pipe()
-	sup := New(a, Supervisor, Options{Opener: BridgeOpener, AllowVersionMismatch: true})
-	cli := New(b, Guest, Options{Opener: BridgeOpener, AllowVersionMismatch: true})
+	sup := New(a, Supervisor, Options{Opener: BridgeOpener(), AllowVersionMismatch: true})
+	cli := New(b, Guest, Options{Opener: BridgeOpener(), AllowVersionMismatch: true})
 	defer sup.Close()
 	defer cli.Close()
 
@@ -132,8 +132,8 @@ func TestPeerGoneDistinguishesHalfCloseAndFullClose(t *testing.T) {
 
 func TestAcceptDrainsQueuedStreamAfterPeerClose(t *testing.T) {
 	a, b := net.Pipe()
-	sup := New(a, Supervisor, Options{Opener: BridgeOpener, AllowVersionMismatch: true})
-	cli := New(b, Guest, Options{Opener: BridgeOpener, AllowVersionMismatch: true})
+	sup := New(a, Supervisor, Options{Opener: BridgeOpener(), AllowVersionMismatch: true})
+	cli := New(b, Guest, Options{Opener: BridgeOpener(), AllowVersionMismatch: true})
 	defer cli.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

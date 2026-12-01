@@ -169,7 +169,7 @@ func execInSupervisor(t *testing.T, ctx context.Context, id, cwd string, argv []
 		t.Fatalf("exec refused: %+v", resp.Error)
 	}
 	ls := link.New(&bufferedConn{Conn: conn, r: r}, link.Guest, link.Options{
-		Opener: link.BridgeOpener, AllowVersionMismatch: true,
+		Opener: link.BridgeOpener(), AllowVersionMismatch: true,
 	})
 	defer ls.Close()
 	st, err := ls.Accept(ctx)

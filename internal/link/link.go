@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"sync"
@@ -90,25 +91,33 @@ func ownerOf(id uint32) Side {
 	return Guest
 }
 
-// Opener says which side may open each kind, on a link between a
-// supervisor and its guest init. The other side refuses a stream of another
-// kind, or one from the wrong side, and counts it.
-var Opener = map[Kind]Side{
+var defaultOpener = map[Kind]Side{
 	KindCtl: Supervisor, KindHolder: Supervisor, KindPort: Supervisor,
 	KindPut: Supervisor, KindBundle: Supervisor, KindExec: Supervisor,
 	KindSFTP: Supervisor, KindGet: Supervisor, KindLayer: Supervisor,
 	KindEgress: Guest, KindDNS: Guest, KindRPort: Guest, KindAgent: Guest,
 }
 
-// BridgeOpener is the Options.Opener table for streaming bridge connections
-// between the host/supervisor (Supervisor side, odd IDs) and the client
-// (Guest side) per isolation spec 10.5.
-var BridgeOpener = map[Kind]Side{
+var defaultBridgeOpener = map[Kind]Side{
 	KindExec:   Supervisor,
 	KindRPort:  Supervisor,
 	KindSFTP:   Supervisor,
 	KindPort:   Supervisor,
 	KindEvents: Supervisor,
+}
+
+// Opener returns a fresh copy of the default stream-opener table for a link
+// between a supervisor and its guest init. The other side refuses a stream of
+// another kind, or one from the wrong side, and counts it.
+func Opener() map[Kind]Side {
+	return maps.Clone(defaultOpener)
+}
+
+// BridgeOpener returns a fresh copy of the Options.Opener table for streaming
+// bridge connections between the host/supervisor (Supervisor side, odd IDs)
+// and the client (Guest side) per isolation spec 10.5.
+func BridgeOpener() map[Kind]Side {
+	return maps.Clone(defaultBridgeOpener)
 }
 
 // The defaults of Options. With them, a link holds at most 8 MiB that the
@@ -170,7 +179,9 @@ func (o Options) withDefaults() Options {
 		o.HelloTimeout = DefaultHelloTimeout
 	}
 	if o.Opener == nil {
-		o.Opener = Opener
+		o.Opener = maps.Clone(defaultOpener)
+	} else {
+		o.Opener = maps.Clone(o.Opener)
 	}
 	return o
 }

@@ -160,7 +160,7 @@ func TestThousandStreams(t *testing.T) {
 		go serveDigests(ctx, s)
 	}
 	var supKinds, guestKinds []Kind
-	for k, who := range Opener {
+	for k, who := range Opener() {
 		switch {
 		case k == KindCtl:
 		case who == Supervisor:
@@ -509,5 +509,46 @@ func TestReadAfterLinkEnds(t *testing.T) {
 	got, err := io.ReadAll(g)
 	if err != nil || string(got) != "last words" {
 		t.Fatalf("read %q, %v", got, err)
+	}
+}
+
+func TestOpenerClonedAndIsolated(t *testing.T) {
+	// Mutating returned tables must not affect future defaults.
+	m1 := Opener()
+	delete(m1, KindCtl)
+	m1[KindEvents] = Guest
+	if who, ok := Opener()[KindCtl]; !ok || who != Supervisor {
+		t.Fatalf("Opener()[KindCtl] = (%v,%v), want (Supervisor,true)", who, ok)
+	}
+	if _, ok := Opener()[KindEvents]; ok {
+		t.Fatal("mutating Opener() leaked KindEvents into defaults")
+	}
+
+	b1 := BridgeOpener()
+	delete(b1, KindExec)
+	if who, ok := BridgeOpener()[KindExec]; !ok || who != Supervisor {
+		t.Fatalf("BridgeOpener()[KindExec] = (%v,%v), want (Supervisor,true)", who, ok)
+	}
+
+	// Mutating a caller-supplied Options.Opener map after New must not alter
+	// stream admission on active sessions.
+	ctx := testCtx(t)
+	custom := map[Kind]Side{KindPut: Supervisor}
+	sup, guest := pair(t, Options{Opener: custom})
+	delete(custom, KindPut)
+	custom[KindExec] = Guest
+
+	st, err := sup.Open(ctx, KindPut, nil)
+	if err != nil {
+		t.Fatalf("sup.Open(KindPut) failed after caller mutated custom map: %v", err)
+	}
+	_ = st.Close()
+	if g, err := guest.Accept(ctx); err != nil {
+		t.Fatalf("guest.Accept(KindPut) failed after caller mutated custom map: %v", err)
+	} else {
+		_ = g.Close()
+	}
+	if _, err := guest.Open(ctx, KindExec, nil); err == nil {
+		t.Fatal("guest.Open(KindExec) succeeded after post-New map mutation; want refusal")
 	}
 }

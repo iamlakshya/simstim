@@ -91,7 +91,7 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 
 	// Switch the connection to an internal/link streaming session (spec 10.5).
 	clientLink := link.New(&bufferedConn{Conn: conn, r: r}, link.Supervisor, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 	})
 	defer func() { _ = clientLink.Close() }()

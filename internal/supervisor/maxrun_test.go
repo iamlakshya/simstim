@@ -172,7 +172,7 @@ func TestGuestNeedsInputToEventsWatchLatency(t *testing.T) {
 	_ = cliConn.SetDeadline(time.Time{})
 
 	lnk := link.New(&supBufferedConn{Conn: cliConn, br: br}, link.Guest, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

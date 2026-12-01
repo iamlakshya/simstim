@@ -53,7 +53,7 @@ func ServeStoppedSFTP(m *host.Manifest, reqID uint64, r *bufio.Reader, out io.Wr
 
 	cliConn := newStdioNetConn(r, out)
 	cliLink := link.New(cliConn, link.Supervisor, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

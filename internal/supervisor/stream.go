@@ -201,7 +201,7 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 	}
 
 	cliLink := link.New(&bufferedConn{Conn: conn, r: r}, link.Supervisor, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

@@ -340,7 +340,7 @@ func openBridgeStream(ctx context.Context, t Transport, h Host, op string, args 
 
 	pconn := &procNetConn{proc: proc, br: br}
 	lnk := link.New(pconn, link.Guest, link.Options{
-		Opener:               link.BridgeOpener,
+		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
 		MaxSupervisorStreams: 4,
 		MaxGuestStreams:      1,

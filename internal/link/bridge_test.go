@@ -19,7 +19,7 @@ func TestBridgeOpenerAllKindsAndVersionMismatch(t *testing.T) {
 
 	// Host side accepts a peer whose helper version differs when AllowVersionMismatch is set.
 	sup := New(c1, Supervisor, Options{
-		Opener:               BridgeOpener,
+		Opener:               BridgeOpener(),
 		AllowVersionMismatch: true,
 	})
 	defer sup.Close()
@@ -35,7 +35,7 @@ func TestBridgeOpenerAllKindsAndVersionMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientSide := New(c2, Guest, Options{
-		Opener:               BridgeOpener,
+		Opener:               BridgeOpener(),
 		AllowVersionMismatch: true,
 	})
 	defer clientSide.Close()
@@ -66,7 +66,7 @@ func TestBridgeOpenerAllKindsAndVersionMismatch(t *testing.T) {
 	defer p1.Close()
 	defer p2.Close()
 	s2 := New(p1, Supervisor, Options{
-		Opener:               BridgeOpener,
+		Opener:               BridgeOpener(),
 		AllowVersionMismatch: true,
 	})
 	defer s2.Close()
@@ -89,9 +89,9 @@ func TestStreamWaitPeerGoneDistinguishesCloseWriteFromClose(t *testing.T) {
 	defer c1.Close()
 	defer c2.Close()
 
-	sup := New(c1, Supervisor, Options{Opener: BridgeOpener})
+	sup := New(c1, Supervisor, Options{Opener: BridgeOpener()})
 	defer sup.Close()
-	cli := New(c2, Guest, Options{Opener: BridgeOpener})
+	cli := New(c2, Guest, Options{Opener: BridgeOpener()})
 	defer cli.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

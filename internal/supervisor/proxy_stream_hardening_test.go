@@ -19,7 +19,7 @@ import (
 func TestSpliceBridgeStreamsClosesGuestAfterHalfCloseDisconnect(t *testing.T) {
 	cliSupConn, cliPeerConn := net.Pipe()
 	gstSupConn, gstPeerConn := net.Pipe()
-	cliSupLink := link.New(cliSupConn, link.Supervisor, link.Options{Opener: link.BridgeOpener, AllowVersionMismatch: true})
+	cliSupLink := link.New(cliSupConn, link.Supervisor, link.Options{Opener: link.BridgeOpener(), AllowVersionMismatch: true})
 	cliPeerLink := link.New(cliPeerConn, link.Guest, link.Options{AllowVersionMismatch: true})
 	gstSupLink := link.New(gstSupConn, link.Supervisor, link.Options{})
 	gstPeerLink := link.New(gstPeerConn, link.Guest, link.Options{})
