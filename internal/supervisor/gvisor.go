@@ -3,13 +3,13 @@ package supervisor
 import (
 	"context"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
-	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
 // gvisorSandbox adapts *gvisor.Sandbox (which returns wall.Exit) to the
@@ -31,58 +31,46 @@ func (g *gvisorSandbox) Freeze(ctx context.Context) error {
 func (g *gvisorSandbox) Thaw() error { return g.inner.Thaw() }
 func (g *gvisorSandbox) Wait() Exit  { return g.inner.Wait() }
 
+func gvisorSpecFromCommon(id, helperExe string, common wallCommonSpec) gvisor.Spec {
+	extraRO := make([]gvisor.Mount, 0, len(common.extraRO))
+	for _, wm := range common.extraRO {
+		extraRO = append(extraRO, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: true})
+	}
+	extraRW := make([]gvisor.Mount, 0, len(common.extraRW))
+	for _, wm := range common.extraRW {
+		extraRW = append(extraRW, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
+	}
+	extraEnv := append(slices.Clone(common.extraEnv), brand.Env("GUEST_ISOLATED_PIDNS")+"=1")
+	return gvisor.Spec{
+		SessionID:      id,
+		SessionDir:     paths.SessionDir(id),
+		HelperExe:      helperExe,
+		Rootfs:         common.rootfsDir,
+		WorkspaceHost:  common.workspaceHost,
+		WorkspaceGuest: common.workspaceGuest,
+		GuestHome:      common.guestHome,
+		StateHost:      common.stateHost,
+		StateDirs:      common.stateDirs,
+		CacheHost:      common.cacheHost,
+		CacheDirs:      common.cacheDirs,
+		KeepHost:       common.keepHost,
+		KeepFiles:      common.keepFiles,
+		SeedStageHost:  common.seedStageHost,
+		ExtraRO:        extraRO,
+		ExtraRW:        extraRW,
+		GuestPATH:      common.guestPATH,
+		ExtraEnv:       extraEnv,
+	}
+}
+
 // NewGVisorSandbox builds an upstream-runsc gVisor-wall Sandbox from m backed
 // by the session's verified read-only unpacked image rootfs (decision 0061).
 func NewGVisorSandbox(id, helperExe string, m *host.Manifest) Sandbox {
-	rootfsDir, err := host.ResolveWallRootfs(m)
+	common, err := buildWallCommonSpec(id, m)
 	if err != nil {
 		return &failingSandbox{err: err}
 	}
-	wsHost := m.Cwd
-	wsGuest := process.WorkspaceGuestPath(wsHost)
-	var stateDirs, cacheDirs []string
-	var extraRO, extraRW []gvisor.Mount
-	if m.Wall != nil {
-		if m.Wall.WorkspaceHost != "" {
-			wsHost = m.Wall.WorkspaceHost
-		}
-		if m.Wall.WorkspaceGuest != "" {
-			wsGuest = m.Wall.WorkspaceGuest
-		}
-		stateDirs = append([]string(nil), m.Wall.StateDirs...)
-		cacheDirs = append([]string(nil), m.Wall.CacheDirs...)
-		for _, wm := range m.Wall.ExtraRO {
-			extraRO = append(extraRO, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: true})
-		}
-		for _, wm := range m.Wall.ExtraRW {
-			extraRW = append(extraRW, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
-		}
-	}
-	var seedStageHost string
-	if host.HasGuestSeedStage(id) {
-		seedStageHost = host.GuestSeedStageDir(id)
-	}
 	return &gvisorSandbox{
-		inner: gvisor.NewSandbox(gvisor.Spec{
-			SessionID:      id,
-			SessionDir:     paths.SessionDir(id),
-			HelperExe:      helperExe,
-			Rootfs:         rootfsDir,
-			WorkspaceHost:  wsHost,
-			WorkspaceGuest: wsGuest,
-			GuestHome:      m.GuestHome(),
-			StateHost:      paths.SessionStateDir(id),
-			StateDirs:      stateDirs,
-			CacheHost:      paths.SessionCachesDir(id),
-			CacheDirs:      cacheDirs,
-			SeedStageHost:  seedStageHost,
-			ExtraRO:        extraRO,
-			ExtraRW:        extraRW,
-			GuestPATH:      envPath(m.Env),
-			ExtraEnv: []string{
-				brand.Env("GUEST_PROXY") + "=1",
-				brand.Env("GUEST_ISOLATED_PIDNS") + "=1",
-			},
-		}),
+		inner: gvisor.NewSandbox(gvisorSpecFromCommon(id, helperExe, common)),
 	}
 }

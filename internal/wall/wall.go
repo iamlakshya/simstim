@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -257,4 +258,23 @@ func driverOrderRank(name string) int {
 	default:
 		return 10
 	}
+}
+
+// WorkspaceGuestPath returns the guest path under /work/ for a host workspace.
+func WorkspaceGuestPath(hostWorkspace string) string {
+	base := filepath.Base(filepath.Clean(hostWorkspace))
+	var sb strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			sb.WriteRune(r)
+		default:
+			sb.WriteRune('_')
+		}
+	}
+	clean := strings.TrimLeft(sb.String(), ".")
+	if clean == "" {
+		clean = "workspace"
+	}
+	return "/work/" + clean
 }

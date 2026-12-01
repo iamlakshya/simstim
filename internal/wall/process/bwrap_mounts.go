@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
@@ -333,19 +334,5 @@ func appendIntermediateDirs(args []string, base, target string) []string {
 
 // WorkspaceGuestPath returns the guest path under /work/ for a host workspace.
 func WorkspaceGuestPath(hostWorkspace string) string {
-	base := filepath.Base(filepath.Clean(hostWorkspace))
-	var sb strings.Builder
-	for _, r := range base {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
-			sb.WriteRune(r)
-		default:
-			sb.WriteRune('_')
-		}
-	}
-	clean := strings.TrimLeft(sb.String(), ".")
-	if clean == "" {
-		clean = "workspace"
-	}
-	return "/work/" + clean
+	return wall.WorkspaceGuestPath(hostWorkspace)
 }
