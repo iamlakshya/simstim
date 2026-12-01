@@ -30,16 +30,30 @@ func ParseMkfsErofsVersion(output string) (string, error) {
 			if cand[0] < '0' || cand[0] > '9' {
 				continue
 			}
-			if _, _, _, ok := parseDottedVersion(cand); ok {
-				if i := strings.IndexAny(cand, "-+"); i >= 0 {
-					return cand[:i], nil
-				}
-				return cand, nil
+			base := cand
+			if i := strings.IndexAny(base, "-+"); i >= 0 {
+				base = base[:i]
+			}
+			if isStrictDottedVersion(base) {
+				return base, nil
 			}
 		}
 	}
 	return "", fmt.Errorf("repro: could not parse mkfs.erofs version from %q. Try: install erofs-utils %s or later",
 		strings.TrimSpace(output), MinReproducibleErofsVersion)
+}
+
+func isStrictDottedVersion(s string) bool {
+	parts, ok := ParseVersionParts(s)
+	if !ok || len(parts) < 2 || len(parts) > 3 {
+		return false
+	}
+	for i := range len(s) {
+		if (s[i] < '0' || s[i] > '9') && s[i] != '.' {
+			return false
+		}
+	}
+	return strings.Count(s, ".") == len(parts)-1
 }
 
 // CheckMkfsErofsVersion returns nil when version is at least

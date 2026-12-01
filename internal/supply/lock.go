@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -405,45 +404,8 @@ func isLowerHex(s string) bool {
 }
 
 // versionBelow reports whether ver is strictly lower than floor (or unparseable)
-// using dotted numeric version comparison (leading non-digits stripped).
+// using CompareVersions.
 func versionBelow(ver, floor string) bool {
-	vmaj, vmin, vpat, vok := parseDottedVersion(ver)
-	fmaj, fmin, fpat, fok := parseDottedVersion(floor)
-	if !vok || !fok {
-		return true
-	}
-	if vmaj != fmaj {
-		return vmaj < fmaj
-	}
-	if vmin != fmin {
-		return vmin < fmin
-	}
-	return vpat < fpat
-}
-
-func parseDottedVersion(raw string) (major, minor, patch int, ok bool) {
-	s := stripLeadingNonDigits(strings.TrimSpace(raw))
-	if i := strings.IndexAny(s, "-+ \t"); i >= 0 {
-		s = s[:i]
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) < 2 || len(parts) > 3 {
-		return 0, 0, 0, false
-	}
-	maj, err := strconv.Atoi(parts[0])
-	if err != nil || maj < 0 {
-		return 0, 0, 0, false
-	}
-	minVal, err := strconv.Atoi(parts[1])
-	if err != nil || minVal < 0 {
-		return 0, 0, 0, false
-	}
-	pat := 0
-	if len(parts) == 3 {
-		pat, err = strconv.Atoi(parts[2])
-		if err != nil || pat < 0 {
-			return 0, 0, 0, false
-		}
-	}
-	return maj, minVal, pat, true
+	c, ok := CompareVersions(ver, floor)
+	return !ok || c < 0
 }

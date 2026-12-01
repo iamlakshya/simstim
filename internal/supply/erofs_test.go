@@ -23,6 +23,7 @@ func TestParseAndCheckMkfsErofsVersion(t *testing.T) {
 		{"mkfs.erofs 1.10.0\n", "1.10.0"},
 		{"mkfs.erofs (erofs-utils) v1.9.3-g7db78788\n", "1.9.3"},
 		{"mkfs.erofs 2.0\n", "2.0"},
+		{"mkfs.erofs (erofs-utils) 2026 1.9.4\n", "1.9.4"},
 	}
 	for _, tc := range good {
 		got, err := ParseMkfsErofsVersion(tc.raw)
