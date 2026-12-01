@@ -354,3 +354,117 @@ func TestDriverPrepareErrorsWhenRuntimeMissingAndCarriesDataBlocks(t *testing.T)
 		t.Fatalf("BuildArgv on prepared config: %v", err)
 	}
 }
+
+func TestOpenedSandboxCheckRunningWaitAndPowerButtonEscalation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub required")
+	}
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "live.vmm")
+	if err := os.WriteFile(sock, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing ch-remote binary must surface errors in checkRunning, Stop and Wait.
+	missing := &OpenedSandbox{
+		id:           "err1",
+		chRemotePath: filepath.Join(dir, "no-such-ch-remote"),
+		apiSocket:    sock,
+	}
+	if running, err := missing.checkRunning(context.Background()); !running || err == nil {
+		t.Fatalf("checkRunning(missing ch-remote) = (%v, %v), want (true, err)", running, err)
+	}
+	if err := missing.Stop(context.Background(), 200*time.Millisecond); err == nil {
+		t.Fatal("Stop(missing ch-remote) returned nil, want error")
+	}
+	if ex := missing.Wait(); ex.Err == nil {
+		t.Fatalf("Wait(missing ch-remote) = %+v, want non-nil Err", ex)
+	}
+
+	// 2. Non-ENOENT stat error (ENOTDIR) must surface as an error, never not-running.
+	badStat := &OpenedSandbox{
+		id:           "err2",
+		chRemotePath: "/bin/true",
+		apiSocket:    filepath.Join(sock, "child"),
+	}
+	if running, err := badStat.checkRunning(context.Background()); !running || err == nil {
+		t.Fatalf("checkRunning(ENOTDIR) = (%v, %v), want (true, err)", running, err)
+	}
+	if ex := badStat.Wait(); ex.Err == nil {
+		t.Fatalf("Wait(ENOTDIR) = %+v, want non-nil Err", ex)
+	}
+
+	// 3. PowerButton failure escalates promptly to shutdown-vmm and removes socket.
+	logPath := filepath.Join(dir, "esc.log")
+	remote := filepath.Join(dir, "ch-remote")
+	script := `#!/bin/sh
+echo "$*" >> ` + logPath + `
+sock=""
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --api-socket) sock="$2"; shift 2;;
+    *) cmd="$1"; shift;;
+  esac
+done
+case "$cmd" in
+  power-button) echo "acpi rejected" >&2; exit 1;;
+  shutdown-vmm) rm -f "$sock"; exit 0;;
+  info) [ -e "$sock" ] && echo '{"state":"Running"}' && exit 0; exit 1;;
+esac
+exit 1
+`
+	if err := os.WriteFile(remote, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	escSock := filepath.Join(dir, "esc.vmm")
+	if err := os.WriteFile(escSock, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oEsc := &OpenedSandbox{id: "esc1", chRemotePath: remote, apiSocket: escSock}
+	if err := oEsc.Stop(context.Background(), 3*time.Second); err != nil {
+		t.Fatalf("Stop escalating after PowerButton failure: %v", err)
+	}
+	calls, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(calls), "shutdown-vmm") {
+		t.Fatalf("expected immediate escalation to shutdown-vmm, log:\n%s", calls)
+	}
+
+	// 4. Stop with ctx deadline matching grace still escalates to shutdown-vmm.
+	log2 := filepath.Join(dir, "grace.log")
+	remote2 := filepath.Join(dir, "ch-remote-grace")
+	script2 := `#!/bin/sh
+echo "$*" >> ` + log2 + `
+sock=""
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --api-socket) sock="$2"; shift 2;;
+    *) cmd="$1"; shift;;
+  esac
+done
+case "$cmd" in
+  power-button) exit 0;;
+  shutdown-vmm) rm -f "$sock"; exit 0;;
+  info) [ -e "$sock" ] && echo '{"state":"Running"}' && exit 0; exit 1;;
+esac
+exit 1
+`
+	if err := os.WriteFile(remote2, []byte(script2), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	graceSock := filepath.Join(dir, "grace.vmm")
+	if err := os.WriteFile(graceSock, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oGrace := &OpenedSandbox{id: "grace1", chRemotePath: remote2, apiSocket: graceSock}
+	gctx, gcancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer gcancel()
+	if err := oGrace.Stop(gctx, 150*time.Millisecond); err != nil {
+		t.Fatalf("Stop with ctx deadline == grace: %v", err)
+	}
+	calls2, _ := os.ReadFile(log2)
+	if !strings.Contains(string(calls2), "shutdown-vmm") {
+		t.Fatalf("expected escalation to shutdown-vmm when grace==ctx deadline, log:\n%s", calls2)
+	}
+}

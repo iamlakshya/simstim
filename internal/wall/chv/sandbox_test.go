@@ -241,3 +241,72 @@ func TestRunCHRemoteCapsOversizedStdout(t *testing.T) {
 		t.Fatalf("runCHRemote with 128 KiB stdout = %v, want cap error", err)
 	}
 }
+
+func TestSandboxStopAndShutdownVMMFallbackPromptlyOnCHRemoteFailure(t *testing.T) {
+	dir := shortSockDir(t)
+	failRemote := filepath.Join(dir, "fail-ch-remote")
+	if err := os.WriteFile(failRemote, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Stop falls back immediately to SIGTERM when ch-remote power-button fails.
+	vmm1 := filepath.Join(dir, "fake-vmm-term")
+	vmmScript := "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 0.05; done\n"
+	if err := os.WriteFile(vmm1, []byte(vmmScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb1 := NewSandbox(SandboxOptions{
+		Config: VMConfig{
+			VMMPath:      vmm1,
+			CHRemotePath: failRemote,
+			APISocket:    filepath.Join(dir, "s1.vmm"),
+			VsockSocket:  filepath.Join(dir, "s1.vsock"),
+			KernelPath:   "/tmp/vmlinux",
+			CPUs:         1,
+			MemoryBytes:  512 << 20,
+			Tools:        microvm.DiskVerity{Path: "/tmp/tools.erofs", RootHash: strings.Repeat("a", 64), DataBlocks: 16},
+		},
+		DisableJail: true,
+		SkipVsock:   true,
+	})
+	if _, err := sb1.Start(context.Background()); err != nil {
+		t.Fatalf("sb1.Start: %v", err)
+	}
+	start := time.Now()
+	if err := sb1.Stop(context.Background(), 4*time.Second); err != nil {
+		t.Fatalf("sb1.Stop: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("sb1.Stop waited %v instead of falling back to SIGTERM on failed PowerButton", elapsed)
+	}
+
+	// 2. ShutdownVMM calls Kill immediately when CHRemotePath is empty or fails.
+	vmm2 := filepath.Join(dir, "fake-vmm-kill")
+	if err := os.WriteFile(vmm2, []byte("#!/bin/sh\nwhile true; do sleep 1; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb2 := NewSandbox(SandboxOptions{
+		Config: VMConfig{
+			VMMPath:      vmm2,
+			CHRemotePath: failRemote,
+			APISocket:    filepath.Join(dir, "s2.vmm"),
+			VsockSocket:  filepath.Join(dir, "s2.vsock"),
+			KernelPath:   "/tmp/vmlinux",
+			CPUs:         1,
+			MemoryBytes:  512 << 20,
+			Tools:        microvm.DiskVerity{Path: "/tmp/tools.erofs", RootHash: strings.Repeat("a", 64), DataBlocks: 16},
+		},
+		DisableJail: true,
+		SkipVsock:   true,
+	})
+	if _, err := sb2.Start(context.Background()); err != nil {
+		t.Fatalf("sb2.Start: %v", err)
+	}
+	start2 := time.Now()
+	if err := sb2.ShutdownVMM(context.Background()); err != nil {
+		t.Fatalf("sb2.ShutdownVMM: %v", err)
+	}
+	if elapsed := time.Since(start2); elapsed > 2*time.Second {
+		t.Fatalf("sb2.ShutdownVMM waited %v instead of killing immediately on failed ch-remote", elapsed)
+	}
+}

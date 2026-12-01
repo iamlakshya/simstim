@@ -808,3 +808,45 @@ func TestBuildVerifiedJailSpecGatesLandlockRulesOnKernelABI(t *testing.T) {
 		t.Fatal("ABI 3 buildVerifiedJailSpec omitted Landlock rules, want populated")
 	}
 }
+
+func TestOpenedSandboxSurfacesHTTPAndStatErrorsInStopAndWait(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket lifecycle test requires unix")
+	}
+	dir := testhome.TempDir(t, "fcerr")
+	apiSock := filepath.Join(dir, "fc.vmm")
+	ln, err := net.Listen("unix", apiSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "internal fault", http.StatusInternalServerError)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	o := &OpenedSandbox{id: "fcerr1", client: NewClient(apiSock, TransportMMIO), apiSocket: apiSock}
+	if err := o.Stop(context.Background(), 200*time.Millisecond); err == nil {
+		t.Fatal("OpenedSandbox.Stop returned nil on HTTP 500 from live VMM")
+	}
+	if ex := o.Wait(); ex.Err == nil {
+		t.Fatalf("OpenedSandbox.Wait on HTTP 500 = %+v, want non-nil Err", ex)
+	}
+
+	// Non-ENOENT stat error (ENOTDIR) must also return an error rather than not-running.
+	badFile := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(badFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oBad := &OpenedSandbox{id: "fcerr2", client: NewClient(filepath.Join(badFile, "vmm"), TransportMMIO), apiSocket: filepath.Join(badFile, "vmm")}
+	if running, err := oBad.checkRunning(context.Background()); !running || err == nil {
+		t.Fatalf("checkRunning(ENOTDIR) = (%v, %v), want (true, err)", running, err)
+	}
+	if ex := oBad.Wait(); ex.Err == nil {
+		t.Fatalf("Wait(ENOTDIR) = %+v, want non-nil Err", ex)
+	}
+}

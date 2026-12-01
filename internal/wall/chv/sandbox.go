@@ -302,9 +302,13 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 	if grace <= 0 {
 		grace = microvm.DefaultStopGrace
 	}
+	sent := false
 	if s.opts.Config.CHRemotePath != "" && s.opts.Config.APISocket != "" {
-		_ = PowerButton(ctx, s.opts.Config.CHRemotePath, s.opts.Config.APISocket)
-	} else {
+		if err := PowerButton(ctx, s.opts.Config.CHRemotePath, s.opts.Config.APISocket); err == nil {
+			sent = true
+		}
+	}
+	if !sent {
 		select {
 		case <-s.proc.Exited():
 		default:
@@ -325,7 +329,8 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 }
 
 // ShutdownVMM asks Cloud Hypervisor to exit cleanly without waking paused
-// guest vCPUs (via `ch-remote shutdown-vmm`), falling back to Kill if needed.
+// guest vCPUs (via `ch-remote shutdown-vmm`), falling back immediately to Kill
+// when ch-remote is unconfigured or fails.
 func (s *Sandbox) ShutdownVMM(ctx context.Context) error {
 	select {
 	case <-s.proc.Done():
@@ -336,8 +341,11 @@ func (s *Sandbox) ShutdownVMM(ctx context.Context) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	if s.opts.Config.CHRemotePath != "" && s.opts.Config.APISocket != "" {
-		_ = ShutdownVMM(ctx, s.opts.Config.CHRemotePath, s.opts.Config.APISocket)
+	if s.opts.Config.CHRemotePath == "" || s.opts.Config.APISocket == "" {
+		return s.Kill()
+	}
+	if err := ShutdownVMM(ctx, s.opts.Config.CHRemotePath, s.opts.Config.APISocket); err != nil {
+		return s.Kill()
 	}
 	timer := time.NewTimer(microvm.DefaultStopGrace)
 	defer timer.Stop()

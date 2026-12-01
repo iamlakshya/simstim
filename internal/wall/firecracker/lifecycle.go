@@ -88,16 +88,10 @@ func (o *OpenedSandbox) Kill() error {
 	return fmt.Errorf("firecracker kill %s: %w. Try: stop the session supervisor or terminate the VMM process", o.id, microvm.ErrOpenedKillUnsupported)
 }
 
-// Wait polls until the opened microvm's API socket stops answering.
+// Wait polls until the opened microvm's API socket stops answering or an
+// inspection error occurs.
 func (o *OpenedSandbox) Wait() wall.Exit {
-	ctx := context.Background()
-	for {
-		running, err := o.checkRunning(ctx)
-		if err != nil || !running {
-			return wall.Exit{}
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	return microvm.WaitSocketGone(o.checkRunning)
 }
 
 // Destroy removes the temporary API socket, vsock socket and fc.json while
@@ -110,22 +104,15 @@ func (o *OpenedSandbox) Destroy() error {
 func (o *OpenedSandbox) Abilities() wall.Abilities { return wall.Abilities{} }
 
 func (o *OpenedSandbox) checkRunning(ctx context.Context) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return true, err
-	}
-	if _, err := os.Stat(o.apiSocket); err != nil {
-		return false, nil
-	}
-	tctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	if _, err := o.client.GetInstanceInfo(tctx); err == nil {
-		return true, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return true, err
-	}
-	if tctx.Err() != nil {
-		return true, nil
-	}
-	return false, nil
+	return microvm.CheckSocketRunning(
+		ctx,
+		o.apiSocket,
+		func(tctx context.Context) error {
+			_, err := o.client.GetInstanceInfo(tctx)
+			return err
+		},
+		func(err error) bool {
+			return microvm.UnixSocketDialGone(o.apiSocket, err)
+		},
+	)
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -56,16 +57,32 @@ func (o *OpenedSandbox) Start(context.Context) (net.Conn, error) {
 }
 
 // Stop sends an ACPI power-button event via ch-remote and waits up to grace
-// for the VMM API socket to stop answering.
+// for the VMM API socket to stop answering, escalating to shutdown-vmm if
+// power-button fails or grace expires.
 func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 	if grace <= 0 {
 		grace = microvm.DefaultStopGrace
 	}
-	_ = PowerButton(ctx, o.chRemotePath, o.apiSocket)
 	deadline := time.Now().Add(grace)
+	pbErr := PowerButton(ctx, o.chRemotePath, o.apiSocket)
+	if pbErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return ctx.Err()
+		}
+		if running, cerr := o.checkRunning(context.WithoutCancel(ctx)); cerr == nil && !running {
+			return nil
+		}
+		if kerr := o.killCtx(context.WithoutCancel(ctx)); kerr != nil {
+			return errors.Join(pbErr, kerr)
+		}
+		return nil
+	}
 	for {
 		running, err := o.checkRunning(ctx)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return o.killCtx(context.WithoutCancel(ctx))
+			}
 			return err
 		}
 		if !running {
@@ -73,9 +90,12 @@ func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 		}
 		rem := time.Until(deadline)
 		if rem <= 0 {
-			return o.killCtx(ctx)
+			return o.killCtx(context.WithoutCancel(ctx))
 		}
 		if err := microvm.WaitPoll(ctx, min(rem, 100*time.Millisecond)); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return o.killCtx(context.WithoutCancel(ctx))
+			}
 			return err
 		}
 	}
@@ -107,16 +127,10 @@ func (o *OpenedSandbox) killCtx(parent context.Context) error {
 	}
 }
 
-// Wait polls until the opened microvm's API socket stops answering.
+// Wait polls until the opened microvm's API socket stops answering or an
+// inspection error occurs.
 func (o *OpenedSandbox) Wait() wall.Exit {
-	ctx := context.Background()
-	for {
-		running, err := o.checkRunning(ctx)
-		if err != nil || !running {
-			return wall.Exit{}
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	return microvm.WaitSocketGone(o.checkRunning)
 }
 
 // Destroy removes the microvm's temporary VMM and vsock sockets while leaving
@@ -129,22 +143,16 @@ func (o *OpenedSandbox) Destroy() error {
 func (o *OpenedSandbox) Abilities() wall.Abilities { return wall.Abilities{} }
 
 func (o *OpenedSandbox) checkRunning(ctx context.Context) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return true, err
-	}
-	if _, err := os.Stat(o.apiSocket); err != nil {
-		return false, nil
-	}
-	tctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	if _, err := Info(tctx, o.chRemotePath, o.apiSocket); err == nil {
-		return true, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return true, err
-	}
-	if tctx.Err() != nil {
-		return true, nil
-	}
-	return false, nil
+	return microvm.CheckSocketRunning(
+		ctx,
+		o.apiSocket,
+		func(tctx context.Context) error {
+			_, err := Info(tctx, o.chRemotePath, o.apiSocket)
+			return err
+		},
+		func(err error) bool {
+			var ee *exec.ExitError
+			return errors.As(err, &ee) && microvm.ProbeUnixSocketGone(o.apiSocket)
+		},
+	)
 }
