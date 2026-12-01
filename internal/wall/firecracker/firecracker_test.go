@@ -777,3 +777,34 @@ func TestVMMJailSpecIsolatesPerSessionSocketDirs(t *testing.T) {
 		t.Fatalf("VMMJailSpec missing private BindRW on %s: %+v", wantDir, js.Binds)
 	}
 }
+
+func TestBuildVerifiedJailSpecGatesLandlockRulesOnKernelABI(t *testing.T) {
+	origABI := landlockABI
+	t.Cleanup(func() { landlockABI = origABI })
+
+	cfg := VMConfig{
+		VMMPath:         "/proc/self/fd/3",
+		KernelPath:      "/proc/self/fd/4",
+		ConfigPath:      "/tmp/sess/fc.json",
+		APISocket:       "/run/user/1000/v/s1/vmm",
+		VsockSocket:     "/run/user/1000/v/s1/vsock",
+		SessionDiskPath: "/tmp/sess/disk.img",
+		RestoreDir:      "/tmp/sess/memory",
+	}
+	prep := &microvm.PreparedLaunch{UseJailRule: true}
+
+	// Linux 5.10 has Landlock ABI 0; buildVerifiedJailSpec must not force
+	// jail-exec Landlock rules that would abort Firecracker boots on 5.10.
+	landlockABI = func() int { return 0 }
+	js510 := buildVerifiedJailSpec(cfg, prep, []string{"--api-sock", cfg.APISocket}, SandboxOptions{})
+	if len(js510.Rules) != 0 {
+		t.Fatalf("ABI 0 buildVerifiedJailSpec Rules = %+v, want empty", js510.Rules)
+	}
+
+	// Linux >= 5.13 (ABI >= 1) keeps explicit Landlock rules layered inside bwrap.
+	landlockABI = func() int { return 3 }
+	js61 := buildVerifiedJailSpec(cfg, prep, []string{"--api-sock", cfg.APISocket}, SandboxOptions{})
+	if len(js61.Rules) == 0 {
+		t.Fatal("ABI 3 buildVerifiedJailSpec omitted Landlock rules, want populated")
+	}
+}

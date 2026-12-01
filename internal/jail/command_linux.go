@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 type deps struct {
@@ -72,7 +74,8 @@ func probeUserNS(ctx context.Context, bwrapPath string) bool {
 	return probeUserNSWith(tctx, bwrapPath, userNSProbeDeps{
 		lookPath: exec.LookPath,
 		runCmd: func(c context.Context, name string, args ...string) error {
-			return exec.CommandContext(c, name, args...).Run()
+			_, err := procrun.RunCmd(c, name, args...)
+			return err
 		},
 	})
 }
@@ -259,7 +262,7 @@ func BwrapVersion(ctx context.Context, bwrapPath string) string {
 	}
 	vctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(vctx, bwrapPath, "--version").CombinedOutput()
+	out, err := procrun.RunCmd(vctx, bwrapPath, "--version")
 	if err != nil {
 		return ""
 	}

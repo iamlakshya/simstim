@@ -384,3 +384,33 @@ func TestBwrapSupportsDisableUserNS(t *testing.T) {
 		}
 	}
 }
+
+func gitSpec(argv []string, dir string, roPaths, rwPaths []string) Spec {
+	binds := make([]Bind, 0, len(roPaths)+len(rwPaths))
+	for _, p := range roPaths {
+		if p != "" {
+			binds = append(binds, Bind{Src: p, Dest: p, Mode: BindRO})
+		}
+	}
+	for _, p := range rwPaths {
+		if p != "" {
+			binds = append(binds, Bind{Src: p, Dest: p, Mode: BindRW})
+		}
+	}
+	return Spec{
+		Argv:    slices.Clone(argv),
+		Dir:     dir,
+		Net:     NetNone,
+		Binds:   binds,
+		Seccomp: ProfileGit,
+	}
+}
+
+func egressSpec(argv []string, files []*os.File) Spec {
+	return Spec{
+		Argv:    slices.Clone(argv),
+		Net:     NetHost,
+		Seccomp: ProfileEgress,
+		Files:   slices.Clone(files),
+	}
+}

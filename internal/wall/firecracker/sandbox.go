@@ -138,6 +138,9 @@ type SandboxOptions struct {
 // jailCommand builds a jailed *exec.Cmd for Firecracker. Tests replace it.
 var jailCommand = jail.Command
 
+// landlockABI probes the host kernel's Landlock ABI version. Tests replace it.
+var landlockABI = jail.LandlockABI
+
 // Sandbox manages one Firecracker microvm process and its sockets.
 type Sandbox struct {
 	opts SandboxOptions
@@ -393,7 +396,11 @@ func buildVerifiedJailSpec(cfg VMConfig, prep *microvm.PreparedLaunch, vmmArgv [
 	js.BwrapPath = opts.BwrapPath
 	js.ExecHelper = opts.ExecHelper
 	js.Files = prep.Files
-	if prep.UseJailRule {
+	// Layer explicit Landlock rules inside bubblewrap only when the host kernel
+	// supports Landlock (Linux >= 5.13). Firecracker also supports Linux 5.10,
+	// where Landlock ABI is 0 and bubblewrap still enforces user/mount/PID/IPC/
+	// UTS/network namespaces, zero capabilities and seccomp.
+	if prep.UseJailRule && landlockABI() > 0 {
 		js.Rules = append(js.Rules, jail.PathRule{Path: "/dev/kvm", Write: true, IoctlDev: true})
 		if cfg.RestoreDir == "" && cfg.ConfigPath != "" {
 			js.Rules = append(js.Rules, jail.PathRule{Path: cfg.ConfigPath})

@@ -27,6 +27,9 @@ func commandWithDeps(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 	return unsupportedPlatformCommand(ctx, s)
 }
 
+// LandlockABI returns 0 on non-Linux hosts.
+func LandlockABI() int { return 0 }
+
 // BwrapVersion returns "" on non-Linux hosts.
 func BwrapVersion(context.Context, string) string { return "" }
 

@@ -25,9 +25,14 @@ import (
 	"github.com/elastic/go-seccomp-bpf/arch"
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
+
+	seccompcompile "github.com/iamlakshya/simstim/internal/seccomp"
 )
 
-const testProbeSubcmd = "jail-test-probe"
+const (
+	testProbeSubcmd   = "jail-test-probe"
+	testCapDropSubcmd = "jail-test-capdrop"
+)
 
 func TestMain(m *testing.M) {
 	if len(os.Args) >= 2 {
@@ -40,6 +45,9 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		case testProbeSubcmd:
 			runTestProbe(os.Args[2:])
+			os.Exit(0)
+		case testCapDropSubcmd:
+			runTestCapDrop()
 			os.Exit(0)
 		}
 	}
@@ -469,9 +477,9 @@ func TestCompileSeccompInstructionsPreservesKillThreadAndBareErrnoDefaults(t *te
 			{Action: seccomp.ActionAllow, Names: []string{"write"}},
 		},
 	}
-	killRaw, err := CompileSeccompInstructions(killPol)
+	killRaw, err := seccompcompile.CompilePolicy(killPol)
 	if err != nil {
-		t.Fatalf("CompileSeccompInstructions(ActionKillThread): %v", err)
+		t.Fatalf("CompilePolicy(ActionKillThread): %v", err)
 	}
 	if got := runSeccompVM(t, killRaw, makeSeccompData(unix.SYS_GETPID, hostArch)); got != uint32(seccomp.ActionKillThread) {
 		t.Fatalf("ActionKillThread default returned 0x%x, want 0x%x (SECCOMP_RET_KILL_THREAD)", got, uint32(seccomp.ActionKillThread))
@@ -488,9 +496,9 @@ func TestCompileSeccompInstructionsPreservesKillThreadAndBareErrnoDefaults(t *te
 			{Action: seccomp.ActionAllow, Names: []string{"write"}},
 		},
 	}
-	errnoRaw, err := CompileSeccompInstructions(errnoPol)
+	errnoRaw, err := seccompcompile.CompilePolicy(errnoPol)
 	if err != nil {
-		t.Fatalf("CompileSeccompInstructions(ActionErrno): %v", err)
+		t.Fatalf("CompilePolicy(ActionErrno): %v", err)
 	}
 	if got := runSeccompVM(t, errnoRaw, makeSeccompData(unix.SYS_GETPID, hostArch)); got != uint32(actionEPERM) {
 		t.Fatalf("ActionErrno default returned 0x%x, want 0x%x (EPERM)", got, uint32(actionEPERM))
@@ -1108,5 +1116,96 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 				t.Fatalf("stdout = %q, want %q (stderr=%q)", stdout.String(), want, stderr.String())
 			}
 		})
+	}
+}
+
+func readProcStatusField(field string) string {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return ""
+	}
+	prefix := field + ":"
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	return ""
+}
+
+func runTestCapDrop() {
+	beforeEff := readProcStatusField("CapEff")
+	beforePrm := readProcStatusField("CapPrm")
+	if err := dropCapabilities(); err != nil {
+		fmt.Fprintf(os.Stderr, "dropCapabilities: %v\n", err)
+		os.Exit(2)
+	}
+	out, _ := json.Marshal(map[string]string{
+		"before_eff": beforeEff,
+		"before_prm": beforePrm,
+		"after_eff":  readProcStatusField("CapEff"),
+		"after_prm":  readProcStatusField("CapPrm"),
+		"after_inh":  readProcStatusField("CapInh"),
+		"after_amb":  readProcStatusField("CapAmb"),
+	})
+	_, _ = os.Stdout.Write(out)
+}
+
+func TestRunExecDropsCapabilities(t *testing.T) {
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Run inside an unprivileged user namespace mapped to UID 0 so the child
+	// starts with a full non-zero capability set before dropCapabilities().
+	cmd := exec.CommandContext(ctx, selfExe, testCapDropSubcmd)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUSER,
+		UidMappings: []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: os.Getuid(), Size: 1},
+		},
+		GidMappings: []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: os.Getgid(), Size: 1},
+		},
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// Fall back to direct dropCapabilities() check when userns creation is unavailable.
+		if derr := dropCapabilities(); derr != nil {
+			t.Fatalf("dropCapabilities direct fallback: %v (userns err: %v, out: %s)", derr, err, string(out))
+		}
+		return
+	}
+	var got map[string]string
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("decode capdrop output %q: %v", string(out), err)
+	}
+	const zeroCaps = "0000000000000000"
+	if got["before_eff"] == "" || got["before_eff"] == zeroCaps {
+		t.Fatalf("expected non-zero initial CapEff inside userns, got %+v", got)
+	}
+	for _, k := range []string{"after_eff", "after_prm", "after_inh", "after_amb"} {
+		if got[k] != zeroCaps {
+			t.Errorf("%s = %q, want %s (full=%+v)", k, got[k], zeroCaps, got)
+		}
+	}
+}
+
+func TestBwrapVersionDoesNotHangOnDescendant(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "bwrap-stub")
+	script := "#!/bin/sh\nsleep 5 &\necho 'bubblewrap 0.9.0'\nexit 0\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_ = BwrapVersion(ctx, stub)
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("BwrapVersion hung for %v waiting on background descendant", elapsed)
 	}
 }

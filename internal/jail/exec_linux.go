@@ -31,6 +31,12 @@ type execConfig struct {
 	InheritedFileCount int        `json:"inherited_file_count,omitempty"`
 }
 
+// LandlockABI returns the running kernel's Landlock ABI version, or 0 when
+// Landlock is disabled or unsupported (for example on Linux < 5.13).
+func LandlockABI() int {
+	return landlockKernelABI()
+}
+
 // landlockKernelABI returns the running kernel's Landlock ABI version, or 0
 // when Landlock is disabled or unsupported.
 func landlockKernelABI() int {
@@ -83,6 +89,9 @@ func RunExec(args []string) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("jail-exec: set PR_SET_NO_NEW_PRIVS: %w", err)
 	}
+	if err := dropCapabilities(); err != nil {
+		return err
+	}
 
 	if err := applyJailLandlock(cfg); err != nil {
 		return err
@@ -100,6 +109,19 @@ func RunExec(args []string) error {
 
 	if err := unix.Exec(cfg.TargetPath, cfg.Argv, cfg.Env); err != nil {
 		return fmt.Errorf("jail-exec: exec %s: %w", cfg.TargetPath, err)
+	}
+	return nil
+}
+
+func dropCapabilities() error {
+	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil &&
+		!errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOSYS) {
+		return fmt.Errorf("jail-exec: clear ambient capabilities: %w", err)
+	}
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capset(&hdr, &data[0]); err != nil {
+		return fmt.Errorf("jail-exec: drop capabilities: %w", err)
 	}
 	return nil
 }

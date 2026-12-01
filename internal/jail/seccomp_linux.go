@@ -143,39 +143,13 @@ func SeccompPolicy(_ Profile, netMode NetMode) seccomp.Policy {
 	}
 }
 
-// CompileSeccompInstructions compiles pol with a strict host-architecture guard
-// that kills foreign ABIs (such as i386 int 0x80 on amd64 or 32-bit ARM on
-// arm64). Each unconditional syscall list and each individual conditional
-// NameWithConditions rule is assembled as its own stage so seccomp_data.nr is
-// reloaded before every conditional check, preventing go-seccomp-bpf v1.6.0
-// BPF accumulator clobbering across conditional rules.
-func CompileSeccompInstructions(pol seccomp.Policy) ([]bpf.RawInstruction, error) {
-	return seccompcompile.CompilePolicy(pol)
-}
-
-// EncodeSeccompBPF serialises raw BPF instructions as native-endian Linux
-// struct sock_filter records (8 bytes each: u16 code, u8 jt, u8 jf, u32 k).
-func EncodeSeccompBPF(raw []bpf.RawInstruction) []byte {
-	return seccompcompile.EncodeSockFilters(raw)
-}
-
-// CompileSeccompBPF compiles pol with a host-architecture guard and returns
-// native-endian Linux struct sock_filter bytes ready for bwrap --seccomp <fd>.
-func CompileSeccompBPF(pol seccomp.Policy) ([]byte, error) {
-	raw, err := CompileSeccompInstructions(pol)
-	if err != nil {
-		return nil, err
-	}
-	return EncodeSeccompBPF(raw), nil
-}
-
 // SeccompInstructions compiles the seccomp policy for profile and netMode with
 // a strict host-architecture guard.
 func SeccompInstructions(profile Profile, netMode NetMode) ([]bpf.RawInstruction, error) {
 	if !validProfile(profile) {
 		return nil, fmt.Errorf("jail: unknown seccomp profile %q. Try: use vmm, converter, git or egress", profile)
 	}
-	return CompileSeccompInstructions(SeccompPolicy(profile, netMode))
+	return seccompcompile.CompilePolicy(SeccompPolicy(profile, netMode))
 }
 
 // SeccompBPF returns native-endian Linux struct sock_filter bytes ready for
@@ -185,7 +159,7 @@ func SeccompBPF(profile Profile, netMode NetMode) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return EncodeSeccompBPF(raw), nil
+	return seccompcompile.EncodeSockFilters(raw), nil
 }
 
 // installSeccompBPF installs raw into the current OS thread (synchronizing

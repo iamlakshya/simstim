@@ -186,41 +186,6 @@ func ConverterSpec(argv, roPaths, rwPaths []string) Spec {
 	}
 }
 
-// gitSpec builds a jail Spec for a host-side git command: no network by
-// default, explicit repository/output binds and the git seccomp profile.
-func gitSpec(argv []string, dir string, roPaths, rwPaths []string) Spec {
-	binds := make([]Bind, 0, len(roPaths)+len(rwPaths))
-	for _, p := range roPaths {
-		if p != "" {
-			binds = append(binds, Bind{Src: p, Dest: p, Mode: BindRO})
-		}
-	}
-	for _, p := range rwPaths {
-		if p != "" {
-			binds = append(binds, Bind{Src: p, Dest: p, Mode: BindRW})
-		}
-	}
-	return Spec{
-		Argv:    slices.Clone(argv),
-		Dir:     dir,
-		Net:     NetNone,
-		Binds:   binds,
-		Seccomp: ProfileGit,
-	}
-}
-
-// egressSpec builds a jail Spec for the session egress process: host network
-// (with TLS roots and DNS config mounted read-only), inherited link files
-// starting at fd 3 and the egress seccomp profile.
-func egressSpec(argv []string, files []*os.File) Spec {
-	return Spec{
-		Argv:    slices.Clone(argv),
-		Net:     NetHost,
-		Seccomp: ProfileEgress,
-		Files:   slices.Clone(files),
-	}
-}
-
 type jailFS struct {
 	lstat        func(string) (fs.FileInfo, error)
 	stat         func(string) (fs.FileInfo, error)
