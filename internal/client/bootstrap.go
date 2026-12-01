@@ -177,7 +177,7 @@ func classifyBridgeStartError(ctx context.Context, h Host, proc Proc, hint strin
 	if ke := storeFromContext(ctx).hostKeyChangedError(h, raw); ke != nil {
 		return ke
 	}
-	return &UserError{Msg: fmt.Sprintf("the helper on %s did not start: %s", h.Name, tailStderr(raw)), Hint: brand.Name + " host doctor " + h.Name, Code: "helper_failed"}
+	return &UserError{Msg: fmt.Sprintf("the helper on %s did not start: %s", h.Name, tailStderr(raw)), Hint: brand.Name + " host doctor " + ShellQuote(h.Name), Code: "helper_failed"}
 }
 
 // streamBridgeStartError classifies a bridge startup failure on a streaming
@@ -257,6 +257,26 @@ func helperDigestWantShell(digests []helpers.HelperDigest) string {
 	return b.String()
 }
 
+// sha256CheckShell builds a POSIX shell fragment that verifies pathExpr against
+// wantExpr using sha256sum or shasum -a 256 (avoiding GNU-only flags such as
+// --quiet). On match it runs onMatch (or ":" when empty); on mismatch it runs
+// onMismatch; when neither tool is available it runs onNoTool.
+func sha256CheckShell(wantExpr, pathExpr, onMatch, onMismatch, onNoTool string) string {
+	if onMatch == "" {
+		onMatch = ":"
+	}
+	return fmt.Sprintf(
+		`if command -v sha256sum >/dev/null 2>&1; then `+
+			`if { printf '%%s  %%s' %s %s; echo; } | sha256sum -c - >/dev/null 2>&1; then %s; else %s; fi; `+
+			`elif command -v shasum >/dev/null 2>&1; then `+
+			`if { printf '%%s  %%s' %s %s; echo; } | shasum -a 256 -c - >/dev/null 2>&1; then %s; else %s; fi; `+
+			`else %s; fi`,
+		wantExpr, pathExpr, onMatch, onMismatch,
+		wantExpr, pathExpr, onMatch, onMismatch,
+		onNoTool,
+	)
+}
+
 // probeCommand builds the remote POSIX shell command that reads the host's
 // platform and checks whether the matching helper is installed. When digests
 // is non-empty, an installed helper counts as present only when its SHA-256
@@ -269,14 +289,9 @@ func probeCommand(ver string, digests []helpers.HelperDigest) string {
 	return strings.Join([]string{
 		"uname -sm",
 		"h=" + helper,
-		`if [ -f "$h" ] && [ -x "$h" ]; then ` +
-			helperDigestWantShell(digests) + `; ` +
-			`if [ -z "$want" ]; then echo ` + helperDigestMismatchMarker + `; ` +
-			`elif command -v sha256sum >/dev/null 2>&1; then ` +
-			`if echo "$want  $h" | sha256sum -c - >/dev/null 2>&1; then echo ` + helperPresentMarker + `; else echo ` + helperDigestMismatchMarker + `; fi; ` +
-			`elif command -v shasum >/dev/null 2>&1; then ` +
-			`if echo "$want  $h" | shasum -a 256 -c - >/dev/null 2>&1; then echo ` + helperPresentMarker + `; else echo ` + helperDigestMismatchMarker + `; fi; ` +
-			`else echo ` + helperDigestNoToolMarker + `; fi; fi`,
+		`if [ -f "$h" ] && [ -x "$h" ]; then ` + helperDigestWantShell(digests) + `; ` +
+			`if [ -z "$want" ]; then echo ` + helperDigestMismatchMarker + `; else ` +
+			sha256CheckShell(`"$want"`, `"$h"`, `echo `+helperPresentMarker, `echo `+helperDigestMismatchMarker, `echo `+helperDigestNoToolMarker) + `; fi; fi`,
 		"true",
 	}, "; ")
 }
@@ -321,7 +336,7 @@ func bridgeCommand(ver string, idleExit int, digests []helpers.HelperDigest) str
 			`if [ ! -f "$h" ]; then echo "`+helperDigestMismatchMarker+`" >&2; exit 66; fi`,
 			helperDigestWantShell(digests),
 			`if [ -z "$want" ]; then echo "`+helperDigestMismatchMarker+`" >&2; exit 66; fi`,
-			`if command -v sha256sum >/dev/null 2>&1; then echo "$want  $h" | sha256sum -c - >/dev/null 2>&1 || { echo "`+helperDigestMismatchMarker+`" >&2; exit 66; }; elif command -v shasum >/dev/null 2>&1; then echo "$want  $h" | shasum -a 256 -c - >/dev/null 2>&1 || { echo "`+helperDigestMismatchMarker+`" >&2; exit 66; }; else echo "`+helperDigestNoToolMarker+`" >&2; exit 66; fi`,
+			sha256CheckShell(`"$want"`, `"$h"`, "", `echo "`+helperDigestMismatchMarker+`" >&2; exit 66`, `echo "`+helperDigestNoToolMarker+`" >&2; exit 66`),
 		)
 	}
 	steps = append(steps, `exec "$h" `+args)
@@ -442,13 +457,10 @@ func upload(ctx context.Context, s Transport, ver, name string, data []byte, las
 	hexsum := hex.EncodeToString(sum[:])
 	dir := fmt.Sprintf(`"$HOME/.local/share/%s/bin/%s"`, brand.Name, ver)
 	steps := []string{
-		"set -e",
-		"umask 077",
-		"d=" + dir,
-		`mkdir -p "$d"`,
-		`t="$d/.upload.$$"`,
+		"set -e", "umask 077", "d=" + dir, `mkdir -p "$d"`, `t="$d/.upload.$$"`,
+		`trap 'rm -f "$t"' EXIT; trap 'rm -f "$t"; exit 130' INT; trap 'rm -f "$t"; exit 143' TERM; trap 'rm -f "$t"; exit 129' HUP`,
 		`cat > "$t"`,
-		fmt.Sprintf(`echo "%s  $t" | sha256sum -c --quiet - || { rm -f "$t"; echo "checksum mismatch" >&2; exit 3; }`, hexsum),
+		sha256CheckShell(SingleQuotePOSIX(hexsum), `"$t"`, "", `echo "checksum mismatch" >&2; exit 3`, `echo "cannot check SHA-256: neither sha256sum nor shasum is installed" >&2; exit 3`),
 		`chmod 755 "$t"`,
 		fmt.Sprintf(`mv -f "$t" "$d/%s"`, name),
 	}
