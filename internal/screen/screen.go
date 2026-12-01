@@ -7,6 +7,7 @@ package screen
 import (
 	"io"
 	"strings"
+	"sync"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -28,7 +29,11 @@ type Shot struct {
 // Render runs bytes through a terminal emulator of the session's size. The
 // bytes are the tail of the session's output, so the first few may be the end
 // of a cut sequence; the emulator shrugs those off.
-func Render(data []byte, cols, rows int) (shot *Shot) {
+func Render(data []byte, cols, rows int) *Shot {
+	return renderWith(data, cols, rows, (*vt.Emulator).Write)
+}
+
+func renderWith(data []byte, cols, rows int, write func(*vt.Emulator, []byte) (int, error)) (shot *Shot) {
 	// A preview is never worth a crash: odd bytes give an empty screen.
 	defer func() {
 		if recover() != nil {
@@ -46,20 +51,27 @@ func Render(data []byte, cols, rows int) (shot *Shot) {
 	// query in the output cannot block the write.
 	done := make(chan struct{})
 	pw, _ := emu.InputPipe().(*io.PipeWriter)
+	var stopOnce sync.Once
+	stopDrain := func() {
+		stopOnce.Do(func() {
+			if pw != nil {
+				_ = pw.Close()
+			}
+			<-done
+		})
+	}
 	if pw != nil {
 		go func() {
 			_, _ = io.Copy(io.Discard, emu)
 			close(done)
 		}()
+		defer stopDrain()
 	} else {
 		data = stripQueries(data)
 		close(done)
 	}
-	_, _ = emu.Write(data)
-	if pw != nil {
-		_ = pw.Close()
-	}
-	<-done
+	_, _ = write(emu, data)
+	stopDrain()
 
 	shot = &Shot{Blank: true}
 	for y := range rows {
