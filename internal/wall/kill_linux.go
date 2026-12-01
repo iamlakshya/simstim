@@ -34,7 +34,7 @@ func KillProcessTree(rootPID int) {
 }
 
 func killTreePass(rootPID, selfPGID int, killed map[int]bool) bool {
-	pids := descendantPIDsFn(rootPID)
+	pids, _ := descendantPIDsFn(rootPID)
 	if len(pids) == 0 {
 		return false
 	}
@@ -65,8 +65,8 @@ func waitKilledPIDs(killed map[int]bool, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for len(killed) > 0 && time.Now().Before(deadline) {
 		for pid := range killed {
-			state, ok := procStateByteFn(pid)
-			if !ok || state == 'Z' || errors.Is(killProcessFn(pid, 0), syscall.ESRCH) {
+			state, ok, err := procStateByteFn(pid)
+			if (err == nil && (!ok || state == 'Z')) || errors.Is(killProcessFn(pid, 0), syscall.ESRCH) {
 				delete(killed, pid)
 			}
 		}

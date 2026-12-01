@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	procDir             = "/proc"
 	killProcessFn       = syscall.Kill
 	descendantPIDsFn    = descendantPIDs
 	procStateByteFn     = procStateByte
@@ -25,23 +26,36 @@ var (
 // FreezeProcessTree stops rootPID and every descendant process (across all
 // process groups and sessions) using SIGSTOP when cgroup v2 delegation is
 // unavailable. It loops until no new unstopped descendants appear, failing
-// closed (and thawing any already-stopped processes) if any stop signal fails
-// with an error other than ESRCH, if processes do not stop before the deadline,
+// closed (and thawing any already-stopped processes) if /proc enumeration or
+// stat inspection fails, if any stop signal fails with an error other than
+// ESRCH, if processes do not stop before the deadline, if ctx is cancelled,
 // or if descendants keep spawning past the pass limit.
 func FreezeProcessTree(ctx context.Context, rootPID int) ([]int, error) {
 	if rootPID <= 0 {
 		return nil, errors.New("no sandbox process to freeze")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	stopped := map[int]bool{}
 	stabilized := false
 	failWithRollback := func(err error) ([]int, error) {
+		if len(stopped) == 0 {
+			return nil, err
+		}
 		if thawErr := ThawProcessTree(rootPID, mapKeys(stopped)); thawErr != nil {
 			return nil, errors.Join(err, thawErr)
 		}
 		return nil, err
 	}
 	for range 8 {
-		pids := descendantPIDsFn(rootPID)
+		if err := ctx.Err(); err != nil {
+			return failWithRollback(err)
+		}
+		pids, err := descendantPIDsFn(rootPID)
+		if err != nil {
+			return failWithRollback(err)
+		}
 		if len(pids) == 0 {
 			return failWithRollback(errors.New("sandbox process exited before freeze"))
 		}
@@ -93,14 +107,20 @@ func ThawProcessTree(rootPID int, stopped []int) error {
 			seen[pid] = true
 		}
 	}
+	var errs []error
 	if rootPID > 0 {
-		for _, pid := range descendantPIDsFn(rootPID) {
-			seen[pid] = true
+		pids, err := descendantPIDsFn(rootPID)
+		if err != nil {
+			errs = append(errs, err)
+			seen[rootPID] = true
+		} else {
+			for _, pid := range pids {
+				seen[pid] = true
+			}
 		}
 	}
 	pids := mapKeys(seen)
 	slices.Sort(pids)
-	var errs []error
 	for _, pid := range pids {
 		err := killProcessFn(pid, syscall.SIGCONT)
 		if err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -110,14 +130,14 @@ func ThawProcessTree(rootPID int, stopped []int) error {
 	return errors.Join(errs...)
 }
 
-func descendantPIDs(rootPID int) []int {
+func descendantPIDs(rootPID int) ([]int, error) {
 	if rootPID <= 0 {
-		return nil
+		return nil, nil
 	}
 	children := map[int][]int{}
-	entries, err := os.ReadDir("/proc")
+	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return []int{rootPID}
+		return nil, fmt.Errorf("enumerate processes in %s: %w", procDir, err)
 	}
 	rootAlive := false
 	for _, e := range entries {
@@ -125,17 +145,24 @@ func descendantPIDs(rootPID int) []int {
 		if err != nil || pid <= 0 {
 			continue
 		}
+		_, ppid, exists, err := parseProcStat(pid)
+		if err != nil {
+			// On hidepid=1 hosts, unrelated foreign-UID PIDs may deny stat reads.
+			if pid != rootPID && errors.Is(err, os.ErrPermission) {
+				continue
+			}
+			return nil, err
+		}
+		if !exists {
+			continue
+		}
 		if pid == rootPID {
 			rootAlive = true
-		}
-		_, ppid, ok := parseProcStat(pid)
-		if !ok {
-			continue
 		}
 		children[ppid] = append(children[ppid], pid)
 	}
 	if !rootAlive {
-		return nil
+		return nil, nil
 	}
 	out := []int{rootPID}
 	seen := map[int]bool{rootPID: true}
@@ -147,44 +174,56 @@ func descendantPIDs(rootPID int) []int {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
-func procStateByte(pid int) (byte, bool) {
-	state, _, ok := parseProcStat(pid)
-	return state, ok
+func procStateByte(pid int) (byte, bool, error) {
+	state, _, exists, err := parseProcStat(pid)
+	return state, exists, err
 }
 
-// parseProcStat reads /proc/<pid>/stat once and extracts the single-byte
+// parseProcStat reads <procDir>/<pid>/stat once and extracts the single-byte
 // process state and parent PID after the closing ')' of the comm field.
-func parseProcStat(pid int) (state byte, ppid int, ok bool) {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+// Missing or already-exited processes (ENOENT/ESRCH) return exists=false, err=nil;
+// all other read or parse errors are returned explicitly.
+func parseProcStat(pid int) (state byte, ppid int, exists bool, err error) {
+	statPath := filepath.Join(procDir, strconv.Itoa(pid), "stat")
+	b, err := os.ReadFile(statPath)
 	if err != nil {
-		return 0, 0, false
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			return 0, 0, false, nil
+		}
+		return 0, 0, false, fmt.Errorf("read %s: %w", statPath, err)
 	}
 	s := string(b)
 	idx := strings.LastIndexByte(s, ')')
 	if idx < 0 || idx+2 >= len(s) {
-		return 0, 0, false
+		return 0, 0, false, fmt.Errorf("parse %s: missing comm terminator", statPath)
 	}
 	fields := strings.Fields(s[idx+2:])
 	if len(fields) < 2 || len(fields[0]) == 0 {
-		return 0, 0, false
+		return 0, 0, false, fmt.Errorf("parse %s: missing state or ppid", statPath)
 	}
 	ppid, err = strconv.Atoi(fields[1])
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, fmt.Errorf("parse %s ppid: %w", statPath, err)
 	}
-	return fields[0][0], ppid, true
+	return fields[0][0], ppid, true, nil
 }
 
 func waitPIDsStopped(ctx context.Context, pids []int) error {
 	deadline := time.Now().Add(processStopWaitTime)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		allStopped := true
 		for _, pid := range pids {
-			st, ok := procStateByteFn(pid)
-			if !ok {
+			st, exists, err := procStateByteFn(pid)
+			if err != nil {
+				return err
+			}
+			if !exists {
 				continue // process exited
 			}
 			if st != 'T' && st != 't' && st != 'Z' && st != 'X' {
@@ -198,10 +237,12 @@ func waitPIDsStopped(ctx context.Context, pids []int) error {
 		if !time.Now().Before(deadline) {
 			return errors.New("timed out waiting for sandbox processes to stop")
 		}
+		timer := time.NewTimer(5 * time.Millisecond)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 }

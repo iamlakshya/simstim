@@ -5,7 +5,9 @@ package wall
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -15,6 +17,7 @@ import (
 
 func TestFreezeProcessTreeFailsClosed(t *testing.T) {
 	restore := func() {
+		procDir = "/proc"
 		killProcessFn = syscall.Kill
 		descendantPIDsFn = descendantPIDs
 		procStateByteFn = procStateByte
@@ -30,12 +33,12 @@ func TestFreezeProcessTreeFailsClosed(t *testing.T) {
 			sigs = append(sigs, sig)
 			return nil
 		}
-		descendantPIDsFn = func(root int) []int { return []int{root, root + 1} }
-		procStateByteFn = func(pid int) (byte, bool) {
+		descendantPIDsFn = func(root int) ([]int, error) { return []int{root, root + 1}, nil }
+		procStateByteFn = func(pid int) (byte, bool, error) {
 			if pid == 1001 {
-				return 'R', true // stuck running
+				return 'R', true, nil // stuck running
 			}
-			return 'T', true
+			return 'T', true, nil
 		}
 
 		_, err := FreezeProcessTree(context.Background(), 1000)
@@ -63,8 +66,8 @@ func TestFreezeProcessTreeFailsClosed(t *testing.T) {
 			}
 			return nil
 		}
-		descendantPIDsFn = func(int) []int { return []int{2000, 2001, 2002} }
-		procStateByteFn = func(int) (byte, bool) { return 'T', true }
+		descendantPIDsFn = func(int) ([]int, error) { return []int{2000, 2001, 2002}, nil }
+		procStateByteFn = func(int) (byte, bool, error) { return 'T', true, nil }
 
 		_, err := FreezeProcessTree(context.Background(), 2000)
 		if err == nil || !strings.Contains(err.Error(), "stop sandbox process 2002") {
@@ -85,15 +88,15 @@ func TestFreezeProcessTreeFailsClosed(t *testing.T) {
 			}
 			return nil
 		}
-		descendantPIDsFn = func(root int) []int {
+		descendantPIDsFn = func(root int) ([]int, error) {
 			pass++
 			pids := []int{root}
 			for i := 1; i <= pass; i++ {
 				pids = append(pids, root+i)
 			}
-			return pids
+			return pids, nil
 		}
-		procStateByteFn = func(int) (byte, bool) { return 'T', true }
+		procStateByteFn = func(int) (byte, bool, error) { return 'T', true, nil }
 
 		_, err := FreezeProcessTree(context.Background(), 3000)
 		if err == nil || !strings.Contains(err.Error(), "did not stabilize") {
@@ -101,6 +104,84 @@ func TestFreezeProcessTreeFailsClosed(t *testing.T) {
 		}
 		if !slices.Contains(thawed, 3000) {
 			t.Fatalf("expected PID 3000 to be thawed when tree did not stabilize, thawed=%v", thawed)
+		}
+	})
+
+	t.Run("proc_enumeration_error_fails_closed", func(t *testing.T) {
+		restore()
+		procDir = filepath.Join(t.TempDir(), "missing-proc")
+		var sigs []syscall.Signal
+		killProcessFn = func(_ int, sig syscall.Signal) error {
+			sigs = append(sigs, sig)
+			return nil
+		}
+		if _, err := FreezeProcessTree(context.Background(), 5000); err == nil {
+			t.Fatal("FreezeProcessTree succeeded when /proc could not be enumerated")
+		}
+		if len(sigs) != 0 {
+			t.Fatalf("unexpected signals sent on /proc enumeration failure: %v", sigs)
+		}
+	})
+
+	t.Run("stat_inspection_error_in_wait_fails_and_thaws", func(t *testing.T) {
+		restore()
+		var thawed []int
+		killProcessFn = func(pid int, sig syscall.Signal) error {
+			if sig == syscall.SIGCONT {
+				thawed = append(thawed, pid)
+			}
+			return nil
+		}
+		descendantPIDsFn = func(int) ([]int, error) { return []int{6000, 6001}, nil }
+		procStateByteFn = func(pid int) (byte, bool, error) {
+			if pid == 6001 {
+				return 0, false, errors.New("read /proc/6001/stat: EIO")
+			}
+			return 'T', true, nil
+		}
+		if _, err := FreezeProcessTree(context.Background(), 6000); err == nil || !strings.Contains(err.Error(), "6001") {
+			t.Fatalf("FreezeProcessTree(stat error) = %v, want error mentioning 6001", err)
+		}
+		if !slices.Contains(thawed, 6000) || !slices.Contains(thawed, 6001) {
+			t.Fatalf("expected rollback thaw of stopped PIDs, thawed=%v", thawed)
+		}
+	})
+
+	t.Run("malformed_stat_entry_fails_closed", func(t *testing.T) {
+		restore()
+		fakeProc := t.TempDir()
+		procDir = fakeProc
+		if err := os.MkdirAll(filepath.Join(fakeProc, "7000"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fakeProc, "7000", "stat"), []byte("corrupt-no-parens"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := descendantPIDs(7000); err == nil {
+			t.Fatal("descendantPIDs accepted malformed /proc/7000/stat")
+		}
+	})
+
+	t.Run("cancelled_context_skips_sigstop_and_fails_wait", func(t *testing.T) {
+		restore()
+		var sigs []syscall.Signal
+		killProcessFn = func(_ int, sig syscall.Signal) error {
+			sigs = append(sigs, sig)
+			return nil
+		}
+		descendantPIDsFn = func(int) ([]int, error) { return []int{8000}, nil }
+		procStateByteFn = func(int) (byte, bool, error) { return 'T', true, nil }
+
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := FreezeProcessTree(cctx, 8000); !errors.Is(err, context.Canceled) {
+			t.Fatalf("FreezeProcessTree(cancelled) = %v, want context.Canceled", err)
+		}
+		if len(sigs) != 0 {
+			t.Fatalf("FreezeProcessTree(cancelled) sent signals %v, want none", sigs)
+		}
+		if err := waitPIDsStopped(cctx, []int{8000}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("waitPIDsStopped(cancelled) = %v, want context.Canceled", err)
 		}
 	})
 
@@ -132,6 +213,7 @@ func TestFreezeProcessTreeFailsClosed(t *testing.T) {
 
 func TestThawProcessTreeReturnsNonESRCHErrors(t *testing.T) {
 	restore := func() {
+		procDir = "/proc"
 		killProcessFn = syscall.Kill
 		descendantPIDsFn = descendantPIDs
 	}
@@ -152,7 +234,7 @@ func TestThawProcessTreeReturnsNonESRCHErrors(t *testing.T) {
 			return nil
 		}
 	}
-	descendantPIDsFn = func(int) []int { return []int{4000, 4001, 4002, 4003} }
+	descendantPIDsFn = func(int) ([]int, error) { return []int{4000, 4001, 4002, 4003}, nil }
 
 	err := ThawProcessTree(4000, []int{4000, 4001, 4002})
 	if err == nil || !errors.Is(err, syscall.EPERM) || !strings.Contains(err.Error(), "4002") {
