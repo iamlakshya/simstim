@@ -153,7 +153,13 @@ func PullSessionConversation(ctx context.Context, h Host, s *Session, localProje
 // symlinks, checking path safety, case collisions, caps, gateway sentinels and
 // known secrets, and preserving diverged local transcripts unless Force is set.
 func PullSessionConversationOn(sc *sftp.Client, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
-	return pullSessionConversationOn(context.Background(), sc, s, localProjectDir, opt)
+	return PullSessionConversationOnContext(context.Background(), sc, s, localProjectDir, opt)
+}
+
+// PullSessionConversationOnContext behaves like PullSessionConversationOn
+// while honouring ctx for cancellation and Store lookup.
+func PullSessionConversationOnContext(ctx context.Context, sc *sftp.Client, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
+	return pullSessionConversationOn(ctx, sc, s, localProjectDir, opt)
 }
 
 func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
@@ -229,7 +235,8 @@ func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session,
 	res.Files = installed
 	res.Bytes = installedBytes
 	res.Unchanged = unchanged + addUnchanged
-	res.Diverged = append(diverged, addDiverged...)
+	diverged = append(diverged, addDiverged...)
+	res.Diverged = diverged
 	return res, nil
 }
 

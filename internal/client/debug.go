@@ -220,14 +220,10 @@ func (c *Conn) startBridgeDebug(ctx context.Context) {
 	if cats == 0 || !c.HasFeature(api.FeatureDebug) {
 		return
 	}
-	parent := ctx
-	if parent == nil {
-		parent = context.Background()
-	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		callCtx, cancel := context.WithTimeout(parent, 10*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		var st api.DebugState
 		if err := c.Call(callCtx, api.OpDebugStart, api.DebugStartArgs{Categories: cats.List()}, &st); err != nil {

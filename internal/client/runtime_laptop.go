@@ -292,7 +292,7 @@ func uploadIncomingArtefact(ctx context.Context, tr Transport, partName string, 
 		`case "${XDG_DATA_HOME:-}" in /*) base="$XDG_DATA_HOME" ;; *) base="$HOME/.local/share" ;; esac`,
 		fmt.Sprintf(`d="$base/%s/artefacts/incoming"`, brand.Name),
 		`mkdir -p "$d"`,
-		fmt.Sprintf(`p="$d/"%s`, ShellQuote(partName)),
+		`p="$d/"` + ShellQuote(partName),
 		`cat > "$p" || { rm -f "$p"; exit 1; }`,
 		"echo " + marker,
 	}

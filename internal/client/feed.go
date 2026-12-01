@@ -253,10 +253,6 @@ type osvVulnDoc struct {
 	Affected []osvAffectedEntry `json:"affected"`
 }
 
-func extractMALFromOSVZip(zipPath, defaultEcosystem string) ([]api.FeedRecord, error) {
-	return extractMALFromOSVZipWithBudget(zipPath, defaultEcosystem, defaultFeedExtractBudget())
-}
-
 func extractMALFromOSVZipWithBudget(zipPath, defaultEcosystem string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
 	if budget == nil {
 		budget = defaultFeedExtractBudget()

@@ -304,7 +304,7 @@ func runConvProbe(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *
 
 func runConvPull(ctx context.Context, sharedSC *sftp.Client, h client.Host, s *client.Session, localDir string, opt client.PullConversationOptions) (client.PullConversationResult, error) {
 	if sharedSC != nil {
-		return client.PullSessionConversationOn(sharedSC, s, localDir, opt)
+		return client.PullSessionConversationOnContext(ctx, sharedSC, s, localDir, opt)
 	}
 	pullCtx, pullCancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer pullCancel()

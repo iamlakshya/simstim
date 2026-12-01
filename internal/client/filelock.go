@@ -16,12 +16,22 @@ var errLockBusy = errors.New("another client process holds the lock")
 // holders may hold too. It waits up to wait for the holders that it must
 // not share with. The unlock function lets it go.
 func lockPath(path string, wait time.Duration, exclusive bool) (unlock func(), err error) {
-	return lockPathContext(context.Background(), path, wait, exclusive)
+	return lockPathWithDone(nil, nil, path, wait, exclusive)
 }
 
 // lockPathContext keeps the same bounded lock wait and lets cancellation win.
 func lockPathContext(ctx context.Context, path string, wait time.Duration, exclusive bool) (unlock func(), err error) {
-	if err := ctx.Err(); err != nil {
+	return lockPathWithDone(ctx.Done(), ctx.Err, path, wait, exclusive)
+}
+
+func lockPathWithDone(done <-chan struct{}, checkErr func() error, path string, wait time.Duration, exclusive bool) (unlock func(), err error) {
+	canceled := func() error {
+		if checkErr == nil {
+			return nil
+		}
+		return checkErr()
+	}
+	if err := canceled(); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -30,7 +40,7 @@ func lockPathContext(ctx context.Context, path string, wait time.Duration, exclu
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := canceled(); err != nil {
 			_ = f.Close()
 			return nil, err
 		}
@@ -40,7 +50,7 @@ func lockPathContext(ctx context.Context, path string, wait time.Duration, exclu
 			return nil, fmt.Errorf("lock %s: %w", path, err)
 		}
 		if ok {
-			if err := ctx.Err(); err != nil {
+			if err := canceled(); err != nil {
 				_ = unlockFile(f)
 				_ = f.Close()
 				return nil, err
@@ -56,10 +66,10 @@ func lockPathContext(ctx context.Context, path string, wait time.Duration, exclu
 		}
 		timer := time.NewTimer(time.Millisecond)
 		select {
-		case <-ctx.Done():
+		case <-done:
 			timer.Stop()
 			_ = f.Close()
-			return nil, ctx.Err()
+			return nil, canceled()
 		case <-timer.C:
 		}
 	}

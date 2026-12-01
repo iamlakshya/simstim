@@ -338,7 +338,7 @@ func (c *convCollector) walkSubtree(srcDir, dstDir string, depth int) error {
 		childDst := dstDir + "/" + name
 		fi, err := c.root.Lstat(childSrc)
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // vanished or unreadable entry is skipped during walk
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			c.addSkipped(childSrc + " (symbolic link)")
@@ -388,7 +388,7 @@ func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool, dept
 		child := dir + "/" + name
 		fi, err := c.root.Lstat(child)
 		if err != nil {
-			return nil
+			return nil //nolint:nilerr // vanished or unreadable entry is skipped during walk
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			c.addSkipped(child + " (symbolic link)")
@@ -405,7 +405,7 @@ func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool, dept
 		}
 		matched, err := jsonlMatchesCWD(c.root, child, want)
 		if err != nil || !matched {
-			return nil
+			return nil //nolint:nilerr // unreadable or non-matching transcript is skipped
 		}
 		fullLocal := filepath.Join(c.homeDir, filepath.FromSlash(child))
 		if why := CheckSensitiveLocalPath(fullLocal); why != "" {

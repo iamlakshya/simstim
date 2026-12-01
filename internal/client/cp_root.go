@@ -370,39 +370,48 @@ func openRootAbsolute(abs, localPath, asChildName string) (*os.Root, string, err
 		return nil, "", fmt.Errorf("open destination folder %s: %w", resolvedParent, err)
 	}
 	if asChildName != "" {
-		if st, lerr := parentRoot.Lstat(name); lerr == nil {
-			switch {
-			case st.Mode()&fs.ModeSymlink == 0 && st.IsDir():
-				childRoot, cerr := parentRoot.OpenRoot(name)
-				_ = parentRoot.Close()
-				if cerr != nil {
-					return nil, "", fmt.Errorf("open destination folder %s: %w", localPath, cerr)
-				}
-				return childRoot, asChildName, nil
-			case st.Mode()&fs.ModeSymlink != 0:
-				resolvedAbs := filepath.Join(resolvedParent, name)
-				realDir, ok, rerr := resolveSystemDir(resolvedAbs)
-				if !ok && rerr == nil && abs != resolvedAbs {
-					realDir, ok, rerr = resolveSystemDir(abs)
-				}
-				if rerr != nil {
-					_ = parentRoot.Close()
-					return nil, "", rerr
-				}
-				if ok {
-					if err := checkNoGitSegment(realDir, localPath); err != nil {
-						_ = parentRoot.Close()
-						return nil, "", err
-					}
-					childRoot, cerr := os.OpenRoot(realDir)
-					_ = parentRoot.Close()
-					if cerr != nil {
-						return nil, "", fmt.Errorf("open destination folder %s: %w", localPath, cerr)
-					}
-					return childRoot, asChildName, nil
-				}
-			}
+		childRoot, ok, cerr := openExistingChildRoot(parentRoot, resolvedParent, abs, name, localPath)
+		if cerr != nil {
+			_ = parentRoot.Close()
+			return nil, "", cerr
+		}
+		if ok {
+			_ = parentRoot.Close()
+			return childRoot, asChildName, nil
 		}
 	}
 	return parentRoot, name, nil
+}
+
+func openExistingChildRoot(parentRoot *os.Root, resolvedParent, abs, name, localPath string) (*os.Root, bool, error) {
+	st, lerr := parentRoot.Lstat(name)
+	if lerr != nil {
+		return nil, false, nil //nolint:nilerr // missing destination means caller creates a new entry under parentRoot
+	}
+	if st.Mode()&fs.ModeSymlink == 0 && st.IsDir() {
+		childRoot, cerr := parentRoot.OpenRoot(name)
+		if cerr != nil {
+			return nil, false, fmt.Errorf("open destination folder %s: %w", localPath, cerr)
+		}
+		return childRoot, true, nil
+	}
+	if st.Mode()&fs.ModeSymlink == 0 {
+		return nil, false, nil
+	}
+	resolvedAbs := filepath.Join(resolvedParent, name)
+	realDir, ok, rerr := resolveSystemDir(resolvedAbs)
+	if !ok && rerr == nil && abs != resolvedAbs {
+		realDir, ok, rerr = resolveSystemDir(abs)
+	}
+	if rerr != nil || !ok {
+		return nil, false, rerr
+	}
+	if err := checkNoGitSegment(realDir, localPath); err != nil {
+		return nil, false, err
+	}
+	childRoot, cerr := os.OpenRoot(realDir)
+	if cerr != nil {
+		return nil, false, fmt.Errorf("open destination folder %s: %w", localPath, cerr)
+	}
+	return childRoot, true, nil
 }

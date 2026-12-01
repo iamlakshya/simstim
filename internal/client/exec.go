@@ -267,31 +267,7 @@ func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		buf := make([]byte, 32<<10)
-		for {
-			select {
-			case <-stopCh:
-				return
-			default:
-			}
-			n, rerr := src.Read(buf)
-			if n > 0 {
-				select {
-				case <-stopCh:
-					return
-				default:
-				}
-				if _, werr := dst.Write(buf[:n]); werr != nil {
-					return
-				}
-			}
-			if rerr != nil {
-				if errors.Is(rerr, io.EOF) && closeWrite != nil {
-					_ = closeWrite()
-				}
-				return
-			}
-		}
+		copyStdinUntilStop(dst, closeWrite, src, stopCh)
 	}()
 	var once sync.Once
 	return func() {
@@ -300,25 +276,62 @@ func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) 
 			if closeWrite != nil {
 				_ = closeWrite()
 			}
-			if dl, ok := src.(interface{ SetReadDeadline(time.Time) error }); ok {
-				if dl.SetReadDeadline(time.Now()) == nil {
-					<-done
-					_ = dl.SetReadDeadline(time.Time{})
-					return
-				}
-			}
-			if pr, ok := src.(*io.PipeReader); ok {
-				_ = pr.Close()
-				<-done
+			interruptStdinReader(src, done)
+		})
+	}
+}
+
+func copyStdinUntilStop(dst io.Writer, closeWrite func() error, src io.Reader, stopCh <-chan struct{}) {
+	buf := make([]byte, 32<<10)
+	for {
+		if isClosed(stopCh) {
+			return
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if isClosed(stopCh) {
 				return
 			}
-			timer := time.NewTimer(250 * time.Millisecond)
-			defer timer.Stop()
-			select {
-			case <-done:
-			case <-timer.C:
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
 			}
-		})
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) && closeWrite != nil {
+				_ = closeWrite()
+			}
+			return
+		}
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func interruptStdinReader(src io.Reader, done <-chan struct{}) {
+	if dl, ok := src.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if dl.SetReadDeadline(time.Now()) == nil {
+			<-done
+			_ = dl.SetReadDeadline(time.Time{})
+			return
+		}
+	}
+	if pr, ok := src.(*io.PipeReader); ok {
+		_ = pr.Close()
+		<-done
+		return
+	}
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
 	}
 }
 

@@ -187,7 +187,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 		})
 	}
 	if opts.Continue {
-		conv, cerr := CollectProjectConversations(homeDir, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets)
+		conv, cerr := CollectProjectConversationsContext(ctx, homeDir, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets)
 		if cerr != nil {
 			return nil, cerr
 		}

@@ -205,7 +205,8 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		c.Features = hello.Features
 	}
 	stopCancel()
-	c.bgCtx, c.bgCancel = context.WithCancel(context.WithoutCancel(ctx))
+	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
+	c.bgCtx, c.bgCancel = bgCtx, bgCancel
 	c.lastRecv.Store(time.Now().UnixNano())
 	c.wg.Add(2)
 	go func() {
@@ -217,7 +218,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		_ = proc.Wait()
 		c.fail(ErrClosed)
 	}()
-	c.startBridgeDebug(c.bgCtx)
+	c.startBridgeDebug(bgCtx)
 	if ka != nil {
 		c.wg.Add(1)
 		go func() {
@@ -229,7 +230,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			keepLease(c.bgCtx, c, l, leasePeriod)
+			keepLease(bgCtx, c, l, leasePeriod)
 		}()
 	}
 	return c, nil
