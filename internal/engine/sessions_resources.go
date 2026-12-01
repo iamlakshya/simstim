@@ -271,7 +271,7 @@ func (e *Engine) startWithResources(
 			Code: "helper_old",
 		}
 	}
-	if err := cc.RequireSSHKeys(a); err != nil {
+	if err := cc.RequireSSHKeysContext(e.clientCtx(ctx), a); err != nil {
 		return nil, err
 	}
 	secrets, secretBinds, exposedSecrets, sshKeys := a.Secrets, a.SecretBinds, a.ExposedSecrets, a.SSHKeys
@@ -307,7 +307,7 @@ func (e *Engine) startWithResources(
 	}
 	s := created.Session
 	cleanupDeferred := func(origErr error) error {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		cctx, cancel := context.WithTimeout(e.clientCtx(context.WithoutCancel(ctx)), 15*time.Second)
 		defer cancel()
 		if _, derr := cc.Delete(cctx, s.ID); derr != nil {
 			addr := sessionAddress(h.Name, s.ID)
@@ -322,7 +322,7 @@ func (e *Engine) startWithResources(
 	if err != nil {
 		return nil, cleanupDeferred(err)
 	}
-	sctx, scancel := context.WithTimeout(ctx, 10*time.Minute)
+	sctx, scancel := context.WithTimeout(e.clientCtx(ctx), 10*time.Minute)
 	defer scancel()
 	started, err := cc.StartDeferred(sctx, api.SessionStartArgs{
 		ID:             s.ID,

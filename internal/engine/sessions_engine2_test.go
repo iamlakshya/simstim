@@ -644,3 +644,92 @@ func TestMarkHostTrustedRefusesChangedTargetAndAvoidsConnHostRace(t *testing.T) 
 		}
 	})
 }
+
+func TestSessionRPCsUseEngineStoreContext(t *testing.T) {
+	// Poison the process-global XDG_CONFIG_HOME with corrupt config.toml so any
+	// call that drops e.clientCtx(ctx) and falls back to DefaultStore() fails
+	// inside withPackageSettingsContext / LoadSettingsStrict.
+	globalCfgDir := t.TempDir()
+	brandDir := filepath.Join(globalCfgDir, brand.Name)
+	if err := os.MkdirAll(brandDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brandDir, "config.toml"), []byte("[[broken toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", globalCfgDir)
+
+	tr := &clienttest.Transport{
+		Features: []string{"sandbox", "secrets", api.FeatureSSHKey, api.FeatureSFTP, api.FeatureSeed, "spawn"},
+		Answers: map[string]any{
+			api.OpSessionStart: client.Session{ID: "cccc3333", Alive: true},
+		},
+	}
+	m := clienttest.NewMachine(client.MachineRunning, tr)
+	eng, store := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+	if err := os.MkdirAll(store.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.SettingsPath(), []byte(`
+[secrets.DEPLOY_KEY]
+run = "echo key"
+kind = "ssh-key"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := client.Host{Name: "box", Trusted: true, WallFloor: api.LevelProcess, Machine: &client.Machine{Provider: "fake", ID: "fake-1"}}
+	conn, err := eng.dialSession(context.Background(), h, false)
+	if err != nil {
+		t.Fatalf("dialSession: %v", err)
+	}
+	defer conn.Close()
+
+	// 1. CreateSession must pass e.clientCtx(ctx) to real *client.Conn.NewSession.
+	if _, err := eng.CreateSession(context.Background(), CreateSessionRequest{
+		Host:               h,
+		Conn:               conn,
+		Args:               client.NewArgs{Agent: "shell", Wall: api.LevelProcess, SSHKeys: []string{"DEPLOY_KEY"}},
+		SkipRuntimeUpgrade: true,
+	}, nil); err != nil {
+		t.Fatalf("CreateSession leaked into DefaultStore: %v", err)
+	}
+
+	// 2. OpenShellSession (walled --in and unwalled) must pass e.clientCtx(ctx).
+	if _, err := eng.OpenShellSession(context.Background(), OpenShellRequest{
+		Host:         h,
+		Conn:         conn,
+		Target:       client.Session{ID: "aaaa1111", Wall: &api.WallInfo{Level: api.LevelProcess}, Alive: true},
+		New:          true,
+		SkipRemember: true,
+	}, nil); err != nil {
+		t.Fatalf("OpenShellSession(walled) leaked into DefaultStore: %v", err)
+	}
+	if _, err := eng.OpenShellSession(context.Background(), OpenShellRequest{
+		Host:         h,
+		Conn:         conn,
+		Target:       client.Session{ID: "bbbb2222", Cwd: "/tmp", Alive: true},
+		New:          true,
+		SkipRemember: true,
+	}, nil); err != nil {
+		t.Fatalf("OpenShellSession(unwalled) leaked into DefaultStore: %v", err)
+	}
+
+	// 3. StartUnwalledSession must pass e.clientCtx(ctx).
+	if _, err := eng.StartUnwalledSession(context.Background(), UnwalledSessionRequest{
+		Host: h,
+		Conn: conn,
+		Args: client.NewArgs{Agent: "shell"},
+	}, nil); err != nil {
+		t.Fatalf("StartUnwalledSession leaked into DefaultStore: %v", err)
+	}
+
+	// 4. StartDeferred must validate secrets/SSH keys against engine Store, not DefaultStore.
+	cc := clientConnOf(conn)
+	if _, err := cc.StartDeferred(eng.clientCtx(context.Background()), api.SessionStartArgs{
+		ID:      "cccc3333",
+		Secrets: map[string]api.Secret{"TOK": "val"},
+		SSHKeys: []string{"DEPLOY_KEY"},
+	}); err != nil {
+		t.Fatalf("StartDeferred with engine Store context failed: %v", err)
+	}
+}

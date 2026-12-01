@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -194,14 +195,22 @@ func ValidateSSHKeyMaterial(name string, raw api.Secret) error {
 // session requests SSH keys (spec 7.9, 14.8.5). It loads config.toml strictly
 // from c's Store so a broken config fails closed.
 func (c *Conn) RequireSSHKeys(a NewArgs) error {
+	return c.RequireSSHKeysContext(context.Background(), a)
+}
+
+// RequireSSHKeysContext checks the host grant gate and helper capability using
+// the Store attached to ctx (or c's Store / DefaultStore when none is
+// attached). It loads config.toml strictly so a broken config fails closed.
+func (c *Conn) RequireSSHKeysContext(ctx context.Context, a NewArgs) error {
 	if len(a.SSHKeys) == 0 {
 		return nil
 	}
-	s, err := c.store().LoadSettingsStrict()
+	st := c.storeFor(ctx)
+	s, err := st.LoadSettingsStrict()
 	if err != nil {
 		return err
 	}
-	return c.RequireSSHKeysWithSettings(s, a)
+	return c.requireSSHKeysWithSettingsAt(s, a, st.SettingsPath())
 }
 
 // RequireSSHKeysWithSettings checks the host grant gate and helper capability

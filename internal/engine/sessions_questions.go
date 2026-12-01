@@ -61,7 +61,7 @@ func (e *Engine) CreateSession(ctx context.Context, req CreateSessionRequest, ob
 
 	if !req.SkipRuntimeUpgrade {
 		if cc := clientConnOf(req.Conn); cc != nil {
-			if err := e.upgradeRuntimeOnStart(ctx, cc, req.Host, a, req.Interactive, req.RuntimeManifest, obs); err != nil {
+			if err := e.upgradeRuntimeOnStart(e.clientCtx(ctx), cc, req.Host, a, req.Interactive, req.RuntimeManifest, obs); err != nil {
 				return state.result(req.Host, a, nil), err
 			}
 		}
@@ -70,7 +70,7 @@ func (e *Engine) CreateSession(ctx context.Context, req CreateSessionRequest, ob
 	timeout := SessionStartTimeout(a.Wall)
 	grantSkips := 0
 	for {
-		cctx, cancel := context.WithTimeout(ctx, timeout)
+		cctx, cancel := context.WithTimeout(e.clientCtx(ctx), timeout)
 		s, err := req.Conn.NewSession(cctx, a)
 		cancel()
 		if err == nil {

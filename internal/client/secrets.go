@@ -210,10 +210,17 @@ func (c *Conn) effectiveHost() Host {
 // config.toml strictly from c's Store so a broken config fails closed instead
 // of dropping on_hosts restrictions.
 func (c *Conn) RequireSecrets(a NewArgs) error {
+	return c.RequireSecretsContext(context.Background(), a)
+}
+
+// RequireSecretsContext enforces the host trust / on_hosts grant gate using the
+// Store attached to ctx (or c's Store / DefaultStore when none is attached).
+// It loads config.toml strictly so a broken config fails closed.
+func (c *Conn) RequireSecretsContext(ctx context.Context, a NewArgs) error {
 	if len(a.Secrets) == 0 {
 		return nil
 	}
-	s, err := c.store().LoadSettingsStrict()
+	s, err := c.storeFor(ctx).LoadSettingsStrict()
 	if err != nil {
 		return err
 	}

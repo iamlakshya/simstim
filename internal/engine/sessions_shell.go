@@ -85,7 +85,7 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, obs
 		Name:  req.Name,
 		Shell: settings.Sandbox.Shell,
 	}, req.Terminal, settings)
-	s, err := req.Conn.NewSession(ctx, args)
+	s, err := req.Conn.NewSession(e.clientCtx(ctx), args)
 	if err != nil && !api.IsWalled(req.Target.Wall) {
 		var ue *client.UserError
 		if errors.As(err, &ue) && ue.Code == "not_walled" {
@@ -110,7 +110,7 @@ func (e *Engine) openUnwalledShell(ctx context.Context, req OpenShellRequest, se
 	args.TermProgram = req.Terminal.TermProgram
 	args.TermProgramVersion = req.Terminal.TermProgramVersion
 	args = ApplyTerminalArgs(args, req.Terminal, settings)
-	s, err := req.Conn.NewSession(ctx, args)
+	s, err := req.Conn.NewSession(e.clientCtx(ctx), args)
 	if err != nil {
 		return nil, EnrichStartFailedError(req.Host.Name, err)
 	}

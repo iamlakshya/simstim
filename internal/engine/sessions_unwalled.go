@@ -62,7 +62,7 @@ func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRe
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
+	cctx, cancel := context.WithTimeout(e.clientCtx(ctx), timeout)
 	defer cancel()
 
 	conn := req.Conn
