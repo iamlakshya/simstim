@@ -44,17 +44,35 @@ func (b *bufferedConn) CloseWrite() error {
 	return nil
 }
 
+func (s *Supervisor) resolveStreamSession(sessionID, argID string) (string, *proto.Error) {
+	targetID := sessionID
+	if argID != "" {
+		if sessionID != s.id && argID != sessionID {
+			return "", &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."}
+		}
+		targetID = argID
+	}
+	s.mu.Lock()
+	sess := s.sessions[targetID]
+	ok := sess != nil && sess.m != nil
+	s.mu.Unlock()
+	if !ok {
+		return "", &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."}
+	}
+	return targetID, nil
+}
+
 // handleStreamRequest handles streaming ops ("sftp", "ssh.exec", "port",
 // "ssh.open", "pull.bundle") on the session socket per isolation spec 10.5 and
 // 17.7. After sending an OK TResponse, link-framed ops carry internal/link
 // frames with link.BridgeOpener and AllowVersionMismatch, splicing the odd-ID
 // client stream with the matching guest stream.
-func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
+func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
 	if req.Op == "pull.bundle" {
-		return s.handlePullBundle(conn, w, req)
+		return s.handlePullBundle(sessionID, conn, w, req)
 	}
 	if req.Op == api.OpSSHOpen {
-		return s.handleSSHOpen(r, w, req)
+		return s.handleSSHOpen(sessionID, r, w, req)
 	}
 	fail := func(code, msg, hint string) bool {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
@@ -70,21 +88,38 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 	var kind link.Kind
 	var guestHdr, cliHdr any
 	var auditEvent, auditDetail string
+	var targetID string
 	var granted *portGrant
 
 	switch req.Op {
 	case api.OpSFTP:
+		var a api.SessionStreamArgs
+		if len(req.Args) > 0 {
+			if err := json.Unmarshal(req.Args, &a); err != nil {
+				return fail("bad_request", "the sftp request is not valid JSON", "Update the client.")
+			}
+		}
+		var perr *proto.Error
+		targetID, perr = s.resolveStreamSession(sessionID, a.ID)
+		if perr != nil {
+			return fail(perr.Code, perr.Message, perr.Hint)
+		}
 		kind = link.KindSFTP
-		guestHdr = guest.SFTPHeader{Session: s.id}
+		guestHdr = guest.SFTPHeader{Session: targetID}
 		auditEvent = "sftp_open"
 	case api.OpSSHExec:
 		var a api.SSHExecStreamArgs
 		if err := json.Unmarshal(req.Args, &a); err != nil {
 			return fail("bad_request", "the ssh.exec request is not valid JSON", "Update the client.")
 		}
+		var perr *proto.Error
+		targetID, perr = s.resolveStreamSession(sessionID, a.ID)
+		if perr != nil {
+			return fail(perr.Code, perr.Message, perr.Hint)
+		}
 		execID := randomStreamID()
 		kind = link.KindExec
-		guestHdr = guest.ExecHeader{ID: execID, Session: s.id, Mode: "ssh", SSH: &a.Exec}
+		guestHdr = guest.ExecHeader{ID: execID, Session: targetID, Mode: "ssh", SSH: &a.Exec}
 		cliHdr = guest.ExecHeader{ID: execID}
 		auditEvent = "exec_open"
 		if a.Exec.Command != "" {
@@ -97,6 +132,11 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 		if err := json.Unmarshal(req.Args, &a); err != nil || a.Port < 1 || a.Port > 65535 {
 			return fail("bad_request", "a TCP port between 1 and 65535 is needed", "Pass a valid port number.")
 		}
+		var perr *proto.Error
+		targetID, perr = s.resolveStreamSession(sessionID, a.ID)
+		if perr != nil {
+			return fail(perr.Code, perr.Message, perr.Hint)
+		}
 		s.portMu.Lock()
 		if !s.portsClosed {
 			granted = s.portGrants[a.Port]
@@ -105,8 +145,11 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 		if granted == nil || !granted.trackIfOpen(conn) {
 			s.mu.Lock()
 			name := s.m.Name
+			if sess := s.sessions[targetID]; sess != nil && sess.m != nil && sess.m.Name != "" {
+				name = sess.m.Name
+			}
 			s.mu.Unlock()
-			s.audit.Record(AuditEntry{Event: "port_refused", Session: s.id, Detail: fmt.Sprintf("port %d not granted", a.Port)})
+			s.audit.Record(AuditEntry{Event: "port_refused", Session: targetID, Detail: fmt.Sprintf("port %d not granted", a.Port)})
 			return fail("port_not_granted",
 				fmt.Sprintf("port %d is not granted on %s", a.Port, name),
 				fmt.Sprintf("%s policy allow port %d (or %s forward)", brand.Name, a.Port, brand.Name))
@@ -148,7 +191,7 @@ func (s *Supervisor) handleStreamRequest(conn net.Conn, r *bufio.Reader, w *prot
 		return true
 	}
 
-	s.audit.Record(AuditEntry{Event: auditEvent, Session: s.id, Detail: auditDetail})
+	s.audit.Record(AuditEntry{Event: auditEvent, Session: targetID, Detail: auditDetail})
 	spliceBridgeStreams(cliSt, guestSt)
 	_ = guestSt.Close()
 	_ = cliSt.Close()
@@ -200,10 +243,10 @@ func randomStreamID() string {
 // session's manifest before acknowledging OK, then holds the connection open
 // until EOF (disconnect or supervisor shutdown) so counts stay exact even if
 // the client crashes.
-func (s *Supervisor) handleSSHOpen(r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
+func (s *Supervisor) handleSSHOpen(sessionID string, r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
 	var a api.SessionStreamArgs
 	_ = json.Unmarshal(req.Args, &a)
-	targetID := s.resolveSSHTarget(a.ID)
+	targetID := s.resolveSSHTarget(sessionID, a.ID)
 
 	s.sshOpen.Add(1)
 	s.adjustSSHConnections(targetID, +1)
@@ -221,11 +264,14 @@ func (s *Supervisor) handleSSHOpen(r *bufio.Reader, w *proto.Writer, req proto.R
 	return true
 }
 
-func (s *Supervisor) resolveSSHTarget(id string) string {
+func (s *Supervisor) resolveSSHTarget(sessionID, id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id != "" && s.sessions[id] != nil {
 		return id
+	}
+	if sessionID != "" && s.sessions[sessionID] != nil {
+		return sessionID
 	}
 	return s.id
 }

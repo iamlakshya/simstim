@@ -47,3 +47,18 @@ type RepoInfo struct {
 	// Dirty counts the files with uncommitted changes, when Changes asked.
 	Dirty int `json:"dirty"`
 }
+
+// IsValidGitOID reports whether s is a valid full-length Git SHA-1 (40 hex
+// characters) or SHA-256 (64 hex characters) object ID.
+func IsValidGitOID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
+}

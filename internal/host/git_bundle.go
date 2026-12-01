@@ -60,7 +60,7 @@ func bundleCreate(a *bundleCreateArgs) (*bundleCreateResult, error) {
 	if a == nil || a.Dir == "" || (!a.IncludeDirty && a.Branch == "") {
 		return nil, UserError("bad_request", "bundle.create needs dir and branch", "Update the client.")
 	}
-	if a.Base != "" && !isValidGitOID(a.Base) {
+	if a.Base != "" && !api.IsValidGitOID(a.Base) {
 		return nil, UserError("bad_request", "invalid base commit ID", "Update the client.")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
@@ -398,7 +398,7 @@ func RecordPulled(a api.PulledArgs) error {
 	}
 	var valid []string
 	for _, c := range a.Commits {
-		if !isValidGitOID(c) {
+		if !api.IsValidGitOID(c) {
 			return UserError("bad_request", "invalid commit ID in pulled request", "Update the client.")
 		}
 		if !slices.Contains(valid, c) {
@@ -440,20 +440,6 @@ func RecordPulled(a api.PulledArgs) error {
 		return nil
 	}
 	return m.Save()
-}
-
-func isValidGitOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-		if !isHex {
-			return false
-		}
-	}
-	return true
 }
 
 func formatBytes(n int64) string {

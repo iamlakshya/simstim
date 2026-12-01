@@ -36,13 +36,13 @@ func unpulledCount(a *unpulledArgs) (int, error) {
 		return 0, fmt.Errorf("no HEAD commit: %w", err)
 	}
 	args := []string{"rev-list", "--count", "HEAD"}
-	if a.Base != "" && isValidGitOID(a.Base) {
+	if a.Base != "" && api.IsValidGitOID(a.Base) {
 		if _, err := git(a.Dir, "cat-file", "-e", a.Base+"^{commit}"); err == nil {
 			args = append(args, "^"+a.Base)
 		}
 	}
 	for _, oid := range a.Pulled {
-		if isValidGitOID(oid) {
+		if api.IsValidGitOID(oid) {
 			if _, err := git(a.Dir, "cat-file", "-e", oid+"^{commit}"); err == nil {
 				args = append(args, "^"+oid)
 			}

@@ -102,7 +102,7 @@ func (s *Supervisor) serveSessionConn(sessionID string, conn net.Conn) {
 				return
 			}
 			if isStreamRequest(req.Op) {
-				if s.handleStreamRequest(conn, r, w, req) {
+				if s.handleStreamRequest(sessionID, conn, r, w, req) {
 					return
 				}
 				continue
@@ -194,12 +194,27 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 			reply(nil, &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."})
 			return true
 		}
+		prevName := sess.m.Name
 		sess.m.Name = name
 		s.mu.Unlock()
+		var saveErr error
 		if sessionID == s.id {
-			_ = s.save(false)
+			saveErr = s.save(false)
 		} else {
-			_ = s.saveChild(sessionID)
+			saveErr = s.saveChild(sessionID)
+		}
+		if saveErr != nil {
+			s.mu.Lock()
+			if cur := s.sessions[sessionID]; cur != nil && cur.m != nil && cur.m.Name == name {
+				cur.m.Name = prevName
+			}
+			s.mu.Unlock()
+			reply(nil, &proto.Error{
+				Code:    "save_failed",
+				Message: "could not save renamed session: " + saveErr.Error(),
+				Hint:    "Check disk space and permissions on the host.",
+			})
+			return true
 		}
 		s.audit.Record(AuditEntry{Event: "rename", Session: sessionID, Detail: api.CleanText(name, 100)})
 		reply(api.RenameResult{Name: name}, nil)
@@ -253,7 +268,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case api.OpHoldAnswer:
 		s.handleHoldAnswer(w, req)
 	case api.OpPulled:
-		s.handlePulled(w, req)
+		s.handlePulled(sessionID, w, req)
 	case "fork.copy":
 		s.handleForkCopy(w, req)
 	case "refs":

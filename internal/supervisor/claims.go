@@ -40,7 +40,6 @@ const (
 var (
 	sourcePattern    = regexp.MustCompile(`^[a-z0-9:._-]{1,64}$`)
 	errorCodePattern = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
-	gitOIDPattern    = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
 )
 
 // cleanGuestError cleans an untrusted proto.Error returned by the guest so no
@@ -233,7 +232,7 @@ func cleanRefs(in map[string]string) map[string]string {
 		}
 		ck := api.CleanText(k, maxRefNameRunes)
 		cv := api.CleanText(in[k], 64)
-		if ck == "" || !gitOIDPattern.MatchString(cv) {
+		if ck == "" || !api.IsValidGitOID(cv) {
 			continue
 		}
 		out[ck] = cv

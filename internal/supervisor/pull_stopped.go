@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"fmt"
 	"io"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -20,19 +19,9 @@ func pullFromStoppedSandboxLocked(primary, target *host.Manifest, req api.PullBu
 	ctx, cancel := context.WithTimeout(context.Background(), pullStreamTimeout)
 	defer cancel()
 
-	head, size, empty, streamErr := streamBundleFromLink(ctx, ss.link, target, req, out)
+	res, streamErr := streamBundleFromLink(ctx, ss.link, target, req, out)
 	if aud, aerr := openAuditLog(paths.AuditLog(primary.ID)); aerr == nil {
-		detail := fmt.Sprintf("stopped-sandbox empty=%t size=%d", empty, size)
-		if head != "" {
-			detail += " head=" + head[:min(len(head), 12)]
-		}
-		aud.Record(AuditEntry{
-			Event:   "pull",
-			Session: target.ID,
-			Wall:    primary.Wall.Level,
-			Driver:  primary.Wall.Driver,
-			Detail:  detail,
-		})
+		aud.Record(pullAuditEntry(target.ID, primary.Wall.Level, primary.Wall.Driver, "stopped-sandbox", res, streamErr))
 		_ = aud.Close()
 	}
 	return streamErr

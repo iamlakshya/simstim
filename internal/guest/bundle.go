@@ -57,7 +57,7 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 		writeBundleErr(st, "bad_request", "unsupported bundle direction "+hdr.Dir, "Update the host helper.")
 		return
 	}
-	if hdr.Base != "" && !isValidGitOID(hdr.Base) {
+	if hdr.Base != "" && !api.IsValidGitOID(hdr.Base) {
 		writeBundleErr(st, "bad_request", "invalid base commit ID", "Update the client.")
 		return
 	}

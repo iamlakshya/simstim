@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -36,7 +37,7 @@ func PullBundle(m *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
 	if m == nil || (!isWalledSandboxManifest(m) && m.SandboxOf == "") {
 		return writePullBundleErr(out, host.UserError("bad_request", "session is not walled", "Update the host helper."))
 	}
-	if req.Base != "" && !isValidGitOID(req.Base) {
+	if req.Base != "" && !api.IsValidGitOID(req.Base) {
 		return writePullBundleErr(out, host.UserError("bad_request", "invalid base commit ID", "Update the client."))
 	}
 	if dialed, err := pullFromRunningSupervisor(m.ID, req, out); dialed {
@@ -130,7 +131,7 @@ func pullFromRunningSupervisor(id string, req api.PullBundleArgs, out io.Writer)
 // handlePullBundle serves a "pull.bundle" request on the live supervisor socket
 // by opening link.KindBundle to guest init and streaming the validated header
 // and capped bundle bytes back over conn.
-func (s *Supervisor) handlePullBundle(conn net.Conn, w *proto.Writer, req proto.Request) bool {
+func (s *Supervisor) handlePullBundle(sessionID string, conn net.Conn, w *proto.Writer, req proto.Request) bool {
 	fail := func(code, msg, hint string) bool {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
@@ -147,13 +148,20 @@ func (s *Supervisor) handlePullBundle(conn net.Conn, w *proto.Writer, req proto.
 			return fail("bad_request", "the pull.bundle request is not valid JSON", "Update the client.")
 		}
 	}
-	if args.Base != "" && !isValidGitOID(args.Base) {
+	if args.Base != "" && !api.IsValidGitOID(args.Base) {
 		return fail("bad_request", "invalid base commit ID", "Update the client.")
 	}
 	s.mu.Lock()
-	mCopy := *s.m
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.m == nil {
+		s.mu.Unlock()
+		return fail("not_found", "session not in sandbox", "List sessions with ls.")
+	}
+	mCopy := snapshotManifest(sess.m)
 	wallLvl, wallDrv := "", ""
-	if s.m.Wall != nil {
+	if mCopy.Wall != nil {
+		wallLvl, wallDrv = mCopy.Wall.Level, mCopy.Wall.Driver
+	} else if s.m != nil && s.m.Wall != nil {
 		wallLvl, wallDrv = s.m.Wall.Level, s.m.Wall.Driver
 	}
 	s.mu.Unlock()
@@ -164,25 +172,14 @@ func (s *Supervisor) handlePullBundle(conn net.Conn, w *proto.Writer, req proto.
 
 	ctx, cancel := context.WithTimeout(context.Background(), pullStreamTimeout)
 	defer cancel()
-	head, size, empty, _ := streamBundleFromLink(ctx, s.link, &mCopy, args, conn)
-
-	detail := fmt.Sprintf("empty=%t size=%d", empty, size)
-	if head != "" {
-		detail += " head=" + head[:min(len(head), 12)]
-	}
-	s.audit.Record(AuditEntry{
-		Event:   "pull",
-		Session: s.id,
-		Wall:    wallLvl,
-		Driver:  wallDrv,
-		Detail:  detail,
-	})
+	res, streamErr := streamBundleFromLink(ctx, s.link, &mCopy, args, conn)
+	s.audit.Record(pullAuditEntry(sessionID, wallLvl, wallDrv, "", res, streamErr))
 	return true
 }
 
 // handlePulled records commit OIDs pulled to the user's laptop in the live
 // supervisor's manifest and audit log (isolation spec 6.10).
-func (s *Supervisor) handlePulled(w *proto.Writer, req proto.Request) {
+func (s *Supervisor) handlePulled(sessionID string, w *proto.Writer, req proto.Request) {
 	reply := func(v any, perr *proto.Error) {
 		resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
 		if v != nil {
@@ -199,7 +196,7 @@ func (s *Supervisor) handlePulled(w *proto.Writer, req proto.Request) {
 	}
 	var valid []string
 	for _, c := range args.Commits {
-		if !isValidGitOID(c) {
+		if !api.IsValidGitOID(c) {
 			reply(nil, &proto.Error{Code: "bad_request", Message: "invalid commit ID in pulled request", Hint: "Update the client."})
 			return
 		}
@@ -210,33 +207,103 @@ func (s *Supervisor) handlePulled(w *proto.Writer, req proto.Request) {
 		return
 	}
 	s.mu.Lock()
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.m == nil {
+		s.mu.Unlock()
+		reply(nil, &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."})
+		return
+	}
 	var added []string
 	for _, c := range valid {
-		if !slices.Contains(s.m.Pulled, c) {
-			s.m.Pulled = append(s.m.Pulled, c)
+		if !slices.Contains(sess.m.Pulled, c) {
+			sess.m.Pulled = append(sess.m.Pulled, c)
 			added = append(added, c)
 		}
 	}
 	s.mu.Unlock()
 	if len(added) > 0 {
-		_ = s.save(false)
+		var saveErr error
+		if sessionID == s.id {
+			saveErr = s.save(false)
+		} else {
+			saveErr = s.saveChild(sessionID)
+		}
+		if saveErr != nil {
+			s.mu.Lock()
+			if cur := s.sessions[sessionID]; cur != nil && cur.m != nil {
+				cur.m.Pulled = slices.DeleteFunc(cur.m.Pulled, func(oid string) bool {
+					return slices.Contains(added, oid)
+				})
+			}
+			s.mu.Unlock()
+			reply(nil, &proto.Error{
+				Code:    "save_failed",
+				Message: "could not save pulled commits: " + saveErr.Error(),
+				Hint:    "Check disk space and permissions on the host.",
+			})
+			return
+		}
 		s.audit.Record(AuditEntry{
 			Event:   "pulled",
-			Session: s.id,
+			Session: sessionID,
 			Detail:  api.CleanText(strings.Join(added, ","), maxDetailRunes),
 		})
 	}
 	reply(map[string]bool{"ok": true}, nil)
 }
 
-func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manifest, req api.PullBundleArgs, out io.Writer) (head string, size int64, empty bool, err error) {
+type pullStreamResult struct {
+	Head    string
+	Size    int64
+	Empty   bool
+	ErrCode string
+	ErrMsg  string
+}
+
+func pullAuditEntry(sessionID, wallLvl, wallDrv, prefix string, res pullStreamResult, transportErr error) AuditEntry {
+	event := "pull"
+	detail := fmt.Sprintf("empty=%t size=%d", res.Empty, res.Size)
+	if res.Head != "" {
+		detail += " head=" + res.Head[:min(len(res.Head), 12)]
+	}
+	if res.ErrCode != "" || transportErr != nil {
+		event = "pull_failed"
+		code := res.ErrCode
+		if code == "" {
+			code = "error"
+		}
+		detail = "code=" + api.CleanText(code, 64)
+		if res.ErrMsg != "" {
+			detail += " " + api.CleanText(res.ErrMsg, 200)
+		} else if transportErr != nil {
+			detail += " " + api.CleanText(transportErr.Error(), 200)
+		}
+	}
+	if prefix != "" {
+		detail = prefix + " " + detail
+	}
+	return AuditEntry{
+		Event:   event,
+		Session: sessionID,
+		Wall:    wallLvl,
+		Driver:  wallDrv,
+		Detail:  detail,
+	}
+}
+
+func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manifest, req api.PullBundleArgs, out io.Writer) (pullStreamResult, error) {
+	failHeader := func(err error) (pullStreamResult, error) {
+		pe := protoErrFrom(err, "error", "Try pulling again.")
+		_ = writePullBundleErr(out, pe)
+		return pullStreamResult{ErrCode: pe.Code, ErrMsg: pe.Message}, nil
+	}
 	maxBytes := req.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = host.DefaultPullMaxBytes
 	}
 	workDir, seedHead, err := host.ResolvePullGuestRepo(m, req.Repo)
 	if err != nil {
-		return "", 0, false, writePullBundleErr(out, err)
+		return failHeader(err)
 	}
 	base := trustedPullBase(seedHead, req)
 	st, err := sess.Open(ctx, link.KindBundle, guest.BundleHeader{
@@ -250,18 +317,43 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 		ProbeOnly:    req.ProbeOnly,
 	})
 	if err != nil {
-		return "", 0, false, writePullBundleErr(out, host.UserError("session_gone", "could not open guest bundle stream: "+err.Error(), "Check the session status with ls."))
+		return failHeader(host.UserError("session_gone", "could not open guest bundle stream: "+err.Error(), "Check the session status with ls."))
 	}
 	defer st.Close()
+
+	var writeDeadliner interface{ SetWriteDeadline(time.Time) error }
+	if wd, ok := out.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		writeDeadliner = wd
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = st.SetDeadline(dl)
+		if writeDeadliner != nil {
+			_ = writeDeadliner.SetWriteDeadline(dl)
+			defer func() { _ = writeDeadliner.SetWriteDeadline(time.Time{}) }()
+		}
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = st.Close()
+		if writeDeadliner != nil {
+			_ = writeDeadliner.SetWriteDeadline(time.Now())
+		}
+	})
+	defer stopCancel()
 
 	br := bufio.NewReaderSize(st, 64<<10)
 	line, err := readBoundedLine(br, maxBundleHdrBytes)
 	if err != nil {
-		return "", 0, false, writePullBundleErr(out, host.UserError("protocol", "guest closed before sending bundle header", "Try pulling again."))
+		if ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			if writeDeadliner != nil {
+				_ = writeDeadliner.SetWriteDeadline(time.Now().Add(time.Second))
+			}
+			return failHeader(host.UserError("timeout", "pull bundle timed out waiting for guest header", "Try pulling again."))
+		}
+		return failHeader(host.UserError("protocol", "guest closed before sending bundle header", "Try pulling again."))
 	}
 	var hdr api.PullBundleHeader
 	if err := json.Unmarshal(line, &hdr); err != nil {
-		return "", 0, false, writePullBundleErr(out, host.UserError("protocol", "guest sent an invalid bundle header", "Update the host helper."))
+		return failHeader(host.UserError("protocol", "guest sent an invalid bundle header", "Update the host helper."))
 	}
 	if hdr.Error != nil {
 		cleanErr := cleanGuestError(&proto.Error{
@@ -269,40 +361,40 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 			Message: hdr.Error.Message,
 			Hint:    hdr.Error.Hint,
 		}, "git", "bundle pull failed inside the sandbox", "Check the repository in the session.")
-		return "", 0, false, writePullBundleErr(out, cleanErr)
+		return failHeader(cleanErr)
 	}
 	cleanHdr, perr := sanitizeGuestBundleHeader(hdr, maxBytes, req.ProbeOnly)
 	if perr != nil {
-		return "", 0, false, writePullBundleErr(out, perr)
+		return failHeader(perr)
 	}
 	b, err := json.Marshal(cleanHdr)
 	if err != nil {
-		return "", 0, false, fmt.Errorf("encode bundle header: %w", err)
+		return pullStreamResult{Head: cleanHdr.Head, ErrCode: "encode_failed", ErrMsg: err.Error()}, fmt.Errorf("encode bundle header: %w", err)
 	}
 	if _, err := out.Write(append(b, '\n')); err != nil {
-		return "", 0, false, fmt.Errorf("write bundle header: %w", err)
+		return pullStreamResult{Head: cleanHdr.Head, ErrCode: "write_failed", ErrMsg: err.Error()}, fmt.Errorf("write bundle header: %w", err)
 	}
 	if cleanHdr.Empty || req.ProbeOnly {
-		return cleanHdr.Head, 0, cleanHdr.Empty, nil
+		return pullStreamResult{Head: cleanHdr.Head, Empty: cleanHdr.Empty}, nil
 	}
 	n, err := io.Copy(out, io.LimitReader(br, cleanHdr.Size))
 	if err != nil {
-		return cleanHdr.Head, n, false, fmt.Errorf("stream bundle bytes: %w", err)
+		return pullStreamResult{Head: cleanHdr.Head, Size: n, ErrCode: "stream_failed", ErrMsg: err.Error()}, fmt.Errorf("stream bundle bytes: %w", err)
 	}
 	if n != cleanHdr.Size {
-		return cleanHdr.Head, n, false, fmt.Errorf("truncated guest bundle: got %d of %d bytes", n, cleanHdr.Size)
+		return pullStreamResult{Head: cleanHdr.Head, Size: n, ErrCode: "truncated", ErrMsg: fmt.Sprintf("got %d of %d bytes", n, cleanHdr.Size)}, fmt.Errorf("truncated guest bundle: got %d of %d bytes", n, cleanHdr.Size)
 	}
-	return cleanHdr.Head, n, false, nil
+	return pullStreamResult{Head: cleanHdr.Head, Size: n}, nil
 }
 
 func trustedPullBase(seedHead string, req api.PullBundleArgs) string {
 	if req.Full {
 		return ""
 	}
-	if req.Base != "" && isValidGitOID(req.Base) {
+	if req.Base != "" && api.IsValidGitOID(req.Base) {
 		return req.Base
 	}
-	if isValidGitOID(seedHead) {
+	if api.IsValidGitOID(seedHead) {
 		return seedHead
 	}
 	return ""
@@ -316,14 +408,14 @@ func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64, probeOn
 			Hint:    "Check the repository in the session.",
 		}
 	}
-	if hdr.Head != "" && !isValidGitOID(hdr.Head) {
+	if hdr.Head != "" && !api.IsValidGitOID(hdr.Head) {
 		return api.PullBundleHeader{}, &proto.Error{
 			Code:    "protocol",
 			Message: "guest sent an invalid commit ID",
 			Hint:    "Check the repository in the session.",
 		}
 	}
-	if hdr.CommitHead != "" && !isValidGitOID(hdr.CommitHead) {
+	if hdr.CommitHead != "" && !api.IsValidGitOID(hdr.CommitHead) {
 		return api.PullBundleHeader{}, &proto.Error{
 			Code:    "protocol",
 			Message: "guest sent an invalid commit head ID",
@@ -379,6 +471,14 @@ func isSafeBundleRef(ref string) bool {
 	if !strings.HasPrefix(ref, "refs/") || len(ref) > 256 {
 		return false
 	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	if api.CleanText(ref, 256) != ref {
+		return false
+	}
 	if strings.Contains(ref, "..") || strings.ContainsAny(ref, " \t\r\n\x00~^:?*[\\") {
 		return false
 	}
@@ -402,12 +502,16 @@ func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
-func writePullBundleErr(out io.Writer, err error) error {
-	pe := &proto.Error{Code: "error", Message: err.Error(), Hint: "Try pulling again."}
+func protoErrFrom(err error, fallbackCode, fallbackHint string) *proto.Error {
 	var existing *proto.Error
 	if errors.As(err, &existing) && existing != nil {
-		pe = existing
+		return existing
 	}
+	return &proto.Error{Code: fallbackCode, Message: err.Error(), Hint: fallbackHint}
+}
+
+func writePullBundleErr(out io.Writer, err error) error {
+	pe := protoErrFrom(err, "error", "Try pulling again.")
 	hdr := api.PullBundleHeader{
 		Error: &struct {
 			Code    string `json:"code"`
@@ -418,17 +522,4 @@ func writePullBundleErr(out io.Writer, err error) error {
 	b, _ := json.Marshal(hdr)
 	_, _ = out.Write(append(b, '\n'))
 	return nil
-}
-
-func isValidGitOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return false
-		}
-	}
-	return true
 }

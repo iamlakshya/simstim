@@ -304,19 +304,6 @@ func writeBundleErr(w io.Writer, code, msg, hint string) {
 	})
 }
 
-func isValidGitOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return false
-		}
-	}
-	return true
-}
-
 func formatBundleBytes(n int64) string {
 	switch {
 	case n >= 1<<30:
