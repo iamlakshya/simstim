@@ -117,6 +117,10 @@ func (e *Engine) DeleteSession(ctx context.Context, req DeleteSessionRequest) (D
 
 func (e *Engine) cleanupDeletedSessionSideEffects(ctx context.Context, hostName, sessionID string) {
 	_ = e.store.ForgetFolderSessionsByID(hostName, sessionID)
+	e.stopSessionSync(ctx, hostName, sessionID)
+}
+
+func (e *Engine) stopSessionSync(ctx context.Context, hostName, sessionID string) {
 	if dir := e.store.StateDir(); dir != "" {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()

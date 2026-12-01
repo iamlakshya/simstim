@@ -2,13 +2,12 @@ package cli
 
 import (
 	"context"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/schema"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func stopCmd() *cobra.Command {
@@ -27,53 +26,24 @@ func stopCmd() *cobra.Command {
 			"  " + brand.Name + " stop my-vps/auth-fix --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				stopCtx := ctx
-				if keepMemory {
-					var cancel context.CancelFunc
-					stopCtx, cancel = context.WithTimeout(ctx, 120*time.Second)
-					defer cancel()
-				}
-				res, err := conn.StopWith(stopCtx, client.StopArgs{ID: s.ID, KeepMemory: keepMemory})
+			a, err := resolveAddress(cmd, args[0], false)
+			if err != nil {
+				return err
+			}
+			return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
+				res, err := appFromContext(ctx).engine.StopSession(withHookCommand(ctx, cmd), engine.StopSessionRequest{
+					Host:       &f.host,
+					Conn:       f.conn,
+					Target:     f.s,
+					KeepMemory: keepMemory,
+				})
 				if err != nil {
 					return err
 				}
-				stopSessionSync(ctx, h.Name, s.ID)
-				for _, ss := range res.Sessions {
-					stopSessionSync(ctx, h.Name, ss.ID)
-				}
-				stopReason := ""
-				switch {
-				case res.AlreadyStopped && res.MemoryKept:
-					stopReason = "already stopped (memory kept)"
-				case res.AlreadyStopped:
-					stopReason = "already stopped"
-				case res.MemoryDiscarded:
-					stopReason = "memory discarded"
-				case res.MemoryKept:
-					stopReason = "memory kept"
-				}
-				fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
-					Event:   client.LaptopHookStop,
-					Host:    h.Name,
-					Session: client.HookSession(res.Session),
-					Reason:  stopReason,
-				})
-				for _, ss := range res.Sessions {
-					if ss.ID == res.Session.ID {
-						continue
-					}
-					fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
-						Event:   client.LaptopHookStop,
-						Host:    h.Name,
-						Session: client.HookSession(ss),
-						Reason:  stopReason,
-					})
-				}
 				if asJSON {
-					return printStopJSON(cmd, h.Name, res)
+					return printJSONCmd(cmd, res.ToSchema())
 				}
-				printStopText(cmd, h.Name, res)
+				printStopText(cmd, res.Host.Name, &res.Result)
 				return nil
 			})
 		},
@@ -83,45 +53,38 @@ func stopCmd() *cobra.Command {
 	return cmd
 }
 
-func printStopJSON(cmd *cobra.Command, hostName string, res *client.StopResult) error {
-	obj := sessionObject(hostName, res.Session)
-	if len(res.Sessions) > 1 {
-		list := make([]schema.SessionItem, 0, len(res.Sessions))
-		for _, ss := range res.Sessions {
-			list = append(list, mapSessionItem(hostName, ss))
-		}
-		obj.Sessions = list
+func stopSessionLabel(s client.Session) string {
+	id := shown(s.ID)
+	if name := shown(s.Name); name != "" && name != id {
+		return name + " (" + id + ")"
 	}
-	return printJSONCmd(cmd, obj)
+	return shown(nameOf(s))
 }
 
 func printStopText(cmd *cobra.Command, hostName string, res *client.StopResult) {
-	d := client.CleanSession(res.Session)
+	label := stopSessionLabel(res.Session)
+	host := shown(hostName)
+	resumeCmd := sessionCommand(hostName, res.Session.ID, "resume")
 	switch {
 	case res.AlreadyStopped && res.MemoryKept:
-		say(cmd, "%s (%s) on %s is already stopped (memory kept).\n", d.Name, d.ID, hostName)
+		say(cmd, "%s on %s is already stopped (memory kept).\n", label, host)
 	case res.AlreadyStopped:
-		say(cmd, "%s (%s) on %s is already stopped.\n", d.Name, d.ID, hostName)
+		say(cmd, "%s on %s is already stopped.\n", label, host)
 	case res.MemoryDiscarded:
-		say(cmd, "Discarded saved memory for %s (%s) on %s. Resume it with %s resume %s.\n",
-			d.Name, d.ID, hostName, brand.Name, client.CommandTarget(hostName, res.Session.ID))
+		say(cmd, "Discarded saved memory for %s on %s. Resume it with %s.\n", label, host, resumeCmd)
 	case len(res.Sessions) > 1:
-		primary := client.CleanSession(res.Sessions[0])
 		if res.MemoryKept {
-			say(cmd, "Stopped sandbox on %s with memory kept (%d sessions):\n", shown(hostName), len(res.Sessions))
+			say(cmd, "Stopped sandbox on %s with memory kept (%d sessions):\n", host, len(res.Sessions))
 		} else {
-			say(cmd, "Stopped sandbox on %s (%d sessions):\n", shown(hostName), len(res.Sessions))
+			say(cmd, "Stopped sandbox on %s (%d sessions):\n", host, len(res.Sessions))
 		}
 		for _, ss := range res.Sessions {
-			cs := client.CleanSession(ss)
-			say(cmd, "  %s (%s)\n", cs.Name, cs.ID)
+			say(cmd, "  %s\n", stopSessionLabel(ss))
 		}
-		say(cmd, "Resume it with %s resume %s.\n", brand.Name, client.CommandTarget(hostName, primary.ID))
+		say(cmd, "Resume it with %s.\n", sessionCommand(hostName, res.Sessions[0].ID, "resume"))
 	case res.MemoryKept:
-		say(cmd, "Stopped %s (%s) on %s with memory kept. Resume it with %s resume %s.\n",
-			d.Name, d.ID, hostName, brand.Name, client.CommandTarget(hostName, res.Session.ID))
+		say(cmd, "Stopped %s on %s with memory kept. Resume it with %s.\n", label, host, resumeCmd)
 	default:
-		say(cmd, "Stopped %s (%s) on %s. Resume it with %s resume %s.\n",
-			d.Name, d.ID, hostName, brand.Name, client.CommandTarget(hostName, res.Session.ID))
+		say(cmd, "Stopped %s on %s. Resume it with %s.\n", label, host, resumeCmd)
 	}
 }

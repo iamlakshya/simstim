@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -141,15 +140,4 @@ func resolveSessionRemoteHome(s client.Session) string {
 		return s.Wall.GuestHome
 	}
 	return ""
-}
-
-// stopSessionSync stops any managed Mutagen sync for (hostName, sessionID).
-// It is a fast no-op when the session was not started with --sync.
-func stopSessionSync(ctx context.Context, hostName, sessionID string) {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
-	if err := mutagen.StopForSession(sctx, client.StoreFromContext(ctx).StateDir(), hostName, sessionID); err != nil {
-		fmt.Fprintf(ioFrom(ctx).ErrOut, "Warning: could not stop live sync for %s/%s: %s\n",
-			shownShort(hostName), shownShort(sessionID), client.CleanLine(err.Error()))
-	}
 }

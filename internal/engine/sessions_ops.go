@@ -36,10 +36,6 @@ type sessionSender interface {
 	SendText(ctx context.Context, id, text string, enter bool) error
 }
 
-type sessionStopper interface {
-	Stop(ctx context.Context, id string) (*client.StopResult, error)
-}
-
 type sessionPolicyLister interface {
 	PolicyList(ctx context.Context, id string) (api.PolicySnapshot, error)
 }
@@ -157,30 +153,6 @@ type SendSessionResult struct {
 // ToSchema projects r into the stable schema.Session shape.
 func (r SendSessionResult) ToSchema() schema.Session {
 	return MapSession(r.Host.Name, r.Session)
-}
-
-// StopSessionRequest stops one session while keeping its files and history.
-type StopSessionRequest struct {
-	Session string
-}
-
-// StopSessionResult is returned by Engine.StopSession.
-type StopSessionResult struct {
-	Host   client.Host
-	Result client.StopResult
-}
-
-// ToSchema projects r into the stable schema.Session shape.
-func (r StopSessionResult) ToSchema() schema.Session {
-	obj := MapSession(r.Host.Name, r.Result.Session)
-	if len(r.Result.Sessions) > 1 {
-		list := make([]schema.SessionItem, 0, len(r.Result.Sessions))
-		for _, ss := range r.Result.Sessions {
-			list = append(list, MapSessionItem(r.Host.Name, ss))
-		}
-		obj.Sessions = list
-	}
-	return obj
 }
 
 // ListHosts loads all saved hosts from the Engine's Store.
@@ -422,30 +394,4 @@ func (e *Engine) SendSession(ctx context.Context, req SendSessionRequest) (SendS
 		return SendSessionResult{}, FromError(err)
 	}
 	return SendSessionResult{Host: opened.host, Session: reached}, nil
-}
-
-// StopSession stops one session on its host while keeping its files and history.
-func (e *Engine) StopSession(ctx context.Context, req StopSessionRequest) (StopSessionResult, error) {
-	opened, err := e.openSession(ctx, req.Session, true)
-	if err != nil {
-		return StopSessionResult{}, err
-	}
-	defer opened.conn.Close()
-
-	stopper, ok := opened.conn.(sessionStopper)
-	if !ok {
-		return StopSessionResult{}, &Error{
-			Code:    "unsupported",
-			Kind:    client.KindFailed,
-			Message: "host connection does not support stopping sessions",
-			Try:     Try{Text: "Run against a live host helper connection."},
-		}
-	}
-	sctx, cancel := context.WithTimeout(ctx, defaultOpTimeout)
-	defer cancel()
-	res, err := stopper.Stop(sctx, opened.session.ID)
-	if err != nil {
-		return StopSessionResult{}, FromError(err)
-	}
-	return StopSessionResult{Host: opened.host, Result: *res}, nil
 }
