@@ -224,7 +224,7 @@ func (h *Holder) wrote(path, reason string) api.DebugFile {
 		size = st.Size()
 	}
 	if tr := h.dbg.tr.Load(); tr != nil && reason != "" {
-		tr.f.Add(diag.Record{T: diag.Now(), Cat: diag.CatRuntime, Ev: diag.EvSave, File: filepath.Base(path), Reason: reason, N: int(size)})
+		addTraceRecord(tr, diag.Record{T: diag.Now(), Cat: diag.CatRuntime, Ev: diag.EvSave, File: filepath.Base(path), Reason: reason, N: int(size)})
 	}
 	h.log.Info("debug file written", "file", filepath.Base(path), "size", size)
 	return api.DebugFile{Path: homeRel(path, ""), Size: size}

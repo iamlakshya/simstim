@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -14,11 +15,81 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+type stopReq struct {
+	reason string
+	system bool
+}
+
+// holderLifecycle owns the holder's stop coordination, status ticker, and
+// shadow-terminal PTY writer so shutdown stops and joins every goroutine cleanly.
+type holderLifecycle struct {
+	stopCh      chan stopReq
+	stopOnce    sync.Once
+	stopRunOnce sync.Once
+	doneCh      chan struct{}
+	tickDone    chan struct{}
+	ptyOutStop  chan struct{}
+	ptyOutWG    sync.WaitGroup
+}
+
+// ptyOutQueue absorbs bursts of shadow-terminal query replies (DA, OSC colors,
+// cursor reports) without stalling the VT child reader when the agent reads slowly.
+const ptyOutQueue = 256
+
 // HolderTickInterval controls how often Holder.tick refreshes status. Tests may shorten it.
 var HolderTickInterval = time.Second
 
+// requestStop initiates holder shutdown once, routing through RunHolder when
+// active so RunHolder runs deferred cleanup and returns without os.Exit.
+func (h *Holder) requestStop(reason string, system bool) {
+	h.life.stopOnce.Do(func() {
+		if h.life.stopCh != nil {
+			select {
+			case h.life.stopCh <- stopReq{reason: reason, system: system}:
+			default:
+			}
+			return
+		}
+		go h.stop(reason, system)
+	})
+}
+
+func (h *Holder) queueWatchEvent(ev api.WatchEvent) {
+	h.pendingWatch = append(h.pendingWatch, ev)
+}
+
+func (h *Holder) takeWatchEvents() []api.WatchEvent {
+	if len(h.pendingWatch) == 0 {
+		return nil
+	}
+	evs := h.pendingWatch
+	h.pendingWatch = nil
+	return evs
+}
+
+func recordWatchEvents(evs []api.WatchEvent) {
+	for _, ev := range evs {
+		RecordWatchEvent(ev)
+	}
+}
+
+func (h *Holder) abortStartedAgent(ptmx *os.File, cmd *exec.Cmd) {
+	h.closeSetupReaders()
+	if ptmx != nil {
+		_ = ptmx.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+}
+
 // tick updates the status and saves the manifest when it changed.
 func (h *Holder) tick() {
+	if h.life.tickDone != nil {
+		defer close(h.life.tickDone)
+	}
 	interval := HolderTickInterval
 	if interval <= 0 {
 		interval = time.Second
@@ -26,74 +97,93 @@ func (h *Holder) tick() {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	last := time.Now()
-	for range t.C {
-		last = h.noteTick(last)
-		h.step()
+	for {
+		select {
+		case <-h.life.doneCh:
+			return
+		case <-t.C:
+			last = h.noteTick(last)
+			h.step()
+		}
 	}
 }
 
-// kill stops the agent's whole process group, then the holder.
 // stop ends the agent's process group, then the holder. When system is true,
 // the session is recorded as stopped with the host, not as ended, so restore
 // brings it back after a restart.
 func (h *Holder) stop(reason string, system bool) {
-	h.closeAlerts()
-	h.mu.Lock()
-	exited := h.exited
-	h.stopping = system
-	h.killed = !system
-	h.mu.Unlock()
-	if !exited && h.cmd != nil && h.cmd.Process != nil {
-		pid := h.cmd.Process.Pid
-		if h.guest != nil && h.guest.holderUID > 0 && h.ptmx != nil {
-			// When holder dropped to uid 900 after starting agent as uid 1000,
-			// closing the PTY master makes the kernel deliver SIGHUP across UIDs.
-			_ = h.ptmx.Close()
+	h.life.stopRunOnce.Do(func() {
+		if h.life.doneCh != nil {
+			close(h.life.doneCh)
 		}
-		_ = syscall.Kill(-pid, syscall.SIGHUP)
-		if h.exitedCh != nil {
-			timer := time.NewTimer(3 * time.Second)
-			select {
-			case <-h.exitedCh:
-				exited = true
-			case <-timer.C:
+		if h.life.tickDone != nil {
+			<-h.life.tickDone
+		}
+		h.closeAlerts()
+		h.mu.Lock()
+		exited := h.exited
+		h.stopping = system
+		h.killed = !system
+		h.mu.Unlock()
+		if !exited && h.cmd != nil && h.cmd.Process != nil {
+			pid := h.cmd.Process.Pid
+			if h.guest != nil && h.guest.holderUID > 0 && h.ptmx != nil {
+				// When holder dropped to uid 900 after starting agent as uid 1000,
+				// closing the PTY master makes the kernel deliver SIGHUP across UIDs.
+				_ = h.ptmx.Close()
 			}
-			timer.Stop()
-		} else {
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) {
-				h.mu.Lock()
-				exited = h.exited
-				h.mu.Unlock()
-				if exited {
-					break
+			_ = syscall.Kill(-pid, syscall.SIGHUP)
+			if h.exitedCh != nil {
+				timer := time.NewTimer(3 * time.Second)
+				select {
+				case <-h.exitedCh:
+					exited = true
+				case <-timer.C:
 				}
-				time.Sleep(10 * time.Millisecond)
+				timer.Stop()
+			} else {
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) {
+					h.mu.Lock()
+					exited = h.exited
+					h.mu.Unlock()
+					if exited {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if !exited {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				time.Sleep(100 * time.Millisecond)
 			}
 		}
-		if !exited {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			time.Sleep(100 * time.Millisecond)
+		if h.vt != nil {
+			_ = h.vt.Close()
 		}
-	}
-	if h.vt != nil {
-		_ = h.vt.Close()
-	}
-	h.log.Info("holder exiting", "reason", reason)
-	h.endAllDebug()
-	h.mu.Lock()
-	switch {
-	case system:
-		h.m.Status.Reason, h.m.Status.Source = reason, "system"
-	case !api.StatusEnded(h.m.Status.State, h.m.Status.Source):
-		h.m.Status = Status{State: StateExited, Since: time.Now().UTC(), Reason: reason}
-	}
-	m := *h.m
-	h.mu.Unlock()
-	_ = h.save(&m, true)
-	h.closeGuestEvents()
-	h.closeSockets()
-	os.Exit(0)
+		if h.life.ptyOutStop != nil {
+			close(h.life.ptyOutStop)
+			h.life.ptyOutWG.Wait()
+		}
+		h.waitOOMSnapshots()
+		if h.log != nil {
+			h.log.Info("holder exiting", "reason", reason)
+		}
+		h.endAllDebug()
+		h.mu.Lock()
+		if h.m != nil {
+			switch {
+			case system:
+				h.m.Status.Reason, h.m.Status.Source = reason, "system"
+			case !api.StatusEnded(h.m.Status.State, h.m.Status.Source):
+				h.m.Status = Status{State: StateExited, Since: time.Now().UTC(), Reason: reason}
+			}
+		}
+		h.mu.Unlock()
+		_ = h.save(nil, true)
+		h.closeGuestEvents()
+		h.closeSockets()
+	})
 }
 
 // errEnding is the error of a rename while the holder makes its last save.
@@ -126,11 +216,11 @@ func (h *Holder) rename(name string) error {
 	return nil
 }
 
-// save writes m, a copy of the manifest, unless the holder has made its
-// last save. After that, Delete may remove the session's folder at any
-// moment, and a late save would bring it back. It refreshes m.Name from
-// h.m under saveMu so a tick snapshot taken before a rename never puts the
-// old name back on disk.
+// save writes the current manifest unless the holder has made its last save.
+// After that, Delete may remove the session's folder at any moment, and a late
+// save would bring it back. Capturing h.m inside saveMu preserves monotonic
+// state order so a delayed tick snapshot can never overwrite an exited state or
+// a saved rename.
 func (h *Holder) save(m *Manifest, last bool) error {
 	h.saveMu.Lock()
 	defer h.saveMu.Unlock()
@@ -138,17 +228,25 @@ func (h *Holder) save(m *Manifest, last bool) error {
 		return nil
 	}
 	h.mu.Lock()
-	m.Name = h.m.Name
+	var cp Manifest
+	switch {
+	case h.m != nil:
+		cp = *h.m
+	case m != nil:
+		cp = *m
+	default:
+		h.mu.Unlock()
+		return nil
+	}
 	h.mu.Unlock()
 	h.closed = last
 	if h.isGuest() {
 		// Never write the environment (which may include exposed secrets) to
 		// the guest manifest file (decision 0032).
-		cp := *m
 		cp.Env = nil
 		return cp.SaveTo(h.guest.manifestPath)
 	}
-	return m.Save()
+	return cp.Save()
 }
 
 // ownUnit returns the systemd unit this holder runs in, when it is the unit
@@ -178,27 +276,11 @@ var cgroupRoot = "/sys/fs/cgroup"
 // launchHolder started for session id. Without one, it is 0: another
 // program's cgroup counts kills that are not the session's.
 func readOOMKills(id string) int64 {
-	b, err := os.ReadFile(filepath.Join(procRoot, "self", "cgroup"))
-	if err != nil {
+	dir := unitCgroupDir(id)
+	if dir == "" {
 		return 0
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		rest, ok := strings.CutPrefix(line, "0::")
-		if !ok || filepath.Base(rest) != UnitName(id) {
-			continue
-		}
-		ev, err := os.ReadFile(filepath.Join(cgroupRoot, rest, "memory.events")) //nolint:gosec // G703: rest is the kernel's own cgroup path, from /proc/self/cgroup
-		if err != nil {
-			return 0
-		}
-		for _, l := range strings.Split(string(ev), "\n") {
-			if v, ok := strings.CutPrefix(l, "oom_kill "); ok {
-				n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-				return n
-			}
-		}
-	}
-	return 0
+	return readKeyed(filepath.Join(dir, "memory.events"))["oom_kill"]
 }
 
 func envValue(env []string, key string) string {
@@ -316,12 +398,12 @@ func (h *Holder) startVT() {
 			return
 		}
 	}
-	h.ptyOut = make(chan []byte, 256)
-	go func() {
-		for b := range h.ptyOut {
-			_, _ = h.ptmx.Write(b)
-		}
-	}()
+	h.startVTWith(path)
+}
+
+func (h *Holder) startVTWith(path string) {
+	ptyOut := make(chan []byte, ptyOutQueue)
+	ptyOutStop := make(chan struct{})
 	h.mu.Lock()
 	cols, rows := h.m.Term.Cols, h.m.Term.Rows
 	tp, tpv := envValue(h.m.Env, "TERM_PROGRAM"), envValue(h.m.Env, "TERM_PROGRAM_VERSION")
@@ -336,16 +418,38 @@ func (h *Holder) startVT() {
 		},
 		OnWrite: func(p []byte) {
 			select {
-			case h.ptyOut <- append([]byte(nil), p...):
-			default: // the agent is not reading its input; drop the reply
+			case <-ptyOutStop:
+			default:
+				select {
+				case ptyOut <- append([]byte(nil), p...):
+				case <-ptyOutStop:
+				default: // the agent is not reading its input; drop the reply
+				}
 			}
 		},
 		Log: h.log,
 	})
 	if err != nil {
+		close(ptyOutStop)
 		h.log.Warn("shadow terminal did not start", "err", err)
 		return
 	}
+	h.ptyOut = ptyOut
+	h.life.ptyOutStop = ptyOutStop
+	h.life.ptyOutWG.Add(1)
+	go func() {
+		defer h.life.ptyOutWG.Done()
+		for {
+			select {
+			case <-ptyOutStop:
+				return
+			case b := <-ptyOut:
+				if h.ptmx != nil {
+					_, _ = h.ptmx.Write(b)
+				}
+			}
+		}
+	}()
 	if tp != "" {
 		if err := vt.SetProfile(VTProfile{XTVersion: strings.TrimSpace(tp + " " + tpv)}); err != nil {
 			h.log.Warn("shadow terminal profile was refused", "err", err)

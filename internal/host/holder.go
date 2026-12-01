@@ -29,33 +29,6 @@ import (
 // RingSize is how much raw output each session keeps for replay.
 const RingSize = 8 << 20
 
-// clientQueue is how many output frames may wait for a slow client
-// before it is dropped. A dropped client reconnects and catches up by offset.
-const clientQueue = 4096
-
-type outFrame struct {
-	t proto.Type
-	p []byte
-}
-
-type hclient struct {
-	conn     net.Conn
-	w        *proto.Writer
-	out      chan outFrame
-	attached bool
-	once     sync.Once
-	done     chan struct{}
-	tr       clientTrace // the debug trace of this attach (holder_trace.go)
-	access   access      // what this connection may do (holder_peer.go)
-}
-
-func (c *hclient) close() {
-	c.once.Do(func() {
-		close(c.done)
-		c.conn.Close()
-	})
-}
-
 // Holder owns one session: its PTY, output ring, socket and manifest.
 type Holder struct {
 	id   string
@@ -127,6 +100,11 @@ type Holder struct {
 	// guest is non-nil when the holder runs inside a wall under guest init.
 	guest *guestConfig
 	setup holderSetup
+	// Tracked socket connections, OOM snapshot tasks, lifecycle, and deferred watch events.
+	conns        holderConns
+	oomTasks     holderOOMTasks
+	life         holderLifecycle
+	pendingWatch []api.WatchEvent
 }
 
 // RunHolder runs the holder for session id until the session is killed.
@@ -151,6 +129,10 @@ func RunHolder(id string) error {
 		exitedCh: make(chan struct{}),
 		readDone: make(chan struct{}),
 		guest:    g,
+		life: holderLifecycle{
+			stopCh: make(chan stopReq, 1),
+			doneCh: make(chan struct{}),
+		},
 	}
 	h.dbg.lines = lines
 	// A holder that starts again, as after a reboot, starts with debug off.
@@ -160,6 +142,7 @@ func RunHolder(id string) error {
 	if err := h.listen(); err != nil {
 		h.log.Error("listen failed", "err", err)
 		h.emitGuestStart(err)
+		h.closeGuestEvents()
 		return err
 	}
 	h.secretsBeforeStart(restored)
@@ -179,7 +162,8 @@ func RunHolder(id string) error {
 		}
 		h.m.Status = Status{State: StateErrored, Since: time.Now().UTC(), ExitCode: &code, Reason: reason}
 		h.mu.Unlock()
-		_ = h.save(h.m, true)
+		_ = h.save(nil, true)
+		h.closeGuestEvents()
 		h.closeSockets()
 		return err
 	}
@@ -191,14 +175,19 @@ func RunHolder(id string) error {
 	h.startSetupWatch()
 	go h.readLoop()
 	go h.waitLoop()
+	h.life.tickDone = make(chan struct{})
 	go h.tick()
 
-	s := <-sig
-	h.log.Info("stopping on a signal", "signal", s.String())
-	// A signal means the system (or the user's manager) is stopping the
-	// session, for example at shutdown. The agent did not end by itself, so the
-	// session stays eligible for restore after the restart.
-	h.stop("stopped with the host", true)
+	select {
+	case s := <-sig:
+		h.log.Info("stopping on a signal", "signal", s.String())
+		// A signal means the system (or the user's manager) is stopping the
+		// session, for example at shutdown. The agent did not end by itself,
+		// so the session stays eligible for restore after the restart.
+		h.stop("stopped with the host", true)
+	case req := <-h.life.stopCh:
+		h.stop(req.reason, req.system)
+	}
 	return nil
 }
 
@@ -234,11 +223,12 @@ func (h *Holder) start() error {
 	}
 	cmd = startedCmd
 	cmd.Env = nil
-	placeGuestAgentInCgroup(cmd.Process.Pid, h.guest)
+	if err := placeGuestAgentInCgroup(cmd.Process.Pid, h.guest); err != nil {
+		h.abortStartedAgent(ptmx, cmd)
+		return fmt.Errorf("place guest agent in cgroup: %w", err)
+	}
 	if err := dropHolderPrivileges(h.guest); err != nil {
-		h.closeSetupReaders()
-		_ = ptmx.Close()
-		_ = cmd.Process.Kill()
+		h.abortStartedAgent(ptmx, cmd)
 		return fmt.Errorf("drop holder privileges: %w", err)
 	}
 	h.ptmx = ptmx
@@ -317,6 +307,14 @@ func (h *Holder) output(data []byte) {
 		case c.out <- outFrame{proto.TOutput, payload}:
 		default:
 			h.log.Warn("client too slow, dropping it")
+			c.attached = false
+			delete(h.clients, c)
+			if h.leader == c {
+				h.leader = nil
+			}
+			if h.vt != nil && !h.anyAttached() {
+				h.vt.AnswerQueries(true)
+			}
 			go c.close()
 		}
 	}
@@ -395,8 +393,10 @@ func (h *Holder) waitLoop() {
 	}
 	// Save a copy: other goroutines change the manifest under the lock.
 	everAttached, wasKilled := h.everAttached, h.killed
+	watchEvs := h.takeWatchEvents()
 	m := *h.m
 	h.mu.Unlock()
+	recordWatchEvents(watchEvs)
 	h.emitGuestEnded(ended)
 	_ = h.save(&m, false)
 	h.recordHolderEndedEvent(m, wasKilled, &code, ended.Signal, ended.OOM)
@@ -424,12 +424,14 @@ func (h *Holder) step() {
 	dirty := h.dirty
 	h.dirty = false
 	reaped := h.reaped
+	watchEvs := h.takeWatchEvents()
 	var snapshot Manifest
 	if dirty {
 		snapshot = *h.m
 	}
 	h.mu.Unlock()
 	lt.tick()
+	recordWatchEvents(watchEvs)
 	if !reaped && !h.isGuest() && h.mem.dir != "" && h.id != "" {
 		h.res.Record(h.id, h.mem.dir, mem.current, time.Now())
 	}

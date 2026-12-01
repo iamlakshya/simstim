@@ -122,12 +122,13 @@ func readEventsFile(path, sessionID string) ([]api.WatchEvent, error) {
 	return out, nil
 }
 
-// recordHolderStateEvent records a state_changed event for an unwalled holder.
+// recordHolderStateEvent queues a state_changed event for an unwalled holder.
+// Caller holds h.mu; the event is flushed outside h.mu.
 func (h *Holder) recordHolderStateEvent(prev, next, reason string) {
 	if h.isGuest() || prev == next {
 		return
 	}
-	RecordWatchEvent(api.WatchEvent{
+	h.queueWatchEvent(api.WatchEvent{
 		Event:   api.EventStateChanged,
 		Session: h.id,
 		Name:    h.m.Name,
@@ -138,8 +139,8 @@ func (h *Holder) recordHolderStateEvent(prev, next, reason string) {
 	})
 }
 
-// recordHolderAlertEvent records needs_input, turn_done or oom for an unwalled
-// holder. Caller holds h.mu.
+// recordHolderAlertEvent queues needs_input, turn_done or oom for an unwalled
+// holder. Caller holds h.mu; the event is flushed outside h.mu.
 func (h *Holder) recordHolderAlertEvent(kind, detail string, code *int, sig string, oom bool, turn time.Duration) {
 	if h.isGuest() {
 		return
@@ -162,7 +163,7 @@ func (h *Holder) recordHolderAlertEvent(kind, detail string, code *int, sig stri
 			ev.Reason = "oom"
 		}
 	}
-	RecordWatchEvent(ev)
+	h.queueWatchEvent(ev)
 }
 
 // recordHolderEndedEvent records ended for an unwalled holder after its final

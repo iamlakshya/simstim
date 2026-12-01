@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"net"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -14,6 +15,87 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
+// clientQueue is how many output frames may wait for a slow client
+// before it is dropped. A dropped client reconnects and catches up by offset.
+const clientQueue = 4096
+
+type outFrame struct {
+	t proto.Type
+	p []byte
+}
+
+type hclient struct {
+	conn      net.Conn
+	w         *proto.Writer
+	out       chan outFrame
+	stopWrite chan struct{}
+	writeDone chan struct{}
+	attached  bool
+	once      sync.Once
+	done      chan struct{}
+	tr        clientTrace // the debug trace of this attach (holder_trace.go)
+	access    access      // what this connection may do (holder_peer.go)
+}
+
+func (c *hclient) close() {
+	c.once.Do(func() {
+		close(c.done)
+		c.conn.Close()
+	})
+}
+
+// Handshake and connection bounds for the holder's local Unix sockets.
+var (
+	holderHelloTimeout = 5 * time.Second
+	maxHolderConns     = 64
+)
+
+// holderConns tracks every accepted socket connection so shutdown closes
+// unauthenticated and unattached peers and waits for their goroutines.
+type holderConns struct {
+	mu     sync.Mutex
+	active map[net.Conn]struct{}
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (h *Holder) trackConn(conn net.Conn) bool {
+	h.conns.mu.Lock()
+	if h.conns.closed || (maxHolderConns > 0 && len(h.conns.active) >= maxHolderConns) {
+		h.conns.mu.Unlock()
+		_ = conn.Close()
+		return false
+	}
+	if h.conns.active == nil {
+		h.conns.active = map[net.Conn]struct{}{}
+	}
+	h.conns.active[conn] = struct{}{}
+	h.conns.wg.Add(1)
+	h.conns.mu.Unlock()
+	return true
+}
+
+func (h *Holder) untrackConn(conn net.Conn) {
+	h.conns.mu.Lock()
+	delete(h.conns.active, conn)
+	h.conns.mu.Unlock()
+	h.conns.wg.Done()
+}
+
+func (h *Holder) closeAllConns() {
+	h.conns.mu.Lock()
+	h.conns.closed = true
+	conns := make([]net.Conn, 0, len(h.conns.active))
+	for conn := range h.conns.active {
+		conns = append(conns, conn)
+	}
+	h.conns.mu.Unlock()
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+	h.conns.wg.Wait()
+}
+
 // acceptLoop serves each connection to ln, the session socket or, when
 // hookSock is true, the hook socket.
 func (h *Holder) acceptLoop(ln net.Listener, hookSock bool) {
@@ -22,16 +104,25 @@ func (h *Holder) acceptLoop(ln net.Listener, hookSock bool) {
 		if err != nil {
 			return
 		}
-		go h.serve(conn, hookSock)
+		if !h.trackConn(conn) {
+			continue
+		}
+		go func() {
+			defer h.untrackConn(conn)
+			h.serve(conn, hookSock)
+		}()
 	}
 }
 
 func (h *Holder) serve(conn net.Conn, hookSock bool) {
-	c := &hclient{conn: conn, w: proto.NewWriter(conn), out: make(chan outFrame, clientQueue), done: make(chan struct{})}
+	c := &hclient{conn: conn, w: proto.NewWriter(conn), done: make(chan struct{})}
 	defer func() {
 		h.drop(c)
 		c.close()
 	}()
+	if holderHelloTimeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(holderHelloTimeout))
+	}
 	r := bufio.NewReaderSize(conn, 64<<10)
 	f, err := proto.Read(r)
 	if err != nil || f.Type != proto.THello {
@@ -39,7 +130,11 @@ func (h *Holder) serve(conn net.Conn, hookSock bool) {
 	}
 	var hello proto.Hello
 	if json.Unmarshal(f.Payload, &hello) != nil || hello.Check(version.Protocol) != nil {
-		_ = c.w.WriteJSON(proto.TError, proto.Error{Code: "protocol", Message: "incompatible client"})
+		_ = c.w.WriteJSON(proto.TError, proto.Error{
+			Code:    "protocol",
+			Message: "incompatible client",
+			Hint:    "Update the client and host helper so both use the same protocol version.",
+		})
 		return
 	}
 	var refused *proto.Error
@@ -50,6 +145,9 @@ func (h *Holder) serve(conn net.Conn, hookSock bool) {
 	}
 	if err := c.w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "holder"}); err != nil {
 		return
+	}
+	if holderHelloTimeout > 0 {
+		_ = conn.SetDeadline(time.Time{})
 	}
 	h.dispatch(c, r)
 }
@@ -101,8 +199,12 @@ func (h *Holder) dispatch(c *hclient, r *bufio.Reader) {
 }
 
 func (h *Holder) attach(c *hclient, a proto.Attach) {
+	// Detach any prior attachment on this connection and wait for its writer
+	// goroutine before streaming catch-up so frames never interleave.
+	h.drop(c)
 	h.traceAttach(c, a.Trace, a.Categories)
 	snap, snapAt := h.snapshotFor(a)
+	out := make(chan outFrame, clientQueue)
 	h.mu.Lock()
 	mode, from := "full", h.ring.Start()
 	switch {
@@ -113,6 +215,7 @@ func (h *Holder) attach(c *hclient, a proto.Attach) {
 	}
 	data, _ := h.ring.ReadFrom(from)
 	live := h.ring.End()
+	c.out = out
 	c.attached = true
 	h.everAttached = true
 	h.clients[c] = struct{}{}
@@ -130,15 +233,31 @@ func (h *Holder) attach(c *hclient, a proto.Attach) {
 	}
 	if err := c.w.WriteJSON(proto.TAttached, proto.Attached{Session: h.id, Mode: mode, From: from, Live: live, Exited: exited}); err != nil {
 		c.close()
+		h.drop(c)
 		return
 	}
 	if !c.catchUp(mode, snap, from, data) {
+		h.drop(c)
 		return
 	}
-	go c.writeLoop()
+	h.mu.Lock()
+	if !c.attached {
+		h.mu.Unlock()
+		return
+	}
+	stopWrite := make(chan struct{})
+	writeDone := make(chan struct{})
+	c.stopWrite = stopWrite
+	c.writeDone = writeDone
+	h.mu.Unlock()
+	go c.writeLoop(out, stopWrite, writeDone)
 	if exited {
 		b, _ := json.Marshal(ended)
-		c.out <- outFrame{proto.TEnded, b}
+		select {
+		case out <- outFrame{proto.TEnded, b}:
+		case <-stopWrite:
+		case <-c.done:
+		}
 		return
 	}
 	h.resize(c, proto.Resize{Cols: a.Cols, Rows: a.Rows, XPx: a.XPx, YPx: a.YPx}, true)
@@ -193,16 +312,26 @@ func (c *hclient) catchUp(mode string, snap []byte, from int64, data []byte) boo
 	return true
 }
 
-// writeLoop writes the frames queued for c, in order, until c is closed or a
-// write fails.
-func (c *hclient) writeLoop() {
+// writeLoop writes the frames queued for c, in order, until stop or c.done is
+// closed or a write fails.
+func (c *hclient) writeLoop(out <-chan outFrame, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
 	for {
 		select {
-		case f := <-c.out:
+		case <-stop:
+			return
+		case <-c.done:
+			return
+		default:
+		}
+		select {
+		case f := <-out:
 			if err := c.w.Write(f.t, f.p); err != nil {
 				c.close()
 				return
 			}
+		case <-stop:
+			return
 		case <-c.done:
 			return
 		}
@@ -313,7 +442,18 @@ func (h *Holder) drop(c *hclient) {
 	if h.vt != nil && !h.anyAttached() {
 		h.vt.AnswerQueries(true)
 	}
+	stopWrite, writeDone := c.stopWrite, c.writeDone
+	c.stopWrite, c.writeDone = nil, nil
 	h.mu.Unlock()
+	if stopWrite != nil {
+		close(stopWrite)
+		select {
+		case <-writeDone:
+		case <-time.After(time.Second):
+			c.close()
+			<-writeDone
+		}
+	}
 	h.traceOff(c)
 }
 

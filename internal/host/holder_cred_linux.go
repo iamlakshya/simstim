@@ -250,7 +250,9 @@ func dropHolderPrivileges(g *guestConfig) error {
 	if err := unix.Setresuid(g.holderUID, g.holderUID, g.holderUID); err != nil {
 		return fmt.Errorf("drop holder uid %d: %w", g.holderUID, err)
 	}
-	_ = unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return fmt.Errorf("clear holder dumpable: %w", err)
+	}
 	return setHolderNoNewPrivs()
 }
 
@@ -274,18 +276,21 @@ func setHolderNoNewPrivs() error {
 // placeGuestAgentInCgroup moves the guest agent process into the agent memory
 // cgroup and raises its oom_score_adj while the holder is still root, before
 // dropHolderPrivileges runs (isolation spec 20.1).
-func placeGuestAgentInCgroup(pid int, g *guestConfig) {
+func placeGuestAgentInCgroup(pid int, g *guestConfig) error {
 	if g == nil || pid <= 1 {
-		return
+		return nil
 	}
 	if g.agentCgroup != "" {
 		//nolint:gosec // G306: cgroup control file
-		_ = os.WriteFile(filepath.Join(g.agentCgroup, "cgroup.procs"), []byte(strconv.Itoa(pid)+"\n"), 0o644)
+		if err := os.WriteFile(filepath.Join(g.agentCgroup, "cgroup.procs"), []byte(strconv.Itoa(pid)+"\n"), 0o644); err != nil {
+			return fmt.Errorf("place guest agent pid %d in cgroup %s: %w", pid, g.agentCgroup, err)
+		}
 	}
 	if g.agentUID > 0 || g.agentCgroup != "" {
 		//nolint:gosec // G306: procfs kernel control file
 		_ = os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", pid), []byte("500"), 0o644)
 	}
+	return nil
 }
 
 func chownFileForHolder(path string, g *guestConfig) {

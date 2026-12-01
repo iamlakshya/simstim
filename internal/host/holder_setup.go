@@ -162,6 +162,7 @@ func (h *Holder) waitSetupWatch() {
 	case <-h.setup.done:
 	case <-time.After(2 * time.Second):
 	}
+	h.flushGuestEvents(guestEventCloseTimeout)
 }
 
 func (h *Holder) watchSetup(statusR, outR *os.File, hook, kind string, secretRules []redact.Rule, done chan struct{}) {
@@ -473,7 +474,7 @@ func (h *Holder) reportSetupOutcome(code int, hook, kind string) {
 	cleanHook := api.CleanText(hook, 200)
 	c := code
 	h.mu.Lock()
-	RecordWatchEvent(api.WatchEvent{
+	watchEv := api.WatchEvent{
 		Event:    evKind,
 		Session:  h.id,
 		Name:     h.m.Name,
@@ -481,13 +482,18 @@ func (h *Holder) reportSetupOutcome(code int, hook, kind string) {
 		Detail:   cleanHook,
 		Reason:   reason,
 		ExitCode: &c,
-	})
-	if h.al.d != nil {
-		ev := h.alertEvent(alertKind)
-		ev.Detail = cleanHook
-		ev.Reason = reason
-		ev.ExitCode = &c
-		h.al.d.Notify(ev)
+	}
+	d := h.al.d
+	var alertEv alerts.Event
+	if d != nil {
+		alertEv = h.alertEvent(alertKind)
+		alertEv.Detail = cleanHook
+		alertEv.Reason = reason
+		alertEv.ExitCode = &c
 	}
 	h.mu.Unlock()
+	RecordWatchEvent(watchEv)
+	if d != nil {
+		d.Notify(alertEv)
+	}
 }

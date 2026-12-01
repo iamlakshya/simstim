@@ -141,7 +141,9 @@ func (h *Holder) listen() error {
 		if err := paths.EnsurePrivateDir(filepath.Dir(sock)); err != nil {
 			return err
 		}
-		_ = os.Chown(filepath.Dir(sock), h.guest.holderUID, h.guest.holderGID)
+		if err := os.Chown(filepath.Dir(sock), h.guest.holderUID, h.guest.holderGID); err != nil {
+			return fmt.Errorf("chown holder socket dir: %w", err)
+		}
 		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
 			return fmt.Errorf("create hook dir: %w", err)
 		}
@@ -149,9 +151,13 @@ func (h *Holder) listen() error {
 		if hookGID <= 0 {
 			hookGID = h.guest.agentGID
 		}
-		_ = os.Chown(filepath.Dir(hook), h.guest.holderUID, hookGID)
+		if err := os.Chown(filepath.Dir(hook), h.guest.holderUID, hookGID); err != nil {
+			return fmt.Errorf("chown hook dir: %w", err)
+		}
 		//nolint:gosec // G302: hook dir requires 0750 (holder:agent) group traversal
-		_ = os.Chmod(filepath.Dir(hook), 0o750)
+		if err := os.Chmod(filepath.Dir(hook), 0o750); err != nil {
+			return fmt.Errorf("chmod hook dir: %w", err)
+		}
 	} else {
 		for _, dir := range []string{filepath.Dir(filepath.Dir(sock)), filepath.Dir(sock), filepath.Dir(hook)} {
 			if err := paths.EnsurePrivateDir(dir); err != nil {
@@ -197,13 +203,15 @@ func listenPrivate(sock, what string) (net.Listener, error) {
 	return ln, nil
 }
 
-// closeSockets closes both listeners and removes their files.
+// closeSockets closes both listeners, closes all accepted connections and
+// waits for their goroutines to exit, and removes the socket files.
 func (h *Holder) closeSockets() {
 	for _, ln := range []net.Listener{h.ln, h.hookLn} {
 		if ln != nil {
 			ln.Close()
 		}
 	}
+	h.closeAllConns()
 	os.Remove(h.socketPath())
 	os.Remove(h.hookSocketPath())
 	RemoveResourceStats(h.id)

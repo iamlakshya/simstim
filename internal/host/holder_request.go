@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -13,8 +14,18 @@ import (
 func (h *Holder) request(c *hclient, req proto.Request) {
 	reply := func(v any, perr *proto.Error) {
 		resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
-		if v != nil {
-			resp.Result, _ = json.Marshal(v)
+		if perr == nil && v != nil {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				resp.OK = false
+				resp.Error = &proto.Error{
+					Code:    "error",
+					Message: "cannot encode response: " + err.Error(),
+					Hint:    "Retry the command, or check the session's holder log.",
+				}
+			} else {
+				resp.Result = raw
+			}
 		}
 		_ = c.w.WriteJSON(proto.TResponse, resp)
 	}
@@ -28,7 +39,12 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		var args struct {
 			Bytes int `json:"bytes"`
 		}
-		_ = json.Unmarshal(req.Args, &args)
+		if len(bytes.TrimSpace(req.Args)) > 0 {
+			if err := json.Unmarshal(req.Args, &args); err != nil {
+				reply(nil, &proto.Error{Code: "bad_request", Message: "the peek request is not valid JSON", Hint: "Update the client and try again."})
+				return
+			}
+		}
 		if args.Bytes <= 0 || args.Bytes > 1<<20 {
 			args.Bytes = 256 << 10
 		}
@@ -52,7 +68,7 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 				reply(nil, perr)
 				return
 			}
-			reply(nil, &proto.Error{Code: "bad_name", Message: err.Error()})
+			reply(nil, &proto.Error{Code: "bad_name", Message: err.Error(), Hint: "Choose a different session name and try again."})
 			return
 		}
 		var perr *proto.Error
@@ -83,11 +99,13 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 			return
 		}
 		var ev HookEvent
-		if json.Unmarshal(req.Args, &ev) == nil {
-			h.mu.Lock()
-			h.applyHook(ev)
-			h.mu.Unlock()
+		if err := json.Unmarshal(req.Args, &ev); err != nil {
+			reply(nil, &proto.Error{Code: "bad_request", Message: "the hook event is not valid JSON", Hint: "Check the agent's hook configuration."})
+			return
 		}
+		h.mu.Lock()
+		h.applyHook(ev)
+		h.mu.Unlock()
 		reply(api.OKResult{OK: true}, nil)
 	case api.OpSend:
 		n, perr := h.handleSendRequest(req.Args)
@@ -98,13 +116,13 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 		reply(api.SendResult{Bytes: n}, nil)
 	case "kill":
 		reply(map[string]bool{"killed": true}, nil)
-		go h.stop("killed by request", false)
+		h.requestStop("killed by request", false)
 	default:
 		if v, perr, ok := h.debugRequest(req); ok {
 			reply(v, perr)
 			return
 		}
-		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op})
+		reply(nil, &proto.Error{Code: "unknown_op", Message: "unknown request " + req.Op, Hint: "Update the host helper or client and try again."})
 	}
 }
 
@@ -114,7 +132,7 @@ func (h *Holder) handleSendRequest(raw json.RawMessage) (int, *proto.Error) {
 		Enter bool   `json:"enter"`
 	}
 	if json.Unmarshal(raw, &args) != nil {
-		return 0, &proto.Error{Code: "bad_request", Message: "text is needed"}
+		return 0, &proto.Error{Code: "bad_request", Message: "text is needed", Hint: "Pass text to send to the session."}
 	}
 	data := []byte(args.Text)
 	if args.Enter {
@@ -130,11 +148,11 @@ func (h *Holder) handleSendRequest(raw json.RawMessage) (int, *proto.Error) {
 	d := h.al.d
 	h.mu.Unlock()
 	if exited {
-		return 0, &proto.Error{Code: "exited", Message: "the session has ended"}
+		return 0, &proto.Error{Code: "exited", Message: "the session has ended", Hint: "Resume the session or start a new one before sending input."}
 	}
 	noteTyping(d, data)
 	if _, err := h.ptmx.Write(data); err != nil {
-		return 0, &proto.Error{Code: "write", Message: err.Error()}
+		return 0, &proto.Error{Code: "write", Message: err.Error(), Hint: "Check the session's status and try again."}
 	}
 	return len(data), nil
 }

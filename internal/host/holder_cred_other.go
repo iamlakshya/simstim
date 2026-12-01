@@ -54,6 +54,6 @@ func startSSHExecPipe(cmd *exec.Cmd, _ func() *exec.Cmd) (*exec.Cmd, io.WriteClo
 }
 
 func dropHolderPrivileges(*guestConfig) error                    { return nil }
-func placeGuestAgentInCgroup(int, *guestConfig)                  {}
+func placeGuestAgentInCgroup(int, *guestConfig) error            { return nil }
 func chownFileForHolder(string, *guestConfig)                    {}
 func ensureHolderSocketPerms(string, string, *guestConfig) error { return nil }
