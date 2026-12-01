@@ -54,7 +54,7 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, err = c.withCacheSettings(a)
+	a, err = c.withCacheSettings(ctx, a)
 	if err != nil {
 		return nil, err
 	}

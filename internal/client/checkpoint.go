@@ -36,7 +36,11 @@ func (c *Conn) Rewind(ctx context.Context, a api.RewindArgs) (api.RewindResult, 
 		}
 	}
 	if len(a.Secrets) > 0 {
-		if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		s, err := storeFromContext(ctx).LoadSettingsStrict()
+		if err != nil {
+			return res, err
+		}
+		if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
 			return res, err
 		}
 	}

@@ -1,29 +1,94 @@
 package client
 
 import (
-	"context"
-	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
-// StoppedError is the error of a change that a cancel or a timeout came
-// before: nothing was changed. It is a UserError, of KindCancelled after a
-// cancel, and it is the context's error too, for errors.Is.
-type StoppedError struct {
-	*UserError
-	Err error
+// HostSandbox overrides [sandbox] defaults from config.toml for sessions on
+// one host in hosts.toml.
+type HostSandbox struct {
+	// Wall overrides sandbox.wall from config.toml for sessions on this host:
+	// "auto", "process", "gvisor", "microvm" or "none". Cannot lower the host's
+	// wall_floor.
+	Wall string `toml:"wall,omitempty"`
+	// Preset overrides sandbox.preset for sessions on this host.
+	Preset string `toml:"preset,omitempty"`
+	// Profile names a [profiles.<name>] table for sessions on this host.
+	Profile string `toml:"profile,omitempty"`
+	// Paste overrides sandbox.paste for sessions on this host.
+	Paste string `toml:"paste,omitempty"`
+	// PackageManagers overrides sandbox.package_managers for sessions on this host.
+	PackageManagers string `toml:"package_managers,omitempty"`
+	// CPUs caps the CPU quota of new sessions on this host.
+	CPUs int `toml:"cpus,omitempty"`
+	// Memory caps the memory of new sessions on this host, such as "4G".
+	Memory string `toml:"memory,omitempty"`
+	// DiskMax sets the session disk cap for walled sessions on this host, such as "10G".
+	DiskMax string `toml:"disk_max,omitempty"`
+	// Checkpoints overrides sandbox.checkpoints for microvm sessions on this host (0 turns checkpoints off).
+	Checkpoints *int `toml:"checkpoints,omitempty"`
+	// IdleStop overrides sandbox.idle_stop from config.toml for this host.
+	IdleStop string `toml:"idle_stop,omitempty"`
+	// IdleKeepMemory overrides sandbox.idle_keep_memory from config.toml for this host.
+	IdleKeepMemory *bool `toml:"idle_keep_memory,omitempty"`
+	// Env sets non-secret environment variables for new sessions on this host.
+	Env map[string]string `toml:"env,omitempty"`
+	// CopyIn lists laptop paths (or laptop:guest pairs) copied into new
+	// sessions on this host at start.
+	CopyIn []string `toml:"copy_in,omitempty"`
+	// CopyMax overrides sandbox.copy_max for this host.
+	CopyMax string `toml:"copy_max,omitempty"`
+	// SeedMax overrides sandbox.seed_max for this host.
+	SeedMax string `toml:"seed_max,omitempty"`
+	// KeepCaches overrides sandbox.keep_caches from config.toml for this host.
+	KeepCaches *bool `toml:"keep_caches,omitempty"`
+	// Decoys overrides sandbox.decoys from config.toml for this host.
+	Decoys *bool `toml:"decoys,omitempty"`
+	// Caches adds relative cache paths under /home/agent, or drops one with
+	// a leading "!", layered on top of sandbox.caches from config.toml.
+	Caches []string `toml:"caches,omitempty"`
+	// Image overrides sandbox.image for microvm sessions on this host.
+	Image string `toml:"image,omitempty"`
+	// System overrides sandbox.system ("reset" or "keep") for microvm sessions on this host.
+	System string `toml:"system,omitempty"`
+	// Sudo enables passwordless sudo inside microvm sessions on this host.
+	Sudo *bool `toml:"sudo,omitempty"`
+	// Docker enables dockerd inside microvm sessions on this host.
+	Docker *bool `toml:"docker,omitempty"`
+	// Push enables git push inside sessions on this host.
+	Push *bool `toml:"push,omitempty"`
+	// Shell overrides sandbox.shell for sessions on this host.
+	Shell string `toml:"shell,omitempty"`
+	// Keep adds relative home files to keep across starts on this host.
+	Keep []string `toml:"keep,omitempty"`
+	// PullMax overrides sandbox.pull_max for this host.
+	PullMax string `toml:"pull_max,omitempty"`
+	// CPMax overrides sandbox.cp_max for this host.
+	CPMax string `toml:"cp_max,omitempty"`
+	// MirrorPrivate overrides sandbox.mirror_private for sessions on this host ("skip" or "refuse").
+	MirrorPrivate string `toml:"mirror_private,omitempty"`
+	// MaxRun overrides sandbox.max_run from config.toml for this host.
+	MaxRun string `toml:"max_run,omitempty"`
+	// SSHKeys adds SSH key names from [secrets] (with kind = "ssh-key"), or
+	// drops an inherited key with a leading "!", layered on top of
+	// sandbox.ssh_keys from config.toml.
+	SSHKeys []string `toml:"ssh_keys,omitempty"`
+	// Mounts adds extra host folders mounted into sandboxes on this host.
+	Mounts []string `toml:"mounts,omitempty"`
+	// Secrets adds secret names from [secrets] for sessions on this host.
+	Secrets []string `toml:"secrets,omitempty"`
+	// Include adds repository files copied into clones on this host.
+	Include []string `toml:"include,omitempty"`
+	// Host is invalid in [host.sandbox] and caught by config check with layer_key.
+	Host any `toml:"host,omitempty"`
 }
 
-// Unwrap gives the UserError and the context's error.
-func (e *StoppedError) Unwrap() []error { return []error{e.UserError, e.Err} }
-
-// stoppedBefore is the StoppedError of what, which err stopped.
-func stoppedBefore(what string, err error) error {
-	ue := &UserError{Msg: "cancelled before it could " + what + "; nothing was changed", Hint: "Run the command again.", Code: "cancelled", Kind: KindCancelled}
-	if errors.Is(err, context.DeadlineExceeded) {
-		ue = &UserError{Msg: "timed out before it could " + what + "; nothing was changed", Hint: "Run the command again.", Code: "timeout"}
-	}
-	return &StoppedError{UserError: ue, Err: err}
-}
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
 
 // PolicyLayer holds per-profile or per-repository sandbox, network and
 // classifier overrides in config.toml ([profiles.<name>] and [repos."<name>"]).
@@ -178,4 +243,51 @@ type LockNetworkSettings struct {
 	UploadBudget string `toml:"upload_budget,omitempty"`
 	// ModelBudget locks network.model_budget.
 	ModelBudget *int64 `toml:"model_budget,omitempty"`
+}
+
+func normalizeNetworkPush(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		pt, err := ParsePushTarget(entry)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(out, func(existing string) bool {
+			return strings.EqualFold(existing, pt.Canonical)
+		}) {
+			out = append(out, pt.Canonical)
+		}
+	}
+	return out, nil
+}
+
+func normalizeNetworkModelTools(raw map[string][]string) (map[string][]string, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	out := make(map[string][]string, len(raw))
+	for host, tools := range raw {
+		nh, err := api.NormalizeModelToolHost(host)
+		if err != nil {
+			return nil, &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "model_tools_invalid", Kind: KindUsage}
+		}
+		for _, tool := range tools {
+			name := strings.TrimSpace(tool)
+			if !api.ValidModelToolGrant(name) {
+				return nil, &UserError{
+					Msg:  fmt.Sprintf("unknown model tool grant %q for %s", tool, nh),
+					Hint: "Use web_fetch, web_search, code_execution, mcp, url_content or files.",
+					Code: "model_tools_invalid",
+					Kind: KindUsage,
+				}
+			}
+			if !slices.Contains(out[nh], name) {
+				out[nh] = append(out[nh], name)
+			}
+		}
+	}
+	return out, nil
 }

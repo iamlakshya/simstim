@@ -1,11 +1,10 @@
 package client
 
 import (
-	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 // CheckClassifierConfig validates a [classifier] configuration and returns a
@@ -33,6 +32,26 @@ func ClassifierSettingsToAPI(cl *ClassifierSettings) api.ClassifierConfig {
 	if cl == nil {
 		return api.ClassifierConfig{}
 	}
+	rate := 0
+	if cl.Rate != nil {
+		rate = *cl.Rate
+	}
+	return api.ClassifierConfig{
+		Judge:      cl.Judge,
+		Endpoint:   cl.Endpoint,
+		Model:      cl.Model,
+		Key:        cl.Key,
+		Command:    cl.Command,
+		Unsure:     cl.Unsure,
+		MaxScope:   cl.MaxScope,
+		Timeout:    cl.Timeout,
+		Rate:       rate,
+		RDAP:       cl.RDAP,
+		Popularity: cl.Popularity,
+	}
+}
+
+func layerClassifierToAPI(cl api.LayerClassifier) api.ClassifierConfig {
 	rate := 0
 	if cl.Rate != nil {
 		rate = *cl.Rate
@@ -97,76 +116,40 @@ func MergeClassifierConfig(base, over api.ClassifierConfig) api.ClassifierConfig
 }
 
 // ResolveEffectiveClassifier computes the effective network.unknown action and
-// [classifier] settings across global, repo and profile layers in config.toml.
+// [classifier] settings across global, repo, profile and lock layers in
+// config.toml using the canonical BuildConfigLayers and grant.Merge stack.
 func ResolveEffectiveClassifier(s Settings, profile, repo string) (unknown string, cfg api.ClassifierConfig) {
-	unknown = s.Network.Unknown
-	cfg = SettingsClassifier(s)
-	effProfile := s.Sandbox.Profile
-	if repo != "" {
-		for _, pat := range MatchRepoSections(repo, s.Repos) {
-			rl := s.Repos[pat]
-			if rl.Network.Unknown != "" {
-				unknown = rl.Network.Unknown
-			}
-			if rl.Sandbox.Profile != "" {
-				effProfile = rl.Sandbox.Profile
-			}
-			cfg = MergeClassifierConfig(cfg, ClassifierSettingsToAPI(rl.Classifier))
-		}
-	}
-	if profile != "" {
-		effProfile = profile
-	}
-	if pl, ok := s.Profiles[effProfile]; effProfile != "" && ok {
-		if pl.Network.Unknown != "" {
-			unknown = pl.Network.Unknown
-		}
-		cfg = MergeClassifierConfig(cfg, ClassifierSettingsToAPI(pl.Classifier))
-	}
+	unknown, cfg, _ = ResolveEffectiveClassifierForHost(s, nil, profile, repo, nil)
 	return unknown, cfg
 }
 
-func normalizeNetworkPush(raw []string) ([]string, error) {
-	if len(raw) == 0 {
-		return raw, nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, entry := range raw {
-		pt, err := ParsePushTarget(entry)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(out, pt.Canonical) {
-			out = append(out, pt.Canonical)
-		}
-	}
-	return out, nil
-}
-
-func normalizeNetworkModelTools(raw map[string][]string) (map[string][]string, error) {
-	if len(raw) == 0 {
-		return raw, nil
-	}
-	out := make(map[string][]string, len(raw))
-	for host, tools := range raw {
-		nh, err := api.NormalizeModelToolHost(host)
-		if err != nil {
-			return nil, &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "model_tools_invalid", Kind: KindUsage}
-		}
-		for _, tool := range tools {
-			name := strings.TrimSpace(tool)
-			if !api.ValidModelToolGrant(name) {
-				return nil, &UserError{
-					Msg:  fmt.Sprintf("unknown model tool grant %q for %s", tool, nh),
-					Hint: "Use web_fetch, web_search, code_execution, mcp, url_content or files.",
-					Code: "model_tools_invalid",
-					Kind: KindUsage,
-				}
-			}
-			if !slices.Contains(out[nh], name) {
-				out[nh] = append(out[nh], name)
+// ResolveEffectiveClassifierForHost computes the effective network.unknown
+// action and [classifier] settings across all, host, repo, profile, lock and
+// optional --set session overrides using BuildConfigLayers and grant.Merge.
+func ResolveEffectiveClassifierForHost(s Settings, h *Host, profile, repo string, sets []string) (unknown string, cfg api.ClassifierConfig, err error) {
+	var sessionLayer *api.Layer
+	if len(sets) > 0 {
+		sl := &api.Layer{Kind: api.LayerSession}
+		for _, expr := range sets {
+			if err := ApplySetOverride(sl, expr); err != nil {
+				return "", api.ClassifierConfig{}, err
 			}
 		}
+		sessionLayer = sl
 	}
-	return out, nil
+	layers, _, _, err := BuildConfigLayers(s, h, repo, profile, sessionLayer)
+	if err != nil {
+		return "", api.ClassifierConfig{}, err
+	}
+	pol, err := grant.Merge(layers, grant.MergeOptions{})
+	if err != nil {
+		if ple, ok := grant.IsPolicyLocked(err); ok {
+			return "", api.ClassifierConfig{}, &UserError{Msg: ple.Message, Hint: ple.Hint, Code: "policy_locked", Kind: KindRefused}
+		}
+		return "", api.ClassifierConfig{}, err
+	}
+	if pol.ValueSources["network.unknown"] != "built-in" {
+		unknown = pol.Network.Unknown
+	}
+	return unknown, layerClassifierToAPI(pol.Classifier), nil
 }

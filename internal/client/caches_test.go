@@ -1,12 +1,15 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func TestCacheSettingsDefaultsAndLayering(t *testing.T) {
@@ -62,8 +65,9 @@ keep_caches = false
 	}
 
 	// Host with caches override layers on top of config.toml.
+	ctx := context.Background()
 	cOn := &Conn{Host: hosts[0]}
-	unwalled, err := cOn.withCacheSettings(NewArgs{Wall: "none"})
+	unwalled, err := cOn.withCacheSettings(ctx, NewArgs{Wall: "none"})
 	if err != nil {
 		t.Fatalf("withCacheSettings(none): %v", err)
 	}
@@ -71,7 +75,7 @@ keep_caches = false
 		t.Fatalf("unwalled session got cache settings: %+v", unwalled)
 	}
 
-	walled, err := cOn.withCacheSettings(NewArgs{Wall: "process", Caches: []string{".cache/session"}})
+	walled, err := cOn.withCacheSettings(ctx, NewArgs{Wall: "process", Caches: []string{".cache/session"}})
 	if err != nil {
 		t.Fatalf("withCacheSettings(process): %v", err)
 	}
@@ -85,7 +89,7 @@ keep_caches = false
 
 	// Host with keep_caches = false overrides config.toml's true.
 	cOff := &Conn{Host: hosts[1]}
-	walledOff, err := cOff.withCacheSettings(NewArgs{Wall: "process"})
+	walledOff, err := cOff.withCacheSettings(ctx, NewArgs{Wall: "process"})
 	if err != nil {
 		t.Fatalf("withCacheSettings(box-off): %v", err)
 	}
@@ -94,7 +98,7 @@ keep_caches = false
 	}
 
 	// Session override can turn keep_caches back on even when host turned it off.
-	walledReOn, err := cOff.withCacheSettings(NewArgs{Wall: "process", KeepCaches: boolPtr(true)})
+	walledReOn, err := cOff.withCacheSettings(ctx, NewArgs{Wall: "process", KeepCaches: boolPtr(true)})
 	if err != nil {
 		t.Fatalf("withCacheSettings(box-off, session true): %v", err)
 	}
@@ -103,7 +107,7 @@ keep_caches = false
 	}
 
 	// Executable path such as .cargo/bin fails with cache_path_invalid.
-	_, err = cOn.withCacheSettings(NewArgs{Wall: "process", Caches: []string{".cargo/bin"}})
+	_, err = cOn.withCacheSettings(ctx, NewArgs{Wall: "process", Caches: []string{".cargo/bin"}})
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "cache_path_invalid" || ue.Kind != KindUsage {
 		t.Fatalf("withCacheSettings(.cargo/bin) = %#v, want UserError{Code:cache_path_invalid, Kind:KindUsage}", err)
@@ -161,5 +165,63 @@ func TestResolveSandboxSizesIdleKeepMemoryLayering(t *testing.T) {
 	szHost, err := ResolveSandboxSizes(s, hosts[0])
 	if err != nil || szHost.IdleKeepMemory == nil || !*szHost.IdleKeepMemory {
 		t.Fatalf("ResolveSandboxSizes(box) = (%+v, %v), want true", szHost, err)
+	}
+}
+
+func TestWithCacheSettingsAndRewindRespectContextStore(t *testing.T) {
+	// Default global config enables keep_caches and allows MY_SECRET on box.
+	globalDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", globalDir)
+	if err := os.MkdirAll(ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	globalCfg := "[sandbox]\nkeep_caches = true\ncaches = [\".cache/global\"]\n[secrets.MY_SECRET]\ncommand = \"echo ok\"\non_hosts = [\"box\"]\n"
+	if err := os.WriteFile(filepath.Join(ConfigDir(), "config.toml"), []byte(globalCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Isolated Store disables keep_caches and restricts MY_SECRET to another host.
+	isoDir := t.TempDir()
+	isoCfg := "[sandbox]\nkeep_caches = false\ncaches = [\".cache/isolated\"]\n[secrets.MY_SECRET]\ncommand = \"echo ok\"\non_hosts = [\"other-host\"]\n"
+	if err := os.WriteFile(filepath.Join(isoDir, "config.toml"), []byte(isoCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	isoStore := NewStore(Roots{ConfigDir: isoDir, StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	ctx := WithStore(context.Background(), isoStore)
+
+	c := &Conn{Host: Host{Name: "box"}, Features: []string{api.FeatureRewind}}
+	got, err := c.withCacheSettings(ctx, NewArgs{Wall: "process"})
+	if err != nil {
+		t.Fatalf("withCacheSettings(isoStore): %v", err)
+	}
+	if got.KeepCaches == nil || *got.KeepCaches {
+		t.Fatalf("withCacheSettings used global store keep_caches=%v, want false from isolated Store", got.KeepCaches)
+	}
+	if !slices.Equal(got.Caches, []string{".cache/isolated"}) {
+		t.Fatalf("withCacheSettings caches = %v, want [.cache/isolated]", got.Caches)
+	}
+
+	// Rewind checks secret grant against isoStore (which refuses box), never global store.
+	_, err = c.Rewind(ctx, api.RewindArgs{
+		ID:      "sess1",
+		Name:    "cp1",
+		Secrets: map[string]api.Secret{"MY_SECRET": api.Secret("v")},
+	})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" {
+		t.Fatalf("Rewind(isoStore) = %v, want secret_not_here from isolated Store", err)
+	}
+
+	// Broken config.toml in Store fails strictly rather than falling back silently.
+	brokenDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(brokenDir, "config.toml"), []byte("[sandbox\nbroken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brokenCtx := WithStore(context.Background(), NewStore(Roots{ConfigDir: brokenDir, StateDir: t.TempDir(), CacheDir: t.TempDir()}))
+	if _, err := c.withCacheSettings(brokenCtx, NewArgs{Wall: "process"}); err == nil {
+		t.Fatal("withCacheSettings ignored broken config.toml")
+	}
+	if _, err := c.Rewind(brokenCtx, api.RewindArgs{ID: "sess1", Name: "cp1", Secrets: map[string]api.Secret{"MY_SECRET": api.Secret("v")}}); err == nil {
+		t.Fatal("Rewind ignored broken config.toml")
 	}
 }

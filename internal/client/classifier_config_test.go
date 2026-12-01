@@ -111,3 +111,78 @@ key = "REPO_JUDGE_KEY"
 		}
 	}
 }
+
+func TestResolveEffectiveClassifierForHostRespectsHostLocksAndSetOverrides(t *testing.T) {
+	// 1. Host override turns off classify or swaps the judge key.
+	base := Settings{
+		Classifier: ClassifierSettings{
+			Judge:    "model",
+			Endpoint: "http://127.0.0.1:11434/v1",
+			Model:    "qwen2.5:7b",
+			Key:      "GLOBAL_KEY",
+		},
+	}
+	base.Network.Unknown = "classify"
+
+	hostDeny := &Host{
+		Name:    "strict-box",
+		Network: &PolicyNetwork{Unknown: "deny"},
+	}
+	unknown, cls, err := ResolveEffectiveClassifierForHost(base, hostDeny, "", "", nil)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveClassifierForHost(hostDeny): %v", err)
+	}
+	if unknown != "deny" {
+		t.Fatalf("unknown = %q, want deny from [host.network]", unknown)
+	}
+
+	hostOverride := &Host{
+		Name:       "gpu-box",
+		Classifier: &ClassifierSettings{Key: "HOST_KEY"},
+	}
+	unknown, cls, err = ResolveEffectiveClassifierForHost(base, hostOverride, "", "", nil)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveClassifierForHost(hostOverride): %v", err)
+	}
+	if unknown != "classify" || cls.Key != "HOST_KEY" {
+		t.Fatalf("hostOverride = (%q, %+v), want (classify, Key=HOST_KEY)", unknown, cls)
+	}
+
+	// 2. --set overrides apply on top of host/config.
+	unknown, cls, err = ResolveEffectiveClassifierForHost(base, hostOverride, "", "", []string{"classifier.key=CLI_KEY", "network.unknown=ask"})
+	if err != nil {
+		t.Fatalf("ResolveEffectiveClassifierForHost(sets): %v", err)
+	}
+	if unknown != "ask" || cls.Key != "CLI_KEY" {
+		t.Fatalf("sets = (%q, %+v), want (ask, Key=CLI_KEY)", unknown, cls)
+	}
+
+	// 3. [lock] and [host.lock] enforce locked classifier and unknown settings.
+	locked := Settings{
+		Lock: &LockSettings{
+			Network:    &LockNetworkSettings{Unknown: "deny"},
+			Classifier: &ClassifierSettings{Judge: "none"},
+		},
+	}
+	unknown, cls, err = ResolveEffectiveClassifierForHost(locked, nil, "", "", nil)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveClassifierForHost(locked): %v", err)
+	}
+	if unknown != "deny" || cls.Judge != "none" {
+		t.Fatalf("locked = (%q, %+v), want (deny, Judge=none)", unknown, cls)
+	}
+	_, _, err = ResolveEffectiveClassifierForHost(locked, nil, "", "", []string{"network.unknown=classify"})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "policy_locked" {
+		t.Fatalf("conflicting --set against [lock] = %v, want policy_locked", err)
+	}
+
+	// 4. normalizeNetworkPush deduplicates case-insensitively across repo path case.
+	gotPush, err := normalizeNetworkPush([]string{"github.com/Acme/App", "https://GITHUB.COM/acme/app.git", "github.com/Acme/Other"})
+	if err != nil {
+		t.Fatalf("normalizeNetworkPush: %v", err)
+	}
+	if len(gotPush) != 2 || gotPush[0] != "github.com/Acme/App" || gotPush[1] != "github.com/Acme/Other" {
+		t.Fatalf("normalizeNetworkPush = %v, want 2 case-insensitively deduplicated entries", gotPush)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +27,21 @@ func (e *Engine) resolveSessionSecrets(
 	excludedSSHKeys := excludedSetItems(req.Sets, "sandbox.ssh_keys")
 	cliSSHKeys := filterExcludedNames(req.SSHKeys, excludedSSHKeys)
 	if wallLevel != "" && wallLevel != api.LevelNone {
-		if effUnknown, effCls := client.ResolveEffectiveClassifier(settings, req.Profile, repoOrigin); effUnknown == "classify" &&
+		clsSettings := settings
+		if e.store != nil {
+			if _, statErr := os.Stat(e.store.SettingsPath()); statErr == nil {
+				raw, rerr := e.store.LoadSettingsRawStrict()
+				if rerr != nil {
+					return nil, nil, nil, rerr
+				}
+				clsSettings = raw
+			}
+		}
+		effUnknown, effCls, cerr := client.ResolveEffectiveClassifierForHost(clsSettings, h, req.Profile, repoOrigin, req.Sets)
+		if cerr != nil {
+			return nil, nil, nil, cerr
+		}
+		if effUnknown == "classify" &&
 			effCls.Judge == api.ClassifierJudgeModel && effCls.Key != "" && !slices.Contains(secretNames, effCls.Key) {
 			secretNames = append(secretNames, effCls.Key)
 		}
