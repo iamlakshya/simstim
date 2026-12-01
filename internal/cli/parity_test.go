@@ -237,7 +237,7 @@ func TestHostTestReconnectWithFakeSSHMaster(t *testing.T) {
 		t.Errorf("plain host test unexpectedly ran ssh -O exit:\n%s", b)
 	}
 
-	// host test --reconnect runs ssh -O exit box before testing the connection.
+	// host test --reconnect runs ssh -O exit -- box before testing the connection.
 	_ = os.Remove(sshLog)
 	out = ok(t, "host", "test", "box", "--reconnect")
 	if !strings.Contains(out, "box answers:") {
@@ -247,7 +247,7 @@ func TestHostTestReconnectWithFakeSSHMaster(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read ssh.log: %v", err)
 	}
-	if !strings.Contains(string(logBytes), "-O exit box") {
+	if !strings.Contains(string(logBytes), "-O exit -- box") {
 		t.Errorf("host test --reconnect did not close SSH master with -O exit:\n%s", logBytes)
 	}
 
@@ -261,7 +261,7 @@ func TestHostTestReconnectWithFakeSSHMaster(t *testing.T) {
 	if err := json.Unmarshal([]byte(jout), &rep); err != nil || rep.V != 1 || rep.Host != "box" {
 		t.Errorf("host test --reconnect --json = %q (%v)", jout, err)
 	}
-	if b, _ := os.ReadFile(sshLog); !strings.Contains(string(b), "-O exit box") {
+	if b, _ := os.ReadFile(sshLog); !strings.Contains(string(b), "-O exit -- box") {
 		t.Errorf("host test --reconnect --json did not close SSH master:\n%s", b)
 	}
 }

@@ -620,7 +620,7 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 	stoppedMarker := filepath.Join(binDir, "master-stopped")
 	script := "#!/bin/sh\n" +
 		`printf '%s\n' "$*" >> "` + sshLog + "\"\n" +
-		`case " $* " in *" -O stop box"*) : > "` + stoppedMarker + `"; exit 0;; *" -O "*) exit 0;; esac` + "\n" +
+		`case " $* " in *" -O stop -- box"*) : > "` + stoppedMarker + `"; exit 0;; *" -O "*) exit 0;; esac` + "\n" +
 		"exit 0\n"
 	if err := os.WriteFile(filepath.Join(binDir, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -693,10 +693,10 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 			t.Errorf("host doctor reported stale KVM state:\n%s", out)
 		}
 		logBytes, err := os.ReadFile(sshLog)
-		if err != nil || !strings.Contains(string(logBytes), "-O stop box") {
-			t.Errorf("host doctor did not retire SSH master with -O stop box: err=%v log=%q", err, logBytes)
+		if err != nil || !strings.Contains(string(logBytes), "-O stop -- box") {
+			t.Errorf("host doctor did not retire SSH master with -O stop -- box: err=%v log=%q", err, logBytes)
 		}
-		if strings.Contains(string(logBytes), "-O exit box") {
+		if strings.Contains(string(logBytes), "-O exit") {
 			t.Errorf("host doctor should use -O stop, not -O exit (which drops active sessions): %q", logBytes)
 		}
 	})
@@ -712,7 +712,7 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 		if !strings.Contains(out, "✓ /dev/kvm present") || !strings.Contains(out, "✓ Cloud Hypervisor 55.0") || !strings.Contains(out, "Level now: microvm.") {
 			t.Errorf("host show did not recover after stale group probe:\nstdout:\n%s\nstderr:\n%s", out, hints)
 		}
-		if b, _ := os.ReadFile(sshLog); !strings.Contains(string(b), "-O stop box") {
+		if b, _ := os.ReadFile(sshLog); !strings.Contains(string(b), "-O stop -- box") {
 			t.Errorf("host show did not retire stale SSH master: %q", b)
 		}
 
@@ -742,7 +742,7 @@ func TestHostSandboxRefreshesStaleSSHControlMaster(t *testing.T) {
 		if err != nil || saved.WallFloor != "microvm" {
 			t.Fatalf("saved floor = %q, %v", saved.WallFloor, err)
 		}
-		if b, _ := os.ReadFile(sshLog); !strings.Contains(string(b), "-O stop box") {
+		if b, _ := os.ReadFile(sshLog); !strings.Contains(string(b), "-O stop -- box") {
 			t.Errorf("host set did not retire stale SSH master: %q", b)
 		}
 	})
