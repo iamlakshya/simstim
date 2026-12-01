@@ -50,7 +50,7 @@ func runOpen(cmd *cobra.Command, args []string, editorFlag string, yes bool) err
 	if err != nil {
 		return err
 	}
-	settings := client.LoadSettings()
+	settings := storeOf(cmd).LoadSettings()
 	editorName, editorBin, err := openEditorLookPath(editorFlag, settings.Sessions.Editor, lookPath)
 	if err != nil {
 		return err

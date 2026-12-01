@@ -112,22 +112,24 @@ func printKVMLines(rows, hints io.Writer, hostName string, p api.CapProbe) {
 		}
 		fmt.Fprintf(rows, "  ✕ /dev/kvm not open to %s (%s root %s)\n", user, mode, group)
 		qGroup := client.ShellQuote(group)
-		qUser := `"$USER"`
-		qACL := `u:"$USER":rw`
-		if p.User != "" {
-			qUser = client.ShellQuote(p.User)
-			if qUser != p.User || strings.ContainsAny(p.User, ":/") {
-				qACL = client.ShellQuote("u:" + p.User + ":rw")
-			} else {
-				qACL = "u:" + p.User + ":rw"
-			}
-		}
+		qUser, qACL := formatSetfaclUserSpec(p.User)
 		if p.HasSetfacl {
 			fmt.Fprintf(hints, "    Try: sudo setfacl -m %s /dev/kvm && sudo usermod -aG %s %s\n", qACL, qGroup, qUser)
 		} else {
 			fmt.Fprintf(hints, "    Try: sudo usermod -aG %s %s (then reboot or restart your login session)\n", qGroup, qUser)
 		}
 	}
+}
+
+func formatSetfaclUserSpec(user string) (qUser, qACL string) {
+	if user == "" {
+		return `"$USER"`, `u:"$USER":rw`
+	}
+	qUser = client.ShellQuote(user)
+	if qUser != user || strings.ContainsAny(user, ":/") {
+		return qUser, client.ShellQuote("u:" + user + ":rw")
+	}
+	return qUser, "u:" + user + ":rw"
 }
 
 func printNitroLines(rows, hints io.Writer, p api.CapProbe) {
@@ -163,15 +165,7 @@ func printNitroLines(rows, hints io.Writer, p api.CapProbe) {
 	meta := nitroDeviceMetaLabel(p.Walls)
 	fmt.Fprintf(rows, "  ✕ /dev/nitro_enclaves not open to %s (%s)\n", user, meta)
 	if p.HasSetfacl {
-		qACL := `u:"$USER":rw`
-		if p.User != "" {
-			qUser := client.ShellQuote(p.User)
-			if qUser != p.User || strings.ContainsAny(p.User, ":/") {
-				qACL = client.ShellQuote("u:" + p.User + ":rw")
-			} else {
-				qACL = "u:" + p.User + ":rw"
-			}
-		}
+		_, qACL := formatSetfaclUserSpec(p.User)
 		fmt.Fprintf(hints, "    Try: sudo setfacl -m %s %s\n", qACL, wallpins.NitroDevicePath)
 		return
 	}

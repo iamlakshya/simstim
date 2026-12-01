@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,5 +206,27 @@ func TestNewEnrichesDrainingErrorWithHostName(t *testing.T) {
 	}
 	if !strings.Contains(got, "box is draining (reboot)") || !strings.Contains(got, "host set box drain=off") {
 		t.Fatalf("draining error did not substitute host name:\n%s", got)
+	}
+}
+
+func TestAppliedBeforeRemoteExcludesDrainAndQuotesConfirmHint(t *testing.T) {
+	items := []hostSetting{
+		{key: "label.env", val: "prod", labelKey: "env"},
+		{key: "idle", val: "30m"},
+		{key: "drain", val: "reboot"},
+	}
+	got := appliedBeforeRemote(items, true)
+	want := []string{"label.env=prod"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("appliedBeforeRemote = %v, want %v (must exclude drain and remote idle)", got, want)
+	}
+
+	err := validateHostSetConfirm("box", []string{"label.note=hello world", "label.cmd=$(id)"}, parsedHostSettings{}, "box")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "bad_value" {
+		t.Fatalf("validateHostSetConfirm = %v, want bad_value", err)
+	}
+	if !strings.Contains(ue.Hint, "'label.note=hello world'") || !strings.Contains(ue.Hint, "'label.cmd=$(id)'") {
+		t.Fatalf("validateHostSetConfirm hint did not shell-quote pairs: %q", ue.Hint)
 	}
 }

@@ -108,12 +108,8 @@ func hostAddCmd() *cobra.Command {
 			if len(args) == 2 {
 				h.SSH = args[1]
 			}
-			if !client.ValidHostName(h.Name) {
-				hint := "Use letters, digits, dots, dashes and underscores."
-				if strings.EqualFold(h.Name, client.HostAuto) || strings.HasPrefix(h.Name, "-") {
-					hint = "Pick another name."
-				}
-				return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", h.Name), Hint: hint, Code: "bad_name", Kind: client.KindUsage}
+			if err := validateNewHostName(h.Name); err != nil {
+				return err
 			}
 			var out hostAddOutcome
 			if err := addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
@@ -304,6 +300,22 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 	return res.CleanAgents, prepOut, nil
 }
 
+func validateNewHostName(name string) error {
+	if client.ValidHostName(name) {
+		return nil
+	}
+	hint := "Use letters, digits, dots, dashes and underscores."
+	if strings.EqualFold(name, client.HostAuto) || strings.HasPrefix(name, "-") {
+		hint = "Pick another name."
+	}
+	return &client.UserError{
+		Msg:  fmt.Sprintf("%q cannot name a host", name),
+		Hint: hint,
+		Code: "bad_name",
+		Kind: client.KindUsage,
+	}
+}
+
 func hostLsCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -312,7 +324,8 @@ func hostLsCmd() *cobra.Command {
 		Example: "  " + brand.Name + " host ls\n  " + brand.Name + " host ls --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			hosts, err := client.LoadHosts()
+			st := storeOf(cmd)
+			hosts, err := st.LoadHosts()
 			if err != nil {
 				return err
 			}
@@ -330,7 +343,7 @@ func hostLsCmd() *cobra.Command {
 				say(cmd, "No hosts yet. Add one with `%s host add <name>`.\n", brand.Name)
 				return nil
 			}
-			healthCache := client.LoadHealthCache()
+			healthCache := st.LoadHealthCache()
 			for _, h := range hosts {
 				trust := "untrusted"
 				if h.Trusted {

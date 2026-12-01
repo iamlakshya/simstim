@@ -7,18 +7,17 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-const maxDrainReasonRunes = 200
+const maxDrainReasonRunes = api.MaxDrainReasonRunes
 
 // DrainReasonPurge is the drain reason written during host.purge. While set,
 // every start on the host (walled or unwalled) fails with "draining".
-const DrainReasonPurge = "purge"
+const DrainReasonPurge = api.DrainReasonPurge
 
 // DrainMark is the persisted contents of drain.json on the host.
 type DrainMark struct {
@@ -200,35 +199,12 @@ func SetDrain(on bool, reason string) (api.DrainResult, error) {
 }
 
 func validateDrainReason(reason string) (string, error) {
-	trimmed := strings.TrimSpace(reason)
-	if trimmed == "" {
+	trimmed, issue := api.ValidateDrainReason(reason)
+	if issue != nil {
 		return "", UserError(
 			"bad_value",
-			"drain needs a reason, or off to clear it",
-			brand.Name+" host set <host> drain=reboot",
-		)
-	}
-	if strings.EqualFold(trimmed, DrainReasonPurge) {
-		return "", UserError(
-			"bad_value",
-			fmt.Sprintf("drain reason %q is reserved for host purge", DrainReasonPurge),
-			brand.Name+" host set <host> drain=maintenance",
-		)
-	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return "", UserError(
-				"bad_value",
-				"drain reason cannot hold control characters",
-				brand.Name+" host set <host> drain=reboot",
-			)
-		}
-	}
-	if utf8.RuneCountInString(trimmed) > maxDrainReasonRunes {
-		return "", UserError(
-			"bad_value",
-			fmt.Sprintf("drain reason is too long (at most %d characters)", maxDrainReasonRunes),
-			brand.Name+" host set <host> drain=reboot",
+			issue.Message,
+			brand.Name+" host set <host> drain="+issue.ExampleValue,
 		)
 	}
 	return trimmed, nil

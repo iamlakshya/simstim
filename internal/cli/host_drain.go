@@ -6,55 +6,27 @@ import (
 	"io"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
-const maxDrainReasonLen = 200
-
 func parseDrainHostSetting(hostName, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", &client.UserError{
-			Msg:  "drain needs a reason, or off to clear it",
-			Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " drain=reboot",
-			Code: "bad_value",
-			Kind: client.KindUsage,
-		}
-	}
 	if strings.EqualFold(trimmed, "off") {
 		return "off", nil
 	}
-	if strings.EqualFold(trimmed, "purge") {
+	clean, issue := api.ValidateDrainReason(raw)
+	if issue != nil {
 		return "", &client.UserError{
-			Msg:  `drain reason "purge" is reserved for host purge`,
-			Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " drain=maintenance",
+			Msg:  issue.Message,
+			Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " drain=" + issue.ExampleValue,
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
 	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return "", &client.UserError{
-				Msg:  "drain reason cannot hold control characters",
-				Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " drain=reboot",
-				Code: "bad_value",
-				Kind: client.KindUsage,
-			}
-		}
-	}
-	if utf8.RuneCountInString(trimmed) > maxDrainReasonLen {
-		return "", &client.UserError{
-			Msg:  fmt.Sprintf("drain reason is too long (at most %d characters)", maxDrainReasonLen),
-			Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " drain=reboot",
-			Code: "bad_value",
-			Kind: client.KindUsage,
-		}
-	}
-	return trimmed, nil
+	return clean, nil
 }
 
 func hasLocalHostSettings(items []hostSetting) bool {
@@ -87,7 +59,7 @@ func applyRemoteDrain(ctx context.Context, h client.Host, parsed parsedHostSetti
 	if err != nil {
 		return nil, wrapDrainApplyError(h.Name, val, parsed.items, err)
 	}
-	client.UpdateCachedHostDrain(h.Name, res)
+	client.StoreFromContext(ctx).UpdateCachedHostDrain(h.Name, res)
 	return &res, nil
 }
 

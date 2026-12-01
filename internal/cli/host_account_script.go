@@ -70,12 +70,8 @@ func runHostAddAccountScript(cmd *cobra.Command, args []string) error {
 		}
 	}
 	hostName := args[0]
-	if !client.ValidHostName(hostName) {
-		hint := "Use letters, digits, dots, dashes and underscores."
-		if strings.EqualFold(hostName, client.HostAuto) || strings.HasPrefix(hostName, "-") {
-			hint = "Pick another name."
-		}
-		return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", hostName), Hint: hint, Code: "bad_name", Kind: client.KindUsage}
+	if err := validateNewHostName(hostName); err != nil {
+		return err
 	}
 	return printHostAccountScript(cmd, hostName, args)
 }
@@ -108,7 +104,7 @@ func accountFromHostAddArgs(args []string) (string, error) {
 	if strings.TrimSpace(addr) == "" {
 		return "", &client.UserError{
 			Msg:  fmt.Sprintf("missing address in SSH target %q", args[1]),
-			Hint: fmt.Sprintf("Pass <account>@<address> (for example %s@203.0.113.10).", user),
+			Hint: "Pass <account>@<address> (for example worker@203.0.113.10).",
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}

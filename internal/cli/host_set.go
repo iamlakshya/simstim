@@ -87,16 +87,17 @@ type parsedHostSettings struct {
 }
 
 func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name string, pairs []string, confirm string) error {
-	if _, err := client.FindHost(name); err != nil {
+	st := client.StoreFromContext(ctx)
+	if _, err := st.FindHost(name); err != nil {
 		return err
 	}
-	unlock, err := client.LockHost(ctx, name, "host set")
+	unlock, err := st.LockHost(ctx, name, "host set")
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	h, err := client.FindHost(name)
+	h, err := st.FindHost(name)
 	if err != nil {
 		return err
 	}
@@ -121,7 +122,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 	oldFloor, oldIdle, oldTrusted, oldLabels := snapshotHostSettings(h)
 	if hasLocalHostSettings(parsed.items) {
 		applyHostSettingsLocally(&h, parsed.items)
-		if err := client.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
+		if err := st.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
 			return err
 		}
 	}
@@ -150,7 +151,7 @@ func validateHostSetConfirm(hostName string, pairs []string, parsed parsedHostSe
 	if parsed.wantTrusted == nil || !*parsed.wantTrusted {
 		return &client.UserError{
 			Msg:  "--confirm applies only when setting trusted=true",
-			Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " " + strings.Join(pairs, " "),
+			Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " " + joinWords(pairs),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
@@ -291,7 +292,7 @@ func cloneHost(h client.Host) client.Host {
 func appliedBeforeRemote(items []hostSetting, hasRemoteIdle bool) []string {
 	var out []string
 	for _, s := range items {
-		if s.key == "idle" && hasRemoteIdle {
+		if s.key == "drain" || (s.key == "idle" && hasRemoteIdle) {
 			continue
 		}
 		out = append(out, s.key+"="+s.val)

@@ -33,8 +33,20 @@ var (
 	checkLocalMac    = lima.CheckMacHost
 	localMacSizing   = lima.MacResources
 	ensurePinnedLima = lima.EnsurePinned
-	localMacProvider = func() provider.Provider { return lima.Provider{} }
+	localMacProvider func() provider.Provider
 )
+
+func resolveLocalMacProvider(cmd *cobra.Command) provider.Provider {
+	if localMacProvider != nil {
+		return localMacProvider()
+	}
+	for _, p := range providersOf(cmd) {
+		if p != nil && p.Name() == (lima.Provider{}).Name() {
+			return p
+		}
+	}
+	return lima.Provider{}
+}
 
 func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, labels map[string]string, floor string, trusted, yes bool) error {
 	ctx := cmd.Context()
@@ -47,14 +59,14 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 	if err != nil {
 		return err
 	}
-	p := localMacProvider()
+	p := resolveLocalMacProvider(cmd)
 	if err := onboard.CheckCreate(p, req); err != nil {
 		return err
 	}
 	if err := lima.CheckSocketPath(provider.MachineName(req.Name)); err != nil {
 		return err
 	}
-	unlock, err := client.LockHost(ctx, req.Name, "host add")
+	unlock, err := storeOf(cmd).LockHost(ctx, req.Name, "host add")
 	if err != nil {
 		return err
 	}

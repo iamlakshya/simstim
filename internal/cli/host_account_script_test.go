@@ -106,4 +106,17 @@ func TestHostAddAccountScriptPrint(t *testing.T) {
 			t.Errorf("completion missing print:\n%s", out)
 		}
 	})
+
+	t.Run("missing address hint uses fixed placeholder instead of unvalidated user", func(t *testing.T) {
+		got, code := lineErr(t, "host", "add", "my-vps", "evil;rm -rf /@", "--account-script", "print")
+		if code != 2 {
+			t.Fatalf("missing address exit %d, want 2:\n%s", code, got)
+		}
+		if !strings.Contains(got, "worker@203.0.113.10") {
+			t.Fatalf("hint missing fixed placeholder worker@203.0.113.10:\n%s", got)
+		}
+		if idx := strings.Index(got, "Try:"); idx >= 0 && strings.Contains(got[idx:], "evil;rm") {
+			t.Fatalf("Try hint echoed unvalidated user input:\n%s", got)
+		}
+	})
 }

@@ -52,7 +52,7 @@ func runHostDefault(cmd *cobra.Command, args []string, clearDefault, asJSON bool
 }
 
 func clearHostDefault(cmd *cobra.Command, asJSON bool) error {
-	if err := client.SaveDefaultHost(cmd.Context(), ""); err != nil {
+	if err := storeOf(cmd).SaveDefaultHost(cmd.Context(), ""); err != nil {
 		return err
 	}
 	if asJSON {
@@ -63,7 +63,7 @@ func clearHostDefault(cmd *cobra.Command, asJSON bool) error {
 }
 
 func showHostDefault(cmd *cobra.Command, asJSON bool) error {
-	val, src, err := client.EffectiveDefaultHost()
+	val, src, err := storeOf(cmd).EffectiveDefaultHost()
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
 	if strings.EqualFold(want, client.HostAuto) {
 		want = client.HostAuto
 	}
-	if err := client.SaveDefaultHost(cmd.Context(), want); err != nil {
+	if err := storeOf(cmd).SaveDefaultHost(cmd.Context(), want); err != nil {
 		return err
 	}
 	if asJSON {
