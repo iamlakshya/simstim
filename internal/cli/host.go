@@ -361,7 +361,9 @@ func hostLsCmd() *cobra.Command {
 						extra += "  [" + shown(summary) + "]"
 					}
 				}
-				outPrintf(cmd, "%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra)
+				if err := outPrintf(cmd, "%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

@@ -40,7 +40,9 @@ func configCmd() *cobra.Command {
 				if keys == "" {
 					keys = "(palette only)"
 				}
-				outPrintf(cmd, "%-32s %s\n", e.Command, keys)
+				if err := outPrintf(cmd, "%-32s %s\n", e.Command, keys); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
@@ -57,9 +59,10 @@ func configCmd() *cobra.Command {
 			if pathJSON {
 				return printJSONCmd(cmd, mapConfigPathResult(dir))
 			}
-			outPrintln(cmd, filepath.Join(dir, "config.toml"))
-			outPrintln(cmd, filepath.Join(dir, "hosts.toml"))
-			return nil
+			if err := outPrintln(cmd, filepath.Join(dir, "config.toml")); err != nil {
+				return err
+			}
+			return outPrintln(cmd, filepath.Join(dir, "hosts.toml"))
 		},
 	}
 	addJSON(pathCmd, &pathJSON)

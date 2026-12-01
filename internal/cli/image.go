@@ -74,7 +74,9 @@ func imageLsCmd() *cobra.Command {
 				if madeOn := imageMadeOnWithIndex(idx, img, h.Name); madeOn != "" {
 					refLabel += "  (made on " + client.CleanLine(madeOn) + ")"
 				}
-				outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), client.CleanLine(img.Arch), formatImageSize(img.Size), refLabel)
+				if err := outPrintf(cmd, "%-19s %-7s %8s  %s\n", shortDigestCol(img.PlatformDigest), client.CleanLine(img.Arch), formatImageSize(img.Size), refLabel); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

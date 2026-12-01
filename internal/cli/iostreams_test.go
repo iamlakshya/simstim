@@ -3,9 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -219,7 +222,9 @@ func TestRootWithIOPropagatesStreamsAndRunsConcurrently(t *testing.T) {
 			Use: "probe-streams-test",
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				got = client.StreamsFrom(cmd.Context())
-				outPrintln(cmd, "out-ok")
+				if err := outPrintln(cmd, "out-ok"); err != nil {
+					return err
+				}
 				errPrintln(cmd, "err-ok")
 				return nil
 			},
@@ -397,5 +402,70 @@ func TestIOStreamsOverrides(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 	if ios.ColorEnabled() {
 		t.Fatal("ColorEnabled() = true with TERM=dumb, want false")
+	}
+	t.Setenv("TERM", "xterm-256color")
+	ios.NoColor = true
+	if ios.ColorEnabled() {
+		t.Fatal("ColorEnabled() = true with ios.NoColor=true, want false")
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write([]byte) (int, error) { return 0, f.err }
+
+func TestApplyNoColorScopedToInvocationAndOutHelpersReturnErrors(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	tty := true
+	var out, errOut bytes.Buffer
+	ios := &IOStreams{Out: &out, ErrOut: &errOut, ErrTTY: &tty}
+	root := RootWithIO(ios)
+	var gotColorOf, gotColorCtx bool
+	probe := &cobra.Command{
+		Use: "probe-nocolor",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			gotColorOf = ioOf(cmd).ColorEnabled()
+			gotColorCtx = ioFrom(cmd.Context()).ColorEnabled()
+			return nil
+		},
+	}
+	root.AddCommand(probe)
+	attachIO(root, ios)
+	root.SetArgs([]string{"--no-color", "probe-nocolor"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("Execute(--no-color probe-nocolor): %v", err)
+	}
+	if gotColorOf || gotColorCtx {
+		t.Fatalf("ColorEnabled with --no-color = (ioOf=%v, ioFrom=%v), want (false, false)", gotColorOf, gotColorCtx)
+	}
+	if env := os.Getenv("NO_COLOR"); env != "" {
+		t.Fatalf("--no-color mutated process NO_COLOR to %q", env)
+	}
+	if !ios.ColorEnabled() {
+		t.Fatal("caller's IOStreams unexpectedly mutated by --no-color run")
+	}
+
+	// outPrintf and outPrintln propagate stdout write errors.
+	errOut.Reset()
+	code := MainWithIO([]string{"version"}, &IOStreams{
+		Out:    failingWriter{err: io.ErrShortWrite},
+		ErrOut: &errOut,
+	})
+	if code == 0 {
+		t.Fatalf("version with failing stdout exited 0; stderr=%q", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "write output") {
+		t.Fatalf("expected write output error on stderr, got: %q", errOut.String())
+	}
+
+	errOut.Reset()
+	code = MainWithIO([]string{"config", "path"}, &IOStreams{
+		Out:    failingWriter{err: errors.New("disk full")},
+		ErrOut: &errOut,
+	})
+	if code == 0 || !strings.Contains(errOut.String(), "disk full") {
+		t.Fatalf("config path with failing stdout = exit %d, stderr=%q", code, errOut.String())
 	}
 }

@@ -15,8 +15,9 @@ func runHome(cmd *cobra.Command) error {
 		return err
 	}
 	return tui.RunWith(cmd.Context(), tui.Options{
-		Local:  onboard.System{Providers: providersOf(cmd)},
-		Engine: appFrom(cmd).engine,
+		NoColor: ioOf(cmd).NoColor || boolFlag(cmd, "no-color"),
+		Local:   onboard.System{Providers: providersOf(cmd)},
+		Engine:  appFrom(cmd).engine,
 	})
 }
 

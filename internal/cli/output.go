@@ -41,12 +41,15 @@ func addRootFlags(root *cobra.Command) {
 	markSharedFlag(f.Lookup("no-color"))
 }
 
-// applyNoColor makes --no-color hold for everything this run draws,
-// the launcher too: it sets NO_COLOR, which they all read.
+// applyNoColor records --no-color on this invocation's IOStreams without
+// mutating process-wide environment variables.
 func applyNoColor(cmd *cobra.Command) {
-	if boolFlag(cmd, "no-color") {
-		_ = os.Setenv("NO_COLOR", "1")
+	if cmd == nil || !boolFlag(cmd, "no-color") {
+		return
 	}
+	ios := *ioOf(cmd)
+	ios.NoColor = true
+	cmd.SetContext(withIO(cmd.Context(), &ios))
 }
 
 // say prints a message on stderr: a confirmation, a note or progress. With

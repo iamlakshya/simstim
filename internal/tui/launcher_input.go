@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
@@ -63,7 +64,11 @@ func (d *launcherDeps) resolve() launcherDeps {
 	}
 	if out.runProgram == nil {
 		out.runProgram = func(ctx context.Context, m tea.Model, in io.Reader, out io.Writer) error {
-			if _, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run(); err != nil {
+			opts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)}
+			if nc, ok := m.(noColorModel); ok && nc.noColorEnabled() {
+				opts = append(opts, tea.WithColorProfile(colorprofile.Ascii))
+			}
+			if _, err := tea.NewProgram(m, opts...).Run(); err != nil {
 				return fmt.Errorf("run the launcher: %w", err)
 			}
 			return nil

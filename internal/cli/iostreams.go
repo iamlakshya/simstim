@@ -30,6 +30,10 @@ type IOStreams struct {
 	// instead of querying term.GetSize.
 	Width  int
 	Height int
+
+	// NoColor disables ANSI colour for this CLI invocation without mutating the
+	// process-wide NO_COLOR environment variable.
+	NoColor bool
 }
 
 type ioStreamsKey struct{}
@@ -148,9 +152,12 @@ func (s *IOStreams) Size() (int, int) {
 	return 80, 24
 }
 
-// ColorEnabled reports whether stderr should use ANSI colour (NO_COLOR is
-// unset, TERM is not "dumb", and stderr is a terminal).
+// ColorEnabled reports whether stderr should use ANSI colour (NoColor is
+// false, NO_COLOR is unset, TERM is not "dumb", and stderr is a terminal).
 func (s *IOStreams) ColorEnabled() bool {
+	if s != nil && s.NoColor {
+		return false
+	}
 	return os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && s.IsErrTTY()
 }
 
@@ -204,17 +211,25 @@ type boundOutWriter struct {
 // cmd.SetOut/SetErr and legacy tests that swap os.Std* continue to work.
 func ioOf(cmd *cobra.Command) *IOStreams {
 	if cmd != nil {
+		cios := ioFromContext(cmd.Context())
 		if bw, ok := cmd.OutOrStdout().(*boundOutWriter); ok && bw.ios != nil {
 			cp := *bw.ios
 			cp.In = cmd.InOrStdin()
 			cp.ErrOut = cmd.ErrOrStderr()
+			if cios != nil && cios.NoColor {
+				cp.NoColor = true
+			}
 			return &cp
 		}
-		return &IOStreams{
+		out := &IOStreams{
 			In:     cmd.InOrStdin(),
 			Out:    cmd.OutOrStdout(),
 			ErrOut: cmd.ErrOrStderr(),
 		}
+		if cios != nil && cios.NoColor {
+			out.NoColor = true
+		}
+		return out
 	}
 	return SystemIOStreams()
 }
@@ -252,12 +267,18 @@ func attachIO(root *cobra.Command, ios *IOStreams) {
 	walk(root)
 }
 
-func outPrintf(cmd *cobra.Command, format string, a ...any) {
-	_, _ = fmt.Fprintf(ioOf(cmd).Out, format, a...)
+func outPrintf(cmd *cobra.Command, format string, a ...any) error {
+	if _, err := fmt.Fprintf(ioOf(cmd).Out, format, a...); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
 }
 
-func outPrintln(cmd *cobra.Command, a ...any) {
-	_, _ = fmt.Fprintln(ioOf(cmd).Out, a...)
+func outPrintln(cmd *cobra.Command, a ...any) error {
+	if _, err := fmt.Fprintln(ioOf(cmd).Out, a...); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	return nil
 }
 
 func errPrintf(cmd *cobra.Command, format string, a ...any) {

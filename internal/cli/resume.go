@@ -183,43 +183,10 @@ func refusedRow(ctx context.Context, f found, err error) (*client.Session, bool)
 // hosts.toml gives the host, and those that the user passed. terminal lets
 // a secret's command ask on the terminal.
 func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
-	settings := client.StoreFromContext(ctx).LoadSettings()
-	names, err := client.ResumeSecrets(f.host, *f.s, passed)
-	if err != nil {
-		var ue *client.UntrustedSecretError
-		if errors.As(err, &ue) {
-			if derr := client.CheckSecretsDefined(settings, ue.Secrets); derr != nil {
-				return nil, derr
-			}
-			if terminal {
-				if gerr := ensureSecretGrant(ctx, cmd, settings, &f.host, ue.Secrets, f.conn); gerr != nil {
-					return nil, gerr
-				}
-				names, err = client.ResumeSecrets(f.host, *f.s, passed)
-			}
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	// A password manager may want a touch, so the secrets get their own time.
-	a.Secrets, err = client.FetchSecrets(ctx, settings, names, terminal)
+	var err error
+	a.Secrets, err = fetchExistingSessionSecrets(ctx, cmd, &f.host, *f.s, f.conn, passed, terminal)
 	if err != nil {
 		return nil, err
-	}
-	if len(f.s.SSHKeys) > 0 {
-		for _, k := range f.s.SSHKeys {
-			val, ok := a.Secrets[k]
-			if !ok {
-				continue
-			}
-			if err := client.ValidateSSHKeyMaterial(k, val); err != nil {
-				for sk := range a.Secrets {
-					delete(a.Secrets, sk)
-				}
-				return nil, err
-			}
-		}
 	}
 	a.ID = f.s.ID
 	if err := refreshMirroredResumeArgs(ctx, f, &a); err != nil {

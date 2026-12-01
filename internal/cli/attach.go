@@ -309,7 +309,7 @@ func pickSession(cmd *cobra.Command, want string) (address, error) {
 	rows := tui.CachedSessions(names)
 	ios := ioOf(cmd)
 	picked, err := tui.Pick(cmd.Context(), tui.PickOptions{
-		Title: shortPath(cmd), Hosts: names, Rows: rows, Refresh: pickRefresh(hosts, rows), In: ios.InFile(), Out: ios.ErrFile(),
+		Title: shortPath(cmd), Hosts: names, Rows: rows, Refresh: pickRefresh(hosts, rows), In: ios.InFile(), Out: ios.ErrFile(), NoColor: ios.NoColor || boolFlag(cmd, "no-color"),
 	})
 	switch {
 	case errors.Is(err, tui.ErrPickCancelled):
@@ -390,6 +390,7 @@ func flipCmd() *cobra.Command {
 				return err
 			}
 			return tui.RunWith(cmd.Context(), tui.Options{
+				NoColor:  ioOf(cmd).NoColor || boolFlag(cmd, "no-color"),
 				Switcher: true,
 				Local:    onboard.System{Providers: providersOf(cmd)},
 				Engine:   appFrom(cmd).engine,

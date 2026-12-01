@@ -34,7 +34,9 @@ func configCheckCmd() *cobra.Command {
 				}
 				return nil
 			}
-			printConfigCheck(cmd, rep)
+			if err := printConfigCheck(cmd, rep); err != nil {
+				return err
+			}
 			if !rep.OK {
 				return silentError{code: 1}
 			}
@@ -68,7 +70,7 @@ func oldKeymapForms() map[string]string {
 	return out
 }
 
-func printConfigCheck(cmd *cobra.Command, rep configReport) {
+func printConfigCheck(cmd *cobra.Command, rep configReport) error {
 	byFile := map[string][]configFinding{}
 	var errCount, warnCount int
 	var errFiles []string
@@ -88,29 +90,40 @@ func printConfigCheck(cmd *cobra.Command, rep configReport) {
 
 	for _, cf := range rep.Files {
 		if !cf.Exists {
-			outPrintf(cmd, "%s: none yet\n", cf.Path)
+			if err := outPrintf(cmd, "%s: none yet\n", cf.Path); err != nil {
+				return err
+			}
 			continue
 		}
 		fs := byFile[cf.Path]
 		if len(fs) == 0 {
-			outPrintf(cmd, "%s: no problems\n", cf.Path)
+			if err := outPrintf(cmd, "%s: no problems\n", cf.Path); err != nil {
+				return err
+			}
 			continue
 		}
 		engine.SortConfigFindings(fs)
 		for _, f := range fs {
-			outPrintf(cmd, "%s\n", formatFinding(f))
+			if err := outPrintf(cmd, "%s\n", formatFinding(f)); err != nil {
+				return err
+			}
 		}
 	}
 
 	if errCount == 0 && len(rep.Layers) > 0 {
-		outPrintf(cmd, "Layers for this folder: %s\n", strings.Join(rep.Layers, " -> "))
+		if err := outPrintf(cmd, "Layers for this folder: %s\n", strings.Join(rep.Layers, " -> ")); err != nil {
+			return err
+		}
 	}
 	if errCount > 0 || warnCount > 0 {
-		outPrintf(cmd, "%s\n", configSummary(errCount, warnCount, len(rep.Files)))
+		if err := outPrintf(cmd, "%s\n", configSummary(errCount, warnCount, len(rep.Files))); err != nil {
+			return err
+		}
 	}
 	if errCount > 0 {
 		say(cmd, "\nTry: %s\n", configCheckTryHint(rep.Findings, errFiles))
 	}
+	return nil
 }
 
 func formatFinding(f configFinding) string {

@@ -340,10 +340,10 @@ func TestColourRules(t *testing.T) {
 	if colourOn(term.TTY) {
 		t.Error("colour with NO_COLOR")
 	}
-	// --no-color sets NO_COLOR for the run, so the launcher follows it too.
+	// --no-color disables colour per invocation without mutating process NO_COLOR.
 	t.Setenv("NO_COLOR", "")
-	if _, err := run(t, "--no-color", "config", "path"); err != nil || os.Getenv("NO_COLOR") == "" {
-		t.Errorf("--no-color: %v, NO_COLOR=%q", err, os.Getenv("NO_COLOR"))
+	if _, err := run(t, "--no-color", "config", "path"); err != nil || os.Getenv("NO_COLOR") != "" {
+		t.Errorf("--no-color: %v, NO_COLOR=%q (want unchanged empty env)", err, os.Getenv("NO_COLOR"))
 	}
 }
 

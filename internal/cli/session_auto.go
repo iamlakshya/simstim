@@ -75,8 +75,7 @@ func runNewAutoDryRun(cmd *cobra.Command, hosts []client.Host, req client.PlaceR
 	if asJSON {
 		return printJSONCmd(cmd, mapPlaceDryRun(client.ExplainJSON(res.Ranked, res.Rejected, req.Need)))
 	}
-	outPrintf(cmd, "%s", client.Explain(res.Ranked, res.Rejected, req.Need))
-	return nil
+	return outPrintf(cmd, "%s", client.Explain(res.Ranked, res.Rejected, req.Need))
 }
 
 func mapPlaceDryRun(in client.PlaceDryRunJSON) schema.PlaceDryRun {

@@ -24,6 +24,12 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
+type noColorModel interface {
+	noColorEnabled() bool
+}
+
+func (m *Model) noColorEnabled() bool { return m != nil && m.noColor }
+
 // Run opens the launcher, with no providers for the guided setup.
 func Run(ctx context.Context) error { return RunWith(ctx, Options{}) }
 
@@ -56,7 +62,16 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 	if !deps.isTerminal(in) || !deps.isTerminal(out) || !deps.isTerminal(errOut) {
 		return &client.UserError{Msg: what + " needs a terminal", Hint: hint, Code: "launcher_no_terminal", Kind: client.KindFailed}
 	}
-	o.Motion = motionOn(be.Settings().UI.Motion, os.Getenv)
+	getenv := os.Getenv
+	if o.NoColor {
+		getenv = func(k string) string {
+			if k == "NO_COLOR" {
+				return "1"
+			}
+			return os.Getenv(k)
+		}
+	}
+	o.Motion = motionOn(be.Settings().UI.Motion, getenv)
 	m := New(ctx, be, o)
 	m.handoff = true
 	defer m.Close()

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -146,9 +145,10 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 			return engine.EnrichStartFailedError(f.host.Name, ferr)
 		}
 		res = r
+		st := client.StoreFromContext(ctx)
 		for _, ch := range r.Children {
 			if ch.Session != nil {
-				client.RememberSession(f.host.Name, *ch.Session)
+				st.RememberSession(f.host.Name, *ch.Session)
 				fireCLILaptopHook(ctx, cmd, nil, client.HookInput{
 					Event:   client.LaptopHookStart,
 					Host:    f.host.Name,
@@ -168,38 +168,7 @@ func fetchForkSecrets(ctx context.Context, cmd *cobra.Command, f found, passed [
 	if len(f.s.Secrets) == 0 {
 		return nil, nil
 	}
-	settings := client.LoadSettings()
-	names, err := client.ResumeSecrets(f.host, *f.s, passed)
-	if err != nil {
-		var ue *client.UntrustedSecretError
-		if errors.As(err, &ue) {
-			if derr := client.CheckSecretsDefined(settings, ue.Secrets); derr != nil {
-				return nil, derr
-			}
-			if gerr := ensureSecretGrant(ctx, cmd, settings, &f.host, ue.Secrets, f.conn); gerr != nil {
-				return nil, gerr
-			}
-			names, err = client.ResumeSecrets(f.host, *f.s, passed)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	values, err := client.FetchSecrets(ctx, settings, names, secretTerminal(cmd))
-	if err != nil {
-		return nil, err
-	}
-	for _, k := range f.s.SSHKeys {
-		val, ok := values[k]
-		if !ok {
-			continue
-		}
-		if err := client.ValidateSSHKeyMaterial(k, val); err != nil {
-			clear(values)
-			return nil, err
-		}
-	}
-	return values, nil
+	return fetchExistingSessionSecrets(ctx, cmd, &f.host, *f.s, f.conn, passed, secretTerminal(cmd))
 }
 
 func finishFork(cmd *cobra.Command, h client.Host, res *client.ForkResult, o forkOpts) error {

@@ -263,8 +263,7 @@ func printRewindList(cmd *cobra.Command, hostName string, s client.Session, res 
 	}
 	var b strings.Builder
 	writeCheckpointList(&b, hostName, s, res)
-	outPrintf(cmd, "%s", b.String())
-	return nil
+	return outPrintf(cmd, "%s", b.String())
 }
 
 func writeCheckpointList(w io.Writer, hostName string, s client.Session, res api.CheckpointsResult) {

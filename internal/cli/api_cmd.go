@@ -81,8 +81,7 @@ func runAPISchema(cmd *cobra.Command, args []string, all, asJSON bool) error {
 	if asJSON {
 		return printJSONCmd(cmd, schema.Catalog())
 	}
-	printSchemaTable(cmd)
-	return nil
+	return printSchemaTable(cmd)
 }
 
 func printSingleSchema(cmd *cobra.Command, name string) error {
@@ -123,17 +122,22 @@ func printAllSchemas(cmd *cobra.Command) error {
 	})
 }
 
-func printSchemaTable(cmd *cobra.Command) {
+func printSchemaTable(cmd *cobra.Command) error {
 	reg := schema.Registry()
 	nameW := len("SCHEMA")
 	for _, e := range reg {
 		nameW = max(nameW, len(e.Name))
 	}
-	outPrintf(cmd, "%-*s  %-3s  %-12s  %-12s  %s\n", nameW, "SCHEMA", "V", "TIER", "SHAPE", "COMMANDS")
-	for _, e := range reg {
-		outPrintf(cmd, "%-*s  v%-2d  %-12s  %-12s  %s\n",
-			nameW, e.Name, e.Version, e.Tier, e.TopLevel, strings.Join(e.Commands, ", "))
+	if err := outPrintf(cmd, "%-*s  %-3s  %-12s  %-12s  %s\n", nameW, "SCHEMA", "V", "TIER", "SHAPE", "COMMANDS"); err != nil {
+		return err
 	}
+	for _, e := range reg {
+		if err := outPrintf(cmd, "%-*s  v%-2d  %-12s  %-12s  %s\n",
+			nameW, e.Name, e.Version, e.Tier, e.TopLevel, strings.Join(e.Commands, ", ")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func completeSchemas(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

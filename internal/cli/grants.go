@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
@@ -163,6 +164,54 @@ func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *clie
 		conn.Host = cur
 	}
 	return nil
+}
+
+// fetchExistingSessionSecrets resolves, enforces host trust for, fetches and
+// validates secrets for an existing session during resume, fork or rewind.
+func fetchExistingSessionSecrets(
+	ctx context.Context,
+	cmd *cobra.Command,
+	h *client.Host,
+	s client.Session,
+	conn *client.Conn,
+	passed []string,
+	terminal bool,
+) (map[string]api.Secret, error) {
+	settings := client.StoreFromContext(ctx).LoadSettings()
+	names, err := client.ResumeSecrets(*h, s, passed)
+	if err != nil {
+		var ue *client.UntrustedSecretError
+		if errors.As(err, &ue) {
+			if derr := client.CheckSecretsDefined(settings, ue.Secrets); derr != nil {
+				return nil, derr
+			}
+			if terminal {
+				if gerr := ensureSecretGrant(ctx, cmd, settings, h, ue.Secrets, conn); gerr != nil {
+					return nil, gerr
+				}
+				names, err = client.ResumeSecrets(*h, s, passed)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	// A password manager may want a touch, so the secrets get their own time.
+	values, err := client.FetchSecrets(ctx, settings, names, terminal)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range s.SSHKeys {
+		val, ok := values[k]
+		if !ok {
+			continue
+		}
+		if err := client.ValidateSSHKeyMaterial(k, val); err != nil {
+			clear(values)
+			return nil, err
+		}
+	}
+	return values, nil
 }
 
 func printRotateSecrets(out io.Writer, hostName string, names []string) {

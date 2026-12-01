@@ -109,8 +109,7 @@ func rootWithAppAndIO(a *app, ios *IOStreams) *cobra.Command {
 func runRoot(cmd *cobra.Command, _ []string) error {
 	if boolFlag(cmd, "old-version") {
 		warnOld(cmd, oldVersionShort)
-		outPrintf(cmd, "%s version %s\n", cmd.Name(), cmd.Version)
-		return nil
+		return outPrintf(cmd, "%s version %s\n", cmd.Name(), cmd.Version)
 	}
 	return runHome(cmd)
 }
@@ -131,8 +130,7 @@ func versionCmd() *cobra.Command {
 					Version:  version.Version,
 				})
 			}
-			outPrintf(cmd, "%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
-			return nil
+			return outPrintf(cmd, "%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
 		},
 	}
 	addJSON(cmd, &asJSON)

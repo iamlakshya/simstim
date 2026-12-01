@@ -45,10 +45,9 @@ func hostProviderCmd(action, short, long string) *cobra.Command {
 				return err
 			}
 			if s := strings.TrimSpace(string(out)); s != "" {
-				outPrintf(cmd, "%s\n", s)
-			} else {
-				say(cmd, "%s: %s done.\n", h.Name, action)
+				return outPrintf(cmd, "%s\n", s)
 			}
+			say(cmd, "%s: %s done.\n", h.Name, action)
 			return nil
 		},
 	}

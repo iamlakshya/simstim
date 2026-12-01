@@ -32,6 +32,8 @@ type sessKey struct{ host, id string }
 type Options struct {
 	// Motion turns animation on. See motionOn.
 	Motion bool
+	// NoColor disables ANSI colour for this launcher run without mutating NO_COLOR.
+	NoColor bool
 	// Now is the clock. Tests set it.
 	Now func() time.Time
 	// Switcher opens on the sessions of every host, for a quick switch.
@@ -55,7 +57,7 @@ type Model struct {
 	settingsApplied uint64
 	configWarn      string
 	now             func() time.Time
-	motion          bool
+	motion, noColor bool
 
 	width, height int
 	dark          bool
@@ -155,7 +157,7 @@ type renameState struct {
 // that touches the network runs later, in commands.
 func New(ctx context.Context, be Backend, o Options) *Model {
 	m := &Model{
-		scope: newRunScope(ctx), be: be, now: o.Now, motion: o.Motion,
+		scope: newRunScope(ctx), be: be, now: o.Now, motion: o.Motion, noColor: o.NoColor,
 		width: 80, height: 24, dark: true, focused: true,
 		autoSel:       true,
 		attach:        &client.AttachState{},

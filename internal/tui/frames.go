@@ -26,6 +26,11 @@ func timeFrames(m tea.Model) tea.Model { return &framed{m: m} }
 
 func (fr *framed) Init() tea.Cmd { return fr.m.Init() }
 
+func (fr *framed) noColorEnabled() bool {
+	nc, ok := fr.m.(noColorModel)
+	return ok && nc.noColorEnabled()
+}
+
 func (fr *framed) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if client.DebugFile() == nil {
 		m, cmd := fr.m.Update(msg)

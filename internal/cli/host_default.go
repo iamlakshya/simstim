@@ -80,13 +80,12 @@ func showHostDefault(cmd *cobra.Command, asJSON bool) error {
 	}
 	switch {
 	case val == "":
-		outPrintf(cmd, "No default host set.\n")
+		return outPrintf(cmd, "No default host set.\n")
 	case src == "env":
-		outPrintf(cmd, "%s (from %s)\n", val, client.DefaultHostEnv())
+		return outPrintf(cmd, "%s (from %s)\n", val, client.DefaultHostEnv())
 	default:
-		outPrintf(cmd, "%s\n", val)
+		return outPrintf(cmd, "%s\n", val)
 	}
-	return nil
 }
 
 func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {

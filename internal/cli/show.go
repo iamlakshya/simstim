@@ -53,8 +53,7 @@ func showCmd() *cobra.Command {
 					}
 					return printJSONCmd(cmd, obj)
 				}
-				outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers))
-				return nil
+				return outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers))
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
 		},
@@ -115,7 +114,9 @@ func showScreen(cmd *cobra.Command, ctx context.Context, f found, asJSON bool) e
 		return printJSONCmd(cmd, obj)
 	}
 	for _, line := range lines {
-		outPrintf(cmd, "%s\n", line)
+		if err := outPrintf(cmd, "%s\n", line); err != nil {
+			return err
+		}
 	}
 	return nil
 }

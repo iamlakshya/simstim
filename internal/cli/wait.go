@@ -167,8 +167,7 @@ func printWaitResult(cmd *cobra.Command, hostName string, s client.Session, asJS
 	if asJSON {
 		return printJSONCmd(cmd, sessionObject(hostName, s))
 	}
-	outPrintf(cmd, "%s\n", formatWaitReached(hostName, s))
-	return nil
+	return outPrintf(cmd, "%s\n", formatWaitReached(hostName, s))
 }
 
 func formatWaitReached(hostName string, s client.Session) string {

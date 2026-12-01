@@ -54,7 +54,9 @@ func agentsLsCmd() *cobra.Command {
 				if a.Setup != nil && a.Setup.Install != "" {
 					install = a.Setup.Install
 				}
-				outPrintf(cmd, "%-12s %-*s %-12s %s\n", a.Kind, titleWidth, a.Title, a.Support, install)
+				if err := outPrintf(cmd, "%-12s %-*s %-12s %s\n", a.Kind, titleWidth, a.Title, a.Support, install); err != nil {
+					return err
+				}
 			}
 			return nil
 		},

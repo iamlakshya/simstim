@@ -33,6 +33,8 @@ type PickOptions struct {
 	Refresh func(context.Context) ([]PickRow, error)
 	// In and Out are the terminal.
 	In, Out *os.File
+	// NoColor disables ANSI colour for this picker run without mutating NO_COLOR.
+	NoColor bool
 
 	// stage, if set by a test, is called at each stage of Pick so the test can
 	// deliver a signal or cancel ctx at a chosen point.
@@ -142,10 +144,19 @@ func pick(ctx context.Context, o PickOptions, keys *keyread.Reader, sigs <-chan 
 	// profile follows the colour rules, then the environment and terminfo.
 	// Its signal handler is off: Pick has its own, which outlives the raw
 	// mode.
+	getenv := os.Getenv
+	if o.NoColor {
+		getenv = func(k string) string {
+			if k == "NO_COLOR" {
+				return "1"
+			}
+			return os.Getenv(k)
+		}
+	}
 	prog := tea.NewProgram(p,
 		tea.WithInput(nil),
 		tea.WithOutput(newlines{o.Out}),
-		tea.WithColorProfile(pickProfile(o.Out, os.Getenv)),
+		tea.WithColorProfile(pickProfile(o.Out, getenv)),
 		tea.WithoutSignalHandler(),
 	)
 
