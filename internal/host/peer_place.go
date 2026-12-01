@@ -189,6 +189,9 @@ var CgroupNamespaces = func() (self, manager string, err error) {
 		}
 		return self, "", fmt.Errorf("read the user manager's cgroup namespace: %w", err)
 	}
+	if p.alive != nil && !p.alive() {
+		return self, "", errors.New("the user manager exited while reading its cgroup namespace")
+	}
 	return self, manager, nil
 }
 

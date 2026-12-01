@@ -329,6 +329,8 @@ func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Ke
 		first = append(first, b...)
 		_, _ = r.Discard(n)
 	}
+	// Buffered to 64 chunks so fast terminal paste bursts do not stall
+	// cancelreader while pickPump writes output to the tty.
 	input := make(chan []byte, 64)
 	stop, done := make(chan struct{}), make(chan struct{})
 	go readInput(first, cr, input, stop, done)

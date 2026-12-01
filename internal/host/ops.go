@@ -120,12 +120,22 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	m := buildManifest(a, id, cwd, kind, argv, env, term, secrets, gi, sessHooks, agent, known, inline, hooks, sessionUUID)
+	m := buildManifest(a, id, name, cwd, kind, argv, env, term, secrets, gi, sessHooks, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		info, err := saveDeferredSession(m)
+		if err != nil && gi != nil && !exists(paths.Manifest(id)) {
+			if derr := discardWorktree(gi); derr != nil {
+				err = worktreeStays(err, gi)
+			}
+		}
 		return attachSessionNotes(info, repoNotes), err
 	}
 	info, err := startSession(m, a.Secrets)
+	if err != nil && gi != nil && !exists(paths.Manifest(id)) {
+		if derr := discardWorktree(gi); derr != nil {
+			err = worktreeStays(err, gi)
+		}
+	}
 	return attachSessionNotes(info, repoNotes), err
 }
 
@@ -138,8 +148,7 @@ func checkNewArgs(a NewArgs) error {
 	return checkNewSessionArgs(a)
 }
 
-func buildManifest(a NewArgs, id, cwd, kind string, argv, env []string, term string, secrets []string, gi *GitInfo, sessHooks sessionHooks, agent agents.Agent, known, inline bool, hooks []string, sessionUUID string) *Manifest {
-	name := strings.TrimSpace(a.Name)
+func buildManifest(a NewArgs, id, name, cwd, kind string, argv, env []string, term string, secrets []string, gi *GitInfo, sessHooks sessionHooks, agent agents.Agent, known, inline bool, hooks []string, sessionUUID string) *Manifest {
 	if name == "" {
 		name = folderName(cwd)
 	}
@@ -360,36 +369,45 @@ func alive(id string) bool {
 	return true
 }
 
+const maxListWorkers = 16
+
 // List returns every session on this host, newest first.
 func List() ([]SessionInfo, error) {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
+	if _, err := os.Stat(paths.SessionsDir()); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return []SessionInfo{}, nil
 		}
 		return nil, fmt.Errorf("list the sessions: %w", err)
 	}
-	out := make([]SessionInfo, 0, len(entries))
+	ids := listSessionIDs()
+	if len(ids) == 0 {
+		return []SessionInfo{}, nil
+	}
+	out := make([]SessionInfo, 0, len(ids))
+	workers := min(len(ids), maxListWorkers)
+	jobs := make(chan string)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		id := e.Name()
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			m, err := LoadManifest(id)
-			if err != nil {
-				return
+			for id := range jobs {
+				m, err := LoadManifest(id)
+				if err != nil {
+					continue
+				}
+				info := infoFrom(m, alive(id))
+				mu.Lock()
+				out = append(out, info)
+				mu.Unlock()
 			}
-			info := infoFrom(m, alive(id))
-			mu.Lock()
-			out = append(out, info)
-			mu.Unlock()
 		}()
 	}
+	for _, id := range ids {
+		jobs <- id
+	}
+	close(jobs)
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
@@ -397,6 +415,14 @@ func List() ([]SessionInfo, error) {
 
 // HolderRequest sends one request to a session's holder.
 func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMessage, error) {
+	var rawArgs json.RawMessage
+	if args != nil {
+		var merr error
+		rawArgs, merr = json.Marshal(args)
+		if merr != nil {
+			return nil, fmt.Errorf("encode %s args: %w", op, merr)
+		}
+	}
 	d := net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
@@ -412,10 +438,7 @@ func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMess
 	if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
 		return nil, errors.New("holder did not answer")
 	}
-	req := proto.Request{ID: 1, Op: op}
-	if args != nil {
-		req.Args, _ = json.Marshal(args)
-	}
+	req := proto.Request{ID: 1, Op: op, Args: rawArgs}
 	if err := w.WriteJSON(proto.TRequest, req); err != nil {
 		return nil, err
 	}
