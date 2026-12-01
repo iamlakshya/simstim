@@ -1,8 +1,9 @@
 // Package guest runs inside a session's wall as the guest init process
-// (<helper> wall-init). It speaks internal/link over fd 3 to the supervisor
-// outside the wall, starts the session holder in guest mode, relays holder
-// streams byte-for-byte to the guest holder's local socket, accepts pasted
-// uploads, sends heartbeats and reaps orphaned children when running as PID 1.
+// (<helper> wall-init) together with the loopback network shims (HTTP proxy,
+// DNS stub, transparent TCP proxy and SSH-agent bridge). It speaks
+// internal/link to the supervisor outside the wall, manages guest session
+// holders, relays streams byte-for-byte, accepts pasted uploads, sends
+// heartbeats and reaps orphaned children when running as PID 1.
 package guest
 
 import (

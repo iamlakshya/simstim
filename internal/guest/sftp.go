@@ -16,38 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
-func (r *runner) handleExtraStream(ctx context.Context, st *link.Stream) {
-	switch st.Kind() {
-	case link.KindSFTP:
-		r.serveSFTP(ctx, st)
-	case link.KindExec:
-		r.serveExec(ctx, st)
-	case link.KindBundle:
-		r.serveBundle(ctx, st)
-	case link.KindLayer:
-		r.serveLayer(ctx, st)
-	default:
-		_ = st.Close()
-	}
-}
-
-// sessionContext returns the workspace directory and sanitized guest
-// environment for sessionID, falling back to the primary session when
-// sessionID is empty.
-func (r *runner) sessionContext(sessionID string) (cwd string, env []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if sessionID != "" {
-		if mh, ok := r.holders[sessionID]; ok {
-			return mh.cwd, append([]string(nil), mh.env...)
-		}
-	}
-	for _, mh := range r.holders {
-		return mh.cwd, append([]string(nil), mh.env...)
-	}
-	return "", nil
-}
-
 // RunSFTPServer serves the SFTP protocol over in and out rooted at workDir.
 // Used by the internal "wall-sftp" helper subcommand so microvm SFTP sessions
 // run strictly as user agent (uid 1000) rather than root (spec 17.7, 21.1).

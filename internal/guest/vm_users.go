@@ -1,19 +1,15 @@
 package guest
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 const (
@@ -31,139 +27,6 @@ const (
 	// enabled on an image that does not already define a docker group.
 	DefaultDockerGID = 999
 )
-
-type vmBootConfig struct {
-	SelfTest       bool
-	KeepSystem     bool
-	Sudo           bool
-	Docker         bool
-	PowerOffReboot bool
-	AgentsDev      string
-	SessionDev     string
-	GuestHome      string
-	WorkspaceGuest string
-}
-
-func (c vmBootConfig) guestHome() string {
-	if c.GuestHome != "" {
-		return c.GuestHome
-	}
-	return api.DefaultGuestHome
-}
-
-func (c vmBootConfig) workspaceGuest() string {
-	if c.WorkspaceGuest != "" {
-		return c.WorkspaceGuest
-	}
-	return "/work"
-}
-
-func parseMicroVMFlags(args []string) vmBootConfig {
-	var cfg vmBootConfig
-	for i := 0; i < len(args); i++ {
-		i = applyMicroVMFlag(&cfg, args, i)
-	}
-	if cfg.WorkspaceGuest != "" {
-		if clean, err := api.CheckGuestWorkspacePath(cfg.WorkspaceGuest, cfg.guestHome()); err == nil {
-			cfg.WorkspaceGuest = clean
-		} else {
-			cfg.WorkspaceGuest = ""
-		}
-	}
-	return cfg
-}
-
-func applyMicroVMFlag(cfg *vmBootConfig, args []string, i int) int {
-	a := args[i]
-	switch a {
-	case "--self-test":
-		cfg.SelfTest = true
-		return i
-	case "--keep-system":
-		cfg.KeepSystem = true
-		return i
-	case "--sudo":
-		cfg.Sudo = true
-		return i
-	case "--docker":
-		cfg.Docker = true
-		return i
-	case "--poweroff-reboot":
-		cfg.PowerOffReboot = true
-		return i
-	}
-	if name, val, hasEq := strings.Cut(a, "="); hasEq {
-		applyMicroVMValueFlag(cfg, name, val)
-		return i
-	}
-	if i+1 < len(args) && applyMicroVMValueFlag(cfg, a, args[i+1]) {
-		return i + 1
-	}
-	return i
-}
-
-func applyMicroVMValueFlag(cfg *vmBootConfig, name, val string) bool {
-	switch name {
-	case "--agents-dev":
-		if isSafeVirtioBlockName(val) {
-			cfg.AgentsDev = val
-		}
-	case "--session-dev":
-		if isSafeVirtioBlockName(val) {
-			cfg.SessionDev = val
-		}
-	case "--guest-home-b64":
-		if raw, ok := decodeB64Path(val); ok {
-			if clean, err := api.CheckGuestHomePath(raw); err == nil {
-				cfg.GuestHome = clean
-			}
-		}
-	case "--workspace-b64":
-		if raw, ok := decodeB64Path(val); ok {
-			cfg.WorkspaceGuest = raw
-		}
-	default:
-		return false
-	}
-	return true
-}
-
-func isSafeVirtioBlockName(name string) bool {
-	return len(name) == 3 && name[0] == 'v' && name[1] == 'd' && name[2] >= 'a' && name[2] <= 'z'
-}
-
-func decodeB64Path(enc string) (string, bool) {
-	if enc == "" || len(enc) > 1024 {
-		return "", false
-	}
-	b, err := base64.RawURLEncoding.DecodeString(enc)
-	if err != nil {
-		return "", false
-	}
-	return string(b), true
-}
-
-// allAgentStateDirs returns the sorted, deduplicated union of clean relative
-// StateDirs across the built-in agent table (isolation spec 7.1).
-func allAgentStateDirs() []string {
-	seen := map[string]struct{}{}
-	var dirs []string
-	for _, a := range agents.All() {
-		for _, raw := range a.StateDirs {
-			rel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(raw)))
-			if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || rel == ".." || strings.HasPrefix(rel, "../") {
-				continue
-			}
-			if _, ok := seen[rel]; ok {
-				continue
-			}
-			seen[rel] = struct{}{}
-			dirs = append(dirs, rel)
-		}
-	}
-	sort.Strings(dirs)
-	return dirs
-}
 
 // configureGuestEtc prepares /etc/passwd, /etc/group, /etc/hostname,
 // /etc/hosts, /etc/resolv.conf, and /etc/sudoers.d/agent inside rootDir for a
@@ -384,83 +247,4 @@ func pickDockerGID(existing int, used map[int]bool) int {
 		gid--
 	}
 	return gid
-}
-
-func (r *runner) agentGroups() []uint32 {
-	groups := []uint32{GuestAgentGID}
-	if r.opts.Docker && r.opts.DockerGID > 0 && r.opts.DockerGID != GuestAgentGID {
-		//nolint:gosec // G115: validated positive Linux GID
-		groups = append(groups, uint32(r.opts.DockerGID))
-	}
-	return groups
-}
-
-func (r *runner) holderPaths(sessionID string, first bool) (sockPath, hookPath, manifestPath, logPath string, err error) {
-	sockName, hookName := "holder-"+sessionID+".sock", "hook-"+sessionID+".sock"
-	if first {
-		sockName, hookName = "holder.sock", "hook.sock"
-	}
-	if r.opts.WallNone {
-		if err := paths.EnsurePrivateDir(paths.SessionDir(sessionID)); err != nil {
-			return "", "", "", "", err
-		}
-		return filepath.Join(r.runDir, sockName),
-			filepath.Join(r.runDir, hookName),
-			filepath.Join(r.runDir, "manifest-"+sessionID+".json"),
-			paths.HolderLog(sessionID),
-			nil
-	}
-	if !r.opts.MicroVM {
-		return filepath.Join(r.runDir, sockName),
-			filepath.Join(r.runDir, hookName),
-			filepath.Join(r.runDir, "manifest-"+sessionID+".json"),
-			filepath.Join(r.runDir, "holder-"+sessionID+".log"),
-			nil
-	}
-	holderDir := filepath.Join(r.runDir, "h-"+sessionID)
-	if err := chownMicroVMDir(holderDir, GuestHolderUID, GuestHolderGID, 0o700); err != nil {
-		return "", "", "", "", err
-	}
-	hookDir := filepath.Join(r.runDir, "hooks")
-	if err := chownMicroVMDir(hookDir, GuestHolderUID, GuestAgentGID, 0o750); err != nil {
-		return "", "", "", "", err
-	}
-	return filepath.Join(holderDir, sockName),
-		filepath.Join(hookDir, hookName),
-		filepath.Join(holderDir, "manifest-"+sessionID+".json"),
-		filepath.Join(holderDir, "holder-"+sessionID+".log"),
-		nil
-}
-
-func (r *runner) agentCgroupDir() string {
-	if r.opts.AgentCgroupDir != "" {
-		return r.opts.AgentCgroupDir
-	}
-	if r.opts.MicroVM {
-		return defaultAgentCgroupDir
-	}
-	return ""
-}
-
-func (r *runner) agentsBinDir() string {
-	if r.opts.AgentsBinDir != "" {
-		return r.opts.AgentsBinDir
-	}
-	return defaultAgentsBinDir
-}
-
-func (r *runner) emitMemClaim() {
-	sample, ok := readGuestMem("", r.agentCgroupDir())
-	if !ok {
-		return
-	}
-	r.sendEvent(Event{
-		Type:         "mem",
-		MemUsed:      sample.Used,
-		MemTotal:     sample.Total,
-		MemAvailable: sample.Available,
-		MemAgentRSS:  sample.AgentRSS,
-		MemOverhead:  sample.Overhead,
-		OOMKills:     sample.OOMKills,
-	})
 }

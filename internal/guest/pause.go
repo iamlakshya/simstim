@@ -77,8 +77,14 @@ func (r *runner) handleStream(runCtx, connCtx context.Context, swapped *atomic.B
 		r.servePort(connCtx, st)
 	case link.KindExec:
 		r.serveExec(connCtx, st)
+	case link.KindSFTP:
+		r.serveSFTP(connCtx, st)
+	case link.KindBundle:
+		r.serveBundle(connCtx, st)
+	case link.KindLayer:
+		r.serveLayer(connCtx, st)
 	default:
-		r.handleExtraStream(connCtx, st)
+		_ = st.Close()
 	}
 }
 

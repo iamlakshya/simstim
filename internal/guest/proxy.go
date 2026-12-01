@@ -1,7 +1,3 @@
-// Package guest holds the small loopback shims that run inside a walled
-// session's own isolated network namespace: the explicit HTTP proxy shim,
-// the DNS stub, and the proxy environment builder. Neither shim listens on
-// the host's network namespace (decisions 0030 and 0031).
 package guest
 
 import (
