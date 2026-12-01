@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -315,5 +316,36 @@ func TestCommandOutputIsCapped(t *testing.T) {
 	}
 	if len(text) > maxOutput+len("…") || !strings.HasSuffix(text, "…") {
 		t.Errorf("output is %d bytes", len(text))
+	}
+}
+
+func TestTruncationPreservesUTF8Boundaries(t *testing.T) {
+	// Target truncates at 57 bytes when len > 60; place 2-byte 'é' across byte 57.
+	run := strings.Repeat("a", 56) + "ééééé"
+	if got := Target(api.AlertDestination{Type: "command", Run: run}); !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("Target produced invalid UTF-8: %q", got)
+	}
+
+	// oneLine truncates at n bytes; place 3-byte '€' across byte 10.
+	line := strings.Repeat("a", 9) + "€€€"
+	if got := oneLine(line, 10); !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("oneLine produced invalid UTF-8: %q", got)
+	}
+
+	// Discord webhook truncates at 1900 bytes; place 2-byte 'é' across byte 1900.
+	srv, reqs := server(t)
+	ev := testEvent(NeedsInput)
+	ev.Summary = strings.Repeat("a", 1899) + "éééé"
+	ev.Detail = ""
+	d := api.AlertDestination{Type: "webhook", URL: srv.URL + "/discord", Format: "discord"}
+	if _, err := newSink(d, sinkEnv{client: NewHTTPClient()}).send(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(reqs()[0].body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(payload["content"]) || strings.ContainsRune(payload["content"], utf8.RuneError) || !strings.HasSuffix(payload["content"], "…") {
+		t.Fatalf("discord content corrupted UTF-8: %q", payload["content"][1890:])
 	}
 }

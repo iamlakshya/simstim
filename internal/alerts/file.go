@@ -318,7 +318,7 @@ func RedactClickURL(raw string) string {
 // in effect.
 func WithDefaults(c api.AlertsConfig) api.AlertsConfig {
 	if len(c.Events) == 0 {
-		c.Events = append([]string(nil), DefaultEvents...)
+		c.Events = DefaultEvents()
 	}
 	if c.Delay == "" {
 		c.Delay = DefaultDelay.String()

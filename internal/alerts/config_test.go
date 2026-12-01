@@ -67,7 +67,7 @@ func TestDefaults(t *testing.T) {
 	if s.Delay != DefaultDelay || s.MinTurn != DefaultMinTurn || s.Detail || !s.QuietWhenTyping {
 		t.Errorf("defaults = %+v", s)
 	}
-	for _, k := range DefaultEvents {
+	for _, k := range DefaultEvents() {
 		if !s.Events[k] {
 			t.Errorf("default event %s missing", k)
 		}

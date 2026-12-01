@@ -120,7 +120,7 @@ func TestAlertEventMatchesSchema(t *testing.T) {
 	}
 
 	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
-	allKinds := append([]string{Test}, Kinds...)
+	allKinds := append([]string{Test}, Kinds()...)
 	for _, kind := range allKinds {
 		for _, withDetail := range []bool{false, true} {
 			ev, err := TestEvent(kind, "/work/repo")
@@ -170,6 +170,41 @@ func TestAlertEventMatchesSchema(t *testing.T) {
 	}
 	if err := schema.Validate("alert_event", []byte(out)); err != nil {
 		t.Errorf("command stdin failed alert_event validation: %v\n%s", err, out)
+	}
+}
+
+func TestWallDowngradedMetadataMatchesSecurityEvents(t *testing.T) {
+	srv, reqs := server(t)
+	s := newSink(api.AlertDestination{Type: "ntfy", URL: srv.URL + "/t"}, sinkEnv{client: NewHTTPClient()})
+	if _, err := s.send(context.Background(), testEvent(WallDowngraded)); err != nil {
+		t.Fatal(err)
+	}
+	hdr := reqs()[0].header
+	if hdr.Get("Tags") == "" {
+		t.Errorf("WallDowngraded ntfy Tags header is empty")
+	}
+	if hdr.Get("Priority") != "high" {
+		t.Errorf("WallDowngraded ntfy Priority = %q, want high", hdr.Get("Priority"))
+	}
+	sevNum, sevText := otlpSeverity(WallDowngraded)
+	if sevNum != 13 || sevText != "WARN" {
+		t.Errorf("otlpSeverity(WallDowngraded) = (%d, %q), want (13, WARN)", sevNum, sevText)
+	}
+	// Every configurable kind must have complete metadata, and Kinds()/DefaultEvents() return clones.
+	ks := Kinds()
+	for _, k := range ks {
+		if ntfyTagFor(k) == "" {
+			t.Errorf("event %q has empty ntfy tag", k)
+		}
+	}
+	ks[0] = "mutated"
+	if Kinds()[0] == "mutated" {
+		t.Fatal("mutating Kinds() return slice corrupted package state")
+	}
+	defs := DefaultEvents()
+	defs[0] = "mutated"
+	if DefaultEvents()[0] == "mutated" {
+		t.Fatal("mutating DefaultEvents() return slice corrupted package state")
 	}
 }
 

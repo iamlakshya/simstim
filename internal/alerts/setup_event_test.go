@@ -9,13 +9,13 @@ import (
 
 func TestSetupAlertEventsMetadataAndNonEnding(t *testing.T) {
 	for _, kind := range []string{SetupDone, SetupFailed} {
-		if !slices.Contains(Kinds, kind) {
+		if !slices.Contains(Kinds(), kind) {
 			t.Errorf("%s missing from Kinds", kind)
 		}
-		if !slices.Contains(DefaultEvents, kind) {
+		if !slices.Contains(DefaultEvents(), kind) {
 			t.Errorf("%s missing from DefaultEvents", kind)
 		}
-		if ntfyTags[kind] == "" {
+		if ntfyTagFor(kind) == "" {
 			t.Errorf("%s missing ntfy tag", kind)
 		}
 	}

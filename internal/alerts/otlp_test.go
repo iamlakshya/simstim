@@ -87,10 +87,10 @@ func TestOTLPFormatReachesCollector(t *testing.T) {
 
 func TestP116AlertEventsAndDetailFromGuest(t *testing.T) {
 	for _, kind := range []string{EgressBlocked, SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered} {
-		if !slices.Contains(Kinds, kind) {
+		if !slices.Contains(Kinds(), kind) {
 			t.Errorf("%s missing from Kinds", kind)
 		}
-		if !slices.Contains(DefaultEvents, kind) {
+		if !slices.Contains(DefaultEvents(), kind) {
 			t.Errorf("%s missing from DefaultEvents", kind)
 		}
 		ev, err := TestEvent(kind, "/work/app")

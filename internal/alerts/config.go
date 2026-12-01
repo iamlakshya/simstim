@@ -110,7 +110,7 @@ func Check(c api.AlertsConfig) (*Settings, error) {
 	s := &Settings{Events: map[string]bool{}, Delay: DefaultDelay, MinTurn: DefaultMinTurn, QuietWhenTyping: true}
 	events := c.Events
 	if len(events) == 0 {
-		events = DefaultEvents
+		events = DefaultEvents()
 	}
 	if err := checkEvents(events, "events"); err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func Check(c api.AlertsConfig) (*Settings, error) {
 func checkEvents(events []string, where string) error {
 	for _, k := range events {
 		if !knownKind(k) {
-			return &Error{Msg: fmt.Sprintf("%s: unknown event %q", where, k), Hint: "Use these: " + strings.Join(Kinds, ", ") + "."}
+			return &Error{Msg: fmt.Sprintf("%s: unknown event %q", where, k), Hint: "Use these: " + strings.Join(Kinds(), ", ") + "."}
 		}
 	}
 	return nil

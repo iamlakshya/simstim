@@ -47,18 +47,95 @@ const (
 	Test            = "test"             // sent by the test command only
 )
 
-// Kinds lists the events a config may name.
-var Kinds = []string{
-	NeedsInput, TurnDone, Exited, Failed, OOM, Memory, Started, Restored,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed, SecretMisuse,
-	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
+// eventSpec holds the shared metadata for one alert event kind so defaults,
+// ntfy tags/priorities and OTLP severities stay in sync from a single table.
+type eventSpec struct {
+	kind         string
+	configurable bool
+	defaultOn    bool
+	ntfyTag      string
+	ntfyPriority string
+	otlpSevNum   int
+	otlpSevText  string
 }
 
-// DefaultEvents are sent when a config names none.
-var DefaultEvents = []string{
-	NeedsInput, TurnDone, Failed, OOM, Memory,
-	LinkSilent, ModelBudget, DiskFull, WallDowngraded, EgressBlocked, SecretMinted, SecretExposed, SecretMisuse,
-	SandboxReady, SandboxStopped, SandboxError, HealthDegraded, HealthRecovered, SetupDone, SetupFailed,
+var eventSpecs = []eventSpec{
+	{kind: NeedsInput, configurable: true, defaultOn: true, ntfyTag: "bell", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: TurnDone, configurable: true, defaultOn: true, ntfyTag: "white_check_mark", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: Exited, configurable: true, defaultOn: false, ntfyTag: "checkered_flag", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: Failed, configurable: true, defaultOn: true, ntfyTag: "x", ntfyPriority: "high", otlpSevNum: 17, otlpSevText: "ERROR"},
+	{kind: OOM, configurable: true, defaultOn: true, ntfyTag: "warning", ntfyPriority: "high", otlpSevNum: 17, otlpSevText: "ERROR"},
+	{kind: Memory, configurable: true, defaultOn: true, ntfyTag: "chart_with_upwards_trend", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: Started, configurable: true, defaultOn: false, ntfyTag: "arrow_forward", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: Restored, configurable: true, defaultOn: false, ntfyTag: "arrows_counterclockwise", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: LinkSilent, configurable: true, defaultOn: true, ntfyTag: "warning", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: ModelBudget, configurable: true, defaultOn: true, ntfyTag: "octagonal_sign", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: DiskFull, configurable: true, defaultOn: true, ntfyTag: "floppy_disk", ntfyPriority: "high", otlpSevNum: 17, otlpSevText: "ERROR"},
+	{kind: WallDowngraded, configurable: true, defaultOn: true, ntfyTag: "warning", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: EgressBlocked, configurable: true, defaultOn: true, ntfyTag: "no_entry_sign", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: SecretMinted, configurable: true, defaultOn: true, ntfyTag: "key", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: SecretExposed, configurable: true, defaultOn: true, ntfyTag: "warning", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: SecretMisuse, configurable: true, defaultOn: true, ntfyTag: "rotating_light", ntfyPriority: "high", otlpSevNum: 17, otlpSevText: "ERROR"},
+	{kind: SandboxReady, configurable: true, defaultOn: true, ntfyTag: "rocket", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: SandboxStopped, configurable: true, defaultOn: true, ntfyTag: "stop_sign", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: SandboxError, configurable: true, defaultOn: true, ntfyTag: "rotating_light", ntfyPriority: "high", otlpSevNum: 17, otlpSevText: "ERROR"},
+	{kind: HealthDegraded, configurable: true, defaultOn: true, ntfyTag: "warning", ntfyPriority: "high", otlpSevNum: 13, otlpSevText: "WARN"},
+	{kind: HealthRecovered, configurable: true, defaultOn: true, ntfyTag: "white_check_mark", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: SetupDone, configurable: true, defaultOn: true, ntfyTag: "wrench", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+	{kind: SetupFailed, configurable: true, defaultOn: true, ntfyTag: "x", ntfyPriority: "high", otlpSevNum: 17, otlpSevText: "ERROR"},
+	{kind: Test, configurable: false, defaultOn: false, ntfyTag: "test_tube", ntfyPriority: "default", otlpSevNum: 9, otlpSevText: "INFO"},
+}
+
+func eventSpecFor(kind string) (eventSpec, bool) {
+	for _, s := range eventSpecs {
+		if s.kind == kind {
+			return s, true
+		}
+	}
+	return eventSpec{}, false
+}
+
+// Kinds returns a copy of the events a config may name.
+func Kinds() []string {
+	out := make([]string, 0, len(eventSpecs))
+	for _, s := range eventSpecs {
+		if s.configurable {
+			out = append(out, s.kind)
+		}
+	}
+	return out
+}
+
+// DefaultEvents returns a copy of the events sent when a config names none.
+func DefaultEvents() []string {
+	out := make([]string, 0, len(eventSpecs))
+	for _, s := range eventSpecs {
+		if s.configurable && s.defaultOn {
+			out = append(out, s.kind)
+		}
+	}
+	return out
+}
+
+func ntfyTagFor(kind string) string {
+	if s, ok := eventSpecFor(kind); ok {
+		return s.ntfyTag
+	}
+	return ""
+}
+
+func defaultNtfyPriority(kind string) string {
+	if s, ok := eventSpecFor(kind); ok && s.ntfyPriority != "" {
+		return s.ntfyPriority
+	}
+	return "default"
+}
+
+func otlpSeverityFor(kind string) (int, string) {
+	if s, ok := eventSpecFor(kind); ok && s.otlpSevText != "" {
+		return s.otlpSevNum, s.otlpSevText
+	}
+	return 9, "INFO"
 }
 
 // Version is the version of the event's JSON (schema: alert_event). It changes
@@ -282,12 +359,8 @@ func (ev Event) env() []string {
 
 // knownKind reports whether k is an event a config may name.
 func knownKind(k string) bool {
-	for _, x := range Kinds {
-		if x == k {
-			return true
-		}
-	}
-	return false
+	s, ok := eventSpecFor(k)
+	return ok && s.configurable
 }
 
 // TestEvent builds the event the test command sends: kind is "test" or any
@@ -297,7 +370,7 @@ func TestEvent(kind, dir string) (Event, error) {
 		kind = Test
 	}
 	if kind != Test && !knownKind(kind) {
-		return Event{}, &Error{Msg: fmt.Sprintf("unknown event %q", kind), Hint: "Use one of: test, " + strings.Join(Kinds, ", ") + "."}
+		return Event{}, &Error{Msg: fmt.Sprintf("unknown event %q", kind), Hint: "Use one of: test, " + strings.Join(Kinds(), ", ") + "."}
 	}
 	ev := Event{Event: kind, Session: Session{ID: "test", Name: "alerts-test", Agent: "test", Dir: dir}, test: true}
 	switch kind {
