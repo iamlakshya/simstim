@@ -104,7 +104,7 @@ const maxAnswerBytes = keyread.MaxPaste
 
 func answerTooLongError() error {
 	return &client.UserError{
-		Msg:  fmt.Sprintf("answer is longer than %s", client.FormatByteSize(maxAnswerBytes)),
+		Msg:  "answer is longer than " + client.FormatByteSize(maxAnswerBytes),
 		Hint: "Enter a shorter answer.",
 		Code: "answer_too_long",
 		Kind: client.KindUsage,

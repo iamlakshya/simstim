@@ -243,7 +243,7 @@ func (a address) open(ctx context.Context, cmd *cobra.Command, fn func(context.C
 	if err != nil {
 		return err
 	}
-	storeOf(cmd).RememberLists(map[string]client.HostList{a.host.Name: {Sessions: list, At: time.Now()}})
+	client.StoreFromContext(ctx).RememberLists(map[string]client.HostList{a.host.Name: {Sessions: list, At: time.Now()}})
 	s, err := a.find(cmd, list) //nolint:contextcheck // its Try: line parses a command line, which builds the command tree and runs nothing
 	if err != nil {
 		return err

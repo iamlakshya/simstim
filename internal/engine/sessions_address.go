@@ -127,6 +127,7 @@ type ResolvedSessionAddress struct {
 // single host.
 type BareResolutionKind int
 
+// BareResolutionKind outcomes returned by BareSessionResolutionError.
 const (
 	BareResolutionNotFound BareResolutionKind = iota
 	BareResolutionAmbiguous
@@ -216,68 +217,86 @@ func (e *Engine) resolveBareSessionAddress(ctx context.Context, ref string, opts
 			Code: "no_hosts",
 		}
 	}
-	lists := map[string][]client.Session{}
-	asked := map[string]bool{}
-	var unanswered []string
-
 	listFn := opts.ListHosts
 	if listFn == nil {
 		listFn = e.listHostsForBareLookup
 	}
-	ask := func(targets []client.Host) {
-		if len(targets) == 0 {
-			return
-		}
-		results := listFn(ctx, targets)
-		remember := map[string]client.HostList{}
-		for _, r := range results {
-			asked[r.Host] = true
-			if r.Err != nil {
-				if !slices.Contains(unanswered, r.Host) {
-					unanswered = append(unanswered, r.Host)
-				}
-				continue
-			}
-			at := r.At
-			if at.IsZero() {
-				at = time.Now()
-			}
-			remember[r.Host] = client.HostList{Sessions: r.Sessions, At: at}
-			lists[r.Host] = r.Sessions
-		}
-		if len(remember) > 0 {
-			e.store.RememberLists(remember)
-		}
+	st := &bareHostLookup{
+		store:  e.store,
+		listFn: listFn,
+		lists:  map[string][]client.Session{},
+		asked:  map[string]bool{},
 	}
-
 	if opts.UseCache {
-		cache := e.store.LoadSessionCache()
-		now := time.Now()
-		var stale []client.Host
-		for _, h := range hosts {
-			lists[h.Name] = cache.Sessions[h.Name]
-			if seen, ok := cache.Seen[h.Name]; !ok || seen.After(now) || now.Sub(seen) > opts.CacheTTL {
-				stale = append(stale, h)
-			}
-		}
-		ask(stale)
-		matches := MatchBareSessions(hosts, lists, ref)
+		stale := st.seedFromCache(hosts, opts.CacheTTL)
+		st.ask(ctx, stale)
+		matches := MatchBareSessions(hosts, st.lists, ref)
 		if len(matches) == 0 {
-			var rest []client.Host
-			for _, h := range hosts {
-				if !asked[h.Name] {
-					rest = append(rest, h)
-				}
-			}
-			ask(rest)
-			matches = MatchBareSessions(hosts, lists, ref)
+			st.ask(ctx, st.unasked(hosts))
+			matches = MatchBareSessions(hosts, st.lists, ref)
 		}
-		return finalizeBareAddress(ref, lists, matches, unanswered, opts.Strict)
+		return finalizeBareAddress(ref, st.lists, matches, st.unanswered, opts.Strict)
 	}
+	st.ask(ctx, hosts)
+	matches := MatchBareSessions(hosts, st.lists, ref)
+	return finalizeBareAddress(ref, st.lists, matches, st.unanswered, opts.Strict)
+}
 
-	ask(hosts)
-	matches := MatchBareSessions(hosts, lists, ref)
-	return finalizeBareAddress(ref, lists, matches, unanswered, opts.Strict)
+type bareHostLookup struct {
+	store      *client.Store
+	listFn     func(context.Context, []client.Host) []HostLookupResult
+	lists      map[string][]client.Session
+	asked      map[string]bool
+	unanswered []string
+}
+
+func (b *bareHostLookup) seedFromCache(hosts []client.Host, ttl time.Duration) []client.Host {
+	cache := b.store.LoadSessionCache()
+	now := time.Now()
+	var stale []client.Host
+	for _, h := range hosts {
+		b.lists[h.Name] = cache.Sessions[h.Name]
+		if seen, ok := cache.Seen[h.Name]; !ok || seen.After(now) || now.Sub(seen) > ttl {
+			stale = append(stale, h)
+		}
+	}
+	return stale
+}
+
+func (b *bareHostLookup) unasked(hosts []client.Host) []client.Host {
+	var rest []client.Host
+	for _, h := range hosts {
+		if !b.asked[h.Name] {
+			rest = append(rest, h)
+		}
+	}
+	return rest
+}
+
+func (b *bareHostLookup) ask(ctx context.Context, targets []client.Host) {
+	if len(targets) == 0 {
+		return
+	}
+	results := b.listFn(ctx, targets)
+	remember := map[string]client.HostList{}
+	for _, r := range results {
+		b.asked[r.Host] = true
+		if r.Err != nil {
+			if !slices.Contains(b.unanswered, r.Host) {
+				b.unanswered = append(b.unanswered, r.Host)
+			}
+			continue
+		}
+		at := r.At
+		if at.IsZero() {
+			at = time.Now()
+		}
+		remember[r.Host] = client.HostList{Sessions: r.Sessions, At: at}
+		b.lists[r.Host] = r.Sessions
+	}
+	if len(remember) > 0 {
+		b.store.RememberLists(remember)
+	}
 }
 
 func finalizeBareAddress(ref string, lists map[string][]client.Session, matches []BareSessionMatch, unanswered []string, strict bool) (ResolvedSessionAddress, error) {
