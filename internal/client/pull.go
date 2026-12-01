@@ -21,7 +21,7 @@ func GitSSHCommand(h Host) (string, error) {
 
 // GitSSHCommandContext is GitSSHCommand bounded by ctx.
 func GitSSHCommandContext(ctx context.Context, h Host) (string, error) {
-	s := &SSH{Host: h}
+	s := &SSH{Host: h, Store: explicitStoreFromContext(ctx)}
 	args, err := s.baseArgs()
 	if err != nil {
 		return "", err
@@ -32,17 +32,9 @@ func GitSSHCommandContext(ctx context.Context, h Host) (string, error) {
 	}
 	parts := []string{"ssh"}
 	for _, a := range args {
-		parts = append(parts, shellWord(a))
+		parts = append(parts, ShellQuote(a))
 	}
 	return strings.Join(parts, " "), nil
-}
-
-// shellWord quotes s for a POSIX shell when it needs it.
-func shellWord(s string) string {
-	if s != "" && !strings.ContainsAny(s, " '\"\\$`!*?[]{}()<>|&;#~=%") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // RepoInfo is what pull needs to know about the git repository a session's
@@ -55,7 +47,7 @@ type RepoInfo = api.RepoInfo
 // and fsmonitor off, and in a scope under the sessions' slice when the host
 // has a systemd user manager.
 func SessionRepo(ctx context.Context, h Host, dir string) (RepoInfo, error) {
-	s := &SSH{Host: h}
+	s := &SSH{Host: h, Store: explicitStoreFromContext(ctx)}
 	req, err := json.Marshal(api.RepoInfoArgs{Dir: dir, Changes: true})
 	if err != nil {
 		return RepoInfo{}, fmt.Errorf("write the request for the repository: %w", err)

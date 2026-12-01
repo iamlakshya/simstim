@@ -169,7 +169,7 @@ func buildApplyConflictError(ctx context.Context, repoRoot, qRef, combined strin
 	}
 	b.WriteString("The fetched changes stay in " + qRef + ".")
 
-	hint := "Your working tree was left unchanged. Pull into a branch without --apply and merge with git merge."
+	hint := "Pull into a branch without --apply and merge with git merge (your working tree was left unchanged)."
 	if len(unmerged) > 0 {
 		hint = "Resolve the conflicts in those files (see git status), or discard them and pull into a branch without --apply."
 	}

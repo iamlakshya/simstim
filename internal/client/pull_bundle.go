@@ -2,16 +2,13 @@ package client
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -22,6 +19,10 @@ import (
 
 // DefaultPullMaxBytes caps a git bundle fetched by pull (512 MiB, spec 6.10).
 const DefaultPullMaxBytes int64 = 512 << 20
+
+const pullHeaderMaxBytes = 64 << 10
+
+var errPullHeaderTooLarge = errors.New("pull-bundle header exceeded size limit")
 
 // PullBundleOptions controls PullBundle.
 type PullBundleOptions struct {
@@ -145,12 +146,8 @@ func validatePullHeader(ctx context.Context, opt PullBundleOptions, h Host, hdr 
 	} else if err := validateGitBranchName(ctx, opt.LocalRepo, into, "bad_branch", "Pass a valid git branch name with --into."); err != nil {
 		return "", "", "", err
 	}
-	if cur, _ := localGitOut(ctx, opt.LocalRepo, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == into {
-		return "", "", "", &UserError{
-			Msg:  CleanLine(into) + " is the branch you have checked out here",
-			Hint: "Pull into another branch with --into, or switch branches first.",
-			Code: "branch_checked_out",
-		}
+	if err := checkBranchNotCheckedOut(ctx, opt.LocalRepo, into); err != nil {
+		return "", "", "", err
 	}
 	return into, srcRef, qTail, nil
 }
@@ -237,9 +234,9 @@ func enforcePullReview(h Host, s *Session, reviewBase, qRef string, rev review.R
 			return cerr
 		}
 		if !approved {
-			diffCmd := "git diff " + qRef
+			diffCmd := "git diff " + ShellQuote(qRef)
 			if reviewBase != "" {
-				diffCmd = "git diff " + reviewBase + " " + qRef
+				diffCmd = "git diff " + ShellQuote(reviewBase) + " " + ShellQuote(qRef)
 			}
 			extra := ""
 			if opt.IncludeDirty {
@@ -250,7 +247,7 @@ func enforcePullReview(h Host, s *Session, reviewBase, qRef string, rev review.R
 			}
 			return &UserError{
 				Msg:  "the pull holds flagged files: " + CleanLine(rev.Summary()),
-				Hint: fmt.Sprintf("Run %s to inspect, then %s pull %s/%s%s --allow-flagged.", diffCmd, brand.Name, h.Name, s.ID, extra),
+				Hint: fmt.Sprintf("Run %s to inspect, then %s pull %s%s --allow-flagged.", diffCmd, brand.Name, CommandTarget(h.Name, s.ID), extra),
 				Code: "pull_flagged",
 				Kind: KindRefused,
 			}
@@ -266,12 +263,24 @@ func confirmPullFlagged(rev review.Result, opt PullBundleOptions) (bool, error) 
 	return opt.ConfirmFlagged(rev)
 }
 
-func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessionID, remoteBranch, into, qRef string, prevQSHAs map[string]bool) (qSHA, ahead string, err error) {
+func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessionID, remoteBranch, into, targetCommit string, prevQSHAs map[string]bool) (qSHA, ahead string, err error) {
+	if err := validateGitBranchName(ctx, opt.LocalRepo, into, "bad_branch", "Pass a valid git branch name with --into."); err != nil {
+		return "", "", err
+	}
+	if err := checkBranchNotCheckedOut(ctx, opt.LocalRepo, into); err != nil {
+		return "", "", err
+	}
+	qSHA, err = localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", targetCommit+"^{commit}")
+	if err != nil {
+		return "", "", fmt.Errorf("resolve %s: %w", targetCommit, err)
+	}
 	targetRef := "refs/heads/" + into
+	expectedOld := strings.Repeat("0", len(qSHA))
 	if oldSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", targetRef); err == nil && oldSHA != "" {
+		expectedOld = oldSHA
 		allowReplace := opt.Force || (opt.AllowForceIfLastQuarantine && prevQSHAs[oldSHA])
 		if !allowReplace {
-			if err := localGitRun(ctx, opt.LocalRepo, "merge-base", "--is-ancestor", oldSHA, qRef); err != nil {
+			if err := localGitRun(ctx, opt.LocalRepo, "merge-base", "--is-ancestor", oldSHA, qSHA); err != nil {
 				return "", "", &UserError{
 					Msg:  fmt.Sprintf("%s here has commits that %s on %s does not", CleanLine(into), CleanLine(remoteBranch), h.Name),
 					Hint: "Pull into another branch with --into, or replace it with --force.",
@@ -280,13 +289,17 @@ func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessi
 			}
 		}
 	}
-	qSHA, err = localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", qRef)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve %s: %w", qRef, err)
-	}
-	if err := localGitRun(ctx, opt.LocalRepo, "update-ref", targetRef, qSHA); err != nil {
+	if err := localGitRun(ctx, opt.LocalRepo, "update-ref", targetRef, qSHA, expectedOld); err != nil {
+		detail := CleanLine(err.Error())
+		if strings.Contains(detail, "is at") || strings.Contains(detail, "expected") || strings.Contains(detail, "cannot lock ref") {
+			return "", "", &UserError{
+				Msg:  fmt.Sprintf("local branch %s changed while pulling: %s", CleanLine(into), detail),
+				Hint: "Run the pull again, or pull into another branch with --into.",
+				Code: "branch_diverged",
+			}
+		}
 		return "", "", &UserError{
-			Msg:  "could not update local branch " + CleanLine(into) + ": " + CleanLine(err.Error()),
+			Msg:  "could not update local branch " + CleanLine(into) + ": " + detail,
 			Hint: "Pull into another branch with --into.",
 			Code: "fetch_failed",
 		}
@@ -299,15 +312,36 @@ func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessi
 	return qSHA, ahead, nil
 }
 
+func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(line)+len(chunk) > maxBytes {
+			return nil, errPullHeaderTooLarge
+		}
+		line = append(line, chunk...)
+		if err == nil {
+			return line, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
+}
+
 func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, args api.PullBundleArgs) (api.PullBundleHeader, string, error) {
-	remote := RemoteHelper(HelperVersion()) + " pull-bundle " + shellWord(s.ID)
+	remote := RemoteHelper(HelperVersion()) + " pull-bundle " + ShellQuote(s.ID)
 	proc, err := t.Start(ctx, remote)
 	if err != nil {
 		return api.PullBundleHeader{}, "", err
 	}
+	waited := false
 	defer func() {
-		proc.Kill()
-		_ = proc.Wait()
+		if !waited {
+			proc.Kill()
+			_ = proc.Wait()
+		}
 	}()
 
 	reqBytes, _ := json.Marshal(args)
@@ -317,13 +351,20 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 	_ = proc.Stdin().Close()
 
 	br := bufio.NewReaderSize(proc.Stdout(), 64<<10)
-	line, err := br.ReadBytes('\n')
+	line, err := readBoundedLine(br, pullHeaderMaxBytes)
 	if err != nil {
+		if errors.Is(err, errPullHeaderTooLarge) {
+			return api.PullBundleHeader{}, "", &UserError{
+				Msg:  fmt.Sprintf("pull answer header from %s exceeded the %s limit", h.Name, formatCopySize(pullHeaderMaxBytes)),
+				Hint: brand.Name + " host add " + ShellWord(h.Name) + " (updates the helper)",
+				Code: "protocol",
+			}
+		}
 		msg := tailStderr(proc.Stderr())
 		if msg != "" {
 			return api.PullBundleHeader{}, "", &UserError{
 				Msg:  fmt.Sprintf("could not pull bundle from %s: %s", h.Name, CleanLine(msg)),
-				Hint: brand.Name + " host doctor " + h.Name,
+				Hint: brand.Name + " host doctor " + ShellWord(h.Name),
 				Code: "ssh_failed",
 			}
 		}
@@ -333,7 +374,7 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 	if err := json.Unmarshal(line, &hdr); err != nil {
 		return api.PullBundleHeader{}, "", &UserError{
 			Msg:  fmt.Sprintf("could not read pull answer from %s: %+q", h.Name, CleanLine(strings.TrimSpace(string(line)))),
-			Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+			Hint: brand.Name + " host add " + ShellWord(h.Name) + " (updates the helper)",
 			Code: "protocol",
 		}
 	}
@@ -374,6 +415,27 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 		}
 		return api.PullBundleHeader{}, "", fmt.Errorf("save bundle: %w", err)
 	}
+	if hdr.Size > 0 && n != hdr.Size {
+		_ = os.Remove(tmpPath)
+		return api.PullBundleHeader{}, "", &UserError{
+			Msg:  fmt.Sprintf("the git bundle from %s was cut short (%d of %d bytes)", h.Name, n, hdr.Size),
+			Hint: "Run the pull again, or check the connection to " + h.Name + ".",
+			Code: "ssh_failed",
+		}
+	}
+	waited = true
+	if waitErr := proc.Wait(); waitErr != nil {
+		_ = os.Remove(tmpPath)
+		msg := tailStderr(proc.Stderr())
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return api.PullBundleHeader{}, "", &UserError{
+			Msg:  fmt.Sprintf("could not pull bundle from %s: %s", h.Name, CleanLine(msg)),
+			Hint: brand.Name + " host doctor " + ShellWord(h.Name),
+			Code: "ssh_failed",
+		}
+	}
 	return hdr, tmpPath, nil
 }
 
@@ -398,34 +460,4 @@ func pullBundleHostError(h Host, dir, code, msg, hint string) error {
 		}
 		return ue
 	}
-}
-
-func localGitOut(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := localGitRawOut(ctx, dir, args...)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func localGitRawOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	full := append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
-	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.WaitDelay = 2 * time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return nil, errors.New(msg)
-	}
-	return out, nil
-}
-
-func localGitRun(ctx context.Context, dir string, args ...string) error {
-	_, err := localGitOut(ctx, dir, args...)
-	return err
 }

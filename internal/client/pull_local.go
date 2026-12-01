@@ -1,12 +1,21 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+)
+
+const (
+	localGitMaxStdoutBytes = 32 << 20
+	localGitMaxStderrBytes = 256 << 10
 )
 
 // CheckPullMode validates a --pull flag or [sessions] pull setting.
@@ -54,8 +63,10 @@ func sanitizePullBranchSegment(raw string) string {
 	for strings.Contains(seg, "..") {
 		seg = strings.ReplaceAll(seg, "..", "-")
 	}
-	seg = strings.TrimSuffix(seg, ".lock")
-	seg = strings.Trim(seg, "-.")
+	for strings.HasSuffix(seg, ".lock") {
+		seg = strings.TrimSuffix(seg, ".lock")
+		seg = strings.Trim(seg, "-.")
+	}
 	return seg
 }
 
@@ -126,4 +137,81 @@ func sessionQuarantineSHAs(ctx context.Context, localRepo, hostName, sessionID s
 		}
 	}
 	return res
+}
+
+func checkBranchNotCheckedOut(ctx context.Context, repoDir, branch string) error {
+	if branch == "" {
+		return nil
+	}
+	targetRef := "refs/heads/" + branch
+	if out, err := localGitRawOut(ctx, repoDir, "worktree", "list", "--porcelain"); err == nil && len(out) > 0 {
+		var wtPath string
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line == "" {
+				wtPath = ""
+				continue
+			}
+			if p, ok := strings.CutPrefix(line, "worktree "); ok {
+				wtPath = p
+				continue
+			}
+			if b, ok := strings.CutPrefix(line, "branch "); ok && b == targetRef {
+				msg := CleanLine(branch) + " is checked out in a working tree"
+				if wtPath != "" {
+					msg = fmt.Sprintf("%s is checked out in %s", CleanLine(branch), CleanPath(wtPath))
+				}
+				if cur, _ := localGitOut(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == branch {
+					msg = CleanLine(branch) + " is the branch you have checked out here"
+				}
+				return &UserError{
+					Msg:  msg,
+					Hint: "Pull into another branch with --into, or switch branches first.",
+					Code: "branch_checked_out",
+				}
+			}
+		}
+	}
+	if cur, _ := localGitOut(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == branch {
+		return &UserError{
+			Msg:  CleanLine(branch) + " is the branch you have checked out here",
+			Hint: "Pull into another branch with --into, or switch branches first.",
+			Code: "branch_checked_out",
+		}
+	}
+	return nil
+}
+
+func localGitOut(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := localGitRawOut(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func localGitRawOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	full := append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &stdout, max: localGitMaxStdoutBytes + 1}
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: localGitMaxStderrBytes}
+	err := cmd.Run()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, errors.New(msg)
+	}
+	if stdout.Len() > localGitMaxStdoutBytes {
+		return nil, fmt.Errorf("git output exceeded %s limit", formatCopySize(localGitMaxStdoutBytes))
+	}
+	return stdout.Bytes(), nil
+}
+
+func localGitRun(ctx context.Context, dir string, args ...string) error {
+	_, err := localGitOut(ctx, dir, args...)
+	return err
 }

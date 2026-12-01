@@ -58,9 +58,9 @@ func OpenStageSFTP(ctx context.Context, h Host, sessionID string) (*sftp.Client,
 }
 
 func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stage bool) (*sftp.Client, io.Closer, error) {
-	remote := RemoteHelper(HelperVersion()) + " sftp " + shellWord(sessionID)
+	remote := RemoteHelper(HelperVersion()) + " sftp " + ShellQuote(sessionID)
 	if stage {
-		remote = RemoteHelper(HelperVersion()) + " sftp --stage " + shellWord(sessionID)
+		remote = RemoteHelper(HelperVersion()) + " sftp --stage " + ShellQuote(sessionID)
 	}
 	proc, err := t.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
@@ -116,7 +116,7 @@ func (b *SessionSSHBackend) OpenSFTP(ctx context.Context) (io.ReadWriteCloser, e
 		}
 		return rwc, err
 	}
-	remote := RemoteHelper(HelperVersion()) + " sftp " + shellWord(b.SessionID)
+	remote := RemoteHelper(HelperVersion()) + " sftp " + ShellQuote(b.SessionID)
 	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 		}
 		return rwc, nil
 	}
-	remote := RemoteHelper(HelperVersion()) + " dial-port " + shellWord(b.SessionID) + " " + shellWord(host) + " " + strconv.FormatUint(uint64(port), 10)
+	remote := RemoteHelper(HelperVersion()) + " dial-port " + ShellQuote(b.SessionID) + " " + ShellQuote(host) + " " + strconv.FormatUint(uint64(port), 10)
 	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
 		return nil, err
@@ -184,7 +184,7 @@ func (b *SessionSSHBackend) StartExec(ctx context.Context, args api.SSHExecArgs)
 		}
 		return es, err
 	}
-	remote := RemoteHelper(HelperVersion()) + " ssh-exec " + shellWord(b.SessionID)
+	remote := RemoteHelper(HelperVersion()) + " ssh-exec " + ShellQuote(b.SessionID)
 	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
 		return nil, err

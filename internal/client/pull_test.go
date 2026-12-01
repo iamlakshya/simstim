@@ -69,10 +69,17 @@ func TestFetchArgs(t *testing.T) {
 	}
 }
 
-func TestShellWord(t *testing.T) {
-	for in, want := range map[string]string{"plain": "plain", "a b": "'a b'", "it's": `'it'\''s'`, "ControlPath=/x/%C": "'ControlPath=/x/%C'"} {
-		if got := shellWord(in); got != want {
-			t.Errorf("shellWord(%q) = %q, want %q", in, got, want)
+func TestShellQuotePullArgs(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":             "plain",
+		"a b":               "'a b'",
+		"a\tb":              "'a\tb'",
+		"a\nb":              "'a\nb'",
+		"it's":              `'it'\''s'`,
+		"ControlPath=/x/%C": "'ControlPath=/x/%C'",
+	} {
+		if got := ShellQuote(in); got != want {
+			t.Errorf("ShellQuote(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
