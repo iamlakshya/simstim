@@ -208,7 +208,9 @@ func TestSupervisorForkLayeredParentInheritsLocksProfilesAndActiveGrants(t *test
 			Profile:        "strict",
 		},
 	}
-	host.ApplyForkPolicyLayers(child, copyResp.Layers)
+	if err := host.ApplyForkPolicyLayers(child, copyResp.Layers); err != nil {
+		t.Fatalf("ApplyForkPolicyLayers: %v", err)
+	}
 	if err := child.Save(); err != nil {
 		t.Fatal(err)
 	}

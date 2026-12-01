@@ -2,6 +2,8 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -12,9 +14,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-func cloneManifestForFork(parent *Manifest, childID, childName string, childArgv []string, why string, now time.Time) *Manifest {
+func cloneManifestForFork(parent *Manifest, childID, childName string, childArgv []string, why string, now time.Time) (*Manifest, error) {
 	m := &Manifest{
 		Schema:       1,
 		ID:           childID,
@@ -67,11 +70,17 @@ func cloneManifestForFork(parent *Manifest, childID, childName string, childArgv
 		cloneWallForFork(parent, childID, m, now)
 	}
 	if len(parent.Layers) > 0 {
-		ApplyForkPolicyLayers(m, parent.Layers)
+		if err := ApplyForkPolicyLayers(m, parent.Layers); err != nil {
+			return nil, err
+		}
 	} else if parent.Policy != nil {
-		m.Policy = clonePolicy(parent.Policy)
+		pol, err := clonePolicy(parent.Policy)
+		if err != nil {
+			return nil, err
+		}
+		m.Policy = pol
 	}
-	return m
+	return m, nil
 }
 
 // applyForkLimits applies optional --memory and --cpus overrides onto a forked
@@ -329,35 +338,88 @@ func forkRuleKey(door, action, target, mode string) string {
 // ApplyForkPolicyLayers installs fork-safe layers onto m, re-merges m.Policy
 // and rebuilds m.Wall.PolicyTOML so supervisor.initEgress() and policy ls see
 // identical effective policy on cold start.
-func ApplyForkPolicyLayers(m *Manifest, layers []api.Layer) {
+func ApplyForkPolicyLayers(m *Manifest, layers []api.Layer) error {
 	if m == nil || len(layers) == 0 {
-		return
+		return nil
 	}
 	filtered := CloneLayersForFork(layers, time.Now())
-	m.Layers = filtered
-	if pol, err := mergeManifestLayers(m, filtered); err == nil {
-		m.Layers = pol.Layers
-		m.Policy = pol
-		if m.Wall != nil && pol.Sandbox.Preset != "" {
-			m.Wall.Preset = pol.Sandbox.Preset
+	pol, err := mergeManifestLayers(m, filtered)
+	if err != nil {
+		return fmt.Errorf("merge fork policy layers: %w", err)
+	}
+	m.Layers = pol.Layers
+	m.Policy = pol
+	if m.Wall != nil && pol.Sandbox.Preset != "" {
+		m.Wall.Preset = pol.Sandbox.Preset
+	}
+	if m.Wall != nil {
+		tomlDoc, err := RebuildPolicyTOML(m)
+		if err != nil {
+			return fmt.Errorf("rebuild fork policy toml: %w", err)
+		}
+		if tomlDoc != "" {
+			m.Wall.PolicyTOML = tomlDoc
 		}
 	}
-	if tomlDoc, err := RebuildPolicyTOML(m); err == nil && m.Wall != nil && tomlDoc != "" {
-		m.Wall.PolicyTOML = tomlDoc
-	}
+	return nil
 }
 
-func clonePolicy(in *api.Policy) *api.Policy {
+func clonePolicy(in *api.Policy) (*api.Policy, error) {
 	if in == nil {
-		return nil
+		return nil, nil
 	}
 	b, err := json.Marshal(in)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("encode fork policy: %w", err)
 	}
 	var out api.Policy
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil
+		return nil, fmt.Errorf("decode fork policy: %w", err)
 	}
-	return &out
+	return &out, nil
+}
+
+func forkChildNames(parentName, customName string, count int) []string {
+	base := customName
+	if base == "" {
+		base = strings.TrimSpace(parentName)
+	}
+	if base == "" {
+		base = "session"
+	}
+	if count == 1 {
+		if customName != "" {
+			return []string{customName}
+		}
+		return []string{fitSessionName(base, "-fork")}
+	}
+	out := make([]string, count)
+	for i := range count {
+		out[i] = fitSessionName(base, fmt.Sprintf("-%d", i+1))
+	}
+	return out
+}
+
+func fitSessionName(base, suffix string) string {
+	maxBase := api.SessionNameMax - len([]rune(suffix))
+	if maxBase < 1 {
+		return suffix
+	}
+	r := []rune(base)
+	if len(r) > maxBase {
+		r = r[:maxBase]
+	}
+	cand := string(r) + suffix
+	if _, _, ok := api.CheckName(cand); !ok {
+		return "fork" + suffix
+	}
+	return cand
+}
+
+func forkErrorFrom(err error) *api.ForkError {
+	var pe *proto.Error
+	if errors.As(err, &pe) && pe != nil {
+		return &api.ForkError{Code: pe.Code, Message: pe.Message, Hint: pe.Hint, Data: pe.Data}
+	}
+	return &api.ForkError{Code: "fork_failed", Message: err.Error(), Hint: "Check the session logs and try again."}
 }

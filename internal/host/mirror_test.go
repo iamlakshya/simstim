@@ -620,7 +620,10 @@ func TestStartDeferredPersistsLeftOnLaptopAndForkPreservesIt(t *testing.T) {
 	if !slices.Equal(reloaded.LeftOnLaptop, want) {
 		t.Fatalf("reloaded LeftOnLaptop = %v, want %v", reloaded.LeftOnLaptop, want)
 	}
-	forked := cloneManifestForFork(reloaded, NewID(), "fork-1", []string{"/bin/sh"}, "test", time.Now().UTC())
+	forked, err := cloneManifestForFork(reloaded, NewID(), "fork-1", []string{"/bin/sh"}, "test", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("cloneManifestForFork: %v", err)
+	}
 	if !slices.Equal(forked.LeftOnLaptop, want) {
 		t.Fatalf("forked LeftOnLaptop = %v, want %v", forked.LeftOnLaptop, want)
 	}

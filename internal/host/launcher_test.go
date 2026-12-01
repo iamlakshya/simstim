@@ -183,7 +183,10 @@ func TestForkRewindAndDeleteUseLauncherForOwnAccount(t *testing.T) {
 		},
 		Agent: AgentInfo{Kind: "claude"},
 	}
-	child := cloneManifestForFork(parent, "efgh4567", "child", []string{"claude"}, "test", now)
+	child, err := cloneManifestForFork(parent, "efgh4567", "child", []string{"claude"}, "test", now)
+	if err != nil {
+		t.Fatalf("cloneManifestForFork: %v", err)
+	}
 	if child.Wall == nil || !child.Wall.OwnAccount || child.Wall.Slot != "" {
 		t.Fatalf("cloneManifestForFork Wall = %+v, want OwnAccount=true Slot=''", child.Wall)
 	}

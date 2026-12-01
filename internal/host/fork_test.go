@@ -529,7 +529,10 @@ func TestForkRewritesSeededWorkspaceAndMounts(t *testing.T) {
 	if err := CopyForkSessionData(parent, childID, nil); err != nil {
 		t.Fatalf("CopyForkSessionData: %v", err)
 	}
-	child := cloneManifestForFork(parent, childID, "multi-seed-fork", []string{"/bin/sh"}, "test", time.Now().UTC())
+	child, err := cloneManifestForFork(parent, childID, "multi-seed-fork", []string{"/bin/sh"}, "test", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("cloneManifestForFork: %v", err)
+	}
 
 	wantRepo1 := filepath.Join(paths.WorkDir(childID), "api")
 	wantRepo2 := filepath.Join(paths.WorkDir(childID), "web")
@@ -705,7 +708,10 @@ func TestForkClonesPolicyLayersExcludesOnceAndExpired(t *testing.T) {
 		},
 	}
 
-	child := cloneManifestForFork(parent, "lay67234", "layered-fork", []string{"/bin/sh"}, "test", now)
+	child, err := cloneManifestForFork(parent, "lay67234", "layered-fork", []string{"/bin/sh"}, "test", now)
+	if err != nil {
+		t.Fatalf("cloneManifestForFork: %v", err)
+	}
 	if !slices.Equal(child.RepoSections, parent.RepoSections) {
 		t.Fatalf("RepoSections = %v, want %v", child.RepoSections, parent.RepoSections)
 	}
@@ -717,7 +723,9 @@ func TestForkClonesPolicyLayersExcludesOnceAndExpired(t *testing.T) {
 		{Action: "allow", Door: "net", Target: "live.hold.example", Layer: "session"},
 		{Action: "allow", Door: "net", Target: "live.once.example", Layer: "session", Once: 1},
 	}, now)
-	ApplyForkPolicyLayers(child, merged)
+	if err := ApplyForkPolicyLayers(child, merged); err != nil {
+		t.Fatalf("ApplyForkPolicyLayers: %v", err)
+	}
 
 	tomlDoc, err := RebuildPolicyTOML(child)
 	if err != nil {
@@ -947,7 +955,10 @@ func TestForkMemoryCPUsOverridesAndNoRoomHints(t *testing.T) {
 	autoParent := makeParent("auto2345", "custom-src", 1*gib, 1, StateStopped)
 	autoParent.Limits.MemoryAsked = 1 * gib
 	autoParent.Limits.CPUsAsked = 1
-	childAuto := cloneManifestForFork(autoParent, "autc2345", "auto-child", []string{"/bin/sh"}, "test", now)
+	childAuto, err := cloneManifestForFork(autoParent, "autc2345", "auto-child", []string{"/bin/sh"}, "test", now)
+	if err != nil {
+		t.Fatalf("cloneManifestForFork: %v", err)
+	}
 	applyForkLimits(childAuto, autoParent, api.MemoryAuto, api.CPUsAuto)
 	if childAuto.Limits.MemoryAsked != 0 || childAuto.Limits.CPUsAsked != 0 || childAuto.Limits.CPUs != 2 {
 		t.Errorf("MemoryAuto/CPUsAuto child limits = %+v, want asked=0 and default CPUs=2", childAuto.Limits)

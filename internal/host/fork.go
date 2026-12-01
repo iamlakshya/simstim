@@ -1,12 +1,14 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -34,8 +36,14 @@ type ForkCopyResponse struct {
 	Layers     []api.Layer `json:"layers,omitempty"`
 }
 
-// stopForkHolder tears down a failed child's systemd unit or supervisor. Tests replace it.
-var stopForkHolder = stopHolder
+// Test seams for fork lifecycle.
+var (
+	stopForkHolder                 = stopHolder
+	forkCopyRequestFunc            = HolderRequest
+	forkParentAliveFunc            = alive
+	forkReservationRefreshInterval = startingReservationWindow / 3
+	forkWaitStartTimeoutFunc       = waitStartTimeout
+)
 
 // Fork copies a walled session (running or stopped) into one or more new
 // independent sessions (isolation spec 6.5). Running sandboxes are frozen
@@ -103,7 +111,7 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	}
 
 	names := forkChildNames(parent.Name, strings.TrimSpace(a.Name), count)
-	items, admitted, firstAdmitErr := admitForkChildren(parent, names, childArgv, why, a.MemoryMax, a.CPUs)
+	items, admitted, sourceReclaimable, firstAdmitErr := admitForkChildren(parent, names, childArgv, why, a.MemoryMax, a.CPUs)
 	if len(admitted) == 0 {
 		return nil, firstAdmitErr
 	}
@@ -112,13 +120,17 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	for i, p := range admitted {
 		childIDs[i] = p.manifest.ID
 	}
-	livePolicy, err := copyForkChildrenData(parent, childIDs)
+	stopRefresh := startForkReservationRefresher(admitted)
+	livePolicy, copied, err := copyForkChildrenData(parent, childIDs)
+	stopRefresh()
 	if err != nil {
-		cleanupForkChildren(childIDs)
+		if cleanErr := cleanupForkChildren(admitted, copied); cleanErr != nil {
+			err = appendForkCleanupError(err, cleanErr)
+		}
 		return nil, err
 	}
 
-	if err := startAdmittedForkChildren(items, admitted, livePolicy, secrets); err != nil {
+	if err := startAdmittedForkChildren(items, admitted, livePolicy, secrets, sourceReclaimable); err != nil {
 		return nil, err
 	}
 	return &api.ForkResult{
@@ -133,7 +145,7 @@ type plannedForkChild struct {
 	manifest *Manifest
 }
 
-func admitForkChildren(parent *Manifest, names, childArgv []string, why string, memMax int64, cpus int) ([]api.ForkItem, []plannedForkChild, error) {
+func admitForkChildren(parent *Manifest, names, childArgv []string, why string, memMax int64, cpus int) ([]api.ForkItem, []plannedForkChild, int64, error) {
 	items := make([]api.ForkItem, len(names))
 	var admitted []plannedForkChild
 	var firstErr error
@@ -144,7 +156,16 @@ func admitForkChildren(parent *Manifest, names, childArgv []string, why string, 
 	}
 	for i, name := range names {
 		items[i] = api.ForkItem{Name: name}
-		child := cloneManifestForFork(parent, unusedID(), name, childArgv, why, now)
+		child, cerr := cloneManifestForFork(parent, unusedID(), name, childArgv, why, now)
+		if cerr != nil {
+			perr := UserError("fork_failed", "preparing the forked session policy failed: "+cerr.Error(),
+				"Check the source session's policy and try again.")
+			if firstErr == nil {
+				firstErr = perr
+			}
+			items[i].Error = forkErrorFrom(perr)
+			continue
+		}
 		applyForkLimits(child, parent, memMax, cpus)
 		opts := admitOptions{
 			Verb:              "fork",
@@ -168,58 +189,173 @@ func admitForkChildren(parent *Manifest, names, childArgv []string, why string, 
 		}
 		admitted = append(admitted, plannedForkChild{idx: i, manifest: child})
 	}
-	return items, admitted, firstErr
+	return items, admitted, sourceReclaimable, firstErr
 }
 
-func cleanupForkChildren(childIDs []string) {
-	for _, cid := range childIDs {
-		_ = removeSessionDir(paths.SessionDir(cid))
-		cleanWalledRuntimeFiles(cid)
+// startForkReservationRefresher periodically refreshes UpdatedAt on admitted
+// StateStarting child manifests under place.lock while copying runs, so long
+// copies never let startingReservationWindow expire before children start.
+func startForkReservationRefresher(admitted []plannedForkChild) func() {
+	interval := forkReservationRefreshInterval
+	if interval <= 0 || len(admitted) == 0 {
+		return func() {}
+	}
+	ids := make([]string, len(admitted))
+	for i, p := range admitted {
+		ids[i] = p.manifest.ID
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				refreshForkChildReservations(ids)
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		wg.Wait()
 	}
 }
 
-func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse, error) {
-	if alive(parent.ID) {
-		raw, cerr := HolderRequest(parent.ID, "fork.copy", ForkCopyRequest{Children: childIDs}, forkCopyTimeout)
+func refreshForkChildReservations(childIDs []string) {
+	unlock, err := lockPlace()
+	if err != nil {
+		return
+	}
+	defer unlock()
+	for _, cid := range childIDs {
+		m, err := LoadManifest(cid)
+		if err != nil || m == nil || m.Status.State != StateStarting {
+			continue
+		}
+		_ = m.Save()
+	}
+}
+
+func cleanupForkChild(child *Manifest, hasSlotCopy, confirmedCopied bool) error {
+	if child == nil {
+		return nil
+	}
+	if hasSlotCopy && child.Wall != nil && child.Wall.OwnAccount {
+		dctx, dcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := LauncherDestroy(dctx, child.ID)
+		dcancel()
+		if err != nil && (confirmedCopied || !isLauncherSessionNotFound(err)) {
+			// Keep SessionDir(child.ID) so the manifest still tracks the
+			// root-owned slot disk until cleanup succeeds.
+			return fmt.Errorf("destroy slot disk for %s: %w", child.ID, err)
+		}
+	}
+	rmErr := removeSessionDir(paths.SessionDir(child.ID))
+	cleanWalledRuntimeFiles(child.ID)
+	return rmErr
+}
+
+func isLauncherSessionNotFound(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not found")
+}
+
+func cleanupForkChildren(admitted []plannedForkChild, copied map[string]bool) error {
+	var errs []error
+	for _, p := range admitted {
+		hasCopy := copied == nil || copied[p.manifest.ID]
+		if err := cleanupForkChild(p.manifest, hasCopy, false); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func appendForkCleanupError(err, cleanErr error) error {
+	if cleanErr == nil {
+		return err
+	}
+	var pe *proto.Error
+	if errors.As(err, &pe) && pe != nil {
+		cp := *pe
+		cp.Message = cp.Message + " (cleanup failed: " + cleanErr.Error() + ")"
+		return &cp
+	}
+	return fmt.Errorf("%w (cleanup failed: %w)", err, cleanErr)
+}
+
+func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse, map[string]bool, error) {
+	if forkParentAliveFunc(parent.ID) {
+		raw, cerr := forkCopyRequestFunc(parent.ID, "fork.copy", ForkCopyRequest{Children: childIDs}, forkCopyTimeout)
 		if cerr != nil {
 			var pe *proto.Error
 			if errors.As(cerr, &pe) {
-				return ForkCopyResponse{}, pe
+				return ForkCopyResponse{}, nil, pe
 			}
-			return ForkCopyResponse{}, UserError("fork_failed", "copying the running sandbox failed: "+cerr.Error(),
+			return ForkCopyResponse{}, nil, UserError("fork_failed", "copying the running sandbox failed: "+cerr.Error(),
 				"Check the session logs and try again.")
 		}
 		var resp ForkCopyResponse
-		if json.Unmarshal(raw, &resp) == nil {
-			return resp, nil
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return ForkCopyResponse{}, nil, UserError("fork_failed",
+				"copying the running sandbox returned an unreadable reply: "+err.Error(),
+				"Check the session logs and try again.")
 		}
-		return ForkCopyResponse{}, nil
+		if !resp.Copied {
+			return ForkCopyResponse{}, nil, UserError("fork_failed",
+				"the running sandbox did not confirm that its files were copied",
+				"Check the session logs and try again.")
+		}
+		return resp, nil, nil
 	}
+	copied := make(map[string]bool, len(childIDs))
 	for _, cid := range childIDs {
+		copied[cid] = true
 		if cerr := CopyForkSessionData(parent, cid, nil); cerr != nil {
-			return ForkCopyResponse{}, UserError("fork_failed", "copying the session failed: "+cerr.Error(),
+			return ForkCopyResponse{}, copied, UserError("fork_failed", "copying the session failed: "+cerr.Error(),
 				"Check free disk space on the host and try again.")
 		}
 	}
-	return ForkCopyResponse{}, nil
+	return ForkCopyResponse{}, copied, nil
 }
 
-func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild, livePolicy ForkCopyResponse, secrets map[string]api.Secret) error {
+func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild, livePolicy ForkCopyResponse, secrets map[string]api.Secret, sourceReclaimable int64) error {
 	started := 0
 	var firstStartErr error
 	for _, p := range admitted {
 		child := p.manifest
+		var serr error
 		if len(livePolicy.Layers) > 0 {
-			ApplyForkPolicyLayers(child, livePolicy.Layers)
+			if perr := ApplyForkPolicyLayers(child, livePolicy.Layers); perr != nil {
+				serr = UserError("fork_failed", "applying the live sandbox policy failed: "+perr.Error(),
+					"Check the source session's policy and try again.")
+			}
 		} else if livePolicy.PolicyTOML != "" && child.Wall != nil {
 			child.Wall.PolicyTOML = livePolicy.PolicyTOML
 		}
-		info, serr := startForkChild(child, secrets)
+		if serr == nil {
+			// Revalidate admission and refresh the reservation under place.lock
+			// immediately before starting each child (after a potentially long copy).
+			serr = admitSandboxWith(child, admitOptions{
+				Verb:              "fork",
+				Count:             len(items),
+				Admitted:          started,
+				SourceReclaimable: sourceReclaimable,
+				StatusReason:      child.Status.Reason,
+			})
+		}
+		var info *SessionInfo
+		if serr == nil {
+			info, serr = startForkChild(child, secrets)
+		}
 		if serr != nil {
-			rmErr := removeSessionDir(paths.SessionDir(child.ID))
-			cleanWalledRuntimeFiles(child.ID)
-			if rmErr != nil {
-				serr = attachStartSessionData(startFailedError(serr), child)
+			cleanErr := cleanupForkChild(child, true, true)
+			if cleanErr != nil {
+				serr = appendForkCleanupError(attachStartSessionData(startFailedError(serr), child), cleanErr)
 			}
 			if firstStartErr == nil {
 				firstStartErr = serr
@@ -248,21 +384,27 @@ func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInf
 		_ = deleteSession(child.ID, nil, &DeleteResult{})
 		return nil, secretsFailed(err)
 	}
-	if mm := waitStarted(child.ID, waitStartTimeout(child)); mm != nil {
-		if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
-			if mm.Run.Unit == "" && child.Run.Unit != "" {
-				mm.Run.Unit = child.Run.Unit
-			}
-			stopForkHolder(child.ID, mm)
-			return nil, erroredStartError(mm, sessionLogPath(mm), 0)
-		}
-		if mm.Run.Unit == "" && child.Run.Unit != "" {
-			mm.Run.Unit = child.Run.Unit
-			_ = mm.Save()
-		}
-		child = mm
+	timeout := forkWaitStartTimeoutFunc(child)
+	mm := waitStarted(child.ID, timeout)
+	if mm == nil {
+		stopForkHolder(child.ID, child)
+		return nil, startFailedError(fmt.Errorf("%s did not report startup within %s", child.Name, timeout))
 	}
-	info := infoFrom(child, true)
+	if mm.Run.Unit == "" && child.Run.Unit != "" {
+		mm.Run.Unit = child.Run.Unit
+	}
+	if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
+		stopForkHolder(child.ID, mm)
+		return nil, erroredStartError(mm, sessionLogPath(mm), 0)
+	}
+	if mm.Status.State == StateStarting && mm.Run.AgentPID == 0 {
+		stopForkHolder(child.ID, mm)
+		return nil, startFailedError(fmt.Errorf("%s did not finish starting within %s", child.Name, timeout))
+	}
+	if mm.Run.Unit != "" {
+		_ = mm.Save()
+	}
+	info := infoFrom(mm, true)
 	return &info, nil
 }
 
@@ -323,49 +465,4 @@ func forkArgv(m *Manifest) ([]string, string, error) {
 		}
 	}
 	return argv, why, nil
-}
-
-func forkChildNames(parentName, customName string, count int) []string {
-	base := customName
-	if base == "" {
-		base = strings.TrimSpace(parentName)
-	}
-	if base == "" {
-		base = "session"
-	}
-	if count == 1 {
-		if customName != "" {
-			return []string{customName}
-		}
-		return []string{fitSessionName(base, "-fork")}
-	}
-	out := make([]string, count)
-	for i := range count {
-		out[i] = fitSessionName(base, fmt.Sprintf("-%d", i+1))
-	}
-	return out
-}
-
-func fitSessionName(base, suffix string) string {
-	maxBase := api.SessionNameMax - len([]rune(suffix))
-	if maxBase < 1 {
-		return suffix
-	}
-	r := []rune(base)
-	if len(r) > maxBase {
-		r = r[:maxBase]
-	}
-	cand := string(r) + suffix
-	if _, _, ok := api.CheckName(cand); !ok {
-		return "fork" + suffix
-	}
-	return cand
-}
-
-func forkErrorFrom(err error) *api.ForkError {
-	var pe *proto.Error
-	if errors.As(err, &pe) && pe != nil {
-		return &api.ForkError{Code: pe.Code, Message: pe.Message, Hint: pe.Hint, Data: pe.Data}
-	}
-	return &api.ForkError{Code: "fork_failed", Message: err.Error(), Hint: "Check the session logs and try again."}
 }

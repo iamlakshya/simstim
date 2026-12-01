@@ -37,6 +37,13 @@ type LauncherResp = launch.Response
 var (
 	separateAccountsActiveFunc = defaultSeparateAccountsActive
 	launcherExecFunc           = defaultLauncherExec
+	launcherSudoPath           = "/usr/bin/sudo"
+)
+
+const (
+	launcherMaxStdoutBytes = 1 << 20 // 1 MiB cap for launcher JSON reply
+	launcherMaxStderrBytes = 64 << 10
+	launcherWaitDelay      = 5 * time.Second
 )
 
 // SetSeparateAccountsForTest overrides SeparateAccountsActive and launcher
@@ -80,24 +87,32 @@ func defaultSeparateAccountsActive() bool {
 }
 
 func defaultLauncherExec(ctx context.Context, reqLine []byte, payload io.Reader) (LauncherResp, error) {
-	sudoBin := "/usr/bin/sudo"
-	if _, err := os.Stat(sudoBin); err != nil {
-		if p, lerr := exec.LookPath("sudo"); lerr == nil {
-			sudoBin = p
-		}
+	sudoBin := launcherSudoPath
+	if !filepath.IsAbs(sudoBin) {
+		return LauncherResp{}, fmt.Errorf("slot launcher sudo path %q must be absolute", sudoBin)
+	}
+	if st, err := os.Stat(sudoBin); err != nil || st.IsDir() {
+		return LauncherResp{}, fmt.Errorf("slot launcher requires %s: %w", sudoBin, err)
 	}
 	// Pass ZERO arguments to the launcher matching the sudoers "" rule (spec 14.4.6).
-	cmd := exec.CommandContext(ctx, sudoBin, "-n", launch.InstallPath())
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, sudoBin, "-n", launch.InstallPath())
+	cmd.WaitDelay = launcherWaitDelay
 	lineWithNL := append(slices.Clone(reqLine), '\n')
 	if payload != nil {
 		cmd.Stdin = io.MultiReader(bytes.NewReader(lineWithNL), payload)
 	} else {
 		cmd.Stdin = bytes.NewReader(lineWithNL)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := newCappedBuffer(launcherMaxStdoutBytes, cancel)
+	stderr := newCappedBuffer(launcherMaxStderrBytes, nil)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	runErr := cmd.Run()
+	if stdout.Overflowed() {
+		return LauncherResp{}, fmt.Errorf("slot launcher reply exceeded %d bytes", launcherMaxStdoutBytes)
+	}
 	raw := bytes.TrimSpace(stdout.Bytes())
 	if len(raw) > 0 {
 		var resp LauncherResp
@@ -163,6 +178,12 @@ func FileSHA256(path string) (string, int64, error) {
 // LauncherStore ensures the file at path (with expected lowercase sha256Hex)
 // is present in the root-owned store (/var/lib/<brand>/store/sha256/<hex>).
 func LauncherStore(ctx context.Context, path, sha256Hex string) error {
+	norm, ok := api.NormalizeSHA256Hex(sha256Hex)
+	if !ok {
+		return UserError("bad_value", fmt.Sprintf("invalid SHA-256 digest %q", sha256Hex),
+			"Pass a 64-character hexadecimal SHA-256 digest.")
+	}
+	sha256Hex = norm
 	if fi, err := os.Lstat(filepath.Join(launch.SlotStoreSHA256Dir(), sha256Hex)); err == nil && fi.Mode().IsRegular() {
 		return nil
 	}
@@ -347,13 +368,18 @@ func checkSlotAdmission(m *Manifest) error {
 			fmt.Sprintf("The slot launcher on %s refused the start: %v", label, err),
 			brand.Name+" host doctor "+arg)
 	}
+	liveSessions := make(map[string]bool, len(slots))
 	free := 0
 	for _, sl := range slots {
+		if sl.InUse && sl.Session != "" {
+			liveSessions[sl.Session] = true
+		}
 		if !sl.InUse && !sl.Quarantined {
 			free++
 		}
 	}
-	if free == 0 {
+	free -= reservedStartingSlotCount(BootID(), m.ID, time.Now().UTC(), liveSessions)
+	if free <= 0 {
 		total := len(slots)
 		if total == 0 {
 			total = launch.SlotCount
@@ -364,4 +390,32 @@ func checkSlotAdmission(m *Manifest) error {
 			fmt.Sprintf("%s ls %s, then stop one", brand.Name, arg))
 	}
 	return nil
+}
+
+// reservedStartingSlotCount counts admitted StateStarting separate-account
+// microVM manifests (excluding excludeID and sessions already assigned a live
+// slot in liveSessions) still within startingReservationWindow.
+func reservedStartingSlotCount(boot, excludeID string, now time.Time, liveSessions map[string]bool) int {
+	entries, err := os.ReadDir(paths.SessionsDir())
+	if err != nil {
+		return 0
+	}
+	reserved := 0
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == excludeID || liveSessions[e.Name()] {
+			continue
+		}
+		other, err := LoadManifest(e.Name())
+		if err != nil || other == nil || other.SandboxOf != "" || !isMicroVM(other) {
+			continue
+		}
+		if other.Wall == nil || !other.Wall.OwnAccount {
+			continue
+		}
+		if other.Status.State != StateStarting || !countsTowardAdmission(other, boot, now) {
+			continue
+		}
+		reserved++
+	}
+	return reserved
 }
