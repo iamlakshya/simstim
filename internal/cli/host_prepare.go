@@ -24,6 +24,7 @@ type hostAddOpts struct {
 	noSandbox        bool
 	installYes       bool
 	skipAgents       bool
+	lockHeld         bool
 	asJSON           bool
 	outcome          *hostAddOutcome
 	commandName      string

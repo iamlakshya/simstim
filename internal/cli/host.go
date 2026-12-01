@@ -276,6 +276,7 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 		CommandName:      opts.commandName,
 		InstallYes:       opts.installYes,
 		Interactive:      pr != nil && pr.on,
+		LockHeld:         opts.lockHeld,
 		InitTimeout:      hostAddInitTimeout,
 		RPCTimeout:       hostAddRPCTimeout,
 		RuntimeManifest:  runtimeManifestFunc,

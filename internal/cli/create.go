@@ -166,6 +166,7 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 		requestedFloor: floor,
 		installYes:     true,
 		skipAgents:     true,
+		lockHeld:       true,
 		asJSON:         asJSON,
 		outcome:        &addOut,
 	}); err != nil {

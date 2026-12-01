@@ -83,6 +83,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 		noSandbox:      opts.noSandbox,
 		installYes:     true,
 		skipAgents:     yes,
+		lockHeld:       true,
 		asJSON:         asJSON,
 		outcome:        &addOut,
 	}); err != nil {

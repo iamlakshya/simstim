@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestValidateAddHostFlags(t *testing.T) {
@@ -303,5 +305,132 @@ func TestEngineHostBuildingBlocksScopedToStore(t *testing.T) {
 	}
 	if _, err := os.Stat(st.RootStepsPath("saved")); err != nil {
 		t.Fatalf("root-steps.json missing in store: %v", err)
+	}
+}
+
+func TestPrepareHostAndAddHostLockAndCASGuard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	tr := &clienttest.Transport{
+		Features: []string{"sandbox", api.FeaturePrepare},
+		Answers: map[string]any{
+			"sandbox.probe": api.CapProbe{
+				OS: "linux", Arch: "amd64", User: "dev", UserNS: true, Bwrap: true,
+				Walls: []api.WallProbe{{Driver: "process", Level: api.LevelProcess, OK: true}},
+			},
+		},
+	}
+	m := clienttest.NewMachine(client.MachineRunning, tr)
+	eng, st := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+	h := client.Host{Name: "box", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
+	if err := st.SaveHost(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+
+	// PrepareHost and AddHost both refuse with host_busy while another command holds the host lock.
+	unlock, err := st.LockHost(ctx, "box", "host set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng.PrepareHost(ctx, "box", AddHostRequest{InstallYes: true}, nil)
+	var ee *Error
+	if !errors.As(err, &ee) || ee.Code != "host_busy" {
+		unlock()
+		t.Fatalf("contended PrepareHost err = %v, want host_busy", err)
+	}
+	_, err = eng.AddHost(ctx, AddHostRequest{Host: h, InstallYes: true, NoSandbox: true}, nil)
+	if !errors.As(err, &ee) || ee.Code != "host_busy" {
+		unlock()
+		t.Fatalf("contended AddHost err = %v, want host_busy", err)
+	}
+	// Caller holding LockHeld: true succeeds without deadlocking on the per-host lock.
+	if _, err := eng.AddHost(ctx, AddHostRequest{Host: h, InstallYes: true, NoSandbox: true, LockHeld: true}, nil); err != nil {
+		unlock()
+		t.Fatalf("AddHost with LockHeld=true: %v", err)
+	}
+	unlock()
+
+	// Concurrent edit during PrepareHost is caught by SaveHostIfUnchanged rather than overwritten.
+	_, err = eng.PrepareHost(ctx, "box", AddHostRequest{
+		InstallYes: true,
+		PrepareSandbox: func(pctx context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			edited := h
+			edited.Labels = map[string]string{"env": "prod"}
+			if serr := st.SaveHost(pctx, edited); serr != nil {
+				return api.PrepareResult{}, serr
+			}
+			return api.PrepareResult{Level: a.Level, Driver: "process", BootMS: 10}, nil
+		},
+	}, nil)
+	if !errors.As(err, &ee) || ee.Code != "host_changed" {
+		t.Fatalf("concurrently edited PrepareHost err = %v, want host_changed", err)
+	}
+	saved, err := st.FindHost("box")
+	if err != nil || saved.Labels["env"] != "prod" {
+		t.Fatalf("concurrent label edit was lost: %+v, %v", saved, err)
+	}
+}
+
+type baselineTransport struct {
+	*clienttest.Transport
+}
+
+func (b baselineTransport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
+	if strings.Contains(remote, "CRONTAB") {
+		return []byte("FILE\t~/.bashrc\tMISSING\nCRONTAB\tNONE\n"), nil
+	}
+	return b.Transport.Run(ctx, remote, stdin)
+}
+
+func TestAddHostWarnsOnAgentChecksAndBaselineErrors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	tr := &clienttest.Transport{}
+	tr.Fail("agents.check", &proto.Error{Code: "error", Message: "agents probe broke"})
+	m := clienttest.NewMachine(client.MachineRunning, baselineTransport{Transport: tr})
+	eng, st := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+	h := client.Host{Name: "warnbox", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-warn"}}
+
+	// Place a non-empty directory at BaselinePath so SaveBaseline fails deterministically.
+	bp := st.BaselinePath("warnbox")
+	if err := os.MkdirAll(filepath.Join(bp, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var warns []string
+	obs := FuncObserver{
+		OnStep: func(s Step) {
+			if s.State == StepWarn {
+				warns = append(warns, s.ID)
+			}
+		},
+	}
+	if _, err := eng.AddHost(ctx, AddHostRequest{Host: h, InstallYes: true, NoSandbox: true}, obs); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+	if !slices.Contains(warns, "host.agents.check") {
+		t.Errorf("missing host.agents.check StepWarn in %v", warns)
+	}
+	if !slices.Contains(warns, "host.baseline.save") {
+		t.Errorf("missing host.baseline.save StepWarn in %v", warns)
+	}
+
+	// Baseline capture failure emits host.baseline.capture StepWarn rather than dropping the error.
+	var capWarn string
+	_, ok := captureAddBaselineWithWarn(ctx, stubPurgeTransport{
+		runFn: func(context.Context, string, io.Reader) ([]byte, error) {
+			return nil, errors.New("baseline command failed")
+		},
+	}, "warnbox", FuncObserver{
+		OnStep: func(s Step) {
+			if s.State == StepWarn {
+				capWarn = s.ID
+			}
+		},
+	})
+	if ok || capWarn != "host.baseline.capture" {
+		t.Fatalf("captureAddBaselineWithWarn = (ok=%v, warn=%q), want (false, host.baseline.capture)", ok, capWarn)
 	}
 }

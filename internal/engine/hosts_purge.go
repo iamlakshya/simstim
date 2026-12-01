@@ -18,7 +18,17 @@ import (
 // cli-spec 11.3): confirm, host.purge, root-step undo, agent logins, baseline
 // diff, SSH key reminder, rotate-secrets list, optional destroy, and forget.
 func (e *Engine) removePurge(ctx context.Context, prev client.Host, req RemoveHostRequest, obs Observer) (RemoveHostResult, error) {
-	rec, hasRec, _ := e.store.LoadRemovalRecord(prev.Name)
+	rec, hasRec, recErr := e.store.LoadRemovalRecord(prev.Name)
+	if recErr != nil {
+		return RemoveHostResult{}, &Error{
+			Code:    "removal_record_unreadable",
+			Kind:    client.KindFailed,
+			Message: fmt.Sprintf("could not read removal record for %s: %v", prev.Name, recErr),
+			Try: Try{Text: fmt.Sprintf("Inspect or remove %s, then run `%s host rm %s --purge` again.",
+				e.store.AbbrevPath(e.store.RemovalRecordPath(prev.Name)), brand.Name, client.ShellQuote(prev.Name))},
+			Err: recErr,
+		}
+	}
 	if !hasRec {
 		rec = client.RemovalRecord{Host: prev.Name}
 	}
@@ -41,15 +51,16 @@ func (e *Engine) removePurge(ctx context.Context, prev client.Host, req RemoveHo
 	rotate := e.rotateSecrets(prev, liveSessions)
 
 	res := RemoveHostResult{
-		Host:      prev.Name,
-		HostEntry: prev,
-		Purged:    true,
+		Host:          prev.Name,
+		HostEntry:     prev,
+		Purged:        true,
+		RotateSecrets: slices.Clone(rotate),
 	}
 
 	// Step 2: purge on the host. Never installs a helper (WithoutInstall).
 	helperGone, err = e.runHostPurgeStep(ctx, prev, req, &rec, &res, skipHostPurge, helperGone, obs)
 	if err != nil {
-		return RemoveHostResult{}, err
+		return res, err
 	}
 
 	// Obtain transport once for client-side steps 3-5 (never wakes or installs).
@@ -58,16 +69,18 @@ func (e *Engine) removePurge(ctx context.Context, prev client.Host, req RemoveHo
 	// Step 3: undo recorded root steps (if any).
 	if !rec.PurgeRootDone {
 		if err := e.purgeRootStep(ctx, prev, req, getTransport, &res, obs); err != nil {
-			return RemoveHostResult{}, err
+			return res, err
 		}
 		rec.PurgeRootDone = true
 		rec.UpdatedAt = e.Now().UTC()
-		_ = e.store.SaveRemovalRecord(rec)
+		if serr := e.store.SaveRemovalRecord(rec); serr != nil {
+			return res, removalCheckpointError(e.store, prev.Name, "completed root-step undo on "+prev.Name, serr)
+		}
 	}
 
 	// Step 4: agent logins.
 	if err := e.runPurgeLoginsStep(ctx, prev, req, &rec, helperGone, getTransport, &res, obs); err != nil {
-		return RemoveHostResult{}, err
+		return res, err
 	}
 
 	// Step 5: compare home folder against baseline.json.
@@ -204,8 +217,21 @@ func (e *Engine) runHostPurgeStep(ctx context.Context, prev client.Host, req Rem
 	rec.PurgeLoginFiles = pRes.LoginFiles
 	rec.PurgeRemoved = pRes.Removed
 	rec.UpdatedAt = e.Now().UTC()
-	_ = e.store.SaveRemovalRecord(*rec)
+	if serr := e.store.SaveRemovalRecord(*rec); serr != nil {
+		return false, removalCheckpointError(e.store, prev.Name, "purged "+prev.Name+" on the host", serr)
+	}
 	return false, nil
+}
+
+func removalCheckpointError(st *client.Store, hostName, completed string, err error) *Error {
+	return &Error{
+		Code:    "removal_checkpoint_failed",
+		Kind:    client.KindFailed,
+		Message: fmt.Sprintf("%s, but could not save removal checkpoint: %v", completed, err),
+		Try: Try{Text: fmt.Sprintf("Fix write access to %s, then run `%s host rm %s --purge` again.",
+			st.AbbrevPath(st.HostStateDir(hostName)), brand.Name, client.ShellQuote(hostName))},
+		Err: err,
+	}
 }
 
 func emitPurgeReportSteps(obs Observer, hostName string, res api.PurgeResult) {

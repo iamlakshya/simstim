@@ -143,7 +143,21 @@ func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.
 	what := fmt.Sprintf("the %s machine %s", m.Provider, m.ID)
 	rotate := e.rotateSecrets(h, liveSessions)
 
-	rec, hasRec, _ := e.store.LoadRemovalRecord(h.Name)
+	rec, hasRec, recErr := e.store.LoadRemovalRecord(h.Name)
+	if recErr != nil {
+		msg := fmt.Sprintf("could not read removal record for %s: %v", h.Name, recErr)
+		if base.Purged {
+			msg = fmt.Sprintf("purged %s, but could not read removal record before destroying %s: %v", h.Name, what, recErr)
+		}
+		return base, &Error{
+			Code:    "removal_record_unreadable",
+			Kind:    client.KindFailed,
+			Message: msg,
+			Try: Try{Text: fmt.Sprintf("Inspect or remove %s, then run `%s host rm %s --destroy` again.",
+				e.store.AbbrevPath(e.store.RemovalRecordPath(h.Name)), brand.Name, client.ShellQuote(h.Name))},
+			Err: recErr,
+		}
+	}
 	sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
 	st, stErr := lc.Status(sctx)
 	scancel()
@@ -154,16 +168,32 @@ func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.
 		err := lc.Destroy(dctx)
 		cancel()
 		if err != nil {
-			return RemoveHostResult{}, FromError(err)
+			return base, FromError(err)
 		}
-		_ = e.store.SaveRemovalRecord(client.RemovalRecord{
+		if serr := e.store.SaveRemovalRecord(client.RemovalRecord{
 			Host:           h.Name,
 			Provider:       m.Provider,
 			MachineID:      m.ID,
 			MachineCreated: m.Created,
 			Destroyed:      true,
 			UpdatedAt:      e.Now().UTC(),
-		})
+		}); serr != nil {
+			partial := base
+			partial.Host = h.Name
+			partial.HostEntry = h
+			partial.Destroyed = true
+			partial.Provider = m.Provider
+			partial.MachineID = m.ID
+			partial.RotateSecrets = slices.Clone(rotate)
+			return partial, &Error{
+				Code:    "removal_checkpoint_failed",
+				Kind:    client.KindFailed,
+				Message: fmt.Sprintf("deleted %s, but could not save removal checkpoint: %v", what, serr),
+				Try: Try{Text: fmt.Sprintf("Fix write access to %s, then run `%s host rm %s --destroy` to finish forgetting the host.",
+					e.store.AbbrevPath(e.store.HostStateDir(h.Name)), brand.Name, client.ShellQuote(h.Name))},
+				Err: serr,
+			}
+		}
 	} else if hasRec && rec.Destroyed && rec.Provider == m.Provider && rec.MachineID == m.ID && rec.MachineCreated == m.Created {
 		obs.Step(Step{
 			ID:      "host.rm.already_destroyed",

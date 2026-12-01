@@ -32,6 +32,7 @@ type RemovalRecord struct {
 	PurgeHostDone   bool      `json:"purge_host_done,omitempty"`
 	PurgeRootDone   bool      `json:"purge_root_done,omitempty"`
 	PurgeLoginsDone bool      `json:"purge_logins_done,omitempty"`
+	PurgeLoginsKept bool      `json:"purge_logins_kept,omitempty"`
 	PurgeLoginFiles []string  `json:"purge_login_files,omitempty"`
 	PurgeRemoved    []string  `json:"purge_removed,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`

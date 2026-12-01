@@ -38,10 +38,19 @@ type EnsureHostRuntimeResult struct {
 func (e *Engine) PrepareHost(ctx context.Context, hostName string, req AddHostRequest, obs Observer) (AddHostResult, error) {
 	obs = SafeObserver(obs)
 	cctx := e.clientCtx(ctx)
+	if _, err := e.store.FindHost(hostName); err != nil {
+		return AddHostResult{}, err
+	}
+	unlock, err := e.store.LockHost(cctx, hostName, "host prepare")
+	if err != nil {
+		return AddHostResult{}, FromError(err)
+	}
+	defer unlock()
 	h, err := e.store.FindHost(hostName)
 	if err != nil {
 		return AddHostResult{}, err
 	}
+	prev := cloneHost(h)
 	pctx, pcancel := context.WithTimeout(cctx, 60*time.Second)
 	s, err := client.HostTransport(pctx, h, req.Interactive)
 	if err != nil {
@@ -80,8 +89,8 @@ func (e *Engine) PrepareHost(ctx context.Context, hostName string, req AddHostRe
 	if err != nil {
 		return AddHostResult{Host: h, Prepare: prepRes}, err
 	}
-	if err := e.store.SaveHost(cctx, h); err != nil {
-		return AddHostResult{Host: h, Prepare: prepRes}, err
+	if err := e.store.SaveHostIfUnchanged(cctx, &prev, h); err != nil {
+		return AddHostResult{Host: h, Prepare: prepRes}, FromError(err)
 	}
 	return AddHostResult{Host: h, OS: p.OS, Arch: firstNonEmpty(prepRes.Arch, p.Arch), Prepare: prepRes}, nil
 }

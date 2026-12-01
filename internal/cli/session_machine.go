@@ -214,6 +214,7 @@ func createAndStartSessionMachine(
 		rootStepMode: "run",
 		installYes:   true,
 		skipAgents:   true,
+		lockHeld:     true,
 		asJSON:       asJSON,
 	}
 	_, prepOut, err := connectHostWithOptions(ctx, w, pr, &h, client.PinOptions{AcceptFirstUse: true}, opts, consent, pr.changes())

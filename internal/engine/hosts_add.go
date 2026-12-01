@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -34,6 +33,9 @@ type AddHostRequest struct {
 	InstallYes bool
 	// Interactive reports whether the caller has an interactive user session.
 	Interactive bool
+	// LockHeld reports that the caller already holds the per-host lock for
+	// Host.Name (such as host create, host add --local, or new --machine).
+	LockHeld bool
 	// ScriptDir is the folder where `--root-step print` writes the root-step
 	// script. Empty falls back to the working directory or temp folder.
 	ScriptDir string
@@ -120,22 +122,6 @@ func ValidateAddHostFlags(floor, imagesMode, rootStepMode string, noSandbox, sep
 	return outFloor, outImages, outRootStep, nil
 }
 
-// ParseAddRootStepFlag parses --root-step for host add.
-func ParseAddRootStepFlag(raw string) (string, error) {
-	mode := strings.ToLower(strings.TrimSpace(raw))
-	switch mode {
-	case "", "run", "print", "skip":
-		return mode, nil
-	default:
-		return "", &Error{
-			Code:    "bad_value",
-			Kind:    client.KindUsage,
-			Message: fmt.Sprintf("--root-step must be run, print or skip, not %q", raw),
-			Try:     Try{Text: "Pass --root-step run, --root-step print or --root-step skip."},
-		}
-	}
-}
-
 // PinSourceName maps a client.PinSource to its stable machine-readable label.
 func PinSourceName(s client.PinSource) string {
 	switch s {
@@ -160,6 +146,12 @@ func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) 
 	obs = SafeObserver(obs)
 	cctx := e.clientCtx(ctx)
 	h := cloneHost(req.Host)
+
+	prevHost, unlock, err := e.acquireAddHostLock(cctx, h.Name, req.LockHeld)
+	if err != nil {
+		return AddHostResult{}, err
+	}
+	defer unlock()
 
 	obs.Step(Step{
 		ID:      "host.connect",
@@ -192,7 +184,7 @@ func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) 
 		}()
 	}
 
-	transport, err := client.HostTransport(pctx, h, true)
+	transport, err := client.HostTransport(pctx, h, req.Interactive)
 	if err != nil {
 		pcancel()
 		return AddHostResult{}, err
@@ -211,26 +203,9 @@ func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) 
 		Detail:   map[string]any{"os": platform.OS, "arch": platform.Arch},
 	})
 
-	var baseline client.HostBaseline
-	var hasBaseline bool
-	helperOutcome := "unchanged"
-	if !platform.Installed {
-		if err := e.installHostHelperStep(cctx, transport, h, platform, req.InstallYes, obs, &baseline, &hasBaseline); err != nil {
-			return AddHostResult{}, err
-		}
-		if platform.DigestMismatch {
-			helperOutcome = "reinstalled"
-		} else {
-			helperOutcome = "installed"
-		}
-	} else {
-		obs.Step(Step{
-			ID:      "host.helper.already",
-			State:   StepDone,
-			Message: fmt.Sprintf("%s %s is already installed", brand.HostBinary, client.HelperVersion()),
-			Detail:  map[string]any{"host": h.Name, "version": client.HelperVersion()},
-		})
-		baseline, hasBaseline = captureAddBaseline(cctx, transport)
+	baseline, hasBaseline, helperOutcome, err := e.ensureHostHelperForAdd(cctx, transport, h, platform, req.InstallYes, obs)
+	if err != nil {
+		return AddHostResult{}, err
 	}
 
 	initTimeout := req.InitTimeout
@@ -245,7 +220,7 @@ func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) 
 	dctx, dcancel := context.WithTimeout(cctx, initTimeout)
 	defer dcancel()
 	e.RefreshSSHMaster(dctx, h)
-	conn, err := client.Dial(dctx, h, true)
+	conn, err := client.Dial(dctx, h, req.Interactive)
 	if err != nil {
 		return AddHostResult{}, err
 	}
@@ -284,23 +259,11 @@ func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) 
 	}
 	prepRes.Arch = firstNonEmpty(prepRes.Arch, platform.Arch, doc.Arch)
 
-	actx, acancel := context.WithTimeout(cctx, rpcTimeout)
-	checks, _ := conn.AgentChecks(actx)
-	acancel()
-
-	if err := e.store.SaveHost(cctx, h); err != nil {
+	checks := checkAddedHostAgents(cctx, conn, h.Name, rpcTimeout, obs)
+	if err := e.saveAddedHostAndBaseline(cctx, prevHost, h, baseline, hasBaseline, obs); err != nil {
 		return AddHostResult{Host: h, Prepare: prepRes}, err
 	}
-	if hasBaseline {
-		_ = e.store.SaveBaseline(h.Name, baseline)
-	}
 	saved = true
-	obs.Step(Step{
-		ID:      "host.save",
-		State:   StepDone,
-		Message: "saved the host " + h.Name,
-		Detail:  map[string]any{"host": h.Name},
-	})
 
 	return AddHostResult{
 		Host:          h,
@@ -417,7 +380,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 			return cancelledError(err)
 		}
 	}
-	*baseline, *hasBaseline = captureAddBaseline(ctx, t)
+	*baseline, *hasBaseline = captureAddBaselineWithWarn(ctx, t, h.Name, obs)
 	ictx, icancel := context.WithTimeout(ctx, 5*time.Minute)
 	err := client.Install(ictx, t, p)
 	icancel()
@@ -433,32 +396,79 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 	return nil
 }
 
-func captureAddBaseline(ctx context.Context, s client.Transport) (client.HostBaseline, bool) {
-	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	b, err := client.CaptureBaseline(bctx, s)
+func (e *Engine) acquireAddHostLock(ctx context.Context, name string, lockHeld bool) (*client.Host, func(), error) {
+	unlock := func() {}
+	if !lockHeld {
+		u, err := e.store.LockHost(ctx, name, "host add")
+		if err != nil {
+			return nil, nil, FromError(err)
+		}
+		unlock = u
+	}
+	var prevHost *client.Host
+	if existing, err := e.store.FindHost(name); err == nil {
+		cp := cloneHost(existing)
+		prevHost = &cp
+	}
+	return prevHost, unlock, nil
+}
+
+func (e *Engine) ensureHostHelperForAdd(ctx context.Context, transport client.Transport, h client.Host, platform client.Platform, installYes bool, obs Observer) (client.HostBaseline, bool, string, error) {
+	var baseline client.HostBaseline
+	var hasBaseline bool
+	if !platform.Installed {
+		if err := e.installHostHelperStep(ctx, transport, h, platform, installYes, obs, &baseline, &hasBaseline); err != nil {
+			return client.HostBaseline{}, false, "", err
+		}
+		if platform.DigestMismatch {
+			return baseline, hasBaseline, "reinstalled", nil
+		}
+		return baseline, hasBaseline, "installed", nil
+	}
+	obs.Step(Step{
+		ID:      "host.helper.already",
+		State:   StepDone,
+		Message: fmt.Sprintf("%s %s is already installed", brand.HostBinary, client.HelperVersion()),
+		Detail:  map[string]any{"host": h.Name, "version": client.HelperVersion()},
+	})
+	baseline, hasBaseline = captureAddBaselineWithWarn(ctx, transport, h.Name, obs)
+	return baseline, hasBaseline, "unchanged", nil
+}
+
+func checkAddedHostAgents(ctx context.Context, conn *client.Conn, hostName string, timeout time.Duration, obs Observer) []api.AgentCheck {
+	actx, acancel := context.WithTimeout(ctx, timeout)
+	checks, err := conn.AgentChecks(actx)
+	acancel()
 	if err != nil {
-		return client.HostBaseline{}, false
+		obs.Step(Step{
+			ID:      "host.agents.check",
+			State:   StepWarn,
+			Message: fmt.Sprintf("Could not check installed agents on %s: %v.", hostName, err),
+			Detail:  map[string]any{"host": hostName, "error": err.Error()},
+		})
 	}
-	return b, true
+	return checks
 }
 
-func formatPinStepMessage(pin client.PinResult) string {
-	switch pin.Source {
-	case client.PinOnFirstUse:
-		return fmt.Sprintf("host key %s pinned on first use. Check it on the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", pin.Fingerprint)
-	case client.PinExisting:
-		return fmt.Sprintf("host key %s already pinned", pin.Fingerprint)
-	default:
-		return fmt.Sprintf("host key %s pinned (%s)", pin.Fingerprint, pin.Source)
+func (e *Engine) saveAddedHostAndBaseline(ctx context.Context, prevHost *client.Host, h client.Host, baseline client.HostBaseline, hasBaseline bool, obs Observer) error {
+	if err := e.store.SaveHostIfUnchanged(ctx, prevHost, h); err != nil {
+		return FromError(err)
 	}
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
+	if hasBaseline {
+		if berr := e.store.SaveBaseline(h.Name, baseline); berr != nil {
+			obs.Step(Step{
+				ID:      "host.baseline.save",
+				State:   StepWarn,
+				Message: fmt.Sprintf("Could not save home baseline for %s: %v.", h.Name, berr),
+				Detail:  map[string]any{"host": h.Name, "error": berr.Error()},
+			})
 		}
 	}
-	return ""
+	obs.Step(Step{
+		ID:      "host.save",
+		State:   StepDone,
+		Message: "saved the host " + h.Name,
+		Detail:  map[string]any{"host": h.Name},
+	})
+	return nil
 }

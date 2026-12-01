@@ -12,6 +12,22 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
+// ParseAddRootStepFlag parses --root-step for host add.
+func ParseAddRootStepFlag(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", "run", "print", "skip":
+		return mode, nil
+	default:
+		return "", &Error{
+			Code:    "bad_value",
+			Kind:    client.KindUsage,
+			Message: fmt.Sprintf("--root-step must be run, print or skip, not %q", raw),
+			Try:     Try{Text: "Pass --root-step run, --root-step print or --root-step skip."},
+		}
+	}
+}
+
 // RecordRootStep records a host's applied root steps under e's Store.
 func (e *Engine) RecordRootStep(rec client.RootStepRecord) error {
 	return e.store.RecordRootSteps(rec)
@@ -182,9 +198,16 @@ func (e *Engine) runAddRootStep(ctx context.Context, s client.Transport, conn **
 	redialCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	e.RefreshSSHMaster(redialCtx, *h)
-	if fresh, derr := client.Dial(redialCtx, *h, true); derr == nil {
+	if fresh, derr := client.Dial(redialCtx, *h, interactive); derr == nil {
 		(*conn).Close()
 		*conn = fresh
+	} else {
+		obs.Step(Step{
+			ID:      "host.root_step.redial",
+			State:   StepWarn,
+			Message: fmt.Sprintf("Could not reconnect to %s after root step (%v); continuing on the existing connection.", h.Name, derr),
+			Detail:  map[string]any{"host": h.Name, "error": derr.Error()},
+		})
 	}
 	return true, nil
 }
@@ -241,4 +264,40 @@ func ConfirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint str
 		return false, nil
 	}
 	return true, nil
+}
+
+func captureAddBaselineWithWarn(ctx context.Context, s client.Transport, hostName string, obs Observer) (client.HostBaseline, bool) {
+	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	b, err := client.CaptureBaseline(bctx, s)
+	if err != nil {
+		obs.Step(Step{
+			ID:      "host.baseline.capture",
+			State:   StepWarn,
+			Message: fmt.Sprintf("Could not capture home baseline on %s: %v.", hostName, err),
+			Detail:  map[string]any{"host": hostName, "error": err.Error()},
+		})
+		return client.HostBaseline{}, false
+	}
+	return b, true
+}
+
+func formatPinStepMessage(pin client.PinResult) string {
+	switch pin.Source {
+	case client.PinOnFirstUse:
+		return fmt.Sprintf("host key %s pinned on first use. Check it on the machine: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", pin.Fingerprint)
+	case client.PinExisting:
+		return fmt.Sprintf("host key %s already pinned", pin.Fingerprint)
+	default:
+		return fmt.Sprintf("host key %s pinned (%s)", pin.Fingerprint, pin.Source)
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }

@@ -177,30 +177,77 @@ func (e *Engine) runPurgeLoginsStep(ctx context.Context, prev client.Host, req R
 	if rec.PurgeLoginsDone {
 		return nil
 	}
+	if rec.PurgeLoginsKept && !req.DeleteLogins {
+		res.LoginFiles = slices.Clone(rec.PurgeLoginFiles)
+		return nil
+	}
 	loginFiles := rec.PurgeLoginFiles
 	if helperGone && len(loginFiles) == 0 {
-		if t, err := getTransport(); err == nil {
-			lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			probed, perr := client.ProbeAgentLoginFiles(lctx, t)
-			cancel()
-			if perr == nil {
-				loginFiles = probed
+		t, err := getTransport()
+		if err != nil {
+			if req.DeleteLogins {
+				return err
 			}
+			obs.Step(Step{
+				ID:      "host.rm.purge.logins.probe_failed",
+				State:   StepWarn,
+				Message: fmt.Sprintf("Could not check agent logins on %s: %v.", prev.Name, err),
+				Detail:  map[string]any{"host": prev.Name, "error": err.Error()},
+			})
+			res.Warnings = append(res.Warnings, fmt.Sprintf("could not check agent logins on %s: %v", prev.Name, err))
+			return nil
 		}
+		lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		probed, perr := client.ProbeAgentLoginFiles(lctx, t)
+		cancel()
+		if perr != nil {
+			if req.DeleteLogins {
+				return &Error{
+					Code:    "purge_logins_failed",
+					Kind:    client.KindFailed,
+					Message: fmt.Sprintf("could not check agent logins on %s: %v", prev.Name, perr),
+					Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(prev.Name), "--purge", "--delete-logins"}},
+					Err:     perr,
+				}
+			}
+			obs.Step(Step{
+				ID:      "host.rm.purge.logins.probe_failed",
+				State:   StepWarn,
+				Message: fmt.Sprintf("Could not check agent logins on %s: %v.", prev.Name, perr),
+				Detail:  map[string]any{"host": prev.Name, "error": perr.Error()},
+			})
+			res.Warnings = append(res.Warnings, fmt.Sprintf("could not check agent logins on %s: %v", prev.Name, perr))
+			return nil
+		}
+		loginFiles = probed
 	}
-	if err := purgeAgentLogins(ctx, prev, loginFiles, req.DeleteLogins, req.Interactive, getTransport, res, obs); err != nil {
+	kept, err := purgeAgentLogins(ctx, prev, loginFiles, req.DeleteLogins, req.Interactive, getTransport, res, obs)
+	if err != nil {
 		return err
 	}
-	rec.PurgeLoginsDone = true
+	if kept {
+		rec.PurgeLoginsKept = true
+		rec.PurgeLoginsDone = false
+		rec.PurgeLoginFiles = slices.Clone(res.LoginFiles)
+	} else {
+		rec.PurgeLoginsDone = true
+		rec.PurgeLoginsKept = false
+	}
 	rec.UpdatedAt = e.Now().UTC()
-	_ = e.store.SaveRemovalRecord(*rec)
+	if serr := e.store.SaveRemovalRecord(*rec); serr != nil {
+		completed := "checked agent logins on " + prev.Name
+		if res.DeletedLogins {
+			completed = "deleted agent logins on " + prev.Name
+		}
+		return removalCheckpointError(e.store, prev.Name, completed, serr)
+	}
 	return nil
 }
 
-func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, deleteFlag, interactive bool, getTransport func() (client.Transport, error), res *RemoveHostResult, obs Observer) error {
+func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, deleteFlag, interactive bool, getTransport func() (client.Transport, error), res *RemoveHostResult, obs Observer) (kept bool, err error) {
 	files := filterAllowedLoginFiles(rawFiles)
 	if len(files) == 0 {
-		return nil
+		return false, nil
 	}
 	res.LoginFiles = slices.Clone(files)
 	obs.Step(Step{
@@ -217,7 +264,7 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 				State:   StepSkipped,
 				Message: fmt.Sprintf("Input is off, so agent logins stay on %s. Pass --delete-logins to remove them.", h.Name),
 			})
-			return nil
+			return true, nil
 		}
 		if client.IsSharedHost(h) {
 			obs.Step(Step{
@@ -233,7 +280,7 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 			Retry:  Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--delete-logins"}},
 		})
 		if err != nil {
-			return err
+			return false, err
 		}
 		doDelete = ans.Confirmed
 	}
@@ -243,16 +290,16 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 			State:   StepSkipped,
 			Message: fmt.Sprintf("Kept agent logins on %s.", h.Name),
 		})
-		return nil
+		return true, nil
 	}
 	t, err := getTransport()
 	if err != nil {
-		return err
+		return false, err
 	}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := client.DeleteAgentLoginFiles(dctx, t, files); err != nil {
-		return &Error{
+		return false, &Error{
 			Code:    "purge_logins_failed",
 			Kind:    client.KindFailed,
 			Message: fmt.Sprintf("could not delete agent logins on %s: %v", h.Name, err),
@@ -266,7 +313,7 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 		State:   StepDone,
 		Message: fmt.Sprintf("Deleted agent logins on %s: %s.", h.Name, strings.Join(files, ", ")),
 	})
-	return nil
+	return false, nil
 }
 
 func filterAllowedLoginFiles(rawFiles []string) []string {
@@ -293,7 +340,17 @@ func filterAllowedLoginFiles(rawFiles []string) []string {
 
 func (e *Engine) purgeBaselineCheck(ctx context.Context, h client.Host, getTransport func() (client.Transport, error), res *RemoveHostResult, obs Observer) {
 	before, ok, err := e.store.LoadBaseline(h.Name)
-	if err != nil || !ok {
+	if err != nil {
+		res.BaselineError = err.Error()
+		obs.Step(Step{
+			ID:      "host.rm.purge.baseline",
+			State:   StepWarn,
+			Message: fmt.Sprintf("Could not read saved baseline for %s: %v.", h.Name, err),
+			Detail:  map[string]any{"host": h.Name, "error": err.Error()},
+		})
+		return
+	}
+	if !ok {
 		return
 	}
 	t, err := getTransport()
