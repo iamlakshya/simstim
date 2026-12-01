@@ -2,6 +2,7 @@ package image
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -378,7 +379,7 @@ func (p *agentsPlan) walkRoot(r *os.Root, rel, tarPrefix, kind string) error {
 	return nil
 }
 
-func writeAgentsTar(w io.Writer, plan *agentsPlan) error {
+func writeAgentsTar(ctx context.Context, w io.Writer, plan *agentsPlan) error {
 	keys := make([]string, 0, len(plan.entries))
 	for k := range plan.entries {
 		keys = append(keys, k)
@@ -387,6 +388,9 @@ func writeAgentsTar(w io.Writer, plan *agentsPlan) error {
 
 	tw := tar.NewWriter(w)
 	for _, k := range keys {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("write agents tar: %w", err)
+		}
 		e := plan.entries[k]
 		hdr := &tar.Header{
 			Typeflag: e.typeflag,
@@ -407,15 +411,34 @@ func writeAgentsTar(w io.Writer, plan *agentsPlan) error {
 			if err != nil {
 				return agentsDiskError(fmt.Sprintf("open %s: %v", e.name, err), "", err)
 			}
-			_, cerr := io.CopyN(tw, f, e.size)
+			cerr := copyNContext(ctx, tw, f, e.size)
 			_ = f.Close()
 			if cerr != nil {
 				return fmt.Errorf("copy %s into agents tar: %w", e.name, cerr)
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("finish agents tar: %w", err)
+	}
 	if err := tw.Close(); err != nil {
 		return fmt.Errorf("finish agents tar: %w", err)
+	}
+	return nil
+}
+
+func copyNContext(ctx context.Context, dst io.Writer, src io.Reader, n int64) error {
+	const chunk = 256 << 10
+	for rem := n; rem > 0; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		step := min(rem, int64(chunk))
+		copied, err := io.CopyN(dst, src, step)
+		rem -= copied
+		if err != nil {
+			return err //nolint:wrapcheck // caller adds file context
+		}
 	}
 	return nil
 }

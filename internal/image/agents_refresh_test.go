@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,5 +159,47 @@ func TestEnsureAgentsDiskExt4FallbackReuseRefreshAndPrune(t *testing.T) {
 	}
 	if _, err := os.Stat(rec3.Path); err != nil {
 		t.Fatalf("latest disk rec3 missing after prune: %v", err)
+	}
+}
+
+func TestRunTar2Ext4AbortsOnContextCancelMidStream(t *testing.T) {
+	srcDir := t.TempDir()
+	bigPath := filepath.Join(srcDir, "big-agent")
+	f, err := os.OpenFile(bigPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sparse 64 MiB regular file so streaming takes measurable time without consuming disk blocks.
+	if err := f.Truncate(64 << 20); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, _, err := collectAgentsPlan([]AgentSource{{
+		Kind:       "big",
+		BinaryName: "big-agent",
+		BinaryPath: bigPath,
+	}}, 256<<20, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.close()
+
+	outPath := filepath.Join(t.TempDir(), "agents.img")
+	if err := os.WriteFile(outPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		cancel()
+	}()
+	err = runTar2Ext4(ctx, outPath, plan, 256<<20)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runTar2Ext4 err = %v, want context.Canceled", err)
 	}
 }

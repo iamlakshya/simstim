@@ -79,7 +79,7 @@ func (s *Store) buildAgentsDiskFromPlan(ctx context.Context, plan *agentsPlan, a
 	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
 		return api.AgentsDiskRecord{}, false, fmt.Errorf("create agents disk folder: %w", err)
 	}
-	unlock, err := lockFile(filepath.Join(agentsDir, "build.lock"), true)
+	unlock, err := lockFileContext(ctx, filepath.Join(agentsDir, "build.lock"), true)
 	if err != nil {
 		return api.AgentsDiskRecord{}, false, err
 	}
@@ -239,7 +239,7 @@ func runMkfsErofs(ctx context.Context, mkfsBin, outPath string, plan *agentsPlan
 		return agentsDiskError(fmt.Sprintf("start mkfs.erofs: %v", err), "", err)
 	}
 
-	writeErr := writeAgentsTar(stdin, plan)
+	writeErr := writeAgentsTar(ctx, stdin, plan)
 	closeErr := stdin.Close()
 	waitErr := cmd.Wait()
 

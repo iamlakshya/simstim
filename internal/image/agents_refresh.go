@@ -145,9 +145,16 @@ func runTar2Ext4(ctx context.Context, outPath string, plan *agentsPlan, maxBytes
 		return fmt.Errorf("open temp ext4 agents disk: %w", err)
 	}
 	pr, pw := io.Pipe()
+	stopCancel := context.AfterFunc(ctx, func() {
+		cerr := ctx.Err()
+		_ = pw.CloseWithError(cerr)
+		_ = pr.CloseWithError(cerr)
+	})
+	defer stopCancel()
+
 	writeErrCh := make(chan error, 1)
 	go func() {
-		werr := writeAgentsTar(pw, plan)
+		werr := writeAgentsTar(ctx, pw, plan)
 		_ = pw.CloseWithError(werr)
 		writeErrCh <- werr
 	}()
@@ -155,6 +162,10 @@ func runTar2Ext4(ctx context.Context, outPath string, plan *agentsPlan, maxBytes
 	convErr := tar2ext4.Convert(pr, f, tar2ext4.MaximumDiskSize(maxBytes))
 	_ = pr.Close()
 	writeErr := <-writeErrCh
+	if cerr := ctx.Err(); cerr != nil {
+		_ = f.Close()
+		return fmt.Errorf("build ext4 agents disk: %w", cerr)
+	}
 	syncErr := f.Sync()
 	closeErr := f.Close()
 
