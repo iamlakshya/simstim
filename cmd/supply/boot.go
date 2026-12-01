@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
@@ -22,8 +23,8 @@ func runBootTest(ctx context.Context, args []string) error {
 	dir := fs.String("dir", "build/guest", "directory containing the built boot pair and mirrored VMM")
 	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
 	timeout := fs.Duration("timeout", 60*time.Second, "boot self-test timeout")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("boot test: parse flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	if *arch != runtime.GOARCH {
 		return fmt.Errorf("boot test: cannot boot %s guest on %s host. Try: run `just guest-boot %s` on an %s Linux host with /dev/kvm", *arch, runtime.GOARCH, *arch, *arch)
@@ -55,16 +56,16 @@ func runBootTest(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = sb.Destroy() }()
 
-	done := make(chan struct{})
+	done := make(chan wall.Exit, 1)
 	go func() {
-		sb.Wait()
-		close(done)
+		done <- sb.Wait()
 	}()
 
+	var exit wall.Exit
 	timer := time.NewTimer(*timeout)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case exit = <-done:
 	case <-ctx.Done():
 		_ = sb.Kill()
 		<-done
@@ -80,6 +81,15 @@ func runBootTest(ctx context.Context, args []string) error {
 	fmt.Fprint(os.Stderr, serial)
 	if !strings.Contains(serial, "self-test ok") {
 		return fmt.Errorf("boot test: the %s guest exited without printing self-test ok. Try: inspect the serial console output above", *arch)
+	}
+	if exit.Signal != "" {
+		return fmt.Errorf("boot test: the %s guest was killed by signal %s after printing self-test ok. Try: inspect the serial console output above", *arch, exit.Signal)
+	}
+	if exit.Code != 0 {
+		return fmt.Errorf("boot test: the %s guest exited with status %d after printing self-test ok. Try: inspect the serial console output above", *arch, exit.Code)
+	}
+	if exit.Err != nil {
+		return fmt.Errorf("boot test: the %s guest exited with error: %w. Try: inspect the serial console output above", *arch, exit.Err)
 	}
 	fmt.Printf("boot test: %s self-test ok\n", *arch)
 	return nil

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,28 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
+
+var supplyStdout io.Writer = os.Stdout
+
+// parseSupplyFlags parses a subcommand FlagSet silently (suppressing Go flag's
+// default stderr dump), formats parse errors with a single Try hint, handles
+// -h/--help cleanly, and rejects unexpected positional arguments.
+func parseSupplyFlags(fs *flag.FlagSet, args []string) (showHelp bool, err error) {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(supplyStdout, "Usage: go run ./cmd/supply %s [flags]\n\nFlags:\n", fs.Name())
+			fs.SetOutput(supplyStdout)
+			fs.PrintDefaults()
+			return true, nil
+		}
+		return false, fmt.Errorf("supply: %s: %w. Try: go run ./cmd/supply %s --help", fs.Name(), err, fs.Name())
+	}
+	if fs.NArg() > 0 {
+		return false, fmt.Errorf("supply: %s: unexpected argument %q. Try: go run ./cmd/supply %s --help", fs.Name(), fs.Arg(0), fs.Name())
+	}
+	return false, nil
+}
 
 const usageText = `Usage: go run ./cmd/supply <command> [flags]
 
@@ -85,8 +108,8 @@ func run(ctx context.Context, args []string) error {
 func runCheckLock(args []string) error {
 	fs := flag.NewFlagSet("check-lock", flag.ContinueOnError)
 	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	lock, err := supply.LoadLock(*lockPath)
 	if err != nil {
@@ -104,8 +127,8 @@ func runCheckErofs(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("check-erofs", flag.ContinueOnError)
 	mkfsPath := fs.String("mkfs-erofs", "", "path to mkfs.erofs binary (defaults to PATH lookup)")
 	verOverride := fs.String("version", "", "explicit version string to check instead of running mkfs.erofs")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse check-erofs flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	if strings.TrimSpace(*verOverride) != "" {
 		if err := supply.CheckMkfsErofsVersion(*verOverride); err != nil {
@@ -125,8 +148,8 @@ func runCheckErofs(ctx context.Context, args []string) error {
 func runBuilderImage(args []string) error {
 	fs := flag.NewFlagSet("builder-image", flag.ContinueOnError)
 	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse builder-image flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	lock, err := supply.LoadLock(*lockPath)
 	if err != nil {
@@ -145,8 +168,8 @@ func runBuildTools(ctx context.Context, args []string) error {
 	mkfsErofs := fs.String("mkfs-erofs", "", "optional explicit path to mkfs.erofs binary")
 	requireRepro := fs.Bool("require-repro", false, "require mkfs.erofs >= 1.9.3 for reproducible builds (spec 20.6)")
 	epochStr := fs.String("epoch", os.Getenv("SOURCE_DATE_EPOCH"), "unix timestamp for deterministic EROFS metadata")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	if *arch != "amd64" && *arch != "arm64" {
 		return fmt.Errorf("supply: invalid arch %q. Try: pass --arch amd64 or arm64", *arch)
@@ -210,8 +233,8 @@ func runManifest(args []string) error {
 	requireVMM := fs.Bool("require-vmm", false, "fail if mirrored VMM binaries are missing")
 	requireSource := fs.Bool("require-source", false, "fail if mirrored kernel source tarball is missing")
 	requireLaunch := fs.Bool("require-launch", false, "fail if static launcher binaries or envelopes are missing")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	lock, err := supply.LoadLock(*lockPath)
 	if err != nil {
@@ -254,8 +277,8 @@ func runVerifyManifest(args []string) error {
 	fs := flag.NewFlagSet("verify-manifest", flag.ContinueOnError)
 	manifestPath := fs.String("manifest", "build/guest/release-manifest.json", "path to release-manifest.json")
 	dir := fs.String("dir", "build/guest", "directory containing built assets")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	m, err := supply.LoadReleaseManifest(*manifestPath)
 	if err != nil {

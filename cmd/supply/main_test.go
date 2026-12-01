@@ -424,6 +424,14 @@ source = { url = "https://example.invalid/chv-src", sha256 = "%s", size = 5 }
 		}
 	})
 
+	t.Run("fails when VMM exits non-zero after printing self-test ok", func(t *testing.T) {
+		relDir, lockPath, _, _ := writeFixture(t, "#!/bin/sh\necho \"self-test ok\" >&2\nexit 17\n")
+		err := run(context.Background(), []string{"boot-test", "--arch", arch, "--dir", relDir, "--lock", lockPath, "--timeout", "5s"})
+		if err == nil || !strings.Contains(err.Error(), "status 17") || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("expected non-zero exit status error with Try hint, got: %v", err)
+		}
+	})
+
 	t.Run("rejects tampered kernel and VMM before executing VMM", func(t *testing.T) {
 		relDir, lockPath, kernelPath, vmmPath := writeFixture(t, "#!/bin/sh\necho \"self-test ok\" >&2\n")
 		if err := os.WriteFile(kernelPath, []byte("TAMPERED"), 0o600); err != nil {
@@ -498,5 +506,98 @@ func TestRunManifestUsesParseArches(t *testing.T) {
 	err := run(context.Background(), []string{"manifest", "--lock", lockPath, "--arch", "riscv64"})
 	if err == nil || !strings.Contains(err.Error(), "unsupported architecture") {
 		t.Fatalf("manifest --arch riscv64 = %v, want unsupported architecture error", err)
+	}
+}
+
+func TestSubcommandsRejectUnknownFlagsStrayArgsAndHandleHelp(t *testing.T) {
+	subcommands := []string{
+		"check-lock",
+		"check-erofs",
+		"builder-image",
+		"fetch-erofs",
+		"fetch-kernel",
+		"build-tools",
+		"mirror-vmm",
+		"manifest",
+		"verify-manifest",
+		"launch-envelope",
+		"verify-launch",
+		"boot-test",
+	}
+
+	var helpBuf bytes.Buffer
+	oldStdout := supplyStdout
+	supplyStdout = &helpBuf
+	t.Cleanup(func() { supplyStdout = oldStdout })
+
+	ctx := context.Background()
+	for _, cmd := range subcommands {
+		t.Run(cmd, func(t *testing.T) {
+			err := run(ctx, []string{cmd, "--definitely-unknown-flag"})
+			if err == nil || !strings.Contains(err.Error(), "Try:") {
+				t.Fatalf("%s unknown flag = %v, want error with Try hint", cmd, err)
+			}
+
+			err = run(ctx, []string{cmd, "stray-positional"})
+			if err == nil || !strings.Contains(err.Error(), "unexpected argument") || !strings.Contains(err.Error(), "Try:") {
+				t.Fatalf("%s stray arg = %v, want unexpected argument error with Try hint", cmd, err)
+			}
+
+			helpBuf.Reset()
+			if err := run(ctx, []string{cmd, "--help"}); err != nil {
+				t.Fatalf("%s --help = %v, want nil", cmd, err)
+			}
+			if !strings.Contains(helpBuf.String(), "Usage: go run ./cmd/supply "+cmd) {
+				t.Fatalf("%s --help output = %q, want usage header", cmd, helpBuf.String())
+			}
+		})
+	}
+
+	// Specifically ensure stray argument before --binary fails rather than
+	// silently skipping --binary verification.
+	err := run(ctx, []string{"verify-launch", "--envelope", "e.json", "--sig", "e.sig", "stray", "--binary", "bin"})
+	if err == nil || !strings.Contains(err.Error(), `unexpected argument "stray"`) || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("verify-launch with stray arg before --binary = %v, want unexpected argument error", err)
+	}
+}
+
+func TestDownloadVerifiedToTempDelegatesBoundsAndContentLength(t *testing.T) {
+	hits := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 100))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	// Pin larger than cap fails before issuing any HTTP request.
+	_, err := downloadVerifiedToTemp(context.Background(), srv.Client(), dir, supply.AssetPin{
+		URL:    srv.URL + "/huge",
+		Size:   maxSupplyDownloadBytes + 1,
+		SHA256: shaHex([]byte("x")),
+	})
+	if err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("oversized pin err = %v, want error with Try hint", err)
+	}
+	if hits != 0 {
+		t.Fatalf("oversized pin issued %d HTTP requests, want 0", hits)
+	}
+
+	// Response Content-Length exceeding pin.Size fails before writing temp file.
+	_, err = downloadVerifiedToTemp(context.Background(), srv.Client(), dir, supply.AssetPin{
+		URL:    srv.URL + "/too-big",
+		Size:   10,
+		SHA256: shaHex([]byte("0123456789")),
+	})
+	if err == nil || !strings.Contains(err.Error(), "Content-Length") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("oversized Content-Length err = %v, want Content-Length error with Try hint", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no temp files left after Content-Length refusal, got %v", entries)
 	}
 }

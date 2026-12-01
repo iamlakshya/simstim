@@ -19,8 +19,8 @@ func runLaunchEnvelope(args []string) error {
 	ver := fs.String("version", "", "semantic release version (e.g. 0.6.0)")
 	arch := fs.String("arch", "", "target architecture: amd64 or arm64")
 	outPath := fs.String("out", "", "output path for launch-<arch>.json")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse launch-envelope flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	if strings.TrimSpace(*binary) == "" {
 		return errors.New("supply: --binary is required. Try: pass --binary build/guest/<name>-launch-linux-amd64")
@@ -57,8 +57,8 @@ func runVerifyLaunch(args []string) error {
 	sigPath := fs.String("sig", "", "path to launch-<arch>.json.sig")
 	binaryPath := fs.String("binary", "", "optional path to static launcher binary to hash-check")
 	signersPath := fs.String("signers", "", "optional allowed-signers file (defaults to embedded release signers)")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse verify-launch flags: %w. Try: go run ./cmd/supply verify-launch --envelope launch-amd64.json --sig launch-amd64.json.sig", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	if strings.TrimSpace(*envelopePath) == "" || strings.TrimSpace(*sigPath) == "" {
 		return errors.New("supply: --envelope and --sig are required. Try: pass --envelope launch-amd64.json --sig launch-amd64.json.sig")

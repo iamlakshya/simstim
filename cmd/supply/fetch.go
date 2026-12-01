@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +13,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 const maxSupplyDownloadBytes = 256 << 20 // 256 MiB cap for archives and source tarballs
@@ -39,8 +37,8 @@ func runFetchErofs(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("fetch-erofs", flag.ContinueOnError)
 	lockPath := fs.String("lock", "guest/supply.lock", "path to guest/supply.lock")
 	outDir := fs.String("out", "build/guest", "output directory")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse fetch-erofs flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	lock, err := supply.LoadLock(*lockPath)
 	if err != nil {
@@ -64,8 +62,8 @@ func runFetchKernel(ctx context.Context, args []string) error {
 	outDir := fs.String("out", "build/guest", "output directory")
 	checkScript := fs.String("check-config", "guest/kernel/check-config.sh", "path to check-config.sh (empty to skip)")
 	mirrorSource := fs.Bool("mirror-source", false, "also download and verify linux-<version>.tar.xz")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse fetch-kernel flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	lock, err := supply.LoadLock(*lockPath)
 	if err != nil {
@@ -139,8 +137,8 @@ func runMirrorVMM(ctx context.Context, args []string) error {
 	archFlag := fs.String("arch", "all", "architecture: amd64, arm64 or all")
 	outDir := fs.String("out", "build/guest", "output directory")
 	withSource := fs.Bool("source", false, "also mirror each VMM's pinned source archive")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("supply: parse mirror-vmm flags: %w", err)
+	if help, err := parseSupplyFlags(fs, args); err != nil || help {
+		return err
 	}
 	lock, err := supply.LoadLock(*lockPath)
 	if err != nil {
@@ -249,56 +247,9 @@ func ensureVerifiedArchiveMember(ctx context.Context, hc *http.Client, pin suppl
 }
 
 func downloadVerifiedToTemp(ctx context.Context, hc *http.Client, dir string, pin supply.AssetPin) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pin.URL, nil)
+	tmpPath, err := microvm.DownloadVerified(ctx, hc, dir, pin.URL, pin.Size, maxSupplyDownloadBytes, pin.SHA256)
 	if err != nil {
-		return "", fmt.Errorf("supply: build request for %s: %w", pin.URL, err)
+		return "", fmt.Errorf("supply: %w", err)
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("supply: download %s: %w. Try: check network access and retry", pin.URL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("supply: download %s returned HTTP %d. Try: check guest/supply.lock", pin.URL, resp.StatusCode)
-	}
-	if pin.Size > 0 && resp.ContentLength > pin.Size {
-		return "", fmt.Errorf("supply: %s is larger than its pinned size (%d > %d bytes). Try: check guest/supply.lock", filepath.Base(pin.URL), resp.ContentLength, pin.Size)
-	}
-	limit := pin.Size
-	if limit <= 0 || limit > maxSupplyDownloadBytes {
-		limit = maxSupplyDownloadBytes
-	}
-	tmp, err := os.CreateTemp(dir, ".supply-dl-*")
-	if err != nil {
-		return "", fmt.Errorf("supply: create temp download file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
-	closeErr := tmp.Close()
-	if copyErr != nil {
-		return "", fmt.Errorf("supply: download %s stopped: %w. Try: retry the download", filepath.Base(pin.URL), copyErr)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("supply: close %s: %w", tmpPath, closeErr)
-	}
-	if n > limit {
-		return "", fmt.Errorf("supply: %s exceeded maximum download size (%d bytes). Try: check guest/supply.lock", filepath.Base(pin.URL), limit)
-	}
-	if pin.Size > 0 && n != pin.Size {
-		return "", fmt.Errorf("supply: %s size is %d bytes, want %d bytes from guest/supply.lock. Try: download it again", filepath.Base(pin.URL), n, pin.Size)
-	}
-	gotHex := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(gotHex, pin.SHA256) {
-		return "", fmt.Errorf("supply: %s does not match its SHA-256 in guest/supply.lock. Try: download it again. If it still differs, stop, and check upstream checksums", filepath.Base(pin.URL))
-	}
-	cleanup = false
 	return tmpPath, nil
 }

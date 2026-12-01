@@ -92,6 +92,12 @@ func DownloadVerified(ctx context.Context, hc *http.Client, dir, rawURL string, 
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download %s returned HTTP %d. Try: check the pinned release URL", rawURL, resp.StatusCode)
 	}
+	if wantSize > 0 && resp.ContentLength > wantSize {
+		return "", fmt.Errorf("download %s Content-Length %d exceeds pinned %d. Try: check guest/supply.lock", rawURL, resp.ContentLength, wantSize)
+	}
+	if resp.ContentLength > maxBytes {
+		return "", fmt.Errorf("download %s Content-Length %d exceeds %d MiB cap. Try: check guest/supply.lock", rawURL, resp.ContentLength, maxBytes>>20)
+	}
 	tmp, err := os.CreateTemp(dir, ".fetch-*")
 	if err != nil {
 		return "", fmt.Errorf("create temp download file: %w", err)
