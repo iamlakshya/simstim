@@ -126,22 +126,28 @@ var (
 	renameGrantTrust = os.Rename
 )
 
-func grantTrustPath() string { return filepath.Join(StateDir(), "grant-trust.json") }
+func (s *Store) grantTrustPath() string { return filepath.Join(s.StateDir(), "grant-trust.json") }
 
 // LoadGrantAnswers reads grant-trust.json for host. On read, lock or parse
 // errors it fails closed with no answers and a warning.
 func LoadGrantAnswers(host string) GrantAnswers {
+	return DefaultStore().LoadGrantAnswers(host)
+}
+
+// LoadGrantAnswers reads grant-trust.json for host under s.
+func (s *Store) LoadGrantAnswers(host string) GrantAnswers {
 	grantTrustMu.Lock()
 	defer grantTrustMu.Unlock()
-	if _, err := os.Stat(StateDir()); errors.Is(err, fs.ErrNotExist) {
+	st := s.orDefault()
+	if _, err := os.Stat(st.StateDir()); errors.Is(err, fs.ErrNotExist) {
 		return GrantAnswers{}
 	}
-	unlock, err := lockPath(grantTrustPath()+".lock", grantTrustWait, true)
+	unlock, err := lockPath(st.grantTrustPath()+".lock", grantTrustWait, true)
 	if err != nil {
-		return GrantAnswers{Warning: grantTrustLockError("no repository grant is trusted this time", err)}
+		return GrantAnswers{Warning: st.grantTrustLockError("no repository grant is trusted this time", err)}
 	}
 	defer unlock()
-	f, warn, _, _ := loadGrantTrustContext(context.Background())
+	f, warn, _, _ := st.loadGrantTrustContext(context.Background())
 	out := GrantAnswers{Warning: warn}
 	if len(f.Hosts[host]) > 0 {
 		out.Records = make(map[string]GrantRecord, len(f.Hosts[host]))
@@ -161,56 +167,68 @@ func LoadGrantAnswers(host string) GrantAnswers {
 // RememberGrants keeps the user's hash-bound answers for a repository's
 // .<name>/sandbox.toml on host.
 func RememberGrants(host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
-	return RememberGrantsContext(context.Background(), host, repo, hash, answers)
+	return DefaultStore().RememberGrantsContext(context.Background(), host, repo, hash, answers)
+}
+
+// RememberGrants keeps the user's hash-bound answers for a repository's
+// .<name>/sandbox.toml on host under s.
+func (s *Store) RememberGrants(host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
+	return s.RememberGrantsContext(context.Background(), host, repo, hash, answers)
 }
 
 // RememberGrantsContext keeps hash-bound answers under the process and file
 // locks, stopping before commit if ctx is cancelled.
 func RememberGrantsContext(ctx context.Context, host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
+	return DefaultStore().RememberGrantsContext(ctx, host, repo, hash, answers)
+}
+
+// RememberGrantsContext keeps hash-bound repository grant answers under s.
+func (s *Store) RememberGrantsContext(ctx context.Context, host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, grantTrustStopped(err)
 	}
+	st := s.orDefault()
 	deadline := time.Now().Add(grantTrustWait)
 	if err := lockProcessMutexContext(ctx, &grantTrustMu, deadline); err != nil {
-		return nil, grantTrustWaitError(err)
+		return nil, st.grantTrustWaitError(err)
 	}
 	defer grantTrustMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, grantTrustStopped(err)
 	}
-	if err := os.MkdirAll(StateDir(), 0o700); err != nil {
-		return nil, fmt.Errorf("make %s: %w", StateDir(), err)
+	if err := os.MkdirAll(st.StateDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("make %s: %w", st.StateDir(), err)
 	}
 	remaining := max(time.Until(deadline), 0)
-	unlock, err := lockPathContext(ctx, grantTrustPath()+".lock", remaining, true)
+	unlock, err := lockPathContext(ctx, st.grantTrustPath()+".lock", remaining, true)
 	if err != nil {
-		return nil, grantTrustWaitError(err)
+		return nil, st.grantTrustWaitError(err)
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, grantTrustStopped(err)
 	}
-	f, warn, stuck, err := loadGrantTrustContext(ctx)
+	f, warn, stuck, err := st.loadGrantTrustContext(ctx)
 	if err != nil {
 		return warn, grantTrustStopped(err)
 	}
 	if stuck {
 		return nil, warn
 	}
-	return warn, saveGrantAnswerContext(ctx, f, host, repo, hash, answers)
+	return warn, st.saveGrantAnswerContext(ctx, f, host, repo, hash, answers)
 }
 
-func loadGrantTrustContext(ctx context.Context) (f grantTrustFile, warn *UserError, stuck bool, stopped error) {
+func (s *Store) loadGrantTrustContext(ctx context.Context) (f grantTrustFile, warn *UserError, stuck bool, stopped error) {
 	if err := ctx.Err(); err != nil {
 		return f, nil, false, err
 	}
-	b, err := os.ReadFile(grantTrustPath())
+	b, err := os.ReadFile(s.grantTrustPath())
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return f, unreadableGrantTrustFile(err), true, nil
+		return f, s.unreadableGrantTrustFile(err), true, nil
 	}
 	if err == nil && json.Unmarshal(b, &f) != nil {
 		f = grantTrustFile{}
-		warn, stuck, stopped = badGrantTrustFileContext(ctx)
+		warn, stuck, stopped = s.badGrantTrustFileContext(ctx)
 		if stopped != nil {
 			return f, warn, stuck, stopped
 		}
@@ -222,7 +240,7 @@ func loadGrantTrustContext(ctx context.Context) (f grantTrustFile, warn *UserErr
 	return f, warn, stuck, nil
 }
 
-func saveGrantAnswerContext(ctx context.Context, f grantTrustFile, host, repo, hash string, answers map[string]bool) error {
+func (s *Store) saveGrantAnswerContext(ctx context.Context, f grantTrustFile, host, repo, hash string, answers map[string]bool) error {
 	if err := ctx.Err(); err != nil {
 		return grantTrustStopped(err)
 	}
@@ -232,30 +250,30 @@ func saveGrantAnswerContext(ctx context.Context, f grantTrustFile, host, repo, h
 	f.Hosts[host][repo] = grantTrustEntry{
 		SHA256:  hash,
 		Answers: maps.Clone(answers),
-		At:      time.Now().UTC().Truncate(time.Second),
+		At:      s.now().UTC().Truncate(time.Second),
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("save the grant answers: %w", err)
 	}
-	return writeTrustFileContext(ctx, grantTrustPath(), ".grant-trust-*.tmp", append(b, '\n'), grantTrustStopped)
+	return writeTrustFileContext(ctx, s.grantTrustPath(), ".grant-trust-*.tmp", append(b, '\n'), grantTrustStopped)
 }
 
-func unreadableGrantTrustFile(err error) *UserError {
+func (s *Store) unreadableGrantTrustFile(err error) *UserError {
 	return &UserError{
 		Msg:  "could not read grant-trust.json: " + err.Error() + ". Each repository grant asks again, and no answer is kept.",
-		Hint: "Check that you can read " + grantTrustPath() + ", then try again.",
+		Hint: "Check that you can read " + s.grantTrustPath() + ", then try again.",
 		Code: "grant_trust_file",
 	}
 }
 
-func badGrantTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stopped error) {
-	bad, moveErr, stopErr := rotateCorruptFileContext(ctx, grantTrustPath(), renameGrantTrust)
+func (s *Store) badGrantTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stopped error) {
+	bad, moveErr, stopErr := rotateCorruptFileContext(ctx, s.grantTrustPath(), renameGrantTrust)
 	if stopErr != nil {
 		return nil, false, stopErr
 	}
 	if moveErr != nil {
-		return stuckGrantTrustFile(moveErr), true, nil
+		return s.stuckGrantTrustFile(moveErr), true, nil
 	}
 	return &UserError{
 		Msg:  "could not read grant-trust.json, so each repository grant asks again. The old file is now " + filepath.Base(bad) + ".",
@@ -264,16 +282,16 @@ func badGrantTrustFileContext(ctx context.Context) (warn *UserError, stuck bool,
 	}, false, nil
 }
 
-func stuckGrantTrustFile(err error) *UserError {
+func (s *Store) stuckGrantTrustFile(err error) *UserError {
 	return &UserError{
 		Msg:  "could not read grant-trust.json, and could not move it aside: " + err.Error() + ". Each repository grant asks again, and no answer is kept.",
-		Hint: "Fix or delete " + grantTrustPath() + ".",
+		Hint: "Fix or delete " + s.grantTrustPath() + ".",
 		Code: "grant_trust_file",
 	}
 }
 
-func grantTrustLockError(what string, err error) *UserError {
-	hint := "Check that you can write to " + StateDir() + ", then try again."
+func (s *Store) grantTrustLockError(what string, err error) *UserError {
+	hint := "Check that you can write to " + s.StateDir() + ", then try again."
 	if errors.Is(err, errLockBusy) {
 		hint = "Another client is reading or saving repository grant answers. Wait a moment, then try again."
 	}
@@ -284,11 +302,11 @@ func grantTrustLockError(what string, err error) *UserError {
 	}
 }
 
-func grantTrustWaitError(err error) error {
+func (s *Store) grantTrustWaitError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return grantTrustStopped(err)
 	}
-	return grantTrustLockError("the answer is not kept", err)
+	return s.grantTrustLockError("the answer is not kept", err)
 }
 
 func grantTrustStopped(err error) error {

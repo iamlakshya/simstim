@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -300,16 +302,21 @@ func (e *Engine) startWithResources(
 		return created, err
 	}
 	s := created.Session
-	cleanupDeferred := func() {
+	cleanupDeferred := func(origErr error) error {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		_, _ = cc.Delete(cctx, s.ID)
+		if _, derr := cc.Delete(cctx, s.ID); derr != nil {
+			addr := sessionAddress(h.Name, s.ID)
+			emitNoteStep(obs, "session.deferred_cleanup_failed", "deferred_cleanup_failed",
+				fmt.Sprintf("Could not remove staged session %s after start failure: %v.", addr, derr))
+			return attachDeferredCleanupError(origErr, h.Name, s.ID, derr)
+		}
+		return origErr
 	}
 
-	copyFiles, seedSpecs, err := uploadStagedResources(ctx, h, s.ID, res)
+	copyFiles, seedSpecs, err := e.uploadStagedResources(ctx, h, s.ID, res)
 	if err != nil {
-		cleanupDeferred()
-		return nil, err
+		return nil, cleanupDeferred(err)
 	}
 	sctx, scancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer scancel()
@@ -324,13 +331,18 @@ func (e *Engine) startWithResources(
 	})
 	if err != nil {
 		if !HasStartFailedSession(err) {
-			cleanupDeferred()
-			return nil, err
+			return nil, cleanupDeferred(err)
 		}
 		return nil, EnrichStartFailedError(h.Name, err)
 	}
 	if len(res.CLICopySpecs) > 0 {
-		_ = client.RememberCopyIn(h.Name, started.ID, res.CLICopySpecs)
+		if rerr := e.store.RememberCopyIn(h.Name, started.ID, res.CLICopySpecs); rerr != nil {
+			emitWarningStep(obs, "session.copy_in_remember_warning", "copy_in_remember", &client.UserError{
+				Msg:  fmt.Sprintf("could not save --copy restore info for %s: %v", started.ID, rerr),
+				Hint: "Check that you can write to " + e.store.StateDir() + ".",
+				Code: "copy_in_remember",
+			})
+		}
 	}
 	if len(s.Notes) > 0 {
 		started.Notes = append(slices.Clone(s.Notes), started.Notes...)
@@ -339,8 +351,8 @@ func (e *Engine) startWithResources(
 	return created, nil
 }
 
-func uploadStagedResources(ctx context.Context, h client.Host, sessionID string, res *StartSessionResources) ([]api.CopyInFile, []api.SeedRepoSpec, error) {
-	uctx, ucancel := context.WithTimeout(ctx, 10*time.Minute)
+func (e *Engine) uploadStagedResources(ctx context.Context, h client.Host, sessionID string, res *StartSessionResources) ([]api.CopyInFile, []api.SeedRepoSpec, error) {
+	uctx, ucancel := context.WithTimeout(e.clientCtx(ctx), 10*time.Minute)
 	defer ucancel()
 	sc, closer, err := client.OpenStageSFTP(uctx, h, sessionID)
 	if err != nil {
@@ -349,17 +361,61 @@ func uploadStagedResources(ctx context.Context, h client.Host, sessionID string,
 	copyFiles, err := client.UploadCopyIn(sc, res.CopyItems, res.CopyMax, client.DefaultCopyInMaxEntries)
 	if err != nil {
 		_ = closer.Close()
+		if uctx.Err() != nil {
+			return nil, nil, uctx.Err()
+		}
 		return nil, nil, err
 	}
 	seedSpecs, err := client.UploadSeedBundles(sc, res.Seeds)
 	if err != nil {
 		_ = closer.Close()
+		if uctx.Err() != nil {
+			return nil, nil, uctx.Err()
+		}
 		return nil, nil, err
 	}
 	if err := closer.Close(); err != nil {
+		if uctx.Err() != nil {
+			return nil, nil, uctx.Err()
+		}
 		return nil, nil, fmt.Errorf("close staging SFTP connection: %w", err)
 	}
+	if err := uctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	return copyFiles, seedSpecs, nil
+}
+
+func sessionAddress(hostName, sessionID string) string {
+	if hostName != "" {
+		return hostName + "/" + sessionID
+	}
+	return sessionID
+}
+
+func attachDeferredCleanupError(origErr error, hostName, sessionID string, cleanupErr error) error {
+	ee := FromError(origErr)
+	addr := sessionAddress(hostName, sessionID)
+	msg := strings.TrimRight(strings.TrimSpace(ee.Message), ".")
+	note := fmt.Sprintf("Staged session %s could not be removed (%v)", addr, cleanupErr)
+	if msg == "" {
+		msg = note
+	} else {
+		msg = msg + ". " + note
+	}
+	rmArg := "<host>/<session>"
+	if (hostName == "" || client.ValidHostName(hostName)) && api.ValidSessionID(sessionID) {
+		rmArg = client.ShellQuote(addr)
+	}
+	return &Error{
+		Code:        ee.Code,
+		Kind:        ee.Kind,
+		Message:     msg,
+		Try:         Try{Action: "rm", Args: []string{rmArg}},
+		Suggestions: ee.Suggestions,
+		Data:        ee.Data,
+		Err:         errors.Join(origErr, cleanupErr),
+	}
 }
 
 // SelectSeedSandboxFile returns the single .<name>/sandbox.toml found across

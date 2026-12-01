@@ -4,19 +4,25 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/clienttest"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func testEd25519PrivateKeyPEM(t *testing.T) string {
@@ -255,5 +261,158 @@ func TestPrepareFullStartUsesFreshContextAfterDial(t *testing.T) {
 	}
 	if time.Until(probeDeadline) < 30*time.Second {
 		t.Fatalf("post-dial probe deadline too short: %v", time.Until(probeDeadline))
+	}
+}
+
+func TestCreateSessionDefaultsToEngineStoreForTrust(t *testing.T) {
+	t.Parallel()
+	engA, storeA := newIsolatedEngine(t)
+	engB, storeB := newIsolatedEngine(t)
+
+	if _, err := storeA.RememberSetupContext(context.Background(), "box", "/repo/a", true, "hash-a"); err != nil {
+		t.Fatalf("storeA.RememberSetupContext: %v", err)
+	}
+	if _, err := storeA.RememberGrantsContext(context.Background(), "box", "/repo/a", "ghash-a", map[string]bool{"api.example.com": true}); err != nil {
+		t.Fatalf("storeA.RememberGrantsContext: %v", err)
+	}
+
+	fcA := &stubConn{}
+	resA, err := engA.CreateSession(context.Background(), CreateSessionRequest{
+		Host:               client.Host{Name: "box"},
+		Conn:               fcA,
+		Args:               client.NewArgs{Agent: "shell", Cwd: "/repo/a"},
+		SkipRuntimeUpgrade: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("engA.CreateSession: %v", err)
+	}
+	if resA.ResolvedArgs.SetupHashes["/repo/a"] != "hash-a" {
+		t.Fatalf("engA SetupHashes = %+v, want hash-a", resA.ResolvedArgs.SetupHashes)
+	}
+	if resA.ResolvedArgs.GrantTrust["/repo/a"].Hash != "ghash-a" {
+		t.Fatalf("engA GrantTrust = %+v, want ghash-a", resA.ResolvedArgs.GrantTrust)
+	}
+
+	// Engine B with its own Store must not inherit Engine A's trust answers,
+	// and answering interactively must persist only to storeB.
+	var askedSetup bool
+	fcB := &stubConn{
+		onNew: func(call int, a client.NewArgs) (*client.Session, error) {
+			if call == 1 {
+				if len(a.SetupHashes) != 0 || len(a.GrantTrust) != 0 {
+					t.Fatalf("engB leaked trust from storeA: setup=%+v grant=%+v", a.SetupHashes, a.GrantTrust)
+				}
+				raw, _ := json.Marshal(client.SetupQuestion{Repo: "/repo/a", Script: "." + brand.Name + "/setup", Hash: "hash-b"})
+				return nil, &client.UserError{Msg: "setup_trust", Code: api.CodeSetupTrust, Data: raw}
+			}
+			return &client.Session{ID: "abcd2345", Name: "ok", Alive: true}, nil
+		},
+	}
+	obsB := FuncObserver{
+		OnAsk: func(_ context.Context, _ Question) (Answer, error) {
+			askedSetup = true
+			return Answer{Confirmed: true}, nil
+		},
+	}
+	if _, err := engB.CreateSession(context.Background(), CreateSessionRequest{
+		Host:               client.Host{Name: "box"},
+		Conn:               fcB,
+		Args:               client.NewArgs{Agent: "shell", Cwd: "/repo/a"},
+		SkipRuntimeUpgrade: true,
+	}, obsB); err != nil {
+		t.Fatalf("engB.CreateSession: %v", err)
+	}
+	if !askedSetup {
+		t.Fatal("expected engB to ask setup question instead of reusing storeA")
+	}
+	if got := storeB.LoadSetupAnswers("box"); got.Hashes["/repo/a"] != "hash-b" {
+		t.Fatalf("storeB setup answers = %+v, want hash-b", got)
+	}
+	if got := storeA.LoadSetupAnswers("box"); got.Hashes["/repo/a"] != "hash-a" {
+		t.Fatalf("storeA setup answers clobbered: %+v", got)
+	}
+}
+
+type failingStageTransport struct {
+	gotRemote string
+	err       error
+}
+
+func (f *failingStageTransport) Run(context.Context, string, io.Reader) ([]byte, error) {
+	return nil, f.err
+}
+
+func (f *failingStageTransport) Start(_ context.Context, remote string) (client.Proc, error) {
+	f.gotRemote = remote
+	return nil, f.err
+}
+
+func (f *failingStageTransport) ReachHint() string { return "check host" }
+
+func TestUploadStagedResourcesUsesEngineProviderAndSurfacesCleanupFailure(t *testing.T) {
+	t.Parallel()
+	stageErr := errors.New("stage transport boom")
+	stageTr := &failingStageTransport{err: stageErr}
+	m := clienttest.NewMachine(client.MachineRunning, stageTr)
+	eng, _ := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+	h := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-1"}}
+
+	_, _, err := eng.uploadStagedResources(context.Background(), h, "abcd2345", &StartSessionResources{})
+	if !errors.Is(err, stageErr) {
+		t.Fatalf("uploadStagedResources err = %v, want %v", err, stageErr)
+	}
+	if !strings.Contains(stageTr.gotRemote, "sftp --stage") {
+		t.Fatalf("injected provider did not receive stage sftp command: %q", stageTr.gotRemote)
+	}
+
+	// Verify deferred-session cleanup failure preserves both the primary error,
+	// cleanup failure details, retained session address, and emits a StepWarn.
+	bridgeTr := &clienttest.Transport{
+		Features: []string{"sandbox", api.FeatureSFTP, api.FeatureSeed},
+	}
+	bridgeTr.Fail(api.OpDelete, &proto.Error{Code: "delete_failed", Message: "delete refused"})
+	bridgeMachine := clienttest.NewMachine(client.MachineRunning, bridgeTr)
+	eng2, _ := newIsolatedEngine(t, fakeEngineProvider{name: "fake-bridge", lc: bridgeMachine})
+	h2 := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake-bridge", ID: "fake-2"}}
+	conn, err := eng2.dialSession(context.Background(), h2, false)
+	if err != nil {
+		t.Fatalf("dialSession: %v", err)
+	}
+	defer conn.Close()
+
+	// Make Start fail for sftp --stage while keeping bridge dial working via
+	// a machine whose Transport fails stage SFTP after session creation.
+	// Here clienttest.Transport.Start fails non-bridge commands (including sftp --stage).
+	var warnStep Step
+	obs := FuncObserver{
+		OnStep: func(s Step) {
+			if s.ID == "session.deferred_cleanup_failed" {
+				warnStep = s
+			}
+		},
+	}
+	src := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(src, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng2.startWithResources(context.Background(), conn, h2, client.NewArgs{Agent: "shell"}, &StartSessionResources{
+		CopyItems: []client.CopyInItem{{LocalPath: src, GuestPath: "~/f.txt"}},
+		CopyMax:   1024,
+	}, StartSessionRequest{SkipRuntimeUpgrade: true}, obs)
+	if err == nil {
+		t.Fatal("expected startWithResources to fail when staging fails")
+	}
+	var ee *Error
+	if !errors.As(err, &ee) {
+		t.Fatalf("err = %T (%v), want *Error", err, err)
+	}
+	if !strings.Contains(ee.Message, "could not be removed") || !strings.Contains(ee.Message, "delete refused") || !strings.Contains(ee.Message, "box/") {
+		t.Fatalf("cleanup failure error missing retained address or detail: %q", ee.Message)
+	}
+	if !strings.HasPrefix(ee.Try.FormatCLI(), brand.Name+" rm box/") {
+		t.Fatalf("cleanup failure Try = %q, want %s rm box/<id>", ee.Try.FormatCLI(), brand.Name)
+	}
+	if warnStep.State != StepWarn || !strings.Contains(warnStep.Message, "box/") {
+		t.Fatalf("expected deferred cleanup warning step, got %+v", warnStep)
 	}
 }

@@ -50,6 +50,7 @@ func (e *Engine) CreateSession(ctx context.Context, req CreateSessionRequest, ob
 	obs = SafeObserver(obs)
 	a := req.Args
 	state := &createSessionState{
+		store:         e.store,
 		host:          req.Host.Name,
 		setupAnswers:  req.SetupAnswers,
 		setupAnswered: req.SetupAnswered,
@@ -94,6 +95,7 @@ func (e *Engine) CreateSession(ctx context.Context, req CreateSessionRequest, ob
 }
 
 type createSessionState struct {
+	store         *client.Store
 	host          string
 	setupAnswers  client.SetupAnswers
 	setupAnswered bool
@@ -107,7 +109,7 @@ func (st *createSessionState) loadTrustAnswers(req CreateSessionRequest, a *clie
 	if a.Setup == "" && !st.setupAnswered {
 		loader := req.LoadSetupAnswers
 		if loader == nil {
-			loader = client.LoadSetupAnswers
+			loader = st.store.LoadSetupAnswers
 		}
 		st.setupAnswers = loader(st.host)
 		st.setupAnswered = true
@@ -118,7 +120,7 @@ func (st *createSessionState) loadTrustAnswers(req CreateSessionRequest, a *clie
 	if !st.grantAnswered {
 		loader := req.LoadGrantAnswers
 		if loader == nil {
-			loader = client.LoadGrantAnswers
+			loader = st.store.LoadGrantAnswers
 		}
 		st.grantAnswers = loader(st.host)
 		st.grantAnswered = true
@@ -235,7 +237,7 @@ func handleGrantAsk(
 	}
 	remember := req.RememberGrants
 	if remember == nil {
-		remember = client.RememberGrantsContext
+		remember = st.store.RememberGrantsContext
 	}
 	warn, err := remember(ctx, st.host, q.Repo, q.Hash, decisions)
 	emitWarningStep(obs, "session.grant_answers_warning", "grant_answers", warn)
@@ -279,7 +281,7 @@ func handleSetupAsk(
 	}
 	remember := req.RememberSetup
 	if remember == nil {
-		remember = client.RememberSetupContext
+		remember = st.store.RememberSetupContext
 	}
 	warn, err := remember(ctx, st.host, q.Repo, ans.Confirmed, q.Hash)
 	emitWarningStep(obs, "session.setup_answers_warning", "setup_answers", warn)

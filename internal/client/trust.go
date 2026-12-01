@@ -141,7 +141,9 @@ func AnswerSetup(a NewArgs, q SetupQuestion, run bool) NewArgs {
 
 var trustMu sync.Mutex
 
-func trustPath() string { return filepath.Join(StateDir(), "setup-trust.json") }
+func (s *Store) trustPath() string { return filepath.Join(s.StateDir(), "setup-trust.json") }
+
+func trustPath() string { return DefaultStore().trustPath() }
 
 // renameTrust moves a file that does not parse aside. Tests replace it.
 var renameTrust = os.Rename
@@ -153,21 +155,21 @@ var renameTrust = os.Rename
 // badTrustFileContext), and loadTrust returns no answers and a warning. stuck is
 // true when a file could not be read or moved: an answer must not overwrite it.
 func loadTrust() (f trustFile, warn *UserError, stuck bool) {
-	f, warn, stuck, _ = loadTrustContext(context.Background())
+	f, warn, stuck, _ = DefaultStore().loadTrustContext(context.Background())
 	return f, warn, stuck
 }
 
-func loadTrustContext(ctx context.Context) (f trustFile, warn *UserError, stuck bool, stopped error) {
+func (s *Store) loadTrustContext(ctx context.Context) (f trustFile, warn *UserError, stuck bool, stopped error) {
 	if err := ctx.Err(); err != nil {
 		return f, nil, false, err
 	}
-	b, err := os.ReadFile(trustPath())
+	b, err := os.ReadFile(s.trustPath())
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return f, unreadableTrustFile(err), true, nil
+		return f, s.unreadableTrustFile(err), true, nil
 	}
 	if err == nil && json.Unmarshal(b, &f) != nil {
 		f = trustFile{}
-		warn, stuck, stopped = badTrustFileContext(ctx)
+		warn, stuck, stopped = s.badTrustFileContext(ctx)
 		if stopped != nil {
 			return f, warn, stuck, stopped
 		}
@@ -196,9 +198,9 @@ func loadTrustContext(ctx context.Context) (f trustFile, warn *UserError, stuck 
 
 // unreadableTrustFile leaves an existing file in place when a read fails.
 // A permissions or filesystem error is not a corrupt file to move aside.
-func unreadableTrustFile(err error) *UserError {
+func (s *Store) unreadableTrustFile(err error) *UserError {
 	return &UserError{Msg: "could not read setup-trust.json: " + err.Error() + ". Each setup script asks again, and no answer is kept.",
-		Hint: "Check that you can read " + trustPath() + ", then try again.", Code: "trust_file"}
+		Hint: "Check that you can read " + s.trustPath() + ", then try again.", Code: "trust_file"}
 }
 
 // badTrustFileContext moves a setup-trust.json that does not parse to the first
@@ -206,13 +208,13 @@ func unreadableTrustFile(err error) *UserError {
 // that it never replaces an older one. The names have no limit. It returns
 // the warning that says so, and whether the file could not move: a name
 // that cannot be checked, or a move that fails, leaves it in place.
-func badTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stopped error) {
-	bad, moveErr, stopErr := rotateCorruptFileContext(ctx, trustPath(), renameTrust)
+func (s *Store) badTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stopped error) {
+	bad, moveErr, stopErr := rotateCorruptFileContext(ctx, s.trustPath(), renameTrust)
 	if stopErr != nil {
 		return nil, false, stopErr
 	}
 	if moveErr != nil {
-		return stuckTrustFile(moveErr), true, nil
+		return s.stuckTrustFile(moveErr), true, nil
 	}
 	return &UserError{Msg: "could not read setup-trust.json, so each setup script asks again. The old file is now " + filepath.Base(bad) + ".",
 		Hint: "Compare the two files, then delete " + bad + ".", Code: "trust_file"}, false, nil
@@ -220,9 +222,9 @@ func badTrustFileContext(ctx context.Context) (warn *UserError, stuck bool, stop
 
 // stuckTrustFile is the warning about a setup-trust.json that does not
 // parse and could not move aside, because of err.
-func stuckTrustFile(err error) *UserError {
+func (s *Store) stuckTrustFile(err error) *UserError {
 	return &UserError{Msg: "could not read setup-trust.json, and could not move it aside: " + err.Error() + ". Each setup script asks again, and no answer is kept.",
-		Hint: "Fix or delete " + trustPath() + ".", Code: "trust_file"}
+		Hint: "Fix or delete " + s.trustPath() + ".", Code: "trust_file"}
 }
 
 func (f *trustFile) trusted(host string) map[string]trustEntry {
@@ -242,14 +244,18 @@ var trustWait = clipWait
 // filelock.go. So two client processes never lose each other's answers,
 // and never move the same broken file aside. It waits up to trustWait.
 // trustMu still orders the goroutines of one process.
+func (s *Store) lockTrust() (unlock func(), err error) {
+	return lockPath(s.trustPath()+".lock", trustWait, true)
+}
+
 func lockTrust() (unlock func(), err error) {
-	return lockPath(trustPath()+".lock", trustWait, true)
+	return DefaultStore().lockTrust()
 }
 
 // trustLockError is the error of a lock of setup-trust.json that could not
 // be taken. what says what the caller does without it.
-func trustLockError(what string, err error) *UserError {
-	hint := "Check that you can write to " + StateDir() + ", then try again."
+func (s *Store) trustLockError(what string, err error) *UserError {
+	hint := "Check that you can write to " + s.StateDir() + ", then try again."
 	if errors.Is(err, errLockBusy) {
 		hint = "Another client is reading or saving setup answers. Wait a moment, then try again."
 	}
@@ -260,28 +266,34 @@ func trustLockError(what string, err error) *UserError {
 // setup-trust.json cannot be taken, it fails closed: it returns no answers,
 // so no script is trusted, and a warning that says why.
 func LoadSetupAnswers(host string) SetupAnswers {
+	return DefaultStore().LoadSetupAnswers(host)
+}
+
+// LoadSetupAnswers returns the user's setup-script answers for host under s.
+func (s *Store) LoadSetupAnswers(host string) SetupAnswers {
 	trustMu.Lock()
 	defer trustMu.Unlock()
-	if _, err := os.Stat(StateDir()); errors.Is(err, fs.ErrNotExist) {
+	st := s.orDefault()
+	if _, err := os.Stat(st.StateDir()); errors.Is(err, fs.ErrNotExist) {
 		return SetupAnswers{} // no file yet, so no answers
 	}
-	unlock, err := lockTrust()
+	unlock, err := st.lockTrust()
 	if err != nil {
-		return SetupAnswers{Warning: trustLockError("no setup script is trusted this time", err)}
+		return SetupAnswers{Warning: st.trustLockError("no setup script is trusted this time", err)}
 	}
 	defer unlock()
-	f, warn, _ := loadTrust()
-	s := SetupAnswers{Warning: warn}
+	f, warn, _, _ := st.loadTrustContext(context.Background())
+	ans := SetupAnswers{Warning: warn}
 	for repo := range f.Hosts[host] {
-		s.Refused = setKey(s.Refused, repo, false)
+		ans.Refused = setKey(ans.Refused, repo, false)
 	}
 	for repo, e := range f.Trusted[host] {
-		s.Trusted = setKey(s.Trusted, repo, true)
+		ans.Trusted = setKey(ans.Trusted, repo, true)
 		if e.SHA256 != "" {
-			s.Hashes = setKey(s.Hashes, repo, e.SHA256)
+			ans.Hashes = setKey(ans.Hashes, repo, e.SHA256)
 		}
 	}
-	return s
+	return ans
 }
 
 func setKey[V any](m map[string]V, k string, v V) map[string]V {
@@ -302,18 +314,23 @@ func setKey[V any](m map[string]V, k string, v V) map[string]V {
 // under its lock. When the lock cannot be taken, it keeps nothing, and
 // returns an error that says why.
 func RememberSetup(host, repo string, run bool, hash string) (warn *UserError, err error) {
-	return RememberSetupContext(context.Background(), host, repo, run, hash)
+	return DefaultStore().RememberSetupContext(context.Background(), host, repo, run, hash)
+}
+
+// RememberSetup keeps the user's setup-script answer for repo on host under s.
+func (s *Store) RememberSetup(host, repo string, run bool, hash string) (warn *UserError, err error) {
+	return s.RememberSetupContext(context.Background(), host, repo, run, hash)
 }
 
 // saveAnswerContext writes f with the user's answer for repo on host. The caller
 // holds the file's lock. Only a newly created temporary file is owned here.
-func saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run bool, hash string) error {
+func (s *Store) saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run bool, hash string) error {
 	if err := ctx.Err(); err != nil {
 		return setupTrustStopped(err)
 	}
 	if run {
 		delete(f.Hosts[host], repo)
-		f.trusted(host)[repo] = trustEntry{SHA256: hash, At: time.Now().UTC().Truncate(time.Second)}
+		f.trusted(host)[repo] = trustEntry{SHA256: hash, At: s.now().UTC().Truncate(time.Second)}
 	} else {
 		delete(f.Trusted[host], repo)
 		if f.Hosts[host] == nil {
@@ -325,5 +342,9 @@ func saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run 
 	if err != nil {
 		return fmt.Errorf("save the setup answers: %w", err)
 	}
-	return writeTrustFileContext(ctx, trustPath(), ".setup-trust-*.tmp", append(b, '\n'), setupTrustStopped)
+	return writeTrustFileContext(ctx, s.trustPath(), ".setup-trust-*.tmp", append(b, '\n'), setupTrustStopped)
+}
+
+func saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run bool, hash string) error {
+	return DefaultStore().saveAnswerContext(ctx, f, host, repo, run, hash)
 }

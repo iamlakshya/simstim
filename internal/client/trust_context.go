@@ -16,37 +16,43 @@ import (
 // locks. Waiting and pre-commit persistence stop when ctx ends. A committed
 // answer stays committed even when cancellation follows its rename.
 func RememberSetupContext(ctx context.Context, host, repo string, run bool, hash string) (warn *UserError, err error) {
+	return DefaultStore().RememberSetupContext(ctx, host, repo, run, hash)
+}
+
+// RememberSetupContext keeps the hash-bound setup-script answer under s.
+func (s *Store) RememberSetupContext(ctx context.Context, host, repo string, run bool, hash string) (warn *UserError, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, setupTrustStopped(err)
 	}
+	st := s.orDefault()
 	deadline := time.Now().Add(trustWait)
 	if err := lockProcessMutexContext(ctx, &trustMu, deadline); err != nil {
-		return nil, setupTrustWaitError(err)
+		return nil, st.setupTrustWaitError(err)
 	}
 	defer trustMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, setupTrustStopped(err)
 	}
-	if err := os.MkdirAll(StateDir(), 0o700); err != nil {
-		return nil, fmt.Errorf("make %s: %w", StateDir(), err)
+	if err := os.MkdirAll(st.StateDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("make %s: %w", st.StateDir(), err)
 	}
 	remaining := max(time.Until(deadline), 0)
-	unlock, err := lockPathContext(ctx, trustPath()+".lock", remaining, true)
+	unlock, err := lockPathContext(ctx, st.trustPath()+".lock", remaining, true)
 	if err != nil {
-		return nil, setupTrustWaitError(err)
+		return nil, st.setupTrustWaitError(err)
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, setupTrustStopped(err)
 	}
-	f, warn, stuck, err := loadTrustContext(ctx)
+	f, warn, stuck, err := st.loadTrustContext(ctx)
 	if err != nil {
 		return warn, setupTrustStopped(err)
 	}
 	if stuck {
 		return nil, warn
 	}
-	return warn, saveAnswerContext(ctx, f, host, repo, run, hash)
+	return warn, st.saveAnswerContext(ctx, f, host, repo, run, hash)
 }
 
 // lockProcessMutexContext acquires mu before deadline while stopping promptly
@@ -140,11 +146,11 @@ func writeTrustFileContext(ctx context.Context, targetPath, tmpPattern string, d
 	return nil
 }
 
-func setupTrustWaitError(err error) error {
+func (s *Store) setupTrustWaitError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return setupTrustStopped(err)
 	}
-	return trustLockError("the answer is not kept", err)
+	return s.trustLockError("the answer is not kept", err)
 }
 
 func setupTrustStopped(err error) error {

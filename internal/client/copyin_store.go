@@ -20,7 +20,9 @@ const (
 
 var copyInStoreMu sync.Mutex
 
-func copyInStorePath() string { return filepath.Join(StateDir(), "copy-in.json") }
+func (s *Store) copyInStorePath() string { return filepath.Join(s.StateDir(), "copy-in.json") }
+
+func copyInStorePath() string { return DefaultStore().copyInStorePath() }
 
 func copyInStoreKey(host, sessionID string) string { return host + "/" + sessionID }
 
@@ -28,40 +30,53 @@ func copyInStoreKey(host, sessionID string) string { return host + "/" + session
 // attach can re-upload them after a boot-time restore without ever trusting
 // paths returned by a remote host (spec 17.3, G10).
 func RememberCopyIn(host, sessionID string, specs []string) error {
+	return DefaultStore().RememberCopyIn(host, sessionID, specs)
+}
+
+// RememberCopyIn records a session's laptop-side --copy specs under s.
+func (s *Store) RememberCopyIn(host, sessionID string, specs []string) error {
 	if host == "" || sessionID == "" || len(specs) == 0 {
 		return nil
 	}
 	copyInStoreMu.Lock()
 	defer copyInStoreMu.Unlock()
 
-	dir := StateDir()
+	st := s.orDefault()
+	dir := st.StateDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create state folder: %w", err)
 	}
-	unlock, err := lockPath(copyInStorePath()+".lock", copyInStoreLockWait, true)
+	p := st.copyInStorePath()
+	unlock, err := lockPath(p+".lock", copyInStoreLockWait, true)
 	if err != nil {
 		return fmt.Errorf("lock copy-in store: %w", err)
 	}
 	defer unlock()
 
-	records, err := loadCopyInRecordsLocked()
+	records, err := loadCopyInRecordsLocked(p)
 	if err != nil {
 		return err
 	}
 	records[copyInStoreKey(host, sessionID)] = slices.Clone(specs)
-	return saveCopyInRecordsLocked(records)
+	return saveCopyInRecordsLocked(p, records)
 }
 
 // SavedCopyIn returns the laptop-recorded --copy specs for (host, sessionID),
 // or nil when none were saved on this laptop.
 func SavedCopyIn(host, sessionID string) []string {
+	return DefaultStore().SavedCopyIn(host, sessionID)
+}
+
+// SavedCopyIn returns the laptop-recorded --copy specs for (host, sessionID)
+// under s, or nil when none were saved.
+func (s *Store) SavedCopyIn(host, sessionID string) []string {
 	if host == "" || sessionID == "" {
 		return nil
 	}
 	copyInStoreMu.Lock()
 	defer copyInStoreMu.Unlock()
 
-	records, err := loadCopyInRecordsLocked()
+	records, err := loadCopyInRecordsLocked(s.orDefault().copyInStorePath())
 	if err != nil {
 		DebugLog().Debug("copy-in store unreadable", "err", err)
 		return nil
@@ -71,13 +86,19 @@ func SavedCopyIn(host, sessionID string) []string {
 
 // ForgetCopyIn removes any saved laptop-side --copy specs for (host, sessionID).
 func ForgetCopyIn(host, sessionID string) {
+	DefaultStore().ForgetCopyIn(host, sessionID)
+}
+
+// ForgetCopyIn removes any saved laptop-side --copy specs for (host, sessionID)
+// under s.
+func (s *Store) ForgetCopyIn(host, sessionID string) {
 	if host == "" || sessionID == "" {
 		return
 	}
 	copyInStoreMu.Lock()
 	defer copyInStoreMu.Unlock()
 
-	p := copyInStorePath()
+	p := s.orDefault().copyInStorePath()
 	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 		return
 	}
@@ -88,7 +109,7 @@ func ForgetCopyIn(host, sessionID string) {
 	}
 	defer unlock()
 
-	records, err := loadCopyInRecordsLocked()
+	records, err := loadCopyInRecordsLocked(p)
 	if err != nil {
 		DebugLog().Debug("copy-in store unreadable during forget", "err", err)
 		return
@@ -98,13 +119,12 @@ func ForgetCopyIn(host, sessionID string) {
 		return
 	}
 	delete(records, key)
-	if err := saveCopyInRecordsLocked(records); err != nil {
+	if err := saveCopyInRecordsLocked(p, records); err != nil {
 		DebugLog().Debug("save copy-in store failed during forget", "err", err)
 	}
 }
 
-func loadCopyInRecordsLocked() (map[string][]string, error) {
-	p := copyInStorePath()
+func loadCopyInRecordsLocked(p string) (map[string][]string, error) {
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string][]string{}, nil
@@ -148,7 +168,7 @@ func loadCopyInRecordsLocked() (map[string][]string, error) {
 	return records, nil
 }
 
-func saveCopyInRecordsLocked(records map[string][]string) error {
+func saveCopyInRecordsLocked(p string, records map[string][]string) error {
 	data, err := json.MarshalIndent(records, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode copy-in records: %w", err)
@@ -157,7 +177,7 @@ func saveCopyInRecordsLocked(records map[string][]string) error {
 	if int64(len(data)) > copyInStoreMaxBytes {
 		return fmt.Errorf("copy-in store exceeds %d byte cap (%d bytes)", copyInStoreMaxBytes, len(data))
 	}
-	if err := writeFileAtomic(copyInStorePath(), data); err != nil {
+	if err := writeFileAtomic(p, data); err != nil {
 		return fmt.Errorf("save copy-in records: %w", err)
 	}
 	return nil

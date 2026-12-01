@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 
@@ -58,18 +59,37 @@ func OpenStageSFTP(ctx context.Context, h Host, sessionID string) (*sftp.Client,
 }
 
 func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stage bool) (*sftp.Client, io.Closer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	remote := RemoteHelper(HelperVersion()) + " sftp " + ShellQuote(sessionID)
 	if stage {
 		remote = RemoteHelper(HelperVersion()) + " sftp --stage " + ShellQuote(sessionID)
 	}
-	proc, err := t.Start(context.WithoutCancel(ctx), remote)
+	startCtx := context.WithoutCancel(ctx)
+	if stage {
+		startCtx = ctx
+	}
+	proc, err := t.Start(startCtx, remote)
 	if err != nil {
 		return nil, nil, err
 	}
+	var killOnce sync.Once
+	killProc := func() {
+		killOnce.Do(func() {
+			_ = proc.Stdin().Close()
+			proc.Kill()
+		})
+	}
+	stopHandshake := context.AfterFunc(ctx, killProc)
 	sc, err := sftp.NewClientPipe(proc.Stdout(), proc.Stdin())
+	handshakeStopped := !stopHandshake()
 	if err != nil {
-		proc.Kill()
+		killProc()
 		_ = proc.Wait()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		msg := tailStderr(proc.Stderr())
 		if msg != "" {
 			return nil, nil, &UserError{
@@ -80,14 +100,53 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 		}
 		return nil, nil, fmt.Errorf("open SFTP on %s: %w", h.Name, err)
 	}
-	closer := closeFunc(func() error {
-		cerr := sc.Close()
-		_ = proc.Stdin().Close()
+	if handshakeStopped && ctx.Err() != nil {
+		_ = sc.Close()
+		killProc()
 		_ = proc.Wait()
-		if cerr != nil {
-			return fmt.Errorf("close SFTP client: %w", cerr)
-		}
-		return nil
+		return nil, nil, ctx.Err()
+	}
+	stopStage := func() bool { return true }
+	if stage {
+		stopStage = context.AfterFunc(ctx, killProc)
+	}
+	var (
+		closeOnce sync.Once
+		closeErr  error
+	)
+	closer := closeFunc(func() error {
+		closeOnce.Do(func() {
+			defer stopStage()
+			cerr := sc.Close()
+			_ = proc.Stdin().Close()
+			if stage && ctx.Err() != nil {
+				killProc()
+			}
+			waitDone := make(chan struct{})
+			go func() {
+				_ = proc.Wait()
+				close(waitDone)
+			}()
+			if stage {
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-waitDone:
+				case <-ctx.Done():
+					killProc()
+					<-waitDone
+				case <-timer.C:
+					killProc()
+					<-waitDone
+				}
+			} else {
+				<-waitDone
+			}
+			if cerr != nil {
+				closeErr = fmt.Errorf("close SFTP client: %w", cerr)
+			}
+		})
+		return closeErr
 	})
 	return sc, closer, nil
 }

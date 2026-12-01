@@ -250,7 +250,7 @@ func (e *Engine) upgradeRuntimeOnStart(
 		}
 	}
 	out := newStepLineWriter(obs, "session.runtime", true)
-	uctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	uctx, cancel := context.WithTimeout(e.clientCtx(ctx), 5*time.Minute)
 	defer cancel()
 	_, err := client.UpgradeRuntimeOnUse(uctx, conn, client.UpgradeRuntimeOptions{
 		Host:      h,
