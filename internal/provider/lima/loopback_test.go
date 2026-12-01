@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -299,6 +301,42 @@ func TestOwnLoopbackClosed(t *testing.T) {
 	}
 	if ownLoopbackClosed("") || ownLoopbackClosed(t.TempDir()) {
 		t.Error("a VM without a lima.yaml counts as closed")
+	}
+}
+
+func TestLoopbackReadersRejectFIFOAndOversizedFiles(t *testing.T) {
+	// Oversized lima.yaml (> MaxConfigBytes) is rejected and counts as open.
+	dir := t.TempDir()
+	big := "networkOpts:\n  hostLoopback: false\n# " + strings.Repeat("x", client.MaxConfigBytes) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "lima.yaml"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ownLoopbackClosed(dir) {
+		t.Fatal("oversized lima.yaml counted as closed, want false")
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if _, err := exec.LookPath("mkfifo"); err != nil {
+		t.Skip("mkfifo not installed")
+	}
+	fifoDir := t.TempDir()
+	fifo := filepath.Join(fifoDir, "lima.yaml")
+	if out, err := exec.Command("mkfifo", fifo).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v\n%s", err, out)
+	}
+	done := make(chan bool, 1)
+	go func() {
+		done <- ownLoopbackClosed(fifoDir)
+	}()
+	select {
+	case closed := <-done:
+		if closed {
+			t.Fatal("FIFO lima.yaml counted as closed, want false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ownLoopbackClosed blocked on FIFO lima.yaml")
 	}
 }
 

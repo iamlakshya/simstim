@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -66,5 +68,93 @@ func TestHostAgentLog(t *testing.T) {
 	hostAgentLog(cctx, dir)
 	if took := time.Since(start); took > 500*time.Millisecond {
 		t.Errorf("a cancelled wait took %v", took)
+	}
+}
+
+func TestHostAgentLogReadsBoundedTailAndStopsOnReadError(t *testing.T) {
+	dir := t.TempDir()
+	// Write a >2x cap log with the fatal nested refusal only in the tail.
+	prefix := strings.Repeat("x", int(maxHostAgentLogBytes)*2)
+	tail := "\n{\"level\":\"fatal\",\"msg\":\"nested virtualization is not supported on this device\"}\n"
+	if err := os.WriteFile(filepath.Join(dir, "ha.stderr.log"), []byte(prefix+tail), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := hostAgentLog(context.Background(), dir)
+	if int64(len(got)) > maxHostAgentLogBytes {
+		t.Fatalf("len(hostAgentLog) = %d, exceeds cap %d", len(got), maxHostAgentLogBytes)
+	}
+	if !refusal(got) {
+		t.Fatalf("hostAgentLog tail missed refusal line: %q", got[max(0, len(got)-120):])
+	}
+
+	// A non-ENOENT error (ha.stderr.log is a directory) returns immediately
+	// rather than polling for haGrace/haWait.
+	errDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(errDir, "ha.stderr.log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origWait, origGrace, origPoll := haWait, haGrace, haPoll
+	haWait, haGrace, haPoll = 5*time.Second, 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { haWait, haGrace, haPoll = origWait, origGrace, origPoll })
+
+	start := time.Now()
+	if got := hostAgentLog(context.Background(), errDir); got != "" {
+		t.Fatalf("hostAgentLog on unreadable path = %q, want empty", got)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hostAgentLog polled %v on non-ENOENT read error", elapsed)
+	}
+}
+
+func TestHaPIDRejectsEmptyOrCorruptPIDAndWaitsGrace(t *testing.T) {
+	for _, body := range []string{"", "not-a-pid\n", "0\n", "-5\n"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "ha.pid"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pid, ok := haPID(dir); ok || pid != 0 {
+			t.Fatalf("haPID(%q) = (%d, %v), want (0, false)", body, pid, ok)
+		}
+	}
+
+	// Empty ha.pid must fall back to haGrace instead of terminating on the first poll.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ha.pid"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origWait, origGrace, origPoll := haWait, haGrace, haPoll
+	haWait, haGrace, haPoll = 2*time.Second, 150*time.Millisecond, 15*time.Millisecond
+	t.Cleanup(func() { haWait, haGrace, haPoll = origWait, origGrace, origPoll })
+
+	start := time.Now()
+	_ = hostAgentLog(context.Background(), dir)
+	if took := time.Since(start); took < 120*time.Millisecond {
+		t.Fatalf("empty ha.pid ended poll in %v, expected >= haGrace", took)
+	}
+}
+
+func TestAliveReleasesProcessHandle(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux /proc/self/fd pidfd leak check")
+	}
+	countFDs := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatalf("read /proc/self/fd: %v", err)
+		}
+		return len(entries)
+	}
+	oldGC := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(oldGC)
+
+	before := countFDs()
+	for range 40 {
+		if !alive(os.Getpid()) {
+			t.Fatal("alive(self) = false, want true")
+		}
+	}
+	after := countFDs()
+	if after-before >= 10 {
+		t.Fatalf("alive leaked file descriptors: before=%d after=%d (+%d)", before, after, after-before)
 	}
 }

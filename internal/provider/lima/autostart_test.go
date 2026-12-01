@@ -97,8 +97,17 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	})
 	goos = "darwin"
 	daemonPlistDir = func() string { return daemonDir }
-	agentPlistDir = func() string { return agentDir }
+	agentPlistDir = func() (string, error) { return agentDir, nil }
 	bootWaitPoll = 10 * time.Millisecond
+
+	autostartState := func(inst string) string {
+		t.Helper()
+		st, err := AutostartState(inst)
+		if err != nil {
+			t.Fatalf("AutostartState(%q): %v", inst, err)
+		}
+		return st
+	}
 
 	ctx := context.Background()
 	p := Provider{}
@@ -144,7 +153,7 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	if err := lc.Destroy(ctx); err != nil {
 		t.Fatalf("Destroy(login): %v", err)
 	}
-	if AutostartState(hLogin.Machine.ID) != AutostartOff {
+	if autostartState(hLogin.Machine.ID) != AutostartOff {
 		t.Error("Destroy left LaunchAgent plist behind")
 	}
 
@@ -156,8 +165,8 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create boot: %v", err)
 	}
-	if hBoot.Machine.Autostart != AutostartBoot || AutostartState(hBoot.Machine.ID) != AutostartBoot {
-		t.Fatalf("boot state = %q / %q", hBoot.Machine.Autostart, AutostartState(hBoot.Machine.ID))
+	if hBoot.Machine.Autostart != AutostartBoot || autostartState(hBoot.Machine.ID) != AutostartBoot {
+		t.Fatalf("boot state = %q / %q", hBoot.Machine.Autostart, autostartState(hBoot.Machine.ID))
 	}
 	if c, ok := AutostartCheck(ctx, hBoot); !ok || !c.OK || !strings.Contains(c.Detail, "starts at boot") {
 		t.Errorf("AutostartCheck(boot) = %+v, %v", c, ok)
@@ -190,7 +199,7 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	if err := bc.Destroy(ctx); !errors.As(err, &ue) || ue.Code != "autostart_sudo" || !strings.Contains(ue.Hint, "autostart disable "+hBoot.Machine.ID) {
 		t.Fatalf("Destroy(boot, no tty, no sudo) = %+v, want autostart_sudo", err)
 	}
-	if AutostartState(hBoot.Machine.ID) != AutostartBoot {
+	if autostartState(hBoot.Machine.ID) != AutostartBoot {
 		t.Error("Destroy without sudo removed plist")
 	}
 	// 5b. Explicit --no-input even if Streams.Interactive=true -> still refuses without sudo.
@@ -203,7 +212,7 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	if err := bc.Destroy(client.WithoutInput(ctx)); err != nil {
 		t.Fatalf("Destroy(boot, sudo): %v", err)
 	}
-	if AutostartState(hBoot.Machine.ID) != AutostartOff {
+	if autostartState(hBoot.Machine.ID) != AutostartOff {
 		t.Error("Destroy(boot, sudo) left LaunchDaemon plist behind")
 	}
 	if in, _ := find(ctx, hBoot.Machine.ID); in != nil {
@@ -225,7 +234,7 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	if err := bc2.Destroy(ttyCtx); err != nil {
 		t.Fatalf("Destroy(boot, interactive): %v", err)
 	}
-	if AutostartState(hBoot2.Machine.ID) != AutostartOff {
+	if autostartState(hBoot2.Machine.ID) != AutostartOff {
 		t.Error("Destroy(boot, interactive) left LaunchDaemon plist behind")
 	}
 
@@ -293,5 +302,64 @@ func TestRunAutostartUsesContextStreams(t *testing.T) {
 	}
 	if strings.TrimSpace(errBuf.String()) != "got:sudo-answer" {
 		t.Fatalf("stderr output = %q, want got:sudo-answer", errBuf.String())
+	}
+}
+
+func TestAutostartStateSurfacesStatAndHomeErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory permission modes required")
+	}
+	origOS := goos
+	origDaemon, origAgent := daemonPlistDir, agentPlistDir
+	t.Cleanup(func() {
+		goos = origOS
+		daemonPlistDir, agentPlistDir = origDaemon, origAgent
+	})
+	goos = "darwin"
+
+	// 1. Non-ENOENT stat error (ENOTDIR via file as parent) must surface from
+	// AutostartState, refuse DisableAutostart, and fail AutostartCheck.
+	notDir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	daemonPlistDir = func() string { return notDir }
+	agentPlistDir = func() (string, error) { return t.TempDir(), nil }
+
+	if st, err := AutostartState("testvm"); err == nil || st != "" {
+		t.Fatalf("AutostartState on ENOTDIR = (%q, %v), want error", st, err)
+	}
+	var ue *client.UserError
+	if err := DisableAutostart(context.Background(), "testvm"); !errors.As(err, &ue) || ue.Code != "lima_autostart" {
+		t.Fatalf("DisableAutostart on ENOTDIR = %+v, want lima_autostart error", err)
+	}
+	plain := client.Host{Name: "mac", Machine: &client.Machine{Provider: "lima", ID: "testvm"}}
+	if c, ok := AutostartCheck(context.Background(), plain); !ok || c.OK || !strings.Contains(c.Detail, "could not check autostart state") {
+		t.Fatalf("AutostartCheck on ENOTDIR = (%+v, %v), want failing check", c, ok)
+	}
+
+	// 2. Unavailable HOME must return an error and never probe CWD-relative Library/LaunchAgents.
+	daemonPlistDir = func() string { return t.TempDir() }
+	agentPlistDir = defaultAgentPlistDir
+	cwd := t.TempDir()
+	relPlist := filepath.Join(cwd, "Library", "LaunchAgents", "io.lima-vm.autostart.cwdvm.plist")
+	if err := os.MkdirAll(filepath.Dir(relPlist), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(relPlist, []byte("decoy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(cwd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	t.Setenv("HOME", "")
+
+	if st, err := AutostartState("cwdvm"); err == nil || st != "" {
+		t.Fatalf("AutostartState with empty HOME = (%q, %v), want error and no CWD match", st, err)
 	}
 }

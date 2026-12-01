@@ -198,13 +198,16 @@ func fatal(log string) bool {
 }
 
 // haPID reads the host agent's PID from ha.pid in dir. It reports false when
-// there is no such file.
+// there is no such regular file or its content is not a positive PID.
 func haPID(dir string) (int, bool) {
-	b, err := os.ReadFile(filepath.Join(dir, "ha.pid"))
-	if err != nil {
+	b, ok, err := client.ReadConfigFile(filepath.Join(dir, "ha.pid"))
+	if !ok || err != nil {
 		return 0, false
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
 	return pid, true
 }
 
@@ -218,5 +221,6 @@ func alive(pid int) bool {
 	if err != nil {
 		return false
 	}
+	defer func() { _ = p.Release() }()
 	return p.Signal(syscall.Signal(0)) == nil
 }

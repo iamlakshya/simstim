@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -546,7 +545,7 @@ func TestCreateRollsBackOnStartCleanupFailureAndFinalLookupErrors(t *testing.T) 
 			agentDir := t.TempDir()
 			t.Setenv("FAKE_AGENT_DIR", agentDir)
 			oldAgent, oldDaemon := agentPlistDir, daemonPlistDir
-			agentPlistDir = func() string { return agentDir }
+			agentPlistDir = func() (string, error) { return agentDir, nil }
 			daemonPlistDir = func() string { return t.TempDir() }
 			t.Cleanup(func() {
 				agentPlistDir = oldAgent
@@ -567,8 +566,8 @@ func TestCreateRollsBackOnStartCleanupFailureAndFinalLookupErrors(t *testing.T) 
 			if _, serr := os.Stat(filepath.Join(dir, "inst-"+inst)); !os.IsNotExist(serr) {
 				t.Errorf("VM left behind after %s", tc.name)
 			}
-			if AutostartState(inst) != AutostartOff {
-				t.Errorf("autostart left enabled (%q) after %s", AutostartState(inst), tc.name)
+			if st, serr := AutostartState(inst); serr != nil || st != AutostartOff {
+				t.Errorf("autostart left enabled (%q, %v) after %s", st, serr, tc.name)
 			}
 		})
 	}
@@ -583,6 +582,33 @@ func TestCreateRollsBackOnStartCleanupFailureAndFinalLookupErrors(t *testing.T) 
 		}
 		if cs := calls(t, dir); called(cs, "delete", "--force", inst) {
 			t.Errorf("checkClosed called delete on cancelled context: %q", cs)
+		}
+	})
+
+	t.Run("checkClosed discards VM when list omits newly created instance", func(t *testing.T) {
+		dir := fakeLima(t, "darwin")
+		// After create succeeds, make list return empty while leaving inst file on disk.
+		script := "#!/bin/sh\nfor a; do printf '%s\\037' \"$a\"; done >> \"$FAKE_DIR/log\"\nprintf '\\n' >> \"$FAKE_DIR/log\"\n" +
+			"cmd=$1; shift\nfor a; do n=$a; done\n" +
+			"case $cmd in\n" +
+			"--version) echo \"limactl version 2.3.0\" ;;\n" +
+			"list) exit 0 ;;\n" +
+			"create) for a; do case $a in --name=*) n=${a#--name=} ;; esac; done; echo Stopped > \"$FAKE_DIR/inst-$n\" ;;\n" +
+			"delete) rm -f \"$FAKE_DIR/inst-$n\" ;;\n" +
+			"esac\n"
+		if err := os.WriteFile(filepath.Join(dir, "limactl"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Provider{}.Create(context.Background(), provider.Request{Name: "dev"})
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "lima_vm" || !strings.Contains(ue.Msg, "deleted it") {
+			t.Fatalf("Create with missing list entry = %#v, want lima_vm deleted error", err)
+		}
+		if cs := calls(t, dir); !called(cs, "delete", "--force", inst) {
+			t.Fatalf("expected delete --force when checkClosed list omits VM, calls: %q", cs)
+		}
+		if _, serr := os.Stat(filepath.Join(dir, "inst-"+inst)); !os.IsNotExist(serr) {
+			t.Errorf("orphan VM left behind after omitted checkClosed list entry")
 		}
 	})
 }
@@ -649,41 +675,6 @@ func TestCreateDeletesAVMThatDoesNotStartAgain(t *testing.T) {
 				t.Errorf("VM kept = %v, want %v", serr == nil, tc.kept)
 			}
 		})
-	}
-}
-
-func TestHostAgentLogReadsBoundedTailAndStopsOnReadError(t *testing.T) {
-	dir := t.TempDir()
-	// Write a >2x cap log with the fatal nested refusal only in the tail.
-	prefix := strings.Repeat("x", int(maxHostAgentLogBytes)*2)
-	tail := "\n{\"level\":\"fatal\",\"msg\":\"nested virtualization is not supported on this device\"}\n"
-	if err := os.WriteFile(filepath.Join(dir, "ha.stderr.log"), []byte(prefix+tail), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := hostAgentLog(context.Background(), dir)
-	if int64(len(got)) > maxHostAgentLogBytes {
-		t.Fatalf("len(hostAgentLog) = %d, exceeds cap %d", len(got), maxHostAgentLogBytes)
-	}
-	if !refusal(got) {
-		t.Fatalf("hostAgentLog tail missed refusal line: %q", got[max(0, len(got)-120):])
-	}
-
-	// A non-ENOENT error (ha.stderr.log is a directory) returns immediately
-	// rather than polling for haGrace/haWait.
-	errDir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(errDir, "ha.stderr.log"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	origWait, origGrace, origPoll := haWait, haGrace, haPoll
-	haWait, haGrace, haPoll = 5*time.Second, 2*time.Second, 10*time.Millisecond
-	t.Cleanup(func() { haWait, haGrace, haPoll = origWait, origGrace, origPoll })
-
-	start := time.Now()
-	if got := hostAgentLog(context.Background(), errDir); got != "" {
-		t.Fatalf("hostAgentLog on unreadable path = %q, want empty", got)
-	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("hostAgentLog polled %v on non-ENOENT read error", elapsed)
 	}
 }
 

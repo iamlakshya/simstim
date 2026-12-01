@@ -2,9 +2,7 @@ package lima
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,8 +103,8 @@ func ownLoopbackClosed(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "lima.yaml"))
-	if err != nil {
+	b, ok, err := client.ReadConfigFile(filepath.Join(dir, "lima.yaml"))
+	if !ok || err != nil {
 		return false
 	}
 	var y struct {
@@ -171,7 +169,7 @@ func checkClosed(ctx context.Context, inst string) error {
 		return discard(ctx, inst, fmt.Sprintf("could not read the new VM %s from limactl (%v)", inst, err), "Run this again.")
 	}
 	if in == nil {
-		return &client.UserError{Msg: "limactl did not list the new VM " + inst, Hint: "limactl list", Code: "lima_vm"}
+		return discard(ctx, inst, "limactl did not list the new VM "+inst, "Run this again.")
 	}
 	if closed(in) {
 		// Lima's vz driver refuses hostLoopback false with a user-v2
@@ -225,11 +223,11 @@ func userV2Networks(path string) map[string]bool {
 			Gateway string `yaml:"gateway"`
 		} `yaml:"networks"`
 	}
-	b, err := os.ReadFile(path)
+	b, ok, err := client.ReadConfigFile(path)
 	switch {
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
+	case err != nil:
 		return nil
-	case err == nil && yaml.Unmarshal(b, &y) != nil:
+	case ok && yaml.Unmarshal(b, &y) != nil:
 		return nil
 	}
 	usernets := map[string]bool{}
@@ -260,8 +258,8 @@ func networksSource(in *instance, name string) string {
 				Lima string `yaml:"lima"`
 			} `yaml:"networks"`
 		}
-		b, err := os.ReadFile(p)
-		if err != nil || yaml.Unmarshal(b, &y) != nil {
+		b, ok, err := client.ReadConfigFile(p)
+		if !ok || err != nil || yaml.Unmarshal(b, &y) != nil {
 			continue
 		}
 		for _, n := range y.Networks {

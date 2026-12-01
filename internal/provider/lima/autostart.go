@@ -26,15 +26,23 @@ const (
 
 // Test hooks for launchd plist locations and sudo availability.
 var (
-	daemonPlistDir = func() string { return "/Library/LaunchDaemons" }
-	agentPlistDir  = func() string {
-		h, _ := os.UserHomeDir()
-		return filepath.Join(h, "Library", "LaunchAgents")
-	}
+	daemonPlistDir  = func() string { return "/Library/LaunchDaemons" }
+	agentPlistDir   = defaultAgentPlistDir
 	sudoAvailable   = checkSudoNonInteractive
 	bootWaitTimeout = 2 * time.Minute
 	bootWaitPoll    = time.Second
 )
+
+func defaultAgentPlistDir() (string, error) {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate home directory for LaunchAgents: %w", err)
+	}
+	if h == "" {
+		return "", errors.New("locate home directory for LaunchAgents: empty home path")
+	}
+	return filepath.Join(h, "Library", "LaunchAgents"), nil
+}
 
 // ValidAutostart reports whether mode is a valid --autostart value.
 func ValidAutostart(mode string) bool {
@@ -50,20 +58,37 @@ func daemonPlistPath(inst string) string {
 	return filepath.Join(daemonPlistDir(), "io.lima-vm.daemon."+inst+".plist")
 }
 
-func agentPlistPath(inst string) string {
-	return filepath.Join(agentPlistDir(), "io.lima-vm.autostart."+inst+".plist")
+func agentPlistPath(inst string) (string, error) {
+	dir, err := agentPlistDir()
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		return "", errors.New("LaunchAgents directory path is empty")
+	}
+	return filepath.Join(dir, "io.lima-vm.autostart."+inst+".plist"), nil
 }
 
 // AutostartState returns the launchd autostart state for inst on macOS:
-// "boot", "login", or "off".
-func AutostartState(inst string) string {
-	if _, err := os.Stat(daemonPlistPath(inst)); err == nil {
-		return AutostartBoot
+// "boot", "login", or "off". Non-ENOENT filesystem or home-directory errors
+// are returned instead of being masked as "off".
+func AutostartState(inst string) (string, error) {
+	dp := daemonPlistPath(inst)
+	if _, err := os.Stat(dp); err == nil {
+		return AutostartBoot, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("check launchd daemon plist %s: %w", dp, err)
 	}
-	if _, err := os.Stat(agentPlistPath(inst)); err == nil {
-		return AutostartLogin
+	ap, err := agentPlistPath(inst)
+	if err != nil {
+		return "", err
 	}
-	return AutostartOff
+	if _, err := os.Stat(ap); err == nil {
+		return AutostartLogin, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("check launchd agent plist %s: %w", ap, err)
+	}
+	return AutostartOff, nil
 }
 
 // EnableAutostart registers inst with `limactl autostart enable`, never
@@ -136,11 +161,18 @@ func DisableAutostart(ctx context.Context, inst string) error {
 	if goos != "darwin" {
 		return nil
 	}
-	st := AutostartState(inst)
+	bin := limaCommand()
+	st, err := AutostartState(inst)
+	if err != nil {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("could not check autostart state for %s: %v", inst, err),
+			Hint: fmt.Sprintf("Check permissions on /Library/LaunchDaemons and ~/Library/LaunchAgents, or run %s autostart disable %s.", client.ShellQuote(bin), client.ShellQuote(inst)),
+			Code: "lima_autostart",
+		}
+	}
 	if st == AutostartOff {
 		return nil
 	}
-	bin := limaCommand()
 	interactive := st == AutostartBoot && client.InputAllowed(ctx) && client.StreamsFrom(ctx).Interactive
 	if st == AutostartBoot && !interactive && !sudoAvailable(ctx) {
 		return &client.UserError{
@@ -166,7 +198,15 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 		return api.Check{}, false
 	}
 	want := h.Machine.Autostart
-	state := AutostartState(h.Machine.ID)
+	state, err := AutostartState(h.Machine.ID)
+	if err != nil {
+		return api.Check{
+			ID:     "autostart",
+			Name:   AutostartName,
+			Detail: fmt.Sprintf("could not check autostart state for %s: %v", h.Name, err),
+			Fix:    "Check permissions on /Library/LaunchDaemons and ~/Library/LaunchAgents.",
+		}, true
+	}
 	if (want == "" || want == AutostartOff) && state == AutostartOff {
 		return api.Check{}, false
 	}
