@@ -143,6 +143,10 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
+	keepFiles, err := validateKeepFiles(a.Keep)
+	if err != nil {
+		return nil, err
+	}
 	guestHome, wsGuest, guestCwd, err := resolveMicroVMMirrorPaths(a)
 	if err != nil {
 		return nil, err
@@ -178,7 +182,6 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	id := NewID()
 	inline := a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	hookBin := filepath.Join("/run", brand.Name, "tools", "init")
-	replaceGuestShell(argv)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
 	nameCwd := a.Cwd
@@ -261,6 +264,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 			ExposedSecrets:   exposedSecrets,
 			SSHKeys:          sshKeys,
 			SubscriptionAuth: subscriptionAuth,
+			Keep:             keepFiles,
+			Shell:            strings.TrimSpace(a.Shell),
 			IdleStop:         ws.idleStop,
 			IdleKeepMemory:   ws.idleKeepMemory,
 			Runtime:          runtimeLabel,
@@ -336,17 +341,6 @@ func resolveMicroVMCaches(keep *bool, extra []string) ([]string, error) {
 		return nil, UserError("cache_path_invalid", msg, hint)
 	}
 	return cacheDirs, nil
-}
-
-// replaceGuestShell substitutes /bin/sh for "$SHELL" inside microvms so the
-// host's login shell (for example /usr/bin/zsh) is not requested inside the
-// guest rootfs.
-func replaceGuestShell(argv []string) {
-	for i := range argv {
-		if argv[i] == "$SHELL" {
-			argv[i] = "/bin/sh"
-		}
-	}
 }
 
 func microVMSessionName(rawName, rawCwd, kind string) string {

@@ -150,7 +150,6 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 	hookBin := guestHookHelperPath()
 	if isMicroVM(primary) {
 		hookBin = filepath.Join("/run", brand.Name, "tools", "init")
-		replaceGuestShell(argv)
 	}
 
 	if len(a.Argv) == 0 && kind == "shell" {

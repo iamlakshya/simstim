@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -95,12 +96,6 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	argv = expandSandboxShell(argv, a.Shell, rootfsDir)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	imageRef := imageRefLabel(imgRec.Ref, a.Image, imgRec.PlatformDigest, imgRec.Digest)
-	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, kind, agent, known, argv[0], rootfsDir, imageRef)
-	if err != nil {
-		return nil, err
-	}
-
 	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id, guestHome)
 	if err != nil {
 		return nil, err
@@ -113,6 +108,12 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 			}
 		}
 	}()
+
+	imageRef := imageRefLabel(imgRec.Ref, a.Image, imgRec.PlatformDigest, imgRec.Digest)
+	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, kind, agent, known, argv[0], wsGuest, rootfsDir, imageRef)
+	if err != nil {
+		return nil, err
+	}
 	sessSetup, err := resolveSandboxedSetupHooks(a, wsHost, wsGuest, wsHost == paths.WorkDir(id), gi)
 	if err != nil {
 		return nil, err
@@ -258,7 +259,11 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 		}
 	}
 	if strings.HasPrefix(argv[0], "~/") {
-		argv[0] = expandHome(argv[0])
+		guestHome := strings.TrimSpace(a.GuestHome)
+		if guestHome == "" {
+			guestHome = process.GuestHome
+		}
+		argv[0] = path.Join(guestHome, strings.TrimPrefix(argv[0], "~/"))
 	}
 	if known && len(agent.Hooks) > 0 && len(a.Argv) == 0 {
 		hooks = hookArgsWithBin(agent.Hooks, hookBin)
@@ -278,7 +283,7 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 // the host's content-addressed artefact cache — never from ~/.local or host
 // PATH (decision 0061). Shells and custom commands resolve strictly against the
 // session's pinned image rootfs or guest paths.
-func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
+func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
 	if len(a.Argv) == 0 && kind == "shell" {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
 		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
@@ -293,7 +298,7 @@ func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool
 		g0, mounts, pathDirs := mapPinnedAgentMounts(pa, CachedPinnedAgents(runtime.GOARCH))
 		return g0, mounts, pathDirs, nil
 	}
-	resolved, rerr := resolveWalledCustomCommand(arg0, rootfsDir, imageRef)
+	resolved, rerr := resolveWalledCustomCommand(arg0, wsGuest, rootfsDir, imageRef)
 	if rerr != nil {
 		return "", nil, nil, rerr
 	}
@@ -303,11 +308,21 @@ func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool
 
 // resolveWalledCustomCommand resolves a user-supplied custom command (-- <cmd>)
 // strictly against the session's pinned image rootfs or explicit guest paths
-// (/work/..., /opt/agents/..., relative ./...). Host ~/.local, host /usr and
-// user PATH directories are never consulted (decision 0061).
-func resolveWalledCustomCommand(name, rootfsDir, imageRef string) (string, error) {
-	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "/work/") || strings.HasPrefix(name, "/opt/agents/") {
-		return name, nil
+// (under wsGuest, /opt/agents/..., or non-escaping relative ./...). Host
+// ~/.local, host /usr and user PATH directories are never consulted (decision 0061).
+func resolveWalledCustomCommand(name, wsGuest, rootfsDir, imageRef string) (string, error) {
+	if strings.HasPrefix(name, "./") {
+		clean := path.Clean(name)
+		if clean != "." && clean != ".." && !strings.HasPrefix(clean, "../") {
+			return "./" + clean, nil
+		}
+	}
+	if strings.HasPrefix(name, "/") {
+		clean := path.Clean(name)
+		if isGuestSubpath(clean, wsGuest) || isGuestSubpath(clean, "/opt/agents") {
+			return clean, nil
+		}
+		name = clean
 	}
 	if inImg, ok := resolveInRootfs(rootfsDir, name); ok {
 		return inImg, nil
@@ -316,13 +331,53 @@ func resolveWalledCustomCommand(name, rootfsDir, imageRef string) (string, error
 	if !strings.Contains(name, "/") {
 		detail = "not found on PATH"
 	}
-	return "", UserError("agent_missing", programNotFoundInImageMessage(name, imageRef, detail), "Use a command in the session image, a path under /work, or a pinned --agent.")
+	wsHint := "/work"
+	if wsGuest != "" {
+		wsHint = wsGuest
+	}
+	return "", UserError("agent_missing", programNotFoundInImageMessage(name, imageRef, detail), "Use a command in the session image, a path under "+wsHint+", or a pinned --agent.")
+}
+
+func isGuestSubpath(cleanPath, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	base := path.Clean(dir)
+	if base == "/" {
+		return false
+	}
+	return strings.HasPrefix(cleanPath, base+"/")
 }
 
 // prepareProcessWorkspace resolves the host workspace directory and its guest
 // mount target. A default "~" (host home), "/", or SeedWorkspace is redirected
 // to a private per-session folder so a process wall never mounts host $HOME.
 func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest string, gi *GitInfo, missing []string, err error) {
+	var customGuest string
+	if strings.TrimSpace(a.WorkspaceGuest) != "" {
+		customGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
+		if err != nil {
+			return "", "", nil, nil, err
+		}
+	}
+	var createdPrivateDir bool
+	var createdFolders []string
+	var createdGit *GitInfo
+	defer func() {
+		if err == nil {
+			return
+		}
+		if createdGit != nil {
+			_ = rollBackWorktree(createdGit, err)
+		}
+		if createdPrivateDir {
+			_ = os.RemoveAll(paths.WorkDir(id))
+		}
+		if len(createdFolders) > 0 {
+			removeFolders(createdFolders)
+		}
+	}()
+
 	hostHome, _ := os.UserHomeDir()
 	raw := strings.TrimSpace(a.Cwd)
 	cwd := expandHome(raw)
@@ -330,15 +385,13 @@ func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest s
 	isDefaultOrHome := a.SeedWorkspace || raw == "" || raw == "~" || cleanCwd == "/" || (hostHome != "" && cleanCwd == filepath.Clean(hostHome))
 	if isDefaultOrHome && !a.Worktree {
 		wsHost = paths.WorkDir(id)
-		if err := paths.EnsurePrivateDir(wsHost); err != nil {
+		if err = paths.EnsurePrivateDir(wsHost); err != nil {
 			return "", "", nil, nil, err
 		}
+		createdPrivateDir = true
 		wsGuest = "/work/scratch"
-		if strings.TrimSpace(a.WorkspaceGuest) != "" {
-			wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
-			if err != nil {
-				return "", "", nil, nil, err
-			}
+		if customGuest != "" {
+			wsGuest = customGuest
 		}
 		return wsHost, wsGuest, nil, nil, nil
 	}
@@ -350,9 +403,10 @@ func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest s
 		if !a.MakeFolder {
 			return "", "", nil, nil, folderQuestion(cwd)
 		}
-		if err := makeFolders(cwd); err != nil {
+		if err = makeFolders(cwd); err != nil {
 			return "", "", nil, nil, err
 		}
+		createdFolders = missing
 	}
 	if a.Worktree {
 		n := a.Name
@@ -361,16 +415,14 @@ func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest s
 		}
 		gi, err = makeWorktree(cwd, n, id, a.Base)
 		if err != nil {
-			return "", "", nil, missing, err
+			return "", "", nil, nil, err
 		}
+		createdGit = gi
 		cwd = gi.Worktree
 	}
 	wsGuest = process.WorkspaceGuestPath(cwd)
-	if strings.TrimSpace(a.WorkspaceGuest) != "" {
-		wsGuest, err = resolveMirrorWorkspaceGuest(a.WorkspaceGuest, guestHome)
-		if err != nil {
-			return "", "", nil, missing, err
-		}
+	if customGuest != "" {
+		wsGuest = customGuest
 	}
 	return cwd, wsGuest, gi, missing, nil
 }

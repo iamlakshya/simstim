@@ -243,6 +243,40 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 		t.Fatalf("microvm shell argv = %v, want [/bin/sh]", m.Agent.Argv)
 	}
 
+	// 3b. Keep validation/persistence and Shell override on microvm.
+	if _, err := New(NewArgs{
+		Name:       "vm-bad-keep",
+		Agent:      "shell",
+		Wall:       "microvm",
+		Keep:       []string{"../escape"},
+		DeferStart: true,
+	}); !errors.As(err, &pe) || pe.Code != api.KeepRefusedCode {
+		t.Fatalf("bad microvm Keep err = %v, want %s", err, api.KeepRefusedCode)
+	}
+	infoKeepShell, err := New(NewArgs{
+		Name:       "vm-keep-shell",
+		Agent:      "shell",
+		Wall:       "microvm",
+		Shell:      "/bin/zsh",
+		Keep:       []string{".config/myapp"},
+		MemoryMax:  1 << 30,
+		DiskMax:    32 << 20,
+		DeferStart: true,
+	})
+	if err != nil {
+		t.Fatalf("New microvm with Keep and Shell: %v", err)
+	}
+	mks, err := LoadManifest(infoKeepShell.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mks.Agent.Argv) == 0 || mks.Agent.Argv[0] != "/bin/zsh" {
+		t.Fatalf("microvm custom shell argv = %v, want [/bin/zsh]", mks.Agent.Argv)
+	}
+	if mks.Wall == nil || mks.Wall.Shell != "/bin/zsh" || len(mks.Wall.Keep) != 1 || mks.Wall.Keep[0] != ".config/myapp" {
+		t.Fatalf("microvm Wall Keep/Shell = %+v, want Shell=/bin/zsh Keep=[.config/myapp]", mks.Wall)
+	}
+
 	// 4. Codex subscription auth (CODEX_AUTH_JSON) is detected both at New and
 	// on StartDeferred (without calling addProcessCopyMount on chv).
 	infoCodex, err := New(NewArgs{

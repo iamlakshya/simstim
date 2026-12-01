@@ -138,7 +138,7 @@ func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T)
 		t.Fatal("claude missing")
 	}
 	const testImg = "docker.io/library/buildpack-deps:trixie-scm"
-	g0, mounts, pathDirs, err := resolveWalledCommand(NewArgs{Agent: "claude"}, "claude", claude, true, "claude", rootfsDir, testImg)
+	g0, mounts, pathDirs, err := resolveWalledCommand(NewArgs{Agent: "claude"}, "claude", claude, true, "claude", "/work/app", rootfsDir, testImg)
 	if err != nil {
 		t.Fatalf("resolveWalledCommand(claude): %v", err)
 	}
@@ -150,17 +150,17 @@ func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T)
 	}
 
 	// Custom command in the session image resolves inside rootfs.
-	if imgBin, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"in-image-tool"}}, "custom", agents.Agent{}, false, "in-image-tool", rootfsDir, testImg); err != nil || imgBin != "/usr/bin/in-image-tool" {
+	if imgBin, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"in-image-tool"}}, "custom", agents.Agent{}, false, "in-image-tool", "/work/app", rootfsDir, testImg); err != nil || imgBin != "/usr/bin/in-image-tool" {
 		t.Fatalf("resolveWalledCommand(in-image-tool) = (%q, %v), want (/usr/bin/in-image-tool, nil)", imgBin, err)
 	}
 	// Custom command pointing into ~/.local/bin must be refused (never mounted) and name the image.
-	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, "custom", agents.Agent{}, false, filepath.Join(localBin, "claude"), rootfsDir, testImg); err == nil {
+	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, "custom", agents.Agent{}, false, filepath.Join(localBin, "claude"), "/work/app", rootfsDir, testImg); err == nil {
 		t.Fatal("custom command under ~/.local/bin unexpectedly succeeded")
 	} else if !strings.Contains(err.Error(), testImg) || strings.Contains(err.Error(), "on this host") {
 		t.Errorf("path-not-in-image err = %q, want image %q and no 'on this host'", err.Error(), testImg)
 	}
 	// Custom command by name found ONLY in ~/.local/bin or host /usr/bin must be refused and name the image.
-	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"host-only-tool-xyz"}}, "custom", agents.Agent{}, false, "host-only-tool-xyz", rootfsDir, testImg); err == nil {
+	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"host-only-tool-xyz"}}, "custom", agents.Agent{}, false, "host-only-tool-xyz", "/work/app", rootfsDir, testImg); err == nil {
 		t.Fatal("host-only custom command unexpectedly succeeded")
 	} else if !strings.Contains(err.Error(), "host-only-tool-xyz is not in the session's image "+testImg) || strings.Contains(err.Error(), "on this host") {
 		t.Errorf("bare-not-in-image err = %q, want image %q and no 'on this host'", err.Error(), testImg)
@@ -260,5 +260,71 @@ func TestProcessWalledEnvAndProbeFailure(t *testing.T) {
 	var pe *proto.Error
 	if !errors.As(err, &pe) || pe.Code != "wall_setup" || pe.Hint == "" {
 		t.Fatalf("err = %#v, want proto.Error{Code:wall_setup, Hint:...}", err)
+	}
+}
+
+func TestPrepareProcessWorkspaceNoLeakOnInvalidGuestPath(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	privID := "noleak-priv"
+	if _, _, _, _, err := prepareProcessWorkspace(NewArgs{
+		Cwd:            "",
+		WorkspaceGuest: "relative/bad",
+	}, privID, process.GuestHome); err == nil {
+		t.Fatal("expected error for invalid WorkspaceGuest on private workspace")
+	}
+	if _, err := os.Stat(paths.WorkDir(privID)); !os.IsNotExist(err) {
+		t.Fatalf("private WorkDir leaked after error: stat err = %v", err)
+	}
+
+	repo := initWorktreeTestRepo(t)
+	wtID := "noleak-wt"
+	if _, _, _, _, err := prepareProcessWorkspace(NewArgs{
+		Cwd:            repo,
+		Name:           "noleak",
+		Worktree:       true,
+		WorkspaceGuest: "relative/bad",
+	}, wtID, process.GuestHome); err == nil {
+		t.Fatal("expected error for invalid WorkspaceGuest on worktree")
+	}
+	if matches, _ := filepath.Glob(filepath.Join(WorktreesDir(), "*")); len(matches) != 0 {
+		t.Fatalf("worktree directory leaked after error: %v", matches)
+	}
+	if branches := wtGit(t, repo, "branch", "--list"); strings.Contains(branches, "noleak") {
+		t.Fatalf("git branch leaked after error:\n%s", branches)
+	}
+}
+
+func TestResolveWalledCustomCommandMirroredWorkspaceAndTraversal(t *testing.T) {
+	rootfs := t.TempDir()
+	const img = "test-image"
+	// Mirrored laptop workspace path is allowed.
+	got, err := resolveWalledCustomCommand("/Users/alice/repo/scripts/run.sh", "/Users/alice/repo", rootfs, img)
+	if err != nil || got != "/Users/alice/repo/scripts/run.sh" {
+		t.Fatalf("mirrored workspace script = (%q, %v)", got, err)
+	}
+	// Traversal out of wsGuest or ./ must be cleaned and rejected when absent from rootfs.
+	for _, bad := range []string{
+		"/Users/alice/repo/../../usr/bin/nonexistent",
+		"/work/../../usr/bin/nonexistent",
+		"/opt/agents/../etc/shadow",
+		"./../../usr/bin/nonexistent",
+	} {
+		if got, err := resolveWalledCustomCommand(bad, "/Users/alice/repo", rootfs, img); err == nil {
+			t.Errorf("traversal path %q unexpectedly succeeded with %q", bad, got)
+		}
+	}
+}
+
+func TestProcessAgentArgvExpandsTildeAgainstGuestHome(t *testing.T) {
+	t.Setenv("HOME", "/host/secret-home")
+	outDefault, _, _ := processAgentArgv([]string{"~/bin/tool"}, NewArgs{}, agents.Agent{}, false, false, "")
+	if len(outDefault) != 1 || outDefault[0] != process.GuestHome+"/bin/tool" {
+		t.Fatalf("default guestHome tilde = %v, want [%s/bin/tool]", outDefault, process.GuestHome)
+	}
+	outMirrored, _, _ := processAgentArgv([]string{"~/bin/tool"}, NewArgs{GuestHome: "/Users/alice"}, agents.Agent{}, false, false, "")
+	if len(outMirrored) != 1 || outMirrored[0] != "/Users/alice/bin/tool" {
+		t.Fatalf("mirrored guestHome tilde = %v, want [/Users/alice/bin/tool]", outMirrored)
 	}
 }
