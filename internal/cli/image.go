@@ -45,11 +45,11 @@ func imageLsCmd() *cobra.Command {
 			if len(args) == 1 {
 				hostName = args[0]
 			}
-			st := storeOf(cmd)
-			h, err := pickHostFrom(st, hostName)
+			h, err := pickHostCmd(cmd, hostName)
 			if err != nil {
 				return err
 			}
+			st := storeOf(cmd)
 			ctx, cancel := context.WithTimeout(cmd.Context(), cliImageDialTimeout)
 			defer cancel()
 			conn, err := client.Dial(ctx, h, inputOn(cmd))
