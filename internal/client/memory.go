@@ -3,6 +3,7 @@ package client
 import (
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
@@ -180,6 +181,42 @@ func SettingsMemoryMax(s Settings) (int64, error) {
 			Hint: `Set [sessions] memory_max to "auto", or to a size of 256M or more (` + api.MemorySizes + "), in " + settingsPath() + ".", Code: "bad_config", Kind: KindUsage}
 	}
 	return n, nil
+}
+
+// EffectivePlaceNeed computes the effective placement memory, CPUs and disk
+// for a session from sandbox sizes, optional explicit overrides, legacy
+// [sessions] memory_max and agent defaults. An explicit MemoryAuto (-1)
+// skips [sessions] memory_max just like NewSession does.
+func EffectivePlaceNeed(s Settings, agentKind string, memOverride int64, hasMemOverride bool, cpusOverride int, hasCPUsOverride bool) (mem int64, cpus int, disk int64, err error) {
+	sizes, err := ResolveSandboxSizes(s, Host{})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defCPUs, defMem := agents.DefaultSize(agentKind)
+	mem = sizes.Memory
+	if hasMemOverride {
+		mem = memOverride
+	}
+	switch {
+	case mem > 0:
+		// explicit size wins
+	case mem == MemoryAuto:
+		mem = defMem
+	default:
+		if sm, serr := SettingsMemoryMax(s); serr == nil && sm > 0 {
+			mem = sm
+		} else {
+			mem = defMem
+		}
+	}
+	cpus = sizes.CPUs
+	if hasCPUsOverride {
+		cpus = cpusOverride
+	}
+	if cpus <= 0 {
+		cpus = defCPUs
+	}
+	return mem, cpus, sizes.DiskMax, nil
 }
 
 // withMemoryMax fills a's memory cap from config.toml when the caller left it

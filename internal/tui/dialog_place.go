@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -88,36 +89,65 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 			rtt:      hc.rtt.mid,
 		})
 	}
-	need := autoLauncherNeed(s, r.args.Agent, minLevel)
-	reqSecrets := autoLauncherSecrets(s, r.args, minLevel)
+	need, err := autoLauncherNeed(s, r.args.Agent, minLevel)
+	if err != nil {
+		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
+	}
+	reqSecrets, err := autoLauncherSecrets(s, r.args, minLevel)
+	if err != nil {
+		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
+	}
 	req := client.PlaceRequest{
 		Settings: s,
 		Need:     need,
 		Secrets:  reqSecrets,
 		Exclude:  r.autoTried,
 	}
+	store := m.eng.Store()
 
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
 		byName := make(map[string]snap, len(snaps))
 		for _, sn := range snaps {
 			byName[sn.host.Name] = sn
 		}
-		out, perr := client.Place(ctx, hosts, req, client.PlaceHooks{
+		out, perr := client.Place(client.WithStore(ctx, store), hosts, req, client.PlaceHooks{
 			FetchFacts: func(fctx context.Context, pool []client.Host, deadline time.Duration) map[string]client.FactsResult {
+				const maxWorkers = 8
 				res := make(map[string]client.FactsResult, len(pool))
+				var mu sync.Mutex
+				var wg sync.WaitGroup
+				sem := make(chan struct{}, maxWorkers)
 				for _, ph := range pool {
 					sn, ok := byName[ph.Name]
 					if !ok || !sn.online || sn.conn == nil {
+						mu.Lock()
 						res[ph.Name] = client.FactsResult{Host: ph, Err: offlineErr(&hostConn{host: ph})}
+						mu.Unlock()
 						continue
 					}
-					f, rtt, ferr := launcherHostFacts(fctx, sn.host, sn.conn, sn.info, sn.sessions, sn.rtt, deadline)
-					if ferr != nil {
-						res[ph.Name] = client.FactsResult{Host: ph, RTT: rtt, Err: ferr}
-						continue
-					}
-					res[ph.Name] = client.FactsResult{Host: ph, Facts: &f, RTT: rtt, Awake: true}
+					wg.Add(1)
+					go func(ph client.Host, sn snap) {
+						defer wg.Done()
+						select {
+						case sem <- struct{}{}:
+							defer func() { <-sem }()
+						case <-fctx.Done():
+							mu.Lock()
+							res[ph.Name] = client.FactsResult{Host: ph, Err: fctx.Err()}
+							mu.Unlock()
+							return
+						}
+						f, rtt, ferr := launcherHostFacts(fctx, sn.host, sn.conn, sn.info, sn.sessions, sn.rtt, deadline)
+						mu.Lock()
+						if ferr != nil {
+							res[ph.Name] = client.FactsResult{Host: ph, RTT: rtt, Err: ferr}
+						} else {
+							res[ph.Name] = client.FactsResult{Host: ph, Facts: &f, RTT: rtt, Awake: true}
+						}
+						mu.Unlock()
+					}(ph, sn)
 				}
+				wg.Wait()
 				return res
 			},
 		})
@@ -138,28 +168,25 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 	}))
 }
 
-func autoLauncherSecrets(s client.Settings, args client.NewArgs, minLevel string) []string {
+func autoLauncherSecrets(s client.Settings, args client.NewArgs, minLevel string) ([]string, error) {
 	secretNames := client.GatewaySecretNames(s, client.Host{}, args.Agent, minLevel, s.Sandbox.Secrets, args.ExposedSecrets)
-	sshKeys, _ := client.MergeSSHKeyLayers(s.Sandbox.SSHKeys, nil, args.SSHKeys)
+	sshKeys, err := client.MergeSSHKeyLayers(s.Sandbox.SSHKeys, nil, args.SSHKeys)
+	if err != nil {
+		return nil, err
+	}
 	if len(secretNames) == 0 && len(sshKeys) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]string, 0, len(secretNames)+len(sshKeys))
 	out = append(out, secretNames...)
 	out = append(out, sshKeys...)
-	return out
+	return out, nil
 }
 
-func autoLauncherNeed(s client.Settings, agentKind, minLevel string) api.Need {
-	defCPUs, defMem := agents.DefaultSize(agentKind)
-	sizes, _ := client.ResolveSandboxSizes(s, client.Host{})
-	mem := sizes.Memory
-	if mem <= 0 {
-		mem = defMem
-	}
-	cpus := sizes.CPUs
-	if cpus <= 0 {
-		cpus = defCPUs
+func autoLauncherNeed(s client.Settings, agentKind, minLevel string) (api.Need, error) {
+	mem, cpus, disk, err := client.EffectivePlaceNeed(s, agentKind, 0, false, 0, false)
+	if err != nil {
+		return api.Need{}, err
 	}
 	img := strings.TrimSpace(s.Sandbox.Image)
 	if img == "" {
@@ -168,10 +195,10 @@ func autoLauncherNeed(s client.Settings, agentKind, minLevel string) api.Need {
 	return api.Need{
 		Memory:   mem,
 		CPUs:     cpus,
-		Disk:     sizes.DiskMax,
+		Disk:     disk,
 		MinLevel: minLevel,
 		Image:    img,
-	}
+	}, nil
 }
 
 func launcherHostFacts(ctx context.Context, h client.Host, c Conn, info *client.HostInfo, sessions []client.Session, rtt, deadline time.Duration) (api.HostFacts, time.Duration, error) {
@@ -229,21 +256,25 @@ func launcherHostFacts(ctx context.Context, h client.Host, c Conn, info *client.
 	return f, rtt, nil
 }
 
-func (m *Model) cancelPlacement(resID string) {
+func (m *Model) cancelPlacement(resID string) tea.Cmd {
 	if resID == "" {
-		return
+		return nil
 	}
-	ctx := m.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	_ = client.CancelPlacement(context.WithoutCancel(ctx), resID)
+	store := m.eng.Store()
+	return m.bgCmd(func(ctx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := store.CancelPlacement(cctx, resID); err != nil {
+			client.DebugLog().Warn("cancel placement failed", "id", resID, "err", err)
+		}
+		return nil
+	})
 }
 
 func (m *Model) handleAutoStartError(msg startedMsg, waited bool) (bool, tea.Cmd) {
-	m.cancelPlacement(msg.resID)
+	cancelCmd := m.cancelPlacement(msg.resID)
 	if !waited || msg.args.PlacedBy != client.HostAuto || !client.IsRetryablePlacementErr(msg.err) || msg.autoAttempt >= client.MaxAutoPlaceAttempts {
-		return false, nil
+		return false, cancelCmd
 	}
 	next := msg.startReq
 	tried := make(map[string]bool, len(next.autoTried)+1)
@@ -256,29 +287,27 @@ func (m *Model) handleAutoStartError(msg startedMsg, waited bool) (bool, tea.Cmd
 	next.wallResolved = false
 	next.args.Secrets = nil
 	next.args.Wall = next.autoWall
-	return true, m.startAutoSession(next)
+	return true, tea.Batch(cancelCmd, m.startAutoSession(next))
 }
 
 func (m *Model) onAutoPlaced(msg autoPlacedMsg) tea.Cmd {
 	d, _ := m.waiting(msg.req)
 	if msg.err != nil {
-		m.cancelPlacement(msg.resID)
+		cancelCmd := m.cancelPlacement(msg.resID)
 		if d != nil {
 			d.starting, d.err = false, msg.err
-			return nil
+			return cancelCmd
 		}
-		return m.toastErr(msg.err)
+		return tea.Batch(cancelCmd, m.toastErr(msg.err))
 	}
 	if d == nil {
-		m.cancelPlacement(msg.resID)
-		return nil
+		return m.cancelPlacement(msg.resID)
 	}
 	h := m.hostByName(msg.host)
 	if h == nil {
-		m.cancelPlacement(msg.resID)
 		d.starting = false
 		d.err = &client.UserError{Msg: "host " + msg.host + " is no longer saved", Hint: "Choose another host and try again.", Code: "host_not_found", Kind: client.KindNotFound}
-		return nil
+		return m.cancelPlacement(msg.resID)
 	}
 	msg.req.resID = msg.resID
 	return m.startSession(h, msg.req)

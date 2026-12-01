@@ -238,22 +238,9 @@ func buildAgentAutoPlaceRequest(agentKind, wallLevel string, settings client.Set
 	if err != nil {
 		return client.PlaceRequest{}, err
 	}
-	sizes, err := client.ResolveSandboxSizes(settings, client.Host{})
+	mem, cpus, disk, err := client.EffectivePlaceNeed(settings, agentKind, 0, false, 0, false)
 	if err != nil {
 		return client.PlaceRequest{}, err
-	}
-	defCPUs, defMem := agents.DefaultSize(agentKind)
-	mem := sizes.Memory
-	if mem <= 0 {
-		if sm, serr := client.SettingsMemoryMax(settings); serr == nil && sm > 0 {
-			mem = sm
-		} else {
-			mem = defMem
-		}
-	}
-	cpus := sizes.CPUs
-	if cpus <= 0 {
-		cpus = defCPUs
 	}
 	img := strings.TrimSpace(settings.Sandbox.Image)
 	if img == "" {
@@ -269,7 +256,7 @@ func buildAgentAutoPlaceRequest(agentKind, wallLevel string, settings client.Set
 		Need: api.Need{
 			Memory:   mem,
 			CPUs:     cpus,
-			Disk:     sizes.DiskMax,
+			Disk:     disk,
 			MinLevel: minLevel,
 			Image:    img,
 		},

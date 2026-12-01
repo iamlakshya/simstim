@@ -59,8 +59,7 @@ func (m *Model) waiting(r startReq) (*newSession, *promptState) {
 func (m *Model) startAgain(r startReq) tea.Cmd {
 	h := m.hostByName(r.host)
 	if h == nil {
-		m.cancelStart(r)
-		return m.toastErr(&client.UserError{Msg: "the host " + r.host + " is no longer in the list", Hint: "Add the host again, then start the session.", Code: "host_not_found", Kind: client.KindNotFound})
+		return tea.Batch(m.cancelStart(r), m.toastErr(&client.UserError{Msg: "the host " + r.host + " is no longer in the list", Hint: "Add the host again, then start the session.", Code: "host_not_found", Kind: client.KindNotFound}))
 	}
 	m.modal = nil
 	if r.form != nil {
@@ -71,8 +70,8 @@ func (m *Model) startAgain(r startReq) tea.Cmd {
 
 // cancelStart closes a question about a start, and brings back what started
 // it, ready to start again: the new-session form, or the quick-start line.
-func (m *Model) cancelStart(r startReq) {
-	m.cancelPlacement(r.resID)
+func (m *Model) cancelStart(r startReq) tea.Cmd {
+	cmd := m.cancelPlacement(r.resID)
 	m.modal = nil
 	if r.form != nil {
 		r.form.starting = false
@@ -81,6 +80,7 @@ func (m *Model) cancelStart(r startReq) {
 	if r.line != nil {
 		r.line.starting = false
 	}
+	return cmd
 }
 
 // openStartQuestion checks whether msg carries a host or downgrade question
@@ -88,8 +88,7 @@ func (m *Model) cancelStart(r startReq) {
 func (m *Model) openStartQuestion(msg startedMsg, waited bool) (bool, tea.Cmd) {
 	open := func(modal modal) (bool, tea.Cmd) {
 		if !waited {
-			m.cancelPlacement(msg.resID)
-			return true, nil
+			return true, m.cancelPlacement(msg.resID)
 		}
 		cleanup := m.disposeModal()
 		m.modal = modal
@@ -161,8 +160,7 @@ func (g *grantAsk) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "esc", "q":
-		m.cancelStart(g.startReq)
-		return nil
+		return m.cancelStart(g.startReq)
 	default:
 		return nil
 	}

@@ -135,8 +135,7 @@ func (d *downgradeAsk) paste(s string) {
 func (d *downgradeAsk) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	switch k.String() {
 	case "esc":
-		m.cancelStart(d.startReq)
-		return nil
+		return m.cancelStart(d.startReq)
 	case "enter":
 		if strings.TrimSpace(d.in.value()) != d.info.want {
 			d.mismatch = true

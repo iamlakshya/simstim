@@ -208,17 +208,18 @@ func (m *Model) showStarted(msg startedMsg) tea.Cmd {
 		return cmd
 	}
 	if msg.err != nil {
-		if handled, cmd := m.handleAutoStartError(msg, waited); handled {
+		handled, cmd := m.handleAutoStartError(msg, waited)
+		if handled {
 			return cmd
 		}
 		if d != nil {
 			d.starting, d.err = false, msg.err
-			return nil
+			return cmd
 		}
 		if p != nil {
 			p.starting, p.err = false, msg.err
 		}
-		return m.toastErr(msg.err)
+		return tea.Batch(cmd, m.toastErr(msg.err))
 	}
 	if d != nil {
 		m.lastAgent[msg.host] = d.agent()
@@ -229,8 +230,7 @@ func (m *Model) showStarted(msg startedMsg) tea.Cmd {
 	}
 	h := m.hostByName(msg.host)
 	if h == nil || msg.s == nil {
-		m.cancelPlacement(msg.resID)
-		return nil
+		return m.cancelPlacement(msg.resID)
 	}
 	h.sessions = append(h.sessions, *msg.s)
 	h.changes++

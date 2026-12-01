@@ -287,3 +287,96 @@ func TestLauncherAutoSecretsFallbackWallAndReservationCancel(t *testing.T) {
 		}
 	})
 }
+
+type slowFactsConn struct {
+	*fakeConn
+	delay time.Duration
+}
+
+func (c *slowFactsConn) HasFeature(f string) bool { return f == api.FeatureFacts }
+
+func (c *slowFactsConn) Facts(ctx context.Context) (api.HostFacts, error) {
+	t := time.NewTimer(c.delay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return api.HostFacts{}, ctx.Err()
+	case <-t.C:
+	}
+	return api.HostFacts{
+		At:             time.Now().UTC(),
+		OS:             "linux",
+		Arch:           "amd64",
+		Level:          api.LevelGVisor,
+		CPUs:           4,
+		MemTotal:       16 << 30,
+		MemForSessions: 12 << 30,
+		Room:           10 << 30,
+		DiskFree:       40 << 30,
+	}, nil
+}
+
+func TestAutoLauncherNeedHonoursSessionsMemoryMaxAndErrors(t *testing.T) {
+	s := client.DefaultSettings()
+	s.Sessions.MemoryMax = "16G"
+	need, err := autoLauncherNeed(s, "claude", api.LevelGVisor)
+	if err != nil {
+		t.Fatalf("autoLauncherNeed: %v", err)
+	}
+	if need.Memory != 16<<30 {
+		t.Fatalf("need.Memory = %d, want %d from sessions.memory_max", need.Memory, int64(16<<30))
+	}
+
+	// Explicit sandbox.memory = "auto" skips sessions.memory_max.
+	s.Sandbox.Memory = "auto"
+	needAuto, err := autoLauncherNeed(s, "claude", api.LevelGVisor)
+	if err != nil {
+		t.Fatalf("autoLauncherNeed(auto): %v", err)
+	}
+	if needAuto.Memory == 16<<30 {
+		t.Fatalf("explicit sandbox.memory=auto should skip sessions.memory_max, got %d", needAuto.Memory)
+	}
+
+	// Invalid sandbox.memory returns an error instead of being dropped.
+	s.Sandbox.Memory = "not-a-size"
+	if _, err := autoLauncherNeed(s, "claude", api.LevelGVisor); err == nil {
+		t.Fatal("expected error for invalid sandbox.memory")
+	}
+
+	// Invalid SSH key layer returns an error instead of being dropped.
+	bad := client.DefaultSettings()
+	bad.Sandbox.SSHKeys = []string{"bad key name!"}
+	if _, err := autoLauncherSecrets(bad, client.NewArgs{Agent: "claude"}, api.LevelGVisor); err == nil {
+		t.Fatal("expected error for invalid sandbox.ssh_keys")
+	}
+}
+
+func TestAutoPlacementFetchesHostFactsConcurrently(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	be := newFakeBackend()
+	for _, name := range []string{"h1", "h2", "h3"} {
+		be.hosts = append(be.hosts, client.Host{Name: name, SSH: name, WallFloor: api.LevelGVisor})
+		be.state[name] = &fakeHost{info: client.HostInfo{OS: "linux", Arch: "amd64", MemoryMax: 16 << 30}}
+	}
+	m := New(context.Background(), be, Options{Now: func() time.Time { return now }})
+	t.Cleanup(m.Close)
+	for _, hc := range m.hosts {
+		hc.status = stOnline
+		hc.conn = &slowFactsConn{fakeConn: &fakeConn{be: be, name: hc.name(), done: make(chan struct{})}, delay: 70 * time.Millisecond}
+	}
+
+	start := time.Now()
+	cmd := m.startAutoSession(startReq{args: client.NewArgs{Agent: "claude", Wall: api.LevelGVisor}})
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if sub != nil {
+				_ = sub()
+			}
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed >= 180*time.Millisecond {
+		t.Fatalf("startAutoSession took %v for 3x70ms hosts; expected concurrent execution (<180ms)", elapsed)
+	}
+}

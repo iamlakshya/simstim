@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/image"
 )
@@ -39,28 +38,9 @@ func BuildPlaceRequest(opts PlaceRequestOptions) (PlaceRequest, error) {
 	if err != nil {
 		return PlaceRequest{}, err
 	}
-	sizes, err := ResolveSandboxSizes(opts.Settings, Host{})
+	mem, cpus, disk, err := EffectivePlaceNeed(opts.Settings, opts.Agent, opts.Memory, opts.HasMemory, opts.CPUs, opts.HasCPUs)
 	if err != nil {
 		return PlaceRequest{}, err
-	}
-	defCPUs, defMem := agents.DefaultSize(opts.Agent)
-	mem := sizes.Memory
-	if opts.HasMemory {
-		mem = opts.Memory
-	}
-	if mem <= 0 {
-		if sm, serr := SettingsMemoryMax(opts.Settings); serr == nil && sm > 0 {
-			mem = sm
-		} else {
-			mem = defMem
-		}
-	}
-	cpus := sizes.CPUs
-	if opts.HasCPUs {
-		cpus = opts.CPUs
-	}
-	if cpus <= 0 {
-		cpus = defCPUs
 	}
 	img := strings.TrimSpace(opts.Image)
 	imgPinned := img != ""
@@ -87,7 +67,7 @@ func BuildPlaceRequest(opts PlaceRequestOptions) (PlaceRequest, error) {
 		Need: api.Need{
 			Memory:   mem,
 			CPUs:     cpus,
-			Disk:     sizes.DiskMax,
+			Disk:     disk,
 			Arch:     spec.Arch,
 			MinLevel: minLevel,
 			Image:    img,
