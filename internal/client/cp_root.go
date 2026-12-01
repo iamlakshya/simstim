@@ -123,6 +123,11 @@ func ensureNoSymlinkAncestors(root *os.Root, rel string) error {
 	return nil
 }
 
+// beforeMkdirInRoot runs after root.Lstat reports fs.ErrNotExist and right
+// before root.Mkdir in mkdirAllNoSymlink. Nil in production; tests use it to
+// simulate a concurrent symlink, file or directory appearing in the race window.
+var beforeMkdirInRoot func(rel string)
+
 // mkdirAllNoSymlink creates each directory component of dir inside root,
 // refusing any existing symlink along the way. When created is non-nil, each
 // newly created directory path is appended in parent-before-child order so a
@@ -141,13 +146,20 @@ func mkdirAllNoSymlink(root *os.Root, dir string, created *[]string) error {
 		}
 		st, err := root.Lstat(cur)
 		if errors.Is(err, fs.ErrNotExist) {
-			if mkErr := root.Mkdir(cur, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+			if beforeMkdirInRoot != nil {
+				beforeMkdirInRoot(cur)
+			}
+			mkErr := root.Mkdir(cur, 0o755)
+			if mkErr == nil {
+				if created != nil {
+					*created = append(*created, cur)
+				}
+				continue
+			}
+			if !errors.Is(mkErr, fs.ErrExist) {
 				return fmt.Errorf("create folder %s: %w", cur, mkErr)
 			}
-			if created != nil {
-				*created = append(*created, cur)
-			}
-			continue
+			st, err = root.Lstat(cur)
 		}
 		if err != nil {
 			return fmt.Errorf("inspect folder %s: %w", cur, err)
@@ -253,51 +265,100 @@ func openRootRelative(cleaned, asChildName string) (*os.Root, string, error) {
 	return r, rel, nil
 }
 
+func splitAbsoluteSegments(abs string) (string, []string) {
+	vol := filepath.VolumeName(abs)
+	sep := string(filepath.Separator)
+	prefix := vol + sep
+	rest := strings.TrimPrefix(abs[len(vol):], sep)
+	if rest == "" {
+		return prefix, nil
+	}
+	return prefix, strings.Split(rest, sep)
+}
+
+// resolveAbsoluteDir walks every segment of the absolute path dir from the
+// filesystem root using os.Lstat so no ancestor symlink (such as a planted link
+// to .git) is ever followed. Only OS top-level directory symlinks accepted by
+// resolveSystemDir (such as /tmp -> private/tmp on macOS) are traversed.
+func resolveAbsoluteDir(dir, display string) (resolved string, exists bool, err error) {
+	if err := checkNoGitSegment(dir, display); err != nil {
+		return "", false, err
+	}
+	prefix, segs := splitAbsoluteSegments(dir)
+	cur := prefix
+	raw := prefix
+	for _, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		raw = filepath.Join(raw, seg)
+		st, lerr := os.Lstat(cur)
+		if errors.Is(lerr, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		if lerr != nil {
+			return "", false, fmt.Errorf("inspect destination folder %s: %w", cur, lerr)
+		}
+		if st.Mode()&fs.ModeSymlink != 0 {
+			realDir, ok, rerr := resolveSystemDir(cur)
+			if !ok && rerr == nil && raw != cur {
+				realDir, ok, rerr = resolveSystemDir(raw)
+			}
+			if rerr != nil {
+				return "", false, rerr
+			}
+			if !ok {
+				return "", false, &UserError{
+					Msg:  fmt.Sprintf("refused destination %s: %s is a symbolic link", CleanPath(display), CleanPath(cur)),
+					Hint: "Copy into a plain folder without symbolic links.",
+					Code: "cp_path",
+					Kind: KindRefused,
+				}
+			}
+			if err := checkNoGitSegment(realDir, display); err != nil {
+				return "", false, err
+			}
+			cur = realDir
+			continue
+		}
+		if !st.IsDir() {
+			return "", false, &UserError{
+				Msg:  fmt.Sprintf("refused destination %s: %s is not a folder", CleanPath(display), CleanPath(cur)),
+				Hint: "Copy into a plain folder.",
+				Code: "cp_path",
+				Kind: KindRefused,
+			}
+		}
+	}
+	if err := checkNoGitSegment(cur, display); err != nil {
+		return "", false, err
+	}
+	return cur, true, nil
+}
+
 func openRootAbsolute(abs, localPath, asChildName string) (*os.Root, string, error) {
-	if asChildName != "" {
-		if r, ok, err := openExistingDirRoot(abs, localPath); err != nil {
-			return nil, "", err
-		} else if ok {
-			return r, asChildName, nil
-		}
-	}
-	return openParentDirRoot(abs, localPath)
-}
-
-func openExistingDirRoot(abs, localPath string) (*os.Root, bool, error) {
-	dir := ""
-	if st, lerr := os.Lstat(abs); lerr == nil {
-		switch {
-		case st.Mode()&fs.ModeSymlink == 0 && st.IsDir():
-			dir = abs
-		case st.Mode()&fs.ModeSymlink != 0:
-			realDir, ok, err := resolveSystemDir(abs)
-			if err != nil {
-				return nil, false, err
-			}
-			if ok {
-				dir = realDir
-			}
-		}
-	}
-	if dir == "" {
-		return nil, false, nil
-	}
-	if err := checkNoGitSegment(dir, localPath); err != nil {
-		return nil, false, err
-	}
-	r, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, false, fmt.Errorf("open destination folder %s: %w", localPath, err)
-	}
-	return r, true, nil
-}
-
-func openParentDirRoot(abs, localPath string) (*os.Root, string, error) {
 	parent := filepath.Dir(abs)
-	name := filepath.Base(abs)
-	st, lerr := os.Lstat(parent)
-	if lerr != nil {
+	if parent == abs {
+		if asChildName == "" {
+			return nil, "", &UserError{
+				Msg:  fmt.Sprintf("refused destination %s: cannot replace root folder", CleanPath(localPath)),
+				Hint: "Copy into a folder with a file name.",
+				Code: "cp_path",
+				Kind: KindRefused,
+			}
+		}
+		r, err := os.OpenRoot(abs)
+		if err != nil {
+			return nil, "", fmt.Errorf("open destination folder %s: %w", localPath, err)
+		}
+		return r, asChildName, nil
+	}
+	resolvedParent, exists, err := resolveAbsoluteDir(parent, localPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if !exists {
 		return nil, "", &UserError{
 			Msg:  fmt.Sprintf("destination folder %s does not exist", CleanPath(parent)),
 			Hint: "Create the folder first, then run cp again.",
@@ -305,33 +366,50 @@ func openParentDirRoot(abs, localPath string) (*os.Root, string, error) {
 			Kind: KindRefused,
 		}
 	}
-	openDir := parent
-	if st.Mode()&fs.ModeSymlink != 0 {
-		realDir, ok, err := resolveSystemDir(parent)
-		if err != nil {
-			return nil, "", err
-		}
-		if !ok {
-			return nil, "", &UserError{
-				Msg:  fmt.Sprintf("refused destination %s: %s is a symbolic link", CleanPath(localPath), CleanPath(parent)),
-				Hint: "Copy into a plain folder without symbolic links.",
-				Code: "cp_path",
-				Kind: KindRefused,
+	if err := checkNoGitSegment(abs, localPath); err != nil {
+		return nil, "", err
+	}
+	name := filepath.Base(abs)
+	parentRoot, err := os.OpenRoot(resolvedParent)
+	if err != nil {
+		return nil, "", fmt.Errorf("open destination folder %s: %w", resolvedParent, err)
+	}
+	if asChildName != "" {
+		if st, lerr := parentRoot.Lstat(name); lerr == nil {
+			switch {
+			case st.Mode()&fs.ModeSymlink == 0 && st.IsDir():
+				childRoot, cerr := parentRoot.OpenRoot(name)
+				_ = parentRoot.Close()
+				if cerr != nil {
+					return nil, "", fmt.Errorf("open destination folder %s: %w", localPath, cerr)
+				}
+				return childRoot, asChildName, nil
+			case st.Mode()&fs.ModeSymlink != 0:
+				resolvedAbs := filepath.Join(resolvedParent, name)
+				realDir, ok, rerr := resolveSystemDir(resolvedAbs)
+				if !ok && rerr == nil && abs != resolvedAbs {
+					realDir, ok, rerr = resolveSystemDir(abs)
+				}
+				if rerr != nil {
+					_ = parentRoot.Close()
+					return nil, "", rerr
+				}
+				if ok {
+					if err := checkNoGitSegment(realDir, localPath); err != nil {
+						_ = parentRoot.Close()
+						return nil, "", err
+					}
+					childRoot, cerr := os.OpenRoot(realDir)
+					_ = parentRoot.Close()
+					if cerr != nil {
+						return nil, "", fmt.Errorf("open destination folder %s: %w", localPath, cerr)
+					}
+					return childRoot, asChildName, nil
+				}
 			}
 		}
-		openDir = realDir
 	}
-	if err := checkNoGitSegment(parent, localPath); err != nil {
-		return nil, "", err
-	}
-	if err := checkNoGitSegment(openDir, localPath); err != nil {
-		return nil, "", err
-	}
-	r, err := os.OpenRoot(openDir)
-	if err != nil {
-		return nil, "", fmt.Errorf("open destination folder %s: %w", openDir, err)
-	}
-	return r, name, nil
+	return parentRoot, name, nil
 }
 
 type stagedTemp struct {
