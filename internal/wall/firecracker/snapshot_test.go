@@ -426,6 +426,9 @@ func TestLoadSnapshotWaitsForListeningSocket(t *testing.T) {
 }
 
 func TestPauseAndSnapshotJoinsResumeRollbackError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires unix")
+	}
 	dir := testhome.TempDir(t, "fcresumeerr")
 	apiSock := filepath.Join(dir, "fc.sock")
 
@@ -453,13 +456,13 @@ func TestPauseAndSnapshotJoinsResumeRollbackError(t *testing.T) {
 	defer srv.Close()
 
 	sb := NewSandbox(SandboxOptions{
-		Config: VMConfig{APISocket: apiSock},
+		Config: VMConfig{APISocket: apiSock, Transport: TransportMMIO},
 	})
 	err = sb.PauseAndSnapshot(context.Background(), filepath.Join(dir, "memory"))
 	if err == nil {
 		t.Fatal("PauseAndSnapshot succeeded, want joined snapshot and resume errors")
 	}
-	if !strings.Contains(err.Error(), "disk full during snapshot") || !strings.Contains(err.Error(), "resume exploded") {
+	if !strings.Contains(err.Error(), "disk full during snapshot") || !strings.Contains(err.Error(), "resume VM after snapshot failure") || !strings.Contains(err.Error(), "resume exploded") {
 		t.Fatalf("PauseAndSnapshot err = %v, want both snapshot and rollback resume errors", err)
 	}
 }

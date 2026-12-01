@@ -7,17 +7,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
@@ -319,5 +322,26 @@ func TestInstallRuntimeAndProbeFixCommand(t *testing.T) {
 	wantFix := brand.HostBinary + " wall install microvm"
 	if pMiss.OK || pMiss.Fix != wantFix {
 		t.Fatalf("probe missing kernel = %+v, want Fix=%q", pMiss, wantFix)
+	}
+}
+
+func TestInstallRuntimeBlocksOnLabelLock(t *testing.T) {
+	root := t.TempDir()
+	runtimeDir := filepath.Join(root, "runtime", RuntimeLabel)
+	lockPath := filepath.Join(root, "runtime", "."+RuntimeLabel+".lock")
+	unlock, err := wall.LockFile(context.Background(), lockPath, true)
+	if err != nil {
+		t.Fatalf("wall.LockFile: %v", err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	_, err = InstallRuntime(ctx, InstallOptions{
+		Dir:  runtimeDir,
+		Arch: "amd64",
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("InstallRuntime while label lock held = %v, want context.DeadlineExceeded", err)
 	}
 }

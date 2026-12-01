@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -848,5 +849,130 @@ func TestOpenedSandboxSurfacesHTTPAndStatErrorsInStopAndWait(t *testing.T) {
 	}
 	if ex := oBad.Wait(); ex.Err == nil {
 		t.Fatalf("Wait(ENOTDIR) = %+v, want non-nil Err", ex)
+	}
+}
+
+func TestDriverPreparePrefersHelperToolsOverLegacySidecar(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(rp.Tools, []byte("stale-tools"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecar, _ := json.Marshal(microvm.ToolsRecord{
+		Path:       rp.Tools,
+		RootHash:   strings.Repeat("e", 64),
+		DataBlocks: 16,
+		FSType:     "ext4",
+	})
+	if err := os.WriteFile(rp.Tools+".json", sidecar, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	helper := filepath.Join(tmp, "new-helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho new-helper\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := (Driver{}).Prepare(context.Background(), wall.Spec{ID: "fc-stale", Helper: helper})
+	if err != nil {
+		t.Fatalf("Driver.Prepare: %v", err)
+	}
+	fcSB := sb.(*Sandbox)
+	sha, err := microvm.FileSHA256(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTools := microvm.ToolsImagePath(paths.ToolsImagesDir(), sha)
+	if fcSB.opts.Config.Tools.Path != wantTools {
+		t.Fatalf("Driver.Prepare Tools.Path = %q, want helper-keyed %q (not legacy %q)", fcSB.opts.Config.Tools.Path, wantTools, rp.Tools)
+	}
+}
+
+func TestBundleFromStoredLabelClassifiesKindBeforeNameAndRejectsTraversal(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	if err := os.MkdirAll(paths.ArtefactsSHA256Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(data []byte) (string, string) {
+		sum := shaHex(data)
+		p := paths.ArtefactFile(sum)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return sum, p
+	}
+	vmmSHA, vmmPath := put([]byte("real-firecracker-vmm"))
+	kernSHA, kernPath := put([]byte("real-kernel"))
+	toolsSHA, toolsPath := put([]byte("real-tools"))
+
+	rec := api.StoredRuntimeLabel{
+		Runtime: "2026.12.fc",
+		Items: []api.RuntimeAsset{
+			{Kind: "vmm", Name: "", Arch: runtime.GOARCH, SHA256: vmmSHA, Size: int64(len("real-firecracker-vmm"))},
+			{Kind: "kernel", Name: "vmlinux", Arch: runtime.GOARCH, SHA256: kernSHA, Size: int64(len("real-kernel"))},
+			{Kind: "tools", Name: "firecracker-tools.erofs", Arch: runtime.GOARCH, SHA256: toolsSHA, Size: int64(len("real-tools")), RootHash: strings.Repeat("a", 64), DataBlocks: 8},
+		},
+	}
+	b, ok := bundleFromStoredLabel(rec, runtime.GOARCH)
+	if !ok {
+		t.Fatal("bundleFromStoredLabel rejected valid manifest with unnamed VMM and firecracker-tools.erofs")
+	}
+	if b.VMM != vmmPath || b.Kernel != kernPath || b.Tools.Path != toolsPath {
+		t.Fatalf("bundleFromStoredLabel misclassified items: got VMM=%q Kernel=%q Tools=%q; want %q, %q, %q", b.VMM, b.Kernel, b.Tools.Path, vmmPath, kernPath, toolsPath)
+	}
+
+	// Path-traversal label must be rejected even if files exist outside artefacts/runtime/.
+	escapeDir := filepath.Join(filepath.Dir(paths.ArtefactsRuntimeDir()), "escape")
+	if err := os.MkdirAll(escapeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rp := RuntimePathsIn(escapeDir)
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ResolveRuntimeBundle("../escape"); err == nil {
+		t.Fatal("ResolveRuntimeBundle accepted traversal label \"../escape\"")
+	}
+}
+
+func TestInstallRuntimeBlocksOnLabelLock(t *testing.T) {
+	root := t.TempDir()
+	runtimeDir := filepath.Join(root, "runtime", RuntimeLabel)
+	lockPath := filepath.Join(root, "runtime", "."+RuntimeLabel+".lock")
+	unlock, err := wall.LockFile(context.Background(), lockPath, true)
+	if err != nil {
+		t.Fatalf("wall.LockFile: %v", err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	_, err = InstallRuntime(ctx, InstallOptions{
+		Dir:  runtimeDir,
+		Arch: "amd64",
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("InstallRuntime while label lock held = %v, want context.DeadlineExceeded", err)
 	}
 }

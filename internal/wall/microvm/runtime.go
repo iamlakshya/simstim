@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // SessionIDFromOpenArg resolves a session ID from either a bare session ID or
@@ -106,6 +107,9 @@ func ResolveStoredLabel[T any](preferredLabel string, parse func(api.StoredRunti
 	var zero T
 	arch := runtime.GOARCH
 	if preferredLabel != "" {
+		if !api.ValidRuntimeLabel(preferredLabel) {
+			return zero, false
+		}
 		if rec, ok := ReadStoredLabelJSON(paths.RuntimeLabelFile(preferredLabel)); ok {
 			if bundle, ok := parse(rec, arch); ok {
 				return bundle, true
@@ -167,6 +171,32 @@ func ReadStoredLabelJSON(path string) (api.StoredRuntimeLabel, bool) {
 		return api.StoredRuntimeLabel{}, false
 	}
 	return rec, true
+}
+
+// PrepareSpecDefaults resolves default CPU count, memory limit, session disk
+// ceiling and optional rootfs DiskVerity from a wall.Spec.
+func PrepareSpecDefaults(spec wall.Spec) (cpus int, mem, diskMax int64, img *DiskVerity) {
+	cpus = spec.CPUs
+	if cpus <= 0 {
+		cpus = 2
+	}
+	mem = spec.MemoryMax
+	if mem <= 0 {
+		mem = 1 << 30
+	}
+	diskMax = spec.DiskMax
+	if diskMax <= 0 {
+		diskMax = DefaultSessionDiskBytes
+	}
+	if spec.Image != nil && spec.Image.Path != "" {
+		img = &DiskVerity{
+			Path:          spec.Image.Path,
+			RootHash:      spec.Image.RootHash,
+			DataBlocks:    spec.Image.DataBlocks,
+			HasSuperblock: true,
+		}
+	}
+	return cpus, mem, diskMax, img
 }
 
 // ErrOpenedKillUnsupported is returned by opened microvm handles that cannot

@@ -97,6 +97,31 @@ func ProbeUnixSocketGone(apiSocket string) bool {
 	return errors.Is(err, os.ErrNotExist) || isConnRefusedErr(err)
 }
 
+// RunPausedSnapshot pauses the VM, runs snap to write and tighten the snapshot
+// files, and on any failure after pause attempts to resume the VM using a
+// 5-second timeout detached from ctx cancellation. If rollback resume also
+// fails, both errors are returned via errors.Join.
+func RunPausedSnapshot(
+	ctx context.Context,
+	pause func(context.Context) error,
+	snap func(context.Context) error,
+	resume func(context.Context) error,
+) error {
+	if err := pause(ctx); err != nil {
+		return err
+	}
+	if err := snap(ctx); err != nil {
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		resumeErr := resume(rctx)
+		rcancel()
+		if resumeErr != nil {
+			return errors.Join(err, fmt.Errorf("resume VM after snapshot failure: %w", resumeErr))
+		}
+		return err
+	}
+	return nil
+}
+
 // RemovePaths deletes each non-empty path, ignoring missing entries and
 // returning the first non-ENOENT error encountered.
 func RemovePaths(paths ...string) error {

@@ -72,38 +72,30 @@ func (c *Client) LoadSnapshot(ctx context.Context, snapPath, memPath string, res
 // PauseAndSnapshot pauses all vCPUs and writes a Firecracker snapshot (vmstate
 // and mem) into destDir with owner-only 0600 file permissions (decision 0067,
 // DX 17). If snapshot creation or permission tightening fails after pausing, it
-// attempts to resume the VM before returning the error and joins any rollback
-// resume error onto the returned error.
-func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) (err error) {
+// attempts to resume the VM and joins any rollback resume error before returning.
+func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 	if err := paths.EnsurePrivateDir(destDir); err != nil {
 		return fmt.Errorf("prepare memory snapshot dir: %w", err)
 	}
 	cl := NewClient(s.opts.Config.APISocket, s.opts.Config.Transport)
-	if err := cl.PauseVM(ctx); err != nil {
-		return err
-	}
-	completed := false
-	defer func() {
-		if !completed {
-			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			if rerr := cl.ResumeVM(rctx); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("rollback resume VM: %w", rerr))
-			}
-			rcancel()
-		}
-	}()
 	snapPath := filepath.Join(destDir, SnapshotStateFile)
 	memPath := filepath.Join(destDir, SnapshotMemoryFile)
-	if err := cl.CreateSnapshot(ctx, snapPath, memPath); err != nil {
-		return err
-	}
-	for _, p := range []string{snapPath, memPath} {
-		if err := os.Chmod(p, 0o600); err != nil {
-			return fmt.Errorf("chmod snapshot file %s: %w", filepath.Base(p), err)
-		}
-	}
-	completed = true
-	return nil
+	return microvm.RunPausedSnapshot(
+		ctx,
+		cl.PauseVM,
+		func(sctx context.Context) error {
+			if err := cl.CreateSnapshot(sctx, snapPath, memPath); err != nil {
+				return err
+			}
+			for _, p := range []string{snapPath, memPath} {
+				if err := os.Chmod(p, 0o600); err != nil {
+					return fmt.Errorf("chmod snapshot file %s: %w", filepath.Base(p), err)
+				}
+			}
+			return nil
+		},
+		cl.ResumeVM,
+	)
 }
 
 // ResumeVM unpauses a paused Firecracker VM over its API socket.

@@ -2,14 +2,10 @@ package chv
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"path/filepath"
 	"runtime"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
@@ -36,23 +32,14 @@ type InstallResult struct {
 }
 
 // InstallRuntime downloads and SHA-256 verifies the pinned Cloud Hypervisor
-// VMM, ch-remote and Kata 6.18 guest kernel from guest/supply.lock, builds and
-// verifies the content-addressed dm-verity tools image keyed by opts.HelperBin's
-// SHA-256 when opts.HelperBin is set (using mkfs.erofs when installed or
-// pure-Go hcsshim tar2ext4 otherwise), and writes a runtime receipt JSON beside
-// the runtime directory so host capability probes list the installed microvm
+// VMM, ch-remote and Kata 6.18 guest kernel from guest/supply.lock under the
+// shared store and per-label install locks, builds and verifies the
+// content-addressed dm-verity tools image keyed by opts.HelperBin's SHA-256
+// when opts.HelperBin is set (using mkfs.erofs when installed or pure-Go
+// hcsshim tar2ext4 otherwise), and writes a runtime receipt JSON beside the
+// runtime directory so host capability probes list the installed microvm
 // runtime.
 func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, error) {
-	dir := opts.Dir
-	toolsDir := opts.ToolsDir
-	if dir == "" {
-		dir = DefaultRuntimePaths().Dir
-		if toolsDir == "" {
-			toolsDir = paths.ToolsImagesDir()
-		}
-	} else if toolsDir == "" {
-		toolsDir = filepath.Join(filepath.Clean(dir), "tools")
-	}
 	arch := opts.Arch
 	if arch == "" {
 		arch = runtime.GOARCH
@@ -61,45 +48,47 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 	if err != nil {
 		return InstallResult{}, err
 	}
-
-	rp, err := EnsureRuntime(ctx, dir, arch, opts.HTTPClient)
+	var rp RuntimePaths
+	out, err := microvm.InstallRuntimeBundle(
+		ctx,
+		microvm.RuntimeInstallOptions{
+			Dir:        opts.Dir,
+			DefaultDir: DefaultRuntimePaths().Dir,
+			ToolsDir:   opts.ToolsDir,
+			Arch:       arch,
+			HelperBin:  opts.HelperBin,
+			ShadowVT:   opts.ShadowVT,
+			VTName:     opts.VTName,
+			MkfsErofs:  opts.MkfsErofs,
+		},
+		func(ctx context.Context, dir, arch string) error {
+			var eerr error
+			rp, eerr = EnsureRuntime(ctx, dir, arch, opts.HTTPClient)
+			return eerr
+		},
+		func(label, arch string, tools *microvm.ToolsRecord) any {
+			return runtimeReceiptDoc(label, arch, pins, tools)
+		},
+		"microvm",
+	)
 	if err != nil {
 		return InstallResult{}, err
 	}
-
-	var toolsRec *microvm.ToolsRecord
-	if opts.HelperBin != "" {
-		rec, err := microvm.EnsureToolsImageForHelper(ctx, opts.HelperBin, microvm.ToolsBuildOptions{
-			Dir:               toolsDir,
-			MkfsErofs:         opts.MkfsErofs,
-			AllowExt4Fallback: true,
-			ShadowVT:          opts.ShadowVT,
-			VTName:            opts.VTName,
-		})
-		if err != nil {
-			return InstallResult{}, err
-		}
-		toolsRec = &rec
-		rp.Tools = rec.Path
+	if out.Tools != nil {
+		rp.Tools = out.Tools.Path
 	}
-
-	if err := writeRuntimeReceipt(dir, arch, pins, toolsRec); err != nil {
-		return InstallResult{}, err
-	}
-
 	return InstallResult{
-		Dir:           dir,
+		Dir:           out.Dir,
 		Paths:         rp,
-		Tools:         toolsRec,
-		Arch:          arch,
+		Tools:         out.Tools,
+		Arch:          out.Arch,
 		VMMVersion:    PinnedVMMVersion,
 		KernelVersion: PinnedKernelVersion,
 	}, nil
 }
 
-func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *microvm.ToolsRecord) error {
-	label := filepath.Base(filepath.Clean(dir))
-	doc := struct {
+func runtimeReceiptDoc(label, arch string, pins ArchPins, tools *microvm.ToolsRecord) any {
+	return struct {
 		Kind          string               `json:"kind"`
 		Runtime       string               `json:"runtime"`
 		Arch          string               `json:"arch"`
@@ -122,9 +111,4 @@ func writeRuntimeReceipt(dir, arch string, pins ArchPins, tools *microvm.ToolsRe
 		KernelSHA256:  pins.Kernel.KernelSHA256,
 		Tools:         tools,
 	}
-	receiptPath := filepath.Join(filepath.Dir(filepath.Clean(dir)), label+".json")
-	if err := wall.WriteJSONAtomic(receiptPath, doc, 0o600); err != nil {
-		return fmt.Errorf("write microvm runtime receipt: %w", err)
-	}
-	return nil
 }

@@ -195,6 +195,72 @@ esac
 			t.Fatalf("expected rollback resume call on snapshot failure, got:\n%s", calls)
 		}
 	})
+
+	t.Run("tighten perms failure calls resume rollback", func(t *testing.T) {
+		dir := t.TempDir()
+		logFile := filepath.Join(dir, "remote.log")
+		fakeRemote := filepath.Join(dir, "ch-remote")
+		script := `#!/bin/sh
+echo "$*" >> ` + logFile + `
+cmd="$3"
+case "$cmd" in
+  pause) exit 0 ;;
+  snapshot)
+    dest="${4#file://}"
+    ln -s /nonexistent-target-for-chmod-error "$dest/dangling"
+    exit 0 ;;
+  resume) exit 0 ;;
+  *) exit 1 ;;
+esac
+`
+		if err := os.WriteFile(fakeRemote, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sb := NewSandbox(SandboxOptions{
+			Config: VMConfig{
+				CHRemotePath: fakeRemote,
+				APISocket:    filepath.Join(dir, "vm.vmm"),
+			},
+		})
+		if err := sb.PauseAndSnapshot(context.Background(), filepath.Join(dir, "snap")); err == nil {
+			t.Fatal("expected error when tightenSnapshotPerms fails")
+		}
+		calls, _ := os.ReadFile(logFile)
+		if !strings.Contains(string(calls), " resume") {
+			t.Fatalf("expected rollback resume call on tightenSnapshotPerms failure, got:\n%s", calls)
+		}
+	})
+
+	t.Run("resume rollback failure is joined with snapshot error", func(t *testing.T) {
+		dir := t.TempDir()
+		fakeRemote := filepath.Join(dir, "ch-remote")
+		script := `#!/bin/sh
+cmd="$3"
+case "$cmd" in
+  pause) exit 0 ;;
+  snapshot) echo "disk full" >&2; exit 1 ;;
+  resume) echo "vmm wedged" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`
+		if err := os.WriteFile(fakeRemote, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sb := NewSandbox(SandboxOptions{
+			Config: VMConfig{
+				CHRemotePath: fakeRemote,
+				APISocket:    filepath.Join(dir, "vm.vmm"),
+			},
+		})
+		err := sb.PauseAndSnapshot(context.Background(), filepath.Join(dir, "snap"))
+		if err == nil {
+			t.Fatal("expected error from failing snapshot and resume")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "disk full") || !strings.Contains(msg, "resume VM after snapshot failure") || !strings.Contains(msg, "vmm wedged") {
+			t.Fatalf("PauseAndSnapshot err = %q, want both snapshot and rollback resume errors", msg)
+		}
+	})
 }
 
 func TestPrepareVerifiedLaunchRestoreSkipsKernelAndKeepsDiskFDs(t *testing.T) {

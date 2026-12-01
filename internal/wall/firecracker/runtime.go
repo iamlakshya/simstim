@@ -66,32 +66,34 @@ func ResolveRuntimeBundleForHelper(ctx context.Context, preferredLabel, helperBi
 }
 
 func resolveDefaultRuntimeDir(preferredLabel string) (RuntimeBundle, bool) {
-	label := preferredLabel
-	if label == "" {
-		label = RuntimeLabel
+	if preferredLabel != "" {
+		if !api.ValidRuntimeLabel(preferredLabel) || preferredLabel != RuntimeLabel {
+			return RuntimeBundle{}, false
+		}
 	}
-	rp := RuntimePathsIn(filepath.Join(paths.ArtefactsRuntimeDir(), label))
+	pins, err := PinsForArch(runtime.GOARCH)
+	if err != nil {
+		return RuntimeBundle{}, false
+	}
+	rp := RuntimePathsIn(filepath.Join(paths.ArtefactsRuntimeDir(), RuntimeLabel))
 	for _, p := range []string{rp.VMM, rp.Kernel} {
 		if fi, err := os.Stat(p); err != nil || fi.IsDir() {
 			return RuntimeBundle{}, false
 		}
 	}
-	var vmmVerify, kernelVerify *supply.VerifiedSpec
-	if pins, err := PinsForArch(runtime.GOARCH); err == nil {
-		vmmVerify = &supply.VerifiedSpec{
-			Name:   "VMM",
-			SHA256: pins.VMM.SHA256,
-			Size:   pins.VMM.Size,
-		}
-		kernelVerify = &supply.VerifiedSpec{
-			Name:     "guest kernel",
-			SHA256:   pins.Kernel.KernelSHA256,
-			FSVerity: pins.Kernel.KernelFSVerity,
-			Size:     pins.Kernel.KernelSize,
-		}
+	vmmVerify := &supply.VerifiedSpec{
+		Name:   "VMM",
+		SHA256: pins.VMM.SHA256,
+		Size:   pins.VMM.Size,
+	}
+	kernelVerify := &supply.VerifiedSpec{
+		Name:     "guest kernel",
+		SHA256:   pins.Kernel.KernelSHA256,
+		FSVerity: pins.Kernel.KernelFSVerity,
+		Size:     pins.Kernel.KernelSize,
 	}
 	b := RuntimeBundle{
-		Label:        label,
+		Label:        RuntimeLabel,
 		VMM:          rp.VMM,
 		Kernel:       rp.Kernel,
 		VMMVerify:    vmmVerify,
@@ -120,15 +122,12 @@ func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBund
 			continue
 		}
 		switch {
-		case strings.HasPrefix(it.Name, DriverName):
-			spec, ok := microvm.BuildVerifiedSpec("VMM", hexDigest, it.FSVerity, it.Size)
-			if !ok {
-				continue
-			}
-			b.VMM = artPath
-			b.VMMVerify = spec
+		case it.Kind == "tools" || (it.Kind == "" && strings.HasPrefix(it.Name, "tools")):
+			toolsPath = artPath
+			cp := it
+			toolsAsset = &cp
 			b.Files = append(b.Files, hexDigest)
-		case it.Kind == "kernel" || strings.HasPrefix(it.Name, "vmlinux") || strings.HasPrefix(it.Name, "Image"):
+		case it.Kind == "kernel" || (it.Kind == "" && (strings.HasPrefix(it.Name, "vmlinux") || strings.HasPrefix(it.Name, "Image"))):
 			spec, ok := microvm.BuildVerifiedSpec("guest kernel", hexDigest, it.FSVerity, it.Size)
 			if !ok {
 				continue
@@ -136,10 +135,13 @@ func bundleFromStoredLabel(rec api.StoredRuntimeLabel, arch string) (RuntimeBund
 			b.Kernel = artPath
 			b.KernelVerify = spec
 			b.Files = append(b.Files, hexDigest)
-		case it.Kind == "tools" || strings.HasPrefix(it.Name, "tools"):
-			toolsPath = artPath
-			cp := it
-			toolsAsset = &cp
+		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, DriverName))) || (it.Kind == "" && strings.HasPrefix(it.Name, DriverName)):
+			spec, ok := microvm.BuildVerifiedSpec("VMM", hexDigest, it.FSVerity, it.Size)
+			if !ok {
+				continue
+			}
+			b.VMM = artPath
+			b.VMMVerify = spec
 			b.Files = append(b.Files, hexDigest)
 		}
 	}

@@ -468,3 +468,56 @@ exit 1
 		t.Fatalf("expected escalation to shutdown-vmm when grace==ctx deadline, log:\n%s", calls2)
 	}
 }
+
+func TestDriverPreparePrefersHelperToolsOverLegacySidecar(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.CHRemote, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Plant a stale legacy tools.erofs + valid sidecar that Prepare must NOT trust over spec.Helper.
+	if err := os.WriteFile(rp.Tools, []byte("stale-tools"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecar, _ := json.Marshal(microvm.ToolsRecord{
+		Path:       rp.Tools,
+		RootHash:   strings.Repeat("f", 64),
+		DataBlocks: 16,
+		FSType:     "ext4",
+	})
+	if err := os.WriteFile(rp.Tools+".json", sidecar, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	helper := filepath.Join(tmp, "new-helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho new-helper\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := (Driver{}).Prepare(context.Background(), wall.Spec{ID: "prep-stale", Helper: helper})
+	if err != nil {
+		t.Fatalf("Driver.Prepare: %v", err)
+	}
+	chvSB := sb.(*Sandbox)
+	sha, err := microvm.FileSHA256(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTools := microvm.ToolsImagePath(paths.ToolsImagesDir(), sha)
+	if chvSB.opts.Config.Tools.Path != wantTools {
+		t.Fatalf("Driver.Prepare Tools.Path = %q, want helper-keyed %q (not legacy %q)", chvSB.opts.Config.Tools.Path, wantTools, rp.Tools)
+	}
+}

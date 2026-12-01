@@ -39,38 +39,19 @@ func (Driver) Prepare(ctx context.Context, spec wall.Spec) (wall.Sandbox, error)
 	if spec.ID == "" {
 		return nil, errors.New("chv prepare: missing session ID. Try: pass a valid wall.Spec")
 	}
-	b, err := ResolveRuntimeBundle("")
+	helper := spec.Helper
+	if helper == "" {
+		var err error
+		helper, err = os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("chv prepare: locate host helper for tools image: %w. Try: pass wall.Spec.Helper", err)
+		}
+	}
+	b, err := ResolveRuntimeBundleForHelper(ctx, "", helper)
 	if err != nil {
 		return nil, err
 	}
-	if b.Tools.Path == "" || b.Tools.RootHash == "" || b.Tools.DataBlocks == 0 {
-		helper := spec.Helper
-		if helper == "" {
-			helper, err = os.Executable()
-			if err != nil {
-				return nil, fmt.Errorf("chv prepare: locate host helper for tools image: %w. Try: pass wall.Spec.Helper", err)
-			}
-		}
-		rec, err := microvm.EnsureToolsImageForHelper(ctx, helper, microvm.ToolsBuildOptions{
-			AllowExt4Fallback: true,
-		})
-		if err != nil {
-			return nil, err
-		}
-		b.Tools = rec.DiskVerity()
-	}
-	cpus := spec.CPUs
-	if cpus <= 0 {
-		cpus = 2
-	}
-	mem := spec.MemoryMax
-	if mem <= 0 {
-		mem = 1 << 30 // 1 GiB fallback if caller left MemoryMax unset
-	}
-	diskMax := spec.DiskMax
-	if diskMax <= 0 {
-		diskMax = microvm.DefaultSessionDiskBytes
-	}
+	cpus, mem, diskMax, img := microvm.PrepareSpecDefaults(spec)
 	cfg := VMConfig{
 		VMMPath:         b.VMM,
 		CHRemotePath:    b.CHRemote,
@@ -80,19 +61,12 @@ func (Driver) Prepare(ctx context.Context, spec wall.Spec) (wall.Sandbox, error)
 		CPUs:            cpus,
 		MemoryBytes:     mem,
 		Tools:           b.Tools,
+		Image:           img,
 		SessionDiskPath: paths.SessionDisk(spec.ID),
 		SessionDirect:   true,
 		VMMVerify:       b.VMMVerify,
 		KernelVerify:    b.KernelVerify,
 		PassDiskFDs:     true,
-	}
-	if spec.Image != nil && spec.Image.Path != "" {
-		cfg.Image = &microvm.DiskVerity{
-			Path:          spec.Image.Path,
-			RootHash:      spec.Image.RootHash,
-			DataBlocks:    spec.Image.DataBlocks,
-			HasSuperblock: true,
-		}
 	}
 	if _, err := BuildArgv(cfg); err != nil {
 		return nil, err

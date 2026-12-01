@@ -246,3 +246,23 @@ func TestResolveRuntimeBundleForHelperMatchesUpgradedHelper(t *testing.T) {
 		t.Fatalf("expected distinct tools images after helper upgrade")
 	}
 }
+
+func TestResolveRuntimeBundleRejectsPathTraversalLabel(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	escapeDir := filepath.Join(filepath.Dir(paths.ArtefactsRuntimeDir()), "escape")
+	if err := os.MkdirAll(escapeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rp := RuntimePathsIn(escapeDir)
+	for _, p := range []string{rp.VMM, rp.CHRemote, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ResolveRuntimeBundle("../escape"); err == nil {
+		t.Fatal("ResolveRuntimeBundle accepted traversal label \"../escape\"")
+	}
+}
