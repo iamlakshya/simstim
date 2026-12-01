@@ -1,9 +1,7 @@
 package diag
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -60,11 +58,7 @@ func listFolder(dir string) (files []folderFile, total int64) {
 // remove removes a file unless a File has it open or a writer holds it. A
 // file that another turnover removed first counts as removed too.
 func (f folderFile) remove() bool {
-	if inUse(f.path) {
-		return false
-	}
-	err := os.Remove(f.path)
-	return err == nil || errors.Is(err, fs.ErrNotExist)
+	return removeIfUnused(f.path)
 }
 
 // Prune removes the oldest files in dir until the files there hold max
@@ -118,7 +112,7 @@ func CreatePrivate(path string) (*os.File, error) {
 	if err := EnsureDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	for try := 0; ; try++ {
+	for range 16 {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("create a debug file: %w", err)
@@ -126,11 +120,12 @@ func CreatePrivate(path string) (*os.File, error) {
 		markInUse(f)
 		// A turnover between the open and the lock may have removed the new
 		// file: then the path names another file, or none. Open it again.
-		if try >= 3 || samePath(f, path) {
+		if samePath(f, path) {
 			return f, nil
 		}
 		f.Close()
 	}
+	return nil, fmt.Errorf("create a debug file: %s was removed while opening", filepath.Base(path))
 }
 
 // samePath reports whether path still names the open file f.
