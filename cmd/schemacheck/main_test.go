@@ -96,3 +96,25 @@ func TestRunRejectsBadArgsAndMissingBaseline(t *testing.T) {
 		t.Fatalf("missing baseline err = %v, want error with Try: hint", err)
 	}
 }
+
+func TestRunUpdateRefusesMissingReferencedSchemaWithoutAllowBreaking(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	if err := run([]string{"-update", "-baseline", dir, "-release", "v0.2.0"}, &out, &errOut); err != nil {
+		t.Fatalf("seed baseline: %v", err)
+	}
+	// Remove one referenced schema file while leaving manifest.json intact.
+	if err := os.Remove(filepath.Join(dir, "v1", "version.schema.json")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	err := run([]string{"-update", "-baseline", dir, "-release", "v2.0.0"}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("update with missing referenced schema = %v, want refusal with Try hint", err)
+	}
+	raw, rerr := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if rerr != nil || !strings.Contains(string(raw), `"v0.2.0"`) {
+		t.Fatalf("manifest.json was overwritten despite refusal: %q (%v)", string(raw), rerr)
+	}
+}

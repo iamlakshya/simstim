@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -59,13 +60,20 @@ func runCheck(dir string, stdout, stderr io.Writer) error {
 
 func runUpdate(dir, release string, allowBreaking bool, stdout, stderr io.Writer) error {
 	if !allowBreaking {
-		if manifest, findings, err := schema.CheckDir(dir); err == nil && len(findings) > 0 {
-			for _, f := range findings {
-				fmt.Fprintln(stderr, f.String())
+		manifestPath := filepath.Join(dir, "manifest.json")
+		if _, statErr := os.Stat(manifestPath); statErr == nil {
+			manifest, findings, err := schema.CheckDir(dir)
+			if err != nil {
+				return fmt.Errorf("check existing baseline %s: %w\nTry: restore the missing or broken baseline schema files, or pass -allow-breaking", dir, err)
 			}
-			return fmt.Errorf("refused to overwrite baseline %q with %d breaking schema change(s)\nTry: keep v1 changes additive, or pass -allow-breaking only after a deprecation window ends", manifest.Baseline, len(findings))
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("check existing baseline %s: %w\nTry: fix the baseline manifest or pass -allow-breaking", dir, err)
+			if len(findings) > 0 {
+				for _, f := range findings {
+					fmt.Fprintln(stderr, f.String())
+				}
+				return fmt.Errorf("refused to overwrite baseline %q with %d breaking schema change(s)\nTry: keep v1 changes additive, or pass -allow-breaking only after a deprecation window ends", manifest.Baseline, len(findings))
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("check existing baseline manifest %s: %w\nTry: check directory permissions for %s", manifestPath, statErr, dir)
 		}
 	}
 	if err := schema.WriteBaseline(dir, release); err != nil {
