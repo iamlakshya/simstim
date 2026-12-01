@@ -5,8 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -126,17 +127,15 @@ func Fetch(ctx context.Context, refStr, digest, arch string, opts PullOptions) (
 	}
 	pinnedRef := ref.Context().Digest(digest)
 
-	desc, err := remote.Get(pinnedRef, remoteOpts(ctx, canonical, opts)...)
+	tr, ro := remoteOptsWithTransport(ctx, canonical, opts)
+	desc, err := remote.Get(pinnedRef, ro...)
 	if err != nil {
 		return nil, "", classifyRemoteError(canonical, err)
 	}
 	if desc.Digest.String() != digest {
 		return nil, "", digestMismatch(canonical, fmt.Sprintf("got manifest %s, expected %s", desc.Digest, digest), nil)
 	}
-	maxManifest := opts.MaxManifestBytes
-	if maxManifest <= 0 {
-		maxManifest = MaxManifestBytes
-	}
+	maxManifest := effectiveManifestLimit(opts.MaxManifestBytes)
 	if int64(len(desc.Manifest)) > maxManifest {
 		return nil, "", badLayer(canonical, fmt.Sprintf("manifest exceeds %d bytes", maxManifest), nil)
 	}
@@ -146,14 +145,14 @@ func Fetch(ctx context.Context, refStr, digest, arch string, opts PullOptions) (
 		if err != nil {
 			return nil, "", badLayer(canonical, "could not read image index", err)
 		}
-		return selectPlatformFromIndex(idx, canonical, arch, maxManifest)
+		return selectPlatformFromIndex(idx, canonical, arch, maxManifest, "", tr)
 	}
 	if desc.MediaType.IsImage() {
 		img, err := desc.Image()
 		if err != nil {
 			return nil, "", badLayer(canonical, "could not read image manifest", err)
 		}
-		if err := checkPlatformArch(img, canonical, arch); err != nil {
+		if err := checkPlatformArchWithLimit(img, canonical, arch, maxManifest, "", tr); err != nil {
 			return nil, "", err
 		}
 		return img, digest, nil
@@ -193,7 +192,7 @@ func FetchFromLayout(layoutDir, digest, arch string) (v1.Image, string, error) {
 			Err:     err,
 		}
 	}
-	if err := checkPlatformArch(img, layoutDir, arch); err != nil {
+	if err := checkPlatformArchWithLimit(img, layoutDir, arch, MaxManifestBytes, layoutDir, nil); err != nil {
 		return nil, "", err
 	}
 	return img, digest, nil
@@ -201,7 +200,7 @@ func FetchFromLayout(layoutDir, digest, arch string) (v1.Image, string, error) {
 
 func fetchFromLayoutIndex(idx v1.ImageIndex, h v1.Hash, layoutDir, digest, arch string) (v1.Image, string, bool, error) {
 	if idxDigest, err := idx.Digest(); err == nil && idxDigest == h {
-		img, plat, err := selectPlatformFromIndex(idx, layoutDir, arch, MaxManifestBytes)
+		img, plat, err := selectPlatformFromIndex(idx, layoutDir, arch, MaxManifestBytes, layoutDir, nil)
 		return img, plat, true, err
 	}
 	im, err := idx.IndexManifest()
@@ -217,14 +216,14 @@ func fetchFromLayoutIndex(idx v1.ImageIndex, h v1.Hash, layoutDir, digest, arch 
 			if err != nil {
 				return nil, "", true, badLayer(layoutDir, "could not read nested index", err)
 			}
-			img, plat, err := selectPlatformFromIndex(sub, layoutDir, arch, MaxManifestBytes)
+			img, plat, err := selectPlatformFromIndex(sub, layoutDir, arch, MaxManifestBytes, layoutDir, nil)
 			return img, plat, true, err
 		}
 		img, err := idx.Image(h)
 		if err != nil {
 			return nil, "", true, badLayer(layoutDir, "could not read image from layout", err)
 		}
-		if err := checkPlatformArch(img, layoutDir, arch); err != nil {
+		if err := checkPlatformArchWithLimit(img, layoutDir, arch, MaxManifestBytes, layoutDir, nil); err != nil {
 			return nil, "", true, err
 		}
 		return img, digest, true, nil
@@ -232,7 +231,7 @@ func fetchFromLayoutIndex(idx v1.ImageIndex, h v1.Hash, layoutDir, digest, arch 
 	return nil, "", false, nil
 }
 
-func selectPlatformFromIndex(idx v1.ImageIndex, ref, arch string, maxManifest int64) (v1.Image, string, error) {
+func selectPlatformFromIndex(idx v1.ImageIndex, ref, arch string, maxManifest int64, layoutDir string, tr *manifestLimitTransport) (v1.Image, string, error) {
 	im, err := idx.IndexManifest()
 	if err != nil {
 		return nil, "", badLayer(ref, "could not decode image index", err)
@@ -269,10 +268,21 @@ func selectPlatformFromIndex(idx v1.ImageIndex, ref, arch string, maxManifest in
 	if gotDigest != match.Digest {
 		return nil, "", digestMismatch(ref, fmt.Sprintf("platform manifest %s does not match %s", gotDigest, match.Digest), nil)
 	}
+	if err := checkPlatformArchWithLimit(img, ref, arch, maxManifest, layoutDir, tr); err != nil {
+		return nil, "", err
+	}
 	return img, match.Digest.String(), nil
 }
 
 func checkPlatformArch(img v1.Image, ref, wantArch string) error {
+	return checkPlatformArchWithLimit(img, ref, wantArch, MaxManifestBytes, "", nil)
+}
+
+func checkPlatformArchWithLimit(img v1.Image, ref, wantArch string, maxConfig int64, layoutDir string, tr *manifestLimitTransport) error {
+	maxConfig = effectiveManifestLimit(maxConfig)
+	if err := checkConfigSizeLimit(img, ref, maxConfig, layoutDir, tr); err != nil {
+		return err
+	}
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return classifyRemoteError(ref, err)
@@ -293,6 +303,29 @@ func checkPlatformArch(img v1.Image, ref, wantArch string) error {
 	return nil
 }
 
+func checkConfigSizeLimit(img v1.Image, ref string, maxConfig int64, layoutDir string, tr *manifestLimitTransport) error {
+	m, err := img.Manifest()
+	if err != nil {
+		return classifyRemoteError(ref, err)
+	}
+	if m == nil {
+		return nil
+	}
+	if m.Config.Size < 0 || m.Config.Size > maxConfig {
+		return badLayer(ref, fmt.Sprintf("image config is %d bytes, over the %d byte limit", m.Config.Size, maxConfig), nil)
+	}
+	if tr != nil && m.Config.Digest.Hex != "" {
+		tr.capBlob(m.Config.Digest.String(), maxConfig)
+	}
+	if layoutDir != "" && m.Config.Digest.Algorithm != "" && m.Config.Digest.Hex != "" {
+		blobPath := filepath.Join(layoutDir, "blobs", m.Config.Digest.Algorithm, m.Config.Digest.Hex)
+		if fi, serr := os.Stat(blobPath); serr == nil && fi.Size() > maxConfig {
+			return badLayer(ref, fmt.Sprintf("image config is %d bytes, over the %d byte limit", fi.Size(), maxConfig), nil)
+		}
+	}
+	return nil
+}
+
 func parseRef(refStr string, insecure bool) (name.Reference, error) {
 	var opts []name.Option
 	if insecure {
@@ -305,7 +338,19 @@ func parseRef(refStr string, insecure bool) (name.Reference, error) {
 	return ref, nil
 }
 
+func effectiveManifestLimit(v int64) int64 {
+	if v <= 0 {
+		return MaxManifestBytes
+	}
+	return v
+}
+
 func remoteOpts(ctx context.Context, ref string, opts PullOptions) []remote.Option {
+	_, ro := remoteOptsWithTransport(ctx, ref, opts)
+	return ro
+}
+
+func remoteOptsWithTransport(ctx context.Context, ref string, opts PullOptions) (*manifestLimitTransport, []remote.Option) {
 	ro := []remote.Option{remote.WithContext(ctx)}
 	if opts.Keychain != nil {
 		ro = append(ro, remote.WithAuthFromKeychain(opts.Keychain))
@@ -316,16 +361,13 @@ func remoteOpts(ctx context.Context, ref string, opts PullOptions) []remote.Opti
 	if base == nil {
 		base = remote.DefaultTransport
 	}
-	maxManifest := opts.MaxManifestBytes
-	if maxManifest <= 0 {
-		maxManifest = MaxManifestBytes
-	}
-	ro = append(ro, remote.WithTransport(&manifestLimitTransport{
+	tr := &manifestLimitTransport{
 		base:  base,
-		limit: maxManifest,
+		limit: effectiveManifestLimit(opts.MaxManifestBytes),
 		ref:   ref,
-	}))
-	return ro
+	}
+	ro = append(ro, remote.WithTransport(tr))
+	return tr, ro
 }
 
 func classifyRemoteError(ref string, err error) error {
@@ -359,65 +401,4 @@ func ParseSHA256(digest string) (string, error) {
 		return "", fmt.Errorf("digest %q is not valid hex", digest)
 	}
 	return hexPart, nil
-}
-
-type manifestLimitTransport struct {
-	base  http.RoundTripper
-	limit int64
-	ref   string
-}
-
-func (t *manifestLimitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.base.RoundTrip(req)
-	if err != nil {
-		return nil, fmt.Errorf("registry request: %w", err)
-	}
-	if !isManifestRequest(req, resp) {
-		return resp, nil
-	}
-	if resp.ContentLength > t.limit {
-		_ = resp.Body.Close()
-		return nil, badLayer(t.ref, fmt.Sprintf("manifest is %d bytes, over the %d byte limit", resp.ContentLength, t.limit), nil)
-	}
-	resp.Body = &manifestLimitReader{rc: resp.Body, limit: t.limit, ref: t.ref}
-	return resp, nil
-}
-
-func isManifestRequest(req *http.Request, resp *http.Response) bool {
-	if req != nil && req.URL != nil && strings.Contains(req.URL.Path, "/manifests/") {
-		return true
-	}
-	if resp != nil {
-		ct := strings.ToLower(resp.Header.Get("Content-Type"))
-		if strings.Contains(ct, "manifest") || strings.Contains(ct, "image.index") {
-			return true
-		}
-	}
-	return false
-}
-
-type manifestLimitReader struct {
-	rc    io.ReadCloser
-	read  int64
-	limit int64
-	ref   string
-}
-
-func (r *manifestLimitReader) Read(p []byte) (int, error) {
-	n, err := r.rc.Read(p)
-	r.read += int64(n)
-	if r.read > r.limit {
-		return 0, badLayer(r.ref, fmt.Sprintf("manifest exceeds %d bytes", r.limit), nil)
-	}
-	if err != nil {
-		return n, err //nolint:wrapcheck // preserves io.EOF for HTTP body readers
-	}
-	return n, nil
-}
-
-func (r *manifestLimitReader) Close() error {
-	if err := r.rc.Close(); err != nil {
-		return fmt.Errorf("close manifest body: %w", err)
-	}
-	return nil
 }
