@@ -66,7 +66,11 @@ func Purge(a api.PurgeArgs) (api.PurgeResult, error) {
 	if err != nil {
 		return api.PurgeResult{}, err
 	}
-	prevDrain, hadPrevDrain := readDrainMark()
+	prevDrain, hadPrevDrain, derr := readDrainMark()
+	if derr != nil {
+		unlock()
+		return api.PurgeResult{}, unreadableDrainError(derr)
+	}
 	if err := writeDrainMark(DrainReasonPurge); err != nil {
 		unlock()
 		return api.PurgeResult{}, fmt.Errorf("write purge drain mark: %w", err)

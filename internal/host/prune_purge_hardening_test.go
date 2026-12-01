@@ -194,9 +194,9 @@ func TestPurgePreservesPriorDrainLockOwnAccountAndKeptWorktrees(t *testing.T) {
 	if _, err := Purge(api.PurgeArgs{}); err == nil {
 		t.Fatal("expected Purge to abort on uninspectable microVM repo")
 	}
-	gotDrain, ok := readDrainMark()
-	if !ok || gotDrain.Reason != "reboot" {
-		t.Fatalf("drain mark after purge abort = (%+v, %v), want reboot preserved", gotDrain, ok)
+	gotDrain, ok, err := readDrainMark()
+	if err != nil || !ok || gotDrain.Reason != "reboot" {
+		t.Fatalf("drain mark after purge abort = (%+v, %v, %v), want reboot preserved", gotDrain, ok, err)
 	}
 	_ = os.RemoveAll(paths.SessionDir(vmID))
 
