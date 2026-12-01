@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -28,28 +27,16 @@ func isMicroVMDriver(driver string) bool {
 }
 
 func microVMInitArgs(w *host.WallRecord) []string {
-	args := []string{"wall-init"}
 	if w == nil {
-		return args
+		return microvm.InitArgs(microvm.InitOptions{})
 	}
-	if w.System == "keep" {
-		args = append(args, "--keep-system")
-	}
-	if w.Sudo {
-		args = append(args, "--sudo")
-	}
-	if w.Docker {
-		args = append(args, "--docker")
-	}
-	// Pass flag values as separate tokens without '=' because the Linux kernel
-	// routes any cmdline token containing '=' into init's envp instead of argv.
-	if w.GuestHome != "" && w.GuestHome != api.DefaultGuestHome {
-		args = append(args, "--guest-home-b64", base64.RawURLEncoding.EncodeToString([]byte(w.GuestHome)))
-	}
-	if w.WorkspaceGuest != "" && w.WorkspaceGuest != "/work" {
-		args = append(args, "--workspace-b64", base64.RawURLEncoding.EncodeToString([]byte(w.WorkspaceGuest)))
-	}
-	return args
+	return microvm.InitArgs(microvm.InitOptions{
+		KeepSystem:     w.System == "keep",
+		Sudo:           w.Sudo,
+		Docker:         w.Docker,
+		GuestHome:      w.GuestHome,
+		WorkspaceGuest: w.WorkspaceGuest,
+	})
 }
 
 // logBootTimings records per-phase start timings to the supervisor log

@@ -1,12 +1,10 @@
 package main
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
@@ -15,23 +13,13 @@ import (
 )
 
 func slotInitArgs(req startRequest) []string {
-	args := []string{"wall-init"}
-	if req.KeepSystem {
-		args = append(args, "--keep-system")
-	}
-	if req.Sudo {
-		args = append(args, "--sudo")
-	}
-	if req.Docker {
-		args = append(args, "--docker")
-	}
-	if req.GuestHome != "" && req.GuestHome != api.DefaultGuestHome {
-		args = append(args, "--guest-home-b64", base64.RawURLEncoding.EncodeToString([]byte(req.GuestHome)))
-	}
-	if req.WorkspaceGuest != "" && req.WorkspaceGuest != "/work" {
-		args = append(args, "--workspace-b64", base64.RawURLEncoding.EncodeToString([]byte(req.WorkspaceGuest)))
-	}
-	return args
+	return microvm.InitArgs(microvm.InitOptions{
+		KeepSystem:     req.KeepSystem,
+		Sudo:           req.Sudo,
+		Docker:         req.Docker,
+		GuestHome:      req.GuestHome,
+		WorkspaceGuest: req.WorkspaceGuest,
+	})
 }
 
 // buildFixedVMMJail builds the fixed-template VMM jail.Spec and optional config

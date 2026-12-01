@@ -1,12 +1,48 @@
 package microvm
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
+
+// InitOptions describes the guest wall-init boot flags shared between direct
+// microVM supervisors and the root-owned separate-account slot launcher.
+type InitOptions struct {
+	KeepSystem     bool
+	Sudo           bool
+	Docker         bool
+	GuestHome      string
+	WorkspaceGuest string
+}
+
+// InitArgs returns the guest kernel command-line arguments passed after `--`
+// to wall-init. Flag values are passed as separate tokens without '=' because
+// the Linux kernel routes any cmdline token containing '=' into init's envp.
+func InitArgs(opts InitOptions) []string {
+	args := []string{"wall-init"}
+	if opts.KeepSystem {
+		args = append(args, "--keep-system")
+	}
+	if opts.Sudo {
+		args = append(args, "--sudo")
+	}
+	if opts.Docker {
+		args = append(args, "--docker")
+	}
+	if opts.GuestHome != "" && opts.GuestHome != api.DefaultGuestHome {
+		args = append(args, "--guest-home-b64", base64.RawURLEncoding.EncodeToString([]byte(opts.GuestHome)))
+	}
+	if opts.WorkspaceGuest != "" && opts.WorkspaceGuest != "/work" {
+		args = append(args, "--workspace-b64", base64.RawURLEncoding.EncodeToString([]byte(opts.WorkspaceGuest)))
+	}
+	return args
+}
 
 // ZeroSaltHex is the 32-zero-byte dm-verity salt shared by the tools image and
 // user images (isolation spec 20.1, 20.2, 20.3).
