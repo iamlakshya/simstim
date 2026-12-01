@@ -92,7 +92,7 @@ func (p *preparedLaunch) buildJailSpec(vmmArgv []string, opts SandboxOptions) ja
 	js.BwrapPath = opts.BwrapPath
 	js.ExecHelper = opts.ExecHelper
 	js.Files = p.files
-	if p.useJailRule && opts.ExecHelper != "" {
+	if p.useJailRule {
 		js.Rules = append(js.Rules, jail.PathRule{Path: "/dev/kvm", Write: true, IoctlDev: true})
 		for _, rw := range []string{p.cfg.APISocket, p.cfg.VsockSocket, p.cfg.SessionDiskPath} {
 			if rw != "" {

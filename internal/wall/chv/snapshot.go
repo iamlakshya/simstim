@@ -36,7 +36,7 @@ func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 	// Best-effort: punch filesystem holes over 4 KiB all-zero runs in
 	// memory-ranges so paused snapshots and copy-on-write restores use disk
 	// space proportional to live guest RAM rather than full configured size.
-	_ = punchZeroHoles(filepath.Join(destDir, "memory-ranges"))
+	_ = punchZeroHoles(ctx, filepath.Join(destDir, "memory-ranges"))
 	return nil
 }
 

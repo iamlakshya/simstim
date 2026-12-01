@@ -12,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
@@ -166,11 +167,16 @@ func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map
 		tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		out, err := d.RunCmd(tctx, vmmPath, "--version")
 		cancel()
-		if err == nil {
-			if parsed := parseFirecrackerVersion(string(out)); parsed != "" {
-				ver = parsed
-			}
+		if err != nil {
+			facts["vmm_runnable"] = "false"
+			return "", fmt.Errorf("firecracker --version failed: %w", err)
 		}
+		parsed := parseFirecrackerVersion(string(out))
+		if parsed == "" {
+			facts["vmm_runnable"] = "false"
+			return "", fmt.Errorf("firecracker --version output %q could not be parsed", strings.TrimSpace(string(out)))
+		}
+		ver = parsed
 	}
 	facts["vmm_version"] = ver
 	if err := CheckVersionFloor(ver); err != nil {
@@ -189,7 +195,7 @@ func parseFirecrackerVersion(out string) string {
 		}
 		if len(fields) == 1 {
 			cand := strings.TrimPrefix(fields[0], "v")
-			if _, _, _, ok := parseSemver(cand); ok {
+			if _, err := launch.ParseSemver(cand); err == nil {
 				return cand
 			}
 		}

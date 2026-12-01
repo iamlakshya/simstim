@@ -188,4 +188,40 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 			t.Fatalf("Lima arm64 probe = %+v", p)
 		}
 	})
+
+	t.Run("fails closed when cloud-hypervisor --version errors or outputs garbage", func(t *testing.T) {
+		rp := RuntimePathsIn("/opt/runtime")
+		baseDeps := func(runFn func(context.Context, string, ...string) ([]byte, error)) ProbeDeps {
+			return ProbeDeps{
+				GOOS:          "linux",
+				GOARCH:        "amd64",
+				KernelRelease: func() string { return "6.12.118+deb13-cloud-amd64" },
+				Stat: func(path string) (os.FileInfo, error) {
+					switch path {
+					case microvm.DevKVMPath, "/sbin/mkfs.ext4", rp.VMM, rp.CHRemote, rp.Kernel:
+						return fakeReg, nil
+					default:
+						return nil, os.ErrNotExist
+					}
+				},
+				CheckKVMRW:   func(string) error { return nil },
+				LookPath:     func(string) (string, error) { return "", os.ErrNotExist },
+				RuntimePaths: func() RuntimePaths { return rp },
+				VerifySHA256: func(string, string) error { return nil },
+				RunCmd:       runFn,
+			}
+		}
+		pErr := ProbeWith(ctx, baseDeps(func(context.Context, string, ...string) ([]byte, error) {
+			return nil, errors.New("exec format error")
+		}))
+		if pErr.OK || !strings.Contains(pErr.Reason, "--version") {
+			t.Fatalf("probe on --version error = %+v, want failure", pErr)
+		}
+		pGarbage := ProbeWith(ctx, baseDeps(func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("not a valid banner output\n"), nil
+		}))
+		if pGarbage.OK || !strings.Contains(pGarbage.Reason, "--version") {
+			t.Fatalf("probe on garbage --version = %+v, want failure", pGarbage)
+		}
+	})
 }

@@ -14,11 +14,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -71,55 +70,20 @@ func RuntimePathsIn(dir string) RuntimePaths {
 	}
 }
 
-// CheckVersionFloor verifies that ver is a valid Firecracker version at or
-// above AdvisoryFloor (1.17.0, spec 21.5 / CVE-2026-122192).
+// CheckVersionFloor verifies that ver is a valid semantic Firecracker version
+// at or above AdvisoryFloor (1.17.0, spec 21.5 / CVE-2026-122192). Prerelease
+// versions of the floor (for example 1.17.0-rc1) sort below 1.17.0 and are
+// refused per SemVer 2.0.0.
 func CheckVersionFloor(ver string) error {
-	maj, minVal, patch, ok := parseSemver(ver)
-	if !ok {
+	norm := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	cmp, err := launch.CompareSemver(norm, AdvisoryFloor)
+	if err != nil {
 		return fmt.Errorf("firecracker version %q could not be parsed (minimum is %s). Try: reinstall Firecracker %s or later", ver, AdvisoryFloor, PinnedVMMVersion)
 	}
-	fmaj, fmin, fpatch, _ := parseSemver(AdvisoryFloor)
-	if maj < fmaj || (maj == fmaj && minVal < fmin) || (maj == fmaj && minVal == fmin && patch < fpatch) {
+	if cmp < 0 {
 		return fmt.Errorf("firecracker %s is below the minimum allowed version %s (CVE-2026-122192 and 1.16 end of support). Try: upgrade to Firecracker %s or later", ver, AdvisoryFloor, PinnedVMMVersion)
 	}
 	return nil
-}
-
-// ValidateManifestItem checks that a Firecracker entry in release-manifest.json
-// satisfies the 1.17.0 version floor (spec 21.5).
-func ValidateManifestItem(it supply.Item) error {
-	if !strings.EqualFold(it.Name, DriverName) {
-		return nil
-	}
-	return CheckVersionFloor(it.Version)
-}
-
-func parseSemver(raw string) (major, minor, patch int, ok bool) {
-	s := strings.TrimSpace(raw)
-	s = strings.TrimPrefix(s, "v")
-	if i := strings.IndexAny(s, "-+ \t"); i >= 0 {
-		s = s[:i]
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) < 2 || len(parts) > 3 {
-		return 0, 0, 0, false
-	}
-	maj, err := strconv.Atoi(parts[0])
-	if err != nil || maj < 0 {
-		return 0, 0, 0, false
-	}
-	minVal, err := strconv.Atoi(parts[1])
-	if err != nil || minVal < 0 {
-		return 0, 0, 0, false
-	}
-	p := 0
-	if len(parts) == 3 {
-		p, err = strconv.Atoi(parts[2])
-		if err != nil || p < 0 {
-			return 0, 0, 0, false
-		}
-	}
-	return maj, minVal, p, true
 }
 
 // EnsureRuntime verifies or downloads the pinned Firecracker static binary and

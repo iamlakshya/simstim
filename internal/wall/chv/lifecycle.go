@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -25,10 +24,11 @@ type OpenedSandbox struct {
 	vsockSocket  string
 }
 
-// openSandbox implements Driver.Open(ctx, id).
-func openSandbox(ctx context.Context, id string) (wall.Sandbox, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("chv open: missing session ID. Try: pass a valid session ID")
+// openSandbox implements Driver.Open(ctx, sessionDir).
+func openSandbox(ctx context.Context, sessionDir string) (wall.Sandbox, error) {
+	id, err := microvm.SessionIDFromOpenArg(DriverName, sessionDir)
+	if err != nil {
+		return nil, err
 	}
 	apiSock := paths.VMMSocket(id)
 	vsockSock := paths.VsockSocket(id)
@@ -75,7 +75,8 @@ func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 	return o.killCtx(ctx)
 }
 
-// Kill asks Cloud Hypervisor to shut down immediately via ch-remote shutdown.
+// Kill asks Cloud Hypervisor to exit immediately via ch-remote shutdown-vmm
+// and waits boundedly for the API socket to stop answering.
 func (o *OpenedSandbox) Kill() error {
 	return o.killCtx(context.Background())
 }
@@ -83,7 +84,15 @@ func (o *OpenedSandbox) Kill() error {
 func (o *OpenedSandbox) killCtx(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	_ = Shutdown(ctx, o.chRemotePath, o.apiSocket)
+	if err := ShutdownVMM(ctx, o.chRemotePath, o.apiSocket); err != nil {
+		return err
+	}
+	for o.running(ctx) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("microvm %s still running after ch-remote shutdown-vmm: %w. Try: stop the session supervisor or terminate the VMM process", o.id, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	return nil
 }
 

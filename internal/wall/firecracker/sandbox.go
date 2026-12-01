@@ -14,9 +14,17 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
+
+// openVerifiedFile verifies a runtime file from the host store via fs-verity or
+// a sealed memfd copy. Tests replace it to inject fs-verity/memfd behavior.
+var openVerifiedFile = supply.OpenVerified
+
+// openReadOnlyFile opens a read-only disk image via os.Root + O_NOFOLLOW.
+var openReadOnlyFile = supply.OpenReadOnlyNoFollow
 
 // Driver implements wall.Driver for Firecracker microvms (level microvm).
 type Driver struct{}
@@ -34,11 +42,30 @@ func (Driver) Probe(ctx context.Context) wall.Probe {
 
 // Prepare creates a Firecracker sandbox handle from spec using the default
 // pinned runtime store and MMIO transport (never --enable-pci).
-func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
+func (Driver) Prepare(ctx context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	if spec.ID == "" {
 		return nil, errors.New("firecracker prepare: missing session ID. Try: pass a valid wall.Spec")
 	}
-	rp := DefaultRuntimePaths()
+	b, err := ResolveRuntimeBundle("")
+	if err != nil {
+		return nil, err
+	}
+	if b.Tools.Path == "" || b.Tools.RootHash == "" || b.Tools.DataBlocks == 0 {
+		helper := spec.Helper
+		if helper == "" {
+			helper, err = os.Executable()
+			if err != nil {
+				return nil, fmt.Errorf("firecracker prepare: locate host helper for tools image: %w. Try: pass wall.Spec.Helper", err)
+			}
+		}
+		rec, err := microvm.EnsureToolsImageForHelper(ctx, helper, microvm.ToolsBuildOptions{
+			AllowExt4Fallback: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		b.Tools = rec.DiskVerity()
+	}
 	cpus := spec.CPUs
 	if cpus <= 0 {
 		cpus = 2
@@ -52,26 +79,38 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		diskMax = microvm.DefaultSessionDiskBytes
 	}
 	cfg := VMConfig{
-		VMMPath:         rp.VMM,
+		VMMPath:         b.VMM,
 		ConfigPath:      ConfigPath(spec.ID),
 		APISocket:       paths.VMMSocket(spec.ID),
 		VsockSocket:     paths.VsockSocket(spec.ID),
-		KernelPath:      rp.Kernel,
+		KernelPath:      b.Kernel,
 		CPUs:            cpus,
 		MemoryBytes:     mem,
+		Tools:           b.Tools,
 		SessionDiskPath: paths.SessionDisk(spec.ID),
 		Transport:       TransportMMIO,
+		VMMVerify:       b.VMMVerify,
+		KernelVerify:    b.KernelVerify,
+		PassDiskFDs:     true,
 	}
 	if spec.Image != nil && spec.Image.Path != "" {
 		cfg.Image = &microvm.DiskVerity{
 			Path:          spec.Image.Path,
 			RootHash:      spec.Image.RootHash,
+			DataBlocks:    spec.Image.DataBlocks,
 			HasSuperblock: true,
 		}
+	}
+	if _, err := BuildVmmConfig(cfg); err != nil {
+		return nil, err
+	}
+	if _, err := BuildArgv(cfg); err != nil {
+		return nil, err
 	}
 	return NewSandbox(SandboxOptions{
 		Config:           cfg,
 		SessionDiskBytes: diskMax,
+		ExecHelper:       spec.Helper,
 	}), nil
 }
 
@@ -87,6 +126,7 @@ type SandboxOptions struct {
 	SessionDiskBytes int64
 	MkfsExt4Path     string
 	BwrapPath        string // optional bubblewrap path override
+	ExecHelper       string // optional host helper path for jail-exec Landlock rules inside bwrap
 	DisableJail      bool   // disables internal/jail confinement (unit tests with fake VMM scripts only)
 	AllowPCI         bool   // must stay false for the firecracker driver; reserved for P6.4 nitro
 	BootTimeout      time.Duration
@@ -106,6 +146,8 @@ type Sandbox struct {
 	mu         sync.Mutex
 	started    bool
 	vsockReply string
+	vmmMode    supply.VerifyMode
+	kernelMode supply.VerifyMode
 }
 
 // NewSandbox builds a Firecracker wall.Sandbox from opts.
@@ -151,7 +193,32 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, errors.New("firecracker start: VMMPath is empty. Try: install Firecracker v" + PinnedVMMVersion)
 	}
 	restoring := cfg.RestoreDir != ""
-	vmmArgv, err := s.prepareStartFiles(ctx, cfg, restoring)
+	prep, err := microvm.PrepareVerifiedLaunch(microvm.VerifyLaunchInput{
+		VMMPath:        cfg.VMMPath,
+		VMMVerify:      cfg.VMMVerify,
+		KernelPath:     cfg.KernelPath,
+		KernelVerify:   cfg.KernelVerify,
+		RestoreDir:     cfg.RestoreDir,
+		PassDiskFDs:    cfg.PassDiskFDs,
+		Tools:          cfg.Tools,
+		Image:          cfg.Image,
+		AgentsDiskPath: cfg.AgentsDiskPath,
+		OpenVerified:   openVerifiedFile,
+		OpenReadOnly:   openReadOnlyFile,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer prep.Close()
+
+	launchCfg := cfg
+	launchCfg.VMMPath = prep.VMMPath
+	launchCfg.KernelPath = prep.KernelPath
+	launchCfg.Tools = prep.Tools
+	launchCfg.Image = prep.Image
+	launchCfg.AgentsDiskPath = prep.AgentsDiskPath
+
+	vmmArgv, err := s.prepareStartFiles(ctx, launchCfg, restoring)
 	if err != nil {
 		return nil, err
 	}
@@ -160,29 +227,34 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 	var cmd *exec.Cmd
 	jailed := !s.opts.DisableJail
 	if jailed {
-		js := VMMJailSpec(cfg, cfg.VMMPath, vmmArgv)
-		js.BwrapPath = s.opts.BwrapPath
+		js := buildVerifiedJailSpec(launchCfg, prep, vmmArgv, s.opts)
 		cmd, err = jailCommand(context.WithoutCancel(ctx), js)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox_boot: prepare VMM jail: %w", err)
 		}
 	} else {
-		cmd = exec.CommandContext(context.WithoutCancel(ctx), cfg.VMMPath, vmmArgv...)
+		cmd = exec.CommandContext(context.WithoutCancel(ctx), launchCfg.VMMPath, vmmArgv...)
+		cmd.ExtraFiles = prep.Files
 	}
 	cmd.Stderr = stderr
-	if cfg.SerialConsole {
+	if launchCfg.SerialConsole {
 		cmd.Stdout = stderr
 	}
 	microvm.SetProcessGroup(cmd)
 
 	startErr := cmd.Start()
 	if jailed {
-		jail.CloseInternalFiles(cmd, 0)
+		jail.CloseInternalFiles(cmd, len(prep.Files))
 	}
+	prep.Close()
 	if startErr != nil {
 		return nil, fmt.Errorf("sandbox_boot: start Firecracker: %w. Try: run host doctor to check /dev/kvm and the VMM binary", startErr)
 	}
 
+	s.mu.Lock()
+	s.vmmMode = prep.VMMMode
+	s.kernelMode = prep.KernelMode
+	s.mu.Unlock()
 	s.proc.Attach(cmd, stderr)
 
 	bootCtx, cancel := context.WithTimeout(ctx, s.opts.BootTimeout)
@@ -315,4 +387,34 @@ func (s *Sandbox) VsockReply() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.vsockReply
+}
+
+// VerifyModes reports which P4.2 verification modes backed the VMM and guest
+// kernel descriptors on the last Start (fsverity or memfd).
+func (s *Sandbox) VerifyModes() (vmmMode, kernelMode supply.VerifyMode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vmmMode, s.kernelMode
+}
+
+func buildVerifiedJailSpec(cfg VMConfig, prep *microvm.PreparedLaunch, vmmArgv []string, opts SandboxOptions) jail.Spec {
+	js := VMMJailSpec(cfg, cfg.VMMPath, vmmArgv)
+	js.BwrapPath = opts.BwrapPath
+	js.ExecHelper = opts.ExecHelper
+	js.Files = prep.Files
+	if prep.UseJailRule {
+		js.Rules = append(js.Rules, jail.PathRule{Path: "/dev/kvm", Write: true, IoctlDev: true})
+		if cfg.RestoreDir == "" && cfg.ConfigPath != "" {
+			js.Rules = append(js.Rules, jail.PathRule{Path: cfg.ConfigPath})
+		}
+		for _, rw := range []string{cfg.APISocket, cfg.VsockSocket, cfg.SessionDiskPath} {
+			if rw != "" {
+				js.Rules = append(js.Rules, jail.PathRule{Path: filepath.Dir(rw), Write: true})
+			}
+		}
+		if cfg.RestoreDir != "" {
+			js.Rules = append(js.Rules, jail.PathRule{Path: cfg.RestoreDir, Write: true})
+		}
+	}
+	return js
 }

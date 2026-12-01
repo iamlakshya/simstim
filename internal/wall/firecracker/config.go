@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
@@ -41,13 +42,16 @@ type VMConfig struct {
 	CPUs            int
 	MemoryBytes     int64
 	Tools           microvm.DiskVerity
-	Image           *microvm.DiskVerity // nil only for tools-only self-test boot
-	AgentsDiskPath  string              // optional read-only EROFS/ext4 agents disk
-	SessionDiskPath string              // optional writable ext4 session disk
-	SerialConsole   bool                // false in normal sessions; true only for boot self-test
-	InitArgs        []string            // defaults to ["wall-init"]
-	Transport       Transport           // defaults to TransportMMIO; firecracker driver forbids TransportPCI
-	RestoreDir      string              // when set, restore VM memory and state from this snapshot directory (DX 17)
+	Image           *microvm.DiskVerity  // nil only for tools-only self-test boot
+	AgentsDiskPath  string               // optional read-only EROFS/ext4 agents disk
+	SessionDiskPath string               // optional writable ext4 session disk
+	SerialConsole   bool                 // false in normal sessions; true only for boot self-test
+	InitArgs        []string             // defaults to ["wall-init"]
+	Transport       Transport            // defaults to TransportMMIO; firecracker driver forbids TransportPCI
+	VMMVerify       *supply.VerifiedSpec // optional P4.2 execution-time digest check for Firecracker binary
+	KernelVerify    *supply.VerifiedSpec // optional P4.2 execution-time digest check for guest kernel
+	PassDiskFDs     bool                 // pass read-only disk images via /proc/self/fd/N
+	RestoreDir      string               // when set, restore VM memory and state from this snapshot directory (DX 17)
 }
 
 // VmmConfig is Firecracker's single-file --config-file JSON layout (v1.18.0).

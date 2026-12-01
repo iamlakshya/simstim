@@ -189,12 +189,3 @@ func VMMJailSpec(cfg VMConfig, vmmBin string, vmmArgv []string) jail.Spec {
 	argv = append(argv, vmmArgv...)
 	return jail.VMMSpec(argv, roPaths, rwDirs)
 }
-
-// WrapBwrap wraps vmmBin and vmmArgv in bubblewrap confinement arguments.
-func WrapBwrap(cfg VMConfig, vmmBin string, vmmArgv []string) []string {
-	args, err := jail.BuildBwrapArgs(VMMJailSpec(cfg, vmmBin, vmmArgv))
-	if err != nil {
-		return nil
-	}
-	return args
-}

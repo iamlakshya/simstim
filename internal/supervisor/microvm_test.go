@@ -336,11 +336,28 @@ func TestApplyStartRequestRuntimePinsOverridesBundle(t *testing.T) {
 		{Kind: "tools", Name: "tools", Arch: "amd64", SHA256: strings.Repeat("7", 64), Size: 999},
 	}
 
-	gotVMM, gotKern := applyStartRequestRuntimePins(assets, "amd64", "box", baseVMM, baseKern)
+	gotVMM, gotKern := applyStartRequestRuntimePins(chv.DriverName, assets, "amd64", "box", baseVMM, baseKern)
 	if gotVMM == nil || gotVMM.SHA256 != wantVMMSHA || gotVMM.FSVerity != wantVMMFSV || gotVMM.Size != 7709448 || gotVMM.HostName != "box" {
 		t.Fatalf("gotVMM = %+v, want client override", gotVMM)
 	}
 	if gotKern == nil || gotKern.SHA256 != wantKernSHA || gotKern.FSVerity != wantKernFSV || gotKern.Size != 40868128 || gotKern.HostName != "box" {
 		t.Fatalf("gotKern = %+v, want client override", gotKern)
+	}
+
+	// Firecracker driver matches firecracker VMM assets (not cloud-hypervisor).
+	wantFCVMM := strings.Repeat("5", 64)
+	fcAssets := append(append([]api.RuntimeAsset(nil), assets...), api.RuntimeAsset{
+		Kind:   "vmm",
+		Name:   "firecracker",
+		Arch:   "amd64",
+		SHA256: wantFCVMM,
+		Size:   3145728,
+	})
+	gotFCVMM, gotFCKern := applyStartRequestRuntimePins(firecracker.DriverName, fcAssets, "amd64", "fcbox", baseVMM, baseKern)
+	if gotFCVMM == nil || gotFCVMM.SHA256 != wantFCVMM || gotFCVMM.Size != 3145728 || gotFCVMM.HostName != "fcbox" {
+		t.Fatalf("gotFCVMM = %+v, want firecracker override", gotFCVMM)
+	}
+	if gotFCKern == nil || gotFCKern.SHA256 != wantKernSHA || gotFCKern.HostName != "fcbox" {
+		t.Fatalf("gotFCKern = %+v, want kernel override", gotFCKern)
 	}
 }

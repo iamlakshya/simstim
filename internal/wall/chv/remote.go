@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	remoteTimeout   = 5 * time.Second
-	snapshotTimeout = 60 * time.Second
+	remoteTimeout          = 5 * time.Second
+	snapshotTimeout        = 60 * time.Second
+	maxCHRemoteStdoutBytes = 64 << 10
+	maxCHRemoteStderrBytes = 16 << 10
 )
 
 // VMInfo is the subset of `ch-remote info` JSON we read (spec 20.3).
@@ -98,19 +100,44 @@ func runCHRemoteTimeout(ctx context.Context, timeout time.Duration, chRemoteBin,
 	argv = append(argv, "--api-socket", apiSocket)
 	argv = append(argv, subargs...)
 	cmd := exec.CommandContext(tctx, chRemoteBin, argv...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{limit: maxCHRemoteStdoutBytes}
+	stderr := microvm.NewTailBuffer(maxCHRemoteStderrBytes)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	subcmd := subargs[0]
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())
 		if detail == "" {
-			detail = strings.TrimSpace(stdout.String())
+			detail = strings.TrimSpace(stdout.buf.String())
 		}
-		subcmd := subargs[0]
 		if detail != "" {
 			return nil, fmt.Errorf("ch-remote %s (%s): %w. Try: check the session's supervisor log", subcmd, detail, err)
 		}
 		return nil, fmt.Errorf("ch-remote %s: %w. Try: check the session's supervisor log", subcmd, err)
 	}
-	return stdout.Bytes(), nil
+	if stdout.overflow {
+		return nil, fmt.Errorf("ch-remote %s output exceeded %d-byte cap. Try: check the Cloud Hypervisor VMM state", subcmd, maxCHRemoteStdoutBytes)
+	}
+	return stdout.buf.Bytes(), nil
+}
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+			b.overflow = true
+		}
+	} else if len(p) > 0 {
+		b.overflow = true
+	}
+	return len(p), nil
 }

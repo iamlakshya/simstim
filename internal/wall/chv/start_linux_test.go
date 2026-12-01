@@ -419,6 +419,13 @@ func TestPrepareLaunchMemfdKernelLayersJailRules(t *testing.T) {
 	if len(js.Rules) == 0 {
 		t.Fatal("expected explicit jail.Spec.Rules when ExecHelper is set on memfd kernel path")
 	}
+
+	// Agy #3: explicit Landlock rules must also be layered when ExecHelper is empty
+	// (internal/jail resolves os.Executable() automatically).
+	jsNoHelper := prep.buildJailSpec(argv, SandboxOptions{})
+	if len(jsNoHelper.Rules) == 0 {
+		t.Fatal("expected explicit jail.Spec.Rules even when ExecHelper is empty on memfd kernel path")
+	}
 }
 
 // TestLiveP42VerifiedBoot runs a live Cloud Hypervisor v55.0 + Kata 6.18.62

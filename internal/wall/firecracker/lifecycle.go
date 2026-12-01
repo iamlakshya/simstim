@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -24,9 +23,10 @@ type OpenedSandbox struct {
 	configPath  string
 }
 
-func openSandbox(ctx context.Context, id string) (wall.Sandbox, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("firecracker open: missing session ID. Try: pass a valid session ID")
+func openSandbox(ctx context.Context, sessionDir string) (wall.Sandbox, error) {
+	id, err := microvm.SessionIDFromOpenArg(DriverName, sessionDir)
+	if err != nil {
+		return nil, err
 	}
 	apiSock := paths.VMMSocket(id)
 	vsockSock := paths.VsockSocket(id)
@@ -52,12 +52,13 @@ func (o *OpenedSandbox) Start(context.Context) (net.Conn, error) {
 }
 
 // Stop sends SendCtrlAltDel through Firecracker's API socket and waits up to
-// grace for the VMM API socket to stop answering.
+// grace for the VMM API socket to stop answering. It returns an error if the
+// VMM is still answering after grace expires.
 func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 	if grace <= 0 {
 		grace = microvm.DefaultStopGrace
 	}
-	_ = o.client.SendCtrlAltDel(ctx)
+	cadErr := o.client.SendCtrlAltDel(ctx)
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
@@ -68,12 +69,20 @@ func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return nil
+	if !o.running(ctx) {
+		return nil
+	}
+	if cadErr != nil {
+		return fmt.Errorf("firecracker stop %s: SendCtrlAltDel failed (%w) and microvm is still running after %s. Try: stop the session supervisor or terminate the VMM process", o.id, cadErr, grace)
+	}
+	return fmt.Errorf("firecracker stop %s: microvm did not exit within %s after SendCtrlAltDel. Try: stop the session supervisor or terminate the VMM process", o.id, grace)
 }
 
-// Kill is a no-op fallback on an opened handle without a parent process PID;
-// Firecracker has no immediate-exit HTTP endpoint after start.
-func (o *OpenedSandbox) Kill() error { return nil }
+// Kill reports an explicit error on an opened handle because Firecracker has
+// no immediate-exit HTTP endpoint after start and OpenedSandbox owns no PID.
+func (o *OpenedSandbox) Kill() error {
+	return fmt.Errorf("firecracker kill %s: %w. Try: stop the session supervisor or terminate the VMM process", o.id, microvm.ErrOpenedKillUnsupported)
+}
 
 // Wait polls until the opened microvm's API socket stops answering.
 func (o *OpenedSandbox) Wait() wall.Exit {

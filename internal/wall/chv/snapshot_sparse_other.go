@@ -2,4 +2,6 @@
 
 package chv
 
-func punchZeroHoles(string) error { return nil }
+import "context"
+
+func punchZeroHoles(context.Context, string) error { return nil }

@@ -228,3 +228,16 @@ func TestSandboxJailsWhenBwrapPathEmpty(t *testing.T) {
 		t.Fatalf("got jail.Spec = %+v, want BwrapPath=\"\" ProfileVMM NetNone", gotSpec)
 	}
 }
+
+func TestRunCHRemoteCapsOversizedStdout(t *testing.T) {
+	dir := shortSockDir(t)
+	fakeRemote := filepath.Join(dir, "loud-ch-remote")
+	script := "#!/bin/sh\ndd if=/dev/zero bs=1024 count=128 2>/dev/null | tr '\\0' 'A'\n"
+	if err := os.WriteFile(fakeRemote, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runCHRemote(context.Background(), fakeRemote, filepath.Join(dir, "vm.vmm"), "info")
+	if err == nil || !strings.Contains(err.Error(), "cap") {
+		t.Fatalf("runCHRemote with 128 KiB stdout = %v, want cap error", err)
+	}
+}

@@ -237,6 +237,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 		if err != nil {
 			return nil, host.MemorySnapshotExpect{}, err
 		}
+		vmmVerify, kernelVerify := buildMicroVMVerifySpecs(firecracker.DriverName, bundle.VMMVerify, bundle.KernelVerify, m)
 		expect := host.MemorySnapshotExpect{
 			Driver:        firecracker.DriverName,
 			Runtime:       bundle.Label,
@@ -263,10 +264,14 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 					SessionDiskPath: paths.SessionDisk(id),
 					InitArgs:        initArgs,
 					Transport:       firecracker.TransportMMIO,
+					VMMVerify:       vmmVerify,
+					KernelVerify:    kernelVerify,
+					PassDiskFDs:     true,
 					RestoreDir:      restoreDir,
 				},
 				SessionDiskBytes: diskMax,
 				BwrapPath:        bwrapPath,
+				ExecHelper:       exe,
 				BootTimeout:      microvm.DefaultBootTimeout,
 			}),
 			vmmVersion:    firecracker.PinnedVMMVersion,
@@ -279,20 +284,7 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 	if err != nil {
 		return nil, host.MemorySnapshotExpect{}, err
 	}
-	var vmmVerify, kernelVerify *supply.VerifiedSpec
-	if bundle.VMMVerify != nil {
-		v := *bundle.VMMVerify
-		v.HostName = m.HostName
-		vmmVerify = &v
-	}
-	if bundle.KernelVerify != nil {
-		k := *bundle.KernelVerify
-		k.HostName = m.HostName
-		kernelVerify = &k
-	}
-	if m.Wall != nil && len(m.Wall.RuntimeAssets) > 0 {
-		vmmVerify, kernelVerify = applyStartRequestRuntimePins(m.Wall.RuntimeAssets, runtime.GOARCH, m.HostName, vmmVerify, kernelVerify)
-	}
+	vmmVerify, kernelVerify := buildMicroVMVerifySpecs(chv.DriverName, bundle.VMMVerify, bundle.KernelVerify, m)
 	expect := host.MemorySnapshotExpect{
 		Driver:        chv.DriverName,
 		Runtime:       bundle.Label,
@@ -383,15 +375,37 @@ func resolveMicroVMAgentsDisk(m *host.Manifest) string {
 	return ""
 }
 
+func buildMicroVMVerifySpecs(driver string, vmmBase, kernBase *supply.VerifiedSpec, m *host.Manifest) (vmmVerify, kernelVerify *supply.VerifiedSpec) {
+	if vmmBase != nil {
+		v := *vmmBase
+		v.HostName = m.HostName
+		vmmVerify = &v
+	}
+	if kernBase != nil {
+		k := *kernBase
+		k.HostName = m.HostName
+		kernelVerify = &k
+	}
+	if m.Wall != nil && len(m.Wall.RuntimeAssets) > 0 {
+		vmmVerify, kernelVerify = applyStartRequestRuntimePins(driver, m.Wall.RuntimeAssets, runtime.GOARCH, m.HostName, vmmVerify, kernelVerify)
+	}
+	return vmmVerify, kernelVerify
+}
+
 // applyStartRequestRuntimePins overrides the bundle's VMM and guest kernel
 // verification specs with any matching client-supplied runtime entries from
 // the start request (isolation spec 20.5).
 func applyStartRequestRuntimePins(
+	driver string,
 	assets []api.RuntimeAsset,
 	arch, hostName string,
 	vmmVerify, kernelVerify *supply.VerifiedSpec,
 ) (vmm, kernel *supply.VerifiedSpec) {
 	vmm, kernel = vmmVerify, kernelVerify
+	vmmPrefix := "cloud-hypervisor"
+	if driver == firecracker.DriverName {
+		vmmPrefix = firecracker.DriverName
+	}
 	for _, it := range assets {
 		if it.Arch != "" && it.Arch != arch {
 			continue
@@ -409,7 +423,7 @@ func applyStartRequestRuntimePins(
 		switch {
 		case it.Kind == "ch-remote" || strings.HasPrefix(it.Name, "ch-remote"):
 			continue
-		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, "cloud-hypervisor"))) || strings.HasPrefix(it.Name, "cloud-hypervisor"):
+		case (it.Kind == "vmm" && (it.Name == "" || strings.HasPrefix(it.Name, vmmPrefix))) || strings.HasPrefix(it.Name, vmmPrefix):
 			vmm = &supply.VerifiedSpec{
 				Name:     "VMM",
 				HostName: hostName,
@@ -417,7 +431,7 @@ func applyStartRequestRuntimePins(
 				FSVerity: fsvHex,
 				Size:     it.Size,
 			}
-		case it.Kind == "kernel" || strings.HasPrefix(it.Name, "vmlinux"):
+		case it.Kind == "kernel" || strings.HasPrefix(it.Name, "vmlinux") || strings.HasPrefix(it.Name, "Image"):
 			kernel = &supply.VerifiedSpec{
 				Name:     "guest kernel",
 				HostName: hostName,

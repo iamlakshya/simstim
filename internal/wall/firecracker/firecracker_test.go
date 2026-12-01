@@ -28,6 +28,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
@@ -210,19 +211,10 @@ func TestVersionFloorAndManifestRefusal(t *testing.T) {
 			t.Errorf("CheckVersionFloor(%q) unexpectedly failed: %v", okVer, err)
 		}
 	}
-	for _, badVer := range []string{"1.16.1", "1.16.0", "1.15.2", "0.25.0", "", "not-a-version"} {
+	for _, badVer := range []string{"1.16.1", "1.16.0", "1.15.2", "0.25.0", "1.17.0-rc1", "1.17.0-alpha", "1.17.0-beta.1", "", "not-a-version"} {
 		if err := CheckVersionFloor(badVer); err == nil || !strings.Contains(err.Error(), "Try:") {
 			t.Errorf("CheckVersionFloor(%q) = %v, want refusal with Try:", badVer, err)
 		}
-	}
-	if err := ValidateManifestItem(supply.Item{Kind: "vmm", Name: "firecracker", Version: "1.16.1"}); err == nil {
-		t.Fatal("ValidateManifestItem accepted firecracker 1.16.1 (< 1.17.0)")
-	}
-	if err := ValidateManifestItem(supply.Item{Kind: "vmm", Name: "firecracker", Version: "1.18.0"}); err != nil {
-		t.Fatalf("ValidateManifestItem rejected firecracker 1.18.0: %v", err)
-	}
-	if err := ValidateManifestItem(supply.Item{Kind: "vmm", Name: "cloud-hypervisor", Version: "55.0"}); err != nil {
-		t.Fatalf("ValidateManifestItem rejected non-firecracker item: %v", err)
 	}
 }
 
@@ -275,6 +267,18 @@ func TestProbeWithKernelsKVMAndVersionFloor(t *testing.T) {
 	pOld := ProbeWith(ctx, makeDeps("6.1.120", "Firecracker v1.16.1\n"))
 	if pOld.OK || !strings.Contains(pOld.Reason, "1.17.0") {
 		t.Fatalf("ProbeWith(1.16.1) = %+v, want refusal citing 1.17.0", pOld)
+	}
+
+	// Refuse when firecracker --version fails or returns unparseable output.
+	dExecErr := makeDeps("6.1.120", "")
+	dExecErr.RunCmd = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("exec format error")
+	}
+	if p := ProbeWith(ctx, dExecErr); p.OK || !strings.Contains(p.Reason, "--version") {
+		t.Fatalf("ProbeWith(--version error) = %+v, want failure", p)
+	}
+	if p := ProbeWith(ctx, makeDeps("6.1.120", "unexpected garbage output\n")); p.OK || !strings.Contains(p.Reason, "--version") {
+		t.Fatalf("ProbeWith(garbage --version) = %+v, want failure", p)
 	}
 
 	// Non-Linux rejected.
@@ -421,6 +425,99 @@ func TestClientGetInstanceInfoAndSendCtrlAltDel(t *testing.T) {
 	}
 	if cadCalls.Load() != 1 {
 		t.Fatalf("SendCtrlAltDel calls = %d, want 1", cadCalls.Load())
+	}
+}
+
+func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
+	tmp := testhome.TempDir(t, "fcopen")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	id := "fcopen1"
+	apiSock := paths.VMMSocket(id)
+	if err := os.MkdirAll(filepath.Dir(apiSock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", apiSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/":
+				_, _ = io.WriteString(w, `{"id":"fcopen1","state":"Running","vmm_version":"1.18.0"}`)
+			case r.Method == http.MethodPut && r.URL.Path == "/actions":
+				// Acknowledge Ctrl+Alt+Del without actually exiting so Stop hits grace expiry.
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	ctx := context.Background()
+	sb, err := (Driver{}).Open(ctx, paths.SessionDir(id))
+	if err != nil {
+		t.Fatalf("Driver.Open(sessionDir): %v", err)
+	}
+	if err := sb.Stop(ctx, 150*time.Millisecond); err == nil {
+		t.Fatal("OpenedSandbox.Stop returned nil even though microvm kept answering after grace")
+	}
+	if err := sb.Kill(); !errors.Is(err, microvm.ErrOpenedKillUnsupported) {
+		t.Fatalf("OpenedSandbox.Kill = %v, want ErrOpenedKillUnsupported", err)
+	}
+}
+
+func TestDriverPrepareErrorsWhenRuntimeMissingAndCarriesDataBlocks(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+
+	if _, err := (Driver{}).Prepare(context.Background(), wall.Spec{ID: "fcprep1"}); err == nil {
+		t.Fatal("Driver.Prepare succeeded when firecracker runtime is not installed")
+	}
+
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	helper := filepath.Join(tmp, "fake-helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := (Driver{}).Prepare(context.Background(), wall.Spec{
+		ID:     "fcprep2",
+		Helper: helper,
+		Image: &wall.ImageRef{
+			Path:       filepath.Join(tmp, "rootfs.img"),
+			RootHash:   strings.Repeat("b", 64),
+			DataBlocks: 512,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Driver.Prepare: %v", err)
+	}
+	fcSB, ok := sb.(*Sandbox)
+	if !ok {
+		t.Fatalf("expected *Sandbox, got %T", sb)
+	}
+	if fcSB.opts.Config.Image == nil || fcSB.opts.Config.Image.DataBlocks != 512 {
+		t.Fatalf("prepared Image = %+v, want DataBlocks=512", fcSB.opts.Config.Image)
+	}
+	if _, err := MarshalVmmConfig(fcSB.opts.Config); err != nil {
+		t.Fatalf("MarshalVmmConfig on prepared config: %v", err)
 	}
 }
 

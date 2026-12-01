@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
@@ -116,5 +117,145 @@ exit 1
 	}
 	if _, err := os.Stat(diskPath); err != nil {
 		t.Errorf("session disk %s was removed by Destroy; stop/destroy must preserve it: %v", diskPath, err)
+	}
+}
+
+func TestDriverOpenAcceptsSessionDirAndKillUsesShutdownVMM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake ch-remote requires unix")
+	}
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	if err := os.MkdirAll(filepath.Join(tmp, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logPath := filepath.Join(tmp, "remote.log")
+	failFlag := filepath.Join(tmp, "fail-kill")
+	fakeRemote := `#!/bin/sh
+echo "$*" >> ` + logPath + `
+sock=""
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --api-socket) sock="$2"; shift 2;;
+    *) cmd="$1"; shift;;
+  esac
+done
+case "$cmd" in
+  info)
+    if [ -e "$sock" ]; then
+      echo '{"state":"Running"}'
+      exit 0
+    fi
+    exit 1
+    ;;
+  shutdown-vmm)
+    if [ -e ` + failFlag + ` ]; then
+      echo "shutdown-vmm failed" >&2
+      exit 1
+    fi
+    rm -f "$sock"
+    exit 0
+    ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(rp.CHRemote, []byte(fakeRemote), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	id := "openpath1"
+	apiSock := paths.VMMSocket(id)
+	if err := os.MkdirAll(filepath.Dir(apiSock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(apiSock, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Passing full paths.SessionDir(id) must work per wall.Driver.Open contract.
+	sb, err := (Driver{}).Open(context.Background(), paths.SessionDir(id))
+	if err != nil {
+		t.Fatalf("Driver.Open(sessionDir): %v", err)
+	}
+
+	// When shutdown-vmm fails, Kill must return an error rather than swallowing it.
+	if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sb.Kill(); err == nil {
+		t.Fatal("OpenedSandbox.Kill succeeded even though ch-remote shutdown-vmm failed")
+	}
+
+	// Clearing failFlag lets shutdown-vmm succeed and remove the socket.
+	_ = os.Remove(failFlag)
+	if err := sb.Kill(); err != nil {
+		t.Fatalf("OpenedSandbox.Kill: %v", err)
+	}
+	calls, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(calls), " shutdown-vmm") {
+		t.Fatalf("expected OpenedSandbox.Kill to invoke shutdown-vmm, log:\n%s", calls)
+	}
+}
+
+func TestDriverPrepareErrorsWhenRuntimeMissingAndCarriesDataBlocks(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+
+	// Missing runtime must fail Prepare instead of returning an unbootable sandbox.
+	if _, err := (Driver{}).Prepare(context.Background(), wall.Spec{ID: "prep1"}); err == nil {
+		t.Fatal("Driver.Prepare succeeded when microvm runtime is not installed")
+	}
+
+	// Once runtime + helper exist, Prepare builds a bootable config carrying Image.DataBlocks.
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.CHRemote, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	helper := filepath.Join(tmp, "fake-helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := (Driver{}).Prepare(context.Background(), wall.Spec{
+		ID:     "prep2",
+		Helper: helper,
+		Image: &wall.ImageRef{
+			Path:       filepath.Join(tmp, "rootfs.img"),
+			RootHash:   strings.Repeat("a", 64),
+			DataBlocks: 256,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Driver.Prepare: %v", err)
+	}
+	chvSB, ok := sb.(*Sandbox)
+	if !ok {
+		t.Fatalf("expected *Sandbox, got %T", sb)
+	}
+	if chvSB.opts.Config.Image == nil || chvSB.opts.Config.Image.DataBlocks != 256 {
+		t.Fatalf("prepared Image = %+v, want DataBlocks=256", chvSB.opts.Config.Image)
+	}
+	if _, err := BuildArgv(chvSB.opts.Config); err != nil {
+		t.Fatalf("BuildArgv on prepared config: %v", err)
 	}
 }

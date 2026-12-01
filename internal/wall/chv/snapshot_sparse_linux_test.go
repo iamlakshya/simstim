@@ -4,6 +4,8 @@ package chv
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -24,7 +26,7 @@ func TestPunchZeroHolesPreservesDataAndReclaimsBlocks(t *testing.T) {
 	}
 
 	beforeBlocks := fileAllocatedBlocks(t, path)
-	if err := punchZeroHoles(path); err != nil {
+	if err := punchZeroHoles(context.Background(), path); err != nil {
 		t.Fatalf("punchZeroHoles: %v", err)
 	}
 	afterBlocks := fileAllocatedBlocks(t, path)
@@ -39,6 +41,19 @@ func TestPunchZeroHolesPreservesDataAndReclaimsBlocks(t *testing.T) {
 	// On ext4/xfs/btrfs/tmpfs, punching ~2 MiB of zeroes reclaims blocks.
 	if beforeBlocks > 512 && afterBlocks >= beforeBlocks {
 		t.Fatalf("expected fewer allocated 512B blocks after hole punch: before=%d after=%d", beforeBlocks, afterBlocks)
+	}
+}
+
+func TestPunchZeroHolesHonoursContextCancellation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "memory-ranges")
+	if err := os.WriteFile(path, make([]byte, 2<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := punchZeroHoles(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("punchZeroHoles(canceled) = %v, want context.Canceled", err)
 	}
 }
 

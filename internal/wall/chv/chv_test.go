@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -124,10 +125,13 @@ func TestBuildArgvAndCmdlineGolden(t *testing.T) {
 	}
 
 	// Verify bubblewrap confinement wrapper binds artefacts read-only and unshares net.
-	wrapped := WrapBwrap(cfg, cfg.VMMPath, gotArgv)
+	wrapped, err := jail.BuildBwrapArgs(VMMJailSpec(cfg, cfg.VMMPath, gotArgv))
+	if err != nil {
+		t.Fatalf("BuildBwrapArgs: %v", err)
+	}
 	for _, req := range []string{"--unshare-net", "--die-with-parent", "/dev/kvm", "--ro-bind", cfg.KernelPath} {
 		if !slices.Contains(wrapped, req) {
-			t.Errorf("WrapBwrap missing %q in %q", req, wrapped)
+			t.Errorf("BuildBwrapArgs missing %q in %q", req, wrapped)
 		}
 	}
 }

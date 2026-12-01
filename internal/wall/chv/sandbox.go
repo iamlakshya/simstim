@@ -35,20 +35,29 @@ func (Driver) Probe(ctx context.Context) wall.Probe {
 
 // Prepare creates a Cloud Hypervisor sandbox handle from spec using the default
 // pinned runtime store and session paths.
-func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
+func (Driver) Prepare(ctx context.Context, spec wall.Spec) (wall.Sandbox, error) {
 	if spec.ID == "" {
 		return nil, errors.New("chv prepare: missing session ID. Try: pass a valid wall.Spec")
 	}
-	rp := DefaultRuntimePaths()
-	var vmmVerify, kernelVerify *supply.VerifiedSpec
-	var tools microvm.DiskVerity
-	if b, err := ResolveRuntimeBundle(""); err == nil {
-		rp.VMM = b.VMM
-		rp.CHRemote = b.CHRemote
-		rp.Kernel = b.Kernel
-		tools = b.Tools
-		vmmVerify = b.VMMVerify
-		kernelVerify = b.KernelVerify
+	b, err := ResolveRuntimeBundle("")
+	if err != nil {
+		return nil, err
+	}
+	if b.Tools.Path == "" || b.Tools.RootHash == "" || b.Tools.DataBlocks == 0 {
+		helper := spec.Helper
+		if helper == "" {
+			helper, err = os.Executable()
+			if err != nil {
+				return nil, fmt.Errorf("chv prepare: locate host helper for tools image: %w. Try: pass wall.Spec.Helper", err)
+			}
+		}
+		rec, err := microvm.EnsureToolsImageForHelper(ctx, helper, microvm.ToolsBuildOptions{
+			AllowExt4Fallback: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		b.Tools = rec.DiskVerity()
 	}
 	cpus := spec.CPUs
 	if cpus <= 0 {
@@ -63,30 +72,35 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		diskMax = microvm.DefaultSessionDiskBytes
 	}
 	cfg := VMConfig{
-		VMMPath:         rp.VMM,
-		CHRemotePath:    rp.CHRemote,
+		VMMPath:         b.VMM,
+		CHRemotePath:    b.CHRemote,
 		APISocket:       paths.VMMSocket(spec.ID),
 		VsockSocket:     paths.VsockSocket(spec.ID),
-		KernelPath:      rp.Kernel,
+		KernelPath:      b.Kernel,
 		CPUs:            cpus,
 		MemoryBytes:     mem,
-		Tools:           tools,
+		Tools:           b.Tools,
 		SessionDiskPath: paths.SessionDisk(spec.ID),
 		SessionDirect:   true,
-		VMMVerify:       vmmVerify,
-		KernelVerify:    kernelVerify,
+		VMMVerify:       b.VMMVerify,
+		KernelVerify:    b.KernelVerify,
 		PassDiskFDs:     true,
 	}
 	if spec.Image != nil && spec.Image.Path != "" {
 		cfg.Image = &microvm.DiskVerity{
 			Path:          spec.Image.Path,
 			RootHash:      spec.Image.RootHash,
+			DataBlocks:    spec.Image.DataBlocks,
 			HasSuperblock: true,
 		}
+	}
+	if _, err := BuildArgv(cfg); err != nil {
+		return nil, err
 	}
 	return NewSandbox(SandboxOptions{
 		Config:           cfg,
 		SessionDiskBytes: diskMax,
+		ExecHelper:       spec.Helper,
 	}), nil
 }
 

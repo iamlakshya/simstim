@@ -3,6 +3,7 @@
 package chv
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,10 +18,14 @@ const (
 	holePunchChunkBytes = 1 << 20 // 1 MiB read buffer (256 x 4 KiB blocks)
 )
 
-// punchZeroHoles scans path for 4 KiB-aligned runs of zero bytes and releases
-// their backing disk blocks with FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE.
-// Filesystems that do not support hole punching return early without error.
-func punchZeroHoles(path string) error {
+// punchZeroHoles scans path (bounded to its initial regular file size) for
+// 4 KiB-aligned runs of zero bytes and releases their backing disk blocks with
+// FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE. Filesystems that do not support
+// hole punching return early without error.
+func punchZeroHoles(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(filepath.Clean(path), os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("open snapshot memory for hole punching: %w", err)
@@ -31,15 +36,23 @@ func punchZeroHoles(path string) error {
 	if err != nil {
 		return fmt.Errorf("stat snapshot memory for hole punching: %w", err)
 	}
-	if !fi.Mode().IsRegular() || fi.Size() < holePunchBlockBytes {
+	size := fi.Size()
+	if !fi.Mode().IsRegular() || size < holePunchBlockBytes {
 		return nil
 	}
 
 	p := holePuncher{fd: int(f.Fd()), runStart: -1}
 	buf := make([]byte, holePunchChunkBytes)
 	var offset int64
-	for {
-		n, rerr := f.ReadAt(buf, offset)
+	for offset < size {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		readLen := int64(len(buf))
+		if rem := size - offset; rem < readLen {
+			readLen = rem
+		}
+		n, rerr := f.ReadAt(buf[:readLen], offset)
 		if n > 0 {
 			unsup, ferr := p.scanChunk(offset, buf[:n])
 			if unsup || ferr != nil {

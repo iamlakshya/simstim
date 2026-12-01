@@ -113,7 +113,14 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	if !ok {
 		return p
 	}
-	p.Version = probeVMMVersion(ctx, d, rp.VMM, facts)
+	ver, verr := probeVMMVersion(ctx, d, rp.VMM, facts)
+	if verr != nil {
+		facts["vmm_runnable"] = "false"
+		p.Reason = verr.Error()
+		p.Fix = brand.HostBinary + " wall install microvm"
+		return p
+	}
+	p.Version = ver
 	p.OK = true
 	return p
 }
@@ -137,19 +144,22 @@ func probeRuntimeFiles(p *wall.Probe, d ProbeDeps, pins ArchPins) (RuntimePaths,
 	return resolved, true
 }
 
-func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map[string]string) string {
-	if d.RunCmd != nil {
-		tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		out, err := d.RunCmd(tctx, vmmPath, "--version")
-		cancel()
-		if err == nil {
-			if ver := parseCHVVersion(string(out)); ver != "" {
-				facts["vmm_version"] = ver
-				return ver
-			}
-		}
+func probeVMMVersion(ctx context.Context, d ProbeDeps, vmmPath string, facts map[string]string) (string, error) {
+	if d.RunCmd == nil {
+		return PinnedVMMVersion, nil
 	}
-	return PinnedVMMVersion
+	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	out, err := d.RunCmd(tctx, vmmPath, "--version")
+	cancel()
+	if err != nil {
+		return "", fmt.Errorf("cloud-hypervisor --version failed: %w", err)
+	}
+	ver := parseCHVVersion(string(out))
+	if ver == "" {
+		return "", fmt.Errorf("cloud-hypervisor --version output %q could not be parsed", strings.TrimSpace(string(out)))
+	}
+	facts["vmm_version"] = ver
+	return ver, nil
 }
 
 func kernelOlderThan68(release string) bool {
