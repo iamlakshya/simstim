@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // policyConn is the optional connection surface for session policy and held
@@ -19,7 +19,6 @@ import (
 // wall_helper_old and invent no list (ux-spec 8, isolation-spec 9.4).
 type policyConn interface {
 	PolicyList(ctx context.Context, id string) (api.PolicySnapshot, error)
-	PolicyAdd(ctx context.Context, a api.PolicyAddArgs) (api.PolicyRuleResult, error)
 	PolicyRemove(ctx context.Context, id, target string) (api.PolicySnapshot, error)
 	PolicyRefuse(ctx context.Context, id, holdID string) (api.PolicySnapshot, error)
 	AnswerHold(ctx context.Context, id, holdID, action string) (api.PolicySnapshot, error)
@@ -53,11 +52,12 @@ type policyLoadedMsg struct {
 }
 
 type policyActionMsg struct {
-	token  uint64
-	conn   Conn
-	snap   api.PolicySnapshot
-	notice string
-	err    error
+	token      uint64
+	conn       Conn
+	snap       api.PolicySnapshot
+	notice     string
+	layerSaved bool
+	err        error
 }
 
 // policySheet shows one session's held network requests and effective rules
@@ -114,7 +114,7 @@ func (m *Model) fetchPolicySnapshot(ps *policySheet) tea.Cmd {
 		ps.loading = false
 		ps.err = &client.UserError{
 			Msg:  "the helper on " + ps.host + " is too old for policy commands",
-			Hint: brand.Name + " host upgrade " + ps.host,
+			Hint: brand.Name + " host upgrade " + client.ShellQuote(ps.host),
 			Code: "wall_helper_old",
 		}
 		return nil
@@ -128,25 +128,84 @@ func (m *Model) fetchPolicySnapshot(ps *policySheet) tea.Cmd {
 	})
 }
 
+func policyConnChangedError(host string) error {
+	return &client.UserError{
+		Msg:  "the connection to " + host + " changed",
+		Hint: "Press Ctrl+R to refresh from the current connection.",
+		Code: "connection_changed",
+		Kind: client.KindFailed,
+	}
+}
+
+func policyHostOfflineError(host string, h *hostConn) error {
+	if h != nil {
+		return offlineErr(h)
+	}
+	return &client.UserError{
+		Msg:  "host " + host + " is no longer available",
+		Hint: "Close this sheet with Esc.",
+		Code: "host_not_found",
+		Kind: client.KindNotFound,
+	}
+}
+
 func (m *Model) policyConnectionValid(ps *policySheet, conn Conn) bool {
 	h := m.hostByName(ps.host)
 	return h != nil && h.conn == ps.conn && ps.conn == conn
 }
 
 func validatePolicySnapshot(snap api.PolicySnapshot, prev *api.PolicySnapshot) error {
+	invalid := func(msg string) error {
+		return &client.UserError{
+			Msg:  msg,
+			Hint: "Press Ctrl+R to refresh, or upgrade the host helper.",
+			Code: "policy_snapshot_invalid",
+			Kind: client.KindFailed,
+		}
+	}
 	if snap.Version != api.PolicySnapshotVersion {
-		return fmt.Errorf("unsupported policy snapshot version %d", snap.Version)
+		return invalid(fmt.Sprintf("unsupported policy snapshot version %d", snap.Version))
 	}
 	if snap.Revision == 0 {
-		return errors.New("policy snapshot has zero revision")
+		return invalid("policy snapshot has zero revision")
 	}
 	if len(snap.Held) > api.MaxOpenHeldRequests {
-		return fmt.Errorf("policy snapshot holds %d requests, above the %d cap", len(snap.Held), api.MaxOpenHeldRequests)
+		return invalid(fmt.Sprintf("policy snapshot holds %d requests, above the %d cap", len(snap.Held), api.MaxOpenHeldRequests))
 	}
 	if prev != nil && snap.Revision < prev.Revision {
-		return fmt.Errorf("policy snapshot revision %d is older than %d", snap.Revision, prev.Revision)
+		return invalid(fmt.Sprintf("policy snapshot revision %d is older than %d", snap.Revision, prev.Revision))
 	}
 	return nil
+}
+
+func cleanPolicySnapshot(snap api.PolicySnapshot) api.PolicySnapshot {
+	cp := snap
+	cp.Session = api.CleanText(snap.Session, 128)
+	cp.Level = api.CleanText(snap.Level, 32)
+	cp.Preset = api.CleanText(snap.Preset, 64)
+	cp.Unknown = api.CleanText(snap.Unknown, 32)
+	cp.Profile = api.CleanText(snap.Profile, 64)
+	cp.Repo = api.CleanText(snap.Repo, 255)
+	cp.Hold = api.CleanText(snap.Hold, 32)
+	cp.AskOpen = api.CleanText(snap.AskOpen, 32)
+	cp.Held = make([]api.HeldRequest, len(snap.Held))
+	for i, h := range snap.Held {
+		h.ID = api.CleanText(h.ID, 64)
+		h.Host = api.CleanText(h.Host, 255)
+		h.Registrable = api.CleanText(h.Registrable, 255)
+		h.UnicodeHost = api.CleanText(h.UnicodeHost, 255)
+		cp.Held[i] = h
+	}
+	cp.Rules = make([]api.PolicyRule, len(snap.Rules))
+	for i, r := range snap.Rules {
+		r.ID = api.CleanText(r.ID, 64)
+		r.Action = api.CleanText(r.Action, 16)
+		r.Door = api.CleanText(r.Door, 32)
+		r.Target = api.CleanText(r.Target, 255)
+		r.Layer = api.CleanText(r.Layer, 64)
+		cp.Rules[i] = r
+	}
+	return cp
 }
 
 func (m *Model) onPolicyLoaded(msg policyLoadedMsg) tea.Cmd {
@@ -157,10 +216,11 @@ func (m *Model) onPolicyLoaded(msg policyLoadedMsg) tea.Cmd {
 	if !m.policyConnectionValid(ps, msg.conn) {
 		ps.loading = false
 		ps.busyOp = false
+		err := policyConnChangedError(ps.host)
 		if ps.snap != nil {
-			ps.staleErr = errors.New("the connection to " + ps.host + " changed")
+			ps.staleErr = err
 		} else {
-			ps.err = errors.New("the connection to " + ps.host + " changed")
+			ps.err = err
 		}
 		return nil
 	}
@@ -193,7 +253,7 @@ func (m *Model) onPolicyAction(msg policyActionMsg) tea.Cmd {
 	if !m.policyConnectionValid(ps, msg.conn) {
 		ps.busyOp = false
 		if ps.snap != nil {
-			ps.staleErr = errors.New("the connection to " + ps.host + " changed")
+			ps.staleErr = policyConnChangedError(ps.host)
 		}
 		return nil
 	}
@@ -215,6 +275,9 @@ func (m *Model) onPolicyAction(msg policyActionMsg) tea.Cmd {
 	if msg.notice != "" {
 		cmds = append(cmds, m.toast(toastSuccess, msg.notice))
 	}
+	if msg.layerSaved {
+		cmds = append(cmds, m.reloadSettingsCmd())
+	}
 	if h := m.hostByName(ps.host); h != nil {
 		cmds = append(cmds, m.listSessions(h))
 	}
@@ -222,9 +285,7 @@ func (m *Model) onPolicyAction(msg policyActionMsg) tea.Cmd {
 }
 
 func (p *policySheet) applySnapshot(snap api.PolicySnapshot) {
-	cp := snap
-	cp.Held = append([]api.HeldRequest(nil), snap.Held...)
-	cp.Rules = append([]api.PolicyRule(nil), snap.Rules...)
+	cp := cleanPolicySnapshot(snap)
 	p.snap = &cp
 	p.err = nil
 	p.staleErr = nil
@@ -296,9 +357,20 @@ func (p *policySheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		if p.busy() {
 			return nil
 		}
-		if !m.policyConnectionValid(p, p.conn) {
-			p.staleErr = errors.New("the connection to " + p.host + " changed")
+		h := m.hostByName(p.host)
+		if h == nil || !h.online() || h.conn == nil {
+			err := policyHostOfflineError(p.host, h)
+			if p.snap != nil {
+				p.staleErr = err
+			} else {
+				p.err = err
+			}
 			return nil
+		}
+		if h.conn != p.conn {
+			m.policySeq++
+			p.token = m.policySeq
+			p.conn = h.conn
 		}
 		p.loading = true
 		return m.fetchPolicySnapshot(p)
@@ -310,7 +382,7 @@ func (p *policySheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return m.toast(toastInfo, "Policy view is stale. Press Ctrl+R to refresh.")
 	}
 	if !m.policyConnectionValid(p, p.conn) {
-		p.staleErr = errors.New("the connection to " + p.host + " changed")
+		p.staleErr = policyConnChangedError(p.host)
 		return nil
 	}
 	row, ok := p.selectedRow()
@@ -368,7 +440,7 @@ func (p *policySheet) runHoldAction(m *Model, pc policyConn, holdID, action, lay
 	if row, ok := p.selectedRow(); ok && row.kind == policyRowHeld {
 		target = formatRuleTargetForLayer(row.held)
 	}
-	be := m.be
+	be, eng := m.be, m.eng
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
@@ -376,12 +448,14 @@ func (p *policySheet) runHoldAction(m *Model, pc policyConn, holdID, action, lay
 		if err != nil {
 			return policyActionMsg{token: token, conn: conn, err: err}
 		}
+		layerSaved := false
 		if layerKind != "" && target != "" {
-			if serr := savePolicyLayerRule(cctx, be, layerKind, layerName, "allow", target); serr != nil {
+			if serr := savePolicyLayerRule(cctx, be, eng, layerKind, layerName, "allow", target); serr != nil {
 				return policyActionMsg{token: token, conn: conn, snap: snap, err: serr}
 			}
+			layerSaved = true
 		}
-		return policyActionMsg{token: token, conn: conn, snap: snap, notice: notice}
+		return policyActionMsg{token: token, conn: conn, snap: snap, notice: notice, layerSaved: layerSaved}
 	})
 }
 
@@ -407,10 +481,19 @@ func (p *policySheet) handleRuleKey(m *Model, ks string, r api.PolicyRule) tea.C
 	})
 }
 
-func savePolicyLayerRule(ctx context.Context, be Backend, layerKind, layerName, action, target string) error {
+func savePolicyLayerRule(ctx context.Context, be Backend, eng *engine.Engine, layerKind, layerName, action, target string) error {
 	if w, ok := be.(policyConfigWriter); ok {
 		return w.AddPolicyRule(ctx, layerKind, layerName, action, target)
 	}
-	_, _, err := client.AddConfigPolicyRule(ctx, layerKind, layerName, action, target)
-	return err
+	res, err := eng.AddConfigPolicyRule(ctx, engine.AddConfigPolicyRuleRequest{
+		LayerKind: layerKind,
+		LayerName: layerName,
+		Action:    action,
+		Door:      api.DefaultPolicyDoor,
+		Target:    target,
+	})
+	if err != nil {
+		return err
+	}
+	return res.PushErr
 }

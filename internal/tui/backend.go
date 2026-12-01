@@ -272,6 +272,24 @@ func (b realBackend) RefreshSSHMaster(ctx context.Context, h client.Host) {
 	b.eng().RefreshSSHMaster(ctx, h)
 }
 
+func (b realBackend) ApplyLockdown(ctx context.Context, targets []engine.LockdownTarget) (engine.LockdownResult, error) {
+	return b.eng().ApplyLockdown(ctx, targets, true)
+}
+
+func (b realBackend) AddPolicyRule(ctx context.Context, layerKind, layerName, action, target string) error {
+	res, err := b.eng().AddConfigPolicyRule(ctx, engine.AddConfigPolicyRuleRequest{
+		LayerKind: layerKind,
+		LayerName: layerName,
+		Action:    action,
+		Door:      api.DefaultPolicyDoor,
+		Target:    target,
+	})
+	if err != nil {
+		return err
+	}
+	return res.PushErr
+}
+
 // connSet tracks every open connection, so quitting closes them all, even
 // one whose dial finishes after the screen has gone.
 type connSet struct {

@@ -725,31 +725,6 @@ func (c *fakeConn) PolicyList(ctx context.Context, id string) (api.PolicySnapsho
 	}, nil
 }
 
-func (c *fakeConn) PolicyAdd(ctx context.Context, a api.PolicyAddArgs) (api.PolicyRuleResult, error) {
-	c.be.record("policy.add %s %s %s %s once=%v", c.name, a.ID, a.Action, a.Target, a.Once)
-	snap, err := c.PolicyList(ctx, a.ID)
-	if err != nil {
-		return api.PolicyRuleResult{}, err
-	}
-	rule := api.PolicyRule{
-		ID:        api.PolicyRuleID("session", "", a.Action, api.DefaultPolicyDoor, a.Target, ""),
-		Action:    a.Action,
-		Door:      api.DefaultPolicyDoor,
-		Target:    a.Target,
-		Layer:     "session",
-		Removable: true,
-	}
-	snap.Revision++
-	snap.Rules = append(snap.Rules, rule)
-	c.be.mu.Lock()
-	if c.host().policySnap == nil {
-		c.host().policySnap = map[string]api.PolicySnapshot{}
-	}
-	c.host().policySnap[a.ID] = snap
-	c.be.mu.Unlock()
-	return api.PolicyRuleResult{Rule: rule, Snapshot: snap}, nil
-}
-
 func (c *fakeConn) PolicyRemove(_ context.Context, id, target string) (api.PolicySnapshot, error) {
 	c.be.record("policy.rm %s %s %s", c.name, id, target)
 	c.be.mu.Lock()

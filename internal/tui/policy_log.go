@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -78,7 +77,7 @@ func (m *Model) fetchPolicyLog(ps *policyLogSheet) tea.Cmd {
 		ps.loading = false
 		ps.err = &client.UserError{
 			Msg:  "the helper on " + ps.host + " is too old for policy log",
-			Hint: brand.Name + " host upgrade " + ps.host,
+			Hint: brand.Name + " host upgrade " + client.ShellQuote(ps.host),
 			Code: "wall_helper_old",
 		}
 		return nil
@@ -100,7 +99,7 @@ func (m *Model) onPolicyLogLoaded(msg policyLogLoadedMsg) tea.Cmd {
 	ps.loading = false
 	h := m.hostByName(ps.host)
 	if h == nil || !h.online() || h.conn != msg.conn {
-		ps.staleErr = errors.New("the connection to " + ps.host + " changed")
+		ps.staleErr = policyConnChangedError(ps.host)
 		return nil
 	}
 	if msg.err != nil {
@@ -135,9 +134,19 @@ func (p *policyLogSheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		h := m.hostByName(p.host)
-		if h == nil || !h.online() || h.conn != p.conn {
-			p.staleErr = errors.New("the connection to " + p.host + " changed")
+		if h == nil || !h.online() || h.conn == nil {
+			err := policyHostOfflineError(p.host, h)
+			if len(p.entries) > 0 {
+				p.staleErr = err
+			} else {
+				p.err = err
+			}
 			return nil
+		}
+		if h.conn != p.conn {
+			m.policySeq++
+			p.token = m.policySeq
+			p.conn = h.conn
 		}
 		p.loading = true
 		return m.fetchPolicyLog(p)

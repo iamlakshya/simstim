@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -71,6 +72,16 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	}
 	m.configWarn = ""
 	return nil
+}
+
+// reloadSettingsCmd reads config.toml asynchronously and returns a settingsMsg
+// tagged with a fresh sequence number.
+func (m *Model) reloadSettingsCmd() tea.Cmd {
+	be, seq := m.be, m.nextSettingsSeq()
+	return m.bgCmd(func(context.Context) tea.Msg {
+		s, warn := readBackendSettings(be)
+		return settingsMsg{s: s, warn: warn, seq: seq}
+	})
 }
 
 // refreshSettings re-reads config.toml synchronously before an action that

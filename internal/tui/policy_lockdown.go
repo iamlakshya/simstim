@@ -4,82 +4,55 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 type policyLockdownConn interface {
 	PolicyLockdown(ctx context.Context, enable bool) (api.PolicyLockdownResult, error)
 }
 
+type policyLockdownBackend interface {
+	ApplyLockdown(ctx context.Context, targets []engine.LockdownTarget) (engine.LockdownResult, error)
+}
+
 type lockdownDoneMsg struct {
-	updated   int
-	unreached []string
-	err       error
+	updated    int
+	unreached  []string
+	persistErr error
+	err        error
 }
 
 // triggerLockdown activates host-wide lockdown from the launcher palette
 // (`policy: lockdown`, isolation spec 8.8 step 4 & 9.4).
 func (m *Model) triggerLockdown() tea.Cmd {
-	type target struct {
-		name string
-		conn Conn
-	}
-	targets := make([]target, 0, len(m.hosts))
+	targets := make([]engine.LockdownTarget, 0, len(m.hosts))
 	for _, h := range m.hosts {
-		targets = append(targets, target{name: h.name(), conn: h.conn})
+		t := engine.LockdownTarget{Name: h.name()}
+		if lc, ok := unclean(h.conn).(policyLockdownConn); ok && h.conn != nil {
+			t.Apply = lc.PolicyLockdown
+		}
+		targets = append(targets, t)
 	}
+	be, eng := m.be, m.eng
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
-		if err := client.DefaultStore().SetLaptopLockdown(bgCtx, true, ""); err != nil {
-			return lockdownDoneMsg{err: err}
+		var res engine.LockdownResult
+		var err error
+		if lb, ok := be.(policyLockdownBackend); ok {
+			res, err = lb.ApplyLockdown(bgCtx, targets)
+		} else {
+			res, err = eng.ApplyLockdown(bgCtx, targets, true)
 		}
-		type hostRes struct {
-			name      string
-			updated   int
-			unreached bool
+		return lockdownDoneMsg{
+			updated:    res.Updated,
+			unreached:  res.Unreached,
+			persistErr: res.PersistErr,
+			err:        err,
 		}
-		outs := make([]hostRes, len(targets))
-		var wg sync.WaitGroup
-		for i, t := range targets {
-			wg.Add(1)
-			go func(idx int, t target) {
-				defer wg.Done()
-				outs[idx].name = t.name
-				lc, ok := unclean(t.conn).(policyLockdownConn)
-				if !ok || t.conn == nil {
-					outs[idx].unreached = true
-					return
-				}
-				cctx, cancel := context.WithTimeout(bgCtx, client.PolicyPushHostTimeout)
-				res, err := lc.PolicyLockdown(cctx, true)
-				cancel()
-				if err != nil || len(res.Failed) > 0 {
-					outs[idx].unreached = true
-					return
-				}
-				_ = client.DefaultStore().ClearPolicyPending(bgCtx, t.name, false, true)
-				outs[idx].updated = len(res.Updated)
-			}(i, t)
-		}
-		wg.Wait()
-		var updated int
-		var unreached []string
-		for _, o := range outs {
-			if o.unreached {
-				unreached = append(unreached, o.name)
-				continue
-			}
-			updated += o.updated
-		}
-		if len(unreached) > 0 {
-			en := true
-			_ = client.DefaultStore().MarkPolicyPending(bgCtx, unreached, false, &en)
-		}
-		return lockdownDoneMsg{updated: updated, unreached: unreached}
 	})
 }
 
@@ -92,6 +65,19 @@ func (m *Model) onLockdownDone(msg lockdownDoneMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		return tea.Batch(append(cmds, m.toastErr(msg.err))...)
+	}
+	if msg.persistErr != nil {
+		pmsg, _ := errText(msg.persistErr)
+		if len(msg.unreached) > 0 {
+			cmds = append(cmds, m.toastNext(toastWarning,
+				fmt.Sprintf("Lockdown did not reach %s, and retry state was not saved: %s.", strings.Join(msg.unreached, ", "), pmsg),
+				fmt.Sprintf("Run %s policy lockdown once the state directory is writable.", brand.Name)))
+			return tea.Batch(cmds...)
+		}
+		cmds = append(cmds, m.toastNext(toastWarning,
+			fmt.Sprintf("Lockdown active (%d sandboxes updated), but pending state was not updated: %s.", msg.updated, pmsg),
+			fmt.Sprintf("Run %s policy lockdown to refresh pending state.", brand.Name)))
+		return tea.Batch(cmds...)
 	}
 	if len(msg.unreached) > 0 {
 		cmds = append(cmds, m.toast(toastWarning, fmt.Sprintf("Lockdown did not reach %s; will apply at next contact.", strings.Join(msg.unreached, ", "))))

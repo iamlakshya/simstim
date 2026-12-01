@@ -181,6 +181,34 @@ func (b *demoBackend) Install(ctx context.Context, _ client.Host, _ client.Platf
 
 func (b *demoBackend) HelperSize(client.Platform) (int, bool) { return 6_400_000, true }
 
+func (b *demoBackend) ApplyLockdown(ctx context.Context, targets []engine.LockdownTarget) (engine.LockdownResult, error) {
+	if err := ctx.Err(); err != nil {
+		return engine.LockdownResult{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var res engine.LockdownResult
+	for _, t := range targets {
+		if b.offline[t.Name] {
+			res.Unreached = append(res.Unreached, t.Name)
+			continue
+		}
+		list := b.sessions[t.Name]
+		for i := range list {
+			if api.IsWalled(list[i].Wall) && list[i].Alive && !ended(list[i]) {
+				list[i].Lockdown = true
+				res.Updated++
+			}
+		}
+		b.sessions[t.Name] = list
+	}
+	return res, nil
+}
+
+func (b *demoBackend) AddPolicyRule(ctx context.Context, _, _, _, _ string) error {
+	return ctx.Err()
+}
+
 func (b *demoBackend) SSHConfigHosts() []string {
 	return []string{"homelab", "gcp-dev", "hetzner-box", "work-vm", "pi"}
 }
@@ -344,11 +372,6 @@ func (c *demoConn) PolicyList(_ context.Context, id string) (api.PolicySnapshot,
 			{ID: "gdemo02", Action: "allow", Door: api.DefaultPolicyDoor, Target: "registry.npmjs.org", Layer: "preset:balanced"},
 		},
 	}, nil
-}
-
-func (c *demoConn) PolicyAdd(ctx context.Context, _ api.PolicyAddArgs) (api.PolicyRuleResult, error) {
-	snap, _ := c.PolicyList(ctx, "")
-	return api.PolicyRuleResult{Snapshot: snap}, nil
 }
 
 func (c *demoConn) PolicyRemove(ctx context.Context, id, _ string) (api.PolicySnapshot, error) {

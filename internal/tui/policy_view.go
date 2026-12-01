@@ -49,7 +49,12 @@ func (p *policySheet) headerSummary() string {
 		return ""
 	}
 	var parts []string
-	for _, s := range []string{p.snap.Level, p.snap.Preset, p.snap.Unknown, p.snap.Profile} {
+	for _, s := range []string{
+		api.CleanText(p.snap.Level, 32),
+		api.CleanText(p.snap.Preset, 64),
+		api.CleanText(p.snap.Unknown, 32),
+		api.CleanText(p.snap.Profile, 64),
+	} {
 		if s != "" {
 			parts = append(parts, s)
 		}
@@ -124,7 +129,7 @@ func (p *policySheet) renderSnapshotBody(m *Model, cw int) []string {
 		}
 		lastDoor := ""
 		for j, r := range p.snap.Rules {
-			door := r.Door
+			door := api.CleanText(r.Door, 32)
 			if door == "" {
 				door = api.DefaultPolicyDoor
 			}
