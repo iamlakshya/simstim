@@ -416,6 +416,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	if err != nil {
 		return err
 	}
+	s.recordSandboxSlot()
 	tSB := time.Now()
 	s.link = link.New(conn, link.Supervisor, link.Options{})
 	ctl, err := s.link.Open(ctx, link.KindCtl, nil)

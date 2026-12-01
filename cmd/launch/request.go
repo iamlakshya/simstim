@@ -249,6 +249,22 @@ func parseStartRequest(raw []byte) (parsedRequest, error) {
 	if r.DiskMaxGiB < minDiskMaxGiB || r.DiskMaxGiB > maxDiskMaxGiB {
 		return parsedRequest{}, fmt.Errorf("disk_max_gib must be between %d and %d", minDiskMaxGiB, maxDiskMaxGiB)
 	}
+	guestHome := api.DefaultGuestHome
+	if r.GuestHome != "" {
+		cleanHome, err := api.CheckGuestHomePath(r.GuestHome)
+		if err != nil {
+			return parsedRequest{}, fmt.Errorf("invalid guest_home: %w", err)
+		}
+		r.GuestHome = cleanHome
+		guestHome = cleanHome
+	}
+	if r.WorkspaceGuest != "" {
+		cleanWS, err := api.CheckGuestWorkspacePath(r.WorkspaceGuest, guestHome)
+		if err != nil {
+			return parsedRequest{}, fmt.Errorf("invalid workspace_guest: %w", err)
+		}
+		r.WorkspaceGuest = cleanWS
+	}
 	return parsedRequest{Op: opStart, Start: r}, nil
 }
 

@@ -1,15 +1,37 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
+
+func slotInitArgs(req startRequest) []string {
+	args := []string{"wall-init"}
+	if req.KeepSystem {
+		args = append(args, "--keep-system")
+	}
+	if req.Sudo {
+		args = append(args, "--sudo")
+	}
+	if req.Docker {
+		args = append(args, "--docker")
+	}
+	if req.GuestHome != "" && req.GuestHome != api.DefaultGuestHome {
+		args = append(args, "--guest-home-b64", base64.RawURLEncoding.EncodeToString([]byte(req.GuestHome)))
+	}
+	if req.WorkspaceGuest != "" && req.WorkspaceGuest != "/work" {
+		args = append(args, "--workspace-b64", base64.RawURLEncoding.EncodeToString([]byte(req.WorkspaceGuest)))
+	}
+	return args
+}
 
 // buildFixedVMMJail builds the fixed-template VMM jail.Spec and optional config
 // file bytes for chv, firecracker or nitro (isolation spec 21.9, ADR 0043).
@@ -43,7 +65,7 @@ func buildFixedVMMJail(params vmmLaunchParams) (spec jail.Spec, configJSON []byt
 			AgentsDiskPath:  params.AgentsPath,
 			SessionDiskPath: params.DiskPath,
 			SessionDirect:   true,
-			InitArgs:        []string{"wall-init"},
+			InitArgs:        slotInitArgs(params.Req),
 		}
 		argv, err := chv.BuildArgv(cfg)
 		if err != nil {
@@ -66,7 +88,7 @@ func buildFixedVMMJail(params vmmLaunchParams) (spec jail.Spec, configJSON []byt
 			Image:           img,
 			AgentsDiskPath:  params.AgentsPath,
 			SessionDiskPath: params.DiskPath,
-			InitArgs:        []string{"wall-init"},
+			InitArgs:        slotInitArgs(params.Req),
 			Transport:       firecracker.TransportMMIO,
 		}
 		raw, err := firecracker.MarshalVmmConfig(cfg)
@@ -94,7 +116,7 @@ func buildFixedVMMJail(params vmmLaunchParams) (spec jail.Spec, configJSON []byt
 			Image:           img,
 			AgentsDiskPath:  params.AgentsPath,
 			SessionDiskPath: params.DiskPath,
-			InitArgs:        []string{"wall-init"},
+			InitArgs:        slotInitArgs(params.Req),
 			Transport:       firecracker.TransportPCI,
 		}
 		raw, err := nitro.MarshalVmmConfig(cfg)

@@ -46,6 +46,11 @@ type StartRequest struct {
 	CPUs            int    `json:"cpus"`
 	MemoryMiB       int64  `json:"memory_mib"`
 	DiskMaxGiB      int64  `json:"disk_max_gib"`
+	KeepSystem      bool   `json:"keep_system,omitempty"`
+	Sudo            bool   `json:"sudo,omitempty"`
+	Docker          bool   `json:"docker,omitempty"`
+	GuestHome       string `json:"guest_home,omitempty"`
+	WorkspaceGuest  string `json:"workspace_guest,omitempty"`
 }
 
 // SessionRequest carries a session ID for `prepare`, `kill`, or `destroy`.

@@ -18,26 +18,31 @@ import (
 // launcher (/usr/local/libexec/<brand>/launch) under a dedicated slot account
 // (isolation spec 14.4.6, 21.9, ADR 0043).
 type slotMicroVMSandbox struct {
-	id         string
-	driver     string
-	hostName   string
-	vmmPath    string
-	kernelPath string
-	tools      chv.DiskVerity
-	rootfs     *chv.DiskVerity
-	agentsPath string
-	cpus       int
-	memBytes   int64
-	diskBytes  int64
-	manifest   *host.Manifest
+	id             string
+	driver         string
+	hostName       string
+	vmmPath        string
+	kernelPath     string
+	tools          chv.DiskVerity
+	rootfs         *chv.DiskVerity
+	agentsPath     string
+	cpus           int
+	memBytes       int64
+	diskBytes      int64
+	keepSystem     bool
+	sudo           bool
+	docker         bool
+	guestHome      string
+	workspaceGuest string
 
-	mu      sync.Mutex
-	started bool
-	pid     int
-	slot    string
-	vmsDir  string
-	done    chan struct{}
-	exit    Exit
+	mu        sync.Mutex
+	started   bool
+	pid       int
+	slot      string
+	vmsDir    string
+	done      chan struct{}
+	watchDone chan struct{}
+	exit      Exit
 }
 
 func newSlotMicroVMSandbox(
@@ -50,10 +55,9 @@ func newSlotMicroVMSandbox(
 	cpus int,
 	memBytes, diskBytes int64,
 ) *slotMicroVMSandbox {
-	return &slotMicroVMSandbox{
+	sb := &slotMicroVMSandbox{
 		id:         id,
 		driver:     driver,
-		hostName:   m.HostName,
 		vmmPath:    vmmPath,
 		kernelPath: kernelPath,
 		tools:      tools,
@@ -62,9 +66,45 @@ func newSlotMicroVMSandbox(
 		cpus:       cpus,
 		memBytes:   memBytes,
 		diskBytes:  diskBytes,
-		manifest:   m,
 		done:       make(chan struct{}),
 	}
+	if m != nil {
+		sb.hostName = m.HostName
+		if m.Wall != nil {
+			sb.keepSystem = m.Wall.System == "keep"
+			sb.sudo = m.Wall.Sudo
+			sb.docker = m.Wall.Docker
+			sb.guestHome = m.Wall.GuestHome
+			sb.workspaceGuest = m.Wall.WorkspaceGuest
+		}
+	}
+	return sb
+}
+
+func (s *slotMicroVMSandbox) Slot() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.slot
+}
+
+func (s *Supervisor) recordSandboxSlot() {
+	sp, ok := s.sb.(interface{ Slot() string })
+	if !ok {
+		return
+	}
+	slot := sp.Slot()
+	if slot == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.m != nil && s.m.Wall != nil {
+		wCopy := *s.m.Wall
+		wCopy.OwnAccount = true
+		wCopy.Slot = slot
+		s.m.Wall = &wCopy
+		s.dirty = true
+	}
+	s.mu.Unlock()
 }
 
 func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
@@ -137,27 +177,26 @@ func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
 		CPUs:            s.cpus,
 		MemoryMiB:       memMiB,
 		DiskMaxGiB:      diskGiB,
+		KeepSystem:      s.keepSystem,
+		Sudo:            s.sudo,
+		Docker:          s.docker,
+		GuestHome:       s.guestHome,
+		WorkspaceGuest:  s.workspaceGuest,
 	}, s.hostName)
 	if err != nil {
 		return nil, err
 	}
 
+	watchDone := make(chan struct{})
 	s.mu.Lock()
 	s.started = true
 	s.pid = resp.PID
 	s.slot = resp.Slot
 	s.vmsDir = resp.VMsDir
-	if s.manifest != nil && s.manifest.Wall != nil {
-		s.manifest.Wall.OwnAccount = true
-		s.manifest.Wall.Slot = resp.Slot
-	}
+	s.watchDone = watchDone
 	s.mu.Unlock()
 
-	if s.manifest != nil {
-		_ = s.manifest.Save()
-	}
-
-	go s.watchExit(resp.PID)
+	go s.watchExit(resp.PID, watchDone)
 
 	vsockPath := filepath.Join(resp.VMsDir, "vsock.sock")
 	conn, _, derr := chv.DialVsockRetry(ctx, vsockPath, chv.DefaultVsockPort, chv.DefaultVsockRetryInterval, s.done)
@@ -170,7 +209,8 @@ func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (s *slotMicroVMSandbox) watchExit(pid int) {
+func (s *slotMicroVMSandbox) watchExit(pid int, watchDone chan struct{}) {
+	defer close(watchDone)
 	if pid <= 0 {
 		s.finishExit(Exit{})
 		return
@@ -229,14 +269,30 @@ func (s *slotMicroVMSandbox) Wait() Exit {
 func (s *slotMicroVMSandbox) stopViaLauncher(ctx context.Context) error {
 	s.mu.Lock()
 	started := s.started
+	pid := s.pid
+	watchDone := s.watchDone
 	s.mu.Unlock()
 	if !started {
 		s.finishExit(Exit{})
 		return nil
 	}
 	err := host.LauncherKill(ctx, s.id)
-	s.finishExit(Exit{Err: err})
-	return err
+	if err != nil {
+		// Keep s.done open while the separate-account VMM may still be running;
+		// only record exit once the process is confirmed gone.
+		if pid > 0 && !slotPIDAlive(pid) {
+			s.finishExit(Exit{Err: err})
+			if watchDone != nil {
+				<-watchDone
+			}
+		}
+		return err
+	}
+	s.finishExit(Exit{})
+	if watchDone != nil {
+		<-watchDone
+	}
+	return nil
 }
 
 func newMicroVMSlotSandboxFromManifest(ctx context.Context, id, exe, driver, label string, m *host.Manifest, rootfs *chv.DiskVerity, agentsPath string, cpus int, mem, diskMax int64) (Sandbox, error) {
