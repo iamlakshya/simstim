@@ -28,7 +28,11 @@ func (c *Conn) Resume(ctx context.Context, a ResumeArgs) (*ResumeResult, error) 
 		return nil, c.tooOldToResume()
 	}
 	if len(a.Secrets) > 0 {
-		if err := CheckSecretGrant(LoadSettings(), c.Host, sortedSecretKeys(a.Secrets)); err != nil {
+		s, err := storeFromContext(ctx).LoadSettingsStrict()
+		if err != nil {
+			return nil, err
+		}
+		if err := CheckSecretGrant(s, c.Host, sortedSecretKeys(a.Secrets)); err != nil {
 			return nil, err
 		}
 	}
@@ -67,12 +71,18 @@ func (c *Conn) tooOldToResume() error {
 // quoted, since it comes from the host and could hold escapes for the terminal.
 func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
 	own := SecretNames(h, nil)
-	settings := LoadSettings()
+	settings, err := LoadSettingsStrict()
+	if err != nil {
+		return nil, err
+	}
 	var hostSSHKeys []string
 	if h.Sandbox != nil {
 		hostSSHKeys = h.Sandbox.SSHKeys
 	}
-	allowedSSHKeys, _ := MergeSSHKeyLayers(settings.Sandbox.SSHKeys, hostSSHKeys)
+	allowedSSHKeys, err := MergeSSHKeyLayers(settings.Sandbox.SSHKeys, hostSSHKeys)
+	if err != nil {
+		return nil, err
+	}
 	sessName := resumeOneLine(s.Name)
 	hostName := resumeOneLine(h.Name)
 	addr, addrOK := validResumeAddr(h.Name, s.ID)

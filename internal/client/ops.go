@@ -74,7 +74,7 @@ func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
 			a.Repo = repo
 		}
 	}
-	a, err = withPackageSettings(a)
+	a, err = withPackageSettingsContext(ctx, a)
 	if err != nil {
 		return nil, err
 	}
