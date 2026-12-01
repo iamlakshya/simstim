@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,9 +124,10 @@ func localFiles(t []byte) []string {
 	return toks
 }
 
-// splitShellWords splits on unescaped spaces, handling backslash escapes and quotes,
-// the way terminals quote dropped paths.
-func splitShellWords(s string) []string {
+// SplitShellWords splits s on unescaped whitespace, handling backslash escapes
+// and single/double quotes. It returns an error on unclosed quotes or a
+// trailing unescaped backslash.
+func SplitShellWords(s string) ([]string, error) {
 	var out []string
 	var cur bytes.Buffer
 	var quote rune
@@ -144,7 +147,7 @@ func splitShellWords(s string) []string {
 			}
 		case r == '\'' || r == '"':
 			quote, have = r, true
-		case r == ' ' || r == '\n' || r == '\t':
+		case r == ' ' || r == '\n' || r == '\t' || r == '\r':
 			if have {
 				out = append(out, cur.String())
 				cur.Reset()
@@ -155,10 +158,26 @@ func splitShellWords(s string) []string {
 			have = true
 		}
 	}
+	if esc {
+		return nil, errors.New("trailing backslash escape")
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unclosed %c quote", quote)
+	}
 	if have {
 		out = append(out, cur.String())
 	}
-	return out
+	return out, nil
+}
+
+// splitShellWords splits on unescaped spaces, handling backslash escapes and quotes,
+// the way terminals quote dropped paths.
+func splitShellWords(s string) []string {
+	words, err := SplitShellWords(s)
+	if err != nil {
+		return nil
+	}
+	return words
 }
 
 func shellQuote(p string) string {

@@ -3,10 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,15 +179,9 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 func resolveLearnLayer(ctx context.Context, repo, profile string, all bool) (resolvedLayer, bool, error) {
 	var picked []resolvedLayer
 	if strings.TrimSpace(repo) != "" {
-		r := strings.TrimSpace(repo)
-		if r == "." {
-			origin, err := client.RepoOrigin(ctx, ".")
-			if err != nil {
-				return resolvedLayer{}, false, err
-			}
-			r = origin
-		} else {
-			r = api.NormalizeRepoOrigin(r)
+		r, err := resolvePolicyRepoFlag(ctx, repo)
+		if err != nil {
+			return resolvedLayer{}, false, err
 		}
 		picked = append(picked, resolvedLayer{kind: "repo", name: r})
 	}
@@ -235,7 +225,7 @@ func extractLearnedRules(entries []api.PolicyLogEntry) []learnedRule {
 		}
 		target := strings.ToLower(strings.TrimSpace(d.Host))
 		if d.Port > 0 && d.Port != 443 {
-			target = fmt.Sprintf("%s:%d", target, d.Port)
+			target = formatHeldHostPort(target, d.Port)
 		}
 		a := byTarget[target]
 		if a == nil {
@@ -311,189 +301,4 @@ func pickLearnedRulesWith(p *prompter, proposals []learnedRule, yes bool) ([]lea
 		}
 	}
 	return out, nil
-}
-
-func policyEditCmd() *cobra.Command {
-	var hostName, repo, profile string
-	var all bool
-	cmd := &cobra.Command{
-		Use:   "edit",
-		Short: "Edit one policy file, check it and preview its live changes",
-		Long: "Opens config.toml (or hosts.toml with --host) at the chosen layer's table in\n" +
-			"$VISUAL or $EDITOR, then runs `config check` and `policy apply --dry-run`.",
-		Example: "  " + brand.Name + " policy edit --all\n" +
-			"  " + brand.Name + " policy edit --repo .\n" +
-			"  " + brand.Name + " policy edit --profile untrusted\n" +
-			"  " + brand.Name + " policy edit --host my-vps",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runPolicyEdit(cmd, hostName, repo, profile, all)
-		},
-	}
-	addHostFlag(cmd, &hostName, "open hosts.toml at this host's table")
-	cmd.Flags().StringVar(&repo, "repo", "", "open config.toml at [repos.\"<name>\"] (use . for this repository)")
-	addProfile(cmd, &profile, "open config.toml at [profiles.<name>]")
-	addAll(cmd, &all, "open config.toml at the top-level [network] table")
-	return cmd
-}
-
-func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool) error {
-	path, needle, err := resolveEditTarget(cmd.Context(), hostName, repo, profile, all)
-	if err != nil {
-		return err
-	}
-	editor := strings.TrimSpace(os.Getenv("VISUAL"))
-	if editor == "" {
-		editor = strings.TrimSpace(os.Getenv("EDITOR"))
-	}
-	if editor == "" {
-		return &client.UserError{
-			Msg:  "no editor is set in $VISUAL or $EDITOR",
-			Hint: "Set $EDITOR (for example `export EDITOR=vi`), or edit " + path + " directly.",
-			Code: "no_editor",
-			Kind: client.KindFailed,
-		}
-	}
-	parts := splitEditorCommand(editor)
-	if len(parts) == 0 {
-		return &client.UserError{
-			Msg:  "editor command is empty",
-			Hint: "Set $EDITOR or $VISUAL to an editor command.",
-			Code: "no_editor",
-			Kind: client.KindFailed,
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
-	}
-	if _, serr := os.Stat(path); os.IsNotExist(serr) {
-		if werr := os.WriteFile(path, nil, 0o600); werr != nil {
-			return fmt.Errorf("create %s: %w", path, werr)
-		}
-	}
-	line := findTOMLSectionLine(path, needle)
-	args := append([]string(nil), parts[1:]...)
-	if line > 1 && editorSupportsPlusLine(parts[0]) {
-		args = append(args, fmt.Sprintf("+%d", line))
-	}
-	args = append(args, path)
-
-	ios := ioOf(cmd)
-	c := exec.CommandContext(cmd.Context(), parts[0], args...)
-	c.Stdin, c.Stdout, c.Stderr = ios.In, ios.Out, ios.ErrOut
-	if err := c.Run(); err != nil {
-		return &client.UserError{
-			Msg:  "the editor failed: " + err.Error(),
-			Hint: "Set $EDITOR, or edit " + path + " directly.",
-			Code: "editor_failed",
-			Kind: client.KindFailed,
-		}
-	}
-
-	rep := runConfigCheck(cmd)
-	printConfigCheck(cmd, rep)
-	if !rep.OK {
-		return silentError{code: 1}
-	}
-	return runPolicyApply(cmd, true, false, false)
-}
-
-func resolveEditTarget(ctx context.Context, hostName, repo, profile string, all bool) (path, needle string, err error) {
-	chosen := 0
-	if strings.TrimSpace(hostName) != "" {
-		chosen++
-		path = filepath.Join(client.ConfigDir(), "hosts.toml")
-		needle = fmt.Sprintf(`name = %q`, strings.TrimSpace(hostName))
-	}
-	if strings.TrimSpace(repo) != "" {
-		chosen++
-		r := strings.TrimSpace(repo)
-		if r == "." {
-			origin, rerr := client.RepoOrigin(ctx, ".")
-			if rerr != nil {
-				return "", "", rerr
-			}
-			r = origin
-		} else {
-			r = api.NormalizeRepoOrigin(r)
-		}
-		path = client.SettingsPath()
-		needle = fmt.Sprintf(`[repos.%q`, r)
-	}
-	if strings.TrimSpace(profile) != "" {
-		chosen++
-		path = client.SettingsPath()
-		needle = "[profiles." + strings.TrimSpace(profile)
-	}
-	if all {
-		chosen++
-		path = client.SettingsPath()
-		needle = "[network]"
-	}
-	if chosen > 1 {
-		return "", "", &client.UserError{
-			Msg:  "pick one policy layer to edit: --host, --repo, --profile or --all",
-			Hint: "Pass only one layer flag.",
-			Code: "flags_conflict",
-			Kind: client.KindUsage,
-		}
-	}
-	if chosen == 0 {
-		return client.SettingsPath(), "[network]", nil
-	}
-	return path, needle, nil
-}
-
-func findTOMLSectionLine(path, needle string) int {
-	if needle == "" {
-		return 1
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return 1
-	}
-	for i, line := range strings.Split(string(raw), "\n") {
-		if strings.Contains(line, needle) {
-			return i + 1
-		}
-	}
-	return 1
-}
-
-func editorSupportsPlusLine(bin string) bool {
-	base := strings.ToLower(filepath.Base(bin))
-	return slices.Contains([]string{"vi", "vim", "nvim", "nano", "emacs", "emacsclient", "micro", "joe", "mcedit", "less"}, base)
-}
-
-func splitEditorCommand(raw string) []string {
-	var parts []string
-	var cur strings.Builder
-	var quote rune
-	inTok := false
-	for _, r := range raw {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '\'' || r == '"':
-			quote = r
-			inTok = true
-		case r == ' ' || r == '\t':
-			if inTok {
-				parts = append(parts, cur.String())
-				cur.Reset()
-				inTok = false
-			}
-		default:
-			cur.WriteRune(r)
-			inTok = true
-		}
-	}
-	if inTok {
-		parts = append(parts, cur.String())
-	}
-	return parts
 }

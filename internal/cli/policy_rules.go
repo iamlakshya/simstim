@@ -147,7 +147,7 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 	if door == string(api.DoorPush) && action != "allow" {
 		return &client.UserError{
 			Msg:  "push grants are refused by default in config layers",
-			Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s %s.", brand.Name, target, chosen.flagHint()),
+			Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s %s.", brand.Name, client.ShellWord(target), chosen.flagHint()),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}

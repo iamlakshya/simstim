@@ -369,7 +369,7 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 		names := strings.Join(res.Unreached, ", ")
 		return &client.UserError{
 			Msg:  fmt.Sprintf("the lockdown did not reach %s, so its sandboxes still run without it", names),
-			Hint: fmt.Sprintf("Run %s policy lockdown again when %s is back, or %s host doctor %s", brand.Name, first, brand.Name, first),
+			Hint: fmt.Sprintf("Run %s policy lockdown again when %s is back, or %s host doctor %s.", brand.Name, client.ShellWord(first), brand.Name, client.ShellWord(first)),
 			Code: "policy_unreached",
 			Kind: client.KindFailed,
 		}

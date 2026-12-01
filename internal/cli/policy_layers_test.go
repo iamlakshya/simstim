@@ -748,3 +748,160 @@ func TestPolicyAllowMethodPathAndStricterTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyLayerHintsQuotingValidationAndDryRunLookup(t *testing.T) {
+	t.Run("flagHint quotes values and supports host layer", func(t *testing.T) {
+		if got := (resolvedLayer{kind: "host", name: "my-vps"}).flagHint(); got != "--host my-vps" {
+			t.Fatalf("host flagHint = %q, want --host my-vps", got)
+		}
+		if got := (resolvedLayer{kind: "repo", name: "github.com/acme/my repo"}).flagHint(); got != "--repo 'github.com/acme/my repo'" {
+			t.Fatalf("quoted repo flagHint = %q", got)
+		}
+	})
+
+	t.Run("push on --host fails with bad_door before push visibility check", func(t *testing.T) {
+		hosttest.New(t)
+		called := false
+		oldCheck := checkPushGrant
+		checkPushGrant = func(_ context.Context, _ string, _ client.PushCheckOptions) (client.PushCheckResult, error) {
+			called = true
+			return client.PushCheckResult{}, errors.New("should not be called")
+		}
+		t.Cleanup(func() { checkPushGrant = oldCheck })
+
+		_, errOut, code := mainRun(t, "policy", "allow", "push", "github.com/acme/api", "--host", "box")
+		if called {
+			t.Fatal("verifyPushGrantOnLaptop was called for unsupported --host push door")
+		}
+		if code != 2 || !strings.Contains(errOut, "file layers do not store push rules directly") {
+			t.Fatalf("policy allow push --host: code=%d err=%q", code, errOut)
+		}
+	})
+
+	t.Run("missing-layer hint includes door and quotes target with spaces and glob", func(t *testing.T) {
+		hosttest.New(t)
+		_, errOut, code := mainRun(t, "policy", "allow", "GET api.example.com/v1/*")
+		if code != 4 || !strings.Contains(errOut, "'GET api.example.com/v1/*'") {
+			t.Fatalf("missing layer for method/path: code=%d err=%q", code, errOut)
+		}
+		_, errOut, code = mainRun(t, "policy", "allow", "push", "github.com/acme/api")
+		if code != 4 || !strings.Contains(errOut, "policy allow push github.com/acme/api --in") {
+			t.Fatalf("missing layer for push door: code=%d err=%q", code, errOut)
+		}
+	})
+
+	t.Run("policy ls and check reject mixing --in with offline selectors", func(t *testing.T) {
+		hosttest.New(t)
+		for _, args := range [][]string{
+			{"policy", "ls", "--in", "box/s", "--all"},
+			{"policy", "ls", "--in", "box/s", "--host", "box"},
+			{"policy", "check", "api.example.com", "--in", "box/s", "--profile", "dev"},
+			{"policy", "check", "api.example.com", "--in", "box/s", "--repo", "github.com/acme/api"},
+		} {
+			_, errOut, code := mainRun(t, args...)
+			if code != 2 || !strings.Contains(errOut, "--in cannot be combined") {
+				t.Errorf("%v: code=%d err=%q, want exit 2 flags_conflict", args, code, errOut)
+			}
+		}
+	})
+
+	t.Run("policy rm --dry-run validates rule existence on config layers", func(t *testing.T) {
+		hosttest.New(t)
+		writeConfigFiles(t, "[network]\nallow = [\"present.example.com\"]\n", "")
+
+		_, errOut, code := mainRun(t, "policy", "rm", "missing.example.com", "--all", "--dry-run")
+		if code != 3 || !strings.Contains(errOut, "no rule matching") {
+			t.Fatalf("policy rm missing --dry-run: code=%d err=%q, want exit 3 rule_not_found", code, errOut)
+		}
+
+		id := api.PolicyRuleID("all", "", "allow", api.DefaultPolicyDoor, "present.example.com", "")
+		out, errOut, code := mainRun(t, "policy", "rm", id, "--all", "--dry-run", "--json")
+		if code != 0 || errOut != "" {
+			t.Fatalf("policy rm existing --dry-run --json: code=%d out=%q err=%q", code, out, errOut)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if doc["dry_run"] != true || doc["removed"] != "present.example.com" {
+			t.Fatalf("unexpected dry-run rm JSON: %+v", doc)
+		}
+		raw, _ := os.ReadFile(client.SettingsPath())
+		if !strings.Contains(string(raw), "present.example.com") {
+			t.Fatalf("dry-run mutated config.toml:\n%s", raw)
+		}
+	})
+
+	t.Run("policyFromSnapshot preserves lock provenance and tools without duplicating locks", func(t *testing.T) {
+		snapWithLocks := api.PolicySnapshot{
+			Locks: []api.Rule{{ID: "l1", Action: "deny", Door: "net", Target: "evil.example", Layer: api.LayerHost, LayerName: "box", Locked: true}},
+			Rules: []api.PolicyRule{
+				{ID: "l1", Action: "deny", Door: "net", Target: "evil.example", Layer: "lock:host:box"},
+				{ID: "r1", Action: "allow", Door: "net", Target: "api.anthropic.com", Layer: "session", Tools: []string{"web_fetch"}},
+			},
+		}
+		pol := policyFromSnapshot(snapWithLocks)
+		if len(pol.Locks) != 1 || pol.Locks[0].Layer != api.LayerHost || pol.Locks[0].LayerName != "box" {
+			t.Fatalf("policyFromSnapshot locks = %+v, want 1 host:box lock", pol.Locks)
+		}
+		if len(pol.Rules) != 1 || len(pol.Rules[0].Tools) != 1 || pol.Rules[0].Tools[0] != "web_fetch" {
+			t.Fatalf("policyFromSnapshot rules = %+v, want preserved Tools=[web_fetch]", pol.Rules)
+		}
+
+		snapRulesOnly := api.PolicySnapshot{
+			Rules: []api.PolicyRule{
+				{ID: "l2", Action: "deny", Door: "net", Target: "evil.example", Layer: "lock:host:box"},
+			},
+		}
+		pol2 := policyFromSnapshot(snapRulesOnly)
+		if len(pol2.Locks) != 1 || pol2.Locks[0].Layer != api.LayerHost || pol2.Locks[0].LayerName != "box" {
+			t.Fatalf("policyFromSnapshot reconstructed locks = %+v, want host:box", pol2.Locks)
+		}
+	})
+
+	t.Run("extractLearnedRules brackets IPv6 with non-443 port", func(t *testing.T) {
+		b, _ := json.Marshal(map[string]any{
+			"kind": "net", "host": "2001:4860:4860::8888", "port": 8443,
+			"decision": "allow-unknown", "rule": "unknown:allow",
+		})
+		got := extractLearnedRules([]api.PolicyLogEntry{{Event: "egress", Detail: string(b)}})
+		if len(got) != 1 || got[0].Target != "[2001:4860:4860::8888]:8443" {
+			t.Fatalf("extractLearnedRules IPv6 = %+v, want [2001:4860:4860::8888]:8443", got)
+		}
+	})
+
+	t.Run("findTOMLSectionLine matches exact table header without prefix collision", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		content := strings.Join([]string{
+			"# [profiles.dev]",
+			"[profiles.dev-staging.network]",
+			"allow = [\"a.example\"]",
+			"[profiles.dev.network]",
+			"allow = [\"b.example\"]",
+		}, "\n") + "\n"
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if line := findTOMLSectionLine(p, "[profiles.dev]"); line != 4 {
+			t.Fatalf("findTOMLSectionLine([profiles.dev]) = %d, want 4", line)
+		}
+	})
+
+	t.Run("policy edit parses backslash-escaped editor and rejects unclosed quotes", func(t *testing.T) {
+		hosttest.New(t)
+		t.Setenv("VISUAL", "")
+		t.Setenv("EDITOR", `vim "unclosed`)
+		_, errOut, code := mainRun(t, "policy", "edit", "--all")
+		if code != 2 || !strings.Contains(errOut, "cannot parse editor command") {
+			t.Fatalf("unclosed quote EDITOR: code=%d err=%q, want exit 2 bad_editor", code, errOut)
+		}
+
+		words, err := client.SplitShellWords(`/opt/my\ editor/bin --arg "hello world" 'a b'`)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		if len(words) != 4 || words[0] != "/opt/my editor/bin" || words[1] != "--arg" || words[2] != "hello world" || words[3] != "a b" {
+			t.Fatalf("SplitShellWords = %#v", words)
+		}
+	})
+}

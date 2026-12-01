@@ -52,17 +52,45 @@ func (l resolvedLayer) label() string {
 func (l resolvedLayer) flagHint() string {
 	switch l.kind {
 	case "session":
-		return "--in " + l.name
+		return "--in " + client.ShellWord(l.name)
+	case "host":
+		return "--host " + client.ShellWord(l.name)
 	case "repo":
-		return "--repo " + l.name
+		return "--repo " + client.ShellWord(l.name)
 	case "profile":
-		return "--profile " + l.name
+		return "--profile " + client.ShellWord(l.name)
 	default:
 		return "--all"
 	}
 }
 
-func resolvePolicyLayer(ctx context.Context, o policyLayerOpts, action, target string) (resolvedLayer, error) {
+func resolvePolicyRepoFlag(ctx context.Context, raw string) (string, error) {
+	r := strings.TrimSpace(raw)
+	if r == "" {
+		return "", nil
+	}
+	if r == "." {
+		return client.RepoOrigin(ctx, ".")
+	}
+	return api.NormalizeRepoOrigin(r), nil
+}
+
+func checkPolicyInspectFlags(in, hostName, repo, profile string, all bool) error {
+	if strings.TrimSpace(in) == "" {
+		return nil
+	}
+	if strings.TrimSpace(hostName) != "" || strings.TrimSpace(repo) != "" || strings.TrimSpace(profile) != "" || all {
+		return &client.UserError{
+			Msg:  "--in cannot be combined with --host, --repo, --profile or --all",
+			Hint: "Use --in <host>/<session> for a live session, or offline layer flags without --in.",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	return nil
+}
+
+func resolvePolicyLayer(ctx context.Context, o policyLayerOpts, action, door, target string) (resolvedLayer, error) {
 	var picked []resolvedLayer
 	if strings.TrimSpace(o.in) != "" {
 		picked = append(picked, resolvedLayer{kind: "session", name: strings.TrimSpace(o.in)})
@@ -71,15 +99,9 @@ func resolvePolicyLayer(ctx context.Context, o policyLayerOpts, action, target s
 		picked = append(picked, resolvedLayer{kind: "host", name: strings.TrimSpace(o.host)})
 	}
 	if strings.TrimSpace(o.repo) != "" {
-		repo := strings.TrimSpace(o.repo)
-		if repo == "." {
-			origin, err := client.RepoOrigin(ctx, ".")
-			if err != nil {
-				return resolvedLayer{}, err
-			}
-			repo = origin
-		} else {
-			repo = api.NormalizeRepoOrigin(repo)
+		repo, err := resolvePolicyRepoFlag(ctx, o.repo)
+		if err != nil {
+			return resolvedLayer{}, err
 		}
 		picked = append(picked, resolvedLayer{kind: "repo", name: repo})
 	}
@@ -94,9 +116,13 @@ func resolvePolicyLayer(ctx context.Context, o policyLayerOpts, action, target s
 		if exampleTarget == "" {
 			exampleTarget = "api.example.com"
 		}
+		doorPrefix := ""
+		if door != "" && door != api.DefaultPolicyDoor {
+			doorPrefix = door + " "
+		}
 		return resolvedLayer{}, &client.UserError{
 			Msg:  "say where the rule goes: a session, a profile, a repository, a host or all sessions",
-			Hint: fmt.Sprintf("%s policy %s %s --in my-vps/auth-fix", brand.Name, action, exampleTarget),
+			Hint: fmt.Sprintf("%s policy %s %s%s --in my-vps/auth-fix", brand.Name, action, doorPrefix, client.ShellWord(exampleTarget)),
 			Code: "layer_missing",
 			Kind: client.KindNeedsAnswer,
 		}
@@ -139,8 +165,10 @@ func policyLsCmd() *cobra.Command {
 			"  " + brand.Name + " policy ls --host my-vps --repo . --profile untrusted",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_ = all
-			if _, err := client.LoadSettingsRawStrict(); err != nil {
+			if err := checkPolicyInspectFlags(in, hostName, repo, profile, all); err != nil {
+				return err
+			}
+			if _, err := storeOf(cmd).LoadSettingsRawStrict(); err != nil {
 				return err
 			}
 			if strings.TrimSpace(in) != "" {
@@ -249,7 +277,7 @@ func execPolicyRule(cmd *cobra.Command, args []string, action string, opts polic
 	if err != nil {
 		return err
 	}
-	chosen, err := resolvePolicyLayer(cmd.Context(), opts.layer, action, norm)
+	chosen, err := resolvePolicyLayer(cmd.Context(), opts.layer, action, door, norm)
 	if err != nil {
 		return err
 	}
@@ -258,17 +286,20 @@ func execPolicyRule(cmd *cobra.Command, args []string, action string, opts polic
 	}
 	// A broken config.toml may hide a lock, so stop before writing or
 	// sending rules (isolation spec 8.2 rule 4, cli-spec 13.4).
-	rawSettings, err := client.LoadSettingsRawStrict()
+	rawSettings, err := storeOf(cmd).LoadSettingsRawStrict()
 	if err != nil {
 		return err
 	}
 	if len(cleanTools) > 0 && chosen.kind != "session" {
 		return &client.UserError{
 			Msg:  "--tools applies only to a running session",
-			Hint: fmt.Sprintf("%s policy %s %s --tools %s --in my-vps/auth-fix", brand.Name, action, norm, strings.Join(cleanTools, ",")),
+			Hint: fmt.Sprintf("%s policy %s %s --tools %s --in my-vps/auth-fix", brand.Name, action, client.ShellWord(norm), strings.Join(cleanTools, ",")),
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
+	}
+	if err := checkPolicyRuleDoorForLayer(chosen, action, door, norm); err != nil {
+		return err
 	}
 	if door == string(api.DoorPush) && action == "allow" {
 		if err := verifyPushGrantOnLaptop(cmd, norm, chosen, opts.public); err != nil {
@@ -282,6 +313,44 @@ func execPolicyRule(cmd *cobra.Command, args []string, action string, opts polic
 		return runHostPolicyRule(cmd, chosen, action, door, norm, opts.idn, opts.dryRun, opts.asJSON)
 	}
 	return runConfigPolicyRule(cmd, rawSettings, chosen, action, door, norm, opts.dryRun, opts.asJSON)
+}
+
+func checkPolicyRuleDoorForLayer(chosen resolvedLayer, action, door, target string) error {
+	if door == "" {
+		door = api.DefaultPolicyDoor
+	}
+	switch chosen.kind {
+	case "session":
+		return nil
+	case "host":
+		if door != api.DefaultPolicyDoor {
+			return &client.UserError{
+				Msg:  "file layers do not store " + door + " rules directly",
+				Hint: "Use --in <host>/<session> for live door rules, or edit hosts.toml directly.",
+				Code: "bad_door",
+				Kind: client.KindUsage,
+			}
+		}
+		return nil
+	default:
+		if door == string(api.DoorPush) && action != "allow" {
+			return &client.UserError{
+				Msg:  "push grants are refused by default in config layers",
+				Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s %s.", brand.Name, client.ShellWord(target), chosen.flagHint()),
+				Code: "bad_value",
+				Kind: client.KindUsage,
+			}
+		}
+		if door != api.DefaultPolicyDoor && door != string(api.DoorPush) {
+			return &client.UserError{
+				Msg:  "file layers do not store " + door + " rules directly",
+				Hint: "Use --in <host>/<session> for live door rules, or edit config.toml directly.",
+				Code: "bad_door",
+				Kind: client.KindUsage,
+			}
+		}
+		return nil
+	}
 }
 
 func checkRuleLifetimeFlags(action, norm string, chosen resolvedLayer, once, hasFor bool, forDur time.Duration) error {
@@ -304,7 +373,7 @@ func checkRuleLifetimeFlags(action, norm string, chosen resolvedLayer, once, has
 	if once && chosen.kind != "session" {
 		return &client.UserError{
 			Msg:  "--once applies only to a running session",
-			Hint: fmt.Sprintf("%s policy %s %s --in my-vps/auth-fix --once", brand.Name, action, norm),
+			Hint: fmt.Sprintf("%s policy %s %s --in my-vps/auth-fix --once", brand.Name, action, client.ShellWord(norm)),
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
@@ -312,7 +381,7 @@ func checkRuleLifetimeFlags(action, norm string, chosen resolvedLayer, once, has
 	if hasFor && chosen.kind != "session" {
 		return &client.UserError{
 			Msg:  "--for applies only to a session (--in <host>/<session>)",
-			Hint: fmt.Sprintf("%s policy %s %s --in my-vps/auth-fix --for %s", brand.Name, action, norm, forDur),
+			Hint: fmt.Sprintf("%s policy %s %s --in my-vps/auth-fix --for %s", brand.Name, action, client.ShellWord(norm), forDur),
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}

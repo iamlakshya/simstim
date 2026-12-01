@@ -55,14 +55,16 @@ func policyCheckCmd() *cobra.Command {
 			"  " + brand.Name + " policy check pastebin.com --all --json",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := client.LoadSettingsRawStrict(); err != nil {
+			if err := checkPolicyInspectFlags(in, hostName, repo, profile, all); err != nil {
+				return err
+			}
+			if _, err := storeOf(cmd).LoadSettingsRawStrict(); err != nil {
 				return err
 			}
 			door, target, err := parseDoorAndTarget(args)
 			if err != nil {
 				return err
 			}
-			_ = all
 			if strings.TrimSpace(in) != "" {
 				return runPolicyCheckSession(cmd, in, door, target, agent, asJSON)
 			}
@@ -133,15 +135,9 @@ func localPolicyMergedSnapshot(ctx context.Context, hostName, repo, profile stri
 		hostPtr = &h
 		floor = h.WallFloor
 	}
-	repo = strings.TrimSpace(repo)
-	if repo == "." {
-		origin, rerr := client.RepoOrigin(ctx, ".")
-		if rerr != nil {
-			return api.PolicySnapshot{}, rerr
-		}
-		repo = origin
-	} else if repo != "" {
-		repo = api.NormalizeRepoOrigin(repo)
+	repo, err = resolvePolicyRepoFlag(ctx, repo)
+	if err != nil {
+		return api.PolicySnapshot{}, err
 	}
 	layers, activeProfile, matchedRepos, err := client.BuildConfigLayers(rawSettings, hostPtr, repo, strings.TrimSpace(profile), nil)
 	if err != nil {
@@ -220,14 +216,33 @@ func policyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
 	pol := &api.Policy{
 		Sandbox:      api.LayerSandbox{Wall: snap.Level, Preset: snap.Preset, Profile: snap.Profile},
 		Network:      api.LayerNetwork{Unknown: snap.Unknown, LAN: snap.LAN, Hold: snap.Hold, AskOpen: snap.AskOpen},
-		Locks:        snap.Locks,
+		Locks:        slices.Clone(snap.Locks),
 		ValueSources: snap.ValueSources,
 		LockedKeys:   snap.LockedKeys,
 		Layers:       snap.Layers,
 	}
+	hasLocks := len(pol.Locks) > 0
 	for _, r := range snap.Rules {
 		if strings.HasPrefix(r.Layer, "lock") {
-			pol.Locks = append(pol.Locks, api.Rule{ID: r.ID, Action: r.Action, Door: r.Door, Target: r.Target, Layer: api.LayerAll, Locked: true})
+			if hasLocks {
+				continue
+			}
+			rest := strings.TrimPrefix(strings.TrimPrefix(r.Layer, "lock:"), "lock")
+			kind, name, _ := strings.Cut(rest, ":")
+			lk := api.LayerKind(kind)
+			if lk == "" {
+				lk = api.LayerAll
+			}
+			pol.Locks = append(pol.Locks, api.Rule{
+				ID:        r.ID,
+				Action:    r.Action,
+				Door:      r.Door,
+				Target:    r.Target,
+				Layer:     lk,
+				LayerName: name,
+				Locked:    true,
+				Tools:     slices.Clone(r.Tools),
+			})
 			continue
 		}
 		if strings.HasPrefix(r.Layer, "agent:") || strings.HasPrefix(r.Layer, "preset:") || strings.HasPrefix(r.Layer, "built-in:") {
@@ -243,6 +258,7 @@ func policyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
 			LayerName: name,
 			Once:      r.Once > 0,
 			ExpiresAt: r.ExpiresAt,
+			Tools:     slices.Clone(r.Tools),
 		})
 	}
 	return pol
@@ -259,11 +275,11 @@ func policyRmCmd() *cobra.Command {
 			"  " + brand.Name + " policy rm paste.example.net --all",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			chosen, err := resolvePolicyLayer(cmd.Context(), layer, "rm", args[0])
+			chosen, err := resolvePolicyLayer(cmd.Context(), layer, "rm", "", args[0])
 			if err != nil {
 				return err
 			}
-			if _, err := client.LoadSettingsRawStrict(); err != nil {
+			if _, err := storeOf(cmd).LoadSettingsRawStrict(); err != nil {
 				return err
 			}
 			switch chosen.kind {
@@ -354,21 +370,23 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 }
 
 func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
+	if !dryRun {
+		unlock, err := client.LockPolicy(cmd.Context())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	removed, err := client.RemoveConfigPolicyRule(cmd.Context(), chosen.kind, chosen.name, target, dryRun)
+	if err != nil {
+		return err
+	}
 	if dryRun {
 		if asJSON {
-			return printJSONCmd(cmd, schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Target: target, Layer: chosen.label()})
+			return printJSONCmd(cmd, schema.PolicyRemoveResult{V: schema.Version, DryRun: true, Removed: removed, Layer: chosen.label()})
 		}
-		say(cmd, "Would remove %s from %s (config.toml). No files written.\n", shown(target), shown(chosen.label()))
+		say(cmd, "Would remove %s from %s (config.toml). No files written.\n", shown(removed), shown(chosen.label()))
 		return nil
-	}
-	unlock, err := client.LockPolicy(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	removed, err := client.RemoveConfigPolicyRule(cmd.Context(), chosen.kind, chosen.name, target)
-	if err != nil {
-		return err
 	}
 	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
@@ -412,7 +430,7 @@ func policyRefuseCmd() *cobra.Command {
 			if strings.TrimSpace(in) == "" {
 				return &client.UserError{
 					Msg:  "say which session holds this request",
-					Hint: fmt.Sprintf("%s policy refuse %s --in my-vps/auth-fix", brand.Name, args[0]),
+					Hint: fmt.Sprintf("%s policy refuse %s --in my-vps/auth-fix", brand.Name, client.ShellWord(args[0])),
 					Code: "layer_missing",
 					Kind: client.KindNeedsAnswer,
 				}

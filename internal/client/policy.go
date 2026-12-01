@@ -194,16 +194,19 @@ func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, 
 }
 
 // RemoveConfigPolicyRule removes a network or push rule matching idOrTarget
-// from the named config.toml layer ("all", "repo" or "profile").
-func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarget string) (removedTarget string, err error) {
+// from the named config.toml layer ("all", "repo" or "profile"). When dryRun is
+// true, it validates the lookup without taking the lock or modifying config.toml.
+func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarget string, dryRun bool) (removedTarget string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", stoppedBefore("save the policy", err)
 	}
-	unlock, err := lockConfigFile(ctx)
-	if err != nil {
-		return "", err
+	if !dryRun {
+		unlock, err := lockConfigFile(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	doc, _, err := storeFromContext(ctx).loadConfigMapStrictWithSettings()
 	if err != nil {
@@ -245,6 +248,9 @@ func RemoveConfigPolicyRule(ctx context.Context, layerKind, layerName, idOrTarge
 			out = append(out, entry)
 		}
 		if removedTarget != "" {
+			if dryRun {
+				return removedTarget, nil
+			}
 			if len(out) == 0 {
 				delete(netTbl, f.key)
 			} else {
