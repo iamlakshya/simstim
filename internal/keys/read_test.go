@@ -109,3 +109,35 @@ func TestReadUntilPassesTheChunks(t *testing.T) {
 		t.Errorf("ReadUntil after fn says stop = %v, %d calls", err, calls)
 	}
 }
+
+type partialErrReader struct {
+	data []byte
+	err  error
+	done bool
+}
+
+func (r *partialErrReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, r.err
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func (*partialErrReader) Cancel() bool { return true }
+
+func TestReadUntilReturnsNonEOFError(t *testing.T) {
+	readErr := errors.New("terminal broken")
+	var got strings.Builder
+	err := ReadUntil(context.Background(), &partialErrReader{data: []byte("y"), err: readErr}, func(b []byte) bool {
+		got.Write(b)
+		return true
+	})
+	if !errors.Is(err, readErr) {
+		t.Fatalf("ReadUntil = %v, want wrapped %v", err, readErr)
+	}
+	if got.String() != "y" {
+		t.Errorf("got %q, want %q", got.String(), "y")
+	}
+}

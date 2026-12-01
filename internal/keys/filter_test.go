@@ -308,10 +308,81 @@ func checkFed(t *testing.T, flt *Filter, ps []Piece, fed []byte) {
 	if !bytes.Equal(append(out, flt.buf...), fed) {
 		t.Fatalf("sent %q and held %q of %q", out, flt.buf, fed)
 	}
-	// A paste over MaxPaste leaves the tail it kept as a possible end marker.
-	if held := flt.buf; len(held) > 0 && len(fed) <= MaxPaste {
-		if _, complete, _ := csiLen(held); len(held) < 2 || held[0] != 0x1b || held[1] != '[' || complete {
-			t.Fatalf("holds %q, which is not an unfinished CSI", held)
+	// A paste over MaxPaste stays in inPaste until the closing marker, so held
+	// bytes outside a paste are always an unfinished CSI below maxCSILen.
+	if held := flt.buf; len(held) > 0 {
+		if _, complete, _ := csiLen(held); len(held) < 2 || held[0] != 0x1b || held[1] != '[' || complete || len(held) >= maxCSILen {
+			t.Fatalf("holds %q, which is not a bounded unfinished CSI", held)
 		}
+	}
+}
+
+func TestOversizedPasteSuppressesShortcutsUntilEnd(t *testing.T) {
+	big := bytes.Repeat([]byte("a"), MaxPaste+32)
+	f := New(detach, paste)
+	chunks := [][]byte{
+		[]byte("\x1b[200~"),
+		big,
+		[]byte("\x1c\x16\x1b[92;5u\x1b[27;5;118~"),
+		[]byte("\x1b[20"),
+		[]byte("1~\x1c"),
+	}
+	ps := feedAll(f, chunks...)
+	wantStream := bytes.Join(chunks, nil)
+	if !bytes.Equal(joined(ps), wantStream) {
+		t.Fatalf("bytes changed: len(got)=%d len(want)=%d", len(joined(ps)), len(wantStream))
+	}
+	var matches []Piece
+	for _, p := range ps {
+		if p.Kind == Paste {
+			t.Fatalf("oversized paste emitted Paste piece")
+		}
+		if p.Kind == Match {
+			matches = append(matches, p)
+		}
+	}
+	// Only the trailing Ctrl+\ after the closing marker should match.
+	if len(matches) != 1 || matches[0].Index != 0 || string(matches[0].Raw) != "\x1c" {
+		t.Fatalf("matches = %+v, want one trailing detach match", matches)
+	}
+
+	// Oversized paste in a single chunk passes through with no matches either.
+	single := append(append([]byte("\x1b[200~"), big...), []byte("\x1c\x1b[201~")...)
+	ps2 := feedAll(New(detach, paste), single)
+	for _, p := range ps2 {
+		if p.Kind != Pass {
+			t.Fatalf("single oversized paste emitted non-Pass piece: %+v", p)
+		}
+	}
+	if !bytes.Equal(joined(ps2), single) {
+		t.Fatalf("single oversized paste changed bytes")
+	}
+}
+
+func TestIncompleteCSIIsBounded(t *testing.T) {
+	f := New(detach, paste)
+	var out []Piece
+	var want []byte
+	feed := func(b []byte) {
+		want = append(want, b...)
+		out = append(out, f.Feed(b)...)
+		if len(f.buf) >= maxCSILen {
+			t.Fatalf("buffered %d bytes, want < %d", len(f.buf), maxCSILen)
+		}
+	}
+	feed([]byte("\x1b["))
+	chunk := bytes.Repeat([]byte("1"), 1024)
+	for range 16 {
+		feed(chunk)
+	}
+	if f.Pending() {
+		t.Fatalf("filter stayed pending after overlong CSI (buf=%d)", len(f.buf))
+	}
+	feed([]byte("\x1c"))
+	if !bytes.Equal(joined(out), want) {
+		t.Fatalf("bytes changed after overlong CSI")
+	}
+	if len(out) == 0 || out[len(out)-1].Kind != Match || out[len(out)-1].Index != 0 {
+		t.Fatalf("last piece = %+v, want detach match after overlong CSI", out[len(out)-1])
 	}
 }

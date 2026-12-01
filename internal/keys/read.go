@@ -2,6 +2,7 @@ package keys
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -22,15 +23,16 @@ type CancelReader interface {
 }
 
 // ReadUntil reads r, and passes each chunk to fn, until fn returns false or
-// a read fails, which end it with nil, or until ctx ends, which ends it
-// with ctx's error. It starts a read only when fn has asked for more, so
-// it takes nothing past the chunk where fn stopped. When it ends it asks r
-// to cancel a read that waits. When Cancel reports that it could, ReadUntil
-// waits at most five seconds for the read to end. Cancel can report success
-// without waking a read on some Windows consoles. The caller must track the
-// read's completion before closing r, even when Cancel reports success.
-// When Cancel reports that it could not stop the read, ReadUntil returns at
-// once. A read that still waits keeps its own goroutine until it ends.
+// the input reaches io.EOF, which end it with nil, or until a read fails or
+// ctx ends, which returns that error. It starts a read only when fn has asked
+// for more, so it takes nothing past the chunk where fn stopped. When it ends
+// it asks r to cancel a read that waits. When Cancel reports that it could,
+// ReadUntil waits at most five seconds for the read to end. Cancel can report
+// success without waking a read on some Windows consoles. The caller must
+// track the read's completion before closing r, even when Cancel reports
+// success. When Cancel reports that it could not stop the read, ReadUntil
+// returns at once. A read that still waits keeps its own goroutine until it
+// ends.
 func ReadUntil(ctx context.Context, r CancelReader, fn func([]byte) bool) error {
 	type chunk struct {
 		b   []byte
@@ -78,7 +80,10 @@ func ReadUntil(ctx context.Context, r CancelReader, fn func([]byte) bool) error 
 				return nil
 			}
 			if c.err != nil {
-				return nil
+				if errors.Is(c.err, io.EOF) {
+					return nil
+				}
+				return fmt.Errorf("read input: %w", c.err)
 			}
 			more <- struct{}{}
 		}

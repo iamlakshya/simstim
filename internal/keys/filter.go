@@ -136,19 +136,26 @@ type Piece struct {
 
 // Filter splits input into pass-through bytes, watched keys and pastes.
 type Filter struct {
-	keys    []Key
-	legacy  [][]byte
-	buf     []byte
-	inPaste bool
-	paste   bytes.Buffer
+	keys          []Key
+	legacy        [][]byte
+	buf           []byte
+	inPaste       bool
+	pasteOverflow bool
+	paste         bytes.Buffer
 	// sent counts the bytes of a paste's start marker that went out before
 	// the filter could tell. They are a lone ESC at the end of a read, and
 	// the bytes right after it. In a paste, its piece leaves them out.
 	sent int
 }
 
-// MaxPaste is the largest paste collected whole; larger pastes pass through as they come.
+// MaxPaste is the largest paste collected whole; larger pastes pass through as
+// they come while still suppressing watched-key matching until the end marker.
 const MaxPaste = 1 << 20
+
+// maxCSILen caps how many bytes the filter holds back while waiting for a CSI
+// sequence to end. Valid kitty CSI u and xterm modifyOtherKeys sequences are a
+// few dozen bytes long; longer sequences pass through untouched.
+const maxCSILen = 256
 
 var (
 	pasteStart = []byte("\x1b[200~")
@@ -248,32 +255,46 @@ func (f *Filter) feedPaste(s *scan, i int) (next int, stop bool) {
 	if j < 0 {
 		// Keep all but a possible partial end marker.
 		keep := min(len(b)-i, len(pasteEnd)-1)
-		f.paste.Write(b[i : len(b)-keep])
+		chunk := b[i : len(b)-keep]
 		i = len(b) - keep
+		if f.pasteOverflow {
+			if len(chunk) > 0 {
+				s.out = append(s.out, Piece{Kind: Pass, Raw: append([]byte(nil), chunk...)})
+			}
+			s.passStart = i
+			return i, true
+		}
+		f.paste.Write(chunk)
 		if f.paste.Len() > MaxPaste {
 			s.out = append(s.out, Piece{Kind: Pass, Raw: append(append([]byte(nil), pasteStart[f.sent:]...), f.paste.Bytes()...)})
 			f.paste.Reset()
-			f.inPaste, f.sent = false, 0
+			f.pasteOverflow = true
+			f.sent = 0
 			s.passStart = i
-			// The rest of this paste, and its end marker, pass through as normal input.
 		}
 		return i, true
+	}
+	end := i + j + len(pasteEnd)
+	if f.pasteOverflow {
+		s.out = append(s.out, Piece{Kind: Pass, Raw: append([]byte(nil), b[i:end]...)})
+		f.inPaste, f.pasteOverflow, f.sent = false, false, 0
+		s.passStart = end
+		return end, false
 	}
 	f.paste.Write(b[i : i+j])
 	text := append([]byte(nil), f.paste.Bytes()...)
 	raw := append(append(append([]byte(nil), pasteStart[f.sent:]...), text...), pasteEnd...)
-	if f.sent > 0 {
-		// The start of its marker went out already, so the paste cannot be
-		// rewritten: the rest of it passes through as it came.
+	if f.sent > 0 || len(text) > MaxPaste {
+		// Either the start of its marker went out already or the paste exceeded
+		// MaxPaste, so it cannot be rewritten: pass it through as it came.
 		s.out = append(s.out, Piece{Kind: Pass, Raw: raw})
 	} else {
 		s.out = append(s.out, Piece{Kind: Paste, Raw: raw, Text: text})
 	}
 	f.paste.Reset()
-	f.inPaste, f.sent = false, 0
-	i += j + len(pasteEnd)
-	s.passStart = i
-	return i, false
+	f.inPaste, f.pasteOverflow, f.sent = false, false, 0
+	s.passStart = end
+	return end, false
 }
 
 // feedByte handles a byte that does not start an escape sequence.
@@ -385,8 +406,8 @@ func (f *Filter) matchLegacyAlt(two []byte) int {
 }
 
 // csiLen measures the CSI sequence at b. complete is false when more bytes are
-// needed. valid is false when the bytes are not a well-formed CSI; then n bytes
-// should pass through untouched.
+// needed. valid is false when the bytes are not a well-formed CSI or exceed
+// maxCSILen; then n bytes should pass through untouched.
 func csiLen(b []byte) (n int, complete, valid bool) {
 	for j := 2; j < len(b); j++ {
 		c := b[j]
@@ -395,6 +416,9 @@ func csiLen(b []byte) (n int, complete, valid bool) {
 		}
 		if c < 0x20 || c > 0x7e {
 			return j, true, false
+		}
+		if j+1 >= maxCSILen {
+			return j + 1, true, false
 		}
 	}
 	return 0, false, false
