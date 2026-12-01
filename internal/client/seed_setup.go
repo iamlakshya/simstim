@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -72,6 +74,8 @@ func inspectGitHeadSetupScripts(ctx context.Context, top string) *api.RepoSetupS
 	}
 }
 
+const maxGitSymlinkTargetBytes int64 = 4 << 10
+
 func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode, errMsg string) {
 	cur := rel
 	for range 8 {
@@ -81,14 +85,19 @@ func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode
 		}
 		switch {
 		case mode == "100755" && objType == "blob":
-			raw, err := seedGitBytes(ctx, top, nil, "cat-file", "blob", oid)
+			digest, tooLarge, err := hashGitHeadBlob(ctx, top, oid, sandbox.MaxSetupScriptBytes)
+			if tooLarge {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: script exceeds the 1 MiB limit", top, rel)
+			}
 			if err != nil {
 				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
 			}
-			h := sha256.Sum256(raw)
-			return hex.EncodeToString(h[:]), "", ""
+			return digest, "", ""
 		case mode == "120000" && objType == "blob":
-			raw, err := seedGitBytes(ctx, top, nil, "cat-file", "blob", oid)
+			raw, tooLarge, err := readGitHeadBlobBounded(ctx, top, oid, maxGitSymlinkTargetBytes)
+			if tooLarge {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: symlink target exceeds the 4 KiB limit", top, rel)
+			}
 			if err != nil {
 				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
 			}
@@ -106,6 +115,64 @@ func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode
 		}
 	}
 	return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: too many symlink levels", top, rel)
+}
+
+func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (digest string, tooLarge bool, err error) {
+	bctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := seedGitCmd(bctx, top, nil, "cat-file", "blob", oid)
+	cmd.WaitDelay = time.Second
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", false, fmt.Errorf("open git blob stream: %w", err)
+	}
+	errb := &tailCapBuffer{limit: maxSeedGitStderr}
+	cmd.Stderr = errb
+	if err := cmd.Start(); err != nil {
+		return "", false, err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(h, io.LimitReader(stdout, maxBytes+1))
+	if n > maxBytes {
+		cancel()
+		_ = stdout.Close()
+		_ = cmd.Wait()
+		return "", true, nil
+	}
+	waitErr := cmd.Wait()
+	if copyErr != nil {
+		return "", false, copyErr
+	}
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		if msg := strings.TrimSpace(errb.String()); msg != "" {
+			return "", false, errors.New(msg)
+		}
+		return "", false, waitErr
+	}
+	return hex.EncodeToString(h.Sum(nil)), false, nil
+}
+
+func readGitHeadBlobBounded(ctx context.Context, top, oid string, maxBytes int64) ([]byte, bool, error) {
+	bctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := seedGitCmd(bctx, top, nil, "cat-file", "blob", oid)
+	out, stderr, overflow, err := runBoundedCmdOutput(bctx, cancel, cmd, maxBytes, maxSeedGitStderr)
+	if overflow {
+		return nil, true, nil
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		if msg := strings.TrimSpace(stderr); msg != "" {
+			return nil, false, errors.New(msg)
+		}
+		return nil, false, err
+	}
+	return out, false, nil
 }
 
 func lookupGitHeadEntry(ctx context.Context, top, rel string) (mode, objType, oid string, ok bool) {

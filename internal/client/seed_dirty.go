@@ -12,27 +12,35 @@ import (
 	"strings"
 )
 
+const (
+	maxHashObjectBatchFiles = 200
+	// Keep argv well below Windows' 32 KiB CreateProcess limit as well as POSIX ARG_MAX.
+	maxHashObjectBatchBytes = 16 << 10
+)
+
 // buildDirtySeedBundle implements spec 17.4's clean-filter-free, ref-free
-// dirty snapshot bundling using a temporary GIT_INDEX_FILE, git hash-object
-// --no-filters -w, git update-index -z --index-info, write-tree, commit-tree
-// and a temporary bare repo referencing the laptop's object store via alternates.
-func buildDirtySeedBundle(ctx context.Context, top, branch, userName, userEmail, tmpDir string, idx int, bundlePath string, progress SeedProgressFunc) ([]string, error) {
+// dirty snapshot bundling using a temporary GIT_INDEX_FILE, batched git
+// hash-object --no-filters -w, git update-index -z --index-info, write-tree,
+// commit-tree and a temporary bare repo referencing the laptop's object store
+// via alternates.
+func buildDirtySeedBundle(ctx context.Context, top, branch, userName, userEmail, tmpDir string, idx int, bundlePath string, maxBytes int64, repoName string, progress SeedProgressFunc) ([]string, int64, error) {
 	untracked, err := checkAndReportUntracked(ctx, top, progress)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	indexInfo, err := collectDirtyIndexInfo(ctx, top)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	tip, err := commitDirtyTree(ctx, top, branch, userName, userEmail, tmpDir, idx, indexInfo)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if err := bundleFromTempBare(ctx, top, branch, tip, tmpDir, idx, bundlePath); err != nil {
-		return nil, err
+	size, err := bundleFromTempBare(ctx, top, branch, tip, tmpDir, idx, bundlePath, maxBytes, repoName)
+	if err != nil {
+		return nil, 0, err
 	}
-	return untracked, nil
+	return untracked, size, nil
 }
 
 func checkAndReportUntracked(ctx context.Context, top string, progress SeedProgressFunc) ([]string, error) {
@@ -63,6 +71,12 @@ func checkAndReportUntracked(ctx context.Context, top string, progress SeedProgr
 	return untracked, nil
 }
 
+type dirtyRegularFile struct {
+	rel  string
+	full string
+	mode string
+}
+
 func collectDirtyIndexInfo(ctx context.Context, top string) ([]byte, error) {
 	gitlinks, err := readGitlinkEntries(ctx, top)
 	if err != nil {
@@ -74,57 +88,88 @@ func collectDirtyIndexInfo(ctx context.Context, top string) ([]byte, error) {
 	}
 	allPaths := dedupStrings(splitNULPaths(allRaw))
 
-	var indexInfo bytes.Buffer
+	var (
+		indexInfo bytes.Buffer
+		regulars  []dirtyRegularFile
+	)
 	for _, rel := range allPaths {
 		if oid, ok := gitlinks[rel]; ok {
 			fmt.Fprintf(&indexInfo, "160000 %s\t%s\x00", oid, rel)
 			continue
 		}
-		line, ok, err := dirtyIndexLine(ctx, top, rel)
+		full := filepath.Join(top, filepath.FromSlash(rel))
+		st, err := os.Lstat(full)
 		if err != nil {
-			return nil, err
+			if os.IsNotExist(err) {
+				// A tracked file missing from the working tree stays out (spec 17.4).
+				continue
+			}
+			return nil, fmt.Errorf("stat %s: %w", rel, err)
 		}
-		if ok {
-			indexInfo.WriteString(line)
+		switch {
+		case st.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(full)
+			if err != nil {
+				return nil, fmt.Errorf("readlink %s: %w", rel, err)
+			}
+			oid, err := hashObjectStdin(ctx, top, []byte(target))
+			if err != nil {
+				return nil, fmt.Errorf("hash symlink %s: %w", rel, err)
+			}
+			fmt.Fprintf(&indexInfo, "120000 %s\t%s\x00", oid, rel)
+		case st.Mode().IsRegular():
+			mode := "100644"
+			if st.Mode().Perm()&0o111 != 0 {
+				mode = "100755"
+			}
+			regulars = append(regulars, dirtyRegularFile{rel: rel, full: full, mode: mode})
 		}
+	}
+	if err := hashDirtyRegularFiles(ctx, top, regulars, &indexInfo); err != nil {
+		return nil, err
 	}
 	return indexInfo.Bytes(), nil
 }
 
-func dirtyIndexLine(ctx context.Context, top, rel string) (string, bool, error) {
-	full := filepath.Join(top, filepath.FromSlash(rel))
-	st, err := os.Lstat(full)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// A tracked file missing from the working tree stays out (spec 17.4).
-			return "", false, nil
+// hashDirtyRegularFiles batches working-tree files into git hash-object
+// --no-filters -w invocations so dirty seeding preserves exact raw file bytes
+// without spawning one git subprocess per file.
+func hashDirtyRegularFiles(ctx context.Context, top string, files []dirtyRegularFile, out *bytes.Buffer) error {
+	for start := 0; start < len(files); {
+		end := start
+		argBytes := 0
+		for end < len(files) && end-start < maxHashObjectBatchFiles {
+			step := len(files[end].full) + 1
+			if end > start && argBytes+step > maxHashObjectBatchBytes {
+				break
+			}
+			argBytes += step
+			end++
 		}
-		return "", false, fmt.Errorf("stat %s: %w", rel, err)
+		batch := files[start:end]
+		args := make([]string, 0, 4+len(batch))
+		args = append(args, "hash-object", "--no-filters", "-w", "--")
+		for _, f := range batch {
+			args = append(args, f.full)
+		}
+		raw, err := seedGitBytes(ctx, top, nil, args...)
+		if err != nil {
+			return fmt.Errorf("hash %s: %w", batch[0].rel, err)
+		}
+		lines := bytes.Split(bytes.TrimRight(raw, "\r\n"), []byte("\n"))
+		if len(lines) != len(batch) {
+			return fmt.Errorf("git hash-object returned %d hashes for %d files", len(lines), len(batch))
+		}
+		for i, f := range batch {
+			oid := strings.TrimSpace(string(lines[i]))
+			if oid == "" {
+				return fmt.Errorf("git hash-object returned empty hash for %s", f.rel)
+			}
+			fmt.Fprintf(out, "%s %s\t%s\x00", f.mode, oid, f.rel)
+		}
+		start = end
 	}
-	switch {
-	case st.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(full)
-		if err != nil {
-			return "", false, fmt.Errorf("readlink %s: %w", rel, err)
-		}
-		oid, err := hashObjectStdin(ctx, top, []byte(target))
-		if err != nil {
-			return "", false, fmt.Errorf("hash symlink %s: %w", rel, err)
-		}
-		return fmt.Sprintf("120000 %s\t%s\x00", oid, rel), true, nil
-	case st.Mode().IsRegular():
-		oid, err := seedGitOut(ctx, top, nil, "hash-object", "--no-filters", "-w", "--", full)
-		if err != nil {
-			return "", false, fmt.Errorf("hash %s: %w", rel, err)
-		}
-		mode := "100644"
-		if st.Mode().Perm()&0o111 != 0 {
-			mode = "100755"
-		}
-		return fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(oid), rel), true, nil
-	default:
-		return "", false, nil
-	}
+	return nil
 }
 
 func commitDirtyTree(ctx context.Context, top, branch, userName, userEmail, tmpDir string, idx int, indexInfo []byte) (string, error) {
@@ -168,26 +213,23 @@ func commitDirtyTree(ctx context.Context, top, branch, userName, userEmail, tmpD
 	return strings.TrimSpace(commit), nil
 }
 
-func bundleFromTempBare(ctx context.Context, top, branch, tip, tmpDir string, idx int, bundlePath string) error {
+func bundleFromTempBare(ctx context.Context, top, branch, tip, tmpDir string, idx int, bundlePath string, maxBytes int64, repoName string) (int64, error) {
 	objDir, err := seedGitOut(ctx, top, nil, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil {
-		return fmt.Errorf("locate git objects folder: %w", err)
+		return 0, fmt.Errorf("locate git objects folder: %w", err)
 	}
 	bareDir := filepath.Join(tmpDir, fmt.Sprintf("bare-%d.git", idx))
 	if _, err := seedGitOut(ctx, tmpDir, nil, "init", "--bare", "--quiet", bareDir); err != nil {
-		return fmt.Errorf("init temporary bare repo: %w", err)
+		return 0, fmt.Errorf("init temporary bare repo: %w", err)
 	}
 	altPath := filepath.Join(bareDir, "objects", "info", "alternates")
 	if err := os.WriteFile(altPath, []byte(strings.TrimSpace(objDir)+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write alternates: %w", err)
+		return 0, fmt.Errorf("write alternates: %w", err)
 	}
 	if _, err := seedGitOut(ctx, bareDir, nil, "update-ref", "refs/heads/"+branch, tip); err != nil {
-		return fmt.Errorf("update temporary bare ref: %w", err)
+		return 0, fmt.Errorf("update temporary bare ref: %w", err)
 	}
-	if _, err := seedGitOut(ctx, bareDir, nil, "bundle", "create", bundlePath, "refs/heads/"+branch); err != nil {
-		return fmt.Errorf("create dirty seed bundle: %w", err)
-	}
-	return nil
+	return createBoundedGitBundle(ctx, bareDir, top, "refs/heads/"+branch, bundlePath, maxBytes, repoName)
 }
 
 func readGitlinkEntries(ctx context.Context, top string) (map[string]string, error) {
@@ -235,12 +277,16 @@ func dedupStrings(in []string) []string {
 }
 
 func hashObjectStdin(ctx context.Context, dir string, data []byte) (string, error) {
-	cmd := seedGitCmd(ctx, dir, nil, "hash-object", "--no-filters", "-w", "--stdin")
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := seedGitCmd(cctx, dir, nil, "hash-object", "--no-filters", "-w", "--stdin")
 	cmd.Stdin = bytes.NewReader(data)
-	var out, errBuf bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errBuf
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(errBuf.String()))
+	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, 4<<10, maxSeedGitStderr)
+	if overflow {
+		return "", fmt.Errorf("git hash-object output exceeded size limit")
 	}
-	return strings.TrimSpace(out.String()), nil
+	if err != nil {
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
+	}
+	return strings.TrimSpace(string(out)), nil
 }

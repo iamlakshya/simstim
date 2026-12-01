@@ -49,24 +49,9 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 	}
 
 	bundlePath := filepath.Join(tmpDir, "mirror.bundle")
-	if _, err := seedGitOut(ctx, top, nil, "bundle", "create", bundlePath, bundleRef); err != nil {
-		return nil, &UserError{
-			Msg:  fmt.Sprintf("could not bundle %s: %v", CleanPath(top), CleanLine(err.Error())),
-			Hint: "Check the repository with git status and try again.",
-			Code: "seed_failed",
-		}
-	}
-	bst, err := os.Stat(bundlePath)
+	bundleSize, err := createBoundedGitBundle(ctx, top, top, bundleRef, bundlePath, seedMax, name)
 	if err != nil {
-		return nil, fmt.Errorf("stat mirror bundle: %w", err)
-	}
-	if bst.Size() > seedMax {
-		return nil, &UserError{
-			Msg:  fmt.Sprintf("seed bundle for %s is %s, above the %s limit", name, formatCopySize(bst.Size()), formatCopySize(seedMax)),
-			Hint: "Raise [sandbox] seed_max in config.toml, or clone the repository directly on the host.",
-			Code: "seed_too_big",
-			Kind: KindRefused,
-		}
+		return nil, err
 	}
 
 	// Check uncommitted tracked/staged files with private names: skip and
@@ -114,7 +99,7 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 		UserName:       userName,
 		UserEmail:      userEmail,
 		BundlePath:     bundlePath,
-		BundleSize:     bst.Size(),
+		BundleSize:     bundleSize,
 		PatchPath:      patchPath,
 		PatchSize:      patchSize,
 		UntrackedTop:   top,

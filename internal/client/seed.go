@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 
@@ -21,7 +22,11 @@ import (
 
 // DefaultSeedMaxBytes caps one laptop git bundle created by --seed
 // (512 MiB, spec 17.4).
-const DefaultSeedMaxBytes int64 = 512 << 20
+const (
+	DefaultSeedMaxBytes int64 = 512 << 20
+	maxSeedGitStdout    int64 = 32 << 20
+	maxSeedGitStderr          = 64 << 10
+)
 
 // PreparedSeed holds one temporary git bundle ready to upload over SFTP.
 type PreparedSeed struct {
@@ -153,31 +158,19 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	userEmail, _ := seedGitOut(ctx, top, nil, "config", "user.email")
 
 	bundlePath := filepath.Join(tmpDir, fmt.Sprintf("seed-%d.bundle", idx))
-	var untracked []string
+	var (
+		untracked  []string
+		bundleSize int64
+	)
 	if dirty {
-		untracked, err = buildDirtySeedBundle(ctx, top, branch, strings.TrimSpace(userName), strings.TrimSpace(userEmail), tmpDir, idx, bundlePath, progress)
+		untracked, bundleSize, err = buildDirtySeedBundle(ctx, top, branch, strings.TrimSpace(userName), strings.TrimSpace(userEmail), tmpDir, idx, bundlePath, maxBytes, name, progress)
 		if err != nil {
 			return PreparedSeed{}, err
 		}
 	} else {
-		if _, err := seedGitOut(ctx, top, nil, "bundle", "create", bundlePath, "refs/heads/"+branch); err != nil {
-			return PreparedSeed{}, &UserError{
-				Msg:  fmt.Sprintf("could not bundle %s: %v", CleanPath(top), CleanLine(err.Error())),
-				Hint: "Check the repository with git status and try again.",
-				Code: "seed_failed",
-			}
-		}
-	}
-	st, err := os.Stat(bundlePath)
-	if err != nil {
-		return PreparedSeed{}, fmt.Errorf("stat seed bundle: %w", err)
-	}
-	if st.Size() > maxBytes {
-		return PreparedSeed{}, &UserError{
-			Msg:  fmt.Sprintf("seed bundle for %s is %s, above the %s limit", name, formatCopySize(st.Size()), formatCopySize(maxBytes)),
-			Hint: "Clone the repository directly on the host, or raise [sandbox] seed_max in config.toml.",
-			Code: "seed_too_big",
-			Kind: KindRefused,
+		bundleSize, err = createBoundedGitBundle(ctx, top, top, "refs/heads/"+branch, bundlePath, maxBytes, name)
+		if err != nil {
+			return PreparedSeed{}, err
 		}
 	}
 	return PreparedSeed{
@@ -188,7 +181,7 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 		UserName:     strings.TrimSpace(userName),
 		UserEmail:    strings.TrimSpace(userEmail),
 		BundlePath:   bundlePath,
-		Size:         st.Size(),
+		Size:         bundleSize,
 		Untracked:    untracked,
 		SandboxFile:  sandboxFile,
 		SetupScripts: setupScripts,
@@ -237,10 +230,82 @@ func UploadSeedBundles(sc *sftp.Client, seeds *PreparedSeeds) ([]api.SeedRepoSpe
 	return out, nil
 }
 
+// createBoundedGitBundle streams `git bundle create -q - <ref>` into bundlePath
+// while enforcing maxBytes on the fly so oversized repositories abort instead
+// of filling local temp storage before checking size.
+func createBoundedGitBundle(ctx context.Context, gitDir, displayDir, ref, bundlePath string, maxBytes int64, repoName string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	bctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := seedGitCmd(bctx, gitDir, nil, "bundle", "create", "-q", "-", ref)
+	cmd.WaitDelay = time.Second
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, fmt.Errorf("open git bundle stream: %w", err)
+	}
+	errb := &tailCapBuffer{limit: maxSeedGitStderr}
+	cmd.Stderr = errb
+	if err := cmd.Start(); err != nil {
+		return 0, &UserError{
+			Msg:  fmt.Sprintf("could not bundle %s: %v", CleanPath(displayDir), CleanLine(err.Error())),
+			Hint: "Check the repository with git status and try again.",
+			Code: "seed_failed",
+		}
+	}
+	f, err := os.OpenFile(bundlePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		cancel()
+		_ = stdout.Close()
+		_ = cmd.Wait()
+		return 0, fmt.Errorf("create seed bundle: %w", err)
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(stdout, maxBytes+1))
+	if n > maxBytes {
+		cancel()
+		_ = stdout.Close()
+		_ = f.Close()
+		_ = os.Remove(bundlePath)
+		_ = cmd.Wait()
+		return 0, &UserError{
+			Msg:  fmt.Sprintf("seed bundle for %s exceeds the %s limit", repoName, formatCopySize(maxBytes)),
+			Hint: "Clone the repository directly on the host, or raise [sandbox] seed_max in config.toml.",
+			Code: "seed_too_big",
+			Kind: KindRefused,
+		}
+	}
+	closeErr := f.Close()
+	waitErr := cmd.Wait()
+	if copyErr != nil || closeErr != nil || waitErr != nil {
+		_ = os.Remove(bundlePath)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if waitErr != nil {
+			msg := strings.TrimSpace(errb.String())
+			if msg == "" {
+				msg = waitErr.Error()
+			}
+			return 0, &UserError{
+				Msg:  fmt.Sprintf("could not bundle %s: %v", CleanPath(displayDir), CleanLine(msg)),
+				Hint: "Check the repository with git status and try again.",
+				Code: "seed_failed",
+			}
+		}
+		if copyErr != nil {
+			return 0, fmt.Errorf("write seed bundle: %w", copyErr)
+		}
+		return 0, fmt.Errorf("close seed bundle: %w", closeErr)
+	}
+	return n, nil
+}
+
 func seedGitCmd(ctx context.Context, dir string, extraEnv []string, args ...string) *exec.Cmd {
 	full := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = dir
+	cmd.WaitDelay = time.Second
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
@@ -253,25 +318,35 @@ func seedGitOut(ctx context.Context, dir string, extraEnv []string, args ...stri
 }
 
 func seedGitBytes(ctx context.Context, dir string, extraEnv []string, args ...string) ([]byte, error) {
-	cmd := seedGitCmd(ctx, dir, extraEnv, args...)
-	var out, errBuf bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errBuf
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errBuf.String())
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := seedGitCmd(cctx, dir, extraEnv, args...)
+	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSeedGitStdout, maxSeedGitStderr)
+	if overflow {
+		return nil, fmt.Errorf("git output exceeded %s limit", formatCopySize(maxSeedGitStdout))
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		msg := strings.TrimSpace(stderr)
 		if msg == "" {
 			msg = err.Error()
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
-	return out.Bytes(), nil
+	return out, nil
 }
 
 func seedGitStdin(ctx context.Context, dir string, extraEnv []string, stdin []byte, args ...string) error {
 	cmd := seedGitCmd(ctx, dir, extraEnv, args...)
 	cmd.Stdin = bytes.NewReader(stdin)
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
+	errBuf := &tailCapBuffer{limit: maxSeedGitStderr}
+	cmd.Stderr = errBuf
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		msg := strings.TrimSpace(errBuf.String())
 		if msg == "" {
 			msg = err.Error()
