@@ -57,9 +57,8 @@ func readBoundedRegular(path string, maxBytes int64, requirePrivate bool) ([]byt
 	return data, nil
 }
 
-// Read returns the config in the file at path, and whether the file exists.
-func Read(path string) (api.AlertsConfig, bool, error) {
-	data, err := readBoundedRegular(path, maxAlertsFileBytes, false)
+func readConfig(path string, requirePrivate bool) (api.AlertsConfig, bool, error) {
+	data, err := readBoundedRegular(path, maxAlertsFileBytes, requirePrivate)
 	if errors.Is(err, fs.ErrNotExist) {
 		return api.AlertsConfig{}, false, nil
 	}
@@ -72,6 +71,11 @@ func Read(path string) (api.AlertsConfig, bool, error) {
 	}
 	c, err := Parse(data)
 	return c, true, err
+}
+
+// Read returns the config in the file at path, and whether the file exists.
+func Read(path string) (api.AlertsConfig, bool, error) {
+	return readConfig(path, false)
 }
 
 // Load reads, checks and fills in the file at path. A missing file means
@@ -179,7 +183,7 @@ func Update(path string, fn func(current api.AlertsConfig, exists bool, readErr 
 	ctx, cancel := context.WithTimeout(context.Background(), configLockWait)
 	defer cancel()
 	return withLock(ctx, configLockPath(path), func(*os.File) error {
-		old, exists, readErr := Read(path)
+		old, exists, readErr := readConfig(path, true)
 		next, err := fn(old, exists, readErr)
 		if err != nil {
 			return err

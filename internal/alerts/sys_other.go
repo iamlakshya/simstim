@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // openNonBlock opens path read-only.
@@ -24,10 +27,9 @@ func checkPrivateInfo(path string, st fs.FileInfo) error {
 }
 
 // ownGroup gives a command a short time to finish its output after a timeout.
-func ownGroup(cmd *exec.Cmd) { cmd.WaitDelay = 2 * time.Second }
-
-// killGroup is a no-op where commands do not run in Unix process groups.
-func killGroup(*exec.Cmd) error { return nil }
+func ownGroup(cmd *exec.Cmd, _ *procrun.ProcessGuard, _ <-chan struct{}, _ *sync.Mutex, _ *error) {
+	cmd.WaitDelay = 2 * time.Second
+}
 
 // shell is the program that runs a command destination.
 const shell = "sh"

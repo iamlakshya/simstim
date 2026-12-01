@@ -12,12 +12,14 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Delivery timings.
@@ -270,18 +272,42 @@ func (c *commandSink) send(ctx context.Context, ev Event) (string, error) {
 	cmd.Stdin = bytes.NewReader(append(ev.JSON(), '\n'))
 	out := &capped{max: maxOutput}
 	cmd.Stdout, cmd.Stderr = out, out
-	ownGroup(cmd)
-	err := cmd.Run()
-	_ = killGroup(cmd)
+	var (
+		guard     procrun.ProcessGuard
+		cancelMu  sync.Mutex
+		cancelErr error
+	)
+	started := make(chan struct{})
+	ownGroup(cmd, &guard, started, &cancelMu, &cancelErr)
+	startErr := cmd.Start()
+	if startErr == nil && cmd.Process != nil {
+		guard.SetPID(cmd.Process.Pid)
+	}
+	close(started)
+	if startErr != nil {
+		return "", fmt.Errorf("the command failed: %w", startErr)
+	}
+	err := guard.Reap(cmd)
+	cancelMu.Lock()
+	cerr := cancelErr
+	cancelMu.Unlock()
 	text := strings.TrimSpace(out.String())
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		if cerr != nil {
+			return text, fmt.Errorf("the command took longer than %s and was stopped (%w)", commandTimeout, cerr)
+		}
 		return text, fmt.Errorf("the command took longer than %s and was stopped", commandTimeout)
 	case errors.Is(err, exec.ErrWaitDelay):
 		// The command succeeded, but left a child holding its output open.
-		return text, nil
+		return text, cerr
 	case err != nil:
+		if cerr != nil {
+			return text, fmt.Errorf("the command failed: %w", errors.Join(err, cerr))
+		}
 		return text, fmt.Errorf("the command failed: %w", err)
+	case cerr != nil:
+		return text, cerr
 	}
 	return text, nil
 }

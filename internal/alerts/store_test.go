@@ -100,6 +100,7 @@ func TestDeliveryLogTailNoDuplicatesAcrossConcurrentRotation(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(stop)
 		for i := range 200 {
 			if err := l.Append(api.AlertLogEntry{
 				Time:    time.Unix(int64(i+1), 0).UTC(),
@@ -111,11 +112,14 @@ func TestDeliveryLogTailNoDuplicatesAcrossConcurrentRotation(t *testing.T) {
 				return
 			}
 		}
-		close(stop)
 	}()
 
 	var dupes int
+	deadline := time.Now().Add(30 * time.Second)
 	for {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for concurrent rotation writer to finish")
+		}
 		entries, err := l.Tail(15)
 		if err != nil {
 			t.Fatalf("Tail: %v", err)

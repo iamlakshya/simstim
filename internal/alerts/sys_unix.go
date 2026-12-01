@@ -9,10 +9,15 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // openNonBlock opens path read-only without blocking on FIFOs or special files.
@@ -31,36 +36,72 @@ func checkPrivateInfo(path string, st fs.FileInfo) error {
 		return &Error{Msg: path + " is not a regular file, so it is not used", Hint: "Use a regular file with mode 600."}
 	}
 	if st.Mode().Perm()&0o077 != 0 {
-		return &Error{Msg: fmt.Sprintf("%s can be read by other users (mode %04o), so it is not used", path, st.Mode().Perm()),
-			Hint: "chmod 600 " + path}
+		return &Error{
+			Msg:  fmt.Sprintf("%s can be read by other users (mode %04o), so it is not used", path, st.Mode().Perm()),
+			Hint: privateFileRepairHint("chmod 600", path, "Change the file permissions to mode 0600."),
+		}
 	}
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
-		return &Error{Msg: path + " belongs to another user, so it is not used", Hint: "chown $USER " + path}
+		return &Error{
+			Msg:  path + " belongs to another user, so it is not used",
+			Hint: privateFileRepairHint("chown $USER", path, "Change the file owner to your user."),
+		}
 	}
 	return nil
 }
 
-// ownGroup runs cmd in a process group of its own, and makes a timeout stop
-// the whole group, so a command's children cannot outlive it.
-func ownGroup(cmd *exec.Cmd) {
+func privateFileRepairHint(prefix, path, fallback string) string {
+	if path == "" || hasControlChar(path) {
+		return fallback
+	}
+	q := api.ShellQuote(path)
+	if strings.HasPrefix(path, "-") {
+		return prefix + " -- " + q
+	}
+	return prefix + " " + q
+}
+
+func hasControlChar(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// ownGroup runs cmd in a process group of its own, and guards timeout/cancel
+// group signalling through guard so a reaped PID/PGID is never signalled.
+func ownGroup(cmd *exec.Cmd, guard *procrun.ProcessGuard, started <-chan struct{}, cancelMu *sync.Mutex, cancelErr *error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		return killGroup(cmd)
+		<-started
+		var kerr error
+		_, _ = guard.WithLivePID(nil, func(pid int) error {
+			kerr = killProcessGroup(pid)
+			return kerr
+		})
+		if kerr != nil {
+			cancelMu.Lock()
+			*cancelErr = kerr
+			cancelMu.Unlock()
+		}
+		return kerr
 	}
 	cmd.WaitDelay = 2 * time.Second
 }
 
-// killGroup terminates every remaining process in cmd's own process group.
-func killGroup(cmd *exec.Cmd) error {
-	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+// killProcessGroup terminates every remaining process in pid's process group.
+func killProcessGroup(pid int) error {
+	if pid <= 1 || pid == syscall.Getpgrp() {
 		return nil
 	}
-	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	err := syscall.Kill(-pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("stop alert command group %d: %w", cmd.Process.Pid, err)
+		return fmt.Errorf("stop alert command group %d: %w", pid, err)
 	}
 	return nil
 }
