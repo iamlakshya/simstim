@@ -173,3 +173,86 @@ func TestSaveKeepFilesSurfacesErrorsRefusesSymlinksAndPreservesPriorFile(t *test
 		}
 	}
 }
+
+func TestOpenRootReadOnlyNoFollowRejectsInRootSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	secretDir := filepath.Join(tmp, "secret_dir")
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(secretDir, "state.db")
+	if err := os.WriteFile(target, []byte("secret-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// In-root leaf symlink pointing to a regular file inside the same root.
+	if err := os.Symlink(target, filepath.Join(tmp, "leaf-link.db")); err != nil {
+		t.Fatal(err)
+	}
+	// In-root directory symlink pointing to a directory inside the same root.
+	if err := os.Symlink(secretDir, filepath.Join(tmp, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	// Normal nested regular file must still open cleanly.
+	realSub := filepath.Join(tmp, "real_sub")
+	if err := os.MkdirAll(realSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realSub, "ok.db"), []byte("ok-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	if f, err := openRootReadOnlyNoFollow(root, "leaf-link.db"); err == nil {
+		_ = f.Close()
+		t.Fatal("openRootReadOnlyNoFollow opened in-root leaf symlink, want error")
+	}
+	if f, err := openRootReadOnlyNoFollow(root, "sub/state.db"); err == nil {
+		_ = f.Close()
+		t.Fatal("openRootReadOnlyNoFollow followed in-root directory symlink parent, want error")
+	}
+	f, err := openRootReadOnlyNoFollow(root, "real_sub/ok.db")
+	if err != nil {
+		t.Fatalf("openRootReadOnlyNoFollow on real nested file failed: %v", err)
+	}
+	_ = f.Close()
+}
+
+func TestSaveKeepFilesRejectsInRootDirectorySymlinkParent(t *testing.T) {
+	tmp := t.TempDir()
+	guestHome := filepath.Join(tmp, "guest-home")
+	runDir := filepath.Join(tmp, "run")
+	keepDir := filepath.Join(runDir, "keep")
+	secretDir := filepath.Join(guestHome, "secret_dir")
+	for _, d := range []string{guestHome, keepDir, secretDir, filepath.Join(keepDir, "sub")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, "state.db"), []byte("secret-state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keepDir, "sub", "state.db"), []byte("prior-good-state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretDir, filepath.Join(guestHome, "sub")); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &runner{
+		runDir:    runDir,
+		guestHome: guestHome,
+		keepFiles: []string{"sub/state.db"},
+	}
+	if err := r.saveKeepFiles(); err == nil {
+		t.Fatal("saveKeepFiles succeeded through in-root directory symlink parent, want error")
+	}
+	got, err := os.ReadFile(filepath.Join(keepDir, "sub", "state.db"))
+	if err != nil || string(got) != "prior-good-state" {
+		t.Fatalf("persisted sub/state.db altered after symlink-parent error: %q (%v)", string(got), err)
+	}
+}

@@ -117,17 +117,20 @@ func (r *runner) saveKeepFiles() error {
 	return errors.Join(errs...)
 }
 
+func splitKeepRelParts(rel string) ([]string, error) {
+	if rel == "" || strings.HasPrefix(rel, "/") {
+		return nil, fmt.Errorf("invalid keep path %q", rel)
+	}
+	parts := strings.Split(rel, "/")
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return nil, fmt.Errorf("invalid keep path %q", rel)
+		}
+	}
+	return parts, nil
+}
+
 func copyRegularUnderRoots(srcRoot, dstRoot *os.Root, rel string) error {
-	lfi, err := srcRoot.Lstat(rel)
-	if err != nil {
-		return fmt.Errorf("stat kept file %s: %w", rel, err)
-	}
-	if !lfi.Mode().IsRegular() {
-		return fmt.Errorf("kept file %s is not a regular file", rel)
-	}
-	if lfi.Size() > maxKeepFileSize {
-		return fmt.Errorf("kept file %s exceeds %d bytes", rel, maxKeepFileSize)
-	}
 	src, err := openRootReadOnlyNoFollow(srcRoot, rel)
 	if err != nil {
 		return fmt.Errorf("open kept file %s: %w", rel, err)
@@ -139,6 +142,9 @@ func copyRegularUnderRoots(srcRoot, dstRoot *os.Root, rel string) error {
 	}
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("kept file %s is not a regular file", rel)
+	}
+	if fi.Size() > maxKeepFileSize {
+		return fmt.Errorf("kept file %s exceeds %d bytes", rel, maxKeepFileSize)
 	}
 
 	parent := path.Dir(rel)
