@@ -378,7 +378,7 @@ func (m *Model) onAttachDone(msg attachDoneMsg) tea.Cmd {
 			kind = toastWarning
 		}
 	}
-	if hint := endHint(r.Ended); hint != "" {
+	if hint := m.endHint(r.Ended); hint != "" {
 		cmds = append(cmds, m.toastNext(kind, text, hint))
 	} else {
 		cmds = append(cmds, m.toast(kind, text))

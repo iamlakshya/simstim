@@ -120,52 +120,73 @@ func endWhy(s client.Session) string {
 	}
 }
 
+// commandKey returns the active display key for a launcher command from the
+// effective keymap, or "" when the command is unbound.
+func (m *Model) commandKey(name string) string {
+	for _, c := range commands {
+		if c.name() == name {
+			return c.keyLabel()
+		}
+	}
+	return ""
+}
+
 // endHint is the step to try after an agent ended as e says, as the
 // launcher shows it, or "". After the memory cap stopped the agent, it is
-// the key that resumes it, and the command for a bigger cap. Only the
-// command line can give one. It says what client.EndHint says on the
-// command line. It fits one line of the notices at 60 columns, so the end
+// the active resume key (when bound) and a runnable help command for a
+// bigger cap. It fits one line of the notices at 60 columns, so the end
 // and its step both show.
-func endHint(e *proto.Ended) string {
+func (m *Model) endHint(e *proto.Ended) string {
 	if e == nil || !e.OOM {
 		return ""
 	}
-	return resumeKey + " resumes it, or run " + brand.Name + " resume --memory-max."
+	if rk := m.commandKey("session: resume"); rk != "" {
+		return "Press " + rk + " to resume, or run " + brand.Name + " resume --help."
+	}
+	return "Run " + brand.Name + " resume --help for a bigger cap."
 }
-
-// resumeKey is the key that resumes a session whose agent has ended: a
-// letter of "resume". r renames and s opens the guided setup, and e would
-// sit too close to alt+e, which shows ended sessions. So it is u.
-const resumeKey = "u"
 
 // endedSteps are the next steps for a session whose agent has ended, the
 // most useful first. They show in the line under the list, and the ones
 // that are keys start the keys at the bottom. A step that the launcher has
 // no key for is a command, after a cyan arrow. The resume brings the agent
 // back in the same session. It goes first, except after a clean exit, as
-// when the user quit the agent, where a delete is more likely.
-func endedSteps(h *hostConn, s client.Session) []hint {
-	resume, del := hint{resumeKey, "resume"}, hint{"d", "delete"}
+// when the user quit the agent, where a delete is more likely. Unbound
+// commands are omitted.
+func (m *Model) endedSteps(h *hostConn, s client.Session) []hint {
+	var resume, del []hint
+	if rk := m.commandKey("session: resume"); rk != "" {
+		resume = []hint{{rk, "resume"}}
+	}
+	if dk := m.commandKey("session: delete"); dk != "" {
+		del = []hint{{dk, "delete"}}
+	}
+	var out []hint
 	switch {
 	case s.State == api.StateStopped:
-		return []hint{{"enter", "wake"}, del}
+		out = append(out, hint{"enter", "wake"})
+		return append(out, del...)
 	case s.State == api.StateLost:
 		// The resume acts on this session, with one key. It also fetches
 		// the session's secrets again, which a restore cannot, and it works
 		// after restore has used its tries. The restore command brings back
 		// every session that a host restart stopped, so it follows. A
 		// delete would remove the session's ID, which both need.
-		return []hint{resume, {glyphNext, restoreCommand(h)}, del}
+		out = append(out, resume...)
+		out = append(out, hint{glyphNext, restoreCommand(h)})
+		return append(out, del...)
 	case client.CleanExit(s):
-		return []hint{del, resume}
+		out = append(out, del...)
+		return append(out, resume...)
 	default:
-		return []hint{resume, del}
+		out = append(out, resume...)
+		return append(out, del...)
 	}
 }
 
 // restoreCommand brings back the sessions on h that lost their holder.
 func restoreCommand(h *hostConn) string {
-	return fmt.Sprintf("%s host restore %s --all", brand.Name, h.name())
+	return fmt.Sprintf("%s host restore %s --all", brand.Name, client.ShellQuote(h.name()))
 }
 
 // stepText draws one next step: a key, as the keys at the bottom show it,
@@ -182,9 +203,9 @@ func stepText(st hint) string {
 // goes forward to the agent's last screen, which needs the holder. For a
 // lost agent, Enter shows the restore command whole, in a notice, so its
 // key takes the command's place among the steps.
-func endedHints(h *hostConn, s client.Session) []hint {
+func (m *Model) endedHints(h *hostConn, s client.Session) []hint {
 	var hs []hint
-	for _, st := range endedSteps(h, s) {
+	for _, st := range m.endedSteps(h, s) {
 		switch {
 		case st.key != glyphNext:
 			hs = append(hs, st)
@@ -197,7 +218,14 @@ func endedHints(h *hostConn, s client.Session) []hint {
 	}
 	// Rename still works, but it is rare on an agent that has ended, so it
 	// gives its place to the commands.
-	return append(hs, hint{"esc", "hosts"}, hint{"ctrl+o", "commands"}, hint{"?", "keys"})
+	hs = append(hs, hint{"esc", "hosts"})
+	if ck := m.commandKey("view: commands"); ck != "" {
+		hs = append(hs, hint{ck, "commands"})
+	}
+	if sk := m.commandKey("view: shortcuts"); sk != "" {
+		hs = append(hs, hint{sk, "keys"})
+	}
+	return hs
 }
 
 // enterEnded is the Enter key on a session whose agent has ended, where
@@ -226,7 +254,7 @@ func (m *Model) openEnded(h *hostConn, s client.Session) tea.Cmd {
 	if c := endCause(s); c != "" {
 		text += " (" + c + ")"
 	}
-	hint := endHint(&proto.Ended{OOM: client.CapStopped(s)})
+	hint := m.endHint(&proto.Ended{OOM: client.CapStopped(s)})
 	switch {
 	case hint != "":
 	case s.State == api.StateLost:
@@ -234,7 +262,17 @@ func (m *Model) openEnded(h *hostConn, s client.Session) tea.Cmd {
 		hint = restoreCommand(h)
 	default:
 		text += ", and its holder has stopped"
-		hint = "Press " + resumeKey + " to resume it, or d to delete it."
+		rk, dk := m.commandKey("session: resume"), m.commandKey("session: delete")
+		switch {
+		case rk != "" && dk != "":
+			hint = "Press " + rk + " to resume it, or " + dk + " to delete it."
+		case rk != "":
+			hint = "Press " + rk + " to resume it."
+		case dk != "":
+			hint = "Press " + dk + " to delete it."
+		default:
+			hint = "Open the command palette to resume or delete it."
+		}
 	}
 	return m.toastNext(toastWarning, text+".", hint)
 }

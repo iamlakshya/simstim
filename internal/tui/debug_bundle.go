@@ -32,7 +32,10 @@ func (m *Model) debugBundle() tea.Cmd {
 	if m.dbg.bundling != nil {
 		return m.toast(toastInfo, "A bundle is being written. Wait for it to end.")
 	}
-	be := m.be.(debugBackend)
+	be, ok := m.be.(debugBackend)
+	if !ok {
+		return nil
+	}
 	h, s := m.debugTarget()
 	if !h.online() {
 		return m.toastErr(offlineErr(h))

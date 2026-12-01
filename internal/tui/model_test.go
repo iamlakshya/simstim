@@ -270,7 +270,7 @@ func TestAttachOOMSaysWhatToTry(t *testing.T) {
 		hs.be.attach = client.AttachResult{Ended: end}
 		hs.key("enter")
 		out := plainScreen(hs.m)
-		if !strings.Contains(out, "● auth-refactor on atlas-dev ended (out of memory).") || !strings.Contains(out, "→ "+endHint(end)) {
+		if !strings.Contains(out, "● auth-refactor on atlas-dev ended (out of memory).") || !strings.Contains(out, "→ "+hs.m.endHint(end)) {
 			t.Fatalf("at %dx%d the end or its next step is missing:\n%s", sz.w, sz.h, out)
 		}
 	}

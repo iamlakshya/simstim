@@ -152,7 +152,7 @@ func debugConnOf(h *hostConn) (debugConn, error) {
 	dc, ok := unclean(h.conn).(debugConn)
 	if !ok {
 		return nil, &client.UserError{Msg: "the connection to " + h.name() + " has no debug mode",
-			Hint: brand.Name + " host add " + h.name() + " (updates the helper)", Code: "helper_old"}
+			Hint: brand.Name + " host upgrade " + client.ShellQuote(h.name()), Code: "helper_old"}
 	}
 	return dc, nil
 }
@@ -191,7 +191,10 @@ func (m *Model) debugStart() tea.Cmd {
 // onDebugStarted turns on the launcher's own debug, once the host's side
 // has started, and sets the end of both.
 func (m *Model) onDebugStarted(msg debugDoneMsg) tea.Cmd {
-	be := m.be.(debugBackend)
+	be, ok := m.be.(debugBackend)
+	if !ok {
+		return nil
+	}
 	if be.DebugFile() == "" {
 		if _, err := be.StartDebug(); err != nil {
 			return m.toastErr(err)
@@ -212,7 +215,10 @@ func (m *Model) onDebugStarted(msg debugDoneMsg) tea.Cmd {
 // turns off the selected session's debug, or that of the connection to
 // the selected host.
 func (m *Model) debugStop() tea.Cmd {
-	be := m.be.(debugBackend)
+	be, ok := m.be.(debugBackend)
+	if !ok {
+		return nil
+	}
 	var cmds []tea.Cmd
 	if be.DebugFile() != "" {
 		if err := be.StopDebug(); err != nil {
@@ -268,7 +274,10 @@ func (m *Model) debugOp(host string, fn func(context.Context, debugConn) error) 
 // debugSave saves the flight recorder's window of the launcher, while its
 // debug is on, and of the selected session.
 func (m *Model) debugSave() tea.Cmd {
-	be := m.be.(debugBackend)
+	be, ok := m.be.(debugBackend)
+	if !ok {
+		return nil
+	}
 	h, s := m.debugTarget()
 	var cmds []tea.Cmd
 	if be.DebugFile() != "" {
@@ -375,8 +384,10 @@ func (m *Model) onDebugTick() tea.Cmd {
 	}
 	cmds := []tea.Cmd{m.toast(toastInfo, "Debug is off: its 30 minutes ended.")}
 	if m.dbg.own {
-		if err := m.be.(debugBackend).StopDebug(); err != nil {
-			cmds = append(cmds, m.toastErr(err))
+		if be, ok := m.be.(debugBackend); ok {
+			if err := be.StopDebug(); err != nil {
+				cmds = append(cmds, m.toastErr(err))
+			}
 		}
 	}
 	cmds = append(cmds, m.stopConnDebug(m.dbg.hosts)...)

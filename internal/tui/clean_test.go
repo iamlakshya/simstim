@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
 // hostile is text that a host could send: an OSC 52 write to the clipboard,
@@ -173,7 +174,7 @@ func TestHiddenSecretNameIsRefused(t *testing.T) {
 	hs.m.motion = false
 	hs.key("enter")
 	hs.m.sel, hs.m.autoSel = sessKey{"atlas-dev", "s5"}, false
-	hs.key(resumeKey)
+	hs.key(keymap.ResumeKey)
 	for _, c := range be.callList() {
 		if strings.HasPrefix(c, "secrets") || strings.HasPrefix(c, "resume") {
 			t.Fatalf("the resume went on: %q", be.callList())

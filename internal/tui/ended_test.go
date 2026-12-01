@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -303,7 +304,7 @@ func TestEnterWithoutAHolder(t *testing.T) {
 		return ts[len(ts)-1]
 	}
 	hs.key("enter")
-	if n := last(); hs.m.modal != nil || n.text != "importer on gcp-dev ended (out of memory)." || n.hint != endHint(&proto.Ended{OOM: true}) {
+	if n := last(); hs.m.modal != nil || n.text != "importer on gcp-dev ended (out of memory)." || n.hint != hs.m.endHint(&proto.Ended{OOM: true}) {
 		t.Errorf("Enter gave %T and %+v", hs.m.modal, n)
 	}
 	hs.key("down", "enter")
@@ -476,4 +477,52 @@ func TestDemoHasAnAgentTheMemoryCapStopped(t *testing.T) {
 		return
 	}
 	t.Fatal("no session in the demo was stopped by the memory cap")
+}
+
+func TestEndedHintsFollowConfiguredKeymap(t *testing.T) {
+	// Rebound resume and delete keys appear in endedSteps, endedHints, endHint and openEnded.
+	be := newFakeBackend()
+	be.settings.Keymap = map[string]any{
+		"session: resume": "z",
+		"session: delete": "x",
+		"view: commands":  "ctrl+k",
+		"view: shortcuts": "",
+	}
+	hs := newHarness(t, be, 120, 36)
+	hc := &hostConn{host: client.Host{Name: "my host"}}
+	sess := client.Session{ID: "s1", Name: "job", State: api.StateErrored, OOM: true}
+
+	gotHint := hs.m.endHint(&proto.Ended{OOM: true})
+	if !strings.Contains(gotHint, "Press z to resume") || strings.Contains(gotHint, "--memory-max") || !strings.Contains(gotHint, "resume --help") {
+		t.Fatalf("endHint with rebound resume key = %q", gotHint)
+	}
+	steps := hs.m.endedSteps(hc, sess)
+	if len(steps) != 2 || steps[0] != (hint{"z", "resume"}) || steps[1] != (hint{"x", "delete"}) {
+		t.Fatalf("endedSteps with rebound keys = %+v", steps)
+	}
+	hints := hs.m.endedHints(hc, sess)
+	if !strings.Contains(fmt.Sprint(hints), "ctrl+k commands") || strings.Contains(fmt.Sprint(hints), "keys") {
+		t.Fatalf("endedHints did not reflect rebound commands / unbound shortcuts: %+v", hints)
+	}
+	if cmd := restoreCommand(hc); !strings.Contains(cmd, "'my host'") {
+		t.Fatalf("restoreCommand did not shell-quote host name: %q", cmd)
+	}
+
+	// Unbinding both resume and delete omits them cleanly from hints and openEnded fallback.
+	be2 := newFakeBackend()
+	be2.settings.Keymap = map[string]any{
+		"session: resume": "",
+		"session: delete": "",
+	}
+	hs2 := newHarness(t, be2, 120, 36)
+	if got := hs2.m.endedSteps(hc, sess); len(got) != 0 {
+		t.Fatalf("endedSteps with unbound resume/delete = %+v, want empty", got)
+	}
+	if got := hs2.m.endHint(&proto.Ended{OOM: true}); strings.Contains(got, "Press ") || !strings.Contains(got, "resume --help") {
+		t.Fatalf("endHint with unbound resume = %q", got)
+	}
+	_ = hs2.m.openEnded(hc, client.Session{ID: "s2", Name: "job", State: api.StateExited})
+	if ts := hs2.m.toasts.shown; len(ts) == 0 || strings.Contains(ts[len(ts)-1].hint, "Press ") {
+		t.Fatalf("openEnded advertised unbound key: %+v", ts)
+	}
 }

@@ -181,7 +181,7 @@ func sessionDetailNotes(s client.Session) string {
 func (m *Model) sessionNow(h *hostConn, s client.Session) (string, []hint) {
 	if ended(s) {
 		glyph, label := m.look(s)
-		return glyph.st.Render(glyph.s) + " " + label.st.Render(endWhy(s)), endedSteps(h, s)
+		return glyph.st.Render(glyph.s) + " " + label.st.Render(endWhy(s)), m.endedSteps(h, s)
 	}
 	switch a := m.activity[sessKey{h.name(), s.ID}]; {
 	case s.DecoyUsed:
@@ -266,7 +266,7 @@ func (m *Model) hostError(h *hostConn, cw int) []string {
 		msg = h.name() + " is offline"
 	}
 	if hint == "" {
-		hint = fmt.Sprintf("%s host test %s", brand.Name, h.name())
+		hint = fmt.Sprintf("%s host test %s", brand.Name, client.ShellQuote(h.name()))
 	}
 	return append(errorBlock(msg, hint, cw), "", sFaint.Render("Retrying in the background."))
 }

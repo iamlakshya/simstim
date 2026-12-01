@@ -273,7 +273,7 @@ func (m *Model) sessionsView(cw int) listView {
 	if hc, s := m.selectedPair(); s != nil {
 		v.detail = "  " + m.sessionDetail(hc, *s, cw-2, false)
 		if ended(*s) {
-			v.hints = endedHints(hc, *s)
+			v.hints = m.endedHints(hc, *s)
 		}
 	}
 	return v
