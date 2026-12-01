@@ -28,7 +28,7 @@ func GatewayBaseURL(proxyURL string, gw *agents.ModelGateway) string {
 // gateway route without ever holding the real key. The egress process strips
 // this placeholder and injects the real key over verified TLS.
 func GatewayPlaceholder(envName string) string {
-	return brand.Name + "-gateway-placeholder-" + strings.ToLower(strings.TrimSpace(envName))
+	return brand.GatewayPlaceholderPrefix + strings.ToLower(strings.TrimSpace(envName))
 }
 
 // GatewayEnv returns the sandbox environment variables that point agent at its

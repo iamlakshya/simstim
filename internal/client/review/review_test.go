@@ -1,7 +1,9 @@
 package review
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 func TestCheckPath(t *testing.T) {
 	flagged := map[string]string{
 		".githooks/pre-commit":            "git",
+		"sub/.githooks":                   "git",
 		".husky/pre-push":                 "git",
 		".gitmodules":                     "git",
 		".gitattributes":                  "git",
@@ -249,4 +252,202 @@ func TestReviewGitDiff(t *testing.T) {
 	if !sawSecret || !sawSentinel {
 		t.Fatalf("expected both secret and sentinel findings, got %+v", res.Findings)
 	}
+}
+
+func initTestRepo(t *testing.T) (dir string, gitRun func(...string) string, write func(string, []byte)) {
+	t.Helper()
+	dir = t.TempDir()
+	gitRun = func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write = func(rel string, data []byte) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitRun("init", "-q", "-b", "main")
+	return dir, gitRun, write
+}
+
+func TestReviewGitDiffSubdirectoryAndDiffEdgeCases(t *testing.T) {
+	dir, gitRun, write := initTestRepo(t)
+	// Enable forced colour to ensure review disables colour in diffs.
+	gitRun("config", "color.ui", "always")
+
+	const secretVal = "MYSECRETTOKEN12345"
+	write("sub/keep.txt", []byte("base\n"))
+	write("note.txt", []byte("line1\n"))
+	write("bin.dat", []byte("old\x00line\n"))
+	write(".gitattributes", []byte("*.dat -diff\n"))
+	write("star*file.txt", []byte("before\n"))
+	gitRun("add", ".")
+	gitRun("commit", "-q", "-m", "base")
+	base := gitRun("rev-parse", "HEAD")
+
+	// Commit changes exercising:
+	// - subdirectory review (CI workflow, .gitmodules CR, nested secret)
+	// - color.ui=always + added line beginning with "++ " (patch prefix "+++ ")
+	// - modified binary file (NUL byte + .gitattributes -diff) with secret + hidden text
+	// - filename containing glob metacharacter '*'
+	write(".github/workflows/ci.yml", []byte("name: ci\n"))
+	write(".gitmodules", []byte("[submodule \"x\"]\r\n\tpath = x\r\n"))
+	write("sub/leak.txt", []byte("token="+secretVal+"\n"))
+	write("note.txt", []byte("line1\n++ "+secretVal+" \u202e\n"))
+	write("bin.dat", []byte("old\x00line\nnew\x00"+secretVal+"\u200b\n"))
+	write("star*file.txt", []byte("before\n"+secretVal+"\n"))
+	gitRun("add", ".")
+	gitRun("commit", "-q", "-m", "edge cases")
+	head := gitRun("rev-parse", "HEAD")
+
+	// Run from a subdirectory, not the repo root.
+	subDir := filepath.Join(dir, "sub")
+	res, err := ReviewGitDiffWithOptions(context.Background(), subDir, base, head, Options{
+		Secrets: map[string]string{"TOK": secretVal},
+	})
+	if err != nil {
+		t.Fatalf("ReviewGitDiffWithOptions from subdir: %v", err)
+	}
+	if _, hard := res.HardBlocked(); !hard {
+		t.Fatalf("expected .gitmodules hard block from subdir, got %+v", res.Findings)
+	}
+	has := func(filePath, category string) bool {
+		for _, f := range res.Findings {
+			if f.Path == filePath && f.Category == category {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range [][2]string{
+		{".github/workflows/ci.yml", "CI"},
+		{".gitmodules", "gitmodules_cr"},
+		{"sub/leak.txt", "secrets"},
+		{"note.txt", "secrets"},
+		{"note.txt", "hidden text"},
+		{"bin.dat", "secrets"},
+		{"bin.dat", "hidden text"},
+		{"star*file.txt", "secrets"},
+	} {
+		if !has(want[0], want[1]) {
+			t.Errorf("missing finding (%q, %q) in %+v", want[0], want[1], res.Findings)
+		}
+	}
+}
+
+func TestReviewGitFilePropagatesDiffError(t *testing.T) {
+	dir, gitRun, write := initTestRepo(t)
+	write("a.txt", []byte("line\n"))
+	gitRun("add", ".")
+	gitRun("commit", "-q", "-m", "base")
+	head := gitRun("rev-parse", "HEAD")
+
+	var res Result
+	err := reviewGitFile(
+		context.Background(),
+		dir,
+		"0000000000000000000000000000000000000000", // invalid baseRef makes git diff fail
+		head,
+		"a.txt",
+		blobInfo{size: 5, isBlob: true},
+		blobInfo{size: 5, isBlob: true},
+		Options{Secrets: map[string]string{"API_KEY": "supersecret"}},
+		&res,
+	)
+	if err == nil {
+		t.Fatal("reviewGitFile succeeded despite git diff failure, want error")
+	}
+}
+
+func TestReviewGitDiffLargeFlaggedFileAndLargePreimage(t *testing.T) {
+	dir, gitRun, write := initTestRepo(t)
+	huge := bytes.Repeat([]byte("a"), MaxScanSize+512<<10)
+	write("shrunk.txt", huge)
+	write("package.json", append([]byte(`{"name":"x","scripts":{"test":"ok"},"pad":"`), append(bytes.Repeat([]byte("z"), MaxScanSize+1024), []byte(`"}`)...)...))
+	gitRun("add", ".")
+	gitRun("commit", "-q", "-m", "large base")
+	base := gitRun("rev-parse", "HEAD")
+
+	// Shrink both files below MaxScanSize and add a large workflow file.
+	const secretVal = "SHRUNKSECRET987654"
+	write("shrunk.txt", []byte("small "+secretVal+"\n"))
+	write("package.json", []byte(`{"name":"x","scripts":{"test":"ok"}}`))
+	write(".github/workflows/big.yml", bytes.Repeat([]byte("#\n"), MaxScanSize/2+100))
+	gitRun("add", ".")
+	gitRun("commit", "-q", "-m", "shrink and large workflow")
+	head := gitRun("rev-parse", "HEAD")
+
+	res, err := ReviewGitDiffWithOptions(context.Background(), dir, base, head, Options{
+		Secrets: map[string]string{"TOK": secretVal},
+	})
+	if err != nil {
+		t.Fatalf("ReviewGitDiffWithOptions: %v", err)
+	}
+	has := func(filePath, category string) bool {
+		for _, f := range res.Findings {
+			if f.Path == filePath && f.Category == category {
+				return true
+			}
+		}
+		return false
+	}
+	// Large workflow must keep its CI category alongside "large".
+	if !has(".github/workflows/big.yml", "CI") || !has(".github/workflows/big.yml", "large") {
+		t.Errorf("large workflow missing CI or large finding: %+v", res.Findings)
+	}
+	// Shrunk >MaxScanSize package.json base fails closed without reading >MaxScanSize.
+	if !has("package.json", "build and install") {
+		t.Errorf("oversized base package.json was not flagged fail-closed: %+v", res.Findings)
+	}
+	// Shrunk >MaxScanSize file still catches secrets in the small new blob.
+	if !has("shrunk.txt", "secrets") {
+		t.Errorf("shrunk file missed secret finding: %+v", res.Findings)
+	}
+}
+
+func TestParseAddedLinesStreamBoundsAndLoadRulesError(t *testing.T) {
+	// parseAddedLinesStream must capture lines starting with "++ " inside a hunk.
+	diff := "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+++ keep-me\n+normal\n"
+	got, err := parseAddedLinesStream(strings.NewReader(diff))
+	if err != nil {
+		t.Fatalf("parseAddedLinesStream: %v", err)
+	}
+	if string(got) != "++ keep-me\nnormal\n" {
+		t.Fatalf("parseAddedLinesStream = %q, want %q", got, "++ keep-me\nnormal\n")
+	}
+	// Oversized stream must return a bounded error instead of allocating unbounded memory.
+	oversized := io.LimitReader(infiniteReader{'-'}, maxDiffStreamBytes+1024)
+	if _, err := parseAddedLinesStream(oversized); err == nil {
+		t.Fatal("oversized diff stream succeeded, want limit error")
+	}
+	// loadRules returns a structured error on bad TOML rather than panicking.
+	if _, err := loadRules("not = [valid"); err == nil {
+		t.Fatal("loadRules accepted invalid TOML")
+	}
+	if DefaultSentinelPrefix != brand.GatewayPlaceholderPrefix {
+		t.Errorf("DefaultSentinelPrefix = %q, want %q", DefaultSentinelPrefix, brand.GatewayPlaceholderPrefix)
+	}
+}
+
+type infiniteReader struct{ b byte }
+
+func (r infiniteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.b
+	}
+	return len(p), nil
 }

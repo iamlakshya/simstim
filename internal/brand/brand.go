@@ -31,6 +31,10 @@ const UnitPrefix = Name + "-s-"
 // Slice is the systemd slice that holds all sessions.
 const Slice = Name + ".slice"
 
+// GatewayPlaceholderPrefix starts the non-secret credential placeholder placed
+// inside walled sandboxes so agents reach the model gateway without holding real keys.
+const GatewayPlaceholderPrefix = Name + "-gateway-placeholder-"
+
 // EnvPrefix starts every environment variable the product reads or sets.
 func EnvPrefix() string { return strings.ToUpper(Name) + "_" }
 

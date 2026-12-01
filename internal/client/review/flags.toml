@@ -1,4 +1,5 @@
 # Paths that can run code on the laptop or in CI (spec 7.1).
+# Agent project files are added from internal/agents at runtime.
 # The tool's own configuration folder is added from internal/brand at runtime.
 
 [[rule]]
@@ -29,16 +30,6 @@ patterns = [
   "setup.py",
   "build.rs",
   "pyproject.toml",
-]
-
-[[rule]]
-category = "agent project files"
-patterns = [
-  ".claude/**",
-  "CLAUDE.md",
-  ".mcp.json",
-  "AGENTS.md",
-  ".codex/**",
 ]
 
 [[rule]]
