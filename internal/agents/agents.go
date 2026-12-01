@@ -248,6 +248,19 @@ func Find(kind string) (Agent, bool) {
 	return Agent{}, false
 }
 
+// DefaultShell returns the kind of the built-in shell row in the agent table.
+func DefaultShell() string {
+	table, err := loadTableCached()
+	if err == nil {
+		for _, a := range table {
+			if a.IsShell {
+				return a.Kind
+			}
+		}
+	}
+	return shellAgent.Kind
+}
+
 func cloneAgents(src []Agent) []Agent {
 	out := make([]Agent, len(src))
 	for i, a := range src {

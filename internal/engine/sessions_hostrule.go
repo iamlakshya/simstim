@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -15,6 +16,69 @@ type CandidateRuleMeta struct {
 	Source     string // e.g. "rule"
 	Reason     string // e.g. "from the rule for github.com/acme/*"
 	RuleLabel  string // e.g. "github.com/acme/*"
+}
+
+// StartSessionResolved resolves the target host or sandbox.host candidate list
+// (honouring explicit host names, profile and repository rules, and defaults),
+// defaults an omitted agent kind from the agent table, and starts the session
+// with candidate failover.
+func (e *Engine) StartSessionResolved(ctx context.Context, hostArg string, req StartSessionRequest, obs Observer) (*StartSessionResult, error) {
+	settings, rawSettings, err := e.resolveStartSettings(req)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := e.resolveStartTarget(ctx, hostArg, req, rawSettings)
+	if err != nil {
+		return nil, err
+	}
+	if resolved.Auto {
+		return nil, &Error{
+			Code:    "unsupported",
+			Kind:    client.KindUsage,
+			Message: "automatic host placement (\"auto\") is not supported here yet",
+			Try:     Try{Text: "Specify a saved host name, or omit host to use the default host or a configured sandbox.host rule."},
+		}
+	}
+	req.Settings = &settings
+	req.RawSettings = &rawSettings
+	req.Host = resolved.Host
+	if strings.TrimSpace(req.Agent) == "" {
+		req.Agent = agents.DefaultShell()
+	}
+	meta := CandidateRuleMeta{
+		Candidates: resolved.Candidates,
+		Source:     resolved.Source,
+		Reason:     resolved.Reason,
+		RuleLabel:  resolved.RuleLabel,
+	}
+	return e.StartSessionOnCandidates(ctx, req, meta, nil, obs)
+}
+
+func (e *Engine) resolveStartTarget(ctx context.Context, hostArg string, req StartSessionRequest, rawSettings client.Settings) (client.ResolvedHost, error) {
+	trimmed := strings.TrimSpace(hostArg)
+	var rulePtr *client.MatchedHostRule
+	if trimmed == "" {
+		setHost, err := extractSetHostRule(req.Sets)
+		if err != nil {
+			return client.ResolvedHost{}, err
+		}
+		repoOrigin := ""
+		if len(rawSettings.Repos) > 0 {
+			repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, ".")
+		}
+		matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, req.Profile, setHost)
+		if err != nil {
+			return client.ResolvedHost{}, err
+		}
+		if hasRule {
+			rulePtr = &matched
+		}
+	}
+	return e.store.ResolveHost(client.ResolveHostOptions{
+		Arg:     trimmed,
+		Command: "new",
+		Rule:    rulePtr,
+	})
 }
 
 // StartSessionOnCandidates runs a session start across an ordered sandbox.host

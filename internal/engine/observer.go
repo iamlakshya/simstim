@@ -97,7 +97,22 @@ func (NopObserver) Step(Step) {}
 
 // Ask returns the default answer for keep prompts and *NeedsAnswer otherwise.
 func (NopObserver) Ask(_ context.Context, q Question) (Answer, error) {
+	return AskNonInteractive(nil, q)
+}
+
+// AskNonInteractive applies the canonical non-interactive prompt policy:
+// prompts with Prompt.Keep emit a skipped step when obs is non-nil and return
+// their safe default; all other prompts return *NeedsAnswer.
+func AskNonInteractive(obs Observer, q Question) (Answer, error) {
 	if q.Prompt.Keep {
+		if obs != nil {
+			obs.Step(Step{
+				ID:      q.Prompt.ID,
+				State:   StepSkipped,
+				Message: "Input is off; kept the safe default.",
+				Detail:  map[string]any{"field": q.Prompt.Field, "default": q.Prompt.Default},
+			})
+		}
 		return Answer{Confirmed: q.Prompt.Default, UsedDefault: true}, nil
 	}
 	return Answer{}, NewNeedsAnswer(q)

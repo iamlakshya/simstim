@@ -263,23 +263,7 @@ func (e *Engine) resolveStartHost(ctx context.Context, req StartSessionRequest, 
 	if req.HostName != "" {
 		return e.store.FindHost(req.HostName)
 	}
-	setHost, err := extractSetHostRule(req.Sets)
-	if err != nil {
-		return client.Host{}, err
-	}
-	repoOrigin := ""
-	if len(rawSettings.Repos) > 0 {
-		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, ".")
-	}
-	var rulePtr *client.MatchedHostRule
-	matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, req.Profile, setHost)
-	if err != nil {
-		return client.Host{}, err
-	}
-	if hasRule {
-		rulePtr = &matched
-	}
-	resolved, err := e.store.ResolveHost(client.ResolveHostOptions{Command: "new", Rule: rulePtr})
+	resolved, err := e.resolveStartTarget(ctx, "", req, rawSettings)
 	if err != nil {
 		return client.Host{}, err
 	}

@@ -361,3 +361,89 @@ func TestStartSessionOnCandidatesPreparedFailoverAndCount(t *testing.T) {
 		t.Fatalf("partial steps missing mac1 attribution: %v", partialSteps)
 	}
 }
+
+func TestStartSessionResolvedProfileHostRuleAndDefaultShell(t *testing.T) {
+	t.Parallel()
+	cfg := "[profiles.gpu.sandbox]\nhost = [\"mac1\", \"mac2\"]\n"
+	store := newTestStore(t, cfg)
+	mac1 := client.Host{Name: "mac1", SSH: "mac1", WallFloor: api.LevelProcess, Trusted: true}
+	mac2 := client.Host{Name: "mac2", SSH: "mac2", WallFloor: api.LevelProcess, Trusted: true}
+	if err := store.SaveHosts(context.Background(), []client.Host{mac1, mac2}); err != nil {
+		t.Fatal(err)
+	}
+	fcMac1 := &fakeSessionConn{
+		hasSandbox: true,
+		probeLevel: api.LevelProcess,
+		onNew: func(_ int, _ client.NewArgs) (*client.Session, error) {
+			return nil, &client.UserError{Code: api.CodeNoRoom, Msg: "mac1 full", Kind: client.KindFailed}
+		},
+	}
+	fcMac2 := &fakeSessionConn{hasSandbox: true, probeLevel: api.LevelProcess}
+
+	eng := engine.New(engine.Deps{
+		Store: store,
+		Dial: func(_ context.Context, h client.Host, _ bool) (engine.SessionConn, error) {
+			if h.Name == "mac1" {
+				return fcMac1, nil
+			}
+			return fcMac2, nil
+		},
+	})
+
+	// 1. Omitted host resolves profile sandbox.host candidates, fails over to mac2,
+	//    and defaults empty agent from the agent table.
+	res, err := eng.StartSessionResolved(context.Background(), "", engine.StartSessionRequest{
+		Profile:          "gpu",
+		Dir:              "~/work",
+		Name:             "api",
+		LoadSetupAnswers: func(string) client.SetupAnswers { return client.SetupAnswers{} },
+		LoadGrantAnswers: func(string) client.GrantAnswers { return client.GrantAnswers{} },
+	}, nil)
+	if err != nil {
+		t.Fatalf("StartSessionResolved: %v", err)
+	}
+	if res.Host.Name != "mac2" {
+		t.Fatalf("chosen host = %q, want mac2", res.Host.Name)
+	}
+	if len(fcMac2.calls) != 1 || fcMac2.calls[0].Agent != agents.DefaultShell() {
+		t.Fatalf("mac2 calls = %+v, want default agent %q", fcMac2.calls, agents.DefaultShell())
+	}
+
+	// 2. Explicit "auto" returns structured unsupported error.
+	_, err = eng.StartSessionResolved(context.Background(), "auto", engine.StartSessionRequest{}, nil)
+	var engErr *engine.Error
+	if !errors.As(err, &engErr) || engErr.Code != "unsupported" {
+		t.Fatalf("auto error = %v, want *engine.Error code=unsupported", err)
+	}
+}
+
+func TestAskNonInteractive(t *testing.T) {
+	t.Parallel()
+	var steps []engine.Step
+	obs := engine.FuncObserver{
+		OnStep: func(s engine.Step) { steps = append(steps, s) },
+	}
+	keepQ := engine.Question{
+		Prompt: engine.Prompt{ID: "setup.keep", Field: "setup", Keep: true, Default: true},
+	}
+	ans, err := engine.AskNonInteractive(obs, keepQ)
+	if err != nil || !ans.Confirmed || !ans.UsedDefault {
+		t.Fatalf("AskNonInteractive(keep) = (%+v, %v), want confirmed default", ans, err)
+	}
+	if len(steps) != 1 || steps[0].State != engine.StepSkipped || steps[0].ID != "setup.keep" {
+		t.Fatalf("steps = %+v, want one skipped step for setup.keep", steps)
+	}
+
+	needQ := engine.Question{
+		Prompt: engine.Prompt{ID: "host.confirm", Field: "confirm", Keep: false},
+		Need:   "confirmation",
+	}
+	if _, err := engine.AskNonInteractive(obs, needQ); err == nil {
+		t.Fatal("AskNonInteractive(non-keep) succeeded, want *NeedsAnswer")
+	} else {
+		var na *engine.NeedsAnswer
+		if !errors.As(err, &na) {
+			t.Fatalf("err = %T (%v), want *engine.NeedsAnswer", err, err)
+		}
+	}
+}
