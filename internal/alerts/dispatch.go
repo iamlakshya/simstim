@@ -120,15 +120,16 @@ type Dispatcher struct {
 	stamp  fileStamp
 	loaded bool
 
+	// Only the worker goroutine touches sent.
+	sent map[string]time.Time // when each kind last went out
+
 	mu      sync.Mutex
 	closed  bool
-	sent    map[string]time.Time // when each kind last went out
-	pending func() bool          // stops the waiting needs_input
+	pending func() bool // stops the waiting needs_input
 }
 
 type job struct {
 	ev    Event
-	at    time.Time
 	end   bool
 	set   *Settings
 	sinks []sink
@@ -291,30 +292,26 @@ func (d *Dispatcher) fire(ev Event, set *Settings, sinks []sink, immediate bool)
 	}
 }
 
-// queue applies the limits, then queues ev for delivery. It says why ev
-// did not go out, or nothing when it went out or the dispatcher is closed.
-// The session's minute for a kind starts only when an event of the kind
-// goes out, so an event that the host's limit or a full queue drops does
-// not hold back the next one. It holds d.mu throughout, so two events of
-// one kind cannot both pass the check.
+// queue places ev on the worker queue for rate limiting and delivery. It says
+// why ev could not be queued, or nothing when it was queued or the dispatcher
+// is closed.
 //
-// A session's end is outside the session's minute (decision 0026): the
-// minute never holds an end back, and an end does not start it. Each run
-// ends once, and restore and resume start a new run in a new holder, so
-// each end is new. The host's limit still counts an end.
+// Both the per-session minute and the host-wide limit are evaluated once in
+// worker at delivery time, so slow deliveries never record stale enqueue
+// timestamps and dropped events never consume quota. A session's end is
+// outside the session's minute (decision 0026): the minute never holds an end
+// back, and an end does not start it. Each run ends once, and restore and
+// resume start a new run in a new holder, so each end is new. The host's limit
+// still counts an end.
 func (d *Dispatcher) queue(ev Event, set *Settings, sinks []sink) string {
-	now := d.o.Clock.Now()
 	end := ev.ends() || ev.Event == LinkSilent || ev.Event == SecretMisuse
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
 		return ""
 	}
-	if last, ok := d.sent[ev.Event]; ok && !end && now.Sub(last) < sessionGap {
-		return "this session sent one " + ev.Event + " in the last minute"
-	}
 	select {
-	case d.work <- job{ev: prepare(ev, d.o.Host, set), at: now, end: end, set: set, sinks: sinks}:
+	case d.work <- job{ev: prepare(ev, d.o.Host, set), end: end, set: set, sinks: sinks}:
 		return ""
 	default:
 		return "too many alerts are waiting to go out"
@@ -341,14 +338,12 @@ func (d *Dispatcher) worker() {
 		if d.ctx.Err() != nil {
 			return
 		}
-		d.mu.Lock()
-		if last, ok := d.sent[j.ev.Event]; ok && !j.end && j.at.Sub(last) < sessionGap {
-			d.mu.Unlock()
+		now := d.o.Clock.Now()
+		if last, ok := d.sent[j.ev.Event]; ok && !j.end && now.Sub(last) < sessionGap {
 			d.skip(j.ev, "this session sent one "+j.ev.Event+" in the last minute")
 			continue
 		}
-		d.mu.Unlock()
-		if !d.o.Limiter.Allow(j.at) {
+		if !d.o.Limiter.Allow(now) {
 			if d.ctx.Err() != nil {
 				return
 			}
@@ -359,9 +354,7 @@ func (d *Dispatcher) worker() {
 			return
 		}
 		if !j.end {
-			d.mu.Lock()
-			d.sent[j.ev.Event] = j.at
-			d.mu.Unlock()
+			d.sent[j.ev.Event] = now
 		}
 		deliverAll(d.ctx, &d.o, j.ev, j.set, j.sinks, false)
 	}

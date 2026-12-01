@@ -705,3 +705,137 @@ func TestCloseHonoursWaitBudgetDuringDrainAndSlowLimiter(t *testing.T) {
 		t.Fatalf("Close(40ms) took %s, exceeded wait budget", elapsed)
 	}
 }
+
+type recordingLimiter struct {
+	mu    sync.Mutex
+	times []time.Time
+	inner Limiter
+}
+
+func (l *recordingLimiter) Allow(now time.Time) bool {
+	l.mu.Lock()
+	l.times = append(l.times, now)
+	l.mu.Unlock()
+	return l.inner.Allow(now)
+}
+
+func (l *recordingLimiter) recorded() []time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]time.Time, len(l.times))
+	copy(out, l.times)
+	return out
+}
+
+// A slow delivery must not let a queued event carry a stale enqueue timestamp
+// into the per-session gap or host-wide FileLimiter.
+func TestRateLimitsEvaluatedAtDeliveryTimeAfterSlowDelivery(t *testing.T) {
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	delivered := make(chan Event, 8)
+	var firstOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var ev Event
+		b, _ := io.ReadAll(req.Body)
+		_ = json.Unmarshal(b, &ev)
+		firstOnce.Do(func() {
+			firstStarted <- struct{}{}
+			select {
+			case <-releaseFirst:
+			case <-req.Context().Done():
+			}
+		})
+		delivered <- ev
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	cfg := strings.ReplaceAll(hookCfg, "URL", srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	clk := newFakeClock()
+	baseTime := clk.Now()
+	lim := &recordingLimiter{
+		inner: &FileLimiter{Path: filepath.Join(dir, "alerts.rate"), Max: 2, Window: time.Minute},
+	}
+	d := New(Options{Path: cfgPath, Host: "box", Clock: clk, Limiter: lim, Log: log, RetryWait: time.Millisecond})
+	defer func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+		d.Close(time.Second)
+	}()
+
+	// Event 1 blocks worker at t=0.
+	d.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never started first delivery")
+	}
+
+	// OOM #1 is queued at t=0 while worker is blocked.
+	d.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	// Wait briefly so loop() moves OOM #1 into d.work before advancing the clock.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(d.in) > 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	// Simulate a 65-second slow delivery, then release the first delivery.
+	clk.Advance(65 * time.Second)
+	close(releaseFirst)
+
+	// Receive Failed, then OOM #1 (delivered at t=65s).
+	for _, want := range []string{Failed, OOM} {
+		select {
+		case ev := <-delivered:
+			if ev.Event != want {
+				t.Fatalf("delivered %s, want %s", ev.Event, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", want)
+		}
+	}
+
+	// OOM #2 at t=65s must be suppressed by the 1/min per-session gap because
+	// OOM #1 was actually delivered at t=65s (not t=0s).
+	d.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		entries, _ := log.Tail(100)
+		found := false
+		for _, e := range entries {
+			if strings.Contains(e.Skipped, "this session sent one oom in the last minute") {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("OOM #2 was not suppressed by per-session rate limit after delayed OOM #1")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case ev := <-delivered:
+		t.Fatalf("unexpected delivery after per-session suppression: %+v", ev)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Confirm the host limiter recorded OOM #1 at delivery time (t+65s), not enqueue time (t+0s).
+	gotTimes := lim.recorded()
+	if len(gotTimes) != 2 {
+		t.Fatalf("Limiter.Allow calls = %d (%v), want 2", len(gotTimes), gotTimes)
+	}
+	if !gotTimes[0].Equal(baseTime) || !gotTimes[1].Equal(baseTime.Add(65*time.Second)) {
+		t.Fatalf("Limiter.Allow timestamps = %v, want [%v, %v]", gotTimes, baseTime, baseTime.Add(65*time.Second))
+	}
+}
