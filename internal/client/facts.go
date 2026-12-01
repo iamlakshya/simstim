@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -51,8 +52,21 @@ var (
 	dialFactsHost = defaultDialFactsHost
 )
 
-func factsCachePath() string { return filepath.Join(CacheDir(), "facts.json") }
-func factsLockPath() string  { return filepath.Join(CacheDir(), "facts.lock") }
+func factsCachePath(ctx context.Context) string {
+	cacheDir := storeFromContext(ctx).CacheDir()
+	if cacheDir == "" {
+		return ""
+	}
+	return filepath.Join(cacheDir, "facts.json")
+}
+
+func factsLockPath(ctx context.Context) string {
+	cacheDir := storeFromContext(ctx).CacheDir()
+	if cacheDir == "" {
+		return ""
+	}
+	return filepath.Join(cacheDir, "facts.lock")
+}
 
 // FetchFacts asks each host in hosts for its facts in parallel without waking
 // any stopped host, using cached facts younger than FactsCacheTTL when present
@@ -83,7 +97,9 @@ func fetchFacts(ctx context.Context, hosts []Host, deadline time.Duration, force
 	for _, h := range hosts {
 		if !forceFresh {
 			if fr, ok := freshCachedFacts(h, cached, now); ok {
+				mu.Lock()
 				out[h.Name] = fr
+				mu.Unlock()
 				continue
 			}
 		}
@@ -271,9 +287,20 @@ func isUnreachableErr(err error) bool {
 	return errors.As(err, &ue) && (ue.Code == "unreachable" || ue.Code == "host_stopped")
 }
 
-func loadFactsCache(_ context.Context) map[string]CachedHostFacts {
-	b, err := os.ReadFile(factsCachePath())
+const maxFactsCacheBytes = 4 << 20
+
+func loadFactsCache(ctx context.Context) map[string]CachedHostFacts {
+	p := factsCachePath(ctx)
+	if p == "" {
+		return map[string]CachedHostFacts{}
+	}
+	f, err := os.Open(p)
 	if err != nil {
+		return map[string]CachedHostFacts{}
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxFactsCacheBytes+1))
+	if err != nil || int64(len(b)) > maxFactsCacheBytes {
 		return map[string]CachedHostFacts{}
 	}
 	var doc factsCacheDoc
@@ -284,10 +311,14 @@ func loadFactsCache(_ context.Context) map[string]CachedHostFacts {
 }
 
 func saveFactsCacheUpdates(ctx context.Context, updates map[string]CachedHostFacts) {
-	if err := os.MkdirAll(CacheDir(), 0o700); err != nil {
+	cacheDir := storeFromContext(ctx).CacheDir()
+	if cacheDir == "" {
 		return
 	}
-	unlock, err := lockPathContext(ctx, factsLockPath(), 2*time.Second, true)
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return
+	}
+	unlock, err := lockPathContext(ctx, factsLockPath(ctx), 2*time.Second, true)
 	if err != nil {
 		return
 	}
@@ -301,11 +332,12 @@ func saveFactsCacheUpdates(ctx context.Context, updates map[string]CachedHostFac
 		return
 	}
 	b = append(b, '\n')
-	tmp, err := writeTemp(factsCachePath(), b)
+	cachePath := factsCachePath(ctx)
+	tmp, err := writeTemp(cachePath, b)
 	if err != nil {
 		return
 	}
-	if err := os.Rename(tmp, factsCachePath()); err != nil {
+	if err := os.Rename(tmp, cachePath); err != nil {
 		_ = os.Remove(tmp)
 	}
 }
