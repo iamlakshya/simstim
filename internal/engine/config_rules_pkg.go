@@ -13,49 +13,6 @@ import (
 
 func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
 	var out []ConfigFinding
-	if v := s.Sandbox.Preset; v != "" {
-		if _, err := api.ParseSandboxPreset(v); err != nil {
-			pos := ins.Pos("sandbox", "preset")
-			out = append(out, ConfigFinding{
-				Path:        abbrev,
-				Line:        pos.Line,
-				Column:      pos.Column,
-				Severity:    "error",
-				Code:        "sandbox_preset_invalid",
-				Message:     strings.TrimSuffix(api.SandboxPresetMessage(v), "."),
-				Suggestions: suggestStrings(v, []string{"locked", "balanced", "open"}),
-			})
-		}
-	}
-	if v := s.Sandbox.PackageManagers; v != "" {
-		if _, err := api.ParsePackageManagers(v); err != nil {
-			pos := ins.Pos("sandbox", "package_managers")
-			out = append(out, ConfigFinding{
-				Path:        abbrev,
-				Line:        pos.Line,
-				Column:      pos.Column,
-				Severity:    "error",
-				Code:        "package_level_invalid",
-				Message:     strings.TrimSuffix(api.PackageLevelMessage(v), "."),
-				Suggestions: suggestStrings(v, []string{api.PackageLevelGuarded, api.PackageLevelStrict, api.PackageLevelOff}),
-			})
-		}
-	}
-	if v := s.Sandbox.System; v != "" {
-		if _, err := api.ParseSandboxSystem(v); err != nil {
-			pos := ins.Pos("sandbox", "system")
-			out = append(out, ConfigFinding{
-				Path:        abbrev,
-				Line:        pos.Line,
-				Column:      pos.Column,
-				Severity:    "error",
-				Code:        "system_invalid",
-				Message:     strings.TrimSuffix(api.SandboxSystemMessage(v), "."),
-				Suggestions: suggestStrings(v, []string{api.SandboxSystemReset, api.SandboxSystemKeep}),
-			})
-		}
-	}
-	out = append(out, validateSandboxLimits(abbrev, s, ins)...)
 	out = append(out, validateNetworkPolicySettings(abbrev, s, ins)...)
 	out = append(out, validateNetworkBudgetsAndAge(abbrev, s.Network.MinReleaseAge, s.Network.ModelBudget, s.Network.UploadBudget, func(key string) client.ConfigPos {
 		return ins.Pos("network", key)
@@ -71,32 +28,6 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 				Code:        "bad_value",
 				Message:     fmt.Sprintf(`images.fetch must be "auto", "host" or "laptop", not %q`, v),
 				Suggestions: suggestStrings(v, []string{api.ImagesFetchAuto, api.ImagesFetchHost, api.ImagesFetchLaptop}),
-			})
-		}
-	}
-	if v := s.Sandbox.Shell; v != "" {
-		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\x00\r\n") {
-			pos := ins.Pos("sandbox", "shell")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "bad_value",
-				Message:  "sandbox.shell must be a shell path or command name without control characters",
-			})
-		}
-	}
-	for _, rel := range s.Sandbox.Keep {
-		if _, err := api.CheckKeepPath(rel); err != nil {
-			pos := ins.Pos("sandbox", "keep")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     api.KeepRefusedCode,
-				Message:  err.Error(),
 			})
 		}
 	}
@@ -137,20 +68,6 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 	var out []ConfigFinding
 	for _, name := range names {
 		l := layers[name]
-		if v := l.Sandbox.Preset; v != "" {
-			if _, err := api.ParseSandboxPreset(v); err != nil {
-				pos := ins.Pos(section, name, "sandbox", "preset")
-				out = append(out, ConfigFinding{
-					Path:        abbrev,
-					Line:        pos.Line,
-					Column:      pos.Column,
-					Severity:    "error",
-					Code:        "sandbox_preset_invalid",
-					Message:     strings.TrimSuffix(api.SandboxPresetMessage(v), "."),
-					Suggestions: suggestStrings(v, []string{"locked", "balanced", "open"}),
-				})
-			}
-		}
 		if v := l.Network.Unknown; v != "" {
 			if _, err := api.ParseNetworkUnknown(v); err != nil {
 				pos := ins.Pos(section, name, "network", "unknown")
@@ -315,37 +232,6 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 					Suggestions: suggestStrings(name, known),
 				})
 			}
-		}
-	}
-	return out
-}
-
-func validateSandboxLimits(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
-	var out []ConfigFinding
-	if v := s.Sandbox.PullMax; v != "" {
-		if _, _, err := api.ParsePullMax(v); err != nil {
-			pos := ins.Pos("sandbox", "pull_max")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "pull_max_invalid",
-				Message:  strings.TrimSuffix(api.PullMaxMessage(v), "."),
-			})
-		}
-	}
-	if v := s.Sandbox.CPMax; v != "" {
-		if _, _, err := api.ParseCPMax(v); err != nil {
-			pos := ins.Pos("sandbox", "cp_max")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "cp_max_invalid",
-				Message:  strings.TrimSuffix(api.CPMaxMessage(v), "."),
-			})
 		}
 	}
 	return out

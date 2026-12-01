@@ -2,37 +2,10 @@ package engine
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/sandbox"
 )
-
-func validateSandboxCaches(abbrev string, rules []string, pos client.ConfigPos, label string) []ConfigFinding {
-	if len(rules) == 0 {
-		return nil
-	}
-	var out []ConfigFinding
-	for _, rule := range rules {
-		if _, _, err := sandbox.ParseCacheRule(rule); err != nil {
-			msg := err.Error()
-			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
-				msg = before
-			}
-			msg = strings.TrimSuffix(msg, ".")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "cache_path_invalid",
-				Message:  fmt.Sprintf("%s: %s", label, msg),
-			})
-		}
-	}
-	return out
-}
 
 func validatePlacementSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
 	var out []ConfigFinding
@@ -153,73 +126,4 @@ func validateHostPlace(abbrev string, idx int, h client.Host, ins *client.TOMLIn
 func validPlaceFeature(f string) bool {
 	s := strings.TrimSpace(f)
 	return s != "" && s == f && !strings.ContainsAny(s, " \t\r\n=,")
-}
-
-func validateSecrets(abbrev string, secrets map[string]any, ins *client.TOMLInspection) []ConfigFinding {
-	if len(secrets) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(secrets))
-	for k := range secrets {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-
-	var out []ConfigFinding
-	for _, name := range names {
-		pos := ins.Pos("secrets", name)
-		if !client.ValidSecretName(name) {
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "bad_value",
-				Message:  fmt.Sprintf("%q cannot name a secret in [secrets]", name),
-			})
-		}
-		raw := secrets[name]
-		switch raw.(type) {
-		case string, map[string]any:
-		default:
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "wrong_type",
-				Message:  fmt.Sprintf("secret %q in [secrets] must be a command string or a [secrets.%s] table", name, name),
-			})
-			continue
-		}
-		cfg, err := client.ParseSecretConfig(name, raw)
-		if err != nil {
-			code := "bad_value"
-			if strings.HasPrefix(err.Error(), "unknown key ") {
-				code = "unknown_key"
-			} else if strings.Contains(err.Error(), " must be ") {
-				code = "wrong_type"
-			}
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     code,
-				Message:  err.Error(),
-			})
-			continue
-		}
-		if strings.TrimSpace(cfg.Run) == "" {
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "bad_value",
-				Message:  fmt.Sprintf("secret %q in [secrets] has an empty command", name),
-			})
-		}
-	}
-	return out
 }

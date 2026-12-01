@@ -73,7 +73,6 @@ func validateSettings(abbrev string, s client.Settings, ins *client.TOMLInspecti
 		}
 	}
 	out = append(out, validatePackageSettings(abbrev, s, ins)...)
-	out = append(out, validateSandboxCaches(abbrev, s.Sandbox.Caches, ins.Pos("sandbox", "caches"), "sandbox.caches")...)
 	out = append(out, validateKeymap(abbrev, s.Keymap, ins, oldMap)...)
 	out = append(out, validateSecrets(abbrev, s.Secrets, ins)...)
 	out = append(out, validateSandboxSettings(abbrev, s, ins, expandTilde)...)
@@ -204,16 +203,16 @@ func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []C
 	return out
 }
 
-func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, ins *client.TOMLInspection) []ConfigFinding {
+func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, profiles map[string]client.PolicyLayer, ins *client.TOMLInspection) []ConfigFinding {
 	out := make([]ConfigFinding, 0, len(hosts))
 	seenNames := map[string]bool{}
 	for i, h := range hosts {
-		out = append(out, validateHostEntry(abbrev, i, h, secrets, seenNames, ins)...)
+		out = append(out, validateHostEntry(abbrev, i, h, secrets, profiles, seenNames, ins)...)
 	}
 	return out
 }
 
-func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string]any, seenNames map[string]bool, ins *client.TOMLInspection) []ConfigFinding {
+func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string]any, profiles map[string]client.PolicyLayer, seenNames map[string]bool, ins *client.TOMLInspection) []ConfigFinding {
 	var out []ConfigFinding
 	addPos := func(pos client.ConfigPos, code, msg string) {
 		out = append(out, ConfigFinding{
@@ -267,10 +266,7 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 			Suggestions: suggestStrings(v, []string{"none", "process", "gvisor", "microvm"}),
 		})
 	}
-	if h.Sandbox != nil {
-		out = append(out, validateSandboxCaches(abbrev, h.Sandbox.Caches, ins.HostPos(idx, "sandbox", "caches"), fmt.Sprintf("host %q sandbox.caches", hostLabel(h, idx)))...)
-	}
-	out = append(out, validateHostPolicyLayers(abbrev, idx, h, ins)...)
+	out = append(out, validateHostPolicyLayers(abbrev, idx, h, profiles, ins)...)
 	if h.Prepared != nil {
 		out = append(out, validateHostPrepared(abbrev, idx, h, ins)...)
 	}

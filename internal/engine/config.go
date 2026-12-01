@@ -107,11 +107,13 @@ func (e *Engine) CheckConfig(ctx context.Context, req CheckConfigRequest) Config
 	rep.Findings = append(rep.Findings, sFindings...)
 
 	var secrets map[string]any
+	var profiles map[string]client.PolicyLayer
 	if decodedSettings != nil {
 		secrets = decodedSettings.Secrets
+		profiles = decodedSettings.Profiles
 	}
 	hPath := e.store.HostsPath()
-	hFile, hFindings, decodedHosts, hostsDecoded := e.checkHostsFileWithSecrets(hPath, secrets)
+	hFile, hFindings, decodedHosts, hostsDecoded := e.checkHostsFileWithContext(hPath, secrets, profiles)
 	rep.Files = append(rep.Files, hFile)
 	rep.Findings = append(rep.Findings, hFindings...)
 
@@ -171,11 +173,11 @@ func (e *Engine) checkSettingsFileDecoded(path string, oldKeymapNames map[string
 // CheckHostsFile checks a single hosts.toml file against optional secrets
 // decoded from config.toml.
 func (e *Engine) CheckHostsFile(path string, secrets map[string]any) (CheckedFile, []ConfigFinding) {
-	cf, findings, _, _ := e.checkHostsFileWithSecrets(path, secrets)
+	cf, findings, _, _ := e.checkHostsFileWithContext(path, secrets, nil)
 	return cf, findings
 }
 
-func (e *Engine) checkHostsFileWithSecrets(path string, secrets map[string]any) (CheckedFile, []ConfigFinding, []client.Host, bool) {
+func (e *Engine) checkHostsFileWithContext(path string, secrets map[string]any, profiles map[string]client.PolicyLayer) (CheckedFile, []ConfigFinding, []client.Host, bool) {
 	abbrev := e.store.AbbrevPath(path)
 	data, exists, err := client.ReadConfigFile(path)
 	if !exists {
@@ -195,7 +197,7 @@ func (e *Engine) checkHostsFileWithSecrets(path string, secrets map[string]any) 
 	findings := make([]ConfigFinding, 0, len(ins.Aliases))
 	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(doc), strictErr)...)
-	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, ins)...)
+	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, profiles, ins)...)
 	findings = append(findings, validateHostsDefault(abbrev, doc.Default, doc.Hosts, ins)...)
 	return cf, findings, doc.Hosts, true
 }

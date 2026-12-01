@@ -13,6 +13,25 @@ import (
 // through a walled session's own SSH agent (isolation spec 7.9).
 const SecretKindSSHKey = "ssh-key"
 
+// SecretConfigError is a typed validation error returned by ParseSecretConfig
+// carrying the canonical config-check finding code ("unknown_key", "wrong_type"
+// or "bad_value").
+type SecretConfigError struct {
+	Code string
+	Msg  string
+	Err  error
+}
+
+// Error implements error.
+func (e *SecretConfigError) Error() string { return e.Msg }
+
+// Unwrap returns the wrapped error, if any.
+func (e *SecretConfigError) Unwrap() error { return e.Err }
+
+func secretConfigErr(code, msg string, err error) error {
+	return &SecretConfigError{Code: code, Msg: msg, Err: err}
+}
+
 // SecretConfig is one parsed entry under [secrets] in config.toml. It supports
 // both the plain string form (`NAME = "command"`) and the table form
 // (`[secrets.NAME]` with `run`, `hosts`, `header`, `format`, `route`, `on_hosts`,
@@ -38,7 +57,7 @@ func ParseSecretConfig(name string, raw any) (SecretConfig, error) {
 	case map[string]any:
 		return parseSecretTable(name, v)
 	default:
-		return SecretConfig{}, fmt.Errorf("secret %q in [secrets] must be a command string or a [secrets.%s] table", name, name)
+		return SecretConfig{}, secretConfigErr("wrong_type", fmt.Sprintf("secret %q in [secrets] must be a command string or a [secrets.%s] table", name, name), nil)
 	}
 }
 
@@ -61,28 +80,30 @@ func parseSecretTable(name string, tbl map[string]any) (SecretConfig, error) {
 		case "route":
 			var rawRoute string
 			if rawRoute, err = stringField(name, k, val); err == nil {
-				cfg.Route, err = api.NormalizeGatewayRoute(rawRoute)
+				if cfg.Route, err = api.NormalizeGatewayRoute(rawRoute); err != nil {
+					err = secretConfigErr("bad_value", err.Error(), err)
+				}
 			}
 		case "on_hosts":
 			cfg.OnHosts, err = stringListField(name, k, val)
 		case "kind":
 			cfg.Kind, err = parseKindField(name, val)
 		default:
-			return SecretConfig{}, fmt.Errorf("unknown key %q in [secrets.%s]", k, name)
+			return SecretConfig{}, secretConfigErr("unknown_key", fmt.Sprintf("unknown key %q in [secrets.%s]", k, name), nil)
 		}
 		if err != nil {
 			return SecretConfig{}, err
 		}
 	}
 	if runCmd != "" && aliasCmd != "" {
-		return SecretConfig{}, fmt.Errorf("[secrets.%s] sets both run and command; keep run", name)
+		return SecretConfig{}, secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] sets both run and command; keep run", name), nil)
 	}
 	if cfg.Route != "" && len(cfg.Hosts) > 1 {
-		return SecretConfig{}, fmt.Errorf("[secrets.%s] cannot set route %q with multiple hosts; remove route or list one host", name, cfg.Route)
+		return SecretConfig{}, secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] cannot set route %q with multiple hosts; remove route or list one host", name, cfg.Route), nil)
 	}
 	if cfg.Kind == SecretKindSSHKey {
 		if len(cfg.Hosts) > 0 || cfg.Header != "" || cfg.Format != "" || cfg.Route != "" {
-			return SecretConfig{}, fmt.Errorf("[secrets.%s] with kind = %q cannot set hosts, header, format or route; allow the SSH server in [network] allow instead", name, SecretKindSSHKey)
+			return SecretConfig{}, secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] with kind = %q cannot set hosts, header, format or route; allow the SSH server in [network] allow instead", name, SecretKindSSHKey), nil)
 		}
 	}
 	cfg.Run = strings.TrimSpace(runCmd)
@@ -95,7 +116,7 @@ func parseSecretTable(name string, tbl map[string]any) (SecretConfig, error) {
 func stringField(secret, key string, val any) (string, error) {
 	s, ok := val.(string)
 	if !ok {
-		return "", fmt.Errorf("[secrets.%s] %s must be a string", secret, key)
+		return "", secretConfigErr("wrong_type", fmt.Sprintf("[secrets.%s] %s must be a string", secret, key), nil)
 	}
 	return strings.TrimSpace(s), nil
 }
@@ -106,13 +127,13 @@ func stringListField(secret, key string, val any) ([]string, error) {
 		if strs, ok2 := val.([]string); ok2 {
 			return slices.Clone(strs), nil
 		}
-		return nil, fmt.Errorf("[secrets.%s] %s must be a list of strings", secret, key)
+		return nil, secretConfigErr("wrong_type", fmt.Sprintf("[secrets.%s] %s must be a list of strings", secret, key), nil)
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
 		s, ok := item.(string)
 		if !ok {
-			return nil, fmt.Errorf("[secrets.%s] %s entries must be strings", secret, key)
+			return nil, secretConfigErr("wrong_type", fmt.Sprintf("[secrets.%s] %s entries must be strings", secret, key), nil)
 		}
 		out = append(out, strings.TrimSpace(s))
 	}
@@ -128,7 +149,7 @@ func parseHostList(secret string, val any) ([]string, error) {
 	for _, h := range raw {
 		norm, err := api.NormalizeSecretHost(h)
 		if err != nil {
-			return nil, fmt.Errorf("[secrets.%s] hosts: %w", secret, err)
+			return nil, secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] hosts: %s", secret, err.Error()), err)
 		}
 		if !slices.Contains(out, norm) {
 			out = append(out, norm)
@@ -143,7 +164,7 @@ func parseFormatField(secret string, val any) (string, error) {
 		return "", err
 	}
 	if strings.ContainsAny(f, "\r\n") {
-		return "", fmt.Errorf("[secrets.%s] format cannot contain CR or LF characters", secret)
+		return "", secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] format cannot contain CR or LF characters", secret), nil)
 	}
 	return f, nil
 }
@@ -154,7 +175,7 @@ func parseHeaderField(secret string, val any) (string, error) {
 		return "", err
 	}
 	if h != "" && !api.ValidHeaderName(h) {
-		return "", fmt.Errorf("[secrets.%s] header %q is not a valid HTTP header name", secret, h)
+		return "", secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] header %q is not a valid HTTP header name", secret, h), nil)
 	}
 	return h, nil
 }
@@ -165,7 +186,7 @@ func parseKindField(secret string, val any) (string, error) {
 		return "", err
 	}
 	if k != "" && k != SecretKindSSHKey {
-		return "", fmt.Errorf("[secrets.%s] kind must be %q, not %q", secret, SecretKindSSHKey, k)
+		return "", secretConfigErr("bad_value", fmt.Sprintf("[secrets.%s] kind must be %q, not %q", secret, SecretKindSSHKey, k), nil)
 	}
 	return k, nil
 }
