@@ -188,4 +188,12 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 	} else if strings.Contains(err.Error(), "%!w") || strings.Contains(err.Error(), "<nil>") {
 		t.Fatalf("empty legacy signature error has malformed formatting: %q", err.Error())
 	}
+
+	// 10. Legacy cosign signature with a non-CERTIFICATE leaf PEM block is rejected.
+	badPEM := legacy
+	badPEM.CertPEM = strings.Replace(legacy.CertPEM, "BEGIN CERTIFICATE", "BEGIN PUBLIC KEY", 1)
+	badPEM.CertPEM = strings.Replace(badPEM.CertPEM, "END CERTIFICATE", "END PUBLIC KEY", 1)
+	if _, err := supply.VerifyLegacyCosignSignature(pol, badPEM, digestA); err == nil || !strings.Contains(err.Error(), "PEM certificate") {
+		t.Fatalf("non-CERTIFICATE leaf PEM err = %v, want PEM certificate error", err)
+	}
 }

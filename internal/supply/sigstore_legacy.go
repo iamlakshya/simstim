@@ -124,7 +124,7 @@ func buildLegacyBundle(sig LegacyCosignSignature) (*bundle.Bundle, error) {
 
 func parsePEMCertChain(certPEM, chainPEM string) ([]*protocommon.X509Certificate, error) {
 	block, _ := pem.Decode([]byte(certPEM))
-	if block == nil || len(block.Bytes) == 0 {
+	if block == nil || block.Type != "CERTIFICATE" || len(block.Bytes) == 0 {
 		return nil, errors.New("legacy signature is missing a PEM certificate")
 	}
 	certs := []*protocommon.X509Certificate{{RawBytes: block.Bytes}}

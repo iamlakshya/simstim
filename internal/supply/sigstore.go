@@ -3,6 +3,7 @@ package supply
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/x509"
 	_ "embed"
 	"encoding/hex"
 	"errors"
@@ -47,16 +48,22 @@ func (p ImagePolicy) Enabled() bool {
 
 // Validate checks that identity, issuer and trusted_root are well-formed.
 func (p ImagePolicy) Validate() error {
+	if err := p.validateFields(); err != nil {
+		return err
+	}
+	if trPath := strings.TrimSpace(p.TrustedRoot); trPath != "" {
+		if _, _, err := LoadTrustedRoot(trPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p ImagePolicy) validateFields() error {
 	id := strings.TrimSpace(p.Identity)
 	iss := strings.TrimSpace(p.Issuer)
-	trPath := strings.TrimSpace(p.TrustedRoot)
 
 	if id == "" && iss == "" {
-		if trPath != "" {
-			if _, _, err := LoadTrustedRoot(trPath); err != nil {
-				return err
-			}
-		}
 		return nil
 	}
 	if id == "" {
@@ -68,15 +75,7 @@ func (p ImagePolicy) Validate() error {
 	if strings.ContainsAny(id, "\x00\r\n") {
 		return errors.New("sandbox.image_policy.identity must not contain control characters")
 	}
-	if err := validateIssuerURL(iss); err != nil {
-		return err
-	}
-	if trPath != "" {
-		if _, _, err := LoadTrustedRoot(trPath); err != nil {
-			return err
-		}
-	}
-	return nil
+	return validateIssuerURL(iss)
 }
 
 // Hash returns a stable SHA-256 digest of the effective image policy, including
@@ -213,6 +212,7 @@ func (e *ImageSignatureError) Error() string {
 	}
 }
 
+// Unwrap returns the underlying verification error.
 func (e *ImageSignatureError) Unwrap() error { return e.Err }
 
 // VerifiedSignature describes an accepted signature.
@@ -271,7 +271,7 @@ func VerifyLegacyCosignSignature(policy ImagePolicy, sig LegacyCosignSignature, 
 }
 
 func verifyBundleOffline(policy ImagePolicy, b *bundle.Bundle, artifactOpt verify.ArtifactPolicyOption) (*verify.VerificationResult, error) {
-	if err := policy.Validate(); err != nil {
+	if err := policy.validateFields(); err != nil {
 		return nil, &ImageSignatureError{Kind: SigErrInvalid, Detail: err.Error(), Err: err}
 	}
 	if !policy.Enabled() {
@@ -366,6 +366,10 @@ func extractBundleCertIdentity(b *bundle.Bundle) (identity, issuer string) {
 }
 
 func isUntrustedRootError(err error, b *bundle.Bundle, tr *root.TrustedRoot) bool {
+	var unknownAuth x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuth) {
+		return true
+	}
 	msg := err.Error()
 	if strings.Contains(msg, "failed to verify leaf certificate") ||
 		strings.Contains(msg, "certificate signed by unknown authority") {
