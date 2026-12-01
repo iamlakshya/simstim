@@ -299,7 +299,10 @@ func (m *Model) promptLine(w int) string {
 	}
 	// The cursor sits on the completion's first letter.
 	r := []rune(trunc(g, max(room-cells(p.in.value()), 1)))
-	return lead + trunc(p.in.value(), room-len(r)) + sPlain.Reverse(true).Faint(true).Render(string(r[:1])) + sFaint.Render(string(r[1:]))
+	if len(r) == 0 {
+		return lead + p.in.view(room, true)
+	}
+	return lead + trunc(p.in.value(), max(room-cells(string(r)), 0)) + sPlain.Reverse(true).Faint(true).Render(string(r[:1])) + sFaint.Render(string(r[1:]))
 }
 
 func (m *Model) agentsFor(host string) []string {

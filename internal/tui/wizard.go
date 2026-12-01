@@ -341,8 +341,8 @@ func (w *wizard) cliHint() string {
 // sshErr explains a failed SSH step. The wizard cannot show SSH's prompts,
 // so the way out is the CLI, which can.
 func (w *wizard) sshErr(err error) error {
-	msg, hint := errText(err)
-	if offline(err) || strings.Contains(msg, "Permission denied") || strings.Contains(msg, "Host key") || hint == "" {
+	msg, _, hasHint := errTextExplicit(err)
+	if offline(err) || strings.Contains(msg, "Permission denied") || strings.Contains(msg, "Host key") || !hasHint {
 		return &client.UserError{Msg: msg, Hint: w.cliHint(), Code: "ssh_failed"}
 	}
 	return err

@@ -10,10 +10,13 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/render"
 )
+
+var defaultErrHint = brand.Name + " debug bundle (it writes one file to attach to a bug report)"
 
 // cells is the width of s in terminal cells, ignoring escape sequences.
 func cells(s string) int { return ansi.StringWidth(s) }
@@ -80,13 +83,50 @@ func truncPath(p string, w int) string {
 	if best != "" {
 		return best
 	}
-	r := []rune(p)
 	if w < 3 {
-		return string(r[len(r)-w:])
+		return takeTailCells(p, w)
 	}
-	head := (w - 1) / 2
-	tail := w - 1 - head
-	return string(r[:head]) + "…" + string(r[len(r)-tail:])
+	headBudget := (w - 1) / 2
+	tailBudget := w - 1 - headBudget
+	headStr, headEnd := takeHeadCells(p, headBudget)
+	tailStr := takeTailCells(p[headEnd:], tailBudget)
+	if headStr == "" && tailStr == "" {
+		return "…"
+	}
+	return headStr + "…" + tailStr
+}
+
+func takeHeadCells(s string, maxW int) (string, int) {
+	if maxW <= 0 || s == "" {
+		return "", 0
+	}
+	w, end := 0, 0
+	for i, r := range s {
+		rw := cells(string(r))
+		if w+rw > maxW {
+			break
+		}
+		w += rw
+		end = i + len(string(r))
+	}
+	return s[:end], end
+}
+
+func takeTailCells(s string, maxW int) string {
+	if maxW <= 0 || s == "" {
+		return ""
+	}
+	rs := []rune(s)
+	w, start := 0, len(rs)
+	for i := len(rs) - 1; i >= 0; i-- {
+		rw := cells(string(rs[i]))
+		if w+rw > maxW {
+			break
+		}
+		w += rw
+		start = i
+	}
+	return string(rs[start:])
 }
 
 // seg is a piece of a row with its style.
@@ -216,20 +256,45 @@ func fuzzyPos(q, s string) []bool {
 	return hit
 }
 
-// errText splits an error into its message and its "Try:" hint.
-func errText(err error) (msg, hint string) {
+// errTextExplicit splits an error into its cleaned message, its "Try:" hint,
+// and whether the underlying error carried an explicit hint of its own.
+func errTextExplicit(err error) (msg, hint string, explicit bool) {
 	if err == nil {
-		return "", ""
+		return "", "", false
 	}
 	var ee *engine.Error
 	if errors.As(err, &ee) {
-		return client.CleanLine(ee.Message), client.CleanLine(ee.Try.FormatCLI())
+		msg = client.CleanLine(ee.Message)
+		hint = client.CleanLine(ee.Try.FormatCLI())
+		if hint != "" {
+			return msg, hint, true
+		}
+		return msg, defaultErrHint, false
 	}
 	// An error can hold what a host sent.
 	if ue, ok := asUserError(err); ok {
-		return client.CleanLine(ue.Msg), client.CleanLine(ue.Hint)
+		msg = client.CleanLine(ue.Msg)
+		hint = client.CleanLine(ue.Hint)
+		if hint != "" {
+			return msg, hint, true
+		}
+		return msg, defaultErrHint, false
 	}
-	return client.CleanLine(err.Error()), ""
+	if fe := engine.FromError(err); fe != nil {
+		msg = client.CleanLine(fe.Message)
+		hint = client.CleanLine(fe.Try.FormatCLI())
+		if hint != "" {
+			return msg, hint, false
+		}
+		return msg, defaultErrHint, false
+	}
+	return client.CleanLine(err.Error()), defaultErrHint, false
+}
+
+// errText splits an error into its message and a non-empty "Try:" hint.
+func errText(err error) (msg, hint string) {
+	msg, hint, _ = errTextExplicit(err)
+	return msg, hint
 }
 
 // sentence makes a message start with a capital letter and end with a stop.
