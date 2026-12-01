@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 
@@ -70,32 +69,9 @@ func (s *Store) SaveRemovalRecord(rec RemovalRecord) error {
 		return fmt.Errorf("encode removal record: %w", err)
 	}
 	b = append(b, '\n')
-	f, err := os.CreateTemp(dir, "removal.json.tmp-*")
-	if err != nil {
+	if err := writePrivateAtomic(s.RemovalRecordPath(rec.Host), b); err != nil {
 		return fmt.Errorf("write removal record: %w", err)
 	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write removal record: %w", err)
-	}
-	if _, err := f.Write(b); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write removal record: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("write removal record: %w", err)
-	}
-	if err := os.Rename(tmp, s.RemovalRecordPath(rec.Host)); err != nil {
-		return fmt.Errorf("write removal record: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 
@@ -228,34 +204,6 @@ func (s *Store) lockHostsFile(ctx context.Context) (func(), error) {
 		}
 	}
 	return nil, lockDirError(path, err)
-}
-
-// HostsEqual reports whether two Host entries have the same fields, treating
-// empty and nil slices or maps as equal.
-func HostsEqual(a, b Host) bool {
-	if len(a.Labels) == 0 {
-		a.Labels = nil
-	}
-	if len(b.Labels) == 0 {
-		b.Labels = nil
-	}
-	if len(a.Secrets) == 0 {
-		a.Secrets = nil
-	}
-	if len(b.Secrets) == 0 {
-		b.Secrets = nil
-	}
-	if a.Prepared != nil {
-		cp := *a.Prepared
-		cp.PreparedAt = cp.PreparedAt.UTC().Truncate(0)
-		a.Prepared = &cp
-	}
-	if b.Prepared != nil {
-		cp := *b.Prepared
-		cp.PreparedAt = cp.PreparedAt.UTC().Truncate(0)
-		b.Prepared = &cp
-	}
-	return reflect.DeepEqual(a, b)
 }
 
 // SaveHostIfUnchanged saves next under s only while the saved entry for

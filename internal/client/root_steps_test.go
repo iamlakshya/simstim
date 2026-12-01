@@ -196,7 +196,7 @@ func TestBuildRootScriptIncrementalUndoAndApplied(t *testing.T) {
 	if groupIdx >= aclIdx || aclIdx >= lingerIdx {
 		t.Fatalf("undo.sh must place newer steps before earlier steps:\n%s", undo)
 	}
-	if strings.Count(undo, "#!/bin/sh") != 1 || strings.Count(undo, "exit 0") != 1 {
+	if strings.Count(undo, "#!/bin/sh") != 1 || strings.Count(undo, "_rc=0") != 1 || strings.Count(undo, `exit "$_rc"`) != 1 {
 		t.Fatalf("undo.sh duplicated header or footer:\n%s", undo)
 	}
 

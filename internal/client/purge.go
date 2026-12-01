@@ -79,7 +79,10 @@ func SaveRootSteps(rec RootStepRecord) error { return DefaultStore().SaveRootSte
 // earlier undo lines) and writes the result atomically with mode 0600 (spec 14.4.3, 14.4.5).
 func (s *Store) RecordRootSteps(rec RootStepRecord) error {
 	prev, ok, err := s.LoadRootSteps(rec.Host)
-	if err == nil && ok && (prev.User == "" || rec.User == "" || prev.User == rec.User) {
+	if err != nil {
+		return err
+	}
+	if ok && (prev.User == "" || rec.User == "" || prev.User == rec.User) {
 		rec = mergeRootStepRecords(prev, rec)
 	}
 	return s.SaveRootSteps(rec)
@@ -124,6 +127,9 @@ func MergeRootUndoScripts(prev, next string) string {
 	if footerHasNitroJournalGuard(prevFooter) && !footerHasNitroJournalGuard(footer) {
 		footer = prevFooter
 	}
+	if footerUsesRC(footer) && !slices.Contains(header, "_rc=0") {
+		header = append(slices.Clone(header), "_rc=0")
+	}
 	lines := make([]string, 0, len(header)+len(nextBody)+len(prevBody)+len(footer))
 	lines = append(lines, header...)
 	lines = append(lines, nextBody...)
@@ -141,8 +147,17 @@ func footerHasNitroJournalGuard(footer []string) bool {
 	return false
 }
 
+func footerUsesRC(footer []string) bool {
+	for _, line := range footer {
+		if strings.Contains(line, "$_rc") {
+			return true
+		}
+	}
+	return false
+}
+
 func isNitroJournalFooterLine(line string) bool {
-	return strings.HasPrefix(line, "if [ -f ") &&
+	return strings.Contains(line, "if [ -f ") &&
 		strings.Contains(line, nitroSlotsJournalName) &&
 		strings.Contains(line, "rm -rf -- ")
 }
@@ -164,14 +179,18 @@ func splitRootUndoScript(script string) (header, body, footer []string) {
 }
 
 func isRootUndoHeader(line string) bool {
-	return line == "#!/bin/sh" || strings.HasPrefix(line, "# Undoes the root step")
+	return line == "#!/bin/sh" ||
+		strings.HasPrefix(line, "# Undoes the root step") ||
+		line == "_rc=0"
 }
 
 func isRootUndoFooter(line string) bool {
 	return strings.HasPrefix(line, "rm -rf -- ") ||
 		isNitroJournalFooterLine(line) ||
+		strings.HasPrefix(line, `if [ "$_rc" -eq 0 ]; then `) ||
 		strings.HasPrefix(line, "rmdir ") ||
-		line == "exit 0"
+		line == "exit 0" ||
+		line == `exit "$_rc"`
 }
 
 // DeleteRootSteps removes host's root-step record under s if present.
@@ -226,16 +245,21 @@ func SingleQuotePOSIX(s string) string {
 // WriteRootUndoScript writes script into dir/<brand>-root-undo-<host>.sh with
 // mode 0600 and returns its path and SHA-256 hex digest.
 func WriteRootUndoScript(dir, hostName, script string) (path, sum string, err error) {
+	return writeRootScriptFile(dir, "root-undo", hostName, script)
+}
+
+func writeRootScriptFile(dir, kind, hostName, script string) (path, sum string, err error) {
 	safe := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
 			return r
 		}
 		return '-'
 	}, hostName)
+	safe = strings.Trim(safe, ".")
 	if safe == "" {
 		safe = "host"
 	}
-	path = filepath.Join(dir, fmt.Sprintf("%s-root-undo-%s.sh", brand.Name, safe))
+	path = filepath.Join(dir, fmt.Sprintf("%s-%s-%s.sh", brand.Name, kind, safe))
 	if err := writePrivateAtomic(path, []byte(script)); err != nil {
 		return "", "", err
 	}
@@ -335,7 +359,8 @@ func ProbeAgentLoginFiles(ctx context.Context, t Transport) ([]string, error) {
 			q := SingleQuotePOSIX(rel)
 			fmt.Fprintf(&b, `[ ! -L "$HOME/"%s ] && [ -d "$HOME/"%s ] && printf '%%s\n' %s; `, q, q, SingleQuotePOSIX(f))
 		} else {
-			fmt.Fprintf(&b, `[ -f "$HOME/"%s ] && printf '%%s\n' %s; `, SingleQuotePOSIX(rel), SingleQuotePOSIX(f))
+			q := SingleQuotePOSIX(rel)
+			fmt.Fprintf(&b, `[ ! -L "$HOME/"%s ] && [ -f "$HOME/"%s ] && printf '%%s\n' %s; `, q, q, SingleQuotePOSIX(f))
 		}
 	}
 	b.WriteString("true")

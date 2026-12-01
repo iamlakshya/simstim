@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -123,7 +122,7 @@ func usernsAppArmorStep() RootStepItem {
 		ID:          "userns-apparmor",
 		Command:     usernsAppArmorCommand(),
 		Why:         "load Ubuntu's bubblewrap AppArmor profile so unprivileged process walls work.",
-		Undo:        "rm -f /etc/apparmor.d/bwrap-userns-restrict && apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict 2>/dev/null || true",
+		Undo:        "if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict && rm -f -- /etc/apparmor.d/bwrap-userns-restrict; fi",
 		MachineWide: true,
 	}
 }
@@ -208,7 +207,7 @@ func BuildRootScript(user string, steps []RootStepItem, priorSteps ...string) (s
 	fmt.Fprintf(&b, "# %s one-time host setup for %s\n", brand.DisplayName, user)
 	fmt.Fprintf(&b, "install -d -m 0755 -o root -g root %s %s %s\n",
 		SingleQuotePOSIX(rootBase), SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(stateDir))
-	appendRootUndoUpdate(&b, undoPath, headerAndNew, footerLines)
+	appendRootUndoUpdate(&b, undoPath, rootStepsDir, rootBase, headerAndNew, footerLines)
 	if err := appendRootStepApplies(&b, user, appliedPath, steps, priorSteps); err != nil {
 		return "", "", "", err
 	}
@@ -221,6 +220,7 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 	var head strings.Builder
 	head.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&head, "# Undoes the root step that %s prepared for %s. Run it as root.\n", brand.DisplayName, user)
+	head.WriteString("_rc=0\n")
 	for i := len(steps) - 1; i >= 0; i-- {
 		st := steps[i]
 		if !allowedRootStepID(st.ID) {
@@ -230,16 +230,18 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 			return "", nil, "", fmt.Errorf("invalid root step %q", st.ID)
 		}
 		if strings.TrimSpace(st.Undo) != "" {
-			fmt.Fprintf(&head, "# undo %s\n%s\n", st.ID, st.Undo)
+			fmt.Fprintf(&head, "# undo %s\n(\nset -e\n%s\n)\n[ \"$?\" -eq 0 ] || _rc=1\n", st.ID, st.Undo)
 		}
 	}
 	journalPath := stateDir + "/" + nitroSlotsJournalName
-	cleanupLine := fmt.Sprintf("if [ -f %s ]; then rm -f -- %s; else rm -rf -- %s; fi",
-		SingleQuotePOSIX(journalPath), SingleQuotePOSIX(stateDir+"/applied.json"), SingleQuotePOSIX(stateDir))
+	cleanupLine := fmt.Sprintf(
+		`if [ "$_rc" -eq 0 ]; then if [ -f %s ]; then rm -f -- %s; else rm -rf -- %s; fi; fi`,
+		SingleQuotePOSIX(journalPath), SingleQuotePOSIX(stateDir+"/applied.json"), SingleQuotePOSIX(stateDir),
+	)
 	footerLines = []string{
 		cleanupLine,
-		fmt.Sprintf("rmdir %s %s 2>/dev/null || true", SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(rootBase)),
-		"exit 0",
+		fmt.Sprintf(`if [ "$_rc" -eq 0 ]; then rmdir %s %s 2>/dev/null || true; fi`, SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(rootBase)),
+		`exit "$_rc"`,
 	}
 	headerAndNew = head.String()
 	standalone = headerAndNew + strings.Join(footerLines, "\n") + "\n"
@@ -248,17 +250,18 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 
 // appendRootUndoUpdate writes a new undo.sh atomically before any change,
 // placing new undo lines ahead of any earlier undo lines already on the host.
-func appendRootUndoUpdate(b *strings.Builder, undoPath, headerAndNew string, footerLines []string) {
+func appendRootUndoUpdate(b *strings.Builder, undoPath, rootStepsDir, rootBase, headerAndNew string, footerLines []string) {
 	qUndo := SingleQuotePOSIX(undoPath)
 	qNew := SingleQuotePOSIX(undoPath + ".new")
 	footer := strings.Join(footerLines, "\n") + "\n"
+	legacyRmdir := fmt.Sprintf("rmdir %s %s 2>/dev/null || true", SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(rootBase))
 	b.WriteString("{\n")
 	fmt.Fprintf(b, "  printf '%%s' %s\n", SingleQuotePOSIX(headerAndNew))
 	fmt.Fprintf(b, "  if [ -f %s ]; then\n", qUndo)
 	b.WriteString("    while IFS= read -r _line || [ -n \"$_line\" ]; do\n")
 	b.WriteString("      case \"$_line\" in\n")
-	fmt.Fprintf(b, "        '#!/bin/sh'|'# Undoes the root step'*|'rm -rf -- '*|'if [ -f '*%s*'; else rm -rf -- '*|%s|%s|'exit 0') ;;\n",
-		nitroSlotsJournalName, SingleQuotePOSIX(footerLines[0]), SingleQuotePOSIX(footerLines[1]))
+	fmt.Fprintf(b, "        '#!/bin/sh'|'# Undoes the root step'*|'_rc=0'|'rm -rf -- '*|'if [ -f '*%s*'; else rm -rf -- '*|'if [ \"$_rc\" -eq 0 ]; then '*|%s|'exit 0'|'exit \"$_rc\"') ;;\n",
+		nitroSlotsJournalName, SingleQuotePOSIX(legacyRmdir))
 	b.WriteString("        *) printf '%s\\n' \"$_line\" ;;\n")
 	b.WriteString("      esac\n")
 	fmt.Fprintf(b, "    done < %s\n", qUndo)
@@ -313,20 +316,7 @@ func (p RootStepPlan) StepIDs() []string {
 // WriteRootStepScript writes script into dir/<brand>-root-<host>.sh with mode
 // 0600 and returns its path and SHA-256 hex digest (isolation spec 14.2.2).
 func WriteRootStepScript(dir, hostName, script string) (path, sum string, err error) {
-	safe := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			return r
-		}
-		return '-'
-	}, hostName)
-	if safe == "" {
-		safe = "host"
-	}
-	path = filepath.Join(dir, fmt.Sprintf("%s-root-%s.sh", brand.Name, safe))
-	if err := writePrivateAtomic(path, []byte(script)); err != nil {
-		return "", "", err
-	}
-	return path, ScriptSHA256(script), nil
+	return writeRootScriptFile(dir, "root", hostName, script)
 }
 
 // RootApplyCommand prepares an interactive `ssh -t ... /usr/bin/sudo /bin/sh -c ...`
@@ -354,56 +344,14 @@ func RunRootApplyScriptWithHint(ctx context.Context, h Host, t Transport, plan R
 	if strings.TrimSpace(printHint) == "" {
 		printHint = fmt.Sprintf("%s host add %s --root-step print", brand.Name, ShellQuote(h.Name))
 	}
+	var err error
 	if s, ok := t.(*SSH); ok && interactive && InputAllowed(ctx) {
-		remote := "/usr/bin/sudo /bin/sh -c " + SingleQuotePOSIX(plan.Script)
-		cmd, err := s.Command(ctx, remote, "-t")
-		if err != nil {
-			return err
-		}
-		st := StreamsFrom(ctx)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = st.In, st.Out, st.Err
-		if err := cmd.Run(); err != nil {
-			return &UserError{
-				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
-				Hint: printHint,
-				Code: "root_step_failed",
-			}
-		}
-	} else if h.IsSessionMachine() {
-		// Per-session provider machines (spec 21.8, Q29) run the root step
-		// over the provider's transport with the script on stdin.
-		out, err := t.Run(ctx, "sudo -n /bin/sh -s", strings.NewReader(plan.Script))
-		if err != nil {
-			return &UserError{
-				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
-				Hint: fmt.Sprintf("%s host doctor %s", brand.Name, ShellQuote(h.Name)),
-				Code: "root_step_failed",
-			}
-		}
-		if len(out) > 0 && !strings.Contains(string(out), rootStepDoneMarker) {
-			return &UserError{
-				Msg:  fmt.Sprintf("the root step on %s stopped before finishing", h.Name),
-				Hint: fmt.Sprintf("%s host doctor %s", brand.Name, ShellQuote(h.Name)),
-				Code: "root_step_failed",
-			}
-		}
+		err = runRootApplyInteractive(ctx, h, s, plan.Script, printHint)
 	} else {
-		remote := "/usr/bin/sudo -n /bin/sh -c " + SingleQuotePOSIX(plan.Script)
-		out, err := t.Run(ctx, remote, nil)
-		if err != nil {
-			return &UserError{
-				Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
-				Hint: printHint,
-				Code: "root_step_failed",
-			}
-		}
-		if len(out) > 0 && !strings.Contains(string(out), rootStepDoneMarker) {
-			return &UserError{
-				Msg:  fmt.Sprintf("the root step on %s stopped before finishing", h.Name),
-				Hint: printHint,
-				Code: "root_step_failed",
-			}
-		}
+		err = runRootApplyNonInteractive(ctx, h, t, plan.Script, printHint)
+	}
+	if err != nil {
+		return err
 	}
 	return storeFromContext(ctx).RecordRootSteps(RootStepRecord{
 		Host:         h.Name,
@@ -414,4 +362,57 @@ func RunRootApplyScriptWithHint(ctx context.Context, h Host, t Transport, plan R
 		ScriptSHA256: plan.ScriptSHA256,
 		Mode:         "run",
 	})
+}
+
+func runRootApplyInteractive(ctx context.Context, h Host, s *SSH, script, printHint string) error {
+	remote := "/usr/bin/sudo /bin/sh -c " + SingleQuotePOSIX(script)
+	cmd, err := s.Command(ctx, remote, "-t")
+	if err != nil {
+		return err
+	}
+	st := StreamsFrom(ctx)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = st.In, st.Out, st.Err
+	if err := cmd.Run(); err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
+			Hint: printHint,
+			Code: "root_step_failed",
+		}
+	}
+	return nil
+}
+
+func runRootApplyNonInteractive(ctx context.Context, h Host, t Transport, script, printHint string) error {
+	remote := "/usr/bin/sudo -n /bin/sh -c " + SingleQuotePOSIX(script)
+	var stdin *strings.Reader
+	hint := printHint
+	if h.IsSessionMachine() {
+		// Per-session provider machines (spec 21.8, Q29) run the root step
+		// over the provider's transport with the script on stdin.
+		remote = "sudo -n /bin/sh -s"
+		stdin = strings.NewReader(script)
+		hint = fmt.Sprintf("%s host doctor %s", brand.Name, ShellQuote(h.Name))
+	}
+	var out []byte
+	var err error
+	if stdin != nil {
+		out, err = t.Run(ctx, remote, stdin)
+	} else {
+		out, err = t.Run(ctx, remote, nil)
+	}
+	if err != nil {
+		return &UserError{
+			Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
+			Hint: hint,
+			Code: "root_step_failed",
+		}
+	}
+	if !strings.Contains(string(out), rootStepDoneMarker) {
+		return &UserError{
+			Msg:  fmt.Sprintf("the root step on %s stopped before finishing", h.Name),
+			Hint: hint,
+			Code: "root_step_failed",
+		}
+	}
+	return nil
 }

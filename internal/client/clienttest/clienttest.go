@@ -145,8 +145,10 @@ func (t *Transport) Run(_ context.Context, remote string, stdin io.Reader) ([]by
 	if t.OnRun != nil {
 		t.OnRun(remote)
 	}
+	var stdinText string
 	if stdin != nil {
-		_, _ = io.Copy(io.Discard, stdin)
+		b, _ := io.ReadAll(stdin)
+		stdinText = string(b)
 	}
 	switch {
 	case strings.Contains(remote, "uname -sm") && t.NoHelper:
@@ -159,6 +161,8 @@ func (t *Transport) Run(_ context.Context, remote string, stdin io.Reader) ([]by
 		return []byte(uname + "\n__HELPER_PRESENT__\n"), nil
 	case strings.Contains(remote, "echo __INSTALLED__"):
 		return []byte("__INSTALLED__\n"), nil
+	case strings.Contains(remote, "echo __ROOT_STEP_DONE__") || strings.Contains(stdinText, "echo __ROOT_STEP_DONE__"):
+		return []byte("__ROOT_STEP_DONE__\n"), nil
 	case strings.Contains(remote, " idle setup "):
 		return []byte("powers off when idle\n"), nil
 	}
