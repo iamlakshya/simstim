@@ -3,6 +3,7 @@ package guest
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,6 +16,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/link"
 )
+
+var errLayerNotRegular = errors.New("layer entry is no longer a regular file")
 
 const (
 	// Spec 21.3 step 2 caps the changes list at 100,000 paths and 8 MiB.
@@ -202,7 +205,7 @@ func (r *runner) syncForLayer() {
 // /proc, /sys, /dev and all paths excluded by spec 21.3.
 func (r *runner) serveLayer(ctx context.Context, st *link.Stream) {
 	defer st.Close()
-	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = st.CloseRefused() })
 	defer stop()
 
 	var hdr LayerHeader
@@ -216,46 +219,69 @@ func (r *runner) serveLayer(ctx context.Context, st *link.Stream) {
 	}
 	rootDir = filepath.Clean(rootDir)
 
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		_ = st.CloseRefused()
+		return
+	}
+	defer root.Close()
+
 	ex := image.NewSaveExcluder(exCfg)
 	tw := tar.NewWriter(st)
 	seenInodes := map[devInoKey]string{}
 	copyBuf := make([]byte, 32<<10)
 
-	_ = filepath.WalkDir(rootDir, func(hostPath string, d fs.DirEntry, walkErr error) error {
+	walkErr := filepath.WalkDir(rootDir, func(hostPath string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
-			return fs.SkipAll
+			return ctx.Err()
 		}
-		if walkErr != nil {
-			return nil //nolint:nilerr // best-effort root walk skips unreadable or vanished paths
-		}
-		rel, err := filepath.Rel(rootDir, hostPath)
-		if err != nil || rel == "." {
-			return nil //nolint:nilerr // root or unresolvable relative path is skipped
+		rel, rerr := filepath.Rel(rootDir, hostPath)
+		if rerr != nil || rel == "." {
+			if err != nil {
+				return fmt.Errorf("walk %s: %w", rootDir, err)
+			}
+			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
 		guestPath := "/" + relSlash
 		if _, excluded := ex.Match(guestPath); excluded {
-			if d.IsDir() {
+			if d != nil && d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		return writeLayerTarEntry(tw, hostPath, relSlash, seenInodes, copyBuf)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("walk %s: %w", relSlash, err)
+		}
+		return writeLayerTarEntry(tw, root, relSlash, seenInodes, copyBuf)
 	})
+	if walkErr != nil || ctx.Err() != nil {
+		_ = st.CloseRefused()
+		return
+	}
 	_ = tw.Close()
 }
 
-func writeLayerTarEntry(tw *tar.Writer, hostPath, relSlash string, seenInodes map[devInoKey]string, copyBuf []byte) error {
-	fi, err := os.Lstat(hostPath)
+func writeLayerTarEntry(tw *tar.Writer, root *os.Root, relSlash string, seenInodes map[devInoKey]string, copyBuf []byte) error {
+	fi, err := root.Lstat(relSlash)
 	if err != nil {
-		return nil //nolint:nilerr // entry vanished between readdir and lstat
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("lstat %s: %w", relSlash, err)
 	}
 	mode := fi.Mode()
 	switch {
 	case mode&os.ModeSymlink != 0:
-		target, err := os.Readlink(hostPath)
+		target, err := root.Readlink(relSlash)
 		if err != nil {
-			return nil //nolint:nilerr // symlink vanished before readlink
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("readlink %s: %w", relSlash, err)
 		}
 		hdr, err := tar.FileInfoHeader(fi, target)
 		if err != nil {
@@ -281,14 +307,14 @@ func writeLayerTarEntry(tw *tar.Writer, hostPath, relSlash string, seenInodes ma
 		}
 		return nil
 	case mode.IsRegular():
-		return writeLayerRegularFile(tw, hostPath, relSlash, fi, seenInodes, copyBuf)
+		return writeLayerRegularFile(tw, root, relSlash, fi, seenInodes, copyBuf)
 	default:
 		// Skip sockets, device nodes and named pipes.
 		return nil
 	}
 }
 
-func writeLayerRegularFile(tw *tar.Writer, hostPath, relSlash string, fi fs.FileInfo, seenInodes map[devInoKey]string, copyBuf []byte) error {
+func writeLayerRegularFile(tw *tar.Writer, root *os.Root, relSlash string, fi fs.FileInfo, seenInodes map[devInoKey]string, copyBuf []byte) error {
 	key, multiLink := statHardLink(fi)
 	if multiLink {
 		if first, ok := seenInodes[key]; ok {
@@ -308,15 +334,14 @@ func writeLayerRegularFile(tw *tar.Writer, hostPath, relSlash string, fi fs.File
 			return nil
 		}
 	}
-	f, err := os.Open(hostPath)
+	f, curFI, err := openLayerRegularFile(root, relSlash)
 	if err != nil {
-		return nil
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errLayerNotRegular) {
+			return nil
+		}
+		return fmt.Errorf("open layer file %s: %w", relSlash, err)
 	}
 	defer f.Close()
-	curFI, err := f.Stat()
-	if err != nil || !curFI.Mode().IsRegular() {
-		return nil
-	}
 	hdr, err := tar.FileInfoHeader(curFI, "")
 	if err != nil {
 		return nil
