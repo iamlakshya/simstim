@@ -397,7 +397,7 @@ func TestReadToolsEndToEndAndNoWakeAndUntrusted(t *testing.T) {
 	}
 	raw = mustMarshalStructured(t, res, "api_session_peek")
 	var peeked schema.APISessionPeekResult
-	if err := json.Unmarshal(raw, &peeked); err != nil || !peeked.Untrusted || len(peeked.Lines) != 1 || peeked.Lines[0] != "hello from agent" {
+	if err := json.Unmarshal(raw, &peeked); err != nil || !peeked.Untrusted || len(peeked.Lines) != 24 || peeked.Lines[0] != "hello from agent" {
 		t.Fatalf("sessions_peek decoded = %+v (err=%v)", peeked, err)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -295,4 +296,23 @@ func FromError(err error) *Error {
 		Try:     Try{Action: "--debug", Text: "Run again with --debug for a trace."},
 		Err:     err,
 	}
+}
+
+// safeHostHintArg returns name shell-quoted when it is a valid host name, or
+// "<host>" when it is empty or contains characters no valid host name may have
+// (docs/contributing/style.md hint rule 6).
+func safeHostHintArg(name string) string {
+	if client.ValidHostName(name) {
+		return client.ShellQuote(name)
+	}
+	return "<host>"
+}
+
+// safeSessionAddrHint formats host/sessionID for a shell hint, suppressing
+// invalid host names or malformed session IDs.
+func safeSessionAddrHint(host, sessionID string) string {
+	if client.ValidHostName(host) && api.ValidSessionID(sessionID) {
+		return client.ShellQuote(host + "/" + sessionID)
+	}
+	return "<host>/<session>"
 }

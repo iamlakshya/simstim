@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -10,6 +13,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
+
+const maxBareLookupConcurrency = 8
 
 type openedSession struct {
 	host    client.Host
@@ -96,6 +101,16 @@ type bareSessionMatch struct {
 	sess client.Session
 }
 
+type bareLookupFailure struct {
+	Host string
+	Err  error
+}
+
+type bareLookupFailureEntry struct {
+	Host  string `json:"host"`
+	Error string `json:"error"`
+}
+
 func (e *Engine) findBareMatchesOnHost(ctx context.Context, host client.Host, ref string) ([]bareSessionMatch, error) {
 	hctx, cancel := context.WithTimeout(client.WithoutWake(ctx), defaultListTimeout)
 	defer cancel()
@@ -128,31 +143,27 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 		return openedSession{}, FromError(err)
 	}
 	if len(hosts) == 0 {
-		return openedSession{}, &Error{
-			Code:    "no_hosts",
-			Kind:    client.KindNotFound,
-			Message: "no hosts yet",
-			Try:     Try{Action: "host add", Args: []string{"<name>"}},
-		}
+		return openedSession{}, noHostsError()
 	}
 	var (
 		mu       sync.Mutex
 		matches  []bareSessionMatch
-		firstErr error
+		failures []bareLookupFailure
 		answered int
 		wg       sync.WaitGroup
 	)
+	sem := make(chan struct{}, maxBareLookupConcurrency)
 	for _, h := range hosts {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(host client.Host) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			found, ferr := e.findBareMatchesOnHost(ctx, host, ref)
 			mu.Lock()
 			defer mu.Unlock()
 			if ferr != nil {
-				if firstErr == nil {
-					firstErr = ferr
-				}
+				failures = append(failures, bareLookupFailure{Host: host.Name, Err: ferr})
 				return
 			}
 			answered++
@@ -160,11 +171,39 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 		}(h)
 	}
 	wg.Wait()
-	if answered == 0 && firstErr != nil {
-		return openedSession{}, FromError(firstErr)
+	slices.SortFunc(matches, func(a, b bareSessionMatch) int {
+		if c := cmp.Compare(a.host.Name, b.host.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.sess.ID, b.sess.ID)
+	})
+	slices.SortFunc(failures, func(a, b bareLookupFailure) int {
+		return cmp.Compare(a.Host, b.Host)
+	})
+	if answered == 0 && len(failures) > 0 {
+		return openedSession{}, FromError(failures[0].Err)
 	}
+	return e.resolveBareLookupResult(ctx, ref, allowWake, matches, failures)
+}
+
+func (e *Engine) resolveBareLookupResult(
+	ctx context.Context,
+	ref string,
+	allowWake bool,
+	matches []bareSessionMatch,
+	failures []bareLookupFailure,
+) (openedSession, error) {
 	switch len(matches) {
 	case 0:
+		if len(failures) > 0 {
+			return openedSession{}, &Error{
+				Code:    "session_unsure",
+				Kind:    client.KindUsage,
+				Message: fmt.Sprintf("no session %q on answering hosts, and %s did not answer (%s)", ref, formatFailedHostList(failures), formatFailedHostErrors(failures)),
+				Try:     Try{Text: "Specify <host>/<session>, or run " + brand.Name + " ls."},
+				Data:    marshalBareLookupFailures(failures),
+			}
+		}
 		return openedSession{}, &Error{
 			Code:    "session_not_found",
 			Kind:    client.KindNotFound,
@@ -172,19 +211,63 @@ func (e *Engine) openBareSession(ctx context.Context, ref string, allowWake bool
 			Try:     Try{Action: "ls"},
 		}
 	case 1:
+		if len(failures) > 0 {
+			m := matches[0]
+			return openedSession{}, &Error{
+				Code:    "session_unsure",
+				Kind:    client.KindUsage,
+				Message: fmt.Sprintf("%q is on %s, but %s did not answer (%s), so another host may have a matching session", ref, m.host.Name, formatFailedHostList(failures), formatFailedHostErrors(failures)),
+				Try:     Try{Text: "Specify the full address, for example " + safeSessionAddrHint(m.host.Name, m.sess.ID) + "."},
+				Data:    marshalBareLookupFailures(failures),
+			}
+		}
 		return e.openSessionOnHost(ctx, matches[0].host.Name, matches[0].sess.ID, allowWake)
 	default:
 		addrs := make([]string, len(matches))
 		for i, m := range matches {
 			addrs[i] = m.host.Name + "/" + m.sess.ID
 		}
+		msg := fmt.Sprintf("%d sessions match %q: %s", len(matches), ref, strings.Join(addrs, ", "))
+		var data json.RawMessage
+		if len(failures) > 0 {
+			msg += fmt.Sprintf("; could not check %s (%s)", formatFailedHostList(failures), formatFailedHostErrors(failures))
+			data = marshalBareLookupFailures(failures)
+		}
 		return openedSession{}, &Error{
 			Code:    "session_ambiguous",
 			Kind:    client.KindUsage,
-			Message: fmt.Sprintf("%d sessions match %q: %s", len(matches), ref, strings.Join(addrs, ", ")),
-			Try:     Try{Text: "Specify the full address, for example " + addrs[0] + "."},
+			Message: msg,
+			Try:     Try{Text: "Specify the full address, for example " + safeSessionAddrHint(matches[0].host.Name, matches[0].sess.ID) + "."},
+			Data:    data,
 		}
 	}
+}
+
+func formatFailedHostList(failures []bareLookupFailure) string {
+	names := make([]string, len(failures))
+	for i, f := range failures {
+		names[i] = f.Host
+	}
+	return strings.Join(names, ", ")
+}
+
+func formatFailedHostErrors(failures []bareLookupFailure) string {
+	parts := make([]string, len(failures))
+	for i, f := range failures {
+		parts[i] = f.Host + ": " + FromError(f.Err).Message
+	}
+	return strings.Join(parts, "; ")
+}
+
+func marshalBareLookupFailures(failures []bareLookupFailure) json.RawMessage {
+	entries := make([]bareLookupFailureEntry, len(failures))
+	for i, f := range failures {
+		entries[i] = bareLookupFailureEntry{Host: f.Host, Error: FromError(f.Err).Message}
+	}
+	raw, _ := json.Marshal(struct {
+		FailedHosts []bareLookupFailureEntry `json:"failed_hosts"`
+	}{FailedHosts: entries})
+	return raw
 }
 
 func findSessionInList(list []client.Session, ref, host string) (client.Session, error) {
@@ -197,11 +280,15 @@ func findSessionInList(list []client.Session, ref, host string) (client.Session,
 		if api.LooksLikeID(ref) {
 			msg = fmt.Sprintf("no session has the ID %q on %s", ref, host)
 		}
+		try := Try{Action: "ls"}
+		if client.ValidHostName(host) {
+			try.Args = []string{client.ShellQuote(host)}
+		}
 		return client.Session{}, &Error{
 			Code:    "session_not_found",
 			Kind:    client.KindNotFound,
 			Message: msg,
-			Try:     Try{Action: "ls", Args: []string{client.ShellQuote(host)}},
+			Try:     try,
 		}
 	}
 	addrs := api.SessionAddresses(host, matches)
@@ -209,7 +296,7 @@ func findSessionInList(list []client.Session, ref, host string) (client.Session,
 		Code:    "session_ambiguous",
 		Kind:    client.KindUsage,
 		Message: fmt.Sprintf("%d sessions are named %q on %s: %s", len(matches), ref, host, strings.Join(addrs, ", ")),
-		Try:     Try{Text: "Use the immutable address, for example " + brand.Name + " show " + addrs[0] + "."},
+		Try:     Try{Text: "Use the immutable address, for example " + brand.Name + " show " + safeSessionAddrHint(host, matches[0].ID) + "."},
 	}
 }
 
@@ -218,68 +305,4 @@ func hasFeature(conn SessionConn, feature string) bool {
 		return fc.HasFeature(feature)
 	}
 	return true
-}
-
-func (e *Engine) renderPlainScreen(data []byte, cols, rows int) []string {
-	if e.renderScreen != nil {
-		return e.renderScreen(data, cols, rows)
-	}
-	return renderPlainScreenFallback(data)
-}
-
-func renderPlainScreenFallback(data []byte) []string {
-	clean := stripANSIFallback(data)
-	clean = strings.ReplaceAll(clean, "\r\n", "\n")
-	clean = strings.ReplaceAll(clean, "\r", "\n")
-	rawLines := strings.Split(clean, "\n")
-	lines := make([]string, len(rawLines))
-	for i, line := range rawLines {
-		lines[i] = strings.TrimRight(api.CleanText(line, len(line)+1), " ")
-	}
-	for len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
-}
-
-func stripANSIFallback(data []byte) string {
-	var b strings.Builder
-	b.Grow(len(data))
-	for i := 0; i < len(data); {
-		if data[i] != 0x1b {
-			b.WriteByte(data[i])
-			i++
-			continue
-		}
-		i++
-		if i >= len(data) {
-			break
-		}
-		switch data[i] {
-		case '[':
-			i++
-			for i < len(data) && (data[i] < 0x40 || data[i] > 0x7e) {
-				i++
-			}
-			if i < len(data) {
-				i++
-			}
-		case ']':
-			i++
-			for i < len(data) {
-				if data[i] == 0x07 {
-					i++
-					break
-				}
-				if data[i] == 0x1b && i+1 < len(data) && data[i+1] == '\\' {
-					i += 2
-					break
-				}
-				i++
-			}
-		default:
-			i++
-		}
-	}
-	return b.String()
 }

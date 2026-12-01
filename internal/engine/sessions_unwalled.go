@@ -30,22 +30,34 @@ type UnwalledSessionRequest struct {
 
 // ApplyUnwalledDowngrade populates Wall="none", Downgrade=true, WallFloor and
 // DowngradedFrom on a, probing the host's wall floor only when h.WallFloor is
-// unset (cli-spec 12, isolation spec Q97).
-func ApplyUnwalledDowngrade(ctx context.Context, conn SessionConn, h client.Host, a *client.NewArgs, probeOverride func(context.Context) (string, error)) {
+// unset (cli-spec 12, isolation spec Q97). When probing fails on an unpinned
+// host, it returns the probe error and records WallFloor as "unknown" instead
+// of fabricating "none".
+func ApplyUnwalledDowngrade(ctx context.Context, conn SessionConn, h client.Host, a *client.NewArgs, probeOverride func(context.Context) (string, error)) error {
 	a.Wall = api.LevelNone
 	a.Downgrade = true
 	probed := ""
 	if strings.TrimSpace(h.WallFloor) == "" && (conn != nil || probeOverride != nil) {
-		if lvl, err := probeSessionWallFloor(ctx, conn, probeOverride); err == nil {
-			probed = lvl
+		lvl, err := probeSessionWallFloor(ctx, conn, probeOverride)
+		if err != nil {
+			a.WallFloor = "unknown"
+			if client.IsSharedHost(h) {
+				a.DowngradedFrom = api.LevelGVisor
+			} else {
+				a.DowngradedFrom = "unknown"
+			}
+			return fmt.Errorf("probe wall floor on %s: %w", h.Name, err)
 		}
+		probed = lvl
 	}
 	a.WallFloor, a.DowngradedFrom = client.DowngradeForNoneName(h, probed)
+	return nil
 }
 
 // StartUnwalledSession starts an intentionally unwalled session (such as an
 // agent installer or login session) through the shared engine path.
-func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRequest, _ Observer) (*StartSessionResult, error) {
+func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRequest, obs Observer) (*StartSessionResult, error) {
+	obs = SafeObserver(obs)
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = 90 * time.Second
@@ -71,10 +83,26 @@ func (e *Engine) StartUnwalledSession(ctx context.Context, req UnwalledSessionRe
 	if req.Settings != nil {
 		settings = *req.Settings
 	} else {
-		settings = e.store.LoadSettings()
+		var warn string
+		settings, warn = e.LoadSettingsChecked()
+		if warn != "" {
+			obs.Step(Step{
+				ID:      "config.warning",
+				State:   StepWarn,
+				Message: warn,
+				Detail:  map[string]any{"warning_code": "bad_config"},
+			})
+		}
 	}
 	args := ApplyTerminalArgs(req.Args, req.Terminal, settings)
-	ApplyUnwalledDowngrade(cctx, conn, req.Host, &args, req.ProbeWall)
+	if err := ApplyUnwalledDowngrade(cctx, conn, req.Host, &args, req.ProbeWall); err != nil {
+		obs.Step(Step{
+			ID:      "session.wall_probe_warning",
+			State:   StepWarn,
+			Message: fmt.Sprintf("could not probe wall floor on %s (%v); recording downgrade floor as unknown", req.Host.Name, err),
+			Detail:  map[string]any{"warning_code": "wall_probe_failed"},
+		})
+	}
 	s, err := conn.NewSession(cctx, args)
 	if err != nil {
 		return nil, EnrichStartFailedError(req.Host.Name, err)

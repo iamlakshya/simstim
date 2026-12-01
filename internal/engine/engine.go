@@ -93,7 +93,7 @@ type Deps struct {
 	// client.WatchEvents with e's Store and OpenMachine context attached.
 	WatchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
 	// RenderScreen renders raw terminal output bytes from Peek into plain-text
-	// screen lines. Nil falls back to a minimal ANSI-stripping line renderer.
+	// screen lines. Nil defaults to screen.RenderPlain.
 	RenderScreen func(data []byte, cols, rows int) []string
 	// OnLaptopEvent notifies the adapter when a client-side session event
 	// occurs (such as start), so laptop hooks run consistently across adapters

@@ -515,6 +515,24 @@ func (c *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Sess
 			DowngradedFrom: a.DowngradedFrom,
 		}
 	}
+	if a.In != "" {
+		for _, existing := range h.sessions {
+			if existing.ID == a.In {
+				s.SandboxOf = existing.ID
+				if existing.SandboxOf != "" {
+					s.SandboxOf = existing.SandboxOf
+				}
+				if s.Cwd == "" {
+					s.Cwd = existing.Cwd
+				}
+				if s.Wall == nil && existing.Wall != nil {
+					cp := *existing.Wall
+					s.Wall = &cp
+				}
+				break
+			}
+		}
+	}
 	h.sessions = append(h.sessions, s)
 	return &s, nil
 }

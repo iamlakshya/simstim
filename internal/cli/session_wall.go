@@ -30,6 +30,6 @@ func parseWallFlag(raw string) (string, error) {
 
 // applyNoneDowngrade populates Wall, Downgrade, WallFloor and DowngradedFrom on
 // an intentionally unwalled session via engine.ApplyUnwalledDowngrade.
-func applyNoneDowngrade(ctx context.Context, conn *client.Conn, h client.Host, a *client.NewArgs) {
-	engine.ApplyUnwalledDowngrade(ctx, conn, h, a, nil)
+func applyNoneDowngrade(ctx context.Context, conn *client.Conn, h client.Host, a *client.NewArgs) error {
+	return engine.ApplyUnwalledDowngrade(ctx, conn, h, a, nil)
 }

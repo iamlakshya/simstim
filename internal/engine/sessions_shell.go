@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -29,7 +30,8 @@ type OpenShellResult struct {
 
 // OpenShellSession implements the shared `shell` / launcher `session: shell`
 // use case across any SessionConn (real *client.Conn or fake test connection).
-func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ Observer) (*OpenShellResult, error) {
+func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, obs Observer) (*OpenShellResult, error) {
+	obs = SafeObserver(obs)
 	if req.Name != "" {
 		if err := client.CheckSessionName(req.Name); err != nil {
 			return nil, err
@@ -39,25 +41,19 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 	if req.Settings != nil {
 		settings = *req.Settings
 	} else {
-		settings = e.store.LoadSettings()
-	}
-	if !api.IsWalled(req.Target.Wall) {
-		args := client.UnwalledShellArgs(req.Host, req.Target, client.ShellOptions{
-			Name:     req.Name,
-			Cols:     req.Terminal.Cols,
-			Rows:     req.Terminal.Rows,
-			Settings: settings,
-		})
-		args.Term = req.Terminal.Term
-		args.ColorTerm = req.Terminal.ColorTerm
-		args.TermProgram = req.Terminal.TermProgram
-		args.TermProgramVersion = req.Terminal.TermProgramVersion
-		args = ApplyTerminalArgs(args, req.Terminal, settings)
-		s, err := req.Conn.NewSession(ctx, args)
-		if err != nil {
-			return nil, EnrichStartFailedError(req.Host.Name, err)
+		var warn string
+		settings, warn = e.LoadSettingsChecked()
+		if warn != "" {
+			obs.Step(Step{
+				ID:      "config.warning",
+				State:   StepWarn,
+				Message: warn,
+				Detail:  map[string]any{"warning_code": "bad_config"},
+			})
 		}
-		return e.finishNewShellSession(ctx, req, settings, s), nil
+	}
+	if !api.UsesSupervisor(req.Target.Wall) {
+		return e.openUnwalledShell(ctx, req, settings)
 	}
 	if !req.New {
 		if lister, ok := req.Conn.(sessionLister); ok {
@@ -74,9 +70,12 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 		}
 	}
 	if cc := clientConnOf(req.Conn); cc != nil && !cc.HasFeature("spawn") {
+		if !api.IsWalled(req.Target.Wall) {
+			return e.openUnwalledShell(ctx, req, settings)
+		}
 		return nil, &client.UserError{
 			Msg:  "the helper on " + req.Host.Name + " is too old for shells and commands in a sandbox",
-			Hint: brand.Name + " host add " + req.Host.Name + " (updates the helper)",
+			Hint: brand.Name + " host add " + safeHostHintArg(req.Host.Name) + " (updates the helper)",
 			Code: "wall_helper_old",
 		}
 	}
@@ -86,6 +85,31 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, _ O
 		Name:  req.Name,
 		Shell: settings.Sandbox.Shell,
 	}, req.Terminal, settings)
+	s, err := req.Conn.NewSession(ctx, args)
+	if err != nil && !api.IsWalled(req.Target.Wall) {
+		var ue *client.UserError
+		if errors.As(err, &ue) && ue.Code == "not_walled" {
+			return e.openUnwalledShell(ctx, req, settings)
+		}
+	}
+	if err != nil {
+		return nil, EnrichStartFailedError(req.Host.Name, err)
+	}
+	return e.finishNewShellSession(ctx, req, settings, s), nil
+}
+
+func (e *Engine) openUnwalledShell(ctx context.Context, req OpenShellRequest, settings client.Settings) (*OpenShellResult, error) {
+	args := client.UnwalledShellArgs(req.Host, req.Target, client.ShellOptions{
+		Name:     req.Name,
+		Cols:     req.Terminal.Cols,
+		Rows:     req.Terminal.Rows,
+		Settings: settings,
+	})
+	args.Term = req.Terminal.Term
+	args.ColorTerm = req.Terminal.ColorTerm
+	args.TermProgram = req.Terminal.TermProgram
+	args.TermProgramVersion = req.Terminal.TermProgramVersion
+	args = ApplyTerminalArgs(args, req.Terminal, settings)
 	s, err := req.Conn.NewSession(ctx, args)
 	if err != nil {
 		return nil, EnrichStartFailedError(req.Host.Name, err)

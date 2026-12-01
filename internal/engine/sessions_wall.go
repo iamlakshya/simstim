@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -216,16 +217,16 @@ func prepareSessionImage(ctx context.Context, conn *client.Conn, settings client
 	return nil
 }
 
-func applyInSession(ctx context.Context, conn *client.Conn, hostName string, req StartSessionRequest, a *client.NewArgs) error {
-	if req.ResolveInSession == nil {
-		return &Error{
-			Code:    "bad_value",
-			Kind:    client.KindUsage,
-			Message: "--in resolution requires a session resolver",
-			Try:     Try{Text: "Specify a session ID directly or run from the CLI."},
-		}
+func applyInSession(ctx context.Context, conn SessionConn, hostName string, req StartSessionRequest, a *client.NewArgs) error {
+	var (
+		inID string
+		err  error
+	)
+	if req.ResolveInSession != nil {
+		inID, err = req.ResolveInSession(ctx, clientConnOf(conn), hostName, req.In)
+	} else {
+		inID, err = resolveInSessionRef(ctx, conn, hostName, req.In)
 	}
-	inID, err := req.ResolveInSession(ctx, conn, hostName, req.In)
 	if err != nil {
 		return err
 	}
@@ -235,6 +236,50 @@ func applyInSession(ctx context.Context, conn *client.Conn, hostName string, req
 		a.Agent = ""
 	}
 	return nil
+}
+
+func resolveInSessionRef(ctx context.Context, conn SessionConn, hostName, raw string) (string, error) {
+	ref := strings.TrimSpace(raw)
+	if h, rest, ok := strings.Cut(ref, "/"); ok {
+		if h != hostName {
+			return "", &client.UserError{
+				Msg:  fmt.Sprintf("--in %q names host %q, not %q", raw, h, hostName),
+				Hint: fmt.Sprintf("Use %s new %s --in %s", brand.Name, safeHostHintArg(hostName), client.ShellQuote(rest)),
+				Code: "host_mismatch",
+				Kind: client.KindUsage,
+			}
+		}
+		ref = strings.TrimSpace(rest)
+	}
+	if ref == "" {
+		return "", &Error{
+			Code:    "bad_value",
+			Kind:    client.KindUsage,
+			Message: fmt.Sprintf("--in %q is missing a session name or ID", raw),
+			Try:     Try{Text: "Pass a session name or ID on " + safeHostHintArg(hostName) + "."},
+		}
+	}
+	lister, ok := conn.(sessionLister)
+	if !ok {
+		if api.ValidSessionID(ref) {
+			return ref, nil
+		}
+		return "", &Error{
+			Code:    "unsupported",
+			Kind:    client.KindFailed,
+			Message: "host connection does not support listing sessions to resolve --in",
+			Try:     Try{Text: "Pass an immutable session ID or connect to a live host helper."},
+		}
+	}
+	list, err := lister.Sessions(ctx)
+	if err != nil {
+		return "", err
+	}
+	s, err := findSessionInList(list, ref, hostName)
+	if err != nil {
+		return "", err
+	}
+	return s.ID, nil
 }
 
 func shortDigest(digest string) string {

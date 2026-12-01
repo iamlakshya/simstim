@@ -348,7 +348,7 @@ func (e *Engine) finalizeFullStart(
 		a.Argv = req.Argv
 	}
 	if req.In != "" {
-		if err := applyInSession(dctx, cc, prep.Host.Name, req, &a); err != nil {
+		if err := applyInSession(dctx, prep.Conn, prep.Host.Name, req, &a); err != nil {
 			return err
 		}
 	}

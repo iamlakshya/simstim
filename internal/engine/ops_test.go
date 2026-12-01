@@ -218,7 +218,7 @@ func TestEngineShowPeekSendStopSession(t *testing.T) {
 		t.Fatalf("PeekSession: %v", err)
 	}
 	peekSchema := peeked.ToSchema()
-	if !peekSchema.Untrusted || len(peekSchema.Lines) != 2 || peekSchema.Lines[0] != "hello" || peekSchema.Lines[1] != "world" {
+	if !peekSchema.Untrusted || len(peekSchema.Lines) != 30 || peekSchema.Lines[0] != "hello" || peekSchema.Lines[1] != "world" {
 		t.Errorf("PeekSession schema = %+v", peekSchema)
 	}
 

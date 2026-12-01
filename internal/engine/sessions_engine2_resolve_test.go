@@ -1,0 +1,318 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+)
+
+func TestOpenBareSessionBoundsConcurrencySortsDeterministicallyAndSurfacesFailures(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no hosts returns KindFailed", func(t *testing.T) {
+		eng, _ := newIsolatedEngine(t)
+		_, err := eng.ShowSession(context.Background(), ShowSessionRequest{Session: "app"})
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "no_hosts" || ee.Kind != client.KindFailed {
+			t.Fatalf("ShowSession no_hosts = %#v, want Code=no_hosts Kind=KindFailed", err)
+		}
+		_, err = eng.ResolveWatchTarget(context.Background(), WatchEventsRequest{Follow: true})
+		if !errors.As(err, &ee) || ee.Code != "no_hosts" || ee.Kind != client.KindFailed {
+			t.Fatalf("ResolveWatchTarget no_hosts = %#v, want Code=no_hosts Kind=KindFailed", err)
+		}
+	})
+
+	t.Run("concurrency bounded to maxBareLookupConcurrency", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		hosts := make([]client.Host, 16)
+		for i := range hosts {
+			hosts[i] = client.Host{Name: fmt.Sprintf("h%02d", i), SSH: fmt.Sprintf("h%02d", i)}
+		}
+		if err := store.SaveHosts(context.Background(), hosts); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		var active, maxSeen atomic.Int32
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, _ client.Host, _ bool) (SessionConn, error) {
+				cur := active.Add(1)
+				for {
+					prev := maxSeen.Load()
+					if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(15 * time.Millisecond)
+				active.Add(-1)
+				return &stubConn{}, nil
+			},
+		})
+		_, err := eng.ShowSession(context.Background(), ShowSessionRequest{Session: "missing"})
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "session_not_found" {
+			t.Fatalf("err = %v, want session_not_found", err)
+		}
+		if got := int(maxSeen.Load()); got > maxBareLookupConcurrency {
+			t.Fatalf("max concurrent bare dials = %d, want <= %d", got, maxBareLookupConcurrency)
+		}
+	})
+
+	t.Run("ambiguous matches sorted deterministically by host and ID", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{
+			{Name: "zeta", SSH: "zeta"},
+			{Name: "alpha", SSH: "alpha"},
+		}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, h client.Host, _ bool) (SessionConn, error) {
+				if h.Name == "alpha" {
+					time.Sleep(25 * time.Millisecond)
+					return &stubConn{sessions: []client.Session{{ID: "aaaa2222", Name: "app", Alive: true}}}, nil
+				}
+				return &stubConn{sessions: []client.Session{{ID: "zzzz7777", Name: "app", Alive: true}}}, nil
+			},
+		})
+		_, err := eng.ShowSession(context.Background(), ShowSessionRequest{Session: "app"})
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "session_ambiguous" {
+			t.Fatalf("err = %v, want session_ambiguous", err)
+		}
+		alphaIdx := strings.Index(ee.Message, "alpha/aaaa2222")
+		zetaIdx := strings.Index(ee.Message, "zeta/zzzz7777")
+		if alphaIdx < 0 || zetaIdx < 0 || alphaIdx > zetaIdx {
+			t.Fatalf("matches not sorted deterministically: %q", ee.Message)
+		}
+		if !strings.Contains(ee.Try.FormatCLI(), "alpha/aaaa2222") {
+			t.Fatalf("Try = %q, want alpha/aaaa2222 first", ee.Try.FormatCLI())
+		}
+	})
+
+	t.Run("partial host failures surface failed_hosts and refuse unverified bare match", func(t *testing.T) {
+		_, store := newIsolatedEngine(t)
+		if err := store.SaveHosts(context.Background(), []client.Host{
+			{Name: "alpha", SSH: "alpha"},
+			{Name: "beta", SSH: "beta"},
+		}); err != nil {
+			t.Fatalf("SaveHosts: %v", err)
+		}
+		eng := New(Deps{
+			Store: store,
+			Dial: func(_ context.Context, h client.Host, _ bool) (SessionConn, error) {
+				if h.Name == "beta" {
+					return nil, errors.New("beta ssh connection refused")
+				}
+				return &stubConn{sessions: []client.Session{{ID: "abcd2345", Name: "app", Alive: true}}}, nil
+			},
+		})
+		// 0 matches on answering host + 1 failed host -> session_unsure naming beta.
+		_, err := eng.ShowSession(context.Background(), ShowSessionRequest{Session: "missing"})
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != "session_unsure" || ee.Kind != client.KindUsage {
+			t.Fatalf("missing with partial failure = %#v, want session_unsure", err)
+		}
+		if !strings.Contains(ee.Message, "beta") || !strings.Contains(ee.Message, "connection refused") {
+			t.Fatalf("message did not name failed host: %q", ee.Message)
+		}
+		var payload struct {
+			FailedHosts []bareLookupFailureEntry `json:"failed_hosts"`
+		}
+		if uerr := json.Unmarshal(ee.Data, &payload); uerr != nil || len(payload.FailedHosts) != 1 || payload.FailedHosts[0].Host != "beta" {
+			t.Fatalf("failed_hosts data = %q (%v)", string(ee.Data), uerr)
+		}
+
+		// 1 match on answering host + 1 failed host -> session_unsure requiring full address.
+		_, err = eng.ShowSession(context.Background(), ShowSessionRequest{Session: "app"})
+		if !errors.As(err, &ee) || ee.Code != "session_unsure" {
+			t.Fatalf("single match with partial failure = %#v, want session_unsure", err)
+		}
+		if !strings.Contains(ee.Try.FormatCLI(), "alpha/abcd2345") {
+			t.Fatalf("Try = %q, want qualified address alpha/abcd2345", ee.Try.FormatCLI())
+		}
+	})
+}
+
+func TestDefaultRenderPlainScreenUsesTerminalEmulator(t *testing.T) {
+	t.Parallel()
+	eng, _ := newIsolatedEngine(t)
+
+	// Carriage return overwrites row 0 instead of splitting into two lines.
+	lines := eng.renderPlainScreen([]byte("old\rnew"), 40, 4)
+	if len(lines) != 4 || lines[0] != "new" || lines[1] != "" {
+		t.Fatalf("renderPlainScreen(old\\rnew) = %q, want row 0 = new", lines)
+	}
+
+	// Charset designations (ESC ( B), DCS, and APC sequences are stripped cleanly.
+	raw := []byte("\x1b(Bhello\x1bP1$r0m\x1b\\\x1b_Gpayload\x1b\\ world")
+	lines = eng.renderPlainScreen(raw, 40, 4)
+	if lines[0] != "hello world" {
+		t.Fatalf("renderPlainScreen(escapes) row 0 = %q, want %q", lines[0], "hello world")
+	}
+}
+
+func TestApplyInSessionResolvesNativelyOverSessionLister(t *testing.T) {
+	t.Parallel()
+	fc := &stubConn{
+		sessions: []client.Session{{ID: "abcd2345", Name: "my-app", Alive: true}},
+	}
+	var a client.NewArgs
+	if err := applyInSession(context.Background(), fc, "box", StartSessionRequest{In: "box/my-app"}, &a); err != nil {
+		t.Fatalf("applyInSession(box/my-app): %v", err)
+	}
+	if a.In != "abcd2345" {
+		t.Fatalf("a.In = %q, want abcd2345", a.In)
+	}
+
+	// Wrong host prefix fails with host_mismatch.
+	var ue *client.UserError
+	err := applyInSession(context.Background(), fc, "box", StartSessionRequest{In: "other/my-app"}, &a)
+	if !errors.As(err, &ue) || ue.Code != "host_mismatch" {
+		t.Fatalf("host mismatch err = %v, want host_mismatch", err)
+	}
+
+	// Direct valid session ID works even when conn does not implement sessionLister.
+	a = client.NewArgs{}
+	if err := applyInSession(context.Background(), nil, "box", StartSessionRequest{In: "ef234567"}, &a); err != nil {
+		t.Fatalf("applyInSession(nil, valid ID): %v", err)
+	}
+	if a.In != "ef234567" {
+		t.Fatalf("a.In = %q, want ef234567", a.In)
+	}
+}
+
+func TestOpenShellSessionUsesSupervisorAndFallsBackOnNotWalled(t *testing.T) {
+	t.Parallel()
+	eng, _ := newIsolatedEngine(t)
+	h := client.Host{Name: "box"}
+	supervisedNone := client.Session{
+		ID:   "aaaa1111",
+		Cwd:  "/srv/app",
+		Wall: &api.WallInfo{Level: api.LevelNone, Driver: api.LevelNone},
+	}
+	child := client.Session{
+		ID:        "bbbb2222",
+		Agent:     "shell",
+		Alive:     true,
+		SandboxOf: "aaaa1111",
+	}
+
+	// Supervised "none" session reuses an existing child shell.
+	fc := &stubConn{sessions: []client.Session{supervisedNone, child}}
+	res, err := eng.OpenShellSession(context.Background(), OpenShellRequest{
+		Host:         h,
+		Conn:         fc,
+		Target:       supervisedNone,
+		Settings:     &client.Settings{},
+		SkipRemember: true,
+	}, nil)
+	if err != nil || res.Created || res.Session.ID != "bbbb2222" {
+		t.Fatalf("reuse supervised none shell: res=%+v err=%v", res, err)
+	}
+
+	// Supervised "none" session with New: true tries In=target.ID and falls back to
+	// unwalled host shell when the helper answers not_walled.
+	fcFallback := &stubConn{
+		onNew: func(call int, a client.NewArgs) (*client.Session, error) {
+			if call == 1 {
+				if a.In != "aaaa1111" {
+					t.Fatalf("first call In = %q, want aaaa1111", a.In)
+				}
+				return nil, &client.UserError{Msg: "not walled", Code: "not_walled"}
+			}
+			return &client.Session{ID: "cccc3333", Agent: "shell", Cwd: a.Cwd, Alive: true}, nil
+		},
+	}
+	res, err = eng.OpenShellSession(context.Background(), OpenShellRequest{
+		Host:         h,
+		Conn:         fcFallback,
+		Target:       supervisedNone,
+		New:          true,
+		Settings:     &client.Settings{},
+		SkipRemember: true,
+	}, nil)
+	if err != nil || !res.Created || len(fcFallback.calls) != 2 {
+		t.Fatalf("not_walled fallback: res=%+v err=%v calls=%+v", res, err, fcFallback.calls)
+	}
+	if fcFallback.calls[1].Wall != api.LevelNone || !fcFallback.calls[1].Downgrade || fcFallback.calls[1].Cwd != "/srv/app" {
+		t.Fatalf("fallback args = %+v, want unwalled shell in /srv/app", fcFallback.calls[1])
+	}
+}
+
+func TestShellAndUnwalledWarnOnCorruptConfigAndProbeFailure(t *testing.T) {
+	t.Parallel()
+	eng, store := newIsolatedEngine(t)
+	if err := os.MkdirAll(store.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.SettingsPath(), []byte("[[broken toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var shellWarns []Step
+	shellObs := FuncObserver{
+		OnStep: func(s Step) {
+			if s.ID == "config.warning" && s.State == StepWarn {
+				shellWarns = append(shellWarns, s)
+			}
+		},
+	}
+	if _, err := eng.OpenShellSession(context.Background(), OpenShellRequest{
+		Host:         client.Host{Name: "box"},
+		Conn:         &stubConn{},
+		Target:       client.Session{ID: "aaaa1111", Cwd: "/tmp"},
+		SkipRemember: true,
+	}, shellObs); err != nil {
+		t.Fatalf("OpenShellSession: %v", err)
+	}
+	if len(shellWarns) != 1 {
+		t.Fatalf("OpenShellSession config warnings = %+v, want 1", shellWarns)
+	}
+
+	// StartUnwalledSession warns on both corrupt config.toml and wall-probe failure,
+	// recording WallFloor = "unknown" instead of fabricating "none".
+	var unwalledWarns []string
+	unwalledObs := FuncObserver{
+		OnStep: func(s Step) {
+			if s.State == StepWarn {
+				unwalledWarns = append(unwalledWarns, s.ID)
+			}
+		},
+	}
+	res, err := eng.StartUnwalledSession(context.Background(), UnwalledSessionRequest{
+		Host: client.Host{Name: "unpinned"},
+		Conn: &stubConn{},
+		Args: client.NewArgs{Agent: "shell"},
+		ProbeWall: func(context.Context) (string, error) {
+			return "", errors.New("probe timed out")
+		},
+	}, unwalledObs)
+	if err != nil {
+		t.Fatalf("StartUnwalledSession: %v", err)
+	}
+	if res.ResolvedArgs.WallFloor != "unknown" || res.ResolvedArgs.DowngradedFrom != "unknown" {
+		t.Fatalf("probe failure downgrade metadata = (%q, %q), want (unknown, unknown)", res.ResolvedArgs.WallFloor, res.ResolvedArgs.DowngradedFrom)
+	}
+	if len(unwalledWarns) != 2 {
+		t.Fatalf("unwalled warning IDs = %v, want [config.warning, session.wall_probe_warning]", unwalledWarns)
+	}
+
+	// ApplyUnwalledDowngrade directly returns the probe error.
+	var a client.NewArgs
+	perr := ApplyUnwalledDowngrade(context.Background(), nil, client.Host{Name: "unpinned"}, &a, func(context.Context) (string, error) {
+		return "", errors.New("probe refused")
+	})
+	if perr == nil || a.WallFloor != "unknown" {
+		t.Fatalf("ApplyUnwalledDowngrade = (%v, floor=%q), want error and unknown floor", perr, a.WallFloor)
+	}
+}

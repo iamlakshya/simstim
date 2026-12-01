@@ -217,7 +217,9 @@ func TestAgentsInstallAndLoginRecordDowngrade(t *testing.T) {
 		Cwd:  "~",
 		Argv: []string{"/bin/sh", "-c", "sleep 60"},
 	}, 80, 24)
-	applyNoneDowngrade(ctx, conn, th.ch, &args)
+	if err := applyNoneDowngrade(ctx, conn, th.ch, &args); err != nil {
+		t.Fatalf("applyNoneDowngrade: %v", err)
+	}
 	s, err := conn.NewSession(ctx, args)
 	if err != nil {
 		t.Fatalf("NewSession login: %v", err)
