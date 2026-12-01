@@ -242,7 +242,7 @@ func extractAllowlistedTarBZ2(ctx context.Context, tarballPath, stageDir string,
 	}
 	if err := supply.ExtractVerifiedTarMembers(ctx, tarballPath, "tar.bz2", members); err != nil {
 		if errors.Is(err, supply.ErrArchiveDigestMismatch) {
-			return fmt.Errorf("gvisor: %w: %v", ErrDigestMismatch, err)
+			return fmt.Errorf("gvisor: %w: %w", ErrDigestMismatch, err)
 		}
 		return fmt.Errorf("gvisor: %w", err)
 	}

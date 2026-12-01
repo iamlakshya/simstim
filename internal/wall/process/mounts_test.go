@@ -285,8 +285,8 @@ func TestWorkspaceGuestPath(t *testing.T) {
 }
 
 func TestBuildPlanDirectWorkWorkspaceWithExtraRWStaysWritable(t *testing.T) {
-	rootfs := "/home/dev/.local/share/tool/images/deadbeef/rootfs"
-	fsOps := fakeFS("/home/dev", []string{rootfs}, []string{"/usr/bin/helper"})
+	rootfs := "/home/user/.local/share/tool/images/deadbeef/rootfs"
+	fsOps := fakeFS("/home/user", []string{rootfs}, []string{"/usr/bin/helper"})
 	plan, err := buildPlanWithFS(Spec{
 		SessionID:      "workdirect",
 		HelperExe:      "/usr/bin/helper",
@@ -319,7 +319,7 @@ func (e fakeDirEntry) Name() string      { return e.name }
 func (e fakeDirEntry) IsDir() bool       { return e.mode.IsDir() }
 func (e fakeDirEntry) Type() fs.FileMode { return e.mode.Type() }
 func (e fakeDirEntry) Info() (fs.FileInfo, error) {
-	return planFileInfo{name: e.name, mode: e.mode}, nil
+	return planFileInfo(e), nil
 }
 
 func TestBuildPlanVarOverlayPropagatesReadDirAndReadlinkErrors(t *testing.T) {

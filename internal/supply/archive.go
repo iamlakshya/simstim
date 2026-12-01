@@ -193,49 +193,9 @@ func extractVerifiedTarMembersBounded(
 			_ = os.Remove(p)
 		}
 	}
-	for entries := 0; len(extracted) < len(ordered); {
-		if err := ctx.Err(); err != nil {
-			cleanupCreated()
-			return fmt.Errorf("extract %s cancelled: %w", label, err)
-		}
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			cleanupCreated()
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("extract %s cancelled: %w", label, ctxErr)
-			}
-			if errors.Is(err, errArchiveExpandedLimit) {
-				return fmt.Errorf("extract %s: archive expanded data exceeds %d-byte limit. Try: check the pinned release manifest", label, maxExpanded)
-			}
-			return fmt.Errorf("read archive entry: %w. Try: retry the download", err)
-		}
-		entries++
-		if maxEntries > 0 && entries > maxEntries {
-			cleanupCreated()
-			return fmt.Errorf("extract %s: archive exceeds %d entries. Try: check the pinned release manifest", label, maxEntries)
-		}
-		clean := cleanArchiveMember(hdr.Name)
-		want, ok := byName[clean]
-		if !ok {
-			continue
-		}
-		if extracted[clean] {
-			cleanupCreated()
-			return fmt.Errorf("archive contains duplicate member %s. Try: check the pinned release manifest", want.spec.Name)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			cleanupCreated()
-			return fmt.Errorf("archive member %s is not a regular file", want.spec.Name)
-		}
-		if err := writeVerifiedMemberFile(ctx, tr, want, maxExpanded); err != nil {
-			cleanupCreated()
-			return err
-		}
-		extracted[clean] = true
-		createdPaths = append(createdPaths, filepath.Clean(want.spec.DstPath))
+	if err := scanTarMembers(ctx, tr, byName, extracted, &createdPaths, label, len(ordered), maxEntries, maxExpanded); err != nil {
+		cleanupCreated()
+		return err
 	}
 	for _, m := range ordered {
 		if !extracted[m.cleanName] {
@@ -243,6 +203,76 @@ func extractVerifiedTarMembersBounded(
 			return fmt.Errorf("archive did not contain %s. Try: check the pinned release manifest", m.spec.Name)
 		}
 	}
+	return nil
+}
+
+func scanTarMembers(
+	ctx context.Context,
+	tr *tar.Reader,
+	byName map[string]*validatedMember,
+	extracted map[string]bool,
+	createdPaths *[]string,
+	label string,
+	wantCount, maxEntries int,
+	maxExpanded int64,
+) error {
+	for entries := 0; len(extracted) < wantCount; {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("extract %s cancelled: %w", label, err)
+		}
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return classifyTarReadErr(ctx, err, label, maxExpanded)
+		}
+		entries++
+		if maxEntries > 0 && entries > maxEntries {
+			return fmt.Errorf("extract %s: archive exceeds %d entries. Try: check the pinned release manifest", label, maxEntries)
+		}
+		if err := extractMatchingTarEntry(ctx, tr, hdr, byName, extracted, createdPaths, maxExpanded); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func classifyTarReadErr(ctx context.Context, err error, label string, maxExpanded int64) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("extract %s cancelled: %w", label, ctxErr)
+	}
+	if errors.Is(err, errArchiveExpandedLimit) {
+		return fmt.Errorf("extract %s: archive expanded data exceeds %d-byte limit. Try: check the pinned release manifest", label, maxExpanded)
+	}
+	return fmt.Errorf("read archive entry: %w. Try: retry the download", err)
+}
+
+func extractMatchingTarEntry(
+	ctx context.Context,
+	tr *tar.Reader,
+	hdr *tar.Header,
+	byName map[string]*validatedMember,
+	extracted map[string]bool,
+	createdPaths *[]string,
+	maxExpanded int64,
+) error {
+	clean := cleanArchiveMember(hdr.Name)
+	want, ok := byName[clean]
+	if !ok {
+		return nil
+	}
+	if extracted[clean] {
+		return fmt.Errorf("archive contains duplicate member %s. Try: check the pinned release manifest", want.spec.Name)
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return fmt.Errorf("archive member %s is not a regular file", want.spec.Name)
+	}
+	if err := writeVerifiedMemberFile(ctx, tr, want, maxExpanded); err != nil {
+		return err
+	}
+	extracted[clean] = true
+	*createdPaths = append(*createdPaths, filepath.Clean(want.spec.DstPath))
 	return nil
 }
 
