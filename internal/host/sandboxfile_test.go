@@ -895,10 +895,15 @@ lan = false
 		t.Fatalf("LoadManifest layered: %v", err)
 	}
 	for _, tomlDoc := range []string{mL.Wall.PolicyTOML, RebuildPolicyTOML(mL)} {
-		for _, want := range []string{`preset = "balanced"`, `example.com`, `api.stripe.com`, `lan = false`} {
-			if !strings.Contains(tomlDoc, want) {
-				t.Errorf("layered PolicyTOML missing %q:\n%s", want, tomlDoc)
-			}
+		cfg, err := egress.ParsePolicy([]byte(tomlDoc))
+		if err != nil {
+			t.Fatalf("egress.ParsePolicy(layered PolicyTOML): %v\n%s", err, tomlDoc)
+		}
+		if cfg.Sandbox.Preset != egress.PresetBalanced ||
+			!slices.Contains(cfg.Network.Deny, "example.com") ||
+			!slices.Contains(cfg.Network.Allow, "api.stripe.com") ||
+			cfg.Network.LAN == nil || *cfg.Network.LAN {
+			t.Errorf("layered PolicyTOML parsed as %+v, want preset=balanced, allow api.stripe.com, deny example.com, lan=false:\n%s", cfg, tomlDoc)
 		}
 		if strings.Contains(tomlDoc, "forged.evil.example") {
 			t.Errorf("forged client LayerRepoFile survived into PolicyTOML:\n%s", tomlDoc)

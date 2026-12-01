@@ -2,11 +2,12 @@ package grant
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -174,69 +175,93 @@ func rebuildMergedNetworkLists(p *api.Policy) {
 	p.Network.Push = pushes
 }
 
+type egressTOMLDoc struct {
+	Session    string                `toml:"session,omitempty"`
+	Agent      string                `toml:"agent,omitempty"`
+	Sandbox    egressTOMLSandbox     `toml:"sandbox"`
+	Network    egressTOMLNetwork     `toml:"network"`
+	Classifier *egressTOMLClassifier `toml:"classifier,omitempty"`
+	Lock       *egressTOMLLock       `toml:"lock,omitempty"`
+}
+
+type egressTOMLSandbox struct {
+	Preset          string `toml:"preset"`
+	PackageManagers string `toml:"package_managers,omitempty"`
+}
+
+type egressTOMLNetwork struct {
+	Allow         []string            `toml:"allow,omitempty"`
+	Deny          []string            `toml:"deny,omitempty"`
+	Push          []string            `toml:"push,omitempty"`
+	LAN           *bool               `toml:"lan,omitempty"`
+	Unknown       string              `toml:"unknown"`
+	Hold          string              `toml:"hold,omitempty"`
+	AskOpen       string              `toml:"ask_open,omitempty"`
+	MinReleaseAge string              `toml:"min_release_age,omitempty"`
+	ModelBudget   int64               `toml:"model_budget,omitempty"`
+	UploadBudget  string              `toml:"upload_budget,omitempty"`
+	ModelTools    map[string][]string `toml:"model_tools,omitempty"`
+}
+
+type egressTOMLClassifier struct {
+	Judge      string `toml:"judge,omitempty"`
+	Endpoint   string `toml:"endpoint,omitempty"`
+	Model      string `toml:"model,omitempty"`
+	Key        string `toml:"key,omitempty"`
+	Command    string `toml:"command,omitempty"`
+	Unsure     string `toml:"unsure,omitempty"`
+	MaxScope   string `toml:"max_scope,omitempty"`
+	Timeout    string `toml:"timeout,omitempty"`
+	Rate       int    `toml:"rate,omitempty"`
+	RDAP       *bool  `toml:"rdap,omitempty"`
+	Popularity string `toml:"popularity,omitempty"`
+}
+
+type egressTOMLLock struct {
+	Network *egressTOMLLockNetwork `toml:"network,omitempty"`
+}
+
+type egressTOMLLockNetwork struct {
+	Deny []string `toml:"deny,omitempty"`
+}
+
 // BuildEgressTOML serialises a merged Policy into the TOML document consumed by
 // internal/egress.ParsePolicy.
 func BuildEgressTOML(p *api.Policy, session, agent string) string {
-	var b strings.Builder
-	if session != "" {
-		fmt.Fprintf(&b, "session = %s\n", strconv.Quote(session))
-	}
-	if agent != "" {
-		fmt.Fprintf(&b, "agent = %s\n", strconv.Quote(agent))
-	}
 	preset := p.Sandbox.Preset
 	if preset == "" {
 		preset = api.DefaultSandboxPreset
-	}
-	b.WriteString("\n[sandbox]\n")
-	fmt.Fprintf(&b, "preset = %s\n", strconv.Quote(preset))
-	if p.Sandbox.PackageManagers != "" {
-		fmt.Fprintf(&b, "package_managers = %s\n", strconv.Quote(p.Sandbox.PackageManagers))
-	}
-
-	b.WriteString("\n[network]\n")
-	if len(p.Network.Allow) > 0 {
-		writeTOMLStringList(&b, "allow", p.Network.Allow)
-	}
-	if len(p.Network.Deny) > 0 {
-		writeTOMLStringList(&b, "deny", p.Network.Deny)
-	}
-	if len(p.Network.Push) > 0 {
-		writeTOMLStringList(&b, "push", p.Network.Push)
-	}
-	if p.Network.LAN != nil {
-		fmt.Fprintf(&b, "lan = %t\n", *p.Network.LAN)
 	}
 	unknown := p.Network.Unknown
 	if unknown == "" {
 		unknown = "deny"
 	}
-	fmt.Fprintf(&b, "unknown = %s\n", strconv.Quote(unknown))
-	if p.Network.Hold != "" {
-		fmt.Fprintf(&b, "hold = %s\n", strconv.Quote(p.Network.Hold))
-	}
-	if p.Network.AskOpen != "" {
-		fmt.Fprintf(&b, "ask_open = %s\n", strconv.Quote(p.Network.AskOpen))
-	}
-	if p.Network.MinReleaseAge != "" {
-		fmt.Fprintf(&b, "min_release_age = %s\n", strconv.Quote(p.Network.MinReleaseAge))
+	doc := egressTOMLDoc{
+		Session: session,
+		Agent:   agent,
+		Sandbox: egressTOMLSandbox{
+			Preset:          preset,
+			PackageManagers: p.Sandbox.PackageManagers,
+		},
+		Network: egressTOMLNetwork{
+			Allow:         p.Network.Allow,
+			Deny:          p.Network.Deny,
+			Push:          p.Network.Push,
+			LAN:           p.Network.LAN,
+			Unknown:       unknown,
+			Hold:          p.Network.Hold,
+			AskOpen:       p.Network.AskOpen,
+			MinReleaseAge: p.Network.MinReleaseAge,
+			UploadBudget:  p.Network.UploadBudget,
+			ModelTools:    p.Network.ModelTools,
+		},
 	}
 	if p.Network.ModelBudget != nil && *p.Network.ModelBudget > 0 {
-		fmt.Fprintf(&b, "model_budget = %d\n", *p.Network.ModelBudget)
+		doc.Network.ModelBudget = *p.Network.ModelBudget
 	}
-	if p.Network.UploadBudget != "" {
-		fmt.Fprintf(&b, "upload_budget = %s\n", strconv.Quote(p.Network.UploadBudget))
+	if cl := buildEgressTOMLClassifier(p.Classifier, unknown == "classify"); cl != nil {
+		doc.Classifier = cl
 	}
-	if len(p.Network.ModelTools) > 0 {
-		b.WriteString("\n[network.model_tools]\n")
-		hosts := slices.Sorted(maps.Keys(p.Network.ModelTools))
-		for _, h := range hosts {
-			writeTOMLStringList(&b, strconv.Quote(h), p.Network.ModelTools[h])
-		}
-	}
-
-	writeLayerClassifierTOML(&b, p.Classifier, unknown == "classify")
-
 	if len(p.Locks) > 0 {
 		lockDenies := make([]string, 0, len(p.Locks))
 		for _, lr := range p.Locks {
@@ -245,53 +270,41 @@ func BuildEgressTOML(p *api.Policy, session, agent string) string {
 			}
 		}
 		if len(lockDenies) > 0 {
-			b.WriteString("\n[lock]\n")
-			writeTOMLStringList(&b, "network.deny", lockDenies)
+			doc.Lock = &egressTOMLLock{
+				Network: &egressTOMLLockNetwork{Deny: lockDenies},
+			}
 		}
 	}
-	return b.String()
+	b, err := toml.Marshal(doc)
+	if err != nil {
+		panic(fmt.Sprintf("grant: marshal egress TOML: %v", err))
+	}
+	return string(b)
 }
 
-func writeLayerClassifierTOML(b *strings.Builder, c api.LayerClassifier, force bool) {
+func buildEgressTOMLClassifier(c api.LayerClassifier, force bool) *egressTOMLClassifier {
 	hasAny := c.Judge != "" || c.Endpoint != "" || c.Model != "" || c.Key != "" ||
 		c.Command != "" || c.Unsure != "" || c.MaxScope != "" || c.Timeout != "" ||
 		(c.Rate != nil && *c.Rate > 0) || c.RDAP != nil || c.Popularity != ""
 	if !hasAny && !force {
-		return
+		return nil
 	}
-	b.WriteString("\n[classifier]\n")
-	writeOpt := func(key, val string) {
-		if val != "" {
-			fmt.Fprintf(b, "%s = %s\n", key, strconv.Quote(val))
-		}
+	cl := &egressTOMLClassifier{
+		Judge:      c.Judge,
+		Endpoint:   c.Endpoint,
+		Model:      c.Model,
+		Key:        c.Key,
+		Command:    c.Command,
+		Unsure:     c.Unsure,
+		MaxScope:   c.MaxScope,
+		Timeout:    c.Timeout,
+		RDAP:       c.RDAP,
+		Popularity: c.Popularity,
 	}
-	writeOpt("judge", c.Judge)
-	writeOpt("endpoint", c.Endpoint)
-	writeOpt("model", c.Model)
-	writeOpt("key", c.Key)
-	writeOpt("command", c.Command)
-	writeOpt("unsure", c.Unsure)
-	writeOpt("max_scope", c.MaxScope)
-	writeOpt("timeout", c.Timeout)
 	if c.Rate != nil && *c.Rate > 0 {
-		fmt.Fprintf(b, "rate = %d\n", *c.Rate)
+		cl.Rate = *c.Rate
 	}
-	if c.RDAP != nil {
-		fmt.Fprintf(b, "rdap = %t\n", *c.RDAP)
-	}
-	writeOpt("popularity", c.Popularity)
-}
-
-func writeTOMLStringList(b *strings.Builder, key string, items []string) {
-	b.WriteString(key)
-	b.WriteString(" = [")
-	for i, it := range items {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(strconv.Quote(it))
-	}
-	b.WriteString("]\n")
+	return cl
 }
 
 func wallRank(level string) int {

@@ -1,10 +1,13 @@
 package grant
 
 import (
+	"bytes"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -440,22 +443,30 @@ func TestBuildEgressTOMLPreservesClassifyAndClassifierTable(t *testing.T) {
 		t.Fatalf("Merge: %v", err)
 	}
 	out := BuildEgressTOML(pol, "s1", "claude")
-	for _, want := range []string{
-		`unknown = "classify"`,
-		"[classifier]",
-		`judge = "model"`,
-		`endpoint = "http://127.0.0.1:11434/v1"`,
-		`model = "qwen2.5:3b"`,
-		`key = "JUDGE_KEY"`,
-		`unsure = "deny"`,
-		`max_scope = "once"`,
-		`timeout = "6s"`,
-		`rate = 12`,
-		`rdap = true`,
-		`popularity = "off"`,
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("BuildEgressTOML missing %q:\n%s", want, out)
-		}
+	if !strings.Contains(out, "[classifier]") {
+		t.Fatalf("BuildEgressTOML missing [classifier] table:\n%s", out)
+	}
+	var got struct {
+		Session    string               `toml:"session"`
+		Agent      string               `toml:"agent"`
+		Sandbox    egressTOMLSandbox    `toml:"sandbox"`
+		Network    egressTOMLNetwork    `toml:"network"`
+		Classifier api.ClassifierConfig `toml:"classifier"`
+	}
+	dec := toml.NewDecoder(bytes.NewReader([]byte(out)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&got); err != nil {
+		t.Fatalf("strict TOML decode failed: %v\n%s", err, out)
+	}
+	if got.Network.Unknown != "classify" {
+		t.Errorf("network.unknown = %q, want classify", got.Network.Unknown)
+	}
+	cl := got.Classifier
+	if cl.Judge != "model" || cl.Endpoint != "http://127.0.0.1:11434/v1" ||
+		cl.Model != "qwen2.5:3b" || cl.Key != "JUDGE_KEY" ||
+		cl.Unsure != "deny" || cl.MaxScope != "once" ||
+		cl.Timeout != "6s" || cl.Rate != 12 ||
+		cl.RDAP == nil || !*cl.RDAP || cl.Popularity != "off" {
+		t.Errorf("decoded classifier = %+v, want all fields preserved:\n%s", cl, out)
 	}
 }

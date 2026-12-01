@@ -173,10 +173,14 @@ func TestResolveWalledPolicyPreservesLayerSettingsOverDefaults(t *testing.T) {
 		t.Fatalf("resolved settings overwritten by defaults: pkg=%q minAge=%q upload=%q modelBudget=%d",
 			rpol.pkgLevel, rpol.minAge, rpol.uploadBudget, rpol.modelBudget)
 	}
-	for _, want := range []string{`package_managers = "strict"`, `min_release_age = "14d"`, `upload_budget = "32M"`, `model_budget = 50000`} {
-		if !strings.Contains(rpol.policyTOML, want) {
-			t.Errorf("PolicyTOML missing %s:\n%s", want, rpol.policyTOML)
-		}
+	cfg, err := egress.ParsePolicy([]byte(rpol.policyTOML))
+	if err != nil {
+		t.Fatalf("egress.ParsePolicy(PolicyTOML): %v\n%s", err, rpol.policyTOML)
+	}
+	if cfg.Sandbox.PackageManagers != "strict" || cfg.Network.MinReleaseAge != "14d" ||
+		cfg.Network.UploadBudget != "32M" || cfg.Network.ModelBudget != 50000 {
+		t.Errorf("PolicyTOML parsed as sandbox=%+v network=%+v, want package_managers=strict min_release_age=14d upload_budget=32M model_budget=50000:\n%s",
+			cfg.Sandbox, cfg.Network, rpol.policyTOML)
 	}
 }
 
