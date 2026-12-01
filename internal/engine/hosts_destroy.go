@@ -4,11 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
-	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
@@ -254,14 +251,7 @@ func (e *Engine) inspectMachine(ctx context.Context, h client.Host, lc client.Li
 	if err != nil {
 		return machineInspection{status: st, sessionsErr: err}
 	}
-	var working []string
-	for _, s := range sessions {
-		if s.Alive && (s.State == api.StateWorking || s.State == api.StateStarting) {
-			working = append(working, api.CleanText(s.Name, 200))
-		}
-	}
-	sort.Strings(working)
-	return machineInspection{status: st, total: len(sessions), working: working, sessions: sessions}
+	return machineInspection{status: st, total: len(sessions), working: workingSessionNames(sessions), sessions: sessions}
 }
 
 func (e *Engine) refuseIfWorking(ctx context.Context, h client.Host, lc client.Lifecycle, viaDestroy bool) ([]client.Session, error) {
@@ -284,12 +274,7 @@ func (e *Engine) refuseIfWorking(ctx context.Context, h client.Host, lc client.L
 		}
 	}
 	if len(insp.working) > 0 {
-		return nil, &Error{
-			Code:    "sessions_working",
-			Kind:    client.KindFailed,
-			Message: fmt.Sprintf("%d session(s) on %s are working: %s", len(insp.working), h.Name, strings.Join(insp.working, ", ")),
-			Try:     Try{Text: hint},
-		}
+		return nil, sessionsWorkingError(h.Name, insp.working, Try{Text: hint})
 	}
 	return insp.sessions, nil
 }

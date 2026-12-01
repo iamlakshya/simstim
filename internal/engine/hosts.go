@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -395,6 +397,26 @@ func purgePlural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+func workingSessionNames(sessions []client.Session) []string {
+	var working []string
+	for _, s := range sessions {
+		if s.Alive && (s.State == api.StateWorking || s.State == api.StateStarting) {
+			working = append(working, api.CleanText(s.Name, 200))
+		}
+	}
+	sort.Strings(working)
+	return working
+}
+
+func sessionsWorkingError(hostName string, working []string, try Try) *Error {
+	return &Error{
+		Code:    "sessions_working",
+		Kind:    client.KindFailed,
+		Message: fmt.Sprintf("%d session(s) on %s are working: %s", len(working), hostName, strings.Join(working, ", ")),
+		Try:     try,
+	}
 }
 
 func cancelledError(cause error) error {

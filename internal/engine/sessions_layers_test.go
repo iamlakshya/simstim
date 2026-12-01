@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
@@ -16,12 +17,28 @@ import (
 )
 
 type captureNewSessionConn struct {
-	calls []client.NewArgs
+	calls      []client.NewArgs
+	hasSandbox bool
+	probeLevel string
 }
 
 func (c *captureNewSessionConn) NewSession(_ context.Context, a client.NewArgs) (*client.Session, error) {
 	c.calls = append(c.calls, a)
 	return &client.Session{ID: "abcd2345", Name: "sess", Alive: true, State: api.StateWorking}, nil
+}
+
+func (c *captureNewSessionConn) HasFeature(feat string) bool {
+	return feat == "sandbox" && c.hasSandbox
+}
+
+func (c *captureNewSessionConn) CapProbe(context.Context, string) (api.CapProbe, error) {
+	lvl := c.probeLevel
+	if lvl == "" {
+		lvl = api.LevelProcess
+	}
+	return api.CapProbe{
+		Walls: []api.WallProbe{{Driver: lvl, Level: lvl, OK: true}},
+	}, nil
 }
 
 func (c *captureNewSessionConn) Close() {}
@@ -361,5 +378,66 @@ seed_max = "2M"
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "seed_too_big" {
 		t.Fatalf("applyMergedSandboxToResources(SeedMax=2M) = %v, want seed_too_big", err)
+	}
+}
+
+func TestStartSessionPolicyLayersAndLocks(t *testing.T) {
+	t.Parallel()
+	cfg := `
+[profiles.strict]
+network.unknown = "deny"
+
+[lock]
+sandbox.wall = "gvisor"
+`
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := client.NewStore(client.Roots{
+		ConfigDir:  cfgDir,
+		CacheDir:   filepath.Join(root, "cache"),
+		StateDir:   filepath.Join(root, "state"),
+		HomeDir:    filepath.Join(root, "home"),
+		RuntimeDir: filepath.Join(root, "run"),
+	})
+	fc := &captureNewSessionConn{hasSandbox: true, probeLevel: api.LevelGVisor}
+	eng := New(Deps{
+		Store: store,
+		Clock: func() time.Time { return time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) },
+	})
+	h := client.Host{Name: "box", WallFloor: api.LevelGVisor}
+
+	res, err := eng.StartSession(context.Background(), StartSessionRequest{
+		Host:             h,
+		Conn:             fc,
+		Agent:            "shell",
+		Profile:          "strict",
+		SkipRemember:     true,
+		LoadSetupAnswers: func(string) client.SetupAnswers { return client.SetupAnswers{} },
+		LoadGrantAnswers: func(string) client.GrantAnswers { return client.GrantAnswers{} },
+	}, nil)
+	if err != nil {
+		t.Fatalf("StartSession with profile: %v", err)
+	}
+	if res.ResolvedArgs.NetworkUnknown != "deny" || res.ResolvedArgs.Profile != "strict" {
+		t.Fatalf("policy layer not applied: %+v", res.ResolvedArgs)
+	}
+
+	// Weakening a locked setting fails fast before dialing.
+	_, err = eng.StartSession(context.Background(), StartSessionRequest{
+		Host:         client.Host{Name: "box", WallFloor: api.LevelProcess},
+		Conn:         fc,
+		Agent:        "shell",
+		Wall:         api.LevelProcess,
+		SkipRemember: true,
+	}, nil)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "policy_locked" {
+		t.Fatalf("locked wall override err = %v, want policy_locked", err)
 	}
 }

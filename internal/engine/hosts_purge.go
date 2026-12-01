@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -347,20 +346,9 @@ func inspectHostForPurge(ctx context.Context, h client.Host, force bool) (insp p
 			Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--force"}},
 		}
 	}
-	var working []string
-	for _, s := range sessions {
-		if s.Alive && (s.State == api.StateWorking || s.State == api.StateStarting) {
-			working = append(working, api.CleanText(s.Name, 200))
-		}
-	}
-	sort.Strings(working)
+	working := workingSessionNames(sessions)
 	if len(working) > 0 && !force {
-		return purgeInspection{}, false, &Error{
-			Code:    "sessions_working",
-			Kind:    client.KindFailed,
-			Message: fmt.Sprintf("%d session(s) on %s are working: %s", len(working), h.Name, strings.Join(working, ", ")),
-			Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--force"}},
-		}
+		return purgeInspection{}, false, sessionsWorkingError(h.Name, working, Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--force"}})
 	}
 	return purgeInspection{total: len(sessions), working: working, sessions: sessions}, false, nil
 }
