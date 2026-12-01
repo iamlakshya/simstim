@@ -2,13 +2,12 @@ package host
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
@@ -19,16 +18,15 @@ import (
 const alertsConfigLockWait = 5 * time.Second
 
 func lockAlertsConfig() (func(), error) {
-	lockPath := filepath.Join(filepath.Dir(paths.AlertsConfig()), ".alerts.lock")
 	return lockFileWait(
-		lockPath,
+		paths.AlertsConfig()+".lock",
 		alertsConfigLockWait,
 		UserError("busy", "another alerts config change is already running", "Wait a moment, then try again."),
 	)
 }
 
 // alertsRequest answers the bridge's alerts.* requests.
-func alertsRequest(op string, args json.RawMessage) (any, error) {
+func alertsRequest(ctx context.Context, op string, args json.RawMessage) (any, error) {
 	switch op {
 	case api.OpAlertsGet:
 		return AlertsGet(), nil
@@ -45,7 +43,7 @@ func alertsRequest(op string, args json.RawMessage) (any, error) {
 				return nil, UserError("bad_request", "the "+op+" request is not valid JSON", "Update the client.")
 			}
 		}
-		return AlertsTest(a)
+		return AlertsTestContext(ctx, a)
 	case api.OpAlertsLog:
 		var a api.AlertsLogArgs
 		if len(bytes.TrimSpace(args)) > 0 {
@@ -63,7 +61,7 @@ func alertsRequest(op string, args json.RawMessage) (any, error) {
 // AlertsGet describes this host's alerts file, with its secrets hidden.
 func AlertsGet() api.AlertsInfo {
 	path := paths.AlertsConfig()
-	info := api.AlertsInfo{Path: homeRelative(path)}
+	info := api.AlertsInfo{Path: homeRel(path, "")}
 	c, exists, err := alerts.Read(path)
 	info.Exists = exists
 	if err == nil && exists {
@@ -80,11 +78,6 @@ func AlertsGet() api.AlertsInfo {
 // AlertsSet writes this host's alerts file: the whole of it, or with Add,
 // new destinations and settings over the file's under an exclusive lock.
 func AlertsSet(a api.AlertsSetArgs) (api.AlertsInfo, error) {
-	unlock, err := lockAlertsConfig()
-	if err != nil {
-		return api.AlertsInfo{}, err
-	}
-	defer unlock()
 	path := paths.AlertsConfig()
 	if a.Add {
 		var readFailed bool
@@ -101,7 +94,7 @@ func AlertsSet(a api.AlertsSetArgs) (api.AlertsInfo, error) {
 		if err != nil {
 			if readFailed {
 				msg, _ := errorParts(err)
-				return api.AlertsInfo{}, UserError("alerts", "cannot add to the alerts file: "+msg, "Write it whole, without --add, or fix "+homeRelative(path)+".")
+				return api.AlertsInfo{}, UserError("alerts", "cannot add to the alerts file: "+msg, "Write it whole, without --add, or fix "+homeRel(path, "")+".")
 			}
 			return api.AlertsInfo{}, alertsError(err)
 		}
@@ -116,19 +109,34 @@ func AlertsSet(a api.AlertsSetArgs) (api.AlertsInfo, error) {
 // AlertsTest sends a test event to every destination at once, and reports
 // what each did. It ignores the delay and the limits.
 func AlertsTest(a api.AlertsTestArgs) ([]api.AlertResult, error) {
+	return AlertsTestContext(context.Background(), a)
+}
+
+// AlertsTestContext is AlertsTest bounded by ctx. When the login shell
+// environment cannot be read it falls back to os.Environ() and appends a
+// login-env result reporting the fallback explicitly.
+func AlertsTestContext(ctx context.Context, a api.AlertsTestArgs) ([]api.AlertResult, error) {
 	home, _ := os.UserHomeDir()
 	ev, err := alerts.TestEvent(a.Event, home)
 	if err != nil {
 		return nil, alertsError(err)
 	}
 	// Commands get the login environment, as they do in a session.
-	env, err := LoginEnv(5 * time.Second)
-	if err != nil {
+	env, loginErr := LoginEnvContext(ctx, 5*time.Second)
+	if loginErr != nil {
 		env = os.Environ()
 	}
 	res, err := alerts.SendNow(alerts.Options{Env: env, Dir: home}, ev)
 	if err != nil {
 		return nil, alertsError(err)
+	}
+	if loginErr != nil {
+		res = append(res, api.AlertResult{
+			Type:   "login-env",
+			Target: LoginShell(),
+			OK:     false,
+			Error:  fmt.Sprintf("could not read login shell environment (%v); ran with process environment", loginErr),
+		})
 	}
 	return res, nil
 }
@@ -171,7 +179,7 @@ func AlertsOff() (map[string]bool, error) {
 func alertsError(err error) error {
 	msg, hint := errorParts(err)
 	if hint == "" {
-		hint = "Check " + homeRelative(paths.AlertsConfig()) + " and try again."
+		hint = "Check " + homeRel(paths.AlertsConfig(), "") + " and try again."
 	}
 	return UserError("alerts", msg, hint)
 }
@@ -182,14 +190,4 @@ func errorParts(err error) (msg, hint string) {
 		return e.Msg, e.Hint
 	}
 	return err.Error(), ""
-}
-
-// homeRelative writes a path under the home folder as ~/….
-func homeRelative(p string) string {
-	if h, err := os.UserHomeDir(); err == nil && h != "/" {
-		if rest, ok := strings.CutPrefix(p, h+"/"); ok {
-			return "~/" + rest
-		}
-	}
-	return p
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -22,10 +23,16 @@ var (
 // /dev/nitro_enclaves is present on a Linux EC2 host but not accessible to the
 // user (isolation spec 14.4.2, P6.4). Nothing here runs sudo.
 func nitroFix() []fixItem {
+	return nitroFixContext(context.Background())
+}
+
+func nitroFixContext(ctx context.Context) []fixItem {
 	if nitroFixGOOS != "linux" {
 		return nil
 	}
-	p := nitroProbeFn(context.Background())
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	p := nitroProbeFn(pctx)
 	if p.OK || p.Facts["nitro_present"] != "true" || p.Facts["nitro_usable"] != "false" || p.Fix == "" {
 		return nil
 	}

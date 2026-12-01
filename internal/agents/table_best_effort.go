@@ -8,8 +8,10 @@ const kimiSessionIDPattern = `^session_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89a
 var bestEffortAgents = []Agent{
 	{
 		Kind: "gemini", Title: "Gemini CLI", Binaries: []string{"gemini"},
-		Launch:       []string{"gemini", "--session-id", "{session_uuid}"},
-		Resume:       []string{"gemini", "--resume", "{agent_session_id}"},
+		Launch:             []string{"gemini", "--session-id", "{session_uuid}"},
+		SessionIDFlag:      "--session-id",
+		SessionSelectFlags: []string{"--resume", "-r", "--session-id"},
+		Resume:             []string{"gemini", "--resume", "{agent_session_id}"},
 		Continue:     []string{"gemini", "--resume"},
 		IDCapture:    "choose",
 		Support:      BestEffort, // consumer plans moved to Antigravity CLI

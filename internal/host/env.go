@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -15,6 +16,63 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+const (
+	maxLoginEnvOutput = 2 << 20 // 2 MiB cap for login-shell env capture
+	defaultCmdWait    = time.Second
+)
+
+// cappedBuffer writes up to max bytes and silently discards anything beyond
+// max while still returning len(p), nil so subprocesses never stall or SIGPIPE.
+type cappedBuffer struct {
+	max int
+	buf bytes.Buffer
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.max > 0 {
+		rem := c.max - c.buf.Len()
+		if rem > 0 {
+			if len(p) > rem {
+				c.buf.Write(p[:rem])
+			} else {
+				c.buf.Write(p)
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) Bytes() []byte { return c.buf.Bytes() }
+
+// runBoundedOutput executes name with args under a deadline derived from ctx
+// and captures stdout up to maxBytes, setting WaitDelay so descendants holding
+// pipes open cannot hang diagnostics or fixes.
+func runBoundedOutput(ctx context.Context, timeout time.Duration, maxBytes int, name string, args ...string) ([]byte, error) {
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, name, args...)
+	out := &cappedBuffer{max: maxBytes}
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = defaultCmdWait
+	err := cmd.Run()
+	return out.Bytes(), err
+}
+
+// runBoundedCombinedOutput is runBoundedOutput capturing stdout and stderr
+// together up to maxBytes.
+func runBoundedCombinedOutput(ctx context.Context, timeout time.Duration, maxBytes int, name string, args ...string) ([]byte, error) {
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, name, args...)
+	out := &cappedBuffer{max: maxBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.WaitDelay = defaultCmdWait
+	err := cmd.Run()
+	return out.Bytes(), err
+}
 
 // LoginShell returns the user's login shell.
 func LoginShell() string {
@@ -53,18 +111,31 @@ func LoginEnvContext(ctx context.Context, timeout time.Duration) ([]string, erro
 		args = []string{"-l", "-c", "printf '%s' " + marker + "; env -0"}
 	}
 	cmd := exec.CommandContext(ctx, shell, args...)
-	devnull, _ := os.Open(os.DevNull)
-	defer devnull.Close()
-	cmd.Stdin = devnull
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = nil
+	if devnull, err := os.Open(os.DevNull); err == nil {
+		defer devnull.Close()
+		cmd.Stdin = devnull
+	}
+	out := &cappedBuffer{max: maxLoginEnvOutput}
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
 	cmd.Env = os.Environ()
 	// Start the login shell in its own session without a controlling terminal so
 	// interactive (-i) shells cannot stop the caller's process group with
 	// SIGTTIN/SIGTTOU when invoked from a background job or timeout wrapper.
+	// Kill the whole session process group on cancel and after exit, and set
+	// WaitDelay so background descendants holding stdout open cannot hang Run.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.WaitDelay = 500 * time.Millisecond
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
 	_ = cmd.Run()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	i := bytes.Index(out.Bytes(), []byte(marker))
 	if i < 0 {
 		if ctx.Err() != nil {
@@ -113,8 +184,19 @@ func AgentEnv(login []string, set map[string]string) []string {
 
 // HasTerminfo reports whether the host knows the given TERM.
 func HasTerminfo(term string) bool {
+	return HasTerminfoContext(context.Background(), term)
+}
+
+// HasTerminfoContext is HasTerminfo bounded by ctx and a short timeout.
+func HasTerminfoContext(ctx context.Context, term string) bool {
 	if term == "" {
 		return false
 	}
-	return exec.CommandContext(context.Background(), "infocmp", term).Run() == nil
+	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(tctx, "infocmp", term)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = defaultCmdWait
+	return cmd.Run() == nil
 }

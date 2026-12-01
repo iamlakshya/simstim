@@ -18,6 +18,32 @@ import (
 // FoldersResult is what the new-session dialog completes folders from.
 type FoldersResult = api.FoldersResult
 
+// homeRel writes a path under home as ~ or ~/…. When home is empty it uses
+// os.UserHomeDir(). When home is unavailable or "/", p is returned unchanged.
+func homeRel(p, home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return homeRelFixed(p, home)
+}
+
+func homeRelFixed(p, home string) string {
+	if home == "" {
+		return p
+	}
+	cleanHome := filepath.Clean(home)
+	if cleanHome == "." || cleanHome == "/" {
+		return p
+	}
+	if p == cleanHome {
+		return "~"
+	}
+	if rest, ok := strings.CutPrefix(p, cleanHome+"/"); ok {
+		return "~/" + rest
+	}
+	return p
+}
+
 // Folders completes a folder path on this host, and suggests the folders of
 // recent sessions and the git repositories under the home folder. Paths under
 // the home folder are written with ~.
@@ -26,15 +52,7 @@ func Folders(prefix string, limit int) FoldersResult {
 		limit = 12
 	}
 	home, _ := os.UserHomeDir()
-	tilde := func(p string) string {
-		if p == home {
-			return "~"
-		}
-		if rest, ok := strings.CutPrefix(p, home+"/"); ok {
-			return "~/" + rest
-		}
-		return p
-	}
+	tilde := func(p string) string { return homeRelFixed(p, home) }
 	res := FoldersResult{Matches: []string{}, Recent: []string{}, Repos: []string{}}
 	if prefix != "" {
 		res.Matches = folderMatches(res.Matches, prefix, limit, tilde)
@@ -104,6 +122,9 @@ func recentFolders(out []string, tilde func(string) string) []string {
 // gitRepos adds to out the git repositories under home, three levels deep,
 // up to limit, within a small time budget.
 func gitRepos(out []string, home string, limit int, tilde func(string) string) []string {
+	if home == "" || filepath.Clean(home) == "." || filepath.Clean(home) == "/" {
+		return out
+	}
 	deadline := time.Now().Add(300 * time.Millisecond)
 	skip := map[string]bool{"node_modules": true, "vendor": true, "target": true, "dist": true, "build": true}
 	var walk func(dir string, depth int)

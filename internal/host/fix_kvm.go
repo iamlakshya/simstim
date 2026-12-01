@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -22,10 +23,16 @@ var (
 // /dev/kvm is present on a Linux host but not accessible to the user
 // (isolation spec 14.4.2, P3.7). Nothing here runs sudo.
 func kvmFix() []fixItem {
+	return kvmFixContext(context.Background())
+}
+
+func kvmFixContext(ctx context.Context) []fixItem {
 	if kvmFixGOOS != "linux" {
 		return nil
 	}
-	p := kvmProbeFn(context.Background())
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	p := kvmProbeFn(pctx)
 	if p.OK || p.Facts["kvm"] != "present" || p.Facts["kvm_usable"] != "false" || !strings.HasPrefix(p.Fix, "sudo ") {
 		return nil
 	}

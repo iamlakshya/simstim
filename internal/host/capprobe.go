@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,13 +47,19 @@ func AllWallDrivers() []wall.Driver {
 // It runs every registered wall driver's probe, refreshes StateDir()/walls.json,
 // and touches no other file outside artefacts/incoming/.
 func CapabilityProbe(releaseURL string) api.CapProbe {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	return CapabilityProbeContext(context.Background(), releaseURL)
+}
+
+// CapabilityProbeContext is CapabilityProbe bounded by parentCtx as well as a
+// 15-second overall deadline.
+func CapabilityProbeContext(parentCtx context.Context, releaseURL string) api.CapProbe {
+	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 	defer cancel()
 
 	p := api.CapProbe{
 		OS:              runtime.GOOS,
 		Arch:            runtime.GOARCH,
-		Kernel:          probeKernel(),
+		Kernel:          probeKernel(ctx),
 		Distro:          readOSPrettyName("/etc/os-release"),
 		UID:             os.Getuid(),
 		IOURingDisabled: -1,
@@ -68,7 +75,7 @@ func CapabilityProbe(releaseURL string) api.CapProbe {
 	p.Systemd = probeSystemdVersion(ctx)
 	p.UserManager = SystemdUser()
 	if p.UserManager {
-		p.Linger = lingerOn()
+		p.Linger = lingerOnContext(ctx)
 	}
 	p.CgroupV2, p.Delegated = probeCgroupDelegation()
 	p.KVM = probeKVM(p.UID, u)
@@ -132,8 +139,8 @@ func applyProcessFacts(p *api.CapProbe, probes []wall.Probe) {
 	}
 }
 
-func probeKernel() string {
-	b, err := exec.CommandContext(context.Background(), "uname", "-r").Output()
+func probeKernel(ctx context.Context) string {
+	b, err := runBoundedOutput(ctx, 3*time.Second, 4<<10, "uname", "-r")
 	if err != nil {
 		return ""
 	}
@@ -169,9 +176,7 @@ func parseOSReleasePrettyName(b []byte) string {
 }
 
 func probeSystemdVersion(ctx context.Context) int {
-	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(tctx, "systemctl", "--version").Output()
+	out, err := runBoundedOutput(ctx, 3*time.Second, 16<<10, "systemctl", "--version")
 	if err != nil {
 		return 0
 	}
@@ -241,9 +246,7 @@ func probeVirt(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(tctx, p).Output()
+	out, err := runBoundedOutput(ctx, 3*time.Second, 4<<10, p)
 	v := strings.TrimSpace(string(out))
 	if err != nil && (v == "" || v == "none") {
 		return ""
@@ -306,7 +309,11 @@ func probeSudo(ctx context.Context) (hasSudo, passwordless bool) {
 	}
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	err := exec.CommandContext(tctx, "/usr/bin/sudo", "-n", "true").Run()
+	cmd := exec.CommandContext(tctx, "/usr/bin/sudo", "-n", "true")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = defaultCmdWait
+	err := cmd.Run()
 	return true, err == nil
 }
 

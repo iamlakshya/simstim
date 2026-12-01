@@ -17,6 +17,14 @@ type Agent struct {
 	Binaries []string `json:"binaries"`
 	// Launch is the argv to start a new session. {session_uuid} is replaced.
 	Launch []string `json:"launch"`
+	// SessionIDFlag is the flag in Launch paired with "{session_uuid}" (for
+	// example "--session-id") that the host omits when extra agent arguments
+	// already select or resume a conversation via SessionSelectFlags.
+	SessionIDFlag string `json:"session_id_flag,omitempty"`
+	// SessionSelectFlags lists CLI flags (for example "--resume", "-r",
+	// "--continue", "-c", "--session-id") that select or resume a conversation
+	// when passed in extra agent arguments.
+	SessionSelectFlags []string `json:"session_select_flags,omitempty"`
 	// Resume, Fork and Continue are used to respawn after a host reboot or to
 	// fork a session's conversation. {agent_session_id} is replaced. Where the
 	// agent takes the ID as a positional argument and accepts "--" before it,
@@ -252,6 +260,7 @@ func cloneAgent(a Agent) Agent {
 	out := a
 	out.Binaries = slices.Clone(a.Binaries)
 	out.Launch = slices.Clone(a.Launch)
+	out.SessionSelectFlags = slices.Clone(a.SessionSelectFlags)
 	out.Resume = slices.Clone(a.Resume)
 	out.Fork = slices.Clone(a.Fork)
 	out.Continue = slices.Clone(a.Continue)

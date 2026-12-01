@@ -252,7 +252,7 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		if ferr != nil {
 			return UserError("host_unreadable",
 				"cannot verify active session reservations: "+ferr.Error(),
-				"Check permissions and manifests under "+homeRelative(paths.SessionsDir())+", then try again.")
+				"Check permissions and manifests under "+homeRel(paths.SessionsDir(), "")+", then try again.")
 		}
 		room := limit - res
 		if needed > room {

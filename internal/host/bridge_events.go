@@ -41,7 +41,7 @@ func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *buf
 		var err error
 		snapshot, err = ReadWatchEvents(args.Session, args.Limit)
 		if err != nil {
-			b.reply(req.ID, nil, UserError("events_read", "cannot read host events: "+err.Error(), "Check permissions on "+homeRelative(logPath)+" and try again."))
+			b.reply(req.ID, nil, UserError("events_read", "cannot read host events: "+err.Error(), "Check permissions on "+homeRel(logPath, "")+" and try again."))
 			return false
 		}
 	} else {

@@ -189,8 +189,8 @@ func expandSandboxShell(argv []string, preferred, rootfs string) []string {
 
 func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool, hookBin string) (out, hooks []string, sessionUUID string) {
 	vars := map[string]string{"session_uuid": newUUID()}
-	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(a.AgentArgs) {
-		argv = stripSessionIDFlag(argv)
+	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(agent, a.AgentArgs) {
+		argv = stripSessionIDFlag(agent, argv)
 	}
 	argv = agents.Expand(argv, vars)
 	for i, s := range argv {

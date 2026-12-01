@@ -280,7 +280,7 @@ func TestAlertsSetAddSerialisedAndBadJSONRejected(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 
 	for _, op := range []string{api.OpAlertsTest, api.OpAlertsLog} {
-		_, err := alertsRequest(op, json.RawMessage("{not valid"))
+		_, err := alertsRequest(context.Background(), op, json.RawMessage("{not valid"))
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != "bad_request" {
 			t.Fatalf("alertsRequest(%s, bad json) = %#v, want bad_request", op, err)

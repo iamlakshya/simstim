@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -32,6 +31,12 @@ var DiskFree = diskFree
 
 // Doctor inspects the host.
 func Doctor() HostInfo {
+	return DoctorContext(context.Background())
+}
+
+// DoctorContext inspects the host, bounding every subprocess and wall probe
+// by ctx as well as per-command deadlines.
+func DoctorContext(ctx context.Context) HostInfo {
 	hn, _ := os.Hostname()
 	u, _ := user.Current()
 	info := HostInfo{Hostname: hn, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(),
@@ -39,21 +44,13 @@ func Doctor() HostInfo {
 	if u != nil {
 		info.User = u.Username
 	}
-	if b, err := exec.CommandContext(context.Background(), "uname", "-r").Output(); err == nil {
-		info.Kernel = strings.TrimSpace(string(b))
-	}
-	if b, err := os.ReadFile("/etc/os-release"); err == nil {
-		for _, l := range strings.Split(string(b), "\n") {
-			if v, ok := strings.CutPrefix(l, "PRETTY_NAME="); ok {
-				info.Distro = strings.Trim(v, `"`)
-			}
-		}
-	}
+	info.Kernel = probeKernel(ctx)
+	info.Distro = readOSPrettyName("/etc/os-release")
 	if h, err := os.UserHomeDir(); err == nil {
 		info.DiskFree = DiskFree(h)
 	}
-	login, err := LoginEnv(15 * time.Second)
-	if err != nil {
+	login, loginErr := LoginEnvContext(ctx, 15*time.Second)
+	if loginErr != nil {
 		login = os.Environ()
 	}
 	path := envValue(login, "PATH")
@@ -70,13 +67,22 @@ func Doctor() HostInfo {
 			}
 		}
 	}
-	info.AgentVersions = AgentVersions(bins, login)
+	info.AgentVersions = AgentVersionsContext(ctx, bins, login)
+	if loginErr != nil {
+		info.Checks = append(info.Checks, Check{
+			ID:     "login-env",
+			Name:   "login shell environment",
+			OK:     false,
+			Detail: fmt.Sprintf("could not read login shell environment (%v); fell back to process environment", loginErr),
+			Fix:    "Check your login shell startup files for errors or slow commands.",
+		})
+	}
 	sd := SystemdUser()
 	linger := false
 	info.Checks = append(info.Checks, Check{ID: "systemd-user-manager", Name: "systemd user manager", OK: sd,
 		Detail: map[bool]string{true: "sessions run as user services with memory caps", false: "sessions run as detached processes without memory caps"}[sd]})
 	if sd {
-		linger = lingerOn()
+		linger = lingerOnContext(ctx)
 		info.Checks = append(info.Checks, Check{ID: "linger", Name: "linger", OK: linger,
 			Detail: map[bool]string{true: "sessions survive logout", false: "sessions stop when your last login ends"}[linger],
 			Fix:    "loginctl enable-linger $USER"})
@@ -90,7 +96,7 @@ func Doctor() HostInfo {
 	}
 	info.Checks = append(info.Checks, socketsCheck(sd, weakHolders()))
 	info.Checks = append(info.Checks, gitScopeCheck()...)
-	gt := HasTerminfo("xterm-ghostty")
+	gt := HasTerminfoContext(ctx, "xterm-ghostty")
 	info.Checks = append(info.Checks, Check{ID: "ghostty-terminfo", Name: "Ghostty terminfo", OK: gt,
 		Detail: map[bool]string{true: "xterm-ghostty is installed", false: "xterm-ghostty is missing; sessions fall back to xterm-256color"}[gt],
 		Fix:    "infocmp -x xterm-ghostty | ssh <host> tic -x -"})
@@ -102,7 +108,9 @@ func Doctor() HostInfo {
 	info.KernelBugs = kbResults
 	info.Checks = append(info.Checks, RuntimePinChecks(time.Now())...)
 	info.Checks = append(info.Checks, kvmVirtCheck(runtime.GOOS, exists("/dev/kvm"), readCPUInfoVirt(filepath.Join(procRoot, "cpuinfo")))...)
-	info.Walls = wall.ToAPIProbes(wall.ProbeDrivers(context.Background(), AllWallDrivers()))
+	pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+	info.Walls = wall.ToAPIProbes(wall.ProbeDrivers(pctx, AllWallDrivers()))
+	pcancel()
 	info.HostTime = time.Now().UTC()
 	info.Drain = CurrentDrain()
 	info.Health = CollectHealthWith(sd, linger)
@@ -153,11 +161,15 @@ func RuntimePinChecks(now time.Time) []Check {
 }
 
 func lingerOn() bool {
+	return lingerOnContext(context.Background())
+}
+
+func lingerOnContext(ctx context.Context) bool {
 	u, err := user.Current()
-	if err != nil {
+	if err != nil || u == nil || strings.TrimSpace(u.Username) == "" {
 		return false
 	}
-	out, err := exec.CommandContext(context.Background(), "loginctl", "show-user", u.Username, "-p", "Linger", "--value").Output()
+	out, err := runBoundedOutput(ctx, 3*time.Second, 4<<10, "loginctl", "show-user", u.Username, "-p", "Linger", "--value")
 	return err == nil && strings.TrimSpace(string(out)) == "yes"
 }
 
@@ -169,27 +181,43 @@ type SetupResult = api.SetupResult
 
 // Setup turns on linger and installs terminfo entries.
 func Setup(a SetupArgs) SetupResult {
+	return SetupContext(context.Background(), a)
+}
+
+// SetupContext is Setup bounded by ctx and per-command deadlines.
+func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 	var res SetupResult
 	if a.Linger && SystemdUser() {
-		if lingerOn() {
+		if lingerOnContext(ctx) {
 			res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: true, Detail: "already on"})
 		} else {
-			u, _ := user.Current()
-			_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
-			detail := "turned on"
-			err := exec.CommandContext(context.Background(), "loginctl", "enable-linger", u.Username).Run()
-			if err != nil {
-				// sudo -n never asks for a password: it works only where sudo
-				// needs none, and the step says that it was used.
-				err = exec.CommandContext(context.Background(), "sudo", "-n", "loginctl", "enable-linger", u.Username).Run()
-				detail = "turned on with sudo -n loginctl enable-linger " + u.Username
+			u, uerr := user.Current()
+			if uerr != nil || u == nil || strings.TrimSpace(u.Username) == "" {
+				detail := "could not determine current user"
+				if uerr != nil {
+					detail += ": " + uerr.Error()
+				}
+				res.Steps = append(res.Steps, Check{
+					ID: "linger", Name: "linger", OK: false, Detail: detail,
+					Fix: "sudo loginctl enable-linger $USER",
+				})
+			} else {
+				_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
+				detail := "turned on"
+				_, err := runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "loginctl", "enable-linger", u.Username)
+				if err != nil {
+					// sudo -n never asks for a password: it works only where sudo
+					// needs none, and the step says that it was used.
+					_, err = runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "sudo", "-n", "loginctl", "enable-linger", u.Username)
+					detail = "turned on with sudo -n loginctl enable-linger " + u.Username
+				}
+				ok := err == nil && lingerOnContext(ctx)
+				if !ok {
+					detail = "could not turn it on"
+				}
+				res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: ok, Detail: detail,
+					Fix: "sudo loginctl enable-linger " + u.Username})
 			}
-			ok := err == nil && lingerOn()
-			if !ok {
-				detail = "could not turn it on"
-			}
-			res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: ok, Detail: detail,
-				Fix: "sudo loginctl enable-linger " + u.Username})
 		}
 	}
 	if a.Linger {
@@ -197,12 +225,12 @@ func Setup(a SetupArgs) SetupResult {
 	}
 	for name, src := range a.Terminfo {
 		id := "terminfo-" + api.CheckSlug(name)
-		if HasTerminfo(name) {
+		if HasTerminfoContext(ctx, name) {
 			res.Steps = append(res.Steps, Check{ID: id, Name: "terminfo " + name, OK: true, Detail: "already installed"})
 			continue
 		}
-		err := installTerminfoNamed(name, src)
-		ok := err == nil && HasTerminfo(name)
+		err := installTerminfoNamedContext(ctx, name, src)
+		ok := err == nil && HasTerminfoContext(ctx, name)
 		d := "installed"
 		if !ok {
 			d = fmt.Sprintf("could not install: %v", err)
@@ -215,14 +243,30 @@ func Setup(a SetupArgs) SetupResult {
 // installTerminfoNamed compiles a terminfo source into ~/.terminfo and records
 // the added entry in footprint.json before modifying disk.
 func installTerminfoNamed(name, src string) error {
+	return installTerminfoNamedContext(context.Background(), name, src)
+}
+
+func installTerminfoNamedContext(ctx context.Context, name, src string) error {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		if err == nil {
+			err = fmt.Errorf("empty home directory")
+		}
+		return fmt.Errorf("resolve home directory for terminfo: %w", err)
+	}
 	f, err := os.CreateTemp("", "terminfo-*")
 	if err != nil {
 		return fmt.Errorf("write the terminfo source: %w", err)
 	}
-	_, _ = f.WriteString(src)
-	f.Close()
-	defer os.Remove(f.Name())
-	home, _ := os.UserHomeDir()
+	tmpPath := f.Name()
+	defer os.Remove(tmpPath)
+	if _, err := f.WriteString(src); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write the terminfo source: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close the terminfo source: %w", err)
+	}
 	tiDir := filepath.Join(home, ".terminfo")
 	beforeState := "absent"
 	if !exists(tiDir) {
@@ -241,7 +285,7 @@ func installTerminfoNamed(name, src string) error {
 			Before: beforeState,
 		})
 	}
-	out, err := exec.CommandContext(context.Background(), "tic", "-x", "-o", tiDir, f.Name()).CombinedOutput()
+	out, err := runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "tic", "-x", "-o", tiDir, tmpPath)
 	if err != nil {
 		return fmt.Errorf("tic: %w: %s", err, strings.TrimSpace(string(out)))
 	}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/redact"
@@ -58,7 +58,7 @@ func TestDebugCollectScansBinaryWithoutAlertsAndFailsClosedOnCorruptPprof(t *tes
 		t.Fatal(err)
 	}
 
-	b := &bridge{log: diag.Discard}
+	b := &bridge{log: slog.New(slog.DiscardHandler)}
 	col := b.collect(api.DebugCollectArgs{})
 	got := map[string]bool{}
 	for _, f := range col.Files {
@@ -110,7 +110,7 @@ func TestDebugCollectRedactsHostSubscriptionSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b := &bridge{log: diag.Discard}
+	b := &bridge{log: slog.New(slog.DiscardHandler)}
 	col := b.collect(api.DebugCollectArgs{IDs: []string{m.ID}})
 	if len(col.Files) == 0 {
 		t.Fatalf("expected collected files, got %+v", col)
@@ -189,7 +189,7 @@ func TestSessionLogsFailClosedOnSupervisorRedactionError(t *testing.T) {
 	}()
 
 	var out bytes.Buffer
-	b := &bridge{w: proto.NewWriter(&out), log: diag.Discard}
+	b := &bridge{w: proto.NewWriter(&out), log: slog.New(slog.DiscardHandler)}
 	rawArgs, _ := json.Marshal(api.SessionLogsArgs{ID: m.ID})
 	b.handleSessionLogs(proto.Request{ID: 1, Op: api.OpLogs, Args: rawArgs})
 

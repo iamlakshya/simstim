@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -23,10 +24,16 @@ var (
 // unprivileged user namespaces enabled (spec H7, decision 0053). Nothing here
 // runs sudo.
 func bwrapFix() []fixItem {
+	return bwrapFixContext(context.Background())
+}
+
+func bwrapFixContext(ctx context.Context) []fixItem {
 	if bwrapFixGOOS != "linux" {
 		return nil
 	}
-	p := bwrapProbeFn(context.Background())
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	p := bwrapProbeFn(pctx)
 	if p.OK || !strings.HasPrefix(p.Fix, "sudo ") {
 		return nil
 	}

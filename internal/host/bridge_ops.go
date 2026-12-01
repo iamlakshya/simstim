@@ -9,16 +9,16 @@ import (
 
 // handleMore serves the requests that set a host up, and the resume of a
 // session. It reports whether it knew the request.
-func (b *bridge) handleMore(_ context.Context, req proto.Request) bool {
+func (b *bridge) handleMore(ctx context.Context, req proto.Request) bool {
 	switch req.Op {
 	case api.OpAgentsCheck:
-		b.reply(req.ID, AgentChecks(), nil)
+		b.reply(req.ID, AgentChecksContext(ctx), nil)
 	case api.OpDoctorFix:
 		var a api.FixArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
-		b.reply(req.ID, Fixes(a), nil)
+		b.reply(req.ID, FixesContext(ctx, a), nil)
 	case api.OpResume:
 		var a api.ResumeArgs
 		if !b.decodeArgs(req, &a) {

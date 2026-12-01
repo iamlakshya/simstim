@@ -384,15 +384,15 @@ func (b *bridge) handle(ctx context.Context, req proto.Request) {
 		}
 		b.reply(req.ID, Restore(a.All), nil)
 	case api.OpDoctor:
-		b.reply(req.ID, Doctor(), nil)
+		b.reply(req.ID, DoctorContext(ctx), nil)
 	case api.OpSetup:
 		var a SetupArgs
 		if !b.decodeOptionalArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, Setup(a), nil)
+		b.reply(req.ID, SetupContext(ctx, a), nil)
 	case api.OpAlertsGet, api.OpAlertsSet, api.OpAlertsTest, api.OpAlertsLog, api.OpAlertsOff:
-		v, err := alertsRequest(req.Op, req.Args)
+		v, err := alertsRequest(ctx, req.Op, req.Args)
 		b.reply(req.ID, v, err)
 	default:
 		if !b.handleMore(ctx, req) && !b.handleSandbox(ctx, req) && !b.handleDebug(req) && !b.handleImages(ctx, req) {

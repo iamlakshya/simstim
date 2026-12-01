@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"sort"
@@ -38,7 +37,12 @@ type fixItem struct {
 // Fixes lists the problems the doctor can fix on this host. With a.Apply it
 // runs the fixes named in a.IDs, and reports how each went.
 func Fixes(a api.FixArgs) []api.Fix {
-	items := findFixes(a)
+	return FixesContext(context.Background(), a)
+}
+
+// FixesContext is Fixes bounded by ctx and per-command deadlines.
+func FixesContext(ctx context.Context, a api.FixArgs) []api.Fix {
+	items := findFixes(ctx, a)
 	out := make([]api.Fix, 0, len(items))
 	want := map[string]bool{}
 	for _, id := range a.IDs {
@@ -57,29 +61,29 @@ func Fixes(a api.FixArgs) []api.Fix {
 	return out
 }
 
-func findFixes(a api.FixArgs) []fixItem {
+func findFixes(ctx context.Context, a api.FixArgs) []fixItem {
 	var out []fixItem
 	if SystemdUser() {
-		out = append(out, lingerFix()...)
-		out = append(out, restoreUnitFix()...)
+		out = append(out, lingerFix(ctx)...)
+		out = append(out, restoreUnitFix(ctx)...)
 	}
-	out = append(out, terminfoFix(a.Terminfo["xterm-ghostty"])...)
+	out = append(out, terminfoFixContext(ctx, a.Terminfo["xterm-ghostty"])...)
 	out = append(out, currentLinkFix()...)
-	out = append(out, staleSocketsFix()...)
+	out = append(out, staleSocketsFix(ctx)...)
 	out = append(out, oldHelpersFix()...)
 	out = append(out, oldRuntimeFix()...)
-	out = append(out, bwrapFix()...)
-	out = append(out, kvmFix()...)
-	out = append(out, nitroFix()...)
+	out = append(out, bwrapFixContext(ctx)...)
+	out = append(out, kvmFixContext(ctx)...)
+	out = append(out, nitroFixContext(ctx)...)
 	return out
 }
 
-func lingerFix() []fixItem {
-	if lingerOn() {
+func lingerFix(ctx context.Context) []fixItem {
+	if lingerOnContext(ctx) {
 		return nil
 	}
 	u, err := user.Current()
-	if err != nil {
+	if err != nil || u == nil || strings.TrimSpace(u.Username) == "" {
 		return nil
 	}
 	cmd := "loginctl enable-linger " + u.Username
@@ -87,15 +91,15 @@ func lingerFix() []fixItem {
 		Action: "turn on linger for " + u.Username + " with loginctl, without sudo; if the host needs root for it, the fix says so", Command: cmd},
 		run: func() error {
 			_ = RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
-			out, err := exec.CommandContext(context.Background(), "loginctl", "enable-linger", u.Username).CombinedOutput()
-			if err == nil && lingerOn() {
+			out, err := runBoundedCombinedOutput(ctx, 10*time.Second, 64<<10, "loginctl", "enable-linger", u.Username)
+			if err == nil && lingerOnContext(ctx) {
 				return nil
 			}
 			return fmt.Errorf("loginctl refused (%s). It needs root on this host: run sudo %s", strings.TrimSpace(string(out)), cmd)
 		}}}
 }
 
-func restoreUnitFix() []fixItem {
+func restoreUnitFix(ctx context.Context) []fixItem {
 	home, _ := os.UserHomeDir()
 	path := filepath.Join(home, ".config", "systemd", "user", restoreUnit())
 	problem := ""
@@ -103,7 +107,7 @@ func restoreUnitFix() []fixItem {
 		problem = "the unit that restores sessions after a restart is missing"
 	} else if string(b) != restoreUnitText() {
 		problem = "the unit that restores sessions after a restart is out of date"
-	} else if out, _ := exec.CommandContext(context.Background(), "systemctl", "--user", "is-enabled", restoreUnit()).Output(); strings.TrimSpace(string(out)) != "enabled" {
+	} else if out, _ := runBoundedOutput(ctx, 3*time.Second, 4<<10, "systemctl", "--user", "is-enabled", restoreUnit()); strings.TrimSpace(string(out)) != "enabled" {
 		problem = "the unit that restores sessions after a restart is not enabled"
 	}
 	if problem == "" {
@@ -120,8 +124,12 @@ func restoreUnitFix() []fixItem {
 }
 
 func terminfoFix(src string) []fixItem {
+	return terminfoFixContext(context.Background(), src)
+}
+
+func terminfoFixContext(ctx context.Context, src string) []fixItem {
 	const name = "xterm-ghostty"
-	if HasTerminfo(name) {
+	if HasTerminfoContext(ctx, name) {
 		return nil
 	}
 	f := api.Fix{ID: "terminfo", Problem: "Ghostty's terminfo (" + name + ") is missing, so sessions use xterm-256color and lose some of Ghostty's features"}
@@ -133,7 +141,7 @@ func terminfoFix(src string) []fixItem {
 	}
 	f.Action = "compile this computer's " + name + " entry into ~/.terminfo on the host"
 	f.Command = "tic -x -o ~/.terminfo <the entry>"
-	return []fixItem{{Fix: f, run: func() error { return installTerminfoNamed(name, src) }}}
+	return []fixItem{{Fix: f, run: func() error { return installTerminfoNamedContext(ctx, name, src) }}}
 }
 
 // helperDirs lists the installed helper versions, newest first.
@@ -202,7 +210,7 @@ func currentLinkFix() []fixItem {
 
 // staleSocketsFix finds the session sockets (s/) and hook sockets (h/) that
 // nothing answers on.
-func staleSocketsFix() []fixItem {
+func staleSocketsFix(ctx context.Context) []fixItem {
 	dir := paths.RuntimeDir()
 	var stale []string
 	for _, sub := range []string{"s", "h"} {
@@ -213,7 +221,7 @@ func staleSocketsFix() []fixItem {
 				continue
 			}
 			d := net.Dialer{Timeout: 300 * time.Millisecond}
-			if c, err := d.DialContext(context.Background(), "unix", p); err == nil {
+			if c, err := d.DialContext(ctx, "unix", p); err == nil {
 				c.Close()
 				continue
 			}
@@ -266,15 +274,4 @@ func removeAll(list []string, rm func(string) error) error {
 		return fmt.Errorf("%s", strings.Join(failed, "; "))
 	}
 	return nil
-}
-
-// homeRel writes a path under home as ~/…, for the user.
-func homeRel(p, home string) string {
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	if rest, ok := strings.CutPrefix(p, home+"/"); ok && home != "" {
-		return "~/" + rest
-	}
-	return p
 }

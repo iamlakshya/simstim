@@ -107,7 +107,7 @@ func factsHealth(diskDir string, memPSI float64, onBattery bool, probes []wall.P
 			ID:       "sessions-unreadable",
 			Severity: api.HealthWarn,
 			Text:     "session reservation snapshot is incomplete: " + scanErr.Error(),
-			Try:      "check permissions and manifests under " + homeRelative(paths.SessionsDir()),
+			Try:      "check permissions and manifests under " + homeRel(paths.SessionsDir(), ""),
 		})
 	}
 	if onBattery {

@@ -17,8 +17,10 @@ const claudeHooks = `{"hooks":{` +
 var supportedAgents = []Agent{
 	{
 		Kind: "claude", Title: "Claude Code", Binaries: []string{"claude"},
-		Launch:    []string{"claude", "--session-id", "{session_uuid}"},
-		Resume:    []string{"claude", "--resume", "{agent_session_id}"},
+		Launch:             []string{"claude", "--session-id", "{session_uuid}"},
+		SessionIDFlag:      "--session-id",
+		SessionSelectFlags: []string{"--resume", "-r", "--continue", "-c", "--session-id"},
+		Resume:             []string{"claude", "--resume", "{agent_session_id}"},
 		Fork:      []string{"claude", "--resume", "{agent_session_id}", "--fork-session"},
 		Continue:  []string{"claude", "--continue"},
 		IDCapture: "choose",

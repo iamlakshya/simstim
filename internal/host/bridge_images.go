@@ -108,7 +108,7 @@ func RemoveImage(digest string) (api.ImageRecord, error) {
 	if err != nil {
 		return api.ImageRecord{}, UserError("sessions_unreadable",
 			"cannot verify which sessions use this image: "+err.Error(),
-			"Check permissions and manifests under "+homeRelative(paths.SessionsDir())+", then try again.")
+			"Check permissions and manifests under "+homeRel(paths.SessionsDir(), "")+", then try again.")
 	}
 	rec, err := ImageStore().Remove(digest, func(r api.ImageRecord) string {
 		return sessionUsingImageIn(manifests, r)

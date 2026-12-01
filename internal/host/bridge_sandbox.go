@@ -17,7 +17,7 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
-		b.reply(req.ID, CapabilityProbe(a.ReleaseURL), nil)
+		b.reply(req.ID, CapabilityProbeContext(ctx, a.ReleaseURL), nil)
 	case api.OpSandboxPrepare:
 		b.handleSandboxPrepare(ctx, req)
 	case api.OpArm:

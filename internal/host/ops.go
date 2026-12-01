@@ -245,8 +245,8 @@ func passesID(argv []string, id string) bool {
 // the hooks' arguments, and the session UUID it chose for the agent.
 func agentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool) (out, hooks []string, sessionUUID string) {
 	vars := map[string]string{"session_uuid": newUUID()}
-	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(a.AgentArgs) {
-		argv = stripSessionIDFlag(argv)
+	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(agent, a.AgentArgs) {
+		argv = stripSessionIDFlag(agent, argv)
 	}
 	argv = agents.Expand(argv, vars)
 	for i, s := range argv {
