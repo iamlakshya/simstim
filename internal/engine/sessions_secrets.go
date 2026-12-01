@@ -61,12 +61,21 @@ func (e *Engine) resolveSessionSecretNames(
 	lp *preparedLayers,
 	repoOrigin string,
 ) ([]string, map[string]bool, error) {
-	excluded := excludedSetItems(req.Sets, "sandbox.secrets")
+	setExcluded := excludedSetItems(req.Sets, "sandbox.secrets")
+	var layerExcluded map[string]bool
 	if lp != nil {
-		excluded = mergeExcludedMap(excluded, excludedPolicyListItems(lp.layers, func(sb *api.LayerSandbox) []string {
+		layerExcluded = excludedPolicyListItems(lp.layers, func(sb *api.LayerSandbox) []string {
 			return sb.Secrets
-		}))
+		})
 	}
+	for _, list := range [][]string{req.Secrets, req.Expose} {
+		for _, raw := range list {
+			if name := strings.TrimSpace(raw); name != "" {
+				delete(layerExcluded, name)
+			}
+		}
+	}
+	excluded := mergeExcludedMap(layerExcluded, setExcluded)
 	asked := req.Secrets
 	if lp != nil && lp.policy != nil {
 		asked = mergeStringListUnique(lp.policy.Sandbox.Secrets, req.Secrets)
@@ -111,13 +120,16 @@ func resolveSessionSSHKeyNames(
 	wallLevel string,
 	lp *preparedLayers,
 ) ([]string, map[string]bool, error) {
-	excluded := excludedSetItems(req.Sets, "sandbox.ssh_keys")
+	setExcluded := excludedSetItems(req.Sets, "sandbox.ssh_keys")
+	var layerExcluded map[string]bool
 	if lp != nil {
-		excluded = mergeExcludedMap(excluded, excludedPolicyListItems(lp.layers, func(sb *api.LayerSandbox) []string {
+		layerExcluded = excludedPolicyListItems(lp.layers, func(sb *api.LayerSandbox) []string {
 			return sb.SSHKeys
-		}))
+		})
 	}
-	cliSSHKeys := filterExcludedNames(req.SSHKeys, excluded)
+	cliSSHKeys := filterExcludedNames(req.SSHKeys, setExcluded)
+	layerExcluded = applyListExclusions(layerExcluded, cliSSHKeys)
+	excluded := mergeExcludedMap(layerExcluded, setExcluded)
 	if req.In != "" {
 		return nil, excluded, nil
 	}
@@ -150,7 +162,7 @@ func resolveSessionSSHKeyNames(
 	if err != nil {
 		return nil, nil, err
 	}
-	sshKeyNames = filterExcludedNames(sshKeyNames, excluded)
+	sshKeyNames = filterExcludedNames(sshKeyNames, setExcluded)
 	return sshKeyNames, excluded, nil
 }
 
@@ -302,26 +314,29 @@ func (e *Engine) fetchCredentialValues(
 func excludedPolicyListItems(layers []api.Layer, pick func(*api.LayerSandbox) []string) map[string]bool {
 	var excluded map[string]bool
 	for _, l := range layers {
-		if l.Sandbox == nil {
+		if l.Sandbox != nil {
+			excluded = applyListExclusions(excluded, pick(l.Sandbox))
+		}
+	}
+	return excluded
+}
+
+func applyListExclusions(excluded map[string]bool, items []string) map[string]bool {
+	for _, raw := range items {
+		item := strings.TrimSpace(raw)
+		if item == "" {
 			continue
 		}
-		for _, raw := range pick(l.Sandbox) {
-			item := strings.TrimSpace(raw)
-			if item == "" {
-				continue
-			}
-			if rest, ok := strings.CutPrefix(item, "!"); ok {
-				name := strings.TrimSpace(rest)
-				if name != "" {
-					if excluded == nil {
-						excluded = map[string]bool{}
-					}
-					excluded[name] = true
+		if rest, ok := strings.CutPrefix(item, "!"); ok {
+			if name := strings.TrimSpace(rest); name != "" {
+				if excluded == nil {
+					excluded = map[string]bool{}
 				}
-				continue
+				excluded[name] = true
 			}
-			delete(excluded, item)
+			continue
 		}
+		delete(excluded, item)
 	}
 	return excluded
 }

@@ -176,6 +176,207 @@ kind = "ssh-key"
 	}
 }
 
+func TestSessionCLICredentialsOverrideProfileExclusions(t *testing.T) {
+	t.Parallel()
+	eng, store := newIsolatedEngine(t)
+	validKeyPath := writeTestKeyFile(t, testEd25519PrivateKeyPEM(t))
+	cfg := `
+[sandbox]
+secrets = ["API_KEY", "KEEP_SEC"]
+ssh_keys = ["DEPLOY_KEY", "KEEP_KEY"]
+
+[profiles.restricted.sandbox]
+secrets = ["!API_KEY"]
+ssh_keys = ["!DEPLOY_KEY"]
+
+[secrets.API_KEY]
+run = "printf sk-api"
+hosts = ["api.example.com"]
+
+[secrets.KEEP_SEC]
+run = "printf sk-keep"
+hosts = ["keep.example.com"]
+
+[secrets.DEPLOY_KEY]
+run = "cat ` + validKeyPath + `"
+kind = "ssh-key"
+
+[secrets.KEEP_KEY]
+run = "cat ` + validKeyPath + `"
+kind = "ssh-key"
+`
+	if err := os.MkdirAll(store.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseHost := client.Host{
+		Name:      "box",
+		Trusted:   true,
+		WallFloor: api.LevelProcess,
+		Secrets:   []string{"API_KEY"},
+	}
+
+	t.Run("default keeps profile exclusions", func(t *testing.T) {
+		res, err := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          baseHost,
+			Conn:          &stubConn{},
+			Agent:         "shell",
+			Profile:       "restricted",
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		got := res.ResolvedArgs
+		if !slices.Equal(got.SSHKeys, []string{"KEEP_KEY"}) {
+			t.Fatalf("SSHKeys = %v, want [KEEP_KEY]", got.SSHKeys)
+		}
+		if _, leaked := got.Secrets["API_KEY"]; leaked {
+			t.Fatal("profile-excluded API_KEY leaked into session secrets")
+		}
+		if _, leaked := got.Secrets["DEPLOY_KEY"]; leaked {
+			t.Fatal("profile-excluded DEPLOY_KEY leaked into session secrets")
+		}
+		if string(got.Secrets["KEEP_SEC"]) != "sk-keep" {
+			t.Fatalf("KEEP_SEC = %q, want sk-keep", got.Secrets["KEEP_SEC"])
+		}
+	})
+
+	t.Run("explicit --ssh-key and --secret override profile exclusions", func(t *testing.T) {
+		res, err := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          baseHost,
+			Conn:          &stubConn{},
+			Agent:         "shell",
+			Profile:       "restricted",
+			Secrets:       []string{"API_KEY"},
+			SSHKeys:       []string{"DEPLOY_KEY"},
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		got := res.ResolvedArgs
+		if !slices.Equal(got.SSHKeys, []string{"KEEP_KEY", "DEPLOY_KEY"}) {
+			t.Fatalf("SSHKeys = %v, want [KEEP_KEY DEPLOY_KEY]", got.SSHKeys)
+		}
+		if string(got.Secrets["API_KEY"]) != "sk-api" {
+			t.Fatalf("API_KEY = %q, want sk-api", got.Secrets["API_KEY"])
+		}
+		if len(got.Secrets["DEPLOY_KEY"]) == 0 {
+			t.Fatal("expected DEPLOY_KEY value to be fetched")
+		}
+		if _, ok := got.SecretBinds["API_KEY"]; !ok {
+			t.Fatalf("API_KEY missing from SecretBinds: %+v", got.SecretBinds)
+		}
+	})
+
+	t.Run("explicit --expose overrides profile exclusion", func(t *testing.T) {
+		res, err := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          baseHost,
+			Conn:          &stubConn{},
+			Agent:         "shell",
+			Profile:       "restricted",
+			Expose:        []string{"API_KEY"},
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		got := res.ResolvedArgs
+		if !slices.Equal(got.ExposedSecrets, []string{"API_KEY"}) {
+			t.Fatalf("ExposedSecrets = %v, want [API_KEY]", got.ExposedSecrets)
+		}
+		if string(got.Secrets["API_KEY"]) != "sk-api" {
+			t.Fatalf("exposed API_KEY = %q, want sk-api", got.Secrets["API_KEY"])
+		}
+	})
+
+	t.Run("unwalled --ssh-key still returns ssh_key_wall under profile exclusion", func(t *testing.T) {
+		_, err := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          baseHost,
+			Conn:          &stubConn{},
+			Agent:         "shell",
+			Profile:       "restricted",
+			Wall:          api.LevelNone,
+			Downgrade:     true,
+			SSHKeys:       []string{"DEPLOY_KEY"},
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "ssh_key_wall" || ue.Kind != client.KindUsage {
+			t.Fatalf("StartSession(--wall none --ssh-key DEPLOY_KEY) = %#v, want UserError{Code:ssh_key_wall, Kind:KindUsage}", err)
+		}
+	})
+
+	t.Run("--set exclusions still override explicit CLI flags", func(t *testing.T) {
+		res, err := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          baseHost,
+			Conn:          &stubConn{},
+			Agent:         "shell",
+			Profile:       "restricted",
+			Secrets:       []string{"API_KEY"},
+			SSHKeys:       []string{"DEPLOY_KEY"},
+			Sets:          []string{"sandbox.secrets=!API_KEY", "sandbox.ssh_keys=!DEPLOY_KEY"},
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		got := res.ResolvedArgs
+		if !slices.Equal(got.SSHKeys, []string{"KEEP_KEY"}) {
+			t.Fatalf("SSHKeys = %v, want [KEEP_KEY]", got.SSHKeys)
+		}
+		if _, leaked := got.Secrets["API_KEY"]; leaked {
+			t.Fatal("--set excluded API_KEY leaked into session secrets")
+		}
+		if _, leaked := got.Secrets["DEPLOY_KEY"]; leaked {
+			t.Fatal("--set excluded DEPLOY_KEY leaked into session secrets")
+		}
+	})
+
+	t.Run("negated --ssh-key drops inherited key and cached value", func(t *testing.T) {
+		res, err := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:    baseHost,
+			Conn:    &stubConn{},
+			Agent:   "shell",
+			Profile: "restricted",
+			SSHKeys: []string{"!KEEP_KEY"},
+			FetchSecrets: func(context.Context, client.Host) (map[string]api.Secret, error) {
+				return map[string]api.Secret{
+					"KEEP_KEY": "fetched-keep-key",
+					"API_KEY":  "fetched-excluded-api",
+					"KEEP_SEC": "fetched-keep-sec",
+				}, nil
+			},
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		got := res.ResolvedArgs
+		if len(got.SSHKeys) != 0 {
+			t.Fatalf("SSHKeys = %v, want empty", got.SSHKeys)
+		}
+		if _, leaked := got.Secrets["KEEP_KEY"]; leaked {
+			t.Fatal("--ssh-key !KEEP_KEY leaked value into session secrets")
+		}
+		if _, leaked := got.Secrets["API_KEY"]; leaked {
+			t.Fatal("profile-excluded API_KEY leaked from FetchSecrets override")
+		}
+		if string(got.Secrets["KEEP_SEC"]) != "fetched-keep-sec" {
+			t.Fatalf("KEEP_SEC = %q, want fetched-keep-sec", got.Secrets["KEEP_SEC"])
+		}
+	})
+}
+
 func TestPreFetchedSecretsRespectExclusionsAndFetchOnlyMissing(t *testing.T) {
 	t.Parallel()
 	eng, _ := newIsolatedEngine(t)
