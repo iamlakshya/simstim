@@ -1,6 +1,7 @@
 package supply
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -129,21 +130,36 @@ func VerifyRawVerity(path string, dataBlocks uint64, wantRootHash string) (Verit
 		return VerityInfo{}, fmt.Errorf("verity: %s (%d bytes) has no appended Merkle tree after %d data bytes. Try: rebuild the tools image with guest/verity", path, fi.Size(), dataSize)
 	}
 
-	wantTree, err := dmverity.MerkleTree(io.LimitReader(f, dataSize))
+	h := sha256.New()
+	var dataRead int64
+	wantTree, err := dmverity.MerkleTree(&countReader{r: io.TeeReader(io.LimitReader(f, dataSize), h), n: &dataRead})
 	if err != nil {
 		return VerityInfo{}, fmt.Errorf("verity: compute Merkle tree for %s: %w", path, err)
+	}
+	if dataRead != dataSize {
+		return VerityInfo{}, fmt.Errorf("verity: %s read %d data bytes, want %d. Try: rebuild or re-download the tools image", path, dataRead, dataSize)
 	}
 	if len(wantTree) < VerityBlockBytes {
 		return VerityInfo{}, fmt.Errorf("verity: Merkle tree for %s is unexpectedly short", path)
 	}
-	gotTree := make([]byte, len(wantTree))
-	if fi.Size() != dataSize+int64(len(wantTree)) {
-		return VerityInfo{}, fmt.Errorf("verity: %s size is %d bytes, want %d bytes (%d data + %d tree). Try: rebuild the tools image", path, fi.Size(), dataSize+int64(len(wantTree)), dataSize, len(wantTree))
+	wantTotal := dataSize + int64(len(wantTree))
+	if fi.Size() != wantTotal {
+		return VerityInfo{}, fmt.Errorf("verity: %s size is %d bytes, want %d bytes (%d data + %d tree). Try: rebuild the tools image", path, fi.Size(), wantTotal, dataSize, len(wantTree))
 	}
-	if _, err := io.ReadFull(f, gotTree); err != nil {
+	gotTree := make([]byte, len(wantTree))
+	if _, err := io.ReadFull(io.TeeReader(f, h), gotTree); err != nil {
 		return VerityInfo{}, fmt.Errorf("verity: read appended Merkle tree in %s: %w", path, err)
 	}
-	if !equalBytes(gotTree, wantTree) {
+	// Verify EOF on the same open descriptor so trailing bytes appended after
+	// Stat cannot escape the single-pass hash.
+	var extra [1]byte
+	if en, rerr := f.Read(extra[:]); en > 0 || (rerr != nil && !errors.Is(rerr, io.EOF)) {
+		if en > 0 {
+			return VerityInfo{}, fmt.Errorf("verity: %s has unexpected trailing bytes after Merkle tree. Try: rebuild the tools image", path)
+		}
+		return VerityInfo{}, fmt.Errorf("verity: check end of %s: %w", path, rerr)
+	}
+	if !bytes.Equal(gotTree, wantTree) {
 		return VerityInfo{}, fmt.Errorf("verity: Merkle tree in %s does not match its data blocks. Try: rebuild or re-download the tools image", path)
 	}
 	gotRoot := hex.EncodeToString(dmverity.RootHash(wantTree[:VerityBlockBytes]))
@@ -151,17 +167,24 @@ func VerifyRawVerity(path string, dataBlocks uint64, wantRootHash string) (Verit
 		return VerityInfo{}, fmt.Errorf("verity: %s root hash is %s, want %s. Try: rebuild or re-download the tools image", path, gotRoot, wantRoot)
 	}
 
-	fileSHA, fileSize, err := FileDigest(clean)
-	if err != nil {
-		return VerityInfo{}, err
-	}
 	return VerityInfo{
-		SHA256:     fileSHA,
-		Size:       fileSize,
+		SHA256:     hex.EncodeToString(h.Sum(nil)),
+		Size:       wantTotal,
 		RootHash:   gotRoot,
 		Salt:       ZeroSaltHex,
 		DataBlocks: dataBlocks,
 	}, nil
+}
+
+type countReader struct {
+	r io.Reader
+	n *int64
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	*c.n += int64(n)
+	return n, err //nolint:wrapcheck // preserves io.EOF and underlying stream errors for dmverity reader
 }
 
 // FileDigest returns the lowercase SHA-256 hex digest and exact byte size of path.
@@ -177,16 +200,4 @@ func FileDigest(path string) (string, int64, error) {
 		return "", 0, fmt.Errorf("supply: hash %s: %w", path, err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, nil
-}
-
-func equalBytes(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

@@ -165,6 +165,19 @@ func TestAppendAndVerifyRawVerityAndTamperDetection(t *testing.T) {
 	if _, err := VerifyRawVerity(img, info.DataBlocks, info.RootHash); err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("tampered VerifyRawVerity = %v, want error with Try:", err)
 	}
+
+	// Trailing byte after the Merkle tree must be rejected.
+	withTail, err := os.ReadFile(img2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tailImg := filepath.Join(dir, "tools-tail.erofs")
+	if err := os.WriteFile(tailImg, append(withTail, 0x00), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyRawVerity(tailImg, info.DataBlocks, info.RootHash); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("trailing-byte VerifyRawVerity = %v, want error with Try:", err)
+	}
 }
 
 func TestBuildAndVerifyReleaseManifest(t *testing.T) {
