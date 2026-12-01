@@ -23,7 +23,7 @@ type preparedLayers struct {
 
 func (e *Engine) resolveSessionLayers(
 	ctx context.Context,
-	conn *client.Conn,
+	conn SessionConn,
 	h client.Host,
 	rawSettings client.Settings,
 	req StartSessionRequest,
@@ -41,17 +41,21 @@ func (e *Engine) resolveSessionLayers(
 	return e.prepareSessionLayers(h, rawSettings, req, repoOrigin, effectiveFloor, obs)
 }
 
-func resolveRemoteRepoOrigin(ctx context.Context, conn *client.Conn, dir string, override func(context.Context, *client.Conn, string) string) string {
+func resolveRemoteRepoOrigin(ctx context.Context, conn SessionConn, dir string, override func(context.Context, *client.Conn, string) string) string {
 	if override != nil {
-		return override(ctx, conn, dir)
+		return override(ctx, clientConnOf(conn), dir)
 	}
-	if conn == nil || strings.TrimSpace(dir) == "" {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	caller, ok := connCap[rpcCaller](conn)
+	if !ok {
 		return ""
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var info api.RepoInfo
-	if err := conn.Call(rctx, api.OpRepoInfo, api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
+	if err := caller.Call(rctx, api.OpRepoInfo, api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
 		return ""
 	}
 	return api.NormalizeRepoOrigin(info.Origin)

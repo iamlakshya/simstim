@@ -611,3 +611,83 @@ func TestStartAgentLoginRejectsAgentWithoutLoginCommand(t *testing.T) {
 		t.Fatalf("StartAgentLogin(custom) Try = %q, want %q", ee.Try.FormatCLI(), want)
 	}
 }
+
+type capabilityOnlyConn struct {
+	stubConn
+	features    map[string]bool
+	imagePins   []string
+	repoOrigin  string
+	trustMarked bool
+}
+
+func (c *capabilityOnlyConn) HasFeature(f string) bool { return c.features[f] }
+
+func (c *capabilityOnlyConn) PrepareSessionImage(_ context.Context, _ client.Settings, ref string) (client.ImagePinResult, error) {
+	c.imagePins = append(c.imagePins, ref)
+	return client.ImagePinResult{Ref: ref, Digest: "sha256:0123456789abcdef0123456789abcdef", NewlyPinned: true}, nil
+}
+
+func (c *capabilityOnlyConn) Call(_ context.Context, op string, _ any, out any) error {
+	if op == api.OpRepoInfo {
+		if info, ok := out.(*api.RepoInfo); ok {
+			info.Origin = c.repoOrigin
+		}
+	}
+	return nil
+}
+
+func (c *capabilityOnlyConn) MarkHostTrusted() { c.trustMarked = true }
+
+func TestNarrowCapabilityInterfacesWorkWithoutRawClientConn(t *testing.T) {
+	t.Parallel()
+	eng, _ := newIsolatedEngine(t)
+
+	// 1. sessionImagePreparer runs without exposing *client.Conn.
+	capConn := &capabilityOnlyConn{
+		features:   map[string]bool{"spawn": false},
+		repoOrigin: "https://github.com/acme/repo.git",
+	}
+	args := client.NewArgs{Image: "ghcr.io/acme/dev:latest"}
+	var pinnedStep string
+	if err := prepareSessionImage(context.Background(), capConn, client.Settings{}, api.LevelMicroVM, "", &args, FuncObserver{
+		OnStep: func(s Step) {
+			if s.ID == "session.image_pinned" {
+				pinnedStep = s.Message
+			}
+		},
+	}); err != nil {
+		t.Fatalf("prepareSessionImage via interface: %v", err)
+	}
+	if len(capConn.imagePins) != 1 || !strings.Contains(pinnedStep, "0123456789ab") {
+		t.Fatalf("image preparation skipped on interface conn: pins=%v step=%q", capConn.imagePins, pinnedStep)
+	}
+
+	// 2. rpcCaller resolves remote repo origin without exposing *client.Conn.
+	if got := resolveRemoteRepoOrigin(context.Background(), capConn, "/work/repo", nil); got != "github.com/acme/repo" {
+		t.Fatalf("resolveRemoteRepoOrigin = %q, want github.com/acme/repo", got)
+	}
+
+	// 3. OpenShellSession honours featureChecker.HasFeature("spawn") without *client.Conn.
+	_, err := eng.OpenShellSession(context.Background(), OpenShellRequest{
+		Host:         client.Host{Name: "box"},
+		Conn:         capConn,
+		Target:       client.Session{ID: "aaaa1111", Wall: &api.WallInfo{Level: api.LevelProcess}, Alive: true},
+		New:          true,
+		Settings:     &client.Settings{},
+		SkipRemember: true,
+	}, nil)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "wall_helper_old" {
+		t.Fatalf("OpenShellSession(!spawn) = %v, want wall_helper_old", err)
+	}
+
+	// 4. hostTrustMarker runs via connCap without *client.Conn.
+	if tm, ok := connCap[hostTrustMarker](capConn); !ok {
+		t.Fatal("connCap[hostTrustMarker] failed on capabilityOnlyConn")
+	} else {
+		tm.MarkHostTrusted()
+	}
+	if !capConn.trustMarked {
+		t.Fatal("hostTrustMarker.MarkHostTrusted was not called")
+	}
+}

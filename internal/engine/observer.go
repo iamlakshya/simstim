@@ -2,7 +2,11 @@ package engine
 
 import (
 	"context"
+	"io"
+	"strings"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/client"
 )
 
 // StepState describes the lifecycle state of a typed progress step emitted by
@@ -145,4 +149,77 @@ func (f FuncObserver) Ask(ctx context.Context, q Question) (Answer, error) {
 		return f.OnAsk(ctx, q)
 	}
 	return (NopObserver{}).Ask(ctx, q)
+}
+
+func emitNoteStep(obs Observer, id, noteCode, msg string) {
+	obs.Step(Step{
+		ID:      id,
+		State:   StepWarn,
+		Message: msg,
+		Detail:  map[string]any{"note_code": noteCode},
+	})
+}
+
+func emitWarningStep(obs Observer, id, warningCode string, warn *client.UserError) {
+	if warn == nil {
+		return
+	}
+	obs.Step(Step{
+		ID:      id,
+		State:   StepWarn,
+		Message: warn.Msg,
+		Detail:  map[string]any{"warning_code": warningCode, "try": warn.Hint},
+	})
+}
+
+func emitSayStep(obs Observer, id, msg string) {
+	obs.Step(Step{
+		ID:      id,
+		State:   StepDone,
+		Message: msg,
+		Detail:  map[string]any{"say": true},
+	})
+}
+
+// stepLineWriter adapts an io.Writer (for client progress streams such as
+// PrepareSeeds and UpgradeRuntimeOnUse) into Observer.Step notifications so
+// internal/engine never writes to os.Stderr.
+type stepLineWriter struct {
+	obs    Observer
+	id     string
+	buf    []byte
+	rawSay bool
+}
+
+func newStepLineWriter(obs Observer, id string, rawSay bool) io.Writer {
+	return &stepLineWriter{obs: SafeObserver(obs), id: id, rawSay: rawSay}
+}
+
+func (w *stepLineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		idx := -1
+		for i, b := range w.buf {
+			if b == '\n' {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.buf[:idx]), "\r")
+		w.buf = w.buf[idx+1:]
+		detail := map[string]any{"raw_line": true}
+		if w.rawSay {
+			detail["say"] = true
+		}
+		w.obs.Step(Step{
+			ID:      w.id,
+			State:   StepRunning,
+			Message: line,
+			Detail:  detail,
+		})
+	}
+	return len(p), nil
 }

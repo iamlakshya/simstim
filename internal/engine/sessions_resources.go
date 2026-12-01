@@ -263,15 +263,15 @@ func (e *Engine) startWithResources(
 	if !res.NeedsStaging() {
 		return e.CreateSession(ctx, createReq, obs)
 	}
-	cc := clientConnOf(conn)
-	if cc == nil || !cc.HasFeature(api.FeatureSFTP) || !cc.HasFeature(api.FeatureSeed) {
+	ds, ok := connCap[deferredSessionStarter](conn)
+	if !ok || !ds.HasFeature(api.FeatureSFTP) || !ds.HasFeature(api.FeatureSeed) {
 		return nil, &client.UserError{
 			Msg:  "the helper on " + h.Name + " is too old for --copy and --seed",
 			Hint: brand.Name + " host add " + safeHostHintArg(h.Name) + " (updates the helper)",
 			Code: "helper_old",
 		}
 	}
-	if err := cc.RequireSSHKeysContext(e.clientCtx(ctx), a); err != nil {
+	if err := ds.RequireSSHKeysContext(e.clientCtx(ctx), a); err != nil {
 		return nil, err
 	}
 	secrets, secretBinds, exposedSecrets, sshKeys := a.Secrets, a.SecretBinds, a.ExposedSecrets, a.SSHKeys
@@ -309,7 +309,7 @@ func (e *Engine) startWithResources(
 	cleanupDeferred := func(origErr error) error {
 		cctx, cancel := context.WithTimeout(e.clientCtx(context.WithoutCancel(ctx)), 15*time.Second)
 		defer cancel()
-		if _, derr := cc.Delete(cctx, s.ID); derr != nil {
+		if _, derr := ds.Delete(cctx, s.ID); derr != nil {
 			addr := sessionAddress(h.Name, s.ID)
 			emitNoteStep(obs, "session.deferred_cleanup_failed", "deferred_cleanup_failed",
 				fmt.Sprintf("Could not remove staged session %s after start failure: %v.", addr, derr))
@@ -324,7 +324,7 @@ func (e *Engine) startWithResources(
 	}
 	sctx, scancel := context.WithTimeout(e.clientCtx(ctx), 10*time.Minute)
 	defer scancel()
-	started, err := cc.StartDeferred(sctx, api.SessionStartArgs{
+	started, err := ds.StartDeferred(sctx, api.SessionStartArgs{
 		ID:             s.ID,
 		CopyFiles:      copyFiles,
 		Seeds:          seedSpecs,

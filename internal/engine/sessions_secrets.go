@@ -339,10 +339,6 @@ func mergeExcludedMap(dst, src map[string]bool) map[string]bool {
 	return dst
 }
 
-type hostTrustMarker interface {
-	MarkHostTrusted()
-}
-
 func (e *Engine) ensureSecretGrant(
 	ctx context.Context,
 	settings client.Settings,
@@ -417,10 +413,8 @@ func (e *Engine) markHostTrustedAfterPrompt(ctx context.Context, h *client.Host,
 		emitSayStep(obs, "host.trust_changed", cur.Name+": trusted false → true.")
 	}
 	*h = cur
-	if tm, ok := conn.(hostTrustMarker); ok {
+	if tm, ok := connCap[hostTrustMarker](conn); ok {
 		tm.MarkHostTrusted()
-	} else if cc := clientConnOf(conn); cc != nil {
-		cc.MarkHostTrusted()
 	}
 	return nil
 }

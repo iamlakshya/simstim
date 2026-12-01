@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -119,7 +121,7 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 		}
 		wallPlan = plan
 	}
-	return e.finalizeFullStart(ctx, prepCtx, prep, conn, cc, settings, rawSettings, wallPlan, earlyRepoOrigin, obs)
+	return e.finalizeFullStart(ctx, prepCtx, prep, conn, settings, rawSettings, wallPlan, earlyRepoOrigin, obs)
 }
 
 func (e *Engine) resolveAskedWall(prep *PreparedSessionStart, rawSettings client.Settings) (string, error) {
@@ -180,14 +182,13 @@ func (e *Engine) finalizeFullStart(
 	ctx, dctx context.Context,
 	prep *PreparedSessionStart,
 	conn SessionConn,
-	cc *client.Conn,
 	settings, rawSettings client.Settings,
 	wallPlan client.WallPlan,
 	earlyRepoOrigin string,
 	obs Observer,
 ) error {
 	req := prep.Req
-	layerPrep, err := e.resolveSessionLayers(dctx, cc, prep.Host, rawSettings, req, prep.Resources, wallPlan.Floor, obs)
+	layerPrep, err := e.resolveSessionLayers(dctx, conn, prep.Host, rawSettings, req, prep.Resources, wallPlan.Floor, obs)
 	if err != nil {
 		return err
 	}
@@ -202,7 +203,7 @@ func (e *Engine) finalizeFullStart(
 	a := buildNewArgsForStart(req, settings, wallPlan, sshKeyNames, values, secretBinds)
 	applyMergedPolicyToNewArgs(&a, layerPrep)
 	if !req.SkipImagePrepare {
-		if err := prepareSessionImage(e.clientCtx(ctx), cc, settings, wallPlan.Level, req.In, &a, obs); err != nil {
+		if err := prepareSessionImage(e.clientCtx(ctx), conn, settings, wallPlan.Level, req.In, &a, obs); err != nil {
 			return err
 		}
 	}
@@ -222,6 +223,35 @@ func (e *Engine) finalizeFullStart(
 	}
 	prep.Args, prep.WallPlan, prep.Layers = a, wallPlan, layerPrep
 	return nil
+}
+
+func prepareSessionImage(ctx context.Context, conn SessionConn, settings client.Settings, wallLevel, inSession string, a *client.NewArgs, obs Observer) error {
+	if inSession != "" || wallLevel == "" || wallLevel == api.LevelNone || wallLevel == "plain" || strings.TrimSpace(a.Image) == "" {
+		return nil
+	}
+	preparer, ok := connCap[sessionImagePreparer](conn)
+	if !ok {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	pin, err := preparer.PrepareSessionImage(pctx, settings, a.Image)
+	if err != nil {
+		return err
+	}
+	if pin.NewlyPinned {
+		emitSayStep(obs, "session.image_pinned", fmt.Sprintf("Pinned %s to %s.", pin.Ref, shortDigest(pin.Digest)))
+	}
+	pin.ApplyToNewArgs(a)
+	return nil
+}
+
+func shortDigest(digest string) string {
+	d := strings.TrimPrefix(digest, "sha256:")
+	if len(d) > 12 {
+		return d[:12]
+	}
+	return d
 }
 
 func (e *Engine) ensureStartConn(ctx context.Context, h client.Host, req StartSessionRequest) (SessionConn, bool, error) {

@@ -58,18 +58,6 @@ func (e *Engine) openSession(ctx context.Context, rawRef string, allowWake bool)
 	}
 }
 
-func requireSessionLister(conn SessionConn) (sessionLister, error) {
-	if lister, ok := conn.(sessionLister); ok {
-		return lister, nil
-	}
-	return nil, &Error{
-		Code:    "unsupported",
-		Kind:    client.KindFailed,
-		Message: "host connection does not support listing sessions",
-		Try:     Try{Text: "Run against a live host helper connection."},
-	}
-}
-
 func (e *Engine) openSessionOnHost(ctx context.Context, hostName, sessRef string, allowWake bool) (openedSession, error) {
 	h, err := e.store.FindHost(hostName)
 	if err != nil {
@@ -329,7 +317,7 @@ func findSessionInList(list []client.Session, ref, host string) (client.Session,
 }
 
 func hasFeature(conn SessionConn, feature string) bool {
-	if fc, ok := conn.(featureChecker); ok {
+	if fc, ok := connCap[featureChecker](conn); ok {
 		return fc.HasFeature(feature)
 	}
 	return true

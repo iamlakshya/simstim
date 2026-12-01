@@ -169,7 +169,7 @@ func (e *Engine) StartAgentInstall(ctx context.Context, req AgentInstallRequest,
 		defer conn.Close()
 	}
 
-	checker, ok := conn.(agentChecker)
+	checker, ok := connCap[agentChecker](conn)
 	if !ok {
 		return nil, &Error{
 			Code:    "protocol",
@@ -253,7 +253,7 @@ func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs
 		defer conn.Close()
 	}
 
-	checker, ok := conn.(agentChecker)
+	checker, ok := connCap[agentChecker](conn)
 	if !ok {
 		return nil, &Error{
 			Code:    "protocol",
@@ -269,7 +269,7 @@ func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs
 	if err := checkAgentLoginReady(req.Host, req.Agent, checks); err != nil {
 		return nil, err
 	}
-	lister, ok := conn.(sessionLister)
+	lister, ok := connCap[sessionLister](conn)
 	if !ok {
 		return nil, &Error{
 			Code:    "protocol",

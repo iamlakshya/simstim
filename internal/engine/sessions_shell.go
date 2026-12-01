@@ -56,7 +56,7 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, obs
 		return e.openUnwalledShell(ctx, req, settings)
 	}
 	if !req.New {
-		if lister, ok := req.Conn.(sessionLister); ok {
+		if lister, ok := connCap[sessionLister](req.Conn); ok {
 			list, err := lister.Sessions(ctx)
 			if err != nil {
 				return nil, err
@@ -69,7 +69,7 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, obs
 			}
 		}
 	}
-	if cc := clientConnOf(req.Conn); cc != nil && !cc.HasFeature("spawn") {
+	if fc, ok := connCap[featureChecker](req.Conn); ok && !fc.HasFeature("spawn") {
 		if !api.IsWalled(req.Target.Wall) {
 			return e.openUnwalledShell(ctx, req, settings)
 		}

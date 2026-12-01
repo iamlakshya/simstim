@@ -21,6 +21,7 @@ type fakeSessionConn struct {
 	onNew       func(call int, a client.NewArgs) (*client.Session, error)
 	closed      bool
 	hasSandbox  bool
+	noSpawn     bool
 	capProbeErr error
 }
 
@@ -55,6 +56,9 @@ func (f *fakeSessionConn) AgentChecks(context.Context) ([]api.AgentCheck, error)
 }
 
 func (f *fakeSessionConn) HasFeature(feat string) bool {
+	if feat == "spawn" {
+		return !f.noSpawn
+	}
 	return feat == "sandbox" && f.hasSandbox
 }
 
