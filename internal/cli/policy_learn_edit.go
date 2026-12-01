@@ -153,21 +153,31 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 			Layer:  chosen.label(),
 		})
 	}
-	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
+	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
-		return printJSONCmd(cmd, schema.PolicyLearnResult{
+		if pushErr != nil {
+			return policyPushError(pushErr, pushRes.Failed)
+		}
+		if err := printJSONCmd(cmd, schema.PolicyLearnResult{
 			V:         schema.Version,
 			Session:   sessAddr,
 			Layer:     chosen.label(),
 			Proposals: mapLearnedRules(proposals),
 			Written:   written,
 			Updated:   mapPolicyPushUpdates(pushRes.Updated),
+			Failed:    mapPolicyPushFailures(pushRes.Failed),
 			Unreached: pushRes.Unreached,
-		})
+		}); err != nil {
+			return err
+		}
+		if len(pushRes.Failed) > 0 {
+			return silentError{code: 1}
+		}
+		return nil
 	}
 	say(cmd, "Wrote %d %s to %s (config.toml).\n", len(written), pluralWord(len(written), "rule", "rules"), shown(chosen.label()))
 	reportPolicyPushResult(cmd, pushRes)
-	return nil
+	return policyPushError(pushErr, pushRes.Failed)
 }
 
 func resolveLearnLayer(ctx context.Context, repo, profile string, all bool) (resolvedLayer, bool, error) {

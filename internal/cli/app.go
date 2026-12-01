@@ -130,6 +130,10 @@ func providersOf(cmd *cobra.Command) []provider.Provider {
 	return appFrom(cmd).engine.Providers()
 }
 
+func storeOf(cmd *cobra.Command) *client.Store {
+	return appFrom(cmd).engine.Store()
+}
+
 func localHooksFor(cmd *cobra.Command) localSessionHooks {
 	return mergeLocalHooks(appFrom(cmd).hooks, activeLocalHooks)
 }

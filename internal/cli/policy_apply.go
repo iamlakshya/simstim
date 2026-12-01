@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
+
+const maxHostFanout = 12
 
 func policyApplyCmd() *cobra.Command {
 	var dryRun, yes, asJSON bool
@@ -95,16 +98,22 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 		return err
 	}
 	if asJSON {
-		return printJSONCmd(cmd, schema.PolicyApplyResult{
+		if err := printJSONCmd(cmd, schema.PolicyApplyResult{
 			V:         schema.Version,
 			Changes:   mapPolicyDiffs(diffs),
 			Updated:   mapPolicyPushUpdates(pushRes.Updated),
 			Failed:    mapPolicyPushFailures(pushRes.Failed),
 			Unreached: pushRes.Unreached,
-		})
+		}); err != nil {
+			return err
+		}
+		if len(pushRes.Failed) > 0 {
+			return silentError{code: 1}
+		}
+		return nil
 	}
 	reportPolicyPushResult(cmd, pushRes)
-	return nil
+	return policyPushError(nil, pushRes.Failed)
 }
 
 type hostPolicyDiffs struct {
@@ -115,11 +124,19 @@ type hostPolicyDiffs struct {
 
 func collectPolicyApplyDiffs(ctx context.Context, hosts []client.Host, rawSettings client.Settings) ([]client.SessionPolicyDiff, []string) {
 	outs := make([]hostPolicyDiffs, len(hosts))
+	sem := make(chan struct{}, maxHostFanout)
 	var wg sync.WaitGroup
 	for i, h := range hosts {
 		wg.Add(1)
 		go func(idx int, host client.Host) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outs[idx] = hostPolicyDiffs{host: host.Name, unreached: true}
+				return
+			}
 			outs[idx] = collectOneHostPolicyDiffs(ctx, host, rawSettings)
 		}(i, h)
 	}
@@ -128,11 +145,10 @@ func collectPolicyApplyDiffs(ctx context.Context, hosts []client.Host, rawSettin
 	var diffs []client.SessionPolicyDiff
 	var unreached []string
 	for _, o := range outs {
+		diffs = append(diffs, o.diffs...)
 		if o.unreached {
 			unreached = append(unreached, o.host)
-			continue
 		}
-		diffs = append(diffs, o.diffs...)
 	}
 	sort.Strings(unreached)
 	sort.Slice(diffs, func(i, j int) bool {
@@ -160,22 +176,42 @@ func collectOneHostPolicyDiffs(ctx context.Context, host client.Host, rawSetting
 		return out
 	}
 	for _, sess := range list {
-		if !client.SessionPolicyDrifted(rawSettings, &host, sess) {
+		if !client.IsRunningWalledPrimary(sess) || sess.LayersHash == "" {
 			continue
 		}
-		localLayers, _, _, lerr := client.SessionConfigLayers(rawSettings, &host, sess)
+		localLayers, _, localHash, lerr := client.SessionConfigLayers(rawSettings, &host, sess)
 		if lerr != nil {
+			out.diffs = append(out.diffs, client.SessionPolicyDiff{
+				Host:       host.Name,
+				SessionID:  sess.ID,
+				Session:    sess.Name,
+				MergeError: lerr.Error(),
+			})
 			continue
 		}
-		var liveLayers []api.Layer
-		if conn.HasFeature(api.FeaturePolicy) {
-			if snap, serr := conn.PolicyList(hctx, sess.ID); serr == nil {
-				liveLayers = snap.Layers
-			}
+		if localHash == "" || localHash == sess.LayersHash {
+			continue
 		}
-		out.diffs = append(out.diffs, client.DiffSessionLayers(host.Name, sess, localLayers, liveLayers))
+		if !conn.HasFeature(api.FeaturePolicy) {
+			out.unreached = true
+			return out
+		}
+		snap, serr := conn.PolicyList(hctx, sess.ID)
+		if serr != nil {
+			if isPolicySessionGoneErr(serr) {
+				continue
+			}
+			out.unreached = true
+			return out
+		}
+		out.diffs = append(out.diffs, client.DiffSessionLayers(host.Name, sess, localLayers, snap.Layers))
 	}
 	return out
+}
+
+func isPolicySessionGoneErr(err error) bool {
+	var ue *client.UserError
+	return errors.As(err, &ue) && (ue.Code == "not_found" || ue.Code == "session_gone")
 }
 
 func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff) {
@@ -241,16 +277,37 @@ func reportPolicyPushResult(cmd *cobra.Command, res client.PolicyPushResult) {
 	}
 }
 
-func pushPolicyAfterFileEdit(ctx context.Context, scope client.PolicyScope) client.PolicyPushResult {
-	hosts, err := client.LoadHosts()
-	if err != nil || len(hosts) == 0 {
-		return client.PolicyPushResult{}
-	}
-	res, err := client.PushPolicyToHosts(ctx, hosts, scope, false)
+func pushPolicyAfterFileEdit(ctx context.Context, st *client.Store, scope client.PolicyScope) (client.PolicyPushResult, error) {
+	hosts, err := st.LoadHosts()
 	if err != nil {
-		return client.PolicyPushResult{}
+		return client.PolicyPushResult{}, err
 	}
-	return res
+	if len(hosts) == 0 {
+		return client.PolicyPushResult{}, nil
+	}
+	return client.PushPolicyToHosts(ctx, hosts, scope, false)
+}
+
+func policyPushError(pushErr error, failed []client.PolicyPushFailure) error {
+	if pushErr != nil {
+		var ue *client.UserError
+		if errors.As(pushErr, &ue) {
+			return pushErr
+		}
+		return &client.UserError{
+			Msg:  "saved the policy change, but live update failed: " + pushErr.Error(),
+			Hint: brand.Name + " policy apply",
+			Code: "policy_push_failed",
+		}
+	}
+	if len(failed) > 0 {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("live policy update failed for %d %s", len(failed), plural(len(failed), "sandbox", "sandboxes")),
+			Hint: brand.Name + " policy apply",
+			Code: "policy_push_failed",
+		}
+	}
+	return nil
 }
 
 func policyLockdownCmd() *cobra.Command {
@@ -370,69 +427,6 @@ func confirmLockdownOff(cmd *cobra.Command, confirm string) error {
 	return nil
 }
 
-func runHostPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, target string, allowIDN, dryRun, asJSON bool) error {
-	if !dryRun {
-		unlock, err := client.LockPolicy(cmd.Context())
-		if err != nil {
-			return err
-		}
-		defer unlock()
-	}
-	ruleID, canon, _, err := client.AddHostPolicyRule(cmd.Context(), chosen.name, action, door, target, allowIDN, dryRun)
-	if err != nil {
-		return err
-	}
-	rule := api.PolicyRule{
-		ID:     ruleID,
-		Action: action,
-		Door:   door,
-		Target: canon,
-		Layer:  chosen.label(),
-	}
-	if dryRun {
-		if asJSON {
-			return printJSONCmd(cmd, schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
-		}
-		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, canon, nil)), ruleID, shown(chosen.label()))
-		return nil
-	}
-	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: "host", Name: chosen.name})
-	if asJSON {
-		return printJSONCmd(cmd, schema.PolicyRuleResult{
-			V:         schema.Version,
-			Rule:      mapPolicyRule(rule),
-			When:      policyDoorWhen(door),
-			Updated:   mapPolicyPushUpdates(pushRes.Updated),
-			Unreached: pushRes.Unreached,
-		})
-	}
-	verb := "Allowed"
-	if action == "deny" {
-		verb = "Denied"
-	}
-	say(cmd, "%s %s (%s) in %s (hosts.toml).\n", verb, shown(canon), ruleID, shown(chosen.label()))
-	reportPolicyPushResult(cmd, pushRes)
-	return nil
-}
-
-func formatDoorTarget(door, target string, tools []string) string {
-	out := target
-	if door != "" && door != api.DefaultPolicyDoor {
-		out = door + " " + target
-	}
-	if len(tools) > 0 {
-		out += " [tools: " + strings.Join(tools, ",") + "]"
-	}
-	return out
-}
-
-func policyDoorWhen(door string) string {
-	if door == "" || door == api.DefaultPolicyDoor || door == string(api.DoorPush) || door == string(api.DoorPort) {
-		return "now"
-	}
-	return "next_start"
-}
-
 func drainPolicyOnContact(ctx context.Context, h client.Host, conn *client.Conn) {
 	_, _ = client.DrainPendingPolicyForHost(ctx, h, conn, nil)
 }
@@ -462,7 +456,13 @@ func finishPolicyApplyNoDiffs(cmd *cobra.Command, dryRun, yes, asJSON bool, unre
 			return cancelled()
 		}
 	}
-	_ = client.MarkPolicyPending(unreached, true, nil)
+	if err := storeOf(cmd).MarkPolicyPending(cmd.Context(), unreached, true, nil); err != nil {
+		return &client.UserError{
+			Msg:  "could not queue policy changes for unreachable hosts: " + err.Error(),
+			Hint: fmt.Sprintf("Check permissions on %s, then run %s policy apply again.", storeOf(cmd).StateDir(), brand.Name),
+			Code: "policy_pending_failed",
+		}
+	}
 	if asJSON {
 		return printJSONCmd(cmd, schema.PolicyApplyResult{V: schema.Version, Changes: []schema.PolicyDiff{}, Unreached: unreached})
 	}

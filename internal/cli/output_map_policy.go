@@ -156,6 +156,7 @@ func mapPolicyDiffs(in []client.SessionPolicyDiff) []schema.PolicyDiff {
 			ChangedLayers: slices.Clone(d.ChangedLayers),
 			LiveChanges:   slices.Clone(d.LiveChanges),
 			NextStart:     slices.Clone(d.NextStart),
+			MergeError:    d.MergeError,
 		}
 	}
 	return out

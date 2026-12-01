@@ -327,20 +327,30 @@ func runPolicyRmHost(cmd *cobra.Command, chosen resolvedLayer, target string, dr
 		say(cmd, "Would remove %s from %s (hosts.toml). No files written.\n", shown(removed), shown(chosen.label()))
 		return nil
 	}
-	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: "host", Name: chosen.name})
+	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: "host", Name: chosen.name})
 	if asJSON {
-		return printJSONCmd(cmd, schema.PolicyRemoveResult{
+		if pushErr != nil {
+			return policyPushError(pushErr, pushRes.Failed)
+		}
+		if err := printJSONCmd(cmd, schema.PolicyRemoveResult{
 			V:         schema.Version,
 			Removed:   removed,
 			Layer:     chosen.label(),
 			When:      "now",
 			Updated:   mapPolicyPushUpdates(pushRes.Updated),
+			Failed:    mapPolicyPushFailures(pushRes.Failed),
 			Unreached: pushRes.Unreached,
-		})
+		}); err != nil {
+			return err
+		}
+		if len(pushRes.Failed) > 0 {
+			return silentError{code: 1}
+		}
+		return nil
 	}
 	say(cmd, "Removed %s from %s (hosts.toml).\n", shown(removed), shown(chosen.label()))
 	reportPolicyPushResult(cmd, pushRes)
-	return nil
+	return policyPushError(pushErr, pushRes.Failed)
 }
 
 func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {
@@ -360,20 +370,30 @@ func runPolicyRmConfig(cmd *cobra.Command, chosen resolvedLayer, target string, 
 	if err != nil {
 		return err
 	}
-	pushRes := pushPolicyAfterFileEdit(cmd.Context(), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
+	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	if asJSON {
-		return printJSONCmd(cmd, schema.PolicyRemoveResult{
+		if pushErr != nil {
+			return policyPushError(pushErr, pushRes.Failed)
+		}
+		if err := printJSONCmd(cmd, schema.PolicyRemoveResult{
 			V:         schema.Version,
 			Removed:   removed,
 			Layer:     chosen.label(),
 			When:      "now",
 			Updated:   mapPolicyPushUpdates(pushRes.Updated),
+			Failed:    mapPolicyPushFailures(pushRes.Failed),
 			Unreached: pushRes.Unreached,
-		})
+		}); err != nil {
+			return err
+		}
+		if len(pushRes.Failed) > 0 {
+			return silentError{code: 1}
+		}
+		return nil
 	}
 	say(cmd, "Removed %s from %s (config.toml).\n", shown(removed), shown(chosen.label()))
 	reportPolicyPushResult(cmd, pushRes)
-	return nil
+	return policyPushError(pushErr, pushRes.Failed)
 }
 
 func policyRefuseCmd() *cobra.Command {

@@ -45,9 +45,11 @@ type liveTestSandbox struct {
 }
 
 type liveTestHost struct {
-	name     string
-	blocked  atomic.Bool
-	lockdown atomic.Bool
+	name           string
+	blocked        atomic.Bool
+	lockdown       atomic.Bool
+	failReplace    atomic.Bool
+	failPolicyList atomic.Bool
 
 	mu         sync.Mutex
 	sandboxes  map[string]*liveTestSandbox
@@ -260,6 +262,9 @@ func (h *liveTestHost) handleReq(req proto.Request) proto.Response {
 		return okResp(list)
 
 	case api.OpPolicyLs:
+		if h.failPolicyList.Load() {
+			return errResp(&proto.Error{Code: "holder_error", Message: "policy list failed by test"})
+		}
 		var a api.PolicyListArgs
 		_ = json.Unmarshal(req.Args, &a)
 		sb := h.getSandbox(a.ID)
@@ -301,6 +306,9 @@ func (h *liveTestHost) handleReq(req proto.Request) proto.Response {
 		h.replaceOps++
 		sb := h.sandboxes[a.ID]
 		h.mu.Unlock()
+		if h.failReplace.Load() {
+			return errResp(&proto.Error{Code: "replace_failed", Message: "replace failed by test"})
+		}
 		if sb == nil {
 			return errResp(&proto.Error{Code: "not_found", Message: "no session " + a.ID})
 		}
@@ -823,4 +831,110 @@ func TestPolicyApplyDryRunAndUnconfirmedDoNotWritePending(t *testing.T) {
 	if pf := client.LoadPolicyPending(); !pf.Hosts["box-offline"].Layers {
 		t.Fatalf("confirmed policy apply -y did not queue box-offline: %+v", pf.Hosts)
 	}
+}
+
+func TestPolicyPushFailurePendingErrorAndPolicyListError(t *testing.T) {
+	t.Run("live push failure reported in JSON and exits non-zero", func(t *testing.T) {
+		h1 := newLiveTestHost("box")
+		h1.failReplace.Store(true)
+		registerMultiLiveHosts(t, h1)
+		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n", "")
+		s, err := client.LoadSettingsRawStrict()
+		if err != nil {
+			t.Fatal(err)
+		}
+		layers, _, _, err := client.BuildConfigLayers(s, &client.Host{Name: "box"}, "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h1.addSandbox(t, "f2a3", "app", layers, 0)
+
+		out, errOut, code := mainRun(t, "policy", "allow", "fail-push.example.com", "--all", "--json")
+		if code == 0 {
+			t.Fatalf("policy allow --all --json with failing replace exited 0: out=%q err=%q", out, errOut)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("unmarshal JSON %q: %v", out, err)
+		}
+		failed, _ := doc["failed"].([]any)
+		if len(failed) != 1 {
+			t.Fatalf("expected 1 failed sandbox in JSON, got %+v", doc)
+		}
+
+		// Text mode also exits non-zero and reports the failure.
+		_, errOut, code = mainRun(t, "policy", "deny", "fail-text.example.com", "--all")
+		if code == 0 || !strings.Contains(errOut, "replace failed by test") {
+			t.Fatalf("policy deny --all text mode: code=%d err=%q", code, errOut)
+		}
+
+		// policy apply -y --json also exits non-zero when replace fails.
+		out, errOut, code = mainRun(t, "policy", "apply", "-y", "--json")
+		if code == 0 {
+			t.Fatalf("policy apply -y --json with failing replace exited 0: out=%q err=%q", out, errOut)
+		}
+		var applyDoc map[string]any
+		if err := json.Unmarshal([]byte(out), &applyDoc); err != nil {
+			t.Fatalf("unmarshal apply JSON %q: %v", out, err)
+		}
+		if af, _ := applyDoc["failed"].([]any); len(af) != 1 {
+			t.Fatalf("expected 1 failed sandbox in policy apply JSON, got %+v", applyDoc)
+		}
+	})
+
+	t.Run("pending-file persistence error fails closed", func(t *testing.T) {
+		hDown := newLiveTestHost("box-offline")
+		hDown.blocked.Store(true)
+		registerMultiLiveHosts(t, hDown)
+		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n", "")
+		// Block policy-pending.json by creating a directory at its path.
+		if err := os.MkdirAll(client.PolicyPendingPath(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// policy allow --all must not swallow PushPolicyToHosts pending-write error.
+		_, errOut, code := mainRun(t, "policy", "allow", "pending-err.example.com", "--all")
+		if code == 0 {
+			t.Fatalf("policy allow --all succeeded despite EISDIR pending file: err=%q", errOut)
+		}
+
+		// policy apply -y with no reachable diffs must fail closed when MarkPolicyPending fails.
+		_, errOut, code = mainRun(t, "policy", "apply", "-y")
+		if code == 0 || strings.Contains(errOut, "will apply at next contact") {
+			t.Fatalf("policy apply -y did not fail closed on pending-file error: code=%d err=%q", code, errOut)
+		}
+	})
+
+	t.Run("PolicyList error marks host unreached instead of fabricating diff", func(t *testing.T) {
+		h1 := newLiveTestHost("box")
+		h1.failPolicyList.Store(true)
+		registerMultiLiveHosts(t, h1)
+		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n", "")
+		s, err := client.LoadSettingsRawStrict()
+		if err != nil {
+			t.Fatal(err)
+		}
+		layers, _, _, err := client.BuildConfigLayers(s, &client.Host{Name: "box"}, "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h1.addSandbox(t, "p2k3", "app", layers, 0)
+		// Cause drift in config.toml so collectOneHostPolicyDiffs queries PolicyList.
+		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n[network]\nallow = [\"drifted.example.com\"]\n", "")
+
+		out, errOut, code := mainRun(t, "policy", "apply", "--dry-run", "--json")
+		if code != 0 || errOut != "" {
+			t.Fatalf("policy apply --dry-run --json: code=%d out=%q err=%q", code, out, errOut)
+		}
+		var doc struct {
+			Changes   []map[string]any `json:"changes"`
+			Unreached []string         `json:"unreached"`
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("unmarshal JSON %q: %v", out, err)
+		}
+		if len(doc.Changes) != 0 || !slices.Equal(doc.Unreached, []string{"box"}) {
+			t.Fatalf("PolicyList error fabricated diffs: changes=%+v unreached=%v", doc.Changes, doc.Unreached)
+		}
+	})
 }
