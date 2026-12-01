@@ -1,6 +1,7 @@
 package microvm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -11,6 +12,18 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/wall"
 )
+
+// WaitPoll waits for d or returns ctx.Err() immediately if ctx ends first.
+func WaitPoll(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
 
 const (
 	// MaxVMMStderrBytes caps retained VMM stderr per spec 20.3 (64 KiB).

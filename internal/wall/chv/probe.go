@@ -169,13 +169,18 @@ func kernelOlderThan68(release string) bool {
 
 func parseCHVVersion(out string) string {
 	fields := strings.Fields(out)
+	var cand string
 	for i, f := range fields {
 		if strings.EqualFold(f, "cloud-hypervisor") && i+1 < len(fields) {
-			return strings.TrimPrefix(fields[i+1], "v")
+			cand = strings.TrimPrefix(fields[i+1], "v")
+			break
 		}
 	}
-	if len(fields) == 1 {
-		return strings.TrimPrefix(fields[0], "v")
+	if cand == "" && len(fields) == 1 {
+		cand = strings.TrimPrefix(fields[0], "v")
 	}
-	return ""
+	if _, _, ok := api.ParseKernelMajorMinor(cand); !ok {
+		return ""
+	}
+	return cand
 }

@@ -217,11 +217,13 @@ func TestProbeP37ArtefactStoreDigestVirtAndLimaARM64(t *testing.T) {
 		if pErr.OK || !strings.Contains(pErr.Reason, "--version") {
 			t.Fatalf("probe on --version error = %+v, want failure", pErr)
 		}
-		pGarbage := ProbeWith(ctx, baseDeps(func(context.Context, string, ...string) ([]byte, error) {
-			return []byte("not a valid banner output\n"), nil
-		}))
-		if pGarbage.OK || !strings.Contains(pGarbage.Reason, "--version") {
-			t.Fatalf("probe on garbage --version = %+v, want failure", pGarbage)
+		for _, garbage := range []string{"not a valid banner output\n", "oops\n", "cloud-hypervisor oops\n"} {
+			pGarbage := ProbeWith(ctx, baseDeps(func(context.Context, string, ...string) ([]byte, error) {
+				return []byte(garbage), nil
+			}))
+			if pGarbage.OK || !strings.Contains(pGarbage.Reason, "--version") {
+				t.Fatalf("probe on garbage --version %q = %+v, want failure", garbage, pGarbage)
+			}
 		}
 	})
 }

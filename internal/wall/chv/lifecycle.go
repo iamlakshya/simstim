@@ -63,16 +63,22 @@ func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 	}
 	_ = PowerButton(ctx, o.chRemotePath, o.apiSocket)
 	deadline := time.Now().Add(grace)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	for {
+		running, err := o.checkRunning(ctx)
+		if err != nil {
+			return err
 		}
-		if !o.running(ctx) {
+		if !running {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return o.killCtx(ctx)
+		}
+		if err := microvm.WaitPoll(ctx, min(rem, 100*time.Millisecond)); err != nil {
+			return err
+		}
 	}
-	return o.killCtx(ctx)
 }
 
 // Kill asks Cloud Hypervisor to exit immediately via ch-remote shutdown-vmm
@@ -87,22 +93,30 @@ func (o *OpenedSandbox) killCtx(parent context.Context) error {
 	if err := ShutdownVMM(ctx, o.chRemotePath, o.apiSocket); err != nil {
 		return err
 	}
-	for o.running(ctx) {
-		if err := ctx.Err(); err != nil {
+	for {
+		running, err := o.checkRunning(ctx)
+		if err != nil {
 			return fmt.Errorf("microvm %s still running after ch-remote shutdown-vmm: %w. Try: stop the session supervisor or terminate the VMM process", o.id, err)
 		}
-		time.Sleep(100 * time.Millisecond)
+		if !running {
+			return nil
+		}
+		if err := microvm.WaitPoll(ctx, 100*time.Millisecond); err != nil {
+			return fmt.Errorf("microvm %s still running after ch-remote shutdown-vmm: %w. Try: stop the session supervisor or terminate the VMM process", o.id, err)
+		}
 	}
-	return nil
 }
 
 // Wait polls until the opened microvm's API socket stops answering.
 func (o *OpenedSandbox) Wait() wall.Exit {
 	ctx := context.Background()
-	for o.running(ctx) {
+	for {
+		running, err := o.checkRunning(ctx)
+		if err != nil || !running {
+			return wall.Exit{}
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return wall.Exit{}
 }
 
 // Destroy removes the microvm's temporary VMM and vsock sockets while leaving
@@ -123,12 +137,20 @@ func (o *OpenedSandbox) Destroy() error {
 // Abilities reports optional capabilities of an opened microvm handle.
 func (o *OpenedSandbox) Abilities() wall.Abilities { return wall.Abilities{} }
 
-func (o *OpenedSandbox) running(ctx context.Context) bool {
+func (o *OpenedSandbox) checkRunning(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
 	if _, err := os.Stat(o.apiSocket); err != nil {
-		return false
+		return false, nil //nolint:nilerr // missing VMM socket means microvm is no longer running
 	}
 	tctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	_, err := Info(tctx, o.chRemotePath, o.apiSocket)
-	return err == nil
+	if _, err := Info(tctx, o.chRemotePath, o.apiSocket); err == nil {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	return false, nil
 }

@@ -3,6 +3,7 @@ package chv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -207,6 +208,96 @@ exit 1
 	calls, _ := os.ReadFile(logPath)
 	if !strings.Contains(string(calls), " shutdown-vmm") {
 		t.Fatalf("expected OpenedSandbox.Kill to invoke shutdown-vmm, log:\n%s", calls)
+	}
+}
+
+func TestOpenedSandboxStopAndKillErrorOnCancelOrSurvivingVMM(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake ch-remote requires unix")
+	}
+	tmp := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "run"))
+	if err := os.MkdirAll(filepath.Join(tmp, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rp := DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.Kernel} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Fake ch-remote where shutdown-vmm and power-button exit 0 without stopping
+	// the VMM, so info continues answering Running.
+	slowFlag := filepath.Join(tmp, "slow-info")
+	fakeRemote := `#!/bin/sh
+cmd=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --api-socket) shift 2;;
+    *) cmd="$1"; shift;;
+  esac
+done
+case "$cmd" in
+  info)
+    if [ -e ` + slowFlag + ` ]; then
+      sleep 1
+    fi
+    echo '{"state":"Running"}'
+    exit 0
+    ;;
+  shutdown-vmm|power-button)
+    exit 0
+    ;;
+esac
+exit 1
+`
+	if err := os.WriteFile(rp.CHRemote, []byte(fakeRemote), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	id := "survive1"
+	apiSock := paths.VMMSocket(id)
+	if err := os.MkdirAll(filepath.Dir(apiSock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(apiSock, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sb, err := (Driver{}).Open(context.Background(), paths.SessionDir(id))
+	if err != nil {
+		t.Fatalf("Driver.Open: %v", err)
+	}
+	opened, ok := sb.(*OpenedSandbox)
+	if !ok {
+		t.Fatalf("Driver.Open returned %T, want *OpenedSandbox", sb)
+	}
+
+	// 1. killCtx must error (not return nil) when shutdown-vmm exits 0 but info keeps answering past deadline.
+	tctx, tcancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer tcancel()
+	err = opened.killCtx(tctx)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "still running after ch-remote shutdown-vmm") {
+		t.Fatalf("killCtx on surviving VMM = %v, want still-running DeadlineExceeded error", err)
+	}
+
+	// 2. Stop must return context.Canceled (not nil) when ctx cancels while info is in flight.
+	if err := os.WriteFile(slowFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cctx, ccancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		ccancel()
+	}()
+	err = opened.Stop(cctx, 2*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Stop cancelled while VMM running = %v, want context.Canceled", err)
 	}
 }
 

@@ -443,11 +443,19 @@ func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var slowInfo atomic.Bool
 	srv := &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/":
+				if slowInfo.Load() {
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(time.Second):
+					}
+				}
 				_, _ = io.WriteString(w, `{"id":"fcopen1","state":"Running","vmm_version":"1.18.0"}`)
 			case r.Method == http.MethodPut && r.URL.Path == "/actions":
 				// Acknowledge Ctrl+Alt+Del without actually exiting so Stop hits grace expiry.
@@ -467,6 +475,24 @@ func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
 	}
 	if err := sb.Stop(ctx, 150*time.Millisecond); err == nil {
 		t.Fatal("OpenedSandbox.Stop returned nil even though microvm kept answering after grace")
+	}
+	// Cancelling ctx while VMM is still alive (pre-cancelled, during poll wait,
+	// and while GetInstanceInfo is in flight) must return ctx.Err(), never nil.
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	if err := sb.Stop(cctx, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OpenedSandbox.Stop with cancelled ctx = %v, want context.Canceled", err)
+	}
+	dctx, dcancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer dcancel()
+	if err := sb.Stop(dctx, time.Second); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenedSandbox.Stop with timed-out ctx = %v, want context.DeadlineExceeded", err)
+	}
+	slowInfo.Store(true)
+	inFlightCtx, inFlightCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer inFlightCancel()
+	if err := sb.Stop(inFlightCtx, time.Second); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenedSandbox.Stop with timeout during GetInstanceInfo = %v, want context.DeadlineExceeded", err)
 	}
 	if err := sb.Kill(); !errors.Is(err, microvm.ErrOpenedKillUnsupported) {
 		t.Fatalf("OpenedSandbox.Kill = %v, want ErrOpenedKillUnsupported", err)

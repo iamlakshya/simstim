@@ -60,17 +60,21 @@ func (o *OpenedSandbox) Stop(ctx context.Context, grace time.Duration) error {
 	}
 	cadErr := o.client.SendCtrlAltDel(ctx)
 	deadline := time.Now().Add(grace)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	for {
+		running, err := o.checkRunning(ctx)
+		if err != nil {
+			return err
 		}
-		if !o.running(ctx) {
+		if !running {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if !o.running(ctx) {
-		return nil
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		if err := microvm.WaitPoll(ctx, min(rem, 100*time.Millisecond)); err != nil {
+			return err
+		}
 	}
 	if cadErr != nil {
 		return fmt.Errorf("firecracker stop %s: SendCtrlAltDel failed (%w) and microvm is still running after %s. Try: stop the session supervisor or terminate the VMM process", o.id, cadErr, grace)
@@ -87,10 +91,13 @@ func (o *OpenedSandbox) Kill() error {
 // Wait polls until the opened microvm's API socket stops answering.
 func (o *OpenedSandbox) Wait() wall.Exit {
 	ctx := context.Background()
-	for o.running(ctx) {
+	for {
+		running, err := o.checkRunning(ctx)
+		if err != nil || !running {
+			return wall.Exit{}
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return wall.Exit{}
 }
 
 // Destroy removes the temporary API socket, vsock socket and fc.json while
@@ -111,12 +118,20 @@ func (o *OpenedSandbox) Destroy() error {
 // Abilities reports optional capabilities of an opened Firecracker handle.
 func (o *OpenedSandbox) Abilities() wall.Abilities { return wall.Abilities{} }
 
-func (o *OpenedSandbox) running(ctx context.Context) bool {
+func (o *OpenedSandbox) checkRunning(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
 	if _, err := os.Stat(o.apiSocket); err != nil {
-		return false
+		return false, nil //nolint:nilerr // missing VMM socket means microvm is no longer running
 	}
 	tctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	_, err := o.client.GetInstanceInfo(tctx)
-	return err == nil
+	if _, err := o.client.GetInstanceInfo(tctx); err == nil {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	return false, nil
 }
