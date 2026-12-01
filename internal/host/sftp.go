@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -132,10 +131,9 @@ func loopbackHost(h string) (string, error) {
 }
 
 func spliceTCP(conn net.Conn, in io.Reader, out io.Writer) {
-	var wg sync.WaitGroup
-	wg.Add(1)
+	inDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(inDone)
 		_, _ = io.Copy(conn, in)
 		if tc, ok := conn.(interface{ CloseWrite() error }); ok {
 			_ = tc.CloseWrite()
@@ -143,5 +141,13 @@ func spliceTCP(conn net.Conn, in io.Reader, out io.Writer) {
 	}()
 	_, _ = io.Copy(out, conn)
 	_ = conn.Close()
-	wg.Wait()
+	select {
+	case <-inDone:
+		return
+	default:
+	}
+	if pr, ok := in.(*io.PipeReader); ok {
+		_ = pr.Close()
+		<-inDone
+	}
 }

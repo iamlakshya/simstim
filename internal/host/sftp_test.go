@@ -342,3 +342,154 @@ func TestSFTPAndExecRefuseInsideSession(t *testing.T) {
 		t.Errorf("RunPullBundle inside session: %v", err)
 	}
 }
+
+func TestRunDialPortReturnsWhenServerClosesFirst(t *testing.T) {
+	work := t.TempDir()
+	const id = "porteof2"
+	saveTestManifest(t, id, work)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = c.Write([]byte("server-bye\n"))
+		_ = c.Close()
+	}()
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	c2sR, c2sW := io.Pipe()
+	defer c2sW.Close() // stays open while server closes first
+	s2cR, s2cW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer c2sR.Close()
+		defer s2cW.Close()
+		done <- RunDialPort([]string{id, "127.0.0.1", portStr}, c2sR, s2cW)
+	}()
+
+	br := bufio.NewReader(s2cR)
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep api.DialPortReply
+	if err := json.Unmarshal(line, &rep); err != nil || !rep.OK {
+		t.Fatalf("reply = %s (%v)", line, err)
+	}
+	payload, err := io.ReadAll(br)
+	if err != nil || string(payload) != "server-bye\n" {
+		t.Fatalf("payload = %q, %v", payload, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunDialPort: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunDialPort deadlocked after remote server closed while stdin stayed open")
+	}
+}
+
+func TestRunSSHExecSignalWorksDespiteBlockedInput(t *testing.T) {
+	work := t.TempDir()
+	const id = "execsig2"
+	saveTestManifest(t, id, work)
+
+	for _, usePTY := range []bool{false, true} {
+		mode := "pipe"
+		if usePTY {
+			mode = "pty"
+		}
+		t.Run(mode, func(t *testing.T) {
+			c2sR, c2sW := io.Pipe()
+			s2cR, s2cW := io.Pipe()
+			errCh := make(chan error, 1)
+			go func() {
+				defer c2sR.Close()
+				defer s2cW.Close()
+				errCh <- RunSSHExec(id, c2sR, s2cW)
+			}()
+
+			w := proto.NewWriter(c2sW)
+			r := bufio.NewReader(s2cR)
+			argsBytes, _ := json.Marshal(api.SSHExecArgs{
+				Command: "sleep 30",
+				PTY:     usePTY,
+				Cols:    80,
+				Rows:    24,
+			})
+			if err := w.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: "exec", Args: argsBytes}); err != nil {
+				t.Fatal(err)
+			}
+			f, err := proto.Read(r)
+			if err != nil || f.Type != proto.TResponse {
+				t.Fatalf("first frame = %v, %v", f.Type, err)
+			}
+
+			// Flood 256 KiB of stdin/PTY data (exceeding OS pipe and PTY buffers)
+			// followed immediately by SIGKILL.
+			chunk := bytes.Repeat([]byte("x"), 32<<10)
+			sendDone := make(chan error, 1)
+			go func() {
+				for range 8 {
+					if err := w.Write(proto.TInput, chunk); err != nil {
+						sendDone <- err
+						return
+					}
+				}
+				sendDone <- w.WriteJSON(proto.TEvent, api.SSHSignalEvent{Signal: "KILL"})
+			}()
+
+			endedCh := make(chan proto.Ended, 1)
+			readErrCh := make(chan error, 1)
+			go func() {
+				for {
+					fr, rerr := proto.Read(r)
+					if rerr != nil {
+						readErrCh <- rerr
+						return
+					}
+					if fr.Type == proto.TEnded {
+						var ed proto.Ended
+						_ = json.Unmarshal(fr.Payload, &ed)
+						endedCh <- ed
+						return
+					}
+				}
+			}()
+
+			start := time.Now()
+			select {
+			case ed := <-endedCh:
+				if ed.ExitCode == 0 {
+					t.Fatalf("expected non-zero exit after SIGKILL, got %+v", ed)
+				}
+				if time.Since(start) > 5*time.Second {
+					t.Fatalf("SIGKILL took too long: %v", time.Since(start))
+				}
+			case rerr := <-readErrCh:
+				t.Fatalf("read frame: %v", rerr)
+			case <-time.After(5 * time.Second):
+				_ = c2sW.Close()
+				t.Fatal("ssh-exec blocked on full stdin/PTY buffer and ignored SIGKILL")
+			}
+
+			_ = c2sW.Close()
+			<-sendDone
+			select {
+			case err := <-errCh:
+				if err != nil {
+					t.Fatalf("RunSSHExec(%s): %v", mode, err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("RunSSHExec(%s) did not return after TEnded", mode)
+			}
+		})
+	}
+}

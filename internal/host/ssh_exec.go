@@ -164,38 +164,6 @@ func buildSSHExecCmd(ctx context.Context, m *Manifest, login []string, args api.
 	return cmd
 }
 
-type ptyHandle struct {
-	mu     sync.Mutex
-	f      *os.File
-	closed bool
-}
-
-func (p *ptyHandle) write(b []byte) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.closed {
-		_, _ = p.f.Write(b)
-	}
-}
-
-func (p *ptyHandle) resize(cols, rows uint16) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.closed {
-		_ = pty.Setsize(p.f, &pty.Winsize{Cols: cols, Rows: rows})
-	}
-}
-
-func (p *ptyHandle) close() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return
-	}
-	p.closed = true
-	_ = p.f.Close()
-}
-
 func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args api.SSHExecArgs, rawIn io.Reader, r *bufio.Reader, w *proto.Writer, hooks ExecHooks) error {
 	cols, rows := clampExecSize(args.Cols, args.Rows)
 	var ptmx *os.File
@@ -236,14 +204,16 @@ func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args 
 	outDone := make(chan struct{})
 	go pumpSSHStream(ptmx, w, SSHStreamStdout, outDone)
 
+	inW := newExecInputWriter(ph.write, nil)
 	inDone := make(chan struct{})
-	go pumpSSHPTYInput(r, ph, ep, cancel, inDone)
+	go pumpSSHPTYInput(r, ph, inW, ep, cancel, inDone)
 
 	waitErr := waitExecProcess(cmd, ep)
 	if hooks.Reaped != nil {
 		hooks.Reaped(pid)
 	}
 	drainPTYOutput(outDone, ph)
+	inW.abort()
 	err = w.WriteJSON(proto.TEnded, endedFromWait(waitErr))
 	finishExecInput(rawIn, inDone, hooks.AfterEnd)
 	return err
@@ -259,42 +229,6 @@ func drainPTYOutput(outDone <-chan struct{}, ph *ptyHandle) {
 		<-outDone
 	}
 	ph.close()
-}
-
-func pumpSSHPTYInput(r *bufio.Reader, ph *ptyHandle, ep *execProcess, cancel context.CancelFunc, done chan<- struct{}) {
-	defer close(done)
-	for {
-		f, rerr := proto.Read(r)
-		if rerr != nil {
-			ep.killGroup()
-			cancel()
-			return
-		}
-		switch f.Type {
-		case proto.TInput:
-			if len(f.Payload) > 0 {
-				ph.write(f.Payload)
-			}
-		case proto.TResize:
-			resizeSSHPTY(ph, f.Payload)
-		case proto.TEvent:
-			ep.signalPayload(f.Payload)
-		case proto.TDetach:
-			ep.killGroup()
-			cancel()
-			return
-		default:
-		}
-	}
-}
-
-func resizeSSHPTY(ph *ptyHandle, payload []byte) {
-	var rs proto.Resize
-	if json.Unmarshal(payload, &rs) != nil || rs.Cols <= 0 || rs.Rows <= 0 {
-		return
-	}
-	cols, rows := clampExecSize(rs.Cols, rs.Rows)
-	ph.resize(cols, rows)
 }
 
 func clampExecSize(cols, rows int) (uint16, uint16) {
@@ -333,6 +267,9 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 	pid := cmd.Process.Pid
 	ep := &execProcess{proc: cmd.Process}
 	if err := w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: true}); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
 		ep.killGroup()
 		cancel()
 		_ = cmd.Wait()
@@ -347,8 +284,17 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 	go pumpSSHStream(stdout, w, SSHStreamStdout, outDone)
 	go pumpSSHStream(stderr, w, SSHStreamStderr, errDone)
 
+	inW := newExecInputWriter(
+		func(b []byte) error {
+			if _, werr := stdin.Write(b); werr != nil {
+				return fmt.Errorf("write ssh-exec stdin: %w", werr)
+			}
+			return nil
+		},
+		func() { _ = stdin.Close() },
+	)
 	inDone := make(chan struct{})
-	go pumpSSHPipeInput(r, stdin, ep, cancel, inDone)
+	go pumpSSHPipeInput(r, inW, ep, cancel, inDone)
 
 	<-outDone
 	<-errDone
@@ -356,6 +302,7 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 	if hooks.Reaped != nil {
 		hooks.Reaped(pid)
 	}
+	inW.abort()
 	err = w.WriteJSON(proto.TEnded, endedFromWait(waitErr))
 	finishExecInput(rawIn, inDone, hooks.AfterEnd)
 	return err
@@ -378,33 +325,6 @@ func openExecPipeTriple(cmd *exec.Cmd) (io.WriteCloser, io.ReadCloser, io.ReadCl
 		return nil, nil, nil, fmt.Errorf("open ssh-exec stderr: %w", err)
 	}
 	return stdin, stdout, stderr, nil
-}
-
-func pumpSSHPipeInput(r *bufio.Reader, stdin io.WriteCloser, ep *execProcess, cancel context.CancelFunc, done chan<- struct{}) {
-	defer close(done)
-	defer stdin.Close()
-	for {
-		f, rerr := proto.Read(r)
-		if rerr != nil {
-			_ = stdin.Close()
-			ep.killGroup()
-			cancel()
-			return
-		}
-		switch f.Type {
-		case proto.TInput:
-			if len(f.Payload) == 0 {
-				_ = stdin.Close()
-				continue
-			}
-			_, _ = stdin.Write(f.Payload)
-		case proto.TDetach:
-			_ = stdin.Close()
-		case proto.TEvent:
-			ep.signalPayload(f.Payload)
-		default:
-		}
-	}
 }
 
 func pumpSSHStream(src io.Reader, w *proto.Writer, tag byte, done chan<- struct{}) {
@@ -437,18 +357,6 @@ func waitExecProcess(cmd *exec.Cmd, ep *execProcess) error {
 		return fmt.Errorf("wait ssh-exec process: %w", err)
 	}
 	return nil
-}
-
-func finishExecInput(rawIn io.Reader, inDone <-chan struct{}, afterEnd func()) {
-	if afterEnd != nil {
-		afterEnd()
-		<-inDone
-		return
-	}
-	if pr, ok := rawIn.(*io.PipeReader); ok {
-		_ = pr.Close()
-		<-inDone
-	}
 }
 
 func writeTaggedOutput(w *proto.Writer, tag byte, data []byte) error {
