@@ -350,10 +350,15 @@ func classifyExtractError(ref string, err error) error {
 		return ie
 	}
 	msg := err.Error()
-	if strings.Contains(msg, "verifying layer") || strings.Contains(msg, "digest") {
+	if isDigestVerificationError(msg) {
 		return digestMismatch(ref, msg, err)
 	}
 	return badLayer(ref, msg, err)
+}
+
+func isDigestVerificationError(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "error verifying ") || strings.Contains(lower, "digest mismatch")
 }
 
 type byteBudget struct {

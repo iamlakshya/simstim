@@ -413,3 +413,30 @@ func FuzzFilterTar(f *testing.F) {
 		})
 	})
 }
+
+func TestClassifyExtractErrorDistinguishesDigestVerificationFromOtherErrors(t *testing.T) {
+	// Concrete go-containerregistry verify errors map to CodeDigest.
+	for _, msg := range []string{
+		`verifying layer: error verifying sha256 checksum after reading 128 bytes; got "sha256:aa", want "sha256:bb"`,
+		`error verifying Digest; got "sha256:aa", want "sha256:bb"`,
+		`layer digest mismatch`,
+	} {
+		err := classifyExtractError("ghcr.io/acme/app:1", errors.New(msg))
+		ie, ok := AsError(err)
+		if !ok || ie.Code != CodeDigest {
+			t.Fatalf("classifyExtractError(%q) = %v, want %s", msg, err, CodeDigest)
+		}
+	}
+
+	// Network or URL errors merely containing "digest" or "verifying layer" must NOT be reported as digest tampering.
+	for _, msg := range []string{
+		`GET https://registry.example/v2/digest-tools/blobs/sha256:abc: unexpected EOF`,
+		`verifying layer: read tcp: connection reset by peer`,
+	} {
+		err := classifyExtractError("ghcr.io/acme/app:1", errors.New(msg))
+		ie, ok := AsError(err)
+		if !ok || ie.Code != CodeBadLayer {
+			t.Fatalf("classifyExtractError(%q) = %v, want %s", msg, err, CodeBadLayer)
+		}
+	}
+}
