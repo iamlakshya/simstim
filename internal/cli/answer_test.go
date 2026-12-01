@@ -40,18 +40,24 @@ func keptAnswers(host string) map[string]bool {
 	return kept
 }
 
-// withSignal runs fn with a fresh interrupted channel, the once that
-// closes it, and the beforeChoice and afterAnswer hooks, and puts them
-// back after it.
+// withSignal resets the beforeChoice and afterAnswer prompt hooks for the test
+// and restores them on cleanup.
 func withSignal(t *testing.T) {
 	t.Helper()
-	oldInt, oldChoice, oldAfter := interrupted, beforeChoice, afterAnswer
-	interrupted, beforeChoice, afterAnswer = make(chan struct{}), func() {}, func(string) {}
-	interruptedOnce = sync.Once{}
+	oldChoice, oldAfter := beforeChoice, afterAnswer
+	beforeChoice, afterAnswer = func() {}, func(string) {}
 	t.Cleanup(func() {
-		interrupted, beforeChoice, afterAnswer = oldInt, oldChoice, oldAfter
-		interruptedOnce = sync.Once{}
+		beforeChoice, afterAnswer = oldChoice, oldAfter
 	})
+}
+
+// withSignalContext resets prompt hooks and returns a context carrying a fresh
+// per-test signalState that the test can close to simulate SIGINT/SIGTERM.
+func withSignalContext(t *testing.T) (context.Context, *signalState) {
+	t.Helper()
+	withSignal(t)
+	st := newSignalState()
+	return withSignalState(context.Background(), st), st
 }
 
 // waiting is input that never comes, until the test ends, and that no
@@ -125,14 +131,14 @@ func TestAnswerGivesUpAtACancel(t *testing.T) {
 			t.Errorf("answer = %v", err)
 		}
 	})
-	signal := interrupted
+	sigCtx, st := withSignalContext(t)
 	in = newWaiting(t)
 	go func() {
 		<-in.reading
-		close(signal)
+		st.close()
 	}()
 	within(t, "answer after a signal, with the input blocked,", func() {
-		if _, err := answer(context.Background(), bufio.NewReader(in)); !errors.Is(err, errInterrupted) {
+		if _, err := answer(sigCtx, bufio.NewReader(in)); !errors.Is(err, errInterrupted) {
 			t.Errorf("answer = %v", err)
 		}
 	})
@@ -140,7 +146,7 @@ func TestAnswerGivesUpAtACancel(t *testing.T) {
 	// A signal before the question: no read starts, and the input waits.
 	buffered := bufio.NewReader(strings.NewReader("yes\n"))
 	p := &prompter{in: buffered, out: io.Discard, on: true}
-	if _, err := p.yesNo(context.Background(), "Fix it?", false); !errors.Is(err, errInterrupted) || buffered.Buffered() != 0 {
+	if _, err := p.yesNo(sigCtx, "Fix it?", false); !errors.Is(err, errInterrupted) || buffered.Buffered() != 0 {
 		t.Errorf("a question after a signal = %v", err)
 	}
 	if rest, _ := io.ReadAll(buffered); string(rest) != "yes\n" {
@@ -148,9 +154,9 @@ func TestAnswerGivesUpAtACancel(t *testing.T) {
 	}
 
 	// A cancel that comes with the line.
-	withSignal(t)
-	beforeChoice = func() { close(interrupted) }
-	if got, err := answer(context.Background(), strings.NewReader("y\n")); got != "" || !errors.Is(err, errInterrupted) {
+	sigCtx, st = withSignalContext(t)
+	beforeChoice = func() { st.close() }
+	if got, err := answer(sigCtx, strings.NewReader("y\n")); got != "" || !errors.Is(err, errInterrupted) {
 		t.Errorf("an answer with a signal = %q, %v", got, err)
 	}
 	withSignal(t)
@@ -189,9 +195,10 @@ func TestAnAnswerThatMeetsASignalKeepsNothing(t *testing.T) {
 	os.Stdin, os.Stdout, os.Stderr = term.TTY, term.TTY, term.TTY
 	defer func() { os.Stdin, os.Stdout, os.Stderr = oldIn, oldOut, oldErr }()
 
+	sigCtx, st := withSignalContext(t)
 	term.Type("y\n")
-	beforeChoice = func() { close(interrupted) }
-	if _, err := startSession(sessionCmd(context.Background()), conn, h, client.NewArgs{}); !errors.Is(err, errInterrupted) {
+	beforeChoice = func() { st.close() }
+	if _, err := startSession(sessionCmd(sigCtx), conn, h, client.NewArgs{}); !errors.Is(err, errInterrupted) {
 		t.Fatalf("a yes with a signal = %v, want a cancel", err)
 	}
 	withSignal(t)
@@ -310,19 +317,18 @@ func (l *lockedBuffer) String() string {
 // changes nothing, says so, and exits with 130.
 func TestTheGuidedSetupStopsWithItsInputBlocked(t *testing.T) {
 	for _, bySignal := range []bool{false, true} {
-		withSignal(t)
+		sigCtx, st := withSignalContext(t)
 		_, tr := withFake(t, nil)
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(sigCtx)
 		l := &guideLocal{}
 		g, _, _ := testGuide(t, guideOpts{}, l, tr, "", true)
 		out := &lockedBuffer{}
 		in := newWaiting(t)
 		g.in, g.out = in, out
-		signal := interrupted
 		go func() {
 			<-in.reading
 			if bySignal {
-				close(signal)
+				st.close()
 			} else {
 				cancel()
 			}
@@ -483,15 +489,15 @@ func TestTheKeyTesterSaysWhichKeyIsWrong(t *testing.T) {
 
 // A signal just after the last yes of the fixes applies no fix.
 func TestASignalAfterTheLastYesAppliesNoFix(t *testing.T) {
-	withSignal(t)
+	sigCtx, st := withSignalContext(t)
 	afterAnswer = func(line string) {
 		if line == "y\n" {
-			close(interrupted)
+			st.close()
 		}
 	}
 	applied := false
 	p := &prompter{in: strings.NewReader("y\n"), out: io.Discard, on: true}
-	err := offerFixes(context.Background(), p, qFix, sampleFixes[:1], false, func([]string) ([]api.Fix, error) {
+	err := offerFixes(sigCtx, p, qFix, sampleFixes[:1], false, func([]string) ([]api.Fix, error) {
 		applied = true
 		return nil, nil
 	})

@@ -49,7 +49,7 @@ func cooked(t *testing.T, term *hosttest.Terminal) bool {
 // The test catches the signal too, so a signal that the question misses
 // does not end the test.
 func TestASignalAsAQuestionEndsIsACancel(t *testing.T) {
-	withSignal(t)
+	sigCtx, _ := withSignalContext(t)
 	caught := make(chan os.Signal, 1)
 	signal.Notify(caught, syscall.SIGHUP)
 	defer signal.Stop(caught)
@@ -72,7 +72,12 @@ func TestASignalAsAQuestionEndsIsACancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := askOn(t, term)
+	got := make(chan asked, 1)
+	go func() {
+		p := &prompter{in: term.TTY, out: term.TTY, on: true}
+		a, err := p.ask(sigCtx, "Name? ")
+		got <- asked{a, err}
+	}()
 	term.WaitFor("Name? ")
 	term.Type("yes\r")
 	if a := waitAnswer(t, term, got); !errors.Is(a.err, errInterrupted) {
@@ -80,7 +85,7 @@ func TestASignalAsAQuestionEndsIsACancel(t *testing.T) {
 	}
 	// Only listen closes interrupted, and only after it has ended the
 	// command's context (endAtSignal).
-	if signalled() {
+	if signalled(sigCtx) {
 		t.Error("the question closed interrupted")
 	}
 	after, err := xterm.GetState(int(term.TTY.Fd()))

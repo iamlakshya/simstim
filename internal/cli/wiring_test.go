@@ -373,13 +373,13 @@ func cancelledFixes(t *testing.T, err error) []api.Fix {
 // before it: at once, not when its watcher of signals runs, which the test
 // holds.
 func TestStoppingSeesAnEarlierSignalAtOnce(t *testing.T) {
-	withSignal(t)
+	sigCtx, st := withSignalContext(t)
 	held := make(chan struct{})
 	old := stoppingWatch
 	stoppingWatch = func() { <-held }
 	defer func() { close(held); stoppingWatch = old }()
-	close(interrupted)
-	sctx, cancel := stopping(context.Background())
+	st.close()
+	sctx, cancel := stopping(sigCtx)
 	defer cancel()
 	if sctx.Err() == nil {
 		t.Error("stopping's context is alive after a signal")
@@ -390,7 +390,7 @@ func TestStoppingSeesAnEarlierSignalAtOnce(t *testing.T) {
 // fixes nothing: the context that the fixes get has ended at once. The
 // watcher of signals is held, so that only that first look can end it.
 func TestASignalBeforeTheFixesFixesNothing(t *testing.T) {
-	withSignal(t)
+	sigCtx, st := withSignalContext(t)
 	held := make(chan struct{})
 	old := stoppingWatch
 	stoppingWatch = func() { <-held }
@@ -399,8 +399,8 @@ func TestASignalBeforeTheFixesFixesNothing(t *testing.T) {
 	gone := filepath.Join(client.ConfigDir(), "ssh", "config-gone")
 	_ = os.MkdirAll(filepath.Dir(gone), 0o700)
 	_ = os.WriteFile(gone, []byte("# generated\n"), 0o600)
-	close(interrupted)
-	_, err := applyLocal(context.Background(), []string{"ssh-configs"})
+	st.close()
+	_, err := applyLocal(sigCtx, []string{"ssh-configs"})
 	if !isCancel(err) {
 		t.Errorf("the fixes after a signal: %v", err)
 	}

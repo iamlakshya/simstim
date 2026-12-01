@@ -224,16 +224,42 @@ func TestChildTimeoutCleanupJoinsSingleWaiter(t *testing.T) {
 // command that stops at interrupted always finds its context ended, and
 // Main exits with 130, not 1.
 func TestASignalEndsTheContextFirst(t *testing.T) {
-	withSignal(t)
+	sigCtx, st := withSignalContext(t)
 	ended := false
-	endAtSignal(func() {
+	endAtSignal(st, func() {
 		ended = true
-		if signalled() {
+		if signalled(sigCtx) {
 			t.Error("interrupted closed before the context ended")
 		}
 	})
-	if !ended || !signalled() {
-		t.Errorf("the context ended: %v, interrupted closed: %v", ended, signalled())
+	if !ended || !signalled(sigCtx) {
+		t.Errorf("the context ended: %v, interrupted closed: %v", ended, signalled(sigCtx))
+	}
+}
+
+// Per-invocation signal state from listen() never leaks from one invocation to
+// the next, and stop() joins its listener goroutine cleanly.
+func TestListenScopesSignalStatePerInvocation(t *testing.T) {
+	ctx1, stop1 := listen()
+	st1 := signalStateFrom(ctx1)
+	if st1 == nil {
+		stop1()
+		t.Fatal("listen() returned context without signalState")
+	}
+	endAtSignal(st1, stop1)
+	if !stopped(ctx1) || !signalled(ctx1) {
+		t.Fatalf("first invocation not marked stopped/signalled: stopped=%v signalled=%v", stopped(ctx1), signalled(ctx1))
+	}
+
+	ctx2, stop2 := listen()
+	defer stop2()
+	if stopped(ctx2) || signalled(ctx2) {
+		t.Fatalf("second invocation inherited signal state from first: stopped=%v signalled=%v", stopped(ctx2), signalled(ctx2))
+	}
+	sctx, cancel := stopping(ctx2)
+	defer cancel()
+	if sctx.Err() != nil {
+		t.Fatalf("stopping(ctx2) ended immediately from prior invocation signal: %v", sctx.Err())
 	}
 }
 

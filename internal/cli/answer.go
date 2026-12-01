@@ -435,18 +435,22 @@ var stoppingWatch = func() {}
 // stopping is ctx, which also ends at a signal.
 func stopping(ctx context.Context) (context.Context, context.CancelFunc) {
 	sctx, cancel := context.WithCancel(ctx)
-	if signalled() {
+	if stopped(ctx) {
 		// A signal that came before: sctx has ended already, at once.
 		cancel()
 		return sctx, cancel
 	}
+	st := signalStateFrom(ctx)
+	if st == nil {
+		return sctx, cancel
+	}
 	// The caller reads the hook, so a later test's hook never races with
 	// a watcher that an earlier test started.
-	signal, watch := interrupted, stoppingWatch
+	watch := stoppingWatch
 	go func() {
 		watch()
 		select {
-		case <-signal:
+		case <-st.ch:
 			cancel()
 		case <-sctx.Done():
 		}
@@ -456,15 +460,10 @@ func stopping(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // stopped reports whether ctx has ended or a signal has come.
 func stopped(ctx context.Context) bool {
-	return ctx.Err() != nil || signalled()
+	return ctx.Err() != nil || signalled(ctx)
 }
 
-// signalled reports whether a signal has come.
-func signalled() bool {
-	select {
-	case <-interrupted:
-		return true
-	default:
-		return false
-	}
+// signalled reports whether the invocation's signal channel has closed.
+func signalled(ctx context.Context) bool {
+	return signalStateFrom(ctx).signalled()
 }

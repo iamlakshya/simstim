@@ -21,7 +21,7 @@ func TestRememberAnswerDoesNotSaveAfterACancel(t *testing.T) {
 			name = "signal"
 		}
 		t.Run(name, func(t *testing.T) {
-			withSignal(t)
+			sigCtx, st := withSignalContext(t)
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			if err := os.MkdirAll(client.StateDir(), 0o700); err != nil {
 				t.Fatal(err)
@@ -31,10 +31,10 @@ func TestRememberAnswerDoesNotSaveAfterACancel(t *testing.T) {
 			if err := os.WriteFile(trust, []byte(original), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(sigCtx)
 			defer cancel()
 			if signal {
-				close(interrupted)
+				st.close()
 			} else {
 				cancel()
 			}
