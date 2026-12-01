@@ -143,17 +143,17 @@ func (s *SSH) inspectSSHConfig(ctx context.Context, opts []string, subject strin
 	cmd.WaitDelay = sshWaitDelay
 	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSSHInspectOutput)
 	diagCmd := sshGCommand(s.Host.SSH)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if overflow {
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("%s: ssh -G output for %s exceeded %s, so it cannot be checked", subject, s.Host.Name, formatCopySize(maxSSHInspectOutput)),
+			Hint: "Inspect your SSH config for " + CleanPath(s.Host.SSH) + " (" + diagCmd + " prints it).",
+			Code: "ssh_config_read",
+		}
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if overflow {
-			return nil, &UserError{
-				Msg:  fmt.Sprintf("%s: ssh -G output for %s exceeded %s, so it cannot be checked", subject, s.Host.Name, formatCopySize(maxSSHInspectOutput)),
-				Hint: "Inspect your SSH config for " + CleanPath(s.Host.SSH) + " (" + diagCmd + " prints it).",
-				Code: "ssh_config_read",
-			}
-		}
 		msg := strings.TrimSpace(stderr)
 		if msg == "" {
 			msg = err.Error()

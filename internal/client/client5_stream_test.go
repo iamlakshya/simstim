@@ -31,11 +31,12 @@ func TestRemoteExecStreamCloseUnblocksUnreadPipesAndJoinsBeforeWait(t *testing.T
 	var (
 		waitCalls  atomic.Int32
 		stopCalls  atomic.Int32
-		readExited atomic.Bool
 		waitSawEnd atomic.Bool
 	)
+	waitSawEnd.Store(true)
 	pw := proto.NewWriter(outW)
-	es := newRemoteExecStream(
+	var es *remoteExecStream
+	es = newRemoteExecStream(
 		bufio.NewReader(outR),
 		proto.NewWriter(inW),
 		func() {
@@ -44,14 +45,14 @@ func TestRemoteExecStreamCloseUnblocksUnreadPipesAndJoinsBeforeWait(t *testing.T
 		},
 		func() error {
 			waitCalls.Add(1)
-			waitSawEnd.Store(readExited.Load())
+			select {
+			case <-es.done:
+			default:
+				waitSawEnd.Store(false)
+			}
 			return nil
 		},
 	)
-	go func() {
-		<-es.done
-		readExited.Store(true)
-	}()
 
 	// Write a stdout frame while nobody reads es.Stdout(), blocking readLoop on outW.Write.
 	payload := append([]byte{1}, bytes.Repeat([]byte("x"), 64)...)
@@ -88,6 +89,9 @@ func TestRemoteExecStreamCloseUnblocksUnreadPipesAndJoinsBeforeWait(t *testing.T
 	}
 	if stopCalls.Load() != 1 || waitCalls.Load() != 1 {
 		t.Fatalf("stopCalls=%d waitCalls=%d, want 1 and 1", stopCalls.Load(), waitCalls.Load())
+	}
+	if !waitSawEnd.Load() {
+		t.Fatal("waitTransport ran before readLoop exited (es.done was not closed)")
 	}
 	// es.done is guaranteed closed before waitTransport ran (select must not block).
 	select {

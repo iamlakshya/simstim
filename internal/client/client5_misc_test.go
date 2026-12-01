@@ -117,6 +117,77 @@ func TestNitroUdevSharedRulesCreatesMissingConcurrentAndRefusesSymlink(t *testin
 	if raw, _ := os.ReadFile(target); string(raw) != "untouched\n" {
 		t.Fatalf("symlink target was modified: %q", raw)
 	}
+
+	// 3. mkdir fallback (without flock on PATH): a timed-out waiter must fail
+	// without deleting an existing holder's lock directory, and a symlinked
+	// lock directory must be refused.
+	if err := os.Remove(rulesFile); err != nil {
+		t.Fatal(err)
+	}
+	noFlockBin := filepath.Join(root, "noflock-bin")
+	if err := os.MkdirAll(noFlockBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"sh", "mkdir", "rmdir", "rm", "cp", "mv", "grep", "mktemp", "chmod", "dirname", "true"} {
+		if p, lerr := exec.LookPath(tool); lerr == nil {
+			if err := os.Symlink(p, filepath.Join(noFlockBin, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Fast no-op sleep so the 300-iteration timeout loop completes quickly.
+	if err := os.WriteFile(filepath.Join(noFlockBin, "sleep"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runNoFlock := func(sc string) error {
+		cmd := exec.Command(filepath.Join(noFlockBin, "sh"))
+		cmd.Env = []string{"PATH=" + noFlockBin}
+		cmd.Stdin = strings.NewReader(rewrite(sc))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	}
+
+	lockDir := rulesFile + ".lock.d"
+	if err := os.Mkdir(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runNoFlock(buildNitroUdevStep("alice").Command); err == nil {
+		t.Fatal("nitro-udev mkdir fallback succeeded while lock directory was held")
+	}
+	if fi, serr := os.Lstat(lockDir); serr != nil || !fi.IsDir() {
+		t.Fatalf("timed-out waiter removed or corrupted active writer's lock directory: fi=%v err=%v", fi, serr)
+	}
+	if err := os.Remove(lockDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked .lock.d must also be refused without touching its target.
+	symTarget := filepath.Join(root, "lock-sym-target")
+	if err := os.Mkdir(symTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(symTarget, lockDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := runNoFlock(buildNitroUdevStep("alice").Command); err == nil {
+		t.Fatal("nitro-udev accepted symlinked .lock.d, want failure")
+	}
+	if fi, serr := os.Lstat(lockDir); serr != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlinked .lock.d was modified: fi=%v err=%v", fi, serr)
+	}
+	if err := os.Remove(lockDir); err != nil {
+		t.Fatal(err)
+	}
+	// Once free, mkdir fallback acquires, writes rules, and releases lockDir cleanly.
+	if err := runNoFlock(buildNitroUdevStep("alice").Command); err != nil {
+		t.Fatalf("nitro-udev mkdir fallback when unlocked failed: %v", err)
+	}
+	if _, serr := os.Lstat(lockDir); !os.IsNotExist(serr) {
+		t.Fatalf("mkdir fallback leaked lockDir after normal exit: %v", serr)
+	}
 }
 
 func TestSlotSuffixListMatchesSlotCount(t *testing.T) {

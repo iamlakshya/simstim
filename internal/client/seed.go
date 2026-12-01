@@ -275,12 +275,19 @@ func createBoundedGitBundle(ctx context.Context, gitDir, displayDir, ref, bundle
 			Kind: KindRefused,
 		}
 	}
+	if copyErr != nil {
+		cancel()
+		_ = stdout.Close()
+	}
 	closeErr := f.Close()
 	waitErr := cmd.Wait()
 	if copyErr != nil || closeErr != nil || waitErr != nil {
 		_ = os.Remove(bundlePath)
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
+		}
+		if copyErr != nil {
+			return 0, fmt.Errorf("write seed bundle: %w", copyErr)
 		}
 		if waitErr != nil {
 			msg := strings.TrimSpace(errb.String())
@@ -292,9 +299,6 @@ func createBoundedGitBundle(ctx context.Context, gitDir, displayDir, ref, bundle
 				Hint: "Check the repository with git status and try again.",
 				Code: "seed_failed",
 			}
-		}
-		if copyErr != nil {
-			return 0, fmt.Errorf("write seed bundle: %w", copyErr)
 		}
 		return 0, fmt.Errorf("close seed bundle: %w", closeErr)
 	}

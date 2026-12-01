@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -129,11 +130,15 @@ func TestSSHConfigHostsBareEqualsCyclicIncludeAndScopedStore(t *testing.T) {
 		RuntimeDir: filepath.Join(dir, "run"),
 	})
 	hosts := st.SSHConfigHosts()
-	if len(hosts) == 0 {
-		t.Fatal("SSHConfigHosts returned empty list, want hosts from valid entries")
+	if len(hosts) != maxSSHConfigFiles {
+		t.Fatalf("SSHConfigHosts returned %d hosts, want %d (main config + %d includes)", len(hosts), maxSSHConfigFiles, maxSSHConfigFiles-1)
 	}
-	if len(hosts) > maxSSHConfigFiles {
-		t.Fatalf("SSHConfigHosts returned %d hosts, expected bounded file cap <= %d", len(hosts), maxSSHConfigFiles)
+	if !slices.Contains(hosts, "alpha") {
+		t.Fatalf("SSHConfigHosts dropped trailing Host alpha from parent config after bounded Includes: %v", hosts)
+	}
+	lastIncluded := fmt.Sprintf("h%03d", maxSSHConfigFiles-2)
+	if !slices.Contains(hosts, lastIncluded) {
+		t.Fatalf("SSHConfigHosts skipped scanning the %dth config file (%s): %v", maxSSHConfigFiles, lastIncluded, hosts)
 	}
 }
 
@@ -259,5 +264,36 @@ func TestCheckForwardHonorsCancellationAndDoubleDashHint(t *testing.T) {
 	err := s.checkForward(ctx, nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("checkForward cancelled err = %#v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestInspectSSHConfigFailsClosedWhenOverflowExitsZero(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ssh stub test")
+	}
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Emit > maxSSHInspectOutput bytes followed by a forbidden SetEnv and exit 0
+	// immediately so cmd.Run() can succeed with overflow == true.
+	stub := fmt.Sprintf(`#!/bin/sh
+head -c %d /dev/zero | tr '\0' 'x'
+printf '\nsetenv SECRET=1\nremoteforward 8080 127.0.0.1:8080\n'
+exit 0
+`, maxSSHInspectOutput+4096)
+	if err := os.WriteFile(filepath.Join(binDir, "ssh"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	s := &SSH{Host: Host{Name: "box", SSH: "box.invalid", Trusted: false}}
+	var ue *UserError
+	if err := s.checkUntrustedSetEnv(context.Background(), nil); !errors.As(err, &ue) || ue.Code != "ssh_config_read" {
+		t.Fatalf("checkUntrustedSetEnv on overflowing exit-0 ssh -G = %#v, want UserError{Code:ssh_config_read}", err)
+	}
+	if err := s.checkForward(context.Background(), nil); !errors.As(err, &ue) || ue.Code != "ssh_config_read" {
+		t.Fatalf("checkForward on overflowing exit-0 ssh -G = %#v, want UserError{Code:ssh_config_read}", err)
 	}
 }

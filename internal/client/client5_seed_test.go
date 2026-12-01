@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -154,6 +155,59 @@ func TestCreateBoundedGitBundleEnforcesLimitWhileStreaming(t *testing.T) {
 				t.Fatalf("PrepareSeeds(%s) err = %#v, want seed_too_big/KindRefused", name, err)
 			}
 		})
+	}
+}
+
+func TestCreateBoundedGitBundleCancelsGitOnEarlyCopyErrorWithoutDeadlock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mkfifo test")
+	}
+	if _, err := exec.LookPath("mkfifo"); err != nil {
+		t.Skip("mkfifo not installed")
+	}
+	t.Parallel()
+	repo := initTestSeedRepo(t)
+	// Commit a 256 KiB incompressible blob (> 64 KiB pipe buffer) so git bundle
+	// blocks on stdout unless createBoundedGitBundle cancels and closes stdout.
+	blob := make([]byte, 256<<10)
+	if _, err := rand.Read(blob); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "big.bin"), blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitForSeedTest(t, repo, "add", "big.bin")
+	runGitForSeedTest(t, repo, "commit", "-m", "add 256 KiB blob")
+
+	fifo := filepath.Join(t.TempDir(), "bundle.fifo")
+	if out, err := exec.Command("mkfifo", fifo).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo: %v\n%s", err, out)
+	}
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		rf, err := os.OpenFile(fifo, os.O_RDONLY, 0)
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 16)
+		_, _ = rf.Read(buf)
+		_ = rf.Close()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := createBoundedGitBundle(ctx, repo, repo, "HEAD", fifo, 10<<20, "repo")
+	<-readerDone
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("createBoundedGitBundle hung on copyErr for %v", time.Since(start))
+	}
+	if err == nil || !strings.Contains(err.Error(), "write seed bundle:") {
+		t.Fatalf("createBoundedGitBundle on EPIPE = %v, want wrapped write seed bundle error", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("createBoundedGitBundle timed out instead of surfacing copyErr: %v", err)
 	}
 }
 

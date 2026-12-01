@@ -62,9 +62,6 @@ func (w *sshConfigWalker) walk(path string, depth int) {
 
 	sc := bufio.NewScanner(io.LimitReader(f, maxSSHConfigBytes))
 	for sc.Scan() {
-		if w.files >= maxSSHConfigFiles {
-			return
-		}
 		w.handleLine(sc.Text(), depth)
 	}
 }
