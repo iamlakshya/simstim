@@ -153,4 +153,65 @@ func TestReadFile(t *testing.T) {
 	if _, err := readFile(bad); err == nil || !strings.Contains(err.Error(), "bad.jsonl:2") {
 		t.Fatalf("err = %v, want the bad line", err)
 	}
+
+	// Lines larger than bufio.Scanner's default 64 KiB token limit parse cleanly.
+	big := filepath.Join(dir, "big.jsonl")
+	longTrace := strings.Repeat("a", 80<<10)
+	if err := os.WriteFile(big, []byte(`{"t":1,"cat":"attach","ev":"key","trace":"`+longTrace+`","key":7}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = readFile(big)
+	if err != nil || len(recs) != 1 || recs[0].Key != 7 || len(recs[0].Trace) != len(longTrace) {
+		t.Fatalf("readFile(>64KiB line) = (%d recs, %v)", len(recs), err)
+	}
+}
+
+func TestOffsetAtSelectsEightNearestByTimestamp(t *testing.T) {
+	const s = 1000 * ms1
+	var client []diag.Record
+	// Eight close pings at 1..8 s (offset 50 ms, RTT 20 ms) and four distant
+	// pings at 100..103 s with a much shorter RTT (1 ms) and stale offset (900 ms).
+	for sec := int64(1); sec <= 8; sec++ {
+		client = append(client, diag.Record{T: sec * s, Ev: "ping", Trace: "ab.1", RTT: 20 * ms1, Host: 1, Offset: 50 * ms1})
+	}
+	for sec := int64(100); sec <= 103; sec++ {
+		client = append(client, diag.Record{T: sec * s, Ev: "ping", Trace: "ab.1", RTT: 1 * ms1, Host: 1, Offset: 900 * ms1})
+	}
+	tr := index(client, nil)
+	off, ok := tr.offsetAt("ab.1", 9*s)
+	if !ok || off != 50*ms1 {
+		t.Fatalf("offsetAt(9s) = (%d, %v), want (%d, true) from the 8 nearest timestamps", off, ok, 50*ms1)
+	}
+}
+
+func TestEchoOfBinarySearchHandlesUnsortedEchoes(t *testing.T) {
+	client := []diag.Record{
+		{T: 30, Ev: "echo", Trace: "t1", Key: 10, Recv: 29},
+		{T: 15, Ev: "echo", Trace: "t1", Key: 5, Recv: 14},
+		{T: 12, Ev: "echo", Trace: "t1", Key: 5, Recv: 11},
+	}
+	tr := index(client, nil)
+	got, ok := tr.echoOf(diag.Record{Trace: "t1", Key: 3})
+	if !ok || got.Key != 5 || got.T != 12 {
+		t.Fatalf("echoOf(key=3) = (%+v, %v), want key=5 T=12", got, ok)
+	}
+	got, ok = tr.echoOf(diag.Record{Trace: "t1", Key: 7})
+	if !ok || got.Key != 10 {
+		t.Fatalf("echoOf(key=7) = (%+v, %v), want key=10", got, ok)
+	}
+	if _, ok := tr.echoOf(diag.Record{Trace: "t1", Key: 11}); ok {
+		t.Fatal("echoOf(key=11) = true, want false")
+	}
+}
+
+func TestRunErrorsIncludeTryHint(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(nil, &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "Try:") {
+		t.Fatalf("run(no args) = %d, stderr=%q", code, stderr.String())
+	}
+	stderr.Reset()
+	missing := filepath.Join(t.TempDir(), "does-not-exist.jsonl")
+	if code := run([]string{missing}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "Try:") {
+		t.Fatalf("run(missing) = %d, stderr=%q", code, stderr.String())
+	}
 }

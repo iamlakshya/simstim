@@ -25,21 +25,32 @@ import (
 	"github.com/iamlakshya/simstim/internal/diag"
 )
 
+const maxTraceLineBytes = 4 << 20
+
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: keytrace <client file> [<host file>...]")
-		os.Exit(2)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 {
+		writeError(stderr, "keytrace needs at least one debug trace file", "go run ./test/keytrace <client file> [<host file>...]")
+		return 2
 	}
-	files := make([][]diag.Record, 0, len(os.Args)-1)
-	for _, p := range os.Args[1:] {
+	files := make([][]diag.Record, 0, len(args))
+	for _, p := range args {
 		recs, err := readFile(p)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "keytrace:", err)
-			os.Exit(1)
+			writeError(stderr, err.Error(), "Check the trace file path and confirm it contains one JSON record per line.")
+			return 1
 		}
 		files = append(files, recs)
 	}
-	report(os.Stdout, files[0], slices.Concat(files[1:]...))
+	report(stdout, files[0], slices.Concat(files[1:]...))
+	return 0
+}
+
+func writeError(w io.Writer, msg, hint string) {
+	fmt.Fprintf(w, "Error: %s\n\nTry: %s\n", msg, hint)
 }
 
 func readFile(path string) ([]diag.Record, error) {
@@ -50,6 +61,7 @@ func readFile(path string) ([]diag.Record, error) {
 	defer f.Close()
 	var out []diag.Record
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), maxTraceLineBytes)
 	for n := 1; sc.Scan(); n++ {
 		var r diag.Record
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
@@ -125,6 +137,14 @@ func index(client, host []diag.Record) *trace {
 	for _, ps := range t.timed {
 		slices.SortFunc(ps, func(a, b diag.Record) int { return cmp.Compare(a.T, b.T) })
 	}
+	for _, es := range t.echoes {
+		slices.SortFunc(es, func(a, b diag.Record) int {
+			if c := cmp.Compare(a.Key, b.Key); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.T, b.T)
+		})
+	}
 	return t
 }
 
@@ -134,31 +154,57 @@ const nearPings = 8
 
 // offsetAt is the host's clock minus the client's, for the attach with
 // the trace ID trace, at the client's time at. The clocks drift apart, so
-// it looks at the pings nearest that time, and, as NTP does, it trusts the
-// one with the shortest round trip.
+// it looks at the pings nearest that time by timestamp distance, and, as
+// NTP does, it trusts the one with the shortest round trip.
 func (t *trace) offsetAt(trace string, at int64) (int64, bool) {
 	ps := t.timed[trace]
 	if len(ps) == 0 {
 		return 0, false
 	}
 	i, _ := slices.BinarySearchFunc(ps, at, func(p diag.Record, at int64) int { return cmp.Compare(p.T, at) })
-	hi := min(len(ps), max(0, i-nearPings/2)+nearPings)
-	best := ps[max(0, hi-nearPings)]
-	for _, p := range ps[max(0, hi-nearPings):hi] {
-		if p.RTT < best.RTT {
+	lo, hi := i-1, i
+	var best diag.Record
+	hasBest := false
+	for range min(nearPings, len(ps)) {
+		var p diag.Record
+		switch {
+		case lo < 0:
+			p = ps[hi]
+			hi++
+		case hi >= len(ps):
+			p = ps[lo]
+			lo--
+		case timeDist(at, ps[lo].T) <= timeDist(ps[hi].T, at):
+			p = ps[lo]
+			lo--
+		default:
+			p = ps[hi]
+			hi++
+		}
+		if !hasBest || p.RTT < best.RTT {
 			best = p
+			hasBest = true
 		}
 	}
 	return best.Offset, true
 }
 
+func timeDist(a, b int64) int64 {
+	if a >= b {
+		return a - b
+	}
+	return b - a
+}
+
 // echoOf is the first output after a key: the first echo of its own key or
 // of a later one in the same attach.
 func (t *trace) echoOf(k diag.Record) (diag.Record, bool) {
-	for _, e := range t.echoes[k.Trace] {
-		if e.Key >= k.Key {
-			return e, true
-		}
+	es := t.echoes[k.Trace]
+	i, _ := slices.BinarySearchFunc(es, k.Key, func(e diag.Record, key int64) int {
+		return cmp.Compare(e.Key, key)
+	})
+	if i < len(es) {
+		return es[i], true
 	}
 	return diag.Record{}, false
 }
