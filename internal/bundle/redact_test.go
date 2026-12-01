@@ -2,6 +2,8 @@ package bundle
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -93,5 +95,26 @@ func TestRedactTextScrubsExtraLiteralSecrets(t *testing.T) {
 	}
 	if !foundSecretCount {
 		t.Fatalf("counts = %+v, want positive %q count", counts, KindSecret)
+	}
+}
+
+func TestCollectConfigValuesReportsLoadHostsFailure(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	dir := client.ConfigDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte("not valid = [toml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var vals Values
+	notes := collectConfigValues(context.Background(), &vals)
+	if len(notes) == 0 {
+		t.Fatal("expected a visible note when hosts.toml cannot be loaded")
+	}
+	if !strings.Contains(notes[0], "hosts.toml") || !strings.Contains(notes[0], "may not be replaced") {
+		t.Fatalf("unexpected note: %q", notes[0])
 	}
 }

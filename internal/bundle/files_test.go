@@ -129,3 +129,60 @@ func TestTheLaptopsLinksStayOut(t *testing.T) {
 		}
 	}
 }
+
+func TestOutsideFilesReportsScannerError(t *testing.T) {
+	dir := t.TempDir()
+	longLine := "/" + strings.Repeat("a", 70*1024) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, diag.OutsideList), []byte(longLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := newTestBuilder(t, Options{})
+	if err := b.outsideFiles(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.res.Notes) == 0 || !strings.Contains(b.res.Notes[0], "outside.txt") {
+		t.Fatalf("notes = %q, want a note reporting the outside.txt scanner error", b.res.Notes)
+	}
+}
+
+func TestOutsideFilesEnforcesCountAndByteCaps(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"t":1700000000000,"ev":"start","cat":""}` + "\n"
+	p1 := filepath.Join(dir, "one.jsonl")
+	p2 := filepath.Join(dir, "two.jsonl")
+	p3 := filepath.Join(dir, "three.jsonl")
+	for _, p := range []string{p1, p2, p3} {
+		if err := os.WriteFile(p, []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Duplicate p1 to verify deduplication too.
+	list := strings.Join([]string{p1, p1, p2, p3}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, diag.OutsideList), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// File-count cap of 2 keeps p1 and p2 and leaves p3 out.
+	b := newTestBuilder(t, Options{})
+	if err := b.outsideFilesWithLimits(context.Background(), dir, 2, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.a.files) != 2 {
+		t.Fatalf("added %d files (%+v), want 2", len(b.a.files), b.a.files)
+	}
+	if len(b.res.Left) != 1 || !strings.Contains(b.res.Left[0].Why, "limit of 2 files") {
+		t.Fatalf("left = %+v, want 1 entry citing file limit", b.res.Left)
+	}
+
+	// Byte cap of len(rec)+1 keeps only 1 file and leaves the others out.
+	b2 := newTestBuilder(t, Options{})
+	if err := b2.outsideFilesWithLimits(context.Background(), dir, 10, int64(len(rec)+1)); err != nil {
+		t.Fatal(err)
+	}
+	if len(b2.a.files) != 1 {
+		t.Fatalf("added %d files (%+v), want 1 under byte cap", len(b2.a.files), b2.a.files)
+	}
+	if len(b2.res.Left) != 2 || !strings.Contains(b2.res.Left[0].Why, "size limit") {
+		t.Fatalf("left = %+v, want 2 entries citing size limit", b2.res.Left)
+	}
+}

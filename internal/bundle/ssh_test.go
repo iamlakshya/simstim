@@ -122,3 +122,23 @@ func TestSSHValuesCutShort(t *testing.T) {
 		t.Errorf("notes %q, want one that says some values may not be replaced", b.res.Notes)
 	}
 }
+
+func TestCollectSSHValuesReportsFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexit 255\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	b := &builder{vals: Values{}, res: &Result{}}
+	b.sshValues(context.Background(), client.Host{Name: "sshbox", SSH: "sshbox"})
+	if len(b.res.Notes) != 1 || !strings.Contains(b.res.Notes[0], "ssh -G") || !strings.Contains(b.res.Notes[0], "may not be replaced") {
+		t.Fatalf("notes = %q, want a note saying ssh -G failed and values may not be replaced", b.res.Notes)
+	}
+}

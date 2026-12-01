@@ -63,7 +63,7 @@ func (b *builder) sshValues(ctx context.Context, h client.Host) {
 func collectConfigValues(ctx context.Context, vals *Values) []string {
 	hosts, err := client.LoadHosts()
 	if err != nil {
-		return nil
+		return []string{"could not read hosts.toml, so saved host names and SSH values may not be replaced"}
 	}
 	var notes []string
 	for _, h := range hosts {
@@ -84,7 +84,7 @@ func collectConfigValues(ctx context.Context, vals *Values) []string {
 func collectSSHValues(ctx context.Context, h client.Host, dst *Values) []string {
 	vals, err := (&client.SSH{Host: h}).ConfigValues(ctx)
 	if err != nil && vals == nil {
-		return nil
+		return []string{"ssh -G failed for a host, so some of its SSH values may not be replaced"}
 	}
 	var notes []string
 	if err != nil {
@@ -265,43 +265,85 @@ func (b *builder) laptopFiles(ctx context.Context) error {
 // start with a record of the debug mode: --debug-file can name a file of
 // the user's own, and the client then adds its records to that file.
 func (b *builder) outsideFiles(ctx context.Context, dir string) error {
+	return b.outsideFilesWithLimits(ctx, dir, maxHostFiles, maxHostBytes)
+}
+
+func (b *builder) outsideFilesWithLimits(ctx context.Context, dir string, maxFiles int, maxBytes int64) error {
 	list, _ := diag.ReadPlain(filepath.Join(dir, diag.OutsideList), 1<<20)
 	n := 0
+	examined := 0
+	var total int64
+	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(list))
 	for sc.Scan() {
 		p := strings.TrimSpace(sc.Text())
-		if !filepath.IsAbs(p) {
+		if !filepath.IsAbs(p) || seen[p] {
 			continue
 		}
+		seen[p] = true
 		n++
-		for i, q := range []string{p, p + ".1"} {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("read the laptop's files: %w", err)
-			}
-			if _, err := os.Lstat(q); err != nil {
-				continue
-			}
-			name := fmt.Sprintf("laptop/outside/%d.jsonl", n)
-			if i == 1 {
-				name += ".1"
-			}
-			data, why := readLaptop(q)
-			if why == "" && !isRecords(data) {
-				why = "it holds more than records of the debug mode"
-			}
-			// Only whole lines go: what follows the last line break is a
-			// record still being written, or something else.
-			data = data[:bytes.LastIndexByte(data, '\n')+1]
-			if why != "" {
-				b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: why})
-				continue
-			}
-			if err := b.put(name, data); err != nil {
-				return err
-			}
+		stop, err := b.addOutsidePair(ctx, p, n, maxFiles, maxBytes, &examined, &total)
+		if err != nil {
+			return err
+		}
+		if stop {
+			return nil
 		}
 	}
+	if err := sc.Err(); err != nil {
+		b.res.Notes = append(b.res.Notes, "could not read all of outside.txt, so some outside debug files may be left out")
+	}
 	return nil
+}
+
+func (b *builder) addOutsidePair(ctx context.Context, p string, n, maxFiles int, maxBytes int64, examined *int, total *int64) (stop bool, err error) {
+	for i, q := range []string{p, p + ".1"} {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("read the laptop's files: %w", err)
+		}
+		if _, err := os.Lstat(q); err != nil {
+			continue
+		}
+		name := fmt.Sprintf("laptop/outside/%d.jsonl", n)
+		if i == 1 {
+			name += ".1"
+		}
+		if *examined >= maxFiles {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: fmt.Sprintf("the laptop's outside files reached the bundle's limit of %d files", maxFiles)})
+			b.res.Notes = append(b.res.Notes, fmt.Sprintf("outside debug files reached the bundle's limit of %d files, so later ones were left out", maxFiles))
+			return true, nil
+		}
+		if *total >= maxBytes {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: "the laptop's outside files reached the bundle's size limit"})
+			b.res.Notes = append(b.res.Notes, "outside debug files reached the bundle's size limit, so later ones were left out")
+			return true, nil
+		}
+		*examined++
+		if err := b.addOutsideFile(name, q, maxBytes, total); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (b *builder) addOutsideFile(name, q string, maxBytes int64, total *int64) error {
+	data, why := readLaptop(q)
+	if why == "" && !isRecords(data) {
+		why = "it holds more than records of the debug mode"
+	}
+	// Only whole lines go: what follows the last line break is a
+	// record still being written, or something else.
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
+	if why != "" {
+		b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: why})
+		return nil
+	}
+	if *total+int64(len(data)) > maxBytes {
+		b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: "the laptop's outside files reached the bundle's size limit"})
+		return nil
+	}
+	*total += int64(len(data))
+	return b.put(name, data)
 }
 
 // isRecords reports whether each whole line of data is a record of the
