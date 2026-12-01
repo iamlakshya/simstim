@@ -1,0 +1,175 @@
+package client
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+// readExecStartResponse reads and validates the initial TResponse frame from
+// ssh-exec or sandbox exec while respecting ctx cancellation.
+func readExecStartResponse(ctx context.Context, r *bufio.Reader, onCancel func(), label string) error {
+	f, err := readFrameCtx(ctx, r, onCancel)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%s did not answer: %w", label, err)
+	}
+	if f.Type != proto.TResponse {
+		return fmt.Errorf("%s sent unexpected frame %#02x", label, byte(f.Type))
+	}
+	var resp proto.Response
+	if err := json.Unmarshal(f.Payload, &resp); err != nil {
+		return fmt.Errorf("decode %s reply: %w", label, err)
+	}
+	if !resp.OK {
+		if resp.Error != nil {
+			return errors.New(CleanLine(resp.Error.Message))
+		}
+		return fmt.Errorf("%s refused to start", label)
+	}
+	return nil
+}
+
+func newRemoteExecStream(r *bufio.Reader, w *proto.Writer, stopTransport func(), waitTransport func() error) *remoteExecStream {
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	es := &remoteExecStream{
+		stopTransport: stopTransport,
+		waitTransport: waitTransport,
+		w:             w,
+		outR:          outR,
+		errR:          errR,
+		done:          make(chan struct{}),
+	}
+	es.stdin = &protoStdinWriter{w: w}
+	go es.readLoop(r, outW, errW)
+	return es
+}
+
+type protoStdinWriter struct {
+	mu     sync.Mutex
+	w      *proto.Writer
+	closed bool
+}
+
+func (p *protoStdinWriter) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0, io.ErrClosedPipe
+	}
+	for off := 0; off < len(b); off += 32 << 10 {
+		end := min(off+32<<10, len(b))
+		if err := p.w.Write(proto.TInput, b[off:end]); err != nil {
+			return off, err
+		}
+	}
+	return len(b), nil
+}
+
+func (p *protoStdinWriter) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	return p.w.Write(proto.TInput, nil)
+}
+
+type remoteExecStream struct {
+	stopTransport func()
+	waitTransport func() error
+	w             *proto.Writer
+	stdin         *protoStdinWriter
+	outR          *io.PipeReader
+	errR          *io.PipeReader
+
+	done      chan struct{}
+	exitCode  int
+	closing   atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) {
+	defer close(e.done)
+	defer outW.Close()
+	defer errW.Close()
+	e.exitCode = 1
+	for {
+		f, err := proto.Read(r)
+		if err != nil {
+			return
+		}
+		switch f.Type {
+		case proto.TOutput:
+			if len(f.Payload) < 2 {
+				continue
+			}
+			switch f.Payload[0] {
+			case 1:
+				if _, werr := outW.Write(f.Payload[1:]); werr != nil && e.closing.Load() {
+					return
+				}
+			case 2:
+				if _, werr := errW.Write(f.Payload[1:]); werr != nil && e.closing.Load() {
+					return
+				}
+			}
+		case proto.TEnded:
+			var ended proto.Ended
+			if json.Unmarshal(f.Payload, &ended) == nil {
+				e.exitCode = ended.ExitCode
+			}
+			return
+		default:
+		}
+	}
+}
+
+func (e *remoteExecStream) Stdin() io.WriteCloser { return e.stdin }
+func (e *remoteExecStream) Stdout() io.Reader     { return e.outR }
+func (e *remoteExecStream) Stderr() io.Reader     { return e.errR }
+
+func (e *remoteExecStream) Resize(cols, rows int) error {
+	return e.w.WriteJSON(proto.TResize, proto.Resize{Cols: cols, Rows: rows})
+}
+
+func (e *remoteExecStream) Signal(name string) error {
+	return e.w.WriteJSON(proto.TEvent, api.SSHSignalEvent{Signal: name})
+}
+
+func (e *remoteExecStream) Wait() (int, error) {
+	<-e.done
+	return e.exitCode, nil
+}
+
+func (e *remoteExecStream) Close() error {
+	e.closeOnce.Do(func() {
+		e.closing.Store(true)
+		// Unblock readLoop if it is blocked writing to unread output pipes,
+		// stop the remote transport to unblock proto.Read, and join readLoop
+		// before calling waitTransport (which invokes cmd.Wait).
+		_ = e.outR.Close()
+		_ = e.errR.Close()
+		if e.stopTransport != nil {
+			e.stopTransport()
+		}
+		<-e.done
+		if e.waitTransport != nil {
+			e.closeErr = e.waitTransport()
+		}
+	})
+	return e.closeErr
+}

@@ -312,12 +312,12 @@ func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessi
 	return qSHA, ahead, nil
 }
 
-func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+func readLimitedLine(br *bufio.Reader, maxBytes int, tooLargeErr error, label string) ([]byte, error) {
 	var line []byte
 	for {
 		chunk, err := br.ReadSlice('\n')
 		if len(line)+len(chunk) > maxBytes {
-			return nil, errPullHeaderTooLarge
+			return nil, tooLargeErr
 		}
 		line = append(line, chunk...)
 		if err == nil {
@@ -326,8 +326,12 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 		if errors.Is(err, bufio.ErrBufferFull) {
 			continue
 		}
-		return nil, fmt.Errorf("read bundle header: %w", err)
+		return nil, fmt.Errorf("%s: %w", label, err)
 	}
+}
+
+func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	return readLimitedLine(br, maxBytes, errPullHeaderTooLarge, "read bundle header")
 }
 
 func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, args api.PullBundleArgs) (api.PullBundleHeader, string, error) {

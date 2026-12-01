@@ -115,10 +115,20 @@ func openSessionSFTPOnOpts(ctx context.Context, t Transport, h Host, s *Session,
 	if err != nil {
 		return nil, nil, err
 	}
+	stopHandshake := context.AfterFunc(ctx, func() { _ = closer.Close() })
 	sc, err := sftp.NewClientPipe(st, st)
+	handshakeStopped := !stopHandshake()
 	if err != nil {
 		_ = closer.Close()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
 		return nil, nil, fmt.Errorf("open SFTP in sandbox on %s: %w", h.Name, err)
+	}
+	if handshakeStopped && ctx.Err() != nil {
+		_ = sc.Close()
+		_ = closer.Close()
+		return nil, nil, ctx.Err()
 	}
 	allClose := closeFunc(func() error {
 		cerr := sc.Close()
@@ -189,20 +199,12 @@ func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string,
 	}
 	r := bufio.NewReaderSize(st, 64<<10)
 	w := proto.NewWriter(st)
-	f, err := proto.Read(r)
-	if err != nil || f.Type != proto.TResponse {
+	stopFn := func() { _ = closer.Close() }
+	if err := readExecStartResponse(ctx, r, stopFn, "sandbox exec"); err != nil {
 		_ = closer.Close()
-		return nil, fmt.Errorf("sandbox exec did not answer: %w", err)
+		return nil, err
 	}
-	var resp proto.Response
-	if err := json.Unmarshal(f.Payload, &resp); err != nil || !resp.OK {
-		_ = closer.Close()
-		if resp.Error != nil {
-			return nil, errors.New(CleanLine(resp.Error.Message))
-		}
-		return nil, errors.New("sandbox exec refused to start")
-	}
-	return newRemoteExecStream(r, w, closer.Close), nil
+	return newRemoteExecStream(r, w, stopFn, nil), nil
 }
 
 // startBridgeOp opens a dedicated bridge connection on t, performs the bridge
@@ -325,7 +327,10 @@ func startBridgeOpWithOptions(ctx context.Context, t Transport, h Host, op, requ
 			return nil, nil, fmt.Errorf("decode %s result: %w", op, err)
 		}
 	}
-	stopCancel()
+	if !stopCancel() && ctx.Err() != nil {
+		abort()
+		return nil, nil, ctx.Err()
+	}
 	return proc, br, nil
 }
 

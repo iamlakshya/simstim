@@ -44,7 +44,7 @@ func (c *Conn) RoundTrip(ctx context.Context) (time.Duration, error) {
 	if c.noPong.Load() {
 		return c.listTime(ctx)
 	}
-	p, err := c.sendTimedPing()
+	p, err := c.sendTimedPing(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -86,8 +86,13 @@ func (c *Conn) listTime(ctx context.Context) (time.Duration, error) {
 	return measured(time.Since(start)), nil
 }
 
-// sendTimedPing sends a timed ping that RoundTrip waits for.
-func (c *Conn) sendTimedPing() (timedPing, error) {
+// sendTimedPing sends a timed ping that RoundTrip waits for, honouring ctx
+// cancellation while waiting for the writer turn or if the transport write
+// itself stalls.
+func (c *Conn) sendTimedPing(ctx context.Context) (timedPing, error) {
+	if err := ctx.Err(); err != nil {
+		return timedPing{}, err
+	}
 	p := timedPing{id: c.nextTimedPing.Add(1) | timedPingBit, pong: make(chan time.Time, 1)}
 	c.mu.Lock()
 	if c.err != nil {
@@ -100,11 +105,52 @@ func (c *Conn) sendTimedPing() (timedPing, error) {
 	c.timedPings[p.id] = p.pong
 	c.mu.Unlock()
 	p.sent = time.Now()
-	if err := c.w.Write(proto.TPing, proto.EncodePing(p.id)); err != nil {
+
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- c.w.WriteCtx(ctx, proto.TPing, proto.EncodePing(p.id))
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			c.dropTimedPing(p.id)
+			if ctx.Err() != nil {
+				return timedPing{}, ctx.Err()
+			}
+			return timedPing{}, ErrClosed
+		}
+		return p, nil
+	case <-ctx.Done():
+		// Allow WriteCtx to return cleanly when it was only waiting on the
+		// writer turn; if the underlying transport write itself is stalled,
+		// tear down the wedged pipe so the writer goroutine unblocks and joins.
+		grace := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-writeDone:
+			grace.Stop()
+		case <-grace.C:
+			c.abortStalledWrite()
+			<-writeDone
+		}
+		c.dropTimedPing(p.id)
+		return timedPing{}, ctx.Err()
+	case <-c.done:
+		c.abortStalledWrite()
+		<-writeDone
 		c.dropTimedPing(p.id)
 		return timedPing{}, ErrClosed
 	}
-	return p, nil
+}
+
+func (c *Conn) abortStalledWrite() {
+	if c.stdin != nil {
+		if d, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			_ = d.SetWriteDeadline(time.Now())
+		}
+		_ = c.stdin.Close()
+	}
+	c.kill()
+	c.fail(ErrClosed)
 }
 
 // dropTimedPing stops waiting for a timed ping's pong.

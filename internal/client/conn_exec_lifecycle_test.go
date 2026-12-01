@@ -214,12 +214,11 @@ func TestRunExecStreamPropagatesOutputWriteErrorWithoutDeadlock(t *testing.T) {
 	c2sR, c2sW := io.Pipe()
 	defer c2sR.Close()
 
-	closeFn := func() error {
+	stopFn := func() {
 		_ = s2cW.Close()
 		_ = c2sW.Close()
-		return nil
 	}
-	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), closeFn)
+	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), stopFn, nil)
 
 	// Drain client->server frames so Signal("TERM") never blocks.
 	go func() { _, _ = io.Copy(io.Discard, c2sR) }()
@@ -259,11 +258,10 @@ func TestRunExecStreamStopsAndJoinsOpenPollableStdin(t *testing.T) {
 	defer c2sR.Close()
 	go func() { _, _ = io.Copy(io.Discard, c2sR) }()
 
-	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), func() error {
+	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), func() {
 		_ = s2cW.Close()
 		_ = c2sW.Close()
-		return nil
-	})
+	}, nil)
 	go func() {
 		b, _ := json.Marshal(proto.Ended{ExitCode: 0})
 		_ = proto.NewWriter(s2cW).Write(proto.TEnded, b)

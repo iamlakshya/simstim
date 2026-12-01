@@ -5,6 +5,7 @@ package client
 import (
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -20,12 +21,15 @@ func termSize(f *os.File) (cols, rows, xpx, ypx int) {
 }
 
 // watchResize delivers a value on the returned channel when the terminal is resized.
+// The returned stop function is idempotent and waits for the signal watcher to exit.
 func watchResize(_ *os.File) (<-chan struct{}, func()) {
 	sig := make(chan os.Signal, 1)
 	out := make(chan struct{}, 1)
 	signal.Notify(sig, syscall.SIGWINCH)
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		for {
 			select {
 			case <-sig:
@@ -38,7 +42,14 @@ func watchResize(_ *os.File) (<-chan struct{}, func()) {
 			}
 		}
 	}()
-	return out, func() { signal.Stop(sig); close(done) }
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			signal.Stop(sig)
+			close(done)
+			<-exited
+		})
+	}
 }
 
 // controlMaster reports whether this OpenSSH can share connections.

@@ -22,9 +22,11 @@ const (
 	DefaultWaitTimeout = 30 * time.Minute
 )
 
-// WaitTargets lists the valid state names accepted by `wait --until` and
-// `send --wait` in documented order.
-var WaitTargets = []string{WaitIdle, WaitNeedsInput, WaitEnded, WaitRunning}
+// WaitTargets returns a fresh copy of the valid state names accepted by
+// `wait --until` and `send --wait` in documented order.
+func WaitTargets() []string {
+	return []string{WaitIdle, WaitNeedsInput, WaitEnded, WaitRunning}
+}
 
 // ParseWaitTarget validates and normalises a wait target state name.
 func ParseWaitTarget(raw, flagName string) (string, error) {
@@ -118,6 +120,8 @@ var (
 func startWaitStream(ctx context.Context, h Host, sessionID string) *waitStream {
 	streamCtx, cancel := context.WithCancel(ctx)
 	readyCh := make(chan struct{})
+	// Buffer up to 32 events so fast transitions arriving during BeforeWait or
+	// initial session fetch do not stall the watch reader before waitForSessionEvent drains them.
 	evCh := make(chan api.WatchEvent, 32)
 	errCh := make(chan error, 1)
 	readyClosed := false
@@ -139,9 +143,11 @@ func startWaitStream(ctx context.Context, h Host, sessionID string) *waitStream 
 				return streamCtx.Err()
 			}
 		})
-		// Send err before closing readyCh so WaitSession always sees a
-		// pre-ready stream error before running opts.BeforeWait.
+		// Record err before closing evCh and readyCh so waitForSessionEvent
+		// drains every buffered event before reading the stream error, and
+		// WaitSession sees any pre-ready error before running opts.BeforeWait.
 		errCh <- err
+		close(evCh)
 		closeReady()
 	}()
 	return &waitStream{cancel: cancel, ready: readyCh, events: evCh, errCh: errCh}
@@ -189,11 +195,13 @@ func WaitSession(ctx context.Context, h Host, conn *Conn, sessionID string, opts
 	case <-waitCtx.Done():
 		return Session{}, waitContextError(ctx, waitCtx, h.Name, initial, opts)
 	}
-	select {
-	case err := <-ws.errCh:
-		ws.joined = true
-		return Session{}, wrapWaitStreamError(ctx, waitCtx, h.Name, initial, opts, err)
-	default:
+	if len(ws.events) == 0 {
+		select {
+		case err := <-ws.errCh:
+			ws.joined = true
+			return Session{}, wrapWaitStreamError(ctx, waitCtx, h.Name, initial, opts, err)
+		default:
+		}
 	}
 
 	if opts.BeforeWait != nil {
@@ -218,15 +226,17 @@ func WaitSession(ctx context.Context, h Host, conn *Conn, sessionID string, opts
 func waitForSessionEvent(parentCtx, waitCtx context.Context, hostName string, conn *Conn, sessionID string, cur Session, opts WaitOptions, ws *waitStream) (Session, error) {
 	for {
 		select {
-		case ev := <-ws.events:
+		case ev, ok := <-ws.events:
+			if !ok {
+				err := <-ws.errCh
+				ws.joined = true
+				return Session{}, wrapWaitStreamError(parentCtx, waitCtx, hostName, cur, opts, err)
+			}
 			matched, next, done, err := handleWaitEvent(parentCtx, waitCtx, hostName, conn, sessionID, cur, opts, ev)
 			if done {
 				return matched, err
 			}
 			cur = next
-		case err := <-ws.errCh:
-			ws.joined = true
-			return Session{}, wrapWaitStreamError(parentCtx, waitCtx, hostName, cur, opts, err)
 		case <-waitCtx.Done():
 			return Session{}, waitContextError(parentCtx, waitCtx, hostName, cur, opts)
 		}

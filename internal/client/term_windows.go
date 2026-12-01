@@ -4,6 +4,7 @@ package client
 
 import (
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -19,10 +20,13 @@ func termSize(f *os.File) (cols, rows, xpx, ypx int) {
 }
 
 // watchResize polls the console size, because Windows has no SIGWINCH.
+// The returned stop function is idempotent and waits for the poller to exit.
 func watchResize(f *os.File) (<-chan struct{}, func()) {
 	out := make(chan struct{}, 1)
 	done := make(chan struct{})
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		c0, r0, _, _ := termSize(f)
 		t := time.NewTicker(250 * time.Millisecond)
 		defer t.Stop()
@@ -41,7 +45,13 @@ func watchResize(f *os.File) (<-chan struct{}, func()) {
 			}
 		}
 	}()
-	return out, func() { close(done) }
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+		})
+	}
 }
 
 // controlMaster reports whether this OpenSSH can share connections.

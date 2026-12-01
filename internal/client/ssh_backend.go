@@ -19,6 +19,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
+const maxDialPortReplyBytes = 64 << 10
+
+var errDialPortReplyTooLarge = errors.New("dial-port reply exceeded size limit")
+
 // procRWC wraps a Transport Proc's stdin/stdout as an io.ReadWriteCloser with
 // CloseWrite support for SFTP and port splicing.
 type procRWC struct {
@@ -168,25 +172,50 @@ type SessionSSHBackend struct {
 // OpenSFTP opens SFTP inside the sandbox (when Walled) or starts
 // `<helper> sftp <id>` over the host transport.
 func (b *SessionSSHBackend) OpenSFTP(ctx context.Context) (io.ReadWriteCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b.Walled {
 		rwc, err := openWalledSFTPStream(ctx, b.Transport, b.Host, b.SessionID)
 		if err != nil {
-			DebugLog().Warn("ssh-proxy walled sftp failed", "host", b.Host.Name, "session", b.SessionID, "err", err)
+			return nil, fmt.Errorf("open walled SFTP for %s/%s: %w", b.Host.Name, b.SessionID, err)
 		}
-		return rwc, err
+		return rwc, nil
 	}
 	remote := RemoteHelper(HelperVersion()) + " sftp " + ShellQuote(b.SessionID)
-	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
+	proc, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
 	}
 	return &procRWC{proc: proc, r: proc.Stdout()}, nil
 }
 
+// startProcWithHandshakeCtx starts remote so a cancelled handshake context
+// interrupts setup while allowing an established stream to outlive setup ctx.
+func startProcWithHandshakeCtx(ctx context.Context, t Transport, remote string) (Proc, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	proc, err := t.Start(context.WithoutCancel(ctx), remote)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = proc.Stdin().Close()
+		proc.Kill()
+		_ = proc.Wait()
+		return nil, err
+	}
+	return proc, nil
+}
+
 // DialPort opens a granted loopback port stream through the supervisor (when
 // Walled, spec 17.7 and 7.4) or starts `<helper> dial-port <id> <host> <port>`
 // over the host transport for unwalled sessions.
 func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint32) (io.ReadWriteCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b.Walled {
 		rwc, err := openWalledPortStream(ctx, b.Transport, b.Host, b.SessionID, port)
 		if err != nil {
@@ -206,26 +235,45 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 		return rwc, nil
 	}
 	remote := RemoteHelper(HelperVersion()) + " dial-port " + ShellQuote(b.SessionID) + " " + ShellQuote(host) + " " + strconv.FormatUint(uint64(port), 10)
-	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
+	proc, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
 	}
-	br := bufio.NewReaderSize(proc.Stdout(), 32<<10)
-	line, err := br.ReadBytes('\n')
-	if err != nil {
-		proc.Kill()
+	var killOnce sync.Once
+	killProc := func() {
+		killOnce.Do(func() {
+			_ = proc.Stdin().Close()
+			proc.Kill()
+		})
+	}
+	stopCancel := context.AfterFunc(ctx, killProc)
+	abort := func() {
+		stopCancel()
+		killProc()
 		_ = proc.Wait()
+	}
+
+	br := bufio.NewReaderSize(proc.Stdout(), 32<<10)
+	line, err := readLimitedLine(br, maxDialPortReplyBytes, errDialPortReplyTooLarge, "read dial-port reply")
+	stoppedEarly := !stopCancel()
+	if err != nil {
+		abort()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("dial-port failed: %w", err)
+	}
+	if stoppedEarly && ctx.Err() != nil {
+		abort()
+		return nil, ctx.Err()
 	}
 	var rep api.DialPortReply
 	if err := json.Unmarshal(line, &rep); err != nil {
-		proc.Kill()
-		_ = proc.Wait()
+		abort()
 		return nil, fmt.Errorf("read dial-port reply: %w", err)
 	}
 	if !rep.OK {
-		proc.Kill()
-		_ = proc.Wait()
+		abort()
 		return nil, errors.New(CleanLine(rep.Error))
 	}
 	return &procRWC{proc: proc, r: br}, nil
@@ -236,168 +284,60 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 // ExecStream that separates stdout, stderr, stdin EOF, resizes, signals and
 // exit status.
 func (b *SessionSSHBackend) StartExec(ctx context.Context, args api.SSHExecArgs) (sshserve.ExecStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b.Walled {
 		es, err := startWalledExec(ctx, b.Transport, b.Host, b.SessionID, args)
 		if err != nil {
-			DebugLog().Warn("ssh-proxy walled exec failed", "host", b.Host.Name, "session", b.SessionID, "err", err)
+			return nil, fmt.Errorf("start walled exec for %s/%s: %w", b.Host.Name, b.SessionID, err)
 		}
-		return es, err
+		return es, nil
 	}
 	remote := RemoteHelper(HelperVersion()) + " ssh-exec " + ShellQuote(b.SessionID)
-	proc, err := b.Transport.Start(context.WithoutCancel(ctx), remote)
+	proc, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
 	}
-	w := proto.NewWriter(proc.Stdin())
-	r := bufio.NewReaderSize(proc.Stdout(), 64<<10)
-	rawArgs, _ := json.Marshal(args)
-	if err := w.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: "exec", Args: rawArgs}); err != nil {
-		proc.Kill()
-		_ = proc.Wait()
-		return nil, err
+	var killOnce sync.Once
+	killProc := func() {
+		killOnce.Do(func() {
+			_ = proc.Stdin().Close()
+			proc.Kill()
+		})
 	}
-	f, err := proto.Read(r)
-	if err != nil || f.Type != proto.TResponse {
-		proc.Kill()
+	stopCancel := context.AfterFunc(ctx, killProc)
+	abort := func() {
+		stopCancel()
+		killProc()
 		_ = proc.Wait()
-		return nil, fmt.Errorf("ssh-exec did not answer: %w", err)
-	}
-	var resp proto.Response
-	if err := json.Unmarshal(f.Payload, &resp); err != nil || !resp.OK {
-		proc.Kill()
-		_ = proc.Wait()
-		if resp.Error != nil {
-			return nil, errors.New(CleanLine(resp.Error.Message))
-		}
-		return nil, errors.New("ssh-exec refused to start")
 	}
 
-	return newRemoteExecStream(r, w, func() error {
-		_ = proc.Stdin().Close()
-		proc.Kill()
+	w := proto.NewWriter(proc.Stdin())
+	r := bufio.NewReaderSize(proc.Stdout(), 64<<10)
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		abort()
+		return nil, fmt.Errorf("encode ssh-exec args: %w", err)
+	}
+	if err := w.WriteJSONCtx(ctx, proto.TRequest, proto.Request{ID: 1, Op: "exec", Args: rawArgs}); err != nil {
+		abort()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if err := readExecStartResponse(ctx, r, killProc, "ssh-exec"); err != nil {
+		abort()
+		return nil, err
+	}
+	if !stopCancel() && ctx.Err() != nil {
+		abort()
+		return nil, ctx.Err()
+	}
+
+	return newRemoteExecStream(r, w, killProc, func() error {
 		_ = proc.Wait()
 		return nil
 	}), nil
-}
-
-func newRemoteExecStream(r *bufio.Reader, w *proto.Writer, closeFn func() error) *remoteExecStream {
-	outR, outW := io.Pipe()
-	errR, errW := io.Pipe()
-	es := &remoteExecStream{
-		closeFn: closeFn,
-		w:       w,
-		outR:    outR,
-		errR:    errR,
-		done:    make(chan struct{}),
-	}
-	es.stdin = &protoStdinWriter{w: w}
-	go es.readLoop(r, outW, errW)
-	return es
-}
-
-type protoStdinWriter struct {
-	mu     sync.Mutex
-	w      *proto.Writer
-	closed bool
-}
-
-func (p *protoStdinWriter) Write(b []byte) (int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return 0, io.ErrClosedPipe
-	}
-	for off := 0; off < len(b); off += 32 << 10 {
-		end := min(off+32<<10, len(b))
-		if err := p.w.Write(proto.TInput, b[off:end]); err != nil {
-			return off, err
-		}
-	}
-	return len(b), nil
-}
-
-func (p *protoStdinWriter) Close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil
-	}
-	p.closed = true
-	return p.w.Write(proto.TInput, nil)
-}
-
-type remoteExecStream struct {
-	closeFn func() error
-	w       *proto.Writer
-	stdin   *protoStdinWriter
-	outR    *io.PipeReader
-	errR    *io.PipeReader
-
-	done     chan struct{}
-	exitCode int
-	closeMu  sync.Mutex
-	closed   bool
-}
-
-func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) {
-	defer close(e.done)
-	defer outW.Close()
-	defer errW.Close()
-	e.exitCode = 1
-	for {
-		f, err := proto.Read(r)
-		if err != nil {
-			return
-		}
-		switch f.Type {
-		case proto.TOutput:
-			if len(f.Payload) < 2 {
-				continue
-			}
-			switch f.Payload[0] {
-			case 1:
-				_, _ = outW.Write(f.Payload[1:])
-			case 2:
-				_, _ = errW.Write(f.Payload[1:])
-			}
-		case proto.TEnded:
-			var ended proto.Ended
-			if json.Unmarshal(f.Payload, &ended) == nil {
-				e.exitCode = ended.ExitCode
-			}
-			return
-		default:
-		}
-	}
-}
-
-func (e *remoteExecStream) Stdin() io.WriteCloser { return e.stdin }
-func (e *remoteExecStream) Stdout() io.Reader     { return e.outR }
-func (e *remoteExecStream) Stderr() io.Reader     { return e.errR }
-
-func (e *remoteExecStream) Resize(cols, rows int) error {
-	return e.w.WriteJSON(proto.TResize, proto.Resize{Cols: cols, Rows: rows})
-}
-
-func (e *remoteExecStream) Signal(name string) error {
-	return e.w.WriteJSON(proto.TEvent, api.SSHSignalEvent{Signal: name})
-}
-
-func (e *remoteExecStream) Wait() (int, error) {
-	<-e.done
-	return e.exitCode, nil
-}
-
-func (e *remoteExecStream) Close() error {
-	e.closeMu.Lock()
-	if e.closed {
-		e.closeMu.Unlock()
-		return nil
-	}
-	e.closed = true
-	e.closeMu.Unlock()
-	if e.closeFn != nil {
-		return e.closeFn()
-	}
-	return nil
 }
