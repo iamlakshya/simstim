@@ -22,8 +22,8 @@ import (
 const (
 	MaxAgentsDiskBytes   int64 = 4 << 30 // 4 GiB
 	MaxAgentsDiskEntries       = 500_000 // 500,000 entries
-	agentsUID                  = 1000
-	agentsGID                  = 1000
+	agentsUID                  = api.GuestAgentUID
+	agentsGID                  = api.GuestAgentGID
 )
 
 // AgentSource describes one agent to copy into the read-only agents disk.

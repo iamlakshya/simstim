@@ -20,9 +20,9 @@ const (
 	GuestHolderGID = 900
 	// GuestAgentUID is the dedicated UID for the agent and guest shells inside
 	// a microvm (isolation spec 7.1, 17.10).
-	GuestAgentUID = 1000
+	GuestAgentUID = api.GuestAgentUID
 	// GuestAgentGID is the primary GID for the agent inside a microvm.
-	GuestAgentGID = 1000
+	GuestAgentGID = api.GuestAgentGID
 	// DefaultDockerGID is allocated for the docker group when --docker is
 	// enabled on an image that does not already define a docker group.
 	DefaultDockerGID = 999

@@ -77,9 +77,16 @@ func CleanLeftOnLaptop(paths []string) []string {
 	return out
 }
 
-// DefaultGuestHome is the default home directory inside walled sessions when
-// GuestHome is not set.
-const DefaultGuestHome = "/home/agent"
+// Default guest agent identity inside walled sessions (isolation spec 7.1, 17.10).
+const (
+	// DefaultGuestHome is the default home directory inside walled sessions when
+	// GuestHome is not set.
+	DefaultGuestHome = "/home/agent"
+	// GuestAgentUID is the dedicated unprivileged UID for the guest agent.
+	GuestAgentUID = 1000
+	// GuestAgentGID is the primary GID for the guest agent.
+	GuestAgentGID = 1000
+)
 
 // Bounds for mirrored non-secret laptop agent settings transferred per start.
 // MaxMirrorHomeTotalBytes is capped at 2 MiB raw (~2.67 MiB base64 in JSON)

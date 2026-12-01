@@ -5,15 +5,16 @@ package guestenv
 import (
 	"os"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // Guest paths and identity inside every process and gVisor sandbox
 // (isolation spec 7.1, 21.4).
 const (
-	GuestHome     = "/home/agent"
-	GuestUID      = 1000
-	GuestGID      = 1000
+	GuestHome     = api.DefaultGuestHome
+	GuestUID      = api.GuestAgentUID
+	GuestGID      = api.GuestAgentGID
 	GuestProxyURL = "http://127.0.0.1:3128"
 )
 
