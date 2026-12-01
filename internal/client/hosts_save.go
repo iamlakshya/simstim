@@ -127,16 +127,16 @@ func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.FileMode) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("write %s: %w", dst, err)
 		}
 	}
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
 	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	tmp := f.Name()
 	cleanup := true
@@ -147,22 +147,22 @@ func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.F
 	}()
 	if err := f.Chmod(mode); err != nil {
 		_ = f.Close()
-		return err
+		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return err
+		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("write %s: %w", dst, err)
 		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		return err
+		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	cleanup = false
 	return nil

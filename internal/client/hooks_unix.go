@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"syscall"
 	"time"
@@ -29,5 +30,8 @@ func runHookCmd(cmd *exec.Cmd) error {
 	if cmd.Process != nil && cmd.Process.Pid > 0 {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("run hook command: %w", err)
+	}
+	return nil
 }

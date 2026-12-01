@@ -113,7 +113,8 @@ func (c *mirrorSettingsCollector) statInRoot(rel string) (fs.FileInfo, bool, err
 func (c *mirrorSettingsCollector) addFile(rel string) error {
 	clean, perr := api.CheckMirrorHomeRelPath(rel)
 	if perr != nil || c.seen[clean] {
-		return nil //nolint:nilerr // refused or disallowed path is intentionally skipped
+		// Refused or disallowed path is intentionally skipped.
+		return nil
 	}
 	fi, ok, err := c.statInRoot(clean)
 	if err != nil {

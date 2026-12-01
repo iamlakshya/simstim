@@ -413,6 +413,7 @@ func privateRelPath(rel string) string {
 func isRelativeOutside(rel string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+
 // tildePath shortens a path in the home folder to ~/….
 func tildePath(path string) string {
 	h, err := os.UserHomeDir()

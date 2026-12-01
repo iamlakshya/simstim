@@ -341,11 +341,6 @@ func lockConfigFileFor(ctx context.Context, what string) (func(), error) {
 	return unlock, nil
 }
 
-func loadConfigMapStrict() (map[string]any, error) {
-	doc, _, err := DefaultStore().loadConfigMapStrictWithSettings()
-	return doc, err
-}
-
 func (st *Store) loadConfigMapStrictWithSettings() (map[string]any, Settings, error) {
 	p := st.SettingsPath()
 	b, exists, err := ReadConfigFile(p)

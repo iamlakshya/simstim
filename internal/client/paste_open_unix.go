@@ -4,6 +4,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -86,7 +87,7 @@ func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*
 	parts := strings.Split(clean, "/")
 	dir, err := os.Open(realBase)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", fmt.Errorf("open base %s: %w", realBase, err)
 	}
 	if why := privateHandle(dir, folders); why != "" {
 		_ = dir.Close()
@@ -106,7 +107,7 @@ func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*
 			if errors.Is(oerr, unix.ELOOP) || errors.Is(oerr, unix.ENOTDIR) {
 				return nil, nil, "changed while the client checked it (" + oerr.Error() + ")", nil
 			}
-			return nil, nil, "", oerr
+			return nil, nil, "", fmt.Errorf("open directory %s: %w", name, oerr)
 		}
 		dir = os.NewFile(uintptr(fd), name)
 		if why := privateHandle(dir, folders); why != "" {
@@ -128,18 +129,18 @@ func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*
 		if errors.Is(oerr, unix.ELOOP) {
 			return nil, nil, "changed while the client checked it (symbolic link)", nil
 		}
-		return nil, nil, "", oerr
+		return nil, nil, "", fmt.Errorf("open %s: %w", clean, oerr)
 	}
 	if err := unix.SetNonblock(fd, false); err != nil {
 		_ = unix.Close(fd)
-		return nil, nil, "", err
+		return nil, nil, "", fmt.Errorf("clear nonblock on %s: %w", clean, err)
 	}
 	full := filepath.Join(realBase, filepath.FromSlash(clean))
 	f := os.NewFile(uintptr(fd), full)
 	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, nil, "", err
+		return nil, nil, "", fmt.Errorf("stat %s: %w", clean, err)
 	}
 	if !st.Mode().IsRegular() {
 		_ = f.Close()

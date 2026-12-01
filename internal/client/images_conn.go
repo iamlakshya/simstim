@@ -87,7 +87,7 @@ func verifyPulledImageRecord(ctx context.Context, pin ImagePinResult, hostName, 
 	gotDigest := strings.TrimSpace(rec.Digest)
 	if pin.Digest != "" && !strings.EqualFold(gotDigest, pin.Digest) {
 		if gotDigest == "" {
-			return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host did not return a digest, expected pinned %s", pin.Digest))
+			return "", imageDigestMismatchError(pin.Ref, hostName, "host did not return a digest, expected pinned "+pin.Digest)
 		}
 		return "", imageDigestMismatchError(pin.Ref, hostName, fmt.Sprintf("host returned digest %s, expected pinned %s", gotDigest, pin.Digest))
 	}

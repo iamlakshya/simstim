@@ -78,14 +78,14 @@ func TestOutputObserverFIFOEvictionPreventsBlindSpot(t *testing.T) {
 
 	// Fill all 64 Kitty 5113 active IDs without closing them.
 	for i := range obsMax5113IDs {
-		obs.observe([]byte(fmt.Sprintf("\x1b]5113;ac=send:id=open-%d;\x07", i)))
+		obs.observe([]byte(fmt.Sprintf("\x1b]5113;ac=send;id=open-%d\x07", i)))
 	}
 	before := obs.result().KittyFileTransfers
 	// A 65th transfer arriving in multiple data chunks must be tracked via FIFO eviction and counted once.
-	obs.observe([]byte("\x1b]5113;ac=data:id=xfer-65;chunk1\x07"))
-	obs.observe([]byte("\x1b]5113;ac=data:id=xfer-65;chunk2\x07"))
-	obs.observe([]byte("\x1b]5113;ac=data:id=xfer-65;chunk3\x07"))
-	obs.observe([]byte("\x1b]5113;ac=finish:id=xfer-65;\x07"))
+	obs.observe([]byte("\x1b]5113;ac=data;id=xfer-65;d=chunk1\x07"))
+	obs.observe([]byte("\x1b]5113;ac=data;id=xfer-65;d=chunk2\x07"))
+	obs.observe([]byte("\x1b]5113;ac=data;id=xfer-65;d=chunk3\x07"))
+	obs.observe([]byte("\x1b]5113;ac=finish;id=xfer-65\x07"))
 	if got := obs.result().KittyFileTransfers - before; got != 1 {
 		t.Fatalf("65th multi-chunk Kitty 5113 transfer counted %d times, want 1", got)
 	}

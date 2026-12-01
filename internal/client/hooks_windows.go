@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"time"
 	"unsafe"
@@ -33,24 +34,30 @@ func runHookCmd(cmd *exec.Cmd) error {
 					err = kerr
 				}
 			}
-			return err
+			if err != nil {
+				return fmt.Errorf("terminate hook job: %w", err)
+			}
+			return nil
 		}
 	}
 	if err := cmd.Start(); err != nil {
-		return err
+		return fmt.Errorf("start hook command: %w", err)
 	}
 	if jerr == nil && cmd.Process != nil {
 		if err := assignHookProcessToJob(job, cmd.Process.Pid); err != nil {
 			DebugLog().Debug("assign hook process to job object failed", "pid", cmd.Process.Pid, "err", err)
 		}
 	}
-	return cmd.Wait()
+	if err := cmd.Wait(); err != nil {
+		return fmt.Errorf("wait hook command: %w", err)
+	}
+	return nil
 }
 
 func createHookJob() (windows.Handle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("create hook job object: %w", err)
 	}
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -62,7 +69,7 @@ func createHookJob() (windows.Handle, error) {
 	)
 	if err != nil {
 		_ = windows.CloseHandle(job)
-		return 0, err
+		return 0, fmt.Errorf("configure hook job object: %w", err)
 	}
 	return job, nil
 }
@@ -73,8 +80,11 @@ func assignHookProcessToJob(job windows.Handle, pid int) error {
 	}
 	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
 	if err != nil {
-		return err
+		return fmt.Errorf("open hook process %d: %w", pid, err)
 	}
 	defer func() { _ = windows.CloseHandle(proc) }()
-	return windows.AssignProcessToJobObject(job, proc)
+	if err := windows.AssignProcessToJobObject(job, proc); err != nil {
+		return fmt.Errorf("assign hook process %d to job: %w", pid, err)
+	}
+	return nil
 }

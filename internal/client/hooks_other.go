@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"time"
 )
@@ -18,5 +19,8 @@ func runHookCmd(cmd *exec.Cmd) error {
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("run hook command: %w", err)
+	}
+	return nil
 }

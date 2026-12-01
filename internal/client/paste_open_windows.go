@@ -4,6 +4,7 @@ package client
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -85,7 +86,7 @@ func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*
 	}
 	root, err := os.OpenRoot(realBase)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", fmt.Errorf("open base %s: %w", realBase, err)
 	}
 	defer root.Close()
 	f, err := root.Open(clean)
@@ -93,7 +94,7 @@ func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil, "", fs.ErrNotExist
 		}
-		return nil, nil, "", err
+		return nil, nil, "", fmt.Errorf("open %s: %w", clean, err)
 	}
 	full := filepath.Join(realBase, filepath.FromSlash(clean))
 	if why := checkOpened(f, full, folders); why != "" {
@@ -117,7 +118,7 @@ func openRegularNoFollowInBase(realBase, rel string, folders []privateFolder) (*
 	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, nil, "", err
+		return nil, nil, "", fmt.Errorf("stat %s: %w", clean, err)
 	}
 	return f, st, "", nil
 }

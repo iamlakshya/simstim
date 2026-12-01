@@ -91,7 +91,7 @@ func (c *Conn) Setup(ctx context.Context) (SetupResult, error) {
 	if t := storeFromContext(ctx).Getenv("TERM"); t != "" && t != "xterm-256color" && t != "xterm" {
 		icCtx, cancel := context.WithTimeout(ctx, setupInfocmpTimeout)
 		// TERM is passed after "--" as one argument to infocmp, never to a shell.
-		cmd := exec.CommandContext(icCtx, "infocmp", "-x", "--", t) //nolint:gosec // G204/G702: see above
+		cmd := exec.CommandContext(icCtx, "infocmp", "-x", "--", t)
 		cmd.WaitDelay = time.Second
 		src, err := runBoundedOutput(cmd, maxLocalCmdOutputBytes)
 		cancel()

@@ -275,7 +275,7 @@ func SelfBin() string {
 // InHookEnv reports whether this process is already executing inside a laptop
 // hook (<BRAND>_IN_HOOK set to a truthy value).
 func InHookEnv() bool {
-	v := strings.TrimSpace(os.Getenv(brand.Env("IN_HOOK")))
+	v := strings.TrimSpace(DefaultStore().Getenv(brand.Env("IN_HOOK")))
 	return v != "" && v != "0" && !strings.EqualFold(v, "false")
 }
 

@@ -219,6 +219,8 @@ func TestWatchEventsReconnectPropagatesConsumerErrorAndReportsRefreshError(t *te
 	consumerErr := errors.New("broken stdout pipe")
 	var siblingCancelled atomic.Bool
 	var attempts atomic.Int32
+	betaStarted := make(chan struct{})
+	var betaOnce sync.Once
 	err := WatchEventsReconnect(t.Context(), NotifyWatchOptions{
 		Hosts: []Host{
 			{Name: "alpha", SSH: "me@alpha"},
@@ -228,8 +230,14 @@ func TestWatchEventsReconnectPropagatesConsumerErrorAndReportsRefreshError(t *te
 		Watch: func(wctx context.Context, h Host, _ api.EventsWatchArgs, emit func(api.WatchEvent) error) error {
 			attempts.Add(1)
 			if h.Name == "alpha" {
+				select {
+				case <-betaStarted:
+				case <-wctx.Done():
+					return wctx.Err()
+				}
 				return emit(api.WatchEvent{Event: api.EventNeedsInput, Host: "alpha", Session: "s1"})
 			}
+			betaOnce.Do(func() { close(betaStarted) })
 			<-wctx.Done()
 			siblingCancelled.Store(true)
 			return wctx.Err()
