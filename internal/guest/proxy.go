@@ -16,9 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
-// DefaultProxyAddrs are the guest-loopback addresses that spec 7.2 binds inside
-// the sandbox's own network namespace.
-var DefaultProxyAddrs = []string{"127.0.0.1:3128", "[::1]:3128"}
+const maxLoopbackProxyConns = 256
 
 // StreamOpener opens an egress link stream to the host's egress process.
 type StreamOpener interface {
@@ -31,6 +29,7 @@ type StreamOpener interface {
 type Proxy struct {
 	opener    StreamOpener
 	listeners []net.Listener
+	sem       chan struct{}
 	wg        sync.WaitGroup
 }
 
@@ -51,7 +50,7 @@ func ListenProxy(ctx context.Context, opener StreamOpener, addrs ...string) (*Pr
 		if l6, err := lc.Listen(ctx, "tcp6", "[::1]:3128"); err == nil {
 			listeners = append(listeners, l6)
 		}
-		return &Proxy{opener: opener, listeners: listeners}, nil
+		return &Proxy{opener: opener, listeners: listeners, sem: make(chan struct{}, maxLoopbackProxyConns)}, nil
 	}
 	listeners := make([]net.Listener, 0, len(addrs))
 	for _, addr := range addrs {
@@ -64,7 +63,7 @@ func ListenProxy(ctx context.Context, opener StreamOpener, addrs ...string) (*Pr
 		}
 		listeners = append(listeners, l)
 	}
-	return &Proxy{opener: opener, listeners: listeners}, nil
+	return &Proxy{opener: opener, listeners: listeners, sem: make(chan struct{}, maxLoopbackProxyConns)}, nil
 }
 
 // Addr returns the primary listener's address.
@@ -95,8 +94,13 @@ func (p *Proxy) acceptLoop(ctx context.Context, l net.Listener) {
 		if err != nil {
 			return
 		}
+		if !acquireConnSlot(p.sem) {
+			rejectExcessConn(conn)
+			continue
+		}
 		p.wg.Add(1)
 		go func(c net.Conn) {
+			defer releaseConnSlot(p.sem)
 			defer p.wg.Done()
 			p.forward(ctx, c)
 		}(conn)
@@ -107,15 +111,37 @@ type closeWriter interface {
 	CloseWrite() error
 }
 
-func (p *Proxy) forward(ctx context.Context, client net.Conn) {
-	defer func() { _ = client.Close() }()
-	st, err := p.opener.OpenEgress(ctx, egress.StreamHeader{Via: "explicit"})
-	if err != nil {
-		return
+func acquireConnSlot(sem chan struct{}) bool {
+	if sem == nil {
+		return true
 	}
-	defer func() { _ = st.Close() }()
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseConnSlot(sem chan struct{}) {
+	if sem != nil {
+		<-sem
+	}
+}
+
+func rejectExcessConn(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
+// spliceLinkStream relays bytes bidirectionally between conn and st, tearing
+// down both ends if ctx is cancelled and propagating half-closes. When
+// rstOnRefused is true, link.ErrRefused from st resets a TCP client with RST.
+func spliceLinkStream(ctx context.Context, conn net.Conn, st *link.Stream, rstOnRefused bool) {
 	stop := context.AfterFunc(ctx, func() {
-		_ = client.Close()
+		_ = conn.Close()
 		_ = st.Close()
 	})
 	defer stop()
@@ -124,26 +150,35 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(st, client)
-		_ = st.CloseWrite()
+		copyOneWay(st, conn)
 	}()
 	go func() {
 		defer wg.Done()
-		_, err := io.Copy(client, st)
-		if errors.Is(err, link.ErrRefused) {
-			if tc, ok := client.(*net.TCPConn); ok {
+		_, err := io.Copy(conn, st)
+		if rstOnRefused && errors.Is(err, link.ErrRefused) {
+			if tc, ok := conn.(*net.TCPConn); ok {
 				_ = tc.SetLinger(0)
 			}
-			_ = client.Close()
+			_ = conn.Close()
 			return
 		}
-		if cw, ok := client.(closeWriter); ok {
+		if cw, ok := conn.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		} else {
-			_ = client.Close()
+			_ = conn.Close()
 		}
 	}()
 	wg.Wait()
+}
+
+func (p *Proxy) forward(ctx context.Context, client net.Conn) {
+	defer func() { _ = client.Close() }()
+	st, err := p.opener.OpenEgress(ctx, egress.StreamHeader{Via: "explicit"})
+	if err != nil {
+		return
+	}
+	defer func() { _ = st.Close() }()
+	spliceLinkStream(ctx, client, st, true)
 }
 
 // Close closes every guest loopback listener.

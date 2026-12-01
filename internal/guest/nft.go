@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"sync"
 
 	"github.com/iamlakshya/simstim/internal/egress"
-	"github.com/iamlakshya/simstim/internal/link"
 )
 
 const (
@@ -45,6 +43,7 @@ type TransparentProxy struct {
 	listener   net.Listener
 	listenPort uint16
 	origDst    func(net.Conn) (netip.AddrPort, error)
+	sem        chan struct{}
 	wg         sync.WaitGroup
 }
 
@@ -85,6 +84,7 @@ func listenTransparentWith(ctx context.Context, opener StreamOpener, addr string
 		listener:   ln,
 		listenPort: listenPort,
 		origDst:    origDst,
+		sem:        make(chan struct{}, maxLoopbackProxyConns),
 	}, nil
 }
 
@@ -105,8 +105,13 @@ func (p *TransparentProxy) Serve(ctx context.Context) {
 		if err != nil {
 			break
 		}
+		if !acquireConnSlot(p.sem) {
+			rejectExcessConn(conn)
+			continue
+		}
 		p.wg.Add(1)
 		go func(c net.Conn) {
+			defer releaseConnSlot(p.sem)
 			defer p.wg.Done()
 			p.forward(ctx, c)
 		}(conn)
@@ -129,36 +134,7 @@ func (p *TransparentProxy) forward(ctx context.Context, client net.Conn) {
 		return
 	}
 	defer func() { _ = st.Close() }()
-	stop := context.AfterFunc(ctx, func() {
-		_ = client.Close()
-		_ = st.Close()
-	})
-	defer stop()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(st, client)
-		_ = st.CloseWrite()
-	}()
-	go func() {
-		defer wg.Done()
-		_, err := io.Copy(client, st)
-		if errors.Is(err, link.ErrRefused) {
-			if tc, ok := client.(*net.TCPConn); ok {
-				_ = tc.SetLinger(0)
-			}
-			_ = client.Close()
-			return
-		}
-		if cw, ok := client.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = client.Close()
-		}
-	}()
-	wg.Wait()
+	spliceLinkStream(ctx, client, st, true)
 }
 
 // Close closes the transparent proxy listener.

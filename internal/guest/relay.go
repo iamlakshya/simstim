@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/host"
@@ -45,24 +44,7 @@ func (r *runner) serveHolder(ctx context.Context, st *link.Stream) {
 		return
 	}
 	defer conn.Close()
-
-	stop := context.AfterFunc(ctx, func() {
-		_ = conn.Close()
-		_ = st.Close()
-	})
-	defer stop()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		copyOneWay(conn, st)
-	}()
-	go func() {
-		defer wg.Done()
-		copyOneWay(st, conn)
-	}()
-	wg.Wait()
+	spliceLinkStream(ctx, conn, st, false)
 }
 
 // servePut receives one pasted file on a link.KindPut stream, verifies its size

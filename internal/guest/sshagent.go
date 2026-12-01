@@ -168,29 +168,7 @@ func (b *SSHAgentBridge) forward(ctx context.Context, client net.Conn) {
 		return
 	}
 	defer func() { _ = st.Close() }()
-	stop := context.AfterFunc(ctx, func() {
-		_ = client.Close()
-		_ = st.Close()
-	})
-	defer stop()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(st, client)
-		_ = st.CloseWrite()
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(client, st)
-		if cw, ok := client.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = client.Close()
-		}
-	}()
-	wg.Wait()
+	spliceLinkStream(ctx, client, st, false)
 }
 
 func (b *SSHAgentBridge) closeNoWait() (chan struct{}, error) {
