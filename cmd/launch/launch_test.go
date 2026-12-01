@@ -164,6 +164,7 @@ func TestRefusesArgumentsAndInvalidRequestsWithoutChange(t *testing.T) {
 		{"bad-driver", []byte(strings.Replace(validStart, `"chv"`, `"qemu"`, 1) + "\n")},
 		{"bad-cpus", []byte(strings.Replace(validStart, `"cpus":2`, `"cpus":0`, 1) + "\n")},
 		{"bad-memory", []byte(strings.Replace(validStart, `"memory_mib":1024`, `"memory_mib":64`, 1) + "\n")},
+		{"bad-memory-below-api-min", []byte(strings.Replace(validStart, `"memory_mib":1024`, `"memory_mib":128`, 1) + "\n")},
 		{"bad-copy-same", []byte(`{"op":"copy","from":"abcd2345","to":"abcd2345"}` + "\n")},
 		{"bad-copy-path", []byte(`{"op":"copy","from":"abcd2345/checkpoints/../../etc","to":"efgh2345"}` + "\n")},
 		{"bad-copy-time", []byte(`{"op":"copy","from":"abcd2345/checkpoints/not-a-time","to":"efgh2345"}` + "\n")},

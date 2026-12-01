@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -171,6 +172,13 @@ func writeSessionRecord(sessionsDir, id string, rec sessionRecord, ops runtimeOp
 		return fmt.Errorf("write session record %s: %w", id, err)
 	}
 	return nil
+}
+
+func resolveSessionDiskPath(ref string) (sessID, relPath string, isCheckpoint bool) {
+	if sess, ts, ok := strings.Cut(ref, "/checkpoints/"); ok {
+		return sess, filepath.Join("checkpoints", ts+".disk"), true
+	}
+	return ref, "session.disk", false
 }
 
 // handleCopy performs a single-file clone or sparse copy inside vms/ for fork

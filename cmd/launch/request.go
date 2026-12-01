@@ -26,22 +26,22 @@ const (
 
 	minCPUs       = 1
 	maxCPUs       = 64
-	minMemoryMiB  = 128
+	minMemoryMiB  = api.MinMemoryMax >> 20
 	maxMemoryMiB  = 1048576
 	minDiskMaxGiB = 1
 	maxDiskMaxGiB = 16384
 )
 
 const (
-	opUpdate  = "update"
-	opStore   = "store"
-	opPrepare = "prepare"
-	opStart   = "start"
-	opKill    = "kill"
-	opCopy    = "copy"
-	opDestroy = "destroy"
-	opPrune   = "prune"
-	opSlots   = "slots"
+	opUpdate  = launch.OpUpdate
+	opStore   = launch.OpStore
+	opPrepare = launch.OpPrepare
+	opStart   = launch.OpStart
+	opKill    = launch.OpKill
+	opCopy    = launch.OpCopy
+	opDestroy = launch.OpDestroy
+	opPrune   = launch.OpPrune
+	opSlots   = launch.OpSlots
 )
 
 type parsedRequest struct {
@@ -56,56 +56,15 @@ type parsedRequest struct {
 	Prune   pruneRequest
 }
 
-type updateRequest struct {
-	Op       string `json:"op"`
-	MetaSize int64  `json:"meta_size"`
-	SigSize  int64  `json:"sig_size"`
-	Size     int64  `json:"size"`
-}
-
-type storeRequest struct {
-	Op     string `json:"op"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
-
-type startRequest struct {
-	Op              string `json:"op"`
-	Session         string `json:"session"`
-	Driver          string `json:"driver"`
-	VMM             string `json:"vmm"`
-	Kernel          string `json:"kernel"`
-	Tools           string `json:"tools"`
-	Image           string `json:"image"`
-	Agents          string `json:"agents"`
-	ToolsRootHash   string `json:"tools_root_hash"`
-	ToolsDataBlocks uint64 `json:"tools_data_blocks"`
-	ImageRootHash   string `json:"image_root_hash"`
-	ImageDataBlocks uint64 `json:"image_data_blocks"`
-	CPUs            int    `json:"cpus"`
-	MemoryMiB       int64  `json:"memory_mib"`
-	DiskMaxGiB      int64  `json:"disk_max_gib"`
-}
-
-type sessionRequest struct {
-	Op      string `json:"op"`
-	Session string `json:"session"`
-}
-
-type copyRequest struct {
-	Op   string `json:"op"`
-	From string `json:"from"`
-	To   string `json:"to"`
-}
-
-type pruneRequest struct {
-	Op   string   `json:"op"`
-	Keep []string `json:"keep"`
-}
-
-type slotsRequest struct {
-	Op string `json:"op"`
-}
+type (
+	updateRequest  = launch.UpdateRequest
+	storeRequest   = launch.StoreRequest
+	startRequest   = launch.StartRequest
+	sessionRequest = launch.SessionRequest
+	copyRequest    = launch.CopyRequest
+	pruneRequest   = launch.PruneRequest
+	slotsRequest   = launch.SlotsRequest
+)
 
 // readRequestLine reads one newline-terminated (or EOF-terminated) JSON line
 // bounded strictly to maxRequestBytes without consuming payload bytes that

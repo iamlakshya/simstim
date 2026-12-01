@@ -532,3 +532,42 @@ func TestKillPropagatesMarkSlotVacatedFailureWithoutRemovingCgroup(t *testing.T)
 		t.Fatalf("subsequent start = code %d resp %+v, want clean reuse of test-s00", code, resp2)
 	}
 }
+
+func TestRemoveTreeInRootHandlesDeepTreeWithoutFollowingSymlinks(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside-keep.txt")
+	if err := os.WriteFile(outside, []byte("must-stay"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vmsDir := filepath.Join(base, "vms")
+	sessDir := filepath.Join(vmsDir, "abcd2345")
+	cur := sessDir
+	for range 120 {
+		cur = filepath.Join(cur, "d")
+	}
+	if err := os.MkdirAll(cur, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cur, "leaf.txt"), []byte("leaf"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(sessDir, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	vmsRoot, err := os.OpenRoot(vmsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vmsRoot.Close()
+
+	if err := removeTreeInRoot(vmsRoot, "abcd2345"); err != nil {
+		t.Fatalf("removeTreeInRoot deep tree: %v", err)
+	}
+	if _, err := os.Lstat(sessDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sessDir still present after removeTreeInRoot: %v", err)
+	}
+	if raw, err := os.ReadFile(outside); err != nil || string(raw) != "must-stay" {
+		t.Fatalf("outside file altered through symlink: %q (%v)", string(raw), err)
+	}
+}

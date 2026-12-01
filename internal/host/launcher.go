@@ -24,50 +24,14 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
-// LauncherSlotInfo mirrors one slot status entry returned by the root-owned
-// slot launcher's `slots` op (isolation spec 21.9).
-type LauncherSlotInfo struct {
-	Slot        string `json:"slot"`
-	Index       int    `json:"index"`
-	InUse       bool   `json:"in_use"`
-	Session     string `json:"session,omitempty"`
-	OwnerUID    int    `json:"owner_uid,omitempty"`
-	Quarantined bool   `json:"quarantined,omitempty"`
-}
+// LauncherSlotInfo aliases the canonical slot status entry in internal/supply/launch.
+type LauncherSlotInfo = launch.SlotInfo
 
-// LauncherStartReq is the closed JSON request for op `start` (spec 21.9).
-type LauncherStartReq struct {
-	Op              string `json:"op"`
-	Session         string `json:"session"`
-	Driver          string `json:"driver"`
-	VMM             string `json:"vmm"`
-	Kernel          string `json:"kernel"`
-	Tools           string `json:"tools"`
-	Image           string `json:"image"`
-	Agents          string `json:"agents"`
-	ToolsRootHash   string `json:"tools_root_hash"`
-	ToolsDataBlocks uint64 `json:"tools_data_blocks"`
-	ImageRootHash   string `json:"image_root_hash"`
-	ImageDataBlocks uint64 `json:"image_data_blocks"`
-	CPUs            int    `json:"cpus"`
-	MemoryMiB       int64  `json:"memory_mib"`
-	DiskMaxGiB      int64  `json:"disk_max_gib"`
-}
+// LauncherStartReq aliases the canonical `start` wire request in internal/supply/launch.
+type LauncherStartReq = launch.StartRequest
 
-// LauncherResp is the single JSON line returned by /usr/local/libexec/<brand>/launch.
-type LauncherResp struct {
-	OK      bool               `json:"ok"`
-	Code    string             `json:"code,omitempty"`
-	Error   string             `json:"error,omitempty"`
-	Version string             `json:"version,omitempty"`
-	SHA256  string             `json:"sha256,omitempty"`
-	Slot    string             `json:"slot,omitempty"`
-	PID     int                `json:"pid,omitempty"`
-	VMsDir  string             `json:"vms_dir,omitempty"`
-	Cgroup  string             `json:"cgroup,omitempty"`
-	Slots   []LauncherSlotInfo `json:"slots,omitempty"`
-	Removed int                `json:"removed,omitempty"`
-}
+// LauncherResp aliases the canonical launcher JSON reply in internal/supply/launch.
+type LauncherResp = launch.Response
 
 // Package-level seams replaced by unit tests.
 var (
@@ -171,9 +135,7 @@ func launcherHostLabels(hostName string) (label, arg string) {
 
 // LauncherSlots queries the root-owned launcher for all 16 slot statuses.
 func LauncherSlots(ctx context.Context) ([]LauncherSlotInfo, error) {
-	resp, err := callLauncher(ctx, struct {
-		Op string `json:"op"`
-	}{Op: "slots"}, nil)
+	resp, err := callLauncher(ctx, launch.SlotsRequest{Op: launch.OpSlots}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -213,11 +175,7 @@ func LauncherStore(ctx context.Context, path, sha256Hex string) error {
 	if err != nil {
 		return fmt.Errorf("stat store input %s: %w", path, err)
 	}
-	resp, err := callLauncher(ctx, struct {
-		Op     string `json:"op"`
-		SHA256 string `json:"sha256"`
-		Size   int64  `json:"size"`
-	}{Op: "store", SHA256: sha256Hex, Size: fi.Size()}, f)
+	resp, err := callLauncher(ctx, launch.StoreRequest{Op: launch.OpStore, SHA256: sha256Hex, Size: fi.Size()}, f)
 	if err != nil {
 		return err
 	}
@@ -231,10 +189,7 @@ func LauncherStore(ctx context.Context, path, sha256Hex string) error {
 // (02770 owner:callerGID) and record session ownership before first start so
 // the login user can place a seeded ext4 disk at vms/<id>/session.disk.
 func LauncherPrepare(ctx context.Context, sessionID string) (string, error) {
-	resp, err := callLauncher(ctx, struct {
-		Op      string `json:"op"`
-		Session string `json:"session"`
-	}{Op: "prepare", Session: sessionID}, nil)
+	resp, err := callLauncher(ctx, launch.SessionRequest{Op: launch.OpPrepare, Session: sessionID}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -303,7 +258,7 @@ func ImportSeededSlotDisk(ctx context.Context, sessionID string) error {
 // LauncherStart asks the root-owned launcher to allocate a slot and start the
 // sandbox VMM as that slot account (spec 21.9).
 func LauncherStart(ctx context.Context, req LauncherStartReq, hostName string) (LauncherResp, error) {
-	req.Op = "start"
+	req.Op = launch.OpStart
 	resp, err := callLauncher(ctx, req, nil)
 	label, arg := launcherHostLabels(hostName)
 	if err != nil {
@@ -326,10 +281,7 @@ func LauncherStart(ctx context.Context, req LauncherStartReq, hostName string) (
 
 // LauncherKill stops the VMM for sessionID and frees its slot.
 func LauncherKill(ctx context.Context, sessionID string) error {
-	resp, err := callLauncher(ctx, struct {
-		Op      string `json:"op"`
-		Session string `json:"session"`
-	}{Op: "kill", Session: sessionID}, nil)
+	resp, err := callLauncher(ctx, launch.SessionRequest{Op: launch.OpKill, Session: sessionID}, nil)
 	if err != nil {
 		return err
 	}
@@ -342,11 +294,7 @@ func LauncherKill(ctx context.Context, sessionID string) error {
 // LauncherCopy clones or copies one disk inside /var/lib/<brand>/vms/ for fork
 // or checkpoints (spec 21.9).
 func LauncherCopy(ctx context.Context, fromRef, toRef string) error {
-	resp, err := callLauncher(ctx, struct {
-		Op   string `json:"op"`
-		From string `json:"from"`
-		To   string `json:"to"`
-	}{Op: "copy", From: fromRef, To: toRef}, nil)
+	resp, err := callLauncher(ctx, launch.CopyRequest{Op: launch.OpCopy, From: fromRef, To: toRef}, nil)
 	if err != nil {
 		return err
 	}
@@ -359,10 +307,7 @@ func LauncherCopy(ctx context.Context, fromRef, toRef string) error {
 // LauncherDestroy kills any running VMM and removes /var/lib/<brand>/vms/<id>/
 // and its ownership record.
 func LauncherDestroy(ctx context.Context, sessionID string) error {
-	resp, err := callLauncher(ctx, struct {
-		Op      string `json:"op"`
-		Session string `json:"session"`
-	}{Op: "destroy", Session: sessionID}, nil)
+	resp, err := callLauncher(ctx, launch.SessionRequest{Op: launch.OpDestroy, Session: sessionID}, nil)
 	if err != nil {
 		return err
 	}
@@ -377,10 +322,7 @@ func LauncherPrune(ctx context.Context, keep []string) (int, error) {
 	if keep == nil {
 		keep = []string{}
 	}
-	resp, err := callLauncher(ctx, struct {
-		Op   string   `json:"op"`
-		Keep []string `json:"keep"`
-	}{Op: "prune", Keep: keep}, nil)
+	resp, err := callLauncher(ctx, launch.PruneRequest{Op: launch.OpPrune, Keep: keep}, nil)
 	if err != nil {
 		return 0, err
 	}

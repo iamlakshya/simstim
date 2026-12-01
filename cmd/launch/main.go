@@ -119,19 +119,7 @@ func (c Config) runtimeOps() runtimeOps {
 	return defaultRuntimeOps()
 }
 
-type response struct {
-	OK      bool       `json:"ok"`
-	Code    string     `json:"code,omitempty"`
-	Error   string     `json:"error,omitempty"`
-	Version string     `json:"version,omitempty"`
-	SHA256  string     `json:"sha256,omitempty"`
-	Slot    string     `json:"slot,omitempty"`
-	PID     int        `json:"pid,omitempty"`
-	VMsDir  string     `json:"vms_dir,omitempty"`
-	Cgroup  string     `json:"cgroup,omitempty"`
-	Slots   []SlotInfo `json:"slots,omitempty"`
-	Removed int        `json:"removed,omitempty"`
-}
+type response = launch.Response
 
 func errResp(msg string) response {
 	return response{OK: false, Error: msg}

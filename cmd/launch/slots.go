@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
 // slotLease is a concrete unexported native lease minted only by acquireSlot
@@ -62,15 +63,8 @@ type slotRecord struct {
 	QuarantineReason string `json:"quarantine_reason,omitempty"`
 }
 
-// SlotInfo is one slot entry returned by op `slots`.
-type SlotInfo struct {
-	Slot        string `json:"slot"`
-	Index       int    `json:"index"`
-	InUse       bool   `json:"in_use"`
-	Session     string `json:"session,omitempty"`
-	OwnerUID    int    `json:"owner_uid,omitempty"`
-	Quarantined bool   `json:"quarantined,omitempty"`
-}
+// SlotInfo aliases the canonical slot status entry in internal/supply/launch.
+type SlotInfo = launch.SlotInfo
 
 func slotLockFileName(idx int) string    { return fmt.Sprintf("%02d.lock", idx) }
 func slotCtlLockFileName(idx int) string { return fmt.Sprintf("%02d.ctl.lock", idx) }
@@ -381,26 +375,4 @@ func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops 
 		ops.RemoveCgroup(cgPath, cgIno)
 	}
 	return nil
-}
-
-func resolveSessionDiskPath(ref string) (sessID, relPath string, isCheckpoint bool) {
-	if sess, ts, ok := splitCopyRef(ref); ok {
-		return sess, filepath.Join("checkpoints", ts+".disk"), true
-	}
-	return ref, "session.disk", false
-}
-
-func splitCopyRef(ref string) (sess, ts string, ok bool) {
-	idx := -1
-	const sep = "/checkpoints/"
-	for i := 0; i+len(sep) <= len(ref); i++ {
-		if ref[i:i+len(sep)] == sep {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return "", "", false
-	}
-	return ref[:idx], ref[idx+len(sep):], true
 }

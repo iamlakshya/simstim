@@ -1,0 +1,120 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/wall/chv"
+)
+
+// stageAndInstallSessionDisk formats a fresh sparse ext4 session disk inside
+// the root-only 0700 staging directory using a verified system mkfs.ext4
+// binary, then installs it into sessRoot via os.Root (O_CREATE|O_EXCL temp +
+// fchown + fchmod 0660 + Rename) without touching vms/<id>/'s 02770 mode.
+func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int, ops runtimeOps) error {
+	if fi, err := sessRoot.Lstat("session.disk"); err == nil {
+		if !fi.Mode().IsRegular() {
+			return errors.New("session.disk is not a regular file")
+		}
+		if fi.Size() <= 0 {
+			return errors.New("session.disk is empty")
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("stat session.disk: %w", err)
+	}
+
+	if sizeBytes <= 0 {
+		sizeBytes = chv.DefaultSessionDiskBytes
+	}
+	if sizeBytes < chv.MinSessionDiskBytes {
+		return fmt.Errorf("session disk size %d bytes is below the %d minimum", sizeBytes, chv.MinSessionDiskBytes)
+	}
+
+	mkfsBin, err := findTrustedSystemBinary("mkfs.ext4", []string{"/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4", "/usr/bin/mkfs.ext4"})
+	if err != nil {
+		return err
+	}
+
+	if err := verifyStagingDir(stagingDir); err != nil {
+		return err
+	}
+	stagingRoot, err := os.OpenRoot(stagingDir)
+	if err != nil {
+		return fmt.Errorf("open disk staging dir: %w", err)
+	}
+	defer stagingRoot.Close()
+
+	stageName := "disk-" + randomHex8() + ".img"
+	sf, err := stagingRoot.OpenFile(stageName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("create staged session disk: %w", err)
+	}
+	defer func() { _ = stagingRoot.Remove(stageName) }()
+	if err := sf.Truncate(sizeBytes); err != nil {
+		_ = sf.Close()
+		return fmt.Errorf("size staged session disk: %w", err)
+	}
+	if err := sf.Close(); err != nil {
+		return fmt.Errorf("close staged session disk: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stagePath := filepath.Join(stagingDir, stageName)
+	cmd := exec.CommandContext(ctx, mkfsBin, "-q", "-F", "-E", "root_owner=1000:1000", stagePath)
+	cmd.Env = []string{"PATH=/usr/sbin:/sbin:/usr/bin:/bin"}
+	if out, merr := cmd.CombinedOutput(); merr != nil {
+		return fmt.Errorf("format staged session disk (%s): %w", strings.TrimSpace(string(out)), merr)
+	}
+
+	srcFile, err := stagingRoot.OpenFile(stageName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("reopen staged session disk: %w", err)
+	}
+	defer srcFile.Close()
+	sfi, err := srcFile.Stat()
+	if err != nil || !sfi.Mode().IsRegular() {
+		return errors.New("staged session disk is not a regular file")
+	}
+
+	tmpName := ".session.disk." + randomHex8() + ".tmp"
+	if err := copyFileIntoRootTemp(sessRoot, srcFile, tmpName, uid, gid, ops); err != nil {
+		return fmt.Errorf("install session disk: %w", err)
+	}
+	if err := sessRoot.Rename(tmpName, "session.disk"); err != nil {
+		_ = sessRoot.Remove(tmpName)
+		return fmt.Errorf("commit session disk: %w", err)
+	}
+	ops.DirFSync(sessRoot)
+	return nil
+}
+
+func verifyStagingDir(stagingDir string) error {
+	fi, err := os.Lstat(stagingDir)
+	if err != nil {
+		return fmt.Errorf("stat disk staging dir: %w", err)
+	}
+	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return errors.New("disk staging path is not a directory")
+	}
+	if os.Geteuid() == 0 {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || st == nil || st.Uid != 0 {
+			return errors.New("disk staging dir must be owned by root")
+		}
+		if fi.Mode().Perm()&0o022 != 0 {
+			return errors.New("disk staging dir must not be group- or world-writable")
+		}
+	}
+	return nil
+}
