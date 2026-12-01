@@ -27,12 +27,12 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/decoys"
 )
 
 func armTestDecoys(t *testing.T, srv *Server) map[string][]string {
 	t.Helper()
-	generated, err := proto.GenerateDecoys()
+	generated, err := decoys.Generate()
 	if err != nil {
 		t.Fatalf("GenerateDecoys: %v", err)
 	}
@@ -547,7 +547,7 @@ func TestDecoyGatewayBodyRefused(t *testing.T) {
 // aws / npm / pip when present in PATH) never send any decoy credential by
 // default.
 func TestDecoysQuietWithLocalTools(t *testing.T) {
-	generated, err := proto.GenerateDecoys()
+	generated, err := decoys.Generate()
 	if err != nil {
 		t.Fatalf("GenerateDecoys: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"path"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/decoys"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -25,7 +26,7 @@ func applyStartDecoys(a StartReq, env []string) error {
 
 // WriteDecoyFiles writes files under rawHome inside an os.Root with mode 0600
 // (and parent directories mode 0700). Only paths declared in the embedded
-// proto.DecoyPaths() table are accepted.
+// decoys.Paths() table are accepted.
 func WriteDecoyFiles(rawHome string, files []proto.DecoyFile) error {
 	if len(files) == 0 {
 		return nil
@@ -34,7 +35,7 @@ func WriteDecoyFiles(rawHome string, files []proto.DecoyFile) error {
 	if err != nil {
 		return fmt.Errorf("guest decoys: invalid home %q: %w", rawHome, err)
 	}
-	allowedPaths, err := proto.DecoyPaths()
+	allowedPaths, err := decoys.Paths()
 	if err != nil {
 		return fmt.Errorf("guest decoys: load table: %w", err)
 	}
@@ -44,12 +45,12 @@ func WriteDecoyFiles(rawHome string, files []proto.DecoyFile) error {
 	}
 	cleanPaths := make([]string, len(files))
 	for i, f := range files {
-		clean, err := proto.ValidateDecoyRelPath(f.RelPath)
+		clean, err := decoys.ValidateRelPath(f.RelPath)
 		if err != nil {
 			return fmt.Errorf("guest decoys: %w", err)
 		}
 		if !allowed[clean] {
-			return fmt.Errorf("guest decoys: %q is not a declared decoy path. Try: update the host helper", clean)
+			return fmt.Errorf("guest decoys: %q is not a declared decoy path. Try: Update the host helper.", clean)
 		}
 		cleanPaths[i] = clean
 	}

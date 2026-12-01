@@ -6,12 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/decoys"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestWriteDecoyFilesModeAndContent(t *testing.T) {
 	home := t.TempDir()
-	generated, err := proto.GenerateDecoys()
+	generated, err := decoys.Generate()
 	if err != nil {
 		t.Fatalf("GenerateDecoys: %v", err)
 	}

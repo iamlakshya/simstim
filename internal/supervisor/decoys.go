@@ -6,6 +6,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/decoys"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/redact"
@@ -53,7 +54,7 @@ func (s *Supervisor) initDecoys() error {
 	if !s.decoysEnabled() {
 		return nil
 	}
-	generated, err := proto.GenerateDecoys()
+	generated, err := decoys.Generate()
 	if err != nil {
 		return fmt.Errorf("generate decoys: %w", err)
 	}

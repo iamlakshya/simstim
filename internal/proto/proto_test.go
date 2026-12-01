@@ -128,6 +128,10 @@ func TestOutputAndChunkPayloads(t *testing.T) {
 	if _, _, err := DecodeOutput([]byte{1, 2, 3}); err == nil {
 		t.Error("a short output frame decoded")
 	}
+	neg := binary.LittleEndian.AppendUint64(nil, 1<<63)
+	if _, _, err := DecodeOutput(append(neg, "abc"...)); err == nil || !strings.Contains(err.Error(), "negative output offset") {
+		t.Errorf("DecodeOutput(high-bit) err = %v, want negative output offset", err)
+	}
 	if _, _, err := DecodeChunk(nil); err == nil {
 		t.Error("a short chunk decoded")
 	}
@@ -141,11 +145,20 @@ func TestHelloCheck(t *testing.T) {
 	for _, h := range []Hello{
 		{Magic: "other", Protocol: "1.0"},
 		{Magic: Magic, Protocol: "2.0"},
+		{Magic: Magic, Protocol: "10.0"},
+		{Magic: Magic, Protocol: "1abc"},
+		{Magic: Magic, Protocol: ".0"},
 		{Magic: Magic},
 	} {
 		if err := h.Check("1.0"); err == nil {
 			t.Errorf("%+v passed", h)
 		}
+	}
+	if err := ok.Check(""); err == nil {
+		t.Error("Check with empty major passed, want error without panic")
+	}
+	if err := ok.Check(".0"); err == nil {
+		t.Error("Check with empty major segment passed, want error")
 	}
 	e := &Error{Code: "no_session", Message: "no such session"}
 	if e.Error() != "no such session" {

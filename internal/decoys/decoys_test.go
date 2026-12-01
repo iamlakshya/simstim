@@ -1,53 +1,89 @@
-package proto
+package decoys
 
 import (
-	"bytes"
 	"hash/crc32"
-	"reflect"
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
-func TestDecoysTableMatchesGoTOML(t *testing.T) {
-	got, err := Decoys()
+func TestEmbeddedSpecsDecode(t *testing.T) {
+	got, err := Specs()
 	if err != nil {
-		t.Fatalf("Decoys(): %v", err)
+		t.Fatalf("Specs(): %v", err)
 	}
-	var doc struct {
-		Decoys []DecoySpec `toml:"decoys"`
+	if len(got) < 2 {
+		t.Fatalf("Specs() returned %d entries, want >= 2", len(got))
 	}
-	dec := toml.NewDecoder(bytes.NewReader(decoysTOML))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
-		t.Fatalf("go-toml/v2 decode decoys.toml: %v", err)
+	// Verify defensive copy: mutating returned slice does not affect subsequent calls.
+	got[0].Name = "mutated"
+	got[0].Hosts[0] = "mutated.example"
+	again, err := Specs()
+	if err != nil {
+		t.Fatalf("Specs() #2: %v", err)
 	}
-	if !reflect.DeepEqual(got, doc.Decoys) {
-		t.Fatalf("Decoys() mismatch with go-toml/v2:\ngot:  %+v\nwant: %+v", got, doc.Decoys)
+	if again[0].Name == "mutated" || again[0].Hosts[0] == "mutated.example" {
+		t.Fatal("Specs() did not return a defensive copy")
 	}
 }
 
-func TestGenerateDecoysFormatAndFreshness(t *testing.T) {
+func TestParseTOMLRejectsDuplicateAndUnknownKeys(t *testing.T) {
+	dup := `
+[[decoys]]
+name = "a"
+name = "b"
+path = ".aws/credentials"
+source = "https://example.com"
+hosts = ["example.com"]
+template = "{k}"
+
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`
+	if _, err := parseTOML([]byte(dup)); err == nil {
+		t.Fatal("parseTOML accepted duplicate key, want error")
+	}
+
+	unknown := `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+hosts = ["example.com"]
+template = "{k}"
+surprise = true
+
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`
+	if _, err := parseTOML([]byte(unknown)); err == nil {
+		t.Fatal("parseTOML accepted unknown field, want error")
+	}
+}
+
+func TestGenerateFormatAndFreshness(t *testing.T) {
 	awsKeyRe := regexp.MustCompile(`^AKIA[A-Z2-7]{16}$`)
 	awsSecretRe := regexp.MustCompile(`^[A-Za-z0-9/+]{40}$`)
 	ghTokenRe := regexp.MustCompile(`^ghp_[0-9A-Za-z]{36}$`)
 
-	first, err := GenerateDecoys()
+	first, err := Generate()
 	if err != nil {
-		t.Fatalf("GenerateDecoys() #1: %v", err)
+		t.Fatalf("Generate() #1: %v", err)
 	}
-	second, err := GenerateDecoys()
+	second, err := Generate()
 	if err != nil {
-		t.Fatalf("GenerateDecoys() #2: %v", err)
+		t.Fatalf("Generate() #2: %v", err)
 	}
 	if len(first) < 2 || len(second) != len(first) {
 		t.Fatalf("got %d / %d decoys, want at least 2", len(first), len(second))
 	}
 
-	byName1 := map[string]GeneratedDecoy{}
-	byName2 := map[string]GeneratedDecoy{}
+	byName1 := map[string]Generated{}
+	byName2 := map[string]Generated{}
 	for _, d := range first {
 		byName1[d.Name] = d
 	}
@@ -105,15 +141,15 @@ func TestGenerateDecoysFormatAndFreshness(t *testing.T) {
 	}
 }
 
-func TestValidateDecoyRelPath(t *testing.T) {
+func TestValidateRelPath(t *testing.T) {
 	for _, good := range []string{".aws/credentials", ".git-credentials", "a/b/c"} {
-		if _, err := ValidateDecoyRelPath(good); err != nil {
-			t.Errorf("ValidateDecoyRelPath(%q) = %v, want nil", good, err)
+		if _, err := ValidateRelPath(good); err != nil {
+			t.Errorf("ValidateRelPath(%q) = %v, want nil", good, err)
 		}
 	}
 	for _, bad := range []string{"", "/", "/etc/passwd", "../x", ".aws/../x", "a//b", ".", "..", `a\b`, "a\x00b"} {
-		if _, err := ValidateDecoyRelPath(bad); err == nil {
-			t.Errorf("ValidateDecoyRelPath(%q) = nil, want error", bad)
+		if _, err := ValidateRelPath(bad); err == nil {
+			t.Errorf("ValidateRelPath(%q) = nil, want error", bad)
 		}
 	}
 }

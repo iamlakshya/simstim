@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -206,7 +208,11 @@ func DecodeOutput(p []byte) (int64, []byte, error) {
 	if len(p) < 8 {
 		return 0, nil, errors.New("proto: short output frame")
 	}
-	return int64(binary.LittleEndian.Uint64(p)), p[8:], nil //nolint:gosec // G115: a peer's offsets stay far below 2^63
+	raw := binary.LittleEndian.Uint64(p)
+	if raw > math.MaxInt64 {
+		return 0, nil, errors.New("proto: negative output offset")
+	}
+	return int64(raw), p[8:], nil
 }
 
 // A timed ping carries an 8-byte ID. The bridge answers it with a pong of
@@ -285,10 +291,20 @@ func (h Hello) Check(major string) error {
 	if h.Magic != Magic {
 		return fmt.Errorf("proto: not a %s peer (magic %q)", brand.Name, h.Magic)
 	}
-	if len(h.Protocol) == 0 || h.Protocol[0] != major[0] {
-		return fmt.Errorf("proto: incompatible protocol %s, want %s.x", h.Protocol, major[:1])
+	wantMaj, _, _ := strings.Cut(major, ".")
+	gotMaj, _, _ := strings.Cut(h.Protocol, ".")
+	if wantMaj == "" || gotMaj == "" || gotMaj != wantMaj {
+		return fmt.Errorf("proto: incompatible protocol %s, want %s.x", h.Protocol, wantMaj)
 	}
 	return nil
+}
+
+// DecoyFile is one rendered decoy credential file sent from the supervisor to
+// guest init at session start (never stored on disk by the trusted side).
+type DecoyFile struct {
+	Name    string `json:"name"`
+	RelPath string `json:"rel_path"`
+	Content string `json:"content"`
 }
 
 // Error is a user-facing error with a suggested next step.

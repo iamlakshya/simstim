@@ -16,6 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/decoys"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
@@ -195,7 +196,7 @@ func (s *Supervisor) collectSaveDecoys() map[string]string {
 func (s *Supervisor) collectSaveDecoyPaths(guestHome string) []string {
 	out := slices.Clone(s.opt.DecoyPaths)
 	home := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(guestHome), "/"))
-	if rels, err := proto.DecoyPaths(); err == nil {
+	if rels, err := decoys.Paths(); err == nil {
 		for _, rel := range rels {
 			if rel == "" {
 				continue
