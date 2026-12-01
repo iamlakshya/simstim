@@ -6,16 +6,15 @@ package none
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // DriverName is the registered wall.Driver name for the unwalled driver.
@@ -60,16 +59,7 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 		HelperExe: spec.Helper,
 		RunDir:    paths.GuestRuntimeDir(spec.ID),
 	}
-	b, err := json.MarshalIndent(ns, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode none wall spec: %w. Try: start the session again", err)
-	}
-	root, err := os.OpenRoot(spec.SessionDir)
-	if err != nil {
-		return nil, fmt.Errorf("open session dir %s: %w. Try: check permissions on the state directory", spec.SessionDir, err)
-	}
-	defer root.Close()
-	if err := root.WriteFile(savedSpecName, append(b, '\n'), 0o600); err != nil {
+	if err := procrun.WriteJSONAtomic(spec.SessionDir, savedSpecName, ns, 0o600); err != nil {
 		return nil, fmt.Errorf("save %s: %w. Try: check free space and permissions on the host", savedSpecName, err)
 	}
 	return NewSandbox(ns), nil
@@ -77,18 +67,9 @@ func (Driver) Prepare(_ context.Context, spec wall.Spec) (wall.Sandbox, error) {
 
 // Open reopens a previously prepared none-driver sandbox from sessionDir.
 func (Driver) Open(_ context.Context, sessionDir string) (wall.Sandbox, error) {
-	root, err := os.OpenRoot(sessionDir)
-	if err != nil {
-		return nil, fmt.Errorf("open session dir %s: %w. Try: check that the session still exists", sessionDir, err)
-	}
-	defer root.Close()
-	b, err := root.ReadFile(savedSpecName)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w. Try: start a new session", savedSpecName, err)
-	}
 	var ns Spec
-	if err := json.Unmarshal(b, &ns); err != nil {
-		return nil, fmt.Errorf("decode %s: %w. Try: start a new session", savedSpecName, err)
+	if err := procrun.ReadJSON(sessionDir, savedSpecName, &ns); err != nil {
+		return nil, err
 	}
 	return NewSandbox(ns), nil
 }

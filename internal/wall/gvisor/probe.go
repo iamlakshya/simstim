@@ -17,7 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
-	"github.com/iamlakshya/simstim/internal/wall/process"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
 const (
@@ -362,7 +362,7 @@ func writeMinimalSmokeBundle(bundleDir string) error {
 		OCIVersion: "1.0.2",
 		Process: ociProcess{
 			Terminal: false,
-			User:     ociUser{UID: process.GuestUID, GID: process.GuestGID},
+			User:     ociUser{UID: guestenv.GuestUID, GID: guestenv.GuestGID},
 			Args:     []string{trueBin},
 			Env:      []string{"PATH=/usr/bin:/bin"},
 			Cwd:      "/tmp",
@@ -380,12 +380,12 @@ func writeMinimalSmokeBundle(bundleDir string) error {
 		Mounts:   mounts,
 		Linux: ociLinux{
 			UIDMappings: []ociIDMapping{{
-				ContainerID: process.GuestUID,
+				ContainerID: guestenv.GuestUID,
 				HostID:      uint32(max(os.Getuid(), 0)), //nolint:gosec // G115: non-negative uid clamped via max
 				Size:        1,
 			}},
 			GIDMappings: []ociIDMapping{{
-				ContainerID: process.GuestGID,
+				ContainerID: guestenv.GuestGID,
 				HostID:      uint32(max(os.Getgid(), 0)), //nolint:gosec // G115: non-negative gid clamped via max
 				Size:        1,
 			}},

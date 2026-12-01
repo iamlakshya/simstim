@@ -3,7 +3,9 @@ package procrun
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 )
@@ -91,5 +93,41 @@ func TestWriteAndReadJSONAtomic(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("ReadJSON = %+v, want %+v", got, want)
+	}
+}
+
+func TestPublishDirAtomicReplacesAndRollsBack(t *testing.T) {
+	tmp := t.TempDir()
+	dest := filepath.Join(tmp, "dest")
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "marker"), []byte("old"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	// Failure when stage does not exist must restore previous dest intact.
+	if err := PublishDirAtomic(filepath.Join(tmp, "missing-stage"), dest); err == nil {
+		t.Fatal("PublishDirAtomic with missing stage = nil, want error")
+	}
+	gotOld, err := os.ReadFile(filepath.Join(dest, "marker"))
+	if err != nil || string(gotOld) != "old" {
+		t.Fatalf("previous dest lost after failed publish: data=%q err=%v", gotOld, err)
+	}
+
+	// Normal publish atomically swaps stage into dest over read-only files.
+	stage := filepath.Join(tmp, "stage")
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "marker"), []byte("new"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishDirAtomic(stage, dest); err != nil {
+		t.Fatalf("PublishDirAtomic: %v", err)
+	}
+	gotNew, err := os.ReadFile(filepath.Join(dest, "marker"))
+	if err != nil || string(gotNew) != "new" {
+		t.Fatalf("published dest = %q, err=%v; want \"new\"", gotNew, err)
 	}
 }

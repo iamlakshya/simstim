@@ -1,26 +1,10 @@
 package gvisor
 
 import (
-	"errors"
-	"fmt"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 )
-
-func validateSeedStageHost(seedStageHost, hostHome string) error {
-	if seedStageHost == "" {
-		return nil
-	}
-	if !filepath.IsAbs(seedStageHost) {
-		return errors.New("gvisor wall: seed stage folder must be an absolute path. Try: check session state paths")
-	}
-	if isForbiddenHostSource(seedStageHost, hostHome) {
-		return fmt.Errorf("gvisor wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", seedStageHost)
-	}
-	return nil
-}
 
 func appendSeedStageMount(mounts []ociMount, seedStageHost, guestRun string) []ociMount {
 	if seedStageHost == "" {

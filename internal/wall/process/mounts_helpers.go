@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/sandbox"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
 // guaranteedRootfsTopDirs are top-level mountpoint directories created by
@@ -88,34 +88,16 @@ func needsWritableRoot(spec Spec, guestHome string, fsOps planFS) bool {
 }
 
 func syntheticEtcFiles(shareNet bool, guestHome string) []BindData {
-	resolv := []byte("# Direct DNS is disabled in this sandbox; use the HTTP proxy.\n")
-	if shareNet {
-		if b, err := os.ReadFile("/etc/resolv.conf"); err == nil && len(b) > 0 {
-			resolv = b
+	files := guestenv.SyntheticEtcFiles(guestHome, shareNet)
+	out := make([]BindData, len(files))
+	for i, f := range files {
+		out[i] = BindData{
+			Name: "etc-" + f.Name,
+			Dest: f.Dest,
+			Data: f.Data,
 		}
 	}
-	return []BindData{
-		{
-			Name: "etc-passwd",
-			Dest: "/etc/passwd",
-			Data: []byte("root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:" + guestHome + ":/bin/sh\n"),
-		},
-		{
-			Name: "etc-group",
-			Dest: "/etc/group",
-			Data: []byte("root:x:0:\nagent:x:1000:\n"),
-		},
-		{
-			Name: "etc-hosts",
-			Dest: "/etc/hosts",
-			Data: []byte("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"),
-		},
-		{
-			Name: "etc-resolv.conf",
-			Dest: "/etc/resolv.conf",
-			Data: resolv,
-		},
-	}
+	return out
 }
 
 func appendWritableMounts(args []string, spec Spec, guestRun, guestHome string, writableRoot bool, fsOps planFS) (outArgs, statePaths, cachePaths []string) {
@@ -226,29 +208,9 @@ func appendVarOverlay(args []string, rootfs string, fsOps planFS) []string {
 }
 
 func appendHomeSubMounts(args []string, spec Spec, guestRun, guestHome string) (outArgs, statePaths, cachePaths []string) {
-	mounted := map[string]bool{}
-	statePaths = make([]string, 0, len(spec.StateDirs))
-	for _, rel := range spec.StateDirs {
-		clean := filepath.Clean(rel)
-		slash := filepath.ToSlash(clean)
-		mounted[slash] = true
-		hostPath := filepath.Join(spec.StateHost, clean)
-		guestPath := guestHome + "/" + slash
-		statePaths = append(statePaths, hostPath)
-		args = append(args, "--bind", hostPath, guestPath)
-	}
-	cachePaths = make([]string, 0, len(spec.CacheDirs))
-	for _, rel := range sandbox.SortMountOrder(spec.CacheDirs) {
-		clean := filepath.Clean(rel)
-		slash := filepath.ToSlash(clean)
-		if mounted[slash] {
-			continue
-		}
-		mounted[slash] = true
-		hostPath := filepath.Join(spec.CacheHost, clean)
-		guestPath := guestHome + "/" + slash
-		cachePaths = append(cachePaths, hostPath)
-		args = append(args, "--bind", hostPath, guestPath)
+	planned, statePaths, cachePaths := guestenv.PlanHomeSubMounts(spec.StateHost, spec.StateDirs, spec.CacheHost, spec.CacheDirs, guestHome)
+	for _, hm := range planned {
+		args = append(args, "--bind", hm.HostPath, hm.GuestPath)
 	}
 	if spec.KeepHost != "" && len(spec.KeepFiles) > 0 {
 		statePaths = append(statePaths, spec.KeepHost)

@@ -178,12 +178,42 @@ func CheckKeepPath(raw string) (string, error) {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
 		return "", fmt.Errorf("sandbox.keep refuses %q: path escapes the home folder", raw)
 	}
-	if refusedKeepPaths[clean] {
+	if IsRefusedStartupPath(clean) {
 		return "", fmt.Errorf("sandbox.keep refuses %q because shells or agents run it on start", clean)
 	}
-	// Also refuse fish conf.d scripts (e.g. .config/fish/conf.d/foo.fish).
-	if strings.HasPrefix(clean, ".config/fish/conf.d/") || clean == ".config/fish/conf.d" {
-		return "", fmt.Errorf("sandbox.keep refuses %q because fish runs it on start", clean)
-	}
 	return clean, nil
+}
+
+// IsRefusedStartupPath reports whether clean (a cleaned POSIX relative path
+// under the guest home) names a shell or agent startup/hook file that must not
+// persist across sandbox starts.
+func IsRefusedStartupPath(clean string) bool {
+	if refusedKeepPaths[clean] {
+		return true
+	}
+	return clean == ".config/fish/conf.d" || strings.HasPrefix(clean, ".config/fish/conf.d/")
+}
+
+// OverlapsRefusedStartupPath reports whether clean is a refused startup path,
+// lies inside a refused startup directory (such as .config/fish/conf.d), or is
+// an ancestor directory containing a refused startup path (such as .claude or
+// .config). When true, it returns the matching startup path.
+func OverlapsRefusedStartupPath(clean string) (string, bool) {
+	if clean == "" || clean == "." {
+		return "", false
+	}
+	if refusedKeepPaths[clean] {
+		return clean, true
+	}
+	const fishConfD = ".config/fish/conf.d"
+	if clean == fishConfD || strings.HasPrefix(clean, fishConfD+"/") || strings.HasPrefix(fishConfD, clean+"/") {
+		return fishConfD, true
+	}
+	prefix := clean + "/"
+	for p := range refusedKeepPaths {
+		if strings.HasPrefix(p, prefix) || strings.HasPrefix(clean, p+"/") {
+			return p, true
+		}
+	}
+	return "", false
 }

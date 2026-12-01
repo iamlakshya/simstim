@@ -14,22 +14,23 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/sandbox"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
 )
 
 // Guest paths inside every process-wall sandbox (isolation spec 7.1).
 const (
-	GuestHome     = "/home/agent"
-	GuestUID      = 1000
-	GuestGID      = 1000
-	GuestProxyURL = "http://127.0.0.1:3128"
+	GuestHome     = guestenv.GuestHome
+	GuestUID      = guestenv.GuestUID
+	GuestGID      = guestenv.GuestGID
+	GuestProxyURL = guestenv.GuestProxyURL
 )
 
 // GuestHelperDir is the read-only folder holding the host helper and shadow
 // terminal inside a process-wall sandbox.
-func GuestHelperDir() string { return "/opt/" + brand.Name + "/bin" }
+func GuestHelperDir() string { return guestenv.GuestHelperDir() }
 
 // GuestRunDir is the private runtime folder inside a process-wall sandbox.
-func GuestRunDir() string { return "/run/" + brand.Name }
+func GuestRunDir() string { return guestenv.GuestRunDir() }
 
 // Mount describes one bind mount into the sandbox.
 type Mount struct {
@@ -82,19 +83,6 @@ type Plan struct {
 	GuestHelper string
 	StatePaths  []string
 	CachePaths  []string
-}
-
-// refusedStateFiles lists shell startup or hook files that must never be
-// persisted across sandbox starts (isolation spec 6.11 and 7.1).
-var refusedStateFiles = map[string]bool{
-	".bashrc":               true,
-	".profile":              true,
-	".bash_profile":         true,
-	".bash_login":           true,
-	".zshrc":                true,
-	".zprofile":             true,
-	".zshenv":               true,
-	".claude/settings.json": true,
 }
 
 type planFS struct {
@@ -190,7 +178,7 @@ func validateSpec(spec Spec, fsOps planFS) error {
 		return errors.New("process wall: helper executable must be an absolute path. Try: check the host helper installation")
 	}
 	hostHome, _ := fsOps.homeDir()
-	if err := validateRootfs(spec.Rootfs, hostHome, fsOps); err != nil {
+	if err := guestenv.ValidateRootfs("process wall", spec.Rootfs, hostHome, fsOps.stat); err != nil {
 		return err
 	}
 	if !filepath.IsAbs(spec.WorkspaceHost) {
@@ -230,69 +218,22 @@ func validateSpec(spec Spec, fsOps planFS) error {
 	if len(spec.KeepFiles) > 0 && !filepath.IsAbs(spec.KeepHost) {
 		return errors.New("process wall: keep folder must be an absolute path when keep files are set. Try: check session state paths")
 	}
-	if err := validateSeedStageHost(spec.SeedStageHost, hostHome); err != nil {
+	if err := guestenv.ValidateSeedStageHost("process wall", spec.SeedStageHost, hostHome); err != nil {
 		return err
 	}
 	for _, m := range append(slices.Clone(spec.ExtraRO), spec.ExtraRW...) {
 		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
 			return fmt.Errorf("process wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
 		}
-		if isForbiddenHostSource(m.Source, hostHome) {
+		if guestenv.IsForbiddenHostSource(m.Source, hostHome) {
 			return fmt.Errorf("process wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", m.Source)
 		}
 	}
 	return nil
 }
 
-func validateSeedStageHost(seedStageHost, hostHome string) error {
-	if seedStageHost == "" {
-		return nil
-	}
-	if !filepath.IsAbs(seedStageHost) {
-		return errors.New("process wall: seed stage folder must be an absolute path. Try: check session state paths")
-	}
-	if isForbiddenHostSource(seedStageHost, hostHome) {
-		return fmt.Errorf("process wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", seedStageHost)
-	}
-	return nil
-}
-
-func validateRootfs(rootfs, hostHome string, fsOps planFS) error {
-	if strings.TrimSpace(rootfs) == "" {
-		return errors.New("process wall: missing session image root file system. Try: run " + brand.Name + " image pull default <host>")
-	}
-	if !filepath.IsAbs(rootfs) {
-		return fmt.Errorf("process wall: session image root file system %q must be an absolute path. Try: re-pull the session image", rootfs)
-	}
-	clean := filepath.Clean(rootfs)
-	if isForbiddenHostSource(clean, hostHome) {
-		return fmt.Errorf("process wall: refusing to use host directory %q as the session root file system. Try: pull a session image first", rootfs)
-	}
-	fi, err := fsOps.stat(clean)
-	if err != nil || !fi.IsDir() {
-		return fmt.Errorf("process wall: session image root file system %q is missing. Try: run "+brand.Name+" image pull default <host>", rootfs)
-	}
-	return nil
-}
-
-func isForbiddenHostSource(src, hostHome string) bool {
-	c := filepath.Clean(src)
-	switch c {
-	case "/", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64":
-		return true
-	}
-	return hostHome != "" && c == filepath.Clean(hostHome)
-}
-
 func validateStateDir(rel string) error {
-	clean := filepath.ToSlash(filepath.Clean(rel))
-	if clean == "." || clean == "" || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
-		return fmt.Errorf("process wall: invalid state dir %q. Try: use a relative path under the guest home", rel)
-	}
-	if refusedStateFiles[clean] {
-		return fmt.Errorf("process wall: refusing to persist startup file %q across starts. Try: keep data folders only", rel)
-	}
-	return nil
+	return guestenv.ValidateStateDir("process wall", rel)
 }
 
 func namespaceArgs(spec Spec) []string {

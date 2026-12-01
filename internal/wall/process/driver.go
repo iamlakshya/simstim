@@ -1,108 +1,60 @@
 package process
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const savedSpecName = "process-wall.json"
 
 func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
-	if strings.TrimSpace(wspec.ID) == "" || strings.TrimSpace(wspec.SessionDir) == "" {
-		return nil, errors.New("process wall: ID and SessionDir are required. Try: start sessions through the host helper")
-	}
-	if err := paths.EnsurePrivateDir(wspec.SessionDir); err != nil {
+	prep, err := guestenv.PrepareSessionDirs("process wall", wspec)
+	if err != nil {
 		return nil, err
-	}
-	wsHost := filepath.Join(wspec.SessionDir, "work")
-	wsGuest := "/work/scratch"
-	var extraRO, extraRW []Mount
-	for _, m := range wspec.Mounts {
-		if m.Write && strings.HasPrefix(m.Guest, "/work/") && wsGuest == "/work/scratch" {
-			wsHost = m.Host
-			wsGuest = m.Guest
-			continue
-		}
-		pm := Mount{Source: m.Host, Dest: m.Guest, ReadOnly: !m.Write}
-		if m.Write {
-			extraRW = append(extraRW, pm)
-		} else {
-			extraRO = append(extraRO, pm)
-		}
-	}
-	if wsGuest == "/work/scratch" {
-		if err := paths.EnsurePrivateDir(wsHost); err != nil {
-			return nil, err
-		}
-	}
-	stateHost := filepath.Join(wspec.SessionDir, "state")
-	if err := paths.EnsurePrivateDir(stateHost); err != nil {
-		return nil, err
-	}
-	cacheHost := filepath.Join(wspec.SessionDir, "caches")
-	if len(wspec.CacheDirs) > 0 {
-		if err := paths.EnsurePrivateDir(cacheHost); err != nil {
-			return nil, err
-		}
-	}
-	var rootfs string
-	if wspec.Image != nil {
-		rootfs = wspec.Image.Path
 	}
 	ps := Spec{
 		SessionID:      wspec.ID,
 		HelperExe:      wspec.Helper,
-		Rootfs:         rootfs,
-		WorkspaceHost:  wsHost,
-		WorkspaceGuest: wsGuest,
-		StateHost:      stateHost,
+		Rootfs:         prep.Rootfs,
+		WorkspaceHost:  prep.WorkspaceHost,
+		WorkspaceGuest: prep.WorkspaceGuest,
+		StateHost:      prep.StateHost,
 		StateDirs:      wspec.StateDirs,
-		CacheHost:      cacheHost,
+		CacheHost:      prep.CacheHost,
 		CacheDirs:      wspec.CacheDirs,
-		ExtraRO:        extraRO,
-		ExtraRW:        extraRW,
+		ExtraRO:        toProcessMounts(prep.ExtraRO),
+		ExtraRW:        toProcessMounts(prep.ExtraRW),
 	}
 	if _, err := BuildPlan(ps); err != nil {
 		return nil, err
 	}
-	b, err := json.MarshalIndent(ps, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode process wall spec: %w", err)
-	}
-	root, err := os.OpenRoot(wspec.SessionDir)
-	if err != nil {
-		return nil, fmt.Errorf("open session dir: %w", err)
-	}
-	defer root.Close()
-	if err := root.WriteFile(savedSpecName, append(b, '\n'), 0o600); err != nil {
+	if err := procrun.WriteJSONAtomic(wspec.SessionDir, savedSpecName, ps, 0o600); err != nil {
 		return nil, fmt.Errorf("save process wall spec: %w", err)
 	}
 	return NewSandbox(ps), nil
 }
 
 func openDriver(sessionDir string) (wall.Sandbox, error) {
-	root, err := os.OpenRoot(sessionDir)
-	if err != nil {
-		return nil, fmt.Errorf("open session dir %s: %w. Try: check that the session still exists", sessionDir, err)
-	}
-	defer root.Close()
-	b, err := root.ReadFile(savedSpecName)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w. Try: start a new session", savedSpecName, err)
-	}
 	var ps Spec
-	if err := json.Unmarshal(b, &ps); err != nil {
-		return nil, fmt.Errorf("decode %s: %w. Try: start a new session", savedSpecName, err)
+	if err := procrun.ReadJSON(sessionDir, savedSpecName, &ps); err != nil {
+		return nil, err
 	}
 	return NewSandbox(ps), nil
+}
+
+func toProcessMounts(in []guestenv.PreparedMount) []Mount {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Mount, len(in))
+	for i, m := range in {
+		out[i] = Mount{Source: m.Source, Dest: m.Dest, ReadOnly: m.ReadOnly}
+	}
+	return out
 }
 
 func (s Spec) guestHome() string {

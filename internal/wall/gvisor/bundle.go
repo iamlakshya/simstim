@@ -1,7 +1,6 @@
 package gvisor
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,7 +14,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/sandbox"
-	"github.com/iamlakshya/simstim/internal/wall/process"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Mount describes one host-to-guest bind mount inside the OCI bundle.
@@ -66,19 +66,6 @@ var defaultBundleFS = bundleFS{
 	getgid:  os.Getgid,
 }
 
-// refusedStateFiles matches internal/wall/process/mounts.go so startup/hook
-// files never persist across gVisor sandbox restarts either.
-var refusedStateFiles = map[string]bool{
-	".bashrc":               true,
-	".profile":              true,
-	".bash_profile":         true,
-	".bash_login":           true,
-	".zshrc":                true,
-	".zprofile":             true,
-	".zshenv":               true,
-	".claude/settings.json": true,
-}
-
 // BundlePlan holds the generated OCI config, synthetic /etc files and host
 // state paths for one gVisor sandbox backed by the session's read-only image
 // rootfs (decision 0061).
@@ -101,10 +88,10 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 	if err := validateSpec(spec, fsOps); err != nil {
 		return nil, err
 	}
-	guestRun := process.GuestRunDir()
+	guestRun := guestenv.GuestRunDir()
 	guestHelper := ""
 	if spec.HelperExe != "" {
-		guestHelper = process.GuestHelperDir() + "/" + filepath.Base(spec.HelperExe)
+		guestHelper = guestenv.GuestHelperDir() + "/" + filepath.Base(spec.HelperExe)
 	}
 
 	args := spec.Command
@@ -123,9 +110,9 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 
 	guestHome := spec.GuestHome
 	if guestHome == "" {
-		guestHome = process.GuestHome
+		guestHome = guestenv.GuestHome
 	}
-	synthEtc := syntheticEtcFiles(guestHome)
+	synthEtc := syntheticEtcMap(guestHome)
 	etcDir := filepath.Join(bundleDir, "etc")
 	mounts := buildSystemAndEtcMounts(etcDir)
 	mounts = appendHelperAndExtraROMounts(mounts, spec, guestHelper, fsOps)
@@ -135,7 +122,7 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 		OCIVersion: "1.0.2",
 		Process: ociProcess{
 			Terminal: false,
-			User:     ociUser{UID: process.GuestUID, GID: process.GuestGID},
+			User:     ociUser{UID: guestenv.GuestUID, GID: guestenv.GuestGID},
 			Args:     slices.Clone(args),
 			Env:      buildEnv(spec, guestRun, guestHome),
 			Cwd:      spec.WorkspaceGuest,
@@ -153,12 +140,12 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 		Mounts:   mounts,
 		Linux: ociLinux{
 			UIDMappings: []ociIDMapping{{
-				ContainerID: process.GuestUID,
+				ContainerID: guestenv.GuestUID,
 				HostID:      uint32(max(hostUID, 0)), //nolint:gosec // G115: non-negative uid clamped via max
 				Size:        1,
 			}},
 			GIDMappings: []ociIDMapping{{
-				ContainerID: process.GuestGID,
+				ContainerID: guestenv.GuestGID,
 				HostID:      uint32(max(hostGID, 0)), //nolint:gosec // G115: non-negative gid clamped via max
 				Size:        1,
 			}},
@@ -198,8 +185,9 @@ func buildBundlePlanWithFS(bundleDir string, spec Spec, fsOps bundleFS) (*Bundle
 	}, nil
 }
 
-// PrepareBundle writes bundleDir/etc and bundleDir/config.json referencing
-// spec.Rootfs read-only, and ensures every host StateDir and CacheDir exists.
+// PrepareBundle stages bundleDir/etc and bundleDir/config.json in a temporary
+// directory and publishes bundleDir atomically so retries over read-only 0444
+// synthetic /etc files succeed and partial failures leave no broken bundle.
 func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 	plan, err := BuildBundlePlan(bundleDir, spec)
 	if err != nil {
@@ -215,13 +203,23 @@ func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 			return nil, fmt.Errorf("prepare session cache folder %s: %w", dir, err)
 		}
 	}
-	etcDir := filepath.Join(bundleDir, "etc")
-	for _, dir := range []string{bundleDir, etcDir} {
-		if err := paths.EnsurePrivateDir(dir); err != nil {
-			return nil, err
-		}
+
+	cleanBundle := filepath.Clean(bundleDir)
+	parent := filepath.Dir(cleanBundle)
+	if err := paths.EnsurePrivateDir(parent); err != nil {
+		return nil, err
 	}
-	etcRoot, err := os.OpenRoot(etcDir)
+	stageDir, err := os.MkdirTemp(parent, ".bundle-stage-*")
+	if err != nil {
+		return nil, fmt.Errorf("create bundle staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	stageEtc := filepath.Join(stageDir, "etc")
+	if err := paths.EnsurePrivateDir(stageEtc); err != nil {
+		return nil, err
+	}
+	etcRoot, err := os.OpenRoot(stageEtc)
 	if err != nil {
 		return nil, fmt.Errorf("open bundle etc dir: %w", err)
 	}
@@ -232,17 +230,11 @@ func PrepareBundle(bundleDir string, spec Spec) (*BundlePlan, error) {
 		}
 	}
 
-	b, err := json.MarshalIndent(plan.Config, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode OCI config.json: %w", err)
-	}
-	bundleRoot, err := os.OpenRoot(bundleDir)
-	if err != nil {
-		return nil, fmt.Errorf("open bundle dir: %w", err)
-	}
-	defer bundleRoot.Close()
-	if err := bundleRoot.WriteFile("config.json", append(b, '\n'), 0o600); err != nil {
+	if err := procrun.WriteJSONAtomic(stageDir, "config.json", plan.Config, 0o600); err != nil {
 		return nil, fmt.Errorf("write OCI config.json: %w", err)
+	}
+	if err := procrun.PublishDirAtomic(stageDir, cleanBundle); err != nil {
+		return nil, fmt.Errorf("publish OCI bundle: %w", err)
 	}
 	return plan, nil
 }
@@ -258,7 +250,7 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 	if fsOps.homeDir != nil {
 		hostHome, _ = fsOps.homeDir()
 	}
-	if err := validateRootfs(spec.Rootfs, hostHome, fsOps); err != nil {
+	if err := guestenv.ValidateRootfs("gvisor wall", spec.Rootfs, hostHome, fsOps.stat); err != nil {
 		return err
 	}
 	if !filepath.IsAbs(spec.WorkspaceHost) {
@@ -294,65 +286,31 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 	if len(spec.CacheDirs) > 0 && !filepath.IsAbs(spec.CacheHost) {
 		return errors.New("gvisor wall: cache folder must be an absolute path when cache dirs are set. Try: check session cache paths")
 	}
-	if err := validateSeedStageHost(spec.SeedStageHost, hostHome); err != nil {
+	if err := guestenv.ValidateSeedStageHost("gvisor wall", spec.SeedStageHost, hostHome); err != nil {
 		return err
 	}
 	for _, m := range append(slices.Clone(spec.ExtraRO), spec.ExtraRW...) {
 		if !filepath.IsAbs(m.Source) || !filepath.IsAbs(m.Dest) {
 			return fmt.Errorf("gvisor wall: mount %q -> %q must use absolute paths. Try: use full paths", m.Source, m.Dest)
 		}
-		if isForbiddenHostSource(m.Source, hostHome) {
+		if guestenv.IsForbiddenHostSource(m.Source, hostHome) {
 			return fmt.Errorf("gvisor wall: refusing to mount host folder %q into the sandbox. Try: use the session image and session workspace only", m.Source)
 		}
 	}
 	return nil
 }
 
-func validateRootfs(rootfs, hostHome string, fsOps bundleFS) error {
-	if strings.TrimSpace(rootfs) == "" {
-		return errors.New("gvisor wall: missing session image root file system. Try: run " + brand.Name + " image pull default <host>")
-	}
-	if !filepath.IsAbs(rootfs) {
-		return fmt.Errorf("gvisor wall: session image root file system %q must be an absolute path. Try: re-pull the session image", rootfs)
-	}
-	clean := filepath.Clean(rootfs)
-	if isForbiddenHostSource(clean, hostHome) {
-		return fmt.Errorf("gvisor wall: refusing to use host directory %q as the session root file system. Try: pull a session image first", rootfs)
-	}
-	fi, err := fsOps.stat(clean)
-	if err != nil || !fi.IsDir() {
-		return fmt.Errorf("gvisor wall: session image root file system %q is missing. Try: run "+brand.Name+" image pull default <host>", rootfs)
-	}
-	return nil
-}
-
-func isForbiddenHostSource(src, hostHome string) bool {
-	c := filepath.Clean(src)
-	switch c {
-	case "/", "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64":
-		return true
-	}
-	return hostHome != "" && c == filepath.Clean(hostHome)
-}
-
 func validateStateDir(rel string) error {
-	clean := filepath.ToSlash(filepath.Clean(rel))
-	if clean == "." || clean == "" || strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
-		return fmt.Errorf("gvisor wall: invalid state dir %q. Try: use a relative path under the guest home", rel)
-	}
-	if refusedStateFiles[clean] {
-		return fmt.Errorf("gvisor wall: refusing to persist startup file %q across starts. Try: keep data folders only", rel)
-	}
-	return nil
+	return guestenv.ValidateStateDir("gvisor wall", rel)
 }
 
-func syntheticEtcFiles(guestHome string) map[string][]byte {
-	return map[string][]byte{
-		"passwd":      []byte("root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:" + guestHome + ":/bin/sh\n"),
-		"group":       []byte("root:x:0:\nagent:x:1000:\n"),
-		"hosts":       []byte("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"),
-		"resolv.conf": []byte("# Direct DNS is disabled in this sandbox; use the HTTP proxy.\n"),
+func syntheticEtcMap(guestHome string) map[string][]byte {
+	files := guestenv.SyntheticEtcFiles(guestHome, false)
+	out := make(map[string][]byte, len(files))
+	for _, f := range files {
+		out[f.Name] = f.Data
 	}
+	return out
 }
 
 func buildSystemAndEtcMounts(etcDir string) []ociMount {
@@ -386,7 +344,7 @@ func appendHelperAndExtraROMounts(mounts []ociMount, spec Spec, guestHelper stri
 		vtHost := filepath.Join(filepath.Dir(spec.HelperExe), brand.VTBinary)
 		if fi, err := fsOps.stat(vtHost); err == nil && !fi.IsDir() {
 			mounts = append(mounts, ociMount{
-				Destination: process.GuestHelperDir() + "/" + brand.VTBinary,
+				Destination: guestenv.GuestHelperDir() + "/" + brand.VTBinary,
 				Type:        "bind",
 				Source:      vtHost,
 				Options:     []string{"rbind", "ro"},
@@ -405,8 +363,8 @@ func appendHelperAndExtraROMounts(mounts []ociMount, spec Spec, guestHelper stri
 }
 
 func appendWritableMounts(mounts []ociMount, spec Spec, guestRun, guestHome string) (outMounts []ociMount, statePaths, cachePaths []string) {
-	uidOpt := "uid=" + strconv.Itoa(process.GuestUID)
-	gidOpt := "gid=" + strconv.Itoa(process.GuestGID)
+	uidOpt := "uid=" + strconv.Itoa(guestenv.GuestUID)
+	gidOpt := "gid=" + strconv.Itoa(guestenv.GuestGID)
 	mounts = append(mounts,
 		ociMount{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777"}},
 		ociMount{Destination: "/var/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777"}},
@@ -415,41 +373,16 @@ func appendWritableMounts(mounts []ociMount, spec Spec, guestRun, guestHome stri
 		ociMount{Destination: guestHome, Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=0700", uidOpt, gidOpt}},
 	)
 	mounts = appendSeedStageMount(mounts, spec.SeedStageHost, guestRun)
-	mounted := map[string]bool{}
-	statePaths = make([]string, 0, len(spec.StateDirs))
-	var subMounts []ociMount
-	var homeBindDests []string
-	for _, rel := range spec.StateDirs {
-		clean := filepath.Clean(rel)
-		slash := filepath.ToSlash(clean)
-		mounted[slash] = true
-		hostPath := filepath.Join(spec.StateHost, clean)
-		guestPath := guestHome + "/" + slash
-		statePaths = append(statePaths, hostPath)
-		homeBindDests = append(homeBindDests, guestPath)
+
+	planned, statePaths, cachePaths := guestenv.PlanHomeSubMounts(spec.StateHost, spec.StateDirs, spec.CacheHost, spec.CacheDirs, guestHome)
+	subMounts := make([]ociMount, 0, len(planned))
+	homeBindDests := make([]string, 0, len(planned)+1+len(spec.ExtraRW))
+	for _, hm := range planned {
+		homeBindDests = append(homeBindDests, hm.GuestPath)
 		subMounts = append(subMounts, ociMount{
-			Destination: guestPath,
+			Destination: hm.GuestPath,
 			Type:        "bind",
-			Source:      hostPath,
-			Options:     []string{"rbind", "rw"},
-		})
-	}
-	cachePaths = make([]string, 0, len(spec.CacheDirs))
-	for _, rel := range sandbox.SortMountOrder(spec.CacheDirs) {
-		clean := filepath.Clean(rel)
-		slash := filepath.ToSlash(clean)
-		if mounted[slash] {
-			continue
-		}
-		mounted[slash] = true
-		hostPath := filepath.Join(spec.CacheHost, clean)
-		guestPath := guestHome + "/" + slash
-		cachePaths = append(cachePaths, hostPath)
-		homeBindDests = append(homeBindDests, guestPath)
-		subMounts = append(subMounts, ociMount{
-			Destination: guestPath,
-			Type:        "bind",
-			Source:      hostPath,
+			Source:      hm.HostPath,
 			Options:     []string{"rbind", "rw"},
 		})
 	}
