@@ -25,7 +25,15 @@ type limaVersion struct {
 // networkOpts.hostLoopback.
 const MinVersion = "2.3.0"
 
-var minVersion = limaVersion{text: MinVersion, major: 2, minor: 3}
+// minLimaVersion derives the comparison target from MinVersion so there is one
+// source of truth.
+func minLimaVersion() limaVersion {
+	v, err := parseLimaVersion("limactl version " + MinVersion)
+	if err != nil {
+		panic("invalid lima.MinVersion: " + err.Error())
+	}
+	return v
+}
 
 var (
 	// versionRe reads x.y.z, then a pre-release such as -rc.1, then build
@@ -90,7 +98,7 @@ func checkVersion(ctx context.Context) error {
 	if err != nil {
 		return &client.UserError{Msg: fmt.Sprintf("could not read the version of limactl from %q", client.CleanLine(text)), Hint: "limactl --version", Code: "lima_version"}
 	}
-	if v.before(minVersion) {
+	if v.before(minLimaVersion()) {
 		return tooOld(v.text, goos)
 	}
 	return nil

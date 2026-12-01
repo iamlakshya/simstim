@@ -40,7 +40,8 @@ func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
 	}
 	if !c.OK && ownLoopbackClosed(in.Dir) {
 		// The VM's own lima.yaml closes the path, so override.yaml opens it.
-		c.Fix = fmt.Sprintf("remove networkOpts.hostLoopback from %s, then limactl stop %s, then limactl start %s", overridePath(), inst, inst)
+		qinst := client.ShellQuote(inst)
+		c.Fix = fmt.Sprintf("Remove networkOpts.hostLoopback from %s, then run limactl stop %s, then limactl start %s.", overridePath(), qinst, qinst)
 	}
 	if in.Status == "Running" && changedSinceStart(in) {
 		// limactl lists the settings that Lima loads now. A running VM
@@ -48,8 +49,9 @@ func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
 		// so the check says so in either direction.
 		restart := "the Lima settings of " + h.Name + " changed after its VM started, so they apply only after a restart"
 		if c.OK {
+			qinst := client.ShellQuote(inst)
 			c.OK, c.Detail = false, restart
-			c.Fix = fmt.Sprintf("limactl stop %s, then limactl start %s", inst, inst)
+			c.Fix = fmt.Sprintf("Run limactl stop %s, then limactl start %s.", qinst, qinst)
 		} else {
 			// The Try that closes the path ends with a restart already.
 			c.Detail = restart + ", and they let " + h.Name + " reach services on your Mac's loopback address"
@@ -58,7 +60,7 @@ func LoopbackCheck(ctx context.Context, h client.Host) api.Check {
 	if name, ok := userV2(in); ok && !c.OK {
 		// Lima's vz driver refuses hostLoopback false with a user-v2
 		// network, so a start without the network removed would fail.
-		c.Fix = fmt.Sprintf("remove the network {lima: %s} from networks in %s, then %s", name, networksSource(in, name), c.Fix)
+		c.Fix = fmt.Sprintf("Remove the network {lima: %s} from networks in %s, then %s", name, networksSource(in, name), lowerLead(c.Fix))
 	}
 	return c
 }
@@ -133,17 +135,19 @@ func loopbackCheck(host, inst string, in *instance) api.Check {
 			driver = "an unknown VM type"
 		}
 		c.Detail = fmt.Sprintf("Lima with %s cannot stop %s from reaching this machine's loopback services", driver, host)
-		c.Fix = "run untrusted work on a remote host: " + brand.Name + " host add"
+		c.Fix = "Run untrusted work on a remote host: " + brand.Name + " host add."
 		if goos == "darwin" {
 			// On a Mac, a new VM uses vz, which closes the path.
-			c.Fix = brand.Name + " host destroy " + host + ", then " + brand.Name + " host create lima " + host
+			qhost := client.ShellQuote(host)
+			c.Fix = "Run " + brand.Name + " host destroy " + qhost + ", then " + brand.Name + " host create lima " + qhost + "."
 		}
 	case closed(in):
 		c.OK, c.Detail = true, host+" cannot reach services on your Mac's loopback address"
 	default:
 		// Lima leaves hostLoopback true by default, and older Lima versions omit it.
+		qinst := client.ShellQuote(inst)
 		c.Detail = host + " can reach services on your Mac's loopback address"
-		c.Fix = fmt.Sprintf("limactl stop %s, then limactl edit --set '.networkOpts.hostLoopback = false' %s, then limactl start %s", inst, inst, inst)
+		c.Fix = fmt.Sprintf("Run limactl stop %s, then limactl edit --set '.networkOpts.hostLoopback = false' %s, then limactl start %s.", qinst, qinst, qinst)
 	}
 	return c
 }
@@ -164,7 +168,7 @@ func checkClosed(ctx context.Context, inst string) error {
 		if ctx.Err() != nil {
 			return err
 		}
-		return discard(ctx, inst, fmt.Sprintf("could not read the new VM %s from limactl (%v)", inst, err), "run this again")
+		return discard(ctx, inst, fmt.Sprintf("could not read the new VM %s from limactl (%v)", inst, err), "Run this again.")
 	}
 	if in == nil {
 		return &client.UserError{Msg: "limactl did not list the new VM " + inst, Hint: "limactl list", Code: "lima_vm"}
@@ -176,7 +180,7 @@ func checkClosed(ctx context.Context, inst string) error {
 		if name, ok := userV2(in); ok {
 			return discard(ctx, inst,
 				fmt.Sprintf("Lima gives %s the user-v2 network %s, which cannot go with networkOpts.hostLoopback false", inst, name),
-				fmt.Sprintf("remove the network {lima: %s} from networks in %s, then run this again", name, networksSource(in, name)))
+				fmt.Sprintf("Remove the network {lima: %s} from networks in %s, then run this again.", name, networksSource(in, name)))
 		}
 		return nil
 	}
@@ -189,7 +193,7 @@ func checkClosed(ctx context.Context, inst string) error {
 	}
 	return discard(ctx, inst,
 		fmt.Sprintf("Lima made %s with %s, which lets it reach services on your Mac's loopback address", inst, setting),
-		"remove vmType and networkOpts.hostLoopback from "+overridePath()+", then run this again")
+		"Remove vmType and networkOpts.hostLoopback from "+overridePath()+", then run this again.")
 }
 
 // userV2 returns the first of the VM's networks that Lima takes as user-v2.

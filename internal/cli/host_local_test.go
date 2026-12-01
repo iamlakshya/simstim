@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
@@ -95,7 +96,7 @@ func TestHostAddLocalCreatesAndConnects(t *testing.T) {
 		checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider = origCheck, origSizing, origPin, origProv
 	})
 	checkLocalMac = func(context.Context) error { return nil }
-	localMacSizing = func(context.Context) (int, int) { return 5, 8 }
+	localMacSizing = func(context.Context) (int, int, error) { return 5, 8, nil }
 	pinnedCalled := false
 	ensurePinnedLima = func(context.Context, io.Writer) (string, error) {
 		pinnedCalled = true
@@ -136,7 +137,7 @@ func TestHostAddLocalRejectsLongLimaSocketPath(t *testing.T) {
 		checkLocalMac, localMacSizing, ensurePinnedLima = origCheck, origSizing, origPin
 	})
 	checkLocalMac = func(context.Context) error { return nil }
-	localMacSizing = func(context.Context) (int, int) { return 2, 4 }
+	localMacSizing = func(context.Context) (int, int, error) { return 2, 4, nil }
 	ensurePinnedLima = func(context.Context, io.Writer) (string, error) {
 		t.Fatal("ensurePinnedLima should not be called when the Lima socket path is too long")
 		return "", nil
@@ -157,5 +158,29 @@ func TestHostAddLocalRejectsLongLimaSocketPath(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestHostAddLocalReportsMacSizingFallback(t *testing.T) {
+	m, _ := withFake(t, nil)
+	cp := &captureLocalProvider{m: m}
+
+	origCheck, origSizing, origPin, origProv := checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider
+	t.Cleanup(func() {
+		checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider = origCheck, origSizing, origPin, origProv
+	})
+	checkLocalMac = func(context.Context) error { return nil }
+	localMacSizing = func(context.Context) (int, int, error) {
+		return lima.DefaultCPUs, lima.DefaultMemoryGiB, errors.New("sysctl unavailable")
+	}
+	ensurePinnedLima = func(context.Context, io.Writer) (string, error) { return "/fake/limactl", nil }
+	localMacProvider = func() provider.Provider { return cp }
+
+	out := okSaid(t, "host", "add", "--local", "mac-fallback", "--yes")
+	if !strings.Contains(out, "could not read this Mac's hardware (sysctl unavailable); using default") {
+		t.Fatalf("stderr missing hardware fallback notice:\n%s", out)
+	}
+	if cp.got.CPUs != lima.DefaultCPUs || cp.got.Memory != lima.DefaultMemoryBytes {
+		t.Fatalf("provider.Request = %+v, want defaults", cp.got)
 	}
 }

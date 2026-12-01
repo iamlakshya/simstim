@@ -150,11 +150,11 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 	if in, err := find(ctx, inst); err != nil {
 		return client.Host{}, err
 	} else if in != nil {
-		return client.Host{}, &client.UserError{Msg: "Lima already has an instance called " + inst, Hint: "Pick another name, or delete the instance with limactl delete " + inst + ".", Code: "instance_exists"}
+		return client.Host{}, &client.UserError{Msg: "Lima already has an instance called " + inst, Hint: "Pick another name, or delete the instance with limactl delete " + client.ShellQuote(inst) + ".", Code: "instance_exists"}
 	}
 	if goos != "darwin" {
 		fmt.Fprintf(out, "  ! Lima with QEMU cannot stop %s from reaching this machine's loopback services.\n", req.Name)
-		fmt.Fprintf(out, "    Try: run untrusted work on a remote host: %s host add\n", brand.Name)
+		fmt.Fprintf(out, "    Try: Run untrusted work on a remote host: %s host add.\n", brand.Name)
 	}
 	args := CreateArgs(inst, req, goos)
 	fmt.Fprintf(out, "  Creating the VM: limactl %s\n", shellLine(args))
@@ -233,16 +233,25 @@ func rollbackCreate(ctx context.Context, inst string, disableAutostart bool, ori
 
 // discard deletes a VM that Create made but cannot hand over, so that no
 // VM is left that no host names. The error says what went wrong, and hint
-// what to try next.
+// what to try next (an imperative sentence ending with a full stop).
 func discard(ctx context.Context, inst, problem, hint string) error {
 	if _, err := provider.Exec(ctx, install, limaCommand(), "delete", "--force", inst); err != nil {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s, and host create could not delete it: %v", problem, err),
-			Hint: "limactl delete --force " + inst + ", then " + hint,
+			Hint: "Run limactl delete --force " + client.ShellQuote(inst) + ", then " + lowerLead(hint),
 			Code: "lima_vm",
 		}
 	}
 	return &client.UserError{Msg: problem + ", so host create deleted it", Hint: hint, Code: "lima_vm"}
+}
+
+// lowerLead lowercases a leading ASCII capital letter when joining an
+// imperative sentence after ", then ".
+func lowerLead(s string) string {
+	if len(s) > 0 && s[0] >= 'A' && s[0] <= 'Z' {
+		return string(s[0]+'a'-'A') + s[1:]
+	}
+	return s
 }
 
 // sshAlias is the Host that Lima's ssh.config defines for an instance.

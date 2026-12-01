@@ -12,6 +12,10 @@ import (
 )
 
 func TestParseLimaVersion(t *testing.T) {
+	minVer := minLimaVersion()
+	if minVer.text != MinVersion {
+		t.Fatalf("minLimaVersion().text = %q, want %q", minVer.text, MinVersion)
+	}
 	for _, tc := range []struct {
 		in, text string
 		old      bool
@@ -36,8 +40,8 @@ func TestParseLimaVersion(t *testing.T) {
 		{"limactl version 2.3.0-rc.1.m", "2.3.0-rc.1.m", true},
 	} {
 		v, err := parseLimaVersion(tc.in)
-		if err != nil || v.text != tc.text || v.before(minVersion) != tc.old {
-			t.Errorf("parseLimaVersion(%q) = %+v, %v; before %s = %v, want %v", tc.in, v, err, MinVersion, v.before(minVersion), tc.old)
+		if err != nil || v.text != tc.text || v.before(minVer) != tc.old {
+			t.Errorf("parseLimaVersion(%q) = %+v, %v; before %s = %v, want %v", tc.in, v, err, MinVersion, v.before(minVer), tc.old)
 		}
 	}
 	for _, in := range []string{"limactl: command failed", "", "limactl version abc", "limactl version 2.3", "version 2.3.0", "limactl version 2.3.0 extra", "limactl version 2.3.0.x"} {

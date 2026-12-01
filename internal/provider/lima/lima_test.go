@@ -297,7 +297,7 @@ func TestCreateAndLifecycle(t *testing.T) {
 	// client says so, and makes the VM as before.
 	for _, want := range []string{
 		"  ! Lima with QEMU cannot stop dev from reaching this machine's loopback services.\n",
-		"    Try: run untrusted work on a remote host: " + brand.Name + " host add\n",
+		"    Try: Run untrusted work on a remote host: " + brand.Name + " host add.\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
@@ -384,7 +384,7 @@ func TestCreateRefusesAnOverride(t *testing.T) {
 			var ue *client.UserError
 			if !errors.As(err, &ue) ||
 				ue.Msg != "Lima made "+inst+" with "+tc.setting+", which lets it reach services on your Mac's loopback address, so host create deleted it" ||
-				ue.Hint != "remove vmType and networkOpts.hostLoopback from "+tc.path+", then run this again" {
+				ue.Hint != "Remove vmType and networkOpts.hostLoopback from "+tc.path+", then run this again." {
 				t.Fatalf("create = %#v", err)
 			}
 			cs := calls(t, dir)
@@ -449,7 +449,7 @@ func TestCreateRefusesAUserV2Network(t *testing.T) {
 			var ue *client.UserError
 			if !errors.As(err, &ue) ||
 				ue.Msg != "Lima gives "+inst+" the user-v2 network "+tc.network+", which cannot go with networkOpts.hostLoopback false, so host create deleted it" ||
-				ue.Hint != "remove the network {lima: "+tc.network+"} from networks in "+where+", then run this again" {
+				ue.Hint != "Remove the network {lima: "+tc.network+"} from networks in "+where+", then run this again." {
 				t.Fatalf("create = %#v", err)
 			}
 			if !slices.Equal(verbs(cs), []string{"create", "delete"}) || !called(cs, "delete", "--force", inst) {
@@ -590,7 +590,7 @@ func TestCreateRollsBackOnStartCleanupFailureAndFinalLookupErrors(t *testing.T) 
 // When the start again fails, the VM, which no host names, is deleted.
 func TestCreateDeletesAVMThatDoesNotStartAgain(t *testing.T) {
 	inst := provider.MachineName("dev")
-	again := brand.Name + " host create lima dev (to try again)"
+	again := "Run " + brand.Name + " host create lima dev to try again."
 	refused := []string{"refuse-nesting", "refuse-stderr=start-exiting.stderr", "refuse-ha=ha-no-device.log"}
 	for _, tc := range []struct {
 		name         string
@@ -607,7 +607,7 @@ func TestCreateDeletesAVMThatDoesNotStartAgain(t *testing.T) {
 		// again, and the Try names the file.
 		{"an override keeps nesting on", append(refused, "override-nested"), []string{"create", "start", "edit", "delete"},
 			"Lima's override.yaml keeps nested virtualisation on for " + inst + ", which this Mac cannot run",
-			", so host create deleted it", "remove nestedVirtualization from ~/.lima/_config/override.yaml, then run this again", false},
+			", so host create deleted it", "Remove nestedVirtualization from ~/.lima/_config/override.yaml, then run this again.", false},
 		// A read after the edit that fails, is not JSON, or leaves out
 		// nesting: no start again.
 		{"the read after the edit fails", append(refused, "after-edit-list-fails"), []string{"create", "start", "edit", "delete"},
@@ -630,7 +630,7 @@ func TestCreateDeletesAVMThatDoesNotStartAgain(t *testing.T) {
 		{"the delete fails too", append(refused, "edit-fails", "delete-fails"), []string{"create", "start", "edit", "delete"},
 			"Lima could not turn nested virtualisation off for " + inst + " (limactl edit: exit status 1: fake limactl: edit failed)",
 			", and host create could not delete it: limactl delete: exit status 1: fake limactl: delete failed",
-			"limactl delete --force " + inst + ", then " + again, true},
+			"Run limactl delete --force " + inst + ", then " + lowerLead(again), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := fakeLima(t, "darwin")

@@ -384,7 +384,7 @@ func verifyPinnedBinary(ctx context.Context, bin string) error {
 	if err != nil {
 		return fmt.Errorf("read pinned limactl version: %w", err)
 	}
-	if v.before(minVersion) {
+	if v.before(minLimaVersion()) {
 		return tooOld(v.text, goos)
 	}
 	return nil

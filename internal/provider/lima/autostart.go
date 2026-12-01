@@ -196,7 +196,7 @@ func AutostartCheck(_ context.Context, h client.Host) (api.Check, bool) {
 			cond = AutostartBoot
 		}
 		c.Detail = h.Name + " is not registered with limactl autostart"
-		c.Fix = fmt.Sprintf("%s autostart enable --condition=%s --keep-alive %s", bin, cond, inst)
+		c.Fix = fmt.Sprintf("%s autostart enable --condition=%s --keep-alive %s", bin, client.ShellQuote(cond), inst)
 	}
 	return c, true
 }

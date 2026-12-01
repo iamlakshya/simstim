@@ -59,10 +59,15 @@ func CheckMacHost(ctx context.Context) error {
 // MacResources returns default CPU and memory (GiB) sizes for a Mac host VM:
 // strictly less than half of this Mac's CPUs and memory, because Apple's
 // Virtualization framework does not return all freed memory to macOS (spec 18.4).
-func MacResources(ctx context.Context) (cpus, memGiB int) {
+// On a hardware-probe failure it falls back to DefaultCPUs and DefaultMemoryGiB
+// and returns the probe error so callers can inform the user.
+func MacResources(ctx context.Context) (cpus, memGiB int, err error) {
 	totalCPUs, totalBytes, err := macHardwareFunc(ctx)
-	if err != nil || totalCPUs <= 0 || totalBytes <= 0 {
-		return DefaultCPUs, DefaultMemoryGiB
+	if err != nil {
+		return DefaultCPUs, DefaultMemoryGiB, err
+	}
+	if totalCPUs <= 0 || totalBytes <= 0 {
+		return DefaultCPUs, DefaultMemoryGiB, fmt.Errorf("unexpected Mac hardware size: %d CPUs, %d bytes", totalCPUs, totalBytes)
 	}
 	cpus = (totalCPUs - 1) / 2
 	if cpus < 2 {
@@ -73,7 +78,7 @@ func MacResources(ctx context.Context) (cpus, memGiB int) {
 	if memGiB < 2 {
 		memGiB = max(2, totalGiB/2)
 	}
-	return cpus, memGiB
+	return cpus, memGiB, nil
 }
 
 func parseMajorVersion(ver string) (int, bool) {

@@ -43,7 +43,7 @@ func TestLoopbackCheck(t *testing.T) {
 	b := readData(t, "loopback.ndjson")
 	recorded := readData(t, "list.ndjson")
 	open := func(inst string) string {
-		return "limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst
+		return "Run limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst + "."
 	}
 	for _, tc := range []struct {
 		list        []byte
@@ -54,7 +54,7 @@ func TestLoopbackCheck(t *testing.T) {
 		{b, "closed", true, "box cannot reach services on your Mac's loopback address", ""},
 		{b, "open", false, "box can reach services on your Mac's loopback address", open("open")},
 		{b, "absent", false, "box can reach services on your Mac's loopback address", open("absent")},
-		{b, "qemu", false, "Lima with QEMU cannot stop box from reaching this machine's loopback services", "run untrusted work on a remote host: " + brand.Name + " host add"},
+		{b, "qemu", false, "Lima with QEMU cannot stop box from reaching this machine's loopback services", "Run untrusted work on a remote host: " + brand.Name + " host add."},
 		{recorded, provider.MachineName("ltest"), false, "box can reach services on your Mac's loopback address", open(provider.MachineName("ltest"))},
 		{b, "nope", false, "Lima has no instance called nope", "limactl list"},
 	} {
@@ -76,8 +76,16 @@ func TestLoopbackCheck(t *testing.T) {
 	// On a Mac, a new VM uses vz, so the way out is a new host.
 	goos = "darwin"
 	in, _ := parseList(b, "qemu")
-	if c := loopbackCheck("box", "qemu", in); c.OK || c.Fix != brand.Name+" host destroy box, then "+brand.Name+" host create lima box" {
+	if c := loopbackCheck("box", "qemu", in); c.OK || c.Fix != "Run "+brand.Name+" host destroy box, then "+brand.Name+" host create lima box." {
 		t.Errorf("a QEMU VM on a Mac: %+v", c)
+	}
+	// Unusual host/instance names are shell-quoted in Fix commands.
+	if c := loopbackCheck("my box", "my inst", in); c.OK || !strings.Contains(c.Fix, "'my box'") {
+		t.Errorf("unusual host name not shell-quoted: %+v", c)
+	}
+	openIn, _ := parseList(b, "open")
+	if c := loopbackCheck("box", "my inst", openIn); c.OK || !strings.Contains(c.Fix, "'my inst'") {
+		t.Errorf("unusual instance name not shell-quoted: %+v", c)
 	}
 }
 
@@ -98,7 +106,7 @@ func TestLoopbackCheckReadsLimactl(t *testing.T) {
 	v := fakeVM(t, dir, h.Machine.ID)
 	v.status("Running")
 	v.file(filepath.Join(h.Machine.ID, "ha.pid"), time.Now())
-	if c := LoopbackCheck(ctx, h); c.OK || c.Detail != "dev can reach services on your Mac's loopback address" || !strings.HasPrefix(c.Fix, "limactl stop "+h.Machine.ID+", then limactl edit") {
+	if c := LoopbackCheck(ctx, h); c.OK || c.Detail != "dev can reach services on your Mac's loopback address" || !strings.HasPrefix(c.Fix, "Run limactl stop "+h.Machine.ID+", then limactl edit") {
 		t.Errorf("an open VM: %+v", c)
 	}
 	v.set("closed-" + h.Machine.ID)
@@ -117,10 +125,10 @@ func TestLoopbackCheckAfterAChange(t *testing.T) {
 	ctx := context.Background()
 	h := client.Host{Name: "dev", Machine: &client.Machine{Provider: "lima", ID: provider.MachineName("dev")}}
 	inst := h.Machine.ID
-	restart := "limactl stop " + inst + ", then limactl start " + inst
+	restart := "Run limactl stop " + inst + ", then limactl start " + inst + "."
 	const changed = "the Lima settings of dev changed after its VM started, so they apply only after a restart"
 	const opened = changed + ", and they let dev reach services on your Mac's loopback address"
-	edit := "limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst
+	edit := "Run limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst + "."
 	for _, tc := range []struct {
 		name, status string
 		closed       bool
@@ -188,7 +196,7 @@ func TestLoopbackCheckAfterAChange(t *testing.T) {
 	v.write(filepath.Join(inst, "lima.yaml"), "networkOpts:\n  hostLoopback: false\n")
 	v.file("_config/override.yaml", time.Now().Add(time.Hour))
 	if c := LoopbackCheck(ctx, h); c.OK || c.Detail != opened ||
-		c.Fix != "remove networkOpts.hostLoopback from ~/.lima/_config/override.yaml, then limactl stop "+inst+", then limactl start "+inst {
+		c.Fix != "Remove networkOpts.hostLoopback from ~/.lima/_config/override.yaml, then run limactl stop "+inst+", then limactl start "+inst+"." {
 		t.Errorf("opened by override.yaml after the start: %+v", c)
 	}
 }
@@ -203,11 +211,11 @@ func TestLoopbackCheckNamesAnOverride(t *testing.T) {
 	dir := fakeLima(t, "darwin")
 	v := fakeVM(t, dir, inst)
 	v.status("Stopped")
-	if c := LoopbackCheck(ctx, h); c.OK || c.Fix != "limactl stop "+inst+", then limactl edit --set '.networkOpts.hostLoopback = false' "+inst+", then limactl start "+inst {
+	if c := LoopbackCheck(ctx, h); c.OK || c.Fix != "Run limactl stop "+inst+", then limactl edit --set '.networkOpts.hostLoopback = false' "+inst+", then limactl start "+inst+"." {
 		t.Errorf("an open VM without an override: %+v", c)
 	}
 	v.set("closed-"+inst, "override-open")
-	named := "remove networkOpts.hostLoopback from ~/.lima/_config/override.yaml, then limactl stop " + inst + ", then limactl start " + inst
+	named := "Remove networkOpts.hostLoopback from ~/.lima/_config/override.yaml, then run limactl stop " + inst + ", then limactl start " + inst + "."
 	// The forms of YAML that the old line scan missed, and the block that
 	// limactl create writes.
 	for _, own := range []string{
@@ -239,9 +247,9 @@ func TestLoopbackCheckNamesAUserV2Network(t *testing.T) {
 	v := fakeVM(t, dir, inst)
 	v.status("Stopped")
 	v.write("networks-json", `[{"lima":"user-v2"}]`)
-	edit := "limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst
+	edit := "run limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst + "."
 	v.write("_config/default.yaml", "networks:\n- lima: user-v2\n")
-	if c := LoopbackCheck(ctx, h); c.OK || c.Fix != "remove the network {lima: user-v2} from networks in "+filepath.Join(dir, "_config", "default.yaml")+", then "+edit {
+	if c := LoopbackCheck(ctx, h); c.OK || c.Fix != "Remove the network {lima: user-v2} from networks in "+filepath.Join(dir, "_config", "default.yaml")+", then "+edit {
 		t.Errorf("a user-v2 network from default.yaml: %+v", c)
 	}
 	// The network in the VM's own lima.yaml, which closes the path while
@@ -250,8 +258,8 @@ func TestLoopbackCheckNamesAUserV2Network(t *testing.T) {
 	v.write("_config/default.yaml", "")
 	v.write(filepath.Join(inst, "lima.yaml"), "networks:\n- lima: user-v2\nnetworkOpts:\n  hostLoopback: false\n")
 	v.set("closed-"+inst, "override-open")
-	if c := LoopbackCheck(ctx, h); c.OK || c.Fix != "remove the network {lima: user-v2} from networks in "+own+
-		", then remove networkOpts.hostLoopback from ~/.lima/_config/override.yaml, then limactl stop "+inst+", then limactl start "+inst {
+	if c := LoopbackCheck(ctx, h); c.OK || c.Fix != "Remove the network {lima: user-v2} from networks in "+own+
+		", then remove networkOpts.hostLoopback from ~/.lima/_config/override.yaml, then run limactl stop "+inst+", then limactl start "+inst+"." {
 		t.Errorf("a user-v2 network from the VM's lima.yaml: %+v", c)
 	}
 }

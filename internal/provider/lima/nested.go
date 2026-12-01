@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
 
@@ -44,7 +45,7 @@ func startNew(ctx context.Context, out io.Writer, host, inst string) (discarded 
 		return false, err
 	}
 	fmt.Fprintf(out, "  This Mac cannot run a VM inside a VM, so %s gets no microvm sandboxes.\n", host)
-	again := brand.Name + " host create lima " + host + " (to try again)"
+	again := "Run " + brand.Name + " host create lima " + client.ShellQuote(host) + " to try again."
 	edit := []string{"edit", "--tty=false", "--set", ".nestedVirtualization = false", inst}
 	fmt.Fprintf(out, "  Turning nested virtualisation off: limactl %s\n", shellLine(edit))
 	if _, err := provider.Exec(ctx, install, limaCommand(), edit...); err != nil {
@@ -84,7 +85,7 @@ func checkNestingOff(ctx context.Context, inst, again string) error {
 		return discard(ctx, inst, "limactl did not say whether nested virtualisation is off for "+inst, again)
 	case *in.Config.NestedVirtualization:
 		return discard(ctx, inst, fmt.Sprintf("Lima's override.yaml keeps nested virtualisation on for %s, which this Mac cannot run", inst),
-			"remove nestedVirtualization from "+overridePath()+", then run this again")
+			"Remove nestedVirtualization from "+overridePath()+", then run this again.")
 	}
 	return nil
 }

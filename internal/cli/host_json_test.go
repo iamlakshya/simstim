@@ -46,7 +46,7 @@ func validateHostAddCreateRekeySchemas(t *testing.T) {
 			checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider = origCheck, origSizing, origPin, origProv
 		})
 		checkLocalMac = func(context.Context) error { return nil }
-		localMacSizing = func(context.Context) (int, int) { return 4, 8 }
+		localMacSizing = func(context.Context) (int, int, error) { return 4, 8, nil }
 		ensurePinnedLima = func(context.Context, io.Writer) (string, error) { return "/fake/limactl", nil }
 		localMacProvider = func() provider.Provider { return cp }
 
@@ -248,7 +248,7 @@ func TestHostAddAndCreateJSON(t *testing.T) {
 			checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider = origCheck, origSizing, origPin, origProv
 		})
 		checkLocalMac = func(context.Context) error { return nil }
-		localMacSizing = func(context.Context) (int, int) { return 4, 8 }
+		localMacSizing = func(context.Context) (int, int, error) { return 4, 8, nil }
 		ensurePinnedLima = func(context.Context, io.Writer) (string, error) { return "/fake/limactl", nil }
 		localMacProvider = func() provider.Provider { return cp }
 

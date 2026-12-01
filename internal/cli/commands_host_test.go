@@ -106,7 +106,7 @@ func TestHostDoctorChecksALimaVM(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Errorf("host doctor stdout lacks %q:\n%s", want, out)
 	}
-	hint := "    Try: limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst + "\n"
+	hint := "    Try: Run limactl stop " + inst + ", then limactl edit --set '.networkOpts.hostLoopback = false' " + inst + ", then limactl start " + inst + ".\n"
 	if !strings.Contains(hints, hint) || strings.Contains(out, hint) {
 		t.Errorf("host doctor needs its hint on stderr: stdout %q, stderr %q, want %q", out, hints, hint)
 	}
@@ -136,7 +136,7 @@ func TestHostDoctorChecksALimaVM(t *testing.T) {
 	if !strings.Contains(out, want) {
 		t.Errorf("host doctor stdout lacks %q:\n%s", want, out)
 	}
-	hint = "    Try: limactl stop " + inst + ", then limactl start " + inst + "\n"
+	hint = "    Try: Run limactl stop " + inst + ", then limactl start " + inst + ".\n"
 	if !strings.Contains(hints, hint) || strings.Contains(out, hint) {
 		t.Errorf("host doctor needs its hint on stderr: stdout %q, stderr %q, want %q", out, hints, hint)
 	}
