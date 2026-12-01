@@ -9,9 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -201,36 +200,75 @@ func TestDeleteOwnAccountChecksLauncherDestroy(t *testing.T) {
 func TestOfflinePolicyLivenessAndLocking(t *testing.T) {
 	setupAdmitTestEnv(t, 16<<30, []wall.Probe{{Driver: "process", Level: wall.Process, OK: true}})
 
-	// Previous boot PID must not be treated as live even if HolderPID equals our PID.
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	const (
+		reusedPID   = 424242
+		helperPID   = 424243
+		upgradedPID = 424244
+		helperBin   = "/opt/helper/bin"
+	)
+	// Isolate procRoot with deterministic /proc/<pid>/exe symlinks rather than
+	// spawning a real sleep child and inspecting /proc: on Linux 6.12+, Go's
+	// forkExec O_CLOEXEC status pipe can report execve start while
+	// /proc/<pid>/exe still transiently points at the parent test binary.
+	fakeProc(t, map[string]string{
+		strconv.Itoa(reusedPID) + "/exe":   "->/usr/bin/sleep",
+		strconv.Itoa(helperPID) + "/exe":   "->" + selfExe,
+		strconv.Itoa(upgradedPID) + "/exe": "->" + helperBin + " (deleted)",
+	})
+
+	// Previous boot PID must not be treated as live even if HolderPID matches a
+	// running process (or the helper executable when BootID is available).
 	staleBoot := &Manifest{
-		ID:  "pda23456",
+		ID:  NewID(),
 		Run: Runtime{BootID: "previous-boot-id", HolderPID: os.Getpid()},
 	}
 	if liveSessionForPolicy(staleBoot) {
 		t.Fatal("liveSessionForPolicy returned true for previous-boot manifest")
 	}
-
-	// On Linux, an unrelated running process reusing HolderPID must not be treated as live.
-	if runtime.GOOS == "linux" {
-		cmd := exec.Command("sleep", "30")
-		if err := cmd.Start(); err != nil {
-			t.Fatalf("start sleep: %v", err)
+	boot := BootID()
+	if boot != "" {
+		staleMatchingExe := &Manifest{
+			ID:  NewID(),
+			Run: Runtime{BootID: "previous-boot-id", HolderPID: helperPID},
 		}
-		t.Cleanup(func() {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		})
-		reusedPID := &Manifest{
-			ID:  "pda23457",
-			Run: Runtime{BootID: BootID(), HolderPID: cmd.Process.Pid},
-		}
-		if liveSessionForPolicy(reusedPID) {
-			t.Fatal("liveSessionForPolicy returned true for unrelated process reusing HolderPID")
+		if liveSessionForPolicy(staleMatchingExe) {
+			t.Fatal("liveSessionForPolicy returned true for previous-boot manifest with matching helper exe")
 		}
 	}
 
+	// An unrelated running process reusing HolderPID must not be treated as live.
+	reused := &Manifest{
+		ID:  NewID(),
+		Run: Runtime{BootID: boot, HolderPID: reusedPID},
+	}
+	if liveSessionForPolicy(reused) {
+		t.Fatal("liveSessionForPolicy returned true for unrelated process reusing HolderPID")
+	}
+
+	// Positive controls confirming fakeProc is consulted for both the current
+	// helper executable and a deleted upgraded HolderBinary.
+	liveHelper := &Manifest{
+		ID:  NewID(),
+		Run: Runtime{BootID: boot, HolderPID: helperPID},
+	}
+	if !liveSessionForPolicy(liveHelper) {
+		t.Fatal("liveSessionForPolicy returned false for live helper executable")
+	}
+	upgradedHelper := &Manifest{
+		ID:           NewID(),
+		HolderBinary: helperBin,
+		Run:          Runtime{BootID: boot, HolderPID: upgradedPID},
+	}
+	if !liveSessionForPolicy(upgradedHelper) {
+		t.Fatal("liveSessionForPolicy returned false for live upgraded HolderBinary")
+	}
+
 	// Offline policy.add must respect op.lock (return busy when locked) and save under lock.
-	const id = "pda23452"
+	id := NewID()
 	m := &Manifest{
 		ID:     id,
 		Name:   "pol-sess",
