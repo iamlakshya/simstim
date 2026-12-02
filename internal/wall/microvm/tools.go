@@ -2,8 +2,9 @@ package microvm
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,9 +67,23 @@ type ToolsBuildOptions struct {
 }
 
 // ToolsImageFileName returns the content-addressed tools image filename for
-// helperSHA (a 64-character SHA-256 hex digest).
+// helperSHA (a 64-character SHA-256 hex digest) with default build inputs.
 func ToolsImageFileName(helperSHA string) string {
 	return "tools-" + strings.ToLower(strings.TrimSpace(helperSHA)) + ".erofs"
+}
+
+// ToolsImageFileNameForInputs returns the content-addressed tools image
+// filename keyed on every content-changing build input (helperSHA, optional
+// shadow-vt digest and name, and deterministic epoch) so builds with different
+// inputs never overwrite each other's verified image.
+func ToolsImageFileNameForInputs(helperSHA, vtSHA, vtName string, epoch int64) string {
+	cleanHelper := strings.ToLower(strings.TrimSpace(helperSHA))
+	cleanVT := strings.ToLower(strings.TrimSpace(vtSHA))
+	if cleanVT == "" && epoch == 0 {
+		return "tools-" + cleanHelper + ".erofs"
+	}
+	sum := sha256.Sum256([]byte(cleanVT + "\x00" + vtName + "\x00" + strconv.FormatInt(epoch, 10)))
+	return "tools-" + cleanHelper + "-" + hex.EncodeToString(sum[:8]) + ".erofs"
 }
 
 // ToolsImagePath returns the content-addressed tools image path for helperSHA
@@ -80,20 +95,13 @@ func ToolsImagePath(dir, helperSHA string) string {
 	return filepath.Join(dir, ToolsImageFileName(helperSHA))
 }
 
-// toolsMountDirs are the empty mountpoint directories in the tools EROFS image
-// (isolation spec 20.1).
-var toolsMountDirs = []string{
-	"bin",
-	"dev",
-	"mnt",
-	"mnt/agents",
-	"mnt/image",
-	"mnt/root",
-	"mnt/session",
-	"proc",
-	"run",
-	"sys",
-	"tmp",
+// ToolsImagePathForInputs returns the content-addressed tools image path keyed
+// on helperSHA, optional shadow-vt digest and name, and epoch inside dir.
+func ToolsImagePathForInputs(dir, helperSHA, vtSHA, vtName string, epoch int64) string {
+	if dir == "" {
+		dir = paths.ToolsImagesDir()
+	}
+	return filepath.Join(dir, ToolsImageFileNameForInputs(helperSHA, vtSHA, vtName, epoch))
 }
 
 // BuildToolsImage builds a deterministic read-only EROFS (or ext4 fallback via
@@ -215,8 +223,15 @@ func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts Tools
 	if opts.ShadowVT != "" && opts.VTName == "" {
 		opts.VTName = brand.VTBinary
 	}
-	outPath := ToolsImagePath(opts.Dir, helperSHA)
-	return ensureToolsImageWithSHA(ctx, helperBin, helperSHA, outPath, opts)
+	var vtSHA string
+	if opts.ShadowVT != "" && opts.VTName != "" {
+		vtSHA, err = FileSHA256(opts.ShadowVT)
+		if err != nil {
+			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
+		}
+	}
+	outPath := ToolsImagePathForInputs(opts.Dir, helperSHA, vtSHA, opts.VTName, opts.Epoch)
+	return ensureToolsImageWithDigests(ctx, helperBin, helperSHA, vtSHA, outPath, opts)
 }
 
 // EnsureToolsImage verifies or builds outPath and its sidecar metadata file
@@ -232,18 +247,17 @@ func EnsureToolsImage(ctx context.Context, helperBin, outPath string, opts Tools
 	if err != nil {
 		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
-	return ensureToolsImageWithSHA(ctx, helperBin, helperSHA, outPath, opts)
-}
-
-func ensureToolsImageWithSHA(ctx context.Context, helperBin, helperSHA, outPath string, opts ToolsBuildOptions) (ToolsRecord, error) {
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
-		var err error
 		vtSHA, err = FileSHA256(opts.ShadowVT)
 		if err != nil {
 			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
+	return ensureToolsImageWithDigests(ctx, helperBin, helperSHA, vtSHA, outPath, opts)
+}
+
+func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSHA, outPath string, opts ToolsBuildOptions) (ToolsRecord, error) {
 	cleanOut := filepath.Clean(outPath)
 	metaPath := cleanOut + ".json"
 	lockPath := cleanOut + ".lock"
@@ -325,17 +339,26 @@ func buildToolsExt4(ctx context.Context, helperBin, vtBin, vtName string, epoch 
 		return fmt.Errorf("open temp ext4 tools image: %w", err)
 	}
 	pr, pw := io.Pipe()
+	stopCancel := context.AfterFunc(ctx, func() {
+		cerr := ctx.Err()
+		_ = pr.CloseWithError(cerr)
+		_ = pw.CloseWithError(cerr)
+	})
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- writeToolsTar(pw, helperBin, vtBin, vtName, epoch)
+		errCh <- writeToolsTar(ctx, pw, helperBin, vtBin, vtName, epoch)
 	}()
 
 	convErr := tar2ext4.Convert(pr, f, tar2ext4.MaximumDiskSize(maxToolsExt4Bytes))
 	_ = pr.Close()
 	tarErr := <-errCh
+	stopCancel()
 	syncErr := f.Sync()
 	closeErr := f.Close()
 
+	if cerr := ctx.Err(); cerr != nil {
+		return fmt.Errorf("build ext4 tools image: %w", cerr)
+	}
 	if tarErr != nil && !errors.Is(tarErr, io.ErrClosedPipe) {
 		return fmt.Errorf("stream tools tar: %w", tarErr)
 	}
@@ -355,10 +378,18 @@ func buildToolsExt4(ctx context.Context, helperBin, vtBin, vtName string, epoch 
 }
 
 func buildToolsEROFS(ctx context.Context, mkfsBin, helperBin, vtBin, vtName string, epoch int64, outPath string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("build EROFS tools image: %w", err)
+	}
 	pr, pw := io.Pipe()
+	stopCancel := context.AfterFunc(ctx, func() {
+		cerr := ctx.Err()
+		_ = pr.CloseWithError(cerr)
+		_ = pw.CloseWithError(cerr)
+	})
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- writeToolsTar(pw, helperBin, vtBin, vtName, epoch)
+		errCh <- writeToolsTar(ctx, pw, helperBin, vtBin, vtName, epoch)
 	}()
 
 	cmd := exec.CommandContext(ctx, mkfsBin,
@@ -372,11 +403,16 @@ func buildToolsEROFS(ctx context.Context, mkfsBin, helperBin, vtBin, vtName stri
 		outPath,
 	)
 	cmd.Stdin = pr
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := NewTailBuffer(MaxVMMStderrBytes)
+	cmd.Stderr = stderr
+	configureManagedCmd(cmd)
 	runErr := cmd.Run()
 	_ = pr.Close()
 	tarErr := <-errCh
+	stopCancel()
+	if cerr := ctx.Err(); cerr != nil {
+		return fmt.Errorf("build EROFS tools image: %w", cerr)
+	}
 	if tarErr != nil && !errors.Is(tarErr, io.ErrClosedPipe) {
 		return fmt.Errorf("stream tools tar: %w", tarErr)
 	}
@@ -389,11 +425,29 @@ func buildToolsEROFS(ctx context.Context, mkfsBin, helperBin, vtBin, vtName stri
 	return nil
 }
 
-func writeToolsTar(w *io.PipeWriter, helperBin, vtBin, vtName string, epochSec int64) error {
+func writeToolsTar(ctx context.Context, w *io.PipeWriter, helperBin, vtBin, vtName string, epochSec int64) error {
 	tw := tar.NewWriter(w)
 	epoch := time.Unix(epochSec, 0).UTC()
+	// Empty mountpoint directories in the tools image (isolation spec 20.1).
+	mountDirs := []string{
+		"bin",
+		"dev",
+		"mnt",
+		"mnt/agents",
+		"mnt/image",
+		"mnt/root",
+		"mnt/session",
+		"proc",
+		"run",
+		"sys",
+		"tmp",
+	}
 
-	for _, d := range toolsMountDirs {
+	for _, d := range mountDirs {
+		if err := ctx.Err(); err != nil {
+			_ = w.CloseWithError(err)
+			return err
+		}
 		if err := tw.WriteHeader(&tar.Header{
 			Typeflag: tar.TypeDir,
 			Name:     d,
@@ -405,12 +459,12 @@ func writeToolsTar(w *io.PipeWriter, helperBin, vtBin, vtName string, epochSec i
 			return fmt.Errorf("write dir %s: %w", d, err)
 		}
 	}
-	if err := addFileToTar(tw, "init", helperBin, 0o755, epoch); err != nil {
+	if err := addFileToTar(ctx, tw, "init", helperBin, 0o755, epoch); err != nil {
 		_ = w.CloseWithError(err)
 		return err
 	}
 	if vtBin != "" && vtName != "" {
-		if err := addFileToTar(tw, "bin/"+vtName, vtBin, 0o755, epoch); err != nil {
+		if err := addFileToTar(ctx, tw, "bin/"+vtName, vtBin, 0o755, epoch); err != nil {
 			_ = w.CloseWithError(err)
 			return err
 		}
@@ -423,8 +477,18 @@ func writeToolsTar(w *io.PipeWriter, helperBin, vtBin, vtName string, epochSec i
 	return nil
 }
 
-func addFileToTar(tw *tar.Writer, tarName, hostPath string, mode int64, modTime time.Time) error {
-	f, err := os.Open(filepath.Clean(hostPath))
+func addFileToTar(ctx context.Context, tw *tar.Writer, tarName, hostPath string, mode int64, modTime time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	absPath, err := filepath.Abs(filepath.Clean(hostPath))
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", hostPath, err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(absPath); rerr == nil {
+		absPath = resolved
+	}
+	f, err := supply.OpenReadOnlyNoFollow(absPath)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", hostPath, err)
 	}
@@ -432,6 +496,12 @@ func addFileToTar(tw *tar.Writer, tarName, hostPath string, mode int64, modTime 
 	fi, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", hostPath, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", hostPath)
+	}
+	if fi.Size() > maxToolsExt4Bytes {
+		return fmt.Errorf("%s size %d exceeds %d MiB tools image cap", hostPath, fi.Size(), maxToolsExt4Bytes>>20)
 	}
 	if err := tw.WriteHeader(&tar.Header{
 		Typeflag: tar.TypeReg,
@@ -443,7 +513,7 @@ func addFileToTar(tw *tar.Writer, tarName, hostPath string, mode int64, modTime 
 	}); err != nil {
 		return fmt.Errorf("write tar header %s: %w", tarName, err)
 	}
-	if _, err := io.Copy(tw, f); err != nil {
+	if _, err := io.CopyN(tw, f, fi.Size()); err != nil {
 		return fmt.Errorf("copy %s into tar: %w", hostPath, err)
 	}
 	return nil

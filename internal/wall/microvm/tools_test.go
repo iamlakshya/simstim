@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,7 +73,7 @@ func TestEnsureToolsImageForHelperKeyedUpgradeAndShadowVT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureToolsImageForHelper(A): %v", err)
 	}
-	wantPathA := filepath.Join(toolsDir, "tools-"+shaA+".erofs")
+	wantPathA := ToolsImagePathForInputs(toolsDir, shaA, shaVTA, brand.VTBinary, 0)
 	if recA.Path != wantPathA || recA.HelperSHA256 != shaA || recA.ShadowVTSHA256 != shaVTA {
 		t.Fatalf("recA = %+v, want path=%s helper=%s vt=%s", recA, wantPathA, shaA, shaVTA)
 	}
@@ -79,8 +81,7 @@ func TestEnsureToolsImageForHelperKeyedUpgradeAndShadowVT(t *testing.T) {
 		t.Fatalf("VerifyRawVerity(A): %v", err)
 	}
 
-	// Upgrading to helper B writes a separate tools-<shaB>.erofs without
-	// disturbing tools-<shaA>.erofs (running sessions on A stay intact).
+	// Upgrading to helper B writes a separate image without disturbing helper A.
 	recB, err := EnsureToolsImageForHelper(ctx, helperB, ToolsBuildOptions{
 		Dir:               toolsDir,
 		AllowExt4Fallback: true,
@@ -88,7 +89,7 @@ func TestEnsureToolsImageForHelperKeyedUpgradeAndShadowVT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureToolsImageForHelper(B): %v", err)
 	}
-	wantPathB := filepath.Join(toolsDir, "tools-"+shaB+".erofs")
+	wantPathB := ToolsImagePathForInputs(toolsDir, shaB, shaVTB, brand.VTBinary, 0)
 	if recB.Path != wantPathB || recB.HelperSHA256 != shaB || recB.ShadowVTSHA256 != shaVTB {
 		t.Fatalf("recB = %+v, want path=%s helper=%s vt=%s", recB, wantPathB, shaB, shaVTB)
 	}
@@ -99,7 +100,8 @@ func TestEnsureToolsImageForHelperKeyedUpgradeAndShadowVT(t *testing.T) {
 		t.Fatalf("helper A tools image broken after helper B build: %v", err)
 	}
 
-	// Changing sibling shadow-vt next to helper A triggers an atomic rebuild.
+	// Changing sibling shadow-vt next to helper A keys to a distinct path so
+	// recA stays verifiable for any concurrent launch that already resolved it.
 	vtBytesA2 := []byte("#!/bin/sh\necho vt-A-v2\n")
 	if err := os.WriteFile(vtA, vtBytesA2, 0o755); err != nil {
 		t.Fatal(err)
@@ -111,8 +113,30 @@ func TestEnsureToolsImageForHelperKeyedUpgradeAndShadowVT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureToolsImageForHelper(A after vt update): %v", err)
 	}
+	if recA2.Path == recA.Path {
+		t.Fatalf("shadow-vt update overwrote existing path %s; want distinct content-keyed path", recA.Path)
+	}
 	if recA2.ShadowVTSHA256 != sha256HexBytes(vtBytesA2) || recA2.RootHash == recA.RootHash {
-		t.Fatalf("expected rebuild after shadow-vt change: old=%+v new=%+v", recA, recA2)
+		t.Fatalf("expected new image after shadow-vt change: old=%+v new=%+v", recA, recA2)
+	}
+	if _, err := supply.VerifyRawVerity(recA.Path, recA.DataBlocks, recA.RootHash); err != nil {
+		t.Fatalf("recA became invalid after shadow-vt rebuild: %v", err)
+	}
+	if _, err := supply.VerifyRawVerity(recA2.Path, recA2.DataBlocks, recA2.RootHash); err != nil {
+		t.Fatalf("recA2 verify failed: %v", err)
+	}
+
+	// Without shadow-vt (NoAutoShadowVT), path keeps the bare tools-<helperSHA>.erofs form.
+	recNoVT, err := EnsureToolsImageForHelper(ctx, helperA, ToolsBuildOptions{
+		Dir:               toolsDir,
+		AllowExt4Fallback: true,
+		NoAutoShadowVT:    true,
+	})
+	if err != nil {
+		t.Fatalf("EnsureToolsImageForHelper(NoAutoShadowVT): %v", err)
+	}
+	if want := ToolsImagePath(toolsDir, shaA); recNoVT.Path != want {
+		t.Fatalf("NoAutoShadowVT path = %q, want %q", recNoVT.Path, want)
 	}
 }
 
@@ -263,5 +287,79 @@ func TestEnsureToolsImageForHelperErrorsExplainWhyAndHowToFix(t *testing.T) {
 				t.Fatalf("explicit bad mkfs[%d] err = %v, want stderr + Try:", i, err)
 			}
 		}
+	}
+}
+
+func TestBuildToolsExt4HonoursMidFlightCancelAndRejectsNonRegularFile(t *testing.T) {
+	root := t.TempDir()
+	// 1. Mid-flight cancellation during ext4 conversion must abort with context.Canceled.
+	bigHelper := filepath.Join(root, "big-helper")
+	if err := os.WriteFile(bigHelper, bytes.Repeat([]byte("X"), 16<<20), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(root, "out.ext4")
+	if err := os.WriteFile(outPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(1 * time.Millisecond)
+		cancel()
+	}()
+	err := buildToolsExt4(ctx, bigHelper, "", "", 0, outPath)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("buildToolsExt4 mid-flight cancel = %v, want context.Canceled", err)
+	}
+
+	// 2. Non-regular file (FIFO) must fail immediately without blocking.
+	if runtime.GOOS != "windows" {
+		fifo := filepath.Join(root, "helper.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		start := time.Now()
+		fifoErr := buildToolsExt4(context.Background(), fifo, "", "", 0, outPath)
+		if fifoErr == nil || !strings.Contains(fifoErr.Error(), "not a regular file") {
+			t.Fatalf("buildToolsExt4(FIFO) = %v, want non-regular error", fifoErr)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("buildToolsExt4(FIFO) blocked for %v", elapsed)
+		}
+	}
+}
+
+func TestBuildToolsEROFSBoundsStderrAndDescendantWaitDelay(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell script test")
+	}
+	root := t.TempDir()
+	helper := filepath.Join(root, "helper")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake mkfs.erofs that floods >128 KiB to stderr, spawns a background child
+	// inheriting stderr, and exits 1. WaitDelay + TailBuffer must keep return fast
+	// and error output bounded.
+	fakeMkfs := filepath.Join(root, "fake-mkfs.erofs")
+	script := "#!/bin/sh\n(sleep 20) &\ndd if=/dev/zero bs=4096 count=40 2>/dev/null | tr '\\0' 'E' >&2\necho 'TAIL-MARKER' >&2\nexit 1\n"
+	if err := os.WriteFile(fakeMkfs, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := buildToolsEROFS(ctx, fakeMkfs, helper, "", "", 0, filepath.Join(root, "out.erofs"))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("buildToolsEROFS succeeded on failing fake mkfs")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("buildToolsEROFS hung for %v on background stderr holder", elapsed)
+	}
+	if len(err.Error()) > MaxVMMStderrBytes+4096 {
+		t.Fatalf("buildToolsEROFS error len = %d, want bounded near %d", len(err.Error()), MaxVMMStderrBytes)
+	}
+	if !strings.Contains(err.Error(), "TAIL-MARKER") {
+		t.Fatalf("buildToolsEROFS stderr tail missing TAIL-MARKER")
 	}
 }

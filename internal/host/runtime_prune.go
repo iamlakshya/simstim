@@ -308,14 +308,31 @@ func parseToolsImageFile(name string) (string, bool) {
 	}
 	for _, suffix := range []string{".erofs.json", ".erofs.lock", ".erofs"} {
 		if raw, trimmed := strings.CutSuffix(rest, suffix); trimmed {
-			hexDigest, valid := api.NormalizeSHA256Hex(raw)
-			if valid && hexDigest == raw {
-				return hexDigest, true
+			helperRaw, tag, hasTag := strings.Cut(raw, "-")
+			hexDigest, valid := api.NormalizeSHA256Hex(helperRaw)
+			if !valid || hexDigest != helperRaw {
+				return "", false
 			}
-			return "", false
+			if hasTag && !isLowerHexLen(tag, 16) {
+				return "", false
+			}
+			return hexDigest, true
 		}
 	}
 	return "", false
+}
+
+func isLowerHexLen(s string, want int) bool {
+	if len(s) != want {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func keptHelperDigests() (map[string]bool, error) {

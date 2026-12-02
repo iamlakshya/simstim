@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -126,5 +127,29 @@ func TestVerifySessionDiskCapSparseAllocatedBytes(t *testing.T) {
 	}
 	if _, _, err := VerifySessionDiskCap(disk, 1024); err == nil {
 		t.Fatal("VerifySessionDiskCap succeeded with cap smaller than disk")
+	}
+}
+
+func TestEnsureSessionDiskFromDirBoundsDescendantOnTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell script test")
+	}
+	tmp := t.TempDir()
+	fakeMkfs := filepath.Join(tmp, "fake-mkfs.ext4")
+	// Spawns a descendant holding output open and sleeps past ctx deadline.
+	script := "#!/bin/sh\n(sleep 20) &\nsleep 20\n"
+	if err := os.WriteFile(fakeMkfs, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := EnsureSessionDiskFromDir(ctx, filepath.Join(tmp, "disk.img"), MinSessionDiskBytes, "", fakeMkfs)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("EnsureSessionDiskFromDir succeeded despite timed-out fake mkfs.ext4")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("EnsureSessionDiskFromDir took %v past 150ms deadline", elapsed)
 	}
 }

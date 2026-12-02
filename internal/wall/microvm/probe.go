@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
@@ -26,13 +28,14 @@ func DefaultCurrentUser() string {
 	return ""
 }
 
-// DefaultRunCmd executes name with args bounded by ctx, process-group
-// cancellation and a 64 KiB output cap.
+// DefaultRunCmd executes name with args using bounded output capture,
+// process-group cancellation and WaitDelay via procrun.RunCmd.
 func DefaultRunCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
 	return procrun.RunCmd(ctx, name, args...)
 }
 
-// DetectVirt queries systemd-detect-virt when installed, returning "" for none.
+// DetectVirt queries systemd-detect-virt when installed, returning "" when
+// absent, bare metal ("none"), or failing.
 func DetectVirt(ctx context.Context) string {
 	p, err := exec.LookPath("systemd-detect-virt")
 	if err != nil {
@@ -41,9 +44,11 @@ func DetectVirt(ctx context.Context) string {
 	tctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	stdout := procrun.NewBoundedBuffer(4096)
-	err = procrun.RunCmdIO(tctx, stdout, io.Discard, p)
+	if err := procrun.RunCmdIO(tctx, stdout, io.Discard, p); err != nil {
+		return ""
+	}
 	v := strings.TrimSpace(stdout.String())
-	if v == "" || v == "none" || (err != nil && v == "") {
+	if v == "" || v == "none" {
 		return ""
 	}
 	return v
@@ -164,11 +169,20 @@ func RecordToolsFact(
 				if toolsDir != nil {
 					dir = toolsDir()
 				}
-				cand := ToolsImagePath(dir, sha)
-				if PathExists(stat, cand) && PathExists(stat, cand+".json") {
-					p.Facts["tools"] = cand
-					p.Facts["tools_meta"] = cand + ".json"
-					return
+				var candidates []string
+				siblingVT := filepath.Join(filepath.Dir(filepath.Clean(exe)), brand.VTBinary)
+				if PathExists(stat, siblingVT) {
+					if vtSHA, verr := FileSHA256(siblingVT); verr == nil {
+						candidates = append(candidates, ToolsImagePathForInputs(dir, sha, vtSHA, brand.VTBinary, 0))
+					}
+				}
+				candidates = append(candidates, ToolsImagePath(dir, sha))
+				for _, cand := range candidates {
+					if PathExists(stat, cand) && PathExists(stat, cand+".json") {
+						p.Facts["tools"] = cand
+						p.Facts["tools_meta"] = cand + ".json"
+						return
+					}
 				}
 			}
 		}

@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const (
@@ -21,6 +23,8 @@ const (
 	DefaultSessionDiskBytes int64 = 10 << 30
 	// MinSessionDiskBytes is the smallest ext4 session disk we format (16 MiB).
 	MinSessionDiskBytes int64 = 16 << 20
+	// defaultMkfsExt4Timeout bounds mkfs.ext4 formatting when ctx has no deadline.
+	defaultMkfsExt4Timeout = 2 * time.Minute
 )
 
 // beforeFormatSessionDiskHook is called inside EnsureSessionDiskFromDir right
@@ -135,7 +139,13 @@ func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64,
 		mkfsArgs = append(mkfsArgs, "-d", sourceDir)
 	}
 	mkfsArgs = append(mkfsArgs, tmpPath)
-	out, err := exec.CommandContext(ctx, mkfsBin, mkfsArgs...).CombinedOutput()
+	mkfsCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		mkfsCtx, cancel = context.WithTimeout(ctx, defaultMkfsExt4Timeout)
+		defer cancel()
+	}
+	out, err := procrun.RunCmd(mkfsCtx, mkfsBin, mkfsArgs...)
 	if err != nil {
 		return false, fmt.Errorf("format session disk with mkfs.ext4 (%s): %w. Try: check e2fsprogs and disk space", strings.TrimSpace(string(out)), err)
 	}
