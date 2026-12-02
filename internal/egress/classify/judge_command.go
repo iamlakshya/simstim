@@ -9,7 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
-	"unicode"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const (
@@ -38,9 +39,12 @@ func NewCommandJudge(command string) (*CommandJudge, error) {
 	if fi, err := os.Stat(trimmed); err == nil && !fi.IsDir() {
 		return &CommandJudge{argv: []string{trimmed}}, nil
 	}
-	argv, err := splitCommandArgv(trimmed)
-	if err != nil || len(argv) == 0 {
+	argv, err := api.SplitShellWords(trimmed)
+	if err != nil {
 		return nil, fmt.Errorf("classify: parse classifier.command %q: %w. Try: pass an executable path and optional arguments", command, err)
+	}
+	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
+		return nil, fmt.Errorf("classify: classifier.command %q has an empty executable name. Try: pass an executable path and optional arguments", command)
 	}
 	return &CommandJudge{argv: argv}, nil
 }
@@ -97,58 +101,3 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 
 func (l *limitedBuffer) Bytes() []byte  { return l.buf.Bytes() }
 func (l *limitedBuffer) String() string { return l.buf.String() }
-
-// splitCommandArgv splits a single-line command string into argv supporting
-// single and double quotes and backslash escapes without invoking a shell.
-func splitCommandArgv(s string) ([]string, error) {
-	var args []string
-	var cur strings.Builder
-	inToken := false
-	quote := rune(0)
-	escaped := false
-
-	for _, r := range s {
-		if escaped {
-			cur.WriteRune(r)
-			escaped = false
-			inToken = true
-			continue
-		}
-		if quote != 0 {
-			if r == '\\' && quote == '"' {
-				escaped = true
-				continue
-			}
-			if r == quote {
-				quote = 0
-				continue
-			}
-			cur.WriteRune(r)
-			continue
-		}
-		switch {
-		case r == '\\':
-			escaped = true
-			inToken = true
-		case r == '\'' || r == '"':
-			quote = r
-			inToken = true
-		case unicode.IsSpace(r):
-			if inToken {
-				args = append(args, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		default:
-			cur.WriteRune(r)
-			inToken = true
-		}
-	}
-	if escaped || quote != 0 {
-		return nil, errors.New("unterminated quote or escape")
-	}
-	if inToken {
-		args = append(args, cur.String())
-	}
-	return args, nil
-}

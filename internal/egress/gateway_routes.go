@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,18 +46,69 @@ func (g *Gateway) rejectRequest(w http.ResponseWriter, r *http.Request, route *g
 }
 
 // RouteForHost returns the gateway route slug whose upstream host matches
-// rawHost, if any.
+// rawHost, if any, choosing deterministically by sorted slug order when
+// multiple routes share a host.
 func (g *Gateway) RouteForHost(rawHost string) (string, bool) {
 	if g == nil {
 		return "", false
 	}
 	want := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	matched := ""
 	for slug, r := range g.routes {
-		if r.upstreamHost == want {
-			return slug, true
+		if r.upstreamHost == want && (matched == "" || slug < matched) {
+			matched = slug
 		}
 	}
-	return "", false
+	return matched, matched != ""
+}
+
+// RouteForURL returns the gateway route slug whose complete upstream origin
+// (scheme, normalised host, and effective port) matches u, choosing
+// deterministically by sorted slug order if multiple routes match.
+func (g *Gateway) RouteForURL(u *url.URL) (string, bool) {
+	if g == nil || u == nil {
+		return "", false
+	}
+	wantScheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	wantHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	wantPort, ok := effectiveURLPort(wantScheme, u.Port())
+	if !ok || wantHost == "" {
+		return "", false
+	}
+	slugs := make([]string, 0, len(g.routes))
+	for slug, r := range g.routes {
+		if r.upstream == nil {
+			continue
+		}
+		if strings.EqualFold(r.upstream.Scheme, wantScheme) &&
+			r.upstreamHost == wantHost &&
+			r.upstreamPort == wantPort {
+			slugs = append(slugs, slug)
+		}
+	}
+	if len(slugs) == 0 {
+		return "", false
+	}
+	slices.Sort(slugs)
+	return slugs[0], true
+}
+
+func effectiveURLPort(scheme, rawPort string) (int, bool) {
+	if rawPort != "" {
+		p, err := strconv.Atoi(rawPort)
+		if err != nil || p < 1 || p > 65535 {
+			return 0, false
+		}
+		return p, true
+	}
+	switch scheme {
+	case "http":
+		return 80, true
+	case "https":
+		return 443, true
+	default:
+		return 0, false
+	}
 }
 
 // GatewayRouteConfig describes one model gateway route served by the egress

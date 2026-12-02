@@ -154,7 +154,11 @@ func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mo
 // leaf from the session's CA and answers HTTP requests with 403; any other port
 // closes the link stream with code 2 (refused) (isolation spec 7.2).
 func (s *Server) waitTransparentHold(ctx context.Context, clientConn net.Conn, host string, port int) (Decision, bool) {
-	res := s.Holds.Wait(ctx, host, port, true)
+	return s.waitTransparentHoldWithCap(ctx, clientConn, host, port, 0)
+}
+
+func (s *Server) waitTransparentHoldWithCap(ctx context.Context, clientConn net.Conn, host string, port int, maxWait time.Duration) (Decision, bool) {
+	res := s.Holds.WaitWithCap(ctx, host, port, true, maxWait)
 	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
 		mode, ok := s.resolveHeldMode(host, port, ModeSplice, res.Rule)
 		if !ok {

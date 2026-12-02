@@ -165,6 +165,14 @@ func (c *Classifier) MaxScope() string {
 	return c.maxScope
 }
 
+// TransparentWait returns the configured per-flow transparent wait ceiling.
+func (c *Classifier) TransparentWait() time.Duration {
+	if c == nil || c.transparentWait <= 0 {
+		return api.MaxClassifierTransparentWait
+	}
+	return c.transparentWait
+}
+
 // MarkReached notes that the session successfully reached host.
 func (c *Classifier) MarkReached(host string) {
 	if c == nil || c.facts == nil {
@@ -217,8 +225,26 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 		}
 	}
 
+	reqMethod := ""
+	if cleanPath != "" {
+		reqMethod = cleanMethod
+	}
+	key := inflightKey{host: info.ASCII, port: in.Port, method: reqMethod, path: cleanPath}
+	transDeadline := in.Deadline
+	if in.Transparent && transDeadline.IsZero() {
+		transDeadline = time.Now().Add(c.transparentWait)
+	}
+
 	now := c.now()
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return Result{
+			Decision: DecisionUnsure,
+			Rule:     "classify:judge",
+			Why:      "classifier closed",
+		}
+	}
 	c.pruneRefusalsLocked(now)
 	if c.paused {
 		c.mu.Unlock()
@@ -236,6 +262,10 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 			Why:      "no judge configured; fixed checks did not settle the host",
 		}
 	}
+	if existing, ok := c.inflight[key]; ok {
+		c.mu.Unlock()
+		return c.waitForInflight(ctx, existing, in.Transparent, transDeadline)
+	}
 	if !c.consumeRateLocked(now) {
 		c.mu.Unlock()
 		return Result{
@@ -244,52 +274,111 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 			Why:      fmt.Sprintf("classifier rate limit (%d/min) reached", c.rateLimit),
 		}
 	}
+	call := &inflightCall{done: make(chan struct{})}
+	c.inflight[key] = call
+	c.bgWG.Add(1)
 	c.mu.Unlock()
 
-	facts := c.facts.Collect(ctx, info)
-
-	req := JudgeRequest{
-		Host:           info.ASCII,
-		Port:           in.Port,
-		Registrable:    facts.Registrable,
-		AlreadyReached: facts.AlreadyReached,
-		DomainAge:      facts.DomainAge,
-		Popularity:     facts.Popularity,
-		Repo:           c.session.Repo,
-		Ecosystems:     slices.Clone(c.session.Ecosystems),
-		Agent:          c.session.Agent,
-		Profile:        c.session.Profile,
-		Task:           c.session.Task,
-	}
-	if cleanPath != "" {
-		req.Method = cleanMethod
-		req.Path = cleanPath
-	}
-
-	return c.runJudge(ctx, req, in.Transparent)
+	c.startInflight(call, key, info, in.Port, reqMethod, cleanPath) //nolint:contextcheck // detached facts+judge call uses classifier lifecycle context so late answers outlive transparent flow cancellation
+	return c.waitForInflight(ctx, call, in.Transparent, transDeadline)
 }
 
-func (c *Classifier) runJudge(ctx context.Context, req JudgeRequest, transparent bool) Result {
-	key := inflightKey{host: req.Host, port: req.Port, method: req.Method, path: req.Path}
-	call := c.joinOrStartInflight(key, req) //nolint:contextcheck // detached judge call uses classifier lifecycle context so late answers outlive transparent flow cancellation
+func (c *Classifier) startInflight(call *inflightCall, key inflightKey, info HostInfo, port int, method, path string) {
+	go func() {
+		defer c.bgWG.Done()
+		facts := c.facts.Collect(c.lifeCtx, info)
+		req := JudgeRequest{
+			Host:           info.ASCII,
+			Port:           port,
+			Registrable:    facts.Registrable,
+			AlreadyReached: facts.AlreadyReached,
+			DomainAge:      facts.DomainAge,
+			Popularity:     facts.Popularity,
+			Method:         method,
+			Path:           path,
+			Repo:           c.session.Repo,
+			Ecosystems:     slices.Clone(c.session.Ecosystems),
+			Agent:          c.session.Agent,
+			Profile:        c.session.Profile,
+			Task:           c.session.Task,
+		}
+		jctx, cancel := context.WithTimeout(c.lifeCtx, c.judgeTimeout)
+		ans, err := c.judge.Judge(jctx, req)
+		cancel()
 
+		c.mu.Lock()
+		call.answer = ans
+		call.err = err
+		call.finished = true
+		closed := c.closed
+		if c.inflight[key] == call {
+			delete(c.inflight, key)
+		}
+		if !closed && err == nil && ans.Decision == DecisionDeny {
+			c.recordRefusalLocked(info.ASCII, c.now())
+		}
+		fireLate := !closed && err == nil && ans.Decision == DecisionAllow && call.timedOutTransparent
+		close(call.done)
+		c.mu.Unlock()
+
+		if closed {
+			return
+		}
+		if err != nil {
+			c.noteUnavailable(err.Error())
+			return
+		}
+		if fireLate && c.onLateAllow != nil {
+			c.onLateAllow(LateAllowEvent{
+				Host:   req.Host,
+				Port:   req.Port,
+				Scope:  ClampScope(ans.Scope, c.maxScope),
+				Rule:   "classify:judge",
+				Reason: SanitiseReason(ans.Reason),
+			})
+		}
+	}()
+}
+
+func (c *Classifier) waitForInflight(ctx context.Context, call *inflightCall, transparent bool, transDeadline time.Time) Result {
 	waitDur := c.judgeTimeout
-	if transparent && c.transparentWait < waitDur {
-		waitDur = c.transparentWait
+	transparentCap := false
+	if transparent {
+		rem := time.Until(transDeadline)
+		if rem <= 0 {
+			c.mu.Lock()
+			if call.finished {
+				ans, err := call.answer, call.err
+				c.mu.Unlock()
+				return c.resultFromAnswer(ans, err)
+			}
+			call.timedOutTransparent = true
+			c.mu.Unlock()
+			return Result{
+				Decision:     DecisionUnsure,
+				Rule:         "classify:judge",
+				Why:          "judge did not answer within transparent wait cap",
+				WaitTimedOut: true,
+			}
+		}
+		if rem < waitDur {
+			waitDur = rem
+			transparentCap = true
+		}
 	}
 	timer := time.NewTimer(waitDur)
 	defer timer.Stop()
 
 	select {
 	case <-call.done:
-		return c.resultFromAnswer(req.Host, call.answer, call.err)
+		return c.resultFromAnswer(call.answer, call.err)
 	case <-timer.C:
-		if transparent && waitDur < c.judgeTimeout {
+		if transparentCap {
 			c.mu.Lock()
 			if call.finished {
 				ans, err := call.answer, call.err
 				c.mu.Unlock()
-				return c.resultFromAnswer(req.Host, ans, err)
+				return c.resultFromAnswer(ans, err)
 			}
 			call.timedOutTransparent = true
 			c.mu.Unlock()
@@ -315,62 +404,7 @@ func (c *Classifier) runJudge(ctx context.Context, req JudgeRequest, transparent
 	}
 }
 
-func (c *Classifier) joinOrStartInflight(key inflightKey, req JudgeRequest) *inflightCall {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		done := make(chan struct{})
-		close(done)
-		return &inflightCall{done: done, err: context.Canceled, finished: true}
-	}
-	if existing, ok := c.inflight[key]; ok {
-		c.mu.Unlock()
-		return existing
-	}
-	call := &inflightCall{done: make(chan struct{})}
-	c.inflight[key] = call
-	c.bgWG.Add(1)
-	c.mu.Unlock()
-
-	go func() {
-		defer c.bgWG.Done()
-		jctx, cancel := context.WithTimeout(c.lifeCtx, c.judgeTimeout)
-		ans, err := c.judge.Judge(jctx, req)
-		cancel()
-
-		c.mu.Lock()
-		call.answer = ans
-		call.err = err
-		call.finished = true
-		closed := c.closed
-		if c.inflight[key] == call {
-			delete(c.inflight, key)
-		}
-		fireLate := !closed && err == nil && ans.Decision == DecisionAllow && call.timedOutTransparent
-		close(call.done)
-		c.mu.Unlock()
-
-		if closed {
-			return
-		}
-		if err != nil {
-			c.noteUnavailable(err.Error())
-			return
-		}
-		if fireLate && c.onLateAllow != nil {
-			c.onLateAllow(LateAllowEvent{
-				Host:   req.Host,
-				Port:   req.Port,
-				Scope:  ClampScope(ans.Scope, c.maxScope),
-				Rule:   "classify:judge",
-				Reason: SanitiseReason(ans.Reason),
-			})
-		}
-	}()
-	return call
-}
-
-func (c *Classifier) resultFromAnswer(host string, ans JudgeAnswer, err error) Result {
+func (c *Classifier) resultFromAnswer(ans JudgeAnswer, err error) Result {
 	if err != nil {
 		if c.lifeCtx.Err() == nil {
 			c.noteUnavailable(err.Error())
@@ -395,7 +429,6 @@ func (c *Classifier) resultFromAnswer(host string, ans JudgeAnswer, err error) R
 			Scope:    scope,
 		}
 	case DecisionDeny:
-		c.RecordRefusal(host)
 		if reason == "" {
 			reason = "denied by judge"
 		}

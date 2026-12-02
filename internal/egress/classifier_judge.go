@@ -106,7 +106,7 @@ func (s *Server) buildConfiguredJudge(cfg api.ClassifierConfig, judgeTLS *tls.Co
 		return classify.NewModelJudge(classify.ModelJudgeOptions{
 			Endpoint:   cfg.Endpoint,
 			Model:      cfg.Model,
-			KeyFunc:    func(host string) string { return s.lookupJudgeKey(cfg.Key, host) },
+			KeyFunc:    func(host string) string { return s.lookupJudgeKey(cfg.Key, cfg.Endpoint, host) },
 			HTTPClient: hc,
 		})
 	default:
@@ -114,7 +114,7 @@ func (s *Server) buildConfiguredJudge(cfg api.ClassifierConfig, judgeTLS *tls.Co
 	}
 }
 
-func (s *Server) lookupJudgeKey(keyName, endpointHost string) string {
+func (s *Server) lookupJudgeKey(keyName, endpointURL, endpointHost string) string {
 	keyName = strings.TrimSpace(keyName)
 	if v, ok := s.judgeKeys.Lookup(keyName); ok {
 		return v
@@ -126,9 +126,16 @@ func (s *Server) lookupJudgeKey(keyName, endpointHost string) string {
 			}
 			return ""
 		}
-		if s.Gateway != nil && endpointHost != "" {
-			if slug, ok := s.Gateway.RouteForHost(endpointHost); ok {
-				if rc, ok := s.Secrets.lookupResolved(slug); ok {
+		if s.Gateway != nil {
+			var slug string
+			var ok bool
+			if u, err := url.Parse(strings.TrimSpace(endpointURL)); err == nil && u.Scheme != "" && u.Host != "" {
+				slug, ok = s.Gateway.RouteForURL(u)
+			} else if endpointHost != "" {
+				slug, ok = s.Gateway.RouteForHost(endpointHost)
+			}
+			if ok {
+				if rc, found := s.Secrets.lookupResolved(slug); found {
 					return rc.rawValue
 				}
 			}
@@ -214,7 +221,7 @@ func (t *judgeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	if t.server.Gateway != nil {
-		if slug, ok := t.server.Gateway.RouteForHost(host); ok && t.server.shouldRouteJudgeViaGateway(slug, t.keyName) {
+		if slug, ok := t.server.Gateway.RouteForURL(req.URL); ok && t.server.shouldRouteJudgeViaGateway(slug, t.keyName) {
 			return roundTripViaGateway(t.server.Gateway, slug, req)
 		}
 	}

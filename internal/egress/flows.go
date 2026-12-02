@@ -213,7 +213,6 @@ func (s *Server) ReloadPolicy(cfg Config) error {
 	}
 	newGen := s.Engine.ReloadGen()
 	genCell.Store(newGen)
-	s.clearClassifierGrants()
 	if s.Addrs != nil {
 		s.Addrs.RefreshHostAddrs()
 	}

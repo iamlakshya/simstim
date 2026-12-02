@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
+
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 const (
@@ -71,13 +73,19 @@ func NormaliseHost(raw string) (HostInfo, error) {
 			return HostInfo{}, fmt.Errorf("host %q is not a valid IDN: %w", raw, err)
 		}
 		ascii = strings.ToLower(strings.TrimSuffix(a, "."))
+		if addr, err := netip.ParseAddr(ascii); err == nil {
+			clean := addr.WithZone("").Unmap().String()
+			return HostInfo{Raw: raw, ASCII: clean, Unicode: clean, IsIP: true}, nil
+		}
 	}
 	if ascii == "" || len(ascii) > 253 {
 		return HostInfo{}, fmt.Errorf("host %q exceeds 253 bytes", raw)
 	}
-	if err := validateASCIILabels(ascii); err != nil {
+	norm, err := grant.NormalizeNetHost(ascii)
+	if err != nil {
 		return HostInfo{}, fmt.Errorf("host %q: %w", raw, err)
 	}
+	ascii = norm
 
 	unicodeHost := ascii
 	if u, err := idna.Lookup.ToUnicode(ascii); err == nil && u != "" {
@@ -96,24 +104,6 @@ func NormaliseHost(raw string) (HostInfo, error) {
 		Registrable: reg,
 		IsIDN:       isIDN,
 	}, nil
-}
-
-func validateASCIILabels(host string) error {
-	for label := range strings.SplitSeq(host, ".") {
-		if len(label) == 0 || len(label) > 63 {
-			return fmt.Errorf("invalid label length in %q", label)
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return fmt.Errorf("label %q starts or ends with a hyphen", label)
-		}
-		for i := range len(label) {
-			c := label[i]
-			if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-				return fmt.Errorf("invalid character %q in label %q", c, label)
-			}
-		}
-	}
-	return nil
 }
 
 // SanitisePath strips any query string or fragment, removes control characters,

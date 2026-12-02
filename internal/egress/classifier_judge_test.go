@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -266,5 +267,58 @@ func TestClassifierTransportsCloseIdleOnReloadAndShutdown(t *testing.T) {
 	case <-closedCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("idle keep-alive connection from replaced classifier was not closed on ReloadPolicy")
+	}
+}
+
+// Regression test for R2-7a-codex #8: gateway route matching for model judge
+// endpoints must require complete origin match (scheme, host, effective port)
+// and choose deterministically when multiple routes share an origin.
+func TestGatewayRouteForURLOriginMatching(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: PresetLocked}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := NewGateway(GatewayOptions{
+		Engine: eng,
+		Dialer: NewSafeDialer(ap, eng),
+		Routes: []GatewayRouteConfig{
+			{Route: "z-openai", Upstream: "https://api.openai.com"},
+			{Route: "a-openai", Upstream: "https://api.openai.com:443"},
+			{Route: "custom-port", Upstream: "https://api.openai.com:8443"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Close()
+
+	parse := func(raw string) *url.URL {
+		u, uerr := url.Parse(raw)
+		if uerr != nil {
+			t.Fatalf("url.Parse(%q): %v", raw, uerr)
+		}
+		return u
+	}
+
+	// Deterministic sorted slug for duplicate origin (https://api.openai.com:443).
+	if slug, ok := gw.RouteForURL(parse("https://api.openai.com/v1/chat/completions")); !ok || slug != "a-openai" {
+		t.Fatalf("RouteForURL(https:443) = (%q, %v), want (a-openai, true)", slug, ok)
+	}
+	// Distinct port matches its own route, not port 443.
+	if slug, ok := gw.RouteForURL(parse("https://api.openai.com:8443/v1")); !ok || slug != "custom-port" {
+		t.Fatalf("RouteForURL(https:8443) = (%q, %v), want (custom-port, true)", slug, ok)
+	}
+	// Unconfigured port and mismatched scheme must NOT match port-443 HTTPS route.
+	if slug, ok := gw.RouteForURL(parse("https://api.openai.com:9443/v1")); ok {
+		t.Fatalf("RouteForURL(https:9443) unexpectedly matched %q", slug)
+	}
+	if slug, ok := gw.RouteForURL(parse("http://api.openai.com/v1")); ok {
+		t.Fatalf("RouteForURL(http:80) unexpectedly matched %q", slug)
 	}
 }

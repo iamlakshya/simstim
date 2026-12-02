@@ -141,7 +141,6 @@ func (s *Server) handleLateClassifierAllow(gen uint64, ev classify.LateAllowEven
 		if _, applied, err := s.Engine.AllowIfGen(target, gen); err != nil || !applied {
 			return
 		}
-		s.markClassifierGranted(ev.Host)
 	} else {
 		if applied, err := s.Engine.AllowOnceIfGen(target, 1, gen); err != nil || !applied {
 			return
@@ -181,7 +180,6 @@ func (s *Server) finalizeClassifierAllow(
 		if !applied {
 			return nil, "policy_changed", s.Engine.DenyHint(host, port), false
 		}
-		s.markClassifierGranted(host)
 		return snap, "", "", true
 	}
 	if _, err := s.Engine.CheckAllowable(target); err != nil {
@@ -212,9 +210,10 @@ func (s *Server) evaluateClassified(
 	port int,
 	mode, method, redactedPath string,
 	transparent bool,
+	deadline time.Time,
 ) classifiedOutcome {
 	res := ac.cl.Classify(ctx, classify.Input{
-		Host: host, Port: port, Method: method, Path: redactedPath, Transparent: transparent,
+		Host: host, Port: port, Method: method, Path: redactedPath, Transparent: transparent, Deadline: deadline,
 	})
 	switch res.Decision {
 	case classify.DecisionAllow:
@@ -272,9 +271,13 @@ func (s *Server) classifyExplicit(
 	ac := s.activeClassifier()
 	if ac == nil || ac.cl == nil || s.Engine.ReloadGen() != ac.gen {
 		body := s.Engine.DenyHint(host, port)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: "unknown:classify", Decision: string(ActionDeny), Why: body,
+		})
 		return Decision{Action: ActionDeny, Rule: "unknown:classify", Why: body}, body, false
 	}
-	out := s.evaluateClassified(ctx, ac, host, port, mode, method, redactedPath, false)
+	out := s.evaluateClassified(ctx, ac, host, port, mode, method, redactedPath, false, time.Time{})
 	if out.allowed {
 		return out.decision, "", true
 	}
@@ -292,22 +295,26 @@ func (s *Server) classifyTransparent(
 ) (Decision, bool) {
 	ac := s.activeClassifier()
 	if ac == nil || ac.cl == nil || s.Engine.ReloadGen() != ac.gen {
+		body := s.Engine.DenyHint(host, port)
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
 			Status: http.StatusForbidden, Rule: "unknown:classify", Decision: string(ActionDeny),
-			Why: s.Engine.DenyHint(host, port),
+			Why: body,
 		})
+		s.refuseTransparent(ctx, clientConn, host, port, body)
 		return Decision{}, false
 	}
-	out := s.evaluateClassified(ctx, ac, host, port, string(ModeSplice), "", "", true)
+	deadline := time.Now().Add(ac.cl.TransparentWait())
+	out := s.evaluateClassified(ctx, ac, host, port, string(ModeSplice), "", "", true, deadline)
 	if out.allowed {
 		return out.decision, true
 	}
 	if out.deferHold {
-		if out.waitCap {
+		rem := time.Until(deadline)
+		if out.waitCap || rem <= 0 {
 			return s.openTransparentHoldNoWait(ctx, clientConn, host, port)
 		}
-		return s.waitTransparentHold(ctx, clientConn, host, port)
+		return s.waitTransparentHoldWithCap(ctx, clientConn, host, port, rem)
 	}
 	s.refuseTransparent(ctx, clientConn, host, port, out.denyBody)
 	return Decision{}, false
@@ -355,21 +362,6 @@ func (s *Server) refuseTransparent(ctx context.Context, clientConn net.Conn, hos
 	closeStreamRefused(clientConn)
 }
 
-func (s *Server) markClassifierGranted(host string) {
-	s.classifierGrantMu.Lock()
-	if s.classifierGrants == nil {
-		s.classifierGrants = map[string]bool{}
-	}
-	s.classifierGrants[strings.ToLower(strings.TrimSuffix(host, "."))] = true
-	s.classifierGrantMu.Unlock()
-}
-
-func (s *Server) clearClassifierGrants() {
-	s.classifierGrantMu.Lock()
-	s.classifierGrants = map[string]bool{}
-	s.classifierGrantMu.Unlock()
-}
-
 func classifierConfigEqual(a, b api.ClassifierConfig) bool {
 	if a.RDAPEnabled() != b.RDAPEnabled() {
 		return false
@@ -381,7 +373,7 @@ func classifierConfigEqual(a, b api.ClassifierConfig) bool {
 
 func (s *Server) checkClassifierPath(host, method, path, decRule, tunnelRule string) (Decision, bool) {
 	cl := s.classifier()
-	if !s.shouldCheckClassifierPath(cl, host, decRule, tunnelRule) {
+	if !s.shouldCheckClassifierPath(cl, decRule, tunnelRule) {
 		return Decision{}, false
 	}
 	fixed, denied := cl.CheckPath(host, method, path)
@@ -392,22 +384,19 @@ func (s *Server) checkClassifierPath(host, method, path, decRule, tunnelRule str
 	return Decision{Action: ActionDeny, Rule: "classify:" + fixed.Step, Why: fixed.Reason}, true
 }
 
-func (s *Server) shouldCheckClassifierPath(cl *classify.Classifier, host, decRule, tunnelRule string) bool {
+func (s *Server) shouldCheckClassifierPath(cl *classify.Classifier, decRule, tunnelRule string) bool {
 	if cl == nil {
 		return false
 	}
-	// An explicit method/path grant lifts the fixed path deny (spec 7.8).
-	if (strings.HasPrefix(decRule, "allow:") || strings.HasPrefix(decRule, "grant:")) &&
-		(strings.Contains(decRule, "/") || strings.Contains(decRule, " ")) {
+	// An explicit method/path allow, session grant or consumed scoped --once
+	// grant lifts the fixed path deny (spec 7.8).
+	isScopedGrant := strings.HasPrefix(decRule, "allow:") ||
+		strings.HasPrefix(decRule, "grant:") ||
+		(strings.HasPrefix(decRule, "once:") && !strings.HasPrefix(decRule, "once:scope:"))
+	if isScopedGrant && (strings.Contains(decRule, "/") || strings.Contains(decRule, " ")) {
 		return false
 	}
-	if strings.HasPrefix(decRule, "classify:") || strings.HasPrefix(tunnelRule, "classify:") || s.Engine.Unknown() == UnknownClassify {
-		return true
-	}
-	s.classifierGrantMu.RLock()
-	granted := s.classifierGrants[strings.ToLower(strings.TrimSuffix(host, "."))]
-	s.classifierGrantMu.RUnlock()
-	return granted
+	return strings.HasPrefix(decRule, "classify:") || strings.HasPrefix(tunnelRule, "classify:") || s.Engine.Unknown() == UnknownClassify
 }
 
 func (s *Server) resetClassifierRefusals() {

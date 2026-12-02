@@ -340,15 +340,23 @@ func (s *Server) classifyDecoyHTTP(ctx context.Context, host string, port int, m
 		})
 		return Decision{}, body, false
 	}
-	out := s.evaluateClassified(ctx, ac, host, port, string(ModeIntercept), method, redactedPath, transparent)
+	var deadline time.Time
+	if transparent {
+		deadline = time.Now().Add(ac.cl.TransparentWait())
+	}
+	out := s.evaluateClassified(ctx, ac, host, port, string(ModeIntercept), method, redactedPath, transparent, deadline)
 	if out.allowed {
 		return out.decision, "", true
 	}
 	if out.deferHold {
-		if transparent && out.waitCap {
-			return s.openDecoyHoldNoWait(host, port, method, redactedPath)
+		if transparent {
+			rem := time.Until(deadline)
+			if out.waitCap || rem <= 0 {
+				return s.openDecoyHoldNoWait(host, port, method, redactedPath)
+			}
+			return s.waitHoldForDecoyHTTPWithCap(ctx, host, port, method, redactedPath, true, rem)
 		}
-		return s.waitHoldForDecoyHTTP(ctx, host, port, method, redactedPath, transparent)
+		return s.waitHoldForDecoyHTTP(ctx, host, port, method, redactedPath, false)
 	}
 	return Decision{}, out.denyBody, false
 }
@@ -363,10 +371,14 @@ func (s *Server) openDecoyHoldNoWait(host string, port int, method, redactedPath
 }
 
 func (s *Server) waitHoldForDecoyHTTP(ctx context.Context, host string, port int, method, redactedPath string, transparent bool) (Decision, string, bool) {
+	return s.waitHoldForDecoyHTTPWithCap(ctx, host, port, method, redactedPath, transparent, 0)
+}
+
+func (s *Server) waitHoldForDecoyHTTPWithCap(ctx context.Context, host string, port int, method, redactedPath string, transparent bool, maxWait time.Duration) (Decision, string, bool) {
 	if !transparent {
 		return s.waitExplicitHold(ctx, host, port, string(ModeIntercept), method, redactedPath)
 	}
-	res := s.Holds.Wait(ctx, host, port, true)
+	res := s.Holds.WaitWithCap(ctx, host, port, true, maxWait)
 	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: res.Rule, snap: res.snap}, "", true
 	}

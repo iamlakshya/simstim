@@ -60,6 +60,9 @@ type Input struct {
 	Method      string
 	Path        string
 	Transparent bool
+	// Deadline optionally bounds the overall transparent wait across facts
+	// collection and judge waiting so the caller's flow cap is shared.
+	Deadline time.Time
 }
 
 // Result is the outcome of running the five-step classifier on an Input.

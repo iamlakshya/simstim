@@ -34,6 +34,25 @@ func TestCommandJudge(t *testing.T) {
 	}
 }
 
+// Regression test for T0656 #19 and R2-7a-codex #12: NewCommandJudge rejects
+// empty argv[0] with a Try: hint and shares api.SplitShellWords parsing.
+func TestNewCommandJudgeRejectsEmptyArgv0(t *testing.T) {
+	t.Parallel()
+
+	for _, cmd := range []string{`"" --flag`, `'' --flag`, `"   " --flag`, `""`} {
+		_, err := NewCommandJudge(cmd)
+		if err == nil {
+			t.Fatalf("NewCommandJudge(%q) unexpectedly succeeded", cmd)
+		}
+		if !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("NewCommandJudge(%q) err = %q, want Try: hint", cmd, err.Error())
+		}
+		if strings.Contains(err.Error(), "%!w(<nil>)") {
+			t.Fatalf("NewCommandJudge(%q) err formatted nil wrap: %q", cmd, err.Error())
+		}
+	}
+}
+
 // TestJudgeHelperProcess acts as a portable command judge subprocess when
 // CLASSIFY_TEST_HELPER=1 is set.
 func TestJudgeHelperProcess(t *testing.T) {

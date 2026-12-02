@@ -32,6 +32,16 @@ func TestStep1NormaliseHost(t *testing.T) {
 		t.Fatalf("unexpected IPv6 HostInfo: %+v", ipInfo)
 	}
 
+	// R2-7a-codex #13: full-width Unicode IP must still classify as IsIP=true
+	// after IDNA conversion while delegating ASCII label checks to grant.
+	fwIP, err := NormaliseHost("１２７。０。０。１")
+	if err != nil {
+		t.Fatalf("NormaliseHost full-width IP: %v", err)
+	}
+	if !fwIP.IsIP || fwIP.ASCII != "127.0.0.1" {
+		t.Fatalf("full-width IP HostInfo = %+v, want IsIP=true ASCII=127.0.0.1", fwIP)
+	}
+
 	bad := []string{
 		"",
 		"   ",

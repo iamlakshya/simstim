@@ -271,6 +271,13 @@ func (m *HoldManager) admitOrOpenHoldLocked(host string, port int) (h *openHold,
 // with its original ask_open deadline so retries join it or pass after a later
 // answer.
 func (m *HoldManager) Wait(ctx context.Context, host string, port int, transparent bool) HoldResult {
+	return m.WaitWithCap(ctx, host, port, transparent, 0)
+}
+
+// WaitWithCap behaves like Wait, additionally capping the per-flow wait to
+// maxWait when maxWait > 0 (for example the remaining transparent flow budget
+// after classifier facts and judge evaluation).
+func (m *HoldManager) WaitWithCap(ctx context.Context, host string, port int, transparent bool, maxWait time.Duration) HoldResult {
 	m.mu.Lock()
 	h, opened, now, early := m.admitOrOpenHoldLocked(host, port)
 	if early != nil {
@@ -297,6 +304,9 @@ func (m *HoldManager) Wait(ctx context.Context, host string, port int, transpare
 	waitDur := m.engine.HoldTimeout()
 	if transparent && waitDur > api.MaxTransparentHoldDur {
 		waitDur = api.MaxTransparentHoldDur
+	}
+	if maxWait > 0 && maxWait < waitDur {
+		waitDur = maxWait
 	}
 	if rem := h.expiresAt.Sub(now); rem < waitDur {
 		waitDur = rem

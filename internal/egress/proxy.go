@@ -83,8 +83,6 @@ type Server struct {
 	transJudgeWait    time.Duration
 	bodyReadTimeout   time.Duration // optional test override for intercepted body inspection/read timeout
 	drainBodyTimeout  time.Duration // optional test override for refusal body drain timeout
-	classifierGrantMu sync.RWMutex
-	classifierGrants  map[string]bool
 }
 
 // NewServer builds a Server backed by elazarl/goproxy, crypto/tls SNI checks,
@@ -174,7 +172,6 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		judgeOverride:     opts.Judge,
 		judgeTLS:          opts.JudgeTLS,
 		transJudgeWait:    opts.TransparentJudgeWait,
-		classifierGrants:  map[string]bool{},
 	}
 	s.DNS = NewDNSHandler(DNSOptions{
 		Engine: opts.Engine,

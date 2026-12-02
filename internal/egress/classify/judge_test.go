@@ -379,3 +379,115 @@ func TestClassifierCloseClosesJudgeAndRDAPTransports(t *testing.T) {
 		t.Fatalf("RDAP transport CloseIdleConnections calls = %d, want >= 1", rdapTr.closed.Load())
 	}
 }
+
+// Regression test for T0656 #11: coalesced concurrent Classify calls consume a
+// single rate-limit token and a single RDAP lookup, and detached DecisionDeny
+// completions still record a refusal toward the 5-in-10m circuit breaker.
+func TestClassifierCoalescingRateLimitAndDetachedDenyRefusal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("coalesced callers consume one rate token", func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var judgeCalls atomic.Int32
+
+		cl, err := New(Options{
+			Config: api.ClassifierConfig{
+				Judge:    api.ClassifierJudgeModel,
+				Timeout:  "2s",
+				Rate:     1,
+				MaxScope: api.ClassifierScopeOnce,
+			},
+			Judge: fakeJudge{fn: func(_ context.Context, _ JudgeRequest) (JudgeAnswer, error) {
+				judgeCalls.Add(1)
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+				return JudgeAnswer{Decision: DecisionAllow, Reason: "coalesced ok", Scope: "once"}, nil
+			}},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer cl.Close()
+
+		const waiters = 4
+		results := make(chan Result, waiters)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- cl.Classify(context.Background(), Input{Host: "shared.example.org", Port: 443})
+		}()
+		<-started
+
+		for range waiters - 1 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results <- cl.Classify(context.Background(), Input{Host: "shared.example.org", Port: 443})
+			}()
+		}
+		time.Sleep(30 * time.Millisecond)
+		close(release)
+		wg.Wait()
+		close(results)
+
+		for res := range results {
+			if res.Decision != DecisionAllow {
+				t.Fatalf("coalesced result = %+v, want DecisionAllow (must not hit rate_limit)", res)
+			}
+		}
+		if got := judgeCalls.Load(); got != 1 {
+			t.Fatalf("judge calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("detached judge deny records refusal after waiter leaves", func(t *testing.T) {
+		release := make(chan struct{})
+		cl, err := New(Options{
+			Config: api.ClassifierConfig{
+				Judge:   api.ClassifierJudgeModel,
+				Timeout: "2s",
+				Rate:    30,
+			},
+			TransparentWait: 25 * time.Millisecond,
+			Judge: fakeJudge{fn: func(_ context.Context, _ JudgeRequest) (JudgeAnswer, error) {
+				<-release
+				return JudgeAnswer{Decision: DecisionDeny, Reason: "suspicious"}, nil
+			}},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer cl.Close()
+
+		// Seed 4 prior distinct host refusals; the 5th comes from a detached deny.
+		for _, h := range []string{"d1.example", "d2.example", "d3.example", "d4.example"} {
+			cl.RecordRefusal(h)
+		}
+		if cl.Paused() {
+			t.Fatal("classifier paused prematurely after 4 refusals")
+		}
+
+		res := cl.Classify(context.Background(), Input{
+			Host:        "detached-deny.example",
+			Port:        443,
+			Transparent: true,
+		})
+		if !res.WaitTimedOut {
+			t.Fatalf("expected WaitTimedOut before judge released, got %+v", res)
+		}
+		close(release)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for !cl.Paused() {
+			if time.Now().After(deadline) {
+				t.Fatal("detached judge DecisionDeny did not record 5th refusal to pause classifier")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}

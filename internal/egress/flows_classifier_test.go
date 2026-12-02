@@ -632,3 +632,131 @@ func TestReloadPolicyEvictsActiveClassifierJudgeFlow(t *testing.T) {
 		})
 	}
 }
+
+// Regression test for T0656 #7: explicit HTTP-scoped --once grants lift Step 2
+// fixed classifier path denies (such as Discord webhooks) just like scoped
+// allow/grant rules.
+func TestClassifierScopedOnceLiftsFixedPathDeny(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewEngine(testClassifyPolicy(api.ClassifierUnsureDeny, api.ClassifierScopeOnce, nil))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Judge: funcJudge(func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error) {
+			return classify.JudgeAnswer{Decision: classify.DecisionDeny}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// Sanity check: unscoped host allow still hits fixed classifier path deny on Discord webhooks.
+	if _, denied := srv.checkClassifierPath("discord.com", http.MethodPost, "/api/webhooks/123/abc", "allow:discord.com", ""); !denied {
+		t.Fatal("expected fixed classifier path deny for unscoped allow on discord.com/api/webhooks")
+	}
+	// Consumed scoped --once grant lifts the fixed path deny.
+	if _, denied := srv.checkClassifierPath("discord.com", http.MethodPost, "/api/webhooks/123/abc", "once:POST discord.com/api/webhooks/*", "once:scope:POST discord.com/api/webhooks/*"); denied {
+		t.Fatal("consumed scoped --once grant was wrongly overridden by fixed classifier path deny")
+	}
+	// Unconsumed tunnel peek ("once:scope:...") must NOT lift the fixed path deny.
+	if _, denied := srv.checkClassifierPath("discord.com", http.MethodPost, "/api/webhooks/123/abc", "once:scope:POST discord.com/api/webhooks/*", ""); !denied {
+		t.Fatal("unconsumed once:scope: tunnel peek wrongly lifted fixed classifier path deny")
+	}
+}
+
+// Regression test for T0656 #15: reload-window nil/stale classifier denials
+// audit in classifyExplicit and actively refuse the client conn in classifyTransparent.
+func TestClassifierReloadWindowAuditsAndRefusesTransparent(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewEngine(testClassifyPolicy(api.ClassifierUnsureDeny, api.ClassifierScopeOnce, nil))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	var audits []AuditEvent
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Judge: funcJudge(func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error) {
+			return classify.JudgeAnswer{Decision: classify.DecisionAllow}, nil
+		}),
+		Audit: func(ev AuditEvent) {
+			audits = append(audits, ev)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// Simulate mid-reload window where active classifier is nil.
+	srv.swapClassifier(nil)
+
+	if _, _, ok := srv.classifyExplicit(context.Background(), "reload.example", 443, string(ModeSplice), http.MethodConnect, ""); ok {
+		t.Fatal("classifyExplicit succeeded with nil classifier")
+	}
+	if len(audits) != 1 || audits[0].Rule != "unknown:classify" || audits[0].Host != "reload.example" {
+		t.Fatalf("classifyExplicit audit = %+v, want 1 unknown:classify deny", audits)
+	}
+
+	// Transparent non-443 flow must close the client connection via refuseTransparent.
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close() }()
+	if _, ok := srv.classifyTransparent(context.Background(), c2, "reload.example", 8443); ok {
+		t.Fatal("classifyTransparent succeeded with nil classifier")
+	}
+	_ = c1.SetReadDeadline(time.Now().Add(time.Second))
+	var b [1]byte
+	if _, rerr := c1.Read(b[:]); rerr == nil {
+		t.Fatal("classifyTransparent did not close client conn on stale/nil classifier")
+	}
+}
+
+// Regression test for R2-7a-codex #7: transparent classify + unsure hold shares
+// ONE overall transparent wait cap across facts, judge and hold fallback.
+func TestTransparentClassifyOverallWaitCapSharedAcrossJudgeAndHold(t *testing.T) {
+	t.Parallel()
+
+	cfg := testClassifyPolicy(api.ClassifierUnsureAsk, api.ClassifierScopeOnce, nil)
+	cfg.Network.Hold = "5s"
+	cfg.Network.AskOpen = "5m"
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Judge: funcJudge(func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error) {
+			time.Sleep(60 * time.Millisecond)
+			return classify.JudgeAnswer{Decision: classify.DecisionUnsure, Reason: "not sure"}, nil
+		}),
+		TransparentJudgeWait: 120 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close() }()
+	start := time.Now()
+	_, ok := srv.classifyTransparent(context.Background(), c2, "overall-cap.example", 8443)
+	elapsed := time.Since(start)
+	if ok {
+		t.Fatal("expected transparent classify+hold to time out and refuse")
+	}
+	// Before the fix, 60ms judge + full 3s transparent hold took ~3.06s.
+	// With one shared 120ms transparent budget, total wait must stay well under 1s.
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("transparent classify + unsure hold took %v, want <= 600ms (120ms shared cap)", elapsed)
+	}
+}
+
+type funcJudge func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error)
+
+func (f funcJudge) Judge(ctx context.Context, req classify.JudgeRequest) (classify.JudgeAnswer, error) {
+	return f(ctx, req)
+}
