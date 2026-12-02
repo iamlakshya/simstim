@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,15 +135,30 @@ func TestClientFailsPendingCallOnMalformedResponseFrame(t *testing.T) {
 	}
 }
 
+type writeNotifyConn struct {
+	net.Conn
+	armed   atomic.Bool
+	started chan struct{}
+	once    sync.Once
+}
+
+func (c *writeNotifyConn) Write(p []byte) (int, error) {
+	if c.armed.Load() {
+		c.once.Do(func() { close(c.started) })
+	}
+	return c.Conn.Write(p)
+}
+
 // Regression test for R2-7a-codex #5: control-stream writes blocked on
 // link-window backpressure must observe context deadlines and cancellation and
 // tear down the link so subsequent calls cannot resume on a partial frame.
 func TestClientCallRespectsContextDeadlineAndCancelUnderBackpressure(t *testing.T) {
 	t.Parallel()
 
-	newBackpressuredClient := func(t *testing.T) (*Client, func()) {
+	newBackpressuredClient := func(t *testing.T) (*Client, *writeNotifyConn, func()) {
 		t.Helper()
-		supConn, egConn := net.Pipe()
+		rawSupConn, egConn := net.Pipe()
+		supConn := &writeNotifyConn{Conn: rawSupConn, started: make(chan struct{})}
 		peerDone := make(chan struct{})
 		releasePeer := make(chan struct{})
 
@@ -179,28 +196,30 @@ func TestClientCallRespectsContextDeadlineAndCancelUnderBackpressure(t *testing.
 		cli, err := NewClient(ctx, supConn, StartArgs{}, nil)
 		if err != nil {
 			close(releasePeer)
-			_ = supConn.Close()
+			_ = rawSupConn.Close()
 			_ = egConn.Close()
 			t.Fatalf("NewClient: %v", err)
 		}
+		supConn.armed.Store(true)
 		cleanup := func() {
 			close(releasePeer)
 			_ = cli.Close()
-			_ = supConn.Close()
+			_ = rawSupConn.Close()
 			_ = egConn.Close()
 			<-peerDone
 		}
-		return cli, cleanup
+		return cli, supConn, cleanup
 	}
 
-	// Oversized payload (> 256 KiB stream window) forces link.Stream.Write to block.
-	bigPolicy := strings.Repeat("# padding\n", 40_000)
+	// Escape-free payload (> 2 * link.DefaultWindow = 128 KiB) marshals in <1ms
+	// even under -race load while reliably blocking link.Stream.Write.
+	bigPolicy := strings.Repeat("#", 200<<10)
 
 	t.Run("context deadline", func(t *testing.T) {
-		cli, cleanup := newBackpressuredClient(t)
+		cli, notify, cleanup := newBackpressuredClient(t)
 		defer cleanup()
 
-		callCtx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		callCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		defer cancel()
 		start := time.Now()
 		err := cli.Reload(callCtx, bigPolicy)
@@ -208,8 +227,13 @@ func TestClientCallRespectsContextDeadlineAndCancelUnderBackpressure(t *testing.
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Reload err = %v, want context.DeadlineExceeded", err)
 		}
-		if elapsed > time.Second {
-			t.Fatalf("Reload took %v, expected <= 1s under 80ms deadline", elapsed)
+		select {
+		case <-notify.started:
+		default:
+			t.Fatal("Reload timed out before writing onto the backpressured link")
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("Reload took %v, expected <= 2s under 250ms deadline", elapsed)
 		}
 		select {
 		case <-cli.Done():
@@ -219,19 +243,28 @@ func TestClientCallRespectsContextDeadlineAndCancelUnderBackpressure(t *testing.
 	})
 
 	t.Run("context cancel", func(t *testing.T) {
-		cli, cleanup := newBackpressuredClient(t)
+		cli, notify, cleanup := newBackpressuredClient(t)
 		defer cleanup()
 
 		callCtx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(80*time.Millisecond, cancel)
+		defer cancel()
+		go func() {
+			select {
+			case <-notify.started:
+				time.Sleep(20 * time.Millisecond)
+				cancel()
+			case <-time.After(2 * time.Second):
+				cancel()
+			}
+		}()
 		start := time.Now()
 		err := cli.Reload(callCtx, bigPolicy)
 		elapsed := time.Since(start)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Reload err = %v, want context.Canceled", err)
 		}
-		if elapsed > time.Second {
-			t.Fatalf("Reload took %v, expected <= 1s under 80ms cancel", elapsed)
+		if elapsed > 2*time.Second {
+			t.Fatalf("Reload took %v, expected <= 2s under cancel", elapsed)
 		}
 		select {
 		case <-cli.Done():
