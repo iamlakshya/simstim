@@ -1,0 +1,257 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/provider"
+)
+
+type failingDestroyProvider struct {
+	name       string
+	destroyErr error
+	destroyed  int
+}
+
+func (p *failingDestroyProvider) Name() string { return p.name }
+func (p *failingDestroyProvider) Create(context.Context, provider.Request) (client.Host, error) {
+	return client.Host{}, nil
+}
+func (p *failingDestroyProvider) Open(client.Host) (client.Lifecycle, error) {
+	return &failingDestroyLifecycle{p: p}, nil
+}
+
+type failingDestroyLifecycle struct{ p *failingDestroyProvider }
+
+func (*failingDestroyLifecycle) Status(context.Context) (string, error) {
+	return client.MachineRunning, nil
+}
+func (*failingDestroyLifecycle) Start(context.Context) error { return nil }
+func (*failingDestroyLifecycle) Stop(context.Context) error  { return nil }
+func (l *failingDestroyLifecycle) Destroy(context.Context) error {
+	l.p.destroyed++
+	return l.p.destroyErr
+}
+func (*failingDestroyLifecycle) Transport(context.Context, bool) (client.Transport, error) {
+	return nil, nil
+}
+
+func TestHostLookupErrorsDoNotDeletePinOrBypassAddLockCheck(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, st := newIsolatedEngine(t)
+
+	// Write a valid pin and a corrupt hosts.toml.
+	pinPath, err := st.PinPath("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pinPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pinPath, []byte("box ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(st.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.HostsPath(), []byte("[[host\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// RemoveUnsavedPin must keep the pin when hosts.toml is unreadable/corrupt.
+	eng.RemoveUnsavedPin(ctx, "box")
+	if !st.HasPin("box") {
+		t.Fatal("RemoveUnsavedPin deleted a pin when hosts.toml failed to parse")
+	}
+
+	// acquireAddHostLock must fail fast on corrupt hosts.toml instead of returning prevHost == nil.
+	if _, _, err := eng.acquireAddHostLock(ctx, "box", false); err == nil {
+		t.Fatal("acquireAddHostLock succeeded on corrupt hosts.toml, want error")
+	}
+}
+
+func TestFinishPurgeAndDestroyAndForgetPreservePartialResultOnForgetError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. destroyAndForget preserves Destroyed/Purged/RotateSecrets when ForgetHost fails.
+	prov := &failingDestroyProvider{name: "fake"}
+	eng, _ := newIsolatedEngine(t, prov)
+	h := client.Host{
+		Name:    "box",
+		Secrets: []string{"API_KEY"},
+		Machine: &client.Machine{Provider: "fake", ID: "m-1"},
+	}
+	lc, err := prov.Open(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := RemoveHostResult{
+		Host:            "box",
+		Purged:          true,
+		Removed:         []string{"~/.local/share/tool"},
+		RemovedSessions: []string{"s1"},
+	}
+	res, err := eng.destroyAndForget(ctx, h, lc, nil, base, NopObserver{})
+	if err == nil {
+		t.Fatal("expected ForgetHost error when host is absent from hosts.toml")
+	}
+	if prov.destroyed != 1 {
+		t.Fatalf("destroyed = %d, want 1", prov.destroyed)
+	}
+	if !res.Destroyed || !res.Purged || res.Forgot || !slices.Equal(res.RotateSecrets, []string{"API_KEY"}) || !slices.Equal(res.RemovedSessions, []string{"s1"}) {
+		t.Fatalf("destroyAndForget dropped partial result: %+v", res)
+	}
+
+	// 2. finishPurge preserves Purged/Removed/RotateSecrets when ForgetHostIfUnchanged fails.
+	res2, err := eng.finishPurge(ctx, h, RemoveHostRequest{Host: "box", Purge: true}, nil, []string{"API_KEY"}, base, NopObserver{})
+	if err == nil {
+		t.Fatal("expected ForgetHostIfUnchanged error when host is absent from hosts.toml")
+	}
+	if !res2.Purged || res2.Forgot || !slices.Equal(res2.RotateSecrets, []string{"API_KEY"}) || len(res2.Removed) != 1 {
+		t.Fatalf("finishPurge dropped partial result: %+v", res2)
+	}
+}
+
+func TestRotateSecretsWarnsOnUnreadableConfig(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, st := newIsolatedEngine(t)
+
+	if err := os.MkdirAll(st.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.SettingsPath(), []byte("[secrets\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := client.Host{Name: "box", SSH: "box"}
+	if err := st.SaveHost(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+
+	var warns []string
+	obs := FuncObserver{OnStep: func(s Step) {
+		if s.State == StepWarn {
+			warns = append(warns, s.ID)
+		}
+	}}
+	res, err := eng.ForgetHost(ctx, ForgetHostRequest{Host: "box"}, obs)
+	if err != nil {
+		t.Fatalf("ForgetHost: %v", err)
+	}
+	if !slices.Contains(warns, "host.rm.rotate_secrets.warning") {
+		t.Fatalf("expected host.rm.rotate_secrets.warning step, got %v", warns)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "secret rotation list may be incomplete") {
+		t.Fatalf("expected rotateSecrets warning on RemoveHostResult, got %+v", res.Warnings)
+	}
+}
+
+func TestResolveAddWallFloorUsesRuntimeStatusAndReprobeFailureWarns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. resolveAddWallFloor uses rtStatus so LevelAfterRoot reflects microvm when vmm runtime matches.
+	probe := api.CapProbe{
+		OS:          "linux",
+		Arch:        "amd64",
+		Kernel:      "6.12.0",
+		Bwrap:       true,
+		UserNS:      true,
+		LandlockABI: 3,
+		Seccomp:     true,
+		KVM:         api.KVM{Present: true, Usable: false},
+	}
+	rtStatus := api.RuntimeStatus{
+		Items: []api.RuntimeItem{{Kind: "vmm", Arch: "amd64", HostKernel: ">=6.1"}},
+	}
+	target, nowLvl, afterRoot, err := resolveAddWallFloor("box", "", probe, rtStatus, client.RootStepPlan{})
+	if err != nil {
+		t.Fatalf("resolveAddWallFloor: %v", err)
+	}
+	if target != api.LevelProcess || nowLvl != api.LevelProcess || afterRoot != api.LevelMicroVM {
+		t.Fatalf("resolveAddWallFloor = (%q, %q, %q), want (process, process, microvm)", target, nowLvl, afterRoot)
+	}
+
+	// 2. EnsureHostRuntime surfaces post-install sandbox.probe failure as ProbeRefreshErr + StepWarn.
+	tr := &clienttest.Transport{
+		Features: []string{"sandbox", "runtime"},
+		Answers: map[string]any{
+			api.OpRuntimeStatus: api.RuntimeStatusResult{},
+			api.OpRuntimeFetch:  api.RuntimeInstallResult{Installed: []api.RuntimeInstalledFile{{Kind: "vmm", Name: "cloud-hypervisor"}}},
+		},
+	}
+	tr.Fail(api.OpSandboxProbe, &proto.Error{Code: "probe_failed", Message: "probe failed"})
+	eng, _ := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: clienttest.NewMachine(client.MachineRunning, tr)})
+	h := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-1"}}
+	conn, err := client.Dial(eng.clientCtx(ctx), h, false)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+
+	var warnIDs []string
+	obs := FuncObserver{OnStep: func(s Step) {
+		if s.State == StepWarn {
+			warnIDs = append(warnIDs, s.ID)
+		}
+	}}
+	reachable := true
+	capProbe := api.CapProbe{OS: "linux", Arch: "amd64", ReleaseReachable: &reachable}
+	manifest := api.RuntimeManifest{
+		Runtime: "2026.12.0",
+		Items: []api.RuntimeAsset{{
+			Name: "cloud-hypervisor", Kind: "vmm", Arch: "amd64", Size: 1024,
+			URL: "https://example.invalid/chv", SHA256: strings.Repeat("a", 64),
+		}},
+	}
+	rtRes, err := eng.EnsureHostRuntime(ctx, h, conn, EnsureHostRuntimeRequest{
+		Arch:            "amd64",
+		Probe:           &capProbe,
+		Transport:       tr,
+		RuntimeManifest: func() api.RuntimeManifest { return manifest },
+	}, obs)
+	if err != nil {
+		t.Fatalf("EnsureHostRuntime: %v", err)
+	}
+	if rtRes.ProbeRefreshErr == nil || !slices.Contains(warnIDs, "host.runtime.reprobe") {
+		t.Fatalf("expected ProbeRefreshErr and host.runtime.reprobe warn, got err=%v warns=%v", rtRes.ProbeRefreshErr, warnIDs)
+	}
+
+	// 3. stepLineWriter bounds partial lines without newlines.
+	var emitted []string
+	w := newProgressStepWriter(FuncObserver{OnStep: func(s Step) {
+		emitted = append(emitted, s.Message)
+	}}, "host.runtime.progress")
+	if _, err := w.Write([]byte(strings.Repeat("x", maxStepLineBytes+50))); err != nil {
+		t.Fatal(err)
+	}
+	w.Flush()
+	if len(emitted) < 2 || len(emitted[0]) != maxStepLineBytes {
+		t.Fatalf("stepLineWriter did not bound long line: count=%d firstLen=%d", len(emitted), len(emitted[0]))
+	}
+
+	// 4. Hints never echo invalid host names.
+	bad := client.Host{Name: "bad; rm -rf /"}
+	if hint := RootStepPrintHint(bad.Name, AddHostRequest{}); strings.Contains(hint, "rm -rf") || !strings.Contains(hint, "<host>") {
+		t.Fatalf("RootStepPrintHint echoed invalid host name: %q", hint)
+	}
+	if err := checkRemoveHostMatch(bad, RemoveHostRequest{Destroy: true}); err == nil {
+		t.Fatal("expected not_created error")
+	} else {
+		var ee *Error
+		if !errors.As(err, &ee) || strings.Contains(ee.Try.FormatCLI(), "rm -rf") || !strings.Contains(ee.Try.FormatCLI(), "<host>") {
+			t.Fatalf("checkRemoveHostMatch hint echoed invalid host name: %q", ee.Try.FormatCLI())
+		}
+	}
+}

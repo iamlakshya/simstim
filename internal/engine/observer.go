@@ -1,9 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
-	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
@@ -181,45 +182,80 @@ func emitSayStep(obs Observer, id, msg string) {
 	})
 }
 
+const maxStepLineBytes = 16 << 10
+
 // stepLineWriter adapts an io.Writer (for client progress streams such as
-// PrepareSeeds and UpgradeRuntimeOnUse) into Observer.Step notifications so
-// internal/engine never writes to os.Stderr.
+// EnsureRuntime and UpgradeRuntimeOnUse) into bounded Observer.Step messages
+// so internal/engine never writes directly to stdio or buffers unbounded lines.
 type stepLineWriter struct {
-	obs    Observer
-	id     string
-	buf    []byte
-	rawSay bool
+	mu      sync.Mutex
+	obs     Observer
+	id      string
+	rawLine bool
+	rawSay  bool
+	buf     bytes.Buffer
 }
 
-func newStepLineWriter(obs Observer, id string, rawSay bool) io.Writer {
-	return &stepLineWriter{obs: SafeObserver(obs), id: id, rawSay: rawSay}
+func newStepLineWriter(obs Observer, id string, rawSay bool) *stepLineWriter {
+	return &stepLineWriter{obs: SafeObserver(obs), id: id, rawLine: true, rawSay: rawSay}
+}
+
+func newProgressStepWriter(obs Observer, id string) *stepLineWriter {
+	return &stepLineWriter{obs: SafeObserver(obs), id: id}
 }
 
 func (w *stepLineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		idx := -1
-		for i, b := range w.buf {
-			if b == '\n' {
-				idx = i
-				break
-			}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	rem := p
+	for len(rem) > 0 {
+		space := maxStepLineBytes - w.buf.Len()
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 && idx <= space {
+			_, _ = w.buf.Write(rem[:idx])
+			w.emitLocked()
+			rem = rem[idx+1:]
+			continue
 		}
-		if idx < 0 {
+		if len(rem) < space {
+			_, _ = w.buf.Write(rem)
 			break
 		}
-		line := strings.TrimRight(string(w.buf[:idx]), "\r")
-		w.buf = w.buf[idx+1:]
-		detail := map[string]any{"raw_line": true}
+		_, _ = w.buf.Write(rem[:space])
+		w.emitLocked()
+		rem = rem[space:]
+	}
+	return len(p), nil
+}
+
+func (w *stepLineWriter) emitLocked() {
+	line := strings.TrimRight(w.buf.String(), "\r")
+	w.buf.Reset()
+	var detail map[string]any
+	if w.rawLine {
+		detail = map[string]any{"raw_line": true}
 		if w.rawSay {
 			detail["say"] = true
 		}
-		w.obs.Step(Step{
-			ID:      w.id,
-			State:   StepRunning,
-			Message: line,
-			Detail:  detail,
-		})
+	} else {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return
+		}
 	}
-	return len(p), nil
+	w.obs.Step(Step{
+		ID:      w.id,
+		State:   StepRunning,
+		Message: line,
+		Detail:  detail,
+	})
+}
+
+// Flush emits any remaining buffered partial line.
+func (w *stepLineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.buf.Len() == 0 {
+		return
+	}
+	w.emitLocked()
 }

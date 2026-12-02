@@ -1,11 +1,9 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -26,10 +24,11 @@ type EnsureHostRuntimeRequest struct {
 
 // EnsureHostRuntimeResult summarises Engine.EnsureHostRuntime.
 type EnsureHostRuntimeResult struct {
-	Status       api.RuntimeStatus
-	RuntimeLabel string
-	Installed    int
-	Raw          client.EnsureRuntimeResult
+	Status          api.RuntimeStatus
+	RuntimeLabel    string
+	Installed       int
+	Raw             client.EnsureRuntimeResult
+	ProbeRefreshErr error
 }
 
 // PrepareHost runs the standalone `host prepare` flow on an already-saved host
@@ -116,14 +115,7 @@ func (e *Engine) EnsureHostRuntime(ctx context.Context, h client.Host, conn *cli
 			return EnsureHostRuntimeResult{Status: rtStatus, RuntimeLabel: label}, err
 		}
 	}
-	var progress lineStepWriter
-	progress.emit = func(line string) {
-		obs.Step(Step{
-			ID:      "host.runtime.progress",
-			State:   StepRunning,
-			Message: line,
-		})
-	}
+	progress := newProgressStepWriter(obs, "host.runtime.progress")
 	res, err := client.EnsureRuntime(cctx, conn, client.EnsureRuntimeOptions{
 		Mode:        req.Mode,
 		Manifest:    manifest,
@@ -131,12 +123,13 @@ func (e *Engine) EnsureHostRuntime(ctx context.Context, h client.Host, conn *cli
 		Probe:       req.Probe,
 		Transport:   tr,
 		Interactive: req.Interactive,
-		Out:         &progress,
+		Out:         progress,
 	})
 	progress.Flush()
 	if err != nil {
 		return EnsureHostRuntimeResult{Status: rtStatus, RuntimeLabel: label}, err
 	}
+	var probeRefreshErr error
 	if len(res.Installed) > 0 {
 		obs.Step(Step{
 			ID:      "host.runtime",
@@ -151,14 +144,23 @@ func (e *Engine) EnsureHostRuntime(ctx context.Context, h client.Host, conn *cli
 			}
 			if refreshed, perr := capProbeWithTimeout(cctx, conn, "", timeout); perr == nil {
 				*req.Probe = refreshed
+			} else {
+				probeRefreshErr = perr
+				obs.Step(Step{
+					ID:      "host.runtime.reprobe",
+					State:   StepWarn,
+					Message: fmt.Sprintf("Could not refresh sandbox probe on %s after installing runtimes: %v.", h.Name, perr),
+					Detail:  map[string]any{"host": h.Name, "error": perr.Error()},
+				})
 			}
 		}
 	}
 	return EnsureHostRuntimeResult{
-		Status:       rtStatus,
-		RuntimeLabel: label,
-		Installed:    len(res.Installed),
-		Raw:          res,
+		Status:          rtStatus,
+		RuntimeLabel:    label,
+		Installed:       len(res.Installed),
+		Raw:             res,
+		ProbeRefreshErr: probeRefreshErr,
 	}, nil
 }
 
@@ -219,6 +221,7 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 			return out, rerr
 		}
 	}
+	probeRefreshErr := rtRes.ProbeRefreshErr
 	out.MemForSessions = capProbe.MemForSessions
 
 	// 3. Optional root step.
@@ -236,22 +239,42 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 		if applied && !plan.NeedsReboot {
 			if refreshed, perr := capProbeWithTimeout(ctx, *conn, "", rpcTimeout); perr == nil {
 				capProbe = refreshed
+				probeRefreshErr = nil
 				out.MemForSessions = capProbe.MemForSessions
-				if nextPlan, perr := client.PlanRootStepsWithOptions(capProbe, rtStatus, rootOpts); perr == nil {
+				if nextPlan, rperr := client.PlanRootStepsWithOptions(capProbe, rtStatus, rootOpts); rperr == nil {
 					plan = nextPlan
+				} else {
+					probeRefreshErr = rperr
+					obs.Step(Step{
+						ID:      "host.root_step.replan",
+						State:   StepWarn,
+						Message: fmt.Sprintf("Could not re-plan root steps on %s after applying them: %v.", h.Name, rperr),
+						Detail:  map[string]any{"host": h.Name, "error": rperr.Error()},
+					})
 				}
+			} else {
+				probeRefreshErr = perr
+				obs.Step(Step{
+					ID:      "host.root_step.reprobe",
+					State:   StepWarn,
+					Message: fmt.Sprintf("Could not refresh sandbox probe on %s after root step: %v.", h.Name, perr),
+					Detail:  map[string]any{"host": h.Name, "error": perr.Error()},
+				})
 			}
 		}
 	}
+	if probeRefreshErr != nil && requestedFloor != "" {
+		return out, FromError(probeRefreshErr)
+	}
 
 	// 4. Floor check and test boot.
-	targetLevel, nowLevel, afterRoot, err := resolveAddWallFloor(h.Name, requestedFloor, capProbe, plan)
+	targetLevel, nowLevel, afterRoot, err := resolveAddWallFloor(h.Name, requestedFloor, capProbe, rtStatus, plan)
 	if err != nil {
 		return out, err
 	}
 	out.Level = nowLevel
 	h.WallFloor = targetLevel
-	return e.runAddTestBoot(ctx, *conn, h, capProbe, manifest, arch, targetLevel, nowLevel, afterRoot, out, req.PrepareSandbox, obs), nil
+	return e.runAddTestBoot(ctx, *conn, h, capProbe, manifest, arch, targetLevel, nowLevel, afterRoot, probeRefreshErr != nil, out, req.PrepareSandbox, obs), nil
 }
 
 func firstRuntimeURL(items []api.RuntimeAsset) string {
@@ -267,8 +290,8 @@ func capProbeWithTimeout(ctx context.Context, conn *client.Conn, releaseURL stri
 	return conn.CapProbe(pctx, releaseURL)
 }
 
-func resolveAddWallFloor(hostName, requestedFloor string, capProbe api.CapProbe, plan client.RootStepPlan) (target, nowLevel, afterRoot string, err error) {
-	nowLevel, afterRoot = api.LevelsFor(capProbe, api.RuntimeStatus{})
+func resolveAddWallFloor(hostName, requestedFloor string, capProbe api.CapProbe, rtStatus api.RuntimeStatus, plan client.RootStepPlan) (target, nowLevel, afterRoot string, err error) {
+	nowLevel, afterRoot = api.LevelsFor(capProbe, rtStatus)
 	if nowLevel == "" {
 		nowLevel = api.LevelNone
 	}
@@ -309,6 +332,7 @@ func (e *Engine) runAddTestBoot(
 	capProbe api.CapProbe,
 	manifest api.RuntimeManifest,
 	arch, targetLevel, nowLevel, afterRoot string,
+	probeStale bool,
 	out AddHostPrepareResult,
 	prepareFn func(ctx context.Context, conn *client.Conn, a api.PrepareArgs) (api.PrepareResult, error),
 	obs Observer,
@@ -322,13 +346,17 @@ func (e *Engine) runAddTestBoot(
 			lvl = nowLevel
 		}
 		out.Floor = targetLevel
-		h.Prepared = &client.HostPrepared{
-			Level:          lvl,
-			LevelAfterRoot: afterRoot,
-			Runtime:        rtLabel,
-			Arch:           hostArch,
-			MemTotal:       capProbe.MemTotal,
-			PreparedAt:     e.clock().UTC(),
+		if !probeStale {
+			h.Prepared = &client.HostPrepared{
+				Level:          lvl,
+				LevelAfterRoot: afterRoot,
+				Runtime:        rtLabel,
+				Arch:           hostArch,
+				MemTotal:       capProbe.MemTotal,
+				PreparedAt:     e.clock().UTC(),
+			}
+		} else {
+			h.Prepared = nil
 		}
 		return out
 	}
@@ -384,44 +412,4 @@ func latestRuntimeLabel(p api.CapProbe, manifest api.RuntimeManifest) string {
 		return p.Runtimes[len(p.Runtimes)-1]
 	}
 	return strings.TrimSpace(manifest.Runtime)
-}
-
-// lineStepWriter splits streamed text lines from internal/client helpers into
-// structured Observer steps so internal/engine never writes directly to stdio.
-type lineStepWriter struct {
-	mu   sync.Mutex
-	buf  bytes.Buffer
-	emit func(string)
-}
-
-func (w *lineStepWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buf.Write(p)
-	for {
-		b := w.buf.Bytes()
-		idx := bytes.IndexByte(b, '\n')
-		if idx < 0 {
-			break
-		}
-		line := strings.TrimRight(string(b[:idx]), "\r")
-		w.buf.Next(idx + 1)
-		if w.emit != nil {
-			w.emit(line)
-		}
-	}
-	return len(p), nil
-}
-
-func (w *lineStepWriter) Flush() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.buf.Len() == 0 {
-		return
-	}
-	line := strings.TrimRight(w.buf.String(), "\r")
-	w.buf.Reset()
-	if w.emit != nil {
-		w.emit(line)
-	}
 }

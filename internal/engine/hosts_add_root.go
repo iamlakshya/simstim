@@ -141,7 +141,7 @@ func RootStepPrintHint(hostName string, req AddHostRequest) string {
 	if req.SeparateAccounts {
 		extra = " --separate-accounts"
 	}
-	return fmt.Sprintf("%s %s %s%s --root-step print", brand.Name, rootStepHintCmd(req), client.ShellQuote(hostName), extra)
+	return fmt.Sprintf("%s %s %s%s --root-step print", brand.Name, rootStepHintCmd(req), safeHostHintArg(hostName), extra)
 }
 
 func (e *Engine) runAddRootStep(ctx context.Context, s client.Transport, conn **client.Conn, h *client.Host, p api.CapProbe, plan client.RootStepPlan, req AddHostRequest, untrusted, shown bool, obs Observer) (bool, error) {

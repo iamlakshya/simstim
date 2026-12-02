@@ -17,7 +17,7 @@ func (e *Engine) removeInteractiveCreated(ctx context.Context, prev client.Host,
 		State:   StepRunning,
 		Message: describeCreatedMachine(prev, insp),
 	})
-	q := client.ShellQuote(prev.Name)
+	q := safeHostHintArg(prev.Name)
 	ans, err := obs.Ask(ctx, Question{
 		Prompt: PromptHostRmDestroy,
 		Text:   fmt.Sprintf("Type %s to delete the machine too, or press Enter to keep it:", prev.Name),
@@ -29,7 +29,7 @@ func (e *Engine) removeInteractiveCreated(ctx context.Context, prev client.Host,
 		return RemoveHostResult{}, err
 	}
 	if !ans.Confirmed {
-		return e.forgetLocked(ctx, prev, insp.sessions)
+		return e.forgetLocked(ctx, prev, insp.sessions, obs)
 	}
 	if ctx.Err() != nil {
 		return RemoveHostResult{}, cancelledError(ctx.Err())
@@ -75,7 +75,7 @@ func (e *Engine) removeDestroyCreated(ctx context.Context, prev client.Host, lc 
 	}
 	if req.Confirm == "" {
 		what := fmt.Sprintf("the %s machine %s", prev.Machine.Provider, prev.Machine.ID)
-		qh := client.ShellQuote(prev.Name)
+		qh := safeHostHintArg(prev.Name)
 		args := []string{qh, "--destroy"}
 		if req.Force {
 			args = append(args, "--force")
@@ -126,7 +126,7 @@ func (e *Engine) recheckBeforeDestroy(ctx context.Context, prev client.Host, lc 
 			Code:    "host_changed",
 			Kind:    client.KindFailed,
 			Message: prev.Name + " changed while waiting for confirmation, so nothing was deleted",
-			Try:     Try{Action: "host show", Args: []string{client.ShellQuote(prev.Name)}},
+			Try:     Try{Action: "host show", Args: []string{safeHostHintArg(prev.Name)}},
 		}
 	}
 	if !force {
@@ -138,7 +138,11 @@ func (e *Engine) recheckBeforeDestroy(ctx context.Context, prev client.Host, lc 
 func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.Lifecycle, liveSessions []client.Session, base RemoveHostResult, obs Observer) (RemoveHostResult, error) {
 	m := h.Machine
 	what := fmt.Sprintf("the %s machine %s", m.Provider, m.ID)
-	rotate := e.rotateSecrets(h, liveSessions)
+	rotate, rotateWarn := e.rotateSecrets(h, liveSessions)
+	recordRotateWarning(&base, rotateWarn, obs)
+	if len(base.RotateSecrets) == 0 && len(rotate) > 0 {
+		base.RotateSecrets = slices.Clone(rotate)
+	}
 
 	rec, hasRec, recErr := e.store.LoadRemovalRecord(h.Name)
 	if recErr != nil {
@@ -150,8 +154,8 @@ func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.
 			Code:    "removal_record_unreadable",
 			Kind:    client.KindFailed,
 			Message: msg,
-			Try: Try{Text: fmt.Sprintf("Inspect or remove %s, then run `%s host rm %s --destroy` again.",
-				e.store.AbbrevPath(e.store.RemovalRecordPath(h.Name)), brand.Name, client.ShellQuote(h.Name))},
+			Try: Try{Text: fmt.Sprintf("Inspect or remove %s, then run %s host rm %s --destroy again.",
+				e.store.AbbrevPath(e.store.RemovalRecordPath(h.Name)), brand.Name, safeHostHintArg(h.Name))},
 			Err: recErr,
 		}
 	}
@@ -186,8 +190,8 @@ func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.
 				Code:    "removal_checkpoint_failed",
 				Kind:    client.KindFailed,
 				Message: fmt.Sprintf("deleted %s, but could not save removal checkpoint: %v", what, serr),
-				Try: Try{Text: fmt.Sprintf("Fix write access to %s, then run `%s host rm %s --destroy` to finish forgetting the host.",
-					e.store.AbbrevPath(e.store.HostStateDir(h.Name)), brand.Name, client.ShellQuote(h.Name))},
+				Try: Try{Text: fmt.Sprintf("Fix write access to %s, then run %s host rm %s --destroy to finish forgetting the host.",
+					e.store.AbbrevPath(e.store.HostStateDir(h.Name)), brand.Name, safeHostHintArg(h.Name))},
 				Err: serr,
 			}
 		}
@@ -199,11 +203,6 @@ func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.
 		})
 	}
 
-	(&client.SSH{Host: h, Store: e.store}).ExitMaster(context.WithoutCancel(ctx))
-	if err := e.store.ForgetHost(ctx, h.Name); err != nil {
-		return RemoveHostResult{}, FromError(err)
-	}
-
 	res := base
 	res.Host = h.Name
 	res.HostEntry = h
@@ -212,12 +211,18 @@ func (e *Engine) destroyAndForget(ctx context.Context, h client.Host, lc client.
 	} else {
 		res.Action = "destroyed"
 	}
-	res.Forgot = true
 	res.Destroyed = !alreadyGone
 	res.AlreadyGone = alreadyGone
 	res.Provider = m.Provider
 	res.MachineID = m.ID
 	res.RotateSecrets = slices.Clone(rotate)
+
+	(&client.SSH{Host: h, Store: e.store}).ExitMaster(context.WithoutCancel(ctx))
+	if err := e.store.ForgetHost(ctx, h.Name); err != nil {
+		res.Forgot = client.IsCleanupError(err)
+		return res, FromError(err)
+	}
+	res.Forgot = true
 	return res, nil
 }
 
@@ -280,7 +285,7 @@ func (e *Engine) refuseIfWorking(ctx context.Context, h client.Host, lc client.L
 }
 
 func forceHint(name string, viaDestroy bool) string {
-	q := client.ShellQuote(name)
+	q := safeHostHintArg(name)
 	if viaDestroy {
 		return brand.Name + " host destroy " + q + " --force (stops them too)"
 	}

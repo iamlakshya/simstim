@@ -132,7 +132,9 @@ func (e *Engine) ForgetHost(ctx context.Context, req ForgetHostRequest, obs Obse
 		}
 		return res, FromError(err)
 	}
-	res := buildForgotResult(h, e.rotateSecrets(h, req.LiveSessions))
+	rotate, rotateWarn := e.rotateSecrets(h, req.LiveSessions)
+	res := buildForgotResult(h, rotate)
+	recordRotateWarning(&res, rotateWarn, obs)
 	obs.Step(Step{
 		ID:      "host.rm.forgot",
 		State:   StepDone,
@@ -190,7 +192,7 @@ func (e *Engine) RemoveHost(ctx context.Context, req RemoveHostRequest, obs Obse
 		return e.removePurge(cctx, prev, req, obs)
 	}
 	if !req.Destroy && (h.Machine == nil || !req.Interactive) {
-		return e.forgetLocked(cctx, prev, nil)
+		return e.forgetLocked(cctx, prev, nil, obs)
 	}
 
 	lc, err := e.openMachineForHost(cctx, h)
@@ -242,13 +244,42 @@ func (e *Engine) findHostForRm(name string) (client.Host, error) {
 	return h, nil
 }
 
-func (e *Engine) rotateSecrets(h client.Host, liveSessions []client.Session) []string {
-	settings := e.store.LoadSettings()
+func (e *Engine) rotateSecrets(h client.Host, liveSessions []client.Session) ([]string, string) {
+	settings, warn := e.LoadSettingsChecked()
 	cached := e.store.LoadSessionCache().Sessions[h.Name]
 	all := make([]client.Session, 0, len(cached)+len(liveSessions))
 	all = append(all, cached...)
 	all = append(all, liveSessions...)
-	return client.RotateSecretsForHost(settings, h, all)
+	if warn != "" {
+		warn = "secret rotation list may be incomplete: " + warn
+	}
+	return client.RotateSecretsForHost(settings, h, all), warn
+}
+
+func recordRotateWarning(res *RemoveHostResult, warn string, obs Observer) {
+	if warn == "" {
+		return
+	}
+	if res != nil && !slices.Contains(res.Warnings, warn) {
+		res.Warnings = append(res.Warnings, warn)
+	}
+	SafeObserver(obs).Step(Step{
+		ID:      "host.rm.rotate_secrets.warning",
+		State:   StepWarn,
+		Message: warn,
+	})
+}
+
+func isHostNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var un *client.UnknownNameError
+	if errors.As(err, &un) && un.Code == "host_not_found" {
+		return true
+	}
+	var ue *client.UserError
+	return errors.As(err, &ue) && ue.Code == "host_not_found"
 }
 
 func validateRemoveHostFlags(req RemoveHostRequest) error {
@@ -313,7 +344,7 @@ func checkRemoveHostMatch(h client.Host, req RemoveHostRequest) error {
 		if req.Purge {
 			mode = "--purge"
 		}
-		q := client.ShellQuote(h.Name)
+		q := safeHostHintArg(h.Name)
 		return &Error{
 			Code:    "bad_value",
 			Kind:    client.KindUsage,
@@ -326,7 +357,7 @@ func checkRemoveHostMatch(h client.Host, req RemoveHostRequest) error {
 			Code:    "not_created",
 			Kind:    client.KindUsage,
 			Message: h.Name + " was not made by host create, so there is no machine to delete",
-			Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name)}},
+			Try:     Try{Action: "host rm", Args: []string{safeHostHintArg(h.Name)}},
 		}
 	}
 	return nil
@@ -348,11 +379,15 @@ func buildForgotResult(h client.Host, rotate []string) RemoveHostResult {
 	return res
 }
 
-func (e *Engine) forgetLocked(ctx context.Context, h client.Host, liveSessions []client.Session) (RemoveHostResult, error) {
+func (e *Engine) forgetLocked(ctx context.Context, h client.Host, liveSessions []client.Session, obs Observer) (RemoveHostResult, error) {
+	rotate, rotateWarn := e.rotateSecrets(h, liveSessions)
+	res := buildForgotResult(h, rotate)
+	recordRotateWarning(&res, rotateWarn, obs)
 	if err := e.store.ForgetHostIfUnchanged(ctx, h); err != nil {
-		return RemoveHostResult{}, FromError(err)
+		res.Forgot = client.IsCleanupError(err)
+		return res, FromError(err)
 	}
-	return buildForgotResult(h, e.rotateSecrets(h, liveSessions)), nil
+	return res, nil
 }
 
 func cloneHost(h client.Host) client.Host {

@@ -308,12 +308,13 @@ func (e *Engine) InstallHostHelper(ctx context.Context, h client.Host, p client.
 }
 
 // RemoveUnsavedPin deletes a host's pin file under e's Store if the host is
-// not saved in hosts.toml, so cancelling an add-host wizard leaves no stale pin.
+// genuinely absent from hosts.toml, so cancelling an add-host wizard leaves no
+// stale pin while unreadable or corrupt config never deletes a saved host's pin.
 func (e *Engine) RemoveUnsavedPin(ctx context.Context, name string) {
 	if name == "" {
 		return
 	}
-	if _, err := e.store.FindHost(name); err != nil {
+	if _, err := e.store.FindHost(name); isHostNotFoundErr(err) {
 		_ = e.store.RemovePin(ctx, name)
 	}
 }
@@ -353,7 +354,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 		},
 	})
 	if !installYes {
-		q := client.ShellQuote(h.Name)
+		q := safeHostHintArg(h.Name)
 		ans, err := obs.Ask(ctx, Question{
 			Prompt: PromptInstallHelper,
 			Text:   "Install it?",
@@ -406,9 +407,15 @@ func (e *Engine) acquireAddHostLock(ctx context.Context, name string, lockHeld b
 		unlock = u
 	}
 	var prevHost *client.Host
-	if existing, err := e.store.FindHost(name); err == nil {
+	existing, err := e.store.FindHost(name)
+	switch {
+	case err == nil:
 		cp := cloneHost(existing)
 		prevHost = &cp
+	case isHostNotFoundErr(err):
+	default:
+		unlock()
+		return nil, nil, FromError(err)
 	}
 	return prevHost, unlock, nil
 }

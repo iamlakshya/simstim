@@ -51,6 +51,7 @@ func (e *Engine) upgradeRuntimeOnStart(
 		}
 	}
 	out := newStepLineWriter(obs, "session.runtime", true)
+	defer out.Flush()
 	uctx, cancel := context.WithTimeout(e.clientCtx(ctx), 5*time.Minute)
 	defer cancel()
 	_, err := client.UpgradeRuntimeOnUse(uctx, conn, client.UpgradeRuntimeOptions{
@@ -89,12 +90,14 @@ func (e *Engine) ensureCandidateRuntime(
 	if err != nil {
 		return err
 	}
+	out := newStepLineWriter(obs, "session.runtime", false)
+	defer out.Flush()
 	_, err = client.EnsureRuntime(rctx, conn, client.EnsureRuntimeOptions{
 		Manifest:    manifest,
 		Arch:        arch,
 		Transport:   t,
 		Interactive: req.Interactive,
-		Out:         newStepLineWriter(obs, "session.runtime", false),
+		Out:         out,
 	})
 	return err
 }

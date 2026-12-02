@@ -288,7 +288,7 @@ func (e *Engine) PeekSession(ctx context.Context, req PeekSessionRequest) (PeekS
 			Code:    "helper_old",
 			Kind:    client.KindFailed,
 			Message: "the helper on " + opened.host.Name + " is too old to read a session's screen",
-			Try:     Try{Action: "host upgrade", Args: []string{client.ShellQuote(opened.host.Name)}},
+			Try:     Try{Action: "host upgrade", Args: []string{safeHostHintArg(opened.host.Name)}},
 		}
 	}
 	peeker, ok := opened.conn.(sessionPeeker)

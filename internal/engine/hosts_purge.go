@@ -23,8 +23,8 @@ func (e *Engine) removePurge(ctx context.Context, prev client.Host, req RemoveHo
 			Code:    "removal_record_unreadable",
 			Kind:    client.KindFailed,
 			Message: fmt.Sprintf("could not read removal record for %s: %v", prev.Name, recErr),
-			Try: Try{Text: fmt.Sprintf("Inspect or remove %s, then run `%s host rm %s --purge` again.",
-				e.store.AbbrevPath(e.store.RemovalRecordPath(prev.Name)), brand.Name, client.ShellQuote(prev.Name))},
+			Try: Try{Text: fmt.Sprintf("Inspect or remove %s, then run %s host rm %s --purge again.",
+				e.store.AbbrevPath(e.store.RemovalRecordPath(prev.Name)), brand.Name, safeHostHintArg(prev.Name))},
 			Err: recErr,
 		}
 	}
@@ -47,7 +47,7 @@ func (e *Engine) removePurge(ctx context.Context, prev client.Host, req RemoveHo
 	}
 
 	// Compute the rotate list before step 2 stops sessions and step 8 forgets the host.
-	rotate := e.rotateSecrets(prev, liveSessions)
+	rotate, rotateWarn := e.rotateSecrets(prev, liveSessions)
 
 	res := RemoveHostResult{
 		Host:          prev.Name,
@@ -55,6 +55,7 @@ func (e *Engine) removePurge(ctx context.Context, prev client.Host, req RemoveHo
 		Purged:        true,
 		RotateSecrets: slices.Clone(rotate),
 	}
+	recordRotateWarning(&res, rotateWarn, obs)
 
 	// Step 2: purge on the host. Never installs a helper (WithoutInstall).
 	helperGone, err = e.runHostPurgeStep(ctx, prev, req, &rec, &res, skipHostPurge, helperGone, obs)
@@ -121,7 +122,7 @@ func (e *Engine) confirmHostPurge(ctx context.Context, prev client.Host, req Rem
 		promptText = fmt.Sprintf("This stops %s. Type %s to remove everything %s put on it, or press Enter to keep it:",
 			purgePlural(totalSessions, "session", "sessions"), prev.Name, brand.Name)
 	}
-	qh := client.ShellQuote(prev.Name)
+	qh := safeHostHintArg(prev.Name)
 	retryArgs := []string{qh, "--purge"}
 	if req.Destroy {
 		retryArgs = append(retryArgs, "--destroy")
@@ -152,7 +153,7 @@ func (e *Engine) confirmHostPurge(ctx context.Context, prev client.Host, req Rem
 			Code:    "host_changed",
 			Kind:    client.KindFailed,
 			Message: prev.Name + " changed while waiting for confirmation, so nothing was purged",
-			Try:     Try{Action: "host show", Args: []string{client.ShellQuote(prev.Name)}},
+			Try:     Try{Action: "host show", Args: []string{safeHostHintArg(prev.Name)}},
 		}
 	}
 	if !skipHostPurge && !req.Force {
@@ -227,8 +228,8 @@ func removalCheckpointError(st *client.Store, hostName, completed string, err er
 		Code:    "removal_checkpoint_failed",
 		Kind:    client.KindFailed,
 		Message: fmt.Sprintf("%s, but could not save removal checkpoint: %v", completed, err),
-		Try: Try{Text: fmt.Sprintf("Fix write access to %s, then run `%s host rm %s --purge` again.",
-			st.AbbrevPath(st.HostStateDir(hostName)), brand.Name, client.ShellQuote(hostName))},
+		Try: Try{Text: fmt.Sprintf("Fix write access to %s, then run %s host rm %s --purge again.",
+			st.AbbrevPath(st.HostStateDir(hostName)), brand.Name, safeHostHintArg(hostName))},
 		Err: err,
 	}
 }
@@ -293,27 +294,28 @@ func newPurgeTransport(ctx context.Context, prev client.Host, interactive bool) 
 }
 
 func (e *Engine) finishPurge(ctx context.Context, prev client.Host, req RemoveHostRequest, liveSessions []client.Session, rotate []string, res RemoveHostResult, obs Observer) (RemoveHostResult, error) {
-	if req.Destroy && prev.Machine != nil {
-		lc, err := e.openMachineForHost(ctx, prev)
-		if err != nil {
-			return RemoveHostResult{}, err
-		}
-		return e.destroyAndForget(ctx, prev, lc, liveSessions, res, obs)
-	}
-	if err := e.store.ForgetHostIfUnchanged(ctx, prev); err != nil {
-		return RemoveHostResult{}, FromError(err)
-	}
 	res.Host = prev.Name
 	res.HostEntry = prev
-	res.Action = "purged"
-	res.Forgot = true
 	res.Purged = true
-	res.MachineKept = prev.Machine != nil
+	res.RotateSecrets = slices.Clone(rotate)
 	if prev.Machine != nil {
 		res.Provider = prev.Machine.Provider
 		res.MachineID = prev.Machine.ID
 	}
-	res.RotateSecrets = slices.Clone(rotate)
+	if req.Destroy && prev.Machine != nil {
+		lc, err := e.openMachineForHost(ctx, prev)
+		if err != nil {
+			return res, err
+		}
+		return e.destroyAndForget(ctx, prev, lc, liveSessions, res, obs)
+	}
+	res.Action = "purged"
+	res.MachineKept = prev.Machine != nil
+	if err := e.store.ForgetHostIfUnchanged(ctx, prev); err != nil {
+		res.Forgot = client.IsCleanupError(err)
+		return res, FromError(err)
+	}
+	res.Forgot = true
 	return res, nil
 }
 
@@ -343,12 +345,12 @@ func inspectHostForPurge(ctx context.Context, h client.Host, force bool) (insp p
 			Code:    "sessions_working",
 			Kind:    client.KindFailed,
 			Message: fmt.Sprintf("cannot list sessions on %s (%v), so a session may be working", h.Name, err),
-			Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--force"}},
+			Try:     Try{Action: "host rm", Args: []string{safeHostHintArg(h.Name), "--purge", "--force"}},
 		}
 	}
 	working := workingSessionNames(sessions)
 	if len(working) > 0 && !force {
-		return purgeInspection{}, false, sessionsWorkingError(h.Name, working, Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--force"}})
+		return purgeInspection{}, false, sessionsWorkingError(h.Name, working, Try{Action: "host rm", Args: []string{safeHostHintArg(h.Name), "--purge", "--force"}})
 	}
 	return purgeInspection{total: len(sessions), working: working, sessions: sessions}, false, nil
 }
@@ -361,7 +363,7 @@ func isHelperMissingErr(err error) bool {
 func refinePurgeError(hostName string, err error) error {
 	var ue *client.UserError
 	if errors.As(err, &ue) && ue.Code == "unsaved" {
-		ue.Hint = strings.ReplaceAll(ue.Hint, "<host>", client.ShellQuote(hostName))
+		ue.Hint = strings.ReplaceAll(ue.Hint, "<host>", safeHostHintArg(hostName))
 	}
 	return err
 }

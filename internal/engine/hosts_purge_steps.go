@@ -19,7 +19,7 @@ func (e *Engine) purgeRootStep(ctx context.Context, h client.Host, req RemoveHos
 			Code:    "root_steps_unreadable",
 			Kind:    client.KindFailed,
 			Message: fmt.Sprintf("could not read recorded root steps for %s: %v", h.Name, err),
-			Try:     Try{Text: fmt.Sprintf("Inspect or remove the host state for %s, then retry `%s host rm %s --purge`.", h.Name, brand.Name, client.ShellQuote(h.Name))},
+			Try:     Try{Text: fmt.Sprintf("Inspect or remove the host state for %s, then retry %s host rm %s --purge.", h.Name, brand.Name, safeHostHintArg(h.Name))},
 			Err:     err,
 		}
 	}
@@ -64,7 +64,7 @@ func resolvePurgeRootStepMode(ctx context.Context, h client.Host, rs client.Root
 	if untrusted {
 		return "print", nil
 	}
-	q := client.ShellQuote(h.Name)
+	q := safeHostHintArg(h.Name)
 	if !interactive {
 		ans, err := obs.Ask(ctx, Question{
 			Prompt:  PromptHostRmRootStep,
@@ -133,7 +133,7 @@ func runPurgeRootUndo(ctx context.Context, h client.Host, script string, untrust
 				Code:    "root_step_refused",
 				Kind:    client.KindRefused,
 				Message: h.Name + " is untrusted, so its owner runs the root step",
-				Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--root-step", "print"}},
+				Try:     Try{Action: "host rm", Args: []string{safeHostHintArg(h.Name), "--purge", "--root-step", "print"}},
 			}
 		}
 		ans, err := obs.Ask(ctx, Question{
@@ -141,7 +141,7 @@ func runPurgeRootUndo(ctx context.Context, h client.Host, script string, untrust
 			Text:   fmt.Sprintf("%s is untrusted. Type %s to run the root undo script with sudo, or press Enter to keep it:", h.Name, h.Name),
 			Need:   "the typed host name to run the root undo script on " + h.Name,
 			Target: h.Name,
-			Retry:  Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--root-step", "print"}},
+			Retry:  Try{Action: "host rm", Args: []string{safeHostHintArg(h.Name), "--purge", "--root-step", "print"}},
 		})
 		if err != nil {
 			return err
@@ -206,7 +206,7 @@ func (e *Engine) runPurgeLoginsStep(ctx context.Context, prev client.Host, req R
 					Code:    "purge_logins_failed",
 					Kind:    client.KindFailed,
 					Message: fmt.Sprintf("could not check agent logins on %s: %v", prev.Name, perr),
-					Try:     Try{Action: "host rm", Args: []string{client.ShellQuote(prev.Name), "--purge", "--delete-logins"}},
+					Try:     Try{Action: "host rm", Args: []string{safeHostHintArg(prev.Name), "--purge", "--delete-logins"}},
 					Err:     perr,
 				}
 			}
@@ -277,7 +277,7 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 			Prompt: PromptHostRmDeleteLogins,
 			Text:   fmt.Sprintf("Delete these logins on %s?", h.Name),
 			Need:   "a yes to delete agent logins on " + h.Name,
-			Retry:  Try{Action: "host rm", Args: []string{client.ShellQuote(h.Name), "--purge", "--delete-logins"}},
+			Retry:  Try{Action: "host rm", Args: []string{safeHostHintArg(h.Name), "--purge", "--delete-logins"}},
 		})
 		if err != nil {
 			return false, err
@@ -303,7 +303,7 @@ func purgeAgentLogins(ctx context.Context, h client.Host, rawFiles []string, del
 			Code:    "purge_logins_failed",
 			Kind:    client.KindFailed,
 			Message: fmt.Sprintf("could not delete agent logins on %s: %v", h.Name, err),
-			Try:     Try{Text: fmt.Sprintf("Remove %s on %s yourself, then run `%s host rm %s --purge` again.", strings.Join(files, ", "), h.Name, brand.Name, client.ShellQuote(h.Name))},
+			Try:     Try{Text: fmt.Sprintf("Remove %s on %s yourself, then run %s host rm %s --purge again.", strings.Join(files, ", "), h.Name, brand.Name, safeHostHintArg(h.Name))},
 			Err:     err,
 		}
 	}
