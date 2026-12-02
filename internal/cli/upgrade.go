@@ -13,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/ring"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -369,7 +370,7 @@ func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, h
 		}
 		return nil
 	}
-	stderr := newTailBuffer(maxForwardStderrBytes)
+	stderr := ring.NewTailBuffer(maxForwardStderrBytes)
 	sub.Stderr = stderr
 	if err := sub.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
