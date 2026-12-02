@@ -260,7 +260,10 @@ func recordRotateWarning(res *RemoveHostResult, warn string, obs Observer) {
 	if warn == "" {
 		return
 	}
-	if res != nil && !slices.Contains(res.Warnings, warn) {
+	if res != nil {
+		if slices.Contains(res.Warnings, warn) {
+			return
+		}
 		res.Warnings = append(res.Warnings, warn)
 	}
 	SafeObserver(obs).Step(Step{

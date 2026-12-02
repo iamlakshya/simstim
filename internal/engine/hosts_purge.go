@@ -212,7 +212,7 @@ func (e *Engine) runHostPurgeStep(ctx context.Context, prev client.Host, req Rem
 	res.RemovedSessions = slices.Clone(pRes.RemovedSessions)
 	res.Removed = slices.Clone(pRes.Removed)
 	res.Kept = slices.Clone(pRes.Kept)
-	res.Warnings = slices.Clone(pRes.Warnings)
+	res.Warnings = append(res.Warnings, pRes.Warnings...)
 	rec.PurgeHostDone = true
 	rec.PurgeLoginFiles = pRes.LoginFiles
 	rec.PurgeRemoved = pRes.Removed

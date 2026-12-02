@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -154,6 +155,78 @@ func TestRotateSecretsWarnsOnUnreadableConfig(t *testing.T) {
 	}
 	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "secret rotation list may be incomplete") {
 		t.Fatalf("expected rotateSecrets warning on RemoveHostResult, got %+v", res.Warnings)
+	}
+
+	// Verify removePurge / runHostPurgeStep preserves rotateWarn (with empty and
+	// non-empty host purge warnings) and --purge --destroy emits the step once.
+	for _, tc := range []struct {
+		name        string
+		purgeWarns  []string
+		destroy     bool
+		wantStepCnt int
+	}{
+		{name: "purge_empty_host_warnings", purgeWarns: nil, destroy: false, wantStepCnt: 1},
+		{name: "purge_and_destroy_with_host_warnings", purgeWarns: []string{"leftover helper note"}, destroy: true, wantStepCnt: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := &clienttest.Transport{
+				Features: []string{api.FeaturePurge},
+				Answers: map[string]any{
+					api.OpHostPurge: api.PurgeResult{
+						Removed:  []string{"~/.local/share/" + brand.Name},
+						Warnings: slices.Clone(tc.purgeWarns),
+					},
+				},
+			}
+			m := clienttest.NewMachine(client.MachineRunning, tr)
+			pEng, pSt := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+			if err := os.MkdirAll(pSt.ConfigDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pSt.SettingsPath(), []byte("[secrets\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mh := client.Host{
+				Name:    "box",
+				Trusted: true,
+				Machine: &client.Machine{Provider: "fake", ID: "fake-box"},
+			}
+			if err := pSt.SaveHost(ctx, mh); err != nil {
+				t.Fatal(err)
+			}
+			var rotateSteps int
+			pObs := FuncObserver{OnStep: func(s Step) {
+				if s.ID == "host.rm.rotate_secrets.warning" {
+					rotateSteps++
+				}
+			}}
+			pRes, err := pEng.RemoveHost(ctx, RemoveHostRequest{
+				Host:    "box",
+				Purge:   true,
+				Destroy: tc.destroy,
+				Confirm: "box",
+			}, pObs)
+			if err != nil {
+				t.Fatalf("RemoveHost: %v", err)
+			}
+			if rotateSteps != tc.wantStepCnt {
+				t.Fatalf("host.rm.rotate_secrets.warning steps = %d, want %d", rotateSteps, tc.wantStepCnt)
+			}
+			var gotRotateWarn int
+			for _, w := range pRes.Warnings {
+				if strings.Contains(w, "secret rotation list may be incomplete") {
+					gotRotateWarn++
+				}
+			}
+			if gotRotateWarn != 1 {
+				t.Fatalf("rotate warnings in RemoveHostResult.Warnings = %d (warnings=%+v), want 1", gotRotateWarn, pRes.Warnings)
+			}
+			for _, wantW := range tc.purgeWarns {
+				if !slices.Contains(pRes.Warnings, wantW) {
+					t.Fatalf("expected host purge warning %q in %+v", wantW, pRes.Warnings)
+				}
+			}
+		})
 	}
 }
 
