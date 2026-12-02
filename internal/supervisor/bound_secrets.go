@@ -166,53 +166,6 @@ func clearBoundCredentials(creds []egress.BoundCredential) {
 	clear(creds)
 }
 
-// splitAndArmSecrets separates SSH keys (held in supervisor memory by
-// s.sshAgent), bound HTTP secrets (sent only to the egress process in memory),
-// and explicitly exposed secrets (passed to the guest holder's env).
-// Every bound secret and raw SSH key copy is cleared before returning.
-func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.Secret) (exposedEnv []string, err error) {
-	defer clear(received)
-	sshSet := s.sshKeySet()
-	boundMap := s.boundSecretMap()
-	clsKey := s.classifierKeyName()
-	if _, jerr := s.armClassifierJudgeKey(received); jerr != nil {
-		return nil, jerr
-	}
-	var sshNames []string
-	nonSSH := make([]string, 0, len(want))
-	for _, name := range want {
-		if sshSet[name] {
-			if _, ok := received[name]; ok {
-				sshNames = append(sshNames, name)
-			}
-			continue
-		}
-		// A classifier-only key stays strictly in egress memory unless it is
-		// also bound to a gateway route or explicitly exposed.
-		if clsKey != "" && name == clsKey {
-			if _, isBound := boundMap[name]; !isBound && !s.isExposedSecret(name) {
-				continue
-			}
-		}
-		nonSSH = append(nonSSH, name)
-	}
-	if _, perr := s.armSSHKeys(sshNames, received); perr != nil {
-		return nil, errors.New(perr.Message)
-	}
-
-	creds, _, exposedEnv, err := s.buildBoundCredentials(boundMap, nonSSH, received)
-	defer clearBoundCredentials(creds)
-	if err != nil {
-		clear(exposedEnv)
-		return nil, err
-	}
-	if err := s.armEgressCredentials(creds, fmt.Sprintf("routes=%d", len(creds))); err != nil {
-		clear(exposedEnv)
-		return nil, err
-	}
-	return exposedEnv, nil
-}
-
 func (s *Supervisor) armEgressCredentials(creds []egress.BoundCredential, auditDetail string) error {
 	if len(creds) == 0 {
 		return nil

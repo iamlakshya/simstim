@@ -33,17 +33,9 @@ func (s *Supervisor) secretsBeforeStart(restored bool) (secretEnv, notes []strin
 		return nil, notes
 	}
 	s.rememberSecretMap(received)
-	exposedEnv, err := s.splitAndArmSecrets(want, received)
+	exposedEnv, missing, err := s.splitAndArmSecrets(want, received)
 	if err != nil {
 		s.log.Error("arm bound secrets failed", "err", err)
-		boundMap := s.boundSecretMap()
-		sshSet := s.sshKeySet()
-		var missing []string
-		for _, k := range want {
-			if _, ok := boundMap[k]; ok || sshSet[k] {
-				missing = append(missing, k)
-			}
-		}
 		if len(missing) > 0 {
 			s.setMissingSecrets(missing)
 			notes = append(notes, host.MissingSecretsNote(missing, restored))
@@ -101,7 +93,7 @@ func (s *Supervisor) readSecrets(conn net.Conn, want []string, deadline time.Tim
 		return nil, err
 	}
 	if !s.fullPeer(conn) {
-		s.serveLimited(conn, r, w)
+		s.refuseLimitedOnce(conn, r, w, dl)
 		return nil, errors.New(host.ErrInside().Message)
 	}
 	f, err := proto.Read(r)
@@ -133,4 +125,70 @@ func (s *Supervisor) readSecrets(conn net.Conn, want []string, deadline time.Tim
 	}
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"ok":true}`)})
 	return vals, nil
+}
+
+// splitAndArmSecrets separates SSH keys (held in supervisor memory by
+// s.sshAgent), bound HTTP secrets (sent only to the egress process in memory),
+// and explicitly exposed secrets (passed to the guest holder's env).
+// Every bound secret and raw SSH key copy is cleared before returning.
+// On error, missing lists every requested secret name that was not delivered.
+func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.Secret) (exposedEnv, missing []string, err error) {
+	defer clear(received)
+	sshSet := s.sshKeySet()
+	boundMap := s.boundSecretMap()
+	clsKey := s.classifierKeyName()
+	delivered := make(map[string]bool, len(want))
+	missingFrom := func() []string {
+		var out []string
+		for _, k := range want {
+			if !delivered[k] {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+
+	armedJudge, jerr := s.armClassifierJudgeKey(received)
+	if jerr != nil {
+		return nil, missingFrom(), jerr
+	}
+	var sshNames []string
+	nonSSH := make([]string, 0, len(want))
+	for _, name := range want {
+		if sshSet[name] {
+			if _, ok := received[name]; ok {
+				sshNames = append(sshNames, name)
+			}
+			continue
+		}
+		// A classifier-only key stays strictly in egress memory unless it is
+		// also bound to a gateway route or explicitly exposed.
+		if clsKey != "" && name == clsKey {
+			if _, isBound := boundMap[name]; !isBound && !s.isExposedSecret(name) {
+				if armedJudge == name {
+					delivered[name] = true
+				}
+				continue
+			}
+		}
+		nonSSH = append(nonSSH, name)
+	}
+	if _, perr := s.armSSHKeys(sshNames, received); perr != nil {
+		return nil, missingFrom(), errors.New(perr.Message)
+	}
+	for _, name := range sshNames {
+		delivered[name] = true
+	}
+
+	creds, _, exposedEnv, err := s.buildBoundCredentials(boundMap, nonSSH, received)
+	defer clearBoundCredentials(creds)
+	if err != nil {
+		clear(exposedEnv)
+		return nil, missingFrom(), err
+	}
+	if err := s.armEgressCredentials(creds, fmt.Sprintf("routes=%d", len(creds))); err != nil {
+		clear(exposedEnv)
+		return nil, missingFrom(), err
+	}
+	return exposedEnv, nil, nil
 }

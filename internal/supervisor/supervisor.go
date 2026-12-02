@@ -94,9 +94,12 @@ type Supervisor struct {
 	wallNoneSet          bool
 	wallNone             bool
 	helloTimeoutOverride time.Duration
+	idleTimeoutOverride  time.Duration
+	writeTimeoutOverride time.Duration
 	spawnTimeoutOverride time.Duration
 	sbExitWaitOverride   time.Duration
 	maxConnsOverride     int
+	maxLimitedOverride   int
 	log                  *slog.Logger
 	audit                *auditLog
 	ln                   net.Listener
@@ -170,9 +173,10 @@ type Supervisor struct {
 	everAttached    atomic.Bool
 	idlePauseBusy   atomic.Bool
 
-	wg     sync.WaitGroup
-	connMu sync.Mutex
-	conns  map[net.Conn]struct{}
+	wg           sync.WaitGroup
+	connMu       sync.Mutex
+	conns        map[net.Conn]struct{}
+	limitedConns int
 
 	portMu         sync.Mutex
 	portGrants     map[int]*portGrant
