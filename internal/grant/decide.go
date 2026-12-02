@@ -77,13 +77,14 @@ func decideNet(p *api.Policy, target, agentKind string, now time.Time, addrs *Ad
 		}
 	}
 	opts := NetEvalOptions{
-		Host:   cand.Host,
-		Port:   cand.Port,
-		Target: cand.Canonical,
-		Method: cand.Method,
-		Path:   cand.Path,
-		Now:    now,
-		Addrs:  addrs,
+		Host:     cand.Host,
+		Port:     cand.Port,
+		Target:   cand.Canonical,
+		Method:   cand.Method,
+		Path:     cand.Path,
+		Now:      now,
+		Addrs:    addrs,
+		PeekOnce: true,
 	}
 	if cand.IsIP {
 		opts.Prefix = cand.Prefix
@@ -117,7 +118,7 @@ func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) (N
 	if err != nil {
 		return NetPolicy{}, err
 	}
-	allows, err := compilePolicyNetRules(p.Rules, "allow", false, now)
+	allows, once, err := compilePolicyAllowRules(p.Rules, now)
 	if err != nil {
 		return NetPolicy{}, err
 	}
@@ -133,6 +134,7 @@ func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) (N
 		Locks:         locks,
 		Denies:        denies,
 		Allows:        allows,
+		Once:          once,
 		AgentRules:    compileAgentNetRules(agentKind),
 		PresetRules:   presetMap[preset],
 		PushHosts:     pushHosts,
@@ -143,39 +145,73 @@ func buildNetPolicyFromMerged(p *api.Policy, agentKind string, now time.Time) (N
 func compilePolicyNetRules(rules []api.Rule, wantAction string, isDeny bool, now time.Time) ([]NetRule, error) {
 	out := make([]NetRule, 0, len(rules))
 	for _, r := range rules {
-		if r.Door != string(api.DoorNet) {
-			continue
-		}
-		if wantAction != "" && r.Action != wantAction {
-			continue
-		}
-		if !now.IsZero() && r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
-			continue
-		}
-		nr, err := ParseNetRule(r.Target, isDeny)
+		nr, ok, err := compileSinglePolicyNetRule(r, wantAction, isDeny, now)
 		if err != nil {
-			if isDeny {
-				return nil, fmt.Errorf("invalid deny/lock rule %q: %w", r.Target, err)
-			}
+			return nil, err
+		}
+		if ok {
+			out = append(out, nr)
+		}
+	}
+	sortNetRulesNarrowestFirst(out)
+	return out, nil
+}
+
+func compilePolicyAllowRules(rules []api.Rule, now time.Time) (allows, once []NetRule, err error) {
+	for _, r := range rules {
+		nr, ok, cerr := compileSinglePolicyNetRule(r, "allow", false, now)
+		if cerr != nil {
+			return nil, nil, cerr
+		}
+		if !ok {
 			continue
 		}
-		nr.ID = r.ID
-		nr.LayerRank = LayerOrder(r.Layer)
-		if wantAction == "" {
-			nr.Layer = "lock:" + LayerLabel(r.Layer, r.LayerName)
+		if r.Once {
+			once = append(once, nr)
 		} else {
-			nr.Layer = LayerLabel(r.Layer, r.LayerName)
+			allows = append(allows, nr)
 		}
-		if r.ExpiresAt != nil {
-			nr.ExpiresAt = *r.ExpiresAt
-		}
-		out = append(out, nr)
 	}
+	sortNetRulesNarrowestFirst(allows)
+	sortNetRulesNarrowestFirst(once)
+	return allows, once, nil
+}
+
+func compileSinglePolicyNetRule(r api.Rule, wantAction string, isDeny bool, now time.Time) (NetRule, bool, error) {
+	if r.Door != string(api.DoorNet) {
+		return NetRule{}, false, nil
+	}
+	if wantAction != "" && r.Action != wantAction {
+		return NetRule{}, false, nil
+	}
+	if !now.IsZero() && r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+		return NetRule{}, false, nil
+	}
+	nr, err := ParseNetRule(r.Target, isDeny)
+	if err != nil {
+		if isDeny {
+			return NetRule{}, false, fmt.Errorf("invalid deny/lock rule %q: %w", r.Target, err)
+		}
+		return NetRule{}, false, nil
+	}
+	nr.ID = r.ID
+	nr.LayerRank = LayerOrder(r.Layer)
+	if wantAction == "" {
+		nr.Layer = "lock:" + LayerLabel(r.Layer, r.LayerName)
+	} else {
+		nr.Layer = LayerLabel(r.Layer, r.LayerName)
+	}
+	if r.ExpiresAt != nil {
+		nr.ExpiresAt = *r.ExpiresAt
+	}
+	return nr, true, nil
+}
+
+func sortNetRulesNarrowestFirst(rules []NetRule) {
 	// Prefer narrowest layer first when multiple rules match (spec 8.2).
-	slices.SortStableFunc(out, func(a, b NetRule) int {
+	slices.SortStableFunc(rules, func(a, b NetRule) int {
 		return b.LayerRank - a.LayerRank
 	})
-	return out, nil
 }
 
 func compileAgentNetRules(agentKind string) []NetRule {

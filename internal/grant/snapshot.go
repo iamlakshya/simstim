@@ -25,7 +25,7 @@ func PolicyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
 	}
 	hasLocks := len(pol.Locks) > 0
 	for _, r := range snap.Rules {
-		if strings.HasPrefix(r.Layer, "lock") {
+		if r.Layer == "lock" || strings.HasPrefix(r.Layer, "lock:") {
 			if hasLocks {
 				continue
 			}
@@ -63,5 +63,6 @@ func PolicyFromSnapshot(snap api.PolicySnapshot) *api.Policy {
 			Tools:     slices.Clone(r.Tools),
 		})
 	}
+	rebuildMergedNetworkLists(pol)
 	return pol
 }

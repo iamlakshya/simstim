@@ -349,14 +349,30 @@ func (m *layerMerger) mergeNetwork(nw *api.LayerNetwork) error {
 		m.p.ValueSources["network.model_budget"] = m.origin
 	}
 	if len(nw.ModelTools) > 0 {
-		if m.p.Network.ModelTools == nil {
-			m.p.Network.ModelTools = make(map[string][]string, len(nw.ModelTools))
-		}
-		for host, tools := range nw.ModelTools {
-			m.p.Network.ModelTools[host] = mergeAdditiveList(m.p.Network.ModelTools[host], tools)
-		}
+		m.p.Network.ModelTools = mergeModelTools(m.p.Network.ModelTools, nw.ModelTools)
 	}
 	return nil
+}
+
+func mergeModelTools(dst, add map[string][]string) map[string][]string {
+	if len(add) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string][]string, len(add))
+	}
+	for host, tools := range add {
+		merged := mergeAdditiveList(dst[host], tools)
+		if len(merged) == 0 {
+			delete(dst, host)
+			continue
+		}
+		dst[host] = merged
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+	return dst
 }
 
 func (m *layerMerger) mergeClassifier(cl *api.LayerClassifier) error {

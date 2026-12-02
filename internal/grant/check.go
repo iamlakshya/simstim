@@ -151,22 +151,10 @@ func CheckTarget(raw string, opts CheckOptions) (string, *CheckError) {
 		return "", &CheckError{
 			Code: code,
 			Msg:  te.Message,
-			Hint: strings.TrimSuffix(te.Hint, "."),
+			Hint: te.Hint,
 		}
 	}
 	return parsed.Canonical, nil
-}
-
-// isPrivateTarget reports whether target is an IP literal or CIDR range
-// overlapping any refused or private LAN range of isolation spec 7.2. The
-// grant gate allows explicit private LAN grants on trusted hosts only, so
-// CheckTarget and CheckHost do not refuse them directly (isolation spec 5.5).
-func isPrivateTarget(target string) bool {
-	parsed, te := parseNetTarget(target, parseTargetOptions{isDeny: true, allowIDN: true})
-	if te != nil || parsed.Kind != NetRulePrefix {
-		return false
-	}
-	return isPrivatePrefix(parsed.Prefix)
 }
 
 // IsSharedSuffix reports whether domain is itself a public or private shared

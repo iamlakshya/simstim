@@ -120,25 +120,14 @@ func applyLockdownLayer(p *api.Policy, allRules *[]api.Rule) {
 	}
 	*allRules = kept
 
-	// Rebuild ModelTools without session-layer tool grants so session allows are paused.
-	if len(p.Network.ModelTools) > 0 {
-		rebuilt := map[string][]string{}
-		for _, l := range p.Layers {
-			if l.Kind == api.LayerSession || l.Kind == api.LayerLockdown || l.Network == nil {
-				continue
-			}
-			for host, tools := range l.Network.ModelTools {
-				for _, t := range tools {
-					if !slices.Contains(rebuilt[host], t) {
-						rebuilt[host] = append(rebuilt[host], t)
-					}
-				}
-			}
+	// Rebuild ModelTools without session-layer grants using the same layer
+	// eligibility and additive merge rules as normal merging.
+	var rebuilt map[string][]string
+	for _, l := range p.Layers {
+		if l.Kind == api.LayerSession || l.Kind == api.LayerLockdown || l.Kind == api.LayerRepoFile || l.Network == nil {
+			continue
 		}
-		if len(rebuilt) == 0 {
-			p.Network.ModelTools = nil
-		} else {
-			p.Network.ModelTools = rebuilt
-		}
+		rebuilt = mergeModelTools(rebuilt, l.Network.ModelTools)
 	}
+	p.Network.ModelTools = rebuilt
 }

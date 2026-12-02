@@ -94,8 +94,9 @@ func PresetNetRules() (map[string][]NetRule, error) {
 // DefaultGatewayHosts returns the normalized set of model API hosts served
 // only through the model gateway (decisions 0057 and 0060).
 func DefaultGatewayHosts() (map[string]struct{}, error) {
-	out := make(map[string]struct{}, len(agents.ModelHosts()))
-	for _, h := range agents.ModelHosts() {
+	hosts := agents.ModelHosts()
+	out := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
 		norm, err := NormalizeNetHost(h)
 		if err != nil {
 			return nil, fmt.Errorf("grant: model host %q: %w", h, err)

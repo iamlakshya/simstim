@@ -110,3 +110,162 @@ func TestMergeRejectsInvalidAllowRuleWithoutLocks(t *testing.T) {
 		}
 	}
 }
+
+func TestLockdownModelToolsSkipsRepoFileAndAppliesRemovals(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	pol, err := Merge([]api.Layer{
+		{
+			Kind: api.LayerAll,
+			Network: &api.LayerNetwork{
+				ModelTools: map[string][]string{
+					"api.anthropic.com": {"files", "web_search"},
+					"api.openai.com":    {"web_search"},
+				},
+			},
+		},
+		{
+			Kind: api.LayerRepoFile,
+			Network: &api.LayerNetwork{
+				ModelTools: map[string][]string{
+					"api.anthropic.com": {"code_execution"},
+					"untrusted.example": {"files"},
+				},
+			},
+		},
+		{
+			Kind: api.LayerProfile,
+			Name: "tight",
+			Network: &api.LayerNetwork{
+				ModelTools: map[string][]string{
+					"api.anthropic.com": {"!files"},
+					"api.openai.com":    {"!web_search"},
+				},
+			},
+		},
+		{
+			Kind: api.LayerSession,
+			Network: &api.LayerNetwork{
+				ModelTools: map[string][]string{
+					"api.anthropic.com": {"web_fetch"},
+				},
+			},
+		},
+		LockdownLayer(),
+	}, MergeOptions{Now: now})
+	if err != nil {
+		t.Fatalf("Merge with lockdown: %v", err)
+	}
+	if got := pol.Network.ModelTools["api.anthropic.com"]; !slices.Equal(got, []string{"web_search"}) {
+		t.Fatalf("ModelTools[api.anthropic.com] = %v, want [web_search]", got)
+	}
+	if _, ok := pol.Network.ModelTools["api.openai.com"]; ok {
+		t.Fatalf("ModelTools[api.openai.com] should be deleted after !web_search, got %v", pol.Network.ModelTools["api.openai.com"])
+	}
+	if _, ok := pol.Network.ModelTools["untrusted.example"]; ok {
+		t.Fatalf("ModelTools leaked repo_file host untrusted.example: %+v", pol.Network.ModelTools)
+	}
+}
+
+func TestPolicyFromSnapshotLockdownLayerAndPushRebuild(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	pol := PolicyFromSnapshot(api.PolicySnapshot{
+		Preset:  "locked",
+		Unknown: "deny",
+		Rules: []api.PolicyRule{
+			{ID: "g111111", Action: "deny", Door: string(api.DoorNet), Target: "blocked.example.com", Layer: "lockdown"},
+			{ID: "g222222", Action: "allow", Door: string(api.DoorPush), Target: "github.com/acme/repo", Layer: "all"},
+			{ID: "g333333", Action: "allow", Door: string(api.DoorNet), Target: "api.example.com", Layer: "all"},
+			{ID: "g444444", Action: "deny", Door: string(api.DoorNet), Target: "evil.example.com", Layer: "lock:all"},
+		},
+	})
+	if len(pol.Locks) != 1 || pol.Locks[0].Target != "evil.example.com" || pol.Locks[0].Layer != api.LayerAll {
+		t.Fatalf("pol.Locks = %+v, want only lock:all evil.example.com", pol.Locks)
+	}
+	var foundLockdown bool
+	for _, r := range pol.Rules {
+		if r.Target == "blocked.example.com" && r.Layer == api.LayerLockdown {
+			foundLockdown = true
+		}
+	}
+	if !foundLockdown {
+		t.Fatalf("lockdown rule missing or misclassified in pol.Rules: %+v", pol.Rules)
+	}
+	if !slices.Equal(pol.Network.Push, []string{"github.com/acme/repo"}) {
+		t.Fatalf("pol.Network.Push = %v, want [github.com/acme/repo]", pol.Network.Push)
+	}
+	if !slices.Equal(pol.Network.Allow, []string{"api.example.com"}) {
+		t.Fatalf("pol.Network.Allow = %v, want [api.example.com]", pol.Network.Allow)
+	}
+	if !slices.Equal(pol.Network.Deny, []string{"blocked.example.com"}) {
+		t.Fatalf("pol.Network.Deny = %v, want [blocked.example.com]", pol.Network.Deny)
+	}
+	dec := Decide(pol, string(api.DoorNet), "github.com:443", "", now)
+	if dec.Action != "allow" {
+		t.Fatalf("Decide(github.com:443 via push) = %+v, want allow", dec)
+	}
+}
+
+func TestDecideEvaluatesOnceRulesWithPeekOncePrecedence(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	pol, err := Merge([]api.Layer{
+		{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Preset: "balanced"},
+			Network: &api.LayerNetwork{Unknown: "deny"},
+		},
+		{
+			Kind: api.LayerSession,
+			Rules: []api.Rule{
+				{Action: "allow", Door: string(api.DoorNet), Target: "once-only.example.com", Once: true},
+				{Action: "allow", Door: string(api.DoorNet), Target: "proxy.golang.org", Once: true},
+			},
+		},
+	}, MergeOptions{Now: now})
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+
+	// Destination covered only by --once must report "allowed once".
+	onceDec := Decide(pol, string(api.DoorNet), "once-only.example.com", "", now)
+	if onceDec.Action != "allow" || onceDec.Reason != "allowed once" {
+		t.Fatalf("Decide(once-only.example.com) = %+v, want allow with reason 'allowed once'", onceDec)
+	}
+
+	// Destination already covered by preset balanced must win via preset before --once.
+	presetDec := Decide(pol, string(api.DoorNet), "proxy.golang.org", "", now)
+	if presetDec.Action != "allow" || presetDec.Reason == "allowed once" {
+		t.Fatalf("Decide(proxy.golang.org) = %+v, want preset allow ahead of --once", presetDec)
+	}
+}
+
+func TestDiffNextStartChangesDefaultImageConsistency(t *testing.T) {
+	prevCustom := &api.Policy{Sandbox: api.LayerSandbox{Image: "ghcr.io/acme/dev:1"}}
+	prevEmpty := &api.Policy{}
+	nextDefault := &api.Policy{Sandbox: api.LayerSandbox{Image: "default"}}
+
+	// Custom -> default must be reported in both manifest and fallback branches.
+	manifestChanges := DiffNextStartChanges(prevCustom, nextDefault, RunningWallState{
+		Wall:         "microvm",
+		Image:        "ghcr.io/acme/dev:1",
+		FromManifest: true,
+	})
+	fallbackChanges := DiffNextStartChanges(prevCustom, nextDefault, RunningWallState{
+		Wall:         "microvm",
+		FromManifest: false,
+	})
+	want := []NextStartChange{{Field: "sandbox.image", OldValue: "ghcr.io/acme/dev:1", NewValue: "default"}}
+	if !slices.Equal(manifestChanges, want) {
+		t.Fatalf("manifest custom->default = %+v, want %+v", manifestChanges, want)
+	}
+	if !slices.Equal(fallbackChanges, want) {
+		t.Fatalf("fallback custom->default = %+v, want %+v", fallbackChanges, want)
+	}
+
+	// Empty (implicit default) -> explicit "default" must report no change in either branch.
+	if got := DiffNextStartChanges(prevEmpty, nextDefault, RunningWallState{Wall: "microvm", FromManifest: true}); len(got) != 0 {
+		t.Fatalf("manifest empty->default = %+v, want none", got)
+	}
+	if got := DiffNextStartChanges(prevEmpty, nextDefault, RunningWallState{Wall: "microvm", FromManifest: false}); len(got) != 0 {
+		t.Fatalf("fallback empty->default = %+v, want none", got)
+	}
+}

@@ -3,6 +3,7 @@ package grant
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -48,9 +49,7 @@ func diffNextStartRuntime(prevPol, nextPol *api.Policy, running RunningWallState
 		out = append(out, NextStartChange{Field: "sandbox.wall", OldValue: running.Wall, NewValue: nextPol.Sandbox.Wall})
 	}
 	if running.FromManifest {
-		if nextPol.Sandbox.Image != "" && nextPol.Sandbox.Image != "default" && nextPol.Sandbox.Image != running.Image {
-			out = append(out, NextStartChange{Field: "sandbox.image", OldValue: running.Image, NewValue: nextPol.Sandbox.Image})
-		}
+		out = appendImageChange(out, running.Image, nextPol.Sandbox.Image)
 		if nextPol.Sandbox.System != "" && running.System != "" && nextPol.Sandbox.System != running.System {
 			out = append(out, NextStartChange{Field: "sandbox.system", OldValue: running.System, NewValue: nextPol.Sandbox.System})
 		}
@@ -62,10 +61,31 @@ func diffNextStartRuntime(prevPol, nextPol *api.Policy, running RunningWallState
 	if prevPol == nil {
 		return out
 	}
-	out = appendStringChange(out, "sandbox.image", prevPol.Sandbox.Image, nextPol.Sandbox.Image)
+	out = appendImageChange(out, prevPol.Sandbox.Image, nextPol.Sandbox.Image)
 	out = appendStringChange(out, "sandbox.system", prevPol.Sandbox.System, nextPol.Sandbox.System)
 	out = appendStringChange(out, "sandbox.package_managers", prevPol.Sandbox.PackageManagers, nextPol.Sandbox.PackageManagers)
 	return out
+}
+
+func appendImageChange(out []NextStartChange, prevRaw, nextRaw string) []NextStartChange {
+	nextTrim := strings.TrimSpace(nextRaw)
+	if nextTrim == "" {
+		return out
+	}
+	prev := normalizeNextStartImage(prevRaw)
+	next := normalizeNextStartImage(nextTrim)
+	if next == prev {
+		return out
+	}
+	return append(out, NextStartChange{Field: "sandbox.image", OldValue: prev, NewValue: next})
+}
+
+func normalizeNextStartImage(ref string) string {
+	r := strings.TrimSpace(ref)
+	if r == "" || r == "default" {
+		return "default"
+	}
+	return r
 }
 
 func diffNextStartSandboxFields(prev, next api.LayerSandbox) []NextStartChange {

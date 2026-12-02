@@ -13,8 +13,8 @@ func TestCheckTargetWildcardAndIDN(t *testing.T) {
 		if err == nil || err.Code != CodeWildcard {
 			t.Errorf("CheckTarget(%q) = %v, want %s", target, err, CodeWildcard)
 		}
-		if err != nil && !strings.Contains(err.Error(), "Try: ") {
-			t.Errorf("CheckTarget(%q) missing Try: hint: %v", target, err)
+		if err != nil && (!strings.Contains(err.Error(), "Try: ") || !strings.HasSuffix(err.Hint, ".")) {
+			t.Errorf("CheckTarget(%q) missing Try: hint or trailing full stop: %v", target, err)
 		}
 	}
 
@@ -151,8 +151,9 @@ func TestPrivateTargetRanges(t *testing.T) {
 		"GET " + ip4(10, 0, 0, 5) + "/health",
 	}
 	for _, target := range priv {
-		if !isPrivateTarget(target) {
-			t.Errorf("isPrivateTarget(%q) = false, want true", target)
+		res, err := CheckHost(target, true, true)
+		if err != nil || !res.Private {
+			t.Errorf("CheckHost(%q, true, true) = (%+v, %v), want Private=true", target, res, err)
 		}
 	}
 
@@ -162,11 +163,14 @@ func TestPrivateTargetRanges(t *testing.T) {
 		"2606:2800:220:1:248:1893:25c8:1946",
 		"api.example.com",
 		"GET api.example.com/v1/*",
-		"",
 	}
 	for _, target := range pub {
-		if isPrivateTarget(target) {
-			t.Errorf("isPrivateTarget(%q) = true, want false", target)
+		res, err := CheckHost(target, true, true)
+		if err != nil || res.Private {
+			t.Errorf("CheckHost(%q, true, true) = (%+v, %v), want Private=false", target, res, err)
 		}
+	}
+	if res, err := CheckHost("", true, true); err == nil || res.Private {
+		t.Errorf("CheckHost(\"\", true, true) = (%+v, %v), want error and Private=false", res, err)
 	}
 }
