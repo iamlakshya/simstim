@@ -28,6 +28,7 @@ type slotMicroVMSandbox struct {
 	kernelPath     string
 	vmmVerify      *supply.VerifiedSpec
 	kernelVerify   *supply.VerifiedSpec
+	openVerified   func(path string, spec supply.VerifiedSpec) (*supply.VerifiedFile, error)
 	tools          microvm.DiskVerity
 	rootfs         *microvm.DiskVerity
 	agentsPath     string
@@ -128,9 +129,13 @@ func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("slot microvm %s requires a pinned agents disk. Try: prepare the host runtime and retry", s.id)
 	}
 
+	openVerified := s.openVerified
+	if openVerified == nil {
+		openVerified = supply.OpenVerified
+	}
 	hashOne := func(label, p string, verify *supply.VerifiedSpec) (string, error) {
 		if verify != nil {
-			vf, err := supply.OpenVerified(p, *verify)
+			vf, err := openVerified(p, *verify)
 			if err != nil {
 				return "", fmt.Errorf("verify %s for slot store: %w", label, err)
 			}
