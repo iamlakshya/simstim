@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -34,6 +35,10 @@ type eventSideEffects struct {
 	watchEvents []api.WatchEvent
 }
 
+func (fx *eventSideEffects) empty() bool {
+	return fx == nil || (len(fx.setupWrites) == 0 && len(fx.closeLogs) == 0 && len(fx.watchEvents) == 0)
+}
+
 func (fx *eventSideEffects) recordWatch(ev api.WatchEvent) {
 	if fx != nil {
 		fx.watchEvents = append(fx.watchEvents, ev)
@@ -46,7 +51,47 @@ func (fx *eventSideEffects) closeSetupLog(sess *sandboxSession) {
 	}
 }
 
+// enqueueEventSideEffectsLocked appends fx to s.fxQueue while s.mu is still
+// held so concurrent callers always drain setup-log and watch side effects in
+// exact mutex-acquisition FIFO order.
+func (s *Supervisor) enqueueEventSideEffectsLocked(fx *eventSideEffects) {
+	if fx == nil || fx.empty() {
+		return
+	}
+	s.fxQueue = append(s.fxQueue, *fx)
+	*fx = eventSideEffects{}
+}
+
+// drainEventSideEffects runs all queued side-effect batches in strict FIFO
+// order under s.fxMu (outside s.mu).
+func (s *Supervisor) drainEventSideEffects() {
+	s.fxMu.Lock()
+	defer s.fxMu.Unlock()
+	for {
+		s.mu.Lock()
+		if len(s.fxQueue) == 0 {
+			s.mu.Unlock()
+			return
+		}
+		batch := s.fxQueue
+		s.fxQueue = nil
+		s.mu.Unlock()
+		for i := range batch {
+			s.execEventSideEffects(&batch[i])
+		}
+	}
+}
+
 func (s *Supervisor) runEventSideEffects(fx *eventSideEffects) {
+	if fx != nil && !fx.empty() {
+		s.mu.Lock()
+		s.enqueueEventSideEffectsLocked(fx)
+		s.mu.Unlock()
+	}
+	s.drainEventSideEffects()
+}
+
+func (s *Supervisor) execEventSideEffects(fx *eventSideEffects) {
 	if fx == nil {
 		return
 	}
@@ -65,28 +110,54 @@ func (s *Supervisor) writeSetupLog(sess *sandboxSession, data []byte) {
 	if sess == nil || len(data) == 0 {
 		return
 	}
+	writeFailed := false
 	sess.setupLogMu.Lock()
-	defer sess.setupLogMu.Unlock()
-	if sess.setupLogClosed {
-		return
-	}
-	if sess.setupLog == nil {
-		if err := paths.EnsurePrivateDir(paths.SessionDir(sess.id)); err != nil {
-			if s.log != nil {
-				s.log.Warn("setup log dir failed", "session", sess.id, "err", err)
+	if !sess.setupLogClosed {
+		if err := s.ensureSetupLogOpenLocked(sess); err != nil {
+			writeFailed = true
+		} else {
+			n, err := sess.setupLog.Write(data)
+			if err == nil && n < len(data) {
+				err = io.ErrShortWrite
 			}
-			return
-		}
-		lf, err := host.OpenRotatingLog(paths.SetupLog(sess.id))
-		if err != nil {
-			if s.log != nil {
-				s.log.Warn("setup log open failed", "session", sess.id, "err", err)
+			if err != nil {
+				if s.log != nil {
+					s.log.Warn("setup log write failed; log incomplete", "session", sess.id, "err", err)
+				}
+				_ = sess.setupLog.Close()
+				sess.setupLog = nil
+				sess.setupLogClosed = true
+				writeFailed = true
 			}
-			return
 		}
-		sess.setupLog = lf
 	}
-	_, _ = sess.setupLog.Write(data)
+	sess.setupLogMu.Unlock()
+	if writeFailed {
+		s.mu.Lock()
+		sess.setupLogTruncated = true
+		s.mu.Unlock()
+	}
+}
+
+func (s *Supervisor) ensureSetupLogOpenLocked(sess *sandboxSession) error {
+	if sess.setupLog != nil {
+		return nil
+	}
+	if err := paths.EnsurePrivateDir(paths.SessionDir(sess.id)); err != nil {
+		if s.log != nil {
+			s.log.Warn("setup log dir failed; log incomplete", "session", sess.id, "err", err)
+		}
+		return err
+	}
+	lf, err := host.OpenRotatingLog(paths.SetupLog(sess.id))
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("setup log open failed; log incomplete", "session", sess.id, "err", err)
+		}
+		return err
+	}
+	sess.setupLog = lf
+	return nil
 }
 
 // allowCtlEventFrame applies s.limiter to ordinary guest events while giving

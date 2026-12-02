@@ -306,8 +306,9 @@ func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifes
 		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
 	savedCopy := snapshotManifest(pending.m)
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 	return savedCopy, true
 }
 

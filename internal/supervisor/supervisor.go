@@ -132,6 +132,7 @@ type Supervisor struct {
 	starting             bool
 	guestCtlPorts        bool
 	earlyEvents          []guest.Event
+	fxQueue              []eventSideEffects
 	setupOutputEvents    int
 	lifecycleExemptCount int
 	secretRules          []redact.Rule
@@ -153,6 +154,7 @@ type Supervisor struct {
 	holdRev              uint64
 
 	saveMu          sync.Mutex
+	fxMu            sync.Mutex
 	saveImageMu     sync.Mutex
 	saveActive      int
 	saveClosing     bool

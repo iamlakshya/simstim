@@ -102,8 +102,9 @@ func (s *Supervisor) step() {
 		sess.dirty = false
 		childIDs = append(childIDs, id)
 	}
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 	if !ended && dir != "" {
 		s.res.Record(s.id, dir, sample.Current, now)
 	}
@@ -171,9 +172,10 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 		return
 	}
 	savePrimary, saveChildID, foreign := s.applyGuestEventLocked(ev, now, nowUTC, &fx)
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
 
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 	if foreign && s.log != nil {
 		s.log.Warn("dropped ctl event for foreign session", "event", ev.Type, "session", ev.Session)
 		return

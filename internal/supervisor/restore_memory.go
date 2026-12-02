@@ -277,9 +277,10 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 	for _, ev := range queued {
 		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
 	closePreparedChildren(duplicates)
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 
 	for _, child := range registered {
 		if err := s.saveChild(child.id); err != nil && s.log != nil {

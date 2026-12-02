@@ -81,6 +81,7 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	for _, ev := range queued {
 		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 }
