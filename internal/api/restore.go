@@ -1,6 +1,11 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
+
+const defaultRestoreFailedHint = "Check host health with doctor, or inspect the session logs."
 
 // RestoreResult is one session that restore looked at.
 type RestoreResult struct {
@@ -22,7 +27,11 @@ func (r RestoreResult) Text() string {
 	action := CleanText(r.Action, 64)
 	why := CleanText(r.Why, 512)
 	s := fmt.Sprintf("%-10s %-20s %-9s %s\n", id, name, action, why)
-	if hint := CleanText(r.Hint, 512); hint != "" {
+	hint := CleanText(r.Hint, 512)
+	if hint == "" && strings.EqualFold(strings.TrimSpace(action), "failed") {
+		hint = defaultRestoreFailedHint
+	}
+	if hint != "" {
 		s += "    Try: " + hint + "\n"
 	}
 	return s

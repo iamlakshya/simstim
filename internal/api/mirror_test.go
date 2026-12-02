@@ -270,3 +270,17 @@ func TestParseMirrorPrivateAndCleanLeftOnLaptop(t *testing.T) {
 		t.Fatalf("CleanLeftOnLaptop cap = %d, want %d", len(capped), MaxLeftOnLaptop)
 	}
 }
+
+func TestValidateMirrorHomeFilesBoundsCleanDirs(t *testing.T) {
+	okDirs := make([]string, MaxMirrorHomeCleanDirs)
+	for i := range okDirs {
+		okDirs[i] = fmt.Sprintf(".claude/dir-%03d", i)
+	}
+	if err := ValidateMirrorHomeFiles(nil, okDirs); err != nil {
+		t.Fatalf("ValidateMirrorHomeFiles(MaxMirrorHomeCleanDirs) unexpected err: %v", err)
+	}
+	tooMany := append(slices.Clone(okDirs), ".claude/dir-overflow")
+	if err := ValidateMirrorHomeFiles(nil, tooMany); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("ValidateMirrorHomeFiles(MaxMirrorHomeCleanDirs+1) = %v, want error with Try: hint", err)
+	}
+}

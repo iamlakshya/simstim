@@ -58,6 +58,31 @@ func TestParseSessionLogLine(t *testing.T) {
 		}
 	})
 
+	t.Run("json log preserves 64-bit integers", func(t *testing.T) {
+		raw := `{"time":"2026-11-29T10:00:01Z","level":"INFO","msg":"hi","id":9007199254740993,"ns":1796167201123456789,"nested":{"big":9007199254740995},"arr":[9007199254740997]}`
+		e, _, ok := ParseSessionLogLine(LogSourceSetup, raw)
+		if !ok {
+			t.Fatal("expected ok=true")
+		}
+		if e.Fields["id"] != "9007199254740993" {
+			t.Errorf("id = %q, want 9007199254740993", e.Fields["id"])
+		}
+		if e.Fields["ns"] != "1796167201123456789" {
+			t.Errorf("ns = %q, want 1796167201123456789", e.Fields["ns"])
+		}
+		if e.Fields["nested"] != `{"big":9007199254740995}` {
+			t.Errorf("nested = %q, want {\"big\":9007199254740995}", e.Fields["nested"])
+		}
+		if e.Fields["arr"] != `[9007199254740997]` {
+			t.Errorf("arr = %q, want [9007199254740997]", e.Fields["arr"])
+		}
+		// Trailing non-JSON text must fall back to plain line rather than parsing as JSON.
+		plain, _, ok := ParseSessionLogLine(LogSourceSetup, `{"msg":"hi"} trailing`)
+		if !ok || len(plain.Fields) != 0 || plain.Message != `{"msg":"hi"} trailing` {
+			t.Errorf("trailing JSON line = %+v (ok=%v), want plain fallback", plain, ok)
+		}
+	})
+
 	t.Run("blank line ignored", func(t *testing.T) {
 		if _, _, ok := ParseSessionLogLine(LogSourceHolder, "   \r\n"); ok {
 			t.Fatal("expected blank line to return ok=false")

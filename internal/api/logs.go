@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"strconv"
@@ -97,8 +98,14 @@ func parseSlogTextLogLine(source, line string) (SessionLogEntry, time.Time, bool
 }
 
 func parseJSONSessionLogLine(source, line string) (SessionLogEntry, time.Time, bool) {
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.UseNumber()
 	var doc map[string]any
-	if err := json.Unmarshal([]byte(line), &doc); err != nil || len(doc) == 0 {
+	if err := dec.Decode(&doc); err != nil || len(doc) == 0 {
+		return SessionLogEntry{}, time.Time{}, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
 		return SessionLogEntry{}, time.Time{}, false
 	}
 	e := SessionLogEntry{Source: source}
@@ -229,6 +236,8 @@ func formatJSONLogField(v any) string {
 		return x
 	case bool:
 		return strconv.FormatBool(x)
+	case json.Number:
+		return x.String()
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	default:

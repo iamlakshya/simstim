@@ -90,6 +90,7 @@ const (
 // env, secrets and CA certificates.
 const (
 	MaxMirrorHomeFiles      = 256
+	MaxMirrorHomeCleanDirs  = 256
 	MaxMirrorHomeFileBytes  = 1 << 20 // 1 MiB per file
 	MaxMirrorHomeTotalBytes = 2 << 20 // 2 MiB total raw
 )
@@ -369,6 +370,9 @@ func ValidateMirrorHomeFiles(files []HomeFile, cleanDirs []string) error {
 		if total > MaxMirrorHomeTotalBytes {
 			return hintError(fmt.Sprintf("mirrored settings total %d bytes, above the %d-byte limit", total, MaxMirrorHomeTotalBytes), "Keep agent settings folders small.")
 		}
+	}
+	if len(cleanDirs) > MaxMirrorHomeCleanDirs {
+		return hintError(fmt.Sprintf("mirrored settings list %d clean directories, above the %d-directory limit", len(cleanDirs), MaxMirrorHomeCleanDirs), "Keep fewer mirrored agent settings folders.")
 	}
 	for _, d := range cleanDirs {
 		if _, err := CheckMirrorHomeRelPath(d); err != nil {

@@ -17,6 +17,11 @@ func TestRestoreResultText(t *testing.T) {
 	if got := failed.Text(); got != want {
 		t.Errorf("Text() = %q, want %q", got, want)
 	}
+	failedNoHint := RestoreResult{ID: "abc12345", Name: "app", Action: "failed", Why: "systemd-run: exit status 1"}
+	gotNoHint := failedNoHint.Text()
+	if !strings.Contains(gotNoHint, "\n    Try: ") {
+		t.Errorf("failed RestoreResult without Hint omitted fallback Try: line: %q", gotNoHint)
+	}
 }
 
 func TestRestoreResultTextCleansControlsAndRIS(t *testing.T) {
