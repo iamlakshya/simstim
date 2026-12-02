@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -375,33 +374,6 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	go func() { sbExit <- s.sb.Wait() }()
 
 	return s.waitEnd(sig, sbExit)
-}
-
-func (s *Supervisor) listen() error {
-	sock := paths.Socket(s.id)
-	for _, dir := range []string{filepath.Dir(filepath.Dir(sock)), filepath.Dir(sock)} {
-		if err := paths.EnsurePrivateDir(dir); err != nil {
-			return err
-		}
-	}
-	ln, err := host.ListenPrivate(sock, "the session's socket")
-	if err != nil {
-		return err
-	}
-	s.ln = ln
-	s.peerCheck = host.InOwnUnit(s.id)
-	s.log.Info("session socket open", "peer_check", s.peerCheck)
-	return nil
-}
-
-func (s *Supervisor) closeSocket() {
-	s.closeSockOnce.Do(func() {
-		if s.ln != nil {
-			_ = s.ln.Close()
-		}
-		_ = os.Remove(paths.Socket(s.id))
-		host.RemoveResourceStats(s.id)
-	})
 }
 
 func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -457,54 +456,5 @@ func (s *Supervisor) checkIdleStop(now time.Time) {
 		reason := "idle for " + after.String()
 		s.log.Info("stopping sandbox: idle_stop", "after", after.String())
 		s.requestStopKind(stopKindIdleStop, reason, true)
-	}
-}
-
-func (s *Supervisor) acceptLoop() {
-	defer close(s.acceptDone)
-	for {
-		conn, err := s.ln.Accept()
-		if err != nil {
-			return
-		}
-		if !s.trackConn(conn) {
-			continue
-		}
-		go func(c net.Conn) {
-			defer s.wg.Done()
-			defer s.untrackConn(c)
-			s.serveConn(c)
-		}(conn)
-	}
-}
-
-func (s *Supervisor) trackConn(c net.Conn) bool {
-	s.connMu.Lock()
-	if s.conns == nil || len(s.conns) >= s.maxConns() {
-		s.connMu.Unlock()
-		_ = c.Close()
-		return false
-	}
-	s.conns[c] = struct{}{}
-	// Add to wg under connMu so every Add strictly happens-before
-	// closeAllConns() (which sets conns=nil under connMu) and s.wg.Wait().
-	s.wg.Add(1)
-	s.connMu.Unlock()
-	return true
-}
-
-func (s *Supervisor) untrackConn(c net.Conn) {
-	s.connMu.Lock()
-	delete(s.conns, c)
-	s.connMu.Unlock()
-}
-
-func (s *Supervisor) closeAllConns() {
-	s.connMu.Lock()
-	conns := s.conns
-	s.conns = nil
-	s.connMu.Unlock()
-	for c := range conns {
-		_ = c.Close()
 	}
 }

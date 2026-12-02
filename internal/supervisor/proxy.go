@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -24,99 +23,7 @@ const (
 	// holder stream (spec 5.3). TOutput and TSnapshot carry raw terminal bytes
 	// up to proto.MaxFrame.
 	maxGuestControlFrame = 64 << 10
-	// sessionHelloTimeout bounds waiting for the client's THello handshake on
-	// the session socket so idle peers cannot pin goroutines or connection slots.
-	sessionHelloTimeout = 5 * time.Second
-	// sessionIdleReadTimeout bounds how long an authenticated post-hello peer
-	// may remain idle between ordinary RPC requests.
-	sessionIdleReadTimeout = 30 * time.Second
-	// sessionWriteTimeout bounds ordinary RPC response and pong writes so a
-	// non-reading client cannot pin a supervisor goroutine indefinitely.
-	sessionWriteTimeout = 10 * time.Second
-	// maxSupervisorConns caps concurrent accepted connections on primary and
-	// child session sockets.
-	maxSupervisorConns = 256
-	// maxLimitedConns caps concurrent rejected inside-session peers so they
-	// cannot exhaust maxSupervisorConns for trusted host clients.
-	maxLimitedConns = 16
-	// maxLimitedPings caps TPing frames answered for a limited peer within its
-	// single fixed deadline.
-	maxLimitedPings = 4
 )
-
-func (s *Supervisor) helloTimeout() time.Duration {
-	if s.helloTimeoutOverride > 0 {
-		return s.helloTimeoutOverride
-	}
-	return sessionHelloTimeout
-}
-
-func (s *Supervisor) idleTimeout() time.Duration {
-	if s.idleTimeoutOverride > 0 {
-		return s.idleTimeoutOverride
-	}
-	return sessionIdleReadTimeout
-}
-
-func (s *Supervisor) writeTimeout() time.Duration {
-	if s.writeTimeoutOverride > 0 {
-		return s.writeTimeoutOverride
-	}
-	return sessionWriteTimeout
-}
-
-func (s *Supervisor) maxConns() int {
-	if s.maxConnsOverride > 0 {
-		return s.maxConnsOverride
-	}
-	return maxSupervisorConns
-}
-
-func (s *Supervisor) maxLimited() int {
-	if s.maxLimitedOverride > 0 {
-		return s.maxLimitedOverride
-	}
-	return maxLimitedConns
-}
-
-func (s *Supervisor) acquireLimitedConn() bool {
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if s.limitedConns >= s.maxLimited() {
-		return false
-	}
-	s.limitedConns++
-	return true
-}
-
-func (s *Supervisor) releaseLimitedConn() {
-	s.connMu.Lock()
-	if s.limitedConns > 0 {
-		s.limitedConns--
-	}
-	s.connMu.Unlock()
-}
-
-type boundedConnWriter struct {
-	conn    net.Conn
-	timeout time.Duration
-	enabled atomic.Bool
-}
-
-func (bw *boundedConnWriter) disable() {
-	bw.enabled.Store(false)
-	if bw.conn != nil {
-		_ = bw.conn.SetWriteDeadline(time.Time{})
-	}
-}
-
-func (bw *boundedConnWriter) Write(p []byte) (int, error) {
-	if bw.enabled.Load() && bw.conn != nil && bw.timeout > 0 {
-		_ = bw.conn.SetWriteDeadline(time.Now().Add(bw.timeout))
-		defer func() { _ = bw.conn.SetWriteDeadline(time.Time{}) }()
-	}
-	return bw.conn.Write(p) //nolint:wrapcheck // net.Conn pass-through
-}
 
 func writeResponse(w *proto.Writer, id uint64, v any, perr *proto.Error) {
 	resp := proto.Response{ID: id, OK: perr == nil, Error: perr}
@@ -233,59 +140,6 @@ func (s *Supervisor) serveTrustedConn(sessionID string, conn net.Conn, r *bufio.
 			return
 		}
 	}
-}
-
-func (s *Supervisor) serveLimited(conn net.Conn, r *bufio.Reader, w *proto.Writer) {
-	refusal := host.ErrInside()
-	if conn != nil {
-		_ = conn.SetDeadline(time.Now().Add(s.helloTimeout()))
-	}
-	pings := 0
-	for {
-		f, err := proto.Read(r)
-		if err != nil {
-			return
-		}
-		switch f.Type {
-		case proto.TPing:
-			pings++
-			if pings > maxLimitedPings {
-				return
-			}
-			if err := w.Write(proto.TPong, f.Payload); err != nil {
-				return
-			}
-		case proto.TRequest:
-			var req proto.Request
-			if json.Unmarshal(f.Payload, &req) != nil {
-				return
-			}
-			_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: refusal})
-			return
-		default:
-			_ = w.WriteJSON(proto.TError, refusal)
-			return
-		}
-	}
-}
-
-func (s *Supervisor) refuseLimitedOnce(conn net.Conn, r *bufio.Reader, w *proto.Writer, deadline time.Time) {
-	refusal := host.ErrInside()
-	if conn != nil {
-		_ = conn.SetDeadline(deadline)
-	}
-	f, err := proto.Read(r)
-	if err != nil {
-		return
-	}
-	if f.Type == proto.TRequest {
-		var req proto.Request
-		if json.Unmarshal(f.Payload, &req) == nil {
-			_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: refusal})
-			return
-		}
-	}
-	_ = w.WriteJSON(proto.TError, refusal)
 }
 
 func (s *Supervisor) refuseFrame(dir string, t proto.Type) {
