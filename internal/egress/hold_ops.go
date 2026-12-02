@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -46,10 +45,15 @@ func (m *HoldManager) AnswerOnce(holdID string) error {
 // AllowOnceTarget handles `policy allow <target> --once` atomically (spec 7.2):
 // for every currently open held request matching target, it releases all
 // waiting flows immediately and closes the hold (or, if 0 flows are currently
-// waiting in ask_open, closes the hold and adds a 1-use --once rule for the
-// retry so it leaves policy ls and never expires as a refusal). When no open
-// held request matches target, it adds a standard --once rule with count uses.
+// waiting in ask_open, closes the hold and adds a --once rule for retries so it
+// leaves policy ls and never expires as a refusal). HTTP-scoped targets always
+// install the scoped --once rule with full count so CONNECT/transparent tunnels
+// intercept and DecideHTTPForFlow enforces method and path; unscoped targets
+// preserve any remaining uses when count exceeds matched holds.
 func (m *HoldManager) AllowOnceTarget(target string, count int) error {
+	if count <= 0 {
+		count = 1
+	}
 	r, err := parseRule(target, false)
 	if err != nil {
 		return err
@@ -57,9 +61,13 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 	if _, err := m.engine.CheckAllowable(target); err != nil {
 		return err
 	}
+	if r.IsHTTPScoped() {
+		return m.allowOnceScopedTarget(target, r, count)
+	}
+	return m.allowOnceUnscopedTarget(target, r, count)
+}
 
-	m.mu.Lock()
-	var zeroWaiters, withWaiters []*openHold
+func (m *HoldManager) matchingHoldableLocked(r rule) (zeroWaiters, withWaiters []*openHold) {
 	for _, id := range m.order {
 		h, ok := m.byID[id]
 		if !ok || !r.Matches(h.host, h.port) {
@@ -75,6 +83,38 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 			withWaiters = append(withWaiters, h)
 		}
 	}
+	return zeroWaiters, withWaiters
+}
+
+func (m *HoldManager) allowOnceScopedTarget(target string, r rule, count int) error {
+	m.mu.Lock()
+	if aerr := m.engine.AllowOnce(target, count); aerr != nil {
+		m.mu.Unlock()
+		return aerr
+	}
+	zeroWaiters, withWaiters := m.matchingHoldableLocked(r)
+	for _, h := range zeroWaiters {
+		m.removeHoldLocked(h)
+	}
+	snap := m.engine.snap.Load()
+	for _, h := range withWaiters {
+		if m.engine.IsSpliceOnly(h.host) {
+			continue
+		}
+		deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:scope:" + r.Raw, snap: snap})
+		h.waiters = nil
+		m.removeHoldLocked(h)
+	}
+	m.resetRefusalsLocked()
+	rev := m.bumpAndEnqueueLocked()
+	m.mu.Unlock()
+	m.waitEmitted(rev, holdEmitFlushTimeout)
+	return nil
+}
+
+func (m *HoldManager) allowOnceUnscopedTarget(target string, r rule, count int) error {
+	m.mu.Lock()
+	zeroWaiters, withWaiters := m.matchingHoldableLocked(r)
 	for _, h := range zeroWaiters {
 		if _, err := m.engine.CheckAllowable(net.JoinHostPort(h.host, strconv.Itoa(h.port))); err != nil {
 			m.mu.Unlock()
@@ -82,10 +122,13 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		}
 	}
 
-	if len(zeroWaiters) == 0 && len(withWaiters) == 0 {
+	if len(withWaiters) == 0 && len(zeroWaiters) <= 1 {
 		if aerr := m.engine.AllowOnce(target, count); aerr != nil {
 			m.mu.Unlock()
 			return aerr
+		}
+		for _, h := range zeroWaiters {
+			m.removeHoldLocked(h)
 		}
 		m.resetRefusalsLocked()
 		rev := m.bumpAndEnqueueLocked()
@@ -114,6 +157,15 @@ func (m *HoldManager) AllowOnceTarget(target string, count int) error {
 		deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + r.Raw, snap: snap})
 		h.waiters = nil
 		m.removeHoldLocked(h)
+		changed = true
+	}
+	if remaining := count - len(withWaiters) - len(zeroWaiters); remaining > 0 {
+		if aerr := m.engine.AllowOnce(target, remaining); aerr != nil {
+			rev := m.finishChangeLocked(changed)
+			m.mu.Unlock()
+			m.waitEmitted(rev, holdEmitFlushTimeout)
+			return aerr
+		}
 		changed = true
 	}
 	if len(m.refusals) > 0 || m.paused {
@@ -231,6 +283,16 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 			changed = true
 			continue
 		}
+		if len(h.waiters) == 0 {
+			// A zero-waiter hold matched by an installed --once grant (for
+			// example a late classifier --once allow) leaves policy ls without
+			// consuming the retry grant or expiring as a refusal.
+			if m.engine.hasMatchingUnscopedOnce(h.host, h.port) || m.engine.hasActiveScopedOnce(h.host, h.port) {
+				m.removeHoldLocked(h)
+				changed = true
+			}
+			continue
+		}
 		// If a --once rule was added via CLI policy allow --once while this
 		// hold has waiting flows, release one flow per available once use.
 		for len(h.waiters) > 0 {
@@ -246,6 +308,14 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 			if len(h.waiters) == 0 {
 				h.waiters = nil
 				m.removeHoldLocked(h)
+			}
+		}
+		if len(h.waiters) > 0 && !m.engine.IsSpliceOnly(h.host) {
+			if raw, snap, ok := m.engine.peekScopedOnce(h.host, h.port); ok {
+				deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:scope:" + raw, snap: snap})
+				h.waiters = nil
+				m.removeHoldLocked(h)
+				changed = true
 			}
 		}
 	}
@@ -327,167 +397,4 @@ func (m *HoldManager) Close() {
 	m.revision++
 	m.mu.Unlock()
 	m.emitWG.Wait()
-}
-
-func (m *HoldManager) expireHold(id string) {
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return
-	}
-	h, ok := m.byID[id]
-	if !ok {
-		m.mu.Unlock()
-		return
-	}
-	waiters := h.waiters
-	h.waiters = nil
-	deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:expired"})
-	m.removeHoldLocked(h)
-	m.recordRefusalLocked(m.clock.Now())
-	m.bumpAndEnqueueLocked()
-	m.mu.Unlock()
-}
-
-func (m *HoldManager) pruneExpiredLocked(now time.Time) {
-	changed := false
-	ids := append([]string(nil), m.order...)
-	for _, id := range ids {
-		h, ok := m.byID[id]
-		if !ok || now.Before(h.expiresAt) {
-			continue
-		}
-		waiters := h.waiters
-		h.waiters = nil
-		deliverHoldAnswersLocked(waiters, holdAnswer{outcome: HoldRefused, rule: "hold:expired"})
-		m.removeHoldLocked(h)
-		m.recordRefusalLocked(now)
-		changed = true
-	}
-	if !changed {
-		return
-	}
-	m.bumpAndEnqueueLocked()
-}
-
-// deliverHoldAnswersLocked publishes ans to each buffered (cap=1) waiter
-// channel while m.mu is held so a racing detachWaiter always sees the answer
-// atomically instead of observing a removed hold with an empty channel.
-func deliverHoldAnswersLocked(waiters []chan holdAnswer, ans holdAnswer) {
-	for _, ch := range waiters {
-		select {
-		case ch <- ans:
-		default:
-		}
-	}
-}
-
-func (m *HoldManager) removeHoldLocked(h *openHold) {
-	if h.expireStop != nil {
-		h.expireStop()
-		h.expireStop = nil
-	}
-	delete(m.byID, h.id)
-	delete(m.byKey, holdKey{host: h.host, port: h.port})
-	for i, id := range m.order {
-		if id == h.id {
-			m.order = append(m.order[:i], m.order[i+1:]...)
-			break
-		}
-	}
-}
-
-func (m *HoldManager) recordRefusalLocked(now time.Time) {
-	m.pruneRefusalsLocked(now)
-	m.refusals = append(m.refusals, now)
-	if len(m.refusals) >= m.refusalLimit {
-		m.paused = true
-	}
-}
-
-func (m *HoldManager) pruneRefusalsLocked(now time.Time) {
-	cutoff := now.Add(-m.refusalWindow)
-	keep := m.refusals[:0]
-	for _, t := range m.refusals {
-		if !t.Before(cutoff) {
-			keep = append(keep, t)
-		}
-	}
-	m.refusals = keep
-	m.paused = len(m.refusals) >= m.refusalLimit
-}
-
-func (m *HoldManager) resetRefusalsLocked() {
-	m.refusals = nil
-	m.paused = false
-}
-
-func (m *HoldManager) heldRecordsLocked() []api.HeldRequest {
-	if len(m.order) == 0 {
-		return nil
-	}
-	out := make([]api.HeldRequest, 0, len(m.order))
-	for _, id := range m.order {
-		if h, ok := m.byID[id]; ok {
-			out = append(out, h.record())
-		}
-	}
-	return out
-}
-
-func (m *HoldManager) finishChangeLocked(changed bool) uint64 {
-	if !changed {
-		return 0
-	}
-	return m.bumpAndEnqueueLocked()
-}
-
-func (m *HoldManager) bumpAndEnqueueLocked() uint64 {
-	m.revision++
-	m.enqueueEmitLocked(m.stateEventLocked(false, nil))
-	return m.revision
-}
-
-func (m *HoldManager) stateEventLocked(opened bool, openedRec *api.HeldRequest) HoldStateEvent {
-	return HoldStateEvent{
-		Kind:         "hold_state",
-		Revision:     m.revision,
-		Opened:       opened,
-		OpenedHold:   openedRec,
-		Held:         m.heldRecordsLocked(),
-		AskPaused:    m.paused,
-		Refusals:     len(m.refusals),
-		RefusalLimit: m.refusalLimit,
-	}
-}
-
-func (m *HoldManager) waitEmitted(targetRev uint64, maxWait time.Duration) {
-	if m.onChange == nil || targetRev == 0 || maxWait <= 0 {
-		return
-	}
-	var timer *time.Timer
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-	for {
-		m.mu.Lock()
-		if m.closed || m.emittedRev >= targetRev {
-			m.mu.Unlock()
-			return
-		}
-		notify := m.emitNotify
-		m.mu.Unlock()
-		if timer == nil {
-			timer = time.NewTimer(maxWait)
-		}
-		select {
-		case <-notify:
-		case <-m.closedCh:
-			return
-		case <-timer.C:
-			return
-		}
-	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -103,18 +104,44 @@ func (s *Server) auditHoldOutcome(res HoldResult, host string, port int, mode, m
 	}
 }
 
+func (s *Server) resolveHeldMode(host string, port int, reqMode Mode, rule string) (Mode, bool) {
+	if reqMode == ModeHTTP {
+		return ModeHTTP, true
+	}
+	if strings.HasPrefix(rule, "once:scope:") {
+		if s.Engine.IsSpliceOnly(host) {
+			return "", false
+		}
+		return ModeIntercept, true
+	}
+	if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
+		return ModeIntercept, true
+	}
+	return ModeSplice, true
+}
+
+func isScopedHoldRule(rule string) bool {
+	if strings.HasPrefix(rule, "once:scope:") {
+		return true
+	}
+	return (strings.HasPrefix(rule, "allow:") || strings.HasPrefix(rule, "grant:")) &&
+		(strings.Contains(rule, "/") || strings.Contains(rule, " "))
+}
+
 // waitExplicitHold holds an explicit CONNECT or plain-HTTP flow under
 // network.unknown="ask", emitting the hold/deny audit line on failure and
 // returning the updated Decision on approval.
 func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mode, method, redactedPath string) (Decision, string, bool) {
 	res := s.Holds.Wait(ctx, host, port, false)
 	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
-		outMode := Mode(mode)
-		if outMode != ModeHTTP {
-			outMode = ModeSplice
-			if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
-				outMode = ModeIntercept
-			}
+		outMode, ok := s.resolveHeldMode(host, port, Mode(mode), res.Rule)
+		if !ok {
+			body := s.Engine.DenyHint(host, port)
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: mode, Method: method, Path: redactedPath,
+				Status: http.StatusForbidden, Rule: "method_path", Decision: string(ActionDeny), Why: body,
+			})
+			return Decision{}, body, false
 		}
 		return Decision{Action: ActionAllow, Mode: outMode, Rule: res.Rule, snap: res.snap}, "", true
 	}
@@ -129,9 +156,15 @@ func (s *Server) waitExplicitHold(ctx context.Context, host string, port int, mo
 func (s *Server) waitTransparentHold(ctx context.Context, clientConn net.Conn, host string, port int) (Decision, bool) {
 	res := s.Holds.Wait(ctx, host, port, true)
 	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
-		mode := ModeSplice
-		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
-			mode = ModeIntercept
+		mode, ok := s.resolveHeldMode(host, port, ModeSplice, res.Rule)
+		if !ok {
+			body := s.Engine.DenyHint(host, port)
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
+				Status: http.StatusForbidden, Rule: "method_path", Decision: string(ActionDeny), Why: body,
+			})
+			s.refuseTransparent(ctx, clientConn, host, port, body)
+			return Decision{}, false
 		}
 		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, snap: res.snap}, true
 	}

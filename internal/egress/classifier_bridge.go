@@ -317,9 +317,15 @@ func (s *Server) openTransparentHoldNoWait(ctx context.Context, clientConn net.C
 	res := s.Holds.OpenWithoutWaiting(host, port)
 	switch res.Outcome {
 	case HoldAllowed, HoldAllowedOnce:
-		mode := ModeSplice
-		if ic, _ := s.Engine.ShouldIntercept(host, port); ic {
-			mode = ModeIntercept
+		mode, ok := s.resolveHeldMode(host, port, ModeSplice, res.Rule)
+		if !ok {
+			body := s.Engine.DenyHint(host, port)
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice),
+				Status: http.StatusForbidden, Rule: "method_path", Decision: string(ActionDeny), Why: body,
+			})
+			s.refuseTransparent(ctx, clientConn, host, port, body)
+			return Decision{}, false
 		}
 		return Decision{Action: ActionAllow, Mode: mode, Rule: res.Rule, snap: res.snap}, true
 	case HoldTimedOut:

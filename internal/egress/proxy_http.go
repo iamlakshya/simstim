@@ -74,6 +74,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 	dec := s.Engine.DecideHTTPForFlow(Request{
 		Host: normHost, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
 	})
+	fromHold := false
 	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
 		var body string
 		var ok bool
@@ -82,6 +83,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 			drainSmallBody(r)
 			return r, textResponse(r, http.StatusForbidden, body+"\n")
 		}
+		fromHold = true
 	} else if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
 		var body string
 		var ok bool
@@ -90,6 +92,15 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 			drainSmallBody(r)
 			return r, textResponse(r, http.StatusForbidden, body+"\n")
 		}
+		fromHold = true
+	}
+	// A hold answered with a method/path-scoped allow or --once rule wakes
+	// waiting HTTP flows without checking their method/path; re-evaluate now
+	// so non-matching requests are denied without consuming a scoped --once.
+	if fromHold && dec.Action == ActionAllow && isScopedHoldRule(dec.Rule) {
+		dec = s.Engine.DecideHTTPForFlow(Request{
+			Host: normHost, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
+		})
 	}
 	if dec.Action != ActionAllow {
 		drainSmallBody(r)

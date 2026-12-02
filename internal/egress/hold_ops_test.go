@@ -2,9 +2,21 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress/classify"
 )
 
 type manualTimer struct {
@@ -428,5 +440,317 @@ func TestHoldWaitCapsWaitersPerHold(t *testing.T) {
 		if r := <-results; r.Outcome != HoldAllowedOnce {
 			t.Fatalf("capped waiter ended with %+v, want HoldAllowedOnce", r)
 		}
+	}
+}
+
+// Regression test for T0656 #1: HTTP-scoped AllowOnceTarget must preserve
+// method/path scoping and count for both zero-waiter and waiting holds
+// (CONNECT and plain-HTTP), and unscoped AllowOnceTarget must preserve
+// remaining uses when count > 1.
+func TestHoldAllowOnceTargetPreservesHTTPScopeAndCount(t *testing.T) {
+	t.Run("zero-waiter scoped once preserves method path and count", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "devbox/once-scoped-zero",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownAsk, Hold: "1s", AskOpen: "5m"},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		hm := NewHoldManager(eng, HoldOptions{})
+		defer hm.Close()
+
+		res := hm.OpenWithoutWaiting("scoped.example", 443)
+		if res.Outcome != HoldTimedOut {
+			t.Fatalf("OpenWithoutWaiting = %+v, want HoldTimedOut", res)
+		}
+		if err := hm.AllowOnceTarget("GET scoped.example/v1/*", 2); err != nil {
+			t.Fatalf("AllowOnceTarget: %v", err)
+		}
+		if snap := hm.Snapshot(); len(snap.Held) != 0 {
+			t.Fatalf("zero-waiter hold stayed open: %+v", snap.Held)
+		}
+		// CONNECT must intercept (not splice unscoped).
+		if dec := eng.DecideForFlow(Request{Host: "scoped.example", Port: 443}); dec.Action != ActionAllow || dec.Mode != ModeIntercept || !strings.HasPrefix(dec.Rule, "once:scope:") {
+			t.Fatalf("DecideForFlow = %+v, want allow/intercept with once:scope: rule", dec)
+		}
+		// Disallowed method/path is rejected and must not consume a use.
+		if dec := eng.DecideHTTPForFlow(Request{Host: "scoped.example", Port: 443, Method: http.MethodPost, Path: "/exfil"}); dec.Action != ActionDeny {
+			t.Fatalf("POST /exfil = %+v, want deny", dec)
+		}
+		// Both allowed uses succeed; 3rd is denied.
+		for i := range 2 {
+			if dec := eng.DecideHTTPForFlow(Request{Host: "scoped.example", Port: 443, Method: http.MethodGet, Path: "/v1/ok"}); dec.Action != ActionAllow {
+				t.Fatalf("GET /v1/ok #%d = %+v, want allow", i+1, dec)
+			}
+		}
+		if dec := eng.DecideHTTPForFlow(Request{Host: "scoped.example", Port: 443, Method: http.MethodGet, Path: "/v1/ok"}); dec.Action != ActionDeny {
+			t.Fatalf("3rd GET /v1/ok = %+v, want deny after 2 uses consumed", dec)
+		}
+	})
+
+	t.Run("waiting CONNECT hold enforces scoped once inside intercepted TLS", func(t *testing.T) {
+		upCA, err := NewSessionCA()
+		if err != nil {
+			t.Fatalf("NewSessionCA upstream: %v", err)
+		}
+		up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ok:" + r.Method + ":" + r.URL.Path))
+		}))
+		up.TLS = upCA.TLSConfigForHost("scoped-tls.example", false)
+		up.StartTLS()
+		defer up.Close()
+		upAddr := strings.TrimPrefix(up.URL, "https://")
+
+		eng, err := NewEngine(Config{
+			Session: "devbox/once-scoped-connect",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ca, err := NewSessionCA()
+		if err != nil {
+			t.Fatalf("NewSessionCA: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		sd := &SafeDialer{
+			Addrs:    ap,
+			Resolver: staticTestResolver{netip.MustParseAddr("93.184.216.34")},
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+			},
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine:      eng,
+			Addrs:       ap,
+			CA:          ca,
+			Dialer:      sd,
+			UpstreamTLS: &tls.Config{RootCAs: upCA.CertPool()},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		ps := httptest.NewServer(srv)
+		defer ps.Close()
+		proxyURL, _ := url.Parse(ps.URL)
+		pool := x509.NewCertPool()
+		pool.AppendCertsFromPEM([]byte(ca.CertPEM()))
+		hc := &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				Proxy:           http.ProxyURL(proxyURL),
+				TLSClientConfig: &tls.Config{RootCAs: pool},
+			},
+		}
+		defer hc.CloseIdleConnections()
+
+		// Start a CONNECT+POST /exfil request that blocks in hold.
+		type respOut struct {
+			status int
+			err    error
+		}
+		postCh := make(chan respOut, 1)
+		go func() {
+			resp, rerr := hc.Post("https://scoped-tls.example/exfil", "text/plain", strings.NewReader("secret"))
+			if rerr != nil {
+				postCh <- respOut{err: rerr}
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			postCh <- respOut{status: resp.StatusCode}
+		}()
+
+		held := waitForSingleHold(t, srv.Holds)
+		waitForWaiters(t, srv.Holds, held[0].ID, 1)
+
+		if err := srv.Holds.AllowOnceTarget("GET scoped-tls.example/v1/*", 2); err != nil {
+			t.Fatalf("AllowOnceTarget: %v", err)
+		}
+		out := <-postCh
+		if out.err != nil || out.status != http.StatusForbidden {
+			t.Fatalf("waiting POST /exfil = (%d, %v), want 403 Forbidden", out.status, out.err)
+		}
+		// Both scoped GET /v1/* requests must still succeed (count=2 preserved).
+		for i := range 2 {
+			resp, rerr := hc.Get("https://scoped-tls.example/v1/item")
+			if rerr != nil {
+				t.Fatalf("GET /v1/item #%d: %v", i+1, rerr)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || string(body) != "ok:GET:/v1/item" {
+				t.Fatalf("GET /v1/item #%d = (%d, %q), want 200 ok:GET:/v1/item", i+1, resp.StatusCode, body)
+			}
+		}
+	})
+
+	t.Run("waiting plain-HTTP hold enforces scoped once", func(t *testing.T) {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("plain:" + r.Method + ":" + r.URL.Path))
+		}))
+		defer up.Close()
+		upAddr := strings.TrimPrefix(up.URL, "http://")
+
+		toml := `
+session = "devbox/once-scoped-plain"
+[sandbox]
+preset = "locked"
+[network]
+unknown = "ask"
+hold = "5s"
+ask_open = "5m"
+`
+		srv, proxyAddr := newHoldTestServer(t, toml, upAddr)
+		proxyURL, _ := url.Parse("http://" + proxyAddr)
+		hc := &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		}
+		defer hc.CloseIdleConnections()
+
+		statusCh := make(chan int, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			resp, rerr := hc.Post("http://plain-scoped.example/exfil", "text/plain", strings.NewReader("nope"))
+			if rerr != nil {
+				errCh <- rerr
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			statusCh <- resp.StatusCode
+		}()
+		held := waitForSingleHold(t, srv.Holds)
+		waitForWaiters(t, srv.Holds, held[0].ID, 1)
+
+		if err := srv.Holds.AllowOnceTarget("GET plain-scoped.example:80/v1/*", 1); err != nil {
+			t.Fatalf("AllowOnceTarget: %v", err)
+		}
+		select {
+		case rerr := <-errCh:
+			t.Fatalf("waiting plain POST /exfil error: %v", rerr)
+		case st := <-statusCh:
+			if st != http.StatusForbidden {
+				t.Fatalf("waiting plain POST /exfil status = %d, want 403", st)
+			}
+		}
+		// Matching plain-HTTP GET consumes the preserved --once use.
+		resp, err := hc.Get("http://plain-scoped.example/v1/ok")
+		if err != nil {
+			t.Fatalf("GET /v1/ok: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != "plain:GET:/v1/ok" {
+			t.Fatalf("GET /v1/ok = (%d, %q), want 200 plain:GET:/v1/ok", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("unscoped AllowOnceTarget preserves remaining count uses", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "devbox/once-unscoped-count",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		hm := NewHoldManager(eng, HoldOptions{})
+		defer hm.Close()
+
+		waitDone := make(chan HoldResult, 1)
+		go func() {
+			waitDone <- hm.Wait(context.Background(), "multi-count.example", 443, false)
+		}()
+		held := waitForSingleHold(t, hm)
+		waitForWaiters(t, hm, held[0].ID, 1)
+
+		if err := hm.AllowOnceTarget("multi-count.example:443", 3); err != nil {
+			t.Fatalf("AllowOnceTarget: %v", err)
+		}
+		if res := <-waitDone; res.Outcome != HoldAllowedOnce {
+			t.Fatalf("waiting flow = %+v, want HoldAllowedOnce", res)
+		}
+		// Two remaining uses must still be available.
+		for i := range 2 {
+			if dec := eng.DecideForFlow(Request{Host: "multi-count.example", Port: 443}); dec.Action != ActionAllow {
+				t.Fatalf("remaining flow #%d = %+v, want allow", i+1, dec)
+			}
+		}
+		if dec := eng.DecideForFlow(Request{Host: "multi-count.example", Port: 443}); dec.Action != ActionDeny {
+			t.Fatalf("4th flow = %+v, want deny", dec)
+		}
+	})
+}
+
+// Regression test for T0656 #14: a late classifier --once allow reconciled via
+// ReconcilePolicy must remove a zero-waiter open hold without consuming the
+// --once use or letting ask_open expiry record a refusal.
+func TestReconcilePolicyRemovesZeroWaiterHoldForLateOnceAllow(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "devbox/late-once-zero",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{
+			Unknown: UnknownClassify,
+			Hold:    "1s",
+			AskOpen: "5m",
+		},
+		Classifier: api.ClassifierConfig{
+			Judge:   api.ClassifierJudgeCommand,
+			Command: "echo allow",
+			Unsure:  api.ClassifierUnsureAsk,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	clk := newManualHoldClock()
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Holds:  NewHoldManager(eng, HoldOptions{Clock: clk}),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// Open a zero-waiter hold (e.g. after transparent wait cap elapsed).
+	res := srv.Holds.OpenWithoutWaiting("late-once.example", 443)
+	if res.Outcome != HoldTimedOut {
+		t.Fatalf("OpenWithoutWaiting = %+v, want HoldTimedOut", res)
+	}
+	if snap := srv.Holds.Snapshot(); len(snap.Held) != 1 || snap.Held[0].Waiting != 0 {
+		t.Fatalf("expected 1 zero-waiter hold, got %+v", snap.Held)
+	}
+
+	// Simulate late classifier --once allow.
+	srv.handleLateClassifierAllow(eng.ReloadGen(), classify.LateAllowEvent{
+		Host:   "late-once.example",
+		Port:   443,
+		Scope:  api.ClassifierScopeOnce,
+		Rule:   "classify:judge",
+		Reason: "late allow",
+	})
+
+	snap := srv.Holds.Snapshot()
+	if len(snap.Held) != 0 {
+		t.Fatalf("zero-waiter hold stayed open after late --once allow: %+v", snap.Held)
+	}
+	if snap.Refusals != 0 {
+		t.Fatalf("Refusals = %d, want 0", snap.Refusals)
+	}
+	// The --once grant must remain unconsumed for the agent's retry.
+	if dec := eng.DecideForFlow(Request{Host: "late-once.example", Port: 443}); dec.Action != ActionAllow {
+		t.Fatalf("retry DecideForFlow = %+v, want allow", dec)
+	}
+	if dec := eng.DecideForFlow(Request{Host: "late-once.example", Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("2nd flow after retry = %+v, want deny", dec)
 	}
 }
