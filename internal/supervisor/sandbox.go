@@ -20,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Exit describes how a sandbox process ended.
@@ -55,6 +56,8 @@ type plainSandbox struct {
 	stoppedPIDs []int
 	done        chan struct{}
 	exit        Exit
+	proc        procrun.ProcessGuard
+	killGroupFn func(pid int) error
 }
 
 // NewPlainSandbox builds a test-only plain driver for session id.
@@ -70,6 +73,16 @@ func NewPlainSandbox(id, helperExe, runDir string) Sandbox {
 	}
 }
 
+func (p *plainSandbox) killGroup(pid int) error {
+	if p.killGroupFn != nil {
+		return p.killGroupFn(pid)
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+		return fmt.Errorf("kill process group %d: %w", pid, err)
+	}
+	return nil
+}
+
 func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -82,14 +95,10 @@ func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 	if err := paths.EnsurePrivateDir(p.runDir); err != nil {
 		return nil, err
 	}
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	hostFile, guestFile, err := procrun.SocketpairCLOEXEC()
 	if err != nil {
-		return nil, fmt.Errorf("create link socket pair: %w. Try: check open file limits on the host", err)
+		return nil, err
 	}
-	syscall.CloseOnExec(fds[0])
-	syscall.CloseOnExec(fds[1])
-	hostFile := os.NewFile(uintptr(fds[0]), "link-supervisor")
-	guestFile := os.NewFile(uintptr(fds[1]), "link-guest")
 
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
@@ -100,6 +109,7 @@ func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), p.helperExe, "wall-init")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = devnull, devnull, devnull
+	cmd.WaitDelay = procrun.DefaultReapWaitDelay
 	cmd.ExtraFiles = []*os.File{guestFile}
 	cmd.Env = plainGuestEnv(p.runDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -115,34 +125,43 @@ func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 	conn, err := net.FileConn(hostFile)
 	_ = hostFile.Close()
 	if err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = p.killGroup(cmd.Process.Pid)
 		_ = cmd.Wait()
 		return nil, fmt.Errorf("wrap link socket: %w", err)
 	}
 
 	p.started = true
 	p.cmd = cmd
+	p.proc.SetPID(cmd.Process.Pid)
 	go p.reap(cmd)
 	return conn, nil
 }
 
 func (p *plainSandbox) reap(cmd *exec.Cmd) {
-	err := cmd.Wait()
-	ex := exitFrom(err)
+	err := p.proc.Reap(cmd)
+	ex := procrun.ExitFrom(err)
 	p.mu.Lock()
 	p.exit = ex
+	p.cmd = nil
 	p.mu.Unlock()
 	close(p.done)
 }
 
 func (p *plainSandbox) Stop(ctx context.Context, grace time.Duration) error {
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
 	p.mu.Lock()
-	cmd := p.cmd
+	started := p.started
 	p.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
+	if !started {
 		return nil
 	}
-	_ = cmd.Process.Signal(syscall.SIGTERM)
+	_, _ = p.proc.WithLivePID(p.done, func(pid int) error {
+		return syscall.Kill(pid, syscall.SIGTERM)
+	})
 	if grace <= 0 {
 		grace = 5 * time.Second
 	}
@@ -159,13 +178,20 @@ func (p *plainSandbox) Stop(ctx context.Context, grace time.Duration) error {
 }
 
 func (p *plainSandbox) Kill() error {
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
 	p.mu.Lock()
-	cmd := p.cmd
+	started := p.started
 	p.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
+	if !started {
 		return nil
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_, _ = p.proc.WithLivePID(p.done, func(pid int) error {
+		return p.killGroup(pid)
+	})
 	<-p.done
 	return nil
 }
@@ -188,15 +214,22 @@ func (p *plainSandbox) Destroy() error {
 }
 
 func (p *plainSandbox) Freeze(ctx context.Context) error {
-	p.mu.Lock()
-	var pid int
-	if p.cmd != nil && p.cmd.Process != nil {
-		pid = p.cmd.Process.Pid
+	select {
+	case <-p.done:
+		return errors.New("sandbox has already exited")
+	default:
 	}
-	p.mu.Unlock()
-	stopped, err := wall.FreezeProcessTree(ctx, pid)
+	var stopped []int
+	ran, err := p.proc.WithLivePID(p.done, func(pid int) error {
+		var ferr error
+		stopped, ferr = wall.FreezeProcessTree(ctx, pid)
+		return ferr
+	})
 	if err != nil {
 		return err
+	}
+	if !ran {
+		return errors.New("sandbox has already exited")
 	}
 	p.mu.Lock()
 	p.stoppedPIDs = stopped
@@ -207,12 +240,11 @@ func (p *plainSandbox) Freeze(ctx context.Context) error {
 func (p *plainSandbox) Thaw() error {
 	p.mu.Lock()
 	stopped := slices.Clone(p.stoppedPIDs)
-	var pid int
-	if p.cmd != nil && p.cmd.Process != nil {
-		pid = p.cmd.Process.Pid
-	}
 	p.mu.Unlock()
-	if err := wall.ThawProcessTree(pid, stopped); err != nil {
+	_, err := p.proc.WithLivePID(p.done, func(pid int) error {
+		return wall.ThawProcessTree(pid, stopped)
+	})
+	if err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -231,18 +263,4 @@ func plainGuestEnv(runDir string) []string {
 		}
 	}
 	return env
-}
-
-func exitFrom(err error) Exit {
-	if err == nil {
-		return Exit{}
-	}
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		return Exit{Code: 1, Err: err}
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
-	}
-	return Exit{Code: ee.ExitCode(), Err: err}
 }

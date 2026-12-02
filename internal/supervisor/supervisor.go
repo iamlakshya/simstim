@@ -198,23 +198,37 @@ func Run(id string) error {
 	if err != nil {
 		return fmt.Errorf("load manifest: %w", err)
 	}
-	if m.Wall != nil {
-		switch m.Wall.Driver {
-		case chv.DriverName, firecracker.DriverName, nitro.DriverName:
-			return runMicroVM(id, exe, m)
-		case "process":
-			sb := NewProcessSandbox(id, exe, m)
-			return RunWith(id, sb, Options{EgressExe: exe, ConverterExe: exe})
-		case "gvisor":
-			sb := NewGVisorSandbox(id, exe, m)
-			return RunWith(id, sb, Options{EgressExe: exe, ConverterExe: exe})
-		case none.DriverName:
-			sb := NewNoneSandbox(id, exe)
-			return RunWith(id, sb, Options{})
-		}
+	sb, opt, isMicroVM, err := selectRunTarget(id, exe, m)
+	if err != nil {
+		return err
 	}
-	sb := NewPlainSandbox(id, exe, paths.GuestRuntimeDir(id))
-	return RunWith(id, sb, Options{})
+	if isMicroVM {
+		return runMicroVM(id, exe, m)
+	}
+	return RunWith(id, sb, opt)
+}
+
+func selectRunTarget(id, exe string, m *host.Manifest) (sb Sandbox, opt Options, isMicroVM bool, err error) {
+	driver := ""
+	if m != nil && m.Wall != nil {
+		driver = m.Wall.Driver
+	}
+	switch driver {
+	case chv.DriverName, firecracker.DriverName, nitro.DriverName:
+		return nil, Options{}, true, nil
+	case "process":
+		return NewProcessSandbox(id, exe, m), Options{EgressExe: exe, ConverterExe: exe}, false, nil
+	case "gvisor":
+		return NewGVisorSandbox(id, exe, m), Options{EgressExe: exe, ConverterExe: exe}, false, nil
+	case none.DriverName:
+		return NewNoneSandbox(id, exe), Options{}, false, nil
+	case "plain":
+		return NewPlainSandbox(id, exe, paths.GuestRuntimeDir(id)), Options{}, false, nil
+	default:
+		return nil, Options{}, false, host.UserError("wall_unavailable",
+			fmt.Sprintf("unknown wall driver %q", driver),
+			"Check the session manifest or update the host helper.")
+	}
 }
 
 // RunWith supervises session id over sb. Tests pass mock or in-process
