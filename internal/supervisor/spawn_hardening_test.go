@@ -436,7 +436,9 @@ func TestKillChildSessionClosesSetupLog(t *testing.T) {
 	}
 	sup.mu.Unlock()
 
-	sup.killChildSession(childID)
+	if perr := sup.killChildSession(childID); perr != nil {
+		t.Fatalf("killChildSession: %+v", perr)
+	}
 	if !tw.closed.Load() {
 		t.Fatal("killChildSession did not close child.setupLog")
 	}

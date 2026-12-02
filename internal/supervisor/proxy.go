@@ -301,7 +301,10 @@ func (s *Supervisor) handleRename(sessionID string, w *proto.Writer, req proto.R
 
 func (s *Supervisor) handleKill(sessionID string, w *proto.Writer, req proto.Request) bool {
 	if sessionID != s.id {
-		s.killChildSession(sessionID)
+		if perr := s.killChildSession(sessionID); perr != nil {
+			writeResponse(w, req.ID, nil, perr)
+			return false
+		}
 		writeResponse(w, req.ID, map[string]bool{"killed": true}, nil)
 		return false
 	}

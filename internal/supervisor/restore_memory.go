@@ -234,6 +234,7 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 
 	var fx eventSideEffects
 	var registered []*sandboxSession
+	var duplicates []*sandboxSession
 	s.mu.Lock()
 	if s.ended || s.stopping {
 		s.mu.Unlock()
@@ -256,6 +257,10 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 		s.m.Guest = gc
 	}
 	for _, child := range prepared {
+		if _, exists := s.sessions[child.id]; exists {
+			duplicates = append(duplicates, child)
+			continue
+		}
 		s.sessions[child.id] = child
 		registered = append(registered, child)
 	}
@@ -273,6 +278,7 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 		s.applyGuestEventLocked(ev, now, nowUTC, &fx)
 	}
 	s.mu.Unlock()
+	closePreparedChildren(duplicates)
 	s.runEventSideEffects(&fx)
 
 	for _, child := range registered {
@@ -283,12 +289,34 @@ func (s *Supervisor) finishMemoryResume(primary guest.ResumedHolder, all []guest
 	}
 }
 
+const maxResumedChildren = 64
+
 func (s *Supervisor) prepareResumedChildren(all []guest.ResumedHolder, unitName string, nowUTC time.Time) []*sandboxSession {
 	var out []*sandboxSession
+	seen := make(map[string]struct{}, len(all))
 	for _, h := range all {
 		if h.Session == "" || h.Session == s.id || !h.Alive {
 			continue
 		}
+		if !api.ValidSessionID(h.Session) {
+			if s.log != nil {
+				s.log.Warn("ignoring invalid resumed child session id", "session", api.CleanText(h.Session, 64))
+			}
+			continue
+		}
+		if _, dup := seen[h.Session]; dup {
+			if s.log != nil {
+				s.log.Warn("ignoring duplicate resumed child session id", "session", h.Session)
+			}
+			continue
+		}
+		if len(out) >= maxResumedChildren {
+			if s.log != nil {
+				s.log.Warn("resumed child session limit reached", "limit", maxResumedChildren)
+			}
+			break
+		}
+		seen[h.Session] = struct{}{}
 		if child := s.prepareResumedChild(h, unitName, nowUTC); child != nil {
 			out = append(out, child)
 		}

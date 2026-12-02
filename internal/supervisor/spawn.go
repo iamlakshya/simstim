@@ -85,8 +85,24 @@ func (s *Supervisor) cancelPendingChild(id string, pending *sandboxSession) {
 	}
 }
 
-func (s *Supervisor) rollbackSpawnedChild(id string, pending *sandboxSession) {
-	s.cancelPendingChild(id, pending)
+func (s *Supervisor) rollbackCommittedChild(id string, child *sandboxSession, sock string, ln net.Listener) {
+	removed := false
+	s.mu.Lock()
+	if s.sessions[id] == child {
+		child.ended = true
+		delete(s.sessions, id)
+		removed = true
+	}
+	s.mu.Unlock()
+	if removed {
+		child.closeSetupLog()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+	if sock != "" {
+		_ = os.Remove(sock)
+	}
 	if s.ctl == nil {
 		return
 	}
@@ -124,13 +140,6 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.spawnTimeout())
 	defer cancel()
 
-	// Allow the joining agent's egress hosts in the running egress process
-	// immediately and persist the extra agent on the primary manifest for wake.
-	if ag, ok := agents.Find(cm.Agent.Kind); ok && len(ag.Egress) > 0 {
-		s.allowAgentEgress(ctx, cm.Agent.Kind)
-		s.recordExtraAgent(cm.Agent.Kind)
-	}
-
 	proxyURL, boundSecretEnv, subscriptionRoute, boundPlaceholders := s.gatewayStartSettingsFor(cm.Agent.Kind)
 	spawnReq := guest.SpawnReq{
 		Session:           cm.ID,
@@ -158,7 +167,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	resp, err := s.ctlCall(ctx, "spawn", spawnReq)
 	clear(spawnReq.Secrets)
 	if err != nil {
-		s.rollbackSpawnedChild(cm.ID, pending)
+		s.rollbackCommittedChild(cm.ID, pending, "", nil)
 		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox did not answer spawn: "+err.Error(), "Check ls and resume the sandbox if stopped.")
 		return
 	}
@@ -169,14 +178,14 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	}
 	var sr guest.SpawnResp
 	if err := json.Unmarshal(resp.Result, &sr); err != nil || sr.PID <= 0 {
-		s.rollbackSpawnedChild(cm.ID, pending)
+		s.rollbackCommittedChild(cm.ID, pending, "", nil)
 		writeResponseError(w, req.ID, "spawn_failed", "guest spawn reply did not include a valid PID", "Check the session logs and try again.")
 		return
 	}
 
 	sock, ln, lerr := listenChildSocket(cm.ID)
 	if lerr != nil {
-		s.rollbackSpawnedChild(cm.ID, pending)
+		s.rollbackCommittedChild(cm.ID, pending, "", nil)
 		writeResponse(w, req.ID, nil, lerr)
 		return
 	}
@@ -187,9 +196,15 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		return
 	}
 
-	if err := s.saveChild(cm.ID); err != nil && s.log != nil {
-		s.log.Warn("spawned manifest not saved", "session", cm.ID, "err", err)
+	if err := s.saveChild(cm.ID); err != nil {
+		if s.log != nil {
+			s.log.Error("spawned manifest not saved; rolling back child", "session", cm.ID, "err", err)
+		}
+		s.rollbackCommittedChild(cm.ID, pending, sock, ln)
+		writeResponseError(w, req.ID, "save_failed", "could not save spawned session manifest: "+err.Error(), "Check disk space and permissions on the host.")
+		return
 	}
+	s.allowAndRecordExtraAgent(ctx, cm.Agent.Kind)
 	s.audit.Record(AuditEntry{Event: "spawn", Session: cm.ID, Detail: cm.Agent.Kind})
 	go s.acceptChildLoop(pending)
 	writeResponse(w, req.ID, savedCopy, nil)
@@ -279,9 +294,7 @@ func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifes
 		if removed {
 			pending.closeSetupLog()
 		}
-		_ = ln.Close()
-		_ = os.Remove(sock)
-		s.rollbackSpawnedChild(cm.ID, pending)
+		s.rollbackCommittedChild(cm.ID, pending, sock, ln)
 		return host.Manifest{}, false
 	}
 	pending.m = &cm
@@ -316,28 +329,51 @@ func (s *Supervisor) acceptChildLoop(child *sandboxSession) {
 	}
 }
 
-func (s *Supervisor) killChildSession(id string) {
+func (s *Supervisor) killChildSession(id string) *proto.Error {
 	s.mu.Lock()
 	child := s.sessions[id]
 	if child == nil || id == s.id || child.starting {
 		s.mu.Unlock()
-		return
+		return nil
+	}
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	resp, err := s.ctlCall(ctx, "kill_session", guest.KillSessionReq{Session: id, GraceMS: 1000})
+	cancel()
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("kill child session failed", "session", id, "err", err)
+		}
+		return &proto.Error{
+			Code:    "kill_failed",
+			Message: "could not stop child session: " + err.Error(),
+			Hint:    "Check the session status with ls and retry kill.",
+		}
+	}
+	if !resp.OK {
+		return cleanGuestError(resp.Error, "kill_failed", "guest refused to stop child session", "Check the session status with ls and retry kill.")
+	}
+
+	s.mu.Lock()
+	if s.sessions[id] != child {
+		s.mu.Unlock()
+		return nil
 	}
 	child.ended = true
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	child.closeSetupLog()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_, _ = s.ctlCall(ctx, "kill_session", guest.KillSessionReq{Session: id, GraceMS: 1000})
-	cancel()
-
 	if child.ln != nil {
 		_ = child.ln.Close()
-		<-child.acceptDone
+		if child.acceptDone != nil {
+			<-child.acceptDone
+		}
 	}
 	_ = os.Remove(paths.Socket(id))
 
+	var saveErr error
 	s.saveMu.Lock()
 	if !s.closed {
 		s.mu.Lock()
@@ -345,10 +381,21 @@ func (s *Supervisor) killChildSession(id string) {
 		child.m.Status = host.Status{State: host.StateExited, Since: time.Now().UTC(), Reason: "killed by request", Claimed: false}
 		cp := snapshotManifest(child.m)
 		s.mu.Unlock()
-		_ = cp.Save()
+		saveErr = cp.Save()
 	}
 	s.saveMu.Unlock()
+	if saveErr != nil && s.log != nil {
+		s.log.Warn("killed child manifest not saved", "session", id, "err", saveErr)
+	}
 	s.audit.Record(AuditEntry{Event: "kill", Session: id, Detail: "child session stopped"})
+	if saveErr != nil {
+		return &proto.Error{
+			Code:    "save_failed",
+			Message: "child session stopped, but saving its manifest failed: " + saveErr.Error(),
+			Hint:    "Check disk space and permissions on the host.",
+		}
+	}
+	return nil
 }
 
 func (s *Supervisor) closeChildSockets() {
@@ -385,6 +432,17 @@ func (s *Supervisor) finalizeChildrenLocked(sr stopRequest, now time.Time) []*ho
 		out = append(out, &cp)
 	}
 	return out
+}
+
+func (s *Supervisor) allowAndRecordExtraAgent(ctx context.Context, kind string) {
+	ag, ok := agents.Find(kind)
+	if !ok || len(ag.Egress) == 0 {
+		return
+	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
+	s.recordExtraAgent(kind)
+	s.allowAgentEgress(ctx, kind)
 }
 
 func (s *Supervisor) allowAgentEgress(ctx context.Context, kind string) {
