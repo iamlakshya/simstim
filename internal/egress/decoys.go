@@ -315,34 +315,61 @@ func (d *DecoyRegistry) CheckRequest(r *http.Request, bodyPrefix []byte) (DecoyM
 	if d == nil || r == nil || !d.HasAny() {
 		return DecoyMatch{}, false
 	}
-	for _, field := range []string{r.Host, r.RequestURI} {
+	if m, ok := d.checkRequestHost(r.Host, r.RequestURI); ok {
+		return m, true
+	}
+	if m, ok := d.checkRequestURL(r.URL); ok {
+		return m, true
+	}
+	if m, ok := d.checkRequestHeaders(r.Header); ok {
+		return m, true
+	}
+	if len(bodyPrefix) > 0 {
+		if m, ok := d.checkBodyPrefix(bodyPrefix, r.Header.Values("Content-Encoding"), r.Header.Get("Content-Type")); ok {
+			return m, true
+		}
+	}
+	return DecoyMatch{}, false
+}
+
+func (d *DecoyRegistry) checkRequestHost(host, requestURI string) (DecoyMatch, bool) {
+	for _, field := range []string{host, requestURI} {
 		if m, ok := d.CheckString(field); ok {
 			return m, true
 		}
 	}
-	if host := stripHostPortForDecoy(r.Host); host != "" {
+	if stripped := stripHostPortForDecoy(host); stripped != "" {
+		if m, ok := d.CheckDNS(stripped); ok {
+			return m, true
+		}
+	}
+	return DecoyMatch{}, false
+}
+
+func (d *DecoyRegistry) checkRequestURL(u *url.URL) (DecoyMatch, bool) {
+	if u == nil {
+		return DecoyMatch{}, false
+	}
+	if host := stripHostPortForDecoy(u.Host); host != "" {
 		if m, ok := d.CheckDNS(host); ok {
 			return m, true
 		}
 	}
-	if r.URL != nil {
-		if host := stripHostPortForDecoy(r.URL.Host); host != "" {
-			if m, ok := d.CheckDNS(host); ok {
-				return m, true
-			}
-		}
-		for _, field := range []string{r.URL.Host, r.URL.Path, r.URL.RawPath, r.URL.RawQuery} {
-			if m, ok := d.CheckString(field); ok {
-				return m, true
-			}
-		}
-		if r.URL.User != nil {
-			if m, ok := d.CheckString(r.URL.User.String()); ok {
-				return m, true
-			}
+	for _, field := range []string{u.Host, u.Path, u.RawPath, u.RawQuery} {
+		if m, ok := d.CheckString(field); ok {
+			return m, true
 		}
 	}
-	for _, vals := range r.Header {
+	if u.User != nil {
+		if m, ok := d.CheckString(u.User.String()); ok {
+			return m, true
+		}
+	}
+	return DecoyMatch{}, false
+}
+
+func (d *DecoyRegistry) checkRequestHeaders(h http.Header) (DecoyMatch, bool) {
+	for _, vals := range h {
 		for _, v := range vals {
 			if m, ok := d.CheckString(v); ok {
 				return m, true
@@ -350,11 +377,6 @@ func (d *DecoyRegistry) CheckRequest(r *http.Request, bodyPrefix []byte) (DecoyM
 			if m, ok := d.checkBasicAuthHeader(v); ok {
 				return m, true
 			}
-		}
-	}
-	if len(bodyPrefix) > 0 {
-		if m, ok := d.checkBodyPrefix(bodyPrefix, r.Header.Values("Content-Encoding"), r.Header.Get("Content-Type")); ok {
-			return m, true
 		}
 	}
 	return DecoyMatch{}, false

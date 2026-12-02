@@ -130,7 +130,7 @@ func localFiles(t []byte) []string {
 // and single/double quotes. It returns an error on unclosed quotes or a
 // trailing unescaped backslash.
 func SplitShellWords(s string) ([]string, error) {
-	return api.SplitShellWords(s) //nolint:wrapcheck // direct alias to shared leaf implementation
+	return api.SplitShellWords(s)
 }
 
 // splitShellWords splits on unescaped spaces, handling backslash escapes and quotes,

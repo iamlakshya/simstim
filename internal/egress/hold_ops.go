@@ -283,40 +283,8 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 			changed = true
 			continue
 		}
-		if len(h.waiters) == 0 {
-			// A zero-waiter hold matched by an installed --once grant (for
-			// example a late classifier --once allow) leaves policy ls without
-			// consuming the retry grant or expiring as a refusal.
-			if m.engine.hasMatchingUnscopedOnce(h.host, h.port) || m.engine.hasActiveScopedOnce(h.host, h.port) {
-				m.removeHoldLocked(h)
-				changed = true
-			}
-			continue
-		}
-		// If a --once rule was added via CLI policy allow --once while this
-		// hold has waiting flows, release one flow per available once use.
-		for len(h.waiters) > 0 {
-			raw, snap, consumed := m.engine.consumeOnce(h.host, h.port)
-			if !consumed {
-				break
-			}
-			w := h.waiters[0]
-			h.waiters[0] = nil
-			h.waiters = h.waiters[1:]
-			deliverHoldAnswersLocked([]chan holdAnswer{w}, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + raw, snap: snap})
+		if m.reconcileHoldOnceLocked(h) {
 			changed = true
-			if len(h.waiters) == 0 {
-				h.waiters = nil
-				m.removeHoldLocked(h)
-			}
-		}
-		if len(h.waiters) > 0 && !m.engine.IsSpliceOnly(h.host) {
-			if raw, snap, ok := m.engine.peekScopedOnce(h.host, h.port); ok {
-				deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:scope:" + raw, snap: snap})
-				h.waiters = nil
-				m.removeHoldLocked(h)
-				changed = true
-			}
 		}
 	}
 	var rev uint64
@@ -328,6 +296,46 @@ func (m *HoldManager) reconcilePolicy(resetRefusals, retireUnallowed bool) {
 	if changed {
 		m.waitEmitted(rev, holdEmitFlushTimeout)
 	}
+}
+
+func (m *HoldManager) reconcileHoldOnceLocked(h *openHold) bool {
+	if len(h.waiters) == 0 {
+		// A zero-waiter hold matched by an installed --once grant (for
+		// example a late classifier --once allow) leaves policy ls without
+		// consuming the retry grant or expiring as a refusal.
+		if m.engine.hasMatchingUnscopedOnce(h.host, h.port) || m.engine.hasActiveScopedOnce(h.host, h.port) {
+			m.removeHoldLocked(h)
+			return true
+		}
+		return false
+	}
+	changed := false
+	// If a --once rule was added via CLI policy allow --once while this
+	// hold has waiting flows, release one flow per available once use.
+	for len(h.waiters) > 0 {
+		raw, snap, consumed := m.engine.consumeOnce(h.host, h.port)
+		if !consumed {
+			break
+		}
+		w := h.waiters[0]
+		h.waiters[0] = nil
+		h.waiters = h.waiters[1:]
+		deliverHoldAnswersLocked([]chan holdAnswer{w}, holdAnswer{outcome: HoldAllowedOnce, rule: "once:" + raw, snap: snap})
+		changed = true
+		if len(h.waiters) == 0 {
+			h.waiters = nil
+			m.removeHoldLocked(h)
+		}
+	}
+	if len(h.waiters) > 0 && !m.engine.IsSpliceOnly(h.host) {
+		if raw, snap, ok := m.engine.peekScopedOnce(h.host, h.port); ok {
+			deliverHoldAnswersLocked(h.waiters, holdAnswer{outcome: HoldAllowedOnce, rule: "once:scope:" + raw, snap: snap})
+			h.waiters = nil
+			m.removeHoldLocked(h)
+			changed = true
+		}
+	}
+	return changed
 }
 
 // IsPaused reports whether asking is currently paused after hitting the

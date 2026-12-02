@@ -592,4 +592,3 @@ func TestDecoyRedactSplitCheckRequestHostAndZlibDeflate(t *testing.T) {
 		t.Fatalf("CheckRequest(zlib deflate) = (%+v, %v), want aws match", m, ok)
 	}
 }
-

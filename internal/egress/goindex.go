@@ -439,40 +439,10 @@ func (m *GoIndexMirror) walkFrom(ctx context.Context, since time.Time, maxPages 
 		if len(entries) == 0 {
 			return nil
 		}
-		var newest time.Time
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return errGoIndexClosed
+		newest, err := m.ingestPage(entries)
+		if err != nil {
+			return err
 		}
-		for _, e := range entries {
-			ts := e.ts
-			if ts.After(newest) {
-				newest = ts
-			}
-			if ts.After(m.lastTS) {
-				m.lastTS = ts
-			}
-			k := goIndexKey(e.Path, e.Version)
-			if existing, ok := m.entries[k]; ok {
-				if ts.Before(existing) {
-					m.entries[k] = ts
-				}
-				continue
-			}
-			if m.maxEntries > 0 && len(m.entries) >= m.maxEntries {
-				if m.windowDur > 0 {
-					m.pruneOlderThanLocked(m.now().UTC().Add(-m.windowDur - time.Hour))
-				}
-				if len(m.entries) >= m.maxEntries {
-					m.overflowed = true
-					m.mu.Unlock()
-					return fmt.Errorf("%w (%d entries)", errGoIndexCapacity, m.maxEntries)
-				}
-			}
-			m.entries[k] = ts
-		}
-		m.mu.Unlock()
 		if len(entries) < goIndexPageLimit {
 			return nil
 		}

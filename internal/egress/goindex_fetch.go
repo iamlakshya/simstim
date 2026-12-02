@@ -126,6 +126,48 @@ func (m *GoIndexMirror) pruneOlderThan(cutoff time.Time) {
 	m.mu.Unlock()
 }
 
+func (m *GoIndexMirror) ingestPage(entries []goIndexEntry) (time.Time, error) {
+	var newest time.Time
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return time.Time{}, errGoIndexClosed
+	}
+	for _, e := range entries {
+		ts := e.ts
+		if ts.After(newest) {
+			newest = ts
+		}
+		if ts.After(m.lastTS) {
+			m.lastTS = ts
+		}
+		if err := m.recordEntryLocked(goIndexKey(e.Path, e.Version), ts); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return newest, nil
+}
+
+func (m *GoIndexMirror) recordEntryLocked(k [16]byte, ts time.Time) error {
+	if existing, ok := m.entries[k]; ok {
+		if ts.Before(existing) {
+			m.entries[k] = ts
+		}
+		return nil
+	}
+	if m.maxEntries > 0 && len(m.entries) >= m.maxEntries {
+		if m.windowDur > 0 {
+			m.pruneOlderThanLocked(m.now().UTC().Add(-m.windowDur - time.Hour))
+		}
+		if len(m.entries) >= m.maxEntries {
+			m.overflowed = true
+			return fmt.Errorf("%w (%d entries)", errGoIndexCapacity, m.maxEntries)
+		}
+	}
+	m.entries[k] = ts
+	return nil
+}
+
 func (m *GoIndexMirror) pruneOlderThanLocked(cutoff time.Time) {
 	for k, ts := range m.entries {
 		if ts.Before(cutoff) {

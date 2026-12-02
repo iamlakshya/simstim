@@ -209,33 +209,9 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	s.proxy = s.buildProxy(nonproxy, opts.UpstreamTLS)
 	s.interceptProxy = s.buildInterceptProxy(s.proxy.Tr)
-	if opts.RegistryGate != nil {
-		s.Registry = opts.RegistryGate
-	} else {
-		var rgOpts RegistryGateOptions
-		if opts.RegistryGateOpts != nil {
-			rgOpts = *opts.RegistryGateOpts
-		}
-		if rgOpts.Engine == nil {
-			rgOpts.Engine = opts.Engine
-		}
-		if rgOpts.Transport == nil {
-			rgOpts.Transport = s.proxy.Tr
-		}
-		if rgOpts.OnGoIndexRefreshError == nil {
-			rgOpts.OnGoIndexRefreshError = func(err error) {
-				s.emitAudit(AuditEvent{
-					Kind: "net", Host: "index.golang.org", Port: 443,
-					Rule: "goindex:refresh", Decision: "error", Why: err.Error(),
-				})
-			}
-		}
-		rg, err := NewRegistryGate(rgOpts)
-		if err != nil {
-			s.Close()
-			return nil, err
-		}
-		s.Registry = rg
+	if err := s.initRegistryGate(opts); err != nil {
+		s.Close()
+		return nil, err
 	}
 	if err := s.initClassifier(opts); err != nil {
 		s.Close()

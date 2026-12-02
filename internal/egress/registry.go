@@ -30,17 +30,17 @@ const (
 
 // RegistryGateOptions configures the egress RegistryGate (spec 7.11).
 type RegistryGateOptions struct {
-	Engine              *Engine
-	Transport           http.RoundTripper
-	Feed                *FeedIndex
-	Now                 func() time.Time
-	LookupTimeout       time.Duration
-	CacheTTL            time.Duration
-	NPMBaseURL          string
-	PyPIBaseURL         string
-	CratesBaseURL       string
-	GoIndexBaseURL      string
-	GoProxyBaseURL      string
+	Engine                *Engine
+	Transport             http.RoundTripper
+	Feed                  *FeedIndex
+	Now                   func() time.Time
+	LookupTimeout         time.Duration
+	CacheTTL              time.Duration
+	NPMBaseURL            string
+	PyPIBaseURL           string
+	CratesBaseURL         string
+	GoIndexBaseURL        string
+	GoProxyBaseURL        string
 	GoIndexWaitTimeout    time.Duration
 	GoIndexPollInterval   time.Duration
 	OnGoIndexRefreshError func(error)
