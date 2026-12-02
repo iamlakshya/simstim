@@ -841,3 +841,45 @@ func TestUploadBudgetInterceptedHTTPSAndTransparent(t *testing.T) {
 		t.Errorf("transparent upstream received %d bytes, exceeds 4 KiB cap", got)
 	}
 }
+
+// Regression test for T0656 #12: atHostCapLocked must not rescan every tracked
+// host on every unknown-host Remaining/Consume call once at cap, while still
+// reclaiming expired hosts after the rolling 1h window passes.
+func TestUploadBudgetAtHostCapThrottlesPruneAndStillReclaims(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	b := NewUploadBudgetWithClock(1024, func() time.Time { return now })
+	b.maxHosts = 16
+
+	for i := range 16 {
+		host := fmt.Sprintf("h%d.example", i)
+		if _, exceeded, _, _ := b.Consume(host, 10); exceeded {
+			t.Fatalf("initial Consume(%s) exceeded unexpectedly", host)
+		}
+	}
+
+	// Repeated unknown-host checks while all 16 entries are live must trigger at
+	// most 1 full prune sweep, not O(N) per call.
+	for i := range 200 {
+		host := fmt.Sprintf("overflow-%d.example", i)
+		if _, _, _, limited := b.Remaining(host); !limited {
+			t.Fatalf("Remaining(%s) not limited", host)
+		}
+		if _, exceeded, _, _ := b.Consume(host, 1); !exceeded {
+			t.Fatalf("Consume(%s) allowed past host cap", host)
+		}
+	}
+	b.mu.Lock()
+	sweepsBeforeExpiry := b.pruneCount
+	b.mu.Unlock()
+	if sweepsBeforeExpiry != 1 {
+		t.Fatalf("pruneCount across 400 cap-hit calls = %d, want 1", sweepsBeforeExpiry)
+	}
+
+	// Once the 1-hour rolling window passes, expired hosts are reclaimed immediately.
+	now = now.Add(uploadBudgetWindow + 2*time.Second)
+	if _, exceeded, _, _ := b.Consume("reclaimed.example", 10); exceeded {
+		t.Fatal("Consume after 1h expiry failed to reclaim expired hosts at cap")
+	}
+}

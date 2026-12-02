@@ -150,12 +150,14 @@ type uploadSample struct {
 // UploadBudget enforces a rolling per-host hourly byte cap for uploads to
 // non-model hosts (isolation spec 7.2, plan P2.7). A limit of 0 disables the cap.
 type UploadBudget struct {
-	mu        sync.Mutex
-	limit     int64
-	maxHosts  int
-	now       func() time.Time
-	lastPrune time.Time
-	hosts     map[string][]uploadSample
+	mu             sync.Mutex
+	limit          int64
+	maxHosts       int
+	now            func() time.Time
+	lastPrune      time.Time
+	nextHostExpiry int64 // earliest unix-second timestamp when any tracked host can expire
+	pruneCount     int   // observed by tests to verify cap-prune throttling
+	hosts          map[string][]uploadSample
 }
 
 // NewUploadBudget creates a per-host hourly upload budget capped at limit bytes
@@ -253,6 +255,16 @@ func (b *UploadBudget) atHostCapLocked(now time.Time) bool {
 	if len(b.hosts) < capLimit {
 		return false
 	}
+	// Avoid scanning all capLimit hosts on every unknown-host check while at
+	// cap: skip pruning if no tracked host can have expired yet, or within a
+	// short cooldown since the previous full sweep.
+	nowSec := now.Unix()
+	if b.nextHostExpiry > 0 && nowSec < b.nextHostExpiry {
+		return true
+	}
+	if !b.lastPrune.IsZero() && now.Sub(b.lastPrune) < time.Second {
+		return true
+	}
 	// Reclaim expired host entries before refusing a new host. Never evict
 	// live accounting, which would reset an active host's upload quota.
 	b.pruneStaleHostsLocked(now)
@@ -298,12 +310,29 @@ func (b *UploadBudget) recordLocked(host string, now time.Time, n int64) {
 		return
 	}
 	b.hosts[host] = append(samples, uploadSample{at: sec, n: n})
+	exp := sec + int64(uploadBudgetWindow/time.Second)
+	if len(samples) == 0 && b.nextHostExpiry > 0 && exp < b.nextHostExpiry {
+		b.nextHostExpiry = exp
+	}
 }
 
 func (b *UploadBudget) pruneStaleHostsLocked(now time.Time) {
 	b.lastPrune = now
+	b.pruneCount++
+	var minLastAt int64
 	for h := range b.hosts {
 		b.usedLocked(h, now)
+		if samples := b.hosts[h]; len(samples) > 0 {
+			lastAt := samples[len(samples)-1].at
+			if minLastAt == 0 || lastAt < minLastAt {
+				minLastAt = lastAt
+			}
+		}
+	}
+	if minLastAt > 0 {
+		b.nextHostExpiry = minLastAt + int64(uploadBudgetWindow/time.Second)
+	} else {
+		b.nextHostExpiry = 0
 	}
 }
 

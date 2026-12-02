@@ -113,6 +113,27 @@ func goIndexKey(modPath, version string) [16]byte {
 	return k
 }
 
+func (m *GoIndexMirror) lookup(key [16]byte) (time.Time, bool) {
+	m.mu.Lock()
+	ts, ok := m.entries[key]
+	m.mu.Unlock()
+	return ts, ok
+}
+
+func (m *GoIndexMirror) pruneOlderThan(cutoff time.Time) {
+	m.mu.Lock()
+	m.pruneOlderThanLocked(cutoff)
+	m.mu.Unlock()
+}
+
+func (m *GoIndexMirror) pruneOlderThanLocked(cutoff time.Time) {
+	for k, ts := range m.entries {
+		if ts.Before(cutoff) {
+			delete(m.entries, k)
+		}
+	}
+}
+
 func parseRetryAfter(v string) time.Duration {
 	secs, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil || secs <= 0 || secs > 10 {

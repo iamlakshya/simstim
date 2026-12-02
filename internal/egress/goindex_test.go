@@ -192,35 +192,48 @@ func TestGoIndexMirrorMalformedRecordAndOversizedPageFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("refreshOnce_records_walk_error_and_preserves_windowStart", func(t *testing.T) {
+	t.Run("refreshOnce_reports_walk_error_prunes_stale_and_preserves_windowStart", func(t *testing.T) {
+		var reportedErr error
 		m := NewGoIndexMirror(GoIndexOptions{
 			Transport: goIndexRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 			}),
 			Now:             func() time.Time { return now },
 			RefreshInterval: time.Hour,
+			OnRefreshError:  func(err error) { reportedErr = err },
 		})
 		defer m.Close()
 
 		origStart := now.Add(-48 * time.Hour)
+		staleKey := goIndexKey("example.com/stale", "v0.1.0")
+		freshKey := goIndexKey("example.com/fresh", "v0.2.0")
 		m.mu.Lock()
 		m.seeded = true
 		m.windowStart = origStart
 		m.windowDur = 24 * time.Hour
 		m.lastTS = now.Add(-time.Hour)
+		m.entries[staleKey] = now.Add(-30 * time.Hour) // older than windowDur + 1h
+		m.entries[freshKey] = now.Add(-2 * time.Hour)
 		m.mu.Unlock()
 
 		m.refreshOnce(context.Background())
 
 		m.mu.Lock()
-		gotErr := m.lastRefreshErr
 		gotStart := m.windowStart
+		_, hasStale := m.entries[staleKey]
+		_, hasFresh := m.entries[freshKey]
 		m.mu.Unlock()
-		if gotErr == nil {
-			t.Fatal("expected refreshOnce to record walk error in lastRefreshErr")
+		if reportedErr == nil {
+			t.Fatal("expected refreshOnce to report walk error via OnRefreshError")
 		}
 		if !gotStart.Equal(origStart) {
 			t.Fatalf("windowStart advanced on failed refresh: got %v, want %v", gotStart, origStart)
+		}
+		if hasStale {
+			t.Fatal("failed refresh did not prune expired entries past windowDur+1h")
+		}
+		if !hasFresh {
+			t.Fatal("failed refresh wrongly pruned live entry inside retention window")
 		}
 	})
 }
@@ -352,4 +365,116 @@ func TestGoIndexMirrorSerializedSeedPruningAndTruncation(t *testing.T) {
 	if wasSeeded {
 		t.Fatal("mirror marked seeded=true despite hitting maxPages truncation")
 	}
+}
+
+// Regression tests for T0656 #10 (stalled full page fails closed, cancellation
+// and Close not misclassified as catch-up timeout) and R2-7a-codex #10 (hard
+// entry cap fails closed).
+func TestGoIndexMirrorStalledPageCancelAndEntryCap(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+
+	t.Run("full page with non-advancing timestamp fails closed", func(t *testing.T) {
+		var body strings.Builder
+		ts := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+		for i := range goIndexPageLimit {
+			_, _ = fmt.Fprintf(&body, `{"Path":"example.com/same/m%d","Version":"v1.0.0","Timestamp":"%s"}`+"\n", i, ts)
+		}
+		m := NewGoIndexMirror(GoIndexOptions{
+			Transport: goIndexRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body.String())),
+					Header:     make(http.Header),
+				}, nil
+			}),
+			Now:             func() time.Time { return now },
+			RefreshInterval: time.Hour,
+		})
+		defer m.Close()
+
+		err := m.walkFrom(context.Background(), now.Add(-time.Hour), 3)
+		if err == nil || !strings.Contains(err.Error(), "stalled") {
+			t.Fatalf("walkFrom stalled full page = %v, want stalled error", err)
+		}
+	})
+
+	t.Run("waitForIndexPass distinguishes caller cancel and Close from catch-up timeout", func(t *testing.T) {
+		oldTS := now.Add(-time.Hour).Format(time.RFC3339Nano)
+		makeMirror := func() *GoIndexMirror {
+			return NewGoIndexMirror(GoIndexOptions{
+				Transport: goIndexRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader(`{"Path":"example.com/a","Version":"v1.0.0","Timestamp":"` + oldTS + `"}` + "\n")),
+						Header:     make(http.Header),
+					}, nil
+				}),
+				Now:             func() time.Time { return now },
+				WaitTimeout:     5 * time.Second,
+				PollInterval:    20 * time.Millisecond,
+				RefreshInterval: time.Hour,
+			})
+		}
+
+		// Caller cancel -> context.Canceled (not errGoIndexCatchUpTimeout).
+		m1 := makeMirror()
+		defer m1.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(40*time.Millisecond, cancel)
+		err := m1.waitForIndexPass(ctx, goIndexKey("example.com/missing", "v1.0.0"), now, time.Hour)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waitForIndexPass on cancel = %v, want context.Canceled", err)
+		}
+
+		// Mirror Close -> errGoIndexClosed (not errGoIndexCatchUpTimeout).
+		m2 := makeMirror()
+		wctx, finish, ok := m2.beginWork(context.Background())
+		if !ok {
+			t.Fatal("beginWork failed")
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			defer finish()
+			errCh <- m2.waitForIndexPass(wctx, goIndexKey("example.com/missing", "v1.0.0"), now, time.Hour)
+		}()
+		time.Sleep(40 * time.Millisecond)
+		m2.Close()
+		if err := <-errCh; !errors.Is(err, errGoIndexClosed) {
+			t.Fatalf("waitForIndexPass on Close = %v, want errGoIndexClosed", err)
+		}
+	})
+
+	t.Run("entry cap bounds map and fails closed", func(t *testing.T) {
+		var body strings.Builder
+		for i := range 6 {
+			_, _ = fmt.Fprintf(&body, `{"Path":"example.com/cap/m%d","Version":"v1.0.0","Timestamp":"%s"}`+"\n",
+				i, now.Add(-time.Duration(10-i)*time.Minute).Format(time.RFC3339Nano))
+		}
+		m := NewGoIndexMirror(GoIndexOptions{
+			Transport: goIndexRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body.String())),
+					Header:     make(http.Header),
+				}, nil
+			}),
+			Now:             func() time.Time { return now },
+			MaxEntries:      4,
+			RefreshInterval: time.Hour,
+		})
+		defer m.Close()
+
+		_, _, err := m.Check(context.Background(), "example.com/cap/m0", "example.com/cap/m0", "v1.0.0", "v1.0.0", time.Hour)
+		if !errors.Is(err, errGoIndexCapacity) {
+			t.Fatalf("Check exceeding MaxEntries = %v, want errGoIndexCapacity", err)
+		}
+		m.mu.Lock()
+		gotLen := len(m.entries)
+		m.mu.Unlock()
+		if gotLen > 4 {
+			t.Fatalf("entries map grew to %d, want <= 4", gotLen)
+		}
+	})
 }

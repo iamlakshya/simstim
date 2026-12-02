@@ -477,12 +477,5 @@ func (g *Gateway) handleProxyError(w http.ResponseWriter, r *http.Request, err e
 }
 
 func (g *Gateway) emitAudit(ev AuditEvent) {
-	if g.audit == nil {
-		return
-	}
-	ev.V = 1
-	if ev.T.IsZero() {
-		ev.T = time.Now().UTC()
-	}
-	g.audit(ev)
+	emitAuditEvent(g.audit, ev)
 }

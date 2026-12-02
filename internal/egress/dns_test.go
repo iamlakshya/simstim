@@ -503,3 +503,67 @@ func TestDNSRealModePortAgnosticIPPolicy(t *testing.T) {
 		t.Fatalf("whole-denied.example -> rcode=%v ans=%d, want NXDOMAIN", hdr.RCode, len(ans))
 	}
 }
+
+// Regression tests for T0656 #13 (explicit private IP --once works in real DNS)
+// and R2-7a-codex #11 (DNS audit events carry non-zero UTC timestamp T).
+func TestDNSRealModeExplicitIPOnceAndAuditTimestamps(t *testing.T) {
+	t.Parallel()
+
+	lanOnceIP := ip4(10, 0, 0, 42)
+	eng, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.AllowOnce(lanOnceIP.String()+":5432", 1); err != nil {
+		t.Fatalf("AllowOnce: %v", err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audits []AuditEvent
+	decoys := NewDecoyRegistry()
+	defer decoys.Close()
+	decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}}})
+
+	h := NewDNSHandler(DNSOptions{
+		Engine: eng,
+		Addrs:  ap,
+		Dialer: &SafeDialer{Addrs: ap, Engine: eng, Resolver: &countingResolver{}},
+		Decoys: decoys,
+		Mode:   DNSModeReal,
+		Audit: func(ev AuditEvent) {
+			audits = append(audits, ev)
+		},
+	})
+
+	// 1. Explicit private IP --once allowed by DecideDNS must pass real-mode IP check too.
+	rawResp, err := h.Handle(context.Background(), buildTestDNSQuery(t, 301, lanOnceIP.String()+".", dnsmessage.TypeA))
+	if err != nil {
+		t.Fatalf("Handle explicit once IP: %v", err)
+	}
+	hdr, ans := parseDNSResponse(t, rawResp)
+	if hdr.RCode != dnsmessage.RCodeSuccess || len(ans) != 1 {
+		t.Fatalf("once private IP DNS -> rcode=%v ans=%d, want NOERROR with 1 A record", hdr.RCode, len(ans))
+	}
+
+	// 2. Decoy DNS query emits decoy audit with non-zero T.
+	if _, err := h.Handle(context.Background(), buildTestDNSQuery(t, 302, "akia1234567890abcdef.evil.example.", dnsmessage.TypeA)); err != nil {
+		t.Fatalf("Handle decoy DNS: %v", err)
+	}
+
+	if len(audits) < 2 {
+		t.Fatalf("expected >= 2 DNS audit events, got %d", len(audits))
+	}
+	for i, ev := range audits {
+		if ev.V != 1 {
+			t.Errorf("audit[%d].V = %d, want 1", i, ev.V)
+		}
+		if ev.T.IsZero() {
+			t.Errorf("audit[%d].T is zero (want UTC timestamp): %+v", i, ev)
+		}
+	}
+}

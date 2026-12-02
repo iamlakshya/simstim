@@ -19,12 +19,14 @@ const (
 	defaultGoIndexRefreshInterval = time.Minute
 	maxGoIndexPageBytes           = 8 << 20
 	maxGoIndexPagesPerSeed        = 600
+	defaultMaxGoIndexEntries      = 250_000
 	goIndexPageLimit              = 2000
 )
 
 var (
 	errGoIndexCatchUpTimeout = errors.New("index.golang.org did not pass fetch time before timeout")
 	errGoIndexClosed         = errors.New("go index mirror closed")
+	errGoIndexCapacity       = errors.New("go index mirror reached entry cap; failing closed")
 )
 
 // GoIndexOptions configures an in-memory GoIndexMirror (spec 7.11).
@@ -37,6 +39,8 @@ type GoIndexOptions struct {
 	WaitTimeout     time.Duration
 	PollInterval    time.Duration
 	RefreshInterval time.Duration
+	MaxEntries      int
+	OnRefreshError  func(error)
 }
 
 type goIndexEntry struct {
@@ -60,6 +64,8 @@ type GoIndexMirror struct {
 	pollInterval    time.Duration
 	refreshInterval time.Duration
 	maxSeedPages    int
+	maxEntries      int
+	onRefreshError  func(error)
 
 	// seedSem serialises initial and expanded window walks so concurrent first
 	// Go downloads wait for a single sequential walk instead of triggering
@@ -67,18 +73,18 @@ type GoIndexMirror struct {
 	seedSem chan struct{}
 	stopCh  chan struct{}
 
-	mu             sync.Mutex
-	seeded         bool
-	windowStart    time.Time
-	windowDur      time.Duration
-	lastTS         time.Time
-	lastRefreshErr error
-	entries        map[[16]byte]time.Time
-	bgStarted      bool
-	closed         bool
-	nextCancelID   int
-	cancels        map[int]context.CancelFunc
-	wg             sync.WaitGroup
+	mu           sync.Mutex
+	seeded       bool
+	overflowed   bool
+	windowStart  time.Time
+	windowDur    time.Duration
+	lastTS       time.Time
+	entries      map[[16]byte]time.Time
+	bgStarted    bool
+	closed       bool
+	nextCancelID int
+	cancels      map[int]context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 // NewGoIndexMirror creates a lazy in-memory Go module index mirror.
@@ -115,6 +121,10 @@ func NewGoIndexMirror(opts GoIndexOptions) *GoIndexMirror {
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
+	maxEntries := opts.MaxEntries
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxGoIndexEntries
+	}
 	return &GoIndexMirror{
 		transport:       rt,
 		indexBaseURL:    indexBase,
@@ -125,6 +135,8 @@ func NewGoIndexMirror(opts GoIndexOptions) *GoIndexMirror {
 		pollInterval:    pollInterval,
 		refreshInterval: refreshInterval,
 		maxSeedPages:    maxGoIndexPagesPerSeed,
+		maxEntries:      maxEntries,
+		onRefreshError:  opts.OnRefreshError,
 		seedSem:         make(chan struct{}, 1),
 		stopCh:          make(chan struct{}),
 		entries:         map[[16]byte]time.Time{},
@@ -217,7 +229,7 @@ func (m *GoIndexMirror) Check(ctx context.Context, modPath, escMod, version, esc
 }
 
 func (m *GoIndexMirror) needsSeedLocked(wantStart time.Time, minAge time.Duration) bool {
-	if !m.seeded {
+	if !m.seeded || m.overflowed {
 		return true
 	}
 	if wantStart.Before(m.windowStart.Add(-time.Minute)) {
@@ -259,6 +271,13 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 	}
 	needSeed = m.needsSeedLocked(wantStart, minAge)
 	maxPages := m.maxSeedPages
+	if needSeed && m.overflowed {
+		clear(m.entries)
+		m.overflowed = false
+		m.seeded = false
+		m.windowStart = time.Time{}
+		m.lastTS = time.Time{}
+	}
 	m.mu.Unlock()
 	if !needSeed {
 		return nil
@@ -328,16 +347,19 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 		walkErr = m.walkFrom(rctx, since, 10)
 		cancel()
 	}
-	m.mu.Lock()
-	m.lastRefreshErr = walkErr
-	m.mu.Unlock()
+	now := m.now().UTC()
+	if windowDur > 0 {
+		// Always prune entries safely past the retention window even when
+		// refresh fails, without advancing windowStart on error.
+		m.pruneOlderThan(now.Add(-windowDur - time.Hour))
+	}
 	if walkErr != nil {
+		if m.onRefreshError != nil {
+			m.onRefreshError(walkErr)
+		}
 		return
 	}
 	if windowDur > 0 {
-		now := m.now().UTC()
-		cutoff := now.Add(-windowDur - time.Hour)
-		m.pruneOlderThan(cutoff)
 		newStart := now.Add(-windowDur)
 		m.mu.Lock()
 		if !m.closed && newStart.After(m.windowStart) {
@@ -345,6 +367,19 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 		}
 		m.mu.Unlock()
 	}
+}
+
+func (m *GoIndexMirror) waitContextErr(ctx context.Context) error {
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		return errGoIndexClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errGoIndexCatchUpTimeout
 }
 
 func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetchTime time.Time, minAge time.Duration) error {
@@ -368,7 +403,7 @@ func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetc
 				return err
 			}
 			if waitCtx.Err() != nil {
-				return errGoIndexCatchUpTimeout
+				return m.waitContextErr(ctx)
 			}
 			return err
 		}
@@ -386,7 +421,7 @@ func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetc
 		select {
 		case <-waitCtx.Done():
 			timer.Stop()
-			return errGoIndexCatchUpTimeout
+			return m.waitContextErr(ctx)
 		case <-timer.C:
 		}
 	}
@@ -419,32 +454,32 @@ func (m *GoIndexMirror) walkFrom(ctx context.Context, since time.Time, maxPages 
 				m.lastTS = ts
 			}
 			k := goIndexKey(e.Path, e.Version)
-			if existing, ok := m.entries[k]; !ok || ts.Before(existing) {
-				m.entries[k] = ts
+			if existing, ok := m.entries[k]; ok {
+				if ts.Before(existing) {
+					m.entries[k] = ts
+				}
+				continue
 			}
+			if m.maxEntries > 0 && len(m.entries) >= m.maxEntries {
+				if m.windowDur > 0 {
+					m.pruneOlderThanLocked(m.now().UTC().Add(-m.windowDur - time.Hour))
+				}
+				if len(m.entries) >= m.maxEntries {
+					m.overflowed = true
+					m.mu.Unlock()
+					return fmt.Errorf("%w (%d entries)", errGoIndexCapacity, m.maxEntries)
+				}
+			}
+			m.entries[k] = ts
 		}
 		m.mu.Unlock()
-		if len(entries) < goIndexPageLimit || !newest.After(cur) {
+		if len(entries) < goIndexPageLimit {
 			return nil
+		}
+		if !newest.After(cur) {
+			return fmt.Errorf("go index walk stalled on full %d-entry page at %s without advancing timestamp", len(entries), cur.Format(time.RFC3339Nano))
 		}
 		cur = newest
 	}
 	return fmt.Errorf("go index walk truncated after %d pages before reaching tail", maxPages)
-}
-
-func (m *GoIndexMirror) lookup(key [16]byte) (time.Time, bool) {
-	m.mu.Lock()
-	ts, ok := m.entries[key]
-	m.mu.Unlock()
-	return ts, ok
-}
-
-func (m *GoIndexMirror) pruneOlderThan(cutoff time.Time) {
-	m.mu.Lock()
-	for k, ts := range m.entries {
-		if ts.Before(cutoff) {
-			delete(m.entries, k)
-		}
-	}
-	m.mu.Unlock()
 }

@@ -6,7 +6,8 @@ import (
 )
 
 // AllowExplicitIP reports whether addr was explicitly granted by IP or CIDR in
-// the session policy (and is not denied by a lock or deny rule).
+// the session policy (including active --once rules) and is not denied by a
+// lock or deny rule.
 func (e *Engine) AllowExplicitIP(addr netip.Addr, port int) bool {
 	if !addr.IsValid() {
 		return false
@@ -21,12 +22,65 @@ func (e *Engine) AllowExplicitIP(addr netip.Addr, port int) bool {
 		return false
 	}
 	now := e.now()
-	for _, list := range [][]rule{s.allows, s.grants} {
+	for _, list := range [][]rule{s.allows, s.grants, e.activeOnceRules()} {
 		for _, r := range list {
 			if r.ExplicitIP && r.IsActive(now) && r.Matches(host, port) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// AllowExplicitIPAnyPort reports whether addr was explicitly granted by IP or
+// CIDR on any port in the session policy (including active --once rules) and is
+// not denied by a host-wide lock or deny rule. Used by DNS resolution, which
+// carries no destination port.
+func (e *Engine) AllowExplicitIPAnyPort(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	host := addr.WithZone("").Unmap().String()
+	s := e.snap.Load()
+	if _, ok := matchHostOnlyDeny(s.locks, host); ok {
+		return false
+	}
+	if _, ok := matchHostOnlyDeny(s.denies, host); ok {
+		return false
+	}
+	now := e.now()
+	for _, list := range [][]rule{s.allows, s.grants, e.activeOnceRules()} {
+		for _, r := range list {
+			if !r.ExplicitIP || !r.IsActive(now) || !r.MatchesHost(host) {
+				continue
+			}
+			if r.Port != 0 {
+				if _, denied := matchWholeHostRule(s.locks, host, r.Port); denied {
+					continue
+				}
+				if _, denied := matchWholeHostRule(s.denies, host, r.Port); denied {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// DenyResolvedIPAnyPort reports whether addr matches any host-wide lock or
+// explicit deny rule in the session policy (for port-less DNS checks).
+func (e *Engine) DenyResolvedIPAnyPort(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	host := addr.WithZone("").Unmap().String()
+	s := e.snap.Load()
+	if _, ok := matchHostOnlyDeny(s.locks, host); ok {
+		return true
+	}
+	if _, ok := matchHostOnlyDeny(s.denies, host); ok {
+		return true
 	}
 	return false
 }

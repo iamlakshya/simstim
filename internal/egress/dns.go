@@ -235,10 +235,10 @@ func (h *DNSHandler) resolveForDNS(ctx context.Context, name string) ([]netip.Ad
 	}
 	allowLAN := eng != nil && eng.AllowsLAN()
 	allowIP := func(a netip.Addr) bool {
-		return eng != nil && allowExplicitIPAnyPort(eng, a)
+		return eng != nil && eng.AllowExplicitIPAnyPort(a)
 	}
 	checkOne := func(clean netip.Addr) error {
-		if eng != nil && denyResolvedIPAnyPort(eng, clean) {
+		if eng != nil && eng.DenyResolvedIPAnyPort(clean) {
 			return &RefusedAddrError{Addr: clean, Reason: "denied by policy"}
 		}
 		if addrs == nil {
@@ -275,69 +275,16 @@ func (h *DNSHandler) resolveForDNS(ctx context.Context, name string) ([]netip.Ad
 	return checked, nil
 }
 
-func denyResolvedIPAnyPort(e *Engine, addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	host := addr.WithZone("").Unmap().String()
-	s := e.snap.Load()
-	if _, ok := matchHostOnlyDeny(s.locks, host); ok {
-		return true
-	}
-	if _, ok := matchHostOnlyDeny(s.denies, host); ok {
-		return true
-	}
-	return false
-}
-
-func allowExplicitIPAnyPort(e *Engine, addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	host := addr.WithZone("").Unmap().String()
-	s := e.snap.Load()
-	if _, ok := matchHostOnlyDeny(s.locks, host); ok {
-		return false
-	}
-	if _, ok := matchHostOnlyDeny(s.denies, host); ok {
-		return false
-	}
-	now := e.now()
-	for _, list := range [][]rule{s.allows, s.grants} {
-		for _, r := range list {
-			if !r.ExplicitIP || !r.IsActive(now) || !r.MatchesHost(host) {
-				continue
-			}
-			if r.Port != 0 {
-				if _, denied := matchWholeHostRule(s.locks, host, r.Port); denied {
-					continue
-				}
-				if _, denied := matchWholeHostRule(s.denies, host, r.Port); denied {
-					continue
-				}
-			}
-			return true
-		}
-	}
-	return false
-}
-
 func (h *DNSHandler) emitAudit(host, rule, decision, why string) {
-	if h.audit == nil {
-		return
-	}
-	h.audit(AuditEvent{
-		V: 1, Kind: "dns", Host: host, Mode: string(h.mode),
+	emitAuditEvent(h.audit, AuditEvent{
+		Kind: "dns", Host: host, Mode: string(h.mode),
 		Rule: rule, Decision: decision, Why: why,
 	})
 }
 
 func (h *DNSHandler) emitDecoyAudit(host, secretName, why string) {
-	if h.audit == nil {
-		return
-	}
-	h.audit(AuditEvent{
-		V: 1, Kind: "dns", Host: host, Mode: string(h.mode),
+	emitAuditEvent(h.audit, AuditEvent{
+		Kind: "dns", Host: host, Mode: string(h.mode),
 		Rule: "decoy", Secret: secretName, Decision: string(ActionDeny), Why: why,
 	})
 }

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"time"
 )
 
 type noopLogger struct{}
@@ -17,14 +16,7 @@ type noopLogger struct{}
 func (noopLogger) Printf(string, ...any) {}
 
 func (s *Server) emitAudit(ev AuditEvent) {
-	if s.audit == nil {
-		return
-	}
-	ev.V = 1
-	if ev.T.IsZero() {
-		ev.T = time.Now().UTC()
-	}
-	s.audit(ev)
+	emitAuditEvent(s.audit, ev)
 }
 
 func (s *Server) denyBody(host string, port int, dec Decision) string {

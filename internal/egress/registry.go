@@ -41,8 +41,9 @@ type RegistryGateOptions struct {
 	CratesBaseURL       string
 	GoIndexBaseURL      string
 	GoProxyBaseURL      string
-	GoIndexWaitTimeout  time.Duration
-	GoIndexPollInterval time.Duration
+	GoIndexWaitTimeout    time.Duration
+	GoIndexPollInterval   time.Duration
+	OnGoIndexRefreshError func(error)
 }
 
 // GateDecision describes the outcome of checking a request against the
@@ -118,13 +119,14 @@ func NewRegistryGate(opts RegistryGateOptions) (*RegistryGate, error) {
 		rt = http.DefaultTransport
 	}
 	goIndex := NewGoIndexMirror(GoIndexOptions{
-		Transport:     rt,
-		IndexBaseURL:  opts.GoIndexBaseURL,
-		ProxyBaseURL:  opts.GoProxyBaseURL,
-		Now:           nowFn,
-		LookupTimeout: lookupTimeout,
-		WaitTimeout:   opts.GoIndexWaitTimeout,
-		PollInterval:  opts.GoIndexPollInterval,
+		Transport:      rt,
+		IndexBaseURL:   opts.GoIndexBaseURL,
+		ProxyBaseURL:   opts.GoProxyBaseURL,
+		Now:            nowFn,
+		LookupTimeout:  lookupTimeout,
+		WaitTimeout:    opts.GoIndexWaitTimeout,
+		PollInterval:   opts.GoIndexPollInterval,
+		OnRefreshError: opts.OnGoIndexRefreshError,
 	})
 	return &RegistryGate{
 		engine:        opts.Engine,

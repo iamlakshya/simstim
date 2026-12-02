@@ -40,6 +40,19 @@ type AuditEvent struct {
 // AuditSink receives audit events produced by the egress server.
 type AuditSink func(AuditEvent)
 
+// emitAuditEvent finalises an AuditEvent (schema version and UTC timestamp)
+// before handing it to sink so every producer emits uniform records.
+func emitAuditEvent(sink AuditSink, ev AuditEvent) {
+	if sink == nil {
+		return
+	}
+	ev.V = 1
+	if ev.T.IsZero() {
+		ev.T = time.Now().UTC()
+	}
+	sink(ev)
+}
+
 // Redactor replaces exposed secret values in audit paths with [NAME] and
 // strips query strings, truncating cleanly to 256 bytes.
 type Redactor struct {
