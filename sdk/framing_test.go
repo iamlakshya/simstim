@@ -1,9 +1,11 @@
 package sdk_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +17,118 @@ import (
 
 	"github.com/iamlakshya/simstim/sdk"
 )
+
+func TestBoundedLineLimitAndUnexpectedEOF(t *testing.T) {
+	t.Run("oversized inbound line fails bounded", func(t *testing.T) {
+		cToSR, cToSW := io.Pipe()
+		sToCR, sToCW := io.Pipe()
+		go func() {
+			defer func() { _ = sToCW.Close() }()
+			sc := bufio.NewScanner(cToSR)
+			if sc.Scan() {
+				_, _ = fmt.Fprintf(sToCW, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"pad\":%q}}\n", strings.Repeat("x", 512))
+			}
+		}()
+
+		cl, err := sdk.NewStreamClient(sToCR, cToSW, sdk.StreamOptions{MaxLineBytes: 128})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		defer func() { _ = cl.Close() }()
+
+		_, err = cl.Discover(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "exceeded 128 bytes") || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("Discover oversized line err = %v, want bounded-size error with Try: hint", err)
+		}
+	})
+
+	t.Run("unexpected EOF wakes pending call", func(t *testing.T) {
+		cToSR, cToSW := io.Pipe()
+		sToCR, sToCW := io.Pipe()
+		go func() {
+			sc := bufio.NewScanner(cToSR)
+			_ = sc.Scan()
+			_ = sToCW.Close()
+		}()
+
+		cl, err := sdk.NewStreamClient(sToCR, cToSW, sdk.StreamOptions{})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		defer func() { _ = cl.Close() }()
+
+		_, err = cl.Discover(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("Discover EOF err = %v, want error with Try: hint", err)
+		}
+	})
+}
+
+func TestBlockedWriteHonorsCancelAndClose(t *testing.T) {
+	// Unread cToSR causes writes to cToSW to block indefinitely.
+	cToSR, cToSW := io.Pipe()
+	defer cToSR.Close()
+	sToCR, sToCW := io.Pipe()
+	defer sToCW.Close()
+
+	cl, err := sdk.NewStreamClient(sToCR, cToSW, sdk.StreamOptions{})
+	if err != nil {
+		t.Fatalf("NewStreamClient: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	_, err = cl.Discover(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Discover on blocked pipe = %v, want context.DeadlineExceeded", err)
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- cl.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close on blocked write returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Client.Close deadlocked while a write was blocked")
+	}
+}
+
+func TestOversizedLineWithoutNewlineFailsImmediately(t *testing.T) {
+	cToSR, cToSW := io.Pipe()
+	sToCR, sToCW := io.Pipe()
+	defer sToCW.Close()
+
+	go func() {
+		sc := bufio.NewScanner(cToSR)
+		if sc.Scan() {
+			// Write > MaxLineBytes with NO trailing newline and keep pipe open.
+			_, _ = io.WriteString(sToCW, strings.Repeat("x", 300))
+		}
+	}()
+
+	cl, err := sdk.NewStreamClient(sToCR, cToSW, sdk.StreamOptions{MaxLineBytes: 128})
+	if err != nil {
+		t.Fatalf("NewStreamClient: %v", err)
+	}
+	defer func() { _ = cl.Close() }()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := cl.Discover(context.Background())
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "exceeded 128 bytes") {
+			t.Fatalf("Discover err = %v, want immediate bounded-size error", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SDK drained oversized unterminated line instead of failing immediately")
+	}
+}
 
 type gatedWriter struct {
 	mu       sync.Mutex
