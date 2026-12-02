@@ -101,3 +101,70 @@ func TestRefusedAddrErrorHintsAccurateAndPunctuated(t *testing.T) {
 		t.Errorf("LAN error hint unexpected: %q", lanErr.Error())
 	}
 }
+
+func TestCheckPrefixPolicyEmbeddedIPv4Ranges(t *testing.T) {
+	hostIP := netip.MustParseAddr("198.51.100.42")
+	ap, err := NewAddressPolicyWithHosts([]netip.Addr{hostIP})
+	if err != nil {
+		t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+	}
+
+	builtinRefused := []string{
+		"::fffe:0:0/95",       // encloses all of ::ffff:0:0/96
+		"::fffe:0:0:0/79",     // encloses all of ::ffff:0:0:0/96
+		"64:ff9b::a900:0/104", // base is public 169.0.0.0, encloses 169.254.0.0/16
+		"64:ff9b::/95",        // encloses all of 64:ff9b::/96
+	}
+	for _, raw := range builtinRefused {
+		pfx := netip.MustParsePrefix(raw)
+		if err := ap.CheckPrefixPolicy(pfx, true, nil); err == nil {
+			t.Errorf("CheckPrefixPolicy(%s, allowLAN=true) = nil, want refused", raw)
+		}
+		if res, err := CheckHost(raw, true, true); err != nil || !res.Private {
+			t.Errorf("CheckHost(%s) = (%+v, %v), want Private=true", raw, res, err)
+		}
+	}
+	if err := ap.CheckPrefixPolicy(netip.MustParsePrefix("64:ff9b::c633:6400/120"), true, nil); err == nil {
+		t.Error("CheckPrefixPolicy(NAT64 enclosing hostIP) = nil, want refused")
+	}
+
+	// Pure public NAT64 and IPv4-mapped CIDRs remain permitted.
+	for _, raw := range []string{"64:ff9b::5db8:d800/120", "::ffff:93.184.216.0/120"} {
+		pfx := netip.MustParsePrefix(raw)
+		if err := ap.CheckPrefixPolicy(pfx, false, nil); err != nil {
+			t.Errorf("CheckPrefixPolicy(%s) = %v, want nil", raw, err)
+		}
+	}
+}
+
+func TestAddressPolicyPeriodicRefreshBacksOffOnError(t *testing.T) {
+	hostIP := netip.MustParseAddr("198.51.100.42")
+	calls := 0
+	fail := false
+	ap, err := NewAddressPolicyWithReader(func() ([]netip.Addr, error) {
+		calls++
+		if fail {
+			return nil, errors.New("temporary failure")
+		}
+		return []netip.Addr{hostIP}, nil
+	}, 40*time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewAddressPolicyWithReader: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("initial calls = %d, want 1", calls)
+	}
+
+	// Force periodic refresh to become due and fail; subsequent immediate checks
+	// must back off for refreshInterval instead of invoking reader on every call.
+	fail = true
+	time.Sleep(50 * time.Millisecond)
+	for range 5 {
+		if err := ap.CheckAddrPolicy(hostIP, true, nil); err == nil {
+			t.Fatalf("host IP %s should stay refused while refresh fails", hostIP)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("calls after 5 checks during backoff = %d, want 2", calls)
+	}
+}
