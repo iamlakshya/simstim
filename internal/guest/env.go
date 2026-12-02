@@ -12,13 +12,11 @@ import (
 )
 
 // ProxyEnv returns the proxy environment variables for a walled session
-// pointing at proxyURL (for example "http://127.0.0.1:3128"). It sets the
-// standard upper- and lower-case proxy variables, NO_PROXY for loopback,
-// NODE_USE_ENV_PROXY=1 for Node's fetch (P1.7), package-manager proxy
-// variables from pkgsettings.toml (npm, cargo; pip and go read HTTP_PROXY and
-// HTTPS_PROXY directly), and any extra agent ProxyEnv.
+// pointing at proxyURL (for example "http://127.0.0.1:3128"). Standard and
+// package-manager proxy keys are defined once in sandbox.ProxyEnv; any
+// agent-specific ProxyEnv entries are merged on top.
 func ProxyEnv(proxyURL string, agent agents.Agent) map[string]string {
-	return sandbox.ProxyEnv(proxyURL, packageProxyEnv(proxyURL), agent.ProxyEnv)
+	return sandbox.ProxyEnv(proxyURL, agent.ProxyEnv)
 }
 
 // applyGuestWallMeta populates the guest holder manifest's Wall and Image
@@ -74,4 +72,74 @@ func withEnvVar(env []string, key, val string) []string {
 		}
 	}
 	return append(out, prefix+val)
+}
+
+func withoutEnvVar(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// envLookupOK returns the last matching value for key in env (matching POSIX
+// execve last-entry semantics) and reports whether key was present.
+func envLookupOK(env []string, key string) (string, bool) {
+	prefix := key + "="
+	val := ""
+	found := false
+	for _, kv := range env {
+		if rest, ok := strings.CutPrefix(kv, prefix); ok {
+			val = rest
+			found = true
+		}
+	}
+	return val, found
+}
+
+func envLookup(env []string, key string) string {
+	val, _ := envLookupOK(env, key)
+	return val
+}
+
+func parseEnvSlice(env []string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func stripSessionEnv(env []string) []string {
+	hookKey := brand.Env("HOOK_SOCK") + "="
+	sessKey := brand.Env("SESSION") + "="
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, hookKey) || strings.HasPrefix(kv, sessKey) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func mergeEnvSlices(base, overrides []string) []string {
+	out := append([]string(nil), base...)
+	for _, kv := range overrides {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
+		}
+		out = withEnvVar(out, k, v)
+	}
+	return out
 }

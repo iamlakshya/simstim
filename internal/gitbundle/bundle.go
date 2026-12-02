@@ -15,11 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
-
-// EmptyTreeOID is Git's canonical empty tree object ID (SHA-1).
-const EmptyTreeOID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // ErrTooBig is returned by LimitedCancelWriter when a git bundle exceeds its
 // configured byte ceiling.
@@ -174,7 +172,7 @@ func SnapshotDirtyTree(ctx context.Context, ops Ops, dir, head string, unborn bo
 		return "", false, err
 	}
 	if unborn {
-		if treeOID == EmptyTreeOID {
+		if api.IsEmptyTreeOID(treeOID) {
 			return "", false, nil
 		}
 		snap, err := CommitSnapshotTree(ctx, ops, dir, treeOID, "")

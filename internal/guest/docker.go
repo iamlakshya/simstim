@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -58,6 +57,7 @@ type dockerOptions struct {
 	DockerGID   int
 	ProxyURL    string
 	StartWait   time.Duration
+	MaxConns    int
 }
 
 // dockerManager listens on /run/docker.sock (0660 root:docker) and starts the
@@ -65,6 +65,7 @@ type dockerOptions struct {
 type dockerManager struct {
 	opts   dockerOptions
 	ln     net.Listener
+	sem    chan struct{}
 	cancel context.CancelFunc
 
 	mu      sync.Mutex
@@ -128,8 +129,17 @@ func startDockerActivator(ctx context.Context, opts dockerOptions) (*dockerManag
 		ensureVarRunDockerSock(opts.PublicSock)
 	}
 
+	maxConns := opts.MaxConns
+	if maxConns <= 0 {
+		maxConns = maxLocalSocketConns
+	}
 	runCtx, cancel := context.WithCancel(ctx)
-	m := &dockerManager{opts: opts, ln: ln, cancel: cancel}
+	m := &dockerManager{
+		opts:   opts,
+		ln:     ln,
+		sem:    make(chan struct{}, maxConns),
+		cancel: cancel,
+	}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -156,8 +166,13 @@ func (m *dockerManager) acceptLoop(ctx context.Context) {
 		if err != nil {
 			return
 		}
+		if !acquireConnSlot(m.sem) {
+			rejectExcessConn(conn)
+			continue
+		}
 		m.wg.Add(1)
 		go func(c net.Conn) {
+			defer releaseConnSlot(m.sem)
 			defer m.wg.Done()
 			m.handleConn(ctx, c)
 		}(conn)
@@ -186,17 +201,11 @@ func (m *dockerManager) handleConn(ctx context.Context, client net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(backend, client)
-		if cw, ok := backend.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		}
+		copyOneWay(backend, client)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(client, backend)
-		if cw, ok := client.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		}
+		copyOneWay(client, backend)
 	}()
 	wg.Wait()
 }

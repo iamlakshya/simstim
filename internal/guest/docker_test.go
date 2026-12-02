@@ -273,3 +273,55 @@ func TestDockerContextCancelExitsAcceptLoop(t *testing.T) {
 		t.Fatal("dockerManager.acceptLoop did not exit on ctx cancellation")
 	}
 }
+
+func TestDockerManagerRejectsExcessConnections(t *testing.T) {
+	dir := testhome.TempDir(t, "dk")
+	fakeDockerd := writeFakeDockerdScript(t, dir)
+	pubSock := filepath.Join(dir, "docker.sock")
+
+	mgr, err := startDockerActivator(context.Background(), dockerOptions{
+		DockerdPath: fakeDockerd,
+		PublicSock:  pubSock,
+		DaemonSock:  filepath.Join(dir, "dockerd.sock"),
+		DataRoot:    filepath.Join(dir, "data"),
+		ExecRoot:    filepath.Join(dir, "exec"),
+		PIDFile:     filepath.Join(dir, "docker.pid"),
+		StartWait:   5 * time.Second,
+		MaxConns:    2,
+	})
+	if err != nil {
+		t.Fatalf("startDockerActivator: %v", err)
+	}
+	defer mgr.Stop(200 * time.Millisecond)
+
+	c1, err := net.DialTimeout("unix", pubSock, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	c2, err := net.DialTimeout("unix", pubSock, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+
+	// Wait until both slots are occupied.
+	deadline := time.Now().Add(3 * time.Second)
+	for len(mgr.sem) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(mgr.sem) != 2 {
+		t.Fatalf("active docker conn slots = %d, want 2", len(mgr.sem))
+	}
+
+	c3, err := net.DialTimeout("unix", pubSock, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c3.Close()
+	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var buf [1]byte
+	if _, rerr := c3.Read(buf[:]); rerr == nil {
+		t.Fatal("expected excess docker socket connection to be rejected and closed")
+	}
+}

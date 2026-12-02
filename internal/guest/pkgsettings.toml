@@ -11,26 +11,8 @@
 level = "guarded"
 min_release_age = "7d"
 
-# Tool-specific proxy variables added alongside HTTP_PROXY / HTTPS_PROXY / ALL_PROXY /
-# NO_PROXY / NODE_USE_ENV_PROXY so repository files (.npmrc, .cargo/config.toml) cannot
-# divert package manager fetches away from the guest egress proxy.
-[[proxy_env]]
-tool = "npm"
-key = "npm_config_proxy"
-value = "{proxy_url}"
-source = "https://docs.npmjs.com/cli/v12/using-npm/config"
-
-[[proxy_env]]
-tool = "npm"
-key = "npm_config_https_proxy"
-value = "{proxy_url}"
-source = "https://docs.npmjs.com/cli/v12/using-npm/config"
-
-[[proxy_env]]
-tool = "cargo"
-key = "CARGO_HTTP_PROXY"
-value = "{proxy_url}"
-source = "https://doc.rust-lang.org/cargo/reference/config.html"
+# Package-manager proxy variables (npm_config_proxy, npm_config_https_proxy,
+# CARGO_HTTP_PROXY) are defined once in internal/sandbox/proxy_env.go.
 
 # Defensive package manager settings applied by guest init according to
 # sandbox.package_managers ("guarded", "strict", or "off") and network.min_release_age.

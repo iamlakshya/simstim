@@ -12,7 +12,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
-const maxLoopbackProxyConns = 256
+const (
+	maxLoopbackProxyConns = 256
+	maxLocalSocketConns   = 64
+)
 
 // StreamOpener opens an egress link stream to the host's egress process.
 type StreamOpener interface {
@@ -130,6 +133,14 @@ func rejectExcessConn(conn net.Conn) {
 		_ = tc.SetLinger(0)
 	}
 	_ = conn.Close()
+}
+
+// copyOneWay copies src into dst and half-closes dst's write side if supported.
+func copyOneWay(dst io.Writer, src io.Reader) {
+	_, _ = io.Copy(dst, src)
+	if cw, ok := dst.(closeWriter); ok {
+		_ = cw.CloseWrite()
+	}
 }
 
 // spliceLinkStream relays bytes bidirectionally between conn and st, tearing

@@ -142,7 +142,10 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 	if err != nil {
 		return state, "not_a_repo", workDir + " is not in a git repository", "Start the session in a repository or a worktree to pull its work."
 	}
-	dirty := r.countDirtyFiles(ctx, root, env)
+	dirty, err := r.countDirtyFiles(ctx, root, env)
+	if err != nil {
+		return state, "git", err.Error(), "Check the repository in the session with git status."
+	}
 
 	head, headErr := r.runManagedGit(ctx, root, env, "rev-parse", "--verify", "HEAD")
 	if headErr != nil {
@@ -182,24 +185,18 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 	}, "", "", ""
 }
 
-func (r *runner) countDirtyFiles(ctx context.Context, root string, env []string) int {
+func (r *runner) countDirtyFiles(ctx context.Context, root string, env []string) (int, error) {
 	var counter dirtyLineCounter
 	if err := r.runManagedGitStream(ctx, root, env, &counter, "status", "--porcelain"); err != nil {
-		return 0
+		return 0, err
 	}
-	return counter.count()
+	return counter.count(), nil
 }
 
 func (r *runner) bundleOps(env []string) gitbundle.Ops {
 	return gitbundle.Ops{
 		Run: func(ctx context.Context, dir string, extraEnv []string, args ...string) (string, int, error) {
-			runEnv := env
-			for _, kv := range extraEnv {
-				if k, v, ok := cutEnvVar(kv); ok {
-					runEnv = withEnvVar(runEnv, k, v)
-				}
-			}
-			return r.runManagedGitCode(ctx, dir, runEnv, args...)
+			return r.runManagedGitCode(ctx, dir, mergeEnvSlices(env, extraEnv), args...)
 		},
 		NewTempIndex: func() (string, func(), error) {
 			tmpDir, err := os.MkdirTemp(r.runDir, "pull-idx-*")
@@ -216,15 +213,6 @@ func (r *runner) bundleOps(env []string) gitbundle.Ops {
 			return filepath.Join(tmpDir, "index"), cleanup, nil
 		},
 	}
-}
-
-func cutEnvVar(kv string) (k, v string, ok bool) {
-	for i := range len(kv) {
-		if kv[i] == '=' {
-			return kv[:i], kv[i+1:], true
-		}
-	}
-	return "", "", false
 }
 
 func (r *runner) writeBundleProbe(ctx context.Context, st *link.Stream, state guestRepoState, env []string, hdr BundleHeader) {

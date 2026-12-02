@@ -337,10 +337,8 @@ func (r *runner) startCtlExecCmd(
 }
 
 func envPath(env []string) string {
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return v
-		}
+	if v, ok := envLookupOK(env, "PATH"); ok {
+		return v
 	}
 	return "/usr/local/bin:/usr/bin:/bin"
 }

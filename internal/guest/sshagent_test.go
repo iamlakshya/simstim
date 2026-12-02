@@ -349,3 +349,65 @@ func TestWriteGuestSSHProxyConfigQuotesHelperPath(t *testing.T) {
 		t.Fatalf("ssh config = %q, want substring %q", string(got), want)
 	}
 }
+
+func TestSSHAgentBridgeRejectsExcessConnections(t *testing.T) {
+	tmp := testhome.TempDir(t, "sa")
+	sockPath := SSHAgentSocketPath(tmp)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	entered := make(chan struct{}, 4)
+	release := make(chan struct{})
+	br, err := ListenSSHAgent(ctx, funcAgentOpener(func(ctx context.Context) (*link.Stream, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, context.Canceled
+	}), sockPath, false)
+	if err != nil {
+		t.Fatalf("ListenSSHAgent: %v", err)
+	}
+	br.sem = make(chan struct{}, 2)
+	go br.Serve(ctx)
+	defer func() {
+		close(release)
+		_ = br.Close()
+	}()
+
+	c1, err := net.DialTimeout("unix", sockPath, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	c2, err := net.DialTimeout("unix", sockPath, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first 2 connections to occupy slots")
+		}
+	}
+
+	// Third connection exceeds cap and must be closed immediately without calling opener.
+	c3, err := net.DialTimeout("unix", sockPath, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c3.Close()
+	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var buf [1]byte
+	if _, rerr := c3.Read(buf[:]); rerr == nil {
+		t.Fatal("expected excess SSHAgentBridge connection to be rejected and closed")
+	}
+	select {
+	case <-entered:
+		t.Fatal("opener was called for an excess connection past the semaphore limit")
+	default:
+	}
+}

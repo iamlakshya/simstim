@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -115,11 +114,9 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 }
 
 func guestExecShell(env []string) string {
-	for _, kv := range env {
-		if val, ok := strings.CutPrefix(kv, "SHELL="); ok && val != "" {
-			if fi, err := os.Stat(val); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-				return val
-			}
+	if val := envLookup(env, "SHELL"); val != "" {
+		if fi, err := os.Stat(val); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return val
 		}
 	}
 	return "/bin/sh"

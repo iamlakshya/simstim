@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -319,29 +317,4 @@ func (r *runner) execBaseEnv(extra []string) []string {
 		base = os.Environ()
 	}
 	return mergeEnvSlices(base, extra)
-}
-
-func stripSessionEnv(env []string) []string {
-	hookKey := brand.Env("HOOK_SOCK") + "="
-	sessKey := brand.Env("SESSION") + "="
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if strings.HasPrefix(kv, hookKey) || strings.HasPrefix(kv, sessKey) {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
-}
-
-func mergeEnvSlices(base, overrides []string) []string {
-	out := append([]string(nil), base...)
-	for _, kv := range overrides {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok || k == "" {
-			continue
-		}
-		out = withEnvVar(out, k, v)
-	}
-	return out
 }

@@ -279,3 +279,29 @@ func TestFindGuestGitUnifiedWithoutPATH(t *testing.T) {
 		t.Fatalf("refs after renameForkBranches with empty PATH = %+v, want %s=%s", refsAfter, wantChild, head)
 	}
 }
+
+func TestInspectGuestRepoPropagatesGitStatusError(t *testing.T) {
+	if _, err := findGuestGit(); err != nil {
+		t.Skip("git not installed")
+	}
+	repoDir, _ := initBundleTestRepo(t, 64)
+	// Corrupt .git/index so `git status --porcelain` exits non-zero while
+	// `git rev-parse --show-toplevel` still succeeds.
+	if err := os.WriteFile(filepath.Join(repoDir, ".git", "index"), []byte("corrupt-index"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &runner{runDir: t.TempDir()}
+	_, code, msg, _ := r.inspectGuestRepo(context.Background(), repoDir, os.Environ(), true)
+	if code != "git" || msg == "" {
+		t.Fatalf("inspectGuestRepo(corrupt index) = (code=%q, msg=%q), want code=\"git\"", code, msg)
+	}
+
+	// Verify last-match env lookup semantics across envPath and guestExecShell.
+	dupEnv := []string{"PATH=/first", "PATH=/second", "SHELL=/no-such-shell", "SHELL=/bin/sh"}
+	if got := envPath(dupEnv); got != "/second" {
+		t.Errorf("envPath(dup) = %q, want /second", got)
+	}
+	if got := guestExecShell(dupEnv); got != "/bin/sh" {
+		t.Errorf("guestExecShell(dup) = %q, want /bin/sh", got)
+	}
+}

@@ -50,6 +50,27 @@ type RepoInfo struct {
 	Dirty int `json:"dirty"`
 }
 
+// Canonical Git empty-tree object IDs for SHA-1 and SHA-256 repositories.
+const (
+	EmptyTreeOIDSHA1   = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	EmptyTreeOIDSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+)
+
+// IsEmptyTreeOID reports whether oid is Git's canonical empty-tree object ID
+// for either a SHA-1 or a SHA-256 repository.
+func IsEmptyTreeOID(oid string) bool {
+	return strings.EqualFold(oid, EmptyTreeOIDSHA1) || strings.EqualFold(oid, EmptyTreeOIDSHA256)
+}
+
+// EmptyTreeOIDFor returns the canonical empty-tree object ID matching the hash
+// length of oid (64-hex SHA-256 vs 40-hex SHA-1).
+func EmptyTreeOIDFor(oid string) string {
+	if len(oid) == 64 {
+		return EmptyTreeOIDSHA256
+	}
+	return EmptyTreeOIDSHA1
+}
+
 // IsValidGitOID reports whether s is a valid full-length Git SHA-1 (40 hex
 // characters) or SHA-256 (64 hex characters) object ID.
 func IsValidGitOID(s string) bool {

@@ -17,6 +17,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -35,22 +36,15 @@ const DefaultSentinelPrefix = brand.GatewayPlaceholderPrefix
 // Git's well-known empty-tree hashes for SHA-1 and SHA-256 repositories, used
 // when a review or pulled bundle has no common merge-base.
 const (
-	EmptyTreeSHA1   = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-	EmptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	EmptyTreeSHA1   = api.EmptyTreeOIDSHA1
+	EmptyTreeSHA256 = api.EmptyTreeOIDSHA256
 )
 
 // EmptyTreeHash returns Git's empty-tree OID matching the object format of oid
 // (SHA-256 for 64-character hex OIDs, SHA-1 otherwise).
-func EmptyTreeHash(oid string) string {
-	if len(oid) == 64 {
-		return EmptyTreeSHA256
-	}
-	return EmptyTreeSHA1
-}
+func EmptyTreeHash(oid string) string { return api.EmptyTreeOIDFor(oid) }
 
-func isEmptyTreeHash(ref string) bool {
-	return ref == EmptyTreeSHA1 || ref == EmptyTreeSHA256
-}
+func isEmptyTreeHash(ref string) bool { return api.IsEmptyTreeOID(ref) }
 
 type ruleGroup struct {
 	Category string   `toml:"category"`

@@ -48,15 +48,7 @@ type pkgSettingsTable struct {
 		Level         string `toml:"level"`
 		MinReleaseAge string `toml:"min_release_age"`
 	} `toml:"defaults"`
-	ProxyEnv []pkgProxyEntry `toml:"proxy_env"`
-	Tools    []pkgToolEntry  `toml:"tools"`
-}
-
-type pkgProxyEntry struct {
-	Tool   string `toml:"tool"`
-	Key    string `toml:"key"`
-	Value  string `toml:"value"`
-	Source string `toml:"source"`
+	Tools []pkgToolEntry `toml:"tools"`
 }
 
 type pkgKV struct {
@@ -107,11 +99,6 @@ func decodePackageSettingsTable(raw []byte) (pkgSettingsTable, error) {
 	if err := dec.Decode(&tbl); err != nil {
 		return pkgSettingsTable{}, formatPkgSettingsError(err)
 	}
-	for _, pe := range tbl.ProxyEnv {
-		if pe.Key == "" || pe.Source == "" {
-			return pkgSettingsTable{}, fmt.Errorf("guest: pkgsettings.toml proxy_env entry %q missing key or source", pe.Tool)
-		}
-	}
 	for _, tool := range tbl.Tools {
 		if tool.Name == "" || tool.Source == "" {
 			return pkgSettingsTable{}, fmt.Errorf("guest: pkgsettings.toml tool entry %q missing name or source", tool.Name)
@@ -148,21 +135,6 @@ func formatPkgSettingsError(err error) error {
 		}
 	}
 	return fmt.Errorf("guest: decode pkgsettings.toml: %w", err)
-}
-
-func packageProxyEnv(proxyURL string) map[string]string {
-	if proxyURL == "" {
-		return nil
-	}
-	tbl, err := loadPackageSettingsTable()
-	if err != nil {
-		return nil
-	}
-	out := make(map[string]string, len(tbl.ProxyEnv))
-	for _, pe := range tbl.ProxyEnv {
-		out[pe.Key] = strings.ReplaceAll(pe.Value, "{proxy_url}", proxyURL)
-	}
-	return out
 }
 
 // BuildPackageSettings computes the environment variables and home config files
@@ -337,30 +309,6 @@ func filterProtectedUserEnv(env map[string]string) map[string]string {
 			continue
 		}
 		out[k] = v
-	}
-	return out
-}
-
-func envLookup(env []string, key string) string {
-	prefix := key + "="
-	val := ""
-	for _, kv := range env {
-		if rest, ok := strings.CutPrefix(kv, prefix); ok {
-			val = rest
-		}
-	}
-	return val
-}
-
-func parseEnvSlice(env []string) map[string]string {
-	if len(env) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
-			out[k] = v
-		}
 	}
 	return out
 }

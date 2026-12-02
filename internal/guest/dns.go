@@ -81,21 +81,6 @@ func ListenDNS(ctx context.Context, opener DNSOpener, addr string) (*DNSStub, er
 	return &DNSStub{opener: opener, pc: pc, ln: ln}, nil
 }
 
-// NewDNSStub wraps an already-bound UDP PacketConn (for example a pre-bound
-// socket descriptor passed into the sandbox).
-func NewDNSStub(opener DNSOpener, pc net.PacketConn) (*DNSStub, error) {
-	return NewDNSStubWithTCP(opener, pc, nil)
-}
-
-// NewDNSStubWithTCP wraps already-bound UDP and optional TCP sockets passed
-// into the sandbox.
-func NewDNSStubWithTCP(opener DNSOpener, pc net.PacketConn, ln net.Listener) (*DNSStub, error) {
-	if opener == nil || pc == nil {
-		return nil, errors.New("guest dns: opener and PacketConn are required. Try: pass both")
-	}
-	return &DNSStub{opener: opener, pc: pc, ln: ln}, nil
-}
-
 // Addr returns the stub's local UDP address.
 func (d *DNSStub) Addr() net.Addr { return d.pc.LocalAddr() }
 
