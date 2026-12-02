@@ -209,7 +209,9 @@ func TestPortRevokeClosesQuietGuestRelayStream(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("relay goroutine remained blocked after port revocation on quiet guest")
 	}
-	if !guestSt.PeerGone() {
+	peerCtx, peerCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer peerCancel()
+	if !guestSt.WaitPeerGone(peerCtx) {
 		t.Fatalf("expected guest port stream to observe full close (PeerGone=true)")
 	}
 }
