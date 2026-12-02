@@ -11,18 +11,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
-	"github.com/iamlakshya/simstim/internal/wall/process"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // TestStdioNetConnCloseUnblocksOpenReader verifies that closing stdioNetConn
@@ -340,8 +343,151 @@ func TestStoppedWorkspacePathsFallbackWorkspaceGuest(t *testing.T) {
 		},
 	}
 	gotHost, gotGuest := stoppedWorkspacePaths(m)
-	wantGuest := process.WorkspaceGuestPath(wsHost)
+	wantGuest := wall.WorkspaceGuestPath(wsHost)
 	if gotHost != wsHost || gotGuest != wantGuest {
 		t.Fatalf("stoppedWorkspacePaths = (%q, %q), want (%q, %q)", gotHost, gotGuest, wsHost, wantGuest)
+	}
+}
+
+type stubCloseSandbox struct {
+	mu           sync.Mutex
+	stopErr      error
+	killErr      error
+	destroyErr   error
+	killCloses   bool
+	killCalled   bool
+	destroyCalls int
+	done         chan struct{}
+}
+
+func (*stubCloseSandbox) Start(context.Context) (net.Conn, error) { return nil, errors.New("unused") }
+func (s *stubCloseSandbox) Stop(context.Context, time.Duration) error {
+	return s.stopErr
+}
+func (s *stubCloseSandbox) Kill() error {
+	s.mu.Lock()
+	s.killCalled = true
+	if s.killCloses {
+		select {
+		case <-s.done:
+		default:
+			close(s.done)
+		}
+	}
+	s.mu.Unlock()
+	return s.killErr
+}
+func (s *stubCloseSandbox) Destroy() error {
+	s.mu.Lock()
+	s.destroyCalls++
+	s.mu.Unlock()
+	return s.destroyErr
+}
+func (s *stubCloseSandbox) Wait() Exit {
+	<-s.done
+	return Exit{}
+}
+
+func TestStoppedSandboxCloseEscalatesKillBoundsWaitAndUnlocks(t *testing.T) {
+	origWait := stoppedCloseWaitTimeoutForTest
+	stoppedCloseWaitTimeoutForTest = 60 * time.Millisecond
+	t.Cleanup(func() { stoppedCloseWaitTimeoutForTest = origWait })
+
+	// 1. Stop fails, Kill succeeds and terminates sandbox -> clean close, tmpDir removed, unlocked.
+	tmp1 := t.TempDir()
+	unlocked1 := false
+	sb1 := &stubCloseSandbox{stopErr: errors.New("stop failed"), killCloses: true, done: make(chan struct{})}
+	ss1 := &stoppedSandbox{sb: sb1, tmpDir: tmp1, unlock: func() { unlocked1 = true }}
+	if err := ss1.close(); err != nil {
+		t.Fatalf("ss1.close() = %v, want nil after Kill recovery", err)
+	}
+	if !sb1.killCalled || sb1.destroyCalls != 1 || !unlocked1 {
+		t.Fatalf("ss1 state: kill=%v destroy=%d unlocked=%v", sb1.killCalled, sb1.destroyCalls, unlocked1)
+	}
+	if _, err := os.Stat(tmp1); !os.IsNotExist(err) {
+		t.Fatalf("tmp1 still exists after confirmed stop: err=%v", err)
+	}
+
+	// 2. Stop, Kill, and Destroy all fail while Wait stays blocked -> bounded return, unlocked, tmpDir preserved.
+	tmp2 := t.TempDir()
+	unlocked2 := false
+	sb2 := &stubCloseSandbox{
+		stopErr:    errors.New("launcher kill failed"),
+		killErr:    errors.New("launcher kill failed"),
+		destroyErr: errors.New("launcher kill failed"),
+		done:       make(chan struct{}),
+	}
+	defer close(sb2.done)
+	ss2 := &stoppedSandbox{sb: sb2, tmpDir: tmp2, unlock: func() { unlocked2 = true }}
+	start := time.Now()
+	err := ss2.close()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("ss2.close() took %s, want bounded wait", elapsed)
+	}
+	if err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("ss2.close() = %v, want actionable error with Try:", err)
+	}
+	if !sb2.killCalled || sb2.destroyCalls != 1 || !unlocked2 {
+		t.Fatalf("ss2 state: kill=%v destroy=%d unlocked=%v", sb2.killCalled, sb2.destroyCalls, unlocked2)
+	}
+	if _, statErr := os.Stat(tmp2); statErr != nil {
+		t.Fatalf("tmp2 was deleted despite unconfirmed termination: %v", statErr)
+	}
+}
+
+func TestStoppedCommonSpecMatchesLiveKeepCacheAndGVisorPIDNS(t *testing.T) {
+	home := testhome.TempDir(t, "stspec-")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+
+	const id = "stsp2345"
+	rootfs := filepath.Join(home, "rootfs")
+	work := filepath.Join(home, "work")
+	if err := os.MkdirAll(rootfs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(paths.SessionStateDir(id), ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &host.Manifest{
+		ID:  id,
+		Cwd: work,
+		Wall: &host.WallRecord{
+			Level:         api.LevelProcess,
+			Driver:        "process",
+			WorkspaceHost: work,
+			StateDirs:     []string{".claude", ".missing"},
+			CacheDirs:     []string{".cache/go-build"},
+			Keep:          []string{".bash_history"},
+			ShareNet:      true,
+		},
+	}
+	common := assembleWallCommonSpec(id, rootfs, m)
+	// Exercise buildStoppedWallCommonSpec's override logic via assembleStoppedWallCommonSpec.
+	applyStoppedCommonOverrides(&common, m)
+	if common.shareNet {
+		t.Fatal("stopped common spec kept ShareNet=true")
+	}
+	if !slices.Equal(common.stateDirs, []string{".claude"}) {
+		t.Fatalf("stateDirs = %v, want [.claude]", common.stateDirs)
+	}
+	if !slices.Equal(common.cacheDirs, []string{".cache/go-build"}) {
+		t.Fatalf("cacheDirs = %v, want [.cache/go-build]", common.cacheDirs)
+	}
+	if common.keepHost == "" || !slices.Equal(common.keepFiles, []string{".bash_history"}) {
+		t.Fatalf("keep = (%q, %v), want non-empty keepHost and [.bash_history]", common.keepHost, common.keepFiles)
+	}
+	ps := processSpecFromCommon(id, "/bin/helper", common)
+	if ps.ShareNet || ps.KeepHost != common.keepHost || !slices.Equal(ps.KeepFiles, []string{".bash_history"}) || !slices.Equal(ps.CacheDirs, []string{".cache/go-build"}) {
+		t.Fatalf("processSpecFromCommon = %+v", ps)
+	}
+	gs := gvisorSpecFromCommon(id, "/bin/helper", common)
+	gs.SessionDir = "/tmp/stopped-gv"
+	if gs.SessionDir != "/tmp/stopped-gv" || gs.KeepHost != common.keepHost || !slices.Contains(gs.ExtraEnv, brand.Env("GUEST_ISOLATED_PIDNS")+"=1") {
+		t.Fatalf("gvisorSpecFromCommon = %+v", gs)
 	}
 }

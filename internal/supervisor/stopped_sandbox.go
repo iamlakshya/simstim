@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
@@ -28,6 +29,12 @@ import (
 // in-process sandbox.
 var BundleSandboxFactory func(m *host.Manifest, tmpDir string) (Sandbox, error)
 
+// Test hooks for stoppedSandbox.close timeouts.
+var (
+	stoppedCloseStopTimeoutForTest time.Duration
+	stoppedCloseWaitTimeoutForTest time.Duration
+)
+
 type stoppedSandbox struct {
 	primary *host.Manifest
 	sb      Sandbox
@@ -37,24 +44,90 @@ type stoppedSandbox struct {
 }
 
 func (ss *stoppedSandbox) Close() {
+	if err := ss.close(); err != nil && ss.primary != nil {
+		if aud, aerr := openAuditLog(paths.AuditLog(ss.primary.ID)); aerr == nil {
+			aud.Record(AuditEntry{
+				Event:   "stopped_sandbox_cleanup_failed",
+				Session: ss.primary.ID,
+				Detail:  api.CleanText(err.Error(), maxDetailRunes),
+			})
+			_ = aud.Close()
+		}
+	}
+}
+
+func (ss *stoppedSandbox) close() error {
 	if ss == nil {
-		return
+		return nil
+	}
+	if ss.unlock != nil {
+		defer ss.unlock()
 	}
 	if ss.link != nil {
 		_ = ss.link.Close()
 	}
+	var cleanupErr error
+	terminated := true
 	if ss.sb != nil {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = ss.sb.Stop(stopCtx, 2*time.Second)
-		stopCancel()
-		_ = ss.sb.Wait()
-		_ = ss.sb.Destroy()
+		stopTimeout := 3 * time.Second
+		if stoppedCloseStopTimeoutForTest > 0 {
+			stopTimeout = stoppedCloseStopTimeoutForTest
+		}
+		waitTimeout := 5 * time.Second
+		if stoppedCloseWaitTimeoutForTest > 0 {
+			waitTimeout = stoppedCloseWaitTimeoutForTest
+		}
+		terminated, cleanupErr = stopAndWaitSandbox(ss.sb, stopTimeout, waitTimeout)
 	}
-	if ss.tmpDir != "" {
+	// Preserve ss.tmpDir when termination cannot be confirmed so live sandbox
+	// recovery state is not deleted while the process may still be running.
+	if terminated && ss.tmpDir != "" {
 		_ = os.RemoveAll(ss.tmpDir)
 	}
-	if ss.unlock != nil {
-		ss.unlock()
+	return cleanupErr
+}
+
+func stopAndWaitSandbox(sb Sandbox, stopTimeout, waitTimeout time.Duration) (bool, error) {
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), stopTimeout)
+	stopErr := sb.Stop(stopCtx, min(2*time.Second, stopTimeout))
+	stopCancel()
+
+	var killErr error
+	if stopErr != nil {
+		killErr = sb.Kill()
+	}
+
+	waitDone := make(chan struct{})
+	go func() {
+		_ = sb.Wait()
+		close(waitDone)
+	}()
+
+	terminated := waitWithTimeout(waitDone, waitTimeout)
+	if !terminated && stopErr == nil {
+		killErr = sb.Kill()
+		terminated = waitWithTimeout(waitDone, min(waitTimeout, time.Second))
+	}
+
+	destroyErr := sb.Destroy()
+	if !terminated && destroyErr == nil {
+		terminated = waitWithTimeout(waitDone, min(waitTimeout, 200*time.Millisecond))
+	}
+	if !terminated {
+		return false, fmt.Errorf("temporary stopped sandbox did not exit within %s (stop=%v kill=%v destroy=%v). Try: check host doctor and running sandbox processes",
+			waitTimeout, stopErr, killErr, destroyErr)
+	}
+	return true, nil
+}
+
+func waitWithTimeout(done <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -199,110 +272,56 @@ func buildBundleSandbox(m *host.Manifest, tmpDir string) (Sandbox, error) {
 	}
 }
 
-type stoppedSandboxLayout struct {
-	rootfsDir string
-	wsHost    string
-	wsGuest   string
-	stateHost string
-	stateDirs []string
-	extraRO   []host.WallMount
-	extraRW   []host.WallMount
-}
-
 func stoppedWorkspacePaths(m *host.Manifest) (wsHost, wsGuest string) {
 	wsHost = m.HostDir()
-	wsGuest = process.WorkspaceGuestPath(wsHost)
+	wsGuest = wall.WorkspaceGuestPath(wsHost)
 	if m.Wall != nil && m.Wall.WorkspaceGuest != "" {
 		wsGuest = m.Wall.WorkspaceGuest
 	}
 	return wsHost, wsGuest
 }
 
-func resolveStoppedSandboxLayout(m *host.Manifest) (stoppedSandboxLayout, error) {
-	rootfsDir, err := host.ResolveWallRootfs(m)
+func buildStoppedWallCommonSpec(m *host.Manifest) (wallCommonSpec, error) {
+	common, err := buildWallCommonSpec(m.ID, m)
 	if err != nil {
-		return stoppedSandboxLayout{}, err
+		return wallCommonSpec{}, err
 	}
+	applyStoppedCommonOverrides(&common, m)
+	return common, nil
+}
+
+func applyStoppedCommonOverrides(common *wallCommonSpec, m *host.Manifest) {
 	wsHost, wsGuest := stoppedWorkspacePaths(m)
-	stateHost := paths.SessionStateDir(m.ID)
-	var stateDirs []string
-	var extraRO, extraRW []host.WallMount
-	if m.Wall != nil {
-		extraRO = m.Wall.ExtraRO
-		extraRW = m.Wall.ExtraRW
-		for _, rel := range m.Wall.StateDirs {
-			if st, err := os.Stat(filepath.Join(stateHost, filepath.FromSlash(rel))); err == nil && st.IsDir() {
-				stateDirs = append(stateDirs, rel)
+	common.workspaceHost = wsHost
+	common.workspaceGuest = wsGuest
+	common.shareNet = false
+	common.extraEnv = nil
+	common.seedStageHost = ""
+	if len(common.stateDirs) > 0 {
+		existing := make([]string, 0, len(common.stateDirs))
+		for _, rel := range common.stateDirs {
+			if st, err := os.Stat(filepath.Join(common.stateHost, filepath.FromSlash(rel))); err == nil && st.IsDir() {
+				existing = append(existing, rel)
 			}
 		}
+		common.stateDirs = existing
 	}
-	return stoppedSandboxLayout{
-		rootfsDir: rootfsDir,
-		wsHost:    wsHost,
-		wsGuest:   wsGuest,
-		stateHost: stateHost,
-		stateDirs: stateDirs,
-		extraRO:   extraRO,
-		extraRW:   extraRW,
-	}, nil
 }
 
 func newBundleProcessSandbox(m *host.Manifest, helperExe string) (Sandbox, error) {
-	layout, err := resolveStoppedSandboxLayout(m)
+	common, err := buildStoppedWallCommonSpec(m)
 	if err != nil {
 		return nil, err
 	}
-	extraRO := make([]process.Mount, 0, len(layout.extraRO))
-	for _, wm := range layout.extraRO {
-		extraRO = append(extraRO, process.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: true})
-	}
-	extraRW := make([]process.Mount, 0, len(layout.extraRW))
-	for _, wm := range layout.extraRW {
-		extraRW = append(extraRW, process.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
-	}
-	return process.NewSandbox(process.Spec{
-		SessionID:      m.ID,
-		HelperExe:      helperExe,
-		Rootfs:         layout.rootfsDir,
-		WorkspaceHost:  layout.wsHost,
-		WorkspaceGuest: layout.wsGuest,
-		GuestHome:      m.GuestHome(),
-		StateHost:      layout.stateHost,
-		StateDirs:      layout.stateDirs,
-		CacheHost:      paths.SessionCachesDir(m.ID),
-		ExtraRO:        extraRO,
-		ExtraRW:        extraRW,
-		GuestPATH:      envPath(m.Env),
-		ShareNet:       false,
-	}), nil
+	return process.NewSandbox(processSpecFromCommon(m.ID, helperExe, common)), nil
 }
 
 func newBundleGVisorSandbox(m *host.Manifest, helperExe, tmpDir string) (Sandbox, error) {
-	layout, err := resolveStoppedSandboxLayout(m)
+	common, err := buildStoppedWallCommonSpec(m)
 	if err != nil {
 		return nil, err
 	}
-	extraRO := make([]gvisor.Mount, 0, len(layout.extraRO))
-	for _, wm := range layout.extraRO {
-		extraRO = append(extraRO, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: true})
-	}
-	extraRW := make([]gvisor.Mount, 0, len(layout.extraRW))
-	for _, wm := range layout.extraRW {
-		extraRW = append(extraRW, gvisor.Mount{Source: wm.Source, Dest: wm.Dest, ReadOnly: false})
-	}
-	return gvisor.NewSandbox(gvisor.Spec{
-		SessionID:      m.ID,
-		SessionDir:     tmpDir,
-		HelperExe:      helperExe,
-		Rootfs:         layout.rootfsDir,
-		WorkspaceHost:  layout.wsHost,
-		WorkspaceGuest: layout.wsGuest,
-		GuestHome:      m.GuestHome(),
-		StateHost:      layout.stateHost,
-		StateDirs:      layout.stateDirs,
-		CacheHost:      paths.SessionCachesDir(m.ID),
-		ExtraRO:        extraRO,
-		ExtraRW:        extraRW,
-		GuestPATH:      envPath(m.Env),
-	}), nil
+	spec := gvisorSpecFromCommon(m.ID, helperExe, common)
+	spec.SessionDir = tmpDir
+	return gvisor.NewSandbox(spec), nil
 }
