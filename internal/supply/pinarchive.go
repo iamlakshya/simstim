@@ -42,6 +42,7 @@ type DownloadOptions struct {
 	Dir         string
 	TempPattern string
 	WantSHA256  string
+	WantSize    int64
 	MaxBytes    int64
 }
 
@@ -70,6 +71,17 @@ func (e *ArchiveTooLargeError) Error() string {
 	return "archive is larger than " + formatByteLimit(e.MaxBytes)
 }
 
+// ArchiveSizeError reports a downloaded archive whose byte length differs from
+// the pinned WantSize.
+type ArchiveSizeError struct {
+	Got  int64
+	Want int64
+}
+
+func (e *ArchiveSizeError) Error() string {
+	return fmt.Sprintf("archive size %d differs from pinned %d", e.Got, e.Want)
+}
+
 // ArchiveDigestError reports a SHA-256 mismatch on a downloaded archive.
 type ArchiveDigestError struct {
 	Got  string
@@ -92,6 +104,9 @@ func DownloadChecked(ctx context.Context, hc *http.Client, opts DownloadOptions)
 	if opts.MaxBytes <= 0 {
 		return "", fmt.Errorf("invalid archive size limit %d. Try: configure a positive MaxBytes limit", opts.MaxBytes)
 	}
+	if opts.WantSize > opts.MaxBytes {
+		return "", &ArchiveTooLargeError{MaxBytes: opts.MaxBytes}
+	}
 	if hc == nil {
 		hc = &http.Client{Timeout: defaultPinDownloadTimeout}
 	}
@@ -110,8 +125,11 @@ func DownloadChecked(ctx context.Context, hc *http.Client, opts DownloadOptions)
 	if resp.StatusCode != http.StatusOK {
 		return "", &HTTPStatusError{StatusCode: resp.StatusCode}
 	}
+	if opts.WantSize > 0 && resp.ContentLength > opts.WantSize {
+		return "", fmt.Errorf("Content-Length: %w", &ArchiveSizeError{Got: resp.ContentLength, Want: opts.WantSize})
+	}
 	if resp.ContentLength > opts.MaxBytes {
-		return "", &ArchiveTooLargeError{MaxBytes: opts.MaxBytes}
+		return "", fmt.Errorf("Content-Length: %w", &ArchiveTooLargeError{MaxBytes: opts.MaxBytes})
 	}
 	pattern := opts.TempPattern
 	if pattern == "" {
@@ -130,7 +148,11 @@ func DownloadChecked(ctx context.Context, hc *http.Client, opts DownloadOptions)
 		}
 	}()
 	h := sha256.New()
-	r := io.LimitReader(resp.Body, opts.MaxBytes+1)
+	limit := opts.MaxBytes
+	if opts.WantSize > 0 && opts.WantSize < limit {
+		limit = opts.WantSize
+	}
+	r := io.LimitReader(resp.Body, limit+1)
 	n, err := io.Copy(io.MultiWriter(f, h), r)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -140,6 +162,9 @@ func DownloadChecked(ctx context.Context, hc *http.Client, opts DownloadOptions)
 	}
 	if n > opts.MaxBytes {
 		return "", &ArchiveTooLargeError{MaxBytes: opts.MaxBytes}
+	}
+	if opts.WantSize > 0 && n != opts.WantSize {
+		return "", &ArchiveSizeError{Got: n, Want: opts.WantSize}
 	}
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("close temporary archive: %w", err)

@@ -300,3 +300,50 @@ func TestExtractTarGzDirBoundsPAXExpansionCancelDuplicatesAndModes(t *testing.T)
 		t.Fatal("duplicate regular entry succeeded, want O_EXCL error")
 	}
 }
+
+func TestDownloadCheckedEnforcesWantSize(t *testing.T) {
+	payload := []byte("exact-size-payload")
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	_, err := DownloadChecked(context.Background(), srv.Client(), DownloadOptions{
+		URL:        srv.URL,
+		Dir:        t.TempDir(),
+		WantSHA256: wantHex,
+		WantSize:   int64(len(payload) + 1),
+		MaxBytes:   1024,
+	})
+	var sizeErr *ArchiveSizeError
+	if !errors.As(err, &sizeErr) || sizeErr.Got != int64(len(payload)) || sizeErr.Want != int64(len(payload)+1) {
+		t.Fatalf("DownloadChecked(wrong WantSize) = %v, want *ArchiveSizeError", err)
+	}
+
+	_, err = DownloadChecked(context.Background(), srv.Client(), DownloadOptions{
+		URL:        srv.URL,
+		Dir:        t.TempDir(),
+		WantSHA256: wantHex,
+		WantSize:   2048,
+		MaxBytes:   1024,
+	})
+	var tooLarge *ArchiveTooLargeError
+	if !errors.As(err, &tooLarge) {
+		t.Fatalf("DownloadChecked(WantSize > MaxBytes) = %v, want *ArchiveTooLargeError", err)
+	}
+
+	gotPath, err := DownloadChecked(context.Background(), srv.Client(), DownloadOptions{
+		URL:        srv.URL,
+		Dir:        t.TempDir(),
+		WantSHA256: wantHex,
+		WantSize:   int64(len(payload)),
+		MaxBytes:   1024,
+	})
+	if err != nil {
+		t.Fatalf("DownloadChecked(exact WantSize): %v", err)
+	}
+	_ = os.Remove(gotPath)
+}

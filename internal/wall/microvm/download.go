@@ -16,19 +16,42 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
-// DefaultHTTPClient returns an HTTPS-only HTTP client for runtime artefact downloads.
+const (
+	defaultDownloadMaxBytes = 256 << 20
+	maxAtomicCopyBytes      = 512 << 20
+)
+
+type httpsOnlyTransport struct {
+	base http.RoundTripper
+}
+
+func (t httpsOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+		return nil, fmt.Errorf("refusing non-HTTPS URL %s. Try: use an https:// release URL", req.URL)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+// DefaultHTTPClient returns an HTTPS-only HTTP client for runtime artefact
+// downloads, rejecting plaintext http:// on both initial URLs and redirects.
 func DefaultHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout: 5 * time.Minute,
+		Timeout:   5 * time.Minute,
+		Transport: httpsOnlyTransport{base: http.DefaultTransport},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Scheme != "https" {
-				return fmt.Errorf("refusing non-HTTPS redirect to %s", req.URL)
+			if !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("refusing non-HTTPS redirect to %s. Try: use an https:// release URL", req.URL)
 			}
 			if len(via) >= 10 {
-				return errors.New("too many redirects while downloading runtime")
+				return errors.New("too many redirects while downloading runtime. Try: check the pinned release URL")
 			}
 			return nil
 		},
@@ -67,74 +90,55 @@ func EnableFSVerityIgnoreUnsupported(path string, mode os.FileMode) error {
 	return nil
 }
 
-// DownloadVerified downloads rawURL into a temporary file inside dir, capping
-// reads at maxBytes and checking exact size (when wantSize > 0) and SHA-256.
-// The caller owns removing or renaming the returned temporary path.
+// DownloadVerified downloads rawURL into a temporary file inside dir via
+// supply.DownloadChecked, capping reads at maxBytes and checking exact size
+// (when wantSize > 0) and SHA-256. The caller owns removing or renaming the
+// returned temporary path.
 func DownloadVerified(ctx context.Context, hc *http.Client, dir, rawURL string, wantSize, maxBytes int64, wantSHA string) (string, error) {
 	if hc == nil {
 		hc = DefaultHTTPClient()
 	}
 	if maxBytes <= 0 {
-		maxBytes = 256 << 20
+		maxBytes = defaultDownloadMaxBytes
 	}
 	if wantSize > maxBytes {
 		return "", fmt.Errorf("download %s pinned size %d exceeds %d MiB cap. Try: check guest/supply.lock", rawURL, wantSize, maxBytes>>20)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	tmpPath, err := supply.DownloadChecked(ctx, hc, supply.DownloadOptions{
+		URL:         rawURL,
+		Dir:         dir,
+		TempPattern: ".fetch-*",
+		WantSHA256:  wantSHA,
+		WantSize:    wantSize,
+		MaxBytes:    maxBytes,
+	})
 	if err != nil {
-		return "", fmt.Errorf("build download request: %w", err)
+		return "", wrapDownloadError(rawURL, err)
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download %s: %w. Try: check network access to GitHub releases", rawURL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s returned HTTP %d. Try: check the pinned release URL", rawURL, resp.StatusCode)
-	}
-	if wantSize > 0 && resp.ContentLength > wantSize {
-		return "", fmt.Errorf("download %s Content-Length %d exceeds pinned %d. Try: check guest/supply.lock", rawURL, resp.ContentLength, wantSize)
-	}
-	if resp.ContentLength > maxBytes {
-		return "", fmt.Errorf("download %s Content-Length %d exceeds %d MiB cap. Try: check guest/supply.lock", rawURL, resp.ContentLength, maxBytes>>20)
-	}
-	tmp, err := os.CreateTemp(dir, ".fetch-*")
-	if err != nil {
-		return "", fmt.Errorf("create temp download file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	limit := wantSize
-	if limit <= 0 || limit > maxBytes {
-		limit = maxBytes
-	}
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
-	closeErr := tmp.Close()
-	if err != nil {
-		return "", fmt.Errorf("write %s: %w", rawURL, err)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("close %s: %w", tmpPath, closeErr)
-	}
-	if n > maxBytes {
-		return "", fmt.Errorf("downloaded artefact exceeds %d MiB cap. Try: check guest/supply.lock", maxBytes>>20)
-	}
-	if wantSize > 0 && n != wantSize {
-		return "", fmt.Errorf("download %s size %d differs from pinned %d. Try: retry the download", rawURL, n, wantSize)
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, wantSHA) {
-		return "", fmt.Errorf("download %s SHA-256 %s differs from pinned %s. Try: retry or check upstream release integrity", rawURL, got, wantSHA)
-	}
-	cleanup = false
 	return tmpPath, nil
+}
+
+func wrapDownloadError(rawURL string, err error) error {
+	var httpErr *supply.HTTPStatusError
+	if errors.As(err, &httpErr) {
+		return fmt.Errorf("download %s returned %w. Try: check the pinned release URL", rawURL, err)
+	}
+	var tooLarge *supply.ArchiveTooLargeError
+	if errors.As(err, &tooLarge) {
+		return fmt.Errorf("downloaded artefact %s %w. Try: check guest/supply.lock", rawURL, err)
+	}
+	var sizeErr *supply.ArchiveSizeError
+	if errors.As(err, &sizeErr) {
+		return fmt.Errorf("download %s %w. Try: retry the download", rawURL, err)
+	}
+	var digestErr *supply.ArchiveDigestError
+	if errors.As(err, &digestErr) {
+		return fmt.Errorf("download %s %w. Try: retry or check upstream release integrity", rawURL, err)
+	}
+	if strings.Contains(err.Error(), "Try:") {
+		return fmt.Errorf("download %s: %w", rawURL, err)
+	}
+	return fmt.Errorf("download %s: %w. Try: check network access to GitHub releases", rawURL, err)
 }
 
 // ExtractVerifiedTarInstall extracts member from archivePath (format "tar.zst"
@@ -161,28 +165,38 @@ func ExtractVerifiedTarInstall(ctx context.Context, archivePath, format, member,
 	return nil
 }
 
-// EnsurePinnedKernel verifies or downloads and extracts pin into dst, enabling
-// fs-verity (mode 0444) when supported.
+// EnsurePinnedKernel verifies or downloads and extracts pin into dst under an
+// exclusive destination lock, enabling fs-verity (mode 0444) before rename.
 func EnsurePinnedKernel(ctx context.Context, hc *http.Client, dst string, pin wallpins.KernelPin) error {
-	if VerifyFileSHA256(dst, pin.KernelSHA256) == nil {
-		return EnableFSVerityIgnoreUnsupported(dst, 0o444)
-	}
-	if err := paths.EnsurePrivateDir(filepath.Dir(dst)); err != nil {
+	cleanDst := filepath.Clean(dst)
+	if err := paths.EnsurePrivateDir(filepath.Dir(cleanDst)); err != nil {
 		return fmt.Errorf("create kernel directory: %w", err)
 	}
-	archiveTmp, err := DownloadVerified(ctx, hc, filepath.Dir(dst), pin.Archive.URL, pin.Archive.Size, 256<<20, pin.Archive.SHA256)
+	unlock, err := wall.LockFile(ctx, cleanDst+".lock", true)
+	if err != nil {
+		return fmt.Errorf("lock kernel %s: %w", cleanDst, err)
+	}
+	defer unlock()
+	return ensurePinnedKernelLocked(ctx, hc, cleanDst, pin)
+}
+
+func ensurePinnedKernelLocked(ctx context.Context, hc *http.Client, cleanDst string, pin wallpins.KernelPin) error {
+	if VerifyFileSHA256(cleanDst, pin.KernelSHA256) == nil {
+		return EnableFSVerityIgnoreUnsupported(cleanDst, 0o444)
+	}
+	archiveTmp, err := DownloadVerified(ctx, hc, filepath.Dir(cleanDst), pin.Archive.URL, pin.Archive.Size, defaultDownloadMaxBytes, pin.Archive.SHA256)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(archiveTmp)
 
-	return ExtractVerifiedTarInstall(ctx, archiveTmp, "tar.zst", pin.ArchiveMember, dst, pin.KernelSize, pin.KernelSHA256, 0o444)
+	return ExtractVerifiedTarInstall(ctx, archiveTmp, "tar.zst", pin.ArchiveMember, cleanDst, pin.KernelSize, pin.KernelSHA256, 0o444)
 }
 
 // EnsureSharedKataKernel verifies or downloads and extracts the pinned Kata
-// 6.18 guest kernel into dst for arch (defaulting to runtime.GOARCH), reusing
-// an already-verified copy in the default Cloud Hypervisor runtime dir when
-// present.
+// 6.18 guest kernel into dst for arch (defaulting to runtime.GOARCH) under an
+// exclusive destination lock, reusing an already-verified copy in the default
+// Cloud Hypervisor runtime dir when present.
 func EnsureSharedKataKernel(ctx context.Context, dst, arch string, hc *http.Client) error {
 	if arch == "" {
 		arch = runtime.GOARCH
@@ -191,31 +205,62 @@ func EnsureSharedKataKernel(ctx context.Context, dst, arch string, hc *http.Clie
 	if err != nil {
 		return err
 	}
-	wantSHA := pins.Kernel.KernelSHA256
-	if VerifyFileSHA256(dst, wantSHA) == nil {
-		return EnableFSVerityIgnoreUnsupported(dst, 0o444)
-	}
-	if err := paths.EnsurePrivateDir(filepath.Dir(dst)); err != nil {
+	cleanDst := filepath.Clean(dst)
+	if err := paths.EnsurePrivateDir(filepath.Dir(cleanDst)); err != nil {
 		return fmt.Errorf("create kernel directory: %w", err)
 	}
-	chvKernel := filepath.Join(paths.ArtefactsRuntimeDir(), wallpins.CHVRuntimeLabel, "vmlinux")
-	if chvKernel != dst && VerifyFileSHA256(chvKernel, wantSHA) == nil {
-		if err := CopyFileAtomic(chvKernel, dst, 0o444); err == nil && VerifyFileSHA256(dst, wantSHA) == nil {
-			return EnableFSVerityIgnoreUnsupported(dst, 0o444)
+	unlock, err := wall.LockFile(ctx, cleanDst+".lock", true)
+	if err != nil {
+		return fmt.Errorf("lock kernel %s: %w", cleanDst, err)
+	}
+	defer unlock()
+
+	wantSHA := pins.Kernel.KernelSHA256
+	if VerifyFileSHA256(cleanDst, wantSHA) == nil {
+		return EnableFSVerityIgnoreUnsupported(cleanDst, 0o444)
+	}
+	chvKernel := filepath.Clean(filepath.Join(paths.ArtefactsRuntimeDir(), wallpins.CHVRuntimeLabel, "vmlinux"))
+	if chvKernel != cleanDst && VerifyFileSHA256(chvKernel, wantSHA) == nil {
+		if err := copyFileAtomicBounded(chvKernel, cleanDst, 0o444, defaultDownloadMaxBytes, wantSHA); err == nil {
+			return nil
 		}
 	}
-	return EnsurePinnedKernel(ctx, hc, dst, pins.Kernel)
+	return ensurePinnedKernelLocked(ctx, hc, cleanDst, pins.Kernel)
 }
 
-// CopyFileAtomic copies src to a temporary file beside dst, syncs it, applies
-// mode (plus fs-verity when supported on read-only modes) and renames over dst.
+// CopyFileAtomic copies src to a temporary file beside dst with a size cap,
+// syncs it, applies mode (plus fs-verity when supported on read-only modes)
+// before renaming atomically over dst.
 func CopyFileAtomic(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(filepath.Clean(src))
+	return copyFileAtomicBounded(src, dst, mode, maxAtomicCopyBytes, "")
+}
+
+func copyFileAtomicBounded(src, dst string, mode os.FileMode, maxBytes int64, wantSHA string) error {
+	absSrc, err := filepath.Abs(filepath.Clean(src))
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", src, err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(absSrc); rerr == nil {
+		absSrc = resolved
+	}
+	in, err := supply.OpenReadOnlyNoFollow(absSrc)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", src, err)
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".copy-*")
+	fi, err := in.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", src, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("copy %s: not a regular file", src)
+	}
+	if maxBytes > 0 && fi.Size() > maxBytes {
+		return fmt.Errorf("copy %s: size %d exceeds %d MiB cap. Try: check the source artefact", src, fi.Size(), maxBytes>>20)
+	}
+
+	cleanDst := filepath.Clean(dst)
+	tmp, err := os.CreateTemp(filepath.Dir(cleanDst), ".copy-*")
 	if err != nil {
 		return fmt.Errorf("create temp copy: %w", err)
 	}
@@ -226,9 +271,20 @@ func CopyFileAtomic(src, dst string, mode os.FileMode) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	if _, err := io.Copy(tmp, in); err != nil {
+
+	h := sha256.New()
+	var r io.Reader = in
+	if maxBytes > 0 {
+		r = io.LimitReader(in, maxBytes+1)
+	}
+	n, err := io.Copy(io.MultiWriter(tmp, h), r)
+	if err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("copy %s: %w", src, err)
+	}
+	if maxBytes > 0 && n > maxBytes {
+		_ = tmp.Close()
+		return fmt.Errorf("copy %s: size exceeds %d MiB cap. Try: check the source artefact", src, maxBytes>>20)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
@@ -237,11 +293,21 @@ func CopyFileAtomic(src, dst string, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", tmpPath, err)
 	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return fmt.Errorf("chmod %s: %w", dst, err)
+	if wantSHA != "" {
+		got := hex.EncodeToString(h.Sum(nil))
+		if !strings.EqualFold(got, wantSHA) {
+			return fmt.Errorf("copy %s SHA-256 is %s, want %s. Try: remove the corrupted runtime file and fetch it again", src, got, wantSHA)
+		}
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("install %s: %w", dst, err)
+	if mode&0o222 == 0 {
+		if err := EnableFSVerityIgnoreUnsupported(tmpPath, mode); err != nil {
+			return fmt.Errorf("enable fs-verity / chmod %s: %w", cleanDst, err)
+		}
+	} else if err := os.Chmod(tmpPath, mode); err != nil {
+		return fmt.Errorf("chmod %s: %w", cleanDst, err)
+	}
+	if err := os.Rename(tmpPath, cleanDst); err != nil {
+		return fmt.Errorf("install %s: %w", cleanDst, err)
 	}
 	cleanup = false
 	return nil
