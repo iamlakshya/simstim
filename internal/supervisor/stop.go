@@ -2,8 +2,11 @@ package supervisor
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 	"time"
 
@@ -11,6 +14,81 @@ import (
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 )
+
+const defaultSandboxExitWait = 5 * time.Second
+
+func (s *Supervisor) sandboxExitWait() time.Duration {
+	if s.sbExitWaitOverride > 0 {
+		return s.sbExitWaitOverride
+	}
+	return defaultSandboxExitWait
+}
+
+func (s *Supervisor) waitSandboxExitBounded(sbExit <-chan Exit, timeout time.Duration) (Exit, bool) {
+	if sbExit == nil {
+		return Exit{}, true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case ex := <-sbExit:
+		return ex, true
+	case <-timer.C:
+		return Exit{}, false
+	}
+}
+
+func (s *Supervisor) stopAndWaitSandbox(grace time.Duration, sbExit <-chan Exit) (Exit, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	stopErr := s.sb.Stop(ctx, grace)
+	cancel()
+	if stopErr != nil && s.log != nil {
+		s.log.Warn("sandbox stop failed", "err", stopErr)
+	}
+	waitLimit := s.sandboxExitWait()
+	if ex, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
+		return ex, stopErr
+	}
+	killErr := s.sb.Kill()
+	if killErr != nil && s.log != nil {
+		s.log.Warn("sandbox kill escalation failed", "err", killErr)
+	}
+	if ex, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
+		return ex, errors.Join(stopErr, killErr)
+	}
+	timeoutErr := fmt.Errorf("sandbox did not confirm exit within %s", 2*waitLimit)
+	combined := errors.Join(stopErr, killErr, timeoutErr)
+	if s.log != nil {
+		s.log.Error("sandbox exit unconfirmed; continuing teardown", "err", combined)
+	}
+	return Exit{Code: 1, Err: combined}, combined
+}
+
+func (s *Supervisor) persistFinalManifests(childCopies []*host.Manifest) error {
+	var errs []error
+	if err := s.save(true); err != nil {
+		if s.log != nil {
+			s.log.Error("final manifest save failed", "err", err)
+		}
+		errs = append(errs, fmt.Errorf("save final manifest %s: %w", s.id, err))
+	}
+	for _, cc := range childCopies {
+		if err := s.saveFinalChild(cc); err != nil {
+			if s.log != nil {
+				s.log.Error("final child manifest save failed", "session", cc.ID, "err", err)
+			}
+			errs = append(errs, fmt.Errorf("save final child manifest %s: %w", cc.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func keptStopEventReason(stopReason string) string {
+	if strings.Contains(stopReason, "could not destroy launcher slot") {
+		return "cleanup_failed"
+	}
+	return "unpulled_commits"
+}
 
 type stopKind int
 
@@ -42,30 +120,29 @@ func (s *Supervisor) requestStopKind(kind stopKind, reason string, system bool) 
 	})
 }
 
-func (s *Supervisor) finishHostSignal(sigVal os.Signal, sbExit <-chan Exit) {
+func (s *Supervisor) finishHostSignal(sigVal os.Signal, sbExit <-chan Exit) error {
 	s.log.Info("stopping on signal", "signal", sigVal.String())
-	s.finishStopReq(stopRequest{kind: stopKindHostStop, reason: "stopped with the host", system: true}, sbExit)
+	return s.finishStopReq(stopRequest{kind: stopKindHostStop, reason: "stopped with the host", system: true}, sbExit)
 }
 
 // waitEnd waits for the first shutdown trigger, draining any host-shutdown
 // signal queued during startup before racing it against sbExit or link.Done.
-func (s *Supervisor) waitEnd(sig <-chan os.Signal, sbExit <-chan Exit) {
+func (s *Supervisor) waitEnd(sig <-chan os.Signal, sbExit <-chan Exit) error {
 	select {
 	case sigVal := <-sig:
-		s.finishHostSignal(sigVal, sbExit)
-		return
+		return s.finishHostSignal(sigVal, sbExit)
 	default:
 	}
 
 	select {
 	case sr := <-s.stopCh:
-		s.finishStopReq(sr, sbExit)
+		return s.finishStopReq(sr, sbExit)
 	case sigVal := <-sig:
-		s.finishHostSignal(sigVal, sbExit)
+		return s.finishHostSignal(sigVal, sbExit)
 	case ex := <-sbExit:
-		s.finishSandboxExit(ex)
+		return s.finishSandboxExit(ex)
 	case <-s.link.Done():
-		s.finishLinkClosed(sbExit)
+		return s.finishLinkClosed(sbExit)
 	}
 }
 
@@ -74,10 +151,9 @@ func (s *Supervisor) waitEnd(sig <-chan os.Signal, sbExit <-chan Exit) {
 // the egress process and sockets, removes temporary VMM/runtime files via
 // Destroy (keeping disk.img and state), and updates the trusted manifest.
 // Stop keeps no screen and makes no memory snapshot (questions 10 and 11).
-func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
+func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) error {
 	if sr.kind == stopKindPauseMemory || sr.kind == stopKindIdlePauseMemory {
-		s.finishPauseMemory(sr, sbExit)
-		return
+		return s.finishPauseMemory(sr, sbExit)
 	}
 	stopStart := time.Now()
 	close(s.doneCh)
@@ -92,44 +168,27 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 	_, ctlErr := s.ctlCall(ctlCtx, "stop", guest.StopReq{GraceMS: int(s.opt.StopGrace / time.Millisecond)})
 	ctlCancel()
 
-	drainSBExit := func() {
-		if sbExit != nil {
-			<-sbExit
-		}
-	}
-
 	// If ctl "stop" was acknowledged, wall-init is already running its own
 	// shutdown with StopGrace plus keep-file persistence; give it that window
 	// plus a short buffer before escalating with Stop.
+	var stopErr error
 	if ctlErr == nil {
 		rem := time.Until(deadline) + 2*time.Second
 		if sbExit != nil && rem > 0 {
-			t := time.NewTimer(rem)
-			select {
-			case <-sbExit:
-				t.Stop()
-			case <-t.C:
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = s.sb.Stop(ctx, 2*time.Second)
-				cancel()
-				<-sbExit
+			if _, ok := s.waitSandboxExitBounded(sbExit, rem); !ok {
+				_, stopErr = s.stopAndWaitSandbox(2*time.Second, sbExit)
 			}
 		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = s.sb.Stop(ctx, 2*time.Second)
-			cancel()
-			drainSBExit()
+			_, stopErr = s.stopAndWaitSandbox(2*time.Second, sbExit)
 		}
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), s.opt.StopGrace)
-		_ = s.sb.Stop(ctx, s.opt.StopGrace)
-		cancel()
-		drainSBExit()
+		_, stopErr = s.stopAndWaitSandbox(s.opt.StopGrace, sbExit)
 	}
 
+	_ = s.link.Close()
+	s.waitActiveImageSaves(2 * time.Second)
 	s.closeAllPorts()
 	s.closeAllConns()
-	_ = s.link.Close()
 	s.wg.Wait()
 	s.closeEgress()
 	_ = s.sb.Destroy()
@@ -141,31 +200,12 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 			s.closeSocket()
 			<-s.acceptDone
 			s.clearSecretRules()
-			return
+			return stopErr
 		}
 		if stopReason != "" {
-			now := time.Now().UTC()
-			s.mu.Lock()
-			_ = s.mem.Reap(s.id)
-			s.m.GrantedPorts = nil
-			s.m.SSHConnections = 0
-			s.m.Run.HolderPID, s.m.Run.AgentPID, s.m.Run.Unit = 0, 0, ""
-			s.m.Guest = nil
-			s.ended = true
-			s.m.Status = host.Status{State: host.StateStopped, Since: now, Source: "supervisor", Reason: stopReason, Claimed: false}
-			childCopies := s.finalizeChildrenLocked(stopRequest{kind: stopKindStop, reason: stopReason, system: true}, now)
-			s.mu.Unlock()
-			_ = s.save(true)
-			for _, cc := range childCopies {
-				_ = cc.Save()
-			}
-			s.emitSandboxStopped("unpulled_commits")
-			s.closeAlerts()
-			s.closeChildSockets()
-			s.closeSocket()
-			<-s.acceptDone
-			s.clearSecretRules()
-			return
+			keptReq := stopRequest{kind: stopKindStop, reason: stopReason, system: true}
+			tailErr := s.finishStoppedTail(keptReq, stopStart, "stop", keptStopEventReason(stopReason), false)
+			return errors.Join(stopErr, tailErr)
 		}
 	}
 
@@ -191,10 +231,11 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) {
 		// Pause-memory kinds return early via finishPauseMemory above.
 		auditEvent = "kill"
 	}
-	s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, false)
+	tailErr := s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, false)
+	return errors.Join(stopErr, tailErr)
 }
 
-func (s *Supervisor) finishStoppedTail(sr stopRequest, stopStart time.Time, auditEvent, stopEventReason string, memoryKept bool) {
+func (s *Supervisor) finishStoppedTail(sr stopRequest, stopStart time.Time, auditEvent, stopEventReason string, memoryKept bool) error {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	_ = s.mem.Reap(s.id)
@@ -214,10 +255,7 @@ func (s *Supervisor) finishStoppedTail(sr stopRequest, stopStart time.Time, audi
 		}
 	}
 	s.mu.Unlock()
-	_ = s.save(true)
-	for _, cc := range childCopies {
-		_ = cc.Save()
-	}
+	saveErr := s.persistFinalManifests(childCopies)
 
 	if stopEventReason != "" {
 		s.emitSandboxStopped(stopEventReason)
@@ -235,9 +273,10 @@ func (s *Supervisor) finishStoppedTail(sr stopRequest, stopStart time.Time, audi
 	s.closeSocket()
 	<-s.acceptDone
 	s.clearSecretRules()
+	return saveErr
 }
 
-func (s *Supervisor) finishSandboxExit(ex Exit) {
+func (s *Supervisor) finishSandboxExit(ex Exit) error {
 	close(s.doneCh)
 	_ = s.link.Close()
 	s.waitActiveImageSaves(2 * time.Second)
@@ -294,27 +333,24 @@ func (s *Supervisor) finishSandboxExit(ex Exit) {
 		s.emitSandboxError(sandboxErrReason, sandboxErrCode, sandboxErrSig)
 	}
 	s.closeAlerts()
-	_ = s.save(true)
-	for _, cc := range childCopies {
-		_ = cc.Save()
-	}
+	saveErr := s.persistFinalManifests(childCopies)
 	s.closeChildSockets()
 	s.closeSocket()
 	<-s.acceptDone
 	s.clearSecretRules()
+	return saveErr
 }
 
-func (s *Supervisor) finishLinkClosed(sbExit <-chan Exit) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = s.sb.Stop(ctx, 2*time.Second)
-	cancel()
-	var ex Exit
-	if sbExit != nil {
-		ex = <-sbExit
-	} else {
-		ex = s.sb.Wait()
+func (s *Supervisor) finishLinkClosed(sbExit <-chan Exit) error {
+	waitCh := sbExit
+	if waitCh == nil {
+		ch := make(chan Exit, 1)
+		go func() { ch <- s.sb.Wait() }()
+		waitCh = ch
 	}
-	s.finishSandboxExit(ex)
+	ex, stopErr := s.stopAndWaitSandbox(2*time.Second, waitCh)
+	exitErr := s.finishSandboxExit(ex)
+	return errors.Join(stopErr, exitErr)
 }
 
 // applyStopToManifest updates a primary or child session manifest according to

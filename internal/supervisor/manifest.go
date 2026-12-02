@@ -37,7 +37,9 @@ func snapshotManifest(m *host.Manifest) host.Manifest {
 }
 
 // save snapshots the latest manifest under saveMu so concurrent writers never
-// overwrite newer state with a stale copy.
+// overwrite newer state with a stale copy. When last is true, the persistence
+// owner is marked closed only after the final write succeeds so callers can
+// retry a failed final save.
 func (s *Supervisor) save(last bool) error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
@@ -47,7 +49,23 @@ func (s *Supervisor) save(last bool) error {
 	s.mu.Lock()
 	cp := snapshotManifest(s.m)
 	s.mu.Unlock()
-	s.closed = last
+	if err := cp.Save(); err != nil {
+		return err
+	}
+	if last {
+		s.closed = true
+	}
+	return nil
+}
+
+// saveFinalChild persists a finalized child session manifest under saveMu so
+// concurrent child saves cannot race final teardown writes.
+func (s *Supervisor) saveFinalChild(cp *host.Manifest) error {
+	if cp == nil {
+		return nil
+	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	return cp.Save()
 }
 

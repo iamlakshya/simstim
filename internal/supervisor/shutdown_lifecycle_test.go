@@ -160,9 +160,13 @@ func TestWaitCallsSingleOwnerAcrossStopAndLinkClose(t *testing.T) {
 		go func() { sbExit <- sb.Wait() }()
 
 		if linkClose {
-			sup.finishLinkClosed(sbExit)
+			if err := sup.finishLinkClosed(sbExit); err != nil {
+				t.Fatalf("finishLinkClosed: %v", err)
+			}
 		} else {
-			sup.finishStopReq(stopRequest{kind: stopKindStop, reason: "test"}, sbExit)
+			if err := sup.finishStopReq(stopRequest{kind: stopKindStop, reason: "test"}, sbExit); err != nil {
+				t.Fatalf("finishStopReq: %v", err)
+			}
 		}
 
 		if got := sb.waitCalls.Load(); got != 1 {
@@ -251,7 +255,9 @@ func TestFinishSandboxExitClosesEgressBeforeSocket(t *testing.T) {
 		}
 	}()
 
-	sup.finishSandboxExit(Exit{Code: 1})
+	if err := sup.finishSandboxExit(Exit{Code: 1}); err != nil {
+		t.Fatalf("finishSandboxExit: %v", err)
+	}
 
 	orderMu.Lock()
 	defer orderMu.Unlock()
@@ -381,7 +387,7 @@ func TestCheckIdleStopTracksIdlePauseOnCPWG(t *testing.T) {
 	stopDone := make(chan struct{})
 	go func() {
 		defer close(stopDone)
-		sup.finishStopReq(stopRequest{kind: stopKindStop, reason: "concurrent stop"}, sbExit)
+		_ = sup.finishStopReq(stopRequest{kind: stopKindStop, reason: "concurrent stop"}, sbExit)
 	}()
 
 	// finishStopReq must stay blocked in cpWG.Wait while runIdlePauseMemory runs.

@@ -95,6 +95,7 @@ type Supervisor struct {
 	wallNone             bool
 	helloTimeoutOverride time.Duration
 	spawnTimeoutOverride time.Duration
+	sbExitWaitOverride   time.Duration
 	maxConnsOverride     int
 	log                  *slog.Logger
 	audit                *auditLog
@@ -300,7 +301,9 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		s.mu.Lock()
 		s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), ExitCode: &code, Reason: reason}
 		s.mu.Unlock()
-		_ = s.save(true)
+		if serr := s.save(true); serr != nil {
+			s.log.Error("final manifest save failed", "err", serr)
+		}
 		s.emitStartError(reason)
 		return err
 	}
@@ -322,7 +325,9 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 		s.mu.Lock()
 		s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), Source: source, ExitCode: &code, Reason: reason}
 		s.mu.Unlock()
-		_ = s.save(true)
+		if serr := s.save(true); serr != nil {
+			s.log.Error("final manifest save failed", "err", serr)
+		}
 		s.emitStartError(reason)
 		_ = s.sb.Kill()
 		_ = s.sb.Destroy()
@@ -362,8 +367,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	sbExit := make(chan Exit, 1)
 	go func() { sbExit <- s.sb.Wait() }()
 
-	s.waitEnd(sig, sbExit)
-	return nil
+	return s.waitEnd(sig, sbExit)
 }
 
 func (s *Supervisor) listen() error {

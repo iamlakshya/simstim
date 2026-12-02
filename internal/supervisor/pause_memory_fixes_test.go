@@ -303,7 +303,9 @@ func TestFinishPauseMemoryClearsSecretRulesAndSSHConnections(t *testing.T) {
 		portGrants:  map[int]*portGrant{},
 	}
 
-	s.finishPauseMemory(stopRequest{kind: stopKindPauseMemory, reason: "paused"}, nil)
+	if err := s.finishPauseMemory(stopRequest{kind: stopKindPauseMemory, reason: "paused"}, nil); err != nil {
+		t.Fatalf("finishPauseMemory: %v", err)
+	}
 
 	s.mu.Lock()
 	rulesLen := len(s.secretRules)

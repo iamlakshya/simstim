@@ -319,7 +319,7 @@ func (s *Supervisor) buildMemorySnapshotMeta(m *host.Manifest) host.MemorySnapsh
 	return meta
 }
 
-func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) {
+func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error {
 	stopStart := time.Now()
 	close(s.doneCh)
 	s.mu.Lock()
@@ -328,21 +328,43 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) {
 	s.mu.Unlock()
 	s.cpWG.Wait()
 
+	_ = s.link.Close()
+	s.waitActiveImageSaves(2 * time.Second)
 	s.closeAllPorts()
 	s.closeAllConns()
-	_ = s.link.Close()
 	s.wg.Wait()
 	s.closeEgress()
 
+	var stopErr error
 	if snapSB, ok := s.sb.(memorySnapshotSandbox); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), s.opt.StopGrace)
-		_ = snapSB.ShutdownVMM(ctx)
+		stopErr = snapSB.ShutdownVMM(ctx)
 		cancel()
+		if stopErr != nil && s.log != nil {
+			s.log.Warn("shutdown paused vmm failed", "err", stopErr)
+		}
 	} else {
-		_ = s.sb.Kill()
+		if kerr := s.sb.Kill(); kerr != nil {
+			stopErr = kerr
+			if s.log != nil {
+				s.log.Warn("kill paused sandbox failed", "err", kerr)
+			}
+		}
 	}
 	if sbExit != nil {
-		<-sbExit
+		waitLimit := s.sandboxExitWait()
+		if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
+			if kerr := s.sb.Kill(); kerr != nil && s.log != nil {
+				s.log.Warn("paused sandbox kill escalation failed", "err", kerr)
+			}
+			if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
+				timeoutErr := fmt.Errorf("paused sandbox did not confirm exit within %s", 2*waitLimit)
+				stopErr = errors.Join(stopErr, timeoutErr)
+				if s.log != nil {
+					s.log.Error("paused sandbox exit unconfirmed; continuing teardown", "err", stopErr)
+				}
+			}
+		}
 	}
 	_ = s.sb.Destroy()
 
@@ -352,5 +374,6 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) {
 		auditEvent = "idle_pause_memory"
 		stopEventReason = "idle_stop"
 	}
-	s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, true)
+	tailErr := s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, true)
+	return errors.Join(stopErr, tailErr)
 }
