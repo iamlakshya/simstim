@@ -7,35 +7,16 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const maxAuditPathBytes = 256
 
 // AuditEvent is one JSON audit line emitted by the egress process for each
-// flow, HTTP request or DNS query (spec 7.2). It never carries query strings,
-// header values or bodies.
-type AuditEvent struct {
-	V           int         `json:"v"`
-	T           time.Time   `json:"t"`
-	Kind        string      `json:"kind"` // "net" or "dns"
-	Host        string      `json:"host"`
-	Port        int         `json:"port,omitempty"`
-	Mode        string      `json:"mode,omitempty"` // "splice", "intercept", "http", "gateway", "dns"
-	Method      string      `json:"method,omitempty"`
-	Path        string      `json:"path,omitempty"`
-	Status      int         `json:"status,omitempty"`
-	Up          int64       `json:"up,omitempty"`
-	Down        int64       `json:"down,omitempty"`
-	Rule        string      `json:"rule,omitempty"`
-	Secret      string      `json:"secret,omitempty"`
-	Decision    string      `json:"decision"` // "allow", "allow-unknown", "deny", "error"
-	Why         string      `json:"why,omitempty"`
-	Usage       *TokenUsage `json:"tokens,omitempty"`
-	UsageKind   string      `json:"usage,omitempty"` // "reported" or "estimate"
-	BudgetUsed  int64       `json:"budget_used,omitempty"`
-	BudgetLimit int64       `json:"budget_limit,omitempty"`
-	Minted      int         `json:"minted,omitempty"`
-}
+// flow, HTTP request or DNS query (spec 7.2). It aliases api.EgressAuditEvent
+// so producer and policy-log decoder share one wire schema.
+type AuditEvent = api.EgressAuditEvent
 
 // AuditSink receives audit events produced by the egress server.
 type AuditSink func(AuditEvent)

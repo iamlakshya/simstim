@@ -62,20 +62,3 @@ func TestParseMinReleaseAge(t *testing.T) {
 		}
 	}
 }
-
-func TestFormatPackageSummary(t *testing.T) {
-	for _, tc := range []struct {
-		level, age, want string
-	}{
-		{"", "", "guarded, 7 days"},
-		{"guarded", "7d", "guarded, 7 days"},
-		{"guarded", "1d", "guarded, 1 day"},
-		{"guarded", "0d", "guarded, 0 days"},
-		{"strict", "7d", "strict, 7 days"},
-		{"off", "7d", "off"},
-	} {
-		if got := FormatPackageSummary(tc.level, tc.age); got != tc.want {
-			t.Errorf("FormatPackageSummary(%q, %q) = %q, want %q", tc.level, tc.age, got, tc.want)
-		}
-	}
-}

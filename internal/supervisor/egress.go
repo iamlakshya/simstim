@@ -161,7 +161,8 @@ func loadHostFeedBytes() []byte {
 }
 
 func (s *Supervisor) recordEgressAudit(ev egress.AuditEvent) {
-	detail, _ := json.Marshal(ev) //nolint:gosec // G117: AuditEvent.Secret holds the secret's name only, never its value
+	// AuditEvent.Secret holds the secret's name only, never its value.
+	detail, _ := json.Marshal(ev)
 	s.audit.Record(AuditEntry{
 		Event:   "egress",
 		Session: s.id,

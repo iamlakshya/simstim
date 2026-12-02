@@ -68,24 +68,3 @@ func ParseMinReleaseAge(raw string) (days int, canonical string, err error) {
 	}
 	return n, fmt.Sprintf("%dd", n), nil
 }
-
-// FormatPackageSummary formats a session's package manager policy for display,
-// such as "guarded, 7 days" or "off" (isolation spec 7.10).
-func FormatPackageSummary(level, age string) string {
-	lvl, err := ParsePackageManagers(level)
-	if err != nil {
-		return level
-	}
-	if lvl == PackageLevelOff {
-		return PackageLevelOff
-	}
-	days, _, err := ParseMinReleaseAge(age)
-	if err != nil {
-		return lvl
-	}
-	unit := "days"
-	if days == 1 {
-		unit = "day"
-	}
-	return fmt.Sprintf("%s, %d %s", lvl, days, unit)
-}

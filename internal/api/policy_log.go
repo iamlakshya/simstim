@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // PolicyLogDetail holds structured, redacted fields parsed from a session's
@@ -56,27 +57,31 @@ type PolicyLogDetail struct {
 	Message           string      `json:"message,omitempty"`
 }
 
-// wireEgressAudit mirrors egress.AuditEvent JSON fields recorded inside
-// audit.jsonl's detail string for "egress" events.
-type wireEgressAudit struct {
-	Kind        string      `json:"kind"`
+// EgressAuditEvent is one JSON audit line emitted by the egress process for
+// each flow, HTTP request or DNS query (spec 7.2) and decoded from audit.jsonl
+// for "egress" policy log entries. It never carries query strings, header
+// values or bodies.
+type EgressAuditEvent struct {
+	V           int         `json:"v"`
+	T           time.Time   `json:"t"`
+	Kind        string      `json:"kind"` // "net" or "dns"
 	Host        string      `json:"host"`
-	Port        int         `json:"port"`
-	Mode        string      `json:"mode"`
-	Method      string      `json:"method"`
-	Path        string      `json:"path"`
-	Status      int         `json:"status"`
-	Up          int64       `json:"up"`
-	Down        int64       `json:"down"`
-	Rule        string      `json:"rule"`
-	Secret      string      `json:"secret"`
-	Decision    string      `json:"decision"`
-	Why         string      `json:"why"`
-	Usage       *TokenUsage `json:"tokens"`
-	UsageKind   string      `json:"usage"`
-	BudgetUsed  int64       `json:"budget_used"`
-	BudgetLimit int64       `json:"budget_limit"`
-	Minted      int         `json:"minted"`
+	Port        int         `json:"port,omitempty"`
+	Mode        string      `json:"mode,omitempty"` // "splice", "intercept", "http", "gateway", "dns"
+	Method      string      `json:"method,omitempty"`
+	Path        string      `json:"path,omitempty"`
+	Status      int         `json:"status,omitempty"`
+	Up          int64       `json:"up,omitempty"`
+	Down        int64       `json:"down,omitempty"`
+	Rule        string      `json:"rule,omitempty"`
+	Secret      string      `json:"secret,omitempty"`
+	Decision    string      `json:"decision"` // "allow", "allow-unknown", "deny", "error"
+	Why         string      `json:"why,omitempty"`
+	Usage       *TokenUsage `json:"tokens,omitempty"`
+	UsageKind   string      `json:"usage,omitempty"` // "reported" or "estimate"
+	BudgetUsed  int64       `json:"budget_used,omitempty"`
+	BudgetLimit int64       `json:"budget_limit,omitempty"`
+	Minted      int         `json:"minted,omitempty"`
 }
 
 type wireSSHSignAudit struct {
@@ -147,7 +152,7 @@ func parseEgressDetail(raw string) *PolicyLogDetail {
 	if !strings.HasPrefix(raw, "{") {
 		return nil
 	}
-	var w wireEgressAudit
+	var w EgressAuditEvent
 	if err := json.Unmarshal([]byte(raw), &w); err != nil {
 		return nil
 	}
