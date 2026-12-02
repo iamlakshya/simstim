@@ -222,8 +222,12 @@ func (m *GoIndexMirror) Check(ctx context.Context, modPath, escMod, version, esc
 		return time.Time{}, false, err
 	}
 	now = m.now().UTC()
-	if ts, ok := m.lookup(key); ok && now.Sub(ts) < minAge {
+	ts, ok, overflowed, seeded := m.lookupState(key)
+	if ok && now.Sub(ts) < minAge {
 		return ts, true, nil
+	}
+	if !ok && (overflowed || !seeded) {
+		return time.Time{}, false, m.capacityErr()
 	}
 	return time.Time{}, false, nil
 }
@@ -340,9 +344,10 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 	m.mu.Lock()
 	since := m.lastTS
 	windowDur := m.windowDur
+	overflowed := m.overflowed
 	m.mu.Unlock()
 	var walkErr error
-	if !since.IsZero() {
+	if !since.IsZero() && !overflowed {
 		rctx, cancel := context.WithTimeout(ctx, m.lookupTimeout)
 		walkErr = m.walkFrom(rctx, since, 10)
 		cancel()
@@ -350,7 +355,8 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 	now := m.now().UTC()
 	if windowDur > 0 {
 		// Always prune entries safely past the retention window even when
-		// refresh fails, without advancing windowStart on error.
+		// refresh fails or the mirror overflowed, without advancing
+		// windowStart on error or overflow.
 		m.pruneOlderThan(now.Add(-windowDur - time.Hour))
 	}
 	if walkErr != nil {
@@ -359,10 +365,13 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 		}
 		return
 	}
+	if overflowed {
+		return
+	}
 	if windowDur > 0 {
 		newStart := now.Add(-windowDur)
 		m.mu.Lock()
-		if !m.closed && newStart.After(m.windowStart) {
+		if !m.closed && !m.overflowed && newStart.After(m.windowStart) {
 			m.windowStart = newStart
 		}
 		m.mu.Unlock()
@@ -382,24 +391,44 @@ func (m *GoIndexMirror) waitContextErr(ctx context.Context) error {
 	return errGoIndexCatchUpTimeout
 }
 
+func (m *GoIndexMirror) waitPassStart(minAge time.Duration) (time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return time.Time{}, errGoIndexClosed
+	}
+	if m.overflowed {
+		return time.Time{}, m.capacityErr()
+	}
+	if !m.lastTS.IsZero() {
+		return m.lastTS, nil
+	}
+	return m.now().UTC().Add(-minAge), nil
+}
+
+func (m *GoIndexMirror) waitPassDone(fetchTime time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false, errGoIndexClosed
+	}
+	if m.overflowed {
+		return false, m.capacityErr()
+	}
+	return !m.lastTS.Before(fetchTime), nil
+}
+
 func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetchTime time.Time, minAge time.Duration) error {
 	waitCtx, cancel := context.WithTimeout(ctx, m.waitTimeout)
 	defer cancel()
 
 	for {
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			return errGoIndexClosed
+		since, err := m.waitPassStart(minAge)
+		if err != nil {
+			return err
 		}
-		since := m.lastTS
-		if since.IsZero() {
-			since = m.now().UTC().Add(-minAge)
-		}
-		m.mu.Unlock()
-
 		if err := m.walkFrom(waitCtx, since, 20); err != nil {
-			if errors.Is(err, errGoIndexClosed) {
+			if errors.Is(err, errGoIndexClosed) || errors.Is(err, errGoIndexCapacity) {
 				return err
 			}
 			if waitCtx.Err() != nil {
@@ -410,9 +439,10 @@ func (m *GoIndexMirror) waitForIndexPass(ctx context.Context, key [16]byte, fetc
 		if _, ok := m.lookup(key); ok {
 			return nil
 		}
-		m.mu.Lock()
-		passed := !m.lastTS.Before(fetchTime)
-		m.mu.Unlock()
+		passed, err := m.waitPassDone(fetchTime)
+		if err != nil {
+			return err
+		}
 		if passed {
 			return nil
 		}

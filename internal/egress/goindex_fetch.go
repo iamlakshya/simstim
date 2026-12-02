@@ -113,11 +113,24 @@ func goIndexKey(modPath, version string) [16]byte {
 	return k
 }
 
+func (m *GoIndexMirror) capacityErr() error {
+	return fmt.Errorf("%w (%d entries)", errGoIndexCapacity, m.maxEntries)
+}
+
 func (m *GoIndexMirror) lookup(key [16]byte) (time.Time, bool) {
 	m.mu.Lock()
 	ts, ok := m.entries[key]
 	m.mu.Unlock()
 	return ts, ok
+}
+
+func (m *GoIndexMirror) lookupState(key [16]byte) (ts time.Time, ok, overflowed, seeded bool) {
+	m.mu.Lock()
+	ts, ok = m.entries[key]
+	overflowed = m.overflowed
+	seeded = m.seeded
+	m.mu.Unlock()
+	return ts, ok, overflowed, seeded
 }
 
 func (m *GoIndexMirror) pruneOlderThan(cutoff time.Time) {
@@ -133,16 +146,19 @@ func (m *GoIndexMirror) ingestPage(entries []goIndexEntry) (time.Time, error) {
 	if m.closed {
 		return time.Time{}, errGoIndexClosed
 	}
+	if m.overflowed {
+		return time.Time{}, m.capacityErr()
+	}
 	for _, e := range entries {
 		ts := e.ts
+		if err := m.recordEntryLocked(goIndexKey(e.Path, e.Version), ts); err != nil {
+			return time.Time{}, err
+		}
 		if ts.After(newest) {
 			newest = ts
 		}
 		if ts.After(m.lastTS) {
 			m.lastTS = ts
-		}
-		if err := m.recordEntryLocked(goIndexKey(e.Path, e.Version), ts); err != nil {
-			return time.Time{}, err
 		}
 	}
 	return newest, nil
@@ -161,7 +177,7 @@ func (m *GoIndexMirror) recordEntryLocked(k [16]byte, ts time.Time) error {
 		}
 		if len(m.entries) >= m.maxEntries {
 			m.overflowed = true
-			return fmt.Errorf("%w (%d entries)", errGoIndexCapacity, m.maxEntries)
+			return m.capacityErr()
 		}
 	}
 	m.entries[k] = ts

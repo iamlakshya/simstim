@@ -478,3 +478,156 @@ func TestGoIndexMirrorStalledPageCancelAndEntryCap(t *testing.T) {
 		}
 	})
 }
+
+func TestGoIndexMirrorOverflowNeverAdvancesLastTSOrFailsOpen(t *testing.T) {
+	t.Parallel()
+
+	baseNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	var curNow atomic.Int64
+	curNow.Store(baseNow.UnixNano())
+
+	seedT0 := baseNow.Add(-10 * time.Minute)
+	seedT1 := baseNow.Add(-9 * time.Minute)
+	droppedTS := baseNow.Add(time.Second)
+
+	probeReached := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var (
+		indexPhase atomic.Int32
+		indexHits  atomic.Int64
+		refreshErr atomic.Int64
+	)
+
+	rt := goIndexRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".info"):
+			close(probeReached)
+			<-releaseProbe
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"Version":"v1.0.0","Time":"2020-01-01T00:00:00Z"}`)),
+				Header:     make(http.Header),
+			}, nil
+		case r.URL.Path == "/index":
+			indexHits.Add(1)
+			var body string
+			switch indexPhase.Load() {
+			case 0:
+				body = fmt.Sprintf(
+					"{\"Path\":\"example.com/a\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n{\"Path\":\"example.com/b\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n",
+					seedT0.Format(time.RFC3339Nano),
+					seedT1.Format(time.RFC3339Nano),
+				)
+			case 1:
+				body = fmt.Sprintf(
+					"{\"Path\":\"example.com/fresh\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n",
+					droppedTS.Format(time.RFC3339Nano),
+				)
+			default:
+				body = ""
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       io.NopCloser(strings.NewReader("not found")),
+				Header:     make(http.Header),
+			}, nil
+		}
+	})
+
+	m := NewGoIndexMirror(GoIndexOptions{
+		Transport:       rt,
+		Now:             func() time.Time { return time.Unix(0, curNow.Load()).UTC() },
+		MaxEntries:      2,
+		LookupTimeout:   5 * time.Second,
+		WaitTimeout:     5 * time.Second,
+		PollInterval:    10 * time.Millisecond,
+		RefreshInterval: time.Hour,
+		OnRefreshError: func(err error) {
+			if errors.Is(err, errGoIndexCapacity) {
+				refreshErr.Add(1)
+			}
+		},
+	})
+	defer m.Close()
+
+	// 1. Seed mirror to exact capacity (2 entries, lastTS == seedT1).
+	if err := m.ensureSeeded(context.Background(), time.Hour); err != nil {
+		t.Fatalf("ensureSeeded: %v", err)
+	}
+	indexPhase.Store(1)
+
+	// 2. Start Check for an uncached fresh module; pause it inside probeProxyInfo
+	// (after ensureSeeded succeeded, before waitForIndexPass runs).
+	type checkRes struct {
+		tooYoung bool
+		err      error
+	}
+	resCh := make(chan checkRes, 1)
+	go func() {
+		_, ty, err := m.Check(context.Background(), "example.com/fresh", "example.com/fresh", "v1.0.0", "v1.0.0", time.Hour)
+		resCh <- checkRes{tooYoung: ty, err: err}
+	}()
+
+	select {
+	case <-probeReached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for probeProxyInfo")
+	}
+
+	// 3. Overflow via refreshOnce with a page whose dropped entry is at droppedTS > fetchTime.
+	m.refreshOnce(context.Background())
+
+	m.mu.Lock()
+	gotLastTS := m.lastTS
+	gotOverflowed := m.overflowed
+	m.mu.Unlock()
+	if !gotOverflowed {
+		t.Fatal("expected mirror.overflowed = true after capacity overflow")
+	}
+	if !gotLastTS.Equal(seedT1) {
+		t.Fatalf("lastTS advanced past dropped entry: got %v, want %v", gotLastTS, seedT1)
+	}
+	if got := refreshErr.Load(); got != 1 {
+		t.Fatalf("OnRefreshError capacity count = %d, want 1", got)
+	}
+
+	// 4. Subsequent refreshOnce while overflowed must skip walkFrom and not
+	// repeat OnRefreshError.
+	hitsAfterOverflow := indexHits.Load()
+	m.refreshOnce(context.Background())
+	if got := indexHits.Load(); got != hitsAfterOverflow {
+		t.Fatalf("refreshOnce while overflowed fetched /index (%d -> %d)", hitsAfterOverflow, got)
+	}
+	if got := refreshErr.Load(); got != 1 {
+		t.Fatalf("refreshOnce while overflowed repeated OnRefreshError (%d)", got)
+	}
+
+	// 5. Release probeProxyInfo with empty /index tail; Check must fail closed
+	// with errGoIndexCapacity rather than failing open.
+	indexPhase.Store(2)
+	close(releaseProbe)
+	select {
+	case res := <-resCh:
+		if !errors.Is(res.err, errGoIndexCapacity) {
+			t.Fatalf("Check after concurrent overflow = (tooYoung=%v, err=%v), want errGoIndexCapacity", res.tooYoung, res.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Check to finish")
+	}
+
+	// 6. Advancing now past windowDur + 1h still prunes stale entries during refreshOnce.
+	curNow.Store(baseNow.Add(3 * time.Hour).UnixNano())
+	m.refreshOnce(context.Background())
+	m.mu.Lock()
+	remaining := len(m.entries)
+	m.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("stale entries remaining after overflowed refreshOnce prune = %d, want 0", remaining)
+	}
+}
