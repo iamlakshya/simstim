@@ -19,14 +19,7 @@ func openRegularNonBlock(path string) (*os.File, error) {
 }
 
 func clearNonBlock(f *os.File) error {
-	flags, err := unix.FcntlInt(f.Fd(), unix.F_GETFL, 0)
-	if err != nil {
-		return fmt.Errorf("read file flags: %w", err)
-	}
-	if flags&unix.O_NONBLOCK == 0 {
-		return nil
-	}
-	if _, err := unix.FcntlInt(f.Fd(), unix.F_SETFL, flags&^unix.O_NONBLOCK); err != nil {
+	if err := unix.SetNonblock(int(f.Fd()), false); err != nil {
 		return fmt.Errorf("clear O_NONBLOCK: %w", err)
 	}
 	return nil

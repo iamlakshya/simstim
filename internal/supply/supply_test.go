@@ -352,4 +352,38 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 	if err := VerifyReleaseManifest(launchManifest, dir); err != nil {
 		t.Fatalf("VerifyReleaseManifest with valid launch envelope failed: %v", err)
 	}
+
+	// Non-zero tools salt must include a Try: hint.
+	badSalt := loaded
+	badSalt.Items = append([]Item(nil), loaded.Items...)
+	for i := range badSalt.Items {
+		if badSalt.Items[i].Kind == "tools" {
+			badSalt.Items[i].Salt = strings.Repeat("1", 64)
+			break
+		}
+	}
+	if err := VerifyReleaseManifest(badSalt, dir); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("bad tools salt err = %v, want error with Try: hint", err)
+	}
+
+	// SHA-256 mismatch error hint must be one imperative sentence.
+	kBad2 := append([]byte(nil), kAMD...)
+	kBad2[0] ^= 0x01
+	writeAsset("vmlinux-amd64", kBad2)
+	if err := VerifyReleaseManifest(loaded, dir); err == nil {
+		t.Fatal("expected SHA-256 mismatch error")
+	} else if _, hint, ok := strings.Cut(err.Error(), "Try: "); !ok || hint == "" || strings.Contains(hint, ". ") {
+		t.Fatalf("SHA-256 mismatch Try: hint must be one sentence: %q", err.Error())
+	}
+	writeAsset("vmlinux-amd64", kAMD)
+
+	// buildLaunchItem must surface a missing envelope error even when require=false
+	// once the launcher binary itself is present in assetDir.
+	noEnvDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noEnvDir, launchAsset), launchBin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := buildLaunchItem("0.6.0", "amd64", noEnvDir, "https://example.invalid", false); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("buildLaunchItem(require=false, missing envelope) = %v, want error with Try:", err)
+	}
 }

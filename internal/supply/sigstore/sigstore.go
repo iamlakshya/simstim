@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
@@ -24,7 +25,25 @@ import (
 )
 
 //go:embed trusted_root.json
-var embeddedTrustedRootJSON []byte
+var embeddedTrustedRootJSON string
+
+var (
+	embeddedRootOnce sync.Once
+	embeddedRootSum  [32]byte
+	errEmbeddedRoot  error
+)
+
+func embeddedTrustedRootDigest() ([32]byte, error) {
+	embeddedRootOnce.Do(func() {
+		raw := []byte(embeddedTrustedRootJSON)
+		if _, err := root.NewTrustedRootFromJSON(raw); err != nil {
+			errEmbeddedRoot = fmt.Errorf("parse embedded trusted_root.json: %w", err)
+			return
+		}
+		embeddedRootSum = sha256.Sum256(raw)
+	})
+	return embeddedRootSum, errEmbeddedRoot
+}
 
 // Media types and size caps for offline Sigstore image verification (spec 20.8).
 const (
@@ -90,11 +109,22 @@ func (p ImagePolicy) Hash() (string, error) {
 	if !p.Enabled() {
 		return "", nil
 	}
-	_, rawRoot, err := LoadTrustedRoot(p.TrustedRoot)
-	if err != nil {
-		return "", err
+	var (
+		rootSum [32]byte
+		err     error
+	)
+	if strings.TrimSpace(p.TrustedRoot) == "" {
+		rootSum, err = embeddedTrustedRootDigest()
+		if err != nil {
+			return "", err
+		}
+	} else {
+		_, rawRoot, lerr := LoadTrustedRoot(p.TrustedRoot)
+		if lerr != nil {
+			return "", lerr
+		}
+		rootSum = sha256.Sum256(rawRoot)
 	}
-	rootSum := sha256.Sum256(rawRoot)
 	h := sha256.New()
 	fmt.Fprintf(h, "image-policy-v1\n%s\n%s\n%x\n",
 		strings.TrimSpace(p.Identity),
@@ -107,14 +137,16 @@ func (p ImagePolicy) Hash() (string, error) {
 // LoadTrustedRoot loads the Sigstore trusted root from path, or uses the
 // embedded public-good trusted_root.json when path is empty.
 func LoadTrustedRoot(path string) (*root.TrustedRoot, []byte, error) {
-	raw := embeddedTrustedRootJSON
 	p := strings.TrimSpace(path)
+	var raw []byte
 	if p != "" {
 		var err error
 		raw, err = readTrustedRootFile(p)
 		if err != nil {
 			return nil, nil, err
 		}
+	} else {
+		raw = []byte(embeddedTrustedRootJSON)
 	}
 	tr, err := root.NewTrustedRootFromJSON(raw)
 	if err != nil {

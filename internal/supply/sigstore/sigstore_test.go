@@ -197,3 +197,34 @@ func TestVerifySigstoreBundleAndLegacyOffline(t *testing.T) {
 		t.Fatalf("non-CERTIFICATE leaf PEM err = %v, want PEM certificate error", err)
 	}
 }
+
+func TestLoadTrustedRootReturnsOwnedCopy(t *testing.T) {
+	pol := sigstore.ImagePolicy{
+		Identity: "https://github.com/acme/repo/.github/workflows/release.yml@refs/heads/main",
+		Issuer:   "https://token.actions.githubusercontent.com",
+	}
+	hashBefore, err := pol.Hash()
+	if err != nil {
+		t.Fatalf("Hash before mutation: %v", err)
+	}
+	_, raw1, err := sigstore.LoadTrustedRoot("")
+	if err != nil {
+		t.Fatalf("first LoadTrustedRoot: %v", err)
+	}
+	if len(raw1) == 0 {
+		t.Fatal("LoadTrustedRoot returned empty bytes")
+	}
+	raw1[0] = 'X'
+
+	_, raw2, err := sigstore.LoadTrustedRoot("")
+	if err != nil {
+		t.Fatalf("second LoadTrustedRoot after mutating first slice: %v", err)
+	}
+	if raw2[0] == 'X' {
+		t.Fatal("mutation of first LoadTrustedRoot slice leaked into embedded trusted root")
+	}
+	hashAfter, err := pol.Hash()
+	if err != nil || hashAfter != hashBefore {
+		t.Fatalf("Hash after mutation = (%q, %v), want %q", hashAfter, err, hashBefore)
+	}
+}

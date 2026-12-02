@@ -87,23 +87,29 @@ func enableFSVerityWith(path string, finalMode os.FileMode, ops fsverityIOOps) (
 	defer func() { _ = f.Close() }()
 
 	curPerm := fi.Mode().Perm()
+	addedWrite := false
 	if curPerm&0o200 == 0 {
 		if err := f.Chmod(curPerm | 0o200); err != nil {
 			return false, fmt.Errorf("supply: temporarily add owner write bit on %s: %w", clean, err)
 		}
+		addedWrite = true
+	}
+	restoreMode := finalMode
+	if restoreMode == 0 && addedWrite {
+		restoreMode = curPerm
 	}
 	restored := false
 	defer func() {
-		if !restored && finalMode != 0 {
-			_ = f.Chmod(finalMode)
+		if !restored && restoreMode != 0 {
+			_ = f.Chmod(restoreMode)
 		}
 	}()
 
 	ioctlErr := ops.enable(f.Fd())
 
-	if finalMode != 0 {
-		if chmodErr := f.Chmod(finalMode); chmodErr != nil {
-			return false, fmt.Errorf("supply: set mode %04o on %s: %w", finalMode, clean, chmodErr)
+	if restoreMode != 0 {
+		if chmodErr := f.Chmod(restoreMode); chmodErr != nil {
+			return false, fmt.Errorf("supply: set mode %04o on %s: %w", restoreMode, clean, chmodErr)
 		}
 		restored = true
 	}

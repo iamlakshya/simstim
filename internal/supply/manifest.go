@@ -373,7 +373,7 @@ func verifyManifestItem(it Item, assetDir string) error {
 	}
 	if it.Kind == "tools" {
 		if it.Salt != ZeroSaltHex {
-			return fmt.Errorf("supply: tools item %s has salt %q, want %s", assetName, it.Salt, ZeroSaltHex)
+			return fmt.Errorf("supply: tools item %s has salt %q, want %s. Try: rebuild the tools image with zero salt and regenerate release-manifest.json", assetName, it.Salt, ZeroSaltHex)
 		}
 		if _, err := VerifyRawVerity(p, it.DataBlocks, it.RootHash); err != nil {
 			return err
@@ -434,6 +434,11 @@ func WriteReleaseManifest(path string, m ReleaseManifest) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("supply: write manifest: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("supply: sync manifest: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("supply: close manifest: %w", err)
@@ -467,7 +472,7 @@ func verifyFileMatchesPin(path, wantSHA string, wantSize int64) error {
 		return fmt.Errorf("supply: %s size is %d bytes, want %d bytes. Try: download or rebuild it again", filepath.Base(path), gotSize, wantSize)
 	}
 	if !strings.EqualFold(gotSHA, wantSHA) {
-		return fmt.Errorf("supply: %s does not match its SHA-256 in guest/supply.lock. Try: download it again. If it still differs, stop, and check upstream checksums", filepath.Base(path))
+		return fmt.Errorf("supply: %s does not match its SHA-256 in guest/supply.lock. Try: download it again, or stop and check upstream checksums if it still differs", filepath.Base(path))
 	}
 	return nil
 }
