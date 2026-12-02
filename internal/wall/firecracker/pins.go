@@ -17,7 +17,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -76,7 +76,7 @@ func RuntimePathsIn(dir string) RuntimePaths {
 // refused per SemVer 2.0.0.
 func CheckVersionFloor(ver string) error {
 	norm := strings.TrimPrefix(strings.TrimSpace(ver), "v")
-	cmp, err := launch.CompareSemver(norm, AdvisoryFloor)
+	cmp, err := semver.Compare(norm, AdvisoryFloor)
 	if err != nil {
 		return fmt.Errorf("firecracker version %q could not be parsed (minimum is %s). Try: reinstall Firecracker %s or later", ver, AdvisoryFloor, PinnedVMMVersion)
 	}

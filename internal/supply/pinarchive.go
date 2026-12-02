@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 const (
@@ -86,7 +86,7 @@ func (e *ArchiveDigestError) Error() string {
 // temporary file is removed.
 func DownloadChecked(ctx context.Context, hc *http.Client, opts DownloadOptions) (string, error) {
 	wantSHA := strings.ToLower(strings.TrimSpace(opts.WantSHA256))
-	if !launch.IsLowerSHA256Hex(wantSHA) {
+	if !digest.IsLowerSHA256Hex(wantSHA) {
 		return "", fmt.Errorf("invalid expected archive SHA-256 %q. Try: check the pinned release digest", opts.WantSHA256)
 	}
 	if opts.MaxBytes <= 0 {

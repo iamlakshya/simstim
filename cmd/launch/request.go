@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
@@ -198,7 +199,7 @@ func parseStoreRequest(raw []byte) (parsedRequest, error) {
 	if err := decodeStrict(raw, &r); err != nil {
 		return parsedRequest{}, err
 	}
-	if !launch.IsLowerSHA256Hex(r.SHA256) {
+	if !digest.IsLowerSHA256Hex(r.SHA256) {
 		return parsedRequest{}, errors.New("sha256 must be 64 lower-case hex characters")
 	}
 	if r.Size <= 0 || r.Size > maxStoreBytes {
@@ -233,7 +234,7 @@ func parseStartRequest(raw []byte) (parsedRequest, error) {
 		{"image_root_hash", r.ImageRootHash},
 	}
 	for _, d := range digests {
-		if !launch.IsLowerSHA256Hex(d.val) {
+		if !digest.IsLowerSHA256Hex(d.val) {
 			return parsedRequest{}, fmt.Errorf("%s must be 64 lower-case hex characters", d.name)
 		}
 	}
@@ -326,7 +327,7 @@ func parsePruneRequest(raw []byte) (parsedRequest, error) {
 		return parsedRequest{}, fmt.Errorf("keep exceeds %d digests", maxKeepDigests)
 	}
 	for _, d := range r.Keep {
-		if !launch.IsLowerSHA256Hex(d) {
+		if !digest.IsLowerSHA256Hex(d) {
 			return parsedRequest{}, errors.New("keep entries must be 64 lower-case hex characters")
 		}
 	}

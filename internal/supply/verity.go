@@ -13,7 +13,7 @@ import (
 
 	"github.com/Microsoft/hcsshim/ext4/dmverity"
 
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 const (
@@ -110,7 +110,7 @@ func VerifyRawVerity(path string, dataBlocks uint64, wantRootHash string) (Verit
 		return VerityInfo{}, errors.New("verity: data_blocks must be positive. Try: pass the data_blocks recorded by guest/verity")
 	}
 	wantRoot := strings.ToLower(strings.TrimSpace(wantRootHash))
-	if !launch.IsLowerSHA256Hex(wantRoot) {
+	if !digest.IsLowerSHA256Hex(wantRoot) {
 		return VerityInfo{}, fmt.Errorf("verity: invalid root hash %q. Try: pass a 64-character lowercase SHA-256 hex digest", wantRootHash)
 	}
 	clean := filepath.Clean(path)
@@ -191,15 +191,5 @@ func (c *countReader) Read(p []byte) (int, error) {
 
 // FileDigest returns the lowercase SHA-256 hex digest and exact byte size of path.
 func FileDigest(path string) (string, int64, error) {
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return "", 0, fmt.Errorf("supply: open %s: %w", path, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, fmt.Errorf("supply: hash %s: %w", path, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	return digest.FileSHA256(path)
 }

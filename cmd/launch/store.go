@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
@@ -237,7 +237,7 @@ func handlePrune(cfg Config, req pruneRequest) response {
 	removed := 0
 	var firstRemoveErr error
 	for _, name := range names {
-		if !launch.IsLowerSHA256Hex(name) || pinned[name] {
+		if !digest.IsLowerSHA256Hex(name) || pinned[name] {
 			continue
 		}
 		fi, err := shaRoot.Lstat(name)
@@ -294,7 +294,7 @@ func collectAllSessionDigests(sessionsDir string, dst map[string]bool) error {
 			return fmt.Errorf("decode session record %s: %w", name, err)
 		}
 		for _, d := range rec.Digests {
-			if launch.IsLowerSHA256Hex(d) {
+			if digest.IsLowerSHA256Hex(d) {
 				dst[d] = true
 			}
 		}

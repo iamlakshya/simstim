@@ -21,7 +21,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 //go:embed trusted_root.json
@@ -434,14 +434,14 @@ func isUntrustedRootError(err error, b *bundle.Bundle, tr *root.TrustedRoot) boo
 	return false
 }
 
-func parseSHA256Bytes(digest string) ([]byte, error) {
-	hexPart, ok := strings.CutPrefix(strings.TrimSpace(digest), "sha256:")
-	if !ok || !launch.IsLowerSHA256Hex(hexPart) {
-		return nil, fmt.Errorf("invalid sha256 digest %q", digest)
+func parseSHA256Bytes(raw string) ([]byte, error) {
+	hexPart, ok := strings.CutPrefix(strings.TrimSpace(raw), "sha256:")
+	if !ok || !digest.IsLowerSHA256Hex(hexPart) {
+		return nil, fmt.Errorf("invalid sha256 digest %q", raw)
 	}
 	b, err := hex.DecodeString(hexPart)
 	if err != nil {
-		return nil, fmt.Errorf("invalid sha256 digest %q: %w", digest, err)
+		return nil, fmt.Errorf("invalid sha256 digest %q: %w", raw, err)
 	}
 	return b, nil
 }

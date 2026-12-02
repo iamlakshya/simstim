@@ -16,7 +16,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 const (
@@ -132,7 +132,7 @@ func prepareTarMembers(members []TarMemberSpec) ([]validatedMember, map[string]*
 			limit = m.MaxSize
 		}
 		normSHA := strings.ToLower(strings.TrimSpace(m.WantSHA))
-		if !launch.IsLowerSHA256Hex(normSHA) {
+		if !digest.IsLowerSHA256Hex(normSHA) {
 			return nil, nil, fmt.Errorf("supply: invalid expected SHA-256 %q for %s. Try: check the pinned release manifest", m.WantSHA, m.Name)
 		}
 		mode := m.Mode

@@ -7,6 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
@@ -68,7 +69,7 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 	}
 	sourcePath = strings.TrimSpace(sourcePath)
 	sha256Hex = strings.TrimSpace(sha256Hex)
-	if !launch.IsLowerSHA256Hex(sha256Hex) {
+	if !digest.IsLowerSHA256Hex(sha256Hex) {
 		return RootStepItem{}, fmt.Errorf("launcher root step requires a 64-character lowercase SHA-256 hex digest, got %q", sha256Hex)
 	}
 	if sourcePath != "" && !validLauncherSourcePath(sourcePath) {

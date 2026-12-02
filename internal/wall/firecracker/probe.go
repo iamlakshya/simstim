@@ -11,7 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
@@ -199,14 +199,14 @@ func ParseVersion(out string) string {
 		for i, f := range fields {
 			if strings.EqualFold(f, "firecracker") && i+1 < len(fields) {
 				cand := strings.TrimPrefix(fields[i+1], "v")
-				if _, err := launch.ParseSemver(cand); err == nil {
+				if _, err := semver.Parse(cand); err == nil {
 					return cand
 				}
 			}
 		}
 		if len(fields) == 1 {
 			cand := strings.TrimPrefix(fields[0], "v")
-			if _, err := launch.ParseSemver(cand); err == nil {
+			if _, err := semver.Parse(cand); err == nil {
 				return cand
 			}
 		}

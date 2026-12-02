@@ -14,7 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 const rootfsTouchWindow = time.Hour
@@ -369,5 +369,5 @@ func (s *Store) writeRecord(hexDigest string, rec api.ImageRecord) error {
 }
 
 func isHex64(s string) bool {
-	return launch.IsLowerSHA256Hex(s)
+	return digest.IsLowerSHA256Hex(s)
 }

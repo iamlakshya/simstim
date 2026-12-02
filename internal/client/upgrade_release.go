@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -155,7 +155,7 @@ func NormalizeReleaseTag(raw string) (tag, ver string, err error) {
 		}
 	}
 	ver = strings.TrimPrefix(s, "v")
-	if _, err := launch.ParseSemver(ver); err != nil {
+	if _, err := semver.Parse(ver); err != nil {
 		return "", "", &UserError{
 			Msg:  fmt.Sprintf("invalid release version %q", raw),
 			Hint: "Pass a semantic version such as v0.2.0 or 0.2.0.",
@@ -172,7 +172,7 @@ func NormalizeReleaseTag(raw string) (tag, ver string, err error) {
 func CompareSemver(a, b string) (int, bool) {
 	va := strings.TrimPrefix(strings.TrimSpace(a), "v")
 	vb := strings.TrimPrefix(strings.TrimSpace(b), "v")
-	c, err := launch.CompareSemver(va, vb)
+	c, err := semver.Compare(va, vb)
 	if err != nil {
 		return 0, false
 	}

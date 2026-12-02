@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 )
 
 func assertCanonicalObjectKeys(t *testing.T, data []byte) {
@@ -68,7 +70,7 @@ func FuzzParseRequest(f *testing.F) {
 				t.Fatalf("accepted invalid update bounds: %+v", req.Update)
 			}
 		case opStore:
-			if !launch.IsLowerSHA256Hex(req.Store.SHA256) || req.Store.Size <= 0 || req.Store.Size > maxStoreBytes {
+			if !digest.IsLowerSHA256Hex(req.Store.SHA256) || req.Store.Size <= 0 || req.Store.Size > maxStoreBytes {
 				t.Fatalf("accepted invalid store request: %+v", req.Store)
 			}
 		case opPrepare:
@@ -80,7 +82,7 @@ func FuzzParseRequest(f *testing.F) {
 				t.Fatalf("accepted invalid start session %q", req.Start.Session)
 			}
 			for _, h := range []string{req.Start.VMM, req.Start.Kernel, req.Start.Tools, req.Start.Image, req.Start.Agents, req.Start.ToolsRootHash, req.Start.ImageRootHash} {
-				if !launch.IsLowerSHA256Hex(h) {
+				if !digest.IsLowerSHA256Hex(h) {
 					t.Fatalf("accepted invalid start digest %q", h)
 				}
 			}
@@ -101,7 +103,7 @@ func FuzzParseRequest(f *testing.F) {
 				t.Fatalf("accepted oversized keep list: %d", len(req.Prune.Keep))
 			}
 			for _, d := range req.Prune.Keep {
-				if !launch.IsLowerSHA256Hex(d) {
+				if !digest.IsLowerSHA256Hex(d) {
 					t.Fatalf("accepted invalid prune digest %q", d)
 				}
 			}
@@ -125,10 +127,10 @@ func FuzzDecodeLaunchEnvelope(f *testing.F) {
 			return
 		}
 		assertCanonicalObjectKeys(t, data)
-		if env.Role != launch.Role || (env.Arch != "amd64" && env.Arch != "arm64") || !launch.IsLowerSHA256Hex(env.SHA256) {
+		if env.Role != launch.Role || (env.Arch != "amd64" && env.Arch != "arm64") || !digest.IsLowerSHA256Hex(env.SHA256) {
 			t.Fatalf("accepted invalid launch envelope: %+v", env)
 		}
-		if _, err := launch.ParseSemver(env.Version); err != nil {
+		if _, err := semver.Parse(env.Version); err != nil {
 			t.Fatalf("accepted invalid semver %q: %v", env.Version, err)
 		}
 	})

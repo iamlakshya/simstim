@@ -1,19 +1,14 @@
 // Package launch builds, parses and verifies SSHSIG-signed release envelopes,
-// strict SemVer 2.0.0 versions, canonical JSON objects, and slot account and
-// state directory layouts for the root-owned slot launcher (isolation spec
-// 14.4.6, 14.9.2 and 21.9).
+// canonical JSON objects, and slot account and state directory layouts for the
+// root-owned slot launcher (isolation spec 14.4.6, 14.9.2 and 21.9).
 package launch
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/hiddeco/sshsig"
@@ -21,6 +16,8 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/release"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 )
 
 // Role is the fixed role string carried inside every signed launcher
@@ -72,10 +69,10 @@ func ValidateEnvelope(e Envelope) error {
 	if e.Arch != "amd64" && e.Arch != "arm64" {
 		return fmt.Errorf("supply: unsupported launcher envelope arch %q. Try: use amd64 or arm64", e.Arch)
 	}
-	if _, err := ParseSemver(e.Version); err != nil {
+	if _, err := semver.Parse(e.Version); err != nil {
 		return err
 	}
-	if !IsLowerSHA256Hex(e.SHA256) {
+	if !digest.IsLowerSHA256Hex(e.SHA256) {
 		return fmt.Errorf("supply: launcher envelope sha256 %q must be 64 lower-case hex characters. Try: regenerate the launcher envelope with cmd/supply launch-envelope", e.SHA256)
 	}
 	return nil
@@ -109,7 +106,7 @@ func DecodeEnvelope(raw []byte) (Envelope, error) {
 // BuildEnvelope computes the SHA-256 of binaryPath and encodes the canonical
 // Envelope JSON for version and arch.
 func BuildEnvelope(binaryPath, ver, arch string) (Envelope, []byte, error) {
-	sum, size, err := fileSHA256(binaryPath)
+	sum, size, err := digest.FileSHA256(binaryPath)
 	if err != nil {
 		return Envelope{}, nil, fmt.Errorf("%w. Try: check that the launcher binary exists and is readable", err)
 	}
@@ -131,20 +128,6 @@ func BuildEnvelope(binaryPath, ver, arch string) (Envelope, []byte, error) {
 	}
 	raw = append(raw, '\n')
 	return env, raw, nil
-}
-
-func fileSHA256(path string) (string, int64, error) {
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return "", 0, fmt.Errorf("supply: open %s: %w", path, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, fmt.Errorf("supply: hash %s: %w", path, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 // ParseReleaseSigners extracts the trusted SSH public keys from an

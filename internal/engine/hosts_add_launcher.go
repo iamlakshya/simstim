@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
@@ -39,7 +40,7 @@ func (e *Engine) prepareLegacyHostSandboxes(ctx context.Context, s client.Transp
 
 func findLaunchManifestItem(items []api.RuntimeAsset) (api.RuntimeAsset, bool) {
 	for _, it := range items {
-		if it.Kind == launch.Role && launch.IsLowerSHA256Hex(it.SHA256) {
+		if it.Kind == launch.Role && digest.IsLowerSHA256Hex(it.SHA256) {
 			return it, true
 		}
 	}

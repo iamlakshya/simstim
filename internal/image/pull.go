@@ -15,7 +15,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/digest"
 )
 
 // PullOptions configures registry access for Resolve and Fetch.
@@ -414,13 +414,13 @@ func classifyRemoteError(ref string, err error) error {
 }
 
 // ParseSHA256 validates "sha256:<64 lowercase hex>" and returns the hex part.
-func ParseSHA256(digest string) (string, error) {
-	hexPart, ok := strings.CutPrefix(digest, "sha256:")
+func ParseSHA256(raw string) (string, error) {
+	hexPart, ok := strings.CutPrefix(raw, "sha256:")
 	if !ok {
-		return "", fmt.Errorf("digest %q must have a sha256 prefix", digest)
+		return "", fmt.Errorf("digest %q must have a sha256 prefix", raw)
 	}
-	if !launch.IsLowerSHA256Hex(hexPart) {
-		return "", fmt.Errorf("digest %q must have 64 lowercase hex characters", digest)
+	if !digest.IsLowerSHA256Hex(hexPart) {
+		return "", fmt.Errorf("digest %q must have 64 lowercase hex characters", raw)
 	}
 	return hexPart, nil
 }

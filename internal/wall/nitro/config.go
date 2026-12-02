@@ -13,7 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/jail"
-	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
@@ -163,7 +163,7 @@ func NormalizeMemoryMiB(bytes int64) (int64, error) {
 // 1.18.0 (such as 1.18.0-rc1) sort below 1.18.0 under SemVer and are refused.
 func CheckVersionFloor(ver string) error {
 	clean := strings.TrimPrefix(strings.TrimSpace(ver), "v")
-	cmp, err := launch.CompareSemver(clean, MinFirecrackerVersion)
+	cmp, err := semver.Compare(clean, MinFirecrackerVersion)
 	if err != nil {
 		return fmt.Errorf("firecracker version %q could not be parsed (Nitro requires %s or later). Try: install Firecracker %s or later", ver, MinFirecrackerVersion, MinFirecrackerVersion)
 	}

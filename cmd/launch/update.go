@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 )
 
 // handleUpdate replaces cfg.TargetPath with a strictly newer release binary
@@ -61,7 +62,7 @@ func handleUpdate(cfg Config, r *bufio.Reader, req updateRequest) response {
 		return errResp(fmt.Sprintf("envelope arch %q does not match host arch %q", env.Arch, cfg.Arch))
 	}
 	curVer := strings.TrimPrefix(strings.TrimSpace(cfg.CurrentVersion), "v")
-	cmp, err := launch.CompareSemver(env.Version, curVer)
+	cmp, err := semver.Compare(env.Version, curVer)
 	if err != nil {
 		return errResp("cannot compare version: " + err.Error())
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 )
 
 func buildLaunchItem(release, arch, assetDir, baseURL string, require bool) (Item, bool, error) {
@@ -24,7 +25,7 @@ func buildLaunchItem(release, arch, assetDir, baseURL string, require bool) (Ite
 		return Item{}, false, err
 	}
 	ver := strings.TrimPrefix(strings.TrimSpace(release), "v")
-	if _, err := launch.ParseSemver(ver); err != nil {
+	if _, err := semver.Parse(ver); err != nil {
 		return Item{}, false, fmt.Errorf("supply: launcher release version %q: %w", release, err)
 	}
 	envPath := filepath.Join(assetDir, launch.EnvelopeAssetName(arch))

@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/release"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/supply/semver"
 )
 
 func testSSHKeyPair(t *testing.T) (ssh.Signer, string) {
@@ -59,17 +60,17 @@ func TestCompareSemver(t *testing.T) {
 		{"1.0.0-100000000000000000000", "1.0.0-99999999999999999999", 1},
 	}
 	for _, tc := range cases {
-		got, err := launch.CompareSemver(tc.a, tc.b)
+		got, err := semver.Compare(tc.a, tc.b)
 		if err != nil || got != tc.want {
-			t.Errorf("CompareSemver(%q, %q) = (%d, %v), want (%d, nil)", tc.a, tc.b, got, err, tc.want)
+			t.Errorf("semver.Compare(%q, %q) = (%d, %v), want (%d, nil)", tc.a, tc.b, got, err, tc.want)
 		}
 	}
 	for _, bad := range []string{
 		"", "v0.6.0", "0.6", "0.06.0", "0.6.0-", "0.6.0-01", "not-semver",
 		"0.6.0+", "0.6.0+bad space", "0.6.0+a..b", "0.6.0+a+b", "0.6.0+bad_char", "0.6.0+.lead", "0.6.0+trail.",
 	} {
-		if _, err := launch.ParseSemver(bad); err == nil {
-			t.Errorf("ParseSemver(%q) succeeded, want error", bad)
+		if _, err := semver.Parse(bad); err == nil {
+			t.Errorf("semver.Parse(%q) succeeded, want error", bad)
 		}
 	}
 }
@@ -230,7 +231,7 @@ func TestLaunchVerificationErrorsCarrySingleTryHint(t *testing.T) {
 		{"untrusted key", launch.VerifyEnvelopeSignature(meta, sshsig.Armor(otherSig), signersText, launch.Namespace())},
 		{"empty signers", launch.VerifyEnvelopeSignature(meta, sshsig.Armor(otherSig), "", launch.Namespace())},
 		{"malformed signer line", func() error { _, e := launch.ParseReleaseSigners("bad line"); return e }()},
-		{"invalid semver", func() error { _, e := launch.ParseSemver("v1.0.0"); return e }()},
+		{"invalid semver", func() error { _, e := semver.Parse("v1.0.0"); return e }()},
 	}
 	for _, tc := range checks {
 		if tc.err == nil {
