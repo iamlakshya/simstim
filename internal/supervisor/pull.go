@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	pullStreamTimeout = 3 * time.Minute
-	maxBundleHdrBytes = 64 << 10
+	pullStreamTimeout      = 3 * time.Minute
+	maxBundleHdrBytes      = 64 << 10
+	maxPulledCommits       = 4096
+	maxPulledManifestBytes = 8 << 20
 )
 
 // PullBundle streams a git bundle for walled session m strictly from inside
@@ -171,7 +173,9 @@ func (s *Supervisor) handlePullBundle(sessionID string, conn net.Conn, w *proto.
 }
 
 // handlePulled records commit OIDs pulled to the user's laptop in the live
-// supervisor's manifest and audit log (isolation spec 6.10).
+// supervisor's manifest and audit log (isolation spec 6.10). The entire
+// dedup, cap check, persistence and rollback transaction is serialised under
+// s.pulledMu so concurrent requests never observe uncommitted OIDs.
 func (s *Supervisor) handlePulled(sessionID string, w *proto.Writer, req proto.Request) {
 	var args struct {
 		Commits []string `json:"commits"`
@@ -180,7 +184,7 @@ func (s *Supervisor) handlePulled(sessionID string, w *proto.Writer, req proto.R
 		writeResponseError(w, req.ID, "bad_request", "the pulled request is not valid JSON", "Update the client.")
 		return
 	}
-	var valid []string
+	valid := make([]string, 0, len(args.Commits))
 	for _, c := range args.Commits {
 		if !api.IsValidGitOID(c) {
 			writeResponseError(w, req.ID, "bad_request", "invalid commit ID in pulled request", "Update the client.")
@@ -192,44 +196,112 @@ func (s *Supervisor) handlePulled(sessionID string, w *proto.Writer, req proto.R
 		writeResponse(w, req.ID, map[string]bool{"ok": true}, nil)
 		return
 	}
-	s.mu.Lock()
-	sess := s.sessions[sessionID]
-	if sess == nil || sess.starting || sess.m == nil {
-		s.mu.Unlock()
-		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
+
+	s.pulledMu.Lock()
+	defer s.pulledMu.Unlock()
+
+	added, perr := s.preparePulledAdditions(sessionID, valid)
+	if perr != nil {
+		writeResponse(w, req.ID, nil, perr)
 		return
+	}
+	if len(added) == 0 {
+		writeResponse(w, req.ID, map[string]bool{"ok": true}, nil)
+		return
+	}
+	if err := s.commitPulledAdditions(sessionID, added); err != nil {
+		writeResponseError(w, req.ID, "save_failed", "could not save pulled commits: "+err.Error(), "Check disk space and permissions on the host.")
+		return
+	}
+	s.audit.Record(AuditEntry{
+		Event:   "pulled",
+		Session: sessionID,
+		Detail:  api.CleanText(strings.Join(added, ","), maxDetailRunes),
+	})
+	writeResponse(w, req.ID, map[string]bool{"ok": true}, nil)
+}
+
+func (s *Supervisor) preparePulledAdditions(sessionID string, valid []string) ([]string, *proto.Error) {
+	s.mu.Lock()
+	if s.stopping || s.ended {
+		s.mu.Unlock()
+		return nil, &proto.Error{Code: "sandbox_stopped", Message: "the sandbox is stopping", Hint: "Record pulled commits after restarting the session."}
+	}
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.starting || sess.ended || sess.m == nil {
+		s.mu.Unlock()
+		return nil, &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."}
+	}
+	existing := make(map[string]struct{}, len(sess.m.Pulled)+len(valid))
+	for _, oid := range sess.m.Pulled {
+		existing[oid] = struct{}{}
 	}
 	var added []string
 	for _, c := range valid {
-		if !slices.Contains(sess.m.Pulled, c) {
-			sess.m.Pulled = append(sess.m.Pulled, c)
-			added = append(added, c)
+		if _, ok := existing[c]; ok {
+			continue
+		}
+		existing[c] = struct{}{}
+		added = append(added, c)
+	}
+	if len(added) == 0 {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	if len(sess.m.Pulled)+len(added) > maxPulledCommits {
+		s.mu.Unlock()
+		return nil, &proto.Error{
+			Code:    "pulled_limit",
+			Message: fmt.Sprintf("pulled commit history exceeds the %d-entry manifest limit", maxPulledCommits),
+			Hint:    "Start a fresh session after pulling your work.",
 		}
 	}
+	cp := snapshotManifest(sess.m)
 	s.mu.Unlock()
-	if len(added) > 0 {
-		var saveErr error
-		if sessionID == s.id {
-			saveErr = s.save(false)
-		} else {
-			saveErr = s.saveChild(sessionID)
+
+	cp.Pulled = append(cp.Pulled, added...)
+	encoded, err := json.MarshalIndent(&cp, "", "  ")
+	if err != nil || len(encoded) > maxPulledManifestBytes {
+		return nil, &proto.Error{
+			Code:    "pulled_limit",
+			Message: fmt.Sprintf("recording pulled commits would exceed the %d-byte manifest limit", maxPulledManifestBytes),
+			Hint:    "Start a fresh session after pulling your work.",
 		}
-		if saveErr != nil {
-			s.mu.Lock()
-			if cur := s.sessions[sessionID]; cur != nil && cur.m != nil {
-				cur.m.Pulled = slices.DeleteFunc(cur.m.Pulled, func(oid string) bool {
-					return slices.Contains(added, oid)
-				})
-			}
-			s.mu.Unlock()
-			writeResponseError(w, req.ID, "save_failed", "could not save pulled commits: "+saveErr.Error(), "Check disk space and permissions on the host.")
-			return
-		}
-		s.audit.Record(AuditEntry{
-			Event:   "pulled",
-			Session: sessionID,
-			Detail:  api.CleanText(strings.Join(added, ","), maxDetailRunes),
+	}
+	return added, nil
+}
+
+func (s *Supervisor) commitPulledAdditions(sessionID string, added []string) error {
+	s.mu.Lock()
+	sess := s.sessions[sessionID]
+	if sess == nil || sess.starting || sess.ended || sess.m == nil || s.stopping || s.ended {
+		s.mu.Unlock()
+		return fmt.Errorf("session %s is no longer active", sessionID)
+	}
+	sess.m.Pulled = append(sess.m.Pulled, added...)
+	s.mu.Unlock()
+
+	var saveErr error
+	if sessionID == s.id {
+		saveErr = s.save(false)
+	} else {
+		saveErr = s.saveChild(sessionID)
+	}
+	if saveErr == nil {
+		return nil
+	}
+
+	addedSet := make(map[string]struct{}, len(added))
+	for _, oid := range added {
+		addedSet[oid] = struct{}{}
+	}
+	s.mu.Lock()
+	if cur := s.sessions[sessionID]; cur != nil && cur.m != nil {
+		cur.m.Pulled = slices.DeleteFunc(cur.m.Pulled, func(oid string) bool {
+			_, ok := addedSet[oid]
+			return ok
 		})
 	}
-	writeResponse(w, req.ID, map[string]bool{"ok": true}, nil)
+	s.mu.Unlock()
+	return saveErr
 }

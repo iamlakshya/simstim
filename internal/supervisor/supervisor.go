@@ -154,6 +154,7 @@ type Supervisor struct {
 	holdRev              uint64
 
 	saveMu          sync.Mutex
+	pulledMu        sync.Mutex
 	fxMu            sync.Mutex
 	saveImageMu     sync.Mutex
 	saveActive      int
