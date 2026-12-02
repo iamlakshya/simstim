@@ -4,11 +4,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"math"
 	"path/filepath"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 // InitOptions describes the guest wall-init boot flags shared between direct
@@ -46,15 +48,18 @@ func InitArgs(opts InitOptions) []string {
 
 // ZeroSaltHex is the 32-zero-byte dm-verity salt shared by the tools image and
 // user images (isolation spec 20.1, 20.2, 20.3).
-const ZeroSaltHex = "0000000000000000000000000000000000000000000000000000000000000000"
+const ZeroSaltHex = supply.ZeroSaltHex
 
 const (
 	// DefaultVsockCID is the fixed guest vsock CID (spec 20.3).
 	DefaultVsockCID = 3
 	// DefaultVsockPort is the port guest init listens on (spec 20.3).
 	DefaultVsockPort = 1024
-	verityBlockBytes = 4096
+	verityBlockBytes = supply.VerityBlockBytes
 	sectorsPerBlock  = verityBlockBytes / 512
+	// maxVerityDataBlocks bounds DataBlocks so both dataBlocks*sectorsPerBlock
+	// and dataBlocks+1 (for HasSuperblock) never overflow uint64.
+	maxVerityDataBlocks = math.MaxUint64 / sectorsPerBlock
 )
 
 // DiskVerity describes one read-only dm-verity disk passed to the guest kernel.
@@ -139,7 +144,8 @@ func BuildKernelCmdline(cfg CmdlineConfig) (string, error) {
 }
 
 // ToolsFSType returns "erofs" or "ext4" for the tools disk, auto-detecting
-// ext4 magic from d.Path when d.FSType is unset.
+// ext4 magic from d.Path (via non-following regular-file open) when d.FSType
+// is unset.
 func ToolsFSType(d DiskVerity) string {
 	switch d.FSType {
 	case "erofs", "ext4":
@@ -151,15 +157,35 @@ func ToolsFSType(d DiskVerity) string {
 	return "erofs"
 }
 
+func validateToolsFSType(fsType string) error {
+	switch fsType {
+	case "", "erofs", "ext4":
+		return nil
+	default:
+		return fmt.Errorf("unsupported microvm filesystem type %q. Try: use erofs or ext4", fsType)
+	}
+}
+
 func hasExt4Magic(path string) bool {
-	f, err := os.Open(filepath.Clean(path))
+	absPath, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	f, err := supply.OpenReadOnlyNoFollow(absPath)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
+	return hasExt4MagicReader(f)
+}
+
+func hasExt4MagicReader(r io.ReaderAt) bool {
+	if r == nil {
+		return false
+	}
 	var magic [2]byte
 	const ext4MagicOffset = 1024 + 56
-	if _, err := f.ReadAt(magic[:], ext4MagicOffset); err != nil {
+	if _, err := r.ReadAt(magic[:], ext4MagicOffset); err != nil {
 		return false
 	}
 	return magic[0] == 0x53 && magic[1] == 0xEF
@@ -179,8 +205,14 @@ func ValidateVerityDisk(label string, d DiskVerity) error {
 	if err := CheckSafePath(label+" disk", d.Path); err != nil {
 		return err
 	}
+	if err := validateToolsFSType(d.FSType); err != nil {
+		return err
+	}
 	if d.DataBlocks == 0 {
 		return fmt.Errorf("%s verity disk has zero data blocks. Try: rebuild or re-pull the %s image", label, label)
+	}
+	if d.DataBlocks > maxVerityDataBlocks {
+		return fmt.Errorf("%s verity disk data blocks %d exceeds maximum sector count. Try: rebuild or re-pull the %s image", label, d.DataBlocks, label)
 	}
 	if !IsHex64(d.RootHash) {
 		return fmt.Errorf("%s verity root hash %q is not 64 hex digits. Try: rebuild or re-pull the %s image", label, d.RootHash, label)

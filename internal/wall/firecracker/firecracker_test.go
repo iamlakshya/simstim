@@ -439,7 +439,7 @@ func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 
-	id := "fcopen1"
+	id := "fcopen23"
 	apiSock := paths.VMMSocket(id)
 	if err := os.MkdirAll(filepath.Dir(apiSock), 0o700); err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestDriverOpenAcceptsSessionDirAndStopKillReportErrors(t *testing.T) {
 					case <-time.After(time.Second):
 					}
 				}
-				_, _ = io.WriteString(w, `{"id":"fcopen1","state":"Running","vmm_version":"1.18.0"}`)
+				_, _ = io.WriteString(w, `{"id":"fcopen23","state":"Running","vmm_version":"1.18.0"}`)
 			case r.Method == http.MethodPut && r.URL.Path == "/actions":
 				// Acknowledge Ctrl+Alt+Del without actually exiting so Stop hits grace expiry.
 				w.WriteHeader(http.StatusNoContent)

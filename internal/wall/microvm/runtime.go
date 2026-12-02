@@ -2,8 +2,8 @@ package microvm
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,26 +17,53 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
-// SessionIDFromOpenArg resolves a session ID from either a bare session ID or
-// a session directory path passed to wall.Driver.Open(ctx, sessionDir).
-func SessionIDFromOpenArg(driver, sessionDirOrID string) (string, error) {
-	trimmed := strings.TrimSpace(sessionDirOrID)
-	if trimmed == "" {
-		return "", fmt.Errorf("%s open: missing session ID or directory. Try: pass a valid session directory", driver)
+// maxRuntimeMetadataBytes caps stored runtime label and tools sidecar JSON
+// reads so corrupted or oversized metadata files cannot exhaust memory.
+const maxRuntimeMetadataBytes int64 = 1 << 20
+
+func readBoundedRegularFromRoot(root *os.Root, name string, limit int64) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
 	}
-	clean := filepath.Clean(trimmed)
-	if clean == "." || clean == ".." || clean == string(filepath.Separator) {
-		return "", fmt.Errorf("%s open: invalid session directory %q. Try: pass a valid session directory", driver, sessionDirOrID)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	id := filepath.Base(clean)
-	if id == "" || id == "." || id == ".." {
-		return "", fmt.Errorf("%s open: invalid session directory %q. Try: pass a valid session directory", driver, sessionDirOrID)
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
-	return id, nil
+	if limit > 0 && fi.Size() > limit {
+		return nil, fmt.Errorf("%s exceeds %d byte metadata cap", name, limit)
+	}
+	var r io.Reader = f
+	if limit > 0 {
+		r = io.LimitReader(f, limit+1)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 && int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s exceeds %d byte metadata cap", name, limit)
+	}
+	return b, nil
+}
+
+func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
+	clean := filepath.Clean(path)
+	root, err := os.OpenRoot(filepath.Dir(clean))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return readBoundedRegularFromRoot(root, filepath.Base(clean), limit)
 }
 
 // ReadToolsSidecar reads <toolsPath>.json confined to filepath.Dir(toolsPath)
-// via os.OpenRoot and returns its DiskVerity descriptor.
+// via os.OpenRoot with a bounded regular-file read and returns its DiskVerity
+// descriptor.
 func ReadToolsSidecar(toolsPath string) (DiskVerity, bool) {
 	clean := filepath.Clean(toolsPath)
 	root, err := os.OpenRoot(filepath.Dir(clean))
@@ -48,7 +75,7 @@ func ReadToolsSidecar(toolsPath string) (DiskVerity, bool) {
 	if fi, err := root.Stat(base); err != nil || fi.IsDir() {
 		return DiskVerity{}, false
 	}
-	b, err := root.ReadFile(base + ".json")
+	b, err := readBoundedRegularFromRoot(root, base+".json", maxRuntimeMetadataBytes)
 	if err != nil {
 		return DiskVerity{}, false
 	}
@@ -99,24 +126,33 @@ func BuildVerifiedSpec(name, hexDigest, fsVerity string, size int64) (*supply.Ve
 	}, true
 }
 
-// ResolveStoredLabel scans stored runtime label JSON files under
-// paths.ArtefactsRuntimeDir() (trying preferredLabel first, then remaining
-// labels ordered newest RecordedAt / modTime / name first) and returns the
-// first label accepted by parse.
+// ResolveStoredLabel scans stored runtime label JSON files confined to
+// paths.ArtefactsRuntimeDir() (trying preferredLabel first when valid, then
+// remaining labels ordered newest RecordedAt / modTime / name first) and
+// returns the first label accepted by parse.
 func ResolveStoredLabel[T any](preferredLabel string, parse func(api.StoredRuntimeLabel, string) (T, bool)) (T, bool) {
 	var zero T
 	arch := runtime.GOARCH
+	runtimeDir := paths.ArtefactsRuntimeDir()
+	root, err := os.OpenRoot(runtimeDir)
+	if err != nil {
+		return zero, false
+	}
+	defer func() { _ = root.Close() }()
+
+	preferredName := ""
 	if preferredLabel != "" {
 		if !api.ValidRuntimeLabel(preferredLabel) {
 			return zero, false
 		}
-		if rec, ok := ReadStoredLabelJSON(paths.RuntimeLabelFile(preferredLabel)); ok {
+		preferredName = preferredLabel + ".json"
+		if rec, ok := readStoredLabelFromRoot(root, preferredName); ok {
 			if bundle, ok := parse(rec, arch); ok {
 				return bundle, true
 			}
 		}
 	}
-	entries, err := os.ReadDir(paths.ArtefactsRuntimeDir())
+	entries, err := os.ReadDir(runtimeDir)
 	if err != nil {
 		return zero, false
 	}
@@ -126,14 +162,14 @@ func ResolveStoredLabel[T any](preferredLabel string, parse func(api.StoredRunti
 	}
 	var cands []labelCandidate
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
 			continue
 		}
-		p := filepath.Join(paths.ArtefactsRuntimeDir(), e.Name())
-		if preferredLabel != "" && p == paths.RuntimeLabelFile(preferredLabel) {
+		if preferredName != "" && name == preferredName {
 			continue
 		}
-		rec, ok := ReadStoredLabelJSON(p)
+		rec, ok := readStoredLabelFromRoot(root, name)
 		if !ok || len(rec.Items) == 0 {
 			continue
 		}
@@ -160,9 +196,8 @@ func ResolveStoredLabel[T any](preferredLabel string, parse func(api.StoredRunti
 	return zero, false
 }
 
-// ReadStoredLabelJSON reads and decodes one StoredRuntimeLabel JSON manifest.
-func ReadStoredLabelJSON(path string) (api.StoredRuntimeLabel, bool) {
-	b, err := os.ReadFile(filepath.Clean(path))
+func readStoredLabelFromRoot(root *os.Root, name string) (api.StoredRuntimeLabel, bool) {
+	b, err := readBoundedRegularFromRoot(root, name, maxRuntimeMetadataBytes)
 	if err != nil {
 		return api.StoredRuntimeLabel{}, false
 	}
@@ -199,6 +234,16 @@ func PrepareSpecDefaults(spec wall.Spec) (cpus int, mem, diskMax int64, img *Dis
 	return cpus, mem, diskMax, img
 }
 
-// ErrOpenedKillUnsupported is returned by opened microvm handles that cannot
-// forcibly terminate a VMM process without an owned process handle.
-var ErrOpenedKillUnsupported = errors.New("cannot force-kill an opened microvm without an owned process handle")
+// ReadStoredLabelJSON reads and decodes one StoredRuntimeLabel JSON manifest
+// with a bounded regular-file read.
+func ReadStoredLabelJSON(path string) (api.StoredRuntimeLabel, bool) {
+	b, err := readBoundedRegularFile(path, maxRuntimeMetadataBytes)
+	if err != nil {
+		return api.StoredRuntimeLabel{}, false
+	}
+	var rec api.StoredRuntimeLabel
+	if json.Unmarshal(b, &rec) != nil {
+		return api.StoredRuntimeLabel{}, false
+	}
+	return rec, true
+}

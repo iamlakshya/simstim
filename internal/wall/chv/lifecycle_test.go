@@ -80,7 +80,7 @@ exit 1
 		t.Fatal(err)
 	}
 
-	id := "life1234"
+	id := "life2345"
 	if _, err := (Driver{}).Open(context.Background(), id); err == nil {
 		t.Fatal("Open succeeded when VMM socket did not exist")
 	}
@@ -177,7 +177,7 @@ exit 1
 		t.Fatal(err)
 	}
 
-	id := "openpath1"
+	id := "openpath2"
 	apiSock := paths.VMMSocket(id)
 	if err := os.MkdirAll(filepath.Dir(apiSock), 0o700); err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ exit 1
 		t.Fatal(err)
 	}
 
-	id := "survive1"
+	id := "survive2"
 	apiSock := paths.VMMSocket(id)
 	if err := os.MkdirAll(filepath.Dir(apiSock), 0o700); err != nil {
 		t.Fatal(err)

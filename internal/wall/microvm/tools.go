@@ -302,7 +302,7 @@ func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSH
 }
 
 func loadVerifiedToolsRecord(toolsPath, metaPath, wantHelperSHA, wantVTSHA string) (ToolsRecord, bool) {
-	b, err := os.ReadFile(filepath.Clean(metaPath))
+	b, err := readBoundedRegularFile(metaPath, maxRuntimeMetadataBytes)
 	if err != nil {
 		return ToolsRecord{}, false
 	}

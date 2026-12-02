@@ -145,10 +145,19 @@ func PrepareVerifiedLaunch(in VerifyLaunchInput) (*PreparedLaunch, error) {
 
 func openReadOnlyDiskFDs(p *PreparedLaunch, openRO func(string) (*os.File, error), addFD func(*os.File) string) error {
 	if p.Tools.Path != "" && !IsProcFD(p.Tools.Path) {
-		p.Tools.FSType = ToolsFSType(p.Tools)
+		if err := validateToolsFSType(p.Tools.FSType); err != nil {
+			return fmt.Errorf("sandbox_boot: %w", err)
+		}
 		tf, err := openRO(p.Tools.Path)
 		if err != nil {
 			return fmt.Errorf("sandbox_boot: open tools disk: %w", err)
+		}
+		if p.Tools.FSType == "" {
+			if hasExt4MagicReader(tf) {
+				p.Tools.FSType = "ext4"
+			} else {
+				p.Tools.FSType = "erofs"
+			}
 		}
 		p.Tools.Path = addFD(tf)
 	}
