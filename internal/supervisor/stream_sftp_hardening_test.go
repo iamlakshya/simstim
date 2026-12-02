@@ -308,4 +308,39 @@ func TestStdioNetConnInterruptsBlockedWriteEnforcesDeadlinesAndJoinsPumps(t *tes
 			t.Fatalf("Write with deadline = %v, want os.ErrDeadlineExceeded", err)
 		}
 	})
+
+	t.Run("close_bounds_stuck_cancel_callback_so_teardown_never_wedges", func(t *testing.T) {
+		oldWait := stdioCloseJoinWait
+		stdioCloseJoinWait = 40 * time.Millisecond
+		t.Cleanup(func() { stdioCloseJoinWait = oldWait })
+
+		pr, pw := io.Pipe()
+		bw := &blockingStdioWriter{
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+			close(bw.release)
+		})
+
+		conn := newStdioNetConnWithCancel(bufio.NewReader(pr), bw, func() {}, func() {})
+		go func() {
+			_, _ = conn.Write([]byte("blocked"))
+		}()
+		select {
+		case <-bw.entered:
+		case <-time.After(time.Second):
+			t.Fatal("writer pump did not enter blocking write")
+		}
+
+		start := time.Now()
+		if err := conn.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("Close took %v with stuck cancel callbacks, want bounded exit", elapsed)
+		}
+	})
 }

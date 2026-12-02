@@ -258,6 +258,27 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
+// stdioCloseJoinWait bounds how long stdioNetConn.Close waits for interrupted
+// read/write pump goroutines to exit so an uninterruptible underlying stream
+// can never wedge stopped-SFTP sandbox teardown or hold the session lock.
+var stdioCloseJoinWait = 2 * time.Second
+
+func waitPumpDone(done <-chan struct{}, limit time.Duration) {
+	if limit <= 0 {
+		select {
+		case <-done:
+		default:
+		}
+		return
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 func (c *stdioNetConn) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.closed)
@@ -272,10 +293,10 @@ func (c *stdioNetConn) Close() error {
 			_ = wd.SetWriteDeadline(time.Now())
 		}
 		if c.cancelRead != nil {
-			<-c.readDone
+			waitPumpDone(c.readDone, stdioCloseJoinWait)
 		}
 		if c.cancelWrite != nil {
-			<-c.writeDone
+			waitPumpDone(c.writeDone, stdioCloseJoinWait)
 		}
 	})
 	return nil

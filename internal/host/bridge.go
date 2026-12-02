@@ -121,6 +121,8 @@ func RunBridge(in io.Reader, out io.Writer) error {
 	if s, ok := in.(interface{ stop() }); ok {
 		defer s.stop()
 	}
+	in, out, cleanupStdio := prepareBridgeStdio(in, out)
+	defer cleanupStdio()
 	r := bufio.NewReaderSize(in, 256<<10)
 	w := proto.NewWriter(out)
 	f, err := proto.Read(r)

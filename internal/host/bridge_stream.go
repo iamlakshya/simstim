@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -165,6 +166,11 @@ func cancelReaderFunc(v any) func() {
 	if !ok {
 		return nil
 	}
+	if f, isFile := v.(*os.File); isFile {
+		if err := f.SetReadDeadline(time.Time{}); err != nil {
+			return nil
+		}
+	}
 	return func() {
 		if rd, ok := v.(interface{ SetReadDeadline(time.Time) error }); ok {
 			_ = rd.SetReadDeadline(time.Now())
@@ -177,6 +183,11 @@ func cancelWriterFunc(v any) func() {
 	c, ok := v.(io.Closer)
 	if !ok {
 		return nil
+	}
+	if f, isFile := v.(*os.File); isFile {
+		if err := f.SetWriteDeadline(time.Time{}); err != nil {
+			return nil
+		}
 	}
 	return func() {
 		if wd, ok := v.(interface{ SetWriteDeadline(time.Time) error }); ok {
