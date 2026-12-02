@@ -144,14 +144,14 @@ func (e *Engine) StartSessionOnCandidates(
 	obs Observer,
 ) (*StartSessionResult, error) {
 	obs = SafeObserver(obs)
-	return e.startOnCandidates(req.Host, meta, func(cand client.Host, passed []client.HostPassOver) (*StartSessionResult, bool, error) {
+	return e.startOnCandidates(ctx, req.Host, meta, func(cand client.Host, passed []client.HostPassOver) (*StartSessionResult, bool, error) {
 		candReq := candidateStartRequest(req, cand, meta)
 		if runPrepared != nil {
 			return e.startPreparedOnCandidate(ctx, candReq, meta, passed, runPrepared, obs)
 		}
 		res, err := e.StartSession(ctx, candReq, obs)
 		if err != nil {
-			return nil, false, err
+			return res, false, err
 		}
 		emitHostRuleAttribution(obs, passed, cand.Name, meta.Source, meta.Reason)
 		return res, true, nil
@@ -159,6 +159,7 @@ func (e *Engine) StartSessionOnCandidates(
 }
 
 func (e *Engine) startOnCandidates(
+	ctx context.Context,
 	fallback client.Host,
 	meta CandidateRuleMeta,
 	try func(cand client.Host, passed []client.HostPassOver) (res *StartSessionResult, admitted bool, err error),
@@ -173,12 +174,12 @@ func (e *Engine) startOnCandidates(
 		if err == nil {
 			return res, nil
 		}
-		if admitted || len(cands) == 1 {
-			return nil, err
+		if admitted || len(cands) == 1 || (ctx != nil && ctx.Err() != nil) {
+			return res, err
 		}
 		reason, passOver := client.HostPassOverReason(err)
 		if !passOver {
-			return nil, err
+			return res, err
 		}
 		passed = append(passed, client.HostPassOver{Host: cand.Name, Reason: reason})
 	}
@@ -235,7 +236,7 @@ func (e *Engine) StartAgentFolderSessionCandidates(
 	obs Observer,
 ) (*StartSessionResult, error) {
 	obs = SafeObserver(obs)
-	return e.startOnCandidates(req.Host, meta, func(cand client.Host, passed []client.HostPassOver) (*StartSessionResult, bool, error) {
+	return e.startOnCandidates(ctx, req.Host, meta, func(cand client.Host, passed []client.HostPassOver) (*StartSessionResult, bool, error) {
 		candReq := req
 		candReq.Host = cand
 		if meta.Source == "rule" && candReq.PlacedBy == "" {
@@ -244,7 +245,7 @@ func (e *Engine) StartAgentFolderSessionCandidates(
 		}
 		res, err := e.StartAgentFolderSession(ctx, candReq, obs)
 		if err != nil {
-			return nil, false, err
+			return res, false, err
 		}
 		emitHostRuleAttribution(obs, passed, cand.Name, meta.Source, meta.Reason)
 		return res, true, nil

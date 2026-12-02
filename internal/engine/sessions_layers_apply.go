@@ -19,7 +19,7 @@ func applyMergedPolicyToNewArgs(a *client.NewArgs, lp *preparedLayers) {
 	if lp.profile != "" {
 		a.Profile = lp.profile
 	}
-	setIfEmpty(&a.Repo, lp.repoOrigin)
+	setIfNonEmpty(&a.Repo, lp.repoOrigin)
 	pol := lp.policy
 	if pol == nil {
 		return
@@ -30,9 +30,6 @@ func applyMergedPolicyToNewArgs(a *client.NewArgs, lp *preparedLayers) {
 }
 
 func applyMergedPolicyClassifier(a *client.NewArgs, cl api.LayerClassifier) {
-	if a.Classifier != nil {
-		return
-	}
 	rate := 0
 	if cl.Rate != nil {
 		rate = *cl.Rate
@@ -40,7 +37,7 @@ func applyMergedPolicyClassifier(a *client.NewArgs, cl api.LayerClassifier) {
 	cfg := api.ClassifierConfig{
 		Judge: cl.Judge, Endpoint: cl.Endpoint, Model: cl.Model, Key: cl.Key,
 		Command: cl.Command, Unsure: cl.Unsure, MaxScope: cl.MaxScope,
-		Timeout: cl.Timeout, Rate: rate, RDAP: cl.RDAP, Popularity: cl.Popularity,
+		Timeout: cl.Timeout, Rate: rate, RDAP: cloneBoolPtr(cl.RDAP), Popularity: cl.Popularity,
 	}
 	if !cfg.IsZero() {
 		a.Classifier = &cfg
@@ -48,22 +45,22 @@ func applyMergedPolicyClassifier(a *client.NewArgs, cl api.LayerClassifier) {
 }
 
 func applyMergedPolicyNetwork(a *client.NewArgs, nw api.LayerNetwork) {
-	setIfEmpty(&a.NetworkUnknown, nw.Unknown)
-	setIfEmpty(&a.NetworkHold, nw.Hold)
-	setIfEmpty(&a.NetworkAskOpen, nw.AskOpen)
-	setIfEmpty(&a.MinReleaseAge, nw.MinReleaseAge)
-	setIfEmpty(&a.UploadBudget, nw.UploadBudget)
-	if a.NetworkLAN == nil && nw.LAN != nil {
+	setIfNonEmpty(&a.NetworkUnknown, nw.Unknown)
+	setIfNonEmpty(&a.NetworkHold, nw.Hold)
+	setIfNonEmpty(&a.NetworkAskOpen, nw.AskOpen)
+	setIfNonEmpty(&a.MinReleaseAge, nw.MinReleaseAge)
+	setIfNonEmpty(&a.UploadBudget, nw.UploadBudget)
+	if nw.LAN != nil {
 		v := *nw.LAN
 		a.NetworkLAN = &v
 	}
-	if a.ModelBudget == 0 && nw.ModelBudget != nil && *nw.ModelBudget > 0 {
+	if nw.ModelBudget != nil && *nw.ModelBudget > 0 {
 		a.ModelBudget = *nw.ModelBudget
 	}
-	if len(a.NetworkPush) == 0 && len(nw.Push) > 0 {
+	if len(nw.Push) > 0 {
 		a.NetworkPush = slices.Clone(nw.Push)
 	}
-	if len(a.NetworkModelTools) == 0 && len(nw.ModelTools) > 0 {
+	if len(nw.ModelTools) > 0 {
 		a.NetworkModelTools = make(map[string][]string, len(nw.ModelTools))
 		for h, tools := range nw.ModelTools {
 			a.NetworkModelTools[h] = slices.Clone(tools)
@@ -72,10 +69,10 @@ func applyMergedPolicyNetwork(a *client.NewArgs, nw api.LayerNetwork) {
 }
 
 func applyMergedPolicySandbox(a *client.NewArgs, sb api.LayerSandbox) {
-	setIfEmpty(&a.Preset, sb.Preset)
-	setIfEmpty(&a.PackageManagers, sb.PackageManagers)
-	setIfEmpty(&a.Image, sb.Image)
-	setIfEmpty(&a.Shell, sb.Shell)
+	setIfNonEmpty(&a.Preset, sb.Preset)
+	setIfNonEmpty(&a.PackageManagers, sb.PackageManagers)
+	setIfNonEmpty(&a.Image, sb.Image)
+	setIfNonEmpty(&a.Shell, sb.Shell)
 	if sb.System != "" {
 		a.KeepSystem = sb.System == "keep"
 	}
@@ -85,13 +82,13 @@ func applyMergedPolicySandbox(a *client.NewArgs, sb api.LayerSandbox) {
 	if sb.Sudo != nil {
 		a.Sudo = *sb.Sudo
 	}
-	if len(a.Keep) == 0 && len(sb.Keep) > 0 {
+	if len(sb.Keep) > 0 {
 		a.Keep = append([]string(nil), sb.Keep...)
 	}
-	if len(a.Caches) == 0 && len(sb.Caches) > 0 {
+	if len(sb.Caches) > 0 {
 		a.Caches = append([]string(nil), sb.Caches...)
 	}
-	if a.KeepCaches == nil && sb.KeepCaches != nil {
+	if sb.KeepCaches != nil {
 		v := *sb.KeepCaches
 		a.KeepCaches = &v
 	}
@@ -99,14 +96,14 @@ func applyMergedPolicySandbox(a *client.NewArgs, sb api.LayerSandbox) {
 		v := *sb.IdleKeepMemory
 		a.IdleKeepMemory = &v
 	}
-	if a.Decoys == nil && sb.Decoys != nil {
+	if sb.Decoys != nil {
 		v := *sb.Decoys
 		a.Decoys = &v
 	}
 }
 
-func setIfEmpty(dst *string, val string) {
-	if *dst == "" && val != "" {
+func setIfNonEmpty(dst *string, val string) {
+	if val != "" {
 		*dst = val
 	}
 }

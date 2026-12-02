@@ -663,8 +663,8 @@ func TestNarrowCapabilityInterfacesWorkWithoutRawClientConn(t *testing.T) {
 	}
 
 	// 2. rpcCaller resolves remote repo origin without exposing *client.Conn.
-	if got := resolveRemoteRepoOrigin(context.Background(), capConn, "/work/repo", nil); got != "github.com/acme/repo" {
-		t.Fatalf("resolveRemoteRepoOrigin = %q, want github.com/acme/repo", got)
+	if got, err := resolveRemoteRepoOrigin(context.Background(), capConn, "/work/repo", nil); err != nil || got != "github.com/acme/repo" {
+		t.Fatalf("resolveRemoteRepoOrigin = (%q, %v), want (github.com/acme/repo, nil)", got, err)
 	}
 
 	// 3. OpenShellSession honours featureChecker.HasFeature("spawn") without *client.Conn.

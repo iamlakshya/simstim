@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -56,6 +58,19 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if plan != nil {
 		repoOrigin = seedRepoOrigin(plan.Resources)
 	}
+	if repoOrigin == "" && strings.TrimSpace(req.LaptopDir) != "" {
+		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
+	}
+	cwd, name := "~", req.DefaultName
+	if plan != nil && plan.Cwd != "" {
+		cwd = plan.Cwd
+	}
+	if plan != nil && plan.DefaultName != "" {
+		name = plan.DefaultName
+	}
+	if err := client.CheckSessionName(name); err != nil {
+		return nil, err
+	}
 	startReq := StartSessionRequest{
 		Host:            req.Host,
 		Agent:           req.Agent.Kind,
@@ -95,13 +110,6 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if err != nil {
 		return nil, err
 	}
-	cwd, name := "~", req.DefaultName
-	if plan != nil && plan.Cwd != "" {
-		cwd = plan.Cwd
-	}
-	if plan != nil && plan.DefaultName != "" {
-		name = plan.DefaultName
-	}
 	var needPtr *api.Need
 	if req.AutoCandidate != nil {
 		need := req.AutoCandidate.Need
@@ -130,6 +138,12 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		PlaceReason:    req.PlaceReason,
 	}, req.Terminal, req.Settings)
 	applyMergedPolicyToNewArgs(&newArgs, layerPrep)
+	if err := prepareSessionImage(e.clientCtx(ctx), conn, req.Settings, wallPlan.Level, "", &newArgs, obs); err != nil {
+		return nil, err
+	}
+	if host.IsSessionMachine() {
+		applySessionMachineSecrets(&newArgs)
+	}
 	if plan != nil && plan.PrepareArgs != nil {
 		plan.PrepareArgs(&newArgs)
 	}
@@ -166,6 +180,9 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 func (e *Engine) resolveAgentFolderRawSettings(req AgentFolderSessionRequest) (client.Settings, error) {
 	if req.RawSettings != nil {
 		return *req.RawSettings, nil
+	}
+	if _, statErr := os.Stat(e.store.SettingsPath()); errors.Is(statErr, os.ErrNotExist) {
+		return req.Settings, nil
 	}
 	raw, err := e.store.LoadSettingsRawStrict()
 	if err != nil {

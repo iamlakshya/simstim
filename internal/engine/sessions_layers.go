@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 type preparedLayers struct {
@@ -36,29 +38,48 @@ func (e *Engine) resolveSessionLayers(
 	}
 	repoOrigin := seedRepoOrigin(res)
 	if repoOrigin == "" && len(rawSettings.Repos) > 0 && strings.TrimSpace(req.Dir) != "" {
-		repoOrigin = resolveRemoteRepoOrigin(ctx, conn, client.RemotePath(req.Dir), req.ResolveRepoOrigin)
+		var err error
+		repoOrigin, err = resolveRemoteRepoOrigin(ctx, conn, client.RemotePath(req.Dir), req.ResolveRepoOrigin)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return e.prepareSessionLayers(h, rawSettings, req, repoOrigin, effectiveFloor, obs)
 }
 
-func resolveRemoteRepoOrigin(ctx context.Context, conn SessionConn, dir string, override func(context.Context, *client.Conn, string) string) string {
+func resolveRemoteRepoOrigin(ctx context.Context, conn SessionConn, dir string, override func(context.Context, *client.Conn, string) string) (string, error) {
 	if override != nil {
-		return override(ctx, clientConnOf(conn), dir)
+		return override(ctx, clientConnOf(conn), dir), nil
 	}
 	if strings.TrimSpace(dir) == "" {
-		return ""
+		return "", nil
 	}
 	caller, ok := connCap[rpcCaller](conn)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var info api.RepoInfo
 	if err := caller.Call(rctx, api.OpRepoInfo, api.RepoInfoArgs{Dir: dir, Changes: false}, &info); err != nil {
-		return ""
+		if isNonRepoOrUnsupportedRepoInfoErr(err) {
+			return "", nil
+		}
+		return "", FromError(err)
 	}
-	return api.NormalizeRepoOrigin(info.Origin)
+	return api.NormalizeRepoOrigin(info.Origin), nil
+}
+
+func isNonRepoOrUnsupportedRepoInfoErr(err error) bool {
+	var ue *client.UserError
+	if errors.As(err, &ue) {
+		return ue.Code == "not_a_repo" || ue.Code == "unknown_op" || ue.Code == "unsupported"
+	}
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		return pe.Code == "not_a_repo" || pe.Code == "unknown_op" || pe.Code == "unsupported"
+	}
+	return false
 }
 
 func (e *Engine) prepareSessionLayers(
@@ -92,10 +113,12 @@ func (e *Engine) prepareSessionLayers(
 		return nil, grantErrToUser(err)
 	}
 	for _, target := range pol.Network.Allow {
-		if chk, cerr := grant.CheckHost(target, false, true); cerr == nil {
-			if gerr := grant.CheckHostGrantGate(chk, h.Trusted); gerr != nil {
-				return nil, grantErrToUser(gerr)
-			}
+		chk, cerr := grant.CheckHost(target, false, true)
+		if cerr != nil {
+			return nil, grantErrToUser(cerr)
+		}
+		if gerr := grant.CheckHostGrantGate(chk, h.Trusted); gerr != nil {
+			return nil, grantErrToUser(gerr)
 		}
 	}
 	if len(matchedRepos) > 0 {
