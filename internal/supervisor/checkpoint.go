@@ -309,7 +309,7 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 	}
 	defer thaw()
 
-	renewStop, renewErr := s.startFreezeRenewer(cpCtx, freezeMaxMS)
+	renewStop, renewErr := s.startFreezeRenewer(cpCtx, freezeMaxMS, cpCancel)
 	defer renewStop()
 
 	cpName, cpTime := host.NextCheckpointName(s.id, now)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -274,5 +275,114 @@ func TestHandleRefsUsesClockAndMarksDirty(t *testing.T) {
 	}
 	if gotOID != oid {
 		t.Fatalf("LastRefs[main] = %q, want %q", gotOID, oid)
+	}
+}
+
+func TestOwnAccountCheckpointCancelsLauncherCopyWhenFreezeRenewalFails(t *testing.T) {
+	tmp := testhome.TempDir(t, "cpcancel-")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "st"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "dt"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rn"))
+
+	id := host.NewID()
+	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+		t.Fatal(err)
+	}
+	k := 5
+	m := &host.Manifest{
+		Schema: 1, ID: id, Name: "cp-cancel-own",
+		Wall: &host.WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName, OwnAccount: true, Checkpoints: &k},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	var copyCanceled atomic.Bool
+	restoreLauncher := host.SetSeparateAccountsForTest(true, func(ctx context.Context, _ []byte, _ io.Reader) (host.LauncherResp, error) {
+		<-ctx.Done()
+		copyCanceled.Store(true)
+		return host.LauncherResp{}, ctx.Err()
+	})
+	defer restoreLauncher()
+
+	supConn, guestConn := net.Pipe()
+	supLink := link.New(supConn, link.Supervisor, link.Options{})
+	guestLink := link.New(guestConn, link.Guest, link.Options{})
+	t.Cleanup(func() {
+		_ = supLink.Close()
+		_ = guestLink.Close()
+	})
+
+	var freezes atomic.Int32
+	go func() {
+		st, err := guestLink.Accept(context.Background())
+		if err != nil {
+			return
+		}
+		defer st.Close()
+		rd := bufio.NewReader(st)
+		w := proto.NewWriter(st)
+		for {
+			f, err := proto.Read(rd)
+			if err != nil {
+				return
+			}
+			var req proto.Request
+			if json.Unmarshal(f.Payload, &req) != nil {
+				continue
+			}
+			switch req.Op {
+			case "freeze":
+				if freezes.Add(1) == 1 {
+					res, _ := json.Marshal(guest.FreezeResp{Frozen: true, MaxMS: 40})
+					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+				} else {
+					_ = w.WriteJSON(proto.TResponse, proto.Response{
+						ID:    req.ID,
+						Error: &proto.Error{Code: "freeze_expired", Message: "watchdog thawed"},
+					})
+				}
+			case "thaw":
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
+			}
+		}
+	}()
+
+	ctl, err := supLink.Open(context.Background(), link.KindCtl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf, _ := host.OpenRotatingLog(paths.SupervisorLog(id))
+	t.Cleanup(func() { _ = lf.Close() })
+
+	s := &Supervisor{
+		id:      id,
+		m:       m,
+		link:    supLink,
+		ctl:     ctl,
+		ctlW:    proto.NewWriter(ctl),
+		pending: map[uint64]ctlPending{},
+		ctlDone: make(chan struct{}),
+		log:     host.NewSessionLogger(lf),
+		opt: Options{
+			CheckpointFreezeMaxMS: 40,
+			ProbeReflinkFunc:      func(string) (bool, string) { return true, "btrfs" },
+			DiskUsageFunc:         func(string) (int64, int64, bool) { return 100 << 30, 200 << 30, true },
+		},
+	}
+	s.wg.Add(1)
+	go s.ctlReadLoop()
+
+	start := time.Now()
+	cpName, _, saved := s.freezeAndCloneCheckpoint(paths.SessionDir(id), time.Now().UTC(), int64(time.Second))
+	elapsed := time.Since(start)
+	if saved || cpName != "" {
+		t.Fatalf("expected checkpoint to abort on freeze renewal failure, got saved=%v name=%q", saved, cpName)
+	}
+	if !copyCanceled.Load() {
+		t.Fatalf("expected LauncherCopy ctx to be canceled when freeze renewal failed")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("freezeAndCloneCheckpoint took %v after renewal failure, want prompt cancellation", elapsed)
 	}
 }

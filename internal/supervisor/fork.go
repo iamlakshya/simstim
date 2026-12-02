@@ -204,7 +204,7 @@ func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw fun
 			defer tcancel()
 			_, _ = s.ctlCall(tctx, "thaw", map[string]any{})
 		}
-		renewStop, renewErr = s.startFreezeRenewer(ctx, maxMS)
+		renewStop, renewErr = s.startFreezeRenewer(ctx, maxMS, nil)
 		onProgress = func() error {
 			if err := renewErr(); err != nil {
 				return err
@@ -233,9 +233,10 @@ var errFreezeRenewFailed = errors.New("microvm freeze renewal failed")
 
 // startFreezeRenewer sends ctl "freeze" renewals every max_ms/2 while a microvm
 // disk copy is in progress so the guest watchdog never thaws mid-copy. If any
-// renewal fails, the error is latched immediately so the copy aborts and
-// deletes unfinished copies (isolation spec 6.5).
-func (s *Supervisor) startFreezeRenewer(parentCtx context.Context, maxMS int) (stop func(), checkErr func() error) {
+// renewal fails, the error is latched immediately and onFail (when non-nil) is
+// invoked so the in-flight copy aborts without waiting out its timeout
+// (isolation spec 6.5).
+func (s *Supervisor) startFreezeRenewer(parentCtx context.Context, maxMS int, onFail func()) (stop func(), checkErr func() error) {
 	interval := time.Duration(maxMS/2) * time.Millisecond
 	if interval < 15*time.Millisecond {
 		interval = 15 * time.Millisecond
@@ -250,10 +251,14 @@ func (s *Supervisor) startFreezeRenewer(parentCtx context.Context, maxMS int) (s
 	)
 	setErr := func(err error) {
 		mu.Lock()
-		if latched == nil {
+		first := latched == nil
+		if first {
 			latched = err
 		}
 		mu.Unlock()
+		if first && onFail != nil {
+			onFail()
+		}
 	}
 	checkErr = func() error {
 		mu.Lock()
