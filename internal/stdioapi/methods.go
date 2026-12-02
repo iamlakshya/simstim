@@ -294,11 +294,8 @@ func handleSessionsStart(ctx context.Context, call methodCall, raw json.RawMessa
 }
 
 type sessionSendWireParams struct {
-	Session string  `json:"session"`
-	Text    *string `json:"text"`
-	NoEnter bool    `json:"no_enter,omitempty"`
-	Wait    string  `json:"wait,omitempty"`
-	Timeout string  `json:"timeout,omitempty"`
+	schema.APISessionSendParams
+	Text *string `json:"text"`
 }
 
 func handleSessionsSend(ctx context.Context, call methodCall, raw json.RawMessage) (any, func(bool), error) {

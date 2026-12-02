@@ -7,7 +7,6 @@
 package stdioapi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,10 +15,8 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -39,6 +36,9 @@ const (
 	DefaultEOFDrainTimeout = 30 * time.Minute
 
 	jsonRPCVersion = "2.0"
+
+	maxRequestIDBytes   = 256
+	maxErrorDetailBytes = 128
 
 	errCodeParseError     = -32700
 	errCodeInvalidRequest = -32600
@@ -86,147 +86,30 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return e.Message }
 
-type lineWriter struct {
-	mu          sync.Mutex
-	w           io.Writer
-	maxBytes    int
-	aborted     atomic.Bool
-	abortOnce   sync.Once
-	interrupted atomic.Bool
+func maxRequestIDBytesFor(maxLineBytes int) int {
+	return min(maxRequestIDBytes, max(16, maxLineBytes/4))
 }
 
-func (lw *lineWriter) encodeJSON(v any) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errEncodeMessage, err)
+func truncateForError(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
 	}
-	safe := api.JSONSafe(raw)
-	limit := lw.maxBytes
-	if limit <= 0 {
-		limit = MaxLineBytes
+	if maxBytes <= 3 {
+		return s[:maxBytes]
 	}
-	if len(safe)+1 > limit {
-		return nil, fmt.Errorf("%w (%d bytes, limit %d bytes)", errResponseTooLarge, len(safe)+1, limit)
-	}
-	line := make([]byte, len(safe)+1)
-	copy(line, safe)
-	line[len(safe)] = '\n'
-	return line, nil
+	return s[:maxBytes-3] + "..."
 }
 
-func (lw *lineWriter) writeLine(line []byte) error {
-	if lw.aborted.Load() {
-		return errTransportClosed
-	}
-	lw.mu.Lock()
-	defer lw.mu.Unlock()
-	if lw.aborted.Load() {
-		return errTransportClosed
-	}
-	if _, err := lw.w.Write(line); err != nil {
-		return fmt.Errorf("%w: %w", errTransportWrite, err)
-	}
-	return nil
-}
-
-func (lw *lineWriter) writeJSON(v any) error {
-	line, err := lw.encodeJSON(v)
-	if err != nil {
-		return err
-	}
-	return lw.writeLine(line)
-}
-
-func (lw *lineWriter) abort() bool {
-	lw.aborted.Store(true)
-	lw.abortOnce.Do(func() {
-		lw.interrupted.Store(interruptWriter(lw.w))
-	})
-	return lw.interrupted.Load()
-}
-
-func isTransportWriteError(err error) bool {
-	return errors.Is(err, errTransportWrite)
-}
-
-func interruptReader(r io.Reader) bool {
-	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if d.SetReadDeadline(time.Now()) == nil {
-			return true
-		}
-	}
-	if c, ok := r.(io.Closer); ok {
-		_ = c.Close()
-		return true
-	}
-	return false
-}
-
-func interruptWriter(w io.Writer) bool {
-	interrupted := false
-	if d, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		if d.SetWriteDeadline(time.Now()) == nil {
-			interrupted = true
-		}
-	}
-	if c, ok := w.(io.Closer); ok {
-		_ = c.Close()
-		interrupted = true
-	}
-	return interrupted
-}
-
-// readBoundedLine reads one '\n'-delimited line up to maxBytes. When a line
-// exceeds maxBytes, it drains up to maxDrain additional bytes looking for '\n'
-// (or EOF): if found within maxDrain it returns errLineTooLong so the server
-// can reply and continue; otherwise it returns errLineDrainExceeded.
-func readBoundedLine(r *bufio.Reader, maxBytes, maxDrain int) ([]byte, error) {
-	var buf bytes.Buffer
-	oversized := false
-	drained := 0
-
-	for {
-		chunk, err := r.ReadSlice('\n')
-		switch {
-		case oversized:
-			drained += len(chunk)
-		case buf.Len()+len(chunk) > maxBytes:
-			oversized = true
-			drained = buf.Len() + len(chunk) - maxBytes
-			buf.Reset()
-		default:
-			_, _ = buf.Write(chunk)
-		}
-
-		if oversized && drained > maxDrain {
-			return nil, errLineDrainExceeded
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if err == nil {
-			if oversized {
-				return nil, errLineTooLong
-			}
-			return bytes.TrimRight(buf.Bytes(), "\r\n"), nil
-		}
-		if !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("read JSON-RPC line: %w", err)
-		}
-		if oversized {
-			return nil, errLineTooLong
-		}
-		if buf.Len() == 0 {
-			return nil, io.EOF
-		}
-		return bytes.TrimRight(buf.Bytes(), "\r\n"), nil
-	}
-}
-
-func validateRequestID(raw json.RawMessage) (id json.RawMessage, hasID bool, err *rpcError) {
+func validateRequestID(raw json.RawMessage, maxIDBytes int) (id json.RawMessage, hasID bool, err *rpcError) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil, false, nil
+	}
+	if maxIDBytes > 0 && len(trimmed) > maxIDBytes {
+		return nullID, true, &rpcError{
+			Code:    errCodeInvalidRequest,
+			Message: fmt.Sprintf("request id exceeds maximum size of %d bytes. Try: use a shorter string or integer id.", maxIDBytes),
+		}
 	}
 	if bytes.Equal(trimmed, nullID) {
 		return nullID, true, &rpcError{
@@ -254,6 +137,12 @@ func validateRequestID(raw json.RawMessage) (id json.RawMessage, hasID bool, err
 				Message: "invalid numeric request id. Try: set id to a valid JSON integer or string.",
 			}
 		}
+		if uerr := dec.Decode(&struct{}{}); !errors.Is(uerr, io.EOF) {
+			return nullID, true, &rpcError{
+				Code:    errCodeInvalidRequest,
+				Message: "invalid numeric request id. Try: set id to a valid JSON integer or string.",
+			}
+		}
 		return trimmed, true, nil
 	default:
 		return nullID, true, &rpcError{
@@ -261,18 +150,6 @@ func validateRequestID(raw json.RawMessage) (id json.RawMessage, hasID bool, err
 			Message: "request id must be a string or number. Try: set id to a JSON string or integer.",
 		}
 	}
-}
-
-func canonicalIDKey(raw json.RawMessage) (string, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, nullID) {
-		return "", false
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, trimmed); err != nil {
-		return "", false
-	}
-	return compact.String(), true
 }
 
 // decodeParams strictly decodes a JSON-RPC object params payload into T,
@@ -344,7 +221,7 @@ func newDomainRPCError(se schema.Error) *rpcError {
 
 func (s *Server) deliverResponse(reqID json.RawMessage, res any, err error) bool {
 	if err != nil {
-		s.deliverError(reqID, toRPCError(err))
+		_ = s.deliverError(reqID, toRPCError(err))
 		return false
 	}
 	werr := s.writeResult(reqID, res)
@@ -353,7 +230,7 @@ func (s *Server) deliverResponse(reqID json.RawMessage, res any, err error) bool
 	}
 	switch {
 	case errors.Is(werr, errResponseTooLarge):
-		s.deliverError(reqID, newDomainRPCError(schema.Error{
+		_ = s.deliverError(reqID, newDomainRPCError(schema.Error{
 			Code:    "response_too_large",
 			Kind:    client.KindFailed.String(),
 			Message: fmt.Sprintf("response exceeds maximum frame size of %d bytes", s.effectiveMaxLineBytes()),
@@ -361,7 +238,7 @@ func (s *Server) deliverResponse(reqID json.RawMessage, res any, err error) bool
 			Exit:    engine.ExitCode(client.KindFailed),
 		}))
 	case errors.Is(werr, errEncodeMessage):
-		s.deliverError(reqID, &rpcError{
+		_ = s.deliverError(reqID, &rpcError{
 			Code:    errCodeInternalError,
 			Message: "internal error: failed to encode response. Try: retry the request or narrow the query.",
 		})
@@ -373,20 +250,28 @@ func (s *Server) deliverResponse(reqID json.RawMessage, res any, err error) bool
 	return false
 }
 
-func (s *Server) deliverError(reqID json.RawMessage, re *rpcError) {
+func (s *Server) deliverError(reqID json.RawMessage, re *rpcError) error {
 	werr := s.writeError(reqID, re)
 	if werr == nil {
-		return
+		return nil
 	}
 	if errors.Is(werr, errEncodeMessage) || errors.Is(werr, errResponseTooLarge) {
 		werr = s.writeError(reqID, &rpcError{
 			Code:    errCodeInternalError,
 			Message: "internal error: failed to encode error response. Try: retry the request.",
 		})
+		if werr == nil {
+			return nil
+		}
+		if !s.writer.aborted.Load() {
+			s.failTransport(werr)
+		}
+		return werr
 	}
 	if isTransportWriteError(werr) && !s.writer.aborted.Load() {
 		s.failTransport(werr)
 	}
+	return werr
 }
 
 func (s *Server) writeResult(id json.RawMessage, result any) error {

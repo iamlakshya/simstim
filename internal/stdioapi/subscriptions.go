@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"sync/atomic"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -17,7 +16,8 @@ type eventSubscription struct {
 	id           string
 	cancel       context.CancelFunc
 	started      chan struct{}
-	explicitStop atomic.Bool
+	stopped      bool // guarded by Server.subMu
+	explicitStop bool // guarded by Server.subMu
 }
 
 func (s *Server) startSubscription(srvCtx, reqCtx context.Context, target engine.WatchTarget) (*eventSubscription, error) {
@@ -61,6 +61,9 @@ func (s *Server) startSubscription(srvCtx, reqCtx context.Context, target engine
 		}()
 		select {
 		case <-sub.started:
+			if subCtx.Err() != nil {
+				return
+			}
 		case <-subCtx.Done():
 			return
 		}
@@ -71,8 +74,13 @@ func (s *Server) startSubscription(srvCtx, reqCtx context.Context, target engine
 				Event:          engine.MapWatchEvent(ev),
 			})
 		})
-		s.removeSubscription(id, sub)
-		if !sub.explicitStop.Load() && srvCtx.Err() == nil {
+		s.subMu.Lock()
+		shouldEmitClosed := !sub.explicitStop && !s.subClosed && srvCtx.Err() == nil
+		if shouldEmitClosed {
+			sub.stopped = true
+		}
+		s.subMu.Unlock()
+		if shouldEmitClosed {
 			notif := schema.APIEventClosedNotification{
 				V:              schema.Version,
 				SubscriptionID: id,
@@ -98,14 +106,13 @@ func (s *Server) removeSubscription(id string, sub *eventSubscription) {
 func (s *Server) stopSubscription(id string) bool {
 	s.subMu.Lock()
 	sub, ok := s.subs[id]
-	if ok {
-		delete(s.subs, id)
-	}
-	s.subMu.Unlock()
-	if !ok {
+	if !ok || sub.stopped {
+		s.subMu.Unlock()
 		return false
 	}
-	sub.explicitStop.Store(true)
+	sub.stopped = true
+	sub.explicitStop = true
+	s.subMu.Unlock()
 	sub.cancel()
 	return true
 }
@@ -115,12 +122,12 @@ func (s *Server) closeSubscriptions() {
 	s.subClosed = true
 	all := make([]*eventSubscription, 0, len(s.subs))
 	for _, sub := range s.subs {
+		sub.stopped = true
+		sub.explicitStop = true
 		all = append(all, sub)
 	}
-	clear(s.subs)
 	s.subMu.Unlock()
 	for _, sub := range all {
-		sub.explicitStop.Store(true)
 		sub.cancel()
 	}
 }

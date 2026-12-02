@@ -26,6 +26,10 @@ type Server struct {
 	// MaxLineBytes bounds inbound and outbound JSON-RPC line sizes. Zero
 	// defaults to the package MaxLineBytes constant (4 MiB).
 	MaxLineBytes int
+	// InterruptInput optionally interrupts a blocking in.Read during
+	// cancellation or shutdown when in implements neither SetReadDeadline nor
+	// io.Closer.
+	InterruptInput func()
 
 	engine   *engine.Engine
 	version  string
@@ -148,24 +152,37 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) (retErr
 	var readerInterrupted atomic.Bool
 	doInterruptIn := func() {
 		interruptInOnce.Do(func() {
+			if s.InterruptInput != nil {
+				s.InterruptInput()
+				readerInterrupted.Store(true)
+				return
+			}
 			if interruptReader(in) {
 				readerInterrupted.Store(true)
 			}
 		})
 	}
-	stopInterrupt := context.AfterFunc(srvCtx, doInterruptIn)
+	interruptDone := make(chan struct{})
+	stopInterrupt := context.AfterFunc(srvCtx, func() {
+		defer close(interruptDone)
+		doInterruptIn()
+		s.writer.abort()
+	})
 	lineCh, readerDone := startInputReader(srvCtx, in, maxBytes)
 
 	var reqWG sync.WaitGroup
 	drainOnEOF := false
 	defer func() {
-		s.shutdownServe(ctx, cancel, drainOnEOF, drainLimit, stopInterrupt, doInterruptIn, &readerInterrupted, readerDone, &reqWG)
+		s.shutdownServe(ctx, cancel, drainOnEOF, drainLimit, stopInterrupt, interruptDone, doInterruptIn, &readerInterrupted, readerDone, &reqWG)
 		if retErr == nil && ctx.Err() == nil {
 			retErr = s.getFatalErr()
 		}
 	}()
 
 	drainOnEOF, retErr = s.serveLoop(srvCtx, lineCh, maxBytes, &reqWG)
+	if retErr != nil && ctxCanceled(srvCtx) && s.getFatalErr() == nil {
+		retErr = nil
+	}
 	return retErr
 }
 
@@ -197,6 +214,7 @@ func (s *Server) shutdownServe(
 	drainOnEOF bool,
 	drainLimit time.Duration,
 	stopInterrupt func() bool,
+	interruptDone <-chan struct{},
 	doInterruptIn func(),
 	readerInterrupted *atomic.Bool,
 	readerDone <-chan struct{},
@@ -204,7 +222,9 @@ func (s *Server) shutdownServe(
 ) {
 	s.closeSubscriptions()
 	if drainOnEOF {
-		stopInterrupt()
+		if !stopInterrupt() {
+			<-interruptDone
+		}
 		drainDeadline := time.Now().Add(drainLimit)
 		waitRequestsBounded(ctx, cancel, s.writer.abort, reqWG, drainLimit)
 		cancel()
@@ -219,13 +239,19 @@ func (s *Server) shutdownServe(
 	}
 	cancel()
 	doInterruptIn()
-	stopInterrupt()
+	if !stopInterrupt() {
+		<-interruptDone
+	}
 	interrupted := s.writer.abort()
 	waitGroupWithAbort(reqWG, interrupted)
 	s.closeSubscriptions()
 	waitGroupWithAbort(&s.subWG, interrupted)
 	if readerInterrupted.Load() {
-		waitChanBounded(readerDone, 200*time.Millisecond)
+		if s.InterruptInput != nil {
+			<-readerDone
+		} else {
+			waitChanBounded(readerDone, 200*time.Millisecond)
+		}
 	}
 }
 
@@ -251,14 +277,14 @@ func (s *Server) dispatchReadResult(srvCtx context.Context, res readResult, maxB
 		return true, true, nil
 	}
 	if errors.Is(res.err, errLineTooLong) {
-		werr := s.writeError(nullID, &rpcError{
+		werr := s.deliverError(nullID, &rpcError{
 			Code:    errCodeInvalidRequest,
 			Message: fmt.Sprintf("request exceeds maximum line size of %d bytes. Try: send a smaller JSON-RPC message.", maxBytes),
 		})
 		return false, werr != nil, werr
 	}
 	if errors.Is(res.err, errLineDrainExceeded) {
-		_ = s.writeError(nullID, &rpcError{
+		_ = s.deliverError(nullID, &rpcError{
 			Code:    errCodeInvalidRequest,
 			Message: fmt.Sprintf("request exceeds maximum line size of %d bytes and did not end with a newline. Try: send newline-delimited JSON-RPC messages within the size limit.", maxBytes),
 		})
@@ -273,40 +299,40 @@ func (s *Server) dispatchReadResult(srvCtx context.Context, res readResult, maxB
 	if len(bytes.TrimSpace(res.line)) == 0 {
 		return false, false, nil
 	}
-	if werr := s.handleLine(srvCtx, res.line, reqWG); werr != nil {
+	if werr := s.handleLine(srvCtx, res.line, maxBytes, reqWG); werr != nil {
 		return false, true, werr
 	}
 	return false, false, nil
 }
 
-func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.WaitGroup) error {
+func (s *Server) handleLine(srvCtx context.Context, line []byte, maxBytes int, reqWG *sync.WaitGroup) error {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return nil
 	}
 	if trimmed[0] != '{' {
-		return s.writeError(nullID, &rpcError{
+		return s.deliverError(nullID, &rpcError{
 			Code:    errCodeInvalidRequest,
 			Message: "JSON-RPC message must be a single JSON object (batch arrays are not supported). Try: send one JSON object per line.",
 		})
 	}
 	var req rpcRequest
 	if err := json.Unmarshal(trimmed, &req); err != nil {
-		return s.writeError(nullID, &rpcError{
+		return s.deliverError(nullID, &rpcError{
 			Code:    errCodeParseError,
-			Message: "parse error: " + err.Error() + ". Try: send valid compact JSON on a single line.",
+			Message: "parse error: " + truncateForError(err.Error(), maxErrorDetailBytes) + ". Try: send valid compact JSON on a single line.",
 		})
 	}
-	reqID, hasID, idErr := validateRequestID(req.ID)
+	reqID, hasID, idErr := validateRequestID(req.ID, maxRequestIDBytesFor(maxBytes))
 	if idErr != nil {
-		return s.writeError(nullID, idErr)
+		return s.deliverError(nullID, idErr)
 	}
 	if req.JSONRPC != jsonRPCVersion || req.Method == "" {
 		errID := reqID
 		if !hasID {
 			errID = nullID
 		}
-		return s.writeError(errID, &rpcError{
+		return s.deliverError(errID, &rpcError{
 			Code:    errCodeInvalidRequest,
 			Message: "request requires jsonrpc \"2.0\" and a non-empty method. Try: set \"jsonrpc\":\"2.0\" and call api.discover to list valid methods.",
 		})
@@ -324,9 +350,9 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 		if !hasID {
 			return nil
 		}
-		return s.writeError(reqID, &rpcError{
+		return s.deliverError(reqID, &rpcError{
 			Code:    errCodeMethodNotFound,
-			Message: fmt.Sprintf("unknown method %q. Try: call api.discover to list supported methods.", req.Method),
+			Message: fmt.Sprintf("unknown method %q. Try: call api.discover to list supported methods.", truncateForError(req.Method, maxErrorDetailBytes)),
 		})
 	}
 
@@ -336,7 +362,7 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 		if !hasID {
 			return nil
 		}
-		return s.writeError(reqID, newDomainRPCError(schema.Error{
+		return s.deliverError(reqID, newDomainRPCError(schema.Error{
 			Code:    "server_busy",
 			Kind:    client.KindRefused.String(),
 			Message: fmt.Sprintf("maximum of %d concurrent requests reached", MaxInFlight),
@@ -346,7 +372,7 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 	}
 
 	reqCtx, reqCancel := context.WithCancel(srvCtx)
-	idKey, trackCancel := canonicalIDKey(reqID)
+	idKey, trackCancel := schema.CanonicalJSONRPCID(reqID)
 	var entry *inFlightEntry
 	if hasID && trackCancel {
 		var registered bool
@@ -354,9 +380,9 @@ func (s *Server) handleLine(srvCtx context.Context, line []byte, reqWG *sync.Wai
 		if !registered {
 			reqCancel()
 			<-s.sem
-			return s.writeError(reqID, &rpcError{
+			return s.deliverError(reqID, &rpcError{
 				Code:    errCodeInvalidRequest,
-				Message: fmt.Sprintf("duplicate in-flight request id %s. Try: use a unique id for each concurrent request.", idKey),
+				Message: fmt.Sprintf("duplicate in-flight request id %s. Try: use a unique id for each concurrent request.", truncateForError(string(reqID), maxErrorDetailBytes)),
 			})
 		}
 	}
@@ -422,7 +448,7 @@ func (s *Server) handleCancelRequest(params json.RawMessage) {
 	if err != nil {
 		return
 	}
-	key, ok := canonicalIDKey(p.ID)
+	key, ok := schema.CanonicalJSONRPCID(p.ID)
 	if !ok {
 		return
 	}
