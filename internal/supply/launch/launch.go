@@ -11,7 +11,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/hiddeco/sshsig"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -167,20 +166,18 @@ func VerifyEnvelopeSignature(meta, sigPEM []byte, signersText, namespace string)
 	if err != nil {
 		return err
 	}
-	sig, err := sshsig.Unarmor(sigPEM)
-	if err != nil {
+	err = release.VerifySignature(meta, sigPEM, keys, namespace)
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, release.ErrSignatureDecode):
 		return fmt.Errorf("supply: decode launcher sshsig: %w. Try: pass an ASCII-armored SSH signature file (.sig)", err)
+	case errors.Is(err, release.ErrNamespaceMismatch):
+		return fmt.Errorf("supply: launcher %w. Try: sign the envelope with ssh-keygen -Y sign -n %s", err, namespace)
+	case errors.Is(err, release.ErrUnsupportedHash):
+		return fmt.Errorf("supply: launcher %w. Try: sign the envelope with sha512 or sha256", err)
+	default:
+		return errors.New("supply: launcher envelope signature did not match any trusted release key. Try: re-download the release files or check the allowed-signers file")
 	}
-	if sig.Namespace != namespace {
-		return fmt.Errorf("supply: launcher signature namespace %q does not match %q. Try: sign the envelope with ssh-keygen -Y sign -n %s", sig.Namespace, namespace, namespace)
-	}
-	if sig.HashAlgorithm != sshsig.HashSHA512 && sig.HashAlgorithm != sshsig.HashSHA256 {
-		return fmt.Errorf("supply: unsupported launcher signature hash %q. Try: sign the envelope with sha512 or sha256", sig.HashAlgorithm)
-	}
-	for _, pub := range keys {
-		if err := sshsig.Verify(bytes.NewReader(meta), sig, pub, sig.HashAlgorithm, namespace); err == nil {
-			return nil
-		}
-	}
-	return errors.New("supply: launcher envelope signature did not match any trusted release key. Try: re-download the release files or check the allowed-signers file")
 }

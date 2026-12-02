@@ -136,6 +136,84 @@ func TestVerifyChecksumsPureGoAndCancellation(t *testing.T) {
 	}
 }
 
+func TestParseSignersOptionsNamespaceExclusionsAndHints(t *testing.T) {
+	k1, line1 := makeTestKey(t)
+	pub := strings.TrimPrefix(line1, `release namespaces="file" `)
+	sums := []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  helpers_1.0.0.tar.gz\n")
+	sig1 := signPayload(t, k1, sums, "file")
+
+	// OpenSSH negated namespace patterns must reject "file".
+	for _, opt := range []string{
+		`namespaces="file,!file"`,
+		`namespaces="*,!file"`,
+		`namespaces="!file,*"`,
+		`namespaces="!other"`,
+	} {
+		line := "release " + opt + " " + pub
+		if err := VerifyChecksums(context.Background(), sums, sig1, line); err == nil {
+			t.Errorf("VerifyChecksums accepted excluded namespace pattern %s", opt)
+		}
+	}
+
+	// OpenSSH wildcard patterns without matching exclusion must accept "file".
+	for _, opt := range []string{
+		`namespaces="f*"`,
+		`namespaces="f?le"`,
+		`namespaces="!other,*"`,
+	} {
+		line := "release " + opt + " " + pub
+		if err := VerifyChecksums(context.Background(), sums, sig1, line); err != nil {
+			t.Errorf("VerifyChecksums rejected valid wildcard %s: %v", opt, err)
+		}
+	}
+
+	// Unsupported OpenSSH options before or after namespaces must be rejected (fail closed).
+	for _, badLine := range []string{
+		`release valid-before="20200101",namespaces="other" ` + pub,
+		`release cert-authority ` + pub,
+		`release namespaces="file",valid-before="20200101" ` + pub,
+		`release namespaces="file" cert-authority ` + pub,
+		`release namespaces=file ` + pub,
+		`release namespaces=file,cert-authority ` + pub,
+		`release namespaces="" ` + pub,
+		`release namespaces="file," ` + pub,
+		`release namespaces="!" ` + pub,
+	} {
+		if err := VerifyChecksums(context.Background(), sums, sig1, badLine); err == nil {
+			t.Errorf("VerifyChecksums accepted unsupported signer options %q", badLine)
+		}
+		if _, err := ParseSigners(badLine); err == nil {
+			t.Errorf("ParseSigners accepted unsupported signer options %q", badLine)
+		}
+	}
+
+	// Empty and malformed inputs return errors with capitalised, punctuated Try: hints.
+	for _, bad := range []string{
+		"",
+		"# comment only",
+		"notrelease " + pub,
+		`release namespaces="file" ssh-ed25519`,
+		`release namespaces="file" ssh-ed25519 not-base64!!!`,
+	} {
+		_, err := ParseSigners(bad)
+		if err == nil {
+			t.Errorf("ParseSigners(%q) succeeded, want error", bad)
+			continue
+		}
+		_, hint, ok := strings.Cut(err.Error(), "Try: ")
+		if !ok || hint == "" || hint[0] < 'A' || hint[0] > 'Z' || !strings.HasSuffix(hint, ".") {
+			t.Errorf("ParseSigners(%q) hint = %q, want capitalised sentence ending with '.'", bad, err.Error())
+		}
+	}
+
+	if err := VerifyChecksums(context.Background(), nil, sig1, line1); err == nil {
+		t.Error("VerifyChecksums accepted empty sums")
+	}
+	if err := VerifyChecksums(context.Background(), sums, nil, line1); err == nil {
+		t.Error("VerifyChecksums accepted empty sig")
+	}
+}
+
 func TestVerifyChecksumsInteropsWithSSHKeygen(t *testing.T) {
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("ssh-keygen not installed")
@@ -171,9 +249,12 @@ func TestVerifyChecksumsInteropsWithSSHKeygen(t *testing.T) {
 
 func TestChecksumOfAndParseSigners(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	sums := []byte(strings.ToUpper(sha) + "  *archive.tar.gz\nbad  other.tar.gz\n")
+	sums := []byte(strings.ToUpper(sha) + "  *archive.tar.gz\n" + sha + "  *\nbad  other.tar.gz\n")
 	if got := ChecksumOf(sums, "archive.tar.gz"); got != sha {
 		t.Fatalf("ChecksumOf = %q, want %q", got, sha)
+	}
+	if got := ChecksumOf(sums, ""); got != "" {
+		t.Fatalf("ChecksumOf(empty name) = %q, want empty", got)
 	}
 	if got := ChecksumOf(sums, "other.tar.gz"); got != "" {
 		t.Fatalf("ChecksumOf(invalid hex) = %q, want empty", got)
