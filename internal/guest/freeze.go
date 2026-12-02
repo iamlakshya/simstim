@@ -31,15 +31,20 @@ type fsFreezer struct {
 	handle          any
 	timer           *time.Timer
 	gen             uint64
+	freezing        bool
+	freezeDone      chan struct{}
 	thawing         bool
 	thawDone        chan struct{}
 	autoThawRetries int
 	lastAutoThawErr error
 }
 
-func (f *fsFreezer) waitThawingLocked() {
-	for f.thawing {
+func (f *fsFreezer) waitTransitionLocked() {
+	for f.freezing || f.thawing {
 		wait := f.thawDone
+		if f.freezing {
+			wait = f.freezeDone
+		}
 		f.mu.Unlock()
 		<-wait
 		f.mu.Lock()
@@ -82,7 +87,7 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 	dur := time.Duration(maxMS) * time.Millisecond
 
 	f.mu.Lock()
-	f.waitThawingLocked()
+	f.waitTransitionLocked()
 	if f.frozen {
 		if f.timer != nil {
 			f.timer.Stop()
@@ -104,34 +109,31 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 		}
 	}
 	path := f.mountPath
-	f.mu.Unlock()
-
 	if path == "" {
+		f.mu.Unlock()
 		return nil, &proto.Error{
 			Code:    "freeze_failed",
 			Message: "this sandbox has no freezable session disk mount",
 			Hint:    "Use cgroup freeze on process and gVisor sandboxes.",
 		}
 	}
+	f.freezing = true
+	freezeDone := make(chan struct{})
+	f.freezeDone = freezeDone
+	f.mu.Unlock()
+
 	handle, err := f.freezeFn(path)
+
+	f.mu.Lock()
+	f.freezing = false
+	close(freezeDone)
+	f.freezeDone = nil
 	if err != nil {
+		f.mu.Unlock()
 		return nil, &proto.Error{
 			Code:    "freeze_failed",
 			Message: fmt.Sprintf("freeze session disk %s: %v", path, err),
 			Hint:    "Retry the fork once disk I/O settles.",
-		}
-	}
-
-	f.mu.Lock()
-	f.waitThawingLocked()
-	// Handle a concurrent thaw/freeze race cleanly.
-	if f.frozen {
-		f.mu.Unlock()
-		_ = f.thawFn(handle)
-		return nil, &proto.Error{
-			Code:    "freeze_failed",
-			Message: "concurrent freeze already active",
-			Hint:    "Retry the fork in a moment.",
 		}
 	}
 	f.frozen = true
@@ -163,7 +165,7 @@ func (f *fsFreezer) thawNow() error {
 		return nil
 	}
 	f.mu.Lock()
-	f.waitThawingLocked()
+	f.waitTransitionLocked()
 	if !f.frozen {
 		f.mu.Unlock()
 		return nil
@@ -187,7 +189,13 @@ func (f *fsFreezer) thawNow() error {
 	f.thawDone = nil
 	if err != nil {
 		// Retain frozen ownership and handle so subsequent thaw calls retry
-		// FITHAW instead of falsely reporting success.
+		// FITHAW instead of falsely reporting success, and rearm the auto-thaw
+		// watchdog so writes cannot stay frozen forever if no caller retries.
+		f.lastAutoThawErr = err
+		f.autoThawRetries = 0
+		f.gen++
+		nextGen := f.gen
+		f.timer = time.AfterFunc(autoThawRetryDelay, func() { f.autoThaw(nextGen) })
 		f.mu.Unlock()
 		return err
 	}
@@ -201,7 +209,7 @@ func (f *fsFreezer) thawNow() error {
 
 func (f *fsFreezer) autoThaw(gen uint64) {
 	f.mu.Lock()
-	if f.thawing || !f.frozen || f.gen != gen {
+	if f.freezing || f.thawing || !f.frozen || f.gen != gen {
 		f.mu.Unlock()
 		return
 	}

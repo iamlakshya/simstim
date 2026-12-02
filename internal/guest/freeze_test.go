@@ -477,3 +477,110 @@ func TestGuestFreezeAutoThawRetriesAndRetainsHandleOnFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestGuestFreezeConcurrentThawWaitsForInFlightFreeze(t *testing.T) {
+	inFreeze := make(chan struct{})
+	releaseFreeze := make(chan struct{})
+	var thaws atomic.Int32
+	f := newFSFreezer(RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS: func(string) (any, error) {
+			close(inFreeze)
+			<-releaseFreeze
+			return "h-race", nil
+		},
+		ThawFS: func(handle any) error {
+			if handle != "h-race" {
+				t.Errorf("thaw handle = %v, want h-race", handle)
+			}
+			thaws.Add(1)
+			return nil
+		},
+	})
+
+	freezeDone := make(chan *proto.Error, 1)
+	go func() {
+		_, perr := f.freeze(5000, false)
+		freezeDone <- perr
+	}()
+
+	<-inFreeze
+	thawDone := make(chan error, 1)
+	go func() {
+		thawDone <- f.thawNow()
+	}()
+
+	select {
+	case err := <-thawDone:
+		t.Fatalf("thawNow returned early (%v) while freeze was still in flight", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	close(releaseFreeze)
+	if perr := <-freezeDone; perr != nil {
+		t.Fatalf("freeze failed: %+v", perr)
+	}
+	select {
+	case err := <-thawDone:
+		if err != nil {
+			t.Fatalf("thawNow failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("thawNow did not complete after freeze finished")
+	}
+	if thaws.Load() != 1 {
+		t.Fatalf("thaws = %d, want 1", thaws.Load())
+	}
+	// Must now be thawed (second thaw is a no-op).
+	if err := f.thawNow(); err != nil {
+		t.Fatalf("second thawNow: %v", err)
+	}
+	if thaws.Load() != 1 {
+		t.Fatalf("thaws after second thaw = %d, want 1", thaws.Load())
+	}
+}
+
+func TestGuestFreezeFailedExplicitThawRearmsWatchdog(t *testing.T) {
+	oldDelay := autoThawRetryDelay
+	autoThawRetryDelay = 20 * time.Millisecond
+	t.Cleanup(func() { autoThawRetryDelay = oldDelay })
+
+	var calls atomic.Int32
+	recovered := make(chan struct{}, 1)
+	f := newFSFreezer(RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS:     func(string) (any, error) { return "h-rearm", nil },
+		ThawFS: func(handle any) error {
+			if handle != "h-rearm" {
+				t.Errorf("thaw handle = %v, want h-rearm", handle)
+			}
+			if calls.Add(1) == 1 {
+				return errors.New("transient FITHAW error")
+			}
+			recovered <- struct{}{}
+			return nil
+		},
+	})
+
+	if _, perr := f.freeze(5000, false); perr != nil {
+		t.Fatalf("freeze failed: %+v", perr)
+	}
+	if err := f.thawNow(); err == nil {
+		t.Fatal("expected first thawNow to fail")
+	}
+	select {
+	case <-recovered:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("rearmed watchdog did not recover after failed explicit thaw (calls=%d)", calls.Load())
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("thaw calls = %d, want 2", calls.Load())
+	}
+	// Verify filesystem is now thawed.
+	if err := f.thawNow(); err != nil {
+		t.Fatalf("thawNow after recovery: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("thaw calls after idempotent thawNow = %d, want 2", calls.Load())
+	}
+}

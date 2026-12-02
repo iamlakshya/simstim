@@ -52,7 +52,7 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 		acceptOp error
 	)
 	err = rc.Read(func(fd uintptr) bool {
-		nfd, remote, acceptOp = unix.Accept4(int(fd), unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC)
+		nfd, remote, acceptOp = accept4NoEINTR(int(fd))
 		return !errors.Is(acceptOp, unix.EAGAIN) && !errors.Is(acceptOp, unix.EWOULDBLOCK)
 	})
 	if err != nil {
@@ -70,6 +70,19 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 		local:  vsockAddr{cid: unix.VMADDR_CID_ANY, port: l.port},
 		remote: vsockAddr{cid: peerCID, port: peerPort},
 	}, nil
+}
+
+func accept4NoEINTR(fd int) (int, unix.Sockaddr, error) {
+	return accept4NoEINTRWith(fd, unix.Accept4)
+}
+
+func accept4NoEINTRWith(fd int, fn func(int, int) (int, unix.Sockaddr, error)) (int, unix.Sockaddr, error) {
+	for {
+		nfd, remote, err := fn(fd, unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC)
+		if !errors.Is(err, unix.EINTR) {
+			return nfd, remote, err
+		}
+	}
 }
 
 func (l *vsockListener) Close() error {

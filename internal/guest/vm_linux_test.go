@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -186,5 +187,48 @@ func TestConfigureGuestCgroupsEnablesPidsMax(t *testing.T) {
 	defer closeFD()
 	if fd >= 0 {
 		t.Fatalf("openAgentCgroupFD(tempdir) = %d, want -1", fd)
+	}
+}
+
+func TestAccept4NoEINTRRetries(t *testing.T) {
+	calls := 0
+	nfd, remote, err := accept4NoEINTRWith(7, func(fd, flags int) (int, unix.Sockaddr, error) {
+		calls++
+		if fd != 7 || flags != unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC {
+			t.Fatalf("unexpected args (%d, %d)", fd, flags)
+		}
+		if calls < 3 {
+			return -1, nil, unix.EINTR
+		}
+		return 42, &unix.SockaddrVM{CID: 2, Port: 1024}, nil
+	})
+	if err != nil || nfd != 42 || calls != 3 {
+		t.Fatalf("accept4NoEINTRWith = (%d, %v, %v) after %d calls, want (42, vm, nil) after 3", nfd, remote, err, calls)
+	}
+
+	calls = 0
+	_, _, err = accept4NoEINTRWith(7, func(int, int) (int, unix.Sockaddr, error) {
+		calls++
+		return -1, nil, unix.EAGAIN
+	})
+	if !errors.Is(err, unix.EAGAIN) || calls != 1 {
+		t.Fatalf("EAGAIN returned (%v) after %d calls, want EAGAIN after 1", err, calls)
+	}
+}
+
+func TestSetupMicroVMCgroupsFailsClosedWithUserRoot(t *testing.T) {
+	orig := configureGuestCgroupsFn
+	t.Cleanup(func() { configureGuestCgroupsFn = orig })
+
+	injected := errors.New("cgroup2 unavailable")
+	configureGuestCgroupsFn = func(string, string, int) (string, error) {
+		return "", injected
+	}
+
+	if _, err := setupMicroVMCgroups(true); !errors.Is(err, injected) {
+		t.Fatalf("setupMicroVMCgroups(hasUserRoot=true) = %v, want %v", err, injected)
+	}
+	if dir, err := setupMicroVMCgroups(false); err != nil || dir != "" {
+		t.Fatalf("setupMicroVMCgroups(hasUserRoot=false) = (%q, %v), want (\"\", nil)", dir, err)
 	}
 }

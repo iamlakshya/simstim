@@ -112,7 +112,11 @@ func runMicroVMInit(cfg vmBootConfig) error {
 		return err
 	}
 
-	runDir, agentCgroupDir, dockerMgr := startMicroVMRuntime(cfg, dockerGID)
+	runDir, agentCgroupDir, dockerMgr, err := startMicroVMRuntime(cfg, mstate, dockerGID)
+	if err != nil {
+		shutdownMicroVM(mstate.shutdownCfg(dockerMgr, cfg.PowerOffReboot))
+		return err
+	}
 	ln, err := listenVsock(vmVsockPort)
 	if err != nil {
 		vmLog("listen vsock %d failed: %v", vmVsockPort, err)
@@ -162,11 +166,23 @@ func prepareMicroVMUserRoot(cfg vmBootConfig, mstate vmMountState) (int, error) 
 	return dockerGID, nil
 }
 
-func startMicroVMRuntime(cfg vmBootConfig, dockerGID int) (runDir, agentCgroupDir string, dockerMgr *dockerManager) {
-	var cgErr error
-	agentCgroupDir, cgErr = configureGuestCgroups(defaultGuestCgroupRoot, "/proc/meminfo", os.Getpid())
+var configureGuestCgroupsFn = configureGuestCgroups
+
+func setupMicroVMCgroups(hasUserRoot bool) (string, error) {
+	agentCgroupDir, cgErr := configureGuestCgroupsFn(defaultGuestCgroupRoot, "/proc/meminfo", os.Getpid())
 	if cgErr != nil {
 		vmLog("configure guest cgroups failed: %v", cgErr)
+		if hasUserRoot {
+			return "", fmt.Errorf("configure guest cgroups: %w", cgErr)
+		}
+	}
+	return agentCgroupDir, nil
+}
+
+func startMicroVMRuntime(cfg vmBootConfig, mstate vmMountState, dockerGID int) (runDir, agentCgroupDir string, dockerMgr *dockerManager, err error) {
+	agentCgroupDir, err = setupMicroVMCgroups(mstate.hasUserRoot)
+	if err != nil {
+		return "", "", nil, err
 	}
 
 	runDir = filepath.Join("/run", brand.Name)
@@ -185,7 +201,7 @@ func startMicroVMRuntime(cfg vmBootConfig, dockerGID int) (runDir, agentCgroupDi
 			dockerMgr = dm
 		}
 	}
-	return runDir, agentCgroupDir, dockerMgr
+	return runDir, agentCgroupDir, dockerMgr, nil
 }
 
 func startMicroVMPowerWatchers() (<-chan struct{}, func()) {
