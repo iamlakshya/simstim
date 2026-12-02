@@ -177,12 +177,12 @@ func TestResolveEffectiveClassifierForHostRespectsHostLocksAndSetOverrides(t *te
 		t.Fatalf("conflicting --set against [lock] = %v, want policy_locked", err)
 	}
 
-	// 4. normalizeNetworkPush deduplicates case-insensitively across repo path case.
+	// 4. normalizeNetworkPush canonicalises and deduplicates repo path case.
 	gotPush, err := normalizeNetworkPush([]string{"github.com/Acme/App", "https://GITHUB.COM/acme/app.git", "github.com/Acme/Other"})
 	if err != nil {
 		t.Fatalf("normalizeNetworkPush: %v", err)
 	}
-	if len(gotPush) != 2 || gotPush[0] != "github.com/Acme/App" || gotPush[1] != "github.com/Acme/Other" {
-		t.Fatalf("normalizeNetworkPush = %v, want 2 case-insensitively deduplicated entries", gotPush)
+	if len(gotPush) != 2 || gotPush[0] != "github.com/acme/app" || gotPush[1] != "github.com/acme/other" {
+		t.Fatalf("normalizeNetworkPush = %v, want 2 canonical lowercase deduplicated entries", gotPush)
 	}
 }

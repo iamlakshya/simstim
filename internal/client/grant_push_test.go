@@ -17,7 +17,7 @@ func TestParsePushTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePushTarget: %v", err)
 	}
-	if got.Host != "github.com" || got.Path != "Acme/App" || got.Canonical != "github.com/Acme/App" {
+	if got.Host != "github.com" || got.Path != "acme/app" || got.Canonical != "github.com/acme/app" {
 		t.Fatalf("unexpected target: %+v", got)
 	}
 

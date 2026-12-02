@@ -1,7 +1,6 @@
 package host
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -86,11 +85,8 @@ func TestWalledSettingsPushAndModelToolsPolicyTOMLRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkWalledSettings(push+model_tools): %v", err)
 	}
-	if len(ws.push) != 1 || ws.push[0] != "github.com/Acme/App" {
-		// NormalizePushRepo lowercases host while preserving repo path case (or check case-insensitive)
-		if len(ws.push) != 2 && !strings.EqualFold(ws.push[0], "github.com/acme/app") {
-			t.Fatalf("ws.push = %v", ws.push)
-		}
+	if len(ws.push) != 1 || ws.push[0] != "github.com/acme/app" {
+		t.Fatalf("ws.push = %v, want [github.com/acme/app]", ws.push)
 	}
 	rawTOML := buildSessionPolicyTOML("balanced", ws)
 	cfg, err := egress.ParsePolicy([]byte(rawTOML))

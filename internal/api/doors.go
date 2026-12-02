@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -87,14 +88,31 @@ const (
 	DoorDevice Door = "device"  // reserved
 )
 
+var validDoors = []string{
+	string(DoorNet),
+	string(DoorPush),
+	string(DoorMount),
+	string(DoorSecret),
+	string(DoorSSHKey),
+	string(DoorPort),
+	string(DoorPaste),
+	string(DoorDevice),
+}
+
+// ValidDoors returns a defensive copy of every policy door word in stable
+// display order.
+func ValidDoors() []string {
+	return slices.Clone(validDoors)
+}
+
+// IsValidDoor reports whether door is one of the known policy door words.
+func IsValidDoor(door string) bool {
+	return slices.Contains(validDoors, door)
+}
+
 // ValidDoor reports whether d names a known isolation door.
 func ValidDoor(d Door) bool {
-	switch d {
-	case DoorNet, DoorPush, DoorMount, DoorSecret, DoorPort, DoorPaste, DoorSSHKey, DoorDevice:
-		return true
-	default:
-		return false
-	}
+	return IsValidDoor(string(d))
 }
 
 // NormalizePushRepo parses and canonicalises a git repository target for the
@@ -131,7 +149,7 @@ func NormalizePushRepo(raw string) (host, repoPath, canonical string, err error)
 	if strings.Contains(host, "*") || strings.Contains(host, "..") {
 		return "", "", "", fmt.Errorf("invalid host %q in push target %q. Try: pass an exact forge host such as github.com/owner/repo", host, raw)
 	}
-	p := strings.Trim(u.Path, "/")
+	p := strings.ToLower(strings.Trim(u.Path, "/"))
 	p = strings.TrimSuffix(p, ".git")
 	p = strings.TrimSuffix(p, "/")
 	segs := strings.Split(p, "/")
