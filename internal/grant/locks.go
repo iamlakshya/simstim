@@ -222,13 +222,9 @@ func applyClassifierLockScalar(dst *api.LayerClassifier, key, val string) bool {
 	}
 }
 
-func findBlockingLock(locks []api.Rule, candidateTarget string) (api.Rule, bool, error) {
+func findBlockingLock(locks []api.Rule, cand NetRule) (api.Rule, bool, error) {
 	if len(locks) == 0 {
 		return api.Rule{}, false, nil
-	}
-	cand, err := ParseNetRule(candidateTarget, false)
-	if err != nil {
-		return api.Rule{}, false, fmt.Errorf("invalid allow rule %q: %w", candidateTarget, err)
 	}
 	for _, r := range locks {
 		if r.Door != string(api.DoorNet) {

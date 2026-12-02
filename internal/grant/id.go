@@ -3,10 +3,12 @@
 package grant
 
 import (
+	"cmp"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -117,32 +119,173 @@ func NormalizeLayerRules(layer api.Layer) []api.Rule {
 	return dedupAndSortRules(raw)
 }
 
+type ruleIdentityKey struct {
+	layer     api.LayerKind
+	layerName string
+	action    string
+	door      string
+	target    string
+	mode      string
+	locked    bool
+}
+
+func ruleKey(r api.Rule) ruleIdentityKey {
+	return ruleIdentityKey{
+		layer:     r.Layer,
+		layerName: r.LayerName,
+		action:    r.Action,
+		door:      r.Door,
+		target:    r.Target,
+		mode:      r.Mode,
+		locked:    r.Locked,
+	}
+}
+
 func dedupAndSortRules(in []api.Rule) []api.Rule {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]int, len(in))
+	seen := make(map[ruleIdentityKey]int, len(in))
 	out := make([]api.Rule, 0, len(in))
 	for _, r := range in {
 		nr := FillRuleID(r)
-		// Key by deterministic ID plus lifetime flags so a live --once or --for
-		// rule keeps its lifetime metadata when replacing a duplicate.
-		if idx, ok := seen[nr.ID]; ok {
-			if nr.Once || nr.ExpiresAt != nil || nr.Locked || len(nr.Tools) > 0 {
-				out[idx] = nr
-			}
+		if len(nr.Tools) > 0 {
+			nr.Tools = slices.Clone(nr.Tools)
+		}
+		if nr.ExpiresAt != nil {
+			exp := *nr.ExpiresAt
+			nr.ExpiresAt = &exp
+		}
+		key := ruleKey(nr)
+		if idx, ok := seen[key]; ok {
+			out[idx] = mergeDuplicateRule(out[idx], nr)
 			continue
 		}
-		seen[nr.ID] = len(out)
+		seen[key] = len(out)
 		out = append(out, nr)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ID != out[j].ID {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Target < out[j].Target
-	})
+	sortRulesDeterministic(out)
+	if disambiguateRuleIDs(out) {
+		sortRulesDeterministic(out)
+	}
 	return out
+}
+
+func mergeDuplicateRule(prev, next api.Rule) api.Rule {
+	merged := prev
+	for _, tool := range next.Tools {
+		if !slices.Contains(merged.Tools, tool) {
+			merged.Tools = append(merged.Tools, tool)
+		}
+	}
+	prevPerm := !prev.Once && prev.ExpiresAt == nil
+	nextPerm := !next.Once && next.ExpiresAt == nil
+	switch {
+	case prevPerm || nextPerm:
+		merged.Once = false
+		merged.ExpiresAt = nil
+		if nextPerm && !prevPerm && next.Source != "" {
+			merged.Source = next.Source
+		}
+	case prev.ExpiresAt != nil && next.ExpiresAt != nil:
+		merged.Once = false
+		if next.ExpiresAt.After(*prev.ExpiresAt) {
+			exp := *next.ExpiresAt
+			merged.ExpiresAt = &exp
+			if next.Source != "" {
+				merged.Source = next.Source
+			}
+		}
+	case next.ExpiresAt != nil:
+		merged.Once = false
+		exp := *next.ExpiresAt
+		merged.ExpiresAt = &exp
+		if next.Source != "" {
+			merged.Source = next.Source
+		}
+	case prev.ExpiresAt != nil:
+		merged.Once = false
+	default:
+		merged.Once = true
+	}
+	if merged.Source == "" && next.Source != "" {
+		merged.Source = next.Source
+	}
+	return merged
+}
+
+func sortRulesDeterministic(out []api.Rule) {
+	slices.SortFunc(out, func(a, b api.Rule) int {
+		if c := cmp.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Layer, b.Layer); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.LayerName, b.LayerName); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Action, b.Action); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Door, b.Door); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Target, b.Target); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Mode, b.Mode); c != 0 {
+			return c
+		}
+		if a.Locked != b.Locked {
+			if a.Locked {
+				return 1
+			}
+			return -1
+		}
+		return 0
+	})
+}
+
+func fullRuleBase32(r api.Rule) string {
+	sum := sha256.Sum256([]byte(
+		string(r.Layer) + "\n" + r.LayerName + "\n" + r.Action + "\n" + r.Door + "\n" + r.Target + "\n" + r.Mode,
+	))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
+}
+
+// disambiguateRuleIDs detects distinct rules that share a truncated 30-bit rule
+// ID and extends only the colliding IDs from their full SHA-256 base32 hash
+// until every rule ID in out is unique.
+func disambiguateRuleIDs(out []api.Rule) bool {
+	if len(out) < 2 {
+		return false
+	}
+	counts := make(map[string]int, len(out))
+	for _, r := range out {
+		counts[r.ID]++
+	}
+	changed := false
+	for length := 7; length <= 52; length++ {
+		hasCollision := false
+		for i := range out {
+			if counts[out[i].ID] < 2 {
+				continue
+			}
+			hasCollision = true
+			enc := fullRuleBase32(out[i])
+			out[i].ID = "g" + enc[:min(length, len(enc))]
+			changed = true
+		}
+		if !hasCollision {
+			break
+		}
+		clear(counts)
+		for _, r := range out {
+			counts[r.ID]++
+		}
+	}
+	return changed
 }
 
 // LayersHash returns the hex SHA-256 of the config layers (all, host, repo,

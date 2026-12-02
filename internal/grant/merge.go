@@ -175,7 +175,11 @@ func appendMergedRule(locks []api.Rule, r api.Rule, origin string, now time.Time
 			}
 		}
 		if r.Action == "allow" {
-			lockRule, blocked, err := findBlockingLock(locks, r.Target)
+			cand, err := ParseNetRule(r.Target, false)
+			if err != nil {
+				return fmt.Errorf("invalid allow rule %q in %s: %w", r.Target, origin, err)
+			}
+			lockRule, blocked, err := findBlockingLock(locks, cand)
 			if err != nil {
 				return err
 			}
