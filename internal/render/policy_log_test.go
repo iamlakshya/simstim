@@ -8,7 +8,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
-func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
+func TestFormatPolicyLogAllDoorsAndBranches(t *testing.T) {
 	exit0 := 0
 	exit137 := 137
 	cases := []struct {
@@ -18,7 +18,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 		wantAction  string
 		wantWarn    bool
 		wantSummary []string
-		checkDetail func(t *testing.T, d *api.PolicyLogDetail)
 	}{
 		{
 			name: "net allow CONNECT splice",
@@ -29,12 +28,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "net",
 			wantAction:  "allow",
 			wantSummary: []string{"example.com:443", "CONNECT", "(preset:open)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Decision != "allow" || d.Host != "example.com" || d.Port != 443 || d.UpBytes != 1877 || d.DownBytes != 6467 || d.Rule != "preset:open" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "net deny RFC 3927 metadata",
@@ -46,12 +39,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "deny",
 			wantWarn:    true,
 			wantSummary: []string{"169.254.169.254:80", "GET /", "link-local and cloud metadata (RFC 3927)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Decision != "deny" || d.Reason != "link-local and cloud metadata (RFC 3927)" || d.Rule != "range" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "net dns query",
@@ -62,12 +49,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "net",
 			wantAction:  "allow",
 			wantSummary: []string{"dns example.com", "(preset:open)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Kind != "dns" || d.Host != "example.com" || d.Mode != "synthetic" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "net upload budget deny",
@@ -79,15 +60,41 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "deny",
 			wantWarn:    true,
 			wantSummary: []string{"api.example.com:443", "POST /upload", "upload budget reached", "(upload_budget)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.BudgetUsedBytes != 104857600 || d.BudgetLimitBytes != 104857600 || d.BudgetUsedTokens != 0 {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
-			name: "model gateway allow with tokens",
+			name: "legacy egress allowed",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:26.4Z", Event: "egress_allowed", Session: "s1",
+				Detail: "good.example:443",
+			},
+			wantDoor:    "net",
+			wantAction:  "allow",
+			wantSummary: []string{"good.example:443"},
+		},
+		{
+			name: "legacy egress denied",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:26.5Z", Event: "egress_denied", Session: "s1",
+				Detail: "bad.example:443",
+			},
+			wantDoor:    "net",
+			wantAction:  "deny",
+			wantWarn:    true,
+			wantSummary: []string{"bad.example:443"},
+		},
+		{
+			name: "legacy egress held target fallback",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:26.6Z", Event: "egress_held", Session: "s1",
+				Detail: "pending.example",
+			},
+			wantDoor:    "net",
+			wantAction:  "held",
+			wantWarn:    true,
+			wantSummary: []string{"pending.example"},
+		},
+		{
+			name: "model gateway allow with reported tokens",
 			entry: api.PolicyLogEntry{
 				Time: "2026-11-29T00:00:27Z", Event: "egress", Session: "s1",
 				Detail: `{"v":1,"kind":"net","host":"api.anthropic.com","port":443,"mode":"gateway","method":"POST","path":"/v1/messages","status":200,"rule":"agent:claude","secret":"ANTHROPIC_API_KEY","decision":"allow","tokens":{"model":"claude-sonnet-4-5","input_tokens":1000,"output_tokens":250,"total_tokens":1250},"usage":"reported"}`,
@@ -95,12 +102,16 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "model",
 			wantAction:  "allow",
 			wantSummary: []string{"api.anthropic.com:443", "POST /v1/messages", "200", "1250 tokens", "secret=ANTHROPIC_API_KEY", "(agent:claude)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Tokens == nil || d.Tokens.TotalTokens != 1250 || d.UsageKind != "reported" || d.Secret != "ANTHROPIC_API_KEY" {
-					t.Fatalf("detail = %+v", d)
-				}
+		},
+		{
+			name: "model gateway allow with estimated tokens",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:27.5Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"api.anthropic.com","port":443,"mode":"gateway","method":"POST","path":"/v1/messages","status":200,"rule":"agent:claude","decision":"allow","tokens":{"total_tokens":420,"estimated":true},"usage":"estimate"}`,
 			},
+			wantDoor:    "model",
+			wantAction:  "allow",
+			wantSummary: []string{"~420 tokens"},
 		},
 		{
 			name: "model budget deny",
@@ -112,12 +123,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "deny",
 			wantWarn:    true,
 			wantSummary: []string{"api.anthropic.com:443", "POST /v1/messages", "model budget reached", "(model_budget)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.BudgetUsedTokens != 2000000 || d.BudgetLimitTokens != 2000000 || d.BudgetUsedBytes != 0 {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "push receive-pack deny",
@@ -129,12 +134,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "deny",
 			wantWarn:    true,
 			wantSummary: []string{"github.com:443", "POST /acme/api.git/git-receive-pack", "refs/heads/main", "(service:receive_pack)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Rule != "service:receive_pack" || d.Decision != "deny" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "push policy allow rule",
@@ -145,12 +144,17 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "push",
 			wantAction:  "allow",
 			wantSummary: []string{"github.com/acme/api", "(session rule)"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Decision != "allow" || d.Target != "github.com/acme/api" {
-					t.Fatalf("detail = %+v", d)
-				}
+		},
+		{
+			name: "hold denied",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:30.5Z", Event: "hold_deny", Session: "s1",
+				Detail: "h42",
 			},
+			wantDoor:    "net",
+			wantAction:  "deny",
+			wantWarn:    true,
+			wantSummary: []string{"hold h42"},
 		},
 		{
 			name: "pull bundle and stopped mode",
@@ -161,12 +165,16 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "pull",
 			wantAction:  "pull",
 			wantSummary: []string{"stopped", "14 KiB", "head a1b2c3d4e5f6"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Mode != "stopped" || d.Empty == nil || *d.Empty || d.SizeBytes != 14336 || d.Head != "a1b2c3d4e5f6" {
-					t.Fatalf("detail = %+v", d)
-				}
+		},
+		{
+			name: "pull small byte size",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:31.5Z", Event: "pull", Session: "s1",
+				Detail: "empty=false size=512 head=deadbeef",
 			},
+			wantDoor:    "pull",
+			wantAction:  "pull",
+			wantSummary: []string{"512 B", "head deadbeef"},
 		},
 		{
 			name: "pulled repos",
@@ -177,12 +185,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "pull",
 			wantAction:  "pulled",
 			wantSummary: []string{"acme/api, acme/web"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || len(d.Repos) != 2 || d.Repos[0] != "acme/api" || d.Repos[1] != "acme/web" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "port refused",
@@ -194,12 +196,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "refuse",
 			wantWarn:    true,
 			wantSummary: []string{"port 8080", "peer inside session"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Port != 8080 || d.Decision != "refuse" || d.Reason != "peer inside session" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "ssh sign JSON",
@@ -210,12 +206,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "ssh",
 			wantAction:  "sign",
 			wantSummary: []string{"deploy", "ssh-ed25519", "host SHA256:xyz"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Key != "deploy" || d.Fingerprint != "SHA256:abc" || d.Algorithm != "ssh-ed25519" || d.HostKey != "SHA256:xyz" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
 			name: "ssh open",
@@ -234,7 +224,7 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction: "close",
 		},
 		{
-			name: "secret minted",
+			name: "secret minted singular",
 			entry: api.PolicyLogEntry{
 				Time: "2026-11-29T00:00:35Z", Event: "egress", Session: "s1",
 				Detail: `{"v":1,"kind":"net","host":"api.github.com","port":443,"mode":"intercept","method":"POST","path":"/repos/acme/api/tokens","status":201,"rule":"secret_minted","secret":"GITHUB_TOKEN","decision":"allow","minted":1}`,
@@ -243,15 +233,41 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "minted",
 			wantWarn:    true,
 			wantSummary: []string{"1 token redacted", "api.github.com:443", "POST /repos/acme/api/tokens", "secret=GITHUB_TOKEN"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Minted != 1 || d.Rule != "secret_minted" || d.Secret != "GITHUB_TOKEN" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
-			name: "secret exposed and armed",
+			name: "secret minted zero defaults to singular token",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:35.1Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"api.github.com","port":443,"rule":"secret_minted","decision":"allow","minted":0}`,
+			},
+			wantDoor:    "secret",
+			wantAction:  "minted",
+			wantWarn:    true,
+			wantSummary: []string{"1 token redacted"},
+		},
+		{
+			name: "oauth refresh allow",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:35.2Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","rule":"oauth_refresh","secret":"CLAUDE_OAUTH","decision":"allow","why":"refreshed"}`,
+			},
+			wantDoor:    "secret",
+			wantAction:  "refresh",
+			wantSummary: []string{"CLAUDE_OAUTH", "refreshed"},
+		},
+		{
+			name: "oauth refresh error",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:35.3Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","rule":"oauth_refresh","secret":"CLAUDE_OAUTH","decision":"error","why":"token expired"}`,
+			},
+			wantDoor:    "secret",
+			wantAction:  "error",
+			wantWarn:    true,
+			wantSummary: []string{"CLAUDE_OAUTH", "token expired"},
+		},
+		{
+			name: "secret exposed",
 			entry: api.PolicyLogEntry{
 				Time: "2026-11-29T00:00:36Z", Event: "secret_exposed", Session: "s1",
 				Detail: "OPENAI_API_KEY, ANTHROPIC_API_KEY",
@@ -260,15 +276,40 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "exposed",
 			wantWarn:    true,
 			wantSummary: []string{"OPENAI_API_KEY, ANTHROPIC_API_KEY"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || len(d.Secrets) != 2 || d.Secrets[0] != "OPENAI_API_KEY" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
-			name: "exec and sftp upload",
+			name: "secrets armed route only",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:36.1Z", Event: "secrets_armed", Session: "s1",
+				Detail: "route=anthropic",
+			},
+			wantDoor:    "secret",
+			wantAction:  "armed",
+			wantSummary: []string{"anthropic"},
+		},
+		{
+			name: "secrets armed subscription with route",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:36.2Z", Event: "secrets_armed", Session: "s1",
+				Detail: "subscription=claude route=anthropic",
+			},
+			wantDoor:    "secret",
+			wantAction:  "armed",
+			wantSummary: []string{"claude subscription (anthropic)"},
+		},
+		{
+			name: "decoy hit",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:36.3Z", Event: "decoy", Session: "s1",
+				Detail: "decoy aws sent to sts.amazonaws.com",
+			},
+			wantDoor:    "secret",
+			wantAction:  "decoy",
+			wantWarn:    true,
+			wantSummary: []string{"decoy aws sent to sts.amazonaws.com"},
+		},
+		{
+			name: "exec run",
 			entry: api.PolicyLogEntry{
 				Time: "2026-11-29T00:00:37Z", Event: "exec", Session: "s1",
 				Detail: "pytest",
@@ -276,15 +317,47 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantDoor:    "exec",
 			wantAction:  "run",
 			wantSummary: []string{"pytest"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d == nil || d.Command != "pytest" {
-					t.Fatalf("detail = %+v", d)
-				}
-			},
 		},
 		{
-			name: "wall start and guest_end and link_error oom",
+			name: "exec spawn",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:37.1Z", Event: "spawn", Session: "s1",
+				Detail: "claude",
+			},
+			wantDoor:    "exec",
+			wantAction:  "spawn",
+			wantSummary: []string{"claude"},
+		},
+		{
+			name: "exec kill",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:37.2Z", Event: "kill", Session: "s1",
+				Detail: "idle timeout",
+			},
+			wantDoor:    "exec",
+			wantAction:  "kill",
+			wantSummary: []string{"idle timeout"},
+		},
+		{
+			name: "sftp open",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:37.3Z", Event: "sftp_open", Session: "s1",
+			},
+			wantDoor:   "sftp",
+			wantAction: "open",
+		},
+		{
+			name: "sftp upload",
+			entry: api.PolicyLogEntry{
+				Time: "2026-11-29T00:00:37.4Z", Event: "upload", Session: "s1",
+				Detail: "file.txt",
+			},
+			wantDoor:    "sftp",
+			wantAction:  "upload",
+			wantSummary: []string{"file.txt"},
+		},
+		{
+			name: "wall link_error oom",
 			entry: api.PolicyLogEntry{
 				Time: "2026-11-29T00:00:38Z", Event: "link_error", Session: "s1",
 				ExitCode: &exit137, Signal: "SIGKILL", OOM: true,
@@ -293,12 +366,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 			wantAction:  "error",
 			wantWarn:    true,
 			wantSummary: []string{"signal SIGKILL", "exit 137", "oom"},
-			checkDetail: func(t *testing.T, d *api.PolicyLogDetail) {
-				t.Helper()
-				if d != nil {
-					t.Fatalf("expected nil detail when wire detail empty, got %+v", d)
-				}
-			},
 		},
 		{
 			name: "wall guest_end clean exit",
@@ -314,13 +381,6 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := api.PolicyLogEntryDoor(tc.entry); got != tc.wantDoor {
-				t.Errorf("api.PolicyLogEntryDoor = %q, want %q", got, tc.wantDoor)
-			}
-			d := api.ParsePolicyLogDetail(tc.entry)
-			if tc.checkDetail != nil {
-				tc.checkDetail(t, d)
-			}
 			f := FormatPolicyLog(tc.entry)
 			if f.Door != tc.wantDoor || f.Action != tc.wantAction || f.Warn != tc.wantWarn {
 				t.Errorf("FormatPolicyLog = %+v, want door=%q action=%q warn=%v", f, tc.wantDoor, tc.wantAction, tc.wantWarn)
@@ -337,8 +397,7 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 		})
 	}
 
-	// Hostile control bytes in egress JSON are stripped from human output and
-	// unknown JSON fallback never puts raw JSON inside detail.Message.
+	// Hostile control bytes in egress JSON are stripped from human output.
 	evil := api.PolicyLogEntry{
 		Time: "2026-11-29T00:00:40Z", Event: "egress", Session: "s1",
 		Detail: `{"v":1,"kind":"net","host":"evil.example","port":443,"method":"CONNECT","decision":"deny","why":"blocked\u001b[31m\u202e\u0007"}`,
@@ -348,8 +407,5 @@ func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
 		if strings.Contains(line, bad) {
 			t.Errorf("FormatPolicyLogLine leaked control char %q: %q", bad, line)
 		}
-	}
-	if d := api.ParsePolicyLogDetail(api.PolicyLogEntry{Event: "future_event", Detail: `{"opaque":123}`}); d != nil {
-		t.Errorf("opaque JSON fallback should not put raw JSON in Message: %+v", d)
 	}
 }

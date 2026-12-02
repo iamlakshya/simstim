@@ -14,12 +14,12 @@ func FormatMemoryUsage(current, maxBytes int64) string {
 	if current <= 0 {
 		return ""
 	}
-	cur := formatBinarySize(current)
+	cur := FormatBytes(current)
 	if maxBytes <= 0 {
 		return cur
 	}
-	lim := formatBinarySize(maxBytes)
-	for _, unit := range []string{" GiB", " MiB", " KiB"} {
+	lim := FormatBytes(maxBytes)
+	for _, unit := range []string{" GiB", " MiB", " KiB", " B"} {
 		if strings.HasSuffix(cur, unit) && strings.HasSuffix(lim, unit) {
 			return strings.TrimSuffix(cur, unit) + " of " + lim
 		}
@@ -27,15 +27,23 @@ func FormatMemoryUsage(current, maxBytes int64) string {
 	return cur + " of " + lim
 }
 
-func formatBinarySize(b int64) string {
-	const mib, gib = 1 << 20, 1 << 30
+// FormatBytes formats a byte count in binary units (B, KiB, MiB, GiB) for
+// display across the CLI, policy log and launcher. Negative values are clamped
+// to 0 B.
+func FormatBytes(b int64) string {
+	const kib, mib, gib = 1 << 10, 1 << 20, 1 << 30
+	if b < 0 {
+		b = 0
+	}
 	switch {
 	case b >= gib:
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(b)/gib), ".0") + " GiB"
 	case b >= mib:
 		return fmt.Sprintf("%d MiB", b>>20)
-	default:
+	case b >= kib:
 		return fmt.Sprintf("%d KiB", b>>10)
+	default:
+		return fmt.Sprintf("%d B", b)
 	}
 }
 

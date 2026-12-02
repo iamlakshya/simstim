@@ -28,7 +28,7 @@ func formatPullLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted {
 		case d.Empty != nil && *d.Empty:
 			parts = append(parts, "empty")
 		case d.SizeBytes > 0:
-			parts = append(parts, formatPolicyLogBytes(d.SizeBytes))
+			parts = append(parts, FormatBytes(d.SizeBytes))
 		}
 		if d.Head != "" {
 			parts = append(parts, "head "+cleanLogVal(d.Head))
@@ -123,6 +123,8 @@ func formatSecretLog(door, ev string, d *api.PolicyLogDetail) PolicyLogFormatted
 			summary = "1 gateway route"
 		case d.Routes > 1:
 			summary = fmt.Sprintf("%d gateway routes", d.Routes)
+		case d.Route != "":
+			summary = cleanLogVal(d.Route)
 		case d.Message != "":
 			summary = cleanLogVal(d.Message)
 		}
@@ -253,18 +255,4 @@ func appendWallDetailParts(parts []string, ev string, d *api.PolicyLogDetail) []
 
 func cleanLogVal(s string) string {
 	return api.CleanText(strings.TrimSpace(s), policyLogCleanMax)
-}
-
-func formatPolicyLogBytes(b int64) string {
-	const kib, mib, gib = 1 << 10, 1 << 20, 1 << 30
-	switch {
-	case b >= gib:
-		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(b)/gib), ".0") + " GiB"
-	case b >= mib:
-		return fmt.Sprintf("%d MiB", b>>20)
-	case b >= kib:
-		return fmt.Sprintf("%d KiB", b>>10)
-	default:
-		return fmt.Sprintf("%d B", b)
-	}
 }

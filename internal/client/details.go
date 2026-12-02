@@ -7,6 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 const detailsDot = " · "
@@ -70,8 +71,8 @@ func BuildHostDetails(h Host, info *HostInfo, sessionCount int) HostDetails {
 		distro,
 		arch,
 		pluralCount(clean.CPUs, "CPU", "CPUs"),
-		formatBinarySize(clean.MemTotal),
-		formatBinarySize(clean.DiskFree) + " free",
+		render.FormatBytes(clean.MemTotal),
+		render.FormatBytes(clean.DiskFree) + " free",
 	} {
 		if s != "" && !strings.HasPrefix(s, "0 ") {
 			d.SystemParts = append(d.SystemParts, s)
@@ -91,7 +92,7 @@ func BuildHostDetails(h Host, info *HostInfo, sessionCount int) HostDetails {
 		sort.Strings(names)
 		d.Agents = names
 	}
-	d.Limits = formatBinarySize(clean.MemoryMax) + " for sessions" + detailsDot + pluralCount(sessionCount, "session", "sessions")
+	d.Limits = render.FormatBytes(clean.MemoryMax) + " for sessions" + detailsDot + pluralCount(sessionCount, "session", "sessions")
 	if clean.Drain != nil && clean.Drain.Draining {
 		d.Draining = api.CleanText(clean.Drain.Reason, 200)
 	}
@@ -104,16 +105,4 @@ func pluralCount(n int, one, many string) string {
 		return fmt.Sprintf("%d %s", n, one)
 	}
 	return fmt.Sprintf("%d %s", n, many)
-}
-
-func formatBinarySize(b int64) string {
-	const mib, gib = 1 << 20, 1 << 30
-	switch {
-	case b >= gib:
-		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(b)/gib), ".0") + " GiB"
-	case b >= mib:
-		return fmt.Sprintf("%d MiB", b/mib)
-	default:
-		return fmt.Sprintf("%d KiB", b>>10)
-	}
 }

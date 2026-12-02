@@ -22,6 +22,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 type noColorModel interface {
@@ -381,7 +382,7 @@ func (m *Model) onAttachDone(msg attachDoneMsg) tea.Cmd {
 	if r.Reconnects > 0 {
 		text := fmt.Sprintf("Reconnected to %s.", msg.host)
 		if r.Missed > 0 {
-			text = fmt.Sprintf("Reconnected to %s (missed %s, replayed).", msg.host, fmtSize(r.Missed))
+			text = fmt.Sprintf("Reconnected to %s (missed %s, replayed).", msg.host, render.FormatBytes(r.Missed))
 		}
 		cmds = append(cmds, m.toast(toastInfo, text))
 	}

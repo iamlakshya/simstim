@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 func (w *wizard) view(m *Model) string {
@@ -201,7 +202,7 @@ func (w *wizard) readyView(m *Model, cw int) []string {
 	}
 	field := func(k, v string) string { return "  " + sFaint.Render(fit(k, 8)) + trunc(v, cw-10) }
 	sys := []string{}
-	for _, s := range []string{i.Distro, i.Arch, plural(i.CPUs, "CPU", "CPUs"), fmtSize(i.MemTotal)} {
+	for _, s := range []string{i.Distro, i.Arch, plural(i.CPUs, "CPU", "CPUs"), render.FormatBytes(i.MemTotal)} {
 		if s != "" && !strings.HasPrefix(s, "0 ") {
 			sys = append(sys, s)
 		}
@@ -216,7 +217,7 @@ func (w *wizard) readyView(m *Model, cw int) []string {
 		"",
 		field("Agents", strings.Join(names, dot)),
 		field("System", strings.Join(sys, dot)),
-		field("Limits", fmtSize(i.MemoryMax)+" for sessions"),
+		field("Limits", render.FormatBytes(i.MemoryMax)+" for sessions"),
 	)
 	if w.host.WallFloor != "" {
 		body = append(body, field("Floor", w.host.WallFloor))

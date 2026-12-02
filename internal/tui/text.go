@@ -176,31 +176,16 @@ func fmtLatency(d time.Duration) string {
 	}
 }
 
-// fmtSize is a size in binary units: 310 MiB, 6.1 GiB.
-func fmtSize(b int64) string {
-	const mib, gib = 1 << 20, 1 << 30
-	switch {
-	case b >= gib:
-		return trimZero(fmt.Sprintf("%.1f", float64(b)/gib)) + " GiB"
-	case b >= mib:
-		return fmt.Sprintf("%d MiB", b/mib)
-	default:
-		return fmt.Sprintf("%d KiB", b>>10)
-	}
-}
-
 // fmtMemory is the memory line of a session: "6.1 of 8 GiB".
 func fmtMemory(cur, limit int64) string {
 	if cur > 0 {
 		return render.FormatMemoryUsage(cur, limit)
 	}
 	if limit > 0 {
-		return "limit " + fmtSize(limit)
+		return "limit " + render.FormatBytes(limit)
 	}
 	return ""
 }
-
-func trimZero(s string) string { return strings.TrimSuffix(s, ".0") }
 
 // fuzzy reports whether every letter of q appears in s in order, and scores
 // the match: runs of letters and word starts count more, as do short strings.

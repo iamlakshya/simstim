@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 // Ended sessions (docs/contributing/ux-spec.md 2.4). A session's holder
@@ -102,7 +103,7 @@ func endWhy(s client.Session) string {
 	}
 	switch {
 	case client.CapStopped(s) && s.MemoryMax > 0:
-		return "stopped at its memory cap of " + fmtSize(s.MemoryMax)
+		return "stopped at its memory cap of " + render.FormatBytes(s.MemoryMax)
 	case client.CapStopped(s):
 		return "stopped at its memory cap"
 	case s.Signal != "" && s.ExitCode != nil && *s.ExitCode > 128:

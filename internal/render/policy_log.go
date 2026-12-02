@@ -196,11 +196,12 @@ func appendEgressOutcome(parts []string, action string, d *api.PolicyLogDetail) 
 }
 
 func formatSecretMintedLog(door string, d *api.PolicyLogDetail) PolicyLogFormatted {
+	n := max(d.Minted, 1)
 	noun := "tokens"
-	if d.Minted == 1 {
+	if n == 1 {
 		noun = "token"
 	}
-	parts := []string{fmt.Sprintf("%d %s redacted", max(d.Minted, 1), noun)}
+	parts := []string{fmt.Sprintf("%d %s redacted", n, noun)}
 	if target := formatEgressTarget(d); target != "" {
 		parts = append(parts, target)
 	}

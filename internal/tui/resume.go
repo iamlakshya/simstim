@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 // The resume of a session whose agent has ended (docs/contributing/ux-spec.md
@@ -77,7 +78,7 @@ func (m *Model) resumeOrWakeSelected(waking bool) tea.Cmd {
 	} else if client.CapStopped(*s) && s.MemoryMax > 0 {
 		// The cap that stopped the agent applies again, unless the command
 		// line gives another.
-		text = fmt.Sprintf("Resuming %s on %s, with its cap of %s…", s.Name, h.name(), fmtSize(s.MemoryMax))
+		text = fmt.Sprintf("Resuming %s on %s, with its cap of %s…", s.Name, h.name(), render.FormatBytes(s.MemoryMax))
 	}
 	return tea.Batch(warnCmd, m.toast(toastInfo, text), resume)
 }

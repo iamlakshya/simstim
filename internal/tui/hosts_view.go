@@ -7,6 +7,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 // Hosts.
@@ -159,7 +160,7 @@ func (m *Model) hostSummary(h *hostConn, w int) []seg {
 		}
 	}
 	if h.info != nil && h.info.DiskFree > 0 {
-		room := fmtSize(h.info.DiskFree) + " free"
+		room := render.FormatBytes(h.info.DiskFree) + " free"
 		if used+cells(dot+room) <= w {
 			out = append(out, seg{dot, sFaint}, seg{room, sFaint})
 		}
@@ -177,7 +178,7 @@ func hostRoomSeg(h *hostConn) (seg, bool) {
 	if h.facts.Room <= 0 {
 		return seg{"full", sWarning}, true
 	}
-	return seg{fmtSize(h.facts.Room) + " room", sFaint}, true
+	return seg{render.FormatBytes(h.facts.Room) + " room", sFaint}, true
 }
 
 // hostWallNow returns the strongest usable wall level reported by h's live

@@ -61,6 +61,31 @@ func TestFormatSessionLogLineCleansHostileBytes(t *testing.T) {
 	}
 }
 
+func TestFormatBytes(t *testing.T) {
+	const kib, mib, gib = int64(1 << 10), int64(1 << 20), int64(1 << 30)
+	for _, tc := range []struct {
+		in   int64
+		want string
+	}{
+		{-100, "0 B"},
+		{0, "0 B"},
+		{1, "1 B"},
+		{512, "512 B"},
+		{1023, "1023 B"},
+		{kib, "1 KiB"},
+		{14 * kib, "14 KiB"},
+		{mib, "1 MiB"},
+		{612 * mib, "612 MiB"},
+		{gib, "1 GiB"},
+		{2254857830, "2.1 GiB"},
+		{8 * gib, "8 GiB"},
+	} {
+		if got := FormatBytes(tc.in); got != tc.want {
+			t.Errorf("FormatBytes(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestFormatMemoryUsageAndCPUPercent(t *testing.T) {
 	const mib, gib = int64(1 << 20), int64(1 << 30)
 	for _, tc := range []struct {
@@ -75,6 +100,9 @@ func TestFormatMemoryUsageAndCPUPercent(t *testing.T) {
 		{942 * mib, 3113851290, "942 MiB of 2.9 GiB"},
 		{250 * mib, 512 * mib, "250 of 512 MiB"},
 		{512 << 10, 0, "512 KiB"},
+		{512, 0, "512 B"},
+		{512, 1024, "512 B of 1 KiB"},
+		{512, 768, "512 of 768 B"},
 	} {
 		if got := FormatMemoryUsage(tc.cur, tc.max); got != tc.want {
 			t.Errorf("FormatMemoryUsage(%d, %d) = %q, want %q", tc.cur, tc.max, got, tc.want)
