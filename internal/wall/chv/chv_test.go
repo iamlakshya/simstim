@@ -15,9 +15,11 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 )
 
 func TestMemoryMathSpec2010(t *testing.T) {
@@ -41,11 +43,11 @@ func TestMemoryMathSpec2010(t *testing.T) {
 	}
 	for _, tc := range cases {
 		guestBytes := tc.guestMiB << 20
-		if got := microvm.Reserve(guestBytes); got != tc.reserveMiB<<20 {
-			t.Errorf("Reserve(%d MiB) = %d MiB, want %d MiB", tc.guestMiB, got>>20, tc.reserveMiB)
+		if got := sandbox.MicroVMReserve(guestBytes); got != tc.reserveMiB<<20 {
+			t.Errorf("MicroVMReserve(%d MiB) = %d MiB, want %d MiB", tc.guestMiB, got>>20, tc.reserveMiB)
 		}
-		if got := microvm.UnitMemoryMax(guestBytes); got != tc.unitMiB<<20 {
-			t.Errorf("UnitMemoryMax(%d MiB) = %d MiB, want %d MiB", tc.guestMiB, got>>20, tc.unitMiB)
+		if got := sandbox.MicroVMUnitMemoryMax(guestBytes); got != tc.unitMiB<<20 {
+			t.Errorf("MicroVMUnitMemoryMax(%d MiB) = %d MiB, want %d MiB", tc.guestMiB, got>>20, tc.unitMiB)
 		}
 		gotMiB, err := microvm.GuestMemoryMiB(guestBytes)
 		if err != nil || gotMiB != tc.guestMiB {
@@ -233,11 +235,11 @@ func TestBuildToolsImageDeterministic(t *testing.T) {
 
 	out1 := filepath.Join(dir, "tools1.erofs")
 	out2 := filepath.Join(dir, "tools2.erofs")
-	rec1, err := microvm.BuildToolsImage(context.Background(), fakeInit, out1, microvm.ToolsBuildOptions{MkfsErofs: mkfs})
+	rec1, err := vminstall.BuildToolsImage(context.Background(), fakeInit, out1, vminstall.ToolsBuildOptions{MkfsErofs: mkfs})
 	if err != nil {
 		t.Fatalf("BuildToolsImage 1: %v", err)
 	}
-	rec2, err := microvm.BuildToolsImage(context.Background(), fakeInit, out2, microvm.ToolsBuildOptions{MkfsErofs: mkfs})
+	rec2, err := vminstall.BuildToolsImage(context.Background(), fakeInit, out2, vminstall.ToolsBuildOptions{MkfsErofs: mkfs})
 	if err != nil {
 		t.Fatalf("BuildToolsImage 2: %v", err)
 	}

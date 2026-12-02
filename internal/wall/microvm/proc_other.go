@@ -17,7 +17,8 @@ func SetProcessGroup(cmd *exec.Cmd) {
 	}
 }
 
-func configureManagedCmd(cmd *exec.Cmd) {
+// ConfigureManagedCmd applies a finite WaitDelay on non-Unix platforms.
+func ConfigureManagedCmd(cmd *exec.Cmd) {
 	if cmd != nil && cmd.WaitDelay == 0 {
 		cmd.WaitDelay = 250 * time.Millisecond
 	}

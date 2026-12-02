@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/sandbox"
-	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -57,7 +56,7 @@ func sandboxDeclaredMemory(m *Manifest) int64 {
 				mem = mib << 20
 			}
 		}
-		return microvm.UnitMemoryMax(mem)
+		return sandbox.MicroVMUnitMemoryMax(mem)
 	}
 	if mem < 0 {
 		return 0
@@ -331,7 +330,7 @@ func sandboxAdmissionMemory(m *Manifest, need *api.Need) int64 {
 	if need != nil && need.Memory > 0 {
 		needMem := need.Memory
 		if isMicroVM(m) {
-			needMem = microvm.UnitMemoryMax(needMem)
+			needMem = sandbox.MicroVMUnitMemoryMax(needMem)
 		}
 		if needMem > needed {
 			needed = needMem

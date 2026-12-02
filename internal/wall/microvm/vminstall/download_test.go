@@ -1,4 +1,4 @@
-package microvm
+package vminstall
 
 import (
 	"bytes"
@@ -158,7 +158,6 @@ func TestCopyFileAtomicEnforcesCapAndPreRenameDigestAndLocksKernelInstall(t *tes
 		t.Fatal(err)
 	}
 
-	// Oversized source rejected before writing dst.
 	dstTooBig := filepath.Join(dir, "too-big.bin")
 	if err := copyFileAtomicBounded(src, dstTooBig, 0o444, 4, ""); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("copyFileAtomicBounded(cap=4) = %v, want cap error", err)
@@ -167,7 +166,6 @@ func TestCopyFileAtomicEnforcesCapAndPreRenameDigestAndLocksKernelInstall(t *tes
 		t.Fatalf("dstTooBig unexpectedly created: %v", err)
 	}
 
-	// Digest mismatch rejected before rename.
 	dstBadSHA := filepath.Join(dir, "bad-sha.bin")
 	if err := copyFileAtomicBounded(src, dstBadSHA, 0o444, 1024, strings.Repeat("0", 64)); err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("copyFileAtomicBounded(bad SHA) = %v, want SHA-256 error", err)
@@ -176,7 +174,6 @@ func TestCopyFileAtomicEnforcesCapAndPreRenameDigestAndLocksKernelInstall(t *tes
 		t.Fatalf("dstBadSHA unexpectedly published despite bad SHA: %v", err)
 	}
 
-	// Valid read-only copy installs with mode 0444.
 	dstOK := filepath.Join(dir, "ok.bin")
 	if err := CopyFileAtomic(src, dstOK, 0o444); err != nil {
 		t.Fatalf("CopyFileAtomic: %v", err)
@@ -186,7 +183,6 @@ func TestCopyFileAtomicEnforcesCapAndPreRenameDigestAndLocksKernelInstall(t *tes
 		t.Fatalf("dstOK mode = (%v, %v), want 0444", fi, err)
 	}
 
-	// EnsurePinnedKernel honours the destination lock.
 	lockedDst := filepath.Join(dir, "vmlinux")
 	unlock, err := wall.LockFile(context.Background(), lockedDst+".lock", true)
 	if err != nil {

@@ -17,7 +17,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply"
-	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -192,12 +192,12 @@ func runBuildTools(ctx context.Context, args []string) error {
 	}
 
 	outPath := filepath.Join(*outDir, supply.ToolsAssetName(*arch))
-	opts := microvm.ToolsBuildOptions{Epoch: epoch, MkfsErofs: *mkfsErofs}
+	opts := vminstall.ToolsBuildOptions{Epoch: epoch, MkfsErofs: *mkfsErofs}
 	if *vt != "" {
 		opts.ShadowVT = *vt
 		opts.VTName = brand.VTBinary
 	}
-	rec, err := microvm.BuildToolsImage(ctx, *helper, outPath, opts)
+	rec, err := vminstall.BuildToolsImage(ctx, *helper, outPath, opts)
 	if err != nil {
 		return err
 	}

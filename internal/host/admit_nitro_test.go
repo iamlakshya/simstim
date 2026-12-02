@@ -10,9 +10,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
-	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
@@ -152,7 +152,7 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 			t.Errorf("pool memory message = %q", pe.Message)
 		}
 		var data api.NoRoomData
-		if err := json.Unmarshal(pe.Data, &data); err != nil || !data.MicroVM || data.Needed != microvm.UnitMemoryMax(1<<30) {
+		if err := json.Unmarshal(pe.Data, &data); err != nil || !data.MicroVM || data.Needed != sandbox.MicroVMUnitMemoryMax(1<<30) {
 			t.Errorf("pool memory NoRoomData = %+v (err=%v)", data, err)
 		}
 	})
@@ -211,7 +211,7 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 
 	t.Run("sandboxDeclaredMemory rounds Nitro odd MiB up to 2 MiB step", func(t *testing.T) {
 		m := makeNitroManifest("nitstep1", "odd", 2, 65<<20, false)
-		if got, want := sandboxDeclaredMemory(m), microvm.UnitMemoryMax(66<<20); got != want {
+		if got, want := sandboxDeclaredMemory(m), sandbox.MicroVMUnitMemoryMax(66<<20); got != want {
 			t.Fatalf("sandboxDeclaredMemory(65 MiB nitro) = %d, want %d", got, want)
 		}
 		// Confirm countsTowardAdmission timestamp handling stays clean.

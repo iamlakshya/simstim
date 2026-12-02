@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply/semver"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -100,13 +101,13 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 		return RuntimePaths{}, fmt.Errorf("create firecracker runtime directory: %w", err)
 	}
 	if hc == nil {
-		hc = microvm.DefaultHTTPClient()
+		hc = vminstall.DefaultHTTPClient()
 	}
 	rp := RuntimePathsIn(dir)
 	if err := ensurePinnedFirecracker(ctx, hc, rp.VMM, pins.VMM); err != nil {
 		return RuntimePaths{}, err
 	}
-	if err := microvm.EnsureSharedKataKernel(ctx, rp.Kernel, arch, hc); err != nil {
+	if err := vminstall.EnsureSharedKataKernel(ctx, rp.Kernel, arch, hc); err != nil {
 		return RuntimePaths{}, err
 	}
 	return rp, nil
@@ -114,13 +115,13 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 
 func ensurePinnedFirecracker(ctx context.Context, hc *http.Client, dst string, pin ArchiveBinaryPin) error {
 	if microvm.VerifyFileSHA256(dst, pin.SHA256) == nil {
-		return microvm.EnableFSVerityIgnoreUnsupported(dst, 0o555)
+		return vminstall.EnableFSVerityIgnoreUnsupported(dst, 0o555)
 	}
-	archiveTmp, err := microvm.DownloadVerified(ctx, hc, filepath.Dir(dst), pin.URL, pin.ArchiveSize, 64<<20, pin.ArchiveSHA256)
+	archiveTmp, err := vminstall.DownloadVerified(ctx, hc, filepath.Dir(dst), pin.URL, pin.ArchiveSize, 64<<20, pin.ArchiveSHA256)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(archiveTmp)
 
-	return microvm.ExtractVerifiedTarInstall(ctx, archiveTmp, "tar.gz", pin.ArchiveMember, dst, pin.Size, pin.SHA256, 0o555)
+	return vminstall.ExtractVerifiedTarInstall(ctx, archiveTmp, "tar.gz", pin.ArchiveMember, dst, pin.Size, pin.SHA256, 0o555)
 }

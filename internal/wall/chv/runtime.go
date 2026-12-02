@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 )
 
 // RuntimeBundle holds the resolved VMM, ch-remote, guest kernel and verified
@@ -58,7 +59,7 @@ func ResolveRuntimeBundleForHelper(ctx context.Context, preferredLabel, helperBi
 	if err != nil {
 		return RuntimeBundle{}, err
 	}
-	rec, err := microvm.EnsureToolsImageForHelper(ctx, helperBin, microvm.ToolsBuildOptions{
+	rec, err := vminstall.EnsureToolsImageForHelper(ctx, helperBin, vminstall.ToolsBuildOptions{
 		AllowExt4Fallback: true,
 	})
 	if err != nil {

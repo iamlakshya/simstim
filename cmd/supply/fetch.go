@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply"
-	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 )
 
 const maxSupplyDownloadBytes = 256 << 20 // 256 MiB cap for archives and source tarballs
@@ -247,7 +247,7 @@ func ensureVerifiedArchiveMember(ctx context.Context, hc *http.Client, pin suppl
 }
 
 func downloadVerifiedToTemp(ctx context.Context, hc *http.Client, dir string, pin supply.AssetPin) (string, error) {
-	tmpPath, err := microvm.DownloadVerified(ctx, hc, dir, pin.URL, pin.Size, maxSupplyDownloadBytes, pin.SHA256)
+	tmpPath, err := vminstall.DownloadVerified(ctx, hc, dir, pin.URL, pin.Size, maxSupplyDownloadBytes, pin.SHA256)
 	if err != nil {
 		return "", fmt.Errorf("supply: %w", err)
 	}

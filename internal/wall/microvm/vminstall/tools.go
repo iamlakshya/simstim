@@ -1,10 +1,8 @@
-package microvm
+package vminstall
 
 import (
 	"archive/tar"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +17,9 @@ import (
 	"github.com/Microsoft/hcsshim/ext4/tar2ext4"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 const maxToolsExt4Bytes = 256 << 20 // 256 MiB ceiling for fallback ext4 tools image
@@ -29,30 +27,6 @@ const maxToolsExt4Bytes = 256 << 20 // 256 MiB ceiling for fallback ext4 tools i
 // beforeBuildToolsHook is called right before BuildToolsImage inside
 // EnsureToolsImage; nil in production, set in concurrency tests.
 var beforeBuildToolsHook func(outPath string)
-
-// ToolsRecord describes a built dm-verity tools image (spec 20.1).
-type ToolsRecord struct {
-	Path           string `json:"path"`
-	SHA256         string `json:"sha256"`
-	Size           int64  `json:"size"`
-	RootHash       string `json:"root_hash"`
-	Salt           string `json:"salt"`
-	DataBlocks     uint64 `json:"data_blocks"`
-	FSType         string `json:"fs_type,omitempty"`
-	HelperSHA256   string `json:"helper_sha256,omitempty"`
-	ShadowVTSHA256 string `json:"shadow_vt_sha256,omitempty"`
-}
-
-// DiskVerity returns the DiskVerity boot descriptor for r.
-func (r ToolsRecord) DiskVerity() DiskVerity {
-	return DiskVerity{
-		Path:          r.Path,
-		RootHash:      r.RootHash,
-		DataBlocks:    r.DataBlocks,
-		HasSuperblock: false,
-		FSType:        r.FSType,
-	}
-}
 
 // ToolsBuildOptions configures BuildToolsImage and EnsureToolsImageForHelper.
 // Zero fields use defaults.
@@ -66,62 +40,24 @@ type ToolsBuildOptions struct {
 	Epoch             int64  // SOURCE_DATE_EPOCH timestamp for deterministic filesystem metadata
 }
 
-// ToolsImageFileName returns the content-addressed tools image filename for
-// helperSHA (a 64-character SHA-256 hex digest) with default build inputs.
-func ToolsImageFileName(helperSHA string) string {
-	return "tools-" + strings.ToLower(strings.TrimSpace(helperSHA)) + ".erofs"
-}
-
-// ToolsImageFileNameForInputs returns the content-addressed tools image
-// filename keyed on every content-changing build input (helperSHA, optional
-// shadow-vt digest and name, and deterministic epoch) so builds with different
-// inputs never overwrite each other's verified image.
-func ToolsImageFileNameForInputs(helperSHA, vtSHA, vtName string, epoch int64) string {
-	cleanHelper := strings.ToLower(strings.TrimSpace(helperSHA))
-	cleanVT := strings.ToLower(strings.TrimSpace(vtSHA))
-	if cleanVT == "" && epoch == 0 {
-		return "tools-" + cleanHelper + ".erofs"
-	}
-	sum := sha256.Sum256([]byte(cleanVT + "\x00" + vtName + "\x00" + strconv.FormatInt(epoch, 10)))
-	return "tools-" + cleanHelper + "-" + hex.EncodeToString(sum[:8]) + ".erofs"
-}
-
-// ToolsImagePath returns the content-addressed tools image path for helperSHA
-// inside dir (defaulting to paths.ToolsImagesDir() when dir is empty).
-func ToolsImagePath(dir, helperSHA string) string {
-	if dir == "" {
-		dir = paths.ToolsImagesDir()
-	}
-	return filepath.Join(dir, ToolsImageFileName(helperSHA))
-}
-
-// ToolsImagePathForInputs returns the content-addressed tools image path keyed
-// on helperSHA, optional shadow-vt digest and name, and epoch inside dir.
-func ToolsImagePathForInputs(dir, helperSHA, vtSHA, vtName string, epoch int64) string {
-	if dir == "" {
-		dir = paths.ToolsImagesDir()
-	}
-	return filepath.Join(dir, ToolsImageFileNameForInputs(helperSHA, vtSHA, vtName, epoch))
-}
-
 // BuildToolsImage builds a deterministic read-only EROFS (or ext4 fallback via
 // pure-Go hcsshim tar2ext4 when opts.AllowExt4Fallback is true and mkfs.erofs
 // is absent) tools image containing helperBin at /init and the empty mountpoint
 // directories of spec 20.1, pads it to a 4096-byte multiple, and appends a raw
 // SHA-256 dm-verity Merkle tree (no verity superblock, 32-zero-byte salt).
-func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsBuildOptions) (ToolsRecord, error) {
+func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsBuildOptions) (microvm.ToolsRecord, error) {
 	if helperBin == "" {
-		return ToolsRecord{}, errors.New("tools image requires a static Linux helper binary. Try: build ./cmd/host with CGO_ENABLED=0")
+		return microvm.ToolsRecord{}, errors.New("tools image requires a static Linux helper binary. Try: build ./cmd/host with CGO_ENABLED=0")
 	}
-	helperSHA, err := FileSHA256(helperBin)
+	helperSHA, err := microvm.FileSHA256(helperBin)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
+		return microvm.ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
-		vtSHA, err = FileSHA256(opts.ShadowVT)
+		vtSHA, err = microvm.FileSHA256(opts.ShadowVT)
 		if err != nil {
-			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
+			return microvm.ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
 	mkfsBin := opts.MkfsErofs
@@ -132,7 +68,7 @@ func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsB
 		mkfsBin, lookErr = exec.LookPath("mkfs.erofs")
 		if lookErr != nil {
 			if !opts.AllowExt4Fallback {
-				return ToolsRecord{}, errors.New("mkfs.erofs is not installed. Try: install erofs-utils (for example, sudo apt-get install -y erofs-utils)")
+				return microvm.ToolsRecord{}, errors.New("mkfs.erofs is not installed. Try: install erofs-utils (for example, sudo apt-get install -y erofs-utils)")
 			}
 			fsType = "ext4"
 		}
@@ -141,11 +77,11 @@ func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsB
 	cleanOut := filepath.Clean(outPath)
 	dir := filepath.Dir(cleanOut)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return ToolsRecord{}, fmt.Errorf("create microvm tools image folder %s: %w. Try: check permissions and free disk space under %s", dir, err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("create microvm tools image folder %s: %w. Try: check permissions and free disk space under %s", dir, err, dir)
 	}
 	tmp, err := os.CreateTemp(dir, ".tools-*.erofs")
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("create temporary microvm tools image in %s: %w. Try: check permissions and free disk space under %s", dir, err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("create temporary microvm tools image in %s: %w. Try: check permissions and free disk space under %s", dir, err, dir)
 	}
 	tmpPath := tmp.Name()
 	_ = tmp.Close()
@@ -158,33 +94,33 @@ func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsB
 
 	if fsType == "ext4" {
 		if err := buildToolsExt4(ctx, helperBin, opts.ShadowVT, opts.VTName, opts.Epoch, tmpPath); err != nil {
-			return ToolsRecord{}, withToolsTryHint(err, dir)
+			return microvm.ToolsRecord{}, withToolsTryHint(err, dir)
 		}
 	} else {
 		erofsErr := buildToolsEROFS(ctx, mkfsBin, helperBin, opts.ShadowVT, opts.VTName, opts.Epoch, tmpPath)
 		if erofsErr != nil {
 			if !opts.AllowExt4Fallback || explicitMkfs {
-				return ToolsRecord{}, withToolsTryHint(erofsErr, dir)
+				return microvm.ToolsRecord{}, withToolsTryHint(erofsErr, dir)
 			}
 			if ext4Err := buildToolsExt4(ctx, helperBin, opts.ShadowVT, opts.VTName, opts.Epoch, tmpPath); ext4Err != nil {
-				return ToolsRecord{}, fmt.Errorf("build microvm tools image failed (mkfs.erofs: %w; ext4 fallback: %w). Try: install erofs-utils 1.8+ and check free disk space under %s", erofsErr, ext4Err, dir)
+				return microvm.ToolsRecord{}, fmt.Errorf("build microvm tools image failed (mkfs.erofs: %w; ext4 fallback: %w). Try: install erofs-utils 1.8+ and check free disk space under %s", erofsErr, ext4Err, dir)
 			}
 			fsType = "ext4"
 		}
 	}
 	vi, err := supply.AppendRawVerity(tmpPath)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("append dm-verity hash tree to microvm tools image: %w. Try: check free disk space under %s and retry", err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("append dm-verity hash tree to microvm tools image: %w. Try: check free disk space under %s and retry", err, dir)
 	}
 	//nolint:gosec // G302: read-only tools image, mode 0444 per spec 20.1
 	if err := os.Chmod(tmpPath, 0o444); err != nil {
-		return ToolsRecord{}, fmt.Errorf("set permissions on microvm tools image %s: %w. Try: check directory permissions under %s", cleanOut, err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("set permissions on microvm tools image %s: %w. Try: check directory permissions under %s", cleanOut, err, dir)
 	}
 	if err := os.Rename(tmpPath, cleanOut); err != nil {
-		return ToolsRecord{}, fmt.Errorf("install microvm tools image %s: %w. Try: check permissions and free disk space under %s", cleanOut, err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("install microvm tools image %s: %w. Try: check permissions and free disk space under %s", cleanOut, err, dir)
 	}
 	cleanup = false
-	return ToolsRecord{
+	return microvm.ToolsRecord{
 		Path:           cleanOut,
 		SHA256:         vi.SHA256,
 		Size:           vi.Size,
@@ -198,18 +134,18 @@ func BuildToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsB
 }
 
 // EnsureToolsImageForHelper verifies or builds the content-addressed dm-verity
-// tools image keyed by helperBin's SHA-256 under opts.Dir (defaulting to
-// paths.ToolsImagesDir()). When opts.ShadowVT is empty and opts.NoAutoShadowVT
-// is false, a sibling shadow-vt binary next to helperBin is included
-// automatically. Parallel launches for the same helper serialise on a lock so
-// the image is built once.
-func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts ToolsBuildOptions) (ToolsRecord, error) {
+// tools image keyed by every content-changing build input under opts.Dir
+// (defaulting to paths.ToolsImagesDir()). When opts.ShadowVT is empty and
+// opts.NoAutoShadowVT is false, a sibling shadow-vt binary next to helperBin
+// is included automatically. Parallel launches for the same inputs serialise
+// on a lock so the image is built once.
+func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts ToolsBuildOptions) (microvm.ToolsRecord, error) {
 	if helperBin == "" {
-		return ToolsRecord{}, errors.New("microvm tools image requires the running host helper binary path. Try: reinstall the host helper with host upgrade")
+		return microvm.ToolsRecord{}, errors.New("microvm tools image requires the running host helper binary path. Try: reinstall the host helper with host upgrade")
 	}
-	helperSHA, err := FileSHA256(helperBin)
+	helperSHA, err := microvm.FileSHA256(helperBin)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
+		return microvm.ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	if opts.ShadowVT == "" && !opts.NoAutoShadowVT {
 		cand := filepath.Join(filepath.Dir(filepath.Clean(helperBin)), brand.VTBinary)
@@ -225,12 +161,12 @@ func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts Tools
 	}
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
-		vtSHA, err = FileSHA256(opts.ShadowVT)
+		vtSHA, err = microvm.FileSHA256(opts.ShadowVT)
 		if err != nil {
-			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
+			return microvm.ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
-	outPath := ToolsImagePathForInputs(opts.Dir, helperSHA, vtSHA, opts.VTName, opts.Epoch)
+	outPath := microvm.ToolsImagePathForInputs(opts.Dir, helperSHA, vtSHA, opts.VTName, opts.Epoch)
 	return ensureToolsImageWithDigests(ctx, helperBin, helperSHA, vtSHA, outPath, opts)
 }
 
@@ -239,37 +175,36 @@ func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts Tools
 // callers build it once. An existing tools image is reused only when its
 // recorded helper digest, optional shadow-vt digest, file SHA-256 and appended
 // dm-verity Merkle tree all verify cleanly; otherwise it is rebuilt atomically.
-func EnsureToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsBuildOptions) (ToolsRecord, error) {
+func EnsureToolsImage(ctx context.Context, helperBin, outPath string, opts ToolsBuildOptions) (microvm.ToolsRecord, error) {
 	if helperBin == "" {
-		return ToolsRecord{}, errors.New("tools image requires a static Linux helper binary. Try: build ./cmd/host with CGO_ENABLED=0")
+		return microvm.ToolsRecord{}, errors.New("tools image requires a static Linux helper binary. Try: build ./cmd/host with CGO_ENABLED=0")
 	}
-	helperSHA, err := FileSHA256(helperBin)
+	helperSHA, err := microvm.FileSHA256(helperBin)
 	if err != nil {
-		return ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
+		return microvm.ToolsRecord{}, fmt.Errorf("read host helper for microvm tools image: %w. Try: check file permissions or reinstall the host helper with host upgrade", err)
 	}
 	var vtSHA string
 	if opts.ShadowVT != "" && opts.VTName != "" {
-		vtSHA, err = FileSHA256(opts.ShadowVT)
+		vtSHA, err = microvm.FileSHA256(opts.ShadowVT)
 		if err != nil {
-			return ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
+			return microvm.ToolsRecord{}, fmt.Errorf("read shadow terminal for microvm tools image: %w. Try: reinstall the host helper with host upgrade", err)
 		}
 	}
 	return ensureToolsImageWithDigests(ctx, helperBin, helperSHA, vtSHA, outPath, opts)
 }
 
-func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSHA, outPath string, opts ToolsBuildOptions) (ToolsRecord, error) {
+func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSHA, outPath string, opts ToolsBuildOptions) (microvm.ToolsRecord, error) {
 	cleanOut := filepath.Clean(outPath)
 	metaPath := cleanOut + ".json"
 	lockPath := cleanOut + ".lock"
 	dir := filepath.Dir(cleanOut)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return ToolsRecord{}, fmt.Errorf("create microvm tools image folder %s: %w. Try: check permissions and free disk space under %s", dir, err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("create microvm tools image folder %s: %w. Try: check permissions and free disk space under %s", dir, err, dir)
 	}
 
-	// Fast path under shared lock so parallel launches reuse an existing image concurrently.
 	unlockSH, err := wall.LockFile(ctx, lockPath, false)
 	if err != nil {
-		return ToolsRecord{}, err
+		return microvm.ToolsRecord{}, err
 	}
 	if rec, ok := loadVerifiedToolsRecord(cleanOut, metaPath, helperSHA, vtSHA); ok {
 		unlockSH()
@@ -277,11 +212,9 @@ func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSH
 	}
 	unlockSH()
 
-	// Slow path: serialise builds under an exclusive lock and re-check in case
-	// another launch finished building while we waited.
 	unlockEX, err := wall.LockFile(ctx, lockPath, true)
 	if err != nil {
-		return ToolsRecord{}, err
+		return microvm.ToolsRecord{}, err
 	}
 	defer unlockEX()
 
@@ -293,38 +226,38 @@ func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSH
 	}
 	rec, err := BuildToolsImage(ctx, helperBin, cleanOut, opts)
 	if err != nil {
-		return ToolsRecord{}, err
+		return microvm.ToolsRecord{}, err
 	}
 	if err := wall.WriteJSONAtomic(metaPath, rec, 0o600); err != nil {
-		return ToolsRecord{}, fmt.Errorf("write microvm tools image metadata %s: %w. Try: check permissions and free disk space under %s", metaPath, err, dir)
+		return microvm.ToolsRecord{}, fmt.Errorf("write microvm tools image metadata %s: %w. Try: check permissions and free disk space under %s", metaPath, err, dir)
 	}
 	return rec, nil
 }
 
-func loadVerifiedToolsRecord(toolsPath, metaPath, wantHelperSHA, wantVTSHA string) (ToolsRecord, bool) {
-	b, err := readBoundedRegularFile(metaPath, maxRuntimeMetadataBytes)
+func loadVerifiedToolsRecord(toolsPath, metaPath, wantHelperSHA, wantVTSHA string) (microvm.ToolsRecord, bool) {
+	b, err := microvm.ReadBoundedMetadataFile(metaPath)
 	if err != nil {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
-	var rec ToolsRecord
+	var rec microvm.ToolsRecord
 	if json.Unmarshal(b, &rec) != nil {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
 	if rec.RootHash == "" || rec.DataBlocks == 0 || rec.SHA256 == "" || rec.HelperSHA256 == "" {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
 	if !strings.EqualFold(rec.HelperSHA256, wantHelperSHA) {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
 	if !strings.EqualFold(rec.ShadowVTSHA256, wantVTSHA) {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
 	vi, err := supply.VerifyRawVerity(toolsPath, rec.DataBlocks, rec.RootHash)
 	if err != nil {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
 	if !strings.EqualFold(vi.SHA256, rec.SHA256) {
-		return ToolsRecord{}, false
+		return microvm.ToolsRecord{}, false
 	}
 	rec.Path = toolsPath
 	return rec, true
@@ -403,9 +336,9 @@ func buildToolsEROFS(ctx context.Context, mkfsBin, helperBin, vtBin, vtName stri
 		outPath,
 	)
 	cmd.Stdin = pr
-	stderr := NewTailBuffer(MaxVMMStderrBytes)
+	stderr := microvm.NewTailBuffer(microvm.MaxVMMStderrBytes)
 	cmd.Stderr = stderr
-	configureManagedCmd(cmd)
+	microvm.ConfigureManagedCmd(cmd)
 	runErr := cmd.Run()
 	_ = pr.Close()
 	tarErr := <-errCh

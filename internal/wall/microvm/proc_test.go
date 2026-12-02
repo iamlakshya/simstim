@@ -33,8 +33,8 @@ func TestTailBufferNegativeAndZeroLimitsDoNotPanic(t *testing.T) {
 }
 
 func TestVMMProcessKillUsesProcessGuardAndBoundsWaitDelay(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix process group and setsid semantics")
+	if runtime.GOOS != "linux" {
+		t.Skip("linux process group and setsid semantics")
 	}
 	// Spawn a leader that detaches a long-lived child holding stderr open, then sleeps.
 	// SetProcessGroup must configure WaitDelay so Kill does not hang waiting for

@@ -1,4 +1,6 @@
-package microvm
+// Package vminstall downloads verified microvm runtime artefacts and builds
+// dm-verity guest tools images.
+package vminstall
 
 import (
 	"context"
@@ -17,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -56,28 +59,6 @@ func DefaultHTTPClient() *http.Client {
 			return nil
 		},
 	}
-}
-
-// FileSHA256 returns the lowercase hex SHA-256 digest of path via supply.FileDigest.
-func FileSHA256(path string) (string, error) {
-	got, _, err := supply.FileDigest(path)
-	if err != nil {
-		return "", fmt.Errorf("sha-256: %w", err)
-	}
-	return got, nil
-}
-
-// VerifyFileSHA256 verifies that path exists as a regular file and its SHA-256
-// matches wantHex (case-insensitive).
-func VerifyFileSHA256(path, wantHex string) error {
-	got, err := FileSHA256(path)
-	if err != nil {
-		return err
-	}
-	if !strings.EqualFold(got, wantHex) {
-		return fmt.Errorf("%s SHA-256 is %s, want %s. Try: remove the corrupted runtime file and fetch it again", path, got, wantHex)
-	}
-	return nil
 }
 
 // EnableFSVerityIgnoreUnsupported applies mode and enables fs-verity on path,
@@ -181,7 +162,7 @@ func EnsurePinnedKernel(ctx context.Context, hc *http.Client, dst string, pin wa
 }
 
 func ensurePinnedKernelLocked(ctx context.Context, hc *http.Client, cleanDst string, pin wallpins.KernelPin) error {
-	if VerifyFileSHA256(cleanDst, pin.KernelSHA256) == nil {
+	if microvm.VerifyFileSHA256(cleanDst, pin.KernelSHA256) == nil {
 		return EnableFSVerityIgnoreUnsupported(cleanDst, 0o444)
 	}
 	archiveTmp, err := DownloadVerified(ctx, hc, filepath.Dir(cleanDst), pin.Archive.URL, pin.Archive.Size, defaultDownloadMaxBytes, pin.Archive.SHA256)
@@ -216,11 +197,11 @@ func EnsureSharedKataKernel(ctx context.Context, dst, arch string, hc *http.Clie
 	defer unlock()
 
 	wantSHA := pins.Kernel.KernelSHA256
-	if VerifyFileSHA256(cleanDst, wantSHA) == nil {
+	if microvm.VerifyFileSHA256(cleanDst, wantSHA) == nil {
 		return EnableFSVerityIgnoreUnsupported(cleanDst, 0o444)
 	}
 	chvKernel := filepath.Clean(filepath.Join(paths.ArtefactsRuntimeDir(), wallpins.CHVRuntimeLabel, "vmlinux"))
-	if chvKernel != cleanDst && VerifyFileSHA256(chvKernel, wantSHA) == nil {
+	if chvKernel != cleanDst && microvm.VerifyFileSHA256(chvKernel, wantSHA) == nil {
 		if err := copyFileAtomicBounded(chvKernel, cleanDst, 0o444, defaultDownloadMaxBytes, wantSHA); err == nil {
 			return nil
 		}

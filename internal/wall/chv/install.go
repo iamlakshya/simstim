@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 )
 
 // InstallOptions configures InstallRuntime for `wall install microvm`.
@@ -49,9 +50,9 @@ func InstallRuntime(ctx context.Context, opts InstallOptions) (InstallResult, er
 		return InstallResult{}, err
 	}
 	var rp RuntimePaths
-	out, err := microvm.InstallRuntimeBundle(
+	out, err := vminstall.InstallRuntimeBundle(
 		ctx,
-		microvm.RuntimeInstallOptions{
+		vminstall.RuntimeInstallOptions{
 			Dir:        opts.Dir,
 			DefaultDir: DefaultRuntimePaths().Dir,
 			ToolsDir:   opts.ToolsDir,

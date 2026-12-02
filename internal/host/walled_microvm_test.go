@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
@@ -67,7 +68,7 @@ func TestMicroVMUnitMemoryLimitIncludesReserve(t *testing.T) {
 		Limits: Limits{MemoryMax: guestRAM},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
 	}
-	if got, want := unitMemoryLimit(mVM), microvm.UnitMemoryMax(guestRAM); got != want {
+	if got, want := unitMemoryLimit(mVM), sandbox.MicroVMUnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("microvm unitMemoryLimit = %d, want %d", got, want)
 	}
 	mProc := &Manifest{
@@ -387,7 +388,7 @@ func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
 		Limits: Limits{MemoryMax: guestRAM},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: firecracker.DriverName},
 	}
-	if got, want := unitMemoryLimit(mFC), microvm.UnitMemoryMax(guestRAM); got != want {
+	if got, want := unitMemoryLimit(mFC), sandbox.MicroVMUnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("firecracker unitMemoryLimit = %d, want %d", got, want)
 	}
 
@@ -423,7 +424,7 @@ func TestChooseMicroVMDriverAndUnsupportedKernelError(t *testing.T) {
 	if !isMicroVM(mNitro) {
 		t.Fatal("isMicroVM(nitro) = false, want true")
 	}
-	if got, want := unitMemoryLimit(mNitro), microvm.UnitMemoryMax(guestRAM); got != want {
+	if got, want := unitMemoryLimit(mNitro), sandbox.MicroVMUnitMemoryMax(guestRAM); got != want {
 		t.Fatalf("nitro unitMemoryLimit = %d, want %d", got, want)
 	}
 }

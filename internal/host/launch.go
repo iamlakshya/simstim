@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 )
 
 // SystemdUser reports whether a systemd user manager is running for this user.
@@ -64,7 +65,7 @@ func launchSupervisorContext(ctx context.Context, m *Manifest) error {
 			return err
 		}
 		tctx, cancel := context.WithTimeout(ctx, microvm.DefaultBootTimeout)
-		_, err = microvm.EnsureToolsImageForHelper(tctx, exe, microvm.ToolsBuildOptions{AllowExt4Fallback: true})
+		_, err = vminstall.EnsureToolsImageForHelper(tctx, exe, vminstall.ToolsBuildOptions{AllowExt4Fallback: true})
 		cancel()
 		if err != nil {
 			return err

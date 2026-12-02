@@ -1,6 +1,6 @@
-// Package microvm holds shared guest-image, session-disk, dm-verity, vsock,
-// KVM probing, verified launch and VMM process supervision helpers used by
-// microvm wall drivers (Cloud Hypervisor, Firecracker and Nitro) and supply tools.
+// Package microvm provides shared dm-verity boot configuration, KVM probing,
+// vsock dialling, verified descriptor launch, session disk and VMM process
+// helpers for microvm wall drivers.
 package microvm
 
 import (

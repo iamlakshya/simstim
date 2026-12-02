@@ -12,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -88,7 +89,7 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 		return RuntimePaths{}, fmt.Errorf("create runtime directory: %w", err)
 	}
 	if hc == nil {
-		hc = microvm.DefaultHTTPClient()
+		hc = vminstall.DefaultHTTPClient()
 	}
 	rp := RuntimePathsIn(dir)
 	if err := ensurePinnedBinary(ctx, hc, rp.VMM, pins.VMM); err != nil {
@@ -97,7 +98,7 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 	if err := ensurePinnedBinary(ctx, hc, rp.CHRemote, pins.CHRemote); err != nil {
 		return RuntimePaths{}, err
 	}
-	if err := microvm.EnsurePinnedKernel(ctx, hc, rp.Kernel, pins.Kernel); err != nil {
+	if err := vminstall.EnsurePinnedKernel(ctx, hc, rp.Kernel, pins.Kernel); err != nil {
 		return RuntimePaths{}, err
 	}
 	return rp, nil
@@ -105,9 +106,9 @@ func EnsureRuntime(ctx context.Context, dir, arch string, hc *http.Client) (Runt
 
 func ensurePinnedBinary(ctx context.Context, hc *http.Client, dst string, pin FilePin) error {
 	if microvm.VerifyFileSHA256(dst, pin.SHA256) == nil {
-		return microvm.EnableFSVerityIgnoreUnsupported(dst, 0o555)
+		return vminstall.EnableFSVerityIgnoreUnsupported(dst, 0o555)
 	}
-	tmp, err := microvm.DownloadVerified(ctx, hc, filepath.Dir(dst), pin.URL, pin.Size, 256<<20, pin.SHA256)
+	tmp, err := vminstall.DownloadVerified(ctx, hc, filepath.Dir(dst), pin.URL, pin.Size, 256<<20, pin.SHA256)
 	if err != nil {
 		return err
 	}
@@ -117,7 +118,7 @@ func ensurePinnedBinary(ctx context.Context, hc *http.Client, dst string, pin Fi
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := microvm.EnableFSVerityIgnoreUnsupported(tmp, 0o555); err != nil {
+	if err := vminstall.EnableFSVerityIgnoreUnsupported(tmp, 0o555); err != nil {
 		return fmt.Errorf("enable fs-verity / chmod %s: %w", dst, err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {

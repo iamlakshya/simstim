@@ -1,4 +1,4 @@
-package microvm
+package vminstall
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
 // RuntimeInstallOptions holds the driver-independent inputs for installing a
@@ -30,7 +31,7 @@ type RuntimeInstallOutcome struct {
 	Dir      string
 	ToolsDir string
 	Arch     string
-	Tools    *ToolsRecord
+	Tools    *microvm.ToolsRecord
 }
 
 // LockRuntimeInstall acquires the runtime install locks for dir in canonical
@@ -48,7 +49,7 @@ func LockRuntimeInstall(ctx context.Context, dir string) (func(), error) {
 		rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		u, err := wall.LockFile(ctx, filepath.Join(artDir, ".store.lock"), false)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("lock runtime store: %w", err)
 		}
 		unlockStore = u
 	}
@@ -58,7 +59,7 @@ func LockRuntimeInstall(ctx context.Context, dir string) (func(), error) {
 		if unlockStore != nil {
 			unlockStore()
 		}
-		return nil, err
+		return nil, fmt.Errorf("lock runtime label %s: %w", label, err)
 	}
 	return func() {
 		unlockLabel()
@@ -76,7 +77,7 @@ func InstallRuntimeBundle(
 	ctx context.Context,
 	opts RuntimeInstallOptions,
 	ensureFiles func(ctx context.Context, dir, arch string) error,
-	buildReceipt func(label, arch string, tools *ToolsRecord) any,
+	buildReceipt func(label, arch string, tools *microvm.ToolsRecord) any,
 	receiptKind string,
 ) (RuntimeInstallOutcome, error) {
 	dir := opts.Dir
@@ -104,7 +105,7 @@ func InstallRuntimeBundle(
 		return RuntimeInstallOutcome{}, err
 	}
 
-	var toolsRec *ToolsRecord
+	var toolsRec *microvm.ToolsRecord
 	if opts.HelperBin != "" {
 		rec, err := EnsureToolsImageForHelper(ctx, opts.HelperBin, ToolsBuildOptions{
 			Dir:               toolsDir,

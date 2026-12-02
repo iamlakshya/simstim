@@ -71,9 +71,6 @@ func TestReadToolsSidecarConfinedAndResolveToolsAsset(t *testing.T) {
 	if _, ok := ReadToolsSidecar(bigTools); ok {
 		t.Fatal("ReadToolsSidecar accepted oversized metadata file")
 	}
-	if _, ok := loadVerifiedToolsRecord(bigTools, bigTools+".json", strings.Repeat("a", 64), ""); ok {
-		t.Fatal("loadVerifiedToolsRecord accepted oversized metadata file")
-	}
 
 	if runtime.GOOS != "windows" {
 		// Escaping sidecar symlink must be rejected by os.OpenRoot.
@@ -108,7 +105,7 @@ func TestResolveStoredLabelRejectsTraversalAndOversizedJSON(t *testing.T) {
 	outsideLabel := filepath.Join(filepath.Dir(rtDir), "escaped.json")
 	rec := api.StoredRuntimeLabel{
 		Runtime: "escaped",
-		Items:   []api.StoredRuntimeItem{{Name: "vmm", SHA256: strings.Repeat("a", 64), Size: 10}},
+		Items:   []api.RuntimeAsset{{Name: "vmm", SHA256: strings.Repeat("a", 64), Size: 10}},
 	}
 	raw, _ := json.Marshal(rec)
 	if err := os.WriteFile(outsideLabel, raw, 0o600); err != nil {
@@ -136,7 +133,7 @@ func TestResolveStoredLabelRejectsTraversalAndOversizedJSON(t *testing.T) {
 	// Valid label inside ArtefactsRuntimeDir succeeds.
 	validRec := api.StoredRuntimeLabel{
 		Runtime: "valid-rt",
-		Items:   []api.StoredRuntimeItem{{Name: "vmm", SHA256: strings.Repeat("b", 64), Size: 20}},
+		Items:   []api.RuntimeAsset{{Name: "vmm", SHA256: strings.Repeat("b", 64), Size: 20}},
 	}
 	validRaw, _ := json.Marshal(validRec)
 	if err := os.WriteFile(filepath.Join(rtDir, "valid-rt.json"), validRaw, 0o600); err != nil {

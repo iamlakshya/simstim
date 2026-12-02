@@ -51,6 +51,12 @@ func readBoundedRegularFromRoot(root *os.Root, name string, limit int64) ([]byte
 	return b, nil
 }
 
+// ReadBoundedMetadataFile reads a regular metadata file confined via
+// os.OpenRoot with the 1 MiB microvm metadata size cap.
+func ReadBoundedMetadataFile(path string) ([]byte, error) {
+	return readBoundedRegularFile(path, maxRuntimeMetadataBytes)
+}
+
 func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
 	clean := filepath.Clean(path)
 	root, err := os.OpenRoot(filepath.Dir(clean))

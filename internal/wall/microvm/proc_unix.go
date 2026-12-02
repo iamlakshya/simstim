@@ -27,7 +27,9 @@ func SetProcessGroup(cmd *exec.Cmd) {
 	}
 }
 
-func configureManagedCmd(cmd *exec.Cmd) {
+// ConfigureManagedCmd isolates cmd in its own process group, kills that group
+// on context cancellation, and bounds pipe drains with WaitDelay.
+func ConfigureManagedCmd(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}

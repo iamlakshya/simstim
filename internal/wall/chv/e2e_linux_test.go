@@ -28,6 +28,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 )
 
 // TestCloudHypervisorLiveKVM runs a real Cloud Hypervisor v55.0 microvm proof
@@ -874,7 +875,7 @@ func TestBuildToolsFixture(t *testing.T) {
 	if helper == "" || out == "" {
 		t.Skip("set CHV_BUILD_TOOLS_HELPER and CHV_BUILD_TOOLS_OUT to build a tools fixture")
 	}
-	rec, err := microvm.BuildToolsImage(context.Background(), helper, out, microvm.ToolsBuildOptions{})
+	rec, err := vminstall.BuildToolsImage(context.Background(), helper, out, vminstall.ToolsBuildOptions{})
 	if err != nil {
 		t.Fatalf("BuildToolsImage: %v", err)
 	}
