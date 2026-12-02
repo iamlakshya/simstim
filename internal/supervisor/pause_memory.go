@@ -354,8 +354,11 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 	if sbExit != nil {
 		waitLimit := s.sandboxExitWait()
 		if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
-			if kerr := s.sb.Kill(); kerr != nil && s.log != nil {
-				s.log.Warn("paused sandbox kill escalation failed", "err", kerr)
+			if kerr := s.sb.Kill(); kerr != nil {
+				stopErr = errors.Join(stopErr, fmt.Errorf("kill paused sandbox: %w", kerr))
+				if s.log != nil {
+					s.log.Warn("paused sandbox kill escalation failed", "err", kerr)
+				}
 			}
 			if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
 				timeoutErr := fmt.Errorf("paused sandbox did not confirm exit within %s", 2*waitLimit)
