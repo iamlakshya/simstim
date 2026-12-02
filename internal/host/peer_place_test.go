@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -355,6 +356,15 @@ func TestTheBridgeInsideASessionRefusesToActOnASession(t *testing.T) {
 	alertHome(t)
 	fakeProc(t, map[string]string{"self/cgroup": ownCgroup("abcd2345")})
 	b := newBridgeConn(t)
+	for _, want := range []string{
+		api.OpPorts, api.OpArm, api.OpHostPurge,
+		api.OpDebugStart, api.OpDebugStop, api.OpDebugProfile,
+		api.OpDebugSave, api.OpDebugCollect, api.OpDebugRead,
+	} {
+		if !sessionOps[want] {
+			t.Errorf("sessionOps missing %q", want)
+		}
+	}
 	for op := range sessionOps {
 		forbidden(t, op+" from a bridge inside a session", b.request(op, map[string]string{"id": "abcd2345", "text": "x", "name": "x"}))
 	}

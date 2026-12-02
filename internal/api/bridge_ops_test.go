@@ -72,6 +72,14 @@ func TestBridgeOpsTableWellFormed(t *testing.T) {
 	if IsSessionBridgeOp("no.such.op") {
 		t.Error("IsSessionBridgeOp(unknown) = true, want false")
 	}
+	for _, op := range []string{
+		OpPorts, OpArm, OpHostPurge,
+		OpDebugStart, OpDebugStop, OpDebugProfile, OpDebugSave, OpDebugCollect, OpDebugRead,
+	} {
+		if !IsSessionBridgeOp(op) {
+			t.Errorf("IsSessionBridgeOp(%q) = false, want true", op)
+		}
+	}
 
 	// Mutating the slice returned by BridgeOps must not affect subsequent calls.
 	orig := ops[0].Op
