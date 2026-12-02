@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -56,17 +55,17 @@ func NormalizeModelToolHost(raw string) (string, error) {
 	}
 	s = strings.TrimSuffix(strings.ToLower(s), ".")
 	if s == "" || len(s) > 253 {
-		return "", fmt.Errorf("invalid model_tools host %q. Try: use a model host such as api.anthropic.com", raw)
+		return "", hintError(fmt.Sprintf("invalid model_tools host %q", raw), "Use a model host such as api.anthropic.com.")
 	}
 	for label := range strings.SplitSeq(s, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", fmt.Errorf("invalid model_tools host %q. Try: use a model host such as api.anthropic.com", raw)
+			return "", hintError(fmt.Sprintf("invalid model_tools host %q", raw), "Use a model host such as api.anthropic.com.")
 		}
 		for i := range len(label) {
 			c := label[i]
 			ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 			if !ok {
-				return "", fmt.Errorf("invalid model_tools host %q. Try: use a model host such as api.anthropic.com", raw)
+				return "", hintError(fmt.Sprintf("invalid model_tools host %q", raw), "Use a model host such as api.anthropic.com.")
 			}
 		}
 	}
@@ -122,10 +121,10 @@ func ValidDoor(d Door) bool {
 func NormalizePushRepo(raw string) (host, repoPath, canonical string, err error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", "", "", errors.New("empty push repository target. Try: pass a repository such as github.com/owner/repo")
+		return "", "", "", hintError("empty push repository target", "Pass a repository such as github.com/owner/repo.")
 	}
 	if strings.ContainsAny(s, " \t\r\n?#\\*") {
-		return "", "", "", fmt.Errorf("push target %q must name one exact repository without wildcards or query strings. Try: pass github.com/owner/repo", raw)
+		return "", "", "", hintError(fmt.Sprintf("push target %q must name one exact repository without wildcards or query strings", raw), "Pass github.com/owner/repo.")
 	}
 	// Handle SCP-style git@host:owner/repo.git syntax.
 	if !strings.Contains(s, "://") {
@@ -140,25 +139,25 @@ func NormalizePushRepo(raw string) (host, repoPath, canonical string, err error)
 	}
 	u, perr := url.Parse(s)
 	if perr != nil || u.Hostname() == "" {
-		return "", "", "", fmt.Errorf("invalid push repository %q. Try: pass github.com/owner/repo", raw)
+		return "", "", "", hintError(fmt.Sprintf("invalid push repository %q", raw), "Pass github.com/owner/repo.")
 	}
 	if u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "ssh" {
-		return "", "", "", fmt.Errorf("unsupported scheme %q in push target %q. Try: pass github.com/owner/repo", u.Scheme, raw)
+		return "", "", "", hintError(fmt.Sprintf("unsupported scheme %q in push target %q", u.Scheme, raw), "Pass github.com/owner/repo.")
 	}
 	host = strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if strings.Contains(host, "*") || strings.Contains(host, "..") {
-		return "", "", "", fmt.Errorf("invalid host %q in push target %q. Try: pass an exact forge host such as github.com/owner/repo", host, raw)
+		return "", "", "", hintError(fmt.Sprintf("invalid host %q in push target %q", host, raw), "Pass an exact forge host such as github.com/owner/repo.")
 	}
 	p := strings.ToLower(strings.Trim(u.Path, "/"))
 	p = strings.TrimSuffix(p, ".git")
 	p = strings.TrimSuffix(p, "/")
 	segs := strings.Split(p, "/")
 	if len(segs) < 2 {
-		return "", "", "", fmt.Errorf("push target %q must include owner and repository name. Try: pass github.com/owner/repo", raw)
+		return "", "", "", hintError(fmt.Sprintf("push target %q must include owner and repository name", raw), "Pass github.com/owner/repo.")
 	}
 	for _, seg := range segs {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", "", "", fmt.Errorf("invalid repository path in push target %q. Try: pass github.com/owner/repo", raw)
+			return "", "", "", hintError(fmt.Sprintf("invalid repository path in push target %q", raw), "Pass github.com/owner/repo.")
 		}
 	}
 	repoPath = strings.Join(segs, "/")

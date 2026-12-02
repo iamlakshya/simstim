@@ -17,8 +17,8 @@ const (
 	DefaultMinReleaseAgeDays = 7
 	MaxMinReleaseAgeDays     = 365
 
-	PackageLevelHint = `Set sandbox.package_managers = "guarded" in config.toml`
-	ReleaseAgeHint   = `Set network.min_release_age = "7d" in config.toml`
+	PackageLevelHint = `Set sandbox.package_managers = "guarded" in config.toml.`
+	ReleaseAgeHint   = `Set network.min_release_age = "7d" in config.toml.`
 )
 
 // PackageLevelMessage returns the spec 7.10 error message for an invalid

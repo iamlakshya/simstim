@@ -20,7 +20,7 @@ const (
 const (
 	DefaultPullMax      = "512M"
 	DefaultPullMaxBytes = 512 << 20
-	PullMaxHint         = `Set sandbox.pull_max to a size such as "512M" or "1G" in config.toml`
+	PullMaxHint         = `Set sandbox.pull_max to a size such as "512M" or "1G" in config.toml.`
 )
 
 // PullMaxMessage returns the error sentence for an invalid sandbox.pull_max
@@ -46,7 +46,7 @@ func ParsePullMax(raw string) (bytes int64, canonical string, err error) {
 const (
 	DefaultCPMax      = "256M"
 	DefaultCPMaxBytes = 256 << 20
-	CPMaxHint         = `Set sandbox.cp_max to a size such as "256M" or "1G" in config.toml`
+	CPMaxHint         = `Set sandbox.cp_max to a size such as "256M" or "1G" in config.toml.`
 )
 
 // CPMaxMessage returns the error sentence for an invalid sandbox.cp_max value,
@@ -145,7 +145,7 @@ func ParsePullMode(raw string) (string, error) {
 	case PullModeNever:
 		return PullModeNever, nil
 	default:
-		return "", fmt.Errorf(`pull mode must be "auto", "ask" or "never", not %q. Try: pass --pull=auto, --pull=ask or --pull=never`, raw)
+		return "", hintError(fmt.Sprintf(`pull mode must be "auto", "ask" or "never", not %q`, raw), "Pass --pull=auto, --pull=ask or --pull=never.")
 	}
 }
 

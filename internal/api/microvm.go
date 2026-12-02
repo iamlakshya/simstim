@@ -14,7 +14,7 @@ const (
 	SandboxSystemKeep    = "keep"
 	DefaultSandboxSystem = SandboxSystemReset
 
-	SandboxSystemHint = `Set sandbox.system = "reset" or "keep" in config.toml`
+	SandboxSystemHint = `Set sandbox.system = "reset" or "keep" in config.toml.`
 )
 
 // SandboxSystemMessage returns the error message for an invalid sandbox.system

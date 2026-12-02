@@ -1,7 +1,9 @@
 package api
 
 import (
+	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestNormalizePushRepoLowercasesHostPathAndGitSuffix(t *testing.T) {
@@ -56,5 +58,58 @@ func TestValidDoorMatchesIsValidDoor(t *testing.T) {
 		if IsValidDoor(bad) || ValidDoor(Door(bad)) {
 			t.Errorf("invalid door %q: IsValidDoor=%v ValidDoor=%v, want both false", bad, IsValidDoor(bad), ValidDoor(Door(bad)))
 		}
+	}
+}
+
+func TestImperativeTryHintsAreCapitalisedAndPunctuated(t *testing.T) {
+	checkHint := func(name, hint string) {
+		t.Helper()
+		if hint == "" {
+			t.Errorf("%s: empty hint", name)
+			return
+		}
+		runes := []rune(hint)
+		if !unicode.IsUpper(runes[0]) {
+			t.Errorf("%s: hint %q does not start with an uppercase letter", name, hint)
+		}
+		if !strings.HasSuffix(hint, ".") {
+			t.Errorf("%s: hint %q does not end with a full stop", name, hint)
+		}
+	}
+
+	for name, hint := range map[string]string{
+		"NetworkUnknownHint": NetworkUnknownHint,
+		"NetworkHoldHint":    NetworkHoldHint,
+		"NetworkAskOpenHint": NetworkAskOpenHint,
+		"SandboxPresetHint":  SandboxPresetHint,
+		"PullMaxHint":        PullMaxHint,
+		"CPMaxHint":          CPMaxHint,
+		"SandboxSystemHint":  SandboxSystemHint,
+		"PackageLevelHint":   PackageLevelHint,
+		"ReleaseAgeHint":     ReleaseAgeHint,
+		"NoKVMVirtHint":      NoKVMVirtHint,
+	} {
+		checkHint(name, hint)
+	}
+
+	errs := map[string]error{}
+	_, errs["ParsePullMode"] = ParsePullMode("bogus")
+	_, errs["NormalizeModelToolHost"] = NormalizeModelToolHost("")
+	_, _, _, errs["NormalizePushRepo/empty"] = NormalizePushRepo("")
+	_, _, _, errs["NormalizePushRepo/wildcard"] = NormalizePushRepo("github.com/acme/*")
+	_, errs["NormalizeSecretHost/empty"] = NormalizeSecretHost("")
+	_, errs["NormalizeSecretHost/scheme"] = NormalizeSecretHost("https://api.anthropic.com")
+	_, errs["NormalizeGatewayRoute/invalid"] = NormalizeGatewayRoute("a/b")
+	for name, err := range errs {
+		if err == nil {
+			t.Errorf("%s: expected error", name)
+			continue
+		}
+		_, hint, ok := strings.Cut(err.Error(), "Try: ")
+		if !ok {
+			t.Errorf("%s: error %q missing Try: hint", name, err.Error())
+			continue
+		}
+		checkHint(name, hint)
 	}
 }

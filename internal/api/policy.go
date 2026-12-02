@@ -29,10 +29,10 @@ const (
 	MaxOpenHeldRequests   = 128
 	HoldRefusalLimit      = 5
 	HoldRefusalWindow     = 10 * time.Minute
-	NetworkUnknownHint    = `Set network.unknown = "ask", "deny", "allow" or "classify" in config.toml`
-	NetworkHoldHint       = `Set network.hold = "20s" in config.toml (1s to 5m)`
-	NetworkAskOpenHint    = `Set network.ask_open = "5m" in config.toml (1s to 24h)`
-	SandboxPresetHint     = `Set sandbox.preset = "locked", "balanced" or "open" in config.toml`
+	NetworkUnknownHint    = `Set network.unknown = "ask", "deny", "allow" or "classify" in config.toml.`
+	NetworkHoldHint       = `Set network.hold = "20s" in config.toml (1s to 5m).`
+	NetworkAskOpenHint    = `Set network.ask_open = "5m" in config.toml (1s to 24h).`
+	SandboxPresetHint     = `Set sandbox.preset = "locked", "balanced" or "open" in config.toml.`
 	NetworkSource         = "network"
 	DefaultPolicyDoor     = "net"
 	PolicySnapshotVersion = 1

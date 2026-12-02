@@ -14,7 +14,7 @@ const (
 
 	// NoKVMVirtHint is printed by host doctor when /dev/kvm is absent and
 	// /proc/cpuinfo lacks both vmx and svm flags (isolation spec 18.5).
-	NoKVMVirtHint = "give the VM the host's CPU type. On Proxmox: qm set <vmid> --cpu host"
+	NoKVMVirtHint = "Give the VM the host's CPU type (on Proxmox: qm set <vmid> --cpu host)."
 )
 
 // KVM is what the sandbox probe found out about /dev/kvm (isolation spec 14.15).

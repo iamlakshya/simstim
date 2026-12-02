@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
@@ -23,21 +22,21 @@ type SecretBind struct {
 func NormalizeSecretHost(raw string) (string, error) {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
 	if h == "" {
-		return "", errors.New("secret host cannot be empty. Try: use a hostname such as api.anthropic.com")
+		return "", hintError("secret host cannot be empty", "Use a hostname such as api.anthropic.com.")
 	}
 	if strings.Contains(h, "://") || strings.ContainsAny(h, "/?#@* \t\r\n:") {
-		return "", fmt.Errorf("invalid secret host %q. Try: use a plain hostname without scheme, port or wildcard, such as api.anthropic.com", raw)
+		return "", hintError(fmt.Sprintf("invalid secret host %q", raw), "Use a plain hostname without scheme, port or wildcard, such as api.anthropic.com.")
 	}
 	if len(h) > 253 {
-		return "", fmt.Errorf("secret host %q is too long. Try: use a valid hostname under 253 characters", raw)
+		return "", hintError(fmt.Sprintf("secret host %q is too long", raw), "Use a valid hostname under 253 characters.")
 	}
 	for _, label := range strings.Split(h, ".") {
 		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return "", fmt.Errorf("invalid secret host %q. Try: use a valid hostname such as api.anthropic.com", raw)
+			return "", hintError(fmt.Sprintf("invalid secret host %q", raw), "Use a valid hostname such as api.anthropic.com.")
 		}
 		for _, r := range label {
 			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return "", fmt.Errorf("invalid secret host %q. Try: use an ASCII hostname such as api.anthropic.com", raw)
+				return "", hintError(fmt.Sprintf("invalid secret host %q", raw), "Use an ASCII hostname such as api.anthropic.com.")
 			}
 		}
 	}
@@ -52,11 +51,11 @@ func NormalizeGatewayRoute(raw string) (string, error) {
 		return "", nil
 	}
 	if len(s) > 63 {
-		return "", fmt.Errorf("gateway route %q is too long. Try: use a short route slug such as acme-api", raw)
+		return "", hintError(fmt.Sprintf("gateway route %q is too long", raw), "Use a short route slug such as acme-api.")
 	}
 	for _, r := range s {
 		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
-			return "", fmt.Errorf("invalid gateway route %q. Try: use letters, digits, hyphens or underscores", raw)
+			return "", hintError(fmt.Sprintf("invalid gateway route %q", raw), "Use letters, digits, hyphens or underscores.")
 		}
 	}
 	return s, nil
