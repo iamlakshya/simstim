@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -250,6 +252,125 @@ func TestImageSaveHintsSanitizeAndQuoteTargets(t *testing.T) {
 		}
 		if strings.Contains(resp.Error.Hint, ";") {
 			t.Fatalf("unsafe character leaked into hint: %q", resp.Error.Hint)
+		}
+	})
+}
+
+type saveUnlockCheckWriter struct {
+	s          *Supervisor
+	buf        bytes.Buffer
+	wrote      bool
+	lockFree   bool
+	saveActive int
+}
+
+func (w *saveUnlockCheckWriter) Write(p []byte) (int, error) {
+	if !w.wrote {
+		w.wrote = true
+		if w.s.saveImageMu.TryLock() {
+			w.lockFree = true
+			w.s.saveImageMu.Unlock()
+		}
+		w.s.mu.Lock()
+		w.saveActive = w.s.saveActive
+		w.s.mu.Unlock()
+	}
+	return w.buf.Write(p)
+}
+
+func TestImageSaveHandlersUnlockBeforeWritingResponse(t *testing.T) {
+	storeDir := t.TempDir()
+	s := &Supervisor{
+		id:     "imlock01",
+		doneCh: make(chan struct{}),
+		m: &host.Manifest{
+			ID:       "imlock01",
+			Name:     "save-box",
+			HostName: "my-vps",
+			Wall:     &host.WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
+		},
+		opt: Options{
+			ImageStoreDir: storeDir,
+			SaveRoomCheck: func(string, int64, string) error {
+				return errors.New("insufficient disk space")
+			},
+		},
+	}
+
+	assertUnlocked := func(t *testing.T, name string, wantActiveDuringWrite int, run func(w *proto.Writer)) proto.Response {
+		t.Helper()
+		cw := &saveUnlockCheckWriter{s: s}
+		run(proto.NewWriter(cw))
+		if !cw.wrote {
+			t.Fatalf("%s did not write a response", name)
+		}
+		if !cw.lockFree {
+			t.Fatalf("%s held saveImageMu while writing response", name)
+		}
+		if cw.saveActive != wantActiveDuringWrite {
+			t.Fatalf("%s saw saveActive=%d while writing response, want %d", name, cw.saveActive, wantActiveDuringWrite)
+		}
+		s.mu.Lock()
+		afterActive := s.saveActive
+		s.mu.Unlock()
+		if afterActive != 0 {
+			t.Fatalf("%s left saveActive=%d after returning, want 0", name, afterActive)
+		}
+		frame, err := proto.Read(bufio.NewReader(&cw.buf))
+		if err != nil {
+			t.Fatalf("%s read response frame: %v", name, err)
+		}
+		var resp proto.Response
+		if err := json.Unmarshal(frame.Payload, &resp); err != nil {
+			t.Fatalf("%s unmarshal response: %v", name, err)
+		}
+		return resp
+	}
+
+	t.Run("image_save_error_after_acquiring_lock", func(t *testing.T) {
+		raw, _ := json.Marshal(api.ImageSaveArgs{ID: s.id, Ref: "devtools"})
+		resp := assertUnlocked(t, "handleImageSave", 1, func(w *proto.Writer) {
+			s.handleImageSave(w, proto.Request{ID: 1, Op: api.OpImageSave, Args: raw})
+		})
+		if resp.OK || resp.Error == nil {
+			t.Fatalf("handleImageSave resp = %+v, want error", resp)
+		}
+	})
+
+	t.Run("image_keep_error", func(t *testing.T) {
+		raw, _ := json.Marshal(api.ImageKeepArgs{ID: s.id, SaveID: "missing-save-id"})
+		resp := assertUnlocked(t, "handleImageKeep(error)", 0, func(w *proto.Writer) {
+			s.handleImageKeep(w, proto.Request{ID: 2, Op: api.OpImageKeep, Args: raw})
+		})
+		if resp.OK || resp.Error == nil {
+			t.Fatalf("handleImageKeep(error) resp = %+v, want error", resp)
+		}
+	})
+
+	t.Run("image_drop_error_and_success", func(t *testing.T) {
+		rawMissing, _ := json.Marshal(api.ImageDropArgs{ID: s.id, SaveID: "missing-save-id"})
+		resp := assertUnlocked(t, "handleImageDrop(error)", 0, func(w *proto.Writer) {
+			s.handleImageDrop(w, proto.Request{ID: 3, Op: api.OpImageDrop, Args: rawMissing})
+		})
+		if resp.OK || resp.Error == nil {
+			t.Fatalf("handleImageDrop(error) resp = %+v, want error", resp)
+		}
+
+		store := s.imageStore()
+		saveID := image.NewSaveID()
+		stageDir, err := store.IncomingDir(saveID)
+		if err != nil {
+			t.Fatalf("IncomingDir: %v", err)
+		}
+		if err := paths.EnsurePrivateDir(stageDir); err != nil {
+			t.Fatalf("EnsurePrivateDir: %v", err)
+		}
+		rawOK, _ := json.Marshal(api.ImageDropArgs{ID: s.id, SaveID: saveID})
+		respOK := assertUnlocked(t, "handleImageDrop(ok)", 0, func(w *proto.Writer) {
+			s.handleImageDrop(w, proto.Request{ID: 4, Op: api.OpImageDrop, Args: rawOK})
+		})
+		if !respOK.OK {
+			t.Fatalf("handleImageDrop(ok) resp = %+v, want OK", respOK)
 		}
 	})
 }

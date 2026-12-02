@@ -115,9 +115,9 @@ func stopAndWaitSandbox(sb Sandbox, stopTimeout, waitTimeout time.Duration) (boo
 	}
 	if !terminated {
 		if joined := errors.Join(stopErr, killErr, destroyErr); joined != nil {
-			return false, fmt.Errorf("temporary stopped sandbox did not exit within %s: %w. Try: check host doctor and running sandbox processes", waitTimeout, joined)
+			return false, fmt.Errorf("temporary stopped sandbox did not exit within %s: %w. Try: Check host doctor and running sandbox processes", waitTimeout, joined)
 		}
-		return false, fmt.Errorf("temporary stopped sandbox did not exit within %s. Try: check host doctor and running sandbox processes", waitTimeout)
+		return false, fmt.Errorf("temporary stopped sandbox did not exit within %s. Try: Check host doctor and running sandbox processes", waitTimeout)
 	}
 	return true, nil
 }
