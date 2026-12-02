@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -142,12 +141,6 @@ func (s *Server) registerSessionsPeek() {
 					"Pass a session address such as <host>/<id> or a unique session name.",
 				)
 			}
-			if in.MaxBytes < 0 {
-				return schema.APISessionPeekResult{}, invalidArgError(
-					fmt.Sprintf("max_bytes must be zero or positive, not %d", in.MaxBytes),
-					"Omit max_bytes for the default cap or pass a positive integer.",
-				)
-			}
 			res, err := s.engine.PeekSession(ctx, engine.PeekSessionRequest{
 				Session:  addr,
 				MaxBytes: in.MaxBytes,
@@ -172,12 +165,6 @@ func (s *Server) registerEventsList() {
 			Annotations: readOnlyAnnotations("List recent events"),
 		},
 		func(ctx context.Context, _ *sdkmcp.CallToolRequest, in eventsListArgs) (schema.APIEventsWatchResult, error) {
-			if in.Limit < 0 {
-				return schema.APIEventsWatchResult{}, invalidArgError(
-					fmt.Sprintf("limit must be zero or positive, not %d", in.Limit),
-					"Omit limit for the default or pass a positive integer.",
-				)
-			}
 			target, err := s.engine.ResolveWatchTarget(ctx, engine.WatchEventsRequest{
 				Host:    in.Host,
 				Session: in.Session,

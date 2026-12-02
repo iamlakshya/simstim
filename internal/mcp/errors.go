@@ -152,15 +152,7 @@ func (o *mcpObserver) notify(ctx context.Context, st engine.Step) {
 }
 
 func (o *mcpObserver) Ask(ctx context.Context, q engine.Question) (engine.Answer, error) {
-	if q.Prompt.Keep {
-		o.notify(ctx, engine.Step{
-			ID:      q.Prompt.ID,
-			State:   engine.StepSkipped,
-			Message: "Input is off; kept the safe default.",
-		})
-		return engine.Answer{Confirmed: q.Prompt.Default, UsedDefault: true}, nil
-	}
-	return engine.Answer{}, engine.NewNeedsAnswer(q)
+	return engine.AskNonInteractive(o.observer(ctx), q)
 }
 
 func (o *mcpObserver) observer(ctx context.Context) engine.Observer {

@@ -137,24 +137,28 @@ func TestSchemaValidationErrorsReturnCanonicalStructuredError(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
-		name string
-		tool string
-		args map[string]any
+		name         string
+		tool         string
+		args         map[string]any
+		wantContains string
 	}{
 		{
-			name: "missing required field",
-			tool: "sessions_show",
-			args: map[string]any{},
+			name:         "missing required field",
+			tool:         "sessions_show",
+			args:         map[string]any{},
+			wantContains: "session",
 		},
 		{
-			name: "wrong argument type",
-			tool: "sessions_peek",
-			args: map[string]any{"session": "box/abcd2345", "lines": "ten"},
+			name:         "wrong argument type",
+			tool:         "sessions_peek",
+			args:         map[string]any{"session": "box/abcd2345", "max_bytes": "ten"},
+			wantContains: "max_bytes",
 		},
 		{
-			name: "unknown property",
-			tool: "hosts_list",
-			args: map[string]any{"unexpected": true},
+			name:         "unknown property",
+			tool:         "hosts_list",
+			args:         map[string]any{"unexpected": true},
+			wantContains: "unexpected",
 		},
 	}
 	for _, tc := range cases {
@@ -169,6 +173,9 @@ func TestSchemaValidationErrorsReturnCanonicalStructuredError(t *testing.T) {
 			}
 			if !strings.Contains(se.Try, tc.tool) {
 				t.Errorf("%s Try = %q, want mention of %q", tc.name, se.Try, tc.tool)
+			}
+			if !strings.Contains(se.Message, tc.wantContains) {
+				t.Errorf("%s Message = %q, want mention of %q", tc.name, se.Message, tc.wantContains)
 			}
 		})
 	}

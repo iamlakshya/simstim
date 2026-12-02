@@ -171,3 +171,44 @@ func TestReadToolsEndToEndAndNoWakeAndUntrusted(t *testing.T) {
 		}
 	}
 }
+
+func TestReadToolsDelegateNegativeBoundsToEngine(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t, client.Host{
+		Name:      "box",
+		SSH:       "box.internal",
+		WallFloor: api.LevelProcess,
+	})
+	eng := engine.New(engine.Deps{Store: store})
+	srv := internalmcp.New(eng, "0.2.0-test")
+	cs := connectInMemory(t, srv, nil)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{
+			name: "sessions_peek negative max_bytes",
+			tool: "sessions_peek",
+			args: map[string]any{"session": "box/abcd2345", "max_bytes": -1},
+		},
+		{
+			name: "events_list negative limit",
+			tool: "events_list",
+			args: map[string]any{"host": "box", "limit": -1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+			if err != nil {
+				t.Fatalf("CallTool(%s): %v", tc.tool, err)
+			}
+			se := decodeStructuredError(t, res)
+			if se.Code != "bad_value" || se.Kind != "usage" || se.Exit != 2 {
+				t.Fatalf("%s error = %+v, want bad_value/usage/2", tc.name, se)
+			}
+		})
+	}
+}
