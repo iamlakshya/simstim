@@ -2,7 +2,6 @@ package egress
 
 import (
 	"bytes"
-	"compress/flate"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -440,7 +439,7 @@ func newUsageReadCloser(rc io.ReadCloser, contentEncoding string, obs *usageObse
 			}
 		}
 	case "deflate":
-		fr := flate.NewReader(rc)
+		fr := newDeflateReader(rc)
 		decoded = &stackedCloser{Reader: fr, closers: []io.Closer{fr, rc}}
 		decompressed = true
 	}

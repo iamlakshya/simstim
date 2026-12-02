@@ -59,10 +59,11 @@ func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {
 }
 
 type interceptTarget struct {
-	host      string
-	port      int
-	scheme    string
-	tunnelDec Decision
+	host       string
+	port       int
+	scheme     string
+	tunnelDec  Decision
+	reqDecided bool
 }
 
 func (t interceptTarget) upstreamScheme() string {

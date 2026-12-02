@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -27,7 +28,9 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/decoys"
+	"github.com/iamlakshya/simstim/internal/egress/classify"
 )
 
 func armTestDecoys(t *testing.T, srv *Server) map[string][]string {
@@ -390,15 +393,21 @@ func TestDecoyDNSExfiltrationAndSyntheticRefusedFlow(t *testing.T) {
 		t.Fatalf("raw decoy key leaked into DNS audit: %+v", ev)
 	}
 
-	// 2. Base64-encoded GitHub decoy token split across labels triggers decoy denial.
+	// 2. Base64-encoded GitHub decoy token split across DNS labels triggers
+	// decoy denial and is redacted from audit records (R2-7a-codex #9, T0656 #2).
 	tokB64 := strings.ToLower(base64.RawURLEncoding.EncodeToString([]byte(gitTok)))
-	qB64 := makeDNSQuery(tokB64 + ".leak.example.")
+	splitB64 := tokB64[:16] + "." + tokB64[16:]
+	qB64 := makeDNSQuery(splitB64 + ".leak.example.")
 	beforeB64 := len(audits)
 	if _, err := srv.DNS.Handle(context.Background(), qB64); err != nil {
 		t.Fatalf("DNS.Handle b64: %v", err)
 	}
-	if ev2, ok := lastDecoyAudit(audits[beforeB64:]); !ok || ev2.Secret != "git" {
-		t.Fatalf("expected git decoy audit on base64 DNS query, got %+v", audits[beforeB64:])
+	ev2, ok := lastDecoyAudit(audits[beforeB64:])
+	if !ok || ev2.Secret != "git" {
+		t.Fatalf("expected git decoy audit on dot-split base64 DNS query, got %+v", audits[beforeB64:])
+	}
+	if strings.Contains(strings.ToLower(ev2.Host), tokB64[:16]) || strings.Contains(strings.ToLower(ev2.Host), tokB64[16:]) {
+		t.Fatalf("dot-split base64 decoy leaked into DNS audit Host: %+v", ev2)
 	}
 
 	// 3. Refused decoy host in synthetic DNS mode gets a synthetic 198.18.x.x IP
@@ -1364,4 +1373,251 @@ func TestTransparentDecoyHoldClientGoneAudit(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing unknown:ask hold audit event; got %+v", audits)
+}
+
+// Regression tests for T0656 #2, #3 and R2-7a-codex #2, #9.
+func TestDecoyRedactSplitCheckRequestHostAndZlibDeflate(t *testing.T) {
+	reg := NewDecoyRegistry()
+	defer reg.Close()
+	rawKey := "AKIA1234567890ABCDEF"
+	reg.Register([]DecoyTripwire{{Name: "aws", Values: []string{rawKey}}})
+
+	// T0656 #2: RedactHost must redact dot-split raw and base64 decoys,
+	// including with multi-byte Unicode prefixes.
+	splitRaw := "İ.akia1234.567890abcdef.evil.example"
+	if got := reg.RedactHost(splitRaw); got != "İ.[DECOY_AWS].evil.example" {
+		t.Fatalf("RedactHost(dot-split raw) = %q, want %q", got, "İ.[DECOY_AWS].evil.example")
+	}
+	b64 := strings.ToLower(base64.RawURLEncoding.EncodeToString([]byte(rawKey)))
+	splitB64 := b64[:12] + "." + b64[12:] + ".evil.example"
+	if _, ok := reg.CheckDNS(splitB64); !ok {
+		t.Fatalf("CheckDNS missed dot-split base64 decoy %q", splitB64)
+	}
+	if got := reg.RedactHost(splitB64); got != "[DECOY_AWS].evil.example" {
+		t.Fatalf("RedactHost(dot-split base64) = %q, want %q", got, "[DECOY_AWS].evil.example")
+	}
+
+	// T0656 #3: CheckRequest must catch lowercased and dot-split hostnames.
+	for _, rawURL := range []string{
+		"http://" + strings.ToLower(rawKey) + ".evil.example:80/ping",
+		"http://akia1234.567890abcdef.evil.example/ping",
+		"http://" + splitB64 + "/ping",
+	} {
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", rawURL, err)
+		}
+		if m, ok := reg.CheckRequest(req, nil); !ok || m.Name != "aws" {
+			t.Fatalf("CheckRequest(%q) = (%+v, %v), want aws match", rawURL, m, ok)
+		}
+	}
+
+	// R2-7a-codex #2: RFC 1950 zlib-wrapped Content-Encoding: deflate.
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	payload := strings.Repeat("padding-for-huffman-coding-", 20) + "secret=" + rawKey
+	_, _ = zw.Write([]byte(payload))
+	_ = zw.Close()
+	if bytes.Contains(zbuf.Bytes(), []byte(rawKey)) {
+		t.Fatal("test setup: zlib output unexpectedly contained raw decoy bytes")
+	}
+	req, _ := http.NewRequest(http.MethodPost, "https://api.example/upload", nil)
+	req.Header.Set("Content-Encoding", "deflate")
+	if m, ok := reg.CheckRequest(req, zbuf.Bytes()); !ok || m.Name != "aws" {
+		t.Fatalf("CheckRequest(zlib deflate) = (%+v, %v), want aws match", m, ok)
+	}
+}
+
+type countingDecoyJudge struct {
+	calls atomic.Int32
+	fn    func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error)
+}
+
+func (j *countingDecoyJudge) Judge(ctx context.Context, req classify.JudgeRequest) (classify.JudgeAnswer, error) {
+	j.calls.Add(1)
+	return j.fn(ctx, req)
+}
+
+// Regression test for T0656 #6: serveDeniedDecoyHTTP re-evaluates live policy
+// on keep-alive connections (so session grants and live policy deny apply
+// per-request without re-classifying) and preserves transparent wait caps.
+func TestServeDeniedDecoyHTTPKeepAliveAndTransparentClassify(t *testing.T) {
+	t.Run("keep-alive reuses session grant and honors live deny", func(t *testing.T) {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ok:" + r.URL.Path))
+		}))
+		defer up.Close()
+		upAddr := strings.TrimPrefix(up.URL, "http://")
+
+		rdapOff := false
+		eng, err := NewEngine(Config{
+			Session: "s-decoy-ka",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownClassify},
+			Classifier: api.ClassifierConfig{
+				Judge: api.ClassifierJudgeCommand, Command: "true",
+				MaxScope: api.ClassifierScopeSession, Unsure: api.ClassifierUnsureDeny,
+				RDAP: &rdapOff,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		sd := &SafeDialer{
+			Addrs:    ap,
+			Resolver: staticTestResolver{netip.MustParseAddr("93.184.216.34")},
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+			},
+		}
+		judge := &countingDecoyJudge{
+			fn: func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error) {
+				return classify.JudgeAnswer{
+					Decision: classify.DecisionAllow,
+					Scope:    api.ClassifierScopeSession,
+					Reason:   "test allow",
+				}, nil
+			},
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Addrs:  ap,
+			Dialer: sd,
+			Judge:  judge,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		srv.Decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}, Hosts: []string{"sts.amazonaws.com"}}})
+		eng.RegisterDecoyHosts(srv.Decoys.Hosts())
+
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.HandleTransparent(context.Background(), server, "sts.amazonaws.com", 80)
+		}()
+		defer func() {
+			_ = client.Close()
+			<-done
+		}()
+
+		br := bufio.NewReader(client)
+		send := func(path string) int {
+			_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+			if _, err := io.WriteString(client, "GET "+path+" HTTP/1.1\r\nHost: sts.amazonaws.com\r\n\r\n"); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
+			resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+
+		// Request 1 triggers classifier once and installs a session grant.
+		if st := send("/first"); st != http.StatusOK {
+			t.Fatalf("first status = %d, want 200", st)
+		}
+		if got := judge.calls.Load(); got != 1 {
+			t.Fatalf("judge calls after 1st req = %d, want 1", got)
+		}
+		// Request 2 on the same keep-alive connection uses the session grant.
+		if st := send("/second"); st != http.StatusOK {
+			t.Fatalf("second status = %d, want 200", st)
+		}
+		if got := judge.calls.Load(); got != 1 {
+			t.Fatalf("judge calls after 2nd req = %d, want 1 (must not re-classify)", got)
+		}
+		// Live deny stops Request 3 on the same connection without re-classifying.
+		if err := eng.Deny("sts.amazonaws.com:80"); err != nil {
+			t.Fatalf("Deny: %v", err)
+		}
+		if st := send("/third"); st != http.StatusForbidden {
+			t.Fatalf("third status after live deny = %d, want 403", st)
+		}
+		if got := judge.calls.Load(); got != 1 {
+			t.Fatalf("judge calls after live deny = %d, want 1", got)
+		}
+	})
+
+	t.Run("transparent decoy classify honors transparent wait cap", func(t *testing.T) {
+		rdapOff := false
+		eng, err := NewEngine(Config{
+			Session: "s-decoy-trans-cap",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownClassify, Hold: "5s", AskOpen: "5m"},
+			Classifier: api.ClassifierConfig{
+				Judge: api.ClassifierJudgeCommand, Command: "true",
+				MaxScope: api.ClassifierScopeOnce, Unsure: api.ClassifierUnsureAsk,
+				RDAP: &rdapOff,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		judgeRelease := make(chan struct{})
+		defer close(judgeRelease)
+		judge := &countingDecoyJudge{
+			fn: func(ctx context.Context, _ classify.JudgeRequest) (classify.JudgeAnswer, error) {
+				select {
+				case <-judgeRelease:
+				case <-ctx.Done():
+					return classify.JudgeAnswer{}, ctx.Err()
+				}
+				return classify.JudgeAnswer{Decision: classify.DecisionUnsure}, nil
+			},
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine:               eng,
+			Judge:                judge,
+			TransparentJudgeWait: 60 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		srv.Decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}, Hosts: []string{"sts.amazonaws.com"}}})
+		eng.RegisterDecoyHosts(srv.Decoys.Hosts())
+
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.HandleTransparent(context.Background(), server, "sts.amazonaws.com", 80)
+		}()
+		defer func() {
+			_ = client.Close()
+			<-done
+		}()
+
+		start := time.Now()
+		_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.WriteString(client, "GET /slow HTTP/1.1\r\nHost: sts.amazonaws.com\r\nConnection: close\r\n\r\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodGet})
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		elapsed := time.Since(start)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", resp.StatusCode)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("transparent decoy classify took %v, expected <= 1s (60ms transparent wait cap)", elapsed)
+		}
+		if snap := srv.Holds.Snapshot(); len(snap.Held) != 1 || snap.Held[0].Host != "sts.amazonaws.com" {
+			t.Fatalf("expected 1 open hold for sts.amazonaws.com after transparent wait cap, got %+v", snap.Held)
+		}
+	})
 }

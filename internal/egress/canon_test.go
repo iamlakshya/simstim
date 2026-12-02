@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"errors"
 	"io"
 	"net"
@@ -388,6 +389,16 @@ func TestDecodeBoundedBodyAndWrapResponse(t *testing.T) {
 	}
 	if flCount.n > 257 {
 		t.Fatalf("oversized compressed deflate read %d bytes, want <= 257", flCount.n)
+	}
+
+	// RFC 1950 zlib-wrapped HTTP Content-Encoding: deflate (R2-7a-codex #2).
+	var zBuf bytes.Buffer
+	zw := zlib.NewWriter(&zBuf)
+	_, _ = zw.Write(payload)
+	_ = zw.Close()
+	gotZlib, err := DecodeBoundedBody(io.NopCloser(bytes.NewReader(zBuf.Bytes())), "deflate", 4096)
+	if err != nil || !bytes.Equal(gotZlib, payload) {
+		t.Fatalf("zlib deflate decode: err=%v len=%d", err, len(gotZlib))
 	}
 }
 

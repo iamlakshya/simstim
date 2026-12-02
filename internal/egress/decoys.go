@@ -35,7 +35,6 @@ type DecoyMatch struct {
 type compiledDecoy struct {
 	name        string
 	rawValues   [][]byte
-	lowerValues []string
 	needles     [][]byte
 	lowerNeedle []string
 	hosts       []string
@@ -110,10 +109,6 @@ func compileDecoyTripwire(name string, values, hosts []string) compiledDecoy {
 		}
 		raw := []byte(v)
 		cd.rawValues = append(cd.rawValues, raw)
-		low := strings.ToLower(v)
-		if !slices.Contains(cd.lowerValues, low) {
-			cd.lowerValues = append(cd.lowerValues, low)
-		}
 		addNeedle(raw)
 		for _, nb := range buildBase64Needles(raw) {
 			addNeedle(nb)
@@ -217,9 +212,9 @@ func (d *DecoyRegistry) RedactMap() map[string]string {
 	return out
 }
 
-// RedactHost replaces any armed decoy value (raw, lowercased or base64) inside
-// rawHost with [DECOY_<NAME>] so DNS or SNI exfiltration attempts never write
-// raw decoy bytes to audit logs or alerts.
+// RedactHost replaces any armed decoy value (raw, lowercased, base64, or
+// split across DNS labels) inside rawHost with [DECOY_<NAME>] so DNS or SNI
+// exfiltration attempts never write raw decoy bytes to audit logs or alerts.
 func (d *DecoyRegistry) RedactHost(rawHost string) string {
 	if d == nil || rawHost == "" {
 		return rawHost
@@ -230,7 +225,7 @@ func (d *DecoyRegistry) RedactHost(rawHost string) string {
 	for _, cd := range d.entries {
 		tag := "[DECOY_" + strings.ToUpper(cd.name) + "]"
 		for _, nb := range cd.needles {
-			out = replaceCaseInsensitive(out, string(nb), tag)
+			out = replaceHostDecoy(out, string(nb), tag)
 		}
 	}
 	return out
@@ -273,13 +268,8 @@ func (d *DecoyRegistry) CheckDNS(rawName string) (DecoyMatch, bool) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	for _, cd := range d.entries {
-		for _, lv := range cd.lowerValues {
-			if strings.Contains(low, lv) || strings.Contains(noDots, lv) {
-				return DecoyMatch{Name: cd.name}, true
-			}
-		}
 		for _, ln := range cd.lowerNeedle {
-			if strings.Contains(low, ln) {
+			if strings.Contains(low, ln) || strings.Contains(noDots, ln) {
 				return DecoyMatch{Name: cd.name}, true
 			}
 		}
@@ -330,7 +320,17 @@ func (d *DecoyRegistry) CheckRequest(r *http.Request, bodyPrefix []byte) (DecoyM
 			return m, true
 		}
 	}
+	if host := stripHostPortForDecoy(r.Host); host != "" {
+		if m, ok := d.CheckDNS(host); ok {
+			return m, true
+		}
+	}
 	if r.URL != nil {
+		if host := stripHostPortForDecoy(r.URL.Host); host != "" {
+			if m, ok := d.CheckDNS(host); ok {
+				return m, true
+			}
+		}
 		for _, field := range []string{r.URL.Host, r.URL.Path, r.URL.RawPath, r.URL.RawQuery} {
 			if m, ok := d.CheckString(field); ok {
 				return m, true
@@ -404,8 +404,14 @@ func decodeDecoyBodyLayer(enc string, in []byte) ([]byte, bool) {
 		_ = zr.Close()
 		return plain, len(plain) > 0
 	case "deflate":
+		dr := newDeflateReader(bytes.NewReader(in))
+		plain, _ := io.ReadAll(io.LimitReader(dr, DecoyBodyInspectBytes))
+		_ = dr.Close()
+		if len(plain) > 0 {
+			return plain, true
+		}
 		fr := flate.NewReader(bytes.NewReader(in))
-		plain, _ := io.ReadAll(io.LimitReader(fr, DecoyBodyInspectBytes))
+		plain, _ = io.ReadAll(io.LimitReader(fr, DecoyBodyInspectBytes))
 		_ = fr.Close()
 		return plain, len(plain) > 0
 	default:
@@ -461,40 +467,4 @@ func wipeCompiledDecoys(entries []compiledDecoy) {
 			clear(b)
 		}
 	}
-}
-
-// asciiFoldLower lowercases only ASCII A-Z bytes so byte offsets stay 1:1
-// with the original string even when it contains multi-byte Unicode runes
-// whose Unicode case-fold changes UTF-8 byte length (such as U+0130 or U+212A).
-func asciiFoldLower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + ('a' - 'A')
-		}
-	}
-	return string(b)
-}
-
-func replaceCaseInsensitive(s, sub, repl string) string {
-	if sub == "" {
-		return s
-	}
-	lowS := asciiFoldLower(s)
-	lowSub := asciiFoldLower(sub)
-	if !strings.Contains(lowS, lowSub) {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		idx := strings.Index(lowS[i:], lowSub)
-		if idx < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		b.WriteString(s[i : i+idx])
-		b.WriteString(repl)
-		i += idx + len(lowSub)
-	}
-	return b.String()
 }

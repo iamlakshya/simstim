@@ -239,16 +239,21 @@ func (s *Server) decideInterceptRequest(
 	canon CanonRequest,
 	redactedPath string,
 ) (Decision, bool) {
-	dec := s.Engine.DecideHTTPForFlow(Request{
-		Host:   target.host,
-		Port:   target.port,
-		Method: canon.Method,
-		Path:   canon.Path,
-		Header: r.Header,
-	})
-	if dec.Action != ActionAllow {
-		if reused, ok := s.Engine.reuseTunnelDecision(dec, target.tunnelDec, target.host, target.port, canon.Method, canon.Path); ok {
-			dec = reused
+	var dec Decision
+	if target.reqDecided {
+		dec = target.tunnelDec
+	} else {
+		dec = s.Engine.DecideHTTPForFlow(Request{
+			Host:   target.host,
+			Port:   target.port,
+			Method: canon.Method,
+			Path:   canon.Path,
+			Header: r.Header,
+		})
+		if dec.Action != ActionAllow {
+			if reused, ok := s.Engine.reuseTunnelDecision(dec, target.tunnelDec, target.host, target.port, canon.Method, canon.Path); ok {
+				dec = reused
+			}
 		}
 	}
 	if dec.Action == ActionAllow {

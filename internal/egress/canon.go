@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"errors"
 	"fmt"
 	"io"
@@ -312,7 +313,7 @@ func DecodeBoundedBody(body io.ReadCloser, contentEncoding string, maxBytes int6
 		r = gz
 	case "deflate":
 		compressed = &io.LimitedReader{R: body, N: maxBytes + 1}
-		fl := flate.NewReader(compressed)
+		fl := newDeflateReader(compressed)
 		defer func() { _ = fl.Close() }()
 		r = fl
 	default:
@@ -348,6 +349,22 @@ func WrapDecodedResponse(resp *http.Response, maxBytes int64) ([]byte, error) {
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Set("Content-Length", strconv.Itoa(len(data)))
 	return data, nil
+}
+
+// newDeflateReader opens an HTTP Content-Encoding: deflate stream (RFC 9110
+// section 8.4.2 / RFC 1950 zlib wrapper), falling back to raw RFC 1951 DEFLATE
+// for non-standard peers that omit the 2-byte zlib header.
+func newDeflateReader(r io.Reader) io.ReadCloser {
+	var hdr [2]byte
+	n, _ := io.ReadFull(r, hdr[:])
+	replay := io.MultiReader(bytes.NewReader(hdr[:n]), r)
+	if n == 2 && (hdr[0]&0x0f) == 8 && (hdr[0]>>4) <= 7 && (hdr[1]&0x20) == 0 && (int(hdr[0])*256+int(hdr[1]))%31 == 0 {
+		if zr, err := zlib.NewReader(replay); err == nil {
+			return zr
+		}
+		replay = io.MultiReader(bytes.NewReader(hdr[:n]), r)
+	}
+	return flate.NewReader(replay)
 }
 
 func isHTTPToken(s string) bool {

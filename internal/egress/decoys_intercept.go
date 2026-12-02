@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -246,7 +245,7 @@ func (s *Server) serveDeniedDecoyHTTPConn(ctx context.Context, conn net.Conn, sc
 				}
 				return true
 			}
-			s.serveDeniedDecoyHTTP(w, r, scheme, host, port, policyDec, transparent, conn, registerConn)
+			s.serveDeniedDecoyHTTP(w, r, scheme, host, port, transparent, conn, registerConn)
 		},
 	})
 
@@ -258,7 +257,7 @@ func (s *Server) serveDeniedDecoyHTTPConn(ctx context.Context, conn net.Conn, sc
 	}
 }
 
-func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, scheme, host string, port int, policyDec Decision, transparent bool, conn io.Closer, registerConn registerDecoyConnFlowFn) {
+func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, scheme, host string, port int, transparent bool, conn io.Closer, registerConn registerDecoyConnFlowFn) {
 	allowSlash := !s.Engine.HasPathRule(host, port)
 	canon, cerr := CanonicalizeRequest(r, host, port, scheme, allowSlash)
 	redactedPath := s.Redactor.Path(r.URL.Path)
@@ -287,40 +286,80 @@ func (s *Server) serveDeniedDecoyHTTP(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 
-	// No decoy matched: now apply the policy's decision (deferred classify/ask
-	// when applicable, otherwise immediate deny without dialing upstream).
-	if policyDec.Rule == "unknown:classify" {
-		dec, body, ok := s.classifyExplicit(r.Context(), host, port, string(ModeIntercept), canon.Method, redactedPath)
-		if !ok {
-			drainSmallBody(r)
-			http.Error(w, body, http.StatusForbidden)
-			return
-		}
-		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, dec, conn, registerConn)
+	// No decoy matched: re-evaluate live HTTP policy per request so session
+	// grants, --once rules, and mid-connection policy updates apply on
+	// keep-alive/HTTP/2 connections without re-running classification.
+	dec := s.Engine.DecideHTTPForFlow(Request{
+		Host: host, Port: port, Method: canon.Method, Path: canon.Path, Header: r.Header,
+	})
+	if dec.Action == ActionAllow {
+		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, dec, true, conn, registerConn)
 		return
 	}
-	if policyDec.Rule == "unknown:ask" && s.Holds != nil {
-		dec, body, ok := s.waitHoldForDecoyHTTP(r.Context(), host, port, canon.Method, redactedPath, transparent)
+	if dec.Rule == "unknown:classify" {
+		cdec, body, ok := s.classifyDecoyHTTP(r.Context(), host, port, canon.Method, redactedPath, transparent)
 		if !ok {
 			drainSmallBody(r)
 			http.Error(w, body, http.StatusForbidden)
 			return
 		}
-		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, dec, conn, registerConn)
+		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, cdec, false, conn, registerConn)
+		return
+	}
+	if dec.Rule == "unknown:ask" && s.Holds != nil {
+		hdec, body, ok := s.waitHoldForDecoyHTTP(r.Context(), host, port, canon.Method, redactedPath, transparent)
+		if !ok {
+			drainSmallBody(r)
+			http.Error(w, body, http.StatusForbidden)
+			return
+		}
+		s.forwardDeferredDecoyRequest(w, r, scheme, host, port, canon.Method, redactedPath, hdec, false, conn, registerConn)
 		return
 	}
 
 	drainSmallBody(r)
-	body := policyDec.Why
+	body := dec.Why
 	if body == "" {
-		body = s.denyBody(host, port, policyDec)
+		body = s.denyBody(host, port, dec)
 	}
 	s.emitAudit(AuditEvent{
 		Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept),
 		Method: canon.Method, Path: redactedPath,
-		Status: http.StatusForbidden, Rule: policyDec.Rule, Decision: string(ActionDeny), Why: policyDec.Why,
+		Status: http.StatusForbidden, Rule: dec.Rule, Decision: string(ActionDeny), Why: dec.Why,
 	})
 	http.Error(w, body, http.StatusForbidden)
+}
+
+func (s *Server) classifyDecoyHTTP(ctx context.Context, host string, port int, method, redactedPath string, transparent bool) (Decision, string, bool) {
+	ac := s.activeClassifier()
+	if ac == nil || ac.cl == nil || s.Engine.ReloadGen() != ac.gen {
+		body := s.Engine.DenyHint(host, port)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept), Method: method, Path: redactedPath,
+			Status: http.StatusForbidden, Rule: "unknown:classify", Decision: string(ActionDeny), Why: body,
+		})
+		return Decision{}, body, false
+	}
+	out := s.evaluateClassified(ctx, ac, host, port, string(ModeIntercept), method, redactedPath, transparent)
+	if out.allowed {
+		return out.decision, "", true
+	}
+	if out.deferHold {
+		if transparent && out.waitCap {
+			return s.openDecoyHoldNoWait(host, port, method, redactedPath)
+		}
+		return s.waitHoldForDecoyHTTP(ctx, host, port, method, redactedPath, transparent)
+	}
+	return Decision{}, out.denyBody, false
+}
+
+func (s *Server) openDecoyHoldNoWait(host string, port int, method, redactedPath string) (Decision, string, bool) {
+	res := s.Holds.OpenWithoutWaiting(host, port)
+	if res.Outcome == HoldAllowed || res.Outcome == HoldAllowedOnce {
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: res.Rule, snap: res.snap}, "", true
+	}
+	body, _ := s.auditHoldOutcome(res, host, port, string(ModeIntercept), method, redactedPath)
+	return Decision{}, body, false
 }
 
 func (s *Server) waitHoldForDecoyHTTP(ctx context.Context, host string, port int, method, redactedPath string, transparent bool) (Decision, string, bool) {
@@ -335,7 +374,7 @@ func (s *Server) waitHoldForDecoyHTTP(ctx context.Context, host string, port int
 	return Decision{}, body, false
 }
 
-func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Request, scheme, host string, port int, method, redactedPath string, allowedDec Decision, conn io.Closer, registerConn registerDecoyConnFlowFn) {
+func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Request, scheme, host string, port int, method, redactedPath string, allowedDec Decision, reqDecided bool, conn io.Closer, registerConn registerDecoyConnFlowFn) {
 	if cl := s.classifier(); cl != nil {
 		cl.MarkReached(host)
 	}
@@ -357,118 +396,11 @@ func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Requ
 	}
 	allowedDec.Mode = ModeIntercept
 	target := interceptTarget{
-		host:      host,
-		port:      port,
-		scheme:    scheme,
-		tunnelDec: allowedDec,
+		host:       host,
+		port:       port,
+		scheme:     scheme,
+		tunnelDec:  allowedDec,
+		reqDecided: reqDecided,
 	}
 	s.serveInterceptedRequest(w, r, target, addrs, conn)
-}
-
-func normalizeDecoyHostPattern(raw string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
-}
-
-func matchDecoyHostAny(patterns []string, host string) bool {
-	for _, pat := range patterns {
-		if matchDecoyHostPattern(pat, host) {
-			return true
-		}
-	}
-	return false
-}
-
-// matchDecoyHostPattern matches exact hosts (sts.amazonaws.com, github.com),
-// leading suffix wildcards (*.amazonaws.com) and single-label wildcards in any
-// label position (sts.*.amazonaws.com).
-func matchDecoyHostPattern(pattern, host string) bool {
-	pat := normalizeDecoyHostPattern(pattern)
-	h := normalizeDecoyHostPattern(host)
-	if pat == "" || h == "" {
-		return false
-	}
-	if pat == h {
-		return true
-	}
-	if strings.HasPrefix(pat, "*.") && !strings.Contains(pat[2:], "*") {
-		suffix := pat[1:]
-		return len(h) > len(suffix) && strings.HasSuffix(h, suffix)
-	}
-	pLabels := strings.Split(pat, ".")
-	hLabels := strings.Split(h, ".")
-	if len(pLabels) != len(hLabels) {
-		return false
-	}
-	for i := range pLabels {
-		if pLabels[i] == "*" {
-			if hLabels[i] == "" {
-				return false
-			}
-			continue
-		}
-		if pLabels[i] != hLabels[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func stripASCIIWhitespace(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	for _, c := range b {
-		if c == '\r' || c == '\n' || c == ' ' || c == '\t' {
-			continue
-		}
-		out = append(out, c)
-	}
-	return out
-}
-
-type prefixReadCloser struct {
-	prefix []byte
-	err    error
-	r      io.Reader
-	c      io.Closer
-}
-
-func (p *prefixReadCloser) Read(b []byte) (int, error) {
-	n, err := p.r.Read(b)
-	if err != nil && err != io.EOF {
-		return n, fmt.Errorf("egress: read request body: %w", err)
-	}
-	return n, err //nolint:wrapcheck // io.EOF must pass through unwrapped for io.Copy
-}
-
-func (p *prefixReadCloser) Close() error {
-	if p.c == nil {
-		return nil
-	}
-	if err := p.c.Close(); err != nil {
-		return fmt.Errorf("egress: close request body: %w", err)
-	}
-	return nil
-}
-
-// peekRequestBody reads up to limit bytes from r.Body without losing any bytes
-// for downstream forwarding, preserving any partial prefix even on read error.
-func peekRequestBody(r *http.Request, limit int64) ([]byte, error) {
-	if r == nil || r.Body == nil || r.Body == http.NoBody || limit <= 0 {
-		return nil, nil
-	}
-	if p, ok := r.Body.(*prefixReadCloser); ok {
-		return p.prefix, p.err
-	}
-	orig := r.Body
-	buf, err := io.ReadAll(io.LimitReader(orig, limit))
-	var wrapped error
-	if err != nil {
-		wrapped = fmt.Errorf("egress: inspect request body: %w. Try: retry the request without interrupting the body stream", err)
-	}
-	r.Body = &prefixReadCloser{
-		prefix: buf,
-		err:    wrapped,
-		r:      io.MultiReader(bytes.NewReader(buf), orig),
-		c:      orig,
-	}
-	return buf, wrapped
 }
