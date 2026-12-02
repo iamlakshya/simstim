@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ type DeleteSessionRequest struct {
 type DeleteSessionResult struct {
 	Result           client.DeleteResult
 	MachineDestroyed bool
+	CleanupWarnings  []string
+	CleanupErr       error
 }
 
 // SessionMachineOwnerID returns the immutable session ID that owns per-session
@@ -70,27 +73,25 @@ func (e *Engine) DeleteSession(ctx context.Context, req DeleteSessionRequest) (D
 	}
 	seen := map[string]bool{}
 	removedIDs := make([]string, 0, 1+len(res.Sessions))
+	var cleanupErrs []error
+	var cleanupWarnings []string
 	addRemoved := func(id string) {
 		if id == "" || seen[id] {
 			return
 		}
 		seen[id] = true
 		removedIDs = append(removedIDs, id)
-		e.cleanupDeletedSessionSideEffects(ctx, req.Host.Name, id)
+		for _, cerr := range e.cleanupDeletedSessionSideEffects(ctx, req.Host.Name, id) {
+			cleanupErrs = append(cleanupErrs, cerr)
+			cleanupWarnings = append(cleanupWarnings, cerr.Error())
+		}
 	}
 	addRemoved(req.Session.ID)
 	for _, cs := range res.Sessions {
 		addRemoved(cs.ID)
 	}
 	e.store.ForgetSessions(req.Host.Name, removedIDs)
-	destroyed := false
-	if SessionMachineOwnsSession(e.store, req.Host, &req.Session) {
-		req.Conn.Close()
-		if err := e.DestroySessionMachine(ctx, req.Host); err != nil {
-			return DeleteSessionResult{Result: res}, err
-		}
-		destroyed = true
-	}
+
 	var settings client.Settings
 	if req.Settings != nil {
 		settings = *req.Settings
@@ -112,39 +113,110 @@ func (e *Engine) DeleteSession(ctx context.Context, req DeleteSessionRequest) (D
 			Session: client.HookSession(cs),
 		})
 	}
-	return DeleteSessionResult{Result: res, MachineDestroyed: destroyed}, nil
+
+	cleanupErr := errors.Join(cleanupErrs...)
+	destroyed := false
+	if SessionMachineOwnsSession(e.store, req.Host, &req.Session) {
+		req.Conn.Close()
+		if err := e.DestroySessionMachine(ctx, req.Host); err != nil {
+			return DeleteSessionResult{
+				Result:          res,
+				CleanupWarnings: cleanupWarnings,
+				CleanupErr:      cleanupErr,
+			}, err
+		}
+		destroyed = true
+	}
+	out := DeleteSessionResult{
+		Result:           res,
+		MachineDestroyed: destroyed,
+		CleanupWarnings:  cleanupWarnings,
+		CleanupErr:       cleanupErr,
+	}
+	if cleanupErr != nil {
+		return out, &Error{
+			Code:    "cleanup_failed",
+			Kind:    client.KindFailed,
+			Message: fmt.Sprintf("deleted %s on %s, but local cleanup failed: %v", req.Session.ID, req.Host.Name, cleanupErr),
+			Try:     Try{Text: "Check permissions on " + e.store.AbbrevPath(e.store.StateDir()) + " and stop any remaining sync process."},
+			Err:     cleanupErr,
+		}
+	}
+	return out, nil
 }
 
-func (e *Engine) cleanupDeletedSessionSideEffects(ctx context.Context, hostName, sessionID string) {
-	_ = e.store.ForgetFolderSessionsByID(hostName, sessionID)
-	e.stopSessionSync(ctx, hostName, sessionID)
+func (e *Engine) cleanupDeletedSessionSideEffects(ctx context.Context, hostName, sessionID string) []error {
+	var errs []error
+	if err := e.store.ForgetFolderSessionsByID(hostName, sessionID); err != nil {
+		errs = append(errs, fmt.Errorf("forget folder session for %s/%s: %w", hostName, sessionID, err))
+	}
+	if err := e.stopSessionSyncErr(ctx, hostName, sessionID); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
 }
 
 func (e *Engine) stopSessionSync(ctx context.Context, hostName, sessionID string) {
+	_ = e.stopSessionSyncErr(ctx, hostName, sessionID)
+}
+
+func (e *Engine) stopSessionSyncErr(ctx context.Context, hostName, sessionID string) error {
 	if dir := e.store.StateDir(); dir != "" {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		_ = mutagen.StopForSession(sctx, dir, hostName, sessionID)
+		if err := mutagen.StopForSession(sctx, dir, hostName, sessionID); err != nil {
+			return fmt.Errorf("stop sync for %s/%s: %w", hostName, sessionID, err)
+		}
 	}
+	return nil
 }
 
-// DestroySessionMachine destroys h's provider machine (treating an already-gone
-// machine as success) and forgets h from the Engine's Store.
+// DestroySessionMachine locks h under the Engine's Store, verifies that the
+// saved host entry still names the same provider machine, destroys that
+// machine (treating an already-gone machine as success) and conditionally
+// forgets the matching entry from the Engine's Store.
 func (e *Engine) DestroySessionMachine(ctx context.Context, h client.Host) error {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	lc, err := client.OpenMachineContext(e.clientCtx(dctx), h)
+	cctx := e.clientCtx(dctx)
+	unlock, err := e.store.LockHost(cctx, h.Name, "rm")
 	if err != nil {
-		return err
+		return FromError(err)
 	}
-	if err := destroyMachineIgnoringMissing(dctx, lc); err != nil {
-		return err
-	}
-	if err := e.store.ForgetHost(dctx, h.Name); err != nil {
-		var ue *client.UserError
-		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
-			return err
+	defer unlock()
+
+	target := h
+	hasSaved := false
+	cur, err := e.store.FindHost(h.Name)
+	switch {
+	case err == nil:
+		if !sameMachine(h, cur) {
+			return &Error{
+				Code:    "host_changed",
+				Kind:    client.KindFailed,
+				Message: h.Name + " changed before its per-session machine could be removed",
+				Try:     Try{Action: "host show", Args: []string{safeHostHintArg(h.Name)}},
+			}
 		}
+		target = cur
+		hasSaved = true
+	case isHostNotFoundErr(err):
+	default:
+		return FromError(err)
+	}
+
+	lc, err := client.OpenMachineContext(cctx, target)
+	if err != nil {
+		return FromError(err)
+	}
+	if err := destroyMachineIgnoringMissing(cctx, lc); err != nil {
+		return FromError(err)
+	}
+	if !hasSaved {
+		return nil
+	}
+	if err := e.store.ForgetHostIfUnchanged(cctx, target); err != nil && !isHostNotFoundErr(err) {
+		return FromError(err)
 	}
 	return nil
 }
