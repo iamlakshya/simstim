@@ -187,11 +187,19 @@ func (e *Engine) ListSessions(ctx context.Context, req ListSessionsRequest) (Lis
 		return ListSessionsResult{Hosts: []HostSessionsResult{}}, nil
 	}
 	results := make([]HostSessionsResult, len(hosts))
+	sem := make(chan struct{}, maxBareLookupConcurrency)
 	var wg sync.WaitGroup
 	for i, h := range hosts {
 		wg.Add(1)
 		go func(idx int, host client.Host) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = HostSessionsResult{Host: host.Name, Error: FromError(ctx.Err()).Message}
+				return
+			}
 			results[idx] = e.listHostSessions(ctx, host)
 		}(i, h)
 	}
@@ -387,7 +395,9 @@ func (e *Engine) SendSession(ctx context.Context, req SendSessionRequest) (SendS
 		AfterSend: true,
 		Initial:   &sessCopy,
 		BeforeWait: func(bctx context.Context) error {
-			return sender.SendText(bctx, opened.session.ID, req.Text, !req.NoEnter)
+			sctx, cancel := context.WithTimeout(bctx, defaultOpTimeout)
+			defer cancel()
+			return sender.SendText(sctx, opened.session.ID, req.Text, !req.NoEnter)
 		},
 	})
 	if err != nil {

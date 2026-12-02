@@ -87,6 +87,12 @@ func runEvents(cmd *cobra.Command, args []string, o eventsOpts) error {
 		SingleHost: singleHost,
 		Follow:     o.follow,
 	}
+	if len(hosts) > 1 {
+		errW := ioOf(cmd).ErrOut
+		req.OnError = func(host string, err error) {
+			fmt.Fprintf(errW, "Warning: could not read events from %s: %s.\n", shown(host), shown(err.Error()))
+		}
+	}
 	if !o.follow {
 		return runEventsSnapshot(cmd.Context(), eng, req, o.asJSON)
 	}
