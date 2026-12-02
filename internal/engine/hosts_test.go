@@ -249,14 +249,14 @@ func TestEngineRemoveHostValidationAndCreatedFlows(t *testing.T) {
 		t.Fatalf("--destroy NopObserver Try = %q, want %q", na.Try.FormatCLI(), want)
 	}
 	_, err = eng.RemoveHost(ctx, RemoveHostRequest{Host: "box", Destroy: true, ViaDestroy: true}, nil)
-	if !errors.As(err, &na) || na.Flag != "-y" || na.Question.Prompt.ID != PromptDestroy.ID {
+	if !errors.As(err, &na) || na.Flag != "-y" || na.Question.Prompt.ID != PromptIDDestroy {
 		t.Fatalf("host destroy NopObserver err = %v, want NeedsAnswer -y", err)
 	}
 	if want := brand.Name + " host destroy box -y"; na.Try.FormatCLI() != want {
 		t.Fatalf("host destroy NopObserver Try = %q, want %q", na.Try.FormatCLI(), want)
 	}
 	_, err = eng.RemoveHost(ctx, RemoveHostRequest{Host: "box", Purge: true}, nil)
-	if !errors.As(err, &na) || na.Question.Prompt.ID != PromptHostRmPurge.ID {
+	if !errors.As(err, &na) || na.Question.Prompt.ID != PromptIDHostRmPurge {
 		t.Fatalf("--purge NopObserver err = %v, want NeedsAnswer host.rm.purge", err)
 	}
 	if want := brand.Name + " host rm box --purge --confirm box"; na.Try.FormatCLI() != want {
@@ -419,14 +419,14 @@ func TestPurgeRootStepPromptKindsAndRetryHints(t *testing.T) {
 	// Non-interactive choice prompt returns runnable NeedsAnswer Try.
 	_, err := resolvePurgeRootStepMode(ctx, trusted, rs, script, "", false, false, NopObserver{})
 	var na *NeedsAnswer
-	if !errors.As(err, &na) || na.Question.Prompt.ID != PromptHostRmRootStep.ID || na.Question.Prompt.AnswerKind != AnswerChoice {
-		t.Fatalf("non-interactive root-step err = %v, want PromptHostRmRootStep (choice)", err)
+	if !errors.As(err, &na) || na.Question.Prompt.ID != PromptIDHostRmRootStep || na.Question.Prompt.AnswerKind != AnswerChoice {
+		t.Fatalf("non-interactive root-step err = %v, want PromptIDHostRmRootStep (choice)", err)
 	}
 	if want := brand.Name + " host rm box --purge --root-step run"; na.Try.FormatCLI() != want {
 		t.Fatalf("non-interactive root-step Try = %q, want %q", na.Try.FormatCLI(), want)
 	}
 
-	// Interactive yes/no prompt uses PromptHostRmRootStepRun (AnswerBool).
+	// Interactive yes/no prompt uses PromptIDHostRmRootStepRun (AnswerBool).
 	var gotBool Question
 	mode, err := resolvePurgeRootStepMode(ctx, trusted, rs, script, "", false, true, FuncObserver{
 		OnAsk: func(_ context.Context, q Question) (Answer, error) {
@@ -437,11 +437,11 @@ func TestPurgeRootStepPromptKindsAndRetryHints(t *testing.T) {
 	if err != nil || mode != "print" {
 		t.Fatalf("interactive root-step = (%q, %v), want (print, nil)", mode, err)
 	}
-	if gotBool.Prompt.ID != PromptHostRmRootStepRun.ID || gotBool.Prompt.AnswerKind != AnswerBool {
-		t.Fatalf("interactive root-step prompt = %+v, want PromptHostRmRootStepRun (bool)", gotBool.Prompt)
+	if gotBool.Prompt.ID != PromptIDHostRmRootStepRun || gotBool.Prompt.AnswerKind != AnswerBool {
+		t.Fatalf("interactive root-step prompt = %+v, want PromptIDHostRmRootStepRun (bool)", gotBool.Prompt)
 	}
 
-	// Untrusted interactive confirmation uses PromptHostRmRootStepConfirm (AnswerString).
+	// Untrusted interactive confirmation uses PromptIDHostRmRootStepConfirm (AnswerString).
 	var gotConfirm Question
 	err = runPurgeRootUndo(ctx, client.Host{Name: "lab"}, script, true, true, nil, FuncObserver{
 		OnAsk: func(_ context.Context, q Question) (Answer, error) {
@@ -452,7 +452,7 @@ func TestPurgeRootStepPromptKindsAndRetryHints(t *testing.T) {
 	if !IsCancelled(err) {
 		t.Fatalf("untrusted interactive cancel err = %v, want cancelled", err)
 	}
-	if gotConfirm.Prompt.ID != PromptHostRmRootStepConfirm.ID || gotConfirm.Prompt.AnswerKind != AnswerString || gotConfirm.Target != "lab" {
-		t.Fatalf("untrusted confirm prompt = %+v, want PromptHostRmRootStepConfirm (string, target=lab)", gotConfirm)
+	if gotConfirm.Prompt.ID != PromptIDHostRmRootStepConfirm || gotConfirm.Prompt.AnswerKind != AnswerString || gotConfirm.Target != "lab" {
+		t.Fatalf("untrusted confirm prompt = %+v, want PromptIDHostRmRootStepConfirm (string, target=lab)", gotConfirm)
 	}
 }

@@ -63,31 +63,36 @@ func boolFlag(cmd *cobra.Command, name string) bool {
 // table of cli-spec 6.2 carrying both CLI flag and API field names (decision 0066).
 type question = engine.Prompt
 
+func promptRef(id string) *question {
+	p := engine.MustPrompt(id)
+	return &p
+}
+
 // The questions that commands ask directly through prompter, sourced from
-// internal/engine. Prompts asked through client hooks (PromptHostKey,
-// PromptCPFlagged and PromptPullFlagged) or through engine use cases
+// internal/engine. Prompts asked through client hooks (PromptIDHostKey,
+// PromptIDCPFlagged and PromptIDPullFlagged) or through engine use cases
 // (host removal) also live in engine.Prompts().
 var (
-	qInstallHelper = &engine.PromptInstallHelper
-	qHostRekey     = &engine.PromptHostRekey
-	qAddAgents     = &engine.PromptAddAgents
-	qMakeFolder    = &engine.PromptMakeFolder
-	qSetupScript   = &engine.PromptSetupScript
-	qRepoGrants    = &engine.PromptRepoGrants
-	qAllowWake     = &engine.PromptAllowWake
-	qFix           = &engine.PromptFix
-	qHostFix       = &engine.PromptHostFix
-	qHostSetTrust  = &engine.PromptHostSetTrust
-	qSetup         = &engine.PromptSetup
-	qSSHConfig     = &engine.PromptSSHConfig
-	qOpenSSHConfig = &engine.PromptOpenSSHConfig
-	qDelete        = &engine.PromptDelete
-	qPrune         = &engine.PromptPrune
-	qRewind        = &engine.PromptRewind
-	qRestart       = &engine.PromptRestart
-	qPolicyApply   = &engine.PromptPolicyApply
-	qPolicyLearn   = &engine.PromptPolicyLearn
-	qUpgradeHosts  = &engine.PromptUpgradeHosts
+	qInstallHelper = promptRef(engine.PromptIDInstallHelper)
+	qHostRekey     = promptRef(engine.PromptIDHostRekey)
+	qAddAgents     = promptRef(engine.PromptIDAddAgents)
+	qMakeFolder    = promptRef(engine.PromptIDMakeFolder)
+	qSetupScript   = promptRef(engine.PromptIDSetupScript)
+	qRepoGrants    = promptRef(engine.PromptIDRepoGrants)
+	qAllowWake     = promptRef(engine.PromptIDAllowWake)
+	qFix           = promptRef(engine.PromptIDFix)
+	qHostFix       = promptRef(engine.PromptIDHostFix)
+	qHostSetTrust  = promptRef(engine.PromptIDHostSetTrust)
+	qSetup         = promptRef(engine.PromptIDSetup)
+	qSSHConfig     = promptRef(engine.PromptIDSSHConfig)
+	qOpenSSHConfig = promptRef(engine.PromptIDOpenSSHConfig)
+	qDelete        = promptRef(engine.PromptIDDelete)
+	qPrune         = promptRef(engine.PromptIDPrune)
+	qRewind        = promptRef(engine.PromptIDRewind)
+	qRestart       = promptRef(engine.PromptIDRestart)
+	qPolicyApply   = promptRef(engine.PromptIDPolicyApply)
+	qPolicyLearn   = promptRef(engine.PromptIDPolicyLearn)
+	qUpgradeHosts  = promptRef(engine.PromptIDUpgradeHosts)
 )
 
 // questions returns every row from the canonical engine prompt table, for tests.

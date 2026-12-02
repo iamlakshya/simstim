@@ -129,7 +129,7 @@ func TestEngineAddHostHelperConsentAndInstall(t *testing.T) {
 	}
 	h := client.Host{Name: "fresh", Machine: &client.Machine{Provider: "fake", ID: "fake-fresh"}}
 
-	// NopObserver (input off) returns NeedsAnswer for PromptInstallHelper and saves nothing.
+	// NopObserver (input off) returns NeedsAnswer for PromptIDInstallHelper and saves nothing.
 	eng, st := newEng()
 	_, err := eng.AddHost(ctx, AddHostRequest{Host: h, NoSandbox: true}, nil)
 	var na *NeedsAnswer
@@ -168,7 +168,7 @@ func TestEngineAddHostHelperConsentAndInstall(t *testing.T) {
 			}
 		},
 		OnAsk: func(_ context.Context, q Question) (Answer, error) {
-			if q.Prompt.ID != PromptInstallHelper.ID {
+			if q.Prompt.ID != PromptIDInstallHelper {
 				t.Errorf("unexpected prompt %q", q.Prompt.ID)
 			}
 			return Answer{Confirmed: true}, nil

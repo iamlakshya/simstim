@@ -356,7 +356,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 	if !installYes {
 		q := safeHostHintArg(h.Name)
 		ans, err := obs.Ask(ctx, Question{
-			Prompt: PromptInstallHelper,
+			Prompt: MustPrompt(PromptIDInstallHelper),
 			Text:   "Install it?",
 			Need:   "a yes to install the helper on " + h.Name,
 			Retry:  Try{Action: "host add", Args: []string{q, "--yes"}},

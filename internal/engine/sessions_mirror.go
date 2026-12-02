@@ -170,7 +170,7 @@ func confirmAndNoteCarriedConversation(ctx context.Context, obs Observer, hostNa
 	if len(conv.Findings) > 0 {
 		summary := client.CleanLine(conv.FindingSummary())
 		ans, err := obs.Ask(ctx, Question{
-			Prompt: PromptCarryConversation,
+			Prompt: MustPrompt(PromptIDCarryConversation),
 			Text:   fmt.Sprintf("Copy this conversation to %s anyway?", shortHost),
 			Need:   "confirmation to carry conversation files that may hold secrets",
 			Detail: map[string]any{

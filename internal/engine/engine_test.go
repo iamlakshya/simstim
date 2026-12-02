@@ -79,18 +79,19 @@ func TestObserverAndNeedsAnswer(t *testing.T) {
 	obs.Step(Step{ID: "noop", State: StepDone, Message: "ok"})
 
 	// Keep prompt returns its default without error.
+	setupPrompt := MustPrompt(PromptIDSetupScript)
 	ans, err := obs.Ask(context.Background(), Question{
-		Prompt: PromptSetupScript,
+		Prompt: setupPrompt,
 		Text:   "Run setup?",
 		Need:   "a choice for the setup script",
 	})
-	if err != nil || !ans.UsedDefault || ans.Confirmed != PromptSetupScript.Default {
+	if err != nil || !ans.UsedDefault || ans.Confirmed != setupPrompt.Default {
 		t.Fatalf("keep prompt = (%+v, %v), want default without error", ans, err)
 	}
 
 	// Non-keep prompt fails with *NeedsAnswer carrying both Flag and Field.
 	_, err = obs.Ask(context.Background(), Question{
-		Prompt: PromptHostRmDestroy,
+		Prompt: MustPrompt(PromptIDHostRmDestroy),
 		Text:   "Destroy box?",
 		Need:   "confirmation to destroy box",
 		Target: "box",
@@ -117,7 +118,7 @@ func TestObserverAndNeedsAnswer(t *testing.T) {
 	if err := json.Unmarshal(se.Data, &payload); err != nil {
 		t.Fatalf("unmarshal NeedsAnswerData: %v", err)
 	}
-	if payload.QuestionID != PromptHostRmDestroy.ID || payload.Field != "confirm" || payload.Flag != "--confirm" || payload.Target != "box" {
+	if payload.QuestionID != PromptIDHostRmDestroy || payload.Field != "confirm" || payload.Flag != "--confirm" || payload.Target != "box" {
 		t.Fatalf("NeedsAnswerData = %+v", payload)
 	}
 }
@@ -132,7 +133,7 @@ func TestFuncObserver(t *testing.T) {
 		},
 	}
 	obs.Step(Step{ID: "host.pin", State: StepRunning, Message: "pinning"})
-	ans, err := obs.Ask(context.Background(), Question{Prompt: PromptInstallHelper, Target: "box"})
+	ans, err := obs.Ask(context.Background(), Question{Prompt: MustPrompt(PromptIDInstallHelper), Target: "box"})
 	if err != nil || !ans.Confirmed || ans.Text != "box" {
 		t.Fatalf("Ask = (%+v, %v)", ans, err)
 	}
@@ -195,11 +196,11 @@ func TestPromptTableIntegrity(t *testing.T) {
 		}
 	}
 	wantRootPrompts := map[string]AnswerKind{
-		PromptAddRootStep.ID:           AnswerChoice,
-		PromptAddRootStepConfirm.ID:    AnswerString,
-		PromptHostRmRootStep.ID:        AnswerChoice,
-		PromptHostRmRootStepRun.ID:     AnswerBool,
-		PromptHostRmRootStepConfirm.ID: AnswerString,
+		PromptIDAddRootStep:           AnswerChoice,
+		PromptIDAddRootStepConfirm:    AnswerString,
+		PromptIDHostRmRootStep:        AnswerChoice,
+		PromptIDHostRmRootStepRun:     AnswerBool,
+		PromptIDHostRmRootStepConfirm: AnswerString,
 	}
 	for id, wantKind := range wantRootPrompts {
 		got, ok := FindPrompt(id)
@@ -210,6 +211,13 @@ func TestPromptTableIntegrity(t *testing.T) {
 		if got.AnswerKind != wantKind {
 			t.Errorf("prompt %q AnswerKind = %q, want %q", id, got.AnswerKind, wantKind)
 		}
+	}
+
+	// Returned slices and values are defensive copies; mutating them never alters the registry.
+	rows[0].Flag = "--mutated"
+	fresh := MustPrompt(rows[0].ID)
+	if fresh.Flag == "--mutated" {
+		t.Fatalf("mutating Prompts() slice altered canonical prompt %q", rows[0].ID)
 	}
 }
 
@@ -269,7 +277,7 @@ func TestNeedsAnswerUsesRetryAndQuotesFallbackTarget(t *testing.T) {
 	t.Parallel()
 	// Complete Retry takes precedence over Prompt.Command + Flag.
 	na := NewNeedsAnswer(Question{
-		Prompt: PromptHostRmDestroy,
+		Prompt: MustPrompt(PromptIDHostRmDestroy),
 		Need:   "confirmation to delete box",
 		Target: "box",
 		Retry:  Try{Action: "host rm", Args: []string{"box", "--destroy", "--confirm", "box"}},
@@ -280,7 +288,7 @@ func TestNeedsAnswerUsesRetryAndQuotesFallbackTarget(t *testing.T) {
 
 	// Fallback quotes shell metacharacters in Target.
 	naQuoted := NewNeedsAnswer(Question{
-		Prompt: PromptHostRmDestroy,
+		Prompt: MustPrompt(PromptIDHostRmDestroy),
 		Need:   "confirmation",
 		Target: "box; id",
 	})

@@ -216,7 +216,7 @@ func TestPromptWithoutATerminal(t *testing.T) {
 	if _, err := p.ask(ctx, "Q? "); !errors.Is(err, context.Canceled) {
 		t.Errorf("a stopped context: %v", err)
 	}
-	if _, err := p.observer().Ask(ctx, engine.Question{Prompt: engine.PromptInstallHelper, Text: "Install it?"}); !errors.Is(err, context.Canceled) {
+	if _, err := p.observer().Ask(ctx, engine.Question{Prompt: engine.MustPrompt(engine.PromptIDInstallHelper), Text: "Install it?"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("observer Ask with a stopped per-call context: %v", err)
 	}
 }

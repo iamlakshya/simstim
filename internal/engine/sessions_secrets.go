@@ -375,7 +375,7 @@ func (e *Engine) ensureSecretGrant(
 		return err
 	}
 	ans, perr := SafeObserver(obs).Ask(ctx, Question{
-		Prompt: PromptTrustHost,
+		Prompt: MustPrompt(PromptIDTrustHost),
 		Text: fmt.Sprintf(
 			"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
 			h.Name, strings.Join(ue.Secrets, ", "), h.Name,

@@ -132,7 +132,7 @@ func (e *Engine) confirmHostPurge(ctx context.Context, prev client.Host, req Rem
 	}
 	retryArgs = append(retryArgs, "--confirm", qh)
 	ans, err := obs.Ask(ctx, Question{
-		Prompt: PromptHostRmPurge,
+		Prompt: MustPrompt(PromptIDHostRmPurge),
 		Text:   promptText,
 		Need:   "the typed host name to purge " + prev.Name,
 		Target: prev.Name,

@@ -98,18 +98,18 @@ func sessionObserver(cmd *cobra.Command) engine.Observer {
 
 func askSessionQuestion(ctx context.Context, cmd *cobra.Command, p *prompter, q engine.Question) (engine.Answer, error) {
 	switch q.Prompt.ID {
-	case engine.PromptMakeFolder.ID:
+	case engine.PromptIDMakeFolder:
 		return askFolderSessionQuestion(ctx, p, q)
-	case engine.PromptRepoGrants.ID:
+	case engine.PromptIDRepoGrants:
 		return askGrantSessionQuestion(ctx, p, q)
-	case engine.PromptSetupScript.ID:
+	case engine.PromptIDSetupScript:
 		return askSetupSessionQuestion(ctx, p, q)
-	case engine.PromptTrustHost.ID:
+	case engine.PromptIDTrustHost:
 		ok, err := secretPrompter(cmd).yesNo(ctx, q.Text, false)
 		return engine.Answer{Confirmed: ok}, err
-	case engine.PromptUpgradeRuntime.ID:
+	case engine.PromptIDUpgradeRuntime:
 		return askRuntimeUpgradeQuestion(ctx, p, q)
-	case engine.PromptCarryConversation.ID:
+	case engine.PromptIDCarryConversation:
 		return askCarryConversationQuestion(ctx, cmd, p, q)
 	default:
 		return p.observer().Ask(ctx, q)

@@ -164,7 +164,7 @@ func TestStartSessionFolderGrantSetupQuestions(t *testing.T) {
 		}
 		obs := engine.FuncObserver{
 			OnAsk: func(_ context.Context, q engine.Question) (engine.Answer, error) {
-				if q.Prompt.ID != engine.PromptMakeFolder.ID {
+				if q.Prompt.ID != engine.PromptIDMakeFolder {
 					t.Fatalf("unexpected prompt %q", q.Prompt.ID)
 				}
 				return engine.Answer{Confirmed: true}, nil

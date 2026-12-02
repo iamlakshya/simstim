@@ -110,7 +110,7 @@ func TestDescribeEngineErrorAndNeedsAnswer(t *testing.T) {
 
 	buf.Reset()
 	na := engine.NewNeedsAnswer(engine.Question{
-		Prompt: engine.PromptInstallHelper,
+		Prompt: engine.MustPrompt(engine.PromptIDInstallHelper),
 		Text:   "Install helper on box?",
 		Need:   "a yes to install the helper on box",
 	})
@@ -157,7 +157,7 @@ func TestPrompterObserverInputOff(t *testing.T) {
 		t.Fatalf("observer step output = %q", out.String())
 	}
 	_, err := obs.Ask(context.Background(), engine.Question{
-		Prompt: engine.PromptInstallHelper,
+		Prompt: engine.MustPrompt(engine.PromptIDInstallHelper),
 		Text:   "Install helper?",
 		Need:   "a yes to install the helper",
 	})
@@ -179,7 +179,7 @@ func TestPrompterObserverInputOff(t *testing.T) {
 		path:    brand.Name + " host rm",
 	}
 	_, err = pRm.observer().Ask(context.Background(), engine.Question{
-		Prompt: engine.PromptHostRmDestroy,
+		Prompt: engine.MustPrompt(engine.PromptIDHostRmDestroy),
 		Need:   "the typed host name to delete box",
 		Target: "box",
 	})
@@ -189,7 +189,7 @@ func TestPrompterObserverInputOff(t *testing.T) {
 
 	// AnswerChoice includes the first choice after the flag.
 	_, err = pRm.observer().Ask(context.Background(), engine.Question{
-		Prompt:  engine.PromptHostRmRootStep,
+		Prompt:  engine.MustPrompt(engine.PromptIDHostRmRootStep),
 		Need:    "how to undo recorded root steps on box",
 		Choices: []string{"run", "print", "skip"},
 	})

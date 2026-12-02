@@ -74,16 +74,16 @@ func hostAddObserver(w io.Writer, pr *prompter, consent func(q string) (bool, er
 		},
 		OnAsk: func(ctx context.Context, q engine.Question) (engine.Answer, error) {
 			switch q.Prompt.ID {
-			case engine.PromptInstallHelper.ID:
+			case engine.PromptIDInstallHelper:
 				if consent != nil {
 					ok, err := consent(q.Text)
 					return engine.Answer{Confirmed: ok}, err
 				}
-			case engine.PromptAddRootStep.ID:
+			case engine.PromptIDAddRootStep:
 				hostName, _ := q.Detail["host"].(string)
 				choice, err := askAddRootStepChoice(ctx, pr, hostName)
 				return engine.Answer{Text: choice}, err
-			case engine.PromptAddRootStepConfirm.ID:
+			case engine.PromptIDAddRootStepConfirm:
 				ok, err := pr.typedName(ctx, q.Text, q.Target)
 				return engine.Answer{Confirmed: ok}, err
 			}

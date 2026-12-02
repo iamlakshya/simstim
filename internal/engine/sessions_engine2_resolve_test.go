@@ -511,10 +511,11 @@ func TestRegisteredSessionPromptsFolderCancelTryAndInvalidHostHints(t *testing.T
 
 	// Session trust and runtime upgrade prompts are registered in Prompts() and
 	// carry Command, Field, AnswerKind, and Need.
-	for _, want := range []Prompt{PromptTrustHost, PromptUpgradeRuntime} {
-		got, ok := FindPrompt(want.ID)
+	for _, id := range []string{PromptIDTrustHost, PromptIDUpgradeRuntime} {
+		want := MustPrompt(id)
+		got, ok := FindPrompt(id)
 		if !ok || got != want || got.Command != "new" || got.Field == "" || !got.Keep {
-			t.Fatalf("FindPrompt(%q) = (%+v, %v), want registered Keep prompt on new", want.ID, got, ok)
+			t.Fatalf("FindPrompt(%q) = (%+v, %v), want registered Keep prompt on new", id, got, ok)
 		}
 	}
 	var gotNeed string
@@ -528,8 +529,8 @@ func TestRegisteredSessionPromptsFolderCancelTryAndInvalidHostHints(t *testing.T
 			return Answer{Confirmed: false}, nil
 		},
 	})
-	if gotPromptID != PromptTrustHost.ID || gotNeed == "" {
-		t.Fatalf("ensureSecretGrant question = (id=%q, need=%q), want %q with non-empty Need", gotPromptID, gotNeed, PromptTrustHost.ID)
+	if gotPromptID != PromptIDTrustHost || gotNeed == "" {
+		t.Fatalf("ensureSecretGrant question = (id=%q, need=%q), want %q with non-empty Need", gotPromptID, gotNeed, PromptIDTrustHost)
 	}
 
 	// Folder-cancel error preserves bare CLI message and sets non-empty Try hint.

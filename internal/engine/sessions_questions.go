@@ -168,7 +168,7 @@ func (e *Engine) handleCreateQuestion(
 func handleFolderAsk(ctx context.Context, host string, q client.FolderQuestion, a *client.NewArgs, obs Observer) error {
 	folder := client.ShowPath(q.Folder)
 	ans, err := obs.Ask(ctx, Question{
-		Prompt: PromptMakeFolder,
+		Prompt: MustPrompt(PromptIDMakeFolder),
 		Text:   "Make it?",
 		Need:   fmt.Sprintf("a yes to make the folder %s, which does not exist on %s", folder, client.CleanLine(host)),
 		Target: q.Folder,
@@ -202,7 +202,7 @@ func handleGrantAsk(
 		emitNoteStep(obs, "session.worktree_kept", "worktree_kept", fmt.Sprintf("On %s: %s", st.host, client.CleanPath(q.Kept)))
 	}
 	ans, err := obs.Ask(ctx, Question{
-		Prompt:  PromptRepoGrants,
+		Prompt:  MustPrompt(PromptIDRepoGrants),
 		Text:    "Allow proposed network grants?",
 		Need:    "an answer for the proposed network grants of " + client.ShowPath(q.Repo),
 		Target:  q.Repo,
@@ -257,7 +257,7 @@ func handleSetupAsk(
 		emitNoteStep(obs, "session.worktree_kept", "worktree_kept", fmt.Sprintf("On %s: %s", st.host, client.CleanPath(q.Kept)))
 	}
 	ans, err := obs.Ask(ctx, Question{
-		Prompt: PromptSetupScript,
+		Prompt: MustPrompt(PromptIDSetupScript),
 		Text:   "Run it?",
 		Need:   "an answer for the setup script of " + client.ShowPath(q.Repo),
 		Target: q.Repo,

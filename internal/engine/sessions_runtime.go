@@ -38,7 +38,7 @@ func (e *Engine) upgradeRuntimeOnStart(
 				suffix = ""
 			}
 			ans, err := SafeObserver(obs).Ask(ctx, Question{
-				Prompt: PromptUpgradeRuntime,
+				Prompt: MustPrompt(PromptIDUpgradeRuntime),
 				Text:   fmt.Sprintf("Install %d updated runtime file%s on shared host %s?", len(missing), suffix, h.Name),
 				Need:   fmt.Sprintf("a yes to install %d updated runtime file%s on shared host %s", len(missing), suffix, client.CleanLine(h.Name)),
 				Target: h.Name,

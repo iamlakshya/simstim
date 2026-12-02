@@ -106,7 +106,7 @@ func (e *Engine) resolveAddRootStepMode(ctx context.Context, h *client.Host, p a
 		Detail: map[string]any{"host": h.Name, "plan": plan},
 	})
 	ans, err := obs.Ask(ctx, Question{
-		Prompt:  PromptAddRootStep,
+		Prompt:  MustPrompt(PromptIDAddRootStep),
 		Text:    fmt.Sprintf("Run it now with sudo on %s? You type your password into sudo, not into %s. [y/N/p=print] ", h.Name, brand.Name),
 		Need:    "how to handle optional root steps on " + h.Name,
 		Choices: []string{"skip", "run", "print"},
@@ -244,7 +244,7 @@ func ConfirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint str
 		prompt = fmt.Sprintf("%s is a shared host. Type %s to run the root step with sudo, or press Enter to skip it:", hostName, hostName)
 	}
 	ans, err := obs.Ask(ctx, Question{
-		Prompt: PromptAddRootStepConfirm,
+		Prompt: MustPrompt(PromptIDAddRootStepConfirm),
 		Text:   prompt,
 		Need:   "the typed host name to run the root step on " + hostName,
 		Target: hostName,

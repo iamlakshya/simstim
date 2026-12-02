@@ -19,7 +19,7 @@ func (e *Engine) removeInteractiveCreated(ctx context.Context, prev client.Host,
 	})
 	q := safeHostHintArg(prev.Name)
 	ans, err := obs.Ask(ctx, Question{
-		Prompt: PromptHostRmDestroy,
+		Prompt: MustPrompt(PromptIDHostRmDestroy),
 		Text:   fmt.Sprintf("Type %s to delete the machine too, or press Enter to keep it:", prev.Name),
 		Need:   fmt.Sprintf("the typed host name to delete the %s machine %s", prev.Machine.Provider, prev.Machine.ID),
 		Target: prev.Name,
@@ -82,7 +82,7 @@ func (e *Engine) removeDestroyCreated(ctx context.Context, prev client.Host, lc 
 		}
 		args = append(args, "--confirm", qh)
 		q := Question{
-			Prompt: PromptHostRmDestroy,
+			Prompt: MustPrompt(PromptIDHostRmDestroy),
 			Text:   fmt.Sprintf("Type %s to delete the machine, or press Enter to keep it:", prev.Name),
 			Need:   "the typed host name to delete " + what,
 			Target: prev.Name,
@@ -94,7 +94,7 @@ func (e *Engine) removeDestroyCreated(ctx context.Context, prev client.Host, lc 
 				dArgs = append(dArgs, "--force")
 			}
 			dArgs = append(dArgs, "-y")
-			q.Prompt = PromptDestroy
+			q.Prompt = MustPrompt(PromptIDDestroy)
 			q.Need = "a yes to delete " + what
 			q.Retry = Try{Action: "host destroy", Args: dArgs}
 		}
