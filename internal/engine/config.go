@@ -13,6 +13,7 @@ import (
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keymap"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -90,6 +91,21 @@ type hostsCheckDoc struct {
 	Hosts   []client.Host `toml:"host"`
 }
 
+// hostCheckContext carries cross-file state from config.toml into hosts.toml
+// validation. Separating settingsKnown/checkSecrets/checkProfiles from nil maps
+// ensures hosts.toml still flags unknown profiles and SSH key secrets when
+// config.toml is absent or omits [secrets]/[profiles], while suppressing false
+// cross-file cascades when config.toml itself failed to read or parse.
+type hostCheckContext struct {
+	secrets       map[string]any
+	checkSecrets  bool
+	profiles      map[string]client.PolicyLayer
+	checkProfiles bool
+	settingsKnown bool
+	baseUnknown   string
+	baseCls       api.ClassifierConfig
+}
+
 // CheckConfig validates config.toml and hosts.toml under e's Store with
 // go-toml/v2 strict decoding and every value rule (docs/contributing/cli-spec.md 13).
 func (e *Engine) CheckConfig(ctx context.Context, req CheckConfigRequest) ConfigReport {
@@ -106,14 +122,20 @@ func (e *Engine) CheckConfig(ctx context.Context, req CheckConfigRequest) Config
 	rep.Files = append(rep.Files, sFile)
 	rep.Findings = append(rep.Findings, sFindings...)
 
-	var secrets map[string]any
-	var profiles map[string]client.PolicyLayer
+	settingsKnown := !sFile.Exists || decodedSettings != nil
+	hctx := hostCheckContext{
+		checkSecrets:  settingsKnown,
+		checkProfiles: settingsKnown,
+		settingsKnown: settingsKnown,
+	}
 	if decodedSettings != nil {
-		secrets = decodedSettings.Secrets
-		profiles = decodedSettings.Profiles
+		hctx.secrets = decodedSettings.Secrets
+		hctx.profiles = decodedSettings.Profiles
+		hctx.baseUnknown = decodedSettings.Network.Unknown
+		hctx.baseCls = client.SettingsClassifier(*decodedSettings)
 	}
 	hPath := e.store.HostsPath()
-	hFile, hFindings, decodedHosts, hostsDecoded := e.checkHostsFileWithContext(hPath, secrets, profiles)
+	hFile, hFindings, decodedHosts, hostsDecoded := e.checkHostsFileWithContext(hPath, hctx)
 	rep.Files = append(rep.Files, hFile)
 	rep.Findings = append(rep.Findings, hFindings...)
 
@@ -156,7 +178,11 @@ func (e *Engine) checkSettingsFileDecoded(path string, oldKeymapNames map[string
 	if err != nil {
 		return cf, []ConfigFinding{readErrorFinding(abbrev, err)}, nil, nil
 	}
+	return e.checkSettingsBytes(path, abbrev, data, oldKeymapNames)
+}
 
+func (e *Engine) checkSettingsBytes(path, abbrev string, data []byte, oldKeymapNames map[string]string) (CheckedFile, []ConfigFinding, *client.Settings, *client.TOMLInspection) {
+	cf := CheckedFile{Path: abbrev, Exists: true}
 	var s client.Settings
 	strictErr, ins, err := client.DecodeConfigStrict(path, data, &s)
 	if err != nil {
@@ -173,11 +199,14 @@ func (e *Engine) checkSettingsFileDecoded(path string, oldKeymapNames map[string
 // CheckHostsFile checks a single hosts.toml file against optional secrets
 // decoded from config.toml.
 func (e *Engine) CheckHostsFile(path string, secrets map[string]any) (CheckedFile, []ConfigFinding) {
-	cf, findings, _, _ := e.checkHostsFileWithContext(path, secrets, nil)
+	cf, findings, _, _ := e.checkHostsFileWithContext(path, hostCheckContext{
+		secrets:      secrets,
+		checkSecrets: secrets != nil,
+	})
 	return cf, findings
 }
 
-func (e *Engine) checkHostsFileWithContext(path string, secrets map[string]any, profiles map[string]client.PolicyLayer) (CheckedFile, []ConfigFinding, []client.Host, bool) {
+func (e *Engine) checkHostsFileWithContext(path string, hctx hostCheckContext) (CheckedFile, []ConfigFinding, []client.Host, bool) {
 	abbrev := e.store.AbbrevPath(path)
 	data, exists, err := client.ReadConfigFile(path)
 	if !exists {
@@ -197,25 +226,30 @@ func (e *Engine) checkHostsFileWithContext(path string, secrets map[string]any, 
 	findings := make([]ConfigFinding, 0, len(ins.Aliases))
 	findings = append(findings, aliasFindings(abbrev, ins.Aliases)...)
 	findings = append(findings, strictMissingFindings(abbrev, reflect.TypeOf(doc), strictErr)...)
-	findings = append(findings, validateHosts(abbrev, doc.Hosts, secrets, profiles, ins)...)
+	findings = append(findings, validateHosts(abbrev, doc.Hosts, hctx, ins)...)
 	findings = append(findings, validateHostsDefault(abbrev, doc.Default, doc.Hosts, ins)...)
 	return cf, findings, doc.Hosts, true
 }
 
-// LoadSettingsChecked loads config.toml through e's Store and runs the shared
-// settings value rules (decision 0066, cli-spec 13.4). Syntax, unreadable and
-// alias errors keep the exact loader warning and return defaults; unknown keys
-// and warnings keep the decoded settings; invalid setting values return
-// defaults plus a warning naming the first error finding.
+// LoadSettingsChecked reads config.toml once through e's Store and runs the
+// shared settings value rules on the same bytes (decision 0066, cli-spec 13.4).
+// Syntax, unreadable and alias errors keep the exact loader warning and return
+// defaults; unknown keys and warnings keep the decoded settings; invalid
+// setting values return defaults plus a warning naming the first error finding.
 func (e *Engine) LoadSettingsChecked() (client.Settings, string) {
-	s, warn := e.store.LoadSettingsChecked()
+	path := e.store.SettingsPath()
+	data, exists, err := client.ReadConfigFile(path)
+	if err != nil {
+		return client.DefaultSettings(), client.FormatSettingsReadWarning(err)
+	}
+	if !exists {
+		return client.DefaultSettings(), ""
+	}
+	s, warn := client.DecodeSettingsChecked(path, data)
 	if warn != "" {
 		return s, warn
 	}
-	cf, findings, _ := e.CheckSettingsFile(e.store.SettingsPath(), nil)
-	if !cf.Exists {
-		return s, ""
-	}
+	_, findings, _, _ := e.checkSettingsBytes(path, e.store.AbbrevPath(path), data, nil)
 	var errs []ConfigFinding
 	for _, f := range findings {
 		if f.Severity != "error" || f.Code == "unknown_key" {

@@ -73,7 +73,7 @@ func validateSandboxSettings(abbrev string, s client.Settings, ins *client.TOMLI
 	return out
 }
 
-func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[string]any, ins *client.TOMLInspection) []ConfigFinding {
+func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[string]any, checkSecrets bool, ins *client.TOMLInspection) []ConfigFinding {
 	if h.Sandbox == nil {
 		return nil
 	}
@@ -103,7 +103,7 @@ func validateHostSandbox(abbrev string, idx int, h client.Host, secrets map[stri
 		SSHKeys:         sb.SSHKeys,
 	}
 	label := fmt.Sprintf("host %q sandbox", hostLabel(h, idx))
-	return validateSandboxLayerFields(abbrev, label, fields, secrets, secrets != nil, func(keys ...string) client.ConfigPos {
+	return validateSandboxLayerFields(abbrev, label, fields, secrets, checkSecrets, func(keys ...string) client.ConfigPos {
 		return ins.HostPos(idx, append([]string{"sandbox"}, keys...)...)
 	})
 }

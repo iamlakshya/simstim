@@ -29,19 +29,44 @@ func (s *Store) readAndDecodeSettings() (out Settings, exists bool, issue *setti
 	if !exists {
 		return Settings{}, false, nil
 	}
+	out, issue = decodeSettingsBytes(path, b)
+	return out, true, issue
+}
+
+func decodeSettingsBytes(path string, b []byte) (out Settings, issue *settingsLoadIssue) {
 	ins, err := DecodeConfigLoose(path, b, &out)
 	if err != nil {
 		var re *ConfigReadError
 		if errors.As(err, &re) {
-			return Settings{}, true, &settingsLoadIssue{readErr: re, decode: true, err: err}
+			return Settings{}, &settingsLoadIssue{readErr: re, decode: true, err: err}
 		}
-		return Settings{}, true, &settingsLoadIssue{decode: true, err: err}
+		return Settings{}, &settingsLoadIssue{decode: true, err: err}
 	}
 	if len(ins.Aliases) > 0 {
 		a := ins.Aliases[0]
-		return Settings{}, true, &settingsLoadIssue{alias: &a}
+		return Settings{}, &settingsLoadIssue{alias: &a}
 	}
-	return out, true, nil
+	return out, nil
+}
+
+func formatSettingsLoadWarning(issue *settingsLoadIssue) string {
+	switch {
+	case issue.alias != nil:
+		a := *issue.alias
+		return fmt.Sprintf("config.toml names %q and %q for the same setting %s, so its settings are not used", a.First, a.Second, settingsAliasScope(a))
+	case issue.readErr != nil:
+		return fmt.Sprintf("config.toml %s, so its settings are not used", issue.readErr.Msg)
+	case issue.decode:
+		var de *tomlv2.DecodeError
+		if errors.As(issue.err, &de) {
+			if line, _ := de.Position(); line > 0 {
+				return fmt.Sprintf("config.toml has an error on line %d, so its settings are not used", line)
+			}
+		}
+		return "config.toml has an error, so its settings are not used"
+	default:
+		return "config.toml cannot be read, so its settings are not used"
+	}
 }
 
 func settingsAliasScope(a FieldAlias) string {
@@ -67,26 +92,33 @@ func (s *Store) LoadSettingsChecked() (Settings, string) {
 	d := DefaultSettings()
 	out, exists, issue := s.readAndDecodeSettings()
 	if issue != nil {
-		switch {
-		case issue.alias != nil:
-			a := *issue.alias
-			return d, fmt.Sprintf("config.toml names %q and %q for the same setting %s, so its settings are not used", a.First, a.Second, settingsAliasScope(a))
-		case issue.readErr != nil:
-			return d, fmt.Sprintf("config.toml %s, so its settings are not used", issue.readErr.Msg)
-		case issue.decode:
-			var de *tomlv2.DecodeError
-			if errors.As(issue.err, &de) {
-				if line, _ := de.Position(); line > 0 {
-					return d, fmt.Sprintf("config.toml has an error on line %d, so its settings are not used", line)
-				}
-			}
-			return d, "config.toml has an error, so its settings are not used"
-		default:
-			return d, "config.toml cannot be read, so its settings are not used"
-		}
+		return d, formatSettingsLoadWarning(issue)
 	}
 	if !exists {
 		return d, ""
+	}
+	applySettingsDefaults(&out, d)
+	return out, ""
+}
+
+// FormatSettingsReadWarning formats a config.toml read error using the canonical
+// LoadSettingsChecked warning wording.
+func FormatSettingsReadWarning(err error) string {
+	var re *ConfigReadError
+	if errors.As(err, &re) {
+		return formatSettingsLoadWarning(&settingsLoadIssue{readErr: re, err: err})
+	}
+	return formatSettingsLoadWarning(&settingsLoadIssue{err: err})
+}
+
+// DecodeSettingsChecked decodes already-read config.toml bytes with loose
+// decoding, alias rejection and built-in defaults applied, returning the
+// canonical warning when the bytes cannot be used.
+func DecodeSettingsChecked(path string, b []byte) (Settings, string) {
+	d := DefaultSettings()
+	out, issue := decodeSettingsBytes(path, b)
+	if issue != nil {
+		return d, formatSettingsLoadWarning(issue)
 	}
 	applySettingsDefaults(&out, d)
 	return out, ""

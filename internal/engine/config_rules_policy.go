@@ -7,7 +7,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 // validatePolicyLayerRules validates layer_key rules, [lock], profile
@@ -24,7 +23,7 @@ func validatePolicyLayerRules(abbrev string, s client.Settings, ins *client.TOML
 	if s.Lock != nil {
 		out = append(out, validateLockSectionWith(abbrev, "lock",
 			"sandbox.host cannot go in [lock], because the invoker always picks the host",
-			s.Lock, func(parts ...string) client.ConfigPos {
+			s.Lock, s.Network.Unknown, client.SettingsClassifier(s), true, func(parts ...string) client.ConfigPos {
 				return ins.Pos(append([]string{"lock"}, parts...)...)
 			})...)
 	}
@@ -94,7 +93,7 @@ func validateProfileRef(abbrev, label, v string, pos client.ConfigPos, profiles 
 
 // validateHostPolicyLayers validates [host.sandbox] layer keys, [host.network],
 // [host.classifier] and [host.lock] in hosts.toml.
-func validateHostPolicyLayers(abbrev string, idx int, h client.Host, profiles map[string]client.PolicyLayer, ins *client.TOMLInspection) []ConfigFinding {
+func validateHostPolicyLayers(abbrev string, idx int, h client.Host, hctx hostCheckContext, ins *client.TOMLInspection) []ConfigFinding {
 	var out []ConfigFinding
 	label := hostLabel(h, idx)
 	if h.Sandbox != nil {
@@ -102,80 +101,74 @@ func validateHostPolicyLayers(abbrev string, idx int, h client.Host, profiles ma
 			out = append(out, layerKeyFinding(abbrev, ins.HostPos(idx, "sandbox", "host"),
 				fmt.Sprintf(`host %q sandbox.host is only allowed in a profile or [repos."<origin>"] section`, label)))
 		}
-		if profiles != nil {
-			out = append(out, validateProfileRef(abbrev, fmt.Sprintf("host %q sandbox", label), h.Sandbox.Profile, ins.HostPos(idx, "sandbox", "profile"), profiles)...)
+		if hctx.checkProfiles {
+			out = append(out, validateProfileRef(abbrev, fmt.Sprintf("host %q sandbox", label), h.Sandbox.Profile, ins.HostPos(idx, "sandbox", "profile"), hctx.profiles)...)
 		}
 	}
+	hostUnknown := ""
 	if h.Network != nil {
-		out = append(out, validateHostNetworkRules(abbrev, idx, label, "network", h.Network, ins)...)
+		hostUnknown = h.Network.Unknown
+		out = append(out, validateNetworkPolicyFields(abbrev, networkPolicyFields{
+			Unknown:       h.Network.Unknown,
+			Hold:          h.Network.Hold,
+			AskOpen:       h.Network.AskOpen,
+			MinReleaseAge: h.Network.MinReleaseAge,
+			ModelBudget:   h.Network.ModelBudget,
+			UploadBudget:  h.Network.UploadBudget,
+			Allow:         h.Network.Allow,
+			Deny:          h.Network.Deny,
+			Push:          h.Network.Push,
+			ModelTools:    h.Network.ModelTools,
+		}, func(keys ...string) client.ConfigPos {
+			return ins.HostPos(idx, append([]string{"network"}, keys...)...)
+		})...)
+	}
+	hostEffUnknown := hostUnknown
+	if hostEffUnknown == "" {
+		hostEffUnknown = hctx.baseUnknown
 	}
 	if h.Classifier != nil {
-		out = append(out, validateClassifierSettings(abbrev, api.ClassifierConfig{}, client.ClassifierSettingsToAPI(h.Classifier), "", func(key string) client.ConfigPos {
+		eff := ""
+		if hctx.settingsKnown {
+			eff = hostEffUnknown
+		}
+		out = append(out, validateClassifierSettings(abbrev, hctx.baseCls, client.ClassifierSettingsToAPI(h.Classifier), eff, func(key string) client.ConfigPos {
 			return ins.HostPos(idx, "classifier", key)
+		})...)
+	} else if hctx.settingsKnown && isClassifyUnknown(hostUnknown) {
+		out = append(out, validateClassifierSettings(abbrev, hctx.baseCls, api.ClassifierConfig{}, hostUnknown, func(string) client.ConfigPos {
+			return ins.HostPos(idx, "network", "unknown")
 		})...)
 	}
 	if h.Lock != nil {
+		hostBaseCls := client.MergeClassifierConfig(hctx.baseCls, client.ClassifierSettingsToAPI(h.Classifier))
 		out = append(out, validateLockSectionWith(abbrev, fmt.Sprintf("host %q lock", label),
 			fmt.Sprintf("host %q lock.sandbox.host cannot go in [host.lock], because the invoker always picks the host", label),
-			h.Lock, func(parts ...string) client.ConfigPos {
+			h.Lock, hostEffUnknown, hostBaseCls, hctx.settingsKnown, func(parts ...string) client.ConfigPos {
 				return ins.HostPos(idx, append([]string{"lock"}, parts...)...)
 			})...)
 	}
 	return out
 }
 
-func validateHostNetworkRules(abbrev string, idx int, label, tbl string, nw *client.PolicyNetwork, ins *client.TOMLInspection) []ConfigFinding {
+func validateLockSectionWith(
+	abbrev, label, hostRuleMsg string,
+	lk *client.LockSettings,
+	baseUnknown string,
+	baseCls api.ClassifierConfig,
+	settingsKnown bool,
+	posOf func(...string) client.ConfigPos,
+) []ConfigFinding {
 	var out []ConfigFinding
-	if v := nw.Unknown; v != "" && v != "deny" && v != "ask" && v != "allow" && v != "classify" {
-		out = append(out, badValueFinding(abbrev, ins.HostPos(idx, tbl, "unknown"),
-			fmt.Sprintf(`host %q %s.unknown must be "deny", "ask", "allow" or "classify", not %q`, label, tbl, v),
-			suggestStrings(v, []string{"deny", "ask", "allow", "classify"})))
-	}
-	if v := nw.Hold; v != "" {
-		if _, _, err := api.ParseNetworkHold(v); err != nil {
-			out = append(out, badValueFinding(abbrev, ins.HostPos(idx, tbl, "hold"),
-				fmt.Sprintf("host %q %s.hold: %s", label, tbl, strings.TrimSuffix(api.NetworkHoldMessage(v), ".")), nil))
-		}
-	}
-	if v := nw.AskOpen; v != "" {
-		if _, _, err := api.ParseNetworkAskOpen(v); err != nil {
-			out = append(out, badValueFinding(abbrev, ins.HostPos(idx, tbl, "ask_open"),
-				fmt.Sprintf("host %q %s.ask_open: %s", label, tbl, strings.TrimSuffix(api.NetworkAskOpenMessage(v), ".")), nil))
-		}
-	}
-	out = append(out, validateNetworkBudgetsAndAge(abbrev, nw.MinReleaseAge, nw.ModelBudget, nw.UploadBudget, func(key string) client.ConfigPos {
-		return ins.HostPos(idx, tbl, key)
-	})...)
-	out = append(out, validateNetworkList(abbrev, nw.Allow, false, ins.HostPos(idx, tbl, "allow"))...)
-	out = append(out, validateNetworkList(abbrev, nw.Deny, true, ins.HostPos(idx, tbl, "deny"))...)
-	out = append(out, validatePushList(abbrev, nw.Push, ins.HostPos(idx, tbl, "push"))...)
-	out = append(out, validateModelTools(abbrev, nw.ModelTools, func(host string) client.ConfigPos {
-		return ins.HostPos(idx, tbl, "model_tools", host)
-	})...)
-	return out
-}
-
-func validateLockSectionWith(abbrev, label, hostRuleMsg string, lk *client.LockSettings, posOf func(...string) client.ConfigPos) []ConfigFinding {
-	var out []ConfigFinding
-	for _, d := range lk.Deny {
-		if _, err := grant.CheckHost(d, true, true); err != nil {
-			out = append(out, badValueFinding(abbrev, posOf("deny"), label+".deny: "+err.Error(), nil))
-		}
-	}
+	out = append(out, validateNetworkList(abbrev, lk.Deny, true, posOf("deny"))...)
 	if lk.Sandbox != nil {
 		out = append(out, validateLockSandboxSection(abbrev, label, hostRuleMsg, lk.Sandbox, posOf)...)
 	}
+	lockUnknown := ""
 	if lk.Network != nil {
-		if v := lk.Network.Unknown; v != "" && v != "deny" && v != "ask" && v != "allow" && v != "classify" {
-			out = append(out, badValueFinding(abbrev, posOf("network", "unknown"),
-				fmt.Sprintf(`%s.network.unknown must be "deny", "ask", "allow" or "classify", not %q`, label, v),
-				suggestStrings(v, []string{"deny", "ask", "allow", "classify"})))
-		}
-		for _, d := range lk.Network.Deny {
-			if _, err := grant.CheckHost(d, true, true); err != nil {
-				out = append(out, badValueFinding(abbrev, posOf("network", "deny"), label+".network.deny: "+err.Error(), nil))
-			}
-		}
+		lockUnknown = lk.Network.Unknown
+		out = append(out, validateNetworkUnknownValue(abbrev, lk.Network.Unknown, posOf("network", "unknown"))...)
+		out = append(out, validateNetworkList(abbrev, lk.Network.Deny, true, posOf("network", "deny"))...)
 		var mb int64
 		if lk.Network.ModelBudget != nil {
 			mb = *lk.Network.ModelBudget
@@ -184,9 +177,21 @@ func validateLockSectionWith(abbrev, label, hostRuleMsg string, lk *client.LockS
 			return posOf("network", key)
 		})...)
 	}
+	lockEffUnknown := lockUnknown
+	if lockEffUnknown == "" {
+		lockEffUnknown = baseUnknown
+	}
 	if lk.Classifier != nil {
-		out = append(out, validateClassifierSettings(abbrev, api.ClassifierConfig{}, client.ClassifierSettingsToAPI(lk.Classifier), "", func(key string) client.ConfigPos {
+		eff := ""
+		if settingsKnown {
+			eff = lockEffUnknown
+		}
+		out = append(out, validateClassifierSettings(abbrev, baseCls, client.ClassifierSettingsToAPI(lk.Classifier), eff, func(key string) client.ConfigPos {
 			return posOf("classifier", key)
+		})...)
+	} else if settingsKnown && isClassifyUnknown(lockUnknown) {
+		out = append(out, validateClassifierSettings(abbrev, baseCls, api.ClassifierConfig{}, lockUnknown, func(string) client.ConfigPos {
+			return posOf("network", "unknown")
 		})...)
 	}
 	return out

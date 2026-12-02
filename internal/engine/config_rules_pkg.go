@@ -11,12 +11,22 @@ import (
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
+type networkPolicyFields struct {
+	Unknown       string
+	Hold          string
+	AskOpen       string
+	MinReleaseAge string
+	ModelBudget   int64
+	UploadBudget  string
+	Allow         []string
+	Deny          []string
+	Push          []string
+	ModelTools    map[string][]string
+}
+
 func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
 	var out []ConfigFinding
 	out = append(out, validateNetworkPolicySettings(abbrev, s, ins)...)
-	out = append(out, validateNetworkBudgetsAndAge(abbrev, s.Network.MinReleaseAge, s.Network.ModelBudget, s.Network.UploadBudget, func(key string) client.ConfigPos {
-		return ins.Pos("network", key)
-	})...)
 	if v := s.Images.Fetch; v != "" {
 		if _, err := api.ParseImagesFetch(v); err != nil {
 			pos := ins.Pos("images", "fetch")
@@ -31,6 +41,75 @@ func validatePackageSettings(abbrev string, s client.Settings, ins *client.TOMLI
 			})
 		}
 	}
+	return out
+}
+
+func validateNetworkUnknownValue(abbrev, v string, pos client.ConfigPos) []ConfigFinding {
+	if v == "" {
+		return nil
+	}
+	if _, err := api.ParseNetworkUnknown(v); err != nil {
+		return []ConfigFinding{{
+			Path:        abbrev,
+			Line:        pos.Line,
+			Column:      pos.Column,
+			Severity:    "error",
+			Code:        "network_unknown_invalid",
+			Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
+			Suggestions: suggestStrings(v, []string{"ask", "deny", "allow", "classify"}),
+		}}
+	}
+	return nil
+}
+
+func validateNetworkHoldValue(abbrev, v string, pos client.ConfigPos) []ConfigFinding {
+	if v == "" {
+		return nil
+	}
+	if _, _, err := api.ParseNetworkHold(v); err != nil {
+		return []ConfigFinding{{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "network_hold_invalid",
+			Message:  strings.TrimSuffix(api.NetworkHoldMessage(v), "."),
+		}}
+	}
+	return nil
+}
+
+func validateNetworkAskOpenValue(abbrev, v string, pos client.ConfigPos) []ConfigFinding {
+	if v == "" {
+		return nil
+	}
+	if _, _, err := api.ParseNetworkAskOpen(v); err != nil {
+		return []ConfigFinding{{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "network_ask_open_invalid",
+			Message:  strings.TrimSuffix(api.NetworkAskOpenMessage(v), "."),
+		}}
+	}
+	return nil
+}
+
+func validateNetworkPolicyFields(abbrev string, nw networkPolicyFields, posFor func(keys ...string) client.ConfigPos) []ConfigFinding {
+	var out []ConfigFinding
+	out = append(out, validateNetworkUnknownValue(abbrev, nw.Unknown, posFor("unknown"))...)
+	out = append(out, validateNetworkHoldValue(abbrev, nw.Hold, posFor("hold"))...)
+	out = append(out, validateNetworkAskOpenValue(abbrev, nw.AskOpen, posFor("ask_open"))...)
+	out = append(out, validateNetworkBudgetsAndAge(abbrev, nw.MinReleaseAge, nw.ModelBudget, nw.UploadBudget, func(key string) client.ConfigPos {
+		return posFor(key)
+	})...)
+	out = append(out, validateNetworkList(abbrev, nw.Allow, false, posFor("allow"))...)
+	out = append(out, validateNetworkList(abbrev, nw.Deny, true, posFor("deny"))...)
+	out = append(out, validatePushList(abbrev, nw.Push, posFor("push"))...)
+	out = append(out, validateModelTools(abbrev, nw.ModelTools, func(host string) client.ConfigPos {
+		return posFor("model_tools", host)
+	})...)
 	return out
 }
 
@@ -68,54 +147,19 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 	var out []ConfigFinding
 	for _, name := range names {
 		l := layers[name]
-		if v := l.Network.Unknown; v != "" {
-			if _, err := api.ParseNetworkUnknown(v); err != nil {
-				pos := ins.Pos(section, name, "network", "unknown")
-				out = append(out, ConfigFinding{
-					Path:        abbrev,
-					Line:        pos.Line,
-					Column:      pos.Column,
-					Severity:    "error",
-					Code:        "network_unknown_invalid",
-					Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
-					Suggestions: suggestStrings(v, []string{"ask", "deny", "allow", "classify"}),
-				})
-			}
-		}
-		if v := l.Network.Hold; v != "" {
-			if _, _, err := api.ParseNetworkHold(v); err != nil {
-				pos := ins.Pos(section, name, "network", "hold")
-				out = append(out, ConfigFinding{
-					Path:     abbrev,
-					Line:     pos.Line,
-					Column:   pos.Column,
-					Severity: "error",
-					Code:     "network_hold_invalid",
-					Message:  strings.TrimSuffix(api.NetworkHoldMessage(v), "."),
-				})
-			}
-		}
-		if v := l.Network.AskOpen; v != "" {
-			if _, _, err := api.ParseNetworkAskOpen(v); err != nil {
-				pos := ins.Pos(section, name, "network", "ask_open")
-				out = append(out, ConfigFinding{
-					Path:     abbrev,
-					Line:     pos.Line,
-					Column:   pos.Column,
-					Severity: "error",
-					Code:     "network_ask_open_invalid",
-					Message:  strings.TrimSuffix(api.NetworkAskOpenMessage(v), "."),
-				})
-			}
-		}
-		out = append(out, validateNetworkBudgetsAndAge(abbrev, l.Network.MinReleaseAge, l.Network.ModelBudget, l.Network.UploadBudget, func(key string) client.ConfigPos {
-			return ins.Pos(section, name, "network", key)
-		})...)
-		out = append(out, validateNetworkList(abbrev, l.Network.Allow, false, ins.Pos(section, name, "network", "allow"))...)
-		out = append(out, validateNetworkList(abbrev, l.Network.Deny, true, ins.Pos(section, name, "network", "deny"))...)
-		out = append(out, validatePushList(abbrev, l.Network.Push, ins.Pos(section, name, "network", "push"))...)
-		out = append(out, validateModelTools(abbrev, l.Network.ModelTools, func(host string) client.ConfigPos {
-			return ins.Pos(section, name, "network", "model_tools", host)
+		out = append(out, validateNetworkPolicyFields(abbrev, networkPolicyFields{
+			Unknown:       l.Network.Unknown,
+			Hold:          l.Network.Hold,
+			AskOpen:       l.Network.AskOpen,
+			MinReleaseAge: l.Network.MinReleaseAge,
+			ModelBudget:   l.Network.ModelBudget,
+			UploadBudget:  l.Network.UploadBudget,
+			Allow:         l.Network.Allow,
+			Deny:          l.Network.Deny,
+			Push:          l.Network.Push,
+			ModelTools:    l.Network.ModelTools,
+		}, func(keys ...string) client.ConfigPos {
+			return ins.Pos(append([]string{section, name, "network"}, keys...)...)
 		})...)
 		effUnknown := l.Network.Unknown
 		if effUnknown == "" {
@@ -238,53 +282,20 @@ func validateModelTools(abbrev string, m map[string][]string, posFor func(host s
 }
 
 func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client.TOMLInspection) []ConfigFinding {
-	var out []ConfigFinding
-	if v := s.Network.Unknown; v != "" {
-		if _, err := api.ParseNetworkUnknown(v); err != nil {
-			pos := ins.Pos("network", "unknown")
-			out = append(out, ConfigFinding{
-				Path:        abbrev,
-				Line:        pos.Line,
-				Column:      pos.Column,
-				Severity:    "error",
-				Code:        "network_unknown_invalid",
-				Message:     strings.TrimSuffix(api.NetworkUnknownMessage(v), "."),
-				Suggestions: suggestStrings(v, []string{"ask", "deny", "allow", "classify"}),
-			})
-		}
-	}
-	if v := s.Network.Hold; v != "" {
-		if _, _, err := api.ParseNetworkHold(v); err != nil {
-			pos := ins.Pos("network", "hold")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "network_hold_invalid",
-				Message:  strings.TrimSuffix(api.NetworkHoldMessage(v), "."),
-			})
-		}
-	}
-	if v := s.Network.AskOpen; v != "" {
-		if _, _, err := api.ParseNetworkAskOpen(v); err != nil {
-			pos := ins.Pos("network", "ask_open")
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "network_ask_open_invalid",
-				Message:  strings.TrimSuffix(api.NetworkAskOpenMessage(v), "."),
-			})
-		}
-	}
-	out = append(out, validateNetworkList(abbrev, s.Network.Allow, false, ins.Pos("network", "allow"))...)
-	out = append(out, validateNetworkList(abbrev, s.Network.Deny, true, ins.Pos("network", "deny"))...)
-	out = append(out, validatePushList(abbrev, s.Network.Push, ins.Pos("network", "push"))...)
-	out = append(out, validateModelTools(abbrev, s.Network.ModelTools, func(host string) client.ConfigPos {
-		return ins.Pos("network", "model_tools", host)
-	})...)
+	out := validateNetworkPolicyFields(abbrev, networkPolicyFields{
+		Unknown:       s.Network.Unknown,
+		Hold:          s.Network.Hold,
+		AskOpen:       s.Network.AskOpen,
+		MinReleaseAge: s.Network.MinReleaseAge,
+		ModelBudget:   s.Network.ModelBudget,
+		UploadBudget:  s.Network.UploadBudget,
+		Allow:         s.Network.Allow,
+		Deny:          s.Network.Deny,
+		Push:          s.Network.Push,
+		ModelTools:    s.Network.ModelTools,
+	}, func(keys ...string) client.ConfigPos {
+		return ins.Pos(append([]string{"network"}, keys...)...)
+	})
 	baseCls := client.SettingsClassifier(s)
 	out = append(out, validateClassifierSettings(abbrev, api.ClassifierConfig{}, baseCls, s.Network.Unknown, func(key string) client.ConfigPos {
 		return ins.Pos("classifier", key)

@@ -121,7 +121,7 @@ func validateClassifierSettings(
 			Message:  "classifier.popularity must not contain control characters",
 		})
 	}
-	if len(out) == 0 && effUnknown == "classify" {
+	if len(out) == 0 && isClassifyUnknown(effUnknown) {
 		merged := client.MergeClassifierConfig(base, c)
 		if _, err := api.ValidateClassifierConfig(merged, true); err != nil {
 			pos := posFor("judge")
@@ -140,4 +140,9 @@ func validateClassifierSettings(
 		}
 	}
 	return out
+}
+
+func isClassifyUnknown(v string) bool {
+	u, err := api.ParseNetworkUnknown(v)
+	return err == nil && u == "classify"
 }

@@ -204,16 +204,16 @@ func validateKeymapValue(abbrev, name string, val any, pos client.ConfigPos) []C
 	return out
 }
 
-func validateHosts(abbrev string, hosts []client.Host, secrets map[string]any, profiles map[string]client.PolicyLayer, ins *client.TOMLInspection) []ConfigFinding {
+func validateHosts(abbrev string, hosts []client.Host, hctx hostCheckContext, ins *client.TOMLInspection) []ConfigFinding {
 	out := make([]ConfigFinding, 0, len(hosts))
 	seenNames := map[string]bool{}
 	for i, h := range hosts {
-		out = append(out, validateHostEntry(abbrev, i, h, secrets, profiles, seenNames, ins)...)
+		out = append(out, validateHostEntry(abbrev, i, h, hctx, seenNames, ins)...)
 	}
 	return out
 }
 
-func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string]any, profiles map[string]client.PolicyLayer, seenNames map[string]bool, ins *client.TOMLInspection) []ConfigFinding {
+func validateHostEntry(abbrev string, idx int, h client.Host, hctx hostCheckContext, seenNames map[string]bool, ins *client.TOMLInspection) []ConfigFinding {
 	var out []ConfigFinding
 	addPos := func(pos client.ConfigPos, code, msg string) {
 		out = append(out, ConfigFinding{
@@ -248,7 +248,7 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 	if h.Machine != nil {
 		out = append(out, validateMachine(abbrev, idx, h, ins)...)
 	}
-	out = append(out, validateHostSandbox(abbrev, idx, h, secrets, ins)...)
+	out = append(out, validateHostSandbox(abbrev, idx, h, hctx.secrets, hctx.checkSecrets, ins)...)
 	for _, sec := range h.Secrets {
 		if !client.ValidSecretName(sec) {
 			addPos(ins.HostPos(idx, "secrets"), "bad_value",
@@ -267,7 +267,7 @@ func validateHostEntry(abbrev string, idx int, h client.Host, secrets map[string
 			Suggestions: suggestStrings(v, []string{"none", "process", "gvisor", "microvm"}),
 		})
 	}
-	out = append(out, validateHostPolicyLayers(abbrev, idx, h, profiles, ins)...)
+	out = append(out, validateHostPolicyLayers(abbrev, idx, h, hctx, ins)...)
 	if h.Prepared != nil {
 		out = append(out, validateHostPrepared(abbrev, idx, h, ins)...)
 	}
