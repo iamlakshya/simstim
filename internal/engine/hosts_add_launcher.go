@@ -135,7 +135,7 @@ func planHostAddRootSteps(hostName string, capProbe api.CapProbe, rtStatus api.R
 				Code:    "launcher_not_staged",
 				Kind:    client.KindFailed,
 				Message: fmt.Sprintf("could not locate the staged %s binary on %s", brand.LaunchBinary, hostName),
-				Try:     Try{Action: "host upgrade", Args: []string{client.ShellQuote(hostName)}},
+				Try:     Try{Action: "host upgrade", Args: []string{safeHostHintArg(hostName)}},
 			}
 		}
 		rootOpts.LauncherSource = staged

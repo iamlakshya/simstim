@@ -204,6 +204,7 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 
 	// 2. Runtime delivery.
 	var rtRes EnsureHostRuntimeResult
+	var installedRT api.RuntimeStatus
 	if len(runtimeItems) > 0 && (*conn).HasFeature("runtime") {
 		rctx, rcancel := context.WithTimeout(ctx, 10*time.Minute)
 		var rerr error
@@ -220,6 +221,7 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 		if rerr != nil {
 			return out, rerr
 		}
+		installedRT = rtStatus
 	}
 	probeRefreshErr := rtRes.ProbeRefreshErr
 	out.MemForSessions = capProbe.MemForSessions
@@ -246,7 +248,7 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 	}
 
 	// 4. Floor check and test boot.
-	targetLevel, nowLevel, afterRoot, err := resolveAddWallFloor(h.Name, requestedFloor, capProbe, rtStatus, plan)
+	targetLevel, nowLevel, afterRoot, err := resolveAddWallFloor(h.Name, requestedFloor, capProbe, installedRT, plan)
 	if err != nil {
 		return out, err
 	}

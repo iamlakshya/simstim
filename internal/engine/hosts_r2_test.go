@@ -182,6 +182,14 @@ func TestResolveAddWallFloorUsesRuntimeStatusAndReprobeFailureWarns(t *testing.T
 	if target != api.LevelProcess || nowLvl != api.LevelProcess || afterRoot != api.LevelMicroVM {
 		t.Fatalf("resolveAddWallFloor = (%q, %q, %q), want (process, process, microvm)", target, nowLvl, afterRoot)
 	}
+	// Without installed runtimes, resolveAddWallFloor must not claim uninstalled manifest levels.
+	targetNoRT, nowNoRT, _, err := resolveAddWallFloor("box", "", probe, api.RuntimeStatus{}, client.RootStepPlan{})
+	if err != nil {
+		t.Fatalf("resolveAddWallFloor(no runtime): %v", err)
+	}
+	if targetNoRT != api.LevelProcess || nowNoRT != api.LevelProcess {
+		t.Fatalf("resolveAddWallFloor(no runtime) = (%q, %q), want (process, process)", targetNoRT, nowNoRT)
+	}
 
 	// 2. EnsureHostRuntime surfaces post-install sandbox.probe failure as ProbeRefreshErr + StepWarn.
 	tr := &clienttest.Transport{
