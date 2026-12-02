@@ -132,7 +132,7 @@ func TestExtractArchiveRefusesTraversal(t *testing.T) {
 	if err := os.WriteFile(tmpTar, badTar, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := extractTarGz(tmpTar, t.TempDir()); err == nil {
+	if err := extractTarGz(context.Background(), tmpTar, t.TempDir()); err == nil {
 		t.Fatal("expected traversal tar entry to be refused")
 	}
 }

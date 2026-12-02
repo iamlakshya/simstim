@@ -122,7 +122,7 @@ func EnsurePinned(ctx context.Context, out io.Writer) (string, error) {
 	}
 	defer os.RemoveAll(stage)
 
-	if err := extractTarGz(tgz, stage); err != nil {
+	if err := extractTarGz(ctx, tgz, stage); err != nil {
 		return "", fmt.Errorf("extract Mutagen %s: %w", PinnedVersion, err)
 	}
 	stagedBin := filepath.Join(stage, filepath.Base(bin))
@@ -200,8 +200,8 @@ func downloadChecked(ctx context.Context, dir, url, wantSHA string) (string, err
 	}
 }
 
-func extractTarGz(archivePath, dst string) error {
-	return supply.ExtractTarGzDir(archivePath, dst, supply.ExtractTarGzOptions{
+func extractTarGz(ctx context.Context, archivePath, dst string) error {
+	return supply.ExtractTarGzDir(ctx, archivePath, dst, supply.ExtractTarGzOptions{
 		MaxEntries:    maxArchiveEntries,
 		MaxBytes:      maxExtractedBytes,
 		AllowSymlinks: false,

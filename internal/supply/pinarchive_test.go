@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-func buildTestPinTarGz(t *testing.T, entries []tar.Header, bodies []string) ([]byte, string) {
+func buildTestPinTarGz(t *testing.T, entries []tar.Header, bodies []string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -51,9 +51,7 @@ func buildTestPinTarGz(t *testing.T, entries []tar.Header, bodies []string) ([]b
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	raw := buf.Bytes()
-	sum := sha256.Sum256(raw)
-	return raw, hex.EncodeToString(sum[:])
+	return buf.Bytes()
 }
 
 func TestDownloadChecked(t *testing.T) {
@@ -124,7 +122,7 @@ func TestDownloadChecked(t *testing.T) {
 }
 
 func TestExtractTarGzDirOptionsAndContainment(t *testing.T) {
-	raw, _ := buildTestPinTarGz(t, []tar.Header{
+	raw := buildTestPinTarGz(t, []tar.Header{
 		{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o755},
 		{Name: "bin/alias", Typeflag: tar.TypeSymlink, Linkname: "tool", Mode: 0o777},
 	}, []string{"hello"})
@@ -134,7 +132,7 @@ func TestExtractTarGzDirOptionsAndContainment(t *testing.T) {
 	}
 
 	// With AllowSymlinks=false (mutagen), symlink entry is rejected.
-	if err := ExtractTarGzDir(tgz, t.TempDir(), ExtractTarGzOptions{
+	if err := ExtractTarGzDir(context.Background(), tgz, t.TempDir(), ExtractTarGzOptions{
 		MaxEntries:    10,
 		MaxBytes:      1024,
 		AllowSymlinks: false,
@@ -144,7 +142,7 @@ func TestExtractTarGzDirOptionsAndContainment(t *testing.T) {
 
 	// With AllowSymlinks=true (lima), valid relative symlink succeeds.
 	dst := t.TempDir()
-	if err := ExtractTarGzDir(tgz, dst, ExtractTarGzOptions{
+	if err := ExtractTarGzDir(context.Background(), tgz, dst, ExtractTarGzOptions{
 		MaxEntries:    10,
 		MaxBytes:      1024,
 		AllowSymlinks: true,
@@ -156,18 +154,149 @@ func TestExtractTarGzDirOptionsAndContainment(t *testing.T) {
 	}
 
 	// Entry count and extracted byte limits are enforced.
-	if err := ExtractTarGzDir(tgz, t.TempDir(), ExtractTarGzOptions{
+	if err := ExtractTarGzDir(context.Background(), tgz, t.TempDir(), ExtractTarGzOptions{
 		MaxEntries:    1,
 		MaxBytes:      1024,
 		AllowSymlinks: true,
 	}); err == nil {
 		t.Fatal("expected MaxEntries limit failure")
 	}
-	if err := ExtractTarGzDir(tgz, t.TempDir(), ExtractTarGzOptions{
+	if err := ExtractTarGzDir(context.Background(), tgz, t.TempDir(), ExtractTarGzOptions{
 		MaxEntries:    10,
 		MaxBytes:      2,
 		AllowSymlinks: true,
+	}); err == nil || strings.Contains(err.Error(), "0 MiB") {
+		t.Fatalf("expected MaxBytes limit failure without '0 MiB', got %v", err)
+	}
+}
+
+func TestDownloadCheckedPreValidationAndByteLimitFormat(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Invalid WantSHA256 must fail before sending any HTTP request.
+	if _, err := DownloadChecked(context.Background(), srv.Client(), DownloadOptions{
+		URL:        srv.URL + "/a.tgz",
+		Dir:        t.TempDir(),
+		WantSHA256: "not-a-sha256",
+		MaxBytes:   1024,
 	}); err == nil {
-		t.Fatal("expected MaxBytes limit failure")
+		t.Fatal("DownloadChecked accepted invalid WantSHA256")
+	}
+	// Non-positive MaxBytes must fail before sending any HTTP request.
+	if _, err := DownloadChecked(context.Background(), srv.Client(), DownloadOptions{
+		URL:        srv.URL + "/a.tgz",
+		Dir:        t.TempDir(),
+		WantSHA256: strings.Repeat("a", 64),
+		MaxBytes:   0,
+	}); err == nil {
+		t.Fatal("DownloadChecked accepted MaxBytes=0")
+	}
+	if hits != 0 {
+		t.Fatalf("HTTP server was hit %d times despite pre-download validation failure", hits)
+	}
+
+	if got := (&ArchiveTooLargeError{MaxBytes: 512}).Error(); !strings.Contains(got, "512 bytes") || strings.Contains(got, "0 MiB") {
+		t.Errorf("ArchiveTooLargeError(512) = %q, want bytes unit", got)
+	}
+	if got := (&ArchiveTooLargeError{MaxBytes: 4096}).Error(); !strings.Contains(got, "4 KiB") {
+		t.Errorf("ArchiveTooLargeError(4096) = %q, want 4 KiB", got)
+	}
+	if got := (&ArchiveTooLargeError{MaxBytes: 2 << 20}).Error(); !strings.Contains(got, "2 MiB") {
+		t.Errorf("ArchiveTooLargeError(2 MiB) = %q, want 2 MiB", got)
+	}
+}
+
+func TestExtractTarGzDirBoundsPAXExpansionCancelDuplicatesAndModes(t *testing.T) {
+	// Large PAX extended headers (~200 KiB expanded) attached to one tiny file
+	// must trip the expanded-stream budget rather than slipping past MaxBytes.
+	var paxBuf bytes.Buffer
+	gz := gzip.NewWriter(&paxBuf)
+	tw := tar.NewWriter(gz)
+	paxRecords := make(map[string]string, 50)
+	bigVal := strings.Repeat("x", 4000)
+	for i := range 50 {
+		paxRecords["SCHILY.xattr.user.pad"+strings.Repeat("a", i+1)] = bigVal
+	}
+	if err := tw.WriteHeader(&tar.Header{
+		Name:       "tiny.txt",
+		Typeflag:   tar.TypeReg,
+		Mode:       0o644,
+		Size:       2,
+		PAXRecords: paxRecords,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	paxPath := filepath.Join(t.TempDir(), "pax.tar.gz")
+	if err := os.WriteFile(paxPath, paxBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExtractTarGzDir(context.Background(), paxPath, t.TempDir(), ExtractTarGzOptions{
+		MaxEntries: 5,
+		MaxBytes:   1024,
+	}); err == nil || !strings.Contains(err.Error(), "expanded") {
+		t.Fatalf("PAX expansion bomb err = %v, want expanded-data limit error", err)
+	}
+
+	// Cancelled context must fail extraction immediately.
+	validRaw := buildTestPinTarGz(t, []tar.Header{
+		{Name: "exec-only", Typeflag: tar.TypeReg, Mode: 0o111},
+	}, []string{"ok"})
+	validPath := filepath.Join(t.TempDir(), "valid.tar.gz")
+	if err := os.WriteFile(validPath, validRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := ExtractTarGzDir(cctx, validPath, t.TempDir(), ExtractTarGzOptions{
+		MaxEntries: 5,
+		MaxBytes:   1024,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled extraction err = %v, want context.Canceled", err)
+	}
+
+	// Mode 0o111 in tar header must be normalised to owner-readable/writable 0o755.
+	modeDst := t.TempDir()
+	if err := ExtractTarGzDir(context.Background(), validPath, modeDst, ExtractTarGzOptions{
+		MaxEntries: 5,
+		MaxBytes:   1024,
+	}); err != nil {
+		t.Fatalf("extract mode 0o111: %v", err)
+	}
+	fi, err := os.Stat(filepath.Join(modeDst, "exec-only"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm()&0o700 != 0o700 {
+		t.Fatalf("extracted exec-only mode = %04o, want owner rwx", fi.Mode().Perm())
+	}
+
+	// Duplicate regular-file entries must fail via O_EXCL instead of clobbering.
+	dupRaw := buildTestPinTarGz(t, []tar.Header{
+		{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o755},
+		{Name: "bin/tool", Typeflag: tar.TypeReg, Mode: 0o755},
+	}, []string{"first", "second"})
+	dupPath := filepath.Join(t.TempDir(), "dup.tar.gz")
+	if err := os.WriteFile(dupPath, dupRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExtractTarGzDir(context.Background(), dupPath, t.TempDir(), ExtractTarGzOptions{
+		MaxEntries: 5,
+		MaxBytes:   1024,
+	}); err == nil {
+		t.Fatal("duplicate regular entry succeeded, want O_EXCL error")
 	}
 }

@@ -5,12 +5,19 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
 
 // MinReproducibleErofsVersion is the oldest erofs-utils release whose
 // mkfs.erofs sorts inline xattrs and produces byte-identical tools images
 // across builds (isolation spec 20.6, build facts 5.5).
-const MinReproducibleErofsVersion = "1.9.3"
+const (
+	MinReproducibleErofsVersion  = "1.9.3"
+	defaultMkfsErofsProbeTimeout = 10 * time.Second
+	erofsProbeOutputLimit        = 64 << 10
+	erofsProbeWaitDelay          = 250 * time.Millisecond
+)
 
 // ParseMkfsErofsVersion extracts the dotted erofs-utils version string from the
 // output of `mkfs.erofs --version` (for example "mkfs.erofs (erofs-utils) 1.8.6"
@@ -75,6 +82,10 @@ func CheckMkfsErofsVersion(version string) error {
 // PATH when mkfsPath is empty), parses its version and checks that it is at
 // least MinReproducibleErofsVersion.
 func CheckMkfsErofsBinary(ctx context.Context, mkfsPath string) (string, error) {
+	return checkMkfsErofsBinary(ctx, mkfsPath, defaultMkfsErofsProbeTimeout)
+}
+
+func checkMkfsErofsBinary(ctx context.Context, mkfsPath string, fallbackTimeout time.Duration) (string, error) {
 	bin := strings.TrimSpace(mkfsPath)
 	if bin == "" {
 		found, err := exec.LookPath("mkfs.erofs")
@@ -84,14 +95,20 @@ func CheckMkfsErofsBinary(ctx context.Context, mkfsPath string) (string, error) 
 		}
 		bin = found
 	}
-	out, err := exec.CommandContext(ctx, bin, "--version").CombinedOutput()
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	runCtx := ctx
+	if _, hasDeadline := runCtx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(runCtx, fallbackTimeout)
+		defer cancel()
+	}
+	out, err := runBoundedProbeCmd(runCtx, bin, "--version")
+	if ctxErr := runCtx.Err(); ctxErr != nil {
 		return "", fmt.Errorf("repro: check mkfs.erofs version: %w. Try: retry or check %s", ctxErr, bin)
 	}
 	if err != nil {
 		return "", fmt.Errorf("repro: run %s --version: %w. Try: run guest/build-erofs.sh to build pinned erofs-utils", bin, err)
 	}
-	ver, err := ParseMkfsErofsVersion(string(out))
+	ver, err := ParseMkfsErofsVersion(out)
 	if err != nil {
 		return "", err
 	}
@@ -99,4 +116,29 @@ func CheckMkfsErofsBinary(ctx context.Context, mkfsPath string) (string, error) 
 		return "", err
 	}
 	return ver, nil
+}
+
+type erofsBoundedBuf struct {
+	mu    sync.Mutex
+	limit int
+	b     strings.Builder
+}
+
+func (b *erofsBoundedBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.b.Len(); rem > 0 {
+		if len(p) > rem {
+			b.b.Write(p[:rem])
+		} else {
+			b.b.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *erofsBoundedBuf) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
 }

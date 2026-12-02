@@ -253,7 +253,7 @@ func TestExtractTarGzRejectsTraversalAndSymlinkEscape(t *testing.T) {
 			if err := os.WriteFile(tgz, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := extractTarGz(tgz, dst); err == nil {
+			if err := extractTarGz(context.Background(), tgz, dst); err == nil {
 				t.Fatalf("extractTarGz(%s) succeeded, want error", tc.name)
 			}
 			if _, err := os.Stat(filepath.Join(outer, "evil")); !errors.Is(err, os.ErrNotExist) {

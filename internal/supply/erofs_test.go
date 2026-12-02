@@ -117,6 +117,36 @@ func TestCheckMkfsErofsBinary(t *testing.T) {
 	if ver, err := CheckMkfsErofsBinary(shortCtx, hangBin); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("CheckMkfsErofsBinary(cancelled with version output) = (%q, %v), want context.DeadlineExceeded", ver, err)
 	}
+
+	// Descendant retaining stdout must be killed with the process group so cancellation
+	// returns promptly rather than waiting for the descendant to exit.
+	descBin := filepath.Join(dir, "mkfs-descendant")
+	if err := os.WriteFile(descBin, []byte("#!/bin/sh\necho 'mkfs.erofs (erofs-utils) 1.9.4'\n(sleep 5) &\nsleep 5\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	descCtx, descCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer descCancel()
+	start := time.Now()
+	if ver, err := CheckMkfsErofsBinary(descCtx, descBin); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CheckMkfsErofsBinary(descendant pipe) = (%q, %v), want context.DeadlineExceeded", ver, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("CheckMkfsErofsBinary(descendant pipe) took %v (> 2s), descendant leaked", elapsed)
+	}
+
+	// A caller context with no deadline must still hit the fallback timeout.
+	if ver, err := checkMkfsErofsBinary(context.Background(), hangBin, 150*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("checkMkfsErofsBinary(no deadline) = (%q, %v), want context.DeadlineExceeded", ver, err)
+	}
+
+	// Oversized stdout must be bounded without failing a normal leading version line.
+	noisyBin := filepath.Join(dir, "mkfs-noisy")
+	if err := os.WriteFile(noisyBin, []byte("#!/bin/sh\necho 'mkfs.erofs (erofs-utils) 1.9.4'\nhead -c 262144 /dev/zero | tr '\\0' 'x'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ver, err := CheckMkfsErofsBinary(ctx, noisyBin); err != nil || ver != "1.9.4" {
+		t.Fatalf("CheckMkfsErofsBinary(noisy) = (%q, %v), want (1.9.4, nil)", ver, err)
+	}
 }
 
 func TestCheckLockBuilderAndErofsUtils(t *testing.T) {
