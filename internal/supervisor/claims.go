@@ -343,7 +343,7 @@ func (s *Supervisor) handleHoldState(ev egress.HoldStateEvent) {
 	}
 	s.mu.Unlock()
 
-	if err := s.save(false); err != nil && s.log != nil {
+	if err := s.saveOrMarkDirty(); err != nil && s.log != nil {
 		s.log.Warn("manifest hold state not saved", "err", err)
 	}
 	if d != nil && alertEv != nil {
@@ -355,37 +355,38 @@ func isEarlyLifecycleEvent(evType string) bool {
 	return evType == "setup" || evType == "setup_skipped" || evType == "ended"
 }
 
-// enqueueEarlyEventLocked queues guest ctl events received before finishStart
-// with a hard upper bound and deduplication for one-shot lifecycle events.
-// Caller holds s.mu.
-func (s *Supervisor) enqueueEarlyEventLocked(ev guest.Event) {
+// enqueueEarlyEvent queues guest ctl events received while a primary or child
+// session is still starting, enforcing a hard upper bound and deduplication
+// for one-shot lifecycle events. Caller holds s.mu.
+func enqueueEarlyEvent(queue *[]guest.Event, ev guest.Event) {
+	q := *queue
 	if !isEarlyLifecycleEvent(ev.Type) {
-		if len(s.earlyEvents) < maxEarlyEvents {
-			s.earlyEvents = append(s.earlyEvents, ev)
+		if len(q) < maxEarlyEvents {
+			*queue = append(q, ev)
 		}
 		return
 	}
-	for i := range s.earlyEvents {
-		if s.earlyEvents[i].Type == ev.Type && s.earlyEvents[i].Session == ev.Session {
-			s.earlyEvents[i] = ev
+	for i := range q {
+		if q[i].Type == ev.Type && q[i].Session == ev.Session {
+			q[i] = ev
 			return
 		}
 	}
-	if len(s.earlyEvents) < maxEarlyEvents {
-		s.earlyEvents = append(s.earlyEvents, ev)
+	if len(q) < maxEarlyEvents {
+		*queue = append(q, ev)
 		return
 	}
 	// Evict the oldest non-lifecycle event so a genuine one-shot lifecycle
 	// outcome is never dropped behind an early setup_output burst.
-	for i := range s.earlyEvents {
-		if !isEarlyLifecycleEvent(s.earlyEvents[i].Type) {
-			copy(s.earlyEvents[i:], s.earlyEvents[i+1:])
-			s.earlyEvents[len(s.earlyEvents)-1] = ev
+	for i := range q {
+		if !isEarlyLifecycleEvent(q[i].Type) {
+			copy(q[i:], q[i+1:])
+			q[len(q)-1] = ev
 			return
 		}
 	}
-	if len(s.earlyEvents) < maxEarlyEvents+maxEarlyLifecycleEvents {
-		s.earlyEvents = append(s.earlyEvents, ev)
+	if len(q) < maxEarlyEvents+maxEarlyLifecycleEvents {
+		*queue = append(q, ev)
 	}
 }
 

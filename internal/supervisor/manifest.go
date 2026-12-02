@@ -92,3 +92,31 @@ func (s *Supervisor) saveChild(targetID string) error {
 	s.mu.Unlock()
 	return cp.Save()
 }
+
+// saveOrMarkDirty persists the primary manifest and restores s.dirty on error
+// so tickLoop retries once a transient disk failure clears.
+func (s *Supervisor) saveOrMarkDirty() error {
+	err := s.save(false)
+	if err != nil {
+		s.mu.Lock()
+		if !s.ended {
+			s.dirty = true
+		}
+		s.mu.Unlock()
+	}
+	return err
+}
+
+// saveChildOrMarkDirty persists a child manifest and restores sess.dirty on
+// error so tickLoop retries once a transient disk failure clears.
+func (s *Supervisor) saveChildOrMarkDirty(targetID string) error {
+	err := s.saveChild(targetID)
+	if err != nil {
+		s.mu.Lock()
+		if sess := s.sessions[targetID]; sess != nil && !sess.ended {
+			sess.dirty = true
+		}
+		s.mu.Unlock()
+	}
+	return err
+}

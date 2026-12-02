@@ -105,12 +105,7 @@ func (s *Supervisor) commitManifestPolicyWithLayers(cp *host.Manifest, updateLay
 	s.mu.Lock()
 	s.mergeManifestPolicyLocked(cp, updateLayers)
 	s.mu.Unlock()
-	saveErr := s.save(false)
-	if saveErr != nil {
-		s.mu.Lock()
-		s.dirty = true
-		s.mu.Unlock()
-	}
+	saveErr := s.saveOrMarkDirty()
 	if updateLayers {
 		s.syncPolicyPorts(cp, saveErr == nil)
 	}

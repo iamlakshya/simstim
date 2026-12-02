@@ -339,7 +339,7 @@ func (s *Supervisor) handleArm(w *proto.Writer, req proto.Request) {
 	}
 	sort.Strings(armed)
 	s.clearArmedMissingSecrets(armed)
-	_ = s.save(false)
+	_ = s.saveOrMarkDirty()
 	reply(map[string]any{"armed": armed}, nil)
 }
 

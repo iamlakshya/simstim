@@ -167,9 +167,9 @@ func (s *Supervisor) setDebugUntil(sessionID string, until *time.Time) {
 	}
 	s.mu.Unlock()
 	if sessionID == s.id {
-		_ = s.save(false)
+		_ = s.saveOrMarkDirty()
 	} else if hasChild {
-		_ = s.saveChild(sessionID)
+		_ = s.saveChildOrMarkDirty(sessionID)
 	}
 }
 

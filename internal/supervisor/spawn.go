@@ -34,6 +34,7 @@ type sandboxSession struct {
 	earlyEvents       []guest.Event
 	dirty             bool
 	ended             bool
+	guestEnded        bool
 	sshOpen           int
 	setupPending      bool
 	setupLogMu        sync.Mutex

@@ -109,14 +109,14 @@ func (s *Supervisor) step() {
 		s.res.Record(s.id, dir, sample.Current, now)
 	}
 	if dirty {
-		if err := s.save(false); err != nil {
+		if err := s.saveOrMarkDirty(); err != nil && s.log != nil {
 			s.log.Warn("manifest not saved", "err", err)
 		}
 	}
 	s.checkDisk(now)
 	s.checkIdleStop(now)
 	for _, cid := range childIDs {
-		if err := s.saveChild(cid); err != nil {
+		if err := s.saveChildOrMarkDirty(cid); err != nil && s.log != nil {
 			s.log.Warn("child manifest not saved", "session", cid, "err", err)
 		}
 	}
@@ -167,7 +167,7 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 	var fx eventSideEffects
 	s.mu.Lock()
 	if s.starting {
-		s.enqueueEarlyEventLocked(ev)
+		enqueueEarlyEvent(&s.earlyEvents, ev)
 		s.mu.Unlock()
 		return
 	}
@@ -181,10 +181,14 @@ func (s *Supervisor) applyGuestEvent(ev guest.Event) {
 		return
 	}
 	if savePrimary {
-		_ = s.save(false)
+		if err := s.saveOrMarkDirty(); err != nil && s.log != nil {
+			s.log.Warn("manifest not saved after guest event", "event", ev.Type, "err", err)
+		}
 	}
 	if saveChildID != "" {
-		_ = s.saveChild(saveChildID)
+		if err := s.saveChildOrMarkDirty(saveChildID); err != nil && s.log != nil {
+			s.log.Warn("child manifest not saved after guest event", "session", saveChildID, "event", ev.Type, "err", err)
+		}
 	}
 }
 
@@ -197,14 +201,16 @@ func (s *Supervisor) applyGuestEventLocked(ev guest.Event, now, nowUTC time.Time
 	sess := s.sessions[targetID]
 	if sess == nil && targetID == s.id && s.m != nil {
 		sess = &sandboxSession{id: s.id, m: s.m}
+		if s.sessions == nil {
+			s.sessions = map[string]*sandboxSession{}
+		}
+		s.sessions[s.id] = sess
 	}
 	if sess == nil {
 		return false, "", true
 	}
 	if sess.starting {
-		if len(sess.earlyEvents) < maxEarlyEvents || ev.Type == "setup" || ev.Type == "setup_skipped" || ev.Type == "ended" {
-			sess.earlyEvents = append(sess.earlyEvents, ev)
-		}
+		enqueueEarlyEvent(&sess.earlyEvents, ev)
 		return false, "", false
 	}
 	isPrimary := targetID == s.id
@@ -406,9 +412,10 @@ func (s *Supervisor) applyGuestAlert(sess *sandboxSession, ev guest.Event, fx *e
 // OOM reaping, and link_silent teardown happen only when the sandbox exits.
 // Caller holds s.mu.
 func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUTC time.Time, fx *eventSideEffects) bool {
-	if s.ended || s.stopping || sess.ended {
+	if s.ended || s.stopping || sess.ended || sess.guestEnded {
 		return false
 	}
+	sess.guestEnded = true
 	sess.setupPending = false
 	fx.closeSetupLog(sess)
 	code := ev.ExitCode

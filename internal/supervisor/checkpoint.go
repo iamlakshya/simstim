@@ -136,7 +136,7 @@ func (s *Supervisor) runCheckpointOnce(turnNS int64) {
 	s.m.Wall.CheckpointsPaused = ""
 	s.mu.Unlock()
 	if pausedCleared {
-		_ = s.save(false)
+		_ = s.saveOrMarkDirty()
 	}
 
 	s.log.Info("checkpoint saved", "name", cpName, "duration_ms", freezeDur.Milliseconds(), "turn_ms", turnNS/int64(time.Millisecond))
@@ -195,7 +195,7 @@ func (s *Supervisor) ensureCheckpointReflink(sessDir string, ownAccount bool) bo
 	}
 	s.mu.Unlock()
 	if !probed {
-		_ = s.save(false)
+		_ = s.saveOrMarkDirty()
 		s.log.Info("checkpoints disabled: reflinks unsupported", "fs", fsName)
 	}
 	return probed
@@ -382,7 +382,7 @@ func (s *Supervisor) disableCheckpointsAfterCloneRefusal(sessDir string) {
 	s.m.Wall.CheckpointsOff = host.CheckpointsOffReason(fsName)
 	s.m.Wall.CheckpointsPaused = ""
 	s.mu.Unlock()
-	_ = s.save(false)
+	_ = s.saveOrMarkDirty()
 	s.log.Info("checkpoints disabled: FICLONE refused", "fs", fsName)
 }
 
@@ -394,7 +394,7 @@ func (s *Supervisor) setCheckpointsPaused(reason string) {
 	}
 	s.mu.Unlock()
 	if changed {
-		_ = s.save(false)
+		_ = s.saveOrMarkDirty()
 	}
 }
 

@@ -2,8 +2,10 @@ package supervisor
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
@@ -125,5 +128,151 @@ func TestCheckpointSchedulingBoundsGoroutines(t *testing.T) {
 
 	if delta := during - before; delta > 3 {
 		t.Fatalf("50 turn_done alerts while forkMu held spawned %d goroutines, want at most 1 worker", delta)
+	}
+}
+
+func TestChildEarlyEventsBoundedAndDeduplicated(t *testing.T) {
+	primaryID := host.NewID()
+	childID := host.NewID()
+	child := &sandboxSession{
+		id:       childID,
+		m:        &host.Manifest{Schema: 1, ID: childID},
+		starting: true,
+	}
+	s := &Supervisor{
+		id: primaryID,
+		m:  &host.Manifest{Schema: 1, ID: primaryID},
+		sessions: map[string]*sandboxSession{
+			primaryID: {id: primaryID, m: &host.Manifest{Schema: 1, ID: primaryID}},
+			childID:   child,
+		},
+	}
+
+	for range maxEarlyEvents {
+		s.applyGuestEvent(guest.Event{Type: "setup_output", Session: childID, Lines: []string{"line"}})
+	}
+	for i := range 200 {
+		s.applyGuestEvent(guest.Event{Type: "ended", Session: childID, ExitCode: i % 2})
+	}
+	if len(child.earlyEvents) > maxEarlyEvents {
+		t.Fatalf("len(child.earlyEvents) = %d, want <= %d", len(child.earlyEvents), maxEarlyEvents)
+	}
+	endedCount := 0
+	for _, ev := range child.earlyEvents {
+		if ev.Type == "ended" && ev.Session == childID {
+			endedCount++
+		}
+	}
+	if endedCount != 1 {
+		t.Fatalf("child endedCount = %d, want 1 deduplicated ended event", endedCount)
+	}
+}
+
+func TestStepRestoresDirtyFlagsWhenManifestSaveFails(t *testing.T) {
+	tmp := testhome.TempDir(t, "dirty-")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "st"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "dt"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rn"))
+
+	primaryID := host.NewID()
+	childID := host.NewID()
+	for _, id := range []string{primaryID, childID} {
+		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+			t.Fatal(err)
+		}
+		// Replace manifest.json with a non-empty directory so atomic rename fails.
+		if err := os.MkdirAll(filepath.Join(paths.Manifest(id), "blocker"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pm := &host.Manifest{Schema: 1, ID: primaryID, Name: "primary"}
+	cm := &host.Manifest{Schema: 1, ID: childID, Name: "child", SandboxOf: primaryID}
+	child := &sandboxSession{id: childID, m: cm, dirty: true}
+	s := &Supervisor{
+		id:     primaryID,
+		m:      pm,
+		dirty:  true,
+		lastHB: time.Now(),
+		opt: Options{
+			HeartbeatTimeout: time.Minute,
+			DiskUsageFunc:    func(string) (int64, int64, bool) { return 100 << 30, 200 << 30, true },
+		},
+		sessions: map[string]*sandboxSession{
+			primaryID: {id: primaryID, m: pm},
+			childID:   child,
+		},
+	}
+
+	s.step()
+	if !s.dirty {
+		t.Fatal("s.dirty was cleared after failed manifest save in step(); want true for retry")
+	}
+	if !child.dirty {
+		t.Fatal("child.dirty was cleared after failed child manifest save in step(); want true for retry")
+	}
+
+	// Clear the blockers: the next step() must persist both manifests and clear dirty.
+	for _, id := range []string{primaryID, childID} {
+		if err := os.RemoveAll(paths.Manifest(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.step()
+	if s.dirty || child.dirty {
+		t.Fatalf("dirty flags remained set after retry succeeded: primary=%v child=%v", s.dirty, child.dirty)
+	}
+	if _, err := host.LoadManifest(primaryID); err != nil {
+		t.Fatalf("primary manifest not persisted on retry: %v", err)
+	}
+	if _, err := host.LoadManifest(childID); err != nil {
+		t.Fatalf("child manifest not persisted on retry: %v", err)
+	}
+}
+
+func TestApplyGuestEndedDeduplicatesRepeatedClaims(t *testing.T) {
+	tmp := testhome.TempDir(t, "eded-")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "st"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "dt"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rn"))
+
+	id := host.NewID()
+	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+		t.Fatal(err)
+	}
+	aud, err := openAuditLog(paths.AuditLog(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = aud.Close() })
+
+	m := &host.Manifest{
+		Schema: 1,
+		ID:     id,
+		Name:   "dedup-ended",
+		Wall:   &host.WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s := &Supervisor{
+		id:       id,
+		m:        m,
+		audit:    aud,
+		sessions: map[string]*sandboxSession{id: {id: id, m: m}},
+	}
+
+	for range 20 {
+		s.applyGuestEvent(guest.Event{Type: "ended", Session: id, ExitCode: 0})
+	}
+	if s.ended {
+		t.Fatal("untrusted guest ended claim must not mark trusted s.ended=true")
+	}
+	raw, err := os.ReadFile(paths.AuditLog(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(raw), `"event":"guest_end"`); got != 1 {
+		t.Fatalf("guest_end audit entries = %d, want 1:\n%s", got, string(raw))
 	}
 }
