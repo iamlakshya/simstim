@@ -495,6 +495,60 @@ func TestCheckCompatibilityDetectsBreakingChanges(t *testing.T) {
 			wantRule: "constraint_narrowed",
 			wantPath: "demo.<propertyNames>",
 		},
+		{
+			name: "allof_required_only_added",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				oldS.AllOf = []*jsonschema.Schema{{Required: []string{"id"}}}
+				curS := baseObj()
+				curS.AllOf = []*jsonschema.Schema{{Required: []string{"id", "note"}}}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "property_required_added",
+			wantPath: "demo.allOf[0].note",
+		},
+		{
+			name: "allof_required_only_removed",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				oldS.AllOf = []*jsonschema.Schema{{Required: []string{"id", "note"}}}
+				curS := baseObj()
+				curS.AllOf = []*jsonschema.Schema{{Required: []string{"id"}}}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "property_required_removed",
+			wantPath: "demo.allOf[0].note",
+		},
+		{
+			name: "ref_sibling_max_length_narrowed",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				maxLen := 10
+				oldS := baseObj()
+				oldS.Defs["HostName"] = &jsonschema.Schema{Type: "string"}
+				oldS.Properties["host"] = &jsonschema.Schema{Ref: "#/$defs/HostName"}
+				curS := baseObj()
+				curS.Defs["HostName"] = &jsonschema.Schema{Type: "string"}
+				curS.Properties["host"] = &jsonschema.Schema{Ref: "#/$defs/HostName", MaxLength: &maxLen}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "constraint_narrowed",
+			wantPath: "demo.host",
+		},
+		{
+			name: "ref_sibling_required_added",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				curS := baseObj()
+				curS.Properties["meta"] = &jsonschema.Schema{Ref: "#/$defs/Meta", Required: []string{"team"}}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "property_required_added",
+			wantPath: "demo.meta.team",
+		},
 	}
 
 	for _, tc := range cases {

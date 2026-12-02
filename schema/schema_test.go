@@ -675,13 +675,76 @@ func TestValidateCLIOutputEnforcesTopLevelShape(t *testing.T) {
 	if err := schema.ValidateCLIOutput("host_sessions", []byte(`[`+singleHost+`]`)); err != nil {
 		t.Errorf("ValidateCLIOutput(host_sessions, array) failed: %v", err)
 	}
-	// Array-or-stream schemas accept both arrays and single objects.
+	// Array-or-stream schemas accept both arrays and single/multi-line NDJSON streams.
 	singleEvent := `{"v":1,"event":"state_changed","host":"my-vps","session":"abcd2345","time":"2026-11-29T10:00:00Z"}`
 	if err := schema.ValidateCLIOutput("event", []byte(singleEvent)); err != nil {
 		t.Errorf("ValidateCLIOutput(event, object) failed: %v", err)
 	}
 	if err := schema.ValidateCLIOutput("event", []byte(`[`+singleEvent+`]`)); err != nil {
 		t.Errorf("ValidateCLIOutput(event, array) failed: %v", err)
+	}
+	if err := schema.ValidateCLIOutput("event", []byte(singleEvent+"\n"+singleEvent+"\n")); err != nil {
+		t.Errorf("ValidateCLIOutput(event, multi-line stream) failed: %v", err)
+	}
+	// Stream schemas accept multi-line JSON Lines and reject pretty-printed single objects.
+	keyLine1 := `{"v":1,"kind":"key","text":"a","hex":"61","quoted":"\"a\""}`
+	keyLine2 := `{"v":1,"kind":"key","text":"b","hex":"62","quoted":"\"b\""}`
+	if err := schema.ValidateCLIOutput("doctor_key", []byte(keyLine1+"\n"+keyLine2+"\n")); err != nil {
+		t.Errorf("ValidateCLIOutput(doctor_key, multi-line stream) failed: %v", err)
+	}
+	prettyKey := "{\n  \"v\": 1,\n  \"kind\": \"key\",\n  \"text\": \"a\",\n  \"hex\": \"61\",\n  \"quoted\": \"\\\"a\\\"\"\n}\n"
+	if err := schema.ValidateCLIOutput("doctor_key", []byte(prettyKey)); err == nil {
+		t.Error("ValidateCLIOutput(doctor_key, pretty-printed object) succeeded, want NDJSON line error")
+	}
+	if err := schema.ValidateCLIOutput("doctor_key", []byte(keyLine1+"\n[]\n")); err == nil {
+		t.Error("ValidateCLIOutput(doctor_key, array line) succeeded, want stream shape error")
+	}
+	if err := schema.ValidateCLIOutput("doctor_key", []byte("   \n\n")); err == nil {
+		t.Error("ValidateCLIOutput(doctor_key, empty stream) succeeded, want error")
+	}
+}
+
+func TestLookupLocalRefCanonicalIDAndSchemaListTopLevelDoc(t *testing.T) {
+	root := &jsonschema.Schema{
+		Defs:        map[string]*jsonschema.Schema{"a/b~c": {Type: "string"}},
+		Definitions: map[string]*jsonschema.Schema{"legacy": {Type: "integer"}},
+	}
+	if got := schema.LookupLocalRef(root, "#/$defs/a~1b~0c"); got == nil || got.Type != "string" {
+		t.Fatalf("LookupLocalRef($defs) = %+v, want string", got)
+	}
+	if got := schema.LookupLocalRef(root, "#/definitions/legacy"); got == nil || got.Type != "integer" {
+		t.Fatalf("LookupLocalRef(definitions) = %+v, want integer", got)
+	}
+	if got := schema.LookupLocalRef(root, "#/$defs/missing"); got != nil {
+		t.Fatalf("LookupLocalRef(missing) = %+v, want nil", got)
+	}
+
+	kPlain, ok1 := schema.CanonicalJSONRPCID(json.RawMessage(`"a"`))
+	kEsc, ok2 := schema.CanonicalJSONRPCID(json.RawMessage(`"\u0061"`))
+	if !ok1 || !ok2 || kPlain != kEsc {
+		t.Fatalf("string ID canonicalisation mismatch: %q (%v) vs %q (%v)", kPlain, ok1, kEsc, ok2)
+	}
+	kHTML, ok3 := schema.CanonicalJSONRPCID(json.RawMessage(`"a<b"`))
+	kHTMLEsc, ok4 := schema.CanonicalJSONRPCID(json.RawMessage(`"a\u003cb"`))
+	if !ok3 || !ok4 || kHTML != kHTMLEsc {
+		t.Fatalf("HTML-escaped string ID mismatch: %q (%v) vs %q (%v)", kHTML, ok3, kHTMLEsc, ok4)
+	}
+	kNum, okNum := schema.CanonicalJSONRPCID(json.RawMessage(`1`))
+	kStrNum, okStrNum := schema.CanonicalJSONRPCID(json.RawMessage(`"1"`))
+	if !okNum || !okStrNum || kNum == kStrNum {
+		t.Fatalf("number vs string ID collision: %q (%v) vs %q (%v)", kNum, okNum, kStrNum, okStrNum)
+	}
+	if _, ok := schema.CanonicalJSONRPCID(json.RawMessage(`null`)); ok {
+		t.Error("CanonicalJSONRPCID(null) returned ok=true, want false")
+	}
+
+	s, err := schema.Generate("schema_list")
+	if err != nil {
+		t.Fatalf("Generate(schema_list): %v", err)
+	}
+	desc := s.Properties["schemas"].Items.Properties["top_level"].Description
+	if !strings.Contains(desc, "stream,") && !strings.Contains(desc, "stream ") {
+		t.Errorf("schema_list schemas[].top_level description = %q, want standalone stream listed", desc)
 	}
 }
 

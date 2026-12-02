@@ -4,6 +4,8 @@
 package schema
 
 import (
+	"encoding/json"
+
 	"github.com/google/jsonschema-go/jsonschema"
 
 	pub "github.com/iamlakshya/simstim/schema"
@@ -243,6 +245,18 @@ func ValidateCLIOutput(name string, raw []byte) error { return pub.ValidateCLIOu
 
 // IsFalseSchema reports whether s is the JSON Schema boolean false schema.
 func IsFalseSchema(s *jsonschema.Schema) bool { return pub.IsFalseSchema(s) }
+
+// LookupLocalRef resolves a local RFC 6901 JSON Pointer $ref under #/$defs/ or
+// #/definitions/ against root.
+func LookupLocalRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
+	return pub.LookupLocalRef(root, ref)
+}
+
+// CanonicalJSONRPCID normalises a raw JSON-RPC 2.0 request ID into a stable
+// map key.
+func CanonicalJSONRPCID(raw json.RawMessage) (string, bool) {
+	return pub.CanonicalJSONRPCID(raw)
+}
 
 // APIMethodParamsFor derives discovery parameter metadata directly from T.
 func APIMethodParamsFor[T any]() []APIMethodParam { return pub.APIMethodParamsFor[T]() }

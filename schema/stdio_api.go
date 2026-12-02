@@ -1,9 +1,11 @@
 package schema
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"sort"
 	"strings"
@@ -251,7 +253,7 @@ func APIMethodParamsForErr[T any]() ([]APIMethodParam, error) {
 		prop := s.Properties[k]
 		desc := prop.Description
 		if desc == "" && prop.Ref != "" {
-			if target := resolveLocalParamRef(s, prop.Ref); target != nil {
+			if target := LookupLocalRef(s, prop.Ref); target != nil {
 				desc = target.Description
 			}
 		}
@@ -265,19 +267,58 @@ func APIMethodParamsForErr[T any]() ([]APIMethodParam, error) {
 	return out, nil
 }
 
-var paramPointerReplacer = strings.NewReplacer("~1", "/", "~0", "~")
+var jsonPointerReplacer = strings.NewReplacer("~1", "/", "~0", "~")
 
-func resolveLocalParamRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
+// LookupLocalRef resolves a local RFC 6901 JSON Pointer $ref under #/$defs/ or
+// #/definitions/ against root, returning nil when ref is not a matching local
+// reference or does not exist.
+func LookupLocalRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
 	if root == nil {
 		return nil
 	}
 	if name, ok := strings.CutPrefix(ref, "#/$defs/"); ok {
-		return root.Defs[paramPointerReplacer.Replace(name)]
+		return root.Defs[jsonPointerReplacer.Replace(name)]
 	}
 	if name, ok := strings.CutPrefix(ref, "#/definitions/"); ok {
-		return root.Definitions[paramPointerReplacer.Replace(name)]
+		return root.Definitions[jsonPointerReplacer.Replace(name)]
 	}
 	return nil
+}
+
+// CanonicalJSONRPCID normalises a raw JSON-RPC 2.0 request ID (string or
+// number) into a stable map key so equivalent JSON encodings such as "a" and
+// "\u0061" share one key while keeping strings distinct from numbers (for
+// example "1" vs 1). Empty, null or invalid IDs return ("", false).
+func CanonicalJSONRPCID(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", false
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return "", false
+		}
+		return "s:" + s, true
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var n json.Number
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&n); err != nil {
+			return "", false
+		}
+		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			return "", false
+		}
+		num := n.String()
+		if num == "-0" {
+			num = "0"
+		}
+		return "n:" + num, true
+	default:
+		return "", false
+	}
 }
 
 func paramTypeLabel(root, s *jsonschema.Schema, seen map[string]bool) string {
@@ -289,7 +330,7 @@ func paramTypeLabel(root, s *jsonschema.Schema, seen map[string]bool) string {
 			return "object"
 		}
 		seen[s.Ref] = true
-		target := resolveLocalParamRef(root, s.Ref)
+		target := LookupLocalRef(root, s.Ref)
 		if target == nil {
 			return "any"
 		}

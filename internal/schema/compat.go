@@ -128,6 +128,7 @@ func (c *schemaComparator) compare(path string, oldNode, newNode *jsonschema.Sch
 	}
 	c.compareScalarRules(path, oldResolved, newResolved)
 	c.compareBounds(path, oldResolved, newResolved)
+	c.compareRequired(path, oldResolved, newResolved)
 	c.compareProperties(path, oldResolved, newResolved)
 	c.compareItems(path, oldResolved, newResolved)
 	c.compareAdditionalProperties(path, oldResolved, newResolved)
@@ -227,35 +228,46 @@ func (c *schemaComparator) checkMaxInt(path, keyword string, oldVal, newVal *int
 	}
 }
 
-func (c *schemaComparator) compareProperties(path string, oldNode, newNode *jsonschema.Schema) {
+func (c *schemaComparator) compareRequired(path string, oldNode, newNode *jsonschema.Schema) {
 	oldReq := toStringSet(oldNode.Required)
 	newReq := toStringSet(newNode.Required)
 
-	oldKeys := sortedKeys(oldNode.Properties)
-	for _, k := range oldKeys {
+	for _, k := range sortedKeys(oldReq) {
+		if newReq[k] {
+			continue
+		}
+		if _, inOldProps := oldNode.Properties[k]; inOldProps {
+			if _, inNewProps := newNode.Properties[k]; !inNewProps {
+				// Already reported as property_removed in compareProperties.
+				continue
+			}
+		}
+		c.add(path+"."+k, "property_required_removed", "required property became optional")
+	}
+	for _, k := range sortedKeys(newReq) {
+		if oldReq[k] {
+			continue
+		}
+		propPath := path + "." + k
+		if _, inOldProps := oldNode.Properties[k]; inOldProps {
+			c.add(propPath, "property_required_added", "optional property became required")
+		} else if _, inNewProps := newNode.Properties[k]; inNewProps {
+			c.add(propPath, "property_required_added", "new property is required; mark it optional or bump the schema version")
+		} else {
+			c.add(propPath, "property_required_added", "required constraint was added for property")
+		}
+	}
+}
+
+func (c *schemaComparator) compareProperties(path string, oldNode, newNode *jsonschema.Schema) {
+	for _, k := range sortedKeys(oldNode.Properties) {
 		propPath := path + "." + k
 		newProp, ok := newNode.Properties[k]
 		if !ok {
 			c.add(propPath, "property_removed", "property was removed or renamed")
 			continue
 		}
-		if oldReq[k] && !newReq[k] {
-			c.add(propPath, "property_required_removed", "required property became optional")
-		}
-		if !oldReq[k] && newReq[k] {
-			c.add(propPath, "property_required_added", "optional property became required")
-		}
 		c.compare(propPath, oldNode.Properties[k], newProp)
-	}
-
-	newKeys := sortedKeys(newNode.Properties)
-	for _, k := range newKeys {
-		if _, existed := oldNode.Properties[k]; existed {
-			continue
-		}
-		if newReq[k] {
-			c.add(path+"."+k, "property_required_added", "new property is required; mark it optional or bump the schema version")
-		}
 	}
 }
 
@@ -346,40 +358,6 @@ func (c *schemaComparator) compareBranchList(path, kw string, oldList, newList [
 	for i := range oldList {
 		c.compare(fmt.Sprintf("%s.%s[%d]", path, kw, i), oldList[i], newList[i])
 	}
-}
-
-var jsonPointerReplacer = strings.NewReplacer("~1", "/", "~0", "~")
-
-func resolveRef(root, node *jsonschema.Schema) (string, *jsonschema.Schema, string) {
-	seen := map[string]bool{}
-	var lastRef string
-	cur := node
-	for cur != nil && cur.Ref != "" {
-		if seen[cur.Ref] {
-			break
-		}
-		seen[cur.Ref] = true
-		lastRef = cur.Ref
-		target := lookupLocalRef(root, cur.Ref)
-		if target == nil {
-			return lastRef, nil, cur.Ref
-		}
-		cur = target
-	}
-	return lastRef, cur, ""
-}
-
-func lookupLocalRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
-	if root == nil {
-		return nil
-	}
-	if name, ok := strings.CutPrefix(ref, "#/$defs/"); ok {
-		return root.Defs[jsonPointerReplacer.Replace(name)]
-	}
-	if name, ok := strings.CutPrefix(ref, "#/definitions/"); ok {
-		return root.Definitions[jsonPointerReplacer.Replace(name)]
-	}
-	return nil
 }
 
 func effectiveTypes(s *jsonschema.Schema) []string {

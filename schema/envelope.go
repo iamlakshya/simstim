@@ -82,7 +82,7 @@ type SchemaSummary struct {
 	Title    string   `json:"title" jsonschema:"Human-readable schema title."`
 	Version  int      `json:"version" jsonschema:"Current schema version number."`
 	Tier     Tier     `json:"tier" jsonschema:"Stability tier (stable or experimental)."`
-	TopLevel string   `json:"top_level" jsonschema:"Top-level CLI encoding: object, array, array|object or array|stream."`
+	TopLevel string   `json:"top_level" jsonschema:"Top-level CLI encoding: object, array, stream, array|object or array|stream."`
 	ID       string   `json:"id" jsonschema:"Canonical JSON Schema $id URI."`
 	Commands []string `json:"commands" jsonschema:"CLI commands that emit this shape."`
 	Summary  string   `json:"summary" jsonschema:"Short description of the shape."`
