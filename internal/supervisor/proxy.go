@@ -289,7 +289,7 @@ func (s *Supervisor) handleKill(sessionID string, w *proto.Writer, req proto.Req
 		return false
 	}
 	writeResponse(w, req.ID, map[string]bool{"killed": true}, nil)
-	go s.requestStop("killed by request", false)
+	s.requestStop("killed by request", false)
 	return true
 }
 

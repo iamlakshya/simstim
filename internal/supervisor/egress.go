@@ -263,8 +263,9 @@ func startEgressProcess(ctx context.Context, id, exe string, args egress.StartAr
 func (s *Supervisor) linkAcceptLoop() {
 	defer s.wg.Done()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	watchDone := make(chan struct{})
 	go func() {
+		defer close(watchDone)
 		select {
 		case <-s.doneCh:
 			cancel()
@@ -272,6 +273,10 @@ func (s *Supervisor) linkAcceptLoop() {
 			cancel()
 		case <-ctx.Done():
 		}
+	}()
+	defer func() {
+		cancel()
+		<-watchDone
 	}()
 	for {
 		st, err := s.link.Accept(ctx)

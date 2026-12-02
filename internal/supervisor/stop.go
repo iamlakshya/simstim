@@ -114,6 +114,9 @@ func (s *Supervisor) requestStop(reason string, system bool) {
 }
 
 func (s *Supervisor) requestStopKind(kind stopKind, reason string, system bool) {
+	if s.stopCh == nil {
+		return
+	}
 	s.stopOnce.Do(func() {
 		s.stopCh <- stopRequest{kind: kind, reason: reason, system: system}
 	})

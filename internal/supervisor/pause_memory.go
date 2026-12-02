@@ -83,7 +83,7 @@ func (s *Supervisor) handleStopRequest(w *proto.Writer, req proto.Request) {
 	}
 	res, _ := json.Marshal(map[string]bool{"stopped": true})
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
-	go s.requestStopKind(stopKindStop, "stopped by request", false)
+	s.requestStopKind(stopKindStop, "stopped by request", false)
 }
 
 func (s *Supervisor) handleStopKeepMemory(w *proto.Writer, req proto.Request) {
@@ -99,7 +99,7 @@ func (s *Supervisor) handleStopKeepMemory(w *proto.Writer, req proto.Request) {
 		return
 	}
 	reply(map[string]bool{"stopped": true, "memory_kept": true}, nil)
-	go s.requestStopKind(stopKindPauseMemory, "stopped with memory kept", false)
+	s.requestStopKind(stopKindPauseMemory, "stopped with memory kept", false)
 }
 
 func (s *Supervisor) runIdlePauseMemory(after time.Duration) {
@@ -165,7 +165,7 @@ func (s *Supervisor) clearPausingState() {
 	s.maxRunPending = false
 	s.mu.Unlock()
 	if fireMaxRun {
-		go s.requestStopKind(stopKindMaxRun, "max_run", true)
+		s.requestStopKind(stopKindMaxRun, "max_run", true)
 	}
 }
 
@@ -205,7 +205,7 @@ func (s *Supervisor) prepareMemorySnapshot(forIdle bool) *proto.Error {
 		s.stopping = true
 		s.maxRunPending = false
 		s.mu.Unlock()
-		go s.requestStopKind(stopKindStop, "memory pause rollback failed ("+stage+")", true)
+		s.requestStopKind(stopKindStop, "memory pause rollback failed ("+stage+")", true)
 	}
 
 	rollbackGuest := func() error {

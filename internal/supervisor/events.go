@@ -471,7 +471,7 @@ func (s *Supervisor) applyGuestEnded(sess *sandboxSession, ev guest.Event, nowUT
 		OOM:      oom,
 	})
 	if sess.id == s.id && s.m.RemoveOnExit && s.attached.Load() == 0 && (!s.m.RemoveWaitAttach || s.everAttached.Load()) {
-		go s.requestStopKind(stopKindRemoveOnExit, "remove_on_exit", false)
+		s.requestStopKind(stopKindRemoveOnExit, "remove_on_exit", false)
 	}
 	return true
 }
