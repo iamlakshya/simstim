@@ -60,7 +60,9 @@ func trimGuestRelPath(target, root string) (string, bool) {
 }
 
 func (r *runner) emitAfterStart(ctx context.Context, startReplied <-chan struct{}, ev Event) {
+	r.bgWG.Add(1)
 	go func() {
+		defer r.bgWG.Done()
 		if startReplied != nil {
 			select {
 			case <-startReplied:

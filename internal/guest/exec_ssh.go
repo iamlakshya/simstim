@@ -3,9 +3,11 @@ package guest
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -17,6 +19,13 @@ import (
 // over a link.KindExec stream using the session's workspace and guest
 // environment (isolation spec 10.5, 17.7).
 func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHeader) {
+	runExecCtx, releaseExec, ok := r.beginExec(ctx)
+	if !ok {
+		_ = st.CloseRefused()
+		return
+	}
+	defer releaseExec()
+
 	var args api.SSHExecArgs
 	if hdr.SSH != nil {
 		args = *hdr.SSH
@@ -32,10 +41,11 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		env = withEnvVar(env, "TERM", args.Term)
 	}
 
-	execCtx, cancel := context.WithCancel(ctx)
+	execCtx, cancel := context.WithCancel(runExecCtx)
 	defer cancel()
-	stop := context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(runExecCtx, func() {
 		cancel()
+		_ = st.SetDeadline(time.Now())
 		_ = st.Close()
 	})
 	defer stop()
@@ -57,6 +67,7 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		}
 		c.Dir = workDir
 		c.Env = env
+		c.WaitDelay = 2 * time.Second
 		if r.opts.MicroVM {
 			setAgentExecCredential(c, r.agentGroups())
 			if useCgroup {
@@ -72,6 +83,10 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		Start: func(start func() (int, error)) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
+			if r.stopping {
+				closeCG()
+				return errors.New("the sandbox is shutting down")
+			}
 			pid, err := start()
 			closeCG()
 			if err != nil {

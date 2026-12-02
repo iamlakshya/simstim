@@ -42,14 +42,14 @@ func (r *runner) startHolder(ctx context.Context, a StartReq, startReplied <-cha
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check /run permissions inside the sandbox."}
 	}
 
-	agentEnv, perr := r.prepareSessionEnv(ctx, a, first, exe)
+	agentEnv, perr := r.prepareSessionEnv(ctx, startCtx, a, first, exe)
 	if perr != nil {
 		return nil, perr
 	}
 	agentEnv = withEnvVar(agentEnv, brand.Env("HOOK_SOCK"), hookPath)
 	agentEnv = withEnvVar(agentEnv, brand.Env("SESSION"), a.Session)
 
-	cfgBytes, skipNote, perr := r.marshalHolderStartConfig(ctx, a, agentEnv)
+	cfgBytes, skipNote, perr := r.marshalHolderStartConfig(startCtx, a, agentEnv)
 	if perr != nil {
 		return nil, perr
 	}
@@ -71,8 +71,13 @@ func guestHelperExecutable() (string, *proto.Error) {
 	return exe, nil
 }
 
+var verifyRunHookFn = verifyGuestRunHook
+
 func (r *runner) marshalHolderStartConfig(ctx context.Context, a StartReq, agentEnv []string) (cfgBytes []byte, skipNote string, perr *proto.Error) {
-	runHook, runHookKind, skipNote := verifyGuestRunHook(ctx, a)
+	runHook, runHookKind, skipNote := verifyRunHookFn(ctx, a)
+	if err := ctx.Err(); err != nil {
+		return nil, "", &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Try again."}
+	}
 	notes := append([]string(nil), a.Notes...)
 	if skipNote != "" {
 		notes = append(notes, skipNote)
@@ -158,7 +163,11 @@ func (r *runner) awaitHolderStart(
 	skipNote string,
 ) (*StartResp, *proto.Error) {
 	started := make(chan host.GuestEvent, 1)
-	go r.readHolderEvents(runCtx, a.Session, evR, started, startReplied)
+	r.bgWG.Add(1)
+	go func() {
+		defer r.bgWG.Done()
+		r.readHolderEvents(runCtx, a.Session, evR, started, startReplied)
+	}()
 
 	select {
 	case ev, ok := <-started:

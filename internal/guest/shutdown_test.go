@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
@@ -359,5 +360,169 @@ printf '{"type":"exited","session":"sess3333","code":0}\n' >&3
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for post-start exited event after startHolder returned")
+	}
+}
+
+func TestShutdownStopsActiveExecAndRejectsNewExecBeforeSaveKeep(t *testing.T) {
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	keepDir := filepath.Join(runDir, "keep")
+	home := filepath.Join(tmp, "home")
+	for _, d := range []string{runDir, keepDir, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	histPath := filepath.Join(home, ".bash_history")
+	if err := os.WriteFile(histPath, []byte("before-shutdown\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &runner{
+		runDir:         runDir,
+		guestHome:      home,
+		keepFiles:      []string{".bash_history"},
+		baseEnv:        []string{"HOME=" + home, "PATH=/usr/bin:/bin"},
+		baseCwd:        tmp,
+		holders:        map[string]*managedHolder{},
+		managed:        map[int]struct{}{},
+		execs:          map[string]*pendingExec{},
+		freezer:        newFSFreezer(RunOptions{}),
+		shutdownDone:   make(chan struct{}),
+		nextConnNotify: make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
+	}
+
+	pidFile := filepath.Join(tmp, "exec.pid")
+	if perr := r.registerExec(ExecReq{
+		ID: "exec-shutdown-1",
+		// Trap TERM, flush a marker into .bash_history before exiting so the
+		// saved keep file proves active execs exited BEFORE saveKeepFiles ran.
+		Argv: []string{"/bin/sh", "-c", "trap 'echo flushed-on-term > " + histPath + "; exit 0' TERM; echo $$ > " + pidFile + "; while true; do sleep 0.05; done"},
+		Cwd:  tmp,
+	}); perr != nil {
+		t.Fatalf("registerExec: %+v", perr)
+	}
+
+	supConn, guestConn := net.Pipe()
+	sup := link.New(supConn, link.Supervisor, link.Options{})
+	gst := link.New(guestConn, link.Guest, link.Options{})
+	defer func() {
+		_ = sup.Close()
+		_ = gst.Close()
+	}()
+
+	execDone := make(chan struct{})
+	go func() {
+		defer close(execDone)
+		st, err := gst.Accept(t.Context())
+		if err == nil {
+			r.serveExec(t.Context(), st)
+		}
+	}()
+
+	st, err := sup.Open(t.Context(), link.KindExec, ExecHeader{ID: "exec-shutdown-1"})
+	if err != nil {
+		t.Fatalf("open exec stream: %v", err)
+	}
+	defer st.Close()
+
+	pid := waitForPIDFile(t, pidFile, 3*time.Second)
+
+	// Trigger shutdown while exec is active; shutdown must cancel and join
+	// active execs before persisting keep files.
+	r.shutdown(time.Second)
+
+	select {
+	case <-execDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serveExec did not exit on shutdown")
+	}
+
+	// Process must be gone after r.shutdown returned.
+	if err := syscall.Kill(pid, 0); err == nil {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("active exec pid %d survived r.shutdown", pid)
+	}
+
+	// New exec registration must be rejected once stopping.
+	if perr := r.registerExec(ExecReq{
+		ID:   "exec-after-stop",
+		Argv: []string{"/bin/true"},
+	}); perr == nil {
+		t.Fatal("expected registerExec to fail after shutdown began")
+	}
+
+	// Keep file must have been saved after active execs finished flushing and exiting.
+	saved, err := os.ReadFile(filepath.Join(keepDir, ".bash_history"))
+	if err != nil || string(saved) != "flushed-on-term\n" {
+		t.Fatalf("saved keep file = %q (%v), want flushed-on-term\\n", string(saved), err)
+	}
+}
+
+func TestShutdownCancelsStartCtxBeforeHolderLaunch(t *testing.T) {
+	t.Setenv("HOME", os.Getenv("HOME"))
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	home := filepath.Join(tmp, "home")
+	for _, d := range []string{runDir, home} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origVerify := verifyRunHookFn
+	t.Cleanup(func() { verifyRunHookFn = origVerify })
+	entered := make(chan struct{})
+	cancelled := make(chan struct{})
+	verifyRunHookFn = func(ctx context.Context, _ StartReq) (string, string, string) {
+		close(entered)
+		<-ctx.Done()
+		close(cancelled)
+		return "", "", ""
+	}
+
+	r := &runner{
+		runDir:         runDir,
+		holders:        map[string]*managedHolder{},
+		managed:        map[int]struct{}{},
+		execs:          map[string]*pendingExec{},
+		freezer:        newFSFreezer(RunOptions{}),
+		shutdownDone:   make(chan struct{}),
+		nextConnNotify: make(chan struct{}, 1),
+		stopCh:         make(chan struct{}),
+	}
+
+	startErrCh := make(chan *proto.Error, 1)
+	go func() {
+		replied := make(chan struct{})
+		defer close(replied)
+		_, perr := r.startHolder(context.Background(), StartReq{
+			Session: "cancelhook1",
+			Agent:   "shell",
+			Argv:    []string{"/bin/sh"},
+			Cwd:     tmp,
+			Env:     []string{"HOME=" + home, "PATH=/usr/bin:/bin"},
+		}, replied)
+		startErrCh <- perr
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("startHolder did not reach verifyGuestRunHook")
+	}
+
+	// Trigger shutdown while startHolder is blocked in hook verification;
+	// startCtx (not runCtx) must be cancelled immediately so startWG unwinds.
+	r.shutdown(300 * time.Millisecond)
+
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown did not cancel startCtx passed to verifyGuestRunHook")
+	}
+	if perr := <-startErrCh; perr == nil {
+		t.Fatal("expected startHolder to fail after shutdown cancelled startCtx")
 	}
 }

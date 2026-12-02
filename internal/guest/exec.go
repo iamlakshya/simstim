@@ -30,6 +30,9 @@ func (r *runner) registerExec(a ExecReq) *proto.Error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stopping {
+		return &proto.Error{Code: "start_failed", Message: "the sandbox is shutting down", Hint: "Start a new session."}
+	}
 	now := time.Now()
 	for id, p := range r.execs {
 		if now.Sub(p.created) > pendingExecTTL {
@@ -79,13 +82,17 @@ const (
 )
 
 type execStreamWriter struct {
-	st     *link.Stream
-	mu     sync.Mutex
-	failed atomic.Bool
+	st       *link.Stream
+	timedOut *atomic.Bool
+	mu       sync.Mutex
+	failed   atomic.Bool
 }
 
 func (w *execStreamWriter) chunk(kind byte, data []byte) error {
 	w.mu.Lock()
+	if w.timedOut != nil && w.timedOut.Load() {
+		_ = w.st.SetWriteDeadline(time.Now().Add(execTimeoutWriteGrace))
+	}
 	err := api.WriteExecChunk(w.st, kind, data)
 	w.mu.Unlock()
 	if err != nil {
@@ -107,6 +114,14 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		_ = api.WriteExecExit(st, 125)
 		return
 	}
+	execCtx, releaseExec, ok := r.beginExec(ctx)
+	if !ok {
+		_ = api.WriteExecChunk(st, api.ExecRecordStderr, []byte("the sandbox is shutting down\n"))
+		_ = api.WriteExecExit(st, 125)
+		return
+	}
+	defer releaseExec()
+
 	req, ok := r.takePendingExec(hdr.ID)
 	if !ok {
 		_ = api.WriteExecChunk(st, api.ExecRecordStderr, []byte("exec request not registered\n"))
@@ -114,7 +129,8 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		return
 	}
 
-	sw := &execStreamWriter{st: st}
+	var timedOut atomic.Bool
+	sw := &execStreamWriter{st: st, timedOut: &timedOut}
 	env := r.execBaseEnv(req.Env)
 	cwd := r.resolveExecCwd(req.Cwd)
 	exePath, code, err := resolveExecBinary(req.Argv[0], envPath(env), cwd)
@@ -124,13 +140,13 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		return
 	}
 
-	cmd, stdinPipe, stdoutPipe, stderrPipe, startErr := r.startCtlExecCmd(ctx, exePath, req.Argv, cwd, env)
+	cmd, stdinPipe, stdoutPipe, stderrPipe, startErr := r.startCtlExecCmd(execCtx, exePath, req.Argv, cwd, env)
 	if startErr != nil {
 		_ = sw.chunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], startErr)))
 		sw.exit(classifyExecStartErr(startErr))
 		return
 	}
-	r.runCtlExecSession(ctx, st, sw, cmd, stdinPipe, stdoutPipe, stderrPipe, req.TimeoutMS)
+	r.runCtlExecSession(execCtx, st, sw, cmd, stdinPipe, stdoutPipe, stderrPipe, req.TimeoutMS, &timedOut)
 }
 
 func (r *runner) resolveExecCwd(reqCwd string) string {
@@ -151,6 +167,7 @@ func (r *runner) runCtlExecSession(
 	stdinPipe io.WriteCloser,
 	stdoutPipe, stderrPipe io.ReadCloser,
 	timeoutMS int64,
+	timedOut *atomic.Bool,
 ) {
 	pid := cmd.Process.Pid
 	execCtx, cancelExec := context.WithCancel(ctx)
@@ -165,9 +182,9 @@ func (r *runner) runCtlExecSession(
 		_ = stdinPipe.Close()
 	}()
 
-	var timedOut, peerGone atomic.Bool
+	var peerGone atomic.Bool
 	reaped := make(chan struct{})
-	watchDone := r.watchExecControl(ctx, execCtx, st, pid, timeoutMS, reaped, &timedOut, &peerGone)
+	watchDone := r.watchExecControl(ctx, execCtx, st, pid, timeoutMS, reaped, timedOut, &peerGone)
 
 	outWG := startCtlExecOutputPumps(sw, stdoutPipe, stderrPipe)
 	outWG.Wait()
@@ -234,9 +251,16 @@ func (r *runner) watchExecControl(
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		peerCtx, cancelPeer := context.WithCancel(execCtx)
 		peerCh := make(chan bool, 1)
+		peerDone := make(chan struct{})
 		go func() {
-			peerCh <- st.WaitPeerGone(execCtx)
+			defer close(peerDone)
+			peerCh <- st.WaitPeerGone(peerCtx)
+		}()
+		defer func() {
+			cancelPeer()
+			<-peerDone
 		}()
 		var timeoutCh <-chan time.Time
 		if timeoutMS > 0 {
@@ -318,6 +342,13 @@ func (r *runner) startCtlExecCmd(
 	// Register the child PID under r.mu before unlocking so the PID 1 reaper
 	// never reaps it out from under cmd.Wait().
 	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		return nil, nil, nil, nil, errors.New("the sandbox is shutting down")
+	}
 	err = cmd.Start()
 	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
 		_ = stdinPipe.Close()

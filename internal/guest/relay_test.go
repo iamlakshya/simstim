@@ -204,7 +204,7 @@ func TestServePutChownsAndChmodsOpenFDBeforeRename(t *testing.T) {
 		defer close(done)
 		st, err := gst.Accept(ctx)
 		if err == nil {
-			r.servePut(st)
+			r.servePut(ctx, st)
 		}
 	}()
 
@@ -326,4 +326,107 @@ func TestServeHolderStopsOnContextCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("serveHolder hung after context cancellation")
 	}
+}
+
+func TestServePutAbortsStalledUploadOnTimeoutAndCancel(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		origTimeout := putStreamTimeout
+		putStreamTimeout = 50 * time.Millisecond
+		t.Cleanup(func() { putStreamTimeout = origTimeout })
+
+		runDir := t.TempDir()
+		r := &runner{runDir: runDir}
+		supConn, guestConn := net.Pipe()
+		sup := link.New(supConn, link.Supervisor, link.Options{})
+		gst := link.New(guestConn, link.Guest, link.Options{})
+		defer func() {
+			_ = sup.Close()
+			_ = gst.Close()
+		}()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			st, err := gst.Accept(t.Context())
+			if err == nil {
+				r.servePut(t.Context(), st)
+			}
+		}()
+
+		st, err := sup.Open(t.Context(), link.KindPut, PutHeader{
+			Name: "stalled.bin",
+			Size: 1024,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		_, _ = st.Write([]byte("partial"))
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("servePut did not abort stalled upload on timeout")
+		}
+		entries, err := os.ReadDir(filepath.Join(runDir, "paste"))
+		if err != nil {
+			t.Fatalf("readdir paste: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("stalled upload left temp files behind: %v", entries)
+		}
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		runDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(runDir, "paste"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r := &runner{runDir: runDir}
+		supConn, guestConn := net.Pipe()
+		sup := link.New(supConn, link.Supervisor, link.Options{})
+		gst := link.New(guestConn, link.Guest, link.Options{})
+		defer func() {
+			_ = sup.Close()
+			_ = gst.Close()
+		}()
+
+		putCtx, putCancel := context.WithCancel(t.Context())
+		defer putCancel()
+		accepted := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			st, err := gst.Accept(putCtx)
+			if err == nil {
+				close(accepted)
+				r.servePut(putCtx, st)
+			}
+		}()
+
+		st, err := sup.Open(t.Context(), link.KindPut, PutHeader{
+			Name: "cancelled.bin",
+			Size: 4096,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		_, _ = st.Write([]byte("partial"))
+		<-accepted
+		putCancel()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("servePut did not abort stalled upload on context cancel")
+		}
+		entries, err := os.ReadDir(filepath.Join(runDir, "paste"))
+		if err != nil {
+			t.Fatalf("readdir paste: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("cancelled upload left temp files behind: %v", entries)
+		}
+	})
 }

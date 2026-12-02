@@ -22,7 +22,12 @@ import (
 
 // putChownOpenFileHook lets tests verify that MicroVM paste chown happens on
 // the open file descriptor before publication.
-var putChownOpenFileHook = chownOpenFileForAgent
+var (
+	putChownOpenFileHook = chownOpenFileForAgent
+	// putStreamTimeout bounds a single KindPut upload so a stalled peer cannot
+	// pin a handler goroutine and stream open forever.
+	putStreamTimeout = 60 * time.Second
+)
 
 // serveHolder relays one link.KindHolder stream byte-for-byte to the guest
 // holder's Unix socket. It never inspects or modifies the stream's bytes.
@@ -50,8 +55,18 @@ func (r *runner) serveHolder(ctx context.Context, st *link.Stream) {
 // servePut receives one pasted file on a link.KindPut stream, verifies its size
 // and SHA-256 hash, stores it in the guest's private paste directory (mode 0600)
 // and writes a single JSON PutResp before closing.
-func (r *runner) servePut(st *link.Stream) {
+func (r *runner) servePut(ctx context.Context, st *link.Stream) {
 	defer st.Close()
+	putCtx, cancel := context.WithTimeout(ctx, putStreamTimeout)
+	defer cancel()
+	if dl, ok := putCtx.Deadline(); ok {
+		_ = st.SetDeadline(dl)
+	}
+	stopClose := context.AfterFunc(putCtx, func() {
+		_ = st.SetDeadline(time.Now())
+		_ = st.Close()
+	})
+	defer stopClose()
 	reply := func(resp PutResp) {
 		b, _ := json.Marshal(resp)
 		_, _ = st.Write(b)

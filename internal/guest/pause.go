@@ -72,7 +72,7 @@ func (r *runner) handleStream(runCtx, connCtx context.Context, swapped *atomic.B
 	case link.KindHolder:
 		r.serveHolder(connCtx, st)
 	case link.KindPut:
-		r.servePut(st)
+		r.servePut(connCtx, st)
 	case link.KindPort:
 		r.servePort(connCtx, st)
 	case link.KindExec:

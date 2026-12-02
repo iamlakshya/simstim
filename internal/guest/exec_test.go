@@ -32,7 +32,7 @@ func TestExecResolvesRelativeBinaryAndDotPathInReqCwd(t *testing.T) {
 
 	runOne := func(id string, argv []string, env []string) (int, string, string) {
 		t.Helper()
-		resp := ctlReq(t, ctlR, ctlW, 1, "exec", ExecReq{
+		resp := ctlExecReq(t, ctlR, ctlW, 1, ExecReq{
 			ID:        id,
 			Argv:      argv,
 			Cwd:       reqDir,

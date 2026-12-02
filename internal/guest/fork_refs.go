@@ -38,6 +38,9 @@ func (r *runner) renameForkBranches(ctx context.Context, a StartReq, env []strin
 
 	gitEnv := withEnvVar(append([]string(nil), env...), "GIT_TERMINAL_PROMPT", "0")
 	repos := r.discoverForkRepos(rctx, a, gitEnv)
+	if err := rctx.Err(); err != nil {
+		return err
+	}
 	if len(repos) == 0 {
 		return nil
 	}
@@ -46,9 +49,18 @@ func (r *runner) renameForkBranches(ctx context.Context, a StartReq, env []strin
 	newPrefix := brand.Name + "/" + childID + "/"
 
 	for _, repoRoot := range repos {
+		if err := rctx.Err(); err != nil {
+			return err
+		}
 		out, err := r.runManagedGit(rctx, repoRoot, gitEnv,
 			"for-each-ref", "--format=%(refname:short)", "refs/heads/"+oldPrefix)
-		if err != nil || strings.TrimSpace(out) == "" {
+		if err != nil {
+			if rctx.Err() != nil {
+				return rctx.Err()
+			}
+			continue
+		}
+		if strings.TrimSpace(out) == "" {
 			continue
 		}
 		changed := false

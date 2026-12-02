@@ -128,6 +128,48 @@ func (r *runner) signalStop() {
 	r.stopOnce.Do(func() { close(r.stopCh) })
 }
 
+func (r *runner) beginExec(ctx context.Context) (context.Context, func(), bool) {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return nil, nil, false
+	}
+	execCtx, cancel := context.WithCancel(ctx)
+	r.activeExecSeq++
+	id := r.activeExecSeq
+	if r.activeExecs == nil {
+		r.activeExecs = map[uint64]context.CancelFunc{}
+	}
+	r.activeExecs[id] = cancel
+	r.execWG.Add(1)
+	r.mu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			cancel()
+			r.mu.Lock()
+			delete(r.activeExecs, id)
+			r.mu.Unlock()
+			r.execWG.Done()
+		})
+	}
+	return execCtx, release, true
+}
+
+func (r *runner) stopActiveExecs() {
+	r.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(r.activeExecs))
+	for _, cancel := range r.activeExecs {
+		cancels = append(cancels, cancel)
+	}
+	r.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	r.execWG.Wait()
+}
+
 // beginShutdown claims shutdownOnce synchronously with grace and runs holder
 // termination asynchronously so callers can reply before holders finish exiting
 // without racing a later SIGTERM handler.
@@ -135,11 +177,20 @@ func (r *runner) beginShutdown(grace time.Duration) {
 	r.shutdownOnce.Do(func() {
 		r.mu.Lock()
 		r.stopping = true
+		clear(r.execs)
+		cancels := make([]context.CancelFunc, 0, len(r.activeExecs))
+		for _, cancel := range r.activeExecs {
+			cancels = append(cancels, cancel)
+		}
 		r.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 		go func() {
 			defer close(r.shutdownDone)
 			_ = r.freezer.thawNow()
 			r.stopHolders(grace)
+			r.stopActiveExecs()
 			if err := r.saveKeepFiles(); err != nil {
 				_, _ = fmt.Fprintf(os.Stderr, "wall-init: save keep files: %v\n", err)
 			}

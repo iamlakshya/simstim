@@ -108,6 +108,10 @@ type runner struct {
 	starting          map[string]*startingHolder
 	stopping          bool
 	startWG           sync.WaitGroup
+	execWG            sync.WaitGroup
+	activeExecs       map[uint64]context.CancelFunc
+	activeExecSeq     uint64
+	bgWG              sync.WaitGroup
 	managed           map[int]struct{}
 	execPGIDs         map[int]uint64
 	execPGIDSeq       uint64
@@ -201,7 +205,9 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sig)
 
+	sigDone := make(chan struct{})
 	go func() {
+		defer close(sigDone)
 		select {
 		case <-sig:
 			r.paused.Store(false)
@@ -216,6 +222,7 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	r.runLinkLoop(runCtx, firstSess, &wg)
 	r.shutdown(3 * time.Second)
 	runCancel()
+	<-sigDone
 	r.stopPauseAcceptor()
 	r.closeSSHAgent()
 	svc.close()
@@ -223,6 +230,7 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 		_ = sess.Close()
 	}
 	wg.Wait()
+	r.bgWG.Wait()
 	return nil
 }
 

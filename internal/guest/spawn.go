@@ -171,9 +171,9 @@ func (r *runner) applyFirstStartSeeds(ctx context.Context, a StartReq) *proto.Er
 	return nil
 }
 
-func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, helperExe string) ([]string, *proto.Error) {
+func (r *runner) prepareSessionEnv(runCtx, startCtx context.Context, a StartReq, first bool, helperExe string) ([]string, *proto.Error) {
 	if first {
-		return r.prepareFirstSessionEnv(ctx, a, helperExe)
+		return r.prepareFirstSessionEnv(runCtx, startCtx, a, helperExe)
 	}
 	if r.opts.WallNone {
 		r.mu.Lock()
@@ -211,7 +211,7 @@ func (r *runner) prepareSessionEnv(ctx context.Context, a StartReq, first bool, 
 	return agentEnv, nil
 }
 
-func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperExe string) ([]string, *proto.Error) {
+func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a StartReq, helperExe string) ([]string, *proto.Error) {
 	if r.opts.WallNone {
 		agentEnv := append([]string(nil), a.Env...)
 		base := stripSessionEnv(agentEnv)
@@ -222,7 +222,7 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 		r.mu.Unlock()
 		return agentEnv, nil
 	}
-	if perr := r.applyFirstStartSeeds(ctx, a); perr != nil {
+	if perr := r.applyFirstStartSeeds(startCtx, a); perr != nil {
 		return nil, perr
 	}
 	agentEnv, err := applyStartPackageSettings(a, a.Env)
@@ -249,7 +249,7 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	}
 	agentEnv = withEnvVar(agentEnv, "BROWSER", BrowserHelperPath(r.runDir))
 	if a.SSHAgent {
-		sockPath, serr := r.ensureSSHAgent(ctx)
+		sockPath, serr := r.ensureSSHAgent(runCtx)
 		if serr != nil {
 			return nil, &proto.Error{Code: "start_failed", Message: serr.Error(), Hint: "Check /run permissions inside the sandbox."}
 		}
@@ -285,7 +285,7 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	r.keepFiles = append([]string(nil), a.Keep...)
 	r.mu.Unlock()
 	if a.ForkFromID != "" {
-		if err := r.renameForkBranches(ctx, a, agentEnv); err != nil {
+		if err := r.renameForkBranches(startCtx, a, agentEnv); err != nil {
 			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the git repository inside the forked workspace."}
 		}
 	}

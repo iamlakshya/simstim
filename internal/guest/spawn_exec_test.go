@@ -52,16 +52,16 @@ func startTestGuestRunner(t *testing.T, runDir string) (*link.Session, *link.Str
 	return sup, ctl, r, w, cleanup
 }
 
-func ctlReq(t *testing.T, r *bufio.Reader, w *proto.Writer, id uint64, op string, args any) proto.Response {
+func ctlExecReq(t *testing.T, r *bufio.Reader, w *proto.Writer, id uint64, args ExecReq) proto.Response {
 	t.Helper()
 	b, _ := json.Marshal(args)
-	if err := w.WriteJSON(proto.TRequest, proto.Request{ID: id, Op: op, Args: b}); err != nil {
-		t.Fatalf("write ctl %s: %v", op, err)
+	if err := w.WriteJSON(proto.TRequest, proto.Request{ID: id, Op: "exec", Args: b}); err != nil {
+		t.Fatalf("write ctl exec: %v", err)
 	}
 	for {
 		f, err := proto.Read(r)
 		if err != nil {
-			t.Fatalf("read ctl reply for %s: %v", op, err)
+			t.Fatalf("read ctl reply for exec: %v", err)
 		}
 		if f.Type == proto.TResponse {
 			var resp proto.Response
@@ -83,7 +83,7 @@ func TestGuestExecSemanticsAndClientCloseKill(t *testing.T) {
 
 	runExec := func(id string, argv []string, timeoutMS int64, stdinData string) (int, string, string) {
 		t.Helper()
-		resp := ctlReq(t, ctlR, ctlW, 1, "exec", ExecReq{
+		resp := ctlExecReq(t, ctlR, ctlW, 1, ExecReq{
 			ID:        id,
 			Argv:      argv,
 			Cwd:       tmp,
@@ -151,7 +151,7 @@ func TestGuestExecSemanticsAndClientCloseKill(t *testing.T) {
 
 	// 6. Client close kills silent command immediately after CloseWrite (stdin EOF).
 	marker := filepath.Join(tmp, "survived")
-	resp := ctlReq(t, ctlR, ctlW, 10, "exec", ExecReq{
+	resp := ctlExecReq(t, ctlR, ctlW, 10, ExecReq{
 		ID:        "e6",
 		Argv:      []string{"/bin/sh", "-c", "echo started; sleep 10; touch " + marker},
 		Cwd:       tmp,
@@ -206,7 +206,7 @@ func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T
 	wantBrowser := BrowserHelperPath(runDir)
 	wantStore := filepath.Join(home, filepath.FromSlash(pnpmStoreCacheRel))
 
-	primaryEnv, perr := r.prepareSessionEnv(context.Background(), StartReq{
+	primaryEnv, perr := r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
 		Session:   "prim1111",
 		Agent:     "claude",
 		Cwd:       "/work/app",
@@ -254,7 +254,7 @@ func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T
 		t.Error("exec unexpectedly inherited SESSION")
 	}
 
-	childEnv, perr := r.prepareSessionEnv(context.Background(), StartReq{
+	childEnv, perr := r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
 		Session: "chld2222",
 		Agent:   "shell",
 		Cwd:     "/work/app",
@@ -270,5 +270,44 @@ func TestPrepareSessionEnvSharesCachesAndBrowserWithExecAndChildren(t *testing.T
 	}
 	if _, has := childMap[brand.Env("SESSION")]; has {
 		t.Error("child unexpectedly inherited primary SESSION")
+	}
+}
+
+func TestGuestExecTimeoutDeliversLateShutdownOutputAndExit124(t *testing.T) {
+	tmp := t.TempDir()
+	runDir := filepath.Join(tmp, "run")
+	sup, _, ctlR, ctlW, cleanup := startTestGuestRunner(t, runDir)
+	defer cleanup()
+
+	resp := ctlExecReq(t, ctlR, ctlW, 1, ExecReq{
+		ID: "e-grace",
+		// Trap TERM, wait longer than execTimeoutWriteGrace (200ms) but less
+		// than the 2s SIGTERM grace, emit shutdown output, and exit cleanly.
+		Argv:      []string{"/bin/sh", "-c", "trap 'sleep 0.35; echo bye-after-term; exit 0' TERM; while true; do sleep 0.05; done"},
+		Cwd:       tmp,
+		TimeoutMS: 120,
+	})
+	if !resp.OK {
+		t.Fatalf("ctl exec failed: %+v", resp.Error)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sup.Open(ctx, link.KindExec, ExecHeader{ID: "e-grace"})
+	if err != nil {
+		t.Fatalf("open exec stream: %v", err)
+	}
+	defer st.Close()
+	_ = st.CloseWrite()
+
+	var out, errOut bytes.Buffer
+	code, err := api.ReadExecStream(st, &out, &errOut)
+	if err != nil {
+		t.Fatalf("ReadExecStream failed: %v (out=%q err=%q)", err, out.String(), errOut.String())
+	}
+	if code != 124 {
+		t.Fatalf("timeout exit code = %d, want 124 (out=%q err=%q)", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "bye-after-term") {
+		t.Fatalf("expected late shutdown output before exit 124, got %q", out.String())
 	}
 }
