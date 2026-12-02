@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -60,7 +61,9 @@ func pullAuditEntry(sessionID, wallLvl, wallDrv, prefix string, res pullStreamRe
 func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manifest, sessionID string, req api.PullBundleArgs, out io.Writer) (pullStreamResult, error) {
 	failHeader := func(err error) (pullStreamResult, error) {
 		pe := protoErrFrom(err, "error", "Try pulling again.")
-		_ = writePullBundleErr(out, pe)
+		if werr := writePullBundleErr(out, pe); werr != nil {
+			return pullStreamResult{ErrCode: pe.Code, ErrMsg: pe.Message}, werr
+		}
 		return pullStreamResult{ErrCode: pe.Code, ErrMsg: pe.Message}, nil
 	}
 	maxBytes := req.MaxBytes
@@ -87,31 +90,52 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 	}
 	defer st.Close()
 
-	var writeDeadliner interface{ SetWriteDeadline(time.Time) error }
+	var (
+		writeDeadliner interface{ SetWriteDeadline(time.Time) error }
+		dlMu           sync.Mutex
+		dlDone         bool
+	)
 	if wd, ok := out.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		writeDeadliner = wd
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = st.SetDeadline(dl)
 		if writeDeadliner != nil {
+			dlMu.Lock()
 			_ = writeDeadliner.SetWriteDeadline(dl)
-			defer func() { _ = writeDeadliner.SetWriteDeadline(time.Time{}) }()
+			dlMu.Unlock()
 		}
 	}
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = st.Close()
 		if writeDeadliner != nil {
-			_ = writeDeadliner.SetWriteDeadline(time.Now())
+			dlMu.Lock()
+			if !dlDone {
+				_ = writeDeadliner.SetWriteDeadline(time.Now())
+			}
+			dlMu.Unlock()
 		}
 	})
-	defer stopCancel()
+	defer func() {
+		dlMu.Lock()
+		dlDone = true
+		if writeDeadliner != nil {
+			_ = writeDeadliner.SetWriteDeadline(time.Time{})
+		}
+		dlMu.Unlock()
+		stopCancel()
+	}()
 
 	br := bufio.NewReaderSize(st, 64<<10)
 	line, err := readBoundedLine(br, maxBundleHdrBytes)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			stopCancel()
 			if writeDeadliner != nil {
+				dlMu.Lock()
+				dlDone = true
 				_ = writeDeadliner.SetWriteDeadline(time.Now().Add(time.Second))
+				dlMu.Unlock()
 			}
 			return failHeader(host.UserError("timeout", "pull bundle timed out waiting for guest header", "Try pulling again."))
 		}
@@ -285,7 +309,12 @@ func writePullBundleErr(out io.Writer, err error) error {
 			Hint    string `json:"hint,omitempty"`
 		}{Code: pe.Code, Message: pe.Message, Hint: pe.Hint},
 	}
-	b, _ := json.Marshal(hdr)
-	_, _ = out.Write(append(b, '\n'))
+	b, merr := json.Marshal(hdr)
+	if merr != nil {
+		return fmt.Errorf("encode pull bundle error header: %w", merr)
+	}
+	if _, werr := out.Write(append(b, '\n')); werr != nil {
+		return fmt.Errorf("write pull bundle error header: %w", werr)
+	}
 	return nil
 }
