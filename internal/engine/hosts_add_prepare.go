@@ -237,30 +237,8 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 		out.RootStep = rootMode
 		out.RootStepScript = rootScript
 		if applied && !plan.NeedsReboot {
-			if refreshed, perr := capProbeWithTimeout(ctx, *conn, "", rpcTimeout); perr == nil {
-				capProbe = refreshed
-				probeRefreshErr = nil
-				out.MemForSessions = capProbe.MemForSessions
-				if nextPlan, rperr := client.PlanRootStepsWithOptions(capProbe, rtStatus, rootOpts); rperr == nil {
-					plan = nextPlan
-				} else {
-					probeRefreshErr = rperr
-					obs.Step(Step{
-						ID:      "host.root_step.replan",
-						State:   StepWarn,
-						Message: fmt.Sprintf("Could not re-plan root steps on %s after applying them: %v.", h.Name, rperr),
-						Detail:  map[string]any{"host": h.Name, "error": rperr.Error()},
-					})
-				}
-			} else {
-				probeRefreshErr = perr
-				obs.Step(Step{
-					ID:      "host.root_step.reprobe",
-					State:   StepWarn,
-					Message: fmt.Sprintf("Could not refresh sandbox probe on %s after root step: %v.", h.Name, perr),
-					Detail:  map[string]any{"host": h.Name, "error": perr.Error()},
-				})
-			}
+			capProbe, plan, probeRefreshErr = refreshProbeAfterRootStep(ctx, *conn, h.Name, capProbe, rtStatus, plan, rootOpts, rpcTimeout, obs)
+			out.MemForSessions = capProbe.MemForSessions
 		}
 	}
 	if probeRefreshErr != nil && requestedFloor != "" {
@@ -275,6 +253,30 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 	out.Level = nowLevel
 	h.WallFloor = targetLevel
 	return e.runAddTestBoot(ctx, *conn, h, capProbe, manifest, arch, targetLevel, nowLevel, afterRoot, probeRefreshErr != nil, out, req.PrepareSandbox, obs), nil
+}
+
+func refreshProbeAfterRootStep(ctx context.Context, conn *client.Conn, hostName string, capProbe api.CapProbe, rtStatus api.RuntimeStatus, plan client.RootStepPlan, rootOpts client.RootStepOptions, rpcTimeout time.Duration, obs Observer) (api.CapProbe, client.RootStepPlan, error) {
+	refreshed, perr := capProbeWithTimeout(ctx, conn, "", rpcTimeout)
+	if perr != nil {
+		obs.Step(Step{
+			ID:      "host.root_step.reprobe",
+			State:   StepWarn,
+			Message: fmt.Sprintf("Could not refresh sandbox probe on %s after root step: %v.", hostName, perr),
+			Detail:  map[string]any{"host": hostName, "error": perr.Error()},
+		})
+		return capProbe, plan, perr
+	}
+	nextPlan, rperr := client.PlanRootStepsWithOptions(refreshed, rtStatus, rootOpts)
+	if rperr != nil {
+		obs.Step(Step{
+			ID:      "host.root_step.replan",
+			State:   StepWarn,
+			Message: fmt.Sprintf("Could not re-plan root steps on %s after applying them: %v.", hostName, rperr),
+			Detail:  map[string]any{"host": hostName, "error": rperr.Error()},
+		})
+		return refreshed, plan, rperr
+	}
+	return refreshed, nextPlan, nil
 }
 
 func firstRuntimeURL(items []api.RuntimeAsset) string {

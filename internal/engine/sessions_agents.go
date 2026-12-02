@@ -54,20 +54,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		defer plan.CleanupPlan()
 	}
 
-	repoOrigin := ""
-	if plan != nil {
-		repoOrigin = seedRepoOrigin(plan.Resources)
-	}
-	if repoOrigin == "" && strings.TrimSpace(req.LaptopDir) != "" {
-		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
-	}
-	cwd, name := "~", req.DefaultName
-	if plan != nil && plan.Cwd != "" {
-		cwd = plan.Cwd
-	}
-	if plan != nil && plan.DefaultName != "" {
-		name = plan.DefaultName
-	}
+	repoOrigin, cwd, name := e.resolveAgentFolderMetadata(ctx, req, plan)
 	if err := client.CheckSessionName(name); err != nil {
 		return nil, err
 	}
@@ -110,6 +97,63 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	if err != nil {
 		return nil, err
 	}
+	newArgs := buildAgentFolderNewArgs(req, cwd, name, wallPlan, sshKeyNames, values, secretBinds, layerPrep)
+	if err := prepareSessionImage(e.clientCtx(ctx), conn, req.Settings, wallPlan.Level, "", &newArgs, obs); err != nil {
+		return nil, err
+	}
+	if host.IsSessionMachine() {
+		applySessionMachineSecrets(&newArgs)
+	}
+	if plan != nil && plan.PrepareArgs != nil {
+		plan.PrepareArgs(&newArgs)
+	}
+
+	sess, created, err := e.launchAgentFolderSession(ctx, conn, host, newArgs, planRes, startReq, plan, obs)
+	if err != nil {
+		return created, err
+	}
+	if sess != nil {
+		e.store.RememberSession(host.Name, *sess)
+		e.EmitLaptopEvent(ctx, req.Settings, client.HookInput{
+			Event:   client.LaptopHookStart,
+			Host:    host.Name,
+			Session: client.HookSession(*sess),
+		})
+	}
+	return &StartSessionResult{
+		Host:         host,
+		Session:      sess,
+		WallPlan:     wallPlan,
+		ResolvedArgs: newArgs,
+	}, nil
+}
+
+func (e *Engine) resolveAgentFolderMetadata(ctx context.Context, req AgentFolderSessionRequest, plan *MirrorPlan) (repoOrigin, cwd, name string) {
+	cwd, name = "~", req.DefaultName
+	if plan != nil {
+		repoOrigin = seedRepoOrigin(plan.Resources)
+		if plan.Cwd != "" {
+			cwd = plan.Cwd
+		}
+		if plan.DefaultName != "" {
+			name = plan.DefaultName
+		}
+	}
+	if repoOrigin == "" && strings.TrimSpace(req.LaptopDir) != "" {
+		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
+	}
+	return repoOrigin, cwd, name
+}
+
+func buildAgentFolderNewArgs(
+	req AgentFolderSessionRequest,
+	cwd, name string,
+	wallPlan client.WallPlan,
+	sshKeyNames []string,
+	values map[string]api.Secret,
+	secretBinds map[string]api.SecretBind,
+	layerPrep *preparedLayers,
+) client.NewArgs {
 	var needPtr *api.Need
 	if req.AutoCandidate != nil {
 		need := req.AutoCandidate.Need
@@ -138,43 +182,31 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		PlaceReason:    req.PlaceReason,
 	}, req.Terminal, req.Settings)
 	applyMergedPolicyToNewArgs(&newArgs, layerPrep)
-	if err := prepareSessionImage(e.clientCtx(ctx), conn, req.Settings, wallPlan.Level, "", &newArgs, obs); err != nil {
-		return nil, err
-	}
-	if host.IsSessionMachine() {
-		applySessionMachineSecrets(&newArgs)
-	}
-	if plan != nil && plan.PrepareArgs != nil {
-		plan.PrepareArgs(&newArgs)
-	}
+	return newArgs
+}
 
-	var sess *client.Session
+func (e *Engine) launchAgentFolderSession(
+	ctx context.Context,
+	conn SessionConn,
+	host client.Host,
+	newArgs client.NewArgs,
+	planRes *StartSessionResources,
+	startReq StartSessionRequest,
+	plan *MirrorPlan,
+	obs Observer,
+) (*client.Session, *StartSessionResult, error) {
 	if plan != nil && plan.StartSession != nil {
-		sess, err = plan.StartSession(ctx, clientConnOf(conn), host, newArgs)
+		sess, err := plan.StartSession(ctx, clientConnOf(conn), host, newArgs)
 		if err != nil {
-			return nil, EnrichStartFailedError(host.Name, err)
+			return nil, nil, EnrichStartFailedError(host.Name, err)
 		}
-	} else {
-		created, cerr := e.startWithResources(ctx, conn, host, newArgs, planRes, startReq, obs)
-		if cerr != nil {
-			return created, cerr
-		}
-		sess = created.Session
+		return sess, nil, nil
 	}
-	if sess != nil {
-		e.store.RememberSession(host.Name, *sess)
-		e.EmitLaptopEvent(ctx, req.Settings, client.HookInput{
-			Event:   client.LaptopHookStart,
-			Host:    host.Name,
-			Session: client.HookSession(*sess),
-		})
+	created, err := e.startWithResources(ctx, conn, host, newArgs, planRes, startReq, obs)
+	if err != nil {
+		return nil, created, err
 	}
-	return &StartSessionResult{
-		Host:         host,
-		Session:      sess,
-		WallPlan:     wallPlan,
-		ResolvedArgs: newArgs,
-	}, nil
+	return created.Session, nil, nil
 }
 
 func (e *Engine) resolveAgentFolderRawSettings(req AgentFolderSessionRequest) (client.Settings, error) {
