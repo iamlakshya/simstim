@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
 var activeForwardSeq atomic.Uint64
@@ -112,7 +114,7 @@ func RegisterActiveForward(host, session string, remotePort, localPort int) func
 	if err != nil {
 		return func() {}
 	}
-	ok, err := tryLockFile(lf, true)
+	ok, err := filelock.TryLockFile(lf, true)
 	if err != nil || !ok {
 		_ = lf.Close()
 		_ = os.Remove(lockPath)
@@ -127,14 +129,14 @@ func RegisterActiveForward(host, session string, remotePort, localPort int) func
 	})
 	if err != nil || os.WriteFile(tmpPath, append(b, '\n'), 0o600) != nil {
 		_ = os.Remove(tmpPath)
-		_ = unlockFile(lf)
+		_ = filelock.UnlockFile(lf)
 		_ = lf.Close()
 		_ = os.Remove(lockPath)
 		return func() {}
 	}
 	if err := os.Rename(tmpPath, jsonPath); err != nil {
 		_ = os.Remove(tmpPath)
-		_ = unlockFile(lf)
+		_ = filelock.UnlockFile(lf)
 		_ = lf.Close()
 		_ = os.Remove(lockPath)
 		return func() {}
@@ -143,7 +145,7 @@ func RegisterActiveForward(host, session string, remotePort, localPort int) func
 	return func() {
 		once.Do(func() {
 			_ = os.Remove(jsonPath)
-			_ = unlockFile(lf)
+			_ = filelock.UnlockFile(lf)
 			_ = lf.Close()
 			_ = os.Remove(lockPath)
 		})
@@ -182,11 +184,11 @@ func readLiveForwardMarker(jsonPath, host, session string, remotePort int) (Acti
 		}
 		return ActiveForward{}, false
 	}
-	locked, lerr := tryLockFile(lf, true)
+	locked, lerr := filelock.TryLockFile(lf, true)
 	if lerr == nil && locked {
 		// No live process holds the lock; close before removing so Windows
 		// cleans up both files without sharing violations.
-		_ = unlockFile(lf)
+		_ = filelock.UnlockFile(lf)
 		_ = lf.Close()
 		_ = os.Remove(jsonPath)
 		_ = os.Remove(lockPath)

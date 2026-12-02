@@ -53,19 +53,19 @@ func lockWithDone(done <-chan struct{}, checkErr func() error, path string, wait
 			_ = f.Close()
 			return nil, err
 		}
-		ok, err := tryLockFile(f, exclusive)
+		ok, err := TryLockFile(f, exclusive)
 		if err != nil {
 			_ = f.Close()
 			return nil, fmt.Errorf("lock %s: %w", path, err)
 		}
 		if ok {
 			if err := canceled(); err != nil {
-				_ = unlockFile(f)
+				_ = UnlockFile(f)
 				_ = f.Close()
 				return nil, err
 			}
 			return func() {
-				_ = unlockFile(f)
+				_ = UnlockFile(f)
 				_ = f.Close()
 			}, nil
 		}

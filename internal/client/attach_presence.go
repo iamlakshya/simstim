@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
 const claudePresenceEnv = "CLAUDE_CLIENT_PRESENCE_FILE"
@@ -47,7 +48,7 @@ func RegisterLocalAttach(host, session string) func() {
 	if err != nil {
 		return func() {}
 	}
-	ok, err := tryLockFile(f, true)
+	ok, err := filelock.TryLockFile(f, true)
 	if err != nil || !ok {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
@@ -55,13 +56,13 @@ func RegisterLocalAttach(host, session string) func() {
 	}
 	if err := writeLocalAttachRecord(f, localAttachRecord{Host: host, Session: session, PID: pid}); err != nil {
 		_ = os.Remove(tmpPath)
-		_ = unlockFile(f)
+		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 		return func() {}
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
-		_ = unlockFile(f)
+		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 		return func() {}
 	}
@@ -69,7 +70,7 @@ func RegisterLocalAttach(host, session string) func() {
 	return func() {
 		once.Do(func() {
 			_ = os.Remove(path)
-			_ = unlockFile(f)
+			_ = filelock.UnlockFile(f)
 			_ = f.Close()
 		})
 	}
@@ -123,11 +124,11 @@ func markerMatchesActiveAttach(path, host, session string) bool {
 	if err != nil {
 		return false
 	}
-	locked, err := tryLockFile(f, true)
+	locked, err := filelock.TryLockFile(f, true)
 	if err == nil && locked {
 		// No live process holds this marker anymore; remove the stale file.
 		_ = os.Remove(path)
-		_ = unlockFile(f)
+		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 		return false
 	}

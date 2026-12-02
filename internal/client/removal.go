@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
 const hostsLockWait = 10 * time.Second
@@ -106,7 +107,7 @@ func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), e
 	if err != nil {
 		return nil, lockDirError(path, err)
 	}
-	ok, err := tryLockFile(f, true)
+	ok, err := filelock.TryLockFile(f, true)
 	if err != nil {
 		_ = f.Close()
 		return nil, &UserError{
@@ -129,7 +130,7 @@ func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), e
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		_ = unlockFile(f)
+		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 		return nil, stoppedBefore("lock "+name, err)
 	}
@@ -138,7 +139,7 @@ func (s *Store) LockHost(ctx context.Context, name, op string) (unlock func(), e
 	_, _ = f.WriteString(op + "\n")
 	return func() {
 		_ = f.Truncate(0)
-		_ = unlockFile(f)
+		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 	}, nil
 }

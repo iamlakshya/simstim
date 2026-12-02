@@ -3,6 +3,7 @@ package filelock
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -73,4 +74,32 @@ func TestLockUntilWaitsAndCancels(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("LockUntil after release: %v", err)
 	}
+}
+
+func TestTryLockFileAndUnlockFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "try.lock")
+	f1, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f1.Close()
+	f2, err := os.OpenFile(p, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+
+	if ok, err := TryLockFile(f1, true); err != nil || !ok {
+		t.Fatalf("TryLockFile(f1, true) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := TryLockFile(f2, true); err != nil || ok {
+		t.Fatalf("contended TryLockFile(f2, true) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if err := UnlockFile(f1); err != nil {
+		t.Fatalf("UnlockFile(f1): %v", err)
+	}
+	if ok, err := TryLockFile(f2, true); err != nil || !ok {
+		t.Fatalf("TryLockFile(f2) after unlock = (%v, %v), want (true, nil)", ok, err)
+	}
+	_ = UnlockFile(f2)
 }
