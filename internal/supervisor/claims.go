@@ -359,34 +359,33 @@ func isEarlyLifecycleEvent(evType string) bool {
 // session is still starting, enforcing a hard upper bound and deduplication
 // for one-shot lifecycle events. Caller holds s.mu.
 func enqueueEarlyEvent(queue *[]guest.Event, ev guest.Event) {
-	q := *queue
 	if !isEarlyLifecycleEvent(ev.Type) {
-		if len(q) < maxEarlyEvents {
-			*queue = append(q, ev)
+		if len(*queue) < maxEarlyEvents {
+			*queue = append(*queue, ev)
 		}
 		return
 	}
-	for i := range q {
-		if q[i].Type == ev.Type && q[i].Session == ev.Session {
-			q[i] = ev
+	for i := range *queue {
+		if (*queue)[i].Type == ev.Type && (*queue)[i].Session == ev.Session {
+			(*queue)[i] = ev
 			return
 		}
 	}
-	if len(q) < maxEarlyEvents {
-		*queue = append(q, ev)
+	if len(*queue) < maxEarlyEvents {
+		*queue = append(*queue, ev)
 		return
 	}
 	// Evict the oldest non-lifecycle event so a genuine one-shot lifecycle
 	// outcome is never dropped behind an early setup_output burst.
-	for i := range q {
-		if !isEarlyLifecycleEvent(q[i].Type) {
-			copy(q[i:], q[i+1:])
-			q[len(q)-1] = ev
+	for i := range *queue {
+		if !isEarlyLifecycleEvent((*queue)[i].Type) {
+			copy((*queue)[i:], (*queue)[i+1:])
+			(*queue)[len(*queue)-1] = ev
 			return
 		}
 	}
-	if len(q) < maxEarlyEvents+maxEarlyLifecycleEvents {
-		*queue = append(q, ev)
+	if len(*queue) < maxEarlyEvents+maxEarlyLifecycleEvents {
+		*queue = append(*queue, ev)
 	}
 }
 

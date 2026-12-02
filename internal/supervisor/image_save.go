@@ -87,33 +87,12 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	label := sessionLabel(&snap, s.id)
 	hostLabel := hostPlaceholder(snap.HostName)
 	targetArg := imageSaveTargetArg(snap.HostName, label, s.id)
-	if snap.Wall == nil || snap.Wall.Level != api.LevelMicroVM {
-		level := api.LevelNone
-		if snap.Wall != nil && snap.Wall.Level != "" {
-			level = snap.Wall.Level
-		}
-		fail(image.CodeWall,
-			fmt.Sprintf("image save needs a microvm sandbox, and %s runs at %s", label, level),
-			fmt.Sprintf("Start a microvm session with %s new %s --wall microvm, set it up there, then save.", brand.Name, hostLabel))
+	unlockSave, perr := s.acquireImageSave(&snap, label, hostLabel, targetArg)
+	if perr != nil {
+		fail(perr.Code, perr.Message, perr.Hint)
 		return
 	}
-
-	if !s.saveImageMu.TryLock() {
-		if s.sessionStopped() {
-			fail("sandbox_stopped", label+" is stopped; start it before saving an image",
-				fmt.Sprintf("%s resume %s", brand.Name, targetArg))
-			return
-		}
-		fail("busy", "another image save is already running for "+label, "Wait for it to finish and try again.")
-		return
-	}
-	defer s.saveImageMu.Unlock()
-
-	if s.sessionStopped() {
-		fail("sandbox_stopped", label+" is stopped; start it before saving an image",
-			fmt.Sprintf("%s resume %s", brand.Name, targetArg))
-		return
-	}
+	defer unlockSave()
 
 	store := s.imageStore()
 	if err := s.checkSaveRoom(store, &snap, hostLabel); err != nil {
@@ -122,22 +101,8 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), saveImageTimeout)
-	stopWatch := make(chan struct{})
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		select {
-		case <-s.doneCh:
-			cancel()
-		case <-stopWatch:
-		}
-	}()
-	defer func() {
-		close(stopWatch)
-		cancel()
-		<-watchDone
-	}()
+	ctx, stopSaveCtx := s.newImageSaveContext()
+	defer stopSaveCtx()
 
 	guestHome := snap.Wall.GuestHome
 	if guestHome == "" {
@@ -250,6 +215,62 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	}
 	raw, _ := json.Marshal(res)
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: raw})
+}
+
+func (s *Supervisor) acquireImageSave(snap *host.Manifest, label, hostLabel, targetArg string) (func(), *proto.Error) {
+	if snap.Wall == nil || snap.Wall.Level != api.LevelMicroVM {
+		level := api.LevelNone
+		if snap.Wall != nil && snap.Wall.Level != "" {
+			level = snap.Wall.Level
+		}
+		return nil, &proto.Error{
+			Code:    image.CodeWall,
+			Message: fmt.Sprintf("image save needs a microvm sandbox, and %s runs at %s", label, level),
+			Hint:    fmt.Sprintf("Start a microvm session with %s new %s --wall microvm, set it up there, then save.", brand.Name, hostLabel),
+		}
+	}
+	if !s.saveImageMu.TryLock() {
+		if s.sessionStopped() {
+			return nil, &proto.Error{
+				Code:    "sandbox_stopped",
+				Message: label + " is stopped; start it before saving an image",
+				Hint:    fmt.Sprintf("%s resume %s", brand.Name, targetArg),
+			}
+		}
+		return nil, &proto.Error{
+			Code:    "busy",
+			Message: "another image save is already running for " + label,
+			Hint:    "Wait for it to finish and try again.",
+		}
+	}
+	if s.sessionStopped() {
+		s.saveImageMu.Unlock()
+		return nil, &proto.Error{
+			Code:    "sandbox_stopped",
+			Message: label + " is stopped; start it before saving an image",
+			Hint:    fmt.Sprintf("%s resume %s", brand.Name, targetArg),
+		}
+	}
+	return s.saveImageMu.Unlock, nil
+}
+
+func (s *Supervisor) newImageSaveContext() (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), saveImageTimeout)
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		select {
+		case <-s.doneCh:
+			cancel()
+		case <-stopWatch:
+		}
+	}()
+	return ctx, func() {
+		close(stopWatch)
+		cancel()
+		<-watchDone
+	}
 }
 
 func (s *Supervisor) handleImageKeep(w *proto.Writer, req proto.Request) {

@@ -90,53 +90,14 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 	}
 	defer st.Close()
 
-	var (
-		writeDeadliner interface{ SetWriteDeadline(time.Time) error }
-		dlMu           sync.Mutex
-		dlDone         bool
-	)
-	if wd, ok := out.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		writeDeadliner = wd
-	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = st.SetDeadline(dl)
-		if writeDeadliner != nil {
-			dlMu.Lock()
-			_ = writeDeadliner.SetWriteDeadline(dl)
-			dlMu.Unlock()
-		}
-	}
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = st.Close()
-		if writeDeadliner != nil {
-			dlMu.Lock()
-			if !dlDone {
-				_ = writeDeadliner.SetWriteDeadline(time.Now())
-			}
-			dlMu.Unlock()
-		}
-	})
-	defer func() {
-		dlMu.Lock()
-		dlDone = true
-		if writeDeadliner != nil {
-			_ = writeDeadliner.SetWriteDeadline(time.Time{})
-		}
-		dlMu.Unlock()
-		stopCancel()
-	}()
+	guard := startPullDeadlineGuard(ctx, st, out)
+	defer guard.close()
 
 	br := bufio.NewReaderSize(st, 64<<10)
 	line, err := readBoundedLine(br, maxBundleHdrBytes)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) {
-			stopCancel()
-			if writeDeadliner != nil {
-				dlMu.Lock()
-				dlDone = true
-				_ = writeDeadliner.SetWriteDeadline(time.Now().Add(time.Second))
-				dlMu.Unlock()
-			}
+			guard.armTimeoutHeader()
 			return failHeader(host.UserError("timeout", "pull bundle timed out waiting for guest header", "Try pulling again."))
 		}
 		return failHeader(host.UserError("protocol", "guest closed before sending bundle header", "Try pulling again."))
@@ -175,6 +136,59 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 		return pullStreamResult{Head: cleanHdr.Head, Size: n, ErrCode: "truncated", ErrMsg: fmt.Sprintf("got %d of %d bytes", n, cleanHdr.Size)}, fmt.Errorf("truncated guest bundle: got %d of %d bytes", n, cleanHdr.Size)
 	}
 	return pullStreamResult{Head: cleanHdr.Head, Size: n}, nil
+}
+
+type pullDeadlineGuard struct {
+	mu         sync.Mutex
+	done       bool
+	deadliner  interface{ SetWriteDeadline(time.Time) error }
+	stopCancel func() bool
+}
+
+func startPullDeadlineGuard(ctx context.Context, st *link.Stream, out io.Writer) *pullDeadlineGuard {
+	g := &pullDeadlineGuard{}
+	if wd, ok := out.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		g.deadliner = wd
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = st.SetDeadline(dl)
+		if g.deadliner != nil {
+			g.mu.Lock()
+			_ = g.deadliner.SetWriteDeadline(dl)
+			g.mu.Unlock()
+		}
+	}
+	g.stopCancel = context.AfterFunc(ctx, func() {
+		_ = st.Close()
+		if g.deadliner != nil {
+			g.mu.Lock()
+			if !g.done {
+				_ = g.deadliner.SetWriteDeadline(time.Now())
+			}
+			g.mu.Unlock()
+		}
+	})
+	return g
+}
+
+func (g *pullDeadlineGuard) armTimeoutHeader() {
+	g.stopCancel()
+	if g.deadliner != nil {
+		g.mu.Lock()
+		g.done = true
+		_ = g.deadliner.SetWriteDeadline(time.Now().Add(time.Second))
+		g.mu.Unlock()
+	}
+}
+
+func (g *pullDeadlineGuard) close() {
+	g.mu.Lock()
+	g.done = true
+	if g.deadliner != nil {
+		_ = g.deadliner.SetWriteDeadline(time.Time{})
+	}
+	g.mu.Unlock()
+	g.stopCancel()
 }
 
 func trustedPullBase(seedHead string, req api.PullBundleArgs) string {
