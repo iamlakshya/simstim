@@ -2,19 +2,23 @@ package guest
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestGuestChangesAndLayerStream(t *testing.T) {
@@ -171,5 +175,46 @@ func TestGuestChangesAndLayerStream(t *testing.T) {
 		if _, ok := entries[gone]; ok {
 			t.Errorf("excluded path %q must not appear in guest layer tar", gone)
 		}
+	}
+}
+
+func TestCollectChangesBudgetsEncodedJSONSizeBelowMaxFrame(t *testing.T) {
+	upperDir := t.TempDir()
+	// Create 3,000 filenames filled with control byte 0x01, which expands 6x in
+	// JSON (\u0001). Raw lengths are ~700 KiB (< 2 MiB), while single-page JSON
+	// would exceed proto.MaxFrame (4 MiB) without JSON-encoded budgeting.
+	prefix := strings.Repeat("\x01", 230)
+	for i := range 3000 {
+		name := fmt.Sprintf("%s%04d", prefix, i)
+		if err := os.WriteFile(filepath.Join(upperDir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r := &runner{opts: RunOptions{OverlayUpper: upperDir}}
+	var seen, pages int
+	offset := 0
+	for {
+		resp := r.collectChanges(ChangesReq{Offset: offset})
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatalf("marshal page %d: %v", pages, err)
+		}
+		var out bytes.Buffer
+		if err := proto.NewWriter(&out).WriteJSON(proto.TResponse, proto.Response{ID: 1, OK: true, Result: raw}); err != nil {
+			t.Fatalf("page %d (%d paths, %d JSON bytes) failed WriteJSON: %v", pages, len(resp.Paths), len(raw), err)
+		}
+		seen += len(resp.Paths)
+		pages++
+		if resp.NextOffset <= offset {
+			break
+		}
+		offset = resp.NextOffset
+	}
+	if seen != 3000 {
+		t.Fatalf("collected %d paths across %d pages, want 3000", seen, pages)
+	}
+	if pages < 2 {
+		t.Fatalf("expected pagination across >= 2 pages for JSON-expanded control paths, got %d", pages)
 	}
 }

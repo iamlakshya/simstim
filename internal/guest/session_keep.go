@@ -1,8 +1,6 @@
 package guest
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,46 +33,74 @@ func (r *runner) keepHomeDir() string {
 	return guestHomeDir()
 }
 
-// restoreKeepFiles copies named [sandbox] keep files from <runDir>/keep into
-// the guest home folder without following symlinks (spec 6.11).
-func (r *runner) restoreKeepFiles() {
+// restoreKeepFiles copies the runner's configured [sandbox] keep files from
+// <runDir>/keep into the guest home folder without following symlinks (spec 6.11).
+func (r *runner) restoreKeepFiles() error {
 	r.mu.Lock()
 	files := append([]string(nil), r.keepFiles...)
 	r.mu.Unlock()
+	return r.restoreKeepFileList(files)
+}
+
+func (r *runner) restoreKeepFileList(files []string) error {
 	if len(files) == 0 {
-		return
+		return nil
 	}
 	keepDir := filepath.Join(r.runDir, "keep")
 	srcRoot, err := os.OpenRoot(keepDir)
 	if err != nil {
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		r.markKeepRestoreFailed(true)
+		return fmt.Errorf("open keep dir %s: %w", keepDir, err)
 	}
 	defer srcRoot.Close()
 	dstRoot, err := os.OpenRoot(r.keepHomeDir())
 	if err != nil {
-		return
+		r.markKeepRestoreFailed(true)
+		return fmt.Errorf("open guest home for keep restore: %w", err)
 	}
 	defer dstRoot.Close()
+
+	var errs []error
 	for _, rel := range files {
 		clean, err := sandbox.CheckKeepPath(rel)
 		if err != nil {
 			continue
 		}
 		for _, suffix := range keepSidecars {
-			_ = copyRegularUnderRoots(srcRoot, dstRoot, clean+suffix)
+			if err := copyRegularUnderRoots(srcRoot, dstRoot, clean+suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
 		}
 	}
+	if len(errs) > 0 {
+		r.markKeepRestoreFailed(true)
+		return errors.Join(errs...)
+	}
+	r.markKeepRestoreFailed(false)
+	return nil
+}
+
+func (r *runner) markKeepRestoreFailed(failed bool) {
+	r.mu.Lock()
+	r.keepRestoreFailed = failed
+	r.mu.Unlock()
 }
 
 // saveKeepFiles persists named [sandbox] keep files from the guest home folder
 // back into <runDir>/keep atomically on clean sandbox stop without following
 // symlinks. Persisted files and SQLite sidecars whose source no longer exists
 // in guest home are removed so stale sidecars cannot corrupt restored state.
+// If restoring kept files failed during startup, existing persisted copies are
+// preserved untouched so a transient restore error cannot become data loss.
 func (r *runner) saveKeepFiles() error {
 	r.mu.Lock()
+	restoreFailed := r.keepRestoreFailed
 	files := append([]string(nil), r.keepFiles...)
 	r.mu.Unlock()
-	if len(files) == 0 {
+	if restoreFailed || len(files) == 0 {
 		return nil
 	}
 	keepDir := filepath.Join(r.runDir, "keep")
@@ -117,32 +143,12 @@ func (r *runner) saveKeepFiles() error {
 	return errors.Join(errs...)
 }
 
-func splitKeepRelParts(rel string) ([]string, error) {
-	if rel == "" || strings.HasPrefix(rel, "/") {
-		return nil, fmt.Errorf("invalid keep path %q", rel)
-	}
-	parts := strings.Split(rel, "/")
-	for _, p := range parts {
-		if p == "" || p == "." || p == ".." {
-			return nil, fmt.Errorf("invalid keep path %q", rel)
-		}
-	}
-	return parts, nil
-}
-
 func copyRegularUnderRoots(srcRoot, dstRoot *os.Root, rel string) error {
-	src, err := openRootReadOnlyNoFollow(srcRoot, rel)
+	src, fi, err := openRootRegularNoFollow(srcRoot, rel)
 	if err != nil {
 		return fmt.Errorf("open kept file %s: %w", rel, err)
 	}
 	defer src.Close()
-	fi, err := src.Stat()
-	if err != nil {
-		return fmt.Errorf("fstat kept file %s: %w", rel, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("kept file %s is not a regular file", rel)
-	}
 	if fi.Size() > maxKeepFileSize {
 		return fmt.Errorf("kept file %s exceeds %d bytes", rel, maxKeepFileSize)
 	}
@@ -158,7 +164,7 @@ func copyRegularUnderRoots(srcRoot, dstRoot *os.Root, rel string) error {
 		return fmt.Errorf("destination %s is not a regular file", rel)
 	}
 
-	tmpRel, dst, err := createKeepTempFile(dstRoot, rel)
+	tmpRel, dst, err := createRootTempFile(dstRoot, parent, "."+path.Base(rel)+".keep-tmp-", os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create temp kept file for %s: %w", rel, err)
 	}
@@ -188,30 +194,6 @@ func copyRegularUnderRoots(srcRoot, dstRoot *os.Root, rel string) error {
 	}
 	committed = true
 	return nil
-}
-
-func createKeepTempFile(root *os.Root, rel string) (string, *os.File, error) {
-	dir := path.Dir(rel)
-	base := path.Base(rel)
-	var raw [8]byte
-	for range 8 {
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", nil, fmt.Errorf("generate keep temp name: %w", err)
-		}
-		name := "." + base + ".keep-tmp-" + hex.EncodeToString(raw[:])
-		tmpRel := name
-		if dir != "." && dir != "" {
-			tmpRel = dir + "/" + name
-		}
-		f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			return tmpRel, f, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return "", nil, fmt.Errorf("create keep temp file %s: %w", tmpRel, err)
-		}
-	}
-	return "", nil, os.ErrExist
 }
 
 func removeRegularUnderRoot(root *os.Root, rel string) error {
@@ -244,8 +226,8 @@ func mkdirAllRoot(root *os.Root, dir string) error {
 			cur += "/" + p
 		}
 		if fi, err := root.Lstat(cur); err == nil {
-			if !fi.IsDir() {
-				return errors.New("keep parent is not a directory")
+			if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+				return fmt.Errorf("parent %s is not a directory", cur)
 			}
 			continue
 		}

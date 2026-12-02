@@ -101,27 +101,28 @@ type runner struct {
 	sessMu sync.RWMutex
 	sess   *link.Session
 
-	mu             sync.Mutex
-	ctlW           *proto.Writer
-	initialized    bool
-	holders        map[string]*managedHolder
-	starting       map[string]*startingHolder
-	stopping       bool
-	startWG        sync.WaitGroup
-	managed        map[int]struct{}
-	execPGIDs      map[int]uint64
-	execPGIDSeq    uint64
-	baseEnv        []string
-	baseCwd        string
-	guestHome      string
-	workspaceGuest string
-	cacheDirs      []string
-	keepFiles      []string
-	sshAgent       *SSHAgentBridge
-	execs          map[string]*pendingExec
-	freezer        *fsFreezer
-	shutdownOnce   sync.Once
-	shutdownDone   chan struct{}
+	mu                sync.Mutex
+	ctlW              *proto.Writer
+	initialized       bool
+	holders           map[string]*managedHolder
+	starting          map[string]*startingHolder
+	stopping          bool
+	startWG           sync.WaitGroup
+	managed           map[int]struct{}
+	execPGIDs         map[int]uint64
+	execPGIDSeq       uint64
+	baseEnv           []string
+	baseCwd           string
+	guestHome         string
+	workspaceGuest    string
+	cacheDirs         []string
+	keepFiles         []string
+	keepRestoreFailed bool
+	sshAgent          *SSHAgentBridge
+	execs             map[string]*pendingExec
+	freezer           *fsFreezer
+	shutdownOnce      sync.Once
+	shutdownDone      chan struct{}
 
 	paused         atomic.Bool
 	acceptMu       sync.Mutex
@@ -269,9 +270,30 @@ func (r *runner) handleCtlRequest(ctx context.Context, w *proto.Writer, req prot
 	reply := func(v any, perr *proto.Error) {
 		resp := proto.Response{ID: req.ID, OK: perr == nil, Error: perr}
 		if v != nil {
-			resp.Result, _ = json.Marshal(v)
+			raw, err := json.Marshal(v)
+			if err != nil {
+				resp.OK = false
+				resp.Error = &proto.Error{
+					Code:    "internal",
+					Message: fmt.Sprintf("encode ctl response: %v", err),
+					Hint:    "Retry the operation or check the guest log.",
+				}
+			} else {
+				resp.Result = raw
+			}
 		}
-		_ = w.WriteJSON(proto.TResponse, resp)
+		if err := w.WriteJSON(proto.TResponse, resp); err != nil {
+			fallback := proto.Response{
+				ID: req.ID,
+				OK: false,
+				Error: &proto.Error{
+					Code:    "internal",
+					Message: fmt.Sprintf("write ctl response: %v", err),
+					Hint:    "Retry with a smaller request or inspect the guest log.",
+				},
+			}
+			_ = w.WriteJSON(proto.TResponse, fallback)
+		}
 	}
 	switch req.Op {
 	case "start":

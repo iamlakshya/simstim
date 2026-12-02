@@ -3,7 +3,6 @@ package guest
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -74,7 +73,7 @@ func (r *runner) servePut(st *link.Stream) {
 	defer func() { _ = root.Close() }()
 	cleanPasteDir(root, 24*time.Hour)
 
-	tmpName, f, err := createPasteTempFile(root)
+	tmpName, f, err := createRootTempFile(root, "", ".upload-", os.O_RDWR, 0o600)
 	if err != nil {
 		reply(PutResp{Error: &proto.Error{Code: "upload", Message: err.Error()}})
 		return
@@ -173,24 +172,6 @@ func (r *runner) publishPasteFile(root *os.Root, f *os.File, tmpName, finalName 
 		return fmt.Errorf("rename paste file: %w", err)
 	}
 	return nil
-}
-
-func createPasteTempFile(root *os.Root) (string, *os.File, error) {
-	var raw [8]byte
-	for range 8 {
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", nil, fmt.Errorf("generate paste temp name: %w", err)
-		}
-		name := ".upload-" + hex.EncodeToString(raw[:])
-		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-		if err == nil {
-			return name, f, nil
-		}
-		if !os.IsExist(err) {
-			return "", nil, fmt.Errorf("create paste temp file: %w", err)
-		}
-	}
-	return "", nil, os.ErrExist
 }
 
 func cleanPasteDir(root *os.Root, age time.Duration) {

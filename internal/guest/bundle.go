@@ -211,8 +211,6 @@ func (r *runner) bundleOps(env []string) gitbundle.Ops {
 	}
 }
 
-func randomHex8() string { return gitbundle.RandHex8() }
-
 func cutEnvVar(kv string) (k, v string, ok bool) {
 	for i := range len(kv) {
 		if kv[i] == '=' {

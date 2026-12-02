@@ -2,7 +2,9 @@ package guest
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -174,20 +176,39 @@ func certificateBlocks(data []byte) []byte {
 	}
 }
 
+// createRootTempFile creates a uniquely named temporary file inside root (under
+// dir when non-empty and not ".") using O_CREATE|O_EXCL, retrying on collisions.
+func createRootTempFile(root *os.Root, dir, prefix string, flag int, perm fs.FileMode) (string, *os.File, error) {
+	var raw [8]byte
+	for range 8 {
+		if _, err := rand.Read(raw[:]); err != nil {
+			return "", nil, fmt.Errorf("generate temp name: %w", err)
+		}
+		name := prefix + hex.EncodeToString(raw[:])
+		tmpRel := name
+		if dir != "." && dir != "" {
+			tmpRel = dir + "/" + name
+		}
+		f, err := root.OpenFile(tmpRel, flag|os.O_CREATE|os.O_EXCL, perm)
+		if err == nil {
+			return tmpRel, f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, fmt.Errorf("create temp file %s: %w", tmpRel, err)
+		}
+	}
+	return "", nil, os.ErrExist
+}
+
 // writeAtomicRootFile writes data to a unique temporary file beside rel inside
 // root using O_CREATE|O_EXCL, sets exact permissions via f.Chmod before close
 // so process umask cannot alter them, removes the temp file on any error, and
 // atomically renames it into place.
 func writeAtomicRootFile(root *os.Root, rel string, data []byte, perm fs.FileMode) error {
 	dir := path.Dir(rel)
-	tmpBase := "." + path.Base(rel) + ".tmp-" + randomHex8()
-	tmp := tmpBase
-	if dir != "." && dir != "" {
-		tmp = dir + "/" + tmpBase
-	}
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	tmp, f, err := createRootTempFile(root, dir, "."+path.Base(rel)+".tmp-", os.O_WRONLY, perm)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", tmp, err)
+		return err
 	}
 	cleanup := true
 	defer func() {

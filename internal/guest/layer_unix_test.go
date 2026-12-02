@@ -43,16 +43,16 @@ func TestOpenLayerRegularFileRejectsSymlinkAndFIFOWithoutHanging(t *testing.T) {
 	// Both an escaping absolute symlink and an in-root relative symlink must be
 	// refused without opening the target file.
 	for _, name := range []string{"raced-abs-link", "raced-rel-link"} {
-		if f, _, err := openLayerRegularFile(root, name); err == nil {
+		if f, _, err := openRootRegularNoFollow(root, name); err == nil {
 			_ = f.Close()
-			t.Fatalf("openLayerRegularFile(%s) followed symlink, want error", name)
+			t.Fatalf("openRootRegularNoFollow(%s) followed symlink, want error", name)
 		}
 	}
 
 	// FIFO replacement race must return immediately (O_NONBLOCK) as errLayerNotRegular.
 	done := make(chan error, 1)
 	go func() {
-		f, _, err := openLayerRegularFile(root, "raced-fifo")
+		f, _, err := openRootRegularNoFollow(root, "raced-fifo")
 		if f != nil {
 			_ = f.Close()
 		}
@@ -61,11 +61,124 @@ func TestOpenLayerRegularFileRejectsSymlinkAndFIFOWithoutHanging(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, errLayerNotRegular) {
-			t.Fatalf("openLayerRegularFile(fifo) err = %v, want errLayerNotRegular", err)
+			t.Fatalf("openRootRegularNoFollow(fifo) err = %v, want errLayerNotRegular", err)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("openLayerRegularFile hung opening FIFO")
+		t.Fatal("openRootRegularNoFollow hung opening FIFO")
 	}
+
+	// Root directory rename must not defeat os.Root's pinned fd (Agy #1),
+	// and returned regular files must have O_NONBLOCK cleared.
+	pinnedDir := filepath.Join(t.TempDir(), "orig")
+	movedDir := filepath.Join(filepath.Dir(pinnedDir), "moved")
+	if err := os.MkdirAll(pinnedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pinnedDir, "ok.txt"), []byte("pinned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pinnedRoot, err := os.OpenRoot(pinnedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinnedRoot.Close()
+	if err := os.Rename(pinnedDir, movedDir); err != nil {
+		t.Fatal(err)
+	}
+	pf, _, err := openRootRegularNoFollow(pinnedRoot, "ok.txt")
+	if err != nil {
+		t.Fatalf("openRootRegularNoFollow after root dir rename failed: %v", err)
+	}
+	defer pf.Close()
+	data, err := io.ReadAll(pf)
+	if err != nil || string(data) != "pinned" {
+		t.Fatalf("read pinned file = (%q, %v), want pinned", string(data), err)
+	}
+}
+
+func TestWriteLayerRegularFileUsesOpenedInodeNotStaleLstat(t *testing.T) {
+	dir := t.TempDir()
+	origA := filepath.Join(dir, "a")
+	origB := filepath.Join(dir, "b")
+	if err := os.WriteFile(origA, []byte("ORIGINAL-DATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(origA, origB); err != nil {
+		t.Fatal(err)
+	}
+	// Atomically replace "a" with a distinct inode while "b" retains the original inode.
+	tmp := filepath.Join(dir, "a.tmp")
+	if err := os.WriteFile(tmp, []byte("REPLACEMENT!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, origA); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	var buf []byte
+	pw := &byteSliceWriter{buf: &buf}
+	tw := tar.NewWriter(pw)
+	seen := map[devInoKey]string{}
+	copyBuf := make([]byte, 4096)
+	if err := writeLayerRegularFile(tw, root, "a", seen, copyBuf); err != nil {
+		t.Fatalf("writeLayerRegularFile(a): %v", err)
+	}
+	if err := writeLayerTarEntry(tw, root, "b", seen, copyBuf); err != nil {
+		t.Fatalf("writeLayerTarEntry(b): %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := tar.NewReader(&byteSliceReader{data: buf})
+	got := map[string]string{}
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar next: %v", err)
+		}
+		if hdr.Typeflag == tar.TypeLink {
+			t.Fatalf("entry %q unexpectedly became hardlink to %q after replacement", hdr.Name, hdr.Linkname)
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[hdr.Name] = string(body)
+	}
+	if got["a"] != "REPLACEMENT!!" || got["b"] != "ORIGINAL-DATA" {
+		t.Fatalf("tar contents = %v, want a=REPLACEMENT!! b=ORIGINAL-DATA", got)
+	}
+}
+
+type byteSliceWriter struct{ buf *[]byte }
+
+func (w *byteSliceWriter) Write(p []byte) (int, error) {
+	*w.buf = append(*w.buf, p...)
+	return len(p), nil
+}
+
+type byteSliceReader struct {
+	data []byte
+	off  int
+}
+
+func (r *byteSliceReader) Read(p []byte) (int, error) {
+	if r.off >= len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.off:])
+	r.off += n
+	return n, nil
 }
 
 func TestServeLayerAbortsOnUnreadableFile(t *testing.T) {

@@ -17,14 +17,37 @@ import (
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
-var errLayerNotRegular = errors.New("layer entry is no longer a regular file")
+var errLayerNotRegular = errNotRegularFile
 
 const (
 	// Spec 21.3 step 2 caps the changes list at 100,000 paths and 8 MiB.
-	maxChangesPaths      = 100_000
-	maxChangesTotalBytes = 8 << 20
-	maxChangesPageBytes  = 2 << 20
+	maxChangesPaths         = 100_000
+	maxChangesTotalBytes    = 8 << 20
+	maxChangesPageBytes     = 2 << 20
+	changesEnvelopeOverhead = 512
 )
+
+// jsonStringCost returns a tight conservative upper bound on the UTF-8 byte
+// length encoding/json writes for s (including surrounding quotes and one
+// trailing comma), accounting for 6-byte \u00XX escapes on control bytes and
+// HTML characters (<, >, &) and worst-case expansion of non-ASCII bytes.
+func jsonStringCost(s string) int {
+	n := 3 // two quotes + comma separator
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c < 0x20 || c == '<' || c == '>' || c == '&':
+			n += 6
+		case c == '"' || c == '\\':
+			n += 2
+		case c >= 0x80:
+			n += 3
+		default:
+			n++
+		}
+	}
+	return n
+}
 
 func (r *runner) collectChanges(a ChangesReq) ChangesResp {
 	all, truncated := r.scanChangedPaths(a.GuestHome)
@@ -37,11 +60,11 @@ func (r *runner) collectChanges(a ChangesReq) ChangesResp {
 	}
 	var (
 		page  []string
-		bytes int
+		bytes = changesEnvelopeOverhead
 		i     = a.Offset
 	)
 	for ; i < len(all) && len(page) < maxEntries; i++ {
-		cost := len(all[i]) + 4
+		cost := jsonStringCost(all[i])
 		if len(page) > 0 && bytes+cost > maxChangesPageBytes {
 			break
 		}
@@ -307,18 +330,30 @@ func writeLayerTarEntry(tw *tar.Writer, root *os.Root, relSlash string, seenInod
 		}
 		return nil
 	case mode.IsRegular():
-		return writeLayerRegularFile(tw, root, relSlash, fi, seenInodes, copyBuf)
+		return writeLayerRegularFile(tw, root, relSlash, seenInodes, copyBuf)
 	default:
 		// Skip sockets, device nodes and named pipes.
 		return nil
 	}
 }
 
-func writeLayerRegularFile(tw *tar.Writer, root *os.Root, relSlash string, fi fs.FileInfo, seenInodes map[devInoKey]string, copyBuf []byte) error {
-	key, multiLink := statHardLink(fi)
+func writeLayerRegularFile(tw *tar.Writer, root *os.Root, relSlash string, seenInodes map[devInoKey]string, copyBuf []byte) error {
+	f, curFI, err := openRootRegularNoFollow(root, relSlash)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errLayerNotRegular) {
+			return nil
+		}
+		return fmt.Errorf("open layer file %s: %w", relSlash, err)
+	}
+	defer f.Close()
+
+	// Derive both hard-link identity and archive metadata from the opened file
+	// descriptor so an atomic replacement between Lstat and open can never bind
+	// an old inode key to the replacement's bytes.
+	key, multiLink := statHardLink(curFI)
 	if multiLink {
 		if first, ok := seenInodes[key]; ok {
-			hdr, err := tar.FileInfoHeader(fi, "")
+			hdr, err := tar.FileInfoHeader(curFI, "")
 			if err != nil {
 				return nil
 			}
@@ -327,21 +362,13 @@ func writeLayerRegularFile(tw *tar.Writer, root *os.Root, relSlash string, fi fs
 			hdr.Linkname = first
 			hdr.Size = 0
 			hdr.Format = tar.FormatPAX
-			fillTarOwnership(hdr, fi)
+			fillTarOwnership(hdr, curFI)
 			if err := tw.WriteHeader(hdr); err != nil {
 				return fmt.Errorf("write hardlink tar header %s: %w", relSlash, err)
 			}
 			return nil
 		}
 	}
-	f, curFI, err := openLayerRegularFile(root, relSlash)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errLayerNotRegular) {
-			return nil
-		}
-		return fmt.Errorf("open layer file %s: %w", relSlash, err)
-	}
-	defer f.Close()
 	hdr, err := tar.FileInfoHeader(curFI, "")
 	if err != nil {
 		return nil

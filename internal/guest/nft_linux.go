@@ -53,12 +53,12 @@ func setupMicroVMNetwork(redirectPort uint16, docker bool) error {
 // when the guest kernel lacks CONFIG_DUMMY, as in Kata 6.18.62), brings it up,
 // assigns DummyIfaceIP/30, and installs the IPv4 default route via dummy0.
 func setupDummyInterface() error {
-	if err := createLinkNetlink(buildNewLinkDummy(DummyIfaceName)); err != nil {
+	if err := sendNetlinkRoute(buildNewLinkDummy(DummyIfaceName)); err != nil {
 		if !errors.Is(err, unix.EOPNOTSUPP) && !errors.Is(err, unix.ENOTSUP) && !errors.Is(err, unix.EEXIST) {
 			return fmt.Errorf("create %s: %w. Try: check guest kernel netlink support", DummyIfaceName, err)
 		}
 		if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.ENOTSUP) {
-			if verr := createLinkNetlink(buildNewLinkVeth(DummyIfaceName, DummyPeerName)); verr != nil && !errors.Is(verr, unix.EEXIST) {
+			if verr := sendNetlinkRoute(buildNewLinkVeth(DummyIfaceName, DummyPeerName)); verr != nil && !errors.Is(verr, unix.EEXIST) {
 				return fmt.Errorf("create fallback veth %s: %w. Try: check CONFIG_VETH in the guest kernel", DummyIfaceName, verr)
 			}
 			_ = bringUpInterface(DummyPeerName)
@@ -346,8 +346,6 @@ func parseSockaddrIn(raw []byte) (netip.AddrPort, error) {
 }
 
 // --- Minimal RTNETLINK builders for dummy0 / veth / address / default route ---
-
-func createLinkNetlink(msg []byte) error { return sendNetlinkRoute(msg) }
 
 func sendNetlinkRoute(msg []byte) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)

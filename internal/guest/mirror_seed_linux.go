@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -30,6 +29,12 @@ var (
 	seedChownRootDirHook = defaultChownSeedRootDir
 	seedChownPathHook    = chownFileForAgent
 )
+
+func seedCompleteMarkerName() string { return brand.Name + "-seed-complete" }
+
+func seedCompleteMarkerPath(destDir string) string {
+	return filepath.Join(destDir, ".git", seedCompleteMarkerName())
+}
 
 func defaultChownSeedRootDir(root *os.Root, rel string) error {
 	if currentEUID() != 0 {
@@ -96,15 +101,12 @@ func applyMicroVMSeedStage(sessionMount, workspaceGuest string) error {
 	return nil
 }
 
-// applySandboxedSeedStage clones and patches any staged git repositories
+// applySandboxedSeedStageWith clones and patches any staged git repositories
 // mounted read-only at stageDir inside a process or gVisor wall using the
 // session image's git as the already-unprivileged uid 1000 wall-init process
 // under Landlock and seccomp (decision 0061). Host cleanup removes stageDir
-// once start completes; existing .git folders are skipped for idempotency.
-func applySandboxedSeedStage(ctx context.Context, stageDir, workspaceGuest string) error {
-	return applySandboxedSeedStageWith(ctx, stageDir, workspaceGuest, nil)
-}
-
+// once start completes; completed seeds are marked inside .git so a failed
+// attempt is retried cleanly rather than skipped.
 func applySandboxedSeedStageWith(ctx context.Context, stageDir, workspaceGuest string, startManaged managedCmdStarter) error {
 	if stageDir == "" {
 		return nil
@@ -114,12 +116,20 @@ func applySandboxedSeedStageWith(ctx context.Context, stageDir, workspaceGuest s
 		return err
 	}
 	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("seed workspace: %w", err)
+		}
 		destDir, err := resolveGuestSeedDest(workspaceGuest, item, false)
 		if err != nil {
 			return err
 		}
-		if _, serr := os.Stat(filepath.Join(destDir, ".git")); serr == nil {
+		if _, serr := os.Stat(seedCompleteMarkerPath(destDir)); serr == nil {
 			continue
+		}
+		if _, gerr := os.Stat(filepath.Join(destDir, ".git")); gerr == nil {
+			if rerr := cleanDirContents(destDir); rerr != nil {
+				return fmt.Errorf("clean incomplete seed repo %s: %w", destDir, rerr)
+			}
 		}
 		if err := applyOneGuestSeed(ctx, stageDir, workspaceGuest, item, false, startManaged); err != nil {
 			return err
@@ -172,7 +182,7 @@ func applyOneGuestSeed(ctx context.Context, stageDir, workspaceGuest string, ite
 		return err
 	}
 	if item.UntrackedRel != "" {
-		if err := copyGuestUntracked(stageRoot, item.UntrackedRel, destDir, dropPrivs); err != nil {
+		if err := copyGuestUntracked(ctx, stageRoot, item.UntrackedRel, destDir, dropPrivs); err != nil {
 			return err
 		}
 	}
@@ -180,6 +190,22 @@ func applyOneGuestSeed(ctx context.Context, stageDir, workspaceGuest string, ite
 		if err := ensureGuestSeedSubdir(destDir, item.CwdRel, dropPrivs); err != nil {
 			return err
 		}
+	}
+	return markGuestSeedComplete(destDir, dropPrivs)
+}
+
+func markGuestSeedComplete(destDir string, dropPrivs bool) error {
+	gitDir := filepath.Join(destDir, ".git")
+	gitRoot, err := os.OpenRoot(gitDir)
+	if err != nil {
+		return fmt.Errorf("open seeded git dir %s: %w", gitDir, err)
+	}
+	defer gitRoot.Close()
+	if err := writeAtomicRootFile(gitRoot, seedCompleteMarkerName(), []byte("ok\n"), 0o600); err != nil {
+		return fmt.Errorf("write seed completion marker: %w", err)
+	}
+	if dropPrivs {
+		seedChownPathHook(seedCompleteMarkerPath(destDir))
 	}
 	return nil
 }
@@ -217,32 +243,6 @@ func resolveGuestSeedDest(workspaceGuest string, item api.GuestSeedItem, dropPri
 	return destDir, nil
 }
 
-func mkdirAllNewForAgent(absDir string, perm fs.FileMode, dropPrivs bool) error {
-	clean := filepath.Clean(absDir)
-	parts := strings.Split(filepath.ToSlash(clean), "/")
-	cur := "/"
-	for _, seg := range parts {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur = filepath.Join(cur, seg)
-		err := os.Mkdir(cur, perm)
-		if err == nil {
-			if dropPrivs {
-				seedChownPathHook(cur)
-			}
-			continue
-		}
-		if errors.Is(err, fs.ErrExist) {
-			if fi, serr := os.Stat(cur); serr == nil && fi.IsDir() {
-				continue
-			}
-		}
-		return fmt.Errorf("mkdir %s: %w", cur, err)
-	}
-	return nil
-}
-
 func checkoutGuestSeedBundle(ctx context.Context, stageDir, destDir string, item api.GuestSeedItem, dropPrivs bool, startManaged managedCmdStarter) error {
 	bundlePath, err := cleanGuestStagePath(stageDir, item.BundleRel)
 	if err != nil {
@@ -255,7 +255,7 @@ func checkoutGuestSeedBundle(ctx context.Context, stageDir, destDir string, item
 		if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "fetch", "--quiet", "--", bundlePath, "HEAD"); err != nil {
 			return err
 		}
-		return runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+		return runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "checkout", "--quiet", "-f", "--detach", "FETCH_HEAD")
 	}
 	if err := runGuestSeedGit(ctx, destDir, dropPrivs, startManaged, "fetch", "--quiet", "--", bundlePath, "refs/heads/"+item.Branch); err != nil {
 		return err
@@ -335,14 +335,23 @@ func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, startManag
 		"LANG=C.UTF-8",
 	}
 	cmd.WaitDelay = 2 * time.Second
+	attr := &syscall.SysProcAttr{Setpgid: true}
 	if dropPrivs {
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Credential: &syscall.Credential{
-				Uid:    GuestAgentUID,
-				Gid:    GuestAgentGID,
-				Groups: []uint32{GuestAgentGID},
-			},
+		attr.Credential = &syscall.Credential{
+			Uid:    GuestAgentUID,
+			Gid:    GuestAgentGID,
+			Groups: []uint32{GuestAgentGID},
 		}
+	}
+	cmd.SysProcAttr = attr
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if kerr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
+			return fmt.Errorf("kill guest seed git group %d: %w", cmd.Process.Pid, kerr)
+		}
+		return nil
 	}
 	stderr := &cappedDiscardWriter{limit: maxManagedGitStderrBytes}
 	cmd.Stderr = stderr
@@ -362,137 +371,6 @@ func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, startManag
 			msg = err.Error()
 		}
 		return fmt.Errorf("guest git %s: %s", strings.Join(args, " "), msg)
-	}
-	return nil
-}
-
-func copyGuestUntracked(stageRoot *os.Root, stageRel, destDir string, dropPrivs bool) error {
-	clean := path.Clean(stageRel)
-	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") {
-		return fmt.Errorf("invalid untracked stage path %q", stageRel)
-	}
-	dstRoot, err := os.OpenRoot(destDir)
-	if err != nil {
-		return fmt.Errorf("open seed dest %s: %w", destDir, err)
-	}
-	defer dstRoot.Close()
-	if err := copyGuestTree(stageRoot, clean, dstRoot, ""); err != nil {
-		return err
-	}
-	if dropPrivs {
-		chownPathForAgent(destDir, "")
-	}
-	return nil
-}
-
-func copyGuestTree(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string) error {
-	entries, err := fs.ReadDir(srcRoot.FS(), srcRel)
-	if err != nil {
-		return fmt.Errorf("read staged untracked %s: %w", srcRel, err)
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if strings.EqualFold(name, ".git") {
-			continue
-		}
-		childSrc := srcRel + "/" + name
-		childDst := name
-		if dstRel != "" {
-			childDst = dstRel + "/" + name
-		}
-		fi, err := srcRoot.Lstat(childSrc)
-		if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
-			continue
-		}
-		if fi.IsDir() {
-			if err := dstRoot.MkdirAll(childDst, 0o700); err != nil {
-				return fmt.Errorf("mkdir %s: %w", childDst, err)
-			}
-			if err := copyGuestTree(srcRoot, childSrc, dstRoot, childDst); err != nil {
-				return err
-			}
-			continue
-		}
-		if !fi.Mode().IsRegular() {
-			continue
-		}
-		if err := copyGuestFile(srcRoot, childSrc, dstRoot, childDst, fi.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func copyGuestFile(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode) error {
-	if perm == 0 {
-		perm = 0o600
-	}
-	in, err := srcRoot.Open(srcRel)
-	if err != nil {
-		return fmt.Errorf("open staged %s: %w", srcRel, err)
-	}
-	defer in.Close()
-	if parent := path.Dir(dstRel); parent != "." {
-		if err := dstRoot.MkdirAll(parent, 0o700); err != nil {
-			return fmt.Errorf("mkdir %s: %w", parent, err)
-		}
-	}
-	out, err := dstRoot.OpenFile(dstRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", dstRel, err)
-	}
-	_, cerr := io.Copy(out, in)
-	closeErr := out.Close()
-	if cerr != nil {
-		return fmt.Errorf("write %s: %w", dstRel, cerr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close %s: %w", dstRel, closeErr)
-	}
-	return nil
-}
-
-func ensureGuestSeedSubdir(destDir, cwdRel string, dropPrivs bool) error {
-	clean := path.Clean(cwdRel)
-	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") {
-		return nil
-	}
-	root, err := os.OpenRoot(destDir)
-	if err != nil {
-		return fmt.Errorf("open seed dest: %w", err)
-	}
-	defer root.Close()
-
-	var cur string
-	for _, seg := range strings.Split(clean, "/") {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if cur == "" {
-			cur = seg
-		} else {
-			cur += "/" + seg
-		}
-		err := root.Mkdir(cur, 0o700)
-		if err == nil {
-			if dropPrivs {
-				if cerr := seedChownRootDirHook(root, cur); cerr != nil {
-					return cerr
-				}
-			}
-			continue
-		}
-		if errors.Is(err, fs.ErrExist) {
-			fi, lerr := root.Lstat(cur)
-			if lerr != nil {
-				return fmt.Errorf("stat seed subdir %s: %w", cur, lerr)
-			}
-			if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-				return fmt.Errorf("seed subdir %s is not a directory", cur)
-			}
-			continue
-		}
-		return fmt.Errorf("create seed subdir %s: %w", cur, err)
 	}
 	return nil
 }

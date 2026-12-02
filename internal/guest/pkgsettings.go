@@ -284,7 +284,7 @@ func writePackageFiles(homeDir string, files map[string]string) error {
 		if err != nil {
 			return fmt.Errorf("guest: open package config dir %s: %w. Try: check guest home permissions", parent, err)
 		}
-		werr := root.WriteFile(filepath.Base(full), []byte(files[rel]), 0o600)
+		werr := writeAtomicRootFile(root, filepath.Base(full), []byte(files[rel]), 0o600)
 		_ = root.Close()
 		if werr != nil {
 			return fmt.Errorf("guest: write package config %s: %w. Try: check guest home permissions", rel, werr)

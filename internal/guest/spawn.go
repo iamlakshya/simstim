@@ -272,10 +272,18 @@ func (r *runner) prepareFirstSessionEnv(ctx context.Context, a StartReq, helperE
 	r.guestHome = envLookup(agentEnv, "HOME")
 	r.workspaceGuest = a.WorkspaceGuest
 	r.cacheDirs = append([]string(nil), a.CacheDirs...)
-	r.keepFiles = append([]string(nil), a.Keep...)
 	r.initialized = true
 	r.mu.Unlock()
-	r.restoreKeepFiles()
+	if err := r.restoreKeepFileList(a.Keep); err != nil {
+		return nil, &proto.Error{
+			Code:    "start_failed",
+			Message: fmt.Sprintf("restore kept files: %v", err),
+			Hint:    "Check permissions and free disk space for kept session files.",
+		}
+	}
+	r.mu.Lock()
+	r.keepFiles = append([]string(nil), a.Keep...)
+	r.mu.Unlock()
 	if a.ForkFromID != "" {
 		if err := r.renameForkBranches(ctx, a, agentEnv); err != nil {
 			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the git repository inside the forked workspace."}

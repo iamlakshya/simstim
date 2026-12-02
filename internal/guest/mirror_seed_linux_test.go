@@ -239,8 +239,8 @@ func TestApplySandboxedSeedStageDestGuestAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := applySandboxedSeedStage(t.Context(), stageDir, "/unused-fallback"); err != nil {
-		t.Fatalf("applySandboxedSeedStage: %v", err)
+	if err := applySandboxedSeedStageWith(t.Context(), stageDir, "/unused-fallback", nil); err != nil {
+		t.Fatalf("applySandboxedSeedStageWith: %v", err)
 	}
 	if got := runGuestTestGit(t, dest, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("HEAD = %s, want %s", got, head)
@@ -267,8 +267,8 @@ func TestApplySandboxedSeedStageDestGuestAndIdempotency(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dest, "main.txt"), []byte("after-agent-edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := applySandboxedSeedStage(t.Context(), stageDir, "/unused-fallback"); err != nil {
-		t.Fatalf("second applySandboxedSeedStage: %v", err)
+	if err := applySandboxedSeedStageWith(t.Context(), stageDir, "/unused-fallback", nil); err != nil {
+		t.Fatalf("second applySandboxedSeedStageWith: %v", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dest, "main.txt")); err != nil || string(b) != "after-agent-edit\n" {
 		t.Fatalf("second call overwrote workspace: (%q, %v)", b, err)
@@ -357,5 +357,100 @@ func TestRunGuestSeedGitTracksManagedPID(t *testing.T) {
 	r.mu.Unlock()
 	if stillManaged {
 		t.Fatalf("child pid %d remained in r.managed after cmd.Wait", trackedPID)
+	}
+}
+
+func TestSeedStageRetryAfterIncompleteFailureAndRefusesSymlinkIntoGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	srcRepo := filepath.Join(tmp, "src")
+	if err := os.MkdirAll(srcRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(srcRepo, "a.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".git", filepath.Join(srcRepo, "gitlink")); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "add", "a.txt", "gitlink")
+	runGuestTestGit(t, srcRepo, "commit", "-m", "init")
+
+	// 1. Codex #9: failed patch leaves partial .git without completion marker;
+	// fixing the patch and retrying must re-seed cleanly instead of skipping.
+	stageDir := filepath.Join(tmp, "stage")
+	if err := os.MkdirAll(filepath.Join(stageDir, "untracked-0"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "bundle", "create", filepath.Join(stageDir, "0.bundle"), "refs/heads/main")
+	patchFile := filepath.Join(stageDir, "0.patch")
+	if err := os.WriteFile(patchFile, []byte("not a valid patch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "untracked-0", "extra.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(tmp, "dest")
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := []api.GuestSeedItem{{
+		Name:         "src",
+		DestGuest:    dest,
+		Branch:       "main",
+		Origin:       "https://github.com/example/src.git",
+		BundleRel:    "0.bundle",
+		PatchRel:     "0.patch",
+		UntrackedRel: "untracked-0",
+	}}
+	rawPlan, _ := json.Marshal(plan)
+	if err := os.WriteFile(filepath.Join(stageDir, "plan.json"), rawPlan, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applySandboxedSeedStageWith(t.Context(), stageDir, "/unused", nil); err == nil {
+		t.Fatal("first seed with bad patch unexpectedly succeeded")
+	}
+	// Replace bad patch with empty patch and retry.
+	if err := os.WriteFile(patchFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applySandboxedSeedStageWith(t.Context(), stageDir, "/unused", nil); err != nil {
+		t.Fatalf("retry seed after incomplete failure: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "extra.txt")); err != nil || string(b) != "ok\n" {
+		t.Fatalf("extra.txt after retry = (%q, %v), want ok", string(b), err)
+	}
+
+	// 2. Agy #7: untracked file targeting checked-out symlink `gitlink -> .git`
+	// must be refused instead of overwriting `.git/config`.
+	stage2 := filepath.Join(tmp, "stage2")
+	if err := os.MkdirAll(filepath.Join(stage2, "untracked-0", "gitlink"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGuestTestGit(t, srcRepo, "bundle", "create", filepath.Join(stage2, "0.bundle"), "refs/heads/main")
+	if err := os.WriteFile(filepath.Join(stage2, "untracked-0", "gitlink", "config"), []byte("[core]\nhooksPath=/evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest2 := filepath.Join(tmp, "dest2")
+	if err := os.MkdirAll(dest2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyOneGuestSeed(t.Context(), stage2, dest2, api.GuestSeedItem{
+		Name:         "src",
+		Branch:       "main",
+		BundleRel:    "0.bundle",
+		UntrackedRel: "untracked-0",
+	}, false, nil); err == nil {
+		t.Fatal("applyOneGuestSeed followed tracked symlink into .git, want error")
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(dest2, ".git", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cfgBytes), "/evil") {
+		t.Fatalf(".git/config was overwritten through tracked symlink:\n%s", string(cfgBytes))
 	}
 }

@@ -33,7 +33,9 @@ func TestGuestKeepFilesSaveAndRestore(t *testing.T) {
 		runDir:    runDir,
 		keepFiles: []string{".bash_history", ".bashrc"},
 	}
-	r.restoreKeepFiles()
+	if err := r.restoreKeepFiles(); err != nil {
+		t.Fatalf("restoreKeepFiles: %v", err)
+	}
 
 	got, err := os.ReadFile(filepath.Join(home, ".bash_history"))
 	if err != nil || string(got) != "echo first\n" {
@@ -207,19 +209,61 @@ func TestOpenRootReadOnlyNoFollowRejectsInRootSymlinks(t *testing.T) {
 	}
 	defer root.Close()
 
-	if f, err := openRootReadOnlyNoFollow(root, "leaf-link.db"); err == nil {
+	if f, _, err := openRootRegularNoFollow(root, "leaf-link.db"); err == nil {
 		_ = f.Close()
-		t.Fatal("openRootReadOnlyNoFollow opened in-root leaf symlink, want error")
+		t.Fatal("openRootRegularNoFollow opened in-root leaf symlink, want error")
 	}
-	if f, err := openRootReadOnlyNoFollow(root, "sub/state.db"); err == nil {
+	if f, _, err := openRootRegularNoFollow(root, "sub/state.db"); err == nil {
 		_ = f.Close()
-		t.Fatal("openRootReadOnlyNoFollow followed in-root directory symlink parent, want error")
+		t.Fatal("openRootRegularNoFollow followed in-root directory symlink parent, want error")
 	}
-	f, err := openRootReadOnlyNoFollow(root, "real_sub/ok.db")
+	f, _, err := openRootRegularNoFollow(root, "real_sub/ok.db")
 	if err != nil {
-		t.Fatalf("openRootReadOnlyNoFollow on real nested file failed: %v", err)
+		t.Fatalf("openRootRegularNoFollow on real nested file failed: %v", err)
 	}
 	_ = f.Close()
+}
+
+func TestRestoreKeepFilesReturnsErrorAndPreservesPersistedCopy(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root Unix permissions")
+	}
+	tmp := t.TempDir()
+	guestHome := filepath.Join(tmp, "guest-home")
+	runDir := filepath.Join(tmp, "run")
+	keepDir := filepath.Join(runDir, "keep")
+	for _, d := range []string{guestHome, keepDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	persisted := filepath.Join(keepDir, "state.db")
+	if err := os.WriteFile(persisted, []byte("precious-db"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(persisted, 0o600) })
+
+	r := &runner{
+		runDir:    runDir,
+		guestHome: guestHome,
+		keepFiles: []string{"state.db"},
+	}
+	if err := r.restoreKeepFiles(); err == nil {
+		t.Fatal("restoreKeepFiles succeeded on unreadable persisted file, want error")
+	}
+
+	// Even if permissions recover before shutdown, saveKeepFiles must not delete
+	// the persisted copy after a failed restore.
+	if err := os.Chmod(persisted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.saveKeepFiles(); err != nil {
+		t.Fatalf("saveKeepFiles after failed restore: %v", err)
+	}
+	got, err := os.ReadFile(persisted)
+	if err != nil || string(got) != "precious-db" {
+		t.Fatalf("persisted state.db = (%q, %v), want precious-db preserved", string(got), err)
+	}
 }
 
 func TestSaveKeepFilesRejectsInRootDirectorySymlinkParent(t *testing.T) {
