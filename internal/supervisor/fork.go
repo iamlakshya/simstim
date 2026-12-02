@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,9 +79,13 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 
 	thaw, onProgress, renewStop, renewErr, ferr := s.freezeForFork(ctx, driver)
 	if ferr != nil {
-		cleanupForkChildren(ctx, a.Children, nil, ownAccount)
-		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: api.CleanText(ferr.Message, maxDetailRunes)})
-		fail(ferr.Code, ferr.Message, ferr.Hint)
+		cleanErr := s.cleanupForkChildren(ctx, a.Children, nil, ownAccount)
+		msg := ferr.Message
+		if cleanErr != nil {
+			msg += " (cleanup failed: " + cleanErr.Error() + ")"
+		}
+		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: api.CleanText(msg, maxDetailRunes)})
+		fail(ferr.Code, msg, ferr.Hint)
 		return
 	}
 	defer thaw()
@@ -96,13 +99,17 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 	}
 	thaw()
 	if copyErr != nil {
-		cleanupForkChildren(ctx, a.Children, copiedSlotChildren, ownAccount)
+		cleanErr := s.cleanupForkChildren(ctx, a.Children, copiedSlotChildren, ownAccount)
 		code := "fork_failed"
 		if errors.Is(copyErr, errFreezeRenewFailed) {
 			code = "freeze_failed"
 		}
-		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: api.CleanText(copyErr.Error(), maxDetailRunes)})
-		fail(code, "fork copy failed: "+copyErr.Error(), "Check free disk space and try again.")
+		msg := "fork copy failed: " + copyErr.Error()
+		if cleanErr != nil {
+			msg += " (cleanup failed: " + cleanErr.Error() + ")"
+		}
+		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: api.CleanText(msg, maxDetailRunes)})
+		fail(code, msg, "Check free disk space and try again.")
 		return
 	}
 
@@ -134,18 +141,35 @@ func copyForkChildren(
 	return copiedSlotChildren, nil
 }
 
-func cleanupForkChildren(ctx context.Context, children, copiedSlotChildren []string, ownAccount bool) {
-	for _, cid := range children {
-		_ = os.RemoveAll(paths.SessionDir(cid))
-	}
-	if !ownAccount {
-		return
-	}
+func (s *Supervisor) cleanupForkChildren(ctx context.Context, children, copiedSlotChildren []string, ownAccount bool) error {
+	copied := make(map[string]bool, len(copiedSlotChildren))
 	for _, cid := range copiedSlotChildren {
-		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		_ = host.LauncherDestroy(dctx, cid)
-		dcancel()
+		copied[cid] = true
 	}
+	var errs []error
+	for _, cid := range children {
+		if ownAccount && copied[cid] {
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			err := host.LauncherDestroy(dctx, cid)
+			dcancel()
+			if err != nil {
+				// Keep SessionDir(cid) intact so the manifest still tracks the
+				// root-owned slot disk for prune, purge, or rm.
+				if s.log != nil {
+					s.log.Warn("fork rollback destroy slot disk failed", "child", cid, "err", err)
+				}
+				errs = append(errs, fmt.Errorf("destroy slot disk for %s: %w", cid, err))
+				continue
+			}
+		}
+		if err := os.RemoveAll(paths.SessionDir(cid)); err != nil {
+			if s.log != nil {
+				s.log.Warn("fork rollback remove session dir failed", "child", cid, "err", err)
+			}
+			errs = append(errs, fmt.Errorf("remove session dir for %s: %w", cid, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw func(), onProgress func() error, renewStop func(), renewErr func() error, perr *proto.Error) {
@@ -292,10 +316,11 @@ func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Man
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		got, err := s.egress.PolicySnapshot(pctx)
 		cancel()
-		if err == nil {
-			snap = got
-			haveSnap = true
+		if err != nil {
+			return "", nil, fmt.Errorf("snapshot live egress policy: %w", err)
 		}
+		snap = got
+		haveSnap = true
 	}
 	now := time.Now()
 	if len(parent.Layers) > 0 {
@@ -347,45 +372,19 @@ func legacyBaseLayersForFork(w *host.WallRecord) ([]api.Layer, bool) {
 		}
 		cfg = parsed
 	}
-	preset := string(cfg.Sandbox.Preset)
-	if preset == "" && w != nil && w.Preset != "" {
-		preset = w.Preset
+	l := layerFromEgressConfig(cfg)
+	if l.Sandbox == nil {
+		l.Sandbox = &api.LayerSandbox{}
 	}
-	if preset == "" {
-		preset = api.DefaultSandboxPreset
+	if l.Sandbox.Preset == "" && w != nil && w.Preset != "" {
+		l.Sandbox.Preset = w.Preset
 	}
-	var lan *bool
-	if cfg.Network.LAN != nil {
-		v := *cfg.Network.LAN
-		lan = &v
-	} else if w != nil && w.NetworkLAN != nil {
+	if l.Sandbox.Preset == "" {
+		l.Sandbox.Preset = api.DefaultSandboxPreset
+	}
+	if l.Network != nil && l.Network.LAN == nil && w != nil && w.NetworkLAN != nil {
 		v := *w.NetworkLAN
-		lan = &v
+		l.Network.LAN = &v
 	}
-	nw := &api.LayerNetwork{
-		Allow:         slices.Clone(cfg.Network.Allow),
-		Deny:          slices.Clone(cfg.Network.Deny),
-		Push:          slices.Clone(cfg.Network.Push),
-		Unknown:       string(cfg.Network.Unknown),
-		LAN:           lan,
-		Hold:          cfg.Network.Hold,
-		AskOpen:       cfg.Network.AskOpen,
-		UploadBudget:  cfg.Network.UploadBudget,
-		MinReleaseAge: cfg.Network.MinReleaseAge,
-	}
-	if cfg.Network.ModelBudget > 0 {
-		b := cfg.Network.ModelBudget
-		nw.ModelBudget = &b
-	}
-	if len(cfg.Network.ModelTools) > 0 {
-		nw.ModelTools = make(map[string][]string, len(cfg.Network.ModelTools))
-		for k, v := range cfg.Network.ModelTools {
-			nw.ModelTools[k] = slices.Clone(v)
-		}
-	}
-	return []api.Layer{{
-		Kind:    api.LayerAll,
-		Sandbox: &api.LayerSandbox{Preset: preset},
-		Network: nw,
-	}}, true
+	return []api.Layer{l}, true
 }

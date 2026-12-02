@@ -119,12 +119,17 @@ func layerFromEgressConfig(cfg egress.Config) api.Layer {
 			PackageManagers: cfg.Sandbox.PackageManagers,
 		}
 	}
+	var lan *bool
+	if cfg.Network.LAN != nil {
+		v := *cfg.Network.LAN
+		lan = &v
+	}
 	netCfg := &api.LayerNetwork{
 		Allow:         slices.Clone(cfg.Network.Allow),
 		Deny:          slices.Clone(cfg.Network.Deny),
 		Push:          slices.Clone(cfg.Network.Push),
 		Unknown:       string(cfg.Network.Unknown),
-		LAN:           cfg.Network.LAN,
+		LAN:           lan,
 		Hold:          cfg.Network.Hold,
 		AskOpen:       cfg.Network.AskOpen,
 		UploadBudget:  cfg.Network.UploadBudget,
@@ -144,6 +149,11 @@ func layerFromEgressConfig(cfg egress.Config) api.Layer {
 	if c := cfg.Classifier; c.Judge != "" || c.Endpoint != "" || c.Model != "" || c.Key != "" ||
 		c.Command != "" || c.Unsure != "" || c.MaxScope != "" || c.Timeout != "" ||
 		c.Rate != 0 || c.RDAP != nil || c.Popularity != "" {
+		var rdap *bool
+		if c.RDAP != nil {
+			v := *c.RDAP
+			rdap = &v
+		}
 		lc := &api.LayerClassifier{
 			Judge:      c.Judge,
 			Endpoint:   c.Endpoint,
@@ -153,7 +163,7 @@ func layerFromEgressConfig(cfg egress.Config) api.Layer {
 			Unsure:     c.Unsure,
 			MaxScope:   c.MaxScope,
 			Timeout:    c.Timeout,
-			RDAP:       c.RDAP,
+			RDAP:       rdap,
 			Popularity: c.Popularity,
 		}
 		if c.Rate != 0 {

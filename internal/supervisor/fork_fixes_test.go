@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +173,138 @@ func TestFailedSlotForkDestroysCopiedSlotDisks(t *testing.T) {
 	}
 	if !slices.Contains(destroyed, child1) {
 		t.Fatalf("expected LauncherDestroy for child1=%s on failed slot fork, got %v", child1, destroyed)
+	}
+}
+
+func TestLegacyBaseLayersForForkPreservesLockClassifierAndPackageManagers(t *testing.T) {
+	w := &host.WallRecord{
+		Level:  api.LevelProcess,
+		Driver: "process",
+		Preset: "balanced",
+		PolicyTOML: `
+[sandbox]
+preset = "balanced"
+package_managers = "strict"
+
+[network]
+allow = ["api.example.com"]
+
+[lock]
+deny = ["blocked.example.com"]
+
+[classifier]
+judge = "anthropic"
+model = "claude-haiku-4-5"
+unsure = "deny"
+`,
+	}
+	layers, ok := legacyBaseLayersForFork(w)
+	if !ok || len(layers) != 1 {
+		t.Fatalf("legacyBaseLayersForFork = (%+v, %v), want 1 layer", layers, ok)
+	}
+	l := layers[0]
+	if l.Sandbox == nil || l.Sandbox.PackageManagers != "strict" {
+		t.Fatalf("Sandbox = %+v, want PackageManagers=strict", l.Sandbox)
+	}
+	if l.Lock == nil || !slices.Contains(l.Lock.Deny, "blocked.example.com") {
+		t.Fatalf("Lock = %+v, want deny blocked.example.com", l.Lock)
+	}
+	if l.Classifier == nil || l.Classifier.Judge != "anthropic" || l.Classifier.Model != "claude-haiku-4-5" || l.Classifier.Unsure != "deny" {
+		t.Fatalf("Classifier = %+v, want anthropic/claude-haiku-4-5/deny", l.Classifier)
+	}
+}
+
+func TestFailedSlotForkKeepsSessionDirAndSurfacesErrorWhenLauncherDestroyFails(t *testing.T) {
+	fx := newCheckpointTestFixture(t, 5, Options{})
+	parentID := host.NewID()
+	child1 := host.NewID()
+	child2 := host.NewID()
+	fx.s.id = parentID
+	fx.s.m.ID = parentID
+	fx.s.m.Wall.OwnAccount = true
+
+	for _, id := range []string{parentID, child1, child2} {
+		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(paths.Manifest(child1), []byte(`{"id":"`+child1+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var dirExistedAtDestroy bool
+	restore := host.SetSeparateAccountsForTest(true, func(_ context.Context, reqLine []byte, _ io.Reader) (host.LauncherResp, error) {
+		var req struct {
+			Op      string `json:"op"`
+			To      string `json:"to"`
+			Session string `json:"session"`
+		}
+		_ = json.Unmarshal(reqLine, &req)
+		switch req.Op {
+		case "copy":
+			if req.To == child1 {
+				return host.LauncherResp{OK: true}, nil
+			}
+			return host.LauncherResp{OK: false, Error: "disk full on child 2"}, nil
+		case "destroy":
+			if req.Session == child1 {
+				_, statErr := os.Stat(paths.Manifest(child1))
+				dirExistedAtDestroy = statErr == nil
+				return host.LauncherResp{OK: false, Error: "launcher destroy busy"}, nil
+			}
+			return host.LauncherResp{OK: true}, nil
+		}
+		return host.LauncherResp{OK: true}, nil
+	})
+	defer restore()
+
+	var respBuf bytes.Buffer
+	args, _ := json.Marshal(host.ForkCopyRequest{Children: []string{child1, child2}})
+	fx.s.handleForkCopy(proto.NewWriter(&respBuf), proto.Request{ID: 1, Op: "fork.copy", Args: args})
+	resp := readSingleProtoResp(t, &respBuf)
+	if resp.OK || resp.Error == nil || !strings.Contains(resp.Error.Message, "cleanup failed") {
+		t.Fatalf("resp = %+v, want error mentioning cleanup failed", resp)
+	}
+	if !dirExistedAtDestroy {
+		t.Fatal("child1 SessionDir was removed before LauncherDestroy was called")
+	}
+	if _, err := os.Stat(paths.Manifest(child1)); err != nil {
+		t.Fatalf("child1 manifest was removed despite failed LauncherDestroy: %v", err)
+	}
+	if _, err := os.Stat(paths.SessionDir(child2)); !os.IsNotExist(err) {
+		t.Fatalf("child2 SessionDir still exists after successful destroy: err=%v", err)
+	}
+}
+
+func TestSnapshotPolicyForForkFailsClosedOnEgressSnapshotError(t *testing.T) {
+	supConn, egConn := net.Pipe()
+	egCtx, egCancel := context.WithCancel(context.Background())
+	egDone := make(chan error, 1)
+	go func() { egDone <- egress.RunOnConn(egCtx, "snaperr1", egConn, nil) }()
+	startCtx, startCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	egClient, err := egress.NewClient(startCtx, supConn, egress.StartArgs{
+		SessionID:  "snaperr1",
+		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n",
+	}, nil)
+	startCancel()
+	if err != nil {
+		egCancel()
+		t.Fatalf("egress.NewClient: %v", err)
+	}
+	// Close egress immediately so PolicySnapshot fails.
+	_ = egClient.Close()
+	egCancel()
+	_ = supConn.Close()
+	_ = egConn.Close()
+	<-egDone
+
+	s := &Supervisor{egress: egClient}
+	parent := &host.Manifest{
+		ID:     "snaperr1",
+		Layers: []api.Layer{{Kind: api.LayerSession}},
+		Wall:   &host.WallRecord{Level: api.LevelProcess, Driver: "process", PolicyTOML: "[sandbox]\npreset = \"balanced\"\n"},
+	}
+	if _, _, err := s.snapshotPolicyForFork(context.Background(), parent); err == nil {
+		t.Fatal("snapshotPolicyForFork succeeded when egress PolicySnapshot failed; want fail-closed error")
 	}
 }
