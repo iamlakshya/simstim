@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply/semver"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
@@ -39,7 +40,7 @@ func defaultProbeDeps() ProbeDeps {
 	return ProbeDeps{
 		GOOS:          runtime.GOOS,
 		GOARCH:        runtime.GOARCH,
-		KernelRelease: microvm.KernelRelease,
+		KernelRelease: procrun.KernelRelease,
 		Stat:          os.Stat,
 		CheckKVMRW:    microvm.CheckKVMRW,
 		LookPath:      exec.LookPath,

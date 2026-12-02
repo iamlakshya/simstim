@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/ring"
 )
 
 // Test hooks for `ports --open`.
@@ -202,7 +203,7 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 	if client.InputAllowed(cmdCtx) {
 		c.Stdin = ios.In
 	}
-	errb := newTailBuffer(maxForwardStderrBytes)
+	errb := ring.NewTailBuffer(maxForwardStderrBytes)
 	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, errb)
 	if err := c.Start(); err != nil {
 		return client.ForwardError(plan.host, err, errb.String())

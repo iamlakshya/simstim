@@ -21,10 +21,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/ring"
 )
 
 func TestTailBufferBoundsAndKeepsTrailingBytes(t *testing.T) {
-	b := newTailBuffer(8)
+	b := ring.NewTailBuffer(8)
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
@@ -41,7 +42,7 @@ func TestTailBufferBoundsAndKeepsTrailingBytes(t *testing.T) {
 		t.Fatalf("len after concurrent writes = %d, want 8", got)
 	}
 
-	b2 := newTailBuffer(6)
+	b2 := ring.NewTailBuffer(6)
 	_, _ = b2.Write([]byte("01234"))
 	_, _ = b2.Write([]byte("56789"))
 	if got := b2.String(); got != "456789" {

@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/ring"
 	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // WaitPoll waits for d or returns ctx.Err() immediately if ctx ends first.
@@ -30,6 +32,13 @@ const (
 	MaxVMMStderrBytes = 64 << 10
 	// DefaultStopGrace is the default graceful shutdown wait before forced kill.
 	DefaultStopGrace = 5 * time.Second
+	// vmmStderrWaitDelay bounds how long cmd.Wait drains inherited stderr pipes
+	// after the VMM process exits (for example if a detached descendant keeps
+	// stderr open).
+	vmmStderrWaitDelay = 2 * time.Second
+	// defaultKillWaitTimeout bounds how long VMMProcess.Kill waits for reap
+	// after sending SIGKILL to the VMM process group.
+	defaultKillWaitTimeout = 5 * time.Second
 )
 
 // BootTimings records per-phase start durations for a microvm boot (spec 12).
@@ -40,14 +49,17 @@ type BootTimings struct {
 }
 
 // VMMProcess tracks one supervised VMM child process, its bounded stderr tail,
-// reaping goroutine and exit state.
+// PID-safe reaping goroutine and exit state.
 type VMMProcess struct {
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	stderr *TailBuffer
-	exited chan struct{}
-	done   chan struct{}
-	exit   wall.Exit
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	stderr      *TailBuffer
+	guard       procrun.ProcessGuard
+	exited      chan struct{}
+	done        chan struct{}
+	exit        wall.Exit
+	killTimeout time.Duration       // optional test override; defaults to defaultKillWaitTimeout
+	killGroupFn func(pid int) error // optional test override; defaults to killProcessGroupPID
 }
 
 // NewVMMProcess creates an unstarted VMMProcess tracker.
@@ -58,19 +70,23 @@ func NewVMMProcess() *VMMProcess {
 	}
 }
 
-// Attach records cmd and stderr and starts the background reaper goroutine.
+// Attach records cmd and stderr, registers the live PID with ProcessGuard, and
+// starts the background reaper goroutine.
 func (p *VMMProcess) Attach(cmd *exec.Cmd, stderr *TailBuffer) {
 	p.mu.Lock()
 	p.cmd = cmd
 	p.stderr = stderr
+	if cmd != nil && cmd.Process != nil {
+		p.guard.SetPID(cmd.Process.Pid)
+	}
 	p.mu.Unlock()
 	go p.reap(cmd)
 }
 
 func (p *VMMProcess) reap(cmd *exec.Cmd) {
-	err := cmd.Wait()
+	err := p.guard.Reap(cmd)
 	close(p.exited)
-	ex := ExitFrom(err)
+	ex := procrun.ExitFrom(err)
 	p.mu.Lock()
 	p.exit = ex
 	p.mu.Unlock()
@@ -90,24 +106,57 @@ func (p *VMMProcess) Cmd() *exec.Cmd {
 	return p.cmd
 }
 
-// Kill terminates the VMM process group immediately and waits for exit.
+// Signal delivers sig to the VMM process only while its PID is still live and
+// unreaped, preventing signals from racing cmd.Wait() onto a recycled PID.
+func (p *VMMProcess) Signal(sig os.Signal) error {
+	cmd := p.Cmd()
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	_, err := p.guard.WithLivePID(p.done, func(pid int) error {
+		return signalLiveProcess(pid, cmd.Process, sig)
+	})
+	return err
+}
+
+// Kill terminates the VMM process group immediately without racing reaping,
+// waits up to killTimeout for the reaper to finish, and returns any signalling
+// or bounded-wait timeout failure.
 func (p *VMMProcess) Kill() error {
 	select {
 	case <-p.done:
 		return nil
 	default:
 	}
-	cmd := p.Cmd()
+	p.mu.Lock()
+	cmd := p.cmd
+	killFn := p.killGroupFn
+	timeout := p.killTimeout
+	p.mu.Unlock()
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	select {
-	case <-p.exited:
-	default:
-		KillProcessGroup(cmd.Process)
+	if timeout <= 0 {
+		timeout = defaultKillWaitTimeout
 	}
-	<-p.done
-	return nil
+	_, killErr := p.guard.WithLivePID(p.done, func(pid int) error {
+		if killFn != nil {
+			return killFn(pid)
+		}
+		return killProcessGroupForProcess(pid, cmd.Process)
+	})
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+		return killErr
+	case <-timer.C:
+		waitErr := fmt.Errorf("VMM process did not exit within %s after SIGKILL. Try: inspect running VMM processes with ps", timeout)
+		if killErr != nil {
+			return errors.Join(killErr, waitErr)
+		}
+		return waitErr
+	}
 }
 
 // Wait blocks until the VMM exits and returns its exit status.
@@ -139,21 +188,6 @@ func (p *VMMProcess) Stderr() string {
 	return tb.String()
 }
 
-// ExitFrom converts an exec.Cmd.Wait error into a wall.Exit.
-func ExitFrom(err error) wall.Exit {
-	if err == nil {
-		return wall.Exit{}
-	}
-	var ee *exec.ExitError
-	if !errors.As(err, &ee) {
-		return wall.Exit{Code: 1, Err: err}
-	}
-	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return wall.Exit{Code: 128 + int(ws.Signal()), Signal: ws.Signal().String(), Err: err}
-	}
-	return wall.Exit{Code: ee.ExitCode(), Err: err}
-}
-
 // StartFailureDetail summarises why a VMM failed to boot from its stderr tail
 // or exit status.
 func StartFailureDetail(stderrText string, ex wall.Exit) string {
@@ -180,37 +214,10 @@ func LastNonEmptyLine(s string) string {
 	return ""
 }
 
-// TailBuffer keeps the last cap bytes written to it (thread-safe).
-type TailBuffer struct {
-	mu  sync.Mutex
-	cap int
-	buf []byte
-}
+// TailBuffer keeps the last trailing bytes written to it (thread-safe).
+type TailBuffer = ring.TailBuffer
 
 // NewTailBuffer constructs a TailBuffer capped at limit bytes.
 func NewTailBuffer(limit int) *TailBuffer {
-	return &TailBuffer{cap: limit}
-}
-
-func (t *TailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	n := len(p)
-	if n >= t.cap {
-		t.buf = append(t.buf[:0], p[n-t.cap:]...)
-		return n, nil
-	}
-	if len(t.buf)+n > t.cap {
-		drop := len(t.buf) + n - t.cap
-		copy(t.buf, t.buf[drop:])
-		t.buf = t.buf[:len(t.buf)-drop]
-	}
-	t.buf = append(t.buf, p...)
-	return n, nil
-}
-
-func (t *TailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
+	return ring.NewTailBuffer(limit)
 }

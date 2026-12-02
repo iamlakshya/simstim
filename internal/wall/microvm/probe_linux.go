@@ -13,15 +13,6 @@ const (
 	kvmAPIVersion    = 12
 )
 
-// KernelRelease returns the running Linux kernel uname release string.
-func KernelRelease() string {
-	var u unix.Utsname
-	if err := unix.Uname(&u); err != nil {
-		return ""
-	}
-	return unix.ByteSliceToString(u.Release[:])
-}
-
 // CheckKVMRW opens path read-write and verifies KVM_GET_API_VERSION == 12.
 func CheckKVMRW(path string) error {
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CLOEXEC, 0)

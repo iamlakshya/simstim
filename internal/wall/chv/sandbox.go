@@ -283,11 +283,7 @@ func (s *Sandbox) Stop(ctx context.Context, grace time.Duration) error {
 		}
 	}
 	if !sent {
-		select {
-		case <-s.proc.Exited():
-		default:
-			_ = cmd.Process.Signal(syscall.SIGTERM)
-		}
+		_ = s.proc.Signal(syscall.SIGTERM)
 	}
 
 	timer := time.NewTimer(grace)
