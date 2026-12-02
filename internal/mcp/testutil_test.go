@@ -22,6 +22,7 @@ type fakeConn struct {
 	mu          sync.Mutex
 	sessions    []client.Session
 	startedArgs []client.NewArgs
+	newErr      error
 	peekData    []byte
 	peekCols    int
 	peekRows    int
@@ -33,6 +34,9 @@ type fakeConn struct {
 func (f *fakeConn) NewSession(_ context.Context, a client.NewArgs) (*client.Session, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.newErr != nil {
+		return nil, f.newErr
+	}
 	f.startedArgs = append(f.startedArgs, a)
 	s := client.Session{
 		ID:        "abcd2345",

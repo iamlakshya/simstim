@@ -3,11 +3,15 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
@@ -216,5 +220,104 @@ func TestWriteToolsConfirmAndRefuseWideningAndProgress(t *testing.T) {
 	var stopped schema.Session
 	if err := json.Unmarshal(raw, &stopped); err != nil || stopped.State != "stopped" {
 		t.Fatalf("stopped session = %+v (err=%v)", stopped, err)
+	}
+}
+
+func TestSessionsStartHonoursHostRulesAndFailover(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t,
+		client.Host{Name: "default-box", SSH: "default-box.internal", WallFloor: api.LevelProcess, Trusted: true},
+		client.Host{Name: "gpu-box", SSH: "gpu-box.internal", WallFloor: api.LevelProcess, Trusted: true},
+		client.Host{Name: "cpu-box", SSH: "cpu-box.internal", WallFloor: api.LevelProcess, Trusted: true},
+	)
+	if err := os.MkdirAll(filepath.Dir(store.SettingsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "default_host = \"default-box\"\n\n[sandbox]\nprofile = \"work\"\n\n[profiles.work.sandbox]\nhost = [\"gpu-box\", \"cpu-box\"]\n"
+	if err := os.WriteFile(store.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var dialMu sync.Mutex
+	var dialed []string
+	fcDefault := &fakeConn{}
+	fcGPU := &fakeConn{
+		newErr: &client.UserError{Code: api.CodeNoRoom, Msg: "gpu-box has no room", Kind: client.KindFailed, Hint: "Try another host."},
+	}
+	fcCPU := &fakeConn{}
+	eng := engine.New(engine.Deps{
+		Store: store,
+		Dial: func(_ context.Context, h client.Host, _ bool) (engine.SessionConn, error) {
+			dialMu.Lock()
+			dialed = append(dialed, h.Name)
+			dialMu.Unlock()
+			switch h.Name {
+			case "gpu-box":
+				return fcGPU, nil
+			case "cpu-box":
+				return fcCPU, nil
+			default:
+				return fcDefault, nil
+			}
+		},
+	})
+	srv := internalmcp.New(eng, "0.2.0-test")
+	cs := connectInMemory(t, srv, nil)
+	ctx := context.Background()
+
+	// Unconfirmed start with omitted host must surface the configured rule targets, not default-box.
+	res, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "sessions_start",
+		Arguments: map[string]any{"name": "work"},
+	})
+	if err != nil {
+		t.Fatalf("unconfirmed rule start: %v", err)
+	}
+	se := decodeStructuredError(t, res)
+	if se.Code != "needs_answer" || se.Exit != 4 {
+		t.Fatalf("unconfirmed rule start error = %+v, want needs_answer/4", se)
+	}
+	var nad engine.NeedsAnswerData
+	if err := json.Unmarshal(se.Data, &nad); err != nil || nad.Target != "gpu-box, cpu-box" {
+		t.Fatalf("unconfirmed needs_answer data = %+v (err=%v), want Target=\"gpu-box, cpu-box\"", nad, err)
+	}
+
+	// Confirmed start fails over from gpu-box (no_room) to cpu-box and uses agents.DefaultShell().
+	res, err = cs.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "sessions_start",
+		Arguments: map[string]any{"name": "work", "confirm": true},
+	})
+	if err != nil {
+		t.Fatalf("confirmed rule start: %v", err)
+	}
+	raw := mustMarshalStructured(t, res, "session")
+	var started schema.Session
+	if err := json.Unmarshal(raw, &started); err != nil || started.Address != "cpu-box/abcd2345" {
+		t.Fatalf("started session = %+v (err=%v), want cpu-box/abcd2345", started, err)
+	}
+	if len(fcCPU.startedArgs) != 1 || fcCPU.startedArgs[0].Agent != agents.DefaultShell() {
+		t.Fatalf("cpu-box startedArgs = %+v, want Agent=%q", fcCPU.startedArgs, agents.DefaultShell())
+	}
+	dialMu.Lock()
+	gotDialed := slices.Clone(dialed)
+	dialMu.Unlock()
+	if !slices.Equal(gotDialed, []string{"gpu-box", "cpu-box"}) {
+		t.Fatalf("dialed hosts = %v, want [gpu-box cpu-box]", gotDialed)
+	}
+	if len(fcDefault.startedArgs) != 0 {
+		t.Fatalf("default-box unexpectedly started %d sessions", len(fcDefault.startedArgs))
+	}
+
+	// Explicit host="auto" is refused with unsupported through the shared engine path.
+	res, err = cs.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "sessions_start",
+		Arguments: map[string]any{"host": "auto", "confirm": true},
+	})
+	if err != nil {
+		t.Fatalf("auto host start: %v", err)
+	}
+	se = decodeStructuredError(t, res)
+	if se.Code != "unsupported" || se.Kind != "usage" || se.Exit != 2 {
+		t.Fatalf("auto host error = %+v, want unsupported/usage/2", se)
 	}
 }

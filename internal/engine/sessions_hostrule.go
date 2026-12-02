@@ -18,21 +18,49 @@ type CandidateRuleMeta struct {
 	RuleLabel  string // e.g. "github.com/acme/*"
 }
 
-// StartSessionResolved resolves the target host or sandbox.host candidate list
-// (honouring explicit host names, profile and repository rules, and defaults),
-// defaults an omitted agent kind from the agent table, and starts the session
-// with candidate failover.
-func (e *Engine) StartSessionResolved(ctx context.Context, hostArg string, req StartSessionRequest, obs Observer) (*StartSessionResult, error) {
+// ResolvedStartSession holds the target host, failover candidates and resolved
+// defaults produced by ResolveStartSession so adapters can inspect the target
+// for confirmation before starting the session.
+type ResolvedStartSession struct {
+	Request StartSessionRequest
+	Meta    CandidateRuleMeta
+}
+
+// TargetHost returns the primary resolved host name.
+func (r ResolvedStartSession) TargetHost() string {
+	return r.Request.Host.Name
+}
+
+// CandidateNames returns the ordered host names that StartResolvedSession may
+// try during failover.
+func (r ResolvedStartSession) CandidateNames() []string {
+	if len(r.Meta.Candidates) > 0 {
+		names := make([]string, len(r.Meta.Candidates))
+		for i, c := range r.Meta.Candidates {
+			names[i] = c.Name
+		}
+		return names
+	}
+	if r.Request.Host.Name != "" {
+		return []string{r.Request.Host.Name}
+	}
+	return nil
+}
+
+// ResolveStartSession resolves settings, explicit host or sandbox.host
+// candidate rules (refusing unsupported "auto" placement) and the default shell
+// agent without dialling or starting a session.
+func (e *Engine) ResolveStartSession(ctx context.Context, hostArg string, req StartSessionRequest) (ResolvedStartSession, error) {
 	settings, rawSettings, err := e.resolveStartSettings(req)
 	if err != nil {
-		return nil, err
+		return ResolvedStartSession{}, err
 	}
 	resolved, err := e.resolveStartTarget(ctx, hostArg, req, rawSettings)
 	if err != nil {
-		return nil, err
+		return ResolvedStartSession{}, err
 	}
 	if resolved.Auto {
-		return nil, &Error{
+		return ResolvedStartSession{}, &Error{
 			Code:    "unsupported",
 			Kind:    client.KindUsage,
 			Message: "automatic host placement (\"auto\") is not supported here yet",
@@ -51,7 +79,25 @@ func (e *Engine) StartSessionResolved(ctx context.Context, hostArg string, req S
 		Reason:     resolved.Reason,
 		RuleLabel:  resolved.RuleLabel,
 	}
-	return e.StartSessionOnCandidates(ctx, req, meta, nil, obs)
+	return ResolvedStartSession{Request: req, Meta: meta}, nil
+}
+
+// StartResolvedSession starts a session prepared by ResolveStartSession with
+// candidate failover and rule attribution.
+func (e *Engine) StartResolvedSession(ctx context.Context, resolved ResolvedStartSession, obs Observer) (*StartSessionResult, error) {
+	return e.StartSessionOnCandidates(ctx, resolved.Request, resolved.Meta, nil, obs)
+}
+
+// StartSessionResolved resolves the target host or sandbox.host candidate list
+// (honouring explicit host names, profile and repository rules, and defaults),
+// defaults an omitted agent kind from the agent table, and starts the session
+// with candidate failover.
+func (e *Engine) StartSessionResolved(ctx context.Context, hostArg string, req StartSessionRequest, obs Observer) (*StartSessionResult, error) {
+	resolved, err := e.ResolveStartSession(ctx, hostArg, req)
+	if err != nil {
+		return nil, err
+	}
+	return e.StartResolvedSession(ctx, resolved, obs)
 }
 
 func (e *Engine) resolveStartTarget(ctx context.Context, hostArg string, req StartSessionRequest, rawSettings client.Settings) (client.ResolvedHost, error) {

@@ -9,7 +9,6 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -111,49 +110,14 @@ func (s *Server) handleSessionsStart(ctx context.Context, req *sdkmcp.CallToolRe
 		memSet = true
 	}
 
-	resolved, err := s.engine.Store().ResolveHost(client.ResolveHostOptions{Arg: in.Host})
-	if err != nil {
-		return schema.Session{}, err
-	}
-	if resolved.Auto {
-		return schema.Session{}, &engine.Error{
-			Code:    "unsupported",
-			Kind:    client.KindUsage,
-			Message: "sessions_start does not support host \"auto\" yet",
-			Try:     engine.Try{Text: "Pass a saved host name in host, or omit host to use the default host."},
-		}
-	}
-
-	if !in.Confirm {
-		return schema.Session{}, confirmRequiredError(
-			"sessions_start",
-			"explicit confirmation (confirm: true) before starting a session on "+resolved.Host.Name,
-			resolved.Host.Name,
-			"Confirm with the user, then retry sessions_start with confirm: true.",
-			engine.AnswerBool,
-		)
-	}
-
 	agentKind := strings.TrimSpace(in.Agent)
-	agentExplicit := agentKind != ""
-	if agentKind == "" {
-		agentKind = "shell"
-	}
-
-	obs := newMCPObserver(req)
-	obs.notify(ctx, engine.Step{
-		ID:      "session.start",
-		State:   engine.StepRunning,
-		Message: "starting session on " + resolved.Host.Name,
-	})
-	res, err := s.engine.StartSession(ctx, engine.StartSessionRequest{
-		Host:             resolved.Host,
+	startReq := engine.StartSessionRequest{
 		DialInteractive:  false,
 		Interactive:      false,
 		Downgrade:        false,
 		RemoveWaitAttach: false,
 		Agent:            agentKind,
-		AgentExplicit:    agentExplicit,
+		AgentExplicit:    agentKind != "",
 		AgentArgs:        in.AgentArgs,
 		Argv:             in.Argv,
 		Dir:              in.Dir,
@@ -177,7 +141,36 @@ func (s *Server) handleSessionsStart(ctx context.Context, req *sdkmcp.CallToolRe
 			Cols: in.Cols,
 			Rows: in.Rows,
 		},
-	}, obs.observer(ctx))
+	}
+
+	resolved, err := s.engine.ResolveStartSession(ctx, in.Host, startReq)
+	if err != nil {
+		return schema.Session{}, err
+	}
+
+	candidates := resolved.CandidateNames()
+	target := strings.Join(candidates, ", ")
+	targetDesc := resolved.TargetHost()
+	if len(candidates) > 1 {
+		targetDesc += " (failover: " + strings.Join(candidates[1:], ", ") + ")"
+	}
+	if !in.Confirm {
+		return schema.Session{}, confirmRequiredError(
+			"sessions_start",
+			"explicit confirmation (confirm: true) before starting a session on "+targetDesc,
+			target,
+			"Confirm with the user, then retry sessions_start with confirm: true.",
+			engine.AnswerBool,
+		)
+	}
+
+	obs := newMCPObserver(req)
+	obs.notify(ctx, engine.Step{
+		ID:      "session.start",
+		State:   engine.StepRunning,
+		Message: "starting session on " + targetDesc,
+	})
+	res, err := s.engine.StartResolvedSession(ctx, resolved, obs.observer(ctx))
 	if err != nil {
 		return schema.Session{}, err
 	}
