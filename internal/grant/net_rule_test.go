@@ -96,6 +96,30 @@ func TestMatchesAnyNetLockSymmetricHostsAndHTTPScopes(t *testing.T) {
 			allowRaw:  "*.example.com:443",
 			wantMatch: false,
 		},
+		{
+			name:      "wildcard trailing-slash lock blocks narrower subpath allow",
+			lockRaw:   "GET api.github.com/repos/*/settings/",
+			allowRaw:  "GET api.github.com/repos/acme/settings/branches",
+			wantMatch: true,
+		},
+		{
+			name:      "wildcard trailing-slash lock blocks matching directory allow",
+			lockRaw:   "GET api.github.com/repos/*/settings/",
+			allowRaw:  "GET api.github.com/repos/acme/settings/",
+			wantMatch: true,
+		},
+		{
+			name:      "wildcard trailing-slash lock does not overlap parent without slash",
+			lockRaw:   "GET api.github.com/repos/*/settings/",
+			allowRaw:  "GET api.github.com/repos/acme/settings",
+			wantMatch: false,
+		},
+		{
+			name:      "exact path lock without trailing slash does not overlap trailing slash prefix",
+			lockRaw:   "GET api.example.com/v1/items",
+			allowRaw:  "GET api.example.com/v1/items/",
+			wantMatch: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -153,6 +177,21 @@ func TestMatchPathPatternBoundedTimeAndSemantics(t *testing.T) {
 		{"/a/**/b/**/c", "/a/x/y/b/z/d", false},
 		{"/pre-*-suf", "/pre-mid-suf", true},
 		{"/a*a", "/a", false},
+		// Exact and wildcard patterns without trailing slash must not match a trailing slash.
+		{"/v1/items", "/v1/items", true},
+		{"/v1/items", "/v1/items/", false},
+		{"/repos/*/issues", "/repos/foo/issues/", false},
+		{"/v1/*", "/v1/", false},
+		{"/v1/*", "/v1/items/", false},
+		{"/a/**/b", "/a/b/", false},
+		// Wildcard patterns with trailing slash keep prefix semantics.
+		{"/repos/*/issues/", "/repos/acme/issues/", true},
+		{"/repos/*/issues/", "/repos/acme/issues/123", true},
+		{"/repos/*/issues/", "/repos/acme/issues/123/comments", true},
+		{"/repos/*/issues/", "/repos/acme/issues", false},
+		{"/a/**/b/", "/a/x/b/c", true},
+		{"/a/**/b/", "/a/x/b/", true},
+		{"/a/**/b/", "/a/x/b", false},
 	}
 	for _, tc := range checks {
 		if got := MatchPathPattern(tc.pat, tc.path); got != tc.want {

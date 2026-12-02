@@ -49,35 +49,85 @@ func hasControlChar(s string) bool {
 
 // MatchPathPattern matches canonPath against pattern in O(len(pattern)*len(path))
 // time without backtracking blowups:
-//   - exact path ("/v1/items")
-//   - trailing slash prefix ("/v1/" matches "/v1/" and "/v1/a/b")
-//   - single-segment glob "*" ("/repos/*/issues")
+//   - exact path ("/v1/items" matches "/v1/items" only, never "/v1/items/")
+//   - trailing slash prefix ("/v1/" matches "/v1/" and "/v1/a/b", and
+//     "/repos/*/issues/" matches "/repos/foo/issues/" and "/repos/foo/issues/1")
+//   - single-segment glob "*" ("/repos/*/issues" matches "/repos/foo/issues",
+//     never "/repos/foo/issues/")
 //   - multi-segment glob "**" ("/v1/**" matches "/v1", "/v1/" and "/v1/a/b")
 func MatchPathPattern(pattern, canonPath string) bool {
 	if pattern == "" || pattern == "/**" {
 		return true
 	}
-	if strings.HasSuffix(pattern, "/") && !strings.Contains(pattern, "*") {
-		return strings.HasPrefix(canonPath, pattern)
+	if !strings.HasPrefix(canonPath, "/") {
+		return false
 	}
-	return matchPathSegments(splitPathSegs(pattern), splitPathSegs(canonPath))
+	if !strings.Contains(pattern, "*") {
+		if strings.HasSuffix(pattern, "/") {
+			return strings.HasPrefix(canonPath, pattern)
+		}
+		return canonPath == pattern
+	}
+	return matchPathTokens(compilePathPattern(pattern), splitPathSegs(canonPath))
 }
 
+type pathTokenKind uint8
+
+const (
+	tokLiteral  pathTokenKind = iota
+	tokWild                   // single non-empty segment containing '*'
+	tokAnyOne                 // any single segment including trailing-slash ""
+	tokGlobStar               // zero or more segments ("**")
+)
+
+type pathToken struct {
+	kind pathTokenKind
+	text string
+}
+
+// splitPathSegs splits a canonical path starting with "/" into segments while
+// preserving a trailing slash as a final empty segment (so "/v1/items" and
+// "/v1/items/" remain distinct).
 func splitPathSegs(p string) []string {
-	trimmed := strings.Trim(p, "/")
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "/")
+	return strings.Split(strings.TrimPrefix(p, "/"), "/")
 }
 
-func matchPathSegments(pat, pathSegs []string) bool {
+func compilePathPattern(pat string) []pathToken {
+	if pat == "" || pat == "/**" || pat == "/" {
+		return []pathToken{{kind: tokGlobStar}}
+	}
+	trailingSlash := strings.HasSuffix(pat, "/")
+	body := strings.TrimPrefix(pat, "/")
+	if trailingSlash {
+		body = strings.TrimSuffix(body, "/")
+	}
+	rawSegs := strings.Split(body, "/")
+	tokens := make([]pathToken, 0, len(rawSegs)+2)
+	for _, seg := range rawSegs {
+		switch {
+		case seg == "**":
+			tokens = append(tokens, pathToken{kind: tokGlobStar})
+		case strings.Contains(seg, "*"):
+			tokens = append(tokens, pathToken{kind: tokWild, text: seg})
+		default:
+			tokens = append(tokens, pathToken{kind: tokLiteral, text: seg})
+		}
+	}
+	if trailingSlash {
+		// A trailing slash matches the directory itself ("/" -> final "") or
+		// any deeper subpath: at least one segment followed by any suffix.
+		tokens = append(tokens, pathToken{kind: tokAnyOne}, pathToken{kind: tokGlobStar})
+	}
+	return tokens
+}
+
+func matchPathTokens(pat []pathToken, pathSegs []string) bool {
 	dp := make([]bool, len(pathSegs)+1)
 	dp[0] = true
 	for i := 0; i < len(pat); i++ {
-		p := pat[i]
-		if p == "**" {
-			for i+1 < len(pat) && pat[i+1] == "**" {
+		tok := pat[i]
+		if tok.kind == tokGlobStar {
+			for i+1 < len(pat) && pat[i+1].kind == tokGlobStar {
 				i++
 			}
 			matched := false
@@ -91,7 +141,21 @@ func matchPathSegments(pat, pathSegs []string) bool {
 			continue
 		}
 		for j := len(pathSegs); j >= 1; j-- {
-			dp[j] = dp[j-1] && matchSegWildcard(p, pathSegs[j-1])
+			if !dp[j-1] {
+				dp[j] = false
+				continue
+			}
+			seg := pathSegs[j-1]
+			switch tok.kind {
+			case tokAnyOne:
+				dp[j] = true
+			case tokLiteral:
+				dp[j] = seg == tok.text
+			case tokWild:
+				dp[j] = seg != "" && matchSegWildcard(tok.text, seg)
+			default:
+				dp[j] = false
+			}
 		}
 		dp[0] = false
 	}
@@ -102,15 +166,9 @@ func pathPatternsOverlap(a, b string) bool {
 	if a == "" || b == "" || a == "/**" || b == "/**" || a == b {
 		return true
 	}
-	if MatchPathPattern(a, b) || MatchPathPattern(b, a) {
-		return true
-	}
-	if !strings.Contains(a, "*") && !strings.Contains(b, "*") {
-		return false
-	}
-	sa := patternSegsForOverlap(a)
-	sb := patternSegsForOverlap(b)
-	m, n := len(sa), len(sb)
+	ta := compilePathPattern(a)
+	tb := compilePathPattern(b)
+	m, n := len(ta), len(tb)
 	dp := make([][]bool, m+1)
 	for i := range dp {
 		dp[i] = make([]bool, n+1)
@@ -119,38 +177,43 @@ func pathPatternsOverlap(a, b string) bool {
 	for i := 0; i <= m; i++ {
 		for j := 0; j <= n; j++ {
 			if dp[i][j] {
-				stepOverlapDP(dp, sa, sb, i, j)
+				stepOverlapDP(dp, ta, tb, i, j)
 			}
 		}
 	}
 	return dp[m][n]
 }
 
-func stepOverlapDP(dp [][]bool, sa, sb []string, i, j int) {
-	m, n := len(sa), len(sb)
-	if i < m && sa[i] == "**" {
+func stepOverlapDP(dp [][]bool, ta, tb []pathToken, i, j int) {
+	m, n := len(ta), len(tb)
+	if i < m && ta[i].kind == tokGlobStar {
 		dp[i+1][j] = true
 		if j < n {
 			dp[i][j+1] = true
 		}
 	}
-	if j < n && sb[j] == "**" {
+	if j < n && tb[j].kind == tokGlobStar {
 		dp[i][j+1] = true
 		if i < m {
 			dp[i+1][j] = true
 		}
 	}
-	if i < m && j < n && sa[i] != "**" && sb[j] != "**" && segWildcardsOverlap(sa[i], sb[j]) {
+	if i < m && j < n && ta[i].kind != tokGlobStar && tb[j].kind != tokGlobStar && tokensOverlap(ta[i], tb[j]) {
 		dp[i+1][j+1] = true
 	}
 }
 
-func patternSegsForOverlap(pat string) []string {
-	segs := splitPathSegs(pat)
-	if strings.HasSuffix(pat, "/") && !strings.Contains(pat, "*") {
-		return append(segs, "**")
+func tokensOverlap(a, b pathToken) bool {
+	if a.kind == tokAnyOne || b.kind == tokAnyOne {
+		return true
 	}
-	return segs
+	if a.kind == tokLiteral && b.kind == tokLiteral {
+		return a.text == b.text
+	}
+	if (a.kind == tokLiteral && a.text == "") || (b.kind == tokLiteral && b.text == "") {
+		return false
+	}
+	return segWildcardsOverlap(a.text, b.text)
 }
 
 func segWildcardsOverlap(a, b string) bool {
