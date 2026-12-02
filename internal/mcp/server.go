@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -89,11 +90,17 @@ func (s *Server) Tools() []ToolMeta {
 
 // Serve serves MCP over newline-delimited JSON-RPC on in and out until in
 // reaches EOF or ctx is cancelled. Nothing listens on a port or Unix socket.
-// Closeable non-stdio streams are closed when ctx is cancelled or the session
-// ends so blocked reads and writes do not leak goroutines or hang shutdown.
+// Pipe and socket process stdio streams are promoted to non-blocking pollable
+// duplicates on Unix so cancellation interrupts blocked reads and writes and
+// joins the active reader without closing fd 0 or fd 1.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	reader := &interruptibleReadCloser{r: in}
-	writer := &jsonSafeWriteCloser{w: out}
+	reader := newInterruptibleReader(in)
+	writer := newJSONSafeWriter(out)
+	defer func() {
+		_ = reader.Close()
+		_ = writer.Close()
+		reader.waitRead()
+	}()
 	stopInterrupt := context.AfterFunc(ctx, func() {
 		_ = reader.Close()
 		_ = writer.Close()
@@ -106,6 +113,9 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		MaxLineLength: MaxLineBytes,
 	}
 	err := s.mcpServer.Run(ctx, transport)
+	_ = reader.Close()
+	_ = writer.Close()
+	reader.waitRead()
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return nil
 	}
@@ -188,30 +198,135 @@ func isProcessStdio(c io.Closer) bool {
 	return f == os.Stdin || f == os.Stdout || f == os.Stderr
 }
 
+type readDeadliner interface {
+	SetReadDeadline(time.Time) error
+}
+
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
 type interruptibleReadCloser struct {
-	r         io.Reader
+	r             io.Reader
+	origCloser    io.Closer
+	ownsDup       bool
+	interruptible bool
+
+	mu       sync.Mutex
+	closed   bool
+	reading  bool
+	readDone chan struct{}
+
 	closeOnce sync.Once
 	closeErr  error
 }
 
+func newInterruptibleReader(in io.Reader) *interruptibleReadCloser {
+	use := in
+	var origCloser io.Closer
+	ownsDup := false
+	if f, ok := in.(*os.File); ok {
+		pf, dup := prepareStdioFile(f, true)
+		use = pf
+		ownsDup = dup
+		if dup && !isProcessStdio(f) {
+			origCloser = f
+		}
+	}
+	interruptible := ownsDup
+	if !interruptible {
+		if c, ok := use.(io.Closer); ok && !isProcessStdio(c) {
+			interruptible = true
+		} else if rd, ok := use.(readDeadliner); ok && rd.SetReadDeadline(time.Time{}) == nil {
+			interruptible = true
+		}
+	}
+	return &interruptibleReadCloser{
+		r:             use,
+		origCloser:    origCloser,
+		ownsDup:       ownsDup,
+		interruptible: interruptible,
+	}
+}
+
 func (r *interruptibleReadCloser) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return 0, io.EOF
+	}
+	done := make(chan struct{})
+	r.reading = true
+	r.readDone = done
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.reading = false
+		close(done)
+		r.mu.Unlock()
+	}()
 	return r.r.Read(p) //nolint:wrapcheck // transparent io.Reader wrapper must preserve io.EOF and underlying read errors
 }
 
 func (r *interruptibleReadCloser) Close() error {
 	r.closeOnce.Do(func() {
-		if c, ok := r.r.(io.Closer); ok && !isProcessStdio(c) {
+		r.mu.Lock()
+		r.closed = true
+		r.mu.Unlock()
+		if rd, ok := r.r.(readDeadliner); ok {
+			_ = rd.SetReadDeadline(time.Now())
+		}
+		if c, ok := r.r.(io.Closer); ok && (r.ownsDup || !isProcessStdio(c)) {
 			r.closeErr = c.Close()
+		}
+		if r.origCloser != nil {
+			if err := r.origCloser.Close(); err != nil && r.closeErr == nil {
+				r.closeErr = err
+			}
 		}
 	})
 	return r.closeErr
 }
 
+func (r *interruptibleReadCloser) waitRead() {
+	if !r.interruptible {
+		return
+	}
+	r.mu.Lock()
+	done := r.readDone
+	reading := r.reading
+	r.mu.Unlock()
+	if reading && done != nil {
+		<-done
+	}
+}
+
 type jsonSafeWriteCloser struct {
-	mu        sync.Mutex
-	w         io.Writer
-	closeOnce sync.Once
-	closeErr  error
+	mu         sync.Mutex
+	w          io.Writer
+	origCloser io.Closer
+	ownsDup    bool
+	closeOnce  sync.Once
+	closeErr   error
+}
+
+func newJSONSafeWriter(out io.Writer) *jsonSafeWriteCloser {
+	use := out
+	var origCloser io.Closer
+	ownsDup := false
+	if f, ok := out.(*os.File); ok {
+		pf, dup := prepareStdioFile(f, false)
+		use = pf
+		ownsDup = dup
+		if dup && !isProcessStdio(f) {
+			origCloser = f
+		}
+	}
+	return &jsonSafeWriteCloser{
+		w:          use,
+		origCloser: origCloser,
+		ownsDup:    ownsDup,
+	}
 }
 
 func (w *jsonSafeWriteCloser) Write(p []byte) (int, error) {
@@ -227,8 +342,16 @@ func (w *jsonSafeWriteCloser) Write(p []byte) (int, error) {
 
 func (w *jsonSafeWriteCloser) Close() error {
 	w.closeOnce.Do(func() {
-		if c, ok := w.w.(io.Closer); ok && !isProcessStdio(c) {
+		if wd, ok := w.w.(writeDeadliner); ok {
+			_ = wd.SetWriteDeadline(time.Now())
+		}
+		if c, ok := w.w.(io.Closer); ok && (w.ownsDup || !isProcessStdio(c)) {
 			w.closeErr = c.Close()
+		}
+		if w.origCloser != nil {
+			if err := w.origCloser.Close(); err != nil && w.closeErr == nil {
+				w.closeErr = err
+			}
 		}
 	})
 	return w.closeErr
