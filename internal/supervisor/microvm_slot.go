@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -24,6 +26,8 @@ type slotMicroVMSandbox struct {
 	hostName       string
 	vmmPath        string
 	kernelPath     string
+	vmmVerify      *supply.VerifiedSpec
+	kernelVerify   *supply.VerifiedSpec
 	tools          microvm.DiskVerity
 	rootfs         *microvm.DiskVerity
 	agentsPath     string
@@ -50,6 +54,7 @@ func newSlotMicroVMSandbox(
 	id, driver string,
 	m *host.Manifest,
 	vmmPath, kernelPath string,
+	vmmVerify, kernelVerify *supply.VerifiedSpec,
 	tools microvm.DiskVerity,
 	rootfs *microvm.DiskVerity,
 	agentsPath string,
@@ -57,17 +62,19 @@ func newSlotMicroVMSandbox(
 	memBytes, diskBytes int64,
 ) *slotMicroVMSandbox {
 	sb := &slotMicroVMSandbox{
-		id:         id,
-		driver:     driver,
-		vmmPath:    vmmPath,
-		kernelPath: kernelPath,
-		tools:      tools,
-		rootfs:     rootfs,
-		agentsPath: agentsPath,
-		cpus:       cpus,
-		memBytes:   memBytes,
-		diskBytes:  diskBytes,
-		done:       make(chan struct{}),
+		id:           id,
+		driver:       driver,
+		vmmPath:      vmmPath,
+		kernelPath:   kernelPath,
+		vmmVerify:    vmmVerify,
+		kernelVerify: kernelVerify,
+		tools:        tools,
+		rootfs:       rootfs,
+		agentsPath:   agentsPath,
+		cpus:         cpus,
+		memBytes:     memBytes,
+		diskBytes:    diskBytes,
+		done:         make(chan struct{}),
 	}
 	if m != nil {
 		sb.hostName = m.HostName
@@ -77,6 +84,11 @@ func newSlotMicroVMSandbox(
 			sb.docker = m.Wall.Docker
 			sb.guestHome = m.Wall.GuestHome
 			sb.workspaceGuest = m.Wall.WorkspaceGuest
+		}
+		vmmSpec, kernSpec := buildMicroVMVerifySpecs(driver, vmmVerify, kernelVerify, m)
+		sb.vmmVerify = vmmSpec
+		if driver != nitro.DriverName {
+			sb.kernelVerify = kernSpec
 		}
 	}
 	return sb
@@ -116,36 +128,55 @@ func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
 		return nil, fmt.Errorf("slot microvm %s requires a pinned agents disk. Try: prepare the host runtime and retry", s.id)
 	}
 
-	storeOne := func(label, p string) (string, error) {
+	hashOne := func(label, p string, verify *supply.VerifiedSpec) (string, error) {
+		if verify != nil {
+			vf, err := supply.OpenVerified(p, *verify)
+			if err != nil {
+				return "", fmt.Errorf("verify %s for slot store: %w", label, err)
+			}
+			_ = vf.Close()
+			return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(verify.SHA256), "sha256:")), nil
+		}
 		sha, _, err := host.FileSHA256(p)
 		if err != nil {
 			return "", fmt.Errorf("hash %s for slot store: %w", label, err)
 		}
-		if err := host.LauncherStore(ctx, p, sha); err != nil {
-			return "", fmt.Errorf("store %s in slot store: %w", label, err)
-		}
 		return sha, nil
 	}
 
-	vmmSHA, err := storeOne("vmm", s.vmmPath)
+	vmmSHA, err := hashOne("vmm", s.vmmPath, s.vmmVerify)
 	if err != nil {
 		return nil, err
 	}
-	kernelSHA, err := storeOne("kernel", s.kernelPath)
+	kernelSHA, err := hashOne("kernel", s.kernelPath, s.kernelVerify)
 	if err != nil {
 		return nil, err
 	}
-	toolsSHA, err := storeOne("tools", s.tools.Path)
+	toolsSHA, err := hashOne("tools", s.tools.Path, nil)
 	if err != nil {
 		return nil, err
 	}
-	imageSHA, err := storeOne("image", s.rootfs.Path)
+	imageSHA, err := hashOne("image", s.rootfs.Path, nil)
 	if err != nil {
 		return nil, err
 	}
-	agentsSHA, err := storeOne("agents", s.agentsPath)
+	agentsSHA, err := hashOne("agents", s.agentsPath, nil)
 	if err != nil {
 		return nil, err
+	}
+
+	for _, item := range []struct {
+		label, path, sha string
+	}{
+		{"vmm", s.vmmPath, vmmSHA},
+		{"kernel", s.kernelPath, kernelSHA},
+		{"tools", s.tools.Path, toolsSHA},
+		{"image", s.rootfs.Path, imageSHA},
+		{"agents", s.agentsPath, agentsSHA},
+	} {
+		if err := host.LauncherStore(ctx, item.path, item.sha); err != nil {
+			return nil, fmt.Errorf("store %s in slot store: %w", item.label, err)
+		}
 	}
 
 	memMiB := s.memBytes >> 20
@@ -303,18 +334,18 @@ func newMicroVMSlotSandboxFromManifest(ctx context.Context, id, exe, driver, lab
 		if err != nil {
 			return nil, err
 		}
-		return newSlotMicroVMSandbox(id, driver, m, bundle.VMM, nitro.DefaultGuestEFIPath(), bundle.Tools, rootfs, agentsPath, cpus, mem, diskMax), nil
+		return newSlotMicroVMSandbox(id, driver, m, bundle.VMM, nitro.DefaultGuestEFIPath(), bundle.VMMVerify, nil, bundle.Tools, rootfs, agentsPath, cpus, mem, diskMax), nil
 	case firecracker.DriverName:
 		bundle, err := firecracker.ResolveRuntimeBundleForHelper(ctx, label, exe)
 		if err != nil {
 			return nil, err
 		}
-		return newSlotMicroVMSandbox(id, driver, m, bundle.VMM, bundle.Kernel, bundle.Tools, rootfs, agentsPath, cpus, mem, diskMax), nil
+		return newSlotMicroVMSandbox(id, driver, m, bundle.VMM, bundle.Kernel, bundle.VMMVerify, bundle.KernelVerify, bundle.Tools, rootfs, agentsPath, cpus, mem, diskMax), nil
 	default:
 		bundle, err := chv.ResolveRuntimeBundleForHelper(ctx, label, exe)
 		if err != nil {
 			return nil, err
 		}
-		return newSlotMicroVMSandbox(id, chv.DriverName, m, bundle.VMM, bundle.Kernel, bundle.Tools, rootfs, agentsPath, cpus, mem, diskMax), nil
+		return newSlotMicroVMSandbox(id, chv.DriverName, m, bundle.VMM, bundle.Kernel, bundle.VMMVerify, bundle.KernelVerify, bundle.Tools, rootfs, agentsPath, cpus, mem, diskMax), nil
 	}
 }

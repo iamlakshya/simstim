@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -136,6 +138,8 @@ func TestSlotMicroVMSandboxForwardsBootSettingsAndDoesNotMutateManifest(t *testi
 		manifest,
 		vmmPath,
 		kernelPath,
+		nil,
+		nil,
 		microvm.DiskVerity{Path: toolsPath, RootHash: strings.Repeat("a", 64), DataBlocks: 10},
 		&microvm.DiskVerity{Path: rootfsPath, RootHash: strings.Repeat("b", 64), DataBlocks: 20},
 		agentsPath,
@@ -301,5 +305,143 @@ func TestSlotMicroVMStopFailedKillFinishesWhenPIDDead(t *testing.T) {
 		// watchExit may have observed deadPID first and closed done with Exit{},
 		// which is also valid once the process is gone.
 		t.Logf("exit observed by watchExit first: %+v", ex)
+	}
+}
+
+func TestSlotMicroVMVerifiesVMMAndKernelSpecsAndRuntimePins(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("supply.OpenVerified is Linux-only")
+	}
+	home := testhome.TempDir(t, "slot-verify")
+	t.Setenv("HOME", home)
+	vmsDir := filepath.Join(home, "vms")
+	if err := os.MkdirAll(vmsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stopVsock := startFakeVsockServer(t, vmsDir)
+	defer stopVsock()
+
+	writeFile := func(name string, body []byte) (string, string, int64) {
+		p := filepath.Join(home, name)
+		if err := os.WriteFile(p, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sha, sz, err := host.FileSHA256(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p, sha, sz
+	}
+	vmmPath, vmmSHA, vmmSize := writeFile("cloud-hypervisor", []byte("good-vmm-binary"))
+	kernPath, kernSHA, kernSize := writeFile("vmlinux", []byte("good-kernel-image"))
+	toolsPath, _, _ := writeFile("tools.img", []byte("tools"))
+	rootfsPath, _, _ := writeFile("rootfs.img", []byte("rootfs"))
+	agentsPath, _, _ := writeFile("agents.img", []byte("agents"))
+
+	var mu sync.Mutex
+	var launcherCalls int
+	var gotStart host.LauncherStartReq
+	restore := host.SetSeparateAccountsForTest(true, func(_ context.Context, reqLine []byte, _ io.Reader) (host.LauncherResp, error) {
+		mu.Lock()
+		launcherCalls++
+		mu.Unlock()
+		var hdr struct {
+			Op string `json:"op"`
+		}
+		if err := json.Unmarshal(reqLine, &hdr); err != nil {
+			return host.LauncherResp{}, err
+		}
+		switch hdr.Op {
+		case "store", "kill":
+			return host.LauncherResp{OK: true}, nil
+		case "start":
+			var sr host.LauncherStartReq
+			if err := json.Unmarshal(reqLine, &sr); err != nil {
+				return host.LauncherResp{}, err
+			}
+			mu.Lock()
+			gotStart = sr
+			mu.Unlock()
+			return host.LauncherResp{OK: true, Slot: "slot01", PID: os.Getpid(), VMsDir: vmsDir}, nil
+		default:
+			return host.LauncherResp{}, errors.New("unexpected op " + hdr.Op)
+		}
+	})
+	defer restore()
+
+	// 1. Bundle VMMVerify mismatch must fail with DigestMismatchError before any launcher call.
+	badVMM := &supply.VerifiedSpec{Name: "VMM", SHA256: strings.Repeat("0", 64), Size: vmmSize}
+	goodKern := &supply.VerifiedSpec{Name: "guest kernel", SHA256: kernSHA, Size: kernSize}
+	sbBadVMM := newSlotMicroVMSandbox(
+		"abcd1111", chv.DriverName, &host.Manifest{ID: "abcd1111", HostName: "devbox", Wall: &host.WallRecord{Driver: chv.DriverName}},
+		vmmPath, kernPath, badVMM, goodKern,
+		microvm.DiskVerity{Path: toolsPath}, &microvm.DiskVerity{Path: rootfsPath}, agentsPath,
+		2, 1<<30, 10<<30,
+	)
+	if _, err := sbBadVMM.Start(context.Background()); err == nil || !supply.IsDigestMismatch(err) {
+		t.Fatalf("tampered VMM Start err = %v, want DigestMismatchError", err)
+	}
+	if launcherCalls != 0 {
+		t.Fatalf("launcherCalls = %d after VMM mismatch, want 0", launcherCalls)
+	}
+
+	// 2. Manifest RuntimeAssets pin overrides bundle specs and rejects a tampered kernel.
+	manifestBadKern := &host.Manifest{
+		ID:       "abcd2222",
+		HostName: "devbox",
+		Wall: &host.WallRecord{
+			Driver: chv.DriverName,
+			RuntimeAssets: []api.RuntimeAsset{
+				{Kind: "vmm", Name: "cloud-hypervisor", Arch: runtime.GOARCH, SHA256: vmmSHA, Size: vmmSize},
+				{Kind: "kernel", Name: "vmlinux", Arch: runtime.GOARCH, SHA256: strings.Repeat("f", 64), Size: kernSize},
+			},
+		},
+	}
+	sbBadKern := newSlotMicroVMSandbox(
+		"abcd2222", chv.DriverName, manifestBadKern,
+		vmmPath, kernPath, nil, nil,
+		microvm.DiskVerity{Path: toolsPath}, &microvm.DiskVerity{Path: rootfsPath}, agentsPath,
+		2, 1<<30, 10<<30,
+	)
+	if _, err := sbBadKern.Start(context.Background()); err == nil || !supply.IsDigestMismatch(err) {
+		t.Fatalf("tampered kernel pin Start err = %v, want DigestMismatchError", err)
+	}
+	if launcherCalls != 0 {
+		t.Fatalf("launcherCalls = %d after kernel pin mismatch, want 0", launcherCalls)
+	}
+
+	// 3. Matching manifest RuntimeAssets pins pass verification and forward pinned digests.
+	manifestGood := &host.Manifest{
+		ID:       "abcd3333",
+		HostName: "devbox",
+		Wall: &host.WallRecord{
+			Driver: chv.DriverName,
+			RuntimeAssets: []api.RuntimeAsset{
+				{Kind: "vmm", Name: "cloud-hypervisor", Arch: runtime.GOARCH, SHA256: vmmSHA, Size: vmmSize},
+				{Kind: "kernel", Name: "vmlinux", Arch: runtime.GOARCH, SHA256: kernSHA, Size: kernSize},
+			},
+		},
+	}
+	sbGood := newSlotMicroVMSandbox(
+		"abcd3333", chv.DriverName, manifestGood,
+		vmmPath, kernPath, badVMM, nil, // manifest pin overrides stale bundle spec
+		microvm.DiskVerity{Path: toolsPath}, &microvm.DiskVerity{Path: rootfsPath}, agentsPath,
+		2, 1<<30, 10<<30,
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := sbGood.Start(ctx)
+	if err != nil {
+		t.Fatalf("verified Start failed: %v", err)
+	}
+	defer func() {
+		_ = conn.Close()
+		_ = sbGood.Kill()
+	}()
+	mu.Lock()
+	sr := gotStart
+	mu.Unlock()
+	if sr.VMM != vmmSHA || sr.Kernel != kernSHA {
+		t.Fatalf("LauncherStartReq digests = (%s, %s), want (%s, %s)", sr.VMM, sr.Kernel, vmmSHA, kernSHA)
 	}
 }

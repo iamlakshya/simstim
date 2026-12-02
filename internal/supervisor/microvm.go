@@ -390,7 +390,7 @@ func applyStartRequestRuntimePins(
 ) (vmm, kernel *supply.VerifiedSpec) {
 	vmm, kernel = vmmVerify, kernelVerify
 	vmmPrefix := "cloud-hypervisor"
-	if driver == firecracker.DriverName {
+	if driver == firecracker.DriverName || driver == nitro.DriverName {
 		vmmPrefix = firecracker.DriverName
 	}
 	for _, it := range assets {
