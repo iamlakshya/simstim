@@ -65,6 +65,197 @@ alphabet = "abcdef"
 	}
 }
 
+func TestParseTOMLValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		toml string
+		want string
+	}{
+		{
+			name: "empty decoys list",
+			toml: ``,
+			want: "contains no decoys",
+		},
+		{
+			name: "missing required fields",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+template = "{k}"
+
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`,
+			want: "missing required fields",
+		},
+		{
+			name: "duplicate decoy name",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+
+[[decoys]]
+name = "a"
+path = ".git-credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`,
+			want: "duplicate decoy name",
+		},
+		{
+			name: "duplicate decoy path",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+
+[[decoys]]
+name = "b"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`,
+			want: "duplicate decoy path",
+		},
+		{
+			name: "invalid value spec",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 0
+alphabet = "abcdef"
+`,
+			want: "invalid value spec",
+		},
+		{
+			name: "duplicate value key",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`,
+			want: "duplicate value key",
+		},
+		{
+			name: "unknown checksum",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 12
+alphabet = "abcdef"
+checksum = "bogus-crc"
+`,
+			want: "unknown checksum",
+		},
+		{
+			name: "github crc32 length too short",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "{k}"
+[[decoys.values]]
+key = "k"
+length = 6
+alphabet = "abcdef"
+checksum = "github-crc32-base62"
+`,
+			want: "length must exceed 6",
+		},
+		{
+			name: "missing template placeholder",
+			toml: `
+[[decoys]]
+name = "a"
+path = ".aws/credentials"
+source = "https://example.com"
+template = "static text"
+[[decoys.values]]
+key = "k"
+length = 8
+alphabet = "abcdef"
+`,
+			want: "missing placeholder",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseTOML([]byte(tc.toml))
+			if err == nil {
+				t.Fatalf("parseTOML(%s) = nil, want error containing %q", tc.name, tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parseTOML(%s) error = %q, want substring %q", tc.name, err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+func TestPaths(t *testing.T) {
+	specs, err := Specs()
+	if err != nil {
+		t.Fatalf("Specs(): %v", err)
+	}
+	paths, err := Paths()
+	if err != nil {
+		t.Fatalf("Paths(): %v", err)
+	}
+	if len(paths) != len(specs) {
+		t.Fatalf("len(Paths()) = %d, want %d", len(paths), len(specs))
+	}
+	for i, p := range paths {
+		if p != specs[i].Path {
+			t.Errorf("Paths()[%d] = %q, want %q", i, p, specs[i].Path)
+		}
+	}
+}
+
 func TestGenerateFormatAndFreshness(t *testing.T) {
 	awsKeyRe := regexp.MustCompile(`^AKIA[A-Z2-7]{16}$`)
 	awsSecretRe := regexp.MustCompile(`^[A-Za-z0-9/+]{40}$`)

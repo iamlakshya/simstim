@@ -12,7 +12,6 @@ import (
 	"math/big"
 	"path"
 	"strings"
-	"sync"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
 )
@@ -59,27 +58,10 @@ type decoysFile struct {
 	Decoys []Spec `toml:"decoys"`
 }
 
-var (
-	decoysOnce   sync.Once
-	parsedDecoys []Spec
-	errDecoys    error
-)
-
-// Specs returns a defensive copy of the embedded decoy table from decoys.toml.
+// Specs parses and returns a fresh copy of the embedded decoy table from
+// decoys.toml.
 func Specs() ([]Spec, error) {
-	decoysOnce.Do(func() {
-		parsedDecoys, errDecoys = parseTOML(decoysTOML)
-	})
-	if errDecoys != nil {
-		return nil, errDecoys
-	}
-	out := make([]Spec, len(parsedDecoys))
-	for i, d := range parsedDecoys {
-		d.Hosts = append([]string(nil), d.Hosts...)
-		d.Values = append([]ValueSpec(nil), d.Values...)
-		out[i] = d
-	}
-	return out, nil
+	return parseTOML(decoysTOML)
 }
 
 // Paths returns every relative path under guest $HOME listed in decoys.toml.
@@ -242,9 +224,23 @@ func validateSpecs(list []Spec) error {
 		}
 		seenPath[clean] = true
 		d.Path = clean
+		seenKey := make(map[string]bool, len(d.Values))
 		for _, vs := range d.Values {
 			if vs.Key == "" || vs.Length <= 0 || vs.Alphabet == "" {
 				return fmt.Errorf("decoys: decoys.toml %q has invalid value spec %q", d.Name, vs.Key)
+			}
+			if seenKey[vs.Key] {
+				return fmt.Errorf("decoys: decoys.toml %q has duplicate value key %q", d.Name, vs.Key)
+			}
+			seenKey[vs.Key] = true
+			switch vs.Checksum {
+			case "":
+			case ChecksumGitHubCRC32:
+				if vs.Length <= 6 {
+					return fmt.Errorf("decoys: decoys.toml %q value %q: %s length must exceed 6", d.Name, vs.Key, ChecksumGitHubCRC32)
+				}
+			default:
+				return fmt.Errorf("decoys: decoys.toml %q value %q: unknown checksum %q", d.Name, vs.Key, vs.Checksum)
 			}
 			if !strings.Contains(d.Template, "{"+vs.Key+"}") {
 				return fmt.Errorf("decoys: decoys.toml %q template missing placeholder {%s}", d.Name, vs.Key)
