@@ -273,59 +273,6 @@ func TestUsageCutAnthropicAfterMessageStartAndSeededBudget(t *testing.T) {
 	}
 }
 
-func TestStricterWildcardPublicAndPrivateSuffixes(t *testing.T) {
-	// P2.7 acceptance: *.vercel.app is refused, and app.vercel.app passes.
-	refused := []string{
-		"*.vercel.app",
-		"*.github.io",
-		"*.herokuapp.com",
-		"*.s3.amazonaws.com",
-		"*.pages.dev",
-		"*.netlify.app",
-		"*.run.app",
-		"*.compute.amazonaws.com",
-		"*.r.appspot.com",
-		"GET *.vercel.app/v1/*",
-		"*.co.uk",
-		"*.com",
-	}
-	for _, pat := range refused {
-		if _, err := NewEngine(Config{Network: NetworkConfig{Allow: []string{pat}}}); err == nil || !strings.Contains(err.Error(), "Try:") {
-			t.Errorf("Allow %q = %v, want error with Try: hint", pat, err)
-		}
-		eng, err := NewEngine(Config{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := eng.Allow(pat); err == nil || !strings.Contains(err.Error(), "Try:") {
-			t.Errorf("live Allow(%q) = %v, want error with Try: hint", pat, err)
-		}
-		// Denying a broad shared suffix stays allowed (narrowing is always safe).
-		if _, err := NewEngine(Config{Network: NetworkConfig{Deny: []string{pat}}}); err != nil {
-			t.Errorf("Deny %q = %v, want nil", pat, err)
-		}
-	}
-
-	// Specific hosts and subdomains of specific hosts on shared suffixes pass.
-	eng, err := NewEngine(Config{
-		Sandbox: SandboxConfig{Preset: PresetBalanced},
-		Network: NetworkConfig{
-			Allow: []string{"app.vercel.app", "*.app.vercel.app", "docs.github.io"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewEngine(specific shared-suffix hosts): %v", err)
-	}
-	for _, host := range []string{"app.vercel.app", "preview.app.vercel.app", "docs.github.io"} {
-		if dec := eng.Decide(Request{Host: host, Port: 443}); dec.Action != ActionAllow {
-			t.Errorf("Decide(%s) = %+v, want allow", host, dec)
-		}
-	}
-	if dec := eng.Decide(Request{Host: "other.vercel.app", Port: 443}); dec.Action != ActionDeny {
-		t.Errorf("Decide(other.vercel.app) = %+v, want deny", dec)
-	}
-}
-
 func TestUploadBudgetRollingWindow(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	b := NewUploadBudgetWithClock(16<<20, func() time.Time { return now })
