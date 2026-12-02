@@ -248,3 +248,73 @@ func TestPortGrantConcurrentLeasesKeepSocketOpenUntilLastRevokes(t *testing.T) {
 		t.Fatalf("socket still exists after last lease revoked: %v", err)
 	}
 }
+
+type stallWriteConn struct {
+	net.Conn
+	stall   chan struct{}
+	unblock chan struct{}
+}
+
+func (c *stallWriteConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.stall:
+		<-c.unblock
+	default:
+	}
+	return c.Conn.Write(p)
+}
+
+func TestPortGrantCloseAllBoundsWedgedStreams(t *testing.T) {
+	s := setupPortGrantSupervisor(t)
+
+	rawSup, guestConn := net.Pipe()
+	stalled := &stallWriteConn{Conn: rawSup, stall: make(chan struct{}), unblock: make(chan struct{})}
+	supLink := link.New(stalled, link.Supervisor, link.Options{})
+	guestLink := link.New(guestConn, link.Guest, link.Options{})
+	t.Cleanup(func() {
+		close(stalled.unblock)
+		_ = supLink.Close()
+		_ = guestLink.Close()
+	})
+	s.link = supLink
+
+	if _, perr := s.grantPort(9095); perr != nil {
+		t.Fatalf("grantPort: %+v", perr)
+	}
+	s.portMu.Lock()
+	g := s.portGrants[9095]
+	s.portMu.Unlock()
+
+	const numStreams = 4
+	accepted := make(chan *link.Stream, numStreams)
+	go func() {
+		for range numStreams {
+			st, err := guestLink.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			accepted <- st
+		}
+	}()
+	for range numStreams {
+		octx, ocancel := context.WithTimeout(context.Background(), 2*time.Second)
+		st, err := supLink.Open(octx, link.KindPort, map[string]int{"port": 9095})
+		ocancel()
+		if err != nil {
+			t.Fatalf("supLink.Open: %v", err)
+		}
+		if !g.trackStream(st) {
+			t.Fatal("trackStream returned false")
+		}
+		<-accepted
+	}
+	// Wedge the link transport so CloseRefused cannot flush close frames; without
+	// a shared bounded deadline, 4 streams would linger sequentially for 4*5s=20s.
+	close(stalled.stall)
+
+	start := time.Now()
+	g.closeAll()
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("closeAll on %d wedged streams took %s, want <= 1.5s", numStreams, elapsed)
+	}
+}

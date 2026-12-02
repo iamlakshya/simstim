@@ -89,6 +89,8 @@ func (g *portGrant) untrackStream(st *link.Stream) {
 	g.mu.Unlock()
 }
 
+const portCloseRefusedBudget = 200 * time.Millisecond
+
 func (g *portGrant) closeAll() {
 	g.mu.Lock()
 	if g.closed {
@@ -104,12 +106,32 @@ func (g *portGrant) closeAll() {
 
 	_ = g.ln.Close()
 	_ = os.Remove(g.socket)
-	for st := range streams {
-		_ = st.CloseRefused()
-	}
+	closePortStreams(streams)
 	for c := range conns {
 		_ = c.Close()
 	}
+}
+
+func closePortStreams(streams map[*link.Stream]struct{}) {
+	if len(streams) == 0 {
+		return
+	}
+	dl := time.Now().Add(portCloseRefusedBudget)
+	if len(streams) == 1 {
+		for st := range streams {
+			_ = st.SetWriteDeadline(dl)
+			_ = st.CloseRefused()
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	for st := range streams {
+		wg.Go(func() {
+			_ = st.SetWriteDeadline(dl)
+			_ = st.CloseRefused()
+		})
+	}
+	wg.Wait()
 }
 
 func (s *Supervisor) handlePortGrant(w *proto.Writer, req proto.Request) {
