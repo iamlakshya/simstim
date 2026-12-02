@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -140,13 +139,13 @@ func (r *runner) serveCtlExec(ctx context.Context, st *link.Stream, hdr ExecHead
 		return
 	}
 
-	cmd, stdinPipe, stdoutPipe, stderrPipe, startErr := r.startCtlExecCmd(execCtx, exePath, req.Argv, cwd, env)
+	cmd, stdinPipe, stdoutPipe, stderrPipe, releaseManaged, startErr := r.startCtlExecCmd(execCtx, exePath, req.Argv, cwd, env)
 	if startErr != nil {
 		_ = sw.chunk(api.ExecRecordStderr, []byte(fmt.Sprintf("%s: %v\n", req.Argv[0], startErr)))
 		sw.exit(classifyExecStartErr(startErr))
 		return
 	}
-	r.runCtlExecSession(execCtx, st, sw, cmd, stdinPipe, stdoutPipe, stderrPipe, req.TimeoutMS, &timedOut)
+	r.runCtlExecSession(execCtx, st, sw, cmd, stdinPipe, stdoutPipe, stderrPipe, req.TimeoutMS, &timedOut, releaseManaged)
 }
 
 func (r *runner) resolveExecCwd(reqCwd string) string {
@@ -168,6 +167,7 @@ func (r *runner) runCtlExecSession(
 	stdoutPipe, stderrPipe io.ReadCloser,
 	timeoutMS int64,
 	timedOut *atomic.Bool,
+	releaseManaged func(),
 ) {
 	pid := cmd.Process.Pid
 	execCtx, cancelExec := context.WithCancel(ctx)
@@ -190,10 +190,7 @@ func (r *runner) runCtlExecSession(
 	outWG.Wait()
 	waitErr := cmd.Wait()
 	close(reaped)
-	r.mu.Lock()
-	delete(r.managed, pid)
-	r.releaseExecPGIDLocked(pid)
-	r.mu.Unlock()
+	releaseManaged()
 
 	cancelExec()
 	<-watchDone
@@ -297,15 +294,8 @@ func (r *runner) startCtlExecCmd(
 	argv []string,
 	cwd string,
 	env []string,
-) (cmd *exec.Cmd, stdinPipe io.WriteCloser, stdoutPipe, stderrPipe io.ReadCloser, err error) {
-	cgFD := -1
-	closeCG := func() {}
-	if r.opts.MicroVM {
-		cgFD, closeCG = openAgentCgroupFD(r.agentCgroupDir())
-	}
-	defer closeCG()
-
-	build := func(useCgroup bool) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+) (cmd *exec.Cmd, stdinPipe io.WriteCloser, stdoutPipe, stderrPipe io.ReadCloser, release func(), err error) {
+	cmd, release, err = r.startAgentManagedCmd(func(cgFD int) (*exec.Cmd, func(), error) {
 		c := exec.CommandContext(context.WithoutCancel(ctx), exePath, argv[1:]...)
 		c.Args = append([]string{argv[0]}, argv[1:]...)
 		c.Dir = cwd
@@ -313,74 +303,37 @@ func (r *runner) startCtlExecCmd(
 		setExecSysProcAttr(c)
 		if r.opts.MicroVM {
 			setAgentExecCredential(c, r.agentGroups())
-			if useCgroup {
+			if cgFD >= 0 {
 				setCmdCgroupFD(c, cgFD)
 			}
 		}
 		in, ierr := c.StdinPipe()
 		if ierr != nil {
-			return nil, nil, nil, nil, fmt.Errorf("stdin pipe: %w", ierr)
+			return nil, nil, fmt.Errorf("stdin pipe: %w", ierr)
 		}
 		out, oerr := c.StdoutPipe()
 		if oerr != nil {
 			_ = in.Close()
-			return nil, nil, nil, nil, fmt.Errorf("stdout pipe: %w", oerr)
+			return nil, nil, fmt.Errorf("stdout pipe: %w", oerr)
 		}
 		errPipe, eerr := c.StderrPipe()
 		if eerr != nil {
 			_ = in.Close()
 			_ = out.Close()
-			return nil, nil, nil, nil, fmt.Errorf("stderr pipe: %w", eerr)
+			return nil, nil, fmt.Errorf("stderr pipe: %w", eerr)
 		}
-		return c, in, out, errPipe, nil
-	}
-
-	cmd, stdinPipe, stdoutPipe, stderrPipe, err = build(true)
+		stdinPipe, stdoutPipe, stderrPipe = in, out, errPipe
+		cleanup := func() {
+			_ = in.Close()
+			_ = out.Close()
+			_ = errPipe.Close()
+		}
+		return c, cleanup, nil
+	}, true, true)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
-	// Register the child PID under r.mu before unlocking so the PID 1 reaper
-	// never reaps it out from under cmd.Wait().
-	r.mu.Lock()
-	if r.stopping {
-		r.mu.Unlock()
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		return nil, nil, nil, nil, errors.New("the sandbox is shutting down")
-	}
-	err = cmd.Start()
-	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		closeCG()
-		if rcmd, rin, rout, rerrPipe, berr := build(false); berr != nil {
-			err = berr
-		} else if serr := rcmd.Start(); serr == nil {
-			cmd, stdinPipe, stdoutPipe, stderrPipe, err = rcmd, rin, rout, rerrPipe, nil
-		} else {
-			_ = rin.Close()
-			_ = rout.Close()
-			_ = rerrPipe.Close()
-			err = serr
-		}
-	}
-	if err == nil {
-		r.managed[cmd.Process.Pid] = struct{}{}
-		r.recordExecPGIDLocked(cmd.Process.Pid)
-		if r.opts.MicroVM {
-			placePIDInAgentCgroup(r.agentCgroupDir(), cmd.Process.Pid)
-		}
-	}
-	r.mu.Unlock()
-	if err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		return nil, nil, nil, nil, err
-	}
-	return cmd, stdinPipe, stdoutPipe, stderrPipe, nil
+	return cmd, stdinPipe, stdoutPipe, stderrPipe, release, nil
 }
 
 func envPath(env []string) string {

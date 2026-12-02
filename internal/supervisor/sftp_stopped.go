@@ -41,7 +41,7 @@ func ServeStoppedSFTP(m *host.Manifest, reqID uint64, r *bufio.Reader, out io.Wr
 		workDir = reloaded.Wall.WorkspaceGuest
 	}
 	octx, ocancel := context.WithTimeout(context.Background(), streamOpenTimeout)
-	guestSt, err := ss.link.Open(octx, link.KindSFTP, guest.SFTPHeader{Session: reloaded.ID, WorkDir: workDir})
+	guestSt, err := ss.link.Open(octx, link.KindSFTP, guest.SFTPHeader{WorkDir: workDir})
 	ocancel()
 	if err != nil {
 		return fail("session_gone", "could not open guest sftp stream: "+err.Error(), "Try again.")

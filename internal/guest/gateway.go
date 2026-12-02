@@ -63,6 +63,10 @@ func GatewayEnv(proxyURL string, agent agents.Agent, boundSecretEnv string) map[
 // homeDir (or the directory named by agent.ModelGateway.ConfigEnv in env).
 // It returns the written path, or "" when the agent needs no config file.
 func WriteGatewayConfig(homeDir string, env map[string]string, proxyURL string, agent agents.Agent, boundSecretEnv string) (string, error) {
+	return writeGatewayConfig(homeDir, env, proxyURL, agent, boundSecretEnv, false)
+}
+
+func writeGatewayConfig(homeDir string, env map[string]string, proxyURL string, agent agents.Agent, boundSecretEnv string, microVM bool) (string, error) {
 	gw := agent.ModelGateway
 	if gw == nil || gw.ConfigFile == "" || gw.ConfigTmpl == "" {
 		return "", nil
@@ -75,11 +79,17 @@ func WriteGatewayConfig(homeDir string, env map[string]string, proxyURL string, 
 	if envKey == "" {
 		envKey = gw.DummyEnv
 	}
-	target := resolveAgentConfigTarget(homeDir, env, gw.ConfigEnv, gw.ConfigFile)
+	target, err := resolveAgentConfigTarget(homeDir, env, gw.ConfigEnv, gw.ConfigFile)
+	if err != nil {
+		return "", err
+	}
 	rendered := strings.ReplaceAll(gw.ConfigTmpl, "{base_url}", baseURL)
 	rendered = strings.ReplaceAll(rendered, "{env_key}", envKey)
-	merged := mergeTOMLGatewayConfig(target, []byte(rendered))
-	return writePrivateGuestFile(target, merged, "config")
+	merged, err := mergeTOMLGatewayConfig(target, []byte(rendered))
+	if err != nil {
+		return "", err
+	}
+	return writePrivateGuestFile(target, merged, "config", microVM)
 }
 
 // applyStartGateway wires an agent's ModelGateway or SubscriptionGateway
@@ -87,7 +97,7 @@ func WriteGatewayConfig(homeDir string, env map[string]string, proxyURL string, 
 // /home/agent/.codex/config.toml and placeholder auth.json) plus any non-secret
 // placeholders for custom bound secrets before starting the guest holder.
 // Nothing touches the host user's own config files.
-func applyStartGateway(a StartReq, env []string) ([]string, error) {
+func applyStartGateway(a StartReq, env []string, microVM bool) ([]string, error) {
 	if a.ProxyURL == "" {
 		return env, nil
 	}
@@ -96,7 +106,7 @@ func applyStartGateway(a StartReq, env []string) ([]string, error) {
 		if a.SubscriptionRoute != "" && agent.SubscriptionGateway != nil && agent.SubscriptionGateway.Route == a.SubscriptionRoute {
 			envMap := parseEnvSlice(env)
 			if homeDir := envMap["HOME"]; homeDir != "" {
-				if _, _, err := WriteSubscriptionGatewayConfig(homeDir, envMap, a.ProxyURL, agent); err != nil {
+				if _, _, err := writeSubscriptionGatewayConfig(homeDir, envMap, a.ProxyURL, agent, microVM); err != nil {
 					return nil, err
 				}
 			}
@@ -113,7 +123,7 @@ func applyStartGateway(a StartReq, env []string) ([]string, error) {
 			}
 			envMap := parseEnvSlice(env)
 			if homeDir := envMap["HOME"]; homeDir != "" {
-				if _, err := WriteGatewayConfig(homeDir, envMap, a.ProxyURL, agent, a.BoundSecretEnv); err != nil {
+				if _, err := writeGatewayConfig(homeDir, envMap, a.ProxyURL, agent, a.BoundSecretEnv, microVM); err != nil {
 					return nil, err
 				}
 			}

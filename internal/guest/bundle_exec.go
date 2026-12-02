@@ -15,7 +15,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/gitbundle"
-	"github.com/iamlakshya/simstim/internal/host"
 )
 
 const (
@@ -40,19 +39,13 @@ func (r *runner) startManagedCmd(cmd *exec.Cmd) (func(), error) {
 	var pid int
 	if err == nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
-		r.managed[pid] = struct{}{}
+		r.trackManagedPIDLocked(pid, false, false)
 	}
 	r.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("start managed cmd: %w", err)
 	}
-	return func() {
-		if pid > 0 {
-			r.mu.Lock()
-			delete(r.managed, pid)
-			r.mu.Unlock()
-		}
-	}, nil
+	return func() { r.untrackManagedPID(pid, false) }, nil
 }
 
 // findGuestGit is the single guest Git binary lookup shared across bundle
@@ -160,47 +153,18 @@ func (r *runner) runManagedGitStreamCode(ctx context.Context, dir string, env []
 	if err != nil {
 		return -1, fmt.Errorf("git %s: %w", args[0], err)
 	}
-	cgFD := -1
-	closeCG := func() {}
-	if r.opts.MicroVM {
-		cgFD, closeCG = openAgentCgroupFD(r.agentCgroupDir())
-	}
-	defer closeCG()
-
 	stderr := &cappedDiscardWriter{limit: maxManagedGitStderrBytes}
-	makeCmd := func(fd int) *exec.Cmd {
-		c := r.buildManagedGitCmd(ctx, gitBin, dir, env, fd, args...)
+	cmd, release, err := r.startAgentManagedCmd(func(cgFD int) (*exec.Cmd, func(), error) {
+		c := r.buildManagedGitCmd(ctx, gitBin, dir, env, cgFD, args...)
 		c.Stdout = stdout
 		c.Stderr = stderr
-		return c
-	}
-
-	cmd := makeCmd(cgFD)
-	r.mu.Lock()
-	err = cmd.Start()
-	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
-		closeCG()
-		cmd = makeCmd(-1)
-		err = cmd.Start()
-	}
-	var pid int
-	if err == nil && cmd.Process != nil {
-		pid = cmd.Process.Pid
-		r.managed[pid] = struct{}{}
-		if r.opts.MicroVM {
-			placePIDInAgentCgroup(r.agentCgroupDir(), pid)
-		}
-	}
-	r.mu.Unlock()
+		return c, nil, nil
+	}, false, false)
 	if err != nil {
 		return -1, fmt.Errorf("git %s: %w", args[0], err)
 	}
 	waitErr := cmd.Wait()
-	if pid > 0 {
-		r.mu.Lock()
-		delete(r.managed, pid)
-		r.mu.Unlock()
-	}
+	release()
 	if waitErr != nil {
 		code := -1
 		var ee *exec.ExitError

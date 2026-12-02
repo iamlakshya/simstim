@@ -297,7 +297,7 @@ func TestSubscriptionGatewayConfigAndPlaceholderAuthJSON(t *testing.T) {
 		ProxyURL:          "http://127.0.0.1:3128",
 		SubscriptionRoute: "chatgpt",
 		BoundPlaceholders: []string{"ACME_TOKEN=placeholder-acme"},
-	}, []string{"HOME=" + home2})
+	}, []string{"HOME=" + home2}, false)
 	if err != nil {
 		t.Fatalf("applyStartGateway(subscription): %v", err)
 	}
@@ -318,5 +318,49 @@ func TestSubscriptionGatewayConfigAndPlaceholderAuthJSON(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home2, ".codex", "auth.json")); err != nil {
 		t.Errorf("applyStartGateway did not write placeholder auth.json: %v", err)
+	}
+}
+
+func TestWriteGatewayConfigMicroVMChownsAndValidatesConfigEnv(t *testing.T) {
+	codex, ok := agents.Find("codex")
+	if !ok {
+		t.Fatal("codex agent missing from table")
+	}
+	home := t.TempDir()
+
+	// Relative and system configEnv overrides must be refused.
+	for _, bad := range []string{"relative/codex", "../escape", "/etc/codex", "/"} {
+		if _, err := writeGatewayConfig(home, map[string]string{"CODEX_HOME": bad}, "http://127.0.0.1:3128", codex, "OPENAI_API_KEY", true); err == nil {
+			t.Errorf("expected CODEX_HOME=%q to be rejected", bad)
+		}
+	}
+
+	origFileHook := gatewayChownOpenFileHook
+	origDirHook := gatewayChownDirHook
+	t.Cleanup(func() {
+		gatewayChownOpenFileHook = origFileHook
+		gatewayChownDirHook = origDirHook
+	})
+	var chownedDirs []string
+	var chownedFiles int
+	gatewayChownDirHook = func(p string) { chownedDirs = append(chownedDirs, p) }
+	gatewayChownOpenFileHook = func(*os.File) error {
+		chownedFiles++
+		return nil
+	}
+
+	customDir := filepath.Join(t.TempDir(), "work", ".codex")
+	cfgPath, err := writeGatewayConfig(home, map[string]string{"CODEX_HOME": customDir}, "http://127.0.0.1:3128", codex, "OPENAI_API_KEY", true)
+	if err != nil {
+		t.Fatalf("writeGatewayConfig(customDir): %v", err)
+	}
+	if cfgPath != filepath.Join(customDir, "config.toml") {
+		t.Fatalf("cfgPath = %q, want %q", cfgPath, filepath.Join(customDir, "config.toml"))
+	}
+	if len(chownedDirs) == 0 {
+		t.Fatalf("expected newly created MicroVM config directories to be chowned, got none")
+	}
+	if chownedFiles != 1 {
+		t.Fatalf("gatewayChownOpenFileHook calls = %d, want 1", chownedFiles)
 	}
 }

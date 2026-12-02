@@ -12,7 +12,6 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
@@ -50,7 +49,11 @@ func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 	var hdr SFTPHeader
 	_ = st.Header(&hdr)
 
-	workDir, _ := r.sessionContext(hdr.Session)
+	workDir, _, err := r.sessionContext(hdr.Session)
+	if err != nil {
+		_ = st.CloseRefused()
+		return
+	}
 	if workDir == "" && hdr.WorkDir != "" {
 		workDir = hdr.WorkDir
 	}
@@ -91,10 +94,7 @@ func (r *runner) serveSFTPAsAgent(ctx context.Context, st *link.Stream, workDir 
 	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
 	defer stop()
 
-	cgFD, closeCG := openAgentCgroupFD(r.agentCgroupDir())
-	defer closeCG()
-
-	buildCmd := func(useCgroup bool) *exec.Cmd {
+	cmd, release, err := r.startAgentManagedCmd(func(cgFD int) (*exec.Cmd, func(), error) {
 		//nolint:gosec // G702: exe is wall-init's own read-only helper binary
 		c := exec.CommandContext(ctx, exe, "wall-sftp", workDir)
 		c.Dir = workDir
@@ -102,37 +102,14 @@ func (r *runner) serveSFTPAsAgent(ctx context.Context, st *link.Stream, workDir 
 		c.Stdout = st
 		c.WaitDelay = 2 * time.Second
 		setAgentExecCredential(c, r.agentGroups())
-		if useCgroup {
+		if cgFD >= 0 {
 			setCmdCgroupFD(c, cgFD)
 		}
-		return c
-	}
-	cmd := buildCmd(true)
-
-	r.mu.Lock()
-	err := cmd.Start()
-	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
-		closeCG()
-		cmd = buildCmd(false)
-		err = cmd.Start()
-	}
-	var pid int
-	if err == nil && cmd.Process != nil {
-		pid = cmd.Process.Pid
-		if r.managed == nil {
-			r.managed = map[int]struct{}{}
-		}
-		r.managed[pid] = struct{}{}
-		placePIDInAgentCgroup(r.agentCgroupDir(), pid)
-	}
-	r.mu.Unlock()
+		return c, nil, nil
+	}, false, false)
 	if err != nil {
 		return
 	}
 	_ = cmd.Wait()
-	if pid > 0 {
-		r.mu.Lock()
-		delete(r.managed, pid)
-		r.mu.Unlock()
-	}
+	release()
 }

@@ -57,7 +57,7 @@ func pullAuditEntry(sessionID, wallLvl, wallDrv, prefix string, res pullStreamRe
 	}
 }
 
-func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manifest, req api.PullBundleArgs, out io.Writer) (pullStreamResult, error) {
+func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manifest, sessionID string, req api.PullBundleArgs, out io.Writer) (pullStreamResult, error) {
 	failHeader := func(err error) (pullStreamResult, error) {
 		pe := protoErrFrom(err, "error", "Try pulling again.")
 		_ = writePullBundleErr(out, pe)
@@ -74,7 +74,7 @@ func streamBundleFromLink(ctx context.Context, sess *link.Session, m *host.Manif
 	base := trustedPullBase(seedHead, req)
 	st, err := sess.Open(ctx, link.KindBundle, guest.BundleHeader{
 		Dir:          "out",
-		Session:      m.ID,
+		Session:      sessionID,
 		WorkDir:      workDir,
 		Base:         base,
 		Full:         req.Full,

@@ -165,7 +165,7 @@ func (s *Supervisor) handlePullBundle(sessionID string, conn net.Conn, w *proto.
 
 	ctx, cancel := context.WithTimeout(context.Background(), pullStreamTimeout)
 	defer cancel()
-	res, streamErr := streamBundleFromLink(ctx, s.link, &mCopy, args, conn)
+	res, streamErr := streamBundleFromLink(ctx, s.link, &mCopy, mCopy.ID, args, conn)
 	s.audit.Record(pullAuditEntry(sessionID, wallLvl, wallDrv, "", res, streamErr))
 	return true
 }

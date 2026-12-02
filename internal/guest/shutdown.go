@@ -63,11 +63,8 @@ func (r *runner) launchTrackedHolder(sessionID string, cmd *exec.Cmd, sockPath, 
 		r.mu.Unlock()
 		return nil, fmt.Errorf("start holder command: %w", err)
 	}
-	if r.managed == nil {
-		r.managed = map[int]struct{}{}
-	}
 	pid := cmd.Process.Pid
-	r.managed[pid] = struct{}{}
+	r.trackManagedPIDLocked(pid, false, false)
 	mh := &managedHolder{
 		id:             sessionID,
 		sock:           sockPath,
@@ -84,9 +81,7 @@ func (r *runner) launchTrackedHolder(sessionID string, cmd *exec.Cmd, sockPath, 
 
 	go func() {
 		_ = cmd.Wait()
-		r.mu.Lock()
-		delete(r.managed, pid)
-		r.mu.Unlock()
+		r.untrackManagedPID(pid, false)
 		close(mh.done)
 	}()
 	return mh, nil
@@ -106,6 +101,9 @@ func (r *runner) registerStartedHolder(sessionID string, mh *managedHolder, ev h
 		r.holders = map[string]*managedHolder{}
 	}
 	r.holders[sessionID] = mh
+	if r.primarySession == "" {
+		r.primarySession = sessionID
+	}
 	r.initialized = true
 	delete(r.starting, sessionID)
 	return true

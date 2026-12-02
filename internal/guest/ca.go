@@ -200,11 +200,22 @@ func createRootTempFile(root *os.Root, dir, prefix string, flag int, perm fs.Fil
 	return "", nil, os.ErrExist
 }
 
+// gatewayChownOpenFileHook and gatewayChownDirHook let tests verify MicroVM
+// ownership updates on newly written agent config directories and temp files.
+var (
+	gatewayChownOpenFileHook = chownOpenFileForAgent
+	gatewayChownDirHook      = chownFileForAgent
+)
+
 // writeAtomicRootFile writes data to a unique temporary file beside rel inside
 // root using O_CREATE|O_EXCL, sets exact permissions via f.Chmod before close
 // so process umask cannot alter them, removes the temp file on any error, and
 // atomically renames it into place.
 func writeAtomicRootFile(root *os.Root, rel string, data []byte, perm fs.FileMode) error {
+	return writeAtomicRootFileForAgent(root, rel, data, perm, false)
+}
+
+func writeAtomicRootFileForAgent(root *os.Root, rel string, data []byte, perm fs.FileMode, chownAgent bool) error {
 	dir := path.Dir(rel)
 	tmp, f, err := createRootTempFile(root, dir, "."+path.Base(rel)+".tmp-", os.O_WRONLY, perm)
 	if err != nil {
@@ -223,6 +234,12 @@ func writeAtomicRootFile(root *os.Root, rel string, data []byte, perm fs.FileMod
 	if err := f.Chmod(perm); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("chmod %s: %w", tmp, err)
+	}
+	if chownAgent {
+		if err := gatewayChownOpenFileHook(f); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("chown %s: %w", tmp, err)
+		}
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", tmp, err)

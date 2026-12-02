@@ -22,15 +22,10 @@ func (r *runner) collectRefs(ctx context.Context, sessionID string) map[string]s
 	}
 
 	r.mu.Lock()
-	var mh *managedHolder
-	if sessionID != "" {
-		mh = r.holders[sessionID]
-	}
-	if mh == nil {
-		for _, h := range r.holders {
-			mh = h
-			break
-		}
+	mh, err := r.resolveHolderLocked(sessionID)
+	if err != nil {
+		r.mu.Unlock()
+		return nil
 	}
 	var ws, cwd string
 	var env []string
@@ -39,6 +34,7 @@ func (r *runner) collectRefs(ctx context.Context, sessionID string) map[string]s
 		cwd = mh.cwd
 		env = append([]string(nil), mh.env...)
 	} else {
+		ws = r.workspaceGuest
 		cwd = r.baseCwd
 		env = append([]string(nil), r.baseEnv...)
 	}

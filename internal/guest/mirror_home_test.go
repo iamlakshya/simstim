@@ -107,7 +107,10 @@ name = "gateway"
 base_url = "http://127.0.0.1:3128/gw/openai"
 supports_websockets = false
 `)
-	merged := mergeTOMLGatewayConfig(target, overlay)
+	merged, err := mergeTOMLGatewayConfig(target, overlay)
+	if err != nil {
+		t.Fatalf("mergeTOMLGatewayConfig: %v", err)
+	}
 	var out map[string]any
 	if err := toml.Unmarshal(merged, &out); err != nil {
 		t.Fatalf("unmarshal merged TOML: %v\n%s", err, merged)
@@ -138,6 +141,39 @@ supports_websockets = false
 	}
 	if _, leaked := gw["api_key"]; leaked {
 		t.Errorf("nested api_key must be stripped: %s", merged)
+	}
+}
+
+func TestMergeTOMLGatewayConfigFailsClosedOnMalformedAndPreservesOriginal(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.toml")
+	malformed := "model = \"o3\"\n[broken\n"
+	if err := os.WriteFile(target, []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overlay := []byte("model_provider = \"gateway\"\n")
+	if _, err := mergeTOMLGatewayConfig(target, overlay); err == nil {
+		t.Fatal("expected malformed existing TOML to return an error")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != malformed {
+		t.Fatalf("original malformed config was modified: got %q (%v)", string(got), err)
+	}
+
+	// Missing file returns overlay cleanly.
+	missing := filepath.Join(dir, "missing", "config.toml")
+	out, err := mergeTOMLGatewayConfig(missing, overlay)
+	if err != nil || string(out) != string(overlay) {
+		t.Fatalf("missing TOML = (%q, %v), want (%q, nil)", string(out), err, string(overlay))
+	}
+
+	// Non-regular target (directory) fails closed.
+	dirTarget := filepath.Join(dir, "dir.toml")
+	if err := os.Mkdir(dirTarget, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mergeTOMLGatewayConfig(dirTarget, overlay); err == nil {
+		t.Fatal("expected non-regular TOML target to fail closed")
 	}
 }
 

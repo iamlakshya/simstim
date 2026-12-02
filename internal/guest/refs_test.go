@@ -194,3 +194,87 @@ func TestCollectRefsWorksWithEmptyPATH(t *testing.T) {
 		t.Fatalf("collectRefs with empty PATH = %v, want main=%s", got, mainOID)
 	}
 }
+
+func TestSessionContextAndCollectRefsPrimaryAndUnknownSession(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	makeRepo := func(branch string) (string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		run := func(args ...string) string {
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Test",
+				"GIT_AUTHOR_EMAIL=test@example.invalid",
+				"GIT_COMMITTER_NAME=Test",
+				"GIT_COMMITTER_EMAIL=test@example.invalid",
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		run("init", "-b", branch)
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte(branch+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run("add", "f.txt")
+		run("commit", "-m", "init")
+		return dir, run("rev-parse", "HEAD")
+	}
+
+	primDir, primOID := makeRepo("primary-branch")
+	childDir, childOID := makeRepo("child-branch")
+
+	// Zero-value r.managed (nil map) also verifies Agy #10 nil-map safety.
+	r := &runner{runDir: t.TempDir()}
+	r.registerStartedHolder("zzzz9999", &managedHolder{
+		id:             "zzzz9999",
+		cwd:            primDir,
+		workspaceGuest: primDir,
+		env:            os.Environ(),
+	}, host.GuestEvent{HolderPID: 10, AgentPID: 11})
+	r.registerStartedHolder("aaaa1111", &managedHolder{
+		id:             "aaaa1111",
+		cwd:            childDir,
+		workspaceGuest: childDir,
+		env:            os.Environ(),
+	}, host.GuestEvent{HolderPID: 20, AgentPID: 21})
+
+	// Empty session ID must deterministically choose primarySession ("zzzz9999"),
+	// never flip randomly to "aaaa1111".
+	for range 20 {
+		cwd, _, err := r.sessionContext("")
+		if err != nil || cwd != primDir {
+			t.Fatalf("sessionContext(\"\") = (%q, %v), want (%q, nil)", cwd, err, primDir)
+		}
+	}
+	refs := r.collectRefs(context.Background(), "")
+	if refs["primary-branch"] != primOID || refs["child-branch"] != "" {
+		t.Fatalf("collectRefs(\"\") = %v, want primary-branch=%s", refs, primOID)
+	}
+
+	// Explicit unknown session ID must fail closed instead of falling back.
+	if _, _, err := r.sessionContext("missing99"); err == nil {
+		t.Fatal("expected sessionContext(missing99) to fail")
+	}
+	if unknownRefs := r.collectRefs(context.Background(), "missing99"); len(unknownRefs) != 0 {
+		t.Fatalf("collectRefs(missing99) = %v, want nil/empty", unknownRefs)
+	}
+
+	// After primary exits, empty session ID deterministically falls back to
+	// the lexicographically smallest live holder ("aaaa1111").
+	r.mu.Lock()
+	delete(r.holders, "zzzz9999")
+	r.mu.Unlock()
+	cwd, _, err := r.sessionContext("")
+	if err != nil || cwd != childDir {
+		t.Fatalf("sessionContext(\"\") after primary exit = (%q, %v), want (%q, nil)", cwd, err, childDir)
+	}
+	refsAfter := r.collectRefs(context.Background(), "")
+	if refsAfter["child-branch"] != childOID {
+		t.Fatalf("collectRefs(\"\") after primary exit = %v, want child-branch=%s", refsAfter, childOID)
+	}
+}

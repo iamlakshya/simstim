@@ -56,7 +56,11 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 		return
 	}
 
-	workDir, env := r.bundleContext(hdr)
+	workDir, env, err := r.bundleContext(hdr)
+	if err != nil {
+		writeBundleErr(st, "not_found", err.Error(), "Check the session ID with ls and try again.")
+		return
+	}
 	if _, err := findGuestGit(); err != nil {
 		writeBundleErr(st, "no_git", "git is not installed in the sandbox", "Install git in the sandbox image or on the host.")
 		return
@@ -112,8 +116,11 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 	r.packAndStreamBundle(bctx, st, state.repo, env, hdr.Base, target, maxBytes)
 }
 
-func (r *runner) bundleContext(hdr BundleHeader) (workDir string, env []string) {
-	sessDir, sessEnv := r.sessionContext(hdr.Session)
+func (r *runner) bundleContext(hdr BundleHeader) (workDir string, env []string, err error) {
+	sessDir, sessEnv, err := r.sessionContext(hdr.Session)
+	if err != nil {
+		return "", nil, err
+	}
 	workDir = hdr.WorkDir
 	if workDir == "" {
 		workDir = sessDir
@@ -127,7 +134,7 @@ func (r *runner) bundleContext(hdr BundleHeader) (workDir string, env []string) 
 		env = os.Environ()
 	}
 	env = withEnvVar(env, "GIT_TERMINAL_PROMPT", "0")
-	return workDir, env
+	return workDir, env, nil
 }
 
 func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []string, allowDetached bool) (state guestRepoState, code, msg, hint string) {

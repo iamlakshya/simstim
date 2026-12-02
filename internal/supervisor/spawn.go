@@ -131,24 +131,29 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		s.recordExtraAgent(cm.Agent.Kind)
 	}
 
+	proxyURL, boundSecretEnv, subscriptionRoute, boundPlaceholders := s.gatewayStartSettingsFor(cm.Agent.Kind)
 	spawnReq := guest.SpawnReq{
-		Session:   cm.ID,
-		Name:      cm.Name,
-		Agent:     cm.Agent.Kind,
-		Argv:      cm.Agent.Argv,
-		Env:       cm.Env,
-		Secrets:   payload.SecretEnv,
-		Cwd:       cm.Cwd,
-		Term:      cm.Term.Term,
-		Cols:      cm.Term.Cols,
-		Rows:      cm.Term.Rows,
-		RunHook:   cm.RunHook,
-		Notes:     payload.Notes,
-		AgentID:   cm.Agent.AgentSessionID,
-		IDSource:  cm.Agent.IDSource,
-		Ephemeral: payload.Ephemeral,
-		WallLevel: wallLevel,
-		ImageRef:  primaryImageRef,
+		Session:           cm.ID,
+		Name:              cm.Name,
+		Agent:             cm.Agent.Kind,
+		Argv:              cm.Agent.Argv,
+		Env:               cm.Env,
+		Secrets:           payload.SecretEnv,
+		Cwd:               cm.Cwd,
+		Term:              cm.Term.Term,
+		Cols:              cm.Term.Cols,
+		Rows:              cm.Term.Rows,
+		RunHook:           cm.RunHook,
+		Notes:             payload.Notes,
+		AgentID:           cm.Agent.AgentSessionID,
+		IDSource:          cm.Agent.IDSource,
+		Ephemeral:         payload.Ephemeral,
+		WallLevel:         wallLevel,
+		ImageRef:          primaryImageRef,
+		ProxyURL:          proxyURL,
+		BoundSecretEnv:    boundSecretEnv,
+		BoundPlaceholders: boundPlaceholders,
+		SubscriptionRoute: subscriptionRoute,
 	}
 	resp, err := s.ctlCall(ctx, "spawn", spawnReq)
 	clear(spawnReq.Secrets)

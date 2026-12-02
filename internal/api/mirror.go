@@ -194,6 +194,17 @@ func CheckGuestHomePath(raw string) (string, error) {
 	return clean, nil
 }
 
+// CheckGuestConfigDir validates an agent config directory override (such as
+// CODEX_HOME). Unlike CheckGuestHomePath, directories inside /work are allowed,
+// while relative paths, traversal segments, control characters and system
+// directories are refused.
+func CheckGuestConfigDir(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", hintError("agent config directory is empty", "Pass an absolute directory path.")
+	}
+	return checkCleanGuestAbsPath("agent config directory", raw, false)
+}
+
 // CheckGuestWorkspacePath validates a guest workspace mount path against
 // guestHome (already validated, or empty for DefaultGuestHome). A workspace
 // nested inside guestHome (such as /Users/me/src/app inside "/Users/me")

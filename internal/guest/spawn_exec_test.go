@@ -311,3 +311,107 @@ func TestGuestExecTimeoutDeliversLateShutdownOutputAndExit124(t *testing.T) {
 		t.Fatalf("expected late shutdown output before exit 124, got %q", out.String())
 	}
 }
+
+func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(t *testing.T) {
+	t.Setenv("HOME", os.Getenv("HOME"))
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	runDir := filepath.Join(tmp, "run")
+	for _, d := range []string{home, runDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Plant a persisted keep file whose destination in home is a directory so
+	// restoreKeepFileList fails during first-start preparation.
+	keepDir := filepath.Join(runDir, "keep")
+	if err := os.MkdirAll(keepDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keepDir, ".bash_history"), []byte("saved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".bash_history"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &runner{
+		runDir: runDir,
+		opts:   RunOptions{MicroVM: true},
+	}
+	_, perr := r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
+		Session:           "prim1111",
+		Agent:             "claude",
+		Cwd:               tmp,
+		ProxyURL:          "http://127.0.0.1:3128",
+		BoundSecretEnv:    "ANTHROPIC_API_KEY",
+		BoundPlaceholders: []string{"ACME_TOKEN=placeholder-acme"},
+		Keep:              []string{".bash_history"},
+		Env:               []string{"HOME=" + home, "PATH=/usr/bin:/bin"},
+	}, true, "")
+	if perr == nil {
+		t.Fatal("expected prepareSessionEnv to fail when keep restore fails")
+	}
+	r.mu.Lock()
+	inited := r.initialized
+	r.mu.Unlock()
+	if inited {
+		t.Fatal("r.initialized must stay false after failed first-start preparation")
+	}
+
+	// Fix the blocking directory and retry first start: must succeed and set initialized.
+	if err := os.Remove(filepath.Join(home, ".bash_history")); err != nil {
+		t.Fatal(err)
+	}
+	_, perr = r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
+		Session:           "prim1111",
+		Agent:             "claude",
+		Cwd:               tmp,
+		ProxyURL:          "http://127.0.0.1:3128",
+		BoundSecretEnv:    "ANTHROPIC_API_KEY",
+		BoundPlaceholders: []string{"ACME_TOKEN=placeholder-acme"},
+		Keep:              []string{".bash_history"},
+		Env:               []string{"HOME=" + home, "PATH=/usr/bin:/bin"},
+	}, true, "")
+	if perr != nil {
+		t.Fatalf("retried prepareSessionEnv(first): %+v", perr)
+	}
+
+	// Now spawn a different agent (codex) in the same sandbox: it must inherit
+	// the sandbox proxy URL and receive Codex's own gateway env + config.toml
+	// chowned for the MicroVM agent user.
+	origFileHook := gatewayChownOpenFileHook
+	t.Cleanup(func() { gatewayChownOpenFileHook = origFileHook })
+	var chowned int
+	gatewayChownOpenFileHook = func(*os.File) error {
+		chowned++
+		return nil
+	}
+
+	childEnv, perr := r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
+		Session:           "chld2222",
+		Agent:             "codex",
+		Cwd:               tmp,
+		ProxyURL:          r.proxyURL,
+		BoundSecretEnv:    "OPENAI_API_KEY",
+		BoundPlaceholders: r.boundPlaceholders,
+		Env:               []string{"TERM=xterm-256color"},
+	}, false, "")
+	if perr != nil {
+		t.Fatalf("prepareSessionEnv(child codex): %+v", perr)
+	}
+	m := parseEnvSlice(childEnv)
+	if !strings.Contains(m["OPENAI_BASE_URL"], "/gw/openai") {
+		t.Errorf("child codex OPENAI_BASE_URL = %q, want /gw/openai", m["OPENAI_BASE_URL"])
+	}
+	if m["ACME_TOKEN"] != "placeholder-acme" {
+		t.Errorf("child codex ACME_TOKEN = %q, want placeholder-acme", m["ACME_TOKEN"])
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); err != nil {
+		t.Errorf("child codex config.toml not written: %v", err)
+	}
+	if chowned == 0 {
+		t.Error("expected child codex config.toml to be chowned in MicroVM mode")
+	}
+}

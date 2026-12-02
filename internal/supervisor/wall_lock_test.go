@@ -68,9 +68,8 @@ func TestWallReadsRaceFreeWithPolicyAndExtraAgentUpdates(t *testing.T) {
 			_ = s.classifierKeyName()
 			_ = s.isExposedSecret("EXP_KEY")
 			_, _, _ = s.hostSubscriptionCredential()
-			_ = s.agentBoundSecretEnv()
-			_ = s.subscriptionRoute()
-			_ = s.boundPlaceholders("")
+			_, _, _, _ = s.gatewayStartSettingsFor("claude")
+			_, _, _, _ = s.gatewayStartSettingsFor("codex")
 		}
 	}()
 	wg.Wait()

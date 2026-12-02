@@ -104,6 +104,7 @@ type runner struct {
 	mu                sync.Mutex
 	ctlW              *proto.Writer
 	initialized       bool
+	primarySession    string
 	holders           map[string]*managedHolder
 	starting          map[string]*startingHolder
 	stopping          bool
@@ -120,6 +121,8 @@ type runner struct {
 	guestHome         string
 	workspaceGuest    string
 	cacheDirs         []string
+	proxyURL          string
+	boundPlaceholders []string
 	keepFiles         []string
 	keepRestoreFailed bool
 	sshAgent          *SSHAgentBridge

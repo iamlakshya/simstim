@@ -10,6 +10,7 @@ import (
 
 func setAgentExecCredential(*exec.Cmd, []uint32) {}
 func chownPathForAgent(string, string)           {}
+func chownFileForAgent(string)                   {}
 func killAgentGroup(int)                         {}
 
 func chownMicroVMDir(dir string, _, _ int, mode os.FileMode) error {

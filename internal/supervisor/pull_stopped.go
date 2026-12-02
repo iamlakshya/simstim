@@ -19,7 +19,7 @@ func pullFromStoppedSandboxLocked(primary, target *host.Manifest, req api.PullBu
 	ctx, cancel := context.WithTimeout(context.Background(), pullStreamTimeout)
 	defer cancel()
 
-	res, streamErr := streamBundleFromLink(ctx, ss.link, target, req, out)
+	res, streamErr := streamBundleFromLink(ctx, ss.link, target, "", req, out)
 	if aud, aerr := openAuditLog(paths.AuditLog(primary.ID)); aerr == nil {
 		aud.Record(pullAuditEntry(target.ID, primary.Wall.Level, primary.Wall.Driver, "stopped-sandbox", res, streamErr))
 		_ = aud.Close()

@@ -30,7 +30,15 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	if hdr.SSH != nil {
 		args = *hdr.SSH
 	}
-	workDir, env := r.sessionContext(hdr.Session)
+	workDir, env, err := r.sessionContext(hdr.Session)
+	if err != nil {
+		_ = proto.NewWriter(st).WriteJSON(proto.TResponse, proto.Response{
+			ID:    1,
+			OK:    false,
+			Error: &proto.Error{Code: "not_found", Message: err.Error(), Hint: "Check the session ID with ls and try again."},
+		})
+		return
+	}
 	if workDir == "" {
 		workDir, _ = os.Getwd()
 	}
@@ -92,20 +100,11 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 			if err != nil {
 				return err
 			}
-			if pid > 0 {
-				r.managed[pid] = struct{}{}
-				r.recordExecPGIDLocked(pid)
-				if r.opts.MicroVM {
-					placePIDInAgentCgroup(r.agentCgroupDir(), pid)
-				}
-			}
+			r.trackManagedPIDLocked(pid, true, true)
 			return nil
 		},
 		Reaped: func(pid int) {
-			r.mu.Lock()
-			delete(r.managed, pid)
-			r.releaseExecPGIDLocked(pid)
-			r.mu.Unlock()
+			r.untrackManagedPID(pid, true)
 		},
 		AfterEnd: func() {
 			_ = st.Close()

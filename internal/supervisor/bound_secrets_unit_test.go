@@ -141,6 +141,12 @@ func TestSupervisorCodexSubscriptionCredentialsAndStartReq(t *testing.T) {
 	if len(startReq.BoundPlaceholders) != 1 || !strings.HasPrefix(startReq.BoundPlaceholders[0], "ACME_TOKEN=") {
 		t.Errorf("BoundPlaceholders = %v, want only ACME_TOKEN", startReq.BoundPlaceholders)
 	}
+	// Spawning claude inside the codex sandbox computes claude's own gateway settings
+	// (no chatgpt subscription route, preserves proxy URL and bound placeholders).
+	cProxy, cBound, cSub, cPlaceholders := supSecret.gatewayStartSettingsFor("claude")
+	if cProxy == "" || cBound != "" || cSub != "" || len(cPlaceholders) == 0 {
+		t.Errorf("gatewayStartSettingsFor(claude) = (%q, %q, %q, %v)", cProxy, cBound, cSub, cPlaceholders)
+	}
 
 	// Malformed CODEX_AUTH_JSON fails with a Try: hint.
 	_, _, _, err = supSecret.buildBoundCredentials(supSecret.boundSecretMap(), []string{"CODEX_AUTH_JSON"}, map[string]api.Secret{

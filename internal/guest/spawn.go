@@ -92,28 +92,40 @@ func (r *runner) spawnHolder(ctx context.Context, a SpawnReq, startReplied <-cha
 		return nil, &proto.Error{Code: "bad_request", Message: "spawn requires session and argv", Hint: "Update the host helper."}
 	}
 	cwd := a.Cwd
+	proxyURL := a.ProxyURL
+	boundPlaceholders := append([]string(nil), a.BoundPlaceholders...)
+	r.mu.Lock()
 	if cwd == "" {
-		r.mu.Lock()
 		cwd = r.baseCwd
-		r.mu.Unlock()
 	}
+	if proxyURL == "" {
+		proxyURL = r.proxyURL
+	}
+	if len(boundPlaceholders) == 0 && len(r.boundPlaceholders) > 0 {
+		boundPlaceholders = append([]string(nil), r.boundPlaceholders...)
+	}
+	r.mu.Unlock()
 	res, perr := r.startHolder(ctx, StartReq{
-		Session:   a.Session,
-		Name:      a.Name,
-		Agent:     a.Agent,
-		Argv:      a.Argv,
-		Env:       a.Env,
-		Secrets:   a.Secrets,
-		Cwd:       cwd,
-		Term:      a.Term,
-		Cols:      a.Cols,
-		Rows:      a.Rows,
-		RunHook:   a.RunHook,
-		Notes:     a.Notes,
-		AgentID:   a.AgentID,
-		IDSource:  a.IDSource,
-		WallLevel: a.WallLevel,
-		ImageRef:  a.ImageRef,
+		Session:           a.Session,
+		Name:              a.Name,
+		Agent:             a.Agent,
+		Argv:              a.Argv,
+		Env:               a.Env,
+		Secrets:           a.Secrets,
+		Cwd:               cwd,
+		Term:              a.Term,
+		Cols:              a.Cols,
+		Rows:              a.Rows,
+		RunHook:           a.RunHook,
+		Notes:             a.Notes,
+		AgentID:           a.AgentID,
+		IDSource:          a.IDSource,
+		WallLevel:         a.WallLevel,
+		ImageRef:          a.ImageRef,
+		ProxyURL:          proxyURL,
+		BoundSecretEnv:    a.BoundSecretEnv,
+		BoundPlaceholders: boundPlaceholders,
+		SubscriptionRoute: a.SubscriptionRoute,
 	}, startReplied)
 	if perr != nil {
 		return nil, perr
@@ -191,7 +203,7 @@ func (r *runner) prepareSessionEnv(runCtx, startCtx context.Context, a StartReq,
 	r.mu.Unlock()
 	agentEnv := mergeEnvSlices(base, a.Env)
 	agentEnv = applyStartCaches(a, agentEnv)
-	agentEnv, err := applyStartGateway(a, agentEnv)
+	agentEnv, err := applyStartGateway(a, agentEnv, r.opts.MicroVM)
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
 	}
@@ -236,7 +248,7 @@ func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a Star
 	if err := applyStartDecoys(a, agentEnv); err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the sandbox home permissions."}
 	}
-	agentEnv, err = applyStartGateway(a, agentEnv)
+	agentEnv, err = applyStartGateway(a, agentEnv, r.opts.MicroVM)
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
 	}
@@ -272,7 +284,8 @@ func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a Star
 	r.guestHome = envLookup(agentEnv, "HOME")
 	r.workspaceGuest = a.WorkspaceGuest
 	r.cacheDirs = append([]string(nil), a.CacheDirs...)
-	r.initialized = true
+	r.proxyURL = a.ProxyURL
+	r.boundPlaceholders = append([]string(nil), a.BoundPlaceholders...)
 	r.mu.Unlock()
 	if err := r.restoreKeepFileList(a.Keep); err != nil {
 		return nil, &proto.Error{
@@ -292,6 +305,9 @@ func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a Star
 	if r.opts.MicroVM {
 		chownPathForAgent(envLookup(agentEnv, "HOME"), a.WorkspaceGuest)
 	}
+	r.mu.Lock()
+	r.initialized = true
+	r.mu.Unlock()
 	return agentEnv, nil
 }
 

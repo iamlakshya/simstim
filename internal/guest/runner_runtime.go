@@ -1,26 +1,150 @@
 package guest
 
 import (
+	"errors"
+	"fmt"
+	"os/exec"
 	"path/filepath"
 
+	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-// sessionContext returns the workspace directory and sanitized guest
-// environment for sessionID, falling back to the primary session when
-// sessionID is empty.
-func (r *runner) sessionContext(sessionID string) (cwd string, env []string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+var errUnknownSession = errors.New("unknown session")
+
+// resolveHolderLocked returns the holder for sessionID when non-empty (or
+// errUnknownSession if no live holder matches), or the primary session when
+// sessionID is empty (falling back deterministically to the lexicographically
+// smallest live holder ID if the primary has exited). Caller holds r.mu.
+func (r *runner) resolveHolderLocked(sessionID string) (*managedHolder, error) {
 	if sessionID != "" {
 		if mh, ok := r.holders[sessionID]; ok {
-			return mh.cwd, append([]string(nil), mh.env...)
+			return mh, nil
+		}
+		return nil, fmt.Errorf("%w %q", errUnknownSession, sessionID)
+	}
+	if r.primarySession != "" {
+		if mh, ok := r.holders[r.primarySession]; ok {
+			return mh, nil
 		}
 	}
-	for _, mh := range r.holders {
-		return mh.cwd, append([]string(nil), mh.env...)
+	if len(r.holders) == 0 {
+		return nil, nil
 	}
-	return "", nil
+	bestID := ""
+	for id := range r.holders {
+		if bestID == "" || id < bestID {
+			bestID = id
+		}
+	}
+	return r.holders[bestID], nil
+}
+
+// sessionContext returns the workspace directory and sanitized guest
+// environment for sessionID, falling back deterministically to the primary
+// session when sessionID is empty and failing if an explicit sessionID is not
+// found among live holders.
+func (r *runner) sessionContext(sessionID string) (cwd string, env []string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	mh, err := r.resolveHolderLocked(sessionID)
+	if err != nil {
+		return "", nil, err
+	}
+	if mh != nil {
+		return mh.cwd, append([]string(nil), mh.env...), nil
+	}
+	return "", nil, nil
+}
+
+// trackManagedPIDLocked registers pid in r.managed (initialising a nil map so
+// zero-value runners in tests never panic), optionally records its exec PGID,
+// and writes pid into the MicroVM agent cgroup as a fallback when
+// CLONE_INTO_CGROUP was unavailable. Caller holds r.mu.
+func (r *runner) trackManagedPIDLocked(pid int, recordPGID, agentCgroup bool) {
+	if pid <= 0 {
+		return
+	}
+	if r.managed == nil {
+		r.managed = map[int]struct{}{}
+	}
+	r.managed[pid] = struct{}{}
+	if recordPGID {
+		r.recordExecPGIDLocked(pid)
+	}
+	if agentCgroup && r.opts.MicroVM {
+		placePIDInAgentCgroup(r.agentCgroupDir(), pid)
+	}
+}
+
+func (r *runner) untrackManagedPID(pid int, releasePGID bool) {
+	if pid <= 0 {
+		return
+	}
+	r.mu.Lock()
+	delete(r.managed, pid)
+	if releasePGID {
+		r.releaseExecPGIDLocked(pid)
+	}
+	r.mu.Unlock()
+}
+
+// startAgentManagedCmd starts a child process under r.mu with MicroVM agent
+// cgroup-FD placement, automatic fallback when CLONE_INTO_CGROUP is
+// unsupported, optional shutdown refusal, and nil-safe r.managed tracking.
+func (r *runner) startAgentManagedCmd(
+	build func(cgFD int) (*exec.Cmd, func(), error),
+	recordPGID bool,
+	refuseStopping bool,
+) (*exec.Cmd, func(), error) {
+	cgFD := -1
+	closeCG := func() {}
+	if r.opts.MicroVM {
+		cgFD, closeCG = openAgentCgroupFD(r.agentCgroupDir())
+	}
+	defer closeCG()
+
+	cmd, cleanup, err := build(cgFD)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	r.mu.Lock()
+	if refuseStopping && r.stopping {
+		r.mu.Unlock()
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, errors.New("the sandbox is shutting down")
+	}
+	err = cmd.Start()
+	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
+		if cleanup != nil {
+			cleanup()
+		}
+		closeCG()
+		var berr error
+		cmd, cleanup, berr = build(-1)
+		if berr != nil {
+			err = berr
+		} else {
+			err = cmd.Start()
+		}
+	}
+	var pid int
+	if err == nil && cmd.Process != nil {
+		pid = cmd.Process.Pid
+		r.trackManagedPIDLocked(pid, recordPGID, true)
+	}
+	r.mu.Unlock()
+
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, fmt.Errorf("start command: %w", err)
+	}
+	return cmd, func() { r.untrackManagedPID(pid, recordPGID) }, nil
 }
 
 func (r *runner) agentGroups() []uint32 {

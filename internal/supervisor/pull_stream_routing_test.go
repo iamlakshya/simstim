@@ -74,7 +74,7 @@ func TestStreamBundleFromLinkEnforcesContextDeadline(t *testing.T) {
 		m := &host.Manifest{ID: "pdl12345", Cwd: "/work/repo"}
 		var out bytes.Buffer
 		start := time.Now()
-		res, err := streamBundleFromLink(ctx, supSess, m, api.PullBundleArgs{}, &out)
+		res, err := streamBundleFromLink(ctx, supSess, m, m.ID, api.PullBundleArgs{}, &out)
 		if elapsed := time.Since(start); elapsed > 2*time.Second {
 			t.Fatalf("streamBundleFromLink stalled for %v on missing header", elapsed)
 		}
@@ -123,7 +123,7 @@ func TestStreamBundleFromLinkEnforcesContextDeadline(t *testing.T) {
 		m := &host.Manifest{ID: "pdl22345", Cwd: "/work/repo"}
 		var out bytes.Buffer
 		start := time.Now()
-		res, err := streamBundleFromLink(ctx, supSess, m, api.PullBundleArgs{}, &out)
+		res, err := streamBundleFromLink(ctx, supSess, m, m.ID, api.PullBundleArgs{}, &out)
 		if elapsed := time.Since(start); elapsed > 2*time.Second {
 			t.Fatalf("streamBundleFromLink stalled for %v on mid-payload hang", elapsed)
 		}

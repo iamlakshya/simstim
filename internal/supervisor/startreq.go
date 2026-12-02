@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -60,12 +61,7 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) (guest.StartReq, e
 				userEnv = append(userEnv, k+"="+s.m.Wall.SandboxEnv[k])
 			}
 		}
-		if (s.m.Wall.Driver == process.DriverName || s.m.Wall.Driver == "gvisor" || isMicroVMDriver(s.m.Wall.Driver)) && !s.m.Wall.ShareNet {
-			proxyURL = process.GuestProxyURL
-			boundSecretEnv = s.agentBoundSecretEnv()
-			subscriptionRoute = s.subscriptionRoute()
-			boundPlaceholders = s.boundPlaceholders(boundSecretEnv)
-		}
+		proxyURL, boundSecretEnv, subscriptionRoute, boundPlaceholders = s.gatewayStartSettingsFor(s.m.Agent.Kind)
 	}
 	var forkFromID, repoRoot string
 	if s.m.ForkPending && s.m.ForkOf != "" {
@@ -119,4 +115,93 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) (guest.StartReq, e
 		WallLevel:         wallLevel,
 		ImageRef:          host.SessionImageLabel(s.m),
 	}, nil
+}
+
+func (s *Supervisor) gatewayStartSettingsFor(agentKind string) (proxyURL, boundSecretEnv, subscriptionRoute string, boundPlaceholders []string) {
+	_, wall := s.manifestWall()
+	if wall == nil || wall.ShareNet {
+		return "", "", "", nil
+	}
+	if wall.Driver != process.DriverName && wall.Driver != "gvisor" && !isMicroVMDriver(wall.Driver) {
+		return "", "", "", nil
+	}
+	proxyURL = process.GuestProxyURL
+	boundSecretEnv = s.agentBoundSecretEnvFor(agentKind)
+	subscriptionRoute = s.subscriptionRouteFor(agentKind)
+	boundPlaceholders = s.boundPlaceholdersFor(agentKind, boundSecretEnv)
+	return proxyURL, boundSecretEnv, subscriptionRoute, boundPlaceholders
+}
+
+// agentBoundSecretEnvFor returns the bound secret name that supplies
+// credentials for agentKind's ModelGateway, or "" to use DummyEnv.
+func (s *Supervisor) agentBoundSecretEnvFor(agentKind string) string {
+	_, wall := s.manifestWall()
+	if wall == nil || len(wall.BoundSecrets) == 0 {
+		return ""
+	}
+	agent, ok := agents.Find(agentKind)
+	if !ok || agent.ModelGateway == nil {
+		return ""
+	}
+	gwHost := agent.ModelGateway.UpstreamHost()
+	for _, b := range wall.BoundSecrets {
+		if binding, matched := agents.FindSecretBinding(agent, b.Name); matched && slices.Contains(binding.Hosts, gwHost) {
+			return b.Name
+		}
+	}
+	for _, b := range wall.BoundSecrets {
+		if slices.Contains(b.Hosts, gwHost) {
+			return b.Name
+		}
+	}
+	return ""
+}
+
+// subscriptionRouteFor returns agentKind's SubscriptionGateway route slug when
+// subscription login is configured for that agent on this sandbox.
+func (s *Supervisor) subscriptionRouteFor(agentKind string) string {
+	primaryKind, wall := s.manifestWall()
+	if wall == nil {
+		return ""
+	}
+	agent, ok := agents.Find(agentKind)
+	if !ok || agent.SubscriptionGateway == nil {
+		return ""
+	}
+	if wall.SubscriptionAuth != "" && agentKind == primaryKind {
+		return agent.SubscriptionGateway.Route
+	}
+	if subSecret := agent.SubscriptionGateway.SecretEnv; subSecret != "" {
+		for _, b := range wall.BoundSecrets {
+			if b.Name == subSecret {
+				return agent.SubscriptionGateway.Route
+			}
+		}
+	}
+	return ""
+}
+
+// boundPlaceholdersFor returns non-secret NAME=placeholder pairs for bound
+// secrets not already covered by agentKind's own ModelGateway env or
+// SubscriptionGateway auth file.
+func (s *Supervisor) boundPlaceholdersFor(agentKind, agentEnv string) []string {
+	_, wall := s.manifestWall()
+	if wall == nil || len(wall.BoundSecrets) == 0 {
+		return nil
+	}
+	subSecret := ""
+	if s.subscriptionRouteFor(agentKind) != "" {
+		if agent, ok := agents.Find(agentKind); ok && agent.SubscriptionGateway != nil {
+			subSecret = agent.SubscriptionGateway.SecretEnv
+		}
+	}
+	var out []string
+	for _, b := range wall.BoundSecrets {
+		if b.Name == "" || b.Name == agentEnv || b.Name == subSecret {
+			continue
+		}
+		out = append(out, b.Name+"="+guest.GatewayPlaceholder(b.Name))
+	}
+	sort.Strings(out)
+	return out
 }

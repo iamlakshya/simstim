@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -148,34 +149,57 @@ func writeMirroredGitConfig(root *os.Root, name, email string) error {
 // existing mirrored user TOML config file (such as ~/.codex/config.toml).
 // User preferences survive while gateway routing, sandbox_mode and provider
 // settings always win and any accidental inline credential keys are stripped.
-func mergeTOMLGatewayConfig(target string, overlay []byte) []byte {
+// An absent file or empty file uses overlay directly; unreadable or malformed
+// existing TOML fails closed instead of silently overwriting the user's file.
+func mergeTOMLGatewayConfig(target string, overlay []byte) ([]byte, error) {
 	if !strings.HasSuffix(strings.ToLower(target), ".toml") {
-		return overlay
+		return overlay, nil
 	}
 	clean := filepath.Clean(target)
 	root, err := os.OpenRoot(filepath.Dir(clean))
 	if err != nil {
-		return overlay
+		if errors.Is(err, os.ErrNotExist) {
+			return overlay, nil
+		}
+		return nil, fmt.Errorf("open gateway config folder for %s: %w", clean, err)
 	}
-	existing, err := root.ReadFile(filepath.Base(clean))
-	_ = root.Close()
-	if err != nil || len(bytes.TrimSpace(existing)) == 0 {
-		return overlay
+	defer func() { _ = root.Close() }()
+
+	f, _, err := openRootRegularNoFollow(root, filepath.Base(clean))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return overlay, nil
+		}
+		return nil, fmt.Errorf("read existing gateway config %s: %w", clean, err)
+	}
+	existing, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read existing gateway config %s: %w", clean, err)
+	}
+	if len(bytes.TrimSpace(existing)) == 0 {
+		return overlay, nil
 	}
 	var baseMap, overMap map[string]any
-	if err := toml.Unmarshal(existing, &baseMap); err != nil || baseMap == nil {
-		return overlay
+	if err := toml.Unmarshal(existing, &baseMap); err != nil {
+		return nil, fmt.Errorf("parse existing gateway config %s: %w", clean, err)
 	}
-	if err := toml.Unmarshal(overlay, &overMap); err != nil || overMap == nil {
-		return overlay
+	if baseMap == nil {
+		baseMap = map[string]any{}
+	}
+	if err := toml.Unmarshal(overlay, &overMap); err != nil {
+		return nil, fmt.Errorf("parse gateway overlay for %s: %w", clean, err)
+	}
+	if overMap == nil {
+		overMap = map[string]any{}
 	}
 	sandbox.StripSensitiveTOMLKeys(baseMap)
 	merged := deepMergeMaps(baseMap, overMap)
 	out, err := toml.Marshal(merged)
 	if err != nil {
-		return overlay
+		return nil, fmt.Errorf("encode merged gateway config %s: %w", clean, err)
 	}
-	return out
+	return out, nil
 }
 
 func deepMergeMaps(base, overlay map[string]any) map[string]any {

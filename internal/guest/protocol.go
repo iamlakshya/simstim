@@ -145,23 +145,27 @@ type StartReq struct {
 
 // SpawnReq is the arguments object of the ctl "spawn" request (spec 6.11, 10.3).
 type SpawnReq struct {
-	Session   string   `json:"session"`
-	Name      string   `json:"name,omitempty"`
-	Agent     string   `json:"agent"`
-	Argv      []string `json:"argv"`
-	Env       []string `json:"env,omitempty"`
-	Secrets   []string `json:"secrets,omitempty"`
-	Cwd       string   `json:"cwd"`
-	Term      string   `json:"term,omitempty"`
-	Cols      int      `json:"cols"`
-	Rows      int      `json:"rows"`
-	RunHook   string   `json:"run_hook,omitempty"`
-	Notes     []string `json:"notes,omitempty"`
-	AgentID   string   `json:"agent_session_id,omitempty"`
-	IDSource  string   `json:"id_source,omitempty"`
-	Ephemeral bool     `json:"ephemeral,omitempty"`
-	WallLevel string   `json:"wall_level,omitempty"`
-	ImageRef  string   `json:"image_ref,omitempty"`
+	Session           string   `json:"session"`
+	Name              string   `json:"name,omitempty"`
+	Agent             string   `json:"agent"`
+	Argv              []string `json:"argv"`
+	Env               []string `json:"env,omitempty"`
+	Secrets           []string `json:"secrets,omitempty"`
+	Cwd               string   `json:"cwd"`
+	Term              string   `json:"term,omitempty"`
+	Cols              int      `json:"cols"`
+	Rows              int      `json:"rows"`
+	RunHook           string   `json:"run_hook,omitempty"`
+	Notes             []string `json:"notes,omitempty"`
+	AgentID           string   `json:"agent_session_id,omitempty"`
+	IDSource          string   `json:"id_source,omitempty"`
+	Ephemeral         bool     `json:"ephemeral,omitempty"`
+	WallLevel         string   `json:"wall_level,omitempty"`
+	ImageRef          string   `json:"image_ref,omitempty"`
+	ProxyURL          string   `json:"proxy_url,omitempty"`
+	BoundSecretEnv    string   `json:"bound_secret_env,omitempty"`
+	BoundPlaceholders []string `json:"bound_placeholders,omitempty"`
+	SubscriptionRoute string   `json:"subscription_route,omitempty"`
 }
 
 // SpawnResp is the result object of the ctl "spawn" request (spec 10.3).

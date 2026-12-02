@@ -17,7 +17,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
-	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -311,71 +310,6 @@ func (s *Supervisor) armHostSubscription() string {
 		return fmt.Sprintf("%s could not be armed on the gateway (%s). Try: restart the session.", label, err.Error())
 	}
 	return ""
-}
-
-// agentBoundSecretEnv returns the bound secret name that supplies credentials
-// for this session's agent ModelGateway (such as ANTHROPIC_API_KEY,
-// CLAUDE_CODE_OAUTH_TOKEN or OPENAI_API_KEY), or "" to use the agent's DummyEnv.
-func (s *Supervisor) agentBoundSecretEnv() string {
-	agentKind, wall := s.manifestWall()
-	if wall == nil || len(wall.BoundSecrets) == 0 {
-		return ""
-	}
-	agent, ok := agents.Find(agentKind)
-	if !ok || agent.ModelGateway == nil {
-		return ""
-	}
-	gwHost := agent.ModelGateway.UpstreamHost()
-	for _, b := range wall.BoundSecrets {
-		if binding, matched := agents.FindSecretBinding(agent, b.Name); matched && slices.Contains(binding.Hosts, gwHost) {
-			return b.Name
-		}
-	}
-	for _, b := range wall.BoundSecrets {
-		if slices.Contains(b.Hosts, gwHost) {
-			return b.Name
-		}
-	}
-	return ""
-}
-
-// subscriptionRoute returns the agent's SubscriptionGateway route slug when
-// this session is configured for subscription login (host or client-pushed).
-func (s *Supervisor) subscriptionRoute() string {
-	agentKind, wall := s.manifestWall()
-	if wall == nil || wall.SubscriptionAuth == "" {
-		return ""
-	}
-	agent, ok := agents.Find(agentKind)
-	if !ok || agent.SubscriptionGateway == nil {
-		return ""
-	}
-	return agent.SubscriptionGateway.Route
-}
-
-// boundPlaceholders returns non-secret NAME=placeholder pairs for bound secrets
-// that are not already covered by the agent's own ModelGateway env or
-// SubscriptionGateway auth file.
-func (s *Supervisor) boundPlaceholders(agentEnv string) []string {
-	agentKind, wall := s.manifestWall()
-	if wall == nil || len(wall.BoundSecrets) == 0 {
-		return nil
-	}
-	subSecret := ""
-	if wall.SubscriptionAuth != "" {
-		if agent, ok := agents.Find(agentKind); ok && agent.SubscriptionGateway != nil {
-			subSecret = agent.SubscriptionGateway.SecretEnv
-		}
-	}
-	var out []string
-	for _, b := range wall.BoundSecrets {
-		if b.Name == "" || b.Name == agentEnv || b.Name == subSecret {
-			continue
-		}
-		out = append(out, b.Name+"="+guest.GatewayPlaceholder(b.Name))
-	}
-	sort.Strings(out)
-	return out
 }
 
 // handleArm installs bound credentials into the running egress process after a
