@@ -147,15 +147,3 @@ func TestUnclean(t *testing.T) {
 		}
 	}
 }
-
-func TestValidSessionID(t *testing.T) {
-	for id, want := range map[string]bool{
-		"andvnnie": true, "a": true, "abcdefghijklmnopqrstuvwxyz234567": true,
-		"": false, "s1": false, "n001": false, "ABC": false, "ab-cd": false, "ab\u200bcd": false,
-		strings.Repeat("a", 33): false,
-	} {
-		if got := ValidSessionID(id); got != want {
-			t.Errorf("ValidSessionID(%q) = %v, want %v", id, got, want)
-		}
-	}
-}

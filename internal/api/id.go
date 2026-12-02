@@ -7,9 +7,27 @@ import (
 	"unicode/utf8"
 )
 
+// SessionIDAlphabet holds the characters of a session ID: lower-case
+// base32, as every host helper makes them.
+const SessionIDAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
+
 // SessionIDDigits are the digits of SessionIDAlphabet. The ID that the
 // helper makes holds at least one of them.
 const SessionIDDigits = "234567"
+
+// ValidSessionID reports whether id has the form of a session ID: 1 to 32
+// characters of SessionIDAlphabet.
+func ValidSessionID(id string) bool {
+	if len(id) == 0 || len(id) > 32 {
+		return false
+	}
+	for _, c := range id {
+		if !strings.ContainsRune(SessionIDAlphabet, c) {
+			return false
+		}
+	}
+	return true
+}
 
 // SessionIDLength is the length of the ID that the helper makes for a
 // session.
