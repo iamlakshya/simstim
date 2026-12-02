@@ -9,6 +9,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,7 +19,9 @@ const (
 	DefaultVsockRetryInterval = 50 * time.Millisecond
 	// DefaultBootTimeout is the spec 20.3 boot timeout from VMM start to link up.
 	DefaultBootTimeout = 60 * time.Second
-	maxVsockReplyBytes = 256
+	// defaultVsockHandshakeTimeout caps a single CONNECT/OK exchange.
+	defaultVsockHandshakeTimeout = 5 * time.Second
+	maxVsockReplyBytes           = 256
 )
 
 // DialVsock opens one host-initiated vsock stream through a microvm hybrid
@@ -36,16 +39,38 @@ func DialVsock(ctx context.Context, sockPath string, port uint32) (net.Conn, str
 	if err != nil {
 		return nil, "", fmt.Errorf("dial vsock socket %s: %w", sockPath, err)
 	}
-
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return nil, "", fmt.Errorf("dial vsock socket %s: %w", sockPath, err)
 	}
+
+	deadline := time.Now().Add(defaultVsockHandshakeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetDeadline(deadline)
+
+	cancelDone := make(chan struct{})
+	var cancelOnce sync.Once
+	stop := context.AfterFunc(ctx, func() {
+		defer cancelOnce.Do(func() { close(cancelDone) })
+		_ = conn.SetDeadline(time.Now())
+	})
+	stopWatch := func() {
+		if stop() {
+			cancelOnce.Do(func() { close(cancelDone) })
+			return
+		}
+		<-cancelDone
+	}
+	defer stopWatch()
 
 	req := "CONNECT " + strconv.FormatUint(uint64(port), 10) + "\n"
 	if _, err := io.WriteString(conn, req); err != nil {
 		_ = conn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, "", fmt.Errorf("write vsock CONNECT %d: %w", port, cerr)
+		}
 		return nil, "", fmt.Errorf("write vsock CONNECT %d: %w", port, err)
 	}
 
@@ -53,6 +78,9 @@ func DialVsock(ctx context.Context, sockPath string, port uint32) (net.Conn, str
 	line, err := readLineBounded(br, maxVsockReplyBytes)
 	if err != nil {
 		_ = conn.Close()
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, "", fmt.Errorf("read vsock CONNECT %d reply: %w", port, cerr)
+		}
 		return nil, "", fmt.Errorf("read vsock CONNECT %d reply: %w", port, err)
 	}
 	reply := strings.TrimRight(line, "\r\n")
@@ -61,8 +89,18 @@ func DialVsock(ctx context.Context, sockPath string, port uint32) (net.Conn, str
 		return nil, reply, fmt.Errorf("unexpected vsock handshake reply %q (want \"OK <port>\")", reply)
 	}
 
-	// Clear handshake deadline for long-lived link traffic.
-	_ = conn.SetDeadline(time.Time{})
+	// Stop and join the cancellation watcher before clearing the deadline so an
+	// in-flight AfterFunc callback cannot race SetDeadline(time.Time{}), and
+	// refuse to return a live connection if ctx was cancelled before completion.
+	stopWatch()
+	if cerr := ctx.Err(); cerr != nil {
+		_ = conn.Close()
+		return nil, "", fmt.Errorf("vsock CONNECT %d cancelled: %w", port, cerr)
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		return nil, "", fmt.Errorf("clear vsock deadline: %w", err)
+	}
 	if br.Buffered() > 0 {
 		return &bufferedConn{Conn: conn, r: br}, reply, nil
 	}
@@ -93,8 +131,23 @@ func DialVsockRetry(ctx context.Context, sockPath string, port uint32, interval 
 		}
 
 		attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var watchDone chan struct{}
+		if vmmDone != nil {
+			watchDone = make(chan struct{})
+			go func() {
+				defer close(watchDone)
+				select {
+				case <-vmmDone:
+					cancel()
+				case <-attemptCtx.Done():
+				}
+			}()
+		}
 		conn, reply, err := DialVsock(attemptCtx, sockPath, port)
 		cancel()
+		if watchDone != nil {
+			<-watchDone
+		}
 		if err == nil {
 			return conn, reply, nil
 		}
