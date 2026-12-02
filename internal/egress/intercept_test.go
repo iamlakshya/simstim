@@ -1279,3 +1279,171 @@ func TestInterceptBodyReadTimeoutAndFallbackTryHint(t *testing.T) {
 		}
 	})
 }
+
+type deadlineTrackingResponseWriter struct {
+	mu           sync.Mutex
+	hdr          http.Header
+	deadlineErr  error
+	deadlineHits int
+}
+
+func (w *deadlineTrackingResponseWriter) Header() http.Header {
+	if w.hdr == nil {
+		w.hdr = make(http.Header)
+	}
+	return w.hdr
+}
+
+func (w *deadlineTrackingResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w *deadlineTrackingResponseWriter) WriteHeader(int)             {}
+
+func (w *deadlineTrackingResponseWriter) SetReadDeadline(time.Time) error {
+	w.mu.Lock()
+	w.deadlineHits++
+	err := w.deadlineErr
+	w.mu.Unlock()
+	return err
+}
+
+func (w *deadlineTrackingResponseWriter) hits() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.deadlineHits
+}
+
+func TestInterceptEarlyUpstreamResponseWithStalledBodyNoRace(t *testing.T) {
+	t.Run("early upstream response with stalled POST body", func(t *testing.T) {
+		var replyDelay atomic.Int64
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if d := time.Duration(replyDelay.Load()); d > 0 {
+				time.Sleep(d)
+			}
+			// Reply immediately without consuming r.Body so http.Transport's
+			// writeLoop remains blocked in boundedBodyReadCloser.Read when
+			// ReverseProxy copies response headers onto w.
+			w.Header().Set("X-Early-Reply", "yes")
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, "unauthorized\n")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+		}))
+		defer upstream.Close()
+
+		eng, err := NewEngine(Config{
+			Session: "s-early-reply",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Allow:   []string{"POST api.example.com/early"},
+				Unknown: UnknownDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		upAddr := upstream.Listener.Addr().String()
+		dialer := NewSafeDialer(nil, eng)
+		dialer.Resolver = interceptTestResolver{addr: netip.MustParseAddr("93.184.216.34")}
+		dialer.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+		}
+		ca, err := NewSessionCA()
+		if err != nil {
+			t.Fatalf("NewSessionCA: %v", err)
+		}
+		upRoots := x509.NewCertPool()
+		upRoots.AddCert(upstream.Certificate())
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Dialer: dialer,
+			CA:     ca,
+			UpstreamTLS: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				RootCAs:    upRoots,
+				ServerName: "127.0.0.1",
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+		srv.bodyReadTimeout = 35 * time.Millisecond
+		srv.drainBodyTimeout = 35 * time.Millisecond
+
+		proxySrv := httptest.NewServer(srv)
+		defer proxySrv.Close()
+
+		delays := []time.Duration{0, 15 * time.Millisecond, 30 * time.Millisecond, 35 * time.Millisecond, 40 * time.Millisecond}
+		for _, delay := range delays {
+			replyDelay.Store(int64(delay))
+			tlsConn := dialInterceptTLS(t, proxySrv.Listener.Addr().String(), "api.example.com:443", "api.example.com", ca.CertPool(), []string{"http/1.1"})
+			_ = tlsConn.SetDeadline(time.Now().Add(3 * time.Second))
+			// Send headers claiming a 4 KiB body, then stall without sending body bytes.
+			if _, werr := io.WriteString(tlsConn, "POST /early HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 4096\r\n\r\n"); werr != nil {
+				_ = tlsConn.Close()
+				t.Fatalf("write stalled POST headers (delay=%v): %v", delay, werr)
+			}
+			resp, rerr := http.ReadResponse(bufio.NewReader(tlsConn), &http.Request{Method: http.MethodPost})
+			if rerr == nil {
+				body, _ := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusUnauthorized {
+					if resp.Header.Get("X-Early-Reply") != "yes" || !strings.Contains(string(body), "unauthorized") {
+						_ = tlsConn.Close()
+						t.Fatalf("unexpected 401 reply (delay=%v): hdr=%q body=%q", delay, resp.Header.Get("X-Early-Reply"), string(body))
+					}
+				}
+			}
+			// Wait briefly past bodyReadTimeout so any background writeLoop unwinds before closing.
+			time.Sleep(60 * time.Millisecond)
+			_ = tlsConn.Close()
+		}
+	})
+
+	t.Run("finish prevents post-handler deadline mutation and fallback avoids r.Body race", func(t *testing.T) {
+		srv := &Server{bodyReadTimeout: 25 * time.Millisecond, drainBodyTimeout: 25 * time.Millisecond}
+		w1 := &deadlineTrackingResponseWriter{}
+		pr1, pw1 := io.Pipe()
+		defer func() { _ = pw1.Close() }()
+		req1 := httptest.NewRequest(http.MethodPost, "https://api.example.com/p", pr1)
+		req1, finish1 := srv.attachInterceptBodyControl(w1, req1, nil)
+		bc1 := req1.Context().Value(interceptBodyControlKey{}).(*interceptBodyControl)
+
+		stopBeforeFinish := bc1.arm(50 * time.Millisecond)
+		beforeHits := w1.hits()
+		if beforeHits != 1 {
+			t.Fatalf("SetReadDeadline hits before finish = %d, want 1", beforeHits)
+		}
+		finish1()
+		// Late stop, arm, and markDead calls after finish must be no-ops.
+		stopBeforeFinish()
+		stopAfterFinish := bc1.arm(50 * time.Millisecond)
+		stopAfterFinish()
+		bc1.markDead()
+		if afterHits := w1.hits(); afterHits != beforeHits {
+			t.Fatalf("SetReadDeadline mutated after finish: got %d hits, want %d", afterHits, beforeHits)
+		}
+
+		// Fallback timer path: SetReadDeadline returns ErrNotSupported.
+		// Overwriting r.Body right after withBodyReadDeadline must not race
+		// with the fallback timer closing the captured original body.
+		w2 := &deadlineTrackingResponseWriter{deadlineErr: http.ErrNotSupported}
+		pr2, pw2 := io.Pipe()
+		defer func() { _ = pw2.Close() }()
+		var timedOut atomic.Bool
+		req2 := httptest.NewRequest(http.MethodPost, "https://api.example.com/p", pr2)
+		req2, finish2 := srv.attachInterceptBodyControl(w2, req2, func() { timedOut.Store(true) })
+		defer finish2()
+		withBodyReadDeadline(req2, false, func() {
+			_, _ = io.ReadAll(req2.Body)
+		})
+		req2.Body = io.NopCloser(strings.NewReader("replaced"))
+		if !timedOut.Load() {
+			t.Fatal("expected fallback timer to invoke onTimeout")
+		}
+		if got := w2.Header().Get("Connection"); got != "close" {
+			t.Fatalf("Connection header after fallback timeout = %q, want close", got)
+		}
+	})
+}
