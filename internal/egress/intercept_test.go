@@ -1075,3 +1075,207 @@ func TestBoundHostInterceptWebSocketUpgradeAndSSE(t *testing.T) {
 	}
 	close(sseRelease)
 }
+
+// Regression tests for R2-7a-codex #4 (bounded intercepted body reads on
+// HTTP/1.1 and HTTP/2) and T0656 #18 (fallback intercept error Try: hint).
+func TestInterceptBodyReadTimeoutAndFallbackTryHint(t *testing.T) {
+	t.Run("handleInterceptError fallback carries Try hint", func(t *testing.T) {
+		eng, err := NewEngine(Config{Session: "s-hint", Sandbox: SandboxConfig{Preset: PresetLocked}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(ServerOptions{Engine: eng})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+		srv.handleInterceptError(rec, req, errors.New("boom"))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "Try:") {
+			t.Fatalf("fallback error body missing Try: hint: %q", rec.Body.String())
+		}
+	})
+
+	t.Run("HTTP/1.1 stalled decoy peek and refusal drain time out", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s-h1-timeout",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(ServerOptions{Engine: eng})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+		srv.bodyReadTimeout = 80 * time.Millisecond
+		srv.drainBodyTimeout = 80 * time.Millisecond
+		srv.Decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}}})
+
+		// 1. Stalled peekRequestBody during decoy inspection.
+		c1, c2 := net.Pipe()
+		done1 := make(chan struct{})
+		go func() {
+			defer close(done1)
+			srv.serveInterceptHTTPConn(context.Background(), c2, interceptConnConfig{
+				host: "example.com", port: 443, idleTimeout: 5 * time.Second,
+				handle: func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+					if status, why, blocked := srv.checkRequestDecoy(r, "example.com", 443, string(ModeIntercept), r.Method, "/", true); blocked {
+						http.Error(w, why, status)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				},
+			})
+		}()
+		start := time.Now()
+		_ = c1.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.WriteString(c1, "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4096\r\n\r\npartial")
+		_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c1), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatalf("read stalled peek response: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		_ = c1.Close()
+		select {
+		case <-done1:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stalled decoy peek handler did not finish")
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("stalled peek status = %d, want 400", resp.StatusCode)
+		}
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Fatalf("stalled decoy peek took %v, expected bounded timeout", elapsed)
+		}
+
+		// 2. Stalled drainSmallBody on refusal.
+		c3, c4 := net.Pipe()
+		done2 := make(chan struct{})
+		go func() {
+			defer close(done2)
+			srv.serveInterceptHTTPConn(context.Background(), c4, interceptConnConfig{
+				host: "example.com", port: 443, idleTimeout: 5 * time.Second,
+				handle: func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+					drainSmallBody(r)
+					http.Error(w, "denied", http.StatusForbidden)
+				},
+			})
+		}()
+		start2 := time.Now()
+		_ = c3.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.WriteString(c3, "POST /denied HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4096\r\n\r\n")
+		_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+		resp2, err := http.ReadResponse(bufio.NewReader(c3), &http.Request{Method: http.MethodPost})
+		if err != nil {
+			t.Fatalf("read stalled drain response: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp2.Body)
+		_ = resp2.Body.Close()
+		_ = c3.Close()
+		select {
+		case <-done2:
+		case <-time.After(2 * time.Second):
+			t.Fatal("stalled drain handler did not finish")
+		}
+		if resp2.StatusCode != http.StatusForbidden {
+			t.Fatalf("stalled drain status = %d, want 403", resp2.StatusCode)
+		}
+		if elapsed := time.Since(start2); elapsed > 1500*time.Millisecond {
+			t.Fatalf("stalled drainSmallBody took %v, expected bounded timeout", elapsed)
+		}
+	})
+
+	t.Run("HTTP/2 stalled body read times out", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s-h2-timeout",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ca, err := NewSessionCA()
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, err := NewServer(ServerOptions{Engine: eng, CA: ca})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+		srv.bodyReadTimeout = 80 * time.Millisecond
+		srv.drainBodyTimeout = 80 * time.Millisecond
+		srv.Decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}}})
+
+		c1, c2 := net.Pipe()
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			tlsConn, herr := srv.handshakeInterceptTLS(context.Background(), c2, "h2.example")
+			if herr != nil {
+				return
+			}
+			defer func() { _ = tlsConn.Close() }()
+			srv.serveInterceptHTTPConn(context.Background(), tlsConn, interceptConnConfig{
+				host: "h2.example", port: 443, idleTimeout: 5 * time.Second,
+				handle: func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+					if status, why, blocked := srv.checkRequestDecoy(r, "h2.example", 443, string(ModeIntercept), r.Method, "/", true); blocked {
+						http.Error(w, why, status)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				},
+			})
+		}()
+
+		clientTLS := tls.Client(c1, &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: "h2.example",
+			RootCAs:    ca.CertPool(),
+			NextProtos: []string{"h2"},
+		})
+		var h2Protos http.Protocols
+		h2Protos.SetHTTP2(true)
+		tr := &http.Transport{
+			Protocols: &h2Protos,
+			DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+				return clientTLS, nil
+			},
+		}
+		defer tr.CloseIdleConnections()
+
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		start := time.Now()
+		req, _ := http.NewRequest(http.MethodPost, "https://h2.example/stalled", pr)
+		resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("HTTP/2 stalled request failed with transport err: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		_ = pw.Close()
+		_ = clientTLS.Close()
+		select {
+		case <-srvDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("HTTP/2 serveInterceptHTTPConn did not finish")
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("HTTP/2 stalled body status = %d, want 400", resp.StatusCode)
+		}
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Fatalf("HTTP/2 stalled body took %v, expected bounded timeout", elapsed)
+		}
+	})
+}

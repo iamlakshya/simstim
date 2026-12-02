@@ -172,6 +172,7 @@ type validatingHTTP1Conn struct {
 	pending []byte
 	remBody int64
 	chunked chunkState
+	failed  error
 }
 
 const (
@@ -207,6 +208,9 @@ func (c *validatingHTTP1Conn) Read(p []byte) (int, error) {
 			c.pending = c.pending[n:]
 			return n, nil
 		}
+		if c.failed != nil {
+			return 0, c.failed
+		}
 		if c.passthrough.Load() {
 			return c.br.Read(p) //nolint:wrapcheck // net.Conn.Read must preserve io.EOF and net.Error directly
 		}
@@ -224,8 +228,10 @@ func (c *validatingHTTP1Conn) Read(p []byte) (int, error) {
 		case h1StateBodyChunked:
 			if err := c.stepChunked(); err != nil {
 				if errors.Is(err, ErrRequestSmuggling) {
-					c.reject(err)
-					return 0, io.EOF
+					c.failed = err
+					if c.onReject != nil {
+						c.onReject(err)
+					}
 				}
 				return 0, err
 			}

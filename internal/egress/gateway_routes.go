@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,6 +10,54 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 )
+
+type gatewayResponseCapKey struct{}
+
+type gatewayResponseCap struct {
+	maxBytes   int64
+	onTooLarge func()
+}
+
+func withGatewayResponseCap(ctx context.Context, capSpec gatewayResponseCap) context.Context {
+	return context.WithValue(ctx, gatewayResponseCapKey{}, capSpec)
+}
+
+func gatewayResponseCapFrom(ctx context.Context) (gatewayResponseCap, bool) {
+	capSpec, ok := ctx.Value(gatewayResponseCapKey{}).(gatewayResponseCap)
+	return capSpec, ok
+}
+
+// Close releases idle upstream HTTP connections owned by the gateway.
+func (g *Gateway) Close() {
+	if g == nil || g.tr == nil {
+		return
+	}
+	g.tr.CloseIdleConnections()
+}
+
+func (g *Gateway) rejectRequest(w http.ResponseWriter, r *http.Request, route *gatewayRoute, redactedPath string, status int, rule, why, errType, msg string) {
+	g.emitAudit(AuditEvent{
+		Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
+		Mode: string(ModeGateway), Method: r.Method, Path: redactedPath,
+		Status: status, Rule: rule, Decision: string(ActionDeny), Why: why,
+	})
+	writeProviderError(w, routeWire(route), status, errType, msg)
+}
+
+// RouteForHost returns the gateway route slug whose upstream host matches
+// rawHost, if any.
+func (g *Gateway) RouteForHost(rawHost string) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	want := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	for slug, r := range g.routes {
+		if r.upstreamHost == want {
+			return slug, true
+		}
+	}
+	return "", false
+}
 
 // GatewayRouteConfig describes one model gateway route served by the egress
 // process (decision 0053, spec 7.2 and 7.3).

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -301,6 +302,11 @@ func roundTripViaGateway(gw *Gateway, slug string, req *http.Request) (*http.Res
 	}
 	gwCtx, gwCancel := context.WithCancel(req.Context())
 	defer gwCancel()
+	var tooLarge atomic.Bool
+	gwCtx = withGatewayResponseCap(gwCtx, gatewayResponseCap{
+		maxBytes:   classify.MaxModelResponseBytes,
+		onTooLarge: func() { tooLarge.Store(true) },
+	})
 	gwReq, err := http.NewRequestWithContext(gwCtx, req.Method, gwURL.String(), bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("egress judge: build gateway request: %w", err)
@@ -324,7 +330,7 @@ func roundTripViaGateway(gw *Gateway, slug string, req *http.Request) (*http.Res
 		}()
 		gw.ServeHTTP(rec, gwReq)
 	}()
-	if rec.overflow {
+	if rec.overflow || tooLarge.Load() {
 		return nil, fmt.Errorf("egress judge: gateway response exceeded %d bytes. Try: verify the classifier model endpoint returns a single non-streaming JSON verdict", classify.MaxModelResponseBytes)
 	}
 	if req.Context().Err() != nil && rec.status == 0 {

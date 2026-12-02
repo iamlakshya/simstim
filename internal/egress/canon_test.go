@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -470,14 +471,69 @@ func TestValidatingHTTP1ConnChunkSizeOverflowRejected(t *testing.T) {
 				respCh <- string(resp)
 			}()
 
-			_, _ = io.ReadAll(vc)
+			_, readErr := io.ReadAll(vc)
+			_ = c2.Close()
+			if !errors.Is(readErr, ErrRequestSmuggling) {
+				t.Fatalf("Read error = %v, want ErrRequestSmuggling", readErr)
+			}
 			if !errors.Is(rejected, ErrRequestSmuggling) {
 				t.Fatalf("rejected = %v, want ErrRequestSmuggling", rejected)
 			}
-			if got := <-respCh; !strings.Contains(got, "400 Bad Request") {
-				t.Fatalf("client response = %q, want 400 Bad Request", got)
+			// T0656 #8: chunked body errors happen after ServeHTTP owns c.Conn,
+			// so validatingHTTP1Conn must not write a raw 400 behind net/http's back.
+			if got := <-respCh; strings.Contains(got, "400 Bad Request") {
+				t.Fatalf("validatingHTTP1Conn unexpectedly wrote raw 400 mid-request: %q", got)
 			}
 		})
+	}
+}
+
+// Regression test for T0656 #8: when a handler denies a chunked request with
+// 403 and net/http drains r.Body into an invalid chunk size, validatingHTTP1Conn
+// must not inject a spurious second HTTP 400 response onto the connection.
+func TestServeInterceptHTTPConnChunkedSmugglingNoSecondResponse(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s-chunk-own",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	c1, c2 := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.serveInterceptHTTPConn(context.Background(), c2, interceptConnConfig{
+			host:        "example.com",
+			port:        443,
+			idleTimeout: 5 * time.Second,
+			handle: func(w http.ResponseWriter, _ *http.Request, _ context.CancelFunc) {
+				http.Error(w, "denied by policy", http.StatusForbidden)
+			},
+		})
+	}()
+
+	_ = c1.SetDeadline(time.Now().Add(3 * time.Second))
+	req := "POST /denied HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n7fffffffffffffff\r\nAAAA"
+	if _, err := io.WriteString(c1, req); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	rawResp, _ := io.ReadAll(c1)
+	_ = c1.Close()
+	<-done
+
+	if !strings.Contains(string(rawResp), "403 Forbidden") {
+		t.Fatalf("response = %q, want 403 Forbidden", rawResp)
+	}
+	if strings.Contains(string(rawResp), "400 Bad Request") {
+		t.Fatalf("spurious second 400 Bad Request written after 403: %q", rawResp)
 	}
 }
 

@@ -81,6 +81,8 @@ type Server struct {
 	judgeOverride     classify.Judge
 	judgeTLS          *tls.Config
 	transJudgeWait    time.Duration
+	bodyReadTimeout   time.Duration // optional test override for intercepted body inspection/read timeout
+	drainBodyTimeout  time.Duration // optional test override for refusal body drain timeout
 	classifierGrantMu sync.RWMutex
 	classifierGrants  map[string]bool
 }

@@ -71,6 +71,8 @@ type gatewayReqState struct {
 	decRule         string
 	reqBytes        int64
 	method          string
+	gwGrants        []string
+	gwSearch        bool
 	audited         atomic.Bool
 }
 
@@ -167,29 +169,6 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 	return g, nil
 }
 
-// Close releases idle upstream HTTP connections owned by the gateway.
-func (g *Gateway) Close() {
-	if g == nil || g.tr == nil {
-		return
-	}
-	g.tr.CloseIdleConnections()
-}
-
-// RouteForHost returns the gateway route slug whose upstream host matches
-// rawHost, if any.
-func (g *Gateway) RouteForHost(rawHost string) (string, bool) {
-	if g == nil {
-		return "", false
-	}
-	want := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
-	for slug, r := range g.routes {
-		if r.upstreamHost == want {
-			return slug, true
-		}
-	}
-	return "", false
-}
-
 // ServeHTTP handles relative-path requests sent to the egress proxy. Requests
 // under /gw/<route>/... are checked, armed with the host's real secret and
 // proxied over verified TLS; any other relative request is refused.
@@ -222,11 +201,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	flowCtx, flowCancel := context.WithCancel(r.Context())
 	defer flowCancel()
 	unregister, allowed := g.flows.registerIfAllowed(&activeFlow{
-		kind:   flowGateway,
-		host:   route.upstreamHost,
-		port:   route.upstreamPort,
-		addrs:  addrs,
-		cancel: flowCancel,
+		kind:     flowGateway,
+		host:     route.upstreamHost,
+		port:     route.upstreamPort,
+		addrs:    addrs,
+		method:   state.method,
+		path:     state.upstreamPath,
+		gwGrants: state.gwGrants,
+		gwSearch: state.gwSearch,
+		cancel:   flowCancel,
 	}, g.engine, g.dialer.Addrs)
 	if !allowed {
 		msg := fmt.Sprintf("%s: %s was denied by a policy update. Try: check the session policy and remove any deny rule for %s", brand.Name, route.upstreamHost, route.upstreamHost)
@@ -277,8 +260,17 @@ func (g *Gateway) prepareRequest(
 		g.rejectRequest(w, r, route, redactedPath, http.StatusForbidden, dec.Rule, dec.Why, providerForbiddenType(wire), msg)
 		return nil, nil, false
 	}
+	var usedGrants []string
+	seenGrants := map[string]bool{}
 	toolAllowed := func(grant string) bool {
-		return g.engine.ToolAllowed(route.upstreamHost, grant)
+		if !g.engine.ToolAllowed(route.upstreamHost, grant) {
+			return false
+		}
+		if !seenGrants[grant] {
+			seenGrants[grant] = true
+			usedGrants = append(usedGrants, grant)
+		}
+		return true
 	}
 	if ref := checkModelPath(route.guard, r.Method, upstreamPath, toolAllowed); ref != nil {
 		g.rejectRequest(w, r, route, redactedPath, http.StatusForbidden, "model_guard", ref.why, providerForbiddenType(wire), ref.message(g.engine.Session(), route.upstreamHost))
@@ -312,8 +304,11 @@ func (g *Gateway) prepareRequest(
 	if g.checkGatewayDecoy(w, r, route, redactedPath, bodyBytes) {
 		return nil, nil, false
 	}
+	var searchUsed bool
 	if shouldInspectBody(r.Method, upstreamPath, route.guard) {
-		if ref := checkModelBody(route.guard, g.engine.Preset(), bodyBytes, toolAllowed); ref != nil {
+		var ref *guardRefusal
+		ref, searchUsed = checkModelBodyWithReqs(route.guard, g.engine.Preset(), bodyBytes, toolAllowed)
+		if ref != nil {
 			g.rejectRequest(w, r, route, redactedPath, http.StatusForbidden, "model_guard", ref.why, providerForbiddenType(wire), ref.message(g.engine.Session(), route.upstreamHost))
 			return nil, nil, false
 		}
@@ -343,16 +338,9 @@ func (g *Gateway) prepareRequest(
 		decRule:         dec.Rule,
 		reqBytes:        int64(len(bodyBytes)),
 		method:          r.Method,
+		gwGrants:        usedGrants,
+		gwSearch:        searchUsed,
 	}, bodyBytes, true
-}
-
-func (g *Gateway) rejectRequest(w http.ResponseWriter, r *http.Request, route *gatewayRoute, redactedPath string, status int, rule, why, errType, msg string) {
-	g.emitAudit(AuditEvent{
-		Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
-		Mode: string(ModeGateway), Method: r.Method, Path: redactedPath,
-		Status: status, Rule: rule, Decision: string(ActionDeny), Why: why,
-	})
-	writeProviderError(w, routeWire(route), status, errType, msg)
 }
 
 func (g *Gateway) rewriteRequest(pr *httputil.ProxyRequest) {
@@ -420,8 +408,16 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// newly minted credential strings (decoding gzip/deflate if upstream sent it).
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if g.mint != nil && !strings.Contains(ct, "text/event-stream") && resp.Body != http.NoBody {
-		data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+		maxBytes := int64(MaxDecodedBodyBytes)
+		capSpec, hasCap := gatewayResponseCapFrom(resp.Request.Context())
+		if hasCap && capSpec.maxBytes > 0 && capSpec.maxBytes < maxBytes {
+			maxBytes = capSpec.maxBytes
+		}
+		data, derr := WrapDecodedResponse(resp, maxBytes)
 		if derr != nil {
+			if hasCap && capSpec.onTooLarge != nil && errors.Is(derr, ErrBodyTooLarge) {
+				capSpec.onTooLarge()
+			}
 			return fmt.Errorf("decode gateway response: %w", derr)
 		}
 		scanned, _, minted, merr := g.mint.ScanAndMintResponse(state.route.upstreamHost, data)

@@ -35,6 +35,8 @@ type activeFlow struct {
 	addrs       []netip.Addr
 	method      string
 	path        string
+	gwGrants    []string
+	gwSearch    bool
 	oneShot     bool
 	decidedSnap *policySnapshot
 
@@ -176,9 +178,7 @@ func (s *Server) CloseDisallowedFlows() int {
 			closed++
 		}
 	}
-	if closed > 0 {
-		s.closeIdleUpstreamConns()
-	}
+	s.closeIdleUpstreamConns()
 	return closed
 }
 
@@ -186,10 +186,8 @@ func (s *Server) closeIdleUpstreamConns() {
 	if s.proxy != nil && s.proxy.Tr != nil {
 		s.proxy.Tr.CloseIdleConnections()
 	}
-	if s.Gateway != nil && s.Gateway.proxy != nil {
-		if tr, ok := s.Gateway.proxy.Transport.(*http.Transport); ok {
-			tr.CloseIdleConnections()
-		}
+	if s.Gateway != nil {
+		s.Gateway.Close()
 	}
 }
 
@@ -286,7 +284,18 @@ func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 		return false
 	case flowGateway:
 		dec := eng.DecideGateway(f.host, f.port)
-		return dec.Action != ActionAllow
+		if dec.Action != ActionAllow {
+			return true
+		}
+		for _, grant := range f.gwGrants {
+			if !eng.ToolAllowed(f.host, grant) {
+				return true
+			}
+		}
+		if f.gwSearch && eng.Preset() == PresetLocked && !eng.ToolAllowed(f.host, ToolGrantWebSearch) {
+			return true
+		}
+		return false
 	default:
 		return false
 	}

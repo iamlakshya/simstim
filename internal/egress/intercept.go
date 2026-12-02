@@ -292,7 +292,9 @@ func (s *Server) checkInterceptService(
 	)
 	if s.Engine.needsServiceBodyForDecision(dec, target.host, canon.Method, canon.Path) {
 		var berr error
-		bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+		withBodyReadDeadline(r, false, func() {
+			bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+		})
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
@@ -410,7 +412,7 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 func (s *Server) handleInterceptError(w http.ResponseWriter, r *http.Request, err error) {
 	state, ok := r.Context().Value(interceptStateKey{}).(*interceptReqState)
 	if !ok {
-		http.Error(w, "egress intercept error", http.StatusBadGateway)
+		http.Error(w, "egress intercept: upstream request failed. Try: retry the request or check the egress server logs", http.StatusBadGateway)
 		return
 	}
 	if state.evicted.Load() {

@@ -126,38 +126,49 @@ func matchFileEndpoint(specEntry, method, cleanPath string) bool {
 // checkModelBody inspects a decoded JSON request body for disallowed tool types,
 // provider-side MCP servers, URL-fetched images/documents, and web search under
 // the locked preset (spec 7.2). Unknown tool types fail closed.
+// checkModelBody inspects a model request JSON body against guard and preset.
 func checkModelBody(guard *agents.ModelGuard, preset Preset, body []byte, toolAllowed func(string) bool) *guardRefusal {
+	ref, _ := checkModelBodyWithReqs(guard, preset, body, toolAllowed)
+	return ref
+}
+
+// checkModelBodyWithReqs inspects body and also reports whether the request
+// used a provider search tool (which depends on preset != locked or
+// ToolGrantWebSearch and must be revalidated on policy reload).
+func checkModelBodyWithReqs(guard *agents.ModelGuard, preset Preset, body []byte, toolAllowed func(string) bool) (*guardRefusal, bool) {
 	if guard == nil || len(bytes.TrimSpace(body)) == 0 {
-		return nil
+		return nil, false
 	}
 	var root map[string]any
 	if err := json.Unmarshal(body, &root); err != nil {
-		return &guardRefusal{what: "malformed JSON request", why: "invalid JSON body"}
+		return &guardRefusal{what: "malformed JSON request", why: "invalid JSON body"}, false
 	}
 	if root == nil {
-		return &guardRefusal{what: "non-object JSON request", why: "JSON body must be an object"}
+		return &guardRefusal{what: "non-object JSON request", why: "JSON body must be an object"}, false
 	}
 	allow := func(grant string) bool {
 		return toolAllowed != nil && toolAllowed(grant)
 	}
+	var searchUsed bool
+	onSearch := func() { searchUsed = true }
 
 	switch guard.Wire {
 	case WireAnthropicMessages:
-		return checkAnthropicBody(guard, preset, root, allow)
+		return checkAnthropicBody(guard, preset, root, allow, onSearch), searchUsed
 	case WireOpenAIResponses, WireOpenAIChat:
-		return checkOpenAIBody(guard, preset, root, allow)
+		return checkOpenAIBody(guard, preset, root, allow, onSearch), searchUsed
 	default:
-		return &guardRefusal{what: "unknown wire format " + guard.Wire, why: "unsupported model guard wire format"}
+		return &guardRefusal{what: "unknown wire format " + guard.Wire, why: "unsupported model guard wire format"}, false
 	}
 }
 
-func checkAnthropicBody(guard *agents.ModelGuard, preset Preset, root map[string]any, allow func(string) bool) *guardRefusal {
+func checkAnthropicBody(guard *agents.ModelGuard, preset Preset, root map[string]any, allow func(string) bool, onSearch func()) *guardRefusal {
 	if mcp, exists := root["mcp_servers"]; exists && !isEmptyJSON(mcp) {
 		if !allow(ToolGrantMCP) {
 			return &guardRefusal{what: "mcp_servers", grant: ToolGrantMCP, why: "provider MCP servers refused"}
 		}
 	}
-	if ref := checkToolsList(guard, preset, root["tools"], classifyAnthropicTool, allow); ref != nil {
+	if ref := checkToolsList(guard, preset, root["tools"], classifyAnthropicTool, allow, onSearch); ref != nil {
 		return ref
 	}
 	if hasAnthropicURLSource(root) && !allow(ToolGrantURLContent) {
@@ -166,8 +177,8 @@ func checkAnthropicBody(guard *agents.ModelGuard, preset Preset, root map[string
 	return nil
 }
 
-func checkOpenAIBody(guard *agents.ModelGuard, preset Preset, root map[string]any, allow func(string) bool) *guardRefusal {
-	if ref := checkToolsList(guard, preset, root["tools"], classifyOpenAITool, allow); ref != nil {
+func checkOpenAIBody(guard *agents.ModelGuard, preset Preset, root map[string]any, allow func(string) bool, onSearch func()) *guardRefusal {
+	if ref := checkToolsList(guard, preset, root["tools"], classifyOpenAITool, allow, onSearch); ref != nil {
 		return ref
 	}
 	if hasOpenAIURLContent(root) && !allow(ToolGrantURLContent) {
@@ -182,8 +193,9 @@ func checkToolsList(
 	rawTools any,
 	classify func(string) string,
 	allow func(string) bool,
+	onSearch func(),
 ) *guardRefusal {
-	return checkToolsListDepth(guard, preset, rawTools, classify, allow, 0)
+	return checkToolsListDepth(guard, preset, rawTools, classify, allow, onSearch, 0)
 }
 
 const maxToolNestDepth = 8
@@ -194,6 +206,7 @@ func checkToolsListDepth(
 	rawTools any,
 	classify func(string) string,
 	allow func(string) bool,
+	onSearch func(),
 	depth int,
 ) *guardRefusal {
 	if rawTools == nil {
@@ -207,7 +220,7 @@ func checkToolsListDepth(
 		return &guardRefusal{what: "non-array tools field", why: "invalid tools field"}
 	}
 	for _, entry := range list {
-		if ref := checkToolEntry(guard, preset, entry, classify, allow, depth); ref != nil {
+		if ref := checkToolEntry(guard, preset, entry, classify, allow, onSearch, depth); ref != nil {
 			return ref
 		}
 	}
@@ -220,6 +233,7 @@ func checkToolEntry(
 	entry any,
 	classify func(string) string,
 	allow func(string) bool,
+	onSearch func(),
 	depth int,
 ) *guardRefusal {
 	obj, ok := entry.(map[string]any)
@@ -241,11 +255,14 @@ func checkToolEntry(
 		// OpenAI Responses "namespace" groups nested client tools; validate
 		// its nested tools recursively so forbidden types cannot hide inside.
 		if toolType == "namespace" {
-			return checkToolsListDepth(guard, preset, obj["tools"], classify, allow, depth+1)
+			return checkToolsListDepth(guard, preset, obj["tools"], classify, allow, onSearch, depth+1)
 		}
 		return nil
 	}
 	if slices.Contains(guard.Search, toolType) {
+		if onSearch != nil {
+			onSearch()
+		}
 		if preset != PresetLocked || allow(ToolGrantWebSearch) {
 			return nil
 		}

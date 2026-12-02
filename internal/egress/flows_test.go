@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func TestAtomicPolicySwapRace(t *testing.T) {
@@ -935,4 +937,264 @@ func TestFlowEvictionRechecksResolvedIPs(t *testing.T) {
 		}
 		assertClosed(t, client, done, "host gaining resolved IP")
 	})
+}
+
+// Regression test for R2-7a-codex #1: gateway flow revalidation must re-check
+// tool grants and preset requirements during both registration and eviction.
+func TestGatewayFlowEvictionRevalidatesToolGrantsAndPreset(t *testing.T) {
+	t.Parallel()
+
+	streamStarted := make(chan struct{}, 2)
+	streamRelease := make(chan struct{})
+	defer close(streamRelease)
+
+	upCA, err := NewSessionCA()
+	if err != nil {
+		t.Fatalf("NewSessionCA: %v", err)
+	}
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: start\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+		select {
+		case streamStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-streamRelease:
+		}
+	}))
+	upstream.TLS = upCA.TLSConfigForHost("api.anthropic.com", false)
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	claudeRoutes := DefaultGatewayRoutes("claude")
+	if len(claudeRoutes) == 0 || claudeRoutes[0].Guard == nil {
+		t.Fatal("claude default gateway routes missing")
+	}
+
+	newEnv := func(t *testing.T, preset Preset, tools []string) (*Server, *httptest.Server) {
+		t.Helper()
+		eng, err := NewEngine(Config{
+			Session: "s-gw-reval",
+			Agent:   "claude",
+			Sandbox: SandboxConfig{Preset: preset},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		if len(tools) > 0 {
+			if err := eng.AllowTools("api.anthropic.com", tools); err != nil {
+				t.Fatalf("AllowTools: %v", err)
+			}
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		sd := &SafeDialer{
+			Addrs:    ap,
+			Engine:   eng,
+			Resolver: staticTestResolver{netip.MustParseAddr("93.184.216.34")},
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+			},
+		}
+		secrets := NewSecretStore()
+		t.Cleanup(secrets.Close)
+		if err := secrets.Arm([]BoundCredential{{
+			Name: "ANTHROPIC_API_KEY", Route: "anthropic",
+			Header: "x-api-key", Value: api.Secret("sk-ant-test"),
+		}}); err != nil {
+			t.Fatalf("Arm: %v", err)
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine:        eng,
+			Addrs:         ap,
+			Dialer:        sd,
+			Secrets:       secrets,
+			GatewayRoutes: claudeRoutes,
+			GatewayTLS:    &tls.Config{RootCAs: upCA.CertPool()},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+		ps := httptest.NewServer(srv)
+		t.Cleanup(ps.Close)
+		return srv, ps
+	}
+
+	t.Run("revoking tool grant evicts active gateway SSE stream", func(t *testing.T) {
+		srv, ps := newEnv(t, PresetLocked, []string{ToolGrantMCP})
+		body := `{"model":"claude","mcp_servers":[{"type":"url","url":"https://mcp.example","name":"m"}]}`
+		req, _ := http.NewRequest(http.MethodPost, ps.URL+"/gw/anthropic/v1/messages", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+
+		errCh := make(chan error, 1)
+		go func() {
+			resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			_, err = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			errCh <- err
+		}()
+		select {
+		case <-streamStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("gateway stream did not start")
+		}
+
+		if err := srv.ReloadPolicy(Config{
+			Session: "s-gw-reval",
+			Agent:   "claude",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		}); err != nil {
+			t.Fatalf("ReloadPolicy revoke mcp: %v", err)
+		}
+		select {
+		case <-errCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("gateway SSE stream was not evicted after tool:mcp revocation")
+		}
+	})
+
+	t.Run("tightening preset to locked evicts active web_search SSE stream", func(t *testing.T) {
+		srv, ps := newEnv(t, PresetBalanced, nil)
+		body := `{"model":"claude","tools":[{"type":"web_search_20250305","name":"web_search"}]}`
+		req, _ := http.NewRequest(http.MethodPost, ps.URL+"/gw/anthropic/v1/messages", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+
+		errCh := make(chan error, 1)
+		go func() {
+			resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			_, err = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			errCh <- err
+		}()
+		select {
+		case <-streamStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("gateway stream did not start")
+		}
+
+		if err := srv.ReloadPolicy(Config{
+			Session: "s-gw-reval",
+			Agent:   "claude",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		}); err != nil {
+			t.Fatalf("ReloadPolicy tighten preset: %v", err)
+		}
+		select {
+		case <-errCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("gateway web_search SSE stream was not evicted after tightening preset to locked")
+		}
+	})
+}
+
+// Regression test for T0656 #4 and R2-7a-codex #3: CloseDisallowedFlows must
+// close idle gateway upstream sockets via Gateway.Close even when zero active
+// flows are running.
+func TestCloseDisallowedFlowsClosesIdleGatewayConnections(t *testing.T) {
+	t.Parallel()
+
+	upCA, err := NewSessionCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedCh := make(chan struct{}, 4)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_1"}`)
+	}))
+	upstream.TLS = upCA.TLSConfigForHost("api.anthropic.com", false)
+	upstream.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateClosed {
+			select {
+			case closedCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	eng, err := NewEngine(Config{
+		Session: "s-gw-idle",
+		Agent:   "claude",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := &SafeDialer{
+		Addrs:    ap,
+		Engine:   eng,
+		Resolver: staticTestResolver{netip.MustParseAddr("93.184.216.34")},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+		},
+	}
+	secrets := NewSecretStore()
+	defer secrets.Close()
+	if err := secrets.Arm([]BoundCredential{{
+		Name: "ANTHROPIC_API_KEY", Route: "anthropic",
+		Header: "x-api-key", Value: api.Secret("sk-ant-idle"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine:        eng,
+		Addrs:         ap,
+		Dialer:        sd,
+		Secrets:       secrets,
+		GatewayRoutes: []GatewayRouteConfig{{Route: "anthropic", Upstream: "https://api.anthropic.com"}},
+		GatewayTLS:    &tls.Config{RootCAs: upCA.CertPool()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ps := httptest.NewServer(srv)
+	defer ps.Close()
+
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Post(ps.URL+"/gw/anthropic/v1/messages", "application/json", strings.NewReader(`{"model":"claude"}`))
+	if err != nil {
+		t.Fatalf("gateway POST: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	// Zero active flows remain; CloseDisallowedFlows must still close idle gateway conns.
+	if closed := srv.CloseDisallowedFlows(); closed != 0 {
+		t.Fatalf("CloseDisallowedFlows closed = %d, want 0 active", closed)
+	}
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle gateway upstream connection stayed open after CloseDisallowedFlows")
+	}
 }

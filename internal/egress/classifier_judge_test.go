@@ -99,6 +99,95 @@ func TestRoundTripViaGatewayBoundsOversizedSSEResponse(t *testing.T) {
 	}
 }
 
+// Regression test for T0656 #5: non-SSE JSON judge responses when Gateway.Mint
+// is enabled must be capped at classify.MaxModelResponseBytes (64 KiB) inside
+// Gateway.modifyResponse rather than buffering up to 64 MiB first.
+func TestRoundTripViaGatewayBoundsNonSSEJSONWithMint(t *testing.T) {
+	t.Parallel()
+
+	var bytesWritten atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		chunk := strings.Repeat("a", 8192)
+		for range 128 { // 1 MiB total if uncapped
+			if r.Context().Err() != nil {
+				return
+			}
+			n, err := io.WriteString(w, chunk)
+			bytesWritten.Add(int64(n))
+			if err != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	eng, err := NewEngine(Config{
+		Agent:   "claude",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := NewSecretStore()
+	defer secrets.Close()
+	if err := secrets.Arm([]BoundCredential{{
+		Name: "ANTHROPIC_API_KEY", Route: "anthropic",
+		Header: "x-api-key", Value: api.Secret("sk-ant-test-value"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mint, err := NewMintRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mint.Close()
+	fakePub := netip.AddrFrom4([4]byte{93, 184, 216, 34})
+	sd := &SafeDialer{
+		Addrs:    ap,
+		Engine:   eng,
+		Resolver: runTestResolver{"api.anthropic.com": {fakePub}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+		},
+	}
+	gw, err := NewGateway(GatewayOptions{
+		Engine:    eng,
+		Dialer:    sd,
+		Secrets:   secrets,
+		Mint:      mint,
+		Routes:    []GatewayRouteConfig{{Route: "anthropic", Upstream: "https://api.anthropic.com"}},
+		TLSConfig: &tls.Config{RootCAs: upstream.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs, ServerName: "example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(`{"model":"claude"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := roundTripViaGateway(gw, "anthropic", req)
+	if err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("roundTripViaGateway unexpectedly succeeded with %d-byte JSON response, want bounded error", len(body))
+	}
+	if !strings.Contains(err.Error(), "exceeded") {
+		t.Fatalf("error = %v, want bounded response-exceeded error", err)
+	}
+}
+
 func TestClassifierTransportsCloseIdleOnReloadAndShutdown(t *testing.T) {
 	t.Parallel()
 

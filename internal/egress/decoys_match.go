@@ -199,7 +199,13 @@ func peekRequestBody(r *http.Request, limit int64) ([]byte, error) {
 		return p.prefix, p.err
 	}
 	orig := r.Body
-	buf, err := io.ReadAll(io.LimitReader(orig, limit))
+	var (
+		buf []byte
+		err error
+	)
+	withBodyReadDeadline(r, false, func() {
+		buf, err = io.ReadAll(io.LimitReader(orig, limit))
+	})
 	var wrapped error
 	if err != nil {
 		wrapped = fmt.Errorf("egress: inspect request body: %w. Try: retry the request without interrupting the body stream", err)
