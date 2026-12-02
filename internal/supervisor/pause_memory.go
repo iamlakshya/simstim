@@ -21,6 +21,16 @@ const (
 	minMemorySnapshotBuffer = 64 << 20 // 64 MiB extra disk headroom beyond guest RAM
 )
 
+// pausePrepareTimeoutForTest overrides pausePrepareTimeout in unit tests.
+var pausePrepareTimeoutForTest time.Duration
+
+func effectivePausePrepareTimeout() time.Duration {
+	if pausePrepareTimeoutForTest > 0 {
+		return pausePrepareTimeoutForTest
+	}
+	return pausePrepareTimeout
+}
+
 // memorySnapshotSandbox is implemented by microvm drivers (Cloud Hypervisor and
 // Firecracker) that can pause vCPUs, dump guest memory to disk, and shut down
 // the VMM cleanly without waking the guest (decision 0067, DX 17).
@@ -182,20 +192,6 @@ func (s *Supervisor) prepareMemorySnapshot(forIdle bool) *proto.Error {
 		return perr
 	}
 
-	prepCtx, prepCancel := context.WithTimeout(context.Background(), pausePrepareTimeout)
-	resp, err := s.ctlCall(prepCtx, "prepare_pause", guest.PauseReq{FreezeMaxMS: 60000})
-	prepCancel()
-	if err != nil || !resp.OK {
-		s.clearPausingState()
-		msg := "guest init refused pause"
-		if err != nil {
-			msg = "guest init did not prepare pause: " + err.Error()
-		} else if resp.Error != nil && resp.Error.Message != "" {
-			msg = resp.Error.Message
-		}
-		return &proto.Error{Code: "keep_memory_failed", Message: msg, Hint: "Run stop without --keep-memory if the session cannot pause."}
-	}
-
 	failRecovery := func(stage string, recErr error) {
 		s.log.Error("memory pause rollback failed; stopping sandbox", "stage", stage, "err", recErr)
 		s.audit.Record(AuditEntry{
@@ -253,6 +249,25 @@ func (s *Supervisor) prepareMemorySnapshot(forIdle bool) *proto.Error {
 			}
 		}
 		return &proto.Error{Code: "keep_memory_failed", Message: primary, Hint: defaultHint}
+	}
+
+	prepCtx, prepCancel := context.WithTimeout(context.Background(), effectivePausePrepareTimeout())
+	resp, err := s.ctlCall(prepCtx, "prepare_pause", guest.PauseReq{FreezeMaxMS: 60000})
+	prepCancel()
+	if err != nil {
+		// An ambiguous transport/timeout error may mean guest init already
+		// froze filesystems and entered paused-link mode; send cancel_pause
+		// and clear pausing only after confirmed recovery.
+		recErr := rollbackGuest()
+		return recoveryErr("guest init did not prepare pause: "+err.Error(), recErr, "Run stop without --keep-memory if the session cannot pause.")
+	}
+	if !resp.OK {
+		s.clearPausingState()
+		msg := "guest init refused pause"
+		if resp.Error != nil && resp.Error.Message != "" {
+			msg = resp.Error.Message
+		}
+		return &proto.Error{Code: "keep_memory_failed", Message: msg, Hint: "Run stop without --keep-memory if the session cannot pause."}
 	}
 
 	if err := paths.EnsurePrivateDir(sessDir); err != nil {

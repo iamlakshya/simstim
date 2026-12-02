@@ -322,3 +322,181 @@ func TestFinishPauseMemoryClearsSecretRulesAndSSHConnections(t *testing.T) {
 		t.Fatal("MemoryKept = false after finishPauseMemory, want true")
 	}
 }
+
+func TestPreparePauseAmbiguousErrorSendsCancelPause(t *testing.T) {
+	origTimeout := pausePrepareTimeoutForTest
+	pausePrepareTimeoutForTest = 120 * time.Millisecond
+	t.Cleanup(func() { pausePrepareTimeoutForTest = origTimeout })
+
+	for _, tc := range []struct {
+		name            string
+		refusePrepare   bool
+		timeoutPrepare  bool
+		failCancelPause bool
+		wantCancel      bool
+		wantStopped     bool
+	}{
+		{
+			name:          "explicit_refusal_clears_pausing_without_cancel_pause",
+			refusePrepare: true,
+			wantCancel:    false,
+			wantStopped:   false,
+		},
+		{
+			name:            "timeout_recovers_via_cancel_pause",
+			timeoutPrepare:  true,
+			failCancelPause: false,
+			wantCancel:      true,
+			wantStopped:     false,
+		},
+		{
+			name:            "timeout_stops_sandbox_when_cancel_pause_fails",
+			timeoutPrepare:  true,
+			failCancelPause: true,
+			wantCancel:      true,
+			wantStopped:     true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := testhome.TempDir(t, "pm-prep")
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_RUNTIME_DIR", home)
+			id := host.NewID()
+			seedRollbackMicroVMManifest(t, id)
+
+			sb := newStubRollbackSandbox(nil, nil)
+			done := make(chan error, 1)
+			go func() {
+				done <- RunWith(id, sb, Options{
+					HeartbeatTimeout: 5 * time.Second,
+					TickInterval:     50 * time.Millisecond,
+					StopGrace:        200 * time.Millisecond,
+					DiskUsageFunc:    func(string) (int64, int64, bool) { return 50 << 30, 100 << 30, true },
+				})
+			}()
+
+			var gc net.Conn
+			waitCond(t, 3*time.Second, "sandbox Start called", func() bool {
+				sb.mu.Lock()
+				gc = sb.guestConn
+				sb.mu.Unlock()
+				return gc != nil
+			})
+			sess := link.New(gc, link.Guest, link.Options{})
+			t.Cleanup(func() { _ = sess.Close() })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctl, err := sess.Accept(ctx)
+			if err != nil {
+				t.Fatalf("accept ctl: %v", err)
+			}
+			w := proto.NewWriter(ctl)
+			r := bufio.NewReader(ctl)
+
+			var opsMu sync.Mutex
+			var ops []string
+			go func() {
+				for {
+					f, err := proto.Read(r)
+					if err != nil {
+						return
+					}
+					if f.Type != proto.TRequest {
+						continue
+					}
+					var req proto.Request
+					if json.Unmarshal(f.Payload, &req) != nil {
+						continue
+					}
+					opsMu.Lock()
+					ops = append(ops, req.Op)
+					opsMu.Unlock()
+					switch req.Op {
+					case "start":
+						res, _ := json.Marshal(guest.StartResp{HolderPID: 100, AgentPID: 200, Cols: 80, Rows: 24})
+						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+					case "prepare_pause":
+						if tc.timeoutPrepare {
+							// Simulate ambiguous timeout after guest may have started freezing.
+							continue
+						}
+						if tc.refusePrepare {
+							_ = w.WriteJSON(proto.TResponse, proto.Response{
+								ID:    req.ID,
+								OK:    false,
+								Error: &proto.Error{Code: "busy", Message: "guest busy"},
+							})
+							continue
+						}
+						res, _ := json.Marshal(guest.PauseResp{Frozen: true})
+						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+					case "cancel_pause":
+						if tc.failCancelPause {
+							_ = w.WriteJSON(proto.TResponse, proto.Response{
+								ID:    req.ID,
+								OK:    false,
+								Error: &proto.Error{Code: "thaw_failed", Message: "guest still frozen"},
+							})
+						} else {
+							_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+						}
+					default:
+						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+					}
+				}
+			}()
+
+			waitCond(t, 5*time.Second, "supervisor ready", func() bool {
+				_, err := host.HolderRequest(id, "info", nil, time.Second)
+				return err == nil
+			})
+
+			_, err = host.HolderRequest(id, api.OpStop, api.StopArgs{ID: id, KeepMemory: true}, 5*time.Second)
+			if err == nil {
+				t.Fatal("expected keep-memory stop to fail, got nil")
+			}
+
+			opsMu.Lock()
+			gotCancel := false
+			for _, op := range ops {
+				if op == "cancel_pause" {
+					gotCancel = true
+				}
+			}
+			opsCopy := append([]string(nil), ops...)
+			opsMu.Unlock()
+			if gotCancel != tc.wantCancel {
+				t.Fatalf("ops = %v, cancel_pause sent = %v, want %v", opsCopy, gotCancel, tc.wantCancel)
+			}
+
+			if tc.wantStopped {
+				if !strings.Contains(err.Error(), "recovery failed") {
+					t.Fatalf("err = %v, want recovery failed", err)
+				}
+				select {
+				case runErr := <-done:
+					if runErr != nil {
+						t.Fatalf("RunWith returned error: %v", runErr)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("supervisor stayed running after cancel_pause recovery failed")
+				}
+				return
+			}
+
+			// Sandbox must remain healthy and running after clean refusal or cancel_pause recovery.
+			if _, infoErr := host.HolderRequest(id, "info", nil, 2*time.Second); infoErr != nil {
+				t.Fatalf("sandbox not healthy after pause rollback: %v", infoErr)
+			}
+			_, _ = host.HolderRequest(id, api.OpStop, api.StopArgs{ID: id}, 5*time.Second)
+			select {
+			case runErr := <-done:
+				if runErr != nil {
+					t.Fatalf("RunWith returned error: %v", runErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("supervisor did not exit after plain stop")
+			}
+		})
+	}
+}
