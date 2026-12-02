@@ -24,12 +24,12 @@ const maxRuntimeMetadataBytes int64 = 1 << 20
 func readBoundedRegularFromRoot(root *os.Root, name string, limit int64) ([]byte, error) {
 	f, err := root.Open(name)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open metadata %s: %w", name, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat metadata %s: %w", name, err)
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", name)
@@ -43,7 +43,7 @@ func readBoundedRegularFromRoot(root *os.Root, name string, limit int64) ([]byte
 	}
 	b, err := io.ReadAll(r)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read metadata %s: %w", name, err)
 	}
 	if limit > 0 && int64(len(b)) > limit {
 		return nil, fmt.Errorf("%s exceeds %d byte metadata cap", name, limit)
@@ -61,7 +61,7 @@ func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
 	clean := filepath.Clean(path)
 	root, err := os.OpenRoot(filepath.Dir(clean))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open metadata dir for %s: %w", clean, err)
 	}
 	defer func() { _ = root.Close() }()
 	return readBoundedRegularFromRoot(root, filepath.Base(clean), limit)

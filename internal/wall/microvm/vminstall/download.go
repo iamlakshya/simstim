@@ -40,7 +40,11 @@ func (t httpsOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return base.RoundTrip(req)
+	resp, err := base.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("https transport: %w", err)
+	}
+	return resp, nil
 }
 
 // DefaultHTTPClient returns an HTTPS-only HTTP client for runtime artefact

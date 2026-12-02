@@ -162,6 +162,23 @@ func RecordToolsFact(
 	toolsDir func() string,
 	fallbackToolsPath string,
 ) {
+	for _, cand := range toolsFactCandidates(stat, helperBin, toolsDir, fallbackToolsPath) {
+		if PathExists(stat, cand) && PathExists(stat, cand+".json") {
+			p.Facts["tools"] = cand
+			p.Facts["tools_meta"] = cand + ".json"
+			return
+		}
+	}
+	p.Facts["tools"] = "auto"
+}
+
+func toolsFactCandidates(
+	stat func(string) (os.FileInfo, error),
+	helperBin func() (string, error),
+	toolsDir func() string,
+	fallbackToolsPath string,
+) []string {
+	var candidates []string
 	if helperBin != nil {
 		if exe, err := helperBin(); err == nil && exe != "" {
 			if sha, herr := FileSHA256(exe); herr == nil {
@@ -169,7 +186,6 @@ func RecordToolsFact(
 				if toolsDir != nil {
 					dir = toolsDir()
 				}
-				var candidates []string
 				siblingVT := filepath.Join(filepath.Dir(filepath.Clean(exe)), brand.VTBinary)
 				if PathExists(stat, siblingVT) {
 					if vtSHA, verr := FileSHA256(siblingVT); verr == nil {
@@ -177,22 +193,13 @@ func RecordToolsFact(
 					}
 				}
 				candidates = append(candidates, ToolsImagePath(dir, sha))
-				for _, cand := range candidates {
-					if PathExists(stat, cand) && PathExists(stat, cand+".json") {
-						p.Facts["tools"] = cand
-						p.Facts["tools_meta"] = cand + ".json"
-						return
-					}
-				}
 			}
 		}
 	}
-	if fallbackToolsPath != "" && PathExists(stat, fallbackToolsPath) && PathExists(stat, fallbackToolsPath+".json") {
-		p.Facts["tools"] = fallbackToolsPath
-		p.Facts["tools_meta"] = fallbackToolsPath + ".json"
-		return
+	if fallbackToolsPath != "" {
+		candidates = append(candidates, fallbackToolsPath)
 	}
-	p.Facts["tools"] = "auto"
+	return candidates
 }
 
 // PathExists reports whether p exists and is not a directory according to stat.

@@ -25,8 +25,6 @@ import (
 	"github.com/elastic/go-seccomp-bpf/arch"
 	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
-
-	seccompcompile "github.com/iamlakshya/simstim/internal/seccomp"
 )
 
 const (
