@@ -98,8 +98,12 @@ func (s *Supervisor) handlePolicyReplace(w *proto.Writer, req proto.Request) {
 }
 
 func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) error {
+	return s.commitManifestPolicyWithLayers(cp, true)
+}
+
+func (s *Supervisor) commitManifestPolicyWithLayers(cp *host.Manifest, updateLayers bool) error {
 	s.mu.Lock()
-	s.mergeManifestPolicyLocked(cp)
+	s.mergeManifestPolicyLocked(cp, updateLayers)
 	s.mu.Unlock()
 	saveErr := s.save(false)
 	if saveErr != nil {
@@ -107,7 +111,9 @@ func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) error {
 		s.dirty = true
 		s.mu.Unlock()
 	}
-	s.syncPolicyPorts(cp, saveErr == nil)
+	if updateLayers {
+		s.syncPolicyPorts(cp, saveErr == nil)
+	}
 	if saveErr != nil {
 		return &proto.Error{
 			Code:    "save_failed",
@@ -122,11 +128,13 @@ func (s *Supervisor) commitManifestPolicy(cp *host.Manifest) error {
 // live manifest so concurrent token usage totals and runtime Wall state
 // (checkpoints, extra agents, slot assignment, memory snapshot flags) survive
 // across egress round trips. Caller holds s.mu.
-func (s *Supervisor) mergeManifestPolicyLocked(cp *host.Manifest) {
-	s.m.Layers = cp.Layers
-	s.m.Policy = cp.Policy
-	if len(cp.RepoSections) > 0 {
-		s.m.RepoSections = cp.RepoSections
+func (s *Supervisor) mergeManifestPolicyLocked(cp *host.Manifest, updateLayers bool) {
+	if updateLayers {
+		s.m.Layers = cp.Layers
+		s.m.Policy = cp.Policy
+		if len(cp.RepoSections) > 0 {
+			s.m.RepoSections = cp.RepoSections
+		}
 	}
 	if cp.Wall != nil {
 		var wCopy host.WallRecord
@@ -147,12 +155,27 @@ func (s *Supervisor) mergeManifestPolicyLocked(cp *host.Manifest) {
 		wCopy.PolicyTOML = cp.Wall.PolicyTOML
 		s.m.Wall = &wCopy
 	}
-	if cp.Usage != nil {
+	var (
+		hasBudget bool
+		newBudget int64
+	)
+	if cp.Wall != nil {
+		hasBudget = true
+		newBudget = cp.Wall.ModelBudget
+	} else if cp.Usage != nil {
+		hasBudget = true
+		newBudget = cp.Usage.Budget
+	}
+	if hasBudget && (newBudget > 0 || s.m.Usage != nil) {
 		next := s.m.Usage.Clone()
 		if next == nil {
 			next = &api.SessionUsage{}
 		}
-		next.Budget = cp.Usage.Budget
+		next.Budget = newBudget
 		s.m.Usage = next
+		if newBudget == 0 || next.Total.TotalTokens < newBudget {
+			s.budgetAlerted = false
+			s.budgetAlertLimit = 0
+		}
 	}
 }

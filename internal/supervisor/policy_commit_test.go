@@ -2,11 +2,14 @@ package supervisor
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
@@ -148,5 +151,130 @@ func TestPolicyMutationsReportManifestSaveFailure(t *testing.T) {
 	repResp := readSingleProtoResp(t, &repBuf)
 	if repResp.OK || repResp.Error == nil || repResp.Error.Code != "save_failed" {
 		t.Fatalf("handlePolicyReplace = %+v, want save_failed error", repResp)
+	}
+}
+
+func TestPolicyReloadPreservesRuntimeWallResetsBudgetAlertsAndReportsSaveError(t *testing.T) {
+	tmp := testhome.TempDir(t, "pr-")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "st"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "dt"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rn"))
+
+	id := host.NewID()
+	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+		t.Fatal(err)
+	}
+	m := &host.Manifest{
+		Schema: 1,
+		ID:     id,
+		Name:   "policy-reload",
+		Layers: []api.Layer{{Kind: api.LayerSession}},
+		Usage:  &api.SessionUsage{Budget: 10000, Total: api.TokenUsage{TotalTokens: 10000}},
+		Wall:   &host.WallRecord{Level: api.LevelProcess, Driver: "process", ModelBudget: 10000},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	supConn, egConn := net.Pipe()
+	egCtx, egCancel := context.WithCancel(context.Background())
+	egDone := make(chan error, 1)
+	go func() { egDone <- egress.RunOnConn(egCtx, id, egConn, nil) }()
+	startCtx, startCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	egClient, err := egress.NewClient(startCtx, supConn, egress.StartArgs{
+		SessionID:  id,
+		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n",
+	}, nil)
+	startCancel()
+	if err != nil {
+		egCancel()
+		t.Fatalf("egress.NewClient: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = egClient.Close()
+		egCancel()
+		_ = supConn.Close()
+		_ = egConn.Close()
+		<-egDone
+	})
+
+	s := &Supervisor{
+		id:               id,
+		m:                m,
+		egress:           egClient,
+		portGrants:       map[int]*portGrant{},
+		budgetAlerted:    true,
+		budgetAlertLimit: 10000,
+	}
+
+	// Simulate concurrent runtime Wall update before reload commits.
+	s.mu.Lock()
+	wLive := *s.m.Wall
+	wLive.CheckpointsOff = "ext4"
+	wLive.ExtraAgents = []string{"codex"}
+	wLive.Slot = "slot02"
+	s.m.Wall = &wLive
+	s.mu.Unlock()
+
+	// 1. Reload raising model_budget preserves runtime Wall fields and resets budget alerts.
+	var okBuf bytes.Buffer
+	okArgs, _ := json.Marshal(egress.ReloadArgs{
+		PolicyTOML: "[sandbox]\npreset = \"balanced\"\n[network]\nmodel_budget = 25000\n",
+	})
+	s.handlePolicyReload(proto.NewWriter(&okBuf), proto.Request{ID: 1, Op: "policy.reload", Args: okArgs})
+	okResp := readSingleProtoResp(t, &okBuf)
+	if !okResp.OK {
+		t.Fatalf("handlePolicyReload failed: %+v", okResp)
+	}
+	s.mu.Lock()
+	if s.m.Wall.CheckpointsOff != "ext4" || !slices.Equal(s.m.Wall.ExtraAgents, []string{"codex"}) || s.m.Wall.Slot != "slot02" {
+		s.mu.Unlock()
+		t.Fatalf("handlePolicyReload clobbered runtime Wall fields: %+v", s.m.Wall)
+	}
+	if s.m.Usage == nil || s.m.Usage.Budget != 25000 || s.budgetAlerted || s.budgetAlertLimit != 0 {
+		s.mu.Unlock()
+		t.Fatalf("budget/alerts not updated: usage=%+v alerted=%v limit=%d", s.m.Usage, s.budgetAlerted, s.budgetAlertLimit)
+	}
+	// Also verify policy.replace via commitManifestPolicy resets budget alerts when budget increases.
+	s.budgetAlerted = true
+	s.budgetAlertLimit = 25000
+	cp := snapshotManifest(s.m)
+	s.mu.Unlock()
+	wCP := *cp.Wall
+	wCP.ModelBudget = 50000
+	cp.Wall = &wCP
+	if err := s.commitManifestPolicy(&cp); err != nil {
+		t.Fatalf("commitManifestPolicy: %v", err)
+	}
+	s.mu.Lock()
+	if s.budgetAlerted || s.budgetAlertLimit != 0 || s.m.Usage.Budget != 50000 {
+		s.mu.Unlock()
+		t.Fatalf("commitManifestPolicy did not reset budget alerts: usage=%+v alerted=%v limit=%d", s.m.Usage, s.budgetAlerted, s.budgetAlertLimit)
+	}
+	s.mu.Unlock()
+
+	// 2. Replace manifest.json with a non-empty directory so save fails; policy.reload must return save_failed and set dirty.
+	mPath := paths.Manifest(id)
+	if err := os.Remove(mPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mPath, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.dirty = false
+	s.mu.Unlock()
+
+	var failBuf bytes.Buffer
+	s.handlePolicyReload(proto.NewWriter(&failBuf), proto.Request{ID: 2, Op: "policy.reload", Args: okArgs})
+	failResp := readSingleProtoResp(t, &failBuf)
+	if failResp.OK || failResp.Error == nil || failResp.Error.Code != "save_failed" {
+		t.Fatalf("handlePolicyReload on save error = %+v, want save_failed", failResp)
+	}
+	s.mu.Lock()
+	dirty := s.dirty
+	s.mu.Unlock()
+	if !dirty {
+		t.Fatal("expected s.dirty=true after failed policy.reload manifest save")
 	}
 }

@@ -65,24 +65,17 @@ func (s *Supervisor) handlePolicyReload(w *proto.Writer, req proto.Request) {
 		return
 	}
 
-	newBudget := cfg.Network.ModelBudget
-	if cp.Wall != nil {
-		newBudget = cp.Wall.ModelBudget
+	if !hasLayers && cp.Wall == nil && (cfg.Network.ModelBudget > 0 || cp.Usage != nil) {
+		next := cp.Usage.Clone()
+		if next == nil {
+			next = &api.SessionUsage{}
+		}
+		next.Budget = cfg.Network.ModelBudget
+		cp.Usage = next
 	}
-	s.mu.Lock()
-	if hasLayers {
-		s.m.Layers = cp.Layers
-		s.m.Policy = cp.Policy
-	}
-	if cp.Wall != nil {
-		s.m.Wall = cp.Wall
-	}
-	s.updateReloadedUsageLocked(newBudget)
-	s.mu.Unlock()
-
-	_ = s.save(false)
-	if hasLayers {
-		s.syncPolicyPorts(&cp, true)
+	if cerr := s.commitManifestPolicyWithLayers(&cp, hasLayers); cerr != nil {
+		failPolicyError(w, req.ID, cerr)
+		return
 	}
 	s.audit.Record(AuditEntry{Event: "policy_reload", Session: s.id})
 	writeResponse(w, req.ID, nil, nil)
@@ -116,22 +109,6 @@ func applyUnlayeredPolicyReload(cp *host.Manifest, rawTOML string, cfg egress.Co
 	wallCopy.ModelBudget = cfg.Network.ModelBudget
 	wallCopy.UploadBudget = cfg.Network.UploadBudget
 	cp.Wall = &wallCopy
-}
-
-func (s *Supervisor) updateReloadedUsageLocked(newBudget int64) {
-	if newBudget <= 0 && s.m.Usage == nil {
-		return
-	}
-	next := s.m.Usage.Clone()
-	if next == nil {
-		next = &api.SessionUsage{}
-	}
-	next.Budget = newBudget
-	s.m.Usage = next
-	if newBudget == 0 || next.Total.TotalTokens < newBudget {
-		s.budgetAlerted = false
-		s.budgetAlertLimit = 0
-	}
 }
 
 func layerFromEgressConfig(cfg egress.Config) api.Layer {
