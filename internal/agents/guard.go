@@ -60,14 +60,10 @@ type ModelGateway struct {
 
 // UpstreamHost returns the lower-case hostname of g.Upstream, or "".
 func (g *ModelGateway) UpstreamHost() string {
-	if g == nil || g.Upstream == "" {
+	if g == nil {
 		return ""
 	}
-	u, err := url.Parse(g.Upstream)
-	if err != nil {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return upstreamHost(g.Upstream)
 }
 
 // SubscriptionGateway describes an OAuth subscription model gateway route
@@ -94,10 +90,17 @@ type SubscriptionGateway struct {
 
 // UpstreamHost returns the lower-case hostname of g.Upstream, or "".
 func (g *SubscriptionGateway) UpstreamHost() string {
-	if g == nil || g.Upstream == "" {
+	if g == nil {
 		return ""
 	}
-	u, err := url.Parse(g.Upstream)
+	return upstreamHost(g.Upstream)
+}
+
+func upstreamHost(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}

@@ -40,8 +40,9 @@ type Condition struct {
 	Any       []Condition `toml:"any"`
 	Not       []Condition `toml:"not"`
 
-	re     []*regexp.Regexp
-	lineRe []*regexp.Regexp
+	containsLower []string
+	re            []*regexp.Regexp
+	lineRe        []*regexp.Regexp
 }
 
 // Rule is one screen rule.
@@ -104,6 +105,9 @@ func loadRulesFromFS(fsys fs.FS) (map[string][]Rule, error) {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
 		for i := range f.Rules {
+			if err := validateRuleMetadata(f.Rules[i]); err != nil {
+				return nil, fmt.Errorf("%s rule %s: %w", e.Name(), f.Rules[i].ID, err)
+			}
 			if err := f.Rules[i].compile(); err != nil {
 				return nil, fmt.Errorf("%s rule %s: %w", e.Name(), f.Rules[i].ID, err)
 			}
@@ -112,6 +116,34 @@ func loadRulesFromFS(fsys fs.FS) (map[string][]Rule, error) {
 		loaded[f.Agent] = f.Rules
 	}
 	return loaded, nil
+}
+
+func validateRuleMetadata(r Rule) error {
+	switch r.State {
+	case "working", "needs_input", "idle":
+	default:
+		return fmt.Errorf("invalid state %q", r.State)
+	}
+	if _, _, ok := parseRegion(r.Region); !ok {
+		return fmt.Errorf("invalid region %q", r.Region)
+	}
+	return nil
+}
+
+func parseRegion(name string) (kind string, count int, ok bool) {
+	switch name {
+	case "", "screen", "title":
+		return name, 0, true
+	}
+	kind, rawCount, hasColon := strings.Cut(name, ":")
+	if !hasColon || (kind != "bottom" && kind != "top") || rawCount == "" || strings.TrimSpace(rawCount) != rawCount {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(rawCount)
+	if err != nil || n < 0 {
+		return "", 0, false
+	}
+	return kind, n, true
 }
 
 func cloneRuleMap(src map[string][]Rule) map[string][]Rule {
@@ -129,11 +161,12 @@ func cloneRuleMap(src map[string][]Rule) map[string][]Rule {
 
 func cloneCondition(c Condition) Condition {
 	out := Condition{
-		Contains:  slices.Clone(c.Contains),
-		Regex:     slices.Clone(c.Regex),
-		LineRegex: slices.Clone(c.LineRegex),
-		re:        slices.Clone(c.re),
-		lineRe:    slices.Clone(c.lineRe),
+		Contains:      slices.Clone(c.Contains),
+		Regex:         slices.Clone(c.Regex),
+		LineRegex:     slices.Clone(c.LineRegex),
+		containsLower: slices.Clone(c.containsLower),
+		re:            slices.Clone(c.re),
+		lineRe:        slices.Clone(c.lineRe),
 	}
 	if len(c.Any) > 0 {
 		out.Any = make([]Condition, len(c.Any))
@@ -151,6 +184,12 @@ func cloneCondition(c Condition) Condition {
 }
 
 func (c *Condition) compile() error {
+	if len(c.Contains) > 0 {
+		c.containsLower = make([]string, len(c.Contains))
+		for i, s := range c.Contains {
+			c.containsLower[i] = strings.ToLower(s)
+		}
+	}
 	for _, p := range c.Regex {
 		re, err := regexp.Compile(p)
 		if err != nil {
@@ -192,14 +231,39 @@ func Detect(kind string, s Screen) (state, rule string, ok bool) {
 		return "", "", false
 	}
 	sr := screenRegions{s: s}
-	for _, r := range kindRules {
-		lines := sr.lines(r.Region)
-		text := strings.Join(lines, "\n")
-		if r.holds(text, lines) {
+	var (
+		cachedRegion string
+		cachedReady  bool
+		view         regionView
+	)
+	for i := range kindRules {
+		r := &kindRules[i]
+		if !cachedReady || r.Region != cachedRegion {
+			lines := sr.lines(r.Region)
+			view = regionView{lines: lines, text: strings.Join(lines, "\n")}
+			cachedRegion = r.Region
+			cachedReady = true
+		}
+		if r.holds(&view) {
 			return r.State, r.ID, true
 		}
 	}
 	return "", "", false
+}
+
+type regionView struct {
+	lines      []string
+	text       string
+	lower      string
+	lowerBuilt bool
+}
+
+func (v *regionView) lowerText() string {
+	if !v.lowerBuilt {
+		v.lower = strings.ToLower(v.text)
+		v.lowerBuilt = true
+	}
+	return v.lower
 }
 
 type screenRegions struct {
@@ -217,12 +281,11 @@ func (sr *screenRegions) lines(name string) []string {
 	if name == "" || name == "screen" {
 		return sr.s.Lines
 	}
-	kind, n, _ := strings.Cut(name, ":")
-	if kind != "bottom" && kind != "top" {
-		return sr.s.Lines
+	kind, count, ok := parseRegion(name)
+	if !ok {
+		return nil
 	}
 	nonEmpty := sr.nonEmptyLines()
-	count, _ := strconv.Atoi(n)
 	if kind == "bottom" {
 		if count > 0 && count < len(nonEmpty) {
 			return nonEmpty[len(nonEmpty)-count:]
@@ -247,23 +310,34 @@ func (sr *screenRegions) nonEmptyLines() []string {
 	return sr.nonEmpty
 }
 
-func (c *Condition) holds(text string, lines []string) bool {
-	lower := strings.ToLower(text)
-	for _, s := range c.Contains {
-		if !strings.Contains(lower, strings.ToLower(s)) {
-			return false
+func (c *Condition) holds(v *regionView) bool {
+	if len(c.Contains) > 0 {
+		lower := v.lowerText()
+		targets := c.containsLower
+		if len(targets) != len(c.Contains) {
+			for _, s := range c.Contains {
+				if !strings.Contains(lower, strings.ToLower(s)) {
+					return false
+				}
+			}
+		} else {
+			for _, s := range targets {
+				if !strings.Contains(lower, s) {
+					return false
+				}
+			}
 		}
 	}
-	if len(c.re) > 0 && !anyMatch(c.re, text) {
+	if len(c.re) > 0 && !anyMatch(c.re, v.text) {
 		return false
 	}
-	if len(c.lineRe) > 0 && !slices.ContainsFunc(lines, func(l string) bool { return anyMatch(c.lineRe, l) }) {
+	if len(c.lineRe) > 0 && !slices.ContainsFunc(v.lines, func(l string) bool { return anyMatch(c.lineRe, l) }) {
 		return false
 	}
-	if len(c.Any) > 0 && !slices.ContainsFunc(c.Any, func(a Condition) bool { return a.holds(text, lines) }) {
+	if len(c.Any) > 0 && !slices.ContainsFunc(c.Any, func(a Condition) bool { return a.holds(v) }) {
 		return false
 	}
-	return !slices.ContainsFunc(c.Not, func(n Condition) bool { return n.holds(text, lines) })
+	return !slices.ContainsFunc(c.Not, func(n Condition) bool { return n.holds(v) })
 }
 
 // anyMatch reports whether one of res matches s.

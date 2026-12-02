@@ -63,6 +63,12 @@ func TestLoadRulesFromFSErrors(t *testing.T) {
 		{"unknown_field", "agent = \"x\"\nextra_key = 1\n"},
 		{"bad_regex", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"working\"\nregex = [\"(\"]\n"},
 		{"bad_line_regex", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"working\"\nline_regex = [\"[\"]\n"},
+		{"bad_state", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"paused\"\nregion = \"screen\"\n"},
+		{"empty_state", "agent = \"x\"\n[[rules]]\nid = \"r\"\nregion = \"screen\"\n"},
+		{"bad_region_name", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"working\"\nregion = \"middle:2\"\n"},
+		{"bad_region_alpha", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"working\"\nregion = \"bottom:abc\"\n"},
+		{"bad_region_negative", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"working\"\nregion = \"top:-1\"\n"},
+		{"bad_region_empty_count", "agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"working\"\nregion = \"top:\"\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,6 +79,14 @@ func TestLoadRulesFromFSErrors(t *testing.T) {
 				t.Fatalf("loadRulesFromFS(%s) = nil, want error", tc.name)
 			}
 		})
+	}
+
+	// Valid states (including idle) and top:0 / bottom:0 must still load cleanly.
+	validFS := fstest.MapFS{
+		"rules/ok.toml": &fstest.MapFile{Data: []byte("agent = \"x\"\n[[rules]]\nid = \"r\"\nstate = \"idle\"\nregion = \"top:0\"\ncontains = [\"Ready\"]\n")},
+	}
+	if _, err := loadRulesFromFS(validFS); err != nil {
+		t.Fatalf("loadRulesFromFS(valid idle/top:0) = %v, want nil", err)
 	}
 }
 
@@ -115,6 +129,11 @@ func TestScreenRegionsLazyNonEmpty(t *testing.T) {
 	}
 	if got := sr.lines("top:0"); !slices.Equal(got, []string{"first", "second", "third"}) {
 		t.Fatalf("lines(top:0) = %q", got)
+	}
+	for _, bad := range []string{"bottom:abc", "top:-1", "middle:2", "unknown"} {
+		if got := sr.lines(bad); got != nil {
+			t.Fatalf("lines(%q) = %q, want nil", bad, got)
+		}
 	}
 
 	// Screen region lookups must allocate zero times.
