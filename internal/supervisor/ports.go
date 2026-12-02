@@ -104,11 +104,11 @@ func (g *portGrant) closeAll() {
 
 	_ = g.ln.Close()
 	_ = os.Remove(g.socket)
-	for c := range conns {
-		_ = c.Close()
-	}
 	for st := range streams {
 		_ = st.CloseRefused()
+	}
+	for c := range conns {
+		_ = c.Close()
 	}
 }
 

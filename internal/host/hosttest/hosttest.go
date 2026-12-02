@@ -43,7 +43,7 @@ func applyTestHooks() func() {
 	origTick := host.HolderTickInterval
 
 	host.WalledPullBundle = supervisor.PullBundle
-	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
+	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTPWithCancel
 	// Keep harness-started supervisors independent of the test machine's free
 	// disk percentage; guard tests pass an explicit supervisor.Options.DiskUsageFunc.
 	supervisor.DefaultDiskUsageFunc = func(string) (int64, int64, bool) {

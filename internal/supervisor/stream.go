@@ -195,6 +195,13 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 	if err != nil {
 		return fail("session_gone", "could not open guest "+string(spec.kind)+" stream: "+err.Error(), "Check the session status with ls.")
 	}
+	if spec.granted != nil {
+		if !spec.granted.trackStream(guestSt) {
+			_ = guestSt.CloseRefused()
+			return fail("port_not_granted", "port grant was revoked", "Re-grant the port and try again.")
+		}
+		defer spec.granted.untrackStream(guestSt)
+	}
 	if err := w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true}); err != nil {
 		_ = guestSt.Close()
 		return true
@@ -277,8 +284,17 @@ func randomStreamID() string {
 // the client crashes.
 func (s *Supervisor) handleSSHOpen(sessionID string, r *bufio.Reader, w *proto.Writer, req proto.Request) bool {
 	var a api.SessionStreamArgs
-	_ = json.Unmarshal(req.Args, &a)
-	targetID := s.resolveSSHTarget(sessionID, a.ID)
+	if len(req.Args) > 0 {
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			writeResponseError(w, req.ID, "bad_request", "the ssh.open request is not valid JSON", "Update the client.")
+			return false
+		}
+	}
+	targetID, perr := s.resolveStreamSession(sessionID, a.ID)
+	if perr != nil {
+		writeResponse(w, req.ID, nil, perr)
+		return false
+	}
 
 	s.sshOpen.Add(1)
 	s.adjustSSHConnections(targetID, +1)
@@ -294,22 +310,6 @@ func (s *Supervisor) handleSSHOpen(sessionID string, r *bufio.Reader, w *proto.W
 	}
 	_, _ = io.Copy(io.Discard, r)
 	return true
-}
-
-func (s *Supervisor) resolveSSHTarget(sessionID, id string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id != "" {
-		if sess := s.sessions[id]; sess != nil && !sess.starting {
-			return id
-		}
-	}
-	if sessionID != "" {
-		if sess := s.sessions[sessionID]; sess != nil && !sess.starting {
-			return sessionID
-		}
-	}
-	return s.id
 }
 
 func (s *Supervisor) adjustSSHConnections(targetID string, delta int) {

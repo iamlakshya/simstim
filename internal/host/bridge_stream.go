@@ -17,9 +17,9 @@ import (
 
 // WalledStoppedSFTP serves one SFTP link stream inside a short-lived sandbox
 // for a stopped or exited walled session (no agent, no network, no secrets).
-// cmd/host and hosttest assign supervisor.ServeStoppedSFTP here to keep
-// internal/host free of an import cycle with internal/supervisor.
-var WalledStoppedSFTP func(m *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error) bool
+// cmd/host and hosttest assign supervisor.ServeStoppedSFTPWithCancel here to
+// keep internal/host free of an import cycle with internal/supervisor.
+var WalledStoppedSFTP func(m *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool
 
 // isStreamingOp reports whether op switches its dedicated bridge connection
 // into raw link-frame relay mode after its TResponse (isolation spec 10.5).
@@ -67,18 +67,7 @@ func (b *bridge) serveStream(ctx context.Context, req proto.Request, r *bufio.Re
 	supConn, err := d.DialContext(ctx, "unix", paths.Socket(rootID))
 	if err != nil {
 		if req.Op == api.OpSFTP && target.AllowStopped && WalledStoppedSFTP != nil {
-			stoppedM := m
-			if rootID != m.ID {
-				rootM, rerr := LoadManifest(rootID)
-				if rerr != nil {
-					b.reply(req.ID, nil, UserError("not_found", "no session "+rootID, "List sessions with ls."))
-					return false
-				}
-				stoppedM = rootM
-			}
-			return WalledStoppedSFTP(stoppedM, req.ID, r, out, func(resp proto.Response) error {
-				return b.w.WriteJSON(proto.TResponse, resp)
-			})
+			return b.serveStoppedSFTP(m, rootID, req.ID, r, out)
 		}
 		b.reply(req.ID, nil, UserError("sandbox_stopped",
 			fmt.Sprintf("session %s is not running", m.Name),
@@ -154,4 +143,45 @@ func handshakeStreamSupervisor(supConn net.Conn, req proto.Request) (*bufio.Read
 	resp.ID = req.ID
 	_ = supConn.SetDeadline(time.Time{})
 	return supR, resp, nil
+}
+
+func (b *bridge) serveStoppedSFTP(m *Manifest, rootID string, reqID uint64, r *bufio.Reader, out io.Writer) bool {
+	stoppedM := m
+	if rootID != m.ID {
+		rootM, err := LoadManifest(rootID)
+		if err != nil {
+			b.reply(reqID, nil, UserError("not_found", "no session "+rootID, "List sessions with ls."))
+			return false
+		}
+		stoppedM = rootM
+	}
+	return WalledStoppedSFTP(stoppedM, reqID, r, out, func(resp proto.Response) error {
+		return b.w.WriteJSON(proto.TResponse, resp)
+	}, cancelReaderFunc(b.rawIn), cancelWriterFunc(out))
+}
+
+func cancelReaderFunc(v any) func() {
+	c, ok := v.(io.Closer)
+	if !ok {
+		return nil
+	}
+	return func() {
+		if rd, ok := v.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = rd.SetReadDeadline(time.Now())
+		}
+		_ = c.Close()
+	}
+}
+
+func cancelWriterFunc(v any) func() {
+	c, ok := v.(io.Closer)
+	if !ok {
+		return nil
+	}
+	return func() {
+		if wd, ok := v.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			_ = wd.SetWriteDeadline(time.Now())
+		}
+		_ = c.Close()
+	}
 }

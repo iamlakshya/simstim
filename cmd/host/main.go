@@ -100,7 +100,7 @@ func newCommands() map[string]func(args []string) error {
 
 func wireHostDependencies() {
 	host.WalledPullBundle = supervisor.PullBundle
-	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTP
+	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTPWithCancel
 }
 
 func main() {
