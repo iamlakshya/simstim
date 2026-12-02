@@ -65,7 +65,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	defer clear(a.Secrets)
 
 	if err := image.ValidateSaveRef(a.Ref); err != nil {
-		pe := supervisorImageError(err, "", "")
+		pe := supervisorImageError(err, "")
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
 	}
@@ -76,7 +76,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 		hostName := s.m.HostName
 		s.mu.Unlock()
 		fail("sandbox_stopped", label+" is stopped; start it before saving an image",
-			fmt.Sprintf("%s resume %s/%s", brand.Name, hostPlaceholder(hostName), label))
+			fmt.Sprintf("%s resume %s", brand.Name, imageSaveTargetArg(hostName, label, s.id)))
 		return
 	}
 	s.saveActive++
@@ -86,6 +86,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 
 	label := sessionLabel(&snap, s.id)
 	hostLabel := hostPlaceholder(snap.HostName)
+	targetArg := imageSaveTargetArg(snap.HostName, label, s.id)
 	if snap.Wall == nil || snap.Wall.Level != api.LevelMicroVM {
 		level := api.LevelNone
 		if snap.Wall != nil && snap.Wall.Level != "" {
@@ -93,16 +94,30 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 		}
 		fail(image.CodeWall,
 			fmt.Sprintf("image save needs a microvm sandbox, and %s runs at %s", label, level),
-			fmt.Sprintf("%s new %s --wall microvm, set it up there, then save", brand.Name, hostLabel))
+			fmt.Sprintf("Start a microvm session with %s new %s --wall microvm, set it up there, then save.", brand.Name, hostLabel))
 		return
 	}
 
-	s.saveImageMu.Lock()
+	if !s.saveImageMu.TryLock() {
+		if s.sessionStopped() {
+			fail("sandbox_stopped", label+" is stopped; start it before saving an image",
+				fmt.Sprintf("%s resume %s", brand.Name, targetArg))
+			return
+		}
+		fail("busy", "another image save is already running for "+label, "Wait for it to finish and try again.")
+		return
+	}
 	defer s.saveImageMu.Unlock()
+
+	if s.sessionStopped() {
+		fail("sandbox_stopped", label+" is stopped; start it before saving an image",
+			fmt.Sprintf("%s resume %s", brand.Name, targetArg))
+		return
+	}
 
 	store := s.imageStore()
 	if err := s.checkSaveRoom(store, &snap, hostLabel); err != nil {
-		pe := supervisorImageError(err, hostLabel, label)
+		pe := supervisorImageError(err, targetArg)
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
 	}
@@ -133,13 +148,17 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 		wsGuest = "/work"
 	}
 
-	changes, perr := s.fetchGuestChanges(ctx, guestHome, hostLabel, label)
+	changes, perr := s.fetchGuestChanges(ctx, guestHome, targetArg)
 	if perr != nil {
 		fail(perr.Code, perr.Message, perr.Hint)
 		return
 	}
 
-	secrets := s.collectSaveSecrets(a.Secrets)
+	secrets, err := s.collectSaveSecrets(a.Secrets)
+	if err != nil {
+		fail("image_save_failed", fmt.Sprintf("read host secrets for scan: %v", err), "Check the host auth file permissions and try again.")
+		return
+	}
 	defer clear(secrets)
 	sentinels, err := s.collectSaveSentinels(ctx)
 	if err != nil {
@@ -154,7 +173,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	saveID := image.NewSaveID()
 	stageDir, err := store.IncomingDir(saveID)
 	if err != nil {
-		pe := supervisorImageError(err, hostLabel, label)
+		pe := supervisorImageError(err, targetArg)
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
 	}
@@ -174,7 +193,7 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	if err != nil {
 		_ = image.RemoveTree(stageDir)
 		if s.sessionStopped() || isLostSaveLinkError(err) {
-			pe := stoppedDuringSaveError(hostLabel, label)
+			pe := stoppedDuringSaveError(targetArg)
 			fail(pe.Code, pe.Message, pe.Hint)
 			return
 		}
@@ -208,16 +227,16 @@ func (s *Supervisor) handleImageSave(w *proto.Writer, req proto.Request) {
 	if err != nil {
 		_ = image.RemoveTree(stageDir)
 		if ie, ok := image.AsError(err); ok && ie.Code == image.CodeSecret {
-			pe := supervisorImageError(err, hostLabel, label)
+			pe := supervisorImageError(err, targetArg)
 			fail(pe.Code, pe.Message, pe.Hint)
 			return
 		}
 		if errors.Is(err, errSaveLinkLost) || s.sessionStopped() {
-			pe := stoppedDuringSaveError(hostLabel, label)
+			pe := stoppedDuringSaveError(targetArg)
 			fail(pe.Code, pe.Message, pe.Hint)
 			return
 		}
-		pe := supervisorImageError(err, hostLabel, label)
+		pe := supervisorImageError(err, targetArg)
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
 	}
@@ -248,7 +267,7 @@ func (s *Supervisor) handleImageKeep(w *proto.Writer, req proto.Request) {
 
 	rec, meta, err := s.imageStore().KeepSaved(a.SaveID)
 	if err != nil {
-		pe := supervisorImageError(err, "", "")
+		pe := supervisorImageError(err, "")
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
 	}
@@ -286,7 +305,7 @@ func (s *Supervisor) handleImageDrop(w *proto.Writer, req proto.Request) {
 	defer s.saveImageMu.Unlock()
 
 	if err := s.imageStore().DropSaved(a.SaveID); err != nil {
-		pe := supervisorImageError(err, "", "")
+		pe := supervisorImageError(err, "")
 		fail(pe.Code, pe.Message, pe.Hint)
 		return
 	}
@@ -294,7 +313,7 @@ func (s *Supervisor) handleImageDrop(w *proto.Writer, req proto.Request) {
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: raw})
 }
 
-func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome, hostLabel, sessLabel string) ([]string, *proto.Error) {
+func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome, targetArg string) ([]string, *proto.Error) {
 	var (
 		out        []string
 		totalBytes int
@@ -306,7 +325,7 @@ func (s *Supervisor) fetchGuestChanges(ctx context.Context, guestHome, hostLabel
 		cancel()
 		if err != nil {
 			if s.sessionStopped() || isLostSaveLinkError(err) {
-				return nil, stoppedDuringSaveError(hostLabel, sessLabel)
+				return nil, stoppedDuringSaveError(targetArg)
 			}
 			return nil, &proto.Error{Code: "image_save_failed", Message: fmt.Sprintf("read guest changes: %v", err), Hint: "Check that the microvm is still running and try again."}
 		}

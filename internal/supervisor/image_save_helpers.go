@@ -83,13 +83,15 @@ func (s *Supervisor) sessionStopped() bool {
 	return false
 }
 
-func stoppedDuringSaveError(hostLabel, sessLabel string) *proto.Error {
-	h := hostPlaceholder(hostLabel)
+func stoppedDuringSaveError(targetArg string) *proto.Error {
+	if targetArg == "" {
+		targetArg = "<host>/<session>"
+	}
 	return &proto.Error{
 		Code:    "sandbox_stopped",
 		Message: "the session stopped during the save",
-		Hint: fmt.Sprintf("Check why with `%s show %s/%s`, restart it with `%s resume %s/%s`, then save again.",
-			brand.Name, h, sessLabel, brand.Name, h, sessLabel),
+		Hint: fmt.Sprintf("Check why with `%s show %s`, restart it with `%s resume %s`, then save again.",
+			brand.Name, targetArg, brand.Name, targetArg),
 	}
 }
 
@@ -111,7 +113,7 @@ func isLostSaveLinkError(err error) bool {
 		strings.Contains(msg, "link closed")
 }
 
-func (s *Supervisor) collectSaveSecrets(clientSecrets map[string]api.Secret) map[string]string {
+func (s *Supervisor) collectSaveSecrets(clientSecrets map[string]api.Secret) (map[string]string, error) {
 	out := make(map[string]string, len(clientSecrets)+4)
 	for k, v := range clientSecrets {
 		if k != "" && v != "" {
@@ -119,7 +121,11 @@ func (s *Supervisor) collectSaveSecrets(clientSecrets map[string]api.Secret) map
 		}
 	}
 	cred, needed, err := s.hostSubscriptionCredential()
-	if needed && err == nil {
+	if needed && err != nil {
+		clear(out)
+		return nil, fmt.Errorf("read host subscription credential: %w", err)
+	}
+	if needed {
 		defer clearBoundCredentials([]egress.BoundCredential{cred})
 		name := cred.Name
 		if name == "" {
@@ -137,7 +143,7 @@ func (s *Supervisor) collectSaveSecrets(clientSecrets map[string]api.Secret) map
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *Supervisor) collectSaveSentinels(ctx context.Context) (map[string]string, error) {
@@ -210,7 +216,7 @@ func (s *Supervisor) collectSaveDecoyPaths(guestHome string) []string {
 	return out
 }
 
-func supervisorImageError(err error, hostLabel, sessLabel string) *proto.Error {
+func supervisorImageError(err error, targetArg string) *proto.Error {
 	if err == nil {
 		return nil
 	}
@@ -220,8 +226,8 @@ func supervisorImageError(err error, hostLabel, sessLabel string) *proto.Error {
 	}
 	if ie, ok := image.AsError(err); ok {
 		hint := ie.Hint
-		if ie.Code == image.CodeSecret && hostLabel != "" && sessLabel != "" {
-			hint = fmt.Sprintf("Remove it with `%s shell %s/%s`, then save again.", brand.Name, hostLabel, sessLabel)
+		if ie.Code == image.CodeSecret && targetArg != "" {
+			hint = fmt.Sprintf("Remove it with `%s shell %s`, then save again.", brand.Name, targetArg)
 		}
 		return &proto.Error{Code: ie.Code, Message: ie.Message, Hint: hint}
 	}
@@ -252,9 +258,48 @@ func sessionLabel(m *host.Manifest, fallback string) string {
 	return fallback
 }
 
-func hostPlaceholder(hostName string) string {
-	if s := strings.TrimSpace(hostName); s != "" {
-		return s
+func isSafeHintName(s string) bool {
+	if s == "" || s[0] == '-' {
+		return false
 	}
-	return "<host>"
+	for i := range len(s) {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func hostPlaceholder(hostName string) string {
+	h := strings.TrimSpace(hostName)
+	if !isSafeHintName(h) {
+		return "<host>"
+	}
+	return h
+}
+
+func imageSaveTargetArg(hostName, sessLabel, fallbackID string) string {
+	h := hostPlaceholder(hostName)
+	lbl := strings.TrimSpace(sessLabel)
+	if !isSafeHintName(lbl) {
+		if id := strings.TrimSpace(fallbackID); id != "" {
+			lbl = id
+		}
+	}
+	if lbl == "" || strings.HasPrefix(lbl, "-") || strings.Contains(lbl, "/") {
+		lbl = "<session>"
+	}
+	if h == "<host>" {
+		if lbl == "<session>" {
+			return "<host>/<session>"
+		}
+		return "<host>/" + api.ShellQuote(api.CleanText(lbl, 120))
+	}
+	if lbl == "<session>" {
+		return h + "/<session>"
+	}
+	return api.ShellQuote(api.CleanText(h+"/"+lbl, 200))
 }
