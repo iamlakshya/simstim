@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,8 +138,18 @@ func (c *Client) call(
 		return c.transportError()
 	}
 
+	select {
+	case c.callSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closedCh:
+		return c.transportError()
+	}
+	defer func() { <-c.callSem }()
+
 	idStr := strconv.FormatUint(c.nextID.Add(1), 10)
 	idRaw := json.RawMessage(idStr)
+	idKey, _ := schema.CanonicalJSONRPCID(idRaw)
 	pc := &pendingCall{
 		ch:           make(chan rpcMessage, 1),
 		onProgress:   onProgress,
@@ -152,7 +163,7 @@ func (c *Client) call(
 		c.pendingMu.Unlock()
 		return c.transportError()
 	}
-	c.pending[idStr] = pc
+	c.pending[idKey] = pc
 	c.pendingMu.Unlock()
 
 	if err := c.writeJSON(ctx, rpcRequest{
@@ -160,15 +171,15 @@ func (c *Client) call(
 		ID:      idRaw,
 		Method:  method,
 		Params:  params,
-	}); err != nil {
-		return c.handleCallWriteError(idStr, method, pc, err, out)
+	}, idRaw); err != nil {
+		return c.handleCallWriteError(ctx, idKey, method, pc, err, out)
 	}
 
 	select {
 	case msg := <-pc.ch:
-		return finishCallResponse(method, pc, msg, out)
+		return c.finishCallResponse(ctx, method, pc, msg, out)
 	case <-ctx.Done():
-		removed := c.abandonPending(idStr, pc, true)
+		removed := c.abandonPending(idKey, pc, true)
 		if !removed {
 			<-pc.ch
 		}
@@ -178,25 +189,23 @@ func (c *Client) call(
 		}
 		return ctx.Err()
 	case <-c.closedCh:
-		if !c.abandonPending(idStr, pc, false) {
-			return finishCallResponse(method, pc, <-pc.ch, out)
+		if !c.abandonPending(idKey, pc, false) {
+			return c.finishCallResponseClosed(method, pc, <-pc.ch, out)
 		}
 		pc.finishProgress()
 		return c.transportError()
 	}
 }
 
-func (c *Client) handleCallWriteError(idStr, method string, pc *pendingCall, err error, out any) error {
+func (c *Client) handleCallWriteError(ctx context.Context, idKey, method string, pc *pendingCall, err error, out any) error {
 	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-	if !c.abandonPending(idStr, pc, canceled) {
+	if !c.abandonPending(idKey, pc, canceled) {
 		msg := <-pc.ch
-		if done := pc.finishProgress(); done != nil {
-			<-done
-		}
 		if canceled {
+			pc.finishProgress()
 			return err
 		}
-		return decodeCallResult(method, msg, out)
+		return c.finishCallResponse(ctx, method, pc, msg, out)
 	}
 	pc.finishProgress()
 	if canceled {
@@ -208,9 +217,29 @@ func (c *Client) handleCallWriteError(idStr, method string, pc *pendingCall, err
 	return fmt.Errorf("sdk: send %s request: %w. Try: check whether the api --stdio process is still running", method, err)
 }
 
-func finishCallResponse(method string, pc *pendingCall, msg rpcMessage, out any) error {
+func (c *Client) finishCallResponse(ctx context.Context, method string, pc *pendingCall, msg rpcMessage, out any) error {
 	if done := pc.finishProgress(); done != nil {
-		<-done
+		select {
+		case <-done:
+		default:
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-c.closedCh:
+				return c.transportError()
+			}
+		}
+	}
+	return decodeCallResult(method, msg, out)
+}
+
+func (c *Client) finishCallResponseClosed(method string, pc *pendingCall, msg rpcMessage, out any) error {
+	if done := pc.finishProgress(); done != nil {
+		select {
+		case <-done:
+		default:
+		}
 	}
 	return decodeCallResult(method, msg, out)
 }
@@ -238,7 +267,7 @@ func (c *Client) abandonPending(idKey string, pc *pendingCall, trackLate bool) b
 	if !trackLate || pc.onLateResult == nil {
 		return true
 	}
-	if len(c.abandonedOrder) >= maxAbandonedCalls {
+	for len(c.abandoned) >= maxAbandonedCalls && len(c.abandonedOrder) > 0 {
 		oldest := c.abandonedOrder[0]
 		c.abandonedOrder = c.abandonedOrder[1:]
 		delete(c.abandoned, oldest)
@@ -258,11 +287,11 @@ func (c *Client) sendCancel(ctx context.Context, id json.RawMessage) {
 		JSONRPC: jsonRPCVersion,
 		Method:  "$/cancelRequest",
 		Params:  schema.APICancelRequestParams{ID: id},
-	})
+	}, nil)
 }
 
-func (c *Client) dispatchMessage(msg rpcMessage) {
-	idKey, hasID := canonicalIDKey(msg.ID)
+func (c *Client) dispatchMessage(baseCtx context.Context, msg rpcMessage) {
+	idKey, hasID := schema.CanonicalJSONRPCID(msg.ID)
 	if hasID {
 		c.pendingMu.Lock()
 		pc := c.pending[idKey]
@@ -270,7 +299,12 @@ func (c *Client) dispatchMessage(msg rpcMessage) {
 		var late func(json.RawMessage)
 		if pc == nil {
 			late = c.abandoned[idKey]
-			delete(c.abandoned, idKey)
+			if late != nil {
+				delete(c.abandoned, idKey)
+				if idx := slices.Index(c.abandonedOrder, idKey); idx >= 0 {
+					c.abandonedOrder = slices.Delete(c.abandonedOrder, idx, idx+1)
+				}
+			}
 		}
 		c.pendingMu.Unlock()
 		if pc != nil {
@@ -293,7 +327,7 @@ func (c *Client) dispatchMessage(msg rpcMessage) {
 	case "api.progress":
 		c.handleProgress(msg.Params)
 	case "events.event":
-		c.handleEvent(msg.Params)
+		c.handleEvent(baseCtx, msg.Params)
 	case "events.closed":
 		c.handleEventClosed(msg.Params)
 	}
@@ -304,7 +338,7 @@ func (c *Client) handleProgress(raw json.RawMessage) {
 	if err := json.Unmarshal(raw, &notif); err != nil {
 		return
 	}
-	if key, ok := canonicalIDKey(notif.RequestID); ok {
+	if key, ok := schema.CanonicalJSONRPCID(notif.RequestID); ok {
 		c.pendingMu.Lock()
 		pc := c.pending[key]
 		c.pendingMu.Unlock()

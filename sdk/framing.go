@@ -10,12 +10,23 @@ import (
 	"io"
 	"sync/atomic"
 	"time"
+
+	"github.com/iamlakshya/simstim/schema"
 )
 
+const (
+	writePending int32 = iota
+	writeCompleted
+	writeCallerCanceled
+)
+
+var errWriteCancelled = errors.New("sdk: write cancelled before transmission")
+
 type writeReq struct {
-	line      []byte
-	done      chan error
-	cancelled *atomic.Bool
+	line     []byte
+	done     chan error
+	state    *atomic.Int32
+	cancelID json.RawMessage
 }
 
 func (c *Client) writeLoop() {
@@ -25,8 +36,8 @@ func (c *Client) writeLoop() {
 		case <-c.closedCh:
 			return
 		case req := <-c.writeCh:
-			if req.cancelled != nil && req.cancelled.Load() {
-				req.done <- context.Canceled
+			if req.state != nil && req.state.Load() == writeCallerCanceled {
+				req.done <- errWriteCancelled
 				continue
 			}
 			if c.isClosed() {
@@ -35,67 +46,115 @@ func (c *Client) writeLoop() {
 			}
 			if _, err := c.out.Write(req.line); err != nil {
 				req.done <- fmt.Errorf("write JSON-RPC line: %w", err)
-				continue
+				c.failWriteTransport(err)
+				return
 			}
+			callerCanceled := req.state != nil && !req.state.CompareAndSwap(writePending, writeCompleted)
 			req.done <- nil
+			if callerCanceled && len(req.cancelID) > 0 && !c.isClosed() {
+				if err := c.writeCancelInline(req.cancelID); err != nil {
+					c.failWriteTransport(err)
+					return
+				}
+			}
 		}
 	}
 }
 
-func (c *Client) writeJSON(ctx context.Context, v any) error {
+func (c *Client) writeCancelInline(id json.RawMessage) error {
+	raw, err := json.Marshal(rpcNotification{
+		JSONRPC: jsonRPCVersion,
+		Method:  "$/cancelRequest",
+		Params:  schema.APICancelRequestParams{ID: id},
+	})
+	if err == nil && len(raw)+1 <= c.maxLineBytes {
+		line := make([]byte, len(raw)+1)
+		copy(line, raw)
+		line[len(raw)] = '\n'
+		if _, werr := c.out.Write(line); werr != nil {
+			return fmt.Errorf("write $/cancelRequest: %w", werr)
+		}
+	}
+	return nil
+}
+
+func (c *Client) failWriteTransport(err error) {
+	if c.isClosed() {
+		return
+	}
+	termErr := fmt.Errorf("sdk: write to api --stdio failed: %w. Try: reopen the Client or inspect Options.Stderr", err)
+	c.setCloseErr(termErr)
+	c.closeClosedCh()
+	_ = c.out.Close()
+	c.closeAllStreams(termErr)
+}
+
+func (c *Client) writeJSON(ctx context.Context, v any, cancelID json.RawMessage) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("encode JSON-RPC message: %w", err)
+	}
+	if len(raw)+1 > c.maxLineBytes {
+		return fmt.Errorf("sdk: outbound JSON-RPC message exceeds %d bytes (%d bytes). Try: send a smaller request or increase Options.MaxLineBytes", c.maxLineBytes, len(raw)+1)
 	}
 	line := make([]byte, len(raw)+1)
 	copy(line, raw)
 	line[len(raw)] = '\n'
 
-	cancelled := &atomic.Bool{}
+	state := &atomic.Int32{}
 	req := writeReq{
-		line:      line,
-		done:      make(chan error, 1),
-		cancelled: cancelled,
+		line:     line,
+		done:     make(chan error, 1),
+		state:    state,
+		cancelID: cancelID,
 	}
 	select {
 	case c.writeCh <- req:
 	case <-ctx.Done():
-		cancelled.Store(true)
+		state.Store(writeCallerCanceled)
 		return ctx.Err()
 	case <-c.closedCh:
-		cancelled.Store(true)
+		state.Store(writeCallerCanceled)
 		return c.transportError()
 	}
 
 	select {
 	case err := <-req.done:
+		if errors.Is(err, errWriteCancelled) {
+			return ctx.Err()
+		}
 		return err
 	default:
 	}
 
 	select {
 	case err := <-req.done:
-		return err
-	case <-ctx.Done():
-		cancelled.Store(true)
-		select {
-		case err := <-req.done:
-			return err
-		default:
+		if errors.Is(err, errWriteCancelled) {
 			return ctx.Err()
 		}
-	case <-c.closedCh:
-		cancelled.Store(true)
-		select {
-		case err := <-req.done:
+		return err
+	case <-ctx.Done():
+		if !state.CompareAndSwap(writePending, writeCallerCanceled) {
+			err := <-req.done
+			if errors.Is(err, errWriteCancelled) {
+				return ctx.Err()
+			}
 			return err
-		default:
-			return c.transportError()
 		}
+		return ctx.Err()
+	case <-c.closedCh:
+		if !state.CompareAndSwap(writePending, writeCallerCanceled) {
+			err := <-req.done
+			if errors.Is(err, errWriteCancelled) {
+				return c.transportError()
+			}
+			return err
+		}
+		return c.transportError()
 	}
 }
 
-func (c *Client) readLoop() {
+func (c *Client) readLoop(baseCtx context.Context) {
 	defer close(c.readDone)
 	bufSize := min(64<<10, max(16, c.maxLineBytes+1))
 	reader := bufio.NewReaderSize(c.in, bufSize)
@@ -114,7 +173,7 @@ func (c *Client) readLoop() {
 			c.finishReader(fmt.Errorf("sdk: invalid JSON-RPC message from api --stdio: %w. Try: ensure stdout carries only api --stdio traffic", err))
 			return
 		}
-		c.dispatchMessage(msg)
+		c.dispatchMessage(baseCtx, msg)
 	}
 }
 
@@ -125,14 +184,12 @@ func (c *Client) finishReader(readErr error) {
 		termErr = ErrClosed
 	case errors.Is(readErr, io.EOF):
 		if c.waitDone != nil {
-			// Give cmd.Wait a brief moment to finish copying the child's
-			// stderr buffer before reading the diagnostic tail.
-			timer := time.NewTimer(100 * time.Millisecond)
-			select {
-			case <-c.waitDone:
-				timer.Stop()
-			case <-timer.C:
-			}
+			// Give cmd.Wait and stderrRelay a brief moment to finish copying
+			// the child's stderr buffer before reading the diagnostic tail.
+			waitChanBounded(c.waitDone, 100*time.Millisecond)
+		}
+		if c.stderr != nil {
+			waitChanBounded(c.stderr.done, 100*time.Millisecond)
 		}
 		if tail := c.stderrTail(); tail != "" {
 			termErr = fmt.Errorf("sdk: api --stdio closed stdout unexpectedly (%s). Try: check client logs or reopen the Client", tail)
@@ -146,19 +203,10 @@ func (c *Client) finishReader(readErr error) {
 	}
 	c.setCloseErr(termErr)
 	_ = c.shutdownOutput()
+	if !errors.Is(readErr, io.EOF) {
+		_ = c.interruptInput()
+	}
 	c.closeAllStreams(termErr)
-}
-
-func canonicalIDKey(raw json.RawMessage) (string, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", false
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, trimmed); err != nil {
-		return "", false
-	}
-	return compact.String(), true
 }
 
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {

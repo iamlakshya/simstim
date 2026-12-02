@@ -14,7 +14,6 @@
 package sdk
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,10 +43,12 @@ const (
 	maxStderrTailBytes     = 16 << 10
 	closeWaitTimeout       = 5 * time.Second
 	childPipeWaitDelay     = time.Second
+	stderrDrainGrace       = 250 * time.Millisecond
 	nonCloserReadWait      = 100 * time.Millisecond
 	fallbackUnwatchTimeout = 2 * time.Second
 	cancelWriteTimeout     = 50 * time.Millisecond
 	maxAbandonedCalls      = 64
+	defaultMaxPendingCalls = 256
 )
 
 // Options configures Open when launching the client binary in `api --stdio`
@@ -113,12 +114,13 @@ type Client struct {
 	procCancel   context.CancelFunc
 	waitCh       chan error
 	waitDone     chan struct{}
-	stderr       *tailBuffer
+	stderr       *stderrRelay
 	maxLineBytes int
 	onProgress   func(schema.APIProgressNotification)
 
 	nextID atomic.Uint64
 
+	callSem   chan struct{}
 	writeCh   chan writeReq
 	writeDone chan struct{}
 
@@ -139,6 +141,7 @@ type Client struct {
 
 	cleanupWG sync.WaitGroup
 
+	closeChOnce  sync.Once
 	shutdownOnce sync.Once
 	closeOnce    sync.Once
 	closedCh     chan struct{}
@@ -176,14 +179,18 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 		cmd.Dir = opts.Dir
 	}
 	if opts.ReplaceEnv {
-		cmd.Env = slices.Clone(opts.Env)
+		if len(opts.Env) == 0 {
+			cmd.Env = []string{}
+		} else {
+			cmd.Env = slices.Clone(opts.Env)
+		}
 	} else if len(opts.Env) > 0 {
 		cmd.Env = append(os.Environ(), opts.Env...)
 	}
 
-	// Use explicit os.Pipe pairs rather than cmd.StdinPipe/cmd.StdoutPipe so
-	// concurrent cmd.Wait never closes our pipe ends out from under readLoop
-	// or writeLoop before buffered output is drained.
+	// Use explicit os.Pipe pairs rather than cmd.StdinPipe/cmd.StdoutPipe or a
+	// custom cmd.Stderr writer so concurrent cmd.Wait never closes our pipes
+	// prematurely and never blocks indefinitely behind an unread Options.Stderr.
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		procCancel()
@@ -196,11 +203,19 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 		_ = inW.Close()
 		return nil, fmt.Errorf("sdk: open stdout pipe for %q: %w. Try: check process file descriptor limits", bin, err)
 	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		procCancel()
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		return nil, fmt.Errorf("sdk: open stderr pipe for %q: %w. Try: check process file descriptor limits", bin, err)
+	}
 
-	stderrTail := newTailBuffer(maxStderrTailBytes, opts.Stderr)
 	cmd.Stdin = inR
 	cmd.Stdout = outW
-	cmd.Stderr = stderrTail
+	cmd.Stderr = errW
 
 	if err := cmd.Start(); err != nil {
 		procCancel()
@@ -208,12 +223,17 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 		_ = inW.Close()
 		_ = outR.Close()
 		_ = outW.Close()
+		_ = errR.Close()
+		_ = errW.Close()
 		return nil, fmt.Errorf("sdk: start %q api --stdio: %w. Try: install %s on PATH or set Options.Binary", bin, err, brand.Name)
 	}
-	// Close the child's pipe ends in the parent so readLoop observes genuine
-	// io.EOF as soon as the child exits and closes outW.
+	// Close the child's pipe ends in the parent so readLoop and stderrRelay
+	// observe genuine io.EOF as soon as the child exits.
 	_ = inR.Close()
 	_ = outW.Close()
+	_ = errW.Close()
+
+	stderrRelay := startStderrRelay(errR, maxStderrTailBytes, opts.Stderr)
 
 	waitCh := make(chan error, 1)
 	waitDone := make(chan struct{})
@@ -227,9 +247,9 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 	c.procCancel = procCancel
 	c.waitCh = waitCh
 	c.waitDone = waitDone
-	c.stderr = stderrTail
+	c.stderr = stderrRelay
 	go c.writeLoop()
-	go c.readLoop()
+	go c.readLoop(context.WithoutCancel(ctx))
 	return c, nil
 }
 
@@ -244,7 +264,7 @@ func NewStreamClient(in io.Reader, out io.WriteCloser, opts StreamOptions) (*Cli
 	}
 	c := newClient(in, out, opts.CloseInput, opts.MaxLineBytes, opts.OnProgress)
 	go c.writeLoop()
-	go c.readLoop()
+	go c.readLoop(context.Background())
 	return c, nil
 }
 
@@ -258,6 +278,7 @@ func newClient(in io.Reader, out io.WriteCloser, closeInput func() error, maxLin
 		closeInput:   closeInput,
 		maxLineBytes: maxLineBytes,
 		onProgress:   onProgress,
+		callSem:      make(chan struct{}, defaultMaxPendingCalls),
 		writeCh:      make(chan writeReq),
 		writeDone:    make(chan struct{}),
 		pending:      make(map[string]*pendingCall),
@@ -282,6 +303,16 @@ func (c *Client) Close() error {
 
 		var procErr error
 		if c.cmd != nil {
+			// If readLoop already exited (for example on an oversized or
+			// malformed frame), close our stdout pipe end before waiting on
+			// the child so a blocked stdout write gets EPIPE promptly.
+			select {
+			case <-c.readDone:
+				if closer, ok := c.in.(io.Closer); ok {
+					_ = closer.Close()
+				}
+			default:
+			}
 			procErr = c.waitChild()
 			// Wait for readLoop to drain remaining stdout bytes up to EOF
 			// before closing our read end of the pipe. If a grandchild
@@ -340,10 +371,16 @@ func (c *Client) interruptInput() bool {
 	return interrupted
 }
 
+func (c *Client) closeClosedCh() {
+	c.closeChOnce.Do(func() {
+		close(c.closedCh)
+	})
+}
+
 func (c *Client) shutdownOutput() error {
 	var werr error
 	c.shutdownOnce.Do(func() {
-		close(c.closedCh)
+		c.closeClosedCh()
 		idleTimer := time.NewTimer(20 * time.Millisecond)
 		select {
 		case <-c.writeDone:
@@ -370,16 +407,18 @@ func (c *Client) waitChild() error {
 	}()
 	timer := time.NewTimer(closeWaitTimeout)
 	defer timer.Stop()
+	var err error
 	select {
-	case err := <-c.waitCh:
-		return formatChildExit(err, c.stderrTail())
+	case err = <-c.waitCh:
 	case <-timer.C:
 		if c.procCancel != nil {
 			c.procCancel()
 		}
-		err := <-c.waitCh
-		return formatChildExit(err, c.stderrTail())
+		c.stderr.interrupt()
+		err = <-c.waitCh
 	}
+	c.stderr.finish(stderrDrainGrace)
+	return formatChildExit(err, c.stderrTail())
 }
 
 func formatChildExit(err error, stderrTail string) error {
@@ -445,44 +484,4 @@ func waitGroupBounded(wg *sync.WaitGroup, d time.Duration) {
 		close(done)
 	}()
 	waitChanBounded(done, d)
-}
-
-// tailBuffer keeps at most max bytes of the most recent stderr output while
-// optionally mirroring every write to dst.
-type tailBuffer struct {
-	mu  sync.Mutex
-	max int
-	buf []byte
-	dst io.Writer
-}
-
-func newTailBuffer(maxBytes int, dst io.Writer) *tailBuffer {
-	return &tailBuffer{max: maxBytes, dst: dst}
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	if t.max > 0 {
-		if len(p) >= t.max {
-			t.buf = append(t.buf[:0], p[len(p)-t.max:]...)
-		} else {
-			if overflow := len(t.buf) + len(p) - t.max; overflow > 0 {
-				copy(t.buf, t.buf[overflow:])
-				t.buf = t.buf[:len(t.buf)-overflow]
-			}
-			t.buf = append(t.buf, p...)
-		}
-	}
-	dst := t.dst
-	t.mu.Unlock()
-	if dst != nil {
-		_, _ = dst.Write(p)
-	}
-	return len(p), nil
-}
-
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(bytes.TrimSpace(t.buf))
 }

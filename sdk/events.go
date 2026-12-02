@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/schema"
@@ -19,8 +20,10 @@ type EventStream struct {
 
 	closeLocalOnce sync.Once
 
+	// unwatchMu serialises Close calls issuing events.unwatch. remoteClosed is
+	// atomic so readLoop can mark remote closure without locking unwatchMu.
 	unwatchMu    sync.Mutex
-	remoteClosed bool
+	remoteClosed atomic.Bool
 
 	mu     sync.Mutex
 	subID  string
@@ -125,13 +128,13 @@ func (s *EventStream) Close(ctx context.Context) error {
 		}
 		s.terminate(nil)
 	})
-	if subID == "" || s.client == nil || s.client.isClosed() {
+	if subID == "" || s.client == nil || s.client.isClosed() || s.remoteClosed.Load() {
 		return nil
 	}
 
 	s.unwatchMu.Lock()
 	defer s.unwatchMu.Unlock()
-	if s.remoteClosed {
+	if s.remoteClosed.Load() {
 		return nil
 	}
 	unwatchCtx, cancel := cleanupContext(ctx, fallbackUnwatchTimeout)
@@ -139,19 +142,17 @@ func (s *EventStream) Close(ctx context.Context) error {
 	_, err := s.client.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
 	if err != nil {
 		if s.client.isClosed() {
-			s.remoteClosed = true
+			s.remoteClosed.Store(true)
 			return nil
 		}
 		return err
 	}
-	s.remoteClosed = true
+	s.remoteClosed.Store(true)
 	return nil
 }
 
 func (s *EventStream) markRemoteClosed() {
-	s.unwatchMu.Lock()
-	s.remoteClosed = true
-	s.unwatchMu.Unlock()
+	s.remoteClosed.Store(true)
 }
 
 func (s *EventStream) setSubscriptionID(id string) {
@@ -223,7 +224,7 @@ func (c *Client) closeAllStreams(err error) {
 	}
 }
 
-func (c *Client) handleEvent(raw json.RawMessage) {
+func (c *Client) handleEvent(baseCtx context.Context, raw json.RawMessage) {
 	var notif schema.APIEventNotification
 	if err := json.Unmarshal(raw, &notif); err != nil || notif.SubscriptionID == "" {
 		return
@@ -237,6 +238,7 @@ func (c *Client) handleEvent(raw json.RawMessage) {
 	if !stream.deliver(notif.Event) {
 		c.removeSubscription(notif.SubscriptionID)
 		stream.terminate(ErrStreamOverflow)
+		c.unwatchAbandonedAsync(baseCtx, notif.SubscriptionID, stream)
 	}
 }
 
@@ -258,7 +260,7 @@ func (c *Client) handleEventClosed(raw json.RawMessage) {
 	stream.terminate(termErr)
 }
 
-func (c *Client) unwatchAbandonedAsync(ctx context.Context, subID string) {
+func (c *Client) unwatchAbandonedAsync(ctx context.Context, subID string, stream *EventStream) {
 	if subID == "" || c.isClosed() {
 		return
 	}
@@ -271,7 +273,9 @@ func (c *Client) unwatchAbandonedAsync(ctx context.Context, subID string) {
 		}
 		unwatchCtx, cancel := context.WithTimeout(baseCtx, fallbackUnwatchTimeout)
 		defer cancel()
-		_, _ = c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
+		if _, err := c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID}); err == nil && stream != nil {
+			stream.markRemoteClosed()
+		}
 	}()
 }
 

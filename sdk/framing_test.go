@@ -1,0 +1,240 @@
+package sdk_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/sdk"
+)
+
+type gatedWriter struct {
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	entered  chan struct{}
+	release  chan struct{}
+	gateOnce sync.Once
+	closed   bool
+}
+
+func (g *gatedWriter) Write(p []byte) (int, error) {
+	g.gateOnce.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return 0, io.ErrClosedPipe
+	}
+	return g.buf.Write(p)
+}
+
+func (g *gatedWriter) Close() error {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	return nil
+}
+
+func (g *gatedWriter) String() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.buf.String()
+}
+
+func TestCancelDuringBlockedWriteEmitsCancelAndPreservesDeadline(t *testing.T) {
+	t.Parallel()
+	sToCR, sToCW := io.Pipe()
+	defer sToCW.Close()
+
+	gw := &gatedWriter{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	cl, err := sdk.NewStreamClient(sToCR, gw, sdk.StreamOptions{})
+	if err != nil {
+		t.Fatalf("NewStreamClient: %v", err)
+	}
+	defer func() {
+		_ = cl.Close()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- cl.Call(ctx, "sessions.start", map[string]any{"host": "my-vps"}, nil)
+	}()
+
+	select {
+	case <-gw.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writeLoop did not enter gatedWriter.Write")
+	}
+
+	// Call must return context.DeadlineExceeded (not context.Canceled) while
+	// writeLoop is still blocked in Write.
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Call err = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(gw.release)
+		t.Fatal("Call did not return on deadline during blocked write")
+	}
+
+	// Releasing the writer must transmit the request AND follow it immediately
+	// with a $/cancelRequest notification for id 1.
+	close(gw.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		wire := gw.String()
+		if strings.Contains(wire, `"method":"sessions.start"`) && strings.Contains(wire, `"method":"$/cancelRequest"`) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("wire output missing $/cancelRequest after late write:\n%s", gw.String())
+}
+
+func TestOutboundOversizedRequestRejectedLocally(t *testing.T) {
+	t.Parallel()
+	sToCR, sToCW := io.Pipe()
+	defer sToCW.Close()
+
+	var written bytes.Buffer
+	w := &recordingWriteCloser{buf: &written}
+	cl, err := sdk.NewStreamClient(sToCR, w, sdk.StreamOptions{MaxLineBytes: 256})
+	if err != nil {
+		t.Fatalf("NewStreamClient: %v", err)
+	}
+	defer cl.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err = cl.SendSession(ctx, sdk.SendSessionOptions{
+		Session: "my-vps/abcd2345",
+		Text:    strings.Repeat("x", 400),
+	})
+	if err == nil || !strings.Contains(err.Error(), "exceeds 256 bytes") {
+		t.Fatalf("oversized SendSession err = %v, want local size limit error", err)
+	}
+	if w.len() != 0 {
+		t.Fatalf("oversized request wrote %d bytes to transport, want 0", w.len())
+	}
+}
+
+type recordingWriteCloser struct {
+	mu  sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (r *recordingWriteCloser) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.buf.Write(p)
+}
+
+func (r *recordingWriteCloser) Close() error { return nil }
+
+func (r *recordingWriteCloser) len() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.buf.Len()
+}
+
+type partialFailWriter struct {
+	mu     sync.Mutex
+	calls  int
+	writes bytes.Buffer
+}
+
+func (w *partialFailWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls++
+	if w.calls == 1 {
+		half := min(16, len(p))
+		_, _ = w.writes.Write(p[:half])
+		return half, errors.New("short write")
+	}
+	return w.writes.Write(p)
+}
+
+func (w *partialFailWriter) Close() error { return nil }
+
+func TestPartialWriteErrorFailsTransportTerminally(t *testing.T) {
+	t.Parallel()
+	sToCR, sToCW := io.Pipe()
+	defer sToCW.Close()
+
+	pw := &partialFailWriter{}
+	cl, err := sdk.NewStreamClient(sToCR, pw, sdk.StreamOptions{})
+	if err != nil {
+		t.Fatalf("NewStreamClient: %v", err)
+	}
+	defer cl.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := cl.Discover(ctx); err == nil {
+		t.Fatal("first Discover succeeded on failing writer, want error")
+	}
+
+	// Second call must fail immediately because the transport was closed
+	// terminally after the partial write error (no second write attempted).
+	if _, err := cl.Discover(ctx); err == nil {
+		t.Fatal("second Discover succeeded after terminal write failure, want error")
+	}
+	pw.mu.Lock()
+	calls := pw.calls
+	pw.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("writer Write calls = %d, want 1 (transport must close on partial write error)", calls)
+	}
+}
+
+func TestFatalReadErrorClosesChildStdoutPipePromptly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test helper")
+	}
+	t.Parallel()
+	stub := filepath.Join(t.TempDir(), "oversize-child.sh")
+	// Write a >256 KiB line (larger than Linux's 64 KiB pipe buffer) so the
+	// child blocks in write(1, ...) unless the SDK closes its stdout read pipe.
+	script := "#!/bin/sh\nhead -c 262144 /dev/zero | tr '\\0' 'x'\nprintf '\\n'\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cl, err := sdk.Open(context.Background(), sdk.Options{
+		Binary:       stub,
+		MaxLineBytes: 128,
+	})
+	if err != nil {
+		t.Fatalf("sdk.Open: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err = cl.Discover(ctx)
+	if err == nil || !strings.Contains(err.Error(), "exceeded 128 bytes") {
+		t.Fatalf("Discover err = %v, want oversized inbound line error", err)
+	}
+
+	start := time.Now()
+	_ = cl.Close()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Close took %v after oversized inbound frame (want prompt EPIPE shutdown, not 5s SIGKILL stall)", elapsed)
+	}
+}
