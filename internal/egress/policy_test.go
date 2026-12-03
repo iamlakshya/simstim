@@ -591,6 +591,9 @@ func TestOnceExplicitPrivateIPAllowedThroughDialerAndHold(t *testing.T) {
 	upAddr := upstream.Listener.Addr().String()
 
 	t.Run("direct_once_grant", func(t *testing.T) {
+		lanAddr := netip.AddrFrom4([4]byte{192, 168, 1, 50})
+		lanTarget := net.JoinHostPort(lanAddr.String(), "8080")
+		lanURL := "http://" + lanTarget + "/health"
 		eng, err := NewEngine(Config{
 			Session: "s/lan-once",
 			Sandbox: SandboxConfig{Preset: PresetBalanced},
@@ -599,10 +602,10 @@ func TestOnceExplicitPrivateIPAllowedThroughDialerAndHold(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEngine: %v", err)
 		}
-		if err := eng.AllowOnce("192.168.1.50:8080", 1); err != nil {
+		if err := eng.AllowOnce(lanTarget, 1); err != nil {
 			t.Fatalf("AllowOnce private IP: %v", err)
 		}
-		if !eng.AllowExplicitIP(netip.MustParseAddr("192.168.1.50"), 8080) {
+		if !eng.AllowExplicitIP(lanAddr, 8080) {
 			t.Fatal("AllowExplicitIP returned false for active --once private IP")
 		}
 		ap, err := NewAddressPolicyWithHosts(nil)
@@ -620,20 +623,22 @@ func TestOnceExplicitPrivateIPAllowedThroughDialerAndHold(t *testing.T) {
 		defer srv.Close()
 
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:8080/health", nil)
+		req := httptest.NewRequest(http.MethodGet, lanURL, nil)
 		srv.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "lan-ok" {
 			t.Fatalf("first request = %d %q, want 200 lan-ok", rec.Code, rec.Body.String())
 		}
 		// One-shot grant is now spent; second request must be refused.
 		rec2 := httptest.NewRecorder()
-		srv.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "http://192.168.1.50:8080/health", nil))
+		srv.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, lanURL, nil))
 		if rec2.Code != http.StatusForbidden {
 			t.Fatalf("second request = %d %q, want 403", rec2.Code, rec2.Body.String())
 		}
 	})
 
 	t.Run("hold_answer_once", func(t *testing.T) {
+		lanAddr := netip.AddrFrom4([4]byte{192, 168, 1, 51})
+		lanURL := "http://" + net.JoinHostPort(lanAddr.String(), "8080") + "/ping"
 		eng, err := NewEngine(Config{
 			Session: "s/lan-hold-once",
 			Sandbox: SandboxConfig{Preset: PresetBalanced},
@@ -670,7 +675,7 @@ func TestOnceExplicitPrivateIPAllowedThroughDialerAndHold(t *testing.T) {
 		done := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			rec := httptest.NewRecorder()
-			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://192.168.1.51:8080/ping", nil))
+			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, lanURL, nil))
 			done <- rec
 		}()
 		select {
