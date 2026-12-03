@@ -49,13 +49,48 @@ func CheckStuck(f *os.File) error {
 		return nil
 	}
 	readersMu.Lock()
-	toClose, cause := checkStuckLocked(f)
+	cause := drainStuckLocked(f)
 	readersMu.Unlock()
-	closeAll(toClose)
 	if cause != nil {
 		return stuckError{cause: cause}
 	}
 	return nil
+}
+
+// drainStuckLocked waits for any active per-file releasing barrier, clears any
+// finished stuck readers while holding a releasing[f] barrier across their
+// deferred Close callbacks, and returns with readersMu held.
+func drainStuckLocked(f *os.File) error {
+	for {
+		if ch, ok := releasing[f]; ok {
+			readersMu.Unlock()
+			<-ch
+			readersMu.Lock()
+			continue
+		}
+		toClose, cause := checkStuckLocked(f)
+		if len(toClose) == 0 {
+			return cause
+		}
+		closeStuckWithBarrier(f, toClose)
+		readersMu.Lock()
+		if cause != nil {
+			return cause
+		}
+	}
+}
+
+func closeStuckWithBarrier(f *os.File, toClose []func() error) {
+	done := make(chan struct{})
+	releasing[f] = done
+	readersMu.Unlock()
+	defer func() {
+		readersMu.Lock()
+		delete(releasing, f)
+		close(done)
+		readersMu.Unlock()
+	}()
+	closeAll(toClose)
 }
 
 // checkStuckLocked clears finished stuck readers on f with readersMu held,

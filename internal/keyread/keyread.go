@@ -156,28 +156,9 @@ var (
 // the console's modes, and Raw's restore must undo that too.
 func For(f *os.File) (*Reader, error) {
 	readersMu.Lock()
-	for {
-		if ch, ok := releasing[f]; ok {
-			readersMu.Unlock()
-			<-ch
-			readersMu.Lock()
-			continue
-		}
-		toClose, cause := checkStuckLocked(f)
-		if len(toClose) > 0 {
-			readersMu.Unlock()
-			closeAll(toClose)
-			if cause != nil {
-				return nil, fmt.Errorf("read the terminal: %w", stuckError{cause: cause})
-			}
-			readersMu.Lock()
-			continue
-		}
-		if cause != nil {
-			readersMu.Unlock()
-			return nil, fmt.Errorf("read the terminal: %w", stuckError{cause: cause})
-		}
-		break
+	if cause := drainStuckLocked(f); cause != nil {
+		readersMu.Unlock()
+		return nil, fmt.Errorf("read the terminal: %w", stuckError{cause: cause})
 	}
 	defer readersMu.Unlock()
 	if r, ok := readers[f]; ok {
@@ -225,47 +206,31 @@ var (
 // releases its own terminal: its read may wait until the process ends.
 func Release(f *os.File) error {
 	readersMu.Lock()
-	for {
-		if ch, ok := releasing[f]; ok {
-			readersMu.Unlock()
-			<-ch
-			readersMu.Lock()
-			continue
-		}
-		toClose, cause := checkStuckLocked(f)
-		if cause != nil {
-			readersMu.Unlock()
-			closeAll(toClose)
-			return cause
-		}
-		if len(toClose) > 0 {
-			readersMu.Unlock()
-			closeAll(toClose)
-			readersMu.Lock()
-			continue
-		}
-		r, ok := readers[f]
-		if !ok {
-			readersMu.Unlock()
-			return nil
-		}
-		delete(readers, f)
-		done := make(chan struct{})
-		releasing[f] = done
+	if cause := drainStuckLocked(f); cause != nil {
 		readersMu.Unlock()
-
-		stuckDone, err := r.end()
-
-		readersMu.Lock()
-		if err != nil {
-			r.stuck, r.stuckDone = err, stuckDone
-			readers[f] = r
-		}
-		delete(releasing, f)
-		close(done)
-		readersMu.Unlock()
-		return err
+		return cause
 	}
+	r, ok := readers[f]
+	if !ok {
+		readersMu.Unlock()
+		return nil
+	}
+	delete(readers, f)
+	done := make(chan struct{})
+	releasing[f] = done
+	readersMu.Unlock()
+
+	stuckDone, err := r.end()
+
+	readersMu.Lock()
+	if err != nil {
+		r.stuck, r.stuckDone = err, stuckDone
+		readers[f] = r
+	}
+	delete(releasing, f)
+	close(done)
+	readersMu.Unlock()
+	return err
 }
 
 // Raw puts the terminal of r in raw mode, and returns what restores it:
