@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -227,10 +228,17 @@ func writeCodexAuthFileAtomic(path string, tokens OAuthTokens) error {
 		return errors.New("auth file is not a regular file")
 	}
 
-	existing := map[string]any{}
-	if raw, rerr := readRegularFileBounded(path, maxAuthFileBytes); rerr == nil {
-		_ = json.Unmarshal(raw, &existing)
-		clear(raw)
+	raw, err := readRegularFileBounded(path, maxAuthFileBytes)
+	if err != nil {
+		return fmt.Errorf("read auth file: %w", err)
+	}
+	defer clear(raw)
+	var existing map[string]any
+	if err := json.Unmarshal(raw, &existing); err != nil {
+		return fmt.Errorf("parse auth JSON: %w", err)
+	}
+	if existing == nil {
+		return errors.New("parse auth JSON: expected a JSON object")
 	}
 	existing["auth_mode"] = "chatgpt"
 	if _, hasKey := existing["OPENAI_API_KEY"]; !hasKey {
@@ -253,12 +261,16 @@ func writeCodexAuthFileAtomic(path string, tokens OAuthTokens) error {
 	existing["tokens"] = tokObj
 	existing["last_refresh"] = time.Now().UTC().Format(time.RFC3339Nano)
 
-	out, err := json.MarshalIndent(existing, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	buf.Grow(len(raw) + 256)
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(existing); err != nil {
+		clear(buf.Bytes())
 		return fmt.Errorf("encode auth JSON: %w", err)
 	}
+	out := buf.Bytes()
 	defer clear(out)
-	out = append(out, '\n')
 
 	tmp := "." + base + ".tmp." + randomHex(6)
 	committed := false

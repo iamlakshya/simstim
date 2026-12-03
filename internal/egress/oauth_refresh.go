@@ -54,12 +54,17 @@ func (g *Gateway) resolveCredential(ctx context.Context, route *gatewayRoute) (r
 }
 
 func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, failedAccess, reason string) (resolvedCred, error) {
-	rmu, ok := g.secrets.refreshLock(route.slug)
-	if !ok {
+	refreshCtx, cancelRefresh := context.WithTimeout(ctx, oauthRefreshTimeout)
+	defer cancelRefresh()
+
+	release, armed, gerr := g.secrets.acquireRefreshGate(refreshCtx, route.slug)
+	if !armed {
 		return resolvedCred{}, errors.New("no OAuth credential armed for route")
 	}
-	rmu.Lock()
-	defer rmu.Unlock()
+	if gerr != nil {
+		return resolvedCred{}, fmt.Errorf("wait for OAuth refresh: %w", gerr)
+	}
+	defer release()
 
 	// Single-flight check: another concurrent request may have refreshed already.
 	if cur, ok := g.secrets.lookupResolved(route.slug); ok && cur.rawValue != "" && cur.rawValue != failedAccess {
@@ -76,8 +81,6 @@ func (g *Gateway) refreshOAuthRoute(ctx context.Context, route *gatewayRoute, fa
 	defer clear(snap.idToken)
 
 	var updated resolvedCred
-	refreshCtx, cancelRefresh := context.WithTimeout(ctx, oauthRefreshTimeout)
-	defer cancelRefresh()
 	err := withAuthFileLock(refreshCtx, snap.lockFile, func() error {
 		if done, derr := g.tryAdoptHostAuthFile(route, &snap, failedAccess, reason, &updated); done {
 			return derr

@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -71,7 +72,7 @@ type oauthRefreshSnap struct {
 type SecretStore struct {
 	mu           sync.RWMutex
 	creds        map[string]*storedCredential
-	refreshLocks map[string]*sync.Mutex
+	refreshGates map[string]chan struct{}
 	nextGen      uint64
 }
 
@@ -79,7 +80,7 @@ type SecretStore struct {
 func NewSecretStore() *SecretStore {
 	return &SecretStore{
 		creds:        map[string]*storedCredential{},
-		refreshLocks: map[string]*sync.Mutex{},
+		refreshGates: map[string]chan struct{}{},
 	}
 }
 
@@ -211,27 +212,37 @@ func (s *SecretStore) storedForRoute(route string) *storedCredential {
 	return s.creds[key]
 }
 
-// refreshLock returns the stable per-route refresh mutex owned by s so
-// re-arming a route never breaks single-flight refresh serialisation.
-func (s *SecretStore) refreshLock(route string) (*sync.Mutex, bool) {
+// acquireRefreshGate acquires the stable per-route refresh semaphore owned by
+// s, honouring ctx cancellation and deadlines while waiting.
+func (s *SecretStore) acquireRefreshGate(ctx context.Context, route string) (release func(), armed bool, err error) {
 	if s == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	key := normalizeRouteSlug(route)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.creds[key] == nil {
-		return nil, false
+		s.mu.Unlock()
+		return nil, false, nil
 	}
-	if s.refreshLocks == nil {
-		s.refreshLocks = map[string]*sync.Mutex{}
+	if s.refreshGates == nil {
+		s.refreshGates = map[string]chan struct{}{}
 	}
-	mu := s.refreshLocks[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		s.refreshLocks[key] = mu
+	gate := s.refreshGates[key]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		s.refreshGates[key] = gate
 	}
-	return mu, true
+	s.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
+	}
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, true, nil
+	case <-ctx.Done():
+		return nil, true, ctx.Err()
+	}
 }
 
 func (s *SecretStore) oauthSnapshot(route string) (oauthRefreshSnap, bool) {
@@ -345,7 +356,7 @@ func (s *SecretStore) Close() {
 		clear(sc.idToken)
 		delete(s.creds, k)
 	}
-	clear(s.refreshLocks)
+	clear(s.refreshGates)
 }
 
 func normalizeRouteSlug(raw string) string {

@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -1309,6 +1310,133 @@ type testRespRec struct {
 	header http.Header
 	code   int
 	body   strings.Builder
+}
+
+func TestWriteCodexAuthFileAtomicZeroesFinalBufferAndRejectsCorruptOrNullJSON(t *testing.T) {
+	t.Run("zeroes_written_buffer", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		authPath := filepath.Join(tmpDir, "auth.json")
+		if err := os.WriteFile(authPath, []byte(`{"auth_mode":"chatgpt","extra":"keep","tokens":{"access_token":"old"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		orig := writeAuthTempFile
+		t.Cleanup(func() { writeAuthTempFile = orig })
+		var written []byte
+		writeAuthTempFile = func(root *os.Root, name string, data []byte, perm os.FileMode) error {
+			written = data
+			return orig(root, name, data, perm)
+		}
+		if err := writeCodexAuthFileAtomic(authPath, OAuthTokens{
+			AccessToken:  "fresh-secret-access-token",
+			RefreshToken: "fresh-secret-refresh-token",
+			IDToken:      "fresh-secret-id-token",
+		}); err != nil {
+			t.Fatalf("writeCodexAuthFileAtomic: %v", err)
+		}
+		if len(written) == 0 {
+			t.Fatal("writeAuthTempFile was not called")
+		}
+		for i, b := range written {
+			if b != 0 {
+				t.Fatalf("written JSON buffer byte %d = %#x, want 0 (unwiped token bytes)", i, b)
+			}
+		}
+		raw, err := os.ReadFile(authPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"extra": "keep"`) || !strings.Contains(string(raw), "fresh-secret-access-token") {
+			t.Fatalf("auth file missing preserved or updated fields: %s", raw)
+		}
+	})
+
+	t.Run("rejects_null_and_malformed_and_oversized_json", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body []byte
+		}{
+			{"null_json", []byte("null\n")},
+			{"malformed_json", []byte("{not-json")},
+			{"oversized_file", make([]byte, maxAuthFileBytes+16)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpDir := t.TempDir()
+				authPath := filepath.Join(tmpDir, "auth.json")
+				if err := os.WriteFile(authPath, tc.body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				err := writeCodexAuthFileAtomic(authPath, OAuthTokens{AccessToken: "new-tok"})
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+				got, rerr := os.ReadFile(authPath)
+				if rerr != nil {
+					t.Fatal(rerr)
+				}
+				if string(got) != string(tc.body) {
+					t.Fatalf("auth file was overwritten despite error on %s", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestRefreshOAuthRouteHonoursCancelWhileWaitingForGate(t *testing.T) {
+	eng, err := NewEngine(Config{Session: "s/oauth-gate", Agent: "codex"})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	st := NewSecretStore()
+	t.Cleanup(st.Close)
+	if err := st.Arm([]BoundCredential{{
+		Route:  "chatgpt",
+		Name:   "CODEX_AUTH_JSON",
+		Header: "Authorization",
+		Format: "Bearer {value}",
+		Value:  api.Secret("old-tok"),
+		OAuth: &OAuthConfig{
+			Format:       AuthFormatCodexChatGPT,
+			TokenURL:     "https://auth.openai.com/oauth/token",
+			ClientID:     "client-1",
+			RefreshToken: api.Secret("rt-1"),
+		},
+	}}); err != nil {
+		t.Fatalf("Arm: %v", err)
+	}
+	gw, err := NewGateway(GatewayOptions{
+		Engine:  eng,
+		Dialer:  NewSafeDialer(nil, eng),
+		Secrets: st,
+		Routes:  DefaultGatewayRoutes("codex"),
+	})
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+	t.Cleanup(gw.Close)
+	route := gw.routes["chatgpt"]
+
+	// Hold the per-route refresh gate to simulate an in-flight refresh.
+	release, armed, err := st.acquireRefreshGate(context.Background(), "chatgpt")
+	if err != nil || !armed {
+		t.Fatalf("acquireRefreshGate: armed=%v err=%v", armed, err)
+	}
+	defer release()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := gw.refreshOAuthRoute(canceledCtx, route, "old-tok", "unauthorized"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled ctx err = %v, want context.Canceled", err)
+	}
+
+	deadlineCtx, cancelDL := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancelDL()
+	start := time.Now()
+	if _, err := gw.refreshOAuthRoute(deadlineCtx, route, "old-tok", "unauthorized"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline ctx err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("refreshOAuthRoute blocked %v past 40ms deadline", elapsed)
+	}
 }
 
 func newTestResponseRecorder() *testRespRec {
