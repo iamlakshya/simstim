@@ -352,10 +352,6 @@ func formatHostPortTarget(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-func formatHostPort(host string, port int) string {
-	return formatHostPortTarget(host, port)
-}
-
 type lockRuleKey struct {
 	kind   grant.NetRuleKind
 	host   string

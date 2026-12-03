@@ -180,7 +180,7 @@ func CanonicalizeRequest(req *http.Request, expectedHost string, expectedPort in
 		return CanonRequest{}, err
 	}
 
-	canonHost := formatHostPort(expectedHost, expectedPort)
+	canonHost := formatHostPortTarget(expectedHost, expectedPort)
 	if expectedScheme == "http" {
 		if expectedPort != 80 {
 			canonHost = net.JoinHostPort(expectedHost, strconv.Itoa(expectedPort))

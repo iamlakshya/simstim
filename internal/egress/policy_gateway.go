@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
@@ -221,7 +222,7 @@ func (e *Engine) DenyHint(host string, port int) string {
 	target := formatHostPortTarget(host, port)
 	sess := e.Session()
 	if sess == "" {
-		return fmt.Sprintf("%s: %s is not allowed. Try: %s policy allow %s", brand.Name, target, brand.Name, shellQuote(target))
+		return fmt.Sprintf("%s: %s is not allowed. Try: %s policy allow %s", brand.Name, target, brand.Name, api.ShellQuote(target))
 	}
-	return fmt.Sprintf("%s: %s is not allowed in %s. Try: %s policy allow %s --in %s", brand.Name, target, sess, brand.Name, shellQuote(target), shellQuote(sess))
+	return fmt.Sprintf("%s: %s is not allowed in %s. Try: %s policy allow %s --in %s", brand.Name, target, sess, brand.Name, api.ShellQuote(target), api.ShellQuote(sess))
 }

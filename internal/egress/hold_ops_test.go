@@ -349,7 +349,7 @@ func TestHoldAllowOnceTargetMidLoopErrorDoesNotStrandWaiters(t *testing.T) {
 		Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s", AskOpen: "5m"},
 		Lock:    LockConfig{Deny: []string{"b.example.com"}},
 	}
-	lockedSnap, err := compileSnapshot(lockedCfg, nil)
+	lockedSnap, err := compileSnapshot(lockedCfg)
 	if err != nil {
 		t.Fatalf("compileSnapshot: %v", err)
 	}

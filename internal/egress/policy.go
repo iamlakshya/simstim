@@ -213,7 +213,7 @@ func (e *Engine) now() time.Time {
 
 // NewEngine compiles cfg into a policy Engine.
 func NewEngine(cfg Config) (*Engine, error) {
-	s, err := compileSnapshot(cfg, nil)
+	s, err := compileSnapshot(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +227,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	return e, nil
 }
 
-func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
+func compileSnapshot(cfg Config) (*policySnapshot, error) {
 	preset := cfg.Sandbox.Preset
 	if preset == "" {
 		preset = PresetOpen
@@ -334,7 +334,6 @@ func compileSnapshot(cfg Config, grants []rule) (*policySnapshot, error) {
 		locks:             locks,
 		denies:            denies,
 		allows:            allows,
-		grants:            append([]rule(nil), grants...),
 		pushGrants:        pushGrants,
 		agentRules:        agentRules,
 		presetList:        presets[preset],
@@ -357,7 +356,7 @@ func (e *Engine) Reload(cfg Config) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
-	s, err := compileSnapshot(cfg, nil)
+	s, err := compileSnapshot(cfg)
 	if err != nil {
 		return err
 	}

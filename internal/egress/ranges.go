@@ -1,6 +1,11 @@
 package egress
 
-import "github.com/iamlakshya/simstim/internal/grant"
+import (
+	"net/netip"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/grant"
+)
 
 // AddressPolicy decides whether an IP address or CIDR is safe to dial.
 // Shared with internal/grant so the egress process and policy check apply the
@@ -11,9 +16,20 @@ type AddressPolicy = grant.AddressPolicy
 // to the host itself.
 type RefusedAddrError = grant.RefusedAddrError
 
-// Constructors shared with internal/grant.
-var (
-	NewAddressPolicy           = grant.NewAddressPolicy
-	NewAddressPolicyWithHosts  = grant.NewAddressPolicyWithHosts
-	NewAddressPolicyWithReader = grant.NewAddressPolicyWithReader
-)
+// NewAddressPolicy builds an AddressPolicy containing the refused ranges plus
+// the host's own network interface addresses.
+func NewAddressPolicy(extraHostAddrs ...netip.Addr) (*AddressPolicy, error) {
+	return grant.NewAddressPolicy(extraHostAddrs...)
+}
+
+// NewAddressPolicyWithHosts builds an AddressPolicy with explicit host
+// interface addresses.
+func NewAddressPolicyWithHosts(hostAddrs []netip.Addr) (*AddressPolicy, error) {
+	return grant.NewAddressPolicyWithHosts(hostAddrs)
+}
+
+// NewAddressPolicyWithReader builds an AddressPolicy reading host interface
+// addresses from reader with the given refresh interval.
+func NewAddressPolicyWithReader(reader func() ([]netip.Addr, error), refreshInterval time.Duration) (*AddressPolicy, error) {
+	return grant.NewAddressPolicyWithReader(reader, refreshInterval)
+}

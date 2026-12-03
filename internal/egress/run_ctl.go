@@ -169,6 +169,18 @@ func handleCtlPolicyCheck(req proto.Request, srv *Server) proto.Response {
 	return proto.Response{ID: req.ID, OK: true, Result: res}
 }
 
+func finishCtlPolicyMutation(reqID uint64, srv *Server, reconcile bool) proto.Response {
+	if reconcile {
+		srv.Holds.ReconcilePolicy(true)
+	}
+	srv.resetClassifierRefusals()
+	if reconcile {
+		srv.CloseDisallowedFlows()
+	}
+	res, _ := json.Marshal(srv.Holds.Snapshot())
+	return proto.Response{ID: reqID, OK: true, Result: res}
+}
+
 func handleCtlPush(req proto.Request, srv *Server, apply func(string) error) proto.Response {
 	var a TargetArgs
 	if err := json.Unmarshal(req.Args, &a); err != nil {
@@ -180,10 +192,7 @@ func handleCtlPush(req proto.Request, srv *Server, apply func(string) error) pro
 		}
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a repository such as github.com/owner/repo"}}
 	}
-	srv.Holds.ReconcilePolicy(true)
-	srv.CloseDisallowedFlows()
-	res, _ := json.Marshal(srv.Holds.Snapshot())
-	return proto.Response{ID: req.ID, OK: true, Result: res}
+	return finishCtlPolicyMutation(req.ID, srv, true)
 }
 
 func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
@@ -192,21 +201,16 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass target"}}
 	}
 	var err error
+	reconcile := false
 	switch {
 	case a.Once:
 		err = srv.Holds.AllowOnceTarget(a.Target, a.Count)
 	case a.ExpiresAt != nil:
 		err = srv.Engine.AllowFor(a.Target, *a.ExpiresAt)
-		if err == nil {
-			srv.Holds.ReconcilePolicy(true)
-			srv.CloseDisallowedFlows()
-		}
+		reconcile = true
 	default:
 		err = srv.Engine.Allow(a.Target)
-		if err == nil {
-			srv.Holds.ReconcilePolicy(true)
-			srv.CloseDisallowedFlows()
-		}
+		reconcile = true
 	}
 	if err != nil {
 		if errors.Is(err, ErrPolicyLocked) {
@@ -214,9 +218,7 @@ func handleCtlAllow(req proto.Request, srv *Server) proto.Response {
 		}
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
 	}
-	srv.resetClassifierRefusals()
-	res, _ := json.Marshal(srv.Holds.Snapshot())
-	return proto.Response{ID: req.ID, OK: true, Result: res}
+	return finishCtlPolicyMutation(req.ID, srv, reconcile)
 }
 
 func handleCtlDeny(req proto.Request, srv *Server) proto.Response {
@@ -227,10 +229,7 @@ func handleCtlDeny(req proto.Request, srv *Server) proto.Response {
 	if err := srv.Engine.Deny(a.Target); err != nil {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_rule", Message: err.Error(), Hint: "pass a valid host, host:port or CIDR"}}
 	}
-	srv.Holds.ReconcilePolicy(true)
-	srv.CloseDisallowedFlows()
-	res, _ := json.Marshal(srv.Holds.Snapshot())
-	return proto.Response{ID: req.ID, OK: true, Result: res}
+	return finishCtlPolicyMutation(req.ID, srv, true)
 }
 
 func handleCtlRemove(req proto.Request, srv *Server) proto.Response {
@@ -248,10 +247,7 @@ func handleCtlRemove(req proto.Request, srv *Server) proto.Response {
 	if !removed {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "not_found", Message: fmt.Sprintf("no removable session rule matches %q", a.Target), Hint: "List active rules with policy ls"}}
 	}
-	srv.Holds.ReconcilePolicy(true)
-	srv.CloseDisallowedFlows()
-	res, _ := json.Marshal(srv.Holds.Snapshot())
-	return proto.Response{ID: req.ID, OK: true, Result: res}
+	return finishCtlPolicyMutation(req.ID, srv, true)
 }
 
 func handleCtlHoldAnswer(req proto.Request, srv *Server) proto.Response {
@@ -260,11 +256,14 @@ func handleCtlHoldAnswer(req proto.Request, srv *Server) proto.Response {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_args", Message: err.Error(), Hint: "pass hold_id and action"}}
 	}
 	var err error
+	resetClassifier := false
 	switch a.Action {
 	case "once":
 		err = srv.Holds.AnswerOnce(a.HoldID)
+		resetClassifier = true
 	case "session":
 		err = srv.Holds.AnswerSession(a.HoldID)
+		resetClassifier = true
 	case "deny":
 		err = srv.Holds.Refuse(a.HoldID)
 	default:
@@ -275,6 +274,9 @@ func handleCtlHoldAnswer(req proto.Request, srv *Server) proto.Response {
 			return proto.Response{ID: req.ID, Error: &proto.Error{Code: "policy_locked", Message: err.Error(), Hint: "remove any matching lock first"}}
 		}
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "not_found", Message: err.Error(), Hint: "List open held requests with policy ls"}}
+	}
+	if resetClassifier {
+		srv.resetClassifierRefusals()
 	}
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}

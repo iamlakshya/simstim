@@ -49,11 +49,8 @@ func (e *Engine) AllowsHoldForUnknown(dec Decision) bool {
 }
 
 func checkClassifierGrantAllowed(cur *policySnapshot, r rule, target string) (bool, error) {
-	if locked, pat := matchesAnyLock(cur.locks, r); locked {
-		return false, fmt.Errorf("egress: %w: %q is locked by %q. Try: remove the lock from config before allowing it", ErrPolicyLocked, target, pat)
-	}
-	if r.Kind == ruleExactHost && cur.isGatewayHost(r.Host) {
-		return false, fmt.Errorf("egress: %w: %s", ErrPolicyLocked, gatewayDirectDenyHint(r.Host))
+	if err := checkRuleAllowable(cur, target, r); err != nil {
+		return false, err
 	}
 	if denied, _ := matchesAnyLock(cur.denies, r); denied {
 		return false, nil

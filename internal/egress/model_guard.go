@@ -56,9 +56,9 @@ func (g *guardRefusal) message(session, host string) string {
 		prefix += session + " "
 	}
 	if g.grant != "" {
-		hint := fmt.Sprintf("%s policy allow %s --tools %s", brand.Name, host, g.grant)
+		hint := fmt.Sprintf("%s policy allow %s --tools %s", brand.Name, api.ShellQuote(host), api.ShellQuote(g.grant))
 		if session != "" {
-			hint += " --in " + session
+			hint += " --in " + api.ShellQuote(session)
 		}
 		return fmt.Sprintf("%smay not use %s at %s. Try: %s", prefix, g.what, host, hint)
 	}

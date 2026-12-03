@@ -9,6 +9,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -455,28 +456,19 @@ func (e *Engine) denyClassHint(host string, port int, method, canonPath, classNa
 		label = "object store is read-only (GET and HEAD only)"
 	}
 	sess := e.Session()
-	grantArg := shellQuote(method + " " + target + "/*")
+	grantArg := api.ShellQuote(method + " " + target + "/*")
 	if sess == "" {
 		return fmt.Sprintf("%s: %s %s at %s is not allowed (%s). Try: %s policy allow %s", brand.Name, method, canonPath, target, label, brand.Name, grantArg)
 	}
-	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, label, brand.Name, grantArg, shellQuote(sess))
+	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, label, brand.Name, grantArg, api.ShellQuote(sess))
 }
 
 func (e *Engine) denyMethodHint(host string, port int, method, canonPath, reason string) string {
 	target := formatHostPortTarget(host, port)
 	sess := e.Session()
-	grantArg := shellQuote(method + " " + target + canonPath)
+	grantArg := api.ShellQuote(method + " " + target + canonPath)
 	if sess == "" {
 		return fmt.Sprintf("%s: %s %s at %s is not allowed (%s). Try: %s policy allow %s", brand.Name, method, canonPath, target, reason, brand.Name, grantArg)
 	}
-	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, reason, brand.Name, grantArg, shellQuote(sess))
-}
-
-// shellQuote formats s as a single POSIX shell word without allowing command
-// substitution, globbing or word splitting.
-func shellQuote(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=@%+,") == "" {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return fmt.Sprintf("%s: %s %s at %s is not allowed in %s (%s). Try: %s policy allow %s --in %s", brand.Name, method, canonPath, target, sess, reason, brand.Name, grantArg, api.ShellQuote(sess))
 }

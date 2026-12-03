@@ -421,10 +421,6 @@ func serveCtlLoop(r *bufio.Reader, w *proto.Writer, srv *Server, id string) {
 		if err := json.Unmarshal(frame.Payload, &req); err != nil {
 			continue
 		}
-		_ = w.WriteJSON(proto.TResponse, handleCtlRequest(req, srv, id))
+		_ = w.WriteJSON(proto.TResponse, dispatchCtlRequest(req, srv, id))
 	}
-}
-
-func handleCtlRequest(req proto.Request, srv *Server, id string) proto.Response {
-	return dispatchCtlRequest(req, srv, id)
 }
