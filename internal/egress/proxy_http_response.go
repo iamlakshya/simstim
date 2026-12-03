@@ -138,7 +138,7 @@ func (s *Server) handleNilHTTPResponse(meta httpAuditMeta, ctx *goproxy.ProxyCtx
 }
 
 func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, ctx *goproxy.ProxyCtx) (int, *http.Response) {
-	if !meta.boundHost || s.Mint == nil || resp.Body == nil || resp.Body == http.NoBody {
+	if resp.StatusCode == http.StatusSwitchingProtocols || isEventStreamResponse(resp) || !meta.boundHost || s.Mint == nil || resp.Body == nil || resp.Body == http.NoBody {
 		return 0, nil
 	}
 	data, derr := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
