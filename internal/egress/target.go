@@ -1,6 +1,11 @@
 package egress
 
-import "github.com/iamlakshya/simstim/internal/grant"
+import (
+	"fmt"
+	"net"
+
+	"github.com/iamlakshya/simstim/internal/grant"
+)
 
 const (
 	ruleExactHost = grant.NetRuleExactHost
@@ -57,13 +62,6 @@ func matchesAnyLock(locks []rule, candidate rule) (bool, string) {
 	return grant.MatchesAnyNetLock(locks, candidate)
 }
 
-// ValidateRule checks whether raw is a valid allow (isDeny == false) or deny
-// (isDeny == true) network rule under the egress policy engine's target rules.
-func ValidateRule(raw string, isDeny bool) error {
-	_, err := parseRule(raw, isDeny)
-	return err
-}
-
 func parseRules(raw []string, isDeny bool) ([]rule, error) {
 	out := make([]rule, 0, len(raw))
 	for _, item := range raw {
@@ -98,4 +96,37 @@ func parsePort(s string) (int, error) {
 		return 0, err
 	}
 	return r.Port, nil
+}
+
+func parseConnectAuthority(authority string) (string, int, error) {
+	h, p, err := net.SplitHostPort(authority)
+	if err != nil {
+		return "", 0, fmt.Errorf("egress: CONNECT target %q must be host:port. Try: pass host:port", authority)
+	}
+	port, err := parsePort(p)
+	if err != nil {
+		return "", 0, err
+	}
+	norm, err := normalizeHost(h)
+	if err != nil {
+		return "", 0, err
+	}
+	return norm, port, nil
+}
+
+func parseURLHostPort(hostport, scheme string) (string, int, error) {
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		port, err := parsePort(p)
+		if err != nil {
+			return "", 0, err
+		}
+		norm, err := normalizeHost(h)
+		return norm, port, err
+	}
+	port := 80
+	if scheme == "https" {
+		port = 443
+	}
+	norm, err := normalizeHost(hostport)
+	return norm, port, err
 }

@@ -17,6 +17,47 @@ import (
 
 const maxAuditPathBytes = 256
 
+// auditReadCloser wraps a regular upstream response body, counting bytes
+// delivered to the client and invoking onDone once when the body closes.
+type auditReadCloser struct {
+	io.ReadCloser
+	down   int64
+	once   sync.Once
+	onDone func(int64)
+}
+
+func (a *auditReadCloser) Read(p []byte) (int, error) {
+	n, err := a.ReadCloser.Read(p)
+	a.down += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("egress: read upstream body: %w", err)
+	}
+	return n, err //nolint:wrapcheck // io.EOF must be returned directly for io.Copy
+}
+
+func (a *auditReadCloser) Close() error {
+	err := a.ReadCloser.Close()
+	a.once.Do(func() { a.onDone(a.down) })
+	if err != nil {
+		return fmt.Errorf("egress: close upstream body: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) emitAudit(ev AuditEvent) {
+	emitAuditEvent(s.audit, ev)
+}
+
+func auditDecision(d Decision) string {
+	if d.Action != ActionAllow {
+		return string(ActionDeny)
+	}
+	if d.Rule == "unknown:allow" {
+		return "allow-unknown"
+	}
+	return string(ActionAllow)
+}
+
 // auditReadWriteCloser wraps a 101 Switching Protocols upstream body while
 // preserving io.ReadWriteCloser so goproxy can relay WebSocket frames and
 // recording transferred bytes on close.

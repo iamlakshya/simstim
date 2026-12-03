@@ -8,7 +8,7 @@ import (
 	"net/netip"
 	"sync"
 
-	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const (
@@ -125,7 +125,7 @@ func (p *TransparentProxy) forward(ctx context.Context, client net.Conn) {
 	if err != nil || shouldRefuseTransparentDst(dst, client.LocalAddr(), p.listenPort) {
 		return
 	}
-	st, err := p.opener.OpenEgress(ctx, egress.StreamHeader{
+	st, err := p.opener.OpenEgress(ctx, api.EgressStreamHeader{
 		Via:  "transparent",
 		Host: dst.Addr().String(),
 		Port: int(dst.Port()),

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress/classify"
 	"github.com/iamlakshya/simstim/internal/link"
@@ -33,11 +34,7 @@ func EgressOpener() map[link.Kind]link.Side {
 }
 
 // StreamHeader is the JSON header carried on each KindEgress link stream.
-type StreamHeader struct {
-	Via  string `json:"via,omitempty"`  // "explicit" (default) or "transparent"
-	Host string `json:"host,omitempty"` // transparent mode destination host or synthetic IP
-	Port int    `json:"port,omitempty"` // transparent mode destination port
-}
+type StreamHeader = api.EgressStreamHeader
 
 // StartArgs is sent by the supervisor on the ctl stream as the "init" request
 // before any network flow is dispatched.

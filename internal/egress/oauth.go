@@ -17,7 +17,7 @@ import (
 
 const (
 	// AuthFormatCodexChatGPT identifies Codex's ChatGPT OAuth bundle (~/.codex/auth.json).
-	AuthFormatCodexChatGPT = "codex-chatgpt"
+	AuthFormatCodexChatGPT = api.AuthFormatCodexChatGPT
 
 	// oauthRefreshSkew refreshes an OAuth access token when it is within 5
 	// minutes of its JWT exp claim.

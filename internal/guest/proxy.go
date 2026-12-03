@@ -8,7 +8,7 @@ import (
 	"net"
 	"sync"
 
-	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
@@ -19,7 +19,7 @@ const (
 
 // StreamOpener opens an egress link stream to the host's egress process.
 type StreamOpener interface {
-	OpenEgress(ctx context.Context, hdr egress.StreamHeader) (*link.Stream, error)
+	OpenEgress(ctx context.Context, hdr api.EgressStreamHeader) (*link.Stream, error)
 }
 
 // Proxy listens on loopback TCP socket(s) inside the sandbox's network
@@ -180,7 +180,7 @@ func spliceLinkStream(ctx context.Context, conn net.Conn, st *link.Stream, rstOn
 
 func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 	defer func() { _ = client.Close() }()
-	st, err := p.opener.OpenEgress(ctx, egress.StreamHeader{Via: "explicit"})
+	st, err := p.opener.OpenEgress(ctx, api.EgressStreamHeader{Via: "explicit"})
 	if err != nil {
 		return
 	}

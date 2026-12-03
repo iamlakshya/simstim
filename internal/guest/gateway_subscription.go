@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
@@ -25,7 +24,7 @@ func SubscriptionGatewayURLs(proxyURL string, sub *agents.SubscriptionGateway) (
 	if sub == nil || sub.Route == "" {
 		return "", ""
 	}
-	origin := strings.TrimRight(proxyURL, "/") + egress.GatewayPathPrefix + strings.Trim(sub.Route, "/")
+	origin := strings.TrimRight(proxyURL, "/") + api.GatewayPathPrefix + strings.Trim(sub.Route, "/")
 	baseURL = origin
 	if sub.BaseURLPath != "" {
 		baseURL += "/" + strings.TrimLeft(sub.BaseURLPath, "/")
@@ -126,7 +125,7 @@ func writeSubscriptionGatewayConfig(
 	if err != nil {
 		return "", "", err
 	}
-	if sub.AuthFormat == egress.AuthFormatCodexChatGPT && sub.AuthFile != "" {
+	if sub.AuthFormat == api.AuthFormatCodexChatGPT && sub.AuthFile != "" {
 		authTarget, err := resolveAgentConfigTarget(homeDir, env, sub.ConfigEnv, sub.AuthFile)
 		if err != nil {
 			return configPath, "", err

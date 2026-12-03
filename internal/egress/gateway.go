@@ -14,12 +14,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // GatewayPathPrefix is the URL prefix served by the egress model gateway on
 // the sandbox's plain-HTTP proxy endpoint (e.g. http://127.0.0.1:3128/gw/anthropic).
-const GatewayPathPrefix = "/gw/"
+const GatewayPathPrefix = api.GatewayPathPrefix
 
 // GatewayOptions configures a model Gateway backed by httputil.ReverseProxy.
 type GatewayOptions struct {

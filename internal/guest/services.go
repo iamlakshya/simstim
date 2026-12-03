@@ -5,13 +5,13 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
 // OpenEgress implements StreamOpener for guest.Proxy by opening a KindEgress
 // stream over the guest-to-supervisor link.
-func (r *runner) OpenEgress(ctx context.Context, hdr egress.StreamHeader) (*link.Stream, error) {
+func (r *runner) OpenEgress(ctx context.Context, hdr api.EgressStreamHeader) (*link.Stream, error) {
 	sess := r.currentSess()
 	if sess == nil {
 		return nil, errors.New("guest: supervisor link is not connected")

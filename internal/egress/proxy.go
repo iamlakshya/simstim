@@ -459,3 +459,10 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 
 	s.runSpliceTunnel(ctx, clientConn, addrs, host, port, http.MethodConnect, dec, nil, true)
 }
+
+func (s *Server) denyBody(host string, port int, dec Decision) string {
+	if dec.Why != "" && (dec.Rule == "range" || (len(dec.Rule) >= len("gateway:") && dec.Rule[:len("gateway:")] == "gateway:")) {
+		return dec.Why
+	}
+	return s.Engine.DenyHint(host, port)
+}

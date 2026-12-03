@@ -342,3 +342,33 @@ func (s *Server) checkHTTPClassifierPath(r *http.Request, host string, port int,
 	}
 	return nil
 }
+
+type noopLogger struct{}
+
+func (noopLogger) Printf(string, ...any) {}
+
+func errHTTPStatus(err error) (int, string) {
+	var refused *RefusedAddrError
+	if errors.As(err, &refused) {
+		return http.StatusForbidden, string(ActionDeny)
+	}
+	return http.StatusBadGateway, "error"
+}
+
+func textResponse(req *http.Request, status int, body string) *http.Response {
+	protoMajor, protoMinor := 1, 1
+	if req != nil && req.ProtoMajor > 0 {
+		protoMajor, protoMinor = req.ProtoMajor, req.ProtoMinor
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Status:        strconv.Itoa(status) + " " + http.StatusText(status),
+		Proto:         fmt.Sprintf("HTTP/%d.%d", protoMajor, protoMinor),
+		ProtoMajor:    protoMajor,
+		ProtoMinor:    protoMinor,
+		Header:        http.Header{"Content-Type": []string{"text/plain; charset=utf-8"}},
+		Body:          io.NopCloser(bytes.NewBufferString(body)),
+		ContentLength: int64(len(body)),
+		Request:       req,
+	}
+}

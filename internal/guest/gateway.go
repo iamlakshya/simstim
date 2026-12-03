@@ -5,8 +5,8 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/egress"
 )
 
 // GatewayBaseURL returns the plain-HTTP model gateway base URL that an agent
@@ -16,7 +16,7 @@ func GatewayBaseURL(proxyURL string, gw *agents.ModelGateway) string {
 	if gw == nil || gw.Route == "" {
 		return ""
 	}
-	base := strings.TrimRight(proxyURL, "/") + egress.GatewayPathPrefix + strings.Trim(gw.Route, "/")
+	base := strings.TrimRight(proxyURL, "/") + api.GatewayPathPrefix + strings.Trim(gw.Route, "/")
 	if gw.BaseURLPath != "" {
 		base += "/" + strings.TrimLeft(gw.BaseURLPath, "/")
 	}
