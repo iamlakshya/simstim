@@ -202,6 +202,11 @@ func TestKeepSavedLocksAgainstPruneAndRollsBackOnWriteFailure(t *testing.T) {
 	}
 }
 
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
 func TestFetchSignaturesPropagatesReferrers500(t *testing.T) {
 	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

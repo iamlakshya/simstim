@@ -151,6 +151,23 @@ func (sc *SecretScanner) Empty() bool {
 	return sc == nil || (len(sc.needles) == 0 && len(sc.unscannable) == 0)
 }
 
+// ScanBytes scans an in-memory metadata or content slice (such as a path,
+// symlink target or preserved xattr value) for configured secrets, sentinels
+// and decoys. Pass an empty filePath when scanning the entry path itself so
+// the error message never echoes a secret embedded in the filename.
+func (sc *SecretScanner) ScanBytes(filePath string, data []byte) error {
+	if err := sc.Validate(); err != nil {
+		return err
+	}
+	if sc.Empty() || len(data) == 0 {
+		return nil
+	}
+	if matched := sc.matchSlice(data); matched != "" {
+		return imageSecretError(filePath, matched)
+	}
+	return nil
+}
+
 // Clear wipes every secret needle held in memory.
 func (sc *SecretScanner) Clear() {
 	if sc == nil {
@@ -257,6 +274,13 @@ func (sc *SecretScanner) matchSlice(data []byte) string {
 
 func imageSecretError(filePath, secretName string) *Error {
 	p := strings.TrimSpace(filePath)
+	if p == "" {
+		return &Error{
+			Code:    CodeSecret,
+			Message: fmt.Sprintf("a path in the saved image holds the value of %s, so image save stopped and kept nothing", secretName),
+			Hint:    "Remove it from the session, then save again.",
+		}
+	}
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}

@@ -49,10 +49,12 @@ func VerifyImageSignature(
 			platDigest = platforms[arch]
 		}
 		if platDigest == "" {
-			if isIdx, resolvedPlats, rerr := ResolveDigestPlatforms(ctx, refStr, digest, opts); rerr == nil && isIdx {
-				platDigest = resolvedPlats[arch]
-			} else if rerr != nil && isContextErr(rerr) {
+			isIdx, resolvedPlats, rerr := ResolveDigestPlatforms(ctx, refStr, digest, opts)
+			if rerr != nil {
 				return LockSignature{}, rerr
+			}
+			if isIdx {
+				platDigest = resolvedPlats[arch]
 			}
 		}
 	}

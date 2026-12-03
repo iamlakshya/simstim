@@ -114,7 +114,10 @@ func fetchReferrerBundles(repo name.Repository, digest, hexDigest string, ro []r
 	if err != nil || im == nil || len(im.Manifests) == 0 {
 		return nil, err
 	}
-	var out []RegistrySignature
+	var (
+		out      []RegistrySignature
+		firstErr error
+	)
 	inspected := 0
 	for _, desc := range im.Manifests {
 		if inspected >= maxReferrerManifests {
@@ -129,11 +132,17 @@ func fetchReferrerBundles(repo name.Repository, digest, hexDigest string, ro []r
 			if isContextErr(berr) {
 				return nil, fmt.Errorf("fetch referrer bundle: %w", berr)
 			}
+			if firstErr == nil {
+				firstErr = berr
+			}
 			continue
 		}
 		if ok {
 			out = append(out, RegistrySignature{BundleJSON: raw})
 		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, fmt.Errorf("fetch referrer bundle: %w", firstErr)
 	}
 	return out, nil
 }
@@ -234,7 +243,10 @@ func fetchLegacySignatures(repo name.Repository, hexDigest string, ro []remote.O
 	if err != nil {
 		return nil, fmt.Errorf("read legacy signature layers: %w", err)
 	}
-	var out []RegistrySignature
+	var (
+		out      []RegistrySignature
+		firstErr error
+	)
 	inspected := 0
 	for i, desc := range manifest.Layers {
 		if inspected >= maxLegacySigLayers || i >= len(layers) {
@@ -249,6 +261,9 @@ func fetchLegacySignatures(repo name.Repository, hexDigest string, ro []remote.O
 			if isContextErr(rerr) {
 				return nil, rerr
 			}
+			if firstErr == nil {
+				firstErr = rerr
+			}
 			continue
 		}
 		out = append(out, RegistrySignature{
@@ -262,6 +277,9 @@ func fetchLegacySignatures(repo name.Repository, hexDigest string, ro []remote.O
 				RFC3161TimestampJSON: desc.Annotations[cosignAnnotationTimestamp],
 			},
 		})
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, fmt.Errorf("fetch legacy signature layer: %w", firstErr)
 	}
 	return out, nil
 }

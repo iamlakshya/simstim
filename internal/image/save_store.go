@@ -31,13 +31,20 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 		return api.ImageRecord{}, SaveMeta{}, savedNotFoundError(saveID)
 	}
 	// Acquire the per-saveID incoming lock before reading or promoting so
-	// pruneIncoming cannot race with KeepSaved.
+	// pruneIncoming cannot race with KeepSaved. Remove the lock file only
+	// after unlockInc closes the descriptor (required on Windows).
 	incLockPath := s.incomingLockPath(saveID)
 	unlockInc, err := lockFile(incLockPath, true)
 	if err != nil {
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
-	defer unlockInc()
+	removeIncLock := false
+	defer func() {
+		unlockInc()
+		if removeIncLock {
+			_ = os.Remove(incLockPath)
+		}
+	}()
 
 	meta, hexDigest, gotRoot, gotBlocks, gotSize, err := readAndVerifyStagedSave(stageDir, saveID)
 	if err != nil {
@@ -58,7 +65,7 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
 	_ = RemoveTree(stageDir)
-	_ = os.Remove(incLockPath)
+	removeIncLock = true
 	return rec, meta, nil
 }
 
@@ -125,23 +132,22 @@ func (s *Store) promoteStagedSaveLocked(
 	dstRF := s.RootfsPath(hexDigest)
 	rfRecPath := s.rootfsRecordPath(hexDigest)
 
-	hadImg := pathExists(dstImg)
-	hadRF := pathExists(dstRF)
-	hadRFRec := pathExists(rfRecPath)
+	hasValidImg := existingSavedImageValid(dstImg, hexDigest, gotRoot)
+	hasValidRF := s.existingSavedRootfsValid(hexDigest, gotRoot)
 	var movedRF, wroteRFRec, movedImg, committed bool
 	defer func() {
 		if committed {
 			return
 		}
-		if movedImg && !hadImg {
+		if movedImg {
 			if os.Rename(dstImg, stagedImg) != nil {
 				_ = os.Remove(dstImg)
 			}
 		}
-		if wroteRFRec && !hadRFRec {
+		if wroteRFRec {
 			_ = os.Remove(rfRecPath)
 		}
-		if movedRF && !hadRF {
+		if movedRF {
 			//nolint:gosec // G302: restore write bit to move directory back during rollback
 			_ = os.Chmod(dstRF, 0o755)
 			if os.Rename(dstRF, stagedRF) != nil {
@@ -151,32 +157,17 @@ func (s *Store) promoteStagedSaveLocked(
 	}()
 
 	now := s.now()
-	if meta.HasRootfs {
-		if _, serr := os.Lstat(stagedRF); serr == nil {
-			//nolint:gosec // G302: temporarily restore dir write bit for cross-parent rename before re-sealing read-only
-			_ = os.Chmod(stagedRF, 0o755)
-			if err := installRootfsDir(stagedRF, dstRF); err != nil {
-				return api.ImageRecord{}, err
-			}
-			movedRF = true
-			rfRec := RootfsRecord{
-				PlatformDigest: meta.Digest,
-				RootHash:       gotRoot,
-				TarSHA256:      meta.TarSHA256,
-				Entries:        meta.RootfsEntries,
-				Bytes:          meta.RootfsBytes,
-				ExtractedAt:    now,
-			}
-			if err := s.writeRootfsRecord(hexDigest, rfRec); err != nil {
-				return api.ImageRecord{}, err
-			}
-			wroteRFRec = true
+	var err error
+	movedRF, wroteRFRec, err = s.installStagedRootfs(stagedRF, dstRF, hexDigest, meta, gotRoot, now, hasValidRF)
+	if err != nil {
+		return api.ImageRecord{}, err
+	}
+	if !hasValidImg {
+		if err := os.Rename(stagedImg, dstImg); err != nil {
+			return api.ImageRecord{}, fmt.Errorf("install saved rootfs.img: %w", err)
 		}
+		movedImg = true
 	}
-	if err := os.Rename(stagedImg, dstImg); err != nil {
-		return api.ImageRecord{}, fmt.Errorf("install saved rootfs.img: %w", err)
-	}
-	movedImg = true
 	rec := api.ImageRecord{
 		Ref:            meta.Ref,
 		Digest:         meta.Digest,
@@ -196,9 +187,78 @@ func (s *Store) promoteStagedSaveLocked(
 	return rec, nil
 }
 
-func pathExists(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
+func (s *Store) installStagedRootfs(
+	stagedRF, dstRF, hexDigest string,
+	meta SaveMeta,
+	gotRoot string,
+	now time.Time,
+	hasValidRF bool,
+) (movedRF, wroteRFRec bool, err error) {
+	if !meta.HasRootfs {
+		return false, false, nil
+	}
+	fi, serr := os.Lstat(stagedRF)
+	if serr != nil {
+		if errors.Is(serr, os.ErrNotExist) {
+			if hasValidRF {
+				return false, false, nil
+			}
+			return false, false, fmt.Errorf("staged rootfs tree is missing for saved image %s: %w", meta.SaveID, serr)
+		}
+		return false, false, fmt.Errorf("stat staged rootfs: %w", serr)
+	}
+	if !fi.IsDir() {
+		return false, false, errors.New("staged rootfs is not a directory")
+	}
+	if hasValidRF {
+		return false, false, nil
+	}
+	//nolint:gosec // G302: temporarily restore dir write bit for cross-parent rename before re-sealing read-only
+	_ = os.Chmod(stagedRF, 0o755)
+	if err := installRootfsDir(stagedRF, dstRF); err != nil {
+		return false, false, err
+	}
+	rfRec := RootfsRecord{
+		PlatformDigest: meta.Digest,
+		RootHash:       gotRoot,
+		TarSHA256:      meta.TarSHA256,
+		Entries:        meta.RootfsEntries,
+		Bytes:          meta.RootfsBytes,
+		ExtractedAt:    now,
+	}
+	if err := s.writeRootfsRecord(hexDigest, rfRec); err != nil {
+		return true, false, err
+	}
+	return true, true, nil
+}
+
+func existingSavedImageValid(dstImg, hexDigest, wantRoot string) bool {
+	fi, err := os.Lstat(dstImg)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(dstImg)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	gotRoot, _, _, ierr := InspectExt4Verity(f)
+	if ierr != nil {
+		return false
+	}
+	if wantRoot != "" && !strings.EqualFold(gotRoot, wantRoot) {
+		return false
+	}
+	gotSHA, herr := hashFileSHA256(f)
+	return herr == nil && gotSHA == hexDigest
+}
+
+func (s *Store) existingSavedRootfsValid(hexDigest, wantRoot string) bool {
+	rfRec, ok := s.HasRootfs(hexDigest)
+	if !ok {
+		return false
+	}
+	return wantRoot == "" || strings.EqualFold(rfRec.RootHash, wantRoot)
 }
 
 // DropSaved deletes a staged image save under images/incoming/<saveID>.
@@ -215,9 +275,11 @@ func (s *Store) DropSaved(saveID string) error {
 	if err != nil {
 		return err
 	}
-	defer unlockInc()
 	rerr := RemoveTree(stageDir)
-	_ = os.Remove(incLockPath)
+	unlockInc()
+	if rerr == nil {
+		_ = os.Remove(incLockPath)
+	}
 	return rerr
 }
 
@@ -272,6 +334,7 @@ func (s *Store) pruneIncoming(now time.Time) {
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".") {
+			s.pruneOrphanIncomingLock(incDir, name, now)
 			continue
 		}
 		lockPath := s.incomingLockPath(name)
@@ -281,10 +344,41 @@ func (s *Store) pruneIncoming(now time.Time) {
 		}
 		p := filepath.Join(incDir, name)
 		fi, serr := os.Stat(p)
+		removeLock := false
 		if serr == nil && now.Sub(fi.ModTime()) >= pruneKeepArrived {
-			_ = RemoveTree(p)
-			_ = os.Remove(lockPath)
+			if RemoveTree(p) == nil {
+				removeLock = true
+			}
 		}
 		unlock()
+		if removeLock {
+			_ = os.Remove(lockPath)
+		}
+	}
+}
+
+func (s *Store) pruneOrphanIncomingLock(incDir, name string, now time.Time) {
+	saveID, ok := strings.CutPrefix(name, ".")
+	if !ok {
+		return
+	}
+	saveID, ok = strings.CutSuffix(saveID, ".lock")
+	if !ok || !isValidSaveID(saveID) {
+		return
+	}
+	lockPath := filepath.Join(incDir, name)
+	lfi, err := os.Lstat(lockPath)
+	if err != nil || !lfi.Mode().IsRegular() || now.Sub(lfi.ModTime()) < pruneKeepArrived {
+		return
+	}
+	unlock, lerr := lockFileWithWait(context.Background(), lockPath, 10*time.Millisecond, true)
+	if lerr != nil {
+		return
+	}
+	_, dirErr := os.Stat(filepath.Join(incDir, saveID))
+	removeLock := errors.Is(dirErr, os.ErrNotExist)
+	unlock()
+	if removeLock {
+		_ = os.Remove(lockPath)
 	}
 }

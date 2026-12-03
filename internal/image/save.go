@@ -317,6 +317,9 @@ func (f *saveTarFilter) emitEntry(hdr *tar.Header, cleanName string, tr *tar.Rea
 		return err
 	}
 	absPath := "/" + cleanName
+	if err := f.scanHeaderMetadata(absPath, outHdr); err != nil {
+		return err
+	}
 	if outHdr.Mode&(0o4000|0o2000) != 0 {
 		f.setuid[absPath] = true
 	}
@@ -330,6 +333,34 @@ func (f *saveTarFilter) emitEntry(hdr *tar.Header, cleanName string, tr *tar.Rea
 	}
 	if outHdr.Typeflag != tar.TypeDir {
 		f.seenTargets[cleanName] = true
+	}
+	return nil
+}
+
+func (f *saveTarFilter) scanHeaderMetadata(absPath string, hdr *tar.Header) error {
+	if err := f.scanner.ScanBytes("", []byte(absPath)); err != nil {
+		return err
+	}
+	if hdr.Linkname != "" {
+		if err := f.scanner.ScanBytes(absPath, []byte(hdr.Linkname)); err != nil {
+			return err
+		}
+	}
+	if len(hdr.PAXRecords) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(hdr.PAXRecords))
+	for k := range hdr.PAXRecords {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := f.scanner.ScanBytes(absPath, []byte(k)); err != nil {
+			return err
+		}
+		if err := f.scanner.ScanBytes(absPath, []byte(hdr.PAXRecords[k])); err != nil {
+			return err
+		}
 	}
 	return nil
 }
