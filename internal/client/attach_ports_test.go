@@ -74,7 +74,7 @@ func TestAttachPortForwarderBusyPortFallbackAndNotices(t *testing.T) {
 		mu.Lock()
 		notices = append(notices, FormatPortForwardNotice(pair, busy))
 		mu.Unlock()
-	})
+	}, nil, nil)
 
 	waitUntil(t, 5*time.Second, "ports 3000 and 8080 forwarded", func() bool {
 		mu.Lock()
@@ -271,7 +271,7 @@ func TestAttachPortForwarderFailedStartBacksOffWithoutNoticeSpam(t *testing.T) {
 		mu.Lock()
 		notices++
 		mu.Unlock()
-	})
+	}, nil, nil)
 	waitUntil(t, 2*time.Second, "initial forward attempt", func() bool {
 		mu.Lock()
 		defer mu.Unlock()

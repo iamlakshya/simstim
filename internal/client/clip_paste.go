@@ -37,72 +37,92 @@ const maxClipboardText = 1 << 20
 // selection's, so a test never touches the user's clipboard. A missing
 // file is a read that failed.
 func clipboardTexts(ctx context.Context) []string {
-	var texts []string
-	if p, set := lookupEnvFromContext(ctx, brand.Env("TEST_CLIPBOARD_TEXT")); set {
-		primaryPath, _ := lookupEnvFromContext(ctx, brand.Env("TEST_PRIMARY_TEXT"))
-		for _, f := range []string{p, primaryPath} {
-			if f == "" {
-				continue
-			}
-			if b, err := readBoundedRegularFile(f, maxClipboardText); err == nil {
-				texts = append(texts, string(b))
-			}
-		}
+	if texts, ok := clipboardTextsFromTestFiles(ctx); ok {
 		return texts
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	switch clipGOOS() {
 	case "darwin":
-		res := clipRunTool(ctx, maxClipboardText, []string{"pbpaste"})
-		if res.tooLarge || ctx.Err() != nil {
-			return nil
-		}
-		if res.ok {
-			return []string{string(res.out)}
-		}
-		if res.ran {
-			return nil
+		if texts, handled := clipboardTextsDarwin(ctx); handled {
+			return texts
 		}
 	case "linux":
-		boardTools := linuxClipboardTools(
-			ctx,
-			[]string{"wl-paste", "--no-newline"},
-			[]string{"xclip", "-selection", "clipboard", "-o"},
-			[]string{"xsel", "--clipboard", "--output"},
-		)
-		if t, handled, ok := toolTextBounded(ctx, boardTools...); ok {
-			texts = append(texts, t)
-		} else if !handled && ctx.Err() == nil {
-			if b, ok := readLibraryClipboard(ctx, maxClipboardText, func(rctx context.Context) ([]byte, error) {
-				return clipReadLib(rctx, clipboard.FmtText)
-			}); ok {
-				texts = append(texts, string(b))
-			}
-		}
-		primaryTools := linuxClipboardTools(
-			ctx,
-			[]string{"wl-paste", "--primary", "--no-newline"},
-			[]string{"xclip", "-selection", "primary", "-o"},
-			[]string{"xsel", "--primary", "--output"},
-		)
-		if t, handled, ok := toolTextBounded(ctx, primaryTools...); ok {
-			texts = append(texts, t)
-		} else if !handled && ctx.Err() == nil {
-			if b, ok := readLibraryClipboard(ctx, maxClipboardText, func(rctx context.Context) ([]byte, error) {
-				return clipReadLib(rctx, clipboard.FmtText, clipboard.FromPrimary())
-			}); ok {
-				texts = append(texts, string(b))
-			}
-		}
-		return texts
+		return clipboardTextsLinux(ctx)
 	}
 	if b, ok := readLibraryClipboard(ctx, maxClipboardText, func(rctx context.Context) ([]byte, error) {
 		return clipReadLib(rctx, clipboard.FmtText)
 	}); ok {
-		texts = append(texts, string(b))
+		return []string{string(b)}
+	}
+	return nil
+}
+
+func clipboardTextsFromTestFiles(ctx context.Context) ([]string, bool) {
+	p, set := lookupEnvFromContext(ctx, brand.Env("TEST_CLIPBOARD_TEXT"))
+	if !set {
+		return nil, false
+	}
+	var texts []string
+	primaryPath, _ := lookupEnvFromContext(ctx, brand.Env("TEST_PRIMARY_TEXT"))
+	for _, f := range []string{p, primaryPath} {
+		if f == "" {
+			continue
+		}
+		if b, err := readBoundedRegularFile(f, maxClipboardText); err == nil {
+			texts = append(texts, string(b))
+		}
+	}
+	return texts, true
+}
+
+func clipboardTextsDarwin(ctx context.Context) ([]string, bool) {
+	res := clipRunTool(ctx, maxClipboardText, []string{"pbpaste"})
+	if res.tooLarge || ctx.Err() != nil {
+		return nil, true
+	}
+	if res.ok {
+		return []string{string(res.out)}, true
+	}
+	return nil, res.ran
+}
+
+func clipboardTextsLinux(ctx context.Context) []string {
+	var texts []string
+	boardTools := linuxClipboardTools(
+		ctx,
+		[]string{"wl-paste", "--no-newline"},
+		[]string{"xclip", "-selection", "clipboard", "-o"},
+		[]string{"xsel", "--clipboard", "--output"},
+	)
+	if t, ok := readLinuxSelectionText(ctx, boardTools); ok {
+		texts = append(texts, t)
+	}
+	primaryTools := linuxClipboardTools(
+		ctx,
+		[]string{"wl-paste", "--primary", "--no-newline"},
+		[]string{"xclip", "-selection", "primary", "-o"},
+		[]string{"xsel", "--primary", "--output"},
+	)
+	if t, ok := readLinuxSelectionText(ctx, primaryTools, clipboard.FromPrimary()); ok {
+		texts = append(texts, t)
 	}
 	return texts
+}
+
+func readLinuxSelectionText(ctx context.Context, tools [][]string, opts ...clipboard.Option) (string, bool) {
+	if t, handled, ok := toolTextBounded(ctx, tools...); ok {
+		return t, true
+	} else if handled || ctx.Err() != nil {
+		return "", false
+	}
+	b, ok := readLibraryClipboard(ctx, maxClipboardText, func(rctx context.Context) ([]byte, error) {
+		return clipReadLib(rctx, clipboard.FmtText, opts...)
+	})
+	if !ok {
+		return "", false
+	}
+	return string(b), true
 }
 
 // toolTextBounded runs bounded clipboard tools in order. handled is true when

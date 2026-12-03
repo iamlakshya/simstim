@@ -101,7 +101,7 @@ func (a *attacher) startPortForwarding(ctx context.Context) (<-chan string, func
 		default:
 		}
 	}
-	stop := startAttachPortForwarderWithWarnings(
+	stop := startAttachPortForwarder(
 		ctx,
 		a.o.Host,
 		a.o.Session,
@@ -120,11 +120,7 @@ func (a *attacher) startPortForwarding(ctx context.Context) (<-chan string, func
 	return notices, stop
 }
 
-func startAttachPortForwarder(ctx context.Context, h Host, sessionID string, walled bool, onForward func(ForwardPair, bool)) func() {
-	return startAttachPortForwarderWithWarnings(ctx, h, sessionID, walled, onForward, nil, nil)
-}
-
-func startAttachPortForwarderWithWarnings(
+func startAttachPortForwarder(
 	ctx context.Context,
 	h Host,
 	sessionID string,

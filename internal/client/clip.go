@@ -273,41 +273,12 @@ func ClipboardImage(ctx context.Context) []byte {
 	defer cancel()
 	switch clipGOOS() {
 	case "darwin":
-		res := clipRunTool(ctx, MaxImage, darwinClipboardImageArgv())
-		if res.tooLarge || ctx.Err() != nil {
-			return nil
-		}
-		if res.ok {
-			if isValidClipboardPNG(res.out) {
-				return res.out
-			}
-			return nil
-		}
-		if res.ran {
-			return nil
+		if img, handled := clipboardImageDarwin(ctx); handled {
+			return img
 		}
 	case "linux":
-		anyRan := false
-		for _, argv := range linuxClipboardTools(
-			ctx,
-			[]string{"wl-paste", "--no-newline", "--type", "image/png"},
-			[]string{"xclip", "-selection", "clipboard", "-t", "image/png", "-o"},
-			nil,
-		) {
-			res := clipRunTool(ctx, MaxImage, argv)
-			if res.tooLarge || ctx.Err() != nil {
-				return nil
-			}
-			if res.ok {
-				if isValidClipboardPNG(res.out) {
-					return res.out
-				}
-				return nil
-			}
-			anyRan = anyRan || res.ran
-		}
-		if anyRan {
-			return nil
+		if img, handled := clipboardImageLinux(ctx); handled {
+			return img
 		}
 	}
 	b, ok := readLibraryClipboard(ctx, MaxImage, func(rctx context.Context) ([]byte, error) {
@@ -317,4 +288,41 @@ func ClipboardImage(ctx context.Context) []byte {
 		return b
 	}
 	return nil
+}
+
+func clipboardImageDarwin(ctx context.Context) ([]byte, bool) {
+	res := clipRunTool(ctx, MaxImage, darwinClipboardImageArgv())
+	if res.tooLarge || ctx.Err() != nil {
+		return nil, true
+	}
+	if res.ok {
+		if isValidClipboardPNG(res.out) {
+			return res.out, true
+		}
+		return nil, true
+	}
+	return nil, res.ran
+}
+
+func clipboardImageLinux(ctx context.Context) ([]byte, bool) {
+	anyRan := false
+	for _, argv := range linuxClipboardTools(
+		ctx,
+		[]string{"wl-paste", "--no-newline", "--type", "image/png"},
+		[]string{"xclip", "-selection", "clipboard", "-t", "image/png", "-o"},
+		nil,
+	) {
+		res := clipRunTool(ctx, MaxImage, argv)
+		if res.tooLarge || ctx.Err() != nil {
+			return nil, true
+		}
+		if res.ok {
+			if isValidClipboardPNG(res.out) {
+				return res.out, true
+			}
+			return nil, true
+		}
+		anyRan = anyRan || res.ran
+	}
+	return nil, anyRan
 }

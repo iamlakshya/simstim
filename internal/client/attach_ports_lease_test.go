@@ -127,14 +127,14 @@ func TestAttachPortForwarderLeasedConcurrentAndPolicyGrants(t *testing.T) {
 	}
 
 	h := Host{Name: "box", SSH: "dev@box"}
-	stop1 := startAttachPortForwarder(context.Background(), h, "abcd2345", true, nil)
+	stop1 := startAttachPortForwarder(context.Background(), h, "abcd2345", true, nil, nil, nil)
 	waitUntil(t, 5*time.Second, "first attach acquires leases for 3000 and 8080", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return len(leases[3000]) == 1 && len(leases[8080]) == 1
 	})
 
-	stop2 := startAttachPortForwarder(context.Background(), h, "abcd2345", true, nil)
+	stop2 := startAttachPortForwarder(context.Background(), h, "abcd2345", true, nil, nil, nil)
 	waitUntil(t, 5*time.Second, "second attach acquires distinct leases for 3000 and 8080", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -248,7 +248,7 @@ func TestAttachPortForwarderRevokeRetryFreshDialAndWarning(t *testing.T) {
 		}
 
 		forwarded := make(chan struct{}, 1)
-		stop := startAttachPortForwarderWithWarnings(context.Background(), h, "abcd2345", true,
+		stop := startAttachPortForwarder(context.Background(), h, "abcd2345", true,
 			func(ForwardPair, bool) {
 				select {
 				case forwarded <- struct{}{}:
@@ -305,7 +305,7 @@ func TestAttachPortForwarderRevokeRetryFreshDialAndWarning(t *testing.T) {
 		}
 
 		var forwardCount int
-		stop := startAttachPortForwarderWithWarnings(context.Background(), h, "abcd2345", true,
+		stop := startAttachPortForwarder(context.Background(), h, "abcd2345", true,
 			func(ForwardPair, bool) {
 				mu.Lock()
 				forwardCount++
@@ -364,7 +364,7 @@ func TestAttachPortForwarderRevokeRetryFreshDialAndWarning(t *testing.T) {
 		}
 
 		forwarded := make(chan struct{}, 1)
-		stop := startAttachPortForwarderWithWarnings(context.Background(), h, "abcd2345", true,
+		stop := startAttachPortForwarder(context.Background(), h, "abcd2345", true,
 			func(ForwardPair, bool) {
 				select {
 				case forwarded <- struct{}{}:
