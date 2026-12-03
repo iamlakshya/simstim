@@ -25,6 +25,66 @@ const (
 	contentStream = "application/connect+json"
 )
 
+type processConfig struct {
+	Cmd  string            `json:"cmd"`
+	Args []string          `json:"args,omitempty"`
+	Envs map[string]string `json:"envs,omitempty"`
+	Cwd  string            `json:"cwd,omitempty"`
+}
+
+type startRequest struct {
+	Process processConfig `json:"process"`
+	Tag     string        `json:"tag,omitempty"`
+	Stdin   bool          `json:"stdin"`
+}
+
+type selector struct {
+	Pid uint32 `json:"pid,omitempty"`
+	Tag string `json:"tag,omitempty"`
+}
+
+type processInput struct {
+	Stdin []byte `json:"stdin"`
+}
+
+type sendInputRequest struct {
+	Process selector     `json:"process"`
+	Input   processInput `json:"input"`
+}
+
+type streamInputRequest struct {
+	Start *struct {
+		Process selector `json:"process"`
+	} `json:"start,omitempty"`
+	Data *struct {
+		Input processInput `json:"input"`
+	} `json:"data,omitempty"`
+}
+
+type signalRequest struct {
+	Process selector `json:"process"`
+	Signal  string   `json:"signal"`
+}
+
+// processEvent is one message of the Start stream.
+type processEvent struct {
+	Event struct {
+		Start *struct {
+			Pid uint32 `json:"pid"`
+		} `json:"start"`
+		Data *struct {
+			Stdout []byte `json:"stdout"`
+			Stderr []byte `json:"stderr"`
+		} `json:"data"`
+		End *struct {
+			ExitCode int32  `json:"exitCode"`
+			Exited   bool   `json:"exited"`
+			Status   string `json:"status"`
+			Error    string `json:"error"`
+		} `json:"end"`
+	} `json:"event"`
+}
+
 // writeEnvelope writes one message.
 func writeEnvelope(w io.Writer, flags byte, msg []byte) error {
 	if len(msg) > math.MaxUint32 {

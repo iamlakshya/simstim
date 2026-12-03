@@ -79,25 +79,27 @@ func (e *Envd) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte,
 	tail := provider.Tail(p.stderrTail(), 3)
 	// Keep one cancellation snapshot while choosing which error to return.
 	cause := context.Cause(ctx)
+	var retErr error
 	switch {
 	case ierr == nil && werr == nil && rerr == nil:
-		return out, nil
+		retErr = nil
 	case cause != nil && ierr != nil:
 		// The CLI shows the input error's own message, so the tail goes in
 		// there before the cause wraps it.
-		return out, fmt.Errorf("%w: %w", cause, ierr.withTail(tail))
+		retErr = fmt.Errorf("%w: %w", cause, ierr.withTail(tail))
 	case cause != nil:
 		// A broken stream or a closed pipe is then the effect, not the cause.
-		return out, withTail(fmt.Errorf("%w: %w", cause, firstErr(werr, rerr)), tail)
+		retErr = withTail(fmt.Errorf("%w: %w", cause, firstErr(werr, rerr)), tail)
 	case ierr != nil:
-		return out, ierr.withTail(tail)
+		retErr = ierr.withTail(tail)
 	case errors.Is(rerr, provider.ErrOutputLimit):
-		return out, fmt.Errorf("read the command's output: %w", rerr)
+		retErr = fmt.Errorf("read the command's output: %w", rerr)
 	case werr != nil:
-		return out, withTail(werr, tail)
+		retErr = withTail(werr, tail)
 	default:
-		return out, fmt.Errorf("read the command's output: %w", rerr)
+		retErr = fmt.Errorf("read the command's output: %w", rerr)
 	}
+	return out, joinTerminationErr(retErr, p.terminationErr())
 }
 
 // withTail adds the end of the command's stderr to err, which says why it
@@ -179,8 +181,9 @@ func (p *proc) send(ctx context.Context, stdin io.Reader) {
 	// The command may have ended on its own, before envd passed on its end,
 	// and so made the input fail. Kill it, as it may also wait for the rest
 	// of its input for ever, but keep its stream: the end event then says
-	// how it ended, and the command's own end wins.
-	p.signal(ctx)
+	// how it ended, and the command's own end wins. Any SendSignal error is
+	// recorded on p.signalErr and surfaced by Run if the command does not exit.
+	_ = p.signal(ctx)
 	t := time.NewTimer(endWait)
 	select {
 	case <-p.done:

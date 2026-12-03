@@ -27,6 +27,12 @@ const EnvdPort = 49983
 // chunk is the most stdin sent in one message, as the E2B CLI sends.
 const chunk = 64 << 10
 
+// defaultStartTimeout bounds waiting for envd's Start response headers and
+// initial StartEvent PID when the caller's context has no earlier deadline.
+// Once started, long-running command streams are not bounded by this timer.
+// Tests may shorten it.
+var defaultStartTimeout = 30 * time.Second
+
 // Envd runs commands in one sandbox through envd's process service
 // (process.proto in e2b-dev/E2B, Apache-2.0). Start carries stdout as a
 // server stream; stdin goes in ordered SendInput calls, or in one
@@ -49,66 +55,6 @@ type Envd struct {
 	Host string
 	// HTTP sends the requests.
 	HTTP *http.Client
-}
-
-type processConfig struct {
-	Cmd  string            `json:"cmd"`
-	Args []string          `json:"args,omitempty"`
-	Envs map[string]string `json:"envs,omitempty"`
-	Cwd  string            `json:"cwd,omitempty"`
-}
-
-type startRequest struct {
-	Process processConfig `json:"process"`
-	Tag     string        `json:"tag,omitempty"`
-	Stdin   bool          `json:"stdin"`
-}
-
-type selector struct {
-	Pid uint32 `json:"pid,omitempty"`
-	Tag string `json:"tag,omitempty"`
-}
-
-type processInput struct {
-	Stdin []byte `json:"stdin"`
-}
-
-type sendInputRequest struct {
-	Process selector     `json:"process"`
-	Input   processInput `json:"input"`
-}
-
-type streamInputRequest struct {
-	Start *struct {
-		Process selector `json:"process"`
-	} `json:"start,omitempty"`
-	Data *struct {
-		Input processInput `json:"input"`
-	} `json:"data,omitempty"`
-}
-
-type signalRequest struct {
-	Process selector `json:"process"`
-	Signal  string   `json:"signal"`
-}
-
-// processEvent is one message of the Start stream.
-type processEvent struct {
-	Event struct {
-		Start *struct {
-			Pid uint32 `json:"pid"`
-		} `json:"start"`
-		Data *struct {
-			Stdout []byte `json:"stdout"`
-			Stderr []byte `json:"stderr"`
-		} `json:"data"`
-		End *struct {
-			ExitCode int32  `json:"exitCode"`
-			Exited   bool   `json:"exited"`
-			Status   string `json:"status"`
-			Error    string `json:"error"`
-		} `json:"end"`
-	} `json:"event"`
 }
 
 func (e *Envd) request(ctx context.Context, method string, body io.Reader, stream bool) (*http.Request, error) {
@@ -214,15 +160,42 @@ func (e *Envd) start(ctx context.Context, remote string, options startOptions) (
 	if options.stderrTail {
 		p.runStderr = ring.New(stderrTailBytes)
 	}
+	var startMu sync.Mutex
+	started := false
+	startTimedOut := false
+	startTimeout := defaultStartTimeout
+	startTimer := time.AfterFunc(startTimeout, func() {
+		startMu.Lock()
+		if !started {
+			startTimedOut = true
+			cancel()
+		}
+		startMu.Unlock()
+	})
+	stopStartTimer := func() bool {
+		startTimer.Stop()
+		startMu.Lock()
+		timedOut := startTimedOut
+		started = true
+		startMu.Unlock()
+		return timedOut
+	}
 	resp, err := e.client().Do(req)
 	if err != nil {
+		timedOut := stopStartTimer()
 		cancel()
+		var serr error
 		if sent.Load() {
-			p.signal(ctx)
+			serr = p.signal(ctx)
 		}
-		return nil, withCause(ctx, fmt.Errorf("cannot reach the sandbox %s: %w", e.SandboxID, err))
+		base := withCause(ctx, fmt.Errorf("cannot reach the sandbox %s: %w", e.SandboxID, err))
+		if timedOut && ctx.Err() == nil {
+			base = fmt.Errorf("cannot reach the sandbox %s: starting command timed out after %s: %w", e.SandboxID, startTimeout, context.DeadlineExceeded)
+		}
+		return nil, joinTerminationErr(base, serr)
 	}
 	if resp.StatusCode != http.StatusOK {
+		stopStartTimer()
 		err := responseError(resp)
 		resp.Body.Close()
 		cancel()
@@ -230,19 +203,33 @@ func (e *Envd) start(ctx context.Context, remote string, options startOptions) (
 	}
 	p.body = resp.Body
 	mayRun, err := p.readStart()
+	timedOut := stopStartTimer()
 	if err != nil {
 		cancel()
 		resp.Body.Close()
+		var serr error
 		if mayRun {
-			p.signal(ctx)
+			serr = p.signal(ctx)
 		}
-		return nil, withCause(ctx, err)
+		base := withCause(ctx, err)
+		if timedOut && ctx.Err() == nil {
+			base = fmt.Errorf("cannot reach the sandbox %s: starting command timed out after %s: %w", e.SandboxID, startTimeout, context.DeadlineExceeded)
+		}
+		return nil, joinTerminationErr(base, serr)
+	}
+	if timedOut && ctx.Err() == nil {
+		cancel()
+		resp.Body.Close()
+		serr := p.signal(ctx)
+		base := fmt.Errorf("cannot reach the sandbox %s: starting command timed out after %s: %w", e.SandboxID, startTimeout, context.DeadlineExceeded)
+		return nil, joinTerminationErr(base, serr)
 	}
 	if err := ctx.Err(); err != nil {
 		cancel()
 		resp.Body.Close()
-		p.signal(ctx)
-		return nil, withCause(ctx, fmt.Errorf("cannot reach the sandbox %s: %w", e.SandboxID, err))
+		serr := p.signal(ctx)
+		base := withCause(ctx, fmt.Errorf("cannot reach the sandbox %s: %w", e.SandboxID, err))
+		return nil, joinTerminationErr(base, serr)
 	}
 	p.stdoutR, p.stdoutW = io.Pipe()
 	if e.Stream {
@@ -310,11 +297,15 @@ type proc struct {
 	// inputErr is why the input failed, when that made send kill the
 	// command.
 	inputErr *inputError
-	done     chan struct{}
-	killed   sync.Once
-	// signaled sends the one SIGKILL request, apart from the cut of the
-	// stream, so every path that kills shares it.
-	signaled sync.Once
+	// signalErr records the last failed SendSignal error when termination has
+	// not been confirmed and no exit status has been observed.
+	signalErr error
+	done      chan struct{}
+	killed    sync.Once
+	// signalMu serialises SendSignal attempts across kill paths; once
+	// signalConfirmed is true, no duplicate SIGKILL is sent.
+	signalMu        sync.Mutex
+	signalConfirmed bool
 	// killing is set when a kill starts, before it cuts any request, so an
 	// input that fails after it failed because of the kill.
 	killing atomic.Bool
@@ -434,53 +425,13 @@ func (p *proc) Wait() error {
 		<-p.inDone
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.waitErr
-}
-
-// Kill ends the command: SIGKILL through envd, and the stream is dropped.
-func (p *proc) Kill() { p.kill(context.Background()) }
-
-// kill is Kill with ctx's values. The SIGKILL goes out even when ctx has
-// ended, which is when a command most needs it. A second kill waits for the
-// first.
-func (p *proc) kill(ctx context.Context) {
-	p.killing.Store(true)
-	p.killed.Do(func() {
-		p.unregisterAfter()
-		p.signal(ctx)
-		p.cancel()
-		if p.stdoutR != nil {
-			_ = p.stdoutR.CloseWithError(io.ErrClosedPipe)
-		}
-		if p.inDone != nil {
-			<-p.inDone
-		}
-	})
-}
-
-// signal sends SIGKILL through envd once for the command, whichever path
-// kills it: the end of ctx, a failed input, or Run itself. A call while the
-// request is out waits for its answer. It keeps the stream, which then
-// carries the command's end event.
-func (p *proc) signal(ctx context.Context) {
-	p.signaled.Do(func() { p.sendSignal(ctx) })
-}
-
-// sendSignal asks envd for the SIGKILL, unless the command's exit status is
-// known. It uses the process ID once StartEvent has given one, and the
-// request's tag before then. Only signal calls it.
-func (p *proc) sendSignal(ctx context.Context) {
-	if p.exited() {
-		return
+	err := p.waitErr
+	var serr error
+	if p.exit == nil {
+		serr = p.signalErr
 	}
-	sel := selector{Pid: p.pid}
-	if sel.Pid == 0 {
-		sel = selector{Tag: p.tag}
-	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	_ = p.e.unary(sctx, "SendSignal", signalRequest{Process: sel, Signal: "SIGNAL_SIGKILL"})
+	p.mu.Unlock()
+	return joinTerminationErr(err, serr)
 }
 
 func randomHex(n int) string {
