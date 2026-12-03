@@ -104,9 +104,9 @@ func peekReceivePackHeader(body io.ReadCloser, header http.Header) ([]byte, io.R
 		defer func() { _ = closer.Close() }()
 	}
 
-	headerBytes, perr := readReceivePackHeaderPrefix(src)
-	if perr != nil {
-		return nil, nil, perr
+	headerBytes, tooLarge := readReceivePackHeaderPrefix(src)
+	if tooLarge {
+		return nil, nil, fmt.Errorf("%w: receive-pack command header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, maxReceivePackHeaderBytes)
 	}
 	if limitedRaw.N == 0 {
 		return nil, nil, fmt.Errorf("%w: compressed receive-pack header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, rawCap)
@@ -118,7 +118,7 @@ func peekReceivePackHeader(body io.ReadCloser, header http.Header) ([]byte, io.R
 	return headerBytes, replay, nil
 }
 
-func readReceivePackHeaderPrefix(src io.Reader) ([]byte, error) {
+func readReceivePackHeaderPrefix(src io.Reader) (prefix []byte, tooLarge bool) {
 	var (
 		out    bytes.Buffer
 		lenBuf [4]byte
@@ -129,18 +129,18 @@ func readReceivePackHeaderPrefix(src io.Reader) ([]byte, error) {
 			out.Write(lenBuf[:n])
 		}
 		if err != nil {
-			return out.Bytes(), nil
+			break
 		}
 		if out.Len() > maxReceivePackHeaderBytes {
-			return nil, fmt.Errorf("%w: receive-pack command header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, maxReceivePackHeaderBytes)
+			return nil, true
 		}
 		pktLen, perr := parsePktLineLen(lenBuf[:])
 		if perr != nil || pktLen == 0 || pktLen <= 4 || pktLen > maxReceivePackPktLen {
-			return out.Bytes(), nil
+			break
 		}
 		payloadLen := pktLen - 4
 		if out.Len()+payloadLen > maxReceivePackHeaderBytes {
-			return nil, fmt.Errorf("%w: receive-pack command header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, maxReceivePackHeaderBytes)
+			return nil, true
 		}
 		payload := make([]byte, payloadLen)
 		pn, rerr := io.ReadFull(src, payload)
@@ -148,9 +148,10 @@ func readReceivePackHeaderPrefix(src io.Reader) ([]byte, error) {
 			out.Write(payload[:pn])
 		}
 		if rerr != nil {
-			return out.Bytes(), nil
+			break
 		}
 	}
+	return out.Bytes(), false
 }
 
 // ExtractGitInfoRefsRepo checks whether canonPath targets a Git smart-HTTP

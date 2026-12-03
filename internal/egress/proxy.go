@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -303,7 +304,7 @@ func (t *httpUpgradeTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	conn, brw, err := hj.Hijack()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("egress: hijack response writer: %w", err)
 	}
 	t.mu.Lock()
 	t.hijackedConn = conn

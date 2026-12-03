@@ -70,27 +70,7 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		return resp
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		if rw, ok := resp.Body.(io.ReadWriteCloser); ok {
-			auditRW := &auditReadWriteCloser{
-				ReadWriteCloser: rw,
-				onDone: func(up, down int64) {
-					if meta.unregFlow != nil {
-						meta.unregFlow()
-					}
-					s.emitAudit(AuditEvent{
-						Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
-						Method: meta.method, Path: meta.path, Status: resp.StatusCode,
-						Up: upBytes() + up, Down: down, Rule: meta.rule, Secret: meta.secretName, Decision: meta.decision, Minted: mintedCount,
-					})
-				},
-			}
-			meta.flow.addCloser(auditRW)
-			if ctx.Req != nil {
-				if trk := httpUpgradeTrackerFrom(ctx.Req.Context()); trk != nil {
-					trk.setUpgrade(auditRW, meta.flow)
-				}
-			}
-			resp.Body = auditRW
+		if s.wrapSwitchingProtocolsResponse(resp, ctx, meta, upBytes, mintedCount) {
 			return resp
 		}
 	}
@@ -109,6 +89,34 @@ func (s *Server) handleHTTPResponse(resp *http.Response, ctx *goproxy.ProxyCtx) 
 		},
 	}
 	return resp
+}
+
+func (s *Server) wrapSwitchingProtocolsResponse(resp *http.Response, ctx *goproxy.ProxyCtx, meta httpAuditMeta, upBytes func() int64, mintedCount int) bool {
+	rw, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		return false
+	}
+	auditRW := &auditReadWriteCloser{
+		ReadWriteCloser: rw,
+		onDone: func(up, down int64) {
+			if meta.unregFlow != nil {
+				meta.unregFlow()
+			}
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),
+				Method: meta.method, Path: meta.path, Status: resp.StatusCode,
+				Up: upBytes() + up, Down: down, Rule: meta.rule, Secret: meta.secretName, Decision: meta.decision, Minted: mintedCount,
+			})
+		},
+	}
+	meta.flow.addCloser(auditRW)
+	if ctx.Req != nil {
+		if trk := httpUpgradeTrackerFrom(ctx.Req.Context()); trk != nil {
+			trk.setUpgrade(auditRW, meta.flow)
+		}
+	}
+	resp.Body = auditRW
+	return true
 }
 
 func (s *Server) handleNilHTTPResponse(meta httpAuditMeta, ctx *goproxy.ProxyCtx) *http.Response {
