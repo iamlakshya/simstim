@@ -22,11 +22,13 @@ import (
 // context to end, as a slow VM would when the user presses Ctrl+C.
 type fakeProvider struct {
 	name  string
+	caps  provider.Capabilities
 	m     *clienttest.Machine
 	block bool
 }
 
-func (p fakeProvider) Name() string { return p.name }
+func (p fakeProvider) Name() string                        { return p.name }
+func (p fakeProvider) Capabilities() provider.Capabilities { return p.caps }
 
 func (p fakeProvider) Create(ctx context.Context, req provider.Request) (client.Host, error) {
 	fmt.Fprintln(req.Out, "  made a fake machine")
@@ -69,6 +71,7 @@ func TestCreateSavesTheHost(t *testing.T) {
 
 func TestStopDeletesAHalfMadeMachine(t *testing.T) {
 	p := newFake(t, Docker)
+	p.caps = provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}
 	p.block = true
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
@@ -87,6 +90,7 @@ func TestStopDeletesAHalfMadeMachine(t *testing.T) {
 
 func TestStopKeepsAMachineThatWasThere(t *testing.T) {
 	p := newFake(t, Lima)
+	p.caps = provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: "30m"}
 	p.block = true
 	p.m.SetState(client.MachineStopped) // made by someone else, before
 	ctx, cancel := context.WithCancel(context.Background())
@@ -126,11 +130,17 @@ func TestSetIdle(t *testing.T) {
 	if r := tr.Remotes(); len(r) == 0 || !strings.HasSuffix(r[len(r)-1], " idle setup 2h") {
 		t.Fatalf("remotes = %q", r)
 	}
-	if !PowersOffWhenIdle(Lima) || PowersOffWhenIdle(Docker) || PowersOffWhenIdle(E2B) {
-		t.Fatal("only VMs power themselves off")
+	vm := fakeProvider{name: Lima, caps: provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: "30m"}}
+	ctr := fakeProvider{name: Docker, caps: provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}}
+	sb := fakeProvider{name: E2B}
+	if !PowersOffWhenIdle(vm) || PowersOffWhenIdle(ctr) || PowersOffWhenIdle(sb) {
+		t.Fatal("only providers declaring DefaultIdleStop power themselves off")
 	}
 	if _, err := SetIdle(context.Background(), client.Host{Name: "mine"}); err == nil {
 		t.Fatal("a host without a machine has no idle stop")
+	}
+	if _, err := SetIdle(context.Background(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake-idle", ID: "m-1"}}); err == nil {
+		t.Fatal("SetIdle without IdleStop or provider default should fail instead of hardcoding 30m")
 	}
 }
 

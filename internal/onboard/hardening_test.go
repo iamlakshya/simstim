@@ -3,16 +3,20 @@ package onboard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
 
@@ -197,5 +201,130 @@ func TestCustomProviderCapabilitiesAndPlaceWithoutModifyingOnboard(t *testing.T)
 	// Verify hosts.toml actually saved the host cleanly.
 	if _, err := os.Stat(filepath.Join(client.ConfigDir(), "hosts.toml")); err != nil {
 		t.Fatalf("hosts.toml missing: %v", err)
+	}
+	if !sys.PowersOffWhenIdle("acme") || sys.PowersOffWhenIdle("unknown") {
+		t.Fatal("System.PowersOffWhenIdle did not honour provider capabilities")
+	}
+}
+
+type failSecondOpenProvider struct {
+	name  string
+	caps  provider.Capabilities
+	m     *clienttest.Machine
+	opens int
+}
+
+func (p *failSecondOpenProvider) Name() string                        { return p.name }
+func (p *failSecondOpenProvider) Capabilities() provider.Capabilities { return p.caps }
+func (p *failSecondOpenProvider) Create(ctx context.Context, _ provider.Request) (client.Host, error) {
+	<-ctx.Done()
+	return client.Host{}, ctx.Err()
+}
+func (p *failSecondOpenProvider) Open(client.Host) (client.Lifecycle, error) {
+	p.opens++
+	if p.opens >= 2 {
+		return nil, errors.New("backend temporarily unavailable")
+	}
+	return p.m, nil
+}
+
+func TestCancelledCreateReportsOpenFailureInsteadOfFalseDeleted(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	p := &failSecondOpenProvider{
+		name: "acme",
+		caps: provider.Capabilities{NamedCleanup: true},
+		m:    clienttest.NewMachine(client.MachineMissing, &clienttest.Transport{}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	_, err := Create(ctx, p, provider.Request{Name: "box", Out: io.Discard})
+	var ue *client.UserError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want UserError", err)
+	}
+	if strings.Contains(ue.Msg, "was deleted") {
+		t.Fatalf("Create falsely claimed deletion when Open failed: %q", ue.Msg)
+	}
+	if !strings.Contains(ue.Msg, "may be left") || !strings.Contains(ue.Msg, "backend temporarily unavailable") {
+		t.Fatalf("unexpected error message: %q", ue.Msg)
+	}
+}
+
+func TestSSHWorksBoundsHugeStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell stub ssh")
+	}
+	bin := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	script := "#!/bin/sh\nawk 'BEGIN { for (i=0; i<4000; i++) printf \"noise-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\n\" }' >&2\necho 'final ssh error line' >&2\nexit 255\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	err := System{}.SSHWorks(context.Background(), "demo")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "final ssh error line") {
+		t.Fatalf("SSHWorks err = %v, want tail error line", err)
+	}
+}
+
+func TestAddSSHHostLocksAndWritesAtomicallyWithEnsureInclude(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	s := System{}
+
+	const writers = 6
+	errs := make(chan error, writers+1)
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			block := fmt.Sprintf("Host srv-%d\n    HostName 203.0.113.%d\n", idx, 10+idx)
+			errs <- s.AddSSHHost(block)
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, err := sshconfig.EnsureInclude(home)
+		errs <- err
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent ~/.ssh/config update failed: %v", err)
+		}
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, ".ssh", "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if !strings.Contains(got, sshconfig.IncludeLine()) {
+		t.Fatalf("missing Include line after concurrent updates:\n%s", got)
+	}
+	for i := range writers {
+		want := fmt.Sprintf("Host srv-%d", i)
+		if !strings.Contains(got, want) {
+			t.Errorf("lost %q during concurrent AddSSHHost:\n%s", want, got)
+		}
+	}
+}
+
+func TestFlowChooseSkipsShellViaAgentTableData(t *testing.T) {
+	f := NewFlow("box", nil, nil)
+	if err := f.Choose("shell,none"); err != nil {
+		t.Fatalf("Choose(shell,none) = %v, want nil", err)
+	}
+	if len(f.Chosen()) != 0 {
+		t.Fatalf("Chosen after shell,none = %+v, want empty", f.Chosen())
+	}
+	var ue *client.UserError
+	if err := f.Choose("no-such-agent"); !errors.As(err, &ue) || ue.Code != "agent_not_found" {
+		t.Fatalf("Choose(no-such-agent) = %v, want agent_not_found", err)
 	}
 }

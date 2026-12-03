@@ -361,7 +361,7 @@ func TestHostAddAndCreateJSON(t *testing.T) {
 		client.RegisterProvider("rawidle", func(client.Host) (client.Lifecycle, error) {
 			return rawIdleLifecycle{out: rawIdle}, nil
 		})
-		h := client.Host{Name: "rawbox", Machine: &client.Machine{Provider: "rawidle", ID: "raw-1"}}
+		h := client.Host{Name: "rawbox", Machine: &client.Machine{Provider: "rawidle", ID: "raw-1", IdleStop: "30m"}}
 		var human strings.Builder
 		got, err := applyIdleWithOut(context.Background(), &human, h)
 		if err != nil {

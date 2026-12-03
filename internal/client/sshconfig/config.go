@@ -4,6 +4,7 @@
 package sshconfig
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -253,6 +254,41 @@ func EnsureInclude(homeDir string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// AppendBlock appends lines to ~/.ssh/config after a blank line, serialised
+// under the shared SSH config lock and installed atomically with mode 0600.
+func AppendBlock(homeDir, lines string) error {
+	_, _, _, userCfg := ConfigPaths(homeDir)
+	sshDir := filepath.Dir(userCfg)
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", sshDir, err)
+	}
+	unlock, err := filelock.Lock(sshConfigLockPath(homeDir), sshConfigLockWait, true)
+	if err != nil {
+		return fmt.Errorf("lock SSH config: %w", err)
+	}
+	defer unlock()
+
+	existing, err := readRegularFileBounded(userCfg, maxSSHConfigBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", userCfg, err)
+	}
+	lead := ""
+	switch {
+	case len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")):
+		lead = "\n\n"
+	case len(existing) > 0:
+		lead = "\n"
+	}
+	updated := make([]byte, 0, len(existing)+len(lead)+len(lines))
+	updated = append(updated, existing...)
+	updated = append(updated, lead...)
+	updated = append(updated, lines...)
+	if err := writeAtomic(userCfg, updated); err != nil {
+		return fmt.Errorf("add to %s: %w", userCfg, err)
+	}
+	return nil
 }
 
 // Remove deletes ~/.ssh/<name>/ and removes the Include line from ~/.ssh/config

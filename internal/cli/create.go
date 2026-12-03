@@ -55,7 +55,10 @@ func findProviderIn(a *app, name string) (provider.Provider, error) {
 // powersOffWhenIdle reports whether a provider's machines stop themselves
 // with the helper's idle timer (VMs), rather than with a lease kept by the
 // client (sandboxes), or not at all (containers).
-func powersOffWhenIdle(p string) bool { return onboard.PowersOffWhenIdle(p) }
+func powersOffWhenIdle(name string) bool {
+	p, err := findProvider(name)
+	return err == nil && onboard.PowersOffWhenIdle(p)
+}
 
 func hostCreateCmd() *cobra.Command {
 	var req provider.Request
@@ -112,7 +115,7 @@ func hostCreateCmd() *cobra.Command {
 			if asJSON {
 				req.Out = io.Discard
 			}
-			hostTrusted := onboard.DefaultTrusted(p.Name())
+			hostTrusted := onboard.DefaultTrusted(p)
 			if cmd.Flags().Changed("trusted") {
 				hostTrusted = trusted
 			}
@@ -135,7 +138,7 @@ func hostCreateCmd() *cobra.Command {
 }
 
 func createHost(ctx context.Context, p provider.Provider, req provider.Request) error {
-	return createHostWithOptions(ctx, nil, p, req, "", onboard.DefaultTrusted(p.Name()), false)
+	return createHostWithOptions(ctx, nil, p, req, "", onboard.DefaultTrusted(p), false)
 }
 
 func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.Provider, req provider.Request, floor string, trusted, asJSON bool) error {
@@ -189,7 +192,11 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 func saveHost(ctx context.Context, h client.Host) error { return client.SaveHost(ctx, h) }
 
 func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, error) {
-	out, err := onboard.SetIdle(ctx, h)
+	var p provider.Provider
+	if h.Machine != nil {
+		p, _ = findProvider(h.Machine.Provider)
+	}
+	out, err := onboard.SetIdleFor(ctx, p, h)
 	if err != nil {
 		return "", err
 	}

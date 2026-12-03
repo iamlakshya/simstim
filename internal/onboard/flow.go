@@ -122,11 +122,14 @@ func (f *Flow) Toggle(i int) {
 }
 
 // Choose ticks the agents in a comma-separated list, the value of --agents.
-// "shell", which is always there, and "none" install nothing.
+// Built-in shell rows (which need no install) and "none" install nothing.
 func (f *Flow) Choose(list string) error {
 	for item, k := range strings.Split(list, ",") {
 		k = strings.TrimSpace(k)
-		if k == "" || k == "none" || k == "shell" {
+		if k == "" || k == "none" {
+			continue
+		}
+		if ag, ok := agents.Find(k); ok && ag.IsShell {
 			continue
 		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.Agent.Kind == k })

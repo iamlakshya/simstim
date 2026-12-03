@@ -124,6 +124,8 @@ func (l *fakeLocal) Create(ctx context.Context, kind, name string, out io.Writer
 	return h, nil
 }
 
+func (l *fakeLocal) PowersOffWhenIdle(kind string) bool { return kind == onboard.Lima }
+
 func (l *fakeLocal) SetIdle(_ context.Context, h client.Host) (string, error) {
 	l.be.record("idle %s", h.Name)
 	return "powers off after 30m idle", nil

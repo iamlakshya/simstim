@@ -142,10 +142,12 @@ func (f failingRunTransport) Run(context.Context, string, io.Reader) ([]byte, er
 
 type fakeNamedProvider struct {
 	name string
+	caps provider.Capabilities
 	open func(client.Host) (client.Lifecycle, error)
 }
 
-func (p fakeNamedProvider) Name() string { return p.name }
+func (p fakeNamedProvider) Name() string                        { return p.name }
+func (p fakeNamedProvider) Capabilities() provider.Capabilities { return p.caps }
 
 func (p fakeNamedProvider) Create(context.Context, provider.Request) (client.Host, error) {
 	return client.Host{}, nil
@@ -164,7 +166,8 @@ func TestHostSetPartialFailureOnRemoteIdle(t *testing.T) {
 	copy(next, providers)
 	for i, p := range next {
 		if p.Name() == "lima" {
-			next[i] = fakeNamedProvider{name: "lima", open: func(client.Host) (client.Lifecycle, error) { return m, nil }}
+			caps, _ := provider.CapabilitiesOf(p)
+			next[i] = fakeNamedProvider{name: "lima", caps: caps, open: func(client.Host) (client.Lifecycle, error) { return m, nil }}
 		}
 	}
 	providers = next

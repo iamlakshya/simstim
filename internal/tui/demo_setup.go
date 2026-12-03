@@ -22,13 +22,15 @@ func (b *demoBackend) Local() onboard.Local { return demoLocal{} }
 
 type demoLocal struct{}
 
+var demoProviders = []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}}
+
 func (demoLocal) Places() []onboard.Place {
 	return onboard.Places(onboard.Probe{
 		GOOS:             "darwin",
 		Has:              func(n string) bool { return n != "limactl" },
 		SSHHosts:         []string{"homelab", "gcp-dev", "hetzner-box", "work-vm", "pi"},
 		CredentialSource: func(string) string { return "" },
-		Providers:        []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}},
+		Providers:        demoProviders,
 	})
 }
 
@@ -37,6 +39,9 @@ func (demoLocal) HasSSHHost(string) bool  { return false }
 func (demoLocal) AddSSHHost(string) error { return nil }
 func (demoLocal) SSHWorks(ctx context.Context, _ string) error {
 	return demoWait(ctx, 400*time.Millisecond)
+}
+func (demoLocal) PowersOffWhenIdle(kind string) bool {
+	return onboard.System{Providers: demoProviders}.PowersOffWhenIdle(kind)
 }
 func (demoLocal) SetIdle(context.Context, client.Host) (string, error) {
 	return "powers off after 30m idle", nil

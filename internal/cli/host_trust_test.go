@@ -14,14 +14,19 @@ import (
 	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/provider/docker"
+	"github.com/iamlakshya/simstim/internal/provider/e2b"
+	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
 type namedFakeProvider struct {
 	name string
+	caps provider.Capabilities
 	m    *clienttest.Machine
 }
 
-func (p namedFakeProvider) Name() string { return p.name }
+func (p namedFakeProvider) Name() string                        { return p.name }
+func (p namedFakeProvider) Capabilities() provider.Capabilities { return p.caps }
 
 func (p namedFakeProvider) Create(_ context.Context, req provider.Request) (client.Host, error) {
 	return client.Host{
@@ -33,18 +38,18 @@ func (p namedFakeProvider) Create(_ context.Context, req provider.Request) (clie
 func (p namedFakeProvider) Open(client.Host) (client.Lifecycle, error) { return p.m, nil }
 
 func TestDefaultTrustedByProvider(t *testing.T) {
-	if !onboard.DefaultTrusted("lima") || !onboard.DefaultTrusted("docker") {
+	if !onboard.DefaultTrusted(lima.Provider{}) || !onboard.DefaultTrusted(docker.Provider{}) {
 		t.Fatal("lima and docker should default to trusted")
 	}
-	if onboard.DefaultTrusted("e2b") || onboard.DefaultTrusted("other") {
-		t.Fatal("e2b and unknown providers should default to untrusted")
+	if onboard.DefaultTrusted(e2b.Provider{}) || onboard.DefaultTrusted(namedFakeProvider{name: "other"}) {
+		t.Fatal("e2b and providers without DefaultTrusted should default to untrusted")
 	}
 
 	// Passing Request.Trusted = false saves trusted=false on the very first write
 	// inside onboard.Create (never transiently saving trusted=true).
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tr := &clienttest.Transport{}
-	p := namedFakeProvider{name: "lima", m: clienttest.NewMachine(client.MachineRunning, tr)}
+	p := namedFakeProvider{name: "lima", caps: (lima.Provider{}).Capabilities(), m: clienttest.NewMachine(client.MachineRunning, tr)}
 	f := false
 	h, err := onboard.Create(context.Background(), p, provider.Request{Name: "mac-no-trust", Trusted: &f})
 	if err != nil {
@@ -67,9 +72,9 @@ func TestHostCreateTrustedDefaultsAndOverride(t *testing.T) {
 	m := clienttest.NewMachine(client.MachineRunning, tr)
 	orig := providers
 	providers = []provider.Provider{
-		namedFakeProvider{name: "lima", m: m},
-		namedFakeProvider{name: "docker", m: m},
-		namedFakeProvider{name: "e2b", m: m},
+		namedFakeProvider{name: "lima", caps: (lima.Provider{}).Capabilities(), m: m},
+		namedFakeProvider{name: "docker", caps: (docker.Provider{}).Capabilities(), m: m},
+		namedFakeProvider{name: "e2b", caps: (e2b.Provider{}).Capabilities(), m: m},
 	}
 	for _, p := range providers {
 		client.RegisterProvider(p.Name(), p.Open)

@@ -11,7 +11,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
 // The add-host wizard (docs/contributing/ux-spec.md 2.10): one step per screen, Esc goes back.
@@ -390,7 +389,7 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 	ctx, seq, cleanup := w.begin(m)
 	be, h, set, clock := m.be, w.host, m.conns, m.now
 	needBaseline := !w.hasBaseline
-	idle := w.made && h.Machine != nil && onboard.PowersOffWhenIdle(h.Machine.Provider)
+	idle := w.made && h.Machine != nil && be.Local().PowersOffWhenIdle(h.Machine.Provider)
 	return tea.Batch(cleanup, m.bgCmd(func(context.Context) tea.Msg {
 		start := clock()
 		cctx, cancel := w.setupContext(ctx)

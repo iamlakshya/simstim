@@ -1,7 +1,6 @@
 package onboard
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
 
@@ -34,6 +34,9 @@ type Local interface {
 	SSHWorks(ctx context.Context, target string) error
 	// Create makes a host with a provider and saves it (see Create).
 	Create(ctx context.Context, provider, name string, out io.Writer) (client.Host, error)
+	// PowersOffWhenIdle reports whether the named provider powers machines off
+	// with the helper's idle timer.
+	PowersOffWhenIdle(provider string) bool
 	// SetIdle sets up idle stop on a created VM (see SetIdle).
 	SetIdle(ctx context.Context, h client.Host) (string, error)
 }
@@ -82,40 +85,15 @@ func (System) PublicKey() string {
 // HasSSHHost reads ~/.ssh/config and the files it includes.
 func (System) HasSSHHost(name string) bool { return slices.Contains(client.SSHConfigHosts(), name) }
 
-// AddSSHHost appends lines to ~/.ssh/config, after a blank line. It makes
-// the folder and the file, private to the user, when they are missing.
+// AddSSHHost appends lines to ~/.ssh/config, after a blank line, serialised
+// under the shared SSH config lock and written atomically. It makes the folder
+// and the file, private to the user, when they are missing.
 func (System) AddSSHHost(lines string) error {
-	dir := sshDir()
-	if dir == "" {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" {
 		return errors.New("cannot find the home folder")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", dir, err)
-	}
-	path := filepath.Join(dir, "config")
-	old, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
-	}
-	lead := ""
-	switch {
-	case len(old) > 0 && !bytes.HasSuffix(old, []byte("\n")):
-		lead = "\n\n"
-	case len(old) > 0:
-		lead = "\n"
-	}
-	if _, err := f.WriteString(lead + lines); err != nil {
-		f.Close()
-		return fmt.Errorf("add to %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("add to %s: %w", path, err)
-	}
-	return nil
+	return sshconfig.AppendBlock(h, lines)
 }
 
 // SSHWorks runs `ssh -o BatchMode=yes target true`: it works only when no
@@ -141,8 +119,8 @@ func (System) SSHWorks(ctx context.Context, target string) error {
 		client.NoForwarding(), client.NoPortForwards(), client.OwnConnection(), []string{"--", target, "true"})
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.WaitDelay = 2 * time.Second // a child of ssh may hold stderr open
-	var errb bytes.Buffer
-	cmd.Stderr = &errb
+	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stderr = errb
 	if err := cmd.Run(); err != nil {
 		msg := provider.Tail(errb.String(), 1)
 		if msg == "" {
@@ -177,16 +155,25 @@ func (s System) Create(ctx context.Context, kind, name string, out io.Writer) (c
 	return client.Host{}, &client.UserError{Msg: fmt.Sprintf("this build cannot make %s hosts", kind), Hint: "Pick another place.", Code: "unknown_provider"}
 }
 
+// PowersOffWhenIdle reports whether the named configured provider powers
+// machines off using the helper's idle timer.
+func (s System) PowersOffWhenIdle(kind string) bool {
+	for _, p := range s.Providers {
+		if p.Name() == kind {
+			return PowersOffWhenIdle(p)
+		}
+	}
+	return false
+}
+
 // SetIdle sets up idle stop (see SetIdle), using the matching provider's
 // declared default idle stop when available.
 func (s System) SetIdle(ctx context.Context, h client.Host) (string, error) {
-	def := defaultIdleStop
+	def := ""
 	if h.Machine != nil {
 		for _, p := range s.Providers {
 			if p.Name() == h.Machine.Provider {
-				if caps, ok := provider.CapabilitiesOf(p); ok && caps.DefaultIdleStop != "" {
-					def = caps.DefaultIdleStop
-				}
+				def = capabilitiesFor(p).DefaultIdleStop
 				break
 			}
 		}

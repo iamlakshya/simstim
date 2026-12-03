@@ -12,35 +12,23 @@ import (
 	"github.com/iamlakshya/simstim/internal/provider"
 )
 
-const defaultIdleStop = "30m"
-
-func defaultCapabilitiesByName(name string) provider.Capabilities {
-	switch name {
-	case Lima:
-		return provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: defaultIdleStop}
-	case Docker:
-		return provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}
-	default:
+func capabilitiesFor(p provider.Provider) provider.Capabilities {
+	if p == nil {
 		return provider.Capabilities{}
 	}
+	caps, _ := provider.CapabilitiesOf(p)
+	return caps
 }
 
-func capabilitiesFor(p provider.Provider) provider.Capabilities {
-	if caps, ok := provider.CapabilitiesOf(p); ok {
-		return caps
-	}
-	return defaultCapabilitiesByName(p.Name())
-}
+// PowersOffWhenIdle reports whether p's machines stop themselves with the
+// helper's idle timer (VMs), rather than with a lease kept by the client
+// (sandboxes), or not at all (containers).
+func PowersOffWhenIdle(p provider.Provider) bool { return capabilitiesFor(p).DefaultIdleStop != "" }
 
-// PowersOffWhenIdle reports whether a provider's machines stop themselves
-// with the helper's idle timer (VMs), rather than with a lease kept by the
-// client (sandboxes), or not at all (containers).
-func PowersOffWhenIdle(p string) bool { return defaultCapabilitiesByName(p).DefaultIdleStop != "" }
-
-// DefaultTrusted reports whether hosts created by provider start trusted by
-// default (decision 0062): local VMs and containers run on the user's own
-// machine, whereas hosted providers such as E2B start untrusted.
-func DefaultTrusted(name string) bool { return defaultCapabilitiesByName(name).DefaultTrusted }
+// DefaultTrusted reports whether hosts created by p start trusted by default
+// (decision 0062): local VMs and containers run on the user's own machine,
+// whereas hosted providers such as E2B start untrusted.
+func DefaultTrusted(p provider.Provider) bool { return capabilitiesFor(p).DefaultTrusted }
 
 // CheckCreate checks a new host's name and idle time before anything is
 // made.
@@ -118,12 +106,16 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 		// A fresh context: the user's has ended, and the clean-up must still run.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		if lc, oerr := p.Open(probe); oerr == nil {
-			if derr := lc.Destroy(cctx); derr != nil {
-				stopped.Msg = fmt.Sprintf("stopped while making %s, and the %s machine %s may be left: %v", req.Name, p.Name(), probe.Machine.ID, derr)
-				stopped.Hint = "Delete it with " + p.Name() + "'s own tools."
-				return client.Host{}, stopped
-			}
+		var derr error
+		if lc, oerr := p.Open(probe); oerr != nil {
+			derr = oerr
+		} else {
+			derr = lc.Destroy(cctx)
+		}
+		if derr != nil {
+			stopped.Msg = fmt.Sprintf("stopped while making %s, and the %s machine %s may be left: %v", req.Name, p.Name(), probe.Machine.ID, derr)
+			stopped.Hint = "Delete it with " + p.Name() + "'s own tools."
+			return client.Host{}, stopped
 		}
 		stopped.Msg = fmt.Sprintf("stopped while making %s; the half-made %s machine %s was deleted", req.Name, p.Name(), probe.Machine.ID)
 	case !caps.NamedCleanup:
@@ -159,7 +151,13 @@ func cleanupAfterSaveFailure(ctx context.Context, p provider.Provider, h client.
 // SetIdle installs, or with "never" removes, the helper's idle timer on a
 // VM that powers itself off. It returns what the helper says it did.
 func SetIdle(ctx context.Context, h client.Host) (string, error) {
-	return setIdleWithDefault(ctx, h, defaultIdleStop)
+	return setIdleWithDefault(ctx, h, "")
+}
+
+// SetIdleFor installs or removes the helper's idle timer on h, falling back
+// to p's declared DefaultIdleStop capability when h.Machine.IdleStop is empty.
+func SetIdleFor(ctx context.Context, p provider.Provider, h client.Host) (string, error) {
+	return setIdleWithDefault(ctx, h, capabilitiesFor(p).DefaultIdleStop)
 }
 
 func setIdleWithDefault(ctx context.Context, h client.Host, def string) (string, error) {
@@ -171,7 +169,7 @@ func setIdleWithDefault(ctx context.Context, h client.Host, def string) (string,
 		after = def
 	}
 	if after == "" {
-		after = defaultIdleStop
+		return "", fmt.Errorf("%s has no idle-stop duration configured", h.Name)
 	}
 	ictx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

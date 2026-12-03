@@ -154,7 +154,7 @@ func (g *guide) all(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if made && onboard.PowersOffWhenIdle(h.Machine.Provider) {
+	if made && g.local.PowersOffWhenIdle(h.Machine.Provider) {
 		if out, err := g.local.SetIdle(ctx, h); err != nil {
 			fmt.Fprintf(g.out, "  ✕ idle stop: %v\n", err)
 		} else {
