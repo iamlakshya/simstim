@@ -71,18 +71,24 @@ key = "REPO_JUDGE_KEY"
 		"git@github.com:acme/app.git",
 		"https://github.com/acme/app.git",
 	} {
-		effUnknown, effCls := ResolveEffectiveClassifier(s, "", origin)
+		effUnknown, effCls, err := ResolveEffectiveClassifierForHost(s, nil, "", origin, nil)
+		if err != nil {
+			t.Fatalf("ResolveEffectiveClassifierForHost(%q): %v", origin, err)
+		}
 		if effUnknown != "classify" || effCls.Judge != "model" || effCls.Key != "REPO_JUDGE_KEY" || effCls.Unsure != "ask" || effCls.Model != "qwen2.5:7b" {
-			t.Fatalf("exact+wildcard ResolveEffectiveClassifier(%q) = %q %+v", origin, effUnknown, effCls)
+			t.Fatalf("exact+wildcard ResolveEffectiveClassifierForHost(%q) = %q %+v", origin, effUnknown, effCls)
 		}
 	}
 	for _, origin := range []string{
 		"git@github.com:acme/other.git",
 		"https://github.com/acme/other.git",
 	} {
-		effUnknown, effCls := ResolveEffectiveClassifier(s, "", origin)
+		effUnknown, effCls, err := ResolveEffectiveClassifierForHost(s, nil, "", origin, nil)
+		if err != nil {
+			t.Fatalf("ResolveEffectiveClassifierForHost(%q): %v", origin, err)
+		}
 		if effUnknown != "classify" || effCls.Judge != "model" || effCls.Key != "ORG_JUDGE_KEY" || effCls.Unsure != "ask" || effCls.Model != "qwen2.5:7b" {
-			t.Fatalf("wildcard ResolveEffectiveClassifier(%q) = %q %+v", origin, effUnknown, effCls)
+			t.Fatalf("wildcard ResolveEffectiveClassifierForHost(%q) = %q %+v", origin, effUnknown, effCls)
 		}
 	}
 

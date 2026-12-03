@@ -437,7 +437,7 @@ func TestCleanHostFactsAndCheckSessionID(t *testing.T) {
 	if !errors.As(err, &ue) || ue.Code != "protocol" {
 		t.Fatalf("checkSessionID = %v, want protocol UserError", err)
 	}
-	if !strings.Contains(ue.Hint, "'my box;rm -rf /'") {
-		t.Fatalf("checkSessionID hint = %q, want shell-quoted host name", ue.Hint)
+	if !strings.Contains(ue.Hint, "host upgrade 'my box;rm -rf /'") {
+		t.Fatalf("checkSessionID hint = %q, want host upgrade with shell-quoted host name", ue.Hint)
 	}
 }

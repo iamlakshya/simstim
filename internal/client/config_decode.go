@@ -441,8 +441,9 @@ func DecodeConfigStrict(path string, data []byte, dst any) (strictErr *tomlv2.St
 }
 
 // DecodeConfigLoose decodes TOML bytes into dst using go-toml/v2 without
-// failing on unknown keys, while still enforcing structural limits and
-// case-folding alias rejection.
+// failing on unknown keys, while enforcing structural limits and reporting any
+// case-folding duplicate keys in the returned TOMLInspection.Aliases for
+// callers to reject.
 func DecodeConfigLoose(path string, data []byte, dst any) (*TOMLInspection, error) {
 	ins, err := InspectTOML(path, data, reflect.TypeOf(dst))
 	if err != nil {

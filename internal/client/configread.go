@@ -66,34 +66,25 @@ func FormatByteSize(n int64) string {
 	}
 }
 
-// ReadConfigFile opens path once, checks that it is a regular file, and reads
-// at most MaxConfigBytes of it. A missing file returns (nil, false, nil).
-func ReadConfigFile(path string) (data []byte, exists bool, err error) {
+// readBoundedRegular opens path once without blocking on FIFOs, checks that it
+// is a regular file, and reads at most maxBytes of it. It returns a typed
+// *ConfigReadError whose Code is "not_exist", "too_large", or "unreadable".
+func readBoundedRegular(path string, maxBytes int64) ([]byte, *ConfigReadError) {
 	f, err := openConfigNoBlock(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+		return nil, &ConfigReadError{Path: path, Code: "not_exist", Err: err}
 	}
 	if err != nil {
-		return nil, true, &ConfigReadError{
-			Path: path,
-			Code: "unreadable",
-			Msg:  err.Error(),
-			Err:  err,
-		}
+		return nil, &ConfigReadError{Path: path, Code: "unreadable", Msg: err.Error(), Err: err}
 	}
 	defer f.Close()
 
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, true, &ConfigReadError{
-			Path: path,
-			Code: "unreadable",
-			Msg:  err.Error(),
-			Err:  err,
-		}
+		return nil, &ConfigReadError{Path: path, Code: "unreadable", Msg: err.Error(), Err: err}
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, true, &ConfigReadError{
+		return nil, &ConfigReadError{
 			Path:       path,
 			Code:       "unreadable",
 			Msg:        "is not a regular file",
@@ -101,49 +92,53 @@ func ReadConfigFile(path string) (data []byte, exists bool, err error) {
 			Mode:       fi.Mode(),
 		}
 	}
-
-	b, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
-		return nil, true, &ConfigReadError{
-			Path: path,
-			Code: "unreadable",
-			Msg:  err.Error(),
-			Err:  err,
-		}
+		return nil, &ConfigReadError{Path: path, Code: "unreadable", Msg: err.Error(), Err: err}
 	}
-	if len(b) > MaxConfigBytes {
-		return nil, true, &ConfigReadError{
+	if int64(len(b)) > maxBytes {
+		return nil, &ConfigReadError{
 			Path: path,
 			Code: "too_large",
-			Msg:  "is larger than 1 MiB",
+			Msg:  fmt.Sprintf("exceeds %d-byte limit", maxBytes),
 		}
 	}
-	return b, true, nil
+	return b, nil
+}
+
+// ReadConfigFile opens path once, checks that it is a regular file, and reads
+// at most MaxConfigBytes of it. A missing file returns (nil, false, nil).
+func ReadConfigFile(path string) (data []byte, exists bool, err error) {
+	b, re := readBoundedRegular(path, MaxConfigBytes)
+	if re == nil {
+		return b, true, nil
+	}
+	if re.Code == "not_exist" {
+		return nil, false, nil
+	}
+	if re.Code == "too_large" {
+		re.Msg = "is larger than 1 MiB"
+	}
+	return nil, true, re
 }
 
 // readBoundedRegularFile opens path non-blocking, checks that it is a regular
 // file, and reads at most maxBytes of it. A missing file returns os.ErrNotExist.
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := openConfigNoBlock(path)
-	if err != nil {
-		return nil, err
+	b, re := readBoundedRegular(path, maxBytes)
+	if re == nil {
+		return b, nil
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("stat %s: %w", path, err)
-	}
-	if !fi.Mode().IsRegular() {
+	switch {
+	case re.Code == "not_exist":
+		return nil, re.Err
+	case re.NonRegular:
 		return nil, fmt.Errorf("%s is not a regular file", path)
+	case re.Code == "too_large":
+		return nil, fmt.Errorf("%s %s", path, re.Msg)
+	default:
+		return nil, fmt.Errorf("read %s: %w", path, re.Err)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	if int64(len(b)) > maxBytes {
-		return nil, fmt.Errorf("%s exceeds %d-byte limit", path, maxBytes)
-	}
-	return b, nil
 }
 
 // configCheckHint is the standard Try: line for config errors.

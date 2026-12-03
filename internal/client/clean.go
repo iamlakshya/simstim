@@ -460,7 +460,7 @@ func checkSessionID(host, id string) error {
 		return nil
 	}
 	return &UserError{Msg: fmt.Sprintf("%s answered with a session ID that is not one: %+q", host, CleanLine(id)),
-		Hint: brand.Name + " host add " + ShellQuote(host) + " (reinstalls the helper)", Code: "protocol"}
+		Hint: brand.Name + " host upgrade " + ShellQuote(host) + " (reinstalls the helper)", Code: "protocol"}
 }
 
 // hostError is the error that a host sent in its answer, cleaned to draw.

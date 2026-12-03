@@ -115,14 +115,6 @@ func MergeClassifierConfig(base, over api.ClassifierConfig) api.ClassifierConfig
 	return out
 }
 
-// ResolveEffectiveClassifier computes the effective network.unknown action and
-// [classifier] settings across global, repo, profile and lock layers in
-// config.toml using the canonical BuildConfigLayers and grant.Merge stack.
-func ResolveEffectiveClassifier(s Settings, profile, repo string) (unknown string, cfg api.ClassifierConfig) {
-	unknown, cfg, _ = ResolveEffectiveClassifierForHost(s, nil, profile, repo, nil)
-	return unknown, cfg
-}
-
 // ResolveEffectiveClassifierForHost computes the effective network.unknown
 // action and [classifier] settings across all, host, repo, profile, lock and
 // optional --set session overrides using BuildConfigLayers and grant.Merge.

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 func TestCacheSettingsDefaultsAndLayering(t *testing.T) {
@@ -223,5 +225,98 @@ func TestWithCacheSettingsAndRewindRespectContextStore(t *testing.T) {
 	}
 	if _, err := c.Rewind(brokenCtx, api.RewindArgs{ID: "sess1", Name: "cp1", Secrets: map[string]api.Secret{"MY_SECRET": api.Secret("v")}}); err == nil {
 		t.Fatal("Rewind ignored broken config.toml")
+	}
+}
+
+func TestWithCacheSettingsRespectsPreparedLayersAndPreservesRemovals(t *testing.T) {
+	cfgDir := t.TempDir()
+	cfgTOML := "[sandbox]\nkeep_caches = true\ncaches = [\".cache/custom\"]\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(Roots{ConfigDir: cfgDir, StateDir: t.TempDir(), CacheDir: t.TempDir()})
+	ctx := WithStore(context.Background(), st)
+
+	c := &Conn{Host: Host{
+		Name:    "box",
+		Sandbox: &HostSandbox{Caches: []string{".cache/host-extra"}},
+	}}
+
+	layers := []api.Layer{
+		{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{KeepCaches: boolPtr(true), Caches: []string{".cache/custom"}},
+		},
+		{
+			Kind:    api.LayerHost,
+			Name:    "box",
+			Sandbox: &api.LayerSandbox{Caches: []string{".cache/host-extra"}},
+		},
+		{
+			Kind:    api.LayerRepoFile,
+			Name:    "repo-file",
+			Sandbox: &api.LayerSandbox{KeepCaches: boolPtr(false), Caches: []string{".cache/rogue-repo-file"}},
+		},
+		{
+			Kind: api.LayerProfile,
+			Name: "strict",
+			Sandbox: &api.LayerSandbox{
+				Caches: []string{"!.cache/custom", "!.cache/host-extra", "!.gradle/caches", ".cache/api"},
+			},
+		},
+	}
+	pol, err := grant.Merge(layers, grant.MergeOptions{})
+	if err != nil {
+		t.Fatalf("grant.Merge: %v", err)
+	}
+	got, err := c.withCacheSettings(ctx, NewArgs{
+		Wall:       "process",
+		Layers:     layers,
+		KeepCaches: pol.Sandbox.KeepCaches,
+		Caches:     pol.Sandbox.Caches,
+	})
+	if err != nil {
+		t.Fatalf("withCacheSettings(prepared layers): %v", err)
+	}
+	if got.KeepCaches == nil || !*got.KeepCaches {
+		t.Fatalf("got.KeepCaches = %v, want true", got.KeepCaches)
+	}
+	want := []string{"!.gradle/caches", ".cache/api"}
+	if !slices.Equal(got.Caches, want) {
+		t.Fatalf("got.Caches = %v, want %v", got.Caches, want)
+	}
+	resolved, err := sandbox.ResolveCaches(*got.KeepCaches, got.Caches)
+	if err != nil {
+		t.Fatalf("sandbox.ResolveCaches: %v", err)
+	}
+	if slices.Contains(resolved, ".cache/custom") || slices.Contains(resolved, ".cache/host-extra") || slices.Contains(resolved, ".gradle/caches") || slices.Contains(resolved, ".cache/rogue-repo-file") {
+		t.Fatalf("resolved caches unexpectedly retained removed or repo-file entries: %v", resolved)
+	}
+	if !slices.Contains(resolved, ".cache/api") {
+		t.Fatalf("resolved caches missing .cache/api: %v", resolved)
+	}
+
+	// Re-adding a previously dropped built-in cache restores it cleanly.
+	layersReAdd := append(slices.Clone(layers), api.Layer{
+		Kind:    api.LayerSession,
+		Sandbox: &api.LayerSandbox{Caches: []string{".gradle/caches"}},
+	})
+	gotReAdd, err := c.withCacheSettings(ctx, NewArgs{Wall: "process", Layers: layersReAdd})
+	if err != nil {
+		t.Fatalf("withCacheSettings(re-add): %v", err)
+	}
+	if !slices.Equal(gotReAdd.Caches, []string{".cache/api"}) {
+		t.Fatalf("gotReAdd.Caches = %v, want [.cache/api]", gotReAdd.Caches)
+	}
+
+	// Invalid cache rules in layers fail closed even when keep_caches is false.
+	badLayers := []api.Layer{{
+		Kind:    api.LayerAll,
+		Sandbox: &api.LayerSandbox{KeepCaches: boolPtr(false), Caches: []string{".cargo/bin"}},
+	}}
+	_, err = c.withCacheSettings(ctx, NewArgs{Wall: "process", Layers: badLayers})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "cache_path_invalid" {
+		t.Fatalf("withCacheSettings(bad layer) = %#v, want cache_path_invalid", err)
 	}
 }
