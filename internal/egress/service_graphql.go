@@ -80,7 +80,6 @@ func checkGitHubGraphQL(body []byte, rules map[string]graphqlRule, branchPrefix,
 	walk := &graphqlWalkState{
 		frags:        frags,
 		fragState:    make(map[string]uint8, len(frags)),
-		vars:         payload.Variables,
 		rules:        rules,
 		branchPrefix: branchPrefix,
 		refPrefix:    refPrefix,
@@ -89,11 +88,44 @@ func checkGitHubGraphQL(body []byte, rules map[string]graphqlRule, branchPrefix,
 		if op.Operation != ast.Mutation {
 			continue
 		}
+		opVars, verr := effectiveGraphQLVars(op, payload.Variables)
+		if verr != nil {
+			return verr
+		}
+		walk.vars = opVars
+		clear(walk.fragState)
 		if err := walk.checkSelections(op.SelectionSet, 0); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func effectiveGraphQLVars(op *ast.OperationDefinition, supplied map[string]any) (map[string]any, error) {
+	if len(op.VariableDefinitions) == 0 {
+		return supplied, nil
+	}
+	out := make(map[string]any, len(supplied)+len(op.VariableDefinitions))
+	for k, v := range supplied {
+		out[k] = v
+	}
+	for _, vd := range op.VariableDefinitions {
+		if vd == nil || vd.DefaultValue == nil {
+			continue
+		}
+		if _, present := out[vd.Variable]; present {
+			continue
+		}
+		if !allGraphQLVarsDefined(vd.DefaultValue, nil) {
+			return nil, fmt.Errorf("GraphQL variable $%s default value contains variable reference", vd.Variable)
+		}
+		defVal, err := vd.DefaultValue.Value(nil)
+		if err != nil {
+			return nil, fmt.Errorf("invalid GraphQL default value for $%s: %w", vd.Variable, err)
+		}
+		out[vd.Variable] = defVal
+	}
+	return out, nil
 }
 
 func (w *graphqlWalkState) checkSelections(set ast.SelectionSet, depth int) error {
@@ -268,52 +300,39 @@ func resolveMutationInput(field *ast.Field, vars map[string]any) (map[string]any
 	if arg == nil || arg.Value == nil {
 		return nil, false
 	}
-	val, ok := resolveGraphQLValue(arg.Value, vars)
-	if !ok {
+	if !allGraphQLVarsDefined(arg.Value, vars) {
+		return nil, false
+	}
+	val, err := arg.Value.Value(vars)
+	if err != nil {
 		return nil, false
 	}
 	obj, ok := val.(map[string]any)
 	return obj, ok
 }
 
-func resolveGraphQLValue(val *ast.Value, vars map[string]any) (any, bool) {
+// allGraphQLVarsDefined verifies that every ast.Variable node inside val is
+// present in vars so gqlparser's Value(vars) (which maps undefined variables
+// without VariableDefinition to nil) cannot weaken fail-closed checks.
+func allGraphQLVarsDefined(val *ast.Value, vars map[string]any) bool {
 	if val == nil {
-		return nil, false
+		return false
 	}
 	switch val.Kind {
 	case ast.Variable:
 		if vars == nil {
-			return nil, false
+			return false
 		}
-		v, ok := vars[val.Raw]
-		return v, ok
-	case ast.StringValue, ast.BlockValue, ast.EnumValue, ast.IntValue, ast.FloatValue:
-		return val.Raw, true
-	case ast.BooleanValue:
-		return val.Raw == "true", true
-	case ast.NullValue:
-		return nil, true
-	case ast.ListValue:
-		out := make([]any, 0, len(val.Children))
+		_, ok := vars[val.Raw]
+		return ok
+	case ast.ListValue, ast.ObjectValue:
 		for _, ch := range val.Children {
-			v, ok := resolveGraphQLValue(ch.Value, vars)
-			if !ok {
-				return nil, false
+			if !allGraphQLVarsDefined(ch.Value, vars) {
+				return false
 			}
-			out = append(out, v)
 		}
-		return out, true
-	case ast.ObjectValue:
-		out := make(map[string]any, len(val.Children))
-		for _, ch := range val.Children {
-			v, ok := resolveGraphQLValue(ch.Value, vars)
-			if !ok {
-				return nil, false
-			}
-			out[ch.Name] = v
-		}
-		return out, true
+		return true
 	default:
-		return nil, false
+		return true
 	}
 }

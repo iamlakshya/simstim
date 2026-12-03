@@ -111,7 +111,7 @@ func (e *Engine) checkGitHubRepoPatch(host string, port int, method, canonPath s
 }
 
 func (e *Engine) checkGitHubContentsWrite(host string, port int, method, canonPath string, body []byte, branchPrefix string) ServiceDecision {
-	if _, after, ok := strings.Cut(canonPath, "/contents/"); ok && touchesGitHubWorkflowPath(after) {
+	if filePath, ok := extractGitHubRepoSubpath(canonPath, "contents"); ok && touchesGitHubWorkflowPath(filePath) {
 		return ServiceDecision{
 			Allowed: false,
 			Rule:    "service:github",
@@ -159,11 +159,27 @@ func (e *Engine) checkGitHubCreateRef(host string, port int, method, canonPath s
 	return ServiceDecision{Allowed: true}
 }
 
-func extractGitHubRefSuffix(canonPath string) string {
-	for _, marker := range []string{"/git/refs/", "/git/ref/"} {
-		if idx := strings.Index(canonPath, marker); idx >= 0 {
-			return canonPath[idx+len(marker):]
+// extractGitHubRepoSubpath returns the path remainder after
+// "/repos/<owner>/<repo>/<subprefix...>/" without matching inside owner/repo names.
+func extractGitHubRepoSubpath(canonPath string, subprefix ...string) (string, bool) {
+	segs := strings.Split(strings.TrimPrefix(canonPath, "/"), "/")
+	if len(segs) < 3+len(subprefix)+1 || segs[0] != "repos" || segs[1] == "" || segs[2] == "" {
+		return "", false
+	}
+	for i, want := range subprefix {
+		if segs[3+i] != want {
+			return "", false
 		}
+	}
+	return strings.Join(segs[3+len(subprefix):], "/"), true
+}
+
+func extractGitHubRefSuffix(canonPath string) string {
+	if suffix, ok := extractGitHubRepoSubpath(canonPath, "git", "refs"); ok {
+		return suffix
+	}
+	if suffix, ok := extractGitHubRepoSubpath(canonPath, "git", "ref"); ok {
+		return suffix
 	}
 	return ""
 }
