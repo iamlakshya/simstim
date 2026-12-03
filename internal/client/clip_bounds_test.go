@@ -3,12 +3,17 @@ package client
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.design/x/clipboard"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -158,5 +163,216 @@ func TestRunBoundedToolCapsStdoutAndClipboardUsesStoreEnv(t *testing.T) {
 	}
 	if got := clipboardTexts(ctx); len(got) != 1 || got[0] != "/tmp/a.txt" {
 		t.Fatalf("clipboardTexts(WithStore) = %q, want [/tmp/a.txt]", got)
+	}
+}
+
+func makePNGHeader(w, h uint32) []byte {
+	b := make([]byte, 33)
+	copy(b[:8], pngSignature)
+	binary.BigEndian.PutUint32(b[8:12], 13) // IHDR length
+	copy(b[12:16], "IHDR")
+	binary.BigEndian.PutUint32(b[16:20], w)
+	binary.BigEndian.PutUint32(b[20:24], h)
+	b[24] = 8 // bit depth
+	b[25] = 2 // RGB
+	return b
+}
+
+func TestAppendJournalConcurrentWritersNeverExceedCap(t *testing.T) {
+	origMax := maxClipJournalBytes
+	t.Cleanup(func() { maxClipJournalBytes = origMax })
+	maxClipJournalBytes = 160
+
+	for round := range 10 {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "paste-guard.json")
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range 4 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				<-start
+				var w clipWrites
+				sum := sha256.Sum256([]byte{byte(round), byte(id)})
+				w.board = [][32]byte{sum}
+				_ = appendJournal(context.Background(), p, time.Unix(1000, int64(id)), &w)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		fi, err := os.Stat(journalPath(p))
+		if err != nil {
+			t.Fatalf("round %d: stat journal: %v", round, err)
+		}
+		if fi.Size() > maxClipJournalBytes {
+			t.Fatalf("round %d: journal size = %d, exceeds cap %d", round, fi.Size(), maxClipJournalBytes)
+		}
+		have := newClipSets()
+		if err := readJournal(p, &have); err != nil {
+			t.Fatalf("round %d: readJournal failed on bounded journal (%d bytes): %v", round, fi.Size(), err)
+		}
+	}
+}
+
+func TestClipboardBoundsCancellationDimensionsAndNoFallbackOnOverflow(t *testing.T) {
+	t.Run("runBoundedTool stops streaming overflow and honours cancel", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell test")
+		}
+		start := time.Now()
+		res := runBoundedToolResult(context.Background(), 128, []string{"/bin/sh", "-c", "while true; do printf '0123456789abcdef'; done"})
+		if !res.ran || !res.tooLarge || res.ok {
+			t.Fatalf("streaming overflow res = %+v, want ran=true tooLarge=true ok=false", res)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("streaming overflow took %v, expected immediate stop", elapsed)
+		}
+
+		cctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start = time.Now()
+		res = runBoundedToolResult(cctx, 128, []string{"/bin/sh", "-c", "sleep 30"})
+		if res.ok {
+			t.Fatalf("cancelled command unexpectedly succeeded: %+v", res)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("cancelled command took %v, expected prompt cancellation", elapsed)
+		}
+	})
+
+	t.Run("rejects PNG images exceeding dimension or pixel caps", func(t *testing.T) {
+		dir := t.TempDir()
+		goodPath := filepath.Join(dir, "good.png")
+		widePath := filepath.Join(dir, "wide.png")
+		hugePixelsPath := filepath.Join(dir, "pixels.png")
+		goodPNG := makePNGHeader(100, 100)
+		if err := os.WriteFile(goodPath, goodPNG, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(widePath, makePNGHeader(20000, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hugePixelsPath, makePNGHeader(10000, 10000), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		mkCtx := func(p string) context.Context {
+			return WithStore(context.Background(), NewStore(Roots{
+				LookupEnv: func(k string) (string, bool) {
+					if k == brand.Env("TEST_CLIPBOARD_IMAGE") {
+						return p, true
+					}
+					return "", false
+				},
+			}))
+		}
+		if got := ClipboardImage(mkCtx(goodPath)); string(got) != string(goodPNG) {
+			t.Fatalf("ClipboardImage(100x100) = %d bytes, want %d", len(got), len(goodPNG))
+		}
+		if got := ClipboardImage(mkCtx(widePath)); got != nil {
+			t.Fatalf("ClipboardImage(20000x10) = %d bytes, want nil", len(got))
+		}
+		if got := ClipboardImage(mkCtx(hugePixelsPath)); got != nil {
+			t.Fatalf("ClipboardImage(10000x10000) = %d bytes, want nil", len(got))
+		}
+	})
+
+	t.Run("tool overflow does not fall back to unbounded library backend", func(t *testing.T) {
+		origRun, origGOOS, origLib := clipRunTool, clipGOOS, clipReadLib
+		t.Cleanup(func() { clipRunTool, clipGOOS, clipReadLib = origRun, origGOOS, origLib })
+
+		libCalls := 0
+		clipReadLib = func(context.Context, clipboard.Format, ...clipboard.Option) ([]byte, error) {
+			libCalls++
+			return []byte("should not run"), nil
+		}
+		clipRunTool = func(context.Context, int, []string) boundedToolResult {
+			return boundedToolResult{ran: true, tooLarge: true}
+		}
+		ctx := WithStore(context.Background(), NewStore(Roots{
+			LookupEnv: func(string) (string, bool) { return "", false },
+		}))
+		for _, goos := range []string{"darwin", "linux"} {
+			clipGOOS = func() string { return goos }
+			if got := ClipboardImage(ctx); got != nil {
+				t.Fatalf("%s ClipboardImage on tool overflow = %d bytes, want nil", goos, len(got))
+			}
+			if got := clipboardTexts(ctx); len(got) != 0 {
+				t.Fatalf("%s clipboardTexts on tool overflow = %q, want empty", goos, got)
+			}
+		}
+		if libCalls != 0 {
+			t.Fatalf("clipReadLib called %d times after tool overflow, want 0", libCalls)
+		}
+	})
+
+	t.Run("readLibraryClipboard cancels promptly and limits stuck reads", func(t *testing.T) {
+		unblock := make(chan struct{})
+		exited := make(chan struct{})
+		t.Cleanup(func() {
+			close(unblock)
+			<-exited
+			// Wait until the single-flight gate is released before later tests run.
+			clipLibGate <- struct{}{}
+			<-clipLibGate
+		})
+		var calls atomic.Int32
+
+		ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel1()
+		start := time.Now()
+		got, ok := readLibraryClipboard(ctx1, 1024, func(context.Context) ([]byte, error) {
+			defer close(exited)
+			calls.Add(1)
+			<-unblock
+			return []byte("late"), nil
+		})
+		if ok || got != nil {
+			t.Fatalf("timed-out readLibraryClipboard = (%q, %v), want (nil, false)", got, ok)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("timed-out readLibraryClipboard blocked %v", elapsed)
+		}
+
+		// While the first backend call is still stuck, a second call must not
+		// spawn another backend invocation.
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel2()
+		if _, ok := readLibraryClipboard(ctx2, 1024, func(context.Context) ([]byte, error) {
+			calls.Add(1)
+			return []byte("second"), nil
+		}); ok {
+			t.Fatal("second readLibraryClipboard succeeded while gate was held")
+		}
+		if gotCalls := calls.Load(); gotCalls != 1 {
+			t.Fatalf("backend calls = %d, want 1", gotCalls)
+		}
+	})
+}
+
+func TestWriteClipFileUsesAtomicPrivateWriteAndCreatesParentDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "paste-guard.json")
+	have := newClipSets()
+	sum := sha256.Sum256([]byte("secret-copy"))
+	have.board[sum] = time.Unix(1234, 567)
+
+	if err := writeClipFile(path, have); err != nil {
+		t.Fatalf("writeClipFile: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %o, want 0600", fi.Mode().Perm())
+	}
+	loaded, err := readClipFile(path)
+	if err != nil {
+		t.Fatalf("readClipFile: %v", err)
+	}
+	if !loaded.has(sum) {
+		t.Fatal("loaded clipSets missing written hash")
 	}
 }

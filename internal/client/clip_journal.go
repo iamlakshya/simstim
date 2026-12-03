@@ -16,12 +16,12 @@ import (
 // The journal makes a clipboard write visible to every client process at
 // once. When a reader sees a write, the memory appends its hashes to the
 // journal, beside the shared file, in one O_APPEND write, before the output
-// goes on to the terminal. It holds the lock shared while it appends, so
-// appends never wait for each other. The goroutine that saves the memory
-// folds the journal into the shared file, and empties it, with the lock
-// held alone. A drop reads both, with the lock held alone, so it never
-// reads half a record. Clipboard writes are rare, so normal output never
-// touches the journal.
+// goes on to the terminal. It holds the lock exclusively across the size
+// check and append so concurrent appenders cannot push the journal past
+// maxClipJournalBytes. The goroutine that saves the memory folds the journal
+// into the shared file, and empties it, with the lock held alone. A drop
+// reads both, with the lock held alone, so it never reads half a record.
+// Clipboard writes are rare, so normal output never touches the journal.
 //
 // Each record is one line: "c" for the clipboard, or "s" or "x" for the
 // selection list of Ghostty's reading or xterm's, the SHA-256 in hex, and
@@ -62,7 +62,7 @@ func appendJournal(ctx context.Context, path string, at time.Time, w *clipWrites
 		b = strconv.AppendInt(b, w.unsure.UnixNano(), 10)
 		b = append(b, '\n')
 	}
-	unlock, err := lockPathContext(ctx, path+".lock", journalWait, false)
+	unlock, err := lockPathContext(ctx, path+".lock", journalWait, true)
 	if err != nil {
 		return err
 	}

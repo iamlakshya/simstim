@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 )
@@ -81,8 +80,8 @@ func clipEntries(have clipSums) []clipEntry {
 	return out
 }
 
-// writeClipFile writes the memory to a new file, and renames it over the
-// old one, so a reader never sees half a file.
+// writeClipFile writes the memory to a new private file and renames it over
+// the old one, so a reader never sees half a file.
 func writeClipFile(path string, have clipSets) error {
 	f := clipFile{Writes: clipEntries(have.board), Selections: clipEntries(have.sel[0]),
 		SelectionsXterm: clipEntries(have.sel[1])}
@@ -93,18 +92,7 @@ func writeClipFile(path string, have clipSets) error {
 	if err != nil {
 		return fmt.Errorf("save the paste guard's memory: %w", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".paste-guard-*")
-	if err != nil {
-		return fmt.Errorf("save the paste guard's memory: %w", err)
-	}
-	_, werr := tmp.Write(append(b, '\n'))
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), 0o600)); err != nil {
-		_ = os.Remove(tmp.Name())
-		return fmt.Errorf("save the paste guard's memory: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		_ = os.Remove(tmp.Name())
+	if err := writePrivateAtomic(path, append(b, '\n')); err != nil {
 		return fmt.Errorf("save the paste guard's memory: %w", err)
 	}
 	return nil
