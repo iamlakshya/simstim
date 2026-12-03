@@ -4,11 +4,114 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
+	"net/netip"
 	"sync"
 )
 
 type closeWriter interface {
 	CloseWrite() error
+}
+
+// runSpliceTunnel dials a checked upstream address, registers the flow before
+// charging any buffered replay bytes, optionally writes HTTP 200 or 403 on
+// non-443 CONNECT, splices bytes bidirectionally under UploadBudget, and emits
+// one audit event for the flow.
+func (s *Server) runSpliceTunnel(
+	ctx context.Context,
+	clientConn net.Conn,
+	addrs []netip.Addr,
+	host string,
+	port int,
+	method string,
+	dec Decision,
+	replay []byte,
+	sendHTTPResponses bool,
+) {
+	upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
+	if err != nil {
+		if sendHTTPResponses {
+			_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"+err.Error()+"\n")
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: method,
+			Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
+		})
+		return
+	}
+	defer func() { _ = upstream.Close() }()
+
+	flowCtx, flowCancel := context.WithCancel(ctx)
+	defer flowCancel()
+	closers := []io.Closer{upstream}
+	if !sendHTTPResponses {
+		closers = append(closers, clientConn)
+	}
+	flow := &activeFlow{
+		kind:        flowSplice,
+		host:        host,
+		port:        port,
+		addrs:       []netip.Addr{dialedAddr},
+		oneShot:     isOneShotDecision(dec),
+		explicitIP:  decisionAllowsExplicitIP(dec),
+		decidedSnap: dec.snap,
+		cancel:      flowCancel,
+		closers:     closers,
+	}
+	unregister, allowed := s.registerFlow(flow)
+	if !allowed {
+		curDec := s.Engine.Decide(Request{Host: host, Port: port, Method: method})
+		rule, why := "policy_update", "denied by policy update"
+		body := s.denyBody(host, port, curDec)
+		if curDec.Action != ActionAllow {
+			if curDec.Rule != "" {
+				rule = curDec.Rule
+			}
+			if curDec.Why != "" {
+				why = curDec.Why
+			}
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: method,
+			Status: http.StatusForbidden, Rule: rule, Decision: string(ActionDeny), Why: why,
+		})
+		if sendHTTPResponses {
+			_, _ = io.WriteString(clientConn, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"+body+"\n")
+		}
+		return
+	}
+	defer unregister()
+	if sendHTTPResponses {
+		flow.addCloser(clientConn)
+		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			return
+		}
+	}
+	if len(replay) > 0 {
+		if _, exceeded, used, limit := s.UploadBudget.Consume(host, int64(len(replay))); exceeded {
+			s.auditUploadBudget(host, port, string(ModeSplice), method, "", 0, 0, used, limit)
+			return
+		}
+		if _, err := upstream.Write(replay); err != nil {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: method,
+				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
+			})
+			return
+		}
+	}
+	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
+	totalUp := int64(len(replay)) + up
+	if budgetHit {
+		_, used, limit, _ := s.UploadBudget.Remaining(host)
+		s.auditUploadBudget(host, port, string(ModeSplice), method, "", totalUp, down, used, limit)
+		return
+	}
+	s.emitAudit(AuditEvent{
+		Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: method,
+		Status: http.StatusOK, Up: totalUp, Down: down,
+		Rule: dec.Rule, Decision: auditDecision(dec),
+	})
 }
 
 // spliceConnsWithBudget copies bytes bidirectionally while enforcing host's

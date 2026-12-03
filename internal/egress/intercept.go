@@ -294,11 +294,24 @@ func (s *Server) checkInterceptService(
 	)
 	if s.Engine.needsServiceBodyForDecision(dec, target.host, canon.Method, canon.Path) {
 		var berr error
-		withBodyReadDeadline(r, false, func() {
-			bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
-		})
-		if r.Body != nil {
-			_ = r.Body.Close()
+		if isGitReceivePackRequest(canon.Method, canon.Path) {
+			var replay io.ReadCloser
+			withBodyReadDeadline(r, false, func() {
+				bodyBytes, replay, berr = peekReceivePackHeader(r.Body, r.Header)
+			})
+			if berr == nil {
+				r.Body = replay
+			} else if r.Body != nil {
+				_ = r.Body.Close()
+			}
+		} else {
+			withBodyReadDeadline(r, false, func() {
+				bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+			})
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			hasBody = berr == nil
 		}
 		if berr != nil {
 			status := http.StatusBadRequest
@@ -313,7 +326,6 @@ func (s *Server) checkInterceptService(
 			http.Error(w, berr.Error(), status)
 			return nil, false, ServiceDecision{}, false
 		}
-		hasBody = true
 	}
 	sdec := s.Engine.checkServiceForDecision(dec, target.host, target.port, canon.Method, canon.Path, bodyBytes)
 	if !sdec.Allowed {

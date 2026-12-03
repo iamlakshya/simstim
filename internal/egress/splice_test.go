@@ -1,8 +1,13 @@
 package egress
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -121,4 +126,126 @@ func TestStreamListenerCloseUnblocksFullEnqueue(t *testing.T) {
 			t.Fatalf("queued conn %d was not closed by Close()", i)
 		}
 	}
+}
+
+func TestSpliceTunnelPolicyEvictionDoesNotChargeReplayAndWrites403AndAudits(t *testing.T) {
+	t.Run("connect_non_443_writes_403_hint_and_audits", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s/splice-evict",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Allow: []string{"tunnel.example:8443"}},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		dialer := NewSafeDialer(nil, eng)
+		dialer.Dial = func(context.Context, string, string) (net.Conn, error) {
+			// Concurrent policy deny arrives right before registerFlow runs.
+			if err := eng.Deny("tunnel.example"); err != nil {
+				t.Errorf("Deny: %v", err)
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Dialer: dialer,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+
+		clientSide, serverSide := net.Pipe()
+		defer func() { _ = clientSide.Close() }()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { _ = serverSide.Close() }()
+			dec := Decision{Action: ActionAllow, Mode: ModeSplice, Rule: "allow:tunnel.example:8443"}
+			srv.runSpliceTunnel(context.Background(), serverSide, []netip.Addr{netip.MustParseAddr("93.184.216.34")}, "tunnel.example", 8443, http.MethodConnect, dec, nil, true)
+		}()
+
+		respBytes, err := io.ReadAll(clientSide)
+		if err != nil {
+			t.Fatalf("ReadAll clientSide: %v", err)
+		}
+		<-done
+		resp := string(respBytes)
+		if !strings.HasPrefix(resp, "HTTP/1.1 403 Forbidden") || !strings.Contains(resp, "Try:") {
+			t.Fatalf("client response = %q, want HTTP/1.1 403 Forbidden with Try: hint", resp)
+		}
+		auditMu.Lock()
+		defer auditMu.Unlock()
+		if len(events) != 1 || events[0].Decision != string(ActionDeny) || events[0].Status != http.StatusForbidden {
+			t.Fatalf("audit events = %+v, want 1 403 deny event", events)
+		}
+	})
+
+	t.Run("transparent_eviction_does_not_charge_replay_and_audits", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s/splice-replay",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Allow:        []string{"tls.example:443"},
+				UploadBudget: "1MiB",
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		dialer := NewSafeDialer(nil, eng)
+		dialer.Dial = func(context.Context, string, string) (net.Conn, error) {
+			if err := eng.Deny("tls.example"); err != nil {
+				t.Errorf("Deny: %v", err)
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Dialer: dialer,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+
+		c1, c2 := net.Pipe()
+		defer func() { _ = c1.Close() }()
+		replay := []byte("client-hello-replay-bytes")
+		dec := Decision{Action: ActionAllow, Mode: ModeSplice, Rule: "allow:tls.example:443"}
+		srv.runSpliceTunnel(context.Background(), c2, []netip.Addr{netip.MustParseAddr("93.184.216.34")}, "tls.example", 443, "", dec, replay, false)
+		_ = c2.Close()
+
+		_, used, _, _ := srv.UploadBudget.Remaining("tls.example")
+		if used != 0 {
+			t.Fatalf("UploadBudget charged %d replay bytes on rejected flow, want 0", used)
+		}
+		auditMu.Lock()
+		defer auditMu.Unlock()
+		if len(events) != 1 || events[0].Decision != string(ActionDeny) || events[0].Status != http.StatusForbidden {
+			t.Fatalf("audit events = %+v, want 1 403 deny event", events)
+		}
+	})
 }

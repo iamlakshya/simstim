@@ -2,7 +2,9 @@ package egress
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"io"
 	"net/http"
@@ -231,5 +233,60 @@ func TestShouldCountUsageDerivesSubscriptionPathsFromAgentTable(t *testing.T) {
 		if shouldCountUsage(tc.wire, tc.method, tc.path, http.StatusOK) {
 			t.Errorf("shouldCountUsage(%q, %s, %q, 200) = true, want false", tc.wire, tc.method, tc.path)
 		}
+	}
+}
+
+func TestUsageReadCloserDecodesZlibAndRawDeflate(t *testing.T) {
+	const payload = `{"id":"msg_z","type":"message","usage":{"input_tokens":11,"output_tokens":7}}`
+
+	var zlibBuf bytes.Buffer
+	zw := zlib.NewWriter(&zlibBuf)
+	if _, err := io.WriteString(zw, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var rawBuf bytes.Buffer
+	fw, err := flate.NewWriter(&rawBuf, flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(fw, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"rfc1950_zlib", zlibBuf.Bytes()},
+		{"rfc1951_raw_deflate", rawBuf.Bytes()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := newUsageObserver(WireAnthropicMessages, 10, "application/json")
+			var gotUsage *TokenUsage
+			rc, decompressed := newUsageReadCloser(io.NopCloser(bytes.NewReader(tc.data)), "deflate", obs, func(_ int64, u *TokenUsage) {
+				gotUsage = u
+			})
+			if !decompressed {
+				t.Fatal("decompressed = false, want true")
+			}
+			out, err := io.ReadAll(rc)
+			if err != nil {
+				t.Fatalf("ReadAll: %v", err)
+			}
+			_ = rc.Close()
+			if string(out) != payload {
+				t.Fatalf("decoded = %q, want %q", out, payload)
+			}
+			if gotUsage == nil || gotUsage.InputTokens != 11 || gotUsage.OutputTokens != 7 {
+				t.Fatalf("usage = %+v, want input=11 output=7", gotUsage)
+			}
+		})
 	}
 }

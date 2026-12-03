@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -257,8 +258,86 @@ func (s *Server) Close() {
 	}
 }
 
+type httpUpgradeTrackerKey struct{}
+
+// httpUpgradeTracker wraps the ResponseWriter for plain-HTTP forward-proxy
+// requests so 101 Switching Protocols upgrades (WebSockets) attach the hijacked
+// client connection to flow eviction and explicitly close both client and
+// upstream connections when goproxy's WebSocket relay exits.
+type httpUpgradeTracker struct {
+	http.ResponseWriter
+	mu           sync.Mutex
+	flow         *activeFlow
+	upgradeBody  io.Closer
+	hijackedConn net.Conn
+}
+
+func httpUpgradeTrackerFrom(ctx context.Context) *httpUpgradeTracker {
+	t, _ := ctx.Value(httpUpgradeTrackerKey{}).(*httpUpgradeTracker)
+	return t
+}
+
+func (t *httpUpgradeTracker) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+func (t *httpUpgradeTracker) Flush() {
+	if fl, ok := t.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (t *httpUpgradeTracker) setUpgrade(body io.Closer, flow *activeFlow) {
+	t.mu.Lock()
+	t.upgradeBody = body
+	t.flow = flow
+	conn := t.hijackedConn
+	t.mu.Unlock()
+	if conn != nil && flow != nil {
+		flow.addCloser(conn)
+	}
+}
+
+func (t *httpUpgradeTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := t.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("egress: response writer does not support hijack")
+	}
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	t.mu.Lock()
+	t.hijackedConn = conn
+	flow := t.flow
+	t.mu.Unlock()
+	if flow != nil {
+		flow.addCloser(conn)
+	}
+	return conn, brw, nil
+}
+
+func (t *httpUpgradeTracker) cleanup() {
+	t.mu.Lock()
+	conn := t.hijackedConn
+	body := t.upgradeBody
+	t.hijackedConn = nil
+	t.upgradeBody = nil
+	t.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if body != nil {
+		_ = body.Close()
+	}
+}
+
 // ServeHTTP delegates explicit HTTP proxy and CONNECT requests to goproxy.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r != nil && r.Method != http.MethodConnect && r.URL != nil && r.URL.IsAbs() {
+		trk := &httpUpgradeTracker{ResponseWriter: w}
+		defer trk.cleanup()
+		s.proxy.ServeHTTP(trk, r.WithContext(context.WithValue(r.Context(), httpUpgradeTrackerKey{}, trk)))
+		return
+	}
 	s.proxy.ServeHTTP(w, r)
 }
 
@@ -374,82 +453,9 @@ func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host st
 			})
 			return
 		}
-		s.spliceConnectTunnel(ctx, clientConn, addrs, host, port, dec, replay, false)
+		s.runSpliceTunnel(ctx, clientConn, addrs, host, port, http.MethodConnect, dec, replay, false)
 		return
 	}
 
-	s.spliceConnectTunnel(ctx, clientConn, addrs, host, port, dec, nil, true)
-}
-
-func (s *Server) spliceConnectTunnel(
-	ctx context.Context,
-	clientConn net.Conn,
-	addrs []netip.Addr,
-	host string,
-	port int,
-	dec Decision,
-	replay []byte,
-	send200AfterRegister bool,
-) {
-	upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
-	if err != nil {
-		if send200AfterRegister {
-			_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"+err.Error()+"\n")
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-			Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
-		})
-		return
-	}
-	defer func() { _ = upstream.Close() }()
-	if len(replay) > 0 {
-		if _, exceeded, used, limit := s.UploadBudget.Consume(host, int64(len(replay))); exceeded {
-			s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
-			return
-		}
-	}
-	flowCtx, flowCancel := context.WithCancel(ctx)
-	defer flowCancel()
-	unregister, allowed := s.registerFlow(&activeFlow{
-		kind:        flowSplice,
-		host:        host,
-		port:        port,
-		addrs:       []netip.Addr{dialedAddr},
-		oneShot:     isOneShotDecision(dec),
-		explicitIP:  decisionAllowsExplicitIP(dec),
-		decidedSnap: dec.snap,
-		cancel:      flowCancel,
-		closers:     []io.Closer{clientConn, upstream},
-	})
-	if !allowed {
-		return
-	}
-	defer unregister()
-	if send200AfterRegister {
-		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-			return
-		}
-	}
-	if len(replay) > 0 {
-		if _, err := upstream.Write(replay); err != nil {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
-			})
-			return
-		}
-	}
-	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
-	totalUp := int64(len(replay)) + up
-	if budgetHit {
-		_, used, limit, _ := s.UploadBudget.Remaining(host)
-		s.auditUploadBudget(host, port, string(ModeSplice), http.MethodConnect, "", totalUp, down, used, limit)
-		return
-	}
-	s.emitAudit(AuditEvent{
-		Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
-		Status: http.StatusOK, Up: totalUp, Down: down,
-		Rule: dec.Rule, Decision: auditDecision(dec),
-	})
+	s.runSpliceTunnel(ctx, clientConn, addrs, host, port, http.MethodConnect, dec, nil, true)
 }

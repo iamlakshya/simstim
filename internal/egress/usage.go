@@ -406,59 +406,20 @@ type usageReadCloser struct {
 	onDone   func(down int64, usage *TokenUsage)
 }
 
-type replayOnFailReader struct {
-	r         io.Reader
-	recording bool
-	buf       bytes.Buffer
-}
-
-func (rr *replayOnFailReader) Read(p []byte) (int, error) {
-	n, err := rr.r.Read(p)
-	if n > 0 && rr.recording {
-		rr.buf.Write(p[:n])
-	}
-	return n, err //nolint:wrapcheck // preserve io.EOF and underlying stream errors
-}
-
 func newUsageReadCloser(rc io.ReadCloser, contentEncoding string, obs *usageObserver, onDone func(int64, *TokenUsage)) (io.ReadCloser, bool) {
-	decoded := rc
-	decompressed := false
+	decoded, decompressed := rc, false
 	switch strings.ToLower(strings.TrimSpace(contentEncoding)) {
 	case "gzip":
-		rec := &replayOnFailReader{r: rc, recording: true}
-		if gr, err := gzip.NewReader(rec); err == nil {
-			rec.recording = false
-			rec.buf.Reset()
-			decoded = &stackedCloser{Reader: gr, closers: []io.Closer{gr, rc}}
-			decompressed = true
+		if d, replay, ok := tryReplayDecompressor(rc, func(r io.Reader) (io.ReadCloser, error) { return gzip.NewReader(r) }); ok {
+			decoded, decompressed = d, true
 		} else {
-			rec.recording = false
-			decoded = &stackedCloser{
-				Reader:  io.MultiReader(bytes.NewReader(rec.buf.Bytes()), rc),
-				closers: []io.Closer{rc},
-			}
+			decoded = &stackedCloser{Reader: replay, closers: []io.Closer{rc}}
 		}
 	case "deflate":
 		fr := newDeflateReader(rc)
-		decoded = &stackedCloser{Reader: fr, closers: []io.Closer{fr, rc}}
-		decompressed = true
+		decoded, decompressed = &stackedCloser{Reader: fr, closers: []io.Closer{fr, rc}}, true
 	}
 	return &usageReadCloser{rc: decoded, observer: obs, onDone: onDone}, decompressed
-}
-
-type stackedCloser struct {
-	io.Reader
-	closers []io.Closer
-}
-
-func (s *stackedCloser) Close() error {
-	var first error
-	for _, c := range s.closers {
-		if err := c.Close(); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
 }
 
 func (u *usageReadCloser) Read(p []byte) (int, error) {

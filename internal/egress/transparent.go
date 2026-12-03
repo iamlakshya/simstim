@@ -2,7 +2,6 @@ package egress
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -75,59 +74,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		}
 	}
 
-	upstream, dialedAddr, err := s.Dialer.DialChecked(ctx, addrs, port)
-	if err != nil {
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
-			Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
-		})
-		return
-	}
-	defer func() { _ = upstream.Close() }()
-	if len(replay) > 0 {
-		if _, exceeded, used, limit := s.UploadBudget.Consume(normHost, int64(len(replay))); exceeded {
-			s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", 0, 0, used, limit)
-			return
-		}
-	}
-	flowCtx, flowCancel := context.WithCancel(ctx)
-	defer flowCancel()
-	unregister, allowed := s.registerFlow(&activeFlow{
-		kind:        flowSplice,
-		host:        normHost,
-		port:        port,
-		addrs:       []netip.Addr{dialedAddr},
-		oneShot:     isOneShotDecision(dec),
-		explicitIP:  decisionAllowsExplicitIP(dec),
-		decidedSnap: dec.snap,
-		cancel:      flowCancel,
-		closers:     []io.Closer{clientConn, upstream},
-	})
-	if !allowed {
-		return
-	}
-	defer unregister()
-	if len(replay) > 0 {
-		if _, err := upstream.Write(replay); err != nil {
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
-				Status: http.StatusBadGateway, Rule: dec.Rule, Decision: "error", Why: err.Error(),
-			})
-			return
-		}
-	}
-	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, normHost, s.UploadBudget)
-	totalUp := int64(len(replay)) + up
-	if budgetHit {
-		_, used, limit, _ := s.UploadBudget.Remaining(normHost)
-		s.auditUploadBudget(normHost, port, string(ModeSplice), "", "", totalUp, down, used, limit)
-		return
-	}
-	s.emitAudit(AuditEvent{
-		Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice),
-		Status: http.StatusOK, Up: totalUp, Down: down,
-		Rule: dec.Rule, Decision: auditDecision(dec),
-	})
+	s.runSpliceTunnel(ctx, clientConn, addrs, normHost, port, "", dec, replay, false)
 }
 
 func (s *Server) peekTransparentClientHello(ctx context.Context, clientConn net.Conn, normHost string, port int, dec Decision) ([]byte, bool) {

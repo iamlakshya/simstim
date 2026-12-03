@@ -2,9 +2,13 @@ package egress
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +16,48 @@ import (
 )
 
 const maxAuditPathBytes = 256
+
+// auditReadWriteCloser wraps a 101 Switching Protocols upstream body while
+// preserving io.ReadWriteCloser so goproxy can relay WebSocket frames and
+// recording transferred bytes on close.
+type auditReadWriteCloser struct {
+	io.ReadWriteCloser
+	up     atomic.Int64
+	down   atomic.Int64
+	once   sync.Once
+	onDone func(up, down int64)
+}
+
+func (a *auditReadWriteCloser) Read(p []byte) (int, error) {
+	n, err := a.ReadWriteCloser.Read(p)
+	if n > 0 {
+		a.down.Add(int64(n))
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("egress: read upgraded body: %w", err)
+	}
+	return n, err //nolint:wrapcheck // io.EOF must be returned directly for io.Copy
+}
+
+func (a *auditReadWriteCloser) Write(p []byte) (int, error) {
+	n, err := a.ReadWriteCloser.Write(p)
+	if n > 0 {
+		a.up.Add(int64(n))
+	}
+	if err != nil {
+		return n, fmt.Errorf("egress: write upgraded body: %w", err)
+	}
+	return n, nil
+}
+
+func (a *auditReadWriteCloser) Close() error {
+	err := a.ReadWriteCloser.Close()
+	a.once.Do(func() { a.onDone(a.up.Load(), a.down.Load()) })
+	if err != nil {
+		return fmt.Errorf("egress: close upgraded body: %w", err)
+	}
+	return nil
+}
 
 // AuditEvent is one JSON audit line emitted by the egress process for each
 // flow, HTTP request or DNS query (spec 7.2). It aliases api.EgressAuditEvent

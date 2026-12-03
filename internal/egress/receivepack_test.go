@@ -2,8 +2,16 @@ package egress
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -222,6 +230,158 @@ func FuzzParseReceivePackCommands(f *testing.F) {
 					t.Fatalf("validator allowed ref outside prefix %q: %q", prefix, c.Ref)
 				}
 			}
+		}
+	})
+}
+
+type streamingPackReader struct {
+	prefix    []byte
+	prefixOff int
+	rem       int64
+	readTotal *atomic.Int64
+}
+
+func (r *streamingPackReader) Read(p []byte) (int, error) {
+	if r.prefixOff < len(r.prefix) {
+		n := copy(p, r.prefix[r.prefixOff:])
+		r.prefixOff += n
+		if r.readTotal != nil {
+			r.readTotal.Add(int64(n))
+		}
+		return n, nil
+	}
+	if r.rem <= 0 {
+		return 0, io.EOF
+	}
+	want := min(int64(len(p)), r.rem)
+	for i := range want {
+		p[i] = 'P'
+	}
+	r.rem -= want
+	if r.readTotal != nil {
+		r.readTotal.Add(want)
+	}
+	return int(want), nil
+}
+
+func (r *streamingPackReader) Close() error { return nil }
+
+func TestGitReceivePackStreamsLargePackfileWithout64MiBBuffering(t *testing.T) {
+	const packSize = MaxDecodedBodyBytes + (4 << 20) // 68 MiB > 64 MiB cap
+	const (
+		zeroOID = "0000000000000000000000000000000000000000"
+		newOID  = "1111111111111111111111111111111111111111"
+	)
+
+	t.Run("streams_plain_packfile_over_64MiB", func(t *testing.T) {
+		var upstreamReceived atomic.Int64
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n, err := io.Copy(io.Discard, r.Body)
+			if err != nil {
+				t.Errorf("upstream io.Copy: %v", err)
+			}
+			upstreamReceived.Store(n)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("push-ok"))
+		}))
+		defer upstream.Close()
+
+		eng, err := NewEngine(Config{
+			Session:   "box/sess1",
+			SessionID: "sess1",
+			Sandbox:   SandboxConfig{Preset: PresetBalanced},
+			Network: NetworkConfig{
+				Allow:        []string{"github.com:80"},
+				Push:         []string{"github.com/alice/app"},
+				UploadBudget: "1MiB",
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		dialer := NewSafeDialer(nil, eng)
+		dialer.Resolver = staticTestResolver{netip.MustParseAddr("93.184.216.34")}
+		dialer.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+		}
+		srv, err := NewServer(ServerOptions{Engine: eng, Dialer: dialer})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		header := makeReceivePackBody([]string{
+			fmt.Sprintf("%s %s %sfeat\x00report-status\n", zeroOID, newOID, eng.SessionRefPrefix()),
+		}, nil)
+		body := &streamingPackReader{prefix: header, rem: packSize}
+		req := httptest.NewRequest(http.MethodPost, "http://github.com/alice/app.git/git-receive-pack", body)
+		req.ContentLength = int64(len(header)) + packSize
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "push-ok" {
+			t.Fatalf("large git push = %d %q, want 200 push-ok", rec.Code, rec.Body.String())
+		}
+		wantBytes := int64(len(header)) + packSize
+		if got := upstreamReceived.Load(); got != wantBytes {
+			t.Fatalf("upstream received %d bytes, want %d", got, wantBytes)
+		}
+	})
+
+	t.Run("peeks_gzip_header_and_replays_full_stream", func(t *testing.T) {
+		rawHeader := makeReceivePackBody([]string{
+			fmt.Sprintf("%s %s refs/heads/%s/sess1/feat\x00report-status\n", zeroOID, newOID, brand.Name),
+		}, nil)
+		trailing := bytes.Repeat([]byte("PACKDATA"), 16<<10)
+		var gzBuf bytes.Buffer
+		gw := gzip.NewWriter(&gzBuf)
+		if _, err := gw.Write(rawHeader); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gw.Write(trailing); err != nil {
+			t.Fatal(err)
+		}
+		if err := gw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		hdr := http.Header{"Content-Encoding": {"gzip"}}
+		peeked, replay, err := peekReceivePackHeader(io.NopCloser(bytes.NewReader(gzBuf.Bytes())), hdr)
+		if err != nil {
+			t.Fatalf("peekReceivePackHeader(gzip): %v", err)
+		}
+		defer func() { _ = replay.Close() }()
+		if !bytes.Equal(peeked, rawHeader) {
+			t.Fatalf("peeked header mismatch: got %d bytes, want %d", len(peeked), len(rawHeader))
+		}
+		replayedWire, err := io.ReadAll(replay)
+		if err != nil {
+			t.Fatalf("ReadAll replay: %v", err)
+		}
+		if !bytes.Equal(replayedWire, gzBuf.Bytes()) {
+			t.Fatal("replayed gzip wire bytes do not match original stream")
+		}
+	})
+
+	t.Run("refused_branch_does_not_buffer_trailing_packfile", func(t *testing.T) {
+		var readBytes atomic.Int64
+		header := makeReceivePackBody([]string{
+			fmt.Sprintf("%s %s refs/heads/main\x00report-status\n", zeroOID, newOID),
+		}, nil)
+		body := &streamingPackReader{prefix: header, rem: packSize, readTotal: &readBytes}
+		peeked, replay, err := peekReceivePackHeader(body, http.Header{})
+		if err != nil {
+			t.Fatalf("peekReceivePackHeader: %v", err)
+		}
+		defer func() { _ = replay.Close() }()
+		cmds, err := ParseReceivePackCommands(bytes.NewReader(peeked))
+		if err != nil {
+			t.Fatalf("ParseReceivePackCommands: %v", err)
+		}
+		if verr := ValidateReceivePackCommands(cmds, "refs/heads/"+brand.Name+"/sess1/"); verr == nil {
+			t.Fatal("expected refs/heads/main to be refused")
+		}
+		if got := readBytes.Load(); got != int64(len(header)) {
+			t.Fatalf("read %d bytes from packfile stream, want only header %d bytes", got, len(header))
 		}
 	})
 }

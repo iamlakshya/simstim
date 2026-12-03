@@ -2,9 +2,13 @@ package egress
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -35,6 +39,118 @@ type ReceivePackCommand struct {
 // the normalized repository path ("<owner>/<repo>").
 func ExtractGitReceivePackRepo(canonPath string) (string, bool) {
 	return extractGitSmartHTTPRepo(canonPath, "/git-receive-pack")
+}
+
+func isGitReceivePackRequest(method, canonPath string) bool {
+	if !strings.EqualFold(method, http.MethodPost) {
+		return false
+	}
+	_, ok := ExtractGitReceivePackRepo(canonPath)
+	return ok
+}
+
+// peekReceivePackHeader stream-peeks only the pkt-line ref command header (up
+// to the terminating "0000" flush-pkt, capped at maxReceivePackHeaderBytes)
+// without buffering the trailing packfile, returning the decoded header bytes
+// for validation and a prefix-replaying io.ReadCloser that streams the exact
+// original wire body upstream.
+func peekReceivePackHeader(body io.ReadCloser, header http.Header) ([]byte, io.ReadCloser, error) {
+	encRaw, err := singleContentEncoding(header)
+	if err != nil {
+		return nil, nil, err
+	}
+	if body == nil || body == http.NoBody {
+		return nil, body, nil
+	}
+	const rawHeaderSlack = 64 << 10
+	rawCap := int64(maxReceivePackHeaderBytes) + rawHeaderSlack
+	var rawRec bytes.Buffer
+	limitedRaw := &io.LimitedReader{R: io.TeeReader(body, &rawRec), N: rawCap + 1}
+
+	enc := strings.ToLower(strings.TrimSpace(encRaw))
+	var (
+		src    io.Reader = limitedRaw
+		closer io.Closer
+	)
+	switch enc {
+	case "", "identity":
+	case "gzip":
+		gz, gerr := gzip.NewReader(limitedRaw)
+		if gerr != nil {
+			if limitedRaw.N == 0 {
+				return nil, nil, fmt.Errorf("%w: compressed receive-pack header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, rawCap)
+			}
+			return nil, nil, fmt.Errorf("egress: invalid gzip body: %w. Try: send valid gzip or uncompressed content", gerr)
+		}
+		closer = gz
+		src = gz
+	case "deflate":
+		rec := &replayOnFailReader{r: limitedRaw, recording: true}
+		if zr, zerr := zlib.NewReader(rec); zerr == nil {
+			rec.recording = false
+			rec.buf.Reset()
+			closer = zr
+			src = zr
+		} else {
+			rec.recording = false
+			fr := flate.NewReader(io.MultiReader(bytes.NewReader(rec.buf.Bytes()), limitedRaw))
+			closer = fr
+			src = fr
+		}
+	default:
+		return nil, nil, fmt.Errorf("%w: %q is not supported. Try: use identity, gzip or deflate", ErrUnsupportedEncoding, encRaw)
+	}
+	if closer != nil {
+		defer func() { _ = closer.Close() }()
+	}
+
+	headerBytes, perr := readReceivePackHeaderPrefix(src)
+	if perr != nil {
+		return nil, nil, perr
+	}
+	if limitedRaw.N == 0 {
+		return nil, nil, fmt.Errorf("%w: compressed receive-pack header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, rawCap)
+	}
+	replay := &stackedCloser{
+		Reader:  io.MultiReader(bytes.NewReader(rawRec.Bytes()), body),
+		closers: []io.Closer{body},
+	}
+	return headerBytes, replay, nil
+}
+
+func readReceivePackHeaderPrefix(src io.Reader) ([]byte, error) {
+	var (
+		out    bytes.Buffer
+		lenBuf [4]byte
+	)
+	for {
+		n, err := io.ReadFull(src, lenBuf[:])
+		if n > 0 {
+			out.Write(lenBuf[:n])
+		}
+		if err != nil {
+			return out.Bytes(), nil
+		}
+		if out.Len() > maxReceivePackHeaderBytes {
+			return nil, fmt.Errorf("%w: receive-pack command header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, maxReceivePackHeaderBytes)
+		}
+		pktLen, perr := parsePktLineLen(lenBuf[:])
+		if perr != nil || pktLen == 0 || pktLen <= 4 || pktLen > maxReceivePackPktLen {
+			return out.Bytes(), nil
+		}
+		payloadLen := pktLen - 4
+		if out.Len()+payloadLen > maxReceivePackHeaderBytes {
+			return nil, fmt.Errorf("%w: receive-pack command header exceeds %d bytes. Try: push fewer refs at once", ErrBodyTooLarge, maxReceivePackHeaderBytes)
+		}
+		payload := make([]byte, payloadLen)
+		pn, rerr := io.ReadFull(src, payload)
+		if pn > 0 {
+			out.Write(payload[:pn])
+		}
+		if rerr != nil {
+			return out.Bytes(), nil
+		}
+	}
 }
 
 // ExtractGitInfoRefsRepo checks whether canonPath targets a Git smart-HTTP

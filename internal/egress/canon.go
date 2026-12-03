@@ -441,3 +441,43 @@ func hexNibble(c byte) (byte, bool) {
 		return 0, false
 	}
 }
+
+type replayOnFailReader struct {
+	r         io.Reader
+	recording bool
+	buf       bytes.Buffer
+}
+
+func (rr *replayOnFailReader) Read(p []byte) (int, error) {
+	n, err := rr.r.Read(p)
+	if n > 0 && rr.recording {
+		rr.buf.Write(p[:n])
+	}
+	return n, err //nolint:wrapcheck // preserve io.EOF and underlying stream errors
+}
+
+func tryReplayDecompressor(rc io.ReadCloser, open func(io.Reader) (io.ReadCloser, error)) (io.ReadCloser, io.Reader, bool) {
+	rec := &replayOnFailReader{r: rc, recording: true}
+	if dr, err := open(rec); err == nil {
+		rec.recording = false
+		rec.buf.Reset()
+		return &stackedCloser{Reader: dr, closers: []io.Closer{dr, rc}}, nil, true
+	}
+	rec.recording = false
+	return nil, io.MultiReader(bytes.NewReader(rec.buf.Bytes()), rc), false
+}
+
+type stackedCloser struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (s *stackedCloser) Close() error {
+	var first error
+	for _, c := range s.closers {
+		if err := c.Close(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
