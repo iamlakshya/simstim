@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/term"
@@ -19,7 +20,7 @@ func BenchmarkAttachOutputFramesWithClipboardWrite(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer out.Close()
-	mem := clipMemoryAt(filepath.Join(b.TempDir(), "paste-guard.json"))
+	mem := newClipMemory(filepath.Join(b.TempDir(), "paste-guard.json"), time.Now)
 	a := &attacher{o: AttachOptions{Out: out}, tracker: term.NewTracker(), guard: newPasteGuard(mem)}
 	agent := termtest.AgentOutput(32 << 10)
 	b.SetBytes(int64(len(agent)))

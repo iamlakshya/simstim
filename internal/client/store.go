@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -73,6 +74,9 @@ type Roots struct {
 // without touching process environment variables.
 type Store struct {
 	roots Roots
+
+	clipMu   sync.Mutex
+	clipMems map[string]*clipMemory
 }
 
 // NewStore builds a Store backed strictly by roots. It cleans non-empty paths

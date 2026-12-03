@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/filelock"
@@ -24,19 +25,27 @@ type localAttachRecord struct {
 	PID     int    `json:"pid"`
 }
 
-func attachedSessionsDir() string {
-	return filepath.Join(StateDir(), "attached")
+func (s *Store) attachedSessionsDir() string {
+	return filepath.Join(s.StateDir(), "attached")
+}
+
+func (s *Store) attachedLockPath() string {
+	return filepath.Join(s.StateDir(), "attached.lock")
 }
 
 // RegisterLocalAttach records that this laptop process is currently attached
-// to host/session by holding an exclusive flock on a private marker file under
-// StateDir()/attached/. If the process exits unexpectedly, the OS releases the
-// lock automatically so watchers never treat stale files as active attaches.
-func RegisterLocalAttach(host, session string) func() {
+// to host/session by holding a shared file lock on a private marker file under
+// s.StateDir()/attached/. Holding a shared lock allows other processes on
+// Windows (where LockFileEx locks are mandatory) to read byte 0 while probing
+// liveness with a non-blocking exclusive lock, and closing before rename/remove
+// avoids Windows sharing violations. If the process exits unexpectedly, the OS
+// releases the lock automatically so watchers never treat stale files as active.
+func (s *Store) RegisterLocalAttach(host, session string) func() {
 	if host == "" || session == "" {
 		return func() {}
 	}
-	dir := attachedSessionsDir()
+	st := s.orDefault()
+	dir := st.attachedSessionsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return func() {}
 	}
@@ -44,36 +53,68 @@ func RegisterLocalAttach(host, session string) func() {
 	pid := os.Getpid()
 	tmpPath := filepath.Join(dir, fmt.Sprintf("%d-%d.tmp", pid, seq))
 	path := filepath.Join(dir, fmt.Sprintf("%d-%d.json", pid, seq))
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err := writeTempAttachMarker(tmpPath, localAttachRecord{Host: host, Session: session, PID: pid}); err != nil {
+		return func() {}
+	}
+	dirLock := st.attachedLockPath()
+	unlockDir, err := filelock.Lock(dirLock, 2*time.Second, true)
 	if err != nil {
-		return func() {}
-	}
-	ok, err := filelock.TryLockFile(f, true)
-	if err != nil || !ok {
-		_ = f.Close()
 		_ = os.Remove(tmpPath)
-		return func() {}
-	}
-	if err := writeLocalAttachRecord(f, localAttachRecord{Host: host, Session: session, PID: pid}); err != nil {
-		_ = os.Remove(tmpPath)
-		_ = filelock.UnlockFile(f)
-		_ = f.Close()
 		return func() {}
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
+		unlockDir()
 		_ = os.Remove(tmpPath)
-		_ = filelock.UnlockFile(f)
-		_ = f.Close()
 		return func() {}
 	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		_ = os.Remove(path)
+		unlockDir()
+		return func() {}
+	}
+	ok, err := filelock.TryLockFile(f, false)
+	if err != nil || !ok {
+		_ = f.Close()
+		_ = os.Remove(path)
+		unlockDir()
+		return func() {}
+	}
+	unlockDir()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			_ = os.Remove(path)
+			u, uerr := filelock.Lock(dirLock, 2*time.Second, true)
 			_ = filelock.UnlockFile(f)
 			_ = f.Close()
+			_ = os.Remove(path)
+			if uerr == nil {
+				u()
+			}
 		})
 	}
+}
+
+// RegisterLocalAttach delegates to the default Store.
+func RegisterLocalAttach(host, session string) func() {
+	return DefaultStore().RegisterLocalAttach(host, session)
+}
+
+func writeTempAttachMarker(tmpPath string, rec localAttachRecord) error {
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create attach marker %s: %w", tmpPath, err)
+	}
+	werr := writeLocalAttachRecord(f, rec)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmpPath)
+		if werr != nil {
+			return werr
+		}
+		return fmt.Errorf("close attach marker %s: %w", tmpPath, cerr)
+	}
+	return nil
 }
 
 // attachRecordWriter writes the marshalled presence marker to f. Tests swap it
@@ -97,14 +138,24 @@ func writeLocalAttachRecord(w io.Writer, rec localAttachRecord) error {
 }
 
 // IsLocallyAttached reports whether any live attach process on this laptop is
-// currently attached to host/session. Unlocked stale marker files left behind
-// by crashed processes are removed as they are encountered.
-func IsLocallyAttached(host, session string) bool {
+// currently attached to host/session under s. Unlocked stale marker files left
+// behind by crashed processes are removed as they are encountered.
+func (s *Store) IsLocallyAttached(host, session string) bool {
 	if host == "" || session == "" {
 		return false
 	}
-	dir := attachedSessionsDir()
+	st := s.orDefault()
+	dir := st.attachedSessionsDir()
 	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	unlockDir, err := filelock.Lock(st.attachedLockPath(), 2*time.Second, true)
+	if err != nil {
+		return false
+	}
+	defer unlockDir()
+	entries, err = os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
@@ -119,6 +170,11 @@ func IsLocallyAttached(host, session string) bool {
 	return false
 }
 
+// IsLocallyAttached delegates to the default Store.
+func IsLocallyAttached(host, session string) bool {
+	return DefaultStore().IsLocallyAttached(host, session)
+}
+
 func markerMatchesActiveAttach(path, host, session string) bool {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -126,10 +182,11 @@ func markerMatchesActiveAttach(path, host, session string) bool {
 	}
 	locked, err := filelock.TryLockFile(f, true)
 	if err == nil && locked {
-		// No live process holds this marker anymore; remove the stale file.
-		_ = os.Remove(path)
+		// No live process holds this marker anymore; unlock and close before
+		// removing so Windows allows deletion. Caller holds attached.lock.
 		_ = filelock.UnlockFile(f)
 		_ = f.Close()
+		_ = os.Remove(path)
 		return false
 	}
 	data, readErr := io.ReadAll(io.LimitReader(f, 4096))
@@ -144,13 +201,20 @@ func markerMatchesActiveAttach(path, host, session string) bool {
 	return rec.Host == host && rec.Session == session
 }
 
-// DefaultPresenceFile returns the presence file path configured via
-// <BRAND>_PRESENCE_FILE, falling back to CLAUDE_CLIENT_PRESENCE_FILE.
-func DefaultPresenceFile() string {
-	if p := strings.TrimSpace(os.Getenv(brand.Env("PRESENCE_FILE"))); p != "" {
+// DefaultPresenceFile returns the presence file path configured in s's
+// environment via <BRAND>_PRESENCE_FILE, falling back to
+// CLAUDE_CLIENT_PRESENCE_FILE.
+func (s *Store) DefaultPresenceFile() string {
+	st := s.orDefault()
+	if p := strings.TrimSpace(st.Getenv(brand.Env("PRESENCE_FILE"))); p != "" {
 		return p
 	}
-	return strings.TrimSpace(os.Getenv(claudePresenceEnv))
+	return strings.TrimSpace(st.Getenv(claudePresenceEnv))
+}
+
+// DefaultPresenceFile delegates to the default Store.
+func DefaultPresenceFile() string {
+	return DefaultStore().DefaultPresenceFile()
 }
 
 // PresenceFileActive reports whether path names an existing presence file,

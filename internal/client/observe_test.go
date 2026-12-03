@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -311,7 +312,7 @@ func BenchmarkAttachOutputFramesWithObserver(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer out.Close()
-	mem := clipMemoryAt(filepath.Join(b.TempDir(), "paste-guard.json"))
+	mem := newClipMemory(filepath.Join(b.TempDir(), "paste-guard.json"), time.Now)
 	a := &attacher{
 		o:       AttachOptions{Host: Host{Name: "box"}, Out: out},
 		tracker: term.NewTracker(),

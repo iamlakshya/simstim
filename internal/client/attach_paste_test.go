@@ -159,7 +159,7 @@ func TestPasteGuardRemembersAcrossSessions(t *testing.T) {
 	r.term.WaitFor("WROTE")
 	r.term.Type(detach)
 	r.end(done)
-	client.ForgetClipMemory() // as a new client process would start
+	r.store.ForgetClipMemory() // as a new client process would start
 
 	got := filepath.Join(r.h.Home, "pasted")
 	second := r.session("stty raw -echo; printf '\\033[?2004hREADY'; exec cat > " + got)
@@ -354,7 +354,7 @@ func TestPasteGuardUnknownSelection(t *testing.T) {
 			r.term.WaitFor("READY")
 			// The journal holds every write until the goroutine folds it into
 			// the file, which keeps the newest 256 of each list. Fold it first.
-			client.FlushClipMemory()
+			r.store.FlushClipMemory()
 			r.pasteRefused(t, id, local, got)
 			r.term.Type(detach)
 			r.end(done)
@@ -389,7 +389,7 @@ func TestPasteGuardKittyAcrossProcesses(t *testing.T) {
 		if !strings.Contains(out, "type=write") {
 			continue
 		}
-		client.ForgetClipMemory() // the next attach is in a new client process
+		r.store.ForgetClipMemory() // the next attach is in a new client process
 	}
 	r.failedAttach(t) // V4: an attach that fails keeps the state for the next
 	got := filepath.Join(r.h.Home, "pasted")
@@ -400,7 +400,7 @@ func TestPasteGuardKittyAcrossProcesses(t *testing.T) {
 	r.pasteRefused(t, id, local, got)
 	r.term.Type(detach)
 	r.end(done)
-	client.ForgetClipMemory() // the third process
+	r.store.ForgetClipMemory() // the third process
 	got = filepath.Join(r.h.Home, "pasted-third")
 	id = r.sessionPrinting(t, "", got)
 	r.term.Clear()

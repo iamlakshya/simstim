@@ -52,8 +52,31 @@ const (
 	clipWait   = 2 * time.Second // the longest wait for the file's lock
 )
 
-// clipPath is the memory's file.
-func clipPath() string { return filepath.Join(StateDir(), "paste-guard.json") }
+// clipPath is the paste guard memory's file under s.
+func (s *Store) clipPath() string { return filepath.Join(s.StateDir(), "paste-guard.json") }
+
+// clipMemory returns s's paste-guard memory for its StateDir so multiple
+// attaches sharing the same Store share their queue and terminal state without
+// leaking across isolated Stores.
+func (s *Store) clipMemory() *clipMemory {
+	st := s.orDefault()
+	path := st.clipPath()
+	st.clipMu.Lock()
+	defer st.clipMu.Unlock()
+	if st.clipMems == nil {
+		st.clipMems = map[string]*clipMemory{}
+	}
+	m := st.clipMems[path]
+	if m == nil {
+		nowFn := time.Now
+		if st.roots.Now != nil {
+			nowFn = st.roots.Now
+		}
+		m = newClipMemory(path, nowFn)
+		st.clipMems[path] = m
+	}
+	return m
+}
 
 // clipMemory is the memory in one file, as one process uses it.
 type clipMemory struct {
@@ -77,24 +100,6 @@ var clipLoadGap func()
 // clipPauseSave, when set, keeps the goroutine from saving. Tests use it to
 // show that the journal alone makes a write visible.
 var clipPauseSave bool
-
-var (
-	clipMemMu sync.Mutex
-	clipMems  = map[string]*clipMemory{}
-)
-
-// clipMemoryAt is the memory in the file at path. Each process has one for
-// each file, so every attach in the launcher shares its queue.
-func clipMemoryAt(path string) *clipMemory {
-	clipMemMu.Lock()
-	defer clipMemMu.Unlock()
-	m := clipMems[path]
-	if m == nil {
-		m = newClipMemory(path, time.Now)
-		clipMems[path] = m
-	}
-	return m
-}
 
 func newClipMemory(path string, now func() time.Time) *clipMemory {
 	return &clipMemory{path: path, now: now, pending: newClipSets()}

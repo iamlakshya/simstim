@@ -37,6 +37,7 @@ const detach = "\x1c"
 type attachRun struct {
 	t      *testing.T
 	h      *hosttest.Host
+	store  *client.Store
 	ch     client.Host
 	tr     *hosttest.Transport
 	term   *hosttest.Terminal
@@ -53,7 +54,7 @@ func newAttachRun(t *testing.T) *attachRun {
 	t.Setenv(brand.Env("TEST_CLIPBOARD_TEXT"), filepath.Join(t.TempDir(), "no-clipboard"))
 	h := hosttest.New(t)
 	ch, tr := h.ClientHost("box")
-	return &attachRun{t: t, h: h, ch: ch, tr: tr, term: hosttest.NewTerminal(t, 80, 24)}
+	return &attachRun{t: t, h: h, store: client.DefaultStore(), ch: ch, tr: tr, term: hosttest.NewTerminal(t, 80, 24)}
 }
 
 // session starts a session that runs a shell script.
@@ -92,6 +93,9 @@ type attachEnd struct {
 // attach runs client.Attach in the background.
 func (r *attachRun) attach(ctx context.Context, id string, settings client.Settings) chan attachEnd {
 	r.t.Helper()
+	if r.store != nil {
+		ctx = client.WithStore(ctx, r.store)
+	}
 	done := make(chan attachEnd, 1)
 	go func() {
 		res, err := client.Attach(ctx, client.AttachOptions{Host: r.ch, Session: id, Settings: settings, State: &r.state, In: r.term.TTY, Out: r.term.TTY})

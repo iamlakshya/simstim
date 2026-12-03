@@ -137,7 +137,8 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	}
 	tr := openAttachTrace(o.Session)
 	ctx = withTrace(ctx, tr)
-	a := &attacher{o: o, ssh: &SSH{Host: o.Host}, fd: int(o.In.Fd()), tracker: term.NewTracker(), filter: keys.New(dk, pk),
+	st := storeFromContext(ctx)
+	a := &attacher{o: o, ssh: NewSSH(ctx, o.Host, o.Interactive), fd: int(o.In.Fd()), tracker: term.NewTracker(), filter: keys.New(dk, pk),
 		key: o.Host.Name + "/" + o.Session, swallow: map[int]bool{}, tr: tr, obs: newOutputObserver(o.Host.Name)}
 	a.res.TerminalAdvisories = termAdvs
 	attachCtx, attachCancel := context.WithCancel(ctx)
@@ -169,7 +170,7 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	}
 	a.walled = o.Walled || att.Walled
 	DebugLog().Debug("attached", diag.CatKey, diag.CatAttach, "mode", att.Mode, "from", att.From, "live", att.Live)
-	releaseAttach := RegisterLocalAttach(o.Host.Name, o.Session)
+	releaseAttach := st.RegisterLocalAttach(o.Host.Name, o.Session)
 	defer releaseAttach()
 	stopPorts := func() {}
 	defer func() { stopPorts() }()
@@ -193,7 +194,7 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	// The paste guard takes the terminal's state that the last attach in
 	// this process left only now, when nothing more can fail before the
 	// detach gives it back.
-	a.guard = newPasteGuard(clipMemoryAt(clipPath()))
+	a.guard = newPasteGuard(st.clipMemory())
 	// Remember the title, to put it back on detach. While attached the
 	// title is the agent's: the client draws nothing of its own.
 	runErr := a.write(attachCtx, []byte("\x1b[22;0t"))

@@ -85,13 +85,14 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 	if err != nil {
 		return err
 	}
+	st := storeOf(cmd)
 	presencePath := strings.TrimSpace(o.presenceFile)
 	if presencePath == "" {
-		presencePath = client.DefaultPresenceFile()
+		presencePath = st.DefaultPresenceFile()
 	}
 	filter := client.NewNotifyFilter(client.NotifyFilterOptions{
 		MinTurn:  o.minTurn,
-		Attached: client.IsLocallyAttached,
+		Attached: st.IsLocallyAttached,
 		Present: func() bool {
 			return client.PresenceFileActive(presencePath)
 		},

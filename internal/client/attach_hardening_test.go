@@ -347,6 +347,24 @@ func TestAttachMalformedProtocolFramesAndPresenceWriteFailure(t *testing.T) {
 			t.Fatalf("attached dir holds %d leftover files after write failure, want 0", len(entries))
 		}
 	})
+
+	t.Run("Store owns isolated clipMemory instances without global sharing", func(t *testing.T) {
+		stA := NewStore(Roots{StateDir: t.TempDir()})
+		stB := NewStore(Roots{StateDir: stA.StateDir()})
+		mA1 := stA.clipMemory()
+		mA2 := stA.clipMemory()
+		mB := stB.clipMemory()
+		if mA1 != mA2 {
+			t.Fatal("same Store returned distinct clipMemory instances")
+		}
+		if mA1 == mB {
+			t.Fatal("distinct Stores shared the same clipMemory instance")
+		}
+		stA.ForgetClipMemory()
+		if stA.clipMemory() == mA1 {
+			t.Fatal("ForgetClipMemory did not clear Store's cached clipMemory")
+		}
+	})
 }
 
 func TestAttachNotifySeenPrunedAndHeldKeepCapped(t *testing.T) {

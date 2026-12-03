@@ -18,7 +18,7 @@ func SSHClickURL(ctx context.Context, h Host) string {
 		return ""
 	}
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	vals, err := (&SSH{Host: h}).ConfigValues(sctx)
+	vals, err := NewSSH(sctx, h, false).ConfigValues(sctx)
 	cancel()
 	if err != nil {
 		return ""
