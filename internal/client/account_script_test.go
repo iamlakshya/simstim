@@ -2,6 +2,8 @@ package client_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,9 +12,24 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
+
+func testEd25519PubKey(t *testing.T, comment string) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ed25519 key: %v", err)
+	}
+	spub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatalf("marshal ssh public key: %v", err)
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(spub))) + " " + comment
+}
 
 func TestBuildAccountScriptDefaultsAndValidation(t *testing.T) {
 	plan, err := client.BuildAccountScript("my-vps", "")
@@ -252,7 +269,15 @@ esac
 `)
 	writeStub("systemctl", `exit 0`)
 	writeStub("service", `exit 0`)
-	writeStub("ssh-keygen", `echo "256 SHA256:TestHostFingerprint0123456789abcdef0123456 host (ED25519)"`)
+	realKeygen, _ := exec.LookPath("ssh-keygen")
+	keygenBody := `if [ "$1" = "-lf" ] && [ "$2" = "-" ]; then `
+	if realKeygen != "" {
+		keygenBody += `exec "` + realKeygen + `" -lf -; `
+	} else {
+		keygenBody += `exit 0; `
+	}
+	keygenBody += "fi\n" + `echo "256 SHA256:TestHostFingerprint0123456789abcdef0123456 host (ED25519)"`
+	writeStub("ssh-keygen", keygenBody)
 
 	sshdOut := opts.sshdLines
 	if sshdOut == "" {
@@ -310,7 +335,7 @@ func TestAccountScriptFreshAccountIdempotentAndExactUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	pubPath := filepath.Join(root, "laptop.pub")
-	const pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestLaptopKey1234567890 laptop@example"
+	pubKey := testEd25519PubKey(t, "laptop@example")
 	if err := os.WriteFile(pubPath, []byte(pubKey+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +408,7 @@ func TestAccountScriptPreExistingAccountNoTrailingNewlineAndDropInMode(t *testin
 		t.Fatal(err)
 	}
 	// Intentionally omit trailing newline from existing authorized_keys.
-	const existingKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExistingKeyKeepMe existing@example"
+	existingKey := testEd25519PubKey(t, "existing@example")
 	authKeysPath := filepath.Join(existingHome, ".ssh/authorized_keys")
 	if err := os.WriteFile(authKeysPath, []byte(existingKey), 0o600); err != nil {
 		t.Fatal(err)
@@ -413,7 +438,7 @@ func TestAccountScriptPreExistingAccountNoTrailingNewlineAndDropInMode(t *testin
 		t.Fatal(err)
 	}
 	pubPath := filepath.Join(root, "laptop.pub")
-	const newKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewLaptopKey laptop@example"
+	newKey := testEd25519PubKey(t, "laptop@example")
 	if err := os.WriteFile(pubPath, []byte(newKey+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +493,7 @@ func TestAccountScriptSymlinkAndStateTrustRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestLaptopKey1234567890 laptop@example"
+	pubKey := testEd25519PubKey(t, "laptop@example")
 
 	t.Run("setup refuses symlinked ~/.ssh", func(t *testing.T) {
 		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
@@ -514,7 +539,7 @@ func TestAccountScriptSymlinkAndStateTrustRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		authKeysPath := filepath.Join(existingHome, ".ssh/authorized_keys")
-		if err := os.WriteFile(authKeysPath, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeep keep@example\n"), 0o600); err != nil {
+		if err := os.WriteFile(authKeysPath, []byte(testEd25519PubKey(t, "keep@example")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(root, "etc/passwd.fake"), []byte("worker:x:1001:1001::"+existingHome+":/bin/sh\n"), 0o644); err != nil {
@@ -865,7 +890,7 @@ fi
 			t.Fatal(err)
 		}
 		pubPath := filepath.Join(root, "laptop.pub")
-		if err := os.WriteFile(pubPath, []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestLaptopKey1234567890 laptop@example\n"), 0o644); err != nil {
+		if err := os.WriteFile(pubPath, []byte(testEd25519PubKey(t, "laptop@example")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if out, err := runSandboxedScript(t, setupPath, binDir, pubPath); err != nil {
@@ -987,4 +1012,221 @@ fi
 	if base := filepath.Base(undoPath); base != brand.Name+"-root-undo-my-host.sh" {
 		t.Fatalf("WriteRootUndoScript basename = %q, want %s-root-undo-my-host.sh", base, brand.Name)
 	}
+}
+
+func TestAccountScriptHardeningValidationIntentReloadAndTempCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux account script execution is Unix-only")
+	}
+	plan, err := client.BuildAccountScript("my-vps", "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("rejects structurally invalid OpenSSH public key before mutating", func(t *testing.T) {
+		if _, err := exec.LookPath("ssh-keygen"); err != nil {
+			t.Skip("ssh-keygen not installed")
+		}
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		badPub := filepath.Join(root, "truncated.pub")
+		if err := os.WriteFile(badPub, []byte("ssh-ed25519 AAAA\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runSandboxedScript(t, setupPath, binDir, badPub)
+		if err == nil || !strings.Contains(out, "invalid OpenSSH public key") || !strings.Contains(out, "Try:") {
+			t.Fatalf("truncated pubkey: err=%v\n%s", err, out)
+		}
+		if _, statErr := os.Stat(filepath.Join(root, "home/worker")); !os.IsNotExist(statErr) {
+			t.Fatalf("account was created despite invalid public key")
+		}
+	})
+
+	t.Run("records added key, account creation and linger intent before mutating", func(t *testing.T) {
+		// 1. Pre-existing account: simulate run_as_account writing authorized_keys then aborting.
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		existingHome := filepath.Join(root, "home/worker")
+		if err := os.MkdirAll(filepath.Join(existingHome, ".ssh"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		existingKey := testEd25519PubKey(t, "keep@example")
+		authKeysPath := filepath.Join(existingHome, ".ssh/authorized_keys")
+		if err := os.WriteFile(authKeysPath, []byte(existingKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "etc/passwd.fake"), []byte("worker:x:1001:1001::"+existingHome+":/bin/sh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "etc/group.fake"), []byte("worker:x:1001:\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// runuser runs the command (writing authorized_keys) then exits 1 as if interrupted.
+		if err := os.WriteFile(filepath.Join(binDir, "runuser"), []byte("#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\n\"$@\"\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pubKey := testEd25519PubKey(t, "laptop@example")
+		pubPath := filepath.Join(root, "laptop.pub")
+		if err := os.WriteFile(pubPath, []byte(pubKey+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runSandboxedScript(t, setupPath, binDir, pubPath)
+		if err == nil || !strings.Contains(out, "Try:") {
+			t.Fatalf("interrupted key install: err=%v\n%s", err, out)
+		}
+		// Restore working runuser and run undo: the key written before abort MUST be removed.
+		if err := os.WriteFile(filepath.Join(binDir, "runuser"), []byte("#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\nexec \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		undoPath := filepath.Join(root, "var/lib", brand.Name, "account/worker/undo.sh")
+		if undoOut, err := runSandboxedScript(t, undoPath, binDir); err != nil {
+			t.Fatalf("undo after interrupted key install: %v\n%s", err, undoOut)
+		}
+		gotAK, err := os.ReadFile(authKeysPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(string(gotAK)) != existingKey {
+			t.Fatalf("authorized_keys after undo = %q, want only %q", string(gotAK), existingKey)
+		}
+
+		// 2. Fresh account: usermod failure keeps CREATED_ACCOUNT=1 and prints Try:.
+		root2, binDir2 := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		if err := os.WriteFile(filepath.Join(binDir2, "usermod"), []byte("#!/bin/sh\necho 'usermod failed' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setup2 := filepath.Join(root2, "setup.sh")
+		if err := os.WriteFile(setup2, []byte(rewriteAccountScript(plan.Script, root2)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out2, err := runSandboxedScript(t, setup2, binDir2)
+		if err == nil || !strings.Contains(out2, "Error:") || !strings.Contains(out2, "Try:") {
+			t.Fatalf("usermod failure = (err=%v, out=%q), want Error: and Try:", err, out2)
+		}
+		stateBytes, err := os.ReadFile(filepath.Join(root2, "var/lib", brand.Name, "account/worker/state"))
+		if err != nil || !strings.Contains(string(stateBytes), "CREATED_ACCOUNT=1") {
+			t.Fatalf("state after usermod failure = %q (err=%v), want CREATED_ACCOUNT=1", stateBytes, err)
+		}
+
+		// 3. Linger: loginctl creating linger then exiting non-zero keeps ENABLED_LINGER=1 and prints Try:.
+		root3, binDir3 := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		if err := os.WriteFile(filepath.Join(binDir3, "loginctl"), []byte("#!/bin/sh\nif [ \"$1\" = \"enable-linger\" ]; then : > \""+root3+"/var/lib/systemd/linger/$2\"; exit 1; fi\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setup3 := filepath.Join(root3, "setup.sh")
+		if err := os.WriteFile(setup3, []byte(rewriteAccountScript(plan.Script, root3)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out3, err := runSandboxedScript(t, setup3, binDir3)
+		if err == nil || !strings.Contains(out3, "Error:") || !strings.Contains(out3, "Try:") {
+			t.Fatalf("loginctl failure = (err=%v, out=%q), want Error: and Try:", err, out3)
+		}
+		state3, err := os.ReadFile(filepath.Join(root3, "var/lib", brand.Name, "account/worker/state"))
+		if err != nil || !strings.Contains(string(state3), "ENABLED_LINGER=1") {
+			t.Fatalf("state after interrupted linger = %q (err=%v), want ENABLED_LINGER=1", state3, err)
+		}
+	})
+
+	t.Run("reload_sshd fails with Try hint on service or systemctl reload error", func(t *testing.T) {
+		// SysV service reload failure must not be suppressed.
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		if err := os.RemoveAll(filepath.Join(root, "run/systemd/system")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "service"), []byte("#!/bin/sh\nif [ \"$2\" = \"status\" ]; then exit 0; fi\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runSandboxedScript(t, setupPath, binDir)
+		if err == nil || !strings.Contains(out, "Error:") || !strings.Contains(out, "Try:") {
+			t.Fatalf("service reload failure = (err=%v, out=%q), want non-zero with Error: and Try:", err, out)
+		}
+
+		// systemd reload failure prints Error: and Try:.
+		root2, binDir2 := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		if err := os.WriteFile(filepath.Join(binDir2, "systemctl"), []byte("#!/bin/sh\nif [ \"$1\" = \"is-active\" ]; then exit 0; fi\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setup2 := filepath.Join(root2, "setup.sh")
+		if err := os.WriteFile(setup2, []byte(rewriteAccountScript(plan.Script, root2)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out2, err := runSandboxedScript(t, setup2, binDir2)
+		if err == nil || !strings.Contains(out2, "Error:") || !strings.Contains(out2, "Try:") {
+			t.Fatalf("systemctl reload failure = (err=%v, out=%q), want non-zero with Error: and Try:", err, out2)
+		}
+	})
+
+	t.Run("release_lock trap cleans DROPIN_PREV and TMP_KEYS on mid-step abort", func(t *testing.T) {
+		// 1. Setup abort after creating DROPIN_PREV (pre-existing drop-in + chown failing on DROPIN.new).
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		dropIn := filepath.Join(root, "etc/ssh/sshd_config.d/00-"+brand.Name+"-worker.conf")
+		if err := os.WriteFile(dropIn, []byte("# prev\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "chown"), []byte("#!/bin/sh\ncase \"$2\" in *.conf.new) exit 1 ;; esac\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runSandboxedScript(t, setupPath, binDir); err == nil {
+			t.Fatal("setup succeeded despite failing chown on DROPIN.new")
+		}
+		stateDir := filepath.Join(root, "var/lib", brand.Name, "account/worker")
+		leftovers, _ := filepath.Glob(filepath.Join(stateDir, "dropin-prev.*"))
+		if len(leftovers) != 0 {
+			t.Fatalf("DROPIN_PREV leaked after mid-step abort: %v", leftovers)
+		}
+
+		// 2. Undo abort after creating TMP_KEYS (runuser fails during key filtering).
+		root2, binDir2 := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		existingHome := filepath.Join(root2, "home/worker")
+		if err := os.MkdirAll(filepath.Join(existingHome, ".ssh"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(existingHome, ".ssh/authorized_keys"), []byte(testEd25519PubKey(t, "keep@example")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root2, "etc/passwd.fake"), []byte("worker:x:1001:1001::"+existingHome+":/bin/sh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root2, "etc/group.fake"), []byte("worker:x:1001:\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		setup2 := filepath.Join(root2, "setup.sh")
+		if err := os.WriteFile(setup2, []byte(rewriteAccountScript(plan.Script, root2)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pubPath := filepath.Join(root2, "laptop.pub")
+		if err := os.WriteFile(pubPath, []byte(testEd25519PubKey(t, "laptop@example")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runSandboxedScript(t, setup2, binDir2, pubPath); err != nil {
+			t.Fatalf("setup2 failed: %v\n%s", err, out)
+		}
+		if err := os.WriteFile(filepath.Join(binDir2, "runuser"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		undoPath := filepath.Join(root2, "var/lib", brand.Name, "account/worker/undo.sh")
+		out, err := runSandboxedScript(t, undoPath, binDir2)
+		if err == nil || !strings.Contains(out, "Try:") {
+			t.Fatalf("undo with failing runuser = (err=%v, out=%q), want error with Try:", err, out)
+		}
+		stateDir2 := filepath.Join(root2, "var/lib", brand.Name, "account/worker")
+		keyLeftovers, _ := filepath.Glob(filepath.Join(stateDir2, "keys.*"))
+		if len(keyLeftovers) != 0 {
+			t.Fatalf("TMP_KEYS leaked after undo abort: %v", keyLeftovers)
+		}
+	})
 }
