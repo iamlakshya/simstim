@@ -206,3 +206,129 @@ func TestProxyHTTPMintCapacity502EmitsAuditEvent(t *testing.T) {
 		t.Fatalf("leaked %d active flows after mint 502", leaked)
 	}
 }
+
+type hookResolver struct {
+	fn func(host string) ([]netip.Addr, error)
+}
+
+func (r hookResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	return r.fn(host)
+}
+
+func TestProxyHTTPDirectRefusalPolicyUpdateAndMint502Audit(t *testing.T) {
+	t.Parallel()
+
+	// 1. Direct non-proxy fallback carries a Try: hint.
+	eng1, err := NewEngine(Config{Sandbox: SandboxConfig{Preset: PresetLocked}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv1, err := NewServer(ServerOptions{Engine: eng1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv1.Close()
+	directProxy := srv1.buildProxy(nil, nil)
+	recDirect := httptest.NewRecorder()
+	directProxy.ServeHTTP(recDirect, httptest.NewRequest(http.MethodGet, "/direct", nil))
+	if recDirect.Code != http.StatusForbidden || !strings.Contains(recDirect.Body.String(), "Try:") {
+		t.Fatalf("direct non-proxy = %d %q, want 403 with Try: hint", recDirect.Code, recDirect.Body.String())
+	}
+
+	// 2. Policy-update refusal during registerFlow returns a Try: hint and emits an audit event.
+	rec := &auditRecorder{}
+	eng2, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"race.example:80"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakePub := netip.AddrFrom4([4]byte{93, 184, 216, 34})
+	sd2 := &SafeDialer{
+		Addrs:  ap,
+		Engine: eng2,
+		Resolver: hookResolver{fn: func(host string) ([]netip.Addr, error) {
+			if host == "race.example" {
+				// Simulate concurrent policy deny between DecideHTTPForFlow and registerFlow.
+				_ = eng2.Deny("race.example")
+			}
+			return []netip.Addr{fakePub}, nil
+		}},
+	}
+	srv2, err := NewServer(ServerOptions{Engine: eng2, Addrs: ap, Dialer: sd2, Audit: rec.add})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Close()
+
+	recUpdate := httptest.NewRecorder()
+	srv2.ServeHTTP(recUpdate, httptest.NewRequest(http.MethodGet, "http://race.example/item", nil))
+	if recUpdate.Code != http.StatusForbidden || !strings.Contains(recUpdate.Body.String(), "Try:") {
+		t.Fatalf("policy-update refusal = %d %q, want 403 with Try: hint", recUpdate.Code, recUpdate.Body.String())
+	}
+	if len(rec.snapshot()) == 0 {
+		t.Fatal("policy-update refusal omitted AuditEvent")
+	}
+
+	// 3. Mint response scan 502 error emits an error AuditEvent.
+	badGzipSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "not-valid-gzip-bytes")
+	}))
+	defer badGzipSrv.Close()
+
+	recMint := &auditRecorder{}
+	eng3, err := NewEngine(Config{
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"bound.example:80"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mint, err := NewMintRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mint.MarkBoundHost("bound.example")
+	sd3 := &SafeDialer{
+		Addrs:    ap,
+		Engine:   eng3,
+		Resolver: runTestResolver{"bound.example": {fakePub}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, badGzipSrv.Listener.Addr().String())
+		},
+	}
+	srv3, err := NewServer(ServerOptions{
+		Engine: eng3,
+		Addrs:  ap,
+		Dialer: sd3,
+		Mint:   mint,
+		Audit:  recMint.add,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv3.Close()
+
+	rec502 := httptest.NewRecorder()
+	srv3.ServeHTTP(rec502, httptest.NewRequest(http.MethodGet, "http://bound.example/secret", nil))
+	if rec502.Code != http.StatusBadGateway {
+		t.Fatalf("bad-gzip mint scan status = %d, want 502 (body=%s)", rec502.Code, rec502.Body.String())
+	}
+	found502 := false
+	for _, ev := range recMint.snapshot() {
+		if ev.Host == "bound.example" && ev.Status == http.StatusBadGateway && ev.Decision == "error" {
+			found502 = true
+			break
+		}
+	}
+	if !found502 {
+		t.Fatalf("mint scan 502 omitted error AuditEvent; got %+v", recMint.snapshot())
+	}
+}
