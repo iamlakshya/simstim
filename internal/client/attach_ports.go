@@ -2,9 +2,7 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +23,7 @@ const (
 	// attach loop's non-blocking send.
 	portNoticeBufSize      = 16
 	maxPortForwardFailures = 5
+	maxPortRevokeAttempts  = 5
 	maxPortRetryBackoff    = 60 * time.Second
 )
 
@@ -45,6 +44,12 @@ var (
 	attachSessionPorts = func(ctx context.Context, conn *Conn, id string) ([]Port, error) {
 		return conn.Ports(ctx, id)
 	}
+	attachGrantPort = func(ctx context.Context, conn *Conn, id string, port int, lease string) (PortGrantResult, error) {
+		return conn.GrantPortLease(ctx, id, port, lease)
+	}
+	attachRevokePort = func(ctx context.Context, conn *Conn, id string, port int, lease string) error {
+		return conn.RevokePortLease(ctx, id, port, lease)
+	}
 	attachStartForward = startQuietSSHForward
 )
 
@@ -62,19 +67,23 @@ type portFailure struct {
 }
 
 // attachPortForwarder polls a session's listening ports in one goroutine that
-// owns conn, active and failed exclusively until cancel stops it.
+// owns conn, active, failed and pendingRevoke exclusively until cancel stops it.
 type attachPortForwarder struct {
-	host      Host
-	sessionID string
-	walled    bool
-	onForward func(pair ForwardPair, busy bool)
+	host         Host
+	sessionID    string
+	walled       bool
+	leaseID      string
+	onForward    func(pair ForwardPair, busy bool)
+	onWarning    func(msg string)
+	onCleanupErr func(ports []int, err error)
 
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	conn   *Conn
-	active map[int]*runningPortForward
-	failed map[int]portFailure
+	conn          *Conn
+	active        map[int]*runningPortForward
+	failed        map[int]portFailure
+	pendingRevoke map[int]int
 }
 
 func forwardPortsEnabled(mode string) bool {
@@ -86,30 +95,61 @@ func (a *attacher) startPortForwarding(ctx context.Context) (<-chan string, func
 		return nil, func() {}
 	}
 	notices := make(chan string, portNoticeBufSize)
-	stop := startAttachPortForwarder(ctx, a.o.Host, a.o.Session, a.walled, func(pair ForwardPair, busy bool) {
-		msg := FormatPortForwardNotice(pair, busy)
+	sendNotice := func(msg string) {
 		select {
 		case notices <- msg:
 		default:
 		}
-	})
+	}
+	stop := startAttachPortForwarderWithWarnings(
+		ctx,
+		a.o.Host,
+		a.o.Session,
+		a.walled,
+		func(pair ForwardPair, busy bool) {
+			sendNotice(FormatPortForwardNotice(pair, busy))
+		},
+		func(msg string) {
+			sendNotice("Warning: " + msg)
+		},
+		func(ports []int, err error) {
+			msg := formatPortRevokeWarning(a.o.Host.Name, a.o.Session, ports, err)
+			_, _ = fmt.Fprintf(attachErrOut(a.o.Err), "Warning: %s\n", msg)
+		},
+	)
 	return notices, stop
 }
 
 func startAttachPortForwarder(ctx context.Context, h Host, sessionID string, walled bool, onForward func(ForwardPair, bool)) func() {
+	return startAttachPortForwarderWithWarnings(ctx, h, sessionID, walled, onForward, nil, nil)
+}
+
+func startAttachPortForwarderWithWarnings(
+	ctx context.Context,
+	h Host,
+	sessionID string,
+	walled bool,
+	onForward func(ForwardPair, bool),
+	onWarning func(msg string),
+	onCleanupErr func(ports []int, err error),
+) func() {
 	if h.SSH == "" || sessionID == "" {
 		return func() {}
 	}
 	fctx, cancel := context.WithCancel(ctx)
 	f := &attachPortForwarder{
-		host:      h,
-		sessionID: sessionID,
-		walled:    walled,
-		onForward: onForward,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		active:    map[int]*runningPortForward{},
-		failed:    map[int]portFailure{},
+		host:          h,
+		sessionID:     sessionID,
+		walled:        walled,
+		leaseID:       newAttachForwardLeaseID(),
+		onForward:     onForward,
+		onWarning:     onWarning,
+		onCleanupErr:  onCleanupErr,
+		cancel:        cancel,
+		done:          make(chan struct{}),
+		active:        map[int]*runningPortForward{},
+		failed:        map[int]portFailure{},
+		pendingRevoke: map[int]int{},
 	}
 	go f.run(fctx)
 	return func() {
@@ -176,6 +216,7 @@ func (f *attachPortForwarder) poll(ctx context.Context) {
 }
 
 func (f *attachPortForwarder) reconcile(ctx context.Context, ports []Port) {
+	f.flushPendingRevokes(ctx)
 	wanted := make(map[int]Port, len(ports))
 	for _, p := range ports {
 		if p.Port < 1 || p.Port > 65535 {
@@ -194,6 +235,54 @@ func (f *attachPortForwarder) reconcile(ctx context.Context, ports []Port) {
 	}
 	f.pruneStaleForwards(ctx, wanted)
 	f.startMissingForwards(ctx, wanted)
+}
+
+func (f *attachPortForwarder) flushPendingRevokes(ctx context.Context) {
+	if len(f.pendingRevoke) == 0 {
+		return
+	}
+	pending := make([]int, 0, len(f.pendingRevoke))
+	for port := range f.pendingRevoke {
+		if _, active := f.active[port]; !active {
+			pending = append(pending, port)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	failed, err := f.revokePorts(ctx, pending)
+	failedSet := make(map[int]bool, len(failed))
+	for _, port := range failed {
+		failedSet[port] = true
+	}
+	for _, port := range pending {
+		if !failedSet[port] {
+			delete(f.pendingRevoke, port)
+		}
+	}
+	if len(failed) > 0 {
+		f.recordRevokeFailures(failed, err)
+	}
+}
+
+func (f *attachPortForwarder) recordRevokeFailures(ports []int, err error) {
+	var exhausted []int
+	for _, port := range ports {
+		attempts := f.pendingRevoke[port] + 1
+		if attempts >= maxPortRevokeAttempts {
+			delete(f.pendingRevoke, port)
+			exhausted = append(exhausted, port)
+		} else {
+			f.pendingRevoke[port] = attempts
+		}
+	}
+	if len(exhausted) > 0 {
+		msg := formatPortRevokeWarning(f.host.Name, f.sessionID, exhausted, err)
+		DebugLog().Warn("attach port revoke gave up", diag.CatKey, diag.CatNet, "host", f.host.Name, "session", f.sessionID, "ports", exhausted, "err", err)
+		if f.onWarning != nil {
+			f.onWarning(msg)
+		}
+	}
 }
 
 func (f *attachPortForwarder) pruneStaleForwards(ctx context.Context, wanted map[int]Port) {
@@ -223,8 +312,10 @@ func (f *attachPortForwarder) pruneStaleForwards(ctx context.Context, wanted map
 		<-rf.done
 		rf.release()
 	}
-	if len(revoke) > 0 && f.conn != nil {
-		revokePortsWithConn(ctx, f.conn, f.sessionID, revoke)
+	if len(revoke) > 0 {
+		if failed, err := f.revokePorts(ctx, revoke); len(failed) > 0 {
+			f.recordRevokeFailures(failed, err)
+		}
 	}
 }
 
@@ -317,8 +408,10 @@ func (f *attachPortForwarder) startOneForward(ctx context.Context, port int, p P
 	done, err := attachStartForward(childCtx, f.host, pair)
 	if err != nil {
 		childCancel()
-		if ownedGrant && f.conn != nil {
-			revokePortsWithConn(ctx, f.conn, f.sessionID, []int{port})
+		if ownedGrant {
+			if failed, rerr := f.revokePorts(ctx, []int{port}); len(failed) > 0 {
+				f.recordRevokeFailures(failed, rerr)
+			}
 		}
 		f.recordFailure(port)
 		DebugLog().Debug("attach port forward start failed", diag.CatKey, diag.CatNet, "port", port, "err", err)
@@ -327,12 +420,15 @@ func (f *attachPortForwarder) startOneForward(ctx context.Context, port int, p P
 	if ctx.Err() != nil {
 		childCancel()
 		<-done
-		if ownedGrant && f.conn != nil {
-			revokePortsWithConn(ctx, f.conn, f.sessionID, []int{port})
+		if ownedGrant {
+			if failed, rerr := f.revokePorts(ctx, []int{port}); len(failed) > 0 {
+				f.recordRevokeFailures(failed, rerr)
+			}
 		}
 		return
 	}
 	delete(f.failed, port)
+	delete(f.pendingRevoke, port)
 	release := RegisterActiveForward(f.host.Name, f.sessionID, pair.Remote, pair.Local)
 	f.active[port] = &runningPortForward{
 		pair:       pair,
@@ -346,31 +442,6 @@ func (f *attachPortForwarder) startOneForward(ctx context.Context, port int, p P
 	}
 }
 
-func (f *attachPortForwarder) preparePair(ctx context.Context, p Port, localPort int) (ForwardPair, bool, bool) {
-	if !f.walled {
-		return ForwardPair{
-			Local:      localPort,
-			RemoteHost: ForwardRemoteHost(p.Address),
-			Remote:     p.Port,
-		}, false, true
-	}
-	if f.conn == nil || !f.conn.HasFeature("port.grant") {
-		return ForwardPair{}, false, false
-	}
-	gctx, gcancel := context.WithTimeout(ctx, 5*time.Second)
-	grant, err := f.conn.GrantPort(gctx, f.sessionID, p.Port)
-	gcancel()
-	if err != nil {
-		DebugLog().Debug("attach port grant failed", diag.CatKey, diag.CatNet, "port", p.Port, "err", err)
-		return ForwardPair{}, false, false
-	}
-	return ForwardPair{
-		Local:        localPort,
-		Remote:       p.Port,
-		RemoteSocket: grant.Socket,
-	}, !grant.AlreadyGranted, true
-}
-
 func (f *attachPortForwarder) cleanup(parentCtx context.Context) {
 	var revoke []int
 	for port, rf := range f.active {
@@ -382,100 +453,20 @@ func (f *attachPortForwarder) cleanup(parentCtx context.Context) {
 		}
 		delete(f.active, port)
 	}
+	for port := range f.pendingRevoke {
+		revoke = append(revoke, port)
+		delete(f.pendingRevoke, port)
+	}
 	if len(revoke) > 0 {
-		if f.conn != nil {
-			revokePortsWithConn(parentCtx, f.conn, f.sessionID, revoke)
-		} else {
-			revokePortsByDial(parentCtx, f.host, f.sessionID, revoke)
+		if failed, err := f.revokePorts(parentCtx, revoke); len(failed) > 0 {
+			DebugLog().Warn("attach port revoke cleanup failed", diag.CatKey, diag.CatNet, "host", f.host.Name, "session", f.sessionID, "ports", failed, "err", err)
+			if f.onCleanupErr != nil {
+				f.onCleanupErr(failed, err)
+			}
 		}
 	}
 	if f.conn != nil {
 		f.conn.Close()
 		f.conn = nil
-	}
-}
-
-func revokePortsWithConn(ctx context.Context, conn *Conn, sessionID string, ports []int) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	for _, port := range ports {
-		_ = conn.RevokePort(rctx, sessionID, port)
-	}
-}
-
-func revokePortsByDial(ctx context.Context, h Host, sessionID string, ports []int) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	conn, err := attachDialForPorts(rctx, h)
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-	for _, port := range ports {
-		_ = conn.RevokePort(rctx, sessionID, port)
-	}
-}
-
-func startQuietSSHForward(ctx context.Context, h Host, pair ForwardPair) (chan struct{}, error) {
-	s := NewSSH(ctx, h, false)
-	cmd, err := s.Forward(ctx, []ForwardPair{pair})
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stdin = nil
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start port forward: %w", err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = cmd.Wait()
-	}()
-	if err := waitSSHForwardReady(ctx, pair.Local, done); err != nil {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-done
-		return nil, err
-	}
-	return done, nil
-}
-
-// waitSSHForwardReady confirms ssh stayed alive and bound 127.0.0.1:localPort
-// before the forwarder records an active marker or emits an OSC 777 notice.
-// Checking !attachPortIsFree avoids sending a dummy TCP connection to the dev
-// server inside the session.
-func waitSSHForwardReady(ctx context.Context, localPort int, done <-chan struct{}) error {
-	deadline := time.NewTimer(attachForwardBindTimeout)
-	defer deadline.Stop()
-	ticker := time.NewTicker(attachForwardBindPoll)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-done:
-			return errors.New("ssh port forward exited before binding")
-		case <-ctx.Done():
-			return fmt.Errorf("ssh port forward cancelled: %w", ctx.Err())
-		case <-deadline.C:
-			return errors.New("ssh port forward did not bind local port in time")
-		case <-ticker.C:
-			if attachPortIsFree(ctx, localPort) {
-				continue
-			}
-			settle := time.NewTimer(attachForwardSettleDelay)
-			select {
-			case <-done:
-				settle.Stop()
-				return errors.New("ssh port forward exited after port became busy")
-			case <-ctx.Done():
-				settle.Stop()
-				return fmt.Errorf("ssh port forward cancelled: %w", ctx.Err())
-			case <-settle.C:
-				return nil
-			}
-		}
 	}
 }
