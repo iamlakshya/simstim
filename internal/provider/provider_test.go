@@ -44,6 +44,17 @@ func TestExecInputBoundsOutputAndWaitDelay(t *testing.T) {
 		t.Fatalf("Exec overflow captured %d bytes, want <= 64", len(out))
 	}
 
+	// A child that stops writing after overflowing (or ignores SIGPIPE) must be
+	// cancelled immediately instead of hanging until the parent ctx expires.
+	startOverflow := time.Now()
+	out, err = Exec(context.Background(), "install", "sh", "-c", "trap '' PIPE; printf '%0128d' 0; sleep 10")
+	if !errors.Is(err, ErrOutputLimit) {
+		t.Fatalf("Exec overflow+sleep err = %v (len=%d), want ErrOutputLimit", err, len(out))
+	}
+	if elapsed := time.Since(startOverflow); elapsed > 5*time.Second {
+		t.Fatalf("Exec blocked %v after stdout overflow instead of cancelling child", elapsed)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	start := time.Now()

@@ -55,15 +55,32 @@ func TestTransportRunBoundsOutputAndWaitDelay(t *testing.T) {
 		t.Fatalf("Run overflow captured %d bytes, want <= 64", len(out))
 	}
 
+	// Overflow must cancel a child that stops writing stdout instead of hanging.
+	startOverflow := time.Now()
+	_, err = tr.Run(context.Background(), "trap '' PIPE; printf '%0128d' 0; sleep 10", nil)
+	if !errors.Is(err, provider.ErrOutputLimit) {
+		t.Fatalf("Run overflow+sleep err = %v, want ErrOutputLimit", err)
+	}
+	if elapsed := time.Since(startOverflow); elapsed > 5*time.Second {
+		t.Fatalf("docker Transport.Run blocked %v after stdout overflow instead of cancelling child", elapsed)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	_, err = tr.Run(ctx, "(sleep 10) & sleep 10", nil)
 	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("expected timeout error from docker Transport.Run")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("docker Transport.Run timeout err = %v, want context.DeadlineExceeded", err)
 	}
 	if elapsed > 6*time.Second {
 		t.Fatalf("docker Transport.Run blocked %v on grandchild holding pipes open", elapsed)
+	}
+
+	cctx, ccancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, ccancel)
+	_, err = tr.Run(cctx, "sleep 10", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("docker Transport.Run cancel err = %v, want context.Canceled", err)
 	}
 }

@@ -103,14 +103,22 @@ var ErrOutputLimit = errors.New("command output exceeded limit")
 
 // LimitedBuffer captures up to limit bytes and fails writes once exceeded.
 type LimitedBuffer struct {
-	buf      bytes.Buffer
-	limit    int64
-	overflow bool
+	buf        bytes.Buffer
+	limit      int64
+	overflow   bool
+	onOverflow func()
 }
 
 // NewLimitedBuffer returns a writer that accepts at most limit bytes.
 func NewLimitedBuffer(limit int64) *LimitedBuffer {
 	return &LimitedBuffer{limit: limit}
+}
+
+// WithOnOverflow registers a callback invoked once when a write exceeds limit
+// (for example, to cancel a subprocess that stopped writing after overflowing).
+func (b *LimitedBuffer) WithOnOverflow(fn func()) *LimitedBuffer {
+	b.onOverflow = fn
+	return b
 }
 
 // Write appends up to the remaining capacity, returning ErrOutputLimit if p
@@ -125,6 +133,9 @@ func (b *LimitedBuffer) Write(p []byte) (int, error) {
 			_, _ = b.buf.Write(p[:rem])
 		}
 		b.overflow = true
+		if b.onOverflow != nil {
+			b.onOverflow()
+		}
 		return int(rem), ErrOutputLimit
 	}
 	return b.buf.Write(p) //nolint:wrapcheck // bytes.Buffer.Write never fails
@@ -172,10 +183,12 @@ func ExecInput(ctx context.Context, stdin io.Reader, install string, name string
 	if _, err := exec.LookPath(name); err != nil {
 		return nil, &client.UserError{Msg: name + " is not installed, or not on your PATH", Hint: install, Code: "tool_missing"}
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	defer cancelCmd()
+	cmd := exec.CommandContext(cmdCtx, name, args...)
 	cmd.WaitDelay = ExecWaitDelay
 	cmd.Stdin = stdin
-	out := NewLimitedBuffer(MaxOutputBytes)
+	out := NewLimitedBuffer(MaxOutputBytes).WithOnOverflow(cancelCmd)
 	errb := NewTailBuffer(MaxStderrBytes)
 	cmd.Stdout, cmd.Stderr = out, errb
 	if err := cmd.Run(); err != nil {
@@ -191,6 +204,9 @@ func ExecInput(ctx context.Context, stdin io.Reader, install string, name string
 			Stderr: stderr,
 			Err:    err,
 		}
+	}
+	if out.Overflowed() {
+		return out.Bytes(), fmt.Errorf("%s %s: %w (%d bytes)", name, firstWord(args), ErrOutputLimit, out.limit)
 	}
 	return out.Bytes(), nil
 }

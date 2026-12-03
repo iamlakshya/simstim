@@ -249,15 +249,20 @@ func (t *Transport) Start(ctx context.Context, remote string) (client.Proc, erro
 
 // Run runs remote in the container to its end and returns its stdout.
 func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "docker", t.args(remote)...)
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	defer cancelCmd()
+	cmd := exec.CommandContext(cmdCtx, "docker", t.args(remote)...)
 	cmd.WaitDelay = provider.ExecWaitDelay
 	limit := provider.MaxOutputBytes
-	out := provider.NewLimitedBuffer(limit)
+	out := provider.NewLimitedBuffer(limit).WithOnOverflow(cancelCmd)
 	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, errb
 	if err := cmd.Run(); err != nil {
 		if out.Overflowed() {
 			return out.Bytes(), fmt.Errorf("%w (%d bytes)", provider.ErrOutputLimit, limit)
+		}
+		if ctx.Err() != nil {
+			return out.Bytes(), fmt.Errorf("docker exec: %w", ctx.Err())
 		}
 		stderr := errb.String()
 		msg := provider.Tail(stderr, 3)
@@ -265,6 +270,9 @@ func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]
 			return out.Bytes(), &client.UserError{Msg: fmt.Sprintf("cannot reach the container %s: %s", t.Container, msg), Hint: t.ReachHint(), Code: "unreachable"}
 		}
 		return out.Bytes(), fmt.Errorf("%w: %s", err, msg)
+	}
+	if out.Overflowed() {
+		return out.Bytes(), fmt.Errorf("%w (%d bytes)", provider.ErrOutputLimit, limit)
 	}
 	return out.Bytes(), nil
 }
