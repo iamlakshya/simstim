@@ -378,7 +378,12 @@ type baselineTransport struct {
 
 func (b baselineTransport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
 	if strings.Contains(remote, "CRONTAB") {
-		return []byte("FILE\t~/.bashrc\tMISSING\nCRONTAB\tNONE\n"), nil
+		var out strings.Builder
+		for _, f := range client.BaselineFiles() {
+			out.WriteString("FILE\t" + f + "\tMISSING\n")
+		}
+		out.WriteString("CRONTAB\tNONE\n")
+		return []byte(out.String()), nil
 	}
 	return b.Transport.Run(ctx, remote, stdin)
 }
