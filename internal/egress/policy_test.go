@@ -1,12 +1,19 @@
 package egress
 
 import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 func TestParsePolicyTOML(t *testing.T) {
@@ -267,7 +274,7 @@ func TestModelHostsNeverAllowedForDirectConnect(t *testing.T) {
 		if err := eng.Allow(host); err == nil {
 			t.Errorf("live Allow(%s) unexpectedly succeeded", host)
 		}
-		if dec := eng.DecideGateway(host, 443); dec.Action != ActionAllow || dec.Mode != ModeGateway {
+		if dec := eng.DecideGateway(host, 443, "", ""); dec.Action != ActionAllow || dec.Mode != ModeGateway {
 			t.Errorf("DecideGateway(%s) = %+v, want allow/gateway", host, dec)
 		}
 	}
@@ -275,7 +282,7 @@ func TestModelHostsNeverAllowedForDirectConnect(t *testing.T) {
 	if err := eng.Deny("api.anthropic.com"); err != nil {
 		t.Fatalf("Deny: %v", err)
 	}
-	if dec := eng.DecideGateway("api.anthropic.com", 443); dec.Action != ActionDeny {
+	if dec := eng.DecideGateway("api.anthropic.com", 443, "", ""); dec.Action != ActionDeny {
 		t.Errorf("DecideGateway after Deny = %+v, want deny", dec)
 	}
 }
@@ -521,5 +528,322 @@ func TestStricterWildcardPublicAndPrivateSuffixes(t *testing.T) {
 	}
 	if dec := eng.Decide(Request{Host: "other.vercel.app", Port: 443}); dec.Action != ActionDeny {
 		t.Errorf("Decide(other.vercel.app) = %+v, want deny", dec)
+	}
+}
+
+func TestConsumeOnceRechecksConcurrentDeny(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s/once-deny",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if err := eng.AllowOnce("example.com:443", 1); err != nil {
+		t.Fatalf("AllowOnce host: %v", err)
+	}
+	if err := eng.AllowOnce("GET example.com/ok", 1); err != nil {
+		t.Fatalf("AllowOnce scoped: %v", err)
+	}
+	if err := eng.Deny("example.com"); err != nil {
+		t.Fatalf("Deny: %v", err)
+	}
+	if _, _, ok := eng.consumeOnce("example.com", 443); ok {
+		t.Fatal("consumeOnce succeeded after concurrent host Deny")
+	}
+	if _, ok := eng.peekScopedOnceMatch("example.com", 443); ok {
+		t.Fatal("peekScopedOnceMatch succeeded after concurrent host Deny")
+	}
+	if _, _, ok := eng.consumeScopedOnceHTTP("example.com", 443, "GET", "/ok"); ok {
+		t.Fatal("consumeScopedOnceHTTP succeeded after concurrent host Deny")
+	}
+	if dec, ok := eng.decideHTTPOnceForUnallowedHost("example.com", 443, "GET", "/ok", ModeHTTP); ok && dec.Action == ActionAllow {
+		t.Fatalf("decideHTTPOnceForUnallowedHost allowed after Deny: %+v", dec)
+	}
+
+	// Also verify HTTP-scoped Deny blocks unscoped host --once on that endpoint.
+	eng2, err := NewEngine(Config{
+		Session: "s/once-http-deny",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine2: %v", err)
+	}
+	if err := eng2.AllowOnce("scoped.example:80", 1); err != nil {
+		t.Fatalf("AllowOnce: %v", err)
+	}
+	if err := eng2.Deny("POST scoped.example:80/secret"); err != nil {
+		t.Fatalf("Deny scoped: %v", err)
+	}
+	if dec, ok := eng2.decideHTTPOnceForUnallowedHost("scoped.example", 80, "POST", "/secret", ModeHTTP); !ok || dec.Action != ActionDeny {
+		t.Fatalf("decideHTTPOnceForUnallowedHost(POST /secret) = (%+v, %v), want deny", dec, ok)
+	}
+}
+
+func TestOnceExplicitPrivateIPAllowedThroughDialerAndHold(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("lan-ok"))
+	}))
+	defer upstream.Close()
+	upAddr := upstream.Listener.Addr().String()
+
+	t.Run("direct_once_grant", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s/lan-once",
+			Sandbox: SandboxConfig{Preset: PresetBalanced},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		if err := eng.AllowOnce("192.168.1.50:8080", 1); err != nil {
+			t.Fatalf("AllowOnce private IP: %v", err)
+		}
+		if !eng.AllowExplicitIP(netip.MustParseAddr("192.168.1.50"), 8080) {
+			t.Fatal("AllowExplicitIP returned false for active --once private IP")
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		dialer := NewSafeDialer(ap, eng)
+		dialer.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+		}
+		srv, err := NewServer(ServerOptions{Engine: eng, Addrs: ap, Dialer: dialer})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:8080/health", nil)
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "lan-ok" {
+			t.Fatalf("first request = %d %q, want 200 lan-ok", rec.Code, rec.Body.String())
+		}
+		// One-shot grant is now spent; second request must be refused.
+		rec2 := httptest.NewRecorder()
+		srv.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "http://192.168.1.50:8080/health", nil))
+		if rec2.Code != http.StatusForbidden {
+			t.Fatalf("second request = %d %q, want 403", rec2.Code, rec2.Body.String())
+		}
+	})
+
+	t.Run("hold_answer_once", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s/lan-hold-once",
+			Sandbox: SandboxConfig{Preset: PresetBalanced},
+			Network: NetworkConfig{Unknown: UnknownAsk, Hold: "5s"},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		dialer := NewSafeDialer(ap, eng)
+		dialer.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+		}
+		holdReady := make(chan string, 1)
+		holds := NewHoldManager(eng, HoldOptions{
+			OnChange: func(ev HoldStateEvent) {
+				if len(ev.Held) > 0 {
+					select {
+					case holdReady <- ev.Held[0].ID:
+					default:
+					}
+				}
+			},
+		})
+		srv, err := NewServer(ServerOptions{Engine: eng, Addrs: ap, Dialer: dialer, Holds: holds})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://192.168.1.51:8080/ping", nil))
+			done <- rec
+		}()
+		select {
+		case hid := <-holdReady:
+			if err := holds.AnswerOnce(hid); err != nil {
+				t.Fatalf("AnswerOnce(%s): %v", hid, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for held private IP request")
+		}
+		select {
+		case rec := <-done:
+			if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "lan-ok" {
+				t.Fatalf("held private IP request = %d %q, want 200 lan-ok", rec.Code, rec.Body.String())
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for held private IP response")
+		}
+	})
+}
+
+func TestDecideGatewayScopedDenyAndFlowRevalidation(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s/gw-scoped",
+		Agent:   "claude",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+		Network: NetworkConfig{
+			Deny: []string{"DELETE api.anthropic.com/v1/files/*"},
+		},
+		Lock: LockConfig{
+			Deny: []string{"POST api.openai.com/v1/batches"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if dec := eng.DecideGateway("api.anthropic.com", 443, "", ""); dec.Action != ActionAllow {
+		t.Fatalf("whole-host DecideGateway = %+v, want allow", dec)
+	}
+	if dec := eng.DecideGateway("api.anthropic.com", 443, http.MethodPost, "/v1/messages"); dec.Action != ActionAllow {
+		t.Fatalf("POST /v1/messages DecideGateway = %+v, want allow", dec)
+	}
+	if dec := eng.DecideGateway("api.anthropic.com", 443, http.MethodDelete, "/v1/files/f_123"); dec.Action != ActionDeny {
+		t.Fatalf("DELETE /v1/files/f_123 DecideGateway = %+v, want deny", dec)
+	}
+	if dec := eng.DecideGateway("api.openai.com", 443, http.MethodPost, "/v1/responses"); dec.Action != ActionAllow {
+		t.Fatalf("POST /v1/responses DecideGateway = %+v, want allow", dec)
+	}
+	if dec := eng.DecideGateway("api.openai.com", 443, http.MethodPost, "/v1/batches"); dec.Action != ActionDeny || !strings.HasPrefix(dec.Rule, "lock:") {
+		t.Fatalf("POST /v1/batches DecideGateway = %+v, want lock deny", dec)
+	}
+	// Active gateway flows must evict only when their method/path matches.
+	if shouldEvictFlow(eng, nil, &activeFlow{kind: flowGateway, host: "api.anthropic.com", port: 443, method: http.MethodPost, path: "/v1/messages"}) {
+		t.Fatal("shouldEvictFlow evicted unaffected POST /v1/messages gateway flow")
+	}
+	if !shouldEvictFlow(eng, nil, &activeFlow{kind: flowGateway, host: "api.anthropic.com", port: 443, method: http.MethodDelete, path: "/v1/files/f_123"}) {
+		t.Fatal("shouldEvictFlow failed to evict denied DELETE /v1/files/f_123 gateway flow")
+	}
+}
+
+func TestRuleIDAndRemoveRulePreservePathCase(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s/case-rules",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if err := eng.Allow("GET example.com/Report"); err != nil {
+		t.Fatalf("Allow /Report: %v", err)
+	}
+	if err := eng.Allow("GET example.com/report"); err != nil {
+		t.Fatalf("Allow /report: %v", err)
+	}
+
+	wantUpper := grant.RuleID(api.LayerSession, "", "allow", string(api.DoorNet), "GET example.com/Report", "")
+	wantLower := grant.RuleID(api.LayerSession, "", "allow", string(api.DoorNet), "GET example.com/report", "")
+	if wantUpper == wantLower {
+		t.Fatal("expected distinct grant.RuleID for /Report and /report")
+	}
+
+	ids := map[string]string{}
+	for _, r := range eng.SnapshotRules() {
+		if r.Layer == "session" && r.Action == "allow" {
+			ids[r.Target] = r.ID
+		}
+	}
+	if ids["GET example.com/Report"] != wantUpper {
+		t.Fatalf("SnapshotRules ID for /Report = %q, want %q", ids["GET example.com/Report"], wantUpper)
+	}
+	if ids["GET example.com/report"] != wantLower {
+		t.Fatalf("SnapshotRules ID for /report = %q, want %q", ids["GET example.com/report"], wantLower)
+	}
+
+	removed, err := eng.RemoveRule("GET example.com/report")
+	if err != nil || !removed {
+		t.Fatalf("RemoveRule(/report) = (%v, %v), want (true, nil)", removed, err)
+	}
+	if dec := eng.DecideHTTP(Request{Host: "example.com", Port: 443, Method: http.MethodGet, Path: "/Report"}); dec.Action != ActionAllow {
+		t.Fatalf("DecideHTTP(/Report) after removing /report = %+v, want allow", dec)
+	}
+	if dec := eng.DecideHTTP(Request{Host: "example.com", Port: 443, Method: http.MethodGet, Path: "/report"}); dec.Action != ActionDeny {
+		t.Fatalf("DecideHTTP(/report) after removing /report = %+v, want deny", dec)
+	}
+	// Method and host casing are still normalised when removing.
+	removed2, err := eng.RemoveRule("get EXAMPLE.COM/Report")
+	if err != nil || !removed2 {
+		t.Fatalf("RemoveRule(get EXAMPLE.COM/Report) = (%v, %v), want (true, nil)", removed2, err)
+	}
+}
+
+func TestCheckTargetHTTPParityWithDecideHTTP(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s/check-http",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	cases := []struct {
+		target     string
+		host       string
+		method     string
+		path       string
+		wantAction string
+		wantRule   string
+	}{
+		{"POST api.github.com/user/repos", "api.github.com", http.MethodPost, "/user/repos", "deny", "service:github"},
+		{"PUT registry.npmjs.org/foo", "registry.npmjs.org", http.MethodPut, "/foo", "deny", "class:registry"},
+		{"GET registry.npmjs.org/foo", "registry.npmjs.org", http.MethodGet, "/foo", "allow", ""},
+	}
+	for _, tc := range cases {
+		dec := eng.DecideHTTP(Request{Host: tc.host, Port: 443, Method: tc.method, Path: tc.path})
+		chk := eng.CheckTarget("net", tc.target, "", nil, false)
+		if chk.Action != tc.wantAction || string(dec.Action) != tc.wantAction {
+			t.Fatalf("%s: CheckTarget=%+v DecideHTTP=%+v, want action %q", tc.target, chk, dec, tc.wantAction)
+		}
+		if tc.wantRule != "" && chk.Rule != tc.wantRule {
+			t.Fatalf("%s: CheckTarget rule = %q, want %q", tc.target, chk.Rule, tc.wantRule)
+		}
+	}
+
+	// Explicit scoped --once lifts the static service deny in CheckTarget without consuming it.
+	if err := eng.AllowOnce("POST api.github.com/user/repos", 1); err != nil {
+		t.Fatalf("AllowOnce: %v", err)
+	}
+	chk := eng.CheckTarget("net", "POST api.github.com/user/repos", "", nil, false)
+	if chk.Action != "allow" {
+		t.Fatalf("CheckTarget with scoped --once = %+v, want allow", chk)
+	}
+	onceRemaining := 0
+	for _, r := range eng.SnapshotRules() {
+		if r.Once > 0 && r.Target == "POST api.github.com/user/repos" {
+			onceRemaining = r.Once
+		}
+	}
+	if onceRemaining != 1 {
+		t.Fatalf("CheckTarget consumed --once grant: remaining = %d, want 1", onceRemaining)
+	}
+
+	// Scoped host allow on locked preset makes unmatched method/path report method_path.
+	engLocked, err := NewEngine(Config{
+		Session: "s/check-http-locked",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownAsk, Allow: []string{"GET example.com/a"}},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine locked: %v", err)
+	}
+	chkMP := engLocked.CheckTarget("net", "POST example.com/b", "", nil, false)
+	if chkMP.Action != "deny" || chkMP.Rule != "method_path" {
+		t.Fatalf("CheckTarget unmatched scoped path = %+v, want deny/method_path", chkMP)
 	}
 }

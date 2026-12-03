@@ -83,16 +83,17 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
 
+	normKey := normalizeRuleTarget(key)
 	// Check locks first so removing a lock gives a clear policy_locked error.
 	for _, r := range cur.locks {
-		if ruleID("lock", "deny", r.Raw) == key || strings.EqualFold(r.Raw, key) {
+		if ruleMatchesKey(r, "lock", "deny", key, normKey) {
 			return false, fmt.Errorf("egress: %w: %q is a lock and cannot be removed from a session. Try: edit [lock] in config.toml", ErrPolicyLocked, r.Raw)
 		}
 	}
 
 	// Check --once rules.
 	for i, or := range e.onceRules {
-		if or.id == key || strings.EqualFold(or.rule.Raw, key) {
+		if or.id == key || normalizeRuleTarget(or.rule.Raw) == normKey || (!or.rule.IsHTTPScoped() && canonicalRuleTarget(or.rule) == normKey) {
 			e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 			return true, nil
 		}
@@ -100,12 +101,12 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 
 	next := *cur
 	removed := false
-	next.grants, removed = removeMatchingRule(cur.grants, "session", "allow", key)
+	next.grants, removed = removeMatchingRule(cur.grants, "session", "allow", key, normKey)
 	if !removed {
-		next.allows, removed = removeMatchingRule(cur.allows, "session", "allow", key)
+		next.allows, removed = removeMatchingRule(cur.allows, "session", "allow", key, normKey)
 	}
 	if !removed {
-		next.denies, removed = removeMatchingRule(cur.denies, "session", "deny", key)
+		next.denies, removed = removeMatchingRule(cur.denies, "session", "deny", key, normKey)
 	}
 	if !removed {
 		next.pushGrants, removed = removeMatchingPushGrant(cur.pushGrants, key)
@@ -167,9 +168,9 @@ func removeMatchingPushGrant(list []pushGrant, key string) ([]pushGrant, bool) {
 	return list, false
 }
 
-func removeMatchingRule(list []rule, layer, action, key string) ([]rule, bool) {
+func removeMatchingRule(list []rule, layer, action, key, normKey string) ([]rule, bool) {
 	for i, r := range list {
-		if ruleID(layer, action, r.Raw) == key || strings.EqualFold(r.Raw, key) || strings.EqualFold(canonicalRuleTarget(r), key) {
+		if ruleMatchesKey(r, layer, action, key, normKey) {
 			out := make([]rule, 0, len(list)-1)
 			out = append(out, list[:i]...)
 			out = append(out, list[i+1:]...)
@@ -177,6 +178,16 @@ func removeMatchingRule(list []rule, layer, action, key string) ([]rule, bool) {
 		}
 	}
 	return list, false
+}
+
+func ruleMatchesKey(r rule, layer, action, key, normKey string) bool {
+	if ruleID(layer, action, r.Raw) == key {
+		return true
+	}
+	if normalizeRuleTarget(r.Raw) == normKey {
+		return true
+	}
+	return !r.IsHTTPScoped() && canonicalRuleTarget(r) == normKey
 }
 
 // SnapshotRules returns the effective network rules in evaluation order, each
@@ -307,10 +318,21 @@ func directAgentRules(s *policySnapshot) []rule {
 	return out
 }
 
-// ruleID computes the deterministic rule identifier of spec 8.2 via api.PolicyRuleID.
+// normalizeRuleTarget returns one canonical target string that normalises the
+// HTTP method to uppercase and host/IP to lowercase while preserving HTTP path
+// case, matching grant.CheckHost and grant.RuleID.
+func normalizeRuleTarget(target string) string {
+	trimmed := strings.TrimSpace(target)
+	if chk, err := grant.CheckHost(trimmed, true, false); err == nil {
+		return chk.Canonical
+	}
+	return trimmed
+}
+
+// ruleID computes the deterministic rule identifier of spec 8.2 via grant.RuleID.
 func ruleID(layer, action, target string) string {
 	kind, name, _ := strings.Cut(layer, ":")
-	return api.PolicyRuleID(kind, name, action, api.DefaultPolicyDoor, strings.ToLower(strings.TrimSpace(target)), "")
+	return grant.RuleID(api.LayerKind(kind), name, action, api.DefaultPolicyDoor, normalizeRuleTarget(target), "")
 }
 
 func canonicalRuleTarget(r rule) string {

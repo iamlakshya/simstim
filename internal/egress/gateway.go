@@ -254,7 +254,7 @@ func (g *Gateway) prepareRequest(
 	if g.checkGatewayDecoy(w, r, route, redactedPath, nil) {
 		return nil, nil, false
 	}
-	dec := g.engine.DecideGateway(route.upstreamHost, route.upstreamPort)
+	dec := g.engine.DecideGateway(route.upstreamHost, route.upstreamPort, r.Method, upstreamPath)
 	if dec.Action != ActionAllow {
 		msg := fmt.Sprintf("%s: %s is denied by policy (%s). Try: remove the deny rule before calling the model API", brand.Name, route.upstreamHost, dec.Rule)
 		g.rejectRequest(w, r, route, redactedPath, http.StatusForbidden, dec.Rule, dec.Why, providerForbiddenType(wire), msg)

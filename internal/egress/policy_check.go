@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/grant"
@@ -96,7 +97,9 @@ func (e *Engine) CheckTarget(door, target, agentOverride string, addrs *AddressP
 		}
 	}
 	s := e.snap.Load()
-	np := s.netPolicy(e.activeOnceRules(), askPaused)
+	now := e.now()
+	onceRules := e.activeOnceRules()
+	np := s.netPolicy(onceRules, askPaused)
 	if agentOverride != "" && np.Agent == "" {
 		np.Agent = agentOverride
 		if ar, aerr := compileAgentEgress(agentOverride); aerr == nil {
@@ -123,14 +126,107 @@ func (e *Engine) CheckTarget(door, target, agentOverride string, addrs *AddressP
 		Target:   cand.Canonical,
 		Method:   cand.Method,
 		Path:     cand.Path,
-		Now:      e.now(),
+		Now:      now,
 		Addrs:    addrs,
 		PeekOnce: true,
 	}
 	if cand.IsIP {
 		opts.Prefix = cand.Prefix
 	}
-	return grant.EvaluateNet(np, opts).Decision
+	res := grant.EvaluateNet(np, opts)
+	if (cand.Method != "" || cand.Path != "") && !cand.Wildcard {
+		return e.refineHTTPCheckDecision(s, onceRules, np.AgentRules, door, cand, now, res)
+	}
+	return res.Decision
+}
+
+func (e *Engine) refineHTTPCheckDecision(
+	s *policySnapshot,
+	onceRules, agentRules []rule,
+	door string,
+	cand grant.HostCheckResult,
+	now time.Time,
+	res grant.NetEvalResult,
+) api.PolicyDecision {
+	port := cand.Port
+	if port == 0 {
+		port = 443
+	}
+	canonPath := cand.Path
+	if canonPath == "" {
+		canonPath = "/"
+	}
+	if res.Decision.IsUnknown {
+		if hasScopedAllowForHost(s, cand.Host, port, now) || hasScopedOnceRuleForHost(onceRules, cand.Host, port) || s.hasPushHostGrant(cand.Host) {
+			return api.PolicyDecision{
+				Action: "deny",
+				Door:   door,
+				Target: cand.Canonical,
+				Rule:   "method_path",
+				Layer:  "built-in",
+				Reason: e.denyMethodHint(cand.Host, port, cand.Method, canonPath, "method or path not allowed"),
+			}
+		}
+		return res.Decision
+	}
+	if res.Decision.Action != "allow" || cand.Method == "" {
+		return res.Decision
+	}
+	// Explicit HTTP-scoped allows, grants, agent rules and --once rules lift
+	// built-in class and static service denies (matching decideHTTP without
+	// consuming any --once grant).
+	if hasExplicitScopedHTTPAllow(s, onceRules, agentRules, cand.Host, port, cand.Method, canonPath, now) {
+		return res.Decision
+	}
+	if strings.HasPrefix(res.EgressRule, "push:") {
+		if _, ok := s.matchPushHTTPRequest(cand.Host, port, cand.Method, canonPath); !ok {
+			return api.PolicyDecision{
+				Action: "deny",
+				Door:   door,
+				Target: cand.Canonical,
+				Rule:   "method_path",
+				Layer:  "built-in",
+				Reason: e.denyMethodHint(cand.Host, port, cand.Method, canonPath, "method or path not allowed"),
+			}
+		}
+		return res.Decision
+	}
+	if sdec, denied, _ := e.checkHTTPServiceAndClass(s, cand.Host, port, cand.Method, canonPath); denied {
+		return api.PolicyDecision{
+			Action: "deny",
+			Door:   door,
+			Target: cand.Canonical,
+			Rule:   sdec.Rule,
+			Layer:  "built-in",
+			Reason: sdec.Why,
+		}
+	}
+	return res.Decision
+}
+
+func hasScopedOnceRuleForHost(rules []rule, host string, port int) bool {
+	for _, r := range rules {
+		if r.IsHTTPScoped() && r.Matches(host, port) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitScopedHTTPAllow(s *policySnapshot, onceRules, agentRules []rule, host string, port int, method, canonPath string, now time.Time) bool {
+	if _, ok := matchScopedHTTPRule(s.allows, host, port, method, canonPath); ok {
+		return true
+	}
+	if _, ok := matchScopedHTTPRuleAt(s.grants, host, port, method, canonPath, now); ok {
+		return true
+	}
+	if _, ok := matchScopedHTTPRule(agentRules, host, port, method, canonPath); ok {
+		return true
+	}
+	if _, ok := matchScopedHTTPRule(onceRules, host, port, method, canonPath); ok {
+		return true
+	}
+	return false
 }
 
 func (e *Engine) checkPushTarget(target string) api.PolicyDecision {

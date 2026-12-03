@@ -99,9 +99,11 @@ func (e *Engine) MinReleaseAge() time.Duration {
 }
 
 // DecideGateway checks whether a model gateway route is permitted to dial its
-// upstream host. Locks and explicit deny rules still beat the gateway (deny
-// wins); otherwise the configured gateway route is allowed.
-func (e *Engine) DecideGateway(rawHost string, port int) Decision {
+// upstream host (and, when method or canonPath is non-empty, whether that HTTP
+// method and canonical path are permitted). Locks and explicit deny rules still
+// beat the gateway (deny wins), with HTTP-scoped rules applying only when the
+// matching HTTP method and path are evaluated.
+func (e *Engine) DecideGateway(rawHost string, port int, method, canonPath string) Decision {
 	host, err := normalizeHost(rawHost)
 	if err != nil {
 		return Decision{Action: ActionDeny, Rule: "invalid", Why: err.Error()}
@@ -110,10 +112,23 @@ func (e *Engine) DecideGateway(rawHost string, port int) Decision {
 		return Decision{Action: ActionDeny, Rule: "invalid", Why: fmt.Sprintf("invalid port %d", port)}
 	}
 	s := e.snap.Load()
-	if r, ok := matchRule(s.locks, host, port); ok {
+	normMethod := strings.ToUpper(strings.TrimSpace(method))
+	if normMethod == "" && canonPath == "" {
+		if r, ok := matchWholeHostRule(s.locks, host, port); ok {
+			return Decision{Action: ActionDeny, Rule: "lock:" + r.Raw, Why: "denied by lock"}
+		}
+		if r, ok := matchWholeHostRule(s.denies, host, port); ok {
+			return Decision{Action: ActionDeny, Rule: "deny:" + r.Raw, Why: "denied by policy"}
+		}
+		return Decision{Action: ActionAllow, Mode: ModeGateway, Rule: "gateway:" + host}
+	}
+	if canonPath == "" {
+		canonPath = "/"
+	}
+	if r, ok := matchHTTPRule(s.locks, host, port, normMethod, canonPath); ok {
 		return Decision{Action: ActionDeny, Rule: "lock:" + r.Raw, Why: "denied by lock"}
 	}
-	if r, ok := matchRule(s.denies, host, port); ok {
+	if r, ok := matchHTTPRule(s.denies, host, port, normMethod, canonPath); ok {
 		return Decision{Action: ActionDeny, Rule: "deny:" + r.Raw, Why: "denied by policy"}
 	}
 	return Decision{Action: ActionAllow, Mode: ModeGateway, Rule: "gateway:" + host}

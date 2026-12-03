@@ -306,13 +306,13 @@ func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decisi
 	// Explicit scoped allow or grant (naming a method or path) matches directly
 	// and can deliberately grant writes to a class-restricted host.
 	if r, ok := matchScopedHTTPRule(s.allows, host, req.Port, method, canonPath); ok {
-		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "allow:" + r.Raw}
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "allow:" + r.Raw, explicitIP: r.ExplicitIP}
 	}
 	if r, ok := matchScopedHTTPRuleAt(s.grants, host, req.Port, method, canonPath, now); ok {
-		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "grant:" + r.Raw}
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "grant:" + r.Raw, explicitIP: r.ExplicitIP}
 	}
-	if _, ok := matchScopedHTTPRule(s.agentRules, host, req.Port, method, canonPath); ok {
-		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "agent:" + s.agent}
+	if r, ok := matchScopedHTTPRule(s.agentRules, host, req.Port, method, canonPath); ok {
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "agent:" + s.agent, explicitIP: r.ExplicitIP}
 	}
 
 	// Otherwise check whether the host itself is permitted by an unscoped rule,
@@ -331,13 +331,13 @@ func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decisi
 	}
 	if dec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
 		if consumeOnce {
-			if raw, snap, ok := e.consumeScopedOnceHTTP(host, req.Port, method, canonPath); ok {
-				return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: true}
+			if m, ok := e.consumeScopedOnceHTTPMatch(host, req.Port, method, canonPath); ok {
+				return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + m.raw, snap: m.snap, scopedOnce: true, explicitIP: m.explicitIP}
 			}
 		}
 		return dec
 	} else {
-		allow := Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: hostRule, serviceChecked: svcChecked}
+		allow := Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: hostRule, serviceChecked: svcChecked, explicitIP: explicitIP}
 		if hostRule == "unknown:allow" {
 			allow.Why = "allowed by unknown=allow"
 		}
@@ -350,7 +350,7 @@ func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port in
 		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "push:" + pg.canonical}
 	}
 	if consumeOnce {
-		if dec, ok := e.decideHTTPOnceForUnallowedHost(s, host, port, method, canonPath, onceMode); ok {
+		if dec, ok := e.decideHTTPOnceForUnallowedHost(host, port, method, canonPath, onceMode); ok {
 			return dec
 		}
 	}

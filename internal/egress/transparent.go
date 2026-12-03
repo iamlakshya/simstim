@@ -52,7 +52,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		}
 	}
 
-	addrs, err := s.Dialer.ResolveAndCheck(ctx, normHost, port)
+	addrs, err := s.Dialer.resolveAndCheck(ctx, normHost, port, decisionAllowsExplicitIP(dec))
 	if err != nil {
 		status, decision := errHTTPStatus(err)
 		s.emitAudit(AuditEvent{
@@ -98,6 +98,7 @@ func (s *Server) HandleTransparent(ctx context.Context, clientConn net.Conn, raw
 		port:        port,
 		addrs:       []netip.Addr{dialedAddr},
 		oneShot:     isOneShotDecision(dec),
+		explicitIP:  decisionAllowsExplicitIP(dec),
 		decidedSnap: dec.snap,
 		cancel:      flowCancel,
 		closers:     []io.Closer{clientConn, upstream},

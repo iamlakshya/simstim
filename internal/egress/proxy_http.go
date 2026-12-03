@@ -146,7 +146,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		}
 	}
 
-	addrs, err := s.Dialer.ResolveAndCheck(r.Context(), normHost, port)
+	addrs, err := s.Dialer.resolveAndCheck(r.Context(), normHost, port, decisionAllowsExplicitIP(dec))
 	if err != nil {
 		status, decision := errHTTPStatus(err)
 		s.emitAudit(AuditEvent{
@@ -182,6 +182,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 		method:      canon.Method,
 		path:        canon.Path,
 		oneShot:     isOneShotDecision(dec),
+		explicitIP:  decisionAllowsExplicitIP(dec),
 		decidedSnap: dec.snap,
 		cancel:      flowCancel,
 	}

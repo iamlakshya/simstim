@@ -35,6 +35,56 @@ func (e *Engine) AllowOnce(target string, count int) error {
 	return nil
 }
 
+type onceGrantMatch struct {
+	raw        string
+	snap       *policySnapshot
+	explicitIP bool
+}
+
+func decisionAllowsExplicitIP(dec Decision) bool {
+	if dec.explicitIP {
+		return true
+	}
+	if !strings.HasPrefix(dec.Rule, "once:") {
+		return false
+	}
+	raw := strings.TrimPrefix(dec.Rule, "once:scope:")
+	raw = strings.TrimPrefix(raw, "once:")
+	r, err := parseRule(raw, false)
+	return err == nil && r.ExplicitIP
+}
+
+func wholeHostBlockedBySnapshot(s *policySnapshot, host string, port int) bool {
+	if _, denied := matchWholeHostRule(s.locks, host, port); denied {
+		return true
+	}
+	if _, denied := matchWholeHostRule(s.denies, host, port); denied {
+		return true
+	}
+	return s.isGatewayHost(host)
+}
+
+func (e *Engine) httpBlockedBySnapshot(s *policySnapshot, host string, port int, method, canonPath string) (Decision, bool) {
+	if r, denied := matchHTTPRule(s.locks, host, port, method, canonPath); denied {
+		return Decision{
+			Action: ActionDeny,
+			Rule:   "lock:" + r.Raw,
+			Why:    e.denyMethodHint(host, port, method, canonPath, "denied by lock"),
+		}, true
+	}
+	if r, denied := matchHTTPRule(s.denies, host, port, method, canonPath); denied {
+		return Decision{
+			Action: ActionDeny,
+			Rule:   "deny:" + r.Raw,
+			Why:    e.denyMethodHint(host, port, method, canonPath, "denied by policy"),
+		}, true
+	}
+	if s.isGatewayHost(host) {
+		return Decision{Action: ActionDeny, Rule: "gateway:" + host, Why: gatewayDirectDenyHint(host)}, true
+	}
+	return Decision{}, false
+}
+
 // DecideForFlow evaluates req and atomically consumes a matching unscoped
 // --once rule when no static allow, preset, agent host or deny rule decides
 // first. HTTP-scoped --once rules are preserved through CONNECT and cause the
@@ -57,15 +107,15 @@ func (e *Engine) DecideForFlow(req Request) Decision {
 	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
 		return dec
 	}
-	if raw, snap, ok := e.consumeOnce(host, req.Port); ok {
+	if m, ok := e.consumeOnceMatch(host, req.Port); ok {
 		mode := ModeSplice
 		if intercept, _ := e.ShouldIntercept(host, req.Port); intercept {
 			mode = ModeIntercept
 		}
-		return Decision{Action: ActionAllow, Mode: mode, Rule: "once:" + raw, snap: snap}
+		return Decision{Action: ActionAllow, Mode: mode, Rule: "once:" + m.raw, snap: m.snap, explicitIP: m.explicitIP}
 	}
-	if raw, snap, ok := e.peekScopedOnce(host, req.Port); ok && !e.IsSpliceOnly(host) {
-		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "once:scope:" + raw, snap: snap}
+	if m, ok := e.peekScopedOnceMatch(host, req.Port); ok && !e.IsSpliceOnly(host) {
+		return Decision{Action: ActionAllow, Mode: ModeIntercept, Rule: "once:scope:" + m.raw, snap: m.snap, explicitIP: m.explicitIP}
 	}
 	return dec
 }
@@ -88,12 +138,20 @@ func (e *Engine) onceLiteralIPAllowed(s *policySnapshot, addrs *AddressPolicy, h
 }
 
 func (e *Engine) consumeOnce(host string, port int) (string, *policySnapshot, bool) {
+	m, ok := e.consumeOnceMatch(host, port)
+	return m.raw, m.snap, ok
+}
+
+func (e *Engine) consumeOnceMatch(host string, port int) (onceGrantMatch, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
+	if wholeHostBlockedBySnapshot(s, host, port) {
+		return onceGrantMatch{}, false
+	}
 	addrs, aerr := e.addressPolicy()
 	if aerr != nil {
-		return "", nil, false
+		return onceGrantMatch{}, false
 	}
 	for i := range e.onceRules {
 		or := &e.onceRules[i]
@@ -103,40 +161,28 @@ func (e *Engine) consumeOnce(host string, port int) (string, *policySnapshot, bo
 		if !e.onceLiteralIPAllowed(s, addrs, host, or.rule) {
 			continue
 		}
-		raw := or.rule.Raw
+		match := onceGrantMatch{raw: or.rule.Raw, snap: s, explicitIP: or.rule.ExplicitIP}
 		or.remaining--
 		if or.remaining <= 0 {
 			e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 		}
-		return raw, s, true
+		return match, true
 	}
-	return "", nil, false
+	return onceGrantMatch{}, false
 }
 
 func (e *Engine) peekScopedOnce(host string, port int) (string, *policySnapshot, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	s := e.snap.Load()
-	addrs, aerr := e.addressPolicy()
-	if aerr != nil {
-		return "", nil, false
-	}
-	for _, or := range e.onceRules {
-		if or.remaining <= 0 || !or.rule.IsHTTPScoped() || !or.rule.Matches(host, port) {
-			continue
-		}
-		if !e.onceLiteralIPAllowed(s, addrs, host, or.rule) {
-			continue
-		}
-		return or.rule.Raw, s, true
-	}
-	return "", nil, false
+	m, ok := e.peekScopedOnceMatch(host, port)
+	return m.raw, m.snap, ok
 }
 
 func (e *Engine) hasMatchingUnscopedOnce(host string, port int) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
+	if wholeHostBlockedBySnapshot(s, host, port) {
+		return false
+	}
 	addrs, aerr := e.addressPolicy()
 	if aerr != nil {
 		return false
@@ -153,13 +199,44 @@ func (e *Engine) hasMatchingUnscopedOnce(host string, port int) bool {
 	return false
 }
 
-func (e *Engine) consumeScopedOnceHTTP(host string, port int, method, canonPath string) (string, *policySnapshot, bool) {
+func (e *Engine) peekScopedOnceMatch(host string, port int) (onceGrantMatch, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.snap.Load()
+	if wholeHostBlockedBySnapshot(s, host, port) {
+		return onceGrantMatch{}, false
+	}
 	addrs, aerr := e.addressPolicy()
 	if aerr != nil {
-		return "", nil, false
+		return onceGrantMatch{}, false
+	}
+	for _, or := range e.onceRules {
+		if or.remaining <= 0 || !or.rule.IsHTTPScoped() || !or.rule.Matches(host, port) {
+			continue
+		}
+		if !e.onceLiteralIPAllowed(s, addrs, host, or.rule) {
+			continue
+		}
+		return onceGrantMatch{raw: or.rule.Raw, snap: s, explicitIP: or.rule.ExplicitIP}, true
+	}
+	return onceGrantMatch{}, false
+}
+
+func (e *Engine) consumeScopedOnceHTTP(host string, port int, method, canonPath string) (string, *policySnapshot, bool) {
+	m, ok := e.consumeScopedOnceHTTPMatch(host, port, method, canonPath)
+	return m.raw, m.snap, ok
+}
+
+func (e *Engine) consumeScopedOnceHTTPMatch(host string, port int, method, canonPath string) (onceGrantMatch, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.snap.Load()
+	if _, blocked := e.httpBlockedBySnapshot(s, host, port, method, canonPath); blocked {
+		return onceGrantMatch{}, false
+	}
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
+		return onceGrantMatch{}, false
 	}
 	for i := range e.onceRules {
 		or := &e.onceRules[i]
@@ -172,36 +249,62 @@ func (e *Engine) consumeScopedOnceHTTP(host string, port int, method, canonPath 
 		if !e.onceLiteralIPAllowed(s, addrs, host, or.rule) {
 			continue
 		}
-		raw := or.rule.Raw
+		match := onceGrantMatch{raw: or.rule.Raw, snap: s, explicitIP: or.rule.ExplicitIP}
 		or.remaining--
 		if or.remaining <= 0 {
 			e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 		}
-		return raw, s, true
+		return match, true
 	}
-	return "", nil, false
+	return onceGrantMatch{}, false
 }
 
-func (e *Engine) decideHTTPOnceForUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string, onceMode Mode) (Decision, bool) {
+func (e *Engine) decideHTTPOnceForUnallowedHost(host string, port int, method, canonPath string, onceMode Mode) (Decision, bool) {
 	// Explicit HTTP-scoped --once grants deliberately lift class and static
 	// service denies, matching explicit scoped allow/grant rules.
-	if raw, snap, ok := e.consumeScopedOnceHTTP(host, port, method, canonPath); ok {
-		return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, scopedOnce: true}, true
+	if m, ok := e.consumeScopedOnceHTTPMatch(host, port, method, canonPath); ok {
+		return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + m.raw, snap: m.snap, scopedOnce: true, explicitIP: m.explicitIP}, true
 	}
-	// An unscoped host --once grant behaves like an unscoped host allow:
-	// built-in class rules (object_store, registry) and static service denies
-	// still apply, and a refusal does not burn the one-shot grant.
-	if !e.hasMatchingUnscopedOnce(host, port) {
+	// Validate current locks/denies/gateway, service/class rules, and unscoped
+	// --once consumption under the same lock so a concurrent deny cannot be
+	// bypassed and a class/service refusal does not burn the one-shot grant.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.snap.Load()
+	if denyDec, blocked := e.httpBlockedBySnapshot(cur, host, port, method, canonPath); blocked {
+		return denyDec, true
+	}
+	addrs, aerr := e.addressPolicy()
+	if aerr != nil {
 		return Decision{}, false
 	}
-	dec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, port, method, canonPath)
+	idx := -1
+	for i := range e.onceRules {
+		or := &e.onceRules[i]
+		if or.remaining <= 0 || or.rule.IsHTTPScoped() || !or.rule.Matches(host, port) {
+			continue
+		}
+		if !e.onceLiteralIPAllowed(cur, addrs, host, or.rule) {
+			continue
+		}
+		idx = i
+		break
+	}
+	if idx < 0 {
+		return Decision{}, false
+	}
+	dec, denied, svcChecked := e.checkHTTPServiceAndClass(cur, host, port, method, canonPath)
 	if denied {
 		return dec, true
 	}
-	if raw, snap, ok := e.consumeOnce(host, port); ok {
-		return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: snap, serviceChecked: svcChecked}, true
+	or := &e.onceRules[idx]
+	raw := or.rule.Raw
+	explicitIP := or.rule.ExplicitIP
+	or.remaining--
+	if or.remaining <= 0 {
+		e.onceRules = append(e.onceRules[:idx], e.onceRules[idx+1:]...)
 	}
-	return Decision{}, false
+	return Decision{Action: ActionAllow, Mode: onceMode, Rule: "once:" + raw, snap: cur, serviceChecked: svcChecked, explicitIP: explicitIP}, true
 }
 
 func (e *Engine) hasActiveScopedOnce(host string, port int) bool {

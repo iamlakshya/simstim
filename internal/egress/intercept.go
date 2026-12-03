@@ -74,7 +74,7 @@ func (s *Server) serveInterceptTLS(ctx context.Context, rawConn net.Conn, host s
 		beforeServe: func(_ context.Context, connCancel context.CancelFunc) (func(), bool) {
 			return s.registerFlow(&activeFlow{
 				kind: flowInterceptConn, host: host, port: port, addrs: initialAddrs,
-				oneShot: isOneShotDecision(tunnelDec), decidedSnap: tunnelDec.snap,
+				oneShot: isOneShotDecision(tunnelDec), explicitIP: decisionAllowsExplicitIP(tunnelDec), decidedSnap: tunnelDec.snap,
 				cancel: connCancel, closers: []io.Closer{tlsConn},
 			})
 		},
@@ -149,7 +149,8 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	addrs, resErr := s.resolveOrCheckInterceptAddrs(r.Context(), target.host, target.port, initialAddrs)
+	explicitIP := decisionAllowsExplicitIP(dec) || decisionAllowsExplicitIP(target.tunnelDec)
+	addrs, resErr := s.resolveOrCheckInterceptAddrs(r.Context(), target.host, target.port, initialAddrs, explicitIP)
 	if resErr != nil {
 		drainSmallBody(r)
 		status, decision := errHTTPStatus(resErr)
@@ -182,6 +183,7 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		method:      canon.Method,
 		path:        canon.Path,
 		oneShot:     isOneShotDecision(dec),
+		explicitIP:  explicitIP,
 		decidedSnap: dec.snap,
 		cancel:      reqCancel,
 		evicted:     &state.evicted,

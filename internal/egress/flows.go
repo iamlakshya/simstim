@@ -38,6 +38,7 @@ type activeFlow struct {
 	gwGrants    []string
 	gwSearch    bool
 	oneShot     bool
+	explicitIP  bool
 	decidedSnap *policySnapshot
 
 	mu      sync.Mutex
@@ -250,12 +251,13 @@ func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 	if eng == nil || f == nil {
 		return false
 	}
+	oneShotUnchanged := f.oneShot && f.decidedSnap != nil && eng.snap.Load() == f.decidedSnap
 	if len(f.addrs) > 0 {
-		if _, err := checkResolvedAddrs(addrs, eng, f.addrs, f.port); err != nil {
+		if _, err := checkResolvedAddrs(addrs, eng, f.addrs, f.port, f.explicitIP && oneShotUnchanged); err != nil {
 			return true
 		}
 	}
-	if f.oneShot && f.decidedSnap != nil && eng.snap.Load() == f.decidedSnap {
+	if oneShotUnchanged {
 		return false
 	}
 	switch f.kind {
@@ -282,7 +284,7 @@ func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 		}
 		return false
 	case flowGateway:
-		dec := eng.DecideGateway(f.host, f.port)
+		dec := eng.DecideGateway(f.host, f.port, f.method, f.path)
 		if dec.Action != ActionAllow {
 			return true
 		}

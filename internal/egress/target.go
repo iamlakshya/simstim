@@ -8,15 +8,6 @@ const (
 
 type rule = grant.NetRule
 
-func matchRule(rules []rule, host string, port int) (rule, bool) {
-	for _, r := range rules {
-		if r.Matches(host, port) {
-			return r, true
-		}
-	}
-	return rule{}, false
-}
-
 func matchWholeHostRule(rules []rule, host string, port int) (rule, bool) {
 	for _, r := range rules {
 		if !r.IsHTTPScoped() && r.Matches(host, port) {

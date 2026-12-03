@@ -57,12 +57,19 @@ func checkedAddrsFrom(ctx context.Context) ([]netip.Addr, bool) {
 // CheckAddrs verifies every address in addrs against the current policy and
 // address rules, returning normalized addresses or *RefusedAddrError.
 func (d *SafeDialer) CheckAddrs(addrs []netip.Addr, port int) ([]netip.Addr, error) {
-	return checkResolvedAddrs(d.Addrs, d.Engine, addrs, port)
+	return d.checkAddrs(addrs, port, false)
 }
 
-func checkResolvedAddrs(policy *AddressPolicy, engine *Engine, addrs []netip.Addr, port int) ([]netip.Addr, error) {
+func (d *SafeDialer) checkAddrs(addrs []netip.Addr, port int, explicitIP bool) ([]netip.Addr, error) {
+	return checkResolvedAddrs(d.Addrs, d.Engine, addrs, port, explicitIP)
+}
+
+func checkResolvedAddrs(policy *AddressPolicy, engine *Engine, addrs []netip.Addr, port int, explicitIP bool) ([]netip.Addr, error) {
 	allowLAN := engine != nil && engine.AllowsLAN()
 	allowIP := func(a netip.Addr) bool {
+		if explicitIP {
+			return true
+		}
 		return engine != nil && engine.AllowExplicitIP(a, port)
 	}
 	checked := make([]netip.Addr, 0, len(addrs))
@@ -85,8 +92,12 @@ func checkResolvedAddrs(policy *AddressPolicy, engine *Engine, addrs []netip.Add
 // the address policy. If any address is refused, the whole lookup fails closed
 // with *RefusedAddrError.
 func (d *SafeDialer) ResolveAndCheck(ctx context.Context, host string, port int) ([]netip.Addr, error) {
+	return d.resolveAndCheck(ctx, host, port, false)
+}
+
+func (d *SafeDialer) resolveAndCheck(ctx context.Context, host string, port int, explicitIP bool) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return d.CheckAddrs([]netip.Addr{addr}, port)
+		return d.checkAddrs([]netip.Addr{addr}, port, explicitIP)
 	}
 	res := d.Resolver
 	if res == nil {
@@ -99,7 +110,7 @@ func (d *SafeDialer) ResolveAndCheck(ctx context.Context, host string, port int)
 	if len(ips) == 0 {
 		return nil, fmt.Errorf("egress: resolve %q returned no addresses. Try: check DNS for this host", host)
 	}
-	return d.CheckAddrs(ips, port)
+	return d.checkAddrs(ips, port, explicitIP)
 }
 
 // DialChecked dials the first reachable address in addrs on port, using only

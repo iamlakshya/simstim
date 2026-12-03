@@ -325,7 +325,7 @@ func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.Con
 		}
 	}
 
-	addrs, err := s.Dialer.ResolveAndCheck(ctx.Req.Context(), normHost, port)
+	addrs, err := s.Dialer.resolveAndCheck(ctx.Req.Context(), normHost, port, decisionAllowsExplicitIP(dec))
 	if err != nil {
 		status, decision := errHTTPStatus(err)
 		s.emitAudit(AuditEvent{
@@ -417,6 +417,7 @@ func (s *Server) spliceConnectTunnel(
 		port:        port,
 		addrs:       []netip.Addr{dialedAddr},
 		oneShot:     isOneShotDecision(dec),
+		explicitIP:  decisionAllowsExplicitIP(dec),
 		decidedSnap: dec.snap,
 		cancel:      flowCancel,
 		closers:     []io.Closer{clientConn, upstream},

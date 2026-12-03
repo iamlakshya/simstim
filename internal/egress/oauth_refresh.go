@@ -214,7 +214,11 @@ func (g *Gateway) callOAuthRefreshEndpoint(ctx context.Context, snap oauthRefres
 			port = n
 		}
 	}
-	if dec := g.engine.DecideGateway(host, port); dec.Action != ActionAllow {
+	tokenPath, perr := cleanUpstreamPath(u.Path, u.EscapedPath())
+	if perr != nil {
+		return OAuthTokens{}, host, port, fmt.Errorf("invalid OAuth token URL path %q: %w", u.Path, perr)
+	}
+	if dec := g.engine.DecideGateway(host, port, http.MethodPost, tokenPath); dec.Action != ActionAllow {
 		return OAuthTokens{}, host, port, fmt.Errorf("OAuth refresh host %s denied by policy (%s)", host, dec.Rule)
 	}
 	addrs, err := g.dialer.ResolveAndCheck(ctx, host, port)

@@ -99,6 +99,7 @@ type Decision struct {
 	snap           *policySnapshot
 	scopedOnce     bool
 	serviceChecked bool
+	explicitIP     bool
 }
 
 // Config is the TOML policy document for one walled session.
@@ -480,7 +481,7 @@ func (e *Engine) Decide(req Request) Decision {
 		if res.EgressRule == "unknown:allow" {
 			why = "allowed by unknown=allow"
 		}
-		return Decision{Action: ActionAllow, Mode: mode, Rule: res.EgressRule, Why: why}
+		return Decision{Action: ActionAllow, Mode: mode, Rule: res.EgressRule, Why: why, explicitIP: res.ExplicitIP}
 	}
 	why := res.Decision.Reason
 	switch res.EgressRule {

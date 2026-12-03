@@ -175,11 +175,11 @@ func isEventStreamResponse(resp *http.Response) bool {
 	return strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 }
 
-func (s *Server) resolveOrCheckInterceptAddrs(ctx context.Context, host string, port int, initialAddrs []netip.Addr) ([]netip.Addr, error) {
+func (s *Server) resolveOrCheckInterceptAddrs(ctx context.Context, host string, port int, initialAddrs []netip.Addr, explicitIP bool) ([]netip.Addr, error) {
 	if len(initialAddrs) > 0 {
-		return s.Dialer.CheckAddrs(initialAddrs, port)
+		return s.Dialer.checkAddrs(initialAddrs, port, explicitIP)
 	}
-	return s.Dialer.ResolveAndCheck(ctx, host, port)
+	return s.Dialer.resolveAndCheck(ctx, host, port, explicitIP)
 }
 
 // tlsCloseConn clears any expired write deadline before closing the underlying

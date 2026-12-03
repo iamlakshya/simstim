@@ -390,7 +390,7 @@ func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Requ
 	if cl := s.classifier(); cl != nil {
 		cl.MarkReached(host)
 	}
-	addrs, resErr := s.Dialer.ResolveAndCheck(r.Context(), host, port)
+	addrs, resErr := s.Dialer.resolveAndCheck(r.Context(), host, port, decisionAllowsExplicitIP(allowedDec))
 	if resErr != nil {
 		drainSmallBody(r)
 		status, decision := errHTTPStatus(resErr)
