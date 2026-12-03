@@ -89,6 +89,9 @@ func (a *attacher) waitToRetry(ctx context.Context, banner <-chan time.Time, del
 			}
 		case b, ok := <-a.inCh:
 			if !ok {
+				if err := a.in.err(); err != nil {
+					return false, err
+				}
 				return true, nil
 			}
 			a.tr.took()

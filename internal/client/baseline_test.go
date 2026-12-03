@@ -16,7 +16,8 @@ import (
 )
 
 type homeShellTransport struct {
-	home string
+	home    string
+	pathPre string
 }
 
 func (s *homeShellTransport) Start(context.Context, string) (client.Proc, error) {
@@ -27,14 +28,16 @@ func (s *homeShellTransport) Run(ctx context.Context, remote string, stdin io.Re
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", remote)
 	cmd.Stdin = stdin
 	env := slices.Clone(os.Environ())
-	replaced := false
+	replacedHome := false
 	for i, e := range env {
 		if strings.HasPrefix(e, "HOME=") {
 			env[i] = "HOME=" + s.home
-			replaced = true
+			replacedHome = true
+		} else if s.pathPre != "" && strings.HasPrefix(e, "PATH=") {
+			env[i] = "PATH=" + s.pathPre + string(os.PathListSeparator) + strings.TrimPrefix(e, "PATH=")
 		}
 	}
-	if !replaced {
+	if !replacedHome {
 		env = append(env, "HOME="+s.home)
 	}
 	cmd.Env = env
@@ -134,4 +137,109 @@ func TestBaselineFilesReturnsDefensiveCopy(t *testing.T) {
 	if strings.Contains(client.BaselineProbeCommand(), "tampered") {
 		t.Fatal("BaselineProbeCommand reflected mutation of BaselineFiles()")
 	}
+	if strings.Contains(client.BaselineProbeCommand(), `\`) {
+		t.Fatalf("BaselineProbeCommand must avoid backslash escapes, got: %s", client.BaselineProbeCommand())
+	}
+}
+
+func TestBaselineProbeFailsOnUnreadableFileUnitDirOrCrontabError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	t.Run("unreadable bashrc fails instead of empty hash", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod 000")
+		}
+		home := t.TempDir()
+		rc := filepath.Join(home, ".bashrc")
+		if err := os.WriteFile(rc, []byte("secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(rc, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(rc, 0o600) })
+
+		if _, err := client.CaptureBaseline(ctx, &homeShellTransport{home: home}); err == nil {
+			t.Fatal("CaptureBaseline succeeded with unreadable ~/.bashrc, want error")
+		}
+	})
+
+	t.Run("unreadable systemd user dir fails", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod 000")
+		}
+		home := t.TempDir()
+		unitDir := filepath.Join(home, ".config", "systemd", "user")
+		if err := os.MkdirAll(unitDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unitDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(unitDir, 0o700) })
+
+		if _, err := client.CaptureBaseline(ctx, &homeShellTransport{home: home}); err == nil {
+			t.Fatal("CaptureBaseline succeeded with unreadable ~/.config/systemd/user, want error")
+		}
+	})
+
+	t.Run("crontab permission error fails while no-crontab and valid crontab succeed", func(t *testing.T) {
+		home := t.TempDir()
+
+		// Denied crontab must fail rather than silently become NONE.
+		denyBin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(denyBin, "crontab"), []byte("#!/bin/sh\necho 'you (user) are not allowed to use this program (crontab)' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.CaptureBaseline(ctx, &homeShellTransport{home: home, pathPre: denyBin}); err == nil {
+			t.Fatal("CaptureBaseline succeeded when crontab -l returned permission error, want error")
+		}
+
+		// Standard "no crontab for user" maps cleanly to NONE.
+		noneBin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(noneBin, "crontab"), []byte("#!/bin/sh\necho 'no crontab for admin' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gotNone, err := client.CaptureBaseline(ctx, &homeShellTransport{home: home, pathPre: noneBin})
+		if err != nil {
+			t.Fatalf("CaptureBaseline with no crontab: %v", err)
+		}
+		if gotNone.CrontabHash != "NONE" {
+			t.Fatalf("CrontabHash = %q, want NONE", gotNone.CrontabHash)
+		}
+
+		// Present crontab produces a real hash.
+		okBin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(okBin, "crontab"), []byte("#!/bin/sh\necho '* * * * * true'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gotOK, err := client.CaptureBaseline(ctx, &homeShellTransport{home: home, pathPre: okBin})
+		if err != nil {
+			t.Fatalf("CaptureBaseline with valid crontab: %v", err)
+		}
+		if gotOK.CrontabHash == "" || gotOK.CrontabHash == "NONE" {
+			t.Fatalf("CrontabHash = %q, want non-empty hash", gotOK.CrontabHash)
+		}
+	})
+
+	t.Run("ParseBaselineOutput rejects incomplete or empty-hash output", func(t *testing.T) {
+		now := time.Now().UTC()
+		if _, err := client.ParseBaselineOutput([]byte("FILE\t~/.bashrc\t\nCRONTAB\tNONE\n"), now); err == nil {
+			t.Fatal("accepted empty FILE hash")
+		}
+		if _, err := client.ParseBaselineOutput([]byte("FILE\t~/.bashrc\tMISSING\nCRONTAB\tNONE\n"), now); err == nil {
+			t.Fatal("accepted baseline missing expected files")
+		}
+		var noCron strings.Builder
+		for _, f := range client.BaselineFiles() {
+			noCron.WriteString("FILE\t" + f + "\tMISSING\n")
+		}
+		if _, err := client.ParseBaselineOutput([]byte(noCron.String()), now); err == nil {
+			t.Fatal("accepted baseline missing CRONTAB line")
+		}
+		if _, err := client.ParseBaselineOutput([]byte(noCron.String()+"CRONTAB\t\n"), now); err == nil {
+			t.Fatal("accepted empty CRONTAB hash")
+		}
+	})
 }

@@ -331,3 +331,71 @@ type stepReader struct {
 func (s *stepReader) Read(p []byte) (int, error) { return s.readFn(p) }
 func (s *stepReader) Cancel() bool               { return false }
 func (s *stepReader) Close() error               { s.closeFn(); return nil }
+
+func TestAttachInputPropagatesReadErrorAndTreatsEOFAndCancelNormally(t *testing.T) {
+	simEIO := errors.New("simulated EIO")
+	for _, tc := range []struct {
+		name         string
+		readErr      error
+		wantErr      error
+		wantDetached bool
+	}{
+		{name: "unexpected EIO propagates", readErr: simEIO, wantErr: simEIO, wantDetached: false},
+		{name: "EOF detaches cleanly", readErr: io.EOF, wantErr: nil, wantDetached: true},
+		{name: "ErrCanceled detaches cleanly", readErr: cancelreader.ErrCanceled, wantErr: nil, wantDetached: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := os.CreateTemp(t.TempDir(), "tty")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+
+			cr := &stepReader{
+				readFn:  func([]byte) (int, error) { return 0, tc.readErr },
+				closeFn: func() {},
+			}
+			defer SetAttachReader(func(io.Reader) (cancelreader.CancelReader, error) { return cr, nil })()
+
+			ch := make(chan []byte, 1)
+			ai, err := startAttachInput(f, ch, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ai.finish()
+			ai.ask()
+			b, ok := <-ch
+			if ok {
+				t.Fatalf("expected closed channel, got %q", b)
+			}
+
+			var detachTimer, flushTimer <-chan time.Time
+			a := &attacher{in: ai, inCh: ch}
+			done, gotErr := a.onKeys(context.Background(), b, ok, &detachTimer, &flushTimer)
+			if !done {
+				t.Fatal("onKeys done = false, want true")
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(gotErr, tc.wantErr) {
+					t.Fatalf("onKeys err = %v, want %v", gotErr, tc.wantErr)
+				}
+				if a.res.Detached {
+					t.Fatal("a.res.Detached = true on I/O error, want false")
+				}
+			} else if gotErr != nil || a.res.Detached != tc.wantDetached {
+				t.Fatalf("onKeys = (detached=%v, err=%v), want (%v, nil)", a.res.Detached, gotErr, tc.wantDetached)
+			}
+
+			// Verify waitToRetry also propagates non-EOF terminal read errors instead of detaching.
+			var flashed bool
+			det, werr := a.waitToRetry(context.Background(), nil, time.Hour, false, &flashed)
+			if tc.wantErr != nil {
+				if det || !errors.Is(werr, tc.wantErr) {
+					t.Fatalf("waitToRetry = (detached=%v, err=%v), want (false, %v)", det, werr, tc.wantErr)
+				}
+			} else if !det || werr != nil {
+				t.Fatalf("waitToRetry = (detached=%v, err=%v), want (true, nil)", det, werr)
+			}
+		})
+	}
+}

@@ -46,26 +46,33 @@ func BaselinePath(hostName string) string { return DefaultStore().BaselinePath(h
 
 // BaselineProbeCommand returns the read-only POSIX shell command that hashes
 // BaselineFiles, lists ~/.config/systemd/user/, and hashes `crontab -l`.
-// It avoids backslash-escape literals so wrapper shells that echo arguments do
-// not split the command line.
+// It checks each probe command's exit status instead of masking failures behind
+// pipelines, and avoids backslash-escape literals so wrapper shells that echo
+// arguments do not split the command line.
 func BaselineProbeCommand() string {
 	var b strings.Builder
-	b.WriteString(`hf() { if [ ! -e "$1" ]; then echo MISSING; return; fi; `)
-	b.WriteString(`if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; `)
-	b.WriteString(`elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; `)
-	b.WriteString(`else cksum "$1" | awk '{print $1":"$2}'; fi; }; `)
+	b.WriteString(`hf() { if [ ! -e "$1" ]; then echo MISSING; return 0; fi; `)
+	b.WriteString(`if command -v sha256sum >/dev/null 2>&1; then raw="$(sha256sum "$1")" || return 1; h="$(echo "$raw" | awk '{print $1}')" || return 1; `)
+	b.WriteString(`elif command -v shasum >/dev/null 2>&1; then raw="$(shasum -a 256 "$1")" || return 1; h="$(echo "$raw" | awk '{print $1}')" || return 1; `)
+	b.WriteString(`else raw="$(cksum "$1")" || return 1; h="$(echo "$raw" | awk '{print $1":"$2}')" || return 1; fi; `)
+	b.WriteString(`[ -n "$h" ] || return 1; echo "$h"; }; `)
+	b.WriteString(`hs() { if command -v sha256sum >/dev/null 2>&1; then raw="$(sha256sum)" || return 1; h="$(echo "$raw" | awk '{print $1}')" || return 1; `)
+	b.WriteString(`elif command -v shasum >/dev/null 2>&1; then raw="$(shasum -a 256)" || return 1; h="$(echo "$raw" | awk '{print $1}')" || return 1; `)
+	b.WriteString(`else raw="$(cksum)" || return 1; h="$(echo "$raw" | awk '{print $1":"$2}')" || return 1; fi; `)
+	b.WriteString(`[ -n "$h" ] || return 1; echo "$h"; }; `)
 	for _, label := range baselineFiles {
 		rel := strings.TrimPrefix(label, "~/")
-		fmt.Fprintf(&b, "echo \"FILE\t%s\t$(hf \"$HOME/%s\")\"; ", label, rel)
+		fmt.Fprintf(&b, "h=\"$(hf \"$HOME/%s\")\" || exit 1; [ -n \"$h\" ] || exit 1; echo \"FILE\t%s\t$h\"; ", rel, label)
 	}
 	b.WriteString(`if [ -d "$HOME/.config/systemd/user" ]; then `)
-	b.WriteString("ls -1A \"$HOME/.config/systemd/user\" 2>/dev/null | LC_ALL=C sort | while IFS= read -r u; do [ -n \"$u\" ] && echo \"UNIT\t$u\"; done; ")
+	b.WriteString(`units="$(ls -1A "$HOME/.config/systemd/user")" || exit 1; `)
+	b.WriteString(`if [ -n "$units" ]; then sorted="$(echo "$units" | LC_ALL=C sort)" || exit 1; `)
+	b.WriteString("echo \"$sorted\" | while IFS= read -r u; do [ -n \"$u\" ] && echo \"UNIT\t$u\"; done; fi; ")
 	b.WriteString(`fi; `)
-	b.WriteString(`if command -v crontab >/dev/null 2>&1 && out="$(crontab -l 2>/dev/null)"; then `)
-	b.WriteString(`if command -v sha256sum >/dev/null 2>&1; then h="$(echo "$out" | sha256sum | awk '{print $1}')"; `)
-	b.WriteString(`elif command -v shasum >/dev/null 2>&1; then h="$(echo "$out" | shasum -a 256 | awk '{print $1}')"; `)
-	b.WriteString(`else h="$(echo "$out" | cksum | awk '{print $1":"$2}')"; fi; `)
-	b.WriteString("echo \"CRONTAB\t$h\"; else echo \"CRONTAB\tNONE\"; fi")
+	b.WriteString("if ! command -v crontab >/dev/null 2>&1; then echo \"CRONTAB\tNONE\"; ")
+	b.WriteString("elif out=\"$(crontab -l 2>/dev/null)\"; then h=\"$(echo \"$out\" | hs)\" || exit 1; [ -n \"$h\" ] || exit 1; echo \"CRONTAB\t$h\"; ")
+	b.WriteString(`else cerr="$(crontab -l 2>&1 >/dev/null || true)"; `)
+	b.WriteString("case \"$cerr\" in *[Nn]\"o crontab for \"*|*\"No such file or directory\"*) echo \"CRONTAB\tNONE\" ;; *) echo \"baseline probe: crontab -l failed: $cerr\" >&2; exit 1 ;; esac; fi")
 	return b.String()
 }
 
@@ -78,15 +85,16 @@ func CaptureBaseline(ctx context.Context, t Transport) (HostBaseline, error) {
 	return ParseBaselineOutput(out, time.Now().UTC())
 }
 
-// ParseBaselineOutput parses the stdout of BaselineProbeCommand.
+// ParseBaselineOutput parses the stdout of BaselineProbeCommand and rejects
+// incomplete or empty-hash probe output.
 func ParseBaselineOutput(out []byte, now time.Time) (HostBaseline, error) {
 	b := HostBaseline{
-		Version:     1,
-		CapturedAt:  now,
-		Files:       map[string]string{},
-		CrontabHash: "NONE",
+		Version:    1,
+		CapturedAt: now,
+		Files:      map[string]string{},
 	}
 	sawAny := false
+	sawCrontab := false
 	for _, rawLine := range strings.Split(string(out), "\n") {
 		line := strings.TrimRight(rawLine, "\r")
 		if line == "" {
@@ -95,24 +103,36 @@ func ParseBaselineOutput(out []byte, now time.Time) (HostBaseline, error) {
 		parts := strings.Split(line, "\t")
 		switch parts[0] {
 		case "FILE":
-			if len(parts) >= 3 {
-				b.Files[parts[1]] = strings.TrimSpace(parts[2])
-				sawAny = true
+			if len(parts) < 3 || strings.TrimSpace(parts[1]) == "" || strings.TrimSpace(parts[2]) == "" {
+				return HostBaseline{}, fmt.Errorf("host baseline probe returned incomplete FILE line %q", line)
 			}
+			b.Files[parts[1]] = strings.TrimSpace(parts[2])
+			sawAny = true
 		case "UNIT":
-			if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
-				b.SystemdUnits = append(b.SystemdUnits, strings.TrimSpace(parts[1]))
-				sawAny = true
+			if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
+				return HostBaseline{}, fmt.Errorf("host baseline probe returned incomplete UNIT line %q", line)
 			}
+			b.SystemdUnits = append(b.SystemdUnits, strings.TrimSpace(parts[1]))
+			sawAny = true
 		case "CRONTAB":
-			if len(parts) >= 2 {
-				b.CrontabHash = strings.TrimSpace(parts[1])
-				sawAny = true
+			if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
+				return HostBaseline{}, fmt.Errorf("host baseline probe returned incomplete CRONTAB line %q", line)
 			}
+			b.CrontabHash = strings.TrimSpace(parts[1])
+			sawCrontab = true
+			sawAny = true
 		}
 	}
 	if !sawAny {
 		return HostBaseline{}, errors.New("host baseline probe returned no data")
+	}
+	for _, label := range baselineFiles {
+		if strings.TrimSpace(b.Files[label]) == "" {
+			return HostBaseline{}, fmt.Errorf("host baseline probe missing file entry %s", label)
+		}
+	}
+	if !sawCrontab {
+		return HostBaseline{}, errors.New("host baseline probe missing CRONTAB entry")
 	}
 	slices.Sort(b.SystemdUnits)
 	b.SystemdUnits = slices.Compact(b.SystemdUnits)

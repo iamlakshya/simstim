@@ -86,6 +86,20 @@ type attachInput struct {
 	mu       sync.Mutex
 	reading  bool
 	stopping bool
+	readErr  error
+}
+
+func isNormalAttachReadEnd(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, cancelreader.ErrCanceled)
+}
+
+func (ai *attachInput) err() error {
+	if ai == nil {
+		return nil
+	}
+	ai.mu.Lock()
+	defer ai.mu.Unlock()
+	return ai.readErr
 }
 
 // startAttachInput opens the reader but leaves its first read parked until ask.
@@ -126,6 +140,9 @@ func startAttachInput(in *os.File, ch chan []byte, tr *attachTrace) (*attachInpu
 
 			ai.mu.Lock()
 			ai.reading = false
+			if err != nil && !ai.stopping && !isNormalAttachReadEnd(err) {
+				ai.readErr = fmt.Errorf("read the terminal: %w", err)
+			}
 			ai.mu.Unlock()
 			if n > 0 {
 				tr.stdin(n)
@@ -194,6 +211,9 @@ func (ai *attachInput) finish() (stuck bool) {
 // It returns done=true when the attach is over.
 func (a *attacher) onKeys(ctx context.Context, b []byte, ok bool, detachTimer, flushTimer *<-chan time.Time) (bool, error) {
 	if !ok {
+		if err := a.in.err(); err != nil {
+			return true, err
+		}
 		a.res.Detached = true
 		return true, nil
 	}
