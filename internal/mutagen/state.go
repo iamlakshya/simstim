@@ -2,6 +2,7 @@ package mutagen
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +19,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
-const stateLockTimeout = 15 * time.Second
+const (
+	stateLockTimeout   = 15 * time.Second
+	sessionLockTimeout = 2 * time.Minute
+)
 
 // WarnOnce writes SyncWarningText to w once per stateDir using an atomic
 // marker file, returning true when the warning was emitted.
@@ -84,6 +88,21 @@ func HomesPath(dataDir string) string { return filepath.Join(dataDir, "homes.jso
 // SessionsPath returns the JSON registry of active sync sessions inside dataDir.
 func SessionsPath(dataDir string) string { return filepath.Join(dataDir, "sessions.json") }
 
+// withSessionLock serialises Start, StopForSession and Handle.Stop for the same
+// Mutagen session name across goroutines and processes. Lock ordering: always
+// acquire withSessionLock before withStateLock, never the reverse.
+func withSessionLock(ctx context.Context, dataDir, name string, fn func() error) error {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("create Mutagen state dir %s: %w", dataDir, err)
+	}
+	unlock, err := filelock.LockContext(ctx, filepath.Join(dataDir, ".session-"+name+".lock"), sessionLockTimeout, true)
+	if err != nil {
+		return fmt.Errorf("lock Mutagen session %s in %s: %w", name, dataDir, err)
+	}
+	defer unlock()
+	return fn()
+}
+
 func withStateLock(ctx context.Context, dataDir string, fn func() error) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create Mutagen state dir %s: %w", dataDir, err)
@@ -94,6 +113,14 @@ func withStateLock(ctx context.Context, dataDir string, fn func() error) error {
 	}
 	defer unlock()
 	return fn()
+}
+
+func randomGeneration() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate Mutagen sync generation: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // SaveSessionHome records target -> remoteHome in homesPath atomically under
@@ -120,59 +147,117 @@ func RemoveSessionHome(homesPath, target string) {
 	ctx, cancel := context.WithTimeout(context.Background(), stateLockTimeout)
 	defer cancel()
 	_ = withStateLock(ctx, filepath.Dir(homesPath), func() error {
-		removeSessionHomeUnlocked(homesPath, target)
-		return nil
+		return removeSessionHomeUnlocked(homesPath, target)
 	})
 }
 
 // LookupSessionHome returns the recorded remote HOME for target, or "".
 func LookupSessionHome(homesPath, target string) string {
-	return loadHomes(homesPath)[target]
+	m, err := loadHomes(homesPath)
+	if err != nil {
+		return ""
+	}
+	return m[target]
+}
+
+// ListActive returns the currently tracked sync sessions for stateDir.
+func ListActive(stateDir string) []ActiveSync {
+	if stateDir == "" {
+		return nil
+	}
+	list, err := loadActiveSyncs(SessionsPath(DataDir(stateDir)))
+	if err != nil {
+		return nil
+	}
+	return list
 }
 
 func saveSessionHomeUnlocked(homesPath, target, remoteHome string) error {
 	if target == "" || remoteHome == "" {
 		return nil
 	}
-	m := loadHomes(homesPath)
+	m, err := loadHomes(homesPath)
+	if err != nil {
+		return err
+	}
 	m[target] = remoteHome
 	return writeJSONAtomic(homesPath, m)
 }
 
-func removeSessionHomeUnlocked(homesPath, target string) {
+func removeSessionHomeUnlocked(homesPath, target string) error {
 	if target == "" {
-		return
-	}
-	m := loadHomes(homesPath)
-	if _, ok := m[target]; !ok {
-		return
-	}
-	delete(m, target)
-	_ = writeJSONAtomic(homesPath, m)
-}
-
-func loadHomes(path string) map[string]string {
-	m := map[string]string{}
-	b, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
-		return m
-	}
-	_ = json.Unmarshal(b, &m)
-	return m
-}
-
-func loadActiveSyncs(path string) []ActiveSync {
-	b, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
 		return nil
 	}
+	m, err := loadHomes(homesPath)
+	if err != nil {
+		return err
+	}
+	if _, ok := m[target]; !ok {
+		return nil
+	}
+	delete(m, target)
+	return writeJSONAtomic(homesPath, m)
+}
+
+func loadHomes(path string) (map[string]string, error) {
+	b, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]string{}, nil
+		}
+		return nil, fmt.Errorf("read Mutagen homes registry %s: %w", path, err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("decode Mutagen homes registry %s: %w", path, err)
+	}
+	if m == nil {
+		return nil, fmt.Errorf("decode Mutagen homes registry %s: expected JSON object", path)
+	}
+	return m, nil
+}
+
+func loadActiveSyncs(path string) ([]ActiveSync, error) {
+	b, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read Mutagen sessions registry %s: %w", path, err)
+	}
 	var list []ActiveSync
-	_ = json.Unmarshal(b, &list)
-	return list
+	if err := json.Unmarshal(b, &list); err != nil {
+		return nil, fmt.Errorf("decode Mutagen sessions registry %s: %w", path, err)
+	}
+	return list, nil
+}
+
+func ownsSyncGeneration(ctx context.Context, dataDir, name, generation string) (bool, error) {
+	if generation == "" {
+		return true, nil
+	}
+	var owned bool
+	err := withStateLock(ctx, dataDir, func() error {
+		list, err := loadActiveSyncs(SessionsPath(dataDir))
+		if err != nil {
+			return err
+		}
+		for _, item := range list {
+			if item.Name == name && item.Generation == generation {
+				owned = true
+				break
+			}
+		}
+		return nil
+	})
+	return owned, err
 }
 
 func recordActiveSyncUnlocked(path string, rec ActiveSync) error {
-	list := loadActiveSyncs(path)
+	list, err := loadActiveSyncs(path)
+	if err != nil {
+		return err
+	}
 	out := make([]ActiveSync, 0, len(list)+1)
 	for _, item := range list {
 		if item.Name != rec.Name {
@@ -183,20 +268,55 @@ func recordActiveSyncUnlocked(path string, rec ActiveSync) error {
 	return writeJSONAtomic(path, out)
 }
 
-func removeActiveSyncUnlocked(path, name string) int {
-	list := loadActiveSyncs(path)
+func removeSyncStateUnlocked(dataDir, name, target, generation string) (remaining int, removed bool, err error) {
+	sessPath := SessionsPath(dataDir)
+	list, err := loadActiveSyncs(sessPath)
+	if err != nil {
+		return 0, false, err
+	}
 	out := make([]ActiveSync, 0, len(list))
+	targetInUse := false
 	for _, item := range list {
-		if item.Name != name {
-			out = append(out, item)
+		if item.Name == name && (generation == "" || item.Generation == generation) {
+			removed = true
+			continue
+		}
+		if target != "" && item.Target == target {
+			targetInUse = true
+		}
+		out = append(out, item)
+	}
+	if !removed {
+		return len(list), false, nil
+	}
+	// Validate homes.json before mutating sessions.json so a corrupt homes
+	// registry fails closed without stripping the active session entry.
+	var homes map[string]string
+	updateHomes := false
+	homesPath := HomesPath(dataDir)
+	if target != "" && !targetInUse {
+		homes, err = loadHomes(homesPath)
+		if err != nil {
+			return len(list), false, err
+		}
+		if _, ok := homes[target]; ok {
+			delete(homes, target)
+			updateHomes = true
 		}
 	}
 	if len(out) == 0 {
-		_ = os.Remove(path)
-		return 0
+		if err := os.Remove(sessPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return len(list), false, fmt.Errorf("remove %s: %w", sessPath, err)
+		}
+	} else if err := writeJSONAtomic(sessPath, out); err != nil {
+		return len(list), false, err
 	}
-	_ = writeJSONAtomic(path, out)
-	return len(out)
+	if updateHomes {
+		if err := writeJSONAtomic(homesPath, homes); err != nil {
+			return len(out), true, err
+		}
+	}
+	return len(out), true, nil
 }
 
 func writeExecAtomic(dst string, data []byte) error {

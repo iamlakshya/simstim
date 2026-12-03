@@ -1,13 +1,11 @@
 package mutagen
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -59,6 +57,7 @@ type StartOptions struct {
 // `rm` can tear it down cleanly even from another terminal.
 type ActiveSync struct {
 	Name       string    `json:"name"`
+	Generation string    `json:"generation,omitempty"`
 	Host       string    `json:"host"`
 	SessionID  string    `json:"session_id"`
 	Target     string    `json:"target"`
@@ -70,16 +69,17 @@ type ActiveSync struct {
 
 // Handle represents one live Mutagen sync session started for `--sync`.
 type Handle struct {
-	mu       sync.Mutex
-	stopped  bool
-	name     string
-	target   string
-	dataDir  string
-	bin      string
-	env      []string
-	host     string
-	sessID   string
-	stateDir string
+	mu         sync.Mutex
+	stopped    bool
+	name       string
+	generation string
+	target     string
+	dataDir    string
+	bin        string
+	env        []string
+	host       string
+	sessID     string
+	stateDir   string
 }
 
 // Name returns the deterministic Mutagen session name.
@@ -93,6 +93,8 @@ func (h *Handle) Name() string {
 // Stop flushes best-effort and permanently terminates the Mutagen sync session,
 // removing its state entry and stopping the private daemon if no syncs remain.
 // If termination fails, the handle stays retryable and state records remain.
+// If another caller already stopped or replaced this session generation, Stop
+// is an idempotent no-op that leaves the replacement sync intact.
 func (h *Handle) Stop(ctx context.Context) error {
 	if h == nil {
 		return nil
@@ -102,7 +104,23 @@ func (h *Handle) Stop(ctx context.Context) error {
 	if h.stopped {
 		return nil
 	}
-	if err := stopManagedSync(ctx, h.dataDir, h.bin, h.env, h.name, h.target); err != nil {
+	baseCtx := ctx
+	if baseCtx.Err() != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	lockCtx, cancel := context.WithTimeout(baseCtx, sessionLockTimeout)
+	defer cancel()
+	err := withSessionLock(lockCtx, h.dataDir, h.name, func() error {
+		owned, err := ownsSyncGeneration(lockCtx, h.dataDir, h.name, h.generation)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return nil
+		}
+		return stopManagedSyncLocked(baseCtx, h.dataDir, h.bin, h.env, h.name, h.target, h.generation)
+	})
+	if err != nil {
 		return err
 	}
 	h.stopped = true
@@ -171,8 +189,25 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		}
 	}
 	name := SessionName(opt.HostName, opt.SessionID)
+	var handle *Handle
+	if err := withSessionLock(ctx, dataDir, name, func() error {
+		var err error
+		handle, err = startSyncLocked(ctx, opt, dataDir, homesPath, target, remoteHome, remoteWorkspace, bin, sshBinDir, name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return handle, nil
+}
+
+func startSyncLocked(ctx context.Context, opt StartOptions, dataDir, homesPath, target, remoteHome, remoteWorkspace, bin, sshBinDir, name string) (*Handle, error) {
+	gen, err := randomGeneration()
+	if err != nil {
+		return nil, err
+	}
 	rec := ActiveSync{
 		Name:       name,
+		Generation: gen,
 		Host:       opt.HostName,
 		SessionID:  opt.SessionID,
 		Target:     target,
@@ -190,7 +225,7 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 	}
 	env := mutagenEnv(dataDir, sshBinDir)
 	if err := runMutagen(ctx, daemonStartTimeout, bin, env, "daemon", "start"); err != nil {
-		cleanupFailedStart(ctx, dataDir, bin, env, name, target, false)
+		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen, false)
 		return nil, &client.UserError{
 			Msg:  "could not start the Mutagen sync daemon: " + client.CleanLine(err.Error()),
 			Hint: "Run without --sync to use pull instead.",
@@ -201,8 +236,38 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 	// Clear any stale session of the same name before creating a fresh sync.
 	_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
 
-	remoteSpec := target + ":" + remoteWorkspace
-	createArgs := []string{
+	createArgs := buildSyncCreateArgs(opt, name, target+":"+remoteWorkspace)
+	if err := createSyncWithRetry(ctx, bin, env, name, createArgs); err != nil {
+		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen, true)
+		return nil, &client.UserError{
+			Msg:  "could not start live two-way sync: " + client.CleanLine(err.Error()),
+			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
+			Code: "sync_failed",
+		}
+	}
+	if err := runMutagen(ctx, syncFlushTimeout, bin, env, "sync", "flush", name); err != nil {
+		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen, true)
+		return nil, &client.UserError{
+			Msg:  "initial live sync failed: " + client.CleanLine(err.Error()),
+			Hint: "Run without --sync to bring changes home with pull instead.",
+			Code: "sync_failed",
+		}
+	}
+	return &Handle{
+		name:       name,
+		generation: gen,
+		target:     target,
+		dataDir:    dataDir,
+		bin:        bin,
+		env:        env,
+		host:       opt.HostName,
+		sessID:     opt.SessionID,
+		stateDir:   opt.StateDir,
+	}, nil
+}
+
+func buildSyncCreateArgs(opt StartOptions, name, remoteSpec string) []string {
+	args := []string{
 		"sync", "create",
 		"--name", name,
 		"--label", brand.Name + "-session=" + opt.SessionID,
@@ -214,41 +279,19 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 	}
 	for _, pat := range opt.Ignore {
 		if pat = strings.TrimSpace(pat); pat != "" {
-			createArgs = append(createArgs, "--ignore", pat)
+			args = append(args, "--ignore", pat)
 		}
 	}
-	createArgs = append(createArgs, opt.LaptopDir, remoteSpec)
-	if err := createSyncWithRetry(ctx, bin, env, name, createArgs); err != nil {
-		cleanupFailedStart(ctx, dataDir, bin, env, name, target, true)
-		return nil, &client.UserError{
-			Msg:  "could not start live two-way sync: " + client.CleanLine(err.Error()),
-			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
-			Code: "sync_failed",
-		}
-	}
-	if err := runMutagen(ctx, syncFlushTimeout, bin, env, "sync", "flush", name); err != nil {
-		cleanupFailedStart(ctx, dataDir, bin, env, name, target, true)
-		return nil, &client.UserError{
-			Msg:  "initial live sync failed: " + client.CleanLine(err.Error()),
-			Hint: "Run without --sync to bring changes home with pull instead.",
-			Code: "sync_failed",
-		}
-	}
-	return &Handle{
-		name:     name,
-		target:   target,
-		dataDir:  dataDir,
-		bin:      bin,
-		env:      env,
-		host:     opt.HostName,
-		sessID:   opt.SessionID,
-		stateDir: opt.StateDir,
-	}, nil
+	return append(args, opt.LaptopDir, remoteSpec)
 }
 
 func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteHome string, rec ActiveSync) error {
 	return withStateLock(ctx, dataDir, func() error {
-		prevHome, hadPrev := loadHomes(homesPath)[target]
+		homes, err := loadHomes(homesPath)
+		if err != nil {
+			return err
+		}
+		prevHome, hadPrev := homes[target]
 		if err := saveSessionHomeUnlocked(homesPath, target, remoteHome); err != nil {
 			return err
 		}
@@ -256,7 +299,7 @@ func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteH
 			if hadPrev {
 				_ = saveSessionHomeUnlocked(homesPath, target, prevHome)
 			} else {
-				removeSessionHomeUnlocked(homesPath, target)
+				_ = removeSessionHomeUnlocked(homesPath, target)
 			}
 			return err
 		}
@@ -264,7 +307,7 @@ func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteH
 	})
 }
 
-func cleanupFailedStart(ctx context.Context, dataDir, bin string, env []string, name, target string, terminateSync bool) {
+func cleanupFailedStartLocked(ctx context.Context, dataDir, bin string, env []string, name, target, generation string, terminateSync bool) {
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncCleanupTimeout)
 	defer cancel()
 	if terminateSync && bin != "" {
@@ -275,9 +318,11 @@ func cleanupFailedStart(ctx context.Context, dataDir, bin string, env []string, 
 		}
 	}
 	_ = withStateLock(cleanCtx, dataDir, func() error {
-		remaining := removeActiveSyncUnlocked(SessionsPath(dataDir), name)
-		removeSessionHomeUnlocked(HomesPath(dataDir), target)
-		if remaining == 0 && bin != "" {
+		remaining, removed, err := removeSyncStateUnlocked(dataDir, name, target, generation)
+		if err != nil {
+			return err
+		}
+		if removed && remaining == 0 && bin != "" {
 			_ = runMutagen(cleanCtx, syncTerminateWait, bin, env, "daemon", "stop")
 		}
 		return nil
@@ -298,13 +343,11 @@ func validateStartOptions(opt StartOptions) error {
 }
 
 func prepareSyncSSH(ctx context.Context, opt StartOptions, dataDir, homesPath string) (binDir, cfgPath string, err error) {
-	if err := sshconfig.CheckOpenSSH(ctx, "ssh"); errors.Is(err, sshconfig.ErrOldOpenSSH) {
-		return "", "", &client.UserError{
-			Msg:  "This ssh passes shell characters in host names to ProxyCommand",
-			Hint: "Update OpenSSH to 9.6 or later.",
-			Code: "ssh_old",
+	if err := client.CheckLocalOpenSSH(ctx); err != nil {
+		var ue *client.UserError
+		if errors.As(err, &ue) {
+			return "", "", err
 		}
-	} else if err != nil {
 		return "", "", fmt.Errorf("check local OpenSSH: %w", err)
 	}
 	key, err := sshconfig.EnsureHostKey(opt.StateDir)
@@ -347,40 +390,45 @@ func StopForSession(ctx context.Context, stateDir, hostName, sessionID string) e
 		return nil
 	}
 	dataDir := DataDir(stateDir)
-	sessPath := SessionsPath(dataDir)
-	if _, err := os.Stat(sessPath); err != nil {
+	if _, err := os.Stat(dataDir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("stat Mutagen sessions registry: %w", err)
+		return fmt.Errorf("stat Mutagen state dir: %w", err)
 	}
+	sessPath := SessionsPath(dataDir)
 	name := SessionName(hostName, sessionID)
-	var match *ActiveSync
-	if err := withStateLock(ctx, dataDir, func() error {
-		list := loadActiveSyncs(sessPath)
-		for i := range list {
-			if list[i].Name == name || (list[i].Host == hostName && list[i].SessionID == sessionID) {
-				found := list[i]
-				match = &found
-				break
+	return withSessionLock(ctx, dataDir, name, func() error {
+		var match *ActiveSync
+		if err := withStateLock(ctx, dataDir, func() error {
+			list, err := loadActiveSyncs(sessPath)
+			if err != nil {
+				return err
 			}
+			for i := range list {
+				if list[i].Name == name || (list[i].Host == hostName && list[i].SessionID == sessionID) {
+					found := list[i]
+					match = &found
+					break
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if match == nil {
-		return nil
-	}
-	bin := match.MutagenBin
-	if bin == "" {
-		bin = PinnedBinary()
-	}
-	sshBinDir := filepath.Join(dataDir, "sshbin")
-	if _, err := os.Stat(sshBinDir); err != nil {
-		sshBinDir = ""
-	}
-	return stopManagedSync(ctx, dataDir, bin, mutagenEnv(dataDir, sshBinDir), match.Name, match.Target)
+		if match == nil {
+			return nil
+		}
+		bin := match.MutagenBin
+		if bin == "" {
+			bin = PinnedBinary()
+		}
+		sshBinDir := filepath.Join(dataDir, "sshbin")
+		if _, err := os.Stat(sshBinDir); err != nil {
+			sshBinDir = ""
+		}
+		return stopManagedSyncLocked(ctx, dataDir, bin, mutagenEnv(dataDir, sshBinDir), match.Name, match.Target, match.Generation)
+	})
 }
 
 func isMissingSyncError(err error) bool {
@@ -392,6 +440,18 @@ func isMissingSyncError(err error) bool {
 }
 
 func stopManagedSync(ctx context.Context, dataDir, bin string, env []string, name, target string) error {
+	baseCtx := ctx
+	if baseCtx.Err() != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	lockCtx, cancel := context.WithTimeout(baseCtx, sessionLockTimeout)
+	defer cancel()
+	return withSessionLock(lockCtx, dataDir, name, func() error {
+		return stopManagedSyncLocked(baseCtx, dataDir, bin, env, name, target, "")
+	})
+}
+
+func stopManagedSyncLocked(ctx context.Context, dataDir, bin string, env []string, name, target, generation string) error {
 	baseCtx := ctx
 	if baseCtx.Err() != nil {
 		baseCtx = context.WithoutCancel(ctx)
@@ -409,53 +469,13 @@ func stopManagedSync(ctx context.Context, dataDir, bin string, env []string, nam
 	lockCtx, cancel := context.WithTimeout(baseCtx, stateLockTimeout)
 	defer cancel()
 	return withStateLock(lockCtx, dataDir, func() error {
-		remaining := removeActiveSyncUnlocked(SessionsPath(dataDir), name)
-		removeSessionHomeUnlocked(HomesPath(dataDir), target)
-		if remaining == 0 && bin != "" {
+		remaining, removed, err := removeSyncStateUnlocked(dataDir, name, target, generation)
+		if err != nil {
+			return err
+		}
+		if removed && remaining == 0 && bin != "" {
 			_ = runMutagen(baseCtx, syncTerminateWait, bin, env, "daemon", "stop")
 		}
 		return nil
 	})
-}
-
-// ListActive returns the currently tracked sync sessions for stateDir.
-func ListActive(stateDir string) []ActiveSync {
-	if stateDir == "" {
-		return nil
-	}
-	return loadActiveSyncs(SessionsPath(DataDir(stateDir)))
-}
-
-func mutagenEnv(dataDir, sshBinDir string) []string {
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "MUTAGEN_DATA_DIRECTORY=") || strings.HasPrefix(kv, "MUTAGEN_SSH_PATH=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "MUTAGEN_DATA_DIRECTORY="+dataDir)
-	if sshBinDir != "" {
-		env = append(env, "MUTAGEN_SSH_PATH="+sshBinDir)
-	}
-	return env
-}
-
-func runMutagen(ctx context.Context, timeout time.Duration, bin string, env []string, args ...string) error {
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(rctx, bin, args...)
-	cmd.Env = env
-	cmd.WaitDelay = mutagenWaitDelay
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	cmd.Stdout = &stderr
-	if err := cmd.Run(); err != nil && (rctx.Err() != nil || !errors.Is(err, exec.ErrWaitDelay)) {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return fmt.Errorf("mutagen %s: %s", strings.Join(args[:min(2, len(args))], " "), msg)
-	}
-	return nil
 }

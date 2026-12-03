@@ -1,19 +1,22 @@
 package mutagen
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/provider"
 )
 
 const (
-	maxSSHProbeAttempts   = 3
-	sshProbeTimeout       = 15 * time.Second
-	maxSyncCreateAttempts = 3
+	maxSSHProbeAttempts    = 3
+	sshProbeTimeout        = 15 * time.Second
+	maxSyncCreateAttempts  = 3
+	maxSSHProbeOutputBytes = 64 << 10
 )
 
 // sshProbeFunc probes the session's SSH exec path and returns its $HOME and
@@ -46,15 +49,22 @@ func probeRemoteSessionPathsOnce(ctx context.Context, cfgPath, target string) (h
 	args = append(args, "-oBatchMode=yes", "-oConnectTimeout=10", target, `printf '%s\n%s\n' "$HOME" "$PWD"`)
 	cmd := exec.CommandContext(pctx, "ssh", args...)
 	cmd.WaitDelay = mutagenWaitDelay
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
+	out := provider.NewLimitedBuffer(maxSSHProbeOutputBytes).WithOnOverflow(cancel)
+	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stdout = out
+	cmd.Stderr = errb
 	if runErr := cmd.Run(); runErr != nil {
+		if out.Overflowed() {
+			return "", "", fmt.Errorf("SSH probe output exceeded %d bytes", maxSSHProbeOutputBytes)
+		}
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
 			msg = runErr.Error()
 		}
 		return "", "", errors.New(msg)
+	}
+	if out.Overflowed() {
+		return "", "", fmt.Errorf("SSH probe output exceeded %d bytes", maxSSHProbeOutputBytes)
 	}
 	lines := strings.Split(strings.TrimRight(out.String(), "\r\n"), "\n")
 	if len(lines) >= 1 {
@@ -104,4 +114,38 @@ func createSyncWithRetry(ctx context.Context, bin string, env []string, name str
 		_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
 	}
 	return lastErr
+}
+
+func mutagenEnv(dataDir, sshBinDir string) []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "MUTAGEN_DATA_DIRECTORY=") || strings.HasPrefix(kv, "MUTAGEN_SSH_PATH=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "MUTAGEN_DATA_DIRECTORY="+dataDir)
+	if sshBinDir != "" {
+		env = append(env, "MUTAGEN_SSH_PATH="+sshBinDir)
+	}
+	return env
+}
+
+func runMutagen(ctx context.Context, timeout time.Duration, bin string, env []string, args ...string) error {
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(rctx, bin, args...)
+	cmd.Env = env
+	cmd.WaitDelay = mutagenWaitDelay
+	out := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stderr = out
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil && (rctx.Err() != nil || !errors.Is(err, exec.ErrWaitDelay)) {
+		msg := strings.TrimSpace(out.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("mutagen %s: %s", strings.Join(args[:min(2, len(args))], " "), msg)
+	}
+	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/provider"
 )
 
 // maxDaemonSockBytes leaves headroom below macOS's 104-byte UNIX_PATH_MAX for
@@ -258,11 +259,14 @@ func probeRemoteHome(ctx context.Context, cfgPath, target string) string {
 	args = append(args, "-oBatchMode=yes", "-oConnectTimeout=5", target, `printf %s "$HOME"`)
 	cmd := exec.CommandContext(pctx, "ssh", args...)
 	cmd.WaitDelay = mutagenWaitDelay
-	out, err := cmd.Output()
-	if err != nil {
+	out := provider.NewLimitedBuffer(maxSSHProbeOutputBytes).WithOnOverflow(cancel)
+	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stdout = out
+	cmd.Stderr = errb
+	if err := cmd.Run(); err != nil || out.Overflowed() {
 		return ""
 	}
-	home := strings.TrimSpace(string(out))
+	home := strings.TrimSpace(out.String())
 	if !strings.HasPrefix(home, "/") || strings.ContainsAny(home, "\r\n\x00") {
 		return ""
 	}
