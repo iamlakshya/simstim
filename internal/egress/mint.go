@@ -105,21 +105,29 @@ func (m *MintRegistry) RegisterBoundHost(hosts []string, name, header, format, v
 	return m.RegisterBoundHostSentinel(hosts, name, header, format, value, "")
 }
 
+func validateBoundHosts(hosts []string) ([]string, error) {
+	normHosts := make([]string, 0, len(hosts))
+	for _, raw := range hosts {
+		h, err := normalizeHost(raw)
+		if err != nil {
+			return nil, fmt.Errorf("egress mint: invalid bound host %q: %w", raw, err)
+		}
+		if !slices.Contains(normHosts, h) {
+			normHosts = append(normHosts, h)
+		}
+	}
+	return normHosts, nil
+}
+
 // RegisterBoundHostSentinel is like RegisterBoundHost but uses a caller-supplied
 // sentinel placeholder when non-empty (falling back to a fresh random sentinel).
 func (m *MintRegistry) RegisterBoundHostSentinel(hosts []string, name, header, format, value, sentinel string) (string, error) {
 	if m == nil || value == "" || len(hosts) == 0 {
 		return "", nil
 	}
-	normHosts := make([]string, 0, len(hosts))
-	for _, raw := range hosts {
-		h, err := normalizeHost(raw)
-		if err != nil {
-			return "", fmt.Errorf("egress mint: invalid bound host %q: %w", raw, err)
-		}
-		if !slices.Contains(normHosts, h) {
-			normHosts = append(normHosts, h)
-		}
+	normHosts, err := validateBoundHosts(hosts)
+	if err != nil {
+		return "", err
 	}
 	canonHdr := ""
 	if strings.TrimSpace(header) != "" {
@@ -133,6 +141,10 @@ func (m *MintRegistry) RegisterBoundHostSentinel(hosts []string, name, header, f
 	defer m.mu.Unlock()
 	if strings.TrimSpace(sentinel) == "" {
 		sentinel = newOpaqueSentinel()
+	}
+	if prev := m.bySentinel[sentinel]; prev != nil {
+		m.retireEntryLocked(prev)
+		delete(m.bySentinel, sentinel)
 	}
 	hostSet := make(map[string]struct{}, len(normHosts))
 	for _, h := range normHosts {
@@ -285,39 +297,55 @@ func (m *MintRegistry) SwapRequestCredentials(rawHost string, r *http.Request) (
 	urlCheck := r.URL.Path + "?" + r.URL.RawQuery
 	for snt, e := range m.bySentinel {
 		if strings.Contains(urlCheck, snt) {
-			return "", fmt.Errorf("%w: sentinel for %s cannot be sent in URL to %s", ErrSecretMisuse, e.name, host)
+			return "", secretMisuseError(
+				fmt.Sprintf("sentinel for %s cannot be sent in URL to %s", e.name, host),
+				"send the credential in an HTTP credential header instead of the URL",
+			)
 		}
 	}
 
-	// 2. Scan every header for sentinels: refuse foreign-host sentinels and
-	//    non-credential headers, and swap matching sentinels on their bound host.
+	// 2. Scan every header value and validate identity pinning before mutating
+	//    r.Header so a failed check never leaves swapped raw secrets on r.
+	type stagedHeaderSwap struct {
+		hdrName string
+		idx     int
+		val     string
+	}
+	pinned := m.boundHeader[host]
 	swappedName := ""
+	var staged []stagedHeaderSwap
 	for hdrName, vals := range r.Header {
 		canon := http.CanonicalHeaderKey(hdrName)
+		_, isPinned := pinned[canon]
+		enforcePin := len(pinned) > 0 && (isPinned || isStandardCredentialHeader(canon))
 		for i, v := range vals {
 			newVal, foundName, ferr := m.checkAndSwapHeaderValueLocked(host, canon, v)
 			if ferr != nil {
 				return "", ferr
 			}
 			if foundName != "" {
-				r.Header[hdrName][i] = newVal
+				staged = append(staged, stagedHeaderSwap{hdrName: hdrName, idx: i, val: newVal})
 				if swappedName == "" {
 					swappedName = foundName
 				}
+				continue
+			}
+			if enforcePin && strings.TrimSpace(v) != "" {
+				return "", secretMisuseError(
+					fmt.Sprintf("foreign credential in %s header to bound host %s is refused", canon, host),
+					"authenticate using the session's bound credential sentinel or remove the extra credential header",
+				)
 			}
 		}
 	}
-
-	// 3. Identity pin: if host has pinned credential headers and the guest sent
-	//    one of those headers without using a registered sentinel, refuse it.
-	if pinned := m.boundHeader[host]; len(pinned) > 0 && swappedName == "" {
-		for hdr := range pinned {
-			if strings.TrimSpace(r.Header.Get(hdr)) != "" {
-				return "", fmt.Errorf("%w: foreign credential in %s header to bound host %s is refused", ErrSecretMisuse, hdr, host)
-			}
-		}
+	for _, sw := range staged {
+		r.Header[sw.hdrName][sw.idx] = sw.val
 	}
 	return swappedName, nil
+}
+
+func secretMisuseError(detail, hint string) error {
+	return fmt.Errorf("%w: %s. Try: %s", ErrSecretMisuse, detail, hint)
 }
 
 func (m *MintRegistry) checkAndSwapHeaderValueLocked(host, canonHeader, val string) (newVal, secretName string, err error) {
@@ -340,10 +368,16 @@ func (m *MintRegistry) checkAndSwapHeaderValueLocked(host, canonHeader, val stri
 			continue
 		}
 		if _, allowedHost := e.hosts[host]; !allowedHost {
-			return "", "", fmt.Errorf("%w: sentinel for %s sent to unbound host %s", ErrSecretMisuse, e.name, host)
+			return "", "", secretMisuseError(
+				fmt.Sprintf("sentinel for %s sent to unbound host %s", e.name, host),
+				"send this credential only to its bound host",
+			)
 		}
 		if !isCredentialHeader(canonHeader, e.header) {
-			return "", "", fmt.Errorf("%w: sentinel for %s sent in non-credential header %s", ErrSecretMisuse, e.name, canonHeader)
+			return "", "", secretMisuseError(
+				fmt.Sprintf("sentinel for %s sent in non-credential header %s", e.name, canonHeader),
+				"send this credential in its expected HTTP credential header",
+			)
 		}
 		realVal := string(e.value)
 		if inRaw {
@@ -415,15 +449,25 @@ func (m *MintRegistry) Close() {
 	m.mintedBytes = 0
 }
 
+func standardCredentialHeaderNames() []string {
+	return []string{
+		"Authorization",
+		"X-Api-Key",
+		"Api-Key",
+		"Private-Token",
+		"X-Auth-Token",
+	}
+}
+
+func isStandardCredentialHeader(canonHeader string) bool {
+	return slices.Contains(standardCredentialHeaderNames(), canonHeader)
+}
+
 func isCredentialHeader(canonHeader, boundHeader string) bool {
 	if boundHeader != "" && canonHeader == boundHeader {
 		return true
 	}
-	switch canonHeader {
-	case "Authorization", "X-Api-Key", "Api-Key", "Private-Token", "X-Auth-Token":
-		return true
-	}
-	return false
+	return isStandardCredentialHeader(canonHeader)
 }
 
 func cutPrefixFold(s, prefix string) (string, bool) {

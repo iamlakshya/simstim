@@ -204,7 +204,10 @@ func DefaultGatewayRoutes(agentKind string) []GatewayRouteConfig {
 }
 
 func stripGuestCredentials(h http.Header, extraHeader string) {
-	for _, k := range []string{"Authorization", "X-Api-Key", "Proxy-Authorization", "Api-Key", "Chatgpt-Account-Id"} {
+	for _, k := range standardCredentialHeaderNames() {
+		h.Del(k)
+	}
+	for _, k := range []string{"Proxy-Authorization", "Chatgpt-Account-Id"} {
 		h.Del(k)
 	}
 	if extraHeader != "" {

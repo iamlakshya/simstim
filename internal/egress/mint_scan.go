@@ -133,19 +133,7 @@ func (m *MintRegistry) mintLimitsLocked() (perHost, total, totalBytes int) {
 
 func (m *MintRegistry) rollbackMintedLocked(host string, added []*hostSecretEntry) {
 	for _, e := range added {
-		key := mintValueKey{host: host, sum: sha256.Sum256(e.value)}
-		bucket := m.byHostHash[key]
-		filtered := bucket[:0]
-		for _, cur := range bucket {
-			if cur != e {
-				filtered = append(filtered, cur)
-			}
-		}
-		if len(filtered) == 0 {
-			delete(m.byHostHash, key)
-		} else {
-			m.byHostHash[key] = filtered
-		}
+		m.removeHostHashLocked(host, e)
 		delete(m.bySentinel, e.sentinel)
 		m.mintedPerHost[host]--
 		if m.mintedPerHost[host] <= 0 {
@@ -155,6 +143,42 @@ func (m *MintRegistry) rollbackMintedLocked(host string, added []*hostSecretEntr
 		m.mintedBytes -= len(e.value)
 		clear(e.value)
 	}
+}
+
+func (m *MintRegistry) retireEntryLocked(e *hostSecretEntry) {
+	for h := range e.hosts {
+		m.removeHostHashLocked(h, e)
+		if e.minted {
+			m.mintedPerHost[h]--
+			if m.mintedPerHost[h] <= 0 {
+				delete(m.mintedPerHost, h)
+			}
+		}
+	}
+	if e.minted {
+		m.mintedTotal--
+		m.mintedBytes -= len(e.value)
+	}
+	clear(e.value)
+}
+
+func (m *MintRegistry) removeHostHashLocked(host string, target *hostSecretEntry) {
+	key := mintValueKey{host: host, sum: sha256.Sum256(target.value)}
+	bucket := m.byHostHash[key]
+	if len(bucket) == 0 {
+		return
+	}
+	filtered := bucket[:0]
+	for _, cur := range bucket {
+		if cur != target {
+			filtered = append(filtered, cur)
+		}
+	}
+	if len(filtered) == 0 {
+		delete(m.byHostHash, key)
+		return
+	}
+	m.byHostHash[key] = filtered
 }
 
 func (m *MintRegistry) addHostHashLocked(host string, entry *hostSecretEntry) {

@@ -394,6 +394,19 @@ func applyBaseServerOpts(opts, base *ServerOptions, eng *Engine, redactor *Redac
 }
 
 func armCredentials(secrets *SecretStore, mint *MintRegistry, eng *Engine, creds []BoundCredential) error {
+	// Validate every bound-host list up front before mutating SecretStore,
+	// MintRegistry, or Engine so a bad credential fails atomically without
+	// activating earlier secrets or skipping Redactor.Merge.
+	if mint != nil {
+		for _, c := range creds {
+			if len(c.Hosts) == 0 || len(c.Value) == 0 {
+				continue
+			}
+			if _, err := validateBoundHosts(c.Hosts); err != nil {
+				return err
+			}
+		}
+	}
 	if secrets != nil {
 		if err := secrets.Arm(creds); err != nil {
 			return err

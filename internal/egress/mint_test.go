@@ -537,3 +537,145 @@ func TestMintRegistryBoundedCapacity(t *testing.T) {
 		}
 	})
 }
+
+func TestSwapRequestCredentialsIdentityPinMultiValueSiblingAndHints(t *testing.T) {
+	reg, err := NewMintRegistry()
+	if err != nil {
+		t.Fatalf("NewMintRegistry: %v", err)
+	}
+	t.Cleanup(reg.Close)
+
+	realTok := "ghp_" + strings.Repeat("c3D4", 9)
+	snt, err := reg.RegisterBoundHost([]string{"api.github.com"}, "GITHUB_TOKEN", "Authorization", "Bearer {value}", realTok)
+	if err != nil {
+		t.Fatalf("RegisterBoundHost: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		host      string
+		rawURL    string
+		hdrs      http.Header
+		wantInHdr map[string][]string
+	}{
+		{
+			name:   "empty_first_value_then_foreign",
+			host:   "api.github.com",
+			rawURL: "https://api.github.com/user",
+			hdrs:   http.Header{"Authorization": {"", "Bearer ghp_foreign_token"}},
+		},
+		{
+			name:      "sentinel_first_value_then_foreign_no_partial_mutation",
+			host:      "api.github.com",
+			rawURL:    "https://api.github.com/user",
+			hdrs:      http.Header{"Authorization": {"Bearer " + snt, "Bearer ghp_foreign_token"}},
+			wantInHdr: map[string][]string{"Authorization": {"Bearer " + snt, "Bearer ghp_foreign_token"}},
+		},
+		{
+			name:      "sentinel_in_x_api_key_with_foreign_authorization",
+			host:      "api.github.com",
+			rawURL:    "https://api.github.com/user",
+			hdrs:      http.Header{"X-Api-Key": {snt}, "Authorization": {"Bearer ghp_foreign_token"}},
+			wantInHdr: map[string][]string{"X-Api-Key": {snt}, "Authorization": {"Bearer ghp_foreign_token"}},
+		},
+		{
+			name:      "sentinel_in_authorization_with_foreign_x_api_key",
+			host:      "api.github.com",
+			rawURL:    "https://api.github.com/user",
+			hdrs:      http.Header{"Authorization": {"Bearer " + snt}, "X-Api-Key": {"foreign-key"}},
+			wantInHdr: map[string][]string{"Authorization": {"Bearer " + snt}, "X-Api-Key": {"foreign-key"}},
+		},
+		{
+			name:   "sentinel_in_url",
+			host:   "api.github.com",
+			rawURL: "https://api.github.com/user?token=" + snt,
+			hdrs:   http.Header{},
+		},
+		{
+			name:   "sentinel_to_unbound_host",
+			host:   "evil.example",
+			rawURL: "https://evil.example/steal",
+			hdrs:   http.Header{"Authorization": {"Bearer " + snt}},
+		},
+		{
+			name:   "sentinel_in_non_credential_header",
+			host:   "api.github.com",
+			rawURL: "https://api.github.com/user",
+			hdrs:   http.Header{"X-Debug": {snt}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.rawURL, nil)
+			for k, vals := range tc.hdrs {
+				req.Header[k] = append([]string(nil), vals...)
+			}
+			_, err := reg.SwapRequestCredentials(tc.host, req)
+			if !errors.Is(err, ErrSecretMisuse) {
+				t.Fatalf("SwapRequestCredentials err = %v, want ErrSecretMisuse", err)
+			}
+			if !strings.Contains(err.Error(), "Try:") {
+				t.Fatalf("SwapRequestCredentials err = %q, want Try: hint", err.Error())
+			}
+			for k, wantVals := range tc.wantInHdr {
+				gotVals := req.Header[k]
+				if len(gotVals) != len(wantVals) {
+					t.Fatalf("header %s len = %d, want %d (%v)", k, len(gotVals), len(wantVals), gotVals)
+				}
+				for i := range wantVals {
+					if gotVals[i] != wantVals[i] || strings.Contains(gotVals[i], realTok) {
+						t.Fatalf("header %s[%d] = %q, want unmutated %q (must not leak real secret)", k, i, gotVals[i], wantVals[i])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRegisterBoundHostSentinelReRegisterCleansHashAndZeroesPrevious(t *testing.T) {
+	reg, err := NewMintRegistry()
+	if err != nil {
+		t.Fatalf("NewMintRegistry: %v", err)
+	}
+	t.Cleanup(reg.Close)
+
+	oldTok := "ghp_" + strings.Repeat("O1d2", 9)
+	newTok := "ghp_" + strings.Repeat("N3w4", 9)
+	const fixedSnt = "snt_fixed_reregister_test"
+
+	if _, err := reg.RegisterBoundHostSentinel([]string{"api.github.com"}, "GITHUB_TOKEN", "Authorization", "Bearer {value}", oldTok, fixedSnt); err != nil {
+		t.Fatalf("first RegisterBoundHostSentinel: %v", err)
+	}
+	oldEntry := reg.bySentinel[fixedSnt]
+	if oldEntry == nil {
+		t.Fatal("missing initial entry")
+	}
+	oldBacking := oldEntry.value
+
+	if _, err := reg.RegisterBoundHostSentinel([]string{"api.github.com"}, "GITHUB_TOKEN", "Authorization", "Bearer {value}", newTok, fixedSnt); err != nil {
+		t.Fatalf("second RegisterBoundHostSentinel: %v", err)
+	}
+	for i, b := range oldBacking {
+		if b != 0 {
+			t.Fatalf("displaced secret byte %d = %#x, want 0", i, b)
+		}
+	}
+
+	// Old token must no longer map to fixedSnt via byHostHash.
+	out, echoes, minted, err := reg.ScanAndMintResponse("api.github.com", []byte("token="+oldTok))
+	if err != nil {
+		t.Fatalf("ScanAndMintResponse(oldTok): %v", err)
+	}
+	if echoes != 0 || len(minted) != 1 || minted[0].Sentinel == fixedSnt || bytes.Contains(out, []byte(fixedSnt)) {
+		t.Fatalf("stale byHostHash reused replaced sentinel: out=%q echoes=%d minted=%+v", out, echoes, minted)
+	}
+	// New token echoes still map to fixedSnt.
+	outNew, echoesNew, mintedNew, err := reg.ScanAndMintResponse("api.github.com", []byte("token="+newTok))
+	if err != nil {
+		t.Fatalf("ScanAndMintResponse(newTok): %v", err)
+	}
+	if echoesNew != 1 || len(mintedNew) != 0 || string(outNew) != "token="+fixedSnt {
+		t.Fatalf("new token echo mismatch: out=%q echoes=%d minted=%+v", outNew, echoesNew, mintedNew)
+	}
+}
