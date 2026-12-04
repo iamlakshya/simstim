@@ -39,7 +39,7 @@ func (r *runner) startManagedCmd(cmd *exec.Cmd) (func(), error) {
 	var pid int
 	if err == nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
-		r.trackManagedPIDLocked(pid, false, false)
+		r.trackManagedPIDLocked(pid, false)
 	}
 	r.mu.Unlock()
 	if err != nil {

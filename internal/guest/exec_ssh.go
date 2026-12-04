@@ -105,20 +105,41 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	cmd := buildCmd(true)
 
 	hooks := host.ExecHooks{
-		RebuildNoCgroup: func() *exec.Cmd { return buildCmd(false) },
+		RebuildNoCgroup: func() *exec.Cmd {
+			cmd = buildCmd(false)
+			return cmd
+		},
 		Start: func(start func() (int, error)) error {
 			r.mu.Lock()
-			defer r.mu.Unlock()
 			if r.stopping {
+				r.mu.Unlock()
 				closeCG()
 				return errors.New("the sandbox is shutting down")
 			}
 			pid, err := start()
 			closeCG()
 			if err != nil {
+				r.mu.Unlock()
 				return err
 			}
-			r.trackManagedPIDLocked(pid, true, true)
+			var placeErr error
+			if r.opts.MicroVM {
+				if hasCmdCgroupFD(cmd) {
+					setAgentOOMScoreAdj(pid)
+				} else {
+					placeErr = placePIDInAgentCgroup(r.agentCgroupDir(), pid)
+				}
+			}
+			r.trackManagedPIDLocked(pid, placeErr == nil)
+			if placeErr != nil && cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			r.mu.Unlock()
+			if placeErr != nil {
+				_ = cmd.Wait()
+				r.untrackManagedPID(pid, false)
+				return placeErr
+			}
 			return nil
 		},
 		Reaped: func(pid int) {

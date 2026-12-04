@@ -58,10 +58,9 @@ func (r *runner) sessionContext(sessionID string) (cwd string, env []string, err
 }
 
 // trackManagedPIDLocked registers pid in r.managed (initialising a nil map so
-// zero-value runners in tests never panic), optionally records its exec PGID,
-// and writes pid into the MicroVM agent cgroup as a fallback when
-// CLONE_INTO_CGROUP was unavailable. Caller holds r.mu.
-func (r *runner) trackManagedPIDLocked(pid int, recordPGID, agentCgroup bool) {
+// zero-value runners in tests never panic) and optionally records its exec
+// PGID. Caller holds r.mu.
+func (r *runner) trackManagedPIDLocked(pid int, recordPGID bool) {
 	if pid <= 0 {
 		return
 	}
@@ -71,9 +70,6 @@ func (r *runner) trackManagedPIDLocked(pid int, recordPGID, agentCgroup bool) {
 	r.managed[pid] = struct{}{}
 	if recordPGID {
 		r.recordExecPGIDLocked(pid)
-	}
-	if agentCgroup && r.opts.MicroVM {
-		placePIDInAgentCgroup(r.agentCgroupDir(), pid)
 	}
 }
 
@@ -117,8 +113,11 @@ func (r *runner) startAgentManagedCmd(
 		}
 		return nil, nil, errors.New("the sandbox is shutting down")
 	}
+	usedCgroupFD := false
 	err = cmd.Start()
-	if err != nil && hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
+	if err == nil {
+		usedCgroupFD = hasCmdCgroupFD(cmd)
+	} else if hasCmdCgroupFD(cmd) && host.IsCgroupFDUnsupported(err) {
 		if cleanup != nil {
 			cleanup()
 		}
@@ -132,12 +131,34 @@ func (r *runner) startAgentManagedCmd(
 		}
 	}
 	var pid int
+	var placeErr error
 	if err == nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
-		r.trackManagedPIDLocked(pid, recordPGID, true)
+		if r.opts.MicroVM {
+			if usedCgroupFD {
+				setAgentOOMScoreAdj(pid)
+			} else {
+				placeErr = placePIDInAgentCgroup(r.agentCgroupDir(), pid)
+			}
+		}
+		r.trackManagedPIDLocked(pid, recordPGID && placeErr == nil)
+		if placeErr != nil {
+			_ = cmd.Process.Kill()
+			if recordPGID {
+				killAgentGroup(pid)
+			}
+		}
 	}
 	r.mu.Unlock()
 
+	if placeErr != nil {
+		_ = cmd.Wait()
+		r.untrackManagedPID(pid, false)
+		if cleanup != nil {
+			cleanup()
+		}
+		return nil, nil, placeErr
+	}
 	if err != nil {
 		if cleanup != nil {
 			cleanup()

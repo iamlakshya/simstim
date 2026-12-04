@@ -76,16 +76,22 @@ func configureGuestCgroups(cgroupRoot, meminfoPath string, selfPID int) (string,
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		return "", fmt.Errorf("create agent cgroup %s: %w", agentDir, err)
 	}
-	if sample, ok := readGuestMem(meminfoPath, agentDir); ok {
-		if memMax, memHigh := computeAgentMemoryCap(sample.Total); memMax > 0 {
-			//nolint:gosec // G306: cgroup control files use 0644
-			if err := os.WriteFile(filepath.Join(agentDir, "memory.max"), []byte(strconv.FormatInt(memMax, 10)+"\n"), 0o644); err != nil {
-				return "", fmt.Errorf("set agent memory.max in %s: %w", agentDir, err)
-			}
-			//nolint:gosec // G306: cgroup control files use 0644
-			if err := os.WriteFile(filepath.Join(agentDir, "memory.high"), []byte(strconv.FormatInt(memHigh, 10)+"\n"), 0o644); err != nil {
-				return "", fmt.Errorf("set agent memory.high in %s: %w", agentDir, err)
-			}
+	sample, ok := readGuestMem(meminfoPath, agentDir)
+	if !ok || sample.Total <= 0 {
+		src := meminfoPath
+		if src == "" {
+			src = "/proc/meminfo"
+		}
+		return "", fmt.Errorf("read guest memory total from %s: memory info unavailable", src)
+	}
+	if memMax, memHigh := computeAgentMemoryCap(sample.Total); memMax > 0 {
+		//nolint:gosec // G306: cgroup control files use 0644
+		if err := os.WriteFile(filepath.Join(agentDir, "memory.max"), []byte(strconv.FormatInt(memMax, 10)+"\n"), 0o644); err != nil {
+			return "", fmt.Errorf("set agent memory.max in %s: %w", agentDir, err)
+		}
+		//nolint:gosec // G306: cgroup control files use 0644
+		if err := os.WriteFile(filepath.Join(agentDir, "memory.high"), []byte(strconv.FormatInt(memHigh, 10)+"\n"), 0o644); err != nil {
+			return "", fmt.Errorf("set agent memory.high in %s: %w", agentDir, err)
 		}
 	}
 	if hasPids {

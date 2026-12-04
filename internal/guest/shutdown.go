@@ -64,7 +64,7 @@ func (r *runner) launchTrackedHolder(sessionID string, cmd *exec.Cmd, sockPath, 
 		return nil, fmt.Errorf("start holder command: %w", err)
 	}
 	pid := cmd.Process.Pid
-	r.trackManagedPIDLocked(pid, false, false)
+	r.trackManagedPIDLocked(pid, false)
 	mh := &managedHolder{
 		id:             sessionID,
 		sock:           sockPath,
