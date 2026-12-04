@@ -47,9 +47,18 @@ func (s *Supervisor) handleUpload(sessionID string, conn net.Conn, r *bufio.Read
 		writeResponseError(w, u.ID, "too_big", "the file is larger than 16 MiB", "Upload a smaller file.")
 		return
 	}
+	if s.link == nil {
+		writeResponseError(w, u.ID, "sandbox_stopped", "the sandbox link is not running", "Resume the session and try again.")
+		return
+	}
+	targetID, perr := s.resolveStreamSession(sessionID, "")
+	if perr != nil {
+		writeResponse(w, u.ID, nil, perr)
+		return
+	}
 	syncMode := s.isWallNone()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	st, err := s.link.Open(ctx, link.KindPut, guest.PutHeader{Session: sessionID, Name: host.SafeName(u.Name), Size: u.Size, Sync: syncMode})
+	st, err := s.link.Open(ctx, link.KindPut, guest.PutHeader{Session: targetID, Name: host.SafeName(u.Name), Size: u.Size, Sync: syncMode})
 	cancel()
 	if err != nil {
 		writeResponseError(w, u.ID, "upload", "could not open guest upload stream", "Check that the session is running.")

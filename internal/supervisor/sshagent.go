@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"sync"
 
@@ -154,6 +155,13 @@ func (st *sshAgentStore) sign(pub ssh.PublicKey, data []byte, flags agent.Signat
 	return match.name, match.fingerprint, sig, nil
 }
 
+func zeroBigInt(v *big.Int) {
+	if v != nil {
+		clear(v.Bits())
+		v.SetInt64(0)
+	}
+}
+
 func zeroPrivateKey(raw any) {
 	switch k := raw.(type) {
 	case *ed25519.PrivateKey:
@@ -164,24 +172,27 @@ func zeroPrivateKey(raw any) {
 		clear(k)
 	case *ecdsa.PrivateKey:
 		//nolint:staticcheck // SA1019: zeroize deprecated scalar memory on teardown
-		if k != nil && k.D != nil {
+		if k != nil {
 			//nolint:staticcheck // SA1019: zeroize deprecated scalar memory on teardown
-			clear(k.D.Bits())
-			//nolint:staticcheck // SA1019: zeroize deprecated scalar memory on teardown
-			k.D.SetInt64(0)
+			zeroBigInt(k.D)
 		}
 	case *rsa.PrivateKey:
 		if k != nil {
-			if k.D != nil {
-				clear(k.D.Bits())
-				k.D.SetInt64(0)
-			}
+			zeroBigInt(k.D)
 			for _, p := range k.Primes {
-				if p != nil {
-					clear(p.Bits())
-					p.SetInt64(0)
-				}
+				zeroBigInt(p)
 			}
+			zeroBigInt(k.Precomputed.Dp)
+			zeroBigInt(k.Precomputed.Dq)
+			zeroBigInt(k.Precomputed.Qinv)
+			//nolint:staticcheck // SA1019: zeroize deprecated CRT memory on teardown
+			crt := k.Precomputed.CRTValues
+			for i := range crt {
+				zeroBigInt(crt[i].Exp)
+				zeroBigInt(crt[i].Coeff)
+				zeroBigInt(crt[i].R)
+			}
+			clear(crt)
 		}
 	}
 }

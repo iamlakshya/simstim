@@ -119,9 +119,6 @@ func (s *Supervisor) serveTrustedConn(sessionID string, conn net.Conn, r *bufio.
 				}
 				continue
 			}
-			if req.Op == api.OpExec {
-				dw.disable()
-			}
 			if !s.handleRequest(sessionID, conn, r, w, req) {
 				return
 			}
@@ -130,7 +127,6 @@ func (s *Supervisor) serveTrustedConn(sessionID string, conn net.Conn, r *bufio.
 			s.handleAttach(sessionID, conn, r, w, f)
 			return
 		case proto.TUploadBegin:
-			dw.disable()
 			s.handleUpload(sessionID, conn, r, w, f.Payload)
 			return
 		case proto.TDetach:
@@ -250,9 +246,17 @@ func (s *Supervisor) handleRename(sessionID string, w *proto.Writer, req proto.R
 		return
 	}
 	name := strings.TrimSpace(args.Name)
+	s.renameMu.Lock()
+	defer s.renameMu.Unlock()
+
 	s.mu.Lock()
+	if s.stopping || s.ended {
+		s.mu.Unlock()
+		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox is stopping", "Rename the session after it stops.")
+		return
+	}
 	sess := s.sessions[sessionID]
-	if sess == nil || sess.starting || sess.m == nil {
+	if sess == nil || sess.starting || sess.ended || sess.m == nil {
 		s.mu.Unlock()
 		writeResponseError(w, req.ID, "not_found", "session not in sandbox", "List sessions with ls.")
 		return
@@ -262,9 +266,9 @@ func (s *Supervisor) handleRename(sessionID string, w *proto.Writer, req proto.R
 	s.mu.Unlock()
 	var saveErr error
 	if sessionID == s.id {
-		saveErr = s.save(false)
+		saveErr = s.saveStrict()
 	} else {
-		saveErr = s.saveChild(sessionID)
+		saveErr = s.saveChildStrict(sessionID)
 	}
 	if saveErr != nil {
 		s.mu.Lock()

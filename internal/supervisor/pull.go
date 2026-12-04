@@ -283,9 +283,9 @@ func (s *Supervisor) commitPulledAdditions(sessionID string, added []string) err
 
 	var saveErr error
 	if sessionID == s.id {
-		saveErr = s.save(false)
+		saveErr = s.saveStrict()
 	} else {
-		saveErr = s.saveChild(sessionID)
+		saveErr = s.saveChildStrict(sessionID)
 	}
 	if saveErr == nil {
 		return nil

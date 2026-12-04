@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
@@ -87,6 +89,49 @@ func (s *Supervisor) saveChild(targetID string) error {
 	if sess == nil || sess.ended || sess.starting || sess.m == nil {
 		s.mu.Unlock()
 		return nil
+	}
+	cp := snapshotManifest(sess.m)
+	s.mu.Unlock()
+	return cp.Save()
+}
+
+// saveStrict persists the primary manifest and returns an error if the
+// supervisor has closed, is stopping, or has ended, for transactional RPCs
+// that must not report success without a durable write.
+func (s *Supervisor) saveStrict() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.closed {
+		return errors.New("supervisor persistence is closed")
+	}
+	s.mu.Lock()
+	if s.stopping || s.ended || s.m == nil {
+		s.mu.Unlock()
+		return errors.New("session is stopping or ended")
+	}
+	cp := snapshotManifest(s.m)
+	s.mu.Unlock()
+	return cp.Save()
+}
+
+// saveChildStrict persists a child session's manifest and returns an error if
+// the supervisor or child session is closed, stopping, starting, ended or
+// absent, so transactional RPCs never acknowledge an unpersisted update.
+func (s *Supervisor) saveChildStrict(targetID string) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.closed {
+		return errors.New("supervisor persistence is closed")
+	}
+	s.mu.Lock()
+	if s.stopping || s.ended {
+		s.mu.Unlock()
+		return errors.New("sandbox is stopping or ended")
+	}
+	sess := s.sessions[targetID]
+	if sess == nil || sess.ended || sess.starting || sess.m == nil {
+		s.mu.Unlock()
+		return fmt.Errorf("session %s is no longer active", targetID)
 	}
 	cp := snapshotManifest(sess.m)
 	s.mu.Unlock()

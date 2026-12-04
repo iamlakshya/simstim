@@ -93,7 +93,9 @@ func (s *Supervisor) finalizeChildrenUnconfirmedLocked(reason string, now time.T
 	return out
 }
 
-func (s *Supervisor) allowAndRecordExtraAgent(ctx context.Context, kind string) {
+const extraAgentEgressTimeout = 5 * time.Second
+
+func (s *Supervisor) allowAndRecordExtraAgent(kind string) {
 	ag, ok := agents.Find(kind)
 	if !ok || len(ag.Egress) == 0 {
 		return
@@ -101,6 +103,8 @@ func (s *Supervisor) allowAndRecordExtraAgent(ctx context.Context, kind string) 
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	s.recordExtraAgent(kind)
+	ctx, cancel := context.WithTimeout(context.Background(), extraAgentEgressTimeout)
+	defer cancel()
 	s.allowAgentEgress(ctx, kind)
 }
 
@@ -132,7 +136,8 @@ func (s *Supervisor) recordExtraAgent(kind string) {
 	wallCopy := *s.m.Wall
 	wallCopy.ExtraAgents = append(slices.Clone(s.m.Wall.ExtraAgents), kind)
 	s.m.Wall = &wallCopy
-	s.dirty = true
 	s.mu.Unlock()
-	_ = s.save(false)
+	if err := s.saveOrMarkDirty(); err != nil && s.log != nil {
+		s.log.Warn("manifest extra agent not saved", "agent", kind, "err", err)
+	}
 }

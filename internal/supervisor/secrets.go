@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -67,6 +68,10 @@ func (s *Supervisor) awaitSecrets(want []string, timeout time.Duration) map[stri
 			s.log.Warn("secrets did not arrive, starting without them", "waited", timeout)
 			return nil
 		}
+		if !s.fullPeer(conn) {
+			s.rejectSecretsPeerAsync(conn, deadline)
+			continue
+		}
 		vals, err := s.readSecrets(conn, want, deadline)
 		_ = conn.Close()
 		if err == nil {
@@ -74,6 +79,23 @@ func (s *Supervisor) awaitSecrets(want []string, timeout time.Duration) map[stri
 			return vals
 		}
 	}
+}
+
+func (s *Supervisor) rejectSecretsPeerAsync(conn net.Conn, deadline time.Time) {
+	if !s.acquireLimitedConn() {
+		_ = conn.Close()
+		return
+	}
+	go func() {
+		defer s.releaseLimitedConn()
+		defer conn.Close()
+		dl := time.Now().Add(200 * time.Millisecond)
+		if deadline.Before(dl) {
+			dl = deadline
+		}
+		_ = conn.SetWriteDeadline(dl)
+		_ = proto.NewWriter(conn).WriteJSON(proto.TError, host.ErrInside())
+	}()
 }
 
 func (s *Supervisor) readSecrets(conn net.Conn, want []string, deadline time.Time) (map[string]api.Secret, error) {
@@ -93,7 +115,13 @@ func (s *Supervisor) readSecrets(conn net.Conn, want []string, deadline time.Tim
 		return nil, err
 	}
 	if !s.fullPeer(conn) {
-		s.refuseLimitedOnce(conn, r, w, dl)
+		rejectDL := time.Now().Add(25 * time.Millisecond)
+		if dl.Before(rejectDL) {
+			rejectDL = dl
+		}
+		_ = conn.SetWriteDeadline(rejectDL)
+		_ = w.WriteJSON(proto.TError, host.ErrInside())
+		_ = conn.Close()
 		return nil, errors.New(host.ErrInside().Message)
 	}
 	f, err := proto.Read(r)
@@ -152,8 +180,47 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 	if jerr != nil {
 		return nil, missingFrom(), jerr
 	}
-	var sshNames []string
-	nonSSH := make([]string, 0, len(want))
+	sshNames, nonSSH := s.partitionRequestedSecrets(want, received, sshSet, boundMap, clsKey, armedJudge, delivered)
+	if _, perr := s.armSSHKeys(sshNames, received); perr != nil {
+		return nil, missingFrom(), errors.New(perr.Message)
+	}
+	for _, name := range sshNames {
+		delivered[name] = true
+	}
+
+	creds, _, exposedEnv, err := s.buildBoundCredentials(boundMap, nonSSH, received)
+	defer clearBoundCredentials(creds)
+	if err != nil {
+		clear(exposedEnv)
+		return nil, missingFrom(), err
+	}
+	for _, cred := range creds {
+		s.rememberBoundCredential(cred)
+	}
+	if err := s.armEgressCredentials(creds, fmt.Sprintf("routes=%d", len(creds))); err != nil {
+		clear(exposedEnv)
+		return nil, missingFrom(), err
+	}
+	for _, name := range nonSSH {
+		if _, ok := received[name]; ok {
+			delivered[name] = true
+		}
+	}
+	if missing := missingFrom(); len(missing) > 0 {
+		return exposedEnv, missing, fmt.Errorf("requested secrets not armed: %s", strings.Join(missing, ", "))
+	}
+	return exposedEnv, nil, nil
+}
+
+func (s *Supervisor) partitionRequestedSecrets(
+	want []string,
+	received map[string]api.Secret,
+	sshSet map[string]bool,
+	boundMap map[string]api.SecretBind,
+	clsKey, armedJudge string,
+	delivered map[string]bool,
+) (sshNames, nonSSH []string) {
+	nonSSH = make([]string, 0, len(want))
 	for _, name := range want {
 		if sshSet[name] {
 			if _, ok := received[name]; ok {
@@ -173,22 +240,5 @@ func (s *Supervisor) splitAndArmSecrets(want []string, received map[string]api.S
 		}
 		nonSSH = append(nonSSH, name)
 	}
-	if _, perr := s.armSSHKeys(sshNames, received); perr != nil {
-		return nil, missingFrom(), errors.New(perr.Message)
-	}
-	for _, name := range sshNames {
-		delivered[name] = true
-	}
-
-	creds, _, exposedEnv, err := s.buildBoundCredentials(boundMap, nonSSH, received)
-	defer clearBoundCredentials(creds)
-	if err != nil {
-		clear(exposedEnv)
-		return nil, missingFrom(), err
-	}
-	if err := s.armEgressCredentials(creds, fmt.Sprintf("routes=%d", len(creds))); err != nil {
-		clear(exposedEnv)
-		return nil, missingFrom(), err
-	}
-	return exposedEnv, nil, nil
+	return sshNames, nonSSH
 }

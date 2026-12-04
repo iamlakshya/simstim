@@ -1,0 +1,466 @@
+package supervisor
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/version"
+)
+
+func TestUploadAndExecKeepBoundedWriteDeadlineAndGuardNilLink(t *testing.T) {
+	t.Run("oversized_upload_response_is_write_bounded", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		sup := &Supervisor{
+			id:                   "upl12345",
+			writeTimeoutOverride: 40 * time.Millisecond,
+			idleTimeoutOverride:  time.Second,
+			log:                  slog.New(slog.DiscardHandler),
+			sessions:             map[string]*sandboxSession{"upl12345": {id: "upl12345", m: &host.Manifest{ID: "upl12345"}}},
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			dw := &boundedConnWriter{conn: c1, timeout: sup.writeTimeout()}
+			dw.enabled.Store(true)
+			sup.serveTrustedConn("upl12345", c1, bufio.NewReader(c1), dw, proto.NewWriter(dw))
+		}()
+
+		// Send an oversized TUploadBegin and intentionally never read the reply.
+		w := proto.NewWriter(c2)
+		if err := w.WriteJSON(proto.TUploadBegin, proto.UploadBegin{ID: 1, Name: "huge.bin", Size: host.MaxUpload + 1}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("handleUpload blocked indefinitely writing error response to stalled peer")
+		}
+	})
+
+	t.Run("upload_with_nil_link_returns_error_without_panic", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		sup := &Supervisor{
+			id:                   "upl22345",
+			writeTimeoutOverride: 200 * time.Millisecond,
+			idleTimeoutOverride:  time.Second,
+			log:                  slog.New(slog.DiscardHandler),
+			sessions:             map[string]*sandboxSession{"upl22345": {id: "upl22345", m: &host.Manifest{ID: "upl22345"}}},
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			dw := &boundedConnWriter{conn: c1, timeout: sup.writeTimeout()}
+			dw.enabled.Store(true)
+			sup.serveTrustedConn("upl22345", c1, bufio.NewReader(c1), dw, proto.NewWriter(dw))
+		}()
+
+		w := proto.NewWriter(c2)
+		r := bufio.NewReader(c2)
+		if err := w.WriteJSON(proto.TUploadBegin, proto.UploadBegin{ID: 7, Name: "a.txt", Size: 4}); err != nil {
+			t.Fatal(err)
+		}
+		f, err := proto.Read(r)
+		if err != nil || f.Type != proto.TResponse {
+			t.Fatalf("read response: f=%+v err=%v", f, err)
+		}
+		var resp proto.Response
+		if err := json.Unmarshal(f.Payload, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.OK || resp.Error == nil || resp.Error.Code != "sandbox_stopped" {
+			t.Fatalf("upload with nil link resp = %+v, want sandbox_stopped error", resp)
+		}
+		<-done
+	})
+
+	t.Run("exec_initial_error_response_is_write_bounded", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		sup := &Supervisor{
+			id:                   "exc12345",
+			writeTimeoutOverride: 40 * time.Millisecond,
+			idleTimeoutOverride:  time.Second,
+			log:                  slog.New(slog.DiscardHandler),
+			sessions:             map[string]*sandboxSession{"exc12345": {id: "exc12345", m: &host.Manifest{ID: "exc12345"}}},
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			dw := &boundedConnWriter{conn: c1, timeout: sup.writeTimeout()}
+			dw.enabled.Store(true)
+			sup.serveTrustedConn("exc12345", c1, bufio.NewReader(c1), dw, proto.NewWriter(dw))
+		}()
+
+		// Send invalid OpExec (empty argv) and intentionally never read the error reply.
+		w := proto.NewWriter(c2)
+		if err := w.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: api.OpExec, Args: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("handleExecConn blocked indefinitely writing error response to stalled peer")
+		}
+	})
+}
+
+func TestReadSecretsSilentRejectedPeerReturnsPromptly(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	sup := &Supervisor{
+		id:        "secr2345",
+		peerCheck: true, // net.Pipe is not a UnixConn -> fullPeer returns false
+		log:       slog.New(slog.DiscardHandler),
+	}
+
+	dl := time.Now().Add(2 * time.Second)
+	done := make(chan error, 1)
+	go func() {
+		_, err := sup.readSecrets(c1, []string{"API_KEY"}, dl)
+		done <- err
+	}()
+
+	w := proto.NewWriter(c2)
+	r := bufio.NewReader(c2)
+	if err := w.WriteJSON(proto.THello, proto.Hello{
+		Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
+		t.Fatalf("read server hello: f=%+v err=%v", f, err)
+	}
+	// Sit silent (send no request frame): readSecrets must write TError and return promptly.
+	f, err := proto.Read(r)
+	if err != nil || f.Type != proto.TError {
+		t.Fatalf("expected immediate TError for rejected peer, got f=%+v err=%v", f, err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("readSecrets accepted rejected peer")
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("readSecrets waited for a post-hello frame from rejected peer")
+	}
+}
+
+func TestConcurrentFailedRenamesPreserveOriginalNameAndStrictSaveRejectsStopped(t *testing.T) {
+	sb := &wedgedStopSandbox{done: make(chan struct{})}
+	close(sb.done)
+	const id = "rnm12345"
+	sup := newMinimalStopSupervisor(t, id, sb)
+	sup.m.Name = "orig"
+	if err := sup.m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block manifest saves by replacing manifest.json with a directory.
+	mPath := paths.Manifest(id)
+	if err := os.Remove(mPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(mPath) })
+
+	sup.saveMu.Lock()
+	var wg sync.WaitGroup
+	var outA, outB bytes.Buffer
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sup.handleRename(id, proto.NewWriter(&outA), proto.Request{ID: 1, Op: api.OpRename, Args: json.RawMessage(`{"name":"alpha"}`)})
+	}()
+	go func() {
+		defer wg.Done()
+		sup.handleRename(id, proto.NewWriter(&outB), proto.Request{ID: 2, Op: api.OpRename, Args: json.RawMessage(`{"name":"beta"}`)})
+	}()
+	time.Sleep(30 * time.Millisecond)
+	sup.saveMu.Unlock()
+	wg.Wait()
+
+	sup.mu.Lock()
+	gotName := sup.m.Name
+	sup.mu.Unlock()
+	if gotName != "orig" {
+		t.Fatalf("after two concurrent failed renames, m.Name = %q, want %q", gotName, "orig")
+	}
+
+	// saveChildStrict must return an error when the child has ended or supervisor is stopping.
+	const childID = "rnm22345"
+	childM := &host.Manifest{Schema: 1, ID: childID, SandboxOf: id, Name: "child", Agent: host.AgentInfo{Kind: "shell"}}
+	sup.sessions[childID] = &sandboxSession{id: childID, m: childM, ended: true}
+	if err := sup.saveChildStrict(childID); err == nil {
+		t.Fatal("saveChildStrict succeeded on ended child, want error")
+	}
+	sup.mu.Lock()
+	sup.stopping = true
+	sup.mu.Unlock()
+	if err := sup.saveStrict(); err == nil {
+		t.Fatal("saveStrict succeeded while supervisor is stopping, want error")
+	}
+}
+
+func TestSplitAndArmSecretsReportsUnarmedClassifierKeyAndRemembersOAuthTokens(t *testing.T) {
+	t.Run("unarmed_classifier_only_key_reported_as_missing", func(t *testing.T) {
+		sb := &wedgedStopSandbox{done: make(chan struct{})}
+		close(sb.done)
+		sup := newMinimalStopSupervisor(t, "cls12345", sb)
+		sup.m.Wall.ClassifierKey = "JUDGE_KEY"
+		sup.egress = nil
+
+		_, missing, err := sup.splitAndArmSecrets([]string{"JUDGE_KEY"}, map[string]api.Secret{
+			"JUDGE_KEY": "judge-secret-value-12345",
+		})
+		if err == nil {
+			t.Fatal("splitAndArmSecrets returned nil error for unarmed classifier-only key")
+		}
+		if !slices.Equal(missing, []string{"JUDGE_KEY"}) {
+			t.Fatalf("missing = %v, want [JUDGE_KEY]", missing)
+		}
+	})
+
+	t.Run("bound_oauth_tokens_added_to_secret_redaction_rules", func(t *testing.T) {
+		sb := &wedgedStopSandbox{done: make(chan struct{})}
+		close(sb.done)
+		sup := newMinimalStopSupervisor(t, "oau12345", sb)
+		const subSecret = "CODEX_AUTH_JSON"
+		_, sub, ok := agents.FindSubscriptionGatewayBySecret(subSecret)
+		if !ok || sub == nil || sub.AuthFormat != egress.AuthFormatCodexChatGPT {
+			t.Skip("no Codex ChatGPT subscription gateway defined in agent table")
+		}
+		sup.m.Agent.Kind = "codex"
+		sup.m.Wall.BoundSecrets = []api.SecretBind{{
+			Name:   subSecret,
+			Hosts:  []string{"chatgpt.com"},
+			Header: "Authorization",
+			Format: "Bearer {value}",
+			Route:  "chatgpt",
+		}}
+
+		accessTok := "eyJhbGciOiJSUzI1NiJ9.access-token-secret-xyz123"
+		refreshTok := "rt-refresh-token-secret-abc987654"
+		idTok := "eyJhbGciOiJSUzI1NiJ9.id-token-secret-uvw456"
+		rawJSON := `{"auth_mode":"chatgpt","tokens":{"access_token":"` + accessTok + `","refresh_token":"` + refreshTok + `","id_token":"` + idTok + `","account_id":"acct-1"}}`
+
+		// Even though s.egress == nil causes armEgressCredentials to fail,
+		// splitAndArmSecrets must still remember every parsed OAuth token for redaction.
+		_, _, _ = sup.splitAndArmSecrets([]string{subSecret}, map[string]api.Secret{
+			subSecret: api.Secret(rawJSON),
+		})
+		redacted := sup.redactText("leaked " + accessTok + " and " + refreshTok + " and " + idTok)
+		for _, tok := range []string{accessTok, refreshTok, idTok} {
+			if strings.Contains(redacted, tok) {
+				t.Errorf("OAuth token %q escaped redaction: %q", tok, redacted)
+			}
+		}
+	})
+}
+
+func TestZeroPrivateKeyZeroesRSAPrecomputedCRTValues(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Precompute()
+	if key.Precomputed.Dp == nil || key.Precomputed.Dp.Sign() == 0 ||
+		key.Precomputed.Dq == nil || key.Precomputed.Dq.Sign() == 0 ||
+		key.Precomputed.Qinv == nil || key.Precomputed.Qinv.Sign() == 0 {
+		t.Fatal("expected non-zero RSA precomputed CRT values before zeroPrivateKey")
+	}
+
+	dpBits := key.Precomputed.Dp.Bits()
+	dqBits := key.Precomputed.Dq.Bits()
+	qinvBits := key.Precomputed.Qinv.Bits()
+
+	zeroPrivateKey(key)
+
+	if key.D.Sign() != 0 {
+		t.Fatal("RSA D not zeroed")
+	}
+	for i, p := range key.Primes {
+		if p.Sign() != 0 {
+			t.Fatalf("RSA Primes[%d] not zeroed", i)
+		}
+	}
+	for name, bits := range map[string][]uint{"Dp": convertWords(dpBits), "Dq": convertWords(dqBits), "Qinv": convertWords(qinvBits)} {
+		for _, w := range bits {
+			if w != 0 {
+				t.Fatalf("RSA Precomputed.%s backing word not zeroed", name)
+			}
+		}
+	}
+}
+
+func convertWords[W ~uint](in []W) []uint {
+	out := make([]uint, len(in))
+	for i, v := range in {
+		out[i] = uint(v)
+	}
+	return out
+}
+
+func TestRollbackCommittedChildRetainsTrackingOnKillFailureAndRecordExtraAgentUsesSaveOrMarkDirty(t *testing.T) {
+	home := testhome.TempDir(t, "rbk-")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", home)
+
+	sb := &wedgedStopSandbox{done: make(chan struct{})}
+	close(sb.done)
+	const id = "rbk12345"
+	const childID = "rbk22345"
+	sup := newMinimalStopSupervisor(t, id, sb)
+
+	supConn, guestConn := net.Pipe()
+	supLink := link.New(supConn, link.Supervisor, link.Options{})
+	guestLink := link.New(guestConn, link.Guest, link.Options{})
+	t.Cleanup(func() {
+		_ = supLink.Close()
+		_ = guestLink.Close()
+	})
+
+	var killOKMu sync.Mutex
+	killOK := false
+	go func() {
+		st, err := guestLink.Accept(context.Background())
+		if err != nil {
+			return
+		}
+		defer st.Close()
+		r := bufio.NewReader(st)
+		w := proto.NewWriter(st)
+		for {
+			f, err := proto.Read(r)
+			if err != nil {
+				return
+			}
+			if f.Type != proto.TRequest {
+				continue
+			}
+			var req proto.Request
+			if json.Unmarshal(f.Payload, &req) != nil {
+				continue
+			}
+			killOKMu.Lock()
+			ok := killOK
+			killOKMu.Unlock()
+			if ok {
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
+			} else {
+				_ = w.WriteJSON(proto.TResponse, proto.Response{
+					ID:    req.ID,
+					OK:    false,
+					Error: &proto.Error{Code: "kill_failed", Message: "guest child busy"},
+				})
+			}
+		}
+	}()
+
+	ctl, err := supLink.Open(context.Background(), link.KindCtl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup.link = supLink
+	sup.ctl = ctl
+	sup.ctlW = proto.NewWriter(ctl)
+	sup.wg.Add(1)
+	go sup.ctlReadLoop()
+	t.Cleanup(func() {
+		_ = supLink.Close()
+		sup.wg.Wait()
+	})
+
+	sock := paths.Socket(childID)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := host.ListenPrivate(sock, "child rollback test socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := &sandboxSession{
+		id:       childID,
+		m:        &host.Manifest{Schema: 1, ID: childID, SandboxOf: id, Name: "child"},
+		ln:       ln,
+		starting: true,
+	}
+	sup.sessions[childID] = child
+
+	// 1. When guest kill_session refuses, rollback must return an error and retain tracking + socket.
+	if err := sup.rollbackCommittedChild(childID, child, sock, ln); err == nil {
+		t.Fatal("rollbackCommittedChild succeeded when kill_session returned !OK")
+	}
+	sup.mu.Lock()
+	retained := sup.sessions[childID]
+	starting := child.starting
+	sup.mu.Unlock()
+	if retained != child || starting {
+		t.Fatalf("failed rollback dropped tracking or left starting=true: retained=%v starting=%v", retained == child, starting)
+	}
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatalf("failed rollback removed child socket: %v", err)
+	}
+
+	// 2. When guest kill_session succeeds, rollback clears tracking and closes/removes socket.
+	killOKMu.Lock()
+	killOK = true
+	killOKMu.Unlock()
+	if err := sup.rollbackCommittedChild(childID, child, sock, ln); err != nil {
+		t.Fatalf("rollbackCommittedChild retry failed: %v", err)
+	}
+	sup.mu.Lock()
+	after := sup.sessions[childID]
+	sup.mu.Unlock()
+	if after != nil {
+		t.Fatal("successful rollback left child in s.sessions")
+	}
+	if _, err := os.Stat(sock); !os.IsNotExist(err) {
+		t.Fatalf("successful rollback left child socket on disk: %v", err)
+	}
+
+	// 3. recordExtraAgent leaves s.dirty == false on successful save (uses saveOrMarkDirty).
+	sup.recordExtraAgent("codex")
+	sup.mu.Lock()
+	dirtyAfter := sup.dirty
+	extra := slices.Clone(sup.m.Wall.ExtraAgents)
+	sup.mu.Unlock()
+	if dirtyAfter {
+		t.Fatal("recordExtraAgent left s.dirty=true after successful save")
+	}
+	if !slices.Contains(extra, "codex") {
+		t.Fatalf("ExtraAgents = %v, want codex", extra)
+	}
+}

@@ -239,22 +239,3 @@ func (s *Supervisor) serveLimited(conn net.Conn, r *bufio.Reader, w *proto.Write
 		}
 	}
 }
-
-func (s *Supervisor) refuseLimitedOnce(conn net.Conn, r *bufio.Reader, w *proto.Writer, deadline time.Time) {
-	refusal := host.ErrInside()
-	if conn != nil {
-		_ = conn.SetDeadline(deadline)
-	}
-	f, err := proto.Read(r)
-	if err != nil {
-		return
-	}
-	if f.Type == proto.TRequest {
-		var req proto.Request
-		if json.Unmarshal(f.Payload, &req) == nil {
-			_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: refusal})
-			return
-		}
-	}
-	_ = w.WriteJSON(proto.TError, refusal)
-}

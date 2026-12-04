@@ -3,6 +3,8 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -87,11 +89,49 @@ func (s *Supervisor) cancelPendingChild(id string, pending *sandboxSession) {
 	}
 }
 
-func (s *Supervisor) rollbackCommittedChild(id string, child *sandboxSession, sock string, ln net.Listener) {
+func (s *Supervisor) rollbackCommittedChild(id string, child *sandboxSession, sock string, ln net.Listener) error {
+	if s.ctl != nil {
+		killCtx, killCancel := context.WithTimeout(context.Background(), spawnRollbackTimeout)
+		resp, err := s.ctlCall(killCtx, "kill_session", guest.KillSessionReq{Session: id, GraceMS: spawnRollbackGraceMS})
+		killCancel()
+		if err != nil || !resp.OK {
+			var rbErr error
+			if err != nil {
+				rbErr = fmt.Errorf("rollback kill_session %s: %w", id, err)
+			} else {
+				ce := cleanGuestError(resp.Error, "kill_failed", "guest refused rollback kill_session", "Stop the sandbox.")
+				rbErr = errors.New(ce.Message)
+			}
+			// Keep tracking ownership so subsequent kill or sandbox teardown can
+			// retry stopping the guest process instead of orphaning it.
+			startLoop := false
+			s.mu.Lock()
+			if s.sessions[id] == child {
+				child.starting = false
+				if ln != nil && child.ln == nil {
+					child.ln = ln
+				}
+				startLoop = child.ln != nil && child.acceptDone == nil
+			}
+			s.mu.Unlock()
+			if startLoop {
+				s.startChildAcceptLoop(child)
+			}
+			if s.log != nil {
+				s.log.Error("spawn rollback kill_session failed; retaining tracked child", "session", id, "err", rbErr)
+			}
+			return rbErr
+		}
+	}
+
 	removed := false
+	var closeLn net.Listener
+	var acceptDone chan struct{}
 	s.mu.Lock()
 	if s.sessions[id] == child {
 		child.ended = true
+		closeLn = child.ln
+		acceptDone = child.acceptDone
 		delete(s.sessions, id)
 		removed = true
 	}
@@ -99,18 +139,19 @@ func (s *Supervisor) rollbackCommittedChild(id string, child *sandboxSession, so
 	if removed {
 		child.closeSetupLog()
 	}
-	if ln != nil {
-		_ = ln.Close()
+	if closeLn == nil {
+		closeLn = ln
+	}
+	if closeLn != nil {
+		_ = closeLn.Close()
+		if acceptDone != nil {
+			<-acceptDone
+		}
 	}
 	if sock != "" {
 		_ = os.Remove(sock)
 	}
-	if s.ctl == nil {
-		return
-	}
-	killCtx, killCancel := context.WithTimeout(context.Background(), spawnRollbackTimeout)
-	_, _ = s.ctlCall(killCtx, "kill_session", guest.KillSessionReq{Session: id, GraceMS: spawnRollbackGraceMS})
-	killCancel()
+	return nil
 }
 
 func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
@@ -170,8 +211,11 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	resp, err := s.ctlCall(ctx, "spawn", spawnReq)
 	clear(spawnReq.Secrets)
 	if err != nil {
-		s.rollbackCommittedChild(cm.ID, pending, "", nil)
-		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox did not answer spawn: "+err.Error(), "Check ls and resume the sandbox if stopped.")
+		msg := "the sandbox did not answer spawn: " + err.Error()
+		if rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil); rbErr != nil {
+			msg += "; rollback failed: " + rbErr.Error()
+		}
+		writeResponseError(w, req.ID, "sandbox_stopped", msg, "Check ls and resume the sandbox if stopped.")
 		return
 	}
 	if !resp.OK {
@@ -181,33 +225,45 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	}
 	var sr guest.SpawnResp
 	if err := json.Unmarshal(resp.Result, &sr); err != nil || sr.PID <= 0 {
-		s.rollbackCommittedChild(cm.ID, pending, "", nil)
-		writeResponseError(w, req.ID, "spawn_failed", "guest spawn reply did not include a valid PID", "Check the session logs and try again.")
+		msg := "guest spawn reply did not include a valid PID"
+		if rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil); rbErr != nil {
+			msg += "; rollback failed: " + rbErr.Error()
+		}
+		writeResponseError(w, req.ID, "spawn_failed", msg, "Check the session logs and try again.")
 		return
 	}
 
 	sock, ln, lerr := listenChildSocket(cm.ID)
 	if lerr != nil {
-		s.rollbackCommittedChild(cm.ID, pending, "", nil)
+		if rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil); rbErr != nil {
+			lerr.Message += "; rollback failed: " + rbErr.Error()
+		}
 		writeResponse(w, req.ID, nil, lerr)
 		return
 	}
 
-	savedCopy, ok := s.commitSpawnedChild(pending, cm, sock, ln, sr, primaryUnit)
+	savedCopy, rbErr, ok := s.commitSpawnedChild(pending, cm, sock, ln, sr, primaryUnit)
 	if !ok {
-		writeResponseError(w, req.ID, "sandbox_stopped", "the sandbox stopped while starting the session", "Resume the sandbox and try again.")
+		msg := "the sandbox stopped while starting the session"
+		if rbErr != nil {
+			msg += "; rollback failed: " + rbErr.Error()
+		}
+		writeResponseError(w, req.ID, "sandbox_stopped", msg, "Resume the sandbox and try again.")
 		return
 	}
 
-	if err := s.saveChild(cm.ID); err != nil {
+	if err := s.saveChildStrict(cm.ID); err != nil {
 		if s.log != nil {
 			s.log.Error("spawned manifest not saved; rolling back child", "session", cm.ID, "err", err)
 		}
-		s.rollbackCommittedChild(cm.ID, pending, sock, ln)
-		writeResponseError(w, req.ID, "save_failed", "could not save spawned session manifest: "+err.Error(), "Check disk space and permissions on the host.")
+		msg := "could not save spawned session manifest: " + err.Error()
+		if rbErr := s.rollbackCommittedChild(cm.ID, pending, sock, ln); rbErr != nil {
+			msg += "; rollback failed: " + rbErr.Error()
+		}
+		writeResponseError(w, req.ID, "save_failed", msg, "Check disk space and permissions on the host.")
 		return
 	}
-	s.allowAndRecordExtraAgent(ctx, cm.Agent.Kind)
+	s.allowAndRecordExtraAgent(cm.Agent.Kind)
 	s.audit.Record(AuditEntry{Event: "spawn", Session: cm.ID, Detail: cm.Agent.Kind})
 	s.startChildAcceptLoop(pending)
 	writeResponse(w, req.ID, savedCopy, nil)
@@ -292,7 +348,7 @@ func listenChildSocket(id string) (string, net.Listener, *proto.Error) {
 	return sock, ln, nil
 }
 
-func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifest, sock string, ln net.Listener, sr guest.SpawnResp, primaryUnit string) (host.Manifest, bool) {
+func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifest, sock string, ln net.Listener, sr guest.SpawnResp, primaryUnit string) (host.Manifest, error, bool) {
 	now := time.Now()
 	nowUTC := now.UTC()
 	cm.RunHook = ""
@@ -325,8 +381,8 @@ func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifes
 		if removed {
 			pending.closeSetupLog()
 		}
-		s.rollbackCommittedChild(cm.ID, pending, sock, ln)
-		return host.Manifest{}, false
+		rbErr := s.rollbackCommittedChild(cm.ID, pending, sock, ln)
+		return host.Manifest{}, rbErr, false
 	}
 	pending.m = &cm
 	pending.ln = ln
@@ -340,7 +396,7 @@ func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifes
 	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
 	s.drainEventSideEffects()
-	return savedCopy, true
+	return savedCopy, nil, true
 }
 
 func (s *Supervisor) acceptChildLoop(child *sandboxSession, ln net.Listener, done chan struct{}) {
