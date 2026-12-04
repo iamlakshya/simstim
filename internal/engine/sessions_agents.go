@@ -54,10 +54,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		defer plan.CleanupPlan()
 	}
 
-	repoOrigin, cwd, name, err := e.resolveAgentFolderMetadata(ctx, req, plan)
-	if err != nil {
-		return nil, err
-	}
+	repoOrigin, cwd, name := resolveAgentFolderPlanMetadata(req, plan)
 	if err := client.CheckSessionName(name); err != nil {
 		return nil, err
 	}
@@ -79,6 +76,10 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	defer conn.Close()
 
 	rawSettings, err := e.resolveAgentFolderRawSettings(req)
+	if err != nil {
+		return nil, err
+	}
+	repoOrigin, err = e.resolveAgentFolderRepoOrigin(ctx, req, rawSettings, repoOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +132,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	}, nil
 }
 
-func (e *Engine) resolveAgentFolderMetadata(ctx context.Context, req AgentFolderSessionRequest, plan *MirrorPlan) (repoOrigin, cwd, name string, err error) {
+func resolveAgentFolderPlanMetadata(req AgentFolderSessionRequest, plan *MirrorPlan) (repoOrigin, cwd, name string) {
 	cwd, name = "~", req.DefaultName
 	if plan != nil {
 		repoOrigin = seedRepoOrigin(plan.Resources)
@@ -142,13 +143,22 @@ func (e *Engine) resolveAgentFolderMetadata(ctx context.Context, req AgentFolder
 			name = plan.DefaultName
 		}
 	}
-	if repoOrigin == "" && strings.TrimSpace(req.LaptopDir) != "" {
-		repoOrigin, err = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
-		if err != nil {
-			return "", "", "", err
-		}
+	return repoOrigin, cwd, name
+}
+
+func (e *Engine) resolveAgentFolderRepoOrigin(
+	ctx context.Context,
+	req AgentFolderSessionRequest,
+	rawSettings client.Settings,
+	repoOrigin string,
+) (string, error) {
+	if repoOrigin != "" || strings.TrimSpace(req.LaptopDir) == "" {
+		return repoOrigin, nil
 	}
-	return repoOrigin, cwd, name, nil
+	if len(rawSettings.Repos) == 0 && len(req.Settings.Repos) == 0 {
+		return "", nil
+	}
+	return client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
 }
 
 func buildAgentFolderNewArgs(

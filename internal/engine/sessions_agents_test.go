@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -144,5 +146,54 @@ func TestStartAgentFolderSessionResolvesRepoClassifier(t *testing.T) {
 				t.Fatalf("got (unknown=%q, cls=%+v), want classify key=%q", gotArgs.NetworkUnknown, gotArgs.Classifier, tc.wantKey)
 			}
 		})
+	}
+}
+
+func TestStartAgentFolderSessionSurfacesRepoOriginErrorWhenRepoRulesSet(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t, "")
+	fc := &fakeSessionConn{}
+	raw := client.Settings{
+		Repos: map[string]client.PolicyLayer{
+			"github.com/acme/api": {
+				Network: client.PolicyNetwork{Allow: []string{"api.example.com"}},
+			},
+		},
+	}
+	cl, ok := agents.Find("claude")
+	if !ok {
+		t.Fatal("claude agent missing from table")
+	}
+	eng := engine.New(engine.Deps{
+		Store: store,
+		Dial: func(_ context.Context, _ client.Host, _ bool) (engine.SessionConn, error) {
+			return fc, nil
+		},
+		LocalHooks: engine.LocalHooks{
+			PrepareMirror: func(_ context.Context, _ engine.Observer, _ client.Host, _ client.Settings, _ agents.Agent, _ string) (*engine.MirrorPlan, error) {
+				return &engine.MirrorPlan{
+					Cwd:         "/mirrored/proj",
+					DefaultName: "proj",
+					StartSession: func(_ context.Context, _ *client.Conn, _ client.Host, a client.NewArgs) (*client.Session, error) {
+						return &client.Session{ID: "ab123456", Name: a.Name, Agent: a.Agent}, nil
+					},
+				}, nil
+			},
+		},
+	})
+	missingDir := filepath.Join(t.TempDir(), "missing-repo")
+	_, err := eng.StartAgentFolderSession(context.Background(), engine.AgentFolderSessionRequest{
+		Host:        client.Host{Name: "box", Trusted: true, WallFloor: api.LevelProcess},
+		Settings:    raw,
+		RawSettings: &raw,
+		Agent:       cl,
+		LaptopDir:   missingDir,
+		Terminal:    engine.Terminal{Cols: 80, Rows: 24, Term: "xterm"},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected repo origin inspection error when [repos.*] rules are configured")
+	}
+	if !strings.Contains(err.Error(), "could not inspect git origin") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
