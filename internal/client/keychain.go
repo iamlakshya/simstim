@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -84,36 +85,9 @@ func ReadSecretFromReaderContext(ctx context.Context, r io.Reader, name string) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var raw []byte
-	var err error
-	if ctx.Done() == nil {
-		// Read up to MaxSecretBytes+3 so a 64 KiB+1 secret followed by CRLF still
-		// exceeds MaxSecretBytes after trimming one trailing line break.
-		raw, err = io.ReadAll(io.LimitReader(r, int64(MaxSecretBytes)+3))
-	} else {
-		type readSecretRes struct {
-			raw []byte
-			err error
-		}
-		ch := make(chan readSecretRes, 1)
-		go func() {
-			b, rerr := io.ReadAll(io.LimitReader(r, int64(MaxSecretBytes)+3))
-			if ctx.Err() != nil {
-				clear(b)
-				return
-			}
-			ch <- readSecretRes{raw: b, err: rerr}
-		}()
-		select {
-		case <-ctx.Done():
-			if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
-				_ = d.SetReadDeadline(time.Now())
-			}
-			return nil, ctx.Err()
-		case res := <-ch:
-			raw, err = res.raw, res.err
-		}
-	}
+	// Read up to MaxSecretBytes+3 so a 64 KiB+1 secret followed by CRLF still
+	// exceeds MaxSecretBytes after trimming one trailing line break.
+	raw, err := readSecretBytesBounded(ctx, r, int64(MaxSecretBytes)+3)
 	if err != nil {
 		clear(raw)
 		if ctx.Err() != nil {
@@ -131,6 +105,85 @@ func ReadSecretFromReaderContext(ctx context.Context, r io.Reader, name string) 
 		return nil, err
 	}
 	return raw, nil
+}
+
+func readSecretBytesBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
+	if ctx.Done() == nil {
+		return io.ReadAll(io.LimitReader(r, limit))
+	}
+	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if err := d.SetReadDeadline(time.Time{}); err == nil {
+			var mu sync.Mutex
+			done := false
+			stop := context.AfterFunc(ctx, func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !done {
+					_ = d.SetReadDeadline(time.Now())
+				}
+			})
+			defer func() {
+				stop()
+				mu.Lock()
+				done = true
+				_ = d.SetReadDeadline(time.Time{})
+				mu.Unlock()
+			}()
+			b, rerr := io.ReadAll(io.LimitReader(r, limit))
+			if ctx.Err() != nil {
+				clear(b)
+				return nil, ctx.Err()
+			}
+			return b, rerr
+		}
+	}
+	if c, ok := r.(io.Closer); ok {
+		var mu sync.Mutex
+		done := false
+		stop := context.AfterFunc(ctx, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !done {
+				_ = c.Close()
+			}
+		})
+		defer func() {
+			stop()
+			mu.Lock()
+			done = true
+			mu.Unlock()
+		}()
+		b, rerr := io.ReadAll(io.LimitReader(r, limit))
+		if ctx.Err() != nil {
+			clear(b)
+			return nil, ctx.Err()
+		}
+		return b, rerr
+	}
+	var out []byte
+	buf := make([]byte, 4096)
+	defer clear(buf)
+	var total int64
+	for total < limit {
+		if err := ctx.Err(); err != nil {
+			clear(out)
+			return nil, err
+		}
+		want := min(int64(len(buf)), limit-total)
+		n, rerr := r.Read(buf[:want])
+		if n > 0 {
+			out = append(out, buf[:n]...)
+			total += int64(n)
+		}
+		if errors.Is(rerr, io.EOF) {
+			return out, nil
+		}
+		if rerr != nil {
+			clear(out)
+			return nil, rerr
+		}
+	}
+	return out, nil
 }
 
 // TrimSecretLineBreak strips at most one trailing LF (and preceding CR).

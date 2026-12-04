@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -128,6 +130,77 @@ func TestReadSecretFromReaderSizeLimits(t *testing.T) {
 	if _, err := ReadSecretFromReader(bytes.NewReader(overTrailing), "GOOD_NAME"); err == nil {
 		t.Fatal("64 KiB + CRLF + extra byte was unexpectedly accepted")
 	}
+
+	// Cancelling on an io.PipeReader closes the reader synchronously without
+	// leaking a goroutine that consumes subsequent input.
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, rerr := ReadSecretFromReaderContext(ctx, pr, "GOOD_NAME")
+		errCh <- rerr
+	}()
+	if _, err := pw.Write([]byte("partial-secret")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReadSecretFromReaderContext(io.Pipe cancel) = %v, want context.Canceled", err)
+	}
+	if _, err := pw.Write([]byte("after-cancel")); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("write after cancel = %v, want io.ErrClosedPipe (no leaked reader)", err)
+	}
+
+	// Cancelling on a deadline-capable OS pipe interrupts Read synchronously and
+	// restores the read deadline to zero before returning.
+	if runtime.GOOS != "windows" {
+		osR, osW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = osR.Close()
+			_ = osW.Close()
+		})
+		entered := make(chan struct{})
+		wrapped := &notifyDeadlineFile{File: osR, entered: entered}
+		octx, ocancel := context.WithCancel(context.Background())
+		oErrCh := make(chan error, 1)
+		go func() {
+			_, rerr := ReadSecretFromReaderContext(octx, wrapped, "GOOD_NAME")
+			oErrCh <- rerr
+		}()
+		<-entered
+		ocancel()
+		if err := <-oErrCh; !errors.Is(err, context.Canceled) {
+			t.Fatalf("ReadSecretFromReaderContext(os.Pipe cancel) = %v, want context.Canceled", err)
+		}
+		go func() {
+			_, _ = osW.Write([]byte("fresh-secret\n"))
+			_ = osW.Close()
+		}()
+		resumed, err := ReadSecretFromReaderContext(context.Background(), osR, "GOOD_NAME")
+		if err != nil || string(resumed) != "fresh-secret" {
+			t.Fatalf("subsequent read after cancel = (%q, %v), want fresh-secret", string(resumed), err)
+		}
+	}
+}
+
+type notifyDeadlineFile struct {
+	*os.File
+	entered chan struct{}
+}
+
+func (n *notifyDeadlineFile) Read(p []byte) (int, error) {
+	if n.entered != nil {
+		close(n.entered)
+		n.entered = nil
+	}
+	return n.File.Read(p)
 }
 
 func TestStoreSecretInKeychainDarwin(t *testing.T) {
