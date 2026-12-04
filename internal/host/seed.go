@@ -348,51 +348,6 @@ func recordSeedHeads(m *Manifest, records []api.SeedRepoRecord) {
 	}
 }
 
-func hostToGuestPath(m *Manifest, hostDir string) string {
-	if !isWalled(m) {
-		return hostDir
-	}
-	if m.Wall.WorkspaceHost == hostDir && m.Wall.WorkspaceGuest != "" {
-		return m.Wall.WorkspaceGuest
-	}
-	for _, wm := range m.Wall.ExtraRW {
-		if wm.Source == hostDir && wm.Dest != "" {
-			return wm.Dest
-		}
-	}
-	for _, wm := range m.Wall.ExtraRO {
-		if wm.Source == hostDir && wm.Dest != "" {
-			return wm.Dest
-		}
-	}
-	return hostDir
-}
-
-// ResolvePullGuestRepo resolves the guest workspace path and trusted seed head
-// OID for walled bundle pulls, honouring --repo on multi-repo sessions
-// (isolation spec 6.10, 17.4).
-func ResolvePullGuestRepo(m *Manifest, wantRepo string) (guestDir, seedHead string, err error) {
-	hostDir, err := resolvePullRepoDir(m, wantRepo)
-	if err != nil {
-		return "", "", err
-	}
-	guestDir = hostToGuestPath(m, hostDir)
-	for _, r := range m.SeedRepos {
-		if r.Dir == hostDir && r.SeedHead != "" {
-			return guestDir, r.SeedHead, nil
-		}
-	}
-	if m != nil && len(m.SeedHeads) > 0 {
-		if sha := m.SeedHeads[guestDir]; sha != "" {
-			return guestDir, sha, nil
-		}
-		if sha := m.SeedHeads[m.Cwd]; sha != "" {
-			return guestDir, sha, nil
-		}
-	}
-	return guestDir, "", nil
-}
-
 // attachSeedWorkspaces updates the session's workspace (and sandboxed-wall
 // bind mounts) after cloning one or more laptop seed repositories (spec 17.4).
 func attachSeedWorkspaces(m *Manifest, workBase string, records []api.SeedRepoRecord) {
