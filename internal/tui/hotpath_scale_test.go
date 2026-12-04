@@ -75,37 +75,47 @@ func TestTracesAndActivityPrunedOnDisappearedSessionsAndRemovedHost(t *testing.T
 	for _, s := range sessions {
 		hs.m.onActivity(activityMsg{key: sessKey{"box", s.ID}, text: "working"})
 	}
-	if len(hs.m.traces) != 20 || len(hs.m.activity) != 20 || len(hs.m.hostTraces["box"]) == 0 {
-		t.Fatalf("initial state: traces=%d activity=%d hostTraces=%d", len(hs.m.traces), len(hs.m.activity), len(hs.m.hostTraces["box"]))
+	if len(hs.m.traces["box"]) != 20 || len(hs.m.activity["box"]) != 20 || len(hs.m.hostTraces["box"]) == 0 {
+		t.Fatalf("initial state: traces=%d activity=%d hostTraces=%d", len(hs.m.traces["box"]), len(hs.m.activity["box"]), len(hs.m.hostTraces["box"]))
 	}
 
 	// Rendering hostTrace must NOT insert aggregate keys into m.traces.
-	beforeTraces := len(hs.m.traces)
+	beforeTraces := len(hs.m.traces["box"])
 	_ = hs.m.hostTrace(h)
-	if len(hs.m.traces) != beforeTraces {
-		t.Fatalf("hostTrace mutated m.traces: %d -> %d", beforeTraces, len(hs.m.traces))
+	if len(hs.m.traces["box"]) != beforeTraces {
+		t.Fatalf("hostTrace mutated m.traces[box]: %d -> %d", beforeTraces, len(hs.m.traces["box"]))
 	}
-	if _, leaked := hs.m.traces[sessKey{"box", ""}]; leaked {
-		t.Fatal("hostTrace inserted aggregate key into m.traces")
+	if _, leaked := hs.m.traces["box"][""]; leaked {
+		t.Fatal("hostTrace inserted aggregate key into m.traces[box]")
 	}
 
-	// Refresh with an empty session list prunes all vanished sessions.
+	// Unrelated host traces survive pruning and removal of "box".
+	hs.m.setSessionTrace("other", "o1", []time.Time{now.Add(-time.Second)})
+	hs.m.setSessionActivity("other", "o1", activity{text: "idle"})
+
+	// Refresh with an empty session list prunes all vanished sessions on "box" only.
 	hs.m.noteActivity(h, nil)
-	if len(hs.m.traces) != 0 || len(hs.m.activity) != 0 || len(hs.m.hostTraces) != 0 {
+	if len(hs.m.traces["box"]) != 0 || len(hs.m.activity["box"]) != 0 || len(hs.m.hostTraces["box"]) != 0 {
 		t.Fatalf("after empty list: traces=%d activity=%d hostTraces=%d, want all 0",
-			len(hs.m.traces), len(hs.m.activity), len(hs.m.hostTraces))
+			len(hs.m.traces["box"]), len(hs.m.activity["box"]), len(hs.m.hostTraces["box"]))
+	}
+	if len(hs.m.traces["other"]) != 1 || len(hs.m.activity["other"]) != 1 {
+		t.Fatalf("empty list on box disturbed unrelated host: traces=%d activity=%d", len(hs.m.traces["other"]), len(hs.m.activity["other"]))
 	}
 	if hs.m.tracing() {
-		t.Fatal("m.tracing() remained true after all sessions disappeared")
+		t.Fatal("m.tracing() remained true after all sessions on box disappeared")
 	}
 
-	// Re-populate and remove the host: removeHost must purge all host state.
+	// Re-populate and remove the host: removeHost must purge all state for "box" only.
 	hs.m.noteActivity(h, sessions[:5])
 	hs.m.onActivity(activityMsg{key: sessKey{"box", sessions[0].ID}, text: "running"})
 	hs.m.removeHost("box")
-	if len(hs.m.traces) != 0 || len(hs.m.activity) != 0 || len(hs.m.hostTraces) != 0 {
+	if len(hs.m.traces["box"]) != 0 || len(hs.m.activity["box"]) != 0 || len(hs.m.hostTraces["box"]) != 0 {
 		t.Fatalf("after removeHost: traces=%d activity=%d hostTraces=%d, want all 0",
-			len(hs.m.traces), len(hs.m.activity), len(hs.m.hostTraces))
+			len(hs.m.traces["box"]), len(hs.m.activity["box"]), len(hs.m.hostTraces["box"]))
+	}
+	if len(hs.m.traces["other"]) != 1 || len(hs.m.activity["other"]) != 1 {
+		t.Fatalf("removeHost(box) disturbed unrelated host: traces=%d activity=%d", len(hs.m.traces["other"]), len(hs.m.activity["other"]))
 	}
 }
 

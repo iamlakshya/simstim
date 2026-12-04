@@ -303,7 +303,7 @@ func TestTracingIsScopedAndO1(t *testing.T) {
 	cur := now
 	m := &Model{
 		now:    func() time.Time { return cur },
-		traces: map[sessKey][]time.Time{},
+		traces: map[string]map[string][]time.Time{},
 		screen: scrSessions,
 		cur:    "quiet",
 	}
@@ -374,13 +374,13 @@ func TestActivityLine(t *testing.T) {
 }
 
 func TestTraceRisesAndFalls(t *testing.T) {
-	m := &Model{now: func() time.Time { return now }, traces: map[sessKey][]time.Time{}}
+	m := &Model{now: func() time.Time { return now }, traces: map[string]map[string][]time.Time{}}
 	k := sessKey{"h", "s"}
 	flat := ansi.Strip(m.trace(k, sPlain))
 	if flat != strings.Repeat("⣀", traceCells) {
 		t.Fatalf("a quiet session's trace is %q", flat)
 	}
-	m.traces[k] = []time.Time{now.Add(-time.Second), now}
+	m.setSessionTrace(k.host, k.id, []time.Time{now.Add(-time.Second), now})
 	busy := ansi.Strip(m.trace(k, sPlain))
 	if busy == flat || []rune(busy)[traceCells-1] == '⣀' {
 		t.Fatalf("output just now does not raise the end of the trace: %q", busy)

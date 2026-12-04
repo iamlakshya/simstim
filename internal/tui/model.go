@@ -114,11 +114,11 @@ type Model struct {
 	// it, so the logo stays still while nothing else moves.
 	logoClock time.Duration
 
-	traces      map[sessKey][]time.Time         // moments of output, for each row's trace
-	traceIdx    traceIndex                      // latest trace timestamps per host and overall (signal.go)
-	hostTraces  map[string][]time.Time          // merged per-host traces, updated on session lists
-	hostCounts  map[*hostConn]hostSessionCounts // cached per-host needs-input/animating counts
-	activity    map[sessKey]activity            // what each session is doing, from its screen
+	traces      map[string]map[string][]time.Time // per-host moments of output, for each row's trace
+	traceIdx    traceIndex                        // latest trace timestamps per host and overall (signal.go)
+	hostTraces  map[string][]time.Time            // merged per-host traces, updated on session lists
+	hostCounts  map[*hostConn]hostSessionCounts   // cached per-host needs-input/animating counts
+	activity    map[string]map[string]activity    // per-host activity lines, from each session's screen
 	activityAt  time.Time                       // when an activity line last changed
 	rowCache    rowsCache                       // cached ordered sessions list and row badges
 	searchCache searchCache                     // cached cross-host search results and row badges
@@ -175,9 +175,9 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 		attach:        &client.AttachState{},
 		lastAgent:     map[string]string{},
 		unpinnedNoted: map[string]bool{},
-		traces:        map[sessKey][]time.Time{},
+		traces:        map[string]map[string][]time.Time{},
 		hostTraces:    map[string][]time.Time{},
-		activity:      map[sessKey]activity{},
+		activity:      map[string]map[string]activity{},
 		conns:         newConnSet(),
 		exec:          tea.Exec,
 		after: func(d time.Duration, msg tea.Msg) tea.Cmd {

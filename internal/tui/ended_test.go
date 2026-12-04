@@ -41,7 +41,7 @@ func endedLab(t *testing.T, w, h int) *harness {
 	hs.m.motion = false
 	hs.key("down", "down", "enter", "down")
 	// What the agent's screen said last, before it ended.
-	hs.m.activity[sessKey{"gcp-dev", "g3"}] = activity{text: "⎿ Tip: Use /btw to ask a quick side question"}
+	hs.m.setSessionActivity("gcp-dev", "g3", activity{text: "⎿ Tip: Use /btw to ask a quick side question"})
 	return hs
 }
 

@@ -30,7 +30,7 @@ func TestSessionDetailShowsForkedFrom(t *testing.T) {
 		Wall:       &api.WallInfo{Level: api.LevelProcess, Driver: "process"},
 	}
 	m := &Model{
-		activity: map[sessKey]activity{},
+		activity: map[string]map[string]activity{},
 	}
 	line := m.sessionDetail(h, s, 120, false)
 	if !strings.Contains(line, "forked from auth-fix") {

@@ -378,7 +378,7 @@ func (m *Model) removeHost(name string) tea.Cmd {
 		m.hosts = append(m.hosts[:i], m.hosts[i+1:]...)
 		m.syncHostIndex()
 		h.gen++
-		m.pruneHostState(name)
+		m.pruneHostState(h)
 		if m.defaultHost == name {
 			m.defaultHost = ""
 		}

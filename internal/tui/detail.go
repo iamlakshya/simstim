@@ -189,7 +189,7 @@ func (m *Model) sessionNow(h *hostConn, s client.Session) (string, []hint) {
 		glyph, label := m.look(s)
 		return glyph.st.Render(glyph.s) + " " + label.st.Render(endWhy(s)), m.endedSteps(h, s)
 	}
-	switch a := m.activity[sessKey{h.name(), s.ID}]; {
+	switch a := m.sessionActivity(h.name(), s.ID); {
 	case s.DecoyUsed:
 		msg := "decoy used"
 		if s.DecoyDetail != "" {

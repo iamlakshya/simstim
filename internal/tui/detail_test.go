@@ -21,7 +21,7 @@ func TestRunningSessionNotesAStoppedProcess(t *testing.T) {
 		hs.m.motion = false
 		hs.key("enter", "down")
 		// A question that a screen rule found: the session has no reason.
-		hs.m.activity[sessKey{"atlas-dev", "s3"}] = activity{text: "Allow command?"}
+		hs.m.setSessionActivity("atlas-dev", "s3", activity{text: "Allow command?"})
 		out := plainScreen(hs.m)
 		line := strings.Split(out, "\n")[hs.m.geo.detailY]
 		if !strings.Contains(out, "working  ") || !strings.Contains(out, "enter attach") || !strings.Contains(line, "▸ Allow command?") {
