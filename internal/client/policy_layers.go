@@ -382,6 +382,31 @@ func applySetClassifier(layer *api.Layer, key, val string) error {
 		cl.MaxScope = val
 	case "classifier.timeout":
 		cl.Timeout = val
+	case "classifier.rate":
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return &UserError{
+				Msg:  fmt.Sprintf("--set classifier.rate=%q: must be a whole number from 0 to %d", val, api.MaxClassifierRate),
+				Hint: api.ClassifierRateHint,
+				Code: "bad_value",
+				Kind: KindUsage,
+			}
+		}
+		if _, err := api.ParseClassifierRate(n); err != nil {
+			return &UserError{
+				Msg:  fmt.Sprintf("--set classifier.rate=%q: %s", val, api.ClassifierRateMessage(n)),
+				Hint: api.ClassifierRateHint,
+				Code: "bad_value",
+				Kind: KindUsage,
+			}
+		}
+		cl.Rate = &n
+	case "classifier.rdap":
+		bp, err := parseSetBool(key, val)
+		if err != nil {
+			return err
+		}
+		cl.RDAP = bp
 	case "classifier.popularity":
 		cl.Popularity = val
 	default:

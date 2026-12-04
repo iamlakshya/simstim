@@ -60,17 +60,17 @@ func withPackageSettingsContext(ctx context.Context, a NewArgs) (NewArgs, error)
 	if a.Image == "" && s.Sandbox.Image != "" && walled && a.Wall != "plain" {
 		a.Image = s.Sandbox.Image
 	}
-	if !a.Sudo && s.Sandbox.Sudo && walled {
+	if !a.Sudo && s.Sandbox.Sudo != nil && *s.Sandbox.Sudo && walled {
 		a.Sudo = true
 	}
-	if !a.Docker && s.Sandbox.Docker && walled {
+	if !a.Docker && s.Sandbox.Docker != nil && *s.Sandbox.Docker && walled {
 		a.Docker = true
 	}
 	if a.MinReleaseAge == "" {
 		a.MinReleaseAge = s.Network.MinReleaseAge
 	}
-	if a.ModelBudget == 0 {
-		a.ModelBudget = s.Network.ModelBudget
+	if a.ModelBudget == 0 && s.Network.ModelBudget != nil {
+		a.ModelBudget = *s.Network.ModelBudget
 	}
 	if a.UploadBudget == "" {
 		a.UploadBudget = s.Network.UploadBudget

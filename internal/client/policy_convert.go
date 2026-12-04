@@ -53,7 +53,7 @@ type networkLayerInput struct {
 	AskOpen       string
 	UploadBudget  string
 	MinReleaseAge string
-	ModelBudget   int64
+	ModelBudget   *int64
 	ModelTools    map[string][]string
 }
 
@@ -110,10 +110,7 @@ func buildLayerNetwork(in networkLayerInput) *api.LayerNetwork {
 		AskOpen:       in.AskOpen,
 		UploadBudget:  in.UploadBudget,
 		MinReleaseAge: in.MinReleaseAge,
-	}
-	if in.ModelBudget > 0 {
-		v := in.ModelBudget
-		out.ModelBudget = &v
+		ModelBudget:   cloneInt64Ptr(in.ModelBudget),
 	}
 	if len(in.ModelTools) > 0 {
 		out.ModelTools = make(map[string][]string, len(in.ModelTools))
@@ -122,13 +119,6 @@ func buildLayerNetwork(in networkLayerInput) *api.LayerNetwork {
 		}
 	}
 	return out
-}
-
-func trueBoolPtr(v bool) *bool {
-	if !v {
-		return nil
-	}
-	return boolPtr(true)
 }
 
 func hostSandboxToAPI(sb *HostSandbox) *api.LayerSandbox {
@@ -190,9 +180,9 @@ func policySandboxToAPI(sb *PolicySandbox) *api.LayerSandbox {
 		PullMax:         sb.PullMax,
 		CPMax:           sb.CPMax,
 		CPUs:            sb.CPUs,
-		Docker:          trueBoolPtr(sb.Docker),
-		Sudo:            trueBoolPtr(sb.Sudo),
-		Push:            trueBoolPtr(sb.Push),
+		Docker:          sb.Docker,
+		Sudo:            sb.Sudo,
+		Push:            sb.Push,
 		PackageManagers: sb.PackageManagers,
 		Shell:           sb.Shell,
 		Memory:          sb.Memory,
@@ -229,9 +219,9 @@ func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
 		PullMax:         sb.PullMax,
 		CPMax:           sb.CPMax,
 		CPUs:            sb.CPUs,
-		Docker:          trueBoolPtr(sb.Docker),
-		Sudo:            trueBoolPtr(sb.Sudo),
-		Push:            trueBoolPtr(sb.Push),
+		Docker:          sb.Docker,
+		Sudo:            sb.Sudo,
+		Push:            sb.Push,
 		PackageManagers: sb.PackageManagers,
 		Shell:           sb.Shell,
 		Memory:          sb.Memory,

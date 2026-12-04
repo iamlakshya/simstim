@@ -205,12 +205,12 @@ type Settings struct {
 		System string `toml:"system"`
 		// Sudo lets the user `agent` run sudo without a password inside a
 		// microvm sandbox. Refused on process and gvisor walls with sudo_wall.
-		Sudo bool `toml:"sudo"`
+		Sudo *bool `toml:"sudo"`
 		// Docker starts the image's dockerd on first use inside a microvm
 		// sandbox and adds `agent` to the docker group. `new --docker` turns
 		// it on for one session. Refused on process and gvisor walls with
 		// docker_wall.
-		Docker bool `toml:"docker"`
+		Docker *bool `toml:"docker"`
 		// Shell names the shell started by `shell` inside a sandbox, such as
 		// "/bin/bash" or "zsh". Leave empty to use the sandbox's login shell.
 		Shell string `toml:"shell"`
@@ -240,7 +240,7 @@ type Settings struct {
 		// the sandbox. A narrower layer drops an inherited key with "!NAME".
 		SSHKeys []string `toml:"ssh_keys"`
 		// Push allows walled sessions to push to their own branches on origin.
-		Push bool `toml:"push"`
+		Push *bool `toml:"push"`
 		// Mounts lists extra host folders mounted into sandboxes (additive
 		// across layers; prefix "!" to drop an inherited mount).
 		Mounts []string `toml:"mounts"`
@@ -295,7 +295,7 @@ type Settings struct {
 		MinReleaseAge string `toml:"min_release_age"`
 		// ModelBudget caps the total model tokens a walled session may use
 		// across gateway requests. 0 turns the cap off.
-		ModelBudget int64 `toml:"model_budget"`
+		ModelBudget *int64 `toml:"model_budget"`
 		// UploadBudget caps bytes uploaded per host per hour from a walled
 		// session to non-model hosts, such as "16M". "0" turns the cap off.
 		UploadBudget string `toml:"upload_budget"`
@@ -402,6 +402,9 @@ func DefaultSettings() Settings {
 	s.Sandbox.CopyMax = "64M"
 	s.Sandbox.SeedMax = "512M"
 	s.Sandbox.System = api.DefaultSandboxSystem
+	s.Sandbox.Sudo = boolPtr(false)
+	s.Sandbox.Docker = boolPtr(false)
+	s.Sandbox.Push = boolPtr(false)
 	s.Sandbox.PullMax = api.DefaultPullMax
 	s.Sandbox.CPMax = api.DefaultCPMax
 	s.Sandbox.MirrorPrivate = api.MirrorPrivateSkip

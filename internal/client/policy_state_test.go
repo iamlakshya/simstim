@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
 )
 
 func TestConcurrentPolicyPendingMutationsPreserveAllUpdates(t *testing.T) {
@@ -247,13 +248,13 @@ func TestPolicyConvertClonesPointersIndependently(t *testing.T) {
 	var s Settings
 	s.Sandbox.KeepCaches = &keepCaches
 	s.Network.LAN = &lan
-	s.Network.ModelBudget = budget
+	s.Network.ModelBudget = &budget
 	sbAPI := settingsSandboxToAPI(s)
 	nwAPI := settingsNetworkToAPI(s)
 	*sbAPI.KeepCaches = false
 	*nwAPI.LAN = true
 	*nwAPI.ModelBudget = 999
-	if !*s.Sandbox.KeepCaches || *s.Network.LAN || s.Network.ModelBudget != 500 {
+	if !*s.Sandbox.KeepCaches || *s.Network.LAN || *s.Network.ModelBudget != 500 {
 		t.Fatal("mutating converted Settings layer pointers mutated source Settings")
 	}
 
@@ -303,5 +304,136 @@ func TestScanBridgeJSONStreamSurfacesMalformedJSON(t *testing.T) {
 	}
 	if len(seen) != 1 {
 		t.Fatalf("seen = %d, want 1 valid entry before malformed line", len(seen))
+	}
+}
+
+func TestPolicyConvertPreservesExplicitFalseAndZeroOverrides(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	if err := os.MkdirAll(st.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `
+[sandbox]
+sudo = true
+docker = true
+push = true
+
+[network]
+model_budget = 500
+
+[profiles.strict.sandbox]
+sudo = false
+docker = false
+push = false
+
+[profiles.strict.network]
+model_budget = 0
+`
+	if err := os.WriteFile(st.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := st.LoadSettingsRawStrict()
+	if err != nil {
+		t.Fatalf("LoadSettingsRawStrict: %v", err)
+	}
+	layers, _, _, err := BuildConfigLayers(s, nil, "", "strict", nil)
+	if err != nil {
+		t.Fatalf("BuildConfigLayers: %v", err)
+	}
+	pol, err := grant.Merge(layers, grant.MergeOptions{})
+	if err != nil {
+		t.Fatalf("grant.Merge: %v", err)
+	}
+	if pol.Sandbox.Sudo == nil || *pol.Sandbox.Sudo {
+		t.Errorf("merged Sudo = %v, want false", pol.Sandbox.Sudo)
+	}
+	if pol.Sandbox.Docker == nil || *pol.Sandbox.Docker {
+		t.Errorf("merged Docker = %v, want false", pol.Sandbox.Docker)
+	}
+	if pol.Sandbox.Push == nil || *pol.Sandbox.Push {
+		t.Errorf("merged Push = %v, want false", pol.Sandbox.Push)
+	}
+	if pol.Network.ModelBudget == nil || *pol.Network.ModelBudget != 0 {
+		t.Errorf("merged ModelBudget = %v, want 0", pol.Network.ModelBudget)
+	}
+}
+
+func TestApplySetOverrideSupportsClassifierRateAndRDAP(t *testing.T) {
+	var layer api.Layer
+	if err := ApplySetOverride(&layer, "classifier.rate=0"); err != nil {
+		t.Fatalf("classifier.rate=0: %v", err)
+	}
+	if layer.Classifier == nil || layer.Classifier.Rate == nil || *layer.Classifier.Rate != 0 {
+		t.Fatalf("classifier.rate=0 -> %+v", layer.Classifier)
+	}
+	if err := ApplySetOverride(&layer, "classifier.rate=25"); err != nil {
+		t.Fatalf("classifier.rate=25: %v", err)
+	}
+	if *layer.Classifier.Rate != 25 {
+		t.Fatalf("classifier.rate=25 -> %d", *layer.Classifier.Rate)
+	}
+	if err := ApplySetOverride(&layer, "classifier.rdap=true"); err != nil {
+		t.Fatalf("classifier.rdap=true: %v", err)
+	}
+	if layer.Classifier.RDAP == nil || !*layer.Classifier.RDAP {
+		t.Fatalf("classifier.rdap=true -> %+v", layer.Classifier.RDAP)
+	}
+	for _, bad := range []string{"classifier.rate=-1", "classifier.rate=abc", "classifier.rate=999999", "classifier.rdap=maybe"} {
+		var ue *UserError
+		if err := ApplySetOverride(&layer, bad); !errors.As(err, &ue) || ue.Kind != KindUsage {
+			t.Errorf("ApplySetOverride(%q) = %v, want KindUsage UserError", bad, err)
+		}
+	}
+}
+
+func TestDiffSessionLayersReportsAllLiveNetworkAndClassifierFields(t *testing.T) {
+	oldRate, newRate := 10, 30
+	oldBudget, newBudget := int64(500), int64(0)
+	liveLayers := []api.Layer{{
+		Kind: api.LayerAll,
+		Network: &api.LayerNetwork{
+			Hold:        "20s",
+			AskOpen:     "5m",
+			ModelBudget: &oldBudget,
+			ModelTools:  map[string][]string{"api.anthropic.com": {"web_fetch"}},
+		},
+		Classifier: &api.LayerClassifier{
+			Judge: "none",
+			Rate:  &oldRate,
+			RDAP:  boolPtr(false),
+		},
+	}}
+	localLayers := []api.Layer{{
+		Kind: api.LayerAll,
+		Network: &api.LayerNetwork{
+			Hold:        "45s",
+			AskOpen:     "10m",
+			ModelBudget: &newBudget,
+			ModelTools:  map[string][]string{"api.anthropic.com": {"web_search"}},
+		},
+		Classifier: &api.LayerClassifier{
+			Judge: "model",
+			Rate:  &newRate,
+			RDAP:  boolPtr(true),
+		},
+	}}
+	diff := DiffSessionLayers("box", Session{ID: "abcd2345", Name: "dev"}, localLayers, liveLayers)
+	if diff.MergeError != "" {
+		t.Fatalf("unexpected MergeError: %s", diff.MergeError)
+	}
+	joined := strings.Join(diff.LiveChanges, "\n")
+	for _, want := range []string{
+		"network.hold: 20s -> 45s",
+		"network.ask_open: 5m -> 10m",
+		"network.model_budget: 500 -> 0",
+		"+network.model_tools api.anthropic.com:web_search",
+		"-network.model_tools api.anthropic.com:web_fetch",
+		"classifier.judge: none -> model",
+		"classifier.rate: 10 -> 30",
+		"classifier.rdap: false -> true",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("LiveChanges missing %q; got:\n%s", want, joined)
+		}
 	}
 }

@@ -16,7 +16,7 @@ type networkPolicyFields struct {
 	Hold          string
 	AskOpen       string
 	MinReleaseAge string
-	ModelBudget   int64
+	ModelBudget   *int64
 	UploadBudget  string
 	Allow         []string
 	Deny          []string
@@ -101,7 +101,11 @@ func validateNetworkPolicyFields(abbrev string, nw networkPolicyFields, posFor f
 	out = append(out, validateNetworkUnknownValue(abbrev, nw.Unknown, posFor("unknown"))...)
 	out = append(out, validateNetworkHoldValue(abbrev, nw.Hold, posFor("hold"))...)
 	out = append(out, validateNetworkAskOpenValue(abbrev, nw.AskOpen, posFor("ask_open"))...)
-	out = append(out, validateNetworkBudgetsAndAge(abbrev, nw.MinReleaseAge, nw.ModelBudget, nw.UploadBudget, func(key string) client.ConfigPos {
+	var mb int64
+	if nw.ModelBudget != nil {
+		mb = *nw.ModelBudget
+	}
+	out = append(out, validateNetworkBudgetsAndAge(abbrev, nw.MinReleaseAge, mb, nw.UploadBudget, func(key string) client.ConfigPos {
 		return posFor(key)
 	})...)
 	out = append(out, validateNetworkList(abbrev, nw.Allow, false, posFor("allow"))...)

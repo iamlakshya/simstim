@@ -152,6 +152,7 @@ func clonePolicyNetwork(nw *PolicyNetwork) *PolicyNetwork {
 	cp.Deny = slices.Clone(nw.Deny)
 	cp.Push = slices.Clone(nw.Push)
 	cp.LAN = cloneBoolPtr(nw.LAN)
+	cp.ModelBudget = cloneInt64Ptr(nw.ModelBudget)
 	if len(nw.ModelTools) > 0 {
 		cp.ModelTools = make(map[string][]string, len(nw.ModelTools))
 		for k, v := range nw.ModelTools {

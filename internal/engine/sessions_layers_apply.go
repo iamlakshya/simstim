@@ -54,7 +54,7 @@ func applyMergedPolicyNetwork(a *client.NewArgs, nw api.LayerNetwork) {
 		v := *nw.LAN
 		a.NetworkLAN = &v
 	}
-	if nw.ModelBudget != nil && *nw.ModelBudget > 0 {
+	if nw.ModelBudget != nil {
 		a.ModelBudget = *nw.ModelBudget
 	}
 	if len(nw.Push) > 0 {

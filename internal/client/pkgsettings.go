@@ -182,8 +182,10 @@ func ValidatePackageSettings(s Settings) error {
 	if _, _, err := CheckMinReleaseAge(s.Network.MinReleaseAge); err != nil {
 		return err
 	}
-	if err := CheckModelBudget(s.Network.ModelBudget); err != nil {
-		return err
+	if s.Network.ModelBudget != nil {
+		if err := CheckModelBudget(*s.Network.ModelBudget); err != nil {
+			return err
+		}
 	}
 	if _, _, err := CheckUploadBudget(s.Network.UploadBudget); err != nil {
 		return err

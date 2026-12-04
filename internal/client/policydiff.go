@@ -3,7 +3,6 @@ package client
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -96,25 +95,18 @@ func changedConfigLayerLabels(localLayers, liveLayers []api.Layer) []string {
 }
 
 func diffLivePolicyFields(oldPol, newPol *api.Policy) []string {
-	var out []string
-	if oldPol.Sandbox.Preset != newPol.Sandbox.Preset {
-		out = append(out, fmt.Sprintf("sandbox.preset: %s -> %s", oldPol.Sandbox.Preset, newPol.Sandbox.Preset))
+	changes := grant.DiffLivePolicyChanges(oldPol, newPol)
+	if len(changes) == 0 {
+		return nil
 	}
-	if oldPol.Network.Unknown != newPol.Network.Unknown {
-		out = append(out, fmt.Sprintf("network.unknown: %s -> %s", oldPol.Network.Unknown, newPol.Network.Unknown))
+	out := make([]string, 0, len(changes))
+	for _, ch := range changes {
+		if ch.Action != "" {
+			out = append(out, ch.Action+ch.Field+" "+ch.Item)
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s: %s -> %s", ch.Field, ch.OldValue, ch.NewValue))
 	}
-	if boolPtrStr(oldPol.Network.LAN) != boolPtrStr(newPol.Network.LAN) {
-		out = append(out, fmt.Sprintf("network.lan: %s -> %s", boolPtrStr(oldPol.Network.LAN), boolPtrStr(newPol.Network.LAN)))
-	}
-	if oldPol.Network.UploadBudget != newPol.Network.UploadBudget {
-		out = append(out, fmt.Sprintf("network.upload_budget: %s -> %s", oldPol.Network.UploadBudget, newPol.Network.UploadBudget))
-	}
-	if oldPol.Network.MinReleaseAge != newPol.Network.MinReleaseAge {
-		out = append(out, fmt.Sprintf("network.min_release_age: %s -> %s", oldPol.Network.MinReleaseAge, newPol.Network.MinReleaseAge))
-	}
-	out = append(out, diffStringSet("network.allow", oldPol.Network.Allow, newPol.Network.Allow)...)
-	out = append(out, diffStringSet("network.deny", oldPol.Network.Deny, newPol.Network.Deny)...)
-	out = append(out, diffStringSet("network.push", oldPol.Network.Push, newPol.Network.Push)...)
 	return out
 }
 
@@ -134,31 +126,6 @@ func diffNextStartPolicyFields(oldPol, newPol *api.Policy, runningWall string) [
 			out = append(out, fmt.Sprintf("%s: %s -> %s (at the next start)", ch.Field, ch.OldValue, ch.NewValue))
 		default:
 			out = append(out, fmt.Sprintf("%s: %s (at the next start)", ch.Field, ch.NewValue))
-		}
-	}
-	return out
-}
-
-func boolPtrStr(b *bool) string {
-	if b == nil {
-		return "default"
-	}
-	if *b {
-		return "true"
-	}
-	return "false"
-}
-
-func diffStringSet(label string, oldList, newList []string) []string {
-	var out []string
-	for _, x := range newList {
-		if !slices.Contains(oldList, x) {
-			out = append(out, "+"+label+" "+x)
-		}
-	}
-	for _, x := range oldList {
-		if !slices.Contains(newList, x) {
-			out = append(out, "-"+label+" "+x)
 		}
 	}
 	return out

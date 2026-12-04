@@ -87,8 +87,9 @@ type HostSandbox struct {
 	Host any `toml:"host,omitempty"`
 }
 
-func boolPtr(v bool) *bool { return &v }
-func intPtr(v int) *int    { return &v }
+func boolPtr(v bool) *bool    { return &v }
+func intPtr(v int) *int       { return &v }
+func int64Ptr(v int64) *int64 { return &v }
 
 // PolicyLayer holds per-profile or per-repository sandbox, network and
 // classifier overrides in config.toml ([profiles.<name>] and [repos."<name>"]).
@@ -123,9 +124,9 @@ type PolicySandbox struct {
 	SeedMax         string            `toml:"seed_max,omitempty"`
 	Image           string            `toml:"image,omitempty"`
 	System          string            `toml:"system,omitempty"`
-	Sudo            bool              `toml:"sudo,omitempty"`
-	Docker          bool              `toml:"docker,omitempty"`
-	Push            bool              `toml:"push,omitempty"`
+	Sudo            *bool             `toml:"sudo,omitempty"`
+	Docker          *bool             `toml:"docker,omitempty"`
+	Push            *bool             `toml:"push,omitempty"`
 	Shell           string            `toml:"shell,omitempty"`
 	Keep            []string          `toml:"keep,omitempty"`
 	PullMax         string            `toml:"pull_max,omitempty"`
@@ -157,7 +158,7 @@ type PolicyNetwork struct {
 	// MinReleaseAge sets the minimum package release age ("0d" to "365d").
 	MinReleaseAge string `toml:"min_release_age,omitempty"`
 	// ModelBudget caps total model tokens for sessions in this layer.
-	ModelBudget int64 `toml:"model_budget,omitempty"`
+	ModelBudget *int64 `toml:"model_budget,omitempty"`
 	// UploadBudget caps bytes uploaded per host per hour ("0" disables).
 	UploadBudget string `toml:"upload_budget,omitempty"`
 	// ModelTools grants extra server-side tools per model provider host.

@@ -120,6 +120,10 @@ func mapHostNetwork(n *client.PolicyNetwork) *schema.HostNetwork {
 	if n == nil {
 		return nil
 	}
+	var modelBudget int64
+	if n.ModelBudget != nil {
+		modelBudget = *n.ModelBudget
+	}
 	return &schema.HostNetwork{
 		Allow:         slices.Clone(n.Allow),
 		AskOpen:       n.AskOpen,
@@ -127,7 +131,7 @@ func mapHostNetwork(n *client.PolicyNetwork) *schema.HostNetwork {
 		Hold:          n.Hold,
 		LAN:           cloneBoolPtr(n.LAN),
 		MinReleaseAge: n.MinReleaseAge,
-		ModelBudget:   n.ModelBudget,
+		ModelBudget:   modelBudget,
 		ModelTools:    cloneStringSliceMap(n.ModelTools),
 		Push:          slices.Clone(n.Push),
 		Unknown:       n.Unknown,

@@ -16,8 +16,8 @@ func TestPackageSettingsDefaultsAndValidation(t *testing.T) {
 	if d.Network.MinReleaseAge != "7d" {
 		t.Errorf("default network.min_release_age = %q, want 7d", d.Network.MinReleaseAge)
 	}
-	if d.Network.ModelBudget != 0 {
-		t.Errorf("default network.model_budget = %d, want 0", d.Network.ModelBudget)
+	if d.Network.ModelBudget != nil {
+		t.Errorf("default network.model_budget = %v, want nil", *d.Network.ModelBudget)
 	}
 	if d.Network.UploadBudget != "16M" {
 		t.Errorf("default network.upload_budget = %q, want 16M", d.Network.UploadBudget)
@@ -79,8 +79,8 @@ upload_budget = "8M"
 
 	s := LoadSettings()
 	if s.Sandbox.PackageManagers != "strict" || s.Network.MinReleaseAge != "14d" ||
-		s.Network.ModelBudget != 250000 || s.Network.UploadBudget != "8M" {
-		t.Fatalf("loaded = (%q, %q, %d, %q), want (strict, 14d, 250000, 8M)",
+		s.Network.ModelBudget == nil || *s.Network.ModelBudget != 250000 || s.Network.UploadBudget != "8M" {
+		t.Fatalf("loaded = (%q, %q, %v, %q), want (strict, 14d, 250000, 8M)",
 			s.Sandbox.PackageManagers, s.Network.MinReleaseAge, s.Network.ModelBudget, s.Network.UploadBudget)
 	}
 	if s.Sandbox.Env["GOPROXY"] != "https://corp.example/go" {
