@@ -47,4 +47,19 @@ func TestFileSHA256(t *testing.T) {
 	if sum != wantHex || size != int64(len(data)) {
 		t.Fatalf("FileSHA256 = (%q, %d), want (%q, %d)", sum, size, wantHex, len(data))
 	}
+
+	// Reject directories as non-regular files.
+	if _, _, err := FileSHA256(t.TempDir()); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("FileSHA256(dir) = %v, want non-regular error", err)
+	}
+
+	// Empty regular files hash to the empty SHA-256 with size 0.
+	emptyPath := filepath.Join(t.TempDir(), "empty.bin")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptySum, emptySize, err := FileSHA256(emptyPath)
+	if err != nil || emptySize != 0 || emptySum != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+		t.Fatalf("FileSHA256(empty) = (%q, %d, %v), want empty SHA-256", emptySum, emptySize, err)
+	}
 }

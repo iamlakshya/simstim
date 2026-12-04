@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,10 +51,7 @@ type TarMemberSpec struct {
 // compressed tar archive at archivePath ("tar.zst", "tar.gz", or "tar.bz2")
 // into dstPath (mode 0600), checking its exact byte size and SHA-256 digest.
 func ExtractVerifiedTarMember(ctx context.Context, archivePath, format, member, dstPath string, wantSize int64, wantSHA string) error {
-	maxExpanded := int64(defaultMaxArchiveExpandedBytes)
-	if wantSize > 0 && wantSize > maxExpanded-archiveExtraHeadroomBytes {
-		maxExpanded = wantSize + archiveExtraHeadroomBytes
-	}
+	maxExpanded := expandedLimitWithHeadroom(defaultMaxArchiveExpandedBytes, max(0, wantSize))
 	return extractVerifiedTarMemberBounded(ctx, archivePath, format, member, dstPath, wantSize, wantSHA, defaultMaxArchiveEntries, maxExpanded)
 }
 
@@ -82,19 +80,32 @@ func extractVerifiedTarMemberBounded(
 // aggregate entry-count and expanded-byte limits across both extracted and
 // skipped entries.
 func ExtractVerifiedTarMembers(ctx context.Context, archivePath, format string, members []TarMemberSpec) error {
-	maxExpanded := int64(defaultMaxArchiveExpandedBytes)
 	var sumSize int64
 	for _, m := range members {
-		if m.ExactSize > 0 {
-			sumSize += m.ExactSize
-		} else if m.MaxSize > 0 {
-			sumSize += m.MaxSize
+		size := m.ExactSize
+		if size < 0 {
+			size = m.MaxSize
+		}
+		if size > 0 {
+			if sumSize > math.MaxInt64-size {
+				sumSize = math.MaxInt64
+			} else {
+				sumSize += size
+			}
 		}
 	}
-	if sumSize > maxExpanded-archiveExtraHeadroomBytes {
-		maxExpanded = sumSize + archiveExtraHeadroomBytes
-	}
+	maxExpanded := expandedLimitWithHeadroom(defaultMaxArchiveExpandedBytes, sumSize)
 	return extractVerifiedTarMembersBounded(ctx, archivePath, format, members, defaultMaxArchiveEntries, maxExpanded)
+}
+
+func expandedLimitWithHeadroom(base, sumSize int64) int64 {
+	if sumSize <= base-archiveExtraHeadroomBytes {
+		return base
+	}
+	if sumSize > math.MaxInt64-archiveExtraHeadroomBytes {
+		return math.MaxInt64
+	}
+	return sumSize + archiveExtraHeadroomBytes
 }
 
 type validatedMember struct {
@@ -110,18 +121,25 @@ func prepareTarMembers(members []TarMemberSpec) ([]validatedMember, map[string]*
 		return nil, nil, errors.New("supply: no archive members requested. Try: check the pinned release manifest")
 	}
 	ordered := make([]validatedMember, 0, len(members))
-	byName := make(map[string]*validatedMember, len(members))
+	seenNames := make(map[string]struct{}, len(members))
+	seenDsts := make(map[string]struct{}, len(members))
 	for _, m := range members {
 		clean := cleanArchiveMember(m.Name)
 		if clean == "" || clean == "." {
 			return nil, nil, fmt.Errorf("supply: invalid archive member name %q. Try: check the pinned release manifest", m.Name)
 		}
-		if _, dup := byName[clean]; dup {
+		if _, dup := seenNames[clean]; dup {
 			return nil, nil, fmt.Errorf("supply: duplicate archive member %s requested. Try: check the pinned release manifest", m.Name)
 		}
+		seenNames[clean] = struct{}{}
 		if strings.TrimSpace(m.DstPath) == "" {
 			return nil, nil, fmt.Errorf("supply: empty destination path for %s. Try: check the pinned release manifest", m.Name)
 		}
+		cleanDst := filepath.Clean(m.DstPath)
+		if _, dup := seenDsts[cleanDst]; dup {
+			return nil, nil, fmt.Errorf("supply: duplicate destination path %s requested. Try: check the pinned release manifest", m.DstPath)
+		}
+		seenDsts[cleanDst] = struct{}{}
 		var limit int64
 		if m.ExactSize >= 0 {
 			limit = m.ExactSize
@@ -147,6 +165,7 @@ func prepareTarMembers(members []TarMemberSpec) ([]validatedMember, map[string]*
 			limit:     limit,
 		})
 	}
+	byName := make(map[string]*validatedMember, len(ordered))
 	for i := range ordered {
 		byName[ordered[i].cleanName] = &ordered[i]
 	}
@@ -193,7 +212,7 @@ func extractVerifiedTarMembersBounded(
 			_ = os.Remove(p)
 		}
 	}
-	if err := scanTarMembers(ctx, tr, byName, extracted, &createdPaths, label, len(ordered), maxEntries, maxExpanded); err != nil {
+	if err := scanTarMembers(ctx, tr, byName, extracted, &createdPaths, label, maxEntries, maxExpanded); err != nil {
 		cleanupCreated()
 		return err
 	}
@@ -213,10 +232,10 @@ func scanTarMembers(
 	extracted map[string]bool,
 	createdPaths *[]string,
 	label string,
-	wantCount, maxEntries int,
+	maxEntries int,
 	maxExpanded int64,
 ) error {
-	for entries := 0; len(extracted) < wantCount; {
+	for entries := 0; ; {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("extract %s cancelled: %w", label, err)
 		}
@@ -235,7 +254,6 @@ func scanTarMembers(
 			return err
 		}
 	}
-	return nil
 }
 
 func classifyTarReadErr(ctx context.Context, err error, label string, maxExpanded int64) error {

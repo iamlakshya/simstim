@@ -162,4 +162,57 @@ func TestExtractVerifiedTarMemberCancellationDuringSkipAndCaps(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds 1 entries") || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("entry-count cap err = %v, want entry-limit error with Try:", err)
 	}
+
+	// 4. Duplicate requested members and duplicate destination paths fail before extraction.
+	tmp := t.TempDir()
+	dstA := filepath.Join(tmp, "a")
+	dstB := filepath.Join(tmp, "b")
+	err = ExtractVerifiedTarMembers(context.Background(), smallArc, "tar.gz", []TarMemberSpec{
+		{Name: "target.bin", DstPath: dstA, ExactSize: int64(len(target)), WantSHA: strings.Repeat("0", 64)},
+		{Name: "./target.bin", DstPath: dstB, ExactSize: int64(len(target)), WantSHA: sha256HexBytes(target)},
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate archive member") {
+		t.Fatalf("duplicate requested member err = %v, want duplicate archive member error", err)
+	}
+	if _, statErr := os.Stat(dstB); !os.IsNotExist(statErr) {
+		t.Fatalf("dstB %s should not exist after duplicate member rejection", dstB)
+	}
+	err = ExtractVerifiedTarMembers(context.Background(), smallArc, "tar.gz", []TarMemberSpec{
+		{Name: "ignored.bin", DstPath: dstA, ExactSize: 4096, WantSHA: sha256HexBytes(bytes.Repeat([]byte("X"), 4096))},
+		{Name: "target.bin", DstPath: filepath.Join(tmp, ".", "a"), ExactSize: int64(len(target)), WantSHA: sha256HexBytes(target)},
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate destination path") {
+		t.Fatalf("duplicate destination path err = %v, want duplicate destination path error", err)
+	}
+
+	// 5. Duplicate tar entries inside the archive are rejected regardless of order or single-member extraction.
+	dupArc := writeTestTarGz(t, []struct {
+		name string
+		data []byte
+	}{
+		{name: "a.bin", data: target},
+		{name: "b.bin", data: []byte("other")},
+		{name: "./a.bin", data: target},
+	})
+	dupOutSingle := filepath.Join(tmp, "dup-single")
+	if err := ExtractVerifiedTarMember(context.Background(), dupArc, "tar.gz", "a.bin", dupOutSingle, int64(len(target)), sha256HexBytes(target)); err == nil || !strings.Contains(err.Error(), "duplicate member") {
+		t.Fatalf("single-member duplicate tar entry err = %v, want duplicate member error", err)
+	}
+	if _, statErr := os.Stat(dupOutSingle); !os.IsNotExist(statErr) {
+		t.Fatalf("duplicate tar entry left %s behind", dupOutSingle)
+	}
+	dupOutA := filepath.Join(tmp, "dup-a")
+	dupOutB := filepath.Join(tmp, "dup-b")
+	err = ExtractVerifiedTarMembers(context.Background(), dupArc, "tar.gz", []TarMemberSpec{
+		{Name: "a.bin", DstPath: dupOutA, ExactSize: int64(len(target)), WantSHA: sha256HexBytes(target)},
+		{Name: "b.bin", DstPath: dupOutB, ExactSize: 5, WantSHA: sha256HexBytes([]byte("other"))},
+	})
+	if err == nil || !strings.Contains(err.Error(), "duplicate member") {
+		t.Fatalf("multi-member [A, B, A] duplicate tar entry err = %v, want duplicate member error", err)
+	}
+	for _, p := range []string{dupOutA, dupOutB} {
+		if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+			t.Fatalf("multi-member duplicate rollback left %s behind", p)
+		}
+	}
 }
