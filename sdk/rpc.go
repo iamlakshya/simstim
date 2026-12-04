@@ -188,10 +188,19 @@ func (c *Client) handleCallWriteError(ctx context.Context, idKey, method string,
 	if canceled {
 		return err
 	}
-	if strings.Contains(err.Error(), "Try:") {
+	msg := err.Error()
+	hasPrefix := strings.HasPrefix(msg, "sdk:")
+	hasTry := strings.Contains(msg, "Try:")
+	switch {
+	case hasPrefix && hasTry:
+		return err
+	case hasPrefix:
+		return fmt.Errorf("%w. Try: check whether the api --stdio process is still running", err)
+	case hasTry:
 		return fmt.Errorf("sdk: send %s request: %w", method, err)
+	default:
+		return fmt.Errorf("sdk: send %s request: %w. Try: check whether the api --stdio process is still running", method, err)
 	}
-	return fmt.Errorf("sdk: send %s request: %w. Try: check whether the api --stdio process is still running", method, err)
 }
 
 func (c *Client) finishCallResponse(ctx context.Context, method string, pc *pendingCall, msg rpcMessage, out any) error {

@@ -105,6 +105,54 @@ func TestBoundedLineLimitAndUnexpectedEOF(t *testing.T) {
 				}
 			})
 		}
+
+		// Deterministically exercise the writeJSON -> <-c.closedCh -> handleCallWriteError
+		// path when readLoop fails the transport while a request write is in flight.
+		t.Run("read_failure_during_in_flight_write", func(t *testing.T) {
+			sToCR, sToCW := io.Pipe()
+			defer sToCW.Close()
+
+			gw := &gatedWriter{
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			cl, err := sdk.NewStreamClient(sToCR, gw, sdk.StreamOptions{})
+			if err != nil {
+				t.Fatalf("NewStreamClient: %v", err)
+			}
+			defer func() {
+				close(gw.release)
+				_ = cl.Close()
+			}()
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, derr := cl.Discover(context.Background())
+				errCh <- derr
+			}()
+
+			select {
+			case <-gw.entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("writeLoop did not enter gatedWriter.Write")
+			}
+			_, _ = io.WriteString(sToCW, "{\"id\":1}\n")
+
+			select {
+			case err := <-errCh:
+				if err == nil {
+					t.Fatal("Discover succeeded after malformed envelope during blocked write, want error")
+				}
+				if strings.Count(err.Error(), "sdk:") != 1 {
+					t.Fatalf("Discover err %q has %d sdk: prefixes, want 1", err, strings.Count(err.Error(), "sdk:"))
+				}
+				if strings.Count(err.Error(), "Try:") != 1 {
+					t.Fatalf("Discover err %q has %d Try: hints, want 1", err, strings.Count(err.Error(), "Try:"))
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Discover did not return after readLoop failed transport")
+			}
+		})
 	})
 }
 
@@ -286,6 +334,9 @@ func TestOutboundOversizedRequestRejectedLocally(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "exceeds 256 bytes") {
 		t.Fatalf("oversized SendSession err = %v, want local size limit error", err)
+	}
+	if strings.Count(err.Error(), "sdk:") != 1 || strings.Count(err.Error(), "Try:") != 1 {
+		t.Fatalf("oversized SendSession err %q must have 1 sdk: prefix and 1 Try: hint", err)
 	}
 	if w.len() != 0 {
 		t.Fatalf("oversized request wrote %d bytes to transport, want 0", w.len())
