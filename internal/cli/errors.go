@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -107,6 +108,7 @@ const flightPrintLimit = 8
 // report is an error as printError shows it.
 type report struct {
 	msg, try       string
+	fallbackTry    string
 	code           string
 	kind           client.Kind
 	suggestions    []string
@@ -153,11 +155,9 @@ func describe(err error, cmd *cobra.Command) report {
 		if r.code == "" {
 			r.code = "error"
 		}
+		r.fallbackTry = fallbackHint(r.kind, cmd)
 		if r.try == "" {
-			r.try = debugHint
-			if r.kind != client.KindFailed {
-				r.try = helpOf(cmd)
-			}
+			r.try = r.fallbackTry
 		}
 		return r
 	case errors.As(err, &ue):
@@ -173,19 +173,24 @@ func describe(err error, cmd *cobra.Command) report {
 		if r.code == "" {
 			r.code = "error"
 		}
+		r.fallbackTry = fallbackHint(r.kind, cmd)
 		if r.try == "" {
 			// An older helper, or a host error that came without a hint.
-			r.try = debugHint
-			if r.kind != client.KindFailed {
-				r.try = helpOf(cmd)
-			}
+			r.try = r.fallbackTry
 		}
 		return r
 	case errors.Is(err, client.ErrClosed):
-		return report{msg: "the connection to the host closed", try: "Run the command again.", code: "closed", user: true}
+		return report{msg: "the connection to the host closed", try: "Run the command again.", fallbackTry: "Run the command again.", code: "closed", user: true}
 	default:
-		return report{msg: err.Error(), try: debugHint, code: "internal"}
+		return report{msg: err.Error(), try: debugHint, fallbackTry: debugHint, code: "internal"}
 	}
+}
+
+func fallbackHint(kind client.Kind, cmd *cobra.Command) string {
+	if kind == client.KindFailed {
+		return debugHint
+	}
+	return helpOf(cmd)
 }
 
 // helpOf is the command line that prints the help of cmd, or of its new
@@ -200,10 +205,30 @@ func helpOf(cmd *cobra.Command) string {
 	return cmd.CommandPath() + " --help"
 }
 
+const maxShownRunes = 4000
+
 // shown is text as an error shows it on a terminal: on one line, and
 // without control or hidden characters, wherever the text came from.
 func shown(s string) string {
-	return api.CleanText(oneLineText(s), 4000)
+	return api.CleanText(oneLineText(s), maxShownRunes)
+}
+
+// shownTry cleans a Try: hint for one terminal line without truncating a
+// recovery command mid-quote or mid-argument. If the cleaned text exceeds
+// maxShownRunes, it replaces the hint atomically with a shorter complete
+// fallback.
+func shownTry(s, fallback string) string {
+	cleaned := api.CleanText(oneLineText(s), maxShownRunes+1)
+	if utf8.RuneCountInString(cleaned) <= maxShownRunes {
+		return cleaned
+	}
+	if fallback != "" {
+		fb := api.CleanText(oneLineText(fallback), maxShownRunes+1)
+		if utf8.RuneCountInString(fb) <= maxShownRunes {
+			return fb
+		}
+	}
+	return brand.Name + " --help"
 }
 
 // shownShort bounds descriptive metadata, such as a session or host name,
@@ -268,7 +293,7 @@ func (r report) print(w io.Writer, colour bool) {
 			fmt.Fprintf(w, "  %s\n", shown(diag.FormatRecord(rec, origin)))
 		}
 	}
-	fmt.Fprintf(w, "\n%sTry:%s %s\n", blue, reset, shown(r.try))
+	fmt.Fprintf(w, "\n%sTry:%s %s\n", blue, reset, shownTry(r.try, r.fallbackTry))
 }
 
 // printError prints err with its next step on w, and returns its exit code.

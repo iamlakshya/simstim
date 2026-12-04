@@ -51,10 +51,17 @@ func validateDoctorFormat(format string, asJSON, fix bool, hostName string) erro
 		}
 	}
 	if hostName != "" && format != doctorFormatMarkdown {
-		q := client.ShellQuote(hostName)
+		q := "<host>"
+		if client.ValidHostName(hostName) {
+			q = client.ShellQuote(hostName)
+		}
+		hint := "Run " + brand.Name + " doctor --format markdown --host " + q + ", or " + brand.Name + " host doctor " + q + "."
+		if !whole(hint) {
+			hint = "Run " + brand.Name + " doctor --format markdown --host <host>, or " + brand.Name + " host doctor <host>."
+		}
 		return &client.UserError{
 			Msg:  "--host on doctor is for --format markdown",
-			Hint: brand.Name + " doctor --format markdown --host " + q + ", or " + brand.Name + " host doctor " + q,
+			Hint: hint,
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}

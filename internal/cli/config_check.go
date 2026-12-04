@@ -169,19 +169,25 @@ func configSummary(errs, warns, files int) string {
 }
 
 func configCheckTryHint(findings []configFinding, errFiles []string) string {
-	if len(findings) == 1 && findings[0].Severity != "warning" {
-		switch findings[0].Code {
+	var errs []configFinding
+	for _, f := range findings {
+		if f.Severity != "warning" {
+			errs = append(errs, f)
+		}
+	}
+	if len(errs) == 1 {
+		switch errs[0].Code {
 		case "host_unknown":
-			return fmt.Sprintf("%s host ls, then fix the rule and run %s config check", brand.Name, brand.Name)
+			return fmt.Sprintf("Run %s host ls, then fix the rule and run %s config check.", brand.Name, brand.Name)
 		case "host_rule_layer":
-			return brand.Name + " host default <host>, or move the rule to a profile or a repository section"
+			return fmt.Sprintf("Run %s host default <host>, or move the rule to a profile or a repository section.", brand.Name)
 		}
 	}
 	if len(errFiles) == 1 {
-		if len(findings) == 1 && findings[0].Code == "unknown_key" && len(findings[0].Suggestions) == 1 {
-			return fmt.Sprintf("fix line %d of %s (try %q) and run %s config check", findings[0].Line, errFiles[0], findings[0].Suggestions[0], brand.Name)
+		if len(errs) == 1 && errs[0].Code == "unknown_key" && len(errs[0].Suggestions) == 1 {
+			return fmt.Sprintf("Fix line %d of %s (try %q) and run %s config check.", errs[0].Line, errFiles[0], errs[0].Suggestions[0], brand.Name)
 		}
-		return fmt.Sprintf("fix the errors in %s and run %s config check", errFiles[0], brand.Name)
+		return fmt.Sprintf("Fix the errors in %s and run %s config check.", errFiles[0], brand.Name)
 	}
-	return fmt.Sprintf("fix the errors above and run %s config check", brand.Name)
+	return fmt.Sprintf("Fix the errors above and run %s config check.", brand.Name)
 }

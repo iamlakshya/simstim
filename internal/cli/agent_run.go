@@ -52,7 +52,7 @@ func runAgentKinds() []string {
 
 func runCmd() *cobra.Command {
 	var o agentRunOpts
-	var rest []string
+	var prefix, rest []string
 	var showHelp bool
 
 	cmd := &cobra.Command{
@@ -79,7 +79,7 @@ func runCmd() *cobra.Command {
 		DisableFlagsInUseLine: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			var err error
-			rest, showHelp, err = parseAgentPrefix(cmd, args)
+			prefix, rest, showHelp, err = parseAgentPrefixSplit(cmd, args)
 			if err != nil {
 				return err
 			}
@@ -106,20 +106,9 @@ func runCmd() *cobra.Command {
 			}
 			if strings.HasPrefix(rest[0], "-") && rest[0] != "-" {
 				unparsed(cmd)
-				hint := helpOf(cmd)
-				safe := true
-				for _, w := range rest {
-					if !whole(w) {
-						safe = false
-						break
-					}
-				}
-				if safe {
-					hint = brand.Name + " run claude " + joinWords(rest)
-				}
 				return &client.UserError{
 					Msg:  fmt.Sprintf("run has no flag %s, and the agent's own flags go after its name", client.CleanLine(rest[0])),
-					Hint: hint,
+					Hint: misplacedRunFlagHint(cmd, o, prefix, rest),
 					Code: "unknown_flag",
 					Kind: client.KindUsage,
 				}
@@ -148,21 +137,26 @@ func runCmd() *cobra.Command {
 // "--", or unknown flag stops prefix parsing so agent flags such as -p or
 // --resume pass straight through unchanged.
 func parseAgentPrefix(cmd *cobra.Command, raw []string) (agentArgs []string, showHelp bool, err error) {
+	_, rest, showHelp, err := parseAgentPrefixSplit(cmd, raw)
+	return rest, showHelp, err
+}
+
+func parseAgentPrefixSplit(cmd *cobra.Command, raw []string) (prefix, agentArgs []string, showHelp bool, err error) {
 	cmd.InitDefaultHelpFlag()
 	fs := cmd.Flags()
 	prefix, rest, err := splitAgentPrefixArgs(cmd, fs, raw)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if len(prefix) > 0 {
 		if err := fs.Parse(prefix); err != nil {
-			return nil, false, flagError(cmd, err)
+			return nil, nil, false, flagError(cmd, err)
 		}
 	}
 	if h, _ := fs.GetBool("help"); h {
-		return nil, true, nil
+		return prefix, nil, true, nil
 	}
-	return rest, false, nil
+	return prefix, rest, false, nil
 }
 
 type runPrefixScan struct {
@@ -291,7 +285,7 @@ func runAgentShortcut(cmd *cobra.Command, a agents.Agent, o agentRunOpts, agentA
 		}
 		return &client.UserError{
 			Msg:  "run attaches, so it needs a terminal",
-			Hint: fmt.Sprintf("Run it from a terminal, or use %s new %s --agent %s --detach", brand.Name, shellWord(target), a.Kind),
+			Hint: fmt.Sprintf("Run it from a terminal, or use %s new %s --agent %s --detach.", brand.Name, shellWord(target), a.Kind),
 			Code: "no_terminal",
 			Kind: client.KindUsage,
 		}
@@ -458,7 +452,10 @@ func completeRunArgs(cmd *cobra.Command, args []string, toComplete string) ([]st
 		}
 	}
 	if strings.HasPrefix(toComplete, "-") {
-		return completeFixed(runFlagItems(cmd))(cmd, args, toComplete)
+		// Cobra visits local and inherited flags on DisableFlagParsing commands
+		// before appending ValidArgsFunction results; returning no items here
+		// avoids emitting every local flag twice.
+		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	return completeAgents(cmd, args, toComplete)
 }
@@ -474,16 +471,4 @@ func runFlagValueCompleter(name string) cobra.CompletionFunc {
 	default:
 		return nil
 	}
-}
-
-func runFlagItems(cmd *cobra.Command) []compItem {
-	var items []compItem
-	cmd.LocalFlags().VisitAll(func(f *pflag.Flag) {
-		if f.Hidden || f.Name == "help" {
-			return
-		}
-		_, usage := pflag.UnquoteUsage(f)
-		items = append(items, compItem{val: "--" + f.Name, desc: cleanCompDesc(usage)})
-	})
-	return items
 }

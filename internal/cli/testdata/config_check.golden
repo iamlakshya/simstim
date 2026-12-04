@@ -4,7 +4,7 @@
 1 error in 2 files.
 == text stderr
 
-Try: fix line 2 of ~/.config/<name>/config.toml (try "motion") and run <name> config check
+Try: Fix line 2 of ~/.config/<name>/config.toml (try "motion") and run <name> config check.
 == json stdout
 {
   "v": 1,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -230,9 +231,51 @@ func warnSyncStopFailed(cmd *cobra.Command, h client.Host, s client.Session, err
 func rememberFolderSessionOrWarn(cmd *cobra.Command, rec client.FolderSession) {
 	if err := storeOf(cmd).RememberFolderSession(rec); err != nil {
 		target := client.CommandTarget(rec.Host, rec.SessionID)
-		errPrintf(cmd, "Warning: could not save the folder mapping for %s: %s.\nTry: attach directly with %s attach %s.\n",
+		errPrintf(cmd, "Warning: could not save the folder mapping for %s: %s.\nTry: Attach directly with %s attach %s.\n",
 			target, client.CleanLine(err.Error()), brand.Name, target)
 	}
+}
+
+// misplacedRunFlagHint builds the Try: hint when `run` sees an unknown leading
+// flag before the agent's name (decision 0063). It moves an unambiguously
+// identified agent name ahead of its own flags while preserving any valid
+// leading run flags, and falls back to helpOf(cmd) when no single agent is
+// identifiable or the rebuilt command cannot reach the terminal whole.
+func misplacedRunFlagHint(cmd *cobra.Command, o agentRunOpts, prefix, rest []string) string {
+	if o.host != "" && o.host != "-" && o.host != client.HostAuto && !client.ValidHostName(o.host) {
+		return helpOf(cmd)
+	}
+	kinds := runAgentKinds()
+	agentIdx := -1
+	for i, w := range rest {
+		if w == "--" {
+			break
+		}
+		if slices.Contains(kinds, w) {
+			if agentIdx != -1 {
+				return helpOf(cmd)
+			}
+			agentIdx = i
+		}
+	}
+	if agentIdx < 0 {
+		return helpOf(cmd)
+	}
+	words := make([]string, 0, len(prefix)+len(rest))
+	words = append(words, prefix...)
+	words = append(words, rest[agentIdx])
+	words = append(words, rest[:agentIdx]...)
+	words = append(words, rest[agentIdx+1:]...)
+	for _, w := range words {
+		if !whole(w) {
+			return helpOf(cmd)
+		}
+	}
+	hint := brand.Name + " run " + joinWords(words)
+	if !whole(hint) {
+		return helpOf(cmd)
+	}
+	return hint
 }
 
 func endedExitCode(e *proto.Ended) int {
