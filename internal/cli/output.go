@@ -274,15 +274,18 @@ func colourAskedIO(cmd *cobra.Command, args []string, ios *IOStreams) bool {
 // flagOn reports whether args turn the bool flag name on, as the flags of
 // cmd read the line, and as pflag does: before any "--", a word that is
 // another flag's value, such as --json in "--debug-file --json", is no
-// flag, --name=<bool> counts by its value, and the last one wins. Without
-// cmd, the flags of the top command read it.
+// flag, --name=<bool> counts by its value, and the last one wins. For
+// commands with DisableFlagParsing (such as run), words past the CLI-owned
+// flag prefix are ignored. Without cmd, the flags of the top command read it.
 func flagOn(cmd *cobra.Command, args []string, name string) bool {
-	fs := Root().PersistentFlags()
+	var parsed []word
 	if cmd != nil {
-		fs = cmd.Flags()
+		parsed = commandWords(cmd, args)
+	} else {
+		parsed = words(Root().PersistentFlags(), args)
 	}
 	on := false
-	for _, w := range words(fs, args) {
+	for _, w := range parsed {
 		if !w.isFlag {
 			continue
 		}

@@ -46,6 +46,39 @@ type word struct {
 	value int
 }
 
+// scanFlagWord parses one long or short flag word at line[i] against fs,
+// appending the flag word and any inline or following value word to out, and
+// returning the updated index i.
+func scanFlagWord(fs *pflag.FlagSet, line []string, i int, out []word) ([]word, int) {
+	w := line[i]
+	if strings.HasPrefix(w, "--") {
+		name, _, inline := strings.Cut(w[2:], "=")
+		out = append(out, word{at: i, isFlag: true})
+		if f := fs.Lookup(name); inline {
+			out = append(out, word{at: i, flag: name, value: 3 + len(name)})
+		} else if f != nil && f.NoOptDefVal == "" && i+1 < len(line) {
+			i++
+			out = append(out, word{at: i, flag: name})
+		}
+		return out, i
+	}
+	out = append(out, word{at: i, isFlag: true})
+	for j := 1; j < len(w); j++ {
+		f := fs.ShorthandLookup(w[j : j+1])
+		if f == nil || f.NoOptDefVal != "" {
+			continue
+		}
+		if j+1 < len(w) {
+			out = append(out, word{at: i, flag: f.Name, value: j + 1})
+		} else if i+1 < len(line) {
+			i++
+			out = append(out, word{at: i, flag: f.Name})
+		}
+		break
+	}
+	return out, i
+}
+
 // words reads line with the flags of fs, as pflag does: a flag that takes a
 // value takes the next word, unless the value follows an "=", and every
 // word after "--" is a plain word.
@@ -59,30 +92,8 @@ func words(fs *pflag.FlagSet, line []string) []word {
 			out = append(out, word{at: i})
 		case w == "--":
 			rest = true
-		case strings.HasPrefix(w, "--"):
-			name, _, inline := strings.Cut(w[2:], "=")
-			out = append(out, word{at: i, isFlag: true})
-			if f := fs.Lookup(name); inline {
-				out = append(out, word{at: i, flag: name, value: 3 + len(name)})
-			} else if f != nil && f.NoOptDefVal == "" && i+1 < len(line) {
-				i++
-				out = append(out, word{at: i, flag: name})
-			}
 		default:
-			out = append(out, word{at: i, isFlag: true})
-			for j := 1; j < len(w); j++ {
-				f := fs.ShorthandLookup(w[j : j+1])
-				if f == nil || f.NoOptDefVal != "" {
-					continue
-				}
-				if j+1 < len(w) {
-					out = append(out, word{at: i, flag: f.Name, value: j + 1})
-				} else if i+1 < len(line) {
-					i++
-					out = append(out, word{at: i, flag: f.Name})
-				}
-				break
-			}
+			out, i = scanFlagWord(fs, line, i, out)
 		}
 	}
 	return out
@@ -94,6 +105,7 @@ func words(fs *pflag.FlagSet, line []string) []word {
 // every word after the prefix passes through as a plain word so agent flags
 // like `--host` are never mistaken for CLI flags.
 func commandWords(cmd *cobra.Command, line []string) []word {
+	cmd.InitDefaultHelpFlag()
 	if !cmd.DisableFlagParsing {
 		return words(cmd.Flags(), line)
 	}
@@ -131,30 +143,8 @@ func scanPathWords(fs *pflag.FlagSet, line []string, pathLeft int) (out []word, 
 			}
 		case w == "--":
 			return out, i + 1, true
-		case strings.HasPrefix(w, "--"):
-			name, _, inline := strings.Cut(w[2:], "=")
-			out = append(out, word{at: i, isFlag: true})
-			if f := fs.Lookup(name); inline {
-				out = append(out, word{at: i, flag: name, value: 3 + len(name)})
-			} else if f != nil && f.NoOptDefVal == "" && i+1 < len(line) {
-				i++
-				out = append(out, word{at: i, flag: name})
-			}
 		default:
-			out = append(out, word{at: i, isFlag: true})
-			for j := 1; j < len(w); j++ {
-				f := fs.ShorthandLookup(w[j : j+1])
-				if f == nil || f.NoOptDefVal != "" {
-					continue
-				}
-				if j+1 < len(w) {
-					out = append(out, word{at: i, flag: f.Name, value: j + 1})
-				} else if i+1 < len(line) {
-					i++
-					out = append(out, word{at: i, flag: f.Name})
-				}
-				break
-			}
+			out, i = scanFlagWord(fs, line, i, out)
 		}
 	}
 	return out, len(line), false
@@ -268,6 +258,19 @@ func parses(args []string) bool {
 	}
 	c.InitDefaultHelpFlag()
 	c.InitDefaultVersionFlag()
+	if c.DisableFlagParsing {
+		_, agentArgs, showHelp, err := parseAgentPrefixSplit(c, rest)
+		if err != nil {
+			return false
+		}
+		if showHelp {
+			return true
+		}
+		if c.Name() == "run" {
+			return len(agentArgs) > 0 && (agentArgs[0] == "-" || !strings.HasPrefix(agentArgs[0], "-"))
+		}
+		return c.ValidateArgs(agentArgs) == nil
+	}
 	if err := c.ParseFlags(rest); err != nil {
 		return false
 	}
