@@ -88,7 +88,10 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 		if err != nil {
 			return err
 		}
-		redactor := client.NewHostLogRedactor(ctx, f.host, f.s.Secrets)
+		redactor, err := client.NewHostLogRedactorStrict(ctx, f.host, f.s.Secrets)
+		if err != nil {
+			return err
+		}
 		defer redactor.Clear()
 		for i, e := range res.Entries {
 			res.Entries[i] = redactor.RedactEntry(e)
@@ -132,7 +135,10 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 	if err != nil {
 		return err
 	}
-	redactor := client.NewHostLogRedactor(cmd.Context(), targetHost, targetSecrets)
+	redactor, err := client.NewHostLogRedactorStrict(cmd.Context(), targetHost, targetSecrets)
+	if err != nil {
+		return err
+	}
 	defer redactor.Clear()
 	out := ioOf(cmd).Out
 	req := api.SessionLogsArgs{

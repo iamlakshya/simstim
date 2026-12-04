@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"slices"
 	"sort"
 	"time"
 
@@ -59,22 +58,6 @@ func NewHostLogRedactorStrict(ctx context.Context, h Host, sessionSecrets []stri
 	vals := ResolveHostSecretValues(ctx, s, h, sessionSecrets)
 	defer clear(vals)
 	return NewLogRedactor(vals), nil
-}
-
-// NewHostLogRedactor resolves non-interactive [secrets] values applicable to h
-// and sessionSecrets from config.toml and returns a client-side LogRedactor.
-// When config.toml cannot be read or parsed, it logs a warning and falls back
-// to built-in credential token-shape rules.
-func NewHostLogRedactor(ctx context.Context, h Host, sessionSecrets []string) *LogRedactor {
-	st := storeFromContext(ctx)
-	s, err := st.LoadSettingsStrict()
-	if err != nil {
-		DebugLog().Warn("cannot read config.toml for log redaction; using built-in secret rules only", "path", st.SettingsPath(), "err", err)
-		return NewLogRedactor(nil)
-	}
-	vals := ResolveHostSecretValues(ctx, s, h, sessionSecrets)
-	defer clear(vals)
-	return NewLogRedactor(vals)
 }
 
 // Clear wipes the redactor's secret needles from memory.
@@ -161,7 +144,7 @@ func hostRedactionSecretNames(s Settings, h Host, sessionSecrets []string) []str
 		if !ok || err != nil || cfg.Run == "" {
 			continue
 		}
-		if len(cfg.OnHosts) == 0 || slices.Contains(cfg.OnHosts, h.Name) {
+		if (len(cfg.OnHosts) == 0 && !h.IsSessionMachine()) || secretOnHostAllowed(cfg.OnHosts, h) {
 			add(name)
 		}
 	}

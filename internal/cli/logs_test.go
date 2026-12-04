@@ -360,3 +360,57 @@ func TestLogsRedactsSessionSecretsEscapedFormsTokenShapesAndFollow(t *testing.T)
 	}
 	assertClean("logs --follow --json", seenDecoded.String())
 }
+
+func TestLogsFailsClosedOnCorruptConfig(t *testing.T) {
+	th := newTestHost(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(noInputEnv, "1")
+
+	id := api.NewSessionID()
+	sessDir := filepath.Join(th.h.Home, ".local", "state", brand.Name, "sessions", id)
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	m := host.Manifest{
+		Schema: 1, ID: id, Name: "cfg-err", Agent: host.AgentInfo{Kind: "claude"}, Cwd: "/work/app",
+		CreatedAt: now.Add(-time.Minute),
+		Status:    host.Status{State: host.StateStopped, Since: now.Add(-10 * time.Second)},
+	}
+	mb, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(sessDir, "manifest.json"), mb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "setup.log"), []byte(now.Format(time.RFC3339)+" SECRET_SHOULD_NOT_PRINT\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgDir := os.Getenv("XDG_CONFIG_HOME")
+	cfgPath := filepath.Join(cfgDir, brand.Name, "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"logs", "box/cfg-err"},
+		{"logs", "box/cfg-err", "--follow"},
+	} {
+		var outBuf, errBuf bytes.Buffer
+		cmd := Root()
+		cmd.SetOut(&outBuf)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs(args)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := cmd.ExecuteContext(ctx)
+		cancel()
+		if err == nil {
+			t.Fatalf("%v succeeded despite corrupt config.toml (stdout=%q stderr=%q)", args, outBuf.String(), errBuf.String())
+		}
+		if strings.Contains(outBuf.String(), "SECRET_SHOULD_NOT_PRINT") {
+			t.Fatalf("%v printed unredacted log entry despite corrupt config.toml: %q", args, outBuf.String())
+		}
+	}
+}
