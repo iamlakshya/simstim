@@ -323,16 +323,9 @@ func checkSensitiveLocalPathInHome(path, homeDir string, explicitHome bool) stri
 	if err != nil {
 		return "could not be checked (" + err.Error() + ")"
 	}
-	var folders []privateFolder
-	if !explicitHome || homeDir != "" {
-		if homeDir != "" {
-			folders = privateFolderInfosAt(homeDir)
-		} else {
-			folders, err = privateFolderInfos()
-			if err != nil {
-				return "could not be checked (" + err.Error() + ")"
-			}
-		}
+	folders, err := privateFolderInfosForHome(homeDir, explicitHome)
+	if err != nil {
+		return "could not be checked (" + err.Error() + ")"
 	}
 	for _, p := range []string{path, resolved} {
 		if why := inPrivateFolder(p, folders); why != "" {
@@ -367,6 +360,19 @@ func privateFolderInfos() ([]privateFolder, error) {
 		return nil, errors.New("home folder is unavailable")
 	}
 	return privateFolderInfosAt(home), nil
+}
+
+func privateFolderInfosForHome(homeDir string, explicitHome bool) ([]privateFolder, error) {
+	if explicitHome {
+		if homeDir == "" {
+			return nil, nil
+		}
+		return privateFolderInfosAt(homeDir), nil
+	}
+	if homeDir != "" {
+		return privateFolderInfosAt(homeDir), nil
+	}
+	return privateFolderInfos()
 }
 
 func privateFolderInfosAt(home string) []privateFolder {

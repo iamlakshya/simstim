@@ -220,7 +220,7 @@ func TestMirrorUploadRefusesInRootAncestorSymlinkSwap(t *testing.T) {
 		BundlePath:     bundle,
 		UntrackedTop:   repo,
 		UntrackedFiles: []string{"sub/data.txt"},
-	}, 1<<20)
+	}, 1<<20, "", false)
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
 		t.Fatalf("uploadMirrorGitSeed err = %#v, want copy_sensitive refusal", err)

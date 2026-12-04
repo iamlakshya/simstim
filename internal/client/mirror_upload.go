@@ -31,7 +31,7 @@ func UploadMirrorStage(sc *sftp.Client, m *PreparedMirror) ([]api.SeedRepoSpec, 
 		if m.Seed == nil {
 			return nil, nil, nil
 		}
-		spec, err := uploadMirrorGitSeed(sc, m.Seed, m.CopyMax)
+		spec, err := uploadMirrorGitSeed(sc, m.Seed, m.CopyMax, m.homeDir, m.explicitHome)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -40,7 +40,7 @@ func UploadMirrorStage(sc *sftp.Client, m *PreparedMirror) ([]api.SeedRepoSpec, 
 		if m.CopyDir == "" {
 			return nil, nil, nil
 		}
-		if err := uploadMirrorCopyTree(sc, m.CopyDir, "workspace", m.CopyMax, DefaultCPMaxEntries, m.MirrorPrivate); err != nil {
+		if err := uploadMirrorCopyTree(sc, m.CopyDir, m.homeDir, m.explicitHome, "workspace", m.CopyMax, DefaultCPMaxEntries, m.MirrorPrivate); err != nil {
 			return nil, nil, err
 		}
 		return nil, &api.WorkspaceCopySpec{StageRel: "workspace"}, nil
@@ -49,7 +49,7 @@ func UploadMirrorStage(sc *sftp.Client, m *PreparedMirror) ([]api.SeedRepoSpec, 
 	}
 }
 
-func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64) (api.SeedRepoSpec, error) {
+func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64, homeDir string, explicitHome bool) (api.SeedRepoSpec, error) {
 	if cpMax <= 0 {
 		cpMax = DefaultCPMaxBytes
 	}
@@ -77,7 +77,7 @@ func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64) (a
 		if err != nil {
 			return api.SeedRepoSpec{}, fmt.Errorf("resolve repository %s: %w", s.UntrackedTop, err)
 		}
-		folders, err := privateFolderInfos()
+		folders, err := privateFolderInfosForHome(homeDir, explicitHome)
 		if err != nil {
 			return api.SeedRepoSpec{}, fmt.Errorf("check private folders: %w", err)
 		}
@@ -140,11 +140,11 @@ func uploadStageFile(sc *sftp.Client, localPath, remoteRel string) error {
 	return nil
 }
 
-func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes int64, maxEntries int, mirrorPrivate string) error {
+func uploadMirrorCopyTree(sc *sftp.Client, localDir, homeDir string, explicitHome bool, stageRel string, maxBytes int64, maxEntries int, mirrorPrivate string) error {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
-	entries, _, _, _, err := collectMirrorCopyDir(localDir, maxBytes, maxEntries, mirrorPrivate)
+	entries, _, _, _, err := collectMirrorCopyDirForHome(localDir, homeDir, explicitHome, maxBytes, maxEntries, mirrorPrivate)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 	if err != nil {
 		return fmt.Errorf("resolve %s: %w", CleanPath(localDir), err)
 	}
-	folders, err := privateFolderInfos()
+	folders, err := privateFolderInfosForHome(homeDir, explicitHome)
 	if err != nil {
 		return fmt.Errorf("check private folders: %w", err)
 	}

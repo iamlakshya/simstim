@@ -27,10 +27,6 @@ type mirrorCopyWalker struct {
 	totalBytes    int64
 }
 
-func collectMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirrorPrivate string) ([]localEntry, int64, []string, []string, error) {
-	return collectMirrorCopyDirForHome(localDir, "", false, maxBytes, maxEntries, mirrorPrivate)
-}
-
 func collectMirrorCopyDirForHome(localDir, homeDir string, explicitHome bool, maxBytes int64, maxEntries int, mirrorPrivate string) ([]localEntry, int64, []string, []string, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes

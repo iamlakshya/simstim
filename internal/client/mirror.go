@@ -52,6 +52,8 @@ type PreparedMirrorSeed struct {
 // sandbox session (decision 0061). Call Cleanup when finished.
 type PreparedMirror struct {
 	dir            string
+	homeDir        string
+	explicitHome   bool
 	Mode           MirrorMode
 	MirrorPrivate  string
 	LocalDir       string
@@ -161,6 +163,8 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	}
 	pm := &PreparedMirror{
 		dir:           tmpDir,
+		homeDir:       homeDir,
+		explicitHome:  explicitHome,
 		MirrorPrivate: mirrorPrivate,
 		LocalDir:      absDir,
 		CopyMax:       sizes.CPMax,
