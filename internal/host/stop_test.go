@@ -287,13 +287,43 @@ func TestStopPropagatesUnitTeardownErrorsWithoutMarkingStopped(t *testing.T) {
 	if err := km.Save(); err != nil {
 		t.Fatal(err)
 	}
-	listenMockSupervisorStop(t, kmID)
+	listenMockSupervisorStop(t, kmID, false)
 	if err := stopWalledHolderKeepMemory(kmID, km); err == nil {
 		t.Fatal("stopWalledHolderKeepMemory succeeded despite stuck unit, want error")
 	}
+
+	// 4. Keep-memory teardown with no unit and no holder PID refuses to unlink
+	// a socket that is still live.
+	oldStopWait := stopWait
+	oldKeepWait := keepMemoryStopWait
+	stopWait = 20 * time.Millisecond
+	keepMemoryStopWait = 20 * time.Millisecond
+	t.Cleanup(func() {
+		stopWait = oldStopWait
+		keepMemoryStopWait = oldKeepWait
+	})
+	liveID := NewID()
+	live := &Manifest{
+		Schema: 1, ID: liveID, Name: "km-still-live", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:    t.TempDir(),
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
+	}
+	if err := live.Save(); err != nil {
+		t.Fatal(err)
+	}
+	listenMockSupervisorStop(t, liveID, true)
+	err = stopWalledHolderKeepMemory(liveID, live)
+	if err == nil || !isProtoErrorCode(err, "stop_failed") {
+		t.Fatalf("stopWalledHolderKeepMemory(still live, no unit/pid) = %v, want stop_failed", err)
+	}
+	if !alive(liveID) {
+		t.Fatal("stopWalledHolderKeepMemory unlinked a live supervisor socket")
+	}
 }
 
-func listenMockSupervisorStop(t *testing.T, id string) {
+func listenMockSupervisorStop(t *testing.T, id string, keepListening bool) {
 	t.Helper()
 	sock := paths.Socket(id)
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
@@ -332,8 +362,18 @@ func listenMockSupervisorStop(t *testing.T, id string) {
 			return
 		}
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
-		_ = ln.Close()
-		_ = os.Remove(sock)
+		if !keepListening {
+			_ = ln.Close()
+			_ = os.Remove(sock)
+			return
+		}
+		for {
+			probe, perr := ln.Accept()
+			if perr != nil {
+				return
+			}
+			_ = probe.Close()
+		}
 	}()
 }
 

@@ -3,15 +3,17 @@ package host
 import (
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 const keepMemoryRequestTimeout = 90 * time.Second
+
+// keepMemoryStopWait is the minimum wait for a microVM supervisor to finish
+// writing its memory snapshot and close its socket after acking OpStop.
+var keepMemoryStopWait = 15 * time.Second
 
 func stopSandboxKeepMemory(requestedID, primaryID string, primary *Manifest, children []*Manifest) (*StopResult, error) {
 	if !isMicroVM(primary) {
@@ -128,35 +130,17 @@ func stopWalledHolderKeepMemory(id string, m *Manifest) error {
 		return err
 	}
 	waitMax := stopWait
-	if waitMax < 15*time.Second {
-		waitMax = 15 * time.Second
+	if waitMax < keepMemoryStopWait {
+		waitMax = keepMemoryStopWait
 	}
 	deadline := time.Now().Add(waitMax)
 	for alive(id) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	var stopErr error
-	switch {
-	case m != nil && m.Run.Unit != "":
-		stopErr = stopUnitChecked(m.Run.Unit)
-	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
-		if alive(id) {
-			if !killHolder(m.Run.HolderPID) {
-				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
-			}
-		} else if !waitGone(m.Run.HolderPID, stopWait) {
-			stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
-		}
+	if err := stopHolderUnitOrPID(id, m, true); err != nil {
+		return err
 	}
-	if stopErr != nil {
-		return stopErr
-	}
-	_ = os.Remove(paths.Socket(id))
-	_ = os.Remove(paths.HookSocket(id))
-	_ = os.Remove(paths.VMMSocket(id))
-	_ = os.Remove(paths.VsockSocket(id))
-	_ = os.Remove(paths.VMMSocketDir(id))
-	RemoveResourceStats(id)
+	cleanStoppedHolderRuntime(id)
 	return nil
 }
 

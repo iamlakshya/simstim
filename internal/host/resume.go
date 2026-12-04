@@ -291,13 +291,17 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 	if stopErr := stopHolderUnitOrPID(id, m, wasAlive); stopErr != nil {
 		return opAcked, stopErr
 	}
-	os.Remove(paths.Socket(id))
-	os.Remove(paths.HookSocket(id))
-	os.Remove(paths.VMMSocket(id))
-	os.Remove(paths.VsockSocket(id))
-	os.Remove(paths.VMMSocketDir(id))
-	RemoveResourceStats(id)
+	cleanStoppedHolderRuntime(id)
 	return opAcked, nil
+}
+
+func cleanStoppedHolderRuntime(id string) {
+	_ = os.Remove(paths.Socket(id))
+	_ = os.Remove(paths.HookSocket(id))
+	_ = os.Remove(paths.VMMSocket(id))
+	_ = os.Remove(paths.VsockSocket(id))
+	_ = os.Remove(paths.VMMSocketDir(id))
+	RemoveResourceStats(id)
 }
 
 func stopHolderUnitOrPID(id string, m *Manifest, wasAlive bool) error {
