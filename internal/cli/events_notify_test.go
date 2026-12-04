@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 type recordingNotifier struct {
@@ -304,6 +307,45 @@ func TestEventsSnapshotTextPropagatesWriteError(t *testing.T) {
 	}, false)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("runEventsSnapshot(text) err = %v, want wrapped %v", err, wantErr)
+	}
+
+	// Multi-host `events --json` must emit structured JSON warning lines on
+	// stderr when one host is unreachable while another succeeds.
+	badHost := client.Host{
+		Name:    "offline-box",
+		Machine: &client.Machine{Provider: "missing-provider", ID: "m1"},
+	}
+	if err := client.SaveHosts(context.Background(), []client.Host{th.ch, badHost}); err != nil {
+		t.Fatal(err)
+	}
+	var outBuf, errBuf bytes.Buffer
+	cmd := Root()
+	cmd.SetOut(&outBuf)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"events", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("events --json multi-host: %v\nstderr=%s", err, errBuf.String())
+	}
+	var events []schema.Event
+	if err := json.Unmarshal(outBuf.Bytes(), &events); err != nil {
+		t.Fatalf("events --json stdout invalid JSON: %v\n%s", err, outBuf.String())
+	}
+	errLines := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(errLines) == 0 || errLines[0] == "" {
+		t.Fatal("events --json multi-host emitted no stderr warning for unreachable host")
+	}
+	var foundHostWarn bool
+	for _, line := range errLines {
+		var wl schema.WarningLine
+		if err := json.Unmarshal([]byte(line), &wl); err != nil {
+			t.Fatalf("events --json emitted non-JSON stderr line %q: %v", line, err)
+		}
+		if wl.V == schema.Version && wl.Warning.Code == "host_events_failed" && strings.Contains(wl.Warning.Message, "offline-box") {
+			foundHostWarn = true
+		}
+	}
+	if !foundHostWarn {
+		t.Fatalf("events --json stderr warnings missing host_events_failed for offline-box:\n%s", errBuf.String())
 	}
 }
 

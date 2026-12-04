@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -88,9 +89,11 @@ func runEvents(cmd *cobra.Command, args []string, o eventsOpts) error {
 		Follow:     o.follow,
 	}
 	if len(hosts) > 1 {
-		errW := ioOf(cmd).ErrOut
+		var errMu sync.Mutex
 		req.OnError = func(host string, err error) {
-			fmt.Fprintf(errW, "Warning: could not read events from %s: %s.\n", shown(host), shown(err.Error()))
+			errMu.Lock()
+			defer errMu.Unlock()
+			note(cmd, "host_events_failed", fmt.Sprintf("Warning: could not read events from %s: %s.", shown(host), shown(err.Error())))
 		}
 	}
 	if !o.follow {

@@ -117,9 +117,7 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 	var outMu sync.Mutex
 	var notifyWarned bool
 	ctx := cmd.Context()
-	ios := ioOf(cmd)
-	outW := ios.Out
-	errW := ios.ErrOut
+	outW := ioOf(cmd).Out
 
 	return appFrom(cmd).engine.WatchEventsReconnect(ctx, engine.ReconnectEventsRequest{
 		Hosts:      hosts,
@@ -132,7 +130,7 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 					outMu.Lock()
 					if !notifyWarned {
 						notifyWarned = true
-						fmt.Fprintf(errW, "Warning: could not show desktop notification: %s.\n", shown(serr.Error()))
+						note(cmd, "notify_failed", fmt.Sprintf("Warning: could not show desktop notification: %s.", shown(serr.Error())))
 					}
 					outMu.Unlock()
 				}
@@ -153,7 +151,7 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 		OnError: func(host string, err error) {
 			outMu.Lock()
 			defer outMu.Unlock()
-			fmt.Fprintf(errW, "Warning: event stream on %s dropped (%s); reconnecting.\n", shown(host), shown(err.Error()))
+			note(cmd, "host_events_failed", fmt.Sprintf("Warning: event stream on %s dropped (%s); reconnecting.", shown(host), shown(err.Error())))
 		},
 	})
 }
