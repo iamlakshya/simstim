@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -64,7 +65,7 @@ func TestServeSSHExecOverlaysArgsEnvAndProtectsBrandPrefix(t *testing.T) {
 	for {
 		fr, ferr := proto.Read(r)
 		if ferr != nil {
-			if ferr == io.EOF {
+			if errors.Is(ferr, io.EOF) {
 				break
 			}
 			t.Fatalf("read frame: %v", ferr)
@@ -77,6 +78,7 @@ func TestServeSSHExecOverlaysArgsEnvAndProtectsBrandPrefix(t *testing.T) {
 		case proto.TEnded:
 			_ = json.Unmarshal(fr.Payload, &ended)
 			goto done
+		default:
 		}
 	}
 done:

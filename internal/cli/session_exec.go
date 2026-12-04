@@ -84,48 +84,57 @@ func newNonTTYExecCleanupError(cmd *cobra.Command, hostName, id string, rm bool,
 //     guest environment and only secrets explicitly approved as exposed (never
 //     bound secrets, SSH keys or classifier keys) may enter.
 func nonTTYExecEnv(s *client.Session, resolved client.NewArgs) map[string]string {
-	sshKeys := map[string]bool{}
-	for _, k := range resolved.SSHKeys {
-		sshKeys[k] = true
-	}
+	sshKeys := stringSet(resolved.SSHKeys)
 	bound := map[string]bool{}
 	if s != nil {
 		for _, k := range s.SSHKeys {
 			sshKeys[k] = true
 		}
-		for _, k := range s.BoundSecrets {
-			bound[k] = true
-		}
+		bound = stringSet(s.BoundSecrets)
+	}
+	sandboxed := s != nil && api.IsWalled(s.Wall) && (s.Wall.Driver != "plain" || s.Wall.Level != api.LevelNone)
+	if sandboxed {
+		return nonTTYExecSandboxedEnv(s, resolved, sshKeys, bound)
+	}
+	return nonTTYExecUnwalledEnv(resolved, sshKeys)
+}
+
+func stringSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, k := range items {
+		m[k] = true
+	}
+	return m
+}
+
+func nonTTYExecSandboxedEnv(s *client.Session, resolved client.NewArgs, sshKeys, bound map[string]bool) map[string]string {
+	exposed := s.ExposedSecrets
+	if len(exposed) == 0 && len(s.BoundSecrets) == 0 {
+		exposed = resolved.ExposedSecrets
+	}
+	if len(exposed) == 0 || len(resolved.Secrets) == 0 {
+		return nil
 	}
 	classifierKey := ""
 	if resolved.Classifier != nil {
 		classifierKey = strings.TrimSpace(resolved.Classifier.Key)
 	}
-
-	sandboxed := s != nil && api.IsWalled(s.Wall) && !(s.Wall.Driver == "plain" && s.Wall.Level == api.LevelNone)
-	if sandboxed {
-		exposed := s.ExposedSecrets
-		if len(exposed) == 0 && len(s.BoundSecrets) == 0 {
-			exposed = resolved.ExposedSecrets
+	out := make(map[string]string, len(exposed))
+	for _, k := range exposed {
+		if k == "" || sshKeys[k] || bound[k] || (classifierKey != "" && k == classifierKey) || strings.HasPrefix(k, brand.EnvPrefix()) {
+			continue
 		}
-		if len(exposed) == 0 || len(resolved.Secrets) == 0 {
-			return nil
+		if v, ok := resolved.Secrets[k]; ok {
+			out[k] = string(v)
 		}
-		out := make(map[string]string, len(exposed))
-		for _, k := range exposed {
-			if k == "" || sshKeys[k] || bound[k] || (classifierKey != "" && k == classifierKey) || strings.HasPrefix(k, brand.EnvPrefix()) {
-				continue
-			}
-			if v, ok := resolved.Secrets[k]; ok {
-				out[k] = string(v)
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
+func nonTTYExecUnwalledEnv(resolved client.NewArgs, sshKeys map[string]bool) map[string]string {
 	out := make(map[string]string, len(resolved.Env)+len(resolved.Secrets))
 	for k, v := range resolved.Env {
 		if k == "" || strings.HasPrefix(k, brand.EnvPrefix()) {

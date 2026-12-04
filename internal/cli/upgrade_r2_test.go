@@ -52,7 +52,7 @@ func TestRunExternalHostUpgradePropagatesStoreRootsAndPreservesTimeoutWithStderr
 	attachIO(cmd, ios)
 	cmd.SetContext(withApp(withIO(context.Background(), ios), a))
 
-	if err := runExternalHostUpgrade(context.Background(), cmd, script, "box", true, 5*time.Second); err != nil {
+	if err := runExternalHostUpgrade(cmd.Context(), cmd, script, "box", true, 5*time.Second); err != nil {
 		t.Fatalf("runExternalHostUpgrade: %v", err)
 	}
 	got, err := os.ReadFile(envOut)

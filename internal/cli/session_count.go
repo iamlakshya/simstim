@@ -27,22 +27,30 @@ type newCountResult struct {
 // code of the first failure when any item failed.
 func reportNewCountResults(cmd *cobra.Command, results []newCountResult, fixedHost string, firstErr error, asJSON bool) error {
 	if asJSON {
-		out := make([]any, 0, len(results))
-		for _, r := range results {
-			if r.err != nil {
-				out = append(out, countErrorItem{V: schema.Version, Name: r.name, Error: reportErrorJSON(r.err, cmd)})
-				continue
-			}
-			out = append(out, sessionObject(r.host, *r.session))
-		}
-		if err := printJSONCmd(cmd, out); err != nil {
-			return err
-		}
-		if firstErr != nil {
-			return silentError{code: exitCode(describe(firstErr, cmd).kind)}
-		}
-		return nil
+		return reportNewCountJSON(cmd, results, firstErr)
 	}
+	return reportNewCountText(cmd, results, fixedHost, firstErr)
+}
+
+func reportNewCountJSON(cmd *cobra.Command, results []newCountResult, firstErr error) error {
+	out := make([]any, 0, len(results))
+	for _, r := range results {
+		if r.err != nil {
+			out = append(out, countErrorItem{V: schema.Version, Name: r.name, Error: reportErrorJSON(r.err, cmd)})
+			continue
+		}
+		out = append(out, sessionObject(r.host, *r.session))
+	}
+	if err := printJSONCmd(cmd, out); err != nil {
+		return err
+	}
+	if firstErr != nil {
+		return silentError{code: exitCode(describe(firstErr, cmd).kind)}
+	}
+	return nil
+}
+
+func reportNewCountText(cmd *cobra.Command, results []newCountResult, fixedHost string, firstErr error) error {
 	var seenHints []string
 	seenSet := map[string]bool{}
 	for _, r := range results {
@@ -61,21 +69,33 @@ func reportNewCountResults(cmd *cobra.Command, results []newCountResult, fixedHo
 		}
 		say(cmd, "Started %s/%s (%s, %s).\n", shown(r.host), shown(r.session.ID), shown(r.session.Name), shown(r.session.Agent))
 	}
-	if firstErr != nil {
-		r := describe(firstErr, cmd)
-		if len(seenHints) == 0 && r.try != "" {
-			seenHints = []string{r.try}
+	if firstErr == nil {
+		return nil
+	}
+	r := describe(firstErr, cmd)
+	if len(seenHints) == 0 && r.try != "" {
+		seenHints = []string{r.try}
+	}
+	for i, hint := range seenHints {
+		if i == 0 {
+			errPrintf(cmd, "\nTry: %s\n", shown(hint))
+		} else {
+			errPrintf(cmd, "Try: %s\n", shown(hint))
 		}
-		for i, hint := range seenHints {
-			if i == 0 {
-				errPrintf(cmd, "\nTry: %s\n", shown(hint))
-			} else {
-				errPrintf(cmd, "Try: %s\n", shown(hint))
+	}
+	return silentError{code: exitCode(r.kind)}
+}
+
+func finishCancelledCount(cmd *cobra.Command, results []newCountResult, fixedHost string, firstErr, cancelErr error, asJSON bool) error {
+	if len(results) > 0 {
+		if rerr := reportNewCountResults(cmd, results, fixedHost, firstErr, asJSON); rerr != nil {
+			var se silentError
+			if !errors.As(rerr, &se) {
+				return rerr
 			}
 		}
-		return silentError{code: exitCode(r.kind)}
 	}
-	return nil
+	return cancelErr
 }
 
 func defaultCountBase(dir, agent string) string {

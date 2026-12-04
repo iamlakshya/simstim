@@ -40,48 +40,7 @@ func showCmd() *cobra.Command {
 			}
 			// Describing a session is no reason to start a machine.
 			err = a.open(client.WithoutWake(cmd.Context()), cmd, func(ctx context.Context, f found) error {
-				eng := appFromContext(ctx).engine
-				if screen && !asJSON {
-					res, perr := eng.PeekSession(ctx, engine.PeekSessionRequest{
-						Host:   &f.host,
-						Conn:   f.conn,
-						Target: f.s,
-					})
-					if perr != nil {
-						return perr
-					}
-					for _, line := range res.Lines {
-						if err := outPrintf(cmd, "%s\n", line); err != nil {
-							return err
-						}
-					}
-					return nil
-				}
-				res, serr := eng.ShowSession(ctx, engine.ShowSessionRequest{
-					IncludeScreen: screen,
-					Host:          &f.host,
-					Conn:          f.conn,
-					Target:        f.s,
-				})
-				if serr != nil {
-					return serr
-				}
-				if res.PolicyErr != nil {
-					note(cmd, "policy_read_failed", "Warning: could not read session policy: "+describe(res.PolicyErr, cmd).msg)
-				}
-				if asJSON {
-					return printJSONCmd(cmd, res.ToSchema())
-				}
-				st := eng.Store()
-				changedLayers, driftErr := showChangedPolicyLayers(st, res.Host, res.Session, res.Policy)
-				if driftErr != nil {
-					note(cmd, "policy_drift_failed", "Warning: could not check local policy drift: "+describe(driftErr, cmd).msg)
-				}
-				imageOrigin := ""
-				if res.Session.Wall != nil && res.Session.Wall.Image != "" {
-					imageOrigin = loadSavedImageIndexNote(cmd, st).Origin(res.Session.Wall.Image, res.Session.Wall.ImageDigest)
-				}
-				return outPrintf(cmd, "%s", describeSessionFull(res.Host.Name, res.Session, res.Policy, changedLayers, imageOrigin))
+				return runShowSession(ctx, cmd, f, screen, asJSON)
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
 		},
@@ -89,6 +48,59 @@ func showCmd() *cobra.Command {
 	addJSON(cmd, &asJSON)
 	cmd.Flags().BoolVar(&screen, "screen", false, "print the session's last screen as plain text (with --json, adds screen)")
 	return cmd
+}
+
+func runShowSession(ctx context.Context, cmd *cobra.Command, f found, screen, asJSON bool) error {
+	eng := appFromContext(ctx).engine
+	if screen && !asJSON {
+		return runShowScreenText(ctx, cmd, eng, f)
+	}
+	res, err := eng.ShowSession(ctx, engine.ShowSessionRequest{
+		IncludeScreen: screen,
+		Host:          &f.host,
+		Conn:          f.conn,
+		Target:        f.s,
+	})
+	if err != nil {
+		return err
+	}
+	if res.PolicyErr != nil {
+		note(cmd, "policy_read_failed", "Warning: could not read session policy: "+describe(res.PolicyErr, cmd).msg)
+	}
+	if asJSON {
+		return printJSONCmd(cmd, res.ToSchema())
+	}
+	st := eng.Store()
+	changedLayers, driftErr := showChangedPolicyLayers(st, res.Host, res.Session, res.Policy)
+	if driftErr != nil {
+		note(cmd, "policy_drift_failed", "Warning: could not check local policy drift: "+describe(driftErr, cmd).msg)
+	}
+	imageOrigin := showImageOrigin(cmd, st, res.Session)
+	return outPrintf(cmd, "%s", describeSessionFull(res.Host.Name, res.Session, res.Policy, changedLayers, imageOrigin))
+}
+
+func runShowScreenText(ctx context.Context, cmd *cobra.Command, eng *engine.Engine, f found) error {
+	res, err := eng.PeekSession(ctx, engine.PeekSessionRequest{
+		Host:   &f.host,
+		Conn:   f.conn,
+		Target: f.s,
+	})
+	if err != nil {
+		return err
+	}
+	for _, line := range res.Lines {
+		if err := outPrintf(cmd, "%s\n", line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func showImageOrigin(cmd *cobra.Command, st *client.Store, s client.Session) string {
+	if s.Wall == nil || s.Wall.Image == "" {
+		return ""
+	}
+	return loadSavedImageIndexNote(cmd, st).Origin(s.Wall.Image, s.Wall.ImageDigest)
 }
 
 func showChangedPolicyLayers(st *client.Store, host client.Host, s client.Session, snap *api.PolicySnapshot) ([]string, error) {

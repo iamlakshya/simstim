@@ -136,15 +136,7 @@ func runNewMachineCount(
 		results = append(results, newCountResult{name: sessName, host: h.Name, session: s})
 	}
 	if cancelErr != nil {
-		if len(results) > 0 {
-			if rerr := reportNewCountResults(cmd, results, "", firstErr, o.asJSON); rerr != nil {
-				var se silentError
-				if !errors.As(rerr, &se) {
-					return rerr
-				}
-			}
-		}
-		return cancelErr
+		return finishCancelledCount(cmd, results, "", firstErr, cancelErr, o.asJSON)
 	}
 	if started == 0 && firstErr != nil {
 		return firstErr

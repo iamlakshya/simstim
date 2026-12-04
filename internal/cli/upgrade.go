@@ -291,6 +291,14 @@ func maybeUpgradeOutdatedHosts(
 		return nil, nil
 	}
 
+	doHosts, err := confirmHostUpgrades(ctx, cmd, p, statuses, needIdx, yes, asJSON)
+	if err != nil || !doHosts {
+		return nil, err
+	}
+	return runOutdatedHostUpgrades(ctx, cmd, p, execPath, replaced, wantHelper, statuses, needIdx, asJSON)
+}
+
+func confirmHostUpgrades(ctx context.Context, cmd *cobra.Command, p *prompter, statuses []client.HostUpgradeStatus, needIdx []int, yes, asJSON bool) (bool, error) {
 	doHosts := yes
 	if !yes {
 		question := fmt.Sprintf("Run %s host upgrade on these %d hosts now?", brand.Name, len(needIdx))
@@ -300,42 +308,45 @@ func maybeUpgradeOutdatedHosts(
 		ok, err := p.confirm(ctx, qUpgradeHosts, question, "")
 		if err != nil {
 			if isCancel(err) {
-				return nil, p.cancel()
+				return false, p.cancel()
 			}
-			return nil, err
+			return false, err
 		}
 		doHosts = ok
 	}
-
-	if !doHosts {
-		if !asJSON {
-			say(cmd, "Run to update host helpers:\n")
-			for _, idx := range needIdx {
-				say(cmd, "  %s\n", statuses[idx].Command)
-			}
+	if !doHosts && !asJSON {
+		say(cmd, "Run to update host helpers:\n")
+		for _, idx := range needIdx {
+			say(cmd, "  %s\n", statuses[idx].Command)
 		}
-		return nil, nil
 	}
+	return doHosts, nil
+}
 
+func runOutdatedHostUpgrades(
+	ctx context.Context,
+	cmd *cobra.Command,
+	p *prompter,
+	execPath string,
+	replaced bool,
+	wantHelper string,
+	statuses []client.HostUpgradeStatus,
+	needIdx []int,
+	asJSON bool,
+) ([]string, error) {
 	execHost := defaultUpgradeHost
 	if upgradeHostExec != nil {
 		execHost = upgradeHostExec
 	}
 	var failed []string
 	for _, idx := range needIdx {
-		if ctx.Err() != nil {
-			return failed, ctx.Err()
-		}
-		if stopped(ctx) {
-			return failed, p.cancel()
+		if err := upgradeCancelErr(ctx, p); err != nil {
+			return failed, err
 		}
 		name := statuses[idx].Host
 		if err := execHost(ctx, cmd, execPath, replaced, name, asJSON); err != nil {
-			if ctx.Err() != nil {
-				return failed, ctx.Err()
-			}
-			if stopped(ctx) {
-				return failed, p.cancel()
+			if cerr := upgradeCancelErr(ctx, p); cerr != nil {
+				return failed, cerr
 			}
 			statuses[idx].Status = client.HostUpgradeFailed
 			statuses[idx].Error = err.Error()
@@ -355,6 +366,16 @@ func maybeUpgradeOutdatedHosts(
 	return failed, nil
 }
 
+func upgradeCancelErr(ctx context.Context, p *prompter) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if stopped(ctx) {
+		return p.cancel()
+	}
+	return nil
+}
+
 const (
 	externalHostUpgradeTimeout   = 20 * time.Minute
 	externalHostUpgradeWaitDelay = 2 * time.Second
@@ -372,7 +393,7 @@ func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, h
 	defer cancel()
 	args := []string{"host", "upgrade", hostName, "--no-input"}
 	sub := exec.CommandContext(uctx, execPath, args...)
-	sub.Env = storeOf(cmd).SubprocessEnv(os.Environ())
+	sub.Env = appFromContext(ctx).engine.Store().SubprocessEnv(os.Environ())
 	sub.WaitDelay = externalHostUpgradeWaitDelay
 	if !asJSON {
 		ios := ioOf(cmd)

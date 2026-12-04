@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -232,18 +231,7 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 		results = append(results, newCountResult{name: sessName, host: h.Name, session: s})
 	}
 	if cancelErr != nil {
-		if started == 0 && len(results) == 0 {
-			return false, cancelErr
-		}
-		if started > 0 || len(results) > 0 {
-			if rerr := reportNewCountResults(cmd, results, h.Name, firstErr, o.asJSON); rerr != nil {
-				var se silentError
-				if !errors.As(rerr, &se) {
-					return started > 0, rerr
-				}
-			}
-		}
-		return started > 0, cancelErr
+		return started > 0, finishCancelledCount(cmd, results, h.Name, firstErr, cancelErr, o.asJSON)
 	}
 	if started == 0 && firstErr != nil {
 		return false, firstErr
