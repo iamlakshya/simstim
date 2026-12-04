@@ -107,23 +107,23 @@ func TestRunExecStreamPropagatesStdinReadErrorAndClosesRemoteStdin(t *testing.T)
 }
 
 type blockingReadCloser struct {
-	unblock chan struct{}
-	once    sync.Once
-	exited  chan struct{}
+	reading     chan struct{}
+	readingOnce sync.Once
+	unblock     chan struct{}
+	closeOnce   sync.Once
+	exitOnce    sync.Once
+	exited      chan struct{}
 }
 
 func (b *blockingReadCloser) Read([]byte) (int, error) {
+	b.readingOnce.Do(func() { close(b.reading) })
 	<-b.unblock
-	defer b.once.Do(func() { close(b.exited) })
+	defer b.exitOnce.Do(func() { close(b.exited) })
 	return 0, io.ErrClosedPipe
 }
 
 func (b *blockingReadCloser) Close() error {
-	select {
-	case <-b.unblock:
-	default:
-		close(b.unblock)
-	}
+	b.closeOnce.Do(func() { close(b.unblock) })
 	return nil
 }
 
@@ -134,16 +134,23 @@ func TestRunExecStreamJoinsBlockingReadCloser(t *testing.T) {
 	defer c2sR.Close()
 	go func() { _, _ = io.Copy(io.Discard, c2sR) }()
 
+	rc := &blockingReadCloser{
+		reading: make(chan struct{}),
+		unblock: make(chan struct{}),
+		exited:  make(chan struct{}),
+	}
 	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), func() {
 		_ = s2cW.Close()
 		_ = c2sW.Close()
 	}, nil)
 	go func() {
+		// Wait until the stdin pump is genuinely blocked in Read before ending
+		// the remote command, so runExecStream must interrupt and join it.
+		<-rc.reading
 		b, _ := json.Marshal(proto.Ended{ExitCode: 0})
 		_ = proto.NewWriter(s2cW).Write(proto.TEnded, b)
 	}()
 
-	rc := &blockingReadCloser{unblock: make(chan struct{}), exited: make(chan struct{})}
 	code, err := runExecStream(context.Background(), es, rc, io.Discard, io.Discard)
 	if code != 0 || err != nil {
 		t.Fatalf("runExecStream = (%d, %v), want (0, nil)", code, err)
