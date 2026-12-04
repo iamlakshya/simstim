@@ -490,3 +490,16 @@ func BenchmarkCompleteSessions(b *testing.B) {
 		}
 	})
 }
+
+func TestHostAddRootStepFlagCompletion(t *testing.T) {
+	completionFixture(t)
+	out, errOut, err := runApart(t, cobra.ShellCompRequestCmd, "host", "add", "--root-step", "")
+	if err != nil {
+		t.Fatalf("__complete host add --root-step: %v\nstderr: %s", err, errOut)
+	}
+	for _, want := range []string{"run\t", "print\t", "skip\t", ":4\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("__complete host add --root-step missing %q in:\n%s", want, out)
+		}
+	}
+}

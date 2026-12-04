@@ -557,3 +557,35 @@ upload_budget = "bad"
 		t.Errorf("release_age_invalid count = %d, want 1 (findings=%+v)", counts["release_age_invalid"], rep.Findings)
 	}
 }
+
+func TestConfigCheckHostPreparedValidation(t *testing.T) {
+	hosttest.New(t)
+	badHosts := `[[host]]
+name = "box"
+ssh = "box"
+
+[host.prepared]
+level = "bogus"
+level_after_root = "wrong"
+mem_total = -1
+`
+	writeConfigFiles(t, "", badHosts)
+	out, _, code := runConfigCheckMain(t, "config", "check", "--json")
+	if code != 1 {
+		t.Fatalf("invalid host.prepared code = %d, want 1\n%s", code, out)
+	}
+	var rep configReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	var gotMsgs []string
+	for _, f := range rep.Findings {
+		gotMsgs = append(gotMsgs, f.Message)
+	}
+	joined := strings.Join(gotMsgs, "\n")
+	for _, want := range []string{"prepared.level", "prepared.level_after_root", "prepared.mem_total"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q finding in:\n%s", want, joined)
+		}
+	}
+}
