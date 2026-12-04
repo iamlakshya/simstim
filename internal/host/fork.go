@@ -95,6 +95,9 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 			parent.Name+" is a secondary session inside another sandbox and cannot be forked directly",
 			fmt.Sprintf("Fork its primary sandbox session %s instead.", parent.SandboxOf))
 	}
+	if parent.ForkCopyPending {
+		return nil, forkCopyIncompleteError(parent)
+	}
 	if !isWalled(parent) {
 		return nil, UserError("fork_unwalled",
 			parent.Name+" runs with no sandbox wall, so it cannot be forked",
@@ -333,6 +336,7 @@ func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild
 	for i := range admitted {
 		p := &admitted[i]
 		child := p.manifest
+		child.ForkCopyPending = false
 		var serr error
 		if len(livePolicy.Layers) > 0 {
 			if perr := ApplyForkPolicyLayers(child, livePolicy.Layers); perr != nil {

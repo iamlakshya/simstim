@@ -217,7 +217,7 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 }
 
 func isPendingDeferredSession(m *Manifest) bool {
-	if m == nil {
+	if m == nil || m.ForkCopyPending {
 		return false
 	}
 	if m.Run.HolderPID != 0 || m.Run.AgentPID != 0 {

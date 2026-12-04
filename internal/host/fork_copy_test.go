@@ -243,7 +243,8 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 	}
 
 	// 2b. Transport/timeout error from running supervisor leaves rollback to
-	// supervisor and retains the child manifest instead of deleting concurrently.
+	// supervisor and retains the child manifest marked ForkCopyPending so
+	// lifecycle operations (Resume, Restore, Fork, StartDeferred) refuse it.
 	var transportChildID string
 	forkCopyRequestFunc = func(_ string, _ string, args any, _ time.Duration) (json.RawMessage, error) {
 		transportChildID = args.(ForkCopyRequest).Children[0]
@@ -252,8 +253,21 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 	if _, err := Fork(api.ForkArgs{ID: parent.ID}); !errors.As(err, &pe) || pe.Code != "fork_failed" {
 		t.Fatalf("transport error fork.copy = %v, want fork_failed", err)
 	}
-	if _, statErr := os.Stat(paths.Manifest(transportChildID)); statErr != nil {
-		t.Fatalf("child manifest was removed on ambiguous transport failure: %v", statErr)
+	retained, rerr := LoadManifest(transportChildID)
+	if rerr != nil || !retained.ForkCopyPending {
+		t.Fatalf("retained child after ambiguous transport failure = (%+v, %v), want ForkCopyPending=true", retained, rerr)
+	}
+	if _, err := Resume(api.ResumeArgs{ID: transportChildID}); !errors.As(err, &pe) || pe.Code != "fork_incomplete" {
+		t.Fatalf("Resume(ForkCopyPending child) = %v, want fork_incomplete", err)
+	}
+	if _, err := Fork(api.ForkArgs{ID: transportChildID}); !errors.As(err, &pe) || pe.Code != "fork_incomplete" {
+		t.Fatalf("Fork(ForkCopyPending child) = %v, want fork_incomplete", err)
+	}
+	if _, err := StartDeferred(api.SessionStartArgs{ID: transportChildID}); !errors.As(err, &pe) || pe.Code != "bad_request" {
+		t.Fatalf("StartDeferred(ForkCopyPending child) = %v, want bad_request", err)
+	}
+	if rres, ok := restoreOneWith(transportChildID, nil, BootID(), true, nil, nil, false); !ok || rres.Action != "skipped" || !strings.Contains(rres.Why, "fork copy") {
+		t.Fatalf("restoreOneWith(ForkCopyPending child) = (%+v, %v), want skipped fork copy", rres, ok)
 	}
 	_ = removeSessionDir(paths.SessionDir(transportChildID))
 
@@ -285,6 +299,9 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 
 	oldSup := startSupervisor
 	startSupervisor = func(m *Manifest) error {
+		if m.ForkCopyPending {
+			t.Errorf("ForkCopyPending still true when startSupervisor called for %s", m.ID)
+		}
 		// Leave manifest in StateStarting with AgentPID == 0 to simulate startup timeout.
 		m.Run.Unit = "test-unit.service"
 		return m.Save()

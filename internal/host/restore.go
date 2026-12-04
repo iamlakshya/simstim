@@ -110,6 +110,8 @@ func restoreOneWith(id string, m *Manifest, boot string, all bool, admitIdx *adm
 	switch {
 	case alive(id):
 		return r, false
+	case m.ForkCopyPending:
+		r.Action, r.Why = "skipped", "fork copy did not finish"
 	case m.Status.State == StateExited || (m.Status.State == StateErrored && !api.IsStatusSequenceSource(m.Status.Source)):
 		r.Action, r.Why = "skipped", "the agent had ended"
 	case m.Status.State == StateStopped && !all:

@@ -112,6 +112,9 @@ func prepareRewindLocked(a api.RewindArgs) (m *Manifest, keep int, secrets map[s
 	if err != nil {
 		return nil, 0, nil, CheckpointRecord{}, "", UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
 	}
+	if m.ForkCopyPending {
+		return nil, 0, nil, CheckpointRecord{}, "", forkCopyIncompleteError(m)
+	}
 	keep, err = checkCheckpointEligible(m)
 	if err != nil {
 		return nil, 0, nil, CheckpointRecord{}, "", err

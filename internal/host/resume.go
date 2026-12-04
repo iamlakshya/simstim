@@ -111,6 +111,9 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 // resumePrimaryLocked resumes a primary (or standalone) session while its
 // session lock is already held by the caller.
 func resumePrimaryLocked(id string, m *Manifest, a api.ResumeArgs, skipWakeChildID string) (*ResumeResult, error) {
+	if m.ForkCopyPending {
+		return nil, forkCopyIncompleteError(m)
+	}
 	if alive(id) && !api.StatusEnded(m.Status.State, m.Status.Source) {
 		return nil, UserError("agent_running", "the agent of "+m.Name+" still runs",
 			"Attach to it. To start it again, quit the agent first, then resume the session.")

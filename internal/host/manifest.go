@@ -111,6 +111,10 @@ type Manifest struct {
 	// ForkPending is true until the child's first guest start renames branches
 	// from refs/heads/<brand>/<parent>/ to refs/heads/<brand>/<child>/.
 	ForkPending bool `json:"fork_pending,omitempty"`
+	// ForkCopyPending is true while a forked child's data copy from its source
+	// session has not been confirmed complete. Lifecycle operations refuse to
+	// start or fork the child until Fork clears this flag after copy succeeds.
+	ForkCopyPending bool `json:"fork_copy_pending,omitempty"`
 	// Task is the short task description given at session start, if any.
 	Task string `json:"task,omitempty"`
 	// SeedHeads records the trusted base commit OID of each seeded workspace
