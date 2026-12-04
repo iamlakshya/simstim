@@ -198,3 +198,19 @@ func walledEnv(a NewArgs, id, guestHome, resolvedBin string, agent agents.Agent,
 	applyAgentEnv(vars, agent, inline, true, false)
 	return sortedEnvMap(vars), term
 }
+
+// sessionEnv returns the agent's environment: the login environment, the
+// terminal's identity, the session's own variables and those of the agent's
+// inline mode. It also returns the TERM it chose.
+func sessionEnv(a NewArgs, id string, login []string, agent agents.Agent, inline bool) (env []string, term string) {
+	var colorterm string
+	term, colorterm = resolveTerminalEnv(a)
+	extra := map[string]string{
+		"TERM": term, "COLORTERM": colorterm,
+		"TERM_PROGRAM": a.TermProgram, "TERM_PROGRAM_VERSION": a.TermProgramVersion,
+		// Only the hook socket: guest init places hook.sock in GuestRuntimeDir (spec 21.6).
+		brand.Env("SESSION"): id, brand.Env("HOOK_SOCK"): paths.GuestHookSocket(id),
+	}
+	applyAgentEnv(extra, agent, inline, false, false)
+	return AgentEnv(login, extra), term
+}

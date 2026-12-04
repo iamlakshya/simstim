@@ -16,7 +16,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -208,22 +207,6 @@ func pickAgent(a NewArgs) (argv []string, kind string, agent agents.Agent, known
 		return nil, "", agent, known, UserError("unknown_agent", fmt.Sprintf("unknown agent %q", a.Agent), "Pick one of the listed agents, or pass a command.")
 	}
 	return slices.Clone(argv), kind, agent, known, nil
-}
-
-// sessionEnv returns the agent's environment: the login environment, the
-// terminal's identity, the session's own variables and those of the agent's
-// inline mode. It also returns the TERM it chose.
-func sessionEnv(a NewArgs, id string, login []string, agent agents.Agent, inline bool) (env []string, term string) {
-	var colorterm string
-	term, colorterm = resolveTerminalEnv(a)
-	extra := map[string]string{
-		"TERM": term, "COLORTERM": colorterm,
-		"TERM_PROGRAM": a.TermProgram, "TERM_PROGRAM_VERSION": a.TermProgramVersion,
-		// Only the hook socket: guest init places hook.sock in GuestRuntimeDir (spec 21.6).
-		brand.Env("SESSION"): id, brand.Env("HOOK_SOCK"): paths.GuestHookSocket(id),
-	}
-	applyAgentEnv(extra, agent, inline, false, false)
-	return AgentEnv(login, extra), term
 }
 
 // passesID reports whether the command argv hands the agent the ID id, in
