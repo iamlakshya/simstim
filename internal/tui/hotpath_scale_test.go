@@ -426,4 +426,25 @@ func TestSessionsViewUsesCachedRowMetadataAndConstantLookup(t *testing.T) {
 	if len(v.rows) != hs.m.listRoom() {
 		t.Fatalf("rendered %d rows, want visible window %d", len(v.rows), hs.m.listRoom())
 	}
+
+	// Returning to scrHosts with m.want set while rowCache.byKey still holds
+	// prior scrSessions entries must not panic in syncSel and must preserve m.want.
+	wantKey := rows[299].key()
+	hs.m.want = wantKey
+	hs.m.backToHosts()
+	if hs.m.screen != scrHosts || hs.m.sel != (sessKey{}) || hs.m.selIdx != 0 || hs.m.want != wantKey {
+		t.Fatalf("after backToHosts with want: screen=%v sel=%+v selIdx=%d want=%+v", hs.m.screen, hs.m.sel, hs.m.selIdx, hs.m.want)
+	}
+
+	// Removing the actively viewed host while rowCache.byKey is populated and
+	// m.autoSel is false must not panic in syncSel.
+	hs.key("enter")
+	hs.m.want = sessKey{}
+	hs.m.autoSel = false
+	hs.m.sel = wantKey
+	_ = hs.m.rows()
+	_ = hs.m.removeHost("box")
+	if hs.m.screen != scrHosts || hs.m.sel != (sessKey{}) || hs.m.selIdx != 0 {
+		t.Fatalf("after removeHost on active host: screen=%v sel=%+v selIdx=%d", hs.m.screen, hs.m.sel, hs.m.selIdx)
+	}
 }

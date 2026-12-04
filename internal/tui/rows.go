@@ -235,6 +235,14 @@ func (m *Model) rows() []sessRow {
 	return rows
 }
 
+func (m *Model) rowsWithIndex() ([]sessRow, map[sessKey]int) {
+	rows, _, _ := m.rowsMeta()
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows, m.rowCache.byKey
+}
+
 func (m *Model) cachedSessionRowCount() int {
 	_, n, _ := m.rowsMeta()
 	return n
@@ -304,7 +312,7 @@ func (m *Model) selectedPair() (*hostConn, *client.Session) {
 	if m.screen != scrSessions || m.sel == (sessKey{}) {
 		return nil, nil
 	}
-	rows := m.rows()
+	rows, byKey := m.rowsWithIndex()
 	if m.selIdx >= 0 && m.selIdx < len(rows) {
 		r := rows[m.selIdx]
 		if r.kind == rowSession && r.key() == m.sel && r.h != nil &&
@@ -312,7 +320,7 @@ func (m *Model) selectedPair() (*hostConn, *client.Session) {
 			return r.h, &r.h.sessions[r.sessIdx]
 		}
 	}
-	if idx, ok := m.rowCache.byKey[m.sel]; ok && idx >= 0 && idx < len(rows) {
+	if idx, ok := byKey[m.sel]; ok && idx >= 0 && idx < len(rows) {
 		r := rows[idx]
 		if r.h != nil && r.sessIdx >= 0 && r.sessIdx < len(r.h.sessions) && r.h.sessions[r.sessIdx].ID == m.sel.id {
 			return r.h, &r.h.sessions[r.sessIdx]
@@ -335,9 +343,9 @@ func (m *Model) selectedPair() (*hostConn, *client.Session) {
 // attached to) is taken as soon as it is listed.
 func (m *Model) syncSel() {
 	m.hostSel = max(min(m.hostSel, len(m.visibleHosts())-1), 0)
-	rows := m.rows()
+	rows, byKey := m.rowsWithIndex()
 	find := func(k sessKey) int {
-		if idx, ok := m.rowCache.byKey[k]; ok {
+		if idx, ok := byKey[k]; ok && idx >= 0 && idx < len(rows) {
 			return idx
 		}
 		return -1
