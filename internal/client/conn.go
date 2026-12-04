@@ -49,6 +49,7 @@ type Conn struct {
 	verifiedImages map[string]string
 	leaseErr       error
 	onLeaseErr     func(error)
+	leaseErrCh     chan error
 
 	lastRecv       atomic.Int64
 	hostTrusted    atomic.Bool

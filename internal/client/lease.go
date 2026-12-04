@@ -12,7 +12,13 @@ import (
 const BridgeIdleExit = 30 * time.Second
 
 // leasePeriod is how often a connected client renews a sandbox's lease.
-var leasePeriod = time.Minute
+var (
+	leasePeriod          = time.Minute
+	leaseSessionsTimeout = 30 * time.Second
+	leaseRenewTimeout    = 30 * time.Second
+)
+
+const leaseErrQueueSize = 8
 
 // keepAlive pings the bridge every d while c is open, so that a bridge which
 // would outlive a lost client (see KeepAliver) knows the client is there.
@@ -54,6 +60,14 @@ func (c *Conn) recordLeaseResult(err error) {
 	prev := c.leaseErr
 	c.leaseErr = err
 	fn := c.onLeaseErr
+	var ch chan error
+	if err != nil && fn != nil && c.done != nil {
+		select {
+		case <-c.done:
+		default:
+			ch = c.ensureLeaseErrDispatcherLocked()
+		}
+	}
 	c.mu.Unlock()
 	if err == nil {
 		return
@@ -63,8 +77,68 @@ func (c *Conn) recordLeaseResult(err error) {
 	} else {
 		DebugLog().Debug("machine lease renewal still failing", "host", c.Host.Name, "err", err)
 	}
-	if fn != nil {
+	if fn == nil {
+		return
+	}
+	if c.done == nil {
 		fn(err)
+		return
+	}
+	if ch == nil {
+		return
+	}
+	c.enqueueLeaseError(ch, err)
+}
+
+func (c *Conn) ensureLeaseErrDispatcherLocked() chan error {
+	if c.leaseErrCh != nil {
+		return c.leaseErrCh
+	}
+	ch := make(chan error, leaseErrQueueSize)
+	c.leaseErrCh = ch
+	go c.dispatchLeaseErrors(ch)
+	return ch
+}
+
+func (c *Conn) enqueueLeaseError(ch chan error, err error) {
+	select {
+	case <-c.done:
+		return
+	case ch <- err:
+		return
+	default:
+	}
+	// Channel is full: drop the oldest queued error so the latest failure is
+	// kept without blocking the lease worker.
+	select {
+	case <-ch:
+	default:
+	}
+	select {
+	case <-c.done:
+	case ch <- err:
+	default:
+	}
+}
+
+func (c *Conn) dispatchLeaseErrors(ch <-chan error) {
+	for {
+		select {
+		case <-c.done:
+			return
+		case err := <-ch:
+			select {
+			case <-c.done:
+				return
+			default:
+			}
+			c.mu.Lock()
+			fn := c.onLeaseErr
+			c.mu.Unlock()
+			if fn != nil {
+				fn(err)
+			}
+		}
 	}
 }
 
@@ -90,12 +164,12 @@ func keepLease(ctx context.Context, c *Conn, l Leaser, period time.Duration) {
 		if !c.leaseStillOpen(ctx) {
 			return
 		}
-		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		busy, idle := l.Leases()
 		d := idle
-		sessions, err := c.Sessions(rctx)
+		sctx, scancel := context.WithTimeout(ctx, leaseSessionsTimeout)
+		sessions, err := c.Sessions(sctx)
+		scancel()
 		if !c.leaseStillOpen(ctx) {
-			cancel()
 			return
 		}
 		if err != nil || anyWorking(sessions) {
@@ -103,8 +177,9 @@ func keepLease(ctx context.Context, c *Conn, l Leaser, period time.Duration) {
 			// frozen mid-turn costs more than a few idle minutes.
 			d = busy
 		}
+		rctx, rcancel := context.WithTimeout(ctx, leaseRenewTimeout)
 		rerr := l.Renew(rctx, d)
-		cancel()
+		rcancel()
 		if !c.leaseStillOpen(ctx) {
 			return
 		}
