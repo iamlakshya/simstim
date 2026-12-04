@@ -26,6 +26,7 @@ type guideCreate struct {
 	started   bool
 	stopped   bool
 	completed bool
+	ended     bool
 	msg       createdMsg
 	done      chan struct{}
 	once      sync.Once
@@ -41,15 +42,11 @@ func (r *guideCreate) start() bool {
 	return true
 }
 
-func (r *guideCreate) end() { r.once.Do(func() { close(r.done) }) }
-
-func (r *guideCreate) finished() bool {
-	select {
-	case <-r.done:
-		return true
-	default:
-		return false
-	}
+func (r *guideCreate) end() {
+	r.mu.Lock()
+	r.ended = true
+	r.mu.Unlock()
+	r.once.Do(func() { close(r.done) })
 }
 
 func (r *guideCreate) complete(msg createdMsg) {
@@ -64,13 +61,22 @@ func (r *guideCreate) result() (createdMsg, bool) {
 	return r.msg, r.completed
 }
 
+func (r *guideCreate) snapshot() (msg createdMsg, completed, ended bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.msg, r.completed, r.ended
+}
+
 func (r *guideCreate) requestStop() bool {
 	r.mu.Lock()
 	r.stopped = true
 	started := r.started
+	if !started {
+		r.ended = true
+	}
 	r.mu.Unlock()
 	if !started {
-		r.end()
+		r.once.Do(func() { close(r.done) })
 	}
 	return started
 }
@@ -107,11 +113,12 @@ func (m *Model) stopGuide(g *guide) {
 func (m *Model) stopGuideWait(g *guide, wait time.Duration) {
 	g.haltWait(wait)
 	if r := g.creation; r != nil {
-		if msg, ok := r.result(); ok {
+		msg, ok, ended := r.snapshot()
+		if ok {
 			if msg.err == nil {
 				m.rememberCreatedHost(msg.host)
 			}
-		} else if !r.finished() && !slices.Contains(m.retiringGuides, r) {
+		} else if !ended && !slices.Contains(m.retiringGuides, r) {
 			m.retiringGuides = append(m.retiringGuides, r)
 		}
 		g.creation = nil
@@ -172,8 +179,8 @@ func (m *Model) finishRetiringGuide(r *guideCreate) bool {
 	if r == nil || !slices.Contains(m.retiringGuides, r) {
 		return false
 	}
-	msg, ok := r.result()
-	if !ok && !r.finished() {
+	msg, ok, ended := r.snapshot()
+	if !ok && !ended {
 		return false
 	}
 	if ok && msg.err == nil {
@@ -189,8 +196,8 @@ func (m *Model) drainRetiringGuides(wait bool, deadline time.Time) {
 		if wait {
 			r.stopAndWait(max(time.Until(deadline), 0))
 		}
-		msg, ok := r.result()
-		if !ok && !r.finished() {
+		msg, ok, ended := r.snapshot()
+		if !ok && !ended {
 			pending = append(pending, r)
 			continue
 		}

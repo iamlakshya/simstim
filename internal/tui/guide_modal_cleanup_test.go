@@ -345,3 +345,56 @@ func TestGuideSuccessDuringCancellationStillPreparesSavedHost(t *testing.T) {
 		t.Fatal("a late duplicate success replaced the current wizard")
 	}
 }
+
+func TestRetiringGuideNeverDropsCompletedHostOnConcurrentEnd(t *testing.T) {
+	for _, op := range []string{"finish", "drain", "stop"} {
+		t.Run(op, func(t *testing.T) {
+			for range 2000 {
+				be := newFakeBackend()
+				m := New(context.Background(), be, Options{Now: func() time.Time { return now }})
+				r := &guideCreate{done: make(chan struct{})}
+				r.start()
+				saved := client.Host{Name: "made", SSH: "made"}
+				msg := createdMsg{run: r, host: saved}
+				var g *guide
+				if op == "stop" {
+					g = &guide{creation: r, done: r.done}
+				} else {
+					m.retiringGuides = []*guideCreate{r}
+				}
+
+				goStart := make(chan struct{})
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-goStart
+					r.complete(msg)
+					r.end()
+				}()
+
+				close(goStart)
+				switch op {
+				case "finish":
+					m.finishRetiringGuide(r)
+				case "drain":
+					m.drainRetiringGuides(false, time.Time{})
+				case "stop":
+					m.stopGuideWait(g, 0)
+				}
+				wg.Wait()
+
+				if m.hostByName("made") == nil && len(m.retiringGuides) == 0 {
+					m.Close()
+					t.Fatalf("%s dropped retiring guide without remembering completed host", op)
+				}
+				m.drainRetiringGuides(false, time.Time{})
+				if m.hostByName("made") == nil || len(m.retiringGuides) != 0 {
+					m.Close()
+					t.Fatalf("%s left host=%v retiring=%d after final drain", op, m.hostByName("made"), len(m.retiringGuides))
+				}
+				m.Close()
+			}
+		})
+	}
+}
