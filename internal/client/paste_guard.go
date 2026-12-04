@@ -311,6 +311,10 @@ type privateFolder struct {
 // and must not be uploaded into a session (the paste guard's rules, spec 7.6
 // and 21.1), or "" when it is allowed.
 func CheckSensitiveLocalPath(path string) string {
+	return checkSensitiveLocalPathInHome(path, "", false)
+}
+
+func checkSensitiveLocalPathInHome(path, homeDir string, explicitHome bool) string {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "could not be checked (" + err.Error() + ")"
@@ -319,9 +323,16 @@ func CheckSensitiveLocalPath(path string) string {
 	if err != nil {
 		return "could not be checked (" + err.Error() + ")"
 	}
-	folders, err := privateFolderInfos()
-	if err != nil {
-		return "could not be checked (" + err.Error() + ")"
+	var folders []privateFolder
+	if !explicitHome || homeDir != "" {
+		if homeDir != "" {
+			folders = privateFolderInfosAt(homeDir)
+		} else {
+			folders, err = privateFolderInfos()
+			if err != nil {
+				return "could not be checked (" + err.Error() + ")"
+			}
+		}
 	}
 	for _, p := range []string{path, resolved} {
 		if why := inPrivateFolder(p, folders); why != "" {
@@ -355,13 +366,17 @@ func privateFolderInfos() ([]privateFolder, error) {
 	if home == "" {
 		return nil, errors.New("home folder is unavailable")
 	}
+	return privateFolderInfosAt(home), nil
+}
+
+func privateFolderInfosAt(home string) []privateFolder {
 	var out []privateFolder
 	for _, d := range privateFolders {
 		if fi, err := os.Stat(filepath.Join(home, filepath.FromSlash(d))); err == nil {
 			out = append(out, privateFolder{name: d, info: fi})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // inPrivateFolder says whether path is inside a private folder, by the

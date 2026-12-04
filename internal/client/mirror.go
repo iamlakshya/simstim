@@ -110,7 +110,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	if strings.TrimSpace(localDir) == "" {
 		localDir = "."
 	}
-	homeDir, _ := os.UserHomeDir()
+	homeDir, explicitHome := homeDirFromContext(ctx)
 	absDir, err := expandLaptopPath(localDir, homeDir)
 	if err != nil {
 		return nil, err
@@ -132,7 +132,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 			Kind: KindUsage,
 		}
 	}
-	if why := CheckSensitiveLocalPath(absDir); why != "" {
+	if why := checkSensitiveLocalPathInHome(absDir, homeDir, explicitHome); why != "" {
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("refused to mirror %s: %s", CleanPath(absDir), why),
 			Hint: "Run inside a project folder rather than a private folder.",
@@ -149,7 +149,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 	if err != nil {
 		return nil, err
 	}
-	homeFiles, cleanDirs, err := CollectAgentSettings(homeDir, agentKind)
+	homeFiles, cleanDirs, err := collectAgentSettingsForHome(homeDir, agentKind, explicitHome)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 			return nil, err
 		}
 	} else {
-		if err := populateMirrorCopy(ctx, pm, homeDir, absDir, sizes, mirrorPrivate); err != nil {
+		if err := populateMirrorCopy(ctx, pm, homeDir, explicitHome, absDir, sizes, mirrorPrivate); err != nil {
 			return nil, err
 		}
 	}
@@ -197,7 +197,7 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 		})
 	}
 	if opts.Continue {
-		conv, cerr := CollectProjectConversationsContext(ctx, homeDir, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets)
+		conv, cerr := collectProjectConversationsForHome(ctx, homeDir, explicitHome, absDir, pm.GuestCwd, agentKind, sizes.CPMax, opts.Secrets, true)
 		if cerr != nil {
 			return nil, cerr
 		}
@@ -232,6 +232,10 @@ func ResolveMirrorPrivate(s Settings, h Host) (string, error) {
 // modes. A broken non-private symlink returns "" so callers skip it as a normal
 // symlink rather than reporting it as a private file.
 func checkMirrorEntrySensitive(fullLocal, name string, fi fs.FileInfo) string {
+	return checkMirrorEntrySensitiveInHome(fullLocal, name, fi, "", false)
+}
+
+func checkMirrorEntrySensitiveInHome(fullLocal, name string, fi fs.FileInfo, homeDir string, explicitHome bool) string {
 	if why := privateRelPath(name); why != "" {
 		return why
 	}
@@ -240,7 +244,7 @@ func checkMirrorEntrySensitive(fullLocal, name string, fi fs.FileInfo) string {
 			return ""
 		}
 	}
-	return CheckSensitiveLocalPath(fullLocal)
+	return checkSensitiveLocalPathInHome(fullLocal, homeDir, explicitHome)
 }
 
 func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir, top string, sizes SandboxSizes, mirrorPrivate string, progress SeedProgressFunc) error {
@@ -278,7 +282,7 @@ func populateMirrorGit(ctx context.Context, pm *PreparedMirror, homeDir, absDir,
 	return nil
 }
 
-func populateMirrorCopy(ctx context.Context, pm *PreparedMirror, homeDir, absDir string, sizes SandboxSizes, mirrorPrivate string) error {
+func populateMirrorCopy(ctx context.Context, pm *PreparedMirror, homeDir string, explicitHome bool, absDir string, sizes SandboxSizes, mirrorPrivate string) error {
 	guestHome, wsGuest, guestCwd, err := resolveMirrorGuestPaths(homeDir, absDir, "")
 	if err != nil {
 		return err
@@ -287,7 +291,7 @@ func populateMirrorCopy(ctx context.Context, pm *PreparedMirror, homeDir, absDir
 	if err != nil {
 		return err
 	}
-	totalBytes, skipped, leftBehind, err := validateMirrorCopyDir(absDir, sizes.CPMax, DefaultCPMaxEntries, mirrorPrivate)
+	totalBytes, skipped, leftBehind, err := validateMirrorCopyDirForHome(absDir, homeDir, explicitHome, sizes.CPMax, DefaultCPMaxEntries, mirrorPrivate)
 	if err != nil {
 		return err
 	}

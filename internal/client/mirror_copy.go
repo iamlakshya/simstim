@@ -13,6 +13,8 @@ import (
 type mirrorCopyWalker struct {
 	root          *os.Root
 	baseDir       string
+	homeDir       string
+	explicitHome  bool
 	maxBytes      int64
 	maxEntries    int
 	mirrorPrivate string
@@ -26,6 +28,10 @@ type mirrorCopyWalker struct {
 }
 
 func collectMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirrorPrivate string) ([]localEntry, int64, []string, []string, error) {
+	return collectMirrorCopyDirForHome(localDir, "", false, maxBytes, maxEntries, mirrorPrivate)
+}
+
+func collectMirrorCopyDirForHome(localDir, homeDir string, explicitHome bool, maxBytes int64, maxEntries int, mirrorPrivate string) ([]localEntry, int64, []string, []string, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
@@ -44,6 +50,8 @@ func collectMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirro
 	w := &mirrorCopyWalker{
 		root:          root,
 		baseDir:       localDir,
+		homeDir:       homeDir,
+		explicitHome:  explicitHome,
 		maxBytes:      maxBytes,
 		maxEntries:    maxEntries,
 		mirrorPrivate: mirrorPrivate,
@@ -55,7 +63,11 @@ func collectMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirro
 }
 
 func validateMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirrorPrivate string) (int64, []string, []string, error) {
-	_, totalBytes, skipped, leftBehind, err := collectMirrorCopyDir(localDir, maxBytes, maxEntries, mirrorPrivate)
+	return validateMirrorCopyDirForHome(localDir, "", false, maxBytes, maxEntries, mirrorPrivate)
+}
+
+func validateMirrorCopyDirForHome(localDir, homeDir string, explicitHome bool, maxBytes int64, maxEntries int, mirrorPrivate string) (int64, []string, []string, error) {
+	_, totalBytes, skipped, leftBehind, err := collectMirrorCopyDirForHome(localDir, homeDir, explicitHome, maxBytes, maxEntries, mirrorPrivate)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -123,7 +135,7 @@ func (w *mirrorCopyWalker) walk(rel string, depth int) error {
 			return fmt.Errorf("stat %s: %w", child, err)
 		}
 		fullLocal := filepath.Join(w.baseDir, filepath.FromSlash(child))
-		if why := checkMirrorEntrySensitive(fullLocal, child, fi); why != "" {
+		if why := checkMirrorEntrySensitiveInHome(fullLocal, child, fi, w.homeDir, w.explicitHome); why != "" {
 			if w.mirrorPrivate == api.MirrorPrivateRefuse {
 				return &UserError{
 					Msg:  fmt.Sprintf("refused to mirror %s: %s", CleanPath(fullLocal), why),

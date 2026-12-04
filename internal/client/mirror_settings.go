@@ -23,7 +23,19 @@ import (
 // os.OpenRoot(homeDir), skips symlinks and non-regular files, and never reads
 // credential files or private folders (decision 0061).
 func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, cleanDirs []string, err error) {
-	if homeDir == "" {
+	return collectAgentSettingsForHome(homeDir, agentKind, false)
+}
+
+func homeDirFromContext(ctx context.Context) (homeDir string, explicit bool) {
+	if st := explicitStoreFromContext(ctx); st != nil {
+		return st.HomeDir(), true
+	}
+	h, _ := os.UserHomeDir()
+	return h, false
+}
+
+func collectAgentSettingsForHome(homeDir, agentKind string, explicitHome bool) (files []api.HomeFile, cleanDirs []string, err error) {
+	if homeDir == "" && !explicitHome {
 		homeDir, _ = os.UserHomeDir()
 	}
 	if homeDir == "" {
@@ -49,7 +61,7 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, cleanDirs, nil
 		}
-		return nil, cleanDirs, fmt.Errorf("open home folder %s: %w", CleanPath(homeDir), err)
+		return nil, nil, fmt.Errorf("open home folder %s: %w", CleanPath(homeDir), err)
 	}
 	defer root.Close()
 
@@ -57,9 +69,15 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve home folder %s: %w", CleanPath(homeDir), err)
 	}
-	folders, err := privateFolderInfos()
-	if err != nil {
-		return nil, nil, fmt.Errorf("check private folders: %w", err)
+	var folders []privateFolder
+	if explicitHome {
+		folders = privateFolderInfosAt(homeDir)
+	} else {
+		folders, err = privateFolderInfos()
+		if err != nil {
+			return nil, nil, fmt.Errorf("check private folders: %w", err)
+		}
+		folders = append(folders, privateFolderInfosAt(homeDir)...)
 	}
 	baseDir, why, err := openCheckedBaseDir(realHome, folders)
 	if err != nil {
@@ -69,7 +87,7 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 		return nil, nil, fmt.Errorf("open home folder %s: %w", CleanPath(homeDir), err)
 	}
 	if why != "" {
-		return nil, cleanDirs, nil
+		return nil, nil, mirrorRefusedUploadError(homeDir, why)
 	}
 	defer baseDir.Close()
 
@@ -288,11 +306,8 @@ func ReadLocalGitIdentity(ctx context.Context, dir string) (name, email string) 
 // PrepareMirrorRefresh gathers fresh non-secret laptop agent settings and git
 // identity for refreshing an existing mirrored session on start or resume.
 func PrepareMirrorRefresh(ctx context.Context, localDir, agentKind string) (api.MirrorRefreshArgs, error) {
-	homeDir := ""
-	if st := explicitStoreFromContext(ctx); st != nil {
-		homeDir = st.HomeDir()
-	}
-	files, cleanDirs, err := CollectAgentSettings(homeDir, agentKind)
+	homeDir, explicitHome := homeDirFromContext(ctx)
+	files, cleanDirs, err := collectAgentSettingsForHome(homeDir, agentKind, explicitHome)
 	if err != nil {
 		return api.MirrorRefreshArgs{}, err
 	}

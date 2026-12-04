@@ -1,8 +1,11 @@
 package client
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -109,5 +112,103 @@ experimental_bearer_token = "bt-laptop-array-secret"
 	}
 	if !strings.Contains(body, "o3") || !strings.Contains(body, "tools") {
 		t.Errorf("CollectAgentSettings dropped non-secret preferences:\n%s", body)
+	}
+}
+
+func TestCollectAgentSettingsRefusesPrivateHomeWithoutCleanDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix openCheckedBaseDir private ancestor check")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sshSub := filepath.Join(home, ".ssh", "sub")
+	if err := os.MkdirAll(sshSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files, cleanDirs, err := CollectAgentSettings(sshSub, "claude")
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "copy_sensitive" || ue.Kind != KindRefused {
+		t.Fatalf("CollectAgentSettings(private home) err = %#v, want copy_sensitive/KindRefused", err)
+	}
+	if len(files) != 0 || len(cleanDirs) != 0 {
+		t.Fatalf("CollectAgentSettings(private home) returned files=%v cleanDirs=%v, want nil/nil", files, cleanDirs)
+	}
+}
+
+func TestPrepareMirrorFolderUsesStoreHomeAndPreservesEmptyStoreHome(t *testing.T) {
+	procHome := t.TempDir()
+	storeHome := t.TempDir()
+	t.Setenv("HOME", procHome)
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(procHome, ".claude", "CLAUDE.md"), "FROM_PROCESS_HOME\n")
+	writeFile(filepath.Join(storeHome, ".claude", "CLAUDE.md"), "FROM_STORE_HOME\n")
+	projDir := filepath.Join(storeHome, "proj")
+	writeFile(filepath.Join(projDir, "hello.txt"), "hi\n")
+
+	// 1. Explicit Store with custom HomeDir: both PrepareMirrorFolderWithOptions and PrepareMirrorRefresh use storeHome.
+	st := NewStore(Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   storeHome,
+	})
+	ctx := WithStore(context.Background(), st)
+	pm, err := PrepareMirrorFolderWithOptions(ctx, "~/proj", "claude", DefaultSettings(), Host{Name: "vps"}, MirrorOptions{}, nil)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolderWithOptions(storeHome): %v", err)
+	}
+	defer pm.Cleanup()
+	ref, err := PrepareMirrorRefresh(ctx, projDir, "claude")
+	if err != nil {
+		t.Fatalf("PrepareMirrorRefresh(storeHome): %v", err)
+	}
+	if len(pm.HomeFiles) != 1 || string(pm.HomeFiles[0].Data) != "FROM_STORE_HOME\n" {
+		t.Fatalf("PrepareMirrorFolderWithOptions HomeFiles = %+v, want FROM_STORE_HOME", pm.HomeFiles)
+	}
+	if len(ref.HomeFiles) != 1 || string(ref.HomeFiles[0].Data) != "FROM_STORE_HOME\n" {
+		t.Fatalf("PrepareMirrorRefresh HomeFiles = %+v, want FROM_STORE_HOME", ref.HomeFiles)
+	}
+
+	// Private folder under storeHome is refused when mirroring it.
+	storeSSH := filepath.Join(storeHome, ".ssh")
+	writeFile(filepath.Join(storeSSH, "id_ed25519"), "key")
+	if _, err := PrepareMirrorFolderWithOptions(ctx, storeSSH, "claude", DefaultSettings(), Host{Name: "vps"}, MirrorOptions{}, nil); err == nil {
+		t.Fatal("PrepareMirrorFolderWithOptions allowed storeHome/.ssh, want refusal")
+	}
+
+	// 2. Explicit Store with empty HomeDir must not fall back to os.UserHomeDir().
+	emptyHomeStore := NewStore(Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   "",
+	})
+	emptyCtx := WithStore(context.Background(), emptyHomeStore)
+	pmEmpty, err := PrepareMirrorFolderWithOptions(emptyCtx, projDir, "claude", DefaultSettings(), Host{Name: "vps"}, MirrorOptions{}, nil)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolderWithOptions(empty home): %v", err)
+	}
+	defer pmEmpty.Cleanup()
+	if len(pmEmpty.HomeFiles) != 0 {
+		t.Fatalf("PrepareMirrorFolderWithOptions(empty home) leaked process HomeFiles = %+v", pmEmpty.HomeFiles)
+	}
+	refEmpty, err := PrepareMirrorRefresh(emptyCtx, projDir, "claude")
+	if err != nil {
+		t.Fatalf("PrepareMirrorRefresh(empty home): %v", err)
+	}
+	if len(refEmpty.HomeFiles) != 0 {
+		t.Fatalf("PrepareMirrorRefresh(empty home) leaked process HomeFiles = %+v", refEmpty.HomeFiles)
+	}
+	if _, err := PrepareMirrorFolderWithOptions(emptyCtx, projDir, "claude", DefaultSettings(), Host{Name: "vps"}, MirrorOptions{Continue: true}, nil); err == nil {
+		t.Fatal("PrepareMirrorFolderWithOptions(empty home, Continue:true) unexpectedly fell back to process home")
 	}
 }

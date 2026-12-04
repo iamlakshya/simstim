@@ -100,6 +100,10 @@ func CollectProjectConversationsContext(ctx context.Context, homeDir, projectDir
 }
 
 func collectProjectConversations(ctx context.Context, homeDir, projectDir, guestCwd, agentKind string, maxBytes int64, secrets map[string]string, scanSecrets bool) (*PreparedConversation, error) {
+	return collectProjectConversationsForHome(ctx, homeDir, false, projectDir, guestCwd, agentKind, maxBytes, secrets, scanSecrets)
+}
+
+func collectProjectConversationsForHome(ctx context.Context, homeDir string, explicitHome bool, projectDir, guestCwd, agentKind string, maxBytes int64, secrets map[string]string, scanSecrets bool) (*PreparedConversation, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
@@ -116,7 +120,7 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 			Kind: KindUsage,
 		}
 	}
-	if homeDir == "" {
+	if homeDir == "" && !explicitHome {
 		homeDir, _ = os.UserHomeDir()
 	}
 	if homeDir == "" {
@@ -373,7 +377,7 @@ func (c *convCollector) walkSubtree(ctx context.Context, srcDir, dstDir string, 
 			return nil
 		}
 		fullLocal := filepath.Join(c.homeDir, filepath.FromSlash(childSrc))
-		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
+		if why := checkSensitiveLocalPathInHome(fullLocal, c.homeDir, true); why != "" {
 			return &UserError{
 				Msg:  fmt.Sprintf("refused to carry conversation file %s: %s", CleanPath(childSrc), why),
 				Hint: "Remove private files from the agent's project folder before using --continue.",
@@ -436,7 +440,7 @@ func (c *convCollector) walkJSONL(ctx context.Context, dir, suffix string, want 
 			return nil //nolint:nilerr // unreadable or non-matching transcript is skipped
 		}
 		fullLocal := filepath.Join(c.homeDir, filepath.FromSlash(child))
-		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
+		if why := checkSensitiveLocalPathInHome(fullLocal, c.homeDir, true); why != "" {
 			return &UserError{
 				Msg:  fmt.Sprintf("refused to carry conversation file %s: %s", CleanPath(child), why),
 				Hint: "Remove private files from the agent's session folder before using --continue.",

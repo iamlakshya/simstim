@@ -122,6 +122,7 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 }
 
 func collectMirrorPrivateDiffPaths(ctx context.Context, top, mirrorPrivate string) ([]string, error) {
+	homeDir, explicitHome := homeDirFromContext(ctx)
 	changedRaw, err := seedGitBytes(ctx, top, nil, "diff", "--name-only", "-z", "--diff-filter=ACMRTU", "HEAD")
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
@@ -133,7 +134,7 @@ func collectMirrorPrivateDiffPaths(ctx context.Context, top, mirrorPrivate strin
 	for _, rel := range splitNULPaths(changedRaw) {
 		full := filepath.Join(top, filepath.FromSlash(rel))
 		fi, _ := os.Lstat(full)
-		if why := checkMirrorEntrySensitive(full, rel, fi); why != "" {
+		if why := checkMirrorEntrySensitiveInHome(full, rel, fi, homeDir, explicitHome); why != "" {
 			if mirrorPrivate == api.MirrorPrivateRefuse {
 				return nil, &UserError{
 					Msg:  fmt.Sprintf("refused to mirror changed file %s: %s", CleanPath(rel), why),
@@ -150,6 +151,7 @@ func collectMirrorPrivateDiffPaths(ctx context.Context, top, mirrorPrivate strin
 }
 
 func collectMirrorUntracked(ctx context.Context, top string, patchSize, cpMax int64, mirrorPrivate string) (files, skipped, leftBehind []string, totalBytes int64, err error) {
+	homeDir, explicitHome := homeDirFromContext(ctx)
 	untrackedRaw, err := seedGitBytes(ctx, top, nil, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, nil, nil, 0, fmt.Errorf("list untracked files in %s: %w", top, err)
@@ -169,7 +171,7 @@ func collectMirrorUntracked(ctx context.Context, top string, patchSize, cpMax in
 			continue
 		}
 		full := filepath.Join(top, filepath.FromSlash(rel))
-		if why := checkMirrorEntrySensitive(full, rel, fi); why != "" {
+		if why := checkMirrorEntrySensitiveInHome(full, rel, fi, homeDir, explicitHome); why != "" {
 			if mirrorPrivate == api.MirrorPrivateRefuse {
 				return nil, nil, nil, 0, &UserError{
 					Msg:  fmt.Sprintf("refused to mirror untracked file %s: %s", CleanPath(rel), why),
