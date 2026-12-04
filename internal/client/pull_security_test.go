@@ -163,6 +163,17 @@ func TestPullRefusesBranchCheckedOutInLinkedWorktree(t *testing.T) {
 	if !errors.As(err, &ue) || ue.Code != "branch_checked_out" {
 		t.Fatalf("applyPulledBranch on linked worktree = %v, want branch_checked_out", err)
 	}
+
+	// Worktree-enumeration errors (e.g. cancelled ctx or non-repo dir) must fail
+	// closed instead of silently approving a branch checked out elsewhere.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := checkBranchNotCheckedOut(cctx, local, "feat"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checkBranchNotCheckedOut cancelled = %v, want context.Canceled", err)
+	}
+	if err := checkBranchNotCheckedOut(context.Background(), t.TempDir(), "feat"); err == nil {
+		t.Fatal("checkBranchNotCheckedOut succeeded when git worktree list failed")
+	}
 }
 
 func TestFetchBundleStreamBoundsHeaderChecksSizeAndWaitError(t *testing.T) {

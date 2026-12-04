@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -146,35 +147,51 @@ func checkBranchNotCheckedOut(ctx context.Context, repoDir, branch string) error
 		return nil
 	}
 	targetRef := "refs/heads/" + branch
-	if out, err := localGitRawOut(ctx, repoDir, "worktree", "list", "--porcelain"); err == nil && len(out) > 0 {
-		var wtPath string
-		for _, line := range strings.Split(string(out), "\n") {
-			line = strings.TrimRight(line, "\r")
-			if line == "" {
-				wtPath = ""
-				continue
+	out, err := localGitRawOut(ctx, repoDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("check checked-out worktrees: %w", err)
+	}
+	var wtPath string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			wtPath = ""
+			continue
+		}
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			wtPath = p
+			continue
+		}
+		if b, ok := strings.CutPrefix(line, "branch "); ok && b == targetRef {
+			msg := CleanLine(branch) + " is checked out in a working tree"
+			if wtPath != "" {
+				msg = fmt.Sprintf("%s is checked out in %s", CleanLine(branch), CleanPath(wtPath))
 			}
-			if p, ok := strings.CutPrefix(line, "worktree "); ok {
-				wtPath = p
-				continue
+			if cur, _ := localGitOut(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == branch {
+				msg = CleanLine(branch) + " is the branch you have checked out here"
 			}
-			if b, ok := strings.CutPrefix(line, "branch "); ok && b == targetRef {
-				msg := CleanLine(branch) + " is checked out in a working tree"
-				if wtPath != "" {
-					msg = fmt.Sprintf("%s is checked out in %s", CleanLine(branch), CleanPath(wtPath))
-				}
-				if cur, _ := localGitOut(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == branch {
-					msg = CleanLine(branch) + " is the branch you have checked out here"
-				}
-				return &UserError{
-					Msg:  msg,
-					Hint: "Pull into another branch with --into, or switch branches first.",
-					Code: "branch_checked_out",
-				}
+			return &UserError{
+				Msg:  msg,
+				Hint: "Pull into another branch with --into, or switch branches first.",
+				Code: "branch_checked_out",
 			}
 		}
 	}
-	if cur, _ := localGitOut(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD"); cur == branch {
+	cur, symErr := localGitOut(ctx, repoDir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if symErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var ee *exec.ExitError
+		if !errors.As(symErr, &ee) || ee.ExitCode() != 1 {
+			return fmt.Errorf("check current branch: %w", symErr)
+		}
+		return nil
+	}
+	if cur == branch {
 		return &UserError{
 			Msg:  CleanLine(branch) + " is the branch you have checked out here",
 			Hint: "Pull into another branch with --into, or switch branches first.",
