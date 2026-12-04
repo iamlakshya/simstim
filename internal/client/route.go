@@ -84,7 +84,7 @@ func ResolveHostRoute(ctx context.Context, h Host) (SSHRoute, error) {
 	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
 		return SSHRoute{}, nil
 	}
-	vals, err := (&SSH{Host: h}).ConfigValues(ctx)
+	vals, err := (&SSH{Host: h, Store: storeFromContext(ctx)}).ConfigValues(ctx)
 	if err != nil {
 		return SSHRoute{}, err
 	}

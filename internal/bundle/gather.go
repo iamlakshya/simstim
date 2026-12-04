@@ -61,7 +61,7 @@ func (b *builder) sshValues(ctx context.Context, h client.Host) {
 }
 
 func collectConfigValues(ctx context.Context, vals *Values) []string {
-	hosts, err := client.LoadHosts()
+	hosts, err := client.StoreFromContext(ctx).LoadHosts()
 	if err != nil {
 		return []string{"could not read hosts.toml, so saved host names and SSH values may not be replaced"}
 	}
@@ -82,7 +82,7 @@ func collectConfigValues(ctx context.Context, vals *Values) []string {
 // cannot be read to its end, it adds the values before that point, and a
 // note, as the values after it are not replaced.
 func collectSSHValues(ctx context.Context, h client.Host, dst *Values) []string {
-	vals, err := (&client.SSH{Host: h}).ConfigValues(ctx)
+	vals, err := (&client.SSH{Host: h, Store: client.StoreFromContext(ctx)}).ConfigValues(ctx)
 	if err != nil && vals == nil {
 		return []string{"ssh -G failed for a host, so some of its SSH values may not be replaced"}
 	}
@@ -126,7 +126,7 @@ func (b *builder) hostFacts(ctx context.Context) error {
 		sessionSecrets = append(sessionSecrets, s.Secrets...)
 	}
 	if b.o.Host != nil {
-		settings, warn := client.LoadSettingsChecked()
+		settings, warn := client.StoreFromContext(ctx).LoadSettingsChecked()
 		if warn != "" {
 			b.res.Notes = append(b.res.Notes, "could not read config.toml ("+warn+"), so configured secret values may not be replaced")
 		}
@@ -195,8 +195,12 @@ var sshPaths = []sshPath{
 // known hosts in an ssh -v log, but the usual ones and the client's own: a
 // file kept in a project's folder names the project.
 func hideConfigPaths(log []byte, homes []string) []byte {
+	return hideConfigPathsInDir(log, homes, client.ConfigDir())
+}
+
+func hideConfigPathsInDir(log []byte, homes []string, configDir string) []byte {
 	usual := func(p string, names []string) bool {
-		if strings.HasPrefix(p, "/etc/ssh/") || strings.HasPrefix(p, client.ConfigDir()+"/ssh/") || placeholderRe.MatchString(p) {
+		if strings.HasPrefix(p, "/etc/ssh/") || (configDir != "" && strings.HasPrefix(p, configDir+"/ssh/")) || placeholderRe.MatchString(p) {
 			return true
 		}
 		for _, n := range names {
@@ -224,7 +228,7 @@ var verboseLog = func(ctx context.Context, h client.Host) ([]byte, error) {
 	if h.Machine != nil {
 		return nil, fmt.Errorf("%s is reached through its provider, not SSH", h.Name)
 	}
-	return (&client.SSH{Host: h}).VerboseLog(ctx)
+	return (&client.SSH{Host: h, Store: client.StoreFromContext(ctx)}).VerboseLog(ctx)
 }
 
 // sshFacts runs one ssh -v connection, for host/ssh.log, and adds the
@@ -235,7 +239,7 @@ func (b *builder) sshFacts(ctx context.Context) {
 		b.res.Notes = append(b.res.Notes, "no ssh -v log: "+err.Error())
 		return
 	}
-	b.sshLog = hideConfigPaths(dropSecretLines(log), b.vals.Homes)
+	b.sshLog = hideConfigPathsInDir(dropSecretLines(log), b.vals.Homes, client.StoreFromContext(ctx).ConfigDir())
 	for _, m := range keyRe.FindAllSubmatch(b.sshLog, -1) {
 		b.vals.Keys = append(b.vals.Keys, string(m[1]))
 	}
@@ -245,10 +249,11 @@ func (b *builder) sshFacts(ctx context.Context) {
 // whose names the debug mode gives them, and the debug files outside it
 // that outside.txt lists.
 func (b *builder) laptopFiles(ctx context.Context) error {
-	if err := b.put("laptop/doctor.txt", doctorText()); err != nil { //nolint:contextcheck // doctor's local checks take no context: they read files and run ssh -V
+	st := client.StoreFromContext(ctx)
+	if err := b.put("laptop/doctor.txt", doctorText(st)); err != nil { //nolint:contextcheck // doctor's local checks take no context: they read files and run ssh -V
 		return err
 	}
-	dir := client.DebugDir()
+	dir := st.DebugDir()
 	if err := b.laptopDebugFilesWithLimits(ctx, dir, maxHostFiles, maxHostBytes); err != nil {
 		return err
 	}
@@ -437,10 +442,10 @@ func readLaptop(path string) ([]byte, string) {
 }
 
 // doctorText is what `doctor` prints about this computer.
-func doctorText() []byte {
+func doctorText(st *client.Store) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s doctor, %s %s\n", brand.Name, brand.Name, version.Version)
-	for _, c := range client.LocalChecks() {
+	for _, c := range st.LocalChecks() {
 		mark := "✓"
 		if !c.OK {
 			mark = "✕"
@@ -450,7 +455,7 @@ func doctorText() []byte {
 			fmt.Fprintf(&out, "  fix: %s\n", c.Fix)
 		}
 	}
-	for _, f := range client.LocalFixes(false, nil) {
+	for _, f := range st.LocalFixes(false, nil) {
 		fmt.Fprintf(&out, "✕ %s\n", f.Problem)
 	}
 	return out.Bytes()

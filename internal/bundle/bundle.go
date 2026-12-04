@@ -27,6 +27,9 @@ type Options struct {
 	// Interactive lets ssh ask for a password or a host key, as a command
 	// in a terminal may. The launcher never prompts.
 	Interactive bool
+	// Store scopes hosts, settings, debug files and SSH wrappers to an
+	// explicit Store; nil uses client.StoreFromContext(ctx).
+	Store *client.Store
 }
 
 // File is one file in a bundle, and its size.
@@ -99,7 +102,14 @@ const (
 // It returns what the bundle holds. Nothing is uploaded. When ctx ends
 // first, it leaves no file, and says that it stopped.
 func Write(ctx context.Context, o Options) (*Result, error) {
-	b := &builder{o: o, vals: laptopValues(), res: &Result{}}
+	if o.Store != nil {
+		ctx = client.WithStore(ctx, o.Store)
+	}
+	vals := laptopValues()
+	if h := client.StoreFromContext(ctx).HomeDir(); h != "" {
+		vals.Homes = append(vals.Homes, h)
+	}
+	b := &builder{o: o, vals: vals, res: &Result{}}
 	res, err := b.write(ctx)
 	if err != nil && ctx.Err() != nil {
 		return nil, &client.UserError{Msg: "the bundle stopped before it was complete, and left no file",

@@ -91,7 +91,7 @@ func TestFixCommandsQuotePathsWithSpacesAndMetachars(t *testing.T) {
 	if err := os.WriteFile(orphan, []byte("Host oldhost\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fixes := sshConfigFix()
+	fixes := DefaultStore().sshConfigFix()
 	if len(fixes) != 1 {
 		t.Fatalf("sshConfigFix() returned %d fixes, want 1", len(fixes))
 	}

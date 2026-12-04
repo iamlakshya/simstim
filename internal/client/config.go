@@ -445,5 +445,4 @@ func CacheDir() string { return DefaultStore().CacheDir() }
 // StateDir is $XDG_STATE_HOME/<name>, or ~/.local/state/<name>.
 func StateDir() string { return DefaultStore().StateDir() }
 
-func hostsPath() string    { return DefaultStore().HostsPath() }
 func settingsPath() string { return DefaultStore().SettingsPath() }

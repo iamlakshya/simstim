@@ -74,12 +74,13 @@ func (realBackend) StopDebug() error {
 
 func (realBackend) SaveFlight() (string, error) { return client.SaveDebugFlight() }
 
-func (realBackend) Bundle(ctx context.Context, h client.Host, session string) (*bundle.Result, error) {
+func (b realBackend) Bundle(ctx context.Context, h client.Host, session string) (*bundle.Result, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return nil, fmt.Errorf("find the launcher's folder: %w", err)
 	}
-	return bundle.Write(ctx, bundle.Options{Host: &h, Session: session, Dir: dir})
+	st := b.eng().Store()
+	return bundle.Write(client.WithStore(ctx, st), bundle.Options{Host: &h, Session: session, Dir: dir, Store: st})
 }
 
 // launcherDebug is the debug that the palette's commands turned on.

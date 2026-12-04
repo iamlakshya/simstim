@@ -231,7 +231,7 @@ func (realBackend) HelperSize(p client.Platform) (int, bool) {
 	return len(b), ok
 }
 
-func (realBackend) SSHConfigHosts() []string { return client.SSHConfigHosts() }
+func (b realBackend) SSHConfigHosts() []string { return b.eng().Store().SSHConfigHosts() }
 
 // routeResolver is optionally implemented by a Backend to report a host's
 // resolved SSH route ("direct", "jump via <alias>", "proxy command" or
@@ -240,8 +240,8 @@ type routeResolver interface {
 	HostRoute(ctx context.Context, h client.Host) string
 }
 
-func (realBackend) HostRoute(ctx context.Context, h client.Host) string {
-	return client.HostRoute(ctx, h)
+func (b realBackend) HostRoute(ctx context.Context, h client.Host) string {
+	return client.HostRoute(client.WithStore(ctx, b.eng().Store()), h)
 }
 
 type repoOriginResolver interface {

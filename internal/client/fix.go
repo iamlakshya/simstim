@@ -40,9 +40,13 @@ func (c *Conn) HostFixes(ctx context.Context, apply bool, ids []string) ([]Fix, 
 	return out, err
 }
 
-// LocalChecks checks this computer: ssh, the config files, and the commands
-// of the secrets. It never runs a secret's command.
-func LocalChecks() []Check {
+// LocalChecks checks this computer using the default Store.
+func LocalChecks() []Check { return DefaultStore().LocalChecks() }
+
+// LocalChecks checks this computer under s: ssh, the config files, and the
+// commands of the secrets. It never runs a secret's command.
+func (s *Store) LocalChecks() []Check {
+	st := s.orDefault()
 	var out []Check
 	if p, err := exec.LookPath("ssh"); err != nil {
 		out = append(out, Check{ID: "ssh", Name: "ssh", Detail: "ssh is not on PATH", Fix: "install OpenSSH"})
@@ -52,30 +56,31 @@ func LocalChecks() []Check {
 		cancel()
 		out = append(out, Check{ID: "ssh", Name: "ssh", OK: true, Detail: strings.TrimSpace(string(v))})
 	}
-	out = append(out, fileCheck("config-toml", "config.toml", settingsPath(), &Settings{}))
-	out = append(out, fileCheck("hosts-toml", "hosts.toml", hostsPath(), &hostsFile{}))
-	s := LoadSettings()
-	names := make([]string, 0, len(s.Secrets))
-	for k := range s.Secrets {
+	sp := st.SettingsPath()
+	out = append(out, fileCheck("config-toml", "config.toml", sp, &Settings{}))
+	out = append(out, fileCheck("hosts-toml", "hosts.toml", st.HostsPath(), &hostsFile{}))
+	cfg := st.LoadSettings()
+	names := make([]string, 0, len(cfg.Secrets))
+	for k := range cfg.Secrets {
 		names = append(names, k)
 	}
 	sort.Strings(names)
 	for _, k := range names {
 		id := "secret-" + api.CheckSlug(k)
-		cfg, _, err := s.SecretConfig(k)
+		scfg, _, err := cfg.SecretConfig(k)
 		if err != nil {
 			out = append(out, Check{ID: id, Name: "secret " + k, Detail: err.Error(), Fix: configCheckHint()})
 			continue
 		}
-		prog := strings.Fields(cfg.Run)
+		prog := strings.Fields(scfg.Run)
 		switch {
 		case len(prog) == 0:
-			out = append(out, Check{ID: id, Name: "secret " + k, Detail: "it has no command", Fix: "give it a command in " + settingsPath()})
+			out = append(out, Check{ID: id, Name: "secret " + k, Detail: "it has no command", Fix: "give it a command in " + sp})
 		case strings.ContainsAny(prog[0], "=$`'\"(") || isShellWord(prog[0]):
 			out = append(out, Check{ID: id, Name: "secret " + k, OK: true, Detail: "its command is a shell line: run it once yourself to check it"})
 		default:
 			if _, err := exec.LookPath(prog[0]); err != nil {
-				out = append(out, Check{ID: id, Name: "secret " + k, Detail: prog[0] + " is not on PATH", Fix: "install " + prog[0] + ", or change the command in " + settingsPath()})
+				out = append(out, Check{ID: id, Name: "secret " + k, Detail: prog[0] + " is not on PATH", Fix: "install " + prog[0] + ", or change the command in " + sp})
 			} else {
 				out = append(out, Check{ID: id, Name: "secret " + k, OK: true, Detail: "its command, " + prog[0] + ", is installed"})
 			}
@@ -154,30 +159,43 @@ func (e *StoppedFixesError) Error() string { return "apply the fixes: " + e.Err.
 // Unwrap gives the cancel.
 func (e *StoppedFixesError) Unwrap() error { return e.Err }
 
-// LocalFixes lists the problems on this computer the doctor can fix: SSH
-// configs generated for hosts that are gone, and ControlMaster sockets whose
-// master has died. With apply it runs the ones named in ids.
+// LocalFixes lists the problems on this computer the doctor can fix using the
+// default Store.
 func LocalFixes(apply bool, ids []string) []Fix {
+	return DefaultStore().LocalFixes(apply, ids)
+}
+
+// LocalFixes lists the problems under s the doctor can fix: SSH configs
+// generated for hosts that are gone, and ControlMaster sockets whose master
+// has died. With apply it runs the ones named in ids.
+func (s *Store) LocalFixes(apply bool, ids []string) []Fix {
 	if !apply {
 		ids = nil
 	}
-	out, _ := ApplyLocalFixes(context.Background(), ids)
+	out, _ := s.ApplyLocalFixes(context.Background(), ids)
 	return out
 }
 
-// ApplyLocalFixes lists the local fixes, as LocalFixes does, and applies
-// those of ids until ctx ends: it looks at ctx before each fix and each
-// file, and changes nothing after its end. A fix that ctx stopped is not
-// done, and keeps what it changed. The error is then a StoppedFixesError, which
-// says what was done.
+// ApplyLocalFixes lists and applies local fixes using the Store attached to
+// ctx (or DefaultStore when none is attached).
 func ApplyLocalFixes(ctx context.Context, ids []string) ([]Fix, error) {
+	return storeFromContext(ctx).ApplyLocalFixes(ctx, ids)
+}
+
+// ApplyLocalFixes lists the local fixes under s, as LocalFixes does, and
+// applies those of ids until ctx ends: it looks at ctx before each fix and
+// each file, and changes nothing after its end. A fix that ctx stopped is not
+// done, and keeps what it changed. The error is then a StoppedFixesError,
+// which says what was done.
+func (s *Store) ApplyLocalFixes(ctx context.Context, ids []string) ([]Fix, error) {
+	st := s.orDefault()
 	want := map[string]bool{}
 	for _, id := range ids {
 		want[id] = true
 	}
 	// Which sockets are dead is a fact of their masters: a cancel of ctx
 	// must not make a live one look dead, so the check does not take ctx.
-	all := append(sshConfigFix(), controlSocketFix()...) //nolint:contextcheck // see above
+	all := append(st.sshConfigFix(), st.controlSocketFix()...) //nolint:contextcheck // see above
 	out := make([]Fix, 0, len(all))
 	var stopped error
 	var done []string
@@ -211,8 +229,8 @@ func ApplyLocalFixes(ctx context.Context, ids []string) ([]Fix, error) {
 	return out, nil
 }
 
-func sshConfigFix() []localFix {
-	hosts, err := LoadHosts()
+func (s *Store) sshConfigFix() []localFix {
+	hosts, err := s.LoadHosts()
 	if err != nil {
 		return nil // a broken hosts.toml must not make every config look orphaned
 	}
@@ -220,7 +238,7 @@ func sshConfigFix() []localFix {
 	for _, h := range hosts {
 		known[h.Name] = true
 	}
-	files, _ := filepath.Glob(filepath.Join(ConfigDir(), "ssh", "config-*"))
+	files, _ := filepath.Glob(filepath.Join(s.ConfigDir(), "ssh", "config-*"))
 	var orphans []string
 	for _, f := range files {
 		if !known[strings.TrimPrefix(filepath.Base(f), "config-")] {
@@ -238,11 +256,12 @@ func sshConfigFix() []localFix {
 		files: len(orphans), what: "generated SSH configs"}}
 }
 
-func controlSocketFix() []localFix {
-	entries, _ := os.ReadDir(filepath.Join(CacheDir(), "cm"))
+func (s *Store) controlSocketFix() []localFix {
+	cmDir := filepath.Join(s.CacheDir(), "cm")
+	entries, _ := os.ReadDir(cmDir)
 	var stale []string
 	for _, e := range entries {
-		p := filepath.Join(CacheDir(), "cm", e.Name())
+		p := filepath.Join(cmDir, e.Name())
 		if e.Type()&os.ModeSocket == 0 {
 			continue
 		}
