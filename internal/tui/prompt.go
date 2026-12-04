@@ -56,10 +56,7 @@ func (m *Model) openQuickStart() tea.Cmd {
 	}
 	if t.h == nil {
 		m.backToHosts()
-		if k := m.cmdKey("session: new"); k != "" {
-			return m.toast(toastInfo, fmt.Sprintf("Choose a host, then press %s.", k))
-		}
-		return m.toast(toastInfo, "Choose a host, then start a session.")
+		return m.chooseHostFirstToast()
 	}
 	m.prompt = &promptState{mode: promptNew, host: t.h.name(), hostRuleMeta: t.meta, in: newInput("", m.defaultAgent(t.h)+" ~/folder name"), at: m.now()}
 	return nil

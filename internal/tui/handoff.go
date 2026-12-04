@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"sync"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -56,6 +57,37 @@ func (m *Model) pauseBg() {
 	}
 	m.scope.mu.Unlock()
 	m.scope.wg.Wait()
+	m.conns.dropUnadopted()
+}
+
+// pauseBgWait cancels active background commands and waits up to wait for them
+// to exit before dropping unadopted connections. Close uses a bounded wait so
+// a hung provider cleanup cannot freeze launcher shutdown.
+func (m *Model) pauseBgWait(wait time.Duration) {
+	m.scope.mu.Lock()
+	if m.scope.cancel != nil {
+		m.scope.cancel()
+		m.scope.cancel = nil
+	}
+	m.scope.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.scope.wg.Wait()
+		close(done)
+	}()
+	if wait <= 0 {
+		select {
+		case <-done:
+		default:
+		}
+	} else {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
+	}
 	m.conns.dropUnadopted()
 }
 

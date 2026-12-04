@@ -75,7 +75,7 @@ func (g *guide) sshCheck(m *Model, target string) tea.Cmd {
 	g.checks = []check{{name: "ssh", state: ckRunning, detail: target}}
 	ctx, scope := g.begin(m)
 	local, clock := m.be.Local(), m.now
-	return m.bgCmd(func(context.Context) tea.Msg {
+	return m.bgCmdFrom(ctx, func(ctx context.Context) tea.Msg {
 		start := clock()
 		err := local.SSHWorks(ctx, target)
 		return rentCheckMsg{scope: scope, err: err, took: clock().Sub(start)}

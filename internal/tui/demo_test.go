@@ -289,3 +289,19 @@ func TestDemoRenameMissingSessionReturnsError(t *testing.T) {
 		t.Fatalf("RenameSession(missing) = %v, want session_not_found UserError", err)
 	}
 }
+
+// The demo has an agent that the memory cap stopped, for the screenshots
+// and for people who try the launcher.
+func TestDemoHasAnAgentTheMemoryCapStopped(t *testing.T) {
+	be := newDemoBackend(false)
+	for _, s := range be.sessions["gcp-dev"] {
+		if !s.OOM {
+			continue
+		}
+		if _, label := endLook(s); !ended(s) || !s.Alive || label.s != "out of memory" || endWhy(s) != "stopped at its memory cap of 6 GiB" {
+			t.Fatalf("the demo's stopped agent looks like %q, %q", label.s, endWhy(s))
+		}
+		return
+	}
+	t.Fatal("no session in the demo was stopped by the memory cap")
+}

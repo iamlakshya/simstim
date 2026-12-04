@@ -144,17 +144,20 @@ func (g *guide) begin(m *Model) (context.Context, guideScope) {
 	return ctx, g.scope()
 }
 
-// halt stops a running step, and waits for a create to clean up after
-// itself, so quitting leaves no half-made machine.
-func (g *guide) halt() {
+// halt stops a running step, and waits up to guideHaltWait for a create to
+// clean up after itself, so quitting leaves no half-made machine without
+// hanging indefinitely on a wedged provider.
+func (g *guide) halt() { g.haltWait(guideHaltWait) }
+
+func (g *guide) haltWait(wait time.Duration) {
 	g.seq++
 	g.finishOp()
 	g.stopping = false
 	if g.done != nil {
 		if g.creation != nil {
-			g.creation.stopAndWait()
+			g.creation.stopAndWait(wait)
 		} else {
-			<-g.done
+			waitDone(g.done, wait)
 		}
 		g.done = nil
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -64,14 +65,14 @@ func TestStartQuestionJoinsAndDisposesTheActiveGuide(t *testing.T) {
 	for _, kind := range []string{"folder-question", "setup-question", "grant-question", "setup-skip"} {
 		t.Run(kind, func(t *testing.T) {
 			m, h, _, be, _ := newHandoffCommandModel(t)
-			entered, cleanup, exited := make(chan context.Context, 1), make(chan struct{}), make(chan struct{})
+			entered, cleanupGate, exited := make(chan context.Context, 1), make(chan struct{}), make(chan struct{})
 			var release sync.Once
-			letGo := func() { release.Do(func() { close(cleanup) }) }
+			letGo := func() { release.Do(func() { close(cleanupGate) }) }
 			t.Cleanup(letGo)
 			m.be = ownerCreateBackend{Backend: be, local: lifecycleLocal{Local: be.Local(), create: func(ctx context.Context, _, _ string, _ io.Writer) (client.Host, error) {
 				entered <- ctx
 				<-ctx.Done()
-				<-cleanup
+				<-cleanupGate
 				close(exited)
 				return client.Host{}, ctx.Err()
 			}}}
@@ -80,29 +81,126 @@ func TestStartQuestionJoinsAndDisposesTheActiveGuide(t *testing.T) {
 			go func() { reply <- cmd() }()
 			ctx := lifecycleWait(t, entered)
 			question := lifecycleQuestion(t, m, h, kind)
-			installed := make(chan bool, 1)
-			go func() {
-				_ = m.onStarted(question)
-				select {
-				case <-exited:
-					installed <- true
-				default:
-					installed <- false
-				}
-			}()
+
+			// disposeModal must cancel the guide and install the question without
+			// blocking Update synchronously while provider cleanup runs.
+			disposeCmd := m.onStarted(question)
 			lifecycleWait(t, ctx.Done())
-			letGo()
-			if !lifecycleWait(t, installed) {
-				t.Fatal("the start replaced its guide before provider cleanup ended")
-			}
-			stale := lifecycleWait(t, reply)
 			if g.run || g.cancel != nil || g.done != nil {
 				t.Fatal("the old guide kept a live operation after modal replacement")
 			}
 			lifecycleIsQuestion(t, m, kind)
+
+			// The returned cleanup command joins provider cleanup asynchronously.
+			joined := make(chan tea.Msg, 1)
+			go func() { joined <- executeHandoffCommandResult(disposeCmd) }()
+			select {
+			case <-joined:
+				t.Fatal("async guide cleanup finished before provider cleanup exited")
+			case <-time.After(20 * time.Millisecond):
+			}
+			letGo()
+			retired := lifecycleWait(t, joined)
+			lifecycleWait(t, exited)
+			if retired != nil {
+				_ = m.update(retired)
+			}
+			if len(m.retiringGuides) != 0 {
+				t.Fatalf("retiringGuides not cleared after retirement: %d", len(m.retiringGuides))
+			}
+
+			stale := lifecycleWait(t, reply)
+			lifecycleIsQuestion(t, m, kind)
 			_ = m.update(stale)
 			lifecycleIsQuestion(t, m, kind)
 		})
+	}
+}
+
+func executeHandoffCommandResult(cmd tea.Cmd) tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var out tea.Msg
+		for _, sub := range batch {
+			if m := executeHandoffCommandResult(sub); m != nil {
+				out = m
+			}
+		}
+		return out
+	}
+	return msg
+}
+
+func TestGuideHaltAndCloseAreBounded(t *testing.T) {
+	oldWait := guideHaltWait
+	guideHaltWait = 40 * time.Millisecond
+	t.Cleanup(func() { guideHaltWait = oldWait })
+
+	m, _, _, be, _ := newHandoffCommandModel(t)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	m.be = ownerCreateBackend{Backend: be, local: lifecycleLocal{Local: be.Local(), create: func(ctx context.Context, _, _ string, _ io.Writer) (client.Host, error) {
+		entered <- struct{}{}
+		<-release // intentionally ignores ctx.Done() to simulate a wedged provider
+		return client.Host{}, ctx.Err()
+	}}}
+	g, cmd := lifecycleCreate(t, m)
+	doneCmd := make(chan struct{})
+	go func() {
+		defer close(doneCmd)
+		_ = cmd()
+	}()
+	lifecycleWait(t, entered)
+
+	start := time.Now()
+	m.Close()
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("Close hung for %v on a wedged provider (limit %v)", elapsed, guideHaltWait)
+	}
+	if g.run || g.done != nil {
+		t.Fatalf("guide still marked running after bounded Close")
+	}
+	unblock()
+	lifecycleWait(t, doneCmd)
+}
+
+func TestRetiredGuideRetainsSavedHostOnClose(t *testing.T) {
+	m, h, _, be, _ := newHandoffCommandModel(t)
+	entered, gate := make(chan struct{}, 1), make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(letGo)
+	local := be.Local()
+	m.be = ownerCreateBackend{Backend: be, local: lifecycleLocal{Local: local, create: func(ctx context.Context, kind, name string, out io.Writer) (client.Host, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		<-gate
+		return local.Create(ctx, kind, name, out)
+	}}}
+	_, cmd := lifecycleCreate(t, m)
+	doneCmd := make(chan struct{})
+	go func() {
+		defer close(doneCmd)
+		_ = cmd()
+	}()
+	lifecycleWait(t, entered)
+
+	// Drop the returned dispose command (simulating a program exit before it runs);
+	// Model.Close must still retain ownership of the retiring guide and remember its saved host.
+	_ = m.onStarted(lifecycleQuestion(t, m, h, "folder-question"))
+	if len(m.retiringGuides) != 1 {
+		t.Fatalf("expected 1 retiring guide, got %d", len(m.retiringGuides))
+	}
+	letGo()
+	m.Close()
+	lifecycleWait(t, doneCmd)
+	if made := m.hostByName("made"); made == nil {
+		t.Fatal("Close lost a host saved by an asynchronously retired guide")
 	}
 }
 

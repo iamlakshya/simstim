@@ -320,11 +320,21 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 	return tea.Batch(append(cmds, cmd)...)
 }
 
+func (m *Model) markHostLoaded(h *hostConn) {
+	if !h.loaded {
+		h.loaded = true
+		m.loadedHosts++
+	}
+}
+
 // removeHost forgets h here. Its sessions keep running on the host.
 func (m *Model) removeHost(name string) tea.Cmd {
 	for i, h := range m.hosts {
 		if h.name() != name {
 			continue
+		}
+		if h.loaded && m.loadedHosts > 0 {
+			m.loadedHosts--
 		}
 		m.hosts = append(m.hosts[:i], m.hosts[i+1:]...)
 		h.gen++

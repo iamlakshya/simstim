@@ -165,7 +165,8 @@ func (m *Model) onSessions(msg sessionsMsg) tea.Cmd {
 	h.err = nil
 	cmd := m.alertNew(h, msg.list)
 	m.noteActivity(h, msg.list)
-	h.sessions, h.loaded, h.seenAt = msg.list, true, m.now()
+	h.sessions, h.seenAt = msg.list, m.now()
+	m.markHostLoaded(h)
 	if h.info != nil {
 		h.info.Health = client.EvaluateHostHealth(client.HostHealthInput{
 			Host:     h.host,

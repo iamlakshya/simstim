@@ -140,15 +140,17 @@ type Model struct {
 
 	// exec hands the terminal to a blocking command; after delivers msg
 	// after d. Tests replace both.
-	exec          func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
-	after         func(d time.Duration, msg tea.Msg) tea.Cmd
-	handoff       bool
-	pendingAttach *pendingAttach
-	pendingExec   *pendingExec
-	stopInput     func() bool
-	inputErr      error
-	waiters       atomic.Int32
-	hostSaves     hostSaveCompletions
+	exec           func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
+	after          func(d time.Duration, msg tea.Msg) tea.Cmd
+	handoff        bool
+	pendingAttach  *pendingAttach
+	pendingExec    *pendingExec
+	stopInput      func() bool
+	inputErr       error
+	waiters        atomic.Int32
+	hostSaves      hostSaveCompletions
+	loadedHosts    int
+	retiringGuides []*guideCreate
 }
 
 // renameState is the inline rename of a session row.
@@ -227,15 +229,14 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 // it after the program ends.
 func (m *Model) Close() {
 	m.cancelPreview()
-	m.pauseBg()
+	deadline := time.Now().Add(guideHaltWait)
+	m.pauseBgWait(time.Until(deadline))
 	_ = m.drainHostSaves(true)
 	if w, ok := m.modal.(*wizard); ok {
 		w.stop()
 		w.conn = nil
 	}
-	if g, ok := m.modal.(*guide); ok {
-		m.stopGuide(g) // join cleanup and retain completed saved hosts
-	}
+	m.closeGuides(deadline)
 	m.stopBundle() // a bundle that stops leaves no file
 	m.remember()()
 	m.conns.closeAll()
@@ -451,6 +452,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onAttachEnded(msg)
 	case hostSavedMsg:
 		return m.onHostSaved(msg)
+	case guideRetiredMsg:
+		m.finishRetiringGuide(msg.run)
+		return nil
 	case setupMsg:
 		return m.onSetup(msg)
 	case sandboxProbeMsg:

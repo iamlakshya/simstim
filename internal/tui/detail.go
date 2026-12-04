@@ -202,7 +202,11 @@ func (m *Model) sessionNow(h *hostConn, s client.Session) (string, []hint) {
 			reason = "wants " + s.Held[0]
 		}
 		if reason != "" {
-			return sWarning.Render("● " + reason), []hint{{"p", "policy"}}
+			var steps []hint
+			if k := m.cmdKey("session: policy"); k != "" {
+				steps = []hint{{k, "policy"}}
+			}
+			return sWarning.Render("● " + reason), steps
 		}
 	case s.State == api.StateNeedsInput && s.Reason != "":
 		return sWarning.Render("● " + s.Reason), nil

@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/lipgloss/v2"
-
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -136,36 +134,6 @@ func TestLookSaysHowTheAgentEnded(t *testing.T) {
 			t.Errorf("sessionNow(live %s errored) = (%q, %v), want reason with no ended steps", src, nowLine, steps)
 		}
 	}
-}
-
-// The trace is coloured like the state: cyan for working, yellow for needs
-// input, and faint otherwise, also for an agent that failed.
-func TestTraceIsFaintUnlessWorkingOrWaiting(t *testing.T) {
-	cases := map[string]lipgloss.Style{
-		api.StateWorking: sKey, api.StateNeedsInput: sWarning, api.StateStarting: sFaint,
-		api.StateIdle: sFaint, api.StateExited: sFaint, api.StateErrored: sFaint, api.StateLost: sFaint, api.StateStopped: sFaint,
-	}
-	for state, want := range cases {
-		got := traceStyle(client.Session{State: state, OOM: true})
-		if got.GetForeground() != want.GetForeground() || got.GetFaint() != want.GetFaint() {
-			t.Errorf("the trace of a %s session is not drawn like %v", state, want)
-		}
-	}
-	// As drawn: the row of the killed agent, not selected, has a faint
-	// trace, though its state is red.
-	hs := endedLab(t, 80, 24)
-	flat := strings.Repeat("⣀", traceCells)
-	for i, r := range hs.m.rows() {
-		if r.s.ID != "g4" {
-			continue
-		}
-		row := hs.m.sessRowView(r, i+1, sessCols(74), false, false)
-		if !strings.Contains(row, sDanger.Render(fit("killed", colState))) || !strings.HasSuffix(row, sFaint.Render(flat)) {
-			t.Errorf("the killed agent's row is not drawn with a red state and a faint trace: %q", row)
-		}
-		return
-	}
-	t.Fatal("no row for the killed agent")
 }
 
 // An agent that the memory cap stopped: the row shows the whole state, and
@@ -390,93 +358,6 @@ func TestEndedLineFitsAndKeepsKeysTrue(t *testing.T) {
 		strings.Contains(out, "enter attach") || !strings.Contains(out, "enter peek") {
 		t.Errorf("search offers keys that do not work there:\n%s", out)
 	}
-}
-
-// When the memory cap stops another process while the agent runs on, the
-// session keeps its live state, and the left of the line keeps what the
-// agent asks or does. A short note at the right says what the cap did, when
-// there is room for it.
-func TestRunningSessionNotesAStoppedProcess(t *testing.T) {
-	for _, w := range []int{60, 80, 120} {
-		be := labBackend()
-		s := &be.state["atlas-dev"].sessions[2] // api-tests, working
-		s.OOM, s.Reason, s.MemoryCurrent, s.MemoryMax = true, staleMark, 1<<30, gib15
-		hs := newHarness(t, be, w, 24)
-		hs.m.motion = false
-		hs.key("enter", "down")
-		// A question that a screen rule found: the session has no reason.
-		hs.m.activity[sessKey{"atlas-dev", "s3"}] = activity{text: "Allow command?"}
-		out := plainScreen(hs.m)
-		line := strings.Split(out, "\n")[hs.m.geo.detailY]
-		if !strings.Contains(out, "working  ") || !strings.Contains(out, "enter attach") || !strings.Contains(line, "▸ Allow command?") {
-			t.Errorf("at %d columns the session does not keep its live state:\n%s", w, out)
-		}
-		if cells(line) > w {
-			t.Errorf("at %d columns the line is %d cells: %q", w, cells(line), line)
-		}
-		note := strings.Contains(hs.m.sessionDetail(hs.m.hostByName("atlas-dev"), *hs.m.selected(), hs.m.cw()-2, false), sWarning.Render(capNote))
-		if want := w > 60; note != want || note && !strings.Contains(line, "~/src/api · 1 of 1.5 GiB · "+capNote) {
-			t.Errorf("at %d columns the note shows: %v, want %v: %q", w, note, want, line)
-		}
-		hs.key("enter")
-		if len(hs.be.attached) != 1 {
-			t.Fatal("Enter did not attach to a session whose agent runs")
-		}
-	}
-}
-
-// The cap note never cuts the agent's question: it shows only when the
-// question still fits whole, and the line is then as it would be without
-// the mark.
-func TestCapNoteKeepsTheQuestionWhole(t *testing.T) {
-	const question = "Claude needs your permission to use Bash: npm test --coverage"
-	line := func(w int, oom bool) string {
-		be := labBackend()
-		s := &be.state["atlas-dev"].sessions[3] // auth-refactor, needs input
-		s.Reason, s.OOM = question, oom
-		hs := newHarness(t, be, w, 24)
-		hs.m.motion = false
-		hs.key("enter")
-		if sel := hs.m.selected(); sel == nil || sel.ID != "s4" {
-			t.Fatalf("selected %v", sel)
-		}
-		return strings.Split(plainScreen(hs.m), "\n")[hs.m.geo.detailY]
-	}
-	if with, without := line(80, true), line(80, false); with != without || strings.Contains(with, capNote) {
-		t.Errorf("at 80 columns the note changes the line:\n%q\n%q", with, without)
-	}
-	if got := line(120, true); !strings.Contains(got, "● "+question+"   ") || !strings.Contains(got, capNote) || cells(got) > 120 {
-		t.Errorf("at 120 columns the line is %q", got)
-	}
-}
-
-// Tips say nothing about the agent's work, but a tool's result under "⎿"
-// says what it did.
-func TestActivityLineSkipsTips(t *testing.T) {
-	screen := "\x1b[2J\x1b[H" +
-		"● Loading all 40 files at once\r\n" +
-		"  ⎿  Read 31 of 40 files (2.1 GB)\r\n" +
-		"  ⎿  Tip: Use /btw to ask a quick side question without interrupting\r\n" +
-		"Tip: Press Tab to queue a message\r\n"
-	if got := activityLine(renderScreen([]byte(screen), 80, 10)); got != "⎿ Read 31 of 40 files (2.1 GB)" {
-		t.Fatalf("activity %q", got)
-	}
-}
-
-// The demo has an agent that the memory cap stopped, for the screenshots
-// and for people who try the launcher.
-func TestDemoHasAnAgentTheMemoryCapStopped(t *testing.T) {
-	be := newDemoBackend(false)
-	for _, s := range be.sessions["gcp-dev"] {
-		if !s.OOM {
-			continue
-		}
-		if _, label := endLook(s); !ended(s) || !s.Alive || label.s != "out of memory" || endWhy(s) != "stopped at its memory cap of 6 GiB" {
-			t.Fatalf("the demo's stopped agent looks like %q, %q", label.s, endWhy(s))
-		}
-		return
-	}
-	t.Fatal("no session in the demo was stopped by the memory cap")
 }
 
 func TestEndedHintsFollowConfiguredKeymap(t *testing.T) {

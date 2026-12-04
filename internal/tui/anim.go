@@ -426,12 +426,7 @@ func (m *Model) glowing() bool {
 			return h.status == stConnecting
 		}
 	}
-	for _, h := range m.hosts {
-		if h.loaded {
-			return false
-		}
-	}
-	return true // nothing has answered yet
+	return m.loadedHosts == 0 // nothing has answered yet
 }
 
 func (m *Model) noticeMoving() bool {

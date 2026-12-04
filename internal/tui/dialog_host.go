@@ -203,6 +203,14 @@ func (m *Model) newSessionHost() *hostConn {
 	return h
 }
 
+func (m *Model) chooseHostFirstToast() tea.Cmd {
+	msg := "Choose a host first."
+	if k := m.cmdKey("session: new"); k != "" {
+		msg = "Choose a host, then press " + k + "."
+	}
+	return m.toast(toastInfo, msg)
+}
+
 func (m *Model) openNewSession() tea.Cmd {
 	t := m.resolveNewSessionTarget()
 	if t.auto {
@@ -215,7 +223,7 @@ func (m *Model) openNewSession() tea.Cmd {
 	}
 	if t.h == nil {
 		m.backToHosts()
-		return m.toast(toastInfo, "Choose a host, then press n.")
+		return m.chooseHostFirstToast()
 	}
 	d := newSessionDialog(m, t.h)
 	if t.meta.Source == "rule" {
