@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -29,6 +30,9 @@ func EnsureHelpers(ctx context.Context) error {
 		}
 	}
 	if err := hb.Fetch(ctx, version.Version, base, cacheDir); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
 		return &UserError{
 			Msg:  "could not fetch the host helpers for " + version.Version + ": " + err.Error(),
 			Hint: "Check your network, or install a release with the installer.",

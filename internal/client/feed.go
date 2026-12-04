@@ -151,6 +151,9 @@ func SyncFeed(ctx context.Context, conn *Conn, opts SyncFeedOptions) (api.FeedIn
 	for _, eco := range ecosystems {
 		recs, err := downloadOSVEcosystemMAL(ctx, hc, baseURL, eco, tmpBase, budget)
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				return api.FeedInstallResult{}, context.Canceled
+			}
 			return api.FeedInstallResult{}, feedUnavailableErr(conn.Host.Name, err)
 		}
 		allRecords = append(allRecords, recs...)

@@ -197,4 +197,14 @@ func TestCheckPushGrantRefusesCrossHostRedirectAndBodyReadErrors(t *testing.T) {
 	if !errors.As(err, &ue) || ue.Code != "grant_public" || !strings.Contains(ue.Msg, boom.Error()) {
 		t.Fatalf("body read err = %v, want grant_public mentioning %q", err, boom.Error())
 	}
+
+	// Context cancellation must preserve context.Canceled rather than mapping to grant_public.
+	cctx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if _, err := CheckPushGrant(cctx, "github.com/acme/private-repo", PushCheckOptions{
+		Token:   "tok",
+		APIBase: map[string]string{"github.com": glRedirect.URL},
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled CheckPushGrant = %v, want context.Canceled", err)
+	}
 }

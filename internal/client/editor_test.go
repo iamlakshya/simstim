@@ -226,4 +226,11 @@ func TestLaunchEditorHonoursWaitDelayAndCapsOutput(t *testing.T) {
 	if len(ue.Msg) > maxEditorOutputBytes+128 {
 		t.Fatalf("error message length %d exceeds capped output budget", len(ue.Msg))
 	}
+
+	// 4. Caller cancellation preserves context.Canceled instead of editor_failed.
+	cancelCtx, cancelEditor := context.WithCancel(context.Background())
+	cancelEditor()
+	if err := LaunchEditor(cancelCtx, "/bin/sh", []string{"-c", "sleep 2"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled LaunchEditor = %v, want context.Canceled", err)
+	}
 }

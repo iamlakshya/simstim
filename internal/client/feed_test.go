@@ -228,11 +228,21 @@ func TestSyncFeedAbortsOnMalformedMALEntryAndEnforcesBudgets(t *testing.T) {
 		t.Fatalf("decoded byte cap err = %v, want decoded feed cap error", err)
 	}
 
-	// 4. Context cancellation stops zip extraction cleanly, and normalizeOSVVersions deduplicates sorted versions.
+	// 4. Context cancellation stops zip extraction and SyncFeed cleanly with context.Canceled,
+	// and normalizeOSVVersions deduplicates sorted versions.
 	cctx, cancelExtract := context.WithCancel(context.Background())
 	cancelExtract()
 	if _, err := extractMALFromOSVZipWithBudget(cctx, zipPath, "npm", nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled extractMALFromOSVZipWithBudget = %v, want context.Canceled", err)
+	}
+	if _, err := SyncFeed(cctx, conn, SyncFeedOptions{
+		BaseURL:    srv.URL,
+		Ecosystems: []string{"npm"},
+		HTTPClient: srv.Client(),
+		Transport:  tr,
+		CacheDir:   t.TempDir(),
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled SyncFeed = %v, want context.Canceled", err)
 	}
 	gotVers := normalizeOSVVersions([]string{" 2.0.0 ", "", "1.0.0", "2.0.0", "1.0.0", "3.0.0"})
 	wantVers := []string{"1.0.0", "2.0.0", "3.0.0"}

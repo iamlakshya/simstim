@@ -305,6 +305,9 @@ func LaunchEditor(ctx context.Context, bin string, args []string) error {
 	if err == nil || (cctx.Err() == nil && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success()) {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return context.Canceled
+	}
 	detail := strings.TrimSpace(string(out))
 	msg := fmt.Sprintf("could not start %s: %v", filepath.Base(bin), err)
 	if detail != "" {

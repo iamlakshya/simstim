@@ -94,7 +94,7 @@ func CheckPushGrant(ctx context.Context, rawTarget string, opts PushCheckOptions
 	if !verified {
 		return PushCheckResult{}, &UserError{
 			Msg:  fmt.Sprintf("cannot verify whether %s is a private repository", target.Canonical),
-			Hint: fmt.Sprintf("Configure a forge token in [secrets] or pass %s policy allow push %s %s --public if you intend to push publicly", brand.Name, target.Canonical, scopeHint),
+			Hint: fmt.Sprintf("Configure a forge token in [secrets] or pass %s policy allow push %s %s --public if you intend to push publicly.", brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
@@ -146,7 +146,7 @@ func queryForgePublic(ctx context.Context, target PushTarget, opts PushCheckOpti
 		}
 		return false, false, &UserError{
 			Msg:  fmt.Sprintf("cannot verify repository visibility on %s automatically", target.Host),
-			Hint: fmt.Sprintf("Pass --public if you intend to allow pushes to %s: %s policy allow push %s %s --public", target.Canonical, brand.Name, target.Canonical, scopeHint),
+			Hint: fmt.Sprintf("Pass --public if you intend to allow pushes to %s: %s policy allow push %s %s --public.", target.Canonical, brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
@@ -169,9 +169,12 @@ func fetchForgeJSON(ctx context.Context, hc *http.Client, endpoint string, heade
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
 		return &UserError{
 			Msg:  fmt.Sprintf("could not check whether %s is public: %v", target.Canonical, err),
-			Hint: fmt.Sprintf("Check network access to %s, or pass --public if you intend to push publicly (%s policy allow push %s %s --public)", target.Host, brand.Name, target.Canonical, scopeHint),
+			Hint: fmt.Sprintf("Check network access to %s, or pass --public if you intend to push publicly (%s policy allow push %s %s --public).", target.Host, brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
@@ -179,9 +182,12 @@ func fetchForgeJSON(ctx context.Context, hc *http.Client, endpoint string, heade
 	defer func() { _ = resp.Body.Close() }()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, maxForgeResponseBytes+1))
 	if rerr != nil {
+		if errors.Is(rerr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
 		return &UserError{
 			Msg:  fmt.Sprintf("could not read %s response while checking %s: %v", forgeName, target.Canonical, rerr),
-			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
+			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public).", brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
@@ -189,13 +195,13 @@ func fetchForgeJSON(ctx context.Context, hc *http.Client, endpoint string, heade
 	if len(raw) > maxForgeResponseBytes {
 		return &UserError{
 			Msg:  fmt.Sprintf("%s response while checking %s exceeded %d bytes", forgeName, target.Canonical, maxForgeResponseBytes),
-			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
+			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public).", brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
-		hint := fmt.Sprintf("Configure %s in [secrets] so %s can confirm %s is private, or pass --public if it is public (%s policy allow push %s %s --public)", tokenVar, brand.Name, target.Canonical, brand.Name, target.Canonical, scopeHint)
+		hint := fmt.Sprintf("Configure %s in [secrets] so %s can confirm %s is private, or pass --public if it is public (%s policy allow push %s %s --public).", tokenVar, brand.Name, target.Canonical, brand.Name, target.Canonical, scopeHint)
 		return &UserError{
 			Msg:  fmt.Sprintf("%s returned HTTP %d while checking visibility of %s", forgeName, resp.StatusCode, target.Canonical),
 			Hint: hint,
@@ -206,7 +212,7 @@ func fetchForgeJSON(ctx context.Context, hc *http.Client, endpoint string, heade
 	if err := json.Unmarshal(raw, out); err != nil {
 		return &UserError{
 			Msg:  fmt.Sprintf("unexpected %s response while checking %s", forgeName, target.Canonical),
-			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public)", brand.Name, target.Canonical, scopeHint),
+			Hint: fmt.Sprintf("Try again or pass --public (%s policy allow push %s %s --public).", brand.Name, target.Canonical, scopeHint),
 			Code: "grant_public",
 			Kind: KindRefused,
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -339,6 +340,24 @@ func TestForwardOriginURLAndBrowserCommand(t *testing.T) {
 	for _, bad := range []string{"https://example.com:3000", "http://127.0.0.1:3000", "file:///etc/passwd", "http://abcd2345.localhost:3000/path"} {
 		if _, _, err := browserOpenCommand("linux", bad, look); err == nil {
 			t.Errorf("expected bad URL %q to be rejected", bad)
+		}
+	}
+
+	// Cancelled OpenBrowser preserves context.Canceled instead of browser_failed.
+	if runtime.GOOS != "windows" {
+		binDir := t.TempDir()
+		name := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			name = "open"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := OpenBrowser(cctx, "http://abcd2345.localhost:3000"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled OpenBrowser = %v, want context.Canceled", err)
 		}
 	}
 }

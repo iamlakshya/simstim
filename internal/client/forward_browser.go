@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os/exec"
@@ -125,6 +126,9 @@ func OpenBrowser(ctx context.Context, rawURL string) error {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	if err := cmd.Run(); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
 		return &UserError{
 			Msg:  fmt.Sprintf("could not open %s in your browser: %v", rawURL, err),
 			Hint: "Open " + rawURL + " in your browser.",

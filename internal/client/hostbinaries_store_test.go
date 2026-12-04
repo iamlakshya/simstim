@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -69,5 +71,22 @@ func TestStoreHostBinariesIsolation(t *testing.T) {
 	d2 := s2.HostBinaries().Digests()
 	if len(d1) != 1 || len(d2) != 1 || d1[0].SHA256 == d2[0].SHA256 {
 		t.Fatalf("Digests did not isolate stores: d1=%+v d2=%+v", d1, d2)
+	}
+
+	// Cancelled EnsureHelpers must return context.Canceled instead of fetch_failed.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	sCancel := NewStore(Roots{
+		CacheDir:     t.TempDir(),
+		HostBinaries: hostbinaries.NewStore(embed.FS{}),
+		LookupEnv: func(k string) (string, bool) {
+			if k == brand.Env("RELEASES_URL") {
+				return "https://example.invalid/releases", true
+			}
+			return "", false
+		},
+	})
+	if err := EnsureHelpers(WithStore(cctx, sCancel)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled EnsureHelpers = %v, want context.Canceled", err)
 	}
 }
