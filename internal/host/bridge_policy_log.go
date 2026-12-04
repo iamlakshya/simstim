@@ -118,17 +118,17 @@ func parsePolicyLogRequest(raw json.RawMessage) (args api.PolicyLogArgs, targetI
 		return args, "", "", time.Time{}, UserError("bad_request", "the policy.log request is not valid JSON", "Update the client.")
 	}
 	if !validID(args.ID) {
-		return args, "", "", time.Time{}, UserError("not_found", "no session "+args.ID, "List sessions with ls.")
+		return args, "", "", time.Time{}, noSessionErr(args.ID)
 	}
 	m, err := LoadManifest(args.ID)
 	if err != nil {
-		return args, "", "", time.Time{}, UserError("not_found", "no session "+args.ID, "List sessions with ls.")
+		return args, "", "", time.Time{}, noSessionErr(args.ID)
 	}
 	targetID = m.ID
 	if m.SandboxOf != "" {
 		primary, perr := LoadManifest(m.SandboxOf)
 		if perr != nil {
-			return args, "", "", time.Time{}, UserError("not_found", "no sandbox session "+m.SandboxOf, "List sessions with ls.")
+			return args, "", "", time.Time{}, noSandboxSessionErr(m.SandboxOf)
 		}
 		m = primary
 		targetID = primary.ID

@@ -302,7 +302,7 @@ func IdleCheck(after time.Duration, now time.Time) (string, error) {
 		unlock()
 		return "", fmt.Errorf("encode idle state: %w", err)
 	}
-	if err := writeFileAtomicSynced(statePath, encoded, 0o600); err != nil {
+	if err := writeFileAtomicSync(statePath, encoded, 0o600, true, false); err != nil {
 		unlock()
 		return "", fmt.Errorf("write idle state: %w", err)
 	}

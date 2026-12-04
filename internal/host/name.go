@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -110,6 +111,14 @@ func sessionHasID(id string) bool {
 }
 
 func validID(id string) bool { return api.ValidSessionID(id) }
+
+func noSessionErr(id string) *proto.Error {
+	return UserError("not_found", "no session "+id, "List sessions with `"+brand.Name+" ls`.")
+}
+
+func noSandboxSessionErr(id string) *proto.Error {
+	return UserError("not_found", "no sandbox session "+id, "List sessions with `"+brand.Name+" ls`.")
+}
 
 // holderWentAway reports whether err says that the holder stopped or closed
 // its socket during the request.

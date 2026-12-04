@@ -55,9 +55,7 @@ func TestTheDebugBundle(t *testing.T) {
 // old, and how to update it.
 func TestTheBundleWithAnOldHelper(t *testing.T) {
 	newTestHost(t)
-	old := host.Features
-	host.Features = slices.DeleteFunc(slices.Clone(old), func(f string) bool { return f == api.FeatureDebug })
-	t.Cleanup(func() { host.Features = old })
+	t.Cleanup(host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == api.FeatureDebug })))
 	t.Chdir(t.TempDir())
 	failsWithHint(t, "the host helper on box is too old for the debug mode", "host add box", "debug", "bundle", "box")
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -46,12 +47,12 @@ func (b *bridge) serveStream(ctx context.Context, req proto.Request, r *bufio.Re
 		return false
 	}
 	if !validID(target.ID) {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+target.ID, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(target.ID))
 		return false
 	}
 	m, err := LoadManifest(target.ID)
 	if err != nil {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+target.ID, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(target.ID))
 		return false
 	}
 	if !isWalled(m) {
@@ -128,14 +129,14 @@ func handshakeStreamSupervisor(supConn net.Conn, req proto.Request) (*bufio.Read
 	}
 	hf, err := proto.Read(supR)
 	if err != nil || hf.Type != proto.THello {
-		return nil, proto.Response{}, UserError("session_gone", "the session's supervisor did not answer", "Check the session status with ls.")
+		return nil, proto.Response{}, UserError("session_gone", "the session's supervisor did not answer", "Check the session status with `"+brand.Name+" ls`.")
 	}
 	if err := supW.WriteJSON(proto.TRequest, req); err != nil {
 		return nil, proto.Response{}, fmt.Errorf("forward %s to supervisor: %w", req.Op, err)
 	}
 	rf, err := proto.Read(supR)
 	if err != nil || rf.Type != proto.TResponse {
-		return nil, proto.Response{}, UserError("session_gone", "the session's supervisor closed before replying", "Check the session status with ls.")
+		return nil, proto.Response{}, UserError("session_gone", "the session's supervisor closed before replying", "Check the session status with `"+brand.Name+" ls`.")
 	}
 	var resp proto.Response
 	if err := json.Unmarshal(rf.Payload, &resp); err != nil {
@@ -151,7 +152,7 @@ func (b *bridge) serveStoppedSFTP(m *Manifest, rootID string, reqID uint64, r *b
 	if rootID != m.ID {
 		rootM, err := LoadManifest(rootID)
 		if err != nil {
-			b.reply(reqID, nil, UserError("not_found", "no session "+rootID, "List sessions with ls."))
+			b.reply(reqID, nil, noSessionErr(rootID))
 			return false
 		}
 		stoppedM = rootM

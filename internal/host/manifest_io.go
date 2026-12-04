@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // maxManifestBytes caps session manifest reads to protect list/load loops from
@@ -72,43 +74,75 @@ func (m *Manifest) SaveTo(path string) error {
 	return nil
 }
 
+// scanSessionManifests walks paths.SessionsDir() and loads every session
+// directory whose name is a valid session ID and differs from excludeID.
+// Missing SessionsDir or concurrently vanished manifests are skipped; all
+// other directory-read or manifest decode errors are returned via errors.Join.
+func scanSessionManifests(excludeID string) ([]*Manifest, error) {
+	entries, err := os.ReadDir(paths.SessionsDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read sessions directory: %w", err)
+	}
+	manifests := make([]*Manifest, 0, len(entries))
+	var scanErrs []error
+	for _, e := range entries {
+		if !e.IsDir() || !validID(e.Name()) || e.Name() == excludeID {
+			continue
+		}
+		m, lerr := LoadManifest(e.Name())
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			scanErrs = append(scanErrs, fmt.Errorf("session %s: %w", e.Name(), lerr))
+			continue
+		}
+		manifests = append(manifests, m)
+	}
+	return manifests, errors.Join(scanErrs...)
+}
+
 // writeFileAtomicSync writes data to a sibling temp file, sets mode, checks
 // optional fsync and Close, atomically renames over dst, cleans up the temp
 // file on every error path, and optionally fsyncs the parent directory.
+// When syncFile is true it delegates to wall.WriteFileAtomic (os.Root-confined).
 func writeFileAtomicSync(dst string, data []byte, mode os.FileMode, syncFile, syncDir bool) error {
 	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", dst, err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod %s: %w", dst, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
 	if syncFile {
-		if err := tmp.Sync(); err != nil {
-			_ = tmp.Close()
-			return fmt.Errorf("sync %s: %w", dst, err)
+		if err := wall.WriteFileAtomic(dst, data, mode); err != nil {
+			return err
 		}
+	} else {
+		tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
+		if err != nil {
+			return fmt.Errorf("create temp file for %s: %w", dst, err)
+		}
+		tmpPath := tmp.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = os.Remove(tmpPath)
+			}
+		}()
+		if err := tmp.Chmod(mode); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("chmod %s: %w", dst, err)
+		}
+		if _, err := tmp.Write(data); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("write %s: %w", dst, err)
+		}
+		if err := tmp.Close(); err != nil {
+			return fmt.Errorf("close %s: %w", dst, err)
+		}
+		if err := os.Rename(tmpPath, dst); err != nil {
+			return fmt.Errorf("replace %s: %w", dst, err)
+		}
+		cleanup = false
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", dst, err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("replace %s: %w", dst, err)
-	}
-	cleanup = false
 	if syncDir {
 		if d, err := os.Open(dir); err == nil {
 			_ = d.Sync()

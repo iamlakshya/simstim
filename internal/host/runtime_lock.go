@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/filelock"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // runtimeLockWait bounds how long runtime store and label lock acquisitions
@@ -51,14 +49,6 @@ func acquireFlockWithContext(ctx context.Context, lockPath string, exclusive boo
 		return nil, err
 	}
 	return unlock, nil
-}
-
-// writeFileAtomicSynced writes data to a dot-prefixed temporary file beside
-// dst via os.Root, fsyncs it before closing, and renames it into place atomically.
-//
-//nolint:unparam // explicit file mode keeps callers self-documenting
-func writeFileAtomicSynced(dst string, data []byte, mode os.FileMode) error {
-	return wall.WriteFileAtomic(dst, data, mode)
 }
 
 // artefactDigestFromPath returns the 64-hex SHA-256 digest referenced by a

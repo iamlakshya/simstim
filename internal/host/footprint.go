@@ -84,7 +84,7 @@ func RecordFootprintContext(ctx context.Context, e FootprintEntry) error {
 		return fmt.Errorf("encode footprint ledger: %w", err)
 	}
 	b = append(b, '\n')
-	return writeFileAtomicSynced(paths.FootprintFile(), b, 0o600)
+	return writeFileAtomicSync(paths.FootprintFile(), b, 0o600, true, false)
 }
 
 // LoadFootprint reads all entries recorded in footprint.json. Missing files

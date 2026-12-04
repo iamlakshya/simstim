@@ -108,9 +108,7 @@ func TestStopWithAnOldHelperAndMissingSession(t *testing.T) {
 	id := newSession(t, "old", "sleep", "60")
 	failsWithHint(t, `no session "nosuch" on box`, "ls box", "stop", "box/nosuch")
 
-	old := host.Features
-	host.Features = slices.DeleteFunc(slices.Clone(old), func(f string) bool { return f == "stop" })
-	t.Cleanup(func() { host.Features = old })
+	t.Cleanup(host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == "stop" })))
 	failsWithHint(t, "the helper on box is too old to stop a session", "host add box", "stop", "box/"+id)
 }
 
@@ -122,10 +120,9 @@ func TestStopKeepMemoryCLIBehaviourAndDisplay(t *testing.T) {
 	failsWithHint(t, "needs a microvm sandbox", "stop without --keep-memory", "stop", "--keep-memory", "box/"+id)
 
 	// 2. Old helper without keep_memory feature fails with helper upgrade hint.
-	oldFeat := host.Features
-	host.Features = slices.DeleteFunc(slices.Clone(oldFeat), func(f string) bool { return f == api.FeatureKeepMemory })
+	restoreFeat := host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == api.FeatureKeepMemory }))
 	failsWithHint(t, "too old to keep memory on stop", "host upgrade box", "stop", "--keep-memory", "box/"+id)
-	host.Features = oldFeat
+	restoreFeat()
 
 	// 3. A memory-kept stopped microvm shows "stopped (memory kept)" in ls/show,
 	// accepts idempotent stop --keep-memory, and discards saved memory on plain stop.

@@ -227,9 +227,9 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	unitFor := func(id string) string { return brand.Name + "-s-" + id + ".service" }
 	liveUnits := map[string]bool{
 		unitFor("exitunit"): true,
-		unitFor("errunit1"): true,
-		unitFor("rununit1"): true,
-		unitFor("oldboot1"): true,
+		unitFor("errunit2"): true,
+		unitFor("rununit2"): true,
+		unitFor("oldboot2"): true,
 	}
 	origUnitExists := unitCgroupExists
 	unitCgroupExists = func(unit string) bool { return liveUnits[unit] }
@@ -271,21 +271,21 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	// Errored, stopped, and lost walled sessions must NOT reserve room.
 	saveM(&Manifest{
-		Schema: 1, ID: "errunit1", Name: "errored-unit", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "errunit2", Name: "errored-unit", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
-		Run:    Runtime{BootID: boot, Unit: unitFor("errunit1")},
+		Run:    Runtime{BootID: boot, Unit: unitFor("errunit2")},
 		Status: Status{State: StateErrored, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
 	saveM(&Manifest{
-		Schema: 1, ID: "stopped1", Name: "stopped", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "stopped2", Name: "stopped", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateStopped, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
 	saveM(&Manifest{
-		Schema: 1, ID: "lostone1", Name: "lost", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "lostone2", Name: "lost", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateLost, Since: now},
@@ -293,9 +293,9 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	})
 
 	// Running walled session (live socket, no systemd unit): counts (+1 GiB).
-	listenFakeSessionSocket(t, "runsock1")
+	listenFakeSessionSocket(t, "runsock2")
 	saveM(&Manifest{
-		Schema: 1, ID: "runsock1", Name: "running-sock", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "runsock2", Name: "running-sock", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateWorking, Since: now},
@@ -304,9 +304,9 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	// Running walled session (live systemd unit): counts (+512 MiB).
 	saveM(&Manifest{
-		Schema: 1, ID: "rununit1", Name: "running-unit", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "rununit2", Name: "running-unit", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 512 << 20},
-		Run:    Runtime{BootID: boot, Unit: unitFor("rununit1")},
+		Run:    Runtime{BootID: boot, Unit: unitFor("rununit2")},
 		Status: Status{State: StateIdle, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
@@ -331,9 +331,9 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	})
 
 	// Child session sharing a sandbox (SandboxOf) must NOT count.
-	listenFakeSessionSocket(t, "childsb1")
+	listenFakeSessionSocket(t, "childsb2")
 	saveM(&Manifest{
-		Schema: 1, ID: "childsb1", Name: "child", SandboxOf: "runsock1", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "childsb2", Name: "child", SandboxOf: "runsock2", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateWorking, Since: now},
@@ -343,9 +343,9 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	// Old-boot session must NOT count.
 	if boot != "" {
 		saveM(&Manifest{
-			Schema: 1, ID: "oldboot1", Name: "old-boot", CreatedAt: now, UpdatedAt: now,
+			Schema: 1, ID: "oldboot2", Name: "old-boot", CreatedAt: now, UpdatedAt: now,
 			Limits: Limits{MemoryMax: 2 << 30},
-			Run:    Runtime{BootID: "different-boot-id", Unit: unitFor("oldboot1")},
+			Run:    Runtime{BootID: "different-boot-id", Unit: unitFor("oldboot2")},
 			Status: Status{State: StateWorking, Since: now},
 			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 		})
@@ -417,15 +417,15 @@ func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
 	admitMemoryLimit = func() int64 { return cap28GiB }
 	t.Cleanup(func() { admitMemoryLimit = origLimit })
 
-	keptUnit := brand.Name + "-s-kept0001.service"
+	keptUnit := brand.Name + "-s-kept2222.service"
 	origUnitExists := unitCgroupExists
 	unitCgroupExists = func(unit string) bool { return unit == keptUnit }
 	t.Cleanup(func() { unitCgroupExists = origUnitExists })
 
 	now := time.Now().UTC()
-	listenFakeSessionSocket(t, "kept0001")
+	listenFakeSessionSocket(t, "kept2222")
 	m := &Manifest{
-		Schema: 1, ID: "kept0001", Name: "repo-ok", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "kept2222", Name: "repo-ok", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: cap28GiB},
 		Run:    Runtime{BootID: BootID(), Unit: keptUnit},
 		Status: Status{State: StateExited, Since: now, Source: "guest", Claimed: true},
@@ -446,7 +446,7 @@ func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
 
 	// A 1 GiB microvm fits cleanly.
 	req := &Manifest{
-		Schema: 1, ID: "next0001", Name: "next-vm", CreatedAt: now,
+		Schema: 1, ID: "next2222", Name: "next-vm", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
 	}
@@ -478,8 +478,8 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 	admitMemoryLimit = func() int64 { return hostLimit }
 	t.Cleanup(func() { admitMemoryLimit = origLimit })
 
-	unit133 := brand.Name + "-s-osc133u1.service"
-	unitDead := brand.Name + "-s-deaderr1.service"
+	unit133 := brand.Name + "-s-oscu2222.service"
+	unitDead := brand.Name + "-s-deaderr2.service"
 	origUnitExists := unitCgroupExists
 	unitCgroupExists = func(unit string) bool { return unit == unit133 || unit == unitDead }
 	t.Cleanup(func() { unitCgroupExists = origUnitExists })
@@ -498,7 +498,7 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 
 	// Live sandbox with OSC 133 error on a systemd unit: counts (+1 GiB).
 	saveM(&Manifest{
-		Schema: 1, ID: "osc133u1", Name: "shell-err", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "oscu2222", Name: "shell-err", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Run:    Runtime{BootID: boot, Unit: unit133},
 		Status: Status{State: StateErrored, Source: api.SourceOSC133, Reason: "exit 1", Since: now},
@@ -506,9 +506,9 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 	})
 
 	// Live sandbox with OSC 7501 error on a non-systemd live socket: counts (+1 GiB).
-	listenFakeSessionSocket(t, "osc7501s")
+	listenFakeSessionSocket(t, "oscs2222")
 	saveM(&Manifest{
-		Schema: 1, ID: "osc7501s", Name: "prog-err", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "oscs2222", Name: "prog-err", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateErrored, Source: api.SourceOSC7501, Reason: "build failed", Since: now},
@@ -517,7 +517,7 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 
 	// Actually ended sandbox (process exit error): must NOT reserve room.
 	saveM(&Manifest{
-		Schema: 1, ID: "deaderr1", Name: "ended-err", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "deaderr2", Name: "ended-err", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot, Unit: unitDead},
 		Status: Status{State: StateErrored, Source: "process", Since: now},
@@ -537,7 +537,7 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 	}
 
 	tooBig := &Manifest{
-		Schema: 1, ID: "overcom1", Name: "overcommit", CreatedAt: now,
+		Schema: 1, ID: "overcom2", Name: "overcommit", CreatedAt: now,
 		Limits: Limits{MemoryMax: wantRoom + (1 << 20)},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}

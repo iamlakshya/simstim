@@ -233,9 +233,7 @@ printf '2026-10-16T18:57:12+0000 `+fakeHost+` kernel: Memory cgroup out of memor
 printf '2026-10-16T18:57:13+0000 `+fakeHost+` kernel: `+unit+` peer `+fakeAddr6+`\n'
 printf '2026-10-16T18:57:14+0000 `+fakeHost+` kernel: another line\n'`)
 	t.Setenv("PATH", filepath.Join(h.Root, "bin")+":"+os.Getenv("PATH"))
-	old := host.JournalAccess
-	host.JournalAccess = func() bool { return true }
-	t.Cleanup(func() { host.JournalAccess = old })
+	t.Cleanup(host.SetJournalAccessForTest(func() bool { return true }))
 	bundle.SetVerboseLog(t, []byte("debug1: Connecting to "+fakeHost+" ["+fakeAddr6+"] port 22.\n"+
 		"debug1: Executing proxy command: exec tunnel --secret "+fakeProxy+"\n"+
 		"debug1: Sending env LC_TOKEN = "+fakeEnv+"\n"+

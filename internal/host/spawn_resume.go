@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // wakeSandboxChildren respawns persisted child sessions of primaryID inside
@@ -98,7 +99,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 	primaryID := child.SandboxOf
 	primary, err := LoadManifest(primaryID)
 	if err != nil {
-		return nil, UserError("not_found", "primary sandbox session "+primaryID+" is gone", "List sessions with ls.")
+		return nil, UserError("not_found", "primary sandbox session "+primaryID+" is gone", "List sessions with `"+brand.Name+" ls`.")
 	}
 	if alive(primaryID) && alive(id) && !api.StatusEnded(child.Status.State, child.Status.Source) {
 		return nil, UserError("agent_running", "the agent of "+child.Name+" still runs",
@@ -179,7 +180,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 			Reason: "failed to resume child session in sandbox: " + err.Error(),
 		}
 		_ = child.Save()
-		return nil, UserError("start_failed", err.Error(), "Check the sandbox status with ls.")
+		return nil, UserError("start_failed", err.Error(), "Check the sandbox status with `"+brand.Name+" ls`.")
 	}
 	var updated Manifest
 	if json.Unmarshal(raw, &updated) == nil && updated.ID == id {

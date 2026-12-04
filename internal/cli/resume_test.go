@@ -71,9 +71,7 @@ func TestResumeWithAnOldHelper(t *testing.T) {
 	newTestHost(t)
 	id := newSession(t, "short", "/bin/sh", "-c", "exit 0")
 	agentEnded(t, id)
-	old := host.Features
-	host.Features = slices.DeleteFunc(slices.Clone(old), func(f string) bool { return f == "resume" })
-	t.Cleanup(func() { host.Features = old })
+	t.Cleanup(host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == "resume" })))
 	failsWithHint(t, "the helper on box is too old to resume a session", "host add box", "resume", "box/"+id, "--detach")
 	_, done := inTerminal(t, "attach", "box/"+id)
 	err := wait(t, done)

@@ -423,3 +423,50 @@ func TestPruneCheckpointsReportsErrorsAndPreservesSidecarOnDiskError(t *testing.
 		t.Fatal("pruneCheckpointsIn ignored non-ErrNotExist error on extraDiskDir")
 	}
 }
+
+func TestScanSessionManifestsSkipsNonIDAndDotDirsConsistently(t *testing.T) {
+	setupAdmitTestEnv(t, 16<<30, []wall.Probe{{Driver: "process", Level: wall.Process, OK: true}})
+
+	// Dot-prefixed and non-ID directories containing malformed manifests must
+	// be skipped consistently across admission, Nitro admission, and image scans.
+	for _, stray := range []string{".staging", "not_a_session_id"} {
+		dir := filepath.Join(paths.SessionsDir(), stray)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	manifests, err := loadAllSessionManifests()
+	if err != nil || len(manifests) != 0 {
+		t.Fatalf("loadAllSessionManifests() = (%d, %v), want (0, nil)", len(manifests), err)
+	}
+	if _, _, err := scanReservedSandboxFootprint(BootID(), "", time.Now().UTC()); err != nil {
+		t.Fatalf("scanReservedSandboxFootprint() = %v, want nil", err)
+	}
+	if _, err := reservedNitroFootprint(BootID(), "", time.Now().UTC()); err != nil {
+		t.Fatalf("reservedNitroFootprint() = %v, want nil", err)
+	}
+}
+
+func TestBridgeFeaturesAndJournalAccessTestHooks(t *testing.T) {
+	origFeatures := BridgeFeatures()
+	restoreFeat := SetBridgeFeaturesForTest([]string{"custom.test"})
+	if got := BridgeFeatures(); len(got) != 1 || got[0] != "custom.test" {
+		restoreFeat()
+		t.Fatalf("BridgeFeatures() after override = %v, want [custom.test]", got)
+	}
+	restoreFeat()
+	if got := BridgeFeatures(); len(got) != len(origFeatures) {
+		t.Fatalf("BridgeFeatures() after restore len = %d, want %d", len(got), len(origFeatures))
+	}
+
+	restoreJournal := SetJournalAccessForTest(func() bool { return true })
+	if !JournalAccess() {
+		restoreJournal()
+		t.Fatal("JournalAccess() = false after true override")
+	}
+	restoreJournal()
+}

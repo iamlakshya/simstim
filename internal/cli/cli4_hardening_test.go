@@ -366,9 +366,7 @@ func TestSSHProxyOldHelperHintUsesHostUpgradeAndStore(t *testing.T) {
 	st := client.NewStore(client.Roots{ConfigDir: isoCfg, StateDir: t.TempDir(), CacheDir: t.TempDir()})
 	a := newApp(engine.Deps{Store: st}, activeLocalHooks)
 
-	oldFeat := host.Features
-	host.Features = slices.DeleteFunc(slices.Clone(oldFeat), func(f string) bool { return f == api.FeatureSFTP })
-	t.Cleanup(func() { host.Features = oldFeat })
+	t.Cleanup(host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == api.FeatureSFTP })))
 
 	cmd := sshProxyCmd()
 	cmd.SetContext(withApp(context.Background(), a))

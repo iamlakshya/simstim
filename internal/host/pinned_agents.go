@@ -20,6 +20,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
@@ -94,7 +95,7 @@ func PinnedAgentSources(ctx context.Context, arch string, ensureKinds ...string)
 		}
 		ag, ok := agents.Find(kind)
 		if !ok {
-			return nil, UserError("agent_not_found", fmt.Sprintf("unknown agent %q", kind), "Choose an agent from agents ls.")
+			return nil, UserError("agent_not_found", fmt.Sprintf("unknown agent %q", kind), "Choose an agent from `"+brand.Name+" agents ls`.")
 		}
 		if ag.IsShell {
 			continue

@@ -16,7 +16,7 @@ func (b *bridge) handlePortGrant(req proto.Request) {
 		return
 	}
 	if !validID(a.ID) {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(a.ID))
 		return
 	}
 	if a.Port < 1 || a.Port > 65535 {
@@ -25,7 +25,7 @@ func (b *bridge) handlePortGrant(req proto.Request) {
 	}
 	m, err := LoadManifest(a.ID)
 	if err != nil {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(a.ID))
 		return
 	}
 	if !isWalled(m) {

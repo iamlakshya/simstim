@@ -28,7 +28,7 @@ func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *buf
 		return false
 	}
 	if args.Session != "" && !validID(args.Session) {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+args.Session, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(args.Session))
 		return false
 	}
 	logPath := paths.EventsLog()

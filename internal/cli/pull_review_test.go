@@ -31,9 +31,7 @@ func TestPullLegacySSHEnforcesReviewAndOldHelperHints(t *testing.T) {
 	th := newTestHost(t)
 	th.h.Install(client.HelperVersion(), "")
 
-	oldFeatures := host.Features
-	host.Features = slices.DeleteFunc(slices.Clone(oldFeatures), func(f string) bool { return f == api.FeaturePullBundle })
-	t.Cleanup(func() { host.Features = oldFeatures })
+	t.Cleanup(host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == api.FeaturePullBundle })))
 
 	gitc := func(dir string, args ...string) string {
 		t.Helper()

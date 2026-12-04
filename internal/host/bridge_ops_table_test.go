@@ -171,12 +171,13 @@ func isOpSwitchTag(expr ast.Expr) bool {
 }
 
 func TestBridgeOpsFeaturesAdvertised(t *testing.T) {
+	features := BridgeFeatures()
 	for _, spec := range api.BridgeOps() {
 		if spec.Feature == "" {
 			continue
 		}
-		if !slices.Contains(Features, spec.Feature) {
-			t.Errorf("api.BridgeOps() op %q advertises feature %q, which is missing from host.Features", spec.Op, spec.Feature)
+		if !slices.Contains(features, spec.Feature) {
+			t.Errorf("api.BridgeOps() op %q advertises feature %q, which is missing from host.BridgeFeatures()", spec.Op, spec.Feature)
 		}
 	}
 }

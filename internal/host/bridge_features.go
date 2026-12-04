@@ -2,6 +2,7 @@ package host
 
 import (
 	"slices"
+	"sync"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -46,13 +47,29 @@ func buildBridgeFeatures() []string {
 	return out
 }
 
-// Features lists the capabilities this host helper advertises in its hello
-// frame. Built explicitly in one place from bridgeExtraFeatures and
-// api.BridgeOps() without package init() mutations.
-var Features = buildBridgeFeatures()
+var (
+	bridgeFeaturesMu sync.RWMutex
+	bridgeFeatures   = buildBridgeFeatures()
+)
 
-// BridgeFeatures returns a fresh copy of Features so callers cannot mutate
-// the package-level advertisement slice.
+// BridgeFeatures returns a fresh copy of the capabilities this host helper
+// advertises in its hello frame.
 func BridgeFeatures() []string {
-	return slices.Clone(Features)
+	bridgeFeaturesMu.RLock()
+	defer bridgeFeaturesMu.RUnlock()
+	return slices.Clone(bridgeFeatures)
+}
+
+// SetBridgeFeaturesForTest replaces the advertised bridge feature list for
+// tests and returns a cleanup function that restores the previous list.
+func SetBridgeFeaturesForTest(features []string) func() {
+	bridgeFeaturesMu.Lock()
+	old := bridgeFeatures
+	bridgeFeatures = slices.Clone(features)
+	bridgeFeaturesMu.Unlock()
+	return func() {
+		bridgeFeaturesMu.Lock()
+		bridgeFeatures = old
+		bridgeFeaturesMu.Unlock()
+	}
 }

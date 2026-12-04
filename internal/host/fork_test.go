@@ -273,7 +273,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 
 	// Active starting walled session (1 GiB): counts.
 	saveM(&Manifest{
-		Schema: 1, ID: "live1234", Name: "live", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "live2345", Name: "live", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30, Declared: 1 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateStarting, Since: now},
@@ -281,7 +281,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 	})
 	// Child session sharing sandbox (SandboxOf): must NOT count.
 	saveM(&Manifest{
-		Schema: 1, ID: "chld1234", Name: "live-sh", SandboxOf: "live1234", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "chld2345", Name: "live-sh", SandboxOf: "live2345", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateStarting, Since: now},
@@ -290,7 +290,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 	// Old boot session: must NOT count.
 	if boot != "" {
 		saveM(&Manifest{
-			Schema: 1, ID: "oldb1234", Name: "old", CreatedAt: now, UpdatedAt: now,
+			Schema: 1, ID: "oldb2345", Name: "old", CreatedAt: now, UpdatedAt: now,
 			Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 			Run:    Runtime{BootID: "different-boot-id"},
 			Status: Status{State: StateStarting, Since: now},
@@ -299,7 +299,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 	}
 	// Stopped session: must NOT count.
 	saveM(&Manifest{
-		Schema: 1, ID: "stop1234", Name: "stopped", CreatedAt: now, UpdatedAt: now,
+		Schema: 1, ID: "stop2345", Name: "stopped", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateStopped, Since: now},
@@ -308,7 +308,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 
 	// Child 1 (1 GiB) fits (1 + 1 = 2 <= 3 GiB).
 	c1 := &Manifest{
-		Schema: 1, ID: "fork1234", Name: "f-1", CreatedAt: now,
+		Schema: 1, ID: "forka345", Name: "f-1", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}
@@ -321,7 +321,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 
 	// Child 2 (microvm 1 GiB) needs 1 GiB + VMM reserve (> 1 GiB), so 2 + 1.13 > 3 -> no_room!
 	c2 := &Manifest{
-		Schema: 1, ID: "fork2234", Name: "f-2", CreatedAt: now,
+		Schema: 1, ID: "forkb345", Name: "f-2", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
 	}
@@ -333,7 +333,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 
 	// Process child 2 (1 GiB) fits exactly (2 + 1 = 3 <= 3 GiB).
 	c2p := &Manifest{
-		Schema: 1, ID: "fork3234", Name: "f-2p", CreatedAt: now,
+		Schema: 1, ID: "forkc345", Name: "f-2p", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}
@@ -343,7 +343,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 
 	// Child 3 (1 GiB) exceeds 3 GiB -> no_room.
 	c3 := &Manifest{
-		Schema: 1, ID: "fork4234", Name: "f-3", CreatedAt: now,
+		Schema: 1, ID: "forkd345", Name: "f-3", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}
@@ -364,7 +364,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 	}
 	unlock()
 	c4 := &Manifest{
-		Schema: 1, ID: "fork5234", Name: "f-4", CreatedAt: now,
+		Schema: 1, ID: "forke345", Name: "f-4", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}

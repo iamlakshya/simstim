@@ -190,7 +190,7 @@ func writeStoredRuntimeLabel(label, release string, items []api.RuntimeAsset) er
 		return fmt.Errorf("encode runtime label %s: %w", label, err)
 	}
 	raw = append(raw, '\n')
-	if err := writeFileAtomicSynced(paths.RuntimeLabelFile(label), raw, 0o600); err != nil {
+	if err := writeFileAtomicSync(paths.RuntimeLabelFile(label), raw, 0o600, true, false); err != nil {
 		return fmt.Errorf("write runtime label %s: %w", label, err)
 	}
 	return nil

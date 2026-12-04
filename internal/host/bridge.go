@@ -17,12 +17,13 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-const defaultBridgeErrorHint = "Retry the command, or check host health with doctor."
+var defaultBridgeErrorHint = "Retry the command, or check host health with `" + brand.Name + " host doctor`."
 
 // bridgeAttachHandshakeTimeout bounds the holder hello/attach exchange before
 // a live attach relay starts. Tests may shorten it.

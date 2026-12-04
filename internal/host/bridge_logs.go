@@ -147,11 +147,11 @@ func parseSessionLogsRequest(raw json.RawMessage) (args api.SessionLogsArgs, m *
 		return args, nil, time.Time{}, UserError("bad_request", "the logs request is not valid JSON", "Update the client.")
 	}
 	if !validID(args.ID) {
-		return args, nil, time.Time{}, UserError("not_found", "no session "+args.ID, "List sessions with ls.")
+		return args, nil, time.Time{}, noSessionErr(args.ID)
 	}
 	m, err = LoadManifest(args.ID)
 	if err != nil {
-		return args, nil, time.Time{}, UserError("not_found", "no session "+args.ID, "List sessions with ls.")
+		return args, nil, time.Time{}, noSessionErr(args.ID)
 	}
 	since, err = parsePolicyLogSince(args.Since, time.Now().UTC())
 	if err != nil {

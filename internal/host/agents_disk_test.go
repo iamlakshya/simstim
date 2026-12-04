@@ -75,7 +75,7 @@ func TestAttachAgentsDiskUsesPinnedArtefactCacheAndIgnoresHostHome(t *testing.T)
 	}
 
 	ctx := context.Background()
-	m1 := &Manifest{Schema: 1, ID: "sess1234", Name: "vm1", Agent: AgentInfo{Kind: "claude"}}
+	m1 := &Manifest{Schema: 1, ID: "sess2345", Name: "vm1", Agent: AgentInfo{Kind: "claude"}}
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m1.ID)); err != nil {
 		t.Fatal(err)
 	}

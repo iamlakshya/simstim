@@ -172,9 +172,9 @@ func TestAdmitCountsUnresponsiveUnitAndExcludesOldBootEndedAndChild(t *testing.T
 		{Driver: "process", Level: wall.Process, OK: true},
 	})
 
-	deadSockUnit := brand.Name + "-s-nosock01.service"
-	endedUnit := brand.Name + "-s-ended001.service"
-	oldBootUnit := brand.Name + "-s-oldbt001.service"
+	deadSockUnit := brand.Name + "-s-nosock22.service"
+	endedUnit := brand.Name + "-s-ended222.service"
+	oldBootUnit := brand.Name + "-s-oldbt222.service"
 	origUnit := unitCgroupExists
 	unitCgroupExists = func(unit string) bool {
 		return unit == deadSockUnit || unit == endedUnit || unit == oldBootUnit
@@ -195,15 +195,15 @@ func TestAdmitCountsUnresponsiveUnitAndExcludesOldBootEndedAndChild(t *testing.T
 
 	// Unit whose cgroup exists but whose Unix socket does not exist/answer STILL counts (+1.5 GiB).
 	saveM(&Manifest{
-		Schema: 1, ID: "nosock01", Name: "unresponsive-unit", CreatedAt: now,
+		Schema: 1, ID: "nosock22", Name: "unresponsive-unit", CreatedAt: now,
 		Limits: Limits{MemoryMax: 1536 << 20, Declared: 1536 << 20},
-		Run:    Runtime{BootID: boot, Unit: deadSockUnit, Socket: paths.Socket("nosock01")},
+		Run:    Runtime{BootID: boot, Unit: deadSockUnit, Socket: paths.Socket("nosock22")},
 		Status: Status{State: StateWorking, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
 	// Ended unit does NOT count.
 	saveM(&Manifest{
-		Schema: 1, ID: "ended001", Name: "ended-unit", CreatedAt: now,
+		Schema: 1, ID: "ended222", Name: "ended-unit", CreatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 		Run:    Runtime{BootID: boot, Unit: endedUnit},
 		Status: Status{State: StateExited, Since: now},
@@ -212,7 +212,7 @@ func TestAdmitCountsUnresponsiveUnitAndExcludesOldBootEndedAndChild(t *testing.T
 	// Another boot does NOT count.
 	if boot != "" {
 		saveM(&Manifest{
-			Schema: 1, ID: "oldbt001", Name: "old-boot", CreatedAt: now,
+			Schema: 1, ID: "oldbt222", Name: "old-boot", CreatedAt: now,
 			Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 			Run:    Runtime{BootID: "previous-boot-id", Unit: oldBootUnit},
 			Status: Status{State: StateWorking, Since: now},
@@ -220,9 +220,9 @@ func TestAdmitCountsUnresponsiveUnitAndExcludesOldBootEndedAndChild(t *testing.T
 		})
 	}
 	// Shell session of a sandbox (SandboxOf) adds nothing.
-	listenFakeSessionSocket(t, "shellin1")
+	listenFakeSessionSocket(t, "shellin2")
 	saveM(&Manifest{
-		Schema: 1, ID: "shellin1", Name: "shell-in", SandboxOf: "nosock01", CreatedAt: now,
+		Schema: 1, ID: "shellin2", Name: "shell-in", SandboxOf: "nosock22", CreatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateWorking, Since: now},
@@ -237,14 +237,14 @@ func TestAdmitCountsUnresponsiveUnitAndExcludesOldBootEndedAndChild(t *testing.T
 	// 1 GiB cannot fit in remaining 512 MiB; 512 MiB fits.
 	var pe *proto.Error
 	if err := admitSandbox(&Manifest{
-		Schema: 1, ID: "big00001", Name: "too-big",
+		Schema: 1, ID: "big22222", Name: "too-big",
 		Limits: Limits{MemoryMax: 1 << 30},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}); !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
 		t.Fatalf("admit 1GiB = %v, want no_room", err)
 	}
 	if err := admitSandbox(&Manifest{
-		Schema: 1, ID: "fit00001", Name: "fits",
+		Schema: 1, ID: "fit22222", Name: "fits",
 		Limits: Limits{MemoryMax: 512 << 20},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	}); err != nil {
@@ -528,7 +528,7 @@ func TestAdmitTwoProcessesNeverExceedRoom(t *testing.T) {
 			t.Fatal(perr)
 		}
 		cmd := exec.CommandContext(wctx, os.Args[0], "-test.run=^TestAdmitWorkerProcess$")
-		cmd.Env = append(slices.Clone(env), fmt.Sprintf("ADMIT_WORKER_ID=w%d", i))
+		cmd.Env = append(slices.Clone(env), fmt.Sprintf("ADMIT_WORKER_ID=w%c", 'a'+i))
 		cmd.Stdout = w
 		cmd.Stderr = os.Stderr
 		if serr := cmd.Start(); serr != nil {
@@ -606,7 +606,7 @@ func TestAdmitWorkerProcess(t *testing.T) {
 		OtherErrs     int `json:"other_errs"`
 	}
 	for i := range attempts {
-		id := fmt.Sprintf("%s00000%d", wid, i)
+		id := fmt.Sprintf("%s22222%d", wid, i+2)
 		err := admitSandbox(&Manifest{
 			Schema: 1, ID: id, Name: "race-" + id, CreatedAt: time.Now().UTC(),
 			Limits: Limits{MemoryMax: chunk, MemoryAsked: chunk},

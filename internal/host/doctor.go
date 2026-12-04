@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -143,7 +144,7 @@ func RuntimePinChecks(now time.Time) []Check {
 			Name:   "runtime pins",
 			OK:     false,
 			Detail: err.Error(),
-			Fix:    "update the client and run host upgrade",
+			Fix:    "Update the client and run `" + brand.Name + " host upgrade`.",
 		}}
 	}
 	out := make([]Check, 0, len(pins))

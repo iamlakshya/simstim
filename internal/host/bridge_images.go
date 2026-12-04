@@ -2,9 +2,7 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"runtime"
 	"strings"
 
@@ -163,28 +161,7 @@ func PruneImages() ([]string, error) {
 }
 
 func loadAllSessionManifests() ([]*Manifest, error) {
-	entries, err := os.ReadDir(paths.SessionsDir())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read sessions directory: %w", err)
-	}
-	manifests := make([]*Manifest, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		m, lerr := LoadManifest(e.Name())
-		if lerr != nil {
-			if errors.Is(lerr, os.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("read session %s manifest: %w", e.Name(), lerr)
-		}
-		manifests = append(manifests, m)
-	}
-	return manifests, nil
+	return scanSessionManifests("")
 }
 
 func sessionUsingImageIn(manifests []*Manifest, rec api.ImageRecord) string {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -175,33 +176,33 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 
 func resolveSandboxPrimaryID(inID string) (string, error) {
 	if !validID(inID) {
-		return "", UserError("not_found", "no session "+inID, "List sessions with ls.")
+		return "", noSessionErr(inID)
 	}
 	target, err := LoadManifest(inID)
 	if err != nil {
-		return "", UserError("not_found", "no session "+inID, "List sessions with ls.")
+		return "", noSessionErr(inID)
 	}
 	return sandboxRootID(target), nil
 }
 
 func loadRunningSandboxPrimary(inID string) (*Manifest, error) {
 	if !validID(inID) {
-		return nil, UserError("not_found", "no session "+inID, "List sessions with ls.")
+		return nil, noSessionErr(inID)
 	}
 	target, err := LoadManifest(inID)
 	if err != nil {
-		return nil, UserError("not_found", "no session "+inID, "List sessions with ls.")
+		return nil, noSessionErr(inID)
 	}
 	primaryID := sandboxRootID(target)
 	primary := target
 	if primaryID != target.ID {
 		primary, err = LoadManifest(primaryID)
 		if err != nil {
-			return nil, UserError("not_found", "primary sandbox session "+primaryID+" is gone", "List sessions with ls.")
+			return nil, UserError("not_found", "primary sandbox session "+primaryID+" is gone", "List sessions with `"+brand.Name+" ls`.")
 		}
 	}
 	if !usesSupervisor(primary) {
-		return nil, UserError("not_walled", primary.Name+" has no sandbox wall", "Use new <host> --dir to start another session in the same folder.")
+		return nil, UserError("not_walled", primary.Name+" has no sandbox wall", "Use `"+brand.Name+" new <host> --dir` to start another session in the same folder.")
 	}
 	live, role := socketPeerRole(primaryID)
 	if !live {

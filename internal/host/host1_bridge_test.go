@@ -35,8 +35,8 @@ func TestBridgeFeaturesCompleteAndReturnsCopy(t *testing.T) {
 	}
 	origFirst := got[0]
 	got[0] = "mutated-by-caller"
-	if Features[0] != origFirst {
-		t.Fatalf("mutating BridgeFeatures() mutated package Features: got %q, want %q", Features[0], origFirst)
+	if after := BridgeFeatures(); after[0] != origFirst {
+		t.Fatalf("mutating BridgeFeatures() mutated package bridgeFeatures: got %q, want %q", after[0], origFirst)
 	}
 }
 

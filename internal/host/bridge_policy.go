@@ -21,19 +21,19 @@ func (b *bridge) handlePolicy(req proto.Request) {
 		return
 	}
 	if !validID(idObj.ID) {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+idObj.ID, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(idObj.ID))
 		return
 	}
 	m, err := LoadManifest(idObj.ID)
 	if err != nil {
-		b.reply(req.ID, nil, UserError("not_found", "no session "+idObj.ID, "List sessions with ls."))
+		b.reply(req.ID, nil, noSessionErr(idObj.ID))
 		return
 	}
 	targetID := m.ID
 	if m.SandboxOf != "" {
 		primary, perr := LoadManifest(m.SandboxOf)
 		if perr != nil {
-			b.reply(req.ID, nil, UserError("not_found", "no sandbox session "+m.SandboxOf, "List sessions with ls."))
+			b.reply(req.ID, nil, noSandboxSessionErr(m.SandboxOf))
 			return
 		}
 		m = primary
@@ -124,7 +124,7 @@ func (b *bridge) editOfflinePolicy(req proto.Request, targetID string, mutate fu
 	cur, err := LoadManifest(targetID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+targetID, "List sessions with ls."))
+			b.reply(req.ID, nil, noSessionErr(targetID))
 			return
 		}
 		b.reply(req.ID, nil, err)

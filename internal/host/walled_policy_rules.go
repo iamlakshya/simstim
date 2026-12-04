@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
@@ -137,7 +138,7 @@ func ApplySessionRuleToManifest(m *Manifest, a api.PolicyAddArgs) (api.PolicyRul
 
 	if len(a.Tools) > 0 {
 		if door != string(api.DoorNet) || action != "allow" {
-			return api.PolicyRule{}, "", UserError("bad_request", "--tools applies only to net allow rules", "Pass a model host with policy allow <host> --tools <name> --in <session>.")
+			return api.PolicyRule{}, "", UserError("bad_request", "--tools applies only to net allow rules", "Pass a model host with `"+brand.Name+" policy allow <host> --tools <name> --in <session>`.")
 		}
 		return applySessionModelToolRule(m, layers, sessIdx, a.Target, a.Tools)
 	}
@@ -297,7 +298,13 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 		}
 	}
 	if removed == 0 {
-		return api.Rule{}, "", UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with policy ls --in <host>/<session>.")
+		target := "<host>/<session>"
+		if m.HostName != "" && m.Name != "" {
+			target = m.HostName + "/" + m.Name
+		} else if m.Name != "" {
+			target = "<host>/" + m.Name
+		}
+		return api.Rule{}, "", UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with `"+brand.Name+" policy ls --in "+target+"`.")
 	}
 	_, tomlDoc, err := commitMergedManifestPolicy(m, layers)
 	if err != nil {

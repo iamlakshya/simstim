@@ -2,11 +2,8 @@ package host
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -65,24 +62,11 @@ type nitroFootprint struct {
 
 func reservedNitroFootprint(boot, excludeID string, now time.Time) (nitroFootprint, error) {
 	var fp nitroFootprint
-	entries, err := os.ReadDir(paths.SessionsDir())
+	manifests, err := scanSessionManifests(excludeID)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fp, nil
-		}
-		return nitroFootprint{}, fmt.Errorf("read sessions directory for Nitro admission: %w", err)
+		return nitroFootprint{}, fmt.Errorf("Nitro admission: %w", err)
 	}
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == excludeID {
-			continue
-		}
-		other, err := LoadManifest(e.Name())
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nitroFootprint{}, fmt.Errorf("read session %s manifest for Nitro admission: %w", e.Name(), err)
-		}
+	for _, other := range manifests {
 		if !isNitro(other) || !countsTowardAdmission(other, boot, now) {
 			continue
 		}

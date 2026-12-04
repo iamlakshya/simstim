@@ -68,12 +68,12 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 			},
 		}, 16<<30)
 
-		m1 := makeNitroManifest("nit00001", "first", 8, 1<<30, true)
+		m1 := makeNitroManifest("nit22222", "first", 8, 1<<30, true)
 		if err := admitSandbox(m1); err != nil {
 			t.Fatalf("admitSandbox(m1): %v", err)
 		}
 		// Second sandbox fits: 8+8=16 <= 20 vCPUs, 6+6=12 <= 16 slots, ~2.25 GiB <= 8 GiB.
-		m2 := makeNitroManifest("nit00002", "second", 8, 1<<30, true)
+		m2 := makeNitroManifest("nit22223", "second", 8, 1<<30, true)
 		if err := admitSandbox(m2); err != nil {
 			t.Fatalf("admitSandbox(m2): %v", err)
 		}
@@ -88,12 +88,12 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 			},
 		}, 16<<30)
 
-		m1 := makeNitroManifest("nitvcp01", "one", 8, 512<<20, false)
+		m1 := makeNitroManifest("nitvcp22", "one", 8, 512<<20, false)
 		m1.Run.Unit = UnitName(m1.ID)
 		if err := admitSandbox(m1); err != nil {
 			t.Fatalf("admitSandbox(m1): %v", err)
 		}
-		m2 := makeNitroManifest("nitvcp02", "two", 4, 512<<20, false)
+		m2 := makeNitroManifest("nitvcp23", "two", 4, 512<<20, false)
 		err := admitSandbox(m2)
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
@@ -113,12 +113,12 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 			},
 		}, 16<<30)
 
-		m1 := makeNitroManifest("nitslt01", "one", 2, 512<<20, true)
+		m1 := makeNitroManifest("nitslt22", "one", 2, 512<<20, true)
 		m1.Run.Unit = UnitName(m1.ID)
 		if err := admitSandbox(m1); err != nil {
 			t.Fatalf("admitSandbox(m1): %v", err)
 		}
-		m2 := makeNitroManifest("nitslt02", "two", 2, 512<<20, true)
+		m2 := makeNitroManifest("nitslt23", "two", 2, 512<<20, true)
 		err := admitSandbox(m2)
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
@@ -142,7 +142,7 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 			},
 		}, 16<<30)
 
-		m := makeNitroManifest("nitmem01", "big", 2, 1<<30, false)
+		m := makeNitroManifest("nitmem22", "big", 2, 1<<30, false)
 		err := admitSandbox(m)
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
@@ -170,12 +170,12 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 		}, 16<<30)
 
 		// m1 is admitted and still StateStarting with no unit cgroup yet.
-		m1 := makeNitroManifest("nitstr01", "starting-one", 2, 1<<30, false)
+		m1 := makeNitroManifest("nitstr22", "starting-one", 2, 1<<30, false)
 		if err := admitSandbox(m1); err != nil {
 			t.Fatalf("admitSandbox(m1): %v", err)
 		}
 		// m2 also wants ~1.13 GiB -> total ~2.26 GiB > 2 GiB pool -> refused.
-		m2 := makeNitroManifest("nitstr02", "second", 2, 1<<30, false)
+		m2 := makeNitroManifest("nitstr23", "second", 2, 1<<30, false)
 		err := admitSandbox(m2)
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
@@ -197,7 +197,7 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 
 		mCHV := &Manifest{
 			Schema: 1,
-			ID:     "chv00001",
+			ID:     "chv22222",
 			Name:   "chv-ok",
 			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
 			Cwd:    "/work",
@@ -210,7 +210,7 @@ func TestNitroAdmissionVCPUSlotAndPoolLimits(t *testing.T) {
 	})
 
 	t.Run("sandboxDeclaredMemory rounds Nitro odd MiB up to 2 MiB step", func(t *testing.T) {
-		m := makeNitroManifest("nitstep1", "odd", 2, 65<<20, false)
+		m := makeNitroManifest("nitstep2", "odd", 2, 65<<20, false)
 		if got, want := sandboxDeclaredMemory(m), sandbox.MicroVMUnitMemoryMax(66<<20); got != want {
 			t.Fatalf("sandboxDeclaredMemory(65 MiB nitro) = %d, want %d", got, want)
 		}

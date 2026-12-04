@@ -2,7 +2,6 @@ package host
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,26 +112,8 @@ func reservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved i
 // serialised and must refuse admission when err is non-nil. Facts calls this
 // without lockPlace and surfaces any err as an explicit health warning.
 func scanReservedSandboxFootprint(boot, excludeID string, now time.Time) (reserved int64, sandboxes int, err error) {
-	entries, rerr := os.ReadDir(paths.SessionsDir())
-	if rerr != nil {
-		if errors.Is(rerr, os.ErrNotExist) {
-			return 0, 0, nil
-		}
-		return 0, 0, fmt.Errorf("read sessions directory: %w", rerr)
-	}
-	var scanErrs []error
-	for _, e := range entries {
-		if !e.IsDir() || e.Name() == excludeID {
-			continue
-		}
-		other, lerr := LoadManifest(e.Name())
-		if lerr != nil {
-			if errors.Is(lerr, os.ErrNotExist) {
-				continue
-			}
-			scanErrs = append(scanErrs, fmt.Errorf("session %s: %w", e.Name(), lerr))
-			continue
-		}
+	manifests, scanErr := scanSessionManifests(excludeID)
+	for _, other := range manifests {
 		if !countsTowardAdmission(other, boot, now) {
 			continue
 		}
@@ -145,7 +126,7 @@ func scanReservedSandboxFootprint(boot, excludeID string, now time.Time) (reserv
 			reserved += memoryCurrent(other.Run.Unit)
 		}
 	}
-	return reserved, sandboxes, errors.Join(scanErrs...)
+	return reserved, sandboxes, scanErr
 }
 
 type admitOptions struct {

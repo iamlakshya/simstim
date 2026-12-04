@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/gvisor"
@@ -287,7 +288,7 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		extracted := filepath.Join(paths.ArtefactsIncomingDir(), item.SHA256+"."+randomHex()+".part")
 		if err := supply.ExtractVerifiedTarMember(ctx, dlPath, item.ArchiveFormat, item.ArchiveMember, extracted, item.Size, item.SHA256); err != nil {
 			_ = os.Remove(extracted)
-			return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("could not extract %s: %v", item.Name, err), "Retry with --images laptop or run host upgrade.")
+			return api.RuntimeInstalledFile{}, UserError("digest_mismatch", fmt.Sprintf("could not extract %s: %v", item.Name, err), "Retry with --images laptop, or run `"+brand.Name+" host upgrade`.")
 		}
 		partPath = extracted
 	}
@@ -367,7 +368,7 @@ func downloadRuntimeToIncoming(ctx context.Context, hc *http.Client, name, rawUR
 	}
 	gotHex := hex.EncodeToString(h.Sum(nil))
 	if gotHex != wantSHA {
-		return "", UserError("digest_mismatch", fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", name, gotHex[:12], wantSHA[:12]), "Retry with --images laptop or run host upgrade.")
+		return "", UserError("digest_mismatch", fmt.Sprintf("%s does not match its manifest SHA-256 (got %s, want %s)", name, gotHex[:12], wantSHA[:12]), "Retry with --images laptop, or run `"+brand.Name+" host upgrade`.")
 	}
 	cleanup = false
 	return partPath, nil

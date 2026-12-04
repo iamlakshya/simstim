@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -63,10 +64,39 @@ func unitState(ctx context.Context, unit string) ([]byte, error) {
 // [journalctl]: https://www.freedesktop.org/software/systemd/man/latest/journalctl.html
 var journalGroups = []string{"systemd-journal", "adm", "wheel"}
 
+var (
+	journalAccessMu sync.RWMutex
+	journalAccessFn = defaultJournalAccess
+)
+
 // JournalAccess reports whether this user can read the system journal:
-// root, or a member of one of journalGroups. Tests in other packages replace
-// it, as no test runner is in those groups.
-var JournalAccess = func() bool {
+// root, or a member of one of journalGroups.
+func JournalAccess() bool {
+	journalAccessMu.RLock()
+	fn := journalAccessFn
+	journalAccessMu.RUnlock()
+	return fn()
+}
+
+// SetJournalAccessForTest replaces the journal-access probe used by bundle
+// collection in tests and returns a cleanup function that restores it.
+func SetJournalAccessForTest(fn func() bool) func() {
+	journalAccessMu.Lock()
+	old := journalAccessFn
+	if fn == nil {
+		journalAccessFn = defaultJournalAccess
+	} else {
+		journalAccessFn = fn
+	}
+	journalAccessMu.Unlock()
+	return func() {
+		journalAccessMu.Lock()
+		journalAccessFn = old
+		journalAccessMu.Unlock()
+	}
+}
+
+func defaultJournalAccess() bool {
 	if os.Getuid() == 0 {
 		return true
 	}

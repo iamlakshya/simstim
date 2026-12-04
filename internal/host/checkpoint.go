@@ -110,35 +110,9 @@ func WriteCheckpointRecord(path string, rec CheckpointRecord) error {
 	if err != nil {
 		return fmt.Errorf("encode checkpoint metadata: %w", err)
 	}
-	b = append(b, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cp-*.json")
-	if err != nil {
-		return fmt.Errorf("create temp checkpoint metadata: %w", err)
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		_ = tmp.Close()
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(b); err != nil {
+	if err := writeFileAtomicSync(path, append(b, '\n'), 0o600, true, false); err != nil {
 		return fmt.Errorf("write checkpoint metadata: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("sync checkpoint metadata: %w", err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("chmod checkpoint metadata: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close checkpoint metadata: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("rename checkpoint metadata: %w", err)
-	}
-	ok = true
 	return nil
 }
 
