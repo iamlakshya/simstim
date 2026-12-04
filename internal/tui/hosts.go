@@ -118,13 +118,49 @@ type (
 	factsTickMsg   struct{}
 )
 
-func (m *Model) hostByName(name string) *hostConn {
+type hostNameIndex struct {
+	byName map[string]*hostConn
+	length int
+	first  *hostConn
+	last   *hostConn
+}
+
+func (m *Model) hostIndexFresh() bool {
+	if m.hostIndex.byName == nil || m.hostIndex.length != len(m.hosts) {
+		return false
+	}
+	if len(m.hosts) > 0 && (m.hosts[0] != m.hostIndex.first || m.hosts[len(m.hosts)-1] != m.hostIndex.last) {
+		return false
+	}
+	return true
+}
+
+func (m *Model) syncHostIndex() {
+	if m.hostIndex.byName == nil {
+		m.hostIndex.byName = make(map[string]*hostConn, len(m.hosts))
+	} else {
+		clear(m.hostIndex.byName)
+	}
 	for _, h := range m.hosts {
-		if h.name() == name {
-			return h
+		if _, exists := m.hostIndex.byName[h.name()]; !exists {
+			m.hostIndex.byName[h.name()] = h
 		}
 	}
-	return nil
+	m.hostIndex.length = len(m.hosts)
+	if len(m.hosts) > 0 {
+		m.hostIndex.first = m.hosts[0]
+		m.hostIndex.last = m.hosts[len(m.hosts)-1]
+	} else {
+		m.hostIndex.first = nil
+		m.hostIndex.last = nil
+	}
+}
+
+func (m *Model) hostByName(name string) *hostConn {
+	if !m.hostIndexFresh() {
+		m.syncHostIndex()
+	}
+	return m.hostIndex.byName[name]
 }
 
 // dial starts a background connection to h.
@@ -303,6 +339,7 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 		h = &hostConn{host: host}
 		m.hosts = append(m.hosts, h)
 		sort.SliceStable(m.hosts, func(i, j int) bool { return m.hosts[i].name() < m.hosts[j].name() })
+		m.syncHostIndex()
 	} else {
 		h.host = host
 		m.rowCache.valid = false
@@ -339,6 +376,7 @@ func (m *Model) removeHost(name string) tea.Cmd {
 			m.loadedHosts--
 		}
 		m.hosts = append(m.hosts[:i], m.hosts[i+1:]...)
+		m.syncHostIndex()
 		h.gen++
 		m.pruneHostState(name)
 		if m.defaultHost == name {
@@ -364,5 +402,6 @@ func (m *Model) rememberCreatedHost(host client.Host) {
 	}
 	m.hosts = append(m.hosts, &hostConn{host: host, status: stOffline})
 	sort.SliceStable(m.hosts, func(i, j int) bool { return m.hosts[i].name() < m.hosts[j].name() })
+	m.syncHostIndex()
 	m.syncSel()
 }

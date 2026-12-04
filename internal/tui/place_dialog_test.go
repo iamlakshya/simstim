@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func TestNewSessionFormHostRowSupportsAuto(t *testing.T) {
@@ -394,5 +396,65 @@ func TestAutoPlacementFetchesHostFactsConcurrently(t *testing.T) {
 	elapsed := time.Since(start)
 	if elapsed >= 180*time.Millisecond {
 		t.Fatalf("startAutoSession took %v for 3x70ms hosts; expected concurrent execution (<180ms)", elapsed)
+	}
+}
+
+func TestHostNameIndexTracksMutationsAndCandidateLookups(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	be := newFakeBackend()
+	var cands []client.Host
+	var names []any
+	for i := range 32 {
+		name := fmt.Sprintf("pool-%02d", i)
+		h := client.Host{Name: name, SSH: name, Trusted: true}
+		be.hosts = append(be.hosts, h)
+		be.state[name] = &fakeHost{info: client.HostInfo{OS: "linux", Arch: "amd64"}}
+		cands = append(cands, h)
+		names = append(names, name)
+	}
+	m := New(context.Background(), be, Options{Now: func() time.Time { return now }})
+	t.Cleanup(m.Close)
+	m.screen, m.cur = scrSessions, ""
+	m.sel = sessKey{}
+	m.repoOrigin = "github.com/acme/api"
+	m.settings.Repos = map[string]client.PolicyLayer{
+		"github.com/acme/*": {Sandbox: client.PolicySandbox{Host: names}},
+	}
+	for _, hc := range m.hosts {
+		hc.status = stOffline
+	}
+	if !m.hostIndexFresh() || len(m.hostIndex.byName) != 32 {
+		t.Fatalf("hostIndex not synced after New: fresh=%v len=%d", m.hostIndexFresh(), len(m.hostIndex.byName))
+	}
+	if got := newSessionReason(m); !strings.HasSuffix(got, "is offline") {
+		t.Fatalf("newSessionReason with all offline candidates = %q, want offline reason", got)
+	}
+
+	// Marking the last candidate online clears the reason and reflects in snapshotCandidateConns.
+	last := m.hostByName("pool-31")
+	if last == nil {
+		t.Fatal("hostByName(pool-31) = nil")
+	}
+	last.status = stOnline
+	last.conn = &fakeConn{be: be, name: "pool-31", done: make(chan struct{})}
+	if got := newSessionReason(m); got != "" {
+		t.Fatalf("newSessionReason with online fallback candidate = %q, want empty", got)
+	}
+	snaps := m.snapshotCandidateConns(engine.CandidateRuleMeta{
+		Candidates: append(append([]client.Host(nil), cands...), client.Host{Name: "missing"}),
+	})
+	if len(snaps) != 33 || !snaps["pool-31"].online || snaps["pool-00"].online || snaps["missing"].err == nil {
+		t.Fatalf("unexpected candidate snapshots: len=%d pool-31=%+v pool-00=%+v missing=%+v", len(snaps), snaps["pool-31"], snaps["pool-00"], snaps["missing"])
+	}
+
+	// addHost, rememberCreatedHost and removeHost keep the index in sync.
+	_ = m.addHost(client.Host{Name: "added", SSH: "added"}, nil, nil)
+	m.rememberCreatedHost(client.Host{Name: "created", SSH: "created"})
+	if !m.hostIndexFresh() || m.hostByName("added") == nil || m.hostByName("created") == nil {
+		t.Fatalf("hostIndex missed added/created hosts: fresh=%v", m.hostIndexFresh())
+	}
+	_ = m.removeHost("added")
+	if !m.hostIndexFresh() || m.hostByName("added") != nil {
+		t.Fatalf("hostIndex retained removed host: fresh=%v", m.hostIndexFresh())
 	}
 }

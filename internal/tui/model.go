@@ -149,6 +149,7 @@ type Model struct {
 	inputErr       error
 	waiters        atomic.Int32
 	hostSaves      hostSaveCompletions
+	hostIndex      hostNameIndex
 	loadedHosts    int
 	retiringGuides []*guideCreate
 }
@@ -205,6 +206,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 	for _, h := range hosts {
 		m.hosts = append(m.hosts, &hostConn{host: h})
 	}
+	m.syncHostIndex()
 	m.restore(o.Switcher)
 	if d, ok := be.(interface {
 		demoTraces(time.Time) map[sessKey][]time.Time

@@ -131,6 +131,9 @@ func (w *wizard) onSandboxSaved(m *Model, msg sandboxSavedMsg) tea.Cmd {
 	w.savedHost = &saved
 	if h := m.hostByName(w.host.Name); h != nil {
 		h.host = msg.host
+		if msg.host.Name != w.host.Name {
+			m.syncHostIndex()
+		}
 		m.rowCache.valid = false
 		m.searchCache.valid = false
 	}
