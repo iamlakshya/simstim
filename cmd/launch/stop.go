@@ -133,9 +133,21 @@ func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.D
 		return fmt.Errorf("read slot record %d: %w", rec.SlotIndex, rerr)
 	}
 	// Only kill and vacate the slot if it STILL belongs to this exact session
-	// and owner. If the VMM exited earlier and another session already
-	// reclaimed the slot, leave that newer occupant untouched.
-	if !ok || srec.Vacated || srec.Session != rec.Session || srec.OwnerUID != rec.OwnerUID {
+	// and owner. If the slot was already vacated with a pending cgroup removal
+	// for this session, retry retiring that cgroup before returning success.
+	if !ok {
+		return nil
+	}
+	curBoot := ops.BootID()
+	if srec.Vacated {
+		if srec.PendingCgroup != "" && srec.PendingCgroup == rec.Cgroup && isCurrentBoot(srec.BootID, curBoot) {
+			if err := retirePendingCgroup(slotsRoot, rec.SlotIndex, &srec, curBoot, ops); err != nil {
+				return fmt.Errorf("remove pending cgroup for slot %d: %w", rec.SlotIndex, err)
+			}
+		}
+		return nil
+	}
+	if srec.Session != rec.Session || srec.OwnerUID != rec.OwnerUID {
 		return nil
 	}
 	slotName := srec.Slot
@@ -150,7 +162,6 @@ func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.D
 		_ = writeSlotRecord(slotsRoot, rec.SlotIndex, srec, ops)
 		return fmt.Errorf("cannot resolve slot %s uid/gid to stop processes", slotName)
 	}
-	curBoot := ops.BootID()
 	cgPath, cgDev, cgIno := activeBootCgroupForStop(srec, rec, curBoot)
 	if err := ops.KillSlotProcesses(slotName, slotUID, slotGID, cgPath, cgDev, cgIno); err != nil {
 		srec.Quarantined = true

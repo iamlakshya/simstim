@@ -13,8 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
+
+const maxMkfsOutputBytes = 64 << 10
 
 // stageAndInstallSessionDisk formats a fresh sparse ext4 session disk inside
 // the root-only 0700 staging directory using a verified system mkfs.ext4
@@ -71,10 +75,9 @@ func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	stagePath := filepath.Join(stagingDir, stageName)
-	cmd := exec.CommandContext(ctx, mkfsBin, "-q", "-F", "-E", "root_owner=1000:1000", stagePath)
-	cmd.Env = []string{"PATH=/usr/sbin:/sbin:/usr/bin:/bin"}
-	if out, merr := cmd.CombinedOutput(); merr != nil {
-		return fmt.Errorf("format staged session disk (%s): %w", strings.TrimSpace(string(out)), merr)
+	rootOwner := fmt.Sprintf("root_owner=%d:%d", api.GuestAgentUID, api.GuestAgentGID)
+	if out, merr := runBoundedMkfs(ctx, mkfsBin, "-q", "-F", "-E", rootOwner, stagePath); merr != nil {
+		return fmt.Errorf("format staged session disk (%s): %w", strings.TrimSpace(out), merr)
 	}
 
 	srcFile, err := stagingRoot.OpenFile(stageName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -119,4 +122,22 @@ func verifyStagingDir(stagingDir string) error {
 		}
 	}
 	return nil
+}
+
+func runBoundedMkfs(ctx context.Context, mkfsBin string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, mkfsBin, args...)
+	cmd.Env = []string{"PATH=/usr/sbin:/sbin:/usr/bin:/bin"}
+	out := procrun.NewBoundedBuffer(maxMkfsOutputBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = procrun.DefaultReapWaitDelay
+	err := cmd.Run()
+	return out.String(), err
 }

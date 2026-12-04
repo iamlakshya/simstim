@@ -23,17 +23,9 @@ func handleStart(cfg Config, req startRequest) response {
 	}
 	defer lock.unlock()
 
-	existing, hasExisting, err := readSessionRecord(cfg.sessionsDir(), req.Session)
-	if err != nil {
-		return errResp(fmt.Sprintf("read session record %s: %v", req.Session, err))
-	}
-	if hasExisting && existing.OwnerUID != caller.UID {
-		return errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", req.Session))
-	}
-	if hasExisting {
-		if err := ensurePriorSlotInactive(cfg.slotsDir(), existing, cfg.lockTimeout(), ops); err != nil {
-			return errCodeResp("launcher_refused", err.Error())
-		}
+	_, hasExisting, errRespVal := checkStartSessionRecord(cfg, req.Session, caller, ops)
+	if errRespVal != nil {
+		return *errRespVal
 	}
 
 	unlockStore, err := lockStore(cfg.storeDir(), false, cfg.lockTimeout(), ops)
@@ -126,8 +118,7 @@ func handleStart(cfg Config, req startRequest) response {
 	// allocation record for ADR 0043's vacancy/quarantine check.
 	slotsRoot, err := os.OpenRoot(slotsDir)
 	if err != nil {
-		ops.RemoveCgroup(cgPath, cgDev, cgIno)
-		return errResp(fmt.Sprintf("open slots dir: %v", err))
+		return startCgroupCleanupError("open slots dir", err, ops, cgPath, cgDev, cgIno)
 	}
 	defer slotsRoot.Close()
 
@@ -144,8 +135,7 @@ func handleStart(cfg Config, req startRequest) response {
 		BootID:    bootID,
 	}
 	if err := writeSlotRecord(slotsRoot, lease.index, srec, ops); err != nil {
-		ops.RemoveCgroup(cgPath, cgDev, cgIno)
-		return errResp(fmt.Sprintf("write slot record: %v", err))
+		return startCgroupCleanupError("write slot record", err, ops, cgPath, cgDev, cgIno)
 	}
 
 	pid, err := ops.StartJailedVMM(params, lease)
@@ -210,18 +200,7 @@ func abortStartedSlot(slotsRoot *os.Root, lease *slotLease, srec slotRecord, ops
 		_ = writeSlotRecord(slotsRoot, lease.index, srec, ops)
 		return
 	}
-	cgPath, cgDev, cgIno := srec.Cgroup, srec.CgroupDev, srec.CgroupIno
-	srec.Session = ""
-	srec.OwnerUID = 0
-	srec.PID = 0
-	srec.Cgroup = ""
-	srec.CgroupDev = 0
-	srec.CgroupIno = 0
-	srec.Vacated = true
-	if err := writeSlotRecord(slotsRoot, lease.index, srec, ops); err == nil {
-		cleanupSlotRunConfig(slotsRoot, lease.index)
-		ops.RemoveCgroup(cgPath, cgDev, cgIno)
-	}
+	_ = vacateSlotAndRemoveCgroup(slotsRoot, lease.index, srec, srec.BootID, ops)
 }
 
 // handlePrepare creates vms/<id>/ (02770 owner:callerGID) and records session
@@ -241,17 +220,9 @@ func handlePrepare(cfg Config, req sessionRequest) response {
 	}
 	defer lock.unlock()
 
-	existing, hasExisting, err := readSessionRecord(cfg.sessionsDir(), req.Session)
-	if err != nil {
-		return errResp(fmt.Sprintf("read session record %s: %v", req.Session, err))
-	}
-	if hasExisting && existing.OwnerUID != caller.UID {
-		return errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", req.Session))
-	}
-	if hasExisting {
-		if err := ensurePriorSlotInactive(cfg.slotsDir(), existing, cfg.lockTimeout(), ops); err != nil {
-			return errCodeResp("launcher_refused", err.Error())
-		}
+	existing, hasExisting, errRespVal := checkStartSessionRecord(cfg, req.Session, caller, ops)
+	if errRespVal != nil {
+		return *errRespVal
 	}
 
 	if !hasExisting {
@@ -289,6 +260,32 @@ func handlePrepare(cfg Config, req sessionRequest) response {
 		OK:     true,
 		VMsDir: filepath.Join(cfg.vmsDir(), req.Session),
 	}
+}
+
+func checkStartSessionRecord(cfg Config, session string, caller callerIdentity, ops runtimeOps) (sessionRecord, bool, *response) {
+	existing, hasExisting, err := readSessionRecord(cfg.sessionsDir(), session)
+	if err != nil {
+		r := errResp(fmt.Sprintf("read session record %s: %v", session, err))
+		return sessionRecord{}, false, &r
+	}
+	if hasExisting && existing.OwnerUID != caller.UID {
+		r := errCodeResp("launcher_refused", fmt.Sprintf("session %s belongs to another user", session))
+		return sessionRecord{}, false, &r
+	}
+	if hasExisting {
+		if err := ensurePriorSlotInactive(cfg.slotsDir(), existing, cfg.lockTimeout(), ops); err != nil {
+			r := errCodeResp("launcher_refused", err.Error())
+			return sessionRecord{}, false, &r
+		}
+	}
+	return existing, hasExisting, nil
+}
+
+func startCgroupCleanupError(prefix string, err error, ops cgroupOps, cgPath string, cgDev, cgIno uint64) response {
+	if rerr := ops.RemoveCgroup(cgPath, cgDev, cgIno); rerr != nil {
+		return errResp(fmt.Sprintf("%s: %v (remove cgroup: %v)", prefix, err, rerr))
+	}
+	return errResp(fmt.Sprintf("%s: %v", prefix, err))
 }
 
 func dedupeStrings(in []string) []string {

@@ -59,7 +59,7 @@ type runtimeOps interface {
 	BootID() string
 	EnsureSubCgroup(slotName, sessionID string) (path string, dev, ino uint64, err error)
 	CheckCgroupVacancy(cgroupPath string, wantDev, wantIno uint64) (vacant bool, reason string)
-	RemoveCgroup(cgroupPath string, wantDev, wantIno uint64)
+	RemoveCgroup(cgroupPath string, wantDev, wantIno uint64) error
 	KillSlotProcesses(slotName string, uid, gid int, cgroupPath string, cgroupDev, cgroupIno uint64) error
 	StartJailedVMM(params vmmLaunchParams, lease *slotLease) (pid int, err error)
 	ChownFile(f *os.File, uid, gid int) error

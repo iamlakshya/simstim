@@ -85,6 +85,7 @@ type fakeRuntimeOps struct {
 	nextCgIno     uint64
 	vacancyFail   map[string]string
 	killFail      map[string]string
+	removeCgFail  map[string]error
 	ensureCgErr   error
 	dirFSyncErr   error
 	onCloneOrCopy func(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error
@@ -94,14 +95,15 @@ type fakeRuntimeOps struct {
 
 func newFakeRuntimeOps() *fakeRuntimeOps {
 	return &fakeRuntimeOps{
-		real:        defaultRuntimeOps(),
-		nextPID:     40000,
-		bootID:      "boot-test-1",
-		leases:      map[int]*slotLease{},
-		cgroups:     map[string]uint64{},
-		nextCgIno:   9000,
-		vacancyFail: map[string]string{},
-		killFail:    map[string]string{},
+		real:         defaultRuntimeOps(),
+		nextPID:      40000,
+		bootID:       "boot-test-1",
+		leases:       map[int]*slotLease{},
+		cgroups:      map[string]uint64{},
+		nextCgIno:    9000,
+		vacancyFail:  map[string]string{},
+		killFail:     map[string]string{},
+		removeCgFail: map[string]error{},
 	}
 }
 
@@ -156,10 +158,14 @@ func (f *fakeRuntimeOps) CheckCgroupVacancy(cgroupPath string, _, wantIno uint64
 	}
 	return true, ""
 }
-func (f *fakeRuntimeOps) RemoveCgroup(cgroupPath string, _, _ uint64) {
+func (f *fakeRuntimeOps) RemoveCgroup(cgroupPath string, _, _ uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.removeCgFail[cgroupPath]; err != nil {
+		return err
+	}
 	delete(f.cgroups, cgroupPath)
+	return nil
 }
 func (f *fakeRuntimeOps) KillSlotProcesses(slotName string, _, _ int, _ string, _, _ uint64) error {
 	f.mu.Lock()

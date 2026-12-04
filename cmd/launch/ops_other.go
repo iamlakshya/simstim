@@ -32,7 +32,7 @@ func (stubRuntimeOps) EnsureSubCgroup(string, string) (string, uint64, uint64, e
 func (stubRuntimeOps) CheckCgroupVacancy(string, uint64, uint64) (bool, string) {
 	return false, "slot launcher requires Linux"
 }
-func (stubRuntimeOps) RemoveCgroup(string, uint64, uint64) {}
+func (stubRuntimeOps) RemoveCgroup(string, uint64, uint64) error { return nil }
 func (stubRuntimeOps) KillSlotProcesses(string, int, int, string, uint64, uint64) error {
 	return errors.New("slot launcher requires Linux")
 }

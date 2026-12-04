@@ -164,34 +164,43 @@ func (o osRuntimeOps) CheckCgroupVacancy(cgroupPath string, wantDev, wantIno uin
 	return true, ""
 }
 
-func (o osRuntimeOps) RemoveCgroup(cgroupPath string, wantDev, wantIno uint64) {
+func (o osRuntimeOps) RemoveCgroup(cgroupPath string, wantDev, wantIno uint64) error {
 	if cgroupPath == "" {
-		return
+		return nil
 	}
 	clean := filepath.Clean(cgroupPath)
 	parent, err := os.OpenFile(filepath.Dir(clean), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("open cgroup parent %s: %w", filepath.Dir(clean), err)
 	}
 	defer parent.Close()
 	base := filepath.Base(clean)
 	cfd, err := unix.Openat(int(parent.Fd()), base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return
+		if errors.Is(err, syscall.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("open cgroup %s: %w", clean, err)
 	}
 	var st unix.Stat_t
 	ferr := unix.Fstat(cfd, &st)
 	_ = unix.Close(cfd)
 	if ferr != nil {
-		return
+		return fmt.Errorf("stat cgroup %s: %w", clean, ferr)
 	}
 	if os.Geteuid() == 0 && st.Uid != 0 {
-		return
+		return fmt.Errorf("refused removing cgroup %s owned by uid %d, not root", clean, st.Uid)
 	}
 	if (wantDev != 0 && st.Dev != wantDev) || (wantIno != 0 && st.Ino != wantIno) {
-		return
+		return errCgroupIdentityMismatch
 	}
-	_ = unix.Unlinkat(int(parent.Fd()), base, unix.AT_REMOVEDIR)
+	if err := unix.Unlinkat(int(parent.Fd()), base, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return fmt.Errorf("remove cgroup %s: %w", clean, err)
+	}
+	return nil
 }
 
 func cgroupPopulatedAt(dirFD int) (bool, error) {

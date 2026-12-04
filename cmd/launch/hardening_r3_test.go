@@ -157,3 +157,69 @@ func TestDirFSyncErrorPropagatesAndBlocksVacateCgroupRemoval(t *testing.T) {
 		t.Fatalf("cgroup %s was removed despite DirFSync failure during markSlotVacated", cgPath)
 	}
 }
+
+func TestRemoveCgroupFailureRetainsPendingIdentityAndRetries(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only slot launcher test")
+	}
+	env := newTestLaunchEnv(t)
+	t.Cleanup(env.ops.closeAllLeases)
+	vmm, kernel, tools, img, agents := seedFiveStoreAssets(t, env)
+
+	code, resp := env.call(t, 1000, 1000, makeStartReq("cgf23456", "firecracker", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp.OK {
+		t.Fatalf("start: code=%d resp=%+v", code, resp)
+	}
+	cgPath := resp.Cgroup
+
+	// Make RemoveCgroup fail transiently on kill.
+	env.ops.mu.Lock()
+	env.ops.removeCgFail[cgPath] = errors.New("simulated EBUSY removing cgroup")
+	env.ops.mu.Unlock()
+
+	code, resp = env.call(t, 1000, 1000, sessionRequest{Op: opKill, Session: "cgf23456"}, nil)
+	if code == 0 || resp.OK || !strings.Contains(resp.Error, "EBUSY") {
+		t.Fatalf("kill with RemoveCgroup error should fail: code=%d resp=%+v", code, resp)
+	}
+
+	// Slot record must retain verified pending cgroup identity for retry.
+	slotsRoot, err := os.OpenRoot(filepath.Join(env.baseDir, "slots"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slotsRoot.Close()
+	srec, ok, err := readSlotRecord(slotsRoot, 0)
+	if err != nil || !ok || !srec.Vacated || srec.PendingCgroup != cgPath || srec.PendingCgroupIno == 0 {
+		t.Fatalf("expected vacated slot with PendingCgroup=%q, got ok=%v rec=%+v err=%v", cgPath, ok, srec, err)
+	}
+
+	// A new start on slot 0 must also fail to reuse slot 0 while pending cleanup fails,
+	// moving to slot 1 instead of overwriting PendingCgroup.
+	code, resp2 := env.call(t, 1000, 1000, makeStartReq("oth23456", "firecracker", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp2.OK || resp2.Slot == "test-s00" {
+		t.Fatalf("new start should skip slot 0 while PendingCgroup fails: code=%d resp=%+v", code, resp2)
+	}
+	srecStill, _, _ := readSlotRecord(slotsRoot, 0)
+	if srecStill.PendingCgroup != cgPath {
+		t.Fatalf("slot 0 PendingCgroup was overwritten: %+v", srecStill)
+	}
+
+	// Clear the failure and retry kill: pending cgroup must be removed and cleared.
+	env.ops.mu.Lock()
+	delete(env.ops.removeCgFail, cgPath)
+	env.ops.mu.Unlock()
+	code, resp = env.call(t, 1000, 1000, sessionRequest{Op: opKill, Session: "cgf23456"}, nil)
+	if code != 0 || !resp.OK {
+		t.Fatalf("retry kill after cgroup error cleared: code=%d resp=%+v", code, resp)
+	}
+	srecFinal, ok, err := readSlotRecord(slotsRoot, 0)
+	if err != nil || !ok || srecFinal.PendingCgroup != "" {
+		t.Fatalf("expected PendingCgroup cleared after retry, got ok=%v rec=%+v err=%v", ok, srecFinal, err)
+	}
+	env.ops.mu.Lock()
+	_, stillExists := env.ops.cgroups[cgPath]
+	env.ops.mu.Unlock()
+	if stillExists {
+		t.Fatalf("cgroup %s still present after retry kill", cgPath)
+	}
+}

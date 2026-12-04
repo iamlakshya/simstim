@@ -58,6 +58,9 @@ type slotRecord struct {
 	Cgroup           string `json:"cgroup,omitempty"`
 	CgroupDev        uint64 `json:"cgroup_dev,omitempty"`
 	CgroupIno        uint64 `json:"cgroup_ino,omitempty"`
+	PendingCgroup    string `json:"pending_cgroup,omitempty"`
+	PendingCgroupDev uint64 `json:"pending_cgroup_dev,omitempty"`
+	PendingCgroupIno uint64 `json:"pending_cgroup_ino,omitempty"`
 	BootID           string `json:"boot_id,omitempty"`
 	Vacated          bool   `json:"vacated,omitempty"`
 	Quarantined      bool   `json:"quarantined,omitempty"`
@@ -100,14 +103,25 @@ func ensurePriorSlotInactive(slotsDir string, rec sessionRecord, lockTimeout tim
 	if err != nil {
 		return fmt.Errorf("cannot verify prior slot %d for session %s: %w", rec.SlotIndex, rec.Session, err)
 	}
-	if !ok || srec.Vacated || srec.Session != rec.Session {
+	curBoot := ops.BootID()
+	if !ok {
+		return nil
+	}
+	if srec.Vacated {
+		if srec.PendingCgroup != "" && srec.PendingCgroup == rec.Cgroup && isCurrentBoot(srec.BootID, curBoot) {
+			if rerr := retirePendingCgroup(root, rec.SlotIndex, &srec, curBoot, ops); rerr != nil {
+				return fmt.Errorf("prior slot %d pending cgroup cleanup: %w", rec.SlotIndex, rerr)
+			}
+		}
+		return nil
+	}
+	if srec.Session != rec.Session {
 		return nil
 	}
 	slotName := srec.Slot
 	if slotName == "" {
 		slotName = rec.Slot
 	}
-	curBoot := ops.BootID()
 	if srec.Quarantined && isCurrentBoot(srec.BootID, curBoot) {
 		return fmt.Errorf("session %s prior slot %s is quarantined: %s", rec.Session, slotName, srec.QuarantineReason)
 	}
@@ -315,18 +329,15 @@ func tryAcquireOneSlot(cfg Config, slotsRoot *os.Root, idx int, curBoot string, 
 		return slotAttempt{fatal: &slotAcquireError{code: "launcher_refused", msg: kerr.Error()}}
 	}
 	if prevCg != "" {
-		prev.Session = ""
-		prev.OwnerUID = 0
-		prev.PID = 0
-		prev.Cgroup = ""
-		prev.CgroupDev = 0
-		prev.CgroupIno = 0
-		prev.Vacated = true
-		if werr := writeSlotRecord(slotsRoot, idx, prev, ops); werr != nil {
+		if werr := vacateSlotAndRemoveCgroup(slotsRoot, idx, prev, curBoot, ops); werr != nil {
 			releaseBoth()
 			return slotAttempt{skipRefusal: werr.Error()}
 		}
-		ops.RemoveCgroup(prevCg, prevDev, prevIno)
+	} else if hasPrev && prev.PendingCgroup != "" {
+		if rerr := retirePendingCgroup(slotsRoot, idx, &prev, curBoot, ops); rerr != nil {
+			releaseBoth()
+			return slotAttempt{skipRefusal: rerr.Error()}
+		}
 	}
 
 	return slotAttempt{
@@ -426,6 +437,14 @@ func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops 
 	if !ok || rec.Session != sessionID {
 		return nil
 	}
+	return vacateSlotAndRemoveCgroup(slotsRoot, idx, rec, bootID, ops)
+}
+
+// vacateSlotAndRemoveCgroup commits the vacated slot record with a pending
+// cgroup cleanup record BEFORE removing the verified cgroup so a storage
+// failure never leaves a live record pointing at a deleted cgroup, and a
+// cgroup removal failure preserves the verified (path, dev, ino) for retry.
+func vacateSlotAndRemoveCgroup(slotsRoot *os.Root, idx int, rec slotRecord, curBoot string, ops runtimeOps) error {
 	cgPath, cgDev, cgIno, recBoot := rec.Cgroup, rec.CgroupDev, rec.CgroupIno, rec.BootID
 	rec.Session = ""
 	rec.OwnerUID = 0
@@ -434,14 +453,29 @@ func markSlotVacated(slotsRoot *os.Root, idx int, sessionID, bootID string, ops 
 	rec.CgroupDev = 0
 	rec.CgroupIno = 0
 	rec.Vacated = true
-	// Commit the vacated slot record BEFORE removing the verified cgroup so a
-	// storage failure never leaves a live record pointing at a deleted cgroup.
+	if cgPath != "" && isCurrentBoot(recBoot, curBoot) {
+		rec.PendingCgroup = cgPath
+		rec.PendingCgroupDev = cgDev
+		rec.PendingCgroupIno = cgIno
+	}
 	if err := writeSlotRecord(slotsRoot, idx, rec, ops); err != nil {
 		return err
 	}
 	cleanupSlotRunConfig(slotsRoot, idx)
-	if cgPath != "" && isCurrentBoot(recBoot, bootID) {
-		ops.RemoveCgroup(cgPath, cgDev, cgIno)
+	return retirePendingCgroup(slotsRoot, idx, &rec, curBoot, ops)
+}
+
+func retirePendingCgroup(slotsRoot *os.Root, idx int, rec *slotRecord, curBoot string, ops runtimeOps) error {
+	if rec.PendingCgroup == "" {
+		return nil
 	}
-	return nil
+	if isCurrentBoot(rec.BootID, curBoot) {
+		if err := ops.RemoveCgroup(rec.PendingCgroup, rec.PendingCgroupDev, rec.PendingCgroupIno); err != nil {
+			return fmt.Errorf("remove pending slot %d cgroup %s: %w", idx, rec.PendingCgroup, err)
+		}
+	}
+	rec.PendingCgroup = ""
+	rec.PendingCgroupDev = 0
+	rec.PendingCgroupIno = 0
+	return writeSlotRecord(slotsRoot, idx, *rec, ops)
 }
