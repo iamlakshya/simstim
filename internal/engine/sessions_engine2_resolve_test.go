@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -286,6 +287,19 @@ func TestOpenBareSessionBoundsConcurrencySortsDeterministicallyAndSurfacesFailur
 		}
 		if !strings.Contains(ee.Message, "beta") {
 			t.Fatalf("session_unsure message did not name beta: %q", ee.Message)
+		}
+
+		// ResolveSessionAddress (listHostsForBareLookup) must also surface the
+		// non-sessionLister host as unanswered via requireSessionLister rather
+		// than caching an authoritative empty list.
+		_, rerr := eng.ResolveSessionAddress(context.Background(), "app", ResolveSessionOptions{Strict: true})
+		var be *BareSessionResolutionError
+		if !errors.As(rerr, &be) || be.Kind != BareResolutionUnsure || !slices.Equal(be.Unanswered, []string{"beta"}) {
+			t.Fatalf("ResolveSessionAddress(strict) with non-lister beta = %#v, want BareResolutionUnsure [beta]", rerr)
+		}
+		rows := eng.listHostsForBareLookup(context.Background(), []client.Host{{Name: "beta", SSH: "beta"}})
+		if len(rows) != 1 || rows[0].Err == nil {
+			t.Fatalf("listHostsForBareLookup(non-lister) = %+v, want non-nil Err", rows)
 		}
 	})
 }

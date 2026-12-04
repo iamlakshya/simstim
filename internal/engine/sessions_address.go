@@ -352,8 +352,9 @@ func (e *Engine) listHostsForBareLookup(ctx context.Context, hosts []client.Host
 				return
 			}
 			defer conn.Close()
-			lister, ok := conn.(sessionLister)
-			if !ok {
+			lister, err := requireSessionLister(conn)
+			if err != nil {
+				results[i].Err = err
 				return
 			}
 			list, err := lister.Sessions(hctx)
