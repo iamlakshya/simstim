@@ -46,7 +46,7 @@ func main() {
 }
 ```
 
-Set `Options.Binary` when the client binary is not on `PATH`, `Options.Env` to point at isolated configuration directories, and `Options.Stderr` to mirror child diagnostics. Use `sdk.NewStreamClient` when you already have an `io.Reader` and `io.WriteCloser` pair (such as an `io.Pipe` in tests); pass `StreamOptions.CloseInput` if your `io.Reader` does not implement `io.Closer` or `SetReadDeadline`.
+Set `Options.Binary` when the client binary is not on `PATH`, `Options.Env` to point at isolated configuration directories, and `Options.Stderr` to mirror child diagnostics (with `Options.CloseStderr` if a custom `Stderr` writer can block during `Client.Close`). Use `sdk.NewStreamClient` when you already have an `io.Reader` and `io.WriteCloser` pair (such as an `io.Pipe` in tests); pass `StreamOptions.CloseInput` if your `io.Reader` does not implement `io.Closer` or `SetReadDeadline`.
 
 ## Methods
 

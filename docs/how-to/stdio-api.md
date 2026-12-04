@@ -57,7 +57,7 @@ Every method takes a single JSON object as `params` (or omits `params` when none
 | `api.discover` | `read` | none | [`api_discover`](../reference/schemas.md#api_discover) |
 | `hosts.list` | `read` | none | [`api_hosts`](../reference/schemas.md#api_hosts) |
 | `hosts.remove` | `mutate` | `host` (required), `destroy`, `purge`, `force`, `confirm`, `delete_logins`, `root_step` | [`host_rm`](../reference/schemas.md#host_rm) |
-| `sessions.list` | `read` | `host` | [`api_sessions`](../reference/schemas.md#api_sessions) |
+| `sessions.list` | `read` | `host`, `limit` | [`api_sessions`](../reference/schemas.md#api_sessions) |
 | `sessions.show` | `read` | `session` (required) | [`session`](../reference/schemas.md#session) |
 | `sessions.peek` | `read` | `session` (required), `max_bytes` | [`api_session_peek`](../reference/schemas.md#api_session_peek) |
 | `sessions.start` | `mutate` | `host`, `agent`, `agent_args`, `argv`, `dir`, `mkdir`, `name`, `worktree`, `base`, `inline`, `task`, `remove_on_exit`, `wall`, `preset`, `profile`, `allow`, `deny`, `image`, `cpus`, `memory`, `secrets`, `ssh_keys`, `setup_script`, `cols`, `rows` | [`session`](../reference/schemas.md#session) |
