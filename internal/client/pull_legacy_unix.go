@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 type legacySSHCapProxy struct {
@@ -17,6 +18,8 @@ type legacySSHCapProxy struct {
 	tmpDir      string
 	rawSentinel *os.File
 	capSentinel *os.File
+	rawR        *os.File
+	capW        *os.File
 	exceeded    atomic.Bool
 	done        chan struct{}
 	closeOnce   sync.Once
@@ -47,7 +50,11 @@ func startLegacySSHCapProxy(cancelFetch context.CancelFunc, _ string, sshCmd str
 	if err != nil {
 		return nil, fmt.Errorf("open raw pull sentinel: %w", err)
 	}
-	rawR, err := os.OpenFile(rawFIFO, os.O_RDONLY, 0)
+	// Open rawR and capW with O_NONBLOCK (safe while the O_RDWR sentinels keep
+	// both ends alive) so Go registers them with the netpoller and Close() can
+	// immediately interrupt a blocked Read or Write even if an external process
+	// still holds a FIFO endpoint open.
+	rawR, err := os.OpenFile(rawFIFO, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		_ = rawSentinel.Close()
 		return nil, fmt.Errorf("open raw pull reader: %w", err)
@@ -58,7 +65,7 @@ func startLegacySSHCapProxy(cancelFetch context.CancelFunc, _ string, sshCmd str
 		_ = rawSentinel.Close()
 		return nil, fmt.Errorf("open capped pull sentinel: %w", err)
 	}
-	capW, err := os.OpenFile(cappedFIFO, os.O_WRONLY, 0)
+	capW, err := os.OpenFile(cappedFIFO, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		_ = capSentinel.Close()
 		_ = rawR.Close()
@@ -73,7 +80,7 @@ exec 3>%s
 exec 4<%s
 exec 5<&0
 printf 'G' >&3
-%s "$@" <&5 >&3 &
+%s "$@" <&5 >&3 4<&- &
 ssh_pid=$!
 trap 'kill "$ssh_pid" 2>/dev/null || true' EXIT INT TERM
 exec 3>&-
@@ -102,6 +109,8 @@ exit "$cat_rc"
 		tmpDir:      tmpDir,
 		rawSentinel: rawSentinel,
 		capSentinel: capSentinel,
+		rawR:        rawR,
+		capW:        capW,
 		done:        make(chan struct{}),
 	}
 	cleanupDir = false
@@ -160,8 +169,13 @@ func (p *legacySSHCapProxy) Close() {
 		return
 	}
 	p.closeOnce.Do(func() {
+		now := time.Now()
+		_ = p.rawR.SetReadDeadline(now)
+		_ = p.capW.SetWriteDeadline(now)
 		_ = p.rawSentinel.Close()
 		_ = p.capSentinel.Close()
+		_ = p.rawR.Close()
+		_ = p.capW.Close()
 		<-p.done
 		_ = os.RemoveAll(p.tmpDir)
 	})

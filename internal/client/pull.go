@@ -360,7 +360,7 @@ func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspe
 		"-c", "ssh.variant=simple",
 		"-c", "transfer.fsckObjects=true",
 		"-c", "fetch.fsckObjects=true",
-		"fetch", "--no-tags", remoteURL, refspec,
+		"fetch", "--no-tags", "--no-recurse-submodules", remoteURL, refspec,
 	)
 	fetchCmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+effectiveSSH)
 	var stdout, stderr bytes.Buffer
