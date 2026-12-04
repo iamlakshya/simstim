@@ -272,8 +272,11 @@ func (h *liveTestHost) handleReq(req proto.Request) proto.Response {
 			return errResp(&proto.Error{Code: "not_found", Message: "no session " + a.ID})
 		}
 		sb.mu.Lock()
-		snap := host.EnrichPolicySnapshot(sb.srv.Holds.Snapshot(), sb.manifest)
+		snap, err := host.EnrichPolicySnapshot(sb.srv.Holds.Snapshot(), sb.manifest)
 		sb.mu.Unlock()
+		if err != nil {
+			return errResp(err)
+		}
 		return okResp(snap)
 
 	case api.OpPolicyAdd:
@@ -296,7 +299,10 @@ func (h *liveTestHost) handleReq(req proto.Request) proto.Response {
 		if rerr := sb.srv.ReloadPolicy(cfg); rerr != nil {
 			return errResp(rerr)
 		}
-		snap := host.EnrichPolicySnapshot(sb.srv.Holds.Snapshot(), sb.manifest)
+		snap, err := host.EnrichPolicySnapshot(sb.srv.Holds.Snapshot(), sb.manifest)
+		if err != nil {
+			return errResp(err)
+		}
 		return okResp(api.PolicyRuleResult{Rule: rule, When: "now", Snapshot: snap})
 
 	case api.OpPolicyReplace:
@@ -377,7 +383,10 @@ func (sb *liveTestSandbox) applyReplace(a api.PolicyReplaceArgs) (api.PolicyRepl
 	if err := sb.srv.ReloadPolicy(cfg); err != nil {
 		return api.PolicyReplaceResult{}, err
 	}
-	snap := host.EnrichPolicySnapshot(sb.srv.Holds.Snapshot(), sb.manifest)
+	snap, err := host.EnrichPolicySnapshot(sb.srv.Holds.Snapshot(), sb.manifest)
+	if err != nil {
+		return api.PolicyReplaceResult{}, err
+	}
 	return api.PolicyReplaceResult{
 		ID:         sb.manifest.ID,
 		LayersHash: sb.manifest.Policy.LayersHash,

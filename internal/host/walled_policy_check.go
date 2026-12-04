@@ -11,6 +11,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
+var newCheckAddressPolicy = func() (*grant.AddressPolicy, error) {
+	return grant.NewAddressPolicy()
+}
+
 // CheckPolicyManifest evaluates a policy check request against a walled
 // session's trusted manifest using the host's live network interface addresses.
 // Used for non-net doors and stopped sessions without a running egress process.
@@ -32,13 +36,20 @@ func CheckPolicyManifest(m *Manifest, a api.PolicyCheckArgs) api.PolicyDecision 
 			Reason: "policy layers could not be merged: " + err.Error(),
 		}
 	}
-	if pol == nil && m != nil && m.Wall != nil {
-		pol = &api.Policy{
-			Sandbox: api.LayerSandbox{Wall: m.Wall.Level, Preset: m.Wall.Preset, Profile: m.Wall.Profile},
-			Network: api.LayerNetwork{Unknown: m.Wall.Unknown, LAN: m.Wall.NetworkLAN, Hold: m.Wall.Hold, AskOpen: m.Wall.AskOpen},
+	var addrs *grant.AddressPolicy
+	if door == string(api.DoorNet) {
+		addrs, err = newCheckAddressPolicy()
+		if err != nil {
+			return api.PolicyDecision{
+				Action: "deny",
+				Door:   door,
+				Target: a.Target,
+				Rule:   "range",
+				Layer:  "built-in",
+				Reason: "host network addresses could not be read: " + err.Error(),
+			}
 		}
 	}
-	addrs, _ := grant.NewAddressPolicy()
 	return grant.DecideWithOptions(pol, door, a.Target, agent, grant.DecideOptions{
 		Now:   time.Now(),
 		Addrs: addrs,
@@ -48,25 +59,30 @@ func CheckPolicyManifest(m *Manifest, a api.PolicyCheckArgs) api.PolicyDecision 
 // EnrichPolicyDecision overlays originating manifest layer labels and
 // deterministic rule IDs onto a PolicyDecision returned by the running egress
 // process, without changing its decision, rule, reason or refused-range result.
-func EnrichPolicyDecision(dec api.PolicyDecision, m *Manifest) api.PolicyDecision {
+// It returns an error when m.Layers fail to merge rather than concealing corrupt
+// or lock-violating policy layers.
+func EnrichPolicyDecision(dec api.PolicyDecision, m *Manifest) (api.PolicyDecision, error) {
 	if m == nil {
-		return dec
+		return dec, nil
 	}
 	pol, err := mergedPolicyForManifest(m)
-	if err != nil || pol == nil {
-		return dec
+	if err != nil {
+		return dec, mapMergePolicyError(err)
+	}
+	if pol == nil {
+		return dec, nil
 	}
 	if dec.Door != string(api.DoorNet) && dec.Door != string(api.DoorPush) {
-		return dec
+		return dec, nil
 	}
 	if dec.Rule == "range" || strings.HasPrefix(dec.Rule, "gateway:") || dec.Rule == "invalid" {
-		return dec
+		return dec, nil
 	}
 	if dec.IsUnknown {
 		if src := pol.ValueSources["network.unknown"]; src != "" {
 			dec.Layer = src
 		}
-		return dec
+		return dec, nil
 	}
 	if strings.HasPrefix(dec.Layer, "built-in:preset:") {
 		if src := pol.ValueSources["sandbox.preset"]; src != "" {
@@ -74,9 +90,9 @@ func EnrichPolicyDecision(dec api.PolicyDecision, m *Manifest) api.PolicyDecisio
 				dec.Layer = prefix + " (" + src + ")"
 			}
 		}
-		return dec
+		return dec, nil
 	}
-	return enrichRuleLayerFromMerged(dec, pol)
+	return enrichRuleLayerFromMerged(dec, pol), nil
 }
 
 func enrichRuleLayerFromMerged(dec api.PolicyDecision, pol *api.Policy) api.PolicyDecision {
@@ -238,8 +254,11 @@ func seedLayersFromWall(m *Manifest) ([]api.Layer, error) {
 	layer := api.Layer{
 		Kind: api.LayerAll,
 		Sandbox: &api.LayerSandbox{
+			Wall:            m.Wall.Level,
 			Preset:          preset,
+			Profile:         m.Wall.Profile,
 			PackageManagers: pkgMgrs,
+			Decoys:          cloneBoolPtrHost(m.Wall.Decoys),
 		},
 		Network: nw,
 	}

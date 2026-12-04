@@ -16,13 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-func (s *Supervisor) enrichPolicySnapshot(snap api.PolicySnapshot) api.PolicySnapshot {
-	s.mu.Lock()
-	cp := snapshotManifest(s.m)
-	s.mu.Unlock()
-	return host.EnrichPolicySnapshot(snap, &cp)
-}
-
 func (s *Supervisor) handlePolicyList(w *proto.Writer, req proto.Request) {
 	if s.egress == nil {
 		s.mu.Lock()
@@ -36,8 +29,11 @@ func (s *Supervisor) handlePolicyList(w *proto.Writer, req proto.Request) {
 			}})
 			return
 		}
-		res, _ := json.Marshal(host.PolicySnapshotFromManifest(&cp))
-		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+		s.replyEnrichedSnapshot(w, req.ID, api.PolicySnapshot{
+			Version:      api.PolicySnapshotVersion,
+			Revision:     1,
+			RefusalLimit: api.HoldRefusalLimit,
+		})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -47,8 +43,7 @@ func (s *Supervisor) handlePolicyList(w *proto.Writer, req proto.Request) {
 		failPolicyError(w, req.ID, err)
 		return
 	}
-	res, _ := json.Marshal(s.enrichPolicySnapshot(snap))
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	s.replyEnrichedSnapshot(w, req.ID, snap)
 }
 
 func (s *Supervisor) handlePolicyCheck(w *proto.Writer, req proto.Request) {
@@ -80,7 +75,11 @@ func (s *Supervisor) handlePolicyCheck(w *proto.Writer, req proto.Request) {
 		failPolicyError(w, req.ID, err)
 		return
 	}
-	dec = host.EnrichPolicyDecision(dec, &cp)
+	dec, err = host.EnrichPolicyDecision(dec, &cp)
+	if err != nil {
+		failPolicyError(w, req.ID, err)
+		return
+	}
 	res, _ := json.Marshal(dec)
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
 }
@@ -165,7 +164,11 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 			return
 		}
 	}
-	snap = s.enrichPolicySnapshot(snap)
+	snap, err = s.enrichPolicySnapshot(snap)
+	if err != nil {
+		failPolicyError(w, req.ID, err)
+		return
+	}
 	s.audit.Record(AuditEntry{Event: "policy_" + action, Session: s.id, Detail: policyAuditDetail(door, a.Target)})
 	out := api.PolicyRuleResult{
 		Rule:     buildAddedPolicyRule(snap, manifestRule, action, door, a),
@@ -358,8 +361,7 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 		}
 	}
 	s.audit.Record(AuditEntry{Event: "policy_rm", Session: s.id, Detail: api.CleanText(a.Target, 200)})
-	res, _ := json.Marshal(s.enrichPolicySnapshot(snap))
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	s.replyEnrichedSnapshot(w, req.ID, snap)
 }
 
 func (s *Supervisor) handlePolicyRefuse(w *proto.Writer, req proto.Request) {
@@ -385,8 +387,7 @@ func (s *Supervisor) handlePolicyRefuse(w *proto.Writer, req proto.Request) {
 		return
 	}
 	s.audit.Record(AuditEntry{Event: "policy_refuse", Session: s.id, Detail: api.CleanText(a.HoldID, 64)})
-	res, _ := json.Marshal(s.enrichPolicySnapshot(snap))
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	s.replyEnrichedSnapshot(w, req.ID, snap)
 }
 
 func (s *Supervisor) handleHoldAnswer(w *proto.Writer, req proto.Request) {
@@ -419,8 +420,7 @@ func (s *Supervisor) handleHoldAnswer(w *proto.Writer, req proto.Request) {
 		return
 	}
 	s.audit.Record(AuditEntry{Event: "hold_" + api.CleanText(a.Action, 16), Session: s.id, Detail: api.CleanText(a.HoldID, 64)})
-	res, _ := json.Marshal(s.enrichPolicySnapshot(snap))
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	s.replyEnrichedSnapshot(w, req.ID, snap)
 }
 
 func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) {

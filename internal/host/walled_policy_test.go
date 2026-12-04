@@ -213,9 +213,12 @@ func TestPolicyAllowedPortsAndNonEgressSnapshot(t *testing.T) {
 	}
 
 	// EnrichPolicySnapshot keeps port rules alongside live egress net rules.
-	snap := EnrichPolicySnapshot(api.PolicySnapshot{
+	snap, err := EnrichPolicySnapshot(api.PolicySnapshot{
 		Rules: []api.PolicyRule{{ID: "net1", Action: "allow", Door: "net", Target: "example.com", Layer: "preset"}},
 	}, m)
+	if err != nil {
+		t.Fatalf("EnrichPolicySnapshot: %v", err)
+	}
 	var sawPort bool
 	for _, r := range snap.Rules {
 		if r.ID == rule.ID && r.Door == string(api.DoorPort) && r.Target == "8768" {
@@ -609,5 +612,333 @@ func TestApplyAndRemovePreserveWallFloor(t *testing.T) {
 	}
 	if m.Policy == nil || m.Policy.Sandbox.Wall != "microvm" {
 		t.Fatalf("m.Policy.Sandbox.Wall after remove = %+v, want microvm floor enforced", m.Policy)
+	}
+}
+
+func TestResolveWalledPolicyMicroVMSandboxOverridesAndLocks(t *testing.T) {
+	f, tr := false, true
+	cp5, cp0, cp3 := 5, 0, 3
+	lockedCases := []struct {
+		name string
+		args NewArgs
+	}{
+		{
+			name: "sudo_locked_false",
+			args: NewArgs{
+				Wall: "microvm",
+				Sudo: true,
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{Sudo: &f}},
+				}},
+			},
+		},
+		{
+			name: "docker_locked_false",
+			args: NewArgs{
+				Wall:   "microvm",
+				Docker: true,
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{Docker: &f}},
+				}},
+			},
+		},
+		{
+			name: "system_locked_reset",
+			args: NewArgs{
+				Wall:       "microvm",
+				KeepSystem: true,
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{System: "reset"}},
+				}},
+			},
+		},
+		{
+			name: "checkpoints_locked",
+			args: NewArgs{
+				Wall:        "microvm",
+				Checkpoints: &cp0,
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{Checkpoints: &cp5}},
+				}},
+			},
+		},
+	}
+	for _, tc := range lockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, err := checkWalledSettings(tc.args)
+			if err != nil {
+				t.Fatalf("checkWalledSettings: %v", err)
+			}
+			_, err = resolveWalledPolicy(tc.args, "vm-sess", "claude", ws)
+			var pe *proto.Error
+			if !errors.As(err, &pe) || pe.Code != "policy_locked" {
+				t.Fatalf("resolveWalledPolicy err = %v, want policy_locked", err)
+			}
+		})
+	}
+
+	// Unlocked layer values survive when flat args are omitted.
+	inheritArgs := NewArgs{
+		Wall: "microvm",
+		Layers: []api.Layer{{
+			Kind: api.LayerAll,
+			Sandbox: &api.LayerSandbox{
+				Sudo:        &tr,
+				Docker:      &tr,
+				System:      "keep",
+				Checkpoints: &cp3,
+			},
+		}},
+	}
+	ws, err := checkWalledSettings(inheritArgs)
+	if err != nil {
+		t.Fatalf("checkWalledSettings(inherit): %v", err)
+	}
+	rpol, err := resolveWalledPolicy(inheritArgs, "vm-inherit", "claude", ws)
+	if err != nil {
+		t.Fatalf("resolveWalledPolicy(inherit): %v", err)
+	}
+	sb := rpol.policy.Sandbox
+	if sb.Sudo == nil || !*sb.Sudo || sb.Docker == nil || !*sb.Docker ||
+		sb.System != "keep" || sb.Checkpoints == nil || *sb.Checkpoints != 3 {
+		t.Fatalf("inherited microVM sandbox fields lost: %+v", sb)
+	}
+
+	// Unlocked flat overrides merge into the session layer.
+	ovArgs := NewArgs{
+		Wall:        "microvm",
+		Sudo:        true,
+		Docker:      true,
+		KeepSystem:  true,
+		Checkpoints: &cp0,
+		Layers:      []api.Layer{{Kind: api.LayerAll}},
+	}
+	ws, err = checkWalledSettings(ovArgs)
+	if err != nil {
+		t.Fatalf("checkWalledSettings(override): %v", err)
+	}
+	rpol, err = resolveWalledPolicy(ovArgs, "vm-ov", "claude", ws)
+	if err != nil {
+		t.Fatalf("resolveWalledPolicy(override): %v", err)
+	}
+	sb = rpol.policy.Sandbox
+	if sb.Sudo == nil || !*sb.Sudo || sb.Docker == nil || !*sb.Docker ||
+		sb.System != "keep" || sb.Checkpoints == nil || *sb.Checkpoints != 0 {
+		t.Fatalf("flat microVM sandbox overrides lost: %+v", sb)
+	}
+}
+
+func TestResolveWalledPolicyPartialClassifierOverridePreservesInherited(t *testing.T) {
+	rate50 := 50
+	rdapTrue := true
+	a := NewArgs{
+		Wall: "process",
+		Classifier: &api.ClassifierConfig{
+			Key: "NEW_JUDGE_KEY",
+		},
+		Layers: []api.Layer{{
+			Kind:    api.LayerAll,
+			Network: &api.LayerNetwork{Unknown: "classify"},
+			Classifier: &api.LayerClassifier{
+				Judge:      "model",
+				Endpoint:   "https://judge.example/v1",
+				Model:      "haiku",
+				Key:        "OLD_JUDGE_KEY",
+				Unsure:     "deny",
+				MaxScope:   "once",
+				Timeout:    "10s",
+				Rate:       &rate50,
+				RDAP:       &rdapTrue,
+				Popularity: "/var/lib/ranks.txt",
+			},
+			Lock: &api.Lock{
+				Classifier: &api.LayerClassifier{Unsure: "deny"},
+			},
+		}},
+	}
+	ws, err := checkWalledSettings(a)
+	if err != nil {
+		t.Fatalf("checkWalledSettings: %v", err)
+	}
+	rpol, err := resolveWalledPolicy(a, "cls-sess", "claude", ws)
+	if err != nil {
+		t.Fatalf("resolveWalledPolicy: %v", err)
+	}
+	cl := rpol.policy.Classifier
+	if cl.Judge != "model" || cl.Endpoint != "https://judge.example/v1" || cl.Model != "haiku" ||
+		cl.Key != "NEW_JUDGE_KEY" || cl.Unsure != "deny" || cl.MaxScope != "once" ||
+		cl.Timeout != "10s" || cl.Rate == nil || *cl.Rate != 50 ||
+		cl.RDAP == nil || !*cl.RDAP || cl.Popularity != "/var/lib/ranks.txt" {
+		t.Fatalf("partial classifier override clobbered inherited fields: %+v", cl)
+	}
+	cfg, err := egress.ParsePolicy([]byte(rpol.policyTOML))
+	if err != nil {
+		t.Fatalf("ParsePolicy: %v\n%s", err, rpol.policyTOML)
+	}
+	if cfg.Classifier.Judge != "model" || cfg.Classifier.Key != "NEW_JUDGE_KEY" ||
+		cfg.Classifier.Unsure != "deny" || cfg.Classifier.Rate != 50 || !cfg.Classifier.RDAPEnabled() {
+		t.Fatalf("PolicyTOML classifier clobbered: %+v", cfg.Classifier)
+	}
+}
+
+func TestCheckPolicyManifestLegacyPolicyTOMLAndSeedDecoys(t *testing.T) {
+	decoysOff := false
+	m := &Manifest{
+		ID: "legacy-check",
+		Wall: &WallRecord{
+			Level:   "process",
+			Preset:  "open",
+			Profile: "review",
+			Decoys:  &decoysOff,
+			PolicyTOML: `[sandbox]
+preset = "open"
+
+[network]
+unknown = "deny"
+deny = ["blocked.example"]
+
+[lock.network]
+deny = ["locked.example"]
+`,
+		},
+	}
+	if dec := CheckPolicyManifest(m, api.PolicyCheckArgs{Door: string(api.DoorNet), Target: "blocked.example"}); dec.Action != "deny" {
+		t.Fatalf("CheckPolicyManifest(blocked.example) = %+v, want deny from PolicyTOML", dec)
+	}
+	if dec := CheckPolicyManifest(m, api.PolicyCheckArgs{Door: string(api.DoorNet), Target: "locked.example"}); dec.Action != "deny" || !dec.Locked {
+		t.Fatalf("CheckPolicyManifest(locked.example) = %+v, want locked deny from PolicyTOML", dec)
+	}
+
+	layers, err := seedLayersFromWall(m)
+	if err != nil {
+		t.Fatalf("seedLayersFromWall: %v", err)
+	}
+	if len(layers) != 1 || layers[0].Sandbox == nil || layers[0].Sandbox.Decoys == nil || *layers[0].Sandbox.Decoys {
+		t.Fatalf("seedLayersFromWall dropped Decoys=false: %+v", layers)
+	}
+	if layers[0].Sandbox.Wall != "process" || layers[0].Sandbox.Profile != "review" {
+		t.Fatalf("seedLayersFromWall dropped Wall/Profile: %+v", layers[0].Sandbox)
+	}
+
+	bad := &Manifest{
+		ID:   "legacy-bad",
+		Wall: &WallRecord{Level: "process", Preset: "open", PolicyTOML: "[network\nbroken"},
+	}
+	if dec := CheckPolicyManifest(bad, api.PolicyCheckArgs{Door: string(api.DoorNet), Target: "example.com"}); dec.Action != "deny" {
+		t.Fatalf("CheckPolicyManifest(corrupt PolicyTOML) = %+v, want fail-closed deny", dec)
+	}
+}
+
+func TestCheckPolicyManifestAddressPolicyFailureAndNonNetDoors(t *testing.T) {
+	orig := newCheckAddressPolicy
+	t.Cleanup(func() { newCheckAddressPolicy = orig })
+
+	calls := 0
+	newCheckAddressPolicy = func() (*grant.AddressPolicy, error) {
+		calls++
+		return nil, errors.New("netlink unavailable")
+	}
+
+	m := &Manifest{
+		ID:   "addr-fail",
+		Wall: &WallRecord{Level: "process", Preset: "open"},
+		Layers: []api.Layer{{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Preset: "open"},
+			Rules:   []api.Rule{{Action: "allow", Door: string(api.DoorPort), Target: "8080"}},
+		}},
+	}
+
+	portDec := CheckPolicyManifest(m, api.PolicyCheckArgs{Door: string(api.DoorPort), Target: "8080"})
+	if portDec.Action != "allow" {
+		t.Fatalf("port check = %+v, want allow", portDec)
+	}
+	if calls != 0 {
+		t.Fatalf("newCheckAddressPolicy called %d times for port door, want 0", calls)
+	}
+
+	netDec := CheckPolicyManifest(m, api.PolicyCheckArgs{Door: string(api.DoorNet), Target: "example.com"})
+	if netDec.Action != "deny" || netDec.Rule != "range" || !strings.Contains(netDec.Reason, "netlink unavailable") {
+		t.Fatalf("net check on address error = %+v, want fail-closed range deny", netDec)
+	}
+	if calls != 1 {
+		t.Fatalf("newCheckAddressPolicy called %d times for net door, want 1", calls)
+	}
+}
+
+func TestEnrichPolicySnapshotModelToolsProvenance(t *testing.T) {
+	m := &Manifest{
+		ID:   "tools-origin",
+		Wall: &WallRecord{Level: "process", Preset: "balanced"},
+		Layers: []api.Layer{{
+			Kind: api.LayerAll,
+			Network: &api.LayerNetwork{
+				ModelTools: map[string][]string{"api.anthropic.com": {"web_search"}},
+			},
+		}},
+	}
+	live := api.PolicySnapshot{
+		Rules: []api.PolicyRule{{
+			ID:        "live1",
+			Action:    "allow",
+			Door:      string(api.DoorNet),
+			Target:    "api.anthropic.com",
+			Layer:     "session",
+			Tools:     []string{"web_search"},
+			Removable: true,
+		}},
+	}
+	snap, err := EnrichPolicySnapshot(live, m)
+	if err != nil {
+		t.Fatalf("EnrichPolicySnapshot: %v", err)
+	}
+	if len(snap.Rules) != 1 || snap.Rules[0].Layer != "all" || snap.Rules[0].Removable {
+		t.Fatalf("config model_tools rule = %+v, want Layer=all Removable=false", snap.Rules)
+	}
+
+	// Adding a session-layer tool grant keeps Layer=session and Removable=true.
+	m.Layers = append(m.Layers, api.Layer{
+		Kind: api.LayerSession,
+		Network: &api.LayerNetwork{
+			ModelTools: map[string][]string{"api.anthropic.com": {"web_fetch"}},
+		},
+	})
+	snap, err = EnrichPolicySnapshot(live, m)
+	if err != nil {
+		t.Fatalf("EnrichPolicySnapshot(session override): %v", err)
+	}
+	if len(snap.Rules) != 1 || snap.Rules[0].Layer != "session" || !snap.Rules[0].Removable {
+		t.Fatalf("session model_tools rule = %+v, want Layer=session Removable=true", snap.Rules)
+	}
+}
+
+func TestEnrichPolicySnapshotAndDecisionReturnMergeError(t *testing.T) {
+	m := &Manifest{
+		ID:   "enrich-err",
+		Wall: &WallRecord{Level: "process", Preset: "balanced"},
+		Layers: []api.Layer{
+			{Kind: api.LayerAll, Lock: &api.Lock{Sandbox: &api.LayerSandbox{PackageManagers: "strict"}}},
+			{Kind: api.LayerSession, Sandbox: &api.LayerSandbox{PackageManagers: "off"}},
+		},
+	}
+	if _, err := EnrichPolicySnapshot(api.PolicySnapshot{}, m); err == nil {
+		t.Fatal("EnrichPolicySnapshot succeeded on lock-violating layers, want error")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "policy_locked" {
+			t.Fatalf("EnrichPolicySnapshot err = %v, want policy_locked", err)
+		}
+	}
+	if _, err := EnrichPolicyDecision(api.PolicyDecision{Action: "allow", Door: "net", Target: "example.com"}, m); err == nil {
+		t.Fatal("EnrichPolicyDecision succeeded on lock-violating layers, want error")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "policy_locked" {
+			t.Fatalf("EnrichPolicyDecision err = %v, want policy_locked", err)
+		}
 	}
 }

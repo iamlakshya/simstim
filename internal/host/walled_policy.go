@@ -39,7 +39,9 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 		if ws.preset != "" {
 			preset = ws.preset
 		}
-		inLayers = []api.Layer{layerFromWalledSettings(api.LayerAll, preset, ws, a.Decoys)}
+		layer := layerFromWalledSettings(api.LayerAll, preset, ws, a.Decoys)
+		applyFlatMicroVMSandbox(layer.Sandbox, a)
+		inLayers = []api.Layer{layer}
 	}
 	hadLockdown := grant.HasLockdownLayer(inLayers)
 	pol, err := mergeHostLayersWithFloor(inLayers, a.WallFloor, a.Downgrade)
@@ -62,6 +64,9 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 		if err != nil {
 			return resolvedWalledPolicy{}, mapMergePolicyError(err)
 		}
+	}
+	if err := finalizeMergedClassifier(pol); err != nil {
+		return resolvedWalledPolicy{}, err
 	}
 	preset := pol.Sandbox.Preset
 	if preset == "" {
@@ -128,138 +133,6 @@ func buildEgressTOMLWithDefaults(pol *api.Policy, sessionName, agentKind string)
 	return grant.BuildEgressTOML(&cp, sessionName, agentKind)
 }
 
-func flatOverridesLayer(base *api.Policy, a NewArgs, ws walledSettings) (api.Layer, bool) {
-	sb, hasSB := diffSandboxOverrides(base.Sandbox, a, ws)
-	nw, hasNW := diffNetworkOverrides(base.Network, a, ws)
-	cl, hasCL := diffClassifierOverride(base.Classifier, ws.classifier)
-	if !hasSB && !hasNW && !hasCL {
-		return api.Layer{}, false
-	}
-	return api.Layer{
-		Kind:       api.LayerSession,
-		Sandbox:    sb,
-		Network:    nw,
-		Classifier: cl,
-	}, true
-}
-
-func diffSandboxOverrides(base api.LayerSandbox, a NewArgs, ws walledSettings) (*api.LayerSandbox, bool) {
-	var sb api.LayerSandbox
-	has := false
-	if strings.TrimSpace(a.Preset) != "" && ws.preset != base.Preset {
-		sb.Preset, has = ws.preset, true
-	}
-	if strings.TrimSpace(a.PackageManagers) != "" && ws.pkgLevel != base.PackageManagers {
-		sb.PackageManagers, has = ws.pkgLevel, true
-	}
-	if a.Decoys != nil && (base.Decoys == nil || *base.Decoys != *a.Decoys) {
-		sb.Decoys, has = cloneBoolPtrHost(a.Decoys), true
-	}
-	if !has {
-		return nil, false
-	}
-	return &sb, true
-}
-
-func diffNetworkOverrides(base api.LayerNetwork, a NewArgs, ws walledSettings) (*api.LayerNetwork, bool) {
-	var nw api.LayerNetwork
-	has := false
-	setStr := func(dst *string, explicit, val, cur string) {
-		if strings.TrimSpace(explicit) != "" && val != cur {
-			*dst, has = val, true
-		}
-	}
-	setStr(&nw.Unknown, a.NetworkUnknown, ws.unknown, base.Unknown)
-	setStr(&nw.MinReleaseAge, a.MinReleaseAge, ws.minAge, base.MinReleaseAge)
-	setStr(&nw.UploadBudget, a.UploadBudget, ws.uploadBudget, base.UploadBudget)
-	setStr(&nw.Hold, a.NetworkHold, ws.hold, base.Hold)
-	setStr(&nw.AskOpen, a.NetworkAskOpen, ws.askOpen, base.AskOpen)
-	if a.ModelBudget > 0 && (base.ModelBudget == nil || *base.ModelBudget != ws.modelBudget) {
-		v := ws.modelBudget
-		nw.ModelBudget, has = &v, true
-	}
-	if a.NetworkLAN != nil && (base.LAN == nil || *base.LAN != *ws.lan) {
-		nw.LAN, has = cloneBoolPtrHost(ws.lan), true
-	}
-	nw.Allow = appendMissingStrings(nw.Allow, base.Allow, ws.allow, &has)
-	nw.Deny = appendMissingStrings(nw.Deny, base.Deny, ws.deny, &has)
-	nw.Push = appendMissingStrings(nw.Push, base.Push, ws.push, &has)
-	nw.ModelTools = diffModelToolOverrides(base.ModelTools, ws.modelTools, &has)
-	if !has {
-		return nil, false
-	}
-	return &nw, true
-}
-
-func appendMissingStrings(dst, base, candidates []string, changed *bool) []string {
-	for _, item := range candidates {
-		if !slices.Contains(base, item) {
-			dst = append(dst, item)
-			*changed = true
-		}
-	}
-	return dst
-}
-
-func diffModelToolOverrides(base, extra map[string][]string, changed *bool) map[string][]string {
-	var out map[string][]string
-	for host, tools := range extra {
-		for _, tool := range tools {
-			if !slices.Contains(base[host], tool) {
-				if out == nil {
-					out = map[string][]string{}
-				}
-				out[host] = append(out[host], tool)
-				*changed = true
-			}
-		}
-	}
-	return out
-}
-
-func diffClassifierOverride(base api.LayerClassifier, cfg *api.ClassifierConfig) (*api.LayerClassifier, bool) {
-	if cfg == nil {
-		return nil, false
-	}
-	var out api.LayerClassifier
-	has := false
-	set := func(dst *string, cur, val string) {
-		if val != "" && val != cur {
-			*dst, has = val, true
-		}
-	}
-	set(&out.Judge, base.Judge, cfg.Judge)
-	set(&out.Endpoint, base.Endpoint, cfg.Endpoint)
-	set(&out.Model, base.Model, cfg.Model)
-	set(&out.Key, base.Key, cfg.Key)
-	set(&out.Command, base.Command, cfg.Command)
-	set(&out.Unsure, base.Unsure, cfg.Unsure)
-	set(&out.MaxScope, base.MaxScope, cfg.MaxScope)
-	set(&out.Timeout, base.Timeout, cfg.Timeout)
-	set(&out.Popularity, base.Popularity, cfg.Popularity)
-	if cfg.Rate > 0 && (base.Rate == nil || *base.Rate != cfg.Rate) {
-		r := cfg.Rate
-		out.Rate, has = &r, true
-	}
-	if cfg.RDAP != nil && (base.RDAP == nil || *base.RDAP != *cfg.RDAP) {
-		out.RDAP, has = cloneBoolPtrHost(cfg.RDAP), true
-	}
-	if !has {
-		return nil, false
-	}
-	return &out, true
-}
-
-func appendSessionOverrideLayer(layers []api.Layer, ov api.Layer) []api.Layer {
-	out := cloneLayers(layers)
-	for i := range out {
-		if out[i].Kind == api.LayerLockdown {
-			return slices.Insert(out, i, ov)
-		}
-	}
-	return append(out, ov)
-}
-
 // RebuildPolicyTOML re-merges m.Layers (dropping expired --for rules) and
 // returns fresh PolicyTOML for the egress process on supervisor start/restart.
 // Merge failures are returned rather than falling back to cached PolicyTOML.
@@ -303,13 +176,15 @@ func PolicySnapshotFromManifest(m *Manifest) api.PolicySnapshot {
 		Revision:     1,
 		RefusalLimit: api.HoldRefusalLimit,
 	}
-	return EnrichPolicySnapshot(snap, m)
+	enriched, _ := EnrichPolicySnapshot(snap, m)
+	return enriched
 }
 
 // EnrichPolicySnapshot overlays manifest layers, locks, value sources and
 // originating layer labels onto a PolicySnapshot returned by egress or built
-// from disk (isolation spec 8.2, 10.7).
-func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) api.PolicySnapshot {
+// from disk (isolation spec 8.2, 10.7). It returns an error when m.Layers fail
+// to merge rather than concealing corrupt or lock-violating policy layers.
+func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) (api.PolicySnapshot, error) {
 	if snap.Version == 0 {
 		snap.Version = api.PolicySnapshotVersion
 	}
@@ -317,7 +192,7 @@ func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) api.PolicySnapsh
 		snap.Revision = 1
 	}
 	if m == nil {
-		return snap
+		return snap, nil
 	}
 	if m.Name != "" {
 		snap.Session = m.Name
@@ -344,8 +219,11 @@ func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) api.PolicySnapsh
 		snap.Repo = m.Wall.Repo
 	}
 	pol, err := mergedPolicyForManifest(m)
-	if err != nil || pol == nil {
-		return snap
+	if err != nil {
+		return snap, mapMergePolicyError(err)
+	}
+	if pol == nil {
+		return snap, nil
 	}
 	snap.Layers = slices.Clone(pol.Layers)
 	snap.Locks = slices.Clone(pol.Locks)
@@ -359,7 +237,7 @@ func EnrichPolicySnapshot(snap api.PolicySnapshot, m *Manifest) api.PolicySnapsh
 		snap.Unknown = pol.Network.Unknown
 	}
 	snap.Rules = mergeSnapshotRulesWithLayers(snap.Rules, pol)
-	return snap
+	return snap, nil
 }
 
 func mergedPolicyForManifest(m *Manifest) (*api.Policy, error) {
@@ -373,7 +251,19 @@ func mergedPolicyForManifest(m *Manifest) (*api.Policy, error) {
 		}
 		return pol, nil
 	}
-	return m.Policy, nil
+	if m.Policy != nil {
+		return m.Policy, nil
+	}
+	if m.Wall != nil {
+		layers, err := seedLayersFromWall(m)
+		if err != nil {
+			return nil, err
+		}
+		if len(layers) > 0 {
+			return mergeManifestLayers(m, layers)
+		}
+	}
+	return nil, nil
 }
 
 func mergeSnapshotRulesWithLayers(live []api.PolicyRule, pol *api.Policy) []api.PolicyRule {
@@ -416,6 +306,8 @@ func mergeSnapshotRulesWithLayers(live []api.PolicyRule, pol *api.Policy) []api.
 				r.Layer = grant.LayerLabel(mr.Layer, mr.LayerName)
 				r.Removable = mr.Layer == api.LayerSession
 			}
+		} else if r.Layer == "session" && len(r.Tools) > 0 {
+			r.Layer, r.Removable = modelToolOrigin(pol.Layers, r.Target)
 		}
 		out = append(out, r)
 	}

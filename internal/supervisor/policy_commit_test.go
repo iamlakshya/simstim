@@ -278,3 +278,24 @@ func TestPolicyReloadPreservesRuntimeWallResetsBudgetAlertsAndReportsSaveError(t
 		t.Fatal("expected s.dirty=true after failed policy.reload manifest save")
 	}
 }
+
+func TestPolicyListPropagatesEnrichMergeError(t *testing.T) {
+	m := &host.Manifest{
+		Schema: 1,
+		ID:     "pol-err1",
+		Name:   "broken-layers",
+		Wall:   &host.WallRecord{Level: api.LevelProcess, Driver: "process"},
+		Layers: []api.Layer{
+			{Kind: api.LayerAll, Lock: &api.Lock{Sandbox: &api.LayerSandbox{PackageManagers: "strict"}}},
+			{Kind: api.LayerSession, Sandbox: &api.LayerSandbox{PackageManagers: "off"}},
+		},
+	}
+	s := &Supervisor{id: m.ID, m: m, portGrants: map[int]*portGrant{}}
+
+	var buf bytes.Buffer
+	s.handlePolicyList(proto.NewWriter(&buf), proto.Request{ID: 1, Op: "policy.ls"})
+	resp := readSingleProtoResp(t, &buf)
+	if resp.OK || resp.Error == nil || resp.Error.Code != "policy_locked" {
+		t.Fatalf("handlePolicyList on corrupt layers = %+v, want policy_locked error", resp)
+	}
+}

@@ -201,11 +201,6 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if needAgent != "" && agent.Release != nil {
 		argv[0] = "/opt/agents/bin/" + agent.Release.BinaryName(argv[0])
 	}
-	systemMode := "reset"
-	if a.KeepSystem {
-		systemMode = "keep"
-	}
-
 	extraPathDirs := []string{"/opt/agents/bin"}
 	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
@@ -214,7 +209,25 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, a.Checkpoints)
+	systemMode := "reset"
+	if rpol.policy != nil && strings.EqualFold(rpol.policy.Sandbox.System, "keep") {
+		systemMode = "keep"
+	} else if rpol.policy == nil && a.KeepSystem {
+		systemMode = "keep"
+	}
+	sudo := a.Sudo
+	if rpol.policy != nil && rpol.policy.Sandbox.Sudo != nil {
+		sudo = *rpol.policy.Sandbox.Sudo
+	}
+	docker := a.Docker
+	if rpol.policy != nil && rpol.policy.Sandbox.Docker != nil {
+		docker = *rpol.policy.Sandbox.Docker
+	}
+	cpAsked := a.Checkpoints
+	if rpol.policy != nil && rpol.policy.Sandbox.Checkpoints != nil {
+		cpAsked = rpol.policy.Sandbox.Checkpoints
+	}
+	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, cpAsked)
 	if err != nil {
 		return nil, err
 	}
@@ -251,8 +264,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	m.Wall.RuntimeFiles = runtimeFiles
 	m.Wall.RuntimeAssets = runtimeAssets
 	m.Wall.System = systemMode
-	m.Wall.Sudo = a.Sudo
-	m.Wall.Docker = a.Docker
+	m.Wall.Sudo = sudo
+	m.Wall.Docker = docker
 	m.Wall.Checkpoints = &cpKeep
 	m.Wall.CheckpointsOff = cpOff
 	m.Wall.OwnAccount = SeparateAccountsActive()

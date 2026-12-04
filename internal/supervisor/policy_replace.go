@@ -61,7 +61,12 @@ func (s *Supervisor) handlePolicyReplace(w *proto.Writer, req proto.Request) {
 		return
 	}
 	if s.egress != nil {
-		snap = s.enrichPolicySnapshot(snap)
+		var eerr error
+		snap, eerr = s.enrichPolicySnapshot(snap)
+		if eerr != nil {
+			failPolicyError(w, req.ID, eerr)
+			return
+		}
 	} else {
 		snap = host.PolicySnapshotFromManifest(&cp)
 	}
@@ -173,4 +178,21 @@ func (s *Supervisor) mergeManifestPolicyLocked(cp *host.Manifest, updateLayers b
 			s.budgetAlertLimit = 0
 		}
 	}
+}
+
+func (s *Supervisor) enrichPolicySnapshot(snap api.PolicySnapshot) (api.PolicySnapshot, error) {
+	s.mu.Lock()
+	cp := snapshotManifest(s.m)
+	s.mu.Unlock()
+	return host.EnrichPolicySnapshot(snap, &cp)
+}
+
+func (s *Supervisor) replyEnrichedSnapshot(w *proto.Writer, reqID uint64, snap api.PolicySnapshot) {
+	enriched, err := s.enrichPolicySnapshot(snap)
+	if err != nil {
+		failPolicyError(w, reqID, err)
+		return
+	}
+	res, _ := json.Marshal(enriched)
+	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: true, Result: res})
 }
