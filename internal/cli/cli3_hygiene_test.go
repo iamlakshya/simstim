@@ -239,6 +239,23 @@ func TestSessionObserverHidesUntrackedSeedInJSONAndCleansRepo(t *testing.T) {
 	if !strings.Contains(errText.String(), "Sending 1 untracked file(s) from repo[31m-name:") || strings.Contains(errText.String(), "\x1b") {
 		t.Fatalf("text seed progress = %q, want cleaned repo name without ESC", errText.String())
 	}
+
+	// Raw runtime/mirror progress lines without say=true must also stay silent under --json.
+	rawEv := engine.Step{
+		ID:      "session.runtime",
+		Message: "Installing runtime...",
+		Detail:  map[string]any{"raw_line": true},
+	}
+	errJSON.Reset()
+	sessionObserver(cmdJSON).Step(rawEv)
+	if errJSON.Len() != 0 {
+		t.Fatalf("raw_line step leaked to stderr in --json mode: %q", errJSON.String())
+	}
+	errText.Reset()
+	sessionObserver(cmdText).Step(rawEv)
+	if strings.TrimSpace(errText.String()) != "Installing runtime..." {
+		t.Fatalf("text raw_line step = %q, want %q", errText.String(), "Installing runtime...\n")
+	}
 }
 
 func TestListAllBoundsHostFanout(t *testing.T) {

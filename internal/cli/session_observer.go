@@ -78,11 +78,7 @@ func sessionObserver(cmd *cobra.Command) engine.Observer {
 				return
 			}
 			if rawLine, ok := s.Detail["raw_line"].(bool); ok && rawLine {
-				if sayOnly, _ := s.Detail["say"].(bool); sayOnly {
-					say(cmd, "%s\n", s.Message)
-					return
-				}
-				errPrintln(cmd, s.Message)
+				say(cmd, "%s\n", s.Message)
 				return
 			}
 			if sayOnly, ok := s.Detail["say"].(bool); ok && sayOnly {
