@@ -165,66 +165,77 @@ func ruleNotFoundError(idOrTarget, layerKind, layerName string) *UserError {
 	}
 }
 
+type policyRuleField struct {
+	key    string
+	action string
+	door   string
+	list   []string
+}
+
 func matchConfigPolicyRuleRemoval(netTbl map[string]any, layerKind, layerName, idOrTarget string) (fieldKey string, remaining []string, removed string, found bool) {
+	fields := []policyRuleField{
+		{key: "allow", action: "allow", door: api.DefaultPolicyDoor, list: stringSliceFromAny(netTbl["allow"])},
+		{key: "deny", action: "deny", door: api.DefaultPolicyDoor, list: stringSliceFromAny(netTbl["deny"])},
+		{key: "push", action: "allow", door: string(api.DoorPush), list: stringSliceFromAny(netTbl["push"])},
+	}
+	fi, rem, rm, ok := matchPolicyRuleFieldRemoval(fields, layerKind, layerName, idOrTarget)
+	if !ok {
+		return "", nil, "", false
+	}
+	return fields[fi].key, rem, rm, true
+}
+
+func matchPolicyRuleFieldRemoval(fields []policyRuleField, layerKind, layerName, idOrTarget string) (fieldIdx int, remaining []string, removed string, found bool) {
 	want := strings.TrimSpace(idOrTarget)
 	_, _, normPush, pushErr := api.NormalizePushRepo(want)
-	fields := []struct {
-		key, action, door string
-	}{
-		{"allow", "allow", api.DefaultPolicyDoor},
-		{"deny", "deny", api.DefaultPolicyDoor},
-		{"push", "allow", string(api.DoorPush)},
-	}
-	for _, f := range fields {
-		list := stringSliceFromAny(netTbl[f.key])
-		if matchIdx := slices.Index(list, want); matchIdx >= 0 {
-			return removeIndexFromList(f.key, list, matchIdx)
+	for fi, f := range fields {
+		if matchIdx := slices.Index(f.list, want); matchIdx >= 0 {
+			rem, rm := removeIndexFromSlice(f.list, matchIdx)
+			return fi, rem, rm, true
 		}
 	}
-	if matchField, matchList, matchIdx, ok := findUniquePolicyRuleIDMatch(netTbl, fields, layerKind, layerName, want); ok {
-		return removeIndexFromList(matchField, matchList, matchIdx)
+	if fi, matchIdx, ok := findUniquePolicyRuleFieldIDMatch(fields, layerKind, layerName, want); ok {
+		rem, rm := removeIndexFromSlice(fields[fi].list, matchIdx)
+		return fi, rem, rm, true
 	}
-	for _, f := range fields {
-		list := stringSliceFromAny(netTbl[f.key])
-		for i, entry := range list {
+	for fi, f := range fields {
+		for i, entry := range f.list {
 			if policyRuleEntryFuzzyMatches(f.door, entry, want, normPush, pushErr == nil) {
-				return removeIndexFromList(f.key, list, i)
+				rem, rm := removeIndexFromSlice(f.list, i)
+				return fi, rem, rm, true
 			}
 		}
 	}
-	return "", nil, "", false
+	return -1, nil, "", false
 }
 
-func removeIndexFromList(key string, list []string, idx int) (string, []string, string, bool) {
+func removeIndexFromSlice(list []string, idx int) ([]string, string) {
 	out := make([]string, 0, len(list)-1)
 	out = append(out, list[:idx]...)
 	out = append(out, list[idx+1:]...)
-	return key, out, list[idx], true
+	return out, list[idx]
 }
 
-func findUniquePolicyRuleIDMatch(netTbl map[string]any, fields []struct{ key, action, door string }, layerKind, layerName, want string) (string, []string, int, bool) {
+func findUniquePolicyRuleFieldIDMatch(fields []policyRuleField, layerKind, layerName, want string) (int, int, bool) {
 	var (
-		matchField string
-		matchList  []string
+		matchField = -1
 		matchIdx   = -1
 		matches    int
 	)
-	for _, f := range fields {
-		list := stringSliceFromAny(netTbl[f.key])
-		for i, entry := range list {
+	for fi, f := range fields {
+		for i, entry := range f.list {
 			fullID := api.PolicyRuleFullID(layerKind, layerName, f.action, f.door, entry, "")
 			if api.PolicyRuleIDMatches(fullID, want) {
 				matches++
 				if matches > 1 {
-					return "", nil, -1, false
+					return -1, -1, false
 				}
-				matchField = f.key
-				matchList = list
+				matchField = fi
 				matchIdx = i
 			}
 		}
 	}
-	return matchField, matchList, matchIdx, matches == 1
+	return matchField, matchIdx, matches == 1
 }
 
 func policyRuleEntryFuzzyMatches(door, entry, want, normPush string, hasNormPush bool) bool {

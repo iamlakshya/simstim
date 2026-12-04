@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 func TestRemoveConfigPolicyRulePushPrefersExactCaseAndAvoidsEqualFold(t *testing.T) {
@@ -35,6 +37,42 @@ func TestRemoveConfigPolicyRulePushPrefersExactCaseAndAvoidsEqualFold(t *testing
 	key, remaining, removed, ok = matchConfigPolicyRuleRemoval(netTbl3, "all", "", "gayzlhiw")
 	if !ok || key != "allow" || removed != "allow-10578.example.com" || len(remaining) != 0 {
 		t.Fatalf("extended ID removal = (%q, %v, %q, %v), want allow/allow-10578.example.com", key, remaining, removed, ok)
+	}
+
+	// Host-layer removal supports [host.network] push rules by rule ID, exact case,
+	// and normalised repo URL, and prefers exact allow matches over fuzzy case-fold.
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	host := Host{
+		Name: "box",
+		SSH:  "box.example",
+		Network: &PolicyNetwork{
+			Allow: []string{"API.example.com", "api.example.com"},
+			Push:  []string{"forge.example/team/repo", "forge.example/team/Repo", "forge.example/team/byid"},
+		},
+	}
+	if err := st.SaveHosts(ctx, []Host{host}); err != nil {
+		t.Fatal(err)
+	}
+	pushID := api.PolicyRuleID(string(api.LayerHost), "box", "allow", string(api.DoorPush), "forge.example/team/byid", "")
+	if got, err := RemoveHostPolicyRule(ctx, "box", pushID, false); err != nil || got != "forge.example/team/byid" {
+		t.Fatalf("RemoveHostPolicyRule(push ID) = (%q, %v), want forge.example/team/byid", got, err)
+	}
+	if got, err := RemoveHostPolicyRule(ctx, "box", "forge.example/team/Repo", false); err != nil || got != "forge.example/team/Repo" {
+		t.Fatalf("RemoveHostPolicyRule(exact push case) = (%q, %v), want forge.example/team/Repo", got, err)
+	}
+	if got, err := RemoveHostPolicyRule(ctx, "box", "https://forge.example/team/repo.git", false); err != nil || got != "forge.example/team/repo" {
+		t.Fatalf("RemoveHostPolicyRule(normalised push) = (%q, %v), want forge.example/team/repo", got, err)
+	}
+	if got, err := RemoveHostPolicyRule(ctx, "box", "api.example.com", false); err != nil || got != "api.example.com" {
+		t.Fatalf("RemoveHostPolicyRule(exact allow over fold) = (%q, %v), want api.example.com", got, err)
+	}
+	after, err := st.FindHost("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Network.Push) != 0 || !slices.Equal(after.Network.Allow, []string{"API.example.com"}) {
+		t.Fatalf("after host rules = (allow=%v push=%v), want ([API.example.com] [])", after.Network.Allow, after.Network.Push)
 	}
 }
 
