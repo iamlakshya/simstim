@@ -84,7 +84,8 @@ func TestForkStoppedCopyDeadlineAndReservationRefreshDuringStart(t *testing.T) {
 			startCall++
 			if startCall == 1 {
 				// Find the second admitted child and observe its UpdatedAt advancing while child 1 boots.
-				for _, cid := range listSessionIDs() {
+				ids, _ := listSessionIDs()
+				for _, cid := range ids {
 					if cid == parentID || cid == m.ID {
 						continue
 					}

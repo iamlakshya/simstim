@@ -539,7 +539,7 @@ func TestMicroVMUnusedIDMergedSandboxCheckpointsNameAndHints(t *testing.T) {
 	}
 	t.Cleanup(func() { probeMicroVMWall = origProbe })
 	origAgentsDigest := resolveMicroVMAgentsDigest
-	resolveMicroVMAgentsDigest = func(string) (string, error) { return "", nil }
+	resolveMicroVMAgentsDigest = func(context.Context, string) (string, error) { return "", nil }
 	t.Cleanup(func() { resolveMicroVMAgentsDigest = origAgentsDigest })
 
 	dp, err := image.DefaultForArch(runtime.GOARCH)
@@ -651,7 +651,7 @@ func TestDefaultResolveMicroVMAgentsDigestReturnsDiskBuildError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if digest, err := defaultResolveMicroVMAgentsDigest(""); err == nil {
+	if digest, err := defaultResolveMicroVMAgentsDigest(context.Background(), ""); err == nil {
 		t.Fatalf("defaultResolveMicroVMAgentsDigest(\"\") succeeded with %q, want disk-build error", digest)
 	}
 }
