@@ -163,16 +163,16 @@ func mergeTOMLGatewayConfig(homeDir, target string, overlay []byte) ([]byte, err
 		return overlay, nil
 	}
 	clean := filepath.Clean(target)
-	root, err := openExistingDirNoFollow(homeDir, filepath.Dir(clean))
+	dir, err := openExistingDirNoFollow(homeDir, filepath.Dir(clean))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return overlay, nil
 		}
 		return nil, fmt.Errorf("open gateway config folder for %s: %w", clean, err)
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = dir.Close() }()
 
-	f, _, err := openRootRegularNoFollow(root, filepath.Base(clean))
+	f, _, err := dir.openRegularNoFollow(filepath.Base(clean))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return overlay, nil

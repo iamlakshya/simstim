@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -152,27 +150,27 @@ func resolveAgentConfigTarget(homeDir string, env map[string]string, configEnv, 
 	return target, nil
 }
 
-func openPrivateGuestDirRoot(homeDir, dir string, microVM bool) (*os.Root, error) {
+func openPrivateGuestDir(homeDir, dir string, microVM bool) (*pinnedDir, error) {
 	if !microVM && homeDir != "" {
 		cleanHome := filepath.Clean(homeDir)
 		if err := paths.EnsurePrivateDir(cleanHome); err != nil {
 			return nil, fmt.Errorf("create folder %s: %w", cleanHome, err)
 		}
 	}
-	var onDir func(*os.Root, string, bool) error
+	var onDir func(*pinnedDir, string, bool) error
 	if microVM {
-		onDir = func(root *os.Root, segRel string, created bool) error {
+		onDir = func(d *pinnedDir, segRel string, created bool) error {
 			if !created {
 				return nil
 			}
-			return chownRootDirForAgentHook(root, segRel)
+			return chownRootDirForAgentHook(d, segRel)
 		}
 	}
-	root, err := mkdirAllNoFollow(homeDir, dir, 0o700, onDir)
+	pinned, err := mkdirAllNoFollow(homeDir, dir, 0o700, onDir)
 	if err != nil {
 		return nil, fmt.Errorf("create folder %s: %w", dir, err)
 	}
-	return root, nil
+	return pinned, nil
 }
 
 func writePrivateGuestFile(homeDir, target string, data []byte, label string, microVM bool) (string, error) {
@@ -181,19 +179,18 @@ func writePrivateGuestFile(homeDir, target string, data []byte, label string, mi
 	if base == "." || base == ".." || strings.ContainsRune(base, filepath.Separator) {
 		return "", fmt.Errorf("guest gateway: invalid %s file name %q. Try: check agent gateway config", label, target)
 	}
-	root, err := openPrivateGuestDirRoot(homeDir, dir, microVM)
+	pinned, err := openPrivateGuestDir(homeDir, dir, microVM)
 	if err != nil {
 		return "", fmt.Errorf("guest gateway: create folder for %s: %w. Try: check sandbox home permissions", target, err)
 	}
-	defer func() { _ = root.Close() }()
-	if fi, lerr := root.Lstat(base); lerr == nil {
-		if fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+	defer func() { _ = pinned.Close() }()
+	if lerr := pinned.ensureLeafAbsentOrRegular(base); lerr != nil {
+		if errors.Is(lerr, errNotRegularFile) {
 			return "", fmt.Errorf("guest gateway: %s %s is not a regular file. Try: remove the conflicting entry and try again", label, target)
 		}
-	} else if !errors.Is(lerr, fs.ErrNotExist) {
 		return "", fmt.Errorf("guest gateway: stat %s %s: %w. Try: check sandbox home permissions", label, target, lerr)
 	}
-	if err := writeAtomicRootFileForAgent(root, base, data, 0o600, microVM); err != nil {
+	if err := pinned.writeAtomicFileForAgent(base, data, 0o600, microVM); err != nil {
 		return "", fmt.Errorf("guest gateway: %s %s: %w. Try: check sandbox home permissions", label, target, err)
 	}
 	return filepath.Join(dir, base), nil

@@ -345,7 +345,7 @@ func TestWriteGatewayConfigMicroVMChownsAndValidatesConfigEnv(t *testing.T) {
 	})
 	var chownedDirs []string
 	var chownedFiles int
-	chownRootDirForAgentHook = func(_ *os.Root, rel string) error {
+	chownRootDirForAgentHook = func(_ *pinnedDir, rel string) error {
 		chownedDirs = append(chownedDirs, rel)
 		return nil
 	}
@@ -404,5 +404,62 @@ func TestWriteGatewayConfigMicroVMChownsAndValidatesConfigEnv(t *testing.T) {
 	}
 	if _, err := writePrivateGuestFile(leafHome, filepath.Join(leafHome, ".codex", "config.toml"), []byte("x = 1\n"), "config", true); err == nil {
 		t.Fatal("writePrivateGuestFile accepted symlink leaf target")
+	}
+
+	// TOCTOU relative-symlink swaps outside $HOME (anchored at /): replacing a
+	// newly created directory segment with a relative symlink during creation
+	// must NOT redirect subsequent mkdirs or writes into a sibling directory.
+	raceBase := t.TempDir()
+	victimDir := filepath.Join(raceBase, "victim")
+	if err := os.MkdirAll(victimDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victimCfg := filepath.Join(victimDir, "config.toml")
+	if err := os.WriteFile(victimCfg, []byte("protected = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	swapLeafDir := filepath.Join(raceBase, "agent", "sub")
+	swappedLeaf := false
+	chownRootDirForAgentHook = func(_ *pinnedDir, rel string) error {
+		if strings.HasSuffix(rel, "/agent/sub") && !swappedLeaf {
+			swappedLeaf = true
+			if err := os.Remove(swapLeafDir); err != nil {
+				return err
+			}
+			if err := os.Symlink("../victim", swapLeafDir); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, _ = writePrivateGuestFile(home, filepath.Join(swapLeafDir, "config.toml"), []byte("hijacked = true\n"), "config", true)
+	if !swappedLeaf {
+		t.Fatal("leaf swap hook did not fire")
+	}
+	if got, err := os.ReadFile(victimCfg); err != nil || string(got) != "protected = true\n" {
+		t.Fatalf("victim config.toml modified via relative symlink swap: got %q (%v)", string(got), err)
+	}
+
+	swapParentDir := filepath.Join(raceBase, "agent2")
+	swappedParent := false
+	chownRootDirForAgentHook = func(_ *pinnedDir, rel string) error {
+		if strings.HasSuffix(rel, "/agent2") && !swappedParent {
+			swappedParent = true
+			if err := os.Remove(swapParentDir); err != nil {
+				return err
+			}
+			if err := os.Symlink("victim", swapParentDir); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, _ = writePrivateGuestFile(home, filepath.Join(swapParentDir, "nested", "config.toml"), []byte("hijacked = true\n"), "config", true)
+	if !swappedParent {
+		t.Fatal("parent swap hook did not fire")
+	}
+	if _, err := os.Stat(filepath.Join(victimDir, "nested")); !os.IsNotExist(err) {
+		t.Fatalf("victim/nested created via parent relative symlink swap: stat err = %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package guest
 import (
 	"context"
 	"encoding/base64"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,6 +205,55 @@ func TestMergeTOMLGatewayConfigFailsClosedOnMalformedAndPreservesOriginal(t *tes
 	}
 	if _, err := mergeTOMLGatewayConfig(dir, bigTarget, overlay); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("oversized TOML err = %v, want size limit error", err)
+	}
+
+	// Relative symlink outside homeDir (anchored at /) must fail closed without
+	// reading the target directory, and an opened pinnedDir must stay bound to
+	// its original directory inode even if replaced with a relative symlink.
+	outside := t.TempDir()
+	victimDir := filepath.Join(outside, "victim")
+	realDir := filepath.Join(outside, "real")
+	for _, d := range []string{victimDir, realDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(victimDir, "config.toml"), []byte("model = \"victim\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "config.toml"), []byte("model = \"real\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relLink := filepath.Join(outside, "link")
+	if err := os.Symlink("victim", relLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mergeTOMLGatewayConfig(dir, filepath.Join(relLink, "config.toml"), overlay); err == nil {
+		t.Fatal("mergeTOMLGatewayConfig followed relative symlink outside homeDir")
+	}
+	pinned, err := openExistingDirNoFollow(dir, realDir)
+	if err != nil {
+		t.Fatalf("openExistingDirNoFollow(realDir): %v", err)
+	}
+	defer func() { _ = pinned.Close() }()
+	movedAside := filepath.Join(outside, "real-moved")
+	if err := os.Rename(realDir, movedAside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("victim", realDir); err != nil {
+		t.Fatal(err)
+	}
+	f, _, err := pinned.openRegularNoFollow("config.toml")
+	if err != nil {
+		t.Fatalf("pinned.openRegularNoFollow after symlink swap: %v", err)
+	}
+	gotPinned, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPinned) != "model = \"real\"\n" {
+		t.Fatalf("pinned dir read %q after swap, want real config", string(gotPinned))
 	}
 }
 

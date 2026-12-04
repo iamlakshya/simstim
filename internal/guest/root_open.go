@@ -25,8 +25,8 @@ var (
 	chownRootDirForAgentHook  = defaultChownRootDirForAgent
 )
 
-func defaultChownRootDirForAgent(root *os.Root, rel string) error {
-	return chownRootDirNoFollow(root, rel, GuestAgentUID, GuestAgentGID)
+func defaultChownRootDirForAgent(dir *pinnedDir, rel string) error {
+	return dir.chown(GuestAgentUID, GuestAgentGID, rel)
 }
 
 func splitCleanRelParts(rel string) ([]string, error) {
@@ -42,93 +42,19 @@ func splitCleanRelParts(rel string) ([]string, error) {
 	return parts, nil
 }
 
-// mkdirAllInRoot creates each missing directory segment of rel inside root
-// without following symlinks, rejecting any existing symlink or non-directory
-// segment via Lstat, and invokes onDir for each segment when non-nil.
-func mkdirAllInRoot(root *os.Root, rel string, perm fs.FileMode, onDir func(root *os.Root, segRel string, created bool) error) error {
-	if rel == "" || rel == "." {
-		return nil
-	}
-	parts, err := splitCleanRelParts(rel)
-	if err != nil {
-		return err
-	}
-	var cur string
-	for _, seg := range parts {
-		if cur == "" {
-			cur = seg
-		} else {
-			cur += "/" + seg
-		}
-		if err := ensureDirSegmentInRoot(root, cur, perm, onDir); err != nil {
-			return err
-		}
+func validateCleanLeafName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return fmt.Errorf("invalid leaf name %q", name)
 	}
 	return nil
 }
 
-func ensureDirSegmentInRoot(root *os.Root, cur string, perm fs.FileMode, onDir func(root *os.Root, segRel string, created bool) error) error {
-	err := root.Mkdir(cur, perm)
-	if err == nil {
-		if onDir != nil {
-			return onDir(root, cur, true)
-		}
-		return nil
-	}
-	if !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("mkdir %s: %w", cur, err)
-	}
-	fi, lerr := root.Lstat(cur)
-	if lerr != nil {
-		return fmt.Errorf("stat dir %s: %w", cur, lerr)
-	}
-	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", cur)
-	}
-	if onDir != nil {
-		return onDir(root, cur, false)
-	}
-	return nil
-}
-
-// openRootForAnchorAndPath opens an *os.Root anchored at anchorHint (when
-// absDir is equal to or under anchorHint), at /work (when absDir is under an
-// existing non-symlink /work), or at / otherwise, returning the clean relative
-// slash path from that anchor to absDir.
-func openRootForAnchorAndPath(anchorHint, absDir string) (*os.Root, string, error) {
-	cleanDir := filepath.Clean(absDir)
-	if anchorHint != "" {
-		cleanHint := filepath.Clean(anchorHint)
-		if cleanDir == cleanHint {
-			root, err := os.OpenRoot(cleanHint)
-			if err != nil {
-				return nil, "", fmt.Errorf("open anchor %s: %w", cleanHint, err)
-			}
-			return root, "", nil
-		}
-		if rest, ok := strings.CutPrefix(cleanDir, cleanHint+string(filepath.Separator)); ok {
-			root, err := os.OpenRoot(cleanHint)
-			if err != nil {
-				return nil, "", fmt.Errorf("open anchor %s: %w", cleanHint, err)
-			}
-			return root, filepath.ToSlash(rest), nil
-		}
-	}
-	if cleanDir == "/work" || strings.HasPrefix(cleanDir, "/work/") {
-		if fi, err := os.Lstat("/work"); err == nil && fi.Mode()&fs.ModeSymlink == 0 && fi.IsDir() {
-			root, rerr := os.OpenRoot("/work")
-			if rerr != nil {
-				return nil, "", fmt.Errorf("open anchor /work: %w", rerr)
-			}
-			rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimPrefix(cleanDir, "/work")), "/")
-			return root, rel, nil
-		}
-	}
-	walkDir := cleanDir
+func normalizeSystemWalkPath(absDir string) string {
+	walkDir := filepath.Clean(absDir)
 	if runtime.GOOS == "darwin" {
 		// macOS maps /var -> /private/var and /tmp -> /private/tmp at the OS
-		// root; normalize only those two system aliases so os.OpenRoot("/")
-		// still rejects every symlink under tempdirs and user paths.
+		// root; normalize only those two system aliases so O_NOFOLLOW walks
+		// from / still reject every symlink under tempdirs and user paths.
 		switch {
 		case walkDir == "/var" || strings.HasPrefix(walkDir, "/var/"):
 			walkDir = "/private" + walkDir
@@ -136,84 +62,26 @@ func openRootForAnchorAndPath(anchorHint, absDir string) (*os.Root, string, erro
 			walkDir = "/private" + walkDir
 		}
 	}
-	root, err := os.OpenRoot("/")
-	if err != nil {
-		return nil, "", fmt.Errorf("open root /: %w", err)
-	}
-	return root, strings.TrimPrefix(filepath.ToSlash(walkDir), "/"), nil
+	return walkDir
 }
 
-// mkdirAllNoFollow creates absDir segment by segment inside an anchored
-// *os.Root without following symlinks and returns an *os.Root pinned on absDir.
-func mkdirAllNoFollow(anchorHint, absDir string, perm fs.FileMode, onDir func(root *os.Root, segRel string, created bool) error) (*os.Root, error) {
-	anchorRoot, rel, err := openRootForAnchorAndPath(anchorHint, absDir)
-	if err != nil {
-		return nil, err
+func randomTempSuffix() (string, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate temp name: %w", err)
 	}
-	if rel == "" {
-		return anchorRoot, nil
-	}
-	if err := mkdirAllInRoot(anchorRoot, rel, perm, onDir); err != nil {
-		_ = anchorRoot.Close()
-		return nil, err
-	}
-	dirRoot, err := anchorRoot.OpenRoot(rel)
-	_ = anchorRoot.Close()
-	if err != nil {
-		return nil, fmt.Errorf("open dir %s: %w", absDir, err)
-	}
-	return dirRoot, nil
-}
-
-// openExistingDirNoFollow opens an existing directory at absDir strictly
-// without following any symlink along the path from its anchor.
-func openExistingDirNoFollow(anchorHint, absDir string) (*os.Root, error) {
-	anchorRoot, rel, err := openRootForAnchorAndPath(anchorHint, absDir)
-	if err != nil {
-		return nil, err
-	}
-	if rel == "" {
-		return anchorRoot, nil
-	}
-	parts, err := splitCleanRelParts(rel)
-	if err != nil {
-		_ = anchorRoot.Close()
-		return nil, err
-	}
-	var cur string
-	for _, seg := range parts {
-		if cur == "" {
-			cur = seg
-		} else {
-			cur += "/" + seg
-		}
-		fi, lerr := anchorRoot.Lstat(cur)
-		if lerr != nil {
-			_ = anchorRoot.Close()
-			return nil, fmt.Errorf("stat dir %s: %w", cur, lerr)
-		}
-		if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-			_ = anchorRoot.Close()
-			return nil, fmt.Errorf("%s is not a directory", cur)
-		}
-	}
-	dirRoot, err := anchorRoot.OpenRoot(rel)
-	_ = anchorRoot.Close()
-	if err != nil {
-		return nil, fmt.Errorf("open dir %s: %w", absDir, err)
-	}
-	return dirRoot, nil
+	return hex.EncodeToString(raw[:]), nil
 }
 
 // createRootTempFile creates a uniquely named temporary file inside root (under
 // dir when non-empty and not ".") using O_CREATE|O_EXCL, retrying on collisions.
 func createRootTempFile(root *os.Root, dir, prefix string, flag int, perm fs.FileMode) (string, *os.File, error) {
-	var raw [8]byte
 	for range 8 {
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", nil, fmt.Errorf("generate temp name: %w", err)
+		suffix, err := randomTempSuffix()
+		if err != nil {
+			return "", nil, err
 		}
-		name := prefix + hex.EncodeToString(raw[:])
+		name := prefix + suffix
 		tmpRel := name
 		if dir != "." && dir != "" {
 			tmpRel = dir + "/" + name

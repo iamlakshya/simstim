@@ -289,7 +289,7 @@ func TestEnsureGuestSeedSubdirChownsAllCreatedSegments(t *testing.T) {
 
 	var chowned []string
 	oldHook := chownRootDirForAgentHook
-	chownRootDirForAgentHook = func(_ *os.Root, rel string) error {
+	chownRootDirForAgentHook = func(_ *pinnedDir, rel string) error {
 		chowned = append(chowned, rel)
 		return nil
 	}
@@ -310,7 +310,7 @@ func TestResolveGuestSeedDestChownsAllCreatedSegments(t *testing.T) {
 
 	var chowned []string
 	oldHook := chownRootDirForAgentHook
-	chownRootDirForAgentHook = func(_ *os.Root, rel string) error {
+	chownRootDirForAgentHook = func(_ *pinnedDir, rel string) error {
 		chowned = append(chowned, "/"+rel)
 		return nil
 	}

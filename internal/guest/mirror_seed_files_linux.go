@@ -15,20 +15,20 @@ import (
 )
 
 func mkdirAllNewForAgent(absDir string, perm fs.FileMode, dropPrivs bool) error {
-	var onDir func(*os.Root, string, bool) error
+	var onDir func(*pinnedDir, string, bool) error
 	if dropPrivs {
-		onDir = func(root *os.Root, segRel string, created bool) error {
+		onDir = func(d *pinnedDir, segRel string, created bool) error {
 			if !created {
 				return nil
 			}
-			return chownRootDirForAgentHook(root, segRel)
+			return chownRootDirForAgentHook(d, segRel)
 		}
 	}
-	root, err := mkdirAllNoFollow("", absDir, perm, onDir)
+	pinned, err := mkdirAllNoFollow("", absDir, perm, onDir)
 	if err != nil {
 		return err
 	}
-	_ = root.Close()
+	_ = pinned.Close()
 	return nil
 }
 
@@ -178,13 +178,13 @@ func ensureGuestSeedSubdir(destDir, cwdRel string, dropPrivs bool) error {
 	}
 	defer root.Close()
 
-	var onDir func(*os.Root, string, bool) error
+	var onDir func(*pinnedDir, string, bool) error
 	if dropPrivs {
-		onDir = func(r *os.Root, segRel string, created bool) error {
+		onDir = func(d *pinnedDir, segRel string, created bool) error {
 			if !created {
 				return nil
 			}
-			return chownRootDirForAgentHook(r, segRel)
+			return chownRootDirForAgentHook(d, segRel)
 		}
 	}
 	if err := mkdirAllInRoot(root, clean, 0o700, onDir); err != nil {

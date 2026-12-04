@@ -317,8 +317,8 @@ func mkdirAllChowned(base, rel string, uid, gid int, mode os.FileMode) error {
 		return fmt.Errorf("open base dir %s: %w", base, err)
 	}
 	defer func() { _ = root.Close() }()
-	return mkdirAllInRoot(root, filepath.ToSlash(rel), mode, func(r *os.Root, segRel string, _ bool) error {
-		return chownRootDirNoFollow(r, segRel, uid, gid)
+	return mkdirAllInRoot(root, filepath.ToSlash(rel), mode, func(d *pinnedDir, segRel string, _ bool) error {
+		return d.chown(uid, gid, segRel)
 	})
 }
 
