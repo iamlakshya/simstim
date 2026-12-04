@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,5 +157,147 @@ func TestInstallAndUninstallNotifyServiceDarwinAndLinux(t *testing.T) {
 	_, err = client.InstallNotifyService(context.Background(), client.NotifyServiceConfig{GOOS: "windows"})
 	if !errors.As(err, &ue) || ue.Code != "unsupported_os" || ue.Hint == "" {
 		t.Fatalf("windows install err = %v, want unsupported_os with hint", err)
+	}
+}
+
+func TestNotifyServiceUsesContextualStore(t *testing.T) {
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, "xdg-cfg")
+	stateDir := filepath.Join(home, "state")
+	st := client.NewStore(client.Roots{
+		HomeDir:   home,
+		ConfigDir: filepath.Join(home, "app-cfg"),
+		StateDir:  stateDir,
+		LookupEnv: func(k string) (string, bool) {
+			if k == "XDG_CONFIG_HOME" {
+				return xdgCfg, true
+			}
+			return "", false
+		},
+	})
+	ctx := client.WithStore(t.Context(), st)
+
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			cfg := client.NotifyServiceConfig{
+				ExePath: "/usr/local/bin/" + brand.Name,
+				GOOS:    goos,
+				UID:     501,
+				Run:     func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
+			}
+			res, err := client.InstallNotifyService(ctx, cfg)
+			if err != nil {
+				t.Fatalf("InstallNotifyService(%s): %v", goos, err)
+			}
+			wantPrefix := xdgCfg
+			if goos == "darwin" {
+				wantPrefix = home
+			}
+			if !strings.HasPrefix(res.Path, wantPrefix) {
+				t.Fatalf("installed path = %q, want under contextual store prefix %q", res.Path, wantPrefix)
+			}
+			ures, err := client.UninstallNotifyService(ctx, cfg)
+			if err != nil || !ures.Removed || ures.Path != res.Path {
+				t.Fatalf("UninstallNotifyService(%s) = (%+v, %v), want Removed=true path=%q", goos, ures, err, res.Path)
+			}
+		})
+	}
+}
+
+func TestNotifyServicePreservesContextCanceled(t *testing.T) {
+	for _, goos := range []string{"darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			root := t.TempDir()
+			baseCfg := client.NotifyServiceConfig{
+				ExePath:   "/usr/local/bin/" + brand.Name,
+				HomeDir:   root,
+				ConfigDir: filepath.Join(root, ".config"),
+				StateDir:  filepath.Join(root, ".state"),
+				UID:       501,
+				GOOS:      goos,
+			}
+
+			// Cancel during install's manager call (after service file was written).
+			ictx, icancel := context.WithCancel(t.Context())
+			icfg := baseCfg
+			icfg.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if goos == "darwin" && len(args) > 0 && args[0] == "bootout" {
+					return nil, nil
+				}
+				icancel()
+				return nil, context.Canceled
+			}
+			_, err := client.InstallNotifyService(ictx, icfg)
+			var ue *client.UserError
+			if !errors.Is(err, context.Canceled) || !errors.As(err, &ue) || ue.Kind != client.KindCancelled {
+				t.Fatalf("cancelled install err = %#v, want KindCancelled wrapping context.Canceled", err)
+			}
+			if strings.Contains(strings.ToLower(ue.Msg), "nothing was changed") {
+				t.Fatalf("post-write install cancel message %q falsely claimed nothing was changed", ue.Msg)
+			}
+
+			// Cancel during uninstall's stop command.
+			uctx, ucancel := context.WithCancel(t.Context())
+			ucfg := baseCfg
+			ucfg.Run = func(context.Context, string, ...string) ([]byte, error) {
+				ucancel()
+				return nil, context.Canceled
+			}
+			_, err = client.UninstallNotifyService(uctx, ucfg)
+			if !errors.Is(err, context.Canceled) || !errors.As(err, &ue) || ue.Kind != client.KindCancelled {
+				t.Fatalf("cancelled uninstall err = %#v, want KindCancelled wrapping context.Canceled", err)
+			}
+		})
+	}
+}
+
+func TestNotifyServiceSerializesConcurrentInstallAndUninstall(t *testing.T) {
+	root := t.TempDir()
+	var (
+		mu       sync.Mutex
+		inFlight int
+		overlap  bool
+	)
+	run := func(context.Context, string, ...string) ([]byte, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight > 1 {
+			overlap = true
+		}
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return nil, nil
+	}
+	cfg := client.NotifyServiceConfig{
+		ExePath:   "/usr/local/bin/" + brand.Name,
+		HomeDir:   root,
+		ConfigDir: filepath.Join(root, ".config"),
+		StateDir:  filepath.Join(root, ".state"),
+		GOOS:      "linux",
+		Run:       run,
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, errs[0] = client.InstallNotifyService(t.Context(), cfg)
+	}()
+	go func() {
+		defer wg.Done()
+		_, errs[1] = client.UninstallNotifyService(t.Context(), cfg)
+	}()
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d failed: %v", i, err)
+		}
+	}
+	if overlap {
+		t.Fatal("concurrent InstallNotifyService and UninstallNotifyService overlapped across service manager calls")
 	}
 }
