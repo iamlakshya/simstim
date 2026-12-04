@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -283,5 +284,41 @@ func TestListSessionIDsUnusedIDCapAndBoundedUnitReads(t *testing.T) {
 	used := helpersInUse()
 	if used["v9.9.9"] {
 		t.Fatal("helpersInUse read past maxSystemdUnitBytes cap")
+	}
+}
+
+func TestManifestPreservesPlacementFieldsInInfo(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	id := NewID()
+	now := time.Now().UTC()
+	m := &Manifest{
+		Schema:      1,
+		ID:          id,
+		Name:        "auto-demo",
+		CreatedAt:   now,
+		HostVersion: version.Version,
+		Agent:       AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:         home,
+		Run:         Runtime{Socket: paths.Socket(id), BootID: BootID()},
+		Status:      Status{State: StateIdle, Since: now},
+		PlacedBy:    "auto",
+		PlaceReason: "awake, image cached, most room",
+	}
+	if err := m.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := LoadManifest(id)
+	if err != nil {
+		t.Fatalf("LoadManifest: %v", err)
+	}
+	if loaded.PlacedBy != "auto" || loaded.PlaceReason != "awake, image cached, most room" {
+		t.Fatalf("loaded placement = (%q, %q)", loaded.PlacedBy, loaded.PlaceReason)
+	}
+	info := infoFrom(loaded, false)
+	if info.PlacedBy != "auto" || info.PlaceReason != "awake, image cached, most room" {
+		t.Fatalf("infoFrom placement = (%q, %q)", info.PlacedBy, info.PlaceReason)
 	}
 }

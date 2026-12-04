@@ -195,3 +195,37 @@ func TestResourceStatsRecordReadStalenessAndInfoFrom(t *testing.T) {
 	}
 	RemoveResourceStats(id)
 }
+
+func TestResolveSessionLimitsNoShrinkForSandboxesKeeps0024ForUnwalled(t *testing.T) {
+	fakeProc := t.TempDir()
+	// 4 GiB host -> DefaultMemoryMax() = 2.9 GiB (< 4 GiB and < 8 GiB).
+	if err := os.WriteFile(filepath.Join(fakeProc, "meminfo"), []byte("MemTotal:        4194304 kB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origProc := procRoot
+	procRoot = fakeProc
+	t.Cleanup(func() { procRoot = origProc })
+
+	hostDefault := DefaultMemoryMax()
+	if hostDefault <= 0 || hostDefault >= 4<<30 {
+		t.Fatalf("DefaultMemoryMax = %d, want between 0 and 4GiB", hostDefault)
+	}
+
+	// Unwalled session keeps decision 0024: oversized cap is lowered to host limit.
+	unwalled := resolveSessionLimits(8<<30, 0, 0, "claude", false)
+	if unwalled.MemoryMax != hostDefault {
+		t.Errorf("unwalled 8GiB MemoryMax = %d, want lowered to %d", unwalled.MemoryMax, hostDefault)
+	}
+
+	// Walled sandbox keeps decision 0042: explicit size is never lowered.
+	walledExplicit := resolveSessionLimits(8<<30, 0, 0, "claude", true)
+	if walledExplicit.MemoryMax != 8<<30 {
+		t.Errorf("walled 8GiB MemoryMax = %d, want 8GiB (unshrunk)", walledExplicit.MemoryMax)
+	}
+
+	// Walled sandbox with omitted size keeps agent default (4 GiB), never lowered.
+	walledDefault := resolveSessionLimits(0, 0, 0, "claude", true)
+	if walledDefault.MemoryMax != 4<<30 {
+		t.Errorf("walled default MemoryMax = %d, want 4GiB (unshrunk)", walledDefault.MemoryMax)
+	}
+}

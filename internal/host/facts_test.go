@@ -1,11 +1,7 @@
 package host
 
 import (
-	"bufio"
-	"context"
-	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -84,145 +80,47 @@ func TestFactsSnapshotAndDrainAndBattery(t *testing.T) {
 	}
 }
 
-func TestManifestPreservesPlacementFieldsInInfo(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-
-	id := NewID()
-	now := time.Now().UTC()
-	m := &Manifest{
-		Schema:      1,
-		ID:          id,
-		Name:        "auto-demo",
-		CreatedAt:   now,
-		HostVersion: version.Version,
-		Agent:       AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
-		Cwd:         home,
-		Run:         Runtime{Socket: paths.Socket(id), BootID: BootID()},
-		Status:      Status{State: StateIdle, Since: now},
-		PlacedBy:    "auto",
-		PlaceReason: "awake, image cached, most room",
-	}
-	if err := m.Save(); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	loaded, err := LoadManifest(id)
-	if err != nil {
-		t.Fatalf("LoadManifest: %v", err)
-	}
-	if loaded.PlacedBy != "auto" || loaded.PlaceReason != "awake, image cached, most room" {
-		t.Fatalf("loaded placement = (%q, %q)", loaded.PlacedBy, loaded.PlaceReason)
-	}
-	info := infoFrom(loaded, false)
-	if info.PlacedBy != "auto" || info.PlaceReason != "awake, image cached, most room" {
-		t.Fatalf("infoFrom placement = (%q, %q)", info.PlacedBy, info.PlaceReason)
-	}
-}
-
-func TestBridgeHostFactsOp(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
-	_ = wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
-		{Driver: "gvisor", Level: wall.GVisor, OK: true},
+func TestFactsCPUPressureFallsBackToLoadAvg(t *testing.T) {
+	setupAdmitTestEnv(t, 4<<30, []wall.Probe{
+		{Driver: "process", Level: wall.Process, OK: true},
 	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	var got proto.Response
-	pr, pw, err := os.Pipe()
-	if err != nil {
+	fakeProc := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeProc, "meminfo"), []byte("MemTotal:        8388608 kB\nMemAvailable:    6291456 kB\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	defer pr.Close()
-	br := &bridge{w: proto.NewWriter(pw)}
-
-	done := make(chan error, 1)
-	go func() {
-		f, rerr := proto.Read(bufio.NewReader(pr))
-		if rerr != nil {
-			done <- rerr
-			return
-		}
-		done <- json.Unmarshal(f.Payload, &got)
-	}()
-
-	if !br.handleSandbox(ctx, proto.Request{ID: 7, Op: api.OpHostFacts}) {
-		t.Fatal("handleSandbox did not handle host.facts")
-	}
-	_ = pw.Close()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("read reply: %v", err)
-		}
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for host.facts reply")
-	}
-	if !got.OK {
-		t.Fatalf("host.facts failed: %+v", got.Error)
-	}
-	var facts api.HostFacts
-	if err := json.Unmarshal(got.Result, &facts); err != nil {
-		t.Fatalf("unmarshal HostFacts: %v", err)
-	}
-	if facts.Level != api.LevelGVisor || facts.Arch != runtime.GOARCH {
-		t.Errorf("facts = %+v, want level=gvisor arch=%s", facts, runtime.GOARCH)
-	}
-}
-
-func listenFakeSessionSocket(t *testing.T, id string) {
-	t.Helper()
-	sock := paths.Socket(id)
-	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(fakeProc, "loadavg"), []byte("1.75 0.90 0.45 1/123 456\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatalf("listen %s: %v", sock, err)
+	origProc := procRoot
+	procRoot = fakeProc
+	t.Cleanup(func() { procRoot = origProc })
+
+	f := Facts()
+	if f.PressureCPU != 1.75 {
+		t.Fatalf("PressureCPU without PSI = %v, want 1.75 from /proc/loadavg", f.PressureCPU)
 	}
-	t.Cleanup(func() {
-		_ = ln.Close()
-		_ = os.Remove(sock)
-	})
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
+	if f.BootID != BootID() {
+		t.Fatalf("BootID = %q, want %q", f.BootID, BootID())
+	}
+
+	// Once /proc/pressure/cpu exists, PSI some avg10 takes precedence.
+	if err := os.MkdirAll(filepath.Join(fakeProc, "pressure"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeProc, "pressure", "cpu"), []byte("some avg10=12.50 avg60=3.00 avg300=1.00 total=999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f = Facts()
+	if f.PressureCPU != 12.50 {
+		t.Fatalf("PressureCPU with PSI = %v, want 12.50", f.PressureCPU)
+	}
 }
 
 func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
-	home := t.TempDir()
-	rtDir, err := os.MkdirTemp("", "ss-facts-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", rtDir)
-
-	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
-		{Driver: "cloud-hypervisor", Level: wall.MicroVM, OK: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	const hostLimit int64 = 4 << 30
-	origLimit := admitMemoryLimit
-	admitMemoryLimit = func() int64 { return hostLimit }
-	t.Cleanup(func() { admitMemoryLimit = origLimit })
+	setupAdmitTestEnv(t, hostLimit, []wall.Probe{
+		{Driver: "cloud-hypervisor", Level: wall.MicroVM, OK: true},
+	})
 
 	unitFor := func(id string) string { return brand.Name + "-s-" + id + ".service" }
 	liveUnits := map[string]bool{
@@ -237,31 +135,18 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	now := time.Now().UTC()
 	boot := BootID()
-	saveM := func(m *Manifest) {
-		t.Helper()
-		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
-			t.Fatal(err)
-		}
-		b, err := json.MarshalIndent(m, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(paths.Manifest(m.ID), append(b, '\n'), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	// Exited-but-open walled sessions (socket alive, or systemd unit still
 	// open for resume) must NOT reserve room or increment Sandboxes.
 	listenFakeSessionSocket(t, "exitsock")
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "exitsock", Name: "exited-sock", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateExited, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "exitunit", Name: "exited-unit", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot, Unit: unitFor("exitunit")},
@@ -270,21 +155,21 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	})
 
 	// Errored, stopped, and lost walled sessions must NOT reserve room.
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "errunit2", Name: "errored-unit", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot, Unit: unitFor("errunit2")},
 		Status: Status{State: StateErrored, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "stopped2", Name: "stopped", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
 		Status: Status{State: StateStopped, Since: now},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
 	})
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "lostone2", Name: "lost", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
@@ -294,7 +179,7 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	// Running walled session (live socket, no systemd unit): counts (+1 GiB).
 	listenFakeSessionSocket(t, "runsock2")
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "runsock2", Name: "running-sock", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Run:    Runtime{BootID: boot},
@@ -303,7 +188,7 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	})
 
 	// Running walled session (live systemd unit): counts (+512 MiB).
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "rununit2", Name: "running-unit", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 512 << 20},
 		Run:    Runtime{BootID: boot, Unit: unitFor("rununit2")},
@@ -312,7 +197,7 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 	})
 
 	// Recently-starting walled session (no unit/socket yet): counts (+512 MiB).
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "startnew", Name: "starting-new", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 512 << 20, Declared: 512 << 20},
 		Run:    Runtime{BootID: boot},
@@ -322,7 +207,7 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	// Stale starting session (> 2m ago, no unit/socket): must NOT count.
 	stale := now.Add(-5 * time.Minute)
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "startold", Name: "starting-stale", CreatedAt: stale, UpdatedAt: stale,
 		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
 		Run:    Runtime{BootID: boot},
@@ -332,7 +217,7 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	// Child session sharing a sandbox (SandboxOf) must NOT count.
 	listenFakeSessionSocket(t, "childsb2")
-	saveM(&Manifest{
+	saveAdmitRawManifest(t, &Manifest{
 		Schema: 1, ID: "childsb2", Name: "child", SandboxOf: "runsock2", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot},
@@ -342,7 +227,7 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 
 	// Old-boot session must NOT count.
 	if boot != "" {
-		saveM(&Manifest{
+		saveAdmitRawManifest(t, &Manifest{
 			Schema: 1, ID: "oldboot2", Name: "old-boot", CreatedAt: now, UpdatedAt: now,
 			Limits: Limits{MemoryMax: 2 << 30},
 			Run:    Runtime{BootID: "different-boot-id", Unit: unitFor("oldboot2")},
@@ -393,29 +278,12 @@ func TestFactsAndAdmissionShareRoomAndSandboxCount(t *testing.T) {
 }
 
 func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
-	home := t.TempDir()
-	rtDir, err := os.MkdirTemp("", "ss-exited-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", rtDir)
-
-	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
-		{Driver: "cloud-hypervisor", Level: wall.MicroVM, OK: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	// Reproduces host-a: 2.8 GiB session cap with one exited-but-open walled
 	// session holding a 2.8 GiB cap and a live unit/socket kept for resume.
 	const cap28GiB int64 = 2979004416
-	origLimit := admitMemoryLimit
-	admitMemoryLimit = func() int64 { return cap28GiB }
-	t.Cleanup(func() { admitMemoryLimit = origLimit })
+	setupAdmitTestEnv(t, cap28GiB, []wall.Probe{
+		{Driver: "cloud-hypervisor", Level: wall.MicroVM, OK: true},
+	})
 
 	keptUnit := brand.Name + "-s-kept2222.service"
 	origUnitExists := unitCgroupExists
@@ -424,19 +292,13 @@ func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
 
 	now := time.Now().UTC()
 	listenFakeSessionSocket(t, "kept2222")
-	m := &Manifest{
+	saveAdmitTestManifest(t, &Manifest{
 		Schema: 1, ID: "kept2222", Name: "repo-ok", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: cap28GiB},
 		Run:    Runtime{BootID: BootID(), Unit: keptUnit},
 		Status: Status{State: StateExited, Since: now, Source: "guest", Claimed: true},
 		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
-	}
-	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Save(); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	f := Facts()
 	if f.MemReserved != 0 || f.Room != cap28GiB || f.Sandboxes != 0 {
@@ -456,27 +318,10 @@ func TestFactsWithOnlyExitedOpenWalledSessionHasFullRoom(t *testing.T) {
 }
 
 func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
-	home := t.TempDir()
-	rtDir, err := os.MkdirTemp("", "ss-oscerr-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(rtDir) })
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", rtDir)
-
-	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
-		{Driver: "process", Level: wall.Process, OK: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	const hostLimit int64 = 4 << 30
-	origLimit := admitMemoryLimit
-	admitMemoryLimit = func() int64 { return hostLimit }
-	t.Cleanup(func() { admitMemoryLimit = origLimit })
+	setupAdmitTestEnv(t, hostLimit, []wall.Probe{
+		{Driver: "process", Level: wall.Process, OK: true},
+	})
 
 	unit133 := brand.Name + "-s-oscu2222.service"
 	unitDead := brand.Name + "-s-deaderr2.service"
@@ -486,18 +331,9 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 
 	now := time.Now().UTC()
 	boot := BootID()
-	saveM := func(m *Manifest) {
-		t.Helper()
-		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
-			t.Fatal(err)
-		}
-		if err := m.Save(); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	// Live sandbox with OSC 133 error on a systemd unit: counts (+1 GiB).
-	saveM(&Manifest{
+	saveAdmitTestManifest(t, &Manifest{
 		Schema: 1, ID: "oscu2222", Name: "shell-err", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Run:    Runtime{BootID: boot, Unit: unit133},
@@ -507,7 +343,7 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 
 	// Live sandbox with OSC 7501 error on a non-systemd live socket: counts (+1 GiB).
 	listenFakeSessionSocket(t, "oscs2222")
-	saveM(&Manifest{
+	saveAdmitTestManifest(t, &Manifest{
 		Schema: 1, ID: "oscs2222", Name: "prog-err", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 1 << 30},
 		Run:    Runtime{BootID: boot},
@@ -516,7 +352,7 @@ func TestFactsAndAdmissionCountLiveStatusSequenceErroredSandbox(t *testing.T) {
 	})
 
 	// Actually ended sandbox (process exit error): must NOT reserve room.
-	saveM(&Manifest{
+	saveAdmitTestManifest(t, &Manifest{
 		Schema: 1, ID: "deaderr2", Name: "ended-err", CreatedAt: now, UpdatedAt: now,
 		Limits: Limits{MemoryMax: 2 << 30},
 		Run:    Runtime{BootID: boot, Unit: unitDead},
