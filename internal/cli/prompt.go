@@ -421,3 +421,34 @@ func isCancel(err error) bool {
 	var c *cancelError
 	return errors.As(err, &c) || errors.Is(err, errInterrupted)
 }
+
+// terminalRestoreError reports that raw mode could not be undone after reading
+// a line, giving the user a concrete command to reset their terminal.
+func terminalRestoreError(err error) error {
+	return &client.UserError{
+		Msg:  "could not restore the terminal from raw mode: " + err.Error(),
+		Hint: "Run `stty sane` or `reset`, or open a new terminal.",
+		Code: "terminal_restore_failed",
+	}
+}
+
+// joinTerminalRestoreError preserves a non-cancellation read error while also
+// surfacing a concurrent raw-mode restoration failure and reset guidance.
+func joinTerminalRestoreError(readErr, restoreErr error) error {
+	const resetHint = "Run `stty sane` or `reset`, or open a new terminal."
+	var ue *client.UserError
+	if errors.As(readErr, &ue) {
+		return errors.Join(&client.UserError{
+			Msg:  ue.Msg + "; could not restore the terminal from raw mode: " + restoreErr.Error(),
+			Hint: resetHint,
+			Code: ue.Code,
+			Kind: ue.Kind,
+			Data: ue.Data,
+		}, readErr, restoreErr)
+	}
+	return errors.Join(&client.UserError{
+		Msg:  readErr.Error() + "; could not restore the terminal from raw mode: " + restoreErr.Error(),
+		Hint: resetHint,
+		Code: "terminal_restore_failed",
+	}, readErr, restoreErr)
+}

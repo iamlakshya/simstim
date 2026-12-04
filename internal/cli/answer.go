@@ -218,16 +218,6 @@ func terminalReadError(err error) error {
 	}
 }
 
-// terminalRestoreError reports that raw mode could not be undone after reading
-// a line, giving the user a concrete command to reset their terminal.
-func terminalRestoreError(err error) error {
-	return &client.UserError{
-		Msg:  "could not restore the terminal from raw mode: " + err.Error(),
-		Hint: "Run `stty sane` or `reset`, or open a new terminal.",
-		Code: "terminal_restore_failed",
-	}
-}
-
 // readTerminalLine puts the terminal in raw mode, writes q on echo, and
 // reads one line, through the terminal's one key reader, and echoes it on
 // echo. It returns the line with a newline. Backspace, ctrl+w and ctrl+u
@@ -287,6 +277,9 @@ func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string,
 		return "", errPromptSignal
 	}
 	if err != nil {
+		if rerr != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			return "", joinTerminalRestoreError(err, rerr)
+		}
 		return "", err
 	}
 	if rerr != nil {
