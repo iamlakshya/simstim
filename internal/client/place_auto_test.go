@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 const gib = int64(1 << 30)
@@ -291,6 +292,63 @@ func TestFilterPerHostNeedAndMissingImageDisk(t *testing.T) {
 	okPinned, rejPinned := Filter([]Candidate{smallAuto}, autoReq.Need, autoReq, nil)
 	if len(okPinned) != 0 || len(rejPinned) != 1 || rejPinned[0].Need.Memory != 16*gib {
 		t.Fatalf("pinned memory filter = (ok=%+v rej=%+v), want rejected at 16 GiB", okPinned, rejPinned)
+	}
+
+	// Unset/auto size on a 4 GB host (MemForSessions < 4 GiB) caps each candidate's
+	// need at its session ceiling for that wall without shrinking to remaining room
+	// or shrinking explicit --memory sizes.
+	const smallCeiling int64 = 2841 << 20
+	unsetReq, err := BuildPlaceRequest(PlaceRequestOptions{
+		Settings: DefaultSettings(),
+		WallFlag: api.LevelGVisor,
+		Agent:    "shell",
+	})
+	if err != nil {
+		t.Fatalf("BuildPlaceRequest(unset): %v", err)
+	}
+	unsetReq.Now = now
+	smallCands := []Candidate{
+		{
+			Host:  Host{Name: "small-gv-empty"},
+			Wake:  WakeClassAwake,
+			Facts: &api.HostFacts{Arch: "amd64", Level: "gvisor", MemForSessions: smallCeiling, Room: smallCeiling, DiskFree: 40 * gib},
+		},
+		{
+			Host:  Host{Name: "small-vm-empty"},
+			Wake:  WakeClassAwake,
+			Facts: &api.HostFacts{Arch: "amd64", Level: "microvm", MemForSessions: smallCeiling, Room: smallCeiling, DiskFree: 40 * gib},
+		},
+		{
+			Host:  Host{Name: "small-gv-busy"},
+			Wake:  WakeClassAwake,
+			Facts: &api.HostFacts{Arch: "amd64", Level: "gvisor", MemForSessions: smallCeiling, Room: 1 * gib, DiskFree: 40 * gib},
+		},
+	}
+	okSmall, rejSmall := Filter(smallCands, unsetReq.Need, unsetReq, nil)
+	if len(okSmall) != 2 || len(rejSmall) != 1 || rejSmall[0].Host.Name != "small-gv-busy" {
+		t.Fatalf("small host unset filter = (ok=%+v rej=%+v), want 2 empty pass and busy rejected", okSmall, rejSmall)
+	}
+	if okSmall[0].Need.Memory != smallCeiling {
+		t.Errorf("small-gv-empty Need.Memory = %d, want %d", okSmall[0].Need.Memory, smallCeiling)
+	}
+	if wantVM := sandbox.MaxGuestMemoryForRoom(smallCeiling, true); okSmall[1].Need.Memory != wantVM {
+		t.Errorf("small-vm-empty Need.Memory = %d, want %d", okSmall[1].Need.Memory, wantVM)
+	}
+
+	explicitReq, err := BuildPlaceRequest(PlaceRequestOptions{
+		Settings:  DefaultSettings(),
+		WallFlag:  api.LevelGVisor,
+		Agent:     "shell",
+		Memory:    4 * gib,
+		HasMemory: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildPlaceRequest(explicit 4G): %v", err)
+	}
+	explicitReq.Now = now
+	okExp, rejExp := Filter(smallCands[:2], explicitReq.Need, explicitReq, nil)
+	if len(okExp) != 0 || len(rejExp) != 2 {
+		t.Fatalf("explicit 4G on small hosts = (ok=%+v rej=%+v), want both rejected", okExp, rejExp)
 	}
 }
 

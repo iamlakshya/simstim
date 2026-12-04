@@ -78,6 +78,30 @@ func TestMaxGuestMemoryAndFormatMemoryFitNeverExceedsRoom(t *testing.T) {
 	if got := FormatMemoryFit(MaxGuestMemoryForRoom(1*gib, true)); got != "892M" {
 		t.Errorf("FormatMemoryFit(1 GiB microvm room) = %q, want 892M", got)
 	}
+
+	// DefaultWalledMemory caps unset/auto defaults at the host's session ceiling
+	// for the wall (including microvm reserve) without shrinking below MinMemoryMax
+	// or when the host ceiling already fits the agent default.
+	const hostACap int64 = 2979004416 // ~2.774 GiB on a 3.8 GiB host
+	if got := DefaultWalledMemory(4*gib, hostACap, false); got != (hostACap/mib)*mib {
+		t.Errorf("DefaultWalledMemory(4GiB, hostA, process) = %d, want %d", got, (hostACap/mib)*mib)
+	}
+	wantMicroVM := MaxGuestMemoryForRoom(hostACap, true)
+	if got := DefaultWalledMemory(4*gib, hostACap, true); got != wantMicroVM || MicroVMUnitMemoryMax(got) > hostACap {
+		t.Errorf("DefaultWalledMemory(4GiB, hostA, microvm) = %d (unit=%d), want %d <= %d", got, MicroVMUnitMemoryMax(got), wantMicroVM, hostACap)
+	}
+	if got := DefaultWalledMemory(4*gib, 4*gib, true); got != MaxGuestMemoryForRoom(4*gib, true) || MicroVMUnitMemoryMax(got) > 4*gib {
+		t.Errorf("DefaultWalledMemory(4GiB, 4GiB, microvm) = %d (unit=%d), want fit <= 4GiB", got, MicroVMUnitMemoryMax(got))
+	}
+	if got := DefaultWalledMemory(4*gib, 6*gib, true); got != 4*gib {
+		t.Errorf("DefaultWalledMemory(4GiB, 6GiB, microvm) = %d, want 4GiB unchanged", got)
+	}
+	if got := DefaultWalledMemory(4*gib, 100*mib, false); got != 4*gib {
+		t.Errorf("DefaultWalledMemory(4GiB, 100MiB, process) = %d, want 4GiB unchanged for admission refusal", got)
+	}
+	if got := DefaultWalledMemory(4*gib, 0, false); got != 4*gib {
+		t.Errorf("DefaultWalledMemory(4GiB, 0, process) = %d, want 4GiB unchanged", got)
+	}
 }
 
 func TestNoRoomHint(t *testing.T) {

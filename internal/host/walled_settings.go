@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
 type walledSettings struct {
@@ -347,7 +348,7 @@ func buildWalledManifest(s walledManifestSpec) *Manifest {
 		Cwd:          s.guestCwd,
 		Env:          s.env,
 		Term:         TermInfo{Term: s.term, Cols: s.args.Cols, Rows: s.args.Rows},
-		Limits:       resolveSessionLimits(s.args.MemoryMax, s.args.CPUs, s.args.DiskMax, s.kind, true),
+		Limits:       resolveSessionLimitsForWall(s.args.MemoryMax, s.args.CPUs, s.args.DiskMax, s.kind, true, isMicroVMDriver(s.driver), s.driver == nitro.DriverName),
 		Run:          Runtime{Socket: paths.Socket(s.id), BootID: BootID()},
 		Status:       Status{State: StateStarting, Since: now},
 		Restart:      Restart{Policy: "resume", MaxAttempts: 3},

@@ -100,9 +100,14 @@ func safeHintHost(raw string) string {
 	return api.ShellQuote(s)
 }
 
+// isMicroVMDriver reports whether driver is a microvm driver (nitro, chv or firecracker).
+func isMicroVMDriver(driver string) bool {
+	return driver == nitro.DriverName || driver == chv.DriverName || driver == firecracker.DriverName
+}
+
 // isMicroVM reports whether m uses a microvm driver (nitro, chv or firecracker).
 func isMicroVM(m *Manifest) bool {
-	return m != nil && m.Wall != nil && (m.Wall.Driver == nitro.DriverName || m.Wall.Driver == chv.DriverName || m.Wall.Driver == firecracker.DriverName)
+	return m != nil && m.Wall != nil && isMicroVMDriver(m.Wall.Driver)
 }
 
 // waitStartTimeout returns how long New or startAgain waits for the agent to

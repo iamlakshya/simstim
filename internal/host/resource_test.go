@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 func writeCgroupResourceFiles(t *testing.T, dir string, memBytes, cpuUsec int64) {
@@ -222,10 +223,29 @@ func TestResolveSessionLimitsNoShrinkForSandboxesKeeps0024ForUnwalled(t *testing
 	if walledExplicit.MemoryMax != 8<<30 {
 		t.Errorf("walled 8GiB MemoryMax = %d, want 8GiB (unshrunk)", walledExplicit.MemoryMax)
 	}
+	walledExplicit4G := resolveSessionLimits(4<<30, 0, 0, "shell", true)
+	if walledExplicit4G.MemoryMax != 4<<30 {
+		t.Errorf("walled explicit 4GiB MemoryMax = %d, want 4GiB (unshrunk)", walledExplicit4G.MemoryMax)
+	}
 
-	// Walled sandbox with omitted size keeps agent default (4 GiB), never lowered.
+	// Walled sandbox with omitted/auto size caps the agent default (4 GiB) at the
+	// host's session ceiling for that wall so a default session fits an empty 4 GiB host.
 	walledDefault := resolveSessionLimits(0, 0, 0, "claude", true)
-	if walledDefault.MemoryMax != 4<<30 {
-		t.Errorf("walled default MemoryMax = %d, want 4GiB (unshrunk)", walledDefault.MemoryMax)
+	if walledDefault.MemoryMax != hostDefault || walledDefault.MemoryAsked != 0 {
+		t.Errorf("walled default MemoryMax = %d (asked=%d), want hostDefault %d (asked=0)", walledDefault.MemoryMax, walledDefault.MemoryAsked, hostDefault)
+	}
+	microVMDefault := resolveSessionLimitsForWall(0, 0, 0, "shell", true, true, false)
+	wantMicroVM := sandbox.MaxGuestMemoryForRoom(hostDefault, true)
+	if microVMDefault.MemoryMax != wantMicroVM || sandbox.MicroVMUnitMemoryMax(microVMDefault.MemoryMax) > hostDefault {
+		t.Errorf("microvm default MemoryMax = %d (unit=%d), want %d <= %d", microVMDefault.MemoryMax, sandbox.MicroVMUnitMemoryMax(microVMDefault.MemoryMax), wantMicroVM, hostDefault)
+	}
+
+	// On a host whose ceiling exceeds 4 GiB, the agent default stays 4 GiB.
+	if err := os.WriteFile(filepath.Join(fakeProc, "meminfo"), []byte("MemTotal:       16777216 kB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bigDefault := resolveSessionLimitsForWall(0, 0, 0, "shell", true, true, false)
+	if bigDefault.MemoryMax != 4<<30 {
+		t.Errorf("16GiB host microvm default MemoryMax = %d, want 4GiB", bigDefault.MemoryMax)
 	}
 }

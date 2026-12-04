@@ -104,7 +104,7 @@ func applyForkLimits(child, parent *Manifest, memMax int64, cpus int) {
 		child.Limits.MemoryMax = memMax
 	case memMax < 0:
 		child.Limits.MemoryAsked = 0
-		child.Limits.MemoryMax = resolveSessionLimits(0, 0, parent.Limits.DiskMax, parent.Agent.Kind, true).MemoryMax
+		child.Limits.MemoryMax = resolveSessionLimitsForWall(0, 0, parent.Limits.DiskMax, parent.Agent.Kind, true, isMicroVM(parent), isNitro(parent)).MemoryMax
 	}
 	switch {
 	case cpus > 0:
@@ -112,7 +112,7 @@ func applyForkLimits(child, parent *Manifest, memMax int64, cpus int) {
 		child.Limits.CPUs = cpus
 	case cpus < 0:
 		child.Limits.CPUsAsked = 0
-		child.Limits.CPUs = resolveSessionLimits(0, 0, parent.Limits.DiskMax, parent.Agent.Kind, true).CPUs
+		child.Limits.CPUs = resolveSessionLimitsForWall(0, 0, parent.Limits.DiskMax, parent.Agent.Kind, true, isMicroVM(parent), isNitro(parent)).CPUs
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func checkNewSessionArgs(a NewArgs) error {
@@ -81,6 +83,10 @@ func validEnvKey(k string) bool {
 }
 
 func resolveSessionLimits(askedMem int64, askedCPUs int, diskMax int64, kind string, walled bool) Limits {
+	return resolveSessionLimitsForWall(askedMem, askedCPUs, diskMax, kind, walled, false, false)
+}
+
+func resolveSessionLimitsForWall(askedMem int64, askedCPUs int, diskMax int64, kind string, walled, microVM, nitroDriver bool) Limits {
 	if askedMem < 0 {
 		askedMem = 0
 	}
@@ -88,13 +94,15 @@ func resolveSessionLimits(askedMem int64, askedCPUs int, diskMax int64, kind str
 		askedCPUs = 0
 	}
 	if walled {
-		// Sandboxes keep their requested or agent-default size and are never
-		// shrunk to the host's limit; admission refuses what does not fit
-		// (decision 0042, isolation spec 14.10.3).
+		// Sandboxes keep any explicit requested size (never lowered; admission
+		// refuses what does not fit, decision 0042). When no size is requested
+		// (unset or "auto"), the agent default is capped at the host's session
+		// ceiling for this wall so a default session fits on an empty small host
+		// without shrinking to remaining free room when other sessions run.
 		defCPUs, defMem := agents.DefaultSize(kind)
 		mem := askedMem
 		if mem == 0 {
-			mem = defMem
+			mem = walledDefaultMemory(defMem, microVM, nitroDriver)
 		}
 		cpus := askedCPUs
 		if cpus == 0 {
@@ -117,4 +125,20 @@ func resolveSessionLimits(askedMem int64, askedCPUs int, diskMax int64, kind str
 		CPUsAsked:   askedCPUs,
 		DiskMax:     max(diskMax, 0),
 	}
+}
+
+func walledDefaultMemory(agentDefault int64, microVM, nitroDriver bool) int64 {
+	limit := admitMemoryLimit()
+	mem := sandbox.DefaultWalledMemory(agentDefault, limit, microVM)
+	if !nitroDriver || limit <= 0 || mem >= agentDefault {
+		return mem
+	}
+	step := int64(wallpins.NitroMemoryStepMiB) << 20
+	if step > 0 {
+		mem = (mem / step) * step
+	}
+	if mem < int64(wallpins.NitroMinMemoryMiB)<<20 {
+		return agentDefault
+	}
+	return mem
 }

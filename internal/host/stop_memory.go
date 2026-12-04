@@ -327,7 +327,7 @@ func checkResumeMemorySnapshotSize(m *Manifest, a api.ResumeArgs) error {
 	case a.CPUs < 0:
 		cpusAsked = 0
 	}
-	resolved := resolveSessionLimits(memAsked, cpusAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m))
+	resolved := resolveSessionLimitsForWall(memAsked, cpusAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m), isMicroVM(m), isNitro(m))
 	memChanged := a.MemoryMax != 0 && meta.MemoryBytes > 0 && resolved.MemoryMax != meta.MemoryBytes
 	cpuChanged := a.CPUs != 0 && meta.CPUs > 0 && resolved.CPUs != meta.CPUs
 	if !memChanged && !cpuChanged {

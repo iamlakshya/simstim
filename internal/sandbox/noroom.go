@@ -104,6 +104,25 @@ func MaxGuestMemoryForRoom(room int64, microVM bool) int64 {
 	return lo * noroomMiB
 }
 
+// DefaultWalledMemory returns the effective default guest memory cap for a
+// walled sandbox when neither flags nor config specify an explicit size
+// (decision 0042). It caps agentDefault at the host's session ceiling for the
+// chosen wall (accounting for microvm VMM overhead when microVM is true) so a
+// default session fits on an empty small host without shrinking explicit
+// requests or shrinking to remaining free room. When hostSessionLimit <= 0 or
+// cannot fit even api.MinMemoryMax, agentDefault is returned unchanged so host
+// admission refuses consistently.
+func DefaultWalledMemory(agentDefault, hostSessionLimit int64, microVM bool) int64 {
+	if agentDefault <= 0 || hostSessionLimit <= 0 {
+		return agentDefault
+	}
+	ceiling := MaxGuestMemoryForRoom(hostSessionLimit, microVM)
+	if ceiling > 0 && ceiling < agentDefault {
+		return ceiling
+	}
+	return agentDefault
+}
+
 // FormatMemoryFit formats guestBytes into a --memory flag value that parses
 // via api.ParseMemoryMax to at most guestBytes (never rounding up), or "" when
 // guestBytes is below api.MinMemoryMax.

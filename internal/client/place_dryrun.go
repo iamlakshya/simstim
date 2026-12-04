@@ -38,7 +38,7 @@ func BuildPlaceRequest(opts PlaceRequestOptions) (PlaceRequest, error) {
 	if err != nil {
 		return PlaceRequest{}, err
 	}
-	mem, cpus, disk, err := EffectivePlaceNeed(opts.Settings, opts.Agent, opts.Memory, opts.HasMemory, opts.CPUs, opts.HasCPUs)
+	mem, memAuto, cpus, disk, err := effectivePlaceNeedWithAuto(opts.Settings, opts.Agent, opts.Memory, opts.HasMemory, opts.CPUs, opts.HasCPUs)
 	if err != nil {
 		return PlaceRequest{}, err
 	}
@@ -63,6 +63,7 @@ func BuildPlaceRequest(opts PlaceRequestOptions) (PlaceRequest, error) {
 		Settings:     opts.Settings,
 		Agent:        opts.Agent,
 		MemoryPinned: opts.HasMemory,
+		MemoryAuto:   memAuto,
 		CPUsPinned:   opts.HasCPUs,
 		ImagePinned:  imgPinned,
 		Need: api.Need{

@@ -291,7 +291,7 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 
 	origLimit := admitMemoryLimit
 	admitMemoryLimit = func() int64 { return 3 << 30 } // 3 GiB room
-	defer func() { admitMemoryLimit = origLimit }()
+	t.Cleanup(func() { admitMemoryLimit = origLimit })
 
 	now := time.Now().UTC()
 	boot := BootID()
@@ -408,4 +408,63 @@ func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Code != "draining" {
 		t.Fatalf("admit while draining err = %v, want draining", err)
 	}
+
+	// Default on an empty 4 GB host (2.8 GiB ceiling < 4 GiB agent default):
+	// unset/auto fits the host ceiling, a second default on the full host is
+	// refused with no_room (no shrinking to remaining room), explicit 4 GiB is
+	// refused with no_room, and a default microVM accounts for VMM overhead.
+	t.Run("default_below_agent_size", func(t *testing.T) {
+		const smallHostCap int64 = 2841 << 20 // ~2.774 GiB on a 3.8 GiB host
+		setupAdmitTestEnv(t, smallHostCap, []wall.Probe{
+			{Driver: "process", Level: wall.Process, OK: true},
+			{Driver: chv.DriverName, Level: wall.MicroVM, OK: true},
+		})
+		explicit4G := &Manifest{
+			Schema: 1, ID: "smex2345", Name: "explicit-4g", CreatedAt: now,
+			Agent:  AgentInfo{Kind: "shell"},
+			Limits: resolveSessionLimits(4<<30, 0, 0, "shell", true),
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := admitSandbox(explicit4G); !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+			t.Fatalf("explicit 4 GiB on 2.8 GiB host = %v, want no_room", err)
+		}
+		firstDefault := &Manifest{
+			Schema: 1, ID: "smda2345", Name: "default-1", CreatedAt: now,
+			Agent:  AgentInfo{Kind: "shell"},
+			Limits: resolveSessionLimits(0, 0, 0, "shell", true),
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := admitSandbox(firstDefault); err != nil {
+			t.Fatalf("first default session on empty 2.8 GiB host: %v", err)
+		}
+		if firstDefault.Limits.Declared != smallHostCap {
+			t.Fatalf("firstDefault.Limits.Declared = %d, want %d", firstDefault.Limits.Declared, smallHostCap)
+		}
+		secondDefault := &Manifest{
+			Schema: 1, ID: "smdb2345", Name: "default-2", CreatedAt: now,
+			Agent:  AgentInfo{Kind: "shell"},
+			Limits: resolveSessionLimits(0, 0, 0, "shell", true),
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := admitSandbox(secondDefault); !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+			t.Fatalf("second default session on full 2.8 GiB host = %v, want no_room", err)
+		}
+
+		// Empty 2.8 GiB microVM host: default guest memory fits with VMM reserve.
+		setupAdmitTestEnv(t, smallHostCap, []wall.Probe{
+			{Driver: chv.DriverName, Level: wall.MicroVM, OK: true},
+		})
+		firstMicroVM := &Manifest{
+			Schema: 1, ID: "smvm2345", Name: "default-vm", CreatedAt: now,
+			Agent:  AgentInfo{Kind: "shell"},
+			Limits: resolveSessionLimitsForWall(0, 0, 0, "shell", true, true, false),
+			Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
+		}
+		if err := admitSandbox(firstMicroVM); err != nil {
+			t.Fatalf("first default microvm on empty 2.8 GiB host: %v", err)
+		}
+		if firstMicroVM.Limits.Declared > smallHostCap {
+			t.Fatalf("firstMicroVM.Limits.Declared = %d > ceiling %d", firstMicroVM.Limits.Declared, smallHostCap)
+		}
+	})
 }

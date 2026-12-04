@@ -86,7 +86,7 @@ func MemoryFallbackReason(m *Manifest) string {
 func resolveStartAgainLimits(m *Manifest) Limits {
 	keepMemLimits := isMicroVM(m) && m.Wall != nil && m.Wall.MemoryKept && HasMemorySnapshot(m.ID)
 	prev := m.Limits
-	limits := resolveSessionLimits(m.Limits.MemoryAsked, m.Limits.CPUsAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m))
+	limits := resolveSessionLimitsForWall(m.Limits.MemoryAsked, m.Limits.CPUsAsked, m.Limits.DiskMax, m.Agent.Kind, isWalled(m), isMicroVM(m), isNitro(m))
 	limits.MaxRunSeconds = prev.MaxRunSeconds
 	if keepMemLimits {
 		if prev.MemoryMax > 0 {

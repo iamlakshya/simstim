@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // MaxAutoPlaceAttempts caps how many candidate hosts `new auto` tries after
@@ -29,6 +30,7 @@ type PlaceRequest struct {
 	Agent         string
 	Need          api.Need
 	MemoryPinned  bool  // CLI flag explicitly set memory, overriding [host.sandbox]
+	MemoryAuto    bool  // memory was unset or "auto", so per-host session ceiling caps the default
 	CPUsPinned    bool  // CLI flag explicitly set CPUs, overriding [host.sandbox]
 	ImagePinned   bool  // CLI flag explicitly set image, overriding [host.sandbox]
 	ImageBytes    int64 // optional uncached image byte size for free-disk check
@@ -135,21 +137,25 @@ func BuildCandidates(pool []Host, fetched map[string]FactsResult) []Candidate {
 	return out
 }
 
-// effectiveCandidateNeed computes the per-host need from base and h's host
-// layer and wall floor (isolation spec 14.10.5 step 1, 8.2).
-func effectiveCandidateNeed(h Host, base api.Need, req PlaceRequest) (api.Need, error) {
+// effectiveCandidateNeed computes the per-host need from base and c's host
+// layer, wall floor and session ceiling (isolation spec 14.10.5 step 1, 8.2,
+// decision 0042).
+func effectiveCandidateNeed(c Candidate, base api.Need, req PlaceRequest) (api.Need, error) {
+	h := c.Host
 	out := base
+	memAuto := req.MemoryAuto
 	if h.Sandbox != nil {
 		sizes, err := ResolveSandboxSizes(req.Settings, h)
 		if err != nil {
 			return out, err
 		}
 		if !req.MemoryPinned && strings.TrimSpace(h.Sandbox.Memory) != "" {
-			mem, _, _, merr := effectivePlaceNeedFromSizes(req.Settings, sizes, req.Agent, 0, false, 0, false)
+			mem, hostAuto, _, _, merr := effectivePlaceNeedFromSizesWithAuto(req.Settings, sizes, req.Agent, 0, false, 0, false)
 			if merr != nil {
 				return out, merr
 			}
 			out.Memory = mem
+			memAuto = hostAuto
 		}
 		if !req.CPUsPinned && h.Sandbox.CPUs > 0 {
 			out.CPUs = sizes.CPUs
@@ -169,6 +175,13 @@ func effectiveCandidateNeed(h Host, base api.Need, req PlaceRequest) (api.Need, 
 		if levelOrder(floor) > levelOrder(baseMin) {
 			out.MinLevel = floor
 		}
+	}
+	if memAuto && out.Memory > 0 && c.Facts != nil && c.Facts.MemForSessions > 0 {
+		wallLevel := strings.ToLower(strings.TrimSpace(c.Facts.Level))
+		if levelOrder(out.MinLevel) > levelOrder(wallLevel) {
+			wallLevel = strings.ToLower(strings.TrimSpace(out.MinLevel))
+		}
+		out.Memory = sandbox.DefaultWalledMemory(out.Memory, c.Facts.MemForSessions, wallLevel == api.LevelMicroVM)
 	}
 	return out, nil
 }
@@ -192,7 +205,7 @@ func Filter(cands []Candidate, need api.Need, req PlaceRequest, recent []Placeme
 	wakeOff := strings.EqualFold(strings.TrimSpace(req.Settings.Placement.Wake), WakeNever) && !req.AllowWake
 
 	for _, c := range cands {
-		hostNeed, nerr := effectiveCandidateNeed(c.Host, need, req)
+		hostNeed, nerr := effectiveCandidateNeed(c, need, req)
 		c.Need = hostNeed
 		if nerr != nil {
 			c.Verdict = "skipped"

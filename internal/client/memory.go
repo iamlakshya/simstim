@@ -211,14 +211,19 @@ func settingsMemoryMaxAt(s Settings, cfgPath string) (int64, error) {
 // [sessions] memory_max and agent defaults. An explicit MemoryAuto (-1)
 // skips [sessions] memory_max just like NewSession does.
 func EffectivePlaceNeed(s Settings, agentKind string, memOverride int64, hasMemOverride bool, cpusOverride int, hasCPUsOverride bool) (mem int64, cpus int, disk int64, err error) {
-	sizes, err := ResolveSandboxSizes(s, Host{})
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	return effectivePlaceNeedFromSizes(s, sizes, agentKind, memOverride, hasMemOverride, cpusOverride, hasCPUsOverride)
+	mem, _, cpus, disk, err = effectivePlaceNeedWithAuto(s, agentKind, memOverride, hasMemOverride, cpusOverride, hasCPUsOverride)
+	return mem, cpus, disk, err
 }
 
-func effectivePlaceNeedFromSizes(s Settings, sizes SandboxSizes, agentKind string, memOverride int64, hasMemOverride bool, cpusOverride int, hasCPUsOverride bool) (mem int64, cpus int, disk int64, err error) {
+func effectivePlaceNeedWithAuto(s Settings, agentKind string, memOverride int64, hasMemOverride bool, cpusOverride int, hasCPUsOverride bool) (mem int64, memAuto bool, cpus int, disk int64, err error) {
+	sizes, err := ResolveSandboxSizes(s, Host{})
+	if err != nil {
+		return 0, false, 0, 0, err
+	}
+	return effectivePlaceNeedFromSizesWithAuto(s, sizes, agentKind, memOverride, hasMemOverride, cpusOverride, hasCPUsOverride)
+}
+
+func effectivePlaceNeedFromSizesWithAuto(s Settings, sizes SandboxSizes, agentKind string, memOverride int64, hasMemOverride bool, cpusOverride int, hasCPUsOverride bool) (mem int64, memAuto bool, cpus int, disk int64, err error) {
 	defCPUs, defMem := agents.DefaultSize(agentKind)
 	mem = sizes.Memory
 	if hasMemOverride {
@@ -229,15 +234,17 @@ func effectivePlaceNeedFromSizes(s Settings, sizes SandboxSizes, agentKind strin
 		// explicit size wins
 	case mem == MemoryAuto:
 		mem = defMem
+		memAuto = true
 	default:
 		sm, serr := SettingsMemoryMax(s)
 		if serr != nil {
-			return 0, 0, 0, serr
+			return 0, false, 0, 0, serr
 		}
 		if sm > 0 {
 			mem = sm
 		} else {
 			mem = defMem
+			memAuto = true
 		}
 	}
 	cpus = sizes.CPUs
@@ -247,7 +254,7 @@ func effectivePlaceNeedFromSizes(s Settings, sizes SandboxSizes, agentKind strin
 	if cpus <= 0 {
 		cpus = defCPUs
 	}
-	return mem, cpus, sizes.DiskMax, nil
+	return mem, memAuto, cpus, sizes.DiskMax, nil
 }
 
 // withMemoryMaxContext fills a's memory cap from config.toml under ctx's Store
