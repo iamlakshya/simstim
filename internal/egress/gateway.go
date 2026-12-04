@@ -41,17 +41,17 @@ type GatewayOptions struct {
 // SecretStore, forwards over verified upstream TLS via httputil.ReverseProxy
 // without TLS interception, and counts token usage.
 type Gateway struct {
-	engine      *Engine
-	dialer      *SafeDialer
-	secrets     *SecretStore
-	mint        *MintRegistry
-	decoys      *DecoyRegistry
-	usage       *UsageTracker
-	redactor    *Redactor
-	audit       AuditSink
-	routes      map[string]*gatewayRoute
-	tr          *http.Transport
-	oauthClient *http.Client
+	engine           *Engine
+	dialer           *SafeDialer
+	secrets          *SecretStore
+	mint             *MintRegistry
+	decoys           *DecoyRegistry
+	usage            *UsageTracker
+	redactor         *Redactor
+	audit            AuditSink
+	routes           map[string]*gatewayRoute
+	tr               *http.Transport
+	oauthClient      *http.Client
 	proxy            *httputil.ReverseProxy
 	flows            *flowTracker
 	bodyReadTimeout  time.Duration

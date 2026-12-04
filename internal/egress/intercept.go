@@ -164,10 +164,10 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 	}
 
 	state := &interceptReqState{
-		host:         target.host,
-		port:         target.port,
-		canon:        canon,
-		redactedPath: redactedPath,
+		host:            target.host,
+		port:            target.port,
+		canon:           canon,
+		redactedPath:    redactedPath,
 		decRule:         dec.Rule,
 		decAudit:        auditDecision(dec),
 		boundHost:       s.Mint != nil && s.Mint.HasBoundHost(target.host),

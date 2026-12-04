@@ -19,12 +19,12 @@ import (
 type interceptStateKey struct{}
 
 type interceptReqState struct {
-	host         string
-	port         int
-	canon        CanonRequest
-	redactedPath string
-	decRule      string
-	decAudit     string
+	host            string
+	port            int
+	canon           CanonRequest
+	redactedPath    string
+	decRule         string
+	decAudit        string
 	secretName      string
 	boundHost       bool
 	skipUploadLimit bool

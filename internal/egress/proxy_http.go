@@ -52,18 +52,18 @@ func (s *Server) buildProxy(nonproxy http.Handler, upstreamTLS *tls.Config) *gop
 }
 
 type httpAuditMeta struct {
-	host       string
-	port       int
-	method     string
-	path       string
-	rule       string
-	decision   string
+	host            string
+	port            int
+	method          string
+	path            string
+	rule            string
+	decision        string
 	secretName      string
 	boundHost       bool
 	skipUploadLimit bool
 	upReader        *uploadBudgetReader
-	flow       *activeFlow
-	unregFlow  func()
+	flow            *activeFlow
+	unregFlow       func()
 }
 
 func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
