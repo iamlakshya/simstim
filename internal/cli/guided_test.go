@@ -75,7 +75,9 @@ func (l *guideLocal) Create(ctx context.Context, kind, name string, out io.Write
 	return onboard.Create(ctx, p, provider.Request{Name: name, Out: out})
 }
 
-func (l *guideLocal) PowersOffWhenIdle(kind string) bool { return powersOffWhenIdle(kind) }
+func (l *guideLocal) PowersOffWhenIdle(kind string) bool {
+	return powersOffWhenIdle(context.Background(), kind)
+}
 
 func (l *guideLocal) SetIdle(context.Context, client.Host) (string, error) { return "", nil }
 

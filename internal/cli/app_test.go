@@ -61,6 +61,7 @@ func TestAppCompositionRootWiresStoreProvidersAndHooks(t *testing.T) {
 	m := clienttest.NewMachine(client.MachineRunning, tr)
 	custom := fakeNamedProvider{
 		name: "isolated-prov",
+		caps: provider.Capabilities{DefaultIdleStop: "15m"},
 		open: func(client.Host) (client.Lifecycle, error) { return m, nil },
 	}
 	a := newApp(engine.Deps{
@@ -78,6 +79,27 @@ func TestAppCompositionRootWiresStoreProvidersAndHooks(t *testing.T) {
 	h := client.Host{Name: "iso", Machine: &client.Machine{Provider: "isolated-prov", ID: "iso-1"}}
 	if lc, err := client.OpenMachineContext(ctx, h); err != nil || lc != m {
 		t.Fatalf("OpenMachineContext = (%v, %v), want (%v, nil)", lc, err, m)
+	}
+	// Idle-stop lookup and setup must resolve providers from the injected app,
+	// not defaultApp().
+	if !powersOffWhenIdle(ctx, "isolated-prov") {
+		t.Fatal("powersOffWhenIdle(ctx, isolated-prov) = false, want true from injected app")
+	}
+	if powersOffWhenIdle(context.Background(), "isolated-prov") {
+		t.Fatal("powersOffWhenIdle(background, isolated-prov) = true, want false on defaultApp")
+	}
+	var idleBuf bytes.Buffer
+	if got := applyCreatedIdle(ctx, nil, &idleBuf, h, false); got == "" {
+		t.Fatalf("applyCreatedIdle returned empty output (buf=%q), want idle setup from injected provider", idleBuf.String())
+	}
+	wantIdle := "20m"
+	h.Machine.IdleStop = wantIdle
+	if err := applyRemoteIdle(ctx, &idleBuf, h, parsedHostSettings{wantIdle: &wantIdle}); err != nil {
+		t.Fatalf("applyRemoteIdle(injected provider): %v", err)
+	}
+	remotes := strings.Join(tr.Remotes(), "\n")
+	if !strings.Contains(remotes, "idle setup 15m") || !strings.Contains(remotes, "idle setup 20m") {
+		t.Fatalf("idle setup remotes = %q, want both default 15m and explicit 20m", remotes)
 	}
 	// Global registry remains untouched.
 	if _, err := client.OpenMachine(h); err == nil {

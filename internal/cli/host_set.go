@@ -230,10 +230,14 @@ func applyHostSettingsLocally(h *client.Host, items []hostSetting) {
 }
 
 func applyRemoteIdle(ctx context.Context, w io.Writer, h client.Host, parsed parsedHostSettings) error {
-	if parsed.wantIdle == nil || h.Machine == nil || !powersOffWhenIdle(h.Machine.Provider) {
+	if parsed.wantIdle == nil {
 		return nil
 	}
-	_, err := applyIdleWithOut(ctx, w, h)
+	p, ok := idleProviderFor(ctx, h)
+	if !ok {
+		return nil
+	}
+	_, err := applyIdleForWithOut(ctx, w, p, h)
 	if err == nil {
 		return nil
 	}

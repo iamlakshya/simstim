@@ -194,10 +194,11 @@ func buildLocalMacRequest(cmd *cobra.Command, args []string, opts localMacOpts, 
 }
 
 func applyCreatedIdle(ctx context.Context, cmd *cobra.Command, w io.Writer, h client.Host, asJSON bool) string {
-	if h.Machine == nil || !powersOffWhenIdle(h.Machine.Provider) {
+	p, ok := idleProviderFor(ctx, h)
+	if !ok {
 		return ""
 	}
-	idleOut, err := applyIdleWithOut(ctx, w, h)
+	idleOut, err := applyIdleForWithOut(ctx, w, p, h)
 	if err != nil {
 		if asJSON {
 			note(cmd, "idle_stop_failed", "idle stop: "+err.Error())

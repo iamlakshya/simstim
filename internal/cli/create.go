@@ -55,9 +55,20 @@ func findProviderIn(a *app, name string) (provider.Provider, error) {
 // powersOffWhenIdle reports whether a provider's machines stop themselves
 // with the helper's idle timer (VMs), rather than with a lease kept by the
 // client (sandboxes), or not at all (containers).
-func powersOffWhenIdle(name string) bool {
-	p, err := findProvider(name)
+func powersOffWhenIdle(ctx context.Context, name string) bool {
+	p, err := findProviderIn(appFromContext(ctx), name)
 	return err == nil && onboard.PowersOffWhenIdle(p)
+}
+
+func idleProviderFor(ctx context.Context, h client.Host) (provider.Provider, bool) {
+	if h.Machine == nil {
+		return nil, false
+	}
+	p, err := findProviderIn(appFromContext(ctx), h.Machine.Provider)
+	if err != nil || !onboard.PowersOffWhenIdle(p) {
+		return nil, false
+	}
+	return p, true
 }
 
 func hostCreateCmd() *cobra.Command {
@@ -196,8 +207,12 @@ func saveHost(ctx context.Context, h client.Host) error {
 func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, error) {
 	var p provider.Provider
 	if h.Machine != nil {
-		p, _ = findProvider(h.Machine.Provider)
+		p, _ = findProviderIn(appFromContext(ctx), h.Machine.Provider)
 	}
+	return applyIdleForWithOut(ctx, w, p, h)
+}
+
+func applyIdleForWithOut(ctx context.Context, w io.Writer, p provider.Provider, h client.Host) (string, error) {
 	out, err := onboard.SetIdleFor(ctx, p, h)
 	if err != nil {
 		return "", err
