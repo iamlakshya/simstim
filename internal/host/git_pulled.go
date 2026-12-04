@@ -31,34 +31,37 @@ func RecordPulled(a api.PulledArgs) error {
 	if len(valid) == 0 {
 		return nil
 	}
-	if _, err := LoadManifest(a.ID); err != nil {
-		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
+	for range 2 {
+		if alive(a.ID) {
+			_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
+			if err == nil || !holderWentAway(err) {
+				return err
+			}
+		}
+		unlock, err := lockSessionWait(a.ID, renameWait)
+		if err != nil {
+			return err
+		}
+		if alive(a.ID) {
+			unlock()
+			continue
+		}
+		defer unlock()
+		m, err := LoadManifest(a.ID)
+		if err != nil {
+			return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
+		}
+		added, err := appendPulledBounded(m, valid)
+		if err != nil {
+			return err
+		}
+		if len(added) == 0 {
+			return nil
+		}
+		return m.Save()
 	}
-	if alive(a.ID) {
-		_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
-		return err
-	}
-	unlock, err := lockSessionWait(a.ID, renameWait)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	m, err := LoadManifest(a.ID)
-	if err != nil {
-		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
-	}
-	if alive(a.ID) {
-		_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
-		return err
-	}
-	added, err := appendPulledBounded(m, valid)
-	if err != nil {
-		return err
-	}
-	if len(added) == 0 {
-		return nil
-	}
-	return m.Save()
+	return UserError("busy", "session "+a.ID+" stopped or started again while recording pulled commits",
+		"Try pulling again.")
 }
 
 func validatePulledOIDs(commits []string) ([]string, error) {
