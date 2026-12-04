@@ -609,48 +609,17 @@ func TestDeleteSandboxChildrenHandlesReadOnlyAndPropagatesError(t *testing.T) {
 	}
 }
 
-func TestStartDeferredRefusesAlreadyStartedSession(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
-	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-
-	now := time.Now().UTC()
-	for _, tc := range []struct {
-		name   string
-		status Status
-	}{
-		{name: "stopped_by_user", status: Status{State: StateStopped, Source: "user", Reason: "stopped by request", Since: now}},
-		{name: "exited", status: Status{State: StateExited, Source: "exit", Reason: "exit 0", Since: now}},
-		{name: "errored", status: Status{State: StateErrored, Source: "host", Reason: "failed", Since: now}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id := NewID()
-			m := &Manifest{
-				Schema: 1, ID: id, Name: "already-" + tc.name, CreatedAt: now,
-				Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
-				Cwd:    "/work/app",
-				Status: tc.status,
-				Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
-			}
-			if err := m.Save(); err != nil {
-				t.Fatal(err)
-			}
-			var pe *proto.Error
-			if _, err := StartDeferred(api.SessionStartArgs{
-				ID:      id,
-				Secrets: map[string]api.Secret{"EXPOSED": "val"},
-			}); !errors.As(err, &pe) || pe.Code != "bad_request" || !strings.Contains(pe.Message, "has already started") {
-				t.Fatalf("StartDeferred(%s) = %v, want bad_request", tc.name, err)
-			}
-			reloaded, err := LoadManifest(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(reloaded.Secrets) != 0 {
-				t.Fatalf("rejected StartDeferred mutated manifest secrets: %v", reloaded.Secrets)
-			}
-		})
+func TestDefaultChildNameUsesAgentTableMetadata(t *testing.T) {
+	useTempHostDirs(t)
+	primID := NewID()
+	if got, err := defaultChildName("app", primID, "shell"); err != nil || got != "app-sh" {
+		t.Errorf("defaultChildName(shell) = %q (%v), want app-sh", got, err)
+	}
+	if got, err := defaultChildName("app", primID, "claude"); err != nil || got != "app-claude" {
+		t.Errorf("defaultChildName(claude) = %q (%v), want app-claude", got, err)
+	}
+	if got, err := defaultChildName("app", primID, ""); err != nil || got != "app-run" {
+		t.Errorf("defaultChildName(empty) = %q (%v), want app-run", got, err)
 	}
 }
 

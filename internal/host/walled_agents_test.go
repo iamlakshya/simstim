@@ -91,3 +91,78 @@ func TestCheckMicroVMJoinedAgentUsesPerDigestRecordAndFailsClosed(t *testing.T) 
 		t.Fatalf("mapJoinedAgentArgv(missing sidecar for non-latest disk) = %#v, want agent_not_in_sandbox", err)
 	}
 }
+
+func TestMapJoinedAgentArgvMicroVMChecksAgentsDisk(t *testing.T) {
+	useTempHostDirs(t)
+
+	primary := &Manifest{
+		ID:   NewID(),
+		Name: "vm-box",
+		Wall: &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
+	}
+
+	// 1. No agents disk recorded on primary -> agent_not_in_sandbox.
+	if _, _, _, _, _, _, _, err := mapJoinedAgentArgv(primary, NewArgs{Agent: "claude"}); err == nil {
+		t.Fatal("expected agent_not_in_sandbox when primary.Agents is empty")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "agent_not_in_sandbox" {
+			t.Fatalf("empty primary.Agents err = %#v, want agent_not_in_sandbox", err)
+		}
+	}
+
+	// 2. Digest recorded but disk image file missing -> agent_not_in_sandbox.
+	hexDigest := strings.Repeat("d", 64)
+	primary.Agents = "sha256:" + hexDigest
+	if _, _, _, _, _, _, _, err := mapJoinedAgentArgv(primary, NewArgs{Agent: "claude"}); err == nil {
+		t.Fatal("expected agent_not_in_sandbox when agents disk file is missing")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "agent_not_in_sandbox" {
+			t.Fatalf("missing disk err = %#v, want agent_not_in_sandbox", err)
+		}
+	}
+
+	// 3. Agents disk exists and latest.json lists only "claude": claude succeeds, codex is refused.
+	agentsDir := ImageStore().AgentsDir()
+	if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	diskPath := filepath.Join(agentsDir, hexDigest+".erofs")
+	if err := os.WriteFile(diskPath, []byte("fake-agents-disk"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	rec := api.AgentsDiskRecord{
+		Digest: primary.Agents,
+		Path:   diskPath,
+		Format: "erofs",
+		Size:   16,
+		Agents: []string{"claude"},
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "latest.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	argv, _, _, _, _, _, _, err := mapJoinedAgentArgv(primary, NewArgs{Agent: "claude"})
+	if err != nil || len(argv) == 0 || argv[0] != "/opt/agents/bin/claude" {
+		t.Fatalf("mapJoinedAgentArgv(claude) = (%v, %v), want /opt/agents/bin/claude", argv, err)
+	}
+	if _, _, _, _, _, _, _, err := mapJoinedAgentArgv(primary, NewArgs{Agent: "codex"}); err == nil {
+		t.Fatal("expected agent_not_in_sandbox for codex absent from agents disk record")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "agent_not_in_sandbox" {
+			t.Fatalf("absent codex err = %#v, want agent_not_in_sandbox", err)
+		}
+	}
+
+	// 4. Shell join uses agent-table metadata (IsShell) without needing an agents disk entry.
+	shArgv, shKind, _, _, _, _, _, err := mapJoinedAgentArgv(primary, NewArgs{Agent: "shell"})
+	if err != nil || shKind != "shell" || len(shArgv) != 1 || shArgv[0] != "/bin/sh" {
+		t.Fatalf("mapJoinedAgentArgv(shell) = (%v, %q, %v), want ([/bin/sh], shell, nil)", shArgv, shKind, err)
+	}
+}
