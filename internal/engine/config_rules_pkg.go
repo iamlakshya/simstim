@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -139,7 +140,7 @@ func validateNetworkList(abbrev string, list []string, isDeny bool, pos client.C
 	return out
 }
 
-func validatePolicyLayers(abbrev, section string, layers map[string]client.PolicyLayer, baseUnknown string, baseCls api.ClassifierConfig, ins *client.TOMLInspection) []ConfigFinding {
+func validatePolicyLayers(abbrev, section string, s client.Settings, layers map[string]client.PolicyLayer, baseCls api.ClassifierConfig, ins *client.TOMLInspection) []ConfigFinding {
 	if len(layers) == 0 {
 		return nil
 	}
@@ -165,15 +166,68 @@ func validatePolicyLayers(abbrev, section string, layers map[string]client.Polic
 		}, func(keys ...string) client.ConfigPos {
 			return ins.Pos(append([]string{section, name, "network"}, keys...)...)
 		})...)
-		effUnknown := l.Network.Unknown
-		if effUnknown == "" {
-			effUnknown = baseUnknown
-		}
-		out = append(out, validateClassifierSettings(abbrev, baseCls, client.ClassifierSettingsToAPI(l.Classifier), effUnknown, func(key string) client.ConfigPos {
+		posFor := func(key string) client.ConfigPos {
 			return ins.Pos(section, name, "classifier", key)
-		})...)
+		}
+		localCls := client.ClassifierSettingsToAPI(l.Classifier)
+		fieldFindings := validateClassifierFields(abbrev, localCls, posFor)
+		out = append(out, fieldFindings...)
+		if len(fieldFindings) == 0 {
+			effCls, effUnknown := effectiveLayerClassifierForCheck(s, section, name, l, baseCls, localCls)
+			out = append(out, validateClassifierCompleteness(abbrev, effCls, effUnknown, posFor)...)
+		}
 	}
 	return out
+}
+
+func effectiveLayerClassifierForCheck(
+	s client.Settings,
+	section, name string,
+	l client.PolicyLayer,
+	baseCls, localCls api.ClassifierConfig,
+) (api.ClassifierConfig, string) {
+	sNoLock := s
+	sNoLock.Lock = nil
+	var (
+		layers  []api.Layer
+		matched []string
+		err     error
+	)
+	switch section {
+	case "profiles":
+		layers, _, _, err = client.BuildConfigLayers(sNoLock, nil, "", name, nil)
+	case "repos":
+		layers, _, matched, err = client.BuildConfigLayers(sNoLock, nil, name, "", nil)
+		if err != nil {
+			// A broken sandbox.profile is reported by validatePolicyLayerRules;
+			// strip unknown profile references so repo inheritance still resolves.
+			sNoLock.Sandbox.Profile = ""
+			if len(sNoLock.Repos) > 0 {
+				reposCopy := make(map[string]client.PolicyLayer, len(sNoLock.Repos))
+				for k, v := range sNoLock.Repos {
+					v.Sandbox.Profile = ""
+					reposCopy[k] = v
+				}
+				sNoLock.Repos = reposCopy
+			}
+			layers, _, matched, err = client.BuildConfigLayers(sNoLock, nil, name, "", nil)
+		}
+		if err == nil && !slices.Contains(matched, name) {
+			err = errors.New("repo pattern did not match self")
+		}
+	default:
+		err = errors.New("unknown policy layer section")
+	}
+	if err == nil {
+		if pol, merr := grant.Merge(layers, grant.MergeOptions{Downgrade: true}); merr == nil {
+			return layerClassifierToConfig(pol.Classifier), pol.Network.Unknown
+		}
+	}
+	effUnknown := l.Network.Unknown
+	if effUnknown == "" {
+		effUnknown = s.Network.Unknown
+	}
+	return client.MergeClassifierConfig(baseCls, localCls), effUnknown
 }
 
 func validateNetworkBudgetsAndAge(abbrev, minAge string, modelBudget int64, uploadBudget string, posFor func(string) client.ConfigPos) []ConfigFinding {
@@ -304,7 +358,7 @@ func validateNetworkPolicySettings(abbrev string, s client.Settings, ins *client
 	out = append(out, validateClassifierSettings(abbrev, api.ClassifierConfig{}, baseCls, s.Network.Unknown, func(key string) client.ConfigPos {
 		return ins.Pos("classifier", key)
 	})...)
-	out = append(out, validatePolicyLayers(abbrev, "profiles", s.Profiles, s.Network.Unknown, baseCls, ins)...)
-	out = append(out, validatePolicyLayers(abbrev, "repos", s.Repos, s.Network.Unknown, baseCls, ins)...)
+	out = append(out, validatePolicyLayers(abbrev, "profiles", s, s.Profiles, baseCls, ins)...)
+	out = append(out, validatePolicyLayers(abbrev, "repos", s, s.Repos, baseCls, ins)...)
 	return out
 }

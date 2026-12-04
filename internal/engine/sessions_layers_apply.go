@@ -30,16 +30,20 @@ func applyMergedPolicyToNewArgs(a *client.NewArgs, lp *preparedLayers) {
 	applyMergedPolicyClassifier(a, pol.Classifier)
 }
 
-func applyMergedPolicyClassifier(a *client.NewArgs, cl api.LayerClassifier) {
+func layerClassifierToConfig(cl api.LayerClassifier) api.ClassifierConfig {
 	rate := 0
 	if cl.Rate != nil {
 		rate = *cl.Rate
 	}
-	cfg := api.ClassifierConfig{
+	return api.ClassifierConfig{
 		Judge: cl.Judge, Endpoint: cl.Endpoint, Model: cl.Model, Key: cl.Key,
 		Command: cl.Command, Unsure: cl.Unsure, MaxScope: cl.MaxScope,
 		Timeout: cl.Timeout, Rate: rate, RDAP: cloneBoolPtr(cl.RDAP), Popularity: cl.Popularity,
 	}
+}
+
+func applyMergedPolicyClassifier(a *client.NewArgs, cl api.LayerClassifier) {
+	cfg := layerClassifierToConfig(cl)
 	if !cfg.IsZero() {
 		a.Classifier = &cfg
 	}

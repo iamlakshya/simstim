@@ -175,6 +175,51 @@ judge = "command"
 	if !sawClsErr {
 		t.Fatalf("expected classifier_invalid finding, got %+v", rep3.Findings)
 	}
+
+	// 4. Wildcard repo layer supplying classifier.command satisfies completeness
+	// for an exact repo layer selecting unknown="classify" and judge="command",
+	// while an exact repo without any inherited command is still rejected.
+	eng4, cfgDir4 := newConfigTestEngine(t)
+	wildInheritCfg := `[repos."github.com/acme/*".classifier]
+command = "/usr/local/bin/judge"
+
+[repos."github.com/acme/api".network]
+unknown = "classify"
+
+[repos."github.com/acme/api".classifier]
+judge = "command"
+`
+	if err := os.WriteFile(filepath.Join(cfgDir4, "config.toml"), []byte(wildInheritCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep4 := eng4.CheckConfig(context.Background(), CheckConfigRequest{})
+	if !rep4.OK || len(rep4.Findings) != 0 {
+		t.Fatalf("wildcard repo classifier inheritance rejected valid config: %+v", rep4)
+	}
+
+	eng5, cfgDir5 := newConfigTestEngine(t)
+	wildIncompleteCfg := `[repos."github.com/acme/*".network]
+unknown = "classify"
+
+[repos."github.com/acme/api".classifier]
+judge = "command"
+`
+	if err := os.WriteFile(filepath.Join(cfgDir5, "config.toml"), []byte(wildIncompleteCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep5 := eng5.CheckConfig(context.Background(), CheckConfigRequest{})
+	if rep5.OK {
+		t.Fatalf("expected wildcard unknown=classify + exact judge=command without command to fail")
+	}
+	var sawWildErr bool
+	for _, f := range rep5.Findings {
+		if f.Code == "classifier_invalid" {
+			sawWildErr = true
+		}
+	}
+	if !sawWildErr {
+		t.Fatalf("expected classifier_invalid for incomplete wildcard+exact repo, got %+v", rep5.Findings)
+	}
 }
 
 func ptrString(s string) *string { return &s }

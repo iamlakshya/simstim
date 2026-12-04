@@ -13,6 +13,18 @@ func validateClassifierSettings(
 	effUnknown string,
 	posFor func(key string) client.ConfigPos,
 ) []ConfigFinding {
+	out := validateClassifierFields(abbrev, c, posFor)
+	if len(out) == 0 {
+		out = append(out, validateClassifierCompleteness(abbrev, client.MergeClassifierConfig(base, c), effUnknown, posFor)...)
+	}
+	return out
+}
+
+func validateClassifierFields(
+	abbrev string,
+	c api.ClassifierConfig,
+	posFor func(key string) client.ConfigPos,
+) []ConfigFinding {
 	var out []ConfigFinding
 	if v := c.Judge; v != "" {
 		if _, err := api.ParseClassifierJudge(v); err != nil {
@@ -121,25 +133,34 @@ func validateClassifierSettings(
 			Message:  "classifier.popularity must not contain control characters",
 		})
 	}
-	if len(out) == 0 && isClassifyUnknown(effUnknown) {
-		merged := client.MergeClassifierConfig(base, c)
-		if _, err := api.ValidateClassifierConfig(merged, true); err != nil {
-			pos := posFor("judge")
-			msg := strings.TrimSuffix(err.Error(), ".")
-			if before, _, ok := strings.Cut(msg, ". Try: "); ok {
-				msg = before
-			}
-			out = append(out, ConfigFinding{
-				Path:     abbrev,
-				Line:     pos.Line,
-				Column:   pos.Column,
-				Severity: "error",
-				Code:     "classifier_invalid",
-				Message:  msg,
-			})
-		}
-	}
 	return out
+}
+
+func validateClassifierCompleteness(
+	abbrev string,
+	effective api.ClassifierConfig,
+	effUnknown string,
+	posFor func(key string) client.ConfigPos,
+) []ConfigFinding {
+	if !isClassifyUnknown(effUnknown) {
+		return nil
+	}
+	if _, err := api.ValidateClassifierConfig(effective, true); err != nil {
+		pos := posFor("judge")
+		msg := strings.TrimSuffix(err.Error(), ".")
+		if before, _, ok := strings.Cut(msg, ". Try: "); ok {
+			msg = before
+		}
+		return []ConfigFinding{{
+			Path:     abbrev,
+			Line:     pos.Line,
+			Column:   pos.Column,
+			Severity: "error",
+			Code:     "classifier_invalid",
+			Message:  msg,
+		}}
+	}
+	return nil
 }
 
 func isClassifyUnknown(v string) bool {
