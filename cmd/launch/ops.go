@@ -47,25 +47,75 @@ type vmmLaunchParams struct {
 	Req        startRequest
 }
 
-// runtimeOps isolates host OS operations (flock, UID lookup, process killing,
-// cgroup checks, jailed VMM launch, chown, reflink copy) so unit tests can
-// exercise every path, race and refusal without root privileges.
-type runtimeOps interface {
+type flockOps interface {
 	Flock(f *os.File, exclusive, nonBlocking bool) error
 	Unlock(f *os.File) error
+}
+
+type fileIdentityOps interface {
 	FileDevIno(fi os.FileInfo) (dev, ino uint64, ok bool)
 	StatDevIno(path string) (dev, ino uint64, ok bool)
+}
+
+type chownOps interface {
+	ChownFile(f *os.File, uid, gid int) error
+}
+
+type dirSyncOps interface {
+	DirFSync(root *os.Root) error
+}
+
+type atomicFileOps interface {
+	chownOps
+	dirSyncOps
+}
+
+type slotLookupOps interface {
 	LookupSlot(name string) (slotAccount, error)
-	BootID() string
+}
+
+type sessionLockOps interface {
+	flockOps
+	fileIdentityOps
+	chownOps
+}
+
+type storeLockOps interface {
+	flockOps
+	chownOps
+}
+
+type copyOps interface {
+	chownOps
+	CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error
+}
+
+type vmDirOps interface {
+	chownOps
+	EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int) error
+}
+
+type cgroupOps interface {
 	EnsureSubCgroup(slotName, sessionID string) (path string, dev, ino uint64, err error)
 	CheckCgroupVacancy(cgroupPath string, wantDev, wantIno uint64) (vacant bool, reason string)
 	RemoveCgroup(cgroupPath string, wantDev, wantIno uint64) error
+}
+
+// runtimeOps composes host OS operations (flock, UID lookup, process killing,
+// cgroup checks, jailed VMM launch, chown, reflink copy) so unit tests can
+// exercise every path, race and refusal without root privileges.
+type runtimeOps interface {
+	flockOps
+	fileIdentityOps
+	slotLookupOps
+	chownOps
+	dirSyncOps
+	cgroupOps
+	BootID() string
 	KillSlotProcesses(slotName string, uid, gid int, cgroupPath string, cgroupDev, cgroupIno uint64) error
 	StartJailedVMM(params vmmLaunchParams, lease *slotLease) (pid int, err error)
-	ChownFile(f *os.File, uid, gid int) error
 	CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error
 	EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int) error
-	DirFSync(root *os.Root) error
 }
 
 func resolveCallerIdentity(cfg Config) (callerIdentity, error) {

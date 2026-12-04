@@ -20,11 +20,16 @@ import (
 
 const maxMkfsOutputBytes = 64 << 10
 
+type diskInstallOps interface {
+	copyOps
+	dirSyncOps
+}
+
 // stageAndInstallSessionDisk formats a fresh sparse ext4 session disk inside
 // the root-only 0700 staging directory using a verified system mkfs.ext4
 // binary, then installs it into sessRoot via os.Root (O_CREATE|O_EXCL temp +
 // fchown + fchmod 0660 + Rename) without touching vms/<id>/'s 02770 mode.
-func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int, ops runtimeOps) error {
+func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int, ops diskInstallOps) error {
 	if fi, err := sessRoot.Lstat("session.disk"); err == nil {
 		if !fi.Mode().IsRegular() {
 			return errors.New("session.disk is not a regular file")

@@ -185,7 +185,7 @@ func stopOwnedSlotLocked(rec *sessionRecord, slotsDir string, lockTimeout time.D
 	return nil
 }
 
-func resolveSlotIDsForStop(rec *sessionRecord, srec slotRecord, ops runtimeOps) (uid, gid int) {
+func resolveSlotIDsForStop(rec *sessionRecord, srec slotRecord, ops slotLookupOps) (uid, gid int) {
 	uid, gid = srec.SlotUID, srec.SlotGID
 	if uid <= 0 {
 		uid = rec.SlotUID

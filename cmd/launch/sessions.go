@@ -33,7 +33,7 @@ type sessionLock struct {
 	id   string
 	root *os.Root
 	file *os.File
-	ops  runtimeOps
+	ops  flockOps
 }
 
 func (l *sessionLock) unlock() {
@@ -54,7 +54,7 @@ func (l *sessionLock) unlock() {
 // flockWithDeadline acquires flock(LOCK_EX|LOCK_NB or LOCK_SH|LOCK_NB) with
 // bounded retries until deadline so a stalled process can never hang another
 // launcher invocation indefinitely.
-func flockWithDeadline(f *os.File, exclusive bool, deadline time.Time, ops runtimeOps) error {
+func flockWithDeadline(f *os.File, exclusive bool, deadline time.Time, ops flockOps) error {
 	for {
 		err := ops.Flock(f, exclusive, true)
 		if err == nil {
@@ -74,7 +74,7 @@ func flockWithDeadline(f *os.File, exclusive bool, deadline time.Time, ops runti
 // verifies that the locked file descriptor's inode still matches
 // sessions/<id>.lock so that a concurrent destroy cannot create two active
 // locks on different inodes for the same session ID (ADR 0043, spec 21.9).
-func lockSession(sessionsDir, id string, timeout time.Duration, ops runtimeOps) (*sessionLock, error) {
+func lockSession(sessionsDir, id string, timeout time.Duration, ops sessionLockOps) (*sessionLock, error) {
 	if timeout <= 0 {
 		timeout = defaultLockTimeout
 	}
@@ -112,7 +112,7 @@ func lockSession(sessionsDir, id string, timeout time.Duration, ops runtimeOps) 
 	return nil, fmt.Errorf("could not acquire stable lock for session %s", id)
 }
 
-func lockTwoSessions(sessionsDir, a, b string, timeout time.Duration, ops runtimeOps) (unlock func(), err error) {
+func lockTwoSessions(sessionsDir, a, b string, timeout time.Duration, ops sessionLockOps) (unlock func(), err error) {
 	if a == b {
 		l, err := lockSession(sessionsDir, a, timeout, ops)
 		if err != nil {
@@ -159,7 +159,7 @@ func readSessionRecord(sessionsDir, id string) (sessionRecord, bool, error) {
 	return rec, true, nil
 }
 
-func writeSessionRecord(sessionsDir, id string, rec sessionRecord, ops runtimeOps) error {
+func writeSessionRecord(sessionsDir, id string, rec sessionRecord, ops atomicFileOps) error {
 	root, err := os.OpenRoot(sessionsDir)
 	if err != nil {
 		return fmt.Errorf("open sessions dir: %w", err)
@@ -375,7 +375,7 @@ func openRegularInSessionVM(vmsRoot *os.Root, sessID, relPath string, isCP bool,
 	}, nil
 }
 
-func openCopyDestDir(vmsRoot *os.Root, toSess, toRel string, toIsCP bool, dstUID, callerGID int, ops runtimeOps) (*os.Root, string, func(), error) {
+func openCopyDestDir(vmsRoot *os.Root, toSess, toRel string, toIsCP bool, dstUID, callerGID int, ops chownOps) (*os.Root, string, func(), error) {
 	dstSessRoot, err := ensureSubdirInRoot(vmsRoot, toSess, dstUID, callerGID, ops)
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("prepare destination vm dir %s: %w", toSess, err)
@@ -394,7 +394,7 @@ func openCopyDestDir(vmsRoot *os.Root, toSess, toRel string, toIsCP bool, dstUID
 	}, nil
 }
 
-func copyFileIntoRootTemp(ctx context.Context, dstDirRoot *os.Root, srcFile *os.File, wantSize, maxBytes int64, tmpName string, dstUID, callerGID int, ops runtimeOps) error {
+func copyFileIntoRootTemp(ctx context.Context, dstDirRoot *os.Root, srcFile *os.File, wantSize, maxBytes int64, tmpName string, dstUID, callerGID int, ops copyOps) error {
 	dstFile, err := dstDirRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o660)
 	if err != nil {
 		return fmt.Errorf("create temp copy file: %w", err)

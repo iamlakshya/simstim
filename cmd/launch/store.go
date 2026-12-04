@@ -24,7 +24,7 @@ var elfMagic = []byte{0x7f, 'E', 'L', 'F'}
 // lockStore coordinates store/start (shared lock) and prune (exclusive lock)
 // through a root-owned flock in store/ so prune can never delete a digest
 // while another session start is verifying or publishing its session record.
-func lockStore(storeDir string, exclusive bool, timeout time.Duration, ops runtimeOps) (func(), error) {
+func lockStore(storeDir string, exclusive bool, timeout time.Duration, ops storeLockOps) (func(), error) {
 	if timeout <= 0 {
 		timeout = defaultLockTimeout
 	}
@@ -186,7 +186,7 @@ func streamStorePayload(br *bufio.Reader, dst *os.File, wantSize int64) (shaHex 
 	return hex.EncodeToString(h.Sum(nil)), headN == len(elfMagic) && bytes.Equal(head[:], elfMagic), nil
 }
 
-func finalizeStoreFile(f *os.File, mode os.FileMode, ops runtimeOps) error {
+func finalizeStoreFile(f *os.File, mode os.FileMode, ops chownOps) error {
 	if err := f.Chmod(mode); err != nil {
 		return fmt.Errorf("chmod store file: %w", err)
 	}

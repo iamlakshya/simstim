@@ -325,7 +325,7 @@ func TestVMMConfigWrittenInRootOwnedSlotRunDir(t *testing.T) {
 	// root:slotGID ownership and ignores any pre-existing predictable .fc.json.new.
 	slotsDir := filepath.Join(env.baseDir, "slots")
 	var chownCalls [][2]int
-	recOps := &recordingChownOps{runtimeOps: osRuntimeOps{}, calls: &chownCalls}
+	recOps := &recordingChownOps{dirSyncOps: osRuntimeOps{}, calls: &chownCalls}
 	if err := writeConfigInSlotRun(slotsDir, 0, "fc.json", []byte(`{"vcpu_count":2}`), 60000, recOps); err != nil {
 		t.Fatalf("writeConfigInSlotRun: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestVMMConfigWrittenInRootOwnedSlotRunDir(t *testing.T) {
 }
 
 type recordingChownOps struct {
-	runtimeOps
+	dirSyncOps
 	calls *[][2]int
 }
 

@@ -23,7 +23,7 @@ func openRootFileNoFollowNonBlock(root *os.Root, name string, flag int, perm os.
 // openSessionLogInRoot opens vms/<id>/vmm.log strictly through os.Root with
 // O_NOFOLLOW|O_NONBLOCK so symlinks and FIFOs can never redirect or block root
 // while holding slot/session locks, then sets ownership and 0660 on the fd.
-func openSessionLogInRoot(vmsDir, sessionID string, uid, gid int, ops runtimeOps) (*os.File, error) {
+func openSessionLogInRoot(vmsDir, sessionID string, uid, gid int, ops chownOps) (*os.File, error) {
 	vmsRoot, err := os.OpenRoot(vmsDir)
 	if err != nil {
 		return nil, fmt.Errorf("open vms dir: %w", err)
@@ -60,7 +60,7 @@ func openSessionLogInRoot(vmsDir, sessionID string, uid, gid int, ops runtimeOps
 // slots/<NN>.run/ directory (mode 0750 root:slotGID, file 0640 root:slotGID)
 // so an unprivileged caller with write access to vms/<id>/ can never unlink
 // or replace the validated VMM configuration before bwrap reads it.
-func writeConfigInSlotRun(slotsDir string, slotIdx int, name string, raw []byte, slotGID int, ops runtimeOps) error {
+func writeConfigInSlotRun(slotsDir string, slotIdx int, name string, raw []byte, slotGID int, ops atomicFileOps) error {
 	slotsRoot, err := os.OpenRoot(slotsDir)
 	if err != nil {
 		return fmt.Errorf("open slots root: %w", err)

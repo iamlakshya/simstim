@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 )
 
-func ensureSubdirInRoot(parentRoot *os.Root, name string, uid, gid int, ops runtimeOps) (*os.Root, error) {
+func ensureSubdirInRoot(parentRoot *os.Root, name string, uid, gid int, ops chownOps) (*os.Root, error) {
 	return ensureDirModeInRoot(parentRoot, name, uid, gid, os.ModeSetgid|0o770, ops)
 }
 
-func ensureDirModeInRoot(parentRoot *os.Root, name string, uid, gid int, mode os.FileMode, ops runtimeOps) (*os.Root, error) {
+func ensureDirModeInRoot(parentRoot *os.Root, name string, uid, gid int, mode os.FileMode, ops chownOps) (*os.Root, error) {
 	fi, err := parentRoot.Lstat(name)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -37,11 +37,11 @@ func ensureDirModeInRoot(parentRoot *os.Root, name string, uid, gid int, mode os
 // chmodChownDirRoot sets ownership and mode 02770 strictly on the open
 // directory file descriptor inside root (fchown BEFORE fchmod so fchown never
 // strips the setgid bit, and zero raw-path chmod/lchown calls).
-func chmodChownDirRoot(dirRoot *os.Root, label string, uid, gid int, ops runtimeOps) error {
+func chmodChownDirRoot(dirRoot *os.Root, label string, uid, gid int, ops chownOps) error {
 	return chmodChownDirRootMode(dirRoot, label, uid, gid, os.ModeSetgid|0o770, ops)
 }
 
-func chmodChownDirRootMode(dirRoot *os.Root, label string, uid, gid int, mode os.FileMode, ops runtimeOps) error {
+func chmodChownDirRootMode(dirRoot *os.Root, label string, uid, gid int, mode os.FileMode, ops chownOps) error {
 	df, err := dirRoot.Open(".")
 	if err != nil {
 		return fmt.Errorf("open dir fd %s: %w", label, err)
@@ -63,7 +63,7 @@ func chmodChownDirRootMode(dirRoot *os.Root, label string, uid, gid int, mode os
 // writeFileAtomicInRoot writes raw to name inside root using a random
 // O_CREATE|O_EXCL temporary file, setting ownership before mode, syncing the
 // file, atomically renaming into place, and fsyncing the directory.
-func writeFileAtomicInRoot(root *os.Root, name string, raw []byte, mode os.FileMode, uid, gid int, ops runtimeOps) error {
+func writeFileAtomicInRoot(root *os.Root, name string, raw []byte, mode os.FileMode, uid, gid int, ops atomicFileOps) error {
 	base := filepath.Base(name)
 	if base == "" || base == "." || base == ".." || base != name {
 		return fmt.Errorf("invalid file name %q", name)
@@ -119,7 +119,7 @@ func cleanupSlotRunConfig(slotsRoot *os.Root, idx int) {
 	}
 }
 
-func prepareSessionVMDir(vmsDir, stagingDir, sessionID string, diskBytes int64, slotUID, callerGID int, ops runtimeOps) error {
+func prepareSessionVMDir(vmsDir, stagingDir, sessionID string, diskBytes int64, slotUID, callerGID int, ops vmDirOps) error {
 	vmsRoot, err := os.OpenRoot(vmsDir)
 	if err != nil {
 		return fmt.Errorf("open vms dir: %w", err)
@@ -154,7 +154,7 @@ func prepareSessionVMDir(vmsDir, stagingDir, sessionID string, diskBytes int64, 
 	return ensureSessionDiskInRoot(sessRoot, stagingDir, diskBytes, slotUID, callerGID, ops)
 }
 
-func ensureSessionDiskInRoot(sessRoot *os.Root, stagingDir string, diskBytes int64, slotUID, callerGID int, ops runtimeOps) error {
+func ensureSessionDiskInRoot(sessRoot *os.Root, stagingDir string, diskBytes int64, slotUID, callerGID int, ops vmDirOps) error {
 	_, derr := sessRoot.Lstat("session.disk")
 	if errors.Is(derr, os.ErrNotExist) {
 		if err := ops.EnsureDisk(sessRoot, stagingDir, diskBytes, slotUID, callerGID); err != nil {
@@ -186,7 +186,7 @@ func ensureSessionDiskInRoot(sessRoot *os.Root, stagingDir string, diskBytes int
 	return nil
 }
 
-func chownVMTree(root *os.Root, slotUID, callerGID int, ops runtimeOps, depth int) error {
+func chownVMTree(root *os.Root, slotUID, callerGID int, ops chownOps, depth int) error {
 	if depth > 2 {
 		return errors.New("unexpected directory nesting inside vm directory")
 	}
@@ -226,7 +226,7 @@ func chownVMTree(root *os.Root, slotUID, callerGID int, ops runtimeOps, depth in
 	return nil
 }
 
-func chownVMRegularFile(root *os.Root, name string, slotUID, callerGID int, ops runtimeOps) error {
+func chownVMRegularFile(root *os.Root, name string, slotUID, callerGID int, ops chownOps) error {
 	f, err := openRootFileNoFollowNonBlock(root, name, os.O_RDONLY, 0)
 	if err != nil {
 		return err
@@ -245,7 +245,7 @@ func chownVMRegularFile(root *os.Root, name string, slotUID, callerGID int, ops 
 	return nil
 }
 
-func chownVMSubdir(root *os.Root, name string, slotUID, callerGID int, ops runtimeOps, depth int) error {
+func chownVMSubdir(root *os.Root, name string, slotUID, callerGID int, ops chownOps, depth int) error {
 	subRoot, err := root.OpenRoot(name)
 	if err != nil {
 		return fmt.Errorf("open subdir %s: %w", name, err)

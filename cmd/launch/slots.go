@@ -21,7 +21,7 @@ type slotLease struct {
 	acct    slotAccount
 	file    *os.File
 	ctlFile *os.File
-	ops     runtimeOps
+	ops     flockOps
 }
 
 func (l *slotLease) release() {
@@ -152,7 +152,7 @@ func slotCtlLockFileName(idx int) string { return fmt.Sprintf("%02d.ctl.lock", i
 func slotJSONFileName(idx int) string    { return fmt.Sprintf("%02d.json", idx) }
 func slotRunDirName(idx int) string      { return fmt.Sprintf("%02d.run", idx) }
 
-func lockSlotControl(slotsRoot *os.Root, idx int, nonblock bool, timeout time.Duration, ops runtimeOps) (*os.File, error) {
+func lockSlotControl(slotsRoot *os.Root, idx int, nonblock bool, timeout time.Duration, ops storeLockOps) (*os.File, error) {
 	name := slotCtlLockFileName(idx)
 	f, err := slotsRoot.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -176,7 +176,7 @@ func lockSlotControl(slotsRoot *os.Root, idx int, nonblock bool, timeout time.Du
 	return f, nil
 }
 
-func openSlotLockRO(slotsRoot *os.Root, idx int, ops runtimeOps) (*os.File, error) {
+func openSlotLockRO(slotsRoot *os.Root, idx int, ops chownOps) (*os.File, error) {
 	lockName := slotLockFileName(idx)
 	if _, err := slotsRoot.Lstat(lockName); errors.Is(err, os.ErrNotExist) {
 		cf, cerr := slotsRoot.OpenFile(lockName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o644)
@@ -216,7 +216,7 @@ func readSlotRecord(slotsRoot *os.Root, idx int) (slotRecord, bool, error) {
 	return rec, true, nil
 }
 
-func writeSlotRecord(slotsRoot *os.Root, idx int, rec slotRecord, ops runtimeOps) error {
+func writeSlotRecord(slotsRoot *os.Root, idx int, rec slotRecord, ops atomicFileOps) error {
 	raw, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("encode slot record %d: %w", idx, err)
