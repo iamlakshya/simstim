@@ -2,6 +2,7 @@ package client
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -275,6 +276,24 @@ func TestRankOrderSpec14105(t *testing.T) {
 	}, s, need, nil, now)
 	if packRanked[0].Host.Name != "near-small" {
 		t.Fatalf("pack picked %s, want near-small", packRanked[0].Host.Name)
+	}
+}
+
+func TestRankPreferDuplicatesPreservePreferenceOrder(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	need := api.Need{Memory: 4 * gib, MinLevel: "microvm"}
+	s := DefaultSettings()
+	s.Placement.Prefer = []string{"alpha", "alpha", "alpha", "beta"}
+
+	ranked := Rank([]Candidate{
+		{Host: Host{Name: "unlisted"}, Wake: WakeClassAwake, RTT: 20 * time.Millisecond, Facts: &api.HostFacts{Level: "microvm"}, EffectiveRoom: 64 * gib},
+		{Host: Host{Name: "beta"}, Wake: WakeClassAwake, RTT: 20 * time.Millisecond, Facts: &api.HostFacts{Level: "microvm"}, EffectiveRoom: 8 * gib},
+	}, s, need, nil, now)
+	if len(ranked) != 2 || ranked[0].Host.Name != "beta" || ranked[1].Host.Name != "unlisted" {
+		t.Fatalf("Rank with duplicate prefer = [%s, %s], want [beta, unlisted]", ranked[0].Host.Name, ranked[1].Host.Name)
+	}
+	if !strings.Contains(ranked[1].Reason, "preference") {
+		t.Fatalf("unlisted runner-up reason = %q, want preference reason", ranked[1].Reason)
 	}
 }
 

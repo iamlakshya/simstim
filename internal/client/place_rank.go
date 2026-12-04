@@ -26,9 +26,9 @@ func Rank(passed []Candidate, s Settings, need api.Need, recent []Placement, now
 	copy(out, passed)
 
 	preferRank := make(map[string]int, len(s.Placement.Prefer))
-	for i, name := range s.Placement.Prefer {
+	for _, name := range s.Placement.Prefer {
 		if _, dup := preferRank[name]; !dup {
-			preferRank[name] = i
+			preferRank[name] = len(preferRank)
 		}
 	}
 	recentCounts, recentTotal := recentWindowCounts(recent, now)
