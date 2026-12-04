@@ -121,6 +121,7 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		}
 		srv.Redactor.Merge(srv.Secrets.RedactMap())
 		srv.Redactor.Merge(srv.Mint.RedactMap())
+		srv.CloseDisallowedFlows()
 		return proto.Response{ID: req.ID, OK: true}
 	case "judge.arm_key":
 		var a JudgeKeyArgs
@@ -138,6 +139,7 @@ func dispatchCtlRequest(req proto.Request, srv *Server, id string) proto.Respons
 		srv.Decoys.Register(a.Decoys)
 		srv.Engine.RegisterDecoyHosts(srv.Decoys.Hosts())
 		srv.Redactor.Merge(srv.Decoys.RedactMap())
+		srv.CloseDisallowedFlows()
 		return proto.Response{ID: req.ID, OK: true}
 	case "usage":
 		res, _ := json.Marshal(srv.Usage.SnapshotWithBudget(srv.Engine.ModelBudget()))

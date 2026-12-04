@@ -180,3 +180,70 @@ func TestGuardRefusalQuotesSessionAndHost(t *testing.T) {
 		t.Fatalf("guardRefusal.message did not shell-quote session: %q", msg)
 	}
 }
+
+func TestDispatchCtlArmSecretsAndDecoysEvictOpenSpliceFlows(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s/arm-evict",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"secret.example:443", "decoy.example:443", "keep.example:443"}},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+
+	registerSplice := func(host string) (context.Context, func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		unreg, ok := srv.registerFlow(&activeFlow{kind: flowSplice, host: host, port: 443, cancel: cancel})
+		if !ok {
+			t.Fatalf("registerFlow(%s) unexpectedly refused", host)
+		}
+		return ctx, func() { unreg(); cancel() }
+	}
+	secCtx, stopSec := registerSplice("secret.example")
+	defer stopSec()
+	decCtx, stopDec := registerSplice("decoy.example")
+	defer stopDec()
+	keepCtx, stopKeep := registerSplice("keep.example")
+	defer stopKeep()
+
+	secArgs, _ := json.Marshal(ArmSecretsArgs{
+		Secrets: []BoundCredential{{
+			Name:   "API_TOKEN",
+			Header: "Authorization",
+			Format: "Bearer {value}",
+			Hosts:  []string{"secret.example"},
+			Value:  api.Secret("tok_arm_evict_1234567890"),
+		}},
+	})
+	if resp := dispatchCtlRequest(proto.Request{ID: 1, Op: "secrets.arm", Args: secArgs}, srv, "s/arm-evict"); !resp.OK {
+		t.Fatalf("secrets.arm failed: %+v", resp.Error)
+	}
+	if secCtx.Err() == nil {
+		t.Fatal("secrets.arm did not evict open spliced flow to newly bound host")
+	}
+	if decCtx.Err() != nil || keepCtx.Err() != nil {
+		t.Fatal("secrets.arm evicted unrelated spliced flows")
+	}
+
+	decArgs, _ := json.Marshal(ArmDecoysArgs{
+		Decoys: []DecoyTripwire{{
+			Name:   "aws-decoy",
+			Values: []string{"AKIAIOSFODNN7EXAMPLE"},
+			Hosts:  []string{"decoy.example"},
+		}},
+	})
+	if resp := dispatchCtlRequest(proto.Request{ID: 2, Op: "decoys.arm", Args: decArgs}, srv, "s/arm-evict"); !resp.OK {
+		t.Fatalf("decoys.arm failed: %+v", resp.Error)
+	}
+	if decCtx.Err() == nil {
+		t.Fatal("decoys.arm did not evict open spliced flow to newly armed decoy host")
+	}
+	if keepCtx.Err() != nil {
+		t.Fatal("decoys.arm evicted unrelated spliced flow")
+	}
+}
