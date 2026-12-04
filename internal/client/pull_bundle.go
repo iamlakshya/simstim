@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -35,6 +36,7 @@ type PullBundleOptions struct {
 	IncludeDirty               bool
 	AllowFlagged               bool
 	MaxBytes                   int64
+	TransferTimeout            time.Duration
 	Secrets                    map[string]string
 	ConfirmFlagged             func(res review.Result) (bool, error)
 }
@@ -66,21 +68,13 @@ type PullBundleResult struct {
 // opt.Apply is set, to the working tree via a three-way merge (spec 6.10,
 // decisions 0061 and 0067).
 func PullBundle(ctx context.Context, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
-	t, err := HostTransport(ctx, h, true)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	return PullBundleOn(ctx, t, h, s, opt)
+	return pullBundleWithTimeout(ctx, nil, h, s, opt)
 }
 
 // PullBundleOn runs PullBundle over an explicit Transport (used directly by
 // tests and by PullBundle).
 func PullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
-	staged, err := StagePullBundleOn(ctx, t, h, s, opt)
-	if err != nil || staged.NothingNew {
-		return staged, err
-	}
-	return ApplyStagedPullBundle(ctx, h, s, staged, opt)
+	return pullBundleWithTimeout(ctx, t, h, s, opt)
 }
 
 func emptyPullResult(hdr api.PullBundleHeader, into string) PullBundleResult {

@@ -165,6 +165,31 @@ func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) 
 	return out
 }
 
+func withPullTransferTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func pullBundleWithTimeout(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
+	stageCtx, cancel := withPullTransferTimeout(ctx, opt.TransferTimeout)
+	defer cancel()
+	if t == nil {
+		var err error
+		t, err = HostTransport(stageCtx, h, true)
+		if err != nil {
+			return PullBundleResult{}, err
+		}
+	}
+	staged, err := StagePullBundleOn(stageCtx, t, h, s, opt)
+	cancel()
+	if err != nil || staged.NothingNew {
+		return staged, err
+	}
+	return ApplyStagedPullBundle(ctx, h, s, staged, opt)
+}
+
 // PullLegacySSH fetches a session's branch over SSH from an older host helper
 // that lacks pull-bundle, while still enforcing quarantine fetch, fsck object
 // validation, flagged-file review and atomic branch updates.
@@ -179,7 +204,9 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 	if opt.LocalRepo == "" {
 		opt.LocalRepo = "."
 	}
-	repo, err := SessionRepo(ctx, h, s.Cwd)
+	stageCtx, stageCancel := withPullTransferTimeout(ctx, opt.TransferTimeout)
+	defer stageCancel()
+	repo, err := SessionRepo(stageCtx, h, s.Cwd)
 	if err != nil {
 		return PullBundleResult{}, err
 	}
@@ -213,9 +240,10 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
 	refspec := "+refs/heads/" + repo.Branch + ":" + qRef
 
-	if err := runLegacySSHFetch(ctx, opt.LocalRepo, sshCmd, h.SSH+":"+repo.Root, refspec, h.SSH); err != nil {
+	if err := runLegacySSHFetch(stageCtx, opt.LocalRepo, sshCmd, h.SSH+":"+repo.Root, refspec, h.SSH); err != nil {
 		return PullBundleResult{}, err
 	}
+	stageCancel()
 
 	qSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", qRef)
 	if err != nil {

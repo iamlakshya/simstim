@@ -3,13 +3,16 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
@@ -166,4 +169,68 @@ func TestPullDoesNotClampConversationContextTo60sDiscoveryTimeout(t *testing.T) 
 	if !gotTransferTimeout {
 		t.Fatal("pullSessionConversation did not set TransferTimeout for the remote transfer phase")
 	}
+}
+
+type blockingPullTransport struct{}
+
+func (blockingPullTransport) Run(ctx context.Context, _ string, _ io.Reader) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (blockingPullTransport) Start(ctx context.Context, _ string) (client.Proc, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (blockingPullTransport) Label() string     { return "blocking" }
+func (blockingPullTransport) ReachHint() string { return "" }
+
+func TestPullTransferTimeoutAndRecordPulledRetryHint(t *testing.T) {
+	t.Run("PullBundleOn enforces TransferTimeout on stalled transport", func(t *testing.T) {
+		h := client.Host{Name: "box"}
+		s := &client.Session{ID: "abcd2345", Name: "work", Cwd: "/work"}
+		_, err := client.PullBundleOn(context.Background(), blockingPullTransport{}, h, s, client.PullBundleOptions{
+			LocalRepo:       t.TempDir(),
+			TransferTimeout: 15 * time.Millisecond,
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("PullBundleOn stalled err = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("recordPulledError preserves --repo and --apply flags via tryAddress", func(t *testing.T) {
+		root := Root()
+		cmd, _, err := root.Find([]string{"pull"})
+		if err != nil {
+			t.Fatalf("Find(pull): %v", err)
+		}
+		cmd.SetContext(withLine(context.Background(), []string{"pull", "box/work", "--repo", "api", "--apply"}))
+		h := client.Host{Name: "box"}
+		s := &client.Session{ID: "abcd2345", Name: "work"}
+		rerr := recordPulledError(cmd, h, s, client.PullBundleResult{}, true, errors.New("rpc timeout"))
+		var ue *client.UserError
+		if !errors.As(rerr, &ue) || ue.Code != "record_pulled_failed" {
+			t.Fatalf("recordPulledError = %#v, want record_pulled_failed", rerr)
+		}
+		want := brand.Name + " pull box/abcd2345 --repo api --apply"
+		if !strings.Contains(ue.Hint, want) {
+			t.Fatalf("recordPulledError hint = %q, want %q", ue.Hint, want)
+		}
+	})
+
+	t.Run("cancelled pull does not misreport not_a_repo", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cmd := pullCmd()
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetContext(ctx)
+		cmd.SetArgs([]string{"box/work"})
+		err := cmd.Execute()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled pull err = %v, want context.Canceled (not not_a_repo)", err)
+		}
+	})
 }

@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -270,33 +269,7 @@ func runConvProbe(ctx context.Context, sharedSC *sftp.Client, sharedCloser io.Cl
 func runConvPull(ctx context.Context, sharedSC *sftp.Client, sharedCloser io.Closer, h client.Host, s *client.Session, localDir string, opt client.PullConversationOptions) (client.PullConversationResult, error) {
 	opt.TransferTimeout = 2 * time.Minute
 	if sharedSC != nil {
-		var stopCancel func() bool
-		var timer *time.Timer
-		var timedOut atomic.Bool
-		if sharedCloser != nil {
-			stopCancel = context.AfterFunc(ctx, func() { _ = sharedCloser.Close() })
-			defer stopCancel()
-			timer = time.AfterFunc(opt.TransferTimeout, func() {
-				timedOut.Store(true)
-				_ = sharedCloser.Close()
-			})
-			defer timer.Stop()
-		}
-		if opt.ConfirmFlagged != nil && timer != nil {
-			origConfirm := opt.ConfirmFlagged
-			opt.ConfirmFlagged = func(r review.Result) (bool, error) {
-				timer.Stop()
-				return origConfirm(r)
-			}
-		}
-		res, err := client.PullSessionConversationOnContext(ctx, sharedSC, s, localDir, opt)
-		if err != nil && ctx.Err() != nil {
-			return client.PullConversationResult{}, ctx.Err()
-		}
-		if err != nil && timedOut.Load() {
-			return client.PullConversationResult{}, context.DeadlineExceeded
-		}
-		return res, err
+		return client.PullSessionConversationOnCloser(ctx, sharedSC, sharedCloser, s, localDir, opt)
 	}
 	if pullSessionConversation != nil {
 		return pullSessionConversation(ctx, h, s, localDir, opt)

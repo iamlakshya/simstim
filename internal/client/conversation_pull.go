@@ -202,6 +202,14 @@ func PullSessionConversationOnContext(ctx context.Context, sc *sftp.Client, s *S
 	return pullSessionConversationOn(ctx, sc, nil, s, localProjectDir, opt)
 }
 
+// PullSessionConversationOnCloser behaves like PullSessionConversationOnContext
+// while closing closer if opt.TransferTimeout expires or ctx cancels during
+// remote listing or staging, releasing the timer before interactive prompts and
+// local commits.
+func PullSessionConversationOnCloser(ctx context.Context, sc *sftp.Client, closer io.Closer, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
+	return pullSessionConversationOn(ctx, sc, closer, s, localProjectDir, opt)
+}
+
 func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, closer io.Closer, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return PullConversationResult{}, err
@@ -233,9 +241,9 @@ func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, closer io.C
 	var stopStage func() bool
 	if opt.TransferTimeout > 0 {
 		stageCtx, stageCancel = context.WithTimeout(ctx, opt.TransferTimeout)
-		if closer != nil {
-			stopStage = context.AfterFunc(stageCtx, func() { _ = closer.Close() })
-		}
+	}
+	if closer != nil {
+		stopStage = context.AfterFunc(stageCtx, func() { _ = closer.Close() })
 	}
 	releaseStage := func() {
 		if stopStage != nil {

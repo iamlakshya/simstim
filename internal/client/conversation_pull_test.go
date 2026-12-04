@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -437,5 +438,27 @@ func TestPullConversationTransferTimeoutDoesNotExpireDuringConfirmFlagged(t *tes
 	got, err := os.ReadFile(filepath.Join(laptopHome, ".claude", "projects", slug, "s1.jsonl"))
 	if err != nil || string(got) != body {
 		t.Fatalf("committed file = (%q, %v), want %q", string(got), err, body)
+	}
+
+	// PullSessionConversationOnCloser must release its stage closer timer before
+	// ConfirmFlagged so declining after TransferTimeout returns cp_flagged, not
+	// context.DeadlineExceeded, and never closes the shared closer after staging.
+	var closed atomic.Bool
+	closer := closeFunc(func() error { closed.Store(true); return nil })
+	_, err = PullSessionConversationOnCloser(context.Background(), sc, closer, sess, canonProject, PullConversationOptions{
+		HomeDir:         t.TempDir(),
+		TransferTimeout: 35 * time.Millisecond,
+		Secrets:         map[string]string{"API_KEY": secretVal},
+		ConfirmFlagged: func(review.Result) (bool, error) {
+			time.Sleep(70 * time.Millisecond)
+			return false, nil
+		},
+	})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "cp_flagged" {
+		t.Fatalf("PullSessionConversationOnCloser decline err = %#v, want cp_flagged", err)
+	}
+	if closed.Load() {
+		t.Fatal("PullSessionConversationOnCloser closed shared closer after staging completed")
 	}
 }

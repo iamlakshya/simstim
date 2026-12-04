@@ -46,9 +46,16 @@ func pullCmd() *cobra.Command {
 				return err
 			}
 			wantGit := !conversation || into != "" || repo != "" || includeDirty || apply
-			inRepo := gitHere(cmd.Context(), "rev-parse", "--show-toplevel") == nil
-			if wantGit && !inRepo {
-				return &client.UserError{Msg: "this folder is not in a git repository", Hint: "Run pull again in your clone of the repository.", Code: "not_a_repo"}
+			if wantGit {
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
+				if gitHere(cmd.Context(), "rev-parse", "--show-toplevel") != nil {
+					if err := cmd.Context().Err(); err != nil {
+						return err
+					}
+					return &client.UserError{Msg: "this folder is not in a git repository", Hint: "Run pull again in your clone of the repository.", Code: "not_a_repo"}
+				}
 			}
 			addr, err := resolveAddress(cmd, args[0], false)
 			if err != nil {
@@ -258,16 +265,17 @@ func pullSessionGit(ctx context.Context, cmd *cobra.Command, h client.Host, conn
 		return p.yesNo(ctx, "Update the local branch with these flagged changes?", false)
 	}
 	opt := client.PullBundleOptions{
-		LocalRepo:      ".",
-		Into:           into,
-		Repo:           repo,
-		Force:          force,
-		Apply:          apply,
-		AllowFlagged:   allowFlagged,
-		IncludeDirty:   includeDirty,
-		MaxBytes:       maxBytes,
-		Secrets:        secrets,
-		ConfirmFlagged: confirm,
+		LocalRepo:       ".",
+		Into:            into,
+		Repo:            repo,
+		Force:           force,
+		Apply:           apply,
+		AllowFlagged:    allowFlagged,
+		IncludeDirty:    includeDirty,
+		MaxBytes:        maxBytes,
+		TransferTimeout: 2 * time.Minute,
+		Secrets:         secrets,
+		ConfirmFlagged:  confirm,
 	}
 	var res client.PullBundleResult
 	if useBundle {
@@ -285,10 +293,16 @@ func pullSessionGit(ctx context.Context, cmd *cobra.Command, h client.Host, conn
 		}
 		if recordHead != "" {
 			if rerr := recordPulled(ctx, h, conn, s.ID, recordHead); rerr != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if errors.Is(rerr, context.Canceled) {
+					return nil, rerr
+				}
 				if !jsonOn(cmd) {
 					printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
 				}
-				return nil, recordPulledError(h, s, res, apply, rerr)
+				return nil, recordPulledError(cmd, h, s, res, apply, rerr)
 			}
 		}
 	}
@@ -314,7 +328,7 @@ func recordPulledOnHost(ctx context.Context, h client.Host, conn *client.Conn, s
 	return c.RecordPulled(rctx, sessionID, []string{commitHead})
 }
 
-func recordPulledError(h client.Host, s *client.Session, res client.PullBundleResult, apply bool, err error) error {
+func recordPulledError(cmd *cobra.Command, h client.Host, s *client.Session, res client.PullBundleResult, apply bool, err error) error {
 	done := "the commits are already in your local repository"
 	switch {
 	case !res.NothingNew && apply:
@@ -324,9 +338,17 @@ func recordPulledError(h client.Host, s *client.Session, res client.PullBundleRe
 	case !res.NothingNew:
 		done = "fetched changes locally"
 	}
+	retryCmd := sessionCommand(h.Name, s.ID, "pull")
+	if cmd != nil && cmd.Parent() != nil {
+		retryCmd = tryAddress(cmd, h.Name, s.ID)
+	}
+	hint := retryCmd
+	if retryCmd != lsOf(h.Name) {
+		hint = fmt.Sprintf("Run %s again once %s answers so it records the pulled commits.", retryCmd, shown(h.Name))
+	}
 	return &client.UserError{
 		Msg:  fmt.Sprintf("%s, but could not mark commits as pulled on %s: %s", done, shown(h.Name), client.CleanLine(err.Error())),
-		Hint: fmt.Sprintf("Run %s pull %s again once %s answers so it records the pulled commits.", brand.Name, client.CommandTarget(h.Name, s.ID), shown(h.Name)),
+		Hint: hint,
 		Code: "record_pulled_failed",
 		Kind: client.KindFailed,
 	}
