@@ -164,6 +164,8 @@ func (w *wizard) onSaved(m *Model, msg hostSavedMsg) tea.Cmd {
 		return m.dropConn(w.takeConn())
 	}
 	if msg.baselineWarn != "" {
+		w.baselineWarn = msg.baselineWarn
+		w.hasBaseline = false
 		w.checks = append(w.checks, check{name: "baseline", state: ckNote, detail: msg.baselineWarn})
 	}
 	w.saved = true

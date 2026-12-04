@@ -100,12 +100,18 @@ func (w *wizard) runView(m *Model, cw int) (string, []string, []hint) {
 func (w *wizard) doneView(cw int) ([]string, []hint) {
 	body := []string{""}
 	if w.flow == nil {
+		if warn := w.baselineWarningLines(cw); len(warn) > 0 {
+			body = append(body, warn...)
+		}
 		return body, []hint{{"esc", "close"}}
 	}
 	for _, it := range w.flow.Shown() {
 		body = append(body, lineRow(w.flow.Line(it.Agent.Kind), cw)...)
 	}
 	body = append(body, "", sBold.Render("Start your first session:"), "  "+sAccent.Render(trunc(w.flow.FirstSession(), cw-2)))
+	if warn := w.baselineWarningLines(cw); len(warn) > 0 {
+		body = append(append(body, ""), warn...)
+	}
 	return body, []hint{{"enter", "start a session"}, {"esc", "close"}}
 }
 

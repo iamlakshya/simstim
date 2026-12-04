@@ -337,7 +337,7 @@ func (w *wizard) submit(m *Model) tea.Cmd {
 }
 
 // cliHint is the command that does the same with prompts allowed.
-func (w *wizard) cliHint() string {
+func (w *wizard) hostAddCmd() string {
 	s := fmt.Sprintf("%s host add %s", brand.Name, client.ShellQuote(w.host.Name))
 	if w.host.SSH != w.host.Name {
 		s += " " + client.ShellQuote(w.host.SSH)
@@ -345,7 +345,11 @@ func (w *wizard) cliHint() string {
 	if w.host.SSHConfig != "" {
 		s += " --ssh-config " + client.ShellQuote(w.host.SSHConfig)
 	}
-	return s + " (it can ask for passwords)"
+	return s
+}
+
+func (w *wizard) cliHint() string {
+	return w.hostAddCmd() + " (it can ask for passwords)"
 }
 
 // sshErr explains a failed SSH step. The wizard cannot show SSH's prompts,
@@ -360,6 +364,7 @@ func (w *wizard) sshErr(err error) error {
 
 func (w *wizard) probe(m *Model) tea.Cmd {
 	w.step, w.err = wzTest, nil
+	w.baseline, w.hasBaseline, w.baselineWarn = client.HostBaseline{}, false, ""
 	w.checks = []check{{name: "connect", state: ckRunning}}
 	ctx, seq, cleanup := w.begin(m)
 	be, h, clock := m.be, w.host, m.now

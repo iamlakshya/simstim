@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
@@ -280,11 +281,28 @@ func TestWizardFreshConnAdoptionResetsFlagsAndMonitorsDisconnect(t *testing.T) {
 
 type baselineFakeBackend struct {
 	*fakeBackend
+	sandbox              *sandboxFakeConn
 	installBaselineCalls atomic.Int32
 	captureCalls         atomic.Int32
 	captureWarn          string
+	saveErr              error
 	savedMu              sync.Mutex
 	savedBaseline        map[string]client.HostBaseline
+}
+
+func (b *baselineFakeBackend) Dial(ctx context.Context, h client.Host) (Conn, error) {
+	base, err := b.fakeBackend.Dial(ctx, h)
+	if err != nil || b.sandbox == nil {
+		return base, err
+	}
+	return &sandboxFakeConn{
+		Conn:     base,
+		features: b.sandbox.features,
+		probe:    b.sandbox.probe,
+		probeErr: b.sandbox.probeErr,
+		prepRes:  b.sandbox.prepRes,
+		prepErr:  b.sandbox.prepErr,
+	}, nil
 }
 
 func (b *baselineFakeBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, string, error) {
@@ -307,6 +325,9 @@ func (b *baselineFakeBackend) CaptureHostBaseline(_ context.Context, _ client.Ho
 }
 
 func (b *baselineFakeBackend) SaveHostBaseline(name string, bl client.HostBaseline) error {
+	if b.saveErr != nil {
+		return b.saveErr
+	}
 	b.savedMu.Lock()
 	defer b.savedMu.Unlock()
 	if b.savedBaseline == nil {
@@ -386,6 +407,76 @@ func TestWizardCapturesAndSavesBaseline(t *testing.T) {
 		}
 		if !found {
 			t.Fatalf("wizard checks = %+v, want failed home baseline warning check", wz.checks)
+		}
+	})
+
+	t.Run("sandbox-capable setup keeps baseline capture and save warnings on final screens", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			captureWarn string
+			saveErr     error
+			wantSubstr  string
+		}{
+			{
+				name:        "capture failure",
+				captureWarn: "Could not capture home baseline on warnbox: permission denied.",
+				wantSubstr:  "permission denied",
+			},
+			{
+				name:       "save failure",
+				saveErr:    errors.New("disk full"),
+				wantSubstr: "disk full",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				base := newFakeBackend()
+				base.probe = client.Platform{OS: "linux", Arch: "amd64", Installed: true}
+				base.installed = true
+				be := &baselineFakeBackend{
+					fakeBackend: base,
+					sandbox: &sandboxFakeConn{
+						features: map[string]bool{"sandbox": true, api.FeaturePrepare: true},
+						probe: api.CapProbe{
+							OS: "linux", Arch: "amd64", Kernel: "6.12.0", User: "me",
+							UserManager: true, Linger: true, KVM: api.KVM{Present: true, Usable: true},
+							MemTotal: 32 << 30, Runtimes: []string{"2026.11.0"},
+							Walls: []api.WallProbe{{Driver: "chv", Level: api.LevelMicroVM, Version: "55.0", OK: true}},
+						},
+						prepRes: api.PrepareResult{
+							Level: api.LevelMicroVM, Driver: "chv", BootMS: 750,
+							Runtime: "2026.11.0", Arch: "amd64", MemTotal: 32 << 30,
+						},
+					},
+					captureWarn: tc.captureWarn,
+					saveErr:     tc.saveErr,
+				}
+				hs := newModelHarness(t, New(context.Background(), be, Options{Now: func() time.Time { return now }}), base)
+				hs.send(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+				hs.key("a")
+				hs.typeText("me@warnbox")
+				hs.key("enter", "enter") // submit -> setup + save -> sandboxes probe + test boot + ready
+
+				wz, ok := hs.m.modal.(*wizard)
+				if !ok {
+					t.Fatalf("modal = %T, want *wizard", hs.m.modal)
+				}
+				if wz.step != wzReady || !wz.saved || !wz.sandboxAttempted {
+					t.Fatalf("wizard state = (step=%v saved=%v sandboxAttempted=%v), want (wzReady, true, true)", wz.step, wz.saved, wz.sandboxAttempted)
+				}
+				ready := ansi.Strip(wz.view(hs.m))
+				if !strings.Contains(ready, tc.wantSubstr) {
+					t.Fatalf("ready screen lost baseline warning %q:\n%s", tc.wantSubstr, ready)
+				}
+				if !strings.Contains(ready, "host add") || !strings.Contains(ready, "home baseline") {
+					t.Fatalf("ready screen missing actionable baseline hint:\n%s", ready)
+				}
+				wz.step = wzDone
+				done := ansi.Strip(wz.view(hs.m))
+				if !strings.Contains(done, tc.wantSubstr) || !strings.Contains(done, "host add") {
+					t.Fatalf("done screen missing baseline warning and hint:\n%s", done)
+				}
+			})
 		}
 	})
 }

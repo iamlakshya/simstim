@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/render"
 )
@@ -222,5 +223,25 @@ func (w *wizard) readyView(m *Model, cw int) []string {
 	if w.host.WallFloor != "" {
 		body = append(body, field("Floor", w.host.WallFloor))
 	}
+	if warn := w.baselineWarningLines(cw); len(warn) > 0 {
+		body = append(append(body, ""), warn...)
+	}
 	return body
+}
+
+func (w *wizard) baselineWarningLines(cw int) []string {
+	if w.hasBaseline || w.baselineWarn == "" {
+		return nil
+	}
+	msg := sentence(client.CleanLine(w.baselineWarn))
+	hint := fmt.Sprintf("Run %s to record a home baseline before using %s host rm --purge.", w.hostAddCmd(), brand.Name)
+	var out []string
+	for i, l := range wrap(msg, cw-2) {
+		lead := "  "
+		if i == 0 {
+			lead = sWarning.Render("!") + " "
+		}
+		out = append(out, lead+sPlain.Render(l))
+	}
+	return append(out, nextLines(hint, cw)...)
 }
