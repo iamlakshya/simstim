@@ -52,10 +52,8 @@ var (
 	maxLimitedConns      = 16
 )
 
-// holderConns tracks every accepted socket connection so shutdown closes
-// unauthenticated and unattached peers and waits for their goroutines.
-// Limited-access peers (hook socket and inside-session ping-only peers) use a
-// separate pool so they can never exhaust full-access control slots.
+// holderConns tracks accepted socket connections for clean shutdown, keeping
+// limited-access peers in a separate pool from full-access control slots.
 type holderConns struct {
 	mu      sync.Mutex
 	active  map[net.Conn]struct{}
@@ -130,18 +128,20 @@ func (h *Holder) acceptLoop(ln net.Listener, hookSock bool) {
 		if err != nil {
 			return
 		}
-		limited := hookSock || !h.fullPeer(conn)
-		if !h.trackConn(conn, limited) {
+		full := !hookSock && h.fullPeer(conn)
+		if !h.trackConn(conn, !full) {
 			continue
 		}
 		go func() {
 			defer h.untrackConn(conn)
-			h.serve(conn, hookSock)
+			h.serveChecked(conn, hookSock, !hookSock, full)
 		}()
 	}
 }
 
-func (h *Holder) serve(conn net.Conn, hookSock bool) {
+func (h *Holder) serve(conn net.Conn, hookSock bool) { h.serveChecked(conn, hookSock, false, false) }
+
+func (h *Holder) serveChecked(conn net.Conn, hookSock, fullKnown, isFull bool) {
 	c := &hclient{conn: conn, w: proto.NewWriter(conn), done: make(chan struct{})}
 	defer func() {
 		h.drop(c)
@@ -165,7 +165,7 @@ func (h *Holder) serve(conn net.Conn, hookSock bool) {
 		return
 	}
 	var refused *proto.Error
-	if c.access, refused = h.accessOf(conn, hookSock, hello.Role); refused != nil {
+	if c.access, refused = h.accessOf(conn, hookSock, hello.Role, fullKnown, isFull); refused != nil {
 		h.log.Warn("refused a connection", "role", hello.Role, "hook_socket", hookSock)
 		_ = c.w.WriteJSON(proto.TError, refused)
 		return

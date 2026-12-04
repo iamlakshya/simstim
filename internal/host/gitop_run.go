@@ -165,25 +165,35 @@ func gitOpWithin(kind *gitOpKind, req gitOpRequest, deadline time.Duration) (git
 	// The child leads a process group of its own, which holds git and its
 	// filters, so that the parent can stop all of them.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	retireChild := func() error {
-		if scope != gitNoScope {
-			stopScope(scope)
-		}
+	var stopScopeOnce sync.Once
+	killGroup := func() error {
 		if cmd.Process != nil && cmd.Process.Pid > 0 {
 			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		return nil
 	}
+	retireChild := func() error {
+		if scope != gitNoScope {
+			stopScopeOnce.Do(func() { stopScope(scope) })
+		}
+		return killGroup()
+	}
 	cmd.Cancel = retireChild
 	cmd.WaitDelay = gitOpWaitDelay
 	runErr := cmd.Run()
+	ans, plan, answered := readGitOpAnswers(out.Bytes())
 	// Always retire the scope and process group after completion so background
-	// processes spawned by git filters cannot outlive the operation.
-	_ = retireChild()
+	// processes spawned by git filters cannot outlive the operation. When the
+	// child already timed out on its own deadline, stopOwnProcesses already
+	// stopped the scope before the child exited.
+	if answered && ans.Error != nil && ans.Error.Code == api.CodeGitTimeout && ctx.Err() == nil {
+		_ = killGroup()
+	} else {
+		_ = retireChild()
+	}
 	if out.Overflowed() {
 		return gitOpAnswer{}, UserError("git_op", fmt.Sprintf("git-op %s output exceeded %d bytes", op, gitOpMaxStdoutBytes), gitOpHint)
 	}
-	ans, plan, answered := readGitOpAnswers(out.Bytes())
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return gitOpAnswer{Plan: plan}, gitTimeoutError(op, deadline)
@@ -250,9 +260,10 @@ func runGitOpChild(kind *gitOpKind, req gitOpRequest, enc *json.Encoder) error {
 		answered = true
 		return writeGitOpAnswer(enc, kind.name, a)
 	}
+	var stopOwnOnce sync.Once
 	timedOut := func() {
 		_ = answer(gitOpAnswer{Error: asProtoError(gitTimeoutError(kind.name, d))})
-		stopOwnProcesses()
+		stopOwnOnce.Do(stopOwnProcesses)
 	}
 	afterDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {

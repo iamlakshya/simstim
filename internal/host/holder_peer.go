@@ -75,11 +75,15 @@ func (h *Holder) fullPeer(conn net.Conn) bool {
 }
 
 // accessOf decides what a connection may do, from the socket it came to and
-// the role in its hello. A refusal comes back as an error to send before the
-// connection closes.
-func (h *Holder) accessOf(conn net.Conn, hookSock bool, role string) (access, *proto.Error) {
+// the role in its hello. When fullKnown is true on the session socket, isFull
+// carries the result of an earlier fullPeer check so peer placement runs once.
+// A refusal comes back as an error to send before the connection closes.
+func (h *Holder) accessOf(conn net.Conn, hookSock bool, role string, fullKnown, isFull bool) (access, *proto.Error) {
 	if !hookSock {
-		if h.fullPeer(conn) {
+		if !fullKnown {
+			isFull = h.fullPeer(conn)
+		}
+		if isFull {
 			return accessFull, nil
 		}
 		return accessPing, nil
