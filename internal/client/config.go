@@ -364,12 +364,18 @@ type ImagePolicySettings struct {
 }
 
 // ToSupply converts the config table into a sigstore.ImagePolicy, expanding a
-// leading "~/" on TrustedRoot.
+// leading "~/" on TrustedRoot using the default Store.
 func (p ImagePolicySettings) ToSupply() sigstore.ImagePolicy {
+	return p.ToSupplyIn(nil)
+}
+
+// ToSupplyIn converts the config table into a sigstore.ImagePolicy, expanding a
+// leading "~/" on TrustedRoot using st (or the default Store when st is nil).
+func (p ImagePolicySettings) ToSupplyIn(st *Store) sigstore.ImagePolicy {
 	return sigstore.ImagePolicy{
 		Identity:    strings.TrimSpace(p.Identity),
 		Issuer:      strings.TrimSpace(p.Issuer),
-		TrustedRoot: ExpandTildePath(p.TrustedRoot),
+		TrustedRoot: st.orDefault().ExpandTildePath(p.TrustedRoot),
 	}
 }
 

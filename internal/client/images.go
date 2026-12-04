@@ -154,7 +154,8 @@ func ResolveAndPinImageForHost(ctx context.Context, settings Settings, ref, host
 	if isDefault {
 		return defaultPinResult(canonical, pinned, arch), nil
 	}
-	policy, policyHash, err := validateImagePolicy(settings)
+	st := storeFromContext(ctx)
+	policy, policyHash, err := validateImagePolicy(st, settings)
 	if err != nil {
 		return ImagePinResult{}, err
 	}
@@ -163,7 +164,7 @@ func ResolveAndPinImageForHost(ctx context.Context, settings Settings, ref, host
 	if err != nil {
 		return ImagePinResult{}, clientImageError(err)
 	}
-	lockPath := storeFromContext(ctx).ImagesLockPath()
+	lockPath := st.ImagesLockPath()
 	lf, err := image.LoadLock(lockPath)
 	if err != nil {
 		return ImagePinResult{}, clientImageError(err)
@@ -207,12 +208,13 @@ func EnsurePinnedImageForStart(ctx context.Context, settings Settings, ref, host
 	if isDefault {
 		return defaultPinResult(canonical, pinnedDefault, arch), nil
 	}
-	policy, policyHash, err := validateImagePolicy(settings)
+	st := storeFromContext(ctx)
+	policy, policyHash, err := validateImagePolicy(st, settings)
 	if err != nil {
 		return ImagePinResult{}, err
 	}
 
-	lockPath := storeFromContext(ctx).ImagesLockPath()
+	lockPath := st.ImagesLockPath()
 	lf, err := image.LoadLock(lockPath)
 	if err != nil {
 		return ImagePinResult{}, clientImageError(err)

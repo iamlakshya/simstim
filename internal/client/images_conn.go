@@ -26,8 +26,8 @@ func defaultPinResult(canonical, pinned, arch string) ImagePinResult {
 	}
 }
 
-func validateImagePolicy(settings Settings) (sigstore.ImagePolicy, string, error) {
-	policy := settings.Sandbox.ImagePolicy.ToSupply()
+func validateImagePolicy(st *Store, settings Settings) (sigstore.ImagePolicy, string, error) {
+	policy := settings.Sandbox.ImagePolicy.ToSupplyIn(st)
 	if err := policy.Validate(); err != nil {
 		return sigstore.ImagePolicy{}, "", &UserError{
 			Msg:  err.Error(),
@@ -157,7 +157,7 @@ func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref s
 		}
 		return defaultPinResult(canonical, pinnedDefault, arch), nil
 	}
-	_, policyHash, err := validateImagePolicy(settings)
+	_, policyHash, err := validateImagePolicy(st, settings)
 	if err != nil {
 		return ImagePinResult{}, err
 	}
@@ -233,11 +233,12 @@ func (c *Conn) ensureSessionImage(ctx context.Context, a NewArgs) (NewArgs, erro
 	if rawImg == "" || rawImg == image.DefaultName {
 		return a, nil
 	}
-	settings, err := storeFromContext(ctx).LoadSettingsStrict()
+	st := storeFromContext(ctx)
+	settings, err := st.LoadSettingsStrict()
 	if err != nil {
 		return a, err
 	}
-	_, policyHash, err := validateImagePolicy(settings)
+	_, policyHash, err := validateImagePolicy(st, settings)
 	if err != nil {
 		return a, err
 	}

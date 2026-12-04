@@ -9,18 +9,24 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/supply/sigstore"
 )
 
 func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
+	globalHome := filepath.Join(t.TempDir(), "global-home")
 	globalCfg := filepath.Join(t.TempDir(), "global-cfg")
 	globalCache := filepath.Join(t.TempDir(), "global-cache")
 	globalState := filepath.Join(t.TempDir(), "global-state")
+	t.Setenv("HOME", globalHome)
 	t.Setenv("XDG_CONFIG_HOME", globalCfg)
 	t.Setenv("XDG_CACHE_HOME", globalCache)
 	t.Setenv("XDG_STATE_HOME", globalState)
 
+	stHome := filepath.Join(t.TempDir(), "st-home")
 	st := NewStore(Roots{
+		HomeDir:   stHome,
 		ConfigDir: filepath.Join(t.TempDir(), "st-cfg"),
 		CacheDir:  filepath.Join(t.TempDir(), "st-cache"),
 		StateDir:  filepath.Join(t.TempDir(), "st-state"),
@@ -161,5 +167,60 @@ func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
 	}
 	if !AlertURLHasCredential("https://example.com/hook?api_key=abc") || !clickURLHasCredential("https://example.com/open?signature=abc") {
 		t.Fatal("queryHasCredential failed to detect credential query keys")
+	}
+
+	// 6. ImagePolicySettings.ToSupplyIn and image verification expand "~/" via the contextual Store.
+	_, rawRoot, err := sigstore.LoadTrustedRoot("")
+	if err != nil {
+		t.Fatalf("LoadTrustedRoot embedded: %v", err)
+	}
+	if err := os.MkdirAll(stHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wantRoot := filepath.Join(stHome, "trusted_root.json")
+	if err := os.WriteFile(wantRoot, rawRoot, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	imgSettings := DefaultSettings()
+	imgSettings.Sandbox.ImagePolicy = ImagePolicySettings{
+		Identity:    "builder@example.com",
+		Issuer:      "https://token.actions.githubusercontent.com",
+		TrustedRoot: "~/trusted_root.json",
+	}
+	if got := imgSettings.Sandbox.ImagePolicy.ToSupplyIn(st).TrustedRoot; got != wantRoot {
+		t.Fatalf("ToSupplyIn(st).TrustedRoot = %q, want %q", got, wantRoot)
+	}
+	if got := imgSettings.Sandbox.ImagePolicy.ToSupply().TrustedRoot; got != filepath.Join(globalHome, "trusted_root.json") {
+		t.Fatalf("ToSupply().TrustedRoot = %q, want %q", got, filepath.Join(globalHome, "trusted_root.json"))
+	}
+
+	origResolve, origVerify := imageResolveFunc, imageVerifyFunc
+	t.Cleanup(func() { imageResolveFunc, imageVerifyFunc = origResolve, origVerify })
+	const testDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	imageResolveFunc = func(_ context.Context, ref string) (*image.Resolved, error) {
+		return &image.Resolved{Ref: ref, Digest: testDigest, ManifestChecked: true}, nil
+	}
+	var verifiedRoots []string
+	imageVerifyFunc = func(_ context.Context, _, _, _ string, _ map[string]string, policy sigstore.ImagePolicy) (image.LockSignature, error) {
+		verifiedRoots = append(verifiedRoots, policy.TrustedRoot)
+		h, herr := policy.Hash()
+		if herr != nil {
+			return image.LockSignature{}, herr
+		}
+		return image.LockSignature{
+			Arch:           "amd64",
+			PlatformDigest: testDigest,
+			SignedBy:       policy.Identity,
+			Policy:         h,
+		}, nil
+	}
+	if _, err := ResolveAndPinImageForHost(ctx, imgSettings, "ghcr.io/acme/dev:v1", "box", "amd64", false); err != nil {
+		t.Fatalf("ResolveAndPinImageForHost with isolated Store: %v", err)
+	}
+	if _, err := EnsurePinnedImageForStart(ctx, imgSettings, "ghcr.io/acme/start:v1", "box", "amd64"); err != nil {
+		t.Fatalf("EnsurePinnedImageForStart with isolated Store: %v", err)
+	}
+	if len(verifiedRoots) != 2 || verifiedRoots[0] != wantRoot || verifiedRoots[1] != wantRoot {
+		t.Fatalf("verifiedRoots = %q, want [%q %q]", verifiedRoots, wantRoot, wantRoot)
 	}
 }
