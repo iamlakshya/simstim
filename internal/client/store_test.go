@@ -471,3 +471,40 @@ func TestStoreBaselineRootStepsAndWithStoreContext(t *testing.T) {
 		t.Fatalf("hasSavedHost(s2, box) = (%v, %v), want (false, nil)", has2, err)
 	}
 }
+
+type routeStoreTestLifecycle struct {
+	tr Transport
+}
+
+func (l *routeStoreTestLifecycle) Status(context.Context) (string, error) { return MachineRunning, nil }
+func (l *routeStoreTestLifecycle) Start(context.Context) error            { return nil }
+func (l *routeStoreTestLifecycle) Stop(context.Context) error             { return nil }
+func (l *routeStoreTestLifecycle) Destroy(context.Context) error          { return nil }
+func (l *routeStoreTestLifecycle) Transport(context.Context, bool) (Transport, error) {
+	return l.tr, nil
+}
+
+func TestRouteToAttachesContextStoreToProviderSSH(t *testing.T) {
+	t.Parallel()
+	st := newIsolatedTestStore(t)
+	h := Host{Name: "limabox", Machine: &Machine{Provider: "lima-stub", ID: "vm-1"}}
+	rawSSH := &SSH{Host: Host{Name: "limabox", SSH: "dev@127.0.0.1"}}
+	ctx := WithStore(context.Background(), st)
+	ctx = WithMachineOpener(ctx, func(Host) (Lifecycle, error) {
+		return &routeStoreTestLifecycle{tr: rawSSH}, nil
+	})
+	rt, err := routeTo(ctx, h, false)
+	if err != nil {
+		t.Fatalf("routeTo: %v", err)
+	}
+	gotSSH, ok := rt.t.(*SSH)
+	if !ok {
+		t.Fatalf("routeTo transport type = %T, want *SSH", rt.t)
+	}
+	if gotSSH.Store != st {
+		t.Fatalf("routeTo(*SSH).Store = %p, want %p", gotSSH.Store, st)
+	}
+	if rawSSH.Store != nil {
+		t.Fatal("routeTo mutated provider's original *SSH instance instead of cloning")
+	}
+}

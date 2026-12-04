@@ -110,6 +110,13 @@ func routeTo(ctx context.Context, h Host, interactive bool) (route, error) {
 		if err := ensureSavedHostPinned(ctx, s.Host, interactive); err != nil {
 			return route{}, err
 		}
+		if s.Store == nil {
+			if st := explicitStoreFromContext(ctx); st != nil {
+				cp := *s
+				cp.Store = st
+				t = &cp
+			}
+		}
 	}
 	return route{t: t, lc: lc}, nil
 }
