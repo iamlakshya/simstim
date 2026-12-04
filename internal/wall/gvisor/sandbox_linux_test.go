@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -575,5 +576,79 @@ exit 0
 	}
 	if _, err := os.Stat(filepath.Join(sessDir, "runsc")); !os.IsNotExist(err) {
 		t.Fatalf("runsc rootDir still exists after successful delete retry: %v", err)
+	}
+}
+
+func TestDeleteRunscContainerTryHintMatchesDeleteArgsAndRunsInShell(t *testing.T) {
+	tmp := t.TempDir()
+	specialDir := filepath.Join(tmp, "dir with space", "it's ok")
+	if err := os.MkdirAll(specialDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeRunsc := filepath.Join(specialDir, "fake runsc")
+	rootDir := filepath.Join(specialDir, "runsc root")
+	argvFile := filepath.Join(tmp, "argv.txt")
+	okFlag := filepath.Join(tmp, "allow-ok")
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$@\" > '" + argvFile + "'\n" +
+		"if [ -f '" + okFlag + "' ]; then\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"if [ \"$TEST_RUNSC_SILENT\" != \"1\" ]; then\n" +
+		"  echo 'container busy' >&2\n" +
+		"fi\n" +
+		"exit 1\n"
+	if err := os.WriteFile(fakeRunsc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	wantArgs := DeleteArgs(rootDir, "s-hint01")
+	for _, tc := range []struct {
+		name   string
+		silent bool
+	}{
+		{name: "with stderr", silent: false},
+		{name: "empty stderr", silent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(okFlag)
+			_ = os.Remove(argvFile)
+			if tc.silent {
+				t.Setenv("TEST_RUNSC_SILENT", "1")
+			} else {
+				t.Setenv("TEST_RUNSC_SILENT", "")
+			}
+
+			err := deleteRunscContainer(context.Background(), fakeRunsc, rootDir, "s-hint01")
+			if err == nil {
+				t.Fatal("deleteRunscContainer = nil, want error")
+			}
+			_, hint, ok := strings.Cut(err.Error(), ". Try: ")
+			if !ok || hint == "" {
+				t.Fatalf("error %q missing '. Try: ' hint", err.Error())
+			}
+			if strings.Contains(hint, "delete --force --root") {
+				t.Fatalf("Try hint has invalid flag order: %q", hint)
+			}
+			if !strings.Contains(hint, "--ignore-cgroups") {
+				t.Fatalf("Try hint missing --ignore-cgroups: %q", hint)
+			}
+
+			if err := os.WriteFile(okFlag, []byte("1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, runErr := exec.Command("/bin/sh", "-c", hint).CombinedOutput()
+			if runErr != nil {
+				t.Fatalf("running Try hint %q failed: %v\n%s", hint, runErr, out)
+			}
+			rawArgv, rerr := os.ReadFile(argvFile)
+			if rerr != nil {
+				t.Fatalf("read recorded argv: %v", rerr)
+			}
+			gotArgs := strings.Split(strings.TrimSuffix(string(rawArgv), "\n"), "\n")
+			if !slices.Equal(gotArgs, wantArgs) {
+				t.Fatalf("Try hint argv = %q, want %q", gotArgs, wantArgs)
+			}
+		})
 	}
 }

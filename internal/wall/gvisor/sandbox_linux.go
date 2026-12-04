@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -188,15 +189,26 @@ func deleteRunscContainer(ctx context.Context, runscPath, rootDir, cid string) e
 	}
 	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := procrun.RunCmd(dctx, runscPath, DeleteArgs(rootDir, cid)...)
+	args := DeleteArgs(rootDir, cid)
+	out, err := procrun.RunCmd(dctx, runscPath, args...)
 	if err == nil {
 		return nil
 	}
+	cmd := formatShellCommand(runscPath, args)
 	msg := wall.FirstNonEmptyLine(string(out))
 	if msg != "" {
-		return fmt.Errorf("delete gVisor container %s: %w (%s). Try: run %s delete --force --root %s %s", cid, err, msg, runscPath, rootDir, cid)
+		return fmt.Errorf("delete gVisor container %s: %w (%s). Try: %s", cid, err, msg, cmd)
 	}
-	return fmt.Errorf("delete gVisor container %s: %w. Try: run %s delete --force --root %s %s", cid, err, runscPath, rootDir, cid)
+	return fmt.Errorf("delete gVisor container %s: %w. Try: %s", cid, err, cmd)
+}
+
+func formatShellCommand(exe string, args []string) string {
+	parts := make([]string, 0, 1+len(args))
+	parts = append(parts, api.ShellQuote(exe))
+	for _, arg := range args {
+		parts = append(parts, api.ShellQuote(arg))
+	}
+	return strings.Join(parts, " ")
 }
 
 // Stderr returns bounded diagnostic stderr captured from runsc.
