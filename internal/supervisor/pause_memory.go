@@ -366,6 +366,7 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 			}
 		}
 	}
+	confirmed := true
 	if sbExit != nil {
 		waitLimit := s.sandboxExitWait()
 		if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
@@ -376,15 +377,20 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 				}
 			}
 			if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
+				confirmed = false
 				timeoutErr := fmt.Errorf("paused sandbox did not confirm exit within %s", 2*waitLimit)
 				stopErr = errors.Join(stopErr, timeoutErr)
 				if s.log != nil {
-					s.log.Error("paused sandbox exit unconfirmed; continuing teardown", "err", stopErr)
+					s.log.Error("paused sandbox exit unconfirmed; preserving runtime ownership", "err", stopErr)
 				}
 			}
 		}
 	}
-	_ = s.sb.Destroy()
+	destroyErr := s.sb.Destroy()
+	if !confirmed {
+		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr, destroyErr)
+		return errors.Join(stopErr, destroyErr, tailErr)
+	}
 
 	auditEvent := "pause_memory"
 	stopEventReason := "stop"
@@ -393,5 +399,5 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 		stopEventReason = "idle_stop"
 	}
 	tailErr := s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, true)
-	return errors.Join(stopErr, tailErr)
+	return errors.Join(stopErr, destroyErr, tailErr)
 }

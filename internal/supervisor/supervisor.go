@@ -126,6 +126,7 @@ type Supervisor struct {
 	mu                   sync.Mutex
 	m                    *host.Manifest
 	sessions             map[string]*sandboxSession
+	resumedChildren      []*sandboxSession
 	mem                  host.MemTracker
 	res                  host.ResourceSampler
 	starting             bool
@@ -153,6 +154,7 @@ type Supervisor struct {
 	holdRev              uint64
 
 	saveMu          sync.Mutex
+	renameMu        sync.Mutex
 	pulledMu        sync.Mutex
 	fxMu            sync.Mutex
 	saveImageMu     sync.Mutex
@@ -282,6 +284,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	}
 	s.audit.SetErrorHandler(s.handleAuditError)
 	s.log.Info("supervisor starting", "session", id, "version", version.Version)
+	defer s.clearSecretRules()
 	defer s.closeAllSetupLogs()
 	s.recordPreBootMemoryFallback(opt.MemoryFallbackReason)
 
@@ -359,9 +362,11 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	s.mu.Unlock()
 	s.syncPolicyPorts(&startCP, false)
 
-	// Start serving the session socket and ticks before publishing the started
-	// manifest so callers woken by waitStarted always reach a live acceptLoop.
+	// Start serving the session sockets and ticks before publishing the started
+	// manifest so callers woken by waitStarted always reach a live acceptLoop
+	// with signal handlers and policy port grants already installed.
 	go s.acceptLoop()
+	s.startResumedChildLoops()
 	s.wg.Add(1)
 	go s.tickLoop()
 	if err := s.save(false); err != nil {
@@ -377,6 +382,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 }
 
 func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error {
+	defer clear(secretEnv)
 	bootTimeout := s.opt.BootTimeout
 	if bootTimeout <= 0 {
 		bootTimeout = 20 * time.Second

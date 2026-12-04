@@ -7,11 +7,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
@@ -24,6 +22,9 @@ const (
 	defaultSpawnTimeout  = 15 * time.Second
 	spawnRollbackTimeout = 5 * time.Second
 	spawnRollbackGraceMS = 1000
+	// maxSandboxChildren caps non-primary child sessions admitted into one
+	// sandbox so spawn reservation and memory restore enforce one shared limit.
+	maxSandboxChildren = 64
 )
 
 type sandboxSession struct {
@@ -208,8 +209,24 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	}
 	s.allowAndRecordExtraAgent(ctx, cm.Agent.Kind)
 	s.audit.Record(AuditEntry{Event: "spawn", Session: cm.ID, Detail: cm.Agent.Kind})
-	go s.acceptChildLoop(pending)
+	s.startChildAcceptLoop(pending)
 	writeResponse(w, req.ID, savedCopy, nil)
+}
+
+func (s *Supervisor) startChildAcceptLoop(child *sandboxSession) {
+	if child == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.stopping || s.ended || child.ended || child.ln == nil || child.acceptDone != nil {
+		s.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	child.acceptDone = done
+	ln := child.ln
+	s.mu.Unlock()
+	go s.acceptChildLoop(child, ln, done)
 }
 
 func (s *Supervisor) reservePendingChild(cm *host.Manifest) (pending *sandboxSession, primaryUnit, primaryImageRef, wallLevel string, perr *proto.Error) {
@@ -220,6 +237,19 @@ func (s *Supervisor) reservePendingChild(cm *host.Manifest) (pending *sandboxSes
 	}
 	if _, dup := s.sessions[cm.ID]; dup {
 		return nil, "", "", "", &proto.Error{Code: "bad_request", Message: "session " + cm.ID + " already exists in this sandbox", Hint: "Try again."}
+	}
+	childCount := 0
+	for id := range s.sessions {
+		if id != s.id {
+			childCount++
+		}
+	}
+	if childCount >= maxSandboxChildren {
+		return nil, "", "", "", &proto.Error{
+			Code:    "child_limit",
+			Message: "this sandbox already runs the maximum number of child sessions",
+			Hint:    "Stop an unused session in this sandbox or start a new sandbox.",
+		}
 	}
 	primaryUnit = s.m.Run.Unit
 	primaryImageRef = host.SessionImageLabel(s.m)
@@ -243,7 +273,6 @@ func (s *Supervisor) reservePendingChild(cm *host.Manifest) (pending *sandboxSes
 		m:            &placeholderM,
 		starting:     true,
 		setupPending: cm.RunHook != "",
-		acceptDone:   make(chan struct{}),
 	}
 	s.sessions[cm.ID] = pending
 	return pending, primaryUnit, primaryImageRef, wallLevel, nil
@@ -314,10 +343,10 @@ func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifes
 	return savedCopy, true
 }
 
-func (s *Supervisor) acceptChildLoop(child *sandboxSession) {
-	defer close(child.acceptDone)
+func (s *Supervisor) acceptChildLoop(child *sandboxSession, ln net.Listener, done chan struct{}) {
+	defer close(done)
 	for {
-		conn, err := child.ln.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
@@ -364,14 +393,16 @@ func (s *Supervisor) killChildSession(id string) *proto.Error {
 		return nil
 	}
 	child.ended = true
+	ln := child.ln
+	acceptDone := child.acceptDone
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	child.closeSetupLog()
 
-	if child.ln != nil {
-		_ = child.ln.Close()
-		if child.acceptDone != nil {
-			<-child.acceptDone
+	if ln != nil {
+		_ = ln.Close()
+		if acceptDone != nil {
+			<-acceptDone
 		}
 	}
 	_ = os.Remove(paths.Socket(id))
@@ -399,84 +430,4 @@ func (s *Supervisor) killChildSession(id string) *proto.Error {
 		}
 	}
 	return nil
-}
-
-func (s *Supervisor) closeChildSockets() {
-	s.mu.Lock()
-	var children []*sandboxSession
-	for id, sess := range s.sessions {
-		if id != s.id {
-			children = append(children, sess)
-		}
-	}
-	s.mu.Unlock()
-	for _, child := range children {
-		if child.ln != nil {
-			_ = child.ln.Close()
-			if child.acceptDone != nil {
-				<-child.acceptDone
-			}
-		}
-		_ = os.Remove(paths.Socket(child.id))
-	}
-}
-
-// finalizeChildrenLocked marks all committed child sessions ended according to
-// sr and returns copies of their manifests to save. Caller holds s.mu.
-func (s *Supervisor) finalizeChildrenLocked(sr stopRequest, now time.Time) []*host.Manifest {
-	var out []*host.Manifest
-	for id, sess := range s.sessions {
-		if id == s.id || sess.starting {
-			continue
-		}
-		sess.ended = true
-		applyStopToManifest(sess.m, sr, now)
-		cp := snapshotManifest(sess.m)
-		out = append(out, &cp)
-	}
-	return out
-}
-
-func (s *Supervisor) allowAndRecordExtraAgent(ctx context.Context, kind string) {
-	ag, ok := agents.Find(kind)
-	if !ok || len(ag.Egress) == 0 {
-		return
-	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
-	s.recordExtraAgent(kind)
-	s.allowAgentEgress(ctx, kind)
-}
-
-func (s *Supervisor) allowAgentEgress(ctx context.Context, kind string) {
-	if s.egress == nil {
-		return
-	}
-	ag, ok := agents.Find(kind)
-	if !ok {
-		return
-	}
-	for _, h := range ag.Egress {
-		if h == "" {
-			continue
-		}
-		if err := s.egress.Allow(ctx, h); err != nil {
-			// Model gateway hosts and locked hosts intentionally refuse direct Allow.
-			s.log.Debug("joining agent egress host not directly allowed", "agent", kind, "host", h, "err", err)
-		}
-	}
-}
-
-func (s *Supervisor) recordExtraAgent(kind string) {
-	s.mu.Lock()
-	if s.m.Wall == nil || kind == s.m.Agent.Kind || slices.Contains(s.m.Wall.ExtraAgents, kind) {
-		s.mu.Unlock()
-		return
-	}
-	wallCopy := *s.m.Wall
-	wallCopy.ExtraAgents = append(slices.Clone(s.m.Wall.ExtraAgents), kind)
-	s.m.Wall = &wallCopy
-	s.dirty = true
-	s.mu.Unlock()
-	_ = s.save(false)
 }

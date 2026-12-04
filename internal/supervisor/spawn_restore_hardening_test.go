@@ -224,15 +224,14 @@ func TestKillChildSessionRetainsTrackingOnFailureAndReportsSaveError(t *testing.
 		t.Fatalf("listenChildSocket: %+v", lerr)
 	}
 	child := &sandboxSession{
-		id:         childID,
-		m:          &host.Manifest{Schema: 1, ID: childID, SandboxOf: sup.id},
-		ln:         ln,
-		acceptDone: make(chan struct{}),
+		id: childID,
+		m:  &host.Manifest{Schema: 1, ID: childID, SandboxOf: sup.id},
+		ln: ln,
 	}
 	sup.mu.Lock()
 	sup.sessions[childID] = child
 	sup.mu.Unlock()
-	go sup.acceptChildLoop(child)
+	sup.startChildAcceptLoop(child)
 
 	// First kill fails: child must stay tracked and socket must stay open for retry.
 	var buf1 bytes.Buffer
@@ -302,7 +301,7 @@ func TestPrepareResumedChildrenRejectsInvalidAndDeduplicates(t *testing.T) {
 		{Session: childID, Alive: true, AgentPID: 201},
 		{Session: childID, Alive: true, AgentPID: 202},
 	}, "unit.service", time.Now().UTC())
-	defer closePreparedChildren(prepared)
+	defer closePreparedChildren(prepared, true)
 
 	if len(prepared) != 1 {
 		t.Fatalf("prepared len = %d, want 1 (invalid and duplicate entries must be skipped)", len(prepared))

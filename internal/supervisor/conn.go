@@ -136,6 +136,27 @@ func (s *Supervisor) closeSocket() {
 	})
 }
 
+// closeListenerKeepFile closes ln without unlinking the underlying Unix
+// socket file on disk. Go's net.UnixListener unlinks on Close by default.
+func closeListenerKeepFile(ln net.Listener) {
+	if ln == nil {
+		return
+	}
+	if ul, ok := ln.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	_ = ln.Close()
+}
+
+// closeSocketKeepFile closes the listener without removing paths.Socket(s.id)
+// when sandbox termination was not confirmed, preventing callers from treating
+// the session as cleanly stopped.
+func (s *Supervisor) closeSocketKeepFile() {
+	s.closeSockOnce.Do(func() {
+		closeListenerKeepFile(s.ln)
+	})
+}
+
 func (s *Supervisor) acceptLoop() {
 	defer close(s.acceptDone)
 	for {
