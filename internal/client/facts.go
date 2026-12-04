@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -220,20 +220,24 @@ func fallbackHostFacts(ctx context.Context, conn *Conn) (api.HostFacts, time.Dur
 		DiskFree:       info.DiskFree,
 		Level:          conn.Host.WallFloor,
 	}
-	applyFallbackProbe(ctx, conn, &f)
-	applyFallbackSessions(ctx, conn, &f)
+	if err := applyFallbackProbe(ctx, conn, &f); err != nil {
+		return api.HostFacts{}, rtt, false, err
+	}
+	if err := applyFallbackSessions(ctx, conn, &f); err != nil {
+		return api.HostFacts{}, rtt, false, err
+	}
 	f.Room = max(f.MemForSessions-f.MemReserved, 0)
 	applyFallbackImages(ctx, conn, &f)
 	return f, rtt, false, nil
 }
 
-func applyFallbackProbe(ctx context.Context, conn *Conn, f *api.HostFacts) {
+func applyFallbackProbe(ctx context.Context, conn *Conn, f *api.HostFacts) error {
 	if !conn.HasFeature("sandbox") {
-		return
+		return nil
 	}
 	p, err := conn.CapProbe(ctx, "")
 	if err != nil {
-		return
+		return fmt.Errorf("probe host capabilities: %w", err)
 	}
 	nowLvl, _ := api.LevelsFor(p, api.RuntimeStatus{})
 	f.Level = nowLvl
@@ -243,12 +247,13 @@ func applyFallbackProbe(ctx context.Context, conn *Conn, f *api.HostFacts) {
 	if p.DiskFree > 0 {
 		f.DiskFree = p.DiskFree
 	}
+	return nil
 }
 
-func applyFallbackSessions(ctx context.Context, conn *Conn, f *api.HostFacts) {
+func applyFallbackSessions(ctx context.Context, conn *Conn, f *api.HostFacts) error {
 	list, err := conn.Sessions(ctx)
 	if err != nil {
-		return
+		return fmt.Errorf("list host sessions: %w", err)
 	}
 	for _, s := range list {
 		if s.Alive && !Ended(s) && s.SandboxOf == "" && api.IsWalled(s.Wall) {
@@ -258,6 +263,7 @@ func applyFallbackSessions(ctx context.Context, conn *Conn, f *api.HostFacts) {
 			}
 		}
 	}
+	return nil
 }
 
 func applyFallbackImages(ctx context.Context, conn *Conn, f *api.HostFacts) {
@@ -287,20 +293,15 @@ func isUnreachableErr(err error) bool {
 	return errors.As(err, &ue) && (ue.Code == "unreachable" || ue.Code == "host_stopped")
 }
 
-const maxFactsCacheBytes = 4 << 20
+var maxFactsCacheBytes int64 = 4 << 20
 
 func loadFactsCache(ctx context.Context) map[string]CachedHostFacts {
 	p := factsCachePath(ctx)
 	if p == "" {
 		return map[string]CachedHostFacts{}
 	}
-	f, err := os.Open(p)
+	b, err := readBoundedRegularFile(p, maxFactsCacheBytes)
 	if err != nil {
-		return map[string]CachedHostFacts{}
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxFactsCacheBytes+1))
-	if err != nil || int64(len(b)) > maxFactsCacheBytes {
 		return map[string]CachedHostFacts{}
 	}
 	var doc factsCacheDoc
@@ -327,14 +328,48 @@ func saveFactsCacheUpdates(ctx context.Context, updates map[string]CachedHostFac
 	for k, v := range updates {
 		cur[k] = v
 	}
-	b, err := json.MarshalIndent(factsCacheDoc{Version: 1, Hosts: cur}, "", "  ")
-	if err != nil {
+	b, ok := marshalBoundedFactsCache(cur, updates)
+	if !ok {
+		DebugLog().Debug("skip save facts cache: encoded payload exceeds limit", "limit", maxFactsCacheBytes)
 		return
 	}
-	b = append(b, '\n')
 	if err := writeFileAtomic(factsCachePath(ctx), b); err != nil {
 		DebugLog().Debug("save facts cache failed", "err", err)
 	}
+}
+
+func marshalBoundedFactsCache(cur, keep map[string]CachedHostFacts) ([]byte, bool) {
+	encode := func(hosts map[string]CachedHostFacts) ([]byte, bool) {
+		b, err := json.MarshalIndent(factsCacheDoc{Version: 1, Hosts: hosts}, "", "  ")
+		if err != nil {
+			return nil, false
+		}
+		b = append(b, '\n')
+		return b, int64(len(b)) <= maxFactsCacheBytes
+	}
+	if b, ok := encode(cur); ok {
+		return b, true
+	}
+	var evictable []string
+	for k := range cur {
+		if _, protected := keep[k]; !protected {
+			evictable = append(evictable, k)
+		}
+	}
+	sort.Slice(evictable, func(i, j int) bool {
+		ti, tj := cur[evictable[i]].At, cur[evictable[j]].At
+		if !ti.Equal(tj) {
+			return ti.Before(tj)
+		}
+		return evictable[i] < evictable[j]
+	})
+	for _, k := range evictable {
+		delete(cur, k)
+		if b, ok := encode(cur); ok {
+			return b, true
+		}
+	}
+	return nil, false
 }
 
 // ParseNoRoomFacts extracts fresh HostFacts embedded in a host's no_room error

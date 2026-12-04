@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestFetchFactsMixedCachedAndLiveNoConcurrentMapWrite(t *testing.T) {
@@ -75,5 +77,84 @@ func TestFetchFactsUsesStoreFromContext(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(CacheDir(), "facts.json")); !os.IsNotExist(err) {
 		t.Fatalf("facts.json leaked into global CacheDir: err=%v", err)
+	}
+}
+
+func TestFallbackHostFactsPropagatesRequiredProbeErrors(t *testing.T) {
+	// 1. Failing CapProbe must fail fallbackHostFacts instead of returning an unverified wall floor.
+	connCapErr := dialStubBridgeConn(t, "cap-err", []string{"sandbox"}, func(req proto.Request) (any, *proto.Error) {
+		switch req.Op {
+		case api.OpDoctor:
+			return HostInfo{OS: "linux", Arch: "amd64", CPUs: 4, MemTotal: 8 << 30, MemoryMax: 6 << 30}, nil
+		case api.OpSandboxProbe:
+			return nil, &proto.Error{Code: "failed", Message: "probe exploded"}
+		case api.OpLs:
+			return []Session{}, nil
+		default:
+			return nil, &proto.Error{Code: "bad_request", Message: "unexpected op " + req.Op}
+		}
+	})
+	connCapErr.Host.WallFloor = api.LevelMicroVM
+	if _, _, _, err := fallbackHostFacts(context.Background(), connCapErr); err == nil || !strings.Contains(err.Error(), "probe host capabilities") {
+		t.Fatalf("fallbackHostFacts with failing CapProbe = %v, want probe error", err)
+	}
+
+	// 2. Failing Sessions must fail fallbackHostFacts instead of reporting MemReserved=0 / full Room.
+	connLsErr := dialStubBridgeConn(t, "ls-err", nil, func(req proto.Request) (any, *proto.Error) {
+		switch req.Op {
+		case api.OpDoctor:
+			return HostInfo{OS: "linux", Arch: "amd64", CPUs: 4, MemTotal: 8 << 30, MemoryMax: 6 << 30}, nil
+		case api.OpLs:
+			return nil, &proto.Error{Code: "failed", Message: "sessions unavailable"}
+		default:
+			return nil, &proto.Error{Code: "bad_request", Message: "unexpected op " + req.Op}
+		}
+	})
+	if _, _, _, err := fallbackHostFacts(context.Background(), connLsErr); err == nil || !strings.Contains(err.Error(), "list host sessions") {
+		t.Fatalf("fallbackHostFacts with failing Sessions = %v, want sessions error", err)
+	}
+}
+
+func TestSaveFactsCacheUpdatesEnforcesSizeCapAndPreservesValidFile(t *testing.T) {
+	origMax := maxFactsCacheBytes
+	maxFactsCacheBytes = 600
+	t.Cleanup(func() { maxFactsCacheBytes = origMax })
+
+	cacheDir := t.TempDir()
+	ctx := WithStore(context.Background(), NewStore(Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  cacheDir,
+		StateDir:  t.TempDir(),
+	}))
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	origNow := factsNow
+	t.Cleanup(func() { factsNow = origNow })
+
+	factsNow = func() time.Time { return t0 }
+	UpdateCachedFacts(ctx, "old-host", api.HostFacts{At: t0, CPUs: 2}, 2*time.Millisecond, true)
+	factsNow = func() time.Time { return t0.Add(time.Minute) }
+	UpdateCachedFacts(ctx, "new-host", api.HostFacts{At: t0.Add(time.Minute), CPUs: 4}, 3*time.Millisecond, true)
+
+	// Old entry should be pruned so the file stays within maxFactsCacheBytes.
+	got := loadFactsCache(ctx)
+	if _, ok := got["new-host"]; !ok {
+		t.Fatalf("expected new-host in facts cache after pruning, got %+v", got)
+	}
+	if fi, err := os.Stat(filepath.Join(cacheDir, "facts.json")); err != nil || fi.Size() > maxFactsCacheBytes {
+		t.Fatalf("facts.json stat = (%v, %v), want size <= %d", fi, err, maxFactsCacheBytes)
+	}
+
+	// An update that alone exceeds maxFactsCacheBytes must NOT overwrite the existing valid file.
+	hugeImages := make([]string, 30)
+	for i := range hugeImages {
+		hugeImages[i] = strings.Repeat("a", 40)
+	}
+	UpdateCachedFacts(ctx, "giant", api.HostFacts{At: t0.Add(2 * time.Minute), Images: hugeImages}, 1*time.Millisecond, true)
+	after := loadFactsCache(ctx)
+	if _, ok := after["new-host"]; !ok {
+		t.Fatalf("oversized update destroyed previous valid facts cache: %+v", after)
+	}
+	if _, ok := after["giant"]; ok {
+		t.Fatalf("oversized giant entry should not have been published: %+v", after)
 	}
 }
