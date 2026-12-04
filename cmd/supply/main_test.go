@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 func shaHex(b []byte) string {
@@ -599,5 +601,126 @@ func TestDownloadVerifiedToTempDelegatesBoundsAndContentLength(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected no temp files left after Content-Length refusal, got %v", entries)
+	}
+}
+
+type stubBootSandbox struct {
+	waitCh  chan wall.Exit
+	killErr error
+	stderr  string
+}
+
+func (s *stubBootSandbox) Wait() wall.Exit { return <-s.waitCh }
+func (s *stubBootSandbox) Kill() error     { return s.killErr }
+func (s *stubBootSandbox) Stderr() string  { return s.stderr }
+
+func TestWaitBootSandboxPreservesKillErrorAndBoundsWait(t *testing.T) {
+	killSentinel := errors.New("kill denied")
+
+	t.Run("cancel preserves kill error and bounds hanging wait", func(t *testing.T) {
+		sb := &stubBootSandbox{waitCh: make(chan wall.Exit), killErr: killSentinel}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		start := time.Now()
+		var errBuf bytes.Buffer
+		_, err := waitBootSandbox(ctx, sb, "amd64", 10*time.Second, 50*time.Millisecond, &errBuf)
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("waitBootSandbox hung for %s", elapsed)
+		}
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, killSentinel) {
+			t.Fatalf("err = %v, want wrapped context.Canceled and kill error", err)
+		}
+		if !strings.Contains(err.Error(), "did not exit") || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("err = %q, want bounded wait note and Try: hint", err.Error())
+		}
+		close(sb.waitCh)
+	})
+
+	t.Run("timeout preserves kill error, prints serial and bounds wait", func(t *testing.T) {
+		sb := &stubBootSandbox{
+			waitCh:  make(chan wall.Exit),
+			killErr: killSentinel,
+			stderr:  "serial panic output",
+		}
+		start := time.Now()
+		var errBuf bytes.Buffer
+		_, err := waitBootSandbox(context.Background(), sb, "amd64", 20*time.Millisecond, 50*time.Millisecond, &errBuf)
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("waitBootSandbox hung for %s", elapsed)
+		}
+		if !errors.Is(err, killSentinel) {
+			t.Fatalf("err = %v, want wrapped kill error", err)
+		}
+		if !strings.Contains(err.Error(), "did not exit") || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("err = %q, want bounded wait note and Try: hint", err.Error())
+		}
+		if !strings.Contains(errBuf.String(), "serial panic output") {
+			t.Fatalf("stderr = %q, want serial console output", errBuf.String())
+		}
+		close(sb.waitCh)
+	})
+}
+
+func TestFetchOneKernelCheckConfigWrapsErrorAndHint(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed")
+	}
+	dir := t.TempDir()
+	kernBytes := []byte("vmlinux-data")
+	cfgBytes := []byte("CONFIG_PVH=y\n")
+	kernName, err := supply.KernelAssetName("amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, kernName), kernBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, supply.ConfigAssetName("amd64")), cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := supply.KernelSpec{
+		AMD64: supply.KernelArch{
+			SHA256:       shaHex(kernBytes),
+			Size:         int64(len(kernBytes)),
+			ConfigSHA256: shaHex(cfgBytes),
+			ConfigSize:   int64(len(cfgBytes)),
+		},
+	}
+
+	// Failing script with empty output must still wrap the underlying exit error and carry a Try: hint.
+	silentFail := filepath.Join(dir, "silent-fail.sh")
+	if err := os.WriteFile(silentFail, []byte("#!/usr/bin/env bash\nexit 7\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = fetchOneKernel(context.Background(), nil, spec, "amd64", dir, silentFail)
+	if err == nil || !strings.Contains(err.Error(), "exit status 7") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("silent check-config failure = %v, want wrapped exit status 7 and Try: hint", err)
+	}
+
+	// Failing script with diagnostic output includes both wrapped error, output, and Try: hint.
+	loudFail := filepath.Join(dir, "loud-fail.sh")
+	if err := os.WriteFile(loudFail, []byte("#!/usr/bin/env bash\necho 'missing CONFIG_X' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = fetchOneKernel(context.Background(), nil, spec, "amd64", dir, loudFail)
+	if err == nil || !strings.Contains(err.Error(), "missing CONFIG_X") || !strings.Contains(err.Error(), "exit status 1") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("loud check-config failure = %v, want output, exit status 1, and Try: hint", err)
+	}
+}
+
+func TestRunFilesystemErrorCarriesSingleTryHint(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join("..", "..", "guest", "supply.lock")
+	err := run(context.Background(), []string{"fetch-erofs", "--lock", lockPath, "--out", filepath.Join(blocker, "child")})
+	if err == nil {
+		t.Fatal("expected error creating directory under regular file")
+	}
+	if strings.Count(err.Error(), "Try:") != 1 {
+		t.Fatalf("err = %q, want exactly one Try: hint", err.Error())
 	}
 }

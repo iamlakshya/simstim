@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const maxSupplyDownloadBytes = 256 << 20 // 256 MiB cap for archives and source tarballs
@@ -122,9 +122,15 @@ func fetchOneKernel(ctx context.Context, hc *http.Client, k supply.KernelSpec, a
 	}
 
 	if checkScript != "" {
-		out, err := exec.CommandContext(ctx, "bash", checkScript, configDst, arch).CombinedOutput()
+		out, err := procrun.RunCmd(ctx, "bash", checkScript, configDst, arch)
 		if err != nil {
-			return fmt.Errorf("supply: check-config failed for %s:\n%s", arch, strings.TrimSpace(string(out)))
+			detail := strings.TrimSpace(string(out))
+			if detail != "" {
+				return fmt.Errorf("supply: check-config failed for %s (%w):\n%s\nTry: inspect %s or run %s %s %s directly",
+					arch, err, detail, configDst, checkScript, configDst, arch)
+			}
+			return fmt.Errorf("supply: check-config failed for %s: %w. Try: check that bash and %s are installed and executable",
+				arch, err, checkScript)
 		}
 	}
 	fmt.Printf("supply: kernel %s ok (%s, %d bytes; %s checked)\n", arch, kernelName, ka.Size, supply.ConfigAssetName(arch))
@@ -188,21 +194,8 @@ func assetPresentAndValid(path, wantSHA string, wantSize int64) bool {
 }
 
 func extractAndInstallMember(ctx context.Context, archivePath, format, member, dst string, wantSize int64, wantSHA string, mode os.FileMode) error {
-	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".supply-extract-*")
-	if err != nil {
-		return fmt.Errorf("supply: create extract staging dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(stageDir) }()
-
-	tmpPath := filepath.Join(stageDir, filepath.Base(dst))
-	if err := supply.ExtractVerifiedTarMember(ctx, archivePath, format, member, tmpPath, wantSize, wantSHA); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return fmt.Errorf("supply: chmod %s: %w", dst, err)
-	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("supply: install %s: %w", dst, err)
+	if err := vminstall.ExtractVerifiedTarInstall(ctx, archivePath, format, member, dst, wantSize, wantSHA, mode); err != nil {
+		return fmt.Errorf("supply: %w", err)
 	}
 	return nil
 }

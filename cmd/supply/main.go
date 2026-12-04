@@ -68,6 +68,17 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	return ensureTryHint(dispatch(ctx, args), "check paths, permissions, and run `go run ./cmd/supply --help`")
+}
+
+func ensureTryHint(err error, fallback string) error {
+	if err == nil || strings.Contains(err.Error(), "Try:") {
+		return err
+	}
+	return fmt.Errorf("%w. Try: %s", err, fallback)
+}
+
+func dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usageText)
 		return errors.New("supply: missing command. Try: go run ./cmd/supply check-lock")

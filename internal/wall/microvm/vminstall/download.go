@@ -133,9 +133,10 @@ func wrapDownloadError(rawURL string, err error) error {
 	return microvm.HintWrap("download "+rawURL, err, "Check network access to GitHub releases.")
 }
 
-// ExtractVerifiedTarInstall extracts member from archivePath (format "tar.zst"
-// or "tar.gz") using supply.ExtractVerifiedTarMember, verifies wantSize and
-// wantSHA, enables fs-verity with mode, and atomically installs it at dst.
+// ExtractVerifiedTarInstall extracts member from archivePath (format "tar.zst",
+// "tar.gz", or "tar.bz2") using supply.ExtractVerifiedTarMember, verifies
+// wantSize and wantSHA, enables fs-verity with mode, and atomically installs it
+// at dst.
 func ExtractVerifiedTarInstall(ctx context.Context, archivePath, format, member, dst string, wantSize int64, wantSHA string, mode os.FileMode) error {
 	dir := filepath.Dir(filepath.Clean(dst))
 	tmpDir, err := os.MkdirTemp(dir, ".extract-*")

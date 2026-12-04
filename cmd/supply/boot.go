@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -44,7 +45,7 @@ func runBootTest(ctx context.Context, args []string) error {
 	}
 	sockDir, err := os.MkdirTemp(sockBase, "chv-boot-*")
 	if err != nil {
-		return fmt.Errorf("boot test: create socket dir: %w", err)
+		return fmt.Errorf("boot test: create socket dir: %w. Try: check write permissions on %s", err, sockBase)
 	}
 	defer os.RemoveAll(sockDir)
 
@@ -52,30 +53,13 @@ func runBootTest(ctx context.Context, args []string) error {
 	cfg.VsockSocket = filepath.Join(sockDir, "self.vsock")
 	sb := chv.NewSandbox(chv.SandboxOptions{Config: cfg, SkipVsock: true})
 	if _, err := sb.Start(ctx); err != nil {
-		return fmt.Errorf("boot test: start %s guest: %w", *arch, err)
+		return fmt.Errorf("boot test: start %s guest: %w. Try: check /dev/kvm access and rerun `just guest-boot %s`", *arch, err, *arch)
 	}
 	defer func() { _ = sb.Destroy() }()
 
-	done := make(chan wall.Exit, 1)
-	go func() {
-		done <- sb.Wait()
-	}()
-
-	var exit wall.Exit
-	timer := time.NewTimer(*timeout)
-	defer timer.Stop()
-	select {
-	case exit = <-done:
-	case <-ctx.Done():
-		_ = sb.Kill()
-		<-done
-		return fmt.Errorf("boot test: %s guest cancelled: %w", *arch, ctx.Err())
-	case <-timer.C:
-		_ = sb.Kill()
-		<-done
-		fmt.Fprintf(os.Stderr, "%s\n", sb.Stderr())
-		return fmt.Errorf("boot test: the %s guest did not answer within %d s. Try: `just guest-boot %s`, which prints the guest's serial console",
-			*arch, int(timeout.Seconds()), *arch)
+	exit, err := waitBootSandbox(ctx, sb, *arch, *timeout, bootKillWaitTimeout, os.Stderr)
+	if err != nil {
+		return err
 	}
 	serial := sb.Stderr()
 	fmt.Fprint(os.Stderr, serial)
@@ -93,6 +77,64 @@ func runBootTest(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("boot test: %s self-test ok\n", *arch)
 	return nil
+}
+
+const bootKillWaitTimeout = 5 * time.Second
+
+type bootSandbox interface {
+	Wait() wall.Exit
+	Kill() error
+	Stderr() string
+}
+
+func waitBootSandbox(ctx context.Context, sb bootSandbox, arch string, timeout, killWait time.Duration, errOut io.Writer) (wall.Exit, error) {
+	done := make(chan wall.Exit, 1)
+	go func() {
+		done <- sb.Wait()
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case exit := <-done:
+		return exit, nil
+	case <-ctx.Done():
+		stopErr := stopBootSandbox(sb, done, killWait)
+		base := fmt.Errorf("boot test: %s guest cancelled: %w", arch, ctx.Err())
+		if stopErr != nil {
+			return wall.Exit{}, fmt.Errorf("%w (%w). Try: inspect lingering cloud-hypervisor processes", base, stopErr)
+		}
+		return wall.Exit{}, fmt.Errorf("%w. Try: rerun `just guest-boot %s` if you cancelled early", base, arch)
+	case <-timer.C:
+		stopErr := stopBootSandbox(sb, done, killWait)
+		if serial := sb.Stderr(); serial != "" {
+			fmt.Fprintf(errOut, "%s\n", serial)
+		}
+		if stopErr != nil {
+			return wall.Exit{}, fmt.Errorf("boot test: the %s guest did not answer within %d s (%w). Try: `just guest-boot %s`, which prints the guest's serial console",
+				arch, int(timeout.Seconds()), stopErr, arch)
+		}
+		return wall.Exit{}, fmt.Errorf("boot test: the %s guest did not answer within %d s. Try: `just guest-boot %s`, which prints the guest's serial console",
+			arch, int(timeout.Seconds()), arch)
+	}
+}
+
+func stopBootSandbox(sb bootSandbox, done <-chan wall.Exit, killWait time.Duration) error {
+	killErr := sb.Kill()
+	waitTimer := time.NewTimer(killWait)
+	defer waitTimer.Stop()
+	select {
+	case <-done:
+		if killErr != nil {
+			return fmt.Errorf("kill guest: %w", killErr)
+		}
+		return nil
+	case <-waitTimer.C:
+		if killErr != nil {
+			return fmt.Errorf("kill guest: %w; guest did not exit within %s", killErr, killWait)
+		}
+		return fmt.Errorf("guest did not exit within %s after kill", killWait)
+	}
 }
 
 func prepareBootConfig(lockPath, absDir, arch string) (chv.VMConfig, error) {
@@ -120,7 +162,7 @@ func prepareBootConfig(lockPath, absDir, arch string) (chv.VMConfig, error) {
 	}
 	var meta supply.VerityInfo
 	if err := json.Unmarshal(metaRaw, &meta); err != nil {
-		return chv.VMConfig{}, fmt.Errorf("boot test: decode %s.json: %w", toolsPath, err)
+		return chv.VMConfig{}, fmt.Errorf("boot test: decode %s.json: %w. Try: rebuild the tools image with `just guest %s`", toolsPath, err, arch)
 	}
 	if _, err := supply.VerifyRawVerity(toolsPath, meta.DataBlocks, meta.RootHash); err != nil {
 		return chv.VMConfig{}, err
