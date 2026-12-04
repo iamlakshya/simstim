@@ -64,6 +64,7 @@ type pendingCall struct {
 	progQueued     bool
 	progClosed     bool
 	progCanceled   bool
+	progReentrant  bool
 }
 
 // Call sends a raw JSON-RPC 2.0 request to `api --stdio` and unmarshals the
@@ -120,12 +121,14 @@ func (c *Client) call(
 	idStr := strconv.FormatUint(c.nextID.Add(1), 10)
 	idRaw := json.RawMessage(idStr)
 	idKey, _ := schema.CanonicalJSONRPCID(idRaw)
+	reentrant := (onProgress != nil || c.onProgress != nil) && c.progActiveCallbacks.Load() > 0 && inProgressCallback()
 	pc := &pendingCall{
-		ch:           make(chan rpcMessage, 1),
-		onProgress:   onProgress,
-		onGlobalProg: c.onProgress,
-		onResult:     onResult,
-		onLateResult: onLateResult,
+		ch:            make(chan rpcMessage, 1),
+		onProgress:    onProgress,
+		onGlobalProg:  c.onProgress,
+		onResult:      onResult,
+		onLateResult:  onLateResult,
+		progReentrant: reentrant,
 	}
 
 	c.pendingMu.Lock()
@@ -204,7 +207,7 @@ func (c *Client) handleCallWriteError(ctx context.Context, idKey, method string,
 }
 
 func (c *Client) finishCallResponse(ctx context.Context, method string, pc *pendingCall, msg rpcMessage, out any) error {
-	if done := c.finishCallProgress(pc); done != nil {
+	if done := c.finishCallProgress(pc, ctx.Done() == nil); done != nil {
 		select {
 		case <-done:
 		default:
@@ -223,7 +226,7 @@ func (c *Client) finishCallResponse(ctx context.Context, method string, pc *pend
 }
 
 func (c *Client) finishCallResponseClosed(method string, pc *pendingCall, msg rpcMessage, out any) error {
-	if done := c.finishCallProgress(pc); done != nil {
+	if done := c.finishCallProgress(pc, false); done != nil {
 		select {
 		case <-done:
 		default:
@@ -300,7 +303,7 @@ func (c *Client) dispatchMessage(baseCtx context.Context, msg rpcMessage) {
 			if msg.Error == nil && pc.onResult != nil {
 				pc.onResult(msg.Result)
 			}
-			c.finishCallProgress(pc)
+			c.finishCallProgress(pc, false)
 			pc.ch <- msg
 			return
 		}

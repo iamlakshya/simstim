@@ -409,6 +409,149 @@ func TestBlockedProgressCallbackObeysCallDeadlineAndClose(t *testing.T) {
 			t.Fatalf("nested Discover inside OnProgress at callSem capacity 1 failed: %v", derr)
 		}
 	})
+
+	t.Run("eight_concurrent_reentrant_progress_rpcs", func(t *testing.T) {
+		c4SR, c4SW := io.Pipe()
+		s4CR, s4CW := io.Pipe()
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			defer s4CW.Close()
+			sc := bufio.NewScanner(c4SR)
+			for sc.Scan() {
+				var req struct {
+					ID json.RawMessage `json:"id"`
+				}
+				if json.Unmarshal(sc.Bytes(), &req) != nil || len(req.ID) == 0 {
+					continue
+				}
+				_, _ = fmt.Fprintf(s4CW, `{"jsonrpc":"2.0","method":"api.progress","params":{"v":1,"request_id":%s,"id":"step.1","state":"running"}}`+"\n", req.ID)
+				_, _ = fmt.Fprintf(s4CW, `{"jsonrpc":"2.0","id":%s,"result":{"v":1,"host":"box","action":"forgot"}}`+"\n", req.ID)
+			}
+		}()
+
+		var globalCount atomic.Int32
+		cl4, err := NewStreamClient(s4CR, c4SW, StreamOptions{
+			OnProgress: func(schema.APIProgressNotification) {
+				globalCount.Add(1)
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = cl4.Close()
+			_ = c4SR.Close()
+			<-srvDone
+		})
+
+		// Occupy all maxProgressWorkers simultaneously before any callback
+		// starts its nested RPC, proving reentrant RPCs with OnProgress and
+		// context.Background() (plus a depth-2 nested RPC) never deadlock.
+		var entered atomic.Int32
+		allOccupied := make(chan struct{})
+		var nestedProgCount atomic.Int32
+		var depth2ProgCount atomic.Int32
+		errCh := make(chan error, 3*maxProgressWorkers)
+		var wg sync.WaitGroup
+		for range maxProgressWorkers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, rerr := cl4.RemoveHost(context.Background(), RemoveHostOptions{
+					APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box"},
+					OnProgress: func(schema.APIProgressNotification) {
+						if entered.Add(1) == maxProgressWorkers {
+							close(allOccupied)
+						}
+						<-allOccupied
+						_, nerr := cl4.RemoveHost(context.Background(), RemoveHostOptions{
+							APIHostRemoveParams: schema.APIHostRemoveParams{Host: "nested"},
+							OnProgress: func(schema.APIProgressNotification) {
+								nestedProgCount.Add(1)
+								_, d2err := cl4.RemoveHost(context.Background(), RemoveHostOptions{
+									APIHostRemoveParams: schema.APIHostRemoveParams{Host: "depth2"},
+									OnProgress: func(schema.APIProgressNotification) {
+										depth2ProgCount.Add(1)
+									},
+								})
+								if d2err != nil {
+									errCh <- d2err
+								}
+							},
+						})
+						if nerr != nil {
+							errCh <- nerr
+						}
+					},
+				})
+				if rerr != nil {
+					errCh <- rerr
+				}
+			}()
+		}
+		wg.Wait()
+		close(errCh)
+		for rerr := range errCh {
+			t.Fatalf("reentrant RPC failed: %v", rerr)
+		}
+		if got := nestedProgCount.Load(); got != maxProgressWorkers {
+			t.Fatalf("nested OnProgress calls = %d, want %d", got, maxProgressWorkers)
+		}
+		if got := depth2ProgCount.Load(); got != maxProgressWorkers {
+			t.Fatalf("depth-2 OnProgress calls = %d, want %d", got, maxProgressWorkers)
+		}
+		if got := globalCount.Load(); got != 3*maxProgressWorkers {
+			t.Fatalf("global OnProgress calls = %d, want %d", got, 3*maxProgressWorkers)
+		}
+
+		// Also cover indirect reentrancy (callback waiting on a child goroutine
+		// that issues an RPC with context.Background()) across all 8 workers.
+		var entered2 atomic.Int32
+		allOccupied2 := make(chan struct{})
+		var indirectProgCount atomic.Int32
+		errCh2 := make(chan error, 2*maxProgressWorkers)
+		var wg2 sync.WaitGroup
+		for range maxProgressWorkers {
+			wg2.Add(1)
+			go func() {
+				defer wg2.Done()
+				_, rerr := cl4.RemoveHost(context.Background(), RemoveHostOptions{
+					APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box"},
+					OnProgress: func(schema.APIProgressNotification) {
+						if entered2.Add(1) == maxProgressWorkers {
+							close(allOccupied2)
+						}
+						<-allOccupied2
+						done := make(chan error, 1)
+						go func() {
+							_, nerr := cl4.RemoveHost(context.Background(), RemoveHostOptions{
+								APIHostRemoveParams: schema.APIHostRemoveParams{Host: "indirect"},
+								OnProgress: func(schema.APIProgressNotification) {
+									indirectProgCount.Add(1)
+								},
+							})
+							done <- nerr
+						}()
+						if nerr := <-done; nerr != nil {
+							errCh2 <- nerr
+						}
+					},
+				})
+				if rerr != nil {
+					errCh2 <- rerr
+				}
+			}()
+		}
+		wg2.Wait()
+		close(errCh2)
+		for rerr := range errCh2 {
+			t.Fatalf("indirect reentrant RPC failed: %v", rerr)
+		}
+		if got := indirectProgCount.Load(); got != maxProgressWorkers {
+			t.Fatalf("indirect nested OnProgress calls = %d, want %d", got, maxProgressWorkers)
+		}
+	})
 }
 
 type blockingWriteCloser struct {

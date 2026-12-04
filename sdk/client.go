@@ -137,14 +137,16 @@ type Client struct {
 	abandoned      map[string]func(json.RawMessage)
 	abandonedOrder []string
 
-	progMu         sync.Mutex
-	progCond       *sync.Cond
-	progReady      []*pendingCall
-	progWorkers    int
-	progIdle       int
-	progPoolClosed bool
-	progWG         sync.WaitGroup
-	globalProg     *pendingCall
+	progMu              sync.Mutex
+	progCond            *sync.Cond
+	progReady           []*pendingCall
+	progWorkers         int
+	progIdle            int
+	reentrantWorkers    int
+	progPoolClosed      bool
+	progWG              sync.WaitGroup
+	progActiveCallbacks atomic.Int32
+	globalProg          *pendingCall
 
 	subMu sync.Mutex
 	subs  map[string]*EventStream

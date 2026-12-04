@@ -1,16 +1,19 @@
 package sdk
 
 import (
+	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/schema"
 )
 
 const (
-	maxProgressWorkers   = 8
-	maxCallProgressQueue = 64
-	maxGlobalProgQueue   = 256
+	maxProgressWorkers          = 8
+	maxReentrantProgressWorkers = defaultMaxPendingCalls
+	maxCallProgressQueue        = 64
+	maxGlobalProgQueue          = 256
 )
 
 func (pc *pendingCall) closeProgDoneLocked() {
@@ -44,6 +47,9 @@ func (c *Client) enqueueCallProgressLocked(pc *pendingCall, notif schema.APIProg
 		pc.progQueue = append(pc.progQueue, notif)
 	}
 	if !pc.progActive && !pc.progQueued {
+		if pc.progReentrant && c.startReentrantProgressLocked(pc) {
+			return
+		}
 		pc.progQueued = true
 		c.progReady = append(c.progReady, pc)
 		c.wakeProgressWorkerLocked()
@@ -79,7 +85,7 @@ func (c *Client) wakeProgressWorkerLocked() {
 	}
 }
 
-func (c *Client) finishCallProgress(pc *pendingCall) <-chan struct{} {
+func (c *Client) finishCallProgress(pc *pendingCall, promoteIfBusy bool) <-chan struct{} {
 	if pc == nil {
 		return nil
 	}
@@ -88,6 +94,10 @@ func (c *Client) finishCallProgress(pc *pendingCall) <-chan struct{} {
 	pc.progClosed = true
 	if !pc.progActive && len(pc.progQueue) == 0 {
 		pc.closeProgDoneLocked()
+		return pc.progDone
+	}
+	if promoteIfBusy && !pc.progActive && len(pc.progQueue) > 0 && c.progIdle == 0 && c.progWorkers >= maxProgressWorkers {
+		c.startReentrantProgressLocked(pc)
 	}
 	return pc.progDone
 }
@@ -137,7 +147,7 @@ func (c *Client) closeProgressPool() {
 			c.globalProg.closeProgDoneLocked()
 		}
 	}
-	hasWorkers := c.progWorkers > 0
+	hasWorkers := c.progWorkers > 0 || c.reentrantWorkers > 0
 	c.progCond.Broadcast()
 	c.progMu.Unlock()
 
@@ -155,13 +165,102 @@ func (c *Client) progressWorker() {
 		if !ok {
 			return
 		}
-		if pc.onProgress != nil {
-			pc.onProgress(notif)
-		}
-		if pc.onGlobalProg != nil {
-			pc.onGlobalProg(notif)
-		}
+		c.invokeProgressCallbacks(pc, notif)
 		c.completeProgressItem(pc)
+	}
+}
+
+//go:noinline
+func (c *Client) invokeProgressCallbacks(pc *pendingCall, notif schema.APIProgressNotification) {
+	c.progActiveCallbacks.Add(1)
+	defer c.progActiveCallbacks.Add(-1)
+	if pc.onProgress != nil {
+		pc.onProgress(notif)
+	}
+	if pc.onGlobalProg != nil {
+		pc.onGlobalProg(notif)
+	}
+}
+
+func inProgressCallback() bool {
+	var pcs [64]uintptr
+	for skip := 2; ; {
+		n := runtime.Callers(skip, pcs[:])
+		if n == 0 {
+			return false
+		}
+		frames := runtime.CallersFrames(pcs[:n])
+		for {
+			f, more := frames.Next()
+			if strings.HasSuffix(f.Function, ".(*Client).invokeProgressCallbacks") {
+				return true
+			}
+			if !more {
+				break
+			}
+		}
+		if n < len(pcs) {
+			return false
+		}
+		skip += n
+	}
+}
+
+func popProgressNotification(pc *pendingCall) schema.APIProgressNotification {
+	notif := pc.progQueue[0]
+	copy(pc.progQueue, pc.progQueue[1:])
+	pc.progQueue[len(pc.progQueue)-1] = schema.APIProgressNotification{}
+	pc.progQueue = pc.progQueue[:len(pc.progQueue)-1]
+	return notif
+}
+
+func (c *Client) startReentrantProgressLocked(pc *pendingCall) bool {
+	if c.progPoolClosed || pc.progCanceled || pc.progActive || len(pc.progQueue) == 0 {
+		return false
+	}
+	if c.reentrantWorkers >= maxReentrantProgressWorkers {
+		return false
+	}
+	if pc.progQueued {
+		if idx := slices.Index(c.progReady, pc); idx >= 0 {
+			c.progReady = slices.Delete(c.progReady, idx, idx+1)
+		}
+		pc.progQueued = false
+	}
+	notif := popProgressNotification(pc)
+	pc.progActive = true
+	c.reentrantWorkers++
+	c.progWG.Add(1)
+	go c.runReentrantProgress(pc, notif)
+	return true
+}
+
+func (c *Client) runReentrantProgress(pc *pendingCall, notif schema.APIProgressNotification) {
+	defer c.progWG.Done()
+	for {
+		c.invokeProgressCallbacks(pc, notif)
+		c.progMu.Lock()
+		if c.progPoolClosed || pc.progCanceled {
+			pc.progActive = false
+			pc.progQueue = nil
+			pc.closeProgDoneLocked()
+			c.reentrantWorkers--
+			c.progMu.Unlock()
+			return
+		}
+		if len(pc.progQueue) > 0 {
+			notif = popProgressNotification(pc)
+			c.progMu.Unlock()
+			continue
+		}
+		pc.progActive = false
+		pc.progQueue = nil
+		if pc.progClosed {
+			pc.closeProgDoneLocked()
+		}
+		c.reentrantWorkers--
+		c.progMu.Unlock()
+		return
 	}
 }
 
@@ -186,10 +285,7 @@ func (c *Client) nextProgressItem() (*pendingCall, schema.APIProgressNotificatio
 				}
 				continue
 			}
-			notif := pc.progQueue[0]
-			copy(pc.progQueue, pc.progQueue[1:])
-			pc.progQueue[len(pc.progQueue)-1] = schema.APIProgressNotification{}
-			pc.progQueue = pc.progQueue[:len(pc.progQueue)-1]
+			notif := popProgressNotification(pc)
 			pc.progActive = true
 			return pc, notif, true
 		}
