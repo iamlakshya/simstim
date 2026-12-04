@@ -45,7 +45,7 @@ func TestCLI3StdoutPrintersPropagateWriteErrors(t *testing.T) {
 
 	// Verify policy log snapshot propagates stdout write errors.
 	lh := newLiveTestHost("box")
-	lh.addSandbox(t, "log12345", "work", []api.Layer{
+	lh.addSandbox(t, "log23456", "work", []api.Layer{
 		{Kind: api.LayerAll, Sandbox: &api.LayerSandbox{Preset: "balanced"}, Network: &api.LayerNetwork{Unknown: "deny"}},
 	}, 0)
 	registerMultiLiveHosts(t, lh)

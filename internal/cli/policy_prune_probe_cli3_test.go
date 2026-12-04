@@ -28,7 +28,7 @@ func TestPolicyApplyRefusesWhenConfigChangesDuringConfirmation(t *testing.T) {
 	baseLayers := []api.Layer{
 		{Kind: api.LayerAll, Sandbox: &api.LayerSandbox{Preset: "balanced"}, Network: &api.LayerNetwork{Unknown: "deny"}},
 	}
-	lh.addSandbox(t, "pol12345", "work", baseLayers, 0)
+	lh.addSandbox(t, "pol23456", "work", baseLayers, 0)
 	registerMultiLiveHosts(t, lh)
 
 	if err := os.WriteFile(client.SettingsPath(), []byte("[network]\nallow = [\"api.example.com\"]\n"), 0o600); err != nil {
@@ -228,7 +228,7 @@ func TestPruneFansOutInParallelPropagatesCancelAndFailsOnErrors(t *testing.T) {
 				if h.Name == "beta" {
 					<-firstDone
 					ccancel()
-					return nil, ctx.Err()
+					return nil, context.Canceled
 				}
 				return servePruneBridge(ctx, func() api.PruneResult {
 					firstOnce.Do(func() { close(firstDone) })
