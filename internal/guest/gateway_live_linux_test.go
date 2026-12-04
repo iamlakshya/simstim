@@ -39,17 +39,6 @@ const (
 	liveGuestModeEnv = "EGRESS_LIVE_GUEST_MODE"
 )
 
-func TestMain(m *testing.M) {
-	if os.Getenv(liveGuestModeEnv) == "1" {
-		if err := runLiveGuestInsideBwrap(); err != nil {
-			fmt.Fprintf(os.Stderr, "live guest failed: %v\n", err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
 // TestLiveAgentsThroughBwrapGateway proves P2.4 on a real Linux host (host-a)
 // using bubblewrap (--unshare-net --unshare-pid), the real Claude Code CLI and
 // real Codex CLI against a local verified-TLS mock upstream. Opt-in via

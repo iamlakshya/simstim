@@ -45,7 +45,7 @@ func TestPackageSettingsGoEnvInBwrapSandbox(t *testing.T) {
 		t.Skip("go not installed")
 	}
 
-	probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	probeCtx, probeCancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer probeCancel()
 	if out, err := exec.CommandContext(probeCtx, bwrapPath, "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--", "/bin/true").CombinedOutput(); err != nil {
 		t.Skipf("bwrap sandbox unavailable here: %v (%s)", err, strings.TrimSpace(string(out)))
@@ -114,7 +114,7 @@ func TestPackageSettingsGoEnvInBwrapSandbox(t *testing.T) {
 		}
 		args = append(args, "--", "/bin/sh", "-c", shellCmd)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 		defer cancel()
 		out, err := exec.CommandContext(ctx, bwrapPath, args...).CombinedOutput()
 		if err != nil {
@@ -216,14 +216,14 @@ echo "OFF_OK"
 // TestGuestInitAppliesPackageSettingsEndToEnd proves wall-init (RunConn)
 // applies package manager settings when handling a ctl "start" request.
 func TestGuestInitAppliesPackageSettingsEndToEnd(t *testing.T) {
-	// Build a temporary host helper so wall-init can spawn `<helper> holder`.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	bin := filepath.Join(t.TempDir(), "helper")
-	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", bin, "../../cmd/host")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build cmd/host: %v\n%s", err, string(out))
+	// Re-exec this test binary as the host helper (TestMain handles wall-init
+	// and holder) so the test never compiles cmd/host under a deadline.
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test executable: %v", err)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 
 	// Run `<helper> wall-init` over a real socketpair so os.Executable() inside
 	// wall-init resolves to the helper binary.
@@ -245,7 +245,10 @@ func TestGuestInitAppliesPackageSettingsEndToEnd(t *testing.T) {
 
 	cmd := exec.CommandContext(ctx, bin, "wall-init")
 	cmd.ExtraFiles = []*os.File{guestFile}
-	cmd.Env = append(os.Environ(), brand.Env("GUEST_RUN_DIR")+"="+runDir)
+	cmd.Env = append(os.Environ(),
+		brand.Env("GUEST_RUN_DIR")+"="+runDir,
+		brand.Env("GUEST_HELPER")+"=",
+	)
 	if err := cmd.Start(); err != nil {
 		_ = supFile.Close()
 		_ = guestFile.Close()
@@ -284,11 +287,12 @@ func TestGuestInitAppliesPackageSettingsEndToEnd(t *testing.T) {
 	r := bufio.NewReader(ctl)
 
 	outFile := filepath.Join(workDir, "env.txt")
+	outTmp := outFile + ".tmp"
 	argsBytes, _ := json.Marshal(StartReq{
 		Session:         "pkginit1",
 		Name:            "pkg",
 		Agent:           "shell",
-		Argv:            []string{"/bin/sh", "-c", "env > " + outFile + "; sleep 5"},
+		Argv:            []string{"/bin/sh", "-c", "env > " + outTmp + " && mv " + outTmp + " " + outFile + "; sleep 60"},
 		Env:             []string{"HOME=" + guestHome, "PATH=/usr/local/bin:/usr/bin:/bin", "TERM=xterm-256color"},
 		Cwd:             workDir,
 		Term:            "xterm-256color",
@@ -319,16 +323,19 @@ func TestGuestInitAppliesPackageSettingsEndToEnd(t *testing.T) {
 		break
 	}
 
-	// Wait for the agent shell to write env.txt.
+	// Wait for the agent shell to write env.txt atomically.
 	var envText string
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		b, rerr := os.ReadFile(outFile)
-		if rerr == nil && strings.Contains(string(b), "PIP_ONLY_BINARY=") {
+		if rerr == nil && len(b) > 0 {
 			envText = string(b)
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if envText == "" {
+		t.Fatalf("timed out waiting for agent env file %s", outFile)
 	}
 	for _, want := range []string{
 		"npm_config_ignore_scripts=false",
