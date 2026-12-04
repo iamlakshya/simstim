@@ -174,6 +174,7 @@ func TestVTSendsCappedSizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := childFrames(t, input, 4)
+	waitUntil(t, func() bool { return logs.has("fake shadow terminal") })
 	if !logs.has("fake shadow terminal --cols 4096 --rows 2048") {
 		t.Errorf("the child's command line was not capped: %q", logs.get())
 	}

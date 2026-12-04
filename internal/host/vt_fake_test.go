@@ -126,6 +126,7 @@ func TestVTFramesWithAFakeChild(t *testing.T) {
 	if got := childFrames(t, log, len(want)); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("the child got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	waitUntil(t, func() bool { return logs.has("fake shadow terminal") })
 	mu.Lock()
 	defer mu.Unlock()
 	if len(events) != 1 || events[0].Type != "bell" || len(writes) != 1 || writes[0] != "\x1b[?62;22c" {
