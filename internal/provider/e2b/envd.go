@@ -195,11 +195,14 @@ func (e *Envd) start(ctx context.Context, remote string, options startOptions) (
 		return nil, joinTerminationErr(base, serr)
 	}
 	if resp.StatusCode != http.StatusOK {
-		stopStartTimer()
 		err := responseError(resp)
+		timedOut := stopStartTimer()
 		resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("cannot start a command in the sandbox %s: %w", e.SandboxID, err)
+		if timedOut && ctx.Err() == nil {
+			return nil, fmt.Errorf("cannot reach the sandbox %s: starting command timed out after %s: %w", e.SandboxID, startTimeout, context.DeadlineExceeded)
+		}
+		return nil, withCause(ctx, fmt.Errorf("cannot start a command in the sandbox %s: %w", e.SandboxID, err))
 	}
 	p.body = resp.Body
 	mayRun, err := p.readStart()

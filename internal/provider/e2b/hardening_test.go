@@ -358,6 +358,30 @@ func TestEnvdStartBoundsStalledHeadersAndStartEvent(t *testing.T) {
 		}
 	})
 
+	t.Run("stalled non-200 error body", func(t *testing.T) {
+		block := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-block:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(block)
+			srv.CloseClientConnections()
+			srv.Close()
+		}()
+		e := &Envd{URL: srv.URL, HTTP: srv.Client(), SandboxID: "sb-errbody"}
+		_, err := e.Start(context.Background(), "echo hi")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Start on stalled non-200 error body err = %v, want DeadlineExceeded", err)
+		}
+	})
+
 	t.Run("startup timer cleared after StartEvent", func(t *testing.T) {
 		e, _ := envdFor(t, false)
 		out, err := e.Run(context.Background(), "sleep 0.25; printf ok", nil)
