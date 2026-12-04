@@ -17,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 type failingRestoreSandbox struct {
@@ -160,12 +161,15 @@ func TestUnconfirmedStopPreservesRuntimeOwnershipAndPropagatesDestroyError(t *te
 	sbExit := make(chan Exit, 1)
 	err = sup.finishStopReq(stopRequest{kind: stopKindStop, reason: "stop"}, sbExit)
 	if err == nil {
-		t.Fatal("expected error on unconfirmed stop + destroy failure")
+		t.Fatal("expected error on unconfirmed stop")
 	}
-	for _, want := range []string{"stop rpc failed", "launcher kill failed", "did not confirm exit", "destroy_slot_failed"} {
+	for _, want := range []string{"stop rpc failed", "launcher kill failed", "did not confirm exit"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v, missing %q", err, want)
 		}
+	}
+	if sb.destroyCalls.Load() != 0 {
+		t.Fatalf("destroyCalls = %d, want 0 when stop exit is unconfirmed", sb.destroyCalls.Load())
 	}
 
 	gotPrimary, err := host.LoadManifest(id)
@@ -187,6 +191,23 @@ func TestUnconfirmedStopPreservesRuntimeOwnershipAndPropagatesDestroyError(t *te
 	}
 	if _, err := os.Stat(sock); err != nil {
 		t.Fatalf("primary socket was removed despite unconfirmed stop: %v", err)
+	}
+
+	// Confirmed stop still calls Destroy and propagates destroy errors.
+	sbConfirmed := &failingDestroyStopSandbox{
+		wedgedStopSandbox: wedgedStopSandbox{done: make(chan struct{})},
+		destroyErr:        errors.New("destroy_slot_failed"),
+	}
+	close(sbConfirmed.done)
+	const confirmedID = "cnf12345"
+	supConfirmed := newMinimalStopSupervisor(t, confirmedID, sbConfirmed)
+	confirmedExit := make(chan Exit, 1)
+	confirmedExit <- Exit{Code: 0}
+	if err := supConfirmed.finishStopReq(stopRequest{kind: stopKindStop, reason: "stop"}, confirmedExit); err == nil || !strings.Contains(err.Error(), "destroy_slot_failed") {
+		t.Fatalf("confirmed stop with destroy failure err = %v, want destroy_slot_failed", err)
+	}
+	if sbConfirmed.destroyCalls.Load() != 1 {
+		t.Fatalf("confirmed stop destroyCalls = %d, want 1", sbConfirmed.destroyCalls.Load())
 	}
 }
 
@@ -243,6 +264,101 @@ func TestFailedMemoryRestoreRequiresConfirmedKillAndDestroyBeforeColdBoot(t *tes
 	})
 	t.Run("confirmed kill and destroy allows cold boot fallback", func(t *testing.T) {
 		runCase(t, "mrk32345", nil, nil, true, true, true)
+	})
+	t.Run("RunWith preserves restore safeguard and gates destroy on kill confirmation", func(t *testing.T) {
+		home := testhome.TempDir(t, "mrk4-")
+		runDir := filepath.Join(home, "run")
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+		const id = "mrk42345"
+		now := time.Now().UTC()
+		m := &host.Manifest{
+			Schema:    1,
+			ID:        id,
+			Name:      "restore-runwith",
+			CreatedAt: now,
+			Agent:     host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Cwd:       home,
+			Status:    host.Status{State: host.StateStarting, Since: now},
+			Wall:      &host.WallRecord{Level: "none", Driver: "none", MemoryKept: true},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		snapDir := paths.MemorySnapshotDir(id)
+		if err := os.MkdirAll(snapDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(snapDir, "mem.bin"), []byte("snap"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sb := &failingRestoreSandbox{
+			startErr: errors.New("restore vmm failed"),
+			killErr:  errors.New("VMM did not exit within 5s"),
+		}
+		err := RunWith(id, sb, Options{
+			RestoreMemory: true,
+			ColdSandbox: func() (Sandbox, error) {
+				t.Fatal("ColdSandbox must not be called when restore Kill fails")
+				return nil, nil
+			},
+			BootTimeout: 200 * time.Millisecond,
+		})
+		if err == nil || !strings.Contains(err.Error(), "VMM did not exit") {
+			t.Fatalf("RunWith err = %v, want kill confirmation error", err)
+		}
+		if sb.killCalls.Load() != 1 {
+			t.Fatalf("RunWith killCalls = %d, want 1 (no outer retry)", sb.killCalls.Load())
+		}
+		if sb.destroyCalls.Load() != 0 {
+			t.Fatalf("RunWith destroyCalls = %d, want 0 when kill is unconfirmed", sb.destroyCalls.Load())
+		}
+		if _, statErr := os.Stat(snapDir); statErr != nil {
+			t.Fatalf("memory snapshot removed despite unconfirmed kill: %v", statErr)
+		}
+	})
+	t.Run("RunWith gates cold boot destroy on kill confirmation", func(t *testing.T) {
+		home := testhome.TempDir(t, "mrk5-")
+		runDir := filepath.Join(home, "run")
+		if err := os.MkdirAll(runDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+		const id = "mrk52345"
+		now := time.Now().UTC()
+		m := &host.Manifest{
+			Schema:    1,
+			ID:        id,
+			Name:      "cold-runwith",
+			CreatedAt: now,
+			Agent:     host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Cwd:       home,
+			Status:    host.Status{State: host.StateStarting, Since: now},
+			Wall:      &host.WallRecord{Level: "none", Driver: "none"},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		sb := &failingRestoreSandbox{
+			startErr: errors.New("vmm start failed"),
+			killErr:  errors.New("vmm kill failed"),
+		}
+		err := RunWith(id, sb, Options{BootTimeout: 200 * time.Millisecond})
+		if err == nil {
+			t.Fatal("RunWith succeeded despite startErr")
+		}
+		if sb.killCalls.Load() != 1 {
+			t.Fatalf("RunWith cold boot killCalls = %d, want 1", sb.killCalls.Load())
+		}
+		if sb.destroyCalls.Load() != 0 {
+			t.Fatalf("RunWith cold boot destroyCalls = %d, want 0 when kill fails", sb.destroyCalls.Load())
+		}
 	})
 }
 

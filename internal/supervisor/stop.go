@@ -14,55 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 )
 
-const defaultSandboxExitWait = 5 * time.Second
-
-func (s *Supervisor) sandboxExitWait() time.Duration {
-	if s.sbExitWaitOverride > 0 {
-		return s.sbExitWaitOverride
-	}
-	return defaultSandboxExitWait
-}
-
-func (s *Supervisor) waitSandboxExitBounded(sbExit <-chan Exit, timeout time.Duration) (Exit, bool) {
-	if sbExit == nil {
-		return Exit{}, true
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case ex := <-sbExit:
-		return ex, true
-	case <-timer.C:
-		return Exit{}, false
-	}
-}
-
-func (s *Supervisor) stopAndWaitSandbox(grace time.Duration, sbExit <-chan Exit) (Exit, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), grace)
-	stopErr := s.sb.Stop(ctx, grace)
-	cancel()
-	if stopErr != nil && s.log != nil {
-		s.log.Warn("sandbox stop failed", "err", stopErr)
-	}
-	waitLimit := s.sandboxExitWait()
-	if ex, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
-		return ex, true, stopErr
-	}
-	killErr := s.sb.Kill()
-	if killErr != nil && s.log != nil {
-		s.log.Warn("sandbox kill escalation failed", "err", killErr)
-	}
-	if ex, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
-		return ex, true, errors.Join(stopErr, killErr)
-	}
-	timeoutErr := fmt.Errorf("sandbox did not confirm exit within %s", 2*waitLimit)
-	combined := errors.Join(stopErr, killErr, timeoutErr)
-	if s.log != nil {
-		s.log.Error("sandbox exit unconfirmed; preserving runtime ownership", "err", combined)
-	}
-	return Exit{Code: 1, Err: combined}, false, combined
-}
-
 func (s *Supervisor) persistFinalManifests(childCopies []*host.Manifest) error {
 	var errs []error
 	if err := s.save(true); err != nil {
@@ -222,11 +173,11 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) error {
 	s.closeAllConns()
 	s.wg.Wait()
 	s.closeEgress()
-	destroyErr := s.sb.Destroy()
 	if !confirmed {
-		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr, destroyErr)
-		return errors.Join(stopErr, destroyErr, tailErr)
+		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr)
+		return errors.Join(stopErr, tailErr)
 	}
+	destroyErr := s.sb.Destroy()
 
 	if sr.kind == stopKindRemoveOnExit {
 		if destroyErr != nil {
@@ -254,12 +205,12 @@ func (s *Supervisor) finishStopReq(sr stopRequest, sbExit <-chan Exit) error {
 	return errors.Join(stopErr, destroyErr, tailErr)
 }
 
-func (s *Supervisor) finishUnconfirmedStopTail(sr stopRequest, stopStart time.Time, stopErr, destroyErr error) error {
+func (s *Supervisor) finishUnconfirmedStopTail(sr stopRequest, stopStart time.Time, stopErr error) error {
 	now := time.Now().UTC()
 	code := 1
 	reason := "sandbox stop did not confirm exit"
-	if combined := errors.Join(stopErr, destroyErr); combined != nil {
-		reason = api.CleanText(reason+": "+combined.Error(), maxReasonRunes)
+	if stopErr != nil {
+		reason = api.CleanText(reason+": "+stopErr.Error(), maxReasonRunes)
 	}
 	s.mu.Lock()
 	s.m.GrantedPorts = nil
@@ -346,7 +297,10 @@ func (s *Supervisor) finishSandboxExitConfirmed(ex Exit, confirmed bool) error {
 	s.cpWG.Wait()
 	s.wg.Wait()
 	s.closeEgress()
-	destroyErr := s.sb.Destroy()
+	var destroyErr error
+	if confirmed {
+		destroyErr = s.sb.Destroy()
+	}
 
 	var sandboxErrReason string
 	var sandboxErrCode *int

@@ -1,15 +1,22 @@
 package supervisor
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 )
+
+const defaultSandboxExitWait = 5 * time.Second
 
 // applyStartedRuntimeLocked populates the trusted host runtime metadata shared
 // by cold start (finishStart) and memory restore (finishMemoryResume).
@@ -84,4 +91,126 @@ func (s *Supervisor) finishStart(sr guest.StartResp, restored bool) {
 	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
 	s.drainEventSideEffects()
+}
+
+func (s *Supervisor) sandboxExitWait() time.Duration {
+	if s.sbExitWaitOverride > 0 {
+		return s.sbExitWaitOverride
+	}
+	return defaultSandboxExitWait
+}
+
+func (s *Supervisor) waitSandboxExitBounded(sbExit <-chan Exit, timeout time.Duration) (Exit, bool) {
+	if sbExit == nil {
+		return Exit{}, true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case ex := <-sbExit:
+		return ex, true
+	case <-timer.C:
+		return Exit{}, false
+	}
+}
+
+func (s *Supervisor) stopAndWaitSandbox(grace time.Duration, sbExit <-chan Exit) (Exit, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	stopErr := s.sb.Stop(ctx, grace)
+	cancel()
+	if stopErr != nil && s.log != nil {
+		s.log.Warn("sandbox stop failed", "err", stopErr)
+	}
+	if sbExit == nil {
+		if stopErr == nil {
+			return Exit{}, true, nil
+		}
+		killErr := s.sb.Kill()
+		if killErr != nil && s.log != nil {
+			s.log.Warn("sandbox kill escalation failed", "err", killErr)
+		}
+		if killErr == nil {
+			return Exit{}, true, stopErr
+		}
+		combined := errors.Join(stopErr, killErr)
+		if s.log != nil {
+			s.log.Error("sandbox exit unconfirmed; preserving runtime ownership", "err", combined)
+		}
+		return Exit{Code: 1, Err: combined}, false, combined
+	}
+	waitLimit := s.sandboxExitWait()
+	if ex, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
+		return ex, true, stopErr
+	}
+	killErr := s.sb.Kill()
+	if killErr != nil && s.log != nil {
+		s.log.Warn("sandbox kill escalation failed", "err", killErr)
+	}
+	if ex, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
+		return ex, true, errors.Join(stopErr, killErr)
+	}
+	timeoutErr := fmt.Errorf("sandbox did not confirm exit within %s", 2*waitLimit)
+	combined := errors.Join(stopErr, killErr, timeoutErr)
+	if s.log != nil {
+		s.log.Error("sandbox exit unconfirmed; preserving runtime ownership", "err", combined)
+	}
+	return Exit{Code: 1, Err: combined}, false, combined
+}
+
+func (s *Supervisor) confirmSandboxExitAfterKill() bool {
+	waitCh := make(chan Exit, 1)
+	go func() { waitCh <- s.sb.Wait() }()
+	_, ok := s.waitSandboxExitBounded(waitCh, s.sandboxExitWait())
+	return ok
+}
+
+// cleanupFailedBoot terminates s.sb after a bootSandbox error and gates
+// destructive cleanup (Destroy) strictly on confirmed termination so recovery
+// endpoints are preserved if the VMM or sandbox process failed to exit.
+func (s *Supervisor) cleanupFailedBoot() {
+	if s.bootSandboxCleaned || s.sb == nil {
+		return
+	}
+	s.bootSandboxCleaned = true
+	if kerr := s.sb.Kill(); kerr != nil {
+		s.bootStopUnconfirmed = true
+		if s.log != nil {
+			s.log.Error("failed-boot sandbox kill failed; skipping destroy", "err", kerr)
+		}
+		return
+	}
+	if s.sbStarted && !s.confirmSandboxExitAfterKill() {
+		s.bootStopUnconfirmed = true
+		if s.log != nil {
+			s.log.Error("failed-boot sandbox exit unconfirmed; skipping destroy", "timeout", s.sandboxExitWait())
+		}
+		return
+	}
+	if derr := s.sb.Destroy(); derr != nil && s.log != nil {
+		s.log.Warn("failed-boot sandbox destroy failed", "err", derr)
+	}
+}
+
+func (s *Supervisor) finishBootFailure(err error) error {
+	s.log.Error("sandbox start failed", "err", err)
+	code, source, reason := 127, "", api.CleanText(err.Error(), maxDetailRunes)
+	if varDM := (*supply.DigestMismatchError)(nil); errors.As(err, &varDM) {
+		source, reason = supply.CodeDigestMismatch, api.CleanText(varDM.Msg, maxDetailRunes)
+	}
+	if reason == "" {
+		reason = "sandbox failed to start"
+	}
+	s.wg.Wait()
+	s.cleanupFailedBoot()
+	s.mu.Lock()
+	s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), Source: source, ExitCode: &code, Reason: reason}
+	s.mu.Unlock()
+	if serr := s.save(true); serr != nil {
+		s.log.Error("final manifest save failed", "err", serr)
+	}
+	s.emitStartError(reason)
+	if s.bootStopUnconfirmed {
+		s.closeSocketKeepFile()
+	}
+	return err
 }

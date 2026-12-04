@@ -153,8 +153,8 @@ func TestShutdownBoundsExitWaitAndContinuesTeardownWhenStopFails(t *testing.T) {
 			if sb.killCalls.Load() != 1 {
 				t.Fatalf("killCalls = %d, want 1 escalation", sb.killCalls.Load())
 			}
-			if sb.destroyCalls.Load() != 1 {
-				t.Fatalf("destroyCalls = %d, want 1", sb.destroyCalls.Load())
+			if sb.destroyCalls.Load() != 0 {
+				t.Fatalf("destroyCalls = %d, want 0 when exit is unconfirmed", sb.destroyCalls.Load())
 			}
 		})
 	}

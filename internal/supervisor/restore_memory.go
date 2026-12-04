@@ -35,6 +35,7 @@ func (s *Supervisor) bootFromMemorySnapshot(bootTimeout time.Duration) error {
 	if err != nil {
 		return err
 	}
+	s.sbStarted = true
 	tSB := time.Now()
 
 	caCertPEM := ""
@@ -206,6 +207,9 @@ func (s *Supervisor) tryRestoreMemoryBeforeColdBoot(bootTimeout time.Duration, s
 		return false, cerr
 	}
 	s.sb = coldSB
+	s.sbStarted = false
+	s.bootSandboxCleaned = false
+	s.bootStopUnconfirmed = false
 	return false, nil
 }
 
@@ -266,8 +270,14 @@ func (s *Supervisor) cleanupFailedMemoryRestore() error {
 	s.wg.Wait()
 	// Require confirmed VMM termination and clean teardown before discarding
 	// recovery state or permitting a cold-boot replacement against the same disks.
+	s.bootSandboxCleaned = true
 	if kerr := s.sb.Kill(); kerr != nil {
+		s.bootStopUnconfirmed = true
 		return fmt.Errorf("kill failed-restore sandbox: %w", kerr)
+	}
+	if s.sbStarted && !s.confirmSandboxExitAfterKill() {
+		s.bootStopUnconfirmed = true
+		return fmt.Errorf("failed-restore sandbox did not confirm exit within %s", s.sandboxExitWait())
 	}
 	if derr := s.sb.Destroy(); derr != nil {
 		return fmt.Errorf("destroy failed-restore sandbox: %w", derr)

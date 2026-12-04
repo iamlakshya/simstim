@@ -386,10 +386,20 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 				}
 			}
 		}
+	} else if stopErr != nil {
+		if kerr := s.sb.Kill(); kerr != nil {
+			confirmed = false
+			stopErr = errors.Join(stopErr, fmt.Errorf("kill paused sandbox: %w", kerr))
+			if s.log != nil {
+				s.log.Error("paused sandbox exit unconfirmed; preserving runtime ownership", "err", stopErr)
+			}
+		}
 	}
 	if !confirmed {
-		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr, nil)
-		stoppedCleanups.handoffExit(s.id, s.sb, sbExit)
+		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr)
+		if sbExit != nil {
+			stoppedCleanups.handoffExit(s.id, s.sb, sbExit)
+		}
 		return errors.Join(stopErr, tailErr)
 	}
 	destroyErr := s.sb.Destroy()

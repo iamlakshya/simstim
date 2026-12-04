@@ -23,7 +23,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/redact"
-	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
@@ -142,6 +141,9 @@ type Supervisor struct {
 	stopping             bool
 	pausing              bool
 	maxRunPending        bool
+	sbStarted            bool
+	bootSandboxCleaned   bool
+	bootStopUnconfirmed  bool
 	memoryFallback       string
 	lastHB               time.Time
 	hbSilent             bool
@@ -325,25 +327,7 @@ func RunWith(id string, sb Sandbox, opt Options) error {
 	secretEnv, notes := s.secretsBeforeStart(restored)
 
 	if err := s.bootSandbox(secretEnv, notes, restored); err != nil {
-		s.log.Error("sandbox start failed", "err", err)
-		code, source, reason := 127, "", api.CleanText(err.Error(), maxDetailRunes)
-		if varDM := (*supply.DigestMismatchError)(nil); errors.As(err, &varDM) {
-			source, reason = supply.CodeDigestMismatch, api.CleanText(varDM.Msg, maxDetailRunes)
-		}
-		if reason == "" {
-			reason = "sandbox failed to start"
-		}
-		s.mu.Lock()
-		s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), Source: source, ExitCode: &code, Reason: reason}
-		s.mu.Unlock()
-		if serr := s.save(true); serr != nil {
-			s.log.Error("final manifest save failed", "err", serr)
-		}
-		s.emitStartError(reason)
-		_ = s.sb.Kill()
-		_ = s.sb.Destroy()
-		s.wg.Wait()
-		return err
+		return s.finishBootFailure(err)
 	}
 	// Register host-shutdown signals before serving the session socket or
 	// publishing the started manifest: otherwise a SIGTERM delivered once
@@ -423,6 +407,7 @@ func (s *Supervisor) bootSandbox(secretEnv, notes []string, restored bool) error
 	if err != nil {
 		return err
 	}
+	s.sbStarted = true
 	s.recordSandboxSlot()
 	tSB := time.Now()
 	s.link = link.New(conn, link.Supervisor, link.Options{})
