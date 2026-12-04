@@ -53,6 +53,10 @@ var noAuthOpts = []string{
 // pinProbeArgs builds the common options for a one-off ssh connection that
 // checks or fetches host keys without reusing a shared ControlMaster.
 func pinProbeArgs(cfg string, noAuth, batch bool, extra ...string) []string {
+	return pinProbeArgsWithLogLevel(cfg, noAuth, batch, "ERROR", extra...)
+}
+
+func pinProbeArgsWithLogLevel(cfg string, noAuth, batch bool, logLevel string, extra ...string) []string {
 	args := slices.Concat(
 		[]string{"-F", cfg},
 		NoForwarding(),
@@ -70,7 +74,7 @@ func pinProbeArgs(cfg string, noAuth, batch bool, extra ...string) []string {
 		"-o", "CheckHostIP=no",
 		"-o", "NoHostAuthenticationForLocalhost=no",
 		"-o", "FingerprintHash=sha256",
-		"-o", "LogLevel=ERROR",
+		"-o", "LogLevel="+logLevel,
 	)
 	if sshKnowsNoHostAuthProxy() {
 		args = append(args, "-o", "NoHostAuthenticationForProxyCommand=no")
@@ -96,18 +100,20 @@ func tempKnownHostsArgs(h Host, tmpKH, strict string) []string {
 
 // checkUserTrust runs one ssh connection with the user's own known_hosts
 // settings and StrictHostKeyChecking=yes. When trusted and login works, it
-// reads the host's public keys over that verified session.
-func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, trustStatus, error) {
+// reads the host's public keys over that verified session; it also captures
+// the SHA256 fingerprint OpenSSH verified so an auth failure can still pin
+// only that exact verified key.
+func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, string, trustStatus, error) {
 	st := storeFromContext(ctx)
 	cfg, err := st.writeWrapper(h)
 	if err != nil {
-		return nil, trustError, err
+		return nil, "", trustError, err
 	}
 	probeCtx, cancel := pinProbeContext(ctx)
 	defer cancel()
-	probeOpts := pinProbeArgs(cfg, false, true, "-o", "StrictHostKeyChecking=yes")
+	probeOpts := pinProbeArgsWithLogLevel(cfg, false, true, "DEBUG1", "-o", "StrictHostKeyChecking=yes")
 	if err := (&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).checkUntrustedSetEnv(probeCtx, probeOpts); err != nil {
-		return nil, trustError, err
+		return nil, "", trustError, err
 	}
 	args := append(slices.Clone(probeOpts), "-T", "--", h.SSH, "cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null; true")
 	cmd := exec.CommandContext(probeCtx, "ssh", args...)
@@ -117,23 +123,59 @@ func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, trustStatus, 
 	cmd.Stderr = &limitedBuffer{buf: &errb, max: pinProbeMaxBytes}
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
-		return nil, trustError, ctx.Err()
-	}
-	if runErr == nil {
-		return parseAuthorizedKeys(out.Bytes()), trustTrusted, nil
+		return nil, "", trustError, ctx.Err()
 	}
 	stderr := errb.String()
+	verifiedFP := extractVerifiedHostKeyFP(stderr)
+	if runErr == nil {
+		return parseAuthorizedKeys(out.Bytes()), verifiedFP, trustTrusted, nil
+	}
 	var ee *exec.ExitError
 	if asExit(runErr, &ee) && ee.ExitCode() == 255 {
 		if status := classifyHostKeyStderr(stderr); status != trustError {
-			return nil, status, nil
+			return nil, "", status, nil
 		}
 		if strings.Contains(stderr, "Permission denied") {
 			// OpenSSH only reaches authentication after host-key verification succeeds.
-			return nil, trustTrusted, nil
+			return nil, verifiedFP, trustTrusted, nil
 		}
 	}
-	return nil, trustError, st.sshError(h, runErr, stderr)
+	return nil, "", trustError, st.sshError(h, runErr, stripSSHDebugLines(stderr))
+}
+
+func extractVerifiedHostKeyFP(stderr string) string {
+	var pending, verified string
+	for _, line := range strings.Split(stderr, "\n") {
+		if _, after, ok := strings.Cut(line, "Server host key:"); ok {
+			if fp := sha256FingerprintRE.FindString(after); fp != "" {
+				pending = fp
+			}
+			continue
+		}
+		if _, after, ok := strings.Cut(line, "Server host certificate:"); ok {
+			if fp := sha256FingerprintRE.FindString(after); fp != "" {
+				pending = fp
+			}
+			continue
+		}
+		if pending != "" && (strings.Contains(line, "is known and matches the ") || strings.Contains(line, "matching host key fingerprint found in DNS")) {
+			verified = pending
+			pending = ""
+		}
+	}
+	return verified
+}
+
+func stripSSHDebugLines(stderr string) string {
+	var out []string
+	for _, line := range strings.Split(stderr, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "debug1:") || strings.HasPrefix(trimmed, "debug2:") || strings.HasPrefix(trimmed, "debug3:") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 // checkRevoked checks whether the user's own OpenSSH settings mark the host's
@@ -262,12 +304,21 @@ func hostKeyAlgFor(k ssh.PublicKey) string {
 // as a fallback) it runs ssh with StrictHostKeyChecking=accept-new into a
 // temporary file and PreferredAuthentications=none.
 func fetchHostKeys(ctx context.Context, h Host, wantFP string) ([]ssh.PublicKey, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if keys := keyscanHostKeys(ctx, h); len(keys) > 0 {
 		if wantFP == "" || hasFingerprint(keys, wantFP) {
 			return keys, nil
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	keys, lastErr := scanHostKeyViaSSH(ctx, h, "")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if wantFP == "" {
 		if len(keys) > 0 {
 			return keys, nil
@@ -279,15 +330,23 @@ func fetchHostKeys(ctx context.Context, h Host, wantFP string) ([]ssh.PublicKey,
 	}
 	all := append([]ssh.PublicKey(nil), keys...)
 	for _, alg := range keyScanAlgs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		more, err := scanHostKeyViaSSH(ctx, h, alg)
 		if err == nil {
 			all = sortKeys(append(all, more...))
 			if hasFingerprint(all, wantFP) {
 				return all, nil
 			}
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
 		} else if lastErr == nil {
 			lastErr = err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if len(all) > 0 {
 		return all, nil

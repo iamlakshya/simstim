@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -161,7 +162,7 @@ func TestCheckUserTrustRefusesUntrustedSetEnv(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := checkUserTrust(ctx, Host{Name: "box", SSH: "box", SSHConfig: cfgPath, Trusted: false})
+	_, _, _, err := checkUserTrust(ctx, Host{Name: "box", SSH: "box", SSHConfig: cfgPath, Trusted: false})
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
 		t.Fatalf("checkUserTrust with SetEnv = %v, want grant_refused KindRefused", err)
@@ -207,5 +208,144 @@ func TestPinHintsFollowSingleSentenceAndQuotingRules(t *testing.T) {
 	}
 	if !strings.Contains(ke.Hint, brand.Name+" host rekey box") {
 		t.Errorf("hostKeyChangedError hint missing rekey command: %q", ke.Hint)
+	}
+}
+
+func TestPinFromKnownHostsRefusesSubstitutedKeyAfterAuthFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("real OpenSSH test requires POSIX ssh and ssh-keygen")
+	}
+	userSSH := realSSH(t)
+	keyPath := writeClientKey(t, userSSH)
+
+	ed1 := genEd25519Signer(t)
+	ed2 := genEd25519Signer(t)
+	fpEd1 := ssh.FingerprintSHA256(ed1.PublicKey())
+
+	srv := newTestSSHServer(t, ed1)
+	cfg := fmt.Sprintf(
+		"Host testbox\n"+
+			"  HostName 127.0.0.1\n"+
+			"  Port %d\n"+
+			"  User testuser\n"+
+			"  IdentityFile %q\n"+
+			"  IdentitiesOnly yes\n"+
+			"  UserKnownHostsFile %s\n",
+		srv.port, keyPath, filepath.Join(userSSH, "known_hosts"),
+	)
+	writeFile(t, filepath.Join(userSSH, "config"), cfg)
+	khAddr := fmt.Sprintf("[127.0.0.1]:%d", srv.port)
+	writeFile(t, filepath.Join(userSSH, "known_hosts"), knownhosts.Line([]string{khAddr}, ed1.PublicKey())+"\n")
+
+	ctx := context.Background()
+	h := Host{Name: "box", SSH: "testbox"}
+
+	// Case 1: Strict verification trusts ed1, auth fails, second connection swaps to ed2 (MITM).
+	// Must refuse without pinning ed2.
+	srv.setRejectAuth(true, func() {
+		srv.setSignersNext(ed2)
+	})
+	if res, err := PinHostKey(ctx, h, PinOptions{}); err == nil {
+		t.Fatalf("PinHostKey pinned substituted key %+v instead of refusing MITM", res)
+	} else {
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Kind != KindRefused || ue.Code != "host_key_mismatch" {
+			t.Fatalf("MITM err = %+v, want KindRefused host_key_mismatch", err)
+		}
+	}
+	if HasPin("box") {
+		t.Fatal("pin file was written despite key substitution")
+	}
+
+	// Case 2: Strict verification trusts ed1, auth fails, key stays ed1 -> pins ed1 as PinFromKnownHosts.
+	srv.setSigners(ed1)
+	srv.setRejectAuth(true, nil)
+	res, err := PinHostKey(ctx, h, PinOptions{})
+	if err != nil {
+		t.Fatalf("PinHostKey with matching key after auth failure: %v", err)
+	}
+	if res.Source != PinFromKnownHosts || res.Fingerprint != fpEd1 {
+		t.Fatalf("PinHostKey result = %+v, want PinFromKnownHosts %s", res, fpEd1)
+	}
+}
+
+func TestPinnedFingerprintsBoundedRegularFile(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	p, err := st.PinPath("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := make([]byte, (256<<10)+16)
+	for i := range big {
+		big[i] = '#'
+	}
+	if err := os.WriteFile(p, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PinnedFingerprints("box"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("PinnedFingerprints on oversized file = %v, want size-limit error", err)
+	}
+}
+
+func TestFetchHostKeysHonoursCancel(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	ctx, cancel := context.WithCancel(WithStore(context.Background(), st))
+	cancel()
+	_, err := fetchHostKeys(ctx, Host{Name: "box", SSH: "box"}, "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetchHostKeys on cancelled ctx = %v, want context.Canceled", err)
+	}
+	if _, statErr := os.Stat(st.WrapperConfigPath(Host{Name: "box", SSH: "box"})); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("fetchHostKeys wrote SSH wrapper on cancelled ctx: statErr=%v", statErr)
+	}
+}
+
+func TestForwardErrorContextUsesScopedStore(t *testing.T) {
+	sshDirs(t) // empty default store (no pin)
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	sig1 := genEd25519Signer(t)
+	sig2 := genEd25519Signer(t)
+	fp1 := ssh.FingerprintSHA256(sig1.PublicKey())
+	fp2 := ssh.FingerprintSHA256(sig2.PublicKey())
+	if _, _, err := createPinFile(ctx, "box", []ssh.PublicKey{sig1.PublicKey()}, ""); err != nil {
+		t.Fatal(err)
+	}
+	exit255 := execCommand("sh", "-c", "exit 255").Run()
+	stderr := "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n" +
+		"@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n" +
+		"The fingerprint for the ED25519 key sent by the remote host is\n" +
+		fp2 + ".\nHost key verification failed.\n"
+	err := ForwardErrorContext(ctx, Host{Name: "box", SSH: "box"}, exit255, stderr)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Kind != KindRefused || ue.Code != "host_key_changed" ||
+		!strings.Contains(ue.Msg, fp1) || !strings.Contains(ue.Msg, fp2) {
+		t.Fatalf("ForwardErrorContext = %+v, want host_key_changed naming %s and %s", err, fp1, fp2)
+	}
+}
+
+func TestPinFromKnownHostsRefusesWhenVerifiedFPMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake ssh shell script requires Unix")
+	}
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	binDir := t.TempDir()
+	fakeSSH := filepath.Join(binDir, "ssh")
+	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"-G\" ] && exit 0; done\necho 'Permission denied (publickey).' >&2\nexit 255\n"
+	if err := os.WriteFile(fakeSSH, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	_, err := PinHostKey(ctx, Host{Name: "box", SSH: "box"}, PinOptions{})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Kind != KindRefused || ue.Code != "host_key_mismatch" {
+		t.Fatalf("PinHostKey without verified fingerprint = %+v, want KindRefused host_key_mismatch", err)
+	}
+	if st.HasPin("box") {
+		t.Fatal("pin file written despite missing verified fingerprint")
 	}
 }

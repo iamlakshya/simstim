@@ -124,13 +124,15 @@ func (s *Store) RemovePin(ctx context.Context, name string) error {
 // RemovePin delegates to the default Store.
 func RemovePin(ctx context.Context, name string) error { return DefaultStore().RemovePin(ctx, name) }
 
+const maxPinFileBytes = 256 << 10
+
 // PinnedFingerprints reads the SHA256 fingerprints pinned for a host under s.
 func (s *Store) PinnedFingerprints(name string) ([]string, error) {
 	p, err := s.PinPath(name)
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := readBoundedRegularFile(p, maxPinFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read the pinned host key %s: %w", p, err)
 	}
@@ -357,16 +359,26 @@ func matchHostKeyFlag(ctx context.Context, h Host, wantFP string) ([]ssh.PublicK
 }
 
 func pinFromOpenSSH(ctx context.Context, h Host, opts PinOptions) (PinResult, error) {
-	keys, status, sshErr := checkUserTrust(ctx, h)
+	keys, verifiedFP, status, sshErr := checkUserTrust(ctx, h)
 	switch status {
 	case trustTrusted:
+		wantFP := ""
 		if len(keys) == 0 {
+			if verifiedFP == "" {
+				return PinResult{}, &UserError{
+					Msg:  fmt.Sprintf("could not verify which host key OpenSSH trusted for %s", h.Name),
+					Hint: fmt.Sprintf("Check the key on %s (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then pass --host-key SHA256:… to pin it.", h.Name),
+					Code: "host_key_mismatch",
+					Kind: KindRefused,
+				}
+			}
 			var err error
-			if keys, err = fetchHostKeys(ctx, h, ""); err != nil {
+			if keys, err = matchHostKeyFlag(ctx, h, verifiedFP); err != nil {
 				return PinResult{}, err
 			}
+			wantFP = verifiedFP
 		}
-		return saveNewPin(ctx, h, keys, "", PinFromKnownHosts)
+		return saveNewPin(ctx, h, keys, wantFP, PinFromKnownHosts)
 	case trustRevoked:
 		return PinResult{}, revokedError(h)
 	case trustChanged:
@@ -440,12 +452,12 @@ func hostKeyChangedError(h Host, stderr string) *UserError {
 	return DefaultStore().hostKeyChangedError(h, stderr)
 }
 
-// ForwardError turns a failed forward ssh command into a user error, keeping
-// a changed-host-key refusal (exit code 5).
-func ForwardError(h Host, err error, stderr string) error {
+// ForwardError turns a failed forward ssh command into a user error under s,
+// keeping a changed-host-key refusal (exit code 5).
+func (s *Store) ForwardError(h Host, err error, stderr string) error {
 	var ee *exec.ExitError
 	if asExit(err, &ee) && ee.ExitCode() == 255 {
-		if ke := hostKeyChangedError(h, stderr); ke != nil {
+		if ke := s.hostKeyChangedError(h, stderr); ke != nil {
 			return ke
 		}
 	}
@@ -454,4 +466,16 @@ func ForwardError(h Host, err error, stderr string) error {
 		Hint: "Check that the local port is free, then try again.",
 		Code: "forward_failed",
 	}
+}
+
+// ForwardErrorContext turns a failed forward ssh command into a user error
+// using the Store carried in ctx, keeping a changed-host-key refusal.
+func ForwardErrorContext(ctx context.Context, h Host, err error, stderr string) error {
+	return storeFromContext(ctx).ForwardError(h, err, stderr)
+}
+
+// ForwardError turns a failed forward ssh command into a user error, keeping
+// a changed-host-key refusal (exit code 5).
+func ForwardError(h Host, err error, stderr string) error {
+	return DefaultStore().ForwardError(h, err, stderr)
 }

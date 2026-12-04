@@ -59,13 +59,15 @@ func genRSASigner(t *testing.T) ssh.Signer {
 // testSSHServer is an in-process OpenSSH-compatible server for testing real
 // system ssh host-key verification and pinning without needing sshd.
 type testSSHServer struct {
-	addr    string
-	port    int
-	ln      net.Listener
-	mu      sync.RWMutex
-	signers []ssh.Signer
-	pubOut  string // returned when a client runs a command containing ssh_host_
-	conns   map[net.Conn]struct{}
+	addr        string
+	port        int
+	ln          net.Listener
+	mu          sync.RWMutex
+	signers     []ssh.Signer
+	pubOut      string // returned when a client runs a command containing ssh_host_
+	rejectAuth  bool
+	onAuthCheck func()
+	conns       map[net.Conn]struct{}
 }
 
 func newTestSSHServer(t *testing.T, signers ...ssh.Signer) *testSSHServer {
@@ -111,9 +113,22 @@ func (s *testSSHServer) setSigners(signers ...ssh.Signer) {
 	s.closeConns()
 }
 
+func (s *testSSHServer) setSignersNext(signers ...ssh.Signer) {
+	s.mu.Lock()
+	s.signers = signers
+	s.mu.Unlock()
+}
+
 func (s *testSSHServer) setPubOut(out string) {
 	s.mu.Lock()
 	s.pubOut = out
+	s.mu.Unlock()
+}
+
+func (s *testSSHServer) setRejectAuth(reject bool, onAuthCheck func()) {
+	s.mu.Lock()
+	s.rejectAuth = reject
+	s.onAuthCheck = onAuthCheck
 	s.mu.Unlock()
 }
 
@@ -140,12 +155,20 @@ func (s *testSSHServer) handle(raw net.Conn) {
 	s.mu.RLock()
 	signers := append([]ssh.Signer(nil), s.signers...)
 	pubOut := s.pubOut
+	rejectAuth := s.rejectAuth
+	onAuthCheck := s.onAuthCheck
 	s.mu.RUnlock()
 
 	cfg := &ssh.ServerConfig{
 		// Accept any public key auth for login tests, while rejecting "none"
 		// auth so noAuthOpts stops cleanly after host-key verification.
 		PublicKeyCallback: func(_ ssh.ConnMetadata, _ ssh.PublicKey) (*ssh.Permissions, error) {
+			if onAuthCheck != nil {
+				onAuthCheck()
+			}
+			if rejectAuth {
+				return nil, ssh.ErrNoAuth
+			}
 			return &ssh.Permissions{}, nil
 		},
 	}

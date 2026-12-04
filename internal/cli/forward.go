@@ -380,7 +380,7 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 		}
 	}()
 	if err := c.Run(); err != nil && ctx.Err() == nil {
-		return client.ForwardError(plan.host, err, errb.String())
+		return client.ForwardErrorContext(ctx, plan.host, err, errb.String())
 	}
 	return nil
 }

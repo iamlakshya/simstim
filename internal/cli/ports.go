@@ -206,7 +206,7 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 	errb := ring.NewTailBuffer(maxForwardStderrBytes)
 	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, errb)
 	if err := c.Start(); err != nil {
-		return client.ForwardError(plan.host, err, errb.String())
+		return client.ForwardErrorContext(ctx, plan.host, err, errb.String())
 	}
 	release := client.RegisterActiveForward(plan.host.Name, plan.sessionID, pair.Remote, pair.Local)
 	defer release()
@@ -225,7 +225,7 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 		return nil
 	}
 	if exited && waitErr != nil {
-		return client.ForwardError(plan.host, waitErr, errb.String())
+		return client.ForwardErrorContext(ctx, plan.host, waitErr, errb.String())
 	}
 	if err := openBrowser(cmdCtx, rawURL); err != nil {
 		cancel()
@@ -239,7 +239,7 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 		return nil
 	}
 	if err := <-waitCh; err != nil && ctx.Err() == nil {
-		return client.ForwardError(plan.host, err, errb.String())
+		return client.ForwardErrorContext(ctx, plan.host, err, errb.String())
 	}
 	return nil
 }
