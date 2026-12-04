@@ -192,17 +192,37 @@ func validateEventsNotifyTarget(cmd *cobra.Command, raw string) (string, error) 
 			Kind: client.KindUsage,
 		}
 	}
-	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t\r\n") || client.CleanLine(target) != target {
+	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, "\t\r\n") || client.CleanLine(target) != target {
 		return "", invalid()
 	}
-	hostPart, sessPart, hasSlash := strings.Cut(target, "/")
-	if !client.ValidHostName(hostPart) {
+	parsed, err := engine.ParseSessionAddress(target)
+	if err != nil {
 		return "", invalid()
 	}
-	if hasSlash {
-		if sessPart == "" || strings.Contains(sessPart, "/") || strings.HasPrefix(sessPart, "-") {
+	var hostPart string
+	switch parsed.Kind {
+	case engine.SessionAddressBare:
+		hostPart = parsed.Ref
+		if !client.ValidHostName(hostPart) {
 			return "", invalid()
 		}
+	case engine.SessionAddressExplicit:
+		hostPart = parsed.Host
+		if !client.ValidHostName(hostPart) {
+			return "", invalid()
+		}
+		sessPart := parsed.Ref
+		if strings.Contains(sessPart, "/") || strings.HasPrefix(sessPart, "-") {
+			return "", invalid()
+		}
+		if !api.ValidSessionID(sessPart) {
+			if _, _, ok := api.CheckName(sessPart); !ok {
+				return "", invalid()
+			}
+		}
+		target = hostPart + "/" + sessPart
+	default:
+		return "", invalid()
 	}
 	if _, err := storeOf(cmd).FindHost(hostPart); err != nil {
 		return "", err

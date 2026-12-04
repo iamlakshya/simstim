@@ -362,8 +362,10 @@ func TestEventsNotifyInstallRejectsInvalidAndUnknownTargets(t *testing.T) {
 	})
 	eventsNotifierFactory = func() (client.DesktopNotifier, error) { return &recordingNotifier{}, nil }
 	installCalls := 0
-	eventsServiceInstall = func(_ context.Context, _ client.NotifyServiceConfig) (client.NotifyServiceResult, error) {
+	var lastCfg client.NotifyServiceConfig
+	eventsServiceInstall = func(_ context.Context, cfg client.NotifyServiceConfig) (client.NotifyServiceResult, error) {
 		installCalls++
+		lastCfg = cfg
 		return client.NotifyServiceResult{Manager: "systemd", Unit: brand.Name + "-notify.service", Path: "/tmp/unit"}, nil
 	}
 
@@ -374,6 +376,7 @@ func TestEventsNotifyInstallRejectsInvalidAndUnknownTargets(t *testing.T) {
 	}{
 		{name: "leading dash", args: []string{"events", "--follow", "--notify", "--install", "--", "--evil"}, wantCode: 2},
 		{name: "invalid host chars", args: []string{"events", "--follow", "--notify", "--install", "bad;host"}, wantCode: 2},
+		{name: "space in bare host", args: []string{"events", "--follow", "--notify", "--install", "bad host"}, wantCode: 2},
 		{name: "empty session part", args: []string{"events", "--follow", "--notify", "--install", "my-vps/"}, wantCode: 2},
 		{name: "extra slash", args: []string{"events", "--follow", "--notify", "--install", "my-vps/a/b"}, wantCode: 2},
 		{name: "unknown host", args: []string{"events", "--follow", "--notify", "--install", "ghost"}, wantCode: 3},
@@ -388,5 +391,12 @@ func TestEventsNotifyInstallRejectsInvalidAndUnknownTargets(t *testing.T) {
 	}
 	if installCalls != 0 {
 		t.Fatalf("eventsServiceInstall called %d times on invalid targets, want 0", installCalls)
+	}
+
+	// Valid session names containing spaces must be accepted and preserved as
+	// one target argument for service installation.
+	okSaid(t, "events", "--follow", "--notify", "--install", "my-vps/my task")
+	if installCalls != 1 || lastCfg.Target != "my-vps/my task" {
+		t.Fatalf("spaced session target install = (calls=%d target=%q), want (1, %q)", installCalls, lastCfg.Target, "my-vps/my task")
 	}
 }
