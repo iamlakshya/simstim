@@ -9,11 +9,15 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-func pullFromStoppedSandboxLocked(primary, target *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
+func pullFromStoppedSandboxLocked(primary, target *host.Manifest, req api.PullBundleArgs, out io.Writer, unlock func()) error {
 	ss, perr := bootStoppedSandboxLocked(primary, "pull-sb-*", "pull from")
 	if perr != nil {
+		if unlock != nil {
+			unlock()
+		}
 		return writePullBundleErr(out, perr)
 	}
+	ss.unlock = unlock
 	defer ss.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), pullStreamTimeout)

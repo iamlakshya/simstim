@@ -49,7 +49,11 @@ func PullBundle(m *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
 	if err != nil {
 		return writePullBundleErr(out, err)
 	}
-	defer unlock()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 
 	primary, err := host.LoadManifest(rootID)
 	if err != nil {
@@ -73,7 +77,9 @@ func PullBundle(m *host.Manifest, req api.PullBundleArgs, out io.Writer) error {
 	if dialed, err := pullFromRunningSupervisor(target.ID, req, out); dialed {
 		return err
 	}
-	return pullFromStoppedSandboxLocked(primary, target, req, out)
+	transferUnlock := unlock
+	unlock = nil
+	return pullFromStoppedSandboxLocked(primary, target, req, out, transferUnlock)
 }
 
 func pullFromRunningSupervisor(id string, req api.PullBundleArgs, out io.Writer) (dialed bool, err error) {

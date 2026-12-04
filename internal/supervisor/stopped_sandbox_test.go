@@ -572,3 +572,115 @@ func TestStoppedCommonSpecMatchesLiveKeepCacheAndGVisorPIDNS(t *testing.T) {
 		t.Fatalf("gvisorSpecFromCommon = %+v", gs)
 	}
 }
+
+type wedgedPullBundleSandbox struct {
+	stubCloseSandbox
+}
+
+func (s *wedgedPullBundleSandbox) Start(context.Context) (net.Conn, error) {
+	supConn, guestConn := net.Pipe()
+	go func() {
+		// Close guest side immediately after accept/EOF so PullBundle finishes
+		// its stream and enters ss.Close() while Wait() stays blocked on s.done.
+		_ = guestConn.Close()
+	}()
+	return supConn, nil
+}
+
+func TestPullBundleUnconfirmedStopRetainsSessionLockUntilDeferredCleanupExits(t *testing.T) {
+	origWait := stoppedCloseWaitTimeoutForTest
+	origRetry := stoppedCleanupRetryIntervalForTest
+	stoppedCloseWaitTimeoutForTest = 40 * time.Millisecond
+	stoppedCleanupRetryIntervalForTest = 10 * time.Millisecond
+	t.Cleanup(func() {
+		stoppedCloseWaitTimeoutForTest = origWait
+		stoppedCleanupRetryIntervalForTest = origRetry
+	})
+
+	home := testhome.TempDir(t, "pllk-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	const id = "pllk2345"
+	now := time.Now().UTC()
+	m := &host.Manifest{
+		Schema:    1,
+		ID:        id,
+		Name:      "pull-lock-handoff",
+		CreatedAt: now,
+		Agent:     host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Cwd:       home,
+		Status:    host.Status{State: host.StateStopped, Since: now},
+		Wall:      &host.WallRecord{Level: "process", Driver: "plain", WorkspaceHost: home, WorkspaceGuest: home},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(paths.SessionDir(id)) })
+
+	sb := &wedgedPullBundleSandbox{
+		stubCloseSandbox: stubCloseSandbox{
+			stopErr: errors.New("stop failed"),
+			killErr: errors.New("still alive"),
+			done:    make(chan struct{}),
+		},
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(sb.done) }) }
+	t.Cleanup(func() {
+		release()
+		stoppedCleanups.wg.Wait()
+	})
+
+	var createdTmp string
+	prevFactory := BundleSandboxFactory
+	BundleSandboxFactory = func(_ *host.Manifest, tmpDir string) (Sandbox, error) {
+		createdTmp = tmpDir
+		return sb, nil
+	}
+	t.Cleanup(func() { BundleSandboxFactory = prevFactory })
+
+	var out bytes.Buffer
+	_ = PullBundle(m, api.PullBundleArgs{ProbeOnly: true}, &out)
+
+	// While Wait() has not confirmed exit, the session lock MUST still be held
+	// by the deferred cleanup owner, Destroy must not have run, and tmpDir must stay.
+	if unlock, err := host.LockSessionWait(id, 30*time.Millisecond); err == nil {
+		unlock()
+		t.Fatal("PullBundle released session lock before deferred cleanup confirmed sandbox exit")
+	}
+	sb.mu.Lock()
+	destroyBefore := sb.destroyCalls
+	sb.mu.Unlock()
+	if destroyBefore != 0 {
+		t.Fatalf("destroyCalls before late exit = %d, want 0", destroyBefore)
+	}
+	if createdTmp == "" {
+		t.Fatal("BundleSandboxFactory was not called")
+	}
+	if _, statErr := os.Stat(createdTmp); statErr != nil {
+		t.Fatalf("tmpDir removed before late exit: %v", statErr)
+	}
+
+	// Release Wait(): deferred cleanup must Destroy, remove tmpDir, and release lock.
+	release()
+	stoppedCleanups.wg.Wait()
+	sb.mu.Lock()
+	destroyAfter := sb.destroyCalls
+	sb.mu.Unlock()
+	if destroyAfter != 1 {
+		t.Fatalf("destroyCalls after late exit = %d, want 1", destroyAfter)
+	}
+	if _, statErr := os.Stat(createdTmp); !os.IsNotExist(statErr) {
+		t.Fatalf("tmpDir still exists after deferred cleanup succeeded: %v", statErr)
+	}
+	unlock, err := host.LockSessionWait(id, time.Second)
+	if err != nil {
+		t.Fatalf("session lock not released after deferred cleanup joined: %v", err)
+	}
+	unlock()
+}
