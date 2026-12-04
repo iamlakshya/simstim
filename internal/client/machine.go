@@ -147,11 +147,27 @@ func RegisterProvider(name string, open func(Host) (Lifecycle, error)) {
 	providers[name] = open
 }
 
+func notCreatedHostError(name string) *UserError {
+	return &UserError{
+		Msg:  name + " was not made by `host create`",
+		Hint: brand.Name + " host rm " + hostHintArg(name) + " (forgets a host you added)",
+		Code: "not_created",
+		Kind: KindUsage,
+	}
+}
+
+func hostHintArg(name string) string {
+	if ValidHostName(name) {
+		return ShellQuote(name)
+	}
+	return "<host>"
+}
+
 // OpenMachineContext returns the lifecycle of the machine behind h, consulting
 // any MachineOpener attached to ctx before the legacy global registry.
 func OpenMachineContext(ctx context.Context, h Host) (Lifecycle, error) {
 	if h.Machine == nil {
-		return nil, &UserError{Msg: h.Name + " was not made by `host create`", Hint: brand.Name + " host rm " + h.Name + " (forgets a host you added)", Code: "not_created", Kind: KindUsage}
+		return nil, notCreatedHostError(h.Name)
 	}
 	if open := machineOpenerFromContext(ctx); open != nil {
 		lc, err := open(h)
@@ -166,7 +182,7 @@ func OpenMachineContext(ctx context.Context, h Host) (Lifecycle, error) {
 // global registry.
 func OpenMachine(h Host) (Lifecycle, error) {
 	if h.Machine == nil {
-		return nil, &UserError{Msg: h.Name + " was not made by `host create`", Hint: brand.Name + " host rm " + h.Name + " (forgets a host you added)", Code: "not_created", Kind: KindUsage}
+		return nil, notCreatedHostError(h.Name)
 	}
 	providersMu.RLock()
 	open := providers[h.Machine.Provider]
@@ -190,12 +206,12 @@ func ensureRunning(ctx context.Context, h Host, lc Lifecycle) error {
 	case MachineMissing:
 		return &UserError{
 			Msg:  fmt.Sprintf("the %s machine of %s (%s) is gone", h.Machine.Provider, h.Name, h.Machine.ID),
-			Hint: brand.Name + " host rm " + ShellQuote(h.Name) + " --destroy (forgets it)",
+			Hint: brand.Name + " host rm " + hostHintArg(h.Name) + " --destroy (forgets it)",
 			Code: "machine_gone",
 		}
 	}
 	if !wakeAllowed(ctx) {
-		return &UserError{Msg: fmt.Sprintf("%s is %s", h.Name, st), Hint: brand.Name + " host start " + h.Name + " (an attach to one of its sessions starts it too)", Code: "host_stopped"}
+		return &UserError{Msg: fmt.Sprintf("%s is %s", h.Name, st), Hint: brand.Name + " host start " + hostHintArg(h.Name) + " (an attach to one of its sessions starts it too)", Code: "host_stopped"}
 	}
 	if st != MachineStarting {
 		if err := lc.Start(ctx); err != nil {
@@ -208,28 +224,41 @@ func ensureRunning(ctx context.Context, h Host, lc Lifecycle) error {
 
 // waitReady waits until a command runs on the machine.
 func waitReady(ctx context.Context, h Host, lc Lifecycle, limit time.Duration) error {
-	deadline := time.Now().Add(limit)
+	wctx, wcancel := context.WithTimeout(ctx, limit)
+	defer wcancel()
 	var last error
-	for time.Now().Before(deadline) {
-		t, err := lc.Transport(ctx, false)
+	for wctx.Err() == nil {
+		t, err := lc.Transport(wctx, false)
 		if err == nil {
-			pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			pctx, cancel := context.WithTimeout(wctx, 20*time.Second)
 			_, err = t.Run(pctx, "true", nil)
 			cancel()
 		}
-		if err == nil {
+		if err == nil && wctx.Err() == nil {
 			return nil
 		}
-		last = err
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		if err != nil {
+			last = err
 		}
+		if wctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-wctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if last == nil {
+		last = wctx.Err()
 	}
 	return &UserError{
 		Msg:  fmt.Sprintf("%s did not answer within %s of starting: %v", h.Name, limit, last),
-		Hint: brand.Name + " host status " + h.Name,
+		Hint: brand.Name + " host status " + hostHintArg(h.Name),
 		Code: "start_timeout",
 	}
 }
