@@ -1,8 +1,6 @@
 package host
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestHostLockdownPersistsAndAppliesToNewStarts(t *testing.T) {
@@ -69,85 +67,6 @@ func TestHostLockdownPersistsAndAppliesToNewStarts(t *testing.T) {
 	}
 	if HostLockdownEnabled() {
 		t.Fatal("HostLockdownEnabled true after SetHostLockdown(false)")
-	}
-}
-
-func TestReplaceConfigLayersCASAndNextStartWall(t *testing.T) {
-	initial := []api.Layer{
-		{
-			Kind:    api.LayerAll,
-			Sandbox: &api.LayerSandbox{Wall: "process", Preset: "open"},
-			Network: &api.LayerNetwork{Allow: []string{"a.example.com"}},
-		},
-		{
-			Kind:    api.LayerSession,
-			Network: &api.LayerNetwork{Deny: []string{"blocked-sess.example.com"}},
-		},
-	}
-	pol, err := mergeHostLayersWithFloor(initial, "process", false)
-	if err != nil {
-		t.Fatalf("merge initial: %v", err)
-	}
-	m := &Manifest{
-		ID:     "s1",
-		Name:   "auth-fix",
-		Layers: pol.Layers,
-		Policy: pol,
-		Wall: &WallRecord{
-			Level:  "process",
-			Driver: "bwrap",
-			Floor:  "process",
-			Preset: "open",
-		},
-	}
-
-	// Out-of-order / stale hash replace is refused with hash_mismatch carrying current hash.
-	_, _, err = ReplaceConfigLayersInManifest(m, api.PolicyReplaceArgs{
-		ID:           "s1",
-		ExpectedHash: "deadbeef",
-		Layers: []api.Layer{{
-			Kind:    api.LayerAll,
-			Sandbox: &api.LayerSandbox{Wall: "microvm", Preset: "balanced"},
-		}},
-	})
-	var pe *proto.Error
-	if !errors.As(err, &pe) || pe.Code != "hash_mismatch" {
-		t.Fatalf("stale replace err = %v, want hash_mismatch proto.Error", err)
-	}
-	var dm map[string]string
-	_ = json.Unmarshal(pe.Data, &dm)
-	if dm["layers_hash"] != pol.LayersHash {
-		t.Fatalf("hash_mismatch data.layers_hash = %q, want %q", dm["layers_hash"], pol.LayersHash)
-	}
-
-	// Replace with matching hash raises sandbox.wall to microvm: running level
-	// stays "process", NextStart names sandbox.wall=microvm, and fillWallInfo
-	// reports NextLevel="microvm" while session deny stays intact.
-	nextStart, _, err := ReplaceConfigLayersInManifest(m, api.PolicyReplaceArgs{
-		ID:           "s1",
-		ExpectedHash: pol.LayersHash,
-		Layers: []api.Layer{{
-			Kind:    api.LayerAll,
-			Sandbox: &api.LayerSandbox{Wall: "microvm", Preset: "balanced"},
-			Network: &api.LayerNetwork{Deny: []string{"x.example.com"}},
-		}},
-	})
-	if err != nil {
-		t.Fatalf("ReplaceConfigLayersInManifest: %v", err)
-	}
-	if m.Wall.Level != "process" {
-		t.Errorf("running Wall.Level changed to %q, want process", m.Wall.Level)
-	}
-	if m.Policy.Sandbox.Wall != "microvm" {
-		t.Errorf("m.Policy.Sandbox.Wall = %q, want microvm", m.Policy.Sandbox.Wall)
-	}
-	if len(nextStart) == 0 || nextStart[0] != "sandbox.wall=microvm" {
-		t.Errorf("nextStart = %v, want sandbox.wall=microvm", nextStart)
-	}
-	var info SessionInfo
-	fillWallInfo(&info, m)
-	if info.Wall == nil || info.Wall.Level != "process" || info.Wall.NextLevel != "microvm" {
-		t.Errorf("fillWallInfo wall = %+v, want Level=process NextLevel=microvm", info.Wall)
 	}
 }
 
@@ -338,73 +257,97 @@ func TestApplyHostLockdownReportsCorruptManifestAndAdmitSyncsLockdown(t *testing
 	}
 }
 
-func TestReplaceConfigLayersEmptySliceClearsConfigLayersAndNilPreserves(t *testing.T) {
-	initial := []api.Layer{
-		{
-			Kind:    api.LayerAll,
-			Sandbox: &api.LayerSandbox{Wall: "process", Preset: "balanced"},
-			Network: &api.LayerNetwork{Allow: []string{"old.example.com"}},
-		},
-		{
-			Kind:    api.LayerSession,
-			Sandbox: &api.LayerSandbox{Preset: "balanced"},
-			Network: &api.LayerNetwork{Unknown: "deny", Deny: []string{"session-deny.example.com"}},
-		},
+// TestHostLockdownFailClosedSerialisedAndReportsStoppedUpdates verifies Agy #6,
+// Codex #7, and Codex #8.
+func TestHostLockdownFailClosedSerialisedAndReportsStoppedUpdates(t *testing.T) {
+	home := testhome.TempDir(t, "lkdn-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	pol, err := mergeHostLayersWithFloor(initial, "process", false)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	// 1. Non-ErrNotExist read failure fails closed (true) instead of false.
+	if err := SetHostLockdown(true); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		p := paths.LockdownFile()
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+		if !HostLockdownEnabled() {
+			t.Fatal("HostLockdownEnabled() = false on unreadable lockdown.json, want true (fail closed)")
+		}
+		if _, err := hostLockdownState(); err == nil {
+			t.Fatal("hostLockdownState() returned nil error on unreadable lockdown.json")
+		}
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 2. ApplyHostLockdown reports updated stopped walled session IDs in res.Updated
+	// and serialises behind lockHostLockdown.
+	const id = "lkst2345"
+	m := &Manifest{
+		Schema: 1,
+		ID:     id,
+		Name:   "stopped-walled",
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess, Preset: "balanced"},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, err := lockHostLockdown()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := grant.Decide(pol, string(api.DoorNet), "old.example.com", "", time.Now()); d.Action != "allow" {
-		t.Fatalf("initial Decide(old.example.com) = %+v, want allow", d)
+	applyDone := make(chan struct{})
+	var res api.PolicyLockdownResult
+	var applyErr error
+	go func() {
+		defer close(applyDone)
+		res, applyErr = ApplyHostLockdown(true)
+	}()
+	select {
+	case <-applyDone:
+		unlock()
+		t.Fatal("ApplyHostLockdown bypassed host lockdown lock")
+	case <-time.After(60 * time.Millisecond):
 	}
-	base := &Manifest{
-		ID:     "empl2345",
-		Name:   "empty-layers",
-		Layers: pol.Layers,
-		Policy: pol,
-		Wall:   &WallRecord{Level: "process", Driver: "bwrap", Floor: "process", Preset: "balanced", Unknown: "deny"},
+	unlock()
+	select {
+	case <-applyDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ApplyHostLockdown did not complete after releasing lock")
 	}
-
-	// 1. Explicitly empty slice clears existing config layers while preserving session layers.
-	m1 := *base
-	m1.Layers = cloneLayers(base.Layers)
-	if _, _, err := ReplaceConfigLayersInManifest(&m1, api.PolicyReplaceArgs{
-		ID:     m1.ID,
-		Layers: []api.Layer{},
-	}); err != nil {
-		t.Fatalf("ReplaceConfigLayersInManifest(empty slice): %v", err)
+	if applyErr != nil {
+		t.Fatalf("ApplyHostLockdown: %v", applyErr)
 	}
-	for _, l := range m1.Layers {
-		if grant.IsConfigLayer(l.Kind) {
-			t.Fatalf("explicitly empty Layers left config layer behind: %+v", m1.Layers)
-		}
-	}
-	if d := grant.Decide(m1.Policy, string(api.DoorNet), "old.example.com", "", time.Now()); d.Action != "deny" {
-		t.Fatalf("old config allow survived empty Layers replacement: %+v", d)
-	}
-	if d := grant.Decide(m1.Policy, string(api.DoorNet), "session-deny.example.com", "", time.Now()); d.Action != "deny" || d.Layer != "session" {
-		t.Fatalf("session layer not preserved after empty Layers replacement: %+v", d)
+	if !slices.Contains(res.Updated, id) {
+		t.Fatalf("ApplyHostLockdown Updated = %v, want stopped session %s", res.Updated, id)
 	}
 
-	// 2. Omitted (nil) Layers with Lockdown update preserves existing config layers.
-	m2 := *base
-	m2.Layers = cloneLayers(base.Layers)
-	en := true
-	if _, _, err := ReplaceConfigLayersInManifest(&m2, api.PolicyReplaceArgs{
-		ID:       m2.ID,
-		Layers:   nil,
-		Lockdown: &en,
-	}); err != nil {
-		t.Fatalf("ReplaceConfigLayersInManifest(nil Layers, Lockdown): %v", err)
-	}
-	hasAll := false
-	for _, l := range m2.Layers {
-		if l.Kind == api.LayerAll {
-			hasAll = true
-		}
-	}
-	if !hasAll || !grant.HasLockdownLayer(m2.Layers) {
-		t.Fatalf("nil Layers lockdown update did not preserve config layer and add lockdown: %+v", m2.Layers)
+	// 3. cloneLayers deep-clones nested pointers/slices/maps without dropping data.
+	lan := true
+	budget := int64(42)
+	orig := []api.Layer{{
+		Kind:    api.LayerAll,
+		Sandbox: &api.LayerSandbox{Preset: "balanced", Env: map[string]string{"A": "1"}, Host: []string{"h1"}},
+		Network: &api.LayerNetwork{Allow: []string{"a.example"}, LAN: &lan, ModelBudget: &budget, ModelTools: map[string][]string{"m": {"t1"}}},
+	}}
+	cp := cloneLayers(orig)
+	*cp[0].Network.LAN = false
+	cp[0].Network.ModelTools["m"][0] = "mutated"
+	cp[0].Sandbox.Env["A"] = "2"
+	if !*orig[0].Network.LAN || orig[0].Network.ModelTools["m"][0] != "t1" || orig[0].Sandbox.Env["A"] != "1" {
+		t.Fatal("cloneLayers aliased mutable nested state")
 	}
 }

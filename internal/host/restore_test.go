@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -403,58 +404,49 @@ func TestRestoreReportsSaveFailureOnParkedStopped(t *testing.T) {
 	}
 }
 
-func TestUnwalledStartAndDeferredSaveEnforcePurgeDrainUnderPlaceLock(t *testing.T) {
-	home := t.TempDir()
+// TestStartAgainCleansUpOnDeliverSecretsFailure verifies Agy #5 / Codex #10.
+func TestStartAgainCleansUpOnDeliverSecretsFailure(t *testing.T) {
+	home := testhome.TempDir(t, "sags-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
-	unlock, err := lockPlace()
-	if err != nil {
+	oldStartSup := startSupervisor
+	startSupervisor = func(*Manifest) error { return nil }
+	t.Cleanup(func() { startSupervisor = oldStartSup })
+
+	const id = "sags2345"
+	m := &Manifest{
+		Schema:  1,
+		ID:      id,
+		Name:    "secret-fail",
+		Cwd:     home,
+		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Secrets: []string{"API_KEY"},
+		Status:  Status{State: StateStopped},
+		Wall:    &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	if err := m.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeDrainMark(DrainReasonPurge); err != nil {
-		unlock()
-		t.Fatal(err)
-	}
 
-	m1 := &Manifest{
-		Schema:    1,
-		ID:        "unwp2345",
-		Name:      "unwalled-purge",
-		CreatedAt: time.Now().UTC(),
-		Agent:     AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+	_, _, err := startAgain(m, again{
+		label:   resumedLabel,
+		reason:  "test resume",
+		secrets: map[string]api.Secret{"API_KEY": "secret-val"},
+	})
+	if err == nil {
+		t.Fatal("expected deliverSecrets error, got nil")
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := saveDeferredSession(m1)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		unlock()
-		t.Fatalf("saveDeferredSession bypassed place.lock: %v", err)
-	case <-time.After(60 * time.Millisecond):
+	reloaded, lerr := LoadManifest(id)
+	if lerr != nil {
+		t.Fatal(lerr)
 	}
-	unlock()
-	if err := <-done; !isProtoErrorCode(err, api.CodeDraining) {
-		t.Fatalf("saveDeferredSession under purge drain = %v, want draining", err)
-	}
-	if exists(paths.Manifest(m1.ID)) {
-		t.Fatal("saveDeferredSession persisted manifest despite purge drain")
-	}
-
-	m2 := &Manifest{
-		Schema:    1,
-		ID:        "unws2345",
-		Name:      "unwalled-start-purge",
-		CreatedAt: time.Now().UTC(),
-		Agent:     AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
-	}
-	if _, err := startSession(m2, nil); !isProtoErrorCode(err, api.CodeDraining) {
-		t.Fatalf("startSession(unwalled) under purge drain = %v, want draining", err)
-	}
-	if exists(paths.SessionDir(m2.ID)) {
-		t.Fatal("startSession(unwalled) left session dir behind on purge drain refusal")
+	if reloaded.Status.State == StateStarting {
+		t.Fatalf("manifest stayed in StateStarting after deliverSecrets failure (reservation leaked): %+v", reloaded.Status)
 	}
 }

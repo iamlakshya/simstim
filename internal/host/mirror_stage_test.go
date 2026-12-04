@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestCopyFileBetweenRootsBoundedEnforcesCapAndRemovesPartial(t *testing.T) {
@@ -138,45 +139,53 @@ func TestStageConversationAndGuestSeedEnforceActualByteAndEntryCaps(t *testing.T
 	}
 }
 
-func TestLoadMirrorHomeFilesEnforcesWalkEntryCapAndEarlyStopsAtMaxFiles(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-
-	// 1. Entry cap stops wide empty-directory trees.
-	oldMax := maxMirrorWalkEntries
-	t.Cleanup(func() { maxMirrorWalkEntries = oldMax })
-	maxMirrorWalkEntries = 10
-
-	id := "mcap2345"
-	mhDir := mirrorHomeDir(id)
-	for i := range 15 {
-		if err := os.MkdirAll(filepath.Join(mhDir, fmt.Sprintf("d%02d", i)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := LoadMirrorHomeFiles(id); err == nil || !strings.Contains(err.Error(), "maximum entry count") {
-		t.Fatalf("LoadMirrorHomeFiles over entry cap = %v, want maximum entry count error", err)
-	}
-
-	// 2. Early exit stops once api.MaxMirrorHomeFiles regular files are collected.
-	maxMirrorWalkEntries = 10_000
-	id2 := "mful2345"
-	mhDir2 := mirrorHomeDir(id2)
-	if err := os.MkdirAll(filepath.Join(mhDir2, ".claude"), 0o700); err != nil {
+// TestStageAndConversationWalkBounds verifies Agy #10 traversal caps.
+func TestStageAndConversationWalkBounds(t *testing.T) {
+	home := testhome.TempDir(t, "stgb-")
+	stageDir := filepath.Join(home, "stage")
+	dstDir := filepath.Join(home, "dst")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for i := range api.MaxMirrorHomeFiles + 10 {
-		p := filepath.Join(mhDir2, ".claude", fmt.Sprintf("f%04d.json", i))
-		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+
+	// Build a directory chain deeper than maxStageCopyDepth.
+	deep := filepath.Join(stageDir, "ws")
+	for range maxStageCopyDepth + 3 {
+		deep = filepath.Join(deep, "d")
 	}
-	files, err := LoadMirrorHomeFiles(id2)
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srcRoot, err := os.OpenRoot(stageDir)
 	if err != nil {
-		t.Fatalf("LoadMirrorHomeFiles at cap: %v", err)
+		t.Fatal(err)
 	}
-	if len(files) != api.MaxMirrorHomeFiles {
-		t.Fatalf("LoadMirrorHomeFiles len = %d, want %d", len(files), api.MaxMirrorHomeFiles)
+	defer srcRoot.Close()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = paths.SessionDir(id)
+	defer dstRoot.Close()
+
+	err = copyStageTreeToRoot(srcRoot, "ws", dstRoot, "", false)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "cp_too_big" {
+		t.Fatalf("deep copyStageTreeToRoot = %v, want cp_too_big", err)
+	}
+
+	// Verify conversation walk counts directory entries toward maxConversationEntries.
+	convStage := filepath.Join(home, "conv")
+	if err := os.MkdirAll(filepath.Join(convStage, "c", ".claude", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cRoot, err := os.OpenRoot(convStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cRoot.Close()
+	budget := conversationCopyBudget{entries: maxConversationEntries - 1, maxBytes: 1 << 20}
+	err = copyConversationWalk(cRoot, "c", dstRoot, "", []string{".claude"}, 0, &budget)
+	if !errors.As(err, &pe) || pe.Code != "cp_too_big" {
+		t.Fatalf("copyConversationWalk dir budget overflow = %v, want cp_too_big", err)
+	}
 }

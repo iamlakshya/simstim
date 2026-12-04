@@ -1,11 +1,14 @@
 package host
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,7 +16,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 // The session's unit stops, and the new holder waits until systemd has let
@@ -245,5 +250,151 @@ func TestStartSessionAndStartAgainDoNotClobberEndedManifestUnit(t *testing.T) {
 	}
 	if reloaded.Run.Unit != "" {
 		t.Fatalf("startAgain stamped stale Run.Unit %q onto ended manifest", reloaded.Run.Unit)
+	}
+}
+
+// TestResumeAndRewindCheckDrainBeforeStoppingOrMutating verifies Agy #4.
+func TestResumeAndRewindCheckDrainBeforeStoppingOrMutating(t *testing.T) {
+	home := testhome.TempDir(t, "drnr-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	if err := writeDrainMark("maintenance"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Resume refuses a draining walled session before mutating mirror-home.
+	const resID = "drsr2345"
+	resM := &Manifest{
+		Schema: 1,
+		ID:     resID,
+		Name:   "draining-resume",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	if err := resM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveMirrorHomeFiles(resID, []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"orig":true}`)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Resume(api.ResumeArgs{
+		ID:            resID,
+		RefreshMirror: true,
+		HomeFiles:     []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"new":true}`)}},
+	})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "draining" {
+		t.Fatalf("Resume on draining host = %v, want draining", err)
+	}
+	loaded, err := LoadMirrorHomeFiles(resID)
+	if err != nil || len(loaded) != 1 || !strings.Contains(string(loaded[0].Data), `"orig":true`) {
+		t.Fatalf("mirror-home was mutated before drain check: %+v (%v)", loaded, err)
+	}
+
+	// 2. Rewind refuses a draining microVM before stopping it or touching disk.img.
+	const rwID = "drwr2345"
+	rwM := &Manifest{
+		Schema: 1,
+		ID:     rwID,
+		Name:   "draining-rewind",
+		Cwd:    "/work",
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Status: Status{State: StateWorking},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
+	}
+	if err := rwM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	sock := paths.Socket(rwID)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	stopCalled := false
+	oldProbe := checkpointProbeReflink
+	checkpointProbeReflink = func(string) (bool, string) { return true, "" }
+	t.Cleanup(func() { checkpointProbeReflink = oldProbe })
+	oldStop := checkpointStopHolder
+	checkpointStopHolder = func(string, *Manifest) (bool, error) {
+		stopCalled = true
+		return true, nil
+	}
+	t.Cleanup(func() { checkpointStopHolder = oldStop })
+
+	_, err = Rewind(api.RewindArgs{ID: rwID, Index: 1})
+	if !errors.As(err, &pe) || pe.Code != "draining" {
+		t.Fatalf("Rewind on draining host = %v, want draining", err)
+	}
+	if stopCalled {
+		t.Fatal("Rewind stopped the live sandbox before enforcing host drain")
+	}
+}
+
+// TestStopUnitCLIReturnsErrorWhenShowFails verifies Codex #9.
+func TestStopUnitCLIReturnsErrorWhenShowFails(t *testing.T) {
+	oldTimeout := stopUnitPollTimeout
+	stopUnitPollTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { stopUnitPollTimeout = oldTimeout })
+
+	oldSys := systemctl
+	calls := 0
+	systemctl = func(_ context.Context, _ ...string) ([]byte, error) {
+		calls++
+		return nil, errors.New("dbus unavailable")
+	}
+	t.Cleanup(func() { systemctl = oldSys })
+
+	err := stopUnitCLI(context.Background(), "s-fail.service")
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "stop_failed" {
+		t.Fatalf("stopUnitCLI(failing systemctl) = %v, want stop_failed", err)
+	}
+	if calls < 3 {
+		t.Fatalf("stopUnitCLI exited after only %d calls without retrying show", calls)
+	}
+}
+
+func TestProcessIsZombie(t *testing.T) {
+	fakeProc := t.TempDir()
+	oldProc := procRoot
+	procRoot = fakeProc
+	t.Cleanup(func() { procRoot = oldProc })
+
+	cases := []struct {
+		pid  int
+		stat string
+		want bool
+	}{
+		{pid: 101, stat: "101 (host-helper) Z 1 101 101 0 -1\n", want: true},
+		{pid: 102, stat: "102 (proc (with) parens) X 1 102 102 0 -1\n", want: true},
+		{pid: 103, stat: "103 (host-helper) S 1 103 103 0 -1\n", want: false},
+		{pid: 104, stat: "malformed", want: false},
+	}
+	for _, tc := range cases {
+		dir := filepath.Join(fakeProc, strconv.Itoa(tc.pid))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(tc.stat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := processIsZombie(tc.pid); got != tc.want {
+			t.Errorf("processIsZombie(%d) for %q = %v, want %v", tc.pid, tc.stat, got, tc.want)
+		}
+	}
+	if processIsZombie(0) || processIsZombie(999999) {
+		t.Fatal("processIsZombie returned true for invalid or missing pid")
 	}
 }

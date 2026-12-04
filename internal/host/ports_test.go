@@ -4,11 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestParseHexAddr(t *testing.T) {
@@ -117,5 +119,63 @@ func TestSessionPIDsFallsBackToDescendantsOnCgroupV1OrUnreadableProcs(t *testing
 	slices.Sort(got)
 	if !slices.Equal(got, []int{200, 201}) {
 		t.Fatalf("sessionPIDs(unreadable cgroup.procs) = %v, want [200 201]", got)
+	}
+}
+
+// TestMemoryCurrentPortsAndSameHelperUseInjectedRoots verifies Agy #17.
+func TestMemoryCurrentPortsAndSameHelperUseInjectedRoots(t *testing.T) {
+	home := testhome.TempDir(t, "root-")
+	fakeCgroup := filepath.Join(home, "cgroup")
+	fakeProc := filepath.Join(home, "proc")
+
+	oldCG, oldProc := cgroupRoot, procRoot
+	cgroupRoot, procRoot = fakeCgroup, fakeProc
+	t.Cleanup(func() { cgroupRoot, procRoot = oldCG, oldProc })
+
+	// 1. memoryCurrent reads from cgroupRoot via sliceCgroup().
+	unitDirPath := filepath.Join(sliceCgroup(), "test-unit.service")
+	if err := os.MkdirAll(unitDirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unitDirPath, "memory.current"), []byte("123456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryCurrent("test-unit.service"); got != 123456 {
+		t.Fatalf("memoryCurrent = %d, want 123456 from fake cgroupRoot", got)
+	}
+
+	// 2. sessionPIDs reads cgroup.procs from cgroupRoot rather than /sys/fs/cgroup.
+	relCG := "/user.slice/custom"
+	if err := os.MkdirAll(filepath.Join(fakeProc, "self"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeProc, "self", "cgroup"), []byte("0::"+relCG+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(fakeCgroup, relCG), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeCgroup, relCG, "cgroup.procs"), []byte("4242\n"+strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pids := sessionPIDs(true, 0)
+	if len(pids) != 1 || pids[0] != 4242 {
+		t.Fatalf("sessionPIDs = %v, want [4242] from fake cgroupRoot", pids)
+	}
+
+	// 3. sameHelperExecutable reads from procRoot rather than /proc.
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidDir := filepath.Join(fakeProc, "987654")
+	if err := os.MkdirAll(pidDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(selfExe, filepath.Join(pidDir, "exe")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if !sameHelperExecutable(987654) {
+		t.Fatal("sameHelperExecutable did not consult injected procRoot")
 	}
 }

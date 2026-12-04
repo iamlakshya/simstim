@@ -353,3 +353,85 @@ func TestCleanupPrepareSessionRetainsSessionDirOnSlotDestroyFailure(t *testing.T
 		t.Fatalf("manifest.json was deleted despite failed slot destroy: %v", err)
 	}
 }
+
+// TestInstallRestoreUnitAndCleanupPrepareUseSeamAndXDG verifies Agy #14 / Codex #19
+// and Agy #20 (waitPrepareBoot fails fast on corrupt manifest).
+func TestInstallRestoreUnitAndCleanupPrepareUseSeamAndXDG(t *testing.T) {
+	home := testhome.TempDir(t, "rstu-")
+	xdgCfg := filepath.Join(home, "xdg-cfg")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+
+	binDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeSys := filepath.Join(binDir, "systemctl")
+	if err := os.WriteFile(fakeSys, []byte("#!/bin/sh\necho running\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var calls [][]string
+	var sawDeadlines []bool
+	failReload := true
+	oldSys := systemctl
+	systemctl = func(ctx context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		_, ok := ctx.Deadline()
+		sawDeadlines = append(sawDeadlines, ok)
+		if failReload && len(args) > 0 && args[0] == "daemon-reload" {
+			return []byte("reload boom"), errors.New("exit 1")
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { systemctl = oldSys })
+
+	// 1. daemon-reload error must fail InstallRestoreUnit cleanly and write under XDG_CONFIG_HOME.
+	chk := InstallRestoreUnit()
+	if chk.OK || !strings.Contains(chk.Detail, "reload boom") {
+		t.Fatalf("InstallRestoreUnit(reload err) = %+v, want failure mentioning reload boom", chk)
+	}
+	wantUnitPath := filepath.Join(xdgCfg, "systemd", "user", restoreUnit())
+	if _, err := os.Stat(wantUnitPath); err != nil {
+		t.Fatalf("restore unit not written under XDG_CONFIG_HOME (%s): %v", wantUnitPath, err)
+	}
+	if len(sawDeadlines) == 0 || !sawDeadlines[0] {
+		t.Fatalf("InstallRestoreUnit did not pass bounded deadline context to systemctl: %v", sawDeadlines)
+	}
+
+	// 2. cleanupPrepareSession routes stop through systemctl seam.
+	calls = nil
+	cleanupPrepareSession("prpc2345")
+	foundStop := false
+	for _, c := range calls {
+		if len(c) == 2 && c[0] == "stop" && c[1] == UnitName("prpc2345") {
+			foundStop = true
+		}
+	}
+	if !foundStop {
+		t.Fatalf("cleanupPrepareSession did not invoke systemctl stop seam: %v", calls)
+	}
+
+	// 3. waitPrepareBoot fails fast on corrupt manifest instead of waiting 60s (Agy #20).
+	const badID = "prpb2345"
+	mp := paths.Manifest(badID)
+	if err := os.MkdirAll(filepath.Dir(mp), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mp, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := waitPrepareBoot(ctx, badID)
+	if err == nil || !strings.Contains(err.Error(), "manifest unreadable") {
+		t.Fatalf("waitPrepareBoot(corrupt) = %v, want manifest unreadable error", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("waitPrepareBoot took %v on corrupt manifest, want fast failure", elapsed)
+	}
+}

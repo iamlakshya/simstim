@@ -122,3 +122,56 @@ func TestRewindPrechecksResumeArgvStopsUnitAndQuotesHostName(t *testing.T) {
 		t.Fatalf("checkpointStopHolder calls for unit-only session = %d, want 1", stopCalls)
 	}
 }
+
+// TestRestoreChildAgentStatesLocksChildAndPropagatesSaveError verifies Codex #13.
+func TestRestoreChildAgentStatesLocksChildAndPropagatesSaveError(t *testing.T) {
+	home := testhome.TempDir(t, "rwch-")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	const primaryID = "rwpa2345"
+	const childID = "rwca2345"
+	cm := &Manifest{
+		Schema:    1,
+		ID:        childID,
+		Name:      "child",
+		SandboxOf: primaryID,
+		Agent:     AgentInfo{Kind: "claude", AgentSessionID: "old-id"},
+	}
+	if err := cm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	target := CheckpointRecord{
+		Name: "cp-1",
+		AgentSessions: map[string]CheckpointAgentState{
+			childID: {AgentSessionID: "restored-id", IDSource: "hook"},
+		},
+	}
+
+	unlock, err := LockSession(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- restoreChildAgentStates(primaryID, target)
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("restoreChildAgentStates bypassed child op.lock: err=%v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("restoreChildAgentStates after unlock: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("restoreChildAgentStates did not complete after releasing child lock")
+	}
+	reloaded, err := LoadManifest(childID)
+	if err != nil || reloaded.Agent.AgentSessionID != "restored-id" {
+		t.Fatalf("reloaded child = (%+v, %v), want AgentSessionID=restored-id", reloaded, err)
+	}
+}

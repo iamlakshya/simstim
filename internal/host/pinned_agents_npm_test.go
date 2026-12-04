@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func writeTestTarGz(t *testing.T, path string, write func(tw *tar.Writer)) {
@@ -143,5 +145,67 @@ func TestPinnedAgentSourcesAndPickAgentUseAgentTable(t *testing.T) {
 	}
 	if kind != agents.DefaultShell() || !ag.IsShell || len(argv) == 0 {
 		t.Fatalf("pickAgent(empty) = (argv=%v, kind=%q, isShell=%v), want default shell", argv, kind, ag.IsShell)
+	}
+}
+
+// TestPinnedAgentsAtomicSwapCancellationAndDirCount verifies Agy #12.
+func TestPinnedAgentsAtomicSwapCancellationAndDirCount(t *testing.T) {
+	home := testhome.TempDir(t, "pina-")
+
+	// 1. installExtractedDir restores existing targetDir if rename fails.
+	targetDir := filepath.Join(home, "agent-v1")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(targetDir, "orig.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Passing a missing tmpDir causes os.Rename(tmpDir, targetDir) to fail;
+	// backup must be restored back to targetDir.
+	if err := installExtractedDir(filepath.Join(home, "missing-tmp"), targetDir); err == nil {
+		t.Fatal("expected installExtractedDir(missing tmp) to fail")
+	}
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "keep" {
+		t.Fatalf("existing targetDir was not rolled back on rename failure: (%q, %v)", b, err)
+	}
+
+	// 2. extractTarGzMember honours context cancellation.
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	tw := tar.NewWriter(gzw)
+	_ = tw.WriteHeader(&tar.Header{Name: "bin/tool", Mode: 0o755, Size: 2, Typeflag: tar.TypeReg})
+	_, _ = tw.Write([]byte("hi"))
+	_ = tw.Close()
+	_ = gzw.Close()
+	tgz := filepath.Join(home, "tool.tar.gz")
+	if err := os.WriteFile(tgz, gzBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := extractTarGzMember(ctx, tgz, "bin/tool", filepath.Join(home, "out")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("extractTarGzMember(canceled) = %v, want context.Canceled", err)
+	}
+
+	// 3. extractNPMTarEntry counts TypeDir entries toward maxExtractedAgentFiles.
+	npmRootDir := filepath.Join(home, "npm")
+	if err := os.MkdirAll(npmRootDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	npmRoot, err := os.OpenRoot(npmRootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer npmRoot.Close()
+	count := maxExtractedAgentFiles
+	var total int64
+	err = extractNPMTarEntry(npmRoot, tar.NewReader(bytes.NewReader(nil)), &tar.Header{
+		Name:     "package/dir1",
+		Typeflag: tar.TypeDir,
+	}, &count, &total)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "runtime_too_big" {
+		t.Fatalf("extractNPMTarEntry(dir over limit) = %v, want runtime_too_big", err)
 	}
 }

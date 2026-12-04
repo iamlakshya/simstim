@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,4 +155,117 @@ func TestAttachTerminalHoldsStuckReaderAndRefusesMenuHandoff(t *testing.T) {
 	if !fakeCR.closed.Load() {
 		t.Fatal("keyread.CheckStuck did not close the released CancelReader")
 	}
+}
+
+// TestPickPumpDeadlinesEOFFlushAndMalformedError verifies Agy #16, Codex #15,
+// and Codex #16.
+func TestPickPumpDeadlinesEOFFlushAndMalformedError(t *testing.T) {
+	t.Run("hello_deadline", func(t *testing.T) {
+		holder, conn := net.Pipe()
+		defer holder.Close()
+		defer conn.Close()
+		// Read THello and stall without replying.
+		go func() {
+			_, _ = proto.Read(bufio.NewReader(holder))
+		}()
+		p := &pickPump{
+			conn:         conn,
+			out:          &syncBuffer{},
+			size:         func() (int, int) { return 80, 24 },
+			helloTimeout: 80 * time.Millisecond,
+		}
+		start := time.Now()
+		_, err := p.run("s1", make(chan []byte))
+		if err == nil {
+			t.Fatal("expected hello timeout error, got nil")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("pickPump.hello stalled for %v despite helloTimeout", elapsed)
+		}
+	})
+
+	t.Run("eof_flushes_pending_filter_bytes", func(t *testing.T) {
+		holder, conn := net.Pipe()
+		defer holder.Close()
+		defer conn.Close()
+		got, _ := fakeHolder(t, holder, proto.Attached{Session: "s1", Mode: "full"})
+		p := &pickPump{
+			conn: conn,
+			out:  &syncBuffer{},
+			size: func() (int, int) { return 80, 24 },
+		}
+		input := make(chan []byte, 2)
+		// Unfinished CSI sequence followed immediately by EOF must be flushed byte-exact.
+		input <- []byte{0x1b, '['}
+		close(input)
+		if _, err := p.run("s1", input); err != nil {
+			t.Fatalf("pickPump.run on EOF: %v", err)
+		}
+		f := expectFrame(t, got, proto.TInput)
+		if string(f.Payload) != "\x1b[" {
+			t.Fatalf("flushed bytes = %q, want %q", f.Payload, "\x1b[")
+		}
+	})
+
+	t.Run("malformed_terror_fallback", func(t *testing.T) {
+		holder, conn := net.Pipe()
+		defer holder.Close()
+		defer conn.Close()
+		fakeHolder(t, holder, proto.Attached{Session: "s1", Mode: "full"},
+			proto.Frame{Type: proto.TError, Payload: []byte("{not-json")})
+		p := &pickPump{
+			conn: conn,
+			out:  &syncBuffer{},
+			size: func() (int, int) { return 80, 24 },
+		}
+		_, err := p.run("s1", make(chan []byte))
+		if err == nil || !strings.Contains(err.Error(), "malformed error") {
+			t.Fatalf("pickPump(malformed TError) = %v, want non-empty malformed error", err)
+		}
+	})
+
+	t.Run("write_deadline_breaks_stalled_holder", func(t *testing.T) {
+		holder, conn := net.Pipe()
+		defer holder.Close()
+		defer conn.Close()
+		// Complete handshake + TAttach, then stop reading from holder so
+		// synchronous net.Pipe writes block until writeTimeout fires.
+		ready := make(chan struct{})
+		go func() {
+			r, w := bufio.NewReader(holder), proto.NewWriter(holder)
+			if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
+				return
+			}
+			_ = w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Role: "holder"})
+			if f, err := proto.Read(r); err != nil || f.Type != proto.TAttach {
+				return
+			}
+			_ = w.WriteJSON(proto.TAttached, proto.Attached{Session: "s1", Mode: "full"})
+			close(ready)
+			// Intentionally stop reading from holder.
+			time.Sleep(time.Second)
+		}()
+		p := &pickPump{
+			conn:         conn,
+			out:          &syncBuffer{},
+			size:         func() (int, int) { return 80, 24 },
+			writeTimeout: 80 * time.Millisecond,
+		}
+		input := make(chan []byte, 1)
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.run("s1", input)
+			done <- err
+		}()
+		<-ready
+		input <- []byte("hello")
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("expected write timeout error on stalled holder, got nil")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("pickPump hung on stalled socket write despite writeTimeout")
+		}
+	})
 }
