@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// vtExitWait bounds how long readLoop waits for a child process to exit on its
+// own after stdout closes before killing and reaping it so restart can proceed.
+var vtExitWait = 200 * time.Millisecond
+
 // start reads the history and starts a child that is fed it. It is used
 // for the first child and for each restart.
 func (v *VT) start() (returned error) {
@@ -257,7 +261,19 @@ func (v *VT) readLoop(c *vtChild, stdout io.Reader) {
 		c.kill()
 		<-c.writerDone
 	}
-	werr := c.cmd.Wait()
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- c.cmd.Wait()
+	}()
+	exitTimer := time.NewTimer(vtExitWait)
+	var werr error
+	select {
+	case werr = <-waitDone:
+		exitTimer.Stop()
+	case <-exitTimer.C:
+		c.kill()
+		werr = <-waitDone
+	}
 	if werr != nil && (err == nil || errors.Is(err, io.EOF)) {
 		err = werr
 	}

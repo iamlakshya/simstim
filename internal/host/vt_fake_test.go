@@ -454,4 +454,47 @@ func TestVTControlQueueBackpressureRestartsStalledChild(t *testing.T) {
 	if err := v.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+
+	t.Run("closes_stdout_without_exiting", func(t *testing.T) {
+		oldBackoff := vtBackoff
+		oldExitWait := vtExitWait
+		vtBackoff = []time.Duration{20 * time.Millisecond}
+		vtExitWait = 40 * time.Millisecond
+		t.Cleanup(func() {
+			vtBackoff = oldBackoff
+			vtExitWait = oldExitWait
+		})
+
+		subDir := t.TempDir()
+		marker := filepath.Join(subDir, "first-run")
+		eofBin := filepath.Join(subDir, "eof-vt")
+		// Wait for byte 20 from v.Feed so v.child is installed before closing stdout.
+		script := "#!/bin/sh\nif [ ! -f " + shellQuote(marker) + " ]; then\n  : > " + shellQuote(marker) + "\n  dd bs=1 count=20 >/dev/null 2>&1\n  exec 1>&-\n  exec sleep 30\nfi\nexec sleep 30\n"
+		if err := os.WriteFile(eofBin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var subLogs lineLog
+		vt, err := StartVT(VTOptions{Path: eofBin, Log: subLogs.logger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer vt.Close()
+
+		vt.mu.Lock()
+		firstPID := vt.child.cmd.Process.Pid
+		vt.mu.Unlock()
+
+		vt.Feed(0, []byte("trigger"))
+		waitUntil(t, func() bool {
+			vt.mu.Lock()
+			defer vt.mu.Unlock()
+			return vt.child != nil && vt.child.cmd.Process != nil && vt.child.cmd.Process.Pid != firstPID
+		})
+		if !subLogs.has("shadow terminal stopped, restarting it") {
+			t.Fatal("expected restart log after child closed stdout without exiting")
+		}
+		if err := vt.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	})
 }
