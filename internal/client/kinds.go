@@ -187,6 +187,7 @@ var hostKinds = map[string]Kind{
 	"sandbox_busy":             KindFailed,
 	"unpulled":                 KindFailed,
 	"unsaved":                  KindFailed,
+	"purge_incomplete":         KindFailed,
 	"pull_flagged":             KindRefused,
 	"pull_too_big":             KindRefused,
 	"pulled_limit":             KindFailed,

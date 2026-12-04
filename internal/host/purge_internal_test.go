@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
@@ -66,12 +68,14 @@ func TestPurgeRefusesOverlappingPurgeAndRestoresDrainOnPartialKeep(t *testing.T)
 		return UserError("launcher_failed", "slot destroy failed", "Retry later.")
 	}
 
-	res, err := Purge(api.PurgeArgs{Force: true})
-	if err != nil {
-		t.Fatalf("Purge(Force: true) = %v", err)
+	_, err := Purge(api.PurgeArgs{Force: true})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "purge_incomplete" {
+		t.Fatalf("Purge(Force: true) = %v, want purge_incomplete", err)
 	}
-	if len(res.Kept) == 0 {
-		t.Fatalf("expected kept entry on failed slot destroy, got %+v", res)
+	var res api.PurgeResult
+	if uerr := json.Unmarshal(pe.Data, &res); uerr != nil || len(res.Kept) == 0 {
+		t.Fatalf("expected kept entry in purge_incomplete Data on failed slot destroy, got data=%s err=%v", pe.Data, uerr)
 	}
 	if mark, exists, derr := readDrainMark(); derr != nil || exists {
 		t.Fatalf("drain mark after partial purge = (%+v, exists=%v, err=%v), want cleared", mark, exists, derr)
@@ -116,10 +120,16 @@ func TestPurgeCheckedStopRetainsSessionAndFailsPreflight(t *testing.T) {
 		t.Fatalf("drain mark not restored after failed preflight stop: exists=%v err=%v", exists, derr)
 	}
 
-	// Force Purge must retain the session directory rather than deleting under a live unit.
-	res, err := Purge(api.PurgeArgs{Force: true})
-	if err != nil {
-		t.Fatalf("force Purge = %v", err)
+	// Force Purge must retain the session directory and fail with purge_incomplete
+	// rather than deleting under a live unit or claiming success.
+	_, err := Purge(api.PurgeArgs{Force: true})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "purge_incomplete" {
+		t.Fatalf("force Purge = %v, want purge_incomplete", err)
+	}
+	var res api.PurgeResult
+	if uerr := json.Unmarshal(pe.Data, &res); uerr != nil {
+		t.Fatalf("decode purge_incomplete Data %s: %v", pe.Data, uerr)
 	}
 	if _, err := os.Stat(paths.Manifest(id)); err != nil {
 		t.Fatalf("session manifest deleted despite stop_failed: %v (res=%+v)", err, res)

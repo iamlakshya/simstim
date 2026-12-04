@@ -229,6 +229,52 @@ func TestRotateSecretsWarnsOnUnreadableConfig(t *testing.T) {
 			}
 		})
 	}
+
+	// Incomplete host purge must stop before root undo, destroy or forgetting
+	// the host, leave PurgeHostDone=false, and substitute <host> in the retry hint.
+	t.Run("purge_incomplete_preserves_host_and_skips_root_undo", func(t *testing.T) {
+		tr := &clienttest.Transport{
+			Features: []string{api.FeaturePurge},
+		}
+		tr.Fail(api.OpHostPurge, &proto.Error{
+			Code:    "purge_incomplete",
+			Message: "could not remove every session on this host; kept: lock2345 (busy)",
+			Hint:    "Wait for busy session operations to finish, then run `" + brand.Name + " host rm <host> --purge` again.",
+		})
+		m := clienttest.NewMachine(client.MachineRunning, tr)
+		pEng, pSt := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
+		mh := client.Host{
+			Name:    "box",
+			Trusted: true,
+			Machine: &client.Machine{Provider: "fake", ID: "fake-box"},
+		}
+		if err := pSt.SaveHost(ctx, mh); err != nil {
+			t.Fatal(err)
+		}
+		_, err := pEng.RemoveHost(ctx, RemoveHostRequest{
+			Host:    "box",
+			Purge:   true,
+			Force:   true,
+			Destroy: true,
+			Confirm: "box",
+		}, NopObserver{})
+		var engErr *Error
+		if !errors.As(err, &engErr) || engErr.Code != "purge_incomplete" {
+			t.Fatalf("RemoveHost(purge_incomplete) = %v, want purge_incomplete", err)
+		}
+		if !strings.Contains(engErr.Try.Text, "host rm box --purge") {
+			t.Fatalf("purge_incomplete Try hint = %q, want substituted host name 'box'", engErr.Try.Text)
+		}
+		if rec, ok, rerr := pSt.LoadRemovalRecord("box"); rerr != nil || (ok && rec.PurgeHostDone) {
+			t.Fatalf("removal record = (%+v, ok=%v, err=%v), want PurgeHostDone=false", rec, ok, rerr)
+		}
+		if _, ferr := pSt.FindHost("box"); ferr != nil {
+			t.Fatalf("host 'box' forgotten despite purge_incomplete: %v", ferr)
+		}
+		if st, serr := m.Status(ctx); serr != nil || st != client.MachineRunning {
+			t.Fatalf("machine state = (%v, %v), want still running (not destroyed)", st, serr)
+		}
+	})
 }
 
 func TestResolveAddWallFloorUsesRuntimeStatusAndReprobeFailureWarns(t *testing.T) {

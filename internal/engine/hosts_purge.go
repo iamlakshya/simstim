@@ -362,7 +362,7 @@ func isHelperMissingErr(err error) bool {
 
 func refinePurgeError(hostName string, err error) error {
 	var ue *client.UserError
-	if errors.As(err, &ue) && ue.Code == "unsaved" {
+	if errors.As(err, &ue) && (ue.Code == "unsaved" || ue.Code == "purge_incomplete") {
 		ue.Hint = strings.ReplaceAll(ue.Hint, "<host>", safeHostHintArg(hostName))
 	}
 	return err

@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 // disableLingerFn disables systemd linger for a user during purge. Tests may
@@ -133,12 +135,27 @@ func Purge(a api.PurgeArgs) (api.PurgeResult, error) {
 		if rerr := restoreDrain(); rerr != nil {
 			res.Warnings = append(res.Warnings, "restore drain mark after partial purge: "+rerr.Error())
 		}
-		return res, nil
+		return api.PurgeResult{}, incompletePurgeError(res)
 	}
 	purgeUnitsAndSlice(&res)
 	undoFootprint(footprintEntries, &res)
 	purgeHostDirs(a.Force, keepWorktrees, keepStateDir, &res)
 	return res, nil
+}
+
+func incompletePurgeError(res api.PurgeResult) *proto.Error {
+	var msg strings.Builder
+	msg.WriteString("could not remove every session on this host")
+	if len(res.Kept) > 0 {
+		msg.WriteString("; kept: ")
+		msg.WriteString(strings.Join(res.Kept, "; "))
+	}
+	hint := fmt.Sprintf("Wait for busy session operations to finish or stop lingering processes, then run `%s host rm <host> --purge` again.", brand.Name)
+	pe := UserError("purge_incomplete", msg.String(), hint)
+	if raw, err := json.Marshal(res); err == nil {
+		pe.Data = raw
+	}
+	return pe
 }
 
 func existingAgentLoginFiles() []string {

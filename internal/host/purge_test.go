@@ -1,6 +1,7 @@
 package host_test
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -419,8 +420,17 @@ func TestPurgeRefusesCorruptManifestAndUnreadableWorktrees(t *testing.T) {
 	}
 	defer unlock()
 
-	if _, err := host.Purge(api.PurgeArgs{Force: true}); err != nil {
-		t.Fatalf("Purge(Force: true, locked): %v", err)
+	_, err = host.Purge(api.PurgeArgs{Force: true})
+	var pErr *proto.Error
+	if !errors.As(err, &pErr) || pErr.Code != "purge_incomplete" {
+		t.Fatalf("Purge(Force: true, locked) = %v, want purge_incomplete error", err)
+	}
+	if !strings.Contains(pErr.Hint, "host rm <host> --purge") {
+		t.Fatalf("purge_incomplete hint = %q, want retry hint", pErr.Hint)
+	}
+	var partial api.PurgeResult
+	if uerr := json.Unmarshal(pErr.Data, &partial); uerr != nil || len(partial.Kept) == 0 {
+		t.Fatalf("purge_incomplete Data = %s (err=%v), want kept session details", pErr.Data, uerr)
 	}
 	for _, p := range []string{
 		paths.Manifest(lockedID),
