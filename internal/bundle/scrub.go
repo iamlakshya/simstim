@@ -4,7 +4,6 @@
 package bundle
 
 import (
-	"bytes"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -12,8 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -159,6 +156,7 @@ func keep(name string) bool {
 // placed is a value and what replaces it.
 type placed struct {
 	value []byte
+	lower []byte
 	ph    string
 	kind  string
 }
@@ -255,7 +253,7 @@ func (s *Scrubber) addName(n, ph, kind string) {
 	}
 	l := strings.ToLower(n)
 	if strings.ContainsAny(n, boundaries) {
-		p := placed{[]byte(n), ph, kind}
+		p := placed{value: []byte(n), lower: []byte(l), ph: ph, kind: kind}
 		s.phraseSet[l] = p
 		if s.ready {
 			insertLongestFirst(&s.phrases, p)
@@ -264,7 +262,7 @@ func (s *Scrubber) addName(n, ph, kind string) {
 		}
 		return
 	}
-	p := placed{[]byte(n), ph, kind}
+	p := placed{value: []byte(n), lower: []byte(l), ph: ph, kind: kind}
 	s.names[l] = p
 	if kind == KindHost || kind == KindLaptop || kind == KindUser {
 		if s.ready {
@@ -273,48 +271,6 @@ func (s *Scrubber) addName(n, ph, kind string) {
 			s.inner = append(s.inner, p)
 		}
 	}
-}
-
-// replaceBoundedFold replaces each case-insensitive occurrence of p.value in b
-// that starts and ends where the two boundary predicates allow.
-func (s *Scrubber) replaceBoundedFold(b []byte, p placed, start func([]byte, int) bool, end func([]byte, int) bool) []byte {
-	needle := bytes.ToLower(p.value)
-	if len(needle) == 0 || !bytes.Contains(bytes.ToLower(b), needle) {
-		return b
-	}
-	lowerRunes := []rune(string(needle))
-	var out []byte
-	i, pos := 0, 0
-	for pos < len(b) {
-		e, ok := matchLowerRunesAt(b, pos, lowerRunes)
-		if ok && start(b, pos) && end(b, e) {
-			out = append(append(out, b[i:pos]...), p.ph...)
-			s.counts[p.kind]++
-			i, pos = e, e
-			continue
-		}
-		_, sz := utf8.DecodeRune(b[pos:])
-		pos += max(sz, 1)
-	}
-	if i == 0 {
-		return b
-	}
-	return append(out, b[i:]...)
-}
-
-func matchLowerRunesAt(b []byte, pos int, lower []rune) (int, bool) {
-	cur := pos
-	for _, want := range lower {
-		if cur >= len(b) {
-			return 0, false
-		}
-		r, sz := utf8.DecodeRune(b[cur:])
-		if unicode.ToLower(r) != want {
-			return 0, false
-		}
-		cur += sz
-	}
-	return cur, true
 }
 
 // addTarget adds a host's name or SSH target, such as user@my-vps:22: the
@@ -372,7 +328,7 @@ func (s *Scrubber) addFolders(folders []string) {
 		if inHome {
 			ph = "~/" + ph
 		}
-		s.folders = append(s.folders, placed{[]byte(f), ph, KindFolder})
+		s.folders = append(s.folders, placed{value: []byte(f), ph: ph, kind: KindFolder})
 	}
 	sort.SliceStable(s.folders, func(i, j int) bool { return len(s.folders[i].value) > len(s.folders[j].value) })
 }
@@ -414,7 +370,7 @@ func (s *Scrubber) addKeys(keys []string) {
 		for _, f := range forms {
 			if !have[f] {
 				have[f] = true
-				s.keys = append(s.keys, placed{[]byte(f), ph, KindKey})
+				s.keys = append(s.keys, placed{value: []byte(f), ph: ph, kind: KindKey})
 			}
 		}
 	}

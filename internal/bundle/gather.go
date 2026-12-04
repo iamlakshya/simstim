@@ -290,25 +290,32 @@ func (b *builder) laptopDebugFilesWithLimits(ctx context.Context, dir string, ma
 			return nil
 		}
 		examined++
-		if err := b.putLaptopFile(name, p, maxBytes, &total); err != nil {
+		stop, err := b.putLaptopFile(name, p, maxBytes, &total)
+		if err != nil {
 			return err
+		}
+		if stop {
+			return nil
 		}
 	}
 	return nil
 }
 
-func (b *builder) putLaptopFile(name, path string, maxBytes int64, total *int64) error {
-	data, why := readLaptop(path)
-	if why != "" {
-		b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: why})
-		return nil
-	}
-	if *total+int64(len(data)) > maxBytes {
-		b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: "the laptop's debug files reached the bundle's size limit"})
-		return nil
+func (b *builder) putLaptopFile(name, path string, maxBytes int64, total *int64) (bool, error) {
+	rem := maxBytes - *total
+	limit := min(maxFile, rem)
+	data, err := diag.ReadPlain(path, limit)
+	if err != nil {
+		if errors.Is(err, diag.ErrTooLarge) && rem < maxFile {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: "the laptop's debug files reached the bundle's size limit"})
+			b.res.Notes = append(b.res.Notes, "laptop debug files reached the bundle's size limit, so later ones were left out")
+			return true, nil
+		}
+		b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: readLaptopWhy(err)})
+		return false, nil
 	}
 	*total += int64(len(data))
-	return b.put(name, data)
+	return false, b.put(name, data)
 }
 
 // outsideFiles adds the debug files outside the debug folder that
@@ -433,12 +440,16 @@ func isRecords(data []byte) bool {
 func readLaptop(path string) ([]byte, string) {
 	data, err := diag.ReadPlain(path, maxFile)
 	if err != nil {
-		for errors.Unwrap(err) != nil {
-			err = errors.Unwrap(err)
-		}
-		return nil, "cannot read it: " + err.Error()
+		return nil, readLaptopWhy(err)
 	}
 	return data, ""
+}
+
+func readLaptopWhy(err error) string {
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	return "cannot read it: " + err.Error()
 }
 
 // doctorText is what `doctor` prints about this computer.

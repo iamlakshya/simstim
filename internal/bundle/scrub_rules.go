@@ -219,7 +219,7 @@ func notEmail(addr []byte) bool {
 // in a URL's escapes too, as in %2FUsers%2Fname.
 func (s *Scrubber) replaceHomes(b []byte) []byte {
 	for i, h := range s.homes {
-		b = s.replaceBounded(b, placed{h, "~", KindHome}, pathStart, pathEnd)
+		b = s.replaceBounded(b, placed{value: h, ph: "~", kind: KindHome}, pathStart, pathEnd)
 		b = replaceRe(b, s.homesEsc[i], func(_ []byte, m []int) (string, int, bool) {
 			s.counts[KindHome]++
 			return "~", m[1], true
@@ -323,13 +323,6 @@ func parseAddr(t string) net.IP {
 		b[i] = byte(n)
 	}
 	return net.IPv4(b[0], b[1], b[2], b[3])
-}
-
-func (s *Scrubber) replacePhrases(b []byte) []byte {
-	for _, p := range s.phrases {
-		b = s.replaceBoundedFold(b, p, tokenStart, tokenEnd)
-	}
-	return b
 }
 
 // replaceTokens replaces each whole token that is a known name. A token

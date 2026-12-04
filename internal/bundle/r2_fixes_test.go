@@ -83,7 +83,8 @@ func TestLaptopAndOutsideLimitsAndErrorNotes(t *testing.T) {
 		t.Fatalf("file-count limit did not record Left/Notes: left=%+v notes=%v", b.res.Left, b.res.Notes)
 	}
 
-	// Byte budget stops once aggregate size exceeds maxBytes.
+	// Byte budget stops immediately once a file exceeds remaining maxBytes,
+	// records the size-limit note, and does not read later files.
 	a2, err := newArchive(t.TempDir(), time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -92,9 +93,16 @@ func TestLaptopAndOutsideLimitsAndErrorNotes(t *testing.T) {
 	if err := b2.laptopDebugFilesWithLimits(context.Background(), dir, 100, 50); err != nil {
 		t.Fatal(err)
 	}
+	if len(a2.files) != 1 {
+		a2.abort()
+		t.Fatalf("byte limit included %d files (%+v), want 1", len(a2.files), a2.files)
+	}
 	a2.abort()
-	if len(b2.res.Left) == 0 {
-		t.Fatalf("byte limit did not omit excess laptop debug files: left=%+v notes=%v", b2.res.Left, b2.res.Notes)
+	if len(b2.res.Left) != 1 || !strings.Contains(b2.res.Left[0].Why, "size limit") {
+		t.Fatalf("byte limit did not stop on first overflow: left=%+v notes=%v", b2.res.Left, b2.res.Notes)
+	}
+	if !strings.Contains(strings.Join(b2.res.Notes, "\n"), "bundle's size limit") {
+		t.Fatalf("byte limit omitted size-limit note: left=%+v notes=%v", b2.res.Left, b2.res.Notes)
 	}
 
 	// Oversized outside.txt records an explicit note instead of failing silently.
@@ -147,14 +155,45 @@ func TestScrubberCaseInsensitivePhrasesHostNumberingAndHomeDedup(t *testing.T) {
 		t.Fatalf("hostPlaceholder(second-box) = %q, want <host-2>", got)
 	}
 
-	// Case variants of phrase hosts and sessions are scrubbed and pass Check.
-	in := []byte("connected to PROD+1 for MY APP and prod+1 in my app")
-	out := s.Scrub(in)
-	want := "connected to <host-1> for <session-1> and <host-1> in <session-1>"
-	if string(out) != want {
-		t.Fatalf("Scrub = %q, want %q", out, want)
+	// Case variants of phrase hosts and sessions are scrubbed and pass Check,
+	// including alongside offset-preserving and length-changing Unicode runes.
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "connected to PROD+1 for MY APP and prod+1 in my app",
+			want: "connected to <host-1> for <session-1> and <host-1> in <session-1>",
+		},
+		{
+			in:   "✓ café PROD+1 and MY APPbar and MY APP.",
+			want: "✓ café <host-1> and MY APPbar and <session-1>.",
+		},
+		{
+			in:   "İ PROD+1 and İȺ MY APP",
+			want: "İ <host-1> and İȺ <session-1>",
+		},
+	} {
+		out := s.Scrub([]byte(tc.in))
+		if string(out) != tc.want {
+			t.Fatalf("Scrub(%q) = %q, want %q", tc.in, out, tc.want)
+		}
+		if leak := s.Check(out); leak != "" {
+			t.Fatalf("Check(%q) = %q, want empty", out, leak)
+		}
 	}
-	if leak := s.Check(out); leak != "" {
-		t.Fatalf("Check(%q) = %q, want empty", out, leak)
+
+	// replacePhrases allocates one lowercase copy per file, not one per phrase.
+	many := make([]string, 40)
+	for i := range many {
+		many[i] = "proj " + string(rune('a'+i/26)) + string(rune('a'+i%26))
+	}
+	ms := NewScrubber(Values{Sessions: many})
+	buf := bytes.Repeat([]byte("ordinary log line without any matching phrase\n"), 512)
+	allocs := testing.AllocsPerRun(5, func() {
+		_ = ms.replacePhrases(buf)
+	})
+	if allocs > 4 {
+		t.Fatalf("replacePhrases with %d phrases did %.0f allocs/run, want <= 4", len(many), allocs)
 	}
 }
