@@ -5,6 +5,7 @@ package guest
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -200,4 +201,168 @@ func TestExecBoundedOutputDrainWhenDetachedGrandchildHoldsPipeOpen(t *testing.T)
 
 	// stopActiveExecs must return immediately instead of deadlocking on the orphan's pipe.
 	r.stopActiveExecs()
+}
+
+func TestExecPreservesBufferedOutputForSlowReaderAfterExit(t *testing.T) {
+	origGrace := execPostExitDrainGrace
+	execPostExitDrainGrace = 25 * time.Millisecond
+	t.Cleanup(func() { execPostExitDrainGrace = origGrace })
+
+	// Write 48 KiB (< Linux's 64 KiB pipe buffer, > 16 KiB link window) so the
+	// command exits 0 while unread output remains buffered in stdoutPipe behind
+	// a slow client reader.
+	const totalBytes = 48 << 10
+	const sentinel = "TAIL-SENTINEL\n"
+	fillLen := totalBytes - len(sentinel)
+
+	r := &runner{
+		runDir:  t.TempDir(),
+		managed: map[int]struct{}{},
+		execs:   map[string]*pendingExec{},
+	}
+	if perr := r.registerExec(ExecReq{
+		ID: "slow-reader-1",
+		Argv: []string{
+			"/bin/sh", "-c",
+			`head -c ` + strconv.Itoa(fillLen) + ` /dev/zero | tr '\000' 'A'; printf '%s' '` + sentinel + `'`,
+		},
+		Cwd:       t.TempDir(),
+		TimeoutMS: 5000,
+	}); perr != nil {
+		t.Fatalf("registerExec: %+v", perr)
+	}
+
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	guestSess := link.New(c1, link.Guest, link.Options{Window: 16 << 10})
+	supSess := link.New(c2, link.Supervisor, link.Options{Window: 16 << 10})
+	defer guestSess.Close()
+	defer supSess.Close()
+
+	execDone := make(chan struct{})
+	go func() {
+		defer close(execDone)
+		st, err := guestSess.Accept(t.Context())
+		if err != nil {
+			return
+		}
+		r.serveExec(t.Context(), st)
+	}()
+
+	st, err := supSess.Open(t.Context(), link.KindExec, ExecHeader{ID: "slow-reader-1"})
+	if err != nil {
+		t.Fatalf("open exec stream: %v", err)
+	}
+	defer st.Close()
+	_ = st.CloseWrite()
+
+	// Reading 1 byte proves the output pump has entered sw.chunk and filled the
+	// 16 KiB flow-control window without granting credit yet.
+	var one [1]byte
+	if _, err := io.ReadFull(st, one[:]); err != nil {
+		t.Fatalf("read first output byte: %v", err)
+	}
+	// Wait until the direct child is reaped, then hold back reading well past
+	// execPostExitDrainGrace while unread bytes remain in stdoutPipe.
+	for {
+		r.mu.Lock()
+		n := len(r.managed)
+		r.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		<-time.After(time.Millisecond)
+	}
+	<-time.After(4 * execPostExitDrainGrace)
+
+	var out, errOut bytes.Buffer
+	code, err := api.ReadExecStream(io.MultiReader(bytes.NewReader(one[:]), st), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ReadExecStream: %v", err)
+	}
+	<-execDone
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, errOut.String())
+	}
+	if out.Len() != totalBytes {
+		t.Fatalf("stdout len = %d, want %d (truncated output reported exit 0)", out.Len(), totalBytes)
+	}
+	if !strings.HasSuffix(out.String(), sentinel) {
+		t.Fatalf("stdout missing trailing sentinel %q", sentinel)
+	}
+
+	// Also verify buffered output is preserved before timing out a silent
+	// detached grandchild holding stdout open behind a slow reader.
+	if _, err := exec.LookPath("setsid"); err != nil {
+		return
+	}
+	tmp := t.TempDir()
+	pidFile := filepath.Join(tmp, "slow-grandchild.pid")
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	if perr := r.registerExec(ExecReq{
+		ID: "slow-reader-orphan",
+		Argv: []string{
+			"/bin/sh", "-c",
+			`setsid sh -c 'echo $$ > "$1"; exec sleep 30' _ "$1" & head -c ` + strconv.Itoa(fillLen) + ` /dev/zero | tr '\000' 'B'; printf '%s' '` + sentinel + `'`,
+			"_", pidFile,
+		},
+		Cwd:       tmp,
+		TimeoutMS: 5000,
+	}); perr != nil {
+		t.Fatalf("registerExec orphan: %+v", perr)
+	}
+	execDone2 := make(chan struct{})
+	go func() {
+		defer close(execDone2)
+		st2, err := guestSess.Accept(t.Context())
+		if err != nil {
+			return
+		}
+		r.serveExec(t.Context(), st2)
+	}()
+	st2, err := supSess.Open(t.Context(), link.KindExec, ExecHeader{ID: "slow-reader-orphan"})
+	if err != nil {
+		t.Fatalf("open exec stream 2: %v", err)
+	}
+	defer st2.Close()
+	_ = st2.CloseWrite()
+
+	if _, err := io.ReadFull(st2, one[:]); err != nil {
+		t.Fatalf("read first output byte 2: %v", err)
+	}
+	for {
+		r.mu.Lock()
+		n := len(r.managed)
+		r.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		<-time.After(time.Millisecond)
+	}
+	<-time.After(4 * execPostExitDrainGrace)
+
+	out.Reset()
+	errOut.Reset()
+	code, err = api.ReadExecStream(io.MultiReader(bytes.NewReader(one[:]), st2), &out, &errOut)
+	if err != nil {
+		t.Fatalf("ReadExecStream 2: %v", err)
+	}
+	<-execDone2
+	if code != 0 {
+		t.Fatalf("orphan slow-reader exit code = %d, want 0 (stderr=%q)", code, errOut.String())
+	}
+	if out.Len() != totalBytes {
+		t.Fatalf("orphan slow-reader stdout len = %d, want %d", out.Len(), totalBytes)
+	}
+	if !strings.HasSuffix(out.String(), sentinel) {
+		t.Fatalf("orphan slow-reader stdout missing sentinel %q", sentinel)
+	}
 }

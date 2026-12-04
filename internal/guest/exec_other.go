@@ -38,3 +38,5 @@ func exitCodeFromWaitErr(err error) int {
 	}
 	return 125
 }
+
+func pipeWritersClosed(*os.File) bool { return false }

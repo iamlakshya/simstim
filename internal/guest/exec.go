@@ -76,10 +76,12 @@ func (r *runner) serveExec(ctx context.Context, st *link.Stream) {
 }
 
 const (
-	execTimeoutWriteGrace  = 200 * time.Millisecond
-	execPostExitDrainGrace = 200 * time.Millisecond
-	execExitWriteTimeout   = 2 * time.Second
+	execTimeoutWriteGrace   = 200 * time.Millisecond
+	execExitWriteTimeout    = 2 * time.Second
+	maxDescendantDrainBytes = 1 << 20
 )
+
+var execPostExitDrainGrace = 200 * time.Millisecond
 
 type execStreamWriter struct {
 	st       *link.Stream
@@ -187,7 +189,7 @@ func (r *runner) runCtlExecSession(
 	reaped := make(chan struct{})
 	watchDone := r.watchExecControl(ctx, execCtx, st, pid, timeoutMS, reaped, timedOut, &peerGone)
 
-	outWG := startCtlExecOutputPumps(sw, stdoutPipe, stderrPipe)
+	outWG, outGate, errGate := startCtlExecOutputPumps(sw, stdoutPipe, stderrPipe, execPostExitDrainGrace)
 	outDone := make(chan struct{})
 	go func() {
 		outWG.Wait()
@@ -196,24 +198,18 @@ func (r *runner) runCtlExecSession(
 
 	// Reap the direct child before joining output pumps so a grandchild in a
 	// separate session/process group retaining stdout or stderr cannot block
-	// wait, exit reporting or shutdown indefinitely.
+	// wait, exit reporting or shutdown indefinitely. Preserve and drain all
+	// buffered output on closed pipes even behind a slow reader; bound waits
+	// only when a detached descendant still holds the write end open.
 	waitErr := cmd.Wait()
 	close(reaped)
 	releaseManaged()
 
-	drainTimer := time.NewTimer(execPostExitDrainGrace)
-	select {
-	case <-outDone:
-		drainTimer.Stop()
-	case <-drainTimer.C:
-		_ = stdoutPipe.SetReadDeadline(time.Now())
-		_ = stderrPipe.SetReadDeadline(time.Now())
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		<-outDone
-	}
-	_ = stdoutPipe.Close()
-	_ = stderrPipe.Close()
+	outGate.onReaped()
+	errGate.onReaped()
+	<-outDone
+	outGate.close()
+	errGate.close()
 
 	cancelExec()
 	<-watchDone
@@ -234,30 +230,6 @@ func (r *runner) runCtlExecSession(
 	}
 	_ = st.SetWriteDeadline(time.Now().Add(execExitWriteTimeout))
 	sw.exit(code)
-}
-
-func startCtlExecOutputPumps(sw *execStreamWriter, stdoutPipe, stderrPipe io.ReadCloser) *sync.WaitGroup {
-	var wg sync.WaitGroup
-	wg.Add(2)
-	pump := func(pipe io.ReadCloser, kind byte) {
-		defer wg.Done()
-		buf := make([]byte, 32<<10)
-		for {
-			n, rerr := pipe.Read(buf)
-			if n > 0 {
-				if sw.chunk(kind, buf[:n]) != nil {
-					_ = pipe.Close()
-					return
-				}
-			}
-			if rerr != nil {
-				return
-			}
-		}
-	}
-	go pump(stdoutPipe, api.ExecRecordStdout)
-	go pump(stderrPipe, api.ExecRecordStderr)
-	return &wg
 }
 
 func (r *runner) watchExecControl(

@@ -4,9 +4,13 @@ package guest
 
 import (
 	"errors"
+	"math"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func setExecSysProcAttr(cmd *exec.Cmd) {
@@ -58,4 +62,35 @@ func exitCodeFromWaitErr(err error) int {
 		return code
 	}
 	return 125
+}
+
+// pipeWritersClosed reports whether all write ends of pipe have closed
+// (POLLHUP), meaning any remaining unread bytes in the kernel pipe buffer
+// belong to already-exited writers and will end cleanly at io.EOF.
+func pipeWritersClosed(pipe *os.File) bool {
+	if pipe == nil {
+		return true
+	}
+	rc, err := pipe.SyscallConn()
+	if err != nil {
+		return false
+	}
+	closed := false
+	_ = rc.Control(func(fd uintptr) {
+		if fd > math.MaxInt32 {
+			return
+		}
+		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		for {
+			n, perr := unix.Poll(pfd, 0)
+			if errors.Is(perr, unix.EINTR) {
+				continue
+			}
+			if perr == nil && n > 0 && pfd[0].Revents&unix.POLLHUP != 0 {
+				closed = true
+			}
+			return
+		}
+	})
+	return closed
 }
