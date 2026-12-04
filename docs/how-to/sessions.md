@@ -229,7 +229,7 @@ simstim prune my-server -y
 simstim prune --json -y
 ```
 
-Sessions with unpulled commits are kept and listed with their count. `--stopped-before` takes a duration such as `7d` or `24h`, or an RFC 3339 timestamp. With `--dry-run`, nothing is removed. Without `-y` and with input off (such as `--no-input` or `--json`), `prune` fails with exit code 4 when stopped sessions would be removed.
+Sessions with unpulled commits are kept and listed with their count. `--stopped-before` takes a duration such as `7d` or `24h`, or an RFC 3339 timestamp. With `--dry-run`, nothing is removed. Without `-y` and with input off (such as `--no-input` or `--json`), `prune` fails with exit code 4 when stopped sessions would be removed. Multi-host `prune` queries hosts in parallel and exits non-zero if any host or session fails.
 
 ## Watch session and sandbox events
 

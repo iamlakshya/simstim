@@ -205,7 +205,7 @@ Every live policy change swaps atomically inside each sandbox's egress process s
   simstim policy apply -y --json
   ```
 
-  `policy edit` opens the file at that layer's section in `$VISUAL` or `$EDITOR`, runs `config check`, and previews the result with `policy apply --dry-run`. Rules added with `--in <host>/<session>` change only that session's layer and never mark `~`.
+  `policy edit` opens the file at that layer's section in `$VISUAL` or `$EDITOR`, runs `config check`, and previews the result with `policy apply --dry-run`. If `config.toml` or `hosts.toml` changes while `policy apply` waits for confirmation, it refuses with `policy_changed` instead of pushing unreviewed edits. Rules added with `--in <host>/<session>` change only that session's layer and never mark `~`.
 
 - **Emergency lockdown.** When something looks wrong, `policy lockdown` adds a lockdown layer to every running sandbox (`preset = "locked"`, `unknown = "deny"`, pausing session allow rules while keeping session denies in force), closes refused open flows immediately, and writes `lockdown.json` on your laptop and on each reached host so later starts stay locked down too:
 
