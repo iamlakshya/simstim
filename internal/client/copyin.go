@@ -221,6 +221,7 @@ func itemEntryCount(entries []localEntry, isDir bool) int {
 
 type collectedCopyInItem struct {
 	root         *os.Root
+	realBase     string
 	st           fs.FileInfo
 	entries      []localEntry
 	entryCount   int
@@ -232,7 +233,7 @@ func collectCopyInItem(item CopyInItem, totalBytes int64, totalEntries int, maxB
 	if remEntries <= 0 {
 		return collectedCopyInItem{}, copyTooManyEntriesError(maxEntries)
 	}
-	root, abs, topName, st, err := openLocalSource(item.LocalPath)
+	root, realBase, topName, st, err := openLocalSource(item.LocalPath)
 	if err != nil {
 		return collectedCopyInItem{}, err
 	}
@@ -245,7 +246,7 @@ func collectCopyInItem(item CopyInItem, totalBytes int64, totalEntries int, maxB
 	if collectMaxBytes <= 0 {
 		collectMaxBytes = maxBytes
 	}
-	entries, _, err := collectLocalEntries(root, filepath.Dir(abs), topName, item.LocalPath, st, CopyOptions{
+	entries, _, err := collectLocalEntries(root, realBase, topName, item.LocalPath, st, CopyOptions{
 		MaxBytes:   collectMaxBytes,
 		MaxEntries: remEntries,
 	})
@@ -275,6 +276,7 @@ func collectCopyInItem(item CopyInItem, totalBytes int64, totalEntries int, maxB
 	}
 	return collectedCopyInItem{
 		root:         root,
+		realBase:     realBase,
 		st:           st,
 		entries:      entries,
 		entryCount:   nEntries,
@@ -335,7 +337,7 @@ func UploadCopyIn(sc *sftp.Client, items []CopyInItem, maxBytes int64, maxEntrie
 			return nil, err
 		}
 		remainingBytes := maxBytes - totalBytes
-		_, copiedBytes, err := uploadLocalEntries(sc, col.root, dstBase, "", col.st.IsDir(), col.entries, CopyOptions{
+		_, copiedBytes, err := uploadLocalEntries(sc, col.realBase, dstBase, "", col.st.IsDir(), col.entries, CopyOptions{
 			Force:      true,
 			MaxBytes:   remainingBytes,
 			MaxEntries: maxEntries - totalEntries,

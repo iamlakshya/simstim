@@ -26,13 +26,13 @@ type localEntry struct {
 // files, refuses sensitive laptop paths (paste guard rules), and enforces caps.
 func CopyToSFTP(sc *sftp.Client, localSrc, remoteDst string, opt CopyOptions) (CopyResult, error) {
 	opt = opt.withDefaults()
-	root, abs, topName, st, err := openLocalSource(localSrc)
+	root, realBase, topName, st, err := openLocalSource(localSrc)
 	if err != nil {
 		return CopyResult{}, err
 	}
 	defer root.Close()
 
-	entries, skipped, err := collectLocalEntries(root, filepath.Dir(abs), topName, localSrc, st, opt)
+	entries, skipped, err := collectLocalEntries(root, realBase, topName, localSrc, st, opt)
 	if err != nil {
 		return CopyResult{}, err
 	}
@@ -60,7 +60,7 @@ func CopyToSFTP(sc *sftp.Client, localSrc, remoteDst string, opt CopyOptions) (C
 			return CopyResult{}, err
 		}
 	}
-	copiedFiles, copiedBytes, err := uploadLocalEntries(sc, root, dstBase, wd, st.IsDir(), entries, opt)
+	copiedFiles, copiedBytes, err := uploadLocalEntries(sc, realBase, dstBase, wd, st.IsDir(), entries, opt)
 	if err != nil {
 		return CopyResult{}, err
 	}
@@ -97,11 +97,15 @@ func openLocalSource(localSrc string) (*os.Root, string, string, fs.FileInfo, er
 			Kind: KindRefused,
 		}
 	}
-	root, err := os.OpenRoot(filepath.Dir(abs))
+	realBase, err := filepath.EvalSymlinks(filepath.Dir(abs))
 	if err != nil {
-		return nil, "", "", nil, fmt.Errorf("open %s: %w", filepath.Dir(abs), err)
+		return nil, "", "", nil, fmt.Errorf("resolve %s: %w", filepath.Dir(abs), err)
 	}
-	return root, abs, filepath.Base(abs), st, nil
+	root, err := os.OpenRoot(realBase)
+	if err != nil {
+		return nil, "", "", nil, fmt.Errorf("open %s: %w", realBase, err)
+	}
+	return root, realBase, filepath.Base(abs), st, nil
 }
 
 func collectLocalEntries(root *os.Root, baseDir, topName, localSrc string, st fs.FileInfo, opt CopyOptions) ([]localEntry, []string, error) {
@@ -122,18 +126,26 @@ func collectLocalEntries(root *os.Root, baseDir, topName, localSrc string, st fs
 	var entries []localEntry
 	var skipped []string
 	var totalBytes int64
-	if err := walkLocalDir(root, baseDir, topName, "", opt, &entries, &skipped, &totalBytes); err != nil {
+	budget := newWalkBudget(
+		opt.MaxEntries,
+		fmt.Sprintf("the copy holds more than %d entries", opt.MaxEntries),
+		"Copy a smaller folder.",
+		"the local folder",
+	)
+	if err := walkLocalDir(root, baseDir, topName, "", 0, opt, budget, &entries, &skipped, &totalBytes); err != nil {
 		return nil, nil, err
 	}
 	return entries, skipped, nil
 }
 
-func walkLocalDir(root *os.Root, baseDir, rootRel, remoteRel string, opt CopyOptions, entries *[]localEntry, skipped *[]string, totalBytes *int64) error {
-	list, err := fs.ReadDir(root.FS(), rootRel)
-	if err != nil {
-		return fmt.Errorf("list %s: %w", rootRel, err)
+func walkLocalDir(root *os.Root, baseDir, rootRel, remoteRel string, depth int, opt CopyOptions, budget *walkBudget, entries *[]localEntry, skipped *[]string, totalBytes *int64) error {
+	if err := budget.checkDepth(depth); err != nil {
+		return err
 	}
-	for _, d := range list {
+	return forEachRootDirEntryIn(root, rootRel, "list", func(d fs.DirEntry) error {
+		if err := budget.visit(1); err != nil {
+			return err
+		}
 		childRoot := rootRel + "/" + d.Name()
 		childRemote := d.Name()
 		if remoteRel != "" {
@@ -153,35 +165,27 @@ func walkLocalDir(root *os.Root, baseDir, rootRel, remoteRel string, opt CopyOpt
 			return fmt.Errorf("stat %s: %w", childRoot, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			*skipped = append(*skipped, childRemote+" (symbolic link)")
-			continue
+			budget.addSkipped(skipped, childRemote+" (symbolic link)")
+			return nil
 		}
 		if !fi.IsDir() && !fi.Mode().IsRegular() {
-			*skipped = append(*skipped, childRemote+" (special file)")
-			continue
+			budget.addSkipped(skipped, childRemote+" (special file)")
+			return nil
 		}
 		if len(*entries)+1 > opt.MaxEntries {
-			return &UserError{
-				Msg:  fmt.Sprintf("the copy holds more than %d entries", opt.MaxEntries),
-				Hint: "Copy a smaller folder.",
-				Code: "cp_too_big",
-				Kind: KindRefused,
-			}
+			return budget.tooBigError()
 		}
 		if fi.IsDir() {
 			*entries = append(*entries, localEntry{rootRel: childRoot, remoteRel: childRemote, isDir: true})
-			if err := walkLocalDir(root, baseDir, childRoot, childRemote, opt, entries, skipped, totalBytes); err != nil {
-				return err
-			}
-			continue
+			return walkLocalDir(root, baseDir, childRoot, childRemote, depth+1, opt, budget, entries, skipped, totalBytes)
 		}
 		*totalBytes += fi.Size()
 		if *totalBytes > opt.MaxBytes {
 			return copyTooBigError(*totalBytes, opt.MaxBytes)
 		}
 		*entries = append(*entries, localEntry{rootRel: childRoot, remoteRel: childRemote, isDir: false, size: fi.Size()})
-	}
-	return nil
+		return nil
+	})
 }
 
 func checkRemoteTargetsMissing(sc *sftp.Client, dstBase string, entries []localEntry) error {
@@ -201,7 +205,11 @@ func checkRemoteTargetsMissing(sc *sftp.Client, dstBase string, entries []localE
 	return nil
 }
 
-func uploadLocalEntries(sc *sftp.Client, root *os.Root, dstBase, wd string, isDir bool, entries []localEntry, opt CopyOptions) (int, int64, error) {
+func uploadLocalEntries(sc *sftp.Client, realBase, dstBase, wd string, isDir bool, entries []localEntry, opt CopyOptions) (int, int64, error) {
+	folders, err := privateFolderInfos()
+	if err != nil {
+		return 0, 0, fmt.Errorf("check private folders: %w", err)
+	}
 	if isDir {
 		if err := sc.MkdirAll(dstBase); err != nil {
 			return 0, 0, fmt.Errorf("create %s in session: %w", dstBase, err)
@@ -226,13 +234,24 @@ func uploadLocalEntries(sc *sftp.Client, root *os.Root, dstBase, wd string, isDi
 		if err := sc.MkdirAll(path.Dir(target)); err != nil {
 			return copiedFiles, copiedBytes, fmt.Errorf("create parent of %s in session: %w", target, err)
 		}
-		in, err := root.Open(e.rootRel)
+		in, _, why, err := openRegularNoFollowInBase(realBase, e.rootRel, folders)
 		if err != nil {
 			return copiedFiles, copiedBytes, fmt.Errorf("open %s: %w", e.rootRel, err)
+		}
+		if why != "" {
+			return copiedFiles, copiedBytes, &UserError{
+				Msg:  fmt.Sprintf("refused to copy %s: %s", CleanPath(e.rootRel), why),
+				Hint: "Copy regular files without symbolic links or private paths.",
+				Code: "copy_sensitive",
+				Kind: KindRefused,
+			}
 		}
 		n, werr := writeRemoteFile(sc, target, in, opt.MaxBytes-copiedBytes, opt.Force)
 		_ = in.Close()
 		if werr != nil {
+			if errors.Is(werr, errCopyTooBig) {
+				return copiedFiles, copiedBytes + n, copyTooBigError(copiedBytes+n, opt.MaxBytes)
+			}
 			return copiedFiles, copiedBytes, werr
 		}
 		copiedBytes += n
@@ -294,7 +313,7 @@ func copyAndCloseRemote(sc *sftp.Client, pathToRemove string, dst *sftp.File, sr
 	cerr := dst.Close()
 	if n > limit {
 		_ = sc.Remove(pathToRemove)
-		return n, copyTooBigError(n, limit)
+		return n, errCopyTooBig
 	}
 	if err != nil {
 		_ = sc.Remove(pathToRemove)

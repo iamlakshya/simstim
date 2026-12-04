@@ -160,10 +160,11 @@ func listRemoteSource(sc *sftp.Client, remotePath string, opt CopyOptions) (stri
 	var skipped []string
 	var totalBytes int64
 	if st.IsDir() {
-		budget := newSFTPWalkBudget(
+		budget := newWalkBudget(
 			opt.MaxEntries,
 			fmt.Sprintf("the copy holds more than %d entries", opt.MaxEntries),
 			"Copy a smaller folder, or use "+brand.Name+" pull for a git repository.",
+			"the remote folder",
 		)
 		if err := walkSFTP(sc, srcPath, "", 0, opt, budget, &entries, &skipped, &totalBytes); err != nil {
 			return "", nil, nil, nil, err
@@ -292,7 +293,7 @@ func cleanupStaged(root *os.Root, staged []stagedFile, createdDirs []string) {
 	}
 }
 
-type sftpWalkBudget struct {
+type walkBudget struct {
 	maxDepth      int
 	maxVisited    int
 	visited       int
@@ -300,25 +301,46 @@ type sftpWalkBudget struct {
 	skippedCapped bool
 	tooBigMsg     string
 	tooBigHint    string
+	folderLabel   string
 }
 
-func newSFTPWalkBudget(maxEntries int, msg, hint string) *sftpWalkBudget {
+func newWalkBudget(maxEntries int, msg, hint, folderLabel string) *walkBudget {
 	if maxEntries <= 0 {
 		maxEntries = DefaultCPMaxEntries
 	}
-	return &sftpWalkBudget{
-		maxDepth:   defaultWalkMaxDepth,
-		maxVisited: maxEntries,
-		maxSkipped: defaultMaxSkippedEntries,
-		tooBigMsg:  msg,
-		tooBigHint: hint,
+	if folderLabel == "" {
+		folderLabel = "the folder"
+	}
+	return &walkBudget{
+		maxDepth:    defaultWalkMaxDepth,
+		maxVisited:  maxEntries,
+		maxSkipped:  defaultMaxSkippedEntries,
+		tooBigMsg:   msg,
+		tooBigHint:  hint,
+		folderLabel: folderLabel,
 	}
 }
 
-func (b *sftpWalkBudget) checkDepth(depth int) error {
+func (b *walkBudget) remaining() int {
+	if b.visited >= b.maxVisited {
+		return 0
+	}
+	return b.maxVisited - b.visited
+}
+
+func (b *walkBudget) tooBigError() error {
+	return &UserError{
+		Msg:  b.tooBigMsg,
+		Hint: b.tooBigHint,
+		Code: "cp_too_big",
+		Kind: KindRefused,
+	}
+}
+
+func (b *walkBudget) checkDepth(depth int) error {
 	if depth > b.maxDepth {
 		return &UserError{
-			Msg:  fmt.Sprintf("the remote folder exceeds the maximum nesting depth (%d)", b.maxDepth),
+			Msg:  fmt.Sprintf("%s exceeds the maximum nesting depth (%d)", b.folderLabel, b.maxDepth),
 			Hint: b.tooBigHint,
 			Code: "cp_too_big",
 			Kind: KindRefused,
@@ -327,20 +349,15 @@ func (b *sftpWalkBudget) checkDepth(depth int) error {
 	return nil
 }
 
-func (b *sftpWalkBudget) visit(n int) error {
+func (b *walkBudget) visit(n int) error {
 	b.visited += n
 	if b.visited > b.maxVisited {
-		return &UserError{
-			Msg:  b.tooBigMsg,
-			Hint: b.tooBigHint,
-			Code: "cp_too_big",
-			Kind: KindRefused,
-		}
+		return b.tooBigError()
 	}
 	return nil
 }
 
-func (b *sftpWalkBudget) addSkipped(skipped *[]string, note string) {
+func (b *walkBudget) addSkipped(skipped *[]string, note string) {
 	if len(*skipped) < b.maxSkipped {
 		*skipped = append(*skipped, note)
 		return
@@ -351,7 +368,7 @@ func (b *sftpWalkBudget) addSkipped(skipped *[]string, note string) {
 	}
 }
 
-func walkSFTP(sc *sftp.Client, curRemote, curRel string, depth int, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteEntry, skipped *[]string, total *int64) error {
+func walkSFTP(sc *sftp.Client, curRemote, curRel string, depth int, opt CopyOptions, budget *walkBudget, out *[]remoteEntry, skipped *[]string, total *int64) error {
 	if err := budget.checkDepth(depth); err != nil {
 		return err
 	}

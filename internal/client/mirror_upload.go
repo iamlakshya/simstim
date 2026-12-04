@@ -172,6 +172,9 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 		}
 		n, werr := uploadCheckedMirrorFile(sc, baseDir, e.rootRel, target, remaining)
 		if werr != nil {
+			if errors.Is(werr, errCopyTooBig) {
+				return copyTooBigError((maxBytes-remaining)+n, maxBytes)
+			}
 			return werr
 		}
 		remaining -= n
@@ -206,7 +209,7 @@ func uploadCheckedMirrorFile(sc *sftp.Client, baseDir *checkedBaseDir, rel, targ
 	n, werr := writeRemoteFile(sc, target, in, remaining, true)
 	_ = in.Close()
 	if werr != nil {
-		return 0, werr
+		return n, werr
 	}
 	if err := sc.Chmod(target, fi.Mode().Perm()); err != nil {
 		return 0, fmt.Errorf("set permissions on staged %s: %w", rel, err)

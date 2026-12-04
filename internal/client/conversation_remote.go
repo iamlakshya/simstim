@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -99,18 +100,19 @@ func listRemoteSlugDir(sc *sftp.Client, baseDir, remoteBase, remoteCwd, localCwd
 	return out, targetDir, skipped, nil
 }
 
-func newConvWalkBudget(maxEntries int) *sftpWalkBudget {
+func newConvWalkBudget(maxEntries int) *walkBudget {
 	if maxEntries <= 0 {
 		maxEntries = DefaultCPMaxEntries
 	}
-	return newSFTPWalkBudget(
+	return newWalkBudget(
 		maxEntries,
 		fmt.Sprintf("session conversation holds more than %d entries", maxEntries),
 		"Copy specific files with cp instead.",
+		"the remote folder",
 	)
 }
 
-func walkRemoteConvDir(sc *sftp.Client, remoteDir, destPrefix string, depth int, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+func walkRemoteConvDir(sc *sftp.Client, remoteDir, destPrefix string, depth int, opt CopyOptions, budget *walkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
 	if err := budget.checkDepth(depth); err != nil {
 		return err
 	}
@@ -169,7 +171,7 @@ func listRemoteJSONLCWD(sc *sftp.Client, baseDir, remoteBase, remoteCwd, localCw
 	return out, baseDir, skipped, nil
 }
 
-func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, depth int, want map[string]bool, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, depth int, want map[string]bool, opt CopyOptions, budget *walkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
 	if err := budget.checkDepth(depth); err != nil {
 		return err
 	}
@@ -213,7 +215,7 @@ func walkRemoteJSONLDir(sc *sftp.Client, remoteDir, destPrefix, suffix string, d
 	return nil
 }
 
-func appendRemoteConvFile(remotePath, destRel string, fi fs.FileInfo, opt CopyOptions, budget *sftpWalkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
+func appendRemoteConvFile(remotePath, destRel string, fi fs.FileInfo, opt CopyOptions, budget *walkBudget, out *[]remoteConvFile, skipped *[]string, total *int64) error {
 	cleanDest, perr := api.CheckMirrorHomeRelPath(destRel)
 	if perr != nil {
 		budget.addSkipped(skipped, destRel+" (skipped private name)")
@@ -331,6 +333,9 @@ func UploadConversationStage(sc *sftp.Client, conv *PreparedConversation, maxByt
 		n, werr := writeRemoteFile(sc, target, in, remaining, true)
 		_ = in.Close()
 		if werr != nil {
+			if errors.Is(werr, errCopyTooBig) {
+				return nil, copyTooBigError((maxBytes-remaining)+n, maxBytes)
+			}
 			return nil, werr
 		}
 		remaining -= n
