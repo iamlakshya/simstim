@@ -31,11 +31,7 @@ func GuestHelperDir() string { return guestenv.GuestHelperDir() }
 func GuestRunDir() string { return guestenv.GuestRunDir() }
 
 // Mount describes one bind mount into the sandbox.
-type Mount struct {
-	Source   string `json:"source"`
-	Dest     string `json:"dest"`
-	ReadOnly bool   `json:"read_only,omitempty"`
-}
+type Mount = guestenv.PreparedMount
 
 // BindData is a small synthetic file mounted read-only into the sandbox via
 // bubblewrap's --ro-bind-data flag.
@@ -190,20 +186,9 @@ func validateSpec(spec Spec, fsOps planFS) error {
 		KeepHost:         spec.KeepHost,
 		KeepFiles:        spec.KeepFiles,
 		SeedStageHost:    spec.SeedStageHost,
-		ExtraRO:          fromProcessMounts(spec.ExtraRO),
-		ExtraRW:          fromProcessMounts(spec.ExtraRW),
+		ExtraRO:          spec.ExtraRO,
+		ExtraRW:          spec.ExtraRW,
 	}, fsOps.stat, fsOps.homeDir)
-}
-
-func fromProcessMounts(in []Mount) []guestenv.PreparedMount {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]guestenv.PreparedMount, len(in))
-	for i, m := range in {
-		out[i] = guestenv.PreparedMount{Source: m.Source, Dest: m.Dest, ReadOnly: m.ReadOnly}
-	}
-	return out
 }
 
 func sharedNamespaceArgs(shareNet bool) []string {

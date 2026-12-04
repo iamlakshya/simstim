@@ -26,8 +26,8 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 		StateDirs:      wspec.StateDirs,
 		CacheHost:      prep.CacheHost,
 		CacheDirs:      wspec.CacheDirs,
-		ExtraRO:        toGVisorMounts(prep.ExtraRO),
-		ExtraRW:        toGVisorMounts(prep.ExtraRW),
+		ExtraRO:        prep.ExtraRO,
+		ExtraRW:        prep.ExtraRW,
 	}
 	bundleDir := filepath.Join(wspec.SessionDir, "bundle")
 	if _, err := BuildBundlePlan(bundleDir, gs); err != nil {
@@ -48,15 +48,4 @@ func openDriver(sessionDir string) (wall.Sandbox, error) {
 		gs.SessionDir = sessionDir
 	}
 	return NewSandbox(gs), nil
-}
-
-func toGVisorMounts(in []guestenv.PreparedMount) []Mount {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]Mount, len(in))
-	for i, m := range in {
-		out[i] = Mount{Source: m.Source, Dest: m.Dest, ReadOnly: m.ReadOnly}
-	}
-	return out
 }

@@ -16,11 +16,7 @@ import (
 )
 
 // Mount describes one host-to-guest bind mount inside the OCI bundle.
-type Mount struct {
-	Source   string `json:"source"`
-	Dest     string `json:"dest"`
-	ReadOnly bool   `json:"read_only,omitempty"`
-}
+type Mount = guestenv.PreparedMount
 
 // Spec describes one gVisor sandbox to prepare and run via upstream runsc.
 type Spec struct {
@@ -254,20 +250,9 @@ func validateSpec(spec Spec, fsOps bundleFS) error {
 		KeepHost:         spec.KeepHost,
 		KeepFiles:        spec.KeepFiles,
 		SeedStageHost:    spec.SeedStageHost,
-		ExtraRO:          fromGVisorMounts(spec.ExtraRO),
-		ExtraRW:          fromGVisorMounts(spec.ExtraRW),
+		ExtraRO:          spec.ExtraRO,
+		ExtraRW:          spec.ExtraRW,
 	}, fsOps.stat, fsOps.homeDir)
-}
-
-func fromGVisorMounts(in []Mount) []guestenv.PreparedMount {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]guestenv.PreparedMount, len(in))
-	for i, m := range in {
-		out[i] = guestenv.PreparedMount{Source: m.Source, Dest: m.Dest, ReadOnly: m.ReadOnly}
-	}
-	return out
 }
 
 func syntheticEtcMap(guestHome string) map[string][]byte {

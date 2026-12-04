@@ -77,9 +77,9 @@ func PlanHomeSubMounts(stateHost string, stateDirs []string, cacheHost string, c
 
 // PreparedMount is one host-to-guest bind mount partitioned from wall.Spec.
 type PreparedMount struct {
-	Source   string
-	Dest     string
-	ReadOnly bool
+	Source   string `json:"source"`
+	Dest     string `json:"dest"`
+	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
 // PreparedSession holds the host directories and partitioned mounts prepared

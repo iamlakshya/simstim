@@ -25,8 +25,8 @@ func prepareDriver(wspec wall.Spec) (wall.Sandbox, error) {
 		StateDirs:      wspec.StateDirs,
 		CacheHost:      prep.CacheHost,
 		CacheDirs:      wspec.CacheDirs,
-		ExtraRO:        toProcessMounts(prep.ExtraRO),
-		ExtraRW:        toProcessMounts(prep.ExtraRW),
+		ExtraRO:        prep.ExtraRO,
+		ExtraRW:        prep.ExtraRW,
 	}
 	if _, err := BuildPlan(ps); err != nil {
 		return nil, err
@@ -43,17 +43,6 @@ func openDriver(sessionDir string) (wall.Sandbox, error) {
 		return nil, err
 	}
 	return NewSandbox(ps), nil
-}
-
-func toProcessMounts(in []guestenv.PreparedMount) []Mount {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]Mount, len(in))
-	for i, m := range in {
-		out[i] = Mount{Source: m.Source, Dest: m.Dest, ReadOnly: m.ReadOnly}
-	}
-	return out
 }
 
 func (s Spec) guestHome() string {
