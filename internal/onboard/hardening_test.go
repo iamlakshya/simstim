@@ -205,6 +205,26 @@ func TestCustomProviderCapabilitiesAndPlaceWithoutModifyingOnboard(t *testing.T)
 	if !sys.PowersOffWhenIdle("acme") || sys.PowersOffWhenIdle("unknown") {
 		t.Fatal("System.PowersOffWhenIdle did not honour provider capabilities")
 	}
+
+	// System.Create must check host existence against the context Store rather
+	// than ambient DefaultStore (which already has "mybox" above).
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	m.SetState(client.MachineMissing)
+	isoHost, err := sys.Create(client.WithStore(context.Background(), isoStore), "acme", "mybox", io.Discard)
+	if err != nil {
+		t.Fatalf("System.Create into isolated store with name existing in DefaultStore: %v", err)
+	}
+	if isoHost.Name != "mybox" {
+		t.Fatalf("isolated host = %+v, want mybox", isoHost)
+	}
+	if _, err := isoStore.FindHost("mybox"); err != nil {
+		t.Fatalf("isolated store missing created host: %v", err)
+	}
 }
 
 type failSecondOpenProvider struct {
@@ -266,6 +286,12 @@ func TestSSHWorksBoundsHugeStderr(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "final ssh error line") {
 		t.Fatalf("SSHWorks err = %v, want tail error line", err)
+	}
+	// Caller cancellation must surface context.Canceled instead of unreachable.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if cerr := (System{}).SSHWorks(cctx, "demo"); !errors.Is(cerr, context.Canceled) {
+		t.Fatalf("SSHWorks(cancelled) = %v, want context.Canceled", cerr)
 	}
 }
 

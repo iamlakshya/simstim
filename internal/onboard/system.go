@@ -113,15 +113,18 @@ func (System) SSHWorks(ctx context.Context, target string) error {
 		return &client.UserError{Msg: "cannot write the SSH config that ssh needs: " + err.Error(),
 			Hint: "Make " + dir + " a folder that you can write to, or set XDG_CONFIG_HOME to one.", Code: "ssh_config_write"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	args := slices.Concat([]string{"-F", cfg, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"},
 		client.NoForwarding(), client.NoPortForwards(), client.OwnConnection(), []string{"--", target, "true"})
-	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd := exec.CommandContext(runCtx, "ssh", args...)
 	cmd.WaitDelay = 2 * time.Second // a child of ssh may hold stderr open
 	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
 	cmd.Stderr = errb
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("check ssh %s: %w", target, ctx.Err())
+		}
 		msg := provider.Tail(errb.String(), 1)
 		if msg == "" {
 			msg = err.Error()
@@ -141,7 +144,7 @@ func (s System) Create(ctx context.Context, kind, name string, out io.Writer) (c
 	for _, p := range s.Providers {
 		if p.Name() == kind {
 			req := provider.Request{Name: name, Out: out}
-			if err := CheckCreate(p, req); err != nil {
+			if err := CheckCreateOn(client.StoreFromContext(ctx), p, req); err != nil {
 				return client.Host{}, err
 			}
 			unlock, err := client.LockHost(ctx, name, "host create")
