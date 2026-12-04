@@ -294,22 +294,7 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		SecretEnv: secretEnv,
 	}, 20*time.Second)
 	if err != nil {
-		var pe *proto.Error
-		if errors.As(err, &pe) {
-			if retained, ok := parseSpawnRetained(pe); ok {
-				applySpawnRetained(cm, retained)
-				_ = cm.Save()
-				return nil, err
-			}
-			if !alive(id) {
-				_ = removeSessionDir(paths.SessionDir(id))
-			}
-			return nil, err
-		}
-		// Transport error or timeout: the supervisor may already have committed
-		// and started the child. Keep its session directory and manifest so a
-		// live session never disappears from inventory.
-		return nil, fmt.Errorf("confirm spawned session %s (it may still be starting or running): %w", id, err)
+		return nil, handleSpawnRequestError(id, cm, err)
 	}
 	var updated Manifest
 	if json.Unmarshal(raw, &updated) == nil && updated.ID == id {
@@ -317,6 +302,25 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	}
 	info := infoFrom(cm, true)
 	return &info, nil
+}
+
+func handleSpawnRequestError(id string, cm *Manifest, err error) error {
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		if retained, ok := parseSpawnRetained(pe); ok {
+			applySpawnRetained(cm, retained)
+			_ = cm.Save()
+			return err
+		}
+		if !alive(id) {
+			_ = removeSessionDir(paths.SessionDir(id))
+		}
+		return err
+	}
+	// Transport error or timeout: the supervisor may already have committed
+	// and started the child. Keep its session directory and manifest so a
+	// live session never disappears from inventory.
+	return fmt.Errorf("confirm spawned session %s (it may still be starting or running): %w", id, err)
 }
 
 func resolveSandboxPrimaryID(inID string) (string, error) {

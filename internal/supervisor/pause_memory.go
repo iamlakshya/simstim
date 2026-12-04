@@ -367,34 +367,7 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 			}
 		}
 	}
-	confirmed := true
-	if sbExit != nil {
-		waitLimit := s.sandboxExitWait()
-		if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
-			if kerr := s.sb.Kill(); kerr != nil {
-				stopErr = errors.Join(stopErr, fmt.Errorf("kill paused sandbox: %w", kerr))
-				if s.log != nil {
-					s.log.Warn("paused sandbox kill escalation failed", "err", kerr)
-				}
-			}
-			if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); !ok {
-				confirmed = false
-				timeoutErr := fmt.Errorf("paused sandbox did not confirm exit within %s", 2*waitLimit)
-				stopErr = errors.Join(stopErr, timeoutErr)
-				if s.log != nil {
-					s.log.Error("paused sandbox exit unconfirmed; preserving runtime ownership", "err", stopErr)
-				}
-			}
-		}
-	} else if stopErr != nil {
-		if kerr := s.sb.Kill(); kerr != nil {
-			confirmed = false
-			stopErr = errors.Join(stopErr, fmt.Errorf("kill paused sandbox: %w", kerr))
-			if s.log != nil {
-				s.log.Error("paused sandbox exit unconfirmed; preserving runtime ownership", "err", stopErr)
-			}
-		}
-	}
+	confirmed, stopErr := s.waitPausedSandboxExit(sbExit, stopErr)
 	if !confirmed {
 		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr)
 		if sbExit != nil {
@@ -412,4 +385,39 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 	}
 	tailErr := s.finishStoppedTail(sr, stopStart, auditEvent, stopEventReason, true)
 	return errors.Join(stopErr, destroyErr, tailErr)
+}
+
+func (s *Supervisor) waitPausedSandboxExit(sbExit <-chan Exit, stopErr error) (bool, error) {
+	if sbExit == nil {
+		if stopErr == nil {
+			return true, nil
+		}
+		if kerr := s.sb.Kill(); kerr != nil {
+			stopErr = errors.Join(stopErr, fmt.Errorf("kill paused sandbox: %w", kerr))
+			if s.log != nil {
+				s.log.Error("paused sandbox exit unconfirmed; preserving runtime ownership", "err", stopErr)
+			}
+			return false, stopErr
+		}
+		return true, stopErr
+	}
+	waitLimit := s.sandboxExitWait()
+	if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
+		return true, stopErr
+	}
+	if kerr := s.sb.Kill(); kerr != nil {
+		stopErr = errors.Join(stopErr, fmt.Errorf("kill paused sandbox: %w", kerr))
+		if s.log != nil {
+			s.log.Warn("paused sandbox kill escalation failed", "err", kerr)
+		}
+	}
+	if _, ok := s.waitSandboxExitBounded(sbExit, waitLimit); ok {
+		return true, stopErr
+	}
+	timeoutErr := fmt.Errorf("paused sandbox did not confirm exit within %s", 2*waitLimit)
+	stopErr = errors.Join(stopErr, timeoutErr)
+	if s.log != nil {
+		s.log.Error("paused sandbox exit unconfirmed; preserving runtime ownership", "err", stopErr)
+	}
+	return false, stopErr
 }
