@@ -184,3 +184,23 @@ func TestHostAddLocalReportsMacSizingFallback(t *testing.T) {
 		t.Fatalf("provider.Request = %+v, want defaults", cp.got)
 	}
 }
+
+func TestHostAddLocalRejectsNonPositiveCPUs(t *testing.T) {
+	origCheck, origSizing, origPin := checkLocalMac, localMacSizing, ensurePinnedLima
+	t.Cleanup(func() {
+		checkLocalMac, localMacSizing, ensurePinnedLima = origCheck, origSizing, origPin
+	})
+	checkLocalMac = func(context.Context) error { return nil }
+	localMacSizing = func(context.Context) (int, int, error) { return 4, 8, nil }
+	ensurePinnedLima = func(context.Context, io.Writer) (string, error) {
+		t.Fatal("ensurePinnedLima should not be called for invalid --cpus")
+		return "", nil
+	}
+
+	for _, bad := range []string{"0", "-2"} {
+		got, code := lineErr(t, "host", "add", "--local", "--cpus", bad)
+		if code != 2 || !strings.Contains(got, "is not a positive whole number") {
+			t.Fatalf("host add --local --cpus %s: code=%d out=%q, want exit 2 bad_value", bad, code, got)
+		}
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/tui"
 )
 
 func demoCmd() *cobra.Command {
@@ -19,7 +18,7 @@ func demoCmd() *cobra.Command {
 			if err := checkLauncher(cmd, "the demo", brand.Name+" demo (run it at a terminal with input on)"); err != nil {
 				return err
 			}
-			return tui.RunDemo(cmd.Context(), empty)
+			return runTUIDemo(cmd.Context(), empty, launcherOptions(cmd))
 		},
 	}
 	cmd.Flags().BoolVar(&empty, "empty", false, "start with no hosts, as on the first run")

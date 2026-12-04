@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"sync"
 	"time"
@@ -94,10 +93,11 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 // keeps the columns after it in line. What a host sent is cleaned first
 // (api.CleanText). The JSON keeps the host's own values.
 func printSessions(all []hostSessions) {
-	printSessionsWithDrift(SystemIOStreams().Out, all, nil, nil)
+	ios := SystemIOStreams()
+	printSessionsWithDrift(ios.Out, ios.ColorOutEnabled(), all, nil, nil)
 }
 
-func printSessionsWithDrift(out io.Writer, all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) {
+func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) {
 	results := make([]hostSessions, len(all))
 	for i, r := range all {
 		results[i] = hostSessions{Host: r.Host, Sessions: client.CleanSessions(r.Sessions), Error: client.CleanLine(r.Error)}
@@ -139,8 +139,7 @@ func printSessionsWithDrift(out io.Writer, all []hostSessions, settings *client.
 			if indented[i] {
 				name = "  " + name
 			}
-			outFile, _ := out.(*os.File)
-			extra := lsSessionExtraColored(s, outFile != nil && colourOn(outFile))
+			extra := lsSessionExtraColored(s, colour)
 			if wallW > 0 {
 				wl := lsWallLabel(s.Wall, isDrifted(r.Host, s))
 				if wl == "" {
@@ -221,7 +220,8 @@ func lsCmd() *cobra.Command {
 			for _, h := range hosts {
 				hostMap[h.Name] = h
 			}
-			printSessionsWithDrift(ioOf(cmd).Out, results, settingsPtr, hostMap)
+			ios := ioOf(cmd)
+			printSessionsWithDrift(ios.Out, ios.ColorOutEnabled() && !boolFlag(cmd, "no-color"), results, settingsPtr, hostMap)
 			return nil
 		},
 	}

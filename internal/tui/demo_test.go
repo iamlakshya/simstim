@@ -3,12 +3,15 @@ package tui
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
+	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/keys"
@@ -176,4 +179,70 @@ func TestDemoAgentUsesKeysFilterForDetach(t *testing.T) {
 	in2.keys <- []byte("\x1b[27;5;92~")
 	a2 := &demoAgent{out: devNull}
 	a2.run(context.Background(), in2)
+}
+
+func TestRunDemoWithUsesOptionsStreamsAndNoColor(t *testing.T) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inR.Close()
+	defer inW.Close()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outR.Close()
+	defer outW.Close()
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errR.Close()
+	defer errW.Close()
+
+	// 1. Options.In/Out/ErrOut flow into launcherDeps without touching os.Std*.
+	deps := (*launcherDeps)(nil).resolveWith(inR, outW, errW)
+	if deps.in != inR || deps.out != outW || deps.errOut != errW {
+		t.Fatalf("resolveWith = (%v, %v, %v), want injected files", deps.in, deps.out, deps.errOut)
+	}
+
+	// 2. RunDemoWith checks the injected streams and passes NoColor into the model.
+	var checked []*os.File
+	var gotOut io.Writer
+	var gotNoColor bool
+	err = RunDemoWith(context.Background(), true, Options{
+		NoColor: true,
+		In:      inR,
+		Out:     outW,
+		ErrOut:  errW,
+		deps: &launcherDeps{
+			isTerminal: func(f *os.File) bool {
+				checked = append(checked, f)
+				return true
+			},
+			getState: func(int) (*term.State, error) {
+				return &term.State{}, nil
+			},
+			runProgram: func(_ context.Context, m tea.Model, _ io.Reader, out io.Writer) error {
+				gotOut = out
+				if nc, ok := m.(noColorModel); ok {
+					gotNoColor = nc.noColorEnabled()
+				}
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunDemoWith: %v", err)
+	}
+	if len(checked) != 3 || checked[0] != inR || checked[1] != outW || checked[2] != errW {
+		t.Fatalf("isTerminal checked %v, want [inR, outW, errW]", checked)
+	}
+	if gotOut != outW {
+		t.Fatalf("runProgram out = %v, want injected outW", gotOut)
+	}
+	if !gotNoColor {
+		t.Fatal("RunDemoWith did not propagate Options.NoColor into the demo model")
+	}
 }

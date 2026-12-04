@@ -35,18 +35,34 @@ type launcherDeps struct {
 }
 
 func (d *launcherDeps) resolve() launcherDeps {
+	return d.resolveWith(nil, nil, nil)
+}
+
+func (d *launcherDeps) resolveWith(in, outFile, errOut *os.File) launcherDeps {
 	var out launcherDeps
 	if d != nil {
 		out = *d
 	}
 	if out.in == nil {
-		out.in = os.Stdin
+		if in != nil {
+			out.in = in
+		} else {
+			out.in = os.Stdin
+		}
 	}
 	if out.out == nil {
-		out.out = os.Stdout
+		if outFile != nil {
+			out.out = outFile
+		} else {
+			out.out = os.Stdout
+		}
 	}
 	if out.errOut == nil {
-		out.errOut = os.Stderr
+		if errOut != nil {
+			out.errOut = errOut
+		} else {
+			out.errOut = os.Stderr
+		}
 	}
 	if out.isTerminal == nil {
 		out.isTerminal = func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }

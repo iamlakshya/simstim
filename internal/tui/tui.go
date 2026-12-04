@@ -57,7 +57,7 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 			Kind: client.KindNeedsAnswer,
 		}
 	}
-	deps := o.deps.resolve()
+	deps := o.deps.resolveWith(o.In, o.Out, o.ErrOut)
 	in, out, errOut := deps.in, deps.out, deps.errOut
 	if !deps.isTerminal(in) || !deps.isTerminal(out) || !deps.isTerminal(errOut) {
 		return &client.UserError{Msg: what + " needs a terminal", Hint: hint, Code: "launcher_no_terminal", Kind: client.KindFailed}

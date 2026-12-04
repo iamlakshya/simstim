@@ -224,11 +224,14 @@ func TestOfferPullOnDetachModesAndPrompt(t *testing.T) {
 		t.Fatalf("Enter at y/N should not apply, got applyCalls=%d", applyCalls)
 	}
 
-	// Answer y -> applies into <brand>/<name> and prints git diff HEAD...<brand>/<name>.
+	// Answer y -> confirms flagged changes -> applies into <brand>/<name> and prints git diff HEAD...<brand>/<name>.
 	term, done = inTerminal(t, "run", "--wall", "plain", "--pull", "ask", "claude")
 	term.WaitFor("READY")
 	term.Type("\x1c")
 	term.WaitFor("[y/N]")
+	term.Type("y\r")
+	term.WaitFor("Flagged changes:")
+	term.WaitFor("with these flagged changes? [y/N]")
 	term.Type("y\r")
 	if err := wait(t, done); err != nil {
 		t.Fatalf("interactive accept pull: %v\n%s", err, term.Output())

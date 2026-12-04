@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -42,6 +43,8 @@ type Options struct {
 	// Local is the guided setup's view of this computer. The command tree
 	// passes one that knows its providers.
 	Local onboard.Local
+	// In, Out and ErrOut override the terminal streams; nil uses process defaults.
+	In, Out, ErrOut *os.File
 	// Engine is the shared core from the composition root (0066); nil uses a default.
 	Engine *engine.Engine
 	deps   *launcherDeps

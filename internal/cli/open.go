@@ -108,8 +108,14 @@ func resolveOpenSession(cmd *cobra.Command, a address) (client.Host, client.Sess
 	return host, sess, err
 }
 
+// sandboxRunning reports whether s still has a live sandbox process or VM
+// (including a microVM whose agent exited while the VM remained alive).
+func sandboxRunning(s client.Session) bool {
+	return s.Alive && s.State != api.StateStopped && s.State != api.StateLost
+}
+
 func checkSessionOpenable(hostName string, s client.Session) error {
-	if s.Alive && s.State != api.StateStopped && s.State != api.StateLost {
+	if sandboxRunning(s) {
 		return nil
 	}
 	hint := fmt.Sprintf("%s resume %s", brand.Name, client.CommandTarget(hostName, s.ID))

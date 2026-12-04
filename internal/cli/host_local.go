@@ -141,12 +141,16 @@ func buildLocalMacRequest(cmd *cobra.Command, args []string, opts localMacOpts, 
 	if len(args) == 1 {
 		name = args[0]
 	}
+	cpusFlag, hasCPUs, err := parseCPUsFlag(cmd, opts.cpus)
+	if err != nil {
+		return provider.Request{}, err
+	}
 	cpus, memGiB, sizeErr := localMacSizing(ctx)
-	if sizeErr != nil && (opts.cpus <= 0 || !cmd.Flags().Changed("memory")) {
+	if sizeErr != nil && (!hasCPUs || !cmd.Flags().Changed("memory")) {
 		fmt.Fprintf(w, "  ! could not read this Mac's hardware (%v); using default %d CPUs and %dG memory.\n", sizeErr, cpus, memGiB)
 	}
-	if opts.cpus > 0 {
-		cpus = opts.cpus
+	if hasCPUs {
+		cpus = cpusFlag
 	}
 	mem := int64(memGiB) << 30
 	if cmd.Flags().Changed("memory") {

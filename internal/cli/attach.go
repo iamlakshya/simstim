@@ -10,7 +10,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/tui"
 )
 
@@ -389,12 +388,9 @@ func flipCmd() *cobra.Command {
 			if err := checkLauncher(cmd, "the switcher", brand.Name+" flip <host>/<session>, or "+brand.Name+" ls"); err != nil {
 				return err
 			}
-			return tui.RunWith(cmd.Context(), tui.Options{
-				NoColor:  ioOf(cmd).NoColor || boolFlag(cmd, "no-color"),
-				Switcher: true,
-				Local:    onboard.System{Providers: providersOf(cmd)},
-				Engine:   appFrom(cmd).engine,
-			})
+			opts := launcherOptions(cmd)
+			opts.Switcher = true
+			return runTUILauncher(cmd.Context(), opts)
 		},
 	}
 	addRestart(cmd, &restart)

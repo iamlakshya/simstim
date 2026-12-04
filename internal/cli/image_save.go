@@ -158,7 +158,7 @@ func checkSessionReadyForImageSave(hostName string, s client.Session) error {
 			Kind: client.KindFailed,
 		}
 	}
-	if !s.Alive || client.Ended(s) {
+	if !sandboxRunning(s) {
 		return &client.UserError{
 			Code: "sandbox_stopped",
 			Msg:  client.CleanLine(sessName) + " is stopped; start it before saving an image",

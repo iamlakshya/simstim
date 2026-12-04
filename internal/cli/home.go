@@ -9,16 +9,30 @@ import (
 	"github.com/iamlakshya/simstim/internal/tui"
 )
 
+// Test seams for launcher invocation.
+var (
+	runTUILauncher = tui.RunWith
+	runTUIDemo     = tui.RunDemoWith
+)
+
+func launcherOptions(cmd *cobra.Command) tui.Options {
+	ios := ioOf(cmd)
+	return tui.Options{
+		NoColor: ios.NoColor || boolFlag(cmd, "no-color"),
+		In:      ios.InFile(),
+		Out:     ios.OutFile(),
+		ErrOut:  ios.ErrFile(),
+		Local:   onboard.System{Providers: providersOf(cmd)},
+		Engine:  appFrom(cmd).engine,
+	}
+}
+
 // runHome opens the launcher.
 func runHome(cmd *cobra.Command) error {
 	if err := checkLauncher(cmd, "the launcher", brand.Name+" ls (lists the sessions without input)"); err != nil {
 		return err
 	}
-	return tui.RunWith(cmd.Context(), tui.Options{
-		NoColor: ioOf(cmd).NoColor || boolFlag(cmd, "no-color"),
-		Local:   onboard.System{Providers: providersOf(cmd)},
-		Engine:  appFrom(cmd).engine,
-	})
+	return runTUILauncher(cmd.Context(), launcherOptions(cmd))
 }
 
 // checkLauncher enforces the input and terminal rules of cli-spec 6.1 before

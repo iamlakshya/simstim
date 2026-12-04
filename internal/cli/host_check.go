@@ -14,8 +14,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
-// hostRouteFunc resolves a host's SSH route from `ssh -G`. Tests may replace it.
-var hostRouteFunc = client.HostRoute
+// Test hooks for host doctor.
+var (
+	hostRouteFunc    = client.HostRoute
+	runHostFixesJSON = hostFixesJSON
+)
 
 func hostDoctorCmd() *cobra.Command {
 	var asJSON, fix, yes bool
@@ -66,7 +69,7 @@ func hostDoctorCmd() *cobra.Command {
 			}
 			defer conn.Close()
 			if asJSON && fix {
-				return hostFixesJSON(ctx, conn, h, d)
+				return runHostFixesJSON(cmd.Context(), conn, h, d)
 			}
 			if asJSON {
 				return printJSONCmd(cmd, mapHostDoctor(d, nil, false))

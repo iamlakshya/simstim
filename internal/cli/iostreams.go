@@ -161,6 +161,15 @@ func (s *IOStreams) ColorEnabled() bool {
 	return os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && s.IsErrTTY()
 }
 
+// ColorOutEnabled reports whether stdout should use ANSI colour (NoColor is
+// false, NO_COLOR is unset, TERM is not "dumb", and stdout is a terminal).
+func (s *IOStreams) ColorOutEnabled() bool {
+	if s != nil && s.NoColor {
+		return false
+	}
+	return os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && s.IsOutTTY()
+}
+
 // ClientStreams converts s into the client.Streams used for local subprocesses.
 func (s *IOStreams) ClientStreams() client.Streams {
 	st := s.normalized()

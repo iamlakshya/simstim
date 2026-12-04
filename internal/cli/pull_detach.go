@@ -13,7 +13,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/review"
 )
 
 // Test hooks for offerPullOnDetach.
@@ -91,13 +90,6 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 	if cmd != nil {
 		p = prompts(cmd)
 	}
-	pullOpt.ConfirmFlagged = func(res review.Result) (bool, error) {
-		if !p.on {
-			return false, nil
-		}
-		fmt.Fprintf(errOut, "Flagged changes: %s\n", client.CleanLine(res.Summary()))
-		return p.yesNo(ctx, "Update "+client.CleanLine(branch)+" with these flagged changes?", false)
-	}
 
 	// Refuse hard-blocked findings (such as .gitmodules with CR) immediately
 	// without offering to pull them.
@@ -122,6 +114,19 @@ func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAtta
 		}
 		if !ok {
 			return nil
+		}
+	}
+
+	// Prompt for flagged changes using the outer context before starting the
+	// 30-second git-apply deadline so human review time cannot expire applyCtx.
+	if staged.Review.Flagged() && !pullOpt.AllowFlagged && p.on {
+		fmt.Fprintf(errOut, "Flagged changes: %s\n", client.CleanLine(staged.Review.Summary()))
+		ok, perr := p.yesNo(ctx, "Update "+client.CleanLine(branch)+" with these flagged changes?", false)
+		if perr != nil {
+			return perr
+		}
+		if ok {
+			pullOpt.AllowFlagged = true
 		}
 	}
 

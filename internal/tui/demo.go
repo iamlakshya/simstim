@@ -19,7 +19,12 @@ import (
 // RunDemo opens the launcher on sample data. With empty, it shows the
 // first-run screen instead.
 func RunDemo(ctx context.Context, empty bool) error {
-	return runDemoWith(ctx, empty, Options{})
+	return RunDemoWith(ctx, empty, Options{})
+}
+
+// RunDemoWith opens the launcher on sample data with the supplied options.
+func RunDemoWith(ctx context.Context, empty bool, o Options) error {
+	return runDemoWith(ctx, empty, o)
 }
 
 func runDemoWith(ctx context.Context, empty bool, o Options) error {

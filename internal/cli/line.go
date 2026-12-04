@@ -88,11 +88,83 @@ func words(fs *pflag.FlagSet, line []string) []word {
 	return out
 }
 
+// commandWords parses line according to cmd's flag rules. For commands with
+// DisableFlagParsing (such as `run`), only flags before the subcommand path and
+// the CLI-owned prefix scanned by scanAgentPrefix are treated as CLI flags;
+// every word after the prefix passes through as a plain word so agent flags
+// like `--host` are never mistaken for CLI flags.
+func commandWords(cmd *cobra.Command, line []string) []word {
+	if !cmd.DisableFlagParsing {
+		return words(cmd.Flags(), line)
+	}
+	fs := cmd.Flags()
+	out, afterCmd, restOnly := scanPathWords(fs, line, pathLen(cmd))
+	if afterCmd >= len(line) {
+		return out
+	}
+	if !restOnly {
+		scan := scanAgentPrefix(fs, line[afterCmd:])
+		for _, w := range words(fs, line[afterCmd:afterCmd+len(scan.prefix)]) {
+			w.at += afterCmd
+			out = append(out, w)
+		}
+		afterCmd += len(scan.prefix)
+		if afterCmd < len(line) && line[afterCmd] == "--" {
+			afterCmd++
+		}
+	}
+	for i := afterCmd; i < len(line); i++ {
+		out = append(out, word{at: i})
+	}
+	return out
+}
+
+func scanPathWords(fs *pflag.FlagSet, line []string, pathLeft int) (out []word, afterCmd int, restOnly bool) {
+	for i := 0; i < len(line); i++ {
+		w := line[i]
+		switch {
+		case w == "-" || !strings.HasPrefix(w, "-"):
+			out = append(out, word{at: i})
+			pathLeft--
+			if pathLeft == 0 {
+				return out, i + 1, false
+			}
+		case w == "--":
+			return out, i + 1, true
+		case strings.HasPrefix(w, "--"):
+			name, _, inline := strings.Cut(w[2:], "=")
+			out = append(out, word{at: i, isFlag: true})
+			if f := fs.Lookup(name); inline {
+				out = append(out, word{at: i, flag: name, value: 3 + len(name)})
+			} else if f != nil && f.NoOptDefVal == "" && i+1 < len(line) {
+				i++
+				out = append(out, word{at: i, flag: name})
+			}
+		default:
+			out = append(out, word{at: i, isFlag: true})
+			for j := 1; j < len(w); j++ {
+				f := fs.ShorthandLookup(w[j : j+1])
+				if f == nil || f.NoOptDefVal != "" {
+					continue
+				}
+				if j+1 < len(w) {
+					out = append(out, word{at: i, flag: f.Name, value: j + 1})
+				} else if i+1 < len(line) {
+					i++
+					out = append(out, word{at: i, flag: f.Name})
+				}
+				break
+			}
+		}
+	}
+	return out, len(line), false
+}
+
 // plain returns the indexes in line of the words that are neither flags
 // nor their values, as the flags of c read them.
 func plain(c *cobra.Command, line []string) []int {
 	var out []int
-	for _, w := range words(c.Flags(), line) {
+	for _, w := range commandWords(c, line) {
 		if !w.isFlag && w.flag == "" {
 			out = append(out, w.at)
 		}
@@ -119,7 +191,8 @@ func replaceAt(line []string, i int, with string) []string {
 func withName(cmd *cobra.Command, line []string, e *client.UnknownNameError, with string) ([]string, bool) {
 	at, head := -1, 0
 	skip, arg := pathLen(cmd), 0
-	for _, w := range words(cmd.Flags(), line) {
+	parsed := commandWords(cmd, line)
+	for _, w := range parsed {
 		switch {
 		case w.isFlag:
 		case e.Flag != "":
@@ -148,7 +221,7 @@ func withName(cmd *cobra.Command, line []string, e *client.UnknownNameError, wit
 	// update that flag's value too so the suggested Try: line runs cleanly
 	// (cli-spec 11.3, rule 7).
 	if e.Flag == "" {
-		for _, w := range words(cmd.Flags(), line) {
+		for _, w := range parsed {
 			if w.flag == "confirm" && line[w.at][w.value:] == e.Name {
 				out[w.at] = line[w.at][:w.value] + with
 			}
