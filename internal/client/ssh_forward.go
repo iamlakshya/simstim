@@ -47,7 +47,9 @@ func (s *SSH) Forward(ctx context.Context, pairs []ForwardPair) (*exec.Cmd, erro
 		return nil, err
 	}
 	args = append(args, "--", s.Host.SSH)
-	return exec.CommandContext(ctx, "ssh", args...), nil
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd.WaitDelay = sshWaitDelay
+	return cmd, nil
 }
 
 func forwardSpec(p ForwardPair) (string, error) {

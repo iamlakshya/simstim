@@ -487,5 +487,7 @@ func (s *SSH) Shell(ctx context.Context) (*exec.Cmd, error) {
 		return nil, err
 	}
 	args = append(args, "-t", "--", s.Host.SSH)
-	return exec.CommandContext(ctx, "ssh", args...), nil
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd.WaitDelay = sshWaitDelay
+	return cmd, nil
 }

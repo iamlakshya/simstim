@@ -10,6 +10,10 @@ import (
 	"golang.org/x/term"
 )
 
+func isTerminal(f *os.File) bool {
+	return f != nil && term.IsTerminal(int(f.Fd()))
+}
+
 // termSize returns the terminal's size in cells. Windows reports no pixel size.
 func termSize(f *os.File) (cols, rows, xpx, ypx int) {
 	c, r, err := term.GetSize(int(f.Fd()))

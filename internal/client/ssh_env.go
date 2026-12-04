@@ -133,15 +133,22 @@ func sshOutputTooLargeError(hostName string, limit int64) error {
 	}
 }
 
-// inspectSSHConfig runs `ssh -G` (which connects to nothing) with opts and
-// parses all resolved SSH config values. Caller cancellation is returned
-// directly; other failures carry a UserError with an actionable ssh -G hint.
-func (s *SSH) inspectSSHConfig(ctx context.Context, opts []string, subject string) (map[string][]string, error) {
+// runSSHConfigG executes `ssh <opts> -G -- <target>` with a 10-second timeout,
+// sshWaitDelay and maxSSHInspectOutput stdout cap so callers share one bounded
+// inspection path.
+func (s *SSH) runSSHConfigG(ctx context.Context, opts []string) (out []byte, stderr string, overflow bool, err error) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "ssh", slices.Concat(opts, []string{"-G", "--", s.Host.SSH})...)
 	cmd.WaitDelay = sshWaitDelay
-	out, stderr, overflow, err := runBoundedCmdOutput(cctx, cancel, cmd, maxSSHInspectOutput)
+	return runBoundedCmdOutput(cctx, cancel, cmd, maxSSHInspectOutput)
+}
+
+// inspectSSHConfig runs `ssh -G` (which connects to nothing) with opts and
+// parses all resolved SSH config values. Caller cancellation is returned
+// directly; other failures carry a UserError with an actionable ssh -G hint.
+func (s *SSH) inspectSSHConfig(ctx context.Context, opts []string, subject string) (map[string][]string, error) {
+	out, stderr, overflow, err := s.runSSHConfigG(ctx, opts)
 	diagCmd := sshGCommand(s.Host.SSH)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

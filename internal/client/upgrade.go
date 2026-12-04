@@ -395,13 +395,22 @@ func installWriteError(targetPath, dir string, err error) error {
 	}
 }
 
+const maxProbeBinaryOutput = 64 << 10
+
 // ProbeBinaryVersion runs `<binPath> version --json` to read the version and
 // embedded helper version of an upgraded binary on disk.
 func ProbeBinaryVersion(ctx context.Context, binPath string) (BinaryVersionInfo, error) {
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, binPath, "version", "--json")
-	out, err := cmd.Output()
+	cmd.WaitDelay = sshWaitDelay
+	out, _, overflow, err := runBoundedCmdOutput(tctx, cancel, cmd, maxProbeBinaryOutput)
+	if ctx.Err() != nil {
+		return BinaryVersionInfo{}, ctx.Err()
+	}
+	if overflow {
+		return BinaryVersionInfo{}, fmt.Errorf("run %s version --json: output exceeded %s", binPath, formatCopySize(maxProbeBinaryOutput))
+	}
 	if err != nil {
 		return BinaryVersionInfo{}, fmt.Errorf("run %s version --json: %w", binPath, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -91,12 +92,15 @@ func runBoundedShellCommand(ctx context.Context, command string, allowTerminal b
 	var stdout bytes.Buffer
 	cmd.Stdout = &limitWriter{w: &stdout, n: limit}
 	cmd.Stderr = io.Discard
+	isolateTree := true
 	if allowTerminal {
 		st := StreamsFrom(ctx)
 		cmd.Stdin, cmd.Stderr = st.In, st.Err
+		if f, ok := st.In.(*os.File); ok && isTerminal(f) {
+			isolateTree = false
+		}
 	}
-	cmd.WaitDelay = time.Second
-	if runErr := cmd.Run(); runErr != nil {
+	if runErr := runOwnedCmd(cmd, time.Second, isolateTree); runErr != nil {
 		if ctx.Err() != nil {
 			return nil, false, false, ctx.Err()
 		}

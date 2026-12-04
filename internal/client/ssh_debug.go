@@ -28,17 +28,19 @@ func (s *SSH) ConfigValues(ctx context.Context) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	// The forwarding and pin options of every command line, as the bridge has them.
 	pin, err := st.pinArgs(s.Host, false)
 	if err != nil {
 		return nil, err
 	}
-	args := slices.Concat([]string{"-F", cfg}, NoForwarding(), pin, NoPortForwards(), []string{"-G", "--", s.Host.SSH})
-	cmd := exec.CommandContext(ctx, "ssh", args...)
-	cmd.WaitDelay = sshWaitDelay
-	out, err := cmd.Output()
+	opts := slices.Concat([]string{"-F", cfg}, NoForwarding(), pin, NoPortForwards())
+	out, _, overflow, err := s.runSSHConfigG(ctx, opts)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if overflow {
+		return nil, fmt.Errorf("ssh -G %s: output exceeded %s", s.Host.Name, formatCopySize(maxSSHInspectOutput))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ssh -G %s: %w", s.Host.Name, err)
 	}
