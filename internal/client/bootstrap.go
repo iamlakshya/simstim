@@ -17,21 +17,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-// HelperVersion names the folder the helper is installed into on hosts for s.
-// It changes with every build of the helpers, so running sessions keep their
-// own binary while new sessions use the new one.
-func (s *Store) HelperVersion() string {
-	h := s.HostBinaries().Version()
-	if h == "" {
-		return version.Version
-	}
-	v := strings.NewReplacer("/", "-", "+", "-").Replace(version.Version)
-	return v + "-" + h[:8]
-}
-
-// HelperVersion delegates to the default Store.
-func HelperVersion() string { return DefaultStore().HelperVersion() }
-
 // Platform is a host's operating system and architecture.
 type Platform struct {
 	OS, Arch string
@@ -196,7 +181,7 @@ func streamBridgeStartError(ctx context.Context, h Host, proc Proc, hint string,
 	cerr := classifyBridgeStartError(ctx, h, proc, hint, err)
 	var outdated helperOutdatedError
 	if errors.As(cerr, &outdated) {
-		return helperOutdatedUserError(storeFromContext(ctx).HelperVersion(), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+		return helperOutdatedUserError(storeFromContext(ctx).HelperVersionContext(ctx), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
 	}
 	if errors.Is(cerr, ErrNotInstalled) {
 		return &UserError{
@@ -357,7 +342,7 @@ func Probe(ctx context.Context, s Transport) (Platform, error) {
 		return Platform{}, err
 	}
 	st := storeFromContext(ctx)
-	cmd := probeCommand(st.HelperVersion(), helperDigestsFor(st))
+	cmd := probeCommand(st.HelperVersionContext(ctx), helperDigestsFor(st))
 	out, err := s.Run(ctx, cmd, nil)
 	if err != nil {
 		return Platform{}, err
@@ -446,7 +431,7 @@ func installHelper(ctx context.Context, s Transport, p Platform, prune bool) err
 	if vt, ok := hb.VT(p.OS, p.Arch); ok {
 		files[0].data = vt
 	}
-	ver := st.HelperVersion()
+	ver := st.HelperVersionContext(ctx)
 	for i, f := range files {
 		if f.data == nil {
 			continue

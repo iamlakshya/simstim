@@ -267,7 +267,7 @@ func startBridgeOpWithOptions(ctx context.Context, t Transport, h Host, op, requ
 		hb.LoadCached(ctx, version.Version, st.CacheDir())
 	}
 	idleExit, keepAlive := bridgeKeepAlivePolicy(t)
-	remote := bridgeCommand(st.HelperVersion(), idleExit, helperDigestsFor(st))
+	remote := bridgeCommand(st.HelperVersionContext(ctx), idleExit, helperDigestsFor(st))
 	proc, cancelLife, err := startTransportProc(ctx, t, remote)
 	if err != nil {
 		return bridgeOpStream{}, err

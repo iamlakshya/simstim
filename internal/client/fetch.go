@@ -58,3 +58,39 @@ func (s *Store) ReleaseURL() string {
 
 // ReleaseURL delegates to the default Store.
 func ReleaseURL() string { return DefaultStore().ReleaseURL() }
+
+// HelperVersionContext names the folder the helper is installed into on hosts
+// for s, loading verified cached helpers from s.CacheDir() when this build
+// does not embed them.
+func (s *Store) HelperVersionContext(ctx context.Context) string {
+	st := s.orDefault()
+	hb := st.HostBinaries()
+	if !hb.Embedded() {
+		hb.LoadCached(ctx, version.Version, st.CacheDir())
+	}
+	return formatHelperVersion(hb.Version())
+}
+
+// HelperVersion names the folder the helper is installed into on hosts for s.
+// It changes with every build of the helpers, so running sessions keep their
+// own binary while new sessions use the new one, and loads verified cached
+// helpers from s.CacheDir() when this build does not embed them.
+func (s *Store) HelperVersion() string {
+	st := s.orDefault()
+	hb := st.HostBinaries()
+	if !hb.Embedded() {
+		hb.LoadCachedFromDir(version.Version, st.CacheDir())
+	}
+	return formatHelperVersion(hb.Version())
+}
+
+func formatHelperVersion(h string) string {
+	if h == "" {
+		return version.Version
+	}
+	v := strings.NewReplacer("/", "-", "+", "-").Replace(version.Version)
+	return v + "-" + h[:8]
+}
+
+// HelperVersion delegates to the default Store.
+func HelperVersion() string { return DefaultStore().HelperVersion() }

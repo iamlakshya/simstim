@@ -78,7 +78,7 @@ func runHostUpgrade(ctx context.Context, cmd *cobra.Command, name string, opts h
 	if err != nil {
 		return err
 	}
-	ver := client.StoreFromContext(ctx).HelperVersion()
+	ver := client.StoreFromContext(ctx).HelperVersionContext(ctx)
 	manifest := runtimeManifestFunc()
 	hasRuntime := (p.OS == "" || p.OS == "linux") && len(manifest.ItemsForArch(p.Arch)) > 0
 

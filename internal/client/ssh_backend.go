@@ -74,9 +74,10 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " sftp " + ShellQuote(sessionID)
+	ver := storeFromContext(ctx).HelperVersionContext(ctx)
+	remote := RemoteHelper(ver) + " sftp " + ShellQuote(sessionID)
 	if stage {
-		remote = RemoteHelper(storeFromContext(ctx).HelperVersion()) + " sftp --stage " + ShellQuote(sessionID)
+		remote = RemoteHelper(ver) + " sftp --stage " + ShellQuote(sessionID)
 	}
 	var (
 		proc       Proc
@@ -265,7 +266,7 @@ func (b *SessionSSHBackend) OpenSFTP(ctx context.Context) (io.ReadWriteCloser, e
 		}
 		return rwc, nil
 	}
-	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " sftp " + ShellQuote(b.SessionID)
+	remote := RemoteHelper(storeFromContext(ctx).HelperVersionContext(ctx)) + " sftp " + ShellQuote(b.SessionID)
 	proc, cancelLife, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
@@ -304,7 +305,7 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 		}
 		return rwc, nil
 	}
-	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " dial-port " + ShellQuote(b.SessionID) + " " + ShellQuote(host) + " " + strconv.FormatUint(uint64(port), 10)
+	remote := RemoteHelper(storeFromContext(ctx).HelperVersionContext(ctx)) + " dial-port " + ShellQuote(b.SessionID) + " " + ShellQuote(host) + " " + strconv.FormatUint(uint64(port), 10)
 	proc, cancelLife, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
@@ -365,7 +366,7 @@ func (b *SessionSSHBackend) StartExec(ctx context.Context, args api.SSHExecArgs)
 		}
 		return es, nil
 	}
-	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " ssh-exec " + ShellQuote(b.SessionID)
+	remote := RemoteHelper(storeFromContext(ctx).HelperVersionContext(ctx)) + " ssh-exec " + ShellQuote(b.SessionID)
 	proc, cancelLife, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err

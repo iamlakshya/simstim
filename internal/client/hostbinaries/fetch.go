@@ -57,6 +57,18 @@ func (s *Store) acquireFetch(ctx context.Context) (func(), error) {
 // cacheDir into s without touching the network. It reports whether any host
 // helpers are now available (embedded, already loaded, or loaded from cacheDir).
 func (s *Store) LoadCached(ctx context.Context, version, cacheDir string) bool {
+	return s.loadCached(version, cacheDir, func(dir, lockPath string) (map[string][]byte, bool) {
+		return tryLoadCacheLocked(ctx, dir, lockPath)
+	})
+}
+
+// LoadCachedFromDir behaves like LoadCached without requiring a context, for
+// non-context metadata accessors that read cached helper versions on demand.
+func (s *Store) LoadCachedFromDir(version, cacheDir string) bool {
+	return s.loadCached(version, cacheDir, tryLoadCacheNoCtx)
+}
+
+func (s *Store) loadCached(version, cacheDir string, loadFn func(dir, lockPath string) (map[string][]byte, bool)) bool {
 	if s.Embedded() || s.hasFetchedHostHelper() {
 		return true
 	}
@@ -64,7 +76,7 @@ func (s *Store) LoadCached(ctx context.Context, version, cacheDir string) bool {
 		return false
 	}
 	_, dir, lockPath := cachePaths(cacheDir, version)
-	files, ok := tryLoadCacheLocked(ctx, dir, lockPath)
+	files, ok := loadFn(dir, lockPath)
 	if !ok {
 		return false
 	}
@@ -190,11 +202,17 @@ func httpGet(ctx context.Context, url string, limit int64) ([]byte, error) {
 }
 
 func readBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
+	return readBoundedCancel(ctx.Err, r, limit)
+}
+
+func readBoundedCancel(checkErr func() error, r io.Reader, limit int64) ([]byte, error) {
 	var out bytes.Buffer
 	buf := make([]byte, 32<<10)
 	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if checkErr != nil {
+			if err := checkErr(); err != nil {
+				return nil, err
+			}
 		}
 		n, err := r.Read(buf)
 		if n > 0 {

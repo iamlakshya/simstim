@@ -67,6 +67,36 @@ func TestStoreHostBinariesIsolation(t *testing.T) {
 	if v1 == v2 || v1 == vEmpty || v2 == vEmpty {
 		t.Fatalf("HelperVersion did not isolate stores: s1=%q s2=%q empty=%q", v1, v2, vEmpty)
 	}
+	// Fresh stores (including DefaultStore via client.HelperVersion) must load
+	// verified cached helpers on demand without prior EnsureHelpers.
+	sFresh := NewStore(Roots{CacheDir: cache1, HostBinaries: hostbinaries.NewStore(embed.FS{})})
+	if got := sFresh.HelperVersionContext(context.Background()); got != v1 {
+		t.Fatalf("fresh Store.HelperVersionContext = %q, want %q", got, v1)
+	}
+	origNewHB := newDefaultHostBinaries
+	newDefaultHostBinaries = func() *hostbinaries.Store { return hostbinaries.NewStore(embed.FS{}) }
+	t.Cleanup(func() { newDefaultHostBinaries = origNewHB })
+	t.Setenv(brand.Env("CACHE_DIR"), cache1)
+	if got := HelperVersion(); got != v1 {
+		t.Fatalf("default HelperVersion() without embedded helpers = %q, want cached %q", got, v1)
+	}
+	t.Setenv(brand.Env("CACHE_DIR"), cacheEmpty)
+	if got := HelperVersion(); got != version.Version {
+		t.Fatalf("default HelperVersion() with empty cache = %q, want %q", got, version.Version)
+	}
+	// HelperVersionContext honours a cancelled context instead of blocking on a held cache lock.
+	cacheLockPath := filepath.Join(cache1, "helpers", version.Version+".lock")
+	unlockCache, err := lockPathContext(context.Background(), cacheLockPath, copyInStoreLockWait, true)
+	if err != nil {
+		t.Fatalf("lock helper cache: %v", err)
+	}
+	defer unlockCache()
+	cctxLock, cancelLock := context.WithCancel(context.Background())
+	cancelLock()
+	sCancelled := NewStore(Roots{CacheDir: cache1, HostBinaries: hostbinaries.NewStore(embed.FS{})})
+	if got := sCancelled.HelperVersionContext(cctxLock); got != version.Version {
+		t.Fatalf("cancelled HelperVersionContext = %q, want bare %q", got, version.Version)
+	}
 	d1 := s1.HostBinaries().Digests()
 	d2 := s2.HostBinaries().Digests()
 	if len(d1) != 1 || len(d2) != 1 || d1[0].SHA256 == d2[0].SHA256 {

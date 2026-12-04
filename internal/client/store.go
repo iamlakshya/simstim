@@ -233,6 +233,8 @@ func (s *Store) orDefault() *Store {
 // Roots returns a copy of s's resolved roots.
 func (s *Store) Roots() Roots { return s.orDefault().roots }
 
+var newDefaultHostBinaries = hostbinaries.NewEmbeddedStore
+
 // HostBinaries returns the hostbinaries.Store owned by s. When Roots.HostBinaries
 // was not provided, s lazily creates an isolated Store seeded with this build's
 // embedded helpers so fetched binaries never leak across client Stores.
@@ -242,7 +244,7 @@ func (s *Store) HostBinaries() *hostbinaries.Store {
 		if st.roots.HostBinaries != nil {
 			st.helpers = st.roots.HostBinaries
 		} else {
-			st.helpers = hostbinaries.NewEmbeddedStore()
+			st.helpers = newDefaultHostBinaries()
 		}
 	})
 	return st.helpers

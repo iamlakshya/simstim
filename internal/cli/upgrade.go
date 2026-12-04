@@ -154,11 +154,12 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, targetVersion string, d
 }
 
 func runUpgradeDryRun(ctx context.Context, cmd *cobra.Command, plan client.UpgradePlan, asJSON bool) error {
+	st := appFromContext(ctx).engine.Store()
 	wantHelper := ""
 	if plan.Action == client.UpgradeActionUpToDate {
-		wantHelper = client.HelperVersion()
+		wantHelper = st.HelperVersionContext(ctx)
 	}
-	statuses, err := probeSavedHostsForUpgrade(ctx, appFromContext(ctx).engine.Store(), wantHelper, plan.TargetVersion)
+	statuses, err := probeSavedHostsForUpgrade(ctx, st, wantHelper, plan.TargetVersion)
 	if err != nil {
 		return err
 	}
@@ -190,7 +191,7 @@ func applyClientUpgrade(
 ) (action, wantHelper string, verified, replaced bool, err error) {
 	if plan.Action == client.UpgradeActionUpToDate {
 		say(cmd, "%s %s is already up to date.\n", brand.Name, plan.CurrentVersion)
-		return client.UpgradeActionUpToDate, client.HelperVersion(), false, false, nil
+		return client.UpgradeActionUpToDate, appFromContext(ctx).engine.Store().HelperVersionContext(ctx), false, false, nil
 	}
 	say(cmd, "Downloading %s %s (%s)...\n", brand.Name, plan.TargetTag, plan.ArchiveName)
 	bin, err := client.DownloadAndVerifyRelease(ctx, opts, plan)

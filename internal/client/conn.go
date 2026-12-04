@@ -103,7 +103,7 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	}
 	if !installAllowed(ctx) {
 		if isOutdated {
-			return nil, helperOutdatedUserError(st.HelperVersion(), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+			return nil, helperOutdatedUserError(st.HelperVersionContext(ctx), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
 		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name),
@@ -113,7 +113,7 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	}
 	if _, ferr := st.FindHost(h.Name); ferr != nil {
 		if isOutdated {
-			return nil, helperOutdatedUserError(st.HelperVersion(), h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
+			return nil, helperOutdatedUserError(st.HelperVersionContext(ctx), h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
 		}
 		return nil, &UserError{Msg: fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name), Hint: brand.Name + " host add " + h.Name, Code: "helper_missing"}
 	}
@@ -134,7 +134,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	defer func() { recordDialFlight(h.Name, time.Since(started), err) }()
 	idleExit, keepAlive := bridgeKeepAlivePolicy(rt.t)
 	st := storeFromContext(ctx)
-	remote := bridgeCommand(st.HelperVersion(), idleExit, helperDigestsFor(st))
+	remote := bridgeCommand(st.HelperVersionContext(ctx), idleExit, helperDigestsFor(st))
 	proc, cancelLife, err := startTransportProc(ctx, rt.t, remote)
 	if err != nil {
 		return nil, err

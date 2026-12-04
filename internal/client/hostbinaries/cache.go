@@ -29,15 +29,27 @@ func cachePaths(cacheDir, version string) (parent, dir, lockPath string) {
 }
 
 func tryLoadCacheLocked(ctx context.Context, dir, lockPath string) (map[string][]byte, bool) {
+	return tryLoadCacheWithLock(func() (func(), error) {
+		return filelock.LockContext(ctx, lockPath, cacheLockWait, false)
+	}, ctx.Err, dir)
+}
+
+func tryLoadCacheNoCtx(dir, lockPath string) (map[string][]byte, bool) {
+	return tryLoadCacheWithLock(func() (func(), error) {
+		return filelock.Lock(lockPath, cacheLockWait, false)
+	}, nil, dir)
+}
+
+func tryLoadCacheWithLock(lockFn func() (func(), error), checkErr func() error, dir string) (map[string][]byte, bool) {
 	if _, err := os.Stat(dir); err != nil {
 		return nil, false
 	}
-	unlock, err := filelock.LockContext(ctx, lockPath, cacheLockWait, false)
+	unlock, err := lockFn()
 	if err != nil {
 		return nil, false
 	}
 	defer unlock()
-	files, err := readDir(ctx, dir)
+	files, err := readDirCancel(checkErr, dir)
 	if err != nil || !hasHostHelper(files) {
 		return nil, false
 	}
@@ -104,13 +116,17 @@ func cacheHelpers(dir string, files map[string][]byte) error {
 }
 
 func readDir(ctx context.Context, dir string) (map[string][]byte, error) {
+	return readDirCancel(ctx.Err, dir)
+}
+
+func readDirCancel(checkErr func() error, dir string) (map[string][]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open helper cache %s: %w", dir, err)
 	}
 	defer root.Close()
 
-	manifestBytes, merr := readRootFileBounded(ctx, root, cacheCompleteFile, maxChecksumsBytes)
+	manifestBytes, merr := readRootFileBoundedCancel(checkErr, root, cacheCompleteFile, maxChecksumsBytes)
 	if merr != nil {
 		return nil, fmt.Errorf("read helper cache marker: %w", merr)
 	}
@@ -133,7 +149,7 @@ func readDir(ctx context.Context, dir string) (map[string][]byte, error) {
 		if _, dup := files[leaf]; dup {
 			return nil, fmt.Errorf("duplicate entry %q in helper cache marker", leaf)
 		}
-		b, err := readRootFileBounded(ctx, root, leaf, maxHelperBytes)
+		b, err := readRootFileBoundedCancel(checkErr, root, leaf, maxHelperBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -149,7 +165,7 @@ func readDir(ctx context.Context, dir string) (map[string][]byte, error) {
 	return files, nil
 }
 
-func readRootFileBounded(ctx context.Context, root *os.Root, leaf string, limit int64) ([]byte, error) {
+func readRootFileBoundedCancel(checkErr func() error, root *os.Root, leaf string, limit int64) ([]byte, error) {
 	f, err := openRootReadNoBlock(root, leaf)
 	if err != nil {
 		return nil, err
@@ -165,7 +181,7 @@ func readRootFileBounded(ctx context.Context, root *os.Root, leaf string, limit 
 	if info.Size() > limit {
 		return nil, fmt.Errorf("cached file %s exceeds size limit of %d bytes", leaf, limit)
 	}
-	b, err := readBounded(ctx, f, limit)
+	b, err := readBoundedCancel(checkErr, f, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read cached file %s: %w", leaf, err)
 	}

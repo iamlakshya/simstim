@@ -339,7 +339,7 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 }
 
 func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, args api.PullBundleArgs) (api.PullBundleHeader, string, error) {
-	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " pull-bundle " + ShellQuote(s.ID)
+	remote := RemoteHelper(storeFromContext(ctx).HelperVersionContext(ctx)) + " pull-bundle " + ShellQuote(s.ID)
 	proc, err := t.Start(ctx, remote)
 	if err != nil {
 		return api.PullBundleHeader{}, "", err

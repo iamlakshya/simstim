@@ -86,10 +86,14 @@ type doctorMarkdownData struct {
 
 func runDoctorMarkdown(cmd *cobra.Command, hostName string) error {
 	st := storeOf(cmd)
+	ctx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		ctx = cmd.Context()
+	}
 	data := doctorMarkdownData{
 		Version:    version.Version,
 		Protocol:   version.Protocol,
-		Helper:     client.HelperVersion(),
+		Helper:     st.HelperVersionContext(ctx),
 		ClientOS:   runtime.GOOS,
 		ClientArch: runtime.GOARCH,
 		Checks:     st.LocalChecks(),

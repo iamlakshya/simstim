@@ -329,7 +329,7 @@ func (e *Engine) pinHostKey(ctx context.Context, h client.Host, opts client.PinO
 }
 
 func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, h client.Host, p client.Platform, installYes bool, obs Observer, baseline *client.HostBaseline, hasBaseline *bool) error {
-	helperVer := e.store.HelperVersion()
+	helperVer := e.store.HelperVersionContext(ctx)
 	if p.DigestMismatch {
 		obs.Step(Step{
 			ID:      "host.helper.mismatch",
@@ -435,7 +435,7 @@ func (e *Engine) ensureHostHelperForAdd(ctx context.Context, transport client.Tr
 		}
 		return baseline, hasBaseline, "installed", nil
 	}
-	helperVer := e.store.HelperVersion()
+	helperVer := e.store.HelperVersionContext(ctx)
 	obs.Step(Step{
 		ID:      "host.helper.already",
 		State:   StepDone,

@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -122,7 +123,11 @@ func versionCmd() *cobra.Command {
 		Example: "  " + brand.Name + " version\n  " + brand.Name + " version --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			helperVer := storeOf(cmd).HelperVersion()
+			ctx := context.Background()
+			if cmd != nil && cmd.Context() != nil {
+				ctx = cmd.Context()
+			}
+			helperVer := storeOf(cmd).HelperVersionContext(ctx)
 			if asJSON {
 				return printJSONCmd(cmd, schema.VersionResult{
 					V:        schema.Version,

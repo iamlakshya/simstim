@@ -2,6 +2,9 @@ package onboard
 
 import (
 	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +18,9 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/version"
 )
 
 // fakeProvider makes machines in memory. With block, Create waits for its
@@ -129,6 +134,37 @@ func TestSetIdle(t *testing.T) {
 	tr := p.m.T.(*clienttest.Transport)
 	if r := tr.Remotes(); len(r) == 0 || !strings.HasSuffix(r[len(r)-1], " idle setup 2h") {
 		t.Fatalf("remotes = %q", r)
+	}
+	// SetIdle uses the contextual Store's cached helper version rather than
+	// creating an unprimed DefaultStore (which misses fetched helpers).
+	cacheDir := t.TempDir()
+	helperDir := filepath.Join(cacheDir, "helpers", version.Version)
+	if err := os.MkdirAll(helperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("cached-onboard-idle-helper")
+	if err := os.WriteFile(filepath.Join(helperDir, "host-linux-amd64"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	manifest := hex.EncodeToString(sum[:]) + "  host-linux-amd64\n"
+	if err := os.WriteFile(filepath.Join(helperDir, ".complete"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{
+		CacheDir:     cacheDir,
+		HostBinaries: hostbinaries.NewStore(embed.FS{}),
+	})
+	if out, err := SetIdle(client.WithStore(context.Background(), st), h); err != nil || out != "powers off when idle" {
+		t.Fatalf("SetIdle(WithStore) = %q, %v", out, err)
+	}
+	wantVer := st.HelperVersion()
+	if wantVer == version.Version {
+		t.Fatalf("contextual Store.HelperVersion() = %q, want digest-suffixed cached version", wantVer)
+	}
+	wantRemote := client.RemoteHelper(wantVer) + " idle setup 2h"
+	if r := tr.Remotes(); len(r) == 0 || r[len(r)-1] != wantRemote {
+		t.Fatalf("SetIdle(WithStore) remote = %q, want %q", r, wantRemote)
 	}
 	vm := fakeProvider{name: Lima, caps: provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: "30m"}}
 	ctr := fakeProvider{name: Docker, caps: provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}}

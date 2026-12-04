@@ -16,6 +16,7 @@ type hostAddOutcome struct {
 	host          client.Host
 	hostKey       string
 	hostKeySource string
+	helper        string
 	helperOutcome string
 	osName        string
 	arch          string
@@ -36,7 +37,7 @@ func mapHostAddResult(o hostAddOutcome, local bool, idleStop string) schema.Host
 		Local:          local,
 		HostKey:        o.hostKey,
 		HostKeySource:  o.hostKeySource,
-		Helper:         client.HelperVersion(),
+		Helper:         o.helper,
 		HelperOutcome:  o.helperOutcome,
 		OS:             o.osName,
 		Arch:           firstNonEmpty(o.arch, o.prep.arch),
@@ -66,7 +67,7 @@ func mapHostCreateResult(o hostAddOutcome, idleStop string, elapsed time.Duratio
 		Provider:       machine.Provider,
 		ID:             machine.ID,
 		Trusted:        h.Trusted,
-		Helper:         client.HelperVersion(),
+		Helper:         o.helper,
 		HelperOutcome:  o.helperOutcome,
 		OS:             o.osName,
 		Arch:           firstNonEmpty(o.arch, o.prep.arch),

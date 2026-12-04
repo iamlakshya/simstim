@@ -187,7 +187,8 @@ func setIdleWithDefault(ctx context.Context, h client.Host, def string) (string,
 	if err != nil {
 		return "", err
 	}
-	out, err := t.Run(ictx, client.RemoteHelper(client.HelperVersion())+" idle setup "+after, nil)
+	ver := client.StoreFromContext(ictx).HelperVersionContext(ictx)
+	out, err := t.Run(ictx, client.RemoteHelper(ver)+" idle setup "+after, nil)
 	if err != nil {
 		return "", err
 	}

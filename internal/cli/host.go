@@ -336,6 +336,7 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 	if opts.outcome != nil {
 		*opts.outcome = hostAddOutcome{
 			host: res.Host, hostKey: res.HostKey, hostKeySource: res.HostKeySource,
+			helper:        appFromContext(ctx).engine.Store().HelperVersionContext(ctx),
 			helperOutcome: res.HelperOutcome, osName: res.OS, arch: res.Arch,
 			steps: res.Steps, agents: res.Agents, prep: prepOut,
 		}
