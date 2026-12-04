@@ -295,18 +295,19 @@ func mergeSnapshotRulesWithLayers(live []api.PolicyRule, pol *api.Policy) []api.
 		if rDoor == "" {
 			rDoor = string(api.DoorNet)
 		}
-		if r.Layer == "lock" {
+		switch {
+		case r.Layer == "lock":
 			if lr, ok := byKey["lock|"+strings.ToLower(r.Target)]; ok {
 				r.ID = lr.ID
 				r.Layer = "lock:" + grant.LayerLabel(lr.Layer, lr.LayerName)
 			}
-		} else if r.Layer == "session" && r.Once == 0 && r.ExpiresAt == nil && len(r.Tools) == 0 {
+		case r.Layer == "session" && r.Once == 0 && r.ExpiresAt == nil && len(r.Tools) == 0:
 			if mr, ok := byKey[rDoor+"|"+r.Action+"|"+strings.ToLower(r.Target)]; ok {
 				r.ID = mr.ID
 				r.Layer = grant.LayerLabel(mr.Layer, mr.LayerName)
 				r.Removable = mr.Layer == api.LayerSession
 			}
-		} else if r.Layer == "session" && len(r.Tools) > 0 {
+		case r.Layer == "session" && len(r.Tools) > 0:
 			r.Layer, r.Removable = modelToolOrigin(pol.Layers, r.Target)
 		}
 		out = append(out, r)

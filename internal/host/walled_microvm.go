@@ -218,24 +218,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	systemMode := "reset"
-	if rpol.policy != nil && strings.EqualFold(rpol.policy.Sandbox.System, "keep") {
-		systemMode = "keep"
-	} else if rpol.policy == nil && a.KeepSystem {
-		systemMode = "keep"
-	}
-	sudo := a.Sudo
-	if rpol.policy != nil && rpol.policy.Sandbox.Sudo != nil {
-		sudo = *rpol.policy.Sandbox.Sudo
-	}
-	docker := a.Docker
-	if rpol.policy != nil && rpol.policy.Sandbox.Docker != nil {
-		docker = *rpol.policy.Sandbox.Docker
-	}
-	cpAsked := a.Checkpoints
-	if rpol.policy != nil && rpol.policy.Sandbox.Checkpoints != nil {
-		cpAsked = rpol.policy.Sandbox.Checkpoints
-	}
+	systemMode, sudo, docker, cpAsked := resolveMicroVMSandboxOptions(rpol.policy, a)
 	ownAccount := SeparateAccountsActive()
 	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, cpAsked, ownAccount)
 	if err != nil {
@@ -285,6 +268,30 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		return saveDeferredSessionWithNeed(m, a.Need)
 	}
 	return startSessionWithNeed(m, a.Secrets, a.Need)
+}
+
+func resolveMicroVMSandboxOptions(pol *api.Policy, a NewArgs) (systemMode string, sudo, docker bool, cpAsked *int) {
+	systemMode = "reset"
+	sudo, docker, cpAsked = a.Sudo, a.Docker, a.Checkpoints
+	if pol == nil {
+		if a.KeepSystem {
+			systemMode = "keep"
+		}
+		return systemMode, sudo, docker, cpAsked
+	}
+	if strings.EqualFold(pol.Sandbox.System, "keep") {
+		systemMode = "keep"
+	}
+	if pol.Sandbox.Sudo != nil {
+		sudo = *pol.Sandbox.Sudo
+	}
+	if pol.Sandbox.Docker != nil {
+		docker = *pol.Sandbox.Docker
+	}
+	if pol.Sandbox.Checkpoints != nil {
+		cpAsked = pol.Sandbox.Checkpoints
+	}
+	return systemMode, sudo, docker, cpAsked
 }
 
 func resolveMicroVMCheckpoints(id string, asked *int, ownAccount bool) (int, string, error) {

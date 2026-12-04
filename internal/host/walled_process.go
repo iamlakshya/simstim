@@ -96,7 +96,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}()
 
 	imageRef := imageRefLabel(imgRec.Ref, a.Image, imgRec.PlatformDigest, imgRec.Digest)
-	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, kind, agent, known, argv[0], wsGuest, rootfsDir, imageRef)
+	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, agent, known, argv[0], wsGuest, rootfsDir, imageRef)
 	if err != nil {
 		return nil, err
 	}
@@ -110,16 +110,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}
 
 	argv[0] = guestArg0
-	name := strings.TrimSpace(a.Name)
-	if name == "" {
-		namePath := wsGuest
-		if gi != nil && strings.TrimSpace(a.WorkspaceGuest) == "" {
-			if origCwd, isPrivate := resolveProcessCwd(a); !isPrivate || a.Worktree {
-				namePath = origCwd
-			}
-		}
-		name = folderName(namePath)
-	}
+	name := defaultProcessSessionName(a, wsGuest, gi)
 	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
@@ -230,7 +221,20 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 // the host's content-addressed artefact cache — never from ~/.local or host
 // PATH (decision 0061). Shells and custom commands resolve strictly against the
 // session's pinned image rootfs or guest paths.
-func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
+func defaultProcessSessionName(a NewArgs, wsGuest string, gi *GitInfo) string {
+	if name := strings.TrimSpace(a.Name); name != "" {
+		return name
+	}
+	namePath := wsGuest
+	if gi != nil && strings.TrimSpace(a.WorkspaceGuest) == "" {
+		if origCwd, isPrivate := resolveProcessCwd(a); !isPrivate || a.Worktree {
+			namePath = origCwd
+		}
+	}
+	return folderName(namePath)
+}
+
+func resolveWalledCommand(a NewArgs, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
 	if len(a.Argv) == 0 && known && agent.IsShell {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
 		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
