@@ -220,7 +220,7 @@ func ApplyStagedPullBundle(ctx context.Context, h Host, s *Session, staged PullB
 
 func resolveStagedCommit(staged PullBundleResult) (string, error) {
 	if staged.Head != "" {
-		if !isHexOID(staged.Head) {
+		if !api.IsValidGitOID(staged.Head) {
 			return "", fmt.Errorf("invalid staged commit %q", staged.Head)
 		}
 		return staged.Head, nil
@@ -280,7 +280,7 @@ func applyPulledDiffToWorktree(ctx context.Context, repoDir, reviewBase, targetC
 
 	diffBase := reviewBase
 	if diffBase == "" {
-		diffBase = review.EmptyTreeHash(targetCommit)
+		diffBase = api.EmptyTreeOIDFor(targetCommit)
 	}
 	if displayRef == "" {
 		displayRef = targetCommit

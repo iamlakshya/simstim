@@ -33,19 +33,6 @@ const MaxScanSize = 1 << 20
 // (isolation spec 7.1).
 const DefaultSentinelPrefix = brand.GatewayPlaceholderPrefix
 
-// Git's well-known empty-tree hashes for SHA-1 and SHA-256 repositories, used
-// when a review or pulled bundle has no common merge-base.
-const (
-	EmptyTreeSHA1   = api.EmptyTreeOIDSHA1
-	EmptyTreeSHA256 = api.EmptyTreeOIDSHA256
-)
-
-// EmptyTreeHash returns Git's empty-tree OID matching the object format of oid
-// (SHA-256 for 64-character hex OIDs, SHA-1 otherwise).
-func EmptyTreeHash(oid string) string { return api.EmptyTreeOIDFor(oid) }
-
-func isEmptyTreeHash(ref string) bool { return api.IsEmptyTreeOID(ref) }
-
 type ruleGroup struct {
 	Category string   `toml:"category"`
 	Patterns []string `toml:"patterns"`
@@ -256,7 +243,7 @@ func ReviewGitDiffWithOptions(ctx context.Context, repoDir, baseRef, headRef str
 		return Result{}, err
 	}
 	var baseBlobs map[string]blobInfo
-	if !isEmptyTreeHash(baseRef) && len(changed) > 0 {
+	if !api.IsEmptyTreeOID(baseRef) && len(changed) > 0 {
 		baseBlobs, err = gitBlobSizes(ctx, repoRoot, baseRef, changed)
 		if err != nil {
 			return Result{}, err
@@ -413,7 +400,7 @@ func reviewPackageJSON(ctx context.Context, repoRoot, baseRef, filePath string, 
 		return nil
 	}
 	var oldData []byte
-	if baseInfo.isBlob && !isEmptyTreeHash(baseRef) {
+	if baseInfo.isBlob && !api.IsEmptyTreeOID(baseRef) {
 		var err error
 		oldData, err = gitSafeRun(ctx, repoRoot, MaxScanSize, "cat-file", "blob", baseRef+":"+filePath)
 		if err != nil {

@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 // Regression test for review T0341 finding 1: staging a dirty snapshot and
@@ -180,12 +182,12 @@ func TestPullDiffStatAndApplyIgnorePorcelainGitConfig(t *testing.T) {
 		t.Fatalf("applied files = (%q, %q)", gotRoot, gotNested)
 	}
 
-	// Verify isHexOID rejects flags and accepts valid 40/64 hex OIDs.
-	if isHexOID("--all") || isHexOID("-n") || isHexOID("not-hex") {
-		t.Fatal("isHexOID accepted non-OID input")
+	// Verify api.IsValidGitOID rejects flags and accepts valid 40/64 hex OIDs.
+	if api.IsValidGitOID("--all") || api.IsValidGitOID("-n") || api.IsValidGitOID("not-hex") {
+		t.Fatal("api.IsValidGitOID accepted non-OID input")
 	}
-	if !isHexOID(strings.Repeat("a", 40)) || !isHexOID(strings.Repeat("0", 64)) {
-		t.Fatal("isHexOID rejected valid hex OID")
+	if !api.IsValidGitOID(strings.Repeat("a", 40)) || !api.IsValidGitOID(strings.Repeat("0", 64)) {
+		t.Fatal("api.IsValidGitOID rejected valid hex OID")
 	}
 }
 

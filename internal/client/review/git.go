@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const (
@@ -195,27 +197,14 @@ func gitBlobSizes(ctx context.Context, repoRoot, ref string, paths []string) (ma
 }
 
 func resolveEmptyTreeHash(ctx context.Context, repoRoot, headRef string) (string, error) {
-	if isHexOID(headRef) {
-		return EmptyTreeHash(headRef), nil
+	if api.IsValidGitOID(headRef) {
+		return api.EmptyTreeOIDFor(headRef), nil
 	}
 	out, err := gitSafeRun(ctx, repoRoot, maxGitMetaBytes, "rev-parse", "--verify", headRef)
 	if err != nil {
 		return "", fmt.Errorf("resolve head ref %s: %w", headRef, err)
 	}
-	return EmptyTreeHash(strings.TrimSpace(string(out))), nil
-}
-
-func isHexOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return false
-		}
-	}
-	return true
+	return api.EmptyTreeOIDFor(strings.TrimSpace(string(out))), nil
 }
 
 func gitBlobContainsCR(ctx context.Context, repoRoot, ref, filePath string) (bool, error) {

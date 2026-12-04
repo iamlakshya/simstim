@@ -11,7 +11,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/review"
 )
 
 const (
@@ -231,7 +230,7 @@ func localGitRun(ctx context.Context, dir string, args ...string) error {
 func computePullDiffStat(ctx context.Context, repoDir, reviewBase, qSHA string) PullDiffStat {
 	diffBase := reviewBase
 	if diffBase == "" {
-		diffBase = review.EmptyTreeHash(qSHA)
+		diffBase = api.EmptyTreeOIDFor(qSHA)
 	}
 	out, err := localGitRawOut(ctx, repoDir, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z", diffBase, qSHA, "--")
 	if err != nil || len(out) == 0 {
@@ -269,7 +268,7 @@ func parseDiffNumstatZ(raw []byte) PullDiffStat {
 func computeLocalCommits(ctx context.Context, repoDir, base, commitHead, qRef string, hasDirty bool, fallback int) int {
 	target := qRef
 	if hasDirty {
-		if isHexOID(commitHead) {
+		if api.IsValidGitOID(commitHead) {
 			target = commitHead
 		} else if parent, err := localGitOut(ctx, repoDir, "rev-parse", "--verify", qRef+"^"); err == nil && parent != "" {
 			target = parent
@@ -279,7 +278,7 @@ func computeLocalCommits(ctx context.Context, repoDir, base, commitHead, qRef st
 	}
 	var out string
 	var err error
-	if isHexOID(base) {
+	if api.IsValidGitOID(base) {
 		out, err = localGitOut(ctx, repoDir, "rev-list", "--count", target, "^"+base, "--")
 	} else {
 		out, err = localGitOut(ctx, repoDir, "rev-list", "--count", target, "--")
@@ -292,17 +291,4 @@ func computeLocalCommits(ctx context.Context, repoDir, base, commitHead, qRef st
 		return fallback
 	}
 	return n
-}
-
-func isHexOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return false
-		}
-	}
-	return true
 }
