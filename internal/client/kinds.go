@@ -125,6 +125,7 @@ var hostKinds = map[string]Kind{
 	"git":                    KindFailed,
 	"git_op":                 KindFailed,
 	"host_unreadable":        KindFailed,
+	"input_overflow":         KindFailed,
 	"line_too_long":          KindFailed,
 	"lockdown_unreadable":    KindFailed,
 	"memory_max":             KindUsage,
