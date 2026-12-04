@@ -188,38 +188,22 @@ func RememberGrantsContext(ctx context.Context, host, repo, hash string, answers
 
 // RememberGrantsContext keeps hash-bound repository grant answers under s.
 func (s *Store) RememberGrantsContext(ctx context.Context, host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, grantTrustStopped(err)
-	}
-	st := s.orDefault()
-	deadline := time.Now().Add(grantTrustWait)
-	if err := lockProcessMutexContext(ctx, &grantTrustMu, deadline); err != nil {
-		return nil, st.grantTrustWaitError(err)
-	}
-	defer grantTrustMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, grantTrustStopped(err)
-	}
-	if err := os.MkdirAll(st.StateDir(), 0o700); err != nil {
-		return nil, fmt.Errorf("make %s: %w", st.StateDir(), err)
-	}
-	remaining := max(time.Until(deadline), 0)
-	unlock, err := lockPathContext(ctx, st.grantTrustPath()+".lock", remaining, true)
-	if err != nil {
-		return nil, st.grantTrustWaitError(err)
-	}
-	defer unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, grantTrustStopped(err)
-	}
-	f, warn, stuck, err := st.loadGrantTrustContext(ctx)
-	if err != nil {
-		return warn, grantTrustStopped(err)
-	}
-	if stuck {
-		return nil, warn
-	}
-	return warn, st.saveGrantAnswerContext(ctx, f, host, repo, hash, answers)
+	return s.withLockedTrustStore(ctx, trustFileLock{
+		mu:       &grantTrustMu,
+		wait:     grantTrustWait,
+		lockPath: func(st *Store) string { return st.grantTrustPath() + ".lock" },
+		stopped:  grantTrustStopped,
+		waitErr:  (*Store).grantTrustWaitError,
+	}, func(ctx context.Context, st *Store) (*UserError, error) {
+		f, warn, stuck, err := st.loadGrantTrustContext(ctx)
+		if err != nil {
+			return warn, grantTrustStopped(err)
+		}
+		if stuck {
+			return nil, warn
+		}
+		return warn, st.saveGrantAnswerContext(ctx, f, host, repo, hash, answers)
+	})
 }
 
 func (s *Store) loadGrantTrustContext(ctx context.Context) (f grantTrustFile, warn *UserError, stuck bool, stopped error) {

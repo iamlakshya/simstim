@@ -23,40 +23,62 @@ func RememberSetupContext(ctx context.Context, host, repo string, run bool, hash
 	return storeFromContext(ctx).RememberSetupContext(ctx, host, repo, run, hash)
 }
 
-// RememberSetupContext keeps the hash-bound setup-script answer under s.
-func (s *Store) RememberSetupContext(ctx context.Context, host, repo string, run bool, hash string) (warn *UserError, err error) {
+type trustFileLock struct {
+	mu       *sync.Mutex
+	wait     time.Duration
+	lockPath func(*Store) string
+	stopped  func(error) error
+	waitErr  func(*Store, error) error
+}
+
+// withLockedTrustStore runs fn under the store's process and file locks,
+// creating StateDir if needed and stopping before fn if ctx is cancelled.
+func (s *Store) withLockedTrustStore(ctx context.Context, spec trustFileLock, fn func(context.Context, *Store) (*UserError, error)) (*UserError, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, setupTrustStopped(err)
+		return nil, spec.stopped(err)
 	}
 	st := s.orDefault()
-	deadline := time.Now().Add(trustWait)
-	if err := lockProcessMutexContext(ctx, &trustMu, deadline); err != nil {
-		return nil, st.setupTrustWaitError(err)
+	deadline := time.Now().Add(spec.wait)
+	if err := lockProcessMutexContext(ctx, spec.mu, deadline); err != nil {
+		return nil, spec.waitErr(st, err)
 	}
-	defer trustMu.Unlock()
+	defer spec.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, setupTrustStopped(err)
+		return nil, spec.stopped(err)
 	}
 	if err := os.MkdirAll(st.StateDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("make %s: %w", st.StateDir(), err)
 	}
 	remaining := max(time.Until(deadline), 0)
-	unlock, err := lockPathContext(ctx, st.trustPath()+".lock", remaining, true)
+	unlock, err := lockPathContext(ctx, spec.lockPath(st), remaining, true)
 	if err != nil {
-		return nil, st.setupTrustWaitError(err)
+		return nil, spec.waitErr(st, err)
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, setupTrustStopped(err)
+		return nil, spec.stopped(err)
 	}
-	f, warn, stuck, err := st.loadTrustContext(ctx)
-	if err != nil {
-		return warn, setupTrustStopped(err)
-	}
-	if stuck {
-		return nil, warn
-	}
-	return warn, st.saveAnswerContext(ctx, f, host, repo, run, hash)
+	return fn(ctx, st)
+}
+
+// RememberSetupContext keeps the hash-bound setup-script answer under s.
+func (s *Store) RememberSetupContext(ctx context.Context, host, repo string, run bool, hash string) (warn *UserError, err error) {
+	return s.withLockedTrustStore(ctx, trustFileLock{
+		mu:       &trustMu,
+		wait:     trustWait,
+		lockPath: func(st *Store) string { return st.trustPath() + ".lock" },
+		stopped:  setupTrustStopped,
+		waitErr:  (*Store).setupTrustWaitError,
+	}, func(ctx context.Context, st *Store) (*UserError, error) {
+		f, warn, stuck, err := st.loadTrustContext(ctx)
+		if err != nil {
+			return warn, setupTrustStopped(err)
+		}
+		if stuck {
+			return nil, warn
+		}
+		return warn, st.saveAnswerContext(ctx, f, host, repo, run, hash)
+	})
 }
 
 // lockProcessMutexContext acquires mu before deadline while stopping promptly

@@ -2,62 +2,32 @@ package client
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
 
-type sandboxLayerInput struct {
-	Wall            string
-	Preset          string
-	Profile         string
-	System          string
-	Image           string
-	DiskMax         string
-	Checkpoints     *int
-	IdleStop        string
-	IdleKeepMemory  *bool
-	Paste           string
-	PullMax         string
-	CPMax           string
-	CPUs            int
-	Docker          *bool
-	Sudo            *bool
-	Push            *bool
-	PackageManagers string
-	Shell           string
-	Memory          string
-	CopyMax         string
-	SeedMax         string
-	KeepCaches      *bool
-	Decoys          *bool
-	MaxRun          string
-	Host            any
-	Mounts          []string
-	Secrets         []string
-	SSHKeys         []string
-	Include         []string
-	Keep            []string
-	CopyIn          []string
-	Caches          []string
-	Env             map[string]string
+// copyLayerFields projects every exported field of T from a config struct
+// whose matching fields share the same names and types (such as Settings.Sandbox
+// or HostSandbox into PolicySandbox, and Settings.Network into PolicyNetwork).
+func copyLayerFields[T any](src any) T {
+	sv := reflect.ValueOf(src)
+	var out T
+	dv := reflect.ValueOf(&out).Elem()
+	dt := dv.Type()
+	for i := range dt.NumField() {
+		name := dt.Field(i).Name
+		f := sv.FieldByName(name)
+		if !f.IsValid() || !f.Type().AssignableTo(dv.Field(i).Type()) {
+			panic("policy conversion missing or mismatched field " + name + " on " + sv.Type().String())
+		}
+		dv.Field(i).Set(f)
+	}
+	return out
 }
 
-type networkLayerInput struct {
-	Allow         []string
-	Deny          []string
-	Push          []string
-	Unknown       string
-	LAN           *bool
-	Hold          string
-	AskOpen       string
-	UploadBudget  string
-	MinReleaseAge string
-	ModelBudget   *int64
-	ModelTools    map[string][]string
-}
-
-func buildLayerSandbox(in sandboxLayerInput) *api.LayerSandbox {
+func buildLayerSandbox(in PolicySandbox) *api.LayerSandbox {
 	out := &api.LayerSandbox{
 		Wall:            in.Wall,
 		Preset:          in.Preset,
@@ -99,7 +69,7 @@ func buildLayerSandbox(in sandboxLayerInput) *api.LayerSandbox {
 	return out
 }
 
-func buildLayerNetwork(in networkLayerInput) *api.LayerNetwork {
+func buildLayerNetwork(in PolicyNetwork) *api.LayerNetwork {
 	out := &api.LayerNetwork{
 		Allow:         slices.Clone(in.Allow),
 		Deny:          slices.Clone(in.Deny),
@@ -125,157 +95,29 @@ func hostSandboxToAPI(sb *HostSandbox) *api.LayerSandbox {
 	if sb == nil {
 		return nil
 	}
-	return buildLayerSandbox(sandboxLayerInput{
-		Wall:            sb.Wall,
-		Preset:          sb.Preset,
-		Profile:         sb.Profile,
-		System:          sb.System,
-		Image:           sb.Image,
-		DiskMax:         sb.DiskMax,
-		Checkpoints:     sb.Checkpoints,
-		IdleStop:        sb.IdleStop,
-		IdleKeepMemory:  sb.IdleKeepMemory,
-		Paste:           sb.Paste,
-		PullMax:         sb.PullMax,
-		CPMax:           sb.CPMax,
-		CPUs:            sb.CPUs,
-		Docker:          sb.Docker,
-		Sudo:            sb.Sudo,
-		Push:            sb.Push,
-		PackageManagers: sb.PackageManagers,
-		Shell:           sb.Shell,
-		Memory:          sb.Memory,
-		CopyMax:         sb.CopyMax,
-		SeedMax:         sb.SeedMax,
-		KeepCaches:      sb.KeepCaches,
-		Decoys:          sb.Decoys,
-		MaxRun:          sb.MaxRun,
-		Host:            sb.Host,
-		Mounts:          sb.Mounts,
-		Secrets:         sb.Secrets,
-		SSHKeys:         sb.SSHKeys,
-		Include:         sb.Include,
-		Keep:            sb.Keep,
-		CopyIn:          sb.CopyIn,
-		Caches:          sb.Caches,
-		Env:             sb.Env,
-	})
+	return buildLayerSandbox(copyLayerFields[PolicySandbox](*sb))
 }
 
 func policySandboxToAPI(sb *PolicySandbox) *api.LayerSandbox {
 	if sb == nil {
 		return nil
 	}
-	return buildLayerSandbox(sandboxLayerInput{
-		Wall:            sb.Wall,
-		Preset:          sb.Preset,
-		Profile:         sb.Profile,
-		System:          sb.System,
-		Image:           sb.Image,
-		DiskMax:         sb.DiskMax,
-		Checkpoints:     sb.Checkpoints,
-		IdleStop:        sb.IdleStop,
-		IdleKeepMemory:  sb.IdleKeepMemory,
-		Paste:           sb.Paste,
-		PullMax:         sb.PullMax,
-		CPMax:           sb.CPMax,
-		CPUs:            sb.CPUs,
-		Docker:          sb.Docker,
-		Sudo:            sb.Sudo,
-		Push:            sb.Push,
-		PackageManagers: sb.PackageManagers,
-		Shell:           sb.Shell,
-		Memory:          sb.Memory,
-		CopyMax:         sb.CopyMax,
-		SeedMax:         sb.SeedMax,
-		KeepCaches:      sb.KeepCaches,
-		Decoys:          sb.Decoys,
-		MaxRun:          sb.MaxRun,
-		Host:            sb.Host,
-		Mounts:          sb.Mounts,
-		Secrets:         sb.Secrets,
-		SSHKeys:         sb.SSHKeys,
-		Include:         sb.Include,
-		Keep:            sb.Keep,
-		CopyIn:          sb.CopyIn,
-		Caches:          sb.Caches,
-		Env:             sb.Env,
-	})
+	return buildLayerSandbox(*sb)
 }
 
 func settingsSandboxToAPI(s Settings) *api.LayerSandbox {
-	sb := s.Sandbox
-	return buildLayerSandbox(sandboxLayerInput{
-		Wall:            sb.Wall,
-		Preset:          sb.Preset,
-		Profile:         sb.Profile,
-		System:          sb.System,
-		Image:           sb.Image,
-		DiskMax:         sb.DiskMax,
-		Checkpoints:     sb.Checkpoints,
-		IdleStop:        sb.IdleStop,
-		IdleKeepMemory:  sb.IdleKeepMemory,
-		Paste:           sb.Paste,
-		PullMax:         sb.PullMax,
-		CPMax:           sb.CPMax,
-		CPUs:            sb.CPUs,
-		Docker:          sb.Docker,
-		Sudo:            sb.Sudo,
-		Push:            sb.Push,
-		PackageManagers: sb.PackageManagers,
-		Shell:           sb.Shell,
-		Memory:          sb.Memory,
-		CopyMax:         sb.CopyMax,
-		SeedMax:         sb.SeedMax,
-		KeepCaches:      sb.KeepCaches,
-		Decoys:          sb.Decoys,
-		MaxRun:          sb.MaxRun,
-		Host:            sb.Host,
-		Mounts:          sb.Mounts,
-		Secrets:         sb.Secrets,
-		SSHKeys:         sb.SSHKeys,
-		Include:         sb.Include,
-		Keep:            sb.Keep,
-		CopyIn:          sb.CopyIn,
-		Caches:          sb.Caches,
-		Env:             sb.Env,
-	})
+	return buildLayerSandbox(copyLayerFields[PolicySandbox](s.Sandbox))
 }
 
 func policyNetworkToAPI(nw *PolicyNetwork) *api.LayerNetwork {
 	if nw == nil {
 		return nil
 	}
-	return buildLayerNetwork(networkLayerInput{
-		Allow:         nw.Allow,
-		Deny:          nw.Deny,
-		Push:          nw.Push,
-		Unknown:       nw.Unknown,
-		LAN:           nw.LAN,
-		Hold:          nw.Hold,
-		AskOpen:       nw.AskOpen,
-		UploadBudget:  nw.UploadBudget,
-		MinReleaseAge: nw.MinReleaseAge,
-		ModelBudget:   nw.ModelBudget,
-		ModelTools:    nw.ModelTools,
-	})
+	return buildLayerNetwork(*nw)
 }
 
 func settingsNetworkToAPI(s Settings) *api.LayerNetwork {
-	nw := s.Network
-	return buildLayerNetwork(networkLayerInput{
-		Allow:         nw.Allow,
-		Deny:          nw.Deny,
-		Push:          nw.Push,
-		Unknown:       nw.Unknown,
-		LAN:           nw.LAN,
-		Hold:          nw.Hold,
-		AskOpen:       nw.AskOpen,
-		UploadBudget:  nw.UploadBudget,
-		MinReleaseAge: nw.MinReleaseAge,
-		ModelBudget:   nw.ModelBudget,
-		ModelTools:    nw.ModelTools,
-	})
+	return buildLayerNetwork(copyLayerFields[PolicyNetwork](s.Network))
 }
 
 func classifierToAPI(cl *ClassifierSettings) *api.LayerClassifier {
