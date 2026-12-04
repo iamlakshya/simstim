@@ -337,6 +337,34 @@ func TestAttachReplaysWhatTheTerminalMissed(t *testing.T) {
 	if !bytes.Contains(out, []byte("\x1b[?2004h")) {
 		t.Errorf("the session's modes were not put back: %q", out)
 	}
+
+	t.Run("partial CSI on detach requests redraw instead of corrupting replay", func(t *testing.T) {
+		r2 := newAttachRun(t)
+		id2 := r2.session("stty raw -echo; printf 'PRE\\033[38;2;1'; head -c 1 >/dev/null; printf ';2;3mHI'; exec sleep 60")
+		done2 := r2.attach(context.Background(), id2, client.DefaultSettings())
+		r2.term.WaitFor("\x1b[38;2;1")
+		r2.term.Type(detach)
+		if e := r2.end(done2); e.err != nil || !e.res.Detached {
+			t.Fatalf("detach = %+v, %v", e.res, e.err)
+		}
+		if r2.state.Valid {
+			t.Fatalf("state.Valid = true after detaching mid-CSI, want false: %+v", r2.state)
+		}
+		sendAndWait(t, id2, ";2;3mHI")
+		r2.term.Clear()
+		done2 = r2.attach(context.Background(), id2, client.DefaultSettings())
+		out2 := r2.term.WaitFor("HI")
+		r2.term.Type(detach)
+		r2.end(done2)
+		lines, _ := hosttest.Screen(out2, 80, 24)
+		joined := strings.Join(lines, "\n")
+		if strings.Contains(joined, ";2;3m") {
+			t.Fatalf("reattach rendered truncated CSI suffix as literal text:\n%s", joined)
+		}
+		if !strings.Contains(joined, "PREHI") {
+			t.Fatalf("reattach screen did not redraw PREHI cleanly:\n%s", joined)
+		}
+	})
 }
 
 // sendAndWait types a key into the session while no client is attached, and

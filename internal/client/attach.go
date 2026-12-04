@@ -71,19 +71,20 @@ const (
 var escFlush = 15 * time.Millisecond
 
 type attacher struct {
-	o       AttachOptions
-	conn    *Conn
-	writer  *attachWriter
-	ssh     *SSH
-	fd      int
-	tracker *term.Tracker
-	cu      term.Catchup // where the terminal is in the session's output
-	filter  *keys.Filter
-	in      *attachInput
-	inCh    chan []byte
-	res     AttachResult
-	key     string
-	started bool
+	o            AttachOptions
+	conn         *Conn
+	writer       *attachWriter
+	ssh          *SSH
+	fd           int
+	tracker      *term.Tracker
+	cu           term.Catchup // where the terminal is in the session's output
+	filter       *keys.Filter
+	in           *attachInput
+	inCh         chan []byte
+	res          AttachResult
+	key          string
+	started      bool
+	needSnapshot bool
 	// swallow holds watched keys whose press we consumed, so their release is swallowed too.
 	swallow map[int]bool
 	// seen is the last known state of each session on this host, for notifications.
@@ -213,10 +214,19 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 		runErr = a.loop(attachCtx, portNotices)
 	}
 
+	return a.finish(ctx, o.State, runErr, doRestore)
+}
+
+// finish stops the input reader, resets terminal modes, records replay state
+// and restores the terminal from raw mode.
+func (a *attacher) finish(ctx context.Context, st *AttachState, runErr error, doRestore func() error) (AttachResult, error) {
 	// Stop the reader before its files are closed, and before anything else
 	// reads the terminal. A read that could not be stopped stays open rather
 	// than race with its close.
 	a.res.ReaderStuck = a.in.finish()
+	// Record replay eligibility before cleanup sequences abort any in-progress
+	// escape sequence or UTF-8 rune on the terminal.
+	canReplay := a.canReplay(runErr)
 	// Put the terminal back exactly as we found it: undo the session's modes,
 	// never with RIS, which would wipe the scrollback.
 	cleanupCtx := context.WithoutCancel(ctx)
@@ -226,13 +236,15 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	a.res.Observed = a.obs.result()
 
 	if a.started {
-		o.State.Key, o.State.Offset, o.State.Modes, o.State.Valid = a.key, a.cu.Offset, a.tracker.M, true
+		st.Key, st.Offset, st.Modes, st.Valid = a.key, a.cu.Offset, a.tracker.M, canReplay
+	} else if runErr != nil {
+		st.Valid = false
 	}
 	if a.res.Ended != nil {
-		o.State.Valid = false
+		st.Valid = false
 	}
 	if rerr := doRestore(); rerr != nil {
-		o.State.Valid = false
+		st.Valid = false
 		if runErr != nil {
 			runErr = joinAttachTerminalRestoreError(runErr, rerr)
 		} else {
@@ -240,6 +252,15 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 		}
 	}
 	return a.res, runErr
+}
+
+// canReplay reports whether the terminal ended on a clean sequence and UTF-8
+// boundary with no buffered replay sanitiser bytes, so the next attach can
+// safely resume from a.cu.Offset instead of requesting a redraw. Must be
+// checked before detach writes cleanup sequences.
+func (a *attacher) canReplay(runErr error) bool {
+	return a.started && runErr == nil && a.res.Ended == nil &&
+		!a.needSnapshot && a.guard.idle() && !a.tracker.Pending() && !a.cu.Pending()
 }
 
 // write sends bytes to the terminal: the client's own, and the session's
@@ -281,6 +302,7 @@ func (a *attacher) begin(ctx context.Context, att proto.Attached, st *AttachStat
 		if err := a.write(ctx, st.Modes.RestoreSequence()); err != nil {
 			return err
 		}
+		a.needSnapshot = false
 		a.started = true
 		return nil
 	}
@@ -297,6 +319,7 @@ func (a *attacher) begin(ctx context.Context, att proto.Attached, st *AttachStat
 	if err := a.write(ctx, seq); err != nil {
 		return err
 	}
+	a.needSnapshot = att.Mode == "snapshot"
 	a.started = true
 	return nil
 }
@@ -416,6 +439,7 @@ func (a *attacher) frame(ctx context.Context, f proto.Frame) (done bool, err err
 		if err := a.write(ctx, f.Payload); err != nil {
 			return true, err
 		}
+		a.needSnapshot = false
 		a.tracker.Feed(f.Payload)
 		if err := a.writeHeld(ctx); err != nil {
 			return true, err

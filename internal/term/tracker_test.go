@@ -43,6 +43,14 @@ func TestTrackerPopAndLeaveAlt(t *testing.T) {
 	if len(tr.M.KittyMain) != 0 {
 		t.Fatal("RIS should reset the tracker")
 	}
+	tr.Feed([]byte("\x1b[38;2;1"))
+	if !tr.Pending() {
+		t.Fatal("Tracker.Pending() = false mid-CSI, want true")
+	}
+	tr.Feed([]byte(";2;3m"))
+	if tr.Pending() {
+		t.Fatal("Tracker.Pending() = true after completing CSI, want false")
+	}
 }
 
 func TestTrackerBoundsOSC4Colors(t *testing.T) {

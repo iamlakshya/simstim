@@ -25,6 +25,10 @@ func (c *Catchup) History(live int64) {
 	c.Live = live
 }
 
+// Pending reports whether an incomplete history escape sequence is buffered in
+// the replay sanitiser.
+func (c *Catchup) Pending() bool { return c.san.Pending() }
+
 // Feed takes an output frame that starts at offset off. It returns the bytes
 // to write to the terminal, and the frame's new bytes as they came, for a mode
 // tracker. Both are empty when the terminal already shows the whole frame.

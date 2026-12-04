@@ -412,6 +412,90 @@ func TestAttachMalformedProtocolFramesAndPresenceWriteFailure(t *testing.T) {
 			t.Fatalf("joined plain error did not wrap both causes: %v", joinedPlain)
 		}
 	})
+
+	t.Run("canReplay rejects partial CSI, UTF-8, pending sanitizer, pending snapshot and run errors", func(t *testing.T) {
+		ctx := context.Background()
+		newTestAttacher := func(t *testing.T, live int64, mode string) *attacher {
+			t.Helper()
+			out, err := os.CreateTemp(t.TempDir(), "term-out")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = out.Close() })
+			st := NewStore(Roots{StateDir: t.TempDir()})
+			a := &attacher{
+				o:       AttachOptions{Host: Host{Name: "box"}, Session: "s1", Out: out, Settings: DefaultSettings()},
+				tracker: term.NewTracker(),
+				guard:   newPasteGuard(st.clipMemory()),
+				obs:     newOutputObserver("box"),
+				key:     "box/s1",
+			}
+			if err := a.begin(ctx, proto.Attached{Mode: mode, From: 0, Live: live}, &AttachState{}, 24); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		}
+
+		// Clean ASCII output is replay-eligible.
+		aClean := newTestAttacher(t, 0, "replay")
+		if err := aClean.output(ctx, 0, []byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+		if !aClean.canReplay(nil) {
+			t.Fatal("clean output marked non-replayable")
+		}
+		if aClean.canReplay(errors.New("write failed")) {
+			t.Fatal("non-nil runErr marked replayable")
+		}
+
+		// Partial CSI makes canReplay false even though cleanup sequences later return guard to idle.
+		aCSI := newTestAttacher(t, 0, "replay")
+		if err := aCSI.output(ctx, 0, []byte("\x1b[38;2;1")); err != nil {
+			t.Fatal(err)
+		}
+		if aCSI.canReplay(nil) {
+			t.Fatal("partial CSI marked replayable")
+		}
+		if err := aCSI.write(ctx, aCSI.tracker.M.ResetSequence()); err != nil {
+			t.Fatal(err)
+		}
+		if !aCSI.guard.idle() {
+			t.Fatal("expected ResetSequence to return guard to idle, proving canReplay must be checked before cleanup")
+		}
+
+		// Partial UTF-8 multi-byte character makes canReplay false.
+		aUTF8 := newTestAttacher(t, 0, "replay")
+		if err := aUTF8.output(ctx, 0, []byte{0xe2, 0x82}); err != nil {
+			t.Fatal(err)
+		}
+		if aUTF8.canReplay(nil) {
+			t.Fatal("partial UTF-8 rune marked replayable")
+		}
+
+		// Buffered replay sanitizer escape sequence makes canReplay false even while guard stays idle.
+		aSan := newTestAttacher(t, 10, "replay")
+		if err := aSan.output(ctx, 0, []byte("\x1b[31")); err != nil {
+			t.Fatal(err)
+		}
+		if !aSan.guard.idle() || !aSan.cu.Pending() {
+			t.Fatalf("sanitizer setup: guard.idle=%v cu.Pending=%v, want true, true", aSan.guard.idle(), aSan.cu.Pending())
+		}
+		if aSan.canReplay(nil) {
+			t.Fatal("buffered replay sanitizer sequence marked replayable")
+		}
+
+		// Snapshot mode is not replayable until TSnapshot arrives.
+		aSnap := newTestAttacher(t, 0, "snapshot")
+		if aSnap.canReplay(nil) {
+			t.Fatal("snapshot attach before TSnapshot marked replayable")
+		}
+		if _, err := aSnap.frame(ctx, proto.Frame{Type: proto.TSnapshot, Payload: []byte("SCREEN")}); err != nil {
+			t.Fatal(err)
+		}
+		if !aSnap.canReplay(nil) {
+			t.Fatal("snapshot attach after complete TSnapshot marked non-replayable")
+		}
+	})
 }
 
 func TestAttachNotifySeenPrunedAndHeldKeepCapped(t *testing.T) {

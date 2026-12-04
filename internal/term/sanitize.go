@@ -23,6 +23,9 @@ func (s *Sanitizer) Feed(p []byte) []byte {
 // Flush returns any buffered incomplete sequence, unchanged.
 func (s *Sanitizer) Flush() []byte { return s.p.Flush() }
 
+// Pending reports whether an incomplete escape sequence is buffered.
+func (s *Sanitizer) Pending() bool { return s.p.Pending() }
+
 // IsQuery reports whether a token asks the terminal for a reply.
 func IsQuery(t Token) bool {
 	switch t.Kind {

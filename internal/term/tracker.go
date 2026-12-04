@@ -69,6 +69,9 @@ func (t *Tracker) Feed(p []byte) {
 	t.p.Feed(p, t.token)
 }
 
+// Pending reports whether an incomplete escape sequence is buffered.
+func (t *Tracker) Pending() bool { return t.p.Pending() }
+
 func (t *Tracker) kitty() *[]int {
 	if t.M.AltScreen {
 		return &t.M.KittyAlt
