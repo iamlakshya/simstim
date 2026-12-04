@@ -1,14 +1,18 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/provider"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -238,5 +242,99 @@ func TestNewMachineSaveHostFailureRetainsOwnerRecord(t *testing.T) {
 	}
 	if got := client.DefaultStore().LoadSessionMachineOwner("m-work"); got != "" {
 		t.Fatalf("fallback owner record still present after forget: %q", got)
+	}
+}
+
+func TestForgetGoneSessionMachineChecksCreatedAndSurfacesCleanupErrors(t *testing.T) {
+	st := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+	})
+	hOld := client.Host{
+		Name: "m-work",
+		Machine: &client.Machine{
+			Provider:  "e2b",
+			ID:        "sbx-1",
+			Created:   "2026-12-01T00:00:00Z",
+			Session:   "work",
+			SessionID: "abcd2342",
+		},
+	}
+	hRecreated := client.Host{
+		Name: "m-work",
+		Machine: &client.Machine{
+			Provider:  "e2b",
+			ID:        "sbx-1",
+			Created:   "2026-12-02T00:00:00Z",
+			Session:   "work",
+			SessionID: "abcd2342",
+		},
+	}
+	if err := st.SaveHost(context.Background(), hRecreated); err != nil {
+		t.Fatalf("SaveHost: %v", err)
+	}
+	// Created timestamp mismatch must refuse with host_changed.
+	err := forgetGoneSessionMachineLocked(context.Background(), st, hOld, "abcd2342")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_changed" {
+		t.Fatalf("Created mismatch err = %v, want host_changed", err)
+	}
+	if _, ferr := st.FindHost("m-work"); ferr != nil {
+		t.Fatalf("m-work forgotten despite Created mismatch: %v", ferr)
+	}
+
+	// Corrupt folder-sessions.json must surface cleanup_failed instead of nil.
+	if err := os.MkdirAll(st.StateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.StateDir(), "folder-sessions.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = forgetGoneSessionMachineLocked(context.Background(), st, hRecreated, "abcd2342")
+	var ee *engine.Error
+	if !errors.As(err, &ee) || ee.Code != "cleanup_failed" {
+		t.Fatalf("corrupt folder-sessions err = %v, want cleanup_failed engine.Error", err)
+	}
+	if !strings.Contains(ee.Try.Text, st.AbbrevPath(st.StateDir())) {
+		t.Fatalf("cleanup_failed Try = %q, want state dir path", ee.Try.Text)
+	}
+}
+
+func TestNewRollbackCleanupErrorFormatsSingleSentenceAndCancelWording(t *testing.T) {
+	cmd := newCmd()
+	h := client.Host{
+		Name:    "m-rbfloor",
+		Machine: &client.Machine{Provider: "e2b", ID: "sbx-1"},
+	}
+	cleanErr := &engine.Error{
+		Code:    "cleanup_failed",
+		Kind:    client.KindFailed,
+		Message: "destroyed m-rbfloor, but could not remove it from hosts.toml: permission denied",
+	}
+
+	cause := &client.UserError{
+		Msg:  "e2b needs --downgrade",
+		Hint: brand.Name + " new --machine e2b --wall none --downgrade (records a downgrade)",
+		Code: "wall_floor",
+		Kind: client.KindRefused,
+	}
+	rep := describe(newRollbackCleanupError(cmd, h, cause, cleanErr), cmd)
+	if strings.Count(rep.msg, "destroyed m-rbfloor") != 1 {
+		t.Fatalf("stuttered rollback message: %q", rep.msg)
+	}
+	if strings.Contains(rep.try, "). Run ") || !strings.HasSuffix(rep.try, ".") {
+		t.Fatalf("rollback Try must be one imperative sentence, got %q", rep.try)
+	}
+	if !strings.Contains(rep.try, brand.Name+" host rm m-rbfloor") || !strings.Contains(rep.try, "--downgrade") {
+		t.Fatalf("rollback Try missing commands: %q", rep.try)
+	}
+
+	cancelRep := describe(newRollbackCleanupError(cmd, h, cancelled(), cleanErr), cmd)
+	if strings.Contains(cancelRep.msg, "Nothing changed") {
+		t.Fatalf("cancel rollback message still claims Nothing changed: %q", cancelRep.msg)
+	}
+	if cancelRep.try != "Run "+brand.Name+" host rm m-rbfloor to remove the leftover entry." {
+		t.Fatalf("cancel rollback Try = %q", cancelRep.try)
 	}
 }

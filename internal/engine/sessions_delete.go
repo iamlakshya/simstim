@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/mutagen"
 )
@@ -290,6 +292,74 @@ func (e *Engine) destroySessionMachineLocked(cctx context.Context, h client.Host
 		}
 	}
 	return nil
+}
+
+// ForgetGoneSessionMachine locks h under the Engine's Store, verifies that the
+// saved host entry still names the same provider machine (including Created),
+// conditionally forgets the host entry, clears folder-session and session-cache
+// records, stops managed laptop sync, and returns cleanup_failed on any local
+// side-effect failure.
+func (e *Engine) ForgetGoneSessionMachine(ctx context.Context, h client.Host, ownerID string) error {
+	cctx := e.clientCtx(ctx)
+	unlock, err := e.store.LockHost(cctx, h.Name, "rm")
+	if err != nil {
+		return FromError(err)
+	}
+	defer unlock()
+
+	cur, err := e.store.FindHost(h.Name)
+	switch {
+	case err == nil:
+		if !sameMachine(h, cur) {
+			ue := &client.UserError{
+				Msg:  h.Name + " changed before its gone per-session machine could be forgotten",
+				Hint: brand.Name + " host show " + safeHostHintArg(h.Name),
+				Code: "host_changed",
+				Kind: client.KindFailed,
+			}
+			return &Error{
+				Code:    ue.Code,
+				Kind:    ue.Kind,
+				Message: ue.Msg,
+				Try:     Try{Action: "host show", Args: []string{safeHostHintArg(h.Name)}},
+				Err:     ue,
+			}
+		}
+		if ferr := e.store.ForgetHostIfUnchanged(context.WithoutCancel(cctx), cur); ferr != nil && !isHostNotFoundErr(ferr) {
+			return FromError(ferr)
+		}
+		seen := map[string]bool{}
+		var ids []string
+		var cleanupErrs []error
+		addID := func(id string) {
+			if id == "" || seen[id] {
+				return
+			}
+			seen[id] = true
+			ids = append(ids, id)
+			cleanupErrs = append(cleanupErrs, e.cleanupDeletedSessionSideEffects(cctx, h.Name, id)...)
+		}
+		addID(ownerID)
+		cache := e.store.LoadSessionCache()
+		for _, s := range slices.Clone(cache.Sessions[h.Name]) {
+			addID(s.ID)
+		}
+		e.store.ForgetSessions(h.Name, ids)
+		if cleanupErr := errors.Join(cleanupErrs...); cleanupErr != nil {
+			return &Error{
+				Code:    "cleanup_failed",
+				Kind:    client.KindFailed,
+				Message: fmt.Sprintf("forgot %s, but local cleanup failed: %v", h.Name, cleanupErr),
+				Try:     Try{Text: "Check permissions on " + e.store.AbbrevPath(e.store.StateDir()) + " and stop any remaining sync process."},
+				Err:     cleanupErr,
+			}
+		}
+		return nil
+	case isHostNotFoundErr(err):
+		return nil
+	default:
+		return FromError(err)
+	}
 }
 
 func destroyMachineIgnoringMissing(ctx context.Context, lc client.Lifecycle) error {

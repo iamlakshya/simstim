@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -45,16 +44,24 @@ func newRollbackCleanupError(cmd *cobra.Command, h client.Host, cause, cleanErr 
 	rep := causeRep
 	rep.bare = false
 	rep.user = true
+	baseMsg := strings.TrimSuffix(strings.TrimSuffix(causeRep.msg, "."), " Nothing changed")
+	baseMsg = strings.TrimSuffix(baseMsg, ".")
+	cleanDetail := client.CleanLine(cleanRep.msg)
+	cleanDetail = strings.TrimPrefix(cleanDetail, "destroyed "+cleanName+", but could not remove it from hosts.toml: ")
 	rep.msg = fmt.Sprintf(
 		"%s; destroyed %s (%s %s), but could not forget %s: %s",
-		strings.TrimSuffix(causeRep.msg, "."),
-		cleanName, prov, id, cleanName, client.CleanLine(cleanRep.msg),
+		baseMsg,
+		cleanName, prov, id, cleanName, cleanDetail,
 	)
-	forgetHint := fmt.Sprintf("Run %s host rm %s to remove the leftover entry.", brand.Name, client.ShellQuote(cleanName))
+	forgetCmd := fmt.Sprintf("%s host rm %s", brand.Name, client.ShellQuote(cleanName))
+	forgetHint := fmt.Sprintf("Run %s to remove the leftover entry.", forgetCmd)
 	if rep.try == "" {
 		rep.try = forgetHint
 	} else {
-		rep.try = strings.TrimSuffix(rep.try, ".") + ". " + forgetHint
+		rep.try = fmt.Sprintf("Run %s to remove the leftover entry, then retry with %s.", forgetCmd, strings.TrimSuffix(rep.try, "."))
+	}
+	if rep.fallbackTry == "" {
+		rep.fallbackTry = forgetHint
 	}
 	return &combinedReportError{
 		rep:      rep,
@@ -78,13 +85,6 @@ func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
 	}
 	fmt.Fprintf(ioOf(cmd).ErrOut, "Could not destroy %s (%s %s): %s. It stays in `host ls` marked `machine`.\nTry: %s host rm %s --destroy\n",
 		cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), errText, brand.Name, client.ShellQuote(cleanName))
-}
-
-func sameSessionMachine(a, b client.Host) bool {
-	if a.Machine == nil || b.Machine == nil {
-		return false
-	}
-	return a.Machine.Provider == b.Machine.Provider && a.Machine.ID == b.Machine.ID
 }
 
 // destroySessionMachine destroys h's provider machine (treating an already-gone
@@ -181,45 +181,9 @@ func confirmRmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, h clie
 }
 
 func forgetGoneSessionMachineLocked(ctx context.Context, st *client.Store, h client.Host, ownerID string) error {
-	unlock, err := st.LockHost(ctx, h.Name, "rm")
-	if err != nil {
-		return err
+	eng := appFromContext(ctx).engine
+	if st != nil && eng.Store() != st {
+		eng = engine.New(engine.Deps{Store: st})
 	}
-	defer unlock()
-
-	cur, err := st.FindHost(h.Name)
-	var ue *client.UserError
-	switch {
-	case err == nil:
-		if !sameSessionMachine(h, cur) {
-			return &client.UserError{
-				Msg:  h.Name + " changed before its gone per-session machine could be forgotten",
-				Hint: brand.Name + " host show " + client.ShellQuote(h.Name),
-				Code: "host_changed",
-				Kind: client.KindFailed,
-			}
-		}
-		if ferr := st.ForgetHostIfUnchanged(context.WithoutCancel(ctx), cur); ferr != nil {
-			var fue *client.UserError
-			if !errors.As(ferr, &fue) || fue.Code != "host_not_found" {
-				return ferr
-			}
-		}
-		var ids []string
-		if ownerID != "" {
-			ids = append(ids, ownerID)
-			_ = st.ForgetFolderSessionsByID(h.Name, ownerID)
-		}
-		cache := st.LoadSessionCache()
-		for _, s := range slices.Clone(cache.Sessions[h.Name]) {
-			ids = append(ids, s.ID)
-			_ = st.ForgetFolderSessionsByID(h.Name, s.ID)
-		}
-		st.ForgetSessions(h.Name, ids)
-		return nil
-	case errors.As(err, &ue) && ue.Code == "host_not_found":
-		return nil
-	default:
-		return err
-	}
+	return eng.ForgetGoneSessionMachine(ctx, h, ownerID)
 }
