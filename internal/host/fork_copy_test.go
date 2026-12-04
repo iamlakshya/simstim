@@ -266,3 +266,176 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 		t.Fatal("ApplyForkPolicyLayers succeeded on invalid deny target, want error")
 	}
 }
+
+func TestForkReservationRefresherRetireAndStopPreventsClobberOrResurrection(t *testing.T) {
+	t.Run("retire_stops_refreshing_one_child_while_siblings_continue", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+		origRefresh := forkReservationRefreshInterval
+		forkReservationRefreshInterval = 5 * time.Millisecond
+		t.Cleanup(func() { forkReservationRefreshInterval = origRefresh })
+
+		now := time.Now().UTC()
+		c1 := &Manifest{
+			Schema: 1, ID: "rfret234", Name: "c1", CreatedAt: now,
+			Status: Status{State: StateStarting, Since: now},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		c2 := &Manifest{
+			Schema: 1, ID: "rfret235", Name: "c2", CreatedAt: now,
+			Status: Status{State: StateStarting, Since: now},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		for _, m := range []*Manifest{c1, c2} {
+			if err := m.Save(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		orig1, err := LoadManifest(c1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig2, err := LoadManifest(c2.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		refresher := startForkReservationRefresher([]plannedForkChild{
+			{idx: 0, manifest: c1},
+			{idx: 1, manifest: c2},
+		})
+		defer refresher.stop()
+
+		waitAdvance := func(id string, after time.Time) time.Time {
+			t.Helper()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if cur, lerr := LoadManifest(id); lerr == nil && cur.UpdatedAt.After(after) {
+					return cur.UpdatedAt
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Fatalf("manifest %s UpdatedAt did not advance past %v", id, after)
+			return time.Time{}
+		}
+
+		// Both children refresh before retirement.
+		_ = waitAdvance(c1.ID, orig1.UpdatedAt)
+		c2Mark := waitAdvance(c2.ID, orig2.UpdatedAt)
+
+		// Retire c1: c1 must not be overwritten even while still StateStarting,
+		// whereas c2 continues refreshing.
+		refresher.retire(c1.ID)
+		c1Live, err := LoadManifest(c1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c1Live.Run.Unit = "booting-unit.service"
+		if err := c1Live.Save(); err != nil {
+			t.Fatal(err)
+		}
+		retiredTS := c1Live.UpdatedAt
+
+		c2Mark = waitAdvance(c2.ID, c2Mark)
+		c2Mark = waitAdvance(c2.ID, c2Mark)
+
+		after1, err := LoadManifest(c1.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !after1.UpdatedAt.Equal(retiredTS) || after1.Run.Unit != "booting-unit.service" {
+			t.Fatalf("retired child manifest was clobbered: unit=%q updated=%v, want booting-unit.service %v",
+				after1.Run.Unit, after1.UpdatedAt, retiredTS)
+		}
+
+		// Removing retired c1's directory must not be resurrected while c2 keeps refreshing.
+		if err := removeSessionDir(paths.SessionDir(c1.ID)); err != nil {
+			t.Fatal(err)
+		}
+		_ = waitAdvance(c2.ID, c2Mark)
+		if _, statErr := os.Stat(paths.SessionDir(c1.ID)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("retired child directory was resurrected: stat err = %v", statErr)
+		}
+
+		// stop() is idempotent and prevents c2's removed directory from resurrecting.
+		refresher.stop()
+		refresher.stop()
+		if err := removeSessionDir(paths.SessionDir(c2.ID)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(25 * time.Millisecond)
+		if _, statErr := os.Stat(paths.SessionDir(c2.ID)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("stopped refresher resurrected child directory: stat err = %v", statErr)
+		}
+	})
+
+	t.Run("failed_first_child_is_not_resurrected_while_second_child_boots", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+		origLimit := admitMemoryLimit
+		admitMemoryLimit = func() int64 { return 16 << 30 }
+		t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+		origRefresh := forkReservationRefreshInterval
+		forkReservationRefreshInterval = 5 * time.Millisecond
+		t.Cleanup(func() { forkReservationRefreshInterval = origRefresh })
+
+		origStop := stopForkHolder
+		stopForkHolder = func(string, *Manifest) error { return nil }
+		t.Cleanup(func() { stopForkHolder = origStop })
+
+		parentID := "rfcl2345"
+		parentWork := paths.WorkDir(parentID)
+		if err := paths.EnsurePrivateDir(parentWork); err != nil {
+			t.Fatal(err)
+		}
+		parent := &Manifest{
+			Schema: 1, ID: parentID, Name: "refresh-fail1", Cwd: "/work",
+			Limits: Limits{MemoryMax: 512 << 20},
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process", WorkspaceHost: parentWork, WorkspaceGuest: "/work"},
+		}
+		if err := parent.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		var failedID string
+		calls := 0
+		origSup := startSupervisor
+		startSupervisor = func(m *Manifest) error {
+			calls++
+			if calls == 1 {
+				failedID = m.ID
+				return errors.New("first child boot failed")
+			}
+			// Give the refresher time to tick while child 2 boots after child 1 was cleaned up.
+			time.Sleep(40 * time.Millisecond)
+			m.Run.AgentPID = 2222
+			m.Status = Status{State: StateWorking, Since: time.Now().UTC()}
+			return m.Save()
+		}
+		t.Cleanup(func() { startSupervisor = origSup })
+
+		res, err := Fork(api.ForkArgs{ID: parentID, Count: 2})
+		if err != nil {
+			t.Fatalf("Fork(count=2): %v", err)
+		}
+		if len(res.Children) != 2 || res.Children[0].Error == nil || res.Children[1].Session == nil {
+			t.Fatalf("unexpected Fork children: %+v", res.Children)
+		}
+		if failedID == "" {
+			t.Fatal("failedID not recorded")
+		}
+		if _, statErr := os.Stat(paths.SessionDir(failedID)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("cleaned-up first child %s was resurrected: stat err = %v", failedID, statErr)
+		}
+	})
+}

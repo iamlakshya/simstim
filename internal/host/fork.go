@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
@@ -123,17 +122,18 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	for i, p := range admitted {
 		childIDs[i] = p.manifest.ID
 	}
-	stopRefresh := startForkReservationRefresher(admitted)
-	defer stopRefresh()
+	refresher := startForkReservationRefresher(admitted)
+	defer refresher.stop()
 	livePolicy, copied, err := copyForkChildrenData(parent, childIDs)
 	if err != nil {
+		refresher.stop()
 		if cleanErr := cleanupForkChildren(admitted, copied); cleanErr != nil {
 			err = appendForkCleanupError(err, cleanErr)
 		}
 		return nil, err
 	}
 
-	if err := startAdmittedForkChildren(items, admitted, livePolicy, secrets, sourceReclaimable); err != nil {
+	if err := startAdmittedForkChildren(items, admitted, livePolicy, secrets, sourceReclaimable, refresher); err != nil {
 		return nil, err
 	}
 	return &api.ForkResult{
@@ -193,55 +193,6 @@ func admitForkChildren(parent *Manifest, names, childArgv []string, why string, 
 		admitted = append(admitted, plannedForkChild{idx: i, manifest: child})
 	}
 	return items, admitted, sourceReclaimable, firstErr
-}
-
-// startForkReservationRefresher periodically refreshes UpdatedAt on admitted
-// StateStarting child manifests under place.lock while copying runs, so long
-// copies never let startingReservationWindow expire before children start.
-func startForkReservationRefresher(admitted []plannedForkChild) func() {
-	interval := forkReservationRefreshInterval
-	if interval <= 0 || len(admitted) == 0 {
-		return func() {}
-	}
-	ids := make([]string, len(admitted))
-	for i, p := range admitted {
-		ids[i] = p.manifest.ID
-	}
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-t.C:
-				refreshForkChildReservations(ids)
-			}
-		}
-	}()
-	return func() {
-		close(stop)
-		wg.Wait()
-	}
-}
-
-func refreshForkChildReservations(childIDs []string) {
-	unlock, err := lockPlace()
-	if err != nil {
-		return
-	}
-	defer unlock()
-	for _, cid := range childIDs {
-		m, err := LoadManifest(cid)
-		if err != nil || m == nil || m.Status.State != StateStarting {
-			continue
-		}
-		_ = m.Save()
-	}
 }
 
 func cleanupForkChild(child *Manifest, hasSlotCopy, confirmedCopied bool) error {
@@ -333,7 +284,7 @@ func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse
 	return ForkCopyResponse{}, copied, nil
 }
 
-func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild, livePolicy ForkCopyResponse, secrets map[string]api.Secret, sourceReclaimable int64) error {
+func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild, livePolicy ForkCopyResponse, secrets map[string]api.Secret, sourceReclaimable int64, refresher *forkReservationRefresher) error {
 	started := 0
 	var firstStartErr error
 	for _, p := range admitted {
@@ -358,6 +309,9 @@ func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild
 				StatusReason:      child.Status.Reason,
 			})
 		}
+		// Retire child from background reservation refreshes before either
+		// booting it or cleaning it up, while keeping remaining children active.
+		refresher.retire(child.ID)
 		var (
 			info    *SessionInfo
 			stopped = true
