@@ -135,8 +135,9 @@ func checkUserTrust(ctx context.Context, h Host) ([]ssh.PublicKey, string, trust
 		if status := classifyHostKeyStderr(stderr); status != trustError {
 			return nil, "", status, nil
 		}
-		if strings.Contains(stderr, "Permission denied") {
-			// OpenSSH only reaches authentication after host-key verification succeeds.
+		if verifiedFP != "" && strings.Contains(stderr, "Permission denied") {
+			// OpenSSH only reaches authentication after host-key verification
+			// succeeds, and DEBUG1 reported the exact fingerprint it trusted.
 			return nil, verifiedFP, trustTrusted, nil
 		}
 	}

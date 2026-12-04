@@ -335,17 +335,34 @@ func TestPinFromKnownHostsRefusesWhenVerifiedFPMissing(t *testing.T) {
 	ctx := WithStore(context.Background(), st)
 	binDir := t.TempDir()
 	fakeSSH := filepath.Join(binDir, "ssh")
-	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"-G\" ] && exit 0; done\necho 'Permission denied (publickey).' >&2\nexit 255\n"
-	if err := os.WriteFile(fakeSSH, []byte(script), 0o700); err != nil {
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	// Auth succeeds with no host-key output and no DEBUG1 verified fingerprint:
+	// must refuse rather than running an unauthenticated scan.
+	scriptOK := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"-G\" ] && exit 0; done\nexit 0\n"
+	if err := os.WriteFile(fakeSSH, []byte(scriptOK), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
 	_, err := PinHostKey(ctx, Host{Name: "box", SSH: "box"}, PinOptions{})
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Kind != KindRefused || ue.Code != "host_key_mismatch" {
-		t.Fatalf("PinHostKey without verified fingerprint = %+v, want KindRefused host_key_mismatch", err)
+		t.Fatalf("PinHostKey on empty verified session = %+v, want KindRefused host_key_mismatch", err)
 	}
 	if st.HasPin("box") {
-		t.Fatal("pin file written despite missing verified fingerprint")
+		t.Fatal("pin file written despite missing verified fingerprint on empty session")
+	}
+
+	// Auth fails with Permission denied and no DEBUG1 verified fingerprint:
+	// must propagate the SSH error and write no pin.
+	scriptDenied := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"-G\" ] && exit 0; done\necho 'Permission denied (publickey).' >&2\nexit 255\n"
+	if err := os.WriteFile(fakeSSH, []byte(scriptDenied), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = PinHostKey(ctx, Host{Name: "box", SSH: "box"}, PinOptions{})
+	if err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("PinHostKey on unverified Permission denied = %v, want Permission denied error", err)
+	}
+	if st.HasPin("box") {
+		t.Fatal("pin file written despite missing verified fingerprint on Permission denied")
 	}
 }
