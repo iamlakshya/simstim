@@ -200,10 +200,8 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	clear(spawnReq.Secrets)
 	if err != nil {
 		msg := "the sandbox did not answer spawn: " + err.Error()
-		if rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil); rbErr != nil {
-			msg += "; rollback failed: " + rbErr.Error()
-		}
-		writeResponseError(w, req.ID, "sandbox_stopped", msg, "Check ls and resume the sandbox if stopped.")
+		rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil)
+		s.writeSpawnRollbackError(w, req.ID, "sandbox_stopped", msg, "Check ls and resume the sandbox if stopped.", rbErr, pending, cm.ID, primaryUnit)
 		return
 	}
 	if !resp.OK {
@@ -214,29 +212,21 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	var sr guest.SpawnResp
 	if err := json.Unmarshal(resp.Result, &sr); err != nil || sr.PID <= 0 {
 		msg := "guest spawn reply did not include a valid PID"
-		if rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil); rbErr != nil {
-			msg += "; rollback failed: " + rbErr.Error()
-		}
-		writeResponseError(w, req.ID, "spawn_failed", msg, "Check the session logs and try again.")
+		rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil)
+		s.writeSpawnRollbackError(w, req.ID, "spawn_failed", msg, "Check the session logs and try again.", rbErr, pending, cm.ID, primaryUnit)
 		return
 	}
 
 	sock, ln, lerr := listenChildSocket(cm.ID)
 	if lerr != nil {
-		if rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil); rbErr != nil {
-			lerr.Message += "; rollback failed: " + rbErr.Error()
-		}
-		writeResponse(w, req.ID, nil, lerr)
+		rbErr := s.rollbackCommittedChild(cm.ID, pending, "", nil)
+		s.writeSpawnRollbackError(w, req.ID, lerr.Code, lerr.Message, lerr.Hint, rbErr, pending, cm.ID, primaryUnit)
 		return
 	}
 
 	savedCopy, rbErr, ok := s.commitSpawnedChild(pending, cm, sock, ln, sr, primaryUnit)
 	if !ok {
-		msg := "the sandbox stopped while starting the session"
-		if rbErr != nil {
-			msg += "; rollback failed: " + rbErr.Error()
-		}
-		writeResponseError(w, req.ID, "sandbox_stopped", msg, "Resume the sandbox and try again.")
+		s.writeSpawnRollbackError(w, req.ID, "sandbox_stopped", "the sandbox stopped while starting the session", "Resume the sandbox and try again.", rbErr, pending, cm.ID, primaryUnit)
 		return
 	}
 
@@ -245,10 +235,8 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 			s.log.Error("spawned manifest not saved; rolling back child", "session", cm.ID, "err", err)
 		}
 		msg := "could not save spawned session manifest: " + err.Error()
-		if rbErr := s.rollbackCommittedChild(cm.ID, pending, sock, ln); rbErr != nil {
-			msg += "; rollback failed: " + rbErr.Error()
-		}
-		writeResponseError(w, req.ID, "save_failed", msg, "Check disk space and permissions on the host.")
+		rbErr := s.rollbackCommittedChild(cm.ID, pending, sock, ln)
+		s.writeSpawnRollbackError(w, req.ID, "save_failed", msg, "Check disk space and permissions on the host.", rbErr, pending, cm.ID, primaryUnit)
 		return
 	}
 	s.allowAndRecordExtraAgent(cm.Agent.Kind)

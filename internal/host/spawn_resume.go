@@ -2,10 +2,12 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 // wakeSandboxChildren respawns persisted child sessions of primaryID inside
@@ -202,6 +204,12 @@ func resumeChildInSandboxLocked(id, primaryID string, child *Manifest, a api.Res
 			Since:  time.Now().UTC(),
 			Source: "host",
 			Reason: "failed to resume child session in sandbox: " + err.Error(),
+		}
+		var pe *proto.Error
+		if errors.As(err, &pe) {
+			if retained, ok := parseSpawnRetained(pe); ok {
+				applySpawnRetained(child, retained)
+			}
 		}
 		_ = child.Save()
 		return nil, UserError("start_failed", err.Error(), "Check the sandbox status with `"+brand.Name+" ls`.")

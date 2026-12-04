@@ -431,6 +431,60 @@ func TestSpawnInSandboxEnforcesSecretIsolation(t *testing.T) {
 	if err != nil || reloaded.Status.State != StateWorking {
 		t.Fatalf("committed child manifest after dropped response = (%+v, %v), want preserved working manifest", reloaded, err)
 	}
+
+	// 5. Explicit supervisor error carrying SpawnRetainedData preserves the child
+	// directory and merges recovery metadata into manifest.json even when !alive(id) (R4 #3).
+	pRetainID := NewID()
+	pRetain := &Manifest{
+		Schema: 1, ID: pRetainID, Name: "retain-app", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := pRetain.Save(); err != nil {
+		t.Fatal(err)
+	}
+	getRetainReqs := listenMockSupervisorSpawnHandler(t, pRetainID, func(w *proto.Writer, req proto.Request, sr SpawnSocketRequest) {
+		data, _ := json.Marshal(SpawnRetainedData{
+			Retained:  true,
+			ID:        sr.Manifest.ID,
+			SandboxOf: pRetainID,
+			HolderPID: 4321,
+			AgentPID:  8765,
+			Unit:      "session-retain.service",
+			State:     StateWorking,
+			Reason:    "could not save spawned session manifest; rollback failed",
+		})
+		_ = w.WriteJSON(proto.TResponse, proto.Response{
+			ID: req.ID,
+			OK: false,
+			Error: &proto.Error{
+				Code:    "save_failed",
+				Message: "could not save spawned session manifest; rollback failed",
+				Hint:    "Check ls and stop the retained session.",
+				Data:    data,
+			},
+		})
+	})
+	if _, err := SpawnInSandbox(NewArgs{In: pRetainID, Agent: "shell", Argv: []string{"/bin/sh"}}); !errors.As(err, &pe) || pe.Code != "save_failed" {
+		t.Fatalf("SpawnInSandbox(retained rollback failure) = %v, want save_failed", err)
+	}
+	retainReqs := getRetainReqs()
+	if len(retainReqs) != 1 {
+		t.Fatalf("retain spawn requests = %d, want 1", len(retainReqs))
+	}
+	retainedID := retainReqs[0].Manifest.ID
+	if alive(retainedID) {
+		t.Fatalf("test expected !alive(%s) to exercise non-socket retention path", retainedID)
+	}
+	retainedM, err := LoadManifest(retainedID)
+	if err != nil {
+		t.Fatalf("retained child manifest was deleted on rollback failure: %v", err)
+	}
+	if retainedM.Run.HolderPID != 4321 || retainedM.Run.AgentPID != 8765 || retainedM.Run.Unit != "session-retain.service" || retainedM.Status.State != StateWorking {
+		t.Fatalf("retained child manifest missing recovery metadata: %+v", retainedM)
+	}
 }
 
 func TestResumeStoppedPrimaryRoutesSecretsSeparatelyAndWakeMarksError(t *testing.T) {

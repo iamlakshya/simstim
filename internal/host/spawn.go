@@ -32,6 +32,75 @@ type SpawnSocketRequest struct {
 	Ephemeral bool     `json:"ephemeral,omitempty"`
 }
 
+// SpawnRetainedData is encoded in proto.Error.Data when the supervisor's spawn
+// rollback could not confirm that the guest child stopped and therefore
+// retained tracking ownership of the child session. Callers must keep the
+// child's session directory and merge this recovery metadata into its manifest
+// instead of deleting it.
+type SpawnRetainedData struct {
+	Retained  bool      `json:"retained"`
+	ID        string    `json:"id,omitempty"`
+	SandboxOf string    `json:"sandbox_of,omitempty"`
+	HolderPID int       `json:"holder_pid,omitempty"`
+	AgentPID  int       `json:"agent_pid,omitempty"`
+	Unit      string    `json:"unit,omitempty"`
+	Socket    string    `json:"socket,omitempty"`
+	BootID    string    `json:"boot_id,omitempty"`
+	StartedAt time.Time `json:"started_at,omitempty"`
+	State     string    `json:"state,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+}
+
+func parseSpawnRetained(pe *proto.Error) (SpawnRetainedData, bool) {
+	if pe == nil || len(pe.Data) == 0 {
+		return SpawnRetainedData{}, false
+	}
+	var data SpawnRetainedData
+	if json.Unmarshal(pe.Data, &data) != nil || !data.Retained {
+		return SpawnRetainedData{}, false
+	}
+	return data, true
+}
+
+func applySpawnRetained(m *Manifest, d SpawnRetainedData) {
+	if m == nil {
+		return
+	}
+	if d.SandboxOf != "" && m.SandboxOf == "" {
+		m.SandboxOf = d.SandboxOf
+	}
+	if d.HolderPID > 0 {
+		m.Run.HolderPID = d.HolderPID
+	}
+	if d.AgentPID > 0 {
+		m.Run.AgentPID = d.AgentPID
+	}
+	if d.Unit != "" {
+		m.Run.Unit = d.Unit
+	}
+	if d.Socket != "" {
+		m.Run.Socket = d.Socket
+	}
+	if d.BootID != "" {
+		m.Run.BootID = d.BootID
+	}
+	if !d.StartedAt.IsZero() {
+		m.Run.StartedAt = d.StartedAt
+	}
+	if d.State != "" {
+		m.Status.State = d.State
+	}
+	if d.Reason != "" {
+		m.Status.Reason = d.Reason
+	}
+	if m.Status.Since.IsZero() {
+		m.Status.Since = time.Now().UTC()
+	}
+	if m.Status.Source == "" {
+		m.Status.Source = "spawn"
+	}
+}
+
 // sandboxRootID returns the primary session ID for m's sandbox.
 func sandboxRootID(m *Manifest) string {
 	if m != nil && m.SandboxOf != "" {
@@ -227,6 +296,11 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	if err != nil {
 		var pe *proto.Error
 		if errors.As(err, &pe) {
+			if retained, ok := parseSpawnRetained(pe); ok {
+				applySpawnRetained(cm, retained)
+				_ = cm.Save()
+				return nil, err
+			}
 			if !alive(id) {
 				_ = removeSessionDir(paths.SessionDir(id))
 			}

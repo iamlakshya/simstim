@@ -2,14 +2,18 @@ package supervisor
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"slices"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func (s *Supervisor) closeChildSockets() {
@@ -189,4 +193,66 @@ func (s *Supervisor) retainFailedRollbackChild(id string, child *sandboxSession,
 	if startLoop {
 		s.startChildAcceptLoop(child)
 	}
+}
+
+// writeSpawnRollbackError writes a spawn failure response. When rbErr is
+// non-nil (meaning rollback could not confirm that the guest child stopped and
+// the supervisor retained tracking ownership), it attaches host.SpawnRetainedData
+// in proto.Error.Data so callers preserve the child's session directory and
+// recovery manifest instead of deleting it.
+func (s *Supervisor) writeSpawnRollbackError(
+	w *proto.Writer,
+	reqID uint64,
+	code, msg, defaultHint string,
+	rbErr error,
+	child *sandboxSession,
+	id, primaryUnit string,
+) {
+	if rbErr == nil {
+		writeResponseError(w, reqID, code, msg, defaultHint)
+		return
+	}
+	fullMsg := msg + "; rollback failed: " + rbErr.Error()
+	retained := host.SpawnRetainedData{
+		Retained:  true,
+		ID:        id,
+		SandboxOf: s.id,
+		HolderPID: os.Getpid(),
+		Unit:      primaryUnit,
+		BootID:    host.BootID(),
+		State:     host.StateStarting,
+		Reason:    api.CleanText(fullMsg, maxReasonRunes),
+	}
+	s.mu.Lock()
+	if child != nil && child.m != nil {
+		if child.m.Run.HolderPID > 0 {
+			retained.HolderPID = child.m.Run.HolderPID
+		}
+		if child.m.Run.AgentPID > 0 {
+			retained.AgentPID = child.m.Run.AgentPID
+		}
+		if child.m.Run.Unit != "" {
+			retained.Unit = child.m.Run.Unit
+		}
+		if child.m.Run.Socket != "" {
+			retained.Socket = child.m.Run.Socket
+		}
+		if child.m.Run.BootID != "" {
+			retained.BootID = child.m.Run.BootID
+		}
+		if !child.m.Run.StartedAt.IsZero() {
+			retained.StartedAt = child.m.Run.StartedAt
+		}
+		if child.m.Status.State != "" {
+			retained.State = child.m.Status.State
+		}
+	}
+	s.mu.Unlock()
+	data, _ := json.Marshal(retained)
+	writeResponse(w, reqID, nil, &proto.Error{
+		Code:    code,
+		Message: fullMsg,
+		Hint:    fmt.Sprintf("Check ls and stop or kill session %s (or sandbox %s) before retrying.", id, s.id),
+		Data:    data,
+	})
 }

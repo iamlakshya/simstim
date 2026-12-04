@@ -130,6 +130,70 @@ func TestHandleSpawnRollsBackOnSaveChildFailureAndDefersExtraAgents(t *testing.T
 		}
 	})
 
+	t.Run("save_child_failure_with_refused_rollback_returns_retained_metadata", func(t *testing.T) {
+		sup, gr, gw := newFakeCtlSupervisor(t, "sprt2345")
+		const childID = "chrt2345"
+
+		mPath := paths.Manifest(childID)
+		if err := os.MkdirAll(mPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			sup.closeChildSockets()
+			_ = os.RemoveAll(paths.SessionDir(childID))
+		})
+
+		go func() {
+			for {
+				f, err := proto.Read(gr)
+				if err != nil {
+					return
+				}
+				var req proto.Request
+				if json.Unmarshal(f.Payload, &req) != nil {
+					continue
+				}
+				switch req.Op {
+				case "spawn":
+					res, _ := json.Marshal(guest.SpawnResp{PID: 5555, Cols: 80, Rows: 24})
+					_ = gw.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+				case "kill_session":
+					_ = gw.WriteJSON(proto.TResponse, proto.Response{
+						ID:    req.ID,
+						OK:    false,
+						Error: &proto.Error{Code: "kill_failed", Message: "guest refused rollback"},
+					})
+				}
+			}
+		}()
+
+		raw, _ := json.Marshal(SpawnPayload{
+			Manifest: host.Manifest{
+				ID:    childID,
+				Agent: host.AgentInfo{Kind: "codex", Argv: []string{"codex"}},
+			},
+		})
+		var buf bytes.Buffer
+		sup.handleSpawn(proto.NewWriter(&buf), proto.Request{ID: 1, Op: api.OpSpawn, Args: raw})
+		resp := readSingleResp(t, &buf)
+		if resp.OK || resp.Error == nil || resp.Error.Code != "save_failed" {
+			t.Fatalf("spawn with blocked manifest + refused rollback = %+v, want save_failed", resp)
+		}
+		var retained host.SpawnRetainedData
+		if err := json.Unmarshal(resp.Error.Data, &retained); err != nil {
+			t.Fatalf("unmarshal SpawnRetainedData (%q): %v", string(resp.Error.Data), err)
+		}
+		if !retained.Retained || retained.ID != childID || retained.SandboxOf != "sprt2345" || retained.AgentPID != 5555 || retained.State != host.StateWorking {
+			t.Fatalf("SpawnRetainedData = %+v, want Retained=true ID=%s SandboxOf=sprt2345 AgentPID=5555 State=working", retained, childID)
+		}
+		sup.mu.Lock()
+		_, tracked := sup.sessions[childID]
+		sup.mu.Unlock()
+		if !tracked {
+			t.Fatal("child dropped from s.sessions despite refused rollback")
+		}
+	})
+
 	t.Run("successful_spawn_serializes_extra_agent_under_policyMu", func(t *testing.T) {
 		sup, gr, gw := newFakeCtlSupervisor(t, "sppm2345")
 		const childID = "chpm2345"
