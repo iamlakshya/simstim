@@ -24,12 +24,15 @@ func SystemdUser() bool {
 }
 
 func systemdUserContext(ctx context.Context) bool {
-	out, code, err := probeSystemdContext(ctx)
-	if err != nil {
-		return false
-	}
-	ok, err := interpretSystemdRunning(out, code)
+	ok, err := userManagerScopeWanted(ctx)
 	return err == nil && ok
+}
+
+func launchCommandContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 // UnitName is the systemd unit of a session.
@@ -90,7 +93,11 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 	// process opens it, so that the log has one writer while it runs. The
 	// report of a failed start reads only what came after them.
 	var from int64
-	if systemdUserContext(ctx) {
+	hasSystemd, err := userManagerScopeWanted(ctx)
+	if err != nil {
+		return fmt.Errorf("check systemd user manager before starting %s: %w", subcmd, err)
+	}
+	if hasSystemd {
 		// All sessions together stay below the host's memory minus the
 		// reserve. Without that limit the session still starts, under its
 		// own cap.
@@ -125,15 +132,21 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 		}
 		args = append(args, exe, subcmd, m.ID)
 		from = logFileSize(logPath)
-		cmd := exec.CommandContext(ctx, "systemd-run", args...)
+		cmdCtx, cmdCancel := launchCommandContext(ctx, timeout)
+		cmd := exec.CommandContext(cmdCtx, "systemd-run", args...)
 		cmd.WaitDelay = 5 * time.Second
 		out := newCappedBuffer(64<<10, nil)
 		cmd.Stdout, cmd.Stderr = out, out
-		if err := cmd.Run(); err != nil {
+		runErr := cmd.Run()
+		cmdCancel()
+		if runErr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(out.String()))
+			if cmdCtx.Err() != nil {
+				return fmt.Errorf("systemd-run timed out after %s: %w", timeout, cmdCtx.Err())
+			}
+			return fmt.Errorf("systemd-run: %w: %s", runErr, strings.TrimSpace(out.String()))
 		}
 		m.Run.Unit = unit
 	} else {

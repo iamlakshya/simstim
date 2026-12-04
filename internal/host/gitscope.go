@@ -92,14 +92,23 @@ func probeSystemdContext(parent context.Context) (string, int, error) {
 		got <- read{b, err}
 	}()
 	waitErr := cmd.Wait()
-	var out read
+	var (
+		out      read
+		unclosed bool
+	)
 	select {
 	case out = <-got:
 	case <-ctx.Done():
+		_ = r.Close()
+		<-got
 	case <-time.After(time.Second): // systemctl ended, and its output stays open
-		return "", 0, errors.New("its output did not close after it ended")
+		unclosed = true
+		_ = r.Close()
+		<-got
 	}
 	switch {
+	case unclosed:
+		return "", 0, errors.New("its output did not close after it ended")
 	case ctx.Err() != nil:
 		return "", 0, errors.New("it did not answer within " + gitScopeProbeTimeout.String())
 	case out.err != nil:
