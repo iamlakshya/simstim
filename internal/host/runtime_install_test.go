@@ -129,9 +129,36 @@ func TestFetchRuntimeModesVerificationAndIdempotency(t *testing.T) {
 		}
 	}
 
-	st := RuntimeStatusReport()
-	if len(st.Runtimes) != 1 || st.Runtimes[0] != "2026.11.0" || len(st.Files) != 3 {
-		t.Fatalf("RuntimeStatusReport = %+v", st)
+	st, err := RuntimeStatusReport()
+	if err != nil || len(st.Runtimes) != 1 || st.Runtimes[0] != "2026.11.0" || len(st.Files) != 3 {
+		t.Fatalf("RuntimeStatusReport = (%+v, %v)", st, err)
+	}
+
+	// Corrupt runtime label receipt must return an error instead of an empty list.
+	badLabel := filepath.Join(paths.ArtefactsRuntimeDir(), "broken-rt.json")
+	if err := os.WriteFile(badLabel, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RuntimeStatusReport(); err == nil {
+		t.Fatal("RuntimeStatusReport succeeded with corrupt label JSON, want error")
+	}
+	if err := os.Remove(badLabel); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unreadable artefacts/sha256 directory must return an error rather than an empty map.
+	if os.Geteuid() != 0 {
+		shaDir := paths.ArtefactsSHA256Dir()
+		if err := os.Chmod(shaDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(shaDir, 0o700) })
+		if _, err := RuntimeStatusReport(); err == nil {
+			t.Fatal("RuntimeStatusReport succeeded with unreadable artefacts/sha256, want error")
+		}
+		if err := os.Chmod(shaDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -204,6 +231,17 @@ func TestFetchRuntimeRejectsBadDigestOversizeTruncatedAndHTTP(t *testing.T) {
 			}
 		})
 	}
+
+	// Cancelled download preserves context.Canceled instead of wrapping runtime_fetch_failed.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := FetchRuntime(cctx, api.RuntimeFetchArgs{
+		Items: []api.RuntimeAsset{{
+			Kind: "kernel", Name: "guest", SHA256: wantHex, Size: int64(len(good)), URL: srv.URL + "/wrong",
+		}},
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled FetchRuntime err = %v, want context.Canceled", err)
+	}
 }
 
 func TestFetchRuntimeConcurrentTransfersAndActiveProgress(t *testing.T) {
@@ -255,22 +293,22 @@ func TestFetchRuntimeConcurrentTransfersAndActiveProgress(t *testing.T) {
 	// sees active transfers while an unrelated tracker remains isolated.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		st := runtimeStatusReportWith(tracker, false, nil)
-		if len(st.Active) == 2 && st.Active[0].Bytes > 0 && st.Active[1].Bytes > 0 {
+		st, serr := runtimeStatusReportWith(tracker, false, nil)
+		if serr == nil && len(st.Active) == 2 && st.Active[0].Bytes > 0 && st.Active[1].Bytes > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	st := runtimeStatusReportWith(tracker, false, nil)
-	if len(st.Active) != 2 {
+	st, serr := runtimeStatusReportWith(tracker, false, nil)
+	if serr != nil || len(st.Active) != 2 {
 		close(release)
 		wg.Wait()
-		t.Fatalf("active transfers = %+v, want 2", st.Active)
+		t.Fatalf("active transfers = (%+v, %v), want 2", st.Active, serr)
 	}
-	if other := runtimeStatusReportWith(otherTracker, false, nil); len(other.Active) != 0 {
+	if other, oerr := runtimeStatusReportWith(otherTracker, false, nil); oerr != nil || len(other.Active) != 0 {
 		close(release)
 		wg.Wait()
-		t.Fatalf("unrelated tracker observed active transfers %+v, want empty", other.Active)
+		t.Fatalf("unrelated tracker observed active transfers (%+v, %v), want empty", other.Active, oerr)
 	}
 	entries, err := os.ReadDir(paths.ArtefactsIncomingDir())
 	if err != nil || len(entries) != 2 {

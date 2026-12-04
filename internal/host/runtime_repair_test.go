@@ -128,11 +128,14 @@ func TestRuntimeStatusVerifiedAndMemberArchiveRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	unverified := RuntimeStatusReport()
-	if unverified.Files[kHex] != int64(len(kern)) {
-		t.Fatalf("unverified RuntimeStatusReport = %+v", unverified.Files)
+	unverified, err := RuntimeStatusReport()
+	if err != nil || unverified.Files[kHex] != int64(len(kern)) {
+		t.Fatalf("unverified RuntimeStatusReport = (%+v, %v)", unverified.Files, err)
 	}
-	verified := RuntimeStatusReportWith(true, []string{kHex, vHex})
+	verified, err := RuntimeStatusReportWith(true, []string{kHex, vHex})
+	if err != nil {
+		t.Fatalf("verified RuntimeStatusReportWith: %v", err)
+	}
 	if _, ok := verified.Files[kHex]; ok {
 		t.Fatalf("verified status failed to omit in-place corrupted kernel: %+v", verified.Files)
 	}
@@ -156,8 +159,8 @@ func TestRuntimeStatusVerifiedAndMemberArchiveRepair(t *testing.T) {
 	if got, err := os.ReadFile(kPath); err != nil || !bytes.Equal(got, kern) {
 		t.Fatalf("repaired kernel mismatch: len=%d err=%v", len(got), err)
 	}
-	after := RuntimeStatusReportWith(true, []string{kHex, vHex})
-	if after.Files[kHex] != int64(len(kern)) || after.Files[vHex] != int64(len(vmm)) {
-		t.Fatalf("verified status after repair = %+v", after.Files)
+	after, err := RuntimeStatusReportWith(true, []string{kHex, vHex})
+	if err != nil || after.Files[kHex] != int64(len(kern)) || after.Files[vHex] != int64(len(vmm)) {
+		t.Fatalf("verified status after repair = (%+v, %v)", after.Files, err)
 	}
 }

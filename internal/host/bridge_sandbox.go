@@ -41,7 +41,8 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
-		b.reply(req.ID, runtimeStatusReportWith(b.transfers, a.Verify, a.Digests), nil)
+		res, err := runtimeStatusReportWith(b.transfers, a.Verify, a.Digests)
+		b.reply(req.ID, res, err)
 	case api.OpRuntimeFetch:
 		var a api.RuntimeFetchArgs
 		if !b.decodeArgs(req, &a) {

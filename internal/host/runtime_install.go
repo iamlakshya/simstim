@@ -64,7 +64,7 @@ func SetRuntimeHTTPForTest(c *http.Client, allowHTTP bool) func() {
 // RuntimeStatusReport returns the runtime labels installed on this host, the
 // content-addressed files present in artefacts/sha256/, and any live
 // runtime.fetch downloads in progress (isolation spec 14.9.3).
-func RuntimeStatusReport() api.RuntimeStatusResult {
+func RuntimeStatusReport() (api.RuntimeStatusResult, error) {
 	return runtimeStatusReportWith(nil, false, nil)
 }
 
@@ -72,18 +72,24 @@ func RuntimeStatusReport() api.RuntimeStatusResult {
 // hashes stored artefacts (restricted to digests when non-empty) so files
 // whose bytes no longer match their digest are omitted and repaired by
 // host upgrade.
-func RuntimeStatusReportWith(verify bool, digests []string) api.RuntimeStatusResult {
+func RuntimeStatusReportWith(verify bool, digests []string) (api.RuntimeStatusResult, error) {
 	return runtimeStatusReportWith(nil, verify, digests)
 }
 
-func runtimeStatusReportWith(tracker *runtimeTransferTracker, verify bool, digests []string) api.RuntimeStatusResult {
-	labels, _ := readStoredRuntimeLabels()
+func runtimeStatusReportWith(tracker *runtimeTransferTracker, verify bool, digests []string) (api.RuntimeStatusResult, error) {
+	labels, err := readStoredRuntimeLabels()
+	if err != nil {
+		return api.RuntimeStatusResult{}, err
+	}
 	runtimes := make([]string, 0, len(labels))
 	for _, l := range labels {
 		runtimes = append(runtimes, l.Runtime)
 	}
 	checkSet := normalizeDigestCheckSet(verify, digests)
-	files := scanStoredRuntimeFiles(verify, checkSet)
+	files, err := scanStoredRuntimeFiles(verify, checkSet)
+	if err != nil {
+		return api.RuntimeStatusResult{}, err
+	}
 	if verify {
 		dropUnextractedGVisor(files, checkSet)
 	}
@@ -92,7 +98,7 @@ func runtimeStatusReportWith(tracker *runtimeTransferTracker, verify bool, diges
 		Files:       files,
 		Active:      tracker.snapshot(),
 		ArtefactDir: paths.ArtefactsSHA256Dir(),
-	}
+	}, nil
 }
 
 func normalizeDigestCheckSet(verify bool, digests []string) map[string]bool {
@@ -108,11 +114,14 @@ func normalizeDigestCheckSet(verify bool, digests []string) map[string]bool {
 	return checkSet
 }
 
-func scanStoredRuntimeFiles(verify bool, checkSet map[string]bool) map[string]int64 {
+func scanStoredRuntimeFiles(verify bool, checkSet map[string]bool) (map[string]int64, error) {
 	files := map[string]int64{}
 	entries, err := os.ReadDir(paths.ArtefactsSHA256Dir())
 	if err != nil {
-		return files
+		if errors.Is(err, os.ErrNotExist) {
+			return files, nil
+		}
+		return nil, fmt.Errorf("read stored runtime artefacts: %w", err)
 	}
 	for _, e := range entries {
 		if e.IsDir() {
@@ -124,7 +133,13 @@ func scanStoredRuntimeFiles(verify bool, checkSet map[string]bool) map[string]in
 		}
 		p := paths.ArtefactFile(hexDigest)
 		fi, err := os.Lstat(p)
-		if err != nil || !fi.Mode().IsRegular() {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("inspect stored runtime artefact %s: %w", hexDigest, err)
+		}
+		if !fi.Mode().IsRegular() {
 			continue
 		}
 		if verify && (checkSet == nil || checkSet[hexDigest]) && !verifyExistingArtefact(p, hexDigest, fi.Size()) {
@@ -132,7 +147,7 @@ func scanStoredRuntimeFiles(verify bool, checkSet map[string]bool) map[string]in
 		}
 		files[hexDigest] = fi.Size()
 	}
-	return files
+	return files, nil
 }
 
 func dropUnextractedGVisor(files map[string]int64, checkSet map[string]bool) {
@@ -319,6 +334,9 @@ func downloadRuntimeToIncoming(ctx context.Context, tracker *runtimeTransferTrac
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", UserError("runtime_fetch_failed", fmt.Sprintf("could not download %s: %v", name, err), "Check host network access or retry with --images laptop.")
 	}
 	defer resp.Body.Close()
@@ -346,6 +364,9 @@ func downloadRuntimeToIncoming(ctx context.Context, tracker *runtimeTransferTrac
 	n, copyErr := io.Copy(io.MultiWriter(f, h, progressWriter{t: tr}), io.LimitReader(resp.Body, wantSize+1))
 	closeErr := f.Close()
 	if copyErr != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", UserError("runtime_fetch_failed", fmt.Sprintf("download of %s stopped: %v", name, copyErr), "Retry or pass --images laptop.")
 	}
 	if closeErr != nil {
