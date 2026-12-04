@@ -104,28 +104,14 @@ func (s *Supervisor) startFreezeRenewerWithLease(
 		defer mu.Unlock()
 		return latched
 	}
-	nextDelay := func() (time.Duration, time.Time) {
-		mu.Lock()
-		end := leaseEnd
-		mu.Unlock()
-		rem := time.Until(end)
-		if rem <= 0 {
-			return 0, end
-		}
-		delay := min(time.Duration(maxMS/2)*time.Millisecond, rem/2)
-		if delay < 10*time.Millisecond && rem > 10*time.Millisecond {
-			delay = 10 * time.Millisecond
-		}
-		if delay < time.Millisecond {
-			delay = time.Millisecond
-		}
-		return delay, end
-	}
 
 	go func() {
 		defer close(stopped)
 		for {
-			delay, curEnd := nextDelay()
+			mu.Lock()
+			curEnd := leaseEnd
+			mu.Unlock()
+			delay := freezeRenewDelay(maxMS, curEnd)
 			if delay <= 0 {
 				setErr(fmt.Errorf("%w: freeze lease expired before renewal", errFreezeRenewFailed))
 				return
@@ -141,40 +127,13 @@ func (s *Supervisor) startFreezeRenewerWithLease(
 				return
 			case <-timer.C:
 			}
-			renewSent := time.Now()
-			rem := curEnd.Sub(renewSent)
-			if rem <= 0 {
-				setErr(fmt.Errorf("%w: freeze lease expired before renewal", errFreezeRenewFailed))
-				return
-			}
-			wait := min(callTimeout, rem)
-			rctx, rcancel := context.WithTimeout(parentCtx, wait)
-			resp, err := s.ctlCall(rctx, "freeze", guest.FreezeReq{MaxMS: maxMS, Renew: true})
-			rcancel()
+			nextEnd, err := s.renewFreezeLeaseOnce(parentCtx, maxMS, curEnd, callTimeout)
 			if err != nil {
-				setErr(fmt.Errorf("%w: %w", errFreezeRenewFailed, err))
+				setErr(err)
 				return
 			}
-			if !resp.OK {
-				msg := "guest refused freeze renewal"
-				if resp.Error != nil && resp.Error.Message != "" {
-					msg = resp.Error.Message
-				}
-				setErr(fmt.Errorf("%w: %s", errFreezeRenewFailed, msg))
-				return
-			}
-			var fr guest.FreezeResp
-			if uerr := json.Unmarshal(resp.Result, &fr); uerr != nil || !fr.Frozen || !fr.Renewed || fr.MaxMS <= 0 {
-				setErr(fmt.Errorf("%w: guest freeze expired before renewal", errFreezeRenewFailed))
-				return
-			}
-			if !time.Now().Before(curEnd) {
-				setErr(fmt.Errorf("%w: renewal reply arrived after freeze lease expired", errFreezeRenewFailed))
-				return
-			}
-			nextMS := min(fr.MaxMS, maxMS)
 			mu.Lock()
-			leaseEnd = renewSent.Add(time.Duration(nextMS) * time.Millisecond)
+			leaseEnd = nextEnd
 			mu.Unlock()
 		}
 	}()
@@ -182,8 +141,7 @@ func (s *Supervisor) startFreezeRenewerWithLease(
 	stop = func() {
 		stopOnce.Do(func() {
 			mu.Lock()
-			expired := latched == nil && !time.Now().Before(leaseEnd)
-			if expired {
+			if latched == nil && !time.Now().Before(leaseEnd) {
 				latched = fmt.Errorf("%w: guest freeze lease expired before copy finished", errFreezeRenewFailed)
 			}
 			mu.Unlock()
@@ -192,4 +150,54 @@ func (s *Supervisor) startFreezeRenewerWithLease(
 		})
 	}
 	return stop, checkErr
+}
+
+func freezeRenewDelay(maxMS int, end time.Time) time.Duration {
+	rem := time.Until(end)
+	if rem <= 0 {
+		return 0
+	}
+	delay := min(time.Duration(maxMS/2)*time.Millisecond, rem/2)
+	if delay < 10*time.Millisecond && rem > 10*time.Millisecond {
+		delay = 10 * time.Millisecond
+	}
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	return delay
+}
+
+func (s *Supervisor) renewFreezeLeaseOnce(
+	parentCtx context.Context,
+	maxMS int,
+	curEnd time.Time,
+	callTimeout time.Duration,
+) (time.Time, error) {
+	renewSent := time.Now()
+	rem := curEnd.Sub(renewSent)
+	if rem <= 0 {
+		return time.Time{}, fmt.Errorf("%w: freeze lease expired before renewal", errFreezeRenewFailed)
+	}
+	rctx, rcancel := context.WithTimeout(parentCtx, min(callTimeout, rem))
+	resp, err := s.ctlCall(rctx, "freeze", guest.FreezeReq{MaxMS: maxMS, Renew: true})
+	rcancel()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: %w", errFreezeRenewFailed, err)
+	}
+	if !resp.OK {
+		msg := "guest refused freeze renewal"
+		if resp.Error != nil && resp.Error.Message != "" {
+			msg = resp.Error.Message
+		}
+		return time.Time{}, fmt.Errorf("%w: %s", errFreezeRenewFailed, msg)
+	}
+	var fr guest.FreezeResp
+	if uerr := json.Unmarshal(resp.Result, &fr); uerr != nil || !fr.Frozen || !fr.Renewed || fr.MaxMS <= 0 {
+		return time.Time{}, fmt.Errorf("%w: guest freeze expired before renewal", errFreezeRenewFailed)
+	}
+	if !time.Now().Before(curEnd) {
+		return time.Time{}, fmt.Errorf("%w: renewal reply arrived after freeze lease expired", errFreezeRenewFailed)
+	}
+	nextMS := min(fr.MaxMS, maxMS)
+	return renewSent.Add(time.Duration(nextMS) * time.Millisecond), nil
 }

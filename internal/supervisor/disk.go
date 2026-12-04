@@ -71,43 +71,8 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	s.mu.Unlock()
 
 	sessDir := paths.SessionDir(s.id)
-	if diskMax > 0 {
-		// On a microvm, disk.img (or /var/lib/<brand>/vms/<id>/session.disk for
-		// separate-account microVMs) is a sparse ext4 image whose hard cap is
-		// disk_max (the guest gets ENOSPC when full); measure real allocated
-		// blocks (matching `du`) rather than apparent sparse size (spec 17.1).
-		if isMicroVM {
-			diskPath := paths.SessionDisk(s.id)
-			if ownAccount {
-				diskPath = host.SlotSessionDiskPath(s.id)
-			}
-			if alloc, err := microvm.SessionDiskAllocatedBytes(diskPath); err == nil && alloc > diskMax {
-				detail := fmt.Sprintf("session disk allocated %d bytes, above disk_max %d bytes", alloc, diskMax)
-				s.triggerDiskFull(detail)
-				return
-			}
-		} else {
-			used, budgetHit, err := dirSizeBounded(sessDir, diskMax, s.doneCh, diskWalkMaxEntries, diskWalkMaxDuration)
-			if used > diskMax {
-				detail := fmt.Sprintf("session used %d bytes, above disk_max %d bytes", used, diskMax)
-				s.triggerDiskFull(detail)
-				return
-			}
-			if err != nil && !errors.Is(err, context.Canceled) {
-				if s.log != nil {
-					s.log.Warn("could not measure session disk usage", "dir", sessDir, "counted_bytes", used, "err", err)
-				}
-				if s.audit != nil {
-					s.audit.Record(AuditEntry{
-						Event:   "disk_check_failed",
-						Session: s.id,
-						Detail:  api.CleanText(fmt.Sprintf("could not measure session disk usage: %v", err), maxDetailRunes),
-					})
-				}
-			} else if budgetHit && s.log != nil {
-				s.log.Warn("session disk usage check hit traversal budget", "dir", sessDir, "counted_bytes", used)
-			}
-		}
+	if diskMax > 0 && s.checkSessionDiskMax(sessDir, diskMax, isMicroVM, ownAccount) {
+		return
 	}
 
 	minPct := s.opt.DiskFreePercent
@@ -133,6 +98,50 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	}
 }
 
+func (s *Supervisor) checkSessionDiskMax(sessDir string, diskMax int64, isMicroVM, ownAccount bool) bool {
+	// On a microvm, disk.img (or /var/lib/<brand>/vms/<id>/session.disk for
+	// separate-account microVMs) is a sparse ext4 image whose hard cap is
+	// disk_max (the guest gets ENOSPC when full); measure real allocated
+	// blocks (matching `du`) rather than apparent sparse size (spec 17.1).
+	if isMicroVM {
+		diskPath := paths.SessionDisk(s.id)
+		if ownAccount {
+			diskPath = host.SlotSessionDiskPath(s.id)
+		}
+		if alloc, err := microvm.SessionDiskAllocatedBytes(diskPath); err == nil && alloc > diskMax {
+			s.triggerDiskFull(fmt.Sprintf("session disk allocated %d bytes, above disk_max %d bytes", alloc, diskMax))
+			return true
+		}
+		return false
+	}
+	used, budgetHit, err := dirSizeBounded(sessDir, diskMax, s.doneCh, diskWalkMaxEntries, diskWalkMaxDuration)
+	if used > diskMax {
+		s.triggerDiskFull(fmt.Sprintf("session used %d bytes, above disk_max %d bytes", used, diskMax))
+		return true
+	}
+	s.reportDiskWalkOutcome(sessDir, used, budgetHit, err)
+	return false
+}
+
+func (s *Supervisor) reportDiskWalkOutcome(sessDir string, used int64, budgetHit bool, err error) {
+	if err != nil && !errors.Is(err, context.Canceled) {
+		if s.log != nil {
+			s.log.Warn("could not measure session disk usage", "dir", sessDir, "counted_bytes", used, "err", err)
+		}
+		if s.audit != nil {
+			s.audit.Record(AuditEntry{
+				Event:   "disk_check_failed",
+				Session: s.id,
+				Detail:  api.CleanText(fmt.Sprintf("could not measure session disk usage: %v", err), maxDetailRunes),
+			})
+		}
+		return
+	}
+	if budgetHit && s.log != nil {
+		s.log.Warn("session disk usage check hit traversal budget", "dir", sessDir, "counted_bytes", used)
+	}
+}
+
 func (s *Supervisor) triggerDiskFull(detail string) {
 	s.log.Warn("stopping sandbox: disk_full", "detail", detail)
 	s.audit.Record(AuditEntry{Event: "disk_full", Session: s.id, Detail: detail})
@@ -142,6 +151,26 @@ func (s *Supervisor) triggerDiskFull(detail string) {
 	s.requestStopKind(stopKindDiskFull, "disk_full: "+detail, true)
 }
 
+type diskWalkOutcome uint8
+
+const (
+	walkContinue diskWalkOutcome = iota
+	walkExceeded
+	walkBudgetHit
+	walkCanceled
+)
+
+type diskWalker struct {
+	limit      int64
+	done       <-chan struct{}
+	maxEntries int
+	deadline   time.Time
+	total      int64
+	entries    int
+	stack      []string
+	firstErr   error
+}
+
 // dirSizeBounded sums regular file sizes under root using bounded ReadDir
 // batches, stopping immediately when total exceeds limit, done closes, or the
 // entry/time budget expires. Vanished entries (fs.ErrNotExist) are skipped; the
@@ -149,111 +178,109 @@ func (s *Supervisor) triggerDiskFull(detail string) {
 // is retained and returned so callers never silently treat unreadable trees as
 // zero bytes, while still continuing to detect limit breaches in readable peers.
 func dirSizeBounded(root string, limit int64, done <-chan struct{}, maxEntries int, maxDur time.Duration) (int64, bool, error) {
-	var (
-		total    int64
-		entries  int
-		firstErr error
-		deadline time.Time
-	)
+	w := diskWalker{
+		limit:      limit,
+		done:       done,
+		maxEntries: maxEntries,
+		stack:      []string{root},
+	}
 	if maxDur > 0 {
-		deadline = time.Now().Add(maxDur)
+		w.deadline = time.Now().Add(maxDur)
 	}
-	stack := []string{root}
-	for len(stack) > 0 {
-		if diskWalkStopped(done) {
-			return total, false, context.Canceled
+	for len(w.stack) > 0 {
+		if outcome := w.checkStoppedOrExpired(); outcome != walkContinue {
+			return w.finish(outcome)
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return total, true, firstErr
-		}
-		dir := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-
-		exceeded, budgetHit, canceled := walkOneDirBatch(dir, limit, done, maxEntries, deadline, &total, &entries, &stack, &firstErr)
-		if exceeded {
-			return total, false, nil
-		}
-		if canceled {
-			return total, false, context.Canceled
-		}
-		if budgetHit {
-			return total, true, firstErr
+		dir := w.stack[len(w.stack)-1]
+		w.stack = w.stack[:len(w.stack)-1]
+		if outcome := w.walkDir(dir); outcome != walkContinue {
+			return w.finish(outcome)
 		}
 	}
-	return total, false, firstErr
+	return w.total, false, w.firstErr
 }
 
-func walkOneDirBatch(
-	dir string,
-	limit int64,
-	done <-chan struct{},
-	maxEntries int,
-	deadline time.Time,
-	total *int64,
-	entries *int,
-	stack *[]string,
-	firstErr *error,
-) (exceeded, budgetHit, canceled bool) {
+func (w *diskWalker) finish(outcome diskWalkOutcome) (int64, bool, error) {
+	switch outcome {
+	case walkExceeded:
+		return w.total, false, nil
+	case walkCanceled:
+		return w.total, false, context.Canceled
+	case walkBudgetHit:
+		return w.total, true, w.firstErr
+	default:
+		return w.total, false, w.firstErr
+	}
+}
+
+func (w *diskWalker) recordErr(err error) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && w.firstErr == nil {
+		w.firstErr = err
+	}
+}
+
+func (w *diskWalker) checkStoppedOrExpired() diskWalkOutcome {
+	select {
+	case <-w.done:
+		return walkCanceled
+	default:
+	}
+	if !w.deadline.IsZero() && time.Now().After(w.deadline) {
+		return walkBudgetHit
+	}
+	return walkContinue
+}
+
+func (w *diskWalker) walkDir(dir string) diskWalkOutcome {
 	f, err := os.Open(dir)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) && *firstErr == nil {
-			*firstErr = err
-		}
-		return false, false, false
+		w.recordErr(err)
+		return walkContinue
 	}
 	defer f.Close()
 
 	for {
-		if diskWalkStopped(done) {
-			return false, false, true
-		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			return false, true, false
+		if outcome := w.checkStoppedOrExpired(); outcome != walkContinue {
+			return outcome
 		}
 		batch, rerr := f.ReadDir(diskWalkBatchSize)
 		for _, d := range batch {
-			*entries++
-			if maxEntries > 0 && *entries > maxEntries {
-				return false, true, false
-			}
-			if d.Type()&fs.ModeSymlink != 0 {
-				continue
-			}
-			if d.IsDir() {
-				*stack = append(*stack, filepath.Join(dir, d.Name()))
-				continue
-			}
-			fi, ierr := d.Info()
-			if ierr != nil {
-				if !errors.Is(ierr, fs.ErrNotExist) && *firstErr == nil {
-					*firstErr = ierr
-				}
-				continue
-			}
-			if fi.Mode().IsRegular() {
-				*total += fi.Size()
-				if limit > 0 && *total > limit {
-					return true, false, false
-				}
+			if outcome := w.visitEntry(dir, d); outcome != walkContinue {
+				return outcome
 			}
 		}
 		if errors.Is(rerr, io.EOF) {
-			return false, false, false
+			return walkContinue
 		}
 		if rerr != nil {
-			if !errors.Is(rerr, fs.ErrNotExist) && *firstErr == nil {
-				*firstErr = rerr
-			}
-			return false, false, false
+			w.recordErr(rerr)
+			return walkContinue
 		}
 	}
 }
 
-func diskWalkStopped(done <-chan struct{}) bool {
-	select {
-	case <-done:
-		return true
-	default:
-		return false
+func (w *diskWalker) visitEntry(dir string, d fs.DirEntry) diskWalkOutcome {
+	w.entries++
+	if w.maxEntries > 0 && w.entries > w.maxEntries {
+		return walkBudgetHit
 	}
+	if d.Type()&fs.ModeSymlink != 0 {
+		return walkContinue
+	}
+	if d.IsDir() {
+		w.stack = append(w.stack, filepath.Join(dir, d.Name()))
+		return walkContinue
+	}
+	fi, ierr := d.Info()
+	if ierr != nil {
+		w.recordErr(ierr)
+		return walkContinue
+	}
+	if fi.Mode().IsRegular() {
+		w.total += fi.Size()
+		if w.limit > 0 && w.total > w.limit {
+			return walkExceeded
+		}
+	}
+	return walkContinue
 }
