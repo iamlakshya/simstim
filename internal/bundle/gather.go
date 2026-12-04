@@ -130,7 +130,14 @@ func (b *builder) hostFacts(ctx context.Context) error {
 		if warn != "" {
 			b.res.Notes = append(b.res.Notes, "could not read config.toml ("+warn+"), so configured secret values may not be replaced")
 		}
-		b.vals.Secrets = append(b.vals.Secrets, client.ResolveHostSecretValues(ctx, settings, *b.o.Host, sessionSecrets)...)
+		vals, secWarns, serr := client.ResolveHostSecretValuesWithWarnings(ctx, settings, *b.o.Host, sessionSecrets)
+		if serr != nil {
+			return serr
+		}
+		b.vals.Secrets = append(b.vals.Secrets, vals...)
+		if sw := client.FormatUnresolvedSecretWarning(secWarns); sw != "" {
+			b.res.Notes = append(b.res.Notes, sw)
+		}
 	}
 	var ids []string
 	if b.o.Session != "" {

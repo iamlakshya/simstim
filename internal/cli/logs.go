@@ -93,6 +93,9 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 			return err
 		}
 		defer redactor.Clear()
+		if warn := client.FormatUnresolvedSecretWarning(redactor.Warnings()); warn != "" {
+			fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: %s.\n", warn)
+		}
 		for i, e := range res.Entries {
 			res.Entries[i] = redactor.RedactEntry(e)
 		}
@@ -140,6 +143,9 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 		return err
 	}
 	defer redactor.Clear()
+	if warn := client.FormatUnresolvedSecretWarning(redactor.Warnings()); warn != "" {
+		fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: %s.\n", warn)
+	}
 	out := ioOf(cmd).Out
 	req := api.SessionLogsArgs{
 		ID:     targetID,
