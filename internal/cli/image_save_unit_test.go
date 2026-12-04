@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/image"
 )
 
 func TestRunImageSaveFailsClosedOnBrokenConfig(t *testing.T) {
@@ -43,6 +46,17 @@ func TestRunImageSaveFailsClosedOnBrokenConfig(t *testing.T) {
 	}
 	if err := runImageSave(ctx, cmd, f, "devtools", false, false, false); err == nil {
 		t.Fatal("runImageSave succeeded on broken config.toml, want error")
+	}
+
+	// Valid config.toml but unconfigured session secret must also fail closed before SaveImage.
+	if err := os.WriteFile(isoStore.SettingsPath(), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.s.Secrets = []string{"UNCONFIGURED_SECRET"}
+	err := runImageSave(ctx, cmd, f, "devtools", false, false, false)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "secret_not_found" || ue.Kind != client.KindRefused {
+		t.Fatalf("runImageSave missing secret = %+v, want secret_not_found KindRefused", err)
 	}
 }
 
@@ -90,6 +104,23 @@ func TestCheckSessionReadyForImageSaveAllowsExitedLiveMicroVM(t *testing.T) {
 			if !errors.As(err, &ue) || ue.Code != tc.wantCode {
 				t.Fatalf("checkSessionReadyForImageSave = %v, want UserError code %q", err, tc.wantCode)
 			}
+			if tc.wantCode == "sandbox_stopped" {
+				wantHint := brand.Name + " resume box/" + tc.session.ID
+				if ue.Hint != wantHint {
+					t.Fatalf("stopped hint = %q, want %q (by ID, not name)", ue.Hint, wantHint)
+				}
+			}
 		})
+	}
+
+	// Control characters and spaces in target use single-arg CommandTarget by ID.
+	secErr := enrichImageSaveError(&client.UserError{Code: image.CodeSecret, Msg: "secret found"}, "my box", "k2\x1b[31mm4")
+	var ue *client.UserError
+	if !errors.As(secErr, &ue) {
+		t.Fatalf("enrichImageSaveError = %T", secErr)
+	}
+	wantTarget := client.CommandTarget("my box", "k2\x1b[31mm4")
+	if !strings.Contains(ue.Hint, brand.Name+" shell "+wantTarget) || strings.Contains(ue.Hint, "\x1b") {
+		t.Fatalf("secret hint = %q, want clean CommandTarget %q", ue.Hint, wantTarget)
 	}
 }

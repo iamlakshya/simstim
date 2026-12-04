@@ -127,11 +127,7 @@ func WorktreeNote(host string, res DeleteResult) (note, hint string) {
 	return ue.Msg, ue.Hint
 }
 
-// FetchPullReviewSecrets best-effort fetches locally configured secret values
-// for s without prompting, so pull and conversation review can flag accidental
-// secret leaks in added lines (spec 7.1). Secrets that are unconfigured or
-// require terminal interaction are silently skipped so pull never blocks.
-func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) map[string]string {
+func sessionSecretNames(s *Session) []string {
 	if s == nil {
 		return nil
 	}
@@ -139,17 +135,29 @@ func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) 
 	var names []string
 	for _, list := range [][]string{s.Secrets, s.BoundSecrets, s.ExposedSecrets} {
 		for _, n := range list {
-			if n != "" && !seen[n] && ValidSecretName(n) {
+			if n != "" && !seen[n] {
 				seen[n] = true
 				names = append(names, n)
 			}
 		}
 	}
+	return names
+}
+
+// FetchPullReviewSecrets best-effort fetches locally configured secret values
+// for s without prompting, so pull and conversation review can flag accidental
+// secret leaks in added lines (spec 7.1). Secrets that are unconfigured or
+// require terminal interaction are silently skipped so pull never blocks.
+func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) map[string]string {
+	names := sessionSecretNames(s)
 	if len(names) == 0 {
 		return nil
 	}
 	out := make(map[string]string, len(names))
 	for _, name := range names {
+		if !ValidSecretName(name) {
+			continue
+		}
 		cfg, ok, err := settings.SecretConfig(name)
 		if err != nil || !ok || cfg.Run == "" || cfg.Kind == SecretKindSSHKey {
 			continue
@@ -163,6 +171,48 @@ func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) 
 		}
 	}
 	return out
+}
+
+// FetchImageSaveSecrets strictly fetches every non-SSH-key secret configured
+// on s so image save can scan the staged filesystem for accidental leaks.
+// Unlike FetchPullReviewSecrets, any missing configuration or fetch failure
+// refuses the save rather than scanning with an incomplete dictionary.
+func FetchImageSaveSecrets(ctx context.Context, settings Settings, s *Session, terminal bool) (map[string]api.Secret, error) {
+	names := sessionSecretNames(s)
+	if len(names) == 0 {
+		return nil, nil
+	}
+	toFetch := make([]string, 0, len(names))
+	for _, name := range names {
+		if !ValidSecretName(name) {
+			return nil, &UserError{
+				Msg:  fmt.Sprintf("cannot scan image for invalid secret name %q", CleanLine(name)),
+				Hint: "Inspect the session secrets before saving an image.",
+				Code: "bad_secret",
+				Kind: KindRefused,
+			}
+		}
+		cfg, ok, err := settings.SecretConfig(name)
+		if err != nil {
+			return nil, &UserError{Msg: err.Error(), Hint: configCheckHint(), Code: "bad_config", Kind: KindUsage}
+		}
+		if ok && cfg.Kind == SecretKindSSHKey {
+			continue
+		}
+		if !ok || cfg.Run == "" {
+			return nil, &UserError{
+				Msg:  fmt.Sprintf("cannot scan image for session secret %s: it is not configured in config.toml", name),
+				Hint: fmt.Sprintf("Restore %s under [secrets] in %s so image save can verify no secret leaks into the image.", name, storeFromContext(ctx).SettingsPath()),
+				Code: "secret_not_found",
+				Kind: KindRefused,
+			}
+		}
+		toFetch = append(toFetch, name)
+	}
+	if len(toFetch) == 0 {
+		return nil, nil
+	}
+	return FetchSecrets(ctx, settings, toFetch, terminal)
 }
 
 func withPullTransferTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

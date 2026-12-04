@@ -77,6 +77,9 @@ func validateSinceFlag(raw string) (string, error) {
 
 const cliLogsSnapshotTimeout = 60 * time.Second
 
+// watchSessionLogs streams session log entries from a host. Tests replace it.
+var watchSessionLogs = client.WatchSessionLogs
+
 func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) error {
 	return a.open(client.WithoutWake(cmd.Context()), cmd, func(ctx context.Context, f found) error {
 		lctx, cancel := context.WithTimeout(ctx, cliLogsSnapshotTimeout)
@@ -148,7 +151,7 @@ func runLogsFollow(cmd *cobra.Command, a address, since string, asJSON bool) err
 		Since:  since,
 		Follow: true,
 	}
-	err = client.WatchSessionLogs(cmd.Context(), targetHost, req, func(e api.SessionLogEntry) error {
+	err = watchSessionLogs(client.WithoutWake(cmd.Context()), targetHost, req, func(e api.SessionLogEntry) error {
 		e = redactor.RedactEntry(e)
 		if asJSON {
 			return writeSessionLogJSONLine(out, e)

@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -12,6 +15,33 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/mutagen"
 )
+
+var (
+	runMutagenSSH = mutagen.RunSSHWrap
+	runMutagenSCP = mutagen.RunSCPWrap
+)
+
+func mutagenWrapError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return err
+	}
+	code := ee.ExitCode()
+	if code < 0 {
+		if ws, ok := ee.Sys().(interface {
+			Signaled() bool
+			Signal() syscall.Signal
+		}); ok && ws.Signaled() {
+			code = 128 + int(ws.Signal())
+		} else {
+			code = 1
+		}
+	}
+	return silentError{code: code}
+}
 
 func mutagenSSHCmd() *cobra.Command {
 	var cfgPath string
@@ -23,10 +53,7 @@ func mutagenSSHCmd() *cobra.Command {
 		Hidden:  true,
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := mutagen.RunSSHWrap(cmd.Context(), cfgPath, args); err != nil {
-				return silentError{code: mutagen.ExitCodeFromError(err)}
-			}
-			return nil
+			return mutagenWrapError(runMutagenSSH(cmd.Context(), cfgPath, args))
 		},
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", "", "SSH config file for *."+brand.Name)
@@ -43,10 +70,7 @@ func mutagenSCPCmd() *cobra.Command {
 		Hidden:  true,
 		Args:    cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := mutagen.RunSCPWrap(cmd.Context(), cfgPath, homesPath, args); err != nil {
-				return silentError{code: mutagen.ExitCodeFromError(err)}
-			}
-			return nil
+			return mutagenWrapError(runMutagenSCP(cmd.Context(), cfgPath, homesPath, args))
 		},
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", "", "SSH config file for *."+brand.Name)

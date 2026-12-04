@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/schema"
@@ -412,6 +413,29 @@ func TestLogsFailsClosedOnCorruptConfig(t *testing.T) {
 		if strings.Contains(outBuf.String(), "SECRET_SHOULD_NOT_PRINT") {
 			t.Fatalf("%v printed unredacted log entry despite corrupt config.toml: %q", args, outBuf.String())
 		}
+	}
+
+	// Repair config.toml and verify logs --follow passes WithoutWake to WatchSessionLogs.
+	if err := os.WriteFile(cfgPath, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origWatch := watchSessionLogs
+	t.Cleanup(func() { watchSessionLogs = origWatch })
+	var watchCalled, wakeAllowed bool
+	watchSessionLogs = func(wctx context.Context, _ client.Host, _ api.SessionLogsArgs, _ func(api.SessionLogEntry) error) error {
+		watchCalled = true
+		wakeAllowed = client.WakeAllowed(wctx)
+		return nil
+	}
+	cmd := Root()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"logs", "box/cfg-err", "--follow"})
+	if err := cmd.ExecuteContext(context.Background()); err != nil {
+		t.Fatalf("logs --follow: %v", err)
+	}
+	if !watchCalled || wakeAllowed {
+		t.Fatalf("watchSessionLogs called=%v wakeAllowed=%v, want called=true wakeAllowed=false", watchCalled, wakeAllowed)
 	}
 }
 

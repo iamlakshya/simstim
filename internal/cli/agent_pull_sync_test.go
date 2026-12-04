@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -349,5 +350,50 @@ func TestSyncStartFailureWarnsWithTryAndStillAttaches(t *testing.T) {
 	}
 	if len(postOutcomes) != 1 || postOutcomes[0].SyncEnabled {
 		t.Fatalf("PostAttach outcomes = %+v, want 1 with SyncEnabled=false", postOutcomes)
+	}
+}
+
+func TestMutagenWrapperErrorHandling(t *testing.T) {
+	origSSH, origSCP := runMutagenSSH, runMutagenSCP
+	t.Cleanup(func() {
+		runMutagenSSH = origSSH
+		runMutagenSCP = origSCP
+	})
+
+	// Launch errors (e.g. missing ssh/scp binary) must not be hidden via silentError.
+	runMutagenSSH = func(context.Context, string, []string) error {
+		return fmt.Errorf("run ssh wrapper: %w", exec.ErrNotFound)
+	}
+	runMutagenSCP = func(context.Context, string, string, []string) error {
+		return fmt.Errorf("run ssh wrapper: %w", exec.ErrNotFound)
+	}
+	for _, sub := range []string{"mutagen-ssh", "mutagen-scp"} {
+		var out, errOut bytes.Buffer
+		code := MainWithIO([]string{sub}, &IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &errOut})
+		if code != 1 || !strings.Contains(errOut.String(), "executable file not found") {
+			t.Fatalf("%s launch error: code=%d stderr=%q", sub, code, errOut.String())
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	// Normal non-zero child exit propagates exit code silently.
+	exitErr := exec.Command("sh", "-c", "exit 7").Run()
+	runMutagenSSH = func(context.Context, string, []string) error { return exitErr }
+	var out, errOut bytes.Buffer
+	code := MainWithIO([]string{"mutagen-ssh"}, &IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &errOut})
+	if code != 7 || errOut.Len() != 0 {
+		t.Fatalf("mutagen-ssh exit 7: code=%d stderr=%q", code, errOut.String())
+	}
+
+	// Signal-killed child must return positive 128+sig instead of -1.
+	sigErr := exec.Command("sh", "-c", "kill -TERM $$").Run()
+	runMutagenSCP = func(context.Context, string, string, []string) error { return sigErr }
+	out.Reset()
+	errOut.Reset()
+	code = MainWithIO([]string{"mutagen-scp"}, &IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &errOut})
+	if code <= 128 || errOut.Len() != 0 {
+		t.Fatalf("mutagen-scp SIGTERM: code=%d stderr=%q, want >128 and empty stderr", code, errOut.String())
 	}
 }

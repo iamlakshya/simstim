@@ -255,12 +255,22 @@ func TestForkTextPartialPrintsTryHint(t *testing.T) {
 				Message: "this host has 0.0 GiB of room left for sessions, and auth-2 needs 2.8 GiB",
 				Hint:    "Stop a session you do not need, or fork with fewer copies.",
 			}},
+			{Name: "auth-3", Error: &client.ForkError{
+				Code:    api.CodeNoRoom,
+				Message: "this host has 0.0 GiB of room left for sessions, and auth-3 needs 2.8 GiB",
+				Hint:    "Stop a session you do not need, or fork with fewer copies.",
+			}},
+			{Name: "auth-4", Error: &client.ForkError{
+				Code:    "name_taken",
+				Message: "a session named auth-4 already exists",
+				Hint:    "Choose another name with --name.",
+			}},
 		},
 	}
 	cmd := forkCmd()
 	var runErr error
 	out, errOut := captureOutput(t, func() {
-		runErr = finishFork(cmd, h, res, forkOpts{count: 2, countMode: true, detach: true, asJSON: false})
+		runErr = finishFork(cmd, h, res, forkOpts{count: 4, countMode: true, detach: true, asJSON: false})
 	})
 	if runErr == nil {
 		t.Fatal("expected non-zero exit error on partial fork failure")
@@ -271,8 +281,14 @@ func TestForkTextPartialPrintsTryHint(t *testing.T) {
 	if out != "" {
 		t.Errorf("stdout = %q, want empty", out)
 	}
-	if !strings.Contains(errOut, "Failed auth-2 on box:") || !strings.Contains(errOut, "Try: Stop a session you do not need, or fork with fewer copies.") {
-		t.Errorf("stderr = %q, want Failed line and Try: hint", errOut)
+	if !strings.Contains(errOut, "Failed auth-2 on box:") ||
+		!strings.Contains(errOut, "Failed auth-4 on box:") ||
+		!strings.Contains(errOut, "Try: Stop a session you do not need, or fork with fewer copies.") ||
+		!strings.Contains(errOut, "Try: Choose another name with --name.") {
+		t.Errorf("stderr = %q, want all Failed lines and every distinct Try: hint", errOut)
+	}
+	if strings.Count(errOut, "Try: Stop a session you do not need, or fork with fewer copies.") != 1 {
+		t.Errorf("duplicate hint printed more than once:\n%s", errOut)
 	}
 }
 

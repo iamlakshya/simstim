@@ -271,6 +271,26 @@ func TestSetupNamedHost(t *testing.T) {
 	if _, err := g.namedHost(ctx, "me@203.0.113.9"); !errors.As(err, &ue) || !strings.Contains(ue.Msg, "already a host called vps") {
 		t.Fatalf("a clash: %v", err)
 	}
+
+	// Corrupt hosts.toml must fail immediately rather than being treated as host-not-found.
+	if err := os.WriteFile(client.HostsPath(), []byte("[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.namedHost(ctx, "fresh"); !errors.As(err, &ue) || ue.Kind == client.KindNotFound {
+		t.Fatalf("namedHost on corrupt hosts.toml = %v, want parse error", err)
+	}
+	if _, err := g.newHost(ctx, "fresh", "dev@fresh"); !errors.As(err, &ue) || ue.Kind == client.KindNotFound {
+		t.Fatalf("newHost on corrupt hosts.toml = %v, want parse error", err)
+	}
+	gTTY, _, _ := testGuide(t, guideOpts{}, &guideLocal{}, &clienttest.Transport{}, "n\n", true)
+	hCheck := client.Host{Name: "fresh", SSH: "dev@fresh"}
+	if err := gTTY.resolveTrust(ctx, &hCheck, false); !errors.As(err, &ue) || ue.Kind == client.KindNotFound {
+		t.Fatalf("resolveTrust on corrupt hosts.toml = %v, want parse error", err)
+	}
+	gRent, _, _ := testGuide(t, guideOpts{}, &guideLocal{}, &clienttest.Transport{}, "fresh\n", true)
+	if err := gRent.rentName(ctx, &onboard.RentPlan{}); !errors.As(err, &ue) || ue.Kind == client.KindNotFound {
+		t.Fatalf("rentName on corrupt hosts.toml = %v, want parse error", err)
+	}
 }
 
 func TestSetupRentWalkThrough(t *testing.T) {

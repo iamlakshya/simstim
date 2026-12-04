@@ -118,7 +118,6 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 		res *client.ForkResult
 	)
 	err = addr.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
-		h = f.host
 		if !api.IsWalled(f.s.Wall) {
 			return &client.UserError{
 				Msg:  fmt.Sprintf("%s on %s runs with no sandbox wall, so it cannot be forked", shown(nameOf(*f.s)), shown(f.host.Name)),
@@ -126,11 +125,12 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 				Code: "fork_unwalled",
 			}
 		}
-		values, serr := fetchForkSecrets(ctx, cmd, f, o.secrets)
+		values, serr := fetchForkSecrets(ctx, cmd, &f, o.secrets)
 		if serr != nil {
 			return serr
 		}
 		defer clear(values)
+		h = f.host
 		fctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		r, ferr := f.conn.Fork(fctx, client.ForkArgs{
@@ -164,7 +164,7 @@ func runFork(cmd *cobra.Command, target string, o forkOpts) error {
 	return finishFork(cmd, h, res, o)
 }
 
-func fetchForkSecrets(ctx context.Context, cmd *cobra.Command, f found, passed []string) (map[string]api.Secret, error) {
+func fetchForkSecrets(ctx context.Context, cmd *cobra.Command, f *found, passed []string) (map[string]api.Secret, error) {
 	if len(f.s.Secrets) == 0 {
 		return nil, nil
 	}
@@ -230,10 +230,16 @@ func printForkText(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 	if srcLabel == "" {
 		srcLabel = res.Source
 	}
+	var seenHints []string
+	seenSet := map[string]bool{}
 	for _, ch := range res.Children {
 		if ch.Error != nil {
 			r := describe(forkItemUserError(h.Name, ch.Error), cmd)
 			errPrintf(cmd, "Failed %s on %s: %s.\n", shown(ch.Name), shown(h.Name), shown(r.msg))
+			if r.try != "" && !seenSet[r.try] {
+				seenSet[r.try] = true
+				seenHints = append(seenHints, r.try)
+			}
 			continue
 		}
 		if ch.Session != nil {
@@ -243,8 +249,15 @@ func printForkText(cmd *cobra.Command, h client.Host, res *client.ForkResult, fi
 	}
 	if firstErr != nil {
 		r := describe(firstErr, cmd)
-		if r.try != "" {
-			errPrintf(cmd, "\nTry: %s\n", shown(r.try))
+		if len(seenHints) == 0 && r.try != "" {
+			seenHints = []string{r.try}
+		}
+		for i, hint := range seenHints {
+			if i == 0 {
+				errPrintf(cmd, "\nTry: %s\n", shown(hint))
+			} else {
+				errPrintf(cmd, "Try: %s\n", shown(hint))
+			}
 		}
 		return silentError{code: exitCode(r.kind)}
 	}

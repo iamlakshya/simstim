@@ -19,6 +19,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/ring"
 )
 
+const forwardRPCTimeout = 30 * time.Second
+
+// forwardDial dials a host to revoke port grants on cleanup. Tests replace it.
+var forwardDial = client.Dial
+
 type forwardPlan struct {
 	host         client.Host
 	sessionID    string
@@ -43,10 +48,14 @@ func forwardCmd() *cobra.Command {
 		Example: "  " + brand.Name + " forward my-vps/auth-fix 3000\n  " + brand.Name + " forward my-vps/auth-fix 8080:3000",
 		Args:    cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := resolveAddress(cmd, args[0], false)
+			if err != nil {
+				return err
+			}
 			var plan forwardPlan
-			err := withSession(cmd, args[0], func(ctx context.Context, hh client.Host, conn *client.Conn, s *client.Session) error {
+			err = a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 				var err error
-				plan, err = buildForwardPlan(ctx, cmd, conn, hh, s, args[0], args[1:])
+				plan, err = buildForwardPlan(ctx, cmd, f.conn, f.host, f.s, args[0], args[1:])
 				return err
 			})
 			if err != nil {
@@ -81,7 +90,9 @@ func buildForwardPlan(ctx context.Context, cmd *cobra.Command, conn *client.Conn
 // forwardPairs turns the ports asked for (all the session's ports when none
 // are) into pairs of a local and a remote port for an unwalled session.
 func forwardPairs(ctx context.Context, conn *client.Conn, h client.Host, s *client.Session, _ string, want []string) ([]client.ForwardPair, error) {
-	ports, err := sessionPorts(ctx, conn, s.ID)
+	pctx, cancel := context.WithTimeout(ctx, forwardRPCTimeout)
+	ports, err := sessionPorts(pctx, conn, s.ID)
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +161,9 @@ func walledForwardPlan(ctx context.Context, cmd *cobra.Command, conn *client.Con
 }
 
 func chooseWalledPorts(ctx context.Context, cmd *cobra.Command, conn *client.Conn, h client.Host, s *client.Session, target string) ([]string, error) {
-	ports, err := sessionPorts(ctx, conn, s.ID)
+	pctx, cancel := context.WithTimeout(ctx, forwardRPCTimeout)
+	ports, err := sessionPorts(pctx, conn, s.ID)
+	cancel()
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +240,9 @@ func grantWalledPairs(ctx context.Context, conn *client.Conn, h client.Host, ses
 	}
 	ownedSet := map[int]bool{}
 	for _, item := range parsed {
-		grant, err := conn.GrantPortLease(ctx, sessionID, item.rp, plan.leaseID)
+		gctx, cancel := context.WithTimeout(ctx, forwardRPCTimeout)
+		grant, err := conn.GrantPortLease(gctx, sessionID, item.rp, plan.leaseID)
+		cancel()
 		if err != nil {
 			revokeWithConn(ctx, conn, h.Name, sessionID, plan.ownedGrants, plan.leaseID)
 			return forwardPlan{}, err
@@ -275,7 +290,7 @@ func revokeForwardGrants(ctx context.Context, h client.Host, sessionID string, p
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	conn, err := client.Dial(rctx, h, false)
+	conn, err := forwardDial(client.WithoutWake(client.WithoutInstall(rctx)), h, false)
 	if err != nil {
 		warnForwardRevokeFailed(ctx, h.Name, sessionID, ports, err)
 		return

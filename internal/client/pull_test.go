@@ -277,3 +277,57 @@ func TestBuildApplyConflictErrorQuotesQRef(t *testing.T) {
 		t.Fatalf("Hint = %q, want ShellQuote(%q)", ue.Hint, qRef)
 	}
 }
+
+func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell secret command")
+	}
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+
+	t.Run("missing_secret_refused", func(t *testing.T) {
+		_, err := FetchImageSaveSecrets(ctx, Settings{}, &Session{Secrets: []string{"MISSING_KEY"}}, false)
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "secret_not_found" || ue.Kind != KindRefused {
+			t.Fatalf("missing secret = %+v, want secret_not_found KindRefused", err)
+		}
+	})
+
+	t.Run("failing_command_refused", func(t *testing.T) {
+		settings := Settings{
+			Secrets: map[string]any{"BROKEN_KEY": "exit 1"},
+		}
+		_, err := FetchImageSaveSecrets(ctx, settings, &Session{BoundSecrets: []string{"BROKEN_KEY"}}, false)
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "secret_command" {
+			t.Fatalf("failing secret = %+v, want secret_command", err)
+		}
+	})
+
+	t.Run("invalid_name_refused", func(t *testing.T) {
+		_, err := FetchImageSaveSecrets(ctx, Settings{}, &Session{ExposedSecrets: []string{"bad-name!"}}, false)
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "bad_secret" || ue.Kind != KindRefused {
+			t.Fatalf("invalid secret = %+v, want bad_secret KindRefused", err)
+		}
+	})
+
+	t.Run("skips_ssh_key_and_fetches_env_secrets", func(t *testing.T) {
+		settings := Settings{
+			Secrets: map[string]any{
+				"DEPLOY_KEY": map[string]any{"kind": SecretKindSSHKey, "run": "exit 1"},
+				"API_TOKEN":  "printf '%s' 'tok-123'",
+			},
+		}
+		got, err := FetchImageSaveSecrets(ctx, settings, &Session{
+			Secrets:      []string{"DEPLOY_KEY"},
+			BoundSecrets: []string{"API_TOKEN"},
+		}, false)
+		if err != nil {
+			t.Fatalf("FetchImageSaveSecrets: %v", err)
+		}
+		if len(got) != 1 || got["API_TOKEN"] != "tok-123" {
+			t.Fatalf("got = %+v, want only API_TOKEN=tok-123", got)
+		}
+	})
+}

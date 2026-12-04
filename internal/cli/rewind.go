@@ -146,7 +146,7 @@ func executeRewind(ctx context.Context, cmd *cobra.Command, f found, listRes api
 		}
 	}
 
-	values, err := fetchForkSecrets(ctx, cmd, f, o.secrets)
+	values, err := fetchForkSecrets(ctx, cmd, &f, o.secrets)
 	if err != nil {
 		return err
 	}

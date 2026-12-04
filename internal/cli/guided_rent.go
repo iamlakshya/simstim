@@ -123,7 +123,11 @@ func (g *guide) rentName(ctx context.Context, r *onboard.RentPlan) error {
 			fmt.Fprintln(g.out, "Use letters, digits, dots, dashes and underscores.")
 			continue
 		}
-		if _, err := st.FindHost(a); err == nil {
+		_, exists, err := findSavedHost(st, a)
+		if err != nil {
+			return err
+		}
+		if exists {
 			fmt.Fprintf(g.out, "There is already a host called %s in %s. Pick another name.\n", a, brand.DisplayName)
 			continue
 		}

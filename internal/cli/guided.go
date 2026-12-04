@@ -189,7 +189,11 @@ func (g *guide) resolveTrust(ctx context.Context, h *client.Host, made bool) err
 	if made || !g.tty || g.o.yes {
 		return nil
 	}
-	if _, err := st.FindHost(h.Name); err == nil {
+	_, exists, err := findSavedHost(st, h.Name)
+	if err != nil {
+		return err
+	}
+	if exists {
 		return nil
 	}
 	fmt.Fprintln(g.out)
@@ -311,10 +315,28 @@ func (g *guide) ready(ctx context.Context, p onboard.Place) (onboard.Place, bool
 	return p, true, nil
 }
 
+// findSavedHost looks up a saved host by name, treating only KindNotFound as
+// absent so hosts.toml read or parse errors fail immediately.
+func findSavedHost(st *client.Store, name string) (client.Host, bool, error) {
+	h, err := st.FindHost(name)
+	if err == nil {
+		return h, true, nil
+	}
+	var ue *client.UserError
+	if errors.As(err, &ue) && ue.Kind == client.KindNotFound {
+		return client.Host{}, false, nil
+	}
+	return client.Host{}, false, err
+}
+
 // namedHost is the host --host names: a saved host, or a new one reached by
 // an SSH target.
 func (g *guide) namedHost(ctx context.Context, target string) (client.Host, error) {
-	if h, err := client.StoreFromContext(ctx).FindHost(target); err == nil {
+	h, exists, err := findSavedHost(client.StoreFromContext(ctx), target)
+	if err != nil {
+		return client.Host{}, err
+	}
+	if exists {
 		return h, nil
 	}
 	name := g.o.name
@@ -330,7 +352,11 @@ func (g *guide) newHost(ctx context.Context, name, target string) (client.Host, 
 	if !client.ValidHostName(name) {
 		return client.Host{}, &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", name), Hint: "Use letters, digits, dots, dashes and underscores, with --name.", Code: "bad_name", Kind: client.KindUsage}
 	}
-	if h, err := client.StoreFromContext(ctx).FindHost(name); err == nil {
+	h, exists, err := findSavedHost(client.StoreFromContext(ctx), name)
+	if err != nil {
+		return client.Host{}, err
+	}
+	if exists {
 		if h.SSH == target {
 			return h, nil
 		}

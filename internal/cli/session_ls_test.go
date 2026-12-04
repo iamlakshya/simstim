@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,5 +122,61 @@ func TestLsNoColorOnTTYAndColorOutEnabled(t *testing.T) {
 func TestAgeClampsFutureTimestamps(t *testing.T) {
 	if got := age(time.Now().Add(time.Hour)); got != "0s" {
 		t.Fatalf("age(future) = %q, want \"0s\"", got)
+	}
+}
+
+func TestLsCancelledContextAndGroupSessionsForLS(t *testing.T) {
+	isoRoot := t.TempDir()
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir:  filepath.Join(isoRoot, "config"),
+		CacheDir:   filepath.Join(isoRoot, "cache"),
+		StateDir:   filepath.Join(isoRoot, "state"),
+		HomeDir:    filepath.Join(isoRoot, "home"),
+		RuntimeDir: filepath.Join(isoRoot, "run"),
+	})
+	if err := isoStore.SaveHosts(context.Background(), []client.Host{{Name: "slow-box", SSH: "127.0.0.1:1"}}); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	a := newApp(engine.Deps{Store: isoStore}, localSessionHooks{})
+	var out, errOut bytes.Buffer
+	ios := &IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &errOut}
+	root := rootWithAppAndIO(a, ios)
+	root.SetArgs([]string{"ls"})
+	ctx := withIO(withApp(client.WithStore(cctx, isoStore), a), ios)
+	_, err := root.ExecuteContextC(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ls on cancelled ctx = %v, want context.Canceled", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("ls on cancelled ctx wrote stdout: %q", out.String())
+	}
+	if len(isoStore.LoadSessionCache().Sessions) != 0 {
+		t.Fatalf("ls on cancelled ctx unexpectedly populated session cache")
+	}
+
+	// Self-loop, 2-node cycle, and depth-2 SandboxOf chain must never drop sessions.
+	in := []client.Session{
+		{ID: "self", Name: "self", SandboxOf: "self"},
+		{ID: "cycA", Name: "cycA", SandboxOf: "cycB"},
+		{ID: "cycB", Name: "cycB", SandboxOf: "cycA"},
+		{ID: "root", Name: "root"},
+		{ID: "mid", Name: "mid", SandboxOf: "root"},
+		{ID: "leaf", Name: "leaf", SandboxOf: "mid"},
+	}
+	ordered, indented := groupSessionsForLS(in)
+	if len(ordered) != len(in) || len(indented) != len(in) {
+		t.Fatalf("groupSessionsForLS returned %d/%d items, want %d", len(ordered), len(indented), len(in))
+	}
+	seen := map[string]bool{}
+	for _, s := range ordered {
+		seen[s.ID] = true
+	}
+	for _, s := range in {
+		if !seen[s.ID] {
+			t.Errorf("groupSessionsForLS dropped session %q", s.ID)
+		}
 	}
 }

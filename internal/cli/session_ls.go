@@ -51,8 +51,17 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 	sem := make(chan struct{}, maxHostFanout)
 	var wg sync.WaitGroup
 	for i, h := range hosts {
+		if err := ctx.Err(); err != nil {
+			results[i] = hostSessions{Host: h.Name, Error: err.Error(), err: err}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			results[i] = hostSessions{Host: h.Name, Error: ctx.Err().Error(), err: ctx.Err()}
+			continue
+		case sem <- struct{}{}:
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(i int, h client.Host) {
 			defer wg.Done()
 			defer func() { <-sem }()
@@ -161,13 +170,13 @@ func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, sett
 
 func groupSessionsForLS(list []client.Session) (ordered []client.Session, indented []bool) {
 	byID := make(map[string]bool, len(list))
-	children := map[string][]client.Session{}
+	children := map[string][]int{}
 	for _, s := range list {
 		byID[s.ID] = true
 	}
-	for _, s := range list {
-		if s.SandboxOf != "" && byID[s.SandboxOf] {
-			children[s.SandboxOf] = append(children[s.SandboxOf], s)
+	for i, s := range list {
+		if s.SandboxOf != "" && s.SandboxOf != s.ID && byID[s.SandboxOf] {
+			children[s.SandboxOf] = append(children[s.SandboxOf], i)
 		}
 	}
 	if len(children) == 0 {
@@ -175,15 +184,28 @@ func groupSessionsForLS(list []client.Session) (ordered []client.Session, indent
 	}
 	ordered = make([]client.Session, 0, len(list))
 	indented = make([]bool, 0, len(list))
-	for _, s := range list {
-		if s.SandboxOf != "" && byID[s.SandboxOf] {
+	placed := make([]bool, len(list))
+	for i, s := range list {
+		if placed[i] || (s.SandboxOf != "" && s.SandboxOf != s.ID && byID[s.SandboxOf]) {
 			continue
 		}
+		placed[i] = true
 		ordered = append(ordered, s)
 		indented = append(indented, false)
-		for _, ch := range children[s.ID] {
-			ordered = append(ordered, ch)
+		for _, ci := range children[s.ID] {
+			if placed[ci] {
+				continue
+			}
+			placed[ci] = true
+			ordered = append(ordered, list[ci])
 			indented = append(indented, true)
+		}
+	}
+	for i, s := range list {
+		if !placed[i] {
+			placed[i] = true
+			ordered = append(ordered, s)
+			indented = append(indented, false)
 		}
 	}
 	return ordered, indented
@@ -214,6 +236,9 @@ func lsCmd() *cobra.Command {
 				return &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
 			}
 			results := listAll(cmd.Context(), hosts)
+			if err := cmd.Context().Err(); err != nil {
+				return err
+			}
 			rememberListsOn(st, results)
 			if asJSON {
 				return printJSONCmd(cmd, mapHostSessionsList(results))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -184,13 +185,46 @@ func TestForwardWalledConcurrentLeasesAndRevokeWarning(t *testing.T) {
 		t.Fatalf("port socket still exists after final forward exited: %v", err)
 	}
 
-	// Failing cleanup dial warns on stderr instead of dropping errors silently.
+	// Failing cleanup dial warns on stderr instead of dropping errors silently,
+	// and must disable wake and helper installation.
+	origDial := forwardDial
+	t.Cleanup(func() { forwardDial = origDial })
+	var sawWake, sawInstall bool
+	forwardDial = func(dctx context.Context, _ client.Host, _ bool) (*client.Conn, error) {
+		sawWake = client.WakeAllowed(dctx)
+		sawInstall = client.InstallAllowed(dctx)
+		return nil, errors.New("host stopped")
+	}
 	var errOut bytes.Buffer
 	wctx := withIO(ctx, &IOStreams{ErrOut: &errOut})
 	badHost := client.Host{Name: "unreachable-box", SSH: "127.0.0.1:1"}
 	revokeForwardGrants(wctx, badHost, s.ID, []int{port}, "lease-warn")
+	if sawWake || sawInstall {
+		t.Fatalf("revokeForwardGrants dial context wake=%v install=%v, want both false", sawWake, sawInstall)
+	}
 	if !strings.Contains(errOut.String(), "Warning: could not revoke forwarded port(s)") ||
 		!strings.Contains(errOut.String(), strconv.Itoa(port)) {
 		t.Fatalf("expected revoke warning on stderr, got: %q", errOut.String())
+	}
+
+	// chooseWalledPorts bounds the ports RPC with a deadline while keeping interactive prompts unbounded.
+	t.Setenv(noInputEnv, "")
+	origPorts := sessionPorts
+	t.Cleanup(func() { sessionPorts = origPorts })
+	var portsHadDeadline bool
+	sessionPorts = func(pctx context.Context, _ *client.Conn, _ string) ([]client.Port, error) {
+		_, portsHadDeadline = pctx.Deadline()
+		return []client.Port{{Port: 3000, Address: "127.0.0.1", Process: "node", Claimed: true}}, nil
+	}
+	tty := true
+	ios := &IOStreams{In: strings.NewReader("\n"), Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}, InTTY: &tty, OutTTY: &tty, ErrTTY: &tty}
+	cmd := RootWithIO(ios)
+	cmd.SetContext(withIO(context.Background(), ios))
+	picked, err := chooseWalledPorts(context.Background(), cmd, nil, th.ch, &client.Session{ID: s.ID, Name: "walled-concurrent"}, "box/walled-concurrent")
+	if err != nil || len(picked) != 0 {
+		t.Fatalf("chooseWalledPorts = %v, %v, want nil, nil", picked, err)
+	}
+	if !portsHadDeadline {
+		t.Fatal("chooseWalledPorts did not set an RPC deadline on sessionPorts")
 	}
 }

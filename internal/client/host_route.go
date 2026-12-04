@@ -46,6 +46,12 @@ func WithoutInstall(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noInstallKey{}, true)
 }
 
+// InstallAllowed reports whether ctx permits Dial to install or prune a
+// missing or older helper (false when ctx was wrapped with WithoutInstall).
+func InstallAllowed(ctx context.Context) bool {
+	return installAllowed(ctx)
+}
+
 func installAllowed(ctx context.Context) bool {
 	v, _ := ctx.Value(noInstallKey{}).(bool)
 	return !v
