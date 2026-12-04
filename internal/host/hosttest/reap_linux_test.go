@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -66,5 +67,91 @@ func TestReapEnvChildrenReapsKilledZombie(t *testing.T) {
 	// Kill(pid, 0) succeeds on an unreaped zombie; ESRCH proves Wait4 reaped it.
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("pid %d still present after reapEnvChildren (kill 0 err=%v, zombie=%v)", pid, err, isProcessZombie(pid))
+	}
+}
+
+func TestFindEnvPIDsDetectsPendingChildExec(t *testing.T) {
+	const self = 500
+	needle := []byte("XDG_RUNTIME_DIR=/tmp/root/run\x00")
+
+	writeProc := func(t *testing.T, dir, pid, stat, env string) {
+		t.Helper()
+		p := filepath.Join(dir, pid)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "stat"), []byte(stat), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "environ"), []byte(env), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name        string
+		setup       func(t *testing.T, dir string)
+		wantPIDs    []int
+		wantPending bool
+	}{
+		{
+			name: "live direct child with empty environ",
+			setup: func(t *testing.T, dir string) {
+				writeProc(t, dir, "501", "501 (sleep) R 500 500 500 0 0 4194304\n", "")
+			},
+			wantPending: true,
+		},
+		{
+			name: "live direct child with PF_FORKNOEXEC and parent environ",
+			setup: func(t *testing.T, dir string) {
+				writeProc(t, dir, "502", "502 (test) R 500 500 500 0 0 4194368\n", "XDG_RUNTIME_DIR=/run/user/1000\x00")
+			},
+			wantPending: true,
+		},
+		{
+			name: "zombie direct child with empty environ is not pending",
+			setup: func(t *testing.T, dir string) {
+				writeProc(t, dir, "503", "503 (sleep) Z 500 500 500 0 0 4194304\n", "")
+			},
+			wantPending: false,
+		},
+		{
+			name: "unrelated non-child with empty environ is not pending",
+			setup: func(t *testing.T, dir string) {
+				writeProc(t, dir, "504", "504 (other) S 1 1 1 0 0 4194304\n", "")
+			},
+			wantPending: false,
+		},
+		{
+			name: "settled direct child with different environ is not pending",
+			setup: func(t *testing.T, dir string) {
+				writeProc(t, dir, "505", "505 (other) S 500 500 500 0 0 4194304\n", "XDG_RUNTIME_DIR=/tmp/other/run\x00")
+			},
+			wantPending: false,
+		},
+		{
+			name: "matching environ returns pid",
+			setup: func(t *testing.T, dir string) {
+				writeProc(t, dir, "506", "506 (sleep) S 500 500 500 0 0 4194304\n", "FOO=1\x00XDG_RUNTIME_DIR=/tmp/root/run\x00")
+			},
+			wantPIDs:    []int{506},
+			wantPending: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			orig := procRoot
+			procRoot = dir
+			t.Cleanup(func() { procRoot = orig })
+			tc.setup(t, dir)
+
+			pids, pending := findEnvPIDs(needle, self)
+			slices.Sort(pids)
+			if !slices.Equal(pids, tc.wantPIDs) || pending != tc.wantPending {
+				t.Fatalf("findEnvPIDs = (%v, %v), want (%v, %v)", pids, pending, tc.wantPIDs, tc.wantPending)
+			}
+		})
 	}
 }

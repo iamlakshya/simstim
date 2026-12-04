@@ -24,10 +24,17 @@ func reapEnvChildren(root string, timeout time.Duration) {
 	needle := []byte("XDG_RUNTIME_DIR=" + filepath.Join(root, "run") + "\x00")
 	self := os.Getpid()
 	deadline := time.Now().Add(timeout)
+	// A freshly spawned child can return from Start() while still inside execve:
+	// either with PF_FORKNOEXEC still set (parent environ) or after exec_mmap()
+	// before create_elf_tables() populates /proc/<pid>/environ (empty environ).
+	// While any live direct child is in that window, keep rescanning up to a
+	// bounded settle deadline instead of concluding nothing under root exists.
+	execSettleDeadline := time.Now().Add(min(max(timeout, 2*time.Second), 5*time.Second))
 	tracked := map[int]bool{}
 	killed := false
 	for {
-		for _, pid := range findEnvPIDs(needle, self) {
+		pids, pendingChildExec := findEnvPIDs(needle, self)
+		for _, pid := range pids {
 			tracked[pid] = true
 		}
 		for pid := range tracked {
@@ -46,7 +53,11 @@ func reapEnvChildren(root string, timeout time.Duration) {
 			}
 		}
 		if len(tracked) == 0 {
-			return
+			if !pendingChildExec || time.Now().After(execSettleDeadline) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
 		}
 		if time.Now().After(deadline) {
 			if !killed {
@@ -63,24 +74,45 @@ func reapEnvChildren(root string, timeout time.Duration) {
 	}
 }
 
-func findEnvPIDs(needle []byte, self int) []int {
-	entries, err := os.ReadDir("/proc")
+func findEnvPIDs(needle []byte, self int) (pids []int, pendingChildExec bool) {
+	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	var out []int
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid <= 1 || pid == self {
 			continue
 		}
-		env, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+		envPath := filepath.Join(procRoot, strconv.Itoa(pid), "environ")
+		env, err := os.ReadFile(envPath)
 		if err != nil {
 			continue
 		}
 		if bytes.Contains(env, needle) {
-			out = append(out, pid)
+			pids = append(pids, pid)
+			continue
+		}
+		state, ppid, flags, ok := readProcStat(pid)
+		if !ok || ppid != self || isDeadState(state) {
+			continue
+		}
+		if flags&pfForkNoExec != 0 || len(env) == 0 {
+			pendingChildExec = true
+			continue
+		}
+		// Re-read environ once after confirming PF_FORKNOEXEC is clear so a child
+		// that finished execve between the first environ read and readProcStat is
+		// not missed.
+		env2, err := os.ReadFile(envPath)
+		if err != nil {
+			continue
+		}
+		if bytes.Contains(env2, needle) {
+			pids = append(pids, pid)
+		} else if len(env2) == 0 {
+			pendingChildExec = true
 		}
 	}
-	return out
+	return pids, pendingChildExec
 }
