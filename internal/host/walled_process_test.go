@@ -490,6 +490,45 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 	if mCls.Wall == nil || mCls.Wall.ClassifierKey != "JUDGE_KEY" || mCls.Wall.IdleStop != "20m" {
 		t.Fatalf("process manifest lost merged classifier/idle_stop: %+v", mCls.Wall)
 	}
+
+	// InitialArgv validates the placeholder launch binary against the image
+	// rootfs and preserves user Argv/Command untouched (Agy #2).
+	if _, err := New(NewArgs{
+		Name:        "init-bad",
+		Wall:        "process",
+		Argv:        []string{"/bin/sh"},
+		InitialArgv: []string{"missing-placeholder"},
+		DeferStart:  true,
+	}); err == nil {
+		t.Fatal("New accepted missing InitialArgv binary")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "agent_missing" || !strings.Contains(pe.Message, "missing-placeholder") {
+			t.Fatalf("missing InitialArgv err = %v, want agent_missing for missing-placeholder", err)
+		}
+	}
+	infoInit, err := New(NewArgs{
+		Name:        "init-ok",
+		Wall:        "process",
+		Argv:        []string{"not-in-image-yet", "--flag"},
+		InitialArgv: []string{"sh", "-c", "exec sleep 86400"},
+		DeferStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("New(process with InitialArgv): %v", err)
+	}
+	mInit, err := LoadManifest(infoInit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(mInit.Agent.Argv, []string{"not-in-image-yet", "--flag"}) ||
+		!slices.Equal(mInit.Agent.Command, []string{"not-in-image-yet", "--flag"}) {
+		t.Fatalf("InitialArgv clobbered user command: argv=%v command=%v", mInit.Agent.Argv, mInit.Agent.Command)
+	}
+	if len(mInit.Agent.LaunchArgv) != 3 || (mInit.Agent.LaunchArgv[0] != "/usr/bin/sh" && mInit.Agent.LaunchArgv[0] != "/bin/sh") ||
+		mInit.Agent.LaunchArgv[1] != "-c" || mInit.Agent.LaunchArgv[2] != "exec sleep 86400" {
+		t.Fatalf("LaunchArgv = %v, want resolved sh placeholder", mInit.Agent.LaunchArgv)
+	}
 }
 
 func TestSandboxedShellUsesImageShellAndIgnoresHostLoginShell(t *testing.T) {

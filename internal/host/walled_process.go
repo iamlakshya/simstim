@@ -106,7 +106,8 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 	}()
 
 	imageRef := imageRefLabel(imgRec.Ref, a.Image, imgRec.PlatformDigest, imgRec.Digest)
-	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommandContext(ctx, a, agent, known, argv[0], wsGuest, rootfsDir, imageRef)
+	launchBin := launchProgram(argv, a.InitialArgv)
+	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommandContext(ctx, a, agent, known, launchBin, wsGuest, rootfsDir, imageRef)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +121,7 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 		return nil, err
 	}
 
-	argv[0] = guestArg0
+	argv, initialArgv := applyWalledLaunchArgv(argv, a, agent, known, guestArg0)
 	name := defaultProcessSessionName(a, wsGuest, gi)
 	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline) //nolint:contextcheck // terminfo lookup uses bounded internal timeout
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
@@ -167,11 +168,24 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 		m.SeedHeads = map[string]string{m.Cwd: gi.BaseSHA}
 	}
 	applyWalledSetupHooks(m, sessSetup)
-	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
+	fillAgentManifest(m, a.Argv, argv, initialArgv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		return saveDeferredSessionWithNeed(m, a.Need) //nolint:contextcheck // admission lock uses bounded internal timeout
 	}
 	return startSessionWithNeed(m, a.Secrets, a.Need) //nolint:contextcheck // session lock and admission use bounded internal timeouts
+}
+
+func applyWalledLaunchArgv(argv []string, a NewArgs, agent agents.Agent, known bool, guestArg0 string) (finalArgv, initialArgv []string) {
+	initialArgv = slices.Clone(a.InitialArgv)
+	if len(initialArgv) > 0 {
+		initialArgv[0] = guestArg0
+		if len(a.Argv) == 0 && known && !agent.IsShell && agent.Release != nil {
+			argv[0] = "/opt/agents/bin/" + agent.Release.BinaryName(argv[0])
+		}
+		return argv, initialArgv
+	}
+	argv[0] = guestArg0
+	return argv, nil
 }
 
 func guestHookHelperPath() string {
@@ -246,6 +260,24 @@ func defaultProcessSessionName(a NewArgs, wsGuest string, gi *GitInfo) string {
 // or host PATH (decision 0061). Shells and custom commands resolve strictly
 // against the session's pinned image rootfs or guest paths.
 func resolveWalledCommandContext(ctx context.Context, a NewArgs, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
+	if len(a.InitialArgv) > 0 {
+		resolved, rerr := resolveWalledCustomCommand(arg0, wsGuest, rootfsDir, imageRef)
+		if rerr != nil {
+			return "", nil, nil, rerr
+		}
+		if len(a.Argv) == 0 && known && !agent.IsShell {
+			actx, acancel := context.WithTimeout(ctx, pinnedAgentFetchTimeout)
+			pa, perr := EnsurePinnedAgent(actx, agent, runtime.GOARCH)
+			acancel()
+			if perr != nil {
+				return "", nil, nil, perr
+			}
+			_, mounts, pathDirs := mapPinnedAgentMounts(pa, CachedPinnedAgents(runtime.GOARCH))
+			return resolved, mounts, pathDirs, nil
+		}
+		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
+		return resolved, mounts, pathDirs, nil
+	}
 	if len(a.Argv) == 0 && known && agent.IsShell {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
 		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
@@ -319,25 +351,15 @@ func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest s
 	if err != nil {
 		return "", "", nil, nil, err
 	}
-	var createdPrivateDir bool
-	var createdFolders []string
-	var createdGit *GitInfo
-	defer func() {
-		if err != nil {
-			rollbackProcessWorkspace(id, createdPrivateDir, createdGit, createdFolders, err)
-		}
-	}()
-
 	cwd, isPrivate := resolveProcessCwd(a)
 	if isPrivate && !a.Worktree {
 		wsHost = paths.WorkDir(id)
 		if err = paths.EnsurePrivateDir(wsHost); err != nil {
 			return "", "", nil, nil, err
 		}
-		createdPrivateDir = true
 		return wsHost, fallbackString(customGuest, "/work/scratch"), nil, nil, nil
 	}
-	missing, createdFolders, err = ensureProcessWorkspaceFolder(cwd, a.Worktree, a.MakeFolder)
+	missing, createdFolders, err := ensureProcessWorkspaceFolder(cwd, a.Worktree, a.MakeFolder)
 	if err != nil {
 		return "", "", nil, nil, err
 	}
@@ -345,9 +367,11 @@ func prepareProcessWorkspace(a NewArgs, id, guestHome string) (wsHost, wsGuest s
 		name := fallbackString(strings.TrimSpace(a.Name), filepath.Base(cwd))
 		gi, err = makeWorktree(cwd, name, id, a.Base)
 		if err != nil {
+			if len(createdFolders) > 0 {
+				removeFolders(createdFolders)
+			}
 			return "", "", nil, nil, err
 		}
-		createdGit = gi
 		cwd = gi.Worktree
 	}
 	return cwd, fallbackString(customGuest, process.WorkspaceGuestPath(cwd)), gi, missing, nil
@@ -381,18 +405,6 @@ func ensureProcessWorkspaceFolder(cwd string, worktree, makeFolder bool) (missin
 		return nil, nil, err
 	}
 	return missing, missing, nil
-}
-
-func rollbackProcessWorkspace(id string, createdPrivateDir bool, createdGit *GitInfo, createdFolders []string, cause error) {
-	if createdGit != nil {
-		_ = rollBackWorktree(createdGit, cause)
-	}
-	if createdPrivateDir {
-		_ = os.RemoveAll(paths.WorkDir(id))
-	}
-	if len(createdFolders) > 0 {
-		removeFolders(createdFolders)
-	}
 }
 
 func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, agent agents.Agent, inline bool) (env []string, term string) {
