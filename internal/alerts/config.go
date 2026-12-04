@@ -353,12 +353,21 @@ func sortedKeys(m map[string]bool) []string {
 }
 
 func expandHome(p string) string {
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		if h, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(h, rest)
-		}
+	if out, err := expandHomeChecked(p); err == nil {
+		return out
 	}
 	return p
+}
+
+func expandHomeChecked(p string) (string, error) {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		h, err := os.UserHomeDir()
+		if err != nil || h == "" {
+			return "", &Error{Msg: "cannot resolve home directory for " + p, Hint: "Use an absolute path or set HOME."}
+		}
+		return filepath.Join(h, rest), nil
+	}
+	return p, nil
 }
 
 // Merge adds add's destinations to base, and takes each setting add sets.

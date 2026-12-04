@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -28,12 +29,19 @@ import (
 // an address keeps only its scheme and host.
 
 // alertSecrets reads the values to replace from the host's alerts file,
-// longest first, so that a value inside another goes after it. A missing
-// or broken file has none.
-func alertSecrets() []redact.Rule {
-	c, exists, err := alerts.Read(paths.AlertsConfig())
-	if err != nil || !exists {
-		return nil
+// longest first, so that a value inside another goes after it. A genuinely
+// absent alerts file returns nil, nil; unreadable or malformed config or token
+// files fail closed so opaque credentials cannot leave the host unredacted.
+func alertSecrets() ([]redact.Rule, error) {
+	cfgPath := paths.AlertsConfig()
+	c, exists, err := alerts.Read(cfgPath)
+	if err != nil {
+		return nil, UserError("redact_failed",
+			fmt.Sprintf("could not read alerts configuration for redaction: %v", err),
+			fmt.Sprintf("Fix or remove %s and try again.", homeRel(cfgPath, "")))
+	}
+	if !exists {
+		return nil, nil
 	}
 	var pairs [][2]string
 	add := func(v, with string) {
@@ -44,7 +52,15 @@ func alertSecrets() []redact.Rule {
 	}
 	for _, d := range c.Destinations {
 		add(d.Token, alerts.Hidden)
-		add(tokenFileValue(d.TokenFile), alerts.Hidden)
+		if d.TokenFile != "" {
+			tok, terr := alerts.ReadToken(d.TokenFile)
+			if terr != nil {
+				return nil, UserError("redact_failed",
+					fmt.Sprintf("could not read alert token file %s for redaction: %v", d.TokenFile, terr),
+					"Fix or remove token_file in alerts.toml and try again.")
+			}
+			add(tok, alerts.Hidden)
+		}
 		add(d.URL, alerts.RedactURL(d.URL))
 		for _, v := range d.Headers {
 			add(v, alerts.Hidden)
@@ -57,45 +73,77 @@ func alertSecrets() []redact.Rule {
 			add(strings.TrimSuffix(alerts.Target(d), "…"), alerts.Hidden)
 		}
 	}
-	return redact.BuildRulesFromPairs(pairs)
+	return redact.BuildRulesFromPairs(pairs), nil
 }
 
 // sessionHostSecrets returns all host-side literal secret redaction rules for
 // session m: the host's alerts.toml values plus any host-held subscription
 // credentials (such as ~/.codex/auth.json) associated with the session.
-func sessionHostSecrets(m *Manifest) []redact.Rule {
-	return redact.MergeRules(alertSecrets(), hostSubscriptionSecrets(m))
+func sessionHostSecrets(m *Manifest) ([]redact.Rule, error) {
+	alertRules, err := alertSecrets()
+	if err != nil {
+		return nil, err
+	}
+	subRules, err := hostSubscriptionSecrets(m)
+	if err != nil {
+		redact.ClearRules(alertRules)
+		return nil, err
+	}
+	return redact.MergeRules(alertRules, subRules), nil
 }
 
 // bundleHostSecrets returns all host-side literal secret redaction rules for a
 // debug bundle covering ids: alerts.toml values plus host-held subscription
 // credentials for every included session.
-func bundleHostSecrets(ids []string) []redact.Rule {
-	rules := alertSecrets()
-	for _, id := range ids {
-		if m, err := LoadManifest(id); err == nil {
-			rules = redact.MergeRules(rules, hostSubscriptionSecrets(m))
-		}
+func bundleHostSecrets(ids []string) ([]redact.Rule, error) {
+	rules, err := alertSecrets()
+	if err != nil {
+		return nil, err
 	}
-	return rules
+	for _, id := range ids {
+		m, merr := LoadManifest(id)
+		if merr != nil {
+			if errors.Is(merr, os.ErrNotExist) {
+				continue
+			}
+			redact.ClearRules(rules)
+			return nil, UserError("redact_failed",
+				fmt.Sprintf("could not read session %s manifest for redaction: %v", id, merr),
+				"Fix or remove the damaged session before collecting a debug bundle.")
+		}
+		subRules, serr := hostSubscriptionSecrets(m)
+		if serr != nil {
+			redact.ClearRules(rules)
+			return nil, serr
+		}
+		rules = redact.MergeRules(rules, subRules)
+	}
+	return rules, nil
 }
 
-func hostSubscriptionSecrets(m *Manifest) []redact.Rule {
+func hostSubscriptionSecrets(m *Manifest) ([]redact.Rule, error) {
 	if m == nil || m.Wall == nil || m.Wall.SubscriptionAuth != "host" {
-		return nil
+		return nil, nil
 	}
 	agent, ok := agents.Find(m.Agent.Kind)
 	if !ok || agent.SubscriptionGateway == nil || agent.SubscriptionGateway.AuthFile == "" {
-		return nil
+		return nil, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return nil
+		return nil, UserError("redact_failed",
+			"could not locate home directory to read host subscription credentials for redaction",
+			"Set HOME so host subscription credentials can be redacted before exporting logs.")
 	}
 	authPath := filepath.Join(home, filepath.FromSlash(agent.SubscriptionGateway.AuthFile))
 	raw, err := diag.ReadPlain(authPath, 64<<10)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, UserError("redact_failed",
+			fmt.Sprintf("could not read host subscription credentials %s for redaction: %v", homeRel(authPath, home), err),
+			"Check file permissions or remove the unreadable credential file and try again.")
 	}
 	defer clear(raw)
 	var doc struct {
@@ -106,12 +154,14 @@ func hostSubscriptionSecrets(m *Manifest) []redact.Rule {
 			IDToken      string `json:"id_token"`
 		} `json:"tokens"`
 	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, UserError("redact_failed",
+			fmt.Sprintf("could not parse host subscription credentials %s for redaction: %v", homeRel(authPath, home), err),
+			"Fix or re-authenticate the host subscription credential file and try again.")
 	}
 	vals := []string{doc.OpenAIAPIKey, doc.Tokens.AccessToken, doc.Tokens.RefreshToken, doc.Tokens.IDToken}
 	defer clear(vals)
-	return redact.BuildRules(vals, redact.Placeholder)
+	return redact.BuildRules(vals, redact.Placeholder), nil
 }
 
 // httpBody is the body of an HTTP error that alerts.Dispatch logs, such as
@@ -130,22 +180,6 @@ func hideHTTPBodies(b []byte) ([]byte, int) {
 	return b, n
 }
 
-// tokenFileValue is the token in a destination's token file, or "".
-func tokenFileValue(path string) string {
-	if path == "" {
-		return ""
-	}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
-		home, _ := os.UserHomeDir()
-		path = filepath.Join(home, rest)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
 // replaceSecrets replaces each secret rule and well-known token shape in b,
 // and hides the body of each HTTP error. It counts the replacements.
 func replaceSecrets(b []byte, secrets []redact.Rule) ([]byte, int) {
@@ -160,13 +194,13 @@ const collectMax = 64 << 20
 
 // holdsSecret reports whether the file at path holds a secret value or token
 // shape: for a profile, once gunzipped. The bridge leaves such a binary file
-// out, because it cannot replace a value in it. Decompression failures or
-// oversized profiles fail closed (returning true) so unscanned data never
-// leaves the host.
+// out, because it cannot replace a value in it. Read errors, decompression
+// failures or oversized profiles all fail closed (returning true) so unscanned
+// data never leaves the host.
 func holdsSecret(path string, secrets []redact.Rule) bool {
 	b, err := diag.ReadPlain(path, collectMax)
 	if err != nil {
-		return false // debug.read cannot send it either
+		return true
 	}
 	if strings.HasSuffix(path, ".pprof") {
 		z, err := gzip.NewReader(bytes.NewReader(b))

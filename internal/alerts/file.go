@@ -115,10 +115,20 @@ func checkTokenFiles(s *Settings) error {
 	return nil
 }
 
+// ReadToken reads a destination token file, which must be a private regular
+// file within maxTokenFileBytes.
+func ReadToken(path string) (string, error) {
+	return readToken(path)
+}
+
 // readToken reads a token file, which must be a private regular file within
 // maxTokenFileBytes.
 func readToken(path string) (string, error) {
-	path = expandHome(path)
+	expanded, err := expandHomeChecked(path)
+	if err != nil {
+		return "", err
+	}
+	path = expanded
 	b, err := readBoundedRegular(path, maxTokenFileBytes, true)
 	if err != nil {
 		var ae *Error

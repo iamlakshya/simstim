@@ -418,6 +418,17 @@ func List() ([]SessionInfo, error) {
 
 // HolderRequest sends one request to a session's holder.
 func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMessage, error) {
+	return HolderRequestContext(context.Background(), id, op, args, timeout)
+}
+
+// HolderRequestContext is HolderRequest bounded by ctx as well as timeout.
+func HolderRequestContext(ctx context.Context, id, op string, args any, timeout time.Duration) (json.RawMessage, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var rawArgs json.RawMessage
 	if args != nil {
 		var merr error
@@ -427,12 +438,18 @@ func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMess
 		}
 	}
 	d := net.Dialer{Timeout: timeout}
-	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
+	conn, err := d.DialContext(ctx, "unix", paths.Socket(id))
 	if err != nil {
 		return nil, fmt.Errorf("reach the holder of session %s: %w", id, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	deadline := time.Now().Add(timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_ = conn.SetDeadline(deadline)
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stopCancel()
 	w := proto.NewWriter(conn)
 	r := bufio.NewReader(conn)
 	if err := w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge"}); err != nil {

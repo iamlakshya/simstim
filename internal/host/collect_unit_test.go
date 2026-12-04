@@ -32,7 +32,7 @@ func TestTheUnitStateForABundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := fakeSystemctl(t, "ActiveState=failed\nResult=oom-kill\nControlGroup="+cg+"\n", nil)
-	st, err := unitState("s.service")
+	st, err := unitState(context.Background(), "s.service")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestTheKernelReportNamesTheUnit(t *testing.T) {
 			"kernel: Memory cgroup out of memory: Killed process 7 (node) total-vm:1kB\n" +
 			"kernel: Killed process 9 (other) in another unit\n"), nil
 	}
-	rep, err := kernelReport("s.service", time.Now())
+	rep, err := kernelReport(context.Background(), "s.service", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,10 @@ func TestTheAlertsValuesStayOnTheHost(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	secrets := alertSecrets()
+	secrets, err := alertSecrets()
+	if err != nil {
+		t.Fatalf("alertSecrets: %v", err)
+	}
 	in := `url=https://ntfy.example.com/secret-topic?a=1&b=2 json="https://ntfy.example.com/secret-topic?a=1\u0026b=2" token=tk_from_file_1 key=hdr-value-9 one=1` + "\n" +
 		`level=WARN msg="alert not delivered" target="` + alerts.Target(cmd) + `" error="HTTP 401: {\"error\":\"bad token zz-77\"}" next=1` + "\n" +
 		"run=" + run + "\n"
@@ -107,8 +110,19 @@ func TestTheAlertsValuesStayOnTheHost(t *testing.T) {
 	if err := os.WriteFile(prof, gz.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !holdsSecret(prof, secrets) || holdsSecret(tokenFile+"-none", secrets) {
-		t.Fatal("holdsSecret missed the profile's value, or found one in a missing file")
+	if !holdsSecret(prof, secrets) || !holdsSecret(tokenFile+"-none", secrets) {
+		t.Fatal("holdsSecret missed the profile's value, or failed open on an unreadable/missing file")
+	}
+	var cleanGZ bytes.Buffer
+	cz := gzip.NewWriter(&cleanGZ)
+	_, _ = cz.Write([]byte("clean stack sample"))
+	_ = cz.Close()
+	cleanProf := filepath.Join(home, "clean.pprof")
+	if err := os.WriteFile(cleanProf, cleanGZ.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if holdsSecret(cleanProf, secrets) {
+		t.Fatal("holdsSecret falsely flagged clean profile")
 	}
 }
 
@@ -128,7 +142,10 @@ func TestAlertValuesEscapedTwiceStayOnTheHost(t *testing.T) {
 	if err := alerts.Save(paths.AlertsConfig(), api.AlertsConfig{Destinations: dsts}); err != nil {
 		t.Fatal(err)
 	}
-	secrets := alertSecrets()
+	secrets, err := alertSecrets()
+	if err != nil {
+		t.Fatalf("alertSecrets: %v", err)
+	}
 	for _, d := range dsts {
 		var text bytes.Buffer
 		slog.New(slog.NewTextHandler(&text, nil)).Warn("alert not delivered", "type", d.Type, "target", alerts.Target(d), "run", d.Run, "url", d.URL)

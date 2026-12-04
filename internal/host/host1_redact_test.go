@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,7 +61,10 @@ func TestDebugCollectScansBinaryWithoutAlertsAndFailsClosedOnCorruptPprof(t *tes
 	}
 
 	b := &bridge{log: slog.New(slog.DiscardHandler)}
-	col := b.collect(api.DebugCollectArgs{})
+	col, err := b.collect(context.Background(), api.DebugCollectArgs{})
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
 	got := map[string]bool{}
 	for _, f := range col.Files {
 		got[f.Path] = true
@@ -111,7 +116,10 @@ func TestDebugCollectRedactsHostSubscriptionSecrets(t *testing.T) {
 	}
 
 	b := &bridge{log: slog.New(slog.DiscardHandler)}
-	col := b.collect(api.DebugCollectArgs{IDs: []string{m.ID}})
+	col, err := b.collect(context.Background(), api.DebugCollectArgs{IDs: []string{m.ID}})
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
 	if len(col.Files) == 0 {
 		t.Fatalf("expected collected files, got %+v", col)
 	}
@@ -237,5 +245,139 @@ func TestSessionLogsRedactSecretCrossing64KiBLineBoundary(t *testing.T) {
 	rec2, _, ok := decodeSessionLogLine(huge, src, rules, time.Time{}, time.Time{}, time.Now().UTC(), &seq)
 	if !ok || rec2.entry.Message != oversizedLogLineNotice {
 		t.Fatalf("oversized >1MiB line = (%+v, ok=%v), want notice %q", rec2.entry, ok, oversizedLogLineNotice)
+	}
+}
+
+func TestAlertAndSubscriptionRedactionFailClosedAndRejectFIFO(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	// 1. Malformed alerts.toml must fail closed in alertSecrets and debug.collect.
+	if err := os.MkdirAll(filepath.Dir(paths.AlertsConfig()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.AlertsConfig(), []byte("[[destination]\nbroken = [toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alertSecrets(); err == nil {
+		t.Fatal("alertSecrets() succeeded on malformed alerts.toml, want error")
+	}
+	b := &bridge{log: slog.New(slog.DiscardHandler)}
+	if _, err := b.collect(context.Background(), api.DebugCollectArgs{}); err == nil {
+		t.Fatal("collect() succeeded on malformed alerts.toml, want error")
+	}
+
+	// 2. FIFO configured as token_file must fail immediately without blocking.
+	fifo := filepath.Join(tmp, "tok.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	cfg := "[[destination]]\ntype = \"ntfy\"\nurl = \"https://ntfy.example.com/topic\"\ntoken_file = \"" + fifo + "\"\n"
+	if err := os.WriteFile(paths.AlertsConfig(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := alertSecrets()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("alertSecrets() accepted FIFO token_file, want error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("alertSecrets() blocked on FIFO token_file")
+	}
+	_ = os.Remove(paths.AlertsConfig())
+
+	// 3. Corrupt host subscription auth.json must fail closed instead of returning nil rules.
+	codexDir := filepath.Join(tmp, ".codex")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte("{truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manifest{
+		ID:    "sube2345",
+		Agent: AgentInfo{Kind: "codex"},
+		Wall:  &WallRecord{Level: api.LevelProcess, Driver: "process", SubscriptionAuth: "host"},
+	}
+	if _, err := hostSubscriptionSecrets(m); err == nil {
+		t.Fatal("hostSubscriptionSecrets() succeeded on corrupt auth.json, want error")
+	}
+}
+
+func TestReadPartEnforcesCollectMaxAndCollectClearsSecrets(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	// Sparse file larger than collectMax must fail closed in both holdsSecret and readPart.
+	big := filepath.Join(tmp, "big.trace")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(collectMax + 4096); err != nil {
+		_ = f.Close()
+		t.Skipf("truncate sparse file failed: %v", err)
+	}
+	_ = f.Close()
+	if !holdsSecret(big, nil) {
+		t.Fatal("holdsSecret() returned false on file exceeding collectMax, want true (fail closed)")
+	}
+	if _, _, err := readPart(collected{path: big}, 0); err == nil {
+		t.Fatal("readPart() succeeded on file exceeding collectMax, want error")
+	}
+	if _, _, err := readPart(collected{path: big}, collectMax+1); err == nil {
+		t.Fatal("readPart() accepted offset > collectMax, want error")
+	}
+
+	// clearBundle must zero secret needle bytes.
+	needle := []byte("sensitive-bundle-secret-value")
+	b := &bridge{log: slog.New(slog.DiscardHandler)}
+	b.bun.secrets = []redact.Rule{{Needle: needle, With: []byte("(hidden)")}}
+	b.clearBundle()
+	for i, c := range needle {
+		if c != 0 {
+			t.Fatalf("clearBundle did not zero secret byte %d (%q)", i, c)
+		}
+	}
+
+	// Cancelled ctx must abort collect immediately.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := b.collect(cctx, api.DebugCollectArgs{}); err == nil {
+		t.Fatal("collect(canceled) succeeded, want error")
+	}
+}
+
+func TestJournalCancelKillsDescendantHoldingStdout(t *testing.T) {
+	binDir := t.TempDir()
+	stub := filepath.Join(binDir, "journalctl")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n(sleep 10) &\nsleep 10\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := journal(ctx, time.Now())
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("journal(timeout) returned nil, want error")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("journal(timeout) took %v (> 2s), descendant held stdout open", elapsed)
 	}
 }

@@ -167,6 +167,7 @@ func RunBridge(in io.Reader, out io.Writer) error {
 		b.closeHolder()
 		b.wg.Wait()
 		b.reclaimUploadsAt(true)
+		b.clearBundle()
 		b.stopDebug("end")
 		liveBridges.Delete(b)
 	}()
@@ -270,7 +271,7 @@ func isContextBridgeOp(op string) bool {
 	case api.OpSandboxPrepare, api.OpSandboxProbe, api.OpRuntimeFetch,
 		api.OpImagePull, api.OpImageAgents, api.OpImageAgentsEnsure,
 		api.OpDoctor, api.OpSetup, api.OpAgentsCheck, api.OpDoctorFix,
-		api.OpAlertsTest:
+		api.OpAlertsTest, api.OpDebugCollect:
 		return true
 	default:
 		return false
@@ -387,7 +388,7 @@ func (b *bridge) handle(ctx context.Context, req proto.Request) {
 		v, err := alertsRequest(ctx, req.Op, req.Args)
 		b.reply(req.ID, v, err)
 	default:
-		if !b.handleMore(ctx, req) && !b.handleSandbox(ctx, req) && !b.handleDebug(req) && !b.handleImages(ctx, req) { //nolint:contextcheck // handleDebug uses bounded holder timeouts
+		if !b.handleMore(ctx, req) && !b.handleSandbox(ctx, req) && !b.handleDebug(ctx, req) && !b.handleImages(ctx, req) {
 			b.reply(req.ID, nil, UserError("unknown_op", "unknown request "+req.Op, "Update the host helper."))
 		}
 	}

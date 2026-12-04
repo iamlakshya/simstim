@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -29,10 +30,13 @@ var unitProps = []string{
 
 // unitState is the state of a session's unit, from `systemctl --user show`,
 // and its cgroup's memory.events.
-func unitState(unit string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func unitState(ctx context.Context, unit string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := systemctl(ctx, "show", unit, "-p", strings.Join(unitProps, ","))
+	out, err := systemctl(tctx, "show", unit, "-p", strings.Join(unitProps, ","))
 	if err != nil {
 		return nil, err
 	}
@@ -87,38 +91,51 @@ const journalMax = 64 << 20
 
 // journal returns the kernel's messages since a time. Tests replace it.
 var journal = func(ctx context.Context, since time.Time) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "journalctl", "-k", "-q", "--no-pager", "-o", "short-iso",
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	jctx, jcancel := context.WithCancel(ctx)
+	defer jcancel()
+	cmd := exec.CommandContext(jctx, "journalctl", "-k", "-q", "--no-pager", "-o", "short-iso",
 		"--since", since.Local().Format("2006-01-02 15:04:05"))
-	out, err := cmd.StdoutPipe()
+	out := newCappedBuffer(journalMax, jcancel)
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
+	err := cmd.Run()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	data := out.Bytes()
 	if err != nil {
-		return nil, fmt.Errorf("run journalctl: %w", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("journalctl: %w", ctxErr)
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("journalctl: %w", err)
+		}
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("run journalctl: %w", err)
-	}
-	var b bytes.Buffer
-	_, rerr := b.ReadFrom(io.LimitReader(out, journalMax))
-	if b.Len() >= journalMax {
-		_ = cmd.Process.Kill() // enough: the rest would wait on a full pipe
-	}
-	werr := cmd.Wait()
-	if rerr != nil {
-		return nil, fmt.Errorf("read journalctl: %w", rerr)
-	}
-	if werr != nil && b.Len() == 0 {
-		return nil, fmt.Errorf("journalctl: %w", werr)
-	}
-	return b.Bytes(), nil
+	return data, nil
 }
 
 // kernelReport keeps the lines of the kernel's messages since a session's
 // start that name its unit, with the line that names the killed process
 // after each oom-kill line. The kernel's report spans more lines, but only
 // these name the session.
-func kernelReport(unit string, since time.Time) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func kernelReport(ctx context.Context, unit string, since time.Time) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	all, err := journal(ctx, since)
+	all, err := journal(tctx, since)
 	if err != nil {
 		return nil, err
 	}

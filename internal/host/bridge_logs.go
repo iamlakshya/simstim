@@ -53,7 +53,11 @@ func (b *bridge) handleSessionLogs(req proto.Request) {
 		return
 	}
 	sources := sessionLogSources(m)
-	secrets := sessionHostSecrets(m)
+	secrets, err := sessionHostSecrets(m)
+	if err != nil {
+		b.reply(req.ID, nil, err)
+		return
+	}
 	defer redact.ClearRules(secrets)
 	entries, _, err := readSessionLogEntries(sources, secrets, since, args.Limit)
 	if err != nil {
@@ -83,7 +87,11 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 		return false
 	}
 	sources := sessionLogSources(m)
-	secrets := sessionHostSecrets(m)
+	secrets, err := sessionHostSecrets(m)
+	if err != nil {
+		b.reply(req.ID, nil, err)
+		return false
+	}
 	defer redact.ClearRules(secrets)
 	entries, states, err := readSessionLogEntries(sources, secrets, since, args.Limit)
 	if err != nil {

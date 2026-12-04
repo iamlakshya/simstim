@@ -93,10 +93,10 @@ func (b *bridge) note(op string, n int) {
 
 // handleDebug serves the debug requests. It reports whether it knew the
 // request.
-func (b *bridge) handleDebug(req proto.Request) bool {
+func (b *bridge) handleDebug(ctx context.Context, req proto.Request) bool {
 	switch req.Op {
 	case api.OpDebugCollect, api.OpDebugRead:
-		b.handleBundle(req)
+		b.handleBundle(ctx, req)
 		return true
 	case api.OpDebugStart, api.OpDebugStop, api.OpDebugProfile, api.OpDebugSave:
 	default:
