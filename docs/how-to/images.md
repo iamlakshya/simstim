@@ -66,7 +66,7 @@ When you have installed toolchains or system packages inside a running `microvm`
 simstim image save my-server/setup devtools
 ```
 
-Saved image names match `^[a-z0-9][a-z0-9._-]{0,63}$` and cannot be `default`. With the default `system = "reset"` mode, `image save` captures the changes made since the sandbox last started.
+Saved image names match `^[a-z0-9][a-z0-9._-]{0,63}$` and cannot be `default`. With the default `system = "reset"` mode, `image save` captures the changes made since the sandbox last started. The sandbox itself must still be running (including after its agent has exited); stopped sandboxes need `resume` first.
 
 The agent runs as an ordinary user (`agent`, uid 1000) and cannot change the root filesystem on its own. To install system packages before a save, start the session with `sandbox.sudo = true` and an image that includes `sudo` ([sandboxes](sandboxes.md)). `/home/agent` is a fresh tmpfs on every start, so files there never enter a saved image.
 
