@@ -90,4 +90,36 @@ func TestRunBoundedMkfsCapsOutputAndKillsProcessGroup(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("runBoundedMkfs hung for %v after timeout (descendant pipe leak)", elapsed)
 	}
+
+	// 3. Normal exit with a surviving descendant holding stdout open is reaped
+	// cleanly by ProcessGuard without hitting exec.ErrWaitDelay, and runs with
+	// only the restricted PATH environment.
+	t.Setenv("SHOULD_NOT_LEAK", "secret")
+	envAndChild := filepath.Join(dir, "env_child.sh")
+	script := "#!/bin/sh\nsleep 30 &\nprintf 'PATH=%s LEAK=%s\\n' \"$PATH\" \"${SHOULD_NOT_LEAK:-}\"\nexit 0\n"
+	if err := os.WriteFile(envAndChild, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runBoundedMkfs(context.Background(), envAndChild)
+	if err != nil {
+		t.Fatalf("runBoundedMkfs(normal exit with descendant) = %v (out=%q), want nil", err, out)
+	}
+	if out != "PATH=/usr/sbin:/sbin:/usr/bin:/bin LEAK=\n" {
+		t.Fatalf("runBoundedMkfs env output = %q, want restricted PATH without leaked vars", out)
+	}
+
+	// 4. Pre-cancelled context returns context.Canceled without running the binary.
+	marker := filepath.Join(dir, "should-not-run")
+	touch := filepath.Join(dir, "touch.sh")
+	if err := os.WriteFile(touch, []byte("#!/bin/sh\necho ran > "+marker+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	if _, err := runBoundedMkfs(cctx, touch); !errors.Is(err, context.Canceled) {
+		t.Fatalf("runBoundedMkfs(canceled) = %v, want context.Canceled", err)
+	}
+	if _, serr := os.Stat(marker); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("runBoundedMkfs executed binary despite pre-cancelled context (stat=%v)", serr)
+	}
 }

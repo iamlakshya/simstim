@@ -130,19 +130,38 @@ func verifyStagingDir(stagingDir string) error {
 }
 
 func runBoundedMkfs(ctx context.Context, mkfsBin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, mkfsBin, args...)
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("run %s: %w", mkfsBin, err)
+	}
+	// Use WithoutCancel so os/exec does not race cmd.Wait() with an unguarded
+	// Cancel callback; cancellation and reaping are coordinated through
+	// ProcessGuard so a root process never signals a recycled PGID.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), mkfsBin, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/sbin:/usr/bin:/bin"}
 	out := procrun.NewBoundedBuffer(maxMkfsOutputBytes)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
 	cmd.WaitDelay = procrun.DefaultReapWaitDelay
-	err := cmd.Run()
-	return out.String(), err
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("start %s: %w", mkfsBin, err)
+	}
+	var guard procrun.ProcessGuard
+	guard.SetPID(cmd.Process.Pid)
+	done := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_, _ = guard.WithLivePID(done, func(pid int) error {
+			return syscall.Kill(-pid, syscall.SIGKILL)
+		})
+	})
+	err := guard.Reap(cmd)
+	close(done)
+	stopCancel()
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return out.String(), fmt.Errorf("run %s (%w): %w", mkfsBin, cerr, err)
+		}
+		return out.String(), fmt.Errorf("run %s: %w", mkfsBin, err)
+	}
+	return out.String(), nil
 }
