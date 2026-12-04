@@ -101,23 +101,7 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 	h := a.host
 	m := h.Machine
 	ownerID := sessionMachineOwnerID(st, h)
-	matched := false
-	switch {
-	case a.byID:
-		matched = ownerID != "" && a.ref == ownerID
-	case a.ref == m.Session || (ownerID != "" && a.ref == ownerID):
-		matched = true
-	default:
-		// Also match a cached session on h (for example after a rename).
-		cache := st.LoadSessionCache()
-		for _, s := range cache.Sessions[h.Name] {
-			if s.ID == a.ref || s.Name == a.ref {
-				matched = true
-				break
-			}
-		}
-	}
-	if !matched {
+	if !matchesGoneSessionMachine(st, h, a, ownerID) {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("no session %q on %s", a.ref, h.Name),
 			Hint: lsOf(h.Name),
@@ -134,18 +118,68 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 		name = id
 	}
 	if !yes {
-		p := sessionPrompts(cmd, h.Name, id)
-		if !allowOldRmWithoutYes(cmd, p) {
-			where := shown(name) + " on " + shown(h.Name)
-			ok, err := p.confirm(ctx, qDelete, fmt.Sprintf("Forget %s?\nThe %s machine %s is already gone.\nForget it?", where, shown(m.Provider), shown(m.ID)), "a yes to delete "+where)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return cancelled()
-			}
+		if err := confirmRmGoneSessionMachine(ctx, cmd, h, id, name); err != nil {
+			return err
 		}
 	}
+	if err := forgetGoneSessionMachineLocked(ctx, st, h); err != nil {
+		return err
+	}
+
+	var ids []string
+	if ownerID != "" {
+		ids = append(ids, ownerID)
+		_ = st.ForgetFolderSessionsByID(h.Name, ownerID)
+	}
+	cache := st.LoadSessionCache()
+	for _, s := range slices.Clone(cache.Sessions[h.Name]) {
+		ids = append(ids, s.ID)
+		_ = st.ForgetFolderSessionsByID(h.Name, s.ID)
+	}
+	st.ForgetSessions(h.Name, ids)
+	if jsonOn(cmd) {
+		return printJSONCmd(cmd, mapRemoveResult(h.Name, client.Session{ID: id, Name: name}, api.DeleteResult{Deleted: true}))
+	}
+	say(cmd, "Forgot %s (%s machine %s was already gone).\n", shown(h.Name), shown(m.Provider), shown(m.ID))
+	return nil
+}
+
+func matchesGoneSessionMachine(st *client.Store, h client.Host, a address, ownerID string) bool {
+	m := h.Machine
+	switch {
+	case a.byID:
+		return ownerID != "" && a.ref == ownerID
+	case a.ref == m.Session || (ownerID != "" && a.ref == ownerID):
+		return true
+	default:
+		// Also match a cached session on h (for example after a rename).
+		cache := st.LoadSessionCache()
+		for _, s := range cache.Sessions[h.Name] {
+			if s.ID == a.ref || s.Name == a.ref {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func confirmRmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, h client.Host, id, name string) error {
+	p := sessionPrompts(cmd, h.Name, id)
+	if allowOldRmWithoutYes(cmd, p) {
+		return nil
+	}
+	where := shown(name) + " on " + shown(h.Name)
+	ok, err := p.confirm(ctx, qDelete, fmt.Sprintf("Forget %s?\nThe %s machine %s is already gone.\nForget it?", where, shown(h.Machine.Provider), shown(h.Machine.ID)), "a yes to delete "+where)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return cancelled()
+	}
+	return nil
+}
+
+func forgetGoneSessionMachineLocked(ctx context.Context, st *client.Store, h client.Host) error {
 	unlock, err := st.LockHost(ctx, h.Name, "rm")
 	if err != nil {
 		return err
@@ -170,25 +204,10 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 				return ferr
 			}
 		}
+		return nil
 	case errors.As(err, &ue) && ue.Code == "host_not_found":
+		return nil
 	default:
 		return err
 	}
-
-	var ids []string
-	if ownerID != "" {
-		ids = append(ids, ownerID)
-		_ = st.ForgetFolderSessionsByID(h.Name, ownerID)
-	}
-	cache := st.LoadSessionCache()
-	for _, s := range slices.Clone(cache.Sessions[h.Name]) {
-		ids = append(ids, s.ID)
-		_ = st.ForgetFolderSessionsByID(h.Name, s.ID)
-	}
-	st.ForgetSessions(h.Name, ids)
-	if jsonOn(cmd) {
-		return printJSONCmd(cmd, mapRemoveResult(h.Name, client.Session{ID: id, Name: name}, api.DeleteResult{Deleted: true}))
-	}
-	say(cmd, "Forgot %s (%s machine %s was already gone).\n", shown(h.Name), shown(m.Provider), shown(m.ID))
-	return nil
 }

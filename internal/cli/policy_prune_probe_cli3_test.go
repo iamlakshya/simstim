@@ -163,6 +163,7 @@ func servePruneBridge(ctx context.Context, onPrune func() api.PruneResult) clien
 				}
 				b, _ := json.Marshal(res)
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: b})
+			default:
 			}
 		}
 	}()

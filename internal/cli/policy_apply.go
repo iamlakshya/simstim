@@ -104,37 +104,52 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 		return nil
 	}
 	if !yes {
-		noun := fmt.Sprintf("%d %s", len(diffs), plural(len(diffs), "sandbox", "sandboxes"))
-		ok, err := prompts(cmd).confirm(ctx, qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return cancelled()
-		}
-		unlock, err = client.LockPolicy(ctx)
+		var err error
+		unlock, err = confirmAndLockPolicyApply(ctx, cmd, st, beforeDigest, len(diffs))
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		afterDigest, err := policyFilesDigest(st)
-		if err != nil {
-			return err
-		}
-		if afterDigest != beforeDigest {
-			return &client.UserError{
-				Msg:  "policy files changed on disk while waiting for confirmation",
-				Hint: fmt.Sprintf("Run %s policy apply again to review the updated changes.", brand.Name),
-				Code: "policy_changed",
-				Kind: client.KindRefused,
-			}
-		}
 	}
 
 	pushRes, err := client.PushPolicyToHostsWithSettings(ctx, hosts, rawSettings, client.PolicyScope{Kind: "all"}, true)
 	if err != nil {
 		return err
 	}
+	return emitPolicyApplyResult(cmd, diffs, pushRes, asJSON)
+}
+
+func confirmAndLockPolicyApply(ctx context.Context, cmd *cobra.Command, st *client.Store, beforeDigest [32]byte, diffCount int) (func(), error) {
+	noun := fmt.Sprintf("%d %s", diffCount, plural(diffCount, "sandbox", "sandboxes"))
+	ok, err := prompts(cmd).confirm(ctx, qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, cancelled()
+	}
+	unlock, err := client.LockPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	afterDigest, err := policyFilesDigest(st)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	if afterDigest != beforeDigest {
+		unlock()
+		return nil, &client.UserError{
+			Msg:  "policy files changed on disk while waiting for confirmation",
+			Hint: fmt.Sprintf("Run %s policy apply again to review the updated changes.", brand.Name),
+			Code: "policy_changed",
+			Kind: client.KindRefused,
+		}
+	}
+	return unlock, nil
+}
+
+func emitPolicyApplyResult(cmd *cobra.Command, diffs []client.SessionPolicyDiff, pushRes client.PolicyPushResult, asJSON bool) error {
 	if asJSON {
 		if err := printJSONCmd(cmd, schema.PolicyApplyResult{
 			V:         schema.Version,
