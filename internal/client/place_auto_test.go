@@ -277,3 +277,56 @@ func TestRankOrderSpec14105(t *testing.T) {
 		t.Fatalf("pack picked %s, want near-small", packRanked[0].Host.Name)
 	}
 }
+
+func TestLabelsNeverAffectPlacementOrGrants(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	plainHosts := []Host{
+		{Name: "alpha", SSH: "alpha", Trusted: true},
+		{Name: "beta", SSH: "beta", Trusted: true},
+	}
+	labelledHosts := []Host{
+		{Name: "alpha", SSH: "alpha", Trusted: true, Labels: map[string]string{"location": "annex", "env": "prod", "gpu": "yes"}},
+		{Name: "beta", SSH: "beta", Trusted: true, Labels: map[string]string{"location": "homelab", "team": "core"}},
+	}
+
+	r1, err := ResolveHost(ResolveHostOptions{Hosts: plainHosts, HostsLoaded: true, Default: "beta", EnvSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := ResolveHost(ResolveHostOptions{Hosts: labelledHosts, HostsLoaded: true, Default: "beta", EnvSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.Host.Name != r2.Host.Name || r1.Source != r2.Source {
+		t.Fatalf("ResolveHost differed with labels: %+v vs %+v", r1, r2)
+	}
+
+	facts := map[string]FactsResult{
+		"alpha": {Host: plainHosts[0], Awake: true, RTT: 5 * time.Millisecond, Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelMicroVM, Room: 8 << 30, DiskFree: 40 << 30}},
+		"beta":  {Host: plainHosts[1], Awake: true, RTT: 20 * time.Millisecond, Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelMicroVM, Room: 16 << 30, DiskFree: 40 << 30}},
+	}
+	need := api.Need{Memory: 2 << 30, MinLevel: api.LevelMicroVM}
+	req := PlaceRequest{Settings: DefaultSettings(), Need: need, Now: now}
+
+	ok1, rej1 := Filter(BuildCandidates(plainHosts, facts), need, req, nil)
+	ok2, rej2 := Filter(BuildCandidates(labelledHosts, facts), need, req, nil)
+	rank1 := Rank(ok1, req.Settings, need, nil, now)
+	rank2 := Rank(ok2, req.Settings, need, nil, now)
+	if len(rej1) != len(rej2) || len(rank1) != len(rank2) || rank1[0].Host.Name != rank2[0].Host.Name {
+		t.Fatalf("Filter/Rank differed with labels: (%d,%v) vs (%d,%v)", len(rej1), rank1, len(rej2), rank2)
+	}
+
+	s := Settings{
+		Secrets: map[string]any{
+			"ACME_GITHUB_TOKEN": map[string]any{"run": "echo tok", "on_hosts": []any{"alpha"}},
+		},
+	}
+	if err1, err2 := CheckSecretGrant(s, plainHosts[0], []string{"ACME_GITHUB_TOKEN"}), CheckSecretGrant(s, labelledHosts[0], []string{"ACME_GITHUB_TOKEN"}); (err1 != nil) != (err2 != nil) {
+		t.Fatalf("CheckSecretGrant(alpha) differed: %v vs %v", err1, err2)
+	}
+	err1 := CheckSecretGrant(s, plainHosts[1], []string{"ACME_GITHUB_TOKEN"})
+	err2 := CheckSecretGrant(s, labelledHosts[1], []string{"ACME_GITHUB_TOKEN"})
+	if err1 == nil || err2 == nil || err1.Error() != err2.Error() {
+		t.Fatalf("CheckSecretGrant(beta) differed: %v vs %v", err1, err2)
+	}
+}

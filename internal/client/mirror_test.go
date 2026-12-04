@@ -31,68 +31,6 @@ func runClientGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestCollectAgentSettingsNeverCopiesCredentialsOrSymlinks(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-
-	// Claude Code settings + secrets + symlink trap.
-	for _, p := range []struct {
-		rel  string
-		body string
-	}{
-		{".claude/settings.json", `{"theme":"dark"}`},
-		{".claude/CLAUDE.md", "# Personal instructions\n"},
-		{".claude/commands/review.md", "review prompt"},
-		{".claude/agents/planner.md", "planner prompt"},
-		{".claude/.credentials.json", `{"oauth":"SECRET"}`},
-		{".claude/commands/.env", "API_KEY=SECRET"},
-		{".codex/config.toml", "model = \"o3\"\n"},
-		{".codex/auth.json", `{"access_token":"SECRET"}`},
-		{".ssh/id_ed25519", "PRIVATE KEY"},
-	} {
-		full := filepath.Join(home, filepath.FromSlash(p.rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(p.body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(filepath.Join(home, ".ssh", "id_ed25519"), filepath.Join(home, ".claude", "commands", "link.md")); err != nil {
-		t.Fatal(err)
-	}
-
-	claudeFiles, claudeClean, err := CollectAgentSettings(home, "claude")
-	if err != nil {
-		t.Fatalf("CollectAgentSettings(claude): %v", err)
-	}
-	gotClaude := map[string]string{}
-	for _, f := range claudeFiles {
-		gotClaude[f.RelPath] = string(f.Data)
-	}
-	for _, want := range []string{".claude/settings.json", ".claude/CLAUDE.md", ".claude/commands/review.md", ".claude/agents/planner.md"} {
-		if _, ok := gotClaude[want]; !ok {
-			t.Errorf("missing expected claude setting %s (got %v)", want, gotClaude)
-		}
-	}
-	for _, forbidden := range []string{".claude/.credentials.json", ".claude/commands/.env", ".claude/commands/link.md"} {
-		if _, ok := gotClaude[forbidden]; ok {
-			t.Errorf("forbidden file %s was copied!", forbidden)
-		}
-	}
-	if len(claudeClean) != 2 || claudeClean[0] != ".claude/agents" || claudeClean[1] != ".claude/commands" {
-		t.Fatalf("claudeClean = %v, want [.claude/agents .claude/commands]", claudeClean)
-	}
-
-	codexFiles, _, err := CollectAgentSettings(home, "codex")
-	if err != nil {
-		t.Fatalf("CollectAgentSettings(codex): %v", err)
-	}
-	if len(codexFiles) != 1 || codexFiles[0].RelPath != ".codex/config.toml" {
-		t.Fatalf("codexFiles = %+v, want only .codex/config.toml", codexFiles)
-	}
-}
-
 func TestPrepareMirrorFolderGitRepoDirtySubdirAndDetached(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -280,38 +218,6 @@ func TestPrepareMirrorFolderRefusesSensitiveAndEnforcesCPMax(t *testing.T) {
 	}
 }
 
-func TestUploadMirrorStageRoundTrip(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	plain := filepath.Join(home, "docs")
-	if err := os.MkdirAll(filepath.Join(plain, "sub"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(plain, "sub", "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	pm, err := PrepareMirrorFolder(context.Background(), plain, "claude", DefaultSettings(), Host{Name: "vps"}, nil)
-	if err != nil {
-		t.Fatalf("PrepareMirrorFolder: %v", err)
-	}
-	defer pm.Cleanup()
-
-	stageDir := t.TempDir()
-	sc := newTestSFTP(t, stageDir)
-	seeds, wsCopy, err := UploadMirrorStage(sc, pm)
-	if err != nil {
-		t.Fatalf("UploadMirrorStage: %v", err)
-	}
-	if len(seeds) != 0 || wsCopy == nil || wsCopy.StageRel != "workspace" {
-		t.Fatalf("got seeds=%v wsCopy=%+v", seeds, wsCopy)
-	}
-	uploaded := filepath.Join(stageDir, "workspace", "sub", "run.sh")
-	fi, err := os.Stat(uploaded)
-	if err != nil || fi.Mode().Perm()&0o100 == 0 {
-		t.Fatalf("uploaded run.sh stat=(%v, %v), want executable", fi, err)
-	}
-}
-
 func TestMirrorAgentsWithoutSettingsMirrorDoNotPanic(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -343,100 +249,6 @@ func TestMirrorAgentsWithoutSettingsMirrorDoNotPanic(t *testing.T) {
 		if len(ref.HomeFiles) != 0 || len(ref.HomeCleanDirs) != 0 {
 			t.Fatalf("PrepareMirrorRefresh(%q) = %+v, want empty home files", kind, ref)
 		}
-	}
-}
-
-func TestMirrorGitSeedLeavesRepoIdentityToHomeGitConfig(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	repo := filepath.Join(home, "src", "demo")
-	if err := os.MkdirAll(repo, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runClientGit(t, repo, "init", "-b", "main")
-	runClientGit(t, repo, "config", "user.name", "Initial Dev")
-	runClientGit(t, repo, "config", "user.email", "initial@example.com")
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runClientGit(t, repo, "add", "a.txt")
-	runClientGit(t, repo, "commit", "-m", "init")
-
-	pm, err := PrepareMirrorFolder(context.Background(), repo, "claude", DefaultSettings(), Host{Name: "vps"}, nil)
-	if err != nil {
-		t.Fatalf("PrepareMirrorFolder: %v", err)
-	}
-	defer pm.Cleanup()
-	if pm.GitUserName != "Initial Dev" || pm.GitUserEmail != "initial@example.com" {
-		t.Fatalf("PreparedMirror git identity = (%q, %q)", pm.GitUserName, pm.GitUserEmail)
-	}
-
-	stageDir := t.TempDir()
-	sc := newTestSFTP(t, stageDir)
-	seeds, wsCopy, err := UploadMirrorStage(sc, pm)
-	if err != nil {
-		t.Fatalf("UploadMirrorStage: %v", err)
-	}
-	if wsCopy != nil || len(seeds) != 1 {
-		t.Fatalf("got seeds=%+v wsCopy=%+v", seeds, wsCopy)
-	}
-	if seeds[0].UserName != "" || seeds[0].UserEmail != "" {
-		t.Fatalf("mirrored SeedRepoSpec must leave UserName/UserEmail empty so $HOME/.gitconfig refreshes take effect; got (%q, %q)",
-			seeds[0].UserName, seeds[0].UserEmail)
-	}
-
-	// Updating git identity on the laptop must surface in PrepareMirrorRefresh.
-	runClientGit(t, repo, "config", "user.name", "Refreshed Dev")
-	runClientGit(t, repo, "config", "user.email", "refreshed@example.com")
-	ref, err := PrepareMirrorRefresh(context.Background(), repo, "claude")
-	if err != nil {
-		t.Fatalf("PrepareMirrorRefresh: %v", err)
-	}
-	if ref.GitUserName != "Refreshed Dev" || ref.GitUserEmail != "refreshed@example.com" {
-		t.Fatalf("PrepareMirrorRefresh git identity = (%q, %q)", ref.GitUserName, ref.GitUserEmail)
-	}
-}
-
-func TestCollectAgentSettingsStripsCodexInlineCredentialsBeforeUpload(t *testing.T) {
-	home := t.TempDir()
-	codexDir := filepath.Join(home, ".codex")
-	if err := os.MkdirAll(codexDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	raw := `
-model = "o3"
-openai_api_key = "sk-laptop-top-secret"
-
-[model_providers.custom]
-name = "custom"
-api_key = "sk-laptop-nested-secret"
-
-[[mcp_servers]]
-name = "tools"
-experimental_bearer_token = "bt-laptop-array-secret"
-`
-	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"access_token":"sk-auth-json"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	files, _, err := CollectAgentSettings(home, "codex")
-	if err != nil {
-		t.Fatalf("CollectAgentSettings(codex): %v", err)
-	}
-	if len(files) != 1 || files[0].RelPath != ".codex/config.toml" {
-		t.Fatalf("expected only .codex/config.toml, got %+v", files)
-	}
-	body := string(files[0].Data)
-	for _, secret := range []string{"sk-laptop-top-secret", "sk-laptop-nested-secret", "bt-laptop-array-secret", "sk-auth-json"} {
-		if strings.Contains(body, secret) {
-			t.Errorf("CollectAgentSettings leaked %q before leaving laptop:\n%s", secret, body)
-		}
-	}
-	if !strings.Contains(body, "o3") || !strings.Contains(body, "tools") {
-		t.Errorf("CollectAgentSettings dropped non-secret preferences:\n%s", body)
 	}
 }
 

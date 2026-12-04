@@ -358,3 +358,25 @@ func TestCheckSecretGrantSessionMachine(t *testing.T) {
 		t.Fatalf("RotateSecretsForHost = %v, want [ANTHROPIC_API_KEY SSH_E2B]", rot)
 	}
 }
+
+func TestSecretNotHereMessageAndHint(t *testing.T) {
+	s := Settings{
+		Secrets: map[string]any{
+			"ACME_GITHUB_TOKEN": map[string]any{
+				"run":      "echo tok",
+				"on_hosts": []any{"mac1", "mac2"},
+			},
+		},
+	}
+	err := CheckSecretGrant(s, Host{Name: "nuc", Trusted: true}, []string{"ACME_GITHUB_TOKEN"})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || ue.Kind != KindRefused {
+		t.Fatalf("err = %#v, want secret_not_here (KindRefused)", err)
+	}
+	if ue.Msg != "ACME_GITHUB_TOKEN may go only to mac1 and mac2" {
+		t.Errorf("msg = %q", ue.Msg)
+	}
+	if !strings.Contains(ue.Hint, "new mac1") || !strings.Contains(ue.Hint, "--set sandbox.secrets=!ACME_GITHUB_TOKEN") {
+		t.Errorf("hint = %q", ue.Hint)
+	}
+}
