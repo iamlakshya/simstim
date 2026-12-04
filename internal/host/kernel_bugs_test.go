@@ -356,6 +356,26 @@ func TestEvaluateKernelBugsScenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("unmatched distro row without upstream triple reports unknown rather than fixed", func(t *testing.T) {
+		ubuntu2504OS := []byte("ID=ubuntu\nVERSION_ID=\"25.04\"\n")
+		checks, res := EvaluateKernelBugs(list, KernelBugEnv{
+			GOOS:             "linux",
+			UnameR:           "custom-kernel",
+			VersionSignature: "Ubuntu 6.8.0-45.45-generic 6.8.12",
+			OSRelease:        ubuntu2504OS,
+			ModuleLoaded:     func(string) bool { return true },
+		})
+		m := byID(res)
+		for _, id := range []string{"CVE-2026-53365", "CVE-2026-74580"} {
+			if m[id].Status != api.KernelBugUnknown || m[id].Severity != "ok" {
+				t.Errorf("%s = %+v, want unknown/ok", id, m[id])
+			}
+		}
+		if len(checks) != 2 || !checks[0].OK || !checks[1].OK {
+			t.Fatalf("unknown per-bug checks = %+v, want 2 ok info checks", checks)
+		}
+	})
+
 	t.Run("non-linux skips kernel bug list", func(t *testing.T) {
 		checks, res := EvaluateKernelBugs(list, KernelBugEnv{GOOS: "darwin", UnameR: "24.3.0"})
 		if len(checks) != 0 || len(res) != 0 {

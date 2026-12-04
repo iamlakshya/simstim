@@ -176,7 +176,7 @@ func evaluateOneKernelBug(
 	hasUp bool,
 	env KernelBugEnv,
 ) (api.KernelBugResult, Check, bool) {
-	status := api.KernelBugFixed
+	status := api.KernelBugUnknown
 	fixedPkg := ""
 	matchedDistro := false
 
@@ -186,12 +186,16 @@ func evaluateOneKernelBug(
 			fixedPkg = row.Fixed
 			if CompareDebianVersion(pkgVer, row.Fixed) < 0 {
 				status = api.KernelBugAffected
+			} else {
+				status = api.KernelBugFixed
 			}
 		}
 	}
-	if !matchedDistro && hasUp {
+	if !matchedDistro && hasUp && len(bug.Upstream) > 0 {
 		if matchesUpstreamRanges(upVer, bug.Upstream) {
 			status = api.KernelBugMaybe
+		} else {
+			status = api.KernelBugFixed
 		}
 	}
 
@@ -240,6 +244,17 @@ func evaluateOneKernelBug(
 			URL:      bug.URL,
 		}
 		return res, Check{ID: checkID, Name: "kernel " + bug.ID, OK: false, Detail: detail, Fix: fix}, true
+	case api.KernelBugUnknown:
+		detail := fmt.Sprintf("Could not check %s (%s): no matching distribution rule and no readable upstream kernel version.", bug.Name, bug.ID)
+		res := api.KernelBugResult{
+			ID:       bug.ID,
+			Name:     bug.Name,
+			Status:   api.KernelBugUnknown,
+			Severity: "ok",
+			Detail:   detail,
+			URL:      bug.URL,
+		}
+		return res, Check{ID: checkID, Name: "kernel " + bug.ID, OK: true, Detail: detail}, true
 	default:
 		return api.KernelBugResult{
 			ID:           bug.ID,
