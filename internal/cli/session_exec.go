@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -44,19 +45,34 @@ type nonTTYExecCleaner func(cmd *cobra.Command, h client.Host, id string) error
 func newNonTTYExecCleanupError(cmd *cobra.Command, hostName, id string, rm bool, execErr, cleanErr error) error {
 	execRep := describe(execErr, cmd)
 	cleanRep := describe(cleanErr, cmd)
-	action := "stop"
+	action, actionCmd := "stop", "stop"
 	if rm {
-		action = "remove"
+		action, actionCmd = "remove", "rm"
 	}
 	rep := execRep
+	if errors.Is(execErr, context.Canceled) && rep.code == "internal" {
+		rep.code = "cancelled"
+		rep.kind = client.KindCancelled
+		rep.msg = "the command was cancelled"
+		rep.try = ""
+		rep.fallbackTry = ""
+	}
 	rep.bare = false
 	rep.user = true
+	baseMsg := strings.TrimSuffix(strings.TrimSuffix(rep.msg, "."), " Nothing changed")
 	rep.msg = fmt.Sprintf("%s; also could not %s session %s: %s",
-		strings.TrimSuffix(execRep.msg, "."),
+		strings.TrimSuffix(baseMsg, "."),
 		action,
-		hostName+"/"+id,
-		cleanRep.msg,
+		shown(hostName)+"/"+shown(id),
+		client.CleanLine(cleanRep.msg),
 	)
+	cleanHint := sessionCommand(hostName, id, actionCmd)
+	if rep.try == "" {
+		rep.try = cleanHint
+	}
+	if rep.fallbackTry == "" {
+		rep.fallbackTry = cleanHint
+	}
 	return &combinedReportError{
 		rep:      rep,
 		primary:  execErr,
@@ -202,8 +218,9 @@ func stopNonTTYExec(cmd *cobra.Command, h client.Host, id string) error {
 	return err
 }
 
-// finishThrowaway calls session.finish for a `new --rm` session and prints the
-// stop note when unpulled commits kept the session instead of removing it.
+// finishThrowaway calls session.finish for a `new --rm` session through
+// internal/engine so removed sessions share ownership-checked per-session
+// machine teardown, folder-session cleanup, sync shutdown and rm laptop hooks.
 func finishThrowaway(cmd *cobra.Command, h client.Host, id string) error {
 	fctx, cancel := context.WithTimeout(client.WithStore(context.WithoutCancel(cmd.Context()), storeOf(cmd)), 30*time.Second)
 	defer cancel()
@@ -212,20 +229,19 @@ func finishThrowaway(cmd *cobra.Command, h client.Host, id string) error {
 		return err
 	}
 	defer conn.Close()
-	res, err := conn.FinishSession(fctx, id)
+	res, err := appFrom(cmd).engine.FinishThrowawaySession(withHookCommand(fctx, cmd), engine.FinishThrowawayRequest{
+		Host: h,
+		Conn: conn,
+		ID:   id,
+	})
 	if err != nil {
 		return err
 	}
-	if res.Action == "removed" {
-		storeOf(cmd).ForgetSession(h.Name, id)
-		conn.Close()
-		if h.IsSessionMachine() {
-			return destroySessionMachine(fctx, cmd, h)
-		}
-		return nil
+	if res.MachineDestroyed && !jsonOn(cmd) && h.Machine != nil {
+		say(cmd, "Destroyed %s machine %s and forgot %s.\n", shown(h.Machine.Provider), shown(h.Machine.ID), shown(h.Name))
 	}
-	if res.Message != "" {
-		say(cmd, "%s.\n", shown(res.Message))
+	if res.Result.Action != "removed" && res.Result.Message != "" {
+		say(cmd, "%s.\n", shown(res.Result.Message))
 	}
 	return nil
 }

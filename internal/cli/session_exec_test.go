@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/provider"
 )
 
 func TestNonTTYExecEnvUnwalledAndWalledSecretBoundaries(t *testing.T) {
@@ -144,5 +149,100 @@ run = "cat >> ` + hookLog + `"
 	)
 	if seedCode != 0 || strings.TrimSpace(seedOut) != "SEED=seeded-env|super-secret-42" {
 		t.Fatalf("seeded non-TTY new with env+secret: code=%d out=%q err=%q", seedCode, seedOut, seedErr)
+	}
+}
+
+func TestFinishThrowawayChecksSessionMachineOwnerAndCleansSideEffects(t *testing.T) {
+	var created *fakeE2BMachine
+	newFakeE2BProvider(t, func(_ int, _ provider.Request, m *fakeE2BMachine) error {
+		created = m
+		m.tr.Features = append(m.tr.Features, api.FeatureEvents)
+		m.tr.Answers["sandbox.probe"] = gvisorProbe()
+		m.tr.Answers["sandbox.prepare"] = api.PrepareResult{Level: api.LevelGVisor, Driver: "gvisor", BootMS: 90, Arch: "amd64"}
+		return nil
+	})
+	if _, _, err := runRootCLI(t, "new", "--machine", "e2b", "--name", "work", "--detach"); err != nil {
+		t.Fatalf("new --machine e2b: %v", err)
+	}
+	h, err := client.FindHost("m-work")
+	if err != nil {
+		t.Fatalf("FindHost(m-work): %v", err)
+	}
+	childDir := t.TempDir()
+	if err := client.RememberFolderSession(client.FolderSession{
+		Folder:    childDir,
+		Agent:     "claude",
+		Host:      "m-work",
+		SessionID: "child234",
+	}); err != nil {
+		t.Fatalf("RememberFolderSession: %v", err)
+	}
+
+	var errBuf bytes.Buffer
+	cmd := newCmd()
+	ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: &errBuf}
+	attachIO(cmd, ios)
+	cmd.SetContext(withApp(withIO(context.Background(), ios), defaultApp()))
+
+	// Secondary throwaway session must NOT destroy the per-session machine,
+	// and must clean up its folder-session mapping.
+	created.tr.Answers["session.finish"] = api.SessionFinishResult{ID: "child234", Name: "child", Action: "removed"}
+	if err := finishThrowaway(cmd, h, "child234"); err != nil {
+		t.Fatalf("finishThrowaway(non-owner): %v", err)
+	}
+	created.mu.Lock()
+	destroyed := slices.Contains(created.calls, "destroy")
+	created.mu.Unlock()
+	if destroyed {
+		t.Fatalf("finishThrowaway(non-owner) destroyed per-session machine (calls=%v)", created.calls)
+	}
+	if _, err := client.FindHost("m-work"); err != nil {
+		t.Fatalf("finishThrowaway(non-owner) forgot host m-work: %v", err)
+	}
+	if rec, ok, err := client.LookupFolderSession(childDir, "claude", "m-work"); err != nil || ok {
+		t.Fatalf("folder session for removed throwaway still present: rec=%+v ok=%v err=%v", rec, ok, err)
+	}
+
+	// Removing the owner session DOES destroy the machine and forget the host.
+	created.tr.Answers["session.finish"] = api.SessionFinishResult{ID: "abcd2342", Name: "work", Action: "removed"}
+	if err := finishThrowaway(cmd, h, "abcd2342"); err != nil {
+		t.Fatalf("finishThrowaway(owner): %v", err)
+	}
+	created.mu.Lock()
+	destroyed = slices.Contains(created.calls, "destroy")
+	created.mu.Unlock()
+	if !destroyed {
+		t.Fatalf("finishThrowaway(owner) did not destroy per-session machine (calls=%v)", created.calls)
+	}
+	if _, err := client.FindHost("m-work"); err == nil {
+		t.Fatal("finishThrowaway(owner) did not forget host m-work")
+	}
+}
+
+func TestNewNonTTYExecCleanupErrorNormalizesCancelAndHints(t *testing.T) {
+	cmd := newCmd()
+	cleanErr := errors.New("dial failed")
+
+	// Bare *cancelError must receive a valid cleanup Try: hint.
+	errBare := newNonTTYExecCleanupError(cmd, "box", "abcd2345", true, cancelled(), cleanErr)
+	repBare := failure(errBare, cmd, false)
+	if repBare.code != "cancelled" || repBare.kind != client.KindCancelled {
+		t.Fatalf("bare cancel report = %+v, want cancelled/KindCancelled", repBare)
+	}
+	if !strings.Contains(repBare.try, brand.Name+" rm box/abcd2345") {
+		t.Fatalf("bare cancel Try = %q, want rm hint", repBare.try)
+	}
+	if strings.Contains(repBare.msg, "Nothing changed") {
+		t.Fatalf("bare cancel msg still claims Nothing changed: %q", repBare.msg)
+	}
+
+	// Raw context.Canceled under signal must not keep code=internal + debugHint.
+	errSig := newNonTTYExecCleanupError(cmd, "box", "abcd2345", false, context.Canceled, cleanErr)
+	repSig := failure(errSig, cmd, true)
+	if repSig.code != "cancelled" || repSig.kind != client.KindCancelled {
+		t.Fatalf("signal cancel report = %+v, want cancelled/KindCancelled", repSig)
+	}
+	if !strings.Contains(repSig.try, brand.Name+" stop box/abcd2345") {
+		t.Fatalf("signal cancel Try = %q, want stop hint", repSig.try)
 	}
 }

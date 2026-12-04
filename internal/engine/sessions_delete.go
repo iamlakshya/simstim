@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/mutagen"
 )
@@ -16,6 +17,31 @@ import (
 type SessionDeleter interface {
 	DeleteNamed(ctx context.Context, id, name string) (client.DeleteResult, error)
 	Close()
+}
+
+// SessionFinisher is the minimal host-connection contract needed to finish a
+// throwaway (`new --rm`) session and close the connection if a per-session
+// machine is destroyed.
+type SessionFinisher interface {
+	FinishSession(ctx context.Context, id string) (api.SessionFinishResult, error)
+	Close()
+}
+
+// FinishThrowawayRequest finishes one throwaway (`new --rm`) session on an
+// already-opened connection and completes shared local cleanup if removed.
+type FinishThrowawayRequest struct {
+	Host     client.Host
+	Conn     SessionFinisher
+	ID       string
+	Settings *client.Settings
+}
+
+// FinishThrowawayResult describes the completed throwaway finish action.
+type FinishThrowawayResult struct {
+	Result           api.SessionFinishResult
+	MachineDestroyed bool
+	CleanupWarnings  []string
+	CleanupErr       error
 }
 
 // DeleteSessionRequest deletes one session on an already-opened connection and
@@ -71,30 +97,67 @@ func (e *Engine) DeleteSession(ctx context.Context, req DeleteSessionRequest) (D
 	if err != nil {
 		return DeleteSessionResult{}, err
 	}
+	destroyed, warnings, cleanupErr, err := e.completeRemovedSessions(ctx, req.Host, req.Conn.Close, req.Session, res.Sessions, req.Settings)
+	return DeleteSessionResult{
+		Result:           res,
+		MachineDestroyed: destroyed,
+		CleanupWarnings:  warnings,
+		CleanupErr:       cleanupErr,
+	}, err
+}
+
+// FinishThrowawaySession calls session.finish for a throwaway (`new --rm`)
+// session and, when the host removes it, runs the same shared local cleanup,
+// hook emission, and owner-gated per-session machine teardown as DeleteSession.
+func (e *Engine) FinishThrowawaySession(ctx context.Context, req FinishThrowawayRequest) (FinishThrowawayResult, error) {
+	res, err := req.Conn.FinishSession(ctx, req.ID)
+	if err != nil {
+		return FinishThrowawayResult{}, err
+	}
+	if res.Action != "removed" {
+		return FinishThrowawayResult{Result: res}, nil
+	}
+	target := client.Session{ID: req.ID, Name: res.Name}
+	destroyed, warnings, cleanupErr, err := e.completeRemovedSessions(ctx, req.Host, req.Conn.Close, target, nil, req.Settings)
+	return FinishThrowawayResult{
+		Result:           res,
+		MachineDestroyed: destroyed,
+		CleanupWarnings:  warnings,
+		CleanupErr:       cleanupErr,
+	}, err
+}
+
+func (e *Engine) completeRemovedSessions(
+	ctx context.Context,
+	host client.Host,
+	closeConn func(),
+	target client.Session,
+	extra []client.Session,
+	reqSettings *client.Settings,
+) (destroyed bool, cleanupWarnings []string, cleanupErr, retErr error) {
 	seen := map[string]bool{}
-	removedIDs := make([]string, 0, 1+len(res.Sessions))
+	removedIDs := make([]string, 0, 1+len(extra))
 	var cleanupErrs []error
-	var cleanupWarnings []string
 	addRemoved := func(id string) {
 		if id == "" || seen[id] {
 			return
 		}
 		seen[id] = true
 		removedIDs = append(removedIDs, id)
-		for _, cerr := range e.cleanupDeletedSessionSideEffects(ctx, req.Host.Name, id) {
+		for _, cerr := range e.cleanupDeletedSessionSideEffects(ctx, host.Name, id) {
 			cleanupErrs = append(cleanupErrs, cerr)
 			cleanupWarnings = append(cleanupWarnings, cerr.Error())
 		}
 	}
-	addRemoved(req.Session.ID)
-	for _, cs := range res.Sessions {
+	addRemoved(target.ID)
+	for _, cs := range extra {
 		addRemoved(cs.ID)
 	}
-	e.store.ForgetSessions(req.Host.Name, removedIDs)
+	e.store.ForgetSessions(host.Name, removedIDs)
 
 	var settings client.Settings
-	if req.Settings != nil {
-		settings = *req.Settings
+	if reqSettings != nil {
+		settings = *reqSettings
 	} else {
 		var warn string
 		settings, warn = e.store.LoadSettingsChecked()
@@ -104,49 +167,40 @@ func (e *Engine) DeleteSession(ctx context.Context, req DeleteSessionRequest) (D
 	}
 	e.EmitLaptopEvent(ctx, settings, client.HookInput{
 		Event:   client.LaptopHookRm,
-		Host:    req.Host.Name,
-		Session: client.HookSession(req.Session),
+		Host:    host.Name,
+		Session: client.HookSession(target),
 	})
-	for _, cs := range res.Sessions {
-		if cs.ID == req.Session.ID {
+	for _, cs := range extra {
+		if cs.ID == target.ID {
 			continue
 		}
 		e.EmitLaptopEvent(ctx, settings, client.HookInput{
 			Event:   client.LaptopHookRm,
-			Host:    req.Host.Name,
+			Host:    host.Name,
 			Session: client.HookSession(cs),
 		})
 	}
 
-	cleanupErr := errors.Join(cleanupErrs...)
-	destroyed := false
-	if SessionMachineOwnsSession(e.store, req.Host, &req.Session) {
-		req.Conn.Close()
-		if err := e.DestroySessionMachine(ctx, req.Host); err != nil {
-			return DeleteSessionResult{
-				Result:          res,
-				CleanupWarnings: cleanupWarnings,
-				CleanupErr:      cleanupErr,
-			}, err
+	cleanupErr = errors.Join(cleanupErrs...)
+	if SessionMachineOwnsSession(e.store, host, &target) {
+		if closeConn != nil {
+			closeConn()
+		}
+		if err := e.DestroySessionMachine(ctx, host); err != nil {
+			return false, cleanupWarnings, cleanupErr, err
 		}
 		destroyed = true
 	}
-	out := DeleteSessionResult{
-		Result:           res,
-		MachineDestroyed: destroyed,
-		CleanupWarnings:  cleanupWarnings,
-		CleanupErr:       cleanupErr,
-	}
 	if cleanupErr != nil {
-		return out, &Error{
+		return destroyed, cleanupWarnings, cleanupErr, &Error{
 			Code:    "cleanup_failed",
 			Kind:    client.KindFailed,
-			Message: fmt.Sprintf("deleted %s on %s, but local cleanup failed: %v", req.Session.ID, req.Host.Name, cleanupErr),
+			Message: fmt.Sprintf("deleted %s on %s, but local cleanup failed: %v", target.ID, host.Name, cleanupErr),
 			Try:     Try{Text: "Check permissions on " + e.store.AbbrevPath(e.store.StateDir()) + " and stop any remaining sync process."},
 			Err:     cleanupErr,
 		}
 	}
-	return out, nil
+	return destroyed, cleanupWarnings, nil, nil
 }
 
 func (e *Engine) cleanupDeletedSessionSideEffects(ctx context.Context, hostName, sessionID string) []error {
