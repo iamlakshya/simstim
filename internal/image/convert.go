@@ -214,38 +214,68 @@ func ConvertAndExtractImage(img v1.Image, ref, outPath, rootfsOutDir string, opt
 }
 
 func installConvertedOutputs(tmpPath, outPath, rfStage, rootfsOutDir string, installDir func(stage, dest string) error) error {
-	dir := filepath.Dir(outPath)
+	hadPriorOut, err := checkExistingImageFile(outPath)
+	if err != nil {
+		return err
+	}
+	if rootfsOutDir == "" {
+		if err := os.Rename(tmpPath, outPath); err != nil {
+			return fmt.Errorf("install image file: %w", err)
+		}
+		return nil
+	}
 	var outBackup string
-	var hadPriorOut bool
-	if _, serr := os.Lstat(outPath); serr == nil {
-		hadPriorOut = true
-		outBackup = filepath.Join(dir, ".rootfs-prev-"+filepath.Base(tmpPath))
-		if err := os.Rename(outPath, outBackup); err != nil {
-			return fmt.Errorf("stage existing image file aside: %w", err)
+	if hadPriorOut {
+		outBackup = filepath.Join(filepath.Dir(outPath), ".rootfs-prev-"+filepath.Base(tmpPath))
+		if err := os.Link(outPath, outBackup); err != nil {
+			return fmt.Errorf("back up existing image file %s: %w", outPath, err)
 		}
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
-		if hadPriorOut {
-			_ = os.Rename(outBackup, outPath)
-		}
-		return fmt.Errorf("install image file: %w", err)
-	}
-	if rootfsOutDir != "" {
-		if err := installDir(rfStage, rootfsOutDir); err != nil {
-			_ = os.Chmod(outPath, 0o600)
-			if hadPriorOut {
-				_ = os.Rename(outBackup, outPath)
-			} else {
-				_ = os.Remove(outPath)
+		installErr := fmt.Errorf("install image file: %w", err)
+		if outBackup != "" {
+			if rerr := os.Remove(outBackup); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				return errors.Join(installErr, fmt.Errorf("remove prior image backup %s: %w", outBackup, rerr))
 			}
-			return err
 		}
+		return installErr
 	}
-	if hadPriorOut {
-		_ = os.Chmod(outBackup, 0o600)
-		_ = os.Remove(outBackup)
+	if err := installDir(rfStage, rootfsOutDir); err != nil {
+		return rollbackInstalledImage(outPath, outBackup, err)
+	}
+	if outBackup != "" {
+		if err := os.Remove(outBackup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove prior image backup %s: %w", outBackup, err)
+		}
 	}
 	return nil
+}
+
+func checkExistingImageFile(outPath string) (bool, error) {
+	fi, err := os.Lstat(outPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stat existing image file: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("existing image destination %s is not a regular file (mode %s)", outPath, fi.Mode().Type())
+	}
+	return true, nil
+}
+
+func rollbackInstalledImage(outPath, outBackup string, installErr error) error {
+	if outBackup != "" {
+		if rerr := os.Rename(outBackup, outPath); rerr != nil {
+			return errors.Join(installErr, fmt.Errorf("restore prior image from backup %s to %s: %w", outBackup, outPath, rerr))
+		}
+		return installErr
+	}
+	if rerr := os.Remove(outPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return errors.Join(installErr, fmt.Errorf("remove uncommitted image %s: %w", outPath, rerr))
+	}
+	return installErr
 }
 
 // ConvertTar converts a pre-flattened tar stream to an ext4 + dm-verity file in

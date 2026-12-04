@@ -454,6 +454,167 @@ func TestInstallConvertedOutputsRollsBackOutPathAndPickUnpackError(t *testing.T)
 		}
 	})
 
+	t.Run("rejects directory and symlink at outPath without modifying target", func(t *testing.T) {
+		dir := t.TempDir()
+		// Non-empty directory at outPath must be rejected untouched.
+		dirDest := filepath.Join(dir, "dir-out.img")
+		if err := os.MkdirAll(dirDest, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(dirDest, "keep")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tmp1 := filepath.Join(dir, ".rootfs-dir.tmp")
+		if err := os.WriteFile(tmp1, []byte("new-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		err := installConvertedOutputs(tmp1, dirDest, "", "", func(_, _ string) error {
+			t.Fatal("installDir should not be called when outPath is a directory")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("installConvertedOutputs(dir) err = %v, want non-regular error", err)
+		}
+		if fi, serr := os.Lstat(dirDest); serr != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("dirDest after rejected install = (%v, %v), want 0700 dir", fi, serr)
+		}
+		if got, rerr := os.ReadFile(sentinel); rerr != nil || string(got) != "keep" {
+			t.Fatalf("sentinel inside dirDest = (%q, %v), want keep", got, rerr)
+		}
+
+		// Symlink at outPath must be rejected without changing target mode.
+		victim := filepath.Join(dir, "victim.txt")
+		if err := os.WriteFile(victim, []byte("victim"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(victim, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkDest := filepath.Join(dir, "link-out.img")
+		if err := os.Symlink(victim, linkDest); err != nil {
+			t.Fatal(err)
+		}
+		tmp2 := filepath.Join(dir, ".rootfs-link.tmp")
+		if err := os.WriteFile(tmp2, []byte("new-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		err = installConvertedOutputs(tmp2, linkDest, filepath.Join(dir, "stage"), filepath.Join(dir, "rf"), func(_, _ string) error {
+			t.Fatal("installDir should not be called when outPath is a symlink")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("installConvertedOutputs(symlink) err = %v, want non-regular error", err)
+		}
+		if fi, serr := os.Stat(victim); serr != nil || fi.Mode().Perm() != 0o644 {
+			t.Fatalf("victim mode after rejected symlink install = (%v, %v), want 0644", fi.Mode().Perm(), serr)
+		}
+	})
+
+	t.Run("propagates rollback error naming retained backup", func(t *testing.T) {
+		dir := t.TempDir()
+		tmpPath := filepath.Join(dir, ".rootfs-rb.tmp")
+		outPath := filepath.Join(dir, "rootfs.img")
+		if err := os.WriteFile(outPath, []byte("prior-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmpPath, []byte("new-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		boom := errors.New("rootfs install boom")
+		err := installConvertedOutputs(tmpPath, outPath, filepath.Join(dir, "stage"), filepath.Join(dir, "rf"), func(_, _ string) error {
+			// Replace outPath with a non-empty directory so rollback Rename fails.
+			if rerr := os.Remove(outPath); rerr != nil {
+				return rerr
+			}
+			if merr := os.Mkdir(outPath, 0o700); merr != nil {
+				return merr
+			}
+			if werr := os.WriteFile(filepath.Join(outPath, "blocker"), []byte("x"), 0o600); werr != nil {
+				return werr
+			}
+			return boom
+		})
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), ".rootfs-prev-.rootfs-rb.tmp") {
+			t.Fatalf("installConvertedOutputs rollback failure err = %v, want boom + retained backup path", err)
+		}
+		if fi, serr := os.Lstat(outPath); serr != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("blocker dir mode altered during rollback = (%v, %v), want 0700 dir", fi, serr)
+		}
+	})
+
+	t.Run("propagates backup cleanup error on success", func(t *testing.T) {
+		dir := t.TempDir()
+		tmpPath := filepath.Join(dir, ".rootfs-clean.tmp")
+		outPath := filepath.Join(dir, "rootfs.img")
+		if err := os.WriteFile(outPath, []byte("prior-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tmpPath, []byte("new-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		backup := filepath.Join(dir, ".rootfs-prev-"+filepath.Base(tmpPath))
+		err := installConvertedOutputs(tmpPath, outPath, filepath.Join(dir, "stage"), filepath.Join(dir, "rf"), func(_, _ string) error {
+			if rerr := os.Remove(backup); rerr != nil {
+				return rerr
+			}
+			if merr := os.Mkdir(backup, 0o700); merr != nil {
+				return merr
+			}
+			return os.WriteFile(filepath.Join(backup, "keep"), []byte("x"), 0o600)
+		})
+		if err == nil || !strings.Contains(err.Error(), backup) {
+			t.Fatalf("installConvertedOutputs backup cleanup err = %v, want error naming %s", err, backup)
+		}
+	})
+
+	t.Run("image-only install replaces atomically without backup and dual install hard-links backup", func(t *testing.T) {
+		dir := t.TempDir()
+		outPath := filepath.Join(dir, "rootfs.img")
+		if err := os.WriteFile(outPath, []byte("prior-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		tmpOnly := filepath.Join(dir, ".rootfs-only.tmp")
+		if err := os.WriteFile(tmpOnly, []byte("v2-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := installConvertedOutputs(tmpOnly, outPath, "", "", func(_, _ string) error {
+			t.Fatal("installDir should not be called when rootfsOutDir is empty")
+			return nil
+		}); err != nil {
+			t.Fatalf("image-only installConvertedOutputs: %v", err)
+		}
+		if got, rerr := os.ReadFile(outPath); rerr != nil || string(got) != "v2-ext4" {
+			t.Fatalf("outPath after image-only install = (%q, %v), want v2-ext4", got, rerr)
+		}
+		if _, serr := os.Lstat(filepath.Join(dir, ".rootfs-prev-.rootfs-only.tmp")); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("unexpected backup created for image-only install: %v", serr)
+		}
+
+		// Dual-output install preserves prior file via hard link while publishing new outPath.
+		tmpDual := filepath.Join(dir, ".rootfs-dual.tmp")
+		if err := os.WriteFile(tmpDual, []byte("v3-ext4"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		backup := filepath.Join(dir, ".rootfs-prev-.rootfs-dual.tmp")
+		if err := installConvertedOutputs(tmpDual, outPath, filepath.Join(dir, "stage"), filepath.Join(dir, "rf"), func(_, _ string) error {
+			gotOut, err := os.ReadFile(outPath)
+			if err != nil || string(gotOut) != "v3-ext4" {
+				return fmt.Errorf("outPath during installDir = (%q, %w)", gotOut, err)
+			}
+			gotBak, err := os.ReadFile(backup)
+			if err != nil || string(gotBak) != "v2-ext4" {
+				return fmt.Errorf("backup during installDir = (%q, %w)", gotBak, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("dual installConvertedOutputs: %v", err)
+		}
+		if _, serr := os.Lstat(backup); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("backup survived successful dual install: %v", serr)
+		}
+	})
+
 	t.Run("pickUnpackError prefers consumer error over closed pipe", func(t *testing.T) {
 		closedPipe := fmt.Errorf("write tar: %w", io.ErrClosedPipe)
 		extErr := errors.New("extract failed")
@@ -609,6 +770,84 @@ func TestPruneAgentsDisksFailsClosedOnCorruptLatest(t *testing.T) {
 	for _, p := range []string{diskA, diskB} {
 		if _, serr := os.Stat(p); serr != nil {
 			t.Fatalf("PruneAgentsDisks deleted %s despite corrupt latest.json: %v", p, serr)
+		}
+	}
+
+	// Invalid digest in valid JSON latest.json also fails closed without deleting disks.
+	if err := os.WriteFile(filepath.Join(agentsDir, "latest.json"), []byte(`{"digest":"not-a-digest"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.PruneAgentsDisks(nil); err == nil {
+		t.Fatalf("PruneAgentsDisks(invalid latest digest) succeeded (removed=%v), want error", removed)
+	}
+	for _, p := range []string{diskA, diskB} {
+		if _, serr := os.Stat(p); serr != nil {
+			t.Fatalf("PruneAgentsDisks deleted %s despite invalid latest.json digest: %v", p, serr)
+		}
+	}
+
+	// Uppercase / whitespace-padded latest.json digest protects the lowercase disk filename.
+	hexA := strings.Repeat("a", 64)
+	hexB := strings.Repeat("b", 64)
+	if err := os.WriteFile(filepath.Join(agentsDir, hexA+".json"), []byte(`{"digest":"sha256:`+hexA+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, hexB+".json"), []byte(`{"digest":"sha256:`+hexB+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "latest.json"), []byte(`{"digest":"  sha256:`+strings.ToUpper(hexA)+`  "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err = store.PruneAgentsDisks(nil)
+	if err != nil {
+		t.Fatalf("PruneAgentsDisks(normalised latest.json): %v", err)
+	}
+	if len(removed) != 1 || removed[0] != "sha256:"+hexB {
+		t.Fatalf("PruneAgentsDisks removed = %v, want [sha256:%s]", removed, hexB)
+	}
+	if _, serr := os.Stat(diskA); serr != nil {
+		t.Fatalf("latest disk %s was pruned despite uppercase digest in latest.json: %v", diskA, serr)
+	}
+	if _, serr := os.Stat(filepath.Join(agentsDir, hexB+".json")); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("pruned sidecar %s.json survived: %v", hexB, serr)
+	}
+
+	// Failed disk removal marks the disk present so its sidecar is kept, while
+	// an orphan sidecar removal failure is reported exactly once.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		storeRO := NewStore(t.TempDir())
+		dirRO := storeRO.AgentsDir()
+		if err := os.MkdirAll(dirRO, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirRO, "build.lock"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldHex := strings.Repeat("c", 64)
+		orphanHex := strings.Repeat("d", 64)
+		for _, name := range []string{oldHex + ".img", oldHex + ".json", orphanHex + ".json"} {
+			if err := os.WriteFile(filepath.Join(dirRO, name), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(dirRO, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dirRO, 0o700) })
+
+		_, perr := storeRO.PruneAgentsDisks(nil)
+		if perr == nil {
+			t.Fatal("PruneAgentsDisks(read-only dir) succeeded, want error")
+		}
+		msg := perr.Error()
+		if !strings.Contains(msg, "remove agents disk "+oldHex+".img") {
+			t.Fatalf("PruneAgentsDisks err = %q, want disk removal error", msg)
+		}
+		if strings.Contains(msg, "remove agents disk record "+oldHex+".json") {
+			t.Fatalf("PruneAgentsDisks attempted to remove sidecar of surviving disk: %q", msg)
+		}
+		if got := strings.Count(msg, "remove agents disk record "+orphanHex+".json"); got != 1 {
+			t.Fatalf("orphan sidecar error count = %d, want 1 in %q", got, msg)
 		}
 	}
 }
