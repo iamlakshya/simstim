@@ -52,6 +52,34 @@ func TestRunRootApplyScriptRejectsEmptyOutput(t *testing.T) {
 			}
 		})
 	}
+
+	// Context cancellation must propagate as ctx.Err() rather than root_step_failed,
+	// and non-cancel remote errors must be cleaned with CleanLine.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	h := client.Host{Name: "mybox", SSH: "mybox", Trusted: true}
+	trFail := &stubRootTransport{err: errors.New("signal: killed")}
+	if err := client.RunRootApplyScript(cctx, h, trFail, plan, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunRootApplyScript(non-interactive, cancelled) = %v, want context.Canceled", err)
+	}
+	if err := client.RunRootScript(cctx, h, trFail, "true", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunRootScript(non-interactive, cancelled) = %v, want context.Canceled", err)
+	}
+	trEsc := &stubRootTransport{err: errors.New("bad \x1b[31mboom\x1b[0m")}
+	var ue *client.UserError
+	if err := client.RunRootApplyScript(ctx, h, trEsc, plan, false); !errors.As(err, &ue) || ue.Code != "root_step_failed" || strings.ContainsRune(ue.Msg, 0x1b) {
+		t.Fatalf("RunRootApplyScript(escaped err) = %v, want cleaned root_step_failed", err)
+	}
+	if err := client.RunRootScript(ctx, h, trEsc, "true", false); !errors.As(err, &ue) || ue.Code != "root_step_failed" || strings.ContainsRune(ue.Msg, 0x1b) {
+		t.Fatalf("RunRootScript(escaped err) = %v, want cleaned root_step_failed", err)
+	}
+	sshTr := &client.SSH{Host: h, Store: st}
+	if err := client.RunRootApplyScript(cctx, h, sshTr, plan, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunRootApplyScript(interactive, cancelled) = %v, want context.Canceled", err)
+	}
+	if err := client.RunRootScript(cctx, h, sshTr, "true", true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunRootScript(interactive, cancelled) = %v, want context.Canceled", err)
+	}
 }
 
 func TestRootUndoTracksFailuresPreservesBookkeepingAndReturnsNonZero(t *testing.T) {

@@ -434,8 +434,11 @@ func runRootApplyInteractive(ctx context.Context, h Host, s *SSH, script, printH
 	st := StreamsFrom(ctx)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = st.In, st.Out, st.Err
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return &UserError{
-			Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
+			Msg:  fmt.Sprintf("the root step failed on %s: %s", h.Name, CleanLine(err.Error())),
 			Hint: printHint,
 			Code: "root_step_failed",
 		}
@@ -462,8 +465,11 @@ func runRootApplyNonInteractive(ctx context.Context, h Host, t Transport, script
 		out, err = t.Run(ctx, remote, nil)
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return &UserError{
-			Msg:  fmt.Sprintf("the root step failed on %s: %v", h.Name, err),
+			Msg:  fmt.Sprintf("the root step failed on %s: %s", h.Name, CleanLine(err.Error())),
 			Hint: hint,
 			Code: "root_step_failed",
 		}

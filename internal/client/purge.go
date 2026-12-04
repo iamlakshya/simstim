@@ -307,8 +307,11 @@ func RunRootScript(ctx context.Context, h Host, t Transport, script string, inte
 		st := StreamsFrom(ctx)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = st.In, st.Out, st.Err
 		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return &UserError{
-				Msg:  fmt.Sprintf("the root undo step failed on %s: %v", h.Name, err),
+				Msg:  fmt.Sprintf("the root undo step failed on %s: %s", h.Name, CleanLine(err.Error())),
 				Hint: fmt.Sprintf("%s host rm %s --purge --root-step print", brand.Name, ShellQuote(h.Name)),
 				Code: "root_step_failed",
 			}
@@ -316,8 +319,11 @@ func RunRootScript(ctx context.Context, h Host, t Transport, script string, inte
 		return nil
 	}
 	if _, err := t.Run(ctx, remote, nil); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return &UserError{
-			Msg:  fmt.Sprintf("the root undo step failed on %s: %v", h.Name, err),
+			Msg:  fmt.Sprintf("the root undo step failed on %s: %s", h.Name, CleanLine(err.Error())),
 			Hint: fmt.Sprintf("%s host rm %s --purge --root-step print", brand.Name, ShellQuote(h.Name)),
 			Code: "root_step_failed",
 		}
