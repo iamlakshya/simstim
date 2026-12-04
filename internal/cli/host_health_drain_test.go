@@ -353,8 +353,8 @@ func TestHostDefaultEmptyRestoreFailedShowSanitisePrepareWarnAndRmChanges(t *tes
 	p := &prompter{in: mutateIn, out: &bytes.Buffer{}, on: true}
 	err = confirmRaiseTrust(ctx, st, p, h, parsedHostSettings{wantTrusted: &wantTrust}, "")
 	var trustUE *client.UserError
-	if !errors.As(err, &trustUE) || trustUE.Code != "host_changed" || trustUE.Kind != client.KindRefused {
-		t.Fatalf("confirmRaiseTrust after pin change = %#v, want host_changed KindRefused", err)
+	if !errors.As(err, &trustUE) || trustUE.Code != "host_identity_changed" || trustUE.Kind != client.KindRefused {
+		t.Fatalf("confirmRaiseTrust after pin change = %#v, want host_identity_changed KindRefused", err)
 	}
 }
 

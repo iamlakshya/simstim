@@ -55,8 +55,8 @@ func TestRunImageSaveFailsClosedOnBrokenConfig(t *testing.T) {
 	f.s.Secrets = []string{"UNCONFIGURED_SECRET"}
 	err := runImageSave(ctx, cmd, f, "devtools", false, false, false)
 	var ue *client.UserError
-	if !errors.As(err, &ue) || ue.Code != "secret_not_found" || ue.Kind != client.KindRefused {
-		t.Fatalf("runImageSave missing secret = %+v, want secret_not_found KindRefused", err)
+	if !errors.As(err, &ue) || ue.Code != "image_secret_missing" || ue.Kind != client.KindRefused {
+		t.Fatalf("runImageSave missing secret = %+v, want image_secret_missing KindRefused", err)
 	}
 }
 

@@ -188,7 +188,7 @@ func FetchImageSaveSecrets(ctx context.Context, settings Settings, s *Session, t
 			return nil, &UserError{
 				Msg:  fmt.Sprintf("cannot scan image for invalid secret name %q", CleanLine(name)),
 				Hint: "Inspect the session secrets before saving an image.",
-				Code: "bad_secret",
+				Code: "image_secret_invalid",
 				Kind: KindRefused,
 			}
 		}
@@ -203,7 +203,7 @@ func FetchImageSaveSecrets(ctx context.Context, settings Settings, s *Session, t
 			return nil, &UserError{
 				Msg:  fmt.Sprintf("cannot scan image for session secret %s: it is not configured in config.toml", name),
 				Hint: fmt.Sprintf("Restore %s under [secrets] in %s so image save can verify no secret leaks into the image.", name, storeFromContext(ctx).SettingsPath()),
-				Code: "secret_not_found",
+				Code: "image_secret_missing",
 				Kind: KindRefused,
 			}
 		}

@@ -199,7 +199,7 @@ func confirmRaiseTrust(ctx context.Context, st *client.Store, p *prompter, h cli
 		return &client.UserError{
 			Msg:  fmt.Sprintf("saved host %s changed its connection target or pin while confirming; refusing to mark it trusted", h.Name),
 			Hint: "Run the command again to verify the updated host and confirm trust.",
-			Code: "host_changed",
+			Code: "host_identity_changed",
 			Kind: client.KindRefused,
 		}
 	}

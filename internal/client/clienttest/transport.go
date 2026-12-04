@@ -175,6 +175,13 @@ func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]
 		return []byte("__ROOT_STEP_DONE__\n"), nil
 	case strings.Contains(remote, " idle setup "):
 		return []byte("powers off when idle\n"), nil
+	case remote == client.BaselineProbeCommand():
+		var out strings.Builder
+		for _, label := range client.BaselineFiles() {
+			out.WriteString("FILE\t" + label + "\tMISSING\n")
+		}
+		out.WriteString("CRONTAB\tNONE\n")
+		return []byte(out.String()), nil
 	}
 	return nil, nil
 }

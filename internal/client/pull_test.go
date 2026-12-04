@@ -288,8 +288,8 @@ func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
 	t.Run("missing_secret_refused", func(t *testing.T) {
 		_, err := FetchImageSaveSecrets(ctx, Settings{}, &Session{Secrets: []string{"MISSING_KEY"}}, false)
 		var ue *UserError
-		if !errors.As(err, &ue) || ue.Code != "secret_not_found" || ue.Kind != KindRefused {
-			t.Fatalf("missing secret = %+v, want secret_not_found KindRefused", err)
+		if !errors.As(err, &ue) || ue.Code != "image_secret_missing" || ue.Kind != KindRefused {
+			t.Fatalf("missing secret = %+v, want image_secret_missing KindRefused", err)
 		}
 	})
 
@@ -307,8 +307,8 @@ func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
 	t.Run("invalid_name_refused", func(t *testing.T) {
 		_, err := FetchImageSaveSecrets(ctx, Settings{}, &Session{ExposedSecrets: []string{"bad-name!"}}, false)
 		var ue *UserError
-		if !errors.As(err, &ue) || ue.Code != "bad_secret" || ue.Kind != KindRefused {
-			t.Fatalf("invalid secret = %+v, want bad_secret KindRefused", err)
+		if !errors.As(err, &ue) || ue.Code != "image_secret_invalid" || ue.Kind != KindRefused {
+			t.Fatalf("invalid secret = %+v, want image_secret_invalid KindRefused", err)
 		}
 	})
 
