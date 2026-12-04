@@ -71,6 +71,65 @@ func AppendModelToolRuleList(rules []api.PolicyRule, layerKind, layerName string
 	return rules
 }
 
+func appendMergedModelToolRules(rules []api.PolicyRule, pol *api.Policy) []api.PolicyRule {
+	if pol == nil || len(pol.Network.ModelTools) == 0 {
+		return rules
+	}
+	hosts := make([]string, 0, len(pol.Network.ModelTools))
+	for h, tools := range pol.Network.ModelTools {
+		if len(tools) > 0 {
+			hosts = append(hosts, h)
+		}
+	}
+	slices.Sort(hosts)
+	for _, h := range hosts {
+		tools := sortedUniqueModelTools(pol.Network.ModelTools[h])
+		if len(tools) == 0 {
+			continue
+		}
+		kind, name, layer := modelToolRuleOrigin(pol.Layers, h)
+		rules = append(rules, api.PolicyRule{
+			ID:        api.PolicyRuleID(kind, name, "allow", api.DefaultPolicyDoor, strings.ToLower(strings.TrimSpace(h)), "tools="+strings.Join(tools, ",")),
+			Action:    "allow",
+			Door:      api.DefaultPolicyDoor,
+			Target:    h,
+			Layer:     layer,
+			Tools:     tools,
+			Removable: false,
+		})
+	}
+	return rules
+}
+
+func modelToolRuleOrigin(layers []api.Layer, host string) (kind, name, layer string) {
+	kind = string(api.LayerAll)
+	layer = grant.LayerLabel(api.LayerAll, "")
+	for _, l := range layers {
+		if l.Network == nil || len(l.Network.ModelTools[host]) == 0 {
+			continue
+		}
+		kind = string(l.Kind)
+		name = l.Name
+		layer = grant.LayerLabel(l.Kind, l.Name)
+	}
+	return kind, name, layer
+}
+
+func sortedUniqueModelTools(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // BuildLocalPolicySnapshot loads config.toml and an optional host entry from
 // st, merges the selected offline layers, and assembles an api.PolicySnapshot
 // for local inspection (`policy ls` and offline `policy check`).
@@ -142,11 +201,7 @@ func BuildLocalPolicySnapshot(_ context.Context, st *Store, hostName, repoOrigin
 			Removable: true,
 		})
 	}
-	for _, l := range pol.Layers {
-		if l.Network != nil && len(l.Network.ModelTools) > 0 {
-			rules = AppendModelToolRuleList(rules, string(l.Kind), l.Name, l.Network.ModelTools)
-		}
-	}
+	rules = appendMergedModelToolRules(rules, pol)
 	slices.SortStableFunc(rules, func(a, b api.PolicyRule) int {
 		if a.Door != b.Door {
 			return strings.Compare(a.Door, b.Door)

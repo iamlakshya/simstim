@@ -81,3 +81,45 @@ func TestBuildLocalPolicySnapshotUsesInjectedStore(t *testing.T) {
 		t.Fatalf("snap.Rules missing evil.example deny: %+v", snap.Rules)
 	}
 }
+
+func TestBuildLocalPolicySnapshotUsesMergedModelTools(t *testing.T) {
+	cfgDir := t.TempDir()
+	st := NewStore(Roots{
+		ConfigDir: cfgDir,
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	cfg := `
+[network.model_tools]
+"api.anthropic.com" = ["web_search", "web_fetch"]
+"api.openai.com" = ["web_search"]
+
+[profiles.strict.network.model_tools]
+"api.anthropic.com" = ["!web_search", "code_execution"]
+"api.openai.com" = ["!web_search"]
+`
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := BuildLocalPolicySnapshot(context.Background(), st, "", "", "strict", time.Now())
+	if err != nil {
+		t.Fatalf("BuildLocalPolicySnapshot: %v", err)
+	}
+	var toolRules []api.PolicyRule
+	for _, r := range snap.Rules {
+		if len(r.Tools) > 0 {
+			toolRules = append(toolRules, r)
+		}
+	}
+	if len(toolRules) != 1 {
+		t.Fatalf("merged model_tools rules = %+v, want exactly 1 rule for api.anthropic.com", toolRules)
+	}
+	r := toolRules[0]
+	if r.Target != "api.anthropic.com" || r.Layer != "profile:strict" {
+		t.Fatalf("rule target/layer = (%q, %q), want (api.anthropic.com, profile:strict)", r.Target, r.Layer)
+	}
+	if want := []string{"code_execution", "web_fetch"}; len(r.Tools) != len(want) || r.Tools[0] != want[0] || r.Tools[1] != want[1] {
+		t.Fatalf("rule tools = %v, want %v", r.Tools, want)
+	}
+}
