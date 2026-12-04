@@ -161,7 +161,7 @@ func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdou
 		}
 		return 125, err
 	}
-	if stdinErr != nil && ctx.Err() == nil {
+	if stdinErr != nil && ctx.Err() == nil && !isStdinWriteErr(stdinErr) {
 		return 125, stdinErr
 	}
 	return code, nil
@@ -299,7 +299,7 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 	if perr != nil {
 		return 1, perr
 	}
-	if stdinErr != nil {
+	if stdinErr != nil && !isStdinWriteErr(stdinErr) {
 		return 1, stdinErr
 	}
 	return code, waitErr
@@ -371,11 +371,24 @@ func prepareInterruptibleStdin(src io.Reader) (reader io.Reader, interrupt, clea
 	return nil, nil, nil, fmt.Errorf("stdin reader %T must support closing or read deadlines", src)
 }
 
+type stdinWriteError struct {
+	op  string
+	err error
+}
+
+func (e *stdinWriteError) Error() string { return e.op + ": " + e.err.Error() }
+func (e *stdinWriteError) Unwrap() error { return e.err }
+
+func isStdinWriteErr(err error) bool {
+	var target *stdinWriteError
+	return errors.As(err, &target)
+}
+
 func copyStdinUntilStop(dst io.Writer, closeWrite func() error, src io.Reader, stopCh <-chan struct{}) (retErr error) {
 	defer func() {
 		if closeWrite != nil && !isClosed(stopCh) {
 			if cerr := closeWrite(); cerr != nil && retErr == nil && !isClosed(stopCh) {
-				retErr = fmt.Errorf("close stdin: %w", cerr)
+				retErr = &stdinWriteError{op: "close stdin", err: cerr}
 			}
 		}
 	}()
@@ -393,7 +406,7 @@ func copyStdinUntilStop(dst io.Writer, closeWrite func() error, src io.Reader, s
 				if isClosed(stopCh) {
 					return nil
 				}
-				return fmt.Errorf("write stdin: %w", werr)
+				return &stdinWriteError{op: "write stdin", err: werr}
 			}
 		}
 		if rerr != nil {

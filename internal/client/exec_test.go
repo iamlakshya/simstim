@@ -21,17 +21,18 @@ func TestRunExecStreamCancelDoesNotHangOnStalledStdinWrite(t *testing.T) {
 	defer s2cR.Close()
 	defer c2sR.Close()
 
+	writing := make(chan struct{})
 	// Intentionally do NOT drain c2sR so protoStdinWriter.Write blocks on the
 	// unbuffered pipe while holding proto.Writer's mutex.
 	stopFn := func() {
 		_ = s2cW.Close()
 		_ = c2sW.Close()
 	}
-	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), stopFn, nil)
+	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(&notifyWriteWriter{w: c2sW, writing: writing}), stopFn, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		time.Sleep(40 * time.Millisecond)
+		<-writing
 		cancel()
 	}()
 
@@ -105,6 +106,36 @@ func TestRunExecStreamNormalExitDoesNotHangOnStalledStdinWrite(t *testing.T) {
 		_ = s2cW.Close()
 		t.Fatal("runExecStream deadlocked on normal exit while stdin write was stalled")
 	}
+
+	t.Run("early_exit_closes_stdin_peer_before_eof", func(t *testing.T) {
+		s2cR2, s2cW2 := io.Pipe()
+		c2sR2, c2sW2 := io.Pipe()
+		defer s2cR2.Close()
+		defer c2sR2.Close()
+
+		writeErrSeen := make(chan struct{})
+		w := &notifyWriteWriter{w: c2sW2, writing: writeErrSeen}
+		stopFn2 := func() {
+			_ = s2cW2.Close()
+			_ = c2sW2.Close()
+		}
+		es2 := newRemoteExecStream(bufio.NewReader(s2cR2), proto.NewWriter(w), stopFn2, nil)
+
+		// Close the remote stdin reader before sending TEnded so the stdin pump
+		// hits io.ErrClosedPipe before stopStdin() closes stopCh (as happens
+		// when a remote command like `head -n 1` or `true` exits early).
+		_ = c2sR2.Close()
+		go func() {
+			<-writeErrSeen
+			b, _ := json.Marshal(proto.Ended{ExitCode: 0})
+			_ = proto.NewWriter(s2cW2).Write(proto.TEnded, b)
+		}()
+
+		code, err := runExecStream(context.Background(), es2, bytes.NewReader(bytes.Repeat([]byte("a"), 4096)), io.Discard, io.Discard)
+		if code != 0 || err != nil {
+			t.Fatalf("runExecStream after early peer stdin close = (%d, %v), want (0, nil)", code, err)
+		}
+	})
 }
 
 type failingReadCloser struct {
