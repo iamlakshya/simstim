@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -119,4 +122,72 @@ func TestFrontMatterYAMLCommentsBlockScalarsAndNonMappings(t *testing.T) {
 			t.Fatalf("flow-sequence head err = %v, want error with Try hint", err)
 		}
 	})
+
+	t.Run("authored description is shared by HTML front matter and llms.txt", func(t *testing.T) {
+		in := "---\ntitle: \"Guide\"\ndescription: >-\n  Authored summary\n  for search and agents.\n---\n\nFirst body paragraph should not override authored description.\n"
+		v := viewOf(in)
+		if v.frontErr != nil {
+			t.Fatalf("viewOf unexpected error: %v", v.frontErr)
+		}
+		const wantDesc = "Authored summary for search and agents."
+		if got := v.effectiveDescription(); got != wantDesc {
+			t.Fatalf("effectiveDescription = %q, want %q", got, wantDesc)
+		}
+		out, err := withFrontMatter(v, p, "https://github.com/o/r")
+		if err != nil {
+			t.Fatalf("withFrontMatter: %v", err)
+		}
+		fm, _, _ := strings.Cut(strings.TrimPrefix(out, "---\n"), "\n---\n")
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(fm+"\n"), &m); err != nil {
+			t.Fatalf("invalid YAML: %v\n%s", err, fm)
+		}
+		if strings.TrimSpace(m["description"].(string)) != wantDesc {
+			t.Fatalf("HTML front matter description = %q, want %q", m["description"], wantDesc)
+		}
+		pages := []page{{src: p.src, url: p.url, md: in}}
+		entries := entriesOf(pages, map[string]string{p.src: p.url})
+		nav := []tab{{Label: "Docs", Prefixes: []string{"/how-to/"}}}
+		llms := string(llmsTxt(nav, entries, "https://docs.example.org/"))
+		if !strings.Contains(llms, wantDesc) || strings.Contains(llms, "First body paragraph") {
+			t.Fatalf("llms.txt did not use authored description:\n%s", llms)
+		}
+	})
+
+	t.Run("non-scalar description fails with hint", func(t *testing.T) {
+		in := "---\ndescription: [one, two]\n---\n\n# Heading\n\nBody.\n"
+		if _, err := withFrontMatter(viewOf(in), p, "https://github.com/o/r"); err == nil || !strings.Contains(err.Error(), "Try:") {
+			t.Fatalf("non-scalar description err = %v, want error with Try hint", err)
+		}
+	})
+}
+
+func TestRunCLIFlagsHelpAndTryHints(t *testing.T) {
+	var out bytes.Buffer
+	if err := runCLI([]string{"--help"}, &out); err != nil {
+		t.Fatalf("--help err = %v, want nil", err)
+	}
+	if !strings.Contains(out.String(), "Usage: go run ./cmd/docgen") {
+		t.Fatalf("--help output = %q, want usage", out.String())
+	}
+
+	out.Reset()
+	if err := runCLI([]string{"--no-such-flag"}, &out); err == nil || strings.Count(err.Error(), "Try:") != 1 {
+		t.Fatalf("unknown flag err = %v, want single Try: hint", err)
+	}
+
+	if err := runCLI([]string{"stray"}, &out); err == nil || strings.Count(err.Error(), "Try:") != 1 {
+		t.Fatalf("stray arg err = %v, want single Try: hint", err)
+	}
+
+	// Unwritable output target must surface a Try: hint instead of a bare OS error.
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runCLI([]string{"-out", filepath.Join(blocker, "child")}, &out)
+	if err == nil || strings.Count(err.Error(), "Try:") != 1 {
+		t.Fatalf("unwritable -out err = %v, want single Try: hint", err)
+	}
 }

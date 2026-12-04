@@ -88,6 +88,25 @@ func TestRunCheckPassesAndFailsOnBreakingBaseline(t *testing.T) {
 
 func TestRunRejectsBadArgsAndMissingBaseline(t *testing.T) {
 	var out, errOut bytes.Buffer
+	if err := run([]string{"--help"}, &out, &errOut); err != nil {
+		t.Fatalf("--help err = %v, want nil", err)
+	}
+	if !strings.Contains(out.String(), "Usage: go run ./cmd/schemacheck") {
+		t.Fatalf("--help stdout = %q, want usage", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("--help stderr = %q, want empty", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if err := run([]string{"--definitely-unknown"}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("unknown flag err = %v, want error with Try: hint", err)
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("unknown flag wrote duplicate flag output to stderr: %q", errOut.String())
+	}
+
 	if err := run([]string{"extra"}, &out, &errOut); err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("extra arg err = %v, want error with Try: hint", err)
 	}

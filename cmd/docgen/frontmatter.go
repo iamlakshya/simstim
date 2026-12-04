@@ -14,10 +14,21 @@ import (
 // matter or the first "# " heading, and its body without that heading, since
 // the site prints the title.
 type view struct {
-	front    *yaml.Node
-	frontErr error
-	title    string
-	body     string
+	front       *yaml.Node
+	frontErr    error
+	title       string
+	description string
+	body        string
+}
+
+// effectiveDescription returns the page's authored front-matter description
+// when present, falling back to describe(v.body) so HTML front matter and
+// llms.txt always report the same description.
+func (v view) effectiveDescription() string {
+	if v.description != "" {
+		return v.description
+	}
+	return describe(v.body)
 }
 
 // viewOf splits a page's Markdown into its view, parsing any YAML front matter
@@ -64,6 +75,15 @@ func parseFrontMatter(v *view, raw string) {
 			v.title = titleNode.Value
 		}
 	}
+	if descNode := yamlValueNode(root, "description"); descNode != nil {
+		if descNode.Kind != yaml.ScalarNode {
+			v.frontErr = errors.New("front matter description must be a string. Try: set description to a single string value")
+			return
+		}
+		if descNode.Tag != "!!null" {
+			v.description = strings.Join(strings.Fields(descNode.Value), " ")
+		}
+	}
 	deleteYAMLKey(root, "title")
 	deleteYAMLKey(root, "weight")
 	v.front = root
@@ -90,7 +110,7 @@ func withFrontMatter(v view, p page, repo string) (string, error) {
 		prependYAMLKey(root, "title", doubleQuotedYAML(v.title))
 	}
 	if !hasYAMLKey(root, "description") {
-		if d := describe(v.body); d != "" {
+		if d := v.effectiveDescription(); d != "" {
 			setYAMLKey(root, "description", doubleQuotedYAML(d))
 		}
 	}

@@ -186,7 +186,7 @@ func entriesOf(pages []page, byURL map[string]string) map[string]entry {
 	entries := map[string]entry{}
 	for _, p := range pages {
 		v := viewOf(rewriteLinks(p.md, p.src, p.url, byURL, "https://github.com/o/r"))
-		entries[p.url] = entry{title: v.title, desc: describe(v.body)}
+		entries[p.url] = entry{title: v.title, desc: v.effectiveDescription()}
 	}
 	return entries
 }

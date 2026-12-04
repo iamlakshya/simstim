@@ -125,7 +125,7 @@ func sitePages(docs, out, repo, siteURL string) error {
 		if v.frontErr != nil {
 			return fmt.Errorf("%s: %w", p.src, v.frontErr)
 		}
-		entries[p.url] = entry{title: v.title, desc: describe(v.body)}
+		entries[p.url] = entry{title: v.title, desc: v.effectiveDescription()}
 		if p.dst == "" {
 			continue // the landing page
 		}

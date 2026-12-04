@@ -25,13 +25,19 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("schemacheck", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	baselineDir := fs.String("baseline", defaultBaselineDir, "directory holding the release schema baseline")
 	update := fs.Bool("update", false, "write the current registry schemas into the baseline directory")
 	release := fs.String("release", "unreleased", "release label recorded in manifest.json when using -update")
 	allowBreaking := fs.Bool("allow-breaking", false, "allow -update to overwrite a baseline despite breaking changes")
 	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("parse flags: %w\nTry: go run ./cmd/schemacheck --help", err)
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stdout, "Usage: go run ./cmd/schemacheck [flags]\n\nFlags:\n")
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return nil
+		}
+		return fmt.Errorf("parse flags: %w\n\nTry: go run ./cmd/schemacheck --help", err)
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments %v\nTry: go run ./cmd/schemacheck -baseline %s", fs.Args(), defaultBaselineDir)
