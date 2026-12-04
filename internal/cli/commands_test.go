@@ -47,6 +47,7 @@ func newTestHost(t *testing.T) *testHost {
 	h.Script("ssh", `echo "$@" >> "$HOME/ssh.log"
 for a; do last=$a; done
 case "$last" in probe.invalid) exit 255;; esac
+case " $* " in *" -V "*) echo "OpenSSH_9.9p1" >&2; exit 0;; esac
 case " $* " in *" -N "*|*" -O "*|*" -G "*) exit 0;; esac
 case "$last" in *"ssh_host_"*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test@example.invalid"; exit 0;; esac
 exec sh -c "$last"

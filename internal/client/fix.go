@@ -24,6 +24,11 @@ type Fix = api.Fix
 // Check is one line of a doctor's report.
 type Check = api.Check
 
+var (
+	localSSHCheckTimeout = 5 * time.Second
+	localCmdWaitDelay    = time.Second
+)
+
 // HostFixes asks the host's doctor for its fixes; with apply it runs the ones
 // named in ids. It sends this computer's Ghostty terminfo, if it has one, for
 // the terminfo fix.
@@ -32,7 +37,16 @@ func (c *Conn) HostFixes(ctx context.Context, apply bool, ids []string) ([]Fix, 
 		return nil, &UserError{Msg: "the helper on " + c.Host.Name + " is too old to fix itself", Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)", Code: "helper_old"}
 	}
 	a := api.FixArgs{Apply: apply, IDs: ids}
-	if src, err := exec.CommandContext(ctx, "infocmp", "-x", "xterm-ghostty").Output(); err == nil {
+	icCtx, icCancel := context.WithTimeout(ctx, setupInfocmpTimeout)
+	icCmd := exec.CommandContext(icCtx, "infocmp", "-x", "xterm-ghostty")
+	icCmd.WaitDelay = localCmdWaitDelay
+	src, ierr := runBoundedOutput(icCmd, maxLocalCmdOutputBytes)
+	icCancel()
+	if ierr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ctx.Err()
+		}
+	} else if len(src) > 0 {
 		a.Terminfo = map[string]string{"xterm-ghostty": string(src)}
 	}
 	var out []Fix
@@ -51,10 +65,23 @@ func (s *Store) LocalChecks() []Check {
 	if p, err := exec.LookPath("ssh"); err != nil {
 		out = append(out, Check{ID: "ssh", Name: "ssh", Detail: "ssh is not on PATH", Fix: "install OpenSSH"})
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		v, _ := exec.CommandContext(ctx, p, "-V").CombinedOutput()
+		ctx, cancel := context.WithTimeout(context.Background(), localSSHCheckTimeout)
+		cmd := exec.CommandContext(ctx, p, "-V")
+		cmd.WaitDelay = localCmdWaitDelay
+		v, verr := runBoundedCombinedOutput(cmd, maxLocalCmdOutputBytes)
+		ctxErr := ctx.Err()
 		cancel()
-		out = append(out, Check{ID: "ssh", Name: "ssh", OK: true, Detail: strings.TrimSpace(string(v))})
+		detail := strings.TrimSpace(string(v))
+		if verr != nil {
+			if ctxErr != nil {
+				detail = "ssh -V timed out"
+			} else if detail == "" {
+				detail = verr.Error()
+			}
+			out = append(out, Check{ID: "ssh", Name: "ssh", Detail: detail, Fix: "check or reinstall OpenSSH"})
+		} else {
+			out = append(out, Check{ID: "ssh", Name: "ssh", OK: true, Detail: detail})
+		}
 	}
 	sp := st.SettingsPath()
 	cfgCheck := fileCheck("config-toml", "config.toml", sp, &Settings{})

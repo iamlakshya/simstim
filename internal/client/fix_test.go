@@ -10,7 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
@@ -184,6 +187,59 @@ func TestLocalChecks(t *testing.T) {
 	}
 	if c := got["secret B_KEY"]; !c.OK {
 		t.Errorf("B_KEY: %+v", c)
+	}
+
+	if runtime.GOOS != "windows" {
+		// Broken ssh binary exiting non-zero must report OK=false with a Fix hint.
+		badBin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(badBin, "ssh"), []byte("#!/bin/sh\necho 'broken ssh binary' >&2\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", badBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		var sshChk Check
+		for _, c := range LocalChecks() {
+			if c.ID == "ssh" {
+				sshChk = c
+			}
+		}
+		if sshChk.OK || !strings.Contains(sshChk.Detail, "broken ssh binary") || sshChk.Fix == "" {
+			t.Fatalf("LocalChecks(broken ssh) = %+v, want OK=false with stderr detail and Fix", sshChk)
+		}
+
+		// Hanging ssh binary with child holding output pipes must fail promptly on timeout + WaitDelay.
+		origTimeout, origDelay := localSSHCheckTimeout, localCmdWaitDelay
+		localSSHCheckTimeout = 60 * time.Millisecond
+		localCmdWaitDelay = 60 * time.Millisecond
+		t.Cleanup(func() {
+			localSSHCheckTimeout = origTimeout
+			localCmdWaitDelay = origDelay
+		})
+		if err := os.WriteFile(filepath.Join(badBin, "ssh"), []byte("#!/bin/sh\n(sleep 5) &\nsleep 5\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var timedChk Check
+		for _, c := range LocalChecks() {
+			if c.ID == "ssh" {
+				timedChk = c
+			}
+		}
+		if timedChk.OK || !strings.Contains(timedChk.Detail, "timed out") || timedChk.Fix == "" {
+			t.Fatalf("LocalChecks(timed-out ssh) = %+v, want OK=false with timeout detail and Fix", timedChk)
+		}
+
+		// HostFixes bounds infocmp output and does not hang when a child holds stdout open.
+		if err := os.WriteFile(filepath.Join(badBin, "infocmp"), []byte("#!/bin/sh\n(sleep 5) &\necho ghostty-info\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		conn := dialStubBridgeConn(t, "box", []string{"doctor.fix"}, func(req proto.Request) (any, *proto.Error) {
+			if req.Op == api.OpDoctorFix {
+				return []Fix{}, nil
+			}
+			return nil, &proto.Error{Code: "bad_request", Message: "unexpected op " + req.Op}
+		})
+		if _, err := conn.HostFixes(context.Background(), false, nil); err != nil {
+			t.Fatalf("HostFixes(infocmp with child holding stdout): %v", err)
+		}
 	}
 }
 
