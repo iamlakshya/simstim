@@ -180,6 +180,170 @@ func TestOpenSSHPresenceUsesKeepAliveAndIdleExit(t *testing.T) {
 	}
 }
 
+type hookedPingStdin struct {
+	io.WriteCloser
+	onPingStart func()
+	onPingEnd   func()
+	once        sync.Once
+}
+
+func (h *hookedPingStdin) Write(p []byte) (int, error) {
+	if len(p) == 5 && p[4] == byte(proto.TPing) {
+		var end func()
+		h.once.Do(func() {
+			if h.onPingStart != nil {
+				h.onPingStart()
+			}
+			end = h.onPingEnd
+		})
+		if end != nil {
+			defer end()
+		}
+	}
+	return h.WriteCloser.Write(p)
+}
+
+type customStdinProc struct {
+	*blockingStageProc
+	stdin io.WriteCloser
+}
+
+func (p *customStdinProc) Stdin() io.WriteCloser { return p.stdin }
+
+type killOnlyWriteCloser struct {
+	entered chan struct{}
+	unblock <-chan struct{}
+	once    sync.Once
+}
+
+func (w *killOnlyWriteCloser) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.entered) })
+	<-w.unblock
+	return 0, io.ErrClosedPipe
+}
+
+func (w *killOnlyWriteCloser) Close() error { return nil }
+
+func TestOpenSSHPresenceCloseDoesNotDeadlockOnStalledKeepAliveWrite(t *testing.T) {
+	t.Parallel()
+
+	t.Run("stalled pipe unblocked by stdin close and kill fallback", func(t *testing.T) {
+		t.Parallel()
+		base := newBlockingStageProc()
+		pingEntered := make(chan struct{})
+		pingExited := make(chan struct{})
+		proc := &customStdinProc{
+			blockingStageProc: base,
+			stdin: &hookedPingStdin{
+				WriteCloser: base.stdinW,
+				onPingStart: func() { close(pingEntered) },
+				onPingEnd:   func() { close(pingExited) },
+			},
+		}
+		tr := &keepAliveBridgeTransport{period: 10 * time.Millisecond, proc: base}
+		// Override Start to return the hooked proc while keeping keepAliveBridgeTransport's KeepAlive/lifeDone.
+		trWrap := &hookedKeepAliveTransport{keepAliveBridgeTransport: tr, hooked: proc}
+
+		srvReady := make(chan struct{})
+		go func() {
+			br := bufio.NewReader(base.stdinR)
+			bw := proto.NewWriter(base.stdoutW)
+			if _, err := proto.Read(br); err != nil {
+				return
+			}
+			_ = bw.WriteJSON(proto.THello, proto.Hello{
+				Magic:    proto.Magic,
+				Protocol: version.Protocol,
+				Version:  version.Version,
+				Role:     "bridge",
+			})
+			if _, err := proto.Read(br); err != nil {
+				return
+			}
+			_ = bw.WriteJSON(proto.TResponse, proto.Response{ID: 1, OK: true})
+			close(srvReady)
+			// Intentionally stop reading base.stdinR so the keepalive ping blocks in Write.
+		}()
+
+		closer, err := OpenSSHPresence(context.Background(), trWrap, Host{Name: "box"}, "abcd2345")
+		if err != nil {
+			t.Fatalf("OpenSSHPresence: %v", err)
+		}
+		<-srvReady
+		select {
+		case <-pingEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for keepalive goroutine to enter blocked Write")
+		}
+
+		// Close must NOT hang even without calling proc.Kill() first.
+		closedCh := make(chan error, 1)
+		go func() { closedCh <- closer.Close() }()
+
+		select {
+		case <-pingExited:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("Close did not unblock stalled keepalive Write via stdin close")
+		}
+		select {
+		case err := <-closedCh:
+			if err != nil {
+				t.Fatalf("closer.Close: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			base.Kill()
+			t.Fatal("OpenSSHPresence Close deadlocked on stalled keepalive write")
+		}
+		if !base.killed.Load() || !base.waited.Load() {
+			t.Fatalf("expected Kill fallback and Wait after stalled bridge: killed=%v waited=%v", base.killed.Load(), base.waited.Load())
+		}
+		select {
+		case <-tr.lifeDone:
+		default:
+			t.Fatal("expected proc lifetime context to cancel on Close")
+		}
+	})
+
+	t.Run("kill fallback unblocks write that ignores stdin Close", func(t *testing.T) {
+		t.Parallel()
+		base := newBlockingStageProc()
+		kw := &killOnlyWriteCloser{entered: make(chan struct{}), unblock: base.done}
+		proc := &customStdinProc{blockingStageProc: base, stdin: kw}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = proc.Wait()
+		}()
+		kaDone := make(chan struct{})
+		go func() {
+			defer close(kaDone)
+			_, _ = proc.Stdin().Write([]byte{1, 0, 0, 0, byte(proto.TPing)})
+		}()
+		<-kw.entered
+
+		start := time.Now()
+		closePresenceBridge(proc, nil, nil, done, kaDone, 40*time.Millisecond)
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("closePresenceBridge hung for %s", elapsed)
+		}
+		if !base.killed.Load() || !base.waited.Load() {
+			t.Fatalf("expected Kill and Wait: killed=%v waited=%v", base.killed.Load(), base.waited.Load())
+		}
+	})
+}
+
+type hookedKeepAliveTransport struct {
+	*keepAliveBridgeTransport
+	hooked Proc
+}
+
+func (h *hookedKeepAliveTransport) Start(ctx context.Context, remote string) (Proc, error) {
+	if _, err := h.keepAliveBridgeTransport.Start(ctx, remote); err != nil {
+		return nil, err
+	}
+	return h.hooked, nil
+}
+
 func TestOpenSFTPOrdinaryCloserKillsHungProcess(t *testing.T) {
 	oldWait := sftpCloseWait
 	sftpCloseWait = 40 * time.Millisecond

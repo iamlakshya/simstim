@@ -233,25 +233,46 @@ func OpenSSHPresence(ctx context.Context, t Transport, h Host, sessionID string)
 	var once sync.Once
 	return closeFunc(func() error {
 		once.Do(func() {
-			if kaCancel != nil {
-				kaCancel()
-				<-kaDone
-			}
-			if bs.cancelLife != nil {
-				bs.cancelLife()
-			}
-			_ = proc.Stdin().Close()
-			timer := time.NewTimer(2 * time.Second)
-			defer timer.Stop()
-			select {
-			case <-done:
-			case <-timer.C:
-				proc.Kill()
-				<-done
-			}
+			closePresenceBridge(proc, bs.cancelLife, kaCancel, done, kaDone, 2*time.Second)
 		})
 		return nil
 	}), nil
+}
+
+func closeProcStdin(proc Proc) {
+	if proc == nil || proc.Stdin() == nil {
+		return
+	}
+	if d, ok := proc.Stdin().(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = d.SetWriteDeadline(time.Now())
+	}
+	_ = proc.Stdin().Close()
+}
+
+func closePresenceBridge(proc Proc, cancelLife, kaCancel context.CancelFunc, done, kaDone <-chan struct{}, timeout time.Duration) {
+	if kaCancel != nil {
+		kaCancel()
+	}
+	if cancelLife != nil {
+		cancelLife()
+	}
+	closeProcStdin(proc)
+	waitAll := make(chan struct{})
+	go func() {
+		defer close(waitAll)
+		<-done
+		if kaDone != nil {
+			<-kaDone
+		}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-waitAll:
+	case <-timer.C:
+		proc.Kill()
+		<-waitAll
+	}
 }
 
 func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string, args api.SSHExecArgs) (sshserve.ExecStream, error) {

@@ -119,7 +119,7 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 		if msg != "" {
 			return nil, nil, &UserError{
 				Msg:  fmt.Sprintf("could not open SFTP on %s: %s", h.Name, CleanLine(msg)),
-				Hint: brand.Name + " host add " + ShellQuote(h.Name) + " (updates the helper)",
+				Hint: brand.Name + " host add " + ShellWord(h.Name) + " (updates the helper)",
 				Code: "sftp_failed",
 			}
 		}
