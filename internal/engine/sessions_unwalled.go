@@ -236,9 +236,9 @@ type AgentLoginResult struct {
 // session.
 func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs Observer) (*AgentLoginResult, error) {
 	obs = SafeObserver(obs)
-	args, ok := onboard.LoginArgs(req.Agent)
-	if !ok {
-		return nil, noLoginError(req.Agent, req.Host.Name)
+	args, err := CheckAgentLogin(req.Agent, req.Host.Name)
+	if err != nil {
+		return nil, err
 	}
 	conn := req.Conn
 	owned := false
@@ -315,6 +315,16 @@ func (e *Engine) StartAgentLogin(ctx context.Context, req AgentLoginRequest, obs
 	}, nil
 }
 
+// CheckAgentLogin returns the login session arguments for a, or a usage error
+// explaining how a authenticates when it has no login command of its own.
+// hostName is the host named by the caller (empty when none was supplied).
+func CheckAgentLogin(a agents.Agent, hostName string) (client.NewArgs, error) {
+	if args, ok := onboard.LoginArgs(a); ok {
+		return args, nil
+	}
+	return client.NewArgs{}, noLoginError(a, hostName)
+}
+
 func noLoginError(a agents.Agent, hostName string) error {
 	if a.Setup != nil && len(a.Setup.LoginEnv) > 0 {
 		return &Error{
@@ -328,7 +338,7 @@ func noLoginError(a agents.Agent, hostName string) error {
 	switch {
 	case client.ValidHostName(hostName):
 		try = Try{Action: "run", Args: []string{"--host", client.ShellQuote(hostName), a.Kind}}
-	case strings.TrimSpace(hostName) != "":
+	case hostName != "":
 		try = Try{Action: "host ls"}
 	}
 	return &Error{

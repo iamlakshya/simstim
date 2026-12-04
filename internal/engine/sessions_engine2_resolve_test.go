@@ -601,15 +601,28 @@ func TestStartAgentLoginRejectsAgentWithoutLoginCommand(t *testing.T) {
 
 	// Agent with neither Login nor LoginEnv also fails with no_login and safe host hint.
 	plainAgent := agents.Agent{Kind: "custom", Title: "Custom"}
-	_, err = eng.StartAgentLogin(context.Background(), AgentLoginRequest{
-		Host:  client.Host{Name: "box"},
-		Agent: plainAgent,
-	}, nil)
-	if !errors.As(err, &ee) || ee.Code != "no_login" || ee.Kind != client.KindUsage {
-		t.Fatalf("StartAgentLogin(custom) = %#v, want no_login KindUsage", err)
-	}
-	if want := brand.Name + " run --host box custom"; ee.Try.FormatCLI() != want {
-		t.Fatalf("StartAgentLogin(custom) Try = %q, want %q", ee.Try.FormatCLI(), want)
+	for _, tc := range []struct {
+		host    string
+		wantTry string
+	}{
+		{host: "box", wantTry: brand.Name + " run --host box custom"},
+		{host: "", wantTry: brand.Name + " run --host <host> custom"},
+		{host: "bad host", wantTry: brand.Name + " host ls"},
+		{host: "   ", wantTry: brand.Name + " host ls"},
+	} {
+		_, err = eng.StartAgentLogin(context.Background(), AgentLoginRequest{
+			Host:  client.Host{Name: tc.host},
+			Agent: plainAgent,
+		}, nil)
+		if !errors.As(err, &ee) || ee.Code != "no_login" || ee.Kind != client.KindUsage {
+			t.Fatalf("StartAgentLogin(custom, %q) = %#v, want no_login KindUsage", tc.host, err)
+		}
+		if ee.Try.FormatCLI() != tc.wantTry {
+			t.Fatalf("StartAgentLogin(custom, %q) Try = %q, want %q", tc.host, ee.Try.FormatCLI(), tc.wantTry)
+		}
+		if _, cerr := CheckAgentLogin(plainAgent, tc.host); cerr == nil {
+			t.Fatalf("CheckAgentLogin(custom, %q) = nil, want error", tc.host)
+		}
 	}
 }
 

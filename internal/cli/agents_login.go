@@ -82,30 +82,13 @@ func hostWord(args []string, flag string) string {
 // named, if any, for the Try: line.
 func loginAgent(kind, host string) (agents.Agent, error) {
 	a, err := findAgent(kind, loginKinds())
-	if err != nil || a.Setup != nil && a.Setup.Login != "" {
+	if err != nil {
 		return a, err
 	}
-	if a.Setup == nil || len(a.Setup.LoginEnv) == 0 {
-		hint := brand.Name + " run --host <host> " + a.Kind
-		switch {
-		case client.ValidHostName(host):
-			hint = brand.Name + " run --host " + shellWord(host) + " " + a.Kind
-		case host != "":
-			hint = brand.Name + " host ls"
-		}
-		return a, &client.UserError{
-			Msg:  a.Kind + " has no login of its own, and needs none",
-			Hint: hint,
-			Code: "no_login",
-			Kind: client.KindUsage,
-		}
+	if _, err := engine.CheckAgentLogin(a, host); err != nil {
+		return a, err
 	}
-	return a, &client.UserError{
-		Msg:  fmt.Sprintf("%s has no login of its own. It reads %s", a.Kind, orList(a.Setup.LoginEnv)),
-		Hint: "Add the key under [secrets] in config.toml, and pass it with --secret.",
-		Code: "no_login",
-		Kind: client.KindUsage,
-	}
+	return a, nil
 }
 
 // loginKinds lists the agents that agents login knows about: those with a
@@ -118,15 +101,6 @@ func loginKinds() []string {
 		}
 	}
 	return out
-}
-
-// orList joins words as a sentence does: "A", "A or B", "A, B or C".
-func orList(words []string) string {
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	last := len(words) - 1
-	return strings.Join(words[:last], ", ") + " or " + words[last]
 }
 
 // loginAttach attaches to the session of a login, and reports whether the

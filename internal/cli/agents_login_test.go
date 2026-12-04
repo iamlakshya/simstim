@@ -79,6 +79,7 @@ func TestAgentsLoginAgentErrors(t *testing.T) {
 		{[]string{"agents", "login", "shell", "box"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " run --host box shell\n"}},
 		{[]string{"agents", "login", "shell"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " run --host <host> shell\n"}},
 		{[]string{"agents", "login", "shell", "bad host"}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " host ls\n"}},
+		{[]string{"agents", "login", "shell", "   "}, 2, []string{"shell has no login of its own, and needs none.", "Try: " + brand.Name + " host ls\n"}},
 	} {
 		got, code := lineErr(t, c.args...)
 		if code != c.code {
