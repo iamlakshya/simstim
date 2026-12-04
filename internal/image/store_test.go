@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -273,6 +274,62 @@ func TestStorePruneRules(t *testing.T) {
 	}
 	_ = recRecentUse
 	_ = recArrived
+
+	// Busy-locked expired image is skipped cleanly without error.
+	recBusy := installFake("busy", old, old, old)
+	busyHex, _ := ParseSHA256(recBusy.PlatformDigest)
+	unlockBusy, err := lockFile(s.lockPath(busyHex), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyRemoved, err := s.Prune(PruneKeep{
+		SessionImages: []string{recSession.PlatformDigest},
+		DefaultImages: []string{recDefault.PlatformDigest},
+	})
+	unlockBusy()
+	if err != nil || len(busyRemoved) != 0 {
+		t.Fatalf("Prune(busy image) = (%v, %v), want ([], nil)", busyRemoved, err)
+	}
+	if _, statErr := os.Stat(s.ImagePath(busyHex)); statErr != nil {
+		t.Fatalf("Prune removed busy-locked image: %v", statErr)
+	}
+
+	// Operational lock errors (e.g. a directory at the lock path) are returned.
+	recBadLock := installFake("badlock", old, old, old)
+	badLockHex, _ := ParseSHA256(recBadLock.PlatformDigest)
+	_ = os.Remove(s.lockPath(badLockHex))
+	if err := os.MkdirAll(s.lockPath(badLockHex), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	removedAfterBadLock, err := s.Prune(PruneKeep{
+		SessionImages: []string{recSession.PlatformDigest},
+		DefaultImages: []string{recDefault.PlatformDigest},
+	})
+	_ = os.Remove(s.lockPath(badLockHex))
+	if err == nil {
+		t.Fatal("Prune with directory lock path succeeded, want lock error")
+	}
+	// The previously busy (now unlocked) image was still removed alongside the error.
+	if len(removedAfterBadLock) != 1 || removedAfterBadLock[0] != recBusy.PlatformDigest {
+		t.Fatalf("removed alongside lock error = %v, want [%s]", removedAfterBadLock, recBusy.PlatformDigest)
+	}
+
+	// Removal errors (e.g. non-writable store directory on Unix) are propagated.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		if err := os.Chmod(s.Dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(s.Dir, 0o700) })
+		if _, err := s.Prune(PruneKeep{
+			SessionImages: []string{recSession.PlatformDigest},
+			DefaultImages: []string{recDefault.PlatformDigest},
+		}); err == nil {
+			t.Fatal("Prune with unwritable store directory succeeded, want error")
+		}
+		if err := os.Chmod(s.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestFetchFromLayoutAndManifestCap(t *testing.T) {

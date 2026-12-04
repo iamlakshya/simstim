@@ -16,6 +16,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
 // Store garbage-collection windows from spec 20.2.
@@ -382,6 +383,7 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 
 	now := s.now()
 	var removed []string
+	var errs []error
 	for _, e := range entries {
 		if !e.IsDir() || !isHex64(e.Name()) {
 			continue
@@ -390,13 +392,21 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 		if pinned[hexName] {
 			continue
 		}
-		unlock, lerr := lockFile(s.lockPath(hexName), true)
+		unlock, lerr := lockFileWithWait(context.Background(), s.lockPath(hexName), 10*time.Millisecond, true)
 		if lerr != nil {
+			if errors.Is(lerr, filelock.ErrBusy) {
+				continue
+			}
+			errs = append(errs, lerr)
 			continue
 		}
 		shouldDelete := s.canPruneLocked(hexName, pinned, now)
 		if shouldDelete {
-			if rerr := RemoveTree(filepath.Join(s.Dir, hexName)); rerr == nil {
+			if rerr := RemoveTree(filepath.Join(s.Dir, hexName)); rerr != nil {
+				if !errors.Is(rerr, os.ErrNotExist) {
+					errs = append(errs, fmt.Errorf("remove image sha256:%s: %w", hexName, rerr))
+				}
+			} else {
 				removed = append(removed, "sha256:"+hexName)
 			}
 		}
@@ -411,11 +421,11 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 		}
 	}
 	if _, aerr := s.PruneAgentsDisks(agentKeep); aerr != nil && !errors.Is(aerr, os.ErrNotExist) {
-		return removed, aerr
+		errs = append(errs, aerr)
 	}
 	s.pruneIncoming(now)
 	sort.Strings(removed)
-	return removed, nil
+	return removed, errors.Join(errs...)
 }
 
 func (s *Store) canPruneLocked(hexName string, pinned map[string]bool, now time.Time) bool {
