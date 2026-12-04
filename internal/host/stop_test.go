@@ -449,6 +449,158 @@ func TestFinalizeStoppedSandboxPropagatesChildSaveErrorAndRespectsChildLocks(t *
 	if _, _, err := finalizeStoppedSandbox(pID, pID, pm, []*Manifest{cBad}, false, "stopped"); err == nil {
 		t.Fatal("finalizeStoppedSandbox succeeded despite child manifest error")
 	}
+	// Clean up cBad so subsequent Stop retries only see valid children.
+	_ = os.RemoveAll(paths.SessionDir(cBadID))
+
+	// 3. Retrying Stop after a partial child failure reconciles the child.
+	pm.Status.State = StateWorking
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cLocked.Status.State = StateWorking
+	if err := cLocked.Save(); err != nil {
+		t.Fatal(err)
+	}
+	unlockChild, err = lockSession(cLockedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Stop(api.StopArgs{ID: pID}); err == nil {
+		unlockChild()
+		t.Fatal("Stop(primary) succeeded while child lock was held")
+	}
+	unlockChild()
+	// Primary is now stopped, cLocked is still working: retrying Stop must converge it.
+	res, err := Stop(api.StopArgs{ID: pID})
+	if err != nil {
+		t.Fatalf("retry Stop(primary): %v", err)
+	}
+	if res.AlreadyStopped {
+		t.Fatal("retry Stop(primary) reported AlreadyStopped=true while reconciling child")
+	}
+	reloadedChild, err := LoadManifest(cLockedID)
+	if err != nil || reloadedChild.Status.State != StateStopped {
+		t.Fatalf("child after retry Stop = (%v, %v), want stopped", reloadedChild, err)
+	}
+	res2, err := Stop(api.StopArgs{ID: pID})
+	if err != nil || !res2.AlreadyStopped {
+		t.Fatalf("third Stop(primary) = (%+v, %v), want AlreadyStopped=true", res2, err)
+	}
+
+	// 4. Retrying Stop after discardSavedMemoryIfPresent fails on a locked child
+	// clears the child's MemoryKept flag and reports MemoryDiscarded.
+	installFakeSnap := func(id string) {
+		t.Helper()
+		stage := filepath.Join(paths.SessionDir(id), ".stage-mem-test")
+		if err := os.MkdirAll(stage, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"config.json", "state.json", "memory-ranges"} {
+			if err := os.WriteFile(filepath.Join(stage, f), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := InstallMemorySnapshot(id, stage, MemorySnapshotMeta{Driver: "chv", CPUs: 2, MemoryBytes: 2 << 30}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pm.Wall = &WallRecord{Level: api.LevelMicroVM, Driver: "chv", MemoryKept: true}
+	pm.Status.State = StateStopped
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cLocked.Wall = &WallRecord{Level: api.LevelMicroVM, Driver: "chv", MemoryKept: true}
+	cLocked.Status.State = StateStopped
+	if err := cLocked.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cGood.Wall = &WallRecord{Level: api.LevelMicroVM, Driver: "chv", MemoryKept: true}
+	cGood.Status.State = StateStopped
+	if err := cGood.Save(); err != nil {
+		t.Fatal(err)
+	}
+	installFakeSnap(pID)
+	unlockChild, err = lockSession(cLockedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Stop(api.StopArgs{ID: pID}); err == nil {
+		unlockChild()
+		t.Fatal("Stop(primary) discarding memory succeeded while child lock was held")
+	}
+	unlockChild()
+	dRes, err := Stop(api.StopArgs{ID: pID})
+	if err != nil {
+		t.Fatalf("retry Stop(primary) after partial memory discard: %v", err)
+	}
+	if !dRes.MemoryDiscarded || dRes.AlreadyStopped {
+		t.Fatalf("retry discard Stop = %+v, want MemoryDiscarded=true AlreadyStopped=false", dRes)
+	}
+	reloadedChild, err = LoadManifest(cLockedID)
+	if err != nil || reloadedChild.Wall == nil || reloadedChild.Wall.MemoryKept {
+		t.Fatalf("child after retry discard = (%+v, %v), want MemoryKept=false", reloadedChild, err)
+	}
+
+	// 5. Retrying Stop --keep-memory after primary was marked stopped with memory
+	// reconciles a child that missed its update.
+	pm.Wall.MemoryKept = true
+	pm.Status.State = StateStopped
+	if err := pm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cLocked.Wall.MemoryKept = false
+	cLocked.Status.State = StateWorking
+	if err := cLocked.Save(); err != nil {
+		t.Fatal(err)
+	}
+	installFakeSnap(pID)
+	kmRes, err := Stop(api.StopArgs{ID: pID, KeepMemory: true})
+	if err != nil {
+		t.Fatalf("retry Stop(--keep-memory): %v", err)
+	}
+	if !kmRes.MemoryKept || kmRes.AlreadyStopped {
+		t.Fatalf("retry Stop(--keep-memory) = %+v, want MemoryKept=true AlreadyStopped=false", kmRes)
+	}
+	reloadedChild, err = LoadManifest(cLockedID)
+	if err != nil || reloadedChild.Status.State != StateStopped || reloadedChild.Wall == nil || !reloadedChild.Wall.MemoryKept {
+		t.Fatalf("child after retry keep-memory = (%+v, %v), want stopped with MemoryKept=true", reloadedChild, err)
+	}
+	kmRes2, err := Stop(api.StopArgs{ID: pID, KeepMemory: true})
+	if err != nil || !kmRes2.AlreadyStopped || !kmRes2.MemoryKept {
+		t.Fatalf("second Stop(--keep-memory) = (%+v, %v), want AlreadyStopped=true MemoryKept=true", kmRes2, err)
+	}
+
+	// 6. Corrupt primary manifest returns an error instead of falling back to child alone;
+	// missing primary reacquires child lock before mutating an orphaned child.
+	if err := os.WriteFile(paths.Manifest(pID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Stop(api.StopArgs{ID: cGoodID}); err == nil {
+		t.Fatal("Stop(child) succeeded with corrupt primary manifest, want error")
+	}
+	if err := os.Remove(paths.Manifest(pID)); err != nil {
+		t.Fatal(err)
+	}
+	cGood.Status.State = StateWorking
+	if err := cGood.Save(); err != nil {
+		t.Fatal(err)
+	}
+	unlockGood, err := lockSession(cGoodID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stopSandbox(cGoodID, cGood, false); err == nil {
+		unlockGood()
+		t.Fatal("stopSandbox(orphaned child) mutated child without acquiring child lock")
+	}
+	unlockGood()
+	if _, err := Stop(api.StopArgs{ID: cGoodID}); err != nil {
+		t.Fatalf("Stop(orphaned child): %v", err)
+	}
+	reloadedGood, err := LoadManifest(cGoodID)
+	if err != nil || reloadedGood.Status.State != StateStopped {
+		t.Fatalf("orphaned child after Stop = (%+v, %v), want stopped", reloadedGood, err)
+	}
 }
 
 func TestSandboxChildrenPropagatesUnreadableManifestAndChildResumeLocksPrimary(t *testing.T) {

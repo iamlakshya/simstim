@@ -37,8 +37,17 @@ func stopSandboxKeepMemory(requestedID, primaryID string, primary *Manifest, chi
 					return nil, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
 				}
 			}
+			reconciled, rerr := reconcileStoppedChildren(primaryID, children, true, "stopped with memory kept")
+			if rerr != nil {
+				return nil, rerr
+			}
 			all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
-			return &StopResult{Session: reqInfo, AlreadyStopped: true, MemoryKept: true, Sessions: all}, nil
+			return &StopResult{
+				Session:        reqInfo,
+				AlreadyStopped: !reconciled,
+				MemoryKept:     true,
+				Sessions:       all,
+			}, nil
 		}
 		return nil, UserError("not_running",
 			primary.Name+" is already stopped without saved memory",
@@ -60,6 +69,84 @@ func stopSandboxKeepMemory(requestedID, primaryID string, primary *Manifest, chi
 	return &StopResult{Session: reqInfo, MemoryKept: true, Sessions: all}, nil
 }
 
+func markManifestStopped(sm *Manifest, now time.Time, keepMemory bool, reason string) error {
+	sm.Run.HolderPID = 0
+	sm.Run.AgentPID = 0
+	sm.Run.Unit = ""
+	sm.Run.RespawnCount = 0
+	sm.Guest = nil
+	sm.DebugUntil = nil
+	if sm.Wall != nil {
+		sm.Wall.MemoryKept = keepMemory
+	}
+	sm.Status = Status{
+		State:  StateStopped,
+		Since:  now,
+		Source: "user",
+		Reason: reason,
+	}
+	return sm.Save()
+}
+
+func childNeedsStopReconcile(c *Manifest, keepMemory bool) bool {
+	if c == nil {
+		return false
+	}
+	if c.Status.State != StateStopped ||
+		c.Run.HolderPID != 0 ||
+		c.Run.AgentPID != 0 ||
+		c.Run.Unit != "" ||
+		c.Run.RespawnCount != 0 ||
+		c.Guest != nil ||
+		c.DebugUntil != nil {
+		return true
+	}
+	return c.Wall != nil && c.Wall.MemoryKept != keepMemory
+}
+
+func reconcileStoppedChildren(primaryID string, children []*Manifest, keepMemory bool, reason string) (bool, error) {
+	now := time.Now().UTC()
+	var updated bool
+	var childErrs []error
+	for i, c := range children {
+		if !childNeedsStopReconcile(c, keepMemory) {
+			continue
+		}
+		ok, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
+			if !childNeedsStopReconcile(fresh, keepMemory) {
+				children[i] = fresh
+				return nil
+			}
+			if serr := markManifestStopped(fresh, now, keepMemory, reason); serr != nil {
+				return fmt.Errorf("save the manifest of child session %s: %w", fresh.ID, serr)
+			}
+			children[i] = fresh
+			updated = true
+			return nil
+		})
+		if lerr != nil {
+			childErrs = append(childErrs, lerr)
+			continue
+		}
+		if !ok {
+			children[i] = nil
+		}
+	}
+	if len(childErrs) > 0 {
+		return false, errors.Join(childErrs...)
+	}
+	return updated, nil
+}
+
+func anyChildHasKeptMemory(children []*Manifest) bool {
+	for _, c := range children {
+		if c != nil && c.Wall != nil && c.Wall.MemoryKept {
+			return true
+		}
+	}
+	return false
+}
+
 func finalizeStoppedSandbox(
 	requestedID, primaryID string,
 	primary *Manifest,
@@ -71,25 +158,7 @@ func finalizeStoppedSandbox(
 		primary = reloaded
 	}
 	now := time.Now().UTC()
-	markStopped := func(sm *Manifest) error {
-		sm.Run.HolderPID = 0
-		sm.Run.AgentPID = 0
-		sm.Run.Unit = ""
-		sm.Run.RespawnCount = 0
-		sm.Guest = nil
-		sm.DebugUntil = nil
-		if sm.Wall != nil {
-			sm.Wall.MemoryKept = keepMemory
-		}
-		sm.Status = Status{
-			State:  StateStopped,
-			Since:  now,
-			Source: "user",
-			Reason: reason,
-		}
-		return sm.Save()
-	}
-	if err := markStopped(primary); err != nil {
+	if err := markManifestStopped(primary, now, keepMemory, reason); err != nil {
 		return nil, SessionInfo{}, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
 	}
 	all = make([]SessionInfo, 0, 1+len(children))
@@ -100,7 +169,7 @@ func finalizeStoppedSandbox(
 	for _, c := range children {
 		var saved *Manifest
 		ok, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
-			if serr := markStopped(fresh); serr != nil {
+			if serr := markManifestStopped(fresh, now, keepMemory, reason); serr != nil {
 				return fmt.Errorf("save the manifest of child session %s: %w", fresh.ID, serr)
 			}
 			saved = fresh
@@ -145,15 +214,16 @@ func stopWalledHolderKeepMemory(id string, m *Manifest) error {
 }
 
 func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children []*Manifest) (bool, error) {
-	had := (primary != nil && primary.Wall != nil && primary.Wall.MemoryKept) || HasMemorySnapshot(primaryID)
-	if !had {
+	primaryHad := primary != nil && primary.Wall != nil && primary.Wall.MemoryKept
+	snapHad := HasMemorySnapshot(primaryID)
+	if !primaryHad && !snapHad && !anyChildHasKeptMemory(children) {
 		return false, nil
 	}
 	if err := RemoveMemorySnapshot(primaryID); err != nil {
 		return false, fmt.Errorf("remove saved memory snapshot for session %s: %w", primaryID, err)
 	}
 	now := time.Now().UTC()
-	if primary != nil {
+	if primary != nil && (primaryHad || snapHad) {
 		if primary.Wall != nil {
 			primary.Wall.MemoryKept = false
 		}
@@ -165,7 +235,10 @@ func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children [
 	}
 	var childErrs []error
 	for i, c := range children {
-		_, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
+		if c == nil || c.Wall == nil || !c.Wall.MemoryKept {
+			continue
+		}
+		ok, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
 			if fresh.Wall != nil {
 				fresh.Wall.MemoryKept = false
 			}
@@ -181,6 +254,10 @@ func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children [
 		})
 		if lerr != nil {
 			childErrs = append(childErrs, lerr)
+			continue
+		}
+		if !ok {
+			children[i] = nil
 		}
 	}
 	if len(childErrs) > 0 {
@@ -195,6 +272,9 @@ func collectSandboxStopSessions(requestedID string, primary *Manifest, children 
 	all = append(all, pInfo)
 	reqInfo = pInfo
 	for _, c := range children {
+		if c == nil {
+			continue
+		}
 		ci := infoFrom(c, alive(c.ID))
 		all = append(all, ci)
 		if c.ID == requestedID {

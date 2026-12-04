@@ -2,7 +2,9 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -172,15 +174,12 @@ func stopUnwalledLocked(id string, m *Manifest) (*StopResult, error) {
 // When keepMemory is true (microvm only, DX 17), it asks the supervisor to
 // pause the VM and save its memory snapshot to disk before stopping.
 func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult, error) {
-	primaryID := sandboxRootID(m)
-	primary := m
-	if primaryID != requestedID {
-		var err error
-		primary, err = LoadManifest(primaryID)
-		if err != nil {
-			primary = m
-			primaryID = requestedID
-		}
+	primaryID, primary, unlockOrphan, err := resolveStopSandboxPrimary(requestedID, m)
+	if err != nil {
+		return nil, err
+	}
+	if unlockOrphan != nil {
+		defer unlockOrphan()
 	}
 	children, err := sandboxChildren(primaryID)
 	if err != nil {
@@ -192,21 +191,7 @@ func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult,
 
 	running := alive(primaryID)
 	if !running && primary.Status.State == StateStopped {
-		if primary.Run.Unit != "" {
-			if err := stopUnitChecked(primary.Run.Unit); err != nil {
-				return nil, err
-			}
-			primary.Run.Unit = ""
-			if err := primary.Save(); err != nil {
-				return nil, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
-			}
-		}
-		discarded, derr := discardSavedMemoryIfPresent(primaryID, primary, children)
-		if derr != nil {
-			return nil, derr
-		}
-		all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
-		return &StopResult{Session: reqInfo, AlreadyStopped: !discarded, MemoryDiscarded: discarded, Sessions: all}, nil
+		return stopAlreadyStoppedSandbox(requestedID, primaryID, primary, children)
 	}
 
 	if running && isWallNone(primary) {
@@ -234,6 +219,62 @@ func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult,
 		})
 	}
 	return &StopResult{Session: reqInfo, Sessions: all}, nil
+}
+
+func resolveStopSandboxPrimary(requestedID string, m *Manifest) (primaryID string, primary *Manifest, unlockOrphan func(), err error) {
+	primaryID = sandboxRootID(m)
+	if primaryID == requestedID {
+		return primaryID, m, nil, nil
+	}
+	primary, err = LoadManifest(primaryID)
+	if err == nil {
+		return primaryID, primary, nil, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil, fmt.Errorf("load primary session %s: %w", primaryID, err)
+	}
+	// Orphaned child: acquire the child lock under the already-held primary
+	// lock (preserving primary -> child lock order) before mutating it directly.
+	unlockChild, cerr := lockSessionWait(requestedID, childLockWait)
+	if cerr != nil {
+		return "", nil, nil, cerr
+	}
+	reloaded, rerr := LoadManifest(requestedID)
+	if rerr != nil {
+		unlockChild()
+		if errors.Is(rerr, os.ErrNotExist) {
+			return "", nil, nil, UserError("not_found", "no session "+requestedID, "List sessions to find its ID.")
+		}
+		return "", nil, nil, fmt.Errorf("reload session %s: %w", requestedID, rerr)
+	}
+	return requestedID, reloaded, unlockChild, nil
+}
+
+func stopAlreadyStoppedSandbox(requestedID, primaryID string, primary *Manifest, children []*Manifest) (*StopResult, error) {
+	if primary.Run.Unit != "" {
+		if err := stopUnitChecked(primary.Run.Unit); err != nil {
+			return nil, err
+		}
+		primary.Run.Unit = ""
+		if err := primary.Save(); err != nil {
+			return nil, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
+		}
+	}
+	discarded, derr := discardSavedMemoryIfPresent(primaryID, primary, children)
+	if derr != nil {
+		return nil, derr
+	}
+	reconciled, rerr := reconcileStoppedChildren(primaryID, children, false, "stopped by request")
+	if rerr != nil {
+		return nil, rerr
+	}
+	all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
+	return &StopResult{
+		Session:         reqInfo,
+		AlreadyStopped:  !discarded && !reconciled,
+		MemoryDiscarded: discarded,
+		Sessions:        all,
+	}, nil
 }
 
 // stopHook returns the stop script that may run for m, or "". When the hook is
