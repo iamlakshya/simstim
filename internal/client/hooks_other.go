@@ -14,13 +14,16 @@ func hookShellCommand(ctx context.Context, run string) *exec.Cmd {
 }
 
 func runHookCmd(cmd *exec.Cmd) error {
-	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if err != nil {
+	if err := runOwnedCmd(cmd, 2*time.Second, true); err != nil {
 		return fmt.Errorf("run hook command: %w", err)
+	}
+	return nil
+}
+
+func runOwnedCmd(cmd *exec.Cmd, waitDelay time.Duration, _ bool) error {
+	cmd.WaitDelay = waitDelay
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run command: %w", err)
 	}
 	return nil
 }
