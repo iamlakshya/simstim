@@ -213,8 +213,8 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		s, err := startOneCountSession(cmd, eng, prep, sessName, obs)
 		if err != nil {
-			if stopped(ctx) || isCancel(err) {
-				cancelErr = prompts(cmd).cancelOf(err)
+			if stopped(ctx) || isBatchCancel(err) {
+				cancelErr = preserveBatchCancelError(cmd, err)
 				break
 			}
 			err = adjustNewCountNoRoomHint(err, o.count, started, prep.Args.Wall == api.LevelMicroVM)

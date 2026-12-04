@@ -134,8 +134,8 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 		hooks := newAutoPlaceHooks(cmd, m, oneOpts, settings, rawSettings, req, nil)
 		out, err := client.Place(ctx, hosts, req, hooks)
 		if err != nil {
-			if stopped(ctx) || isCancel(err) {
-				cancelErr = prompts(cmd).cancelOf(err)
+			if stopped(ctx) || isBatchCancel(err) {
+				cancelErr = preserveBatchCancelError(cmd, err)
 				break
 			}
 			err = adjustNewCountNoRoomHint(err, o.count, started, req.Need.MinLevel == api.LevelMicroVM || req.Need.MinLevel == "")

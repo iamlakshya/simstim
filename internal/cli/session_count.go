@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -86,6 +88,55 @@ func reportNewCountText(cmd *cobra.Command, results []newCountResult, fixedHost 
 	return silentError{code: exitCode(r.kind)}
 }
 
+func isBatchCancel(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isCancel(err) || engine.IsCancelled(err) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var ue *client.UserError
+	return errors.As(err, &ue) && ue.Kind == client.KindCancelled
+}
+
+func isPlainCancel(err error) bool {
+	if err == nil {
+		return false
+	}
+	var cr *combinedReportError
+	var ue *client.UserError
+	var ee *engine.Error
+	if errors.As(err, &cr) || errors.As(err, &ue) || errors.As(err, &ee) {
+		return false
+	}
+	return isCancel(err) || errors.Is(err, context.Canceled)
+}
+
+func preserveBatchCancelError(cmd *cobra.Command, err error) error {
+	if err == nil {
+		return prompts(cmd).cancel()
+	}
+	if !isPlainCancel(err) {
+		return err
+	}
+	return prompts(cmd).cancelOf(err)
+}
+
+func startedCountChangeLines(results []newCountResult, fixedHost string) []string {
+	var lines []string
+	for _, r := range results {
+		if r.err != nil || r.session == nil {
+			continue
+		}
+		host := r.host
+		if host == "" {
+			host = fixedHost
+		}
+		lines = append(lines, "started "+shown(host)+"/"+shown(r.session.ID))
+	}
+	return lines
+}
+
 func finishCancelledCount(cmd *cobra.Command, results []newCountResult, fixedHost string, firstErr, cancelErr error, asJSON bool) error {
 	if len(results) > 0 {
 		if rerr := reportNewCountResults(cmd, results, fixedHost, firstErr, asJSON); rerr != nil {
@@ -93,6 +144,9 @@ func finishCancelledCount(cmd *cobra.Command, results []newCountResult, fixedHos
 			if !errors.As(rerr, &se) {
 				return rerr
 			}
+		}
+		if started := startedCountChangeLines(results, fixedHost); len(started) > 0 && isPlainCancel(cancelErr) {
+			cancelErr = cancelled(started...)
 		}
 	}
 	return cancelErr

@@ -120,8 +120,8 @@ func runNewMachineCount(
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		h, s, _, err := createAndStartSessionMachine(cmd, p, m, o, settings, rawSettings, prep, sessName)
 		if err != nil {
-			if stopped(ctx) || isCancel(err) {
-				cancelErr = prompts(cmd).cancelOf(err)
+			if stopped(ctx) || isBatchCancel(err) {
+				cancelErr = preserveBatchCancelError(cmd, err)
 				break
 			}
 			if firstErr == nil {
