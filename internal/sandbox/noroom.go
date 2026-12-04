@@ -54,6 +54,30 @@ func MicroVMUnitMemoryMax(guestBytes int64) int64 {
 	return guestBytes + MicroVMReserve(guestBytes)
 }
 
+// SessionReservedMemory returns the admission memory footprint for a live
+// primary session: declared guest memory (plus microVM VMM overhead,
+// defaulting to 1 GiB when unset) for walled sandboxes, and live memoryCurrent
+// for unwalled sessions (isolation spec 14.10.3, 20.10).
+func SessionReservedMemory(wall *api.WallInfo, memoryMax, memoryCurrent int64) int64 {
+	if api.IsWalled(wall) {
+		if wall.Level == api.LevelMicroVM {
+			mem := memoryMax
+			if mem <= 0 {
+				mem = noroomGiB
+			}
+			return MicroVMUnitMemoryMax(mem)
+		}
+		if memoryMax > 0 {
+			return memoryMax
+		}
+		return 0
+	}
+	if memoryCurrent > 0 {
+		return memoryCurrent
+	}
+	return 0
+}
+
 // MaxGuestMemoryForRoom returns the largest whole-MiB guest memory size
 // (>= api.MinMemoryMax) whose declared admission footprint fits in room bytes,
 // or 0 when even api.MinMemoryMax does not fit.

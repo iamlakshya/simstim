@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 func TestFetchFactsMixedCachedAndLiveNoConcurrentMapWrite(t *testing.T) {
@@ -112,6 +113,32 @@ func TestFallbackHostFactsPropagatesRequiredProbeErrors(t *testing.T) {
 	})
 	if _, _, _, err := fallbackHostFacts(context.Background(), connLsErr); err == nil || !strings.Contains(err.Error(), "list host sessions") {
 		t.Fatalf("fallbackHostFacts with failing Sessions = %v, want sessions error", err)
+	}
+
+	// 3. Fallback reservation accounting matches host admission: includes microVM
+	// VMM overhead (and 1 GiB default when MemoryMax is 0) plus unwalled MemoryCurrent.
+	connMem := dialStubBridgeConn(t, "mem-acct", nil, func(req proto.Request) (any, *proto.Error) {
+		switch req.Op {
+		case api.OpDoctor:
+			return HostInfo{OS: "linux", Arch: "amd64", CPUs: 4, MemTotal: 16 << 30, MemoryMax: 8 << 30}, nil
+		case api.OpLs:
+			return []Session{
+				{ID: "abcd2345", Alive: true, State: api.StateWorking, Wall: &api.WallInfo{Level: api.LevelMicroVM}, MemoryMax: 2 << 30},
+				{ID: "efgh2345", Alive: true, State: api.StateWorking, MemoryCurrent: 3 << 30},
+				{ID: "ijkl2345", Alive: true, State: api.StateWorking, SandboxOf: "abcd2345", Wall: &api.WallInfo{Level: api.LevelMicroVM}, MemoryMax: 2 << 30},
+			}, nil
+		default:
+			return nil, &proto.Error{Code: "bad_request", Message: "unexpected op " + req.Op}
+		}
+	})
+	gotFacts, _, _, err := fallbackHostFacts(context.Background(), connMem)
+	if err != nil {
+		t.Fatalf("fallbackHostFacts(mem-acct): %v", err)
+	}
+	wantReserved := sandbox.MicroVMUnitMemoryMax(2<<30) + (3 << 30)
+	if gotFacts.Sandboxes != 1 || gotFacts.MemReserved != wantReserved || gotFacts.Room != (8<<30)-wantReserved {
+		t.Fatalf("fallbackHostFacts = (sandboxes=%d reserved=%d room=%d), want (1, %d, %d)",
+			gotFacts.Sandboxes, gotFacts.MemReserved, gotFacts.Room, wantReserved, (8<<30)-wantReserved)
 	}
 }
 

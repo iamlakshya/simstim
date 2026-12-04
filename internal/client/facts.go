@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 const (
@@ -256,12 +257,13 @@ func applyFallbackSessions(ctx context.Context, conn *Conn, f *api.HostFacts) er
 		return fmt.Errorf("list host sessions: %w", err)
 	}
 	for _, s := range list {
-		if s.Alive && !Ended(s) && s.SandboxOf == "" && api.IsWalled(s.Wall) {
-			f.Sandboxes++
-			if s.MemoryMax > 0 {
-				f.MemReserved += s.MemoryMax
-			}
+		if !s.Alive || Ended(s) || s.SandboxOf != "" {
+			continue
 		}
+		if api.IsWalled(s.Wall) {
+			f.Sandboxes++
+		}
+		f.MemReserved += sandbox.SessionReservedMemory(s.Wall, s.MemoryMax, s.MemoryCurrent)
 	}
 	return nil
 }
