@@ -248,8 +248,11 @@ func (m *Model) onDoctor(msg doctorMsg) tea.Cmd {
 // onRefreshTick lists every host's sessions again, times a round trip to
 // each, and refreshes a peek.
 func (m *Model) onRefreshTick() tea.Cmd {
-	cmds := make([]tea.Cmd, 0, 3+2*len(m.hosts))
+	cmds := make([]tea.Cmd, 0, 4+2*len(m.hosts))
 	cmds = append(cmds, m.after(refreshEvery, refreshTickMsg{}), m.loadSavedImages())
+	if m.repoOrigin == "" && m.repoOriginErr != nil {
+		cmds = append(cmds, m.loadRepoOrigin())
+	}
 	for _, h := range m.hosts {
 		cmds = append(cmds, m.listSessions(h), m.ping(h))
 	}

@@ -288,6 +288,10 @@ func (m *Model) onAutoPlaced(msg autoPlacedMsg) tea.Cmd {
 func newSessionReason(m *Model) string {
 	t := m.resolveNewSessionTarget()
 	switch {
+	case t.err != nil:
+		return "could not inspect repository; choose a host"
+	case t.pending:
+		return "inspecting repository; choose a host"
 	case t.auto:
 		return ""
 	case t.h == nil:
@@ -306,8 +310,13 @@ func newSessionReason(m *Model) string {
 }
 
 func newSessionFormReason(m *Model) string {
-	h, auto := m.newSessionTarget()
-	if h == nil && !auto {
+	t := m.resolveNewSessionTarget()
+	switch {
+	case t.err != nil:
+		return "could not inspect repository; choose a host"
+	case t.pending:
+		return "inspecting repository; choose a host"
+	case t.h == nil && !t.auto:
 		return "choose a host first"
 	}
 	return ""

@@ -216,6 +216,10 @@ func (m *Model) resumeAfterHandoffWith(keepRootExec bool, after func() tea.Cmd) 
 	if m.sshHosts == nil {
 		cmds = append(cmds, m.loadSSHHosts())
 	}
+	if m.repoOrigin == "" && (m.repoOriginPending || m.repoOriginErr != nil) {
+		m.repoOriginPending = false
+		cmds = append(cmds, m.loadRepoOrigin())
+	}
 	for _, h := range m.hosts {
 		if h.online() {
 			cmds = append(cmds, m.waitDone(h.name(), h.gen, h.conn), m.listSessions(h), m.ping(h), m.fetchFacts(h))

@@ -128,9 +128,12 @@ type Model struct {
 	// attach is kept for the whole run, so attaching to the same session
 	// again continues from the byte the terminal already shows.
 	attach         *client.AttachState
-	defaultHost    string
-	repoOrigin     string
-	savedImages    client.SavedImageIndex
+	defaultHost       string
+	repoOrigin        string
+	repoOriginErr     error
+	repoOriginPending bool
+	repoOriginWarned  string
+	savedImages       client.SavedImageIndex
 	savedImagesErr string
 	lastAgent      map[string]string
 	unpinnedNoted  map[string]bool  // hosts whose "no wall floor yet" notice already showed (spec 8.4)
@@ -387,10 +390,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.logoClock += msg.d
 		return nil
 	case repoOriginMsg:
-		if m.repoOrigin == "" {
-			m.repoOrigin = msg.origin
-		}
-		return nil
+		return m.onRepoOrigin(msg)
 	case jackMsg:
 		return m.onJack()
 	case activityMsg:

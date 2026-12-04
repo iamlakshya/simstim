@@ -46,6 +46,9 @@ func (m *Model) openSearch() tea.Cmd {
 
 func (m *Model) openQuickStart() tea.Cmd {
 	t := m.resolveNewSessionTarget()
+	if t.err != nil || t.pending {
+		return m.repoOriginBlockedToast(t)
+	}
 	if t.auto {
 		d := newSessionDialogAuto(m)
 		if t.meta.Source == "rule" {

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -10,20 +11,78 @@ import (
 	"github.com/iamlakshya/simstim/internal/engine"
 )
 
-type repoOriginMsg struct{ origin string }
+type repoOriginMsg struct {
+	origin string
+	err    error
+}
 
 func (m *Model) loadRepoOrigin() tea.Cmd {
+	if m.repoOriginPending || m.repoOrigin != "" {
+		return nil
+	}
 	r, ok := m.be.(repoOriginResolver)
 	if !ok {
 		return nil
 	}
+	m.repoOriginPending = true
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
-		origin := r.RepoOrigin(bgCtx)
-		if bgCtx.Err() != nil || origin == "" {
+		origin, err := r.RepoOrigin(bgCtx)
+		if bgCtx.Err() != nil || errors.Is(err, context.Canceled) {
 			return nil
 		}
-		return repoOriginMsg{origin: origin}
+		return repoOriginMsg{origin: origin, err: err}
 	})
+}
+
+func (m *Model) onRepoOrigin(msg repoOriginMsg) tea.Cmd {
+	m.repoOriginPending = false
+	if m.repoOrigin != "" {
+		m.repoOriginErr = nil
+		m.repoOriginWarned = ""
+		return nil
+	}
+	if msg.err != nil {
+		m.repoOriginErr = msg.err
+		text, hint := repoOriginErrorNotice(msg.err)
+		key := text + "\n" + hint
+		if key == m.repoOriginWarned {
+			return nil
+		}
+		m.repoOriginWarned = key
+		return m.toastNext(toastWarning, text, hint)
+	}
+	m.repoOriginErr = nil
+	m.repoOriginWarned = ""
+	m.repoOrigin = msg.origin
+	return nil
+}
+
+func repoOriginErrorNotice(err error) (text, hint string) {
+	const fallbackHint = "Check the repository with git status, or choose a host explicitly."
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Could not inspect the current repository: timed out.", fallbackHint
+	}
+	errMsg, h, explicit := errTextExplicit(err)
+	if !explicit {
+		h = fallbackHint
+	}
+	if errMsg == "" {
+		return "Could not inspect the current repository.", h
+	}
+	low := strings.ToLower(errMsg)
+	if !strings.Contains(low, "repo") && !strings.Contains(low, "git") {
+		return "Could not inspect the current repository: " + strings.TrimRight(errMsg, ".") + ".", h
+	}
+	return sentence(errMsg), h
+}
+
+func hasRepoHostRules(s client.Settings) bool {
+	for _, r := range s.Repos {
+		if r.Sandbox.Host != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *newSession) isAuto() bool { return d.host == client.HostAuto }
@@ -119,9 +178,11 @@ func (d *newSession) hostReasonLine(w int) string {
 }
 
 type resolvedTarget struct {
-	h    *hostConn
-	auto bool
-	meta engine.CandidateRuleMeta
+	h       *hostConn
+	auto    bool
+	meta    engine.CandidateRuleMeta
+	err     error
+	pending bool
 }
 
 type candConnSnap struct {
@@ -165,6 +226,14 @@ func (m *Model) resolveNewSessionTarget() resolvedTarget {
 	}
 	if h, _ := m.selectedPair(); h != nil {
 		return resolvedTarget{h: h}
+	}
+	if m.repoOrigin == "" {
+		if m.repoOriginErr != nil {
+			return resolvedTarget{err: m.repoOriginErr}
+		}
+		if m.repoOriginPending && hasRepoHostRules(m.settings) {
+			return resolvedTarget{pending: true}
+		}
 	}
 	hosts := make([]client.Host, len(m.hosts))
 	for i, hc := range m.hosts {
@@ -211,8 +280,20 @@ func (m *Model) chooseHostFirstToast() tea.Cmd {
 	return m.toast(toastInfo, msg)
 }
 
+func (m *Model) repoOriginBlockedToast(t resolvedTarget) tea.Cmd {
+	m.backToHosts()
+	if t.err != nil {
+		text, hint := repoOriginErrorNotice(t.err)
+		return tea.Batch(m.toastNext(toastError, text, hint), m.loadRepoOrigin())
+	}
+	return m.toast(toastInfo, "Inspecting repository to choose a host; choose a host or wait a moment.")
+}
+
 func (m *Model) openNewSession() tea.Cmd {
 	t := m.resolveNewSessionTarget()
+	if t.err != nil || t.pending {
+		return m.repoOriginBlockedToast(t)
+	}
 	if t.auto {
 		d := newSessionDialogAuto(m)
 		if t.meta.Source == "rule" {

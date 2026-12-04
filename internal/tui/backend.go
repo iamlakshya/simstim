@@ -256,16 +256,11 @@ func (b realBackend) HostRoute(ctx context.Context, h client.Host) string {
 }
 
 type repoOriginResolver interface {
-	RepoOrigin(ctx context.Context) string
+	RepoOrigin(ctx context.Context) (string, error)
 }
 
-func (realBackend) RepoOrigin(ctx context.Context) string {
-	origin, err := client.ResolveLaptopRepoOrigin(ctx, nil, ".")
-	if err != nil {
-		client.DebugLog().Warn("resolve laptop repo origin failed", "err", err)
-		return ""
-	}
-	return origin
+func (realBackend) RepoOrigin(ctx context.Context) (string, error) {
+	return client.ResolveLaptopRepoOrigin(ctx, nil, ".")
 }
 
 type savedImageLoader interface {
