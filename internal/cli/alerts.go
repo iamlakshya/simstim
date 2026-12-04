@@ -65,6 +65,10 @@ func withHost(ctx context.Context, name string, fn func(context.Context, client.
 	if err != nil {
 		return err
 	}
+	return withDialedHost(ctx, h, fn)
+}
+
+func withDialedHost(ctx context.Context, h client.Host, fn func(context.Context, client.Host, *client.Conn) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	conn, err := client.Dial(ctx, h, true)
@@ -128,7 +132,7 @@ func alertsSetCmd() *cobra.Command {
 				}
 				cfg.Destinations[0].Token = tok
 			}
-			return withHost(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn) error {
+			return withDialedHost(cmd.Context(), h, func(ctx context.Context, h client.Host, conn *client.Conn) error {
 				info, err := conn.SetAlerts(ctx, cfg, add)
 				if err != nil {
 					return err

@@ -51,18 +51,7 @@ func completeHosts(cmd *cobra.Command, _ []string, toComplete string) ([]string,
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	slices.SortFunc(hosts, func(a, b client.Host) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	out := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		name := cleanCompToken(h.Name)
-		if name == "" || !strings.HasPrefix(name, toComplete) {
-			continue
-		}
-		out = append(out, compEntry(name, cleanCompDesc(h.Target())))
-	}
-	return out, cobra.ShellCompDirectiveNoFileComp
+	return formatHostCompletions(hosts, toComplete), cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeConfirmHost(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

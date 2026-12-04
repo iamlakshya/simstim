@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
@@ -277,5 +278,60 @@ func TestPrintErrorDoesNotTruncateLongTryCommand(t *testing.T) {
 	}, run, false, false)
 	if !strings.HasSuffix(buf.String(), "Try: "+brand.Name+" host ls\n") {
 		t.Fatalf("cleaned short Try did not print intact:\n%s", buf.String())
+	}
+}
+
+func TestPolicyDoorItemsMatchCanonicalAPI(t *testing.T) {
+	doors := api.PolicyLogDoors()
+	if len(policyDoorItems) != len(doors) {
+		t.Fatalf("len(policyDoorItems) = %d, want %d (%v)", len(policyDoorItems), len(doors), doors)
+	}
+	canonical := make(map[string]bool, len(doors))
+	for i, d := range doors {
+		canonical[d] = true
+		if policyDoorItems[i].val != d {
+			t.Fatalf("policyDoorItems[%d].val = %q, want %q", i, policyDoorItems[i].val, d)
+		}
+		if strings.TrimSpace(policyDoorItems[i].desc) == "" {
+			t.Fatalf("policyDoorItems[%d] (%q) has empty description", i, d)
+		}
+	}
+	for k := range policyDoorDescs {
+		if !canonical[k] {
+			t.Fatalf("policyDoorDescs has stale key %q not in api.PolicyLogDoors()", k)
+		}
+	}
+}
+
+func TestCompleteHostsWithAutoAndFormatHostCompletions(t *testing.T) {
+	hosts := []client.Host{
+		{Name: "zeta", SSH: "dev@zeta"},
+		{Name: "alpha", SSH: "dev@alpha"},
+	}
+	got := formatHostCompletions(hosts, "")
+	if len(got) != 2 || !strings.HasPrefix(got[0], "alpha\t") || !strings.HasPrefix(got[1], "zeta\t") {
+		t.Fatalf("formatHostCompletions = %q, want sorted alpha then zeta", got)
+	}
+	if hosts[0].Name != "zeta" {
+		t.Fatalf("formatHostCompletions mutated input slice: %+v", hosts)
+	}
+
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		StateDir:  t.TempDir(),
+		CacheDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	if err := isoStore.SaveHosts(t.Context(), hosts); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{Use: "run"}
+	cmd.SetContext(withApp(t.Context(), newApp(engine.Deps{Store: isoStore}, localSessionHooks{})))
+	items, dir := completeHostsWithAuto(cmd, nil, "")
+	if dir != cobra.ShellCompDirectiveNoFileComp {
+		t.Fatalf("directive = %v, want NoFileComp", dir)
+	}
+	if len(items) != 3 || !strings.HasPrefix(items[0], "auto\t") || !strings.HasPrefix(items[1], "alpha\t") || !strings.HasPrefix(items[2], "zeta\t") {
+		t.Fatalf("completeHostsWithAuto = %q, want auto, alpha, zeta", items)
 	}
 }

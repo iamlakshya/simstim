@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -71,19 +72,8 @@ var (
 		{doctorFormatMarkdown, "Redacted Markdown block for bug reports"},
 	}
 	alertEventItems = buildAlertEventItems()
-	policyDoorItems = []compItem{
-		{"net", "Network and egress policy decisions"},
-		{"model", "Model API gateway and token budget decisions"},
-		{"push", "Git push door decisions"},
-		{"pull", "Git pull and copy-out decisions"},
-		{"port", "Port forwarding grants and revocations"},
-		{"ssh", "Sandbox SSH agent and tunnel decisions"},
-		{"exec", "Command execution and child session decisions"},
-		{"sftp", "File copy-in and SFTP decisions"},
-		{"secret", "Bound and exposed secret events"},
-		{"wall", "Sandbox start, stop and wall lifecycle events"},
-	}
-	presetItems = []compItem{
+	policyDoorItems = buildPolicyDoorItems()
+	presetItems     = []compItem{
 		{"locked", "Only the agent's model API and login hosts"},
 		{"balanced", "Agent hosts plus package registries and code hosts"},
 		{"open", "Full network (public hosts and LAN, excluding host and metadata)"},
@@ -365,6 +355,44 @@ func buildAlertEventItems() []compItem {
 	return out
 }
 
+var policyDoorDescs = map[string]string{
+	"net":    "Network and egress policy decisions",
+	"model":  "Model API gateway and token budget decisions",
+	"push":   "Git push door decisions",
+	"pull":   "Git pull and copy-out decisions",
+	"port":   "Port forwarding grants and revocations",
+	"ssh":    "Sandbox SSH agent and tunnel decisions",
+	"exec":   "Command execution and child session decisions",
+	"sftp":   "File copy-in and SFTP decisions",
+	"secret": "Bound and exposed secret events",
+	"wall":   "Sandbox start, stop and wall lifecycle events",
+}
+
+func buildPolicyDoorItems() []compItem {
+	doors := api.PolicyLogDoors()
+	out := make([]compItem, len(doors))
+	for i, d := range doors {
+		out[i] = compItem{val: d, desc: policyDoorDescs[d]}
+	}
+	return out
+}
+
+func formatHostCompletions(hosts []client.Host, toComplete string) []string {
+	sorted := slices.Clone(hosts)
+	slices.SortFunc(sorted, func(a, b client.Host) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	out := make([]string, 0, len(sorted))
+	for _, h := range sorted {
+		name := cleanCompToken(h.Name)
+		if name == "" || !strings.HasPrefix(name, toComplete) {
+			continue
+		}
+		out = append(out, compEntry(name, cleanCompDesc(h.Target())))
+	}
+	return out
+}
+
 func completeHostOrAutoAt(pos int) cobra.CompletionFunc {
 	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) != pos {
@@ -374,14 +402,14 @@ func completeHostOrAutoAt(pos int) cobra.CompletionFunc {
 	}
 }
 
-func completeHostsWithAuto(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+func completeHostsWithAuto(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	saved, err := storeOf(cmd).LoadHosts()
 	if err != nil || len(saved) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	hosts, dir := completeHosts(cmd, args, toComplete)
+	hosts := formatHostCompletions(saved, toComplete)
 	auto := matchItems([]compItem{{val: client.HostAuto, desc: "Pick the best host from live room"}}, toComplete)
-	return append(auto, hosts...), dir
+	return append(auto, hosts...), cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeNeedFlag(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
