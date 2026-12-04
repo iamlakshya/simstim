@@ -151,7 +151,7 @@ func (p *VMMProcess) Kill() error {
 	case <-p.done:
 		return killErr
 	case <-timer.C:
-		waitErr := fmt.Errorf("VMM process did not exit within %s after SIGKILL. Try: inspect running VMM processes with ps", timeout)
+		waitErr := HintError("VMM process did not exit within "+timeout.String()+" after SIGKILL", "Inspect running VMM processes with ps.")
 		if killErr != nil {
 			return errors.Join(killErr, waitErr)
 		}

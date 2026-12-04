@@ -29,7 +29,7 @@ func killProcessGroupForProcess(pid int, p *os.Process) error {
 		return nil
 	}
 	if err := p.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return fmt.Errorf("kill VMM process %d: %w. Try: inspect running VMM processes", pid, err)
+		return HintWrap(fmt.Sprintf("kill VMM process %d", pid), err, "Inspect running VMM processes.")
 	}
 	return nil
 }

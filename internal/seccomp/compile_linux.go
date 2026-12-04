@@ -5,8 +5,8 @@ package seccomp
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
+	"strings"
 	"syscall"
 
 	goseccomp "github.com/elastic/go-seccomp-bpf"
@@ -26,7 +26,7 @@ const seccompArchOffset = 4
 func CompilePolicy(pol goseccomp.Policy) ([]bpf.RawInstruction, error) {
 	info, err := arch.GetInfo("")
 	if err != nil {
-		return nil, fmt.Errorf("seccomp: detect host architecture: %w. Try: run on Linux amd64 or arm64", err)
+		return nil, seccompHintWrap("seccomp: detect host architecture", err, "Run on Linux amd64 or arm64.")
 	}
 
 	insts := []bpf.Instruction{
@@ -52,7 +52,7 @@ func CompilePolicy(pol goseccomp.Policy) ([]bpf.RawInstruction, error) {
 	}
 
 	if err := pol.Validate(); err != nil {
-		return nil, fmt.Errorf("seccomp: validate policy: %w. Try: check the host architecture and seccomp rules", err)
+		return nil, seccompHintWrap("seccomp: validate policy", err, "Check the host architecture and seccomp rules.")
 	}
 	wantAction := pol.DefaultAction
 	if wantAction == goseccomp.ActionErrno {
@@ -67,10 +67,10 @@ func CompilePolicy(pol goseccomp.Policy) ([]bpf.RawInstruction, error) {
 		}
 		stageInsts, serr := stage.Assemble()
 		if serr != nil {
-			return nil, fmt.Errorf("seccomp: assemble policy: %w. Try: check the host architecture and seccomp rules", serr)
+			return nil, seccompHintWrap("seccomp: assemble policy", serr, "Check the host architecture and seccomp rules.")
 		}
 		if len(stageInsts) == 0 || stageInsts[len(stageInsts)-1] != wantDefault {
-			return nil, errors.New("seccomp: unexpected assembled policy terminator. Try: check go-seccomp-bpf version")
+			return nil, seccompHintError("seccomp: unexpected assembled policy terminator", "Check the go-seccomp-bpf version.")
 		}
 		// Strip the stage's trailing default return so fall-through and
 		// non-match jumps land directly on the next stage, which reloads
@@ -81,9 +81,17 @@ func CompilePolicy(pol goseccomp.Policy) ([]bpf.RawInstruction, error) {
 
 	raw, err := bpf.Assemble(insts)
 	if err != nil {
-		return nil, fmt.Errorf("seccomp: assemble BPF: %w. Try: report this bug with the host architecture", err)
+		return nil, seccompHintWrap("seccomp: assemble BPF", err, "Report this bug with the host architecture.")
 	}
 	return raw, nil
+}
+
+func seccompHintError(msg, hint string) error {
+	return fmt.Errorf("%s. Try: %s", strings.TrimSuffix(msg, "."), hint)
+}
+
+func seccompHintWrap(msg string, err error, hint string) error {
+	return fmt.Errorf("%s: %w. Try: %s", strings.TrimSuffix(msg, "."), err, hint)
 }
 
 // EncodeSockFilters serialises raw BPF instructions as native-endian Linux

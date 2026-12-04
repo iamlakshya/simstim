@@ -5,7 +5,6 @@ package microvm
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -48,7 +47,7 @@ func FindMkfsExt4(lookPath func(string) (string, error), stat func(string) (os.F
 			return candidate, nil
 		}
 	}
-	return "", errors.New("mkfs.ext4 is not installed on this host. Try: install e2fsprogs (for example, sudo apt-get install -y e2fsprogs)")
+	return "", HintError("mkfs.ext4 is not installed on this host", "Install e2fsprogs (for example, sudo apt-get install -y e2fsprogs).")
 }
 
 // EnsureSessionDisk ensures an ext4 session disk exists at path (spec 20.3).
@@ -79,7 +78,7 @@ func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64,
 		sizeBytes = DefaultSessionDiskBytes
 	}
 	if sizeBytes < MinSessionDiskBytes {
-		return false, fmt.Errorf("session disk size %d bytes is below the 16 MiB minimum. Try: set disk_max to 16M or higher", sizeBytes)
+		return false, HintError(fmt.Sprintf("session disk size %d bytes is below the 16 MiB minimum", sizeBytes), "Set disk_max to 16M or higher.")
 	}
 	if mkfsBin == "" {
 		mkfsBin, err = FindMkfsExt4(nil, nil)
@@ -127,7 +126,7 @@ func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64,
 	}
 	if err := tmp.Truncate(sizeBytes); err != nil {
 		_ = tmp.Close()
-		return false, fmt.Errorf("size temp session disk to %d bytes: %w. Try: check free disk space", sizeBytes, err)
+		return false, HintWrap(fmt.Sprintf("size temp session disk to %d bytes", sizeBytes), err, "Check free disk space.")
 	}
 	if err := tmp.Close(); err != nil {
 		return false, fmt.Errorf("close temp session disk: %w", err)
@@ -147,7 +146,7 @@ func EnsureSessionDiskFromDir(ctx context.Context, path string, sizeBytes int64,
 	}
 	out, err := procrun.RunCmd(mkfsCtx, mkfsBin, mkfsArgs...)
 	if err != nil {
-		return false, fmt.Errorf("format session disk with mkfs.ext4 (%s): %w. Try: check e2fsprogs and disk space", strings.TrimSpace(string(out)), err)
+		return false, HintWrap("format session disk with mkfs.ext4 ("+strings.TrimSpace(string(out))+")", err, "Check e2fsprogs and disk space.")
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return false, fmt.Errorf("set session disk permissions: %w", err)
@@ -168,12 +167,12 @@ func checkExistingSessionDisk(path string) (exists bool, err error) {
 		return false, fmt.Errorf("stat session disk %s: %w", path, statErr)
 	}
 	if !fi.Mode().IsRegular() {
-		return false, fmt.Errorf("session disk %s is not a regular file. Try: remove the invalid path and recreate the session", path)
+		return false, HintError("session disk "+path+" is not a regular file", "Remove the invalid path and recreate the session.")
 	}
 	if fi.Size() > 0 {
 		return true, nil
 	}
-	return false, fmt.Errorf("session disk %s is empty (0 bytes). Try: remove the corrupt disk or recreate the session", path)
+	return false, HintError("session disk "+path+" is empty (0 bytes)", "Remove the corrupt disk or recreate the session.")
 }
 
 // VerifySessionDiskCap checks that the session disk at path has apparent size

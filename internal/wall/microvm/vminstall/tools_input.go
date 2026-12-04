@@ -227,8 +227,8 @@ func wrapToolsInputReadErr(role string, err error) error {
 		return fmt.Errorf("read %s for microvm tools image: %w", role, err)
 	}
 	return microvm.HintWrap(
-		fmt.Sprintf("read %s for microvm tools image", role),
+		"read "+role+" for microvm tools image",
 		err,
-		fmt.Sprintf("Check file permissions or reinstall the host helper with %s host upgrade.", brand.Name),
+		"Check file permissions or reinstall the host helper with "+brand.Name+" host upgrade.",
 	)
 }

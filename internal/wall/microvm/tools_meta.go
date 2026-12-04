@@ -94,7 +94,7 @@ func VerifyFileSHA256(path, wantHex string) error {
 		return err
 	}
 	if !strings.EqualFold(got, wantHex) {
-		return fmt.Errorf("%s SHA-256 is %s, want %s. Try: remove the corrupted runtime file and fetch it again", path, got, wantHex)
+		return HintError(path+" SHA-256 is "+got+", want "+wantHex, "Remove the corrupted runtime file and fetch it again.")
 	}
 	return nil
 }

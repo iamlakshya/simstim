@@ -32,7 +32,7 @@ const (
 // after the handshake line. It never creates a "<sockPath>_<port>" listener.
 func DialVsock(ctx context.Context, sockPath string, port uint32) (net.Conn, string, error) {
 	if port == 0 {
-		return nil, "", errors.New("vsock port must be non-zero. Try: pass port 1024")
+		return nil, "", HintError("vsock port must be non-zero", "Pass port 1024.")
 	}
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "unix", sockPath)

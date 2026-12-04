@@ -40,7 +40,7 @@ func killProcessGroupForProcess(pid int, _ *os.Process) error {
 		return nil
 	}
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("kill VMM process group %d: %w. Try: inspect running VMM processes with ps", pid, err)
+		return HintWrap(fmt.Sprintf("kill VMM process group %d", pid), err, "Inspect running VMM processes with ps.")
 	}
 	return nil
 }

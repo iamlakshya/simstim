@@ -84,11 +84,11 @@ func buildToolsImageFromSnapshots(ctx context.Context, helperSnap, vtSnap *tools
 	cleanOut := filepath.Clean(outPath)
 	dir := filepath.Dir(cleanOut)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap(fmt.Sprintf("create microvm tools image folder %s", dir), err, fmt.Sprintf("Check permissions and free disk space under %s.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("create microvm tools image folder "+dir, err, "Check permissions and free disk space under "+dir+".")
 	}
 	tmp, err := os.CreateTemp(dir, ".tools-*.erofs")
 	if err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap(fmt.Sprintf("create temporary microvm tools image in %s", dir), err, fmt.Sprintf("Check permissions and free disk space under %s.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("create temporary microvm tools image in "+dir, err, "Check permissions and free disk space under "+dir+".")
 	}
 	tmpPath := tmp.Name()
 	_ = tmp.Close()
@@ -105,14 +105,14 @@ func buildToolsImageFromSnapshots(ctx context.Context, helperSnap, vtSnap *tools
 	}
 	vi, err := supply.AppendRawVerity(tmpPath)
 	if err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap("append dm-verity hash tree to microvm tools image", err, fmt.Sprintf("Check free disk space under %s and retry.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("append dm-verity hash tree to microvm tools image", err, "Check free disk space under "+dir+" and retry.")
 	}
 	//nolint:gosec // G302: read-only tools image, mode 0444 per spec 20.1
 	if err := os.Chmod(tmpPath, 0o444); err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap(fmt.Sprintf("set permissions on microvm tools image %s", cleanOut), err, fmt.Sprintf("Check directory permissions under %s.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("set permissions on microvm tools image "+cleanOut, err, "Check directory permissions under "+dir+".")
 	}
 	if err := os.Rename(tmpPath, cleanOut); err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap(fmt.Sprintf("install microvm tools image %s", cleanOut), err, fmt.Sprintf("Check permissions and free disk space under %s.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("install microvm tools image "+cleanOut, err, "Check permissions and free disk space under "+dir+".")
 	}
 	cleanup = false
 	vtSHA := ""
@@ -180,7 +180,7 @@ func formatToolsImage(
 		if ctx.Err() != nil {
 			return "", ext4Err
 		}
-		return "", fmt.Errorf("build microvm tools image failed (mkfs.erofs: %w; ext4 fallback: %w). Try: %s", erofsErr, ext4Err, fmt.Sprintf("Install erofs-utils 1.8+ and check free disk space under %s.", dir))
+		return "", fmt.Errorf("build microvm tools image failed (mkfs.erofs: %w; ext4 fallback: %w). Try: %s", erofsErr, ext4Err, "Install erofs-utils 1.8+ and check free disk space under "+dir+".")
 	}
 	return "ext4", nil
 }
@@ -193,7 +193,7 @@ func formatToolsImage(
 // on a lock so the image is built once.
 func EnsureToolsImageForHelper(ctx context.Context, helperBin string, opts ToolsBuildOptions) (microvm.ToolsRecord, error) {
 	if helperBin == "" {
-		return microvm.ToolsRecord{}, microvm.HintError("microvm tools image requires the running host helper binary path", fmt.Sprintf("Reinstall the host helper with %s host upgrade.", brand.Name))
+		return microvm.ToolsRecord{}, microvm.HintError("microvm tools image requires the running host helper binary path", "Reinstall the host helper with "+brand.Name+" host upgrade.")
 	}
 	opts, err := normalizeToolsBuildOptions(helperBin, opts, true)
 	if err != nil {
@@ -248,7 +248,7 @@ func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSH
 	lockPath := cleanOut + ".lock"
 	dir := filepath.Dir(cleanOut)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap(fmt.Sprintf("create microvm tools image folder %s", dir), err, fmt.Sprintf("Check permissions and free disk space under %s.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("create microvm tools image folder "+dir, err, "Check permissions and free disk space under "+dir+".")
 	}
 
 	unlockSH, err := wall.LockFile(ctx, lockPath, false)
@@ -280,10 +280,10 @@ func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSH
 	defer helperSnap.close()
 	defer vtSnap.close()
 	if !strings.EqualFold(helperSnap.sha256, helperSHA) {
-		return microvm.ToolsRecord{}, microvm.HintError(fmt.Sprintf("host helper %s changed while preparing microvm tools image (was %s, now %s)", helperBin, helperSHA, helperSnap.sha256), "Retry the operation.")
+		return microvm.ToolsRecord{}, microvm.HintError("host helper "+helperBin+" changed while preparing microvm tools image (was "+helperSHA+", now "+helperSnap.sha256+")", "Retry the operation.")
 	}
 	if vtSnap != nil && !strings.EqualFold(vtSnap.sha256, vtSHA) {
-		return microvm.ToolsRecord{}, microvm.HintError(fmt.Sprintf("shadow terminal %s changed while preparing microvm tools image (was %s, now %s)", opts.ShadowVT, vtSHA, vtSnap.sha256), "Retry the operation.")
+		return microvm.ToolsRecord{}, microvm.HintError("shadow terminal "+opts.ShadowVT+" changed while preparing microvm tools image (was "+vtSHA+", now "+vtSnap.sha256+")", "Retry the operation.")
 	}
 
 	rec, err := buildToolsImageFromSnapshots(ctx, helperSnap, vtSnap, cleanOut, opts)
@@ -291,7 +291,7 @@ func ensureToolsImageWithDigests(ctx context.Context, helperBin, helperSHA, vtSH
 		return microvm.ToolsRecord{}, err
 	}
 	if err := wall.WriteJSONAtomic(metaPath, rec, 0o600); err != nil {
-		return microvm.ToolsRecord{}, microvm.HintWrap(fmt.Sprintf("write microvm tools image metadata %s", metaPath), err, fmt.Sprintf("Check permissions and free disk space under %s.", dir))
+		return microvm.ToolsRecord{}, microvm.HintWrap("write microvm tools image metadata "+metaPath, err, "Check permissions and free disk space under "+dir+".")
 	}
 	return rec, nil
 }
@@ -344,5 +344,5 @@ func withToolsTryHint(err error, dir string) error {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "Try:") {
 		return err
 	}
-	return fmt.Errorf("%w. Try: %s", err, fmt.Sprintf("Check free disk space and permissions under %s, or reinstall the host helper.", dir))
+	return fmt.Errorf("%w. Try: %s", err, "Check free disk space and permissions under "+dir+", or reinstall the host helper.")
 }

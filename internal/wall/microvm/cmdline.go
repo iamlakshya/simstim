@@ -2,7 +2,6 @@ package microvm
 
 import (
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -162,7 +161,7 @@ func validateToolsFSType(fsType string) error {
 	case "", "erofs", "ext4":
 		return nil
 	default:
-		return fmt.Errorf("unsupported microvm filesystem type %q. Try: use erofs or ext4", fsType)
+		return HintError(fmt.Sprintf("unsupported microvm filesystem type %q", fsType), "Use erofs or ext4.")
 	}
 }
 
@@ -208,17 +207,18 @@ func ValidateVerityDisk(label string, d DiskVerity) error {
 	if err := validateToolsFSType(d.FSType); err != nil {
 		return err
 	}
+	rebuildHint := "Rebuild or re-pull the " + label + " image."
 	if d.DataBlocks == 0 {
-		return fmt.Errorf("%s verity disk has zero data blocks. Try: rebuild or re-pull the %s image", label, label)
+		return HintError(label+" verity disk has zero data blocks", rebuildHint)
 	}
 	if d.DataBlocks > maxVerityDataBlocks {
-		return fmt.Errorf("%s verity disk data blocks %d exceeds maximum sector count. Try: rebuild or re-pull the %s image", label, d.DataBlocks, label)
+		return HintError(fmt.Sprintf("%s verity disk data blocks %d exceeds maximum sector count", label, d.DataBlocks), rebuildHint)
 	}
 	if !IsHex64(d.RootHash) {
-		return fmt.Errorf("%s verity root hash %q is not 64 hex digits. Try: rebuild or re-pull the %s image", label, d.RootHash, label)
+		return HintError(fmt.Sprintf("%s verity root hash %q is not 64 hex digits", label, d.RootHash), rebuildHint)
 	}
 	if d.Salt != "" && !IsHex64(d.Salt) {
-		return fmt.Errorf("%s verity salt %q is not 64 hex digits. Try: check the image metadata", label, d.Salt)
+		return HintError(fmt.Sprintf("%s verity salt %q is not 64 hex digits", label, d.Salt), "Check the image metadata.")
 	}
 	return nil
 }
@@ -241,13 +241,13 @@ func IsHex64(s string) bool {
 // characters that could split VMM comma-delimited arguments or JSON/shell text.
 func CheckSafePath(label, p string) error {
 	if p == "" {
-		return fmt.Errorf("%s path is empty. Try: provide a valid path", label)
+		return HintError(label+" path is empty", "Provide a valid path.")
 	}
 	if !filepath.IsAbs(p) {
-		return fmt.Errorf("%s path %q must be absolute. Try: pass an absolute path", label, p)
+		return HintError(fmt.Sprintf("%s path %q must be absolute", label, p), "Pass an absolute path.")
 	}
 	if strings.ContainsAny(p, ",;\r\n\x00'\"") {
-		return fmt.Errorf("%s path %q contains disallowed characters. Try: move the file to a standard path", label, p)
+		return HintError(fmt.Sprintf("%s path %q contains disallowed characters", label, p), "Move the file to a standard path.")
 	}
 	return nil
 }
@@ -255,10 +255,10 @@ func CheckSafePath(label, p string) error {
 // CheckSafeToken validates a single kernel command-line / init token.
 func CheckSafeToken(label, s string) error {
 	if s == "" {
-		return errors.New("empty " + label + ". Try: pass non-empty arguments")
+		return HintError("empty "+label, "Pass non-empty arguments.")
 	}
 	if strings.ContainsAny(s, " \t\r\n\x00'\"`;|&") {
-		return fmt.Errorf("%s %q contains disallowed whitespace or shell characters. Try: use plain flag tokens", label, s)
+		return HintError(fmt.Sprintf("%s %q contains disallowed whitespace or shell characters", label, s), "Use plain flag tokens.")
 	}
 	return nil
 }

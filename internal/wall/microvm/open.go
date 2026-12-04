@@ -14,15 +14,15 @@ import (
 func SessionIDFromOpenArg(driver, sessionDirOrID string) (string, error) {
 	trimmed := strings.TrimSpace(sessionDirOrID)
 	if trimmed == "" {
-		return "", fmt.Errorf("%s open: missing session ID or directory. Try: pass a valid session directory", driver)
+		return "", HintError(driver+" open: missing session ID or directory", "Pass a valid session directory.")
 	}
 	clean := filepath.Clean(trimmed)
 	if clean == "." || clean == ".." || clean == string(filepath.Separator) {
-		return "", fmt.Errorf("%s open: invalid session directory %q. Try: pass a valid session directory", driver, sessionDirOrID)
+		return "", HintError(fmt.Sprintf("%s open: invalid session directory %q", driver, sessionDirOrID), "Pass a valid session directory.")
 	}
 	id := filepath.Base(clean)
 	if !api.ValidSessionID(id) {
-		return "", fmt.Errorf("%s open: invalid session ID %q. Try: pass a valid session ID or directory", driver, id)
+		return "", HintError(fmt.Sprintf("%s open: invalid session ID %q", driver, id), "Pass a valid session ID or directory.")
 	}
 	return id, nil
 }

@@ -34,7 +34,11 @@ type httpsOnlyTransport struct {
 
 func (t httpsOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
-		return nil, fmt.Errorf("refusing non-HTTPS URL %s. Try: use an https:// release URL", req.URL)
+		urlStr := "<nil>"
+		if req.URL != nil {
+			urlStr = req.URL.String()
+		}
+		return nil, microvm.HintError("refusing non-HTTPS URL "+urlStr, "Use an https:// release URL.")
 	}
 	base := t.base
 	if base == nil {
@@ -55,10 +59,10 @@ func DefaultHTTPClient() *http.Client {
 		Transport: httpsOnlyTransport{base: http.DefaultTransport},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if !strings.EqualFold(req.URL.Scheme, "https") {
-				return fmt.Errorf("refusing non-HTTPS redirect to %s. Try: use an https:// release URL", req.URL)
+				return microvm.HintError("refusing non-HTTPS redirect to "+req.URL.String(), "Use an https:// release URL.")
 			}
 			if len(via) >= 10 {
-				return errors.New("too many redirects while downloading runtime. Try: check the pinned release URL")
+				return microvm.HintError("too many redirects while downloading runtime", "Check the pinned release URL.")
 			}
 			return nil
 		},
@@ -87,7 +91,7 @@ func DownloadVerified(ctx context.Context, hc *http.Client, dir, rawURL string, 
 		maxBytes = defaultDownloadMaxBytes
 	}
 	if wantSize > maxBytes {
-		return "", fmt.Errorf("download %s pinned size %d exceeds %d MiB cap. Try: check guest/supply.lock", rawURL, wantSize, maxBytes>>20)
+		return "", microvm.HintError(fmt.Sprintf("download %s pinned size %d exceeds %d MiB cap", rawURL, wantSize, maxBytes>>20), "Check guest/supply.lock.")
 	}
 	tmpPath, err := supply.DownloadChecked(ctx, hc, supply.DownloadOptions{
 		URL:         rawURL,
@@ -109,24 +113,24 @@ func wrapDownloadError(rawURL string, err error) error {
 	}
 	var httpErr *supply.HTTPStatusError
 	if errors.As(err, &httpErr) {
-		return fmt.Errorf("download %s returned %w. Try: check the pinned release URL", rawURL, err)
+		return fmt.Errorf("download %s returned %w. Try: %s", rawURL, err, "Check the pinned release URL.")
 	}
 	var tooLarge *supply.ArchiveTooLargeError
 	if errors.As(err, &tooLarge) {
-		return fmt.Errorf("downloaded artefact %s %w. Try: check guest/supply.lock", rawURL, err)
+		return fmt.Errorf("downloaded artefact %s %w. Try: %s", rawURL, err, "Check guest/supply.lock.")
 	}
 	var sizeErr *supply.ArchiveSizeError
 	if errors.As(err, &sizeErr) {
-		return fmt.Errorf("download %s %w. Try: retry the download", rawURL, err)
+		return fmt.Errorf("download %s %w. Try: %s", rawURL, err, "Retry the download.")
 	}
 	var digestErr *supply.ArchiveDigestError
 	if errors.As(err, &digestErr) {
-		return fmt.Errorf("download %s %w. Try: retry or check upstream release integrity", rawURL, err)
+		return fmt.Errorf("download %s %w. Try: %s", rawURL, err, "Retry or check upstream release integrity.")
 	}
 	if strings.Contains(err.Error(), "Try:") {
 		return fmt.Errorf("download %s: %w", rawURL, err)
 	}
-	return fmt.Errorf("download %s: %w. Try: check network access to GitHub releases", rawURL, err)
+	return microvm.HintWrap("download "+rawURL, err, "Check network access to GitHub releases.")
 }
 
 // ExtractVerifiedTarInstall extracts member from archivePath (format "tar.zst"
@@ -244,7 +248,7 @@ func copyFileAtomicBounded(src, dst string, mode os.FileMode, maxBytes int64, wa
 		return fmt.Errorf("copy %s: not a regular file", src)
 	}
 	if maxBytes > 0 && fi.Size() > maxBytes {
-		return fmt.Errorf("copy %s: size %d exceeds %d MiB cap. Try: check the source artefact", src, fi.Size(), maxBytes>>20)
+		return microvm.HintError(fmt.Sprintf("copy %s: size %d exceeds %d MiB cap", src, fi.Size(), maxBytes>>20), "Check the source artefact.")
 	}
 
 	cleanDst := filepath.Clean(dst)
@@ -272,7 +276,7 @@ func copyFileAtomicBounded(src, dst string, mode os.FileMode, maxBytes int64, wa
 	}
 	if maxBytes > 0 && n > maxBytes {
 		_ = tmp.Close()
-		return fmt.Errorf("copy %s: size exceeds %d MiB cap. Try: check the source artefact", src, maxBytes>>20)
+		return microvm.HintError(fmt.Sprintf("copy %s: size exceeds %d MiB cap", src, maxBytes>>20), "Check the source artefact.")
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
@@ -284,7 +288,7 @@ func copyFileAtomicBounded(src, dst string, mode os.FileMode, maxBytes int64, wa
 	if wantSHA != "" {
 		got := hex.EncodeToString(h.Sum(nil))
 		if !strings.EqualFold(got, wantSHA) {
-			return fmt.Errorf("copy %s SHA-256 is %s, want %s. Try: remove the corrupted runtime file and fetch it again", src, got, wantSHA)
+			return microvm.HintError("copy "+src+" SHA-256 is "+got+", want "+wantSHA, "Remove the corrupted runtime file and fetch it again.")
 		}
 	}
 	if mode&0o222 == 0 {

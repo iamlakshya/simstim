@@ -72,7 +72,7 @@ func buildToolsExt4FromSnapshots(ctx context.Context, helperSnap, vtSnap *toolsI
 		return fmt.Errorf("stream tools tar: %w", tarErr)
 	}
 	if convErr != nil {
-		return microvm.HintWrap("convert tools image to ext4", convErr, fmt.Sprintf("Install erofs-utils or retry %s wall install microvm.", brand.Name))
+		return microvm.HintWrap("convert tools image to ext4", convErr, "Install erofs-utils or retry "+brand.Name+" wall install microvm.")
 	}
 	if tarErr != nil {
 		return fmt.Errorf("stream tools tar: %w", tarErr)
@@ -149,7 +149,7 @@ func buildToolsEROFSFromSnapshots(ctx context.Context, mkfsBin string, helperSna
 	}
 	if runErr != nil {
 		return microvm.HintWrap(
-			fmt.Sprintf("mkfs.erofs failed (%s)", strings.TrimSpace(stderr.String())),
+			"mkfs.erofs failed ("+strings.TrimSpace(stderr.String())+")",
 			runErr,
 			"Ensure erofs-utils 1.8+ is installed.",
 		)
