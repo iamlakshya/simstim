@@ -9,7 +9,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/term"
@@ -51,6 +50,50 @@ type terminalProbeReport struct {
 	caps       []capability
 }
 
+type terminalProbeOps struct {
+	checkStuck func(*os.File) error
+	getState   func(int) (*term.State, error)
+	makeRaw    func(int) (*term.State, error)
+	restore    func(int, *term.State) error
+	openInput  func(io.Reader) (keys.CancelReader, func(), error)
+	readReply  func(context.Context, keys.CancelReader, time.Duration) ([]byte, error)
+}
+
+func defaultTerminalProbeOps() terminalProbeOps {
+	return terminalProbeOps{
+		checkStuck: keyread.CheckStuck,
+		getState:   term.GetState,
+		makeRaw:    term.MakeRaw,
+		restore:    term.Restore,
+		openInput:  inputOf,
+		readReply:  readUntilDA1,
+	}
+}
+
+func probeTerminalError(err error) error {
+	if errors.Is(err, keyread.ErrStuck) {
+		return terminalReadError(err)
+	}
+	return &client.UserError{
+		Msg:  "cannot read the terminal safely: " + err.Error(),
+		Hint: "Open a new terminal and run " + brand.Name + " doctor terminal again.",
+		Code: "terminal_failed",
+	}
+}
+
+func combineProbeRestoreError(primaryErr, restoreErr error) error {
+	if restoreErr == nil {
+		return primaryErr
+	}
+	if primaryErr == nil {
+		return terminalRestoreError(restoreErr)
+	}
+	if errors.Is(primaryErr, context.Canceled) || errors.Is(primaryErr, context.DeadlineExceeded) {
+		return primaryErr
+	}
+	return joinTerminalRestoreError(primaryErr, restoreErr)
+}
+
 // terminalProbe asks the terminal what it supports. A signal ends its wait
 // for the answers.
 func terminalProbe(ctx context.Context) error {
@@ -58,6 +101,10 @@ func terminalProbe(ctx context.Context) error {
 }
 
 func runTerminalProbe(ctx context.Context, ios *IOStreams, asJSON bool) error {
+	return runTerminalProbeWith(ctx, ios, asJSON, defaultTerminalProbeOps())
+}
+
+func runTerminalProbeWith(ctx context.Context, ios *IOStreams, asJSON bool, ops terminalProbeOps) error {
 	ios = ios.normalized()
 	inFile := ios.InFile()
 	if inFile == nil {
@@ -75,41 +122,66 @@ func runTerminalProbe(ctx context.Context, ios *IOStreams, asJSON bool) error {
 		return &client.UserError{Msg: "the terminal check needs a terminal", Hint: "Run it in your terminal.", Code: "no_terminal", Kind: client.KindUsage}
 	}
 	fd := int(inFile.Fd())
-	if err := keyread.CheckStuck(inFile); err != nil {
-		return terminalReadError(err)
+	if err := ops.checkStuck(inFile); err != nil {
+		return probeTerminalError(err)
 	}
-	original, err := term.GetState(fd)
+	original, err := ops.getState(fd)
 	if err != nil {
-		return terminalReadError(err)
+		return probeTerminalError(err)
 	}
-	restore := sync.OnceFunc(func() { _ = term.Restore(fd, original) })
-	defer restore()
-	in, done, err := inputOf(inFile)
+	in, done, err := ops.openInput(inFile)
 	if err != nil {
 		return err
 	}
 	defer done()
-	if _, err := term.MakeRaw(fd); err != nil {
-		return terminalReadError(err)
+
+	rawEntered := false
+	restored := false
+	restoreTerm := func() error {
+		if !rawEntered || restored {
+			return nil
+		}
+		if rerr := ops.restore(fd, original); rerr != nil {
+			return rerr
+		}
+		restored = true
+		return nil
 	}
+	restoreWithRetry := func() error {
+		if rerr := restoreTerm(); rerr != nil {
+			return restoreTerm()
+		}
+		return nil
+	}
+	defer func() { _ = restoreTerm() }()
+
+	if _, err := ops.makeRaw(fd); err != nil {
+		return probeTerminalError(err)
+	}
+	rawEntered = true
 	// Opening a Windows console reader can flush queued replies. Own it
 	// before sending queries, and start reading only after raw mode is set.
 	if _, err := io.WriteString(ctrlW, probeQueries); err != nil {
 		done()
-		restore()
-		return fmt.Errorf("send terminal capability queries: %w", err)
+		return combineProbeRestoreError(fmt.Errorf("send terminal capability queries: %w", err), restoreWithRetry())
 	}
-	reply, rerr := readUntilDA1(ctx, in, 2*time.Second)
+	reply, rerr := ops.readReply(ctx, in, 2*time.Second)
 	done()
-	restore()
+	restoreErr := restoreWithRetry()
 	if ctx.Err() != nil {
-		return fmt.Errorf("check the terminal: %w", ctx.Err())
+		return combineProbeRestoreError(fmt.Errorf("check the terminal: %w", ctx.Err()), restoreErr)
 	}
 	if rerr != nil {
+		var primary error
 		if errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) {
-			return fmt.Errorf("check the terminal: %w", rerr)
+			primary = fmt.Errorf("check the terminal: %w", rerr)
+		} else {
+			primary = probeTerminalError(rerr)
 		}
-		return terminalReadError(rerr)
+		return combineProbeRestoreError(primary, restoreErr)
+	}
+	if restoreErr != nil {
+		return terminalRestoreError(restoreErr)
 	}
 
 	rep := parseTerminalProbeReply(reply)
