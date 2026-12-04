@@ -1,13 +1,19 @@
 package host
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 func TestIdleDecide(t *testing.T) {
@@ -116,5 +122,150 @@ func TestBridgeInputWithoutFlag(t *testing.T) {
 	in := strings.NewReader("x")
 	if BridgeInput(in, nil) != io.Reader(in) || BridgeInput(in, []string{"--idle-exit", "nope"}) != io.Reader(in) {
 		t.Fatal("without a valid --idle-exit the input must be used as it is")
+	}
+}
+
+func TestIdleCheckRefusesPoweroffWhenProcOrManifestUnreadable(t *testing.T) {
+	setupEnv := func(t *testing.T) (poweroffMarker string) {
+		t.Helper()
+		root := t.TempDir()
+		t.Setenv("HOME", root)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+		t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+		if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
+			t.Fatal(err)
+		}
+		oldState, _ := json.Marshal(IdleState{BootID: BootID(), BusyAt: time.Now().UTC().Add(-time.Hour)})
+		if err := os.WriteFile(idleStatePath(), oldState, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		poweroffMarker = filepath.Join(t.TempDir(), "poweroff-called")
+		binDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(binDir, "sudo"), []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", poweroffMarker)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return poweroffMarker
+	}
+
+	t.Run("unreadable_procRoot", func(t *testing.T) {
+		marker := setupEnv(t)
+		oldProc := procRoot
+		procRoot = filepath.Join(t.TempDir(), "missing-proc")
+		t.Cleanup(func() { procRoot = oldProc })
+
+		if _, err := IdleCheck(5*time.Minute, time.Now().UTC()); err == nil {
+			t.Fatal("IdleCheck succeeded when procRoot was unreadable, want error")
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("IdleCheck invoked poweroff despite unreadable procRoot: %v", err)
+		}
+	})
+
+	t.Run("corrupt_session_manifest", func(t *testing.T) {
+		marker := setupEnv(t)
+		fakeProc := t.TempDir()
+		oldProc := procRoot
+		procRoot = fakeProc
+		t.Cleanup(func() { procRoot = oldProc })
+
+		const id = "crpt9999"
+		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.Manifest(id), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := IdleCheck(5*time.Minute, time.Now().UTC()); err == nil {
+			t.Fatal("IdleCheck succeeded with corrupt session manifest, want error")
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("IdleCheck invoked poweroff despite corrupt manifest: %v", err)
+		}
+	})
+}
+
+func TestIdleSetupSerialisesWithIdleLock(t *testing.T) {
+	root := t.TempDir()
+	rtDir := filepath.Join(root, "run")
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	if err := os.MkdirAll(filepath.Join(rtDir, "systemd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rtDir, "systemd", "private"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte("#!/bin/sh\nif [ \"$2\" = \"is-system-running\" ]; then echo running; fi\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "sudo"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
+		t.Fatal(err)
+	}
+	statePath := idleStatePath()
+	if err := os.WriteFile(statePath, []byte(`{"boot_id":"b","busy_at":"2026-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockIdleOp(context.Background())
+	if err != nil {
+		t.Fatalf("lockIdleOp: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, serr := IdleSetup("30m")
+		done <- serr
+	}()
+
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("IdleSetup returned (%v) without waiting for idle.json.lock", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	// While lock is held, IdleSetup must not have deleted idle.json yet.
+	if _, err := os.Stat(statePath); err != nil {
+		unlock()
+		t.Fatalf("IdleSetup deleted idle.json while lock was held: %v", err)
+	}
+	unlock()
+
+	if err := <-done; err != nil {
+		t.Fatalf("IdleSetup after unlock: %v", err)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("expected IdleSetup to reset idle.json after acquiring lock: %v", err)
+	}
+}
+
+func TestRunIdleCheckValidatesFlagsAndRejectsStrayArgs(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+
+	for _, args := range [][]string{
+		{"check", "--bogus"},
+		{"check", "extra"},
+		{"check", "--after=nope"},
+		{"check", "--after", "30m", "extra"},
+		{"status", "extra"},
+	} {
+		if _, err := RunIdle(args); err == nil {
+			t.Errorf("RunIdle(%v) succeeded, want usage/parse error", args)
+		}
+	}
+	if d, err := parseIdleCheckArgs([]string{"--after=30m"}); err != nil || d != 30*time.Minute {
+		t.Fatalf("parseIdleCheckArgs(--after=30m) = (%v, %v), want (30m, nil)", d, err)
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,6 +165,14 @@ WantedBy=timers.target
 	return service, timer
 }
 
+func lockIdleOp(ctx context.Context) (func(), error) {
+	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
+		return nil, err
+	}
+	return acquireFlockWithContext(ctx, idleStatePath()+".lock", true, 5*time.Second,
+		"another idle operation is running on this host")
+}
+
 // IdleSetup turns idle stop on with an idle time such as "30m", or off with
 // "never".
 func IdleSetup(after string) (string, error) {
@@ -174,9 +184,19 @@ func IdleSetup(after string) (string, error) {
 	if err != nil || d < time.Minute {
 		return "", fmt.Errorf("%q is not an idle time: use a duration of a minute or more, such as 30m, or never", after)
 	}
-	if !systemdUserContext(ctx) {
+	hasSystemd, err := userManagerScopeWanted(ctx)
+	if err != nil {
+		return "", fmt.Errorf("check systemd user manager for idle stop: %w", err)
+	}
+	if !hasSystemd {
 		return "", errors.New("idle stop needs a systemd user manager, and this host has none")
 	}
+	unlock, err := lockIdleOp(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	service, timer := IdleUnits(currentHelper(), d)
 	unitDir := userUnitDir()
 	for _, name := range []string{idleUnit("service"), idleUnit("timer")} {
@@ -194,11 +214,13 @@ func IdleSetup(after string) (string, error) {
 	}
 	for name, text := range map[string]string{idleUnit("service"): service, idleUnit("timer"): timer} {
 		//nolint:gosec // G306: systemd warns about a unit file that others cannot read; its text is public through systemd anyway
-		if err := os.WriteFile(filepath.Join(unitDir, name), []byte(text), 0o644); err != nil {
+		if err := writeFileAtomicSynced(filepath.Join(unitDir, name), []byte(text), 0o644); err != nil {
 			return "", fmt.Errorf("write the idle unit %s: %w", name, err)
 		}
 	}
-	_ = os.Remove(idleStatePath()) // start counting now
+	if err := os.Remove(idleStatePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("reset idle state: %w", err)
+	}
 	if out, err := runIdleCmd(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 		return "", fmt.Errorf("systemctl daemon-reload: %w: %s", err, out)
 	}
@@ -212,11 +234,20 @@ func IdleSetup(after string) (string, error) {
 }
 
 func disableIdleStop(ctx context.Context) (string, error) {
+	hasSystemd, err := userManagerScopeWanted(ctx)
+	if err != nil {
+		return "", fmt.Errorf("check systemd user manager to disable idle stop: %w", err)
+	}
+	unlock, err := lockIdleOp(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
 	unitDir := userUnitDir()
 	timerPath := filepath.Join(unitDir, idleUnit("timer"))
 	servicePath := filepath.Join(unitDir, idleUnit("service"))
 	timerPresent := exists(timerPath)
-	hasSystemd := systemdUserContext(ctx)
 	if hasSystemd {
 		if out, err := runIdleCmd(ctx, "systemctl", "--user", "disable", "--now", idleUnit("timer")); err != nil {
 			if timerPresent || !isSystemdUnitAbsent(out) {
@@ -228,6 +259,9 @@ func disableIdleStop(ctx context.Context) (string, error) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("remove idle unit %s: %w", filepath.Base(p), err)
 		}
+	}
+	if err := os.Remove(idleStatePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("remove idle state: %w", err)
 	}
 	if hasSystemd {
 		if out, err := runIdleCmd(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
@@ -272,15 +306,11 @@ func IdleDoctor() []Check {
 
 // IdleCheck runs the check once, at now.
 func IdleCheck(after time.Duration, now time.Time) (string, error) {
-	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
-		return "", err
-	}
-	statePath := idleStatePath()
-	unlock, err := acquireFlockWithContext(context.Background(), statePath+".lock", true, 5*time.Second,
-		"another idle check is running on this host")
+	unlock, err := lockIdleOp(context.Background())
 	if err != nil {
 		return "", err
 	}
+	statePath := idleStatePath()
 	var st IdleState
 	b, err := os.ReadFile(statePath)
 	if err != nil {
@@ -294,8 +324,12 @@ func IdleCheck(after time.Duration, now time.Time) (string, error) {
 			return "", fmt.Errorf("parse idle state %s: %w", statePath, err)
 		}
 	}
-	clients := clientsConnected()
-	working := anySessionWorking()
+	clients, cerr := clientsConnected()
+	working, werr := anySessionWorking()
+	if cerr != nil || werr != nil {
+		unlock()
+		return "", fmt.Errorf("cannot verify host activity; refusing idle poweroff: %w", errors.Join(cerr, werr))
+	}
 	next, off := IdleDecide(now, st, BootID(), clients > 0 || working, after)
 	encoded, err := json.Marshal(next)
 	if err != nil {
@@ -318,26 +352,42 @@ func IdleCheck(after time.Duration, now time.Time) (string, error) {
 }
 
 // anySessionWorking reports whether a live session is starting or working.
-// When the sessions cannot be read, it says yes, to be safe.
-func anySessionWorking() bool {
-	list, err := List()
+// It scans SessionsDir directly and returns an error if the directory or any
+// existing session manifest cannot be read so IdleCheck never mistakes an
+// inspection failure for an idle host.
+func anySessionWorking() (bool, error) {
+	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return true
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read sessions directory: %w", err)
 	}
-	for _, s := range list {
-		if s.Alive && (s.State == api.StateWorking || s.State == api.StateStarting) {
-			return true
+	for _, e := range entries {
+		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		m, lerr := LoadManifest(e.Name())
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			return false, fmt.Errorf("read session %s manifest: %w", e.Name(), lerr)
+		}
+		info := infoFrom(m, alive(e.Name()))
+		if info.Alive && (info.State == api.StateWorking || info.State == api.StateStarting) {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // clientsConnected counts this user's running bridges and raw attaches:
-// each is one connected client.
-func clientsConnected() int {
+// each is one connected client. Returns an error when procRoot cannot be read.
+func clientsConnected() (int, error) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("read %s: %w", procRoot, err)
 	}
 	wantUID := os.Getuid()
 	n := 0
@@ -357,7 +407,7 @@ func clientsConnected() int {
 			n++
 		}
 	}
-	return n
+	return n, nil
 }
 
 func procDirOwnedByUID(pdir string, uid int) bool {
@@ -386,14 +436,9 @@ func RunIdle(args []string) (string, error) {
 	}
 	switch args[0] {
 	case "check":
-		after := idleAfter()
-		//nolint:gosec // G602: len(args) == 3 is checked first, which gosec does not follow
-		if len(args) == 3 && args[1] == "--after" {
-			d, err := time.ParseDuration(args[2])
-			if err != nil {
-				return "", fmt.Errorf("read the idle time: %w", err)
-			}
-			after = d
+		after, err := parseIdleCheckArgs(args[1:])
+		if err != nil {
+			return "", err
 		}
 		if after <= 0 {
 			return "idle stop is off", nil
@@ -405,10 +450,41 @@ func RunIdle(args []string) (string, error) {
 		}
 		return IdleSetup(args[1])
 	case "status":
+		if len(args) != 1 {
+			return "", errors.New("usage: idle status")
+		}
 		if d := idleAfter(); d > 0 {
 			return fmt.Sprintf("idle stop after %s; passwordless sudo: %v", d, canPowerOff()), nil
 		}
 		return "idle stop is off", nil
 	}
 	return "", fmt.Errorf("unknown idle command %q", args[0])
+}
+
+func parseIdleCheckArgs(args []string) (time.Duration, error) {
+	fs := flag.NewFlagSet("idle check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		afterRaw string
+		afterSet bool
+	)
+	fs.Func("after", "", func(v string) error {
+		afterRaw = v
+		afterSet = true
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return 0, fmt.Errorf("usage: idle check [--after <duration>]: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return 0, fmt.Errorf("usage: idle check [--after <duration>]: unexpected argument %q", fs.Arg(0))
+	}
+	if !afterSet {
+		return idleAfter(), nil
+	}
+	d, err := time.ParseDuration(afterRaw)
+	if err != nil {
+		return 0, fmt.Errorf("read the idle time: %w", err)
+	}
+	return d, nil
 }
