@@ -399,7 +399,7 @@ func (b *SessionSSHBackend) StartExec(ctx context.Context, args api.SSHExecArgs)
 		}
 		return nil, err
 	}
-	if err := readExecStartResponse(ctx, r, killProc, "ssh-exec"); err != nil {
+	if err := readExecStartResponse(ctx, r, killProc, "ssh-exec", b.Host.Name); err != nil {
 		abort()
 		return nil, err
 	}

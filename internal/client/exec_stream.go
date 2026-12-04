@@ -16,7 +16,7 @@ import (
 
 // readExecStartResponse reads and validates the initial TResponse frame from
 // ssh-exec or sandbox exec while respecting ctx cancellation.
-func readExecStartResponse(ctx context.Context, r *bufio.Reader, onCancel func(), label string) error {
+func readExecStartResponse(ctx context.Context, r *bufio.Reader, onCancel func(), label, hostName string) error {
 	f, err := readFrameCtx(ctx, r, onCancel)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -33,7 +33,10 @@ func readExecStartResponse(ctx context.Context, r *bufio.Reader, onCancel func()
 	}
 	if !resp.OK {
 		if resp.Error != nil {
-			return errors.New(CleanLine(resp.Error.Message))
+			if hostName != "" {
+				return hostErrorOn(hostName, resp.Error)
+			}
+			return hostError(resp.Error)
 		}
 		return fmt.Errorf("%s refused to start", label)
 	}
@@ -133,10 +136,23 @@ func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) 
 					return
 				}
 			}
+		case proto.TError:
+			var pe proto.Error
+			if err := json.Unmarshal(f.Payload, &pe); err != nil {
+				if e.readErr == nil {
+					e.readErr = fmt.Errorf("decode exec error frame: %w", err)
+				}
+				continue
+			}
+			if e.readErr == nil {
+				e.readErr = hostError(&pe)
+			}
 		case proto.TEnded:
 			var ended proto.Ended
 			if err := json.Unmarshal(f.Payload, &ended); err != nil {
-				e.readErr = fmt.Errorf("decode exec exit status: %w", err)
+				if e.readErr == nil {
+					e.readErr = fmt.Errorf("decode exec exit status: %w", err)
+				}
 				return
 			}
 			e.exitCode = ended.ExitCode

@@ -209,6 +209,61 @@ func TestSessionSSHBackendStartExecCancelsAndUnexpectedFrame(t *testing.T) {
 			t.Fatalf("proc not terminated and joined: killed=%v waited=%v", proc.killed.Load(), proc.waited.Load())
 		}
 	})
+
+	t.Run("structured_host_error_preserved", func(t *testing.T) {
+		t.Parallel()
+		proc := newBlockingStageProc()
+		go func() {
+			r := bufio.NewReader(proc.stdinR)
+			_, _ = proto.Read(r)
+			w := proto.NewWriter(proc.stdoutW)
+			_ = w.WriteJSON(proto.TResponse, proto.Response{
+				ID: 1,
+				OK: false,
+				Error: &proto.Error{
+					Code:    "not_found",
+					Message: "no session abcd2345",
+					Hint:    "Check the session ID with ls and try again.",
+					Data:    json.RawMessage(`{"id":"abcd2345"}`),
+				},
+			})
+		}()
+		b := &SessionSSHBackend{
+			Host:      Host{Name: "box"},
+			SessionID: "abcd2345",
+			Transport: &blockingStageTransport{proc: proc},
+		}
+		_, err := b.StartExec(context.Background(), api.SSHExecArgs{Command: "echo hi"})
+		var ue *UserError
+		if !errors.As(err, &ue) {
+			t.Fatalf("StartExec err = %T (%v), want *UserError", err, err)
+		}
+		if ue.Code != "not_found" || ue.Kind != KindNotFound || ue.Hint != "Check the session ID with ls and try again." || string(ue.Data) != `{"id":"abcd2345"}` {
+			t.Fatalf("StartExec UserError = %+v, want preserved not_found/KindNotFound/hint/data", ue)
+		}
+	})
+
+	t.Run("terror_frame_surfaces_even_before_zero_ended", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		w := proto.NewWriter(&buf)
+		if err := w.WriteJSON(proto.TError, proto.Error{
+			Code:    "input_overflow",
+			Message: "stdin exceeded limit",
+			Hint:    "Send smaller input.",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteJSON(proto.TEnded, proto.Ended{ExitCode: 0}); err != nil {
+			t.Fatal(err)
+		}
+		es := newRemoteExecStream(bufio.NewReader(&buf), proto.NewWriter(io.Discard), nil, nil)
+		code, err := es.Wait()
+		var ue *UserError
+		if code == 0 || !errors.As(err, &ue) || ue.Code != "input_overflow" || ue.Hint != "Send smaller input." {
+			t.Fatalf("Wait() = (%d, %v), want non-zero exit and UserError input_overflow", code, err)
+		}
+	})
 }
 
 func TestOpenSessionSFTPOnOptsCancelsHandshake(t *testing.T) {

@@ -195,7 +195,7 @@ func startWalledExec(ctx context.Context, t Transport, h Host, sessionID string,
 	r := bufio.NewReaderSize(st, 64<<10)
 	w := proto.NewWriter(st)
 	stopFn := func() { _ = closer.Close() }
-	if err := readExecStartResponse(ctx, r, stopFn, "sandbox exec"); err != nil {
+	if err := readExecStartResponse(ctx, r, stopFn, "sandbox exec", h.Name); err != nil {
 		_ = closer.Close()
 		return nil, err
 	}
