@@ -209,6 +209,80 @@ func TestCheckCompatibilityRefsAndCombinators(t *testing.T) {
 			wantRule: "property_required_added",
 			wantPath: "demo.meta.team",
 		},
+		{
+			name: "ref_sibling_disjoint_type_becomes_unsatisfiable",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				oldS.Defs["Str"] = &jsonschema.Schema{Type: "string"}
+				oldS.Properties["any_field"] = &jsonschema.Schema{}
+				curS := baseObj()
+				curS.Defs["Str"] = &jsonschema.Schema{Type: "string"}
+				curS.Properties["any_field"] = &jsonschema.Schema{Ref: "#/$defs/Str", Type: "integer"}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "combinator_changed",
+			wantPath: "demo.any_field",
+		},
+		{
+			name: "ref_sibling_disjoint_enum_becomes_unsatisfiable",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				oldS.Defs["Tag"] = &jsonschema.Schema{Enum: []any{"a", "b"}}
+				oldS.Properties["tag"] = &jsonschema.Schema{Ref: "#/$defs/Tag", Enum: []any{"a", "c"}}
+				curS := baseObj()
+				curS.Defs["Tag"] = &jsonschema.Schema{Enum: []any{"b"}}
+				curS.Properties["tag"] = &jsonschema.Schema{Ref: "#/$defs/Tag", Enum: []any{"a", "c"}}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "combinator_changed",
+			wantPath: "demo.tag",
+		},
+		{
+			name: "ref_sibling_conflicting_const_becomes_unsatisfiable",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				constA := any("a")
+				constB := any("b")
+				oldS := baseObj()
+				oldS.Defs["Tag"] = &jsonschema.Schema{Const: &constA}
+				oldS.Properties["tag"] = &jsonschema.Schema{Ref: "#/$defs/Tag", Const: &constA}
+				curS := baseObj()
+				curS.Defs["Tag"] = &jsonschema.Schema{Const: &constB}
+				curS.Properties["tag"] = &jsonschema.Schema{Ref: "#/$defs/Tag", Const: &constA}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "combinator_changed",
+			wantPath: "demo.tag",
+		},
+		{
+			name: "ref_sibling_conflicting_format_preserved",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				oldS.Defs["Stamp"] = &jsonschema.Schema{Type: "string", Format: "date-time"}
+				oldS.Properties["stamp"] = &jsonschema.Schema{Ref: "#/$defs/Stamp"}
+				curS := baseObj()
+				curS.Defs["Stamp"] = &jsonschema.Schema{Type: "string", Format: "date-time"}
+				curS.Properties["stamp"] = &jsonschema.Schema{Ref: "#/$defs/Stamp", Format: "uuid"}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "combinator_changed",
+			wantPath: "demo.stamp",
+		},
+		{
+			name: "empty_enum_introduced_is_breaking",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				oldS := baseObj()
+				curS := baseObj()
+				curS.Properties["note"] = &jsonschema.Schema{Type: "string", Enum: []any{}}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "enum_narrowed",
+			wantPath: "demo.note",
+		},
 	}
 	runCompatBreakingCases(t, cases)
 }
@@ -238,5 +312,17 @@ func TestCheckCompatibilityHandlesCyclicRefs(t *testing.T) {
 	newB := makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: cyc()})
 	if got := schema.CheckCompatibility(oldB, newB); len(got) != 0 {
 		t.Fatalf("cyclic schema produced unexpected findings: %+v", got)
+	}
+
+	// Adding a breaking sibling constraint on the recursive $ref must still be caught.
+	tight := cyc()
+	tight.Defs["Node"].Properties["next"] = &jsonschema.Schema{
+		Ref:      "#/$defs/Node",
+		Required: []string{"name"},
+	}
+	tightB := makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: tight})
+	got := schema.CheckCompatibility(oldB, tightB)
+	if len(got) == 0 || got[0].Rule != "property_required_added" || got[0].Path != "node.next.next.name" {
+		t.Fatalf("recursive $ref sibling constraint findings = %+v, want property_required_added at node.next.next.name", got)
 	}
 }

@@ -66,7 +66,7 @@ func hasSiblingConstraints(s *jsonschema.Schema) bool {
 
 func hasScalarOrBoundSiblings(s *jsonschema.Schema) bool {
 	return s.Type != "" || len(s.Types) > 0 || s.Const != nil || s.Format != "" ||
-		len(s.Enum) > 0 || s.Minimum != nil || s.ExclusiveMinimum != nil ||
+		s.Enum != nil || s.Minimum != nil || s.ExclusiveMinimum != nil ||
 		s.Maximum != nil || s.ExclusiveMaximum != nil || s.MinLength != nil ||
 		s.MaxLength != nil || s.MinItems != nil || s.MaxItems != nil ||
 		s.MinProperties != nil || s.MaxProperties != nil || s.UniqueItems ||
@@ -81,12 +81,22 @@ func hasStructuralSiblings(s *jsonschema.Schema) bool {
 }
 
 func mergeSchemaSibling(dst, sib *jsonschema.Schema) {
-	mergeScalarSiblings(dst, sib)
+	if pub.IsFalseSchema(dst) || pub.IsFalseSchema(sib) {
+		*dst = jsonschema.Schema{Not: &jsonschema.Schema{}}
+		return
+	}
+	if mergeScalarSiblings(dst, sib) {
+		*dst = jsonschema.Schema{Not: &jsonschema.Schema{}}
+		return
+	}
 	mergeBoundSiblings(dst, sib)
 	mergeStructuralSiblings(dst, sib)
 }
 
-func mergeScalarSiblings(dst, sib *jsonschema.Schema) {
+// mergeScalarSiblings folds scalar sibling constraints onto dst and returns
+// true when the conjunction is unsatisfiable (empty type/enum intersection or
+// conflicting const values).
+func mergeScalarSiblings(dst, sib *jsonschema.Schema) bool {
 	sibTypes := effectiveTypes(sib)
 	if len(sibTypes) > 0 {
 		dstTypes := effectiveTypes(dst)
@@ -95,24 +105,40 @@ func mergeScalarSiblings(dst, sib *jsonschema.Schema) {
 			dst.Types = slices.Clone(sib.Types)
 		} else {
 			inter := intersectStrings(dstTypes, sibTypes)
+			if len(inter) == 0 {
+				return true
+			}
 			dst.Type = ""
 			dst.Types = nil
 			if len(inter) == 1 {
 				dst.Type = inter[0]
-			} else if len(inter) > 1 {
+			} else {
 				dst.Types = inter
 			}
 		}
 	}
 	if sib.Const != nil {
-		dst.Const = sib.Const
+		if dst.Const == nil {
+			dst.Const = sib.Const
+		} else if !equalConst(dst.Const, sib.Const) {
+			return true
+		}
 	}
 	if sib.Format != "" {
-		dst.Format = sib.Format
+		if dst.Format == "" {
+			dst.Format = sib.Format
+		} else if dst.Format != sib.Format {
+			dst.AllOf = append(slices.Clone(dst.AllOf), &jsonschema.Schema{Format: sib.Format})
+		}
 	}
-	if len(sib.Enum) > 0 {
-		dst.Enum = mergeEnum(dst.Enum, sib.Enum)
+	if sib.Enum != nil {
+		merged, ok := mergeEnum(dst.Enum, sib.Enum)
+		if !ok {
+			return true
+		}
+		dst.Enum = merged
 	}
+	return false
 }
 
 func mergeBoundSiblings(dst, sib *jsonschema.Schema) {
@@ -235,9 +261,18 @@ func mergeCombinatorSiblings(dst, sib *jsonschema.Schema) {
 	}
 }
 
-func mergeEnum(dst, sib []any) []any {
+func mergeEnum(dst, sib []any) ([]any, bool) {
+	if sib == nil {
+		return dst, true
+	}
+	if len(sib) == 0 {
+		return nil, false
+	}
+	if dst == nil {
+		return slices.Clone(sib), true
+	}
 	if len(dst) == 0 {
-		return slices.Clone(sib)
+		return nil, false
 	}
 	allowed := make(map[string]bool, len(sib))
 	for _, v := range sib {
@@ -249,7 +284,10 @@ func mergeEnum(dst, sib []any) []any {
 			out = append(out, v)
 		}
 	}
-	return out
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 func intersectStrings(a, b []string) []string {

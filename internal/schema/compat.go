@@ -80,8 +80,10 @@ func CheckCompatibility(baseline, current *Baseline) []BreakingChange {
 }
 
 type refPair struct {
-	oldRef string
-	newRef string
+	oldRef  string
+	newRef  string
+	oldNode *jsonschema.Schema
+	newNode *jsonschema.Schema
 }
 
 type schemaComparator struct {
@@ -113,6 +115,10 @@ func (c *schemaComparator) compare(path string, oldNode, newNode *jsonschema.Sch
 	}
 	if oldRef != "" || newRef != "" {
 		pair := refPair{oldRef: oldRef, newRef: newRef}
+		if hasSiblingConstraints(oldNode) || hasSiblingConstraints(newNode) {
+			pair.oldNode = oldNode
+			pair.newNode = newNode
+		}
 		if c.visited[pair] {
 			return
 		}
@@ -151,11 +157,11 @@ func (c *schemaComparator) compareScalarRules(path string, oldNode, newNode *jso
 }
 
 func (c *schemaComparator) compareEnum(path string, oldEnum, newEnum []any) {
-	if len(oldEnum) == 0 && len(newEnum) > 0 {
+	if oldEnum == nil && newEnum != nil {
 		c.add(path, "enum_narrowed", "enum constraint was introduced where any value was previously allowed")
 		return
 	}
-	if len(oldEnum) == 0 || len(newEnum) == 0 {
+	if oldEnum == nil || newEnum == nil {
 		return
 	}
 	newSet := make(map[string]bool, len(newEnum))
