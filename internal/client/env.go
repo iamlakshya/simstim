@@ -2,6 +2,7 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -82,7 +83,7 @@ func ParseEnvSpec(spec string, lookup func(string) (string, bool)) (string, stri
 // stripping no quotes and expanding nothing. A `K` missing from the laptop's
 // environment fails with exit code 2.
 func ReadEnvFile(path string, lookup func(string) (string, bool)) (map[string]string, error) {
-	f, err := os.Open(path)
+	b, err := readBoundedRegularFile(path, MaxConfigBytes)
 	if err != nil {
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("cannot read env file %s: %v", CleanPath(path), err),
@@ -91,11 +92,10 @@ func ReadEnvFile(path string, lookup func(string) (string, bool)) (map[string]st
 			Kind: KindUsage,
 		}
 	}
-	defer f.Close()
 
 	out := map[string]string{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	sc.Buffer(make([]byte, 64<<10), MaxConfigBytes)
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
