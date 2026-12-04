@@ -50,7 +50,9 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 		}
 		note(cmd, "flags_unused", fmt.Sprintf("Re-attaching to %s on %s; %s applies only with --new.", shownShort(nameOf(*s)), shownShort(h.Name), flagName))
 	}
-	drainPendingPolicyForAttach(ctx, h, conn)
+	if err := drainPendingPolicyForAttach(ctx, h, conn); err != nil {
+		return nil, err
+	}
 	if !client.Ended(*s) {
 		if s.CopiesPending {
 			if err := resendPendingCopies(ctx, conn, h, s); err != nil {

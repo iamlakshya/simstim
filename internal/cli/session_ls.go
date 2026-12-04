@@ -99,6 +99,18 @@ func printSessions(all []hostSessions) {
 	_ = printSessionsWithDrift(ios.Out, ios.ColorOutEnabled(), all, nil, nil)
 }
 
+func sessionDriftedForDisplay(settings *client.Settings, hostMap map[string]client.Host, hostName string, s client.Session) bool {
+	if settings == nil {
+		return false
+	}
+	var hp *client.Host
+	if h, ok := hostMap[hostName]; ok {
+		hp = &h
+	}
+	drifted, err := client.SessionPolicyDrifted(*settings, hp, s)
+	return err != nil || drifted
+}
+
 func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) error {
 	ew := &errWriter{w: out}
 	results := make([]hostSessions, len(all))
@@ -106,23 +118,12 @@ func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, sett
 		results[i] = hostSessions{Host: r.Host, Sessions: client.CleanSessions(r.Sessions), Error: client.CleanLine(r.Error)}
 	}
 	sort.Slice(results, func(i, j int) bool { return results[i].Host < results[j].Host })
-	isDrifted := func(hostName string, s client.Session) bool {
-		if settings == nil {
-			return false
-		}
-		var hp *client.Host
-		if h, ok := hostMap[hostName]; ok {
-			hp = &h
-		}
-		drifted, err := client.SessionPolicyDrifted(*settings, hp, s)
-		return err != nil || drifted
-	}
 	stateW := 12
 	wallW := 0
 	for _, r := range results {
 		for _, s := range r.Sessions {
 			stateW = max(stateW, len([]rune(stateLabel(s))))
-			if wl := lsWallLabel(s.Wall, isDrifted(r.Host, s)); wl != "" {
+			if wl := lsWallLabel(s.Wall, sessionDriftedForDisplay(settings, hostMap, r.Host, s)); wl != "" {
 				wallW = max(wallW, len([]rune(wl)))
 			}
 		}
@@ -145,7 +146,7 @@ func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, sett
 			}
 			extra := lsSessionExtraColored(s, colour)
 			if wallW > 0 {
-				wl := lsWallLabel(s.Wall, isDrifted(r.Host, s))
+				wl := lsWallLabel(s.Wall, sessionDriftedForDisplay(settings, hostMap, r.Host, s))
 				if wl == "" {
 					wl = "-"
 				}

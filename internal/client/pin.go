@@ -366,7 +366,7 @@ func pinFromOpenSSH(ctx context.Context, h Host, opts PinOptions) (PinResult, er
 		if len(keys) == 0 {
 			if verifiedFP == "" {
 				return PinResult{}, &UserError{
-					Msg:  fmt.Sprintf("could not verify which host key OpenSSH trusted for %s", h.Name),
+					Msg:  "could not verify which host key OpenSSH trusted for " + h.Name,
 					Hint: fmt.Sprintf("Check the key on %s (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then pass --host-key SHA256:… to pin it.", h.Name),
 					Code: "host_key_mismatch",
 					Kind: KindRefused,
@@ -446,10 +446,6 @@ func (s *Store) hostKeyChangedError(h Host, stderr string) *UserError {
 		Code: "host_key_changed",
 		Kind: KindRefused,
 	}
-}
-
-func hostKeyChangedError(h Host, stderr string) *UserError {
-	return DefaultStore().hostKeyChangedError(h, stderr)
 }
 
 // ForwardError turns a failed forward ssh command into a user error under s,

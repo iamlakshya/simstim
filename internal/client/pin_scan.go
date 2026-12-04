@@ -334,14 +334,15 @@ func fetchHostKeys(ctx context.Context, h Host, wantFP string) ([]ssh.PublicKey,
 			return nil, err
 		}
 		more, err := scanHostKeyViaSSH(ctx, h, alg)
-		if err == nil {
+		switch {
+		case err == nil:
 			all = sortKeys(append(all, more...))
 			if hasFingerprint(all, wantFP) {
 				return all, nil
 			}
-		} else if ctx.Err() != nil {
+		case ctx.Err() != nil:
 			return nil, ctx.Err()
-		} else if lastErr == nil {
+		case lastErr == nil:
 			lastErr = err
 		}
 	}

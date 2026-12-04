@@ -87,9 +87,8 @@ type HostSandbox struct {
 	Host any `toml:"host,omitempty"`
 }
 
-func boolPtr(v bool) *bool    { return &v }
-func intPtr(v int) *int       { return &v }
-func int64Ptr(v int64) *int64 { return &v }
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
 
 // PolicyLayer holds per-profile or per-repository sandbox, network and
 // classifier overrides in config.toml ([profiles.<name>] and [repos."<name>"]).

@@ -169,8 +169,6 @@ func (st *Store) expand(p string) string {
 	return p
 }
 
-func expand(p string) string { return DefaultStore().expand(p) }
-
 // maxSocketPath is the longest socket path that works everywhere: macOS
 // allows 104 bytes with the closing NUL, Linux 108.
 const maxSocketPath = 103

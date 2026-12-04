@@ -436,38 +436,47 @@ func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions
 
 	// 2. Pending config layers require a valid config.toml (spec 8.2 rule 4).
 	if entry.Layers {
-		s, serr := st.LoadSettingsRawStrict()
-		if serr != nil {
-			return 0, lockdownApplied, errors.Join(persistErrs...)
-		}
-		fh, ferr := st.FindHost(h.Name)
-		if ferr != nil {
-			var un *UnknownNameError
-			if !errors.As(ferr, &un) {
-				DebugLog().Warn("reload host for pending policy drain failed", "host", h.Name, "err", ferr)
-				return 0, lockdownApplied, errors.Join(persistErrs...)
-			}
-		} else {
-			h = fh
-		}
-		if sessions == nil {
-			sessions, serr = conn.Sessions(pctx)
-			if serr != nil {
-				return 0, lockdownApplied, errors.Join(persistErrs...)
-			}
-		}
-		updated, failed, allOK := pushPolicyOnConn(pctx, conn, h, s, sessions, PolicyScope{Kind: "all"}, false)
-		updatedCount = len(updated)
-		if allOK || !hasRetryablePolicyFailure(failed) {
-			if cerr := st.ClearPolicyPendingIfGen(pctx, h.Name, true, entry.LayersGen, false, 0); cerr != nil {
-				persistErrs = append(persistErrs, cerr)
-			}
+		var clearErr error
+		updatedCount, clearErr = drainPendingLayersForHost(pctx, st, h, conn, sessions, entry.LayersGen)
+		if clearErr != nil {
+			persistErrs = append(persistErrs, clearErr)
 		}
 	}
 	if len(persistErrs) > 0 {
 		return updatedCount, lockdownApplied, fmt.Errorf("clear pending policy state: %w", errors.Join(persistErrs...))
 	}
 	return updatedCount, lockdownApplied, nil
+}
+
+func drainPendingLayersForHost(ctx context.Context, st *Store, h Host, conn *Conn, sessions []Session, layersGen uint64) (int, error) {
+	s, serr := st.LoadSettingsRawStrict()
+	if serr != nil {
+		return 0, nil //nolint:nilerr // spec 8.2 rule 4: broken config.toml sends no layers
+	}
+	fh, ferr := st.FindHost(h.Name)
+	if ferr != nil {
+		var un *UnknownNameError
+		if !errors.As(ferr, &un) {
+			DebugLog().Warn("reload host for pending policy drain failed", "host", h.Name, "err", ferr)
+			return 0, nil
+		}
+	} else {
+		h = fh
+	}
+	if sessions == nil {
+		var lerr error
+		sessions, lerr = conn.Sessions(ctx)
+		if lerr != nil {
+			return 0, nil //nolint:nilerr // transient list error keeps layers pending for next contact
+		}
+	}
+	updated, failed, allOK := pushPolicyOnConn(ctx, conn, h, s, sessions, PolicyScope{Kind: "all"}, false)
+	if allOK || !hasRetryablePolicyFailure(failed) {
+		if cerr := st.ClearPolicyPendingIfGen(ctx, h.Name, true, layersGen, false, 0); cerr != nil {
+			return len(updated), cerr
+		}
+	}
+	return len(updated), nil
 }
 
 // LockdownHostResult summarizes applying lockdown on one host.
