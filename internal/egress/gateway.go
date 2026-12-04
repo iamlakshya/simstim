@@ -52,8 +52,10 @@ type Gateway struct {
 	routes      map[string]*gatewayRoute
 	tr          *http.Transport
 	oauthClient *http.Client
-	proxy       *httputil.ReverseProxy
-	flows       *flowTracker
+	proxy            *httputil.ReverseProxy
+	flows            *flowTracker
+	bodyReadTimeout  time.Duration
+	drainBodyTimeout time.Duration
 }
 
 type gatewayStateKey struct{}
@@ -174,6 +176,11 @@ func NewGateway(opts GatewayOptions) (*Gateway, error) {
 // under /gw/<route>/... are checked, armed with the host's real secret and
 // proxied over verified TLS; any other relative request is refused.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Value(interceptBodyControlKey{}) == nil {
+		var finishBody func()
+		r, finishBody = attachBodyControl(w, r, g.bodyReadTimeout, g.drainBodyTimeout, nil)
+		defer finishBody()
+	}
 	if !strings.HasPrefix(r.URL.Path, GatewayPathPrefix) {
 		http.Error(w, "egress proxy: direct non-proxy requests are not allowed. Try: send requests through the HTTP proxy or under "+GatewayPathPrefix+"<route>/", http.StatusForbidden)
 		return
@@ -293,13 +300,22 @@ func (g *Gateway) prepareRequest(
 			}
 		}
 	}
-	bodyBytes, err := decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+	var bodyBytes []byte
+	withBodyReadDeadline(r, false, func() {
+		bodyBytes, err = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+	})
 	if r.Body != nil {
 		_ = r.Body.Close()
 	}
 	if err != nil {
-		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s", brand.Name, route.upstreamHost, err.Error())
-		g.rejectRequest(w, r, route, redactedPath, http.StatusBadRequest, "model_guard", err.Error(), "invalid_request_error", msg)
+		status := http.StatusBadRequest
+		if isTimeoutErr(err) {
+			status = http.StatusRequestTimeout
+		} else if errors.Is(err, ErrBodyTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s. Try: send a complete request body within the size and time limits", brand.Name, route.upstreamHost, err.Error())
+		g.rejectRequest(w, r, route, redactedPath, status, "model_guard", err.Error(), "invalid_request_error", msg)
 		return nil, nil, false
 	}
 	if g.checkGatewayDecoy(w, r, route, redactedPath, bodyBytes) {

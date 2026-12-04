@@ -33,15 +33,20 @@ type interceptBodyControl struct {
 }
 
 func (s *Server) attachInterceptBodyControl(w http.ResponseWriter, r *http.Request, onTimeout func()) (*http.Request, func()) {
-	inspectTimeout := defaultInterceptBodyReadTimeout
-	drainTimeout := defaultDrainBodyTimeout
+	var inspectTimeout, drainTimeout time.Duration
 	if s != nil {
-		if s.bodyReadTimeout > 0 {
-			inspectTimeout = s.bodyReadTimeout
-		}
-		if s.drainBodyTimeout > 0 {
-			drainTimeout = s.drainBodyTimeout
-		}
+		inspectTimeout = s.bodyReadTimeout
+		drainTimeout = s.drainBodyTimeout
+	}
+	return attachBodyControl(w, r, inspectTimeout, drainTimeout, onTimeout)
+}
+
+func attachBodyControl(w http.ResponseWriter, r *http.Request, inspectTimeout, drainTimeout time.Duration, onTimeout func()) (*http.Request, func()) {
+	if inspectTimeout <= 0 {
+		inspectTimeout = defaultInterceptBodyReadTimeout
+	}
+	if drainTimeout <= 0 {
+		drainTimeout = defaultDrainBodyTimeout
 	}
 	var bodyCloser io.Closer
 	if r.Body != nil && r.Body != http.NoBody {

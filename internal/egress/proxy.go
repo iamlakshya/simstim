@@ -333,11 +333,16 @@ func (t *httpUpgradeTracker) cleanup() {
 
 // ServeHTTP delegates explicit HTTP proxy and CONNECT requests to goproxy.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r != nil && r.Method != http.MethodConnect && r.URL != nil && r.URL.IsAbs() {
-		trk := &httpUpgradeTracker{ResponseWriter: w}
-		defer trk.cleanup()
-		s.proxy.ServeHTTP(trk, r.WithContext(context.WithValue(r.Context(), httpUpgradeTrackerKey{}, trk)))
-		return
+	if r != nil && r.Method != http.MethodConnect && r.URL != nil {
+		if r.URL.IsAbs() {
+			trk := &httpUpgradeTracker{ResponseWriter: w}
+			defer trk.cleanup()
+			s.proxy.ServeHTTP(trk, r.WithContext(context.WithValue(r.Context(), httpUpgradeTrackerKey{}, trk)))
+			return
+		}
+		var finishBody func()
+		r, finishBody = s.attachInterceptBodyControl(w, r, nil)
+		defer finishBody()
 	}
 	s.proxy.ServeHTTP(w, r)
 }

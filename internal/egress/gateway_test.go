@@ -716,6 +716,133 @@ func TestGatewayRejectionResponsesIncludeTryHints(t *testing.T) {
 	}
 }
 
+func TestGatewayPrepareRequestEnforcesBodyReadDeadline(t *testing.T) {
+	upCA, err := NewSessionCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(upCA.Close)
+	upSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"msg_1","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	upSrv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return upCA.LeafForHost(chi.ServerName)
+		},
+	}
+	upSrv.StartTLS()
+	defer upSrv.Close()
+	pool := upCA.CertPool()
+
+	eng, err := NewEngine(Config{
+		Session: "s/gw-body-deadline",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := &SafeDialer{
+		Addrs:    ap,
+		Resolver: &countingResolver{ips: map[string][]netip.Addr{"api.anthropic.com": {ip4(93, 184, 216, 34)}}},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upSrv.Listener.Addr().String())
+		},
+	}
+	secrets := NewSecretStore()
+	defer secrets.Close()
+	if err := secrets.Arm([]BoundCredential{{
+		Route: "anthropic", Name: "ANTHROPIC_API_KEY", Header: "x-api-key", Value: "k1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine:     eng,
+		Addrs:      ap,
+		Dialer:     sd,
+		Secrets:    secrets,
+		GatewayTLS: &tls.Config{RootCAs: pool},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.bodyReadTimeout = 120 * time.Millisecond
+
+	ps := httptest.NewUnstartedServer(srv)
+	ps.Config.ReadHeaderTimeout = 120 * time.Millisecond
+	ps.Start()
+	defer ps.Close()
+
+	// 1. Stalled request body must fail promptly instead of blocking indefinitely.
+	conn, err := net.DialTimeout("tcp", ps.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+
+	start := time.Now()
+	if _, err := io.WriteString(conn, "POST /gw/anthropic/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"partial\":"); err != nil {
+		t.Fatalf("write stalled request: %v", err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("expected timely error response on stalled gateway body, got err=%v after %v", err, time.Since(start))
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("stalled body status = %d, want 408", resp.StatusCode)
+	}
+	if !resp.Close {
+		t.Fatalf("stalled body response did not set Connection: close (resp.Close=%v, header=%v)", resp.Close, resp.Header)
+	}
+
+	// 2. Completed request clears read deadline so keep-alive survives idle > bodyReadTimeout.
+	kaConn, err := net.DialTimeout("tcp", ps.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial keep-alive: %v", err)
+	}
+	defer func() { _ = kaConn.Close() }()
+	_ = kaConn.SetDeadline(time.Now().Add(5 * time.Second))
+	kaBR := bufio.NewReader(kaConn)
+	body := `{"model":"claude-sonnet-4-6","messages":[]}`
+	rawReq := "POST /gw/anthropic/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 43\r\n\r\n" + body
+	if _, err := io.WriteString(kaConn, rawReq); err != nil {
+		t.Fatalf("write keep-alive 1: %v", err)
+	}
+	r1, err := http.ReadResponse(kaBR, nil)
+	if err != nil {
+		t.Fatalf("read keep-alive 1: %v", err)
+	}
+	_, _ = io.ReadAll(r1.Body)
+	_ = r1.Body.Close()
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("keep-alive 1 status = %d, want 200", r1.StatusCode)
+	}
+
+	time.Sleep(180 * time.Millisecond)
+	if _, err := io.WriteString(kaConn, rawReq); err != nil {
+		t.Fatalf("write keep-alive 2: %v", err)
+	}
+	r2, err := http.ReadResponse(kaBR, nil)
+	if err != nil {
+		t.Fatalf("read keep-alive 2 after idle: %v", err)
+	}
+	_, _ = io.ReadAll(r2.Body)
+	_ = r2.Body.Close()
+	if r2.StatusCode != http.StatusOK {
+		t.Fatalf("keep-alive 2 status = %d, want 200", r2.StatusCode)
+	}
+}
+
 func FuzzModelGuardJSON(f *testing.F) {
 	f.Add([]byte(`{"tools":[{"type":"web_fetch_20260318"}]}`))
 	f.Add([]byte(`{"mcp_servers":[{"type":"url","url":"https://x"}]}`))
