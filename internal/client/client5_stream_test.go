@@ -245,26 +245,58 @@ func TestSessionSSHBackendStartExecCancelsAndUnexpectedFrame(t *testing.T) {
 
 	t.Run("terror_frame_surfaces_even_before_zero_ended", func(t *testing.T) {
 		t.Parallel()
-		var buf bytes.Buffer
-		w := proto.NewWriter(&buf)
-		if err := w.WriteJSON(proto.TError, proto.Error{
-			Code:    "input_overflow",
-			Message: "stdin exceeded limit",
-			Hint:    "Send smaller input.",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.WriteJSON(proto.TEnded, proto.Ended{ExitCode: 0}); err != nil {
-			t.Fatal(err)
-		}
-		es := newRemoteExecStream(bufio.NewReader(&buf), proto.NewWriter(io.Discard), nil, nil)
-		code, err := es.Wait()
-		var ue *UserError
-		if code == 0 || !errors.As(err, &ue) || ue.Code != "input_overflow" || ue.Hint != "Send smaller input." {
-			t.Fatalf("Wait() = (%d, %v), want non-zero exit and UserError input_overflow", code, err)
+		for _, tc := range []struct {
+			name     string
+			trailing func(*bytes.Buffer) io.Reader
+		}{
+			{
+				name: "before_zero_ended",
+				trailing: func(buf *bytes.Buffer) io.Reader {
+					if err := proto.NewWriter(buf).WriteJSON(proto.TEnded, proto.Ended{ExitCode: 0}); err != nil {
+						t.Fatal(err)
+					}
+					return buf
+				},
+			},
+			{
+				name: "before_eof",
+				trailing: func(buf *bytes.Buffer) io.Reader {
+					return buf
+				},
+			},
+			{
+				name: "before_transport_read_error",
+				trailing: func(buf *bytes.Buffer) io.Reader {
+					return io.MultiReader(buf, errAfterReader{err: errors.New("connection reset by peer")})
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var buf bytes.Buffer
+				w := proto.NewWriter(&buf)
+				if err := w.WriteJSON(proto.TError, proto.Error{
+					Code:    "input_overflow",
+					Message: "stdin exceeded limit",
+					Hint:    "Send smaller input.",
+					Data:    json.RawMessage(`{"limit":1024}`),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				es := newRemoteExecStream(bufio.NewReader(tc.trailing(&buf)), proto.NewWriter(io.Discard), nil, nil)
+				code, err := es.Wait()
+				var ue *UserError
+				if code == 0 || !errors.As(err, &ue) || ue.Code != "input_overflow" || ue.Hint != "Send smaller input." || string(ue.Data) != `{"limit":1024}` {
+					t.Fatalf("Wait() = (%d, %v), want non-zero exit and preserved UserError input_overflow", code, err)
+				}
+			})
 		}
 	})
 }
+
+type errAfterReader struct{ err error }
+
+func (r errAfterReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestOpenSessionSFTPOnOptsCancelsHandshake(t *testing.T) {
 	t.Parallel()

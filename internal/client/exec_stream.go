@@ -115,9 +115,9 @@ func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) 
 		f, err := proto.Read(r)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				e.readErr = fmt.Errorf("exec stream closed before exit status: %w", io.ErrUnexpectedEOF)
+				e.recordReadErr(fmt.Errorf("exec stream closed before exit status: %w", io.ErrUnexpectedEOF))
 			} else {
-				e.readErr = fmt.Errorf("read exec stream: %w", err)
+				e.recordReadErr(fmt.Errorf("read exec stream: %w", err))
 			}
 			return
 		}
