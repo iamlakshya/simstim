@@ -238,6 +238,7 @@ func TestSubscriptionGatewayConfigAndPlaceholderAuthJSON(t *testing.T) {
 	}
 	home := t.TempDir()
 	envMap := map[string]string{"HOME": home}
+	before := time.Now().UTC()
 	cfgPath, authPath, err := WriteSubscriptionGatewayConfig(home, envMap, "http://127.0.0.1:3128", codex)
 	if err != nil {
 		t.Fatalf("WriteSubscriptionGatewayConfig: %v", err)
@@ -285,8 +286,9 @@ func TestSubscriptionGatewayConfigAndPlaceholderAuthJSON(t *testing.T) {
 	if toks.AccountID != "acct_placeholder" {
 		t.Errorf("placeholder account_id = %q, want acct_placeholder", toks.AccountID)
 	}
-	if toks.ExpiresAt < time.Now().Add(10*365*24*time.Hour).Unix() {
-		t.Errorf("placeholder exp = %d, want far-future expiry", toks.ExpiresAt)
+	wantMinExp := before.Add(3650 * 24 * time.Hour).Unix()
+	if toks.ExpiresAt < wantMinExp {
+		t.Errorf("placeholder exp = %d, want >= %d", toks.ExpiresAt, wantMinExp)
 	}
 
 	// applyStartGateway in subscription mode writes subscription config and does
