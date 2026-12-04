@@ -303,43 +303,9 @@ func StartMirroredSessionWith(
 		return origErr
 	}
 
-	uctx, ucancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer ucancel()
-	sc, closer, err := OpenStageSFTP(uctx, h, s.ID)
+	copyFiles, seeds, wsCopy, convCopy, err := uploadMirroredStageFiles(ctx, h, s.ID, m)
 	if err != nil {
 		return nil, cleanupDeferred(err)
-	}
-	stopUploadCancel := context.AfterFunc(uctx, func() { _ = closer.Close() })
-	defer stopUploadCancel()
-	var copyFiles []api.CopyInFile
-	if len(m.CopyItems) > 0 {
-		copyFiles, err = UploadCopyIn(sc, m.CopyItems, m.CopyInMax, DefaultCopyInMaxEntries)
-		if err != nil {
-			_ = closer.Close()
-			if uerr := uctx.Err(); uerr != nil {
-				err = uerr
-			}
-			return nil, cleanupDeferred(err)
-		}
-	}
-	seeds, wsCopy, err := UploadMirrorStage(sc, m)
-	var convCopy *api.ConversationCopySpec
-	if err == nil && m != nil && m.Conversations != nil {
-		convCopy, err = UploadConversationStage(sc, m.Conversations, m.CopyMax)
-	}
-	stopUploadCancel()
-	closeErr := closer.Close()
-	if err != nil {
-		if uerr := uctx.Err(); uerr != nil {
-			err = uerr
-		}
-		return nil, cleanupDeferred(err)
-	}
-	if closeErr != nil {
-		if uerr := uctx.Err(); uerr != nil {
-			return nil, cleanupDeferred(uerr)
-		}
-		return nil, cleanupDeferred(fmt.Errorf("close staging SFTP connection: %w", closeErr))
 	}
 
 	sctx, scancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -388,6 +354,53 @@ func ResumeMirroredSession(ctx context.Context, conn *Conn, sessionID, localDir,
 		a.GitUserEmail = ref.GitUserEmail
 	}
 	return conn.Resume(ctx, a)
+}
+
+func uploadMirroredStageFiles(
+	ctx context.Context,
+	h Host,
+	sessionID string,
+	m *PreparedMirror,
+) ([]api.CopyInFile, []api.SeedRepoSpec, *api.WorkspaceCopySpec, *api.ConversationCopySpec, error) {
+	uctx, ucancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer ucancel()
+	sc, closer, err := OpenStageSFTP(uctx, h, sessionID)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	stopUploadCancel := context.AfterFunc(uctx, func() { _ = closer.Close() })
+	defer stopUploadCancel()
+	var copyFiles []api.CopyInFile
+	if len(m.CopyItems) > 0 {
+		copyFiles, err = UploadCopyIn(sc, m.CopyItems, m.CopyInMax, DefaultCopyInMaxEntries)
+		if err != nil {
+			_ = closer.Close()
+			if uerr := uctx.Err(); uerr != nil {
+				return nil, nil, nil, nil, uerr
+			}
+			return nil, nil, nil, nil, err
+		}
+	}
+	seeds, wsCopy, err := UploadMirrorStage(sc, m)
+	var convCopy *api.ConversationCopySpec
+	if err == nil && m != nil && m.Conversations != nil {
+		convCopy, err = UploadConversationStage(sc, m.Conversations, m.CopyMax)
+	}
+	stopUploadCancel()
+	closeErr := closer.Close()
+	if err != nil {
+		if uerr := uctx.Err(); uerr != nil {
+			return nil, nil, nil, nil, uerr
+		}
+		return nil, nil, nil, nil, err
+	}
+	if closeErr != nil {
+		if uerr := uctx.Err(); uerr != nil {
+			return nil, nil, nil, nil, uerr
+		}
+		return nil, nil, nil, nil, fmt.Errorf("close staging SFTP connection: %w", closeErr)
+	}
+	return copyFiles, seeds, wsCopy, convCopy, nil
 }
 
 type deferredCleanupError struct {

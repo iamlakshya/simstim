@@ -225,16 +225,12 @@ func ResolveMirrorPrivate(s Settings, h Host) (string, error) {
 	return mode, nil
 }
 
-// checkMirrorEntrySensitive returns why fullLocal is a private file or folder
-// to leave behind/refuse during mirroring, or "" when allowed. It checks every
-// path segment of name (the workspace-relative path) so nested private
+// checkMirrorEntrySensitiveInHome returns why fullLocal is a private file or
+// folder to leave behind/refuse during mirroring, or "" when allowed. It checks
+// every path segment of name (the workspace-relative path) so nested private
 // directories such as credentials/token.json are caught in both Git and copy
 // modes. A broken non-private symlink returns "" so callers skip it as a normal
 // symlink rather than reporting it as a private file.
-func checkMirrorEntrySensitive(fullLocal, name string, fi fs.FileInfo) string {
-	return checkMirrorEntrySensitiveInHome(fullLocal, name, fi, "", false)
-}
-
 func checkMirrorEntrySensitiveInHome(fullLocal, name string, fi fs.FileInfo, homeDir string, explicitHome bool) string {
 	if why := privateRelPath(name); why != "" {
 		return why

@@ -95,7 +95,7 @@ func killOwnedProcessGroup(pid int) error {
 		if errors.Is(err, syscall.ESRCH) {
 			return os.ErrProcessDone
 		}
-		return err
+		return fmt.Errorf("kill process group %d: %w", pid, err)
 	}
 	return nil
 }

@@ -294,35 +294,42 @@ func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, 
 	fileClosed = true
 	waitErr := cmd.Wait()
 
-	if exceeded {
-		return "", 0, mirrorDirtyTooBigError(written, cpMax)
-	}
-	if cerr := ctx.Err(); cerr != nil {
-		return "", 0, cerr
-	}
-	if writeErr != nil {
-		return "", 0, fmt.Errorf("write mirror patch: %w", writeErr)
-	}
-	if closeErr != nil {
-		return "", 0, fmt.Errorf("close mirror patch: %w", closeErr)
-	}
-	if readErr != nil {
-		return "", 0, fmt.Errorf("read git diff in %s: %w", CleanPath(top), readErr)
-	}
-	if waitErr != nil {
-		msg := strings.TrimSpace(errBuf.String())
-		if msg == "" {
-			msg = waitErr.Error()
-		}
-		return "", 0, &UserError{
-			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(msg)),
-			Hint: "Check the repository with git status and try again.",
-			Code: "seed_failed",
-		}
+	if err := checkGitDiffStreamResult(ctx, top, cpMax, written, exceeded, writeErr, closeErr, readErr, waitErr, errBuf.String()); err != nil {
+		return "", 0, err
 	}
 	if written == 0 {
 		return "", 0, nil
 	}
 	keep = true
 	return dstPath, written, nil
+}
+
+func checkGitDiffStreamResult(ctx context.Context, top string, cpMax, written int64, exceeded bool, writeErr, closeErr, readErr, waitErr error, stderr string) error {
+	if exceeded {
+		return mirrorDirtyTooBigError(written, cpMax)
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if writeErr != nil {
+		return fmt.Errorf("write mirror patch: %w", writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close mirror patch: %w", closeErr)
+	}
+	if readErr != nil {
+		return fmt.Errorf("read git diff in %s: %w", CleanPath(top), readErr)
+	}
+	if waitErr != nil {
+		msg := strings.TrimSpace(stderr)
+		if msg == "" {
+			msg = waitErr.Error()
+		}
+		return &UserError{
+			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(msg)),
+			Hint: "Check the repository with git status and try again.",
+			Code: "seed_failed",
+		}
+	}
+	return nil
 }

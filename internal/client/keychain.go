@@ -109,33 +109,26 @@ func ReadSecretFromReaderContext(ctx context.Context, r io.Reader, name string) 
 
 func readSecretBytesBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	if ctx.Done() == nil {
-		return io.ReadAll(io.LimitReader(r, limit))
+		return readAllSecretInput(ctx, r, limit)
 	}
-	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if err := d.SetReadDeadline(time.Time{}); err == nil {
-			var mu sync.Mutex
-			done := false
-			stop := context.AfterFunc(ctx, func() {
-				mu.Lock()
-				defer mu.Unlock()
-				if !done {
-					_ = d.SetReadDeadline(time.Now())
-				}
-			})
-			defer func() {
-				stop()
-				mu.Lock()
-				done = true
-				_ = d.SetReadDeadline(time.Time{})
-				mu.Unlock()
-			}()
-			b, rerr := io.ReadAll(io.LimitReader(r, limit))
-			if ctx.Err() != nil {
-				clear(b)
-				return nil, ctx.Err()
+	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok && d.SetReadDeadline(time.Time{}) == nil {
+		var mu sync.Mutex
+		done := false
+		stop := context.AfterFunc(ctx, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !done {
+				_ = d.SetReadDeadline(time.Now())
 			}
-			return b, rerr
-		}
+		})
+		defer func() {
+			stop()
+			mu.Lock()
+			done = true
+			_ = d.SetReadDeadline(time.Time{})
+			mu.Unlock()
+		}()
+		return readAllSecretInput(ctx, r, limit)
 	}
 	if c, ok := r.(io.Closer); ok {
 		var mu sync.Mutex
@@ -153,13 +146,25 @@ func readSecretBytesBounded(ctx context.Context, r io.Reader, limit int64) ([]by
 			done = true
 			mu.Unlock()
 		}()
-		b, rerr := io.ReadAll(io.LimitReader(r, limit))
-		if ctx.Err() != nil {
-			clear(b)
-			return nil, ctx.Err()
-		}
-		return b, rerr
+		return readAllSecretInput(ctx, r, limit)
 	}
+	return readChunkedSecretInput(ctx, r, limit)
+}
+
+func readAllSecretInput(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit))
+	if cerr := ctx.Err(); cerr != nil {
+		clear(b)
+		return nil, cerr
+	}
+	if err != nil {
+		clear(b)
+		return nil, fmt.Errorf("read secret input: %w", err)
+	}
+	return b, nil
+}
+
+func readChunkedSecretInput(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
 	var out []byte
 	buf := make([]byte, 4096)
 	defer clear(buf)
@@ -180,7 +185,7 @@ func readSecretBytesBounded(ctx context.Context, r io.Reader, limit int64) ([]by
 		}
 		if rerr != nil {
 			clear(out)
-			return nil, rerr
+			return nil, fmt.Errorf("read secret input: %w", rerr)
 		}
 	}
 	return out, nil
