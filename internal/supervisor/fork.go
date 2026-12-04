@@ -14,7 +14,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
-	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -98,15 +97,18 @@ func (s *Supervisor) handleForkCopyContext(parentCtx context.Context, w *proto.W
 		return
 	}
 
+	copyCtx, copyCancel := context.WithCancel(ctx)
+	defer copyCancel()
+
 	ownAccount := parentSnap.Wall != nil && parentSnap.Wall.OwnAccount
 	copyFn := s.opt.ForkCopyFunc
 	if copyFn == nil {
 		copyFn = func(parent *host.Manifest, childID string, onProgress func() error) error {
-			return host.CopyForkSessionDataContext(ctx, parent, childID, onProgress)
+			return host.CopyForkSessionDataContext(copyCtx, parent, childID, onProgress)
 		}
 	}
 
-	thaw, onProgress, renewStop, renewErr, ferr := s.freezeForFork(ctx, driver)
+	thaw, onProgress, renewStop, renewErr, ferr := s.freezeForFork(copyCtx, copyCancel, driver)
 	if ferr != nil {
 		cleanErr := s.cleanupForkChildren(ctx, a.Children, nil, ownAccount)
 		msg := ferr.Message
@@ -119,12 +121,14 @@ func (s *Supervisor) handleForkCopyContext(parentCtx context.Context, w *proto.W
 	}
 	defer thaw()
 
-	copiedSlotChildren, copyErr := copyForkChildren(ctx, copyFn, &parentSnap, a.Children, ownAccount, onProgress)
+	copiedSlotChildren, copyErr := copyForkChildren(copyCtx, copyFn, &parentSnap, a.Children, ownAccount, onProgress, renewErr)
 	if renewStop != nil {
 		renewStop()
 	}
-	if copyErr == nil && renewErr != nil {
-		copyErr = renewErr()
+	if renewErr != nil {
+		if rerr := renewErr(); rerr != nil && (copyErr == nil || errors.Is(copyErr, context.Canceled)) {
+			copyErr = rerr
+		}
 	}
 	thaw()
 	if copyErr != nil {
@@ -164,9 +168,15 @@ func copyForkChildren(
 	children []string,
 	ownAccount bool,
 	onProgress func() error,
+	renewErr func() error,
 ) ([]string, error) {
 	var copiedSlotChildren []string
 	for _, cid := range children {
+		if renewErr != nil {
+			if rerr := renewErr(); rerr != nil {
+				return copiedSlotChildren, rerr
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return copiedSlotChildren, err
 		}
@@ -211,7 +221,24 @@ func (s *Supervisor) cleanupForkChildren(ctx context.Context, children, copiedSl
 	return errors.Join(errs...)
 }
 
-func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw func(), onProgress func() error, renewStop func(), renewErr func() error, perr *proto.Error) {
+func (s *Supervisor) freezeForFork(ctx context.Context, onRenewFail func(), driver string) (thaw func(), onProgress func() error, renewStop func(), renewErr func() error, perr *proto.Error) {
+	if isMicroVMDriver(driver) {
+		maxMS := s.opt.ForkFreezeMaxMS
+		if maxMS <= 0 {
+			maxMS = defaultForkFreezeMaxMS
+		}
+		thaw, renewStop, renewErr, ferr := s.acquireMicroVMFreeze(ctx, maxMS, forkFreezeCallTimeout, onRenewFail)
+		if ferr != nil {
+			return func() {}, nil, nil, nil, &proto.Error{Code: "freeze_failed", Message: ferr.Error(), Hint: "Retry the fork once guest disk I/O settles."}
+		}
+		onProgress = func() error {
+			if err := renewErr(); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
+		return thaw, onProgress, renewStop, renewErr, nil
+	}
 	var (
 		thawOnce   sync.Once
 		thawAction func()
@@ -220,37 +247,6 @@ func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw fun
 		if thawAction != nil {
 			thawOnce.Do(thawAction)
 		}
-	}
-	if isMicroVMDriver(driver) {
-		maxMS := s.opt.ForkFreezeMaxMS
-		if maxMS <= 0 {
-			maxMS = defaultForkFreezeMaxMS
-		}
-		fctx, fcancel := context.WithTimeout(ctx, forkFreezeCallTimeout)
-		resp, err := s.ctlCall(fctx, "freeze", guest.FreezeReq{MaxMS: maxMS})
-		fcancel()
-		if err != nil || !resp.OK {
-			msg := "guest freeze failed"
-			if err != nil {
-				msg = "guest freeze failed: " + err.Error()
-			} else if resp.Error != nil && resp.Error.Message != "" {
-				msg = resp.Error.Message
-			}
-			return thaw, nil, nil, nil, &proto.Error{Code: "freeze_failed", Message: msg, Hint: "Retry the fork once guest disk I/O settles."}
-		}
-		thawAction = func() {
-			tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), forkFreezeCallTimeout)
-			defer tcancel()
-			_, _ = s.ctlCall(tctx, "thaw", map[string]any{})
-		}
-		renewStop, renewErr = s.startFreezeRenewer(ctx, maxMS, nil)
-		onProgress = func() error {
-			if err := renewErr(); err != nil {
-				return err
-			}
-			return ctx.Err()
-		}
-		return thaw, onProgress, renewStop, renewErr, nil
 	}
 	if f, ok := s.sb.(wall.Freezer); ok {
 		fctx, fcancel := context.WithTimeout(ctx, forkFreezeCallTimeout)
@@ -266,88 +262,6 @@ func (s *Supervisor) freezeForFork(ctx context.Context, driver string) (thaw fun
 		thawAction = func() { _ = f.Thaw() }
 	}
 	return thaw, func() error { return ctx.Err() }, nil, nil, nil
-}
-
-var errFreezeRenewFailed = errors.New("microvm freeze renewal failed")
-
-// startFreezeRenewer sends ctl "freeze" renewals every max_ms/2 while a microvm
-// disk copy is in progress so the guest watchdog never thaws mid-copy. If any
-// renewal fails, the error is latched immediately and onFail (when non-nil) is
-// invoked so the in-flight copy aborts without waiting out its timeout
-// (isolation spec 6.5).
-func (s *Supervisor) startFreezeRenewer(parentCtx context.Context, maxMS int, onFail func()) (stop func(), checkErr func() error) {
-	interval := time.Duration(maxMS/2) * time.Millisecond
-	if interval < 15*time.Millisecond {
-		interval = 15 * time.Millisecond
-	}
-	done := make(chan struct{})
-	stopped := make(chan struct{})
-
-	var (
-		mu       sync.Mutex
-		latched  error
-		stopOnce sync.Once
-	)
-	setErr := func(err error) {
-		mu.Lock()
-		first := latched == nil
-		if first {
-			latched = err
-		}
-		mu.Unlock()
-		if first && onFail != nil {
-			onFail()
-		}
-	}
-	checkErr = func() error {
-		mu.Lock()
-		defer mu.Unlock()
-		return latched
-	}
-
-	go func() {
-		defer close(stopped)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-parentCtx.Done():
-				setErr(fmt.Errorf("%w: %w", errFreezeRenewFailed, parentCtx.Err()))
-				return
-			case <-t.C:
-				rctx, rcancel := context.WithTimeout(parentCtx, forkFreezeCallTimeout)
-				resp, err := s.ctlCall(rctx, "freeze", guest.FreezeReq{MaxMS: maxMS, Renew: true})
-				rcancel()
-				if err != nil {
-					setErr(fmt.Errorf("%w: %w", errFreezeRenewFailed, err))
-					return
-				}
-				if !resp.OK {
-					msg := "guest refused freeze renewal"
-					if resp.Error != nil && resp.Error.Message != "" {
-						msg = resp.Error.Message
-					}
-					setErr(fmt.Errorf("%w: %s", errFreezeRenewFailed, msg))
-					return
-				}
-				var fr guest.FreezeResp
-				if uerr := json.Unmarshal(resp.Result, &fr); uerr != nil || !fr.Frozen || !fr.Renewed {
-					setErr(fmt.Errorf("%w: guest freeze expired before renewal", errFreezeRenewFailed))
-					return
-				}
-			}
-		}
-	}()
-
-	stop = func() {
-		stopOnce.Do(func() {
-			close(done)
-			<-stopped
-		})
-	}
-	return stop, checkErr
 }
 
 // snapshotPolicyForFork returns the parent's fork-safe PolicyTOML and (when

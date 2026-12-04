@@ -256,26 +256,12 @@ func (s *Supervisor) freezeAndCloneCheckpoint(sessDir string, now time.Time, tur
 	freezeStart := s.now()
 	cpCtx, cpCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cpCancel()
-	freezeCtx, freezeCancel := context.WithTimeout(cpCtx, checkpointCtlTimeout)
-	resp, err := s.ctlCall(freezeCtx, "freeze", guest.FreezeReq{MaxMS: freezeMaxMS})
-	freezeCancel()
-	if err != nil || !resp.OK {
-		s.log.Warn("checkpoint skipped: freeze failed", "err", err)
+	thaw, renewStop, renewErr, ferr := s.acquireMicroVMFreeze(cpCtx, freezeMaxMS, checkpointCtlTimeout, cpCancel)
+	if ferr != nil {
+		s.log.Warn("checkpoint skipped: freeze failed", "err", ferr)
 		return "", 0, false
 	}
-	thawed := false
-	thaw := func() {
-		if thawed {
-			return
-		}
-		thawed = true
-		tctx, tcancel := context.WithTimeout(context.Background(), checkpointCtlTimeout)
-		_, _ = s.ctlCall(tctx, "thaw", map[string]any{})
-		tcancel()
-	}
 	defer thaw()
-
-	renewStop, renewErr := s.startFreezeRenewer(cpCtx, freezeMaxMS, cpCancel)
 	defer renewStop()
 
 	cpName, cpTime := host.NextCheckpointName(s.id, now)

@@ -103,7 +103,7 @@ func TestLegacyForkPreservesTimedGrantDeadlineAndDropsExpiredOrOnce(t *testing.T
 func TestProcessForkCopyObservesContextCancellation(t *testing.T) {
 	s := &Supervisor{sb: stubFreezerSandbox{}}
 	ctx, cancel := context.WithCancel(context.Background())
-	thaw, onProgress, _, _, perr := s.freezeForFork(ctx, "process")
+	thaw, onProgress, _, _, perr := s.freezeForFork(ctx, nil, "process")
 	defer thaw()
 	if perr != nil {
 		t.Fatalf("freezeForFork: %+v", perr)
