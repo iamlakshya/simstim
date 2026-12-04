@@ -228,14 +228,16 @@ func (s *Server) serveDeniedDecoyHTTPConn(ctx context.Context, conn net.Conn, sc
 		handle: func(w http.ResponseWriter, r *http.Request, connCancel context.CancelFunc) {
 			handled.Store(true)
 			registerConn := func(dec Decision, addrs []netip.Addr) bool {
-				unreg, ok := s.registerFlow(&activeFlow{
+				connFlow := &activeFlow{
 					kind: flowInterceptConn, host: host, port: port, addrs: addrs,
 					oneShot: isOneShotDecision(dec), decidedSnap: dec.snap,
-					cancel: connCancel, closers: []io.Closer{conn},
-				})
+				}
+				unreg, ok := s.registerFlow(connFlow)
 				if !ok {
 					return false
 				}
+				connFlow.setCancel(connCancel)
+				connFlow.addCloser(conn)
 				flowMu.Lock()
 				prev := unregFlow
 				unregFlow = unreg
@@ -403,7 +405,8 @@ func (s *Server) forwardDeferredDecoyRequest(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if registerConn != nil && !registerConn(allowedDec, addrs) {
-		http.Error(w, s.Engine.DenyHint(host, port), http.StatusForbidden)
+		w.Header().Set("Connection", "close")
+		s.rejectInterceptPolicyChange(w, r, host, port, method, redactedPath)
 		return
 	}
 	allowedDec.Mode = ModeIntercept

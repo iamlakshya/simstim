@@ -51,6 +51,20 @@ type activeFlow struct {
 	evicted *atomic.Bool
 }
 
+func (f *activeFlow) setCancel(cancel context.CancelFunc) {
+	if f == nil || cancel == nil {
+		return
+	}
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		cancel()
+		return
+	}
+	f.cancel = cancel
+	f.mu.Unlock()
+}
+
 func (f *activeFlow) addCloser(c io.Closer) {
 	if f == nil || c == nil {
 		return

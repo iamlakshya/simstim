@@ -183,6 +183,18 @@ func (s *Server) serveInterceptHTTPConn(ctx context.Context, conn net.Conn, cfg 
 	handlers.closeAndWait()
 }
 
+func (s *Server) rejectInterceptPolicyChange(w http.ResponseWriter, r *http.Request, host string, port int, method, redactedPath string) {
+	drainSmallBody(r)
+	body := s.Engine.DenyHint(host, port)
+	s.emitAudit(AuditEvent{
+		Kind: "net", Host: host, Port: port, Mode: string(ModeIntercept),
+		Method: method, Path: redactedPath,
+		Status: http.StatusForbidden, Rule: "policy_changed",
+		Decision: string(ActionDeny), Why: "denied by policy update",
+	})
+	http.Error(w, body, http.StatusForbidden)
+}
+
 func isEventStreamResponse(resp *http.Response) bool {
 	if resp == nil {
 		return false

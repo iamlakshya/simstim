@@ -190,15 +190,15 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		cancel:      reqCancel,
 		evicted:     &state.evicted,
 	}
-	if r.ProtoMajor == 1 && conn != nil {
-		// Closing the HTTP/1 TLS conn unblocks net/http's body mutex on eviction.
-		reqFlow.addCloser(conn)
-	}
 	state.flow = reqFlow
 	unregisterReq, ok := s.registerFlow(reqFlow)
 	if !ok {
-		http.Error(w, s.Engine.DenyHint(target.host, target.port), http.StatusForbidden)
+		s.rejectInterceptPolicyChange(w, r, target.host, target.port, canon.Method, redactedPath)
 		return
+	}
+	if r.ProtoMajor == 1 && conn != nil {
+		// Closing the HTTP/1 TLS conn unblocks net/http's body mutex on eviction.
+		reqFlow.addCloser(conn)
 	}
 	defer unregisterReq()
 

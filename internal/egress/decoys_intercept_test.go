@@ -1048,3 +1048,180 @@ func TestServeDeniedDecoyHTTPKeepAliveAndTransparentClassify(t *testing.T) {
 		}
 	})
 }
+
+func TestRegisterFlowRejectionWrites403AndAuditsPolicyChanged(t *testing.T) {
+	t.Run("intercepted HTTP/1 request gets 403 and audit on policy change", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s-reg-intercept",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Allow:   []string{"GET race.example/*"},
+				Unknown: UnknownDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		var once sync.Once
+		sd := &SafeDialer{
+			Addrs:  ap,
+			Engine: eng,
+			Resolver: ctxHookResolver{fn: func(_ context.Context, _ string) ([]netip.Addr, error) {
+				// Trigger policy deny between decideInterceptRequest and registerFlow.
+				once.Do(func() { _ = eng.Deny("race.example") })
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			}},
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Addrs:  ap,
+			Dialer: sd,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+
+		c1, c2 := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.serveInterceptHTTPConn(context.Background(), c2, interceptConnConfig{
+				host:        "race.example",
+				port:        443,
+				idleTimeout: 5 * time.Second,
+				handle: func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+					srv.serveInterceptedRequest(w, r, interceptTarget{host: "race.example", port: 443}, nil, c2)
+				},
+			})
+		}()
+		defer func() {
+			_ = c1.Close()
+			<-done
+		}()
+
+		_ = c1.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.WriteString(c1, "GET /item HTTP/1.1\r\nHost: race.example\r\nConnection: close\r\n\r\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(c1), &http.Request{Method: http.MethodGet})
+		if err != nil {
+			t.Fatalf("expected 403 HTTP response, got read error: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "Try:") {
+			t.Fatalf("response = %d %q, want 403 with Try: hint", resp.StatusCode, string(body))
+		}
+		auditMu.Lock()
+		evs := append([]AuditEvent(nil), events...)
+		auditMu.Unlock()
+		found := false
+		for _, ev := range evs {
+			if ev.Rule == "policy_changed" && ev.Decision == string(ActionDeny) && ev.Status == http.StatusForbidden {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing policy_changed audit event: %+v", evs)
+		}
+	})
+
+	t.Run("deferred decoy HTTP/1 request gets 403 and audit on policy change", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s-reg-decoy",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Allow:   []string{"sts.amazonaws.com:80"},
+				Unknown: UnknownDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		var once sync.Once
+		sd := &SafeDialer{
+			Addrs:  ap,
+			Engine: eng,
+			Resolver: ctxHookResolver{fn: func(_ context.Context, _ string) ([]netip.Addr, error) {
+				// Trigger policy deny inside forwardDeferredDecoyRequest before registerConn.
+				once.Do(func() { _ = eng.Deny("sts.amazonaws.com") })
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			}},
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Addrs:  ap,
+			Dialer: sd,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+		srv.Decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}, Hosts: []string{"sts.amazonaws.com"}}})
+		eng.RegisterDecoyHosts(srv.Decoys.Hosts())
+
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			srv.serveDeniedDecoyHTTPConn(context.Background(), server, "http", "sts.amazonaws.com", 80, Decision{Action: ActionAllow, Rule: "allow:sts.amazonaws.com:80"}, http.MethodGet, true)
+		}()
+		defer func() {
+			_ = client.Close()
+			<-done
+		}()
+
+		_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := io.WriteString(client, "GET /item HTTP/1.1\r\nHost: sts.amazonaws.com\r\nConnection: close\r\n\r\n"); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodGet})
+		if err != nil {
+			t.Fatalf("expected 403 HTTP response, got read error: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "Try:") {
+			t.Fatalf("response = %d %q, want 403 with Try: hint", resp.StatusCode, string(body))
+		}
+		auditMu.Lock()
+		evs := append([]AuditEvent(nil), events...)
+		auditMu.Unlock()
+		found := false
+		for _, ev := range evs {
+			if ev.Rule == "policy_changed" && ev.Decision == string(ActionDeny) && ev.Status == http.StatusForbidden {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing policy_changed audit event: %+v", evs)
+		}
+	})
+}
