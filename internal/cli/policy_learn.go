@@ -67,7 +67,9 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 		proposals []learnedRule
 	)
 	err = withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-		drainPolicyOnContact(ctx, h, conn)
+		if !dryRun {
+			drainPolicyOnContact(ctx, h, conn)
+		}
 		sessHost = h.Name
 		sessID = s.ID
 		sessAddr = h.Name + "/" + s.ID
@@ -171,30 +173,16 @@ func emitPolicyLearnResult(
 	pushErr error,
 	asJSON bool,
 ) error {
-	if asJSON {
-		if pushErr != nil {
-			return policyPushError(pushErr, pushRes.Failed)
-		}
-		if err := printJSONCmd(cmd, schema.PolicyLearnResult{
-			V:         schema.Version,
-			Session:   sessAddr,
-			Layer:     chosen.label(),
-			Proposals: mapLearnedRules(proposals),
-			Written:   written,
-			Updated:   mapPolicyPushUpdates(pushRes.Updated),
-			Failed:    mapPolicyPushFailures(pushRes.Failed),
-			Unreached: pushRes.Unreached,
-		}); err != nil {
-			return err
-		}
-		if len(pushRes.Failed) > 0 {
-			return silentError{code: 1}
-		}
-		return nil
-	}
-	say(cmd, "Wrote %d %s to %s (config.toml).\n", len(written), plural(len(written), "rule", "rules"), shown(chosen.label()))
-	reportPolicyPushResult(cmd, pushRes)
-	return policyPushError(pushErr, pushRes.Failed)
+	return finishPolicyFilePush(cmd, asJSON, pushRes, pushErr, schema.PolicyLearnResult{
+		V:         schema.Version,
+		Session:   sessAddr,
+		Layer:     chosen.label(),
+		Proposals: mapLearnedRules(proposals),
+		Written:   written,
+		Updated:   mapPolicyPushUpdates(pushRes.Updated),
+		Failed:    mapPolicyPushFailures(pushRes.Failed),
+		Unreached: pushRes.Unreached,
+	}, fmt.Sprintf("Wrote %d %s to %s (config.toml).", len(written), plural(len(written), "rule", "rules"), shown(chosen.label())))
 }
 
 func resolveLearnLayer(ctx context.Context, repo, profile string, all bool) (resolvedLayer, bool, error) {

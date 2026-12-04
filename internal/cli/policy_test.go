@@ -198,7 +198,10 @@ func TestPolicyPushDoorAndModelToolsCLI(t *testing.T) {
 		t.Fatalf("policy allow --tools bogus: code=%d out=%q", code, got)
 	}
 
-	// --tools dry-run works for a running session layer.
+	// --tools dry-run works for a running session layer (resolving the live host and session).
+	hTools := newLiveTestHost("box")
+	registerMultiLiveHosts(t, hTools)
+	_ = hTools.addSandbox(t, "t2v4", "s", nil, 0)
 	out, errOut, code := mainRun(t, "policy", "allow", "api.anthropic.com", "--tools", "web_fetch,web_search", "--in", "box/s", "--dry-run", "--json")
 	if code != 0 || errOut != "" || !strings.Contains(out, `"web_fetch"`) || !strings.Contains(out, `"web_search"`) {
 		t.Fatalf("policy allow --tools --dry-run: code=%d out=%q err=%q", code, out, errOut)

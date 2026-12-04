@@ -882,8 +882,9 @@ func TestPolicyLayerHintsQuotingValidationAndDryRunLookup(t *testing.T) {
 		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if line := findTOMLSectionLine(p, "[profiles.dev]"); line != 4 {
-			t.Fatalf("findTOMLSectionLine([profiles.dev]) = %d, want 4", line)
+		line, err := findTOMLSectionLine(p, "[profiles.dev]")
+		if err != nil || line != 4 {
+			t.Fatalf("findTOMLSectionLine([profiles.dev]) = (%d, %v), want (4, nil)", line, err)
 		}
 	})
 

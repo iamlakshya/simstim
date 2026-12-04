@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
@@ -21,35 +22,44 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		t := time.Now().UTC().Add(forDur)
 		expiresAt = &t
 	}
-	if dryRun {
-		mode := ""
-		if len(tools) > 0 {
-			mode = "tools=" + strings.Join(tools, ",")
-		}
-		rule := api.PolicyRule{
-			ID:        api.PolicyRuleID("session", "", action, door, target, mode),
-			Action:    action,
-			Door:      door,
-			Target:    target,
-			Layer:     "session",
-			ExpiresAt: expiresAt,
-			Tools:     tools,
-		}
-		if once {
-			rule.Once = 1
-		}
-		if asJSON {
-			return printJSONCmd(cmd, schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
-		}
-		say(cmd, "Would %s %s (%s) in %s.\n", action, shown(formatDoorTarget(door, target, tools)), rule.ID, shown(addr))
-		return nil
-	}
 	return withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-		drainPolicyOnContact(ctx, h, conn)
+		if !dryRun {
+			drainPolicyOnContact(ctx, h, conn)
+		}
 		if door == api.DefaultPolicyDoor && action == "allow" {
 			if gerr := grant.CheckHostGrantGate(hostChk, h.Trusted); gerr != nil {
 				return grantErrToUser(gerr)
 			}
+		}
+		if dryRun {
+			snap, err := conn.PolicyList(ctx, s.ID)
+			if err != nil {
+				return err
+			}
+			if err := checkSessionDryRunLocks(storeOf(cmd), h, snap, action, door, target); err != nil {
+				return err
+			}
+			mode := ""
+			if len(tools) > 0 {
+				mode = "tools=" + strings.Join(tools, ",")
+			}
+			rule := api.PolicyRule{
+				ID:        api.PolicyRuleID("session", "", action, door, target, mode),
+				Action:    action,
+				Door:      door,
+				Target:    target,
+				Layer:     "session",
+				ExpiresAt: expiresAt,
+				Tools:     tools,
+			}
+			if once {
+				rule.Once = 1
+			}
+			if asJSON {
+				return printJSONCmd(cmd, schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
+			}
+			say(cmd, "Would %s %s (%s) in %s/%s.\n", action, shown(formatDoorTarget(door, target, tools)), rule.ID, shown(h.Name), shown(nameOf(*s)))
+			return nil
 		}
 		res, err := conn.PolicyAdd(ctx, api.PolicyAddArgs{
 			ID:        s.ID,
@@ -82,6 +92,42 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 	})
 }
 
+func checkSessionDryRunLocks(st *client.Store, h client.Host, snap api.PolicySnapshot, action, door, target string) error {
+	if action != "allow" || door != api.DefaultPolicyDoor {
+		return nil
+	}
+	if rawSettings, err := st.LoadSettingsRawStrict(); err == nil {
+		if lerr := client.CheckConfigLayerLock(rawSettings, &h, api.LayerSession, "", action, door, target); lerr != nil {
+			return lerr
+		}
+	}
+	if len(snap.Locks) == 0 {
+		return nil
+	}
+	cand, err := grant.ParseNetRule(target, false)
+	if err != nil {
+		return nil
+	}
+	var lockRules []grant.NetRule
+	for _, lk := range snap.Locks {
+		if lk.Door != "" && lk.Door != api.DefaultPolicyDoor {
+			continue
+		}
+		if nr, perr := grant.ParseNetRule(lk.Target, true); perr == nil {
+			lockRules = append(lockRules, nr)
+		}
+	}
+	if matched, rawLock := grant.MatchesAnyNetLock(lockRules, cand); matched {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("%q is blocked by lock %q", target, rawLock),
+			Hint: "Edit [lock] in config.toml or hosts.toml to lift the lock.",
+			Code: "policy_locked",
+			Kind: client.KindRefused,
+		}
+	}
+	return nil
+}
+
 func runHostPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, target string, allowIDN, dryRun, asJSON bool) error {
 	if !dryRun {
 		unlock, err := client.LockPolicy(cmd.Context())
@@ -109,32 +155,14 @@ func runHostPolicyRule(cmd *cobra.Command, chosen resolvedLayer, action, door, t
 		return nil
 	}
 	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: "host", Name: chosen.name})
-	if asJSON {
-		if pushErr != nil {
-			return policyPushError(pushErr, pushRes.Failed)
-		}
-		if err := printJSONCmd(cmd, schema.PolicyRuleResult{
-			V:         schema.Version,
-			Rule:      mapPolicyRule(rule),
-			When:      policyDoorWhen(door),
-			Updated:   mapPolicyPushUpdates(pushRes.Updated),
-			Failed:    mapPolicyPushFailures(pushRes.Failed),
-			Unreached: pushRes.Unreached,
-		}); err != nil {
-			return err
-		}
-		if len(pushRes.Failed) > 0 {
-			return silentError{code: 1}
-		}
-		return nil
-	}
-	verb := "Allowed"
-	if action == "deny" {
-		verb = "Denied"
-	}
-	say(cmd, "%s %s (%s) in %s (hosts.toml).\n", verb, shown(canon), ruleID, shown(chosen.label()))
-	reportPolicyPushResult(cmd, pushRes)
-	return policyPushError(pushErr, pushRes.Failed)
+	return finishPolicyFilePush(cmd, asJSON, pushRes, pushErr, schema.PolicyRuleResult{
+		V:         schema.Version,
+		Rule:      mapPolicyRule(rule),
+		When:      policyDoorWhen(door),
+		Updated:   mapPolicyPushUpdates(pushRes.Updated),
+		Failed:    mapPolicyPushFailures(pushRes.Failed),
+		Unreached: pushRes.Unreached,
+	}, fmt.Sprintf("%s %s (%s) in %s (hosts.toml).", policyActionVerb(action), shown(formatDoorTarget(door, canon, nil)), ruleID, shown(chosen.label())))
 }
 
 func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen resolvedLayer, action, door, target string, dryRun, asJSON bool) error {
@@ -174,35 +202,54 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 		say(cmd, "Would %s %s (%s) in %s. No files written.\n", action, shown(formatDoorTarget(door, target, nil)), rule.ID, shown(chosen.label()))
 		return nil
 	}
-	unlock, err := client.LockPolicy(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	ruleID, _, err := client.AddConfigPolicyDoorRule(cmd.Context(), chosen.kind, chosen.name, action, door, target)
+	engRes, err := appFrom(cmd).engine.AddConfigPolicyRule(cmd.Context(), engine.AddConfigPolicyRuleRequest{
+		LayerKind: chosen.kind,
+		LayerName: chosen.name,
+		Action:    action,
+		Door:      door,
+		Target:    target,
+	})
 	if err != nil {
 		return err
 	}
 	rule := api.PolicyRule{
-		ID:     ruleID,
+		ID:     engRes.RuleID,
 		Action: action,
 		Door:   door,
 		Target: target,
 		Layer:  chosen.label(),
 	}
-	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
+	// When per-sandbox failures are reported in engRes.Push.Failed, let
+	// finishPolicyFilePush emit the JSON payload with Failed populated before
+	// returning exit code 1; only treat PushErr as a fatal pre-JSON error when
+	// no sandbox failure list was produced.
+	pushErr := engRes.PushErr
+	if len(engRes.Push.Failed) > 0 {
+		pushErr = nil
+	}
+	return finishPolicyFilePush(cmd, asJSON, engRes.Push, pushErr, schema.PolicyRuleResult{
+		V:         schema.Version,
+		Rule:      mapPolicyRule(rule),
+		When:      policyDoorWhen(door),
+		Updated:   mapPolicyPushUpdates(engRes.Push.Updated),
+		Failed:    mapPolicyPushFailures(engRes.Push.Failed),
+		Unreached: engRes.Push.Unreached,
+	}, fmt.Sprintf("%s %s (%s) in %s (config.toml).", policyActionVerb(action), shown(formatDoorTarget(door, target, nil)), engRes.RuleID, shown(chosen.label())))
+}
+
+func policyActionVerb(action string) string {
+	if action == "deny" {
+		return "Denied"
+	}
+	return "Allowed"
+}
+
+func finishPolicyFilePush(cmd *cobra.Command, asJSON bool, pushRes client.PolicyPushResult, pushErr error, payload any, summary string) error {
 	if asJSON {
 		if pushErr != nil {
 			return policyPushError(pushErr, pushRes.Failed)
 		}
-		if err := printJSONCmd(cmd, schema.PolicyRuleResult{
-			V:         schema.Version,
-			Rule:      mapPolicyRule(rule),
-			When:      policyDoorWhen(door),
-			Updated:   mapPolicyPushUpdates(pushRes.Updated),
-			Failed:    mapPolicyPushFailures(pushRes.Failed),
-			Unreached: pushRes.Unreached,
-		}); err != nil {
+		if err := printJSONCmd(cmd, payload); err != nil {
 			return err
 		}
 		if len(pushRes.Failed) > 0 {
@@ -210,11 +257,7 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 		}
 		return nil
 	}
-	verb := "Allowed"
-	if action == "deny" {
-		verb = "Denied"
-	}
-	say(cmd, "%s %s (%s) in %s (config.toml).\n", verb, shown(formatDoorTarget(door, target, nil)), ruleID, shown(chosen.label()))
+	say(cmd, "%s\n", summary)
 	reportPolicyPushResult(cmd, pushRes)
 	return policyPushError(pushErr, pushRes.Failed)
 }

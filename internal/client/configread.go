@@ -1,11 +1,13 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -143,6 +145,55 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 
 // configCheckHint is the standard Try: line for config errors.
 func configCheckHint() string { return brand.Name + " config check" }
+
+// EnsureEditableFile ensures path (config.toml or hosts.toml under st) exists
+// by creating it with O_CREATE|O_EXCL under the matching exclusive config lock
+// so concurrent writers are never truncated.
+func (st *Store) EnsureEditableFile(ctx context.Context, path string) error {
+	st = st.orDefault()
+	var (
+		unlock func()
+		err    error
+	)
+	if filepath.Clean(path) == filepath.Clean(st.HostsPath()) {
+		unlock, err = st.lockHostsFile(ctx)
+	} else {
+		unlock, err = lockConfigFileFor(WithStore(ctx, st), "edit the policy")
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	if cerr := f.Close(); cerr != nil {
+		return fmt.Errorf("create %s: %w", path, cerr)
+	}
+	return nil
+}
+
+// ReadConfigFileUser reads path via ReadConfigFile and converts any
+// ConfigReadError into a KindFailed UserError pointing to config check.
+func ReadConfigFileUser(path string) (data []byte, exists bool, err error) {
+	data, exists, err = ReadConfigFile(path)
+	if err != nil {
+		var re *ConfigReadError
+		if errors.As(err, &re) {
+			return nil, exists, readErrToUser(re)
+		}
+		return nil, exists, err
+	}
+	return data, exists, nil
+}
 
 // readErrToUser turns a ConfigReadError on hosts.toml into a KindFailed
 // UserError pointing to config check (cli-spec 13.4).

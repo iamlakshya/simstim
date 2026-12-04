@@ -40,7 +40,8 @@ func policyEditCmd() *cobra.Command {
 }
 
 func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool) error {
-	path, needle, err := resolveEditTarget(cmd.Context(), storeOf(cmd), hostName, repo, profile, all)
+	st := storeOf(cmd)
+	path, needles, err := resolveEditTarget(cmd.Context(), st, hostName, repo, profile, all)
 	if err != nil {
 		return err
 	}
@@ -73,15 +74,13 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 			Kind: client.KindFailed,
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
+	if err := st.EnsureEditableFile(cmd.Context(), path); err != nil {
+		return err
 	}
-	if _, serr := os.Stat(path); os.IsNotExist(serr) {
-		if werr := os.WriteFile(path, nil, 0o600); werr != nil {
-			return fmt.Errorf("create %s: %w", path, werr)
-		}
+	line, err := findTOMLSectionLine(path, needles...)
+	if err != nil {
+		return err
 	}
-	line := findTOMLSectionLine(path, needle)
 	args := append([]string(nil), parts[1:]...)
 	if line > 1 && editorSupportsPlusLine(parts[0]) {
 		args = append(args, fmt.Sprintf("+%d", line))
@@ -93,6 +92,9 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	c := exec.CommandContext(cmd.Context(), parts[0], args...)
 	c.Stdin, c.Stdout, c.Stderr = ios.In, ios.Out, ios.ErrOut
 	if err := c.Run(); err != nil {
+		if cerr := cmd.Context().Err(); cerr != nil {
+			return cerr
+		}
 		return &client.UserError{
 			Msg:  "the editor failed: " + err.Error(),
 			Hint: "Set $EDITOR, or edit " + path + " directly.",
@@ -111,34 +113,34 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	return runPolicyApply(cmd, true, false, false)
 }
 
-func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, profile string, all bool) (path, needle string, err error) {
+func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, profile string, all bool) (path string, needles []string, err error) {
 	chosen := 0
 	if strings.TrimSpace(hostName) != "" {
 		chosen++
 		path = st.HostsPath()
-		needle = fmt.Sprintf(`name = %q`, strings.TrimSpace(hostName))
+		needles = []string{fmt.Sprintf(`name = %q`, strings.TrimSpace(hostName))}
 	}
 	if strings.TrimSpace(repo) != "" {
 		chosen++
 		r, rerr := resolvePolicyRepoFlag(ctx, repo)
 		if rerr != nil {
-			return "", "", rerr
+			return "", nil, rerr
 		}
 		path = st.SettingsPath()
-		needle = fmt.Sprintf(`[repos.%q]`, r)
+		needles = []string{fmt.Sprintf(`[repos.%q]`, r)}
 	}
-	if strings.TrimSpace(profile) != "" {
+	if p := strings.TrimSpace(profile); p != "" {
 		chosen++
 		path = st.SettingsPath()
-		needle = "[profiles." + strings.TrimSpace(profile) + "]"
+		needles = profileSectionNeedles(p)
 	}
 	if all {
 		chosen++
 		path = st.SettingsPath()
-		needle = "[network]"
+		needles = []string{"[network]"}
 	}
 	if chosen > 1 {
-		return "", "", &client.UserError{
+		return "", nil, &client.UserError{
 			Msg:  "pick one policy layer to edit: --host, --repo, --profile or --all",
 			Hint: "Pass only one layer flag.",
 			Code: "flags_conflict",
@@ -146,25 +148,56 @@ func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, pr
 		}
 	}
 	if chosen == 0 {
-		return st.SettingsPath(), "[network]", nil
+		return st.SettingsPath(), []string{"[network]"}, nil
 	}
-	return path, needle, nil
+	return path, needles, nil
 }
 
-func findTOMLSectionLine(path, needle string) int {
-	if needle == "" {
-		return 1
+// profileSectionNeedles returns the TOML header patterns that identify
+// [profiles.<name>] whether bare, double-quoted or literal-quoted.
+func profileSectionNeedles(name string) []string {
+	out := []string{fmt.Sprintf("[profiles.%q]", name)}
+	if isTOMLBareKey(name) {
+		out = append([]string{"[profiles." + name + "]"}, out...)
 	}
-	raw, err := os.ReadFile(path)
+	if !strings.ContainsRune(name, '\'') {
+		out = append(out, "[profiles.'"+name+"']")
+	}
+	return out
+}
+
+func isTOMLBareKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func findTOMLSectionLine(path string, needles ...string) (int, error) {
+	if len(needles) == 0 {
+		return 1, nil
+	}
+	raw, exists, err := client.ReadConfigFileUser(path)
 	if err != nil {
-		return 1
+		return 0, err
+	}
+	if !exists {
+		return 1, nil
 	}
 	for i, line := range strings.Split(string(raw), "\n") {
-		if matchTOMLSectionLine(line, needle) {
-			return i + 1
+		for _, needle := range needles {
+			if needle != "" && matchTOMLSectionLine(line, needle) {
+				return i + 1, nil
+			}
 		}
 	}
-	return 1
+	return 1, nil
 }
 
 // matchTOMLSectionLine matches a TOML table header or hosts.toml name line
