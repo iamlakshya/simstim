@@ -115,11 +115,16 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	if stage {
 		stopStage = context.AfterFunc(ctx, killProc)
 	}
+	closer := newSFTPCloser(ctx, sc, proc, stage, stopStage, killProc)
+	return sc, closer, nil
+}
+
+func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, stopStage func() bool, killProc func()) io.Closer {
 	var (
 		closeOnce sync.Once
 		closeErr  error
 	)
-	closer := closeFunc(func() error {
+	return closeFunc(func() error {
 		closeOnce.Do(func() {
 			defer stopStage()
 			unregisterSFTPReadDirGuard(sc)
@@ -132,41 +137,36 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 				_ = proc.Wait()
 				close(waitDone)
 			}()
-			if stage && ctx.Err() != nil {
-				killProc()
-			}
-			grace := 250 * time.Millisecond
-			if stage {
-				grace = 5 * time.Second
-			}
-			timer := time.NewTimer(grace)
-			defer timer.Stop()
-			if stage {
-				select {
-				case <-waitDone:
-				case <-ctx.Done():
-					killProc()
-					<-waitDone
-				case <-timer.C:
-					killProc()
-					<-waitDone
-				}
-			} else {
-				select {
-				case <-waitDone:
-				case <-timer.C:
-					killProc()
-					<-waitDone
-				}
-			}
-			cerr := <-scDone
-			if cerr != nil {
+			waitSFTPExit(ctx, waitDone, stage, killProc)
+			if cerr := <-scDone; cerr != nil {
 				closeErr = fmt.Errorf("close SFTP client: %w", cerr)
 			}
 		})
 		return closeErr
 	})
-	return sc, closer, nil
+}
+
+func waitSFTPExit(ctx context.Context, waitDone <-chan struct{}, stage bool, killProc func()) {
+	if stage && ctx.Err() != nil {
+		killProc()
+	}
+	grace := 250 * time.Millisecond
+	var cancelCh <-chan struct{}
+	if stage {
+		grace = 5 * time.Second
+		cancelCh = ctx.Done()
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-waitDone:
+	case <-cancelCh:
+		killProc()
+		<-waitDone
+	case <-timer.C:
+		killProc()
+		<-waitDone
+	}
 }
 
 type closeFunc func() error
