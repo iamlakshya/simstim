@@ -105,28 +105,24 @@ func cleanMirrorDirs(dirs []string) ([]string, error) {
 // Files are sanitised and written into a sibling staging folder first, then
 // swapped into place so rejected TOML or write failures never destroy existing
 // settings.
-func saveMirrorHomeFiles(id string, files []api.HomeFile, cleanDirs []string) ([]string, error) {
-	if err := api.ValidateMirrorHomeFiles(files, cleanDirs); err != nil {
-		return nil, mirrorPathError(err)
-	}
-	cleanedDirs, err := cleanMirrorDirs(cleanDirs)
-	if err != nil {
-		return nil, err
+func saveMirrorHomeFiles(id string, files []api.HomeFile) error {
+	if err := api.ValidateMirrorHomeFiles(files, nil); err != nil {
+		return mirrorPathError(err)
 	}
 	dst := mirrorHomeDir(id)
 	if len(files) == 0 {
 		if err := os.RemoveAll(dst); err != nil {
-			return nil, fmt.Errorf("clear mirrored settings: %w", err)
+			return fmt.Errorf("clear mirrored settings: %w", err)
 		}
-		return cleanedDirs, nil
+		return nil
 	}
 	sessDir := paths.SessionDir(id)
 	if err := paths.EnsurePrivateDir(sessDir); err != nil {
-		return nil, err
+		return err
 	}
 	tmpDir, err := os.MkdirTemp(sessDir, ".mirror-home-tmp-*")
 	if err != nil {
-		return nil, fmt.Errorf("create mirrored settings staging folder: %w", err)
+		return fmt.Errorf("create mirrored settings staging folder: %w", err)
 	}
 	cleanupTmp := true
 	defer func() {
@@ -135,13 +131,13 @@ func saveMirrorHomeFiles(id string, files []api.HomeFile, cleanDirs []string) ([
 		}
 	}()
 	if err := writeMirrorHomeStage(tmpDir, files); err != nil {
-		return nil, err
+		return err
 	}
 	if err := swapDirAtomic(tmpDir, dst, sessDir, ".mirror-home-old-"); err != nil {
-		return nil, fmt.Errorf("install mirrored settings: %w", err)
+		return fmt.Errorf("install mirrored settings: %w", err)
 	}
 	cleanupTmp = false
-	return cleanedDirs, nil
+	return nil
 }
 
 func writeMirrorHomeStage(tmpDir string, files []api.HomeFile) error {
@@ -240,60 +236,61 @@ func readMirrorHomeWalk(root *os.Root, rel string, depth int, visited *int, out 
 		dir = rel
 	}
 	err := readDirBatchInRoot(root, dir, func(e fs.DirEntry) error {
-		if len(*out) >= api.MaxMirrorHomeFiles {
-			return errMirrorHomeFull
-		}
-		*visited++
-		if *visited > maxMirrorWalkEntries {
-			return fmt.Errorf("mirrored settings folder exceeds maximum entry count (%d)", maxMirrorWalkEntries)
-		}
-		child := e.Name()
-		if rel != "" {
-			child = rel + "/" + e.Name()
-		}
-		fi, err := root.Lstat(child)
-		if err != nil {
-			return nil
-		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		if fi.IsDir() {
-			return readMirrorHomeWalk(root, child, depth+1, visited, out, total)
-		}
-		if !fi.Mode().IsRegular() {
-			return nil
-		}
-		clean, err := api.CheckMirrorHomeRelPath(child)
-		if err != nil {
-			return nil
-		}
-		if fi.Size() > api.MaxMirrorHomeFileBytes || *total+fi.Size() > api.MaxMirrorHomeTotalBytes {
-			return nil
-		}
-		data, err := readBoundedRootFile(root, clean, api.MaxMirrorHomeFileBytes)
-		if err != nil {
-			return fmt.Errorf("read mirrored setting %s: %w", clean, err)
-		}
-		if int64(len(data)) > api.MaxMirrorHomeFileBytes || *total+int64(len(data)) > api.MaxMirrorHomeTotalBytes {
-			return nil
-		}
-		*total += int64(len(data))
-		*out = append(*out, api.HomeFile{
-			RelPath: clean,
-			Data:    data,
-			Mode:    uint32(fi.Mode().Perm()),
-		})
-		if len(*out) >= api.MaxMirrorHomeFiles {
-			return errMirrorHomeFull
-		}
-		return nil
+		return readMirrorHomeEntry(root, rel, e.Name(), depth, visited, out, total)
 	})
 	if err != nil {
 		if errors.Is(err, errMirrorHomeFull) {
 			return err
 		}
 		return fmt.Errorf("read mirrored settings %s: %w", dir, err)
+	}
+	return nil
+}
+
+func readMirrorHomeEntry(root *os.Root, rel, name string, depth int, visited *int, out *[]api.HomeFile, total *int64) error {
+	if len(*out) >= api.MaxMirrorHomeFiles {
+		return errMirrorHomeFull
+	}
+	*visited++
+	if *visited > maxMirrorWalkEntries {
+		return fmt.Errorf("mirrored settings folder exceeds maximum entry count (%d)", maxMirrorWalkEntries)
+	}
+	child := name
+	if rel != "" {
+		child = rel + "/" + name
+	}
+	fi, lerr := root.Lstat(child)
+	if lerr != nil || fi.Mode()&fs.ModeSymlink != 0 {
+		return nil //nolint:nilerr // skip vanished or unreadable individual entries during mirrored settings scan
+	}
+	if fi.IsDir() {
+		return readMirrorHomeWalk(root, child, depth+1, visited, out, total)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil
+	}
+	clean, perr := api.CheckMirrorHomeRelPath(child)
+	if perr != nil {
+		return nil //nolint:nilerr // skip disallowed relative paths during mirrored settings scan
+	}
+	if fi.Size() > api.MaxMirrorHomeFileBytes || *total+fi.Size() > api.MaxMirrorHomeTotalBytes {
+		return nil
+	}
+	data, err := readBoundedRootFile(root, clean, api.MaxMirrorHomeFileBytes)
+	if err != nil {
+		return fmt.Errorf("read mirrored setting %s: %w", clean, err)
+	}
+	if int64(len(data)) > api.MaxMirrorHomeFileBytes || *total+int64(len(data)) > api.MaxMirrorHomeTotalBytes {
+		return nil
+	}
+	*total += int64(len(data))
+	*out = append(*out, api.HomeFile{
+		RelPath: clean,
+		Data:    data,
+		Mode:    uint32(fi.Mode().Perm()),
+	})
+	if len(*out) >= api.MaxMirrorHomeFiles {
+		return errMirrorHomeFull
 	}
 	return nil
 }

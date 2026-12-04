@@ -41,50 +41,11 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 	}
 	defer unlock()
 
-	m, err := LoadManifest(a.ID)
-	if err != nil {
-		return api.RewindResult{}, UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
-	}
-	keep, err := checkCheckpointEligible(m)
-	if err != nil {
-		return api.RewindResult{}, err
-	}
-	// Check host drain before stopping the live sandbox or mutating disk and
-	// checkpoints (Agy #4).
-	if isWalled(m) {
-		if err := checkDrain(true); err != nil {
-			return api.RewindResult{}, err
-		}
-	}
-	secrets, err := resumeSecrets(m.Secrets, a.Secrets)
-	if err != nil {
-		return api.RewindResult{}, err
-	}
-	recs, err := LoadCheckpoints(m.ID)
-	if err != nil {
-		return api.RewindResult{}, UserError("rewind_failed", "cannot read checkpoints: "+err.Error(), "Check the session folder permissions.")
-	}
-	target, err := resolveCheckpointTarget(m, recs, a.Name, a.Index)
+	m, keep, secrets, target, targetDisk, err := prepareRewindLocked(a)
 	if err != nil {
 		return api.RewindResult{}, err
 	}
 	ownAccount := m.Wall != nil && m.Wall.OwnAccount
-	targetDisk := CheckpointDiskPath(m.ID, target.Name)
-	if !ownAccount {
-		if _, err := os.Stat(targetDisk); err != nil {
-			return api.RewindResult{}, UserError("rewind_unknown",
-				fmt.Sprintf("%s checkpoint %s is missing on disk", m.Name, target.Name),
-				rewindListHint(m))
-		}
-	}
-
-	// Pre-check resumeArgv against the target checkpoint's agent state before
-	// stopping the live sandbox or mutating disk.img (Agy #9).
-	checkM := *m
-	applyCheckpointAgentState(&checkM, target)
-	if _, _, err := resumeArgv(&checkM); err != nil {
-		return api.RewindResult{}, err
-	}
 
 	// Capture live branch heads before stopping the sandbox (best-effort).
 	preRefs := currentRefsForSession(m)
@@ -145,6 +106,53 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 		PreRewind:  preName,
 		Session:    infoFrom(m, alive(m.ID)),
 	}, nil
+}
+
+func prepareRewindLocked(a api.RewindArgs) (m *Manifest, keep int, secrets map[string]api.Secret, target CheckpointRecord, targetDisk string, err error) {
+	m, err = LoadManifest(a.ID)
+	if err != nil {
+		return nil, 0, nil, CheckpointRecord{}, "", UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
+	}
+	keep, err = checkCheckpointEligible(m)
+	if err != nil {
+		return nil, 0, nil, CheckpointRecord{}, "", err
+	}
+	// Check host drain before stopping the live sandbox or mutating disk and
+	// checkpoints (Agy #4).
+	if isWalled(m) {
+		if err := checkDrain(true); err != nil {
+			return nil, 0, nil, CheckpointRecord{}, "", err
+		}
+	}
+	secrets, err = resumeSecrets(m.Secrets, a.Secrets)
+	if err != nil {
+		return nil, 0, nil, CheckpointRecord{}, "", err
+	}
+	recs, err := LoadCheckpoints(m.ID)
+	if err != nil {
+		return nil, 0, nil, CheckpointRecord{}, "", UserError("rewind_failed", "cannot read checkpoints: "+err.Error(), "Check the session folder permissions.")
+	}
+	target, err = resolveCheckpointTarget(m, recs, a.Name, a.Index)
+	if err != nil {
+		return nil, 0, nil, CheckpointRecord{}, "", err
+	}
+	ownAccount := m.Wall != nil && m.Wall.OwnAccount
+	targetDisk = CheckpointDiskPath(m.ID, target.Name)
+	if !ownAccount {
+		if _, err := os.Stat(targetDisk); err != nil {
+			return nil, 0, nil, CheckpointRecord{}, "", UserError("rewind_unknown",
+				fmt.Sprintf("%s checkpoint %s is missing on disk", m.Name, target.Name),
+				rewindListHint(m))
+		}
+	}
+	// Pre-check resumeArgv against the target checkpoint's agent state before
+	// stopping the live sandbox or mutating disk.img (Agy #9).
+	checkM := *m
+	applyCheckpointAgentState(&checkM, target)
+	if _, _, err := resumeArgv(&checkM); err != nil {
+		return nil, 0, nil, CheckpointRecord{}, "", err
+	}
+	return m, keep, secrets, target, targetDisk, nil
 }
 
 func resolveCheckpointTarget(m *Manifest, recs []CheckpointRecord, name string, index int) (CheckpointRecord, error) {

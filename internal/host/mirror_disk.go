@@ -239,6 +239,22 @@ func stageMicroVMReposForGuest(m *Manifest, stageRoot *os.Root, diskRoot string,
 	return nil
 }
 
+func copyBudgetedSeedFile(stageRoot, dstRoot *os.Root, srcRel, dstRel, hintSubject string, fileSize int64, budget *stageCopyBudget) error {
+	rem := maxStageCopyBytes - budget.bytes
+	if rem < 0 || fileSize > rem {
+		return UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce "+hintSubject+" size and try again.")
+	}
+	n, err := copyFileBetweenRootsBounded(stageRoot, srcRel, dstRoot, dstRel, 0o600, rem)
+	if errors.Is(err, errCopyTooBig) {
+		return UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce "+hintSubject+" size and try again.")
+	}
+	if err != nil {
+		return err
+	}
+	budget.bytes += n
+	return nil
+}
+
 func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpec, single bool, cwdRel string, budget *stageCopyBudget) (api.GuestSeedItem, string, error) {
 	bundleSrc, err := cleanStageRel(s.BundleRel)
 	if err != nil {
@@ -253,18 +269,9 @@ func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpe
 		return api.GuestSeedItem{}, "", UserError("seed_failed", err.Error(), "Check that the local repository has commits on its current branch.")
 	}
 	bundleDst := strconv.Itoa(idx) + ".bundle"
-	rem := maxStageCopyBytes - budget.bytes
-	if rem < 0 || st.Size() > rem {
-		return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged repository size and try again.")
-	}
-	n, err := copyFileBetweenRootsBounded(stageRoot, bundleSrc, dstRoot, bundleDst, 0o600, rem)
-	if errors.Is(err, errCopyTooBig) {
-		return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged repository size and try again.")
-	}
-	if err != nil {
+	if err := copyBudgetedSeedFile(stageRoot, dstRoot, bundleSrc, bundleDst, "staged repository", st.Size(), budget); err != nil {
 		return api.GuestSeedItem{}, "", err
 	}
-	budget.bytes += n
 	var patchDst string
 	if s.PatchRel != "" {
 		patchSrc, err := cleanStageRel(s.PatchRel)
@@ -276,18 +283,9 @@ func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpe
 			return api.GuestSeedItem{}, "", UserError("seed_failed", fmt.Sprintf("staged patch for %s is missing", s.Name), "Run the command again.")
 		}
 		patchDst = strconv.Itoa(idx) + ".patch"
-		rem = maxStageCopyBytes - budget.bytes
-		if rem < 0 || pst.Size() > rem {
-			return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged patch size and try again.")
-		}
-		pn, err := copyFileBetweenRootsBounded(stageRoot, patchSrc, dstRoot, patchDst, 0o600, rem)
-		if errors.Is(err, errCopyTooBig) {
-			return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged patch size and try again.")
-		}
-		if err != nil {
+		if err := copyBudgetedSeedFile(stageRoot, dstRoot, patchSrc, patchDst, "staged patch", pst.Size(), budget); err != nil {
 			return api.GuestSeedItem{}, "", err
 		}
-		budget.bytes += pn
 	}
 	var untrackedDst string
 	if s.UntrackedRel != "" {
@@ -418,7 +416,7 @@ func seedMicroVMWorkspaceCopy(m *Manifest, stageDir, workDir string, ws *api.Wor
 		return fmt.Errorf("open microvm work folder: %w", err)
 	}
 	defer dstRoot.Close()
-	if err := copyStageTreeToRoot(stageRoot, rel, dstRoot, "", false); err != nil {
+	if err := copyStageTreeToRoot(stageRoot, rel, dstRoot, false); err != nil {
 		return err
 	}
 	return ensureGuestCwdSubdir(workDir, m)

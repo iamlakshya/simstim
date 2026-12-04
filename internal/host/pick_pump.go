@@ -236,11 +236,11 @@ func (p *pickPump) frame(f proto.Frame) (end pickEnd, done bool, err error) {
 		// Keep what the terminal shows in its scrollback, then start clean.
 		_, rows := p.size()
 		if err := p.write([]byte(fmt.Sprintf("\x1b[%d;1H%s\x1b[H", rows, newlines(rows)))); err != nil {
-			return end, true, fmt.Errorf("write terminal output: %w", err)
+			return end, true, err
 		}
 	case proto.TSnapshot:
 		if err := p.write(f.Payload); err != nil {
-			return end, true, fmt.Errorf("write terminal output: %w", err)
+			return end, true, err
 		}
 		p.tracker.Feed(f.Payload)
 	case proto.TOutput:
@@ -248,7 +248,7 @@ func (p *pickPump) frame(f proto.Frame) (end pickEnd, done bool, err error) {
 		if off, data, derr := proto.DecodeOutput(f.Payload); derr == nil {
 			if show, fresh := p.cu.Feed(off, data); fresh != nil {
 				if err := p.write(show); err != nil {
-					return end, true, fmt.Errorf("write terminal output: %w", err)
+					return end, true, err
 				}
 				p.tracker.Feed(fresh)
 			}
@@ -308,8 +308,10 @@ func (p *pickPump) write(b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
-	_, err := p.out.Write(b)
-	return err
+	if _, err := p.out.Write(b); err != nil {
+		return fmt.Errorf("write terminal output: %w", err)
+	}
+	return nil
 }
 
 func newlines(n int) string {

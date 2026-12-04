@@ -40,14 +40,14 @@ func TestSaveMirrorHomeFilesAtomicAndRefreshMirrorRefusesAlive(t *testing.T) {
 
 	// 1. Save valid TOML settings, then attempt an update with broken TOML:
 	// prior valid settings must remain intact on disk.
-	if _, err := saveMirrorHomeFiles(id, []api.HomeFile{
+	if err := saveMirrorHomeFiles(id, []api.HomeFile{
 		{RelPath: ".codex/config.toml", Data: []byte("model = \"o3\"\n")},
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("initial saveMirrorHomeFiles: %v", err)
 	}
-	if _, err := saveMirrorHomeFiles(id, []api.HomeFile{
+	if err := saveMirrorHomeFiles(id, []api.HomeFile{
 		{RelPath: ".codex/config.toml", Data: []byte("[broken toml")},
-	}, nil); err == nil {
+	}); err == nil {
 		t.Fatal("expected malformed TOML to fail saveMirrorHomeFiles")
 	}
 	loaded, err := LoadMirrorHomeFiles(id)

@@ -404,7 +404,7 @@ func TestInstallRestoreUnitAndCleanupPrepareUseSeamAndXDG(t *testing.T) {
 
 	// 2. cleanupPrepareSession routes stop through systemctl seam.
 	calls = nil
-	cleanupPrepareSession("prpc2345")
+	_ = cleanupPrepareSession("prpc2345")
 	foundStop := false
 	for _, c := range calls {
 		if len(c) == 2 && c[0] == "stop" && c[1] == UnitName("prpc2345") {

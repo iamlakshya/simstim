@@ -58,7 +58,7 @@ func applyMirrorWorkspaceCopy(m *Manifest, stageDir string, ws *api.WorkspaceCop
 		return fmt.Errorf("open workspace %s: %w", dst, err)
 	}
 	defer dstRoot.Close()
-	if err := copyStageTreeToRoot(stageRoot, rel, dstRoot, "", false); err != nil {
+	if err := copyStageTreeToRoot(stageRoot, rel, dstRoot, false); err != nil {
 		return err
 	}
 	return ensureGuestCwdSubdir(dst, m)
@@ -78,7 +78,7 @@ func copyStagedUntrackedToRepo(stageRoot *os.Root, stageRel, destDir string) err
 		return fmt.Errorf("open seeded repository %s: %w", destDir, err)
 	}
 	defer dstRoot.Close()
-	return copyStageTreeToRoot(stageRoot, clean, dstRoot, "", true)
+	return copyStageTreeToRoot(stageRoot, clean, dstRoot, true)
 }
 
 type stageCopyBudget struct {
@@ -87,12 +87,12 @@ type stageCopyBudget struct {
 }
 
 // copyStageTreeToRoot copies regular files and directories from srcRoot/srcRel
-// into dstRoot/dstRel without following symlinks, enforcing entry, byte and
-// depth limits. When refuseGit is true, any ".git" path segment is refused so
+// into dstRoot without following symlinks, enforcing entry, byte and depth
+// limits. When refuseGit is true, any ".git" path segment is refused so
 // untracked files can never touch git metadata.
-func copyStageTreeToRoot(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, refuseGit bool) error {
+func copyStageTreeToRoot(srcRoot *os.Root, srcRel string, dstRoot *os.Root, refuseGit bool) error {
 	var budget stageCopyBudget
-	return copyStageTreeWalk(srcRoot, srcRel, dstRoot, dstRel, refuseGit, 0, &budget)
+	return copyStageTreeWalk(srcRoot, srcRel, dstRoot, "", refuseGit, 0, &budget)
 }
 
 func copyStageTreeWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, refuseGit bool, depth int, budget *stageCopyBudget) error {

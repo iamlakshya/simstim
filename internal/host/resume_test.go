@@ -168,7 +168,7 @@ func TestResumePreservesMirrorHomeWhenAdmissionRefuses(t *testing.T) {
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveMirrorHomeFiles(id, []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"orig":true}`)}}, nil); err != nil {
+	if err := saveMirrorHomeFiles(id, []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"orig":true}`)}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -282,7 +282,7 @@ func TestResumeAndRewindCheckDrainBeforeStoppingOrMutating(t *testing.T) {
 	if err := resM.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveMirrorHomeFiles(resID, []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"orig":true}`)}}, nil); err != nil {
+	if err := saveMirrorHomeFiles(resID, []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"orig":true}`)}}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Resume(api.ResumeArgs{

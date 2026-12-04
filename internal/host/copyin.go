@@ -238,7 +238,7 @@ func readDirBatchInRoot(root *os.Root, rel string, visit func(fs.DirEntry) error
 	}
 	f, err := root.Open(rel)
 	if err != nil {
-		return err
+		return fmt.Errorf("open dir %s: %w", rel, err)
 	}
 	defer f.Close()
 	for {
@@ -252,7 +252,7 @@ func readDirBatchInRoot(root *os.Root, rel string, visit func(fs.DirEntry) error
 			return nil
 		}
 		if rerr != nil {
-			return rerr
+			return fmt.Errorf("read dir %s: %w", rel, rerr)
 		}
 	}
 }

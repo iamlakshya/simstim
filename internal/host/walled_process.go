@@ -87,11 +87,11 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 	argv = expandSandboxShell(argv, a.Shell, rootfsDir)
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id, guestHome)
+	wsHost, wsGuest, gi, missing, err := prepareProcessWorkspace(a, id, guestHome) //nolint:contextcheck // git worktree ops enforce bounded internal timeouts
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
+	defer func() { //nolint:contextcheck // cleanup uses bounded internal timeouts so cancellation still removes unadmitted state
 		if err != nil {
 			var cleaned bool
 			cleaned, err = cleanupUnadmittedSession(err, id, gi)
@@ -106,7 +106,7 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 	if err != nil {
 		return nil, err
 	}
-	sessSetup, err := resolveSandboxedSetupHooks(a, wsHost, wsGuest, wsHost == paths.WorkDir(id), gi)
+	sessSetup, err := resolveSandboxedSetupHooks(a, wsHost, wsGuest, wsHost == paths.WorkDir(id), gi) //nolint:contextcheck // git repo probe enforces bounded internal timeout
 	if err != nil {
 		gi = nil // resolveSandboxedSetupHooks already called discardWorktreeOnErr
 		return nil, err
@@ -118,12 +118,12 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 
 	argv[0] = guestArg0
 	name := defaultProcessSessionName(a, wsGuest, gi)
-	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
+	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline) //nolint:contextcheck // terminfo lookup uses bounded internal timeout
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
 	repoName := strings.TrimSpace(a.Repo)
 	if repoName == "" && wsHost != "" {
-		repoName = detectHostRepoOrigin(wsHost)
+		repoName = detectHostRepoOrigin(wsHost) //nolint:contextcheck // git repo probe enforces bounded internal timeout
 	}
 	rpol, err := resolveWalledPolicy(a, name, kind, ws)
 	if err != nil {
@@ -165,9 +165,9 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
-		return saveDeferredSessionWithNeed(m, a.Need)
+		return saveDeferredSessionWithNeed(m, a.Need) //nolint:contextcheck // admission lock uses bounded internal timeout
 	}
-	return startSessionWithNeed(m, a.Secrets, a.Need)
+	return startSessionWithNeed(m, a.Secrets, a.Need) //nolint:contextcheck // session lock and admission use bounded internal timeouts
 }
 
 func guestHookHelperPath() string {
@@ -236,15 +236,11 @@ func defaultProcessSessionName(a NewArgs, wsGuest string, gi *GitInfo) string {
 	return folderName(namePath)
 }
 
-// resolveWalledCommand resolves the command to run inside a process or gVisor
-// wall. Known agents always come from their pinned, SHA-256-verified release in
-// the host's content-addressed artefact cache — never from ~/.local or host
-// PATH (decision 0061). Shells and custom commands resolve strictly against the
-// session's pinned image rootfs or guest paths.
-func resolveWalledCommand(a NewArgs, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
-	return resolveWalledCommandContext(context.Background(), a, agent, known, arg0, wsGuest, rootfsDir, imageRef)
-}
-
+// resolveWalledCommandContext resolves the command to run inside a process or
+// gVisor wall. Known agents always come from their pinned, SHA-256-verified
+// release in the host's content-addressed artefact cache — never from ~/.local
+// or host PATH (decision 0061). Shells and custom commands resolve strictly
+// against the session's pinned image rootfs or guest paths.
 func resolveWalledCommandContext(ctx context.Context, a NewArgs, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
 	if len(a.Argv) == 0 && known && agent.IsShell {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))

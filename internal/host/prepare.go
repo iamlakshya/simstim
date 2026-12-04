@@ -92,21 +92,7 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (res api.PrepareResu
 	}
 	id := info.ID
 	defer func() {
-		if cerr := prepareCleanupSession(id); cerr != nil {
-			if retErr == nil {
-				res = api.PrepareResult{}
-				retErr = prepareBootError(fmt.Errorf("cleanup test sandbox %s: %w", id, cerr), level)
-			} else {
-				var pe *proto.Error
-				if errors.As(retErr, &pe) && pe != nil {
-					cp := *pe
-					cp.Message = strings.TrimSuffix(cp.Message, ".") + "; cleanup failed: " + cerr.Error()
-					retErr = &cp
-				} else {
-					retErr = fmt.Errorf("%w (cleanup failed: %w)", retErr, cerr)
-				}
-			}
-		}
+		finalizePrepareCleanup(id, level, &res, &retErr)
 	}()
 
 	if err := pctx.Err(); err != nil {
@@ -140,6 +126,26 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (res api.PrepareResu
 	}
 	res.BootMS = time.Since(start).Milliseconds()
 	return res, nil
+}
+
+func finalizePrepareCleanup(id, level string, res *api.PrepareResult, retErr *error) {
+	cerr := prepareCleanupSession(id)
+	if cerr == nil {
+		return
+	}
+	if *retErr == nil {
+		*res = api.PrepareResult{}
+		*retErr = prepareBootError(fmt.Errorf("cleanup test sandbox %s: %w", id, cerr), level)
+		return
+	}
+	var pe *proto.Error
+	if errors.As(*retErr, &pe) && pe != nil {
+		cp := *pe
+		cp.Message = strings.TrimSuffix(cp.Message, ".") + "; cleanup failed: " + cerr.Error()
+		*retErr = &cp
+		return
+	}
+	*retErr = fmt.Errorf("%w (cleanup failed: %w)", *retErr, cerr)
 }
 
 func resolvePrepareLevel(requested string, probe api.CapProbe) (string, error) {

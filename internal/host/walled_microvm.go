@@ -214,7 +214,7 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 		argv[0] = "/opt/agents/bin/" + agent.Release.BinaryName(argv[0])
 	}
 	extraPathDirs := []string{"/opt/agents/bin"}
-	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
+	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline) //nolint:contextcheck // terminfo lookup uses bounded internal timeout
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
 	rpol, err := resolveWalledPolicy(a, name, kind, ws)
@@ -268,9 +268,9 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
-		return saveDeferredSessionWithNeed(m, a.Need)
+		return saveDeferredSessionWithNeed(m, a.Need) //nolint:contextcheck // admission lock uses bounded internal timeout
 	}
-	return startSessionWithNeed(m, a.Secrets, a.Need)
+	return startSessionWithNeed(m, a.Secrets, a.Need) //nolint:contextcheck // session lock and admission use bounded internal timeouts
 }
 
 func resolveMicroVMSandboxOptions(pol *api.Policy, a NewArgs) (systemMode string, sudo, docker bool, cpAsked *int) {

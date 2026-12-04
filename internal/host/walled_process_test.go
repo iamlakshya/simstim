@@ -141,9 +141,9 @@ func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T)
 		t.Fatal("claude missing")
 	}
 	const testImg = "docker.io/library/buildpack-deps:trixie-scm"
-	g0, mounts, pathDirs, err := resolveWalledCommand(NewArgs{Agent: "claude"}, claude, true, "claude", "/work/app", rootfsDir, testImg)
+	g0, mounts, pathDirs, err := resolveWalledCommandContext(context.Background(), NewArgs{Agent: "claude"}, claude, true, "claude", "/work/app", rootfsDir, testImg)
 	if err != nil {
-		t.Fatalf("resolveWalledCommand(claude): %v", err)
+		t.Fatalf("resolveWalledCommandContext(claude): %v", err)
 	}
 	if g0 != "/opt/agents/bin/claude" || !slices.Equal(pathDirs, []string{"/opt/agents/bin"}) {
 		t.Fatalf("got (%q, %v), want (/opt/agents/bin/claude, [/opt/agents/bin])", g0, pathDirs)
@@ -153,17 +153,17 @@ func TestResolveWalledCommandIgnoresHostLocalBinAndUsesPinnedCache(t *testing.T)
 	}
 
 	// Custom command in the session image resolves inside rootfs.
-	if imgBin, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"in-image-tool"}}, agents.Agent{}, false, "in-image-tool", "/work/app", rootfsDir, testImg); err != nil || imgBin != "/usr/bin/in-image-tool" {
-		t.Fatalf("resolveWalledCommand(in-image-tool) = (%q, %v), want (/usr/bin/in-image-tool, nil)", imgBin, err)
+	if imgBin, _, _, err := resolveWalledCommandContext(context.Background(), NewArgs{Argv: []string{"in-image-tool"}}, agents.Agent{}, false, "in-image-tool", "/work/app", rootfsDir, testImg); err != nil || imgBin != "/usr/bin/in-image-tool" {
+		t.Fatalf("resolveWalledCommandContext(in-image-tool) = (%q, %v), want (/usr/bin/in-image-tool, nil)", imgBin, err)
 	}
 	// Custom command pointing into ~/.local/bin must be refused (never mounted) and name the image.
-	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, agents.Agent{}, false, filepath.Join(localBin, "claude"), "/work/app", rootfsDir, testImg); err == nil {
+	if _, _, _, err := resolveWalledCommandContext(context.Background(), NewArgs{Argv: []string{filepath.Join(localBin, "claude")}}, agents.Agent{}, false, filepath.Join(localBin, "claude"), "/work/app", rootfsDir, testImg); err == nil {
 		t.Fatal("custom command under ~/.local/bin unexpectedly succeeded")
 	} else if !strings.Contains(err.Error(), testImg) || strings.Contains(err.Error(), "on this host") {
 		t.Errorf("path-not-in-image err = %q, want image %q and no 'on this host'", err.Error(), testImg)
 	}
 	// Custom command by name found ONLY in ~/.local/bin or host /usr/bin must be refused and name the image.
-	if _, _, _, err := resolveWalledCommand(NewArgs{Argv: []string{"host-only-tool-xyz"}}, agents.Agent{}, false, "host-only-tool-xyz", "/work/app", rootfsDir, testImg); err == nil {
+	if _, _, _, err := resolveWalledCommandContext(context.Background(), NewArgs{Argv: []string{"host-only-tool-xyz"}}, agents.Agent{}, false, "host-only-tool-xyz", "/work/app", rootfsDir, testImg); err == nil {
 		t.Fatal("host-only custom command unexpectedly succeeded")
 	} else if !strings.Contains(err.Error(), "host-only-tool-xyz is not in the session's image "+testImg) || strings.Contains(err.Error(), "on this host") {
 		t.Errorf("bare-not-in-image err = %q, want image %q and no 'on this host'", err.Error(), testImg)
@@ -427,11 +427,11 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 		t.Fatal("cleanupUnadmittedSession(unadmit1) = false for unadmitted session, want true")
 	}
 
-	// resolveWalledCommand checks agent.IsShell rather than literal kind == "shell".
+	// resolveWalledCommandContext checks agent.IsShell rather than literal kind == "shell".
 	customShell := agents.Agent{Kind: "alt-shell", IsShell: true}
-	got, _, _, err := resolveWalledCommand(NewArgs{}, customShell, true, "", "/work", rf, "example.test/dev:v1")
+	got, _, _, err := resolveWalledCommandContext(context.Background(), NewArgs{}, customShell, true, "", "/work", rf, "example.test/dev:v1")
 	if err != nil || got != "/bin/sh" {
-		t.Fatalf("resolveWalledCommand(IsShell=true) = (%q, %v), want (/bin/sh, nil)", got, err)
+		t.Fatalf("resolveWalledCommandContext(IsShell=true) = (%q, %v), want (/bin/sh, nil)", got, err)
 	}
 }
 

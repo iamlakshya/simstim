@@ -73,13 +73,13 @@ func TestStageConversationAndGuestSeedEnforceActualByteAndEntryCaps(t *testing.T
 	defer dstRoot.Close()
 
 	maxStageCopyEntries = 3
-	if err := copyStageTreeToRoot(srcRoot, "ws", dstRoot, "", false); !isProtoErrorCode(err, "cp_too_big") {
+	if err := copyStageTreeToRoot(srcRoot, "ws", dstRoot, false); !isProtoErrorCode(err, "cp_too_big") {
 		t.Fatalf("copyStageTreeToRoot over entry cap = %v, want cp_too_big", err)
 	}
 
 	maxStageCopyEntries = 100
 	maxStageCopyBytes = 10
-	if err := copyStageTreeToRoot(srcRoot, "ws", dstRoot, "", false); !isProtoErrorCode(err, "cp_too_big") {
+	if err := copyStageTreeToRoot(srcRoot, "ws", dstRoot, false); !isProtoErrorCode(err, "cp_too_big") {
 		t.Fatalf("copyStageTreeToRoot over byte cap = %v, want cp_too_big", err)
 	}
 
@@ -167,7 +167,7 @@ func TestStageAndConversationWalkBounds(t *testing.T) {
 	}
 	defer dstRoot.Close()
 
-	err = copyStageTreeToRoot(srcRoot, "ws", dstRoot, "", false)
+	err = copyStageTreeToRoot(srcRoot, "ws", dstRoot, false)
 	var pe *proto.Error
 	if !errors.As(err, &pe) || pe.Code != "cp_too_big" {
 		t.Fatalf("deep copyStageTreeToRoot = %v, want cp_too_big", err)

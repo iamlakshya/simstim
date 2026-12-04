@@ -272,7 +272,7 @@ func newWalledContext(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 	case "gvisor":
 		return newGVisorWalled(ctx, a)
 	case "plain":
-		return newPlainWalled(a)
+		return newPlainWalled(a) //nolint:contextcheck // plain wall uses bounded internal timeouts for login env and launch
 	default:
 		return nil, UserError("wall_unavailable", fmt.Sprintf("wall %q is not available in this build", a.Wall),
 			"Use --wall microvm, --wall gvisor, --wall process, or --wall none for an unwalled session.")

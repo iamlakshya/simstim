@@ -288,25 +288,7 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 		os.Remove(paths.Socket(id))
 		return opAcked, nil
 	}
-	var stopErr error
-	switch {
-	case m != nil && m.Run.Unit != "":
-		stopErr = stopUnitChecked(m.Run.Unit)
-	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
-		if alive(id) {
-			if !killHolder(m.Run.HolderPID) {
-				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
-			}
-		} else if wasAlive || sameHelperExecutable(m.Run.HolderPID) {
-			if !waitGone(m.Run.HolderPID, stopWait) && !killHolder(m.Run.HolderPID) {
-				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
-			}
-		}
-	default:
-		if alive(id) {
-			stopErr = UserError("stop_failed", fmt.Sprintf("session %s is still running with no unit or holder PID to stop", id), "Check host processes and try again.")
-		}
-	}
+	stopErr := stopHolderUnitOrPID(id, m, wasAlive)
 	if stopErr == nil && alive(id) {
 		stopErr = UserError("stop_failed", fmt.Sprintf("session %s is still running after stop", id), "Check host processes and try again.")
 	}
@@ -320,6 +302,29 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 	os.Remove(paths.VMMSocketDir(id))
 	RemoveResourceStats(id)
 	return opAcked, nil
+}
+
+func stopHolderUnitOrPID(id string, m *Manifest, wasAlive bool) error {
+	switch {
+	case m != nil && m.Run.Unit != "":
+		return stopUnitChecked(m.Run.Unit)
+	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
+		if alive(id) {
+			if !killHolder(m.Run.HolderPID) {
+				return UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+			}
+			return nil
+		}
+		if (wasAlive || sameHelperExecutable(m.Run.HolderPID)) && !waitGone(m.Run.HolderPID, stopWait) && !killHolder(m.Run.HolderPID) {
+			return UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+		}
+		return nil
+	default:
+		if alive(id) {
+			return UserError("stop_failed", fmt.Sprintf("session %s is still running with no unit or holder PID to stop", id), "Check host processes and try again.")
+		}
+		return nil
+	}
 }
 
 func sameHelperExecutable(pid int) bool {
