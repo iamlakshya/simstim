@@ -136,12 +136,7 @@ func readDir(ctx context.Context, dir string) (map[string][]byte, error) {
 	}
 	defer root.Close()
 
-	mf, err := root.Open(cacheCompleteFile)
-	if err != nil {
-		return nil, fmt.Errorf("read helper cache marker: %w", err)
-	}
-	manifestBytes, merr := readBounded(ctx, mf, maxChecksumsBytes)
-	_ = mf.Close()
+	manifestBytes, merr := readRootFileBounded(ctx, root, cacheCompleteFile, maxChecksumsBytes)
 	if merr != nil {
 		return nil, fmt.Errorf("read helper cache marker: %w", merr)
 	}
@@ -181,24 +176,24 @@ func readDir(ctx context.Context, dir string) (map[string][]byte, error) {
 }
 
 func readRootFileBounded(ctx context.Context, root *os.Root, leaf string, limit int64) ([]byte, error) {
-	f, err := root.Open(leaf)
+	f, err := openRootReadNoBlock(root, leaf)
 	if err != nil {
-		return nil, fmt.Errorf("open cached helper %s: %w", leaf, err)
+		return nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("stat cached helper %s: %w", leaf, err)
+		return nil, fmt.Errorf("stat cached file %s: %w", leaf, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("cached helper %s is not a regular file", leaf)
+		return nil, fmt.Errorf("cached file %s is not a regular file", leaf)
 	}
 	if info.Size() > limit {
-		return nil, fmt.Errorf("cached helper %s exceeds size limit of %d bytes", leaf, limit)
+		return nil, fmt.Errorf("cached file %s exceeds size limit of %d bytes", leaf, limit)
 	}
 	b, err := readBounded(ctx, f, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read cached helper %s: %w", leaf, err)
+		return nil, fmt.Errorf("read cached file %s: %w", leaf, err)
 	}
 	return b, nil
 }
