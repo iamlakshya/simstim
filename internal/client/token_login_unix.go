@@ -3,13 +3,16 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/muesli/cancelreader"
@@ -23,6 +26,15 @@ var openTokenLoginReader = cancelreader.NewReader
 func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, filter *TokenStreamFilter) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.WaitDelay = 2 * time.Second
+	// pty.StartWithSize places cmd in its own session and process group
+	// (PGID == PID). Signal the whole process group on cancellation so
+	// descendants that ignore SIGHUP cannot outlive the login run.
+	cmd.Cancel = func() error {
+		if cmd.Process == nil || cmd.Process.Pid <= 0 {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 
 	ws := &pty.Winsize{Rows: 24, Cols: 120}
 	var inFile *os.File
@@ -36,6 +48,9 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 
 	var cr cancelreader.CancelReader
 	if in != nil {
+		if !tokenLoginInputInterruptible(in) {
+			return fmt.Errorf("login input reader %T is not cancellable", in)
+		}
 		var err error
 		cr, err = openTokenLoginReader(in)
 		if err != nil {
@@ -49,6 +64,11 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 			_ = cr.Close()
 		}
 		return fmt.Errorf("start pty for %s: %w", argv[0], err)
+	}
+	pgid := 0
+	if cmd.Process != nil && cmd.Process.Pid > 0 {
+		pgid = cmd.Process.Pid
+		defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }()
 	}
 	defer func() { _ = ptmx.Close() }()
 
@@ -67,6 +87,9 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 	go pumpPTYOutput(ptmx, filter, doneOut)
 
 	waitErr := cmd.Wait()
+	if pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
 	// Drain any remaining bytes buffered in the PTY before closing ptmx.
 	// If a background child kept the slave PTY open, closing unblocks Read.
 	select {
@@ -80,6 +103,15 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 		return fmt.Errorf("wait %s: %w", argv[0], waitErr)
 	}
 	return nil
+}
+
+func tokenLoginInputInterruptible(in io.Reader) bool {
+	switch in.(type) {
+	case *os.File, *bytes.Reader, *bytes.Buffer, *strings.Reader:
+		return true
+	default:
+		return false
+	}
 }
 
 func clampWinsizeDim(v int) uint16 {

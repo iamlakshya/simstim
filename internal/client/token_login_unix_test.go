@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,5 +70,98 @@ func TestRunTokenLoginPropagatesInputReaderError(t *testing.T) {
 	err := runTokenLoginPlatform(context.Background(), []string{"/bin/true"}, strings.NewReader("x"), NewTokenStreamFilter("sk-", io.Discard))
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("runTokenLoginPlatform err = %v, want wrapping %v", err, sentinel)
+	}
+}
+
+func TestRunTokenLoginKillsProcessGroupDescendants(t *testing.T) {
+	waitPIDFile := func(t *testing.T, pidPath string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			b, err := os.ReadFile(pidPath)
+			if err == nil {
+				s := strings.TrimSpace(string(b))
+				if pid, perr := strconv.Atoi(s); perr == nil && pid > 0 {
+					return pid
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for child pid file %s", pidPath)
+		return 0
+	}
+	assertDead := func(t *testing.T, pid int) {
+		t.Helper()
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("descendant pid %d still alive after RunTokenLogin returned", pid)
+	}
+
+	t.Run("cancelled", func(t *testing.T) {
+		dir := t.TempDir()
+		pidPath := filepath.Join(dir, "child.pid")
+		script := filepath.Join(dir, "login.sh")
+		body := "#!/bin/sh\ntrap '' HUP\nsleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' \"$!\" > " + pidPath + ".tmp\nmv " + pidPath + ".tmp " + pidPath + "\nsleep 30\n"
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := RunTokenLogin(ctx, []string{script}, "sk-ant-oat01-", nil, io.Discard)
+			done <- err
+		}()
+		childPID := waitPIDFile(t, pidPath)
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("RunTokenLogin(cancelled) err = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("RunTokenLogin did not return after cancel")
+		}
+		assertDead(t, childPID)
+	})
+
+	t.Run("normal_exit", func(t *testing.T) {
+		tok := "sk-ant-oat01-DescendantCleanupOnExit_0123456789abcdefghijkl"
+		dir := t.TempDir()
+		pidPath := filepath.Join(dir, "child.pid")
+		script := filepath.Join(dir, "login.sh")
+		body := "#!/bin/sh\ntrap '' HUP\nsleep 30 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' \"$!\" > " + pidPath + ".tmp\nmv " + pidPath + ".tmp " + pidPath + "\nprintf '%s\\r\\n' '" + tok + "'\n"
+		if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		got, err := RunTokenLogin(ctx, []string{script}, "sk-ant-oat01-", nil, io.Discard)
+		if err != nil {
+			t.Fatalf("RunTokenLogin: %v", err)
+		}
+		if string(got) != tok {
+			t.Fatalf("captured = %q, want %q", string(got), tok)
+		}
+		childPID := waitPIDFile(t, pidPath)
+		assertDead(t, childPID)
+	})
+}
+
+func TestRunTokenLoginRejectsNonCancellableInput(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() {
+		_ = pw.Close()
+		_ = pr.Close()
+	}()
+	err := runTokenLoginPlatform(context.Background(), []string{"/bin/true"}, pr, NewTokenStreamFilter("sk-", io.Discard))
+	if err == nil || !strings.Contains(err.Error(), "not cancellable") {
+		t.Fatalf("runTokenLoginPlatform(io.PipeReader) = %v, want not cancellable error", err)
 	}
 }
