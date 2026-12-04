@@ -239,6 +239,9 @@ func (h *Holder) start() error {
 		h.scr = newScreenModel(cols, rows)
 	}
 	h.cmd = cmd
+	if cmd.Process != nil {
+		h.life.proc.SetPID(cmd.Process.Pid)
+	}
 	if !h.isGuest() {
 		// Make the agent, not the holder, the first choice of the OOM killer.
 		_ = os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("500"), 0)
@@ -321,8 +324,7 @@ func (h *Holder) waitLoop() {
 			close(h.life.waitDone)
 		}
 	}()
-	err := h.cmd.Wait()
-	h.noteAgentReaped()
+	err := h.life.proc.Reap(h.cmd)
 	newKills, snap := h.reap()
 	if snap > 0 {
 		h.goSnapshot(snap)

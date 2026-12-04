@@ -153,15 +153,25 @@ func TestHolderStopRetiresSurvivingProcessGroupDescendants(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
-	oldGrace, oldPgrpGrace, oldKillWait := holderStopSIGHUPGrace, holderPgrpSIGHUPGrace, holderPgrpKillWait
+	oldGrace, oldKillWait := holderStopSIGHUPGrace, holderPgrpKillWait
 	holderStopSIGHUPGrace = 500 * time.Millisecond
-	holderPgrpSIGHUPGrace = 60 * time.Millisecond
 	holderPgrpKillWait = 1 * time.Second
 	t.Cleanup(func() {
 		holderStopSIGHUPGrace = oldGrace
-		holderPgrpSIGHUPGrace = oldPgrpGrace
 		holderPgrpKillWait = oldKillWait
 	})
+
+	waitPIDGone := func(t *testing.T, pid int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("descendant pid %d survived cleanup: kill(0)=%v", pid, syscall.Kill(pid, 0))
+	}
 
 	startWithSIGHUPResistantChild := func(t *testing.T, id string, exitImmediately bool) (*Holder, int) {
 		t.Helper()
@@ -198,14 +208,14 @@ func TestHolderStopRetiresSurvivingProcessGroupDescendants(t *testing.T) {
 		}
 		h := newTestHolder(t, id)
 		h.cmd = cmd
+		h.life.proc.SetPID(cmd.Process.Pid)
 		h.life.waitDone = make(chan struct{})
 		if err := h.m.Save(); err != nil {
 			t.Fatal(err)
 		}
 		go func() {
 			defer close(h.life.waitDone)
-			_ = cmd.Wait()
-			h.noteAgentReaped()
+			_ = h.life.proc.Reap(cmd)
 			h.mu.Lock()
 			if !h.exited {
 				h.exited = true
@@ -219,9 +229,7 @@ func TestHolderStopRetiresSurvivingProcessGroupDescendants(t *testing.T) {
 	t.Run("main_agent_exits_on_sighup_descendant_ignores_sighup", func(t *testing.T) {
 		h, descPID := startWithSIGHUPResistantChild(t, "pg112345", false)
 		h.stop("killed by request", false)
-		if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Fatalf("descendant pid %d survived Holder.stop: kill(0)=%v", descPID, err)
-		}
+		waitPIDGone(t, descPID)
 	})
 
 	t.Run("main_agent_already_exited_before_stop", func(t *testing.T) {
@@ -231,12 +239,37 @@ func TestHolderStopRetiresSurvivingProcessGroupDescendants(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("main agent did not exit")
 		}
-		if err := syscall.Kill(descPID, 0); err != nil {
-			t.Fatalf("expected descendant pid %d alive before Holder.stop: %v", descPID, err)
-		}
+		// Descendant is retired before the leader PID is reaped and released.
+		waitPIDGone(t, descPID)
 		h.stop("killed by request", false)
-		if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Fatalf("descendant pid %d survived Holder.stop after main agent exit: kill(0)=%v", descPID, err)
+	})
+
+	t.Run("post_reap_stop_never_signals_recycled_pgrp", func(t *testing.T) {
+		h, descPID := startWithSIGHUPResistantChild(t, "pg334567", true)
+		select {
+		case <-h.exitedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("main agent did not exit")
+		}
+		waitPIDGone(t, descPID)
+
+		// Start an unrelated process group and assign it to h.cmd to simulate
+		// OS PID reuse after the original group leader was reaped.
+		unrelated := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exec sleep 30")
+		unrelated.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := unrelated.Start(); err != nil {
+			t.Fatalf("start unrelated process: %v", err)
+		}
+		t.Cleanup(func() {
+			if unrelated.Process != nil {
+				_ = syscall.Kill(-unrelated.Process.Pid, syscall.SIGKILL)
+				_ = unrelated.Wait()
+			}
+		})
+		h.cmd = unrelated
+		h.stop("killed by request", false)
+		if err := syscall.Kill(unrelated.Process.Pid, 0); err != nil {
+			t.Fatalf("Holder.stop signalled unrelated recycled process group %d: %v", unrelated.Process.Pid, err)
 		}
 	})
 }

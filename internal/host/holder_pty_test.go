@@ -140,6 +140,7 @@ func TestHolderStopJoinsWaitLoopBeforeClosingGuestEvents(t *testing.T) {
 			waitDone: make(chan struct{}),
 		},
 	}
+	h.life.proc.SetPID(cmd.Process.Pid)
 	go h.readLoop()
 	go h.waitLoop()
 
