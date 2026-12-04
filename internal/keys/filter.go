@@ -356,6 +356,14 @@ func (f *Filter) feedEsc(s *scan, i int) (next int, stop bool) {
 	if idx := f.matchLegacyAlt(b[i : i+2]); idx >= 0 {
 		return s.match(i, 2, Piece{Index: idx}), false
 	}
+	// Pass unmatched SS3 (ESC O <final>) and legacy Alt (ESC <printable/DEL>)
+	// sequences through whole so the following byte is not matched on its own.
+	if b[i+1] == 'O' && i+2 < len(b) && b[i+2] >= 0x40 && b[i+2] <= 0x7e {
+		return i + 3, false
+	}
+	if b[i+1] >= 0x20 && b[i+1] <= 0x7f {
+		return i + 2, false
+	}
 	return i + 1, false
 }
 

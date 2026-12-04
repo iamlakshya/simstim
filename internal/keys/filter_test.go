@@ -416,4 +416,33 @@ func TestLegacyMatchesCtrlQuestionAndSingleByteKey(t *testing.T) {
 	if string(joined(ps)) != "a\x7fbqc" {
 		t.Fatalf("bytes changed: %q", joined(ps))
 	}
+
+	// Unmatched legacy Alt and SS3 sequences pass through whole without matching
+	// their following byte as a standalone watched key.
+	for _, in := range []string{"\x1bq", "x\x1bqy", "\x1b\x7f", "\x1bOq"} {
+		ps := feedAll(New(ctrlQ, plainQ), []byte(in))
+		for _, p := range ps {
+			if p.Kind != Pass {
+				t.Errorf("%q: unexpected non-Pass piece %+v", in, p)
+			}
+		}
+		if string(joined(ps)) != in {
+			t.Errorf("%q: bytes changed to %q", in, joined(ps))
+		}
+	}
+
+	// ESC followed by another ESC or a legacy C0 control key still parses the
+	// second key normally.
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"\x1b\x1c", "\x1c"},
+		{"\x1b\x1b[92;5u", "\x1b[92;5u"},
+	} {
+		ps := feedAll(New(detach), []byte(tc.in))
+		if len(ps) != 2 || ps[0].Kind != Pass || string(ps[0].Raw) != "\x1b" || ps[1].Kind != Match || string(ps[1].Raw) != tc.want {
+			t.Errorf("%q: got %+v, want Pass(\\x1b) + Match(%q)", tc.in, ps, tc.want)
+		}
+	}
 }
