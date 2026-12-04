@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"os"
@@ -115,7 +116,7 @@ exit 1
 `)
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-		err := runLegacySSHFetch(context.Background(), t.TempDir(), "ssh -o BatchMode=yes", "dev@box:/repo", "+refs/heads/main:refs/test/q", "dev@box")
+		err := runLegacySSHFetch(context.Background(), t.TempDir(), "ssh -o BatchMode=yes", "dev@box:/repo", "+refs/heads/main:refs/test/q", "box", "dev@box", DefaultPullMaxBytes)
 		var ue *UserError
 		if !errors.As(err, &ue) {
 			t.Fatalf("err = %v, want *UserError", err)
@@ -138,13 +139,62 @@ exit 1
 		binDir := writeFakeGit(t, "printf 'stdout-only failure\\n'\nexit 1\n")
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-		err := runLegacySSHFetch(context.Background(), t.TempDir(), "ssh", "dev@box:/repo", "+refs/heads/main:refs/test/q", "dev@box")
+		err := runLegacySSHFetch(context.Background(), t.TempDir(), "ssh", "dev@box:/repo", "+refs/heads/main:refs/test/q", "box", "dev@box", DefaultPullMaxBytes)
 		var ue *UserError
 		if !errors.As(err, &ue) {
 			t.Fatalf("err = %v, want *UserError", err)
 		}
 		if !strings.Contains(ue.Msg, "stdout-only failure") {
 			t.Fatalf("Msg = %q, want stdout fallback", ue.Msg)
+		}
+	})
+
+	t.Run("enforces_max_bytes_on_transfer", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not installed")
+		}
+		remote := t.TempDir()
+		local := t.TempDir()
+		pullTestGit(t, remote, "init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("base\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pullTestGit(t, remote, "add", "a.txt")
+		pullTestGit(t, remote, "commit", "-q", "-m", "base")
+		pullTestGit(t, local, "clone", "-q", remote, ".")
+
+		pullTestGit(t, remote, "checkout", "-q", "-b", "feat")
+		blob := make([]byte, 128<<10)
+		if _, err := rand.Read(blob); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(remote, "big.bin"), blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pullTestGit(t, remote, "add", "big.bin")
+		pullTestGit(t, remote, "commit", "-q", "-m", "big commit")
+		wantSHA := pullTestGit(t, remote, "rev-parse", "HEAD")
+
+		// Local shim pretending to be ssh: ignores host arg and runs git-upload-pack directly.
+		fakeSSH := "sh -c 'shift; exec sh -c \"$1\"' --"
+
+		// Transfer above cap is refused with pull_too_big and leaves ref untouched.
+		err := runLegacySSHFetch(context.Background(), local, fakeSSH, "fakehost:"+remote, "+refs/heads/feat:refs/test/q", "box", "fakehost", 16<<10)
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "pull_too_big" || ue.Kind != KindRefused {
+			t.Fatalf("over-budget legacy fetch = %v, want pull_too_big/KindRefused", err)
+		}
+		if _, rerr := localGitOut(context.Background(), local, "rev-parse", "--verify", "refs/test/q"); rerr == nil {
+			t.Fatal("over-budget legacy fetch created refs/test/q")
+		}
+
+		// Transfer within cap succeeds and populates refs/test/q.
+		if err := runLegacySSHFetch(context.Background(), local, fakeSSH, "fakehost:"+remote, "+refs/heads/feat:refs/test/q", "box", "fakehost", 1<<20); err != nil {
+			t.Fatalf("within-budget legacy fetch: %v", err)
+		}
+		gotSHA := pullTestGit(t, local, "rev-parse", "--verify", "refs/test/q")
+		if gotSHA != wantSHA {
+			t.Fatalf("refs/test/q = %s, want %s", gotSHA, wantSHA)
 		}
 	})
 }
@@ -261,7 +311,7 @@ func TestPullLocalAndVerifyPreserveCancellation(t *testing.T) {
 	if _, err := applyPulledDiffToWorktree(cctx, dir, "", "deadbeef", "refs/test/q", 1024); !errors.Is(err, context.Canceled) {
 		t.Fatalf("applyPulledDiffToWorktree cancelled = %v, want context.Canceled", err)
 	}
-	if err := runLegacySSHFetch(cctx, dir, "ssh", "box:/repo", "+refs/heads/a:refs/test/q", "box"); !errors.Is(err, context.Canceled) {
+	if err := runLegacySSHFetch(cctx, dir, "ssh", "box:/repo", "+refs/heads/a:refs/test/q", "box", "box", DefaultPullMaxBytes); !errors.Is(err, context.Canceled) {
 		t.Fatalf("runLegacySSHFetch cancelled = %v, want context.Canceled", err)
 	}
 }

@@ -289,8 +289,12 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s-%s", brand.Name, h.Name, s.ID, repo.Branch, stageQuarantineNonce())
 	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
 	refspec := "+refs/heads/" + repo.Branch + ":" + qRef
+	maxBytes := opt.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultPullMaxBytes
+	}
 
-	if err := runLegacySSHFetch(stageCtx, opt.LocalRepo, sshCmd, h.SSH+":"+repo.Root, refspec, h.SSH); err != nil {
+	if err := runLegacySSHFetch(stageCtx, opt.LocalRepo, sshCmd, h.SSH+":"+repo.Root, refspec, h.Name, h.SSH, maxBytes); err != nil {
 		return PullBundleResult{}, err
 	}
 	stageCancel()
@@ -333,21 +337,46 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 	}, nil
 }
 
-func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspec, sshTarget string) error {
-	fetchCmd := exec.CommandContext(ctx, "git",
+func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspec, hostName, sshTarget string, maxBytes int64) error {
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+
+	effectiveSSH := sshCmd
+	var capProxy *legacySSHCapProxy
+	if maxBytes > 0 {
+		var perr error
+		capProxy, perr = startLegacySSHCapProxy(cancelFetch, hostName, sshCmd, maxBytes)
+		if perr != nil {
+			return perr
+		}
+		defer capProxy.Close()
+		effectiveSSH = capProxy.sshCmd
+	}
+
+	fetchCmd := exec.CommandContext(fetchCtx, "git",
 		"-C", localRepo,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
+		"-c", "ssh.variant=simple",
 		"-c", "transfer.fsckObjects=true",
 		"-c", "fetch.fsckObjects=true",
 		"fetch", "--no-tags", remoteURL, refspec,
 	)
-	fetchCmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+sshCmd)
-	fetchCmd.WaitDelay = 2 * time.Second
+	fetchCmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+effectiveSSH)
 	var stdout, stderr bytes.Buffer
 	fetchCmd.Stdout = &limitedBuffer{buf: &stdout, max: localGitMaxStderrBytes}
 	fetchCmd.Stderr = &limitedBuffer{buf: &stderr, max: localGitMaxStderrBytes}
-	if err := fetchCmd.Run(); err != nil {
+	runErr := runOwnedCmd(fetchCmd, 2*time.Second, true)
+	capProxy.Close()
+	if capProxy.Exceeded() {
+		return &UserError{
+			Msg:  fmt.Sprintf("the git transfer from %s exceeded the %s limit", hostName, formatCopySize(maxBytes)),
+			Hint: "Push the branch to a shared remote instead.",
+			Code: "pull_too_big",
+			Kind: KindRefused,
+		}
+	}
+	if runErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -356,7 +385,7 @@ func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspe
 			msg = strings.TrimSpace(stdout.String())
 		}
 		if msg == "" {
-			msg = err.Error()
+			msg = runErr.Error()
 		}
 		return &UserError{
 			Msg:  "git fetch failed: " + CleanLine(msg),
