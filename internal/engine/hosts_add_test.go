@@ -475,4 +475,49 @@ func TestAddHostWarnsOnAgentChecksAndBaselineErrors(t *testing.T) {
 	} else if gotBL || !strings.Contains(blWarn, "baseline probe denied") {
 		t.Fatalf("InstallHostHelperWithBaseline = (ok=%v, warn=%q), want (false, baseline probe denied)", gotBL, blWarn)
 	}
+
+	// Failed AddHost must report RemovePin cleanup errors via observer and
+	// returned error while preserving the original add failure.
+	pinFailTr := stubPurgeTransport{
+		runFn: func(context.Context, string, io.Reader) ([]byte, error) {
+			return nil, errors.New("probe refused")
+		},
+	}
+	engPin, stPin := newIsolatedEngine(t, fakeEngineProvider{
+		name: "fake-pin",
+		lc:   clienttest.NewMachine(client.MachineRunning, pinFailTr),
+	})
+	pinPath, err := stPin.PinPath("pinbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engPin.pinHostFn = func(context.Context, client.Host, client.PinOptions) (client.PinResult, error) {
+		// Place a non-empty directory at pinPath so RemovePin fails with ENOTEMPTY/EISDIR.
+		if err := os.MkdirAll(filepath.Join(pinPath, "blocker"), 0o700); err != nil {
+			return client.PinResult{}, err
+		}
+		return client.PinResult{Created: true, Source: client.PinOnFirstUse, Fingerprint: "SHA256:test"}, nil
+	}
+	var pinCleanupWarn string
+	_, addErr := engPin.AddHost(ctx, AddHostRequest{
+		Host: client.Host{Name: "pinbox", Machine: &client.Machine{Provider: "fake-pin", ID: "m-pin"}},
+	}, FuncObserver{
+		OnStep: func(s Step) {
+			if s.ID == "host.pin.cleanup" && s.State == StepWarn {
+				pinCleanupWarn = s.Message
+			}
+		},
+	})
+	if addErr == nil {
+		t.Fatal("AddHost unexpectedly succeeded")
+	}
+	if !strings.Contains(addErr.Error(), "probe refused") {
+		t.Fatalf("AddHost err = %v, lost original probe failure", addErr)
+	}
+	if !strings.Contains(addErr.Error(), "cannot remove pinned host key") {
+		t.Fatalf("AddHost err = %v, dropped RemovePin cleanup failure", addErr)
+	}
+	if !strings.Contains(pinCleanupWarn, "Try:") || !strings.Contains(pinCleanupWarn, pinPath) {
+		t.Fatalf("host.pin.cleanup warn = %q, want pin path %q and Try hint", pinCleanupWarn, pinPath)
+	}
 }

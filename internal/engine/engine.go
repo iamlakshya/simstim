@@ -115,6 +115,7 @@ type Engine struct {
 	watchHostEvents func(ctx context.Context, h client.Host, args api.EventsWatchArgs, emit func(api.WatchEvent) error) error
 	renderScreen    func(data []byte, cols, rows int) []string
 	onLaptopEvent   func(ctx context.Context, settings client.Settings, ev schema.AlertEvent)
+	pinHostFn       func(ctx context.Context, h client.Host, opts client.PinOptions) (client.PinResult, error)
 }
 
 // New builds an Engine from deps without touching process-wide registries or

@@ -141,7 +141,7 @@ func PinSourceName(s client.PinSource) string {
 // helper (asking obs unless InstallYes is set), runs setup and doctor,
 // prepares sandboxes (probe, runtime delivery, optional root step, test boot),
 // checks installed agents, and saves the host and baseline under e's Store.
-func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) (AddHostResult, error) {
+func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) (res AddHostResult, retErr error) {
 	obs = SafeObserver(obs)
 	cctx := e.clientCtx(ctx)
 	h := cloneHost(req.Host)
@@ -178,7 +178,7 @@ func (e *Engine) AddHost(ctx context.Context, req AddHostRequest, obs Observer) 
 	if pin.Created {
 		defer func() {
 			if !saved {
-				_ = e.store.RemovePin(cctx, h.Name)
+				retErr = e.cleanupCreatedPinOnFailure(cctx, h.Name, obs, retErr)
 			}
 		}()
 	}
@@ -319,6 +319,9 @@ func (e *Engine) RemoveUnsavedPin(ctx context.Context, name string) {
 }
 
 func (e *Engine) pinHostKey(ctx context.Context, h client.Host, opts client.PinOptions) (client.PinResult, error) {
+	if e.pinHostFn != nil {
+		return e.pinHostFn(ctx, h, opts)
+	}
 	if h.SSH == "" || (h.Machine != nil && h.Machine.Provider != "lima") {
 		return client.PinResult{}, nil
 	}

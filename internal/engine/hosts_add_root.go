@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -326,6 +327,34 @@ func (e *Engine) InstallHostHelperWithBaseline(ctx context.Context, h client.Hos
 // under e's Store.
 func (e *Engine) SaveHostBaseline(name string, baseline client.HostBaseline) error {
 	return e.store.SaveBaseline(name, baseline)
+}
+
+func (e *Engine) cleanupCreatedPinOnFailure(ctx context.Context, hostName string, obs Observer, origErr error) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	perr := e.store.RemovePin(rctx, hostName)
+	if perr == nil {
+		return origErr
+	}
+	pe := FromError(perr)
+	hint := pe.Try.FormatCLI()
+	if hint == "" {
+		if p, err := e.store.PinPath(hostName); err == nil {
+			hint = fmt.Sprintf("Remove %s and try again.", e.store.AbbrevPath(p))
+		} else {
+			hint = "Remove the leftover host key pin file and try again."
+		}
+	}
+	obs.Step(Step{
+		ID:      "host.pin.cleanup",
+		State:   StepWarn,
+		Message: fmt.Sprintf("Could not remove temporary host key pin for %s: %s. Try: %s", hostName, pe.Message, hint),
+		Detail:  map[string]any{"host": hostName, "error": pe.Message, "hint": hint},
+	})
+	if origErr == nil {
+		return pe
+	}
+	return errors.Join(origErr, pe)
 }
 
 func formatPinStepMessage(pin client.PinResult) string {
