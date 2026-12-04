@@ -66,10 +66,8 @@ func applyMicroVMSeedStage(sessionMount, workspaceGuest string) error {
 		_ = os.RemoveAll(runStage)
 	}()
 
-	for _, item := range items {
-		if err := applyOneGuestSeed(context.Background(), runStage, workspaceGuest, item, true, nil); err != nil {
-			return err
-		}
+	if err := applyGuestSeedItems(context.Background(), runStage, workspaceGuest, items, true, nil); err != nil {
+		return err
 	}
 	_ = unix.Unmount(runStage, 0)
 	_ = os.RemoveAll(runStage)
@@ -91,11 +89,15 @@ func applySandboxedSeedStageWith(ctx context.Context, stageDir, workspaceGuest s
 	if err != nil || !found || len(items) == 0 {
 		return err
 	}
+	return applyGuestSeedItems(ctx, stageDir, workspaceGuest, items, false, startManaged)
+}
+
+func applyGuestSeedItems(ctx context.Context, stageDir, workspaceGuest string, items []api.GuestSeedItem, dropPrivs bool, startManaged managedCmdStarter) error {
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("seed workspace: %w", err)
 		}
-		destDir, err := resolveGuestSeedDest(workspaceGuest, item, false)
+		destDir, err := resolveGuestSeedDest(workspaceGuest, item, dropPrivs)
 		if err != nil {
 			return err
 		}
@@ -107,7 +109,7 @@ func applySandboxedSeedStageWith(ctx context.Context, stageDir, workspaceGuest s
 				return fmt.Errorf("clean incomplete seed repo %s: %w", destDir, rerr)
 			}
 		}
-		if err := applyOneGuestSeed(ctx, stageDir, workspaceGuest, item, false, startManaged); err != nil {
+		if err := applyOneGuestSeed(ctx, stageDir, workspaceGuest, item, dropPrivs, startManaged); err != nil {
 			return err
 		}
 	}
@@ -308,15 +310,10 @@ func runGuestSeedGit(ctx context.Context, dir string, dropPrivs bool, startManag
 		"LANG=C.UTF-8",
 	}
 	cmd.WaitDelay = 2 * time.Second
-	attr := &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if dropPrivs {
-		attr.Credential = &syscall.Credential{
-			Uid:    GuestAgentUID,
-			Gid:    GuestAgentGID,
-			Groups: []uint32{GuestAgentGID},
-		}
+		setAgentExecCredential(cmd, []uint32{GuestAgentGID})
 	}
-	cmd.SysProcAttr = attr
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

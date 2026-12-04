@@ -425,6 +425,38 @@ func TestSeedStageRetryAfterIncompleteFailureAndRefusesSymlinkIntoGit(t *testing
 		t.Fatalf("extra.txt after retry = (%q, %v), want ok", string(b), err)
 	}
 
+	// Verify the shared microVM retry loop (dropPrivs=true) also cleans
+	// incomplete .git directories on retry and skips completed repositories.
+	destVM := filepath.Join(tmp, "dest-vm")
+	if err := os.MkdirAll(destVM, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(patchFile, []byte("not a valid patch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vmItems := []api.GuestSeedItem{{
+		Name:         "src",
+		DestGuest:    destVM,
+		Branch:       "main",
+		Origin:       "https://github.com/example/src.git",
+		BundleRel:    "0.bundle",
+		PatchRel:     "0.patch",
+		UntrackedRel: "untracked-0",
+	}}
+	if err := applyGuestSeedItems(t.Context(), stageDir, "/unused", vmItems, true, nil); err == nil {
+		t.Fatal("first microVM seed with bad patch unexpectedly succeeded")
+	}
+	if err := os.WriteFile(patchFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyGuestSeedItems(t.Context(), stageDir, "/unused", vmItems, true, nil); err != nil {
+		t.Fatalf("retry microVM seed after incomplete failure: %v", err)
+	}
+	// Completed seed must be skipped on subsequent pass without re-running remote add.
+	if err := applyGuestSeedItems(t.Context(), stageDir, "/unused", vmItems, true, nil); err != nil {
+		t.Fatalf("idempotent microVM seed pass failed: %v", err)
+	}
+
 	// 2. Agy #7: untracked file targeting checked-out symlink `gitlink -> .git`
 	// must be refused instead of overwriting `.git/config`.
 	stage2 := filepath.Join(tmp, "stage2")
