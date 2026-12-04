@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -32,6 +33,13 @@ func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 			return tightenSnapshotPerms(destDir)
 		},
 		func(rctx context.Context) error { return Resume(rctx, chRemote, apiSock) },
+		func(ictx context.Context) (bool, error) {
+			info, err := Info(ictx, chRemote, apiSock)
+			if err != nil {
+				return false, err
+			}
+			return strings.EqualFold(info.State, "Paused"), nil
+		},
 	); err != nil {
 		return err
 	}

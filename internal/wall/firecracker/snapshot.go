@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -95,6 +96,13 @@ func (s *Sandbox) PauseAndSnapshot(ctx context.Context, destDir string) error {
 			return nil
 		},
 		cl.ResumeVM,
+		func(ictx context.Context) (bool, error) {
+			info, err := cl.GetInstanceInfo(ictx)
+			if err != nil {
+				return false, err
+			}
+			return strings.EqualFold(info.State, "Paused") || strings.EqualFold(info.State, "Running"), nil
+		},
 	)
 }
 

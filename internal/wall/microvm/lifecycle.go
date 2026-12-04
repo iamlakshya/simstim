@@ -42,8 +42,11 @@ func CheckSocketRunning(
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return true, ctxErr
 	}
-	if tctx.Err() != nil {
-		return true, nil
+	if tctxErr := tctx.Err(); tctxErr != nil {
+		if errors.Is(err, tctxErr) {
+			return true, err
+		}
+		return true, fmt.Errorf("probe VMM socket %s (%w): %w", apiSocket, tctxErr, err)
 	}
 	if isGone != nil && isGone(err) {
 		return false, nil
@@ -99,27 +102,56 @@ func ProbeUnixSocketGone(apiSocket string) bool {
 
 // RunPausedSnapshot pauses the VM, runs snap to write and tighten the snapshot
 // files, and on any failure after pause attempts to resume the VM using a
-// 5-second timeout detached from ctx cancellation. If rollback resume also
-// fails, both errors are returned via errors.Join.
+// 5-second timeout detached from ctx cancellation. If pause itself fails
+// ambiguously, it checks isPaused (when provided) on a detached 5-second
+// timeout and resumes the VM if the pause had already taken effect. Any
+// inspection or rollback resume failure is joined with the originating error.
 func RunPausedSnapshot(
 	ctx context.Context,
 	pause func(context.Context) error,
 	snap func(context.Context) error,
 	resume func(context.Context) error,
+	isPaused func(context.Context) (bool, error),
 ) error {
 	if err := pause(ctx); err != nil {
-		return err
+		return recoverFailedPause(ctx, err, resume, isPaused)
 	}
 	if err := snap(ctx); err != nil {
-		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		resumeErr := resume(rctx)
-		rcancel()
-		if resumeErr != nil {
-			return errors.Join(err, fmt.Errorf("resume VM after snapshot failure: %w", resumeErr))
-		}
-		return err
+		return resumeAfterSnapshotError(ctx, err, resume, "resume VM after snapshot failure")
 	}
 	return nil
+}
+
+func recoverFailedPause(
+	ctx context.Context,
+	pauseErr error,
+	resume func(context.Context) error,
+	isPaused func(context.Context) (bool, error),
+) error {
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer rcancel()
+	if isPaused != nil {
+		paused, inspectErr := isPaused(rctx)
+		if inspectErr != nil {
+			return errors.Join(pauseErr, fmt.Errorf("inspect VM state after pause failure: %w", inspectErr))
+		}
+		if !paused {
+			return pauseErr
+		}
+	}
+	if resumeErr := resume(rctx); resumeErr != nil {
+		return errors.Join(pauseErr, fmt.Errorf("resume VM after pause failure: %w", resumeErr))
+	}
+	return pauseErr
+}
+
+func resumeAfterSnapshotError(ctx context.Context, origErr error, resume func(context.Context) error, msg string) error {
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer rcancel()
+	if resumeErr := resume(rctx); resumeErr != nil {
+		return errors.Join(origErr, fmt.Errorf("%s: %w", msg, resumeErr))
+	}
+	return origErr
 }
 
 // RemovePaths deletes each non-empty path, ignoring missing entries and
