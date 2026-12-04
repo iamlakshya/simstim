@@ -404,6 +404,11 @@ func TestHostPassOverAndNoHostError(t *testing.T) {
 		ErrClosed,
 		context.DeadlineExceeded,
 		&UserError{Code: "unreachable", Msg: "away"},
+		&UserError{Code: "host_unreachable", Msg: "connection refused"},
+		&UserError{Code: "host_stopped", Msg: "stopped"},
+		&UserError{Code: "machine_gone", Msg: "gone"},
+		&UserError{Code: "start_timeout", Msg: "start timed out"},
+		&UserError{Code: "wake_timeout", Msg: "wake timed out"},
 		&UserError{Code: "timeout", Msg: "timed out"},
 	} {
 		if r, ok := HostPassOverReason(connErr); !ok || r != "is away" {

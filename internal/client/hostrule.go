@@ -382,7 +382,8 @@ func HostPassOverReason(err error) (reason string, passOver bool) {
 			return "is busy", true
 		case api.CodeLevelBelow, "wall_unavailable", "wall_setup":
 			return "cannot run this wall level", true
-		case "timeout", "closed", "offline", "unreachable", "host_stopped", "ssh_failed":
+		case "timeout", "closed", "offline", "unreachable", "host_unreachable",
+			"host_stopped", "machine_gone", "start_timeout", "wake_timeout", "ssh_failed":
 			return "is away", true
 		default:
 			return "", false
