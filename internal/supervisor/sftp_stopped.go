@@ -129,9 +129,10 @@ type stdioNetConn struct {
 	closed    chan struct{}
 	closeOnce sync.Once
 
-	dlMu      sync.Mutex
-	writeDL   time.Time
-	writeDLCh chan struct{}
+	dlMu        sync.Mutex
+	writeClosed bool
+	writeDL     time.Time
+	writeDLCh   chan struct{}
 }
 
 func newStdioNetConn(r *bufio.Reader, w io.Writer) *stdioNetConn {
@@ -164,6 +165,12 @@ func newStdioNetConnWithCancel(r *bufio.Reader, w io.Writer, cancelRead, cancelW
 			case <-c.closed:
 				return
 			case req := <-c.writeCh:
+				select {
+				case <-c.closed:
+					req.done <- stdioWriteResult{err: net.ErrClosed}
+					return
+				default:
+				}
 				n, err := c.w.Write(req.data)
 				req.done <- stdioWriteResult{n: n, err: err}
 			}
@@ -295,11 +302,14 @@ func (c *stdioNetConn) Close() error {
 		if c.cancelRead != nil {
 			c.cancelRead()
 		}
+		c.dlMu.Lock()
+		c.writeClosed = true
 		if c.cancelWrite != nil {
 			c.cancelWrite()
 		} else if wd, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			_ = wd.SetWriteDeadline(time.Unix(1, 0))
 		}
+		c.dlMu.Unlock()
 		joinWait := effectiveStdioCloseJoinWait()
 		if c.cancelRead != nil {
 			waitPumpDone(c.readDone, joinWait)
@@ -327,10 +337,13 @@ func (c *stdioNetConn) SetReadDeadline(t time.Time) error {
 
 func (c *stdioNetConn) SetWriteDeadline(t time.Time) error {
 	c.dlMu.Lock()
+	defer c.dlMu.Unlock()
+	if c.writeClosed {
+		return net.ErrClosed
+	}
 	c.writeDL = t
 	close(c.writeDLCh)
 	c.writeDLCh = make(chan struct{})
-	c.dlMu.Unlock()
 	if wd, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 		_ = wd.SetWriteDeadline(t)
 	}
