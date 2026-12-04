@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
 // startRecord reads the run's start record: the first line of a debug file.
@@ -124,4 +126,28 @@ func TestTheDebugCommands(t *testing.T) {
 	fails(t, "no profile threads", "debug", "profile", "box/dbg", "threads")
 	fails(t, "is not between 1s and 5m", "debug", "profile", "box/dbg", "cpu", "--for", "10m")
 	failsWithHint(t, "the flight recorder of this session is off", "debug start", "debug", "save", "box/dbg")
+}
+
+func TestBrokenConfigWarnsOnceBeforeOtherCommands(t *testing.T) {
+	hosttest.New(t)
+	writeConfigFiles(t, "[ui]\nmotion = \n", "")
+
+	// A normal command prints one warning on stderr and succeeds with defaults.
+	out, errOut, code := runConfigCheckMain(t, "version")
+	if code != 0 || !strings.Contains(out, brand.Name) {
+		t.Fatalf("version: code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "config.toml has an error on line 2, so its settings are not used") ||
+		!strings.Contains(errOut, brand.Name+" config check") {
+		t.Fatalf("expected broken config warning on stderr, got %q", errOut)
+	}
+
+	// With --json, the warning on stderr is one JSON line.
+	jout, jerr, jcode := runConfigCheckMain(t, "version", "--json")
+	if jcode != 0 || !json.Valid([]byte(jout)) {
+		t.Fatalf("version --json: code=%d stdout=%q stderr=%q", jcode, jout, jerr)
+	}
+	if !json.Valid([]byte(strings.TrimSpace(jerr))) || !strings.Contains(jerr, `"code":"bad_config"`) {
+		t.Fatalf("expected JSON warning line on stderr, got %q", jerr)
+	}
 }
