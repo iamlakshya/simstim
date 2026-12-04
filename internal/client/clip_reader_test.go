@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/base64"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,6 +308,36 @@ func BenchmarkClipReaderWrites(b *testing.B) {
 	}
 }
 
+// kittyAlternatingStreams builds one open kitty OSC 5522 transfer with n
+// packets alternating between text/plain and text/html MIME types.
+func kittyAlternatingStreams(n int) []byte {
+	var out []byte
+	out = append(out, "\x1b]5522;type=write\x1b\\"...)
+	for i := range n {
+		mime := "dGV4dC9wbGFpbg=="
+		if i%2 == 1 {
+			mime = "dGV4dC9odG1s"
+		}
+		out = append(out, "\x1b]5522;type=wdata:mime="+mime+";"+b64(strconv.Itoa(i))+"\x1b\\"...)
+	}
+	return out
+}
+
+// V7: alternating MIME types in a kitty transfer cost O(1) work per stream
+// once the finished-stream cap is reached.
+func BenchmarkClipReaderKittyManyStreams(b *testing.B) {
+	for _, n := range []int{1000, 4000} {
+		out := kittyAlternatingStreams(n)
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			b.SetBytes(int64(len(out)))
+			for b.Loop() {
+				r := newClipReader(noRecord, time.Now, nil)
+				r.observe(out)
+			}
+		})
+	}
+}
+
 // V1: kitty metadata as the pinned terminal reads it: the last of a
 // repeated key wins, a field without "=" drops the packet, keys match
 // exactly, and a value of any length is read.
@@ -486,25 +517,79 @@ func TestClipReaderKittyUnsure(t *testing.T) {
 }
 
 // V7: a transfer keeps at most 64 finished streams, then is unsure.
-// Alternating types do not make it slow or large.
+// Alternating types keep work and allocations linear and state bounded,
+// without depending on wall-clock timing under machine load.
 func TestClipReaderKittyManyStreams(t *testing.T) {
-	r := newClipReader(noRecord, time.Now, nil)
-	var out []byte
-	out = append(out, "\x1b]5522;type=write\x1b\\"...)
-	for i := range 100_000 {
-		mime := "dGV4dC9wbGFpbg=="
-		if i%2 == 1 {
-			mime = "dGV4dC9odG1s"
+	type runStats struct {
+		recordCalls    int
+		recordedHashes int
+		commitHashes   int
+		mallocs        uint64
+		allocBytes     uint64
+	}
+	measure := func(n int) runStats {
+		out := kittyAlternatingStreams(n)
+		clock := newFakeClock()
+		var stats runStats
+		inCommit := false
+		r := newClipReader(func(_ bool, sums ...[32]byte) error {
+			if inCommit {
+				stats.commitHashes += len(sums)
+				return nil
+			}
+			stats.recordCalls++
+			stats.recordedHashes += len(sums)
+			return nil
+		}, clock.now, nil)
+
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		r.observe(out)
+		runtime.ReadMemStats(&after)
+		stats.mallocs = after.Mallocs - before.Mallocs
+		stats.allocBytes = after.TotalAlloc - before.TotalAlloc
+
+		k := r.term.kitty
+		if len(k.done) != kittyDone || cap(k.done) > 2*kittyDone || !k.unsure || !r.orphaned() {
+			t.Errorf("%d streams: keeps %d hashes (cap %d), unsure=%v, orphaned=%v", n, len(k.done), cap(k.done), k.unsure, r.orphaned())
 		}
-		out = append(out, "\x1b]5522;type=wdata:mime="+mime+";"+b64(strconv.Itoa(i))+"\x1b\\"...)
+		if stats.recordCalls != n-1 || stats.recordedHashes != n-1 {
+			t.Errorf("%d streams: open transfer recorded %d hashes in %d calls, want %d each", n, stats.recordedHashes, stats.recordCalls, n-1)
+		}
+
+		// Committing the transfer replays only the final open stream plus the
+		// capped kittyDone finished hashes, and leaves the reader orphaned.
+		inCommit = true
+		r.observe([]byte("\x1b]5522;type=wdata\x1b\\"))
+		if stats.commitHashes != kittyDone+1 {
+			t.Errorf("%d streams: commit recorded %d hashes, want %d", n, stats.commitHashes, kittyDone+1)
+		}
+		if k := r.term.kitty; k.active || len(k.done) != 0 || !r.orphaned() {
+			t.Errorf("%d streams: after commit active=%v done=%d orphaned=%v", n, k.active, len(k.done), r.orphaned())
+		}
+		return stats
 	}
-	start := time.Now()
-	r.observe(out)
-	if d := time.Since(start); d > stressLimit {
-		t.Errorf("100,000 streams took %v", d)
+
+	const (
+		smallN = 2_000
+		largeN = 100_000
+	)
+	small := measure(smallN)
+	large := measure(largeN)
+
+	// Per-stream allocations and bytes must stay linear across a 50x jump
+	// (O(N^2) growth would scale per-stream cost by ~50x).
+	smallAllocsPerStream := float64(small.mallocs) / smallN
+	largeAllocsPerStream := float64(large.mallocs) / largeN
+	smallBytesPerStream := float64(small.allocBytes) / smallN
+	largeBytesPerStream := float64(large.allocBytes) / largeN
+	t.Logf("kitty streams: %d -> %.2f allocs/stream (%.1f B/stream); %d -> %.2f allocs/stream (%.1f B/stream)",
+		smallN, smallAllocsPerStream, smallBytesPerStream, largeN, largeAllocsPerStream, largeBytesPerStream)
+	if largeAllocsPerStream > max(smallAllocsPerStream*2, 1.0) {
+		t.Errorf("allocations per stream grew superlinearly: %d streams=%.2f, %d streams=%.2f", smallN, smallAllocsPerStream, largeN, largeAllocsPerStream)
 	}
-	if k := r.term.kitty; len(k.done) > kittyDone || !k.unsure || !r.orphaned() {
-		t.Errorf("the transfer keeps %d hashes, unsure %v", len(k.done), k.unsure)
+	if largeBytesPerStream > max(smallBytesPerStream*2, 64.0) {
+		t.Errorf("allocated bytes per stream grew superlinearly: %d streams=%.1f, %d streams=%.1f", smallN, smallBytesPerStream, largeN, largeBytesPerStream)
 	}
 }
 
