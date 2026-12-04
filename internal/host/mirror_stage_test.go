@@ -71,6 +71,30 @@ func TestCopyFileBetweenRootsBoundedEnforcesCapAndRemovesPartial(t *testing.T) {
 	if got, _ := os.ReadFile(aliasPath); string(got) != "precious-work" {
 		t.Fatalf("alias.txt mutated through hard link: %q", got)
 	}
+
+	// Oversized copy with preserveInode=true must fail during staging before
+	// touching the mounted inode or its contents.
+	mountedPath := filepath.Join(dstDir, "mounted.txt")
+	if err := os.WriteFile(mountedPath, []byte("keep-mounted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mountedBefore, err := os.Stat(mountedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyFileBetweenRootsOpts(srcRoot, "big.bin", dstRoot, "mounted.txt", 0o600, 8, true); !errors.Is(err, errCopyTooBig) {
+		t.Fatalf("copyFileBetweenRootsOpts(preserveInode overflow) = %v, want errCopyTooBig", err)
+	}
+	mountedAfter, err := os.Stat(mountedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(mountedBefore, mountedAfter) {
+		t.Fatal("failed preserveInode copy replaced mounted inode")
+	}
+	if got, _ := os.ReadFile(mountedPath); string(got) != "keep-mounted" {
+		t.Fatalf("mounted.txt after overflow = %q, want keep-mounted", got)
+	}
 }
 
 func TestStageConversationAndGuestSeedEnforceActualByteAndEntryCaps(t *testing.T) {

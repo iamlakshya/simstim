@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -242,6 +243,144 @@ func TestApplyCopyInKeepsPendingWhenCopyFilesEmpty(t *testing.T) {
 	}
 	if !after.CopiesPending {
 		t.Fatal("ApplyCopyIn silently cleared CopiesPending when m.CopyIn is non-empty and CopyFiles is nil")
+	}
+
+	// Updating an existing single-file ExtraRW bind mount (process/gvisor) via
+	// ApplyCopyIn must preserve the mounted inode so a running sandbox sees the
+	// new contents immediately, including shrinking updates and read-only (0400)
+	// files, while a failed staged copy leaves the mounted file untouched.
+	for _, driver := range []string{"process", "gvisor"} {
+		t.Run("preserves_extra_rw_single_file_inode_"+driver, func(t *testing.T) {
+			sid := NewID()
+			hostFile := filepath.Join(paths.SessionDir(sid), "mnt", "secret.json")
+			if err := os.MkdirAll(filepath.Dir(hostFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hostFile, []byte("initial-longer-payload-before-reboot"), 0o400); err != nil {
+				t.Fatal(err)
+			}
+			beforeInfo, err := os.Stat(hostFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Hold an open descriptor to the original inode to model an active
+			// single-file bind mount in a running sandbox.
+			mountedFD, err := os.Open(hostFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mountedFD.Close()
+
+			sm := &Manifest{
+				Schema:        1,
+				ID:            sid,
+				Name:          "bound-" + driver,
+				Cwd:           "/work/app",
+				CopyIn:        []api.CopyInSpec{{Source: "/tmp/secret.json", Guest: "/mnt/secret.json"}},
+				CopiesPending: true,
+				Wall: &WallRecord{
+					Level:          api.LevelProcess,
+					Driver:         driver,
+					WorkspaceHost:  paths.WorkDir(sid),
+					WorkspaceGuest: "/work/app",
+					ExtraRW:        []WallMount{{Source: hostFile, Dest: "/mnt/secret.json"}},
+				},
+			}
+			if err := sm.Save(); err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. A failed copy (missing staged file) leaves the mounted inode untouched.
+			if err := os.MkdirAll(paths.StageDir(sid), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := ApplyCopyIn(api.CopyApplyArgs{
+				ID:        sid,
+				CopyFiles: []api.CopyInFile{{StageRel: "copy/0/missing.json", GuestPath: "/mnt/secret.json"}},
+			}); err == nil {
+				t.Fatal("ApplyCopyIn with missing staged file succeeded, want error")
+			}
+			if got, rerr := os.ReadFile(hostFile); rerr != nil || string(got) != "initial-longer-payload-before-reboot" {
+				t.Fatalf("mounted file after failed ApplyCopyIn = (%q, %v)", got, rerr)
+			}
+
+			// 2. A shrinking update over the read-only (0400) single-file mount
+			// updates the SAME inode in place and restores target permissions.
+			stagePath := filepath.Join(paths.StageDir(sid), "copy", "0", "secret.json")
+			if err := os.MkdirAll(filepath.Dir(stagePath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stagePath, []byte("short-v2"), 0o400); err != nil {
+				t.Fatal(err)
+			}
+			if err := ApplyCopyIn(api.CopyApplyArgs{
+				ID:        sid,
+				CopyFiles: []api.CopyInFile{{StageRel: "copy/0/secret.json", GuestPath: "/mnt/secret.json"}},
+			}); err != nil {
+				t.Fatalf("ApplyCopyIn(shorter, 0400): %v", err)
+			}
+			afterInfo, err := os.Stat(hostFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(beforeInfo, afterInfo) {
+				t.Fatalf("ApplyCopyIn replaced single-file ExtraRW inode (before=%d after=%d)", fileInode(beforeInfo), fileInode(afterInfo))
+			}
+			if afterInfo.Mode().Perm() != 0o400 {
+				t.Fatalf("mounted file perm = %04o, want 0400", afterInfo.Mode().Perm())
+			}
+			if _, err := mountedFD.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			viaMount, err := io.ReadAll(mountedFD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(viaMount) != "short-v2" {
+				t.Fatalf("contents via mounted inode = %q, want short-v2", string(viaMount))
+			}
+			reloaded, err := LoadManifest(sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reloaded.CopiesPending {
+				t.Fatal("CopiesPending still true after successful ApplyCopyIn")
+			}
+
+			// 3. A growing update also updates the same inode in place.
+			if err := os.MkdirAll(filepath.Dir(stagePath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stagePath, []byte("much-longer-updated-secret-payload-v3"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ApplyCopyIn(api.CopyApplyArgs{
+				ID:        sid,
+				CopyFiles: []api.CopyInFile{{StageRel: "copy/0/secret.json", GuestPath: "/mnt/secret.json"}},
+			}); err != nil {
+				t.Fatalf("ApplyCopyIn(longer, 0600): %v", err)
+			}
+			afterGrowInfo, err := os.Stat(hostFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(beforeInfo, afterGrowInfo) {
+				t.Fatalf("ApplyCopyIn(grow) replaced single-file ExtraRW inode")
+			}
+			if afterGrowInfo.Mode().Perm() != 0o600 {
+				t.Fatalf("mounted file perm after grow = %04o, want 0600", afterGrowInfo.Mode().Perm())
+			}
+			if _, err := mountedFD.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			viaMount, err = io.ReadAll(mountedFD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(viaMount) != "much-longer-updated-secret-payload-v3" {
+				t.Fatalf("contents via mounted inode after grow = %q, want much-longer-updated-secret-payload-v3", string(viaMount))
+			}
+		})
 	}
 }
 

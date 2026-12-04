@@ -76,7 +76,14 @@ func applyStagedCopies(m *Manifest, stageDir string, files []api.CopyInFile) err
 		if err != nil {
 			return err
 		}
-		if err := placeFromStage(stageRoot, rel, baseDir, dstRel, f.GuestPath, isWalled(m), m.ID); err != nil {
+		preserveInode := func(relPath, guest string) bool {
+			hostPath := baseDir
+			if relPath != "" && relPath != "." {
+				hostPath = filepath.Join(baseDir, filepath.FromSlash(relPath))
+			}
+			return isBoundSingleFileExtraRW(m, hostPath, path.Clean(guest))
+		}
+		if err := placeFromStage(stageRoot, rel, baseDir, dstRel, f.GuestPath, isWalled(m), m.ID, preserveInode); err != nil {
 			return err
 		}
 		if isSandboxedWall(m) {
@@ -88,6 +95,19 @@ func applyStagedCopies(m *Manifest, stageDir string, files []api.CopyInFile) err
 		}
 	}
 	return nil
+}
+
+func isBoundSingleFileExtraRW(m *Manifest, hostDst, cleanGuest string) bool {
+	if !isSandboxedWall(m) {
+		return false
+	}
+	cleanHost := filepath.Clean(hostDst)
+	for _, em := range m.Wall.ExtraRW {
+		if path.Clean(em.Dest) == cleanGuest && filepath.Clean(em.Source) == cleanHost {
+			return true
+		}
+	}
+	return false
 }
 
 func addProcessCopyMount(m *Manifest, hostDst, guestPath string) {
@@ -104,7 +124,7 @@ func addProcessCopyMount(m *Manifest, hostDst, guestPath string) {
 	m.Wall.ExtraRW = append(m.Wall.ExtraRW, WallMount{Source: hostDst, Dest: guestPath})
 }
 
-func placeFromStage(stageRoot *os.Root, stageRel, baseDir, dstRel, guestPath string, walled bool, sessionID string) error {
+func placeFromStage(stageRoot *os.Root, stageRel, baseDir, dstRel, guestPath string, walled bool, sessionID string, preserveInode func(dstRel, guestPath string) bool) error {
 	st, err := stageRoot.Lstat(stageRel)
 	if err != nil {
 		return fmt.Errorf("stat staged %s: %w", stageRel, err)
@@ -129,7 +149,8 @@ func placeFromStage(stageRoot *os.Root, stageRel, baseDir, dstRel, guestPath str
 			return UserError("cp_path", "invalid file copy destination "+api.CleanText(guestPath, 120),
 				"Name a file path inside /home/agent, /work or /mnt.")
 		}
-		if err := copyFileBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, st.Mode().Perm()); err != nil {
+		inPlace := preserveInode != nil && preserveInode(dstRel, guestPath)
+		if err := copyFileBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, st.Mode().Perm(), inPlace); err != nil {
 			return err
 		}
 		if walled {
@@ -144,7 +165,7 @@ func placeFromStage(stageRoot *os.Root, stageRel, baseDir, dstRel, guestPath str
 	} else {
 		dstRel = ""
 	}
-	return copyDirBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, guestPath, walled, sessionID)
+	return copyDirBetweenRoots(stageRoot, stageRel, dstRoot, dstRel, guestPath, walled, sessionID, preserveInode)
 }
 
 func mkdirAllNoSymlinkInRoot(root *os.Root, dir string) error {
@@ -184,7 +205,7 @@ func mkdirAllNoSymlinkInRoot(root *os.Root, dir string) error {
 	return nil
 }
 
-func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel, guestBase string, walled bool, sessionID string) error {
+func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel, guestBase string, walled bool, sessionID string, preserveInode func(dstRel, guestPath string) bool) error {
 	return readDirBatchInRoot(srcRoot, srcRel, func(e fs.DirEntry) error {
 		childSrc := srcRel + "/" + e.Name()
 		childDst := e.Name()
@@ -203,12 +224,13 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 			if err := mkdirAllNoSymlinkInRoot(dstRoot, childDst); err != nil {
 				return err
 			}
-			return copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, childGuest, walled, sessionID)
+			return copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, childGuest, walled, sessionID, preserveInode)
 		}
 		if !fi.Mode().IsRegular() {
 			return nil
 		}
-		if err := copyFileBetweenRoots(srcRoot, childSrc, dstRoot, childDst, fi.Mode().Perm()); err != nil {
+		inPlace := preserveInode != nil && preserveInode(childDst, childGuest)
+		if err := copyFileBetweenRoots(srcRoot, childSrc, dstRoot, childDst, fi.Mode().Perm(), inPlace); err != nil {
 			return err
 		}
 		if walled {
@@ -250,8 +272,8 @@ func readDirBatchInRoot(root *os.Root, rel string, visit func(fs.DirEntry) error
 	}
 }
 
-func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode) error {
-	_, err := copyFileBetweenRootsBounded(srcRoot, srcRel, dstRoot, dstRel, perm, -1)
+func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode, preserveInode bool) error {
+	_, err := copyFileBetweenRootsOpts(srcRoot, srcRel, dstRoot, dstRel, perm, -1, preserveInode)
 	return err
 }
 
@@ -260,6 +282,10 @@ func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 // maxBytes+1 bytes and any overflow removes the partial target and returns
 // errCopyTooBig. It returns the exact number of bytes copied.
 func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode, maxBytes int64) (int64, error) {
+	return copyFileBetweenRootsOpts(srcRoot, srcRel, dstRoot, dstRel, perm, maxBytes, false)
+}
+
+func copyFileBetweenRootsOpts(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode, maxBytes int64, preserveInode bool) (int64, error) {
 	if perm == 0 {
 		perm = 0o600
 	}
@@ -273,15 +299,24 @@ func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Ro
 			return 0, err
 		}
 	}
+	var existingRegular bool
+	var initialPerm fs.FileMode
 	if st, err := dstRoot.Lstat(dstRel); err == nil {
 		if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
 			return 0, UserError("cp_path", fmt.Sprintf("refused copy target %s: existing symbolic link or non-regular file", api.CleanText(dstRel, 120)),
 				"Remove the symbolic link or conflicting entry from the session workspace and try again.")
 		}
+		existingRegular = true
+		initialPerm = st.Mode().Perm()
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return 0, fmt.Errorf("inspect target %s: %w", dstRel, err)
 	}
-	out, tmpRel, err := createCopyinTemp(dstRoot, dstRel, perm)
+	updateInPlace := preserveInode && existingRegular
+	tmpPerm := perm
+	if updateInPlace {
+		tmpPerm = 0o600
+	}
+	out, tmpRel, err := createCopyinTemp(dstRoot, dstRel, tmpPerm)
 	if err != nil {
 		return 0, fmt.Errorf("create %s: %w", dstRel, err)
 	}
@@ -290,7 +325,7 @@ func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Ro
 		src = io.LimitReader(in, maxBytes+1)
 	}
 	n, copyErr := io.Copy(out, src)
-	if copyErr == nil {
+	if copyErr == nil && !updateInPlace {
 		copyErr = out.Chmod(perm)
 	}
 	closeErr := out.Close()
@@ -306,11 +341,76 @@ func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Ro
 		_ = dstRoot.Remove(tmpRel)
 		return n, errCopyTooBig
 	}
+	if updateInPlace {
+		err = overwriteExistingInPlace(dstRoot, tmpRel, dstRel, initialPerm, perm)
+		_ = dstRoot.Remove(tmpRel)
+		if err != nil {
+			return n, err
+		}
+		return n, nil
+	}
 	if err := dstRoot.Rename(tmpRel, dstRel); err != nil {
 		_ = dstRoot.Remove(tmpRel)
 		return n, fmt.Errorf("replace %s: %w", dstRel, err)
 	}
 	return n, nil
+}
+
+// overwriteExistingInPlace writes the already-validated staged file tmpRel into
+// an existing regular file dstRel without replacing its inode, so single-file
+// bind mounts inside a running sandbox immediately see the updated contents.
+func overwriteExistingInPlace(dstRoot *os.Root, tmpRel, dstRel string, initialPerm, perm fs.FileMode) error {
+	staged, err := dstRoot.Open(tmpRel)
+	if err != nil {
+		return fmt.Errorf("reopen staged copy for %s: %w", dstRel, err)
+	}
+	defer staged.Close()
+
+	restorePerm := false
+	if initialPerm&0o200 == 0 {
+		if err := dstRoot.Chmod(dstRel, initialPerm|0o200); err != nil {
+			return fmt.Errorf("enable write on %s: %w", dstRel, err)
+		}
+		restorePerm = true
+	}
+	appliedPerm := false
+	defer func() {
+		if restorePerm && !appliedPerm {
+			_ = dstRoot.Chmod(dstRel, initialPerm)
+		}
+	}()
+
+	dst, err := dstRoot.OpenFile(dstRel, os.O_WRONLY, perm)
+	if err != nil {
+		return fmt.Errorf("open mounted %s: %w", dstRel, err)
+	}
+	dstInfo, err := dst.Stat()
+	if err != nil {
+		_ = dst.Close()
+		return fmt.Errorf("stat mounted %s: %w", dstRel, err)
+	}
+	if !dstInfo.Mode().IsRegular() {
+		_ = dst.Close()
+		return UserError("cp_path", fmt.Sprintf("refused copy target %s: existing symbolic link or non-regular file", api.CleanText(dstRel, 120)),
+			"Remove the symbolic link or conflicting entry from the session workspace and try again.")
+	}
+	written, copyErr := io.Copy(dst, staged)
+	if copyErr == nil {
+		copyErr = dst.Truncate(written)
+	}
+	if copyErr == nil {
+		if copyErr = dst.Chmod(perm); copyErr == nil {
+			appliedPerm = true
+		}
+	}
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return fmt.Errorf("update mounted %s: %w", dstRel, copyErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close mounted %s: %w", dstRel, closeErr)
+	}
+	return nil
 }
 
 func createCopyinTemp(dstRoot *os.Root, dstRel string, perm fs.FileMode) (*os.File, string, error) {
