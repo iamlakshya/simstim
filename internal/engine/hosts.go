@@ -120,32 +120,23 @@ func (e *Engine) ForgetHost(ctx context.Context, req ForgetHostRequest, obs Obse
 	if op == "" {
 		op = "host rm"
 	}
-	h, err := e.store.RemoveHost(e.clientCtx(ctx), req.Host, op)
-	if err != nil {
-		var res RemoveHostResult
-		if client.IsCleanupError(err) {
-			res = RemoveHostResult{
-				Host:   req.Host,
-				Action: "forgot",
-				Forgot: true,
-			}
-		}
-		return res, FromError(err)
+	cctx := e.clientCtx(ctx)
+	if err := cctx.Err(); err != nil {
+		return RemoveHostResult{}, cancelledError(err)
 	}
-	rotate, rotateWarn := e.rotateSecrets(h, req.LiveSessions)
-	res := buildForgotResult(h, rotate)
-	recordRotateWarning(&res, rotateWarn, obs)
-	obs.Step(Step{
-		ID:      "host.rm.forgot",
-		State:   StepDone,
-		Message: "",
-		Detail: map[string]any{
-			"host":           res.Host,
-			"machine_kept":   res.MachineKept,
-			"rotate_secrets": res.RotateSecrets,
-		},
-	})
-	return res, nil
+	if _, err := e.findHostForRm(req.Host); err != nil {
+		return RemoveHostResult{}, err
+	}
+	unlock, err := e.store.LockHost(cctx, req.Host, op)
+	if err != nil {
+		return RemoveHostResult{}, FromError(err)
+	}
+	defer unlock()
+	h, err := e.findHostForRm(req.Host)
+	if err != nil {
+		return RemoveHostResult{}, err
+	}
+	return e.forgetLocked(cctx, cloneHost(h), req.LiveSessions, obs)
 }
 
 // RemoveHost executes the shared host removal workflow for the CLI, launcher
@@ -383,6 +374,7 @@ func buildForgotResult(h client.Host, rotate []string) RemoveHostResult {
 }
 
 func (e *Engine) forgetLocked(ctx context.Context, h client.Host, liveSessions []client.Session, obs Observer) (RemoveHostResult, error) {
+	obs = SafeObserver(obs)
 	rotate, rotateWarn := e.rotateSecrets(h, liveSessions)
 	res := buildForgotResult(h, rotate)
 	recordRotateWarning(&res, rotateWarn, obs)
@@ -390,6 +382,16 @@ func (e *Engine) forgetLocked(ctx context.Context, h client.Host, liveSessions [
 		res.Forgot = client.IsCleanupError(err)
 		return res, FromError(err)
 	}
+	obs.Step(Step{
+		ID:      "host.rm.forgot",
+		State:   StepDone,
+		Message: "",
+		Detail: map[string]any{
+			"host":           res.Host,
+			"machine_kept":   res.MachineKept,
+			"rotate_secrets": res.RotateSecrets,
+		},
+	})
 	return res, nil
 }
 

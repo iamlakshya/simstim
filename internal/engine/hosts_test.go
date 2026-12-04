@@ -71,7 +71,12 @@ func TestEngineForgetHostLockedRotateAndCleanup(t *testing.T) {
 	// Configure a host with secrets and local state files.
 	hosts := []client.Host{
 		{Name: "alpha", SSH: "me@alpha", Secrets: []string{"ALPHA_TOKEN"}},
-		{Name: "beta", SSH: "me@beta"},
+		{
+			Name:    "beta",
+			SSH:     "me@beta",
+			Secrets: []string{"BETA_TOKEN"},
+			Machine: &client.Machine{Provider: "fake", ID: "m-beta"},
+		},
 	}
 	if err := st.SaveHosts(ctx, hosts); err != nil {
 		t.Fatalf("SaveHosts: %v", err)
@@ -172,12 +177,22 @@ func TestEngineForgetHostLockedRotateAndCleanup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(blocker, "x"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resCleanup, err := eng.ForgetHost(ctx, ForgetHostRequest{Host: "beta", Op: "launcher"}, nil)
+	resCleanup, err := eng.ForgetHost(ctx, ForgetHostRequest{
+		Host:         "beta",
+		Op:           "launcher",
+		LiveSessions: []client.Session{{ID: "s2", Secrets: []string{"BETA_LIVE"}}},
+	}, nil)
 	if !client.IsCleanupError(err) {
 		t.Fatalf("ForgetHost cleanup failure err = %v, want CleanupError", err)
 	}
 	if !resCleanup.Forgot || resCleanup.Action != "forgot" {
 		t.Fatalf("cleanup failure result = %+v, want Forgot=true", resCleanup)
+	}
+	if !resCleanup.MachineKept || resCleanup.Provider != "fake" || resCleanup.MachineID != "m-beta" {
+		t.Fatalf("cleanup failure lost machine metadata: %+v", resCleanup)
+	}
+	if strings.Join(resCleanup.RotateSecrets, ",") != "BETA_LIVE,BETA_TOKEN" {
+		t.Fatalf("cleanup failure RotateSecrets = %v, want [BETA_LIVE BETA_TOKEN]", resCleanup.RotateSecrets)
 	}
 	if _, err := st.FindHost("beta"); err == nil {
 		t.Fatal("beta remained in hosts.toml after cleanup error")
