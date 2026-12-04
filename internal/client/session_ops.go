@@ -37,6 +37,9 @@ func (c *Conn) Sessions(ctx context.Context) ([]Session, error) {
 // NewSession starts a session. Unless a names a memory cap, the session gets
 // the one in config.toml.
 func (c *Conn) NewSession(ctx context.Context, a NewArgs) (*Session, error) {
+	if explicitStoreFromContext(ctx) == nil && c.Store != nil {
+		ctx = WithStore(ctx, c.Store)
+	}
 	if err := CheckSessionName(a.Name); err != nil {
 		return nil, err
 	}

@@ -51,7 +51,7 @@ func ApplyTerminalArgs(a client.NewArgs, term Terminal, s client.Settings) clien
 	return a
 }
 
-func buildNewArgsForStart(
+func (e *Engine) buildNewArgsForStart(
 	req StartSessionRequest,
 	settings client.Settings,
 	wallPlan client.WallPlan,
@@ -72,7 +72,7 @@ func buildNewArgsForStart(
 	}
 	a := ApplyTerminalArgs(client.NewArgs{
 		Agent: req.Agent, AgentArgs: req.AgentArgs, Continue: req.Continue,
-		Cwd: client.RemotePath(req.Dir), MakeFolder: req.MakeFolder, Name: req.Name,
+		Cwd: e.store.RemotePath(req.Dir), MakeFolder: req.MakeFolder, Name: req.Name,
 		Worktree: req.Worktree, Base: req.Base, Inline: req.Inline,
 		Secrets: values, SecretBinds: secretBinds, ExposedSecrets: req.Expose, SSHKeys: sshKeyNames,
 		Wall: wallPlan.Level, Downgrade: wallPlan.Downgraded,

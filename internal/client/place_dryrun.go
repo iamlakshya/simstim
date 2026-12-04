@@ -97,6 +97,22 @@ func EvaluatePlaceDryRun(
 	req PlaceRequest,
 	fetchFacts func(context.Context, []Host, time.Duration) map[string]FactsResult,
 ) PlaceDryRunResult {
+	store := st
+	if store == nil {
+		store = req.Store
+	}
+	if store == nil {
+		store = storeFromContext(ctx)
+	}
+	if st != nil || (req.Store != nil && explicitStoreFromContext(ctx) == nil) {
+		ctx = WithStore(ctx, store)
+	}
+	if req.Store == nil {
+		req.Store = store
+	}
+	if req.Now.IsZero() {
+		req.Now = store.now()
+	}
 	if fetchFacts == nil {
 		fetchFacts = FetchFacts
 	}
@@ -105,7 +121,7 @@ func EvaluatePlaceDryRun(
 	if len(pool) > 0 {
 		fetched = fetchFacts(ctx, pool, DefaultFactsDeadline)
 	}
-	recent, _ := st.orDefault().LoadPlacements(ctx)
+	recent, _ := store.LoadPlacements(ctx)
 	cands := BuildCandidates(pool, fetched)
 	passed, rej := Filter(cands, req.Need, req, recent)
 	var warnings []string
@@ -115,11 +131,7 @@ func EvaluatePlaceDryRun(
 		}
 	}
 	allRejected := append(append([]Candidate(nil), excluded...), rej...)
-	now := req.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	ranked := Rank(passed, req.Settings, req.Need, recent, now)
+	ranked := Rank(passed, req.Settings, req.Need, recent, req.Now)
 	return PlaceDryRunResult{
 		Ranked:   ranked,
 		Rejected: allRejected,

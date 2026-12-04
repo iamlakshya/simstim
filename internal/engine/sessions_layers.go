@@ -39,7 +39,7 @@ func (e *Engine) resolveSessionLayers(
 	repoOrigin := seedRepoOrigin(res)
 	if repoOrigin == "" && len(rawSettings.Repos) > 0 && strings.TrimSpace(req.Dir) != "" {
 		var err error
-		repoOrigin, err = resolveRemoteRepoOrigin(ctx, conn, client.RemotePath(req.Dir), req.ResolveRepoOrigin)
+		repoOrigin, err = resolveRemoteRepoOrigin(ctx, conn, e.store.RemotePath(req.Dir), req.ResolveRepoOrigin)
 		if err != nil {
 			return nil, err
 		}

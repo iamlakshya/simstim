@@ -206,7 +206,7 @@ func (e *Engine) finalizeFullStart(
 	if err != nil {
 		return err
 	}
-	a := buildNewArgsForStart(req, settings, wallPlan, sshKeyNames, values, secretBinds)
+	a := e.buildNewArgsForStart(req, settings, wallPlan, sshKeyNames, values, secretBinds)
 	applyMergedPolicyToNewArgs(&a, layerPrep)
 	if !req.SkipImagePrepare {
 		if err := prepareSessionImage(e.clientCtx(ctx), conn, settings, wallPlan.Level, req.In, &a, obs); err != nil {

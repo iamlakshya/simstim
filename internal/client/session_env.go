@@ -1,7 +1,6 @@
 package client
 
 import (
-	"os"
 	"strings"
 )
 
@@ -40,8 +39,14 @@ func SessionArgsFromEnv(a NewArgs, cols, rows int, s Settings, getenv func(strin
 // under the host's home folder. Shells expand ~ before the client sees it, so
 // "--dir ~/src/app" arrives as /Users/me/src/app and must become ~/src/app.
 func RemotePath(p string) string {
-	h, err := os.UserHomeDir()
-	if err != nil || h == "" || h == "/" {
+	return DefaultStore().RemotePath(p)
+}
+
+// RemotePath turns a path under s's home folder into the same path under the
+// host's home folder.
+func (s *Store) RemotePath(p string) string {
+	h := s.HomeDir()
+	if h == "" || h == "/" {
 		return p
 	}
 	if p == h {
