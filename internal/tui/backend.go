@@ -280,14 +280,13 @@ func (b realBackend) Attach(ctx context.Context, o client.AttachOptions) (client
 	return client.Attach(client.WithStore(ctx, b.eng().Store()), o)
 }
 
-func (b realBackend) EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (api.RuntimeStatus, string, error) {
+func (b realBackend) EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (engine.EnsureHostRuntimeResult, error) {
 	cc, _ := unclean(c).(*client.Conn)
-	res, err := b.eng().EnsureHostRuntime(ctx, h, cc, engine.EnsureHostRuntimeRequest{
+	return b.eng().EnsureHostRuntime(ctx, h, cc, engine.EnsureHostRuntimeRequest{
 		Arch:        arch,
 		Probe:       probe,
 		Interactive: false,
 	}, nil)
-	return res.Status, res.RuntimeLabel, err
 }
 
 func (b realBackend) RootApplyCmd(ctx context.Context, h client.Host, script string) (*exec.Cmd, error) {

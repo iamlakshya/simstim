@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // sandboxPreparer is implemented by connections that support sandbox.probe and
@@ -27,7 +28,7 @@ var _ sandboxPreparer = (*client.Conn)(nil)
 // implements it) for runtime delivery, interactive sudo root steps, and writing
 // root scripts during the add-host wizard.
 type wizardSandboxBackend interface {
-	EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (api.RuntimeStatus, string, error)
+	EnsureSandboxRuntime(ctx context.Context, h client.Host, c Conn, arch string, probe *api.CapProbe) (engine.EnsureHostRuntimeResult, error)
 	RootApplyCmd(ctx context.Context, h client.Host, script string) (*exec.Cmd, error)
 	SaveRootStep(rec client.RootStepRecord) error
 	WriteRootScript(hostName, script string) (path, sha string, err error)
@@ -35,29 +36,31 @@ type wizardSandboxBackend interface {
 }
 
 type sandboxPart struct {
-	sandboxAttempted bool
-	sandboxVerified  bool
-	sandboxBootFail  bool
-	sandboxProbe     *api.CapProbe
-	sandboxRT        api.RuntimeStatus
-	sandboxRTLabel   string
-	rootPlan         client.RootStepPlan
-	rootConfirm      bool
-	rootIn           input
-	rootNote         string
-	rootPendingSave  *client.RootStepRecord
+	sandboxAttempted  bool
+	sandboxVerified   bool
+	sandboxBootFail   bool
+	sandboxProbeStale bool
+	sandboxProbe      *api.CapProbe
+	sandboxRT         api.RuntimeStatus
+	sandboxRTLabel    string
+	rootPlan          client.RootStepPlan
+	rootConfirm       bool
+	rootIn            input
+	rootNote          string
+	rootPendingSave   *client.RootStepRecord
 }
 
 type (
 	sandboxProbeMsg struct {
-		owner     *wizard
-		seq       int
-		freshConn Conn
-		probe     api.CapProbe
-		rtStatus  api.RuntimeStatus
-		rtLabel   string
-		err       error
-		took      time.Duration
+		owner           *wizard
+		seq             int
+		freshConn       Conn
+		probe           api.CapProbe
+		rtStatus        api.RuntimeStatus
+		rtLabel         string
+		probeRefreshErr error
+		err             error
+		took            time.Duration
 	}
 	sandboxBootMsg struct {
 		owner *wizard
@@ -114,6 +117,7 @@ func (w *wizard) startSandboxesMode(m *Model, redial bool) tea.Cmd {
 	w.err = nil
 	w.sandboxAttempted = true
 	w.sandboxBootFail = false
+	w.sandboxProbeStale = false
 	w.rootNote = ""
 	w.rootConfirm = false
 	w.checks = []check{{name: "probe", state: ckRunning, detail: "sandbox drivers"}}
@@ -178,23 +182,23 @@ func runSandboxProbe(ctx context.Context, w *wizard, seq int, be Backend, set *c
 		dropFresh()
 		return sandboxProbeMsg{owner: w, seq: seq, err: err, took: clock().Sub(start)}
 	}
-	var rtStatus api.RuntimeStatus
-	var rtLabel string
+	var rtRes engine.EnsureHostRuntimeResult
 	if sb, ok := be.(wizardSandboxBackend); ok {
-		rtStatus, rtLabel, err = sb.EnsureSandboxRuntime(ctx, hostCfg, conn, arch, &probe)
+		rtRes, err = sb.EnsureSandboxRuntime(ctx, hostCfg, conn, arch, &probe)
 		if err != nil {
 			dropFresh()
 			return sandboxProbeMsg{owner: w, seq: seq, probe: probe, err: err, took: clock().Sub(start)}
 		}
 	}
 	return sandboxProbeMsg{
-		owner:     w,
-		seq:       seq,
-		freshConn: fresh,
-		probe:     client.CleanCapProbe(probe),
-		rtStatus:  rtStatus,
-		rtLabel:   rtLabel,
-		took:      clock().Sub(start),
+		owner:           w,
+		seq:             seq,
+		freshConn:       fresh,
+		probe:           client.CleanCapProbe(probe),
+		rtStatus:        rtRes.Status,
+		rtLabel:         rtRes.RuntimeLabel,
+		probeRefreshErr: rtRes.ProbeRefreshErr,
+		took:            clock().Sub(start),
 	}
 }
 
@@ -246,28 +250,26 @@ func (w *wizard) onSandboxProbe(m *Model, msg sandboxProbeMsg) tea.Cmd {
 	w.sandboxProbe = &p
 	w.sandboxRT = msg.rtStatus
 	w.sandboxRTLabel = msg.rtLabel
+	w.sandboxProbeStale = msg.probeRefreshErr != nil
 	w.rootPlan = client.PlanRootSteps(p, msg.rtStatus)
-	w.checks = sandboxProbeChecks(p, w.rootPlan, msg.took)
+	w.checks = sandboxProbeChecks(p, w.sandboxRT, w.rootPlan, w.sandboxProbeStale, msg.took)
 	if w.rootPlan.UnlocksLevel != "" && len(w.rootPlan.Steps) > 0 {
 		return adoptCmd
 	}
 	return tea.Batch(adoptCmd, w.startSandboxBoot(m))
 }
 
-func sandboxProbeChecks(p api.CapProbe, plan client.RootStepPlan, took time.Duration) []check {
-	nowLevel, afterRoot := api.LevelsFor(p, api.RuntimeStatus{})
-	if nowLevel == "" {
-		nowLevel = api.LevelNone
-	}
-	if plan.UnlocksLevel != "" && (afterRoot == "" || afterRoot == nowLevel) {
-		afterRoot = plan.UnlocksLevel
-	}
+func sandboxProbeChecks(p api.CapProbe, rtStatus api.RuntimeStatus, plan client.RootStepPlan, probeStale bool, took time.Duration) []check {
+	nowLevel, afterRoot := engine.ResolveSandboxLevels(p, rtStatus, plan)
 	levelDetail := nowLevel
 	if afterRoot != "" && afterRoot != nowLevel {
 		levelDetail = fmt.Sprintf("%s now · %s after root step", nowLevel, afterRoot)
 	}
 	checks := []check{
 		{name: "probe", state: ckOK, detail: levelDetail, took: took},
+	}
+	if probeStale {
+		checks = append(checks, check{name: "probe refresh", state: ckNote, detail: "stale after runtime install"})
 	}
 	if p.KVM.Present {
 		if p.KVM.Usable {
@@ -279,6 +281,23 @@ func sandboxProbeChecks(p api.CapProbe, plan client.RootStepPlan, took time.Dura
 	return checks
 }
 
+func (w *wizard) sandboxPrepareInput(prepareFeature bool, at time.Time) engine.SandboxPrepareInput {
+	var probe api.CapProbe
+	if w.sandboxProbe != nil {
+		probe = *w.sandboxProbe
+	}
+	return engine.SandboxPrepareInput{
+		Probe:          probe,
+		RuntimeStatus:  w.sandboxRT,
+		RuntimeLabel:   w.sandboxRTLabel,
+		Arch:           w.plat.Arch,
+		RootPlan:       w.rootPlan,
+		ProbeStale:     w.sandboxProbeStale,
+		PrepareFeature: prepareFeature,
+		PreparedAt:     at,
+	}
+}
+
 func (w *wizard) startSandboxBoot(m *Model) tea.Cmd {
 	if w.sandboxProbe == nil {
 		return w.startSandboxes(m)
@@ -286,20 +305,11 @@ func (w *wizard) startSandboxBoot(m *Model) tea.Cmd {
 	w.step = wzSandboxes
 	w.err = nil
 	w.sandboxBootFail = false
-	nowLevel, afterRoot := api.LevelsFor(*w.sandboxProbe, api.RuntimeStatus{})
-	if nowLevel == "" {
-		nowLevel = api.LevelNone
-	}
-	if afterRoot == "" {
-		afterRoot = nowLevel
-	}
-	if w.rootPlan.UnlocksLevel != "" && afterRoot == nowLevel {
-		afterRoot = w.rootPlan.UnlocksLevel
-	}
-	if nowLevel == api.LevelNone {
-		w.sandboxVerified = false
-		w.host.WallFloor = api.LevelNone
-		w.host.Prepared = w.buildPreparedRecord(nowLevel, afterRoot, api.PrepareResult{}, m.now().UTC())
+	initial := engine.DecideSandboxPrepare(w.sandboxPrepareInput(true, m.now().UTC()))
+	if !initial.NeedBoot {
+		w.sandboxVerified = initial.Verified
+		w.host.WallFloor = initial.WallFloor
+		w.host.Prepared = initial.Prepared
 		return w.saveSandboxHost(m)
 	}
 	h := m.hostByName(w.host.Name)
@@ -309,24 +319,26 @@ func (w *wizard) startSandboxBoot(m *Model) tea.Cmd {
 		return nil
 	}
 	sp, ok := unclean(h.conn).(sandboxPreparer)
-	if !ok || !sp.HasFeature(api.FeaturePrepare) {
-		w.sandboxVerified = true
-		w.host.WallFloor = nowLevel
-		w.host.Prepared = w.buildPreparedRecord(nowLevel, afterRoot, api.PrepareResult{}, m.now().UTC())
+	dec := engine.DecideSandboxPrepare(w.sandboxPrepareInput(ok && sp.HasFeature(api.FeaturePrepare), m.now().UTC()))
+	if !dec.NeedBoot {
+		w.sandboxVerified = dec.Verified
+		w.host.WallFloor = dec.WallFloor
+		w.host.Prepared = dec.Prepared
 		return w.saveSandboxHost(m)
 	}
-	w.checks = appendOrUpdateCheck(w.checks, check{name: "test boot", state: ckRunning, detail: nowLevel + " wall"})
+	w.checks = appendOrUpdateCheck(w.checks, check{name: "test boot", state: ckRunning, detail: dec.Target + " wall"})
 	ctx, seq := w.beginSandboxOp(m)
 	clock := m.now
+	target := dec.Target
 	return m.bgCmd(func(context.Context) tea.Msg {
 		start := clock()
 		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
-		res, err := sp.Prepare(cctx, api.PrepareArgs{Level: nowLevel})
+		res, err := sp.Prepare(cctx, api.PrepareArgs{Level: target})
 		return sandboxBootMsg{
 			owner: w,
 			seq:   seq,
-			level: nowLevel,
+			level: target,
 			res:   client.CleanPrepareResult(res),
 			err:   err,
 			took:  clock().Sub(start),
@@ -340,9 +352,13 @@ func (w *wizard) onSandboxBoot(m *Model, msg sandboxBootMsg) tea.Cmd {
 	}
 	w.run = false
 	w.finishOp()
+	in := w.sandboxPrepareInput(true, m.now().UTC())
+	in.RequestedFloor = msg.level
 	if msg.err != nil {
-		w.sandboxBootFail = true
-		w.sandboxVerified = false
+		in.BootErr = msg.err
+		dec := engine.DecideSandboxPrepare(in)
+		w.sandboxBootFail = dec.BootFailed
+		w.sandboxVerified = dec.Verified
 		w.checks = appendOrUpdateCheck(w.checks, check{name: "test boot", state: ckFailed, detail: msg.level + " wall", took: msg.took})
 		w.err = msg.err
 		return nil
@@ -351,17 +367,12 @@ func (w *wizard) onSandboxBoot(m *Model, msg sandboxBootMsg) tea.Cmd {
 	if msg.res.BootMS > 0 {
 		bootTook = time.Duration(msg.res.BootMS) * time.Millisecond
 	}
-	w.sandboxVerified = true
+	in.BootResult = &msg.res
+	dec := engine.DecideSandboxPrepare(in)
+	w.sandboxVerified = dec.Verified
 	w.checks = appendOrUpdateCheck(w.checks, check{name: "test boot", state: ckOK, detail: msg.level + " walls ready", took: bootTook})
-	_, afterRoot := api.LevelsFor(*w.sandboxProbe, api.RuntimeStatus{})
-	if afterRoot == "" {
-		afterRoot = msg.level
-	}
-	if w.rootPlan.UnlocksLevel != "" && afterRoot == msg.level {
-		afterRoot = w.rootPlan.UnlocksLevel
-	}
-	w.host.WallFloor = msg.level
-	w.host.Prepared = w.buildPreparedRecord(msg.level, afterRoot, msg.res, m.now().UTC())
+	w.host.WallFloor = dec.WallFloor
+	w.host.Prepared = dec.Prepared
 	return w.saveSandboxHost(m)
 }
 

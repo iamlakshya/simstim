@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // hostCASUpdater is optionally implemented by a Backend to update a saved host
@@ -28,32 +29,11 @@ func (b realBackend) SaveHostIfUnchanged(ctx context.Context, expected *client.H
 }
 
 func (w *wizard) buildPreparedRecord(level, afterRoot string, res api.PrepareResult, at time.Time) *client.HostPrepared {
-	rt := res.Runtime
-	if rt == "" && w.sandboxProbe != nil && len(w.sandboxProbe.Runtimes) > 0 {
-		rt = w.sandboxProbe.Runtimes[len(w.sandboxProbe.Runtimes)-1]
+	var probe api.CapProbe
+	if w.sandboxProbe != nil {
+		probe = *w.sandboxProbe
 	}
-	if rt == "" {
-		rt = w.sandboxRTLabel
-	}
-	arch := res.Arch
-	if arch == "" && w.sandboxProbe != nil {
-		arch = w.sandboxProbe.Arch
-	}
-	if arch == "" {
-		arch = w.plat.Arch
-	}
-	mem := res.MemTotal
-	if mem <= 0 && w.sandboxProbe != nil {
-		mem = w.sandboxProbe.MemTotal
-	}
-	return &client.HostPrepared{
-		Level:          level,
-		LevelAfterRoot: afterRoot,
-		Runtime:        rt,
-		Arch:           arch,
-		MemTotal:       mem,
-		PreparedAt:     at,
-	}
+	return engine.BuildHostPreparedRecord(level, afterRoot, probe, w.sandboxRTLabel, w.plat.Arch, &res, at)
 }
 
 func (w *wizard) saveSandboxHost(m *Model) tea.Cmd {

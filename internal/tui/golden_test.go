@@ -290,7 +290,7 @@ func TestGolden(t *testing.T) {
 			wz.sandboxProbe = &probe
 			wz.sandboxRT = rt
 			wz.rootPlan = client.PlanRootSteps(probe, rt)
-			wz.checks = sandboxProbeChecks(probe, wz.rootPlan, 140*time.Millisecond)
+			wz.checks = sandboxProbeChecks(probe, rt, wz.rootPlan, false, 140*time.Millisecond)
 			hs.m.modal = wz
 			return hs.m
 		}},

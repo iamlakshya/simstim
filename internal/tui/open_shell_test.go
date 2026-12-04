@@ -191,8 +191,8 @@ type sandboxStderrBackend struct {
 	script string
 }
 
-func (b *sandboxStderrBackend) EnsureSandboxRuntime(context.Context, client.Host, Conn, string, *api.CapProbe) (api.RuntimeStatus, string, error) {
-	return api.RuntimeStatus{}, "", nil
+func (b *sandboxStderrBackend) EnsureSandboxRuntime(context.Context, client.Host, Conn, string, *api.CapProbe) (engine.EnsureHostRuntimeResult, error) {
+	return engine.EnsureHostRuntimeResult{}, nil
 }
 
 func (b *sandboxStderrBackend) RootApplyCmd(ctx context.Context, _ client.Host, _ string) (*exec.Cmd, error) {

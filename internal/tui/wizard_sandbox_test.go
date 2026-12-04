@@ -64,12 +64,13 @@ func (c *sandboxFakeConn) Close() {
 
 type sandboxFakeBackend struct {
 	*fakeBackend
-	conn      *sandboxFakeConn
-	rtStatus  api.RuntimeStatus
-	rtLabel   string
-	scriptDir string
-	savedRecs []client.RootStepRecord
-	rootRuns  atomic.Int32
+	conn            *sandboxFakeConn
+	rtStatus        api.RuntimeStatus
+	rtLabel         string
+	probeRefreshErr error
+	scriptDir       string
+	savedRecs       []client.RootStepRecord
+	rootRuns        atomic.Int32
 }
 
 func (b *sandboxFakeBackend) Dial(ctx context.Context, h client.Host) (Conn, error) {
@@ -88,8 +89,12 @@ func (b *sandboxFakeBackend) Dial(ctx context.Context, h client.Host) (Conn, err
 	return sc, nil
 }
 
-func (b *sandboxFakeBackend) EnsureSandboxRuntime(context.Context, client.Host, Conn, string, *api.CapProbe) (api.RuntimeStatus, string, error) {
-	return b.rtStatus, b.rtLabel, nil
+func (b *sandboxFakeBackend) EnsureSandboxRuntime(context.Context, client.Host, Conn, string, *api.CapProbe) (engine.EnsureHostRuntimeResult, error) {
+	return engine.EnsureHostRuntimeResult{
+		Status:          b.rtStatus,
+		RuntimeLabel:    b.rtLabel,
+		ProbeRefreshErr: b.probeRefreshErr,
+	}, nil
 }
 
 func (b *sandboxFakeBackend) RootApplyCmd(_ context.Context, _ client.Host, _ string) (*exec.Cmd, error) {
@@ -536,5 +541,45 @@ func TestWizardPasteIntoNameSetsNamedAndPreservesName(t *testing.T) {
 	wz.paste("-2")
 	if got := wz.in[1].value(); got != "my-custom" {
 		t.Fatalf("pasted name was overwritten by follow(): got %q, want my-custom", got)
+	}
+}
+
+func TestWizardSandboxProbeRefreshErrSkipsStalePreparedRecord(t *testing.T) {
+	base := newFakeBackend()
+	base.probe = client.Platform{OS: "linux", Arch: "amd64", Installed: true}
+	base.installed = true
+	be := &sandboxFakeBackend{
+		fakeBackend:     base,
+		rtLabel:         "2026.11.0",
+		probeRefreshErr: errors.New("reprobe timed out"),
+		conn: &sandboxFakeConn{
+			features: map[string]bool{"sandbox": true}, // no FeaturePrepare
+			probe: api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0",
+				Walls: []api.WallProbe{{Level: api.LevelProcess, OK: true}},
+			},
+		},
+	}
+	hs := newSandboxHarness(t, be)
+	hs.key("a")
+	hs.typeText("me@stalebox")
+	hs.key("enter", "enter")
+
+	wz, ok := hs.m.modal.(*wizard)
+	if !ok {
+		t.Fatalf("expected wizard modal, got %T", hs.m.modal)
+	}
+	if !wz.sandboxProbeStale {
+		t.Fatal("wizard did not preserve EnsureHostRuntimeResult.ProbeRefreshErr as stale probe")
+	}
+	if len(base.hosts) == 0 {
+		t.Fatal("wizard did not save host after sandbox probe")
+	}
+	saved := base.hosts[len(base.hosts)-1]
+	if saved.WallFloor != api.LevelProcess {
+		t.Fatalf("saved WallFloor = %q, want %q", saved.WallFloor, api.LevelProcess)
+	}
+	if saved.Prepared != nil {
+		t.Fatalf("saved Prepared = %+v, want nil when runtime probe refresh failed", saved.Prepared)
 	}
 }
