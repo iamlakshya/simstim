@@ -45,10 +45,12 @@ type Stream struct {
 	after       func(time.Duration) <-chan time.Time
 	onRead      func(int)
 
-	mu       sync.Mutex
-	reading  bool
-	stopping bool
-	readErr  error
+	mu         sync.Mutex
+	reading    bool
+	stopping   bool
+	finishDone chan struct{}
+	stuck      bool
+	readErr    error
 }
 
 func isNormalStreamEnd(err error) bool {
@@ -130,18 +132,40 @@ func (s *Stream) Ask() {
 // Finish stops the stream before anything else reads or closes the terminal.
 // When the read cannot be stopped, the reader stays open and recorded via
 // HoldStuck rather than racing with its close, and Finish reports stuck = true.
+// Concurrent and subsequent calls join the first Finish and continue to report
+// stuck = true until the outstanding read has ended.
 func (s *Stream) Finish() (stuck bool) {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	if s.stopping {
+		done := s.finishDone
 		s.mu.Unlock()
-		return false
+		<-done
+		select {
+		case <-s.readDone:
+			if s.in != nil {
+				_ = CheckStuck(s.in)
+			}
+			return false
+		default:
+		}
+		s.mu.Lock()
+		stuck = s.stuck
+		s.mu.Unlock()
+		return stuck
 	}
 	s.stopping = true
+	s.finishDone = make(chan struct{})
 	reading := s.reading
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.stuck = stuck
+		close(s.finishDone)
+		s.mu.Unlock()
+	}()
 	close(s.stop)
 	if !reading {
 		<-s.readDone

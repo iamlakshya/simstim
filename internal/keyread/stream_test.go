@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,10 @@ func TestStreamHoldsStuckReader(t *testing.T) {
 			if !s.Finish() {
 				t.Fatal("Finish = false, want stuck = true")
 			}
+			// A second Finish while the read is still stuck must keep reporting stuck = true.
+			if !s.Finish() {
+				t.Fatal("second Finish while still stuck = false, want true")
+			}
 			if err := CheckStuck(f); !errors.Is(err, ErrStuck) || !errors.Is(err, tc.want) {
 				t.Fatalf("CheckStuck = %v, want %v", err, tc.want)
 			}
@@ -150,6 +155,9 @@ func TestStreamHoldsStuckReader(t *testing.T) {
 			}
 			close(sr.unblock)
 			<-s.Done()
+			if s.Finish() {
+				t.Fatal("Finish after stuck read exited = true, want false")
+			}
 			if err := CheckStuck(f); err != nil {
 				t.Fatalf("CheckStuck after unblock = %v", err)
 			}
@@ -162,6 +170,63 @@ func TestStreamHoldsStuckReader(t *testing.T) {
 			_ = f.Close()
 		})
 	}
+
+	t.Run("concurrent_finish_joins_in_flight_finish", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "tty")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		sr := newStubStreamReader(true)
+		afterCalled := make(chan struct{})
+		timeout := make(chan time.Time)
+		s, err := StartStream(f, StreamOptions{
+			Open:        func(io.Reader) (cancelreader.CancelReader, error) { return sr, nil },
+			ReleaseWait: time.Millisecond,
+			After: func(time.Duration) <-chan time.Time {
+				close(afterCalled)
+				return timeout
+			},
+		})
+		if err != nil {
+			t.Fatalf("StartStream: %v", err)
+		}
+		s.Ask()
+		<-sr.entered
+
+		firstRes := make(chan bool, 1)
+		go func() { firstRes <- s.Finish() }()
+		<-afterCalled
+
+		secondStarted := make(chan struct{})
+		secondRes := make(chan bool, 1)
+		go func() {
+			close(secondStarted)
+			secondRes <- s.Finish()
+		}()
+		<-secondStarted
+		for range 8 {
+			runtime.Gosched()
+		}
+		select {
+		case got := <-secondRes:
+			t.Fatalf("concurrent second Finish returned %v before first Finish completed", got)
+		default:
+		}
+
+		close(timeout)
+		if !<-firstRes {
+			t.Fatal("first Finish = false, want stuck = true")
+		}
+		if !<-secondRes {
+			t.Fatal("concurrent second Finish = false, want stuck = true")
+		}
+		close(sr.unblock)
+		<-s.Done()
+		if err := CheckStuck(f); err != nil {
+			t.Fatalf("CheckStuck after unblock = %v", err)
+		}
+	})
 }
 
 func TestStreamErrReporting(t *testing.T) {
