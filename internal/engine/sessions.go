@@ -302,6 +302,34 @@ func (e *Engine) resolveStartSettings(req StartSessionRequest) (client.Settings,
 	return e.store.LoadSettingsPairStrict()
 }
 
+// PrepareStartResourcesForRequest applies early merged policy overrides
+// (--set, --profile, and matching [repos."..."] layers) for req before staging
+// --copy, --seed and --env resources.
+func (e *Engine) PrepareStartResourcesForRequest(ctx context.Context, req StartSessionRequest, obs Observer) (*StartSessionResources, error) {
+	settings, rawSettings, err := e.resolveStartSettings(req)
+	if err != nil {
+		return nil, err
+	}
+	effSettings, effHost, err := e.earlyMergedResourceSettings(ctx, req.Host, settings, rawSettings, req)
+	if err != nil {
+		return nil, err
+	}
+	return e.PrepareStartResources(ctx, effHost, effSettings, StartResourceOptions{
+		Dir:         req.Dir,
+		DirExplicit: req.DirExplicit,
+		Worktree:    req.Worktree,
+		CPUs:        req.CPUs,
+		CPUsSet:     req.CPUsSet,
+		Memory:      req.Memory,
+		MemorySet:   req.MemorySet,
+		EnvFlags:    req.EnvFlags,
+		EnvFiles:    req.EnvFiles,
+		CopyFlags:   req.CopyFlags,
+		SeedDirs:    req.SeedDirs,
+		SeedDirty:   req.SeedDirty,
+	}, obs)
+}
+
 func (e *Engine) prepareResourcesForStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
 	if prep.Req.Resources != nil {
 		prep.Resources = prep.Req.Resources
@@ -310,24 +338,12 @@ func (e *Engine) prepareResourcesForStart(ctx context.Context, prep *PreparedSes
 	if prep.Req.SkipResources || prep.Req.In != "" || (prep.Req.BaseArgs != nil && prep.Req.BaseArgs.In != "") {
 		return nil
 	}
-	effSettings, effHost, err := e.earlyMergedResourceSettings(ctx, prep.Host, settings, rawSettings, prep.Req)
-	if err != nil {
-		return err
-	}
-	res, err := e.PrepareStartResources(ctx, effHost, effSettings, StartResourceOptions{
-		Dir:         prep.Req.Dir,
-		DirExplicit: prep.Req.DirExplicit,
-		Worktree:    prep.Req.Worktree,
-		CPUs:        prep.Req.CPUs,
-		CPUsSet:     prep.Req.CPUsSet,
-		Memory:      prep.Req.Memory,
-		MemorySet:   prep.Req.MemorySet,
-		EnvFlags:    prep.Req.EnvFlags,
-		EnvFiles:    prep.Req.EnvFiles,
-		CopyFlags:   prep.Req.CopyFlags,
-		SeedDirs:    prep.Req.SeedDirs,
-		SeedDirty:   prep.Req.SeedDirty,
-	}, obs)
+	req := prep.Req
+	req.Host = prep.Host
+	sCopy, rawCopy := settings, rawSettings
+	req.Settings = &sCopy
+	req.RawSettings = &rawCopy
+	res, err := e.PrepareStartResourcesForRequest(ctx, req, obs)
 	if err != nil {
 		return err
 	}

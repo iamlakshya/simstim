@@ -61,35 +61,6 @@ func parseCPUsFlag(cmd *cobra.Command, cpus int) (int, bool, error) {
 	return cpus, true, nil
 }
 
-func prepareSessionResources(cmd *cobra.Command, h client.Host, settings client.Settings, dir string, worktree bool, opts sessionResourceOpts) (*preparedSessionResources, error) {
-	memFlag, hasMemFlag, err := parseMemoryPairFlags(cmd, opts.memory, opts.memoryMax)
-	if err != nil {
-		return nil, err
-	}
-	cpusFlag, hasCPUsFlag, err := parseCPUsFlag(cmd, opts.cpus)
-	if err != nil {
-		return nil, err
-	}
-	ctx := context.Background()
-	if cmd != nil && cmd.Context() != nil {
-		ctx = cmd.Context()
-	}
-	return appFrom(cmd).engine.PrepareStartResources(ctx, h, settings, engine.StartResourceOptions{
-		Dir:         dir,
-		DirExplicit: cmd != nil && cmd.Flags().Changed("dir"),
-		Worktree:    worktree,
-		CPUs:        cpusFlag,
-		CPUsSet:     hasCPUsFlag,
-		Memory:      memFlag,
-		MemorySet:   hasMemFlag,
-		EnvFlags:    opts.envFlags,
-		EnvFiles:    opts.envFiles,
-		CopyFlags:   opts.copyFlags,
-		SeedDirs:    opts.seedDirs,
-		SeedDirty:   opts.seedDirty,
-	}, sessionObserver(cmd))
-}
-
 func startSessionWithResources(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs, prep *preparedSessionResources) (*client.Session, error) {
 	ctx := context.Background()
 	if cmd != nil && cmd.Context() != nil {

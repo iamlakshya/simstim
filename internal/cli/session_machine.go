@@ -69,7 +69,11 @@ func runNewMachine(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, raw
 			Session:  "pending",
 		},
 	}
-	prep, err := prepareSessionResources(cmd, stub, settings, o.dir, o.worktree, o.resources)
+	prepReq, err := buildCLIStartRequest(cmd, stub, settings, rawSettings, m, o, nil, nil)
+	if err != nil {
+		return err
+	}
+	prep, err := appFrom(cmd).engine.PrepareStartResourcesForRequest(cmd.Context(), prepReq, sessionObserver(cmd))
 	if err != nil {
 		return err
 	}

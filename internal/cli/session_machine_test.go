@@ -387,3 +387,38 @@ func TestNewMachineJSONStderrContract(t *testing.T) {
 		}
 	})
 }
+
+func TestNewMachineHonoursSetOverrideForPreStagedResources(t *testing.T) {
+	created := 0
+	stopSentinel := errors.New("reached provider create after pre-staging")
+	newFakeE2BProvider(t, func(_ int, _ provider.Request, _ *fakeE2BMachine) error {
+		created++
+		return stopSentinel
+	})
+	if err := os.MkdirAll(filepath.Dir(client.SettingsPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Global copy_max is 1K, which would reject our 2 KiB --copy file unless
+	// runNewMachine applies --set sandbox.copy_max=64K before staging.
+	if err := os.WriteFile(client.SettingsPath(), []byte("[sandbox]\ncopy_max = \"1K\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "payload.txt")
+	if err := os.WriteFile(src, []byte(strings.Repeat("a", 2048)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := runRootCLI(t, "new", "--machine", "e2b", "--name", "copyfail", "--copy", src+":/work/payload.txt", "--detach")
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("without --set override err = %#v, want cp_too_big", err)
+	}
+	if created != 0 {
+		t.Fatalf("provider Create called %d times before pre-stage failure, want 0", created)
+	}
+
+	_, _, err = runRootCLI(t, "new", "--machine", "e2b", "--name", "copyok", "--copy", src+":/work/payload.txt", "--set", "sandbox.copy_max=64K", "--detach")
+	if !errors.Is(err, stopSentinel) || created != 1 {
+		t.Fatalf("with --set sandbox.copy_max=64K: err=%v created=%d, want stopSentinel and created=1", err, created)
+	}
+}
