@@ -337,16 +337,19 @@ func TestWriteGatewayConfigMicroVMChownsAndValidatesConfigEnv(t *testing.T) {
 		}
 	}
 
-	origFileHook := gatewayChownOpenFileHook
-	origDirHook := gatewayChownDirHook
+	origFileHook := chownOpenFileForAgentHook
+	origDirHook := chownRootDirForAgentHook
 	t.Cleanup(func() {
-		gatewayChownOpenFileHook = origFileHook
-		gatewayChownDirHook = origDirHook
+		chownOpenFileForAgentHook = origFileHook
+		chownRootDirForAgentHook = origDirHook
 	})
 	var chownedDirs []string
 	var chownedFiles int
-	gatewayChownDirHook = func(p string) { chownedDirs = append(chownedDirs, p) }
-	gatewayChownOpenFileHook = func(*os.File) error {
+	chownRootDirForAgentHook = func(_ *os.Root, rel string) error {
+		chownedDirs = append(chownedDirs, rel)
+		return nil
+	}
+	chownOpenFileForAgentHook = func(*os.File) error {
 		chownedFiles++
 		return nil
 	}
@@ -363,6 +366,43 @@ func TestWriteGatewayConfigMicroVMChownsAndValidatesConfigEnv(t *testing.T) {
 		t.Fatalf("expected newly created MicroVM config directories to be chowned, got none")
 	}
 	if chownedFiles != 1 {
-		t.Fatalf("gatewayChownOpenFileHook calls = %d, want 1", chownedFiles)
+		t.Fatalf("chownOpenFileForAgentHook calls = %d, want 1", chownedFiles)
+	}
+
+	// Symlinked $HOME/.codex pointing outside $HOME must be rejected without
+	// writing, reading, or chowning outside $HOME.
+	outside := t.TempDir()
+	outsideCfg := filepath.Join(outside, "config.toml")
+	if err := os.WriteFile(outsideCfg, []byte("sentinel = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symHome := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(symHome, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+	chownedBefore := len(chownedDirs)
+	if _, err := writeGatewayConfig(symHome, nil, "http://127.0.0.1:3128", codex, "OPENAI_API_KEY", true); err == nil {
+		t.Fatal("writeGatewayConfig accepted symlinked $HOME/.codex directory")
+	}
+	if _, _, err := writeSubscriptionGatewayConfig(symHome, nil, "http://127.0.0.1:3128", codex, true); err == nil {
+		t.Fatal("writeSubscriptionGatewayConfig accepted symlinked $HOME/.codex directory")
+	}
+	if len(chownedDirs) != chownedBefore {
+		t.Fatalf("symlinked directory triggered chown calls: %v", chownedDirs[chownedBefore:])
+	}
+	if got, err := os.ReadFile(outsideCfg); err != nil || string(got) != "sentinel = true\n" {
+		t.Fatalf("outside target modified through symlink: %q (%v)", string(got), err)
+	}
+
+	// Leaf symlink at $HOME/.codex/config.toml must also be refused before rename.
+	leafHome := t.TempDir()
+	if err := os.Mkdir(filepath.Join(leafHome, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideCfg, filepath.Join(leafHome, ".codex", "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writePrivateGuestFile(leafHome, filepath.Join(leafHome, ".codex", "config.toml"), []byte("x = 1\n"), "config", true); err == nil {
+		t.Fatal("writePrivateGuestFile accepted symlink leaf target")
 	}
 }

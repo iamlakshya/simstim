@@ -288,12 +288,12 @@ func TestEnsureGuestSeedSubdirChownsAllCreatedSegments(t *testing.T) {
 	}
 
 	var chowned []string
-	oldHook := seedChownRootDirHook
-	seedChownRootDirHook = func(_ *os.Root, rel string) error {
+	oldHook := chownRootDirForAgentHook
+	chownRootDirForAgentHook = func(_ *os.Root, rel string) error {
 		chowned = append(chowned, rel)
 		return nil
 	}
-	t.Cleanup(func() { seedChownRootDirHook = oldHook })
+	t.Cleanup(func() { chownRootDirForAgentHook = oldHook })
 
 	if err := ensureGuestSeedSubdir(dest, "existing/sub/deep", true); err != nil {
 		t.Fatalf("ensureGuestSeedSubdir: %v", err)
@@ -309,11 +309,12 @@ func TestResolveGuestSeedDestChownsAllCreatedSegments(t *testing.T) {
 	target := filepath.Join(base, "parent", "child")
 
 	var chowned []string
-	oldHook := seedChownPathHook
-	seedChownPathHook = func(p string) {
-		chowned = append(chowned, p)
+	oldHook := chownRootDirForAgentHook
+	chownRootDirForAgentHook = func(_ *os.Root, rel string) error {
+		chowned = append(chowned, "/"+rel)
+		return nil
 	}
-	t.Cleanup(func() { seedChownPathHook = oldHook })
+	t.Cleanup(func() { chownRootDirForAgentHook = oldHook })
 
 	got, err := resolveGuestSeedDest("/work", api.GuestSeedItem{DestGuest: target}, true)
 	if err != nil {

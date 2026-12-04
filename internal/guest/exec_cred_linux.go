@@ -10,8 +10,6 @@ import (
 	"syscall"
 )
 
-var currentEUID = os.Geteuid
-
 func setAgentExecCredential(cmd *exec.Cmd, groups []uint32) {
 	if currentEUID() != 0 {
 		return
@@ -68,12 +66,6 @@ func chownMicroVMDir(dir string, uid, gid int, mode os.FileMode) error {
 		_ = os.Chown(dir, uid, gid)
 	}
 	return nil
-}
-
-func chownFileForAgent(path string) {
-	if os.Geteuid() == 0 {
-		_ = os.Chown(path, GuestAgentUID, GuestAgentGID)
-	}
 }
 
 func killAgentGroup(pid int) {

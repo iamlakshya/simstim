@@ -2,15 +2,11 @@ package guest
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -174,79 +170,4 @@ func certificateBlocks(data []byte) []byte {
 			_ = pem.Encode(&out, &pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes})
 		}
 	}
-}
-
-// createRootTempFile creates a uniquely named temporary file inside root (under
-// dir when non-empty and not ".") using O_CREATE|O_EXCL, retrying on collisions.
-func createRootTempFile(root *os.Root, dir, prefix string, flag int, perm fs.FileMode) (string, *os.File, error) {
-	var raw [8]byte
-	for range 8 {
-		if _, err := rand.Read(raw[:]); err != nil {
-			return "", nil, fmt.Errorf("generate temp name: %w", err)
-		}
-		name := prefix + hex.EncodeToString(raw[:])
-		tmpRel := name
-		if dir != "." && dir != "" {
-			tmpRel = dir + "/" + name
-		}
-		f, err := root.OpenFile(tmpRel, flag|os.O_CREATE|os.O_EXCL, perm)
-		if err == nil {
-			return tmpRel, f, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return "", nil, fmt.Errorf("create temp file %s: %w", tmpRel, err)
-		}
-	}
-	return "", nil, os.ErrExist
-}
-
-// gatewayChownOpenFileHook and gatewayChownDirHook let tests verify MicroVM
-// ownership updates on newly written agent config directories and temp files.
-var (
-	gatewayChownOpenFileHook = chownOpenFileForAgent
-	gatewayChownDirHook      = chownFileForAgent
-)
-
-// writeAtomicRootFile writes data to a unique temporary file beside rel inside
-// root using O_CREATE|O_EXCL, sets exact permissions via f.Chmod before close
-// so process umask cannot alter them, removes the temp file on any error, and
-// atomically renames it into place.
-func writeAtomicRootFile(root *os.Root, rel string, data []byte, perm fs.FileMode) error {
-	return writeAtomicRootFileForAgent(root, rel, data, perm, false)
-}
-
-func writeAtomicRootFileForAgent(root *os.Root, rel string, data []byte, perm fs.FileMode, chownAgent bool) error {
-	dir := path.Dir(rel)
-	tmp, f, err := createRootTempFile(root, dir, "."+path.Base(rel)+".tmp-", os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = root.Remove(tmp)
-		}
-	}()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", tmp, err)
-	}
-	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("chmod %s: %w", tmp, err)
-	}
-	if chownAgent {
-		if err := gatewayChownOpenFileHook(f); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("chown %s: %w", tmp, err)
-		}
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmp, err)
-	}
-	if err := root.Rename(tmp, rel); err != nil {
-		return fmt.Errorf("install %s: %w", rel, err)
-	}
-	cleanup = false
-	return nil
 }

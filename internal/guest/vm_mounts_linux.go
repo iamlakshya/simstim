@@ -310,18 +310,14 @@ func needWorkChown(workSrc string) bool {
 }
 
 func mkdirAllChowned(base, rel string, uid, gid int, mode os.FileMode) error {
-	cur := base
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		if err := os.Mkdir(cur, mode); err != nil && !os.IsExist(err) {
-			return fmt.Errorf("mkdir %s: %w", cur, err)
-		}
-		_ = os.Chown(cur, uid, gid)
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return fmt.Errorf("open base dir %s: %w", base, err)
 	}
-	return nil
+	defer func() { _ = root.Close() }()
+	return mkdirAllInRoot(root, filepath.ToSlash(rel), mode, func(r *os.Root, segRel string, _ bool) error {
+		return chownRootDirNoFollow(r, segRel, uid, gid)
+	})
 }
 
 func mountAgentsDisk(devPath, stageDir, targetDir string) error {

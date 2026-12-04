@@ -151,12 +151,12 @@ func writeMirroredGitConfig(root *os.Root, name, email string) error {
 // settings always win and any accidental inline credential keys are stripped.
 // An absent file or empty file uses overlay directly; unreadable or malformed
 // existing TOML fails closed instead of silently overwriting the user's file.
-func mergeTOMLGatewayConfig(target string, overlay []byte) ([]byte, error) {
+func mergeTOMLGatewayConfig(homeDir, target string, overlay []byte) ([]byte, error) {
 	if !strings.HasSuffix(strings.ToLower(target), ".toml") {
 		return overlay, nil
 	}
 	clean := filepath.Clean(target)
-	root, err := os.OpenRoot(filepath.Dir(clean))
+	root, err := openExistingDirNoFollow(homeDir, filepath.Dir(clean))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return overlay, nil

@@ -22,34 +22,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-// seedChownRootDirHook and seedChownPathHook are test hooks allowing non-root
-// unit tests to observe which newly created seed directories are chowned to
-// the guest agent account.
-var (
-	seedChownRootDirHook = defaultChownSeedRootDir
-	seedChownPathHook    = chownFileForAgent
-)
-
 func seedCompleteMarkerName() string { return brand.Name + "-seed-complete" }
 
 func seedCompleteMarkerPath(destDir string) string {
 	return filepath.Join(destDir, ".git", seedCompleteMarkerName())
-}
-
-func defaultChownSeedRootDir(root *os.Root, rel string) error {
-	if currentEUID() != 0 {
-		return nil
-	}
-	f, err := root.Open(rel)
-	if err != nil {
-		return fmt.Errorf("open seed subdir %s for chown: %w", rel, err)
-	}
-	err = f.Chown(GuestAgentUID, GuestAgentGID)
-	_ = f.Close()
-	if err != nil {
-		return fmt.Errorf("chown seed subdir %s: %w", rel, err)
-	}
-	return nil
 }
 
 // applyMicroVMSeedStage clones and patches any staged git repositories packed
@@ -201,11 +177,8 @@ func markGuestSeedComplete(destDir string, dropPrivs bool) error {
 		return fmt.Errorf("open seeded git dir %s: %w", gitDir, err)
 	}
 	defer gitRoot.Close()
-	if err := writeAtomicRootFile(gitRoot, seedCompleteMarkerName(), []byte("ok\n"), 0o600); err != nil {
+	if err := writeAtomicRootFileForAgent(gitRoot, seedCompleteMarkerName(), []byte("ok\n"), 0o600, dropPrivs); err != nil {
 		return fmt.Errorf("write seed completion marker: %w", err)
-	}
-	if dropPrivs {
-		seedChownPathHook(seedCompleteMarkerPath(destDir))
 	}
 	return nil
 }

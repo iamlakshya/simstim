@@ -381,10 +381,10 @@ func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(
 	// Now spawn a different agent (codex) in the same sandbox: it must inherit
 	// the sandbox proxy URL and receive Codex's own gateway env + config.toml
 	// chowned for the MicroVM agent user.
-	origFileHook := gatewayChownOpenFileHook
-	t.Cleanup(func() { gatewayChownOpenFileHook = origFileHook })
+	origFileHook := chownOpenFileForAgentHook
+	t.Cleanup(func() { chownOpenFileForAgentHook = origFileHook })
 	var chowned int
-	gatewayChownOpenFileHook = func(*os.File) error {
+	chownOpenFileForAgentHook = func(*os.File) error {
 		chowned++
 		return nil
 	}

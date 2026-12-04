@@ -117,11 +117,11 @@ func writeSubscriptionGatewayConfig(
 	}
 	rendered := strings.ReplaceAll(sub.ConfigTmpl, "{base_url}", baseURL)
 	rendered = strings.ReplaceAll(rendered, "{root_url}", rootURL)
-	merged, err := mergeTOMLGatewayConfig(cfgTarget, []byte(rendered))
+	merged, err := mergeTOMLGatewayConfig(homeDir, cfgTarget, []byte(rendered))
 	if err != nil {
 		return "", "", err
 	}
-	configPath, err = writePrivateGuestFile(cfgTarget, merged, "subscription config", microVM)
+	configPath, err = writePrivateGuestFile(homeDir, cfgTarget, merged, "subscription config", microVM)
 	if err != nil {
 		return "", "", err
 	}
@@ -130,7 +130,7 @@ func writeSubscriptionGatewayConfig(
 		if err != nil {
 			return configPath, "", err
 		}
-		authPath, err = writePrivateGuestFile(authTarget, CodexPlaceholderAuthJSON(time.Now().UTC()), "placeholder auth", microVM)
+		authPath, err = writePrivateGuestFile(homeDir, authTarget, CodexPlaceholderAuthJSON(time.Now().UTC()), "placeholder auth", microVM)
 		if err != nil {
 			return configPath, "", err
 		}
@@ -152,50 +152,49 @@ func resolveAgentConfigTarget(homeDir string, env map[string]string, configEnv, 
 	return target, nil
 }
 
-func ensurePrivateGuestDirForAgent(dir string, microVM bool) error {
-	if !microVM {
-		if err := paths.EnsurePrivateDir(dir); err != nil {
-			return fmt.Errorf("create folder %s: %w", dir, err)
-		}
-		return nil
-	}
-	clean := filepath.Clean(dir)
-	parts := strings.Split(filepath.ToSlash(clean), "/")
-	cur := "/"
-	for _, seg := range parts {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur = filepath.Join(cur, seg)
-		err := os.Mkdir(cur, 0o700)
-		if err == nil {
-			gatewayChownDirHook(cur)
-			continue
-		}
-		if errors.Is(err, fs.ErrExist) {
-			if fi, serr := os.Stat(cur); serr == nil && fi.IsDir() {
-				continue
+func openPrivateGuestDirRoot(homeDir, dir string, microVM bool) (*os.Root, error) {
+	if !microVM && homeDir != "" {
+		cleanHome := filepath.Clean(homeDir)
+		if _, err := os.Lstat(cleanHome); errors.Is(err, fs.ErrNotExist) {
+			if err := paths.EnsurePrivateDir(cleanHome); err != nil {
+				return nil, fmt.Errorf("create folder %s: %w", cleanHome, err)
 			}
 		}
-		return fmt.Errorf("mkdir %s: %w", cur, err)
 	}
-	return nil
+	var onDir func(*os.Root, string, bool) error
+	if microVM {
+		onDir = func(root *os.Root, segRel string, created bool) error {
+			if !created {
+				return nil
+			}
+			return chownRootDirForAgentHook(root, segRel)
+		}
+	}
+	root, err := mkdirAllNoFollow(homeDir, dir, 0o700, onDir)
+	if err != nil {
+		return nil, fmt.Errorf("create folder %s: %w", dir, err)
+	}
+	return root, nil
 }
 
-func writePrivateGuestFile(target string, data []byte, label string, microVM bool) (string, error) {
+func writePrivateGuestFile(homeDir, target string, data []byte, label string, microVM bool) (string, error) {
 	dir := filepath.Clean(filepath.Dir(target))
 	base := filepath.Base(target)
 	if base == "." || base == ".." || strings.ContainsRune(base, filepath.Separator) {
 		return "", fmt.Errorf("guest gateway: invalid %s file name %q. Try: check agent gateway config", label, target)
 	}
-	if err := ensurePrivateGuestDirForAgent(dir, microVM); err != nil {
+	root, err := openPrivateGuestDirRoot(homeDir, dir, microVM)
+	if err != nil {
 		return "", fmt.Errorf("guest gateway: create folder for %s: %w. Try: check sandbox home permissions", target, err)
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return "", fmt.Errorf("guest gateway: open folder %s: %w. Try: check sandbox home permissions", dir, err)
-	}
 	defer func() { _ = root.Close() }()
+	if fi, lerr := root.Lstat(base); lerr == nil {
+		if fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return "", fmt.Errorf("guest gateway: %s %s is not a regular file. Try: remove the conflicting entry and try again", label, target)
+		}
+	} else if !errors.Is(lerr, fs.ErrNotExist) {
+		return "", fmt.Errorf("guest gateway: stat %s %s: %w. Try: check sandbox home permissions", label, target, lerr)
+	}
 	if err := writeAtomicRootFileForAgent(root, base, data, 0o600, microVM); err != nil {
 		return "", fmt.Errorf("guest gateway: %s %s: %w. Try: check sandbox home permissions", label, target, err)
 	}

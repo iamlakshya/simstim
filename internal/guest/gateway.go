@@ -85,11 +85,11 @@ func writeGatewayConfig(homeDir string, env map[string]string, proxyURL string, 
 	}
 	rendered := strings.ReplaceAll(gw.ConfigTmpl, "{base_url}", baseURL)
 	rendered = strings.ReplaceAll(rendered, "{env_key}", envKey)
-	merged, err := mergeTOMLGatewayConfig(target, []byte(rendered))
+	merged, err := mergeTOMLGatewayConfig(homeDir, target, []byte(rendered))
 	if err != nil {
 		return "", err
 	}
-	return writePrivateGuestFile(target, merged, "config", microVM)
+	return writePrivateGuestFile(homeDir, target, merged, "config", microVM)
 }
 
 // applyStartGateway wires an agent's ModelGateway or SubscriptionGateway

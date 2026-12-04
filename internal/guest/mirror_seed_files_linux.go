@@ -15,28 +15,20 @@ import (
 )
 
 func mkdirAllNewForAgent(absDir string, perm fs.FileMode, dropPrivs bool) error {
-	clean := filepath.Clean(absDir)
-	parts := strings.Split(filepath.ToSlash(clean), "/")
-	cur := "/"
-	for _, seg := range parts {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur = filepath.Join(cur, seg)
-		err := os.Mkdir(cur, perm)
-		if err == nil {
-			if dropPrivs {
-				seedChownPathHook(cur)
+	var onDir func(*os.Root, string, bool) error
+	if dropPrivs {
+		onDir = func(root *os.Root, segRel string, created bool) error {
+			if !created {
+				return nil
 			}
-			continue
+			return chownRootDirForAgentHook(root, segRel)
 		}
-		if errors.Is(err, fs.ErrExist) {
-			if fi, serr := os.Stat(cur); serr == nil && fi.IsDir() {
-				continue
-			}
-		}
-		return fmt.Errorf("mkdir %s: %w", cur, err)
 	}
+	root, err := mkdirAllNoFollow("", absDir, perm, onDir)
+	if err != nil {
+		return err
+	}
+	_ = root.Close()
 	return nil
 }
 
@@ -186,36 +178,17 @@ func ensureGuestSeedSubdir(destDir, cwdRel string, dropPrivs bool) error {
 	}
 	defer root.Close()
 
-	var cur string
-	for _, seg := range strings.Split(clean, "/") {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if cur == "" {
-			cur = seg
-		} else {
-			cur += "/" + seg
-		}
-		err := root.Mkdir(cur, 0o700)
-		if err == nil {
-			if dropPrivs {
-				if cerr := seedChownRootDirHook(root, cur); cerr != nil {
-					return cerr
-				}
+	var onDir func(*os.Root, string, bool) error
+	if dropPrivs {
+		onDir = func(r *os.Root, segRel string, created bool) error {
+			if !created {
+				return nil
 			}
-			continue
+			return chownRootDirForAgentHook(r, segRel)
 		}
-		if errors.Is(err, fs.ErrExist) {
-			fi, lerr := root.Lstat(cur)
-			if lerr != nil {
-				return fmt.Errorf("stat seed subdir %s: %w", cur, lerr)
-			}
-			if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-				return fmt.Errorf("seed subdir %s is not a directory", cur)
-			}
-			continue
-		}
-		return fmt.Errorf("create seed subdir %s: %w", cur, err)
+	}
+	if err := mkdirAllInRoot(root, clean, 0o700, onDir); err != nil {
+		return fmt.Errorf("create seed subdir %s: %w", clean, err)
 	}
 	return nil
 }

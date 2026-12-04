@@ -107,7 +107,7 @@ name = "gateway"
 base_url = "http://127.0.0.1:3128/gw/openai"
 supports_websockets = false
 `)
-	merged, err := mergeTOMLGatewayConfig(target, overlay)
+	merged, err := mergeTOMLGatewayConfig(dir, target, overlay)
 	if err != nil {
 		t.Fatalf("mergeTOMLGatewayConfig: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestMergeTOMLGatewayConfigFailsClosedOnMalformedAndPreservesOriginal(t *tes
 		t.Fatal(err)
 	}
 	overlay := []byte("model_provider = \"gateway\"\n")
-	if _, err := mergeTOMLGatewayConfig(target, overlay); err == nil {
+	if _, err := mergeTOMLGatewayConfig(dir, target, overlay); err == nil {
 		t.Fatal("expected malformed existing TOML to return an error")
 	}
 	got, err := os.ReadFile(target)
@@ -162,7 +162,7 @@ func TestMergeTOMLGatewayConfigFailsClosedOnMalformedAndPreservesOriginal(t *tes
 
 	// Missing file returns overlay cleanly.
 	missing := filepath.Join(dir, "missing", "config.toml")
-	out, err := mergeTOMLGatewayConfig(missing, overlay)
+	out, err := mergeTOMLGatewayConfig(dir, missing, overlay)
 	if err != nil || string(out) != string(overlay) {
 		t.Fatalf("missing TOML = (%q, %v), want (%q, nil)", string(out), err, string(overlay))
 	}
@@ -172,7 +172,7 @@ func TestMergeTOMLGatewayConfigFailsClosedOnMalformedAndPreservesOriginal(t *tes
 	if err := os.Mkdir(dirTarget, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mergeTOMLGatewayConfig(dirTarget, overlay); err == nil {
+	if _, err := mergeTOMLGatewayConfig(dir, dirTarget, overlay); err == nil {
 		t.Fatal("expected non-regular TOML target to fail closed")
 	}
 }

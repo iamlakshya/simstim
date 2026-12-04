@@ -50,3 +50,14 @@ func openRootRegularNoFollow(root *os.Root, rel string) (*os.File, fs.FileInfo, 
 	}
 	return f, fi, nil
 }
+
+func chownRootDirNoFollow(root *os.Root, rel string, _, _ int) error {
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		return fmt.Errorf("stat dir %s: %w", rel, err)
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", rel)
+	}
+	return nil
+}

@@ -78,3 +78,41 @@ func openatUnixNoEINTR(dirFD int, name, relPath string, flags int) (int, error) 
 		}
 	}
 }
+
+// chownRootDirNoFollow walks rel inside root using O_DIRECTORY|O_NOFOLLOW
+// dirfds and fchowns the target directory descriptor when running as root.
+func chownRootDirNoFollow(root *os.Root, rel string, uid, gid int) error {
+	parts, err := splitCleanRelParts(rel)
+	if err != nil {
+		return err
+	}
+	dirF, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open root dir: %w", err)
+	}
+	curFD := int(dirF.Fd())
+	closeCur := func() { _ = dirF.Close() }
+	for _, seg := range parts {
+		nextFD, openErr := openatUnixNoEINTR(curFD, seg, rel, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+		closeCur()
+		if openErr != nil {
+			return openErr
+		}
+		curFD = nextFD
+		fdToClose := nextFD
+		closeCur = func() { _ = unix.Close(fdToClose) }
+	}
+	defer closeCur()
+	if currentEUID() != 0 {
+		return nil
+	}
+	for {
+		err := unix.Fchown(curFD, uid, gid)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, unix.EINTR) {
+			return fmt.Errorf("chown dir %s: %w", rel, err)
+		}
+	}
+}
