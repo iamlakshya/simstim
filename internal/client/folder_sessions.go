@@ -1,23 +1,18 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
-	"sync"
 	"time"
 )
 
-const (
-	folderSessionsMaxBytes = 4 << 20 // 4 MiB
-	folderSessionsLockWait = 5 * time.Second
-)
+const folderSessionsMaxBytes = 4 << 20 // 4 MiB
 
-var folderSessionsMu sync.Mutex
+var folderSessionsLockWait = 5 * time.Second
 
 // FolderSession maps one (laptop folder, agent, host) tuple to its current
 // session on that host (decision 0061).
@@ -175,20 +170,12 @@ func ForgetFolderSessionsByID(host, sessionID string) error {
 
 func loadFolderSessionsStrict(p string) (folderSessionsFile, error) {
 	var doc folderSessionsFile
-	f, err := os.Open(p)
+	b, err := readBoundedRegularFile(p, folderSessionsMaxBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return doc, nil
 	}
 	if err != nil {
-		return doc, fmt.Errorf("open folder sessions %s: %w", p, err)
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, folderSessionsMaxBytes+1))
-	if err != nil {
 		return doc, fmt.Errorf("read folder sessions %s: %w", p, err)
-	}
-	if int64(len(b)) > folderSessionsMaxBytes {
-		return doc, fmt.Errorf("folder sessions %s exceeds %d byte cap", p, folderSessionsMaxBytes)
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return doc, fmt.Errorf("decode folder sessions %s: %w", p, err)
@@ -210,13 +197,7 @@ func updateFolderSessions(edit func(*folderSessionsFile) bool) error {
 }
 
 func updateFolderSessionsAt(p string, edit func(*folderSessionsFile) bool) error {
-	folderSessionsMu.Lock()
-	defer folderSessionsMu.Unlock()
-
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", filepath.Dir(p), err)
-	}
-	unlock, err := lockPath(p+".lock", folderSessionsLockWait, true)
+	unlock, err := lockFileStorePath(context.Background(), p, folderSessionsLockWait)
 	if err != nil {
 		return fmt.Errorf("lock folder sessions: %w", err)
 	}

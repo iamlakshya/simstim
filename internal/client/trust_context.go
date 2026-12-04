@@ -12,10 +12,9 @@ import (
 	"time"
 )
 
-const (
-	maxTrustFileBytes = 4 << 20
-	maxCorruptBackups = 1000
-)
+const maxCorruptBackups = 1000
+
+var maxTrustFileBytes int64 = 4 << 20
 
 // RememberSetupContext keeps the hash-bound answer under the accepted trust
 // locks. Waiting and pre-commit persistence stop when ctx ends. A committed

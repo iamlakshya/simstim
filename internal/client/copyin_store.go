@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,16 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 )
 
-const (
-	copyInStoreMaxBytes = 1 << 20 // 1 MiB
-	copyInStoreLockWait = 5 * time.Second
-)
+const copyInStoreMaxBytes = 1 << 20 // 1 MiB
 
-var copyInStoreMu sync.Mutex
+var copyInStoreLockWait = 5 * time.Second
 
 func (s *Store) copyInStorePath() string { return filepath.Join(s.StateDir(), "copy-in.json") }
 
@@ -38,16 +35,8 @@ func (s *Store) RememberCopyIn(host, sessionID string, specs []string) error {
 	if host == "" || sessionID == "" || len(specs) == 0 {
 		return nil
 	}
-	copyInStoreMu.Lock()
-	defer copyInStoreMu.Unlock()
-
-	st := s.orDefault()
-	dir := st.StateDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create state folder: %w", err)
-	}
-	p := st.copyInStorePath()
-	unlock, err := lockPath(p+".lock", copyInStoreLockWait, true)
+	p := s.orDefault().copyInStorePath()
+	unlock, err := lockFileStorePath(context.Background(), p, copyInStoreLockWait)
 	if err != nil {
 		return fmt.Errorf("lock copy-in store: %w", err)
 	}
@@ -73,10 +62,15 @@ func (s *Store) SavedCopyIn(host, sessionID string) []string {
 	if host == "" || sessionID == "" {
 		return nil
 	}
-	copyInStoreMu.Lock()
-	defer copyInStoreMu.Unlock()
+	p := s.orDefault().copyInStorePath()
+	releaseMu, err := acquirePathMutex(context.Background(), p, time.Now().Add(copyInStoreLockWait))
+	if err != nil {
+		DebugLog().Debug("copy-in store mutex busy", "err", err)
+		return nil
+	}
+	defer releaseMu()
 
-	records, err := loadCopyInRecordsLocked(s.orDefault().copyInStorePath())
+	records, err := loadCopyInRecordsLocked(p)
 	if err != nil {
 		DebugLog().Debug("copy-in store unreadable", "err", err)
 		return nil
@@ -95,14 +89,20 @@ func (s *Store) ForgetCopyIn(host, sessionID string) {
 	if host == "" || sessionID == "" {
 		return
 	}
-	copyInStoreMu.Lock()
-	defer copyInStoreMu.Unlock()
-
 	p := s.orDefault().copyInStorePath()
+	deadline := time.Now().Add(copyInStoreLockWait)
+	releaseMu, err := acquirePathMutex(context.Background(), p, deadline)
+	if err != nil {
+		DebugLog().Debug("lock copy-in store failed", "err", err)
+		return
+	}
+	defer releaseMu()
+
 	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	unlock, err := lockPath(p+".lock", copyInStoreLockWait, true)
+	remaining := max(time.Until(deadline), 0)
+	unlock, err := lockPath(p+".lock", remaining, true)
 	if err != nil {
 		DebugLog().Debug("lock copy-in store failed", "err", err)
 		return

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -98,27 +99,18 @@ const (
 	maxDebugStderrLineBytes = 16 << 10
 )
 
-var outsideListMu sync.Mutex
-
 // noteOutside adds path to the list of debug files outside the debug
 // folder, for the bundle, once.
 func noteOutside(dir, path string) {
-	outsideListMu.Lock()
-	defer outsideListMu.Unlock()
-
 	list := filepath.Join(dir, diag.OutsideList)
-	unlock, err := lockPath(list+".lock", 2*time.Second, true)
+	unlock, err := lockFileStorePath(context.Background(), list, 2*time.Second)
 	if err != nil {
 		return
 	}
 	defer unlock()
 
-	var old []byte
-	if rf, err := os.Open(list); err == nil {
-		old, _ = io.ReadAll(io.LimitReader(rf, maxOutsideListBytes+1))
-		_ = rf.Close()
-	}
-	if len(old) > maxOutsideListBytes {
+	old, err := readBoundedRegularFile(list, maxOutsideListBytes)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	if slices.Contains(strings.Split(string(old), "\n"), path) {

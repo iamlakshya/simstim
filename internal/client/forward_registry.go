@@ -211,8 +211,8 @@ func readLiveForwardMarker(jsonPath, host, session string, remotePort int) (Acti
 	}
 	_ = lf.Close()
 
-	data, readErr := os.ReadFile(jsonPath)
-	if readErr != nil || len(data) > 4096 {
+	data, readErr := readBoundedRegularFile(jsonPath, 4096)
+	if readErr != nil {
 		return ActiveForward{}, false
 	}
 	var rec ActiveForward

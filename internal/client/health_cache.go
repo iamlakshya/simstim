@@ -1,27 +1,23 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-const (
-	healthCacheMaxBytes = 4 << 20 // 4 MiB
-	healthCacheLockWait = 5 * time.Second
-)
+const healthCacheMaxBytes = 4 << 20 // 4 MiB
 
 var (
-	healthCacheMu         sync.Mutex
+	healthCacheLockWait   = 5 * time.Second
 	errHealthCacheCorrupt = errors.New("health cache corrupt or oversized")
 )
 
@@ -141,15 +137,8 @@ func UpdateCachedHostDrain(hostName string, drain api.DrainResult) {
 }
 
 func (s *Store) updateHealthCache(edit func(map[string]CachedHostHealth)) error {
-	healthCacheMu.Lock()
-	defer healthCacheMu.Unlock()
-
 	p := s.healthCachePath()
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", dir, err)
-	}
-	unlock, err := lockPath(p+".lock", healthCacheLockWait, true)
+	unlock, err := lockFileStorePath(context.Background(), p, healthCacheLockWait)
 	if err != nil {
 		return fmt.Errorf("lock health cache: %w", err)
 	}

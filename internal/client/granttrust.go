@@ -260,7 +260,15 @@ func (s *Store) saveGrantAnswerContext(ctx context.Context, f grantTrustFile, ho
 	if err != nil {
 		return fmt.Errorf("save the grant answers: %w", err)
 	}
-	return writeTrustFileContext(ctx, s.grantTrustPath(), ".grant-trust-*.tmp", append(b, '\n'), grantTrustStopped)
+	b = append(b, '\n')
+	if int64(len(b)) > maxTrustFileBytes {
+		return &UserError{
+			Msg:  fmt.Sprintf("grant-trust.json would exceed the %s size limit", FormatByteSize(maxTrustFileBytes)),
+			Hint: "Remove unused host or repository entries from " + s.grantTrustPath() + " and try again.",
+			Code: "grant_trust_file",
+		}
+	}
+	return writeTrustFileContext(ctx, s.grantTrustPath(), ".grant-trust-*.tmp", b, grantTrustStopped)
 }
 
 func (s *Store) unreadableGrantTrustFile(err error) *UserError {
