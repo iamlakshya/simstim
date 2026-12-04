@@ -8,10 +8,13 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/iamlakshya/simstim/internal/stdiopoll"
 )
 
 type (
@@ -27,13 +30,26 @@ func (stdioAddr) String() string  { return "stdio" }
 type stdioConn struct {
 	r         io.Reader
 	w         io.Writer
-	extra     []func() error
 	closeOnce sync.Once
 	closeErr  error
 }
 
 func (c *stdioConn) Read(p []byte) (int, error)  { return c.r.Read(p) }  //nolint:wrapcheck // net.Conn pass-through over stdio
 func (c *stdioConn) Write(p []byte) (int, error) { return c.w.Write(p) } //nolint:wrapcheck // net.Conn pass-through over stdio
+
+// sameInterfaceValue reports whether a and b hold equal comparable values
+// without panicking when either dynamic type is uncomparable (such as a
+// value-type struct containing a slice, map or func).
+func sameInterfaceValue(a, b any) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
 
 func (c *stdioConn) Close() error {
 	c.closeOnce.Do(func() {
@@ -44,16 +60,11 @@ func (c *stdioConn) Close() error {
 			_ = d.SetWriteDeadline(time.Now())
 		}
 		var errs []error
-		if cl, ok := c.r.(io.Closer); ok {
+		if cl, ok := c.r.(io.Closer); ok && !stdiopoll.IsProcessStdio(c.r) {
 			errs = append(errs, cl.Close())
 		}
-		if cl, ok := c.w.(io.Closer); ok && any(c.w) != any(c.r) {
+		if cl, ok := c.w.(io.Closer); ok && !stdiopoll.IsProcessStdio(c.w) && !sameInterfaceValue(c.w, c.r) {
 			errs = append(errs, cl.Close())
-		}
-		for _, fn := range c.extra {
-			if err := fn(); err != nil && !errors.Is(err, os.ErrClosed) {
-				errs = append(errs, err)
-			}
 		}
 		c.closeErr = errors.Join(errs...)
 	})
@@ -95,44 +106,40 @@ func isInterruptibleReader(r io.Reader) bool {
 
 // ServeStdio serves SSH over in and out for OpenSSH ProxyCommand.
 // Non-nil input streams must support closing or read deadlines so handshake
-// timeouts and context cancellation can unblock reads.
+// timeouts and context cancellation can unblock reads. Process standard
+// streams (os.Stdin, os.Stdout, os.Stderr) are promoted to pollable duplicates
+// on Unix and are never closed by ServeStdio.
 func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Signer, backend Backend) error {
-	var extra []func() error
+	var ownedIn *os.File
 	if in == nil {
 		in = bytes.NewReader(nil)
-	} else {
-		if f, ok := in.(*os.File); ok {
-			pf, cleanup, err := prepareStdioFile(f, true)
-			if err != nil {
-				return err
-			}
-			in = pf
-			if cleanup != nil {
-				extra = append(extra, cleanup)
-			}
-		} else if !isInterruptibleReader(in) {
-			return fmt.Errorf("stdio input stream %T must support closing or read deadlines", in)
+	} else if f, ok := in.(*os.File); ok {
+		pf, owned, err := stdiopoll.Promote(f, true)
+		if err != nil {
+			return err
 		}
+		in = pf
+		if owned {
+			ownedIn = pf
+		}
+	} else if !isInterruptibleReader(in) {
+		return fmt.Errorf("stdio input stream %T must support closing or read deadlines", in)
 	}
+
 	if out == nil {
 		out = io.Discard
 	} else if f, ok := out.(*os.File); ok {
-		pf, cleanup, err := prepareStdioFile(f, false)
+		pf, _, err := stdiopoll.Promote(f, false)
 		if err != nil {
-			if cl, ok := in.(io.Closer); ok {
-				_ = cl.Close()
-			}
-			for _, fn := range extra {
-				_ = fn()
+			if ownedIn != nil {
+				_ = ownedIn.Close()
 			}
 			return err
 		}
 		out = pf
-		if cleanup != nil {
-			extra = append(extra, cleanup)
-		}
 	}
-	conn := &stdioConn{r: in, w: out, extra: extra}
+
+	conn := &stdioConn{r: in, w: out}
 	defer func() { _ = conn.Close() }()
 	return Serve(ctx, conn, hostKey, backend)
 }

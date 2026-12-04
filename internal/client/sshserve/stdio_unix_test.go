@@ -36,28 +36,47 @@ func TestServeStdioInheritedBlockingStdinHelper(t *testing.T) {
 
 	ctx := context.Background()
 	var cancel context.CancelFunc
+	out := os.Stdout
 	switch mode {
 	case "timeout", "socketpair-timeout":
 		handshakeTimeout = 100 * time.Millisecond
-	case "cancel":
+	case "cancel", "nonblocking-cancel":
 		handshakeTimeout = 10 * time.Second
 		ctx, cancel = context.WithCancel(context.Background())
 		defer cancel()
 		time.AfterFunc(80*time.Millisecond, cancel)
+	case "out-error":
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = r.Close()
+		_ = w.Close()
+		out = w
 	default:
 		t.Fatalf("unknown mode %q", mode)
 	}
 
-	err = ServeStdio(ctx, os.Stdin, os.Stdout, key, &fakeBackend{})
+	err = ServeStdio(ctx, os.Stdin, out, key, &fakeBackend{})
 	switch mode {
 	case "timeout", "socketpair-timeout":
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("ServeStdio(%s) = %v, want context.DeadlineExceeded", mode, err)
 		}
-	case "cancel":
+	case "cancel", "nonblocking-cancel":
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("ServeStdio(%s) = %v, want context.Canceled", mode, err)
 		}
+	case "out-error":
+		if err == nil {
+			t.Fatalf("ServeStdio(%s) = nil, want error for closed out", mode)
+		}
+	}
+	if _, statErr := os.Stdin.Stat(); statErr != nil {
+		t.Fatalf("ServeStdio(%s) closed process os.Stdin: %v", mode, statErr)
+	}
+	if _, statErr := os.Stdout.Stat(); statErr != nil {
+		t.Fatalf("ServeStdio(%s) closed process os.Stdout: %v", mode, statErr)
 	}
 }
 
@@ -67,7 +86,7 @@ func TestServeStdioInheritedBlockingStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runSubprocess := func(t *testing.T, mode string, useSocketpair bool) {
+	runSubprocess := func(t *testing.T, mode string, useSocketpair, keepNonblock bool) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -91,16 +110,18 @@ func TestServeStdioInheritedBlockingStdin(t *testing.T) {
 			cmd.Stdin = childEnd
 			cmd.Stdout = childEnd
 		} else {
-			// os/exec passes the read end of a raw blocking pipe directly to fd 0.
+			// os/exec passes the read end of a raw pipe directly to fd 0.
 			rPipe, wPipe, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer rPipe.Close()
 			defer wPipe.Close()
-			// Put child's read end in blocking mode to mimic OpenSSH ProxyCommand pipes.
-			if err := unix.SetNonblock(int(rPipe.Fd()), false); err != nil {
-				t.Fatalf("SetNonblock(false): %v", err)
+			if !keepNonblock {
+				// Put child's read end in blocking mode to mimic OpenSSH ProxyCommand pipes.
+				if err := unix.SetNonblock(int(rPipe.Fd()), false); err != nil {
+					t.Fatalf("SetNonblock(false): %v", err)
+				}
 			}
 			outR, outW, err := os.Pipe()
 			if err != nil {
@@ -108,8 +129,10 @@ func TestServeStdioInheritedBlockingStdin(t *testing.T) {
 			}
 			defer outR.Close()
 			defer outW.Close()
-			if err := unix.SetNonblock(int(outW.Fd()), false); err != nil {
-				t.Fatalf("SetNonblock(false) out: %v", err)
+			if !keepNonblock {
+				if err := unix.SetNonblock(int(outW.Fd()), false); err != nil {
+					t.Fatalf("SetNonblock(false) out: %v", err)
+				}
 			}
 			cmd.Stdin = rPipe
 			cmd.Stdout = outW
@@ -124,12 +147,18 @@ func TestServeStdioInheritedBlockingStdin(t *testing.T) {
 	}
 
 	t.Run("pipe handshake timeout", func(t *testing.T) {
-		runSubprocess(t, "timeout", false)
+		runSubprocess(t, "timeout", false, false)
 	})
 	t.Run("pipe context cancel", func(t *testing.T) {
-		runSubprocess(t, "cancel", false)
+		runSubprocess(t, "cancel", false, false)
+	})
+	t.Run("nonblocking pipe context cancel preserves process stdio", func(t *testing.T) {
+		runSubprocess(t, "nonblocking-cancel", false, true)
+	})
+	t.Run("out prep failure preserves process stdin", func(t *testing.T) {
+		runSubprocess(t, "out-error", false, false)
 	})
 	t.Run("socketpair handshake timeout", func(t *testing.T) {
-		runSubprocess(t, "socketpair-timeout", true)
+		runSubprocess(t, "socketpair-timeout", true, false)
 	})
 }

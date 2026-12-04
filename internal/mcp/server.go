@@ -23,6 +23,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/stdiopoll"
 )
 
 // Transport and concurrency limits shared with the stdio JSON-RPC adapter.
@@ -190,14 +191,6 @@ func serverInstructions() string {
 		"- SECURITY BOUNDARY: MCP tools never widen sandbox walls, network policy or host trust, and never expose or return secret values."
 }
 
-func isProcessStdio(c io.Closer) bool {
-	f, ok := c.(*os.File)
-	if !ok {
-		return false
-	}
-	return f == os.Stdin || f == os.Stdout || f == os.Stderr
-}
-
 type readDeadliner interface {
 	SetReadDeadline(time.Time) error
 }
@@ -226,16 +219,17 @@ func newInterruptibleReader(in io.Reader) *interruptibleReadCloser {
 	var origCloser io.Closer
 	ownsDup := false
 	if f, ok := in.(*os.File); ok {
-		pf, dup := prepareStdioFile(f, true)
-		use = pf
-		ownsDup = dup
-		if dup && !isProcessStdio(f) {
-			origCloser = f
+		if pf, dup, err := stdiopoll.Promote(f, true); err == nil {
+			use = pf
+			ownsDup = dup
+			if dup && !stdiopoll.IsProcessStdio(f) {
+				origCloser = f
+			}
 		}
 	}
 	interruptible := ownsDup
 	if !interruptible {
-		if c, ok := use.(io.Closer); ok && !isProcessStdio(c) {
+		if c, ok := use.(io.Closer); ok && !stdiopoll.IsProcessStdio(c) {
 			interruptible = true
 		} else if rd, ok := use.(readDeadliner); ok && rd.SetReadDeadline(time.Time{}) == nil {
 			interruptible = true
@@ -276,7 +270,7 @@ func (r *interruptibleReadCloser) Close() error {
 		if rd, ok := r.r.(readDeadliner); ok {
 			_ = rd.SetReadDeadline(time.Now())
 		}
-		if c, ok := r.r.(io.Closer); ok && (r.ownsDup || !isProcessStdio(c)) {
+		if c, ok := r.r.(io.Closer); ok && (r.ownsDup || !stdiopoll.IsProcessStdio(c)) {
 			r.closeErr = c.Close()
 		}
 		if r.origCloser != nil {
@@ -315,11 +309,12 @@ func newJSONSafeWriter(out io.Writer) *jsonSafeWriteCloser {
 	var origCloser io.Closer
 	ownsDup := false
 	if f, ok := out.(*os.File); ok {
-		pf, dup := prepareStdioFile(f, false)
-		use = pf
-		ownsDup = dup
-		if dup && !isProcessStdio(f) {
-			origCloser = f
+		if pf, dup, err := stdiopoll.Promote(f, false); err == nil {
+			use = pf
+			ownsDup = dup
+			if dup && !stdiopoll.IsProcessStdio(f) {
+				origCloser = f
+			}
 		}
 	}
 	return &jsonSafeWriteCloser{
@@ -345,7 +340,7 @@ func (w *jsonSafeWriteCloser) Close() error {
 		if wd, ok := w.w.(writeDeadliner); ok {
 			_ = wd.SetWriteDeadline(time.Now())
 		}
-		if c, ok := w.w.(io.Closer); ok && (w.ownsDup || !isProcessStdio(c)) {
+		if c, ok := w.w.(io.Closer); ok && (w.ownsDup || !stdiopoll.IsProcessStdio(c)) {
 			w.closeErr = c.Close()
 		}
 		if w.origCloser != nil {

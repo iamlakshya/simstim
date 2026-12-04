@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,4 +211,41 @@ func TestServeStdioCancelUnblocksBlockedRead(t *testing.T) {
 			t.Fatal("ServeStdio hung post-handshake after cancel")
 		}
 	})
+}
+
+type uncomparableRWC struct {
+	closed *atomic.Int32
+	tag    []byte
+}
+
+func (u uncomparableRWC) Read([]byte) (int, error)    { return 0, io.EOF }
+func (u uncomparableRWC) Write(p []byte) (int, error) { return len(p), nil }
+func (u uncomparableRWC) Close() error {
+	u.closed.Add(1)
+	return nil
+}
+
+func TestStdioConnCloseUncomparableReadWriteCloser(t *testing.T) {
+	var closed atomic.Int32
+	rw := uncomparableRWC{closed: &closed, tag: []byte("uncomparable")}
+	conn := &stdioConn{r: rw, w: rw}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("stdioConn.Close on uncomparable ReadWriteCloser: %v", err)
+	}
+	if got := closed.Load(); got == 0 {
+		t.Fatalf("uncomparable ReadWriteCloser was never closed")
+	}
+
+	key, err := sshconfig.EnsureHostKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serveClosed atomic.Int32
+	rw2 := uncomparableRWC{closed: &serveClosed, tag: []byte("serve")}
+	if err := ServeStdio(context.Background(), rw2, rw2, key, &fakeBackend{}); err != nil {
+		t.Fatalf("ServeStdio on uncomparable ReadWriteCloser: %v", err)
+	}
+	if got := serveClosed.Load(); got == 0 {
+		t.Fatalf("ServeStdio did not close uncomparable ReadWriteCloser")
+	}
 }
