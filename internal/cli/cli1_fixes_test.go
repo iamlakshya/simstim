@@ -222,7 +222,7 @@ func TestExecAndRunHintsQuoteAndValidateInputAndExecUsesIsWalled(t *testing.T) {
 	t.Run("run misplaced agent flag quotes arguments and rejects controls", func(t *testing.T) {
 		hosttest.New(t)
 		var ue *client.UserError
-		_, _, err := runApart(t, "run", "-p", "hello world; id")
+		_, _, err := runApart(t, "run", "-p", "hello world; id", "claude")
 		if !errors.As(err, &ue) || ue.Code != "unknown_flag" {
 			t.Fatalf("run misplaced flag err = %v", err)
 		}
@@ -231,8 +231,18 @@ func TestExecAndRunHintsQuoteAndValidateInputAndExecUsesIsWalled(t *testing.T) {
 			t.Fatalf("run Hint = %q, want %q", ue.Hint, want)
 		}
 
+		// Without an identifiable agent, fall back to help instead of inventing one.
 		ue = nil
-		_, _, err = runApart(t, "run", "-p", "bad\x1b[31m")
+		_, _, err = runApart(t, "run", "-p", "hello world; id")
+		if !errors.As(err, &ue) || ue.Code != "unknown_flag" {
+			t.Fatalf("run misplaced flag without agent err = %v", err)
+		}
+		if ue.Hint != brand.Name+" run --help" {
+			t.Fatalf("run Hint without agent = %q, want %q", ue.Hint, brand.Name+" run --help")
+		}
+
+		ue = nil
+		_, _, err = runApart(t, "run", "-p", "bad\x1b[31m", "claude")
 		if !errors.As(err, &ue) || ue.Code != "unknown_flag" {
 			t.Fatalf("run control flag err = %v", err)
 		}
@@ -526,13 +536,19 @@ func TestCompleteRunArgsRespectsAgentBoundaryAndLocalFlags(t *testing.T) {
 	if joined := strings.Join(hosts, "\n"); !strings.Contains(joined, "atlas\t") || !strings.Contains(joined, "auto\t") {
 		t.Errorf("completeRunArgs(--host '') = %v, want atlas and auto", hosts)
 	}
-	// Before the agent name, "--" derives all non-hidden local flags including
-	// --setup-script and --no-setup-script.
-	flags, _ := completeRunArgs(cmd, nil, "--")
-	joinedFlags := strings.Join(flags, "\n")
+	// Before the agent name, completeRunArgs defers flag completion to Cobra
+	// so every non-hidden local flag is emitted exactly once by __complete.
+	flags, dir := completeRunArgs(cmd, nil, "--")
+	if len(flags) != 0 || dir != cobra.ShellCompDirectiveNoFileComp {
+		t.Fatalf("completeRunArgs(nil, '--') = (%v, %v), want (empty, NoFileComp)", flags, dir)
+	}
+	out, errOut, err := runApart(t, cobra.ShellCompRequestCmd, "run", "--")
+	if err != nil || !isQuietCompStderr(errOut) {
+		t.Fatalf("__complete run --: err=%v stderr=%q", err, errOut)
+	}
 	for _, want := range []string{"--host\t", "--new\t", "--continue\t", "--wall\t", "--pull\t", "--sync\t", "--setup-script\t", "--no-setup-script\t"} {
-		if !strings.Contains(joinedFlags, want) {
-			t.Errorf("completeRunArgs(nil, '--') missing %q in:\n%s", want, joinedFlags)
+		if got := strings.Count(out, want); got != 1 {
+			t.Errorf("__complete run -- count(%q) = %d, want 1 in:\n%s", want, got, out)
 		}
 	}
 }

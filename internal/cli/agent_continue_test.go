@@ -53,10 +53,14 @@ func TestRunContinuePrefixFlagAndCompletion(t *testing.T) {
 		t.Errorf("rest2 = %q, want [claude --continue]", rest2)
 	}
 
-	// Completion lists --continue before the agent name.
-	vals, _ := completeRunArgs(cmd2, nil, "--c")
-	if !strings.Contains(strings.Join(vals, "\n"), "--continue\t") {
-		t.Errorf("completion for --c missing --continue: %q", vals)
+	// Completion lists --continue once before the agent name via Cobra's
+	// flag completion (without duplicating it from completeRunArgs).
+	out, errOut, err := runApart(t, cobra.ShellCompRequestCmd, "run", "--c")
+	if err != nil || !isQuietCompStderr(errOut) {
+		t.Fatalf("__complete run --c: err=%v stderr=%q", err, errOut)
+	}
+	if strings.Count(out, "--continue\t") != 1 {
+		t.Errorf("completion for --c want --continue exactly once:\n%s", out)
 	}
 }
 
