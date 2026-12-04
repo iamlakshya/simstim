@@ -189,3 +189,28 @@ func TestParseJudgeAnswerJSONRejectsTrailingData(t *testing.T) {
 		t.Fatalf("valid JSON with trailing whitespace failed: (%+v, %v)", ans, ok)
 	}
 }
+
+func TestModelJudgeRejectsOversizedResponse(t *testing.T) {
+	t.Parallel()
+
+	prefix := `{"choices":[{"message":{"content":"{\"decision\":\"allow\",\"reason\":\"ok\",\"scope\":\"once\"}"}}]}`
+	padded := prefix + strings.Repeat(" ", MaxModelResponseBytes-len(prefix)) + "INVALID_TRAILING_GARBAGE"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, padded)
+	}))
+	defer srv.Close()
+
+	mj, err := NewModelJudge(ModelJudgeOptions{
+		Endpoint:   srv.URL + "/v1",
+		Model:      "test-model",
+		HTTPClient: srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewModelJudge: %v", err)
+	}
+	ans, err := mj.Judge(context.Background(), JudgeRequest{Host: "oversize.example", Port: 443})
+	if err == nil {
+		t.Fatalf("ModelJudge accepted oversized malformed response as %+v, want overflow error", ans)
+	}
+}

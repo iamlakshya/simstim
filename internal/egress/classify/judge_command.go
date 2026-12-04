@@ -87,6 +87,9 @@ func (j *CommandJudge) Judge(ctx context.Context, req JudgeRequest) (JudgeAnswer
 		}
 		return JudgeAnswer{}, fmt.Errorf("classify: judge command failed: %w", err)
 	}
+	if stdout.overflowed {
+		return JudgeAnswer{}, fmt.Errorf("classify: judge command output exceeded %d byte limit", maxCommandStdoutBytes)
+	}
 	ans, ok := ParseJudgeAnswerJSON(stdout.Bytes())
 	if !ok {
 		return JudgeAnswer{}, errors.New("classify: judge command returned invalid JSON verdict")
@@ -95,12 +98,16 @@ func (j *CommandJudge) Judge(ctx context.Context, req JudgeRequest) (JudgeAnswer
 }
 
 type limitedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf        bytes.Buffer
+	max        int
+	overflowed bool
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	rem := l.max - l.buf.Len()
+	if len(p) > rem {
+		l.overflowed = true
+	}
 	if rem > 0 {
 		if len(p) <= rem {
 			_, _ = l.buf.Write(p)

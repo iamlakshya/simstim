@@ -170,7 +170,7 @@ func (j *ModelJudge) Judge(ctx context.Context, req JudgeRequest) (JudgeAnswer, 
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxModelResponseBytes))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxModelResponseBytes+1))
 	if err != nil {
 		return JudgeAnswer{}, fmt.Errorf("classify: read judge model response: %w", err)
 	}
@@ -179,6 +179,9 @@ func (j *ModelJudge) Judge(ctx context.Context, req JudgeRequest) (JudgeAnswer, 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return JudgeAnswer{}, fmt.Errorf("classify: judge model returned HTTP %d", resp.StatusCode)
+	}
+	if len(respBody) > maxModelResponseBytes {
+		return JudgeAnswer{}, fmt.Errorf("classify: judge model response exceeded %d byte limit", maxModelResponseBytes)
 	}
 
 	text, err := j.extractModelText(respBody)
