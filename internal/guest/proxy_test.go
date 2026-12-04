@@ -167,6 +167,83 @@ func TestTransparentProxyRejectsExcessConcurrentConnections(t *testing.T) {
 	}
 }
 
+func TestProxyAndTransparentProxyCloseCancelsIdleForwardedConns(t *testing.T) {
+	runCase := func(t *testing.T, transparent bool) {
+		t.Helper()
+		parentCtx := t.Context() // stays live across Close()
+
+		supConn, guestConn := net.Pipe()
+		sup := link.New(supConn, link.Supervisor, link.Options{})
+		gst := link.New(guestConn, link.Guest, link.Options{})
+		defer func() {
+			_ = sup.Close()
+			_ = gst.Close()
+		}()
+
+		splicing := make(chan struct{})
+		peerDone := make(chan struct{})
+		go func() {
+			defer close(peerDone)
+			st, err := sup.Accept(parentCtx)
+			if err != nil {
+				return
+			}
+			defer st.Close()
+			close(splicing)
+			_, _ = io.Copy(io.Discard, st)
+		}()
+
+		opener := funcStreamOpener(func(ctx context.Context, hdr egress.StreamHeader) (*link.Stream, error) {
+			return gst.Open(ctx, link.KindEgress, hdr)
+		})
+
+		var addr string
+		var serve func()
+		var closeProxy func() error
+		if transparent {
+			tp, err := listenTransparentWith(parentCtx, opener, "127.0.0.1:0", func(net.Conn) (netip.AddrPort, error) {
+				return netip.MustParseAddrPort("93.184.216.34:443"), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr = tp.Addr().String()
+			serve = func() { tp.Serve(parentCtx) }
+			closeProxy = tp.Close
+		} else {
+			px, err := ListenProxy(parentCtx, opener, "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr = px.Addr().String()
+			serve = func() { px.Serve(parentCtx) }
+			closeProxy = px.Close
+		}
+
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			serve()
+		}()
+
+		client, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+
+		<-splicing
+		if err := closeProxy(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		<-serveDone
+		<-peerDone
+	}
+
+	t.Run("explicit", func(t *testing.T) { runCase(t, false) })
+	t.Run("transparent", func(t *testing.T) { runCase(t, true) })
+}
+
 func TestSpliceLinkStreamHalfCloseAndRefused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -29,6 +29,8 @@ type Proxy struct {
 	opener    StreamOpener
 	listeners []net.Listener
 	sem       chan struct{}
+	closeCh   chan struct{}
+	closeOnce sync.Once
 	wg        sync.WaitGroup
 }
 
@@ -49,7 +51,7 @@ func ListenProxy(ctx context.Context, opener StreamOpener, addrs ...string) (*Pr
 		if l6, err := lc.Listen(ctx, "tcp6", "[::1]:3128"); err == nil {
 			listeners = append(listeners, l6)
 		}
-		return &Proxy{opener: opener, listeners: listeners, sem: make(chan struct{}, maxLoopbackProxyConns)}, nil
+		return &Proxy{opener: opener, listeners: listeners, sem: make(chan struct{}, maxLoopbackProxyConns), closeCh: make(chan struct{})}, nil
 	}
 	listeners := make([]net.Listener, 0, len(addrs))
 	for _, addr := range addrs {
@@ -62,7 +64,7 @@ func ListenProxy(ctx context.Context, opener StreamOpener, addrs ...string) (*Pr
 		}
 		listeners = append(listeners, l)
 	}
-	return &Proxy{opener: opener, listeners: listeners, sem: make(chan struct{}, maxLoopbackProxyConns)}, nil
+	return &Proxy{opener: opener, listeners: listeners, sem: make(chan struct{}, maxLoopbackProxyConns), closeCh: make(chan struct{})}, nil
 }
 
 // Addr returns the primary listener's address.
@@ -73,15 +75,37 @@ func (p *Proxy) Addr() net.Addr {
 	return p.listeners[0].Addr()
 }
 
+func serveContext(parent context.Context, closeCh <-chan struct{}) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	if closeCh == nil {
+		return ctx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-closeCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		cancel()
+		<-done
+	}
+}
+
 // Serve accepts guest connections until ctx is cancelled or Close is called.
 func (p *Proxy) Serve(ctx context.Context) {
-	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
+	serveCtx, stopServe := serveContext(ctx, p.closeCh)
+	defer stopServe()
+	stop := context.AfterFunc(serveCtx, func() { _ = p.Close() })
 	defer stop()
 	for _, l := range p.listeners {
 		p.wg.Add(1)
 		go func(lis net.Listener) {
 			defer p.wg.Done()
-			p.acceptLoop(ctx, lis)
+			p.acceptLoop(serveCtx, lis)
 		}(l)
 	}
 	p.wg.Wait()
@@ -188,8 +212,13 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 	spliceLinkStream(ctx, client, st, true)
 }
 
-// Close closes every guest loopback listener.
+// Close closes every guest loopback listener and cancels active connections.
 func (p *Proxy) Close() error {
+	p.closeOnce.Do(func() {
+		if p.closeCh != nil {
+			close(p.closeCh)
+		}
+	})
 	var first error
 	for _, l := range p.listeners {
 		if err := l.Close(); err != nil && first == nil && !errors.Is(err, net.ErrClosed) {

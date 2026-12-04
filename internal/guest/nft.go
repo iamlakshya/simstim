@@ -44,6 +44,8 @@ type TransparentProxy struct {
 	listenPort uint16
 	origDst    func(net.Conn) (netip.AddrPort, error)
 	sem        chan struct{}
+	closeCh    chan struct{}
+	closeOnce  sync.Once
 	wg         sync.WaitGroup
 }
 
@@ -85,6 +87,7 @@ func listenTransparentWith(ctx context.Context, opener StreamOpener, addr string
 		listenPort: listenPort,
 		origDst:    origDst,
 		sem:        make(chan struct{}, maxLoopbackProxyConns),
+		closeCh:    make(chan struct{}),
 	}, nil
 }
 
@@ -98,7 +101,9 @@ func (p *TransparentProxy) Addr() net.Addr {
 
 // Serve accepts redirected TCP connections until ctx ends or Close is called.
 func (p *TransparentProxy) Serve(ctx context.Context) {
-	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
+	serveCtx, stopServe := serveContext(ctx, p.closeCh)
+	defer stopServe()
+	stop := context.AfterFunc(serveCtx, func() { _ = p.Close() })
 	defer stop()
 	for {
 		conn, err := p.listener.Accept()
@@ -113,7 +118,7 @@ func (p *TransparentProxy) Serve(ctx context.Context) {
 		go func(c net.Conn) {
 			defer releaseConnSlot(p.sem)
 			defer p.wg.Done()
-			p.forward(ctx, c)
+			p.forward(serveCtx, c)
 		}(conn)
 	}
 	p.wg.Wait()
@@ -137,9 +142,17 @@ func (p *TransparentProxy) forward(ctx context.Context, client net.Conn) {
 	spliceLinkStream(ctx, client, st, true)
 }
 
-// Close closes the transparent proxy listener.
+// Close closes the transparent proxy listener and cancels active connections.
 func (p *TransparentProxy) Close() error {
-	if p == nil || p.listener == nil {
+	if p == nil {
+		return nil
+	}
+	p.closeOnce.Do(func() {
+		if p.closeCh != nil {
+			close(p.closeCh)
+		}
+	})
+	if p.listener == nil {
 		return nil
 	}
 	if err := p.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
