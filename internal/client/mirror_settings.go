@@ -265,7 +265,11 @@ func ReadLocalGitIdentity(ctx context.Context, dir string) (name, email string) 
 // PrepareMirrorRefresh gathers fresh non-secret laptop agent settings and git
 // identity for refreshing an existing mirrored session on start or resume.
 func PrepareMirrorRefresh(ctx context.Context, localDir, agentKind string) (api.MirrorRefreshArgs, error) {
-	files, cleanDirs, err := CollectAgentSettings("", agentKind)
+	homeDir := ""
+	if st := explicitStoreFromContext(ctx); st != nil {
+		homeDir = st.HomeDir()
+	}
+	files, cleanDirs, err := CollectAgentSettings(homeDir, agentKind)
 	if err != nil {
 		return api.MirrorRefreshArgs{}, err
 	}

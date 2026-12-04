@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -88,6 +89,7 @@ type Model struct {
 	rename    *renameState
 	modal     modal
 	policySeq uint64
+	editorOp  uint64
 	toasts    toastStack
 	quitArmed bool
 
@@ -410,6 +412,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.onAnswerSaved(msg)
 	case shellDoneMsg:
 		if msg.err != nil {
+			var ue *client.UserError
+			if errors.As(msg.err, &ue) {
+				return m.toastErr(msg.err)
+			}
 			return m.toastErr(&client.UserError{Msg: "the shell on " + msg.host + " ended with an error: " + msg.err.Error(), Hint: "Open the shell again.", Code: "shell_failed"})
 		}
 		return nil

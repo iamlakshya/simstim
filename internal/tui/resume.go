@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/render"
 )
 
@@ -18,9 +19,10 @@ import (
 
 // resumedMsg is how a resume went.
 type resumedMsg struct {
-	key sessKey
-	res *client.ResumeResult
-	err error
+	key          sessKey
+	res          *client.ResumeResult
+	err          error
+	progressText string
 }
 
 // resumeSelected starts the selected session's agent again, with the cap
@@ -49,29 +51,10 @@ func (m *Model) resumeOrWakeSelected(waking bool) tea.Cmd {
 	if !h.online() {
 		return m.toastErr(offlineErr(h))
 	}
-	names, err := client.ResumeSecrets(h.host, *s, nil)
-	if err != nil {
-		// The host names the secrets: one that hosts.toml does not give it
-		// needs the command line, where the user names it too.
-		return m.toastErr(err)
-	}
 	if m.resuming == nil {
 		m.resuming = map[sessKey]bool{}
 	}
 	m.resuming[key] = true
-	c, be, host := h.conn, m.be, h.host
-	resume := m.bgCmd(func(ctx context.Context) tea.Msg {
-		// The host stops the old holder and its unit, then waits for the start.
-		cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-		defer cancel()
-		secrets, err := be.SessionSecrets(cctx, host, names)
-		if err != nil {
-			return resumedMsg{key: key, err: err}
-		}
-		res, err := c.Resume(cctx, client.ResumeArgs{ID: key.id, Secrets: secrets})
-		return resumedMsg{key: key, res: res, err: err}
-	})
-	_, warnCmd := m.refreshSettings()
 	text := fmt.Sprintf("Resuming %s on %s…", s.Name, h.name())
 	if waking {
 		text = fmt.Sprintf("Waking %s on %s…", s.Name, h.name())
@@ -80,7 +63,20 @@ func (m *Model) resumeOrWakeSelected(waking bool) tea.Cmd {
 		// line gives another.
 		text = fmt.Sprintf("Resuming %s on %s, with its cap of %s…", s.Name, h.name(), render.FormatBytes(s.MemoryMax))
 	}
-	return tea.Batch(warnCmd, m.toast(toastInfo, text), resume)
+	c, be, eng, host, sess := h.conn, m.be, m.eng, h.host, *s
+	resume := m.bgCmd(func(ctx context.Context) tea.Msg {
+		// Secret validation, fetching, mirror refresh and resume run off the
+		// Bubble Tea Update loop through the shared engine use case.
+		res, err := eng.ResumeSession(ctx, engine.ResumeSessionRequest{
+			Host:         host,
+			Session:      sess,
+			Conn:         unclean(c),
+			Args:         client.ResumeArgs{ID: key.id},
+			FetchSecrets: be.SessionSecrets,
+		})
+		return resumedMsg{key: key, res: res, err: err, progressText: text}
+	})
+	return tea.Batch(m.toast(toastInfo, text), resume)
 }
 
 // onResumed shows the session's new row, and attaches to it while it is
@@ -89,6 +85,9 @@ func (m *Model) resumeOrWakeSelected(waking bool) tea.Cmd {
 func (m *Model) onResumed(msg resumedMsg) tea.Cmd {
 	delete(m.resuming, msg.key)
 	if msg.err != nil {
+		if msg.progressText != "" {
+			m.toasts.dismiss(msg.progressText)
+		}
 		return m.toastErr(msg.err)
 	}
 	h := m.hostByName(msg.key.host)
@@ -102,6 +101,7 @@ func (m *Model) onResumed(msg resumedMsg) tea.Cmd {
 		}
 	}
 	h.changes++
+	m.syncSel()
 	// The new holder's output starts again from its first byte, so what the
 	// terminal kept of the old one cannot be replayed.
 	if m.attach != nil && m.attach.Key == h.name()+"/"+s.ID {
@@ -192,6 +192,7 @@ func (m *Model) onStopped(msg stoppedMsg) tea.Cmd {
 			}
 		}
 		h.changes++
+		m.syncSel()
 	}
 	name := client.CleanLine(msg.name)
 	host := client.CleanLine(msg.host)

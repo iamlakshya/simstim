@@ -2,12 +2,15 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/sshconfig"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func (b *fakeBackend) SSHConfigReady() bool {
@@ -124,5 +127,64 @@ func TestDemoBackendOpenInEditorSafe(t *testing.T) {
 	res, err := be.OpenSessionInEditor(context.Background(), client.Host{Name: "homelab"}, client.Session{ID: "k2v7m4qa", Cwd: "/home/me/src/app"}, "")
 	if err != nil || res.Editor != client.EditorCode || !strings.HasPrefix(res.SSHHost, "k2v7m4qa.homelab.") {
 		t.Fatalf("demo OpenSessionInEditor = (%+v, %v)", res, err)
+	}
+}
+
+func TestOpenEditorRealBackendUsesInjectedStoreHome(t *testing.T) {
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+
+	storeHome := t.TempDir()
+	sshDir := filepath.Join(storeHome, ".ssh")
+	brandDir := filepath.Join(sshDir, brand.Name)
+	if err := os.MkdirAll(brandDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brandDir, "config"), []byte("# test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brandDir, "known_hosts"), []byte("# test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(sshconfig.IncludeLine()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(storeHome, ".config", brand.Name),
+		StateDir:  filepath.Join(storeHome, ".local", "state", brand.Name),
+		HomeDir:   storeHome,
+	})
+	be := realBackend{engine: engine.New(engine.Deps{Store: st})}
+	if !be.SSHConfigReady() {
+		t.Fatal("realBackend.SSHConfigReady() = false, want true from Store.HomeDir")
+	}
+}
+
+func TestOpenEditorStalePreflightDoesNotClobberModalOrOlderOp(t *testing.T) {
+	hs := sessions(t, 80, 24)
+	hs.be.sshConfigMissing = true
+
+	// Start preflight, then open a wizard before the preflight message arrives.
+	cmd := hs.m.openInEditor()
+	if cmd == nil {
+		t.Fatal("openInEditor returned nil cmd")
+	}
+	wz := newWizard()
+	hs.m.modal = wz
+	msg := cmd()
+	hs.send(msg)
+	if hs.m.modal != wz {
+		t.Fatalf("late editorPreflightMsg overwrote active wizard modal: got %T", hs.m.modal)
+	}
+
+	// An older preflight op is ignored once a newer openInEditor call started.
+	hs.m.modal = nil
+	oldCmd := hs.m.openInEditor()
+	oldMsg := oldCmd()
+	_ = hs.m.openInEditor() // bumps editorOp
+	hs.send(oldMsg)
+	if hs.m.modal != nil {
+		t.Fatalf("stale editorPreflightMsg opened modal %T after newer op started", hs.m.modal)
 	}
 }

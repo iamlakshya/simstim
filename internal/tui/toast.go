@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -45,6 +46,14 @@ func lifeOf(k toastKind) time.Duration {
 		return toastErrorLife
 	}
 	return toastLife
+}
+
+// dismiss removes any shown or queued toast matching text (such as an
+// in-progress notice superseded by completion or an error).
+func (t *toastStack) dismiss(text string) {
+	text = client.CleanLine(text)
+	t.shown = slices.DeleteFunc(t.shown, func(x toast) bool { return x.text == text })
+	t.queue = slices.DeleteFunc(t.queue, func(x toast) bool { return x.text == text })
 }
 
 // push adds a toast. A repeat of a visible one extends it instead. A toast

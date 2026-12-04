@@ -59,7 +59,8 @@ func (m *Model) openSettings() tea.Cmd {
 		})
 	}
 	fallbackCtx := m.rootContext()
-	x := &funcExec{runCtx: func(execCtx context.Context, in, out *os.File) error {
+	var x *funcExec
+	x = &funcExec{runCtx: func(execCtx context.Context, in, out *os.File) error {
 		ctx := execCtx
 		if ctx == nil || ctx == context.Background() {
 			if fallbackCtx != nil {
@@ -75,7 +76,7 @@ func (m *Model) openSettings() tea.Cmd {
 		// The user's own editor, from their $VISUAL or $EDITOR; no timeout,
 		// since they edit for as long as they like.
 		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], path)...) //nolint:gosec // G702: user-configured $VISUAL/$EDITOR parsed via client.SplitShellWords
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, x.stderr(out)
 		return cmd.Run()
 	}}
 	return m.execWithInput(x, func(err error) tea.Msg {

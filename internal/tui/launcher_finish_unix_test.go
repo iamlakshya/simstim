@@ -98,7 +98,9 @@ func TestLateLauncherFinishLeavesTheNextOwnerModeAlone(t *testing.T) {
 	if li.finish() {
 		t.Fatal("idle reader is stuck")
 	}
-	li.restoreTerminal()
+	if err := li.restoreTerminal(); err != nil {
+		t.Fatal(err)
+	}
 	before, err := term.MakeRaw(int(terminal.TTY.Fd()))
 	if err != nil {
 		t.Fatal(err)

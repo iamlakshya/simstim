@@ -121,3 +121,48 @@ func TestPickTerminalFailuresRemainActionableAndWrapped(t *testing.T) {
 		})
 	}
 }
+
+func TestPickSurfacesTerminalRestoreFailure(t *testing.T) {
+	terminal := newPickTerminal(t)
+	dupFD, err := os.OpenFile(terminal.TTY.Name(), os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("cannot reopen pty slave %s: %v", terminal.TTY.Name(), err)
+	}
+	t.Cleanup(func() { _ = keyread.Release(dupFD); _ = dupFD.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Run Pick in a goroutine, select a row with Enter, and close dupFD at the
+	// "picked" stage right before restore() runs so term.Restore fails with EBADF.
+	done := make(chan error, 1)
+	go func() {
+		_, perr := Pick(ctx, PickOptions{
+			Title:   "attach",
+			In:      dupFD,
+			Out:     terminal.TTY,
+			Rows:    pickSample(),
+			NoColor: true,
+			stage: func(at string) {
+				if at == "picked" {
+					_ = dupFD.Close()
+				}
+			},
+		})
+		done <- perr
+	}()
+	terminal.WaitFor("needs-you")
+	terminal.Type("\r")
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Pick did not finish after Enter")
+	}
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "terminal_restore_failed" || ue.Hint == "" {
+		t.Fatalf("Pick err = %v (ue=%+v), want terminal_restore_failed with hint", err, ue)
+	}
+	if cause := pickerNestedCause(err, false); cause == nil {
+		t.Fatalf("Pick restore error dropped underlying cause: %v", err)
+	}
+}

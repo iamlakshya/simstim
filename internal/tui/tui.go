@@ -89,16 +89,10 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 		m.stopInput = li.finish
 		err = deps.runProgram(ctx, prog, li, out)
 		stuck := li.finish()
-		li.restoreTerminal()
+		restoreErr := li.restoreTerminal()
 		m.pauseBg()
-		if err != nil && ctx.Err() != nil {
-			return nil // stopped by a signal; sessions keep running
-		}
-		if err != nil {
-			return err
-		}
-		if m.inputErr != nil {
-			return m.inputErr
+		if exitErr, stop := launcherTurnExit(ctx, err, restoreErr, m.inputErr); stop {
+			return exitErr
 		}
 
 		if m.pendingExec != nil {
@@ -113,8 +107,26 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 			return err
 		}
 		resumed = true
-
 	}
+}
+
+func launcherTurnExit(ctx context.Context, err, restoreErr, inputErr error) (error, bool) {
+	if err != nil && ctx.Err() != nil {
+		return restoreErr, true // stopped by a signal; surface any restore failure
+	}
+	if err != nil && restoreErr != nil {
+		return errors.Join(err, restoreErr), true
+	}
+	if err != nil {
+		return err, true
+	}
+	if restoreErr != nil {
+		return restoreErr, true
+	}
+	if inputErr != nil {
+		return inputErr, true
+	}
+	return nil, false
 }
 
 // motionOn applies ui.motion. "auto" turns motion off inside SSH sessions,

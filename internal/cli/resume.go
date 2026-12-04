@@ -4,16 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func resumeCmd() *cobra.Command {
@@ -183,51 +181,21 @@ func refusedRow(ctx context.Context, f found, err error) (*client.Session, bool)
 // hosts.toml gives the host, and those that the user passed. terminal lets
 // a secret's command ask on the terminal.
 func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
-	var err error
-	a.Secrets, err = fetchExistingSessionSecrets(ctx, cmd, &f.host, *f.s, f.conn, passed, terminal)
+	eng := appFromContext(ctx).engine
+	secrets, err := fetchExistingSessionSecrets(client.WithStore(ctx, eng.Store()), cmd, &f.host, *f.s, f.conn, passed, terminal)
 	if err != nil {
 		return nil, err
 	}
-	a.ID = f.s.ID
-	if err := refreshMirroredResumeArgs(ctx, f, &a); err != nil {
-		return nil, err
-	}
-	beforeResume(f)
-	// The host stops the old holder and its unit, then waits for the start.
-	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	return f.conn.Resume(rctx, a)
-}
-
-func refreshMirroredResumeArgs(ctx context.Context, f found, a *client.ResumeArgs) error {
-	if f.s == nil || !api.IsWalled(f.s.Wall) || f.s.Wall.GuestHome == "" || !f.conn.HasFeature(api.FeatureMirror) {
-		a.RefreshMirror = false
-		a.HomeFiles = nil
-		a.HomeCleanDirs = nil
-		a.GitUserName = ""
-		a.GitUserEmail = ""
-		return nil
-	}
-	if a.RefreshMirror {
-		return nil
-	}
-	localDir := ""
-	if wd, werr := os.Getwd(); werr == nil && f.s.Wall.WorkspaceGuest != "" {
-		cleanWD := filepath.ToSlash(filepath.Clean(wd))
-		if cleanWD == f.s.Wall.WorkspaceGuest || strings.HasPrefix(cleanWD, f.s.Wall.WorkspaceGuest+"/") {
-			localDir = wd
-		}
-	}
-	ref, err := client.PrepareMirrorRefresh(ctx, localDir, f.s.Agent)
-	if err != nil {
-		return err
-	}
-	a.RefreshMirror = true
-	a.HomeFiles = ref.HomeFiles
-	a.HomeCleanDirs = ref.HomeCleanDirs
-	a.GitUserName = ref.GitUserName
-	a.GitUserEmail = ref.GitUserEmail
-	return nil
+	return eng.ResumeSession(ctx, engine.ResumeSessionRequest{
+		Host:                 f.host,
+		Session:              *f.s,
+		Conn:                 f.conn,
+		Args:                 a,
+		PassedSecrets:        passed,
+		PreFetchedSecrets:    secrets,
+		HasPreFetchedSecrets: true,
+		BeforeResume:         func() { beforeResume(f) },
+	})
 }
 
 // resumeRunning is resume on a session whose agent still runs: it attaches,

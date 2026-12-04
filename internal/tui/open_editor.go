@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -22,6 +21,7 @@ type editorOpener interface {
 }
 
 type editorPreflightMsg struct {
+	op      uint64
 	host    client.Host
 	session client.Session
 	s       client.Settings
@@ -56,6 +56,8 @@ func (m *Model) openInEditor() tea.Cmd {
 			Code: "editor_unavailable",
 		})
 	}
+	m.editorOp++
+	op := m.editorOp
 	be, host, sess, seq := m.be, h.host, *s, m.nextSettingsSeq()
 	return m.bgCmd(func(ctx context.Context) tea.Msg {
 		if ctx.Err() != nil {
@@ -63,6 +65,7 @@ func (m *Model) openInEditor() tea.Cmd {
 		}
 		settings, warn := readBackendSettings(be)
 		return editorPreflightMsg{
+			op:      op,
 			host:    host,
 			session: sess,
 			s:       settings,
@@ -75,6 +78,9 @@ func (m *Model) openInEditor() tea.Cmd {
 
 func (m *Model) onEditorPreflight(msg editorPreflightMsg) tea.Cmd {
 	warnCmd := m.applySettings(msg.s, msg.warn, msg.seq)
+	if msg.op != m.editorOp || m.modal != nil {
+		return warnCmd
+	}
 	opener, ok := m.be.(editorOpener)
 	if !ok {
 		return warnCmd
@@ -140,26 +146,27 @@ func sessionDisplayName(s client.Session) string {
 	return s.ID
 }
 
-func (realBackend) SSHConfigReady() bool {
-	home, err := os.UserHomeDir()
-	return err == nil && sshconfig.IsConfigured(home)
+func (b realBackend) SSHConfigReady() bool {
+	home := b.eng().Store().HomeDir()
+	return home != "" && sshconfig.IsConfigured(home)
 }
 
-func (realBackend) SetupSSHConfig(ctx context.Context) error {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+func (b realBackend) SetupSSHConfig(ctx context.Context) error {
+	st := b.eng().Store()
+	home := st.HomeDir()
+	if home == "" {
 		return &client.UserError{
 			Msg:  "could not find your home folder",
 			Hint: "Set HOME and run " + brand.Name + " ssh-config.",
 			Code: "no_home",
 		}
 	}
-	_, err = client.SetupSSHConfig(ctx, home, nil)
+	_, err := client.SetupSSHConfig(client.WithStore(ctx, st), home, nil)
 	return err
 }
 
-func (realBackend) OpenSessionInEditor(ctx context.Context, host client.Host, s client.Session, editor string) (client.OpenEditorResult, error) {
-	return client.OpenSessionInEditor(ctx, host, s, client.OpenEditorOptions{
+func (b realBackend) OpenSessionInEditor(ctx context.Context, host client.Host, s client.Session, editor string) (client.OpenEditorResult, error) {
+	return client.OpenSessionInEditor(client.WithStore(ctx, b.eng().Store()), host, s, client.OpenEditorOptions{
 		ConfigEditor: editor,
 	})
 }

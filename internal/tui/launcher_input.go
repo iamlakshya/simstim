@@ -22,15 +22,16 @@ import (
 // launcherDeps bundles the terminal and Bubble Tea hooks for one RunWith call
 // so tests can inject fakes without mutating package-level globals.
 type launcherDeps struct {
-	in          *os.File
-	out         *os.File
-	errOut      *os.File
-	isTerminal  func(*os.File) bool
-	getState    func(int) (*term.State, error)
-	openReader  func(io.Reader) (cancelreader.CancelReader, error)
-	releaseWait time.Duration
-	waitFinish  func(<-chan struct{})
-	runProgram  func(context.Context, tea.Model, io.Reader, io.Writer) error
+	in           *os.File
+	out          *os.File
+	errOut       *os.File
+	isTerminal   func(*os.File) bool
+	getState     func(int) (*term.State, error)
+	restoreState func(int, *term.State) error
+	openReader   func(io.Reader) (cancelreader.CancelReader, error)
+	releaseWait  time.Duration
+	waitFinish   func(<-chan struct{})
+	runProgram   func(context.Context, tea.Model, io.Reader, io.Writer) error
 }
 
 func (d *launcherDeps) resolve() launcherDeps {
@@ -52,6 +53,9 @@ func (d *launcherDeps) resolve() launcherDeps {
 	}
 	if out.getState == nil {
 		out.getState = term.GetState
+	}
+	if out.restoreState == nil {
+		out.restoreState = term.Restore
 	}
 	if out.openReader == nil {
 		out.openReader = uv.NewCancelReader
@@ -142,7 +146,7 @@ func startLauncherInput(in *os.File, deps launcherDeps) (*launcherInput, error) 
 	cr, err := deps.openReader(in)
 	if err != nil {
 		if original != nil {
-			_ = term.Restore(int(in.Fd()), original)
+			_ = deps.restoreState(int(in.Fd()), original)
 		}
 		return nil, fmt.Errorf("read the terminal: %w", err)
 	}
@@ -261,8 +265,32 @@ func (li *launcherInput) resumeAfterExec() error {
 	return nil
 }
 
-func (li *launcherInput) restoreTerminal() {
-	if li.original != nil {
-		_ = term.Restore(int(li.in.Fd()), li.original)
+type terminalRestoreError struct {
+	*client.UserError
+	cause error
+}
+
+func (e terminalRestoreError) Unwrap() []error { return []error{e.UserError, e.cause} }
+
+func newTerminalRestoreError(err error) error {
+	return terminalRestoreError{
+		UserError: &client.UserError{
+			Msg:  "could not restore the terminal: " + err.Error(),
+			Hint: "Run reset in this terminal, or open a new terminal.",
+			Code: "terminal_restore_failed",
+		},
+		cause: err,
 	}
+}
+
+func (li *launcherInput) restoreTerminal() error {
+	if li.original == nil {
+		return nil
+	}
+	orig := li.original
+	li.original = nil
+	if err := li.deps.restoreState(int(li.in.Fd()), orig); err != nil {
+		return newTerminalRestoreError(err)
+	}
+	return nil
 }

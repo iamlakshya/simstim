@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/muesli/cancelreader"
+	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
@@ -201,5 +203,45 @@ func TestLauncherRefusesAttachHandoffWhenReaderStuckInRealProgram(t *testing.T) 
 				t.Fatalf("after unblock: closed=%v under=%v", closedAfter, under)
 			}
 		})
+	}
+}
+
+func TestLauncherSurfacesTerminalRestoreFailureAndSkipsHandoff(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+
+	terminal := hosttest.NewTerminal(t, 100, 30)
+	restoreCause := errors.New("termios ioctl failed")
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "box"}}
+	be.state["box"] = &fakeHost{sessions: []client.Session{
+		{ID: "abcd2345", Name: "auth-fix", Agent: "claude", State: "idle", Alive: true},
+	}}
+
+	deps := &launcherDeps{
+		in:     terminal.TTY,
+		out:    terminal.TTY,
+		errOut: terminal.TTY,
+		restoreState: func(int, *term.State) error {
+			return restoreCause
+		},
+		runProgram: func(_ context.Context, pm tea.Model, _ io.Reader, _ io.Writer) error {
+			// Queue an attach handoff before returning cleanly.
+			m := pm.(*framed).m.(*Model)
+			m.pendingAttach = &pendingAttach{host: "box", id: "abcd2345", name: "auth-fix"}
+			return nil
+		},
+	}
+
+	err := runWith(context.Background(), be, Options{Now: func() time.Time { return now }, deps: deps})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "terminal_restore_failed" || ue.Hint == "" {
+		t.Fatalf("runWith err = %v (ue=%+v), want terminal_restore_failed with hint", err, ue)
+	}
+	if !errors.Is(err, restoreCause) {
+		t.Fatalf("runWith err = %v, want wrapped restoreCause", err)
+	}
+	if len(be.attached) != 0 {
+		t.Fatalf("runWith handed off to Attach despite terminal restore failure: %+v", be.attached)
 	}
 }

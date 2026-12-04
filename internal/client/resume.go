@@ -63,15 +63,21 @@ func (c *Conn) tooOldToResume() error {
 }
 
 // ResumeSecrets picks the secrets that a resume of session s on host h
-// fetches. Those are the names that the session asks for and that h's own
-// secrets in hosts.toml list, configured sandbox SSH keys for h, and the names
-// that the user passed. The host's manifest names the secrets, so a host could
-// ask for any of them. A name that neither lists is an error, which says how
-// to pass it. So is a name that no secret could have. The error shows it
-// quoted, since it comes from the host and could hold escapes for the terminal.
+// fetches, using the default Store.
 func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
+	return DefaultStore().ResumeSecrets(h, s, passed)
+}
+
+// ResumeSecrets picks the secrets that a resume of session sess on host h
+// fetches under s. Those are the names that the session asks for and that h's
+// own secrets in hosts.toml list, configured sandbox SSH keys for h, and the
+// names that the user passed. The host's manifest names the secrets, so a host
+// could ask for any of them. A name that neither lists is an error, which says
+// how to pass it. So is a name that no secret could have. The error shows it
+// quoted, since it comes from the host and could hold escapes for the terminal.
+func (s *Store) ResumeSecrets(h Host, sess Session, passed []string) ([]string, error) {
 	own := SecretNames(h, nil)
-	settings, err := LoadSettingsStrict()
+	settings, err := s.orDefault().LoadSettingsStrict()
 	if err != nil {
 		return nil, err
 	}
@@ -83,12 +89,12 @@ func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	sessName := resumeOneLine(s.Name)
+	sessName := resumeOneLine(sess.Name)
 	hostName := resumeOneLine(h.Name)
-	addr, addrOK := validResumeAddr(h.Name, s.ID)
+	addr, addrOK := validResumeAddr(h.Name, sess.ID)
 	var names, plainNames, sshKeyNames, missing []string
-	for _, n := range s.Secrets {
-		isSSHKey := slices.Contains(s.SSHKeys, n)
+	for _, n := range sess.Secrets {
+		isSSHKey := slices.Contains(sess.SSHKeys, n)
 		switch {
 		case !secretNameRE.MatchString(n):
 			hint := ""

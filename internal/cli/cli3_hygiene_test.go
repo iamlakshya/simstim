@@ -103,17 +103,13 @@ func TestRefreshMirroredResumeArgsSurfacesPrepareError(t *testing.T) {
 	defer conn.Close()
 
 	var args client.ResumeArgs
-	err = refreshMirroredResumeArgs(context.Background(), found{
-		host: h,
-		conn: conn,
-		s: &client.Session{
-			ID:    "abcd2345",
-			Agent: "claude",
-			Wall:  &api.WallInfo{Level: api.LevelGVisor, GuestHome: api.DefaultGuestHome},
-		},
-	}, &args)
+	err = engine.New(engine.Deps{}).PopulateMirrorRefresh(context.Background(), client.Session{
+		ID:    "abcd2345",
+		Agent: "claude",
+		Wall:  &api.WallInfo{Level: api.LevelGVisor, GuestHome: api.DefaultGuestHome},
+	}, conn.HasFeature(api.FeatureMirror), &args)
 	if err == nil {
-		t.Fatal("refreshMirroredResumeArgs returned nil for oversized mirrored settings, want error")
+		t.Fatal("PopulateMirrorRefresh returned nil for oversized mirrored settings, want error")
 	}
 	if args.RefreshMirror {
 		t.Fatal("RefreshMirror set to true despite error")

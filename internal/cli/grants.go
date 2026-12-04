@@ -177,8 +177,9 @@ func fetchExistingSessionSecrets(
 	passed []string,
 	terminal bool,
 ) (map[string]api.Secret, error) {
-	settings := client.StoreFromContext(ctx).LoadSettings()
-	names, err := client.ResumeSecrets(*h, s, passed)
+	st := client.StoreFromContext(ctx)
+	settings := st.LoadSettings()
+	names, err := st.ResumeSecrets(*h, s, passed)
 	if err != nil {
 		var ue *client.UntrustedSecretError
 		if errors.As(err, &ue) {
@@ -189,7 +190,7 @@ func fetchExistingSessionSecrets(
 				if gerr := ensureSecretGrant(ctx, cmd, settings, h, ue.Secrets, conn); gerr != nil {
 					return nil, gerr
 				}
-				names, err = client.ResumeSecrets(*h, s, passed)
+				names, err = st.ResumeSecrets(*h, s, passed)
 			}
 		}
 		if err != nil {

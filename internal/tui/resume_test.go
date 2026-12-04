@@ -1,12 +1,16 @@
 package tui
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // resumeCalls are the resumes that the launcher asked the hosts for.
@@ -177,4 +181,103 @@ func TestResumedMemoryFallbackShowsWarningToast(t *testing.T) {
 	}
 	hs.do(hs.m.onResumed(resumedMsg{key: sessKey{"gcp-dev", "g4"}, res: res}))
 	hasToast(t, hs.m, "Memory could not be restored; fuzz started fresh: snapshot state corrupt")
+}
+
+type mirrorResumeConn struct {
+	Conn
+	gotArgs client.ResumeArgs
+	called  bool
+}
+
+func (c *mirrorResumeConn) HasFeature(name string) bool { return name == api.FeatureMirror }
+
+func (c *mirrorResumeConn) Resume(ctx context.Context, a client.ResumeArgs) (*client.ResumeResult, error) {
+	c.called = true
+	c.gotArgs = a
+	return c.Conn.Resume(ctx, a)
+}
+
+func TestResumeOffUpdateLoopUsesStoreAndPopulatesMirrorRefresh(t *testing.T) {
+	// 1. Corrupt config in injected Store must not fail synchronously in Update;
+	// it runs inside the background cmd using m.eng.Store().
+	badDir := t.TempDir()
+	badStore := client.NewStore(client.Roots{ConfigDir: badDir})
+	if err := os.WriteFile(badStore.SettingsPath(), []byte("[[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hs := endedLab(t, 80, 24)
+	hs.m.eng = engine.New(engine.Deps{Store: badStore})
+	cmd := hs.m.resumeSelected()
+	if cmd == nil || !hs.m.resuming[sessKey{"gcp-dev", "g3"}] {
+		t.Fatal("resumeSelected did not defer work off Update")
+	}
+	hs.do(cmd)
+	if hs.m.resuming[sessKey{"gcp-dev", "g3"}] {
+		t.Fatal("resuming flag not cleared after async error")
+	}
+	if calls := resumeCalls(hs.be); len(calls) != 0 {
+		t.Fatalf("Resume called despite corrupt Store config: %v", calls)
+	}
+
+	// 2. Walled mirrored session populates RefreshMirror and HomeFiles from Store.HomeDir.
+	homeDir := t.TempDir()
+	claudeDir := filepath.Join(homeDir, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goodStore := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(homeDir, ".config"),
+		HomeDir:   homeDir,
+	})
+	hs2 := endedLab(t, 80, 24)
+	hs2.m.eng = engine.New(engine.Deps{Store: goodStore})
+	h := hs2.m.hostByName("gcp-dev")
+	mc := &mirrorResumeConn{Conn: unclean(h.conn)}
+	h.conn = cleanConn{mc}
+	for i := range h.sessions {
+		if h.sessions[i].ID == "g3" {
+			h.sessions[i].Agent = "claude"
+			h.sessions[i].Wall = &api.WallInfo{Level: api.LevelProcess, GuestHome: "/home/agent"}
+		}
+	}
+	hs2.key("u")
+	if !mc.called || !mc.gotArgs.RefreshMirror {
+		t.Fatalf("mirrored resume did not set RefreshMirror: called=%v args=%+v", mc.called, mc.gotArgs)
+	}
+	foundSettings := false
+	for _, f := range mc.gotArgs.HomeFiles {
+		if f.RelPath == ".claude/settings.json" {
+			foundSettings = true
+		}
+	}
+	if !foundSettings {
+		t.Fatalf("mirrored resume missing .claude/settings.json from Store.HomeDir: %+v", mc.gotArgs.HomeFiles)
+	}
+}
+
+func TestOnStoppedSyncsSelectionWhenHideExited(t *testing.T) {
+	hs := sessions(t, 80, 24)
+	hs.m.hideExited = true
+	hs.m.syncSel()
+	h, s := hs.m.selectedPair()
+	if h == nil || s == nil {
+		t.Fatal("expected a selected session")
+	}
+	stoppedID := s.ID
+	stoppedRow := *s
+	stoppedRow.State = api.StateStopped
+	stoppedRow.Alive = false
+
+	_ = hs.m.onStopped(stoppedMsg{
+		host: h.name(),
+		id:   stoppedID,
+		name: s.Name,
+		res:  &client.StopResult{Session: stoppedRow},
+	})
+	if hs.m.sel.id == stoppedID {
+		t.Fatalf("onStopped left selection on hidden stopped session %q instead of syncing selection", stoppedID)
+	}
 }

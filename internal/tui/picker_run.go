@@ -85,7 +85,7 @@ func Pick(ctx context.Context, o PickOptions) (PickRow, error) {
 	var signalled atomic.Bool
 	row, err := pick(ctx, o, keys, sigs, &signalled)
 	o.markStage("picked")
-	_ = restore()
+	restoreErr := restore()
 	o.markStage("restored")
 	// When Stop returns, any signal that came before it is in sigs.
 	signal.Stop(sigs)
@@ -93,6 +93,16 @@ func Pick(ctx context.Context, o PickOptions) (PickRow, error) {
 	case <-sigs:
 		signalled.Store(true)
 	default:
+	}
+	if restoreErr != nil {
+		rerr := pickerTerminalRestoreError(restoreErr)
+		if signalled.Load() || ctx.Err() != nil {
+			return PickRow{}, errors.Join(ErrPickCancelled, rerr)
+		}
+		if err != nil {
+			return PickRow{}, errors.Join(err, rerr)
+		}
+		return PickRow{}, rerr
 	}
 	// A signal or the end of ctx at any point, also after a pick and after
 	// the restore, is a cancel: never a pick.
@@ -108,6 +118,17 @@ type pickerTerminalError struct {
 }
 
 func (e pickerTerminalError) Unwrap() []error { return []error{e.UserError, e.cause} }
+
+func pickerTerminalRestoreError(err error) error {
+	return pickerTerminalError{
+		UserError: &client.UserError{
+			Msg:  "could not restore the terminal: " + err.Error(),
+			Hint: "Run reset in this terminal, or open a new terminal.",
+			Code: "terminal_restore_failed",
+		},
+		cause: err,
+	}
+}
 
 func pickerTerminalReadError(err error) error {
 	ue := &client.UserError{
