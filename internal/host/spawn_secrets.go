@@ -5,36 +5,11 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
-
-var (
-	wakeSkipMu    sync.Mutex
-	wakeSkipChild = map[string]string{}
-)
-
-func registerSkipWakeChild(primaryID, childID string) func() {
-	wakeSkipMu.Lock()
-	wakeSkipChild[primaryID] = childID
-	wakeSkipMu.Unlock()
-	return func() {
-		wakeSkipMu.Lock()
-		if wakeSkipChild[primaryID] == childID {
-			delete(wakeSkipChild, primaryID)
-		}
-		wakeSkipMu.Unlock()
-	}
-}
-
-func skippedWakeChild(primaryID string) string {
-	wakeSkipMu.Lock()
-	defer wakeSkipMu.Unlock()
-	return wakeSkipChild[primaryID]
-}
 
 // classifyJoinedSandboxSecrets enforces the same secret-isolation contract on
 // `new --in <sandbox>` as primary sandbox creation: bound secrets, SSH keys and

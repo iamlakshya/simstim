@@ -84,12 +84,15 @@ func LoginEnvContext(ctx context.Context, timeout time.Duration) ([]string, erro
 	shell := LoginShell()
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
-	marker := "__" + strings.ToUpper(brand.Name) + "_ENV_" + hex.EncodeToString(nonce[:]) + "__"
+	tag := strings.ToUpper(brand.Name) + "_ENV_" + hex.EncodeToString(nonce[:])
+	startMarker := "__" + tag + "_START__"
+	endMarker := "__" + tag + "_END__"
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	args := []string{"-l", "-i", "-c", "printf '%s' " + marker + "; env -0"}
+	probe := "printf '%s' " + startMarker + "; env -0 && printf '%s' " + endMarker
+	args := []string{"-l", "-i", "-c", probe}
 	if strings.HasSuffix(shell, "/sh") || strings.HasSuffix(shell, "/dash") {
-		args = []string{"-l", "-c", "printf '%s' " + marker + "; env -0"}
+		args = []string{"-l", "-c", probe}
 	}
 	cmd := exec.CommandContext(ctx, shell, args...)
 	if devnull, err := os.Open(os.DevNull); err == nil {
@@ -117,15 +120,34 @@ func LoginEnvContext(ctx context.Context, timeout time.Duration) ([]string, erro
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	i := bytes.Index(out.Bytes(), []byte(marker))
+	if out.Overflowed() {
+		return nil, errors.New("the login shell produced more output than the environment capture limit")
+	}
+	if ctx.Err() != nil {
+		return nil, errors.New("the login shell took too long to start")
+	}
+	return parseLoginEnvOutput(out.Bytes(), startMarker, endMarker)
+}
+
+func parseLoginEnvOutput(raw []byte, startMarker, endMarker string) ([]string, error) {
+	i := bytes.Index(raw, []byte(startMarker))
 	if i < 0 {
-		if ctx.Err() != nil {
-			return nil, errors.New("the login shell took too long to start")
-		}
 		return nil, errors.New("could not read the login shell's environment")
 	}
+	rest := raw[i+len(startMarker):]
+	endIdx := bytes.Index(rest, []byte(endMarker))
+	if endIdx < 0 {
+		return nil, errors.New("the login shell's environment output was truncated")
+	}
+	payload := rest[:endIdx]
+	if len(payload) == 0 {
+		return nil, nil
+	}
+	if payload[len(payload)-1] != 0 {
+		return nil, errors.New("the login shell's environment output ended with an incomplete entry")
+	}
 	var env []string
-	for _, kv := range bytes.Split(out.Bytes()[i+len(marker):], []byte{0}) {
+	for _, kv := range bytes.Split(payload[:len(payload)-1], []byte{0}) {
 		if s := string(kv); strings.Contains(s, "=") {
 			env = append(env, s)
 		}

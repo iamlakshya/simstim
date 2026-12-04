@@ -45,6 +45,10 @@ type ResumeResult = api.ResumeResult
 // is the size asked for now, else the size the session asked for before,
 // else the host's default.
 func Resume(a api.ResumeArgs) (*ResumeResult, error) {
+	return resumeWithOptions(a, "")
+}
+
+func resumeWithOptions(a api.ResumeArgs, skipWakeChild string) (*ResumeResult, error) {
 	id := a.ID
 	if !validID(id) {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
@@ -118,7 +122,12 @@ func Resume(a api.ResumeArgs) (*ResumeResult, error) {
 		return nil, err
 	}
 	m.Run.RespawnCount = 0
-	_, why, err := startAgain(m, again{label: resumedLabel, reason: "started again by a resume", secrets: secrets})
+	_, why, err := startAgain(m, again{
+		label:         resumedLabel,
+		reason:        "started again by a resume",
+		secrets:       secrets,
+		skipWakeChild: skipWakeChild,
+	})
 	var refused *proto.Error
 	switch {
 	case errors.As(err, &refused) && (refused.Code == dangerRefused || refused.Code == "digest_mismatch" || isAdmissionRefusal(refused.Code)):

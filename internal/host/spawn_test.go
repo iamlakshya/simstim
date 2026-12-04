@@ -417,7 +417,7 @@ func TestResumeStoppedPrimaryRoutesSecretsSeparatelyAndWakeMarksError(t *testing
 		t.Fatal(err)
 	}
 	listenMockSupervisorSpawn(t, pID, &proto.Error{Code: "spawn_failed", Message: "boom"})
-	wakeSandboxChildren(pID)
+	wakeSandboxChildren(pID, "")
 	reloaded, err := LoadManifest(cFailID)
 	if err != nil {
 		t.Fatal(err)

@@ -152,6 +152,9 @@ type again struct {
 	secrets map[string]api.Secret
 	// skipDrain skips the draining check during boot restore (spec 14.10.3).
 	skipDrain bool
+	// skipWakeChild, when set, names a child session being resumed directly so
+	// wakeSandboxChildren skips automatically waking it a second time.
+	skipWakeChild string
 }
 
 func (a again) admitVerb() string {
@@ -223,7 +226,7 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 		}
 	}
 	if m.SandboxOf == "" && usesSupervisor(m) {
-		wakeSandboxChildren(m.ID)
+		wakeSandboxChildren(m.ID, a.skipWakeChild)
 	}
 	return argv, why, nil
 }

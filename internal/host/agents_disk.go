@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/image"
 )
@@ -48,11 +49,11 @@ func EnsureAgentsDiskFor(ctx context.Context, ensureKinds ...string) (rec api.Ag
 // and returns the host path to pass read-only to the VMM (spec 20.4).
 // Running sandboxes keep their recorded digest until their next start.
 func AttachAgentsDisk(ctx context.Context, m *Manifest) (string, error) {
-	kind := ""
-	if m != nil && m.Agent.Kind != "" && m.Agent.Kind != "shell" && m.Agent.Kind != "custom" {
-		kind = m.Agent.Kind
+	var ensureKinds []string
+	if kind := agentsDiskEnsureKind(m); kind != "" {
+		ensureKinds = append(ensureKinds, kind)
 	}
-	rec, _, err := EnsureAgentsDiskFor(ctx, kind)
+	rec, _, err := EnsureAgentsDiskFor(ctx, ensureKinds...)
 	if err != nil {
 		return "", err
 	}
@@ -60,6 +61,20 @@ func AttachAgentsDisk(ctx context.Context, m *Manifest) (string, error) {
 		m.Agents = rec.Digest
 	}
 	return rec.Path, nil
+}
+
+// agentsDiskEnsureKind returns the agent kind that must be present on the
+// read-only agents disk for m, or "" when m runs a custom command or a
+// table row that does not require a pinned agent binary (such as a shell).
+func agentsDiskEnsureKind(m *Manifest) string {
+	if m == nil || m.Agent.Kind == "" || len(m.Agent.Command) > 0 {
+		return ""
+	}
+	ag, ok := agents.Find(m.Agent.Kind)
+	if !ok || ag.IsShell {
+		return ""
+	}
+	return ag.Kind
 }
 
 // AgentsDiskPath resolves a pinned agents disk digest (from Manifest.Agents)

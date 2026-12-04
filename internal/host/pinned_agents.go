@@ -89,12 +89,15 @@ func PinnedAgentSources(ctx context.Context, arch string, ensureKinds ...string)
 	}
 	for _, kind := range ensureKinds {
 		kind = strings.TrimSpace(kind)
-		if kind == "" || kind == "shell" {
+		if kind == "" {
 			continue
 		}
 		ag, ok := agents.Find(kind)
 		if !ok {
 			return nil, UserError("agent_not_found", fmt.Sprintf("unknown agent %q", kind), "Choose an agent from agents ls.")
+		}
+		if ag.IsShell {
+			continue
 		}
 		pa, err := EnsurePinnedAgent(ctx, ag, arch)
 		if err != nil {

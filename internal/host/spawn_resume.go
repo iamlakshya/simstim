@@ -10,47 +10,83 @@ import (
 // wakeSandboxChildren respawns persisted child sessions of primaryID inside
 // its freshly started supervisor (isolation spec 6.11). Agents resume with
 // resumeArgv, custom commands run again, and shells start fresh.
-func wakeSandboxChildren(primaryID string) {
+func wakeSandboxChildren(primaryID, skipID string) {
 	primary, _ := LoadManifest(primaryID)
-	skipID := skippedWakeChild(primaryID)
-	children := sandboxChildren(primaryID)
-	for _, child := range children {
-		if child.ID == skipID || alive(child.ID) {
+	for _, listed := range sandboxChildren(primaryID) {
+		if listed.ID == skipID {
 			continue
 		}
-		if child.Status.State == StateExited && child.Status.Reason == "killed by request" {
-			continue
-		}
-		if childNeedsEnvSecretsToWake(primary, child) {
-			warnSession(child.ID, "child session not woken automatically: resume it directly to supply its secrets")
-			continue
-		}
-		argv, why, err := resumeArgv(child)
-		if err != nil {
-			warnSession(child.ID, "child session not woken: "+err.Error())
-			continue
-		}
-		dropUnusableID(child)
-		child.Agent.Argv = argv
-		child.Run.BootID = BootID()
-		child.Guest = nil
-		child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "woken with sandbox: " + why}
-		_ = child.Save()
+		wakeSandboxChild(primaryID, primary, listed.ID)
+	}
+}
 
-		if raw, err := HolderRequest(primaryID, api.OpSpawn, SpawnSocketRequest{Manifest: *child}, 15*time.Second); err != nil {
-			child.Status = Status{
-				State:  StateErrored,
-				Since:  time.Now().UTC(),
-				Source: "host",
-				Reason: "failed to wake child session in sandbox: " + err.Error(),
-			}
-			_ = child.Save()
-			warnSession(child.ID, "failed to wake child session in sandbox: "+err.Error())
-		} else {
-			var updated Manifest
-			if json.Unmarshal(raw, &updated) == nil && updated.ID == child.ID {
-				_ = updated.Save()
-			}
+func wakeSandboxChild(primaryID string, primary *Manifest, childID string) {
+	wakeSandboxChildWith(primaryID, primary, childID, func(m *Manifest) error { return m.Save() })
+}
+
+func wakeSandboxChildWith(primaryID string, primary *Manifest, childID string, save func(*Manifest) error) {
+	unlock, err := lockSession(childID)
+	if err != nil {
+		if isProtoErrorCode(err, "busy") {
+			warnSession(primaryID, "child session not woken: another operation holds its lock", "child", childID)
+		}
+		return
+	}
+	defer unlock()
+
+	child, err := LoadManifest(childID)
+	if err != nil {
+		return
+	}
+	if child.ID != childID || child.SandboxOf != primaryID || alive(child.ID) {
+		return
+	}
+	if child.Status.State == StateExited && child.Status.Reason == "killed by request" {
+		return
+	}
+	if childNeedsEnvSecretsToWake(primary, child) {
+		warnSession(child.ID, "child session not woken automatically: resume it directly to supply its secrets")
+		return
+	}
+	argv, why, err := resumeArgv(child)
+	if err != nil {
+		warnSession(child.ID, "child session not woken: "+err.Error())
+		return
+	}
+	dropUnusableID(child)
+	child.Agent.Argv = argv
+	child.Run.BootID = BootID()
+	child.Guest = nil
+	child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "woken with sandbox: " + why}
+	if err := save(child); err != nil {
+		warnSession(primaryID, "child session not woken: failed to save manifest", "child", child.ID, "err", err)
+		warnSession(child.ID, "child session not woken: failed to save manifest: "+err.Error())
+		return
+	}
+
+	raw, err := HolderRequest(primaryID, api.OpSpawn, SpawnSocketRequest{Manifest: *child}, 15*time.Second)
+	if err != nil {
+		child.Status = Status{
+			State:  StateErrored,
+			Since:  time.Now().UTC(),
+			Source: "host",
+			Reason: "failed to wake child session in sandbox: " + err.Error(),
+		}
+		if serr := save(child); serr != nil {
+			warnSession(primaryID, "failed to save child wake error", "child", child.ID, "err", serr)
+		}
+		warnSession(child.ID, "failed to wake child session in sandbox: "+err.Error())
+		return
+	}
+	var updated Manifest
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		warnSession(child.ID, "child session woken, but could not decode supervisor reply: "+err.Error())
+		return
+	}
+	if updated.ID == child.ID {
+		if serr := save(&updated); serr != nil {
+			warnSession(primaryID, "child session woken, but failed to save manifest", "child", child.ID, "err", serr)
+			warnSession(child.ID, "child session woken, but failed to save manifest: "+serr.Error())
 		}
 	}
 }
@@ -87,8 +123,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 			return nil, serr
 		}
 		defer clear(primarySecrets)
-		unskip := registerSkipWakeChild(primaryID, id)
-		pres, rerr := Resume(api.ResumeArgs{
+		pres, rerr := resumeWithOptions(api.ResumeArgs{
 			ID:             primaryID,
 			MemoryMax:      a.MemoryMax,
 			CPUs:           a.CPUs,
@@ -96,8 +131,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 			IdleStop:       a.IdleStop,
 			IdleKeepMemory: a.IdleKeepMemory,
 			Secrets:        primarySecrets,
-		})
-		unskip()
+		}, id)
 		if rerr != nil {
 			return nil, rerr
 		}
