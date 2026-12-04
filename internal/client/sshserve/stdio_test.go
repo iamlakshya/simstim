@@ -225,27 +225,75 @@ func (u uncomparableRWC) Close() error {
 	return nil
 }
 
-func TestStdioConnCloseUncomparableReadWriteCloser(t *testing.T) {
-	var closed atomic.Int32
-	rw := uncomparableRWC{closed: &closed, tag: []byte("uncomparable")}
-	conn := &stdioConn{r: rw, w: rw}
-	if err := conn.Close(); err != nil {
-		t.Fatalf("stdioConn.Close on uncomparable ReadWriteCloser: %v", err)
-	}
-	if got := closed.Load(); got == 0 {
-		t.Fatalf("uncomparable ReadWriteCloser was never closed")
-	}
+type ifaceFieldRWC struct {
+	closed *atomic.Int32
+	meta   any
+}
 
+func (u ifaceFieldRWC) Read([]byte) (int, error)    { return 0, io.EOF }
+func (u ifaceFieldRWC) Write(p []byte) (int, error) { return len(p), nil }
+func (u ifaceFieldRWC) Close() error {
+	u.closed.Add(1)
+	return nil
+}
+
+func TestStdioConnCloseUncomparableReadWriteCloser(t *testing.T) {
 	key, err := sshconfig.EnsureHostKey(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var serveClosed atomic.Int32
-	rw2 := uncomparableRWC{closed: &serveClosed, tag: []byte("serve")}
-	if err := ServeStdio(context.Background(), rw2, rw2, key, &fakeBackend{}); err != nil {
-		t.Fatalf("ServeStdio on uncomparable ReadWriteCloser: %v", err)
-	}
-	if got := serveClosed.Load(); got == 0 {
-		t.Fatalf("ServeStdio did not close uncomparable ReadWriteCloser")
-	}
+
+	t.Run("slice field", func(t *testing.T) {
+		var closed atomic.Int32
+		rw := uncomparableRWC{closed: &closed, tag: []byte("uncomparable")}
+		conn := &stdioConn{r: rw, w: rw}
+		if err := conn.Close(); err != nil {
+			t.Fatalf("stdioConn.Close on uncomparable ReadWriteCloser: %v", err)
+		}
+		if got := closed.Load(); got == 0 {
+			t.Fatalf("uncomparable ReadWriteCloser was never closed")
+		}
+
+		var serveClosed atomic.Int32
+		rw2 := uncomparableRWC{closed: &serveClosed, tag: []byte("serve")}
+		if err := ServeStdio(context.Background(), rw2, rw2, key, &fakeBackend{}); err != nil {
+			t.Fatalf("ServeStdio on uncomparable ReadWriteCloser: %v", err)
+		}
+		if got := serveClosed.Load(); got == 0 {
+			t.Fatalf("ServeStdio did not close uncomparable ReadWriteCloser")
+		}
+	})
+
+	t.Run("interface field holding uncomparable slice", func(t *testing.T) {
+		var closed atomic.Int32
+		rw := ifaceFieldRWC{closed: &closed, meta: []byte("uncomparable")}
+		conn := &stdioConn{r: rw, w: rw}
+		if err := conn.Close(); err != nil {
+			t.Fatalf("stdioConn.Close on interface-wrapped uncomparable stream: %v", err)
+		}
+		if got := closed.Load(); got == 0 {
+			t.Fatalf("interface-wrapped uncomparable stream was never closed")
+		}
+
+		var serveClosed atomic.Int32
+		rw2 := ifaceFieldRWC{closed: &serveClosed, meta: []byte("serve")}
+		if err := ServeStdio(context.Background(), rw2, rw2, key, &fakeBackend{}); err != nil {
+			t.Fatalf("ServeStdio on interface-wrapped uncomparable stream: %v", err)
+		}
+		if got := serveClosed.Load(); got == 0 {
+			t.Fatalf("ServeStdio did not close interface-wrapped uncomparable stream")
+		}
+	})
+
+	t.Run("interface field holding comparable value closes once", func(t *testing.T) {
+		var closed atomic.Int32
+		rw := ifaceFieldRWC{closed: &closed, meta: "comparable"}
+		conn := &stdioConn{r: rw, w: rw}
+		if err := conn.Close(); err != nil {
+			t.Fatalf("stdioConn.Close on comparable interface-field stream: %v", err)
+		}
+		if got := closed.Load(); got != 1 {
+			t.Fatalf("comparable interface-field stream closed %d times, want 1", got)
+		}
+	})
 }

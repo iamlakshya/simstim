@@ -38,14 +38,15 @@ func (c *stdioConn) Read(p []byte) (int, error)  { return c.r.Read(p) }  //nolin
 func (c *stdioConn) Write(p []byte) (int, error) { return c.w.Write(p) } //nolint:wrapcheck // net.Conn pass-through over stdio
 
 // sameInterfaceValue reports whether a and b hold equal comparable values
-// without panicking when either dynamic type is uncomparable (such as a
-// value-type struct containing a slice, map or func).
+// without panicking when either dynamic value is uncomparable (including a
+// value-type struct containing an interface field that holds a slice, map or
+// func).
 func sameInterfaceValue(a, b any) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta != tb || !ta.Comparable() {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() || !va.Comparable() || !vb.Comparable() {
 		return false
 	}
 	return a == b
