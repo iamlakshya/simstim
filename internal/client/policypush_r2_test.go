@@ -151,6 +151,9 @@ func TestLoadPolicyPendingAndDrainSurfaceCorruptFileError(t *testing.T) {
 	if _, _, err := DrainPendingPolicyForHost(ctx, Host{Name: "box"}, conn, nil); err == nil {
 		t.Fatal("DrainPendingPolicyForHost swallowed corrupt policy-pending.json error")
 	}
+	if _, err := PushPolicyToHostsWithSettings(ctx, []Host{{Name: "box"}}, Settings{}, PolicyScope{Kind: "profile", Name: "strict"}, false); err == nil {
+		t.Fatal("PushPolicyToHostsWithSettings swallowed corrupt policy-pending.json error")
+	}
 }
 
 func TestSessionPolicyDriftedAndPushPolicyReportInvalidProfileError(t *testing.T) {
@@ -368,4 +371,115 @@ func TestPushPolicyBoundsHostAndSessionConcurrency(t *testing.T) {
 	if sessPeak.Load() > policyPushSessionConcurrency {
 		t.Fatalf("session peak concurrency = %d, want <= %d", sessPeak.Load(), policyPushSessionConcurrency)
 	}
+}
+
+func TestPushPolicyHonoursCancelAndPreservesCompletedState(t *testing.T) {
+	t.Run("preserves_completed_clear_and_skips_cancelled_inflight", func(t *testing.T) {
+		st := newIsolatedTestStore(t)
+		baseCtx := WithStore(context.Background(), st)
+		if err := st.MarkPolicyPending(baseCtx, []string{"h-done"}, true, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		// Total hosts == policyPushHostConcurrency so h-done is guaranteed a slot.
+		hosts := make([]Host, 0, policyPushHostConcurrency)
+		hosts = append(hosts, Host{Name: "h-done", SSH: "h-done"})
+		for i := range policyPushHostConcurrency - 1 {
+			hosts = append(hosts, Host{Name: fmt.Sprintf("h-wait-%02d", i), SSH: "wait"})
+		}
+
+		cctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		doneFinished := make(chan struct{})
+		waitingEntered := make(chan struct{}, policyPushHostConcurrency)
+
+		origDial := dialHostForPolicy
+		t.Cleanup(func() { dialHostForPolicy = origDial })
+		dialHostForPolicy = func(ctx context.Context, host Host) (*Conn, error) {
+			if host.Name == "h-done" {
+				conn := newTestPolicyConn(t, host, func(req proto.Request) proto.Response {
+					if req.Op == api.OpLs {
+						raw, _ := json.Marshal([]Session{})
+						return proto.Response{OK: true, Result: raw}
+					}
+					return proto.Response{OK: true, Result: json.RawMessage(`{}`)}
+				})
+				go func() {
+					<-conn.done
+					close(doneFinished)
+				}()
+				return conn, nil
+			}
+			waitingEntered <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		go func() {
+			<-doneFinished
+			for range policyPushHostConcurrency - 1 {
+				<-waitingEntered
+			}
+			cancel()
+		}()
+
+		res, err := PushPolicyToHostsWithSettings(cctx, hosts, Settings{}, PolicyScope{Kind: "all"}, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PushPolicyToHostsWithSettings err = %v, want context.Canceled", err)
+		}
+		if len(res.Unreached) != 0 {
+			t.Fatalf("cancelled push reported unreached hosts: %v", res.Unreached)
+		}
+		pf, err := st.LoadPolicyPending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pf.Hosts) != 0 {
+			t.Fatalf("policy-pending.json after cancel = %+v, want h-done cleared and no cancelled hosts marked", pf.Hosts)
+		}
+	})
+
+	t.Run("does_not_mark_hosts_queued_on_semaphore_pending", func(t *testing.T) {
+		st := newIsolatedTestStore(t)
+		baseCtx := WithStore(context.Background(), st)
+		hosts := make([]Host, policyPushHostConcurrency+2)
+		for i := range hosts {
+			hosts[i] = Host{Name: fmt.Sprintf("h-q-%02d", i), SSH: "wait"}
+		}
+
+		cctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		entered := make(chan struct{}, len(hosts))
+		origDial := dialHostForPolicy
+		t.Cleanup(func() { dialHostForPolicy = origDial })
+		dialHostForPolicy = func(ctx context.Context, _ Host) (*Conn, error) {
+			entered <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		go func() {
+			for range policyPushHostConcurrency {
+				<-entered
+			}
+			cancel()
+		}()
+
+		res, err := PushPolicyToHostsWithSettings(cctx, hosts, Settings{}, PolicyScope{Kind: "all"}, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PushPolicyToHostsWithSettings err = %v, want context.Canceled", err)
+		}
+		if len(res.Unreached) != 0 {
+			t.Fatalf("queued cancelled push reported unreached hosts: %v", res.Unreached)
+		}
+		pf, err := st.LoadPolicyPending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pf.Hosts) != 0 {
+			t.Fatalf("policy-pending.json after queued cancel = %+v, want empty", pf.Hosts)
+		}
+	})
 }

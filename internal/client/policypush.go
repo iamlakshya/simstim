@@ -114,12 +114,19 @@ func PushPolicyToHostsWithSettings(ctx context.Context, hosts []Host, s Settings
 	if len(targetHosts) == 0 {
 		return PolicyPushResult{}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return PolicyPushResult{}, err
+	}
 
-	prePending, _ := st.LoadPolicyPending()
+	prePending, err := st.LoadPolicyPending()
+	if err != nil {
+		return PolicyPushResult{}, fmt.Errorf("read pending policy state: %w", err)
+	}
 
 	type hostOut struct {
 		host         string
 		unreached    bool
+		cancelled    bool
 		clearPending bool
 		markPending  bool
 		updated      []PolicyPushUpdate
@@ -136,13 +143,28 @@ func PushPolicyToHostsWithSettings(ctx context.Context, hosts []Host, s Settings
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				outs[idx] = hostOut{host: host.Name, unreached: true}
+				outs[idx] = hostOut{host: host.Name, cancelled: true}
+				return
+			}
+			if ctx.Err() != nil {
+				outs[idx] = hostOut{host: host.Name, cancelled: true}
 				return
 			}
 			hctx, cancel := context.WithTimeout(ctx, PolicyPushHostTimeout)
 			defer cancel()
 			r := pushPolicyToOneHost(hctx, host, s, scope, onlyDrifted)
-			outs[idx] = hostOut(r)
+			if ctx.Err() != nil {
+				r.unreached = false
+				r.markPending = false
+			}
+			outs[idx] = hostOut{
+				host:         r.host,
+				unreached:    r.unreached,
+				clearPending: r.clearPending,
+				markPending:  r.markPending,
+				updated:      r.updated,
+				failed:       r.failed,
+			}
 		}(i, h)
 	}
 	wg.Wait()
@@ -150,6 +172,9 @@ func PushPolicyToHostsWithSettings(ctx context.Context, hosts []Host, s Settings
 	var res PolicyPushResult
 	var toClear, toMark []string
 	for _, o := range outs {
+		if o.cancelled {
+			continue
+		}
 		if o.unreached {
 			res.Unreached = append(res.Unreached, o.host)
 			continue
@@ -169,23 +194,39 @@ func PushPolicyToHostsWithSettings(ctx context.Context, hosts []Host, s Settings
 		}
 		return res.Updated[i].SessionID < res.Updated[j].SessionID
 	})
+	markAll := append(slices.Clone(res.Unreached), toMark...)
+	return res, persistPolicyPushState(ctx, st, prePending, toClear, markAll)
+}
+
+func persistPolicyPushState(ctx context.Context, st *Store, prePending PolicyPendingFile, toClear, markAll []string) error {
+	persistCtx := ctx
+	if ctx.Err() != nil && (len(toClear) > 0 || len(markAll) > 0) {
+		var cancelPersist context.CancelFunc
+		persistCtx, cancelPersist = context.WithTimeout(context.WithoutCancel(ctx), PolicyPushHostTimeout)
+		defer cancelPersist()
+	}
 	var persistErrs []error
 	for _, hostName := range toClear {
 		gen := prePending.Hosts[hostName].LayersGen
-		if perr := st.ClearPolicyPendingIfGen(ctx, hostName, true, gen, false, 0); perr != nil {
+		if perr := st.ClearPolicyPendingIfGen(persistCtx, hostName, true, gen, false, 0); perr != nil {
 			persistErrs = append(persistErrs, perr)
 		}
 	}
-	markAll := append(slices.Clone(res.Unreached), toMark...)
 	if len(markAll) > 0 {
-		if perr := st.MarkPolicyPending(ctx, markAll, true, nil); perr != nil {
+		if perr := st.MarkPolicyPending(persistCtx, markAll, true, nil); perr != nil {
 			persistErrs = append(persistErrs, perr)
 		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if len(persistErrs) > 0 {
+			return errors.Join(ctxErr, fmt.Errorf("record pending policy state: %w", errors.Join(persistErrs...)))
+		}
+		return ctxErr
 	}
 	if len(persistErrs) > 0 {
-		return res, fmt.Errorf("record pending policy state: %w", errors.Join(persistErrs...))
+		return fmt.Errorf("record pending policy state: %w", errors.Join(persistErrs...))
 	}
-	return res, nil
+	return nil
 }
 
 func filterHostsForScope(hosts []Host, scope PolicyScope) []Host {
@@ -248,15 +289,21 @@ func isHostWidePolicyScope(scope PolicyScope, hostName string) bool {
 	}
 }
 
+func isRetryablePolicyFailure(f PolicyPushFailure) bool {
+	if f.Code == "unknown_op" || f.Code == "wall_helper_old" {
+		return false
+	}
+	if f.Code == "" && strings.Contains(f.Error, "unknown request") {
+		return false
+	}
+	return true
+}
+
 func hasRetryablePolicyFailure(failed []PolicyPushFailure) bool {
 	for _, f := range failed {
-		if f.Code == "unknown_op" || f.Code == "wall_helper_old" {
-			continue
+		if isRetryablePolicyFailure(f) {
+			return true
 		}
-		if f.Code == "" && strings.Contains(f.Error, "unknown request") {
-			continue
-		}
-		return true
 	}
 	return false
 }
