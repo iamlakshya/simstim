@@ -354,7 +354,27 @@ func (e *Engine) cleanupCreatedPinOnFailure(ctx context.Context, hostName string
 	if origErr == nil {
 		return pe
 	}
-	return errors.Join(origErr, pe)
+	primary := FromError(origErr)
+	msg := strings.TrimRight(strings.TrimSpace(primary.Message), ".")
+	cleanupNote := fmt.Sprintf("Temporary host key pin for %s could not be removed (%s)", hostName, pe.Message)
+	if msg == "" {
+		msg = cleanupNote
+	} else {
+		msg = msg + ". " + cleanupNote
+	}
+	try := primary.Try
+	if try.FormatCLI() == "" {
+		try = Try{Text: hint}
+	}
+	return &Error{
+		Code:        primary.Code,
+		Kind:        primary.Kind,
+		Message:     msg,
+		Try:         try,
+		Suggestions: primary.Suggestions,
+		Data:        primary.Data,
+		Err:         errors.Join(origErr, perr),
+	}
 }
 
 func formatPinStepMessage(pin client.PinResult) string {

@@ -520,4 +520,35 @@ func TestAddHostWarnsOnAgentChecksAndBaselineErrors(t *testing.T) {
 	if !strings.Contains(pinCleanupWarn, "Try:") || !strings.Contains(pinCleanupWarn, pinPath) {
 		t.Fatalf("host.pin.cleanup warn = %q, want pin path %q and Try hint", pinCleanupWarn, pinPath)
 	}
+	// FromError and UserError extraction must preserve the primary error's
+	// classification, message and hint rather than being shadowed by pin cleanup.
+	addEE := FromError(addErr)
+	if addEE.Code == "cleanup_failed" || !strings.Contains(addEE.Message, "probe refused") || !strings.Contains(addEE.Message, "cannot remove pinned host key") {
+		t.Fatalf("FromError(addErr) = %+v, want primary code and both failures", addEE)
+	}
+	var addUE *client.UserError
+	if !errors.As(addErr, &addUE) || addUE.Code != addEE.Code || !strings.Contains(addUE.Msg, "probe refused") {
+		t.Fatalf("errors.As(addErr, *UserError) = %+v, want primary error preserved", addUE)
+	}
+	refusedOrig := &client.UserError{
+		Code: "host_key_changed",
+		Kind: client.KindRefused,
+		Msg:  "host key mismatch",
+		Hint: "Verify the host key.",
+	}
+	combined := engPin.cleanupCreatedPinOnFailure(ctx, "pinbox", NopObserver{}, refusedOrig)
+	combEE := FromError(combined)
+	if combEE.Code != "host_key_changed" || combEE.Kind != client.KindRefused || combEE.Try.FormatCLI() != "Verify the host key." ||
+		!strings.Contains(combEE.Message, "host key mismatch") || !strings.Contains(combEE.Message, "cannot remove pinned host key") {
+		t.Fatalf("FromError(combined) = %+v, want host_key_changed KindRefused with both messages", combEE)
+	}
+	if !errors.Is(combined, refusedOrig) {
+		t.Fatalf("errors.Is(combined, refusedOrig) = false, want true")
+	}
+	plainOrig := errors.New("plain probe failure")
+	combinedPlain := engPin.cleanupCreatedPinOnFailure(ctx, "pinbox", NopObserver{}, plainOrig)
+	plainEE := FromError(combinedPlain)
+	if plainEE.Code != "internal" || !strings.Contains(plainEE.Message, "plain probe failure") || !strings.Contains(plainEE.Message, "cannot remove pinned host key") || !errors.Is(combinedPlain, plainOrig) {
+		t.Fatalf("FromError(combinedPlain) = %+v, want internal preserving plain error", plainEE)
+	}
 }
