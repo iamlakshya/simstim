@@ -53,6 +53,60 @@ func TestRunExecStreamCancelDoesNotHangOnStalledStdinWrite(t *testing.T) {
 	}
 }
 
+type notifyWriteWriter struct {
+	w       io.Writer
+	once    sync.Once
+	writing chan struct{}
+}
+
+func (n *notifyWriteWriter) Write(p []byte) (int, error) {
+	n.once.Do(func() { close(n.writing) })
+	return n.w.Write(p)
+}
+
+func TestRunExecStreamNormalExitDoesNotHangOnStalledStdinWrite(t *testing.T) {
+	s2cR, s2cW := io.Pipe()
+	c2sR, c2sW := io.Pipe()
+	defer s2cR.Close()
+	defer c2sR.Close()
+
+	writing := make(chan struct{})
+	// Intentionally leave c2sR undrained so protoStdinWriter.Write blocks on the
+	// unbuffered pipe while the remote command exits normally with TEnded.
+	stopFn := func() {
+		_ = s2cW.Close()
+		_ = c2sW.Close()
+	}
+	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(&notifyWriteWriter{w: c2sW, writing: writing}), stopFn, nil)
+
+	go func() {
+		<-writing
+		b, _ := json.Marshal(proto.Ended{ExitCode: 0})
+		_ = proto.NewWriter(s2cW).Write(proto.TEnded, b)
+	}()
+
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, err := runExecStream(context.Background(), es, bytes.NewReader(bytes.Repeat([]byte("a"), 4096)), io.Discard, io.Discard)
+		done <- result{code: code, err: err}
+	}()
+
+	select {
+	case res := <-done:
+		if res.code != 0 || res.err != nil {
+			t.Fatalf("runExecStream = (%d, %v), want (0, nil)", res.code, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		_ = c2sR.Close()
+		_ = s2cW.Close()
+		t.Fatal("runExecStream deadlocked on normal exit while stdin write was stalled")
+	}
+}
+
 type failingReadCloser struct {
 	err error
 }
@@ -185,7 +239,7 @@ func (opaqueBlockingReader) Read([]byte) (int, error) { select {} }
 
 func TestStartOwnedStdinPumpRejectsNonInterruptibleReader(t *testing.T) {
 	closed := false
-	_, err := startOwnedStdinPump(io.Discard, func() error { closed = true; return nil }, opaqueBlockingReader{})
+	_, err := startOwnedStdinPump(io.Discard, func() error { closed = true; return nil }, nil, opaqueBlockingReader{})
 	if err == nil {
 		t.Fatal("expected error for non-interruptible reader")
 	}
@@ -196,17 +250,17 @@ func TestStartOwnedStdinPumpRejectsNonInterruptibleReader(t *testing.T) {
 
 func TestStartOwnedStdinPumpPropagatesWriteErrorAndClosesStdin(t *testing.T) {
 	boom := errors.New("broken remote stdin")
-	closed := false
-	stop, err := startOwnedStdinPump(failingWriter{err: boom}, func() error { closed = true; return nil }, bytes.NewReader([]byte("hello")))
+	closedCh := make(chan struct{})
+	stop, err := startOwnedStdinPump(failingWriter{err: boom}, func() error { close(closedCh); return nil }, nil, bytes.NewReader([]byte("hello")))
 	if err != nil {
 		t.Fatalf("startOwnedStdinPump: %v", err)
 	}
-	// Let the pump run to completion before calling stop.
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected closeWrite to run after stdin write failure")
+	}
 	if perr := stop(); !errors.Is(perr, boom) {
 		t.Fatalf("stop() err = %v, want %v", perr, boom)
-	}
-	if !closed {
-		t.Fatal("expected closeWrite to run after stdin write failure")
 	}
 }

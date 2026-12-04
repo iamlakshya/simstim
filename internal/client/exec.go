@@ -143,7 +143,7 @@ func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdou
 	})
 	defer stopCancel()
 
-	stopStdin, err := startOwnedStdinPump(st, st.CloseWrite, stdin)
+	stopStdin, err := startOwnedStdinPump(st, st.CloseWrite, func() { _ = st.CloseWrite() }, stdin)
 	if err != nil {
 		return 125, err
 	}
@@ -237,7 +237,7 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 	stopCtx := context.AfterFunc(ctx, stopExec)
 	defer stopCtx()
 
-	stopStdin, err := startOwnedStdinPump(es.Stdin(), es.Stdin().Close, stdin)
+	stopStdin, err := startOwnedStdinPump(es.Stdin(), es.Stdin().Close, func() { _ = es.Close() }, stdin)
 	if err != nil {
 		return 1, err
 	}
@@ -283,8 +283,8 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 	}()
 
 	code, waitErr := es.Wait()
-	stdinErr := stopStdin()
 	wg.Wait()
+	stdinErr := stopStdin()
 
 	if ctx.Err() != nil {
 		if waitErr != nil {
@@ -305,9 +305,10 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 }
 
 // startOwnedStdinPump copies src into dst in an owned goroutine and returns a
-// stop function that interrupts the read, joins the goroutine before returning,
-// and surfaces any stdin read or write error that occurred before stop.
-func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) (func() error, error) {
+// stop function that interrupts any blocked read or write, joins the goroutine
+// before returning, and surfaces any stdin read or write error that occurred
+// before stop.
+func startOwnedStdinPump(dst io.Writer, closeWrite func() error, unblockWrite func(), src io.Reader) (func() error, error) {
 	if src == nil {
 		if closeWrite != nil {
 			_ = closeWrite()
@@ -334,6 +335,9 @@ func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) 
 			close(stopCh)
 			if interrupt != nil {
 				interrupt()
+			}
+			if unblockWrite != nil {
+				unblockWrite()
 			}
 			<-done
 			if cleanup != nil {
@@ -368,7 +372,7 @@ func prepareInterruptibleStdin(src io.Reader) (reader io.Reader, interrupt, clea
 
 func copyStdinUntilStop(dst io.Writer, closeWrite func() error, src io.Reader, stopCh <-chan struct{}) (retErr error) {
 	defer func() {
-		if closeWrite != nil {
+		if closeWrite != nil && !isClosed(stopCh) {
 			if cerr := closeWrite(); cerr != nil && retErr == nil && !isClosed(stopCh) {
 				retErr = fmt.Errorf("close stdin: %w", cerr)
 			}
