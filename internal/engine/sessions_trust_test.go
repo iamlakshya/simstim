@@ -69,8 +69,8 @@ func TestEnsureSecretGrantRefusesConcurrentPinChange(t *testing.T) {
 		},
 	})
 	var ee *Error
-	if !errors.As(err, &ee) || ee.Code != "host_changed" || ee.Kind != client.KindRefused {
-		t.Fatalf("EnsureSecretGrant after pin swap = %#v, want host_changed KindRefused", err)
+	if !errors.As(err, &ee) || ee.Code != "host_changed" || ee.Kind != client.KindFailed {
+		t.Fatalf("EnsureSecretGrant after pin swap = %#v, want host_changed KindFailed", err)
 	}
 	if dialed != 0 {
 		t.Fatalf("verifyHostBeforeTrust dialed after pin swap: %d", dialed)

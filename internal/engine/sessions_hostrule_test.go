@@ -409,11 +409,11 @@ func TestStartSessionResolvedProfileHostRuleAndDefaultShell(t *testing.T) {
 		t.Fatalf("mac2 calls = %+v, want default agent %q", fcMac2.calls, agents.DefaultShell())
 	}
 
-	// 2. Explicit "auto" returns structured unsupported error.
+	// 2. Explicit "auto" returns structured auto_host_unsupported usage error.
 	_, err = eng.StartSessionResolved(context.Background(), "auto", engine.StartSessionRequest{}, nil)
 	var engErr *engine.Error
-	if !errors.As(err, &engErr) || engErr.Code != "unsupported" {
-		t.Fatalf("auto error = %v, want *engine.Error code=unsupported", err)
+	if !errors.As(err, &engErr) || engErr.Code != "auto_host_unsupported" || engErr.Kind != client.KindUsage {
+		t.Fatalf("auto error = %v, want *engine.Error code=auto_host_unsupported KindUsage", err)
 	}
 }
 

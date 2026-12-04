@@ -919,8 +919,8 @@ func TestMarkHostTrustedRefusesChangedTargetAndAvoidsConnHostRace(t *testing.T) 
 		conn := &client.Conn{Host: connected}
 		err := eng.markHostTrustedAfterPrompt(context.Background(), &connected, conn, NopObserver{})
 		var ee *Error
-		if !errors.As(err, &ee) || ee.Code != "host_changed" || ee.Kind != client.KindRefused {
-			t.Fatalf("target swap err = %#v, want host_changed KindRefused", err)
+		if !errors.As(err, &ee) || ee.Code != "host_changed" || ee.Kind != client.KindFailed {
+			t.Fatalf("target swap err = %#v, want host_changed KindFailed", err)
 		}
 		if len(dialed) != 0 {
 			t.Fatalf("verifyHostBeforeTrust dialed swapped target: %v", dialed)

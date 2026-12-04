@@ -308,7 +308,7 @@ func TestSessionsStartHonoursHostRulesAndFailover(t *testing.T) {
 		t.Fatalf("default-box unexpectedly started %d sessions", len(fcDefault.startedArgs))
 	}
 
-	// Explicit host="auto" is refused with unsupported through the shared engine path.
+	// Explicit host="auto" is refused with auto_host_unsupported through the shared engine path.
 	res, err = cs.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name:      "sessions_start",
 		Arguments: map[string]any{"host": "auto", "confirm": true},
@@ -317,7 +317,7 @@ func TestSessionsStartHonoursHostRulesAndFailover(t *testing.T) {
 		t.Fatalf("auto host start: %v", err)
 	}
 	se = decodeStructuredError(t, res)
-	if se.Code != "unsupported" || se.Kind != "usage" || se.Exit != 2 {
-		t.Fatalf("auto host error = %+v, want unsupported/usage/2", se)
+	if se.Code != "auto_host_unsupported" || se.Kind != "usage" || se.Exit != 2 {
+		t.Fatalf("auto host error = %+v, want auto_host_unsupported/usage/2", se)
 	}
 }

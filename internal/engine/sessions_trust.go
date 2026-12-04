@@ -160,7 +160,7 @@ func (e *Engine) markHostTrustedWithSnapshot(ctx context.Context, h *client.Host
 	if HostIdentityChanged(before, e.store, cur) {
 		return &Error{
 			Code:    "host_changed",
-			Kind:    client.KindRefused,
+			Kind:    client.KindFailed,
 			Message: fmt.Sprintf("saved host %s changed its connection target or pin after connecting; refusing to mark this connection trusted", orig.Name),
 			Try:     Try{Text: "Run the command again to connect to the updated host and confirm trust."},
 		}

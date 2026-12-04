@@ -65,7 +65,7 @@ func (e *Engine) ResolveStartSession(ctx context.Context, hostArg string, req St
 	}
 	if resolved.Auto {
 		return ResolvedStartSession{}, &Error{
-			Code:    "unsupported",
+			Code:    "auto_host_unsupported",
 			Kind:    client.KindUsage,
 			Message: "automatic host placement (\"auto\") is not supported here yet",
 			Try:     Try{Text: "Specify a saved host name, or omit host to use the default host or a configured sandbox.host rule."},
