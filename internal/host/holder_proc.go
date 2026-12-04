@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +28,7 @@ type holderLifecycle struct {
 	doneCh       chan struct{}
 	tickDone     chan struct{}
 	waitDone     chan struct{}
+	pgrpEmpty    bool
 	ptyEnqueueMu sync.Mutex
 	ptyMu        sync.Mutex
 	ptyClosed    bool
@@ -57,7 +59,12 @@ func (h *Holder) lifecycleContext() (context.Context, context.CancelFunc) {
 const ptyOutQueue = 256
 
 // HolderTickInterval controls how often Holder.tick refreshes status. Tests may shorten it.
-var HolderTickInterval = time.Second
+var (
+	HolderTickInterval    = time.Second
+	holderStopSIGHUPGrace = 3 * time.Second
+	holderPgrpSIGHUPGrace = 500 * time.Millisecond
+	holderPgrpKillWait    = 1 * time.Second
+)
 
 // requestStop initiates holder shutdown once, routing through RunHolder when
 // active so RunHolder runs deferred cleanup and returns without os.Exit.
@@ -144,9 +151,7 @@ func (h *Holder) stop(reason string, system bool) {
 		h.stopping = system
 		h.killed = !system
 		h.mu.Unlock()
-		if !exited {
-			h.stopAgentProcess()
-		}
+		h.stopAgentProcess(exited)
 		// Always tear down the PTY master before joining readLoop, waitLoop,
 		// ptyOut and socket handlers so blocked writes or descendants holding
 		// the slave PTY cannot stall shutdown.
@@ -183,22 +188,105 @@ func (h *Holder) stop(reason string, system bool) {
 	})
 }
 
-func (h *Holder) stopAgentProcess() {
+func processGroupGone(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH)
+}
+
+func waitProcessGroupGone(pid int, timeout time.Duration) bool {
+	if processGroupGone(pid) {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		if processGroupGone(pid) {
+			return true
+		}
+	}
+	return processGroupGone(pid)
+}
+
+func (h *Holder) markPgrpEmpty() {
+	h.mu.Lock()
+	h.life.pgrpEmpty = true
+	h.mu.Unlock()
+}
+
+// noteAgentReaped records whether the agent's process group is already empty
+// immediately after cmd.Wait reaps the main agent so later shutdown does not
+// signal a recycled PID while still retiring any surviving descendants.
+func (h *Holder) noteAgentReaped() {
+	if h.cmd != nil && h.cmd.Process != nil && processGroupGone(h.cmd.Process.Pid) {
+		h.markPgrpEmpty()
+	}
+}
+
+func (h *Holder) retireProcessGroup(pid int, sighupSent bool) {
+	if pid <= 0 {
+		return
+	}
+	h.mu.Lock()
+	alreadyEmpty := h.life.pgrpEmpty
+	h.mu.Unlock()
+	if alreadyEmpty {
+		return
+	}
+	if processGroupGone(pid) {
+		h.markPgrpEmpty()
+		return
+	}
+	if !sighupSent {
+		if err := syscall.Kill(-pid, syscall.SIGHUP); errors.Is(err, syscall.ESRCH) {
+			h.markPgrpEmpty()
+			return
+		} else if errors.Is(err, syscall.EPERM) {
+			return
+		}
+	}
+	if waitProcessGroupGone(pid, holderPgrpSIGHUPGrace) {
+		h.markPgrpEmpty()
+		return
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+		h.markPgrpEmpty()
+		return
+	} else if errors.Is(err, syscall.EPERM) {
+		return
+	}
+	if waitProcessGroupGone(pid, holderPgrpKillWait) {
+		h.markPgrpEmpty()
+	}
+}
+
+func (h *Holder) stopAgentProcess(alreadyExited bool) {
 	if h.cmd == nil || h.cmd.Process == nil {
 		return
 	}
 	pid := h.cmd.Process.Pid
+	if alreadyExited {
+		h.retireProcessGroup(pid, false)
+		return
+	}
 	if h.guest != nil && h.guest.holderUID > 0 {
 		// When holder dropped to uid 900 after starting agent as uid 1000,
 		// closing the PTY master makes the kernel deliver SIGHUP across UIDs.
 		h.closePTY()
 	}
 	_ = syscall.Kill(-pid, syscall.SIGHUP)
-	if h.waitAgentExit(3 * time.Second) {
+	if h.waitAgentExit(holderStopSIGHUPGrace) {
+		// Main agent exited on SIGHUP; still retire any SIGHUP-resistant
+		// descendants left in process group -pid.
+		h.retireProcessGroup(pid, true)
 		return
 	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	time.Sleep(100 * time.Millisecond)
+	_ = h.waitAgentExit(holderPgrpKillWait)
+	if waitProcessGroupGone(pid, holderPgrpKillWait) {
+		h.markPgrpEmpty()
+	}
 }
 
 func (h *Holder) waitAgentExit(timeout time.Duration) bool {

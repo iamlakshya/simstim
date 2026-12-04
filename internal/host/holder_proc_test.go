@@ -1,9 +1,16 @@
 package host
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -138,4 +145,98 @@ func TestHost2HolderStepAndSetupDoNotHoldMuDuringEventsLock(t *testing.T) {
 	if len(evs) == 0 || evs[0].Event != api.EventStateChanged {
 		t.Fatalf("watch events = %+v, want state_changed", evs)
 	}
+}
+
+func TestHolderStopRetiresSurvivingProcessGroupDescendants(t *testing.T) {
+	home := testhome.TempDir(t, "h2pgrp")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	oldGrace, oldPgrpGrace, oldKillWait := holderStopSIGHUPGrace, holderPgrpSIGHUPGrace, holderPgrpKillWait
+	holderStopSIGHUPGrace = 500 * time.Millisecond
+	holderPgrpSIGHUPGrace = 60 * time.Millisecond
+	holderPgrpKillWait = 1 * time.Second
+	t.Cleanup(func() {
+		holderStopSIGHUPGrace = oldGrace
+		holderPgrpSIGHUPGrace = oldPgrpGrace
+		holderPgrpKillWait = oldKillWait
+	})
+
+	startWithSIGHUPResistantChild := func(t *testing.T, id string, exitImmediately bool) (*Holder, int) {
+		t.Helper()
+		pidFile := filepath.Join(t.TempDir(), "desc.pid")
+		tail := "sleep 30"
+		if exitImmediately {
+			tail = "exit 0"
+		}
+		script := fmt.Sprintf("(trap '' HUP; sleep 30 </dev/null >/dev/null 2>&1) & echo $! > %q; %s", pidFile, tail)
+		cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", script)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start shell: %v", err)
+		}
+		t.Cleanup(func() {
+			if cmd.Process != nil {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+		})
+		// Wait until background descendant records its PID.
+		var descPID int
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(pidFile); err == nil {
+				if p, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && p > 0 {
+					descPID = p
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if descPID == 0 {
+			t.Fatal("descendant did not write PID file")
+		}
+		h := newTestHolder(t, id)
+		h.cmd = cmd
+		h.life.waitDone = make(chan struct{})
+		if err := h.m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			defer close(h.life.waitDone)
+			_ = cmd.Wait()
+			h.noteAgentReaped()
+			h.mu.Lock()
+			if !h.exited {
+				h.exited = true
+				close(h.exitedCh)
+			}
+			h.mu.Unlock()
+		}()
+		return h, descPID
+	}
+
+	t.Run("main_agent_exits_on_sighup_descendant_ignores_sighup", func(t *testing.T) {
+		h, descPID := startWithSIGHUPResistantChild(t, "pg112345", false)
+		h.stop("killed by request", false)
+		if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("descendant pid %d survived Holder.stop: kill(0)=%v", descPID, err)
+		}
+	})
+
+	t.Run("main_agent_already_exited_before_stop", func(t *testing.T) {
+		h, descPID := startWithSIGHUPResistantChild(t, "pg223456", true)
+		select {
+		case <-h.exitedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("main agent did not exit")
+		}
+		if err := syscall.Kill(descPID, 0); err != nil {
+			t.Fatalf("expected descendant pid %d alive before Holder.stop: %v", descPID, err)
+		}
+		h.stop("killed by request", false)
+		if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("descendant pid %d survived Holder.stop after main agent exit: kill(0)=%v", descPID, err)
+		}
+	})
 }

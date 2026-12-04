@@ -322,6 +322,7 @@ func (h *Holder) waitLoop() {
 		}
 	}()
 	err := h.cmd.Wait()
+	h.noteAgentReaped()
 	newKills, snap := h.reap()
 	if snap > 0 {
 		h.goSnapshot(snap)
