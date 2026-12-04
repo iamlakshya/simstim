@@ -2,6 +2,7 @@ package host
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -26,10 +27,14 @@ func NewID() string { return api.NewSessionID() }
 const maxUnusedIDAttempts = 1024
 
 // listSessionIDs returns the valid session directory IDs under paths.SessionsDir().
-func listSessionIDs() []string {
+// A missing sessions directory yields (nil, nil); any other read error is returned.
+func listSessionIDs() ([]string, error) {
 	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read sessions directory %s: %w", paths.SessionsDir(), err)
 	}
 	ids := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -37,7 +42,7 @@ func listSessionIDs() []string {
 			ids = append(ids, e.Name())
 		}
 	}
-	return ids
+	return ids, nil
 }
 
 // unusedID draws a session ID that no session on this host uses as its ID
@@ -61,8 +66,8 @@ func unusedID() string {
 
 // takenIDsAndNames returns every session ID and session name on this host.
 func takenIDsAndNames() map[string]bool {
-	ids := listSessionIDs()
-	if len(ids) == 0 {
+	ids, err := listSessionIDs()
+	if err != nil || len(ids) == 0 {
 		return nil
 	}
 	taken := make(map[string]bool, len(ids)*2)

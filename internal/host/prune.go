@@ -82,9 +82,11 @@ func helpersInUse() map[string]bool {
 			used[v] = true
 		}
 	}
-	for _, id := range listSessionIDs() {
-		if m, err := LoadManifest(id); err == nil && alive(id) {
-			mark(m.HolderBinary)
+	if ids, err := listSessionIDs(); err == nil {
+		for _, id := range ids {
+			if m, err := LoadManifest(id); err == nil && alive(id) {
+				mark(m.HolderBinary)
+			}
 		}
 	}
 	procs, _ := os.ReadDir(procRoot)

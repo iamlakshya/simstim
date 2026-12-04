@@ -53,7 +53,7 @@ func hostLockdownState() (bool, error) {
 	if p == "" {
 		return false, nil
 	}
-	raw, err := os.ReadFile(p)
+	raw, err := readBoundedFileStrict(p, maxHostMetaBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -125,13 +125,11 @@ func ApplyHostLockdown(enable bool) (api.PolicyLockdownResult, error) {
 		return api.PolicyLockdownResult{}, err
 	}
 	res := api.PolicyLockdownResult{Enabled: enable}
-	if _, err := os.Stat(paths.SessionsDir()); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return res, nil
-		}
+	ids, err := listSessionIDs()
+	if err != nil {
 		return res, UserError("read", "cannot list sessions on host: "+err.Error(), "Check the host state folder.")
 	}
-	for _, id := range listSessionIDs() {
+	for _, id := range ids {
 		m, merr := LoadManifest(id)
 		if merr != nil || m.SandboxOf != "" || !isWalled(m) {
 			continue

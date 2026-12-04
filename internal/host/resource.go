@@ -166,7 +166,7 @@ func ReadResourceStats(id string, now time.Time) (ResourceSnapshot, bool) {
 	if id == "" {
 		return ResourceSnapshot{}, false
 	}
-	b, err := os.ReadFile(paths.ResourceStats(id))
+	b, err := readBoundedFileStrict(paths.ResourceStats(id), maxHostMetaBytes)
 	if err != nil {
 		return ResourceSnapshot{}, false
 	}

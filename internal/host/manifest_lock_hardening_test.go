@@ -257,7 +257,10 @@ func TestListSessionIDsUnusedIDCapAndBoundedUnitReads(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(paths.SessionsDir(), "not-a-valid-id"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ids := listSessionIDs()
+	ids, err := listSessionIDs()
+	if err != nil {
+		t.Fatalf("listSessionIDs() err = %v", err)
+	}
 	if len(ids) != 1 || ids[0] != "good2345" {
 		t.Fatalf("listSessionIDs() = %v, want [good2345]", ids)
 	}

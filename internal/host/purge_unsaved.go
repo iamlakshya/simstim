@@ -30,24 +30,16 @@ func findUnsavedForPurge() []api.PurgeUnsaved {
 }
 
 func findUnsavedSessions(checkedWorktrees map[string]bool) []api.PurgeUnsaved {
-	var out []api.PurgeUnsaved
-	sessDir := paths.SessionsDir()
-	entries, rerr := os.ReadDir(sessDir)
+	ids, rerr := listSessionIDs()
 	if rerr != nil {
-		if !errors.Is(rerr, os.ErrNotExist) {
-			out = append(out, api.PurgeUnsaved{
-				Kind:   "sandbox",
-				Path:   sessDir,
-				Detail: "could not inspect sessions directory: " + rerr.Error(),
-			})
-		}
-		return out
+		return []api.PurgeUnsaved{{
+			Kind:   "sandbox",
+			Path:   paths.SessionsDir(),
+			Detail: "could not inspect sessions directory: " + rerr.Error(),
+		}}
 	}
-	for _, e := range entries {
-		if !e.IsDir() || !validID(e.Name()) {
-			continue
-		}
-		id := e.Name()
+	var out []api.PurgeUnsaved
+	for _, id := range ids {
 		m, err := LoadManifest(id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) && !exists(paths.SessionDir(id)) {

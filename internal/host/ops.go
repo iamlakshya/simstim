@@ -371,13 +371,10 @@ const maxListWorkers = 16
 
 // List returns every session on this host, newest first.
 func List() ([]SessionInfo, error) {
-	if _, err := os.Stat(paths.SessionsDir()); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []SessionInfo{}, nil
-		}
+	ids, err := listSessionIDs()
+	if err != nil {
 		return nil, fmt.Errorf("list the sessions: %w", err)
 	}
-	ids := listSessionIDs()
 	if len(ids) == 0 {
 		return []SessionInfo{}, nil
 	}

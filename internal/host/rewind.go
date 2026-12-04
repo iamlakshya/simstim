@@ -263,7 +263,10 @@ func snapshotSandboxAgentStates(primary *Manifest) map[string]CheckpointAgentSta
 }
 
 func childManifests(primaryID string) []*Manifest {
-	ids := listSessionIDs()
+	ids, err := listSessionIDs()
+	if err != nil {
+		return nil
+	}
 	sort.Strings(ids)
 	var out []*Manifest
 	for _, id := range ids {

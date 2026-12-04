@@ -202,11 +202,12 @@ func PruneSessions(a api.PruneArgs) (api.PruneResult, error) {
 	if err := CheckCaller(); err != nil {
 		return api.PruneResult{}, err
 	}
-	if _, err := os.Stat(paths.SessionsDir()); err != nil && !os.IsNotExist(err) {
+	ids, err := listSessionIDs()
+	if err != nil {
 		return api.PruneResult{}, fmt.Errorf("read sessions: %w", err)
 	}
 	var candidates []*Manifest
-	for _, id := range listSessionIDs() {
+	for _, id := range ids {
 		m, err := LoadManifest(id)
 		if err != nil {
 			continue

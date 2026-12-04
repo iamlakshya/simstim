@@ -110,7 +110,7 @@ func LoadMemorySnapshotMeta(id string) (MemorySnapshotMeta, error) {
 		return MemorySnapshotMeta{}, fmt.Errorf("open memory snapshot dir: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := root.ReadFile(filepath.Base(p))
+	raw, err := readBoundedRootFileStrict(root, filepath.Base(p), maxHostMetaBytes)
 	if err != nil {
 		return MemorySnapshotMeta{}, fmt.Errorf("read memory snapshot metadata: %w", err)
 	}

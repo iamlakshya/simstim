@@ -156,7 +156,11 @@ func existingAgentLoginFiles() []string {
 }
 
 func stopAllSessionsForPurge() {
-	for _, id := range listSessionIDs() {
+	ids, err := listSessionIDs()
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
 		unlock, err := lockSessionWait(id, 5*time.Second)
 		if err != nil {
 			continue
@@ -170,8 +174,14 @@ func stopAllSessionsForPurge() {
 }
 
 func purgeAllSessions(force bool, res *api.PurgeResult) (keepWorktrees, keepStateDir bool) {
+	ids, err := listSessionIDs()
+	if err != nil {
+		res.Warnings = append(res.Warnings, "list sessions: "+err.Error())
+		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(paths.SessionsDir(), ""), err))
+		return true, true
+	}
 	var primaries, children []string
-	for _, id := range listSessionIDs() {
+	for _, id := range ids {
 		if m, merr := LoadManifest(id); merr == nil && m.SandboxOf != "" {
 			children = append(children, id)
 		} else {

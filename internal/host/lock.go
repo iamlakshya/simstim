@@ -8,8 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/iamlakshya/simstim/internal/filelock"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -78,36 +77,38 @@ func lockSessionWaitContext(ctx context.Context, id string, d time.Duration) (un
 	return nil, fmt.Errorf("lock session %s: %w", id, err)
 }
 
-// tryFlockOnce attempts one non-blocking exclusive flock on lockPath.
-// It returns retry=true when the lock is busy or the file was unlinked and
-// recreated while acquiring it.
+// tryFlockOnce attempts one non-blocking exclusive flock on lockPath via
+// internal/filelock (retrying EINTR). It returns retry=true when the lock is
+// busy or the file was unlinked and recreated while acquiring it.
 func tryFlockOnce(lockPath string, verifyInode bool) (unlock func(), retry bool, err error) {
 	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, false, fmt.Errorf("open lock %s: %w", lockPath, err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	ok, err := filelock.TryLockFile(f, true)
+	if err != nil {
 		_ = f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, true, nil
-		}
 		return nil, false, fmt.Errorf("flock %s: %w", lockPath, err)
 	}
+	if !ok {
+		_ = f.Close()
+		return nil, true, nil
+	}
 	if verifyInode {
-		ok, ierr := lockedFileMatchesPath(f, lockPath)
+		same, ierr := lockedFileMatchesPath(f, lockPath)
 		if ierr != nil {
-			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+			_ = filelock.UnlockFile(f)
 			_ = f.Close()
 			return nil, false, ierr
 		}
-		if !ok {
-			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		if !same {
+			_ = filelock.UnlockFile(f)
 			_ = f.Close()
 			return nil, true, nil
 		}
 	}
 	return func() {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		_ = filelock.UnlockFile(f)
 		_ = f.Close()
 	}, false, nil
 }
@@ -160,15 +161,15 @@ func flockPathWait(ctx context.Context, lockPath string, wait, poll time.Duratio
 	}
 }
 
-// lockFileWait acquires an exclusive non-blocking flock on lockPath, retrying
-// up to d before returning busyErr. The parent directory is created private
-// (0700) if needed.
+// lockFileWait acquires an exclusive non-blocking advisory lock on lockPath via
+// internal/filelock, retrying up to d before returning busyErr. The parent
+// directory is created private (0700) if needed.
 func lockFileWait(lockPath string, d time.Duration, busyErr error) (unlock func(), err error) {
 	if err := paths.EnsurePrivateDir(filepath.Dir(lockPath)); err != nil {
 		return nil, err
 	}
-	unlock, err = flockPathWait(context.Background(), lockPath, d, 20*time.Millisecond, false)
-	if errors.Is(err, errLockBusy) {
+	unlock, err = filelock.Lock(lockPath, d, true)
+	if errors.Is(err, filelock.ErrBusy) {
 		return nil, busyErr
 	}
 	return unlock, err

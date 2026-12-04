@@ -27,8 +27,16 @@ type RestoreResult = api.RestoreResult
 // A turn that was running is not resumed.
 func Restore(all bool) []RestoreResult {
 	boot := BootID()
+	ids, err := listSessionIDs()
+	if err != nil {
+		return []RestoreResult{{
+			Action: "failed",
+			Why:    "cannot list sessions: " + err.Error(),
+			Hint:   "Check permissions on the host state folder.",
+		}}
+	}
 	var out []RestoreResult
-	for _, id := range listSessionIDs() {
+	for _, id := range ids {
 		if r, ok := restoreOne(id, boot, all); ok {
 			out = append(out, r)
 		}
