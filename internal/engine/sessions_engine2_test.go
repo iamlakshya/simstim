@@ -439,6 +439,64 @@ func TestPreFetchedSecretsRespectExclusionsAndFetchOnlyMissing(t *testing.T) {
 	if bind, ok := binds["NEW_TOK"]; !ok || !slices.Contains(bind.Hosts, "new.example.com") {
 		t.Fatalf("NEW_TOK missing from SecretBinds: %+v", binds)
 	}
+
+	t.Run("opposite-list exclusions preserve selected SSH keys and secrets", func(t *testing.T) {
+		crossSettings := client.Settings{
+			Secrets: map[string]any{
+				"KEEP_TOK": map[string]any{"run": "echo should-not-refetch; exit 1", "hosts": []any{"keep.example.com"}},
+				"CACHED_K": map[string]any{"run": "echo should-not-refetch; exit 1", "kind": client.SecretKindSSHKey},
+				"NEW_KEY":  map[string]any{"run": "cat " + client.ShellQuote(validKeyPath), "kind": client.SecretKindSSHKey},
+			},
+		}
+		crossReq := StartSessionRequest{
+			Agent:   "shell",
+			Secrets: []string{"KEEP_TOK"},
+			SSHKeys: []string{"CACHED_K", "NEW_KEY"},
+			Sets: []string{
+				"sandbox.secrets=!CACHED_K",
+				"sandbox.secrets=!NEW_KEY",
+				"sandbox.ssh_keys=!KEEP_TOK",
+			},
+			PreFetchedSecrets: map[string]api.Secret{
+				"KEEP_TOK": "cached-keep-tok",
+				"CACHED_K": "cached-ssh-key",
+			},
+		}
+		gotSSH, gotVals, _, gerr := eng.resolveSessionSecrets(context.Background(), crossSettings, &h, nil, crossReq, api.LevelProcess, nil, "", NopObserver{})
+		if gerr != nil {
+			t.Fatalf("resolveSessionSecrets(cross-list): %v", gerr)
+		}
+		if !slices.Equal(gotSSH, []string{"CACHED_K", "NEW_KEY"}) {
+			t.Fatalf("sshKeys = %v, want [CACHED_K NEW_KEY]", gotSSH)
+		}
+		if string(gotVals["KEEP_TOK"]) != "cached-keep-tok" {
+			t.Fatalf("KEEP_TOK = %q, want cached-keep-tok", gotVals["KEEP_TOK"])
+		}
+		if string(gotVals["CACHED_K"]) != "cached-ssh-key" {
+			t.Fatalf("CACHED_K = %q, want cached-ssh-key", gotVals["CACHED_K"])
+		}
+		if len(gotVals["NEW_KEY"]) == 0 {
+			t.Fatalf("NEW_KEY material missing after missing-key fetch: %+v", gotVals)
+		}
+
+		overrideReq := StartSessionRequest{
+			Agent:   "shell",
+			SSHKeys: []string{"CACHED_K"},
+			Sets:    []string{"sandbox.secrets=!CACHED_K"},
+			FetchSecrets: func(context.Context, client.Host) (map[string]api.Secret, error) {
+				return map[string]api.Secret{
+					"CACHED_K": "override-ssh-key",
+				}, nil
+			},
+		}
+		gotSSH, gotVals, _, gerr = eng.resolveSessionSecrets(context.Background(), crossSettings, &h, nil, overrideReq, api.LevelProcess, nil, "", NopObserver{})
+		if gerr != nil {
+			t.Fatalf("resolveSessionSecrets(override cross-list): %v", gerr)
+		}
+		if !slices.Equal(gotSSH, []string{"CACHED_K"}) || string(gotVals["CACHED_K"]) != "override-ssh-key" {
+			t.Fatalf("override cross-list = (%v, %+v), want CACHED_K retained", gotSSH, gotVals)
+		}
+	})
 }
 
 func TestSimpleStartEnforcesPolicyLayersLockdownAndResolvesSecrets(t *testing.T) {

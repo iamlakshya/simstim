@@ -173,19 +173,11 @@ func (e *Engine) resolvePreFetchedCredentials(
 	excludedSecrets, excludedSSHKeys map[string]bool,
 	obs Observer,
 ) ([]string, map[string]api.Secret, map[string]api.SecretBind, error) {
-	allowed := make(map[string]bool, len(secretNames)+len(sshKeyNames))
-	for _, n := range secretNames {
-		allowed[n] = true
-	}
-	for _, n := range sshKeyNames {
-		allowed[n] = true
-	}
+	allowed := allowedCredentialSet(secretNames, sshKeyNames)
+	allowUnlisted := req.FetchSecrets != nil
 	values := make(map[string]api.Secret, len(req.PreFetchedSecrets))
 	for k, v := range req.PreFetchedSecrets {
-		if excludedSecrets[k] || excludedSSHKeys[k] {
-			continue
-		}
-		if req.FetchSecrets == nil && !allowed[k] {
+		if !credentialValueAllowed(k, allowed, excludedSecrets, excludedSSHKeys, allowUnlisted) {
 			continue
 		}
 		values[k] = v
@@ -211,10 +203,7 @@ func (e *Engine) resolvePreFetchedCredentials(
 			return nil, nil, nil, err
 		}
 		for k, v := range fetched {
-			if excludedSecrets[k] || excludedSSHKeys[k] {
-				continue
-			}
-			if req.FetchSecrets == nil && !allowed[k] {
+			if !credentialValueAllowed(k, allowed, excludedSecrets, excludedSSHKeys, allowUnlisted) {
 				continue
 			}
 			values[k] = v
@@ -287,9 +276,10 @@ func (e *Engine) fetchCredentialValues(
 		if len(excludedSecrets) == 0 && len(excludedSSHKeys) == 0 {
 			return raw, nil
 		}
+		allowed := allowedCredentialSet(secretNames, sshKeyNames)
 		filtered := make(map[string]api.Secret, len(raw))
 		for k, v := range raw {
-			if !excludedSecrets[k] && !excludedSSHKeys[k] {
+			if credentialValueAllowed(k, allowed, excludedSecrets, excludedSSHKeys, true) {
 				filtered[k] = v
 			}
 		}
@@ -306,6 +296,31 @@ func (e *Engine) fetchCredentialValues(
 		}
 	}
 	return values, nil
+}
+
+func allowedCredentialSet(secretNames, sshKeyNames []string) map[string]bool {
+	allowed := make(map[string]bool, len(secretNames)+len(sshKeyNames))
+	for _, n := range secretNames {
+		allowed[n] = true
+	}
+	for _, n := range sshKeyNames {
+		allowed[n] = true
+	}
+	return allowed
+}
+
+func credentialValueAllowed(
+	name string,
+	allowed, excludedSecrets, excludedSSHKeys map[string]bool,
+	allowUnlisted bool,
+) bool {
+	if allowed[name] {
+		return true
+	}
+	if !allowUnlisted {
+		return false
+	}
+	return !excludedSecrets[name] && !excludedSSHKeys[name]
 }
 
 func excludedPolicyListItems(layers []api.Layer, pick func(*api.LayerSandbox) []string) map[string]bool {
