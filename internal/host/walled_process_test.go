@@ -420,6 +420,28 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 		t.Fatalf("existing session overwritten: %+v, err=%v", still, err)
 	}
 
+	// newPlainWalled must also draw through unusedID() so it avoids takenID.
+	draws = 0
+	drawID = func() string {
+		draws++
+		if draws == 1 {
+			return takenID
+		}
+		return "plain234"
+	}
+	plainInfo, err := New(NewArgs{
+		Agent:      "shell",
+		Wall:       "plain",
+		Cwd:        t.TempDir(),
+		DeferStart: true,
+	})
+	if err != nil {
+		t.Fatalf("New(plain): %v", err)
+	}
+	if plainInfo.ID != "plain234" {
+		t.Fatalf("plainInfo.ID = %q, want plain234 (avoid colliding with %s)", plainInfo.ID, takenID)
+	}
+
 	// cleanupUnadmittedSession returns false once admitted (preserving created
 	// workspace folders) and true when unadmitted.
 	if cleaned, _ := cleanupUnadmittedSession(nil, info.ID, nil); cleaned {

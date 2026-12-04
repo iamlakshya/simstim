@@ -291,7 +291,7 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	id := NewID()
+	id := unusedID()
 	cwd, missing, err := resolveNewCwd(id, a)
 	if err != nil {
 		return nil, err
