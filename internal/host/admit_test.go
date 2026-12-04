@@ -283,3 +283,129 @@ func TestAdmitCountsUnresponsiveUnitAndExcludesOldBootEndedAndChild(t *testing.T
 		t.Fatalf("admit 512MiB = %v, want nil", err)
 	}
 }
+
+func TestAdmitSandboxNoRoomAndDraining(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
+
+	origLimit := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return 3 << 30 } // 3 GiB room
+	defer func() { admitMemoryLimit = origLimit }()
+
+	now := time.Now().UTC()
+	boot := BootID()
+
+	// Helper to write a manifest directly.
+	saveM := func(m *Manifest) {
+		t.Helper()
+		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Active starting walled session (1 GiB): counts.
+	saveM(&Manifest{
+		Schema: 1, ID: "live2345", Name: "live", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30, Declared: 1 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateStarting, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+	// Child session sharing sandbox (SandboxOf): must NOT count.
+	saveM(&Manifest{
+		Schema: 1, ID: "chld2345", Name: "live-sh", SandboxOf: "live2345", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateStarting, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+	// Old boot session: must NOT count.
+	if boot != "" {
+		saveM(&Manifest{
+			Schema: 1, ID: "oldb2345", Name: "old", CreatedAt: now, UpdatedAt: now,
+			Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
+			Run:    Runtime{BootID: "different-boot-id"},
+			Status: Status{State: StateStarting, Since: now},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		})
+	}
+	// Stopped session: must NOT count.
+	saveM(&Manifest{
+		Schema: 1, ID: "stop2345", Name: "stopped", CreatedAt: now, UpdatedAt: now,
+		Limits: Limits{MemoryMax: 2 << 30, Declared: 2 << 30},
+		Run:    Runtime{BootID: boot},
+		Status: Status{State: StateStopped, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	})
+
+	// Child 1 (1 GiB) fits (1 + 1 = 2 <= 3 GiB).
+	c1 := &Manifest{
+		Schema: 1, ID: "forka345", Name: "f-1", CreatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := admitSandbox(c1); err != nil {
+		t.Fatalf("admit c1: %v", err)
+	}
+	if c1.Limits.Declared != 1<<30 {
+		t.Fatalf("c1.Limits.Declared = %d, want %d", c1.Limits.Declared, 1<<30)
+	}
+
+	// Child 2 (microvm 1 GiB) needs 1 GiB + VMM reserve (> 1 GiB), so 2 + 1.13 > 3 -> no_room!
+	c2 := &Manifest{
+		Schema: 1, ID: "forkb345", Name: "f-2", CreatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
+	}
+	err := admitSandbox(c2)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "no_room" {
+		t.Fatalf("admit microvm c2 err = %v, want no_room", err)
+	}
+
+	// Process child 2 (1 GiB) fits exactly (2 + 1 = 3 <= 3 GiB).
+	c2p := &Manifest{
+		Schema: 1, ID: "forkc345", Name: "f-2p", CreatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := admitSandbox(c2p); err != nil {
+		t.Fatalf("admit c2p: %v", err)
+	}
+
+	// Child 3 (1 GiB) exceeds 3 GiB -> no_room.
+	c3 := &Manifest{
+		Schema: 1, ID: "forkd345", Name: "f-3", CreatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	err = admitSandbox(c3)
+	if !errors.As(err, &pe) || pe.Code != "no_room" {
+		t.Fatalf("admit c3 err = %v, want no_room", err)
+	}
+
+	// Drain mark refuses admission with draining.
+	admitMemoryLimit = func() int64 { return 64 << 30 }
+	unlock, lerr := lockPlace()
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if werr := writeDrainMark("maintenance"); werr != nil {
+		unlock()
+		t.Fatal(werr)
+	}
+	unlock()
+	c4 := &Manifest{
+		Schema: 1, ID: "forke345", Name: "f-4", CreatedAt: now,
+		Limits: Limits{MemoryMax: 1 << 30},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	err = admitSandbox(c4)
+	if !errors.As(err, &pe) || pe.Code != "draining" {
+		t.Fatalf("admit while draining err = %v, want draining", err)
+	}
+}

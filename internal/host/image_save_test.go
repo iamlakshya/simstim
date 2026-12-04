@@ -2,8 +2,10 @@ package host
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -311,16 +314,16 @@ func TestDefaultSaveRoomSnapshotSurfacesScanErrorAndFailsClosed(t *testing.T) {
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
 	origLimit := admitMemoryLimit
 	admitMemoryLimit = func() int64 { return 16 << 30 }
 	t.Cleanup(func() { admitMemoryLimit = origLimit })
 
-	if err := paths.EnsurePrivateDir(paths.SessionDir("badsave1")); err != nil {
+	if err := paths.EnsurePrivateDir(paths.SessionDir("badsave2")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(paths.Manifest("badsave1"), []byte("{corrupt"), 0o600); err != nil {
+	if err := os.WriteFile(paths.Manifest("badsave2"), []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -331,5 +334,83 @@ func TestDefaultSaveRoomSnapshotSurfacesScanErrorAndFailsClosed(t *testing.T) {
 	var pe *proto.Error
 	if err := CheckImageSaveRoomSnapshot(snap, SaveConverterMemoryMax, 0, "box"); !errors.As(err, &pe) || pe.Code != image.CodeNoRoom {
 		t.Fatalf("CheckImageSaveRoomSnapshot(ScanErr) = %v, want image_no_room", err)
+	}
+}
+
+func TestImageSaveHintsUseBrandPruneAndQuotedStableID(t *testing.T) {
+	// 1. Disk shortfall hint uses `<brand> prune`, never `<brand>-host prune`.
+	err := CheckImageSaveRoomSnapshot(SaveRoomSnapshot{
+		SliceLimit:   4 << 30,
+		Reserved:     642 << 20,
+		MemAvailable: 3 << 30,
+		DiskFree:     700 << 20,
+	}, SaveConverterMemoryMax, 385<<20, "my-vps")
+	var pe *proto.Error
+	if !errors.As(err, &pe) {
+		t.Fatalf("expected proto.Error, got %v", err)
+	}
+	if strings.Contains(pe.Hint, brand.Name+"-host") {
+		t.Fatalf("hint leaked internal host binary name: %q", pe.Hint)
+	}
+	if !strings.Contains(pe.Hint, "`"+brand.Name+" prune`") {
+		t.Fatalf("hint missing `%s prune`: %q", brand.Name, pe.Hint)
+	}
+
+	// 2. Stopped session and lost-link hints use stable session ID and quote unsafe hosts.
+	home := testhome.TempDir(t, "imsvh-")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	const id = "imsv2345"
+	m := &Manifest{
+		Schema:   1,
+		ID:       id,
+		Name:     "work; id",
+		HostName: "my host; id",
+		Wall:     &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
+	}
+	if err := os.MkdirAll(paths.SessionDir(id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = checkImageSaveSession(id)
+	if !errors.As(err, &pe) || pe.Code != "sandbox_stopped" {
+		t.Fatalf("checkImageSaveSession = %v, want sandbox_stopped", err)
+	}
+	if strings.Contains(pe.Hint, "work; id") {
+		t.Fatalf("stopped hint interpolated unsafe session name: %q", pe.Hint)
+	}
+	wantTarget := "'my host; id/" + id + "'"
+	if !strings.Contains(pe.Hint, wantTarget) {
+		t.Fatalf("stopped hint = %q, want quoted stable target %q", pe.Hint, wantTarget)
+	}
+
+	lostErr := imageSaveHolderError(m, io.EOF)
+	if !errors.As(lostErr, &pe) {
+		t.Fatalf("imageSaveHolderError(EOF) = %v, want proto.Error", lostErr)
+	}
+	if strings.Contains(pe.Hint, "work; id") || !strings.Contains(pe.Hint, wantTarget) {
+		t.Fatalf("lost-link hint = %q, want quoted stable target %q without session name", pe.Hint, wantTarget)
+	}
+
+	// 3. handleImageSave/Keep/Drop reject malformed JSON via b.decodeArgs.
+	for _, op := range []string{api.OpImageSave, api.OpImageKeep, api.OpImageDrop} {
+		var buf bytes.Buffer
+		b := &bridge{w: proto.NewWriter(&buf)}
+		req := proto.Request{ID: 7, Op: op, Args: json.RawMessage(`{bad`)}
+		switch op {
+		case api.OpImageSave:
+			b.handleImageSave(req)
+		case api.OpImageKeep:
+			b.handleImageKeep(req)
+		case api.OpImageDrop:
+			b.handleImageDrop(req)
+		}
+		if !strings.Contains(buf.String(), `"bad_request"`) {
+			t.Fatalf("%s did not return bad_request on invalid JSON: %s", op, buf.String())
+		}
 	}
 }

@@ -132,7 +132,7 @@ func TestIdleCheckRefusesPoweroffWhenProcOrManifestUnreadable(t *testing.T) {
 		t.Setenv("HOME", root)
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 		t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 		if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
 			t.Fatal(err)
 		}
@@ -170,7 +170,7 @@ func TestIdleCheckRefusesPoweroffWhenProcOrManifestUnreadable(t *testing.T) {
 		procRoot = fakeProc
 		t.Cleanup(func() { procRoot = oldProc })
 
-		const id = "crpt9999"
+		const id = "crpt2345"
 		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +252,7 @@ func TestRunIdleCheckValidatesFlagsAndRejectsStrayArgs(t *testing.T) {
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
 	for _, args := range [][]string{
 		{"check", "--bogus"},
@@ -267,5 +267,73 @@ func TestRunIdleCheckValidatesFlagsAndRejectsStrayArgs(t *testing.T) {
 	}
 	if d, err := parseIdleCheckArgs([]string{"--after=30m"}); err != nil || d != 30*time.Minute {
 		t.Fatalf("parseIdleCheckArgs(--after=30m) = (%v, %v), want (30m, nil)", d, err)
+	}
+}
+
+func TestHost2IdleQuotingDisableErrorsFootprintAndCorruptState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	rtDir := filepath.Join(home, "run")
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+
+	// 1. IdleUnits quotes paths with spaces/quotes/% while keeping clean paths unquoted.
+	svcClean, _ := IdleUnits("/usr/local/bin/helper", 30*time.Minute)
+	if !strings.Contains(svcClean, "ExecStart=/usr/local/bin/helper idle check --after 30m0s") {
+		t.Fatalf("clean path ExecStart:\n%s", svcClean)
+	}
+	svcSpaced, _ := IdleUnits(`/opt/my "dir"/100%/helper`, 30*time.Minute)
+	if !strings.Contains(svcSpaced, `ExecStart="/opt/my \"dir\"/100%%/helper" idle check --after 30m0s`) {
+		t.Fatalf("spaced path ExecStart:\n%s", svcSpaced)
+	}
+
+	// Set up fake systemd user socket + fake systemctl in PATH.
+	if err := os.MkdirAll(filepath.Join(rtDir, "systemd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rtDir, "systemd", "private"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	sc := filepath.Join(binDir, "systemctl")
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// 2. IdleSetup("never") returns an error when disable fails on an installed timer.
+	if err := os.MkdirAll(userUnitDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	timerPath := filepath.Join(userUnitDir(), idleUnit("timer"))
+	if err := os.WriteFile(timerPath, []byte("[Timer]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncase \"$*\" in\n*is-system-running*) echo running; exit 0;;\n*disable*) echo 'disable failed' >&2; exit 1;;\n*) exit 0;;\nesac\n"
+	if err := os.WriteFile(sc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IdleSetup("never"); err == nil || !strings.Contains(err.Error(), "disable") {
+		t.Fatalf("IdleSetup(never) with failing disable = %v, want disable error", err)
+	}
+	_ = os.Remove(timerPath)
+
+	// 3. IdleSetup(30m) propagates RecordFootprint failure BEFORE writing unit files.
+	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.FootprintFile(), []byte("{corrupt-footprint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IdleSetup("30m"); err == nil || !strings.Contains(err.Error(), "footprint") {
+		t.Fatalf("IdleSetup(30m) with corrupt footprint = %v, want footprint error", err)
+	}
+	if exists(filepath.Join(userUnitDir(), idleUnit("service"))) || exists(timerPath) {
+		t.Fatal("IdleSetup wrote idle units even though RecordFootprint failed")
+	}
+
+	// 4. IdleCheck returns an error on corrupt idle.json instead of silently overwriting it.
+	if err := os.WriteFile(idleStatePath(), []byte("{corrupt-idle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IdleCheck(30*time.Minute, time.Now()); err == nil || !strings.Contains(err.Error(), "parse idle state") {
+		t.Fatalf("IdleCheck(corrupt idle.json) = %v, want parse error", err)
 	}
 }

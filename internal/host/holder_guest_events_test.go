@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -88,5 +89,42 @@ func TestGuestEventsPreserveCriticalLifecycleAndMarkBroken(t *testing.T) {
 	g2.evMu.Unlock()
 	if !closed {
 		t.Fatal("guest event writer exited on write error without setting evClosed=true")
+	}
+}
+
+func TestHost2HolderGuestEventsBackpressureAndClose(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+
+	// Fill the pipe buffer completely using a short write deadline so pw stays
+	// registered with Go's netpoller (without calling pw.Fd()).
+	chunk := bytes.Repeat([]byte("A"), 4096)
+	for {
+		_ = pw.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+		if _, err := pw.Write(chunk); err != nil {
+			break
+		}
+	}
+	_ = pw.SetWriteDeadline(time.Time{})
+
+	g := &guestConfig{events: pw}
+	h := newTestHolder(t, "gevt2345")
+	h.guest = g
+
+	start := time.Now()
+	for range guestEventQueue + 50 {
+		h.emitGuest(GuestEvent{Type: "status", State: StateWorking})
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("emitGuest blocked for %v on stalled pipe", elapsed)
+	}
+
+	closeStart := time.Now()
+	h.closeGuestEvents()
+	if elapsed := time.Since(closeStart); elapsed > 2*time.Second {
+		t.Fatalf("closeGuestEvents took %v on stalled pipe, want bounded shutdown", elapsed)
 	}
 }

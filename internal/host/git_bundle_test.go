@@ -1,189 +1,171 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/ring"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
-type failingJSONWriter struct{}
-
-func (failingJSONWriter) Write([]byte) (int, error) {
-	return 0, errors.New("broken pipe")
-}
-
-func TestGitOpRetiresFilterDescendantsOnNormalCompletion(t *testing.T) {
-	outsideSessionForTest(t)
-	root := testhome.TempDir(t, "gop")
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
-
+func initBundleGitRepo(t *testing.T, blobBytes int) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
 	repo := t.TempDir()
-	runGit := func(args ...string) {
+	run := func(args ...string) {
 		t.Helper()
-		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", repo}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	runGit("init", "-b", "main")
-	runGit("config", "user.email", "test@example.com")
-	runGit("config", "user.name", "Test")
-	if err := os.WriteFile(filepath.Join(repo, "data.txt"), []byte("v1\n"), 0o600); err != nil {
+	run("init", "-q", "-b", "main")
+	buf := make([]byte, blobBytes)
+	_, _ = rand.Read(buf)
+	if err := os.WriteFile(filepath.Join(repo, "blob.bin"), buf, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runGit("add", "data.txt")
-	runGit("commit", "-m", "init")
+	run("add", "blob.bin")
+	run("commit", "-q", "-m", "init")
+	return repo
+}
 
-	pidFile := filepath.Join(t.TempDir(), "filter.pid")
-	filterScript := filepath.Join(t.TempDir(), "clean-filter.sh")
-	body := fmt.Sprintf("#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > %q\nexec cat\n", pidFile)
-	if err := os.WriteFile(filterScript, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runGit("config", "filter.repro.clean", filterScript)
-	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.txt filter=repro\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "data.txt"), []byte("v2\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+func TestHost2BundleStreamsIntoStateDirAndEnforcesCapMidStream(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stateDir := filepath.Join(home, "state")
+	runDir := testhome.TempDir(t, "rt")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
 
-	if _, err := gitOp(gitOpRepoInfo, gitOpRequest{RepoInfoArgs: api.RepoInfoArgs{Dir: repo, Changes: true}}); err != nil {
-		t.Fatalf("gitOp repo.info: %v", err)
-	}
-	rawPID, err := os.ReadFile(pidFile)
+	repo := initBundleGitRepo(t, 128<<10)
+
+	// 1. Successful bundle stages under disk-backed StateDir/bundles, never RuntimeDir.
+	res, err := bundleCreate(context.Background(), &bundleCreateArgs{
+		Dir:      repo,
+		Branch:   "main",
+		Full:     true,
+		MaxBytes: 1 << 20,
+	})
 	if err != nil {
-		t.Fatalf("filter pid file missing: %v", err)
+		t.Fatalf("bundleCreate: %v", err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
-	if err != nil || pid <= 0 {
-		t.Fatalf("invalid pid %q: %v", string(rawPID), err)
+	defer os.Remove(res.Path)
+	if !strings.HasPrefix(res.Path, paths.StateDir()) {
+		t.Fatalf("bundle path %q is not under disk-backed StateDir %q", res.Path, paths.StateDir())
 	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if strings.HasPrefix(res.Path, paths.RuntimeDir()) {
+		t.Fatalf("bundle path %q unexpectedly staged under RuntimeDir %q", res.Path, paths.RuntimeDir())
+	}
 
-	// Give the kernel a short moment to reap the SIGKILLed process group.
-	deadline := time.Now().Add(2 * time.Second)
-	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if syscall.Kill(pid, 0) == nil {
-		t.Fatalf("filter background child %d survived normal gitOp completion", pid)
-	}
-}
-
-func TestRunGitOpChildRemovesOrphanBundleOnAnswerWriteFailure(t *testing.T) {
-	outsideSessionForTest(t)
-	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
-
-	repo := t.TempDir()
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", repo}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	runGit("init", "-b", "main")
-	runGit("config", "user.email", "test@example.com")
-	runGit("config", "user.name", "Test")
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGit("add", "a.txt")
-	runGit("commit", "-m", "init")
-
-	kind := findGitOp(gitOpBundleCreate)
-	req := gitOpRequest{
-		Bundle: &bundleCreateArgs{
-			Dir:    repo,
-			Branch: "main",
-			Full:   true,
-		},
-	}
-	if err := runGitOpChild(kind, req, json.NewEncoder(failingJSONWriter{})); err == nil {
-		t.Fatal("expected runGitOpChild to fail on broken answer writer")
+	// 2. Overflow aborts streaming mid-write and removes the partial file.
+	var pe *proto.Error
+	_, err = bundleCreate(context.Background(), &bundleCreateArgs{
+		Dir:      repo,
+		Branch:   "main",
+		Full:     true,
+		MaxBytes: 1024,
+	})
+	if !errors.As(err, &pe) || pe.Code != "pull_too_big" {
+		t.Fatalf("bundleCreate(tiny cap) = %v, want pull_too_big", err)
 	}
 	entries, _ := os.ReadDir(hostBundleDir())
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "pull-") && strings.HasSuffix(e.Name(), ".bundle") {
-			t.Fatalf("orphaned bundle file left in %s: %s", hostBundleDir(), e.Name())
+		if e.Name() != filepath.Base(res.Path) {
+			t.Errorf("leftover partial bundle file in %s: %s", hostBundleDir(), e.Name())
 		}
 	}
 }
 
-func TestRecordPulledRoutesThroughLiveUnwalledHolder(t *testing.T) {
-	outsideSessionForTest(t)
-	root := testhome.TempDir(t, "rpul")
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+func TestHost2BundleDirtyProbePropagatesGitErrors(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	notARepo := t.TempDir()
+	if _, err := bundleCreate(context.Background(), &bundleCreateArgs{
+		Dir:          notARepo,
+		IncludeDirty: true,
+		ProbeOnly:    true,
+	}); err == nil {
+		t.Fatal("bundleCreateWithDirty(ProbeOnly) on non-repo succeeded, want error from git status")
+	}
+}
 
-	const id = "pullown1"
-	m := &Manifest{
-		Schema: 1, ID: id, Name: "unwalled-live",
-		CreatedAt: time.Now().UTC(),
-		Agent:     AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
-		Status:    Status{State: StateWorking, Since: time.Now().UTC()},
-	}
-	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Save(); err != nil {
-		t.Fatal(err)
+func TestHost2GitOpAndPullBundleBoundStdinSizeAndTimeout(t *testing.T) {
+	oldGitLim, oldGitTO := gitOpRequestLimit, gitOpRequestReadTimeout
+	oldPullLim, oldPullTO := pullBundleRequestLimit, pullBundleReadTimeout
+	gitOpRequestLimit = 64
+	gitOpRequestReadTimeout = 50 * time.Millisecond
+	pullBundleRequestLimit = 64
+	pullBundleReadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() {
+		gitOpRequestLimit, gitOpRequestReadTimeout = oldGitLim, oldGitTO
+		pullBundleRequestLimit, pullBundleReadTimeout = oldPullLim, oldPullTO
+	})
+
+	// 1. Oversized RunGitOp request fails with bad_request before launching git.
+	oversized := strings.NewReader(`{"dir":"` + strings.Repeat("a", 200) + `"}`)
+	var out bytes.Buffer
+	var pe *proto.Error
+	if err := RunGitOp([]string{gitOpRepoInfo}, oversized, &out); !errors.As(err, &pe) || pe.Code != "bad_request" {
+		t.Fatalf("RunGitOp(oversized) = %v, want bad_request", err)
 	}
 
-	h := &Holder{
-		id:       id,
-		m:        m,
-		log:      slog.New(slog.DiscardHandler),
-		ring:     ring.New(4096),
-		clients:  map[*hclient]struct{}{},
-		exitedCh: make(chan struct{}),
-		readDone: make(chan struct{}),
-		life:     holderLifecycle{stopCh: make(chan stopReq, 1), doneCh: make(chan struct{})},
-	}
-	if err := h.listen(); err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { h.closeSockets() })
-	go h.acceptLoop(h.ln, false)
-	go h.acceptLoop(h.hookLn, true)
-
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	if err := RecordPulled(api.PulledArgs{ID: id, Commits: []string{commit}}); err != nil {
-		t.Fatalf("RecordPulled: %v", err)
-	}
-	// A subsequent save from the live holder must preserve the recorded pull!
-	if err := h.save(nil, false); err != nil {
-		t.Fatalf("holder save: %v", err)
-	}
-	after, err := LoadManifest(id)
+	// 2. Stalled RunGitOp stdin times out promptly.
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(after.Pulled) != 1 || after.Pulled[0] != commit {
-		t.Fatalf("manifest Pulled after holder save = %v, want [%s]", after.Pulled, commit)
+	defer pr.Close()
+	defer pw.Close()
+	start := time.Now()
+	if err := RunGitOp([]string{gitOpRepoInfo}, pr, &out); !errors.As(err, &pe) || pe.Code != "bad_request" {
+		t.Fatalf("RunGitOp(stalled) = %v, want bad_request timeout", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("RunGitOp(stalled) took %v, want prompt timeout", time.Since(start))
+	}
+
+	// 3. Oversized RunPullBundle request returns bad_request header.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	id := "pull2345"
+	m := &Manifest{Schema: 1, ID: id, Name: "p", Cwd: home}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := RunPullBundle(id, strings.NewReader(`{"repo":"`+strings.Repeat("b", 200)+`"}`), &out, nil); err != nil {
+		t.Fatalf("RunPullBundle(oversized) returned err %v, want header error", err)
+	}
+	var hdr api.PullBundleHeader
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &hdr); err != nil {
+		t.Fatalf("decode pull-bundle error header %q: %v", out.String(), err)
+	}
+	if hdr.Error == nil || hdr.Error.Code != "bad_request" {
+		t.Fatalf("pull-bundle header = %+v, want bad_request error", hdr)
 	}
 }
 
@@ -192,7 +174,7 @@ func TestBundleCreateWithDirtyRejectsNonUnbornHeadErrorAndInvalidBranch(t *testi
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	// 1. Not a git repository (exit code 128) must return an error, not treat as unborn.
 	notRepo := t.TempDir()

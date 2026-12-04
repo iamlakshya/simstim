@@ -24,7 +24,7 @@ func TestHolderStopInterruptsBlockedPTYWrite(t *testing.T) {
 	root := testhome.TempDir(t, "hpty")
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	ptmx, tty, err := pty.Open()
 	if err != nil {
@@ -98,7 +98,7 @@ func TestHolderStopJoinsWaitLoopBeforeClosingGuestEvents(t *testing.T) {
 	root := testhome.TempDir(t, "hwait")
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	evR, evW, err := os.Pipe()
 	if err != nil {

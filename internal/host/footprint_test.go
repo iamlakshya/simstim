@@ -6,11 +6,15 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestFootprintRecordDeduplicatesAndPreservesInitialBefore(t *testing.T) {
@@ -178,5 +182,86 @@ func TestUndoFootprintNewestFirstAndSafeTerminfoRemoval(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user.control")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("empty user.control folder was not removed: %v", err)
+	}
+}
+
+func TestHost2UnreadableDrainMarkFailsClosedAndFootprintLockBounded(t *testing.T) {
+	outsideSessionForTest(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	if err := paths.EnsurePrivateDir(paths.StateDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Corrupt JSON and empty-reason drain.json must fail closed everywhere.
+	for name, body := range map[string]string{
+		"corrupt":      `{not-json`,
+		"empty_reason": `{"reason":"   ","since":"2026-12-01T00:00:00Z"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(paths.DrainFile(), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := readDrainMark(); err == nil || ok {
+				t.Fatalf("readDrainMark(%s) = (ok=%v, err=%v), want error", name, ok, err)
+			}
+			var pe *proto.Error
+			if err := checkDrain(false); !errors.As(err, &pe) || pe.Code != api.CodeDraining {
+				t.Fatalf("checkDrain(false, %s) = %v, want draining", name, err)
+			}
+			if err := admitSandbox(&Manifest{ID: "drn23456", Name: "d", Limits: Limits{MemoryMax: 1 << 20}, Wall: &WallRecord{Level: api.LevelProcess, Driver: "process"}}); !errors.As(err, &pe) || pe.Code != api.CodeDraining {
+				t.Fatalf("admitSandbox(%s) = %v, want draining", name, err)
+			}
+			if _, err := SetDrain(true, "reboot"); !errors.As(err, &pe) || pe.Code != api.CodeDraining {
+				t.Fatalf("SetDrain(%s) = %v, want draining error", name, err)
+			}
+			if cur := CurrentDrain(); cur == nil || !cur.Draining {
+				t.Fatalf("CurrentDrain(%s) = %+v, want Draining=true", name, cur)
+			}
+		})
+	}
+	_ = os.Remove(paths.DrainFile())
+
+	// 2. checkDrain waits for place.lock even when drain.json does not yet exist.
+	oldWait := placeLockWait
+	placeLockWait = 80 * time.Millisecond
+	t.Cleanup(func() { placeLockWait = oldWait })
+
+	unlock, err := lockPlace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pe *proto.Error
+	if err := checkDrain(false); !errors.As(err, &pe) || pe.Code != "busy" {
+		unlock()
+		t.Fatalf("checkDrain while place.lock held (no drain.json) = %v, want busy", err)
+	}
+	unlock()
+
+	// 3. RecordFootprint respects footprintLockWait when footprint.json.lock is held.
+	oldFPWait := footprintLockWait
+	footprintLockWait = 80 * time.Millisecond
+	t.Cleanup(func() { footprintLockWait = oldFPWait })
+
+	lockPath := paths.FootprintFile() + ".lock"
+	lf, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	if err := unix.Flock(int(lf.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatalf("flock footprint lock: %v", err)
+	}
+	defer func() { _ = unix.Flock(int(lf.Fd()), unix.LOCK_UN) }()
+
+	start := time.Now()
+	if err := RecordFootprint(FootprintEntry{Kind: FootprintLinger, Target: "dev", Before: "off"}); !errors.As(err, &pe) || pe.Code != "busy" {
+		t.Fatalf("RecordFootprint while locked = %v, want busy", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("RecordFootprint blocked for %v past footprintLockWait", time.Since(start))
 	}
 }

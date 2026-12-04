@@ -243,7 +243,7 @@ func TestHolderStopCancelsInFlightCPUProfile(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
 	const id = "profcan1"
 	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {

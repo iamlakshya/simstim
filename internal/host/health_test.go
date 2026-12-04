@@ -8,8 +8,12 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/testhome"
+	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 func TestEvaluateHealthFixtures(t *testing.T) {
@@ -261,5 +265,65 @@ func TestDiskLowHealthHintsFollowErrorStyle(t *testing.T) {
 		if h.Try == "" || h.Try[0] < 'A' || h.Try[0] > 'Z' || !strings.HasSuffix(h.Try, ".") {
 			t.Errorf("disk-low Try = %q, want capitalised sentence ending with '.'", h.Try)
 		}
+	}
+}
+
+func TestHost2FactsIncludesLingerAndHealthHintsPunctuated(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	if err := wall.WriteCache(paths.WallProbes(), BootID(), version.Version, []wall.Probe{
+		{Driver: "process", Level: wall.Process, OK: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	oldProbe := factsSystemdProbe
+	factsSystemdProbe = func() (bool, bool) { return true, false }
+	t.Cleanup(func() { factsSystemdProbe = oldProbe })
+
+	f := Facts()
+	foundLinger := false
+	for _, it := range f.Health {
+		if it.ID == "linger" && it.Severity == api.HealthWarn {
+			foundLinger = true
+		}
+	}
+	if !foundLinger {
+		t.Fatalf("Facts().Health missing linger warning when systemdUser=true linger=false: %+v", f.Health)
+	}
+
+	// Check sentence punctuation on health.go prose Try hints.
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	items := EvaluateHealth(HealthInput{
+		Now:            now,
+		RebootRequired: true,
+		MemPSI:         15.0,
+		RuntimePins: []supply.RuntimePinAge{{
+			Kind: supply.KindVMM, Name: "cloud-hypervisor", Version: "49.0",
+			Released: "2025-01-01", EOL: "2026-01-01",
+		}},
+	})
+	for _, it := range items {
+		switch it.ID {
+		case "reboot", "memory-pressure", "runtime-eol":
+			if it.Try == "" || it.Try[0] < 'A' || it.Try[0] > 'Z' || !strings.HasSuffix(it.Try, ".") {
+				t.Errorf("health %s Try = %q, want capitalised sentence ending with full stop", it.ID, it.Try)
+			}
+			if it.ID == "runtime-eol" && !strings.Contains(it.Try, brand.Name) {
+				t.Errorf("runtime-eol Try = %q, want brand name", it.Try)
+			}
+		}
+	}
+
+	// Verify procDirOwnedByUID returns true for our temp dir and false for a different UID.
+	d := t.TempDir()
+	if !procDirOwnedByUID(d, os.Getuid()) {
+		t.Fatal("procDirOwnedByUID returned false for own UID")
+	}
+	if procDirOwnedByUID(d, os.Getuid()+1) {
+		t.Fatal("procDirOwnedByUID returned true for mismatched UID")
 	}
 }

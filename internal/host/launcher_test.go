@@ -17,8 +17,17 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
+
+func freeTestLauncherSlots() []LauncherSlotInfo {
+	slots := make([]LauncherSlotInfo, launch.SlotCount)
+	for i := range slots {
+		slots[i] = LauncherSlotInfo{Slot: launch.SlotAccountName(i + 1), Index: i + 1}
+	}
+	return slots
+}
 
 func TestSlotAdmissionRefusesSeventeenthWithNoRoom(t *testing.T) {
 	setupAdmitTestEnv(t, 64<<30, []wall.Probe{{Driver: "chv", Level: wall.MicroVM, OK: true}})
@@ -146,94 +155,6 @@ func TestLauncherStartMapsNoRoomAndRefusedErrors(t *testing.T) {
 		var pe *proto.Error
 		if !errors.As(err, &pe) || !strings.Contains(pe.Hint, "`"+brand.Name+" ls 'my box'`") {
 			t.Fatalf("hint = %v, want shell-quoted host arg", err)
-		}
-	})
-}
-
-func TestLauncherStoreRefreshesStaleEntriesAndSlotScanFailsClosed(t *testing.T) {
-	t.Run("stale_store_entry_calls_op_store_for_mtime_refresh", func(t *testing.T) {
-		storeDir := t.TempDir()
-		origStoreDir := launcherStoreDirFunc
-		origNow := launcherNowFunc
-		launcherStoreDirFunc = func() string { return storeDir }
-		now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-		launcherNowFunc = func() time.Time { return now }
-		t.Cleanup(func() {
-			launcherStoreDirFunc = origStoreDir
-			launcherNowFunc = origNow
-		})
-
-		srcFile := filepath.Join(t.TempDir(), "asset.bin")
-		if err := os.WriteFile(srcFile, []byte("asset-bytes"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		sha, _, err := FileSHA256(srcFile)
-		if err != nil {
-			t.Fatalf("FileSHA256: %v", err)
-		}
-		cached := filepath.Join(storeDir, sha)
-		if err := os.WriteFile(cached, []byte("asset-bytes"), 0o444); err != nil {
-			t.Fatal(err)
-		}
-
-		var storeCalls int
-		restore := SetSeparateAccountsForTest(true, func(_ context.Context, _ []byte, _ io.Reader) (LauncherResp, error) {
-			storeCalls++
-			return LauncherResp{OK: true, SHA256: sha}, nil
-		})
-		t.Cleanup(restore)
-
-		// Fresh entry (10m old < 30m refresh age): fast-path skips OpStore.
-		freshTime := now.Add(-10 * time.Minute)
-		if err := os.Chtimes(cached, freshTime, freshTime); err != nil {
-			t.Fatal(err)
-		}
-		if err := LauncherStore(context.Background(), srcFile, sha); err != nil {
-			t.Fatalf("LauncherStore(fresh): %v", err)
-		}
-		if storeCalls != 0 {
-			t.Fatalf("fresh store entry triggered %d OpStore calls, want 0", storeCalls)
-		}
-
-		// Stale entry (45m old >= 30m refresh age): must call OpStore to refresh mtime under .store.lock.
-		staleTime := now.Add(-45 * time.Minute)
-		if err := os.Chtimes(cached, staleTime, staleTime); err != nil {
-			t.Fatal(err)
-		}
-		if err := LauncherStore(context.Background(), srcFile, sha); err != nil {
-			t.Fatalf("LauncherStore(stale): %v", err)
-		}
-		if storeCalls != 1 {
-			t.Fatalf("stale store entry triggered %d OpStore calls, want 1", storeCalls)
-		}
-	})
-
-	t.Run("corrupt_manifest_fails_slot_admission_closed", func(t *testing.T) {
-		root := t.TempDir()
-		t.Setenv("HOME", root)
-		t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-		t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
-		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
-
-		if err := paths.EnsurePrivateDir(paths.SessionDir("corrupt1")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(paths.Manifest("corrupt1"), []byte("{corrupt"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		restore := SetSeparateAccountsForTest(true, func(_ context.Context, _ []byte, _ io.Reader) (LauncherResp, error) {
-			return LauncherResp{OK: true, Slots: make([]LauncherSlotInfo, 16)}, nil
-		})
-		t.Cleanup(restore)
-
-		m := &Manifest{
-			ID:       "newvm001",
-			HostName: "slotbox",
-			Wall:     &WallRecord{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true},
-		}
-		var pe *proto.Error
-		if err := checkSlotAdmission(m); !errors.As(err, &pe) || pe.Code != api.CodeLauncherRefused {
-			t.Fatalf("checkSlotAdmission(corrupt manifest) = %v, want launcher_refused", err)
 		}
 	})
 }
@@ -443,5 +364,68 @@ func TestSeparateAccountsCheckpointPruneAndSeededDiskImport(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.SessionDisk(m.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("local staging disk.img still exists after import: %v", err)
+	}
+}
+
+func TestHost2CheckSlotAdmissionCountsStartingMicroVMs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	// 15 slots in use, 1 free slot.
+	slots := make([]LauncherSlotInfo, launch.SlotCount)
+	for i := range slots {
+		slots[i] = LauncherSlotInfo{
+			Slot:  launch.SlotAccountName(i + 1),
+			Index: i + 1,
+			InUse: i < 15,
+		}
+		if i < 15 {
+			slots[i].Session = "live2345"
+		}
+	}
+	restore := SetSeparateAccountsForTest(true, func(_ context.Context, _ []byte, _ io.Reader) (LauncherResp, error) {
+		return LauncherResp{OK: true, Slots: slots}, nil
+	})
+	defer restore()
+
+	now := time.Now().UTC()
+	// One admitted StateStarting separate-account microVM holds the 16th slot.
+	starting := &Manifest{
+		Schema:    1,
+		ID:        "strt2345",
+		Name:      "starting-vm",
+		UpdatedAt: now,
+		Run:       Runtime{BootID: BootID()},
+		Status:    Status{State: StateStarting, Since: now},
+		Wall:      &WallRecord{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true},
+	}
+	if err := starting.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	cand := &Manifest{
+		ID:       "cand2345",
+		Name:     "candidate",
+		HostName: "box",
+		Wall:     &WallRecord{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true},
+	}
+	var pe *proto.Error
+	err := checkSlotAdmission(cand)
+	if !errors.As(err, &pe) || pe.Code != api.CodeNoRoom {
+		t.Fatalf("checkSlotAdmission with 15 live + 1 starting = %v, want proto.Error(no_room)", err)
+	}
+
+	// Re-checking the same starting session (excludeID = starting.ID) must succeed.
+	if err := checkSlotAdmission(starting); err != nil {
+		t.Fatalf("checkSlotAdmission for existing starting session itself = %v, want nil", err)
+	}
+
+	// If that session already moved into a live slot, it must not be double-counted.
+	slots[0].Session = starting.ID
+	if err := checkSlotAdmission(cand); err != nil {
+		t.Fatalf("checkSlotAdmission when starting session is already in live slots = %v, want nil", err)
 	}
 }

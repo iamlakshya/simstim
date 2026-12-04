@@ -16,7 +16,7 @@ func TestSetupLogRedactsBeforeTruncatingAndOmitsOversizedLines(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
 	const id = "setred01"
 	const secret = "SECRET_TOKEN_XYZ_1234567890"
