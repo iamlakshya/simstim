@@ -1,7 +1,12 @@
 package egress
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -190,4 +195,75 @@ func TestGrantPresetAndEgressTOMLParity(t *testing.T) {
 	if d := eng.Decide(Request{Host: "good.example.com", Port: 443}); d.Action != ActionAllow {
 		t.Errorf("egress Decide(good) = %+v, want allow", d)
 	}
+}
+
+func TestTimedGrantExpiryEvictsOpenSpliceTunnelAndPrunesGrant(t *testing.T) {
+	t.Parallel()
+	eng, err := NewEngine(Config{
+		Session: "s/timed-evict",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	upServer, upClient := net.Pipe()
+	defer func() { _ = upServer.Close() }()
+	go func() {
+		defer func() { _ = upServer.Close() }()
+		_, _ = io.Copy(upServer, upServer)
+	}()
+
+	dialer := NewSafeDialer(nil, eng)
+	dialer.Dial = func(context.Context, string, string) (net.Conn, error) {
+		return upClient, nil
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng, Dialer: dialer})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+
+	if err := eng.AllowFor("timed.example:8443", time.Now().Add(40*time.Millisecond)); err != nil {
+		t.Fatalf("AllowFor: %v", err)
+	}
+	dec := eng.Decide(Request{Host: "timed.example", Port: 8443})
+	if dec.Action != ActionAllow {
+		t.Fatalf("Decide before expiry = %+v, want allow", dec)
+	}
+
+	clientSide, serverSide := net.Pipe()
+	defer func() { _ = clientSide.Close() }()
+	tunnelDone := make(chan struct{})
+	go func() {
+		defer close(tunnelDone)
+		defer func() { _ = serverSide.Close() }()
+		srv.runSpliceTunnel(context.Background(), serverSide, []netip.Addr{netip.MustParseAddr("93.184.216.34")}, "timed.example", 8443, http.MethodConnect, dec, nil, false)
+	}()
+
+	// Verify tunnel works before expiry.
+	if _, err := io.WriteString(clientSide, "ping"); err != nil {
+		t.Fatalf("write before expiry: %v", err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(clientSide, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo before expiry = (%q, %v), want ping", buf, err)
+	}
+
+	// Expiry watcher must prune the grant and evict the established tunnel automatically.
+	select {
+	case <-tunnelDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("open splice tunnel was not evicted after timed grant expired")
+	}
+	if _, has := eng.NextGrantExpiry(); has {
+		t.Fatal("expired timed grant was not pruned from Engine")
+	}
+	if after := eng.Decide(Request{Host: "timed.example", Port: 8443}); after.Action != ActionDeny {
+		t.Fatalf("Decide after expiry = %+v, want deny", after)
+	}
+	// Adding a far-future timed grant and closing the server must join cleanly without blocking.
+	if err := eng.AllowFor("later.example:8443", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("AllowFor future: %v", err)
+	}
+	srv.Close()
 }

@@ -71,6 +71,85 @@ func (e *Engine) CheckAllowable(target string) (string, error) {
 	return r.Raw, nil
 }
 
+// Allow adds a live session allow rule atomically. It refuses targets covered
+// by a locked deny or registered model gateway hosts.
+func (e *Engine) Allow(target string) error {
+	return e.AllowFor(target, time.Time{})
+}
+
+// AllowFor adds a live session allow rule that expires at expiresAt (zero means
+// valid for the rest of the session; isolation spec 9.1 --for).
+func (e *Engine) AllowFor(target string, expiresAt time.Time) error {
+	r, err := parseRule(target, false)
+	if err != nil {
+		return err
+	}
+	r.ExpiresAt = expiresAt
+	e.mu.Lock()
+	cur := e.snap.Load()
+	if err := checkRuleAllowable(cur, target, r); err != nil {
+		e.mu.Unlock()
+		return err
+	}
+	next := *cur
+	next.grants = append(append([]rule(nil), cur.grants...), r)
+	e.snap.Store(&next)
+	e.mu.Unlock()
+	if !expiresAt.IsZero() {
+		e.notifyGrantChange()
+	}
+	return nil
+}
+
+// NextGrantExpiry returns the earliest non-zero expiry deadline among active
+// session grants.
+func (e *Engine) NextGrantExpiry() (time.Time, bool) {
+	if e == nil {
+		return time.Time{}, false
+	}
+	var earliest time.Time
+	for _, g := range e.snap.Load().grants {
+		if g.ExpiresAt.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || g.ExpiresAt.Before(earliest) {
+			earliest = g.ExpiresAt
+		}
+	}
+	return earliest, !earliest.IsZero()
+}
+
+// PruneExpiredGrants removes timed session grants whose ExpiresAt deadline has
+// passed and atomically publishes the updated snapshot.
+func (e *Engine) PruneExpiredGrants() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.snap.Load()
+	if len(cur.grants) == 0 {
+		return false
+	}
+	now := e.now()
+	kept := make([]rule, 0, len(cur.grants))
+	removed := false
+	for _, g := range cur.grants {
+		if !g.ExpiresAt.IsZero() && !now.Before(g.ExpiresAt) {
+			removed = true
+			continue
+		}
+		kept = append(kept, g)
+	}
+	if !removed {
+		return false
+	}
+	next := *cur
+	next.grants = kept
+	e.snap.Store(&next)
+	return true
+}
+
 // RemoveRule removes a session allow, live grant, session deny or --once rule
 // matching idOrTarget (by rule ID or rule target text). Locks, agent hosts and
 // built-in preset rules cannot be removed.
@@ -79,6 +158,12 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 	if key == "" {
 		return false, errors.New("egress: rule ID or target is empty. Try: pass a rule ID or target from policy ls")
 	}
+	removedGrant := false
+	defer func() {
+		if removedGrant {
+			e.notifyGrantChange()
+		}
+	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
@@ -102,6 +187,7 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 	next := *cur
 	removed := false
 	next.grants, removed = removeMatchingRule(cur.grants, "session", "allow", key, normKey)
+	removedGrant = removed
 	if !removed {
 		next.allows, removed = removeMatchingRule(cur.allows, "session", "allow", key, normKey)
 	}

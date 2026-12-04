@@ -78,6 +78,7 @@ type Server struct {
 	proxy             *goproxy.ProxyHttpServer
 	interceptProxy    *httputil.ReverseProxy
 	flows             *flowTracker
+	grantExpiry       *grantExpiryWatcher
 	judgeKeys         *judgeKeyStore
 	classifierSession classify.SessionContext
 	judgeOverride     classify.Judge
@@ -219,6 +220,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		s.Close()
 		return nil, err
 	}
+	s.grantExpiry = newGrantExpiryWatcher(opts.Engine, func() { s.CloseDisallowedFlows() })
 	return s, nil
 }
 
@@ -227,6 +229,9 @@ func NewServer(opts ServerOptions) (*Server, error) {
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.grantExpiry != nil {
+		s.grantExpiry.close()
 	}
 	if s.flows != nil {
 		s.flows.closeAll()

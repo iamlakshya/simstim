@@ -366,6 +366,9 @@ func serveLink(ctx context.Context, sess *link.Session, ctl *link.Stream, ctlRea
 	cancel()
 	_ = lis.Close()
 	_ = httpSrv.Close()
+	if srv.grantExpiry != nil {
+		srv.grantExpiry.close()
+	}
 	if srv.flows != nil {
 		srv.flows.closeAll()
 	}

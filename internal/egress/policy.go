@@ -195,13 +195,14 @@ type policySnapshot struct {
 // session policy. All methods are safe for concurrent use; live updates swap
 // the immutable policy snapshot atomically.
 type Engine struct {
-	mu        sync.Mutex // serializes live mutations (Allow, Deny, Reload, onceRules)
-	snap      atomic.Pointer[policySnapshot]
-	addrs     atomic.Pointer[AddressPolicy]
-	reloadGen uint64
-	onceSeq   uint64
-	onceRules []onceRule
-	nowFunc   func() time.Time
+	mu          sync.Mutex // serializes live mutations (Allow, Deny, Reload, onceRules)
+	snap        atomic.Pointer[policySnapshot]
+	addrs       atomic.Pointer[AddressPolicy]
+	grantNotify atomic.Pointer[grantNotifyEntry]
+	reloadGen   uint64
+	onceSeq     uint64
+	onceRules   []onceRule
+	nowFunc     func() time.Time
 }
 
 func (e *Engine) now() time.Time {
@@ -353,11 +354,19 @@ func compileSnapshot(cfg Config) (*policySnapshot, error) {
 // Reload replaces the policy atomically while preserving existing locked denies
 // and clearing session grants.
 func (e *Engine) Reload(cfg Config) error {
+	hadGrants := false
+	defer func() {
+		if hadGrants {
+			e.notifyGrantChange()
+		}
+	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cur := e.snap.Load()
+	hadGrants = len(cur.grants) > 0
 	s, err := compileSnapshot(cfg)
 	if err != nil {
+		hadGrants = false
 		return err
 	}
 	if len(cur.locks) > 0 {
@@ -383,32 +392,6 @@ func (e *Engine) Reload(cfg Config) error {
 // ErrPolicyLocked is returned by Engine.Allow when a locked deny covers the
 // requested target.
 var ErrPolicyLocked = errors.New("policy locked")
-
-// Allow adds a live session allow rule atomically. It refuses targets covered
-// by a locked deny or registered model gateway hosts.
-func (e *Engine) Allow(target string) error {
-	return e.AllowFor(target, time.Time{})
-}
-
-// AllowFor adds a live session allow rule that expires at expiresAt (zero means
-// valid for the rest of the session; isolation spec 9.1 --for).
-func (e *Engine) AllowFor(target string, expiresAt time.Time) error {
-	r, err := parseRule(target, false)
-	if err != nil {
-		return err
-	}
-	r.ExpiresAt = expiresAt
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	cur := e.snap.Load()
-	if err := checkRuleAllowable(cur, target, r); err != nil {
-		return err
-	}
-	next := *cur
-	next.grants = append(append([]rule(nil), cur.grants...), r)
-	e.snap.Store(&next)
-	return nil
-}
 
 // Deny adds a live session deny rule atomically. Under deny-wins semantics it
 // overrides any allow rule, preset or agent host for new flows.
