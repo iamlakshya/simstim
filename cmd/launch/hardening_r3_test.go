@@ -156,6 +156,52 @@ func TestDirFSyncErrorPropagatesAndBlocksVacateCgroupRemoval(t *testing.T) {
 	if !cgStillPresent {
 		t.Fatalf("cgroup %s was removed despite DirFSync failure during markSlotVacated", cgPath)
 	}
+
+	// Clean up fsy23456 now that DirFSync succeeds again, then verify that a
+	// DirFSync failure during start's initial writeSlotRecord also retains the
+	// cgroup instead of stranding/quarantining slot 0 on the next start.
+	if code, resp := env.call(t, 1000, 1000, sessionRequest{Op: opKill, Session: "fsy23456"}, nil); code != 0 || !resp.OK {
+		t.Fatalf("retry kill fsy23456: code=%d resp=%+v", code, resp)
+	}
+	if code, resp := env.call(t, 1000, 1000, sessionRequest{Op: opPrepare, Session: "fs223456"}, nil); code != 0 || !resp.OK {
+		t.Fatalf("prepare fs223456: code=%d resp=%+v", code, resp)
+	}
+
+	env.ops.mu.Lock()
+	env.ops.dirFSyncErr = errors.New("simulated EIO on start slot dir fsync")
+	env.ops.mu.Unlock()
+	code, resp = env.call(t, 1000, 1000, makeStartReq("fs223456", "firecracker", vmm, kernel, tools, img, agents), nil)
+	env.ops.mu.Lock()
+	env.ops.dirFSyncErr = nil
+	var retainedCG string
+	for p := range env.ops.cgroups {
+		if strings.Contains(p, "fs223456") {
+			retainedCG = p
+		}
+	}
+	env.ops.mu.Unlock()
+	if code == 0 || resp.OK || !strings.Contains(resp.Error, "fsync") {
+		t.Fatalf("start with DirFSync failure should fail: code=%d resp=%+v", code, resp)
+	}
+	if retainedCG == "" {
+		t.Fatalf("cgroup for fs223456 was removed despite DirFSync failure during start writeSlotRecord")
+	}
+
+	// Once DirFSync recovers, the next start must retire the pending cgroup and
+	// reuse slot 0 cleanly rather than quarantining it for a missing cgroup.
+	code, resp2 := env.call(t, 1000, 1000, makeStartReq("fs323456", "firecracker", vmm, kernel, tools, img, agents), nil)
+	if code != 0 || !resp2.OK || resp2.Slot != "test-s00" {
+		t.Fatalf("next start after transient DirFSync failure should reuse slot 0: code=%d resp=%+v", code, resp2)
+	}
+	env.ops.mu.Lock()
+	_, oldStillPresent := env.ops.cgroups[retainedCG]
+	env.ops.mu.Unlock()
+	if oldStillPresent {
+		t.Fatalf("retained cgroup %s was not retired on subsequent slot 0 reuse", retainedCG)
+	}
+	if code, slotsResp := env.call(t, 1000, 1000, slotsRequest{Op: opSlots}, nil); code != 0 || !slotsResp.OK || slotsResp.Slots[0].Quarantined {
+		t.Fatalf("slot 0 quarantined after transient start DirFSync failure: code=%d resp=%+v", code, slotsResp)
+	}
 }
 
 func TestRemoveCgroupFailureRetainsPendingIdentityAndRetries(t *testing.T) {

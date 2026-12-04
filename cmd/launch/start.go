@@ -135,7 +135,7 @@ func handleStart(cfg Config, req startRequest) response {
 		BootID:    bootID,
 	}
 	if err := writeSlotRecord(slotsRoot, lease.index, srec, ops); err != nil {
-		return startCgroupCleanupError("write slot record", err, ops, cgPath, cgDev, cgIno)
+		return rollbackSlotRecordWriteFailure(slotsRoot, lease.index, srec, err, ops)
 	}
 
 	pid, err := ops.StartJailedVMM(params, lease)
@@ -279,6 +279,25 @@ func checkStartSessionRecord(cfg Config, session string, caller callerIdentity, 
 		}
 	}
 	return existing, hasExisting, nil
+}
+
+// rollbackSlotRecordWriteFailure cleans up after writeSlotRecord fails during
+// start. Because writeFileAtomicInRoot may fail on DirFSync after Rename has
+// already published the unvacated record, only remove the cgroup directly when
+// the on-disk record does not point to srec's cgroup; otherwise retain the
+// cgroup unless a vacated record with pending cleanup is durably committed.
+func rollbackSlotRecordWriteFailure(slotsRoot *os.Root, idx int, srec slotRecord, writeErr error, ops runtimeOps) response {
+	cur, ok, rerr := readSlotRecord(slotsRoot, idx)
+	published := rerr != nil || (ok && !cur.Vacated &&
+		cur.Cgroup == srec.Cgroup && cur.CgroupDev == srec.CgroupDev && cur.CgroupIno == srec.CgroupIno &&
+		cur.BootID == srec.BootID)
+	if !published {
+		return startCgroupCleanupError("write slot record", writeErr, ops, srec.Cgroup, srec.CgroupDev, srec.CgroupIno)
+	}
+	if verr := vacateSlotAndRemoveCgroup(slotsRoot, idx, srec, srec.BootID, ops); verr != nil {
+		return errResp(fmt.Sprintf("write slot record: %v (vacate slot: %v)", writeErr, verr))
+	}
+	return errResp(fmt.Sprintf("write slot record: %v", writeErr))
 }
 
 func startCgroupCleanupError(prefix string, err error, ops cgroupOps, cgPath string, cgDev, cgIno uint64) response {
