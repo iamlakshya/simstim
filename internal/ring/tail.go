@@ -8,7 +8,7 @@ import "sync"
 type TailBuffer struct {
 	mu    sync.Mutex
 	limit int
-	buf   []byte
+	ring  *Ring
 }
 
 // NewTailBuffer constructs a TailBuffer capped at limit trailing bytes.
@@ -26,15 +26,10 @@ func (b *TailBuffer) Write(p []byte) (int, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if n >= b.limit {
-		b.buf = append(b.buf[:0], p[n-b.limit:]...)
-		return n, nil
+	if b.ring == nil {
+		b.ring = New(b.limit)
 	}
-	if excess := len(b.buf) + n - b.limit; excess > 0 {
-		copy(b.buf, b.buf[excess:])
-		b.buf = b.buf[:len(b.buf)-excess]
-	}
-	b.buf = append(b.buf, p...)
+	b.ring.Write(p)
 	return n, nil
 }
 
@@ -42,5 +37,9 @@ func (b *TailBuffer) Write(p []byte) (int, error) {
 func (b *TailBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return string(b.buf)
+	if b.ring == nil {
+		return ""
+	}
+	data, _ := b.ring.Tail(b.limit)
+	return string(data)
 }
