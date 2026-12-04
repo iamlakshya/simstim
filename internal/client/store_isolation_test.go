@@ -35,8 +35,14 @@ func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := dialStubBridgeConn(t, "box", []string{api.FeatureEvents}, func(req proto.Request) (any, *proto.Error) {
-		if req.Op == api.OpSessionFinish {
+		switch req.Op {
+		case api.OpSessionFinish:
 			return api.SessionFinishResult{Action: "removed"}, nil
+		case api.OpPrune:
+			return api.PruneResult{Sessions: []api.PruneSession{
+				{ID: "p-rm", Action: "removed"},
+				{ID: "p-keep", Action: "kept"},
+			}}, nil
 		}
 		return nil, &proto.Error{Code: "bad_request", Message: "unexpected op"}
 	})
@@ -49,6 +55,35 @@ func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
 	}
 	if got, err := DefaultStore().SavedCopyIn("box", "s1"); err != nil || len(got) != 1 || got[0] != "/tmp/global.txt" {
 		t.Fatalf("DefaultStore copy-in was clobbered by explicit store FinishSession: (%v, %v)", got, err)
+	}
+
+	// 1b. Conn.Prune forgets copy-in records for removed sessions only when !DryRun.
+	if err := DefaultStore().RememberCopyIn("box", "p-rm", []string{"/tmp/global-rm.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RememberCopyIn("box", "p-rm", []string{"/tmp/custom-rm.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RememberCopyIn("box", "p-keep", []string{"/tmp/custom-keep.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prune(ctx, api.PruneArgs{DryRun: true}); err != nil {
+		t.Fatalf("Prune(dry-run): %v", err)
+	}
+	if got, err := st.SavedCopyIn("box", "p-rm"); err != nil || len(got) != 1 {
+		t.Fatalf("Prune(dry-run) forgot copy-in prematurely: (%v, %v)", got, err)
+	}
+	if _, err := conn.Prune(ctx, api.PruneArgs{}); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if got, err := st.SavedCopyIn("box", "p-rm"); err != nil || len(got) != 0 {
+		t.Fatalf("Prune did not forget removed session copy-in: (%v, %v)", got, err)
+	}
+	if got, err := st.SavedCopyIn("box", "p-keep"); err != nil || len(got) != 1 {
+		t.Fatalf("Prune forgot kept session copy-in: (%v, %v)", got, err)
+	}
+	if got, err := DefaultStore().SavedCopyIn("box", "p-rm"); err != nil || len(got) != 1 {
+		t.Fatalf("DefaultStore copy-in was clobbered by explicit store Prune: (%v, %v)", got, err)
 	}
 
 	// 2. ApplyLocalFixes operates on storeFromContext(ctx), leaving global ConfigDir untouched.

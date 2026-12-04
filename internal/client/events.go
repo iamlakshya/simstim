@@ -25,6 +25,14 @@ func (c *Conn) Prune(ctx context.Context, a api.PruneArgs) (api.PruneResult, err
 	}
 	var out api.PruneResult
 	err := c.Call(ctx, api.OpPrune, a, &out)
+	if err == nil && !a.DryRun {
+		st := c.storeFor(ctx)
+		for _, s := range out.Sessions {
+			if s.Action == "removed" && s.ID != "" {
+				st.ForgetCopyIn(c.Host.Name, s.ID)
+			}
+		}
+	}
 	return out, err
 }
 
