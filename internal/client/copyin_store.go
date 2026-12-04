@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,12 +185,35 @@ func ForgetCopyIn(host, sessionID string) {
 // ForgetCopyIn removes any saved laptop-side --copy specs for (host, sessionID)
 // under s.
 func (s *Store) ForgetCopyIn(host, sessionID string) {
-	if host == "" || sessionID == "" {
+	if sessionID == "" {
+		return
+	}
+	s.ForgetCopyInBatch(context.Background(), host, []string{sessionID})
+}
+
+// ForgetCopyInBatch removes any saved laptop-side --copy specs for (host, id)
+// across sessionIDs under s in a single transaction, sharing one bounded lock
+// wait that honours ctx and performing at most one atomic rewrite.
+func (s *Store) ForgetCopyInBatch(ctx context.Context, host string, sessionIDs []string) {
+	if host == "" || len(sessionIDs) == 0 {
+		return
+	}
+	hasID := false
+	for _, id := range sessionIDs {
+		if id != "" {
+			hasID = true
+			break
+		}
+	}
+	if !hasID {
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	p := s.orDefault().copyInStorePath()
 	deadline := time.Now().Add(copyInStoreLockWait)
-	releaseMu, err := acquirePathMutex(p, deadline)
+	releaseMu, err := acquirePathMutexContext(ctx, p, deadline)
 	if err != nil {
 		DebugLog().Debug("lock copy-in store failed", "err", err)
 		return
@@ -200,7 +224,7 @@ func (s *Store) ForgetCopyIn(host, sessionID string) {
 		return
 	}
 	remaining := max(time.Until(deadline), 0)
-	unlock, err := lockPath(p+".lock", remaining, true)
+	unlock, err := lockPathContext(ctx, p+".lock", remaining, true)
 	if err != nil {
 		DebugLog().Debug("lock copy-in store failed", "err", err)
 		return
@@ -212,11 +236,20 @@ func (s *Store) ForgetCopyIn(host, sessionID string) {
 		DebugLog().Debug("copy-in store unreadable during forget", "err", err)
 		return
 	}
-	key := copyInStoreKey(host, sessionID)
-	if _, ok := records[key]; !ok {
+	changed := false
+	for _, sessionID := range sessionIDs {
+		if sessionID == "" {
+			continue
+		}
+		key := copyInStoreKey(host, sessionID)
+		if _, ok := records[key]; ok {
+			delete(records, key)
+			changed = true
+		}
+	}
+	if !changed {
 		return
 	}
-	delete(records, key)
 	if err := saveCopyInRecordsLocked(p, records); err != nil {
 		DebugLog().Debug("save copy-in store failed during forget", "err", err)
 	}

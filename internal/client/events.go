@@ -26,12 +26,13 @@ func (c *Conn) Prune(ctx context.Context, a api.PruneArgs) (api.PruneResult, err
 	var out api.PruneResult
 	err := c.Call(ctx, api.OpPrune, a, &out)
 	if err == nil && !a.DryRun {
-		st := c.storeFor(ctx)
+		var removedIDs []string
 		for _, s := range out.Sessions {
 			if s.Action == "removed" && s.ID != "" {
-				st.ForgetCopyIn(c.Host.Name, s.ID)
+				removedIDs = append(removedIDs, s.ID)
 			}
 		}
+		c.storeFor(ctx).ForgetCopyInBatch(ctx, c.Host.Name, removedIDs)
 	}
 	return out, err
 }
@@ -49,7 +50,7 @@ func (c *Conn) FinishSession(ctx context.Context, id string) (api.SessionFinishR
 	var out api.SessionFinishResult
 	err := c.Call(ctx, api.OpSessionFinish, api.SessionFinishArgs{ID: id}, &out)
 	if err == nil && out.Action == "removed" {
-		c.storeFor(ctx).ForgetCopyIn(c.Host.Name, id)
+		c.storeFor(ctx).ForgetCopyInBatch(ctx, c.Host.Name, []string{id})
 	}
 	return out, err
 }
