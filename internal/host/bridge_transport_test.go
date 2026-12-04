@@ -91,6 +91,62 @@ func TestBridgeFailTransportUnblocksRunBridgeAndClearsRelayHolder(t *testing.T) 
 	if holder != nil || hw != nil {
 		t.Fatalf("relayHolder write error left stale holder=%v hw=%v", holder, hw)
 	}
+
+	// Verify RunBridge exits cleanly on stdin EOF even when an async reply is
+	// blocked writing to an unread stdout pipe (Codex #3).
+	inR2, inW2 := io.Pipe()
+	outR2, outW2 := io.Pipe()
+	defer outR2.Close()
+	done2 := make(chan error, 1)
+	go func() {
+		done2 <- RunBridge(inR2, outW2)
+	}()
+	cw2 := proto.NewWriter(inW2)
+	if err := cw2.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client"}); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := proto.Read(bufio.NewReader(outR2)); err != nil || f.Type != proto.THello {
+		t.Fatalf("hello = %v, %v", f.Type, err)
+	}
+	// Stop reading outR2 so the OpLs reply blocks in outW2.Write holding b.wmu,
+	// then close stdin to trigger bridge shutdown.
+	if err := cw2.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: api.OpLs}); err != nil {
+		t.Fatal(err)
+	}
+	_ = inW2.Close()
+	select {
+	case <-done2:
+	case <-time.After(2 * time.Second):
+		_ = outR2.Close()
+		t.Fatal("RunBridge deadlocked on b.wmu during shutdown with unread stdout")
+	}
+
+	// Verify forward bounds writes to a non-reading holder and clears/reports
+	// the broken attachment (Codex #4).
+	origHolderTO := bridgeHolderWriteTimeout
+	bridgeHolderWriteTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { bridgeHolderWriteTimeout = origHolderTO })
+
+	hc1, hc2 := net.Pipe()
+	defer hc2.Close()
+	var errOut bytes.Buffer
+	bf := &bridge{
+		w:   proto.NewWriter(&errOut),
+		log: slog.New(slog.DiscardHandler),
+	}
+	bf.holder, bf.hw = hc1, proto.NewWriter(hc1)
+	if ferr := bf.forward(proto.Frame{Type: proto.TInput, Payload: []byte("abc")}); ferr == nil {
+		t.Fatal("forward to non-reading holder returned nil, want timeout error")
+	}
+	bf.mu.Lock()
+	remHolder, remHW := bf.holder, bf.hw
+	bf.mu.Unlock()
+	if remHolder != nil || remHW != nil {
+		t.Fatalf("failed forward left holder=%v hw=%v", remHolder, remHW)
+	}
+	if ef, rerr := proto.Read(bufio.NewReader(&errOut)); rerr != nil || ef.Type != proto.TError {
+		t.Fatalf("failed forward client frame = (%v, %v), want TError", ef.Type, rerr)
+	}
 }
 
 func TestHandlePortGrantRoutesSecondarySessionToPrimarySandboxRoot(t *testing.T) {

@@ -324,25 +324,25 @@ func TestDecodeBoundedJSONPromotesBlockingUnixPipe(t *testing.T) {
 }
 
 func TestRunSSHExecPromotesBlockingUnixPipe(t *testing.T) {
-	// Direct interruptExecInput must refuse non-pollable *os.File values so
-	// ServeSSHExecCmd callers cannot deadlock in Close(); <-inDone.
+	// Direct interruptReader must refuse non-pollable *os.File values so
+	// serveStream and ServeSSHExecCmd callers cannot deadlock in Close(); <-done.
 	rawR, _ := makeRawBlockingPipe(t, "interrupt-check")
-	if interruptExecInput(rawR) {
-		t.Fatal("interruptExecInput(unpromoted blocking pipe) = true, want false")
+	if interruptReader(rawR) {
+		t.Fatal("interruptReader(unpromoted blocking pipe) = true, want false")
 	}
 	if _, serr := rawR.Stat(); serr != nil {
-		t.Fatalf("interruptExecInput closed unpromoted blocking pipe: %v", serr)
+		t.Fatalf("interruptReader closed unpromoted blocking pipe: %v", serr)
 	}
 	reg, err := os.CreateTemp(t.TempDir(), "interrupt-reg-*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reg.Close()
-	if interruptExecInput(reg) {
-		t.Fatal("interruptExecInput(regular file) = true, want false")
+	if interruptReader(reg) {
+		t.Fatal("interruptReader(regular file) = true, want false")
 	}
 	if _, serr := reg.Stat(); serr != nil {
-		t.Fatalf("interruptExecInput closed regular file: %v", serr)
+		t.Fatalf("interruptReader closed regular file: %v", serr)
 	}
 
 	// RunSSHExec over unpromoted blocking Unix pipes must exit promptly after

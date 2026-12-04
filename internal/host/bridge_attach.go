@@ -132,13 +132,37 @@ func (b *bridge) relayHolder(conn net.Conn, hr *bufio.Reader) {
 	}
 }
 
-func (b *bridge) forward(f proto.Frame) {
+func (b *bridge) forward(f proto.Frame) error {
 	b.mu.Lock()
-	hw := b.hw
+	conn, hw := b.holder, b.hw
 	b.mu.Unlock()
-	if hw != nil {
-		_ = hw.Write(f.Type, f.Payload)
+	if hw == nil {
+		return nil
 	}
+	if conn != nil && bridgeHolderWriteTimeout > 0 {
+		_ = conn.SetWriteDeadline(time.Now().Add(bridgeHolderWriteTimeout))
+	}
+	err := hw.Write(f.Type, f.Payload)
+	if conn != nil && err == nil {
+		_ = conn.SetWriteDeadline(time.Time{})
+	}
+	if err != nil {
+		mine := b.clearHolderConn(conn)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if mine && f.Type != proto.TDetach && !b.closing.Load() {
+			if werr := b.writeJSON(proto.TError, proto.Error{
+				Code:    "session_gone",
+				Message: "could not write to the session: " + err.Error(),
+				Hint:    "List sessions to check its status, or attach again.",
+			}); werr != nil && !b.closing.Load() {
+				b.failTransport(werr)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func (b *bridge) closeHolder() {

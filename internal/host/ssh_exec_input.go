@@ -281,54 +281,41 @@ func finishExecInput(rawIn io.Reader, inDone <-chan struct{}, afterEnd func()) {
 		return
 	default:
 	}
-	if interruptExecInput(rawIn) {
+	if interruptReader(rawIn) {
 		<-inDone
 	}
 }
 
-func interruptExecInput(rawIn io.Reader) bool {
-	if rawIn == nil {
-		return false
-	}
-	if rd, ok := rawIn.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if rd.SetReadDeadline(time.Now()) == nil {
-			return true
-		}
-	}
-	if d, ok := rawIn.(interface{ SetDeadline(time.Time) error }); ok {
-		if d.SetDeadline(time.Now()) == nil {
-			return true
-		}
-	}
-	if _, isFile := rawIn.(*os.File); isFile {
-		// An *os.File whose read deadline failed is not pollable; Close() will
-		// not wake a blocked kernel read, so waiting on <-inDone would deadlock.
-		return false
-	}
-	if c, ok := rawIn.(io.Closer); ok {
-		_ = c.Close()
-		return true
-	}
-	return false
-}
-
 const execOutputDrainTimeout = 250 * time.Millisecond
 
-func drainPTYOutput(outErrCh <-chan error, ph *ptyHandle) error {
+func drainPTYOutput(outErrCh <-chan error, ph *ptyHandle, interruptOut func() bool) error {
 	timer := time.NewTimer(execOutputDrainTimeout)
 	defer timer.Stop()
 	var err error
 	select {
 	case err = <-outErrCh:
+		ph.close()
+		return err
 	case <-timer.C:
 		ph.close()
-		err = <-outErrCh
 	}
-	ph.close()
-	return err
+	// Allow a pump blocked on ptmx.Read to notice ph.close() cleanly; if it
+	// remains blocked writing a frame to the client transport, interrupt the
+	// output writer before joining.
+	grace := time.NewTimer(execOutputDrainTimeout)
+	defer grace.Stop()
+	select {
+	case err = <-outErrCh:
+		return err
+	case <-grace.C:
+		if interruptOut != nil && interruptOut() {
+			return <-outErrCh
+		}
+		return context.DeadlineExceeded
+	}
 }
 
-func awaitExecPipe(waitCh, outErrCh, errErrCh <-chan error, onPumpFail, closePipes func()) (waitErr, pumpErr error) {
+func awaitExecPipe(waitCh, outErrCh, errErrCh <-chan error, onPumpFail, closePipes func(), interruptOut func() bool) (waitErr, pumpErr error) {
 	waitDone := false
 	for !waitDone {
 		select {
@@ -348,16 +335,16 @@ func awaitExecPipe(waitCh, outErrCh, errErrCh <-chan error, onPumpFail, closePip
 			}
 		}
 	}
-	if drainErr := drainPipeOutputs(outErrCh, errErrCh, pumpErr != nil, closePipes); drainErr != nil && pumpErr == nil {
+	if drainErr := drainPipeOutputs(outErrCh, errErrCh, pumpErr != nil, closePipes, interruptOut); drainErr != nil && pumpErr == nil {
 		pumpErr = drainErr
 	}
 	return waitErr, pumpErr
 }
 
-func drainPipeOutputs(outErrCh, errErrCh <-chan error, alreadyClosed bool, closePipes func()) error {
+func drainPipeOutputs(outErrCh, errErrCh <-chan error, alreadyClosed bool, closePipes func(), interruptOut func() bool) error {
 	if alreadyClosed {
 		closePipes()
-		return joinPumpErrs(outErrCh, errErrCh)
+		return joinPumpErrsBounded(outErrCh, errErrCh, interruptOut)
 	}
 	var firstErr error
 	timer := time.NewTimer(execOutputDrainTimeout)
@@ -372,7 +359,29 @@ func drainPipeOutputs(outErrCh, errErrCh <-chan error, alreadyClosed bool, close
 			firstErr = firstNonNil(firstErr, err)
 		case <-timer.C:
 			closePipes()
-			return firstNonNil(firstErr, joinPumpErrs(outErrCh, errErrCh))
+			return firstNonNil(firstErr, joinPumpErrsBounded(outErrCh, errErrCh, interruptOut))
+		}
+	}
+	return firstErr
+}
+
+func joinPumpErrsBounded(outErrCh, errErrCh <-chan error, interruptOut func() bool) error {
+	var firstErr error
+	grace := time.NewTimer(execOutputDrainTimeout)
+	defer grace.Stop()
+	for outErrCh != nil || errErrCh != nil {
+		select {
+		case err := <-outErrCh:
+			outErrCh = nil
+			firstErr = firstNonNil(firstErr, err)
+		case err := <-errErrCh:
+			errErrCh = nil
+			firstErr = firstNonNil(firstErr, err)
+		case <-grace.C:
+			if interruptOut != nil && interruptOut() {
+				return firstNonNil(firstErr, joinPumpErrs(outErrCh, errErrCh))
+			}
+			return firstNonNil(firstErr, context.DeadlineExceeded)
 		}
 	}
 	return firstErr

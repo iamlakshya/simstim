@@ -109,11 +109,7 @@ func (b *bridge) serveStream(ctx context.Context, req proto.Request, r *bufio.Re
 	}()
 	_, _ = io.Copy(out, supR)
 	_ = supConn.Close()
-	if c, ok := b.rawIn.(io.Closer); ok {
-		if rd, ok := b.rawIn.(interface{ SetReadDeadline(time.Time) error }); ok {
-			_ = rd.SetReadDeadline(time.Now())
-		}
-		_ = c.Close()
+	if interruptReader(b.rawIn) {
 		<-relayDone
 	}
 	return true
@@ -166,38 +162,112 @@ func (b *bridge) serveStoppedSFTP(m *Manifest, rootID string, reqID uint64, r *b
 	}, cancelReaderFunc(b.rawIn), cancelWriterFunc(out))
 }
 
+// interruptReader wakes a blocked Read on r using read/full deadlines first
+// and falling back to Close only for non-*os.File closers. It reports whether
+// a blocked reader was woken so callers know whether waiting for it to finish
+// is deadlock-free.
+func interruptReader(r io.Reader) bool {
+	if r == nil {
+		return false
+	}
+	if rd, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if rd.SetReadDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if d, ok := r.(interface{ SetDeadline(time.Time) error }); ok {
+		if d.SetDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if _, isFile := r.(*os.File); isFile {
+		// An *os.File whose deadline failed is not pollable; Close() will not
+		// wake a blocked kernel read and must not close caller-owned stdio.
+		return false
+	}
+	if c, ok := r.(io.Closer); ok {
+		_ = c.Close()
+		return true
+	}
+	return false
+}
+
+// interruptWriter wakes a blocked Write on w using write/full deadlines first
+// and falling back to Close only for non-*os.File closers.
+func interruptWriter(w io.Writer) bool {
+	if w == nil {
+		return false
+	}
+	if wd, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		if wd.SetWriteDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if d, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
+		if d.SetDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if _, isFile := w.(*os.File); isFile {
+		return false
+	}
+	if c, ok := w.(io.Closer); ok {
+		_ = c.Close()
+		return true
+	}
+	return false
+}
+
+func canInterruptReader(r io.Reader) bool {
+	if r == nil {
+		return false
+	}
+	if f, isFile := r.(*os.File); isFile {
+		return f.SetReadDeadline(time.Time{}) == nil
+	}
+	if _, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+		return true
+	}
+	if _, ok := r.(interface{ SetDeadline(time.Time) error }); ok {
+		return true
+	}
+	_, ok := r.(io.Closer)
+	return ok
+}
+
+func canInterruptWriter(w io.Writer) bool {
+	if w == nil {
+		return false
+	}
+	if f, isFile := w.(*os.File); isFile {
+		return f.SetWriteDeadline(time.Time{}) == nil
+	}
+	if _, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return true
+	}
+	if _, ok := w.(interface{ SetDeadline(time.Time) error }); ok {
+		return true
+	}
+	_, ok := w.(io.Closer)
+	return ok
+}
+
 func cancelReaderFunc(v any) func() {
-	c, ok := v.(io.Closer)
-	if !ok {
+	r, ok := v.(io.Reader)
+	if !ok || !canInterruptReader(r) {
 		return nil
 	}
-	if f, isFile := v.(*os.File); isFile {
-		if err := f.SetReadDeadline(time.Time{}); err != nil {
-			return nil
-		}
-	}
 	return func() {
-		if rd, ok := v.(interface{ SetReadDeadline(time.Time) error }); ok {
-			_ = rd.SetReadDeadline(time.Now())
-		}
-		_ = c.Close()
+		_ = interruptReader(r)
 	}
 }
 
 func cancelWriterFunc(v any) func() {
-	c, ok := v.(io.Closer)
-	if !ok {
+	w, ok := v.(io.Writer)
+	if !ok || !canInterruptWriter(w) {
 		return nil
 	}
-	if f, isFile := v.(*os.File); isFile {
-		if err := f.SetWriteDeadline(time.Time{}); err != nil {
-			return nil
-		}
-	}
 	return func() {
-		if wd, ok := v.(interface{ SetWriteDeadline(time.Time) error }); ok {
-			_ = wd.SetWriteDeadline(time.Now())
-		}
-		_ = c.Close()
+		_ = interruptWriter(w)
 	}
 }

@@ -29,6 +29,14 @@ var defaultBridgeErrorHint = "Retry the command, or check host health with `" + 
 // a live attach relay starts. Tests may shorten it.
 var bridgeAttachHandshakeTimeout = 10 * time.Second
 
+// bridgeWriteTimeout bounds each frame write from the bridge to the client
+// when the underlying stdout writer supports write deadlines. Tests may shorten it.
+var bridgeWriteTimeout = 10 * time.Second
+
+// bridgeHolderWriteTimeout bounds each forwarded frame write from the bridge
+// to an attached holder socket. Tests may shorten it.
+var bridgeHolderWriteTimeout = 5 * time.Second
+
 // maxBridgeConcurrentRequests bounds the number of non-streaming requests a
 // single bridge serves at once. Tests may shorten it.
 var maxBridgeConcurrentRequests = 32
@@ -37,6 +45,7 @@ type bridge struct {
 	wmu     sync.Mutex
 	w       *proto.Writer
 	rawIn   io.Reader
+	rawOut  io.Writer
 	cancel  context.CancelFunc
 	closing atomic.Bool
 	terrMu  sync.Mutex
@@ -110,6 +119,7 @@ func RunBridgeWithOptions(in io.Reader, out io.Writer, opts BridgeOptions) error
 	b := &bridge{
 		w:                 w,
 		rawIn:             unwrapInputReader(in),
+		rawOut:            out,
 		cancel:            cancel,
 		reqSem:            make(chan struct{}, capLimit),
 		log:               slog.New(lines),
@@ -119,17 +129,14 @@ func RunBridgeWithOptions(in io.Reader, out io.Writer, opts BridgeOptions) error
 		uploads:           map[uint64]*upload{},
 	}
 	liveBridges.Store(b, true)
-	// Orderly shutdown: stop further replies on the closed connection, cancel
-	// context-aware ops, close any attached holder socket, wait for context-
-	// aware request and attach relay goroutines, then reclaim uploads and end
-	// bridge debug recording. Non-context legacy ops (such as git worktree
-	// creation in OpNew) stay tracked in liveRequests for EndBridge().
+	// Orderly shutdown: mark closing and interrupt any blocked stdout write
+	// before cancelling context-aware ops, closing any attached holder socket
+	// and waiting for in-flight request/relay goroutines to finish.
 	defer func() {
-		b.wmu.Lock()
 		b.closing.Store(true)
-		b.wmu.Unlock()
 		cancel()
 		b.closeHolder()
+		_ = interruptWriter(b.rawOut)
 		b.wg.Wait()
 		b.reclaimUploadsAt(true)
 		b.clearBundle()
@@ -177,16 +184,14 @@ func (b *bridge) serveFrame(ctx context.Context, r *bufio.Reader, out io.Writer,
 	case proto.TAttach:
 		b.dispatchAttach(ctx, f.Payload)
 	case proto.TInput:
-		if b.traced {
-			// When the bridge read the key, for the holder's trace.
-			b.forward(proto.Frame{Type: proto.TTrace, Payload: proto.EncodeTime(diag.Now())})
+		if !b.traced || b.forward(proto.Frame{Type: proto.TTrace, Payload: proto.EncodeTime(diag.Now())}) == nil {
+			_ = b.forward(f)
 		}
-		b.forward(f)
 	case proto.TResize:
-		b.forward(f)
+		_ = b.forward(f)
 	case proto.TDetach:
 		b.note("detach", 0)
-		b.forward(f)
+		_ = b.forward(f)
 		b.closeHolder()
 	case proto.TUploadBegin:
 		b.uploadBegin(ctx, f.Payload)
@@ -200,22 +205,46 @@ func (b *bridge) serveFrame(ctx context.Context, r *bufio.Reader, out io.Writer,
 	return false, nil
 }
 
-func (b *bridge) writeFrame(typ proto.Type, payload []byte) error {
+func (b *bridge) writeLocked(fn func() error) error {
 	b.wmu.Lock()
 	defer b.wmu.Unlock()
 	if b.closing.Load() {
 		return io.ErrClosedPipe
 	}
-	return b.w.Write(typ, payload)
+	clearDL := armWriteDeadline(b.rawOut, bridgeWriteTimeout)
+	err := fn()
+	if err == nil && !b.closing.Load() {
+		clearDL()
+	}
+	return err
+}
+
+func armWriteDeadline(w io.Writer, d time.Duration) func() {
+	if w == nil || d <= 0 {
+		return func() {}
+	}
+	wd, ok := w.(interface{ SetWriteDeadline(time.Time) error })
+	if !ok {
+		return func() {}
+	}
+	if wd.SetWriteDeadline(time.Now().Add(d)) != nil {
+		return func() {}
+	}
+	return func() {
+		_ = wd.SetWriteDeadline(time.Time{})
+	}
+}
+
+func (b *bridge) writeFrame(typ proto.Type, payload []byte) error {
+	return b.writeLocked(func() error {
+		return b.w.Write(typ, payload)
+	})
 }
 
 func (b *bridge) writeJSON(typ proto.Type, v any) error {
-	b.wmu.Lock()
-	defer b.wmu.Unlock()
-	if b.closing.Load() {
-		return io.ErrClosedPipe
-	}
-	return b.w.WriteJSON(typ, v)
+	return b.writeLocked(func() error {
+		return b.w.WriteJSON(typ, v)
+	})
 }
 
 func (b *bridge) getTransportErr() error {
@@ -232,26 +261,13 @@ func (b *bridge) failTransport(err error) {
 		}
 		b.terrMu.Unlock()
 	}
-	b.wmu.Lock()
 	b.closing.Store(true)
-	b.wmu.Unlock()
 	if b.cancel != nil {
 		b.cancel()
 	}
 	b.closeHolder()
-	interruptInputReader(b.rawIn)
-}
-
-func interruptInputReader(r io.Reader) {
-	if r == nil {
-		return
-	}
-	if rd, ok := r.(readDeadlineSetter); ok {
-		_ = rd.SetReadDeadline(time.Now())
-	}
-	if c, ok := r.(io.Closer); ok {
-		_ = c.Close()
-	}
+	_ = interruptReader(b.rawIn)
+	_ = interruptWriter(b.rawOut)
 }
 
 func (b *bridge) dispatchRequest(ctx context.Context, payload []byte, r *bufio.Reader, out io.Writer) bool {
@@ -421,36 +437,6 @@ func (b *bridge) handle(ctx context.Context, req proto.Request) {
 			b.reply(req.ID, nil, UserError("unknown_op", "unknown request "+req.Op, "Update the host helper."))
 		}
 	}
-}
-
-func (b *bridge) handleDelete(req proto.Request) {
-	var a api.DeleteArgs
-	if !b.decodeArgs(req, &a) {
-		return
-	}
-	var (
-		res DeleteResult
-		err error
-	)
-	if a.Name != nil {
-		res, err = DeleteNamed(a.ID, *a.Name)
-	} else {
-		res, err = Delete(a.ID)
-	}
-	b.reply(req.ID, res, err)
-}
-
-func (b *bridge) forwardSimpleHolderOp(reqID uint64, sessionID, op string, body any) {
-	if !validID(sessionID) {
-		b.reply(reqID, nil, UserError("not_found", "no session "+sessionID, "List sessions to find its ID."))
-		return
-	}
-	res, err := HolderRequest(sessionID, op, body, 3*time.Second)
-	if err != nil {
-		b.reply(reqID, nil, err)
-		return
-	}
-	b.reply(reqID, res, nil)
 }
 
 func safeName(n string) string {

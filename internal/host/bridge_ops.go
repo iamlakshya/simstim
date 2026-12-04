@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -93,4 +94,34 @@ func (b *bridge) handleMore(ctx context.Context, req proto.Request) bool {
 		return false
 	}
 	return true
+}
+
+func (b *bridge) handleDelete(req proto.Request) {
+	var a api.DeleteArgs
+	if !b.decodeArgs(req, &a) {
+		return
+	}
+	var (
+		res DeleteResult
+		err error
+	)
+	if a.Name != nil {
+		res, err = DeleteNamed(a.ID, *a.Name)
+	} else {
+		res, err = Delete(a.ID)
+	}
+	b.reply(req.ID, res, err)
+}
+
+func (b *bridge) forwardSimpleHolderOp(reqID uint64, sessionID, op string, body any) {
+	if !validID(sessionID) {
+		b.reply(reqID, nil, UserError("not_found", "no session "+sessionID, "List sessions to find its ID."))
+		return
+	}
+	res, err := HolderRequest(sessionID, op, body, 3*time.Second)
+	if err != nil {
+		b.reply(reqID, nil, err)
+		return
+	}
+	b.reply(reqID, res, nil)
 }

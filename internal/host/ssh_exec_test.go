@@ -243,6 +243,51 @@ func TestServeSSHExecCancelsAndErrorsOnOutputWriteFailure(t *testing.T) {
 			t.Fatalf("ServeSSHExecCmd err = %v, want io.ErrShortWrite", err)
 		}
 	})
+
+	// When the client stops reading stdout after the initial OK response,
+	// drain timeout must interrupt the blocked output pump so ServeSSHExecCmd
+	// exits cleanly in both pipe and PTY modes (Codex #5).
+	for _, usePTY := range []bool{false, true} {
+		name := "drain_timeout_interrupts_blocked_pipe_writer"
+		if usePTY {
+			name = "drain_timeout_interrupts_blocked_pty_writer"
+		}
+		t.Run(name, func(t *testing.T) {
+			c2sR, c2sW := io.Pipe()
+			s2cR, s2cW := io.Pipe()
+			defer c2sW.Close()
+			defer s2cR.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "printf 'hello-from-exec\\n'; exit 0")
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- ServeSSHExecCmd(cmd, cancel, 1, api.SSHExecArgs{
+					Command: "hello",
+					PTY:     usePTY,
+					Cols:    80,
+					Rows:    24,
+				}, c2sR, bufio.NewReader(c2sR), proto.NewWriter(s2cW), ExecHooks{})
+			}()
+
+			// Consume only the initial OK TResponse, leaving TOutput unread.
+			r := bufio.NewReader(s2cR)
+			if fr, rerr := proto.Read(r); rerr != nil || fr.Type != proto.TResponse {
+				t.Fatalf("first frame = %v, %v", fr.Type, rerr)
+			}
+
+			select {
+			case err := <-errCh:
+				if err == nil {
+					t.Fatal("ServeSSHExecCmd returned nil with unread output pipe, want write error")
+				}
+			case <-time.After(3 * time.Second):
+				_ = s2cR.Close()
+				t.Fatal("ServeSSHExecCmd hung in output drain when client stopped reading")
+			}
+		})
+	}
 }
 
 func TestRunSSHExecPipeAndPTY(t *testing.T) {

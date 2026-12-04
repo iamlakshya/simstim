@@ -107,17 +107,21 @@ func RunSSHExec(id string, in io.Reader, out io.Writer) error {
 	defer cancel()
 	cmd := buildSSHExecCmd(ctx, m, login, args)
 	clear(args.Env)
-	return ServeSSHExecCmd(cmd, cancel, req.ID, args, in, r, w, ExecHooks{})
+	return ServeSSHExecCmd(cmd, cancel, req.ID, args, in, r, w, ExecHooks{
+		InterruptOutput: func() bool { return interruptWriter(out) },
+	})
 }
 
 // ExecHooks lets guest init coordinate child PID tracking with its PID 1
 // reaper, rebuild a fresh context-bound *exec.Cmd on unsupported
-// CLONE_INTO_CGROUP fallback, and close the link stream once TEnded is written.
+// CLONE_INTO_CGROUP fallback, interrupt blocked output writes on drain timeout,
+// and close the link stream once TEnded is written.
 type ExecHooks struct {
 	Start           func(start func() (int, error)) error
 	RebuildNoCgroup func() *exec.Cmd
 	Reaped          func(pid int)
 	AfterEnd        func()
+	InterruptOutput func() bool
 }
 
 // ServeSSHExecCmd runs cmd with PTY or pipe framing over r and w using the
@@ -265,6 +269,12 @@ func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- waitExecProcess(cmd, ep) }()
 
+	interruptOut := func() bool {
+		if hooks.InterruptOutput != nil {
+			return hooks.InterruptOutput()
+		}
+		return interruptWriter(w.Underlying())
+	}
 	var (
 		waitErr error
 		pumpErr error
@@ -274,7 +284,7 @@ func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args 
 		if hooks.Reaped != nil {
 			hooks.Reaped(pid)
 		}
-		pumpErr = drainPTYOutput(outErrCh, ph)
+		pumpErr = drainPTYOutput(outErrCh, ph, interruptOut)
 	case perr := <-outErrCh:
 		pumpErr = perr
 		if pumpErr != nil {
@@ -389,11 +399,17 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- waitExecProcess(cmd, ep) }()
 
+	interruptOut := func() bool {
+		if hooks.InterruptOutput != nil {
+			return hooks.InterruptOutput()
+		}
+		return interruptWriter(w.Underlying())
+	}
 	waitErr, pumpErr := awaitExecPipe(waitCh, outErrCh, errErrCh, func() {
 		ep.killGroup()
 		cancel()
 		closePipes()
-	}, closePipes)
+	}, closePipes, interruptOut)
 	if hooks.Reaped != nil {
 		hooks.Reaped(pid)
 	}

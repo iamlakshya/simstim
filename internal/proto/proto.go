@@ -122,6 +122,14 @@ type Writer struct {
 // NewWriter wraps w.
 func NewWriter(w io.Writer) *Writer { return &Writer{w: w, turn: make(chan struct{}, 1)} }
 
+// Underlying returns the io.Writer wrapped by w.
+func (w *Writer) Underlying() io.Writer {
+	if w == nil {
+		return nil
+	}
+	return w.w
+}
+
 // Write writes one frame in a single call to the underlying writer.
 func (w *Writer) Write(t Type, payload []byte) error {
 	buf, err := frame(t, payload)
