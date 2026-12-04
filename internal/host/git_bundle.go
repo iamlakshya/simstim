@@ -123,67 +123,88 @@ func bundleCreate(ctx context.Context, a *bundleCreateArgs) (*bundleCreateResult
 	return writeHostBundleFile(ctx, a.Dir, a.OutPath, ref, "", head, head, a.Base, commits, false, full, a.MaxBytes)
 }
 
+func resolveDirtyHead(ctx context.Context, dir string) (head string, unborn bool, err error) {
+	head, code, headErr := gitRunEnvCode(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "HEAD")
+	if headErr == nil {
+		return head, false, nil
+	}
+	var pe *proto.Error
+	if code == 1 && ctx.Err() == nil && !errors.As(headErr, &pe) {
+		return "", true, nil
+	}
+	return "", false, asUserError(headErr, "git", "Check the repository on the host with git status.")
+}
+
+func tryBundleCleanBranch(ctx context.Context, a *bundleCreateArgs, head string, commits int, isAnc bool) (*bundleCreateResult, bool, error) {
+	if a.Branch == "" || a.Branch == "HEAD" {
+		return nil, false, nil
+	}
+	if _, err := gitRun(ctx, a.Dir, "check-ref-format", "--branch", a.Branch); err != nil {
+		return nil, false, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
+	}
+	branchRef := "refs/heads/" + a.Branch
+	branchOID, code, berr := gitRunEnvCode(ctx, a.Dir, nil, "rev-parse", "--verify", "--quiet", branchRef)
+	if berr != nil {
+		var pe *proto.Error
+		if code == 1 && ctx.Err() == nil && !errors.As(berr, &pe) {
+			return nil, false, nil
+		}
+		return nil, false, asUserError(berr, "git", "Check the repository on the host with git status.")
+	}
+	if branchOID != head {
+		return nil, false, nil
+	}
+	full := a.Full || a.Base == "" || !isAnc
+	res, err := writeHostBundleFile(ctx, a.Dir, a.OutPath, branchRef, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+	return res, true, err
+}
+
+func probeDirtyBundle(ctx context.Context, a *bundleCreateArgs, head string, unborn bool, commits int, isAnc bool) (*bundleCreateResult, error) {
+	statusOut, err := gitRun(ctx, a.Dir, "status", "--porcelain")
+	if err != nil {
+		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
+	}
+	hasDirty := strings.TrimSpace(statusOut) != ""
+	empty := (!hasDirty) && (unborn || (a.Base != "" && (a.Base == head || (isAnc && commits == 0))))
+	return &bundleCreateResult{
+		Head:       head,
+		CommitHead: head,
+		Commits:    commits,
+		HasDirty:   hasDirty,
+		Empty:      empty,
+	}, nil
+}
+
 func bundleCreateWithDirty(ctx context.Context, a *bundleCreateArgs) (*bundleCreateResult, error) {
 	ops := hostBundleOps()
-	head, code, headErr := gitRunEnvCode(ctx, a.Dir, nil, "rev-parse", "--verify", "--quiet", "HEAD")
-	unborn := false
-	if headErr != nil {
-		var pe *proto.Error
-		if code == 1 && ctx.Err() == nil && !errors.As(headErr, &pe) {
-			unborn = true
-			head = ""
-		} else {
-			return nil, asUserError(headErr, "git", "Check the repository on the host with git status.")
-		}
+	head, unborn, err := resolveDirtyHead(ctx, a.Dir)
+	if err != nil {
+		return nil, err
 	}
 	var (
 		commits int
 		isAnc   bool
 	)
 	if !unborn {
-		var err error
 		commits, isAnc, err = gitbundle.CommitsAhead(ctx, ops, a.Dir, a.Base, head)
 		if err != nil {
 			return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 		}
 	}
-
 	if a.ProbeOnly {
-		statusOut, err := gitRun(ctx, a.Dir, "status", "--porcelain")
-		if err != nil {
-			return nil, asUserError(err, "git", "Check the repository on the host with git status.")
-		}
-		hasDirty := strings.TrimSpace(statusOut) != ""
-		empty := (!hasDirty) && (unborn || (a.Base != "" && (a.Base == head || (isAnc && commits == 0))))
-		return &bundleCreateResult{
-			Head:       head,
-			CommitHead: head,
-			Commits:    commits,
-			HasDirty:   hasDirty,
-			Empty:      empty,
-		}, nil
+		return probeDirtyBundle(ctx, a, head, unborn, commits, isAnc)
 	}
 
 	targetOID, hasDirty, err := gitbundle.SnapshotDirtyTree(ctx, ops, a.Dir, head, unborn)
 	if err != nil {
 		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
-	if targetOID == "" {
+	if targetOID == "" || (!hasDirty && !a.Full && a.Base != "" && (a.Base == head || (isAnc && commits == 0))) {
 		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
 	}
-	if !hasDirty && !a.Full && a.Base != "" && (a.Base == head || (isAnc && commits == 0)) {
-		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
-	}
-
-	if !hasDirty && !unborn && a.Branch != "" && a.Branch != "HEAD" {
-		if _, err := gitRun(ctx, a.Dir, "check-ref-format", "--branch", a.Branch); err != nil {
-			return nil, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
-		}
-		branchRef := "refs/heads/" + a.Branch
-		branchOID, berr := gitRun(ctx, a.Dir, "rev-parse", "--verify", branchRef)
-		if berr == nil && branchOID == head {
-			full := a.Full || a.Base == "" || !isAnc
-			return writeHostBundleFile(ctx, a.Dir, a.OutPath, branchRef, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+	if !hasDirty && !unborn {
+		if res, ok, berr := tryBundleCleanBranch(ctx, a, head, commits, isAnc); ok || berr != nil {
+			return res, berr
 		}
 	}
 

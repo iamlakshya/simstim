@@ -2,6 +2,7 @@ package host
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -55,18 +56,21 @@ func promotePTYMaster(f *os.File) *os.File {
 
 // writePTY writes p to the holder's PTY master under a bounded write deadline
 // coordinated with closePTY so shutdown interrupts stalled writes cleanly.
-func (h *Holder) writePTY(p []byte) (int, error) {
+func (h *Holder) writePTY(p []byte) error {
 	h.life.ptyMu.Lock()
 	if h.life.ptyClosed || h.ptmx == nil {
 		h.life.ptyMu.Unlock()
-		return 0, os.ErrClosed
+		return os.ErrClosed
 	}
 	ptmx := h.ptmx
 	if holderPTYWriteTimeout > 0 {
 		_ = ptmx.SetWriteDeadline(time.Now().Add(holderPTYWriteTimeout))
 	}
 	h.life.ptyMu.Unlock()
-	return ptmx.Write(p)
+	if _, err := ptmx.Write(p); err != nil {
+		return fmt.Errorf("write pty: %w", err)
+	}
+	return nil
 }
 
 // closePTY cancels pending PTY deadlines and closes the PTY master once so

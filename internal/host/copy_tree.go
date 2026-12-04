@@ -273,9 +273,6 @@ func CopyForkSessionDataContext(ctx context.Context, parent *Manifest, childID s
 	if parent == nil {
 		return errors.New("missing parent manifest")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

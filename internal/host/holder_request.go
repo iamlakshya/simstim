@@ -156,7 +156,7 @@ func (h *Holder) handleSendRequest(raw json.RawMessage) (int, *proto.Error) {
 		return 0, &proto.Error{Code: "exited", Message: "the session has ended", Hint: "Resume the session or start a new one before sending input."}
 	}
 	noteTyping(d, data)
-	if _, err := h.writePTY(data); err != nil {
+	if err := h.writePTY(data); err != nil {
 		return 0, &proto.Error{Code: "write", Message: err.Error(), Hint: "Check the session's status and try again."}
 	}
 	return len(data), nil

@@ -213,8 +213,8 @@ func IdleSetup(after string) (string, error) {
 		return "", fmt.Errorf("make the folder for the idle units: %w", err)
 	}
 	for name, text := range map[string]string{idleUnit("service"): service, idleUnit("timer"): timer} {
-		//nolint:gosec // G306: systemd warns about a unit file that others cannot read; its text is public through systemd anyway
-		if err := writeFileAtomicSynced(filepath.Join(unitDir, name), []byte(text), 0o644); err != nil {
+		// systemd warns about a unit file that others cannot read; its text is public through systemd anyway.
+		if err := writeFileAtomicSync(filepath.Join(unitDir, name), []byte(text), 0o644, true, false); err != nil {
 			return "", fmt.Errorf("write the idle unit %s: %w", name, err)
 		}
 	}

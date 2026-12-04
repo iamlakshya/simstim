@@ -70,7 +70,7 @@ func TestHolderStopInterruptsBlockedPTYWrite(t *testing.T) {
 					first = false
 					close(writing)
 				}
-				_, _ = h.writePTY(b)
+				_ = h.writePTY(b)
 			}
 		}
 	}()

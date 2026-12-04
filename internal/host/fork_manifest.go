@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -342,7 +343,7 @@ func forkRuleKey(door, action, target string, tools []string, expiresAt *time.Ti
 	normTools = slices.Compact(normTools)
 	exp := ""
 	if expiresAt != nil && !expiresAt.IsZero() {
-		exp = fmt.Sprintf("%d", expiresAt.UTC().UnixNano())
+		exp = strconv.FormatInt(expiresAt.UTC().UnixNano(), 10)
 	}
 	return door + "|" + strings.ToLower(action) + "|" + strings.ToLower(strings.TrimSpace(target)) + "|" + strings.Join(normTools, ",") + "|" + exp
 }
