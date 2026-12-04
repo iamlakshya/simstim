@@ -307,14 +307,28 @@ func TestSavedImageMarkedMadeOnHost(t *testing.T) {
 	if hs.m.savedImagesErr == "" {
 		t.Fatal("expected savedImagesErr to record corrupt images.lock warning")
 	}
-	foundToast := false
-	for _, ts := range hs.m.toasts.shown {
-		if strings.Contains(ts.text, "images.lock") {
-			foundToast = true
+	var lockToast *toast
+	for i := range hs.m.toasts.shown {
+		if strings.Contains(hs.m.toasts.shown[i].text, "images.lock") {
+			lockToast = &hs.m.toasts.shown[i]
 			break
 		}
 	}
-	if !foundToast {
+	if lockToast == nil {
 		t.Fatalf("toasts = %+v, want warning toast mentioning images.lock", hs.m.toasts.shown)
+	}
+	if !strings.Contains(lockToast.hint, "Fix or remove images.lock") {
+		t.Fatalf("images.lock toast hint = %q, want actionable repair hint", lockToast.hint)
+	}
+
+	// Structured UserError hints are preserved instead of overwritten.
+	_ = hs.m.onConn(savedImagesMsg{err: &client.UserError{
+		Msg:  "images.lock is not readable",
+		Hint: "Check permissions on images.lock.",
+		Code: "bad_images_lock",
+	}})
+	last := hs.m.toasts.shown[len(hs.m.toasts.shown)-1]
+	if !strings.Contains(last.text, "images.lock is not readable") || last.hint != "Check permissions on images.lock." {
+		t.Fatalf("structured images.lock toast = %+v, want preserved message and hint", last)
 	}
 }

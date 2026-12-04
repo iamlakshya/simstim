@@ -177,6 +177,12 @@ func hostRoomSeg(h *hostConn) (seg, bool) {
 	if h == nil || h.facts == nil || (h.facts.MemForSessions <= 0 && h.facts.Room <= 0) {
 		return seg{}, false
 	}
+	if h.factsStale {
+		if h.facts.Room <= 0 {
+			return seg{"full (stale)", sWarning}, true
+		}
+		return seg{render.FormatBytes(h.facts.Room) + " room (stale)", sWarning}, true
+	}
 	if h.facts.Room <= 0 {
 		return seg{"full", sWarning}, true
 	}
@@ -334,6 +340,9 @@ func (m *Model) hostDetail(h *hostConn, cw int) string {
 		parts = append(parts, "floor "+floor)
 	case now != "":
 		parts = append(parts, now)
+	}
+	if h.infoStale {
+		parts = append(parts, "info stale")
 	}
 	if i := h.info; i != nil {
 		if summary := client.FormatHealthSummary(i.Health); summary != "" {

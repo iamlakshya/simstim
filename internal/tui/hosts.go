@@ -38,9 +38,13 @@ type hostConn struct {
 	rtts      rttWindow // the round trips of the last minute (rtt.go)
 	rtt       rttSpread // their spread, as the launcher shows it
 	route     string    // resolved SSH route from `ssh -G` (spec 14.13)
-	info      *client.HostInfo
-	infoAt    time.Time
-	facts     *api.HostFacts
+	info       *client.HostInfo
+	infoAt     time.Time
+	infoStale  bool
+	doctorErr  string
+	facts      *api.HostFacts
+	factsStale bool
+	factsErr   string
 	backoff   time.Duration
 	listing   bool
 	pinging   bool

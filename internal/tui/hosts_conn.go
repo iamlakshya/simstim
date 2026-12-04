@@ -39,12 +39,20 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 			m.savedImagesErr = ""
 			return nil
 		}
-		errMsg := client.CleanLine(msg.err.Error())
-		if errMsg == m.savedImagesErr {
+		errMsg, hint, explicit := errTextExplicit(msg.err)
+		if !explicit {
+			hint = fmt.Sprintf("Fix or remove images.lock, or run %s image ls.", brand.Name)
+		}
+		key := errMsg + "\n" + hint
+		if key == m.savedImagesErr {
 			return nil
 		}
-		m.savedImagesErr = errMsg
-		return m.toastNext(toastWarning, "Could not read images.lock", errMsg)
+		m.savedImagesErr = key
+		text := "Could not read images.lock."
+		if errMsg != "" {
+			text = "Could not read images.lock: " + sentence(errMsg)
+		}
+		return m.toastNext(toastWarning, text, hint)
 	case refreshTickMsg:
 		return m.onRefreshTick()
 	case latencyTickMsg:
@@ -70,6 +78,7 @@ func (m *Model) adoptConn(h *hostConn, conn Conn, info *client.HostInfo, bumpGen
 		h.gen++
 	}
 	h.conn, h.status, h.err, h.backoff, h.facts = conn, stOnline, nil, 0, nil
+	h.infoStale, h.doctorErr, h.factsStale, h.factsErr = false, "", false, ""
 	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.rtts, h.rtt = nil, rttSpread{}
 	if info != nil {
@@ -123,6 +132,7 @@ func (m *Model) onConnDone(msg connDoneMsg) tea.Cmd {
 	}
 	old := h.conn
 	h.conn, h.status, h.rtts, h.rtt, h.facts = nil, stOffline, nil, rttSpread{}, nil
+	h.infoStale, h.doctorErr, h.factsStale, h.factsErr = false, "", false, ""
 	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.err = &client.UserError{
 		Msg:  "lost the connection to " + h.name(),
@@ -210,8 +220,13 @@ func (m *Model) onDoctor(msg doctorMsg) tea.Cmd {
 	}
 	h.doctoring = false
 	if msg.err != nil {
-		return nil
+		if errors.Is(msg.err, context.Canceled) || errors.Is(msg.err, client.ErrClosed) {
+			return nil
+		}
+		h.infoStale = true
+		return m.warnHostRefresh(h, &h.doctorErr, "Could not check "+h.name(), msg.err)
 	}
+	h.infoStale, h.doctorErr = false, ""
 	observedAt := msg.observedAt
 	if observedAt.IsZero() {
 		observedAt = m.now()
@@ -266,11 +281,33 @@ func (m *Model) onFacts(msg factsMsg) tea.Cmd {
 	}
 	h.factsing = false
 	if msg.err != nil {
-		return nil
+		if errors.Is(msg.err, context.Canceled) || errors.Is(msg.err, client.ErrClosed) {
+			return nil
+		}
+		h.factsStale = true
+		return m.warnHostRefresh(h, &h.factsErr, "Could not refresh capacity for "+h.name(), msg.err)
 	}
+	h.factsStale, h.factsErr = false, ""
 	f := client.CleanHostFacts(msg.facts)
 	h.facts = &f
 	return nil
+}
+
+func (m *Model) warnHostRefresh(h *hostConn, lastKey *string, prefix string, err error) tea.Cmd {
+	errMsg, hint, explicit := errTextExplicit(err)
+	if !explicit {
+		hint = fmt.Sprintf("%s host doctor %s", brand.Name, client.ShellQuote(h.name()))
+	}
+	key := errMsg + "\n" + hint
+	if key == *lastKey {
+		return nil
+	}
+	*lastKey = key
+	text := prefix + "."
+	if errMsg != "" {
+		text = prefix + ": " + sentence(errMsg)
+	}
+	return m.toastNext(toastWarning, text, hint)
 }
 
 // onFactsTick asks every online host for fresh sandbox facts every 10 s
