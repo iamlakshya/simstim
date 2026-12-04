@@ -82,6 +82,12 @@ func (e *Engine) buildNewArgsForStart(
 		RemoveOnExit: req.RemoveOnExit, RemoveWaitAttach: req.RemoveWaitAttach,
 		Need: needCopy, PlacedBy: req.PlacedBy, PlaceReason: req.PlaceReason,
 	}, req.Terminal, settings)
+	if req.CPUsSet {
+		a.CPUs = req.CPUs
+	}
+	if req.MemorySet {
+		a.MemoryMax = req.Memory
+	}
 	if req.BaseArgs != nil {
 		if a.Setup == "" {
 			a.Setup = req.BaseArgs.Setup
@@ -97,8 +103,20 @@ func (e *Engine) buildNewArgsForStart(
 			}
 			a.GrantTrust = gt
 		}
-		if !a.MakeFolder {
-			a.MakeFolder = req.BaseArgs.MakeFolder
+		if a.GuestHome == "" {
+			a.GuestHome = req.BaseArgs.GuestHome
+		}
+		if a.WorkspaceGuest == "" {
+			a.WorkspaceGuest = req.BaseArgs.WorkspaceGuest
+		}
+		if a.GuestCwd == "" {
+			a.GuestCwd = req.BaseArgs.GuestCwd
+		}
+		if a.GitUserName == "" {
+			a.GitUserName = req.BaseArgs.GitUserName
+		}
+		if a.GitUserEmail == "" {
+			a.GitUserEmail = req.BaseArgs.GitUserEmail
 		}
 	}
 	return a

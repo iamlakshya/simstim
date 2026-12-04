@@ -604,6 +604,101 @@ kind = "ssh-key"
 	if fetchCalls != 0 || string(retryRes.ResolvedArgs.Secrets["API_KEY"]) != "already-fetched" {
 		t.Fatalf("retry re-fetched secrets: calls=%d got=%v", fetchCalls, retryRes.ResolvedArgs.Secrets)
 	}
+
+	t.Run("BaseArgs preserves all launch fields and explicit request fields win", func(t *testing.T) {
+		baseOnly := &client.NewArgs{
+			Name:             "from-base",
+			Agent:            "claude",
+			AgentArgs:        []string{"-p", "hi"},
+			Continue:         true,
+			Argv:             []string{"sh", "-c", "echo hi"},
+			Cwd:              "/srv/app",
+			MakeFolder:       true,
+			Worktree:         true,
+			Base:             "origin/main",
+			Inline:           true,
+			Task:             "base-task",
+			RemoveOnExit:     true,
+			RemoveWaitAttach: true,
+			Setup:            api.SetupSkip,
+			CPUs:             3,
+			MemoryMax:        2 << 30,
+			Need:             &api.Need{MinLevel: api.LevelGVisor, Memory: 1 << 30},
+			PlacedBy:         "auto",
+			PlaceReason:      "best fit",
+			Cols:             132,
+			Rows:             42,
+			Term:             "xterm-256color",
+			GuestHome:        "/home/dev",
+			WorkspaceGuest:   "/work/app",
+			GuestCwd:         "/work/app/sub",
+			Secrets:          map[string]api.Secret{"API_KEY": "cached", "DEPLOY_KEY": got.Secrets["DEPLOY_KEY"]},
+			SSHKeys:          []string{"DEPLOY_KEY"},
+			SecretBinds:      got.SecretBinds,
+		}
+		baseRes, berr := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          h,
+			Conn:          fc,
+			BaseArgs:      baseOnly,
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if berr != nil {
+			t.Fatalf("StartSession(BaseArgs launch fields): %v", berr)
+		}
+		ga := baseRes.ResolvedArgs
+		if ga.Name != "from-base" || ga.Agent != "claude" || !slices.Equal(ga.AgentArgs, []string{"-p", "hi"}) || !ga.Continue {
+			t.Fatalf("launch identity/agent fields lost: %+v", ga)
+		}
+		if !slices.Equal(ga.Argv, []string{"sh", "-c", "echo hi"}) || ga.Cwd != "/srv/app" || !ga.MakeFolder || !ga.Worktree || ga.Base != "origin/main" {
+			t.Fatalf("argv/cwd/worktree/base fields lost: %+v", ga)
+		}
+		if !ga.Inline || ga.Task != "base-task" || !ga.RemoveOnExit || !ga.RemoveWaitAttach || ga.Setup != api.SetupSkip {
+			t.Fatalf("task/rm/setup/inline fields lost: %+v", ga)
+		}
+		if ga.CPUs != 3 || ga.MemoryMax != 2<<30 || ga.Need == nil || ga.Need.MinLevel != api.LevelGVisor || ga.PlacedBy != "auto" || ga.PlaceReason != "best fit" {
+			t.Fatalf("sizing/placement fields lost: %+v", ga)
+		}
+		if ga.Cols != 132 || ga.Rows != 42 || ga.Term != "xterm-256color" || ga.GuestHome != "/home/dev" || ga.WorkspaceGuest != "/work/app" || ga.GuestCwd != "/work/app/sub" {
+			t.Fatalf("terminal/guest mirror fields lost: %+v", ga)
+		}
+
+		// Explicit request fields take precedence over BaseArgs.
+		overrideRes, oerr := eng.StartSession(context.Background(), StartSessionRequest{
+			Host:          h,
+			Conn:          fc,
+			BaseArgs:      baseOnly,
+			Name:          "explicit-name",
+			AgentArgs:     []string{"--explicit"},
+			Argv:          []string{"true"},
+			Base:          "release",
+			Task:          "explicit-task",
+			CPUs:          6,
+			CPUsSet:       true,
+			Terminal:      Terminal{Cols: 80, Rows: 24, Term: "vt100"},
+			SkipResources: true,
+			SkipRemember:  true,
+		}, nil)
+		if oerr != nil {
+			t.Fatalf("StartSession(BaseArgs explicit override): %v", oerr)
+		}
+		oa := overrideRes.ResolvedArgs
+		if oa.Name != "explicit-name" || !slices.Equal(oa.AgentArgs, []string{"--explicit"}) || !slices.Equal(oa.Argv, []string{"true"}) || oa.Base != "release" || oa.Task != "explicit-task" || oa.CPUs != 6 || oa.Cols != 80 || oa.Term != "vt100" {
+			t.Fatalf("explicit request fields did not override BaseArgs: %+v", oa)
+		}
+
+		// Worktree from BaseArgs is normalised before PrepareStartResources runs.
+		_, serr := eng.PrepareSessionStart(context.Background(), StartSessionRequest{
+			Host:     h,
+			Conn:     fc,
+			BaseArgs: &client.NewArgs{Agent: "shell", Worktree: true},
+			SeedDirs: []string{t.TempDir()},
+		}, nil)
+		var sue *client.UserError
+		if !errors.As(serr, &sue) || sue.Code != "flags_conflict" {
+			t.Fatalf("PrepareSessionStart(BaseArgs.Worktree + SeedDirs) = %#v, want flags_conflict", serr)
+		}
+	})
 }
 
 func TestPrepareFullStartUsesFreshContextAfterDial(t *testing.T) {

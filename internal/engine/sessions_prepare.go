@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,61 +13,96 @@ import (
 
 // normalizeStartRequest folds pre-populated BaseArgs fields (such as those
 // carried by launcher retries) into req once so every start flows through
-// prepareFullStart.
+// prepareFullStart, with explicit fields on req taking precedence.
 func normalizeStartRequest(req StartSessionRequest) StartSessionRequest {
 	if req.BaseArgs == nil {
 		return req
 	}
 	a := *req.BaseArgs
-	if req.Agent == "" {
-		req.Agent = a.Agent
-	}
-	if req.Name == "" {
-		req.Name = a.Name
-	}
-	if req.Dir == "" {
-		req.Dir = a.Cwd
-	}
-	if req.Wall == "" {
-		req.Wall = a.Wall
-	}
+	normalizeStartLaunchFields(&req, a)
+	normalizeStartSandboxFields(&req, a)
+	normalizeStartMetadataFields(&req, a)
+	return req
+}
+
+func normalizeStartLaunchFields(req *StartSessionRequest, a client.NewArgs) {
+	req.Agent = fallbackString(req.Agent, a.Agent)
+	req.AgentArgs = fallbackStrings(req.AgentArgs, a.AgentArgs)
+	req.Continue = req.Continue || a.Continue
+	req.Argv = fallbackStrings(req.Argv, a.Argv)
+	req.InitialArgv = fallbackStrings(req.InitialArgv, a.InitialArgv)
+	req.Name = fallbackString(req.Name, a.Name)
+	req.Dir = fallbackString(req.Dir, a.Cwd)
+	req.MakeFolder = req.MakeFolder || a.MakeFolder
+	req.Worktree = req.Worktree || a.Worktree
+	req.Base = fallbackString(req.Base, a.Base)
+	req.Inline = req.Inline || a.Inline
+	req.Task = fallbackString(req.Task, a.Task)
+	req.RemoveOnExit = req.RemoveOnExit || a.RemoveOnExit
+	req.RemoveWaitAttach = req.RemoveWaitAttach || a.RemoveWaitAttach
+}
+
+func normalizeStartSandboxFields(req *StartSessionRequest, a client.NewArgs) {
+	req.Wall = fallbackString(req.Wall, a.Wall)
 	req.Downgrade = req.Downgrade || a.Downgrade
-	if req.Preset == "" {
-		req.Preset = a.Preset
-	}
-	if req.Profile == "" {
-		req.Profile = a.Profile
-	}
-	if len(req.Allow) == 0 {
-		req.Allow = a.NetworkAllow
-	}
-	if len(req.Deny) == 0 {
-		req.Deny = a.NetworkDeny
-	}
-	if len(req.Expose) == 0 {
-		req.Expose = a.ExposedSecrets
-	}
-	if len(req.SSHKeys) == 0 {
-		req.SSHKeys = a.SSHKeys
-	}
-	if req.Image == "" {
-		req.Image = a.Image
-	}
+	req.Preset = fallbackString(req.Preset, a.Preset)
+	req.Profile = fallbackString(req.Profile, a.Profile)
+	req.Allow = fallbackStrings(req.Allow, a.NetworkAllow)
+	req.Deny = fallbackStrings(req.Deny, a.NetworkDeny)
+	req.Expose = fallbackStrings(req.Expose, a.ExposedSecrets)
+	req.SSHKeys = fallbackStrings(req.SSHKeys, a.SSHKeys)
+	req.Image = fallbackString(req.Image, a.Image)
 	req.KeepSystem = req.KeepSystem || a.KeepSystem
 	req.Docker = req.Docker || a.Docker
-	if req.In == "" {
-		req.In = a.In
+	req.In = fallbackString(req.In, a.In)
+	req.Setup = fallbackString(req.Setup, a.Setup)
+	if !req.CPUsSet && req.CPUs == 0 && a.CPUs > 0 {
+		req.CPUs = a.CPUs
+		req.CPUsSet = true
 	}
+	if !req.MemorySet && req.Memory == 0 && a.MemoryMax > 0 {
+		req.Memory = a.MemoryMax
+		req.MemorySet = true
+	}
+}
+
+func normalizeStartMetadataFields(req *StartSessionRequest, a client.NewArgs) {
 	if req.PreFetchedSecrets == nil && a.Secrets != nil {
 		req.PreFetchedSecrets = a.Secrets
 	}
 	if req.SecretBinds == nil && a.SecretBinds != nil {
 		req.SecretBinds = a.SecretBinds
 	}
-	if len(req.InitialArgv) == 0 && len(a.InitialArgv) > 0 {
-		req.InitialArgv = a.InitialArgv
+	if req.Need == nil && a.Need != nil {
+		cp := *a.Need
+		req.Need = &cp
 	}
-	return req
+	req.PlacedBy = fallbackString(req.PlacedBy, a.PlacedBy)
+	req.PlaceReason = fallbackString(req.PlaceReason, a.PlaceReason)
+	if req.Terminal.Cols == 0 {
+		req.Terminal.Cols = a.Cols
+	}
+	if req.Terminal.Rows == 0 {
+		req.Terminal.Rows = a.Rows
+	}
+	req.Terminal.Term = fallbackString(req.Terminal.Term, a.Term)
+	req.Terminal.ColorTerm = fallbackString(req.Terminal.ColorTerm, a.ColorTerm)
+	req.Terminal.TermProgram = fallbackString(req.Terminal.TermProgram, a.TermProgram)
+	req.Terminal.TermProgramVersion = fallbackString(req.Terminal.TermProgramVersion, a.TermProgramVersion)
+}
+
+func fallbackString(cur, base string) string {
+	if cur != "" {
+		return cur
+	}
+	return base
+}
+
+func fallbackStrings(cur, base []string) []string {
+	if len(cur) > 0 || len(base) == 0 {
+		return cur
+	}
+	return slices.Clone(base)
 }
 
 func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
@@ -158,7 +194,7 @@ func (e *Engine) resolvePreDialWall(
 	if req.WallResolved {
 		if req.BaseArgs != nil {
 			wallPlan = client.WallPlan{
-				Level:          firstNonEmpty(req.BaseArgs.Wall, req.Wall),
+				Level:          firstNonEmpty(req.Wall, req.BaseArgs.Wall),
 				Downgraded:     req.BaseArgs.Downgrade || req.Downgrade,
 				Floor:          req.BaseArgs.WallFloor,
 				DowngradedFrom: req.BaseArgs.DowngradedFrom,
