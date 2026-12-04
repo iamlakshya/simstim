@@ -20,6 +20,8 @@ type sessRow struct {
 	kind          rowKind
 	h             *hostConn
 	s             client.Session
+	ordinal       int  // 1-based session number for rowSession (0 for headers/notes)
+	sessIdx       int  // index into h.sessions for rowSession (-1 otherwise)
 	indent        bool // true for child sessions drawn under their sandbox's primary session
 	hasAdvisory   bool
 	policyDrifted bool
@@ -50,6 +52,9 @@ type rowsCache struct {
 	configInvalid bool
 	stamps        []rowsHostStamp
 	rows          []sessRow
+	sessionCount  int
+	hasWall       bool
+	byKey         map[sessKey]int
 }
 
 // hostSessionCounts caches the counts of needs-input and animating sessions
@@ -116,11 +121,16 @@ func (m *Model) rowsCacheValid() bool {
 	return true
 }
 
-func (m *Model) makeSessRow(h *hostConn, s client.Session, indent bool) sessRow {
+func rowHasWall(s client.Session) bool {
+	return api.IsWalled(s.Wall) || (s.Wall != nil && s.Wall.DowngradedFrom != "")
+}
+
+func (m *Model) makeSessRow(h *hostConn, s client.Session, sessIdx int, indent bool) sessRow {
 	return sessRow{
 		kind:          rowSession,
 		h:             h,
 		s:             s,
+		sessIdx:       sessIdx,
 		indent:        indent,
 		hasAdvisory:   len(client.SessionAdvisories(s)) > 0,
 		policyDrifted: m.sessionPolicyDrifted(h, s),
@@ -159,15 +169,14 @@ func matchSession(q string, row client.Session) bool {
 	return strings.HasPrefix(s.ID, q) || strings.Contains(strings.ToLower(s.Agent), lq) || strings.Contains(strings.ToLower(s.Cwd), lq)
 }
 
-// rows lists the sessions screen: one host's sessions, or every host's
-// grouped under its name. The ordered list and per-row badges are cached until
-// sessions, hosts, view filters, or settings change.
-func (m *Model) rows() []sessRow {
+// rowsMeta returns the cached ordered sessions list along with its precomputed
+// session count and wall-column flag so render paths stay O(visible rows).
+func (m *Model) rowsMeta() (rows []sessRow, sessionCount int, hasWall bool) {
 	if m.screen != scrSessions {
-		return nil
+		return nil, 0, false
 	}
 	if m.rowsCacheValid() {
-		return m.rowCache.rows
+		return m.rowCache.rows, m.rowCache.sessionCount, m.rowCache.hasWall
 	}
 	var out []sessRow
 	if h := m.selectedHost(); h != nil {
@@ -177,13 +186,25 @@ func (m *Model) rows() []sessRow {
 			list := m.sessionsOf(h)
 			switch {
 			case len(list) > 0:
-				out = append(out, sessRow{kind: rowHeader, h: h})
+				out = append(out, sessRow{kind: rowHeader, h: h, sessIdx: -1})
 				out = append(out, m.groupSandboxRows(h, list)...)
 			case h.status == stFailed:
-				out = append(out, sessRow{kind: rowHeader, h: h}, sessRow{kind: rowNote, h: h})
+				out = append(out, sessRow{kind: rowHeader, h: h, sessIdx: -1}, sessRow{kind: rowNote, h: h, sessIdx: -1})
 			case h.status == stOffline:
-				out = append(out, sessRow{kind: rowHeader, h: h})
+				out = append(out, sessRow{kind: rowHeader, h: h, sessIdx: -1})
 			}
+		}
+	}
+	byKey := make(map[sessKey]int, len(out))
+	for i := range out {
+		if out[i].kind != rowSession {
+			continue
+		}
+		sessionCount++
+		out[i].ordinal = sessionCount
+		byKey[out[i].key()] = i
+		if !hasWall && rowHasWall(out[i].s) {
+			hasWall = true
 		}
 	}
 	stamps := m.rowCache.stamps[:0]
@@ -199,14 +220,36 @@ func (m *Model) rows() []sessRow {
 		configInvalid: m.configInvalid,
 		stamps:        stamps,
 		rows:          out,
+		sessionCount:  sessionCount,
+		hasWall:       hasWall,
+		byKey:         byKey,
 	}
-	return out
+	return out, sessionCount, hasWall
+}
+
+// rows lists the sessions screen: one host's sessions, or every host's
+// grouped under its name. The ordered list and per-row badges are cached until
+// sessions, hosts, view filters, or settings change.
+func (m *Model) rows() []sessRow {
+	rows, _, _ := m.rowsMeta()
+	return rows
+}
+
+func (m *Model) cachedSessionRowCount() int {
+	_, n, _ := m.rowsMeta()
+	return n
 }
 
 // groupSandboxRows orders sessions of one host so every child session whose
 // primary session is visible sits directly underneath its primary session,
 // indented (isolation spec 6.11).
 func (m *Model) groupSandboxRows(h *hostConn, list []client.Session) []sessRow {
+	idxByID := make(map[string]int, len(h.sessions))
+	for i := range h.sessions {
+		if _, exists := idxByID[h.sessions[i].ID]; !exists {
+			idxByID[h.sessions[i].ID] = i
+		}
+	}
 	present := make(map[string]bool, len(list))
 	for _, s := range list {
 		present[s.ID] = true
@@ -222,9 +265,17 @@ func (m *Model) groupSandboxRows(h *hostConn, list []client.Session) []sessRow {
 	}
 	out := make([]sessRow, 0, len(list))
 	for _, r := range roots {
-		out = append(out, m.makeSessRow(h, r, false))
+		idx, ok := idxByID[r.ID]
+		if !ok {
+			idx = -1
+		}
+		out = append(out, m.makeSessRow(h, r, idx, false))
 		for _, c := range children[r.ID] {
-			out = append(out, m.makeSessRow(h, c, true))
+			cidx, ok := idxByID[c.ID]
+			if !ok {
+				cidx = -1
+			}
+			out = append(out, m.makeSessRow(h, c, cidx, true))
 		}
 	}
 	return out
@@ -253,6 +304,20 @@ func (m *Model) selectedPair() (*hostConn, *client.Session) {
 	if m.screen != scrSessions || m.sel == (sessKey{}) {
 		return nil, nil
 	}
+	rows := m.rows()
+	if m.selIdx >= 0 && m.selIdx < len(rows) {
+		r := rows[m.selIdx]
+		if r.kind == rowSession && r.key() == m.sel && r.h != nil &&
+			r.sessIdx >= 0 && r.sessIdx < len(r.h.sessions) && r.h.sessions[r.sessIdx].ID == m.sel.id {
+			return r.h, &r.h.sessions[r.sessIdx]
+		}
+	}
+	if idx, ok := m.rowCache.byKey[m.sel]; ok && idx >= 0 && idx < len(rows) {
+		r := rows[idx]
+		if r.h != nil && r.sessIdx >= 0 && r.sessIdx < len(r.h.sessions) && r.h.sessions[r.sessIdx].ID == m.sel.id {
+			return r.h, &r.h.sessions[r.sessIdx]
+		}
+	}
 	h := m.hostByName(m.sel.host)
 	if h == nil {
 		return nil, nil
@@ -272,10 +337,8 @@ func (m *Model) syncSel() {
 	m.hostSel = max(min(m.hostSel, len(m.visibleHosts())-1), 0)
 	rows := m.rows()
 	find := func(k sessKey) int {
-		for i, r := range rows {
-			if r.kind == rowSession && r.key() == k {
-				return i
-			}
+		if idx, ok := m.rowCache.byKey[k]; ok {
+			return idx
 		}
 		return -1
 	}

@@ -243,7 +243,7 @@ func startedMsgFromResult(
 func (m *Model) attachSelected() tea.Cmd {
 	h, s := m.selectedPair()
 	if s == nil {
-		if sessionRows(m.rows()) == 0 {
+		if m.cachedSessionRowCount() == 0 {
 			return m.openQuickStart()
 		}
 		return nil

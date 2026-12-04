@@ -159,6 +159,7 @@ type searchCache struct {
 	configInvalid bool
 	stamps        []rowsHostStamp
 	rows          []sessRow
+	hasWall       bool
 }
 
 func (m *Model) searchCacheValid(raw []rune) bool {
@@ -175,24 +176,26 @@ func (m *Model) searchCacheValid(raw []rune) bool {
 	return true
 }
 
-// results are the sessions of every host that match the search, the ones
-// that need you first. Results are cached until the query, settings or host
-// session lists change.
-func (m *Model) results() []sessRow {
+// resultsMeta returns the cached search results and whether any row carries a
+// wall mark so searchView renders in O(visible rows).
+func (m *Model) resultsMeta() (rows []sessRow, hasWall bool) {
 	var raw []rune
 	if m.prompt != nil {
 		raw = m.prompt.in.val
 	}
 	if m.searchCacheValid(raw) {
-		return m.searchCache.rows
+		return m.searchCache.rows, m.searchCache.hasWall
 	}
 	q := strings.TrimSpace(string(raw))
 	var out []sessRow
 	for _, h := range m.hosts {
 		_, hostHit := fuzzy(q, h.name())
-		for _, s := range h.sessions {
+		for i, s := range h.sessions {
 			if q == "" || hostHit || matchSession(q, s) {
-				out = append(out, m.makeSessRow(h, s, false))
+				out = append(out, m.makeSessRow(h, s, i, false))
+				if !hasWall && rowHasWall(s) {
+					hasWall = true
+				}
 			}
 		}
 	}
@@ -207,7 +210,16 @@ func (m *Model) results() []sessRow {
 	m.searchCache.configInvalid = m.configInvalid
 	m.searchCache.stamps = stamps
 	m.searchCache.rows = out
-	return out
+	m.searchCache.hasWall = hasWall
+	return out, hasWall
+}
+
+// results are the sessions of every host that match the search, the ones
+// that need you first. Results are cached until the query, settings or host
+// session lists change.
+func (m *Model) results() []sessRow {
+	rows, _ := m.resultsMeta()
+	return rows
 }
 
 // openSearchResult closes the search line, selects r on its host, and attaches.

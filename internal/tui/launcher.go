@@ -249,8 +249,8 @@ func (m *Model) sessionsView(cw int) listView {
 		v.crumb = sFaint.Render("› ") + sBold.Render(m.decode(h.name(), m.revealAt))
 		v.facts = m.hostState(h, cw-cells(m.headLeft(v.crumb))-2)
 	}
-	rows := m.rows()
-	if sessionRows(rows) == 0 {
+	rows, sessCount, hasWall := m.rowsMeta()
+	if sessCount == 0 {
 		// With no session to act on, offer only what works here.
 		emptyHints := make([]hint, 0, 4)
 		if h != nil && (h.status == stOffline || h.status == stFailed) {
@@ -268,20 +268,10 @@ func (m *Model) sessionsView(cw int) listView {
 		}
 		return v
 	}
-	hasWall := rowsHaveWall(rows)
 	cols := sessCols(cw-2, hasWall)
-	n := 0
-	for i := range m.sessTop {
-		if rows[i].kind == rowSession {
-			n++
-		}
-	}
 	v.listed, v.top, v.sel = true, m.sessTop, m.selIdx
 	for i := m.sessTop; i < len(rows) && i < m.sessTop+m.listRoom(); i++ {
-		if rows[i].kind == rowSession {
-			n++
-		}
-		v.rows = append(v.rows, marker(i == m.selIdx && rows[i].kind == rowSession)+m.sessRowView(rows[i], n, cols, i == m.selIdx, false))
+		v.rows = append(v.rows, marker(i == m.selIdx && rows[i].kind == rowSession)+m.sessRowView(rows[i], rows[i].ordinal, cols, i == m.selIdx, false))
 	}
 	if hc, s := m.selectedPair(); s != nil {
 		v.detail = "  " + m.sessionDetail(hc, *s, cw-2, false)
@@ -296,14 +286,14 @@ func (m *Model) sessionsView(cw int) listView {
 func (m *Model) searchView(cw int) listView {
 	v := listView{crumb: sFaint.Render("› ") + sBold.Render("search"), facts: sFaint.Render("every host"),
 		hints: []hint{{"enter", "attach"}, {"↑↓", "move"}, {"esc", "close"}}}
-	rs := m.results()
+	rs, hasWall := m.resultsMeta()
 	p := m.prompt
 	p.sel = min(p.sel, max(len(rs)-1, 0))
 	if len(rs) == 0 {
 		v.rows = []string{"  " + sFaint.Render(trunc(fmt.Sprintf("Nothing matches '%s'.", p.in.value()), cw-2))}
 		return v
 	}
-	cols := sessCols(cw-2, rowsHaveWall(rs))
+	cols := sessCols(cw-2, hasWall)
 	room := m.listRoom()
 	top := max(0, p.sel-room+1)
 	v.listed, v.top, v.sel = true, top, p.sel
@@ -342,15 +332,6 @@ const minFolder = 8
 type sessColumns struct {
 	name, folder, row int
 	wallMark          bool
-}
-
-func rowsHaveWall(rows []sessRow) bool {
-	for _, r := range rows {
-		if r.kind == rowSession && (api.IsWalled(r.s.Wall) || (r.s.Wall != nil && r.s.Wall.DowngradedFrom != "")) {
-			return true
-		}
-	}
-	return false
 }
 
 func sessCols(cw int, wallMark ...bool) sessColumns {

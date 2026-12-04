@@ -376,3 +376,54 @@ func TestPickerRenderWorkIndependentOfTotalMatchCount(t *testing.T) {
 		t.Fatalf("picker.render() allocs scaled with total rows: small(20)=%.1f large(500)=%.1f", smallAllocs, largeAllocs)
 	}
 }
+
+func TestSessionsViewUsesCachedRowMetadataAndConstantLookup(t *testing.T) {
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	list := make([]client.Session, 300)
+	for i := range list {
+		var w *api.WallInfo
+		if i == 299 {
+			w = &api.WallInfo{Level: api.LevelGVisor}
+		}
+		list[i] = client.Session{
+			ID:    fmt.Sprintf("v%07d", i),
+			Name:  fmt.Sprintf("sess-%03d", i),
+			Agent: "claude",
+			Cwd:   "/work/app",
+			State: api.StateIdle,
+			Alive: true,
+			Since: now.Add(-time.Duration(i) * time.Minute),
+			Wall:  w,
+		}
+	}
+	be.state["box"] = &fakeHost{sessions: list}
+	hs := newHarness(t, be, 120, 24)
+	hs.key("enter")
+	rows, count, hasWall := hs.m.rowsMeta()
+	if count != 300 || !hasWall || len(rows) != 300 {
+		t.Fatalf("rowsMeta = (len=%d count=%d hasWall=%v), want (300, 300, true)", len(rows), count, hasWall)
+	}
+	if rows[0].ordinal != 1 || rows[299].ordinal != 300 {
+		t.Fatalf("ordinals = (%d, %d), want (1, 300)", rows[0].ordinal, rows[299].ordinal)
+	}
+	// Scroll near the end and select the last row.
+	hs.m.selIdx = 299
+	hs.m.sel = rows[299].key()
+	hs.m.scrollTo()
+	h, s := hs.m.selectedPair()
+	if h == nil || s == nil || s.ID != rows[299].s.ID {
+		t.Fatalf("selectedPair = (%v, %v), want %s", h, s, rows[299].s.ID)
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		_, _, _ = hs.m.rowsMeta()
+		_, _ = hs.m.selectedPair()
+	})
+	if allocs != 0 {
+		t.Fatalf("cached rowsMeta+selectedPair allocated %.1f times/op, want 0", allocs)
+	}
+	v := hs.m.sessionsView(116)
+	if len(v.rows) != hs.m.listRoom() {
+		t.Fatalf("rendered %d rows, want visible window %d", len(v.rows), hs.m.listRoom())
+	}
+}

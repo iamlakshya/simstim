@@ -235,7 +235,7 @@ func registry() []*command {
 			run: (*Model).openNewSession},
 		{noun: "session", verb: "attach", cli: "attach", defaultScope: onSessions,
 			why: func(m *Model) string {
-				if m.screen == scrSessions && m.selected() == nil && sessionRows(m.rows()) == 0 {
+				if m.screen == scrSessions && m.selected() == nil && m.cachedSessionRowCount() == 0 {
 					return ""
 				}
 				return needAgent(m)
