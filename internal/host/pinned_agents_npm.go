@@ -1,12 +1,9 @@
 package host
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 )
 
 var safeEntryRelPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
@@ -129,113 +127,28 @@ func verifyExtractedNPM(dir, kind, version, binName, archiveSHA string) (PinnedA
 }
 
 func extractNPMTarball(ctx context.Context, archivePath, pkgDir string) error {
-	if err := ctx.Err(); err != nil {
+	err := supply.ExtractTarGzDir(ctx, archivePath, pkgDir, supply.ExtractTarGzOptions{
+		MaxEntries:       maxExtractedAgentFiles,
+		MaxBytes:         maxExtractedAgentBytes,
+		MaxExpandedBytes: maxTarGzStreamBytes,
+		AllowSymlinks:    false,
+		RequiredPrefix:   "package",
+		DirMode:          0o700,
+		FileMode:         0o600,
+	})
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
+	case errors.Is(err, supply.ErrArchiveTooLarge):
+		return UserError("runtime_too_big", err.Error(), "Update the host helper.")
+	case errors.Is(err, supply.ErrArchiveInvalid):
+		return UserError("digest_mismatch", err.Error(), "Remove the cached artefact and retry.")
+	default:
+		return fmt.Errorf("extract npm tarball: %w", err)
 	}
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return fmt.Errorf("open verified npm tarball: %w", err)
-	}
-	defer f.Close()
-
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return UserError("digest_mismatch", fmt.Sprintf("verified npm tarball is not valid gzip: %v", err), "Remove the cached artefact and retry.")
-	}
-	defer gz.Close()
-
-	root, err := os.OpenRoot(pkgDir)
-	if err != nil {
-		return fmt.Errorf("open package extract root: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-
-	stream := &io.LimitedReader{R: gz, N: maxTarGzStreamBytes + 1}
-	tr := tar.NewReader(stream)
-	var totalBytes int64
-	fileCount := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		hdr, rerr := tr.Next()
-		if stream.N == 0 {
-			return UserError("runtime_too_big", "npm tarball exceeds maximum decompressed stream size", "Update the host helper.")
-		}
-		if errors.Is(rerr, io.EOF) {
-			return nil
-		}
-		if rerr != nil {
-			return UserError("digest_mismatch", fmt.Sprintf("verified npm tarball is corrupt: %v", rerr), "Remove the cached artefact and retry.")
-		}
-		if err := extractNPMTarEntry(root, tr, hdr, &fileCount, &totalBytes); err != nil {
-			if stream.N == 0 {
-				return UserError("runtime_too_big", "npm tarball exceeds maximum decompressed stream size", "Update the host helper.")
-			}
-			return err
-		}
-		if stream.N == 0 {
-			return UserError("runtime_too_big", "npm tarball exceeds maximum decompressed stream size", "Update the host helper.")
-		}
-	}
-}
-
-func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCount *int, totalBytes *int64) error {
-	*fileCount++
-	if *fileCount > maxExtractedAgentFiles {
-		return UserError("runtime_too_big", "npm tarball exceeds maximum entry count", "Update the host helper.")
-	}
-	if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader {
-		return nil
-	}
-	cleaned, cerr := cleanTarMember(hdr.Name)
-	if cerr != nil {
-		return UserError("digest_mismatch", fmt.Sprintf("npm tarball has unsafe path %q", hdr.Name), "Update the host helper.")
-	}
-	if cleaned == "package" {
-		if hdr.Typeflag != tar.TypeDir {
-			return UserError("digest_mismatch", fmt.Sprintf("npm tarball root entry %q has unsupported type %q", hdr.Name, hdr.Typeflag), "Update the host helper.")
-		}
-		return nil
-	}
-	rel, ok := strings.CutPrefix(cleaned, "package/")
-	if !ok || rel == "" {
-		return UserError("digest_mismatch", fmt.Sprintf("npm tarball entry %q is outside package/", hdr.Name), "Update the host helper.")
-	}
-	if hdr.Typeflag == tar.TypeDir {
-		if err := root.MkdirAll(rel, 0o700); err != nil {
-			return fmt.Errorf("create npm dir %s: %w", rel, err)
-		}
-		return nil
-	}
-	if hdr.Typeflag != tar.TypeReg {
-		return UserError("digest_mismatch", fmt.Sprintf("npm tarball contains unsupported entry type %q at %s", hdr.Typeflag, rel), "Update the host helper.")
-	}
-	if hdr.Size < 0 || hdr.Size > maxExtractedAgentBytes-*totalBytes {
-		return UserError("runtime_too_big", "npm tarball exceeds maximum uncompressed size", "Update the host helper.")
-	}
-	if dir := path.Dir(rel); dir != "." && dir != "" {
-		if err := root.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create parent dir %s: %w", dir, err)
-		}
-	}
-	out, oerr := root.OpenFile(rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if oerr != nil {
-		return fmt.Errorf("create npm file %s: %w", rel, oerr)
-	}
-	n, copyErr := io.Copy(out, io.LimitReader(tr, hdr.Size+1))
-	closeErr := out.Close()
-	if copyErr != nil {
-		return fmt.Errorf("extract npm file %s: %w", rel, copyErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close npm file %s: %w", rel, closeErr)
-	}
-	if n != hdr.Size {
-		return UserError("digest_mismatch", fmt.Sprintf("npm file %s was cut short", rel), "Retry.")
-	}
-	*totalBytes += n
-	return nil
 }
 
 func cleanNPMEntrypoint(raw string) (string, error) {

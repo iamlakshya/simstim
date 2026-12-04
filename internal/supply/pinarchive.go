@@ -177,12 +177,26 @@ func DownloadChecked(ctx context.Context, hc *http.Client, opts DownloadOptions)
 	return tmpPath, nil
 }
 
+// ErrArchiveTooLarge reports a tar.gz extraction that exceeded its entry,
+// decompressed-stream, or extracted-byte limit.
+var ErrArchiveTooLarge = errors.New("archive exceeds size or entry limit")
+
+// ErrArchiveInvalid reports a corrupt, unsafe, or unsupported archive entry.
+var ErrArchiveInvalid = errors.New("invalid archive")
+
 // ExtractTarGzOptions configures bounded, os.Root-confined tar.gz extraction.
 type ExtractTarGzOptions struct {
 	MaxEntries       int
 	MaxBytes         int64
 	MaxExpandedBytes int64
 	AllowSymlinks    bool
+	// RequiredPrefix, when non-empty (for example "package"), requires every
+	// non-metadata tar entry to either be that root directory or live beneath
+	// RequiredPrefix+"/", and strips that prefix when extracting.
+	RequiredPrefix string
+	// DirMode and FileMode override default 0o750 / 0o644 permissions when non-zero.
+	DirMode  os.FileMode
+	FileMode os.FileMode
 }
 
 func resolveExtractTarGzLimits(opts ExtractTarGzOptions) (maxEntries int, maxBytes, maxExpanded int64) {
@@ -225,7 +239,7 @@ func ExtractTarGzDir(ctx context.Context, archivePath, dst string, opts ExtractT
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("extract archive cancelled: %w", ctxErr)
 		}
-		return fmt.Errorf("open gzip stream: %w", err)
+		return fmt.Errorf("%w: open gzip stream: %w", ErrArchiveInvalid, err)
 	}
 	defer gz.Close()
 
@@ -256,19 +270,22 @@ func ExtractTarGzDir(ctx context.Context, archivePath, dst string, opts ExtractT
 				return fmt.Errorf("extract archive cancelled: %w", ctxErr)
 			}
 			if errors.Is(err, errArchiveExpandedLimit) {
-				return fmt.Errorf("archive expanded data exceeds %s limit", formatByteLimit(maxExpanded))
+				return fmt.Errorf("%w: archive expanded data exceeds %s limit", ErrArchiveTooLarge, formatByteLimit(maxExpanded))
 			}
-			return fmt.Errorf("read tar entry: %w", err)
+			return fmt.Errorf("%w: read tar entry: %w", ErrArchiveInvalid, err)
 		}
 		entries++
 		if entries > maxEntries {
-			return fmt.Errorf("archive has more than %d entries", maxEntries)
+			return fmt.Errorf("%w: archive has more than %d entries", ErrArchiveTooLarge, maxEntries)
 		}
-		rel, err := safeRelPath(hdr.Name)
+		if isTarMetaHeader(hdr.Typeflag) {
+			continue
+		}
+		rel, skip, err := resolveArchiveRelPath(hdr, opts.RequiredPrefix)
 		if err != nil {
 			return err
 		}
-		if rel == "." {
+		if skip {
 			continue
 		}
 		remaining := maxBytes - totalBytes
@@ -278,6 +295,33 @@ func ExtractTarGzDir(ctx context.Context, archivePath, dst string, opts ExtractT
 		}
 		totalBytes += written
 	}
+}
+
+func isTarMetaHeader(typ byte) bool {
+	return typ == tar.TypeXHeader || typ == tar.TypeXGlobalHeader || typ == tar.TypeGNULongName || typ == tar.TypeGNULongLink
+}
+
+func resolveArchiveRelPath(hdr *tar.Header, requiredPrefix string) (rel string, skip bool, err error) {
+	rel, err = safeRelPath(hdr.Name)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %w", ErrArchiveInvalid, err)
+	}
+	if requiredPrefix == "" {
+		return rel, rel == ".", nil
+	}
+	prefix := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(requiredPrefix)), "/")
+	slashRel := filepath.ToSlash(rel)
+	if slashRel == prefix {
+		if hdr.Typeflag != tar.TypeDir {
+			return "", false, fmt.Errorf("%w: archive root entry %q has unsupported type %d", ErrArchiveInvalid, hdr.Name, hdr.Typeflag)
+		}
+		return "", true, nil
+	}
+	trimmed, ok := strings.CutPrefix(slashRel, prefix+"/")
+	if !ok || trimmed == "" {
+		return "", false, fmt.Errorf("%w: archive entry %q is outside %s/", ErrArchiveInvalid, hdr.Name, prefix)
+	}
+	return filepath.FromSlash(trimmed), false, nil
 }
 
 func safeRelPath(name string) (string, error) {
@@ -315,44 +359,51 @@ func rejectSymlinkComponents(root *os.Root, rel string) error {
 }
 
 func extractTarEntry(ctx context.Context, r io.Reader, hdr *tar.Header, root *os.Root, rel string, remaining, maxBytes, maxExpanded int64, opts ExtractTarGzOptions) (int64, error) {
+	dirMode := opts.DirMode
+	if dirMode == 0 {
+		dirMode = 0o750
+	}
 	switch hdr.Typeflag {
 	case tar.TypeDir:
 		if err := rejectSymlinkComponents(root, rel); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: %w", ErrArchiveInvalid, err)
 		}
-		if err := root.MkdirAll(rel, 0o750); err != nil {
+		if err := root.MkdirAll(rel, dirMode); err != nil {
 			return 0, fmt.Errorf("make directory %s: %w", hdr.Name, err)
 		}
 		return 0, nil
 	case tar.TypeReg:
-		return extractTarReg(ctx, r, hdr, root, rel, remaining, maxBytes, maxExpanded)
+		return extractTarReg(ctx, r, hdr, root, rel, remaining, maxBytes, maxExpanded, dirMode, opts.FileMode)
 	case tar.TypeSymlink:
 		if !opts.AllowSymlinks {
-			return 0, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
+			return 0, fmt.Errorf("%w: unsupported tar entry type %d for %q", ErrArchiveInvalid, hdr.Typeflag, hdr.Name)
 		}
 		return 0, extractTarSymlink(hdr, root, rel)
 	case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
 		return 0, nil
 	default:
-		return 0, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
+		return 0, fmt.Errorf("%w: unsupported tar entry type %d for %q", ErrArchiveInvalid, hdr.Typeflag, hdr.Name)
 	}
 }
 
-func extractTarReg(ctx context.Context, r io.Reader, hdr *tar.Header, root *os.Root, rel string, remaining, maxBytes, maxExpanded int64) (int64, error) {
+func extractTarReg(ctx context.Context, r io.Reader, hdr *tar.Header, root *os.Root, rel string, remaining, maxBytes, maxExpanded int64, dirMode, fixedFileMode os.FileMode) (int64, error) {
 	if err := rejectSymlinkComponents(root, rel); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", ErrArchiveInvalid, err)
 	}
 	if parent := filepath.Dir(rel); parent != "." {
-		if err := root.MkdirAll(parent, 0o750); err != nil {
+		if err := root.MkdirAll(parent, dirMode); err != nil {
 			return 0, fmt.Errorf("make parent for %s: %w", hdr.Name, err)
 		}
 	}
 	if hdr.Size < 0 || hdr.Size > remaining {
-		return 0, fmt.Errorf("archive exceeds %s extracted limit", formatByteLimit(maxBytes))
+		return 0, fmt.Errorf("%w: archive exceeds %s extracted limit", ErrArchiveTooLarge, formatByteLimit(maxBytes))
 	}
-	mode := os.FileMode(0o644)
-	if hdr.Mode&0o111 != 0 {
-		mode = 0o755
+	mode := fixedFileMode
+	if mode == 0 {
+		mode = os.FileMode(0o644)
+		if hdr.Mode&0o111 != 0 {
+			mode = 0o755
+		}
 	}
 	out, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	if err != nil {
@@ -366,7 +417,7 @@ func extractTarReg(ctx context.Context, r io.Reader, hdr *tar.Header, root *os.R
 			return 0, fmt.Errorf("extract archive cancelled: %w", ctxErr)
 		}
 		if errors.Is(copyErr, errArchiveExpandedLimit) {
-			return 0, fmt.Errorf("archive expanded data exceeds %s limit", formatByteLimit(maxExpanded))
+			return 0, fmt.Errorf("%w: archive expanded data exceeds %s limit", ErrArchiveTooLarge, formatByteLimit(maxExpanded))
 		}
 		return 0, fmt.Errorf("write %s: %w", hdr.Name, copyErr)
 	}
@@ -374,7 +425,7 @@ func extractTarReg(ctx context.Context, r io.Reader, hdr *tar.Header, root *os.R
 		return 0, fmt.Errorf("close %s: %w", hdr.Name, closeErr)
 	}
 	if n > remaining {
-		return 0, fmt.Errorf("archive exceeds %s extracted limit", formatByteLimit(maxBytes))
+		return 0, fmt.Errorf("%w: archive exceeds %s extracted limit", ErrArchiveTooLarge, formatByteLimit(maxBytes))
 	}
 	return n, nil
 }

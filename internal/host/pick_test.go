@@ -49,6 +49,19 @@ func TestParseChoice(t *testing.T) {
 			t.Errorf("parseChoice(%q) = %d, %v, %v", c.in, i, quit, err)
 		}
 	}
+
+	// Positional CLI selector resolves valid session names "q", "quit", and "exit" (Agy #8).
+	namedQuit := []SessionInfo{
+		{ID: "qqqq2345", Name: "q", Alive: true},
+		{ID: "exit2345", Name: "exit", Alive: true},
+		{ID: "quit2345", Name: "quit", Alive: true},
+	}
+	for wantIdx, name := range []string{"q", "exit", "quit"} {
+		got, err := resolvePickSession(name, namedQuit)
+		if err != nil || got != wantIdx {
+			t.Fatalf("resolvePickSession(%q) = (%d, %v), want (%d, nil)", name, got, err, wantIdx)
+		}
+	}
 }
 
 func TestMenuFitsASmallTerminal(t *testing.T) {
@@ -79,6 +92,17 @@ func TestMenuFitsASmallTerminal(t *testing.T) {
 	}
 	if p := pickable(append(list, SessionInfo{ID: "x", Alive: false})); len(p) != 4 {
 		t.Errorf("pickable kept %d sessions", len(p))
+	}
+
+	// Control bytes such as RIS (ESC c) in session metadata or attach errors must never reach the terminal (Codex #4 & #11).
+	dirty := []SessionInfo{{ID: "ris12345", Name: "work\x1bcreset", Agent: "cl\x1bc", State: "working\x1bc", Alive: true}}
+	if rendered := menu("box\x1bc", dirty, now, 80); strings.ContainsRune(rendered, 0x1b) {
+		t.Fatalf("menu emitted raw ESC/RIS bytes: %q", rendered)
+	}
+	pe := &proto.Error{Code: "attach_refused", Message: "policy\x1bc forbids attach", Hint: "Run\x1bc host doctor."}
+	formatted := formatPickAttachError(pe)
+	if strings.ContainsRune(formatted, 0x1b) || !strings.Contains(formatted, "Try: ") || !strings.Contains(formatted, "host doctor.") {
+		t.Fatalf("formatPickAttachError(proto.Error) = %q, want sanitised message + Try: hint", formatted)
 	}
 }
 

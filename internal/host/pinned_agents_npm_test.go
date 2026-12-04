@@ -188,24 +188,23 @@ func TestPinnedAgentsAtomicSwapCancellationAndDirCount(t *testing.T) {
 		t.Fatalf("extractTarGzMember(canceled) = %v, want context.Canceled", err)
 	}
 
-	// 3. extractNPMTarEntry counts TypeDir entries toward maxExtractedAgentFiles.
+	// 3. Directory entries count toward maxExtractedAgentFiles via supply.ExtractTarGzDir.
+	oldMaxFiles := maxExtractedAgentFiles
+	maxExtractedAgentFiles = 2
+	t.Cleanup(func() { maxExtractedAgentFiles = oldMaxFiles })
+	dirTar := filepath.Join(home, "dirs.tgz")
+	writeTestTarGz(t, dirTar, func(tw *tar.Writer) {
+		for i := range 3 {
+			_ = tw.WriteHeader(&tar.Header{Name: fmt.Sprintf("package/dir%d", i), Typeflag: tar.TypeDir, Mode: 0o755})
+		}
+	})
 	npmRootDir := filepath.Join(home, "npm")
 	if err := os.MkdirAll(npmRootDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	npmRoot, err := os.OpenRoot(npmRootDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer npmRoot.Close()
-	count := maxExtractedAgentFiles
-	var total int64
-	err = extractNPMTarEntry(npmRoot, tar.NewReader(bytes.NewReader(nil)), &tar.Header{
-		Name:     "package/dir1",
-		Typeflag: tar.TypeDir,
-	}, &count, &total)
+	err := extractNPMTarball(context.Background(), dirTar, npmRootDir)
 	var pe *proto.Error
 	if !errors.As(err, &pe) || pe.Code != "runtime_too_big" {
-		t.Fatalf("extractNPMTarEntry(dir over limit) = %v, want runtime_too_big", err)
+		t.Fatalf("extractNPMTarball(dir over limit) = %v, want runtime_too_big", err)
 	}
 }

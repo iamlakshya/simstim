@@ -18,10 +18,12 @@ import (
 	"github.com/muesli/cancelreader"
 	xterm "golang.org/x/term"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/keys"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 var (
@@ -129,18 +131,14 @@ func RunPickOptions(in, out *os.File, opts PickOptions) error {
 		}
 		sessions := pickable(list)
 		if len(sessions) == 0 {
-			fmt.Fprintf(out, "No sessions are running on %s.\n", host)
+			fmt.Fprintf(out, "No sessions are running on %s.\n", cleanPickText(host))
 			return nil
 		}
 		var i int
 		if initial != "" {
-			idx, quit, perr := parseChoice(initial, sessions)
-			if perr != nil || quit {
-				msg := fmt.Sprintf("no running session %q on %s", initial, host)
-				if perr != nil {
-					msg = perr.Error()
-				}
-				return UserError("not_found", msg, "Run "+brand.HostBinary+" pick to see the running sessions.")
+			idx, perr := resolvePickSession(initial, sessions)
+			if perr != nil {
+				return UserError("not_found", perr.Error(), "Run "+brand.HostBinary+" pick to see the running sessions.")
 			}
 			i = idx
 			initial = ""
@@ -157,18 +155,19 @@ func RunPickOptions(in, out *os.File, opts PickOptions) error {
 			}
 		}
 		s := sessions[i]
-		fmt.Fprintf(out, "Attaching to %s. %s detaches.\n", s.Name, detachLabel)
+		name := cleanPickText(s.Name)
+		fmt.Fprintf(out, "Attaching to %s. %s detaches.\n", name, detachLabel)
 		end, err := attachTerminal(r, in, out, s.ID, detach)
 		switch {
 		case errors.Is(err, keyread.ErrStuck):
-			fmt.Fprintf(out, "\r\nCould not release the terminal after %s: %v\n", s.Name, err)
+			fmt.Fprintf(out, "\r\nCould not release the terminal after %s: %s\n", name, cleanPickText(err.Error()))
 			return err
 		case err != nil:
-			fmt.Fprintf(out, "\r\nCould not attach to %s: %v\n\n", s.Name, err)
+			fmt.Fprintf(out, "\r\nCould not attach to %s: %s\n\n", name, formatPickAttachError(err))
 		case end.ended != nil:
-			fmt.Fprintf(out, "\r\n%s ended (exit code %d).\n\n", s.Name, end.ended.ExitCode)
+			fmt.Fprintf(out, "\r\n%s ended (exit code %d).\n\n", name, end.ended.ExitCode)
 		default:
-			fmt.Fprintf(out, "\r\nDetached. %s keeps running.\n\n", s.Name)
+			fmt.Fprintf(out, "\r\nDetached. %s keeps running.\n\n", name)
 		}
 	}
 }
@@ -224,7 +223,7 @@ func menu(host string, sessions []SessionInfo, now time.Time, width int) string 
 	}
 	nameW := max(width-fixed-1, 6)
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nSessions on %s\n", host)
+	fmt.Fprintf(&b, "\nSessions on %s\n", cleanPickText(host))
 	for i, s := range sessions {
 		age := "-"
 		if !s.CreatedAt.IsZero() {
@@ -235,12 +234,31 @@ func menu(host string, sessions []SessionInfo, now time.Time, width int) string 
 			agent = fmt.Sprintf("%-*s  ", agentW, clip(s.Agent, agentW))
 		}
 		fmt.Fprintf(&b, "%2d  %-*s  %s%-11s  %3s\n", i+1, nameW, clip(s.Name, nameW), agent,
-			strings.ReplaceAll(s.State, "_", " "), age)
+			strings.ReplaceAll(cleanPickText(s.State), "_", " "), age)
 	}
 	return b.String()
 }
 
+func cleanPickText(s string) string {
+	return api.CleanText(s, len(s))
+}
+
+func formatPickAttachError(err error) string {
+	var pe *proto.Error
+	if errors.As(err, &pe) && pe != nil {
+		msg := cleanPickText(pe.Message)
+		hint := cleanPickText(pe.Hint)
+		if hint == "" {
+			hint = "Run " + brand.HostBinary + " pick to choose another session."
+		}
+		return fmt.Sprintf("%s. Try: %s", strings.TrimSuffix(msg, "."), hint)
+	}
+	msg := cleanPickText(err.Error())
+	return fmt.Sprintf("%s. Try: Run %s pick to choose another session.", strings.TrimSuffix(msg, "."), brand.HostBinary)
+}
+
 func clip(s string, n int) string {
+	s = api.CleanText(s, max(len(s), n))
 	r := []rune(s)
 	if len(r) <= n {
 		return s
@@ -290,28 +308,36 @@ func parseChoice(line string, sessions []SessionInfo) (i int, quit bool, err err
 	case "":
 		return 0, false, errors.New("type a number")
 	}
+	idx, perr := resolvePickSession(s, sessions)
+	return idx, false, perr
+}
+
+// resolvePickSession resolves a positional session selector or non-quit menu
+// entry by 1-based number or api.MatchSession without treating "q", "quit" or
+// "exit" as quit commands.
+func resolvePickSession(ref string, sessions []SessionInfo) (int, error) {
+	s := strings.TrimSpace(ref)
+	if s == "" {
+		return 0, errors.New("type a number")
+	}
 	if n, err := strconv.Atoi(s); err == nil {
 		if n < 1 || n > len(sessions) {
-			return 0, false, fmt.Errorf("pick a number from 1 to %d", len(sessions))
+			return 0, fmt.Errorf("pick a number from 1 to %d", len(sessions))
 		}
-		return n - 1, false, nil
+		return n - 1, nil
 	}
-	found := -1
-	for j, x := range sessions {
-		if x.ID == s {
-			return j, false, nil
-		}
-		if x.Name == s {
-			if found >= 0 {
-				return 0, false, fmt.Errorf("more than one session is named %s; pick its number", s)
+	match, matches, ok := api.MatchSession(sessions, s)
+	if ok {
+		for j, x := range sessions {
+			if x.ID == match.ID {
+				return j, nil
 			}
-			found = j
 		}
 	}
-	if found < 0 {
-		return 0, false, fmt.Errorf("no session %s; pick a number from 1 to %d", s, len(sessions))
+	if len(matches) > 1 {
+		return 0, fmt.Errorf("more than one session is named %s; pick its number", cleanPickText(s))
 	}
-	return found, false, nil
+	return 0, fmt.Errorf("no session %s; pick a number from 1 to %d", cleanPickText(s), len(sessions))
 }
 
 // attachTerminal attaches this terminal to session id, in raw mode, until the
