@@ -501,3 +501,73 @@ func TestResolveMicroVMImageDefaultRequiresPinnedAndMapsNotFound(t *testing.T) {
 		t.Fatalf("resolveMicroVMImagePinned(missing named) err = %v, want image_missing", err)
 	}
 }
+
+func TestResolveMicroVMImagePinnedChecksArchAndDockerHubShorthand(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	store := ImageStore()
+
+	otherArch := "arm64"
+	if runtime.GOARCH == "arm64" {
+		otherArch = "amd64"
+	}
+	wrongHex := strings.Repeat("b", 64)
+	wrongDir := filepath.Join(store.Dir, wrongHex)
+	if err := os.MkdirAll(wrongDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrongRec := api.ImageRecord{
+		Ref:            "docker.io/library/debian:trixie",
+		Digest:         "sha256:" + wrongHex,
+		PlatformDigest: "sha256:" + wrongHex,
+		Arch:           otherArch,
+		ConvertedAt:    time.Now().UTC(),
+		UsedAt:         time.Now().UTC(),
+	}
+	wb, _ := json.Marshal(wrongRec)
+	if err := os.WriteFile(filepath.Join(wrongDir, "image.json"), wb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wrongDir, "rootfs.img"), []byte("img"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong-arch digest must be rejected instead of accepted.
+	if _, err := resolveMicroVMImagePinned("", "sha256:"+wrongHex, ""); err == nil {
+		t.Fatal("resolveMicroVMImagePinned accepted wrong-arch digest")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "image_missing" {
+			t.Fatalf("wrong-arch err = %v, want image_missing", err)
+		}
+	}
+
+	// Matching-arch Docker Hub image resolves via shorthand ("debian:trixie").
+	goodHex := strings.Repeat("c", 64)
+	goodDir := filepath.Join(store.Dir, goodHex)
+	if err := os.MkdirAll(goodDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goodRec := api.ImageRecord{
+		Ref:            "docker.io/library/debian:trixie",
+		Digest:         "sha256:" + goodHex,
+		PlatformDigest: "sha256:" + goodHex,
+		Arch:           runtime.GOARCH,
+		ConvertedAt:    time.Now().UTC(),
+		UsedAt:         time.Now().UTC(),
+	}
+	gb, _ := json.Marshal(goodRec)
+	if err := os.WriteFile(filepath.Join(goodDir, "image.json"), gb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goodDir, "rootfs.img"), []byte("img"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveMicroVMImagePinned("debian:trixie", "", "")
+	if err != nil {
+		t.Fatalf("resolveMicroVMImagePinned(debian:trixie): %v", err)
+	}
+	if got.PlatformDigest != goodRec.PlatformDigest {
+		t.Fatalf("resolved digest = %q, want %q", got.PlatformDigest, goodRec.PlatformDigest)
+	}
+}

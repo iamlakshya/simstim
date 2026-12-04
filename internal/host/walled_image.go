@@ -35,10 +35,19 @@ func verifyExpectedRootHash(rec api.ImageRecord, expected string) error {
 	if got == "" {
 		got = "none"
 	}
+	target := strings.TrimSpace(rec.PlatformDigest)
+	if target == "" {
+		target = strings.TrimSpace(rec.Digest)
+	}
+	if target == "" {
+		target = "<digest>"
+	} else {
+		target = api.ShellQuote(target)
+	}
 	return UserError(
 		image.CodeRootMismatch,
 		fmt.Sprintf("image %s has root hash %s on this host, expected %s", rec.Ref, got, want),
-		fmt.Sprintf("Remove it with `%s image rm %s <host>` and save or pull it again.", brand.Name, rec.PlatformDigest),
+		fmt.Sprintf("Remove it with %s image rm %s <host> and save or pull it again.", brand.Name, target),
 	)
 }
 
@@ -194,14 +203,9 @@ func resolveMicroVMImagePinned(ref, digest, expectedRootHash string) (api.ImageR
 	)
 	switch {
 	case d != "":
-		rec, _, err = store.Get(d)
+		rec, _, err = store.Find(d, runtime.GOARCH)
 	case q != "" && q != "default":
-		rec, _, err = store.Get(q)
-		if err != nil {
-			if ie, ok := image.AsError(err); ok && ie.Code == image.CodeNotFound {
-				rec, _, err = store.FindByRef(q, runtime.GOARCH)
-			}
-		}
+		rec, _, err = store.Find(q, runtime.GOARCH)
 	default:
 		dp, derr := image.DefaultForArch(runtime.GOARCH)
 		if derr != nil {

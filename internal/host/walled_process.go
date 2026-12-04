@@ -79,7 +79,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		return nil, err
 	}
 
-	id := NewID()
+	id := unusedID()
 	inline := a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	hookBin := guestHookHelperPath()
 	argv = expandSandboxShell(argv, a.Shell, rootfsDir)
@@ -90,11 +90,8 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		return nil, err
 	}
 	defer func() {
-		if err != nil {
-			cleanupUnadmittedSession(id, gi)
-			if len(missing) > 0 {
-				removeFolders(missing)
-			}
+		if err != nil && cleanupUnadmittedSession(id, gi) && len(missing) > 0 {
+			removeFolders(missing)
 		}
 	}()
 
@@ -115,7 +112,13 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	argv[0] = guestArg0
 	name := strings.TrimSpace(a.Name)
 	if name == "" {
-		name = folderName(wsGuest)
+		namePath := wsGuest
+		if gi != nil && strings.TrimSpace(a.WorkspaceGuest) == "" {
+			if origCwd, isPrivate := resolveProcessCwd(a); !isPrivate || a.Worktree {
+				namePath = origCwd
+			}
+		}
+		name = folderName(namePath)
 	}
 	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline)
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
@@ -228,7 +231,7 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 // PATH (decision 0061). Shells and custom commands resolve strictly against the
 // session's pinned image rootfs or guest paths.
 func resolveWalledCommand(a NewArgs, kind string, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
-	if len(a.Argv) == 0 && kind == "shell" {
+	if len(a.Argv) == 0 && known && agent.IsShell {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
 		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
 	}

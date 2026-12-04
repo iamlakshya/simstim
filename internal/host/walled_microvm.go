@@ -72,10 +72,7 @@ func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver
 		if label == "" {
 			label = "this host"
 		}
-		showTarget := strings.TrimSpace(hostName)
-		if showTarget == "" {
-			showTarget = "<host>"
-		}
+		showTarget := safeHintHost(hostName)
 		return "", "",
 			fmt.Sprintf("%s runs Linux %d.%d, and neither Cloud Hypervisor (%s or later) nor Firecracker (%s) supports it", label, maj, minVal, wallpins.CHVMinHostKernel.String(), wallpins.FirecrackerHostKernelsDisplay()),
 			fmt.Sprintf("%s host show %s (shows what this host can run)", brand.Name, showTarget),
@@ -85,6 +82,22 @@ func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver
 		return "", "", fcP.Reason, fcP.Fix, false
 	}
 	return "", "", chvP.Reason, chvP.Fix, false
+}
+
+func safeHintHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s[0] == '-' || strings.EqualFold(s, "auto") {
+		return "<host>"
+	}
+	for i := range len(s) {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return "<host>"
+		}
+	}
+	return api.ShellQuote(s)
 }
 
 // isMicroVM reports whether m uses a microvm driver (nitro, chv or firecracker).
@@ -180,18 +193,14 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 		return nil, err
 	}
 
-	id := NewID()
+	id := unusedID()
 	inline := a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	hookBin := filepath.Join("/run", brand.Name, "tools", "init")
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	nameCwd := a.Cwd
-	if strings.TrimSpace(nameCwd) == "" {
-		nameCwd = a.WorkspaceGuest
-	}
-	name := microVMSessionName(a.Name, nameCwd, kind)
+	name := microVMSessionName(a.Name, a.Cwd, a.WorkspaceGuest, kind)
 	needAgent := ""
-	if len(a.Argv) == 0 && known && kind != "shell" {
+	if len(a.Argv) == 0 && known && !agent.IsShell {
 		needAgent = agent.Kind
 	}
 	agentsDigest, err := resolveMicroVMAgentsDigest(needAgent)
@@ -227,7 +236,8 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if rpol.policy != nil && rpol.policy.Sandbox.Checkpoints != nil {
 		cpAsked = rpol.policy.Sandbox.Checkpoints
 	}
-	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, cpAsked)
+	ownAccount := SeparateAccountsActive()
+	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, cpAsked, ownAccount)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +278,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	m.Wall.Docker = docker
 	m.Wall.Checkpoints = &cpKeep
 	m.Wall.CheckpointsOff = cpOff
-	m.Wall.OwnAccount = SeparateAccountsActive()
+	m.Wall.OwnAccount = ownAccount
 	applyWalledSetupHooks(m, sessSetup)
 	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
@@ -277,7 +287,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	return startSessionWithNeed(m, a.Secrets, a.Need)
 }
 
-func resolveMicroVMCheckpoints(id string, asked *int) (int, string, error) {
+func resolveMicroVMCheckpoints(id string, asked *int, ownAccount bool) (int, string, error) {
 	keep := api.DefaultCheckpoints
 	if asked != nil {
 		if err := api.CheckCheckpoints(*asked); err != nil {
@@ -288,7 +298,11 @@ func resolveMicroVMCheckpoints(id string, asked *int) (int, string, error) {
 	if keep == 0 {
 		return 0, "turned off", nil
 	}
-	if ok, fsName := checkpointProbeReflink(existingAncestor(paths.SessionDir(id))); !ok {
+	probeDir := paths.SessionDir(id)
+	if ownAccount {
+		probeDir = slotVMsDirFunc()
+	}
+	if ok, fsName := checkpointProbeReflink(existingAncestor(probeDir)); !ok {
 		return keep, CheckpointsOffReason(fsName), nil
 	}
 	return keep, "", nil
@@ -307,18 +321,26 @@ func resolveWalledCaches(keep *bool, extra []string) ([]string, error) {
 	return cacheDirs, nil
 }
 
-func microVMSessionName(rawName, rawCwd, kind string) string {
+func microVMSessionName(rawName, rawCwd, rawWorkspaceGuest, kind string) string {
 	name := strings.TrimSpace(rawName)
 	if name != "" {
 		return name
 	}
-	if raw := strings.TrimSpace(rawCwd); raw != "" && raw != "~" && raw != "/" {
-		name = filepath.Base(expandHome(raw))
+	raw := strings.TrimSpace(rawCwd)
+	expand := true
+	if raw == "" {
+		raw = strings.TrimSpace(rawWorkspaceGuest)
+		expand = false
 	}
-	if name == "" || name == "." || name == "/" {
-		return kind
+	if raw != "" && raw != "~" && raw != "/" {
+		if expand {
+			raw = expandHome(raw)
+		}
+		if cand := folderName(raw); cand != "" && cand != "." && cand != "/" {
+			return cand
+		}
 	}
-	return name
+	return kind
 }
 
 // resolveMicroVMAgentsDigest builds or reuses the host's read-only agents disk
@@ -341,14 +363,20 @@ func defaultResolveMicroVMAgentsDigest(agentKind string) (string, error) {
 	}
 	actx, acancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer acancel()
-	if sources, err := PinnedAgentSources(actx, runtime.GOARCH); err == nil && len(sources) > 0 {
-		if rec, _, err := ImageStore().EnsureAgentsDisk(actx, sources, hostAgentsDiskOptions()); err == nil && rec.Digest != "" {
-			return rec.Digest, nil
-		}
+	sources, err := PinnedAgentSources(actx, runtime.GOARCH)
+	if err != nil {
+		return "", err
 	}
-	// Never fall back to LatestAgentsDisk(): an upgraded host may still carry
-	// a legacy pre-0061 host-installed disk in images/agents/latest.json.
-	return "", nil
+	if len(sources) == 0 {
+		// Never fall back to LatestAgentsDisk(): an upgraded host may still carry
+		// a legacy pre-0061 host-installed disk in images/agents/latest.json.
+		return "", nil
+	}
+	rec, _, err := ImageStore().EnsureAgentsDisk(actx, sources, hostAgentsDiskOptions())
+	if err != nil {
+		return "", imageProtoError(err)
+	}
+	return rec.Digest, nil
 }
 
 // validateRuntimeAssets checks the client's runtime pins for a new microvm.

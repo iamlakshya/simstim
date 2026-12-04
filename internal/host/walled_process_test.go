@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
@@ -326,5 +328,108 @@ func TestProcessAgentArgvExpandsTildeAgainstGuestHome(t *testing.T) {
 	outMirrored, _, _ := processAgentArgv([]string{"~/bin/tool"}, NewArgs{GuestHome: "/laptop/user"}, agents.Agent{}, false, false, "")
 	if len(outMirrored) != 1 || outMirrored[0] != "/laptop/user/bin/tool" {
 		t.Fatalf("mirrored guestHome tilde = %v, want [/laptop/user/bin/tool]", outMirrored)
+	}
+}
+
+func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	rf := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rf, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/bin", filepath.Join(rf, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origProbe := probeProcessWall
+	probeProcessWall = func(context.Context) (bool, string, string, string) { return true, "0.12.0", "", "" }
+	t.Cleanup(func() { probeProcessWall = origProbe })
+
+	origEnsure := ensureWallRootfs
+	ensureWallRootfs = func(context.Context, string) (api.ImageRecord, string, error) {
+		return api.ImageRecord{
+			Ref:            "example.test/dev:v1",
+			Digest:         "sha256:" + strings.Repeat("1", 64),
+			PlatformDigest: "sha256:" + strings.Repeat("2", 64),
+			Arch:           runtime.GOARCH,
+			RootHash:       strings.Repeat("3", 64),
+		}, rf, nil
+	}
+	t.Cleanup(func() { ensureWallRootfs = origEnsure })
+
+	// Existing session whose ID drawID returns first.
+	takenID := "taken234"
+	existing := &Manifest{Schema: 1, ID: takenID, Name: "keep-me"}
+	if err := existing.Save(); err != nil {
+		t.Fatal(err)
+	}
+	origDraw := drawID
+	draws := 0
+	drawID = func() string {
+		draws++
+		if draws == 1 {
+			return takenID
+		}
+		return "fresh234"
+	}
+	t.Cleanup(func() { drawID = origDraw })
+
+	// Create a git repository to verify worktree default name drops -<id>.
+	repoParent := t.TempDir()
+	repo := filepath.Join(repoParent, "my-service")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, repo, "add", "README.md")
+	wtGit(t, repo, "commit", "-m", "init")
+
+	info, err := New(NewArgs{
+		Agent:      "shell",
+		Wall:       "process",
+		Cwd:        repo,
+		Worktree:   true,
+		DeferStart: true,
+	})
+	if err != nil {
+		t.Fatalf("New(process worktree): %v", err)
+	}
+	if info.ID != "fresh234" {
+		t.Fatalf("info.ID = %q, want fresh234 (avoid colliding with %s)", info.ID, takenID)
+	}
+	if info.Name != "my-service" {
+		t.Fatalf("worktree default name = %q, want my-service (without -<id> suffix)", info.Name)
+	}
+	still, err := LoadManifest(takenID)
+	if err != nil || still.Name != "keep-me" {
+		t.Fatalf("existing session overwritten: %+v, err=%v", still, err)
+	}
+
+	// cleanupUnadmittedSession returns false once admitted (preserving created
+	// workspace folders) and true when unadmitted.
+	if cleanupUnadmittedSession(info.ID, nil) {
+		t.Fatalf("cleanupUnadmittedSession(%s) = true for admitted session, want false", info.ID)
+	}
+	if !cleanupUnadmittedSession("unadmit1", nil) {
+		t.Fatal("cleanupUnadmittedSession(unadmit1) = false for unadmitted session, want true")
+	}
+
+	// resolveWalledCommand checks agent.IsShell rather than literal kind == "shell".
+	customShell := agents.Agent{Kind: "alt-shell", IsShell: true}
+	got, _, _, err := resolveWalledCommand(NewArgs{}, customShell.Kind, customShell, true, "", "/work", rf, "example.test/dev:v1")
+	if err != nil || got != "/bin/sh" {
+		t.Fatalf("resolveWalledCommand(IsShell=true) = (%q, %v), want (/bin/sh, nil)", got, err)
 	}
 }

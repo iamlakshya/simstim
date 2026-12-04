@@ -469,3 +469,189 @@ func TestResolveMicroVMAgentsDigestIgnoresLegacyLatestDisk(t *testing.T) {
 		t.Fatalf("defaultResolveMicroVMAgentsDigest(\"\") = %q, want empty (must never mount legacy latest.json disk)", got)
 	}
 }
+
+func TestMicroVMUnusedIDMergedSandboxCheckpointsNameAndHints(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	// 1. resolveMicroVMCheckpoints probes slotVMsDirFunc() when ownAccount is true.
+	slotDir := filepath.Join(home, "var-vms")
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(SetSlotVMsDirForTest(slotDir))
+	origProbeReflink := checkpointProbeReflink
+	var probed []string
+	checkpointProbeReflink = func(dir string) (bool, string) {
+		probed = append(probed, dir)
+		return true, "btrfs"
+	}
+	t.Cleanup(func() { checkpointProbeReflink = origProbeReflink })
+
+	if _, off, err := resolveMicroVMCheckpoints("cp123456", nil, false); err != nil || off != "" {
+		t.Fatalf("resolveMicroVMCheckpoints(ownAccount=false) = (%q, %v)", off, err)
+	}
+	if _, off, err := resolveMicroVMCheckpoints("cp123456", nil, true); err != nil || off != "" {
+		t.Fatalf("resolveMicroVMCheckpoints(ownAccount=true) = (%q, %v)", off, err)
+	}
+	if len(probed) != 2 || strings.HasPrefix(probed[0], slotDir) || probed[1] != slotDir {
+		t.Fatalf("probed dirs = %v, want [state-ancestor, %s]", probed, slotDir)
+	}
+
+	// 2. microVMSessionName protects ID-shaped folders and existing session IDs.
+	takenID := "takenxyz"
+	if err := (&Manifest{Schema: 1, ID: takenID, Name: "keep-vm"}).Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := microVMSessionName("", "/tmp/abcd2345", "", "claude"); got != "abcd2345-s" {
+		t.Fatalf("microVMSessionName(id-shaped cwd) = %q, want abcd2345-s", got)
+	}
+	if got := microVMSessionName("", "", "/work/abcd2345", "claude"); got != "abcd2345-s" {
+		t.Fatalf("microVMSessionName(id-shaped guest) = %q, want abcd2345-s", got)
+	}
+	if got := microVMSessionName("", "/tmp/"+takenID, "", "claude"); got != takenID+"-s" {
+		t.Fatalf("microVMSessionName(existing id) = %q, want %s-s", got, takenID)
+	}
+	for _, fallback := range []string{"", "~", "/", "."} {
+		if got := microVMSessionName("", fallback, "", "claude"); got != "claude" {
+			t.Fatalf("microVMSessionName(%q) = %q, want claude", fallback, got)
+		}
+	}
+
+	// 3. chooseMicroVMDrivers sanitises unsafe host names in its Try hint.
+	chv66 := wall.Probe{Driver: chv.DriverName, Level: wall.MicroVM, OK: false, Facts: map[string]string{"kernel": "6.6.50"}}
+	fc66 := wall.Probe{Driver: firecracker.DriverName, Level: wall.MicroVM, OK: false, Facts: map[string]string{"kernel": "6.6.50"}}
+	for _, bad := range []string{"-evil", "bad;rm -rf /", "has space", "auto"} {
+		_, _, _, fix, ok := chooseMicroVMFromProbes(chv66, fc66, bad)
+		if ok || strings.Contains(fix, bad) || !strings.Contains(fix, "host show <host>") {
+			t.Errorf("chooseMicroVMFromProbes(%q) fix = %q, want <host> without echoing bad input", bad, fix)
+		}
+	}
+
+	// 4. newMicroVMWalled uses unusedID() and writes merged sandbox policy fields.
+	origProbe := probeMicroVMWall
+	probeMicroVMWall = func(context.Context, string) (string, string, string, string, bool) {
+		return chv.DriverName, chv.PinnedVMMVersion, "", "", true
+	}
+	t.Cleanup(func() { probeMicroVMWall = origProbe })
+	origAgentsDigest := resolveMicroVMAgentsDigest
+	resolveMicroVMAgentsDigest = func(string) (string, error) { return "", nil }
+	t.Cleanup(func() { resolveMicroVMAgentsDigest = origAgentsDigest })
+
+	dp, err := image.DefaultForArch(runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("DefaultForArch: %v", err)
+	}
+	platHex := strings.TrimPrefix(dp.PlatformDigest, "sha256:")
+	imgDir := filepath.Join(paths.ImagesDir(), platHex)
+	if err := os.MkdirAll(imgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "rootfs.img"), []byte("ext4"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	ib, _ := json.Marshal(api.ImageRecord{
+		Ref: image.DefaultRef, Digest: image.DefaultDigest,
+		PlatformDigest: dp.PlatformDigest, Arch: runtime.GOARCH, RootHash: dp.RootHash,
+	})
+	if err := os.WriteFile(filepath.Join(imgDir, "image.json"), ib, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rp := chv.DefaultRuntimePaths()
+	if err := os.MkdirAll(rp.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{rp.VMM, rp.CHRemote, rp.Kernel, filepath.Join(rp.Dir, "tools.erofs")} {
+		if err := os.WriteFile(p, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tb, _ := json.Marshal(microvm.ToolsRecord{Path: filepath.Join(rp.Dir, "tools.erofs"), RootHash: strings.Repeat("e", 64), DataBlocks: 64})
+	if err := os.WriteFile(filepath.Join(rp.Dir, "tools.erofs.json"), tb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origDraw := drawID
+	draws := 0
+	drawID = func() string {
+		draws++
+		if draws == 1 {
+			return takenID
+		}
+		return "vmnew234"
+	}
+	t.Cleanup(func() { drawID = origDraw })
+
+	tr := true
+	cp4 := 4
+	info, err := New(NewArgs{
+		Name:       "vm-merged",
+		Agent:      "shell",
+		Wall:       "microvm",
+		MemoryMax:  1 << 30,
+		DiskMax:    32 << 20,
+		DeferStart: true,
+		Layers: []api.Layer{{
+			Kind: api.LayerAll,
+			Sandbox: &api.LayerSandbox{
+				Sudo:        &tr,
+				Docker:      &tr,
+				System:      "keep",
+				Checkpoints: &cp4,
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("New(microvm merged): %v", err)
+	}
+	if info.ID != "vmnew234" {
+		t.Fatalf("info.ID = %q, want vmnew234", info.ID)
+	}
+	m, err := LoadManifest(info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Wall.Sudo || !m.Wall.Docker || m.Wall.System != "keep" || m.Wall.Checkpoints == nil || *m.Wall.Checkpoints != 4 {
+		t.Fatalf("microvm manifest did not take merged sandbox fields: %+v", m.Wall)
+	}
+}
+
+func TestDefaultResolveMicroVMAgentsDigestReturnsDiskBuildError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	origCached := cachedPinnedAgents
+	t.Cleanup(func() { cachedPinnedAgents = origCached })
+	binPath := filepath.Join(home, "fake-claude")
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachedPinnedAgents = func(string) []PinnedAgent {
+		return []PinnedAgent{{
+			Kind:       "claude",
+			Version:    "1.0.0",
+			BinaryName: "claude",
+			SHA256:     strings.Repeat("a", 64),
+			BinaryPath: binPath,
+		}}
+	}
+
+	// Block ImageStore().AgentsDir() with a regular file so EnsureAgentsDisk fails.
+	agentsDir := ImageStore().AgentsDir()
+	if err := os.MkdirAll(filepath.Dir(agentsDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentsDir, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if digest, err := defaultResolveMicroVMAgentsDigest(""); err == nil {
+		t.Fatalf("defaultResolveMicroVMAgentsDigest(\"\") succeeded with %q, want disk-build error", digest)
+	}
+}
