@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +15,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supply"
 )
@@ -229,4 +234,141 @@ func TestAppliedBeforeRemoteExcludesDrainAndQuotesConfirmHint(t *testing.T) {
 	if !strings.Contains(ue.Hint, "'label.note=hello world'") || !strings.Contains(ue.Hint, "'label.cmd=$(id)'") {
 		t.Fatalf("validateHostSetConfirm hint did not shell-quote pairs: %q", ue.Hint)
 	}
+
+	// Agy #5: idle=<v> trims surrounding whitespace and newlines before saving.
+	parsed, err := parseHostSettings(client.Host{
+		Name:    "box",
+		Machine: &client.Machine{Provider: "lima", ID: "m1"},
+	}, []string{"idle= 2h\n"})
+	if err != nil || parsed.wantIdle == nil || *parsed.wantIdle != "2h" || parsed.items[0].val != "2h" {
+		t.Fatalf("parseHostSettings(idle with whitespace) = (%+v, %v), want trimmed 2h", parsed, err)
+	}
+
+	// Agy #10: wrapDrainApplyError preserves KindRefused, KindNeedsAnswer and KindCancelled.
+	refused := &client.UserError{Msg: "host key changed", Hint: "Run host rekey.", Code: "host_key_changed", Kind: client.KindRefused}
+	wrapped := wrapDrainApplyError("box", "reboot", []hostSetting{{key: "label.env", val: "prod", labelKey: "env"}, {key: "drain", val: "reboot"}}, refused)
+	var wue *client.UserError
+	if !errors.As(wrapped, &wue) || wue.Kind != client.KindRefused || wue.Code != "host_key_changed" || wue.Hint != "Run host rekey." {
+		t.Fatalf("wrapDrainApplyError(KindRefused) = %#v, want preserved KindRefused/host_key_changed", wrapped)
+	}
+	if !errors.Is(wrapDrainApplyError("box", "reboot", items, context.Canceled), context.Canceled) {
+		t.Fatal("wrapDrainApplyError dropped context.Canceled")
+	}
+}
+
+func TestHostDefaultEmptyRestoreFailedShowSanitisePrepareWarnAndRmChanges(t *testing.T) {
+	_, tr := withFake(t, nil)
+	ctx := context.Background()
+	h := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}
+	if err := saveHost(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DefaultStore().SaveDefaultHost(ctx, "box"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Agy #4: host default "" must fail with exit 2 and keep saved default.
+	if got, code := lineErr(t, "host", "default", "  "); code != 2 || !strings.Contains(got, "cannot be empty") {
+		t.Fatalf("host default blank: code=%d err=%q", code, got)
+	}
+	if def, _, err := client.DefaultStore().EffectiveDefaultHost(); err != nil || def != "box" {
+		t.Fatalf("default host after empty arg = (%q, %v), want box", def, err)
+	}
+
+	// Codex #6: host restore exits 1 when any item has Action=="failed" (text and JSON), 0 for skipped/started.
+	tr.Answers = map[string]any{
+		"restore": []api.RestoreResult{
+			{ID: "a2b3c4d5", Name: "s1", Action: "failed", Why: "image missing"},
+			{ID: "e2f3g4h5", Name: "s2", Action: "skipped", Why: "stopped"},
+		},
+	}
+	outText, errText, codeText := mainRun(t, "host", "restore", "box")
+	if codeText != 1 || !strings.Contains(outText, "s1") || !strings.Contains(errText, "could not restore 1 session") {
+		t.Fatalf("host restore text failed item: code=%d out=%q err=%q", codeText, outText, errText)
+	}
+	outJSON, _, codeJSON := mainRun(t, "host", "restore", "box", "--json")
+	if codeJSON != 1 || !strings.Contains(outJSON, `"action": "failed"`) {
+		t.Fatalf("host restore json failed item: code=%d out=%q", codeJSON, outJSON)
+	}
+	tr.Answers["restore"] = []api.RestoreResult{{ID: "e2f3g4h5", Name: "s2", Action: "skipped", Why: "stopped"}}
+	if _, _, codeOK := mainRun(t, "host", "restore", "box", "--json"); codeOK != 0 {
+		t.Fatalf("host restore skipped-only exited %d, want 0", codeOK)
+	}
+
+	// Agy #11 + #13: fetchHostShowOnce propagates outer cancellation on Dial; renderHostShow sanitises error text.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := fetchHostShowOnce(cancelCtx, cancelCtx, h); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetchHostShowOnce(cancelled) err = %v, want context.Canceled", err)
+	}
+	var showOut, showErr bytes.Buffer
+	showCmd := RootWithIO(&IOStreams{Out: &showOut, ErrOut: &showErr})
+	_ = renderHostShow(showCmd, h, hostShowState{
+		reachable: false,
+		dialErr:   errors.New("bad\x1b[31mframe\x1b]0;title\x07"),
+	}, false)
+	if strings.Contains(showOut.String(), "\x1b") || strings.Contains(showErr.String(), "\x1b") {
+		t.Fatalf("renderHostShow emitted raw escape sequences: out=%q err=%q", showOut.String(), showErr.String())
+	}
+
+	// Agy #14: hostAddObserverWithJSON renders StepWarn in text and emits JSON WarningLine in JSON mode.
+	var textW, jsonW bytes.Buffer
+	obs := hostAddObserverWithJSON(&textW, &jsonW, nil, nil, nil)
+	obs.Step(engine.Step{ID: "host.baseline.save", State: engine.StepWarn, Message: "could not save baseline"})
+	if !strings.Contains(textW.String(), "! could not save baseline") {
+		t.Fatalf("human observer dropped StepWarn: %q", textW.String())
+	}
+	if !strings.Contains(jsonW.String(), `"code":"host.baseline.save"`) || !strings.Contains(jsonW.String(), `"warning"`) {
+		t.Fatalf("JSON observer dropped StepWarn: %q", jsonW.String())
+	}
+
+	// Agy #9: recordRemovedHostChanges preserves completed destructive changes on cancel.
+	var log onboard.Log
+	if !recordRemovedHostChanges(&log, engine.RemoveHostResult{Host: "box", Destroyed: true, Provider: "lima", MachineID: "m1"}) {
+		t.Fatal("recordRemovedHostChanges returned false for Destroyed=true")
+	}
+	if lines := log.Lines(); len(lines) != 1 || !strings.Contains(lines[0], "deleted the lima machine m1") {
+		t.Fatalf("recorded host rm changes = %v", lines)
+	}
+
+	// Codex #2: confirmRaiseTrust rejects pin-file changes that happen during the confirmation prompt.
+	st := client.DefaultStore()
+	pinPath, err := st.PinPath("box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pinPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pinPath, []byte("box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantTrust := true
+	tr.Answers = map[string]any{}
+	mutateIn := &pinMutatingReader{
+		pinPath: pinPath,
+		newData: "box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n",
+		reply:   strings.NewReader("box\n"),
+	}
+	p := &prompter{in: mutateIn, out: &bytes.Buffer{}, on: true}
+	err = confirmRaiseTrust(ctx, st, p, h, parsedHostSettings{wantTrusted: &wantTrust}, "")
+	var trustUE *client.UserError
+	if !errors.As(err, &trustUE) || trustUE.Code != "host_changed" || trustUE.Kind != client.KindRefused {
+		t.Fatalf("confirmRaiseTrust after pin change = %#v, want host_changed KindRefused", err)
+	}
+}
+
+type pinMutatingReader struct {
+	pinPath string
+	newData string
+	mutated bool
+	reply   *strings.Reader
+}
+
+func (r *pinMutatingReader) Read(p []byte) (int, error) {
+	if !r.mutated {
+		r.mutated = true
+		_ = os.WriteFile(r.pinPath, []byte(r.newData), 0o600)
+	}
+	return r.reply.Read(p)
 }

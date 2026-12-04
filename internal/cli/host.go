@@ -317,7 +317,11 @@ func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *c
 		RuntimeManifest:  runtimeManifestFunc,
 		PrepareSandbox:   prepareSandboxBoot,
 	}
-	res, err := appFromContext(ctx).engine.AddHost(ctx, req, hostAddObserver(w, pr, consent, log))
+	var jsonErrOut io.Writer
+	if opts.asJSON {
+		jsonErrOut = ioFrom(ctx).ErrOut
+	}
+	res, err := appFromContext(ctx).engine.AddHost(ctx, req, hostAddObserverWithJSON(w, jsonErrOut, pr, consent, log))
 	if res.Host.Name != "" {
 		*h = res.Host
 	}

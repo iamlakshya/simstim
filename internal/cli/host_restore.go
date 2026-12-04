@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -35,19 +36,42 @@ func hostRestoreCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			failed := 0
+			for _, it := range res {
+				if it.Action == "failed" {
+					failed++
+				}
+			}
 			if asJSON {
-				return printJSONCmd(cmd, schema.HostRestoreResult{
+				if err := printJSONCmd(cmd, schema.HostRestoreResult{
 					V:       schema.Version,
 					Host:    h.Name,
 					Results: mapRestoreItems(res),
-				})
+				}); err != nil {
+					return err
+				}
+				if failed > 0 {
+					return silentError{code: 1}
+				}
+				return nil
 			}
 			if len(res) == 0 {
 				say(cmd, "Nothing to restore on %s.\n", h.Name)
 			}
 			ew := &errWriter{w: ioOf(cmd).Out}
 			printRestore(ew, res)
-			return ew.err
+			if ew.err != nil {
+				return ew.err
+			}
+			if failed > 0 {
+				return &client.UserError{
+					Msg:  fmt.Sprintf("could not restore %d %s on %s", failed, plural(failed, "session", "sessions"), h.Name),
+					Hint: fmt.Sprintf("%s host doctor %s", brand.Name, client.ShellQuote(h.Name)),
+					Code: "restore_failed",
+					Kind: client.KindFailed,
+				}
+			}
+			return nil
 		},
 	}
 	addAll(cmd, &all, "also restart sessions that crashed without a host restart")

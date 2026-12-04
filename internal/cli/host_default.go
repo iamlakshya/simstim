@@ -89,6 +89,14 @@ func showHostDefault(cmd *cobra.Command, asJSON bool) error {
 }
 
 func setHostDefault(cmd *cobra.Command, want string, asJSON bool) error {
+	if want == "" {
+		return &client.UserError{
+			Msg:  "host name cannot be empty",
+			Hint: "Pass a saved host name, auto, or --clear.",
+			Code: "bad_value",
+			Kind: client.KindUsage,
+		}
+	}
 	if strings.EqualFold(want, client.HostAuto) {
 		want = client.HostAuto
 	}

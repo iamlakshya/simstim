@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -59,7 +60,7 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 		return err
 	}
 	p := resolveLocalMacProvider(cmd)
-	if err := onboard.CheckCreate(p, req); err != nil {
+	if err := onboard.CheckCreateOn(storeOf(cmd), p, req); err != nil {
 		return err
 	}
 	if err := lima.CheckSocketPath(provider.MachineName(req.Name)); err != nil {
@@ -98,16 +99,30 @@ func addLocalMacHost(cmd *cobra.Command, args []string, opts localMacOpts, label
 		asJSON:         asJSON,
 		outcome:        &addOut,
 	}); err != nil {
-		if isCancel(err) || ctx.Err() != nil {
+		r := describe(err, cmd)
+		if isCancel(err) || errors.Is(err, context.Canceled) || ctx.Err() != nil || r.kind == client.KindCancelled {
 			return err
+		}
+		fallbackHint := brand.Name + " host doctor " + client.ShellQuote(h.Name) + ", or " + brand.Name + " host rm " + client.ShellQuote(h.Name) + " --destroy"
+		if r.kind == client.KindRefused || r.kind == client.KindNeedsAnswer {
+			hint := r.try
+			if hint == "" {
+				hint = fallbackHint
+			}
+			return &client.UserError{
+				Msg:  fmt.Sprintf("%s was created, but setting it up failed: %s", h.Name, r.msg),
+				Hint: hint,
+				Code: r.code,
+				Kind: r.kind,
+			}
 		}
 		return &client.UserError{
 			Msg:  fmt.Sprintf("%s was created, but setting it up failed: %v", h.Name, err),
-			Hint: brand.Name + " host doctor " + h.Name + ", or " + brand.Name + " host rm " + h.Name + " --destroy",
+			Hint: fallbackHint,
 			Code: "setup_failed",
 		}
 	}
-	idleOut := applyCreatedIdle(ctx, cmd, w, addOut.host, asJSON)
+	idleOut := applyCreatedIdleWithProvider(ctx, cmd, p, w, addOut.host, asJSON)
 	if asJSON {
 		return printJSONCmd(cmd, mapHostAddResult(addOut, true, idleOut))
 	}
@@ -196,6 +211,13 @@ func buildLocalMacRequest(cmd *cobra.Command, args []string, opts localMacOpts, 
 func applyCreatedIdle(ctx context.Context, cmd *cobra.Command, w io.Writer, h client.Host, asJSON bool) string {
 	p, ok := idleProviderFor(ctx, h)
 	if !ok {
+		return ""
+	}
+	return applyCreatedIdleWithProvider(ctx, cmd, p, w, h, asJSON)
+}
+
+func applyCreatedIdleWithProvider(ctx context.Context, cmd *cobra.Command, p provider.Provider, w io.Writer, h client.Host, asJSON bool) string {
+	if h.Machine == nil || !onboard.PowersOffWhenIdle(p) {
 		return ""
 	}
 	idleOut, err := applyIdleForWithOut(ctx, w, p, h)

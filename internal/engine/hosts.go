@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -396,40 +395,7 @@ func (e *Engine) forgetLocked(ctx context.Context, h client.Host, liveSessions [
 }
 
 func cloneHost(h client.Host) client.Host {
-	cp := h
-	if h.Labels != nil {
-		cp.Labels = maps.Clone(h.Labels)
-	}
-	if h.Secrets != nil {
-		cp.Secrets = slices.Clone(h.Secrets)
-	}
-	if h.Provider != nil {
-		p := *h.Provider
-		cp.Provider = &p
-	}
-	if h.Machine != nil {
-		m := *h.Machine
-		cp.Machine = &m
-	}
-	if h.Place != nil {
-		pl := *h.Place
-		if h.Place.Pool != nil {
-			b := *h.Place.Pool
-			pl.Pool = &b
-		}
-		if h.Place.Features != nil {
-			pl.Features = slices.Clone(h.Place.Features)
-		}
-		if h.Place.Mandatory != nil {
-			pl.Mandatory = slices.Clone(h.Place.Mandatory)
-		}
-		cp.Place = &pl
-	}
-	if h.Prepared != nil {
-		pr := *h.Prepared
-		cp.Prepared = &pr
-	}
-	return cp
+	return h.Clone()
 }
 
 func purgePlural(n int, one, many string) string {

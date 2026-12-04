@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/onboard"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -110,8 +112,22 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 	}
 	res, err := appFromContext(ctx).engine.RemoveHost(ctx, req, hostRmObserver(p))
 	if err != nil {
-		if !isCancel(err) && engine.IsCancelled(err) {
+		added := recordRemovedHostChanges(p.changes(), res)
+		if isCancel(err) {
+			if added {
+				return p.cancel()
+			}
+			return err
+		}
+		if engine.IsCancelled(err) {
+			if len(p.changes().Lines()) > 0 {
+				return p.cancel()
+			}
 			if stopped(ctx) {
+				var se *client.StoppedError
+				if errors.As(err, &se) {
+					return err
+				}
 				return errInterrupted
 			}
 			return p.cancel()
@@ -125,10 +141,37 @@ func rmHost(ctx context.Context, p *prompter, name string, opts hostRmOptions) e
 	return nil
 }
 
+func recordRemovedHostChanges(log *onboard.Log, res engine.RemoveHostResult) bool {
+	if log == nil {
+		return false
+	}
+	before := len(log.Lines())
+	if res.Destroyed {
+		if res.Provider != "" && res.MachineID != "" {
+			log.Add("deleted the %s machine %s", res.Provider, res.MachineID)
+		} else if res.Host != "" {
+			log.Add("deleted the machine for %s", res.Host)
+		}
+	}
+	if res.Purged && before == len(log.Lines()) && res.Host != "" {
+		log.Add("purged %s", res.Host)
+	}
+	if res.DeletedLogins && before == len(log.Lines()) && res.Host != "" {
+		log.Add("deleted agent login files on %s", res.Host)
+	}
+	return len(log.Lines()) > before
+}
+
 func hostRmObserver(p *prompter) engine.Observer {
 	base := p.observer()
 	return engine.FuncObserver{
 		OnStep: func(s engine.Step) {
+			switch s.ID {
+			case "host.rm.purge.removed", "host.rm.purge.logins.deleted", "host.rm.purge.root_step.done":
+				if s.Message != "" {
+					p.changes().Add("%s", s.Message)
+				}
+			}
 			if p.out == nil || s.Message == "" {
 				return
 			}

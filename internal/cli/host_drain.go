@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -75,8 +76,24 @@ func wrapDrainApplyError(hostName, drainVal string, items []hostSetting, err err
 		return err
 	}
 	r := describe(err, nil)
+	if isCancel(err) || errors.Is(err, context.Canceled) || r.kind == client.KindCancelled {
+		return err
+	}
+	msg := fmt.Sprintf("could not set drain=%s on %s (%s); already saved: %s", drainVal, hostName, r.msg, strings.Join(applied, ", "))
+	if r.kind == client.KindRefused || r.kind == client.KindNeedsAnswer {
+		hint := r.try
+		if hint == "" {
+			hint = brand.Name + " host set " + client.ShellQuote(hostName) + " drain=" + client.ShellQuote(drainVal)
+		}
+		return &client.UserError{
+			Msg:  msg,
+			Hint: hint,
+			Code: r.code,
+			Kind: r.kind,
+		}
+	}
 	return &client.UserError{
-		Msg:  fmt.Sprintf("could not set drain=%s on %s (%s); already saved: %s", drainVal, hostName, r.msg, strings.Join(applied, ", ")),
+		Msg:  msg,
 		Hint: brand.Name + " host set " + client.ShellQuote(hostName) + " drain=" + client.ShellQuote(drainVal),
 		Code: "apply_drain_failed",
 	}

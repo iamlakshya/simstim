@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func hostSetCmd() *cobra.Command {
@@ -101,7 +102,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 	if err != nil {
 		return err
 	}
-	prev := cloneHost(h)
+	prev := h.Clone()
 	parsed, err := parseHostSettings(h, pairs)
 	if err != nil {
 		return err
@@ -109,7 +110,7 @@ func runHostSet(ctx context.Context, cmd *cobra.Command, p *prompter, name strin
 	if err := validateHostSetConfirm(h.Name, pairs, parsed, confirm); err != nil {
 		return err
 	}
-	if err := confirmRaiseTrust(ctx, p, h, parsed, confirm); err != nil {
+	if err := confirmRaiseTrust(ctx, st, p, h, parsed, confirm); err != nil {
 		return err
 	}
 	if parsed.wantFloor != nil && *parsed.wantFloor > api.WallNone {
@@ -167,28 +168,40 @@ func validateHostSetConfirm(hostName string, pairs []string, parsed parsedHostSe
 	return nil
 }
 
-func confirmRaiseTrust(ctx context.Context, p *prompter, h client.Host, parsed parsedHostSettings, confirm string) error {
+func confirmRaiseTrust(ctx context.Context, st *client.Store, p *prompter, h client.Host, parsed parsedHostSettings, confirm string) error {
 	if parsed.wantTrusted == nil || !*parsed.wantTrusted || h.Trusted {
 		return nil
 	}
 	if err := verifyHostBeforeTrust(ctx, h, p.on); err != nil {
 		return err
 	}
-	if confirm != "" {
-		return nil
+	before := engine.SnapshotHostIdentity(st, h)
+	if confirm == "" {
+		if !p.on {
+			return p.needs(qHostSetTrust, "the typed host name to mark "+h.Name+" trusted", "--confirm", h.Name)
+		}
+		ok, err := p.typedName(ctx, fmt.Sprintf("Type %s to mark it trusted, or press Enter to keep it untrusted:", h.Name), h.Name)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return p.cancel()
+		}
+		if stopped(ctx) {
+			return errInterrupted
+		}
 	}
-	if !p.on {
-		return p.needs(qHostSetTrust, "the typed host name to mark "+h.Name+" trusted", "--confirm", h.Name)
-	}
-	ok, err := p.typedName(ctx, fmt.Sprintf("Type %s to mark it trusted, or press Enter to keep it untrusted:", h.Name), h.Name)
+	cur, err := st.FindHost(h.Name)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return p.cancel()
-	}
-	if stopped(ctx) {
-		return errInterrupted
+	if engine.HostIdentityChanged(before, st, cur) {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("saved host %s changed its connection target or pin while confirming; refusing to mark it trusted", h.Name),
+			Hint: "Run the command again to verify the updated host and confirm trust.",
+			Code: "host_changed",
+			Kind: client.KindRefused,
+		}
 	}
 	return nil
 }
@@ -245,52 +258,19 @@ func applyRemoteIdle(ctx context.Context, w io.Writer, h client.Host, parsed par
 	if len(applied) > 0 {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("could not apply idle on %s (%v); already saved: %s", h.Name, err, strings.Join(applied, ", ")),
-			Hint: brand.Name + " host set " + client.ShellQuote(h.Name) + " idle=" + *parsed.wantIdle,
+			Hint: brand.Name + " host set " + client.ShellQuote(h.Name) + " idle=" + client.ShellQuote(*parsed.wantIdle),
 			Code: "apply_idle_failed",
 		}
 	}
 	return &client.UserError{
 		Msg:  fmt.Sprintf("saved idle=%s locally, but applying it on %s failed: %v", *parsed.wantIdle, h.Name, err),
-		Hint: brand.Name + " host set " + client.ShellQuote(h.Name) + " idle=" + *parsed.wantIdle,
+		Hint: brand.Name + " host set " + client.ShellQuote(h.Name) + " idle=" + client.ShellQuote(*parsed.wantIdle),
 		Code: "apply_idle_failed",
 	}
 }
 
 func cloneHost(h client.Host) client.Host {
-	cp := h
-	if h.Labels != nil {
-		cp.Labels = maps.Clone(h.Labels)
-	}
-	if h.Secrets != nil {
-		cp.Secrets = append([]string(nil), h.Secrets...)
-	}
-	if h.Provider != nil {
-		p := *h.Provider
-		cp.Provider = &p
-	}
-	if h.Machine != nil {
-		m := *h.Machine
-		cp.Machine = &m
-	}
-	if h.Place != nil {
-		pl := *h.Place
-		if h.Place.Pool != nil {
-			b := *h.Place.Pool
-			pl.Pool = &b
-		}
-		if h.Place.Features != nil {
-			pl.Features = append([]string(nil), h.Place.Features...)
-		}
-		if h.Place.Mandatory != nil {
-			pl.Mandatory = append([]string(nil), h.Place.Mandatory...)
-		}
-		cp.Place = &pl
-	}
-	if h.Prepared != nil {
-		pr := *h.Prepared
-		cp.Prepared = &pr
-	}
-	return cp
+	return h.Clone()
 }
 
 func appliedBeforeRemote(items []hostSetting, hasRemoteIdle bool) []string {
@@ -387,7 +367,7 @@ func parseHostSettings(h client.Host, pairs []string) (parsedHostSettings, error
 					Kind: client.KindUsage,
 				}
 			}
-			val := v
+			val := strings.TrimSpace(v)
 			out.wantIdle = &val
 			out.items = append(out.items, hostSetting{key: k, val: val})
 		case k == "trusted":

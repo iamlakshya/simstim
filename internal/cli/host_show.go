@@ -82,6 +82,9 @@ func fetchHostShowOnce(ctx, dctx context.Context, h client.Host) (hostShowState,
 	var st hostShowState
 	conn, err := client.Dial(dctx, h, false)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || stopped(ctx) {
+			return st, err
+		}
 		st.dialErr = err
 		return st, nil
 	}
@@ -153,28 +156,30 @@ func renderHostShow(cmd *cobra.Command, h client.Host, st hostShowState, asJSON 
 			return out.err
 		}
 		r := describe(st.dialErr, nil)
-		fmt.Fprintf(out, "\n%s did not answer: %s\n", h.Name, r.msg)
+		fmt.Fprintf(out, "\n%s did not answer: %s\n", h.Name, shown(r.msg))
+		fallback := brand.Name + " host doctor " + client.ShellQuote(h.Name)
 		try := r.try
 		if try == "" || try == debugHint {
-			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
+			try = fallback
 		}
-		fmt.Fprintf(ios.ErrOut, "Try: %s\n", try)
+		fmt.Fprintf(ios.ErrOut, "Try: %s\n", shownTry(try, fallback))
 		return out.err
 	}
 	if st.doctorErr != nil {
 		r := describe(st.doctorErr, nil)
-		fmt.Fprintf(out, "\nHost info failed: %s\n", r.msg)
+		fmt.Fprintf(out, "\nHost info failed: %s\n", shown(r.msg))
+		fallback := brand.Name + " host doctor " + client.ShellQuote(h.Name)
 		try := r.try
 		if try == "" || try == debugHint {
-			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
+			try = fallback
 		}
-		fmt.Fprintf(ios.ErrOut, "Try: %s\n", try)
+		fmt.Fprintf(ios.ErrOut, "Try: %s\n", shownTry(try, fallback))
 	}
 	if st.sessionsErr != nil {
-		fmt.Fprintf(ios.ErrOut, "Warning: could not list sessions on %s: %s\n", h.Name, describe(st.sessionsErr, nil).msg)
+		fmt.Fprintf(ios.ErrOut, "Warning: could not list sessions on %s: %s\n", h.Name, shown(describe(st.sessionsErr, nil).msg))
 	}
 	if st.runtimeErr != nil {
-		fmt.Fprintf(ios.ErrOut, "Warning: could not inspect runtime files on %s: %s\n", h.Name, describe(st.runtimeErr, nil).msg)
+		fmt.Fprintf(ios.ErrOut, "Warning: could not inspect runtime files on %s: %s\n", h.Name, shown(describe(st.runtimeErr, nil).msg))
 	}
 	if st.info != nil {
 		printHostHealthSection(out, ios.ErrOut, h.Name, st.info.Health)
@@ -200,16 +205,17 @@ func printHostSandboxSection(rows, hints io.Writer, h client.Host, hasSandbox bo
 		return
 	}
 	r := describe(sandboxErr, nil)
-	msg := r.msg
+	msg := shown(r.msg)
 	if msg == "" {
 		msg = "unknown error"
 	}
 	fmt.Fprintf(rows, "\nSandboxes on %s:\n  ✕ sandbox probe failed: %s\n", h.Name, msg)
+	fallback := brand.Name + " host doctor " + client.ShellQuote(h.Name)
 	try := r.try
 	if try == "" || try == debugHint {
-		try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
+		try = fallback
 	}
-	fmt.Fprintf(hints, "    Try: %s\n", try)
+	fmt.Fprintf(hints, "    Try: %s\n", shownTry(try, fallback))
 }
 
 func printMissingHostPackages(rows, hints io.Writer, p api.CapProbe) {

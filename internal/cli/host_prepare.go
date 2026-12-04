@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/schema"
 )
 
 type hostAddOpts struct {
@@ -67,9 +69,16 @@ var (
 )
 
 func hostAddObserver(w io.Writer, pr *prompter, consent func(q string) (bool, error), log *onboard.Log) engine.Observer {
+	return hostAddObserverWithJSON(w, nil, pr, consent, log)
+}
+
+func hostAddObserverWithJSON(w, jsonErrOut io.Writer, pr *prompter, consent func(q string) (bool, error), log *onboard.Log) engine.Observer {
 	step := func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
 	return engine.FuncObserver{
 		OnStep: func(s engine.Step) {
+			if jsonErrOut != nil && (s.State == engine.StepWarn || s.ID == "host.helper.mismatch") && s.Message != "" {
+				writeJSONWarningLine(jsonErrOut, s.ID, s.Message)
+			}
 			renderHostAddStep(w, step, log, s)
 		},
 		OnAsk: func(ctx context.Context, q engine.Question) (engine.Answer, error) {
@@ -184,7 +193,19 @@ func renderHostAddStep(w io.Writer, step func(string, ...any), log *onboard.Log,
 	case "host.save":
 		hostName, _ := s.Detail["host"].(string)
 		log.Add("saved the host %s", hostName)
+	default:
+		if s.State == engine.StepWarn && s.Message != "" {
+			step("! %s", shown(s.Message))
+		}
 	}
+}
+
+func writeJSONWarningLine(w io.Writer, code, msg string) {
+	line, _ := json.Marshal(schema.WarningLine{
+		V:       jsonVersion,
+		Warning: schema.Warning{Code: code, Message: shownNote(msg)},
+	})
+	fmt.Fprintf(w, "%s\n", jsonSafe(line))
 }
 
 func formatBootDuration(ms int64) string {
