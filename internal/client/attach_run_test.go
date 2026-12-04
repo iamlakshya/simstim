@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	xterm "golang.org/x/term"
+
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
@@ -546,6 +548,31 @@ func TestAttachFailures(t *testing.T) {
 	defer f.Close()
 	if _, err := client.Attach(ctx, client.AttachOptions{Host: r.ch, Session: id, Settings: client.DefaultSettings(), In: f, Out: f}); err == nil || !strings.Contains(err.Error(), "terminal state") {
 		t.Errorf("attach without a terminal = %v", err)
+	}
+	// Terminal restore failure on detach surfaces a UserError with a reset hint
+	// and invalidates replay state.
+	restoreSentinel := errors.New("termios ioctl failed")
+	restoreCalls := 0
+	t.Cleanup(client.SetAttachTermRestore(func(fd int, st *xterm.State) error {
+		restoreCalls++
+		_ = xterm.Restore(fd, st)
+		return restoreSentinel
+	}))
+	done := r.attach(ctx, id, client.DefaultSettings())
+	r.term.WaitFor(rawReady)
+	r.term.Type(detach)
+	e = r.end(done)
+	if !e.res.Detached {
+		t.Fatalf("detach with restore error: res = %+v, want Detached=true", e.res)
+	}
+	if restoreCalls != 1 {
+		t.Fatalf("restoreCalls = %d, want 1", restoreCalls)
+	}
+	if !errors.As(e.err, &ue) || ue.Code != "terminal_restore_failed" || !strings.Contains(ue.Hint, "stty sane") || !errors.Is(e.err, restoreSentinel) {
+		t.Fatalf("attach restore failure err = %v, want terminal_restore_failed UserError wrapping cause with reset hint", e.err)
+	}
+	if r.state.Valid {
+		t.Fatalf("state.Valid = true after terminal restore failure, want false")
 	}
 }
 

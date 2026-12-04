@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	xterm "golang.org/x/term"
+
 	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 )
 
@@ -35,6 +37,14 @@ func (s *Store) ForgetClipMemory() {
 	s.clipMu.Lock()
 	defer s.clipMu.Unlock()
 	clear(s.clipMems)
+}
+
+// SetAttachTermRestore replaces the terminal restore function used by Attach
+// for the rest of a test and returns a function that puts the old one back.
+func SetAttachTermRestore(fn func(int, *xterm.State) error) func() {
+	old := attachTermRestore
+	attachTermRestore = fn
+	return func() { attachTermRestore = old }
 }
 
 // SetDropRead runs f after the guard opened the files of a drop and before

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/muesli/cancelreader"
+	xterm "golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/keyread"
@@ -30,10 +31,39 @@ func (e stuckReaderError) Unwrap() []error {
 	return []error{e.UserError, ErrAttachReaderStuck}
 }
 
+const attachTermResetHint = "Run `stty sane` or `reset`, or open a new terminal."
+
 var (
 	openAttachReader  = cancelreader.NewReader
 	attachReleaseWait = 5 * time.Second
+	attachTermRestore = xterm.Restore
 )
+
+func attachTerminalRestoreError(err error) error {
+	return errors.Join(&UserError{
+		Msg:  "could not restore the terminal from raw mode: " + err.Error(),
+		Hint: attachTermResetHint,
+		Code: "terminal_restore_failed",
+	}, err)
+}
+
+func joinAttachTerminalRestoreError(runErr, restoreErr error) error {
+	var ue *UserError
+	if errors.As(runErr, &ue) {
+		return errors.Join(&UserError{
+			Msg:  ue.Msg + "; could not restore the terminal from raw mode: " + restoreErr.Error(),
+			Hint: attachTermResetHint,
+			Code: ue.Code,
+			Kind: ue.Kind,
+			Data: ue.Data,
+		}, runErr, restoreErr)
+	}
+	return errors.Join(&UserError{
+		Msg:  runErr.Error() + "; could not restore the terminal from raw mode: " + restoreErr.Error(),
+		Hint: attachTermResetHint,
+		Code: "terminal_restore_failed",
+	}, runErr, restoreErr)
+}
 
 // SetAttachReader replaces the terminal reader factory used by Attach for a
 // test and returns a function that restores the previous factory.

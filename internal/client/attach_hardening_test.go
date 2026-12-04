@@ -389,6 +389,29 @@ func TestAttachMalformedProtocolFramesAndPresenceWriteFailure(t *testing.T) {
 			t.Fatal("ForgetClipMemory did not clear Store's cached clipMemory")
 		}
 	})
+
+	t.Run("joinAttachTerminalRestoreError preserves both causes and reset hint", func(t *testing.T) {
+		restoreErr := errors.New("EIO")
+		baseUE := &UserError{Msg: "session write failed", Hint: "Try again.", Code: "write_failed", Kind: KindRefused}
+		joinedUE := joinAttachTerminalRestoreError(baseUE, restoreErr)
+		var gotUE *UserError
+		if !errors.As(joinedUE, &gotUE) || gotUE.Code != "write_failed" || gotUE.Kind != KindRefused || !strings.Contains(gotUE.Hint, "stty sane") {
+			t.Fatalf("joined UserError = %v (ue=%+v), want preserved code/kind and reset hint", joinedUE, gotUE)
+		}
+		if !errors.Is(joinedUE, baseUE) || !errors.Is(joinedUE, restoreErr) {
+			t.Fatalf("joined UserError did not wrap both causes: %v", joinedUE)
+		}
+
+		plainErr := errors.New("short write")
+		joinedPlain := joinAttachTerminalRestoreError(plainErr, restoreErr)
+		var gotPlainUE *UserError
+		if !errors.As(joinedPlain, &gotPlainUE) || gotPlainUE.Code != "terminal_restore_failed" || !strings.Contains(gotPlainUE.Hint, "stty sane") {
+			t.Fatalf("joined plain error = %v (ue=%+v), want terminal_restore_failed with reset hint", joinedPlain, gotPlainUE)
+		}
+		if !errors.Is(joinedPlain, plainErr) || !errors.Is(joinedPlain, restoreErr) {
+			t.Fatalf("joined plain error did not wrap both causes: %v", joinedPlain)
+		}
+	})
 }
 
 func TestAttachNotifySeenPrunedAndHeldKeepCapped(t *testing.T) {

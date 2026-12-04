@@ -179,7 +179,13 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	if err != nil {
 		return AttachResult{}, fmt.Errorf("save the terminal state: %w", err)
 	}
-	defer func() { _ = xterm.Restore(a.fd, original) }()
+	var restoreOnce sync.Once
+	var restoreErr error
+	doRestore := func() error {
+		restoreOnce.Do(func() { restoreErr = attachTermRestore(a.fd, original) })
+		return restoreErr
+	}
+	defer func() { _ = doRestore() }()
 	a.inCh = make(chan []byte, 1)
 	a.in, err = startAttachInput(o.In, a.inCh, a.tr)
 	if err != nil {
@@ -224,6 +230,14 @@ func Attach(ctx context.Context, o AttachOptions) (AttachResult, error) {
 	}
 	if a.res.Ended != nil {
 		o.State.Valid = false
+	}
+	if rerr := doRestore(); rerr != nil {
+		o.State.Valid = false
+		if runErr != nil {
+			runErr = joinAttachTerminalRestoreError(runErr, rerr)
+		} else {
+			runErr = attachTerminalRestoreError(rerr)
+		}
 	}
 	return a.res, runErr
 }
