@@ -147,13 +147,14 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 		out := newCappedBuffer(64<<10, nil)
 		cmd.Stdout, cmd.Stderr = out, out
 		runErr := cmd.Run()
+		cmdErr := cmdCtx.Err()
 		cmdCancel()
 		if runErr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if cmdCtx.Err() != nil {
-				return fmt.Errorf("systemd-run timed out after %s: %w", cmdTimeout, cmdCtx.Err())
+			if errors.Is(cmdErr, context.DeadlineExceeded) {
+				return fmt.Errorf("systemd-run timed out after %s: %w", cmdTimeout, cmdErr)
 			}
 			return fmt.Errorf("systemd-run: %w: %s", runErr, strings.TrimSpace(out.String()))
 		}

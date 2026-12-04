@@ -42,7 +42,8 @@ func TestLogText(t *testing.T) {
 func TestLaunchFailsClosedOnSystemdProbeFailureAndBoundsSystemdRun(t *testing.T) {
 	outsideSessionForTest(t)
 
-	t.Run("probe_failure_does_not_fall_back_to_detached", func(t *testing.T) {
+	setupFakeSystemd := func(t *testing.T, systemctlScript, systemdRunScript, helperScript string) {
+		t.Helper()
 		root := t.TempDir()
 		rtDir := filepath.Join(root, "run")
 		t.Setenv("HOME", root)
@@ -56,19 +57,30 @@ func TestLaunchFailsClosedOnSystemdProbeFailureAndBoundsSystemdRun(t *testing.T)
 			t.Fatal(err)
 		}
 		binDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte("#!/bin/sh\necho running\nexit 3\n"), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte(systemctlScript), 0o700); err != nil {
 			t.Fatal(err)
+		}
+		if systemdRunScript != "" {
+			if err := os.WriteFile(filepath.Join(binDir, "systemd-run"), []byte(systemdRunScript), 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-		marker := filepath.Join(t.TempDir(), "detached-ran")
 		fakeHelper := filepath.Join(t.TempDir(), "fake-helper")
-		if err := os.WriteFile(fakeHelper, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\n", marker)), 0o700); err != nil {
+		if err := os.WriteFile(fakeHelper, []byte(helperScript), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		origExe := holderExecutable
 		holderExecutable = func() (string, error) { return fakeHelper, nil }
 		t.Cleanup(func() { holderExecutable = origExe })
+	}
+
+	const runningSystemctl = "#!/bin/sh\nif [ \"$2\" = \"is-system-running\" ]; then echo running; fi\nexit 0\n"
+
+	t.Run("probe_failure_does_not_fall_back_to_detached", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "detached-ran")
+		setupFakeSystemd(t, "#!/bin/sh\necho running\nexit 3\n", "", fmt.Sprintf("#!/bin/sh\ntouch %q\n", marker))
 
 		m := &Manifest{ID: "lnchf001", Name: "launch-fail-closed"}
 		err := launchSessionProcessContext(context.Background(), m, "holder", paths.HolderLog(m.ID), 5, 0, 200*time.Millisecond)
@@ -81,34 +93,7 @@ func TestLaunchFailsClosedOnSystemdProbeFailureAndBoundsSystemdRun(t *testing.T)
 	})
 
 	t.Run("systemd_run_bounded_on_background_context", func(t *testing.T) {
-		root := t.TempDir()
-		rtDir := filepath.Join(root, "run")
-		t.Setenv("HOME", root)
-		t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-		t.Setenv("XDG_RUNTIME_DIR", rtDir)
-		sockDir := filepath.Join(rtDir, "systemd")
-		if err := os.MkdirAll(sockDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(sockDir, "private"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		binDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte("#!/bin/sh\nif [ \"$2\" = \"is-system-running\" ]; then echo running; fi\nexit 0\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(binDir, "systemd-run"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-		fakeHelper := filepath.Join(t.TempDir(), "fake-helper")
-		if err := os.WriteFile(fakeHelper, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		origExe := holderExecutable
-		holderExecutable = func() (string, error) { return fakeHelper, nil }
-		t.Cleanup(func() { holderExecutable = origExe })
+		setupFakeSystemd(t, runningSystemctl, "#!/bin/sh\nexec sleep 30\n", "#!/bin/sh\nexit 0\n")
 
 		m := &Manifest{ID: "lnchb002", Name: "launch-bound"}
 		start := time.Now()
@@ -119,6 +104,19 @@ func TestLaunchFailsClosedOnSystemdProbeFailureAndBoundsSystemdRun(t *testing.T)
 		}
 		if elapsed > 3*time.Second {
 			t.Fatalf("hung systemd-run took %v, want bounded timeout", elapsed)
+		}
+	})
+
+	t.Run("systemd_run_failure_reports_stderr", func(t *testing.T) {
+		setupFakeSystemd(t, runningSystemctl, "#!/bin/sh\necho 'Failed to set property BadProp=1' >&2\nexit 1\n", "#!/bin/sh\nexit 0\n")
+
+		m := &Manifest{ID: "lnche003", Name: "launch-err"}
+		err := launchSessionProcessContext(context.Background(), m, "holder", paths.HolderLog(m.ID), 5, 0, 5*time.Second)
+		if err == nil || !strings.Contains(err.Error(), "Failed to set property BadProp=1") {
+			t.Fatalf("launchSessionProcessContext err = %v, want systemd-run stderr", err)
+		}
+		if strings.Contains(err.Error(), "timed out") || strings.Contains(err.Error(), "context canceled") {
+			t.Fatalf("launchSessionProcessContext err = %v, must not misreport failure as timeout", err)
 		}
 	})
 }
