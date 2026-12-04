@@ -236,7 +236,7 @@ func (c *mirrorSettingsCollector) walkDir(rel string, depth int) error {
 		}
 		child := rel + "/" + e.Name()
 		if _, perr := api.CheckMirrorHomeRelPath(child); perr != nil {
-			return nil
+			return nil //nolint:nilerr // forbidden or private paths are intentionally skipped during settings mirroring
 		}
 		cfi, ok, err := c.statInRoot(child)
 		if err != nil {

@@ -28,7 +28,10 @@ func (b *checkedBaseDir) Close() error {
 	if b == nil || b.dir == nil {
 		return nil
 	}
-	return b.dir.Close()
+	if err := b.dir.Close(); err != nil {
+		return fmt.Errorf("close base dir %s: %w", b.path, err)
+	}
+	return nil
 }
 
 // openCheckedBaseDir opens realBase by walking every ancestor from / without

@@ -252,7 +252,7 @@ func DiffBaseline(before, after HostBaseline, ignoreUnits []string) []string {
 }
 
 func writePrivateAtomic(dst string, data []byte) error {
-	return writeAtomicFileMode(context.Background(), dst, data, 0o600)
+	return writeAtomicFileModeImpl(dst, data, 0o600, nil)
 }
 
 func writePrivateAtomicContext(ctx context.Context, dst string, data []byte) error {
@@ -262,8 +262,16 @@ func writePrivateAtomicContext(ctx context.Context, dst string, data []byte) err
 // writeAtomicFileMode writes data to dst atomically with permissions mode,
 // refusing to rename if ctx was cancelled before the rename.
 func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.FileMode) error {
+	var checkCancel func() error
 	if ctx != nil {
-		if err := ctx.Err(); err != nil {
+		checkCancel = ctx.Err
+	}
+	return writeAtomicFileModeImpl(dst, data, mode, checkCancel)
+}
+
+func writeAtomicFileModeImpl(dst string, data []byte, mode os.FileMode, checkCancel func() error) error {
+	if checkCancel != nil {
+		if err := checkCancel(); err != nil {
 			return err
 		}
 	}
@@ -293,8 +301,8 @@ func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.F
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
+	if checkCancel != nil {
+		if err := checkCancel(); err != nil {
 			return err
 		}
 	}

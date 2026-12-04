@@ -28,7 +28,7 @@ func TestResolveLinkPathUsesContextualStore(t *testing.T) {
 		StateDir:  filepath.Join(stHome, "state"),
 	})
 	sshCfg := filepath.Join(stHome, "custom_ssh_config")
-	if err := os.WriteFile(sshCfg, []byte("Host jumpbox\n  Hostname 10.0.0.5\n  ProxyJump bastion.example\n"), 0o600); err != nil {
+	if err := os.WriteFile(sshCfg, []byte("Host jumpbox\n  Hostname 203.0.113.7\n  ProxyJump bastion.example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := Host{Name: "jumpbox", SSH: "jumpbox", SSHConfig: "~/custom_ssh_config"}
