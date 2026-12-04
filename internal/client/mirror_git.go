@@ -34,11 +34,22 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 		branch = strings.TrimSpace(b)
 		detached = false
 		bundleRef = "refs/heads/" + branch
+	} else if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
 	}
 
 	origin, _ := seedGitOut(ctx, top, nil, "remote", "get-url", "origin")
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
 	userName, _ := seedGitOut(ctx, top, nil, "config", "user.name")
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
 	userEmail, _ := seedGitOut(ctx, top, nil, "config", "user.email")
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
 	userName = api.CleanGitIdentityValue(userName)
 	userEmail = api.CleanGitIdentityValue(userEmail)
 	if userName == "" {
@@ -111,8 +122,11 @@ func prepareMirrorGitSeed(ctx context.Context, top, tmpDir string, seedMax, cpMa
 }
 
 func collectMirrorPrivateDiffPaths(ctx context.Context, top, mirrorPrivate string) ([]string, error) {
-	changedRaw, err := seedGitBytes(ctx, top, nil, "diff", "--name-only", "-z", "--diff-filter=ACMR", "HEAD")
+	changedRaw, err := seedGitBytes(ctx, top, nil, "diff", "--name-only", "-z", "--diff-filter=ACMRTU", "HEAD")
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
 		return nil, fmt.Errorf("list changed files in %s: %w", top, err)
 	}
 	var excluded []string
@@ -233,6 +247,9 @@ func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, 
 	}
 
 	if err := cmd.Start(); err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return "", 0, cerr
+		}
 		return "", 0, &UserError{
 			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(err.Error())),
 			Hint: "Check the repository with git status and try again.",
@@ -277,6 +294,9 @@ func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, 
 
 	if exceeded {
 		return "", 0, mirrorDirtyTooBigError(written, cpMax)
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return "", 0, cerr
 	}
 	if writeErr != nil {
 		return "", 0, fmt.Errorf("write mirror patch: %w", writeErr)
