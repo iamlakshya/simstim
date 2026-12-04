@@ -163,7 +163,13 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 		if !allowDetached {
 			return state, "git", "git rev-parse: HEAD does not point to a commit", "Check the repository in the session with git status."
 		}
-		branch, _ := r.runManagedGit(ctx, root, env, "symbolic-ref", "--quiet", "--short", "HEAD")
+		branch, bcode, berr := r.runManagedGitCode(ctx, root, env, "symbolic-ref", "--quiet", "--short", "HEAD")
+		if berr != nil {
+			if bcode != 1 || ctx.Err() != nil || errors.Is(berr, errGitOutputLimit) {
+				return state, "git", berr.Error(), "Check the repository in the session with git status."
+			}
+			branch = "HEAD"
+		}
 		if branch == "" {
 			branch = "HEAD"
 		}

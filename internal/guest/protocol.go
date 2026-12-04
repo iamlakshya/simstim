@@ -14,6 +14,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
+// MaxCtlMessageBytes caps each ctl TEvent and default ctl TResponse JSON
+// payload exchanged between guest init and supervisor (spec 5.3 & 10.3).
+const MaxCtlMessageBytes = 64 << 10
+
 // RunOptions configures optional guest loopback services, microvm mode and
 // unwalled ("--wall none") mode started by wall-init.
 type RunOptions struct {

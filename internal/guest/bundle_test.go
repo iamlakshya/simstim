@@ -313,6 +313,38 @@ func TestInspectGuestRepoPropagatesGitStatusError(t *testing.T) {
 		}
 	}
 
+	// Unborn repository (no commits yet) still resolves cleanly with unborn=true
+	// when allowDetached is set, while corrupt HEAD or corrupt branch ref must
+	// return an error instead of reporting unborn.
+	unbornDir := t.TempDir()
+	gitBin, _ := findGuestGit()
+	if out, err := exec.Command(gitBin, "-C", unbornDir, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("git init unborn: %v\n%s", err, out)
+	}
+	stUnborn, code, msg, _ := r.inspectGuestRepo(context.Background(), unbornDir, os.Environ(), true)
+	if code != "" || !stUnborn.unborn || stUnborn.repo == nil || stUnborn.repo.Branch != "main" {
+		t.Fatalf("inspectGuestRepo(unborn) = (unborn=%v repo=%+v code=%q msg=%q), want unborn main", stUnborn.unborn, stUnborn.repo, code, msg)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, ".git", "HEAD"), []byte("corrupt-head-not-a-ref\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, code, msg, _ = r.inspectGuestRepo(context.Background(), unbornDir, os.Environ(), true)
+	if code != "git" && code != "not_a_repo" {
+		t.Fatalf("inspectGuestRepo(corrupt HEAD) = (code=%q, msg=%q), want error", code, msg)
+	}
+	// Replace .git/refs/heads/main with a corrupt loose ref so rev-parse --verify HEAD exits 128.
+	corruptRepo, _ := initBundleTestRepo(t, 64)
+	if err := os.WriteFile(filepath.Join(corruptRepo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptRepo, ".git", "refs", "heads", "main"), []byte("not-a-sha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, code, msg, _ = r.inspectGuestRepo(context.Background(), corruptRepo, os.Environ(), true)
+	if code != "git" {
+		t.Fatalf("inspectGuestRepo(corrupt branch ref) = (code=%q, msg=%q), want code=\"git\"", code, msg)
+	}
+
 	// Verify last-match env lookup semantics across envPath and guestExecShell.
 	dupEnv := []string{"PATH=/first", "PATH=/second", "SHELL=/no-such-shell", "SHELL=/bin/sh"}
 	if got := envPath(dupEnv); got != "/second" {

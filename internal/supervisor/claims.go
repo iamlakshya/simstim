@@ -21,7 +21,7 @@ import (
 
 const (
 	// MaxCtlEventBytes caps each ctl TEvent payload from the guest (spec 5.3 & 10.3).
-	MaxCtlEventBytes = 64 << 10
+	MaxCtlEventBytes = guest.MaxCtlMessageBytes
 	// MaxClaimPorts caps the number of ports accepted in one guest claim (spec 10.3).
 	MaxClaimPorts = 64
 	// MaxClaimRefs caps the number of git branch heads accepted in one guest claim (spec 10.3, 21.2).

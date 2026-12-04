@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -276,5 +277,81 @@ func TestSessionContextAndCollectRefsPrimaryAndUnknownSession(t *testing.T) {
 	refsAfter := r.collectRefs(context.Background(), "")
 	if refsAfter["child-branch"] != childOID {
 		t.Fatalf("collectRefs(\"\") after primary exit = %v, want child-branch=%s", refsAfter, childOID)
+	}
+}
+
+func TestCollectRefsEnforcesNameAndEncodedByteBudget(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "f.txt")
+	runGit("commit", "-m", "init")
+	oid := runGit("rev-parse", "HEAD")
+
+	// Create an overlong branch name (> maxGuestRefNameRunes) that must be skipped.
+	longSeg := strings.Repeat("a", 55)
+	overlong := strings.Join([]string{longSeg, longSeg, longSeg, longSeg, longSeg}, "/")
+	runGit("update-ref", "refs/heads/"+overlong, oid)
+
+	// Create 128 valid branches whose names are <= 256 runes each but whose
+	// multi-byte UTF-8 / JSON encoding would exceed MaxCtlMessageBytes (64 KiB)
+	// if all 128 were returned.
+	segUTF8 := strings.Repeat("é", 40) // 40 runes, 80 UTF-8 bytes
+	for i := range maxGuestRefs {
+		name := fmt.Sprintf("b%03d/%s/%s/%s/%s/%s", i, segUTF8, segUTF8, segUTF8, segUTF8, segUTF8)
+		runGit("update-ref", "refs/heads/"+name, oid)
+	}
+
+	r := &runner{
+		runDir:         t.TempDir(),
+		baseCwd:        dir,
+		workspaceGuest: dir,
+		baseEnv:        os.Environ(),
+		managed:        map[int]struct{}{},
+	}
+	refs := r.collectRefs(t.Context(), "")
+	if len(refs) == 0 || len(refs) >= maxGuestRefs {
+		t.Fatalf("collectRefs len = %d, want 0 < len < %d (byte budget should cap before entry count)", len(refs), maxGuestRefs)
+	}
+	if _, has := refs[overlong]; has {
+		t.Fatalf("collectRefs included overlong branch name (%d runes)", len(overlong))
+	}
+	evRaw, err := json.Marshal(Event{Type: "refs", Session: "sess1234", Refs: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evRaw) > MaxCtlMessageBytes {
+		t.Fatalf("encoded refs TEvent = %d bytes, exceeds MaxCtlMessageBytes (%d)", len(evRaw), MaxCtlMessageBytes)
+	}
+	resRaw, err := json.Marshal(RefsResp{Refs: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	respRaw, err := json.Marshal(proto.Response{ID: 1, OK: true, Result: resRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(respRaw) > MaxCtlMessageBytes {
+		t.Fatalf("encoded refs TResponse = %d bytes, exceeds MaxCtlMessageBytes (%d)", len(respRaw), MaxCtlMessageBytes)
 	}
 }

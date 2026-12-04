@@ -5,11 +5,17 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/iamlakshya/simstim/internal/api"
 )
 
 const (
-	refsCollectTimeout = 2 * time.Second
-	maxGuestRefs       = 128
+	refsCollectTimeout   = 2 * time.Second
+	maxGuestRefs         = 128
+	maxGuestRefNameRunes = 256
+	refsEnvelopeOverhead = 512
+	maxGuestRefsBytes    = MaxCtlMessageBytes - refsEnvelopeOverhead
 )
 
 // collectRefs reads local git branch heads in the session's workspace as a
@@ -54,6 +60,7 @@ func (r *runner) collectRefs(ctx context.Context, sessionID string) map[string]s
 	}
 
 	out := make(map[string]string)
+	usedBytes := 0
 	multi := len(repos) > 1
 	for _, repoRoot := range repos {
 		raw, err := r.runManagedGit(rctx, repoRoot, gitEnv,
@@ -74,7 +81,17 @@ func (r *runner) collectRefs(ctx context.Context, sessionID string) map[string]s
 			if len(fields) != 2 {
 				continue
 			}
-			out[prefix+fields[0]] = fields[1]
+			name := prefix + fields[0]
+			oid := fields[1]
+			if utf8.RuneCountInString(name) > maxGuestRefNameRunes || !api.IsValidGitOID(oid) {
+				continue
+			}
+			cost := jsonStringCost(name) + jsonStringCost(oid) + 1
+			if usedBytes+cost > maxGuestRefsBytes {
+				return out
+			}
+			out[name] = oid
+			usedBytes += cost
 		}
 	}
 	if len(out) == 0 {
