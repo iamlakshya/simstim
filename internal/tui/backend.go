@@ -220,16 +220,16 @@ func (b realBackend) Install(ctx context.Context, h client.Host, p client.Platfo
 }
 
 type wizardBaselineBackend interface {
-	InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error)
-	CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool)
+	InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, string, error)
+	CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool, string)
 	SaveHostBaseline(name string, baseline client.HostBaseline) error
 }
 
-func (b realBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error) {
+func (b realBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, string, error) {
 	return b.eng().InstallHostHelperWithBaseline(ctx, h, p)
 }
 
-func (b realBackend) CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool) {
+func (b realBackend) CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool, string) {
 	return b.eng().CaptureHostBaseline(ctx, h)
 }
 

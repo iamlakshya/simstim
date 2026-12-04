@@ -58,20 +58,21 @@ type wizard struct {
 	known   []string
 	pick    int
 
-	host        client.Host
-	savedHost   *client.Host // last saved snapshot of host in hosts.toml for CAS updates
-	plat        client.Platform
-	checks      []check
-	err         error
-	run         bool
-	seq         int
-	cancel      context.CancelFunc
-	setupCtx    func(context.Context) (context.Context, context.CancelFunc)
-	conn        Conn
-	info        *client.HostInfo
-	baseline    client.HostBaseline
-	hasBaseline bool
-	saved       bool
+	host         client.Host
+	savedHost    *client.Host // last saved snapshot of host in hosts.toml for CAS updates
+	plat         client.Platform
+	checks       []check
+	err          error
+	run          bool
+	seq          int
+	cancel       context.CancelFunc
+	setupCtx     func(context.Context) (context.Context, context.CancelFunc)
+	conn         Conn
+	info         *client.HostInfo
+	baseline     client.HostBaseline
+	hasBaseline  bool
+	baselineWarn string
+	saved        bool
 
 	// guided is set when the guided setup opened the wizard: the agent
 	// checklist always follows "ready". made is set for a host the setup
@@ -95,23 +96,25 @@ type (
 		took  time.Duration
 	}
 	installMsg struct {
-		owner       *wizard
-		seq         int
-		baseline    client.HostBaseline
-		hasBaseline bool
-		err         error
-		took        time.Duration
+		owner        *wizard
+		seq          int
+		baseline     client.HostBaseline
+		hasBaseline  bool
+		baselineWarn string
+		err          error
+		took         time.Duration
 	}
 	setupMsg struct {
-		owner       *wizard
-		seq         int
-		conn        Conn
-		res         client.SetupResult
-		info        client.HostInfo
-		baseline    client.HostBaseline
-		hasBaseline bool
-		err         error
-		took        time.Duration
+		owner        *wizard
+		seq          int
+		conn         Conn
+		res          client.SetupResult
+		info         client.HostInfo
+		baseline     client.HostBaseline
+		hasBaseline  bool
+		baselineWarn string
+		err          error
+		took         time.Duration
 	}
 )
 
@@ -380,13 +383,14 @@ func (w *wizard) install(m *Model) tea.Cmd {
 		defer cancel()
 		var baseline client.HostBaseline
 		var hasBaseline bool
+		var baselineWarn string
 		var err error
 		if bb, ok := be.(wizardBaselineBackend); ok {
-			baseline, hasBaseline, err = bb.InstallWithBaseline(cctx, h, p)
+			baseline, hasBaseline, baselineWarn, err = bb.InstallWithBaseline(cctx, h, p)
 		} else {
 			err = be.Install(cctx, h, p)
 		}
-		return installMsg{owner: w, seq: seq, baseline: baseline, hasBaseline: hasBaseline, err: err, took: clock().Sub(start)}
+		return installMsg{owner: w, seq: seq, baseline: baseline, hasBaseline: hasBaseline, baselineWarn: baselineWarn, err: err, took: clock().Sub(start)}
 	}))
 }
 
@@ -404,9 +408,10 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 		defer cancel()
 		var baseline client.HostBaseline
 		var hasBaseline bool
+		var baselineWarn string
 		if needBaseline {
 			if bb, ok := be.(wizardBaselineBackend); ok {
-				baseline, hasBaseline = bb.CaptureHostBaseline(cctx, h)
+				baseline, hasBaseline, baselineWarn = bb.CaptureHostBaseline(cctx, h)
 			}
 		}
 		c, err := dialClean(cctx, be, h)
@@ -443,6 +448,6 @@ func (w *wizard) setup(m *Model) tea.Cmd {
 			set.drop(c)
 			return setupMsg{owner: w, seq: seq, err: cctx.Err()}
 		}
-		return setupMsg{owner: w, seq: seq, conn: c, res: res, info: info, baseline: baseline, hasBaseline: hasBaseline, took: clock().Sub(start)}
+		return setupMsg{owner: w, seq: seq, conn: c, res: res, info: info, baseline: baseline, hasBaseline: hasBaseline, baselineWarn: baselineWarn, took: clock().Sub(start)}
 	}))
 }

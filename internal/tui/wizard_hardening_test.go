@@ -282,21 +282,28 @@ type baselineFakeBackend struct {
 	*fakeBackend
 	installBaselineCalls atomic.Int32
 	captureCalls         atomic.Int32
+	captureWarn          string
 	savedMu              sync.Mutex
 	savedBaseline        map[string]client.HostBaseline
 }
 
-func (b *baselineFakeBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error) {
+func (b *baselineFakeBackend) InstallWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, string, error) {
 	b.installBaselineCalls.Add(1)
 	if err := b.Install(ctx, h, p); err != nil {
-		return client.HostBaseline{}, false, err
+		return client.HostBaseline{}, false, "", err
 	}
-	return client.HostBaseline{Files: map[string]string{".bashrc": "abc"}}, true, nil
+	if b.captureWarn != "" {
+		return client.HostBaseline{}, false, b.captureWarn, nil
+	}
+	return client.HostBaseline{Files: map[string]string{".bashrc": "abc"}}, true, "", nil
 }
 
-func (b *baselineFakeBackend) CaptureHostBaseline(_ context.Context, _ client.Host) (client.HostBaseline, bool) {
+func (b *baselineFakeBackend) CaptureHostBaseline(_ context.Context, _ client.Host) (client.HostBaseline, bool, string) {
 	b.captureCalls.Add(1)
-	return client.HostBaseline{Files: map[string]string{".profile": "def"}}, true
+	if b.captureWarn != "" {
+		return client.HostBaseline{}, false, b.captureWarn
+	}
+	return client.HostBaseline{Files: map[string]string{".profile": "def"}}, true, ""
 }
 
 func (b *baselineFakeBackend) SaveHostBaseline(name string, bl client.HostBaseline) error {
@@ -350,6 +357,35 @@ func TestWizardCapturesAndSavesBaseline(t *testing.T) {
 		be.savedMu.Unlock()
 		if !ok || bl.Files[".profile"] != "def" {
 			t.Fatalf("saved baseline = (%+v, %v), want .profile=def", bl, ok)
+		}
+	})
+
+	t.Run("baseline capture failure surfaces a home baseline warning check", func(t *testing.T) {
+		base := newFakeBackend()
+		base.probe = client.Platform{OS: "linux", Arch: "amd64", Installed: true}
+		base.installed = true
+		be := &baselineFakeBackend{
+			fakeBackend: base,
+			captureWarn: "Could not capture home baseline on warnbox: permission denied.",
+		}
+		hs := newModelHarness(t, New(context.Background(), be, Options{Now: func() time.Time { return now }}), base)
+
+		hs.key("a")
+		hs.typeText("me@warnbox")
+		hs.key("enter", "enter") // submit -> setup + save
+
+		wz, ok := hs.m.modal.(*wizard)
+		if !ok {
+			t.Fatalf("modal = %T, want *wizard", hs.m.modal)
+		}
+		var found bool
+		for _, ck := range wz.checks {
+			if ck.name == "home baseline" && ck.state == ckFailed && strings.Contains(ck.detail, "permission denied") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("wizard checks = %+v, want failed home baseline warning check", wz.checks)
 		}
 	})
 }

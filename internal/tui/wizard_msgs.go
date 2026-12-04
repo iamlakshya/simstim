@@ -98,6 +98,9 @@ func (w *wizard) onInstall(m *Model, msg installMsg) tea.Cmd {
 	if msg.hasBaseline {
 		w.baseline = msg.baseline
 		w.hasBaseline = true
+		w.baselineWarn = ""
+	} else if msg.baselineWarn != "" {
+		w.baselineWarn = msg.baselineWarn
 	}
 	return w.setup(m)
 }
@@ -120,11 +123,21 @@ func (w *wizard) onSetupDone(m *Model, msg setupMsg) tea.Cmd {
 	if msg.hasBaseline {
 		w.baseline = msg.baseline
 		w.hasBaseline = true
+		w.baselineWarn = ""
+	} else if msg.baselineWarn != "" {
+		w.baselineWarn = msg.baselineWarn
 	}
 	w.conn = msg.conn
 	info := msg.info
 	w.info = &info
 	w.checks = []check{{name: "connect", state: ckOK, took: msg.took}}
+	if !w.hasBaseline && w.baselineWarn != "" {
+		w.checks = append(w.checks, check{
+			name:   "home baseline",
+			state:  ckFailed,
+			detail: client.CleanLine(w.baselineWarn),
+		})
+	}
 	for _, s := range msg.res.Steps {
 		c := check{name: s.Name, state: ckOK, detail: s.Detail}
 		if !s.OK {

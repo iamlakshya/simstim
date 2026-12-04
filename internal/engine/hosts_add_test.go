@@ -438,4 +438,41 @@ func TestAddHostWarnsOnAgentChecksAndBaselineErrors(t *testing.T) {
 	if ok || capWarn != "host.baseline.capture" {
 		t.Fatalf("captureAddBaselineWithWarn = (ok=%v, warn=%q), want (false, host.baseline.capture)", ok, capWarn)
 	}
+
+	// CaptureHostBaseline must report transport errors as warnings instead of discarding them.
+	_, gotBL, blWarn := eng.CaptureHostBaseline(ctx, client.Host{
+		Name:    "broken-prov",
+		Machine: &client.Machine{Provider: "missing-provider", ID: "id-1"},
+	})
+	if gotBL || !strings.Contains(blWarn, "Could not capture home baseline on broken-prov") {
+		t.Fatalf("CaptureHostBaseline(bad transport) = (ok=%v, warn=%q), want (false, warning)", gotBL, blWarn)
+	}
+
+	// CaptureHostBaseline and InstallHostHelperWithBaseline surface baseline capture warnings.
+	failingBaselineTr := stubPurgeTransport{
+		runFn: func(_ context.Context, remote string, _ io.Reader) ([]byte, error) {
+			if strings.Contains(remote, "__INSTALLED__") {
+				return []byte("__INSTALLED__\n"), nil
+			}
+			return nil, errors.New("baseline probe denied")
+		},
+	}
+	engBL, _ := newIsolatedEngine(t, fakeEngineProvider{
+		name: "fake-bl",
+		lc:   clienttest.NewMachine(client.MachineRunning, failingBaselineTr),
+	})
+	blHost := client.Host{Name: "warnbox", Machine: &client.Machine{Provider: "fake-bl", ID: "m-bl"}}
+	_, gotBL, blWarn = engBL.CaptureHostBaseline(ctx, blHost)
+	if gotBL || !strings.Contains(blWarn, "baseline probe denied") {
+		t.Fatalf("CaptureHostBaseline(cmd fail) = (ok=%v, warn=%q), want (false, baseline probe denied)", gotBL, blWarn)
+	}
+	_, gotBL, blWarn, installErr := engBL.InstallHostHelperWithBaseline(ctx, blHost, client.Platform{OS: "linux", Arch: "amd64"})
+	if installErr != nil {
+		// Embedded helper may be absent in unit-test builds; either way blWarn must be populated.
+		if !strings.Contains(blWarn, "baseline probe denied") {
+			t.Fatalf("InstallHostHelperWithBaseline(cmd fail) warn = %q (err=%v), want baseline probe denied", blWarn, installErr)
+		}
+	} else if gotBL || !strings.Contains(blWarn, "baseline probe denied") {
+		t.Fatalf("InstallHostHelperWithBaseline = (ok=%v, warn=%q), want (false, baseline probe denied)", gotBL, blWarn)
+	}
 }

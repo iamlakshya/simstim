@@ -266,48 +266,60 @@ func ConfirmUntrustedRootStep(ctx context.Context, h *client.Host, printHint str
 	return true, nil
 }
 
-func captureAddBaselineWithWarn(ctx context.Context, s client.Transport, hostName string, obs Observer) (client.HostBaseline, bool) {
+func captureBaselineWarning(hostName string, err error) string {
+	return fmt.Sprintf("Could not capture home baseline on %s: %v.", hostName, err)
+}
+
+func captureAddBaseline(ctx context.Context, s client.Transport, hostName string) (client.HostBaseline, bool, string) {
 	bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	b, err := client.CaptureBaseline(bctx, s)
 	if err != nil {
+		return client.HostBaseline{}, false, captureBaselineWarning(hostName, err)
+	}
+	return b, true, ""
+}
+
+func captureAddBaselineWithWarn(ctx context.Context, s client.Transport, hostName string, obs Observer) (client.HostBaseline, bool) {
+	b, ok, warn := captureAddBaseline(ctx, s, hostName)
+	if !ok {
 		obs.Step(Step{
 			ID:      "host.baseline.capture",
 			State:   StepWarn,
-			Message: fmt.Sprintf("Could not capture home baseline on %s: %v.", hostName, err),
-			Detail:  map[string]any{"host": hostName, "error": err.Error()},
+			Message: warn,
+			Detail:  map[string]any{"host": hostName, "error": warn},
 		})
-		return client.HostBaseline{}, false
 	}
-	return b, true
+	return b, ok
 }
 
 // CaptureHostBaseline captures a host's home-directory baseline before first
-// setup, using the same timeout and Store transport wiring as Engine.AddHost.
-// Shared by the launcher's add-host wizard.
-func (e *Engine) CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool) {
+// setup, using the same timeout and Store transport wiring as Engine.AddHost,
+// returning a non-empty warning when baseline capture fails. Shared by the
+// launcher's add-host wizard.
+func (e *Engine) CaptureHostBaseline(ctx context.Context, h client.Host) (client.HostBaseline, bool, string) {
 	cctx := e.clientCtx(ctx)
 	t, err := client.HostTransport(cctx, h, false)
 	if err != nil {
-		return client.HostBaseline{}, false
+		return client.HostBaseline{}, false, captureBaselineWarning(h.Name, err)
 	}
-	return captureAddBaselineWithWarn(cctx, t, h.Name, NopObserver{})
+	return captureAddBaseline(cctx, t, h.Name)
 }
 
 // InstallHostHelperWithBaseline captures the pre-install home baseline and
 // installs the embedded host helper binary on h using e's Store, matching
-// Engine.AddHost's install sequence.
-func (e *Engine) InstallHostHelperWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, error) {
+// Engine.AddHost's install sequence and surfacing any baseline capture warning.
+func (e *Engine) InstallHostHelperWithBaseline(ctx context.Context, h client.Host, p client.Platform) (client.HostBaseline, bool, string, error) {
 	cctx := e.clientCtx(ctx)
 	t, err := client.HostTransport(cctx, h, false)
 	if err != nil {
-		return client.HostBaseline{}, false, err
+		return client.HostBaseline{}, false, "", err
 	}
-	baseline, hasBaseline := captureAddBaselineWithWarn(cctx, t, h.Name, NopObserver{})
+	baseline, hasBaseline, warn := captureAddBaseline(cctx, t, h.Name)
 	if err := client.Install(cctx, t, p); err != nil {
-		return client.HostBaseline{}, false, err
+		return client.HostBaseline{}, false, warn, err
 	}
-	return baseline, hasBaseline, nil
+	return baseline, hasBaseline, warn, nil
 }
 
 // SaveHostBaseline persists a captured home-directory baseline for host name
