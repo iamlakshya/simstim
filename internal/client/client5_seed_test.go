@@ -251,3 +251,131 @@ func TestInspectGitHeadSetupScriptsRejectsOversizedScriptAndMatchesValidHash(t *
 		t.Fatalf("oversized setup script = %+v, want ErrorCode=%s mentioning 1 MiB", gotBig, api.CodeSetupUnreadable)
 	}
 }
+
+func TestPrepareSeedsDirtyReusesCheckedUntrackedList(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix git test")
+	}
+	repo := initTestSeedRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "safe.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an untracked sensitive file appearing after checkAndReportUntracked
+	// runs and before collectDirtyIndexInfo runs.
+	seeds, err := PrepareSeeds(context.Background(), []string{repo}, "", true, 0, func(p SeedProgress) {
+		if p.Kind == SeedProgressUntracked {
+			_ = os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o600)
+			_ = os.WriteFile(filepath.Join(repo, "raced.txt"), []byte("late\n"), 0o600)
+		}
+	})
+	if err != nil {
+		t.Fatalf("PrepareSeeds(dirty): %v", err)
+	}
+	defer seeds.Cleanup()
+
+	cloneDir := filepath.Join(t.TempDir(), "clone")
+	runGitForSeedTest(t, t.TempDir(), "clone", "-b", "main", seeds.Items[0].BundlePath, cloneDir)
+	if _, err := os.Stat(filepath.Join(cloneDir, "safe.txt")); err != nil {
+		t.Fatalf("safe.txt missing from dirty bundle: %v", err)
+	}
+	for _, unexpected := range []string{".env", "raced.txt"} {
+		if _, err := os.Stat(filepath.Join(cloneDir, unexpected)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s slipped into dirty bundle bypassing CheckSensitiveLocalPath: err=%v", unexpected, err)
+		}
+	}
+}
+
+func TestInspectGitHeadSetupScriptsSymlinksAndFailClosedErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix symlink and mode test")
+	}
+	t.Parallel()
+
+	t.Run("symlinked_parent_dir", func(t *testing.T) {
+		repo := initTestSeedRepo(t)
+		scriptsDir := filepath.Join(repo, "scripts")
+		if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scriptsDir, "setup"), []byte("#!/bin/sh\necho parent-link\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("scripts", filepath.Join(repo, "."+brand.Name)); err != nil {
+			t.Fatal(err)
+		}
+		runGitForSeedTest(t, repo, "add", ".")
+		runGitForSeedTest(t, repo, "commit", "-m", "symlink parent")
+
+		got := inspectGitHeadSetupScripts(context.Background(), repo)
+		want := sandbox.InspectSetupScriptsContext(context.Background(), repo, repo)
+		if got == nil || want == nil || got.ErrorCode != "" || got.Hash != want.Hash {
+			t.Fatalf("symlinked parent = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("non_lexical_symlink_and_trailing_space", func(t *testing.T) {
+		repo := initTestSeedRepo(t)
+		hookDir := filepath.Join(repo, "."+brand.Name)
+		if err := os.MkdirAll(hookDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, "sub", "nested"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Track a file inside sub/nested so git records the sub/nested tree in HEAD.
+		if err := os.WriteFile(filepath.Join(repo, "sub", "nested", ".keep"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Put decoy at .<brand>/real.sh (what lexical path.Clean would hash)
+		// and actual target at sub/real.sh (what POSIX resolves via link/..).
+		if err := os.WriteFile(filepath.Join(hookDir, "real.sh"), []byte("#!/bin/sh\necho decoy\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "sub", "real.sh"), []byte("#!/bin/sh\necho actual\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../sub/nested", filepath.Join(hookDir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("link/../real.sh", filepath.Join(hookDir, "setup")); err != nil {
+			t.Fatal(err)
+		}
+		// Resume script symlink with trailing space in target name.
+		if err := os.WriteFile(filepath.Join(hookDir, "resume "), []byte("#!/bin/sh\necho space\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("resume ", filepath.Join(hookDir, "resume")); err != nil {
+			t.Fatal(err)
+		}
+		runGitForSeedTest(t, repo, "add", ".")
+		runGitForSeedTest(t, repo, "commit", "-m", "non-lexical and trailing space")
+
+		got := inspectGitHeadSetupScripts(context.Background(), repo)
+		want := sandbox.InspectSetupScriptsContext(context.Background(), repo, repo)
+		if got == nil || want == nil || got.ErrorCode != "" || got.Hash != want.Hash || !got.HasSetup || !got.HasResume {
+			t.Fatalf("non-lexical/space symlinks = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("ls_tree_error_fails_closed", func(t *testing.T) {
+		notGit := t.TempDir()
+		got := inspectGitHeadSetupScripts(context.Background(), notGit)
+		if got == nil || got.ErrorCode != api.CodeSetupUnreadable {
+			t.Fatalf("inspectGitHeadSetupScripts(non-git) = %+v, want %s", got, api.CodeSetupUnreadable)
+		}
+	})
+}
+
+func TestSeedHelpersPreserveContextCancellation(t *testing.T) {
+	repo := initTestSeedRepo(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := hashObjectStdin(ctx, repo, []byte("README.md")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("hashObjectStdin(cancelled) = %v, want context.Canceled", err)
+	}
+	if _, err := createBoundedGitBundle(ctx, repo, repo, "refs/heads/main", filepath.Join(t.TempDir(), "out.bundle"), DefaultSeedMaxBytes, "repo"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("createBoundedGitBundle(cancelled) = %v, want context.Canceled", err)
+	}
+}

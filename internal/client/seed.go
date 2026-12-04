@@ -132,12 +132,6 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	if err != nil {
 		return PreparedSeed{}, err
 	}
-	var setupScripts *api.RepoSetupScripts
-	if dirty {
-		setupScripts = sandbox.InspectSetupScriptsContext(ctx, top, top)
-	} else {
-		setupScripts = inspectGitHeadSetupScripts(ctx, top)
-	}
 
 	branch, err := seedGitOut(ctx, top, nil, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || strings.TrimSpace(branch) == "" {
@@ -160,6 +154,13 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 			Hint: "Make an initial commit before seeding the repository.",
 			Code: "seed_failed",
 		}
+	}
+
+	var setupScripts *api.RepoSetupScripts
+	if dirty {
+		setupScripts = sandbox.InspectSetupScriptsContext(ctx, top, top)
+	} else {
+		setupScripts = inspectGitHeadSetupScripts(ctx, top)
 	}
 
 	origin, _ := seedGitOut(ctx, top, nil, "remote", "get-url", "origin")
@@ -257,6 +258,9 @@ func createBoundedGitBundle(ctx context.Context, gitDir, displayDir, ref, bundle
 	errb := &tailCapBuffer{limit: maxSeedGitStderr}
 	cmd.Stderr = errb
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
 		return 0, &UserError{
 			Msg:  fmt.Sprintf("could not bundle %s: %v", CleanPath(displayDir), CleanLine(err.Error())),
 			Hint: "Check the repository with git status and try again.",

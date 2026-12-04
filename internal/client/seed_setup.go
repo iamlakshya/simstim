@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,16 +74,70 @@ func inspectGitHeadSetupScripts(ctx context.Context, top string) *api.RepoSetupS
 	}
 }
 
-const maxGitSymlinkTargetBytes int64 = 4 << 10
+const (
+	maxGitSymlinkTargetBytes int64 = 4 << 10
+	maxGitSymlinkHops              = 8
+	maxGitPathSteps                = 256
+)
 
 func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode, errMsg string) {
-	cur := rel
-	for range 8 {
-		mode, objType, oid, ok := lookupGitHeadEntry(ctx, top, cur)
-		if !ok {
+	var resolved []string
+	pending := strings.Split(rel, "/")
+	hops := 0
+	steps := 0
+
+	for len(pending) > 0 {
+		seg := pending[0]
+		pending = pending[1:]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(resolved) == 0 {
+				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+		steps++
+		if steps > maxGitPathSteps {
+			return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: path resolution limit exceeded", top, rel)
+		}
+		cand := strings.Join(append(slices.Clone(resolved), seg), "/")
+		mode, objType, oid, found, err := lookupGitHeadEntry(ctx, top, cand)
+		if err != nil {
+			return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
+		}
+		if !found {
 			return "", "", ""
 		}
 		switch {
+		case mode == "120000" && objType == "blob":
+			hops++
+			if hops > maxGitSymlinkHops {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: too many symlink levels", top, rel)
+			}
+			raw, tooLarge, err := readGitHeadBlobBounded(ctx, top, oid, maxGitSymlinkTargetBytes)
+			if tooLarge {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: symlink target exceeds the 4 KiB limit", top, rel)
+			}
+			if err != nil {
+				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
+			}
+			target := string(raw)
+			if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, 0) {
+				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
+			}
+			parts := strings.Split(target, "/")
+			next := make([]string, 0, len(parts)+len(pending))
+			next = append(next, parts...)
+			next = append(next, pending...)
+			pending = next
+		case mode == "040000" && objType == "tree":
+			resolved = append(resolved, seg)
+		case len(pending) > 0:
+			// Remaining path components after a non-directory entry (ENOTDIR).
+			return "", "", ""
 		case mode == "100755" && objType == "blob":
 			digest, tooLarge, err := hashGitHeadBlob(ctx, top, oid, sandbox.MaxSetupScriptBytes)
 			if tooLarge {
@@ -93,28 +147,11 @@ func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode
 				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
 			}
 			return digest, "", ""
-		case mode == "120000" && objType == "blob":
-			raw, tooLarge, err := readGitHeadBlobBounded(ctx, top, oid, maxGitSymlinkTargetBytes)
-			if tooLarge {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: symlink target exceeds the 4 KiB limit", top, rel)
-			}
-			if err != nil {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
-			}
-			target := strings.TrimSpace(string(raw))
-			if target == "" || strings.HasPrefix(target, "/") {
-				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
-			}
-			next := path.Clean(path.Join(path.Dir(cur), target))
-			if next == "." || next == ".." || strings.HasPrefix(next, "../") {
-				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
-			}
-			cur = next
 		default:
 			return "", "", ""
 		}
 	}
-	return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: too many symlink levels", top, rel)
+	return "", "", ""
 }
 
 func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (digest string, tooLarge bool, err error) {
@@ -129,6 +166,9 @@ func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (dige
 	errb := &tailCapBuffer{limit: maxSeedGitStderr}
 	cmd.Stderr = errb
 	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
 		return "", false, fmt.Errorf("start git cat-file: %w", err)
 	}
 	h := sha256.New()
@@ -140,13 +180,13 @@ func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (dige
 		return "", true, nil
 	}
 	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
+	}
 	if copyErr != nil {
 		return "", false, fmt.Errorf("hash git blob: %w", copyErr)
 	}
 	if waitErr != nil {
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
 		if msg := strings.TrimSpace(errb.String()); msg != "" {
 			return "", false, errors.New(msg)
 		}
@@ -175,19 +215,22 @@ func readGitHeadBlobBounded(ctx context.Context, top, oid string, maxBytes int64
 	return out, false, nil
 }
 
-func lookupGitHeadEntry(ctx context.Context, top, rel string) (mode, objType, oid string, ok bool) {
-	out, err := seedGitBytes(ctx, top, nil, "ls-tree", "-z", "HEAD", "--", rel)
-	if err != nil || len(out) == 0 {
-		return "", "", "", false
+func lookupGitHeadEntry(ctx context.Context, top, rel string) (mode, objType, oid string, found bool, err error) {
+	out, err := seedGitBytes(ctx, top, nil, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	if len(out) == 0 {
+		return "", "", "", false, nil
 	}
 	entry, _, _ := bytes.Cut(out, []byte{0})
 	meta, _, hasTab := bytes.Cut(entry, []byte{'\t'})
 	if !hasTab {
-		return "", "", "", false
+		return "", "", "", false, fmt.Errorf("unexpected git ls-tree output for %s", rel)
 	}
 	fields := strings.Fields(string(meta))
 	if len(fields) != 3 {
-		return "", "", "", false
+		return "", "", "", false, fmt.Errorf("unexpected git ls-tree metadata for %s", rel)
 	}
-	return fields[0], fields[1], fields[2], true
+	return fields[0], fields[1], fields[2], true, nil
 }

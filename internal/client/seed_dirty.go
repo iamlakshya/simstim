@@ -29,7 +29,7 @@ func buildDirtySeedBundle(ctx context.Context, top, branch, userName, userEmail,
 	if err != nil {
 		return nil, 0, err
 	}
-	indexInfo, err := collectDirtyIndexInfo(ctx, top)
+	indexInfo, err := collectDirtyIndexInfo(ctx, top, untracked)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -78,16 +78,20 @@ type dirtyRegularFile struct {
 	mode string
 }
 
-func collectDirtyIndexInfo(ctx context.Context, top string) ([]byte, error) {
+func collectDirtyIndexInfo(ctx context.Context, top string, untracked []string) ([]byte, error) {
 	gitlinks, err := readGitlinkEntries(ctx, top)
 	if err != nil {
 		return nil, err
 	}
-	allRaw, err := seedGitBytes(ctx, top, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	cachedRaw, err := seedGitBytes(ctx, top, nil, "ls-files", "-z", "--cached")
 	if err != nil {
 		return nil, fmt.Errorf("list files in %s: %w", top, err)
 	}
-	allPaths := dedupStrings(splitNULPaths(allRaw))
+	cached := splitNULPaths(cachedRaw)
+	combined := make([]string, 0, len(cached)+len(untracked))
+	combined = append(combined, cached...)
+	combined = append(combined, untracked...)
+	allPaths := dedupStrings(combined)
 
 	var (
 		indexInfo bytes.Buffer
@@ -287,6 +291,9 @@ func hashObjectStdin(ctx context.Context, dir string, data []byte) (string, erro
 		return "", errors.New("git hash-object output exceeded size limit")
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
 	}
 	return strings.TrimSpace(string(out)), nil
