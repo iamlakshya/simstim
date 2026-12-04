@@ -54,7 +54,6 @@ type Conn struct {
 	lastRecv       atomic.Int64
 	hostTrusted    atomic.Bool
 	done           chan struct{}
-	bgCtx          context.Context
 	bgCancel       context.CancelFunc
 	wg             sync.WaitGroup
 	closeOnce      sync.Once
@@ -212,7 +211,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	}
 	stopCancel()
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
-	c.bgCtx, c.bgCancel = bgCtx, bgCancel
+	c.bgCancel = bgCancel
 	c.lastRecv.Store(time.Now().UnixNano())
 	c.wg.Add(2)
 	go func() {

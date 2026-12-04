@@ -160,10 +160,12 @@ func TestKeepLeaseSurfacesErrorsAndStopsOnClose(t *testing.T) {
 		}
 		return nil, &proto.Error{Code: "bad_request", Message: "unexpected op " + req.Op}
 	})
+	leaseCtx2, cancelLease2 := context.WithCancel(context.Background())
+	defer cancelLease2()
 	done2 := make(chan struct{})
 	go func() {
 		defer close(done2)
-		keepLease(conn2.bgCtx, conn2, leaser2, 10*time.Millisecond)
+		keepLease(leaseCtx2, conn2, leaser2, 10*time.Millisecond)
 	}()
 	select {
 	case <-inLs:
@@ -171,7 +173,8 @@ func TestKeepLeaseSurfacesErrorsAndStopsOnClose(t *testing.T) {
 		t.Fatal("timed out waiting for keepLease Sessions call")
 	}
 	go func() {
-		<-conn2.bgCtx.Done()
+		<-conn2.Done()
+		cancelLease2()
 		close(releaseLs)
 	}()
 	conn2.Close()
