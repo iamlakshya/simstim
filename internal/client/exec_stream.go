@@ -121,44 +121,61 @@ func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) 
 			}
 			return
 		}
-		switch f.Type {
-		case proto.TOutput:
-			if len(f.Payload) < 2 {
-				continue
-			}
-			switch f.Payload[0] {
-			case 1:
-				if _, werr := outW.Write(f.Payload[1:]); werr != nil && e.closing.Load() {
-					return
-				}
-			case 2:
-				if _, werr := errW.Write(f.Payload[1:]); werr != nil && e.closing.Load() {
-					return
-				}
-			}
-		case proto.TError:
-			var pe proto.Error
-			if err := json.Unmarshal(f.Payload, &pe); err != nil {
-				if e.readErr == nil {
-					e.readErr = fmt.Errorf("decode exec error frame: %w", err)
-				}
-				continue
-			}
-			if e.readErr == nil {
-				e.readErr = hostError(&pe)
-			}
-		case proto.TEnded:
-			var ended proto.Ended
-			if err := json.Unmarshal(f.Payload, &ended); err != nil {
-				if e.readErr == nil {
-					e.readErr = fmt.Errorf("decode exec exit status: %w", err)
-				}
-				return
-			}
-			e.exitCode = ended.ExitCode
+		if e.handleFrame(f, outW, errW) {
 			return
-		default:
 		}
+	}
+}
+
+func (e *remoteExecStream) handleFrame(f proto.Frame, outW, errW *io.PipeWriter) (stop bool) {
+	switch f.Type {
+	case proto.TOutput:
+		return e.handleOutputFrame(f.Payload, outW, errW)
+	case proto.TError:
+		e.handleErrorFrame(f.Payload)
+		return false
+	case proto.TEnded:
+		var ended proto.Ended
+		if err := json.Unmarshal(f.Payload, &ended); err != nil {
+			e.recordReadErr(fmt.Errorf("decode exec exit status: %w", err))
+			return true
+		}
+		e.exitCode = ended.ExitCode
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *remoteExecStream) handleOutputFrame(payload []byte, outW, errW *io.PipeWriter) (stop bool) {
+	if len(payload) < 2 {
+		return false
+	}
+	var dst *io.PipeWriter
+	switch payload[0] {
+	case 1:
+		dst = outW
+	case 2:
+		dst = errW
+	default:
+		return false
+	}
+	_, werr := dst.Write(payload[1:])
+	return werr != nil && e.closing.Load()
+}
+
+func (e *remoteExecStream) handleErrorFrame(payload []byte) {
+	var pe proto.Error
+	if err := json.Unmarshal(payload, &pe); err != nil {
+		e.recordReadErr(fmt.Errorf("decode exec error frame: %w", err))
+		return
+	}
+	e.recordReadErr(hostError(&pe))
+}
+
+func (e *remoteExecStream) recordReadErr(err error) {
+	if e.readErr == nil {
+		e.readErr = err
 	}
 }
 

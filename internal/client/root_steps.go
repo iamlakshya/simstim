@@ -305,10 +305,10 @@ func appendRootStepApplies(b *strings.Builder, user, appliedPath string, steps [
 		if err != nil {
 			return nil, fmt.Errorf("encode applied root steps: %w", err)
 		}
-		lines := []string{
-			fmt.Sprintf("echo %s", SingleQuotePOSIX(fmt.Sprintf("%d/%d %s", idx+1, len(steps), st.ID))),
-		}
-		lines = append(lines, strings.Split(st.Command, "\n")...)
+		cmdLines := strings.Split(st.Command, "\n")
+		lines := make([]string, 0, len(cmdLines)+3)
+		lines = append(lines, "echo "+SingleQuotePOSIX(fmt.Sprintf("%d/%d %s", idx+1, len(steps), st.ID)))
+		lines = append(lines, cmdLines...)
 		lines = append(lines,
 			fmt.Sprintf("printf '%%s\\n' %s > %s", SingleQuotePOSIX(string(appliedDoc)), qAppliedNew),
 			fmt.Sprintf("chown root:root %s && chmod 0644 %s && mv -f %s %s", qAppliedNew, qAppliedNew, qAppliedNew, qApplied),

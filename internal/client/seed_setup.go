@@ -80,11 +80,15 @@ const (
 	maxGitPathSteps                = 256
 )
 
+type gitHeadStepResult struct {
+	sum, errCode, errMsg string
+	done                 bool
+}
+
 func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode, errMsg string) {
 	var resolved []string
 	pending := strings.Split(rel, "/")
-	hops := 0
-	steps := 0
+	hops, steps := 0, 0
 
 	for len(pending) > 0 {
 		seg := pending[0]
@@ -103,55 +107,74 @@ func inspectGitHeadOneScript(ctx context.Context, top, rel string) (sum, errCode
 		if steps > maxGitPathSteps {
 			return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: path resolution limit exceeded", top, rel)
 		}
-		cand := strings.Join(append(slices.Clone(resolved), seg), "/")
-		mode, objType, oid, found, err := lookupGitHeadEntry(ctx, top, cand)
-		if err != nil {
-			return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
-		}
-		if !found {
-			return "", "", ""
-		}
-		switch {
-		case mode == "120000" && objType == "blob":
-			hops++
-			if hops > maxGitSymlinkHops {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: too many symlink levels", top, rel)
-			}
-			raw, tooLarge, err := readGitHeadBlobBounded(ctx, top, oid, maxGitSymlinkTargetBytes)
-			if tooLarge {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: symlink target exceeds the 4 KiB limit", top, rel)
-			}
-			if err != nil {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
-			}
-			target := string(raw)
-			if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, 0) {
-				return "", api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
-			}
-			parts := strings.Split(target, "/")
-			next := make([]string, 0, len(parts)+len(pending))
-			next = append(next, parts...)
-			next = append(next, pending...)
-			pending = next
-		case mode == "040000" && objType == "tree":
-			resolved = append(resolved, seg)
-		case len(pending) > 0:
-			// Remaining path components after a non-directory entry (ENOTDIR).
-			return "", "", ""
-		case mode == "100755" && objType == "blob":
-			digest, tooLarge, err := hashGitHeadBlob(ctx, top, oid, sandbox.MaxSetupScriptBytes)
-			if tooLarge {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: script exceeds the 1 MiB limit", top, rel)
-			}
-			if err != nil {
-				return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
-			}
-			return digest, "", ""
-		default:
-			return "", "", ""
+		res := stepGitHeadEntry(ctx, top, rel, &resolved, seg, &pending, &hops)
+		if res.done {
+			return res.sum, res.errCode, res.errMsg
 		}
 	}
 	return "", "", ""
+}
+
+func stepGitHeadEntry(ctx context.Context, top, rel string, resolved *[]string, seg string, pending *[]string, hops *int) gitHeadStepResult {
+	cand := strings.Join(append(slices.Clone(*resolved), seg), "/")
+	mode, objType, oid, found, err := lookupGitHeadEntry(ctx, top, cand)
+	if err != nil {
+		return gitHeadStepResult{errCode: api.CodeSetupUnreadable, errMsg: fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err), done: true}
+	}
+	if !found {
+		return gitHeadStepResult{done: true}
+	}
+	if mode == "120000" && objType == "blob" {
+		*hops++
+		if *hops > maxGitSymlinkHops {
+			return gitHeadStepResult{errCode: api.CodeSetupUnreadable, errMsg: fmt.Sprintf("could not read the setup script of %s, %s: too many symlink levels", top, rel), done: true}
+		}
+		next, code, msg := expandGitHeadSymlink(ctx, top, rel, oid, *pending)
+		if code != "" {
+			return gitHeadStepResult{errCode: code, errMsg: msg, done: true}
+		}
+		*pending = next
+		return gitHeadStepResult{}
+	}
+	if mode == "040000" && objType == "tree" {
+		*resolved = append(*resolved, seg)
+		return gitHeadStepResult{}
+	}
+	if len(*pending) > 0 || mode != "100755" || objType != "blob" {
+		return gitHeadStepResult{done: true}
+	}
+	sum, code, msg := hashGitHeadExecutable(ctx, top, rel, oid)
+	return gitHeadStepResult{sum: sum, errCode: code, errMsg: msg, done: true}
+}
+
+func expandGitHeadSymlink(ctx context.Context, top, rel, oid string, pending []string) (next []string, errCode, errMsg string) {
+	raw, tooLarge, err := readGitHeadBlobBounded(ctx, top, oid, maxGitSymlinkTargetBytes)
+	if tooLarge {
+		return nil, api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: symlink target exceeds the 4 KiB limit", top, rel)
+	}
+	if err != nil {
+		return nil, api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
+	}
+	target := string(raw)
+	if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, 0) {
+		return nil, api.CodeSetupOutside, fmt.Sprintf("the setup script of %s, %s, points outside the repository, so it cannot run", top, rel)
+	}
+	parts := strings.Split(target, "/")
+	next = make([]string, 0, len(parts)+len(pending))
+	next = append(next, parts...)
+	next = append(next, pending...)
+	return next, "", ""
+}
+
+func hashGitHeadExecutable(ctx context.Context, top, rel, oid string) (sum, errCode, errMsg string) {
+	digest, tooLarge, err := hashGitHeadBlob(ctx, top, oid, sandbox.MaxSetupScriptBytes)
+	if tooLarge {
+		return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: script exceeds the 1 MiB limit", top, rel)
+	}
+	if err != nil {
+		return "", api.CodeSetupUnreadable, fmt.Sprintf("could not read the setup script of %s, %s: %v", top, rel, err)
+	}
+	return digest, "", ""
 }
 
 func hashGitHeadBlob(ctx context.Context, top, oid string, maxBytes int64) (digest string, tooLarge bool, err error) {

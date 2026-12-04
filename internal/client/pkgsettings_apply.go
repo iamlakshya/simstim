@@ -198,29 +198,61 @@ func withMergedPolicyLayerSettingsMode(a NewArgs, applyPolicyFields bool) (NewAr
 	if err != nil {
 		return a, GrantErrToUser(err)
 	}
+	a, err = applyMergedKeepAndShell(a, pol, walled)
+	if err != nil {
+		return a, err
+	}
+	if !applyPolicyFields && !walled && !hasWalledSettingsOverride(a) {
+		return a, nil
+	}
+	a, err = applyMergedSandboxAndBudgets(a, pol, walled)
+	if err != nil {
+		return a, err
+	}
+	if applyPolicyFields {
+		a = applyMergedNetworkAndClassifier(a, pol)
+	}
+	a, err = validateResolvedPolicyArgs(a)
+	if err != nil {
+		return a, err
+	}
+	a, err = validateWalledPackageArgs(a)
+	if err != nil {
+		return a, err
+	}
+	if len(pol.Sandbox.Env) > 0 {
+		merged := maps.Clone(pol.Sandbox.Env)
+		maps.Copy(merged, a.SandboxEnv)
+		a.SandboxEnv = merged
+	}
+	return a, nil
+}
+
+func applyMergedKeepAndShell(a NewArgs, pol *api.Policy, walled bool) (NewArgs, error) {
 	if len(a.Keep) == 0 && walled && len(pol.Sandbox.Keep) > 0 {
 		a.Keep = slices.Clone(pol.Sandbox.Keep)
 	}
 	if len(a.Keep) > 0 {
-		keep, kerr := CheckSandboxKeep(a.Keep)
-		if kerr != nil {
-			return a, kerr
+		keep, err := CheckSandboxKeep(a.Keep)
+		if err != nil {
+			return a, err
 		}
 		a.Keep = keep
 	}
 	if a.Shell == "" && (walled || a.In != "") && pol.Sandbox.Shell != "" {
 		a.Shell = pol.Sandbox.Shell
 	}
-	if !applyPolicyFields && !walled && !hasWalledSettingsOverride(a) {
-		return a, nil
-	}
+	return a, nil
+}
+
+func applyMergedSandboxAndBudgets(a NewArgs, pol *api.Policy, walled bool) (NewArgs, error) {
 	if a.PackageManagers == "" {
 		a.PackageManagers = pol.Sandbox.PackageManagers
 	}
 	if pol.Sandbox.System != "" {
-		sys, serr := CheckSandboxSystem(pol.Sandbox.System)
-		if serr != nil {
-			return a, serr
+		sys, err := CheckSandboxSystem(pol.Sandbox.System)
+		if err != nil {
+			return a, err
 		}
 		if !a.KeepSystem && sys == api.SandboxSystemKeep && a.Wall == "microvm" {
 			a.KeepSystem = true
@@ -243,22 +275,6 @@ func withMergedPolicyLayerSettingsMode(a NewArgs, applyPolicyFields bool) (NewAr
 	}
 	if a.UploadBudget == "" {
 		a.UploadBudget = pol.Network.UploadBudget
-	}
-	if applyPolicyFields {
-		a = applyMergedNetworkAndClassifier(a, pol)
-	}
-	a, err = validateResolvedPolicyArgs(a)
-	if err != nil {
-		return a, err
-	}
-	a, err = validateWalledPackageArgs(a)
-	if err != nil {
-		return a, err
-	}
-	if len(pol.Sandbox.Env) > 0 {
-		merged := maps.Clone(pol.Sandbox.Env)
-		maps.Copy(merged, a.SandboxEnv)
-		a.SandboxEnv = merged
 	}
 	return a, nil
 }
