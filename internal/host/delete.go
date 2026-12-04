@@ -149,6 +149,7 @@ func removeStoppedSessionFilesLocked(id string, m *Manifest, keepOnWorktreeRefus
 	if rerr := removeSessionDir(paths.SessionDir(id)); rerr != nil {
 		return keepOrError(keepOnWorktreeRefusal, fmt.Sprintf("kept session %s: could not remove session files (%v)", name, rerr), fmt.Errorf("remove the files of session %s: %w", id, rerr))
 	}
+	recentFoldersGen.Add(1)
 	if m != nil && m.SandboxOf == "" && usesSupervisor(m) {
 		cleanWalledRuntimeFiles(id)
 	}
@@ -248,6 +249,7 @@ func deleteSandboxChildren(primaryID string) ([]SessionInfo, error) {
 			if rerr := removeSessionDir(paths.SessionDir(fresh.ID)); rerr != nil {
 				return fmt.Errorf("remove child session %s: %w", fresh.ID, rerr)
 			}
+			recentFoldersGen.Add(1)
 			removed = fresh
 			return nil
 		})

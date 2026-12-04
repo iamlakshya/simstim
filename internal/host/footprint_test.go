@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -263,5 +264,24 @@ func TestHost2UnreadableDrainMarkFailsClosedAndFootprintLockBounded(t *testing.T
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("RecordFootprint blocked for %v past footprintLockWait", time.Since(start))
+	}
+
+	// 4. installTerminfoNamedContext refuses to run tic when RecordFootprintContext fails (Codex #6).
+	if err := os.WriteFile(paths.FootprintFile(), []byte("{corrupt-footprint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = unix.Flock(int(lf.Fd()), unix.LOCK_UN)
+	binDir := t.TempDir()
+	marker := filepath.Join(binDir, "tic-ran")
+	ticScript := "#!/bin/sh\necho ran > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(binDir, "tic"), []byte(ticScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := installTerminfoNamedContext(context.Background(), "reproterm", "reproterm|test,"); err == nil {
+		t.Fatal("installTerminfoNamedContext succeeded despite corrupt footprint.json")
+	}
+	if _, serr := os.Stat(marker); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("tic ran despite RecordFootprintContext failure (stat=%v)", serr)
 	}
 }

@@ -190,37 +190,7 @@ func Setup(a SetupArgs) SetupResult {
 func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 	var res SetupResult
 	if a.Linger && SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes
-		if lingerOnContext(ctx) {
-			res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: true, Detail: "already on"})
-		} else {
-			u, uerr := user.Current()
-			if uerr != nil || u == nil || strings.TrimSpace(u.Username) == "" {
-				detail := "could not determine current user"
-				if uerr != nil {
-					detail += ": " + uerr.Error()
-				}
-				res.Steps = append(res.Steps, Check{
-					ID: "linger", Name: "linger", OK: false, Detail: detail,
-					Fix: "sudo loginctl enable-linger $USER",
-				})
-			} else {
-				_ = RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
-				detail := "turned on"
-				_, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
-				if err != nil {
-					// sudo -n never asks for a password: it works only where sudo
-					// needs none, and the step says that it was used.
-					_, err = runBoundedCombinedOutput(ctx, "sudo", "-n", "loginctl", "enable-linger", u.Username)
-					detail = "turned on with sudo -n loginctl enable-linger " + u.Username
-				}
-				ok := err == nil && lingerOnContext(ctx)
-				if !ok {
-					detail = "could not turn it on"
-				}
-				res.Steps = append(res.Steps, Check{ID: "linger", Name: "linger", OK: ok, Detail: detail,
-					Fix: "sudo loginctl enable-linger " + u.Username})
-			}
-		}
+		res.Steps = append(res.Steps, setupLingerStep(ctx))
 	}
 	if a.Linger {
 		res.Steps = append(res.Steps, InstallRestoreUnit()) //nolint:contextcheck // InstallRestoreUnit uses bounded systemd calls
@@ -234,12 +204,57 @@ func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 		err := installTerminfoNamedContext(ctx, name, src)
 		ok := err == nil && HasTerminfoContext(ctx, name)
 		d := "installed"
-		if !ok {
+		fix := ""
+		switch {
+		case err != nil:
 			d = fmt.Sprintf("could not install: %v", err)
+		case !ok:
+			d = "installed with tic, but infocmp still cannot find " + name
+			fix = "Check ~/.terminfo and verify infocmp is installed on this host."
 		}
-		res.Steps = append(res.Steps, Check{ID: id, Name: "terminfo " + name, OK: ok, Detail: d})
+		res.Steps = append(res.Steps, Check{ID: id, Name: "terminfo " + name, OK: ok, Detail: d, Fix: fix})
 	}
 	return res
+}
+
+func setupLingerStep(ctx context.Context) Check {
+	if lingerOnContext(ctx) {
+		return Check{ID: "linger", Name: "linger", OK: true, Detail: "already on"}
+	}
+	u, uerr := user.Current()
+	if uerr != nil || u == nil || strings.TrimSpace(u.Username) == "" {
+		detail := "could not determine current user"
+		if uerr != nil {
+			detail += ": " + uerr.Error()
+		}
+		return Check{
+			ID: "linger", Name: "linger", OK: false, Detail: detail,
+			Fix: "sudo loginctl enable-linger $USER",
+		}
+	}
+	if ferr := RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"}); ferr != nil {
+		return Check{
+			ID: "linger", Name: "linger", OK: false,
+			Detail: "could not record host footprint: " + ferr.Error(),
+			Fix:    "Check permissions on " + homeRel(paths.FootprintFile(), "") + " and try again.",
+		}
+	}
+	detail := "turned on"
+	_, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
+	if err != nil {
+		// sudo -n never asks for a password: it works only where sudo
+		// needs none, and the step says that it was used.
+		_, err = runBoundedCombinedOutput(ctx, "sudo", "-n", "loginctl", "enable-linger", u.Username)
+		detail = "turned on with sudo -n loginctl enable-linger " + u.Username
+	}
+	ok := err == nil && lingerOnContext(ctx)
+	if !ok {
+		detail = "could not turn it on"
+	}
+	return Check{
+		ID: "linger", Name: "linger", OK: ok, Detail: detail,
+		Fix: "sudo loginctl enable-linger " + u.Username,
+	}
 }
 
 // installTerminfoNamed compiles a terminfo source into ~/.terminfo and records
@@ -280,12 +295,14 @@ func installTerminfoNamedContext(ctx context.Context, name, src string) error {
 		beforeSet[p] = true
 	}
 	if name != "" {
-		_ = RecordFootprintContext(ctx, FootprintEntry{
+		if err := RecordFootprintContext(ctx, FootprintEntry{
 			Kind:   FootprintTerminfo,
 			Target: name,
 			Path:   expectedTerminfoPath(tiDir, name),
 			Before: beforeState,
-		})
+		}); err != nil {
+			return fmt.Errorf("record host footprint: %w", err)
+		}
 	}
 	out, err := runBoundedCombinedOutput(ctx, "tic", "-x", "-o", tiDir, tmpPath)
 	if err != nil {
@@ -297,12 +314,14 @@ func installTerminfoNamedContext(ctx context.Context, name, src string) error {
 			if target == "" {
 				target = filepath.Base(p)
 			}
-			_ = RecordFootprintContext(ctx, FootprintEntry{
+			if err := RecordFootprintContext(ctx, FootprintEntry{
 				Kind:   FootprintTerminfo,
 				Target: target,
 				Path:   p,
 				Before: beforeState,
-			})
+			}); err != nil {
+				return fmt.Errorf("record host footprint for %s: %w", p, err)
+			}
 		}
 	}
 	return nil

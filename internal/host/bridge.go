@@ -414,7 +414,7 @@ func (b *bridge) handle(ctx context.Context, req proto.Request) {
 		if !b.decodeOptionalArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, Folders(a.Prefix, a.Limit), nil) //nolint:contextcheck // Folders uses bounded internal walks and socket checks
+		b.reply(req.ID, Folders(a.Prefix, a.Limit), nil)
 	case api.OpRestore:
 		var a api.RestoreArgs
 		if !b.decodeOptionalArgs(req, &a) {

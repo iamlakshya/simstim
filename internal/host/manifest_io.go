@@ -95,6 +95,7 @@ func (m *Manifest) SaveTo(path string) error {
 	if err := writeFileAtomicSync(path, append(b, '\n'), 0o600, !SkipManifestSync, !SkipManifestSync); err != nil {
 		return fmt.Errorf("save the manifest of session %s: %w", m.ID, err)
 	}
+	recentFoldersGen.Add(1)
 	return nil
 }
 

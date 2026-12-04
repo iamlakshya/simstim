@@ -133,14 +133,19 @@ func recordRuntimeLabelCtx(ctx context.Context, label, release string, installed
 			items = append(items, it)
 		}
 	}
-	items = mergeExistingRuntimeLabelItems(label, items)
+	items, err = mergeExistingRuntimeLabelItems(label, items)
+	if err != nil {
+		return err
+	}
 	return writeStoredRuntimeLabel(label, release, items)
 }
 
 // mergeExistingRuntimeLabelItems preserves any valid, still-present artefacts
 // from an existing receipt for label so a single-wall update cannot drop the
-// other wall's digests from the shared runtime label receipt.
-func mergeExistingRuntimeLabelItems(label string, incoming []api.RuntimeAsset) []api.RuntimeAsset {
+// other wall's digests from the shared runtime label receipt. Read or decode
+// failures other than absence are returned so damaged receipts are never
+// silently overwritten.
+func mergeExistingRuntimeLabelItems(label string, incoming []api.RuntimeAsset) ([]api.RuntimeAsset, error) {
 	seen := make(map[string]bool, len(incoming))
 	out := make([]api.RuntimeAsset, 0, len(incoming))
 	for _, it := range incoming {
@@ -153,11 +158,14 @@ func mergeExistingRuntimeLabelItems(label string, incoming []api.RuntimeAsset) [
 	}
 	raw, err := os.ReadFile(paths.RuntimeLabelFile(label))
 	if err != nil {
-		return out
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("read existing runtime receipt %s: %w", label, err)
 	}
 	var prev api.StoredRuntimeLabel
-	if json.Unmarshal(raw, &prev) != nil {
-		return out
+	if err := json.Unmarshal(raw, &prev); err != nil {
+		return nil, fmt.Errorf("decode existing runtime receipt %s: %w", label, err)
 	}
 	for _, rawIt := range prev.Items {
 		it, err := validateRuntimeAsset(rawIt, false)
@@ -171,7 +179,7 @@ func mergeExistingRuntimeLabelItems(label string, incoming []api.RuntimeAsset) [
 		seen[it.SHA256] = true
 		out = append(out, it)
 	}
-	return out
+	return out, nil
 }
 
 func writeStoredRuntimeLabel(label, release string, items []api.RuntimeAsset) error {

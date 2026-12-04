@@ -75,6 +75,27 @@ func TestInstallTerminfoErrorsWithoutHome(t *testing.T) {
 	if err == nil {
 		t.Fatal("installTerminfoNamed succeeded with empty HOME; want error")
 	}
+
+	// SetupContext must not report "could not install: <nil>" when tic exits 0
+	// but infocmp still cannot verify the entry (Agy #11).
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "tic"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "infocmp"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	res := SetupContext(context.Background(), SetupArgs{Terminfo: map[string]string{"xterm-fake": "xterm-fake|test,"}})
+	if len(res.Steps) != 1 || res.Steps[0].OK {
+		t.Fatalf("SetupContext steps = %+v, want 1 failed terminfo step", res.Steps)
+	}
+	if strings.Contains(res.Steps[0].Detail, "<nil>") || !strings.Contains(res.Steps[0].Detail, "infocmp") || res.Steps[0].Fix == "" {
+		t.Fatalf("terminfo failure step = %+v, want plain-English infocmp message with Fix and no <nil>", res.Steps[0])
+	}
 }
 
 func TestHomeRelAndFoldersGuardEmptyAndRootHome(t *testing.T) {
@@ -102,6 +123,37 @@ func TestHomeRelAndFoldersGuardEmptyAndRootHome(t *testing.T) {
 	repos := gitRepos(nil, "", 10, func(p string) string { return homeRelFixed(p, "") })
 	if len(repos) != 0 {
 		t.Fatalf("gitRepos with empty home returned %v, want empty", repos)
+	}
+
+	// Recent folders cache avoids rescanning manifests on repeated keystrokes
+	// and invalidates immediately when a new manifest is saved (Codex #9).
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	proj1 := filepath.Join(home, "proj1")
+	proj2 := filepath.Join(home, "proj2")
+	for _, d := range []string{proj1, proj2} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m1 := &Manifest{Schema: 1, ID: "fldr2345", Name: "p1", Cwd: proj1, CreatedAt: time.Now().Add(-time.Minute)}
+	if err := m1.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r1 := Folders("~/p", 0)
+	if !slices.Equal(r1.Recent, []string{"~/proj1"}) {
+		t.Fatalf("initial Recent = %v, want [~/proj1]", r1.Recent)
+	}
+	// Saving a newer manifest bumps recentFoldersGen and refreshes Recent immediately.
+	m2 := &Manifest{Schema: 1, ID: "fldr6723", Name: "p2", Cwd: proj2, CreatedAt: time.Now()}
+	if err := m2.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r2 := Folders("~/p", 0)
+	if !slices.Equal(r2.Recent, []string{"~/proj2", "~/proj1"}) {
+		t.Fatalf("refreshed Recent = %v, want [~/proj2 ~/proj1]", r2.Recent)
 	}
 }
 

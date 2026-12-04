@@ -97,7 +97,9 @@ func lingerFix(ctx context.Context) []fixItem {
 	return []fixItem{{Fix: api.Fix{ID: "linger", Problem: "linger is off, so sessions stop when your last login on the host ends",
 		Action: "turn on linger for " + u.Username + " with loginctl, without sudo; if the host needs root for it, the fix says so", Command: cmd},
 		run: func() error {
-			_ = RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"})
+			if err := RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"}); err != nil {
+				return fmt.Errorf("record host footprint before enabling linger: %w", err)
+			}
 			out, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
 			if err == nil && lingerOnContext(ctx) {
 				return nil

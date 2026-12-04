@@ -56,7 +56,10 @@ func InstallRestoreUnitContext(ctx context.Context) Check {
 	if exists(path) {
 		before = "present"
 	}
-	_ = RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintUnit, Target: restoreUnit(), Path: path, Before: before})
+	if err := RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintUnit, Target: restoreUnit(), Path: path, Before: before}); err != nil {
+		c.Detail = "could not record host footprint: " + err.Error()
+		return c
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		c.Detail = err.Error()
 		return c

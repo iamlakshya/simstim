@@ -72,6 +72,20 @@ func TestRecordRuntimeLabelConcurrentMergePreservesAllWalls(t *testing.T) {
 			}
 		}
 	}
+
+	// A corrupt existing receipt must fail closed instead of being silently
+	// overwritten with only the incoming wall's items (Codex #7).
+	receiptPath := paths.RuntimeLabelFile(label)
+	const corruptReceipt = "{corrupt-existing-receipt"
+	if err := os.WriteFile(receiptPath, []byte(corruptReceipt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordRuntimeLabelCtx(context.Background(), label, "1.0.0", nil, []api.RuntimeAsset{a1}); err == nil {
+		t.Fatal("recordRuntimeLabelCtx succeeded on corrupt receipt, want error")
+	}
+	if got, err := os.ReadFile(receiptPath); err != nil || string(got) != corruptReceipt {
+		t.Fatalf("corrupt receipt was overwritten: got=%q err=%v", got, err)
+	}
 }
 
 func TestPruneRuntimeWaitsForSharedStoreLock(t *testing.T) {
