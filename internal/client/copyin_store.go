@@ -50,31 +50,29 @@ func (s *Store) RememberCopyIn(host, sessionID string, specs []string) error {
 }
 
 // SavedCopyIn returns the laptop-recorded --copy specs for (host, sessionID),
-// or nil when none were saved on this laptop.
-func SavedCopyIn(host, sessionID string) []string {
+// or nil, nil when none were saved on this laptop.
+func SavedCopyIn(host, sessionID string) ([]string, error) {
 	return DefaultStore().SavedCopyIn(host, sessionID)
 }
 
 // SavedCopyIn returns the laptop-recorded --copy specs for (host, sessionID)
-// under s, or nil when none were saved.
-func (s *Store) SavedCopyIn(host, sessionID string) []string {
+// under s, or nil, nil when none were saved.
+func (s *Store) SavedCopyIn(host, sessionID string) ([]string, error) {
 	if host == "" || sessionID == "" {
-		return nil
+		return nil, nil
 	}
 	p := s.orDefault().copyInStorePath()
 	releaseMu, err := acquirePathMutex(p, time.Now().Add(copyInStoreLockWait))
 	if err != nil {
-		DebugLog().Debug("copy-in store mutex busy", "err", err)
-		return nil
+		return nil, fmt.Errorf("lock copy-in store: %w", err)
 	}
 	defer releaseMu()
 
 	records, err := loadCopyInRecordsLocked(p)
 	if err != nil {
-		DebugLog().Debug("copy-in store unreadable", "err", err)
-		return nil
+		return nil, err
 	}
-	return slices.Clone(records[copyInStoreKey(host, sessionID)])
+	return slices.Clone(records[copyInStoreKey(host, sessionID)]), nil
 }
 
 // ForgetCopyIn removes any saved laptop-side --copy specs for (host, sessionID).
@@ -124,32 +122,27 @@ func (s *Store) ForgetCopyIn(host, sessionID string) {
 }
 
 func loadCopyInRecordsLocked(p string) (map[string][]string, error) {
-	fi, err := os.Lstat(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return map[string][]string{}, nil
-	}
+	realDir, err := filepath.EvalSymlinks(filepath.Dir(p))
 	if err != nil {
-		return nil, fmt.Errorf("inspect copy-in store %s: %w", p, err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return map[string][]string{}, nil
+		}
+		return nil, fmt.Errorf("resolve copy-in store folder %s: %w", filepath.Dir(p), err)
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("copy-in store %s is not a regular file", p)
-	}
-	if fi.Size() > copyInStoreMaxBytes {
-		return nil, fmt.Errorf("copy-in store %s exceeds %d byte cap", p, copyInStoreMaxBytes)
-	}
-	root, err := os.OpenRoot(filepath.Dir(p))
-	if err != nil {
-		return nil, fmt.Errorf("open state folder for copy-in store: %w", err)
-	}
-	defer root.Close()
-	f, err := root.Open(filepath.Base(p))
+	f, fi, why, err := openRegularNoFollowInBase(realDir, filepath.Base(p), nil)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return map[string][]string{}, nil
 		}
 		return nil, fmt.Errorf("open copy-in store %s: %w", p, err)
 	}
+	if why != "" {
+		return nil, fmt.Errorf("copy-in store %s: %s", p, why)
+	}
 	defer f.Close()
+	if fi.Size() > copyInStoreMaxBytes {
+		return nil, fmt.Errorf("copy-in store %s exceeds %d byte cap", p, copyInStoreMaxBytes)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, copyInStoreMaxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read copy-in store %s: %w", p, err)

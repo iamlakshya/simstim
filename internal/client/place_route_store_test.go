@@ -231,11 +231,11 @@ func TestConnSessionOpsRespectConnStore(t *testing.T) {
 	}
 
 	for _, id := range []string{"abcd2345", "bcde2345", "cdef2345"} {
-		if got := st.SavedCopyIn("box", id); len(got) != 0 {
-			t.Fatalf("scoped store still has copy-in for %s: %+v", id, got)
+		if got, err := st.SavedCopyIn("box", id); err != nil || len(got) != 0 {
+			t.Fatalf("scoped store still has copy-in for %s: (%+v, %v)", id, got, err)
 		}
-		if got := DefaultStore().SavedCopyIn("box", id); len(got) != 1 {
-			t.Fatalf("DefaultStore copy-in for %s was mutated: %+v", id, got)
+		if got, err := DefaultStore().SavedCopyIn("box", id); err != nil || len(got) != 1 {
+			t.Fatalf("DefaultStore copy-in for %s was mutated: (%+v, %v)", id, got, err)
 		}
 	}
 }

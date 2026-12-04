@@ -483,8 +483,8 @@ func TestResolveSandboxSizesAutoAndNegativeHostCPUs(t *testing.T) {
 func TestCopyInStoreRememberSavedForget(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
-	if got := SavedCopyIn("box", "abcd2345"); len(got) != 0 {
-		t.Fatalf("initial SavedCopyIn = %v, want empty", got)
+	if got, err := SavedCopyIn("box", "abcd2345"); err != nil || len(got) != 0 {
+		t.Fatalf("initial SavedCopyIn = (%v, %v), want empty", got, err)
 	}
 	want := []string{"/tmp/one.txt:/mnt/one.txt", "/tmp/two.txt:/home/agent/two.txt"}
 	if err := RememberCopyIn("box", "abcd2345", want); err != nil {
@@ -497,15 +497,15 @@ func TestCopyInStoreRememberSavedForget(t *testing.T) {
 	if perm := fi.Mode().Perm(); perm != 0o600 {
 		t.Errorf("copy-in store mode = %o, want 0600", perm)
 	}
-	got := SavedCopyIn("box", "abcd2345")
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("SavedCopyIn = %v, want %v", got, want)
+	got, err := SavedCopyIn("box", "abcd2345")
+	if err != nil || len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("SavedCopyIn = (%v, %v), want %v", got, err, want)
 	}
-	if other := SavedCopyIn("other", "abcd2345"); len(other) != 0 {
-		t.Fatalf("SavedCopyIn(other) = %v, want empty", other)
+	if other, err := SavedCopyIn("other", "abcd2345"); err != nil || len(other) != 0 {
+		t.Fatalf("SavedCopyIn(other) = (%v, %v), want empty", other, err)
 	}
 	ForgetCopyIn("box", "abcd2345")
-	if after := SavedCopyIn("box", "abcd2345"); len(after) != 0 {
-		t.Fatalf("SavedCopyIn after ForgetCopyIn = %v, want empty", after)
+	if after, err := SavedCopyIn("box", "abcd2345"); err != nil || len(after) != 0 {
+		t.Fatalf("SavedCopyIn after ForgetCopyIn = (%v, %v), want empty", after, err)
 	}
 }

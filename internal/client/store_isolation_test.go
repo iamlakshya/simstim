@@ -44,11 +44,11 @@ func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
 	if _, err := conn.FinishSession(ctx, "s1"); err != nil {
 		t.Fatalf("FinishSession: %v", err)
 	}
-	if got := st.SavedCopyIn("box", "s1"); len(got) != 0 {
-		t.Fatalf("explicit store copy-in not forgotten: %v", got)
+	if got, err := st.SavedCopyIn("box", "s1"); err != nil || len(got) != 0 {
+		t.Fatalf("explicit store copy-in not forgotten: (%v, %v)", got, err)
 	}
-	if got := DefaultStore().SavedCopyIn("box", "s1"); len(got) != 1 || got[0] != "/tmp/global.txt" {
-		t.Fatalf("DefaultStore copy-in was clobbered by explicit store FinishSession: %v", got)
+	if got, err := DefaultStore().SavedCopyIn("box", "s1"); err != nil || len(got) != 1 || got[0] != "/tmp/global.txt" {
+		t.Fatalf("DefaultStore copy-in was clobbered by explicit store FinishSession: (%v, %v)", got, err)
 	}
 
 	// 2. ApplyLocalFixes operates on storeFromContext(ctx), leaving global ConfigDir untouched.

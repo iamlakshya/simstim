@@ -43,7 +43,11 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 	if h.Sandbox != nil {
 		laptopSpecs = append(laptopSpecs, h.Sandbox.CopyIn...)
 	}
-	laptopSpecs = append(laptopSpecs, e.store.SavedCopyIn(h.Name, s.ID)...)
+	saved, err := e.store.SavedCopyIn(h.Name, s.ID)
+	if err != nil {
+		return "", fmt.Errorf("read saved --copy specs for %s: %w", s.ID, err)
+	}
+	laptopSpecs = append(laptopSpecs, saved...)
 	items, err := client.ParseCopyInSpecs(laptopSpecs, "")
 	if err != nil {
 		return "", err

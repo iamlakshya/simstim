@@ -153,6 +153,17 @@ func TestEngineResendPendingCopiesUsesStoreAndHonoursTransferDeadline(t *testing
 	if !tr.gotDeadline {
 		t.Fatal("ResendPendingCopies did not pass a bounded context deadline to OpenStageSFTP")
 	}
+
+	// Corrupt copy-in.json must fail closed instead of uploading an incomplete
+	// config-only set and clearing CopiesPending.
+	if err := os.WriteFile(filepath.Join(stateDir, "copy-in.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hWithCfg := h
+	hWithCfg.Sandbox = &client.HostSandbox{CopyIn: []string{localFile + ":/home/agent/cfg.txt"}}
+	if _, err := eng.ResendPendingCopies(context.Background(), noopCopyInApplier{}, hWithCfg, sess); err == nil {
+		t.Fatal("ResendPendingCopies succeeded with corrupt copy-in.json, want error")
+	}
 }
 
 type noopStopper struct{}

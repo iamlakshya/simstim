@@ -365,8 +365,8 @@ func TestRestoreAndAttachResendsPendingCLICopyIn(t *testing.T) {
 	if sess == nil || !sess.CopiesPending {
 		t.Fatalf("ls --json session = %+v (raw=%s), want CopiesPending=true", sess, rawJSON)
 	}
-	if saved := client.SavedCopyIn("box", id); len(saved) != 1 {
-		t.Fatalf("client.SavedCopyIn(box, %s) = %v, want 1 laptop-saved spec", id, saved)
+	if saved, err := client.SavedCopyIn("box", id); err != nil || len(saved) != 1 {
+		t.Fatalf("client.SavedCopyIn(box, %s) = (%v, %v), want 1 laptop-saved spec", id, saved, err)
 	}
 
 	// Next attach calls resendPendingCopies, which must re-upload the --copy CLI
@@ -432,7 +432,7 @@ func TestRestoreAndAttachResendsPendingCLICopyIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	okSaid(t, "rm", "box/"+id, "-y")
-	if saved := client.SavedCopyIn("box", id); len(saved) != 0 {
-		t.Fatalf("SavedCopyIn after rm = %v, want empty", saved)
+	if saved, err := client.SavedCopyIn("box", id); err != nil || len(saved) != 0 {
+		t.Fatalf("SavedCopyIn after rm = (%v, %v), want empty", saved, err)
 	}
 }

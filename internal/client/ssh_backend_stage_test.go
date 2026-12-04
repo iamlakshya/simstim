@@ -235,11 +235,11 @@ func TestStoreIsolatedTrustAndCopyIn(t *testing.T) {
 	if err := storeA.RememberCopyIn("box", "abcd2345", []string{"/tmp/a:~/a"}); err != nil {
 		t.Fatalf("storeA.RememberCopyIn: %v", err)
 	}
-	if got := storeB.SavedCopyIn("box", "abcd2345"); len(got) != 0 {
-		t.Fatalf("storeB leaked copy-in specs from storeA: %+v", got)
+	if got, err := storeB.SavedCopyIn("box", "abcd2345"); err != nil || len(got) != 0 {
+		t.Fatalf("storeB leaked copy-in specs from storeA: (%+v, %v)", got, err)
 	}
-	if got := storeA.SavedCopyIn("box", "abcd2345"); len(got) != 1 || got[0] != "/tmp/a:~/a" {
-		t.Fatalf("storeA.SavedCopyIn = %+v, want [/tmp/a:~/a]", got)
+	if got, err := storeA.SavedCopyIn("box", "abcd2345"); err != nil || len(got) != 1 || got[0] != "/tmp/a:~/a" {
+		t.Fatalf("storeA.SavedCopyIn = (%+v, %v), want [/tmp/a:~/a]", got, err)
 	}
 }
 

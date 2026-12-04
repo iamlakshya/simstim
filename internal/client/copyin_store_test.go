@@ -29,9 +29,9 @@ func TestCopyInStoreConcurrentCapAndCorruptPreservation(t *testing.T) {
 		}
 	}
 	for i := range n {
-		got := SavedCopyIn("box", fmt.Sprintf("sess%04d", i))
-		if len(got) != 1 || got[0] != fmt.Sprintf("/tmp/f-%d", i) {
-			t.Fatalf("lost concurrent copy-in record %d: %v", i, got)
+		got, err := SavedCopyIn("box", fmt.Sprintf("sess%04d", i))
+		if err != nil || len(got) != 1 || got[0] != fmt.Sprintf("/tmp/f-%d", i) {
+			t.Fatalf("lost concurrent copy-in record %d: (%v, %v)", i, got, err)
 		}
 	}
 
@@ -41,11 +41,11 @@ func TestCopyInStoreConcurrentCapAndCorruptPreservation(t *testing.T) {
 	if err := RememberCopyIn("box", "oversize", []string{huge}); err == nil {
 		t.Fatal("RememberCopyIn exceeding copyInStoreMaxBytes succeeded, want error")
 	}
-	if got := SavedCopyIn("box", "sess0000"); len(got) != 1 {
-		t.Fatalf("existing copy-in record lost after oversized write rejection: %v", got)
+	if got, err := SavedCopyIn("box", "sess0000"); err != nil || len(got) != 1 {
+		t.Fatalf("existing copy-in record lost after oversized write rejection: (%v, %v)", got, err)
 	}
 
-	// Corrupt JSON must error and remain untouched rather than being wiped as empty.
+	// Corrupt JSON must error on both RememberCopyIn and SavedCopyIn and remain untouched.
 	p := copyInStorePath()
 	corrupt := []byte("{corrupt")
 	if err := os.WriteFile(p, corrupt, 0o600); err != nil {
@@ -54,12 +54,15 @@ func TestCopyInStoreConcurrentCapAndCorruptPreservation(t *testing.T) {
 	if err := RememberCopyIn("box", "after-corrupt", []string{"/tmp/x"}); err == nil {
 		t.Fatal("RememberCopyIn succeeded on corrupt store, want error")
 	}
+	if _, err := SavedCopyIn("box", "sess0000"); err == nil {
+		t.Fatal("SavedCopyIn succeeded on corrupt store, want error")
+	}
 	raw, err := os.ReadFile(p)
 	if err != nil || string(raw) != string(corrupt) {
 		t.Fatalf("corrupt copy-in.json was overwritten: %q, %v", raw, err)
 	}
 
-	// Oversized existing file on disk must error rather than being treated as empty.
+	// Oversized existing file on disk must error on both RememberCopyIn and SavedCopyIn.
 	oversized := make([]byte, copyInStoreMaxBytes+64)
 	for i := range oversized {
 		oversized[i] = ' '
@@ -70,8 +73,26 @@ func TestCopyInStoreConcurrentCapAndCorruptPreservation(t *testing.T) {
 	if err := RememberCopyIn("box", "after-oversized", []string{"/tmp/y"}); err == nil {
 		t.Fatal("RememberCopyIn succeeded on oversized store, want error")
 	}
+	if _, err := SavedCopyIn("box", "sess0000"); err == nil {
+		t.Fatal("SavedCopyIn succeeded on oversized store, want error")
+	}
 	st, err := os.Stat(p)
 	if err != nil || st.Size() != int64(len(oversized)) {
 		t.Fatalf("oversized copy-in.json was modified: st=%v err=%v", st, err)
+	}
+
+	// Symlink at copy-in.json must be refused rather than followed.
+	target := p + ".target"
+	if err := os.WriteFile(target, []byte(`{"box/sess0000":["/tmp/x"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SavedCopyIn("box", "sess0000"); err == nil {
+		t.Fatal("SavedCopyIn followed symlink at copy-in.json, want error")
 	}
 }

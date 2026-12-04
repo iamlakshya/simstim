@@ -83,6 +83,16 @@ func TestBoundedRegularReadsRejectFIFOWithoutBlocking(t *testing.T) {
 		t.Fatal("isRemoteConvUpdated returned false for FIFO")
 	}
 
+	if _, err := st.SavedCopyIn("box", "abcd2345"); err != nil {
+		t.Fatalf("SavedCopyIn on absent store = %v, want nil", err)
+	}
+	if err := syscall.Mkfifo(st.copyInStorePath(), 0o600); err != nil {
+		t.Fatalf("mkfifo copy-in store: %v", err)
+	}
+	if _, err := st.SavedCopyIn("box", "abcd2345"); err == nil {
+		t.Fatal("SavedCopyIn(fifo) succeeded, want non-regular error")
+	}
+
 	// FIFO swapped into a conversation transcript between walk and scan must fail
 	// promptly with copy_sensitive without blocking on open(2).
 	home := t.TempDir()
