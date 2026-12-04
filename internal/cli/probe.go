@@ -116,15 +116,16 @@ func runTerminalProbe(ctx context.Context, ios *IOStreams, asJSON bool) error {
 	if asJSON {
 		return writeJSON(ios.Out, mapDoctorTerminalResult(rep))
 	}
-	fmt.Fprintf(ios.Out, "What this terminal supports. %s passes all of it through to agents unchanged.\n\n", brand.DisplayName)
+	out := &errWriter{w: ios.Out}
+	fmt.Fprintf(out, "What this terminal supports. %s passes all of it through to agents unchanged.\n\n", brand.DisplayName)
 	for _, c := range rep.caps {
 		mark := "✓"
 		if !c.ok {
 			mark = "✕"
 		}
-		fmt.Fprintf(ios.Out, "  %s %-26s %s\n", mark, c.name, c.detail)
+		fmt.Fprintf(out, "  %s %-26s %s\n", mark, c.name, c.detail)
 	}
-	return nil
+	return out.err
 }
 
 func parseTerminalProbeReply(reply []byte) terminalProbeReport {

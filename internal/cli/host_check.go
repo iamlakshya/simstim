@@ -63,7 +63,7 @@ func hostDoctorCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 			defer cancel()
-			d, conn, err := collectHostDoctor(ctx, h)
+			d, conn, sessions, err := collectHostDoctor(ctx, h)
 			if err != nil {
 				return err
 			}
@@ -77,7 +77,9 @@ func hostDoctorCmd() *cobra.Command {
 			if err := printHostDoctorReport(ioOf(cmd), h, d); err != nil {
 				return err
 			}
-			printScrollback(ctx, conn)
+			if err := printScrollback(ioOf(cmd).Out, sessions); err != nil {
+				return err
+			}
 			if !fix {
 				return nil
 			}
@@ -91,16 +93,16 @@ func hostDoctorCmd() *cobra.Command {
 	return cmd
 }
 
-func collectHostDoctor(ctx context.Context, h client.Host) (client.HostInfo, *client.Conn, error) {
+func collectHostDoctor(ctx context.Context, h client.Host) (client.HostInfo, *client.Conn, []client.Session, error) {
 	stopSSHMaster(ctx, h)
 	conn, err := client.Dial(ctx, h, true)
 	if err != nil {
-		return client.HostInfo{}, nil, err
+		return client.HostInfo{}, nil, nil, err
 	}
 	d, err := conn.Doctor(ctx)
 	if err != nil {
 		conn.Close()
-		return client.HostInfo{}, nil, err
+		return client.HostInfo{}, nil, nil, err
 	}
 	if route := hostRouteFunc(ctx, h); route != "" {
 		d.Route = route
@@ -108,25 +110,25 @@ func collectHostDoctor(ctx context.Context, h client.Host) (client.HostInfo, *cl
 	appendLocalMachineChecks(ctx, h, &d)
 	if d.AgentChecks, err = conn.AgentChecks(ctx); err != nil {
 		conn.Close()
-		return client.HostInfo{}, nil, err
+		return client.HostInfo{}, nil, nil, err
 	}
 	if perr := probeDoctorSandbox(ctx, conn, h, &d); perr != nil {
 		if errors.Is(perr, context.Canceled) || stopped(ctx) {
 			conn.Close()
-			return client.HostInfo{}, nil, perr
+			return client.HostInfo{}, nil, nil, perr
 		}
 		d.Checks = append(d.Checks, hostProbeFailCheck("sandbox-probe", "sandbox probe", h.Name, perr))
 	}
 	sessions, sessionsErr := appendAdvisoryDoctorChecks(ctx, conn, h, &d)
 	if sessionsErr != nil && (errors.Is(sessionsErr, context.Canceled) || stopped(ctx)) {
 		conn.Close()
-		return client.HostInfo{}, nil, sessionsErr
+		return client.HostInfo{}, nil, nil, sessionsErr
 	}
 	if rtErr := appendHostHealthReport(ctx, conn, h, &d, d.Sandbox, sessions, sessionsErr, true); rtErr != nil && (errors.Is(rtErr, context.Canceled) || stopped(ctx)) {
 		conn.Close()
-		return client.HostInfo{}, nil, rtErr
+		return client.HostInfo{}, nil, nil, rtErr
 	}
-	return d, conn, nil
+	return d, conn, sessions, nil
 }
 
 // stopSSHMaster retires any persisted SSH ControlMaster for h for new channels

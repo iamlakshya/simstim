@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"context"
 	"fmt"
+	"io"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -25,7 +25,7 @@ func scrollbackAdvice(sessions []client.Session) []string {
 		}
 		name := shown(nameOf(s))
 		if ok && a.Inline.Has() {
-			out = append(out, fmt.Sprintf("%s (%s) draws full screen, so your terminal keeps no scrollback of it. Try: start it with `%s new … --inline`, or set agents.inline = true in config.toml", name, title, brand.Name))
+			out = append(out, fmt.Sprintf("%s (%s) draws full screen, so your terminal keeps no scrollback of it. Try: Start it with `%s new … --inline`, or set agents.inline = true in config.toml.", name, title, brand.Name))
 		} else {
 			out = append(out, fmt.Sprintf("%s (%s) draws full screen and keeps its own scrollback; it has no inline mode", name, title))
 		}
@@ -33,14 +33,12 @@ func scrollbackAdvice(sessions []client.Session) []string {
 	return out
 }
 
-// printScrollback prints the advice for a host's sessions, if any.
-func printScrollback(ctx context.Context, conn *client.Conn) {
-	sessions, err := conn.Sessions(ctx)
-	if err != nil {
-		return
-	}
-	out := ioFrom(ctx).Out
+// printScrollback prints scrollback advice for the already-fetched host
+// sessions, returning any write error on w.
+func printScrollback(w io.Writer, sessions []client.Session) error {
+	ew := &errWriter{w: w}
 	for _, line := range scrollbackAdvice(client.CleanSessions(sessions)) {
-		fmt.Fprintf(out, "  ! scrollback: %s\n", line)
+		fmt.Fprintf(ew, "  ! scrollback: %s\n", line)
 	}
+	return ew.err
 }

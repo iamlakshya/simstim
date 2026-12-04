@@ -159,7 +159,9 @@ func TestQuestionsShowHostPaths(t *testing.T) {
 // its name.
 func TestPortsAndRestoreCleanHostText(t *testing.T) {
 	var out bytes.Buffer
-	printPorts(&out, []client.Port{{Port: 3000, Address: "127.0.0.1\u200b", PID: 7, Process: "\x1bcnode"}})
+	if err := printPorts(&out, []client.Port{{Port: 3000, Address: "127.0.0.1\u200b", PID: 7, Process: "\x1bcnode"}}); err != nil {
+		t.Fatalf("printPorts: %v", err)
+	}
 	printRestore(&out, []api.RestoreResult{{ID: "abc", Name: "app" + hostile, Action: "failed", Why: hostile, Hint: "do\x1bc " + hostile}})
 	noHostBits(t, "ports and restore", out.String())
 	if !strings.Contains(out.String(), "cnode (pid 7)") || !strings.Contains(out.String(), "app]52;c;aGk=Allow this?") ||

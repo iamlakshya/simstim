@@ -131,7 +131,7 @@ func TestTerminalSanitisationAndRewindHints(t *testing.T) {
 
 	t.Run("policy format cleans snapshot and decision fields", func(t *testing.T) {
 		var buf bytes.Buffer
-		printPolicySnapshot(&buf, api.PolicySnapshot{
+		if err := printPolicySnapshot(&buf, api.PolicySnapshot{
 			Level:        "gvisor\x1b[31m",
 			Preset:       "balanced\x07",
 			Unknown:      "deny\r",
@@ -142,15 +142,19 @@ func TestTerminalSanitisationAndRewindHints(t *testing.T) {
 			Rules: []api.PolicyRule{
 				{ID: "r1", Action: "allow", Door: "net", Target: "api.anthropic.com", Layer: "all", Tools: []string{"web_fetch\x1b[31m"}},
 			},
-		})
-		printPolicyCheck(&buf, grant.Decision{
+		}); err != nil {
+			t.Fatalf("printPolicySnapshot: %v", err)
+		}
+		if err := printPolicyCheck(&buf, grant.Decision{
 			Action: "deny\x1b[31m",
 			Door:   "net\x07",
 			Target: "example.com",
 			RuleID: "r1\r",
 			Rule:   "deny",
 			Layer:  "host:box\x1b[2J",
-		})
+		}); err != nil {
+			t.Fatalf("printPolicyCheck: %v", err)
+		}
 		if strings.ContainsAny(buf.String(), "\x1b\x07\r") {
 			t.Fatalf("policy output contains raw control chars: %q", buf.String())
 		}

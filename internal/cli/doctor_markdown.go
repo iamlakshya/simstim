@@ -117,7 +117,7 @@ func runDoctorMarkdown(cmd *cobra.Command, hostName string) error {
 func gatherHostDoctorForMarkdown(cmd *cobra.Command, h client.Host, data *doctorMarkdownData) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 	defer cancel()
-	info, conn, err := collectHostDoctor(ctx, h)
+	info, conn, _, err := collectHostDoctor(ctx, h)
 	if err != nil {
 		if stopped(cmd.Context()) || errors.Is(err, context.Canceled) {
 			return err

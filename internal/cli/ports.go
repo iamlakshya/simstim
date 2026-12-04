@@ -56,8 +56,7 @@ func portsCmd() *cobra.Command {
 					say(cmd, "%s on %s listens on no TCP ports.\n", shown(nameOf(*s)), shown(h.Name))
 					return nil
 				}
-				printPorts(ioOf(cmd).Out, ports)
-				return nil
+				return printPorts(ioOf(cmd).Out, ports)
 			})
 		},
 	}

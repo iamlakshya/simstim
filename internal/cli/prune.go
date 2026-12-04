@@ -135,7 +135,9 @@ func outputPruneResult(cmd *cobra.Command, results []pruneHostJSON, dryRun, asJS
 		}
 		return nil
 	}
-	printPruneTable(ioOf(cmd).Out, results, dryRun)
+	if err := printPruneTable(ioOf(cmd).Out, results, dryRun); err != nil {
+		return err
+	}
 	return pruneFailureError(results)
 }
 
@@ -152,7 +154,9 @@ func outputNothingToPrune(cmd *cobra.Command, preview []pruneHostJSON, asJSON bo
 		}
 		return nil
 	}
-	printPruneTable(ioOf(cmd).Out, preview, false)
+	if err := printPruneTable(ioOf(cmd).Out, preview, false); err != nil {
+		return err
+	}
 	if err := pruneFailureError(preview); err != nil {
 		return err
 	}
@@ -202,7 +206,7 @@ func pruneFailureError(results []pruneHostJSON) error {
 
 func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, asJSON bool) error {
 	if !asJSON {
-		printPruneTable(ioOf(cmd).ErrOut, preview, true)
+		_ = printPruneTable(ioOf(cmd).ErrOut, preview, true)
 	}
 	noun := "sessions"
 	if removable == 1 {
@@ -361,12 +365,13 @@ func queryOnePruneHost(ctx context.Context, h client.Host, singleHost bool, req 
 	}
 }
 
-func printPruneTable(w io.Writer, results []pruneHostJSON, dryRun bool) {
+func printPruneTable(w io.Writer, results []pruneHostJSON, dryRun bool) error {
+	ew := &errWriter{w: w}
 	anyRows := false
 	for _, r := range results {
 		host := shown(r.Host)
 		if r.Error != "" {
-			fmt.Fprintf(w, "%s  ◌ %s\n", host, shown(r.Error))
+			fmt.Fprintf(ew, "%s  ◌ %s\n", host, shown(r.Error))
 			anyRows = true
 			continue
 		}
@@ -381,16 +386,17 @@ func printPruneTable(w io.Writer, results []pruneHostJSON, dryRun bool) {
 			if !s.StoppedAt.IsZero() {
 				stopped = age(s.StoppedAt)
 			}
-			fmt.Fprintf(w, "%-14s %-10s %-20s %6s  %s\n", host, shown(s.ID), trunc(shown(name), 20), stopped, status)
+			fmt.Fprintf(ew, "%-14s %-10s %-20s %6s  %s\n", host, shown(s.ID), trunc(shown(name), 20), stopped, status)
 		}
 		for _, img := range r.RemovedImages {
 			anyRows = true
-			fmt.Fprintf(w, "%-14s image      %s  removed\n", host, shown(img))
+			fmt.Fprintf(ew, "%-14s image      %s  removed\n", host, shown(img))
 		}
 	}
 	if !anyRows && dryRun {
-		fmt.Fprintln(w, "No stopped sessions to remove.")
+		fmt.Fprintln(ew, "No stopped sessions to remove.")
 	}
+	return ew.err
 }
 
 func pruneStatusText(s api.PruneSession) string {

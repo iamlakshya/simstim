@@ -18,20 +18,22 @@ import (
 // printPorts prints a session's ports. A process in the session names
 // itself, so its name is the session's own text. Walled sessions mark each
 // port as claimed by the guest, granted by the supervisor, or both (spec 7.4).
-func printPorts(w io.Writer, ports []client.Port) {
+func printPorts(w io.Writer, ports []client.Port) error {
+	ew := &errWriter{w: w}
 	for _, p := range ports {
 		addr := client.CleanLine(p.Address)
 		if !p.Claimed && !p.Granted {
-			fmt.Fprintf(w, "%-6d %-16s %s (pid %d)\n", p.Port, addr, client.CleanLine(p.Process), p.PID)
+			fmt.Fprintf(ew, "%-6d %-16s %s (pid %d)\n", p.Port, addr, client.CleanLine(p.Process), p.PID)
 			continue
 		}
 		tag := portStateTag(p)
 		if p.PID > 0 {
-			fmt.Fprintf(w, "%-6d %-16s %s (pid %d) [%s]\n", p.Port, addr, client.CleanLine(p.Process), p.PID, tag)
+			fmt.Fprintf(ew, "%-6d %-16s %s (pid %d) [%s]\n", p.Port, addr, client.CleanLine(p.Process), p.PID, tag)
 		} else {
-			fmt.Fprintf(w, "%-6d %-16s - [%s]\n", p.Port, addr, tag)
+			fmt.Fprintf(ew, "%-6d %-16s - [%s]\n", p.Port, addr, tag)
 		}
 	}
+	return ew.err
 }
 
 func portStateTag(p client.Port) string {

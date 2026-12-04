@@ -89,7 +89,9 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	}
 
 	if !asJSON {
-		printPolicyApplyDiffs(cmd, diffs)
+		if err := printPolicyApplyDiffs(cmd, diffs); err != nil {
+			return err
+		}
 	}
 	if dryRun {
 		if asJSON {
@@ -270,8 +272,8 @@ func isPolicySessionGoneErr(err error) bool {
 	return errors.As(err, &ue) && (ue.Code == "not_found" || ue.Code == "session_gone")
 }
 
-func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff) {
-	out := ioOf(cmd).Out
+func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff) error {
+	out := &errWriter{w: ioOf(cmd).Out}
 	for _, d := range diffs {
 		name := shown(d.Session)
 		if name == "" {
@@ -296,6 +298,7 @@ func printPolicyApplyDiffs(cmd *cobra.Command, diffs []client.SessionPolicyDiff)
 			fmt.Fprintln(out, "  layers updated")
 		}
 	}
+	return out.err
 }
 
 func reportPolicyPushResult(cmd *cobra.Command, res client.PolicyPushResult) {

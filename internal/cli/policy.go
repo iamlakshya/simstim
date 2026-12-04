@@ -183,8 +183,7 @@ func policyLsCmd() *cobra.Command {
 					if asJSON {
 						return printJSONCmd(cmd, mapPolicySnapshot(snap))
 					}
-					printPolicySnapshot(ioOf(cmd).Out, snap)
-					return nil
+					return printPolicySnapshot(ioOf(cmd).Out, snap)
 				})
 			}
 			snap, err := localPolicyMergedSnapshot(cmd, hostName, repo, profile)
@@ -194,8 +193,7 @@ func policyLsCmd() *cobra.Command {
 			if asJSON {
 				return printJSONCmd(cmd, mapPolicySnapshot(snap))
 			}
-			printPolicySnapshot(ioOf(cmd).Out, snap)
-			return nil
+			return printPolicySnapshot(ioOf(cmd).Out, snap)
 		},
 	}
 	addIn(cmd, &in, "show the live policy and held requests of this session")

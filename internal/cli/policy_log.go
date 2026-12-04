@@ -98,15 +98,15 @@ func runPolicyLogSnapshot(cmd *cobra.Command, in, door, since string, asJSON boo
 			}
 			return printJSONCmd(cmd, entries)
 		}
-		out := ioOf(cmd).Out
+		out := &errWriter{w: ioOf(cmd).Out}
 		if len(res.Entries) == 0 {
 			fmt.Fprintln(out, "No policy log entries.")
-			return nil
+			return out.err
 		}
 		for _, e := range res.Entries {
 			fmt.Fprintln(out, formatPolicyLogLine(e, time.Local))
 		}
-		return nil
+		return out.err
 	})
 }
 

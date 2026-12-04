@@ -111,11 +111,13 @@ func TestForwardWalledSession(t *testing.T) {
 
 func TestPrintPortsWalledMarkers(t *testing.T) {
 	var b bytes.Buffer
-	printPorts(&b, []client.Port{
+	if err := printPorts(&b, []client.Port{
 		{Port: 3000, Address: "127.0.0.1", PID: 10, Process: "node", Claimed: true},
 		{Port: 5173, Address: "127.0.0.1", PID: 11, Process: "vite", Claimed: true, Granted: true},
 		{Port: 8080, Address: "127.0.0.1", Granted: true},
-	})
+	}); err != nil {
+		t.Fatalf("printPorts: %v", err)
+	}
 	got := b.String()
 	for _, want := range []string{"[claimed]", "[claimed, granted]", "- [granted]"} {
 		if !strings.Contains(got, want) {
