@@ -3,9 +3,11 @@ package host
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 )
@@ -101,6 +103,52 @@ func TestSessionStartWithTheSameInvalidID(t *testing.T) {
 	}
 	if !strings.Contains(log, "session ID from a hook not kept") || !strings.Contains(log, "does not have the form") {
 		t.Errorf("log %q does not say why", log)
+	}
+}
+
+func TestKeepAgentIDHistoryAndSourceBounded(t *testing.T) {
+	h := &Holder{
+		id:  "histcap1",
+		m:   &Manifest{ID: "histcap1", Agent: AgentInfo{Kind: "claude"}},
+		log: slog.New(slog.DiscardHandler),
+	}
+	now := time.Now().UTC()
+	longSource := strings.Repeat("s", 200)
+	var lastID string
+	for i := range MaxAgentIDHistory + 40 {
+		lastID = fmt.Sprintf("00000000-0000-4000-8000-%012x", i+1)
+		if !h.keepAgentID(lastID, longSource, now) {
+			t.Fatalf("keepAgentID rejected valid UUID %s", lastID)
+		}
+	}
+	if got := len(h.m.Agent.IDHistory); got != MaxAgentIDHistory {
+		t.Fatalf("len(IDHistory) = %d, want %d", got, MaxAgentIDHistory)
+	}
+	last := h.m.Agent.IDHistory[len(h.m.Agent.IDHistory)-1]
+	if last.ID != lastID {
+		t.Fatalf("newest IDHistory entry = %q, want %q", last.ID, lastID)
+	}
+	if len([]rune(last.Source)) > maxAgentIDSourceRunes {
+		t.Fatalf("IDEvent.Source runes = %d, want <= %d", len([]rune(last.Source)), maxAgentIDSourceRunes)
+	}
+}
+
+func TestApplyAgentHookRuleTurnDoneClearsNeedInput(t *testing.T) {
+	h := &Holder{
+		id:        "tdclear1",
+		m:         &Manifest{ID: "tdclear1", Agent: AgentInfo{Kind: "codex"}},
+		log:       slog.New(slog.DiscardHandler),
+		hookBusy:  true,
+		needInput: true,
+		notifyMsg: "waiting on approval",
+	}
+	h.applyHook(HookEvent{
+		Event:   "codex-notify",
+		Payload: json.RawMessage(`{"type":"agent-turn-complete"}`),
+	})
+	if h.hookBusy || h.needInput || h.notifyMsg != "" {
+		t.Fatalf("after TurnDoneTypes: hookBusy=%v needInput=%v notifyMsg=%q, want false/false/empty",
+			h.hookBusy, h.needInput, h.notifyMsg)
 	}
 }
 

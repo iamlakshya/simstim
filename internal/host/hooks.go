@@ -150,15 +150,19 @@ func (h *Holder) applyHook(ev HookEvent) {
 		h.hookBusy, h.needInput, h.notifyMsg = true, false, ""
 		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
 	case "stop":
-		h.hookBusy, h.needInput = false, false
-		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
-		h.lastTurnEnd = now
+		h.markTurnDone(now)
 	case "notification":
 		h.needInput = true
 		h.notifyMsg = p.Message
 	}
 	h.hookSeen = true
 	h.dirty = true
+}
+
+func (h *Holder) markTurnDone(now time.Time) {
+	h.hookBusy, h.needInput, h.notifyMsg = false, false, ""
+	h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
+	h.lastTurnEnd = now
 }
 
 func (h *Holder) applyAgentHookRule(rule agents.HookEventRule, ev HookEvent, now time.Time) {
@@ -187,9 +191,7 @@ func (h *Holder) applyAgentHookRule(rule agents.HookEventRule, ev HookEvent, now
 	evType := strField(typeField)
 	switch {
 	case slices.Contains(rule.TurnDoneTypes, evType):
-		h.hookBusy = false
-		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
-		h.lastTurnEnd = now
+		h.markTurnDone(now)
 	case slices.Contains(rule.PromptTypes, evType):
 		h.hookBusy, h.needInput, h.notifyMsg = true, false, ""
 		h.osc7501, h.osc133 = oscStatus{}, oscStatus{}
@@ -199,6 +201,27 @@ func (h *Holder) applyAgentHookRule(rule agents.HookEventRule, ev HookEvent, now
 	}
 	h.hookSeen = true
 	h.dirty = true
+}
+
+// MaxAgentIDHistory caps how many agent session ID transitions a manifest keeps.
+const (
+	MaxAgentIDHistory     = 64
+	maxAgentIDSourceRunes = 64
+)
+
+// AppendAgentIDHistory records a verified hook-reported agent session ID on a,
+// bounding both the recorded source metadata and the total history length.
+func AppendAgentIDHistory(a *AgentInfo, id, source string, now time.Time) string {
+	cleanSource := api.CleanText(source, maxAgentIDSourceRunes)
+	a.AgentSessionID = id
+	a.IDSource = "hook"
+	a.IDHistory = append(a.IDHistory, IDEvent{ID: id, Source: cleanSource, At: now})
+	if len(a.IDHistory) > MaxAgentIDHistory {
+		trimmed := make([]IDEvent, MaxAgentIDHistory)
+		copy(trimmed, a.IDHistory[len(a.IDHistory)-MaxAgentIDHistory:])
+		a.IDHistory = trimmed
+	}
+	return cleanSource
 }
 
 // keepAgentID records id, the agent's own session ID from a session-start
@@ -223,9 +246,7 @@ func (h *Holder) keepAgentID(id, source string, now time.Time) bool {
 		// counts as seen, and the history gets no second entry.
 		return true
 	}
-	h.m.Agent.AgentSessionID = id
-	h.m.Agent.IDSource = "hook"
-	h.m.Agent.IDHistory = append(h.m.Agent.IDHistory, IDEvent{ID: id, Source: source, At: now})
-	h.emitGuestAgentID(id, source)
+	cleanSource := AppendAgentIDHistory(&h.m.Agent, id, source, now)
+	h.emitGuestAgentID(id, cleanSource)
 	return true
 }

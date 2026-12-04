@@ -3,7 +3,6 @@ package host
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,24 +11,14 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 const (
-	maxSetupLineRunes          = 500
-	maxSetupPartialBytes       = 8 << 10
-	maxGuestSetupLinesPerEvent = 64
-	maxGuestSetupEventBytes    = 16 << 10
-	maxGuestSetupLineBytes     = 4 << 10
-	maxGuestSetupLines         = 1000
-	maxGuestSetupBytes         = 256 << 10
-	guestSetupFlushInterval    = 60 * time.Millisecond
-	setupOutputDrainGrace      = time.Second
+	setupOutputDrainGrace = time.Second
 )
 
 // holderSetup holds the status and output pipe state for a setup or resume
@@ -255,207 +244,6 @@ func appendSetupCRLF(in []byte, prevCR *bool) []byte {
 		*prevCR = b == '\r'
 	}
 	return out
-}
-
-type setupLogSink struct {
-	h           *Holder
-	guest       bool
-	partial     []byte
-	maxBytes    int64
-	secretRules []redact.Rule
-
-	mu         sync.Mutex
-	file       *holderLog
-	batch      []string
-	batchBytes int
-	timer      *time.Timer
-	lastFlush  time.Time
-	bytes      int64
-	lines      int
-	truncated  bool
-	closed     bool
-}
-
-func (h *Holder) newSetupLogSink(secretRules []redact.Rule) *setupLogSink {
-	s := &setupLogSink{h: h, guest: h.isGuest(), maxBytes: holderLogMax, secretRules: secretRules}
-	if s.guest {
-		s.maxBytes = maxGuestSetupBytes
-		return s
-	}
-	if err := paths.EnsurePrivateDir(paths.SessionDir(h.id)); err != nil {
-		h.log.Warn("setup log dir failed", "err", err)
-		return s
-	}
-	lf, err := openHolderLog(paths.SetupLog(h.id), holderLogMax)
-	if err != nil {
-		h.log.Warn("setup log open failed", "err", err)
-		return s
-	}
-	s.file = lf
-	return s
-}
-
-func (s *setupLogSink) write(chunk []byte) {
-	for len(chunk) > 0 {
-		idx := bytes.IndexByte(chunk, '\n')
-		if idx < 0 {
-			s.appendPartial(chunk)
-			return
-		}
-		s.appendPartial(chunk[:idx])
-		s.recordLine(string(s.partial))
-		s.partial = s.partial[:0]
-		chunk = chunk[idx+1:]
-	}
-}
-
-func (s *setupLogSink) appendPartial(p []byte) {
-	if len(s.partial) >= maxSetupPartialBytes {
-		return
-	}
-	rem := maxSetupPartialBytes - len(s.partial)
-	if len(p) > rem {
-		p = p[:rem]
-	}
-	s.partial = append(s.partial, p...)
-}
-
-func (s *setupLogSink) recordLine(raw string) {
-	cleaned := api.CleanText(strings.TrimRight(raw, "\r"), maxSetupLineRunes)
-	if strings.TrimSpace(cleaned) == "" {
-		return
-	}
-	redacted, _ := redact.Text([]byte(cleaned), s.secretRules)
-	cleaned = string(redacted)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.truncated {
-		return
-	}
-	if s.guest {
-		s.recordGuestLineLocked(cleaned)
-		return
-	}
-	s.recordHostLineLocked(cleaned)
-}
-
-func (s *setupLogSink) recordHostLineLocked(line string) {
-	if s.file == nil {
-		return
-	}
-	entry := time.Now().UTC().Format(time.RFC3339Nano) + " " + line + "\n"
-	if s.bytes+int64(len(entry)) > s.maxBytes {
-		s.truncated = true
-		notice := time.Now().UTC().Format(time.RFC3339Nano) + " [setup output truncated]\n"
-		_, _ = s.file.Write([]byte(notice))
-		return
-	}
-	if n, err := s.file.Write([]byte(entry)); err == nil {
-		s.bytes += int64(n)
-	}
-}
-
-func (s *setupLogSink) recordGuestLineLocked(line string) {
-	line, encBytes := capGuestSetupLine(line)
-	if s.lines >= maxGuestSetupLines || s.bytes+int64(len(line))+1 > s.maxBytes {
-		s.truncated = true
-		const notice = "[setup output truncated]"
-		noticeBytes := jsonEncodedLineBytes(notice)
-		if len(s.batch) >= maxGuestSetupLinesPerEvent || (len(s.batch) > 0 && s.batchBytes+noticeBytes > maxGuestSetupEventBytes) {
-			s.flushGuestLocked()
-		}
-		s.batch = append(s.batch, notice)
-		s.batchBytes += noticeBytes
-		s.flushGuestLocked()
-		return
-	}
-	if len(s.batch) > 0 && s.batchBytes+encBytes > maxGuestSetupEventBytes {
-		s.flushGuestLocked()
-	}
-	s.lines++
-	s.bytes += int64(len(line)) + 1
-	s.batch = append(s.batch, line)
-	s.batchBytes += encBytes
-	if len(s.batch) >= maxGuestSetupLinesPerEvent || s.batchBytes >= maxGuestSetupEventBytes || s.lastFlush.IsZero() || time.Since(s.lastFlush) >= guestSetupFlushInterval {
-		s.flushGuestLocked()
-		return
-	}
-	if s.timer == nil {
-		s.timer = time.AfterFunc(guestSetupFlushInterval, func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.closed {
-				return
-			}
-			s.flushGuestLocked()
-		})
-	}
-}
-
-func capGuestSetupLine(line string) (string, int) {
-	enc := jsonEncodedLineBytes(line)
-	if enc <= maxGuestSetupLineBytes {
-		return line, enc
-	}
-	runes := []rune(line)
-	lo, hi := 0, len(runes)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if jsonEncodedLineBytes(string(runes[:mid])) <= maxGuestSetupLineBytes {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	trimmed := string(runes[:lo])
-	if !utf8.ValidString(trimmed) {
-		trimmed = strings.ToValidUTF8(trimmed, "")
-	}
-	return trimmed, jsonEncodedLineBytes(trimmed)
-}
-
-func jsonEncodedLineBytes(line string) int {
-	b, err := json.Marshal(line)
-	if err != nil {
-		return len(line) + 3
-	}
-	return len(b) + 1 // account for comma separator in JSON array
-}
-
-func (s *setupLogSink) flushGuestLocked() {
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
-	}
-	if len(s.batch) == 0 {
-		return
-	}
-	lines := s.batch
-	s.batch = nil
-	s.batchBytes = 0
-	s.lastFlush = time.Now()
-	s.h.emitGuestSetupOutput(lines)
-}
-
-func (s *setupLogSink) close() {
-	if len(s.partial) > 0 {
-		s.recordLine(string(s.partial))
-		s.partial = s.partial[:0]
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return
-	}
-	s.closed = true
-	if s.guest {
-		s.flushGuestLocked()
-		return
-	}
-	if s.file != nil {
-		_ = s.file.Close()
-		s.file = nil
-	}
 }
 
 func (h *Holder) reportSetupOutcome(code int, hook, kind string) {
