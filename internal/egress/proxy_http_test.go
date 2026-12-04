@@ -333,3 +333,65 @@ func TestProxyHTTPDirectRefusalPolicyUpdateAndMint502Audit(t *testing.T) {
 		t.Fatalf("mint scan 502 omitted error AuditEvent; got %+v", recMint.snapshot())
 	}
 }
+
+func TestProxyHTTPPlainBodyReadDeadlines(t *testing.T) {
+	t.Parallel()
+	eng, err := NewEngine(Config{
+		Session: "s/plain-deadlines",
+		Sandbox: SandboxConfig{Preset: PresetBalanced},
+		Network: NetworkConfig{
+			Allow: []string{"api.github.com:80"},
+			Deny:  []string{"denied.example:80"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	srv.bodyReadTimeout = 40 * time.Millisecond
+	srv.drainBodyTimeout = 40 * time.Millisecond
+
+	proxySrv := httptest.NewServer(srv)
+	t.Cleanup(proxySrv.Close)
+
+	for _, tc := range []struct {
+		name       string
+		rawReq     string
+		wantStatus int
+	}{
+		{
+			name:       "service_body_inspection",
+			rawReq:     "POST http://api.github.com/graphql HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 64\r\n\r\n",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "refusal_drain_small_body",
+			rawReq:     "POST http://denied.example/upload HTTP/1.1\r\nHost: denied.example\r\nContent-Length: 64\r\n\r\n",
+			wantStatus: http.StatusForbidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := net.DialTimeout("tcp", proxySrv.Listener.Addr().String(), 2*time.Second)
+			if err != nil {
+				t.Fatalf("dial proxy: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.WriteString(conn, tc.rawReq); err != nil {
+				t.Fatalf("write request headers: %v", err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("ReadResponse (stalled body must time out cleanly): %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+		})
+	}
+}

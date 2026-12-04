@@ -290,56 +290,9 @@ func (s *Server) checkInterceptService(
 	canon CanonRequest,
 	redactedPath string,
 ) ([]byte, bool, ServiceDecision, bool) {
-	var (
-		bodyBytes []byte
-		hasBody   bool
-	)
-	if s.Engine.needsServiceBodyForDecision(dec, target.host, canon.Method, canon.Path) {
-		var berr error
-		if isGitReceivePackRequest(canon.Method, canon.Path) {
-			var replay io.ReadCloser
-			withBodyReadDeadline(r, false, func() {
-				bodyBytes, replay, berr = peekReceivePackHeader(r.Body, r.Header)
-			})
-			if berr == nil {
-				r.Body = replay
-			} else if r.Body != nil {
-				_ = r.Body.Close()
-			}
-		} else {
-			withBodyReadDeadline(r, false, func() {
-				bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
-			})
-			if r.Body != nil {
-				_ = r.Body.Close()
-			}
-			hasBody = berr == nil
-		}
-		if berr != nil {
-			status := http.StatusBadRequest
-			if errors.Is(berr, ErrBodyTooLarge) {
-				status = http.StatusRequestEntityTooLarge
-			}
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
-				Method: canon.Method, Path: redactedPath,
-				Status: status, Rule: "service:body", Decision: string(ActionDeny), Why: berr.Error(),
-			})
-			http.Error(w, berr.Error(), status)
-			return nil, false, ServiceDecision{}, false
-		}
-	}
-	sdec := s.Engine.checkServiceForDecision(dec, target.host, target.port, canon.Method, canon.Path, bodyBytes)
-	if !sdec.Allowed {
-		if !hasBody {
-			drainSmallBody(r)
-		}
-		s.emitAudit(AuditEvent{
-			Kind: "net", Host: target.host, Port: target.port, Mode: string(ModeIntercept),
-			Method: canon.Method, Path: redactedPath,
-			Status: http.StatusForbidden, Rule: sdec.Rule, Decision: string(ActionDeny), Why: sdec.Why,
-		})
-		http.Error(w, sdec.Why, http.StatusForbidden)
+	bodyBytes, hasBody, sdec, denyStatus, denyBody := s.inspectAndCheckService(r, target.host, target.port, ModeIntercept, dec, canon, redactedPath)
+	if denyStatus != 0 {
+		http.Error(w, denyBody, denyStatus)
 		return nil, false, sdec, false
 	}
 	return bodyBytes, hasBody, sdec, true

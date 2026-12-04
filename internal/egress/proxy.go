@@ -337,7 +337,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.IsAbs() {
 			trk := &httpUpgradeTracker{ResponseWriter: w}
 			defer trk.cleanup()
-			s.proxy.ServeHTTP(trk, r.WithContext(context.WithValue(r.Context(), httpUpgradeTrackerKey{}, trk)))
+			r = r.WithContext(context.WithValue(r.Context(), httpUpgradeTrackerKey{}, trk))
+			r, finishBody := s.attachInterceptBodyControl(trk, r, nil)
+			defer finishBody()
+			s.proxy.ServeHTTP(trk, r)
 			return
 		}
 		var finishBody func()

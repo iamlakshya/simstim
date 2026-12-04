@@ -256,23 +256,31 @@ func (s *Server) prepareHTTPRequest(r *http.Request) (string, int, CanonRequest,
 	return normHost, port, canon, redactedPath, nil
 }
 
-func (s *Server) checkHTTPService(r *http.Request, host string, port int, dec Decision, canon CanonRequest, redactedPath string) ([]byte, bool, ServiceDecision, *http.Response) {
-	var (
-		bodyBytes []byte
-		hasBody   bool
-	)
+func (s *Server) inspectAndCheckService(
+	r *http.Request,
+	host string,
+	port int,
+	mode Mode,
+	dec Decision,
+	canon CanonRequest,
+	redactedPath string,
+) (bodyBytes []byte, hasBody bool, sdec ServiceDecision, denyStatus int, denyBody string) {
 	if s.Engine.needsServiceBodyForDecision(dec, host, canon.Method, canon.Path) {
 		var berr error
 		if isGitReceivePackRequest(canon.Method, canon.Path) {
 			var replay io.ReadCloser
-			bodyBytes, replay, berr = peekReceivePackHeader(r.Body, r.Header)
+			withBodyReadDeadline(r, false, func() {
+				bodyBytes, replay, berr = peekReceivePackHeader(r.Body, r.Header)
+			})
 			if berr == nil {
 				r.Body = replay
 			} else if r.Body != nil {
 				_ = r.Body.Close()
 			}
 		} else {
-			bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+			withBodyReadDeadline(r, false, func() {
+				bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+			})
 			if r.Body != nil {
 				_ = r.Body.Close()
 			}
@@ -284,22 +292,30 @@ func (s *Server) checkHTTPService(r *http.Request, host string, port int, dec De
 				status = http.StatusRequestEntityTooLarge
 			}
 			s.emitAudit(AuditEvent{
-				Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+				Kind: "net", Host: host, Port: port, Mode: string(mode), Method: canon.Method,
 				Path: redactedPath, Status: status, Rule: "service:body", Decision: string(ActionDeny), Why: berr.Error(),
 			})
-			return nil, false, ServiceDecision{}, textResponse(r, status, berr.Error()+"\n")
+			return nil, false, ServiceDecision{}, status, berr.Error()
 		}
 	}
-	sdec := s.Engine.checkServiceForDecision(dec, host, port, canon.Method, canon.Path, bodyBytes)
+	sdec = s.Engine.checkServiceForDecision(dec, host, port, canon.Method, canon.Path, bodyBytes)
 	if !sdec.Allowed {
 		if !hasBody {
 			drainSmallBody(r)
 		}
 		s.emitAudit(AuditEvent{
-			Kind: "net", Host: host, Port: port, Mode: string(ModeHTTP), Method: canon.Method,
+			Kind: "net", Host: host, Port: port, Mode: string(mode), Method: canon.Method,
 			Path: redactedPath, Status: http.StatusForbidden, Rule: sdec.Rule, Decision: string(ActionDeny), Why: sdec.Why,
 		})
-		return nil, false, sdec, textResponse(r, http.StatusForbidden, sdec.Why+"\n")
+		return nil, false, sdec, http.StatusForbidden, sdec.Why
+	}
+	return bodyBytes, hasBody, sdec, 0, ""
+}
+
+func (s *Server) checkHTTPService(r *http.Request, host string, port int, dec Decision, canon CanonRequest, redactedPath string) ([]byte, bool, ServiceDecision, *http.Response) {
+	bodyBytes, hasBody, sdec, denyStatus, denyBody := s.inspectAndCheckService(r, host, port, ModeHTTP, dec, canon, redactedPath)
+	if denyStatus != 0 {
+		return nil, false, sdec, textResponse(r, denyStatus, denyBody+"\n")
 	}
 	return bodyBytes, hasBody, sdec, nil
 }
