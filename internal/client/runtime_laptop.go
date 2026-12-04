@@ -148,8 +148,12 @@ func ensureLaptopCachedRuntimeFile(ctx context.Context, hc *http.Client, cacheDi
 		extracted := filepath.Join(cacheDir, item.SHA256+"."+randomRuntimeHex()+".part")
 		if err := supply.ExtractVerifiedTarMember(ctx, dlPath, item.ArchiveFormat, item.ArchiveMember, extracted, item.Size, item.SHA256); err != nil {
 			_ = os.Remove(extracted)
+			if ctx.Err() != nil {
+				return "", stoppedBefore("extract "+item.Name, ctx.Err())
+			}
+			msg, _, _ := strings.Cut(err.Error(), ". Try:")
 			return "", &UserError{
-				Msg:  fmt.Sprintf("could not extract %s: %v", item.Name, err),
+				Msg:  fmt.Sprintf("could not extract %s: %s", item.Name, strings.TrimSpace(msg)),
 				Hint: "Retry the download or check the release mirror.",
 				Code: "digest_mismatch",
 			}

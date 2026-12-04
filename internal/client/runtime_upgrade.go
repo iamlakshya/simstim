@@ -53,6 +53,9 @@ func UpgradeRuntimeOnUse(ctx context.Context, conn *Conn, opts UpgradeRuntimeOpt
 	if conn == nil || !conn.HasFeature("runtime") {
 		return UpgradeRuntimeResult{}, nil
 	}
+	if explicitStoreFromContext(ctx) == nil && conn.Store != nil {
+		ctx = WithStore(ctx, conn.Store)
+	}
 	wallLevel := strings.ToLower(strings.TrimSpace(opts.WallLevel))
 	if !opts.CheckAll && wallLevel != api.LevelMicroVM && wallLevel != api.LevelGVisor {
 		return UpgradeRuntimeResult{}, nil
@@ -61,7 +64,13 @@ func UpgradeRuntimeOnUse(ctx context.Context, conn *Conn, opts UpgradeRuntimeOpt
 	if len(manifest.Items) == 0 && manifest.Runtime == "" {
 		manifest = DefaultRuntimeManifest()
 	}
-	arch := resolveUpgradeArch(ctx, conn, opts)
+	arch, err := resolveUpgradeArch(ctx, conn, opts)
+	if err != nil {
+		return UpgradeRuntimeResult{}, err
+	}
+	if arch == "" && manifestHasArchItems(manifest) {
+		return UpgradeRuntimeResult{}, nil
+	}
 	archItems := manifest.ItemsForArch(arch)
 	if len(archItems) == 0 {
 		return UpgradeRuntimeResult{}, nil
@@ -215,7 +224,13 @@ func checkDrainingBeforeUpgrade(ctx context.Context, conn *Conn, hostName string
 	fctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	facts, err := conn.Facts(fctx)
-	if err != nil || strings.TrimSpace(facts.Draining) == "" {
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	if strings.TrimSpace(facts.Draining) == "" {
 		return nil
 	}
 	reason := CleanLine(facts.Draining)
@@ -235,24 +250,34 @@ func checkDrainingBeforeUpgrade(ctx context.Context, conn *Conn, hostName string
 	}
 }
 
-func resolveUpgradeArch(ctx context.Context, conn *Conn, opts UpgradeRuntimeOptions) string {
+func resolveUpgradeArch(ctx context.Context, conn *Conn, opts UpgradeRuntimeOptions) (string, error) {
 	if arch := strings.TrimSpace(opts.Arch); arch != "" {
-		return arch
+		return arch, nil
 	}
 	if opts.Host.Prepared != nil {
 		if arch := strings.TrimSpace(opts.Host.Prepared.Arch); arch != "" {
-			return arch
+			return arch, nil
 		}
 	}
 	if opts.EnsureOptions.Probe != nil {
 		if arch := strings.TrimSpace(opts.EnsureOptions.Probe.Arch); arch != "" {
-			return arch
+			return arch, nil
 		}
 	}
-	if d, err := conn.Doctor(ctx); err == nil {
-		return strings.TrimSpace(d.Arch)
+	d, err := conn.Doctor(ctx)
+	if err != nil {
+		return "", err
 	}
-	return ""
+	return strings.TrimSpace(d.Arch), nil
+}
+
+func manifestHasArchItems(m api.RuntimeManifest) bool {
+	for _, it := range m.Items {
+		if strings.TrimSpace(it.Arch) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func confirmSharedRuntimeUpgrade(hostName string, h Host, missing []api.RuntimeAsset, confirm func([]api.RuntimeAsset) (bool, error)) error {

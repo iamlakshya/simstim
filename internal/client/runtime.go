@@ -148,6 +148,9 @@ func EnsureRuntime(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions) (
 }
 
 func ensureRuntimeWithStatus(ctx context.Context, conn *Conn, opts EnsureRuntimeOptions, preverified *api.RuntimeStatusResult) (EnsureRuntimeResult, error) {
+	if explicitStoreFromContext(ctx) == nil && conn != nil && conn.Store != nil {
+		ctx = WithStore(ctx, conn.Store)
+	}
 	modeRaw := opts.Mode
 	if strings.TrimSpace(modeRaw) == "" {
 		st, err := storeFromContext(ctx).LoadSettingsStrict()
@@ -196,7 +199,10 @@ func ensureRuntimeWithStatus(ctx context.Context, conn *Conn, opts EnsureRuntime
 		}, nil
 	}
 
-	delivery := pickRuntimeDeliveryMode(ctx, conn, mode, opts, missing[0].URL)
+	delivery, err := pickRuntimeDeliveryMode(ctx, conn, mode, opts, missing[0].URL)
+	if err != nil {
+		return EnsureRuntimeResult{}, err
+	}
 	if delivery == api.ImagesFetchHost {
 		res, err := ensureViaHostWithFallback(ctx, conn, mode, manifest, missing, normItems, already, opts)
 		if err != nil {
@@ -250,17 +256,21 @@ func findMissingRuntimeAssets(ctx context.Context, conn *Conn, manifest api.Runt
 	return missing, already, status.ArtefactDir, nil
 }
 
-func pickRuntimeDeliveryMode(ctx context.Context, conn *Conn, mode string, opts EnsureRuntimeOptions, probeURL string) string {
+func pickRuntimeDeliveryMode(ctx context.Context, conn *Conn, mode string, opts EnsureRuntimeOptions, probeURL string) (string, error) {
 	if mode != api.ImagesFetchAuto {
-		return mode
+		return mode, nil
 	}
-	if probeReleaseReachableForHost(ctx, conn, opts.Probe, probeURL) {
-		return api.ImagesFetchHost
+	reachable, err := probeReleaseReachableForHost(ctx, conn, opts.Probe, probeURL)
+	if err != nil {
+		return "", err
+	}
+	if reachable {
+		return api.ImagesFetchHost, nil
 	}
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "  release is not reachable from %s; copying runtime from this computer\n", conn.Host.Name)
 	}
-	return api.ImagesFetchLaptop
+	return api.ImagesFetchLaptop, nil
 }
 
 func ensureViaHostWithFallback(ctx context.Context, conn *Conn, mode string, manifest api.RuntimeManifest, missing, allItems []api.RuntimeAsset, already int, opts EnsureRuntimeOptions) (EnsureRuntimeResult, error) {
@@ -338,22 +348,28 @@ func normalizeRuntimeItems(items []api.RuntimeAsset) ([]api.RuntimeAsset, error)
 	return norm, nil
 }
 
-func probeReleaseReachableForHost(ctx context.Context, conn *Conn, probe *api.CapProbe, fallbackURL string) bool {
+func probeReleaseReachableForHost(ctx context.Context, conn *Conn, probe *api.CapProbe, fallbackURL string) (bool, error) {
 	if probe != nil && probe.ReleaseReachable != nil {
-		return *probe.ReleaseReachable
+		return *probe.ReleaseReachable, nil
 	}
 	u := strings.TrimSpace(fallbackURL)
 	if u == "" {
-		u = ReleaseURL()
+		u = storeFromContext(ctx).ReleaseURL()
 	}
 	if u == "" || !conn.HasFeature("sandbox") {
-		return false
+		return false, nil
 	}
 	p, err := conn.CapProbe(ctx, u)
-	if err != nil || p.ReleaseReachable == nil {
-		return false
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
 	}
-	return *p.ReleaseReachable
+	if p.ReleaseReachable == nil {
+		return false, nil
+	}
+	return *p.ReleaseReachable, nil
 }
 
 func startRuntimeStatusPoller(ctx context.Context, conn *Conn, out io.Writer, pollEvery time.Duration) func() {
