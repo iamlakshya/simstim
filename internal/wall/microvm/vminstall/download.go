@@ -104,6 +104,9 @@ func DownloadVerified(ctx context.Context, hc *http.Client, dir, rawURL string, 
 }
 
 func wrapDownloadError(rawURL string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("download %s: %w", rawURL, err)
+	}
 	var httpErr *supply.HTTPStatusError
 	if errors.As(err, &httpErr) {
 		return fmt.Errorf("download %s returned %w. Try: check the pinned release URL", rawURL, err)

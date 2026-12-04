@@ -198,3 +198,20 @@ func TestCopyFileAtomicEnforcesCapAndPreRenameDigestAndLocksKernelInstall(t *tes
 		t.Fatalf("EnsurePinnedKernel while locked = %v, want lock error", err)
 	}
 }
+
+func TestDownloadVerifiedCancellationOmitsGitHubNetworkHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := DownloadVerified(ctx, srv.Client(), t.TempDir(), srv.URL+"/file", 10, 1024, strings.Repeat("a", 64))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("DownloadVerified(cancelled) = %v, want context.Canceled", err)
+	}
+	if strings.Contains(err.Error(), "GitHub") || strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("DownloadVerified(cancelled) = %q, must not carry GitHub network hint", err.Error())
+	}
+}

@@ -23,6 +23,8 @@ type ToolsRecord struct {
 	FSType         string `json:"fs_type,omitempty"`
 	HelperSHA256   string `json:"helper_sha256,omitempty"`
 	ShadowVTSHA256 string `json:"shadow_vt_sha256,omitempty"`
+	VTName         string `json:"vt_name,omitempty"`
+	Epoch          int64  `json:"epoch,omitempty"`
 }
 
 // DiskVerity returns the DiskVerity boot descriptor for r.
@@ -30,6 +32,7 @@ func (r ToolsRecord) DiskVerity() DiskVerity {
 	return DiskVerity{
 		Path:          r.Path,
 		RootHash:      r.RootHash,
+		Salt:          r.Salt,
 		DataBlocks:    r.DataBlocks,
 		HasSuperblock: false,
 		FSType:        r.FSType,

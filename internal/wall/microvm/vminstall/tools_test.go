@@ -268,7 +268,7 @@ func TestEnsureToolsImageForHelperErrorsExplainWhyAndHowToFix(t *testing.T) {
 	if err := os.WriteFile(bigTools+".json", bigJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := loadVerifiedToolsRecord(bigTools, bigTools+".json", strings.Repeat("a", 64), ""); ok {
+	if _, ok := loadVerifiedToolsRecord(bigTools, bigTools+".json", strings.Repeat("a", 64), "", ToolsBuildOptions{}); ok {
 		t.Fatal("loadVerifiedToolsRecord accepted oversized metadata file")
 	}
 
