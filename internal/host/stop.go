@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -16,8 +17,43 @@ import (
 type StopResult = api.StopResult
 
 // stopHookTimeout bounds how long a session's stop hook may run before it is
-// killed so that stop always completes. Tests shorten it.
-var stopHookTimeout = 10 * time.Second
+// killed so that stop always completes.
+const stopHookTimeout = 10 * time.Second
+
+var (
+	stopHookTimerMu sync.RWMutex
+	stopHookTimerFn = defaultStopHookTimer
+)
+
+func defaultStopHookTimer() (<-chan time.Time, func() bool) {
+	t := time.NewTimer(stopHookTimeout)
+	return t.C, t.Stop
+}
+
+func startStopHookTimer() (<-chan time.Time, func() bool) {
+	stopHookTimerMu.RLock()
+	fn := stopHookTimerFn
+	stopHookTimerMu.RUnlock()
+	return fn()
+}
+
+// setStopHookTimerForTest replaces the timer factory used by runStopHook in
+// tests and returns a cleanup function that restores the previous factory.
+func setStopHookTimerForTest(fn func() (<-chan time.Time, func() bool)) func() {
+	stopHookTimerMu.Lock()
+	old := stopHookTimerFn
+	if fn == nil {
+		stopHookTimerFn = defaultStopHookTimer
+	} else {
+		stopHookTimerFn = fn
+	}
+	stopHookTimerMu.Unlock()
+	return func() {
+		stopHookTimerMu.Lock()
+		stopHookTimerFn = old
+		stopHookTimerMu.Unlock()
+	}
+}
 
 // Stop stops a session's holder and systemd user unit while keeping its
 // folder, manifest, worktree and conversation state on disk for a later
@@ -250,8 +286,8 @@ func runStopHook(m *Manifest) {
 	pid := cmd.Process.Pid
 	exited := make(chan bool, 1)
 	go func() { exited <- waitBeforeReap(pid) }()
-	timer := time.NewTimer(stopHookTimeout)
-	defer timer.Stop()
+	timeoutC, stopTimer := startStopHookTimer()
+	defer stopTimer()
 
 	select {
 	case waited := <-exited:
@@ -272,12 +308,12 @@ func runStopHook(m *Manifest) {
 			if err != nil {
 				warnSession(m.ID, "stop hook failed", "hook", hook, "err", err)
 			}
-		case <-timer.C:
+		case <-timeoutC:
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			<-done
 			warnSession(m.ID, "stop hook timed out", "hook", hook)
 		}
-	case <-timer.C:
+	case <-timeoutC:
 		// pid has not been reaped yet, so -pid is guaranteed to refer solely
 		// to this stop hook's process group.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)

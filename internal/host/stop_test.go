@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -90,14 +91,22 @@ func TestStopHookVerificationAndExecution(t *testing.T) {
 
 func TestStopHookTimeoutKillsProcessGroup(t *testing.T) {
 	alertHome(t)
-	old := stopHookTimeout
-	stopHookTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { stopHookTimeout = old })
+	fire := make(chan time.Time, 1)
+	var fireOnce sync.Once
+	triggerTimeout := func() {
+		fireOnce.Do(func() {
+			fire <- time.Now()
+		})
+	}
+	t.Cleanup(setStopHookTimerForTest(func() (<-chan time.Time, func() bool) {
+		return fire, func() bool { return true }
+	}))
 
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "bg.pid")
+	tmpPIDFile := pidFile + ".tmp"
 	hook := filepath.Join(dir, "slow-stop")
-	writeExecutable(t, hook, "#!/bin/sh\nsleep 30 &\necho $! > "+shellQuote(pidFile)+"\nsleep 30\n")
+	writeExecutable(t, hook, "#!/bin/sh\nsleep 30 &\necho $! > "+shellQuote(tmpPIDFile)+"\nmv "+shellQuote(tmpPIDFile)+" "+shellQuote(pidFile)+"\nsleep 30\n")
 
 	m := &Manifest{
 		ID:       "slowhk01",
@@ -109,10 +118,48 @@ func TestStopHookTimeoutKillsProcessGroup(t *testing.T) {
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	runStopHook(m)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("runStopHook took %v, want timeout near 150ms", elapsed)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runStopHook(m)
+	}()
+	t.Cleanup(func() {
+		triggerTimeout()
+		<-done
+	})
+
+	// Wait for the stop hook to spawn its background descendant and publish
+	// bg.pid before firing the timeout, so slow script first-exec startup
+	// (e.g. on macOS) cannot kill the hook before the PID file exists.
+	pollDeadline := time.Now().Add(10 * time.Second)
+	var bgPID int
+	for time.Now().Before(pollDeadline) {
+		if raw, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(raw), "\n") {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && pid > 0 {
+				bgPID = pid
+				break
+			}
+		}
+		select {
+		case <-done:
+			t.Fatal("runStopHook returned before slow stop hook wrote bg.pid")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if bgPID <= 0 {
+		t.Fatalf("timed out waiting for stop hook to write %s", pidFile)
+	}
+
+	firedAt := time.Now()
+	triggerTimeout()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runStopHook did not return promptly after timeout fired")
+	}
+	if elapsed := time.Since(firedAt); elapsed > 2*time.Second {
+		t.Fatalf("runStopHook took %v after timeout fired, want prompt stop", elapsed)
 	}
 	logBytes, err := os.ReadFile(paths.HolderLog(m.ID))
 	if err != nil || !strings.Contains(string(logBytes), "stop hook timed out") {
