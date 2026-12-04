@@ -33,13 +33,13 @@ func mergeRepoFileScalars(p *api.Policy, l api.Layer, origin string, lockedVals 
 			p.Sandbox.Wall = sb.Wall
 			p.ValueSources["sandbox.wall"] = origin
 		}
-		if sb.Preset != "" && presetTightness(sb.Preset) > presetTightness(p.Sandbox.Preset) && canSet("sandbox.preset", sb.Preset) {
+		if sb.Preset != "" && PresetStrictness(sb.Preset) > PresetStrictness(p.Sandbox.Preset) && canSet("sandbox.preset", sb.Preset) {
 			p.Sandbox.Preset = sb.Preset
 			p.ValueSources["sandbox.preset"] = origin
 		}
 	}
 	if nw := l.Network; nw != nil {
-		if nw.Unknown != "" && unknownStrictness(nw.Unknown) > unknownStrictness(p.Network.Unknown) && canSet("network.unknown", nw.Unknown) {
+		if nw.Unknown != "" && UnknownStrictness(nw.Unknown) > UnknownStrictness(p.Network.Unknown) && canSet("network.unknown", nw.Unknown) {
 			p.Network.Unknown = nw.Unknown
 			p.ValueSources["network.unknown"] = origin
 		}
@@ -51,7 +51,9 @@ func mergeRepoFileScalars(p *api.Policy, l api.Layer, origin string, lockedVals 
 	}
 }
 
-func presetTightness(preset string) int {
+// PresetStrictness returns the narrowing rank of a sandbox.preset value
+// (open=1 < balanced=2 < locked=3; 0 for empty or unrecognised values).
+func PresetStrictness(preset string) int {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
 	case "open":
 		return 1
@@ -64,7 +66,9 @@ func presetTightness(preset string) int {
 	}
 }
 
-func unknownStrictness(action string) int {
+// UnknownStrictness returns the narrowing rank of a network.unknown action
+// (allow=1 < classify=2 < ask=3 < deny=4; 0 for empty or unrecognised values).
+func UnknownStrictness(action string) int {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "allow":
 		return 1

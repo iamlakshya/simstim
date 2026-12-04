@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -91,7 +92,11 @@ func applySandboxFileRules(a NewArgs, sf *repoSandboxFile) (NewArgs, []string, e
 		}
 		return a, notes, nil
 	}
-	a, notes = applySandboxFileNarrowing(a, sf, notes)
+	var err error
+	a, notes, err = applySandboxFileNarrowing(a, sf, notes)
+	if err != nil {
+		return a, nil, err
+	}
 	var approved []string
 	if len(sf.Allow) > 0 {
 		answers, matched, changed := resolveGrantAnswers(a, sf.Repo, sf.Hash, sf.Allow)
@@ -182,9 +187,16 @@ func applySandboxFileWall(a NewArgs, sf *repoSandboxFile, notes []string) (NewAr
 	return a, append(notes, fmt.Sprintf("%s raised wall from %s to %s", sf.Rel, prev, a.Wall))
 }
 
-func applySandboxFileNarrowing(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
-	a, notes = applySandboxFilePreset(a, sf, notes)
-	a, notes = applySandboxFileUnknown(a, sf, notes)
+func applySandboxFileNarrowing(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string, error) {
+	var err error
+	a, notes, err = applySandboxFilePreset(a, sf, notes)
+	if err != nil {
+		return a, nil, err
+	}
+	a, notes, err = applySandboxFileUnknown(a, sf, notes)
+	if err != nil {
+		return a, nil, err
+	}
 	a, notes = applySandboxFileLAN(a, sf, notes)
 	if len(sf.Deny) > 0 {
 		a.NetworkDeny = slices.Clone(a.NetworkDeny)
@@ -194,45 +206,57 @@ func applySandboxFileNarrowing(a NewArgs, sf *repoSandboxFile, notes []string) (
 			}
 		}
 	}
-	return a, notes
+	return a, notes, nil
 }
 
-func applySandboxFilePreset(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
-	cur := a.Preset
+func applySandboxFilePreset(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string, error) {
+	parsed, err := api.ParseSandboxPreset(a.Preset)
+	if err != nil {
+		return a, nil, UserError("preset_invalid", api.SandboxPresetMessage(a.Preset), api.SandboxPresetHint)
+	}
+	cur := parsed
 	if cur == "" {
 		cur = api.DefaultSandboxPreset
+	} else {
+		a.Preset = cur
 	}
 	apply, note := narrowRepoScalar(sf.Rel, repoScalarCheck{
 		key: "sandbox.preset", req: sf.Preset, cur: cur,
-		reqRank: presetStrictness(sf.Preset), curRank: presetStrictness(cur),
+		reqRank: grant.PresetStrictness(sf.Preset), curRank: grant.PresetStrictness(cur),
 		loosest: "open", quote: true,
 	})
 	if note != "" {
-		return a, append(notes, note)
+		return a, append(notes, note), nil
 	}
 	if apply {
 		a.Preset = sf.Preset
 	}
-	return a, notes
+	return a, notes, nil
 }
 
-func applySandboxFileUnknown(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
-	cur := a.NetworkUnknown
+func applySandboxFileUnknown(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string, error) {
+	parsed, err := api.ParseNetworkUnknown(a.NetworkUnknown)
+	if err != nil {
+		return a, nil, UserError("network_unknown_invalid", api.NetworkUnknownMessage(a.NetworkUnknown), api.NetworkUnknownHint)
+	}
+	cur := parsed
 	if cur == "" {
 		cur = api.DefaultNetworkUnknown
+	} else {
+		a.NetworkUnknown = cur
 	}
 	apply, note := narrowRepoScalar(sf.Rel, repoScalarCheck{
 		key: "network.unknown", req: sf.Unknown, cur: cur,
-		reqRank: unknownStrictness(sf.Unknown), curRank: unknownStrictness(cur),
+		reqRank: grant.UnknownStrictness(sf.Unknown), curRank: grant.UnknownStrictness(cur),
 		loosest: "allow", quote: true,
 	})
 	if note != "" {
-		return a, append(notes, note)
+		return a, append(notes, note), nil
 	}
 	if apply {
 		a.NetworkUnknown = sf.Unknown
 	}
-	return a, notes
+	return a, notes, nil
 }
 
 func applySandboxFileLAN(a NewArgs, sf *repoSandboxFile, notes []string) (NewArgs, []string) {
@@ -283,32 +307,6 @@ func isNetworkWalled(w string) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func presetStrictness(p string) int {
-	switch p {
-	case "balanced":
-		return 1
-	case "locked":
-		return 2
-	default:
-		return 0
-	}
-}
-
-func unknownStrictness(u string) int {
-	switch u {
-	case "allow":
-		return 1
-	case "classify":
-		return 2
-	case "ask":
-		return 3
-	case "deny":
-		return 4
-	default:
-		return 0
 	}
 }
 

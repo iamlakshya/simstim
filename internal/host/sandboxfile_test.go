@@ -914,3 +914,54 @@ lan = false
 		}
 	}
 }
+
+func TestApplyRepoSandboxFileCanonicalisesUntrimmedAndRejectsInvalidScalars(t *testing.T) {
+	repoDir := t.TempDir()
+	writeRepoSandboxFile(t, repoDir, `
+[sandbox]
+preset = "balanced"
+
+[network]
+unknown = "ask"
+`)
+
+	got, notes, err := applyRepoSandboxFile(NewArgs{
+		Cwd:            repoDir,
+		Wall:           api.LevelProcess,
+		Preset:         " locked ",
+		NetworkUnknown: " deny ",
+	})
+	if err != nil {
+		t.Fatalf("applyRepoSandboxFile untrimmed valid: %v", err)
+	}
+	if got.Preset != "locked" {
+		t.Errorf("Preset = %q, want locked (must not loosen trimmed preset)", got.Preset)
+	}
+	if got.NetworkUnknown != "deny" {
+		t.Errorf("NetworkUnknown = %q, want deny (must not loosen trimmed unknown)", got.NetworkUnknown)
+	}
+	joined := strings.Join(notes, "\n")
+	for _, want := range []string{
+		`sandbox.preset = "balanced" (current locked)`,
+		`network.unknown = "ask" (current deny)`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("notes missing %q:\n%s", want, joined)
+		}
+	}
+
+	if _, _, err := applyRepoSandboxFile(NewArgs{
+		Cwd:    repoDir,
+		Wall:   api.LevelProcess,
+		Preset: "bogus",
+	}); err == nil {
+		t.Fatal("applyRepoSandboxFile accepted invalid Preset, want error")
+	}
+	if _, _, err := applyRepoSandboxFile(NewArgs{
+		Cwd:            repoDir,
+		Wall:           api.LevelProcess,
+		NetworkUnknown: "bogus",
+	}); err == nil {
+		t.Fatal("applyRepoSandboxFile accepted invalid NetworkUnknown, want error")
+	}
+}
