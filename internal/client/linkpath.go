@@ -53,7 +53,7 @@ func ResolveLinkPath(ctx context.Context, h Host) LinkPath {
 		return LinkPath{}
 	}
 	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	vals, err := (&SSH{Host: h}).ConfigValues(sctx)
+	vals, err := NewSSH(sctx, h, false).ConfigValues(sctx)
 	cancel()
 	if err != nil {
 		return LinkPath{}
@@ -233,6 +233,9 @@ func (l *limitedBuffer) StringEllipsis() string {
 }
 
 func runBoundedCombinedOutput(cmd *exec.Cmd, maxBytes int) ([]byte, error) {
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = 2 * time.Second
+	}
 	var buf bytes.Buffer
 	w := &limitedBuffer{buf: &buf, max: maxBytes}
 	cmd.Stdout = w
@@ -242,9 +245,12 @@ func runBoundedCombinedOutput(cmd *exec.Cmd, maxBytes int) ([]byte, error) {
 }
 
 func runBoundedOutput(cmd *exec.Cmd, maxBytes int) ([]byte, error) {
-	var out, stderr bytes.Buffer
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = 2 * time.Second
+	}
+	var out bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &out, max: maxBytes}
-	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxBytes}
+	cmd.Stderr = nil
 	err := cmd.Run()
 	return out.Bytes(), err
 }

@@ -65,6 +65,26 @@ func TestKeychainLookupCommand(t *testing.T) {
 	})
 }
 
+func TestStoreSecretInKeychainUnsupportedOSUsesContextualStorePath(t *testing.T) {
+	st := NewStore(Roots{ConfigDir: t.TempDir(), StateDir: t.TempDir()})
+	ctx := WithStore(t.Context(), st)
+	withKeychainHooks(t, "windows",
+		func(string) (string, error) { return "", errors.New("unused") },
+		func(context.Context, string, []string, []byte) (string, error) {
+			t.Fatal("unexpected keychain command on unsupported OS")
+			return "", nil
+		},
+	)
+	_, err := StoreSecretInKeychain(ctx, "API_KEY", []byte("secret-value"))
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "keychain_unsupported" {
+		t.Fatalf("err = %#v, want keychain_unsupported", err)
+	}
+	if !strings.Contains(ue.Hint, st.SettingsPath()) {
+		t.Fatalf("hint = %q, want contextual config path %q", ue.Hint, st.SettingsPath())
+	}
+}
+
 func TestValidateSecretNameAndValue(t *testing.T) {
 	cases := []struct {
 		name string

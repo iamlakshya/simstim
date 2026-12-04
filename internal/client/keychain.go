@@ -42,6 +42,10 @@ func KeychainService() string { return brand.Name }
 // KeychainLookupCommand returns the [secrets] lookup command and backend label
 // for storing name with value on goOS without mutating the keychain or disk.
 func KeychainLookupCommand(goOS, name string, value []byte) (command, backend string, err error) {
+	return keychainLookupCommand(goOS, name, value, settingsPath())
+}
+
+func keychainLookupCommand(goOS, name string, value []byte, cfgPath string) (command, backend string, err error) {
 	if err := ValidateSecretNameAndValue(name, value); err != nil {
 		return "", "", err
 	}
@@ -57,9 +61,12 @@ func KeychainLookupCommand(goOS, name string, value []byte) (command, backend st
 		cmd := fmt.Sprintf("secret-tool lookup service %s account %s", service, name)
 		return cmd, "secret-service", nil
 	default:
+		if cfgPath == "" {
+			cfgPath = settingsPath()
+		}
 		return "", "", &UserError{
 			Msg:  fmt.Sprintf("storing secrets in the OS keychain is not supported on %s yet", goOS),
-			Hint: fmt.Sprintf("Add %s = \"<command>\" under [secrets] in %s.", name, settingsPath()),
+			Hint: fmt.Sprintf("Add %s = \"<command>\" under [secrets] in %s.", name, cfgPath),
 			Code: "keychain_unsupported",
 		}
 	}
@@ -137,11 +144,11 @@ func StoreSecretInKeychain(ctx context.Context, name string, value []byte) (Keyc
 	if err := ctx.Err(); err != nil {
 		return KeychainResult{}, stoppedBefore("store the secret", err)
 	}
-	lookupCmd, backend, err := KeychainLookupCommand(keychainGOOS, name, value)
+	cfgPath := storeFromContext(ctx).SettingsPath()
+	lookupCmd, backend, err := keychainLookupCommand(keychainGOOS, name, value, cfgPath)
 	if err != nil {
 		return KeychainResult{}, err
 	}
-	cfgPath := storeFromContext(ctx).SettingsPath()
 	service := KeychainService()
 	switch keychainGOOS {
 	case "darwin":
@@ -151,12 +158,6 @@ func StoreSecretInKeychain(ctx context.Context, name string, value []byte) (Keyc
 	case "linux":
 		if err := storeLinuxKeychain(ctx, service, name, value, cfgPath); err != nil {
 			return KeychainResult{}, err
-		}
-	default:
-		return KeychainResult{}, &UserError{
-			Msg:  fmt.Sprintf("storing secrets in the OS keychain is not supported on %s yet", keychainGOOS),
-			Hint: fmt.Sprintf("Add %s = \"<command>\" under [secrets] in %s.", name, cfgPath),
-			Code: "keychain_unsupported",
 		}
 	}
 	return KeychainResult{
