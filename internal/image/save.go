@@ -107,8 +107,11 @@ func (s *Store) IncomingDir(saveID string) (string, error) {
 }
 
 // StageSaveFromTar filters, scans, reviews and converts a guest root tar stream
-// into stageDir (rootfs.img, optional rootfs/ tree and save.json). On any error
-// stageDir is deleted completely so nothing is kept (spec 21.3 step 5).
+// into stageDir (rootfs.img, optional rootfs/ tree and save.json). Callers
+// staging into Store.IncomingDir(saveID) must hold Store.LockIncoming(saveID)
+// outside any converter jail so pruneIncoming cannot delete stageDir while
+// conversion runs. On any error stageDir is deleted completely so nothing is
+// kept (spec 21.3 step 5).
 func StageSaveFromTar(r io.Reader, stageDir, saveID string, cfg SaveStageConfig) (SaveMeta, error) {
 	defer cfg.ClearSensitive()
 	if err := ValidateSaveRef(cfg.Ref); err != nil {

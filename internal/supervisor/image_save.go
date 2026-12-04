@@ -146,7 +146,16 @@ func (s *Supervisor) execImageSave(a api.ImageSaveArgs, snap *host.Manifest) (*a
 	if err != nil {
 		return nil, supervisorImageError(err, targetArg)
 	}
+	unlockInc, err := store.LockIncoming(saveID)
+	if err != nil {
+		return nil, &proto.Error{Code: "image_save_failed", Message: fmt.Sprintf("lock staging folder: %v", err), Hint: "Check permissions on the host image store and try again."}
+	}
+	removeIncLock := false
+	defer func() {
+		unlockInc(removeIncLock)
+	}()
 	if err := paths.EnsurePrivateDir(stageDir); err != nil {
+		removeIncLock = true
 		return nil, &proto.Error{Code: "image_save_failed", Message: fmt.Sprintf("create staging folder: %v", err), Hint: "Check free disk space and permissions on the host."}
 	}
 
@@ -159,7 +168,9 @@ func (s *Supervisor) execImageSave(a api.ImageSaveArgs, snap *host.Manifest) (*a
 	}
 	st, err := s.link.Open(ctx, link.KindLayer, layerHdr)
 	if err != nil {
-		_ = image.RemoveTree(stageDir)
+		if image.RemoveTree(stageDir) == nil {
+			removeIncLock = true
+		}
 		if s.sessionStopped() || isLostSaveLinkError(err) {
 			return nil, stoppedDuringSaveError(targetArg)
 		}
@@ -190,6 +201,7 @@ func (s *Supervisor) execImageSave(a api.ImageSaveArgs, snap *host.Manifest) (*a
 	meta, err := s.runSaveConverter(ctx, st, stageDir, saveID, cfg, memMax, hostLabel)
 	cfg.ClearSensitive()
 	if err != nil {
+		removeIncLock = true
 		return nil, handleFailedSaveConverter(stageDir, err, s.sessionStopped(), targetArg)
 	}
 

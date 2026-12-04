@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -16,6 +17,68 @@ import (
 
 func (s *Store) incomingLockPath(saveID string) string {
 	return filepath.Join(s.Dir, "incoming", "."+saveID+".lock")
+}
+
+func (s *Store) incomingLocksGatePath() string {
+	return filepath.Join(s.Dir, "incoming", ".locks.lock")
+}
+
+// LockIncoming acquires the per-saveID incoming lock coordinated under the
+// persistent directory-level .locks.lock gate so no incoming lock file can be
+// unlinked while another process holds or waits on any incoming lock.
+// Callers must call the returned unlock function; pass removeLock=true only
+// when the staged directory for saveID has been removed.
+func (s *Store) LockIncoming(saveID string) (func(removeLock bool), error) {
+	if _, err := s.IncomingDir(saveID); err != nil {
+		return nil, err
+	}
+	return s.tryLockIncoming(saveID, imageLockWait)
+}
+
+// beforeIncomingSaveLock runs after acquiring the shared .locks.lock gate and
+// right before locking .<saveID>.lock. Nil in production; tests use it to
+// synchronise lock contention deterministically without sleeps.
+var beforeIncomingSaveLock func()
+
+func (s *Store) tryLockIncoming(saveID string, wait time.Duration) (func(removeLock bool), error) {
+	unlockGate, err := lockFileWithWait(context.Background(), s.incomingLocksGatePath(), wait, false)
+	if err != nil {
+		return nil, err
+	}
+	if beforeIncomingSaveLock != nil {
+		beforeIncomingSaveLock()
+	}
+	lockPath := s.incomingLockPath(saveID)
+	unlockSave, err := lockFileWithWait(context.Background(), lockPath, wait, true)
+	if err != nil {
+		unlockGate()
+		return nil, err
+	}
+	var once sync.Once
+	return func(removeLock bool) {
+		once.Do(func() {
+			unlockSave()
+			unlockGate()
+			if removeLock {
+				s.removeIncomingLockIfUnused(saveID)
+			}
+		})
+	}, nil
+}
+
+// removeIncomingLockIfUnused unlinks .<saveID>.lock only when an exclusive
+// non-blocking lock on .locks.lock succeeds (proving no process holds or is
+// opening any incoming lock) and the staged directory for saveID is absent.
+func (s *Store) removeIncomingLockIfUnused(saveID string) {
+	unlockGate, err := lockFileWithWait(context.Background(), s.incomingLocksGatePath(), 0, true)
+	if err != nil {
+		return
+	}
+	defer unlockGate()
+	stageDir := filepath.Join(s.Dir, "incoming", saveID)
+	if _, statErr := os.Stat(stageDir); errors.Is(statErr, os.ErrNotExist) {
+		_ = os.Remove(s.incomingLockPath(saveID))
+	}
 }
 
 // KeepSaved promotes images/incoming/<saveID> into the content-addressed image
@@ -30,20 +93,16 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 	if _, statErr := os.Stat(incDir); errors.Is(statErr, os.ErrNotExist) {
 		return api.ImageRecord{}, SaveMeta{}, savedNotFoundError(saveID)
 	}
-	// Acquire the per-saveID incoming lock before reading or promoting so
-	// pruneIncoming cannot race with KeepSaved. Remove the lock file only
-	// after unlockInc closes the descriptor (required on Windows).
-	incLockPath := s.incomingLockPath(saveID)
-	unlockInc, err := lockFile(incLockPath, true)
+	// Acquire the per-saveID incoming lock under the persistent .locks.lock
+	// gate before reading or promoting so pruneIncoming cannot race with
+	// KeepSaved and unlinking never splits flock inodes.
+	unlockInc, err := s.LockIncoming(saveID)
 	if err != nil {
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
 	removeIncLock := false
 	defer func() {
-		unlockInc()
-		if removeIncLock {
-			_ = os.Remove(incLockPath)
-		}
+		unlockInc(removeIncLock)
 	}()
 
 	meta, hexDigest, gotRoot, gotBlocks, gotSize, err := readAndVerifyStagedSave(stageDir, saveID)
@@ -64,8 +123,9 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 	if err != nil {
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
-	_ = RemoveTree(stageDir)
-	removeIncLock = true
+	if rerr := RemoveTree(stageDir); rerr == nil {
+		removeIncLock = true
+	}
 	return rec, meta, nil
 }
 
@@ -270,16 +330,12 @@ func (s *Store) DropSaved(saveID string) error {
 	if _, statErr := os.Stat(stageDir); errors.Is(statErr, os.ErrNotExist) {
 		return nil
 	}
-	incLockPath := s.incomingLockPath(saveID)
-	unlockInc, err := lockFile(incLockPath, true)
+	unlockInc, err := s.LockIncoming(saveID)
 	if err != nil {
 		return err
 	}
 	rerr := RemoveTree(stageDir)
-	unlockInc()
-	if rerr == nil {
-		_ = os.Remove(incLockPath)
-	}
+	unlockInc(rerr == nil)
 	return rerr
 }
 
@@ -337,8 +393,7 @@ func (s *Store) pruneIncoming(now time.Time) {
 			s.pruneOrphanIncomingLock(incDir, name, now)
 			continue
 		}
-		lockPath := s.incomingLockPath(name)
-		unlock, lerr := lockFileWithWait(context.Background(), lockPath, 10*time.Millisecond, true)
+		unlock, lerr := s.tryLockIncoming(name, 10*time.Millisecond)
 		if lerr != nil {
 			continue
 		}
@@ -350,10 +405,7 @@ func (s *Store) pruneIncoming(now time.Time) {
 				removeLock = true
 			}
 		}
-		unlock()
-		if removeLock {
-			_ = os.Remove(lockPath)
-		}
+		unlock(removeLock)
 	}
 }
 
@@ -371,14 +423,11 @@ func (s *Store) pruneOrphanIncomingLock(incDir, name string, now time.Time) {
 	if err != nil || !lfi.Mode().IsRegular() || now.Sub(lfi.ModTime()) < pruneKeepArrived {
 		return
 	}
-	unlock, lerr := lockFileWithWait(context.Background(), lockPath, 10*time.Millisecond, true)
+	unlock, lerr := s.tryLockIncoming(saveID, 10*time.Millisecond)
 	if lerr != nil {
 		return
 	}
 	_, dirErr := os.Stat(filepath.Join(incDir, saveID))
 	removeLock := errors.Is(dirErr, os.ErrNotExist)
-	unlock()
-	if removeLock {
-		_ = os.Remove(lockPath)
-	}
+	unlock(removeLock)
 }

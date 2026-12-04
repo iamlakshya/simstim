@@ -214,6 +214,71 @@ func TestPromoteStagedSaveRequiresRootfsAndPreservesStagingOnRetry(t *testing.T)
 	if _, err := os.Stat(orphanLock); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected orphaned incoming lock file to be pruned, err=%v", err)
 	}
+
+	// 5. Releasing an incoming lock with removeLock=true while a waiter is
+	// queued must NOT unlink .<saveID>.lock (preventing flock inode splits):
+	// the waiter acquires the same inode and a third caller must see ErrBusy.
+	contendID := NewSaveID()
+	unlockA, err := store.LockIncoming(contendID)
+	if err != nil {
+		t.Fatalf("LockIncoming(A): %v", err)
+	}
+	bQueued := make(chan struct{})
+	origHook := beforeIncomingSaveLock
+	beforeIncomingSaveLock = func() {
+		close(bQueued)
+	}
+	t.Cleanup(func() { beforeIncomingSaveLock = origHook })
+	bGot := make(chan func(bool), 1)
+	bErr := make(chan error, 1)
+	go func() {
+		u, lerr := store.LockIncoming(contendID)
+		if lerr != nil {
+			bErr <- lerr
+			return
+		}
+		bGot <- u
+	}()
+	<-bQueued
+	beforeIncomingSaveLock = nil
+	unlockA(true)
+	select {
+	case lerr := <-bErr:
+		t.Fatalf("LockIncoming(B): %v", lerr)
+	case unlockB := <-bGot:
+		// While B holds the lock, C must NOT acquire a fresh inode concurrently.
+		if unlockC, cerr := store.tryLockIncoming(contendID, 10*time.Millisecond); cerr == nil {
+			unlockC(false)
+			unlockB(false)
+			t.Fatal("LockIncoming(C) succeeded concurrently with holder B (flock inode split)")
+		}
+		// While stageDir exists, removeIncomingLockIfUnused must preserve the lock file.
+		cStage, err := store.IncomingDir(contendID)
+		if err != nil {
+			unlockB(false)
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(cStage, 0o700); err != nil {
+			unlockB(false)
+			t.Fatal(err)
+		}
+		unlockB(true)
+		if _, err := os.Stat(store.incomingLockPath(contendID)); err != nil {
+			t.Fatalf("incoming lock file removed while stageDir still existed: %v", err)
+		}
+		if err := RemoveTree(cStage); err != nil {
+			t.Fatal(err)
+		}
+		// Once idle and stageDir is gone, lock file is cleanly removed.
+		unlockD, err := store.LockIncoming(contendID)
+		if err != nil {
+			t.Fatalf("LockIncoming(D): %v", err)
+		}
+		unlockD(true)
+		if _, err := os.Stat(store.incomingLockPath(contendID)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected idle incoming lock file to be removed, err=%v", err)
+		}
+	}
 }
 
 func TestPinSavedLockfile(t *testing.T) {
