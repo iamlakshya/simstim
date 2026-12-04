@@ -320,24 +320,51 @@ func removeSyncStateUnlocked(dataDir, name, target, generation string) (remainin
 	return len(out), true, nil
 }
 
-func validateStartState(ctx context.Context, dataDir, homesPath, name string) (hasOtherActive bool, err error) {
-	err = withStateLock(ctx, dataDir, func() error {
+func validateStartState(ctx context.Context, dataDir, homesPath string) error {
+	return withStateLock(ctx, dataDir, func() error {
 		if _, err := loadHomes(homesPath); err != nil {
 			return err
 		}
+		_, err := loadActiveSyncs(SessionsPath(dataDir))
+		return err
+	})
+}
+
+func stopDaemonIfNoOtherActive(ctx context.Context, dataDir, bin string, env []string, excludeName string) {
+	if bin == "" {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncCleanupTimeout)
+	defer cancel()
+	_ = withStateLock(cleanCtx, dataDir, func() error {
 		list, err := loadActiveSyncs(SessionsPath(dataDir))
 		if err != nil {
+			// Fail closed: if active sessions cannot be read, never stop the shared daemon.
 			return err
 		}
 		for _, item := range list {
-			if item.Name != name {
-				hasOtherActive = true
-				break
+			if item.Name != excludeName {
+				return nil
 			}
+		}
+		_ = runMutagen(cleanCtx, syncTerminateWait, bin, env, "daemon", "stop")
+		return nil
+	})
+}
+
+func unregisterStartStateLocked(ctx context.Context, dataDir, bin string, env []string, name, target, generation string) {
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncCleanupTimeout)
+	defer cancel()
+	_ = withStateLock(cleanCtx, dataDir, func() error {
+		remaining, removed, err := removeSyncStateUnlocked(dataDir, name, target, generation)
+		if err != nil {
+			return err
+		}
+		if removed && remaining == 0 && bin != "" {
+			_ = runMutagen(cleanCtx, syncTerminateWait, bin, env, "daemon", "stop")
 		}
 		return nil
 	})
-	return hasOtherActive, err
 }
 
 func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteHome string, rec ActiveSync) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -282,5 +283,201 @@ func TestRunMutagenAndSSHProbesBoundCapturedOutput(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "ssh_old" {
 		t.Fatalf("prepareSyncSSH with old ssh err = %#v, want ssh_old UserError", err)
+	}
+}
+
+func TestFailedRegisterStartStateChecksStateLockBeforeStoppingDaemon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock mutagen")
+	}
+	tmp := t.TempDir()
+	logPath := filepath.Join(tmp, "mutagen.log")
+	enteredFIFO := filepath.Join(tmp, "entered.fifo")
+	releaseFIFO := filepath.Join(tmp, "release.fifo")
+	for _, p := range []string{enteredFIFO, releaseFIFO} {
+		if out, err := exec.CommandContext(context.Background(), "mkfifo", p).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo %s: %v (%s)", p, err, out)
+		}
+	}
+
+	stateDir := testhome.TempDir(t, "mtoctou")
+	dataDir := DataDir(stateDir)
+	laptopDir := filepath.Join(tmp, "work")
+	if err := os.MkdirAll(laptopDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nameA := SessionName("box", "aaaa1111")
+	nameC := SessionName("box", "cccc3333")
+	pauseFlag := filepath.Join(tmp, "pause-terminate")
+	failRestartFlag := filepath.Join(tmp, "fail-restart")
+	mockBin := filepath.Join(tmp, "mock-mutagen")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> '` + logPath + `'
+if [ -f '` + pauseFlag + `' ] && [ "$1" = "sync" ] && [ "$2" = "terminate" ] && { [ "$3" = "` + nameA + `" ] || [ "$3" = "` + nameC + `" ]; }; then
+  rm -f '` + pauseFlag + `'
+  printf 'entered\n' > '` + enteredFIFO + `'
+  IFS= read -r _ < '` + releaseFIFO + `'
+fi
+if [ -f '` + failRestartFlag + `' ]; then
+  case "$1 $2" in
+    "daemon start") echo "unable to start daemon" >&2; exit 1 ;;
+    "sync terminate") echo "unable to connect to daemon" >&2; exit 1 ;;
+  esac
+fi
+exit 0
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	armPause := func() {
+		t.Helper()
+		if err := os.WriteFile(pauseFlag, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitPause := func(step string) {
+		t.Helper()
+		if _, err := os.ReadFile(enteredFIFO); err != nil {
+			t.Fatalf("wait for %s sync terminate entry: %v", step, err)
+		}
+	}
+	releasePause := func(step string) {
+		t.Helper()
+		if err := os.WriteFile(releaseFIFO, []byte("go\n"), 0o600); err != nil {
+			t.Fatalf("release %s: %v", step, err)
+		}
+	}
+	readLog := func() string {
+		t.Helper()
+		b, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	clearLog := func() {
+		t.Helper()
+		if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mkOpts := func(id string) StartOptions {
+		return StartOptions{
+			StateDir: stateDir, HostName: "box", SessionID: id,
+			LaptopDir: laptopDir, RemoteWorkspace: "/work/" + id, RemoteHome: "/home/agent",
+			BinOverride: mockBin, SkipSSHSetup: true,
+		}
+	}
+	type startRes struct {
+		h   *Handle
+		err error
+	}
+	startPaused := func(step, id string) <-chan startRes {
+		t.Helper()
+		armPause()
+		ch := make(chan startRes, 1)
+		go func() {
+			h, err := Start(context.Background(), mkOpts(id))
+			ch <- startRes{h: h, err: err}
+		}()
+		waitPause(step)
+		return ch
+	}
+
+	// 1. Session A passes validateStartState while sessions.json is empty and
+	// pauses in initial sync terminate; Session B concurrently starts and
+	// registers. Failing A's registerStartState must NOT stop the shared daemon.
+	resA := startPaused("A", "aaaa1111")
+	hB, err := Start(context.Background(), mkOpts("bbbb2222"))
+	if err != nil {
+		t.Fatalf("Start(B): %v", err)
+	}
+	// Force A's registerStartState to fail deterministically on loadHomes.
+	homesPath := HomesPath(dataDir)
+	origHomes, err := os.ReadFile(homesPath)
+	if err != nil {
+		t.Fatalf("read homes.json: %v", err)
+	}
+	if err := os.Remove(homesPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(homesPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	releasePause("A")
+	if out := <-resA; out.err == nil {
+		t.Fatal("Start(A) unexpectedly succeeded with homes.json replaced by directory")
+	}
+	if logged := readLog(); strings.Contains(logged, "daemon stop") {
+		t.Fatalf("failed registerStartState stopped shared daemon while B was active:\n%s", logged)
+	}
+	if active := ListActive(stateDir); len(active) != 1 || active[0].SessionID != "bbbb2222" {
+		t.Fatalf("ListActive after failed A = %+v, want only B", active)
+	}
+
+	// Restore homes.json for subsequent cases.
+	if err := os.Remove(homesPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(homesPath, origHomes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Concurrent Stop of the last prior session (B) between C's initial
+	// daemon start and registerStartState stops the daemon; C must re-ensure
+	// daemon start after registerStartState before sync create.
+	clearLog()
+	resC := startPaused("C", "cccc3333")
+	if err := hB.Stop(context.Background()); err != nil {
+		t.Fatalf("hB.Stop: %v", err)
+	}
+	releasePause("C")
+	outC := <-resC
+	if outC.err != nil {
+		t.Fatalf("Start(C): %v", outC.err)
+	}
+	logged2 := readLog()
+	stopIdx := strings.Index(logged2, "daemon stop")
+	createIdx := strings.Index(logged2, "sync create --name "+nameC)
+	if stopIdx < 0 || createIdx < 0 || stopIdx > createIdx {
+		t.Fatalf("expected daemon stop before C sync create:\n%s", logged2)
+	}
+	if !strings.Contains(logged2[stopIdx:createIdx], "daemon start") {
+		t.Fatalf("Start(C) did not re-ensure daemon start between B's daemon stop and C's sync create:\n%s", logged2)
+	}
+	if err := outC.h.Stop(context.Background()); err != nil {
+		t.Fatalf("outC.h.Stop: %v", err)
+	}
+
+	// 3. When no other session is active and registerStartState fails,
+	// stopDaemonIfNoOtherActive stops the daemon under the state lock.
+	clearLog()
+	resA2 := startPaused("solo A", "aaaa1111")
+	_ = os.Remove(homesPath)
+	if err := os.Mkdir(homesPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	releasePause("solo A")
+	if out := <-resA2; out.err == nil {
+		t.Fatal("solo Start(A) unexpectedly succeeded with homes.json directory")
+	}
+	if logged3 := readLog(); !strings.Contains(logged3, "daemon stop") {
+		t.Fatalf("solo failed registerStartState did not stop idle daemon:\n%s", logged3)
+	}
+
+	// 4. If the post-registration daemon start fails while the daemon is down,
+	// Start unregisters its newly written record directly instead of leaking it.
+	_ = os.Remove(homesPath)
+	resA3 := startPaused("restart-fail A", "aaaa1111")
+	if err := os.WriteFile(failRestartFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	releasePause("restart-fail A")
+	if out := <-resA3; out.err == nil {
+		t.Fatal("Start(A) unexpectedly succeeded when post-registration daemon start failed")
+	}
+	if active := ListActive(stateDir); len(active) != 0 {
+		t.Fatalf("ListActive after failed post-registration daemon start = %+v, want empty", active)
 	}
 }
