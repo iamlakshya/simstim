@@ -191,10 +191,17 @@ func ResolveSandboxSizes(s Settings, h Host) (SandboxSizes, error) {
 // SettingsMemoryMax is [sessions] memory_max from s, in bytes, or 0 for the
 // host's default.
 func SettingsMemoryMax(s Settings) (int64, error) {
+	return settingsMemoryMaxAt(s, settingsPath())
+}
+
+func settingsMemoryMaxAt(s Settings, cfgPath string) (int64, error) {
 	n, err := api.ParseMemoryMax(s.Sessions.MemoryMax)
 	if err != nil {
+		if cfgPath == "" {
+			cfgPath = settingsPath()
+		}
 		return 0, &UserError{Msg: "memory_max in config.toml: " + err.Error(),
-			Hint: `Set [sessions] memory_max to "auto", or to a size of 256M or more (` + api.MemorySizes + "), in " + settingsPath() + ".", Code: "bad_config", Kind: KindUsage}
+			Hint: `Set [sessions] memory_max to "auto", or to a size of 256M or more (` + api.MemorySizes + "), in " + cfgPath + ".", Code: "bad_config", Kind: KindUsage}
 	}
 	return n, nil
 }
@@ -219,7 +226,11 @@ func EffectivePlaceNeed(s Settings, agentKind string, memOverride int64, hasMemO
 	case mem == MemoryAuto:
 		mem = defMem
 	default:
-		if sm, serr := SettingsMemoryMax(s); serr == nil && sm > 0 {
+		sm, serr := SettingsMemoryMax(s)
+		if serr != nil {
+			return 0, 0, 0, serr
+		}
+		if sm > 0 {
 			mem = sm
 		} else {
 			mem = defMem
@@ -243,11 +254,12 @@ func withMemoryMaxContext(ctx context.Context, a NewArgs) (NewArgs, error) {
 	case a.MemoryMax < 0:
 		a.MemoryMax = 0
 	case a.MemoryMax == 0:
-		s, err := storeFromContext(ctx).LoadSettingsStrict()
+		st := storeFromContext(ctx)
+		s, err := st.LoadSettingsStrict()
 		if err != nil {
 			return a, err
 		}
-		n, err := SettingsMemoryMax(s)
+		n, err := settingsMemoryMaxAt(s, st.SettingsPath())
 		if err != nil {
 			return a, err
 		}
