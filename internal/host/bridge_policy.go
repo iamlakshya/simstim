@@ -52,11 +52,16 @@ func (b *bridge) handlePolicy(req proto.Request) {
 		b.reply(req.ID, nil, err)
 		return
 	}
-	// Stopped walled sandbox: serve policy.ls, policy.add and policy.rm against
-	// the trusted manifest so edits apply on next start.
+	b.handleOfflinePolicy(req, m, targetID, err)
+}
+
+// handleOfflinePolicy serves policy.ls, policy.check, policy.add and policy.rm
+// against the trusted manifest of a stopped walled sandbox.
+func (b *bridge) handleOfflinePolicy(req proto.Request, m *Manifest, targetID string, forwardErr error) {
 	switch req.Op {
 	case api.OpPolicyLs:
-		b.reply(req.ID, PolicySnapshotFromManifest(m), nil)
+		snap, perr := PolicySnapshotFromManifest(m)
+		b.reply(req.ID, snap, perr)
 	case api.OpPolicyCheck:
 		var a api.PolicyCheckArgs
 		if !b.decodeArgs(req, &a) {
@@ -76,10 +81,14 @@ func (b *bridge) handlePolicy(req proto.Request) {
 			if serr := cur.Save(); serr != nil {
 				return nil, serr
 			}
+			snap, perr := PolicySnapshotFromManifest(cur)
+			if perr != nil {
+				return nil, perr
+			}
 			return api.PolicyRuleResult{
 				Rule:     rule,
 				When:     "next_start",
-				Snapshot: PolicySnapshotFromManifest(cur),
+				Snapshot: snap,
 			}, nil
 		})
 	case api.OpPolicyRm:
@@ -94,12 +103,12 @@ func (b *bridge) handlePolicy(req proto.Request) {
 			if serr := cur.Save(); serr != nil {
 				return nil, serr
 			}
-			return PolicySnapshotFromManifest(cur), nil
+			return PolicySnapshotFromManifest(cur)
 		})
 	case api.OpPolicyReplace:
 		b.reply(req.ID, nil, UserError("sandbox_stopped", "session "+m.ID+" is not running", "Policy files will apply when it starts again."))
 	default:
-		b.reply(req.ID, nil, err)
+		b.reply(req.ID, nil, forwardErr)
 	}
 }
 

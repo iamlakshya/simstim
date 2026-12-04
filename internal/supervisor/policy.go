@@ -143,10 +143,15 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 		if lockedDown && action == "allow" {
 			when = "next_start"
 		}
+		snap, perr := host.PolicySnapshotFromManifest(&cp)
+		if perr != nil {
+			failPolicyError(w, req.ID, perr)
+			return
+		}
 		out := api.PolicyRuleResult{
 			Rule:     manifestRule,
 			When:     when,
-			Snapshot: host.PolicySnapshotFromManifest(&cp),
+			Snapshot: snap,
 		}
 		res, _ := json.Marshal(out)
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
@@ -314,7 +319,12 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 			return
 		}
 		s.audit.Record(AuditEntry{Event: "policy_rm", Session: s.id, Detail: api.CleanText(a.Target, 200)})
-		res, _ := json.Marshal(host.PolicySnapshotFromManifest(&cp))
+		snap, perr := host.PolicySnapshotFromManifest(&cp)
+		if perr != nil {
+			failPolicyError(w, req.ID, perr)
+			return
+		}
+		res, _ := json.Marshal(snap)
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
 		return
 	}

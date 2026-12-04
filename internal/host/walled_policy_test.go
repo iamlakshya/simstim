@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
@@ -402,6 +403,56 @@ func TestEnrichPolicySnapshotModelToolsProvenance(t *testing.T) {
 	if len(snap.Rules) != 1 || snap.Rules[0].Layer != "session" || !snap.Rules[0].Removable {
 		t.Fatalf("session model_tools rule = %+v, want Layer=session Removable=true", snap.Rules)
 	}
+
+	// Temporary (--for / --once) session rules must not hijack provenance of a
+	// permanent lower-layer rule in either snapshot or decision enrichment.
+	future := time.Now().UTC().Add(time.Hour)
+	mTemp := &Manifest{
+		ID:   "temp-origin",
+		Wall: &WallRecord{Level: "process", Preset: "balanced"},
+		Layers: []api.Layer{
+			{
+				Kind:    api.LayerAll,
+				Network: &api.LayerNetwork{Allow: []string{"api.example.com"}},
+			},
+			{
+				Kind: api.LayerSession,
+				Rules: []api.Rule{
+					{Action: "allow", Door: string(api.DoorNet), Target: "api.example.com", Layer: api.LayerSession, ExpiresAt: &future},
+					{Action: "allow", Door: string(api.DoorNet), Target: "api.example.com", Layer: api.LayerSession, Once: true},
+				},
+			},
+		},
+	}
+	permSnap, err := EnrichPolicySnapshot(api.PolicySnapshot{
+		Rules: []api.PolicyRule{{
+			ID:        "live-perm",
+			Action:    "allow",
+			Door:      string(api.DoorNet),
+			Target:    "api.example.com",
+			Layer:     "session",
+			Removable: true,
+		}},
+	}, mTemp)
+	if err != nil {
+		t.Fatalf("EnrichPolicySnapshot(temp overlap): %v", err)
+	}
+	if len(permSnap.Rules) != 1 || permSnap.Rules[0].Layer != "all" || permSnap.Rules[0].Removable {
+		t.Fatalf("permanent rule hijacked by temporary rule in snapshot: %+v", permSnap.Rules)
+	}
+	permDec, err := EnrichPolicyDecision(api.PolicyDecision{
+		Action: "allow",
+		Door:   string(api.DoorNet),
+		Target: "api.example.com",
+		Rule:   "api.example.com",
+		Layer:  "session",
+	}, mTemp)
+	if err != nil {
+		t.Fatalf("EnrichPolicyDecision(temp overlap): %v", err)
+	}
+	if permDec.Layer != "all" {
+		t.Fatalf("permanent rule hijacked by temporary rule in decision: %+v", permDec)
+	}
 }
 
 func TestEnrichPolicySnapshotAndDecisionReturnMergeError(t *testing.T) {
@@ -419,6 +470,14 @@ func TestEnrichPolicySnapshotAndDecisionReturnMergeError(t *testing.T) {
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != "policy_locked" {
 			t.Fatalf("EnrichPolicySnapshot err = %v, want policy_locked", err)
+		}
+	}
+	if _, err := PolicySnapshotFromManifest(m); err == nil {
+		t.Fatal("PolicySnapshotFromManifest succeeded on lock-violating layers, want error")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "policy_locked" {
+			t.Fatalf("PolicySnapshotFromManifest err = %v, want policy_locked", err)
 		}
 	}
 	if _, err := EnrichPolicyDecision(api.PolicyDecision{Action: "allow", Door: "net", Target: "example.com"}, m); err == nil {

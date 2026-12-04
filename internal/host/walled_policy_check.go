@@ -96,34 +96,20 @@ func EnrichPolicyDecision(dec api.PolicyDecision, m *Manifest) (api.PolicyDecisi
 }
 
 func enrichRuleLayerFromMerged(dec api.PolicyDecision, pol *api.Policy) api.PolicyDecision {
-	targetLower := strings.ToLower(strings.TrimSpace(dec.Rule))
+	origins := indexMergedRuleOrigins(pol)
 	if dec.Locked {
-		for _, lr := range pol.Locks {
-			if lr.Door == dec.Door && strings.EqualFold(lr.Target, targetLower) {
-				dec.RuleID = lr.ID
-				dec.Layer = "lock:" + grant.LayerLabel(lr.Layer, lr.LayerName)
-				return dec
-			}
+		if lr, ok := origins.lock(dec.Door, dec.Rule); ok {
+			dec.RuleID = lr.ID
+			dec.Layer = "lock:" + grant.LayerLabel(lr.Layer, lr.LayerName)
 		}
 		return dec
 	}
 	if dec.Layer != "session" {
 		return dec
 	}
-	var best *api.Rule
-	for i := range pol.Rules {
-		r := pol.Rules[i]
-		if r.Door != dec.Door || r.Action != dec.Action || !strings.EqualFold(r.Target, targetLower) {
-			continue
-		}
-		if best == nil || grant.LayerOrder(r.Layer) >= grant.LayerOrder(best.Layer) {
-			cp := r
-			best = &cp
-		}
-	}
-	if best != nil {
-		dec.RuleID = best.ID
-		dec.Layer = grant.LayerLabel(best.Layer, best.LayerName)
+	if mr, ok := origins.permanent(dec.Door, dec.Action, dec.Rule); ok {
+		dec.RuleID = mr.ID
+		dec.Layer = grant.LayerLabel(mr.Layer, mr.LayerName)
 		return dec
 	}
 	if dec.Door == string(api.DoorPush) && slices.Contains(pol.Network.Push, dec.Rule) {
@@ -251,15 +237,31 @@ func seedLayersFromWall(m *Manifest) ([]api.Layer, error) {
 		b := modelBudget
 		nw.ModelBudget = &b
 	}
+	sb := &api.LayerSandbox{
+		Wall:            m.Wall.Level,
+		Preset:          preset,
+		Profile:         m.Wall.Profile,
+		System:          m.Wall.System,
+		IdleStop:        m.Wall.IdleStop,
+		IdleKeepMemory:  cloneBoolPtrHost(m.Wall.IdleKeepMemory),
+		PackageManagers: pkgMgrs,
+		Decoys:          cloneBoolPtrHost(m.Wall.Decoys),
+	}
+	if m.Wall.Sudo {
+		v := true
+		sb.Sudo = &v
+	}
+	if m.Wall.Docker {
+		v := true
+		sb.Docker = &v
+	}
+	if m.Wall.Checkpoints != nil {
+		cp := *m.Wall.Checkpoints
+		sb.Checkpoints = &cp
+	}
 	layer := api.Layer{
-		Kind: api.LayerAll,
-		Sandbox: &api.LayerSandbox{
-			Wall:            m.Wall.Level,
-			Preset:          preset,
-			Profile:         m.Wall.Profile,
-			PackageManagers: pkgMgrs,
-			Decoys:          cloneBoolPtrHost(m.Wall.Decoys),
-		},
+		Kind:    api.LayerAll,
+		Sandbox: sb,
 		Network: nw,
 	}
 	if !cfg.Classifier.IsZero() {

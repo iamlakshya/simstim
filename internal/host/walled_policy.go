@@ -214,14 +214,15 @@ func mergeManifestLayers(m *Manifest, layers []api.Layer) (*api.Policy, error) {
 
 // PolicySnapshotFromManifest returns a merged PolicySnapshot built directly
 // from the trusted manifest (for stopped sandboxes and tests without egress).
-func PolicySnapshotFromManifest(m *Manifest) api.PolicySnapshot {
+// Merge failures are returned rather than concealing corrupt or lock-violating
+// policy layers.
+func PolicySnapshotFromManifest(m *Manifest) (api.PolicySnapshot, error) {
 	snap := api.PolicySnapshot{
 		Version:      api.PolicySnapshotVersion,
 		Revision:     1,
 		RefusalLimit: api.HoldRefusalLimit,
 	}
-	enriched, _ := EnrichPolicySnapshot(snap, m)
-	return enriched
+	return EnrichPolicySnapshot(snap, m)
 }
 
 // EnrichPolicySnapshot overlays manifest layers, locks, value sources and
@@ -310,6 +311,59 @@ func mergedPolicyForManifest(m *Manifest) (*api.Policy, error) {
 	return nil, nil
 }
 
+type mergedRuleOrigins struct {
+	locks map[string]api.Rule
+	rules map[string]api.Rule
+}
+
+func indexMergedRuleOrigins(pol *api.Policy) mergedRuleOrigins {
+	out := mergedRuleOrigins{
+		locks: make(map[string]api.Rule, len(pol.Locks)),
+		rules: make(map[string]api.Rule, len(pol.Rules)),
+	}
+	for _, lr := range pol.Locks {
+		out.locks[lockOriginKey(lr.Door, lr.Target)] = lr
+	}
+	for _, r := range pol.Rules {
+		if r.Once || r.ExpiresAt != nil || len(r.Tools) > 0 {
+			continue
+		}
+		if r.Door != string(api.DoorNet) && r.Door != string(api.DoorPush) {
+			continue
+		}
+		k := ruleOriginKey(r.Door, r.Action, r.Target)
+		if prev, ok := out.rules[k]; !ok || grant.LayerOrder(r.Layer) >= grant.LayerOrder(prev.Layer) {
+			out.rules[k] = r
+		}
+	}
+	return out
+}
+
+func (m mergedRuleOrigins) lock(door, target string) (api.Rule, bool) {
+	r, ok := m.locks[lockOriginKey(door, target)]
+	return r, ok
+}
+
+func (m mergedRuleOrigins) permanent(door, action, target string) (api.Rule, bool) {
+	r, ok := m.rules[ruleOriginKey(door, action, target)]
+	return r, ok
+}
+
+func normalizeOriginDoor(door string) string {
+	if door == "" {
+		return string(api.DoorNet)
+	}
+	return door
+}
+
+func lockOriginKey(door, target string) string {
+	return normalizeOriginDoor(door) + "|" + strings.ToLower(strings.TrimSpace(target))
+}
+
+func ruleOriginKey(door, action, target string) string {
+	return normalizeOriginDoor(door) + "|" + action + "|" + strings.ToLower(strings.TrimSpace(target))
+}
+
 func mergeSnapshotRulesWithLayers(live []api.PolicyRule, pol *api.Policy) []api.PolicyRule {
 	if pol == nil {
 		return live
@@ -320,33 +374,18 @@ func mergeSnapshotRulesWithLayers(live []api.PolicyRule, pol *api.Policy) []api.
 	// Map target+action from merged config/session layers so rules loaded into
 	// egress via PolicyTOML report their true originating layer (all, host:...,
 	// repo:..., profile:..., session, lock:...) rather than generic "session".
-	byKey := map[string]api.Rule{}
-	for _, lr := range pol.Locks {
-		byKey["lock|"+strings.ToLower(lr.Target)] = lr
-	}
-	for _, r := range pol.Rules {
-		if r.Door != string(api.DoorNet) && r.Door != string(api.DoorPush) {
-			continue
-		}
-		k := r.Door + "|" + r.Action + "|" + strings.ToLower(r.Target)
-		if prev, ok := byKey[k]; !ok || grant.LayerOrder(r.Layer) >= grant.LayerOrder(prev.Layer) {
-			byKey[k] = r
-		}
-	}
+	origins := indexMergedRuleOrigins(pol)
 	out := make([]api.PolicyRule, 0, len(live))
 	for _, r := range live {
-		rDoor := r.Door
-		if rDoor == "" {
-			rDoor = string(api.DoorNet)
-		}
+		rDoor := normalizeOriginDoor(r.Door)
 		switch {
 		case r.Layer == "lock":
-			if lr, ok := byKey["lock|"+strings.ToLower(r.Target)]; ok {
+			if lr, ok := origins.lock(rDoor, r.Target); ok {
 				r.ID = lr.ID
 				r.Layer = "lock:" + grant.LayerLabel(lr.Layer, lr.LayerName)
 			}
 		case r.Layer == "session" && r.Once == 0 && r.ExpiresAt == nil && len(r.Tools) == 0:
-			if mr, ok := byKey[rDoor+"|"+r.Action+"|"+strings.ToLower(r.Target)]; ok {
+			if mr, ok := origins.permanent(rDoor, r.Action, r.Target); ok {
 				r.ID = mr.ID
 				r.Layer = grant.LayerLabel(mr.Layer, mr.LayerName)
 				r.Removable = mr.Layer == api.LayerSession

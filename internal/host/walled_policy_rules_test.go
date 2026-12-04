@@ -137,7 +137,10 @@ func TestManifestLayersPersistenceAndPolicyOps(t *testing.T) {
 	if _, err := egress.ParsePolicy([]byte(rebuilt)); err != nil {
 		t.Fatalf("RebuildPolicyTOML invalid: %v\n%s", err, rebuilt)
 	}
-	snap := PolicySnapshotFromManifest(reloaded)
+	snap, err := PolicySnapshotFromManifest(reloaded)
+	if err != nil {
+		t.Fatalf("PolicySnapshotFromManifest: %v", err)
+	}
 	if snap.Profile != "review" || snap.Preset != "locked" || snap.Policy == nil {
 		t.Fatalf("PolicySnapshotFromManifest = %+v", snap)
 	}
@@ -210,7 +213,10 @@ func TestSessionToolGrantsValidatedPersistedAndRemovable(t *testing.T) {
 	if slices.Contains(cfg.Network.Allow, "api.openai.com") {
 		t.Fatalf("tool grant turned into ordinary network allow:\n%s", tomlOut)
 	}
-	snap := PolicySnapshotFromManifest(m)
+	snap, err := PolicySnapshotFromManifest(m)
+	if err != nil {
+		t.Fatalf("PolicySnapshotFromManifest: %v", err)
+	}
 	foundTool := false
 	for _, r := range snap.Rules {
 		if r.Target == "api.openai.com" && slices.Contains(r.Tools, "web_search") && r.ID == rule.ID {
@@ -262,7 +268,10 @@ func TestSessionToolGrantRemovableByMergedIDWithLowerLayer(t *testing.T) {
 	}
 
 	// Snapshot must report the same merged ID and mark it removable.
-	snap := PolicySnapshotFromManifest(m)
+	snap, err := PolicySnapshotFromManifest(m)
+	if err != nil {
+		t.Fatalf("PolicySnapshotFromManifest: %v", err)
+	}
 	found := false
 	for _, r := range snap.Rules {
 		if r.ID == rule.ID && r.Target == "api.openai.com" && r.Removable {

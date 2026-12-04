@@ -163,13 +163,21 @@ func TestRebuildAndCheckFailClosedOnMergeError(t *testing.T) {
 
 func TestCheckPolicyManifestLegacyPolicyTOMLAndSeedDecoys(t *testing.T) {
 	decoysOff := false
+	keepMemOff := false
+	cp3 := 3
 	m := &Manifest{
 		ID: "legacy-check",
 		Wall: &WallRecord{
-			Level:   "process",
-			Preset:  "open",
-			Profile: "review",
-			Decoys:  &decoysOff,
+			Level:          "microvm",
+			Preset:         "open",
+			Profile:        "review",
+			System:         "keep",
+			Sudo:           true,
+			Docker:         true,
+			Checkpoints:    &cp3,
+			IdleStop:       "30m",
+			IdleKeepMemory: &keepMemOff,
+			Decoys:         &decoysOff,
 			PolicyTOML: `[sandbox]
 preset = "open"
 
@@ -196,8 +204,12 @@ deny = ["locked.example"]
 	if len(layers) != 1 || layers[0].Sandbox == nil || layers[0].Sandbox.Decoys == nil || *layers[0].Sandbox.Decoys {
 		t.Fatalf("seedLayersFromWall dropped Decoys=false: %+v", layers)
 	}
-	if layers[0].Sandbox.Wall != "process" || layers[0].Sandbox.Profile != "review" {
-		t.Fatalf("seedLayersFromWall dropped Wall/Profile: %+v", layers[0].Sandbox)
+	sb := layers[0].Sandbox
+	if sb.Wall != "microvm" || sb.Profile != "review" || sb.System != "keep" ||
+		sb.Sudo == nil || !*sb.Sudo || sb.Docker == nil || !*sb.Docker ||
+		sb.Checkpoints == nil || *sb.Checkpoints != 3 ||
+		sb.IdleStop != "30m" || sb.IdleKeepMemory == nil || *sb.IdleKeepMemory {
+		t.Fatalf("seedLayersFromWall dropped microvm/idle sandbox fields: %+v", sb)
 	}
 
 	bad := &Manifest{

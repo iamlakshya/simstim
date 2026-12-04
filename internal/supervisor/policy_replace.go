@@ -68,7 +68,12 @@ func (s *Supervisor) handlePolicyReplace(w *proto.Writer, req proto.Request) {
 			return
 		}
 	} else {
-		snap = host.PolicySnapshotFromManifest(&cp)
+		var perr error
+		snap, perr = host.PolicySnapshotFromManifest(&cp)
+		if perr != nil {
+			failPolicyError(w, req.ID, perr)
+			return
+		}
 	}
 
 	layersHash := ""
