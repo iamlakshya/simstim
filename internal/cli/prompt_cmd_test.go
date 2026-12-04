@@ -56,7 +56,7 @@ exit 255
 // with exit code 4 and the flag --yes. Input off also means that SSH asks
 // nothing (BatchMode=yes), and that its own words stay off stderr.
 func TestHostAddNoInputCommand(t *testing.T) {
-	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.NewEmbeddedStore().For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	h := hosttest.New(t)
@@ -322,7 +322,7 @@ func TestHostQuestionsWithInputOff(t *testing.T) {
 func TestHostAddAsksBeforeTheHelper(t *testing.T) {
 	_, tr := withFake(t, nil)
 	tr.NoHelper = true
-	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.NewEmbeddedStore().For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	box := client.Host{Name: "box", Machine: &client.Machine{Provider: "fake", ID: "fake-box"}}

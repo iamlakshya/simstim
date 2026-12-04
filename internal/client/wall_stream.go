@@ -16,7 +16,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/client/sshserve"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -241,10 +240,12 @@ func startBridgeOp(ctx context.Context, t Transport, h Host, op string, args any
 }
 
 func startBridgeOpWithOptions(ctx context.Context, t Transport, h Host, op, requiredFeature string, args, respOut any) (Proc, *bufio.Reader, error) {
-	if !hostbinaries.Embedded() {
-		hostbinaries.LoadCached(ctx, version.Version, storeFromContext(ctx).CacheDir())
+	st := storeFromContext(ctx)
+	hb := st.HostBinaries()
+	if !hb.Embedded() {
+		hb.LoadCached(ctx, version.Version, st.CacheDir())
 	}
-	remote := bridgeCommand(HelperVersion(), 0, helperDigests())
+	remote := bridgeCommand(st.HelperVersion(), 0, helperDigestsFor(st))
 	proc, err := t.Start(context.WithoutCancel(ctx), remote)
 	if err != nil {
 		return nil, nil, err

@@ -511,7 +511,7 @@ func TestACancelAfterTheYesInstallsNothing(t *testing.T) {
 	withSignal(t)
 	_, tr := withFake(t, nil)
 	tr.NoHelper = true
-	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.NewEmbeddedStore().For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -3,8 +3,8 @@
 //
 // The binaries are build output and are not in git. `just helpers` (or the
 // release build) writes them here before the client is built. A client built
-// without them (go install) fetches them from its release with Fetch, and can
-// still talk to hosts that already have a matching helper.
+// without them (go install) fetches them from its release with Store.Fetch,
+// and can still talk to hosts that already have a matching helper.
 package hostbinaries
 
 import (
@@ -24,12 +24,16 @@ import (
 //go:embed *
 var embeddedFiles embed.FS
 
+var (
+	embeddedMetaOnce sync.Once
+	embeddedMetaVal  *helperMeta
+)
+
 // helperMeta caches derived metadata for the active embedded or fetched helper
 // set so hot paths (client.Dial, HelperVersion, Digests) do not re-read and
 // re-hash tens of megabytes of helper binaries on every call. Instances are
 // immutable once published.
 type helperMeta struct {
-	embeddedFS embed.FS
 	fetchedGen uint64
 	embedded   bool
 	version    string
@@ -40,12 +44,13 @@ type helperMeta struct {
 // Store owns an embedded and/or fetched set of host helper binaries,
 // serialising fetch operations and caching derived metadata.
 type Store struct {
-	fetchGate  chan struct{}
-	mu         sync.RWMutex
-	embeddedFS embed.FS
-	fetched    map[string][]byte
-	fetchedGen uint64
-	meta       *helperMeta
+	fetchGate        chan struct{}
+	mu               sync.RWMutex
+	embeddedFS       embed.FS
+	useEmbeddedCache bool
+	fetched          map[string][]byte
+	fetchedGen       uint64
+	meta             *helperMeta
 }
 
 // NewStore creates an isolated Store backed by embedded (which may be an empty
@@ -57,7 +62,24 @@ func NewStore(embedded embed.FS) *Store {
 	}
 }
 
-var defaultStore = NewStore(embeddedFiles)
+// NewEmbeddedStore creates an isolated Store seeded with this build's
+// compile-time embedded helper binaries. Any helpers later loaded or fetched
+// into this Store stay isolated to it.
+func NewEmbeddedStore() *Store {
+	return &Store{
+		fetchGate:        make(chan struct{}, 1),
+		embeddedFS:       embeddedFiles,
+		useEmbeddedCache: true,
+	}
+}
+
+func embeddedMeta() *helperMeta {
+	embeddedMetaOnce.Do(func() {
+		s := &Store{embeddedFS: embeddedFiles}
+		embeddedMetaVal = s.computeMetaLocked()
+	})
+	return embeddedMetaVal
+}
 
 func (s *Store) setFetchedLocked(m map[string][]byte) {
 	s.fetched = m
@@ -130,15 +152,22 @@ func (s *Store) copyHelperLocked(name string, dst io.Writer) (int64, error) {
 
 func (s *Store) snapshot() *helperMeta {
 	s.mu.RLock()
+	if s.useEmbeddedCache && s.fetchedGen == 0 {
+		s.mu.RUnlock()
+		return embeddedMeta()
+	}
 	m := s.meta
-	curFiles, curGen := s.embeddedFS, s.fetchedGen
+	curGen := s.fetchedGen
 	s.mu.RUnlock()
-	if m != nil && m.embeddedFS == curFiles && m.fetchedGen == curGen {
+	if m != nil && m.fetchedGen == curGen {
 		return m
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.meta != nil && s.meta.embeddedFS == s.embeddedFS && s.meta.fetchedGen == s.fetchedGen {
+	if s.useEmbeddedCache && s.fetchedGen == 0 {
+		return embeddedMeta()
+	}
+	if s.meta != nil && s.meta.fetchedGen == s.fetchedGen {
 		return s.meta
 	}
 	s.meta = s.computeMetaLocked()
@@ -192,7 +221,6 @@ func (s *Store) computeMetaLocked() *helperMeta {
 		digests = append(digests, HelperDigest{OS: goos, Arch: goarch, SHA256: sum})
 	}
 	return &helperMeta{
-		embeddedFS: s.embeddedFS,
 		fetchedGen: s.fetchedGen,
 		embedded:   len(embedHosts) > 0,
 		version:    ver,
@@ -210,7 +238,9 @@ func (s *Store) For(goos, goarch string) ([]byte, bool) { return s.read("host-" 
 // VT returns the shadow-terminal binary for a host platform, if available.
 func (s *Store) VT(goos, goarch string) ([]byte, bool) { return s.read("vt-" + goos + "-" + goarch) }
 
-// Version identifies this store's set of helpers.
+// Version identifies this store's set of helpers. It changes whenever any
+// helper changes, so each build installs into its own folder on the host and
+// running sessions keep their own binary.
 func (s *Store) Version() string { return s.snapshot().version }
 
 // Platforms lists the host platforms there are helpers for.
@@ -227,24 +257,3 @@ type HelperDigest struct {
 	Arch   string
 	SHA256 string
 }
-
-// Embedded is true when this build carries its helpers.
-func Embedded() bool { return defaultStore.Embedded() }
-
-// For returns the helper binary for a host platform, such as "linux", "amd64".
-func For(goos, goarch string) ([]byte, bool) { return defaultStore.For(goos, goarch) }
-
-// VT returns the shadow-terminal binary for a host platform, if this build has it.
-func VT(goos, goarch string) ([]byte, bool) { return defaultStore.VT(goos, goarch) }
-
-// Version identifies this set of helpers. It changes whenever any helper changes,
-// so each build installs into its own folder on the host and running sessions
-// keep their own binary.
-func Version() string { return defaultStore.Version() }
-
-// Platforms lists the host platforms there are helpers for.
-func Platforms() []string { return defaultStore.Platforms() }
-
-// Digests returns the expected SHA-256 digests of every host helper this build
-// embeds or has loaded from the cache, sorted by platform.
-func Digests() []HelperDigest { return defaultStore.Digests() }

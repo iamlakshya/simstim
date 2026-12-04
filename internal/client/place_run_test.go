@@ -339,7 +339,7 @@ func TestFactsErrorReasonHelperMissingVsOutdated(t *testing.T) {
 		Code: "helper_missing",
 		Kind: KindFailed,
 	}
-	outdatedErr := helperOutdatedUserError("ha", "0.1.2-oldhash", "host upgrade ha")
+	outdatedErr := helperOutdatedUserError(HelperVersion(), "ha", "0.1.2-oldhash", "host upgrade ha")
 
 	if got := FactsErrorReason(missingErr); got != "helper not installed" {
 		t.Fatalf("FactsErrorReason(missing) = %q, want %q", got, "helper not installed")

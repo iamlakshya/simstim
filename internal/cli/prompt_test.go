@@ -320,7 +320,7 @@ func TestPromptsWithInputOff(t *testing.T) {
 // Each prompt's text, against a golden file (cli-spec 6.4).
 func TestGoldenPrompts(t *testing.T) {
 	_, tr := withFake(t, nil)
-	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.NewEmbeddedStore().For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	var b strings.Builder

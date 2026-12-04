@@ -11,15 +11,16 @@ import (
 )
 
 func TestDigestsFromEmbedded(t *testing.T) {
-	if !Embedded() {
+	store := NewEmbeddedStore()
+	if !store.Embedded() {
 		t.Skip("this build has no embedded helpers")
 	}
-	digests := Digests()
+	digests := store.Digests()
 	if len(digests) == 0 {
 		t.Fatal("Digests() is empty with embedded helpers")
 	}
 	for _, d := range digests {
-		raw, ok := For(d.OS, d.Arch)
+		raw, ok := store.For(d.OS, d.Arch)
 		if !ok {
 			t.Fatalf("For(%q, %q) = false, want true", d.OS, d.Arch)
 		}
@@ -31,15 +32,15 @@ func TestDigestsFromEmbedded(t *testing.T) {
 }
 
 func TestLoadCachedAndDigestsFromCache(t *testing.T) {
-	resetFetched(t)
+	store := NewStore(embed.FS{})
 
-	if got := Digests(); len(got) != 0 {
+	if got := store.Digests(); len(got) != 0 {
 		t.Fatalf("Digests() with no helpers = %+v, want empty", got)
 	}
 
 	cacheDir := t.TempDir()
 	const ver = "0.9.0-test"
-	if LoadCached(context.Background(), ver, cacheDir) {
+	if store.LoadCached(context.Background(), ver, cacheDir) {
 		t.Fatal("LoadCached on empty cache = true, want false")
 	}
 
@@ -53,7 +54,7 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(helperDir, "host-linux-amd64"), amd64Bytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if LoadCached(context.Background(), ver, cacheDir) {
+	if store.LoadCached(context.Background(), ver, cacheDir) {
 		t.Fatal("LoadCached accepted incomplete cache without completion marker")
 	}
 	if err := cacheHelpers(helperDir, map[string][]byte{
@@ -64,19 +65,19 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 		t.Fatalf("cacheHelpers: %v", err)
 	}
 
-	if !LoadCached(context.Background(), ver, cacheDir) {
+	if !store.LoadCached(context.Background(), ver, cacheDir) {
 		t.Fatal("LoadCached = false, want true")
 	}
 	// Mutating bytes returned by For/VT must not corrupt cached helpers or digests.
-	rawAMD64, ok := For("linux", "amd64")
+	rawAMD64, ok := store.For("linux", "amd64")
 	if !ok {
 		t.Fatal("For(linux, amd64) = false, want true")
 	}
 	rawAMD64[0] ^= 0xff
-	if again, ok := For("linux", "amd64"); !ok || string(again) != string(amd64Bytes) {
+	if again, ok := store.For("linux", "amd64"); !ok || string(again) != string(amd64Bytes) {
 		t.Fatalf("mutating For() slice corrupted cache: got %q, want %q", again, amd64Bytes)
 	}
-	digests := Digests()
+	digests := store.Digests()
 	if len(digests) != 2 {
 		t.Fatalf("Digests() = %+v, want 2 host helpers", digests)
 	}
@@ -91,29 +92,29 @@ func TestLoadCachedAndDigestsFromCache(t *testing.T) {
 
 	// Cached metadata stays consistent across repeated calls, returns defensive
 	// copies of slices, and invalidates when fetched helpers change.
-	ver1 := Version()
-	if ver1 == "" || Version() != ver1 {
+	ver1 := store.Version()
+	if ver1 == "" || store.Version() != ver1 {
 		t.Fatalf("Version() = %q, want stable non-empty hash", ver1)
 	}
 	digests[0].SHA256 = "mutated"
-	if again := Digests(); again[0].SHA256 != wantAMD64 {
+	if again := store.Digests(); again[0].SHA256 != wantAMD64 {
 		t.Fatalf("mutating Digests() corrupted cached slice: got %q, want %q", again[0].SHA256, wantAMD64)
 	}
-	plats := Platforms()
+	plats := store.Platforms()
 	plats[0] = "mutated"
-	if again := Platforms(); again[0] == "mutated" {
+	if again := store.Platforms(); again[0] == "mutated" {
 		t.Fatalf("mutating Platforms() corrupted cached slice: %+v", again)
 	}
 
-	defaultStore.mu.Lock()
-	defaultStore.setFetchedLocked(map[string][]byte{"host-linux-amd64": []byte("updated-host-amd64")})
-	defaultStore.mu.Unlock()
+	store.mu.Lock()
+	store.setFetchedLocked(map[string][]byte{"host-linux-amd64": []byte("updated-host-amd64")})
+	store.mu.Unlock()
 	wantUpdated := sha256Hex([]byte("updated-host-amd64"))
-	updated := Digests()
+	updated := store.Digests()
 	if len(updated) != 1 || updated[0].SHA256 != wantUpdated {
 		t.Fatalf("after update Digests() = %+v, want linux/amd64 %s", updated, wantUpdated)
 	}
-	if ver2 := Version(); ver2 == "" || ver2 == ver1 {
+	if ver2 := store.Version(); ver2 == "" || ver2 == ver1 {
 		t.Fatalf("after update Version() = %q, want change from %q", ver2, ver1)
 	}
 }

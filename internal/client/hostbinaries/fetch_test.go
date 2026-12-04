@@ -85,48 +85,38 @@ func serveRelease(t *testing.T, version string, tamper bool, signer ssh.Signer) 
 	return srv
 }
 
-// resetFetched swaps defaultStore for an empty Store for the duration of t.
-func resetFetched(t *testing.T) {
-	t.Helper()
-	saved := defaultStore
-	defaultStore = NewStore(embed.FS{})
-	t.Cleanup(func() {
-		defaultStore = saved
-	})
-}
-
 func TestFetchVerifiesAndCaches(t *testing.T) {
-	resetFetched(t)
+	store := NewStore(embed.FS{})
 	srv := fakeRelease(t, "9.9.9", false)
 	cache := t.TempDir()
-	if err := Fetch(context.Background(), "9.9.9", srv.URL, cache); err != nil {
+	if err := store.Fetch(context.Background(), "9.9.9", srv.URL, cache); err != nil {
 		t.Fatal(err)
 	}
-	if b, ok := For("linux", "amd64"); !ok || string(b) != "HOST" {
+	if b, ok := store.For("linux", "amd64"); !ok || string(b) != "HOST" {
 		t.Fatalf("helper = %q, %v", b, ok)
 	}
-	if b, ok := VT("linux", "amd64"); !ok || string(b) != "VT" {
+	if b, ok := store.VT("linux", "amd64"); !ok || string(b) != "VT" {
 		t.Fatalf("vt = %q, %v", b, ok)
 	}
-	if Version() == "" || len(Platforms()) != 1 {
-		t.Errorf("version %q, platforms %v", Version(), Platforms())
+	if store.Version() == "" || len(store.Platforms()) != 1 {
+		t.Errorf("version %q, platforms %v", store.Version(), store.Platforms())
 	}
-	// A second client reads the cache, with no network.
-	resetFetched(t)
+	// A second store reads the cache, with no network.
+	store2 := NewStore(embed.FS{})
 	srv.Close()
-	if err := Fetch(context.Background(), "9.9.9", srv.URL, cache); err != nil {
+	if err := store2.Fetch(context.Background(), "9.9.9", srv.URL, cache); err != nil {
 		t.Fatalf("from the cache: %v", err)
 	}
 }
 
 func TestFetchRefusesAChangedRelease(t *testing.T) {
-	resetFetched(t)
+	store := NewStore(embed.FS{})
 	srv := fakeRelease(t, "9.9.9", true)
-	err := Fetch(context.Background(), "9.9.9", srv.URL, t.TempDir())
+	err := store.Fetch(context.Background(), "9.9.9", srv.URL, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("err = %v, want a signature error", err)
 	}
-	if _, ok := For("linux", "amd64"); ok {
+	if _, ok := store.For("linux", "amd64"); ok {
 		t.Error("a helper from a bad release was kept")
 	}
 }
@@ -145,9 +135,9 @@ func TestFetchAcceptsAnyListedKey(t *testing.T) {
 		key  ssh.Signer
 		pass bool
 	}{{"old", oldKey, true}, {"new", newKey, true}, {"other", otherKey, false}} {
-		resetFetched(t)
+		store := NewStore(embed.FS{})
 		srv := serveRelease(t, "9.9.9", false, c.key)
-		err := Fetch(context.Background(), "9.9.9", srv.URL, t.TempDir())
+		err := store.Fetch(context.Background(), "9.9.9", srv.URL, t.TempDir())
 		if c.pass && err != nil {
 			t.Errorf("signed by %s: %v", c.name, err)
 		}
@@ -158,7 +148,7 @@ func TestFetchAcceptsAnyListedKey(t *testing.T) {
 }
 
 func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
-	resetFetched(t)
+	store := NewStore(embed.FS{})
 	cache := t.TempDir()
 	dir := filepath.Join(cache, "helpers", "1.2.3")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -168,7 +158,7 @@ func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "vt-linux-amd64"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if LoadCached(context.Background(), "1.2.3", cache) {
+	if store.LoadCached(context.Background(), "1.2.3", cache) {
 		t.Fatal("LoadCached accepted partial VT-only cache")
 	}
 	started := make(chan struct{})
@@ -191,7 +181,7 @@ func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
 	fetchDone := make(chan struct{})
 	go func() {
 		defer close(fetchDone)
-		fetchErr = Fetch(fetchCtx, "1.2.3", srv.URL, cache)
+		fetchErr = store.Fetch(fetchCtx, "1.2.3", srv.URL, cache)
 	}()
 	// LIFO cleanup order: cancel fetch, unblock handler, join goroutine, then close server.
 	t.Cleanup(func() {
@@ -207,9 +197,9 @@ func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
 	// Concurrent readers must NOT block while Fetch is performing network I/O.
 	readDone := make(chan struct{})
 	go func() {
-		_ = Embedded()
-		_ = Platforms()
-		_, _ = For("linux", "amd64")
+		_ = store.Embedded()
+		_ = store.Platforms()
+		_, _ = store.For("linux", "amd64")
 		close(readDone)
 	}()
 	select {

@@ -8,7 +8,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 )
 
 const (
@@ -327,15 +326,16 @@ func (e *Engine) pinHostKey(ctx context.Context, h client.Host, opts client.PinO
 }
 
 func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, h client.Host, p client.Platform, installYes bool, obs Observer, baseline *client.HostBaseline, hasBaseline *bool) error {
+	helperVer := e.store.HelperVersion()
 	if p.DigestMismatch {
 		obs.Step(Step{
 			ID:      "host.helper.mismatch",
 			State:   StepWarn,
-			Message: fmt.Sprintf("%s %s on %s does not match this client's digest; reinstalling", brand.HostBinary, client.HelperVersion(), h.Name),
-			Detail:  map[string]any{"host": h.Name, "version": client.HelperVersion()},
+			Message: fmt.Sprintf("%s %s on %s does not match this client's digest; reinstalling", brand.HostBinary, helperVer, h.Name),
+			Detail:  map[string]any{"host": h.Name, "version": helperVer},
 		})
 	}
-	bin, ok := hostbinaries.For(p.OS, p.Arch)
+	bin, ok := e.store.HostBinaries().For(p.OS, p.Arch)
 	if !ok {
 		return &Error{
 			Code:    "no_helper",
@@ -349,7 +349,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 		State: StepRunning,
 		Detail: map[string]any{
 			"host":       h.Name,
-			"version":    client.HelperVersion(),
+			"version":    helperVer,
 			"size_bytes": len(bin),
 		},
 	})
@@ -362,7 +362,7 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 			Retry:  Try{Action: "host add", Args: []string{q, "--yes"}},
 			Detail: map[string]any{
 				"host":       h.Name,
-				"version":    client.HelperVersion(),
+				"version":    helperVer,
 				"size_bytes": len(bin),
 			},
 		})
@@ -391,8 +391,8 @@ func (e *Engine) installHostHelperStep(ctx context.Context, t client.Transport, 
 	obs.Step(Step{
 		ID:      "host.helper.install",
 		State:   StepDone,
-		Message: fmt.Sprintf("installed %s %s", brand.HostBinary, client.HelperVersion()),
-		Detail:  map[string]any{"host": h.Name, "version": client.HelperVersion()},
+		Message: fmt.Sprintf("installed %s %s", brand.HostBinary, helperVer),
+		Detail:  map[string]any{"host": h.Name, "version": helperVer},
 	})
 	return nil
 }
@@ -432,11 +432,12 @@ func (e *Engine) ensureHostHelperForAdd(ctx context.Context, transport client.Tr
 		}
 		return baseline, hasBaseline, "installed", nil
 	}
+	helperVer := e.store.HelperVersion()
 	obs.Step(Step{
 		ID:      "host.helper.already",
 		State:   StepDone,
-		Message: fmt.Sprintf("%s %s is already installed", brand.HostBinary, client.HelperVersion()),
-		Detail:  map[string]any{"host": h.Name, "version": client.HelperVersion()},
+		Message: fmt.Sprintf("%s %s is already installed", brand.HostBinary, helperVer),
+		Detail:  map[string]any{"host": h.Name, "version": helperVer},
 	})
 	baseline, hasBaseline = captureAddBaselineWithWarn(ctx, transport, h.Name, obs)
 	return baseline, hasBaseline, "unchanged", nil

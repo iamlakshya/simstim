@@ -76,12 +76,6 @@ func (s *Store) LoadCached(ctx context.Context, version, cacheDir string) bool {
 	return true
 }
 
-// LoadCached loads previously verified and completely published helpers from
-// cacheDir into memory without touching the network.
-func LoadCached(ctx context.Context, version, cacheDir string) bool {
-	return defaultStore.LoadCached(ctx, version, cacheDir)
-}
-
 func hasHostHelper(files map[string][]byte) bool {
 	for n, b := range files {
 		if strings.HasPrefix(n, "host-") && len(b) > 0 {
@@ -141,11 +135,6 @@ func (s *Store) Fetch(ctx context.Context, version, base, cacheDir string) error
 	s.setFetchedLocked(files)
 	s.mu.Unlock()
 	return nil
-}
-
-// Fetch makes sure the helpers are available in the default store.
-func Fetch(ctx context.Context, version, base, cacheDir string) error {
-	return defaultStore.Fetch(ctx, version, base, cacheDir)
 }
 
 // BundleName is the release asset that holds the helpers for version.

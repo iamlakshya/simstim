@@ -14,7 +14,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
@@ -79,8 +78,9 @@ var ErrNotInstalled = errors.New("the helper is not installed")
 // resumed when it is stopped, unless ctx comes from WithoutWake.
 func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	st := storeFromContext(ctx)
-	if !hostbinaries.Embedded() {
-		hostbinaries.LoadCached(ctx, version.Version, st.CacheDir())
+	hb := st.HostBinaries()
+	if !hb.Embedded() {
+		hb.LoadCached(ctx, version.Version, st.CacheDir())
 	}
 	r, err := routeTo(ctx, h, interactive)
 	if err != nil {
@@ -102,7 +102,7 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	}
 	if !installAllowed(ctx) {
 		if isOutdated {
-			return nil, helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+			return nil, helperOutdatedUserError(st.HelperVersion(), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
 		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name),
@@ -112,7 +112,7 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	}
 	if _, ferr := st.FindHost(h.Name); ferr != nil {
 		if isOutdated {
-			return nil, helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
+			return nil, helperOutdatedUserError(st.HelperVersion(), h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
 		}
 		return nil, &UserError{Msg: fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name), Hint: brand.Name + " host add " + h.Name, Code: "helper_missing"}
 	}
@@ -138,7 +138,8 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		// bridge ends itself when the pings stop.
 		idleExit = int(BridgeIdleExit.Seconds())
 	}
-	remote := bridgeCommand(HelperVersion(), idleExit, helperDigests())
+	st := storeFromContext(ctx)
+	remote := bridgeCommand(st.HelperVersion(), idleExit, helperDigestsFor(st))
 	// The bridge lives as long as the connection, not as long as this dial:
 	// it keeps ctx's values but not its deadline.
 	proc, err := rt.t.Start(context.WithoutCancel(ctx), remote)

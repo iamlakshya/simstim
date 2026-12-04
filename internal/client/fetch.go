@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -16,8 +15,9 @@ import (
 // helpers does nothing here.
 func EnsureHelpers(ctx context.Context) error {
 	st := storeFromContext(ctx)
+	hb := st.HostBinaries()
 	cacheDir := st.CacheDir()
-	if hostbinaries.LoadCached(ctx, version.Version, cacheDir) {
+	if hb.LoadCached(ctx, version.Version, cacheDir) {
 		return nil
 	}
 	base := st.ReleaseURL()
@@ -28,7 +28,7 @@ func EnsureHelpers(ctx context.Context) error {
 			Code: "no_helper",
 		}
 	}
-	if err := hostbinaries.Fetch(ctx, version.Version, base, cacheDir); err != nil {
+	if err := hb.Fetch(ctx, version.Version, base, cacheDir); err != nil {
 		return &UserError{
 			Msg:  "could not fetch the host helpers for " + version.Version + ": " + err.Error(),
 			Hint: "Check your network, or install a release with the installer.",

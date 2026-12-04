@@ -17,17 +17,20 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-// HelperVersion names the folder the helper is installed into on hosts. It
-// changes with every build of the helpers, so running sessions keep their own
-// binary while new sessions use the new one.
-func HelperVersion() string {
-	h := hostbinaries.Version()
+// HelperVersion names the folder the helper is installed into on hosts for s.
+// It changes with every build of the helpers, so running sessions keep their
+// own binary while new sessions use the new one.
+func (s *Store) HelperVersion() string {
+	h := s.HostBinaries().Version()
 	if h == "" {
 		return version.Version
 	}
 	v := strings.NewReplacer("/", "-", "+", "-").Replace(version.Version)
 	return v + "-" + h[:8]
 }
+
+// HelperVersion delegates to the default Store.
+func HelperVersion() string { return DefaultStore().HelperVersion() }
 
 // Platform is a host's operating system and architecture.
 type Platform struct {
@@ -66,8 +69,7 @@ func (e helperOutdatedError) Error() string {
 	return "the helper is out of date: " + e.installed
 }
 
-func helperOutdatedUserError(hostName, installed, hint string) *UserError {
-	wanted := HelperVersion()
+func helperOutdatedUserError(wanted, hostName, installed, hint string) *UserError {
 	cleanOld := api.CleanText(strings.TrimSpace(installed), 128)
 	if cleanOld == "" {
 		cleanOld = "unknown"
@@ -194,7 +196,7 @@ func streamBridgeStartError(ctx context.Context, h Host, proc Proc, hint string,
 	cerr := classifyBridgeStartError(ctx, h, proc, hint, err)
 	var outdated helperOutdatedError
 	if errors.As(cerr, &outdated) {
-		return helperOutdatedUserError(h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+		return helperOutdatedUserError(storeFromContext(ctx).HelperVersion(), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
 	}
 	if errors.Is(cerr, ErrNotInstalled) {
 		return &UserError{
@@ -207,9 +209,15 @@ func streamBridgeStartError(ctx context.Context, h Host, proc Proc, hint string,
 	return cerr
 }
 
-// helperDigests returns the expected SHA-256 digests of the host helpers for
-// this build (embedded, or loaded from the release cache). Tests replace it.
-var helperDigests = hostbinaries.Digests
+// helperDigestsOverride overrides Store.HostBinaries().Digests() in tests.
+var helperDigestsOverride func() []hostbinaries.HelperDigest
+
+func helperDigestsFor(st *Store) []hostbinaries.HelperDigest {
+	if helperDigestsOverride != nil {
+		return helperDigestsOverride()
+	}
+	return st.HostBinaries().Digests()
+}
 
 // ensureHelpers ensures host helpers are available before probing a host. Tests replace it.
 var ensureHelpers = EnsureHelpers
@@ -348,7 +356,8 @@ func Probe(ctx context.Context, s Transport) (Platform, error) {
 	if err := ensureHelpers(ctx); err != nil {
 		return Platform{}, err
 	}
-	cmd := probeCommand(HelperVersion(), helperDigests())
+	st := storeFromContext(ctx)
+	cmd := probeCommand(st.HelperVersion(), helperDigestsFor(st))
 	out, err := s.Run(ctx, cmd, nil)
 	if err != nil {
 		return Platform{}, err
@@ -385,7 +394,7 @@ func Probe(ctx context.Context, s Transport) (Platform, error) {
 // platformOf reads the system and the machine that uname prints. A value
 // that no helper is built for is kept to show in an error, cleaned and cut
 // short, since it is the host's own text. The supported platforms are
-// linux on amd64 and arm64 (hostbinaries.For).
+// linux on amd64 and arm64 (Store.HostBinaries().For).
 func platformOf(system, machine string) (goos, arch string) {
 	goos = strings.ToLower(system)
 	switch machine {
@@ -417,7 +426,12 @@ func InstallNoPrune(ctx context.Context, s Transport, p Platform) error {
 }
 
 func installHelper(ctx context.Context, s Transport, p Platform, prune bool) error {
-	bin, ok := hostbinaries.For(p.OS, p.Arch)
+	st := storeFromContext(ctx)
+	hb := st.HostBinaries()
+	if !hb.Embedded() {
+		hb.LoadCached(ctx, version.Version, st.CacheDir())
+	}
+	bin, ok := hb.For(p.OS, p.Arch)
 	if !ok {
 		return &UserError{
 			Msg:  fmt.Sprintf("this build has no %s helper for %s/%s", brand.Name, p.OS, p.Arch),
@@ -429,10 +443,10 @@ func installHelper(ctx context.Context, s Transport, p Platform, prune bool) err
 		name string
 		data []byte
 	}{{brand.VTBinary, nil}, {brand.HostBinary, bin}}
-	if vt, ok := hostbinaries.VT(p.OS, p.Arch); ok {
+	if vt, ok := hb.VT(p.OS, p.Arch); ok {
 		files[0].data = vt
 	}
-	ver := HelperVersion()
+	ver := st.HelperVersion()
 	for i, f := range files {
 		if f.data == nil {
 			continue

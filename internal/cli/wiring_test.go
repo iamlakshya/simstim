@@ -438,8 +438,9 @@ func TestMainWarnsInJSON(t *testing.T) {
 func TestHostAddChecklistNoInputCommand(t *testing.T) {
 	th := newTestHost(t)
 	dst := th.h.Install(client.HelperVersion(), "")
-	bin, ok := hostbinaries.For(runtime.GOOS, runtime.GOARCH)
-	if hostbinaries.Embedded() && (!ok || runtime.GOOS != "linux") {
+	hb := hostbinaries.NewEmbeddedStore()
+	bin, ok := hb.For(runtime.GOOS, runtime.GOARCH)
+	if hb.Embedded() && (!ok || runtime.GOOS != "linux") {
 		t.Skip("this build has helpers, but none for this platform, so it cannot check the test host's helper")
 	}
 	if ok {

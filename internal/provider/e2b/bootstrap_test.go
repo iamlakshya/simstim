@@ -18,7 +18,7 @@ import (
 // The helper's install runs over envd as over SSH: the probe, then each
 // binary piped into `cat > f; sha256sum -c; chmod; mv`, in SendInput calls.
 func TestInstallOverEnvd(t *testing.T) {
-	bin, ok := hostbinaries.For("linux", "amd64")
+	bin, ok := hostbinaries.NewEmbeddedStore().For("linux", "amd64")
 	if !ok {
 		t.Skip("this build embeds no helpers (run just helpers)")
 	}

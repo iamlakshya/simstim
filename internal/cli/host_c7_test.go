@@ -351,7 +351,7 @@ func TestHostUpgradeUnchangedInstalledAndNoPrune(t *testing.T) {
 
 	// 3. host upgrade when helper is missing installs without pruning.
 	tr.NoHelper = true
-	if _, ok := hostbinaries.For("linux", "arm64"); !ok {
+	if _, ok := hostbinaries.NewEmbeddedStore().For("linux", "arm64"); !ok {
 		t.Skip("this build has no helper for linux/arm64 (run just helpers)")
 	}
 	out, errOut, err := runApart(t, "host", "upgrade", "box", "--json")
@@ -379,7 +379,7 @@ func TestHostUpgradeReinstallsOnDigestMismatchWithoutPrune(t *testing.T) {
 	oldManifest := runtimeManifestFunc
 	runtimeManifestFunc = func() api.RuntimeManifest { return api.RuntimeManifest{} }
 	t.Cleanup(func() { runtimeManifestFunc = oldManifest })
-	bin, ok := hostbinaries.For("linux", runtime.GOARCH)
+	bin, ok := hostbinaries.NewEmbeddedStore().For("linux", runtime.GOARCH)
 	if !ok || len(bin) == 0 {
 		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
 	}

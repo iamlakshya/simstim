@@ -72,9 +72,9 @@ func SetRequestStage(f func(stage string)) func() {
 // SetHelperDigests replaces the helper digest lookup for the rest of a test.
 // It returns a function that puts the old lookup back.
 func SetHelperDigests(fn func() []hostbinaries.HelperDigest) func() {
-	old := helperDigests
-	helperDigests = fn
-	return func() { helperDigests = old }
+	old := helperDigestsOverride
+	helperDigestsOverride = fn
+	return func() { helperDigestsOverride = old }
 }
 
 // SetEnsureHelpers replaces Probe's EnsureHelpers hook for the rest of a test.

@@ -94,7 +94,7 @@ func TestHostUpgradeInstallsMissingRuntimeFiles(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("embedded linux helper test requires Linux")
 	}
-	bin, ok := hostbinaries.For("linux", runtime.GOARCH)
+	bin, ok := hostbinaries.NewEmbeddedStore().For("linux", runtime.GOARCH)
 	if !ok || len(bin) == 0 {
 		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
 	}
@@ -268,7 +268,7 @@ func TestHostAddInstallsRuntimeFilesIntoStore(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("embedded linux helper test requires Linux")
 	}
-	bin, ok := hostbinaries.For("linux", runtime.GOARCH)
+	bin, ok := hostbinaries.NewEmbeddedStore().For("linux", runtime.GOARCH)
 	if !ok || len(bin) == 0 {
 		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
 	}
@@ -352,7 +352,7 @@ func TestHostUpgradeFeedFlagOnlyFetchesWhenRequested(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("embedded linux helper test requires Linux")
 	}
-	bin, ok := hostbinaries.For("linux", runtime.GOARCH)
+	bin, ok := hostbinaries.NewEmbeddedStore().For("linux", runtime.GOARCH)
 	if !ok || len(bin) == 0 {
 		t.Skip("this build has no embedded helper for linux/" + runtime.GOARCH)
 	}

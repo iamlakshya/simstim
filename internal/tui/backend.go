@@ -10,7 +10,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
@@ -133,7 +132,7 @@ func (b realBackend) Settings() client.Settings { return b.eng().Store().LoadSet
 func (b realBackend) LoadSettings() (client.Settings, string) {
 	return b.eng().LoadSettingsChecked()
 }
-func (realBackend) HelperVersion() string                       { return client.HelperVersion() }
+func (b realBackend) HelperVersion() string                     { return b.eng().Store().HelperVersion() }
 func (b realBackend) Memory() memory                            { return b.eng().Store().LoadSessionCache() }
 func (b realBackend) Remember(lists map[string]client.HostList) { b.eng().Store().RememberLists(lists) }
 func (b realBackend) RememberLast(host, id, name string) {
@@ -226,9 +225,9 @@ func (b realBackend) SaveHostBaseline(name string, baseline client.HostBaseline)
 	return b.eng().SaveHostBaseline(name, baseline)
 }
 
-func (realBackend) HelperSize(p client.Platform) (int, bool) {
-	b, ok := hostbinaries.For(p.OS, p.Arch)
-	return len(b), ok
+func (b realBackend) HelperSize(p client.Platform) (int, bool) {
+	bin, ok := b.eng().Store().HostBinaries().For(p.OS, p.Arch)
+	return len(bin), ok
 }
 
 func (b realBackend) SSHConfigHosts() []string { return b.eng().Store().SSHConfigHosts() }

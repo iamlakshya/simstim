@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 )
 
 type storeKey struct{}
@@ -68,6 +69,10 @@ type Roots struct {
 	// Now provides the clock for timestamps written by the Store. Nil uses
 	// time.Now.
 	Now func() time.Time
+
+	// HostBinaries supplies the host helper store owned by this Store. Nil
+	// lazily creates an isolated hostbinaries.NewEmbeddedStore().
+	HostBinaries *hostbinaries.Store
 }
 
 // Store owns the client's on-disk config, hosts, cache and state under explicit
@@ -78,6 +83,9 @@ type Store struct {
 
 	clipMu   sync.Mutex
 	clipMems map[string]*clipMemory
+
+	helpersOnce sync.Once
+	helpers     *hostbinaries.Store
 }
 
 // NewStore builds a Store backed strictly by roots. It cleans non-empty paths
@@ -224,6 +232,21 @@ func (s *Store) orDefault() *Store {
 
 // Roots returns a copy of s's resolved roots.
 func (s *Store) Roots() Roots { return s.orDefault().roots }
+
+// HostBinaries returns the hostbinaries.Store owned by s. When Roots.HostBinaries
+// was not provided, s lazily creates an isolated Store seeded with this build's
+// embedded helpers so fetched binaries never leak across client Stores.
+func (s *Store) HostBinaries() *hostbinaries.Store {
+	st := s.orDefault()
+	st.helpersOnce.Do(func() {
+		if st.roots.HostBinaries != nil {
+			st.helpers = st.roots.HostBinaries
+		} else {
+			st.helpers = hostbinaries.NewEmbeddedStore()
+		}
+	})
+	return st.helpers
+}
 
 // ConfigDir is the Store's config directory (hosts.toml, config.toml, ssh/).
 func (s *Store) ConfigDir() string { return s.orDefault().roots.ConfigDir }

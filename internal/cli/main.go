@@ -122,15 +122,16 @@ func versionCmd() *cobra.Command {
 		Example: "  " + brand.Name + " version\n  " + brand.Name + " version --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			helperVer := storeOf(cmd).HelperVersion()
 			if asJSON {
 				return printJSONCmd(cmd, schema.VersionResult{
 					V:        schema.Version,
-					Helper:   client.HelperVersion(),
+					Helper:   helperVer,
 					Protocol: version.Protocol,
 					Version:  version.Version,
 				})
 			}
-			return outPrintf(cmd, "%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
+			return outPrintf(cmd, "%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, helperVer)
 		},
 	}
 	addJSON(cmd, &asJSON)
