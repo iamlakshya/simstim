@@ -438,3 +438,72 @@ func TestNoneSandboxWaitDelayBoundsDetachedStderrHolder(t *testing.T) {
 		t.Fatalf("Wait hung for %v despite WaitDelay=%v", elapsed, stderrWaitDelay)
 	}
 }
+
+func TestNoneSandboxKillDoesNotSignalAfterProcessGuardInvalidated(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("POSIX process-group test")
+	}
+	tmp := testhome.TempDir(t, "nonepostguard")
+	script := filepath.Join(tmp, "fake-wall-init.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatalf("write fake-wall-init.sh: %v", err)
+	}
+
+	ns := NewSandbox(Spec{SessionID: "postguard", HelperExe: script, RunDir: filepath.Join(tmp, "run")})
+	conn, err := ns.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer conn.Close()
+
+	livePID := ns.ChildPID()
+	if livePID <= 1 {
+		t.Fatalf("ChildPID() = %d, want live PID > 1", livePID)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-livePID, syscall.SIGKILL)
+		_ = ns.Wait()
+		_ = ns.Destroy()
+	})
+
+	// Invalidate ProcessGuard via an already-exited command while livePID is
+	// still alive and ns.done is still open. This models the post-reap window
+	// where cmd.Wait has already reaped the leader PID (allowing the OS to
+	// reuse its PGID) while still draining inherited stderr.
+	dummy := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := dummy.Start(); err != nil {
+		t.Fatalf("start dummy: %v", err)
+	}
+	if err := ns.proc.Reap(dummy); err != nil {
+		t.Fatalf("Reap(dummy): %v", err)
+	}
+	if got := ns.ChildPID(); got != 0 {
+		t.Fatalf("ChildPID() after guard invalidation = %d, want 0", got)
+	}
+
+	killDone := make(chan error, 1)
+	go func() {
+		killDone <- ns.Kill()
+	}()
+
+	// Wait briefly and confirm Kill did not bypass ProcessGuard to signal -livePID.
+	select {
+	case err := <-killDone:
+		t.Fatalf("Kill returned early (%v) after ProcessGuard invalidation; check whether -%d was killed outside ProcessGuard", err, livePID)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := syscall.Kill(livePID, 0); err != nil {
+		t.Fatalf("live process group %d was signalled after ProcessGuard invalidation (kill(0) = %v)", livePID, err)
+	}
+
+	// Terminate the real child so reap closes ns.done and Kill unblocks cleanly.
+	_ = syscall.Kill(-livePID, syscall.SIGKILL)
+	select {
+	case err := <-killDone:
+		if err != nil {
+			t.Fatalf("Kill: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Kill did not return after child exited")
+	}
+}
