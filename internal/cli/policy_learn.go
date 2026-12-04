@@ -107,7 +107,9 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 	if !asJSON {
 		out := ioOf(cmd).Out
 		for i, p := range proposals {
-			fmt.Fprintf(out, "  %d. %-36s (%d %s, %s)\n", i+1, shown(p.Target), p.Count, plural(p.Count, "flow", "flows"), strings.Join(p.Sources, ", "))
+			if _, err := fmt.Fprintf(out, "  %d. %-36s (%d %s, %s)\n", i+1, shown(p.Target), p.Count, plural(p.Count, "flow", "flows"), strings.Join(p.Sources, ", ")); err != nil {
+				return err
+			}
 		}
 	}
 	if dryRun {

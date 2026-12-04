@@ -74,7 +74,9 @@ func hostDoctorCmd() *cobra.Command {
 			if asJSON {
 				return printJSONCmd(cmd, mapHostDoctor(d, nil, false))
 			}
-			printHostDoctorReport(ioOf(cmd), h, d)
+			if err := printHostDoctorReport(ioOf(cmd), h, d); err != nil {
+				return err
+			}
 			printScrollback(ctx, conn)
 			if !fix {
 				return nil
@@ -269,21 +271,23 @@ func hostProbeFailCheck(id, name, hostName string, err error) api.Check {
 	}
 }
 
-func printHostDoctorReport(ios *IOStreams, h client.Host, d client.HostInfo) {
+func printHostDoctorReport(ios *IOStreams, h client.Host, d client.HostInfo) error {
 	d = client.CleanHostInfo(d) // only the human view is cleaned
-	fmt.Fprintf(ios.Out, "%s: %s (%s/%s), %d CPUs, %.1f GiB, %.1f GiB free disk, helper %s\n", h.Name, d.Distro, d.OS, d.Arch, d.CPUs,
+	out := &errWriter{w: ios.Out}
+	fmt.Fprintf(out, "%s: %s (%s/%s), %d CPUs, %.1f GiB, %.1f GiB free disk, helper %s\n", h.Name, d.Distro, d.OS, d.Arch, d.CPUs,
 		float64(d.MemTotal)/(1<<30), float64(d.DiskFree)/(1<<30), d.Version)
 	if d.Route != "" {
-		fmt.Fprintf(ios.Out, "route: %s\n", d.Route)
+		fmt.Fprintf(out, "route: %s\n", d.Route)
 	}
-	printChecks(ios.Out, ios.ErrOut, d.Checks)
-	printHostHealthSection(ios.Out, ios.ErrOut, h.Name, d.Health)
+	printChecks(out, ios.ErrOut, d.Checks)
+	printHostHealthSection(out, ios.ErrOut, h.Name, d.Health)
 	if d.Sandbox != nil {
-		fmt.Fprintln(ios.Out)
-		printSandboxesBlock(ios.Out, ios.ErrOut, h.Name, *d.Sandbox, h.WallFloor)
+		fmt.Fprintln(out)
+		printSandboxesBlock(out, ios.ErrOut, h.Name, *d.Sandbox, h.WallFloor)
 	}
-	fmt.Fprintln(ios.Out, "Agents:")
-	printHostAgents(ios.Out, h.Name, h.WallFloor, d.Arch, d.AgentChecks)
+	fmt.Fprintln(out, "Agents:")
+	printHostAgents(out, h.Name, h.WallFloor, d.Arch, d.AgentChecks)
+	return out.err
 }
 
 // hostFixesJSON applies every fix of h, as host doctor --fix -y --json

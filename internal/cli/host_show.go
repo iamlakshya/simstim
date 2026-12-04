@@ -144,25 +144,26 @@ func renderHostShow(cmd *cobra.Command, h client.Host, st hostShowState, asJSON 
 		return showHostJSON(ios.Out, h, st)
 	}
 	det := client.BuildHostDetails(h, st.info, st.sessionCount)
-	printHostDetails(ios.Out, det)
+	out := &errWriter{w: ios.Out}
+	printHostDetails(out, det)
 	if !st.reachable {
 		if outdated, ok := client.ParseHelperOutdated(st.dialErr); ok {
-			fmt.Fprintf(ios.Out, "  Helper      %s %s (this client needs %s)\n", brand.HostBinary, shown(outdated.Installed), shown(outdated.Wanted))
+			fmt.Fprintf(out, "  Helper      %s %s (this client needs %s)\n", brand.HostBinary, shown(outdated.Installed), shown(outdated.Wanted))
 			fmt.Fprintf(ios.ErrOut, "Try: %s host upgrade %s\n", brand.Name, client.ShellQuote(h.Name))
-			return nil
+			return out.err
 		}
 		r := describe(st.dialErr, nil)
-		fmt.Fprintf(ios.Out, "\n%s did not answer: %s\n", h.Name, r.msg)
+		fmt.Fprintf(out, "\n%s did not answer: %s\n", h.Name, r.msg)
 		try := r.try
 		if try == "" || try == debugHint {
 			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
 		}
 		fmt.Fprintf(ios.ErrOut, "Try: %s\n", try)
-		return nil
+		return out.err
 	}
 	if st.doctorErr != nil {
 		r := describe(st.doctorErr, nil)
-		fmt.Fprintf(ios.Out, "\nHost info failed: %s\n", r.msg)
+		fmt.Fprintf(out, "\nHost info failed: %s\n", r.msg)
 		try := r.try
 		if try == "" || try == debugHint {
 			try = brand.Name + " host doctor " + client.ShellQuote(h.Name)
@@ -176,10 +177,10 @@ func renderHostShow(cmd *cobra.Command, h client.Host, st hostShowState, asJSON 
 		fmt.Fprintf(ios.ErrOut, "Warning: could not inspect runtime files on %s: %s\n", h.Name, describe(st.runtimeErr, nil).msg)
 	}
 	if st.info != nil {
-		printHostHealthSection(ios.Out, ios.ErrOut, h.Name, st.info.Health)
+		printHostHealthSection(out, ios.ErrOut, h.Name, st.info.Health)
 	}
-	printHostSandboxSection(ios.Out, ios.ErrOut, h, st.hasSandbox, st.sandbox, st.sandboxErr)
-	return nil
+	printHostSandboxSection(out, ios.ErrOut, h, st.hasSandbox, st.sandbox, st.sandboxErr)
+	return out.err
 }
 
 func printHostSandboxSection(rows, hints io.Writer, h client.Host, hasSandbox bool, sandbox *api.CapProbe, sandboxErr error) {

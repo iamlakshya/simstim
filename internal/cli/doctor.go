@@ -64,16 +64,23 @@ func doctorCmd() *cobra.Command {
 				})
 			}
 			ios := ioOf(cmd)
-			fmt.Fprintln(ios.Out, "This computer:")
-			printChecks(ios.Out, ios.ErrOut, checks)
+			out := &errWriter{w: ios.Out}
+			fmt.Fprintln(out, "This computer:")
+			printChecks(out, ios.ErrOut, checks)
 			if !fix {
 				for _, f := range fixes {
-					fmt.Fprintf(ios.Out, "  ✕ %s\n", f.Problem)
+					fmt.Fprintf(out, "  ✕ %s\n", f.Problem)
+				}
+				if out.err != nil {
+					return out.err
 				}
 				if len(fixes) > 0 {
 					say(cmd, "\nTry: %s doctor --fix\n", brand.Name)
 				}
 				return nil
+			}
+			if out.err != nil {
+				return out.err
 			}
 			return offerFixes(cmd.Context(), prompts(cmd), qFix, fixes, yes, func(ids []string) ([]client.Fix, error) {
 				return applyLocal(cmd.Context(), ids)

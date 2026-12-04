@@ -113,8 +113,9 @@ func emitPolicyCheckDecision(cmd *cobra.Command, dec grant.Decision, asJSON bool
 	if asJSON {
 		return printJSONCmd(cmd, mapPolicyDecision(dec))
 	}
-	printPolicyCheck(ioOf(cmd).Out, dec)
-	return nil
+	ew := &errWriter{w: ioOf(cmd).Out}
+	printPolicyCheck(ew, dec)
+	return ew.err
 }
 
 func localPolicyMergedSnapshot(cmd *cobra.Command, hostName, repo, profile string) (api.PolicySnapshot, error) {

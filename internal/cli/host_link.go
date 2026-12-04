@@ -49,9 +49,13 @@ func hostTestCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if samples < minHostTestSamples || samples > maxHostTestSamples {
+				target := "<host>"
+				if client.ValidHostName(args[0]) {
+					target = client.ShellQuote(args[0])
+				}
 				return &client.UserError{
 					Msg:  fmt.Sprintf("--samples must be between %d and %d, not %d", minHostTestSamples, maxHostTestSamples, samples),
-					Hint: fmt.Sprintf("%s host test %s --samples 50", brand.Name, client.ShellQuote(args[0])),
+					Hint: fmt.Sprintf("%s host test %s --samples 50", brand.Name, target),
 					Code: "bad_value",
 					Kind: client.KindUsage,
 				}
@@ -147,8 +151,7 @@ func runHostTest(cmd *cobra.Command, hostArg string, reconnect bool, sampleCount
 	if asJSON {
 		return printJSONCmd(cmd, mapHostTestResult(rep))
 	}
-	printHostTestReport(ioOf(cmd).Out, rep, connect)
-	return nil
+	return printHostTestReport(ioOf(cmd).Out, rep, connect)
 }
 
 func sampleBudget(count int) time.Duration {
@@ -169,10 +172,11 @@ func measureHostUpload(ctx context.Context, h client.Host) (client.LinkSpeed, er
 	return hostMeasureSpeedFunc(ctx, t, hostLinkSpeedBytes)
 }
 
-func printHostTestReport(w io.Writer, rep client.LinkReport, connect time.Duration) {
-	fmt.Fprintf(w, "%s answers: connect %s, round trip %s\n", rep.Host, formatMS(connect.Round(time.Millisecond).Milliseconds()), formatMS(rep.RoundTripMS))
+func printHostTestReport(w io.Writer, rep client.LinkReport, connect time.Duration) error {
+	ew := &errWriter{w: w}
+	fmt.Fprintf(ew, "%s answers: connect %s, round trip %s\n", rep.Host, formatMS(connect.Round(time.Millisecond).Milliseconds()), formatMS(rep.RoundTripMS))
 	if rep.Path != nil && rep.Path.Summary != "" {
-		fmt.Fprintf(w, "Path: %s\n", rep.Path.Summary)
+		fmt.Fprintf(ew, "Path: %s\n", rep.Path.Summary)
 	}
 	if rep.Samples != nil {
 		s := rep.Samples
@@ -180,22 +184,23 @@ func printHostTestReport(w io.Writer, rep client.LinkReport, connect time.Durati
 		if s.Sent == 1 {
 			unit = "ping"
 		}
-		fmt.Fprintf(w, "Samples (%d %s): median %dms, p95 %dms, max %dms, loss %s\n",
+		fmt.Fprintf(ew, "Samples (%d %s): median %dms, p95 %dms, max %dms, loss %s\n",
 			s.Sent, unit, s.MedianMS, s.P95MS, s.MaxMS, formatLossPercent(s.LossPct))
 	}
 	if rep.Upload != nil {
 		u := rep.Upload
-		fmt.Fprintf(w, "Upload: %.1f MiB in %s (%.1f Mbps, %.1f MiB/s)\n",
+		fmt.Fprintf(ew, "Upload: %.1f MiB in %s (%.1f Mbps, %.1f MiB/s)\n",
 			float64(u.Bytes)/(1<<20),
 			formatMS(u.DurationMS),
 			u.Mbps, u.MiBPerSec)
 	}
 	if rep.Verdict.Try != "" {
 		try := strings.TrimSuffix(rep.Verdict.Try, ".")
-		fmt.Fprintf(w, "Verdict: %s. Try: %s.\n", rep.Verdict.Summary, try)
+		fmt.Fprintf(ew, "Verdict: %s. Try: %s.\n", rep.Verdict.Summary, try)
 	} else {
-		fmt.Fprintf(w, "Verdict: %s.\n", rep.Verdict.Summary)
+		fmt.Fprintf(ew, "Verdict: %s.\n", rep.Verdict.Summary)
 	}
+	return ew.err
 }
 
 func formatMS(ms int64) string {

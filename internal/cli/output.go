@@ -52,6 +52,24 @@ func applyNoColor(cmd *cobra.Command) {
 	cmd.SetContext(withIO(cmd.Context(), &ios))
 }
 
+// errWriter wraps an io.Writer and remembers the first write error so
+// multi-line stdout printers can propagate write failures cleanly.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	if e.err != nil {
+		return 0, e.err
+	}
+	n, err := e.w.Write(p)
+	if err != nil {
+		e.err = err
+	}
+	return n, err
+}
+
 // say prints a message on stderr: a confirmation, a note or progress. With
 // --json it prints nothing, as stderr then gets only JSON lines.
 func say(cmd *cobra.Command, format string, a ...any) {

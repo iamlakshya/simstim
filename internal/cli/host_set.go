@@ -407,7 +407,7 @@ func parseHostSettings(h client.Host, pairs []string) (parsedHostSettings, error
 			out.items = append(out.items, hostSetting{key: k, val: val})
 		case strings.HasPrefix(k, "label."):
 			lk := strings.TrimPrefix(k, "label.")
-			if lk == "" || strings.ContainsAny(lk, " \t\r\n=") {
+			if !validLabelKey(lk) {
 				return parsedHostSettings{}, &client.UserError{
 					Msg:  fmt.Sprintf("%q is not a valid label key", k),
 					Hint: brand.Name + " host set " + client.ShellQuote(h.Name) + " label.env=dev",

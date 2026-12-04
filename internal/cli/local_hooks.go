@@ -30,38 +30,9 @@ func mirrorObserverFromContext(ctx context.Context) engine.Observer {
 	return obs
 }
 
-// localMirrorPlan holds the prepared workspace mirroring, path and settings
-// configuration for a `<brand> <agent>` start (decision 0061, T0192).
-type localMirrorPlan struct {
-	// Cwd overrides the session working directory on the host when non-empty
-	// (for example, mirroring the laptop's absolute folder path).
-	Cwd string
-	// DefaultName overrides the default session name when non-empty.
-	DefaultName string
-	// PrepareArgs mutates NewArgs before creating the session (such as setting
-	// GuestHome, WorkspaceGuest, GuestCwd, SeedWorkspace or git identity).
-	PrepareArgs func(a *client.NewArgs)
-	// StartSession, when non-nil, starts the session in place of the default
-	// startSessionWithResources path (for example client.StartMirroredSession in T0192).
-	StartSession func(ctx context.Context, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error)
-	// Prep holds optional copy-in and seed staging data uploaded before
-	// starting the deferred session when StartSession is nil.
-	Prep *preparedSessionResources
-	// Cleanup releases any temporary files created while preparing the mirror.
-	Cleanup func()
-}
-
-func (p *localMirrorPlan) cleanup() {
-	if p == nil {
-		return
-	}
-	if p.Cleanup != nil {
-		p.Cleanup()
-	}
-	if p.Prep != nil {
-		p.Prep.Cleanup()
-	}
-}
+// localMirrorPlan aliases engine.MirrorPlan so the CLI adapter and engine
+// share one plan representation and single cleanup ownership (decision 0061, T0192).
+type localMirrorPlan = engine.MirrorPlan
 
 // localSyncHandle represents a live two-way folder sync session running while
 // attached to `<brand> <agent> --sync` (decision 0061, T0193).
@@ -132,18 +103,7 @@ func (h localSessionHooks) toEngine(cmd *cobra.Command) engine.LocalHooks {
 	if h.PrepareMirror != nil {
 		fn := h.PrepareMirror
 		out.PrepareMirror = func(ctx context.Context, obs engine.Observer, host client.Host, settings client.Settings, agent agents.Agent, laptopDir string) (*engine.MirrorPlan, error) {
-			plan, err := fn(withMirrorObserver(ctx, obs), cmd, host, settings, agent, laptopDir)
-			if err != nil || plan == nil {
-				return nil, err
-			}
-			return &engine.MirrorPlan{
-				Cwd:          plan.Cwd,
-				DefaultName:  plan.DefaultName,
-				PrepareArgs:  plan.PrepareArgs,
-				StartSession: plan.StartSession,
-				Resources:    plan.Prep,
-				Cleanup:      plan.cleanup,
-			}, nil
+			return fn(withMirrorObserver(ctx, obs), cmd, host, settings, agent, laptopDir)
 		}
 	}
 	if h.PrepareResume != nil {
@@ -204,23 +164,12 @@ func defaultPrepareLocalMirror(ctx context.Context, cmd *cobra.Command, h client
 	}
 	interactive := cmd != nil && prompts(cmd).on
 	eng := appFromContext(ctx).engine
-	plan, err := eng.PrepareLocalMirror(ctx, obs, h, settings, agent, laptopDir, engine.MirrorStartOptions{
+	return eng.PrepareLocalMirror(ctx, obs, h, settings, agent, laptopDir, engine.MirrorStartOptions{
 		Interactive:     interactive,
 		RuntimeManifest: runtimeManifestFunc,
 		RememberSetup:   cliRememberSetup,
 		RememberGrants:  cliRememberGrants,
 	})
-	if err != nil || plan == nil {
-		return nil, err
-	}
-	return &localMirrorPlan{
-		Cwd:          plan.Cwd,
-		DefaultName:  plan.DefaultName,
-		PrepareArgs:  plan.PrepareArgs,
-		StartSession: plan.StartSession,
-		Prep:         plan.Resources,
-		Cleanup:      plan.Cleanup,
-	}, nil
 }
 
 func supportsMirrorWall(level string) bool {

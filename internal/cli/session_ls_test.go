@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -114,5 +115,11 @@ func TestLsNoColorOnTTYAndColorOutEnabled(t *testing.T) {
 	}
 	if !strings.Contains(colorOut.String(), "\x1b[") {
 		t.Fatalf("ls on colour TTY omitted ANSI styling for exposed badge: %q", colorOut.String())
+	}
+}
+
+func TestAgeClampsFutureTimestamps(t *testing.T) {
+	if got := age(time.Now().Add(time.Hour)); got != "0s" {
+		t.Fatalf("age(future) = %q, want \"0s\"", got)
 	}
 }

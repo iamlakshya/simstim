@@ -317,7 +317,7 @@ func TestDefaultPrepareLocalMirrorSendsRepoSandboxFileAndPrintsNotes(t *testing.
 	if err != nil {
 		t.Fatalf("defaultPrepareLocalMirror: %v", err)
 	}
-	defer plan.cleanup()
+	defer plan.CleanupPlan()
 
 	_, stderr := captureOutput(t, func() {
 		// OpenStageSFTP fails after startSession on a fake host without SSH,

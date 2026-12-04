@@ -45,8 +45,9 @@ func hostRestoreCmd() *cobra.Command {
 			if len(res) == 0 {
 				say(cmd, "Nothing to restore on %s.\n", h.Name)
 			}
-			printRestore(ioOf(cmd).Out, res)
-			return nil
+			ew := &errWriter{w: ioOf(cmd).Out}
+			printRestore(ew, res)
+			return ew.err
 		},
 	}
 	addAll(cmd, &all, "also restart sessions that crashed without a host restart")

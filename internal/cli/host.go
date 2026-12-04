@@ -62,9 +62,11 @@ func hostAddCmd() *cobra.Command {
 			"  " + brand.Name + " host add --local",
 		Args: cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			labels := parseLabels(label)
+			labels, err := parseLabels(label)
+			if err != nil {
+				return err
+			}
 			nitroSlotsSet := cmd.Flags().Changed("nitro-slots")
-			var err error
 			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox, separateAccounts, nitroSlots, nitroSlotsSet)
 			if err != nil {
 				return err
@@ -156,6 +158,47 @@ func hostAddCmd() *cobra.Command {
 	f.StringVar(&loc.idleStop, "idle-stop", "", "--local: idle power-off time, or never (default never)")
 	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+func validLabelKey(k string) bool {
+	return k != "" && !strings.ContainsAny(k, " \t\r\n=")
+}
+
+func parseLabels(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	hint := brand.Name + " host add <name> --label env=dev"
+	items, err := parseNameList("--label", values, true, hint)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(items))
+	for _, kv := range items {
+		rawK, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			return nil, &client.UserError{
+				Msg:  fmt.Sprintf("--label %q must be key=value", kv),
+				Hint: hint,
+				Code: "bad_value",
+				Kind: client.KindUsage,
+			}
+		}
+		k := strings.TrimSpace(rawK)
+		if !validLabelKey(k) {
+			return nil, &client.UserError{
+				Msg:  fmt.Sprintf("--label %q is not a valid label key", kv),
+				Hint: hint,
+				Code: "bad_value",
+				Kind: client.KindUsage,
+			}
+		}
+		out[k] = strings.TrimSpace(v)
+	}
+	return out, nil
 }
 
 // hostAddGuide changes the guide that host add offers agents with. Tests

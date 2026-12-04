@@ -94,10 +94,11 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 // (api.CleanText). The JSON keeps the host's own values.
 func printSessions(all []hostSessions) {
 	ios := SystemIOStreams()
-	printSessionsWithDrift(ios.Out, ios.ColorOutEnabled(), all, nil, nil)
+	_ = printSessionsWithDrift(ios.Out, ios.ColorOutEnabled(), all, nil, nil)
 }
 
-func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) {
+func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, settings *client.Settings, hostMap map[string]client.Host) error {
+	ew := &errWriter{w: out}
 	results := make([]hostSessions, len(all))
 	for i, r := range all {
 		results[i] = hostSessions{Host: r.Host, Sessions: client.CleanSessions(r.Sessions), Error: client.CleanLine(r.Error)}
@@ -126,11 +127,11 @@ func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, sett
 	for _, r := range results {
 		host := shown(r.Host)
 		if r.Error != "" {
-			fmt.Fprintf(out, "%s  ◌ %s\n", host, shown(r.Error))
+			fmt.Fprintf(ew, "%s  ◌ %s\n", host, shown(r.Error))
 			continue
 		}
 		if len(r.Sessions) == 0 {
-			fmt.Fprintf(out, "%s  no sessions\n", host)
+			fmt.Fprintf(ew, "%s  no sessions\n", host)
 			continue
 		}
 		ordered, indented := groupSessionsForLS(r.Sessions)
@@ -145,12 +146,13 @@ func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, sett
 				if wl == "" {
 					wl = "-"
 				}
-				fmt.Fprintf(out, "%-14s %-10s %-20s %-9s %-*s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), wallW, wl, stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+				fmt.Fprintf(ew, "%-14s %-10s %-20s %-9s %-*s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), wallW, wl, stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
 			} else {
-				fmt.Fprintf(out, "%-14s %-10s %-20s %-9s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
+				fmt.Fprintf(ew, "%-14s %-10s %-20s %-9s %-*s %6s  %s%s\n", host, shown(s.ID), trunc(name, 20), shown(s.Agent), stateW, stateLabel(s), age(s.CreatedAt), shown(s.Cwd), extra)
 			}
 		}
 	}
+	return ew.err
 }
 
 func groupSessionsForLS(list []client.Session) (ordered []client.Session, indented []bool) {
@@ -221,8 +223,7 @@ func lsCmd() *cobra.Command {
 				hostMap[h.Name] = h
 			}
 			ios := ioOf(cmd)
-			printSessionsWithDrift(ios.Out, ios.ColorOutEnabled() && !boolFlag(cmd, "no-color"), results, settingsPtr, hostMap)
-			return nil
+			return printSessionsWithDrift(ios.Out, ios.ColorOutEnabled() && !boolFlag(cmd, "no-color"), results, settingsPtr, hostMap)
 		},
 	}
 	addHostFlag(cmd, &hostName, "only this host, as the argument does")
@@ -257,15 +258,5 @@ func trunc(s string, n int) string {
 }
 
 func age(t time.Time) string {
-	d := time.Since(t)
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%dd", int(d.Hours()/24))
-	}
+	return ageAt(time.Now(), t)
 }

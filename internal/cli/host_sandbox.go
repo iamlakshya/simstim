@@ -106,7 +106,7 @@ func printKVMLines(rows, hints io.Writer, hostName string, p api.CapProbe) {
 			if hostName != "" {
 				fmt.Fprintf(hints, "    Try: %s host test %s --reconnect\n", brand.Name, client.ShellQuote(hostName))
 			} else {
-				fmt.Fprintf(hints, "    Try: reconnect or restart your login session on the host\n")
+				fmt.Fprintf(hints, "    Try: Reconnect or restart your login session on the host.\n")
 			}
 			return
 		}
@@ -311,7 +311,7 @@ func printGVisorLine(rows, hints io.Writer, p api.CapProbe) {
 func printProcessWallLines(rows, hints io.Writer, p api.CapProbe) {
 	if p.OS != "" && p.OS != "linux" {
 		fmt.Fprintf(rows, "  ✕ process walls require Linux\n")
-		fmt.Fprintf(hints, "    Try: use a Linux host, or run inside a Lima VM on macOS\n")
+		fmt.Fprintf(hints, "    Try: Use a Linux host, or run inside a Lima VM on macOS.\n")
 		return
 	}
 	var proc *api.WallProbe
@@ -329,7 +329,7 @@ func printProcessWallLines(rows, hints io.Writer, p api.CapProbe) {
 		fmt.Fprintf(rows, "  ✓ bubblewrap %s\n", ver)
 	} else {
 		fmt.Fprintf(rows, "  ✕ bubblewrap (bwrap) is not installed\n")
-		fix := "install the bubblewrap package"
+		fix := "Install the bubblewrap package."
 		if proc != nil && proc.Fix != "" && strings.Contains(proc.Reason, "bubblewrap") {
 			fix = proc.Fix
 		}
@@ -356,15 +356,15 @@ func printProcessWallLines(rows, hints io.Writer, p api.CapProbe) {
 
 	if kernelTooOld(p.Kernel) {
 		fmt.Fprintf(rows, "  ✕ kernel %s is older than Linux 5.13\n", p.Kernel)
-		fmt.Fprintf(hints, "    Try: upgrade the host kernel to Linux 5.13 or later\n")
+		fmt.Fprintf(hints, "    Try: Upgrade the host kernel to Linux 5.13 or later.\n")
 	}
 	if p.LandlockABI < 1 {
 		fmt.Fprintf(rows, "  ✕ Landlock is not enabled on this kernel\n")
-		fmt.Fprintf(hints, "    Try: boot a Linux 5.13 or later kernel with Landlock enabled\n")
+		fmt.Fprintf(hints, "    Try: Boot a Linux 5.13 or later kernel with Landlock enabled.\n")
 	}
 	if !p.Seccomp {
 		fmt.Fprintf(rows, "  ✕ seccomp filters are not available\n")
-		fmt.Fprintf(hints, "    Try: run on a Linux host with CONFIG_SECCOMP_FILTER enabled\n")
+		fmt.Fprintf(hints, "    Try: Run on a Linux host with CONFIG_SECCOMP_FILTER enabled.\n")
 	}
 	printUserNSLine(rows, hints, p, proc)
 }
@@ -393,7 +393,7 @@ func printUserNSLine(rows, hints io.Writer, p api.CapProbe, proc *api.WallProbe)
 		if procFailedOnUserNS(p, proc) && proc.Fix != "" {
 			fmt.Fprintf(hints, "    Try: %s\n", proc.Fix)
 		} else {
-			fmt.Fprintf(hints, "    Try: enable unprivileged user namespaces on this host\n")
+			fmt.Fprintf(hints, "    Try: Enable unprivileged user namespaces on this host.\n")
 		}
 		return
 	}

@@ -301,9 +301,17 @@ func TestListFlagsAcceptRepeatedAndCommas(t *testing.T) {
 	})
 
 	t.Run("host add --label", func(t *testing.T) {
-		labels := parseLabels([]string{"provider=gcp,region=eu", "tier=dev"})
-		if labels["provider"] != "gcp" || labels["region"] != "eu" || labels["tier"] != "dev" {
-			t.Errorf("parseLabels = %+v", labels)
+		labels, err := parseLabels([]string{"provider=gcp,region=eu", "tier=dev"})
+		if err != nil || labels["provider"] != "gcp" || labels["region"] != "eu" || labels["tier"] != "dev" {
+			t.Errorf("parseLabels = (%+v, %v)", labels, err)
+		}
+		for _, bad := range []string{"foo", "=bar", "bad key=1", "a\tb=1"} {
+			if _, err := parseLabels([]string{bad}); err == nil {
+				t.Errorf("parseLabels(%q) succeeded, want error", bad)
+			}
+		}
+		if got, code := lineErr(t, "host", "add", "box", "--label", "bad key=1"); code != 2 {
+			t.Errorf("host add --label bad key: exit %d, want 2\n%s", code, got)
 		}
 	})
 

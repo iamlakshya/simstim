@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -36,8 +37,18 @@ var helpGroups = []HelpGroup{
 	{ID: "setup", Title: "Setup and help", Commands: []string{"setup", "doctor", "debug", "config", "api", "mcp", "ssh-config", "demo", "upgrade", "version", "completion", "help"}},
 }
 
-// HelpGroups returns the root help's groups, for the reference docs.
-func HelpGroups() []HelpGroup { return helpGroups }
+// HelpGroups returns a copy of the root help's groups, for the reference docs.
+func HelpGroups() []HelpGroup {
+	out := make([]HelpGroup, len(helpGroups))
+	for i, g := range helpGroups {
+		out[i] = HelpGroup{
+			ID:       g.ID,
+			Title:    g.Title,
+			Commands: slices.Clone(g.Commands),
+		}
+	}
+	return out
+}
 
 // helpWidth is the width that the help fits in: a line of any command's
 // help, or of a topic, is at most this many columns.

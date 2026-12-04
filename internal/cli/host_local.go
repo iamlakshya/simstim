@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -231,17 +230,4 @@ func checkNonLocalFlags(cmd *cobra.Command) error {
 		}
 	}
 	return nil
-}
-
-func parseLabels(values []string) map[string]string {
-	items, _ := parseNameList("--label", values, true, "")
-	if len(items) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	for _, kv := range items {
-		k, v, _ := strings.Cut(kv, "=")
-		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
-	}
-	return out
 }

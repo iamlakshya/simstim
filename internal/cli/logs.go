@@ -105,11 +105,13 @@ func runLogsSnapshot(cmd *cobra.Command, a address, since string, asJSON bool) e
 		}
 		out := ioOf(cmd).Out
 		if len(res.Entries) == 0 {
-			fmt.Fprintln(out, "No log entries.")
-			return nil
+			_, err := fmt.Fprintln(out, "No log entries.")
+			return err
 		}
 		for _, e := range res.Entries {
-			fmt.Fprintln(out, render.FormatSessionLogLine(e, time.Local))
+			if _, err := fmt.Fprintln(out, render.FormatSessionLogLine(e, time.Local)); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
