@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,6 +173,8 @@ func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
 	}
 	started := make(chan struct{})
 	releaseReq := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseReq) }) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-started:
@@ -183,10 +186,19 @@ func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	fetchDone := make(chan error, 1)
+	fetchCtx, cancelFetch := context.WithCancel(context.Background())
+	var fetchErr error
+	fetchDone := make(chan struct{})
 	go func() {
-		fetchDone <- Fetch(context.Background(), "1.2.3", srv.URL, cache)
+		defer close(fetchDone)
+		fetchErr = Fetch(fetchCtx, "1.2.3", srv.URL, cache)
 	}()
+	// LIFO cleanup order: cancel fetch, unblock handler, join goroutine, then close server.
+	t.Cleanup(func() {
+		cancelFetch()
+		release()
+		<-fetchDone
+	})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -203,11 +215,11 @@ func TestFetchRejectsPartialOrVTOnlyCacheAndDoesNotBlockReaders(t *testing.T) {
 	select {
 	case <-readDone:
 	case <-time.After(time.Second):
-		close(releaseReq)
 		t.Fatal("readers blocked on store lock while Fetch was downloading")
 	}
-	close(releaseReq)
-	if err := <-fetchDone; err == nil {
+	release()
+	<-fetchDone
+	if fetchErr == nil {
 		t.Fatal("Fetch succeeded despite HTTP 500")
 	}
 }
@@ -216,6 +228,8 @@ func TestFetchContextCancellationWhileQueued(t *testing.T) {
 	store := NewStore(embed.FS{})
 	started := make(chan struct{})
 	releaseReq := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseReq) }) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case <-started:
@@ -227,10 +241,18 @@ func TestFetchContextCancellationWhileQueued(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	firstDone := make(chan error, 1)
+	firstCtx, cancelFirst := context.WithCancel(context.Background())
+	firstDone := make(chan struct{})
 	go func() {
-		firstDone <- store.Fetch(context.Background(), "1.2.3", srv.URL, t.TempDir())
+		defer close(firstDone)
+		_ = store.Fetch(firstCtx, "1.2.3", srv.URL, t.TempDir())
 	}()
+	// LIFO cleanup order: cancel first fetch, unblock handler, join goroutine, then close server.
+	t.Cleanup(func() {
+		cancelFirst()
+		release()
+		<-firstDone
+	})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -246,23 +268,28 @@ func TestFetchContextCancellationWhileQueued(t *testing.T) {
 
 	// 2. Context cancelled while blocked waiting on the gate unblocks promptly.
 	waitCtx, cancel2 := context.WithCancel(context.Background())
-	queuedDone := make(chan error, 1)
+	var queuedErr error
+	queuedDone := make(chan struct{})
 	go func() {
-		queuedDone <- store.Fetch(waitCtx, "1.2.3", srv.URL, t.TempDir())
+		defer close(queuedDone)
+		queuedErr = store.Fetch(waitCtx, "1.2.3", srv.URL, t.TempDir())
 	}()
+	t.Cleanup(func() {
+		cancel2()
+		<-queuedDone
+	})
 	time.Sleep(25 * time.Millisecond)
 	cancel2()
 	select {
-	case err := <-queuedDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("mid-wait cancelled Fetch = %v, want context.Canceled", err)
+	case <-queuedDone:
+		if !errors.Is(queuedErr, context.Canceled) {
+			t.Fatalf("mid-wait cancelled Fetch = %v, want context.Canceled", queuedErr)
 		}
 	case <-time.After(time.Second):
-		close(releaseReq)
 		t.Fatal("queued Fetch ignored context cancellation while waiting for active download")
 	}
 
-	close(releaseReq)
+	release()
 	<-firstDone
 }
 
