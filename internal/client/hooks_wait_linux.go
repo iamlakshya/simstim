@@ -11,7 +11,7 @@ import (
 // waitOwnedPIDUnreaped blocks until pid has exited while leaving it unreaped
 // so killOwnedProcessGroup can signal -pid before cmd.Wait releases the PID.
 func waitOwnedPIDUnreaped(pid int) bool {
-	var siginfo [128]byte
+	var siginfo [16]uint64
 	for {
 		//nolint:gosec // G103: Linux waitid(2) takes a pointer to siginfo_t.
 		_, _, errno := unix.Syscall6(
@@ -26,6 +26,6 @@ func waitOwnedPIDUnreaped(pid int) bool {
 		if errno == unix.EINTR {
 			continue
 		}
-		return errno == 0 || errno == unix.ECHILD
+		return errno == 0
 	}
 }
