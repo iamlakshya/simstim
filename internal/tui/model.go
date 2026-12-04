@@ -299,6 +299,7 @@ type (
 		grantWarn       *client.UserError // the answers about repository grants did not parse
 		wallNotice      string            // unpinned host or raised-config notice
 		unpinnedHost    string            // host name when wallNotice is an unpinned notice
+		passOverNotice  string            // rule-derived host failover notice
 		downgradePrompt *downgradeInfo    // non-nil when confirmation is required to downgrade
 		hookFails       []client.HookFailure
 	}

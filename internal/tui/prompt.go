@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // The prompt line (docs/contributing/ux-spec.md 2.3) sits above the keys. "/" searches the
@@ -26,15 +27,16 @@ const (
 )
 
 type promptState struct {
-	mode     promptMode
-	in       input
-	host     string   // where a new session starts
-	sel      int      // the selected search result
-	folders  []string // the host's completions for the folder being typed
-	asked    string   // the folder prefix last asked for
-	starting bool
-	err      error
-	at       time.Time
+	mode         promptMode
+	in           input
+	host         string                   // where a new session starts
+	hostRuleMeta engine.CandidateRuleMeta // rule-derived failover candidates
+	sel          int                      // the selected search result
+	folders      []string                 // the host's completions for the folder being typed
+	asked        string                   // the folder prefix last asked for
+	starting     bool
+	err          error
+	at           time.Time
 }
 
 func (m *Model) openSearch() tea.Cmd {
@@ -43,21 +45,23 @@ func (m *Model) openSearch() tea.Cmd {
 }
 
 func (m *Model) openQuickStart() tea.Cmd {
-	h, auto, reason := m.newSessionTargetWithReason()
-	if auto {
+	t := m.resolveNewSessionTarget()
+	if t.auto {
 		d := newSessionDialogAuto(m)
-		d.hostReason = reason
+		if t.meta.Source == "rule" {
+			d.hostReason = t.meta.Reason
+		}
 		m.modal = d
 		return nil
 	}
-	if h == nil {
+	if t.h == nil {
 		m.backToHosts()
 		if k := m.cmdKey("session: new"); k != "" {
 			return m.toast(toastInfo, fmt.Sprintf("Choose a host, then press %s.", k))
 		}
 		return m.toast(toastInfo, "Choose a host, then start a session.")
 	}
-	m.prompt = &promptState{mode: promptNew, host: h.name(), in: newInput("", m.defaultAgent(h)+" ~/folder name"), at: m.now()}
+	m.prompt = &promptState{mode: promptNew, host: t.h.name(), hostRuleMeta: t.meta, in: newInput("", m.defaultAgent(t.h)+" ~/folder name"), at: m.now()}
 	return nil
 }
 
@@ -266,6 +270,10 @@ func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "ctrl+f":
 		d := newSessionDialog(m, h)
+		if p.hostRuleMeta.Source == "rule" {
+			d.hostReason = p.hostRuleMeta.Reason
+			d.hostRuleMeta = p.hostRuleMeta
+		}
 		a := quickArgs(p.in.value(), agentsOn(h), m.defaultAgent(h))
 		for i, c := range d.choices {
 			if c.kind == a.Agent {
@@ -281,7 +289,7 @@ func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 		a := quickArgs(p.in.value(), agentsOn(h), m.defaultAgent(h))
 		p.starting, p.err = true, nil
 		m.lastAgent[h.name()] = a.Agent
-		return m.startSession(h, startReq{args: a, attach: ks == "enter", line: p})
+		return m.startSession(h, startReq{args: a, attach: ks == "enter", candidateMeta: p.hostRuleMeta, line: p})
 	}
 	if p.in.key(k) {
 		p.err = nil

@@ -10,6 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // modal is a notched dialog over the launcher. Only one shows at a time.
@@ -36,25 +37,26 @@ type agentChoice struct {
 }
 
 type newSession struct {
-	host        string
-	hostChoices []string
-	hostReason  string // attribution when pre-filled by a sandbox.host rule (spec 18.2)
-	hi          int
-	choices     []agentChoice
-	ai          int
-	field       int // 0 agent, 1 folder, 2 name, 3 worktree, 4 command (only for "other"), 5 wall, 6 host
-	command     input
-	folder      input
-	name        input
-	worktree    bool
-	wi          int      // index into formWallChoices
-	floor       string   // host's pinned floor for auto (<floor>) display
-	suggest     []string // folder completions for the current folder text
-	hints       bool     // suggest holds recent folders and repositories, not completions
-	si          int      // the next suggestion Tab takes
-	finding     bool     // the host's agents are not known yet
-	starting    bool
-	err         error
+	host         string
+	hostChoices  []string
+	hostReason   string                   // attribution when pre-filled by a sandbox.host rule (spec 18.2)
+	hostRuleMeta engine.CandidateRuleMeta // rule-derived candidate list until host changes
+	hi           int
+	choices      []agentChoice
+	ai           int
+	field        int // 0 agent, 1 folder, 2 name, 3 worktree, 4 command (only for "other"), 5 wall, 6 host
+	command      input
+	folder       input
+	name         input
+	worktree     bool
+	wi           int      // index into formWallChoices
+	floor        string   // host's pinned floor for auto (<floor>) display
+	suggest      []string // folder completions for the current folder text
+	hints        bool     // suggest holds recent folders and repositories, not completions
+	si           int      // the next suggestion Tab takes
+	finding      bool     // the host's agents are not known yet
+	starting     bool
+	err          error
 }
 
 const labelW = 11
@@ -278,7 +280,7 @@ func (d *newSession) submit(m *Model, attach bool) tea.Cmd {
 		return nil
 	}
 	d.starting, d.err = true, nil
-	return m.startSession(h, startReq{args: a, attach: attach, form: d})
+	return m.startSession(h, startReq{args: a, attach: attach, candidateMeta: d.hostRuleMeta, form: d})
 }
 
 // agentKey moves through the agents: arrows and h l, space, or a letter,

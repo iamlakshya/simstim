@@ -319,34 +319,50 @@ func (c *slowFactsConn) Facts(ctx context.Context) (api.HostFacts, error) {
 func TestAutoLauncherNeedHonoursSessionsMemoryMaxAndErrors(t *testing.T) {
 	s := client.DefaultSettings()
 	s.Sessions.MemoryMax = "16G"
-	need, err := autoLauncherNeed(s, "claude", api.LevelGVisor)
+	req, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
+		Settings: s,
+		WallFlag: api.LevelGVisor,
+		Agent:    "claude",
+	})
 	if err != nil {
-		t.Fatalf("autoLauncherNeed: %v", err)
+		t.Fatalf("BuildPlaceRequest: %v", err)
 	}
-	if need.Memory != 16<<30 {
-		t.Fatalf("need.Memory = %d, want %d from sessions.memory_max", need.Memory, int64(16<<30))
+	if req.Need.Memory != 16<<30 {
+		t.Fatalf("need.Memory = %d, want %d from sessions.memory_max", req.Need.Memory, int64(16<<30))
 	}
 
 	// Explicit sandbox.memory = "auto" skips sessions.memory_max.
 	s.Sandbox.Memory = "auto"
-	needAuto, err := autoLauncherNeed(s, "claude", api.LevelGVisor)
+	reqAuto, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
+		Settings: s,
+		WallFlag: api.LevelGVisor,
+		Agent:    "claude",
+	})
 	if err != nil {
-		t.Fatalf("autoLauncherNeed(auto): %v", err)
+		t.Fatalf("BuildPlaceRequest(auto): %v", err)
 	}
-	if needAuto.Memory == 16<<30 {
-		t.Fatalf("explicit sandbox.memory=auto should skip sessions.memory_max, got %d", needAuto.Memory)
+	if reqAuto.Need.Memory == 16<<30 {
+		t.Fatalf("explicit sandbox.memory=auto should skip sessions.memory_max, got %d", reqAuto.Need.Memory)
 	}
 
 	// Invalid sandbox.memory returns an error instead of being dropped.
 	s.Sandbox.Memory = "not-a-size"
-	if _, err := autoLauncherNeed(s, "claude", api.LevelGVisor); err == nil {
+	if _, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
+		Settings: s,
+		WallFlag: api.LevelGVisor,
+		Agent:    "claude",
+	}); err == nil {
 		t.Fatal("expected error for invalid sandbox.memory")
 	}
 
 	// Invalid SSH key layer returns an error instead of being dropped.
 	bad := client.DefaultSettings()
 	bad.Sandbox.SSHKeys = []string{"bad key name!"}
-	if _, err := autoLauncherSecrets(bad, client.NewArgs{Agent: "claude"}, api.LevelGVisor); err == nil {
+	if _, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
+		Settings: bad,
+		WallFlag: api.LevelGVisor,
+		Agent:    "claude",
+	}); err == nil {
 		t.Fatal("expected error for invalid sandbox.ssh_keys")
 	}
 }

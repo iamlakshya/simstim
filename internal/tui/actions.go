@@ -52,203 +52,192 @@ func (m *Model) startSession(h *hostConn, r startReq) tea.Cmd {
 	if err := client.CheckSessionName(r.args.Name); err != nil {
 		return func() tea.Msg { return startedMsg{startReq: r, err: err} }
 	}
-	if !h.online() {
+	if len(r.candidateMeta.Candidates) <= 1 && !h.online() {
 		err := offlineErr(h)
 		return func() tea.Msg { return startedMsg{startReq: r, err: err} }
 	}
-	s, warnCmd := m.refreshSettings()
+	_, isReal := m.be.(realBackend)
+	var settingsPtr *client.Settings
+	var warnCmd tea.Cmd
+	if !isReal {
+		s, w := m.refreshSettings()
+		settingsPtr, warnCmd = &s, w
+	}
+	candConns := m.snapshotCandidateConns(r.candidateMeta)
 	c, be, host, eng, term := h.conn, m.be, h.host, m.eng, m.terminalInfo()
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
-		var wallNotice, unpinnedHost string
-		obs := engine.FuncObserver{
-			OnStep: func(st engine.Step) {
-				switch st.ID {
-				case "session.wall_unpinned":
-					wallNotice, unpinnedHost = st.Message, host.Name
-				case "session.wall_raised":
-					if wallNotice == "" {
-						wallNotice = st.Message
-					}
-				}
-			},
-		}
-		baseArgs := r.args
-		sCopy := s
-		var hookFails []client.HookFailure
-		sctx := withTUIHookSink(ctx, be, &hookFails)
-		startReq := engine.StartSessionRequest{
-			Host:               host,
-			Conn:               tuiConnAdapter{c: c},
-			Settings:           &sCopy,
-			BaseArgs:           &baseArgs,
-			Agent:              r.args.Agent,
-			AgentExplicit:      r.args.Agent != "",
-			AgentArgs:          r.args.AgentArgs,
-			Continue:           r.args.Continue,
-			Argv:               r.args.Argv,
-			Dir:                r.args.Cwd,
-			DirExplicit:        r.args.Cwd != "",
-			MakeFolder:         r.args.MakeFolder,
-			Name:               r.args.Name,
-			Worktree:           r.args.Worktree,
-			Base:               r.args.Base,
-			Inline:             r.args.Inline,
-			Wall:               r.args.Wall,
-			Downgrade:          r.args.Downgrade,
-			WallResolved:       r.wallResolved,
-			Setup:              r.args.Setup,
-			Need:               r.args.Need,
-			PlacedBy:           r.args.PlacedBy,
-			PlaceReason:        r.args.PlaceReason,
-			PreFetchedSecrets:  r.args.Secrets,
-			SecretBinds:        r.args.SecretBinds,
-			SSHKeys:            r.args.SSHKeys,
-			SetupAnswers:       r.answers,
-			SetupAnswered:      r.answered,
-			GrantAnswers:       r.grantAnswers,
-			GrantAnswered:      r.grantAnswered,
-			SkipRuntimeUpgrade: true,
-			SkipRemember:       true,
-			ReturnQuestions:    true,
-			Terminal:           term,
-			ProbeWall: func(pctx context.Context) (string, error) {
-				lvl, perr := probeConnWall(pctx, c)
-				return lvl.String(), perr
-			},
-			LoadSetupAnswers: be.SetupAnswers,
-			LoadGrantAnswers: be.GrantAnswers,
-		}
-		if _, isReal := be.(realBackend); isReal {
-			if raw, rerr := eng.Store().LoadSettingsRawStrict(); rerr == nil {
-				startReq.RawSettings = &raw
-			}
-		} else {
-			startReq.FetchSecrets = be.Secrets
-		}
-		res, err := eng.StartSession(sctx, startReq, obs)
-		if res != nil {
-			r.args = res.ResolvedArgs
-			r.answered, r.answers = res.SetupAnswered, res.SetupAnswers
-			r.grantAnswered, r.grantAnswers = res.GrantAnswered, res.GrantAnswers
-			if res.DowngradePrompt != nil {
-				dp := res.DowngradePrompt
-				return startedMsg{
-					startReq: r,
-					downgradePrompt: &downgradeInfo{
-						host:   dp.Host,
-						floor:  dp.Floor,
-						from:   dp.From,
-						want:   dp.Want,
-						shared: dp.Shared,
-					},
-				}
-			}
-			if !r.wallResolved && res.WallPlan.Level != "" {
-				r.wallResolved = true
-			}
-			return startedMsg{
-				startReq:     r,
-				s:            res.Session,
-				err:          err,
-				warn:         res.SetupWarning,
-				grantWarn:    res.GrantWarning,
-				wallNotice:   wallNotice,
-				unpinnedHost: unpinnedHost,
-				hookFails:    hookFails,
-			}
-		}
-		return startedMsg{startReq: r, err: err, wallNotice: wallNotice, unpinnedHost: unpinnedHost, hookFails: hookFails}
+		return runStartSession(ctx, eng, be, host, c, r, settingsPtr, term, candConns)
 	}))
 }
 
-func (m *Model) shouldShowWallNotice(notice, unpinnedHost string) bool {
-	if notice == "" {
-		return false
+func buildStartSessionRequest(
+	be Backend,
+	host client.Host,
+	c Conn,
+	r startReq,
+	settings *client.Settings,
+	term engine.Terminal,
+) engine.StartSessionRequest {
+	baseArgs := r.args
+	req := engine.StartSessionRequest{
+		Host:               host,
+		Conn:               tuiConnAdapter{c: c},
+		BaseArgs:           &baseArgs,
+		Agent:              r.args.Agent,
+		AgentExplicit:      r.args.Agent != "",
+		AgentArgs:          r.args.AgentArgs,
+		Continue:           r.args.Continue,
+		Argv:               r.args.Argv,
+		Dir:                r.args.Cwd,
+		DirExplicit:        r.args.Cwd != "",
+		MakeFolder:         r.args.MakeFolder,
+		Name:               r.args.Name,
+		Worktree:           r.args.Worktree,
+		Base:               r.args.Base,
+		Inline:             r.args.Inline,
+		Wall:               r.args.Wall,
+		Downgrade:          r.args.Downgrade,
+		WallResolved:       r.wallResolved,
+		Setup:              r.args.Setup,
+		Need:               r.args.Need,
+		PlacedBy:           r.args.PlacedBy,
+		PlaceReason:        r.args.PlaceReason,
+		AutoCandidate:      r.autoCandidate,
+		AutoBaseNeed:       r.autoBaseNeed,
+		PreFetchedSecrets:  r.args.Secrets,
+		SecretBinds:        r.args.SecretBinds,
+		SSHKeys:            r.args.SSHKeys,
+		SetupAnswers:       r.answers,
+		SetupAnswered:      r.answered,
+		GrantAnswers:       r.grantAnswers,
+		GrantAnswered:      r.grantAnswered,
+		SkipRuntimeUpgrade: r.autoCandidate == nil || !r.autoCandidate.NeedsRuntime,
+		SkipRemember:       true,
+		ReturnQuestions:    true,
+		Terminal:           term,
+		ProbeWall: func(pctx context.Context) (string, error) {
+			lvl, perr := probeConnWall(pctx, c)
+			return lvl.String(), perr
+		},
+		LoadSetupAnswers: be.SetupAnswers,
+		LoadGrantAnswers: be.GrantAnswers,
 	}
-	if unpinnedHost == "" {
-		return true
+	if settings != nil {
+		sCopy := *settings
+		req.Settings = &sCopy
+		req.FetchSecrets = be.Secrets
 	}
-	if m.unpinnedNoted[unpinnedHost] {
-		return false
-	}
-	m.unpinnedNoted[unpinnedHost] = true
-	return true
+	return req
 }
 
-// onStarted shows how a start went, and a warning about the user's answers
-// about setup scripts, when they could not be read.
-func (m *Model) onStarted(msg startedMsg) tea.Cmd {
-	cmd := m.showStarted(msg)
-	var cmds []tea.Cmd
-	if m.shouldShowWallNotice(msg.wallNotice, msg.unpinnedHost) {
-		cmds = append(cmds, m.toast(toastInfo, msg.wallNotice))
+func runStartSession(
+	ctx context.Context,
+	eng *engine.Engine,
+	be Backend,
+	host client.Host,
+	c Conn,
+	r startReq,
+	settings *client.Settings,
+	term engine.Terminal,
+	candConns map[string]candConnSnap,
+) startedMsg {
+	var wallNotice, unpinnedHost, passOverNotice string
+	activeHost := host.Name
+	obs := engine.FuncObserver{
+		OnStep: func(st engine.Step) {
+			switch st.ID {
+			case "session.wall_unpinned":
+				wallNotice, unpinnedHost = st.Message, activeHost
+			case "session.wall_raised":
+				if wallNotice == "" {
+					wallNotice = st.Message
+				}
+			case "session.host_pass_over":
+				passOverNotice = st.Message
+			}
+		},
 	}
-	if w := msg.warn; w != nil {
-		cmds = append(cmds, m.toastSetupWarn(w))
-	}
-	if w := msg.grantWarn; w != nil {
-		cmds = append(cmds, m.toastSetupWarn(w))
-	}
-	if msg.err == nil && msg.s != nil {
-		for _, n := range msg.s.Notes {
-			cmds = append(cmds, m.toast(toastInfo, client.CleanLine(n)))
+	var hookFails []client.HookFailure
+	sctx := withTUIHookSink(ctx, be, &hookFails)
+	req := buildStartSessionRequest(be, host, c, r, settings, term)
+
+	var res *engine.StartSessionResult
+	var err error
+	if len(r.candidateMeta.Candidates) > 0 {
+		meta := r.candidateMeta
+		meta.PrepareCandidate = func(cand client.Host, candReq *engine.StartSessionRequest) error {
+			activeHost = cand.Name
+			return applyCandidateConn(cand, r.host, candConns, candReq)
 		}
+		res, err = eng.StartSessionOnCandidates(sctx, req, meta, nil, obs)
+	} else {
+		res, err = eng.StartSession(sctx, req, obs)
 	}
-	cmds = append(cmds, m.hookWarningCmds(msg.hookFails)...)
-	if cmd != nil {
-		cmds = append(cmds, cmd)
-	}
-	return tea.Batch(cmds...)
+	return startedMsgFromResult(r, res, err, wallNotice, unpinnedHost, passOverNotice, hookFails)
 }
 
-// showStarted shows how a start went, in the form or the quick-start line
-// that waits for it, or opens the host's question about it. After esc,
-// nothing waits: the launcher asks nothing, and does not attach to the
-// session.
-func (m *Model) showStarted(msg startedMsg) tea.Cmd {
-	d, p := m.waiting(msg.startReq)
-	waited := d != nil || p != nil
-	if handled, cmd := m.openStartQuestion(msg, waited); handled {
-		return cmd
+func applyCandidateConn(cand client.Host, initialHost string, candConns map[string]candConnSnap, candReq *engine.StartSessionRequest) error {
+	sn := candConns[cand.Name]
+	if !sn.online || sn.conn == nil {
+		return sn.err
 	}
-	if msg.err != nil {
-		handled, cmd := m.handleAutoStartError(msg, waited)
-		if handled {
-			return cmd
+	cc := sn.conn
+	candReq.Conn = tuiConnAdapter{c: cc}
+	candReq.ProbeWall = func(pctx context.Context) (string, error) {
+		lvl, perr := probeConnWall(pctx, cc)
+		return lvl.String(), perr
+	}
+	if cand.Name != initialHost {
+		candReq.PreFetchedSecrets = nil
+		candReq.SecretBinds = nil
+	}
+	return nil
+}
+
+func startedMsgFromResult(
+	r startReq,
+	res *engine.StartSessionResult,
+	err error,
+	wallNotice, unpinnedHost, passOverNotice string,
+	hookFails []client.HookFailure,
+) startedMsg {
+	if res == nil {
+		return startedMsg{startReq: r, err: err, wallNotice: wallNotice, unpinnedHost: unpinnedHost, passOverNotice: passOverNotice, hookFails: hookFails}
+	}
+	if res.Host.Name != "" {
+		r.host = res.Host.Name
+		r.candidateMeta = engine.CandidateRuleMeta{}
+	}
+	r.args = res.ResolvedArgs
+	r.answered, r.answers = res.SetupAnswered, res.SetupAnswers
+	r.grantAnswered, r.grantAnswers = res.GrantAnswered, res.GrantAnswers
+	if res.DowngradePrompt != nil {
+		dp := res.DowngradePrompt
+		return startedMsg{
+			startReq: r,
+			downgradePrompt: &downgradeInfo{
+				host:   dp.Host,
+				floor:  dp.Floor,
+				from:   dp.From,
+				want:   dp.Want,
+				shared: dp.Shared,
+			},
 		}
-		if d != nil {
-			d.starting, d.err = false, msg.err
-			return cmd
-		}
-		if p != nil {
-			p.starting, p.err = false, msg.err
-		}
-		return tea.Batch(cmd, m.toastErr(msg.err))
 	}
-	if d != nil {
-		m.lastAgent[msg.host] = d.agent()
-		m.modal = nil
+	if !r.wallResolved && res.WallPlan.Level != "" {
+		r.wallResolved = true
 	}
-	if p != nil {
-		m.prompt = nil
+	return startedMsg{
+		startReq:       r,
+		s:              res.Session,
+		err:            err,
+		warn:           res.SetupWarning,
+		grantWarn:      res.GrantWarning,
+		wallNotice:     wallNotice,
+		unpinnedHost:   unpinnedHost,
+		passOverNotice: passOverNotice,
+		hookFails:      hookFails,
 	}
-	h := m.hostByName(msg.host)
-	if h == nil || msg.s == nil {
-		return m.cancelPlacement(msg.resID)
-	}
-	h.sessions = append(h.sessions, *msg.s)
-	h.changes++
-	if waited {
-		if m.screen != scrSessions || m.cur != "" && m.cur != h.name() {
-			m.openHost(h)
-		}
-		m.sel, m.autoSel = sessKey{h.name(), msg.s.ID}, false
-		m.syncSel()
-		if msg.attach {
-			return m.jack(h, msg.s.ID, msg.s.Name)
-		}
-	}
-	return tea.Batch(m.toast(toastSuccess, fmt.Sprintf("Started %s on %s.", msg.s.Name, h.name())), m.listSessions(h))
 }
 
 func (m *Model) attachSelected() tea.Cmd {
@@ -312,39 +301,6 @@ func (m *Model) openSandboxShell() tea.Cmd {
 		}
 		return shellOpenedMsg{h: h, hostName: hostName, conn: c, s: res.Session, created: res.Created, hookFails: hookFails}
 	}))
-}
-
-func (m *Model) onShellOpened(msg shellOpenedMsg) tea.Cmd {
-	if msg.err != nil {
-		return m.toastErr(msg.err)
-	}
-	if msg.s == nil {
-		return nil
-	}
-	// Verify the original accepted host connection is still live and unchanged;
-	// never resolve a new host under an old selection (cli-spec 15.2).
-	var found *hostConn
-	for _, h := range m.hosts {
-		if h == msg.h && h.conn == msg.conn && h.name() == msg.hostName {
-			found = h
-			break
-		}
-	}
-	if found == nil {
-		return m.toastErr(&client.UserError{
-			Msg:  msg.hostName + " changed while opening the shell",
-			Hint: "Select the session again and retry.",
-			Code: "host_changed",
-		})
-	}
-	if msg.created {
-		found.sessions = append(found.sessions, *msg.s)
-		found.changes++
-	}
-	m.sel, m.autoSel = sessKey{found.name(), msg.s.ID}, false
-	m.syncSel()
-	cmds := append(m.hookWarningCmds(msg.hookFails), m.jack(found, msg.s.ID, msg.s.Name))
-	return tea.Batch(cmds...)
 }
 
 // copyAttach copies the command that attaches to the selected session. It

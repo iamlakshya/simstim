@@ -16,6 +16,10 @@ type CandidateRuleMeta struct {
 	Source     string // e.g. "rule"
 	Reason     string // e.g. "from the rule for github.com/acme/*"
 	RuleLabel  string // e.g. "github.com/acme/*"
+	// PrepareCandidate optionally adjusts a per-candidate StartSessionRequest
+	// (such as attaching a pre-opened connection and wall probe for cand, or
+	// returning a pass-over error when cand is offline).
+	PrepareCandidate func(cand client.Host, req *StartSessionRequest) error
 }
 
 // ResolvedStartSession holds the target host, failover candidates and resolved
@@ -146,6 +150,11 @@ func (e *Engine) StartSessionOnCandidates(
 	obs = SafeObserver(obs)
 	return e.startOnCandidates(ctx, req.Host, meta, func(cand client.Host, passed []client.HostPassOver) (*StartSessionResult, bool, error) {
 		candReq := candidateStartRequest(req, cand, meta)
+		if meta.PrepareCandidate != nil {
+			if err := meta.PrepareCandidate(cand, &candReq); err != nil {
+				return nil, false, err
+			}
+		}
 		if runPrepared != nil {
 			return e.startPreparedOnCandidate(ctx, candReq, meta, passed, runPrepared, obs)
 		}

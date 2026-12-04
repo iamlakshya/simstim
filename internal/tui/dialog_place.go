@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/image"
 )
 
 type factsConn interface {
@@ -98,13 +96,20 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 	if err := client.CheckSessionName(r.args.Name); err != nil {
 		return func() tea.Msg { return startedMsg{startReq: r, err: err} }
 	}
-	s, warnCmd := m.refreshSettings()
+	store := m.eng.Store()
+	var s client.Settings
+	var warnCmd tea.Cmd
+	if _, isReal := m.be.(realBackend); isReal {
+		var err error
+		s, err = store.LoadSettingsStrict()
+		if err != nil {
+			return func() tea.Msg { return startedMsg{startReq: r, err: err} }
+		}
+	} else {
+		s, warnCmd = m.refreshSettings()
+	}
 	if r.autoAttempt == 0 {
 		r.autoWall = r.args.Wall
-	}
-	minLevel, err := client.ResolveAutoMinLevel(s, r.autoWall)
-	if err != nil {
-		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
 	}
 
 	byName := make(map[string]placeHostSnap, len(m.hosts))
@@ -120,21 +125,18 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 			rtt:      hc.rtt.mid,
 		}
 	}
-	need, err := autoLauncherNeed(s, r.args.Agent, minLevel)
-	if err != nil {
-		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
-	}
-	reqSecrets, err := autoLauncherSecrets(s, r.args, minLevel)
-	if err != nil {
-		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
-	}
-	req := client.PlaceRequest{
+	req, err := client.BuildPlaceRequest(client.PlaceRequestOptions{
 		Settings: s,
-		Need:     need,
-		Secrets:  reqSecrets,
-		Exclude:  r.autoTried,
+		WallFlag: r.autoWall,
+		Agent:    r.args.Agent,
+		Image:    r.args.Image,
+		Expose:   r.args.ExposedSecrets,
+		SSHKeys:  r.args.SSHKeys,
+	})
+	if err != nil {
+		return tea.Batch(warnCmd, func() tea.Msg { return startedMsg{startReq: r, err: err} })
 	}
-	store := m.eng.Store()
+	req.Exclude = r.autoTried
 
 	return tea.Batch(warnCmd, m.bgCmd(func(ctx context.Context) tea.Msg {
 		out, perr := client.Place(client.WithStore(ctx, store), hosts, req, client.PlaceHooks{
@@ -145,51 +147,22 @@ func (m *Model) startAutoSession(r startReq) tea.Cmd {
 		if perr != nil {
 			return autoPlacedMsg{req: r, err: perr}
 		}
+		chosen := out.Chosen
+		baseNeed := req.Need
+		r.autoCandidate = &chosen
+		r.autoBaseNeed = &baseNeed
 		r.args.PlacedBy = client.HostAuto
 		r.args.PlaceReason = out.Chosen.Reason
 		chosenNeed := out.Chosen.Need
 		if chosenNeed.Memory == 0 && chosenNeed.MinLevel == "" {
-			chosenNeed = need
+			chosenNeed = req.Need
 		}
 		r.args.Need = &chosenNeed
-		r.args.Wall = client.ResolveAutoStartWall(out.Chosen, need)
+		r.args.Wall = client.ResolveAutoStartWall(out.Chosen, req.Need)
 		r.resID = out.ReservationID
 		r.autoAttempt++
 		return autoPlacedMsg{req: r, host: out.Chosen.Host.Name, resID: out.ReservationID}
 	}))
-}
-
-func autoLauncherSecrets(s client.Settings, args client.NewArgs, minLevel string) ([]string, error) {
-	secretNames := client.GatewaySecretNames(s, client.Host{}, args.Agent, minLevel, s.Sandbox.Secrets, args.ExposedSecrets)
-	sshKeys, err := client.MergeSSHKeyLayers(s.Sandbox.SSHKeys, nil, args.SSHKeys)
-	if err != nil {
-		return nil, err
-	}
-	if len(secretNames) == 0 && len(sshKeys) == 0 {
-		return nil, nil
-	}
-	out := make([]string, 0, len(secretNames)+len(sshKeys))
-	out = append(out, secretNames...)
-	out = append(out, sshKeys...)
-	return out, nil
-}
-
-func autoLauncherNeed(s client.Settings, agentKind, minLevel string) (api.Need, error) {
-	mem, cpus, disk, err := client.EffectivePlaceNeed(s, agentKind, 0, false, 0, false)
-	if err != nil {
-		return api.Need{}, err
-	}
-	img := strings.TrimSpace(s.Sandbox.Image)
-	if img == "" {
-		img = image.DefaultRef + "@" + image.DefaultDigest
-	}
-	return api.Need{
-		Memory:   mem,
-		CPUs:     cpus,
-		Disk:     disk,
-		MinLevel: minLevel,
-		Image:    img,
-	}, nil
 }
 
 func launcherHostFacts(ctx context.Context, h client.Host, c Conn, info *client.HostInfo, sessions []client.Session, rtt, deadline time.Duration) (api.HostFacts, time.Duration, error) {
@@ -281,6 +254,8 @@ func (m *Model) handleAutoStartError(msg startedMsg, waited bool) (bool, tea.Cmd
 	tried[msg.host] = true
 	next.autoTried = tried
 	next.resID = ""
+	next.autoCandidate = nil
+	next.autoBaseNeed = nil
 	next.wallResolved = false
 	next.args.Secrets = nil
 	next.args.Wall = next.autoWall
@@ -311,14 +286,21 @@ func (m *Model) onAutoPlaced(msg autoPlacedMsg) tea.Cmd {
 }
 
 func newSessionReason(m *Model) string {
-	h, auto := m.newSessionTarget()
+	t := m.resolveNewSessionTarget()
 	switch {
-	case auto:
+	case t.auto:
 		return ""
-	case h == nil:
+	case t.h == nil:
 		return "choose a host first"
-	case h.status == stOffline || h.status == stFailed:
-		return h.name() + " is offline"
+	case len(t.meta.Candidates) > 1:
+		for _, c := range t.meta.Candidates {
+			if hc := m.hostByName(c.Name); hc != nil && hc.status != stOffline && hc.status != stFailed {
+				return ""
+			}
+		}
+		return t.h.name() + " is offline"
+	case t.h.status == stOffline || t.h.status == stFailed:
+		return t.h.name() + " is offline"
 	}
 	return ""
 }

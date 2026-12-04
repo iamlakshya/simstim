@@ -8,6 +8,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
@@ -37,8 +38,11 @@ type startReq struct {
 	autoWall      string          // original wall selection before per-host resolution
 	autoTried     map[string]bool // hosts already rejected on retryable start errors
 	autoAttempt   int
-	form          *newSession  // the form that started it, or nil
-	line          *promptState // the quick-start line that started it, or nil
+	autoCandidate *client.Candidate        // chosen candidate from automatic placement
+	autoBaseNeed  *api.Need                // base placement need before per-host override
+	candidateMeta engine.CandidateRuleMeta // rule-derived failover candidates until host changes
+	form          *newSession              // the form that started it, or nil
+	line          *promptState             // the quick-start line that started it, or nil
 }
 
 // waiting returns the form or the quick-start line that started r, while it

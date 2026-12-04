@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 type repoOriginMsg struct{ origin string }
@@ -81,6 +82,7 @@ func (d *newSession) applyHostChoice(m *Model) {
 	}
 	d.host = d.hostChoices[d.hi]
 	d.hostReason = ""
+	d.hostRuleMeta = engine.CandidateRuleMeta{}
 	d.err = nil
 	d.suggest, d.hints, d.si = nil, false, 0
 	if d.isAuto() {
@@ -116,21 +118,53 @@ func (d *newSession) hostReasonLine(w int) string {
 	return strings.Repeat(" ", labelW) + sFaint.Render(trunc(d.host+", "+d.hostReason, w))
 }
 
+type resolvedTarget struct {
+	h    *hostConn
+	auto bool
+	meta engine.CandidateRuleMeta
+}
+
+type candConnSnap struct {
+	conn   Conn
+	online bool
+	err    error
+}
+
+func (m *Model) snapshotCandidateConns(meta engine.CandidateRuleMeta) map[string]candConnSnap {
+	if len(meta.Candidates) == 0 {
+		return nil
+	}
+	snaps := make(map[string]candConnSnap, len(meta.Candidates))
+	for _, cand := range meta.Candidates {
+		hc := m.hostByName(cand.Name)
+		if hc == nil {
+			snaps[cand.Name] = candConnSnap{err: offlineErr(&hostConn{host: cand})}
+			continue
+		}
+		if hc.online() {
+			snaps[cand.Name] = candConnSnap{conn: hc.conn, online: true}
+		} else {
+			snaps[cand.Name] = candConnSnap{err: offlineErr(hc)}
+		}
+	}
+	return snaps
+}
+
 // newSessionTarget picks the host (or automatic placement) for "session: new":
 // the host in play, the selected session's host on the all-sessions list, or
 // the shared local resolver (host rule from sandbox.host, DefaultHostEnv(),
 // hosts.toml `default`, sole non-shared host).
 func (m *Model) newSessionTarget() (h *hostConn, auto bool) {
-	h, auto, _ = m.newSessionTargetWithReason()
-	return h, auto
+	t := m.resolveNewSessionTarget()
+	return t.h, t.auto
 }
 
-func (m *Model) newSessionTargetWithReason() (h *hostConn, auto bool, reason string) {
+func (m *Model) resolveNewSessionTarget() resolvedTarget {
 	if h := m.selectedHost(); h != nil {
-		return h, false, ""
+		return resolvedTarget{h: h}
 	}
 	if h, _ := m.selectedPair(); h != nil {
-		return h, false, ""
+		return resolvedTarget{h: h}
 	}
 	hosts := make([]client.Host, len(m.hosts))
 	for i, hc := range m.hosts {
@@ -147,15 +181,21 @@ func (m *Model) newSessionTargetWithReason() (h *hostConn, auto bool, reason str
 		Default:     m.defaultHost,
 	})
 	if err != nil {
-		return nil, false, ""
+		return resolvedTarget{}
 	}
+	var meta engine.CandidateRuleMeta
 	if res.Source == "rule" {
-		reason = res.Reason
+		meta = engine.CandidateRuleMeta{
+			Candidates: append([]client.Host(nil), res.Candidates...),
+			Source:     res.Source,
+			Reason:     res.Reason,
+			RuleLabel:  res.RuleLabel,
+		}
 	}
 	if res.Auto {
-		return nil, len(m.hosts) > 0, reason
+		return resolvedTarget{auto: len(m.hosts) > 0, meta: meta}
 	}
-	return m.hostByName(res.Host.Name), false, reason
+	return resolvedTarget{h: m.hostByName(res.Host.Name), meta: meta}
 }
 
 func (m *Model) newSessionHost() *hostConn {
@@ -164,19 +204,24 @@ func (m *Model) newSessionHost() *hostConn {
 }
 
 func (m *Model) openNewSession() tea.Cmd {
-	h, auto, reason := m.newSessionTargetWithReason()
-	if auto {
+	t := m.resolveNewSessionTarget()
+	if t.auto {
 		d := newSessionDialogAuto(m)
-		d.hostReason = reason
+		if t.meta.Source == "rule" {
+			d.hostReason = t.meta.Reason
+		}
 		m.modal = d
 		return nil
 	}
-	if h == nil {
+	if t.h == nil {
 		m.backToHosts()
 		return m.toast(toastInfo, "Choose a host, then press n.")
 	}
-	d := newSessionDialog(m, h)
-	d.hostReason = reason
+	d := newSessionDialog(m, t.h)
+	if t.meta.Source == "rule" {
+		d.hostReason = t.meta.Reason
+		d.hostRuleMeta = t.meta
+	}
 	m.modal = d
 	return nil
 }

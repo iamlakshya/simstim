@@ -299,15 +299,7 @@ func (e *Engine) resolveStartSettings(req StartSessionRequest) (client.Settings,
 		}
 		return *req.Settings, raw, nil
 	}
-	settings, err := e.store.LoadSettingsStrict()
-	if err != nil {
-		return client.Settings{}, client.Settings{}, err
-	}
-	rawSettings, err := e.store.LoadSettingsRawStrict()
-	if err != nil {
-		return client.Settings{}, client.Settings{}, err
-	}
-	return settings, rawSettings, nil
+	return e.store.LoadSettingsPairStrict()
 }
 
 func (e *Engine) prepareResourcesForStart(ctx context.Context, prep *PreparedSessionStart, settings, rawSettings client.Settings, obs Observer) error {
