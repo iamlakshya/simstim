@@ -39,19 +39,29 @@ type RuntimeInstallOutcome struct {
 // lock on artefacts/.store.lock (coordinating with host runtime pruning), then
 // takes an exclusive lock on <parent>/.<label>.lock.
 func LockRuntimeInstall(ctx context.Context, dir string) (func(), error) {
-	cleanDir := filepath.Clean(dir)
-	label := filepath.Base(cleanDir)
-	parent := filepath.Dir(cleanDir)
+	absDir, label, err := validateRuntimeInstallDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	parent := filepath.Dir(absDir)
 
 	var unlockStore func()
-	artDir := filepath.Clean(paths.ArtefactsDir())
-	if rel, err := filepath.Rel(artDir, cleanDir); err == nil &&
-		rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		u, err := wall.LockFile(ctx, filepath.Join(artDir, ".store.lock"), false)
-		if err != nil {
-			return nil, fmt.Errorf("lock runtime store: %w", err)
+	artDir, err := filepath.Abs(filepath.Clean(paths.ArtefactsDir()))
+	if err != nil {
+		return nil, fmt.Errorf("resolve artefacts directory: %w", err)
+	}
+	if filepath.VolumeName(artDir) == filepath.VolumeName(absDir) {
+		rel, rerr := filepath.Rel(artDir, absDir)
+		if rerr != nil {
+			return nil, fmt.Errorf("resolve runtime install path %s against %s: %w", absDir, artDir, rerr)
 		}
-		unlockStore = u
+		if rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			u, lerr := wall.LockFile(ctx, filepath.Join(artDir, ".store.lock"), false)
+			if lerr != nil {
+				return nil, fmt.Errorf("lock runtime store: %w", lerr)
+			}
+			unlockStore = u
+		}
 	}
 
 	unlockLabel, err := wall.LockFile(ctx, filepath.Join(parent, "."+label+".lock"), true)
@@ -69,6 +79,26 @@ func LockRuntimeInstall(ctx context.Context, dir string) (func(), error) {
 	}, nil
 }
 
+func validateRuntimeInstallDir(dir string) (absDir, label string, err error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return "", "", microvm.HintError("runtime install directory is empty", "Pass a target directory for the runtime bundle.")
+	}
+	clean := filepath.Clean(trimmed)
+	if clean == "." || clean == ".." || clean == string(filepath.Separator) {
+		return "", "", microvm.HintError(fmt.Sprintf("invalid runtime install directory %q", dir), "Pass a named runtime bundle directory.")
+	}
+	absDir, err = filepath.Abs(clean)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve runtime install directory %q: %w", dir, err)
+	}
+	label = filepath.Base(absDir)
+	if label == "" || label == "." || label == ".." || label == string(filepath.Separator) {
+		return "", "", microvm.HintError(fmt.Sprintf("invalid runtime install directory %q", dir), "Pass a named runtime bundle directory.")
+	}
+	return absDir, label, nil
+}
+
 // InstallRuntimeBundle resolves directory and architecture defaults, acquires
 // runtime install locks around downloading/verifying driver files, optionally
 // building the helper-keyed tools image, and atomically writing the sibling
@@ -80,28 +110,32 @@ func InstallRuntimeBundle(
 	buildReceipt func(label, arch string, tools *microvm.ToolsRecord) any,
 	receiptKind string,
 ) (RuntimeInstallOutcome, error) {
-	dir := opts.Dir
+	dir := strings.TrimSpace(opts.Dir)
 	toolsDir := opts.ToolsDir
 	if dir == "" {
-		dir = opts.DefaultDir
+		dir = strings.TrimSpace(opts.DefaultDir)
 		if toolsDir == "" {
 			toolsDir = paths.ToolsImagesDir()
 		}
 	} else if toolsDir == "" {
 		toolsDir = filepath.Join(filepath.Clean(dir), "tools")
 	}
+	absDir, label, err := validateRuntimeInstallDir(dir)
+	if err != nil {
+		return RuntimeInstallOutcome{}, err
+	}
 	arch := opts.Arch
 	if arch == "" {
 		arch = runtime.GOARCH
 	}
 
-	unlock, err := LockRuntimeInstall(ctx, dir)
+	unlock, err := LockRuntimeInstall(ctx, absDir)
 	if err != nil {
 		return RuntimeInstallOutcome{}, err
 	}
 	defer unlock()
 
-	if err := ensureFiles(ctx, dir, arch); err != nil {
+	if err := ensureFiles(ctx, absDir, arch); err != nil {
 		return RuntimeInstallOutcome{}, err
 	}
 
@@ -120,15 +154,13 @@ func InstallRuntimeBundle(
 		toolsRec = &rec
 	}
 
-	cleanDir := filepath.Clean(dir)
-	label := filepath.Base(cleanDir)
-	receiptPath := filepath.Join(filepath.Dir(cleanDir), label+".json")
+	receiptPath := filepath.Join(filepath.Dir(absDir), label+".json")
 	if err := wall.WriteJSONAtomic(receiptPath, buildReceipt(label, arch, toolsRec), 0o600); err != nil {
 		return RuntimeInstallOutcome{}, fmt.Errorf("write %s runtime receipt: %w", receiptKind, err)
 	}
 
 	return RuntimeInstallOutcome{
-		Dir:      dir,
+		Dir:      absDir,
 		ToolsDir: toolsDir,
 		Arch:     arch,
 		Tools:    toolsRec,
