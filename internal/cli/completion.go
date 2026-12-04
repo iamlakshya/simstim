@@ -324,7 +324,7 @@ func isLocalCPPrefix(s string) bool {
 }
 
 func completeSecrets(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := storeOf(cmd).LoadSettings()
+	s := loadCompletionSettings(cmd)
 	if len(s.Secrets) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -348,7 +348,7 @@ func completeSecretAt(pos int) cobra.CompletionFunc {
 }
 
 func completeSSHKeys(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := storeOf(cmd).LoadSettings()
+	s := loadCompletionSettings(cmd)
 	if len(s.Secrets) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -367,7 +367,7 @@ func completeSSHKeys(cmd *cobra.Command, _ []string, toComplete string) ([]strin
 }
 
 func completeProfiles(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := storeOf(cmd).LoadSettings()
+	s := loadCompletionSettings(cmd)
 	if len(s.Profiles) == 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -382,7 +382,7 @@ func completeProfiles(cmd *cobra.Command, _ []string, toComplete string) ([]stri
 }
 
 func completeRepos(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	s := storeOf(cmd).LoadSettings()
+	s := loadCompletionSettings(cmd)
 	names := make([]string, 0, len(s.Repos)+1)
 	if toComplete == "" || toComplete == "." {
 		names = append(names, compEntry(".", "This repository"))

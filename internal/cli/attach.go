@@ -44,7 +44,7 @@ func attachResult(ctx context.Context, h client.Host, id, name string) (client.A
 	// The name comes from the host: it is cleaned before it is drawn. The
 	// session's own bytes pass as they are.
 	name = shown(name)
-	settings := st.LoadSettings()
+	settings := loadSettingsContext(ctx, nil)
 	res, err := client.Attach(ctx, client.AttachOptions{
 		Host: h, Session: id, Settings: settings, Interactive: true,
 		In: ios.InFile(), Out: ios.OutFile(), Err: ios.ErrOut,

@@ -121,7 +121,11 @@ func TestSecretSetStdinAndRoundTrip(t *testing.T) {
 	}
 
 	// FetchSecrets executes the configured command and recovers the exact value.
-	got, err := client.FetchSecrets(context.Background(), client.LoadSettings(), []string{"ANTHROPIC_API_KEY"}, false)
+	s, warn := client.LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
+	got, err := client.FetchSecrets(context.Background(), s, []string{"ANTHROPIC_API_KEY"}, false)
 	if err != nil {
 		t.Fatalf("FetchSecrets: %v", err)
 	}
@@ -207,7 +211,11 @@ func TestSecretSetInteractivePrompt(t *testing.T) {
 	if strings.Contains(errOut, "prompted-secret-value") {
 		t.Fatalf("interactive stderr leaked secret: %q", errOut)
 	}
-	got, err := client.FetchSecrets(context.Background(), client.LoadSettings(), []string{"PROMPT_SECRET"}, false)
+	s, warn := client.LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
+	got, err := client.FetchSecrets(context.Background(), s, []string{"PROMPT_SECRET"}, false)
 	if err != nil || string(got["PROMPT_SECRET"]) != "prompted-secret-value" {
 		t.Fatalf("FetchSecrets = %v, %v", got, err)
 	}
@@ -407,7 +415,11 @@ printf 'Store this token securely.\r\n'
 	if strings.Contains(string(rawCfg), tok) {
 		t.Fatalf("token leaked into config.toml:\n%s", rawCfg)
 	}
-	got, err := client.FetchSecrets(context.Background(), client.LoadSettings(), []string{"CLAUDE_CODE_OAUTH_TOKEN"}, false)
+	s, warn := client.LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
+	got, err := client.FetchSecrets(context.Background(), s, []string{"CLAUDE_CODE_OAUTH_TOKEN"}, false)
 	if err != nil {
 		t.Fatalf("FetchSecrets: %v", err)
 	}

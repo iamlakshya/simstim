@@ -154,3 +154,66 @@ func TestEngineResendPendingCopiesUsesStoreAndHonoursTransferDeadline(t *testing
 		t.Fatal("ResendPendingCopies did not pass a bounded context deadline to OpenStageSFTP")
 	}
 }
+
+type noopStopper struct{}
+
+func (noopStopper) StopWith(context.Context, client.StopArgs) (*client.StopResult, error) {
+	return &client.StopResult{Session: client.Session{ID: "abcd2345", Name: "web"}}, nil
+}
+
+func (noopStopper) Stop(context.Context, string) (*client.StopResult, error) {
+	return &client.StopResult{Session: client.Session{ID: "abcd2345", Name: "web"}}, nil
+}
+
+type noopDeleter struct{}
+
+func (noopDeleter) DeleteNamed(context.Context, string, string) (client.DeleteResult, error) {
+	return client.DeleteResult{Deleted: true}, nil
+}
+
+func (noopDeleter) Close() {}
+
+func TestEngineBrokenConfigFailsCopyInAndWarnsOnStopAndDelete(t *testing.T) {
+	st := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	if err := os.WriteFile(st.SettingsPath(), []byte("[ui\nbroken =\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eng := engine.New(engine.Deps{Store: st})
+	h := client.Host{Name: "box", SSH: "dev@box"}
+	sess := &client.Session{ID: "abcd2345", Name: "web", CopiesPending: true}
+
+	_, err := eng.ResendPendingCopies(context.Background(), noopCopyInApplier{}, h, sess)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "bad_config" {
+		t.Fatalf("ResendPendingCopies(broken config) = %#v, want bad_config", err)
+	}
+
+	stopRes, err := eng.StopSession(context.Background(), engine.StopSessionRequest{
+		Host:   &h,
+		Conn:   noopStopper{},
+		Target: sess,
+	})
+	if err != nil {
+		t.Fatalf("StopSession: %v", err)
+	}
+	if len(stopRes.Warnings) != 1 || !strings.Contains(stopRes.Warnings[0], "config.toml") {
+		t.Fatalf("StopSession warnings = %v, want broken config warning", stopRes.Warnings)
+	}
+
+	delRes, err := eng.DeleteSession(context.Background(), engine.DeleteSessionRequest{
+		Host:    h,
+		Conn:    noopDeleter{},
+		Session: *sess,
+	})
+	if err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if len(delRes.CleanupWarnings) != 1 || !strings.Contains(delRes.CleanupWarnings[0], "config.toml") {
+		t.Fatalf("DeleteSession cleanup warnings = %v, want broken config warning", delRes.CleanupWarnings)
+	}
+}

@@ -187,7 +187,7 @@ func (g *guide) inSession(ctx context.Context, h client.Host, f *onboard.Flow, a
 		return err
 	}
 	if g.tty {
-		detachKey := strings.TrimSpace(client.StoreFromContext(ctx).LoadSettings().Attach.DetachKey)
+		detachKey := strings.TrimSpace(loadSettingsContext(ctx, nil).Attach.DetachKey)
 		if detachKey == "" {
 			detachKey = `ctrl+\`
 		}

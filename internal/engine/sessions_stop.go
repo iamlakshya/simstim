@@ -36,8 +36,9 @@ type StopSessionRequest struct {
 
 // StopSessionResult is returned by Engine.StopSession.
 type StopSessionResult struct {
-	Host   client.Host
-	Result client.StopResult
+	Host     client.Host
+	Result   client.StopResult
+	Warnings []string
 }
 
 // ToSchema projects r into the stable schema.Session shape.
@@ -130,10 +131,15 @@ func (e *Engine) StopSession(ctx context.Context, req StopSessionRequest) (StopS
 
 	stopReason := stopEventReason(*res)
 	var settings client.Settings
+	var warnings []string
 	if req.Settings != nil {
 		settings = *req.Settings
 	} else {
-		settings = e.store.LoadSettings()
+		var warn string
+		settings, warn = e.store.LoadSettingsChecked()
+		if warn != "" {
+			warnings = append(warnings, warn)
+		}
 	}
 	e.EmitLaptopEvent(ctx, settings, client.HookInput{
 		Event:   client.LaptopHookStop,
@@ -152,7 +158,7 @@ func (e *Engine) StopSession(ctx context.Context, req StopSessionRequest) (StopS
 			Reason:  stopReason,
 		})
 	}
-	return StopSessionResult{Host: host, Result: *res}, nil
+	return StopSessionResult{Host: host, Result: *res, Warnings: warnings}, nil
 }
 
 func stopEventReason(res client.StopResult) string {

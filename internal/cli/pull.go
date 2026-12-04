@@ -234,7 +234,7 @@ func pullGitFromSession(ctx context.Context, cmd *cobra.Command, h client.Host, 
 }
 
 func pullSessionGit(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply, useBundle bool) (*client.PullBundleResult, error) {
-	settings := client.StoreFromContext(ctx).LoadSettings()
+	settings := loadSettingsContext(ctx, cmd)
 	pullMaxRaw := settings.Sandbox.PullMax
 	if h.Sandbox != nil && strings.TrimSpace(h.Sandbox.PullMax) != "" {
 		pullMaxRaw = h.Sandbox.PullMax

@@ -162,15 +162,15 @@ func TestTwoStoresRunConcurrentlyWithoutInterference(t *testing.T) {
 	if _, ok, err := s1.LoadRemovalRecord("alpha"); err != nil || ok {
 		t.Fatalf("store 1 removal record still exists: ok=%v err=%v", ok, err)
 	}
-	if st1 := s1.LoadSettings(); st1.Sessions.Pull != "auto" {
-		t.Fatalf("store 1 settings.sessions.pull = %q, want auto", st1.Sessions.Pull)
+	if st1, warn := s1.LoadSettingsChecked(); warn != "" || st1.Sessions.Pull != "auto" {
+		t.Fatalf("store 1 settings.sessions.pull = %q (warn=%q), want auto", st1.Sessions.Pull, warn)
 	}
 	hosts2, err := s2.LoadHosts()
 	if err != nil || len(hosts2) != 2 {
 		t.Fatalf("store 2 hosts = %v, %v; want 2", hosts2, err)
 	}
-	if st2 := s2.LoadSettings(); st2.Sessions.Pull != "ask" {
-		t.Fatalf("store 2 settings.sessions.pull = %q, want default ask", st2.Sessions.Pull)
+	if st2, warn := s2.LoadSettingsChecked(); warn != "" || st2.Sessions.Pull != "ask" {
+		t.Fatalf("store 2 settings.sessions.pull = %q (warn=%q), want default ask", st2.Sessions.Pull, warn)
 	}
 }
 

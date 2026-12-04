@@ -66,7 +66,7 @@ func fireCLILaptopHook(ctx context.Context, cmd *cobra.Command, settings *client
 	if settings != nil {
 		s = *settings
 	} else {
-		s = a.engine.Store().LoadSettings()
+		s = loadSettingsContext(ctx, cmd)
 	}
 	if len(s.Hooks) == 0 {
 		return

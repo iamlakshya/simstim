@@ -96,7 +96,11 @@ func (e *Engine) DeleteSession(ctx context.Context, req DeleteSessionRequest) (D
 	if req.Settings != nil {
 		settings = *req.Settings
 	} else {
-		settings = e.store.LoadSettings()
+		var warn string
+		settings, warn = e.store.LoadSettingsChecked()
+		if warn != "" {
+			cleanupWarnings = append(cleanupWarnings, warn)
+		}
 	}
 	e.EmitLaptopEvent(ctx, settings, client.HookInput{
 		Event:   client.LaptopHookRm,

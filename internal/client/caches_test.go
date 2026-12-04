@@ -54,7 +54,10 @@ keep_caches = false
 		t.Fatal(err)
 	}
 
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	if s.Sandbox.KeepCaches == nil || !*s.Sandbox.KeepCaches {
 		t.Fatalf("loaded keep_caches = %v, want true", s.Sandbox.KeepCaches)
 	}
@@ -129,7 +132,10 @@ func TestLoadSettingsKeepCachesFalsePreserved(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[sandbox]\nkeep_caches = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	if s.Sandbox.KeepCaches == nil || *s.Sandbox.KeepCaches {
 		t.Fatalf("loaded keep_caches = %v, want false", s.Sandbox.KeepCaches)
 	}
@@ -150,7 +156,10 @@ func TestResolveSandboxSizesIdleKeepMemoryLayering(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "hosts.toml"), []byte(hostsTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	if s.Sandbox.IdleKeepMemory == nil || *s.Sandbox.IdleKeepMemory {
 		t.Fatalf("config.toml idle_keep_memory = %v, want false", s.Sandbox.IdleKeepMemory)
 	}

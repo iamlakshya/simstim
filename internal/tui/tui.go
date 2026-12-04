@@ -71,7 +71,8 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 			return os.Getenv(k)
 		}
 	}
-	o.Motion = motionOn(be.Settings().UI.Motion, getenv)
+	initSettings, _ := readBackendSettings(be)
+	o.Motion = motionOn(initSettings.UI.Motion, getenv)
 	m := New(ctx, be, o)
 	m.handoff = true
 	defer m.Close()

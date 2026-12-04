@@ -95,7 +95,7 @@ func verifyPushGrantOnLaptop(cmd *cobra.Command, normRepo string, chosen resolve
 	var token string
 	if !public {
 		if pt, err := client.ParsePushTarget(normRepo); err == nil {
-			token = resolveForgeToken(cmd.Context(), storeOf(cmd).LoadSettings(), pt.Host, secretTerminal(cmd))
+			token = resolveForgeToken(cmd.Context(), loadSettingsFor(cmd), pt.Host, secretTerminal(cmd))
 		}
 	}
 	_, err := checkPushGrant(cmd.Context(), normRepo, client.PushCheckOptions{

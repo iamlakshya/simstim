@@ -97,10 +97,12 @@ func removeSession(cmd *cobra.Command, a address, yes bool) error {
 		}
 		// The host deletes only while the name is the one confirmed.
 		beforeDelete(f)
+		settings := loadSettingsContext(dctx, cmd)
 		delRes, err := appFromContext(dctx).engine.DeleteSession(withHookCommand(dctx, cmd), engine.DeleteSessionRequest{
-			Host:    f.host,
-			Conn:    f.conn,
-			Session: *f.s,
+			Host:     f.host,
+			Conn:     f.conn,
+			Session:  *f.s,
+			Settings: &settings,
 		})
 		if err != nil {
 			return err

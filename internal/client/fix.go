@@ -57,9 +57,13 @@ func (s *Store) LocalChecks() []Check {
 		out = append(out, Check{ID: "ssh", Name: "ssh", OK: true, Detail: strings.TrimSpace(string(v))})
 	}
 	sp := st.SettingsPath()
-	out = append(out, fileCheck("config-toml", "config.toml", sp, &Settings{}))
+	cfgCheck := fileCheck("config-toml", "config.toml", sp, &Settings{})
+	out = append(out, cfgCheck)
 	out = append(out, fileCheck("hosts-toml", "hosts.toml", st.HostsPath(), &hostsFile{}))
-	cfg := st.LoadSettings()
+	cfg, warn := st.LoadSettingsChecked()
+	if warn != "" && cfgCheck.OK {
+		out[len(out)-2] = Check{ID: "config-toml", Name: "config.toml", Detail: warn, Fix: configCheckHint()}
+	}
 	names := make([]string, 0, len(cfg.Secrets))
 	for k := range cfg.Secrets {
 		names = append(names, k)

@@ -128,7 +128,13 @@ func (b realBackend) DefaultHost() string {
 	d, _ := b.eng().Store().LoadDefaultHost()
 	return d
 }
-func (b realBackend) Settings() client.Settings { return b.eng().Store().LoadSettings() }
+func (b realBackend) Settings() client.Settings {
+	s, warn := b.eng().LoadSettingsChecked()
+	if warn != "" {
+		client.DebugLog().Warn("cannot read config.toml", "warn", warn)
+	}
+	return s
+}
 func (b realBackend) LoadSettings() (client.Settings, string) {
 	return b.eng().LoadSettingsChecked()
 }
@@ -156,7 +162,10 @@ func (b realBackend) RememberGrants(ctx context.Context, host, repo, hash string
 }
 
 func (b realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api.Secret, error) {
-	s := b.eng().Store().LoadSettings()
+	s, err := b.eng().Store().LoadSettingsStrict()
+	if err != nil {
+		return nil, err
+	}
 	names := client.SecretNames(h, nil)
 	if err := client.CheckPlainSecretsNotSSHKeys(s, names); err != nil {
 		return nil, err
@@ -168,7 +177,10 @@ func (b realBackend) Secrets(ctx context.Context, h client.Host) (map[string]api
 }
 
 func (b realBackend) SessionSecrets(ctx context.Context, h client.Host, names []string) (map[string]api.Secret, error) {
-	s := b.eng().Store().LoadSettings()
+	s, err := b.eng().Store().LoadSettingsStrict()
+	if err != nil {
+		return nil, err
+	}
 	if err := client.CheckSecretGrant(s, h, names); err != nil {
 		return nil, err
 	}

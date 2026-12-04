@@ -269,7 +269,10 @@ func TestStoreAndConfigureSecretWritesAndPreservesTable(t *testing.T) {
 	if strings.Contains(string(raw), string(secretVal)) {
 		t.Fatalf("secret value written to config.toml:\n%s", raw)
 	}
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	cfg, ok, err := s.SecretConfig("CLAUDE_CODE_OAUTH_TOKEN")
 	if err != nil || !ok || cfg.Run != res.Command {
 		t.Fatalf("SecretConfig = (%+v, %v, %v), want run=%q", cfg, ok, err, res.Command)
@@ -291,7 +294,10 @@ on_hosts = ["my-vps"]
 	if err != nil {
 		t.Fatalf("StoreAndConfigureSecret table update: %v", err)
 	}
-	s2 := LoadSettings()
+	s2, warn2 := LoadSettingsChecked()
+	if warn2 != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn2)
+	}
 	cfg2, ok, err := s2.SecretConfig("ACME_TOKEN")
 	if err != nil || !ok {
 		t.Fatalf("SecretConfig(ACME_TOKEN) = (%+v, %v, %v)", cfg2, ok, err)

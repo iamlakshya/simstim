@@ -31,11 +31,13 @@ func stopCmd() *cobra.Command {
 				return err
 			}
 			return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
+				settings := loadSettingsContext(ctx, cmd)
 				res, err := appFromContext(ctx).engine.StopSession(withHookCommand(ctx, cmd), engine.StopSessionRequest{
 					Host:       &f.host,
 					Conn:       f.conn,
 					Target:     f.s,
 					KeepMemory: keepMemory,
+					Settings:   &settings,
 				})
 				if err != nil {
 					return err

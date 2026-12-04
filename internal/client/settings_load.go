@@ -76,15 +76,6 @@ func settingsAliasScope(a FieldAlias) string {
 	return "at the top level"
 }
 
-// LoadSettings reads the settings, with defaults for anything missing. If
-// config.toml is unreadable, broken or defines case-folded aliases of one
-// field, it returns the defaults. Callers that want the warning use
-// LoadSettingsChecked.
-func (s *Store) LoadSettings() Settings {
-	st, _ := s.LoadSettingsChecked()
-	return st
-}
-
 // LoadSettingsChecked reads config.toml once as a bounded regular file and
 // returns the effective settings plus a warning when the file could not be
 // used (docs/contributing/cli-spec.md 13.4).
@@ -187,9 +178,6 @@ func (s *Store) LoadSettingsRawStrict() (Settings, error) {
 	}
 	return out, nil
 }
-
-// LoadSettings delegates to the default Store.
-func LoadSettings() Settings { return DefaultStore().LoadSettings() }
 
 // LoadSettingsChecked delegates to the default Store.
 func LoadSettingsChecked() (Settings, string) { return DefaultStore().LoadSettingsChecked() }

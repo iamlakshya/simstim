@@ -500,7 +500,10 @@ func (f *fixedProcTransport) ReachHint() string { return "fake" }
 
 func TestDefaultSettingsImagesFetch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	if s.Images.Fetch != api.ImagesFetchAuto {
 		t.Fatalf("default images.fetch = %q, want %q", s.Images.Fetch, api.ImagesFetchAuto)
 	}
@@ -510,7 +513,7 @@ func TestDefaultSettingsImagesFetch(t *testing.T) {
 	if err := os.WriteFile(SettingsPath(), []byte("[images]\nfetch = \"laptop\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, warn := LoadSettingsChecked()
+	s, warn = LoadSettingsChecked()
 	if warn != "" || s.Images.Fetch != api.ImagesFetchLaptop {
 		t.Fatalf("loaded images.fetch = (%q, %q), want (laptop, empty)", s.Images.Fetch, warn)
 	}

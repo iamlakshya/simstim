@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"fmt"
+	"sync"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -15,8 +18,9 @@ import (
 // Store, providers, local session hooks and shared Engine once and threads
 // them through the Cobra command tree without init() side effects.
 type app struct {
-	engine *engine.Engine
-	hooks  localSessionHooks
+	engine         *engine.Engine
+	hooks          localSessionHooks
+	configWarnOnce sync.Once
 }
 
 type appKey struct{}
@@ -145,4 +149,64 @@ func storeOf(cmd *cobra.Command) *client.Store {
 
 func localHooksFor(cmd *cobra.Command) localSessionHooks {
 	return appFrom(cmd).hooks
+}
+
+func attachedApp(ctx context.Context) *app {
+	if ctx == nil {
+		return nil
+	}
+	a, _ := ctx.Value(appKey{}).(*app)
+	return a
+}
+
+func emitBrokenConfigNote(ctx context.Context, cmd *cobra.Command, warn string) {
+	msg := warn + ". Run " + brand.Name + " config check to see where."
+	if cmd != nil {
+		note(cmd, "bad_config", msg)
+		return
+	}
+	fmt.Fprintln(ioFrom(ctx).ErrOut, shownNote(msg))
+}
+
+func (a *app) warnBrokenConfigOnce(ctx context.Context, cmd *cobra.Command, warn string) {
+	if warn == "" {
+		return
+	}
+	a.configWarnOnce.Do(func() {
+		emitBrokenConfigNote(ctx, cmd, warn)
+	})
+}
+
+func loadSettingsContext(ctx context.Context, cmd *cobra.Command) client.Settings {
+	if cmd != nil && ctx == nil {
+		ctx = cmd.Context()
+	}
+	a := attachedApp(ctx)
+	var st *client.Store
+	if a != nil {
+		st = a.engine.Store()
+	} else {
+		st = client.StoreFromContext(ctx)
+	}
+	s, warn := st.LoadSettingsChecked()
+	if warn != "" {
+		if a != nil {
+			a.warnBrokenConfigOnce(ctx, cmd, warn)
+		} else {
+			emitBrokenConfigNote(ctx, cmd, warn)
+		}
+	}
+	return s
+}
+
+func loadSettingsFor(cmd *cobra.Command) client.Settings {
+	return loadSettingsContext(cmd.Context(), cmd)
+}
+
+func loadCompletionSettings(cmd *cobra.Command) client.Settings {
+	s, warn := storeOf(cmd).LoadSettingsChecked()
+	if warn != "" {
+		client.DebugLog().Warn("cannot read config.toml for shell completion", "warn", warn)
+	}
+	return s
 }

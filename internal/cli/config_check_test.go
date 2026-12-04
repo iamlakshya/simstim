@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
@@ -405,5 +408,28 @@ mem_total = -1
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q finding in:\n%s", want, joined)
 		}
+	}
+}
+
+func TestLoadSettingsContextWarnsOncePerApp(t *testing.T) {
+	st := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	if err := os.WriteFile(st.SettingsPath(), []byte("[ui\nbroken =\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errBuf bytes.Buffer
+	a := newApp(engine.Deps{Store: st}, localSessionHooks{})
+	ctx := withApp(withIO(context.Background(), &IOStreams{ErrOut: &errBuf}), a)
+
+	_ = loadSettingsContext(ctx, nil)
+	_ = loadSettingsContext(ctx, nil)
+
+	got := errBuf.String()
+	if strings.Count(got, "config.toml has an error") != 1 {
+		t.Fatalf("broken config warning count = %d, output:\n%s", strings.Count(got, "config.toml has an error"), got)
 	}
 }

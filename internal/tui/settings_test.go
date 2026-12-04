@@ -2,11 +2,14 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/keymap"
 )
 
@@ -123,5 +126,27 @@ func TestLauncherBrokenConfigKeepsGoodSettingsAndOrdersReloads(t *testing.T) {
 	}
 	if m.settings.Attach.DetachKey != "ctrl+a" || !strings.Contains(m.configWarn, "line 5") {
 		t.Fatalf("stale reload corrupted state: detach=%q warn=%q", m.settings.Attach.DetachKey, m.configWarn)
+	}
+}
+
+func TestRealBackendSecretsFailClosedOnBrokenConfig(t *testing.T) {
+	st := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		StateDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	if err := os.WriteFile(st.SettingsPath(), []byte("[secrets\nbroken =\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	be := realBackend{engine: engine.New(engine.Deps{Store: st})}
+	h := client.Host{Name: "box", SSH: "dev@box", Secrets: []string{"API_KEY"}}
+
+	var ue *client.UserError
+	if _, err := be.Secrets(context.Background(), h); !errors.As(err, &ue) || ue.Code != "bad_config" {
+		t.Fatalf("realBackend.Secrets(broken config) = %#v, want bad_config", err)
+	}
+	if _, err := be.SessionSecrets(context.Background(), h, []string{"API_KEY"}); !errors.As(err, &ue) || ue.Code != "bad_config" {
+		t.Fatalf("realBackend.SessionSecrets(broken config) = %#v, want bad_config", err)
 	}
 }

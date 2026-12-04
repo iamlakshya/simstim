@@ -27,7 +27,7 @@ func configCmd() *cobra.Command {
 			"  " + brand.Name + " config keymap --json",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s := storeOf(cmd).LoadSettings()
+			s := loadSettingsFor(cmd)
 			if _, ok := s.Keymap["session: preview"]; ok {
 				warnOld(cmd, oldKeymapPreview)
 			}

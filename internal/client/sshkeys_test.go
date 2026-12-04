@@ -230,7 +230,10 @@ run = "echo api"
 		t.Fatal(err)
 	}
 
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	h := Host{
 		Name:    "devbox",
 		Trusted: true,

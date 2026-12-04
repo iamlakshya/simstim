@@ -157,7 +157,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 		}
 	}
 
-	settings := client.StoreFromContext(ctx).LoadSettings()
+	settings := loadSettingsContext(ctx, cmd)
 	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
 	if err != nil {
 		return nil, err

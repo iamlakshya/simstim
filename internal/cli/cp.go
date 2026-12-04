@@ -55,7 +55,7 @@ func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bo
 			Kind: client.KindUsage,
 		}
 	}
-	settings := storeOf(cmd).LoadSettings()
+	settings := loadSettingsFor(cmd)
 	maxBytes, _, err := client.CheckCPMax(settings.Sandbox.CPMax)
 	if err != nil {
 		return err

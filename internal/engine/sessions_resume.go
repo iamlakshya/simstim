@@ -142,7 +142,10 @@ func (e *Engine) resumeSessionAttempt(ctx context.Context, req ResumeSessionRequ
 			defer clear(secrets)
 			a.Secrets = secrets
 		} else {
-			settings := e.store.LoadSettings()
+			settings, err := e.store.LoadSettingsStrict()
+			if err != nil {
+				return nil, host, err
+			}
 			values, err := client.FetchSecrets(cctx, settings, names, req.SecretTTY)
 			if err != nil {
 				return nil, host, err

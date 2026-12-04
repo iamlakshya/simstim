@@ -77,7 +77,10 @@ upload_budget = "8M"
 		t.Fatal(err)
 	}
 
-	s := LoadSettings()
+	s, warn := LoadSettingsChecked()
+	if warn != "" {
+		t.Fatalf("LoadSettingsChecked warn = %q", warn)
+	}
 	if s.Sandbox.PackageManagers != "strict" || s.Network.MinReleaseAge != "14d" ||
 		s.Network.ModelBudget == nil || *s.Network.ModelBudget != 250000 || s.Network.UploadBudget != "8M" {
 		t.Fatalf("loaded = (%q, %q, %v, %q), want (strict, 14d, 250000, 8M)",

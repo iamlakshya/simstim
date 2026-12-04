@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -216,4 +218,27 @@ func TestHintsQuotingAndDowngradeForNoneValidation(t *testing.T) {
 	if floor, from, err := DowngradeForNoneName(Host{Name: "box"}, ""); err != nil || floor != api.LevelNone || from != "default" {
 		t.Fatalf("DowngradeForNoneName(empty) = (%q, %q, %v)", floor, from, err)
 	}
+}
+
+func TestLocalChecksSurfacesAliasConfigWarning(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	dir := ConfigDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	aliasCfg := "[ui]\nmotion = \"on\"\nMotion = \"off\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(aliasCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := LocalChecks()
+	for _, c := range checks {
+		if c.ID == "config-toml" {
+			if c.OK || !strings.Contains(c.Detail, "motion") {
+				t.Fatalf("config-toml check = %+v, want not OK with alias warning", c)
+			}
+			return
+		}
+	}
+	t.Fatalf("LocalChecks missing config-toml entry: %+v", checks)
 }

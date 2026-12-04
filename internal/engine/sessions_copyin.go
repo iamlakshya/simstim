@@ -30,7 +30,10 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 	if s == nil || !s.CopiesPending {
 		return "", nil
 	}
-	settings := e.store.LoadSettings()
+	settings, err := e.store.LoadSettingsStrict()
+	if err != nil {
+		return "", err
+	}
 	sizes, err := client.ResolveSandboxSizes(settings, h)
 	if err != nil {
 		return "", err
