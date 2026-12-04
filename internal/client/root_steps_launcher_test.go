@@ -110,15 +110,22 @@ func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
 	if !strings.Contains(plan.Script, "visudo") {
 		t.Fatalf("script lacks visudo -cf check:\n%s", plan.Script)
 	}
-	// Verify TOCTOU ordering: copy into root-owned 0600 .new BEFORE sha256sum -c
-	// on .new, and chmod 0755 + mv -f AFTER sha256sum passes.
-	qNew := client.SingleQuotePOSIX(launch.InstallPath() + ".new")
-	copyIdx := strings.Index(plan.Script, "install -m 0600 -o root -g root "+client.SingleQuotePOSIX(staged)+" "+qNew)
+	// Verify TOCTOU ordering: allocate a unique mktemp staging file under the
+	// machine-wide lock, copy 0600 BEFORE sha256sum -c, and chmod 0755 + mv -f
+	// AFTER sha256sum passes, never sharing a fixed .new staging path.
+	if strings.Contains(plan.Script, launch.InstallPath()+".new") || strings.Contains(plan.Script, client.LauncherSudoersPath("me")+".new") {
+		t.Fatalf("script must not share fixed .new staging files:\n%s", plan.Script)
+	}
+	if !strings.Contains(plan.Script, "/var/lib/"+brand.Name+"/launcher.lock") || !strings.Contains(plan.UndoScript, "/var/lib/"+brand.Name+"/launcher.lock") {
+		t.Fatalf("apply and undo must serialise on one host-side launcher.lock:\napply:\n%s\nundo:\n%s", plan.Script, plan.UndoScript)
+	}
+	mktempIdx := strings.Index(plan.Script, "_bin_tmp=$(mktemp "+client.SingleQuotePOSIX(launch.InstallPath()+".XXXXXX")+")")
+	copyIdx := strings.Index(plan.Script, `install -m 0600 -o root -g root `+client.SingleQuotePOSIX(staged)+` "$_bin_tmp"`)
 	hashIdx := strings.Index(plan.Script, "sha256sum -c")
-	chmodIdx := strings.Index(plan.Script, "chmod 0755 "+qNew)
-	moveIdx := strings.Index(plan.Script, "mv -f "+qNew)
-	if copyIdx < 0 || hashIdx < 0 || chmodIdx < 0 || moveIdx < 0 || copyIdx >= hashIdx || hashIdx >= chmodIdx || chmodIdx >= moveIdx {
-		t.Fatalf("script must install 0600 .new before sha256sum -c before chmod and mv:\n%s", plan.Script)
+	chmodIdx := strings.Index(plan.Script, `chmod 0755 "$_bin_tmp"`)
+	moveIdx := strings.Index(plan.Script, `mv -f "$_bin_tmp"`)
+	if mktempIdx < 0 || copyIdx < 0 || hashIdx < 0 || chmodIdx < 0 || moveIdx < 0 || mktempIdx >= copyIdx || copyIdx >= hashIdx || hashIdx >= chmodIdx || chmodIdx >= moveIdx {
+		t.Fatalf("script must mktemp + install 0600 before sha256sum -c before chmod and mv:\n%s", plan.Script)
 	}
 	if !strings.Contains(plan.Script, "if [ -L "+client.SingleQuotePOSIX(launch.InstallDir())+" ] || [ -d "+client.SingleQuotePOSIX(launch.InstallPath())+" ]; then exit 1; fi") ||
 		!strings.Contains(plan.Script, "if [ -L '/etc/sudoers.d' ] || [ -d "+client.SingleQuotePOSIX(client.LauncherSudoersPath("me"))+" ]; then exit 1; fi") {
@@ -292,6 +299,9 @@ func TestLauncherRootStepHardeningAndMultiUserUndo(t *testing.T) {
 				t.Errorf("failed digest check left %s behind (err=%v)", path, err)
 			}
 		}
+		if left, _ := filepath.Glob(filepath.Join(root, "usr", "local", "libexec", brand.Name, "launch.*")); len(left) > 0 {
+			t.Errorf("failed digest check left temp files behind: %v", left)
+		}
 	})
 
 	// 3. Symlinked install dir or directory at binary target is refused.
@@ -449,6 +459,87 @@ func TestLauncherRootStepHardeningAndMultiUserUndo(t *testing.T) {
 			if _, err := os.Stat(gone); !os.IsNotExist(err) {
 				t.Errorf("bob undo left %s behind (err=%v)", gone, err)
 			}
+		}
+	})
+
+	// 5. Concurrent applies and undo serialise on launcher.lock and use unique temp files.
+	t.Run("serialises-concurrent-apply-and-undo-under-lock", func(t *testing.T) {
+		if _, err := exec.LookPath("flock"); err != nil {
+			t.Skip("flock not available")
+		}
+		root := t.TempDir()
+		staged := filepath.Join(t.TempDir(), "good.bin")
+		if err := os.WriteFile(staged, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stAlice, err := client.LauncherRootStep("alice", staged, shaHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aliceApply, aliceUndo, _, err := client.BuildRootScript("alice", []client.RootStepItem{stAlice})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stBob, err := client.LauncherRootStep("bob", staged, shaHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bobApply, _, _, err := client.BuildRootScript("bob", []client.RootStepItem{stBob})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Run alice and bob apply concurrently; both must succeed without temp collisions.
+		errCh := make(chan error, 2)
+		for _, sc := range []string{aliceApply, bobApply} {
+			go func(script string) {
+				cmd := exec.Command("sh")
+				cmd.Stdin = strings.NewReader(rewriteLauncherScriptForRoot(root, script))
+				if out, err := cmd.CombinedOutput(); err != nil {
+					errCh <- os.ErrInvalid
+					t.Errorf("concurrent apply failed: %v\n%s", err, out)
+					return
+				}
+				errCh <- nil
+			}(sc)
+		}
+		for range 2 {
+			if err := <-errCh; err != nil {
+				t.FailNow()
+			}
+		}
+		// Hold launcher.lock externally and verify undo blocks until released.
+		lockFile := filepath.Join(root, "var", "lib", brand.Name, "launcher.lock")
+		holder := exec.Command("flock", lockFile, "sh", "-c", "echo locked; sleep 0.3")
+		stdout, err := holder.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := holder.Start(); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 7)
+		if _, err := stdout.Read(buf); err != nil {
+			_ = holder.Process.Kill()
+			t.Fatal(err)
+		}
+		undoDone := make(chan error, 1)
+		go func() {
+			cmd := exec.Command("sh")
+			cmd.Stdin = strings.NewReader(rewriteLauncherScriptForRoot(root, aliceUndo))
+			undoDone <- cmd.Run()
+		}()
+		aliceSudo := filepath.Join(root, "etc", "sudoers.d", brand.Name+"-alice")
+		if _, err := os.Stat(aliceSudo); err != nil {
+			t.Fatalf("alice undo removed sudoers while launcher.lock was held: %v", err)
+		}
+		if err := holder.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-undoDone; err != nil {
+			t.Fatalf("alice undo after lock release: %v", err)
+		}
+		if _, err := os.Stat(aliceSudo); !os.IsNotExist(err) {
+			t.Fatalf("alice sudoers still present after undo: %v", err)
 		}
 	})
 }

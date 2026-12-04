@@ -117,10 +117,24 @@ func nitroUdevLockedBlock(rulesPath, indent string, requireDir bool, body []stri
 	w(`  _lockdir=""`)
 	w(`  _cleanup() { if [ -n "$_tmp" ]; then rm -f -- "$_tmp"; fi; if [ -n "$_lockdir" ]; then rmdir -- "$_lockdir" 2>/dev/null || true; fi; }`)
 	w("  trap _cleanup EXIT")
-	w(`  if [ -L "$_rules" ] || [ -L "$_lock" ]; then exit 1; fi`)
+	w("  if [ -L \"$_rules\" ] || [ -L \"$_lock\" ]; then exit 1; fi")
 	if requireDir {
 		w(`  if [ ! -d "$(dirname "$_rules")" ]; then exit 0; fi`)
 	}
+	appendPOSIXLockAcquire(w)
+	w(`  if [ -L "$_rules" ]; then exit 1; fi`)
+	for _, line := range body {
+		w("  " + line)
+	}
+	b.WriteString(indent)
+	b.WriteString(")")
+	return b.String()
+}
+
+// appendPOSIXLockAcquire emits a POSIX flock acquisition on "$_lock" (30 s
+// timeout) with an atomic mkdir fallback ("${_lock}.d", stored in $_lockdir for
+// trap cleanup) when flock is unavailable.
+func appendPOSIXLockAcquire(w func(string)) {
 	w("  if command -v flock >/dev/null 2>&1; then")
 	w(`    exec 9>"$_lock"`)
 	w("    flock -w 30 9")
@@ -136,13 +150,6 @@ func nitroUdevLockedBlock(rulesPath, indent string, requireDir bool, body []stri
 	w("    done")
 	w(`    _lockdir="$_cand"`)
 	w("  fi")
-	w(`  if [ -L "$_rules" ]; then exit 1; fi`)
-	for _, line := range body {
-		w("  " + line)
-	}
-	b.WriteString(indent)
-	b.WriteString(")")
-	return b.String()
 }
 
 func buildNitroUdevStep(user string) RootStepItem {

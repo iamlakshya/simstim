@@ -78,6 +78,8 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 
 	installDir := launch.InstallDir()
 	installPath := launch.InstallPath()
+	lockDir := "/var/lib/" + brand.Name
+	lockPath := lockDir + "/launcher.lock"
 	sudoersDir := "/etc/sudoers.d"
 	sudoersPath := LauncherSudoersPath(user)
 	sudoersGlobPrefix := sudoersDir + "/" + brand.Name + "-"
@@ -85,51 +87,81 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 
 	qDir := SingleQuotePOSIX(installDir)
 	qBin := SingleQuotePOSIX(installPath)
-	qBinNew := SingleQuotePOSIX(installPath + ".new")
 	qSrc := qBin
 	if sourcePath != "" {
 		qSrc = SingleQuotePOSIX(sourcePath)
 	}
 	qSudoersDir := SingleQuotePOSIX(sudoersDir)
 	qSudoers := SingleQuotePOSIX(sudoersPath)
-	qSudoersNew := SingleQuotePOSIX(sudoersPath + ".new")
 
-	var cmd strings.Builder
-	fmt.Fprintf(&cmd, "if [ -L %s ] || [ -d %s ]; then exit 1; fi\n", qDir, qBin)
-	fmt.Fprintf(&cmd, "install -d -m 0755 -o root -g root %s\n", qDir)
-	fmt.Fprintf(&cmd, "if [ ! -f %s ] || [ -L %s ]; then exit 1; fi\n", qSrc, qSrc)
-	fmt.Fprintf(&cmd, "rm -f -- %s\n", qBinNew)
-	fmt.Fprintf(&cmd, "install -m 0600 -o root -g root %s %s\n", qSrc, qBinNew)
-	fmt.Fprintf(&cmd, "if ! printf '%%s  %%s\\n' %s %s | sha256sum -c - >/dev/null; then rm -f -- %s; exit 1; fi\n",
-		SingleQuotePOSIX(sha256Hex), qBinNew, qBinNew)
-	fmt.Fprintf(&cmd, "chmod 0755 %s\n", qBinNew)
-	fmt.Fprintf(&cmd, "mv -f %s %s\n", qBinNew, qBin)
-	fmt.Fprintf(&cmd, "if [ -L %s ] || [ -d %s ]; then exit 1; fi\n", qSudoersDir, qSudoers)
-	fmt.Fprintf(&cmd, "install -d -m 0750 -o root -g root %s\n", qSudoersDir)
-	fmt.Fprintf(&cmd, "rm -f -- %s\n", qSudoersNew)
-	fmt.Fprintf(&cmd, "(umask 077; printf '%%s\\n' %s > %s)\n", SingleQuotePOSIX(sudoersLine), qSudoersNew)
-	fmt.Fprintf(&cmd, "chown root:root %s\n", qSudoersNew)
-	fmt.Fprintf(&cmd, "chmod 0440 %s\n", qSudoersNew)
-	cmd.WriteString("if [ -x /usr/sbin/visudo ]; then _visudo=/usr/sbin/visudo; else _visudo=visudo; fi\n")
-	fmt.Fprintf(&cmd, "if ! \"$_visudo\" -cf %s; then rm -f -- %s; exit 1; fi\n", qSudoersNew, qSudoersNew)
-	fmt.Fprintf(&cmd, "mv -f %s %s", qSudoersNew, qSudoers)
+	applyBody := []string{
+		fmt.Sprintf("if [ -L %s ] || [ -d %s ]; then exit 1; fi", qDir, qBin),
+		fmt.Sprintf("install -d -m 0755 -o root -g root %s", qDir),
+		fmt.Sprintf("if [ ! -f %s ] || [ -L %s ]; then exit 1; fi", qSrc, qSrc),
+		fmt.Sprintf("_bin_tmp=$(mktemp %s)", SingleQuotePOSIX(installPath+".XXXXXX")),
+		fmt.Sprintf("install -m 0600 -o root -g root %s \"$_bin_tmp\"", qSrc),
+		fmt.Sprintf("if ! printf '%%s  %%s\\n' %s \"$_bin_tmp\" | sha256sum -c - >/dev/null; then exit 1; fi",
+			SingleQuotePOSIX(sha256Hex)),
+		`chmod 0755 "$_bin_tmp"`,
+		fmt.Sprintf(`mv -f "$_bin_tmp" %s`, qBin),
+		`_bin_tmp=""`,
+		fmt.Sprintf("if [ -L %s ] || [ -d %s ]; then exit 1; fi", qSudoersDir, qSudoers),
+		fmt.Sprintf("install -d -m 0750 -o root -g root %s", qSudoersDir),
+		fmt.Sprintf("_sudoers_tmp=$(mktemp %s)", SingleQuotePOSIX(sudoersPath+".XXXXXX")),
+		fmt.Sprintf("(umask 077; printf '%%s\\n' %s > \"$_sudoers_tmp\")", SingleQuotePOSIX(sudoersLine)),
+		`chown root:root "$_sudoers_tmp"`,
+		`chmod 0440 "$_sudoers_tmp"`,
+		`if [ -x /usr/sbin/visudo ]; then _visudo=/usr/sbin/visudo; else _visudo=visudo; fi`,
+		`if ! "$_visudo" -cf "$_sudoers_tmp"; then exit 1; fi`,
+		fmt.Sprintf(`mv -f "$_sudoers_tmp" %s`, qSudoers),
+		`_sudoers_tmp=""`,
+	}
 
 	// Undo MUST remove this user's sudoers line first (isolation spec 14.4.6)
 	// and keep the shared launcher binary while any other user's sudoers
-	// drop-in remains active.
-	undo := strings.Join([]string{
+	// drop-in remains active, under the same machine-wide lock as apply.
+	undoBody := []string{
 		"rm -f -- " + qSudoers,
 		"_keep_launcher=0",
 		fmt.Sprintf("for _f in %s*; do if [ -e \"$_f\" ] || [ -L \"$_f\" ]; then _keep_launcher=1; break; fi; done", SingleQuotePOSIX(sudoersGlobPrefix)),
 		fmt.Sprintf("if [ \"$_keep_launcher\" -eq 0 ]; then rm -f -- %s; rmdir %s 2>/dev/null || true; fi", qBin, qDir),
-	}, "\n")
+	}
 
 	return RootStepItem{
 		ID:      "launcher",
-		Command: cmd.String(),
+		Command: launcherLockedBlock(lockDir, lockPath, applyBody),
 		Why:     "install the signed root-owned slot launcher and one argument-less sudoers line for separate sandbox accounts.",
-		Undo:    undo,
+		Undo:    launcherLockedBlock(lockDir, lockPath, undoBody),
 	}, nil
+}
+
+// launcherLockedBlock wraps body in a POSIX subshell that serialises launcher
+// apply and undo across users/installers with one host-side lock (flock with
+// atomic mkdir fallback), refuses symlinks on the lock directory and lock file,
+// and cleans up any uncommitted temp files on exit.
+func launcherLockedBlock(lockDir, lockPath string, body []string) string {
+	var b strings.Builder
+	w := func(line string) {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	qLockDir := SingleQuotePOSIX(lockDir)
+	w("(")
+	w("  _lockdir_parent=" + qLockDir)
+	w("  _lock=" + SingleQuotePOSIX(lockPath))
+	w(`  _bin_tmp=""`)
+	w(`  _sudoers_tmp=""`)
+	w(`  _lockdir=""`)
+	w(`  _cleanup() { if [ -n "$_bin_tmp" ]; then rm -f -- "$_bin_tmp"; fi; if [ -n "$_sudoers_tmp" ]; then rm -f -- "$_sudoers_tmp"; fi; if [ -n "$_lockdir" ]; then rmdir -- "$_lockdir" 2>/dev/null || true; fi; }`)
+	w("  trap _cleanup EXIT")
+	w(`  if [ -L "$_lockdir_parent" ] || [ -L "$_lock" ]; then exit 1; fi`)
+	w(`  install -d -m 0755 -o root -g root "$_lockdir_parent"`)
+	appendPOSIXLockAcquire(w)
+	for _, line := range body {
+		w("  " + line)
+	}
+	b.WriteString(")")
+	return b.String()
 }
 
 // PlanRootStepsWithOptions turns a host's sandbox.probe result into optional

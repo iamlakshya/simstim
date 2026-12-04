@@ -211,3 +211,100 @@ func TestSlotsRootStepApplyNitroAndMultiUserUndo(t *testing.T) {
 		t.Fatal("symlinked /var/lib/<brand>/store succeeded, want failure")
 	}
 }
+
+func TestSlotsRootStepUndoPropagatesUserdelAndGroupdelFailures(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("POSIX slots undo failure test runs on Linux")
+	}
+	for _, tc := range []struct {
+		name      string
+		failCmd   string
+		failMatch string
+	}{
+		{name: "userdel-busy", failCmd: "userdel", failMatch: launch.SlotAccountName(0)},
+		{name: "groupdel-busy", failCmd: "groupdel", failMatch: launch.SlotAccountName(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			shimState := t.TempDir()
+			shims := makeFakeSlotAccountShims(t, shimState)
+
+			// Inject a failure flag file into the target shim so the first undo
+			// fails and a retry succeeds after clearing the flag.
+			failFlag := filepath.Join(shimState, "fail-"+tc.failCmd)
+			if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			shimPath := filepath.Join(shims, tc.failCmd)
+			origShim, err := os.ReadFile(shimPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			injected := "#!/bin/sh\nset -eu\nif [ -f " + client.SingleQuotePOSIX(failFlag) + " ] && [ \"${1:-}\" = " + client.SingleQuotePOSIX(tc.failMatch) + " ]; then echo '" + tc.failCmd + ": busy' >&2; exit 8; fi\n" + strings.TrimPrefix(string(origShim), "#!/bin/sh\nset -eu\n")
+			if err := os.WriteFile(shimPath, []byte(injected), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			env := append(os.Environ(), "PATH="+shims+":"+os.Getenv("PATH"))
+			slotsStep, err := client.SlotsRootStep("alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyScript, undoScript, _, err := client.BuildRootScript("alice", []client.RootStepItem{slotsStep})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			applyCmd := exec.Command("sh")
+			applyCmd.Env = env
+			applyCmd.Stdin = strings.NewReader(rewriteSlotsScriptForRoot(root, applyScript))
+			if out, err := applyCmd.CombinedOutput(); err != nil {
+				t.Fatalf("apply failed: %v\n%s", err, out)
+			}
+
+			// Undo must fail, keep runtime directories, and keep the undo record.
+			undoCmd := exec.Command("sh")
+			undoCmd.Env = env
+			undoCmd.Stdin = strings.NewReader(rewriteSlotsScriptForRoot(root, undoScript))
+			out, err := undoCmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("undo succeeded despite %s failure; output:\n%s", tc.failCmd, out)
+			}
+			if !strings.Contains(string(out), tc.failCmd+": busy") {
+				t.Errorf("undo suppressed %s stderr; got:\n%s", tc.failCmd, out)
+			}
+			for _, kept := range []string{
+				filepath.Join(root, "var", "lib", brand.Name, "store"),
+				filepath.Join(root, "var", "lib", brand.Name, "slots"),
+				filepath.Join(root, "var", "lib", brand.Name, "sessions"),
+				filepath.Join(root, "var", "lib", brand.Name, "vms"),
+				filepath.Join(root, "var", "lib", brand.Name, "root-steps", "alice", "undo.sh"),
+				filepath.Join(root, "var", "lib", brand.Name, "root-steps", "alice", "applied.json"),
+			} {
+				if _, statErr := os.Stat(kept); statErr != nil {
+					t.Errorf("failed undo removed %s prematurely: %v", kept, statErr)
+				}
+			}
+
+			// Clear failure and retry undo: now everything must clean up.
+			if err := os.Remove(failFlag); err != nil {
+				t.Fatal(err)
+			}
+			retryCmd := exec.Command("sh")
+			retryCmd.Env = env
+			retryCmd.Stdin = strings.NewReader(rewriteSlotsScriptForRoot(root, undoScript))
+			if out, err := retryCmd.CombinedOutput(); err != nil {
+				t.Fatalf("retry undo failed: %v\n%s", err, out)
+			}
+			for _, gone := range []string{
+				filepath.Join(root, "var", "lib", brand.Name, "store"),
+				filepath.Join(root, "var", "lib", brand.Name, "root-steps", "alice", "undo.sh"),
+				filepath.Join(root, "var", "lib", brand.Name, "root-steps", "alice", "applied.json"),
+			} {
+				if _, statErr := os.Stat(gone); !os.IsNotExist(statErr) {
+					t.Errorf("retry undo left %s behind (err=%v)", gone, statErr)
+				}
+			}
+		})
+	}
+}
