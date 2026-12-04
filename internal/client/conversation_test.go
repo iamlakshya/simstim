@@ -54,6 +54,7 @@ func TestCollectProjectConversationsSlugDirAndJSONLCWD(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CollectProjectConversations claude: %v", err)
 		}
+		defer got.Cleanup()
 		if len(got.Files) != 2 {
 			t.Fatalf("Files = %+v, want 2", got.Files)
 		}
@@ -117,6 +118,7 @@ func TestCollectProjectConversationsSlugDirAndJSONLCWD(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CollectProjectConversations codex: %v", err)
 		}
+		defer got.Cleanup()
 		if len(got.Files) != 2 {
 			t.Fatalf("codex Files = %+v, want 2", got.Files)
 		}
@@ -176,6 +178,7 @@ func TestConversationSecretScanningAndNoLeak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectProjectConversations: %v", err)
 	}
+	defer got.Cleanup()
 	summary := got.FindingSummary()
 	for _, wantKind := range []string{
 		"Anthropic API key",
@@ -237,6 +240,7 @@ func TestConversationSecretScanningLongBoundaryJSONEscapedAndBudget(t *testing.T
 	if err != nil {
 		t.Fatalf("CollectProjectConversations: %v", err)
 	}
+	defer got.Cleanup()
 	summary := got.FindingSummary()
 	for _, want := range []string{"secret LONG_TOKEN", "secret MULTILINE_TOKEN"} {
 		if !strings.Contains(summary, want) {
@@ -304,6 +308,7 @@ func TestUploadAndPullConversationOverSFTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectProjectConversations: %v", err)
 	}
+	defer prep.Cleanup()
 
 	stageRoot := t.TempDir()
 	stageSFTP := newTestSFTP(t, stageRoot)

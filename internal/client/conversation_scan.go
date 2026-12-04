@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client/review"
 	"github.com/iamlakshya/simstim/internal/redact"
 )
@@ -188,23 +189,45 @@ func clearSecretMatchers(matchers []*kmpMatcher) {
 
 // scanConversationSecrets scans each collected conversation file in bounded
 // chunks for canonical credential formats (internal/redact) and configured
-// secret values (raw and escaped forms via streaming KMP matchers), enforcing
-// ctx and the aggregate byte budget maxBytes without ever including secret values.
-func scanConversationSecrets(ctx context.Context, root *os.Root, files []ConversationFile, maxBytes int64, agentKind string, secrets map[string]string) ([]ConversationFinding, error) {
+// secret values (raw and escaped forms via streaming KMP matchers), writing an
+// exact private snapshot of the scanned bytes so later uploads never read
+// unreviewed appends from live files. It enforces ctx and the aggregate byte
+// budget maxBytes without ever including secret values.
+func scanConversationSecrets(ctx context.Context, root *os.Root, files []ConversationFile, maxBytes int64, agentKind string, secrets map[string]string) ([]ConversationFinding, string, int64, error) {
 	pats, err := redact.Patterns()
 	if err != nil {
-		return nil, fmt.Errorf("load credential patterns: %w", err)
+		return nil, "", 0, fmt.Errorf("load credential patterns: %w", err)
 	}
+	snapDir, err := os.MkdirTemp("", brand.Name+"-conv-*")
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("create conversation snapshot folder: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.RemoveAll(snapDir)
+		}
+	}()
+	if err := os.Chmod(snapDir, 0o700); err != nil {
+		return nil, "", 0, fmt.Errorf("restrict conversation snapshot folder: %w", err)
+	}
+	snapRoot, err := os.OpenRoot(snapDir)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("open conversation snapshot folder: %w", err)
+	}
+	defer snapRoot.Close()
+
 	matchers := buildSecretMatchers(secrets)
 	defer clearSecretMatchers(matchers)
 
 	remaining := maxBytes
 	var scanned int64
 	var findings []ConversationFinding
-	for _, f := range files {
+	for i := range files {
+		f := &files[i]
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("scan conversation %s: %w", f.SrcRel, err)
+				return nil, "", 0, fmt.Errorf("scan conversation %s: %w", f.SrcRel, err)
 			}
 		}
 		if beforeScanConversationFile != nil {
@@ -213,28 +236,43 @@ func scanConversationSecrets(ctx context.Context, root *os.Root, files []Convers
 		for _, m := range matchers {
 			m.reset()
 		}
-		ff, n, err := scanOneConversationFile(ctx, root, f.SrcRel, remaining, pats, matchers)
+		snapName := fmt.Sprintf("%d.snap", i)
+		ff, n, err := scanOneConversationFile(ctx, root, f.SrcRel, snapRoot, snapName, remaining, pats, matchers)
 		if err != nil {
 			if errors.Is(err, errCopyTooBig) {
-				return nil, conversationTooBigError(agentKind, scanned+n, maxBytes)
+				return nil, "", 0, conversationTooBigError(agentKind, scanned+n, maxBytes)
 			}
-			return nil, err
+			return nil, "", 0, err
 		}
+		f.snapshotRel = snapName
+		f.Size = n
 		scanned += n
 		if remaining >= 0 {
 			remaining -= n
 		}
 		findings = append(findings, ff...)
 	}
-	return findings, nil
+	ok = true
+	return findings, snapDir, scanned, nil
 }
 
-func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, limit int64, pats []redact.Pattern, matchers []*kmpMatcher) ([]ConversationFinding, int64, error) {
+func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, snapRoot *os.Root, snapName string, limit int64, pats []redact.Pattern, matchers []*kmpMatcher) ([]ConversationFinding, int64, error) {
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, 0, fmt.Errorf("scan conversation %s: %w", rel, err)
 	}
 	defer f.Close()
+
+	snapFile, err := snapRoot.OpenFile(snapName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, 0, fmt.Errorf("create conversation snapshot for %s: %w", rel, err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = snapFile.Close()
+		}
+	}()
 
 	seen := map[string]bool{}
 	var findings []ConversationFinding
@@ -245,7 +283,7 @@ func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, lim
 		}
 	}
 
-	n, err := scanSlidingStream(ctx, nil, f, rel, limit, convScanRegexOverlap, func(chunk, window []byte) {
+	n, err := scanSlidingStream(ctx, snapFile, f, rel, limit, convScanRegexOverlap, func(chunk, window []byte) {
 		for _, pat := range pats {
 			if pat.Re.Match(window) {
 				kind := pat.Description
@@ -269,6 +307,10 @@ func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, lim
 	})
 	if err != nil {
 		return nil, n, err
+	}
+	closed = true
+	if cerr := snapFile.Close(); cerr != nil {
+		return nil, n, fmt.Errorf("close conversation snapshot for %s: %w", rel, cerr)
 	}
 	return findings, n, nil
 }

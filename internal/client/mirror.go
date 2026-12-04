@@ -83,9 +83,14 @@ type MirrorOptions struct {
 	Secrets  map[string]string
 }
 
-// Cleanup removes temporary bundle and patch files created by PrepareMirrorFolder.
+// Cleanup removes temporary bundle, patch and conversation snapshot files
+// created by PrepareMirrorFolder.
 func (p *PreparedMirror) Cleanup() {
-	if p != nil && p.dir != "" {
+	if p == nil {
+		return
+	}
+	p.Conversations.Cleanup()
+	if p.dir != "" {
 		_ = os.RemoveAll(p.dir)
 	}
 }

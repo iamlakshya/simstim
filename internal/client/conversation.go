@@ -21,9 +21,10 @@ import (
 // ConversationFile describes one local conversation file collected for a
 // project to upload into the session's persisted StateDirs (decision 0067).
 type ConversationFile struct {
-	SrcRel  string // relative path under HomeDir on the laptop
-	DestRel string // relative path under guest HOME (inside agent StateDirs)
-	Size    int64
+	SrcRel      string // relative path under HomeDir on the laptop
+	DestRel     string // relative path under guest HOME (inside agent StateDirs)
+	Size        int64
+	snapshotRel string // private snapshot filename under PreparedConversation.snapshotDir
 }
 
 // ConversationFinding records one potential secret detected inside a local
@@ -37,14 +38,25 @@ type ConversationFinding struct {
 // PreparedConversation holds a project's local conversation files ready to be
 // carried into a new session with `run --continue` (decision 0067).
 type PreparedConversation struct {
-	AgentKind  string
-	HomeDir    string
-	ProjectDir string
-	GuestCwd   string
-	Files      []ConversationFile
-	TotalBytes int64
-	Skipped    []string
-	Findings   []ConversationFinding
+	AgentKind   string
+	HomeDir     string
+	ProjectDir  string
+	GuestCwd    string
+	Files       []ConversationFile
+	TotalBytes  int64
+	Skipped     []string
+	Findings    []ConversationFinding
+	snapshotDir string
+}
+
+// Cleanup removes the private transcript snapshot directory created during
+// CollectProjectConversations.
+func (p *PreparedConversation) Cleanup() {
+	if p == nil || p.snapshotDir == "" {
+		return
+	}
+	_ = os.RemoveAll(p.snapshotDir)
+	p.snapshotDir = ""
 }
 
 // FindingSummary formats a concise summary of detected secrets without values.
@@ -135,7 +147,6 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 	defer root.Close()
 
 	c := &convCollector{
-		ctx:        ctx,
 		homeDir:    homeDir,
 		agent:      agent,
 		baseDir:    baseDir,
@@ -146,11 +157,11 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 	candidates := candidateProjectPaths(projectDir, guestCwd)
 	switch spec.Layout {
 	case agents.ConversationLayoutSlugDir:
-		if err := c.collectSlugDir(candidates, guestCwd); err != nil {
+		if err := c.collectSlugDir(ctx, candidates, guestCwd); err != nil {
 			return nil, err
 		}
 	case agents.ConversationLayoutJSONLCWD:
-		if err := c.collectJSONLCWD(candidates, spec.FileSuffix); err != nil {
+		if err := c.collectJSONLCWD(ctx, candidates, spec.FileSuffix); err != nil {
 			return nil, err
 		}
 	default:
@@ -167,21 +178,24 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 	sort.Slice(c.files, func(i, j int) bool { return c.files[i].DestRel < c.files[j].DestRel })
 
 	var findings []ConversationFinding
+	var snapshotDir string
+	totalBytes := c.totalBytes
 	if scanSecrets {
-		findings, err = scanConversationSecrets(ctx, root, c.files, maxBytes, agent.Kind, secrets)
+		findings, snapshotDir, totalBytes, err = scanConversationSecrets(ctx, root, c.files, maxBytes, agent.Kind, secrets)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &PreparedConversation{
-		AgentKind:  agent.Kind,
-		HomeDir:    homeDir,
-		ProjectDir: projectDir,
-		GuestCwd:   guestCwd,
-		Files:      c.files,
-		TotalBytes: c.totalBytes,
-		Skipped:    c.skipped,
-		Findings:   findings,
+		AgentKind:   agent.Kind,
+		HomeDir:     homeDir,
+		ProjectDir:  projectDir,
+		GuestCwd:    guestCwd,
+		Files:       c.files,
+		TotalBytes:  totalBytes,
+		Skipped:     c.skipped,
+		Findings:    findings,
+		snapshotDir: snapshotDir,
 	}, nil
 }
 
@@ -224,7 +238,6 @@ const (
 )
 
 type convCollector struct {
-	ctx           context.Context
 	homeDir       string
 	agent         agents.Agent
 	baseDir       string
@@ -249,9 +262,9 @@ func (c *convCollector) addSkipped(note string) {
 	}
 }
 
-func (c *convCollector) recordVisit() error {
-	if c.ctx != nil {
-		if err := c.ctx.Err(); err != nil {
+func (c *convCollector) recordVisit(ctx context.Context) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
@@ -279,7 +292,7 @@ func (c *convCollector) checkDepth(depth int) error {
 	return nil
 }
 
-func (c *convCollector) collectSlugDir(candidates []string, guestCwd string) error {
+func (c *convCollector) collectSlugDir(ctx context.Context, candidates []string, guestCwd string) error {
 	targetSlug := agents.ConversationSlug(guestCwd)
 	if targetSlug == "" {
 		return nil
@@ -300,7 +313,7 @@ func (c *convCollector) collectSlugDir(candidates []string, guestCwd string) err
 	if srcSlug == "" {
 		return nil
 	}
-	return c.walkSubtree(path.Join(c.baseDir, srcSlug), path.Join(c.baseDir, targetSlug), 0)
+	return c.walkSubtree(ctx, path.Join(c.baseDir, srcSlug), path.Join(c.baseDir, targetSlug), 0)
 }
 
 func forEachRootDirEntry(root *os.Root, dir string, fn func(fs.DirEntry) error) error {
@@ -329,12 +342,12 @@ func forEachRootDirEntryIn(root *os.Root, dir, errPrefix string, fn func(fs.DirE
 	}
 }
 
-func (c *convCollector) walkSubtree(srcDir, dstDir string, depth int) error {
+func (c *convCollector) walkSubtree(ctx context.Context, srcDir, dstDir string, depth int) error {
 	if err := c.checkDepth(depth); err != nil {
 		return err
 	}
 	return forEachRootDirEntry(c.root, srcDir, func(e fs.DirEntry) error {
-		if err := c.recordVisit(); err != nil {
+		if err := c.recordVisit(ctx); err != nil {
 			return err
 		}
 		name := e.Name()
@@ -358,7 +371,7 @@ func (c *convCollector) walkSubtree(srcDir, dstDir string, depth int) error {
 			}
 		}
 		if fi.IsDir() {
-			return c.walkSubtree(childSrc, childDst, depth+1)
+			return c.walkSubtree(ctx, childSrc, childDst, depth+1)
 		}
 		if !fi.Mode().IsRegular() {
 			c.addSkipped(childSrc + " (special file)")
@@ -368,7 +381,7 @@ func (c *convCollector) walkSubtree(srcDir, dstDir string, depth int) error {
 	})
 }
 
-func (c *convCollector) collectJSONLCWD(candidates []string, suffix string) error {
+func (c *convCollector) collectJSONLCWD(ctx context.Context, candidates []string, suffix string) error {
 	fi, err := c.root.Lstat(c.baseDir)
 	if err != nil || fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
 		return nil //nolint:nilerr // missing or non-directory base folder means no local conversations
@@ -377,15 +390,15 @@ func (c *convCollector) collectJSONLCWD(candidates []string, suffix string) erro
 	for _, cand := range candidates {
 		want[cand] = true
 	}
-	return c.walkJSONL(c.baseDir, suffix, want, 0)
+	return c.walkJSONL(ctx, c.baseDir, suffix, want, 0)
 }
 
-func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool, depth int) error {
+func (c *convCollector) walkJSONL(ctx context.Context, dir, suffix string, want map[string]bool, depth int) error {
 	if err := c.checkDepth(depth); err != nil {
 		return err
 	}
 	return forEachRootDirEntry(c.root, dir, func(e fs.DirEntry) error {
-		if err := c.recordVisit(); err != nil {
+		if err := c.recordVisit(ctx); err != nil {
 			return err
 		}
 		name := e.Name()
@@ -399,7 +412,7 @@ func (c *convCollector) walkJSONL(dir, suffix string, want map[string]bool, dept
 			return nil
 		}
 		if fi.IsDir() {
-			return c.walkJSONL(child, suffix, want, depth+1)
+			return c.walkJSONL(ctx, child, suffix, want, depth+1)
 		}
 		if !fi.Mode().IsRegular() {
 			return nil

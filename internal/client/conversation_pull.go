@@ -300,6 +300,9 @@ func stageRemoteConversations(ctx context.Context, sc *sftp.Client, root *os.Roo
 		item, fileFindings, skipKind, werr := downloadAndCheckConversationFile(ctx, sc, root, f, remaining, opt, &createdDirs)
 		if werr != nil {
 			cleanup()
+			if errors.Is(werr, errCopyTooBig) {
+				return stagedConversations{}, nil, review.Result{}, 0, nil, copyTooBigError(staged.bytes+item.written, opt.MaxBytes)
+			}
 			return stagedConversations{}, nil, review.Result{}, 0, nil, werr
 		}
 		switch skipKind {
@@ -359,7 +362,7 @@ func downloadAndCheckConversationFile(ctx context.Context, sc *sftp.Client, root
 	if rerr != nil {
 		rmTmp()
 		if errors.Is(rerr, errCopyTooBig) {
-			return stagedConvFile{}, nil, convSkipNone, copyTooBigError(written, opt.MaxBytes)
+			return stagedConvFile{written: written}, nil, convSkipNone, errCopyTooBig
 		}
 		return stagedConvFile{}, nil, convSkipNone, rerr
 	}

@@ -305,8 +305,8 @@ func remoteCandidateDirs(s *Session, remoteCwd, localCwd string) []string {
 	return out
 }
 
-// UploadConversationStage uploads a PreparedConversation's files under
-// conversations/<DestRel> inside the session's staging SFTP folder.
+// UploadConversationStage uploads a PreparedConversation's scanned snapshot
+// files under conversations/<DestRel> inside the session's staging SFTP folder.
 func UploadConversationStage(sc *sftp.Client, conv *PreparedConversation, maxBytes int64) (*api.ConversationCopySpec, error) {
 	if conv == nil || len(conv.Files) == 0 {
 		return nil, nil
@@ -314,9 +314,12 @@ func UploadConversationStage(sc *sftp.Client, conv *PreparedConversation, maxByt
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
-	root, err := os.OpenRoot(conv.HomeDir)
+	if conv.snapshotDir == "" {
+		return nil, errors.New("conversation snapshot is missing")
+	}
+	root, err := os.OpenRoot(conv.snapshotDir)
 	if err != nil {
-		return nil, fmt.Errorf("open home folder %s: %w", CleanPath(conv.HomeDir), err)
+		return nil, fmt.Errorf("open conversation snapshot folder: %w", err)
 	}
 	defer root.Close()
 
@@ -326,17 +329,20 @@ func UploadConversationStage(sc *sftp.Client, conv *PreparedConversation, maxByt
 	}
 	remaining := maxBytes
 	for _, cf := range conv.Files {
-		fi, err := root.Lstat(cf.SrcRel)
+		if cf.snapshotRel == "" {
+			return nil, fmt.Errorf("conversation file %s has no scanned snapshot", cf.SrcRel)
+		}
+		fi, err := root.Lstat(cf.snapshotRel)
 		if err != nil || fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			continue
+			return nil, fmt.Errorf("conversation snapshot for %s is missing or invalid", cf.SrcRel)
 		}
 		target := path.Join(stageRel, cf.DestRel)
 		if err := sc.MkdirAll(path.Dir(target)); err != nil {
 			return nil, fmt.Errorf("create staged folder for %s: %w", cf.DestRel, err)
 		}
-		in, err := root.Open(cf.SrcRel)
+		in, err := root.Open(cf.snapshotRel)
 		if err != nil {
-			return nil, fmt.Errorf("open conversation file %s: %w", cf.SrcRel, err)
+			return nil, fmt.Errorf("open conversation snapshot %s: %w", cf.SrcRel, err)
 		}
 		n, werr := writeRemoteFile(sc, target, in, remaining, true)
 		_ = in.Close()

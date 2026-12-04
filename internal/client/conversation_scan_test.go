@@ -41,6 +41,7 @@ func TestConversationScanDetectsLongEscapedSecretBeyondWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectProjectConversations: %v", err)
 	}
+	defer prep.Cleanup()
 	foundUpload := false
 	for _, f := range prep.Findings {
 		if f.Kind == "secret BIG_SECRET" {
