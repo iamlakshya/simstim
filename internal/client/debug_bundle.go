@@ -33,10 +33,17 @@ func (c *Conn) DebugReadFile(ctx context.Context, f DebugFileInfo, limit int64) 
 	var buf bytes.Buffer
 	hidden := 0
 	var off int64
-	for {
+	maxChunks := max(limit/4096+64, 1024)
+	for chunks := int64(0); ; chunks++ {
+		if chunks >= maxChunks {
+			return nil, 0, fmt.Errorf("read %s: host sent too many debug chunks (%d)", f.Path, chunks)
+		}
 		var ch api.DebugChunk
 		if err := c.callBundle(ctx, api.OpDebugRead, api.DebugReadArgs{Name: f.Path, Offset: off}, &ch); err != nil {
 			return nil, 0, err
+		}
+		if len(ch.Data) == 0 && !ch.EOF {
+			return nil, 0, fmt.Errorf("read %s: host returned empty non-EOF chunk at offset %d", f.Path, off)
 		}
 		buf.Write(ch.Data)
 		hidden += ch.Hidden
