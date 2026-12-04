@@ -134,13 +134,8 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 	prep.Conn, prep.OwnedConn = conn, owned
 
 	cc := clientConnOf(conn)
-	if cc != nil && req.AutoCandidate == nil {
-		drainCtx, drainCancel := context.WithTimeout(e.clientCtx(ctx), 60*time.Second)
-		_, _, derr := client.DrainPendingPolicyForHost(drainCtx, prep.Host, cc, nil)
-		drainCancel()
-		if derr != nil {
-			return FromError(derr)
-		}
+	if derr := e.drainPendingPolicyOnStart(ctx, prep.Host, cc); derr != nil {
+		return derr
 	}
 	if deferWallForRuntime && cc != nil && cc.HasFeature("runtime") {
 		if err := e.ensureCandidateRuntime(ctx, cc, prep.Host, *req.AutoCandidate, req, obs); err != nil {
@@ -164,6 +159,18 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 		wallPlan = plan
 	}
 	return e.finalizeFullStart(ctx, prepCtx, prep, conn, settings, rawSettings, wallPlan, earlyRepoOrigin, obs)
+}
+
+func (e *Engine) drainPendingPolicyOnStart(ctx context.Context, h client.Host, cc *client.Conn) error {
+	if cc == nil {
+		return nil
+	}
+	drainCtx, drainCancel := context.WithTimeout(e.clientCtx(ctx), 60*time.Second)
+	defer drainCancel()
+	if _, _, derr := client.DrainPendingPolicyForHost(drainCtx, h, cc, nil); derr != nil {
+		return FromError(derr)
+	}
+	return nil
 }
 
 func (e *Engine) resolveAskedWall(prep *PreparedSessionStart, rawSettings client.Settings) (string, error) {

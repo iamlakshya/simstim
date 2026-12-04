@@ -145,11 +145,21 @@ preset = "locked"
 		t.Fatalf("conflicting simple start preset err = %v, want policy_locked", err)
 	}
 
-	// StartAgentFolderSession must also populate Layers, locked preset, and lockdown.
-	tr := &clienttest.Transport{Features: []string{"sandbox", api.FeatureMirror}}
+	// StartAgentFolderSession must also populate Layers, locked preset, and lockdown,
+	// and drain pending policy/lockdown state after dialling.
+	tr := &clienttest.Transport{
+		Features: []string{"sandbox", api.FeatureMirror, api.FeaturePolicyReplace},
+		Answers: map[string]any{
+			api.OpPolicyLockdown: api.PolicyLockdownResult{},
+		},
+	}
 	m := clienttest.NewMachine(client.MachineRunning, tr)
 	eng2, st2 := newIsolatedEngine(t, fakeEngineProvider{name: "fake", lc: m})
 	if err := st2.SetLaptopLockdown(context.Background(), true, "box"); err != nil {
+		t.Fatal(err)
+	}
+	lockdownOn := true
+	if err := st2.MarkPolicyPending(context.Background(), []string{"box"}, true, &lockdownOn); err != nil {
 		t.Fatal(err)
 	}
 	h := client.Host{Name: "box", WallFloor: api.LevelProcess, Machine: &client.Machine{Provider: "fake", ID: "fake-1"}}
@@ -174,12 +184,42 @@ preset = "locked"
 	if err != nil {
 		t.Fatalf("StartAgentFolderSession: %v", err)
 	}
+	if !slices.Contains(tr.Requests(), api.OpPolicyLockdown) {
+		t.Fatalf("StartAgentFolderSession did not drain pending lockdown; requests = %v", tr.Requests())
+	}
+	pf, err := st2.LoadPolicyPending()
+	if err != nil {
+		t.Fatalf("LoadPolicyPending: %v", err)
+	}
+	if _, stillPending := pf.Hosts["box"]; stillPending {
+		t.Fatalf("box still pending after StartAgentFolderSession drain: %+v", pf.Hosts["box"])
+	}
 	if gotArgs.Preset != "locked" || len(gotArgs.Layers) == 0 {
 		t.Fatalf("StartAgentFolderSession args = %+v, want locked preset and non-empty Layers", gotArgs)
 	}
 	if !slices.ContainsFunc(gotArgs.Layers, func(l api.Layer) bool { return l.Kind == api.LayerLockdown }) {
 		t.Fatalf("StartAgentFolderSession missing lockdown layer: %+v", gotArgs.Layers)
 	}
+
+	// Drain failures on folder-session start must propagate rather than proceed.
+	if err := os.WriteFile(st2.PolicyPendingPath(), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng2.StartAgentFolderSession(context.Background(), AgentFolderSessionRequest{
+		Host:      h,
+		Settings:  client.DefaultSettings(),
+		Agent:     ag,
+		LaptopDir: t.TempDir(),
+		Hooks: &LocalHooks{
+			PrepareMirror: func(context.Context, Observer, client.Host, client.Settings, agents.Agent, string) (*MirrorPlan, error) {
+				return &MirrorPlan{}, nil
+			},
+		},
+	}, nil)
+	if err == nil {
+		t.Fatal("StartAgentFolderSession succeeded despite corrupt policy-pending.json")
+	}
+	_ = os.Remove(st2.PolicyPendingPath())
 
 	// --wall plain passes through when unlocked on a none-floor host, and is refused when [lock.sandbox] locks wall.
 	var plainArgs client.NewArgs

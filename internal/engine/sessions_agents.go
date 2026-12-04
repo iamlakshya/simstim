@@ -269,6 +269,10 @@ func (e *Engine) dialAndResolveAgentStart(
 		return nil, wallPlan, h, err
 	}
 	cc := clientConnOf(conn)
+	if derr := e.drainPendingPolicyOnStart(ctx, h, cc); derr != nil {
+		conn.Close()
+		return nil, wallPlan, h, derr
+	}
 	if deferWallForRuntime && cc != nil && cc.HasFeature("runtime") {
 		if rerr := e.ensureCandidateRuntime(ctx, cc, h, *req.AutoCandidate, req, obs); rerr != nil {
 			conn.Close()
