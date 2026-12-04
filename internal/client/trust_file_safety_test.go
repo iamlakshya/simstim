@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // seedTrustSafety keeps both kinds of answer so a failed save cannot silently
@@ -99,8 +100,11 @@ func testForeignTrustTemp(t *testing.T, foreign func(*testing.T, string) func())
 			checkForeign := foreign(t, trustPath()+".tmp")
 			// The direct persistence tests honour the same process and file
 			// ownership as RememberSetupContext. No other writer can race them.
-			trustMu.Lock()
-			defer trustMu.Unlock()
+			releaseMu, err := acquirePathMutexContext(context.Background(), trustPath(), time.Now().Add(trustWait))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer releaseMu()
 			unlock, err := lockTrust()
 			if err != nil {
 				t.Fatal(err)

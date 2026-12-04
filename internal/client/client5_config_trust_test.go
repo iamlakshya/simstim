@@ -247,16 +247,22 @@ func TestTrustStoresRespectContextStoreSizeCapRotationCapAndLoadWait(t *testing.
 		grantTrustWait = oldGrantWait
 	})
 
-	trustMu.Lock()
+	releaseSetupMu, err := acquirePathMutexContext(context.Background(), scoped.trustPath(), time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ansSetup := scoped.LoadSetupAnswers("box")
-	trustMu.Unlock()
+	releaseSetupMu()
 	if ansSetup.Warning == nil || ansSetup.Warning.Code != "trust_lock" || len(ansSetup.Trusted) != 0 {
 		t.Fatalf("busy LoadSetupAnswers = %+v, want trust_lock warning", ansSetup)
 	}
 
-	grantTrustMu.Lock()
+	releaseGrantMu, err := acquirePathMutexContext(context.Background(), scoped.grantTrustPath(), time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ansGrant := scoped.LoadGrantAnswers("box")
-	grantTrustMu.Unlock()
+	releaseGrantMu()
 	if ansGrant.Warning == nil || ansGrant.Warning.Code != "grant_trust_lock" || len(ansGrant.Records) != 0 {
 		t.Fatalf("busy LoadGrantAnswers = %+v, want grant_trust_lock warning", ansGrant)
 	}
@@ -360,4 +366,71 @@ func TestApplySettingsDefaultsMatchesDefaultSettings(t *testing.T) {
 		got.Sandbox.Push == nil || !*got.Sandbox.Push {
 		t.Fatalf("explicit settings overwritten by defaults: %+v", got.Sandbox)
 	}
+}
+
+func TestRememberSetupRejectsOversizedWriteAndStoresDoNotBlockEachOther(t *testing.T) {
+	// 1. Pre-write maxTrustFileBytes check preserves existing setup-trust.json.
+	oldMax := maxTrustFileBytes
+	maxTrustFileBytes = 256
+	t.Cleanup(func() { maxTrustFileBytes = oldMax })
+
+	st := newIsolatedTestStore(t)
+	if warn, err := st.RememberSetup("box", "/repo/one", true, "hash1"); warn != nil || err != nil {
+		t.Fatalf("initial RememberSetup: warn=%v err=%v", warn, err)
+	}
+	before, err := os.ReadFile(st.trustPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.RememberSetup("box", "/repo/"+strings.Repeat("x", 220), true, "hash2")
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "trust_file" {
+		t.Fatalf("oversized RememberSetup err = %v, want trust_file UserError", err)
+	}
+	after, err := os.ReadFile(st.trustPath())
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("oversized RememberSetup modified setup-trust.json: err=%v", err)
+	}
+	got := st.LoadSetupAnswers("box")
+	if got.Warning != nil || got.Hashes["/repo/one"] != "hash1" {
+		t.Fatalf("LoadSetupAnswers after rejected oversized write = %+v", got)
+	}
+
+	// 2. Two independent Stores do not block each other when Store A's file lock is held.
+	maxTrustFileBytes = oldMax
+	oldWait := trustWait
+	trustWait = 400 * time.Millisecond
+	t.Cleanup(func() { trustWait = oldWait })
+
+	stA := newIsolatedTestStore(t)
+	stB := newIsolatedTestStore(t)
+	if err := os.MkdirAll(stA.StateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlockA, err := lockPath(stA.trustPath()+".lock", time.Second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlockA()
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+	obsA := &observedTrustWaitContext{Context: ctxA, observed: make(chan struct{})}
+	doneA := make(chan error, 1)
+	go func() {
+		_, rerr := stA.RememberSetupContext(obsA, "box", "/a", true, "ha")
+		doneA <- rerr
+	}()
+	waitForTrustCancellationWait(t, obsA.observed)
+
+	ctxB, cancelB := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelB()
+	if warn, err := stB.RememberSetupContext(ctxB, "box", "/b", true, "hb"); warn != nil || err != nil {
+		t.Fatalf("unrelated Store B blocked by Store A: warn=%v err=%v", warn, err)
+	}
+	if ansB := stB.LoadSetupAnswers("box"); ansB.Warning != nil || ansB.Hashes["/b"] != "hb" {
+		t.Fatalf("unrelated Store B LoadSetupAnswers = %+v", ansB)
+	}
+	cancelA()
+	<-doneA
 }

@@ -24,25 +24,26 @@ func RememberSetupContext(ctx context.Context, host, repo string, run bool, hash
 }
 
 type trustFileLock struct {
-	mu       *sync.Mutex
-	wait     time.Duration
-	lockPath func(*Store) string
-	stopped  func(error) error
-	waitErr  func(*Store, error) error
+	wait      time.Duration
+	storePath func(*Store) string
+	stopped   func(error) error
+	waitErr   func(*Store, error) error
 }
 
-// withLockedTrustStore runs fn under the store's process and file locks,
-// creating StateDir if needed and stopping before fn if ctx is cancelled.
+// withLockedTrustStore runs fn under the store's per-path process and file
+// locks, creating StateDir if needed and stopping before fn if ctx is cancelled.
 func (s *Store) withLockedTrustStore(ctx context.Context, spec trustFileLock, fn func(context.Context, *Store) (*UserError, error)) (*UserError, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, spec.stopped(err)
 	}
 	st := s.orDefault()
+	path := spec.storePath(st)
 	deadline := time.Now().Add(spec.wait)
-	if err := lockProcessMutexContext(ctx, spec.mu, deadline); err != nil {
+	releaseMu, err := acquirePathMutexContext(ctx, path, deadline)
+	if err != nil {
 		return nil, spec.waitErr(st, err)
 	}
-	defer spec.mu.Unlock()
+	defer releaseMu()
 	if err := ctx.Err(); err != nil {
 		return nil, spec.stopped(err)
 	}
@@ -50,7 +51,7 @@ func (s *Store) withLockedTrustStore(ctx context.Context, spec trustFileLock, fn
 		return nil, fmt.Errorf("make %s: %w", st.StateDir(), err)
 	}
 	remaining := max(time.Until(deadline), 0)
-	unlock, err := lockPathContext(ctx, spec.lockPath(st), remaining, true)
+	unlock, err := lockPathContext(ctx, path+".lock", remaining, true)
 	if err != nil {
 		return nil, spec.waitErr(st, err)
 	}
@@ -64,11 +65,10 @@ func (s *Store) withLockedTrustStore(ctx context.Context, spec trustFileLock, fn
 // RememberSetupContext keeps the hash-bound setup-script answer under s.
 func (s *Store) RememberSetupContext(ctx context.Context, host, repo string, run bool, hash string) (warn *UserError, err error) {
 	return s.withLockedTrustStore(ctx, trustFileLock{
-		mu:       &trustMu,
-		wait:     trustWait,
-		lockPath: func(st *Store) string { return st.trustPath() + ".lock" },
-		stopped:  setupTrustStopped,
-		waitErr:  (*Store).setupTrustWaitError,
+		wait:      trustWait,
+		storePath: (*Store).trustPath,
+		stopped:   setupTrustStopped,
+		waitErr:   (*Store).setupTrustWaitError,
 	}, func(ctx context.Context, st *Store) (*UserError, error) {
 		f, warn, stuck, err := st.loadTrustContext(ctx)
 		if err != nil {

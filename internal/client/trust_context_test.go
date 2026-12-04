@@ -97,11 +97,14 @@ func TestSetupTrustContextCancellationWhileFileLockWaits(t *testing.T) {
 
 func TestSetupTrustContextCancellationWhileProcessLockWaits(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	trustMu.Lock()
+	releaseMu, err := acquirePathMutexContext(context.Background(), trustPath(), time.Now().Add(trustWait))
+	if err != nil {
+		t.Fatal(err)
+	}
 	locked := true
 	defer func() {
 		if locked {
-			trustMu.Unlock()
+			releaseMu()
 		}
 	}()
 	parent, cancel := context.WithCancel(context.Background())
@@ -118,7 +121,7 @@ func TestSetupTrustContextCancellationWhileProcessLockWaits(t *testing.T) {
 	defer func() {
 		cancel()
 		if locked {
-			trustMu.Unlock()
+			releaseMu()
 			locked = false
 		}
 		if !received {
@@ -137,7 +140,7 @@ func TestSetupTrustContextCancellationWhileProcessLockWaits(t *testing.T) {
 	case <-time.After(trustWait):
 		t.Fatal("cancel could not leave the process-lock wait")
 	}
-	trustMu.Unlock()
+	releaseMu()
 	locked = false
 	if _, err := os.Stat(StateDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cancel created state: %v", err)
@@ -192,8 +195,11 @@ func TestSetupTrustContextStopsBeforePersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trustMu.Lock()
-	defer trustMu.Unlock()
+	releaseMu, err := acquirePathMutexContext(context.Background(), trustPath(), time.Now().Add(trustWait))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseMu()
 	unlock, err := lockTrust()
 	if err != nil {
 		t.Fatal(err)

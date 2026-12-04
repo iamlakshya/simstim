@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -139,8 +138,6 @@ func AnswerSetup(a NewArgs, q SetupQuestion, run bool) NewArgs {
 	return a
 }
 
-var trustMu sync.Mutex
-
 func (s *Store) trustPath() string { return filepath.Join(s.StateDir(), "setup-trust.json") }
 
 func trustPath() string { return DefaultStore().trustPath() }
@@ -243,7 +240,7 @@ var trustWait = clipWait
 // setup-trust.json holds, on setup-trust.json.lock, with the file lock of
 // filelock.go. So two client processes never lose each other's answers,
 // and never move the same broken file aside. It waits up to trustWait.
-// trustMu still orders the goroutines of one process.
+// The per-path mutex in filelock.go orders goroutines of one process.
 func (s *Store) lockTrust() (unlock func(), err error) {
 	return lockPath(s.trustPath()+".lock", trustWait, true)
 }
@@ -273,10 +270,11 @@ func LoadSetupAnswers(host string) SetupAnswers {
 func (s *Store) LoadSetupAnswers(host string) SetupAnswers {
 	st := s.orDefault()
 	deadline := time.Now().Add(trustWait)
-	if err := lockProcessMutexContext(context.Background(), &trustMu, deadline); err != nil {
+	releaseMu, err := acquirePathMutexContext(context.Background(), st.trustPath(), deadline)
+	if err != nil {
 		return SetupAnswers{Warning: st.trustLockError("no setup script is trusted this time", err)}
 	}
-	defer trustMu.Unlock()
+	defer releaseMu()
 	if _, err := os.Stat(st.StateDir()); errors.Is(err, fs.ErrNotExist) {
 		return SetupAnswers{} // no file yet, so no answers
 	}
@@ -346,7 +344,15 @@ func (s *Store) saveAnswerContext(ctx context.Context, f trustFile, host, repo s
 	if err != nil {
 		return fmt.Errorf("save the setup answers: %w", err)
 	}
-	return writeTrustFileContext(ctx, s.trustPath(), append(b, '\n'), setupTrustStopped)
+	b = append(b, '\n')
+	if int64(len(b)) > maxTrustFileBytes {
+		return &UserError{
+			Msg:  fmt.Sprintf("setup-trust.json would exceed the %s size limit", FormatByteSize(maxTrustFileBytes)),
+			Hint: "Remove unused host or repository entries from " + s.trustPath() + " and try again.",
+			Code: "trust_file",
+		}
+	}
+	return writeTrustFileContext(ctx, s.trustPath(), b, setupTrustStopped)
 }
 
 func saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run bool, hash string) error {

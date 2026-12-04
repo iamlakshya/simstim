@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -22,45 +21,6 @@ import (
 // committed during PullSessionConversationOn. Nil in production; tests use it
 // to simulate a concurrent local write or creation.
 var beforeCommitConvHook func(destRel string)
-
-type convTargetLock struct {
-	mu   sync.Mutex
-	refs int
-}
-
-var (
-	convTargetLocksMu sync.Mutex
-	convTargetLocks   = map[string]*convTargetLock{}
-)
-
-func lockConvTargetFallback(ctx context.Context, key string, wait time.Duration) (func(), error) {
-	convTargetLocksMu.Lock()
-	entry := convTargetLocks[key]
-	if entry == nil {
-		entry = &convTargetLock{}
-		convTargetLocks[key] = entry
-	}
-	entry.refs++
-	convTargetLocksMu.Unlock()
-
-	releaseRef := func() {
-		convTargetLocksMu.Lock()
-		entry.refs--
-		if entry.refs == 0 && convTargetLocks[key] == entry {
-			delete(convTargetLocks, key)
-		}
-		convTargetLocksMu.Unlock()
-	}
-
-	if err := lockProcessMutexContext(ctx, &entry.mu, time.Now().Add(wait)); err != nil {
-		releaseRef()
-		return nil, err
-	}
-	return func() {
-		entry.mu.Unlock()
-		releaseRef()
-	}, nil
-}
 
 type convLocalSnapshot struct {
 	existed bool
@@ -97,7 +57,7 @@ func lockConvPullTarget(ctx context.Context, homeDir, targetDir string) (func(),
 	key := filepath.Clean(homeDir) + "\x00" + targetDir
 	stateDir := storeFromContext(ctx).StateDir()
 	if stateDir == "" {
-		return lockConvTargetFallback(ctx, key, 5*time.Second)
+		return acquirePathMutexContext(ctx, "conv-target:"+key, time.Now().Add(5*time.Second))
 	}
 	lockDir := filepath.Join(stateDir, "locks")
 	if err := os.MkdirAll(lockDir, 0o700); err != nil {

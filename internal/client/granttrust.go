@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -121,7 +120,6 @@ func ShortGrantHash(hash string) string {
 }
 
 var (
-	grantTrustMu     sync.Mutex
 	grantTrustWait   = clipWait
 	renameGrantTrust = os.Rename
 )
@@ -138,10 +136,11 @@ func LoadGrantAnswers(host string) GrantAnswers {
 func (s *Store) LoadGrantAnswers(host string) GrantAnswers {
 	st := s.orDefault()
 	deadline := time.Now().Add(grantTrustWait)
-	if err := lockProcessMutexContext(context.Background(), &grantTrustMu, deadline); err != nil {
+	releaseMu, err := acquirePathMutexContext(context.Background(), st.grantTrustPath(), deadline)
+	if err != nil {
 		return GrantAnswers{Warning: st.grantTrustLockError("no repository grant is trusted this time", err)}
 	}
-	defer grantTrustMu.Unlock()
+	defer releaseMu()
 	if _, err := os.Stat(st.StateDir()); errors.Is(err, fs.ErrNotExist) {
 		return GrantAnswers{}
 	}
@@ -189,11 +188,10 @@ func RememberGrantsContext(ctx context.Context, host, repo, hash string, answers
 // RememberGrantsContext keeps hash-bound repository grant answers under s.
 func (s *Store) RememberGrantsContext(ctx context.Context, host, repo, hash string, answers map[string]bool) (warn *UserError, err error) {
 	return s.withLockedTrustStore(ctx, trustFileLock{
-		mu:       &grantTrustMu,
-		wait:     grantTrustWait,
-		lockPath: func(st *Store) string { return st.grantTrustPath() + ".lock" },
-		stopped:  grantTrustStopped,
-		waitErr:  (*Store).grantTrustWaitError,
+		wait:      grantTrustWait,
+		storePath: (*Store).grantTrustPath,
+		stopped:   grantTrustStopped,
+		waitErr:   (*Store).grantTrustWaitError,
 	}, func(ctx context.Context, st *Store) (*UserError, error) {
 		f, warn, stuck, err := st.loadGrantTrustContext(ctx)
 		if err != nil {

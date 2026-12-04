@@ -37,6 +37,12 @@ func lockPathContext(ctx context.Context, path string, wait time.Duration, exclu
 // unrelated stores never block one another and concurrent callers on one store
 // share a single bounded deadline.
 func acquirePathMutex(key string, deadline time.Time) (func(), error) {
+	return acquirePathMutexContext(context.Background(), key, deadline)
+}
+
+// acquirePathMutexContext acquires an in-process per-path mutex before
+// deadline while stopping promptly when ctx is cancelled.
+func acquirePathMutexContext(ctx context.Context, key string, deadline time.Time) (func(), error) {
 	clean := filepath.Clean(key)
 	pathLocksMu.Lock()
 	e := pathLocks[clean]
@@ -47,25 +53,24 @@ func acquirePathMutex(key string, deadline time.Time) (func(), error) {
 	e.refs++
 	pathLocksMu.Unlock()
 
-	if err := lockProcessMutexDeadline(nil, nil, &e.mu, deadline); err != nil {
+	releaseRef := func() {
 		pathLocksMu.Lock()
 		e.refs--
-		if e.refs == 0 {
+		if e.refs == 0 && pathLocks[clean] == e {
 			delete(pathLocks, clean)
 		}
 		pathLocksMu.Unlock()
+	}
+
+	if err := lockProcessMutexContext(ctx, &e.mu, deadline); err != nil {
+		releaseRef()
 		return nil, err
 	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			e.mu.Unlock()
-			pathLocksMu.Lock()
-			e.refs--
-			if e.refs == 0 {
-				delete(pathLocks, clean)
-			}
-			pathLocksMu.Unlock()
+			releaseRef()
 		})
 	}, nil
 }
