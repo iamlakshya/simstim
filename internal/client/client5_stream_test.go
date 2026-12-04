@@ -106,18 +106,24 @@ func TestSessionSSHBackendDialPortCancelsAndCapsLine(t *testing.T) {
 
 	t.Run("cancels", func(t *testing.T) {
 		t.Parallel()
+		_ = HelperVersion()
 		proc := newBlockingStageProc()
+		started := make(chan struct{})
 		b := &SessionSSHBackend{
 			Host:      Host{Name: "box"},
 			SessionID: "abcd2345",
-			Transport: &blockingStageTransport{proc: proc},
+			Transport: &blockingStageTransport{proc: proc, started: started},
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		go func() {
+			<-started
+			cancel()
+		}()
 		start := time.Now()
 		_, err := b.DialPort(ctx, "127.0.0.1", 8080)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("DialPort err = %v, want context.DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("DialPort err = %v, want context.Canceled", err)
 		}
 		if time.Since(start) > 2*time.Second {
 			t.Fatalf("DialPort cancel took too long: %v", time.Since(start))
@@ -160,19 +166,25 @@ func TestSessionSSHBackendStartExecCancelsAndUnexpectedFrame(t *testing.T) {
 
 	t.Run("cancels", func(t *testing.T) {
 		t.Parallel()
+		_ = HelperVersion()
 		proc := newBlockingStageProc()
-		go func() { _, _ = io.Copy(io.Discard, proc.stdinR) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			r := bufio.NewReader(proc.stdinR)
+			_, _ = proto.Read(r)
+			cancel()
+			_, _ = io.Copy(io.Discard, r)
+		}()
 		b := &SessionSSHBackend{
 			Host:      Host{Name: "box"},
 			SessionID: "abcd2345",
 			Transport: &blockingStageTransport{proc: proc},
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-		defer cancel()
 		start := time.Now()
 		_, err := b.StartExec(ctx, api.SSHExecArgs{Command: "echo hi"})
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("StartExec err = %v, want context.DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("StartExec err = %v, want context.Canceled", err)
 		}
 		if time.Since(start) > 2*time.Second {
 			t.Fatalf("StartExec cancel took too long: %v", time.Since(start))
@@ -300,8 +312,11 @@ func (r errAfterReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestOpenSessionSFTPOnOptsCancelsHandshake(t *testing.T) {
 	t.Parallel()
+	_ = HelperVersion()
 	proc := newBlockingStageProc()
 	tr := &blockingStageTransport{proc: proc}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	// Simulate the bridge completing hello + sftp response and opening a link.KindSFTP
 	// stream that stalls on the SFTP SSH_FXP_INIT handshake.
@@ -339,15 +354,16 @@ func TestOpenSessionSFTPOnOptsCancelsHandshake(t *testing.T) {
 			return
 		}
 		defer st.Close()
+		var one [1]byte
+		_, _ = st.Read(one[:])
+		cancel()
 		_, _ = io.Copy(io.Discard, st)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
 	start := time.Now()
 	_, _, err := openSessionSFTPOnOpts(ctx, tr, Host{Name: "box"}, &Session{ID: "abcd2345", Wall: &api.WallInfo{Level: "container"}}, false)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("openSessionSFTPOnOpts err = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("openSessionSFTPOnOpts err = %v, want context.Canceled", err)
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("openSessionSFTPOnOpts cancel hung for %v", time.Since(start))

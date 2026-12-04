@@ -19,11 +19,16 @@ import (
 )
 
 type blockingWriteCloser struct {
-	closed chan struct{}
-	once   sync.Once
+	entered   chan struct{}
+	enterOnce sync.Once
+	closed    chan struct{}
+	once      sync.Once
 }
 
 func (b *blockingWriteCloser) Write(_ []byte) (int, error) {
+	if b.entered != nil {
+		b.enterOnce.Do(func() { close(b.entered) })
+	}
 	<-b.closed
 	return 0, io.ErrClosedPipe
 }
@@ -71,8 +76,9 @@ func (m mockStartTransport) Start(context.Context, string) (Proc, error) { retur
 func (m mockStartTransport) ReachHint() string                           { return "check network" }
 
 func TestDialCancelsBlockedHelloWriteAndReapsProcess(t *testing.T) {
+	_ = HelperVersion()
 	outR, outW := io.Pipe()
-	bwc := &blockingWriteCloser{closed: make(chan struct{})}
+	bwc := &blockingWriteCloser{entered: make(chan struct{}), closed: make(chan struct{})}
 	proc := &mockLifecycleProc{
 		stdin:  bwc,
 		stdout: outR,
@@ -84,11 +90,15 @@ func TestDialCancelsBlockedHelloWriteAndReapsProcess(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		<-bwc.entered
+		cancel()
+	}()
 	_, err := dial(ctx, Host{Name: "stuck"}, route{t: mockStartTransport{proc: proc}})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("dial blocked hello err = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("dial blocked hello err = %v, want context.Canceled", err)
 	}
 	if proc.killCount.Load() == 0 {
 		t.Fatal("expected proc.Kill() on cancelled hello write")
@@ -99,7 +109,7 @@ func TestDialCancelsBlockedHelloWriteAndReapsProcess(t *testing.T) {
 
 	// Same check on startBridgeOpWithOptions (shared by OpenStreamOp and openBridgeStream).
 	outR2, outW2 := io.Pipe()
-	bwc2 := &blockingWriteCloser{closed: make(chan struct{})}
+	bwc2 := &blockingWriteCloser{entered: make(chan struct{}), closed: make(chan struct{})}
 	proc2 := &mockLifecycleProc{
 		stdin:  bwc2,
 		stdout: outR2,
@@ -110,10 +120,14 @@ func TestDialCancelsBlockedHelloWriteAndReapsProcess(t *testing.T) {
 			_ = outW2.Close()
 		},
 	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	ctx2, cancel2 := context.WithCancel(context.Background())
 	defer cancel2()
-	if _, err := startBridgeOpWithOptions(ctx2, mockStartTransport{proc: proc2}, Host{Name: "stuck"}, "exec", "spawn", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("startBridgeOpWithOptions blocked hello err = %v, want context.DeadlineExceeded", err)
+	go func() {
+		<-bwc2.entered
+		cancel2()
+	}()
+	if _, err := startBridgeOpWithOptions(ctx2, mockStartTransport{proc: proc2}, Host{Name: "stuck"}, "exec", "spawn", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("startBridgeOpWithOptions blocked hello err = %v, want context.Canceled", err)
 	}
 	if proc2.killCount.Load() == 0 || proc2.waitCount.Load() == 0 {
 		t.Fatalf("expected Kill and Wait on cancelled stream hello: kill=%d wait=%d", proc2.killCount.Load(), proc2.waitCount.Load())

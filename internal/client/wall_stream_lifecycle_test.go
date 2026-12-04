@@ -46,16 +46,21 @@ func (t *blockingStartTransport) ReachHint() string { return "ssh box" }
 
 func TestStartTransportProcCancelsBlockedStartAndOutlivesSetupCtx(t *testing.T) {
 	t.Parallel()
+	_ = HelperVersion()
 
 	t.Run("startBridgeOpWithOptions", func(t *testing.T) {
 		tr := &blockingStartTransport{started: make(chan struct{}), unblock: make(chan struct{})}
 		defer close(tr.unblock)
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		go func() {
+			<-tr.started
+			cancel()
+		}()
 		start := time.Now()
 		_, err := startBridgeOpWithOptions(ctx, tr, Host{Name: "box"}, api.OpSSHOpen, "", nil, nil)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 		if time.Since(start) > time.Second {
 			t.Fatalf("startBridgeOpWithOptions hung for %v", time.Since(start))
@@ -65,33 +70,45 @@ func TestStartTransportProcCancelsBlockedStartAndOutlivesSetupCtx(t *testing.T) 
 	t.Run("startProcWithHandshakeCtx", func(t *testing.T) {
 		tr := &blockingStartTransport{started: make(chan struct{}), unblock: make(chan struct{})}
 		defer close(tr.unblock)
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		go func() {
+			<-tr.started
+			cancel()
+		}()
 		_, _, err := startProcWithHandshakeCtx(ctx, tr, "echo hi")
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
 
 	t.Run("openSFTPOn-ordinary", func(t *testing.T) {
 		tr := &blockingStartTransport{started: make(chan struct{}), unblock: make(chan struct{})}
 		defer close(tr.unblock)
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		go func() {
+			<-tr.started
+			cancel()
+		}()
 		_, _, err := openSFTPOn(ctx, tr, Host{Name: "box"}, "abcd2345", false)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
 
 	t.Run("dial", func(t *testing.T) {
 		tr := &blockingStartTransport{started: make(chan struct{}), unblock: make(chan struct{})}
 		defer close(tr.unblock)
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		go func() {
+			<-tr.started
+			cancel()
+		}()
 		_, err := dial(ctx, Host{Name: "box"}, route{t: tr})
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
 		}
 	})
 }

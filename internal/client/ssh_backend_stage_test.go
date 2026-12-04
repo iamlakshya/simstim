@@ -60,6 +60,8 @@ type blockingStageTransport struct {
 	proc       *blockingStageProc
 	gotCtx     context.Context
 	gotCommand string
+	started    chan struct{}
+	startOnce  sync.Once
 }
 
 func (b *blockingStageTransport) Run(context.Context, string, io.Reader) ([]byte, error) {
@@ -69,6 +71,9 @@ func (b *blockingStageTransport) Run(context.Context, string, io.Reader) ([]byte
 func (b *blockingStageTransport) Start(ctx context.Context, remote string) (Proc, error) {
 	b.gotCtx = ctx
 	b.gotCommand = remote
+	if b.started != nil {
+		b.startOnce.Do(func() { close(b.started) })
+	}
 	return b.proc, nil
 }
 
@@ -76,16 +81,22 @@ func (b *blockingStageTransport) ReachHint() string { return "check host" }
 
 func TestOpenStageSFTPCancelsHandshakeAndReapsProc(t *testing.T) {
 	t.Parallel()
+	_ = HelperVersion()
 	proc := newBlockingStageProc()
 	tr := &blockingStageTransport{proc: proc}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		var one [1]byte
+		_, _ = proc.stdinR.Read(one[:])
+		cancel()
+	}()
 
 	start := time.Now()
 	_, _, err := openSFTPOn(ctx, tr, Host{Name: "box"}, "abcd2345", true)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("openSFTPOn err = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("openSFTPOn err = %v, want context.Canceled", err)
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("openSFTPOn took too long to cancel: %v", time.Since(start))
