@@ -139,6 +139,7 @@ type admitOptions struct {
 	DryRun            bool
 	Deferred          bool
 	StatusReason      string
+	Footprint         *admitFootprintIndex
 }
 
 // isAdmissionRefusal reports whether code is a structured admission refusal
@@ -176,7 +177,12 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	)
 	footprint := func() (int64, int, error) {
 		if !scanned {
-			reserved, sandboxes, scanErr = scanReservedSandboxFootprint(boot, m.ID, now)
+			if opts.Footprint != nil {
+				opts.Footprint.initLocked(boot, now)
+				reserved, sandboxes, scanErr = opts.Footprint.totalsExcluding(m.ID)
+			} else {
+				reserved, sandboxes, scanErr = scanReservedSandboxFootprint(boot, m.ID, now)
+			}
 			scanned = true
 		}
 		return reserved, sandboxes, scanErr
@@ -196,41 +202,11 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	}
 
 	needed := sandboxAdmissionMemory(m, opts.Need)
-	if limit > 0 && needed > 0 {
-		res, cnt, ferr := footprint()
-		if ferr != nil {
-			return UserError("host_unreadable",
-				"cannot verify active session reservations: "+ferr.Error(),
-				"Check permissions and manifests under "+homeRel(paths.SessionsDir(), "")+", then try again.")
-		}
-		room := limit - res
-		if needed > room {
-			avail := max(room, 0)
-			microVM := isMicroVM(m)
-			hint := sandbox.NoRoomHint(sandbox.NoRoomHintOptions{
-				Verb:              opts.Verb,
-				Count:             opts.Count,
-				Started:           opts.Admitted,
-				Avail:             avail,
-				Needed:            needed,
-				MicroVM:           microVM,
-				SourceReclaimable: opts.SourceReclaimable,
-			})
-			e := UserError(api.CodeNoRoom,
-				fmt.Sprintf("this host has %s of room left for sessions, and %s needs %s", gibText(avail), m.Name, gibText(needed)),
-				hint)
-			fresh := buildFactsSnapshot(boot, limit, res, cnt, now, nil)
-			e.Data, _ = json.Marshal(api.NoRoomData{
-				Avail:   avail,
-				Needed:  needed,
-				MicroVM: microVM,
-				Facts:   &fresh,
-			})
-			return e
-		}
+	if err := checkAdmitMemoryRoom(m, opts, boot, limit, needed, now, footprint); err != nil {
+		return err
 	}
 
-	if err := checkNitroAdmission(m, boot, now, needed); err != nil {
+	if err := checkNitroAdmissionWith(m, boot, now, needed, opts.Footprint); err != nil {
 		return err
 	}
 	if err := checkSlotAdmission(m); err != nil {
@@ -274,7 +250,49 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
 		return err
 	}
-	return m.Save()
+	if err := m.Save(); err != nil {
+		return err
+	}
+	opts.Footprint.recordManifest(m, now)
+	return nil
+}
+
+func checkAdmitMemoryRoom(m *Manifest, opts admitOptions, boot string, limit, needed int64, now time.Time, footprint func() (int64, int, error)) error {
+	if limit <= 0 || needed <= 0 {
+		return nil
+	}
+	res, cnt, ferr := footprint()
+	if ferr != nil {
+		return UserError("host_unreadable",
+			"cannot verify active session reservations: "+ferr.Error(),
+			"Check permissions and manifests under "+homeRel(paths.SessionsDir(), "")+", then try again.")
+	}
+	room := limit - res
+	if needed <= room {
+		return nil
+	}
+	avail := max(room, 0)
+	microVM := isMicroVM(m)
+	hint := sandbox.NoRoomHint(sandbox.NoRoomHintOptions{
+		Verb:              opts.Verb,
+		Count:             opts.Count,
+		Started:           opts.Admitted,
+		Avail:             avail,
+		Needed:            needed,
+		MicroVM:           microVM,
+		SourceReclaimable: opts.SourceReclaimable,
+	})
+	e := UserError(api.CodeNoRoom,
+		fmt.Sprintf("this host has %s of room left for sessions, and %s needs %s", gibText(avail), m.Name, gibText(needed)),
+		hint)
+	fresh := buildFactsSnapshot(boot, limit, res, cnt, now, nil)
+	e.Data, _ = json.Marshal(api.NoRoomData{
+		Avail:   avail,
+		Needed:  needed,
+		MicroVM: microVM,
+		Facts:   &fresh,
+	})
+	return e
 }
 
 // publishUnwalledManifest re-checks the host drain mark (including an active

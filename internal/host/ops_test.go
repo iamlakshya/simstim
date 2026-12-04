@@ -57,6 +57,22 @@ func TestBuildManifestMatchesIdentityNameAndHolderRequestMarshalError(t *testing
 	if len(list) != 1 || list[0].ID != id {
 		t.Fatalf("List() = %+v, want only %s", list, id)
 	}
+
+	// 4. Corrupt manifest in a valid-ID session dir surfaces an error instead of vanishing (Codex #10).
+	const badID = "badl2345"
+	if err := os.MkdirAll(paths.SessionDir(badID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Manifest(badID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list2, err := List()
+	if err == nil || !strings.Contains(err.Error(), badID) {
+		t.Fatalf("List(corrupt manifest) = (%+v, %v), want error mentioning %s", list2, err, badID)
+	}
+	if len(list2) != 1 || list2[0].ID != id {
+		t.Fatalf("List(corrupt manifest) returned valid sessions = %+v, want %s", list2, id)
+	}
 }
 
 // TestNewDiscardsWorktreeWhenDeferredSaveFails verifies Agy #7: when New fails

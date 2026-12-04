@@ -379,6 +379,26 @@ func TestRestoreReportsSaveFailureOnParkedStopped(t *testing.T) {
 		t.Fatalf("Restore(lazy save failure) = %+v, want Action=failed", results)
 	}
 
+	// 1b. Corrupt manifest must be reported as Action=failed instead of omitted (Codex #10).
+	const badID = "rstb2345"
+	if err := os.MkdirAll(paths.SessionDir(badID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Manifest(badID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	results2 := Restore(true)
+	var sawBad bool
+	for _, r := range results2 {
+		if r.ID == badID && r.Action == "failed" && strings.Contains(r.Why, "cannot read manifest") && r.Hint != "" {
+			sawBad = true
+		}
+	}
+	if !sawBad {
+		t.Fatalf("Restore(true) omitted corrupt manifest %s: %+v", badID, results2)
+	}
+	_ = os.RemoveAll(paths.SessionDir(badID))
+
 	// 2. CodeNoRoom parked-stopped path in runRestoreStart also reports Action=failed
 	// when saving the stopped manifest fails.
 	oldMem := admitMemoryLimit
@@ -448,5 +468,82 @@ func TestStartAgainCleansUpOnDeliverSecretsFailure(t *testing.T) {
 	}
 	if reloaded.Status.State == StateStarting {
 		t.Fatalf("manifest stayed in StateStarting after deliverSecrets failure (reservation leaked): %+v", reloaded.Status)
+	}
+
+	// 2. Unwalled startSessionProc failure must mark manifest StateErrored instead of leaving StateStarting (Agy #6).
+	startSupervisor = func(*Manifest) error { return errors.New("launch boom") }
+	const unwID = "unwf2345"
+	unw := &Manifest{
+		Schema: 1,
+		ID:     unwID,
+		Name:   "unwalled-fail",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Status: Status{State: StateStopped},
+	}
+	if err := unw.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := startAgain(unw, again{label: resumedLabel, reason: "test unwalled"}); err == nil {
+		t.Fatal("expected startSessionProc error for unwalled session, got nil")
+	}
+	reloadedUnw, lerr := LoadManifest(unwID)
+	if lerr != nil || reloadedUnw.Status.State != StateErrored {
+		t.Fatalf("unwalled manifest after launch failure = (%+v, %v), want StateErrored", reloadedUnw, lerr)
+	}
+
+	// 3. cleanupFailedRestart must preserve reservation and return error when shutdown is unconfirmed (Codex #5).
+	fakeSystemctl(t, "loaded\n", nil)
+	oldStopWait := stopWait
+	stopWait = 30 * time.Millisecond
+	t.Cleanup(func() { stopWait = oldStopWait })
+	const keepID = "keep2345"
+	keepM := &Manifest{
+		Schema: 1,
+		ID:     keepID,
+		Name:   "unconfirmed-stop",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits: Limits{MemoryMax: 512 << 20, Declared: 512 << 20},
+		Run:    Runtime{Unit: UnitName(keepID), BootID: BootID()},
+		Status: Status{State: StateStarting, Since: time.Now().UTC()},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	if err := keepM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if cerr := cleanupFailedRestart(keepM, true, errors.New("secrets timed out"), nil); cerr == nil {
+		t.Fatal("cleanupFailedRestart returned nil despite unconfirmed unit stop")
+	}
+	reloadedKeep, lerr := LoadManifest(keepID)
+	if lerr != nil || reloadedKeep.Status.State != StateStarting || !countsTowardAdmission(reloadedKeep, BootID(), time.Now().UTC()) {
+		t.Fatalf("manifest reservation released on unconfirmed shutdown: (%+v, %v)", reloadedKeep, lerr)
+	}
+
+	// 4. Shared admitFootprintIndex serves sequential Restore admissions with a single directory scan (Codex #9).
+	oldMem := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return 3 << 30 }
+	t.Cleanup(func() { admitMemoryLimit = oldMem })
+	idx := &admitFootprintIndex{}
+	for i, sid := range []string{"idxa2345", "idxb2345", "idxc2345"} {
+		sm := &Manifest{
+			Schema: 1,
+			ID:     sid,
+			Name:   sid,
+			Cwd:    home,
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Limits: Limits{MemoryMax: 1 << 30, MemoryAsked: 1 << 30},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+		}
+		err := admitSandboxWith(sm, admitOptions{Verb: "restore", Count: 1, SkipDrain: true, Footprint: idx})
+		if i < 2 && err != nil {
+			t.Fatalf("indexed admit %d failed: %v", i, err)
+		}
+		if i == 2 && !isProtoErrorCode(err, api.CodeNoRoom) {
+			t.Fatalf("third indexed admit = %v, want no_room", err)
+		}
+	}
+	if idx.scans != 1 {
+		t.Fatalf("admitFootprintIndex scans = %d across 3 admissions, want 1", idx.scans)
 	}
 }

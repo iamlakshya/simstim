@@ -13,16 +13,30 @@ import (
 // hold lockSession(primaryID); each sibling child is locked in
 // primary-then-child order, skipping skipID without touching its lock.
 func wakeSandboxChildren(primaryID, skipID string) {
-	primary, _ := LoadManifest(primaryID)
-	children, err := sandboxChildren(primaryID)
-	if err != nil {
-		warnSession(primaryID, "could not list child sessions to wake: "+err.Error())
+	wakeSandboxChildrenWith(primaryID, skipID, nil, false)
+}
+
+func wakeSandboxChildrenWith(primaryID, skipID string, knownChildIDs []string, hasKnown bool) {
+	if hasKnown && len(knownChildIDs) == 0 {
+		return
 	}
-	for _, listed := range children {
-		if listed.ID == skipID {
+	primary, _ := LoadManifest(primaryID)
+	childIDs := knownChildIDs
+	if !hasKnown {
+		children, err := sandboxChildren(primaryID)
+		if err != nil {
+			warnSession(primaryID, "could not list child sessions to wake: "+err.Error())
+		}
+		childIDs = make([]string, 0, len(children))
+		for _, listed := range children {
+			childIDs = append(childIDs, listed.ID)
+		}
+	}
+	for _, childID := range childIDs {
+		if childID == skipID {
 			continue
 		}
-		wakeSandboxChild(primaryID, primary, listed.ID)
+		wakeSandboxChild(primaryID, primary, childID)
 	}
 }
 

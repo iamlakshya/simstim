@@ -90,11 +90,24 @@ func reservedNitroFootprint(boot, excludeID string, now time.Time) (nitroFootpri
 //  3. Guest memory plus VMM overhead must fit in the Nitro memory pool's free
 //     bytes (Nitro donates memory whole with no balloon).
 func checkNitroAdmission(m *Manifest, boot string, now time.Time, needed int64) error {
+	return checkNitroAdmissionWith(m, boot, now, needed, nil)
+}
+
+func checkNitroAdmissionWith(m *Manifest, boot string, now time.Time, needed int64, idx *admitFootprintIndex) error {
 	if !isNitro(m) {
 		return nil
 	}
 	st := readNitroAdmitState()
-	fp, err := reservedNitroFootprint(boot, m.ID, now)
+	var (
+		fp  nitroFootprint
+		err error
+	)
+	if idx != nil {
+		idx.initLocked(boot, now)
+		fp, err = idx.nitroExcluding(m.ID)
+	} else {
+		fp, err = reservedNitroFootprint(boot, m.ID, now)
+	}
 	if err != nil {
 		return UserError("host_unreadable",
 			fmt.Sprintf("could not check existing Nitro sandboxes before admitting %s: %v", m.ID, err),

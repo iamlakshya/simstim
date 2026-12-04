@@ -387,6 +387,7 @@ func List() ([]SessionInfo, error) {
 		return []SessionInfo{}, nil
 	}
 	out := make([]SessionInfo, 0, len(ids))
+	var loadErrs []error
 	workers := min(len(ids), maxListWorkers)
 	jobs := make(chan string)
 	var mu sync.Mutex
@@ -398,6 +399,12 @@ func List() ([]SessionInfo, error) {
 			for id := range jobs {
 				m, err := LoadManifest(id)
 				if err != nil {
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					mu.Lock()
+					loadErrs = append(loadErrs, fmt.Errorf("session %s: %w", id, err))
+					mu.Unlock()
 					continue
 				}
 				info := infoFrom(m, alive(id))
@@ -413,6 +420,12 @@ func List() ([]SessionInfo, error) {
 	close(jobs)
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(loadErrs) > 0 {
+		sort.Slice(loadErrs, func(i, j int) bool { return loadErrs[i].Error() < loadErrs[j].Error() })
+		return out, UserError("host_unreadable",
+			"cannot read session manifest(s): "+errors.Join(loadErrs...).Error(),
+			"Inspect or remove damaged manifests under "+homeRel(paths.SessionsDir(), "")+", then try again.")
+	}
 	return out, nil
 }
 
