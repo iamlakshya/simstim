@@ -16,7 +16,11 @@ import (
 
 const jsonRPCVersion = "2.0"
 
-var errLineTooLong = errors.New("JSON-RPC line exceeds maximum allowed size")
+var (
+	errLineTooLong     = errors.New("JSON-RPC line exceeds maximum allowed size")
+	errInvalidJSON     = errors.New("invalid JSON-RPC message")
+	errInvalidEnvelope = errors.New("invalid JSON-RPC 2.0 envelope")
+)
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`

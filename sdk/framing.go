@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -85,8 +86,64 @@ func (c *Client) failWriteTransport(err error) {
 	termErr := fmt.Errorf("sdk: write to api --stdio failed: %w. Try: reopen the Client or inspect Options.Stderr", err)
 	c.setCloseErr(termErr)
 	c.closeClosedCh()
-	_ = c.out.Close()
+	_ = c.closeOut()
 	c.closeAllStreams(termErr)
+}
+
+func (c *Client) interruptInput() bool {
+	c.interruptInOnce.Do(func() {
+		interrupted := false
+		if c.closeInput != nil {
+			_ = c.closeInput()
+			interrupted = true
+		}
+		if d, ok := c.in.(interface{ SetReadDeadline(time.Time) error }); ok {
+			if d.SetReadDeadline(time.Now()) == nil {
+				interrupted = true
+			}
+		}
+		if closer, ok := c.in.(io.Closer); ok {
+			_ = closer.Close()
+			interrupted = true
+		}
+		c.inputInterrupted.Store(interrupted)
+	})
+	return c.inputInterrupted.Load()
+}
+
+func (c *Client) closeClosedCh() {
+	c.closeChOnce.Do(func() {
+		close(c.closedCh)
+	})
+}
+
+func (c *Client) closeOut() error {
+	c.closeOutOnce.Do(func() {
+		c.closeOutErr = c.out.Close()
+	})
+	return c.closeOutErr
+}
+
+func (c *Client) shutdownOutput() error {
+	var werr error
+	c.shutdownOnce.Do(func() {
+		c.closeClosedCh()
+		idleTimer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-c.writeDone:
+			idleTimer.Stop()
+		case <-idleTimer.C:
+			if d, ok := c.out.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				_ = d.SetWriteDeadline(time.Now())
+			}
+		}
+		err := c.closeOut()
+		if err != nil && !errors.Is(err, os.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
+			werr = fmt.Errorf("sdk: close api --stdio stdin: %w. Try: inspect whether the child process exited early", err)
+		}
+		waitChanBounded(c.writeDone, 200*time.Millisecond)
+	})
+	return werr
 }
 
 func (c *Client) writeJSON(ctx context.Context, v any, cancelID json.RawMessage) error {
@@ -170,18 +227,50 @@ func (c *Client) readLoop(baseCtx context.Context) {
 		}
 		var msg rpcMessage
 		if err := json.Unmarshal(trimmed, &msg); err != nil {
-			c.finishReader(fmt.Errorf("sdk: invalid JSON-RPC message from api --stdio: %w. Try: ensure stdout carries only api --stdio traffic", err))
+			c.finishReader(fmt.Errorf("%w from api --stdio: %w", errInvalidJSON, err))
+			return
+		}
+		if err := validateIncomingMessage(msg); err != nil {
+			c.finishReader(err)
 			return
 		}
 		c.dispatchMessage(baseCtx, msg)
 	}
 }
 
+func validateIncomingMessage(msg rpcMessage) error {
+	if msg.JSONRPC != jsonRPCVersion {
+		return fmt.Errorf("%w from api --stdio: jsonrpc version %q, want %q", errInvalidEnvelope, msg.JSONRPC, jsonRPCVersion)
+	}
+	idTrim := bytes.TrimSpace(msg.ID)
+	hasResult := len(bytes.TrimSpace(msg.Result)) > 0
+	hasError := msg.Error != nil
+	if len(idTrim) > 0 {
+		if msg.Method != "" {
+			return fmt.Errorf("%w from api --stdio: unexpected server request %q", errInvalidEnvelope, msg.Method)
+		}
+		if _, ok := schema.CanonicalJSONRPCID(idTrim); !ok {
+			return fmt.Errorf("%w from api --stdio: invalid response id", errInvalidEnvelope)
+		}
+		if hasResult == hasError {
+			return fmt.Errorf("%w from api --stdio: response must contain exactly one of result or error", errInvalidEnvelope)
+		}
+		return nil
+	}
+	if msg.Method == "" {
+		return fmt.Errorf("%w from api --stdio: message must include an id or method", errInvalidEnvelope)
+	}
+	if hasResult || hasError {
+		return fmt.Errorf("%w from api --stdio: notification must not include result or error", errInvalidEnvelope)
+	}
+	return nil
+}
+
 func (c *Client) finishReader(readErr error) {
 	var termErr error
 	switch {
 	case c.isClosed():
-		termErr = ErrClosed
+		termErr = c.transportError()
 	case errors.Is(readErr, io.EOF):
 		if c.waitDone != nil {
 			// Give cmd.Wait and stderrRelay a brief moment to finish copying
@@ -189,7 +278,7 @@ func (c *Client) finishReader(readErr error) {
 			waitChanBounded(c.waitDone, 100*time.Millisecond)
 		}
 		if c.stderr != nil {
-			waitChanBounded(c.stderr.done, 100*time.Millisecond)
+			waitChanBounded(c.stderr.drainDone, 100*time.Millisecond)
 		}
 		if tail := c.stderrTail(); tail != "" {
 			termErr = fmt.Errorf("sdk: api --stdio closed stdout unexpectedly (%s). Try: check client logs or reopen the Client", tail)
@@ -198,6 +287,8 @@ func (c *Client) finishReader(readErr error) {
 		}
 	case errors.Is(readErr, errLineTooLong):
 		termErr = fmt.Errorf("sdk: inbound JSON-RPC message exceeded %d bytes. Try: increase Options.MaxLineBytes or request a smaller response", c.maxLineBytes)
+	case errors.Is(readErr, errInvalidJSON), errors.Is(readErr, errInvalidEnvelope):
+		termErr = fmt.Errorf("sdk: %w. Try: ensure stdout carries only api --stdio traffic", readErr)
 	default:
 		termErr = fmt.Errorf("sdk: read from api --stdio: %w. Try: reopen the Client or inspect Options.Stderr", readErr)
 	}

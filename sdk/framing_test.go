@@ -62,6 +62,50 @@ func TestBoundedLineLimitAndUnexpectedEOF(t *testing.T) {
 			t.Fatalf("Discover EOF err = %v, want error with Try: hint", err)
 		}
 	})
+
+	t.Run("malformed JSON and invalid envelopes fail once with single hint", func(t *testing.T) {
+		cases := []struct {
+			name string
+			line string
+		}{
+			{name: "invalid_json", line: "not-json\n"},
+			{name: "missing_jsonrpc", line: "{\"id\":1}\n"},
+			{name: "wrong_version", line: "{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}\n"},
+			{name: "missing_result_and_error", line: "{\"jsonrpc\":\"2.0\",\"id\":1}\n"},
+			{name: "both_result_and_error", line: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{},\"error\":{\"code\":-32600,\"message\":\"bad\"}}\n"},
+			{name: "notification_with_result", line: "{\"jsonrpc\":\"2.0\",\"method\":\"api.progress\",\"result\":{}}\n"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cToSR, cToSW := io.Pipe()
+				sToCR, sToCW := io.Pipe()
+				go func() {
+					defer func() { _ = sToCW.Close() }()
+					sc := bufio.NewScanner(cToSR)
+					if sc.Scan() {
+						_, _ = io.WriteString(sToCW, tc.line)
+					}
+				}()
+
+				cl, err := sdk.NewStreamClient(sToCR, cToSW, sdk.StreamOptions{})
+				if err != nil {
+					t.Fatalf("NewStreamClient: %v", err)
+				}
+				defer func() { _ = cl.Close() }()
+
+				_, err = cl.Discover(context.Background())
+				if err == nil {
+					t.Fatalf("Discover succeeded on malformed frame %q, want error", tc.line)
+				}
+				if strings.Count(err.Error(), "sdk:") != 1 {
+					t.Fatalf("Discover err %q has %d sdk: prefixes, want 1", err, strings.Count(err.Error(), "sdk:"))
+				}
+				if strings.Count(err.Error(), "Try:") != 1 {
+					t.Fatalf("Discover err %q has %d Try: hints, want 1", err, strings.Count(err.Error(), "Try:"))
+				}
+			})
+		}
+	})
 }
 
 func TestBlockedWriteHonorsCancelAndClose(t *testing.T) {
@@ -268,9 +312,10 @@ func (r *recordingWriteCloser) len() int {
 }
 
 type partialFailWriter struct {
-	mu     sync.Mutex
-	calls  int
-	writes bytes.Buffer
+	mu         sync.Mutex
+	calls      int
+	closeCalls int
+	writes     bytes.Buffer
 }
 
 func (w *partialFailWriter) Write(p []byte) (int, error) {
@@ -285,7 +330,12 @@ func (w *partialFailWriter) Write(p []byte) (int, error) {
 	return w.writes.Write(p)
 }
 
-func (w *partialFailWriter) Close() error { return nil }
+func (w *partialFailWriter) Close() error {
+	w.mu.Lock()
+	w.closeCalls++
+	w.mu.Unlock()
+	return nil
+}
 
 func TestPartialWriteErrorFailsTransportTerminally(t *testing.T) {
 	t.Parallel()
@@ -297,7 +347,6 @@ func TestPartialWriteErrorFailsTransportTerminally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStreamClient: %v", err)
 	}
-	defer cl.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -310,11 +359,18 @@ func TestPartialWriteErrorFailsTransportTerminally(t *testing.T) {
 	if _, err := cl.Discover(ctx); err == nil {
 		t.Fatal("second Discover succeeded after terminal write failure, want error")
 	}
+	if err := cl.Close(); err != nil {
+		t.Fatalf("Close after terminal write failure: %v", err)
+	}
 	pw.mu.Lock()
 	calls := pw.calls
+	closeCalls := pw.closeCalls
 	pw.mu.Unlock()
 	if calls != 1 {
 		t.Fatalf("writer Write calls = %d, want 1 (transport must close on partial write error)", calls)
+	}
+	if closeCalls != 1 {
+		t.Fatalf("writer Close calls = %d, want 1 (failWriteTransport and Close must share closeOutOnce)", closeCalls)
 	}
 }
 

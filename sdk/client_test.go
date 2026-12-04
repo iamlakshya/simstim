@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"go/parser"
 	"go/token"
 	"io"
@@ -207,27 +208,64 @@ func TestCloseNonCloserReaderAndGrandchildStderr(t *testing.T) {
 		}
 	})
 
-	t.Run("close_input_hook_interrupts_reader", func(t *testing.T) {
+	t.Run("close_input_hook_interrupts_reader_once", func(t *testing.T) {
 		cToSR, cToSW := io.Pipe()
 		defer cToSR.Close()
 		sToCR, sToCW := io.Pipe()
 		defer sToCW.Close()
 
-		var hookCalled atomic.Bool
+		var hookCalls atomic.Int32
 		cl, err := sdk.NewStreamClient(readerOnly{r: sToCR}, cToSW, sdk.StreamOptions{
 			CloseInput: func() error {
-				hookCalled.Store(true)
+				hookCalls.Add(1)
 				return sToCR.Close()
 			},
 		})
 		if err != nil {
 			t.Fatalf("NewStreamClient: %v", err)
 		}
+		go func() {
+			_, _ = io.WriteString(sToCW, "not-json\n")
+		}()
+		_, _ = cl.Discover(context.Background())
 		if err := cl.Close(); err != nil {
 			t.Fatalf("Close returned %v", err)
 		}
-		if !hookCalled.Load() {
-			t.Fatal("StreamOptions.CloseInput was not called")
+		if got := hookCalls.Load(); got != 1 {
+			t.Fatalf("StreamOptions.CloseInput calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("non_closer_reader_terminates_streams_with_err_closed", func(t *testing.T) {
+		cToSR, cToSW := io.Pipe()
+		sToCR, sToCW := io.Pipe()
+		defer sToCR.Close()
+		defer sToCW.Close()
+
+		go func() {
+			sc := bufio.NewScanner(cToSR)
+			for sc.Scan() {
+				var req mockRPCReq
+				if json.Unmarshal(sc.Bytes(), &req) == nil && req.Method == "events.watch" {
+					_, _ = io.WriteString(sToCW, `{"jsonrpc":"2.0","id":`+string(req.ID)+`,"result":{"v":1,"following":true,"subscription_id":"sub-nc"}}`+"\n")
+				}
+			}
+		}()
+
+		cl, err := sdk.NewStreamClient(readerOnly{r: sToCR}, cToSW, sdk.StreamOptions{})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		stream, err := cl.WatchEvents(context.Background(), sdk.WatchEventsOptions{})
+		if err != nil {
+			_ = cl.Close()
+			t.Fatalf("WatchEvents: %v", err)
+		}
+		if err := cl.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if _, err := stream.Next(context.Background()); !errors.Is(err, sdk.ErrClosed) {
+			t.Fatalf("stream.Next after Client.Close on non-closer reader = %v, want sdk.ErrClosed", err)
 		}
 	})
 

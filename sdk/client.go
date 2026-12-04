@@ -73,7 +73,15 @@ type Options struct {
 
 	// Stderr optionally mirrors the child process's stderr output. The SDK also
 	// retains a bounded tail internally to include in unexpected-exit errors.
+	// Child stderr drainage is decoupled through a bounded queue so a slow or
+	// unread writer never blocks the child process.
 	Stderr io.Writer
+
+	// CloseStderr optionally interrupts or closes a blocking Stderr writer
+	// during Client.Close when stderr mirroring does not drain within the
+	// shutdown grace window. The SDK never mutates deadlines on caller-owned
+	// Stderr writers.
+	CloseStderr func() error
 
 	// OnProgress receives `api.progress` notifications for every request on
 	// this client. Per-call OnProgress callbacks also fire when set. Callbacks
@@ -141,11 +149,15 @@ type Client struct {
 
 	cleanupWG sync.WaitGroup
 
-	closeChOnce  sync.Once
-	shutdownOnce sync.Once
-	closeOnce    sync.Once
-	closedCh     chan struct{}
-	readDone     chan struct{}
+	interruptInOnce  sync.Once
+	inputInterrupted atomic.Bool
+	closeOutOnce     sync.Once
+	closeOutErr      error
+	closeChOnce      sync.Once
+	shutdownOnce     sync.Once
+	closeOnce        sync.Once
+	closedCh         chan struct{}
+	readDone         chan struct{}
 
 	errMu    sync.Mutex
 	closeErr error
@@ -233,7 +245,7 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 	_ = outW.Close()
 	_ = errW.Close()
 
-	stderrRelay := startStderrRelay(errR, maxStderrTailBytes, opts.Stderr)
+	stderrRelay := startStderrRelay(errR, maxStderrTailBytes, opts.Stderr, opts.CloseStderr)
 
 	waitCh := make(chan error, 1)
 	waitDone := make(chan struct{})
@@ -308,9 +320,7 @@ func (c *Client) Close() error {
 			// the child so a blocked stdout write gets EPIPE promptly.
 			select {
 			case <-c.readDone:
-				if closer, ok := c.in.(io.Closer); ok {
-					_ = closer.Close()
-				}
+				_ = c.interruptInput()
 			default:
 			}
 			procErr = c.waitChild()
@@ -323,14 +333,10 @@ func (c *Client) Close() error {
 			case <-c.readDone:
 				drainTimer.Stop()
 			case <-drainTimer.C:
-				if closer, ok := c.in.(io.Closer); ok {
-					_ = closer.Close()
-				}
+				_ = c.interruptInput()
 				waitChanBounded(c.readDone, closeWaitTimeout)
 			}
-			if closer, ok := c.in.(io.Closer); ok {
-				_ = closer.Close()
-			}
+			_ = c.interruptInput()
 		} else {
 			interrupted := c.interruptInput()
 			if interrupted {
@@ -340,7 +346,7 @@ func (c *Client) Close() error {
 			}
 		}
 
-		c.closeAllStreams(nil)
+		c.closeAllStreams(c.transportError())
 		c.closeGlobalProgress()
 		waitGroupBounded(&c.cleanupWG, 200*time.Millisecond)
 
@@ -351,52 +357,6 @@ func (c *Client) Close() error {
 		}
 	})
 	return closeErr
-}
-
-func (c *Client) interruptInput() bool {
-	interrupted := false
-	if c.closeInput != nil {
-		_ = c.closeInput()
-		interrupted = true
-	}
-	if d, ok := c.in.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if d.SetReadDeadline(time.Now()) == nil {
-			interrupted = true
-		}
-	}
-	if closer, ok := c.in.(io.Closer); ok {
-		_ = closer.Close()
-		interrupted = true
-	}
-	return interrupted
-}
-
-func (c *Client) closeClosedCh() {
-	c.closeChOnce.Do(func() {
-		close(c.closedCh)
-	})
-}
-
-func (c *Client) shutdownOutput() error {
-	var werr error
-	c.shutdownOnce.Do(func() {
-		c.closeClosedCh()
-		idleTimer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-c.writeDone:
-			idleTimer.Stop()
-		case <-idleTimer.C:
-			if d, ok := c.out.(interface{ SetWriteDeadline(time.Time) error }); ok {
-				_ = d.SetWriteDeadline(time.Now())
-			}
-		}
-		err := c.out.Close()
-		if err != nil && !errors.Is(err, os.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
-			werr = fmt.Errorf("sdk: close api --stdio stdin: %w. Try: inspect whether the child process exited early", err)
-		}
-		waitChanBounded(c.writeDone, 200*time.Millisecond)
-	})
-	return werr
 }
 
 func (c *Client) waitChild() error {
