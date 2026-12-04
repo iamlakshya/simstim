@@ -66,8 +66,10 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 		set(h)
 	}
 	if !in.RuntimeUnknown {
-		if h, ok := evalRuntimeMissingHealth(in.Host, in.Info, in.Probe, in.RuntimeStatus, manifest); ok {
+		if h, ok, authoritative := evalRuntimeMissingHealth(in.Host, in.Info, in.Probe, in.RuntimeStatus, manifest); ok {
 			set(h)
+		} else if authoritative {
+			delete(byID, "runtime-missing")
 		}
 	}
 	// Evaluate runtime-eol against the client's release manifest so an updated
@@ -204,7 +206,7 @@ func liveWallLevelForHealth(info *HostInfo, probe *api.CapProbe) string {
 	return best
 }
 
-func evalRuntimeMissingHealth(h Host, info *HostInfo, probe *api.CapProbe, rt *api.RuntimeStatusResult, manifest api.RuntimeManifest) (api.Health, bool) {
+func evalRuntimeMissingHealth(h Host, info *HostInfo, probe *api.CapProbe, rt *api.RuntimeStatusResult, manifest api.RuntimeManifest) (row api.Health, found, authoritative bool) {
 	arch := hostArchForHealth(h, info, probe)
 	items := manifest.ItemsForArch(arch)
 	if rt != nil && len(items) > 0 {
@@ -231,9 +233,9 @@ func evalRuntimeMissingHealth(h Host, info *HostInfo, probe *api.CapProbe, rt *a
 				Level:    level,
 				Text:     fmt.Sprintf("missing %d runtime file%s (%s)", len(missing), pluralS(len(missing)), strings.Join(missing, ", ")),
 				Try:      brand.Name + " host upgrade " + ShellQuote(h.Name),
-			}, true
+			}, true, true
 		}
-		return api.Health{}, false
+		return api.Health{}, false, true
 	}
 
 	var walls []api.WallProbe
@@ -245,6 +247,7 @@ func evalRuntimeMissingHealth(h Host, info *HostInfo, probe *api.CapProbe, rt *a
 	case info != nil:
 		walls = info.Walls
 	}
+	probeHasHealthyMicroVM := false
 	for _, wp := range walls {
 		if wp.Level == api.LevelMicroVM && !wp.OK && strings.Contains(wp.Reason, "not installed in the artefact store") {
 			return api.Health{
@@ -253,10 +256,13 @@ func evalRuntimeMissingHealth(h Host, info *HostInfo, probe *api.CapProbe, rt *a
 				Level:    api.LevelMicroVM,
 				Text:     wp.Reason,
 				Try:      brand.Name + " host upgrade " + ShellQuote(h.Name),
-			}, true
+			}, true, true
+		}
+		if probe != nil && wp.Level == api.LevelMicroVM && wp.OK {
+			probeHasHealthyMicroVM = true
 		}
 	}
-	return api.Health{}, false
+	return api.Health{}, false, probeHasHealthyMicroVM
 }
 
 func hostArchForHealth(h Host, info *HostInfo, probe *api.CapProbe) string {

@@ -112,8 +112,14 @@ func TestEvaluateHostHealthClientItems(t *testing.T) {
 		t.Errorf("advisory text = %q, want only running session work", byID["advisory"].Text)
 	}
 
-	// Verify healthy runtime-status clears runtime-missing and <=5m clock clears clock.
-	okInfo := &HostInfo{Arch: "amd64", HostTime: now.Add(4 * time.Minute)}
+	// Verify healthy runtime-status clears an inherited runtime-missing row and <=5m clock clears clock.
+	staleMissing := api.Health{
+		ID:       "runtime-missing",
+		Severity: api.HealthBlocksNew,
+		Level:    api.LevelMicroVM,
+		Text:     "stale missing runtime file",
+	}
+	okInfo := &HostInfo{Arch: "amd64", HostTime: now.Add(4 * time.Minute), Health: []api.Health{staleMissing}}
 	okRT := &api.RuntimeStatusResult{Files: map[string]int64{sha: 1024}}
 	okManifest := manifest
 	okManifest.Items = []api.RuntimeAsset{{
@@ -129,6 +135,13 @@ func TestEvaluateHostHealthClientItems(t *testing.T) {
 	})
 	if len(clean) != 0 {
 		t.Fatalf("clean host health = %+v, want empty", clean)
+	}
+	// When RuntimeUnknown is true, an inherited runtime-missing row must be preserved.
+	keptUnknown := EvaluateHostHealth(HostHealthInput{
+		Host: h, Info: okInfo, Probe: okProbe, RuntimeStatus: okRT, RuntimeUnknown: true, Manifest: okManifest, Now: now,
+	})
+	if len(keptUnknown) != 1 || keptUnknown[0].ID != "runtime-missing" {
+		t.Fatalf("RuntimeUnknown=true host health = %+v, want preserved runtime-missing", keptUnknown)
 	}
 }
 
