@@ -22,7 +22,7 @@ func (c *Conn) requireFeature(feature, purpose, code string) error {
 func helperOldError(hostName, purpose, code string) *UserError {
 	return &UserError{
 		Msg:  "the helper on " + hostName + " is too old " + purpose,
-		Hint: brand.Name + " host upgrade " + ShellQuote(hostName),
+		Hint: brand.Name + " host upgrade " + ShellWord(hostName),
 		Code: code,
 	}
 }

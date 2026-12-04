@@ -109,7 +109,7 @@ func TestStopWithAnOldHelperAndMissingSession(t *testing.T) {
 	failsWithHint(t, `no session "nosuch" on box`, "ls box", "stop", "box/nosuch")
 
 	t.Cleanup(host.SetBridgeFeaturesForTest(slices.DeleteFunc(host.BridgeFeatures(), func(f string) bool { return f == "stop" })))
-	failsWithHint(t, "the helper on box is too old to stop a session", "host add box", "stop", "box/"+id)
+	failsWithHint(t, "the helper on box is too old to stop a session", "host upgrade box", "stop", "box/"+id)
 }
 
 func TestStopKeepMemoryCLIBehaviourAndDisplay(t *testing.T) {

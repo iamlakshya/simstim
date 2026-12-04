@@ -227,7 +227,10 @@ func TestFindShellSessionAndUnwalledShellArgsUseAgentTable(t *testing.T) {
 	if !ok || got.ID != "sh1" {
 		t.Fatalf("FindShellSession = (%+v, %v), want sh1", got, ok)
 	}
-	args := UnwalledShellArgs(Host{Name: "dev"}, target, ShellOptions{})
+	args, err := UnwalledShellArgs(Host{Name: "dev"}, target, ShellOptions{})
+	if err != nil {
+		t.Fatalf("UnwalledShellArgs: %v", err)
+	}
 	if args.Agent != shellKind {
 		t.Fatalf("UnwalledShellArgs.Agent = %q, want %q", args.Agent, shellKind)
 	}

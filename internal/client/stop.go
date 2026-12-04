@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // StopArgs asks a host to stop a session while keeping its state on disk.
@@ -24,14 +23,12 @@ func (c *Conn) Stop(ctx context.Context, id string) (*StopResult, error) {
 // StopWith stops a session on the host using the options in a, such as
 // KeepMemory to save a microvm's RAM snapshot to disk (decision 0067, DX 17).
 func (c *Conn) StopWith(ctx context.Context, a StopArgs) (*StopResult, error) {
-	if !c.HasFeature("stop") {
-		return nil, c.tooOldToStop()
+	if err := c.requireFeature("stop", "to stop a session", "helper_old"); err != nil {
+		return nil, err
 	}
-	if a.KeepMemory && !c.HasFeature(api.FeatureKeepMemory) {
-		return nil, &UserError{
-			Msg:  "the helper on " + c.Host.Name + " is too old to keep memory on stop",
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
-			Code: "helper_old",
+	if a.KeepMemory {
+		if err := c.requireFeature(api.FeatureKeepMemory, "to keep memory on stop", "helper_old"); err != nil {
+			return nil, err
 		}
 	}
 	var r StopResult
@@ -53,6 +50,5 @@ func (c *Conn) stopError(err error) error {
 }
 
 func (c *Conn) tooOldToStop() error {
-	return &UserError{Msg: "the helper on " + c.Host.Name + " is too old to stop a session",
-		Hint: brand.Name + " host add " + c.Host.Name + " (updates the helper)", Code: "helper_old"}
+	return helperOldError(c.Host.Name, "to stop a session", "helper_old")
 }

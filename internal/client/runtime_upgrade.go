@@ -229,7 +229,7 @@ func checkDrainingBeforeUpgrade(ctx context.Context, conn *Conn, hostName string
 	}
 	return &UserError{
 		Msg:  fmt.Sprintf("%s is draining (%s), so it takes no new sandboxes", hostName, reason),
-		Hint: brand.Name + " host set " + ShellQuote(hostName) + " drain=off, or pick another host",
+		Hint: brand.Name + " host set " + ShellWord(hostName) + " drain=off",
 		Code: "draining",
 		Kind: KindRefused,
 	}

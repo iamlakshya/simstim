@@ -272,6 +272,9 @@ func DownloadAndVerifyRelease(ctx context.Context, opts UpgradeOptions, plan Upg
 
 	sums, err := get("checksums.txt", maxReleaseChecksumSize)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stoppedBefore("download checksums.txt", ctx.Err())
+		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("could not download checksums.txt for %s: %v", plan.TargetTag, err),
 			Hint: "Check your network and that the release tag exists.",
@@ -280,6 +283,9 @@ func DownloadAndVerifyRelease(ctx context.Context, opts UpgradeOptions, plan Upg
 	}
 	sig, err := get("checksums.txt.sig", maxReleaseSigSize)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stoppedBefore("download checksums.txt.sig", ctx.Err())
+		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("could not download checksums.txt.sig for %s: %v", plan.TargetTag, err),
 			Hint: "Releases must carry a signed checksums.txt.sig file; check your network or release tag.",
@@ -287,6 +293,9 @@ func DownloadAndVerifyRelease(ctx context.Context, opts UpgradeOptions, plan Upg
 		}
 	}
 	if err := release.VerifyChecksums(ctx, sums, sig, opts.Signers); err != nil {
+		if ctx.Err() != nil {
+			return nil, stoppedBefore("verify release signature", ctx.Err())
+		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("release verification failed for %s: %v", plan.TargetTag, err),
 			Hint: "Nothing was installed. Check that you are downloading from an official release and try again.",
@@ -307,6 +316,9 @@ func DownloadAndVerifyRelease(ctx context.Context, opts UpgradeOptions, plan Upg
 
 	archive, err := get(plan.ArchiveName, maxReleaseArchiveBytes)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, stoppedBefore("download "+plan.ArchiveName, ctx.Err())
+		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("could not download %s: %v", plan.ArchiveName, err),
 			Hint: "Check your network and try again.",
@@ -434,6 +446,9 @@ func fetchLatestReleaseTag(ctx context.Context, opts UpgradeOptions, repo string
 	}
 	body, err := upgradeHTTPGet(ctx, hc, rawURL, tok, maxReleaseAPIBytes, "application/vnd.github+json")
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", stoppedBefore("check the latest release", ctx.Err())
+		}
 		return "", &UserError{
 			Msg:  fmt.Sprintf("could not check the latest release: %v", err),
 			Hint: "Check your network, pass --to vX.Y.Z, or set GITHUB_TOKEN if you hit GitHub's rate limit.",

@@ -91,7 +91,7 @@ func withMergedPolicyLayerSettings(a NewArgs) (NewArgs, error) {
 	walled := a.Wall != "" && a.Wall != "none"
 	pol, err := grant.Merge(a.Layers, grant.MergeOptions{})
 	if err != nil {
-		return a, err
+		return a, GrantErrToUser(err)
 	}
 	if len(a.Keep) == 0 && walled && len(pol.Sandbox.Keep) > 0 {
 		a.Keep = slices.Clone(pol.Sandbox.Keep)

@@ -99,12 +99,15 @@ func (e *Engine) OpenShellSession(ctx context.Context, req OpenShellRequest, obs
 }
 
 func (e *Engine) openUnwalledShell(ctx context.Context, req OpenShellRequest, settings client.Settings) (*OpenShellResult, error) {
-	args := client.UnwalledShellArgs(req.Host, req.Target, client.ShellOptions{
+	args, err := client.UnwalledShellArgs(req.Host, req.Target, client.ShellOptions{
 		Name:     req.Name,
 		Cols:     req.Terminal.Cols,
 		Rows:     req.Terminal.Rows,
 		Settings: settings,
 	})
+	if err != nil {
+		return nil, err
+	}
 	args.Term = req.Terminal.Term
 	args.ColorTerm = req.Terminal.ColorTerm
 	args.TermProgram = req.Terminal.TermProgram

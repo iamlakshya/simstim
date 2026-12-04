@@ -134,7 +134,8 @@ func ensureSavedHostPinned(ctx context.Context, h Host, interactive bool) error 
 	})
 	var ue *UserError
 	if errors.As(err, &ue) && ue.Kind == KindNeedsAnswer {
-		ue.Hint = fmt.Sprintf("%s host rekey %s --host-key SHA256:… --confirm %s", brand.Name, h.Name, h.Name)
+		q := ShellWord(h.Name)
+		ue.Hint = fmt.Sprintf("%s host rekey %s --host-key SHA256:… --confirm %s", brand.Name, q, q)
 	}
 	return err
 }

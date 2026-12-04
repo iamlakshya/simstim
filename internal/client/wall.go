@@ -100,7 +100,7 @@ func ResolveWall(h Host, s Settings, flagWall string, downgrade bool, probe func
 		if err != nil {
 			return WallPlan{}, &UserError{
 				Msg:  fmt.Sprintf("host %s has invalid wall_floor %q", h.Name, h.WallFloor),
-				Hint: fmt.Sprintf("%s config check, or %s host set %s floor=process", brand.Name, brand.Name, h.Name),
+				Hint: fmt.Sprintf("%s config check, or %s host set %s floor=process", brand.Name, brand.Name, ShellWord(h.Name)),
 				Code: "bad_value",
 				Kind: KindUsage,
 			}
@@ -109,7 +109,7 @@ func ResolveWall(h Host, s Settings, flagWall string, downgrade bool, probe func
 		if probe == nil {
 			return WallPlan{}, &UserError{
 				Msg:  "cannot probe wall support on " + h.Name,
-				Hint: fmt.Sprintf("%s host add %s, or %s host set %s floor=process", brand.Name, h.Name, brand.Name, h.Name),
+				Hint: fmt.Sprintf("%s host add %s, or %s host set %s floor=process", brand.Name, ShellWord(h.Name), brand.Name, ShellWord(h.Name)),
 				Code: "wall_probe_failed",
 				Kind: KindFailed,
 			}
@@ -200,15 +200,17 @@ func resolveConfigWall(s Settings, h Host) (lvl api.WallLevel, source string, ha
 }
 
 func formatUnpinnedNotice(hostName string, floor api.WallLevel) string {
+	q := ShellWord(hostName)
 	if floor > api.WallNone {
 		return fmt.Sprintf("%s has no wall floor yet; using %s without pinning. Try: %s host add %s (or %s host set %s floor=%s)",
-			hostName, floor, brand.Name, hostName, brand.Name, hostName, floor)
+			hostName, floor, brand.Name, q, brand.Name, q, floor)
 	}
 	return fmt.Sprintf("%s has no wall floor yet. Try: %s host add %s (or %s host set %s floor=none)",
-		hostName, brand.Name, hostName, brand.Name, hostName)
+		hostName, brand.Name, q, brand.Name, q)
 }
 
 func wallFloorRefused(hostName string, shared bool, floor, minLevel, want api.WallLevel) *UserError {
+	q := ShellWord(hostName)
 	if shared && want < api.WallGVisor {
 		msg := fmt.Sprintf("%s is a shared host, which runs sessions at %s or stronger, and %s is weaker", hostName, minLevel, want)
 		if want == api.WallNone && floor == api.WallNone {
@@ -216,7 +218,7 @@ func wallFloorRefused(hostName string, shared bool, floor, minLevel, want api.Wa
 		}
 		return &UserError{
 			Msg:  msg,
-			Hint: fmt.Sprintf("%s new %s --wall %s --downgrade (records a downgrade)", brand.Name, hostName, want),
+			Hint: fmt.Sprintf("%s new %s --wall %s --downgrade (records a downgrade)", brand.Name, q, want),
 			Code: "wall_floor",
 			Kind: KindRefused,
 		}
@@ -224,14 +226,14 @@ func wallFloorRefused(hostName string, shared bool, floor, minLevel, want api.Wa
 	if want == api.WallNone && floor == api.WallNone {
 		return &UserError{
 			Msg:  fmt.Sprintf("%s can run only wall %q; running without a sandbox needs --downgrade", hostName, api.LevelNone),
-			Hint: fmt.Sprintf("%s new %s --wall none --downgrade (records a downgrade), or use another host", brand.Name, hostName),
+			Hint: fmt.Sprintf("%s new %s --wall none --downgrade (records a downgrade)", brand.Name, q),
 			Code: "wall_floor",
 			Kind: KindRefused,
 		}
 	}
-	hint := fmt.Sprintf("%s new %s --wall %s --downgrade (records a downgrade)", brand.Name, hostName, want)
+	hint := fmt.Sprintf("%s new %s --wall %s --downgrade (records a downgrade)", brand.Name, q, want)
 	if want != api.WallNone {
-		hint += fmt.Sprintf(", or %s host set %s floor=%s", brand.Name, hostName, want)
+		hint += fmt.Sprintf(", or %s host set %s floor=%s", brand.Name, q, want)
 	}
 	return &UserError{
 		Msg:  fmt.Sprintf("%s runs sessions at %s or stronger, and %s is weaker", hostName, floor, want),
@@ -245,12 +247,19 @@ func wallFloorRefused(hostName string, shared bool, floor, minLevel, want api.Wa
 // command that intentionally starts an unwalled ("none") session on host h
 // without requiring --downgrade, such as `agents install` or `agents login`
 // (CLI spec 12, isolation spec Q97).
-func DowngradeForNone(h Host, probedFloor api.WallLevel) (floor, downgradedFrom string) {
+func DowngradeForNone(h Host, probedFloor api.WallLevel) (floor, downgradedFrom string, err error) {
 	f := probedFloor
 	if raw := strings.TrimSpace(h.WallFloor); raw != "" {
-		if parsed, err := api.ParseLevel(raw); err == nil {
-			f = parsed
+		parsed, perr := api.ParseLevel(raw)
+		if perr != nil {
+			return "", "", &UserError{
+				Msg:  fmt.Sprintf("host %s has invalid wall_floor %q", h.Name, h.WallFloor),
+				Hint: fmt.Sprintf("%s config check, or %s host set %s floor=process", brand.Name, brand.Name, ShellWord(h.Name)),
+				Code: "bad_value",
+				Kind: KindUsage,
+			}
 		}
+		f = parsed
 	}
 	floor = f.String()
 	minLevel := f
@@ -262,7 +271,7 @@ func DowngradeForNone(h Host, probedFloor api.WallLevel) (floor, downgradedFrom 
 	} else {
 		downgradedFrom = minLevel.String()
 	}
-	return floor, downgradedFrom
+	return floor, downgradedFrom, nil
 }
 
 // ProbeConnWallFloor queries conn for the host's currently available wall
@@ -312,8 +321,15 @@ func ResolveWallByName(h Host, s Settings, flagWall string, downgrade bool, prob
 
 // DowngradeForNoneName returns WallFloor and DowngradedFrom for an
 // intentionally unwalled session using a string probed floor name.
-func DowngradeForNoneName(h Host, probedFloor string) (floor, downgradedFrom string) {
-	lvl, _ := api.ParseLevel(probedFloor)
+func DowngradeForNoneName(h Host, probedFloor string) (floor, downgradedFrom string, err error) {
+	lvl := api.WallNone
+	if trimmed := strings.TrimSpace(probedFloor); trimmed != "" {
+		parsed, perr := api.ParseLevel(trimmed)
+		if perr != nil {
+			return "", "", fmt.Errorf("parse probed wall floor %q: %w", probedFloor, perr)
+		}
+		lvl = parsed
+	}
 	return DowngradeForNone(h, lvl)
 }
 

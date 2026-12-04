@@ -189,7 +189,10 @@ func TestUnwalledShellArgsPropagatesDowngrade(t *testing.T) {
 				DowngradedFrom: api.LevelGVisor,
 			},
 		}
-		got := UnwalledShellArgs(h, target, ShellOptions{Name: "sh1", Cols: 80, Rows: 24, Settings: DefaultSettings()})
+		got, err := UnwalledShellArgs(h, target, ShellOptions{Name: "sh1", Cols: 80, Rows: 24, Settings: DefaultSettings()})
+		if err != nil {
+			t.Fatalf("UnwalledShellArgs: %v", err)
+		}
 		if got.Agent != "shell" || got.Cwd != "/srv/app" || got.Name != "sh1" {
 			t.Fatalf("unexpected base args: %+v", got)
 		}
@@ -201,7 +204,10 @@ func TestUnwalledShellArgsPropagatesDowngrade(t *testing.T) {
 	t.Run("falls back to host floor when target has no wall info", func(t *testing.T) {
 		h := Host{Name: "devbox", WallFloor: api.LevelProcess}
 		target := Session{ID: "s2", Cwd: "/srv/app"}
-		got := UnwalledShellArgs(h, target, ShellOptions{Cols: 80, Rows: 24, Settings: DefaultSettings()})
+		got, err := UnwalledShellArgs(h, target, ShellOptions{Cols: 80, Rows: 24, Settings: DefaultSettings()})
+		if err != nil {
+			t.Fatalf("UnwalledShellArgs: %v", err)
+		}
 		if got.Wall != api.LevelNone || !got.Downgrade || got.WallFloor != api.LevelProcess || got.DowngradedFrom != api.LevelProcess {
 			t.Fatalf("downgrade args = %+v, want wall=none downgrade=true floor=process from=process", got)
 		}
@@ -210,7 +216,10 @@ func TestUnwalledShellArgsPropagatesDowngrade(t *testing.T) {
 	t.Run("shared host downgrades from gvisor", func(t *testing.T) {
 		h := Host{Name: "e2b-box", WallFloor: api.LevelProcess, Machine: &Machine{Provider: "e2b", ID: "sbx1"}}
 		target := Session{ID: "s3", Cwd: "/srv/app"}
-		got := UnwalledShellArgs(h, target, ShellOptions{Cols: 80, Rows: 24, Settings: DefaultSettings()})
+		got, err := UnwalledShellArgs(h, target, ShellOptions{Cols: 80, Rows: 24, Settings: DefaultSettings()})
+		if err != nil {
+			t.Fatalf("UnwalledShellArgs: %v", err)
+		}
 		if got.Wall != api.LevelNone || !got.Downgrade || got.WallFloor != api.LevelProcess || got.DowngradedFrom != api.LevelGVisor {
 			t.Fatalf("shared downgrade args = %+v, want floor=process from=gvisor", got)
 		}

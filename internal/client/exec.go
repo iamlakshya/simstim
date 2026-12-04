@@ -57,14 +57,17 @@ func FindShellSession(list []Session, target Session) (Session, bool) {
 // UnwalledShellArgs builds NewArgs for opening a host shell beside an unwalled
 // session, carrying Wall="none", Downgrade=true, and the host/session floor
 // metadata so G9 records the downgrade, shows !, and emits wall_downgraded.
-func UnwalledShellArgs(h Host, target Session, opts ShellOptions) NewArgs {
+func UnwalledShellArgs(h Host, target Session, opts ShellOptions) (NewArgs, error) {
 	floor, from := "", ""
 	if target.Wall != nil {
 		floor = strings.TrimSpace(target.Wall.Floor)
 		from = strings.TrimSpace(target.Wall.DowngradedFrom)
 	}
 	if floor == "" || from == "" {
-		df, dfrom := DowngradeForNoneName(h, api.LevelNone)
+		df, dfrom, err := DowngradeForNoneName(h, api.LevelNone)
+		if err != nil {
+			return NewArgs{}, err
+		}
 		if floor == "" {
 			floor = df
 		}
@@ -80,7 +83,7 @@ func UnwalledShellArgs(h Host, target Session, opts ShellOptions) NewArgs {
 		Downgrade:      true,
 		WallFloor:      floor,
 		DowngradedFrom: from,
-	}, opts.Cols, opts.Rows, opts.Settings)
+	}, opts.Cols, opts.Rows, opts.Settings), nil
 }
 
 // OpenStreamOp opens a dedicated bridge connection on h for a streaming bridge

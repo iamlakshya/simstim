@@ -50,7 +50,7 @@ func RunTokenLogin(ctx context.Context, argv []string, prefix string, in io.Read
 	filter.Flush()
 
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if ctx.Err() != nil {
 			return nil, stoppedBefore("finish token login", ctx.Err())
 		}
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {

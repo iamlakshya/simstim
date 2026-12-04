@@ -187,6 +187,9 @@ func downloadLaptopRuntimeURL(ctx context.Context, hc *http.Client, cacheDir, na
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", stoppedBefore("download "+name, ctx.Err())
+		}
 		return "", &UserError{
 			Msg:  fmt.Sprintf("could not download %s: %v", name, err),
 			Hint: "Check your network connection and retry.",
@@ -227,6 +230,9 @@ func downloadLaptopRuntimeURL(ctx context.Context, hc *http.Client, cacheDir, na
 	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, wantSize+1))
 	closeErr := f.Close()
 	if copyErr != nil {
+		if ctx.Err() != nil {
+			return "", stoppedBefore("download "+name, ctx.Err())
+		}
 		return "", &UserError{
 			Msg:  fmt.Sprintf("download of %s stopped: %v", name, copyErr),
 			Hint: "Check your network connection and retry.",
@@ -298,6 +304,13 @@ func uploadIncomingArtefact(ctx context.Context, tr Transport, partName string, 
 	}
 	out, err := tr.Run(ctx, strings.Join(steps, "; "), body)
 	if err != nil {
+		if ctx.Err() != nil {
+			return stoppedBefore("copy "+what+" to the host", ctx.Err())
+		}
+		var ue *UserError
+		if errors.As(err, &ue) {
+			return err
+		}
 		return &UserError{
 			Msg:  fmt.Sprintf("could not copy %s to the host: %v", what, err),
 			Hint: tr.ReachHint(),

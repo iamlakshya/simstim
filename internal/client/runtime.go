@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 const (
@@ -39,14 +38,7 @@ func OverrideRuntimeManifest(fn func() api.RuntimeManifest) func() {
 }
 
 func (c *Conn) needRuntime() error {
-	if c.HasFeature("runtime") {
-		return nil
-	}
-	return &UserError{
-		Msg:  "the helper on " + c.Host.Name + " is too old for runtime delivery",
-		Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
-		Code: "wall_helper_old",
-	}
+	return c.requireFeature("runtime", "for runtime delivery", "wall_helper_old")
 }
 
 // RuntimeStatus asks the host for its installed runtime labels, cached runtime

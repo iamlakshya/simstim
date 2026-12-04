@@ -107,6 +107,9 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	}
 	top, err := seedGitOut(ctx, abs, nil, "rev-parse", "--show-toplevel")
 	if err != nil {
+		if ctx.Err() != nil {
+			return PreparedSeed{}, stoppedBefore("prepare seed repository", ctx.Err())
+		}
 		return PreparedSeed{}, &UserError{
 			Msg:  CleanPath(rawDir) + " is not inside a git repository",
 			Hint: "Pass a git repository folder to --seed.",
@@ -138,6 +141,9 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 
 	branch, err := seedGitOut(ctx, top, nil, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || strings.TrimSpace(branch) == "" {
+		if ctx.Err() != nil {
+			return PreparedSeed{}, stoppedBefore("prepare seed repository", ctx.Err())
+		}
 		return PreparedSeed{}, &UserError{
 			Msg:  CleanPath(top) + " has no branch checked out (a detached HEAD)",
 			Hint: "Check out a branch in the repository, then run --seed again.",
@@ -146,6 +152,9 @@ func prepareOneSeed(ctx context.Context, rawDir string, idx int, tmpDir string, 
 	}
 	branch = strings.TrimSpace(branch)
 	if _, err := seedGitOut(ctx, top, nil, "rev-parse", "--verify", "refs/heads/"+branch); err != nil {
+		if ctx.Err() != nil {
+			return PreparedSeed{}, stoppedBefore("prepare seed repository", ctx.Err())
+		}
 		return PreparedSeed{}, &UserError{
 			Msg:  fmt.Sprintf("branch %s in %s has no commits yet", CleanLine(branch), CleanPath(top)),
 			Hint: "Make an initial commit before seeding the repository.",

@@ -50,7 +50,11 @@ func ApplyUnwalledDowngrade(ctx context.Context, conn SessionConn, h client.Host
 		}
 		probed = lvl
 	}
-	a.WallFloor, a.DowngradedFrom = client.DowngradeForNoneName(h, probed)
+	floor, from, err := client.DowngradeForNoneName(h, probed)
+	if err != nil {
+		return err
+	}
+	a.WallFloor, a.DowngradedFrom = floor, from
 	return nil
 }
 
