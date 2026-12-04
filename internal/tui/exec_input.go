@@ -66,7 +66,7 @@ func (r *resumedExecModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := r.m.Update(msg)
 	return r, cmd
 }
-func (r *resumedExecModel) View() tea.View     { return r.m.View() }
+func (r *resumedExecModel) View() tea.View       { return r.m.View() }
 func (r *resumedExecModel) noColorEnabled() bool { return r.m.noColorEnabled() }
 
 // quitForHandoff stops the owned reader in a command before Bubble Tea joins

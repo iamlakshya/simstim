@@ -457,9 +457,9 @@ func TestRunNamedBoundsBackgroundJoinOnExitAndRefusesStuckHandoff(t *testing.T) 
 						isTerminal:   func(*os.File) bool { return true },
 						getState:     func(int) (*term.State, error) { return &term.State{}, nil },
 						restoreState: func(int, *term.State) error { return nil },
-						runProgram: func(_ context.Context, m tea.Model, _ io.Reader, _ io.Writer) error {
+						runProgram: func(progCtx context.Context, m tea.Model, _ io.Reader, _ io.Writer) error {
 							mdl := m.(*framed).m.(*Model)
-							cmd := mdl.bgCmd(func(context.Context) tea.Msg {
+							cmd := mdl.bgCmdFrom(progCtx, func(context.Context) tea.Msg {
 								entered <- struct{}{}
 								<-release // simulate non-cancellable I/O
 								return nil

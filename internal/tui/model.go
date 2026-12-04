@@ -119,11 +119,11 @@ type Model struct {
 	hostTraces  map[string][]time.Time            // merged per-host traces, updated on session lists
 	hostCounts  map[*hostConn]hostSessionCounts   // cached per-host needs-input/animating counts
 	activity    map[string]map[string]activity    // per-host activity lines, from each session's screen
-	activityAt  time.Time                       // when an activity line last changed
-	rowCache    rowsCache                       // cached ordered sessions list and row badges
-	searchCache searchCache                     // cached cross-host search results and row badges
-	geo         boxGeo                          // where the launcher's box was last drawn
-	modalGeo    boxGeo                          // and the dialog on top
+	activityAt  time.Time                         // when an activity line last changed
+	rowCache    rowsCache                         // cached ordered sessions list and row badges
+	searchCache searchCache                       // cached cross-host search results and row badges
+	geo         boxGeo                            // where the launcher's box was last drawn
+	modalGeo    boxGeo                            // and the dialog on top
 
 	// attach is kept for the whole run, so attaching to the same session
 	// again continues from the byte the terminal already shows.

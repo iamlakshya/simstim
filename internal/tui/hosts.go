@@ -27,17 +27,17 @@ const (
 // hostConn is one saved host and its background connection. Only Update
 // touches it; the work happens in tea.Cmds that report back with messages.
 type hostConn struct {
-	host      client.Host
-	status    connStatus
-	conn      Conn
-	gen       int // bumped on every dial, so late answers from old connections are dropped
-	err       error
-	sessions  []client.Session
-	loaded    bool
-	seenAt    time.Time
-	rtts      rttWindow // the round trips of the last minute (rtt.go)
-	rtt       rttSpread // their spread, as the launcher shows it
-	route     string    // resolved SSH route from `ssh -G` (spec 14.13)
+	host       client.Host
+	status     connStatus
+	conn       Conn
+	gen        int // bumped on every dial, so late answers from old connections are dropped
+	err        error
+	sessions   []client.Session
+	loaded     bool
+	seenAt     time.Time
+	rtts       rttWindow // the round trips of the last minute (rtt.go)
+	rtt        rttSpread // their spread, as the launcher shows it
+	route      string    // resolved SSH route from `ssh -G` (spec 14.13)
 	info       *client.HostInfo
 	infoAt     time.Time
 	infoStale  bool
@@ -45,11 +45,11 @@ type hostConn struct {
 	facts      *api.HostFacts
 	factsStale bool
 	factsErr   string
-	backoff   time.Duration
-	listing   bool
-	pinging   bool
-	doctoring bool
-	factsing  bool
+	backoff    time.Duration
+	listing    bool
+	pinging    bool
+	doctoring  bool
+	factsing   bool
 	// changes counts local edits to the list (a new, renamed or deleted
 	// session). A list asked for before the latest edit is stale.
 	changes int

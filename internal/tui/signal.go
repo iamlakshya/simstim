@@ -202,6 +202,41 @@ func (m *Model) pruneHostState(h *hostConn) {
 	m.traceIdx.remove(host)
 }
 
+func nextSessionTrace(ev []time.Time, s client.Session, now time.Time) []time.Time {
+	last := time.Time{}
+	if len(ev) > 0 {
+		last = ev[len(ev)-1]
+	}
+	switch {
+	case !s.LastActivityAt.IsZero():
+		at := s.LastActivityAt
+		if at.After(now) {
+			at = now
+		}
+		if at.After(last) && now.Sub(at) < traceKeep {
+			ev = append(ev, at)
+		}
+	case s.State == api.StateWorking && now.Sub(last) > time.Second:
+		ev = append(ev, now) // no output times from this host: working is enough
+	}
+	return trimTraceSamples(ev, now)
+}
+
+func pruneHostMap[V any](outer map[string]map[string]V, host string, present map[string]struct{}) {
+	byHost := outer[host]
+	if byHost == nil {
+		return
+	}
+	for id := range byHost {
+		if _, ok := present[id]; !ok {
+			delete(byHost, id)
+		}
+	}
+	if len(byHost) == 0 {
+		delete(outer, host)
+	}
+}
+
 // noteActivity records, for every listed session, a moment of output, prunes
 // entries for sessions that have disappeared, and updates the host's aggregate
 // trace.
@@ -209,63 +244,13 @@ func (m *Model) noteActivity(h *hostConn, list []client.Session) {
 	now := m.now()
 	hostName := h.name()
 	present := make(map[string]struct{}, len(list))
-	hostTraces := m.traces[hostName]
 	for _, s := range list {
 		present[s.ID] = struct{}{}
-		var ev []time.Time
-		if hostTraces != nil {
-			ev = hostTraces[s.ID]
-		}
-		last := time.Time{}
-		if len(ev) > 0 {
-			last = ev[len(ev)-1]
-		}
-		switch {
-		case !s.LastActivityAt.IsZero():
-			at := s.LastActivityAt
-			if at.After(now) {
-				at = now
-			}
-			if at.After(last) && now.Sub(at) < traceKeep {
-				ev = append(ev, at)
-			}
-		case s.State == api.StateWorking && now.Sub(last) > time.Second:
-			ev = append(ev, now) // no output times from this host: working is enough
-		}
-		ev = trimTraceSamples(ev, now)
-		if len(ev) == 0 {
-			if hostTraces != nil {
-				delete(hostTraces, s.ID)
-			}
-			continue
-		}
-		if hostTraces == nil {
-			if m.traces == nil {
-				m.traces = map[string]map[string][]time.Time{}
-			}
-			hostTraces = make(map[string][]time.Time, len(list))
-			m.traces[hostName] = hostTraces
-		}
-		hostTraces[s.ID] = ev
+		ev := nextSessionTrace(m.traces[hostName][s.ID], s, now)
+		m.setSessionTrace(hostName, s.ID, ev)
 	}
-	for id := range hostTraces {
-		if _, ok := present[id]; !ok {
-			delete(hostTraces, id)
-		}
-	}
-	if len(hostTraces) == 0 {
-		delete(m.traces, hostName)
-	}
-	if hostAct := m.activity[hostName]; hostAct != nil {
-		for id := range hostAct {
-			if _, ok := present[id]; !ok {
-				delete(hostAct, id)
-			}
-		}
-		if len(hostAct) == 0 {
-			delete(m.activity, hostName)
-		}
-	}
+	pruneHostMap(m.traces, hostName, present)
+	pruneHostMap(m.activity, hostName, present)
 	m.rebuildHostTrace(hostName)
 }
 
