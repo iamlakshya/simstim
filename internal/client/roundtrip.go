@@ -106,20 +106,37 @@ func (c *Conn) sendTimedPing(ctx context.Context) (timedPing, error) {
 	c.mu.Unlock()
 	p.sent = time.Now()
 
+	if err := c.writeFrameCtx(ctx, func() error {
+		return c.w.WriteCtx(ctx, proto.TPing, proto.EncodePing(p.id))
+	}); err != nil {
+		c.dropTimedPing(p.id)
+		return timedPing{}, err
+	}
+	return p, nil
+}
+
+// writeFrameCtx writes one frame via fn while respecting ctx cancellation and
+// c.done even if the underlying transport write stalls. If ctx expires while
+// the write stays blocked past a brief turn-release grace window, it aborts
+// the wedged transport via abortWrite and joins the writer goroutine before
+// returning.
+func (c *Conn) writeFrameCtx(ctx context.Context, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	writeDone := make(chan error, 1)
 	go func() {
-		writeDone <- c.w.WriteCtx(ctx, proto.TPing, proto.EncodePing(p.id))
+		writeDone <- fn()
 	}()
 	select {
 	case err := <-writeDone:
 		if err != nil {
-			c.dropTimedPing(p.id)
 			if ctx.Err() != nil {
-				return timedPing{}, ctx.Err()
+				return ctx.Err()
 			}
-			return timedPing{}, ErrClosed
+			return ErrClosed
 		}
-		return p, nil
+		return nil
 	case <-ctx.Done():
 		// Allow WriteCtx to return cleanly when it was only waiting on the
 		// writer turn; if the underlying transport write itself is stalled,
@@ -129,28 +146,15 @@ func (c *Conn) sendTimedPing(ctx context.Context) (timedPing, error) {
 		case <-writeDone:
 			grace.Stop()
 		case <-grace.C:
-			c.abortStalledWrite()
+			c.abortWrite()
 			<-writeDone
 		}
-		c.dropTimedPing(p.id)
-		return timedPing{}, ctx.Err()
+		return ctx.Err()
 	case <-c.done:
-		c.abortStalledWrite()
+		c.abortWrite()
 		<-writeDone
-		c.dropTimedPing(p.id)
-		return timedPing{}, ErrClosed
+		return ErrClosed
 	}
-}
-
-func (c *Conn) abortStalledWrite() {
-	if c.stdin != nil {
-		if d, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
-			_ = d.SetWriteDeadline(time.Now())
-		}
-		_ = c.stdin.Close()
-	}
-	c.kill()
-	c.fail(ErrClosed)
 }
 
 // dropTimedPing stops waiting for a timed ping's pong.

@@ -288,9 +288,6 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 	stdinErr := stopStdin()
 
 	if ctx.Err() != nil {
-		if waitErr != nil {
-			return code, waitErr
-		}
 		return code, ctx.Err()
 	}
 	errMu.Lock()

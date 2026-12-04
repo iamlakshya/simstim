@@ -314,6 +314,9 @@ func (c *Conn) closedErr() error {
 func (c *Conn) closeStdin() {
 	c.closeStdinOnce.Do(func() {
 		if c.stdin != nil {
+			if d, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				_ = d.SetWriteDeadline(time.Now())
+			}
 			_ = c.stdin.Close()
 		}
 	})

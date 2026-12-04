@@ -97,6 +97,7 @@ type remoteExecStream struct {
 
 	done      chan struct{}
 	exitCode  int
+	readErr   error
 	closing   atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
@@ -110,6 +111,11 @@ func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) 
 	for {
 		f, err := proto.Read(r)
 		if err != nil {
+			if errors.Is(err, io.EOF) {
+				e.readErr = fmt.Errorf("exec stream closed before exit status: %w", io.ErrUnexpectedEOF)
+			} else {
+				e.readErr = fmt.Errorf("read exec stream: %w", err)
+			}
 			return
 		}
 		switch f.Type {
@@ -129,9 +135,11 @@ func (e *remoteExecStream) readLoop(r *bufio.Reader, outW, errW *io.PipeWriter) 
 			}
 		case proto.TEnded:
 			var ended proto.Ended
-			if json.Unmarshal(f.Payload, &ended) == nil {
-				e.exitCode = ended.ExitCode
+			if err := json.Unmarshal(f.Payload, &ended); err != nil {
+				e.readErr = fmt.Errorf("decode exec exit status: %w", err)
+				return
 			}
+			e.exitCode = ended.ExitCode
 			return
 		default:
 		}
@@ -155,6 +163,9 @@ func (e *remoteExecStream) Signal(name string) error {
 
 func (e *remoteExecStream) Wait() (int, error) {
 	<-e.done
+	if e.readErr != nil {
+		return 1, e.readErr
+	}
 	return e.exitCode, nil
 }
 

@@ -57,7 +57,9 @@ func (c *Conn) Upload(ctx context.Context, session, name string, data []byte) (s
 		return "", ErrClosed
 	}
 	requestStage("upload begin")
-	if err := c.w.WriteJSONCtx(ctx, proto.TUploadBegin, proto.UploadBegin{ID: id, Session: session, Name: name, Size: int64(len(data))}); err != nil {
+	if err := c.writeFrameCtx(ctx, func() error {
+		return c.w.WriteJSONCtx(ctx, proto.TUploadBegin, proto.UploadBegin{ID: id, Session: session, Name: name, Size: int64(len(data))})
+	}); err != nil {
 		return failed()
 	}
 	for off := 0; off < len(data); off += 256 << 10 {
@@ -66,13 +68,18 @@ func (c *Conn) Upload(ctx context.Context, session, name string, data []byte) (s
 			end = len(data)
 		}
 		requestStage("upload chunk")
-		if err := c.w.WriteCtx(ctx, proto.TUploadChunk, proto.EncodeChunk(id, data[off:end])); err != nil {
+		chunk := data[off:end]
+		if err := c.writeFrameCtx(ctx, func() error {
+			return c.w.WriteCtx(ctx, proto.TUploadChunk, proto.EncodeChunk(id, chunk))
+		}); err != nil {
 			return failed()
 		}
 	}
 	sum := sha256.Sum256(data)
 	requestStage("upload end")
-	if err := c.w.WriteJSONCtx(ctx, proto.TUploadEnd, proto.UploadEnd{ID: id, SHA256: hex.EncodeToString(sum[:])}); err != nil {
+	if err := c.writeFrameCtx(ctx, func() error {
+		return c.w.WriteJSONCtx(ctx, proto.TUploadEnd, proto.UploadEnd{ID: id, SHA256: hex.EncodeToString(sum[:])})
+	}); err != nil {
 		return failed()
 	}
 	requestStage("upload sent")
