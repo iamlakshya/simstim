@@ -17,11 +17,15 @@ import (
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-// WalledStoppedSFTP serves one SFTP link stream inside a short-lived sandbox
+// StoppedSFTPHandler serves one SFTP link stream inside a short-lived sandbox
 // for a stopped or exited walled session (no agent, no network, no secrets).
-// cmd/host and hosttest assign supervisor.ServeStoppedSFTPWithCancel here to
-// keep internal/host free of an import cycle with internal/supervisor.
-var WalledStoppedSFTP func(m *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool
+type StoppedSFTPHandler func(m *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool
+
+// BridgeOptions configures optional bridge dependencies supplied by callers
+// such as cmd/host and hosttest without package-level globals.
+type BridgeOptions struct {
+	WalledStoppedSFTP StoppedSFTPHandler
+}
 
 // isStreamingOp reports whether op switches its dedicated bridge connection
 // into raw link-frame relay mode after its TResponse (isolation spec 10.5).
@@ -68,7 +72,7 @@ func (b *bridge) serveStream(ctx context.Context, req proto.Request, r *bufio.Re
 	d := net.Dialer{Timeout: 3 * time.Second}
 	supConn, err := d.DialContext(ctx, "unix", paths.Socket(rootID))
 	if err != nil {
-		if req.Op == api.OpSFTP && target.AllowStopped && WalledStoppedSFTP != nil {
+		if req.Op == api.OpSFTP && target.AllowStopped && b.walledStoppedSFTP != nil {
 			return b.serveStoppedSFTP(m, rootID, req.ID, r, out)
 		}
 		b.reply(req.ID, nil, UserError("sandbox_stopped",
@@ -157,7 +161,7 @@ func (b *bridge) serveStoppedSFTP(m *Manifest, rootID string, reqID uint64, r *b
 		}
 		stoppedM = rootM
 	}
-	return WalledStoppedSFTP(stoppedM, reqID, r, out, func(resp proto.Response) error {
+	return b.walledStoppedSFTP(stoppedM, reqID, r, out, func(resp proto.Response) error {
 		return b.writeJSON(proto.TResponse, resp)
 	}, cancelReaderFunc(b.rawIn), cancelWriterFunc(out))
 }

@@ -86,9 +86,7 @@ func TestRunBridgeInheritedBlockingStdioHelper(t *testing.T) {
 		_, _ = fmt.Fprintf(os.Stderr, format+"\n", args...)
 	}
 
-	oldHook := WalledStoppedSFTP
-	t.Cleanup(func() { WalledStoppedSFTP = oldHook })
-	WalledStoppedSFTP = func(_ *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool {
+	stoppedSFTP := func(_ *Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool {
 		if cancelRead == nil || cancelWrite == nil {
 			failf("expected promoted stdio to provide non-nil cancelRead and cancelWrite")
 			return true
@@ -137,7 +135,9 @@ func TestRunBridgeInheritedBlockingStdioHelper(t *testing.T) {
 		return true
 	}
 
-	_ = RunBridge(BridgeInput(os.Stdin, nil), os.Stdout)
+	_ = RunBridgeWithOptions(BridgeInput(os.Stdin, nil), os.Stdout, BridgeOptions{
+		WalledStoppedSFTP: stoppedSFTP,
+	})
 	if failed {
 		os.Exit(1)
 	}

@@ -59,6 +59,8 @@ type bridge struct {
 	holder net.Conn
 	hw     *proto.Writer
 
+	walledStoppedSFTP StoppedSFTPHandler
+
 	// umu guards uploads, the uploads that have begun and not ended, the
 	// files of each, and uploadsDone, whether the bridge takes no more
 	// (bridge_upload.go). uploadsWG counts every tracked upload until its
@@ -71,6 +73,12 @@ type bridge struct {
 
 // RunBridge serves one client over in and out (the SSH channel's stdio).
 func RunBridge(in io.Reader, out io.Writer) error {
+	return RunBridgeWithOptions(in, out, BridgeOptions{})
+}
+
+// RunBridgeWithOptions serves one client over in and out with explicit bridge
+// dependencies supplied by the caller.
+func RunBridgeWithOptions(in io.Reader, out io.Writer, opts BridgeOptions) error {
 	if s, ok := in.(interface{ stop() }); ok {
 		defer s.stop()
 	}
@@ -100,14 +108,15 @@ func RunBridge(in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	capLimit := max(maxBridgeConcurrentRequests, 1)
 	b := &bridge{
-		w:         w,
-		rawIn:     unwrapInputReader(in),
-		cancel:    cancel,
-		reqSem:    make(chan struct{}, capLimit),
-		log:       slog.New(lines),
-		dbg:       bridgeDebug{lines: lines},
-		transfers: newRuntimeTransferTracker(),
-		uploads:   map[uint64]*upload{},
+		w:                 w,
+		rawIn:             unwrapInputReader(in),
+		cancel:            cancel,
+		reqSem:            make(chan struct{}, capLimit),
+		log:               slog.New(lines),
+		dbg:               bridgeDebug{lines: lines},
+		transfers:         newRuntimeTransferTracker(),
+		walledStoppedSFTP: opts.WalledStoppedSFTP,
+		uploads:           map[uint64]*upload{},
 	}
 	liveBridges.Store(b, true)
 	// Orderly shutdown: stop further replies on the closed connection, cancel

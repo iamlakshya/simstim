@@ -74,7 +74,7 @@ func runWallInstall(args []string) error {
 		fmt.Printf("installed gVisor %s at %s\n", gvisor.PinnedRelease, p)
 		return nil
 	case "microvm":
-		if preferFirecrackerForKernel(hostKernelRelease()) {
+		if preferFirecrackerForKernel(wall.KernelRelease()) {
 			return installFirecrackerRuntime()
 		}
 		return installCHVRuntime()

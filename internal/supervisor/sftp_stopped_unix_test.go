@@ -58,9 +58,7 @@ func TestStoppedSFTPInheritedBlockingStdioHelper(t *testing.T) {
 	}
 
 	teardownRan := false
-	oldHook := host.WalledStoppedSFTP
-	t.Cleanup(func() { host.WalledStoppedSFTP = oldHook })
-	host.WalledStoppedSFTP = func(_ *host.Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool {
+	stoppedSFTP := func(_ *host.Manifest, reqID uint64, r *bufio.Reader, out io.Writer, writeResp func(proto.Response) error, cancelRead, cancelWrite func()) bool {
 		if cancelRead == nil || cancelWrite == nil {
 			failf("expected promoted bridge stdio to supply cancelRead and cancelWrite")
 			return true
@@ -115,7 +113,9 @@ func TestStoppedSFTPInheritedBlockingStdioHelper(t *testing.T) {
 		return true
 	}
 
-	_ = host.RunBridge(host.BridgeInput(os.Stdin, nil), os.Stdout)
+	_ = host.RunBridgeWithOptions(host.BridgeInput(os.Stdin, nil), os.Stdout, host.BridgeOptions{
+		WalledStoppedSFTP: stoppedSFTP,
+	})
 	if !teardownRan {
 		failf("stopped-SFTP defer teardown never ran for %s", mode)
 	}

@@ -18,12 +18,10 @@ import (
 )
 
 func applyTestHooks() func() {
-	origSFTP := host.WalledStoppedSFTP
 	origDisk := supervisor.DefaultDiskUsageFunc
 	origSync := host.SkipManifestSync
 	origTick := host.HolderTickInterval
 
-	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTPWithCancel
 	// Keep harness-started supervisors independent of the test machine's free
 	// disk percentage; guard tests pass an explicit supervisor.Options.DiskUsageFunc.
 	supervisor.DefaultDiskUsageFunc = func(string) (int64, int64, bool) {
@@ -33,7 +31,6 @@ func applyTestHooks() func() {
 	host.HolderTickInterval = 100 * time.Millisecond
 
 	return func() {
-		host.WalledStoppedSFTP = origSFTP
 		supervisor.DefaultDiskUsageFunc = origDisk
 		host.SkipManifestSync = origSync
 		host.HolderTickInterval = origTick
@@ -72,7 +69,9 @@ func runHelperSubcommand(args []string) bool {
 	switch args[0] {
 	case "bridge":
 		applyTestHooks()
-		mustRun(host.RunBridge(host.BridgeInput(os.Stdin, args[1:]), os.Stdout))
+		mustRun(host.RunBridgeWithOptions(host.BridgeInput(os.Stdin, args[1:]), os.Stdout, host.BridgeOptions{
+			WalledStoppedSFTP: supervisor.ServeStoppedSFTPWithCancel,
+		}))
 		return true
 	case "wall-init":
 		applyTestHooks()

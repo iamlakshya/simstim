@@ -222,7 +222,9 @@ func runHelperInProcess(remote string, in io.Reader, out io.Writer) error {
 			return host.RunPullBundle(args[2], in, out, supervisor.PullBundle)
 		}
 	}
-	return host.RunBridge(in, out)
+	return host.RunBridgeWithOptions(in, out, host.BridgeOptions{
+		WalledStoppedSFTP: supervisor.ServeStoppedSFTPWithCancel,
+	})
 }
 
 // splitRemoteArgs parses whitespace-separated tokens from a POSIX shell

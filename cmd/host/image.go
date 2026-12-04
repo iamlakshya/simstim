@@ -33,21 +33,15 @@ func runImage(args []string) error {
 }
 
 func runImageLs(args []string) error {
-	asJSON := false
-	for _, a := range args {
-		if a == "--json" {
-			asJSON = true
-			continue
-		}
-		return host.UserError("usage",
-			fmt.Sprintf("unexpected argument %q", a),
-			fmt.Sprintf("run %s image ls [--json]", brand.HostBinary))
+	flags, err := parseFlagsOnly("image ls", args, fmt.Sprintf("run %s image ls [--json]", brand.HostBinary), "--json")
+	if err != nil {
+		return err
 	}
 	list, err := host.ListImages()
 	if err != nil {
 		return err
 	}
-	if asJSON {
+	if flags["--json"] {
 		return printJSON(list)
 	}
 	for _, img := range list {

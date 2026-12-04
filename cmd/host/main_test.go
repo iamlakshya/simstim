@@ -202,6 +202,11 @@ func TestStrictFlagParsingForHostSubcommands(t *testing.T) {
 			run:  runPrune,
 			bad:  [][]string{{"--help"}, {"--dry-run"}, {"--json"}, {"--bogus"}, {"extra"}},
 		},
+		{
+			name: "image ls",
+			run:  runImageLs,
+			bad:  [][]string{{"--help"}, {"--bogus"}, {"--json", "extra"}, {"extra"}},
+		},
 	}
 
 	for _, tc := range cases {
@@ -212,6 +217,10 @@ func TestStrictFlagParsingForHostSubcommands(t *testing.T) {
 				t.Errorf("%s(%v) = %v, want usage *proto.Error with hint", tc.name, args, err)
 			}
 		}
+	}
+
+	if err := runImageLs([]string{"--bogus"}); err == nil || !strings.Contains(err.Error(), `image ls: unknown flag "--bogus"`) {
+		t.Errorf("runImageLs(--bogus) = %v, want image ls: unknown flag", err)
 	}
 
 	// Confirm rejected prune flags did not delete any aged helper directory.
