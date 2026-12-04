@@ -83,6 +83,14 @@ func OpenReadOnlyNoFollow(path string) (*os.File, error) {
 	return f, err
 }
 
+// OpenRootReadOnlyNoFollow opens name inside root with O_RDONLY, O_NOFOLLOW
+// and O_NONBLOCK (on Unix), verifies that the opened descriptor is a regular
+// file, and clears O_NONBLOCK before returning.
+func OpenRootReadOnlyNoFollow(root *os.Root, name string) (*os.File, error) {
+	f, _, err := openRootReadOnlyNoFollowStat(root, name, name)
+	return f, err
+}
+
 func openReadOnlyNoFollowStat(path string) (*os.File, os.FileInfo, error) {
 	clean := filepath.Clean(path)
 	if clean == "" || !filepath.IsAbs(clean) {
@@ -94,23 +102,26 @@ func openReadOnlyNoFollowStat(path string) (*os.File, os.FileInfo, error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	base := filepath.Base(clean)
-	f, err := openRootNoFollow(root, base)
+	return openRootReadOnlyNoFollowStat(root, filepath.Base(clean), clean)
+}
+
+func openRootReadOnlyNoFollowStat(root *os.Root, name, label string) (*os.File, os.FileInfo, error) {
+	f, err := openRootNoFollow(root, name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("supply: open %s: %w", clean, err)
+		return nil, nil, fmt.Errorf("supply: open %s: %w", label, err)
 	}
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("supply: stat %s: %w", clean, err)
+		return nil, nil, fmt.Errorf("supply: stat %s: %w", label, err)
 	}
 	if !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("supply: %s is not a regular file", clean)
+		return nil, nil, fmt.Errorf("supply: %s is not a regular file", label)
 	}
 	if err := clearNonBlock(f); err != nil {
 		_ = f.Close()
-		return nil, nil, fmt.Errorf("supply: configure %s: %w", clean, err)
+		return nil, nil, fmt.Errorf("supply: configure %s: %w", label, err)
 	}
 	return f, fi, nil
 }

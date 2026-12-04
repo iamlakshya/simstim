@@ -14,7 +14,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
-	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // maxRuntimeMetadataBytes caps stored runtime label and tools sidecar JSON
@@ -22,7 +21,7 @@ import (
 const maxRuntimeMetadataBytes int64 = 1 << 20
 
 func readBoundedRegularFromRoot(root *os.Root, name string, limit int64) ([]byte, error) {
-	f, err := root.Open(name)
+	f, err := supply.OpenRootReadOnlyNoFollow(root, name)
 	if err != nil {
 		return nil, fmt.Errorf("open metadata %s: %w", name, err)
 	}
@@ -30,9 +29,6 @@ func readBoundedRegularFromRoot(root *os.Root, name string, limit int64) ([]byte
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat metadata %s: %w", name, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
 	if limit > 0 && fi.Size() > limit {
 		return nil, fmt.Errorf("%s exceeds %d byte metadata cap", name, limit)
@@ -212,32 +208,6 @@ func readStoredLabelFromRoot(root *os.Root, name string) (api.StoredRuntimeLabel
 		return api.StoredRuntimeLabel{}, false
 	}
 	return rec, true
-}
-
-// PrepareSpecDefaults resolves default CPU count, memory limit, session disk
-// ceiling and optional rootfs DiskVerity from a wall.Spec.
-func PrepareSpecDefaults(spec wall.Spec) (cpus int, mem, diskMax int64, img *DiskVerity) {
-	cpus = spec.CPUs
-	if cpus <= 0 {
-		cpus = 2
-	}
-	mem = spec.MemoryMax
-	if mem <= 0 {
-		mem = 1 << 30
-	}
-	diskMax = spec.DiskMax
-	if diskMax <= 0 {
-		diskMax = DefaultSessionDiskBytes
-	}
-	if spec.Image != nil && spec.Image.Path != "" {
-		img = &DiskVerity{
-			Path:          spec.Image.Path,
-			RootHash:      spec.Image.RootHash,
-			DataBlocks:    spec.Image.DataBlocks,
-			HasSuperblock: true,
-		}
-	}
-	return cpus, mem, diskMax, img
 }
 
 // ReadStoredLabelJSON reads and decodes one StoredRuntimeLabel JSON manifest

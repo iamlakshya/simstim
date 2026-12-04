@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 )
 
 // VerifyLaunchInput configures PrepareVerifiedLaunch for any KVM microvm VMM.
@@ -181,4 +182,30 @@ func openReadOnlyDiskFDs(p *PreparedLaunch, openRO func(string) (*os.File, error
 // IsProcFD reports whether p names an inherited descriptor under /proc/self/fd/.
 func IsProcFD(p string) bool {
 	return strings.HasPrefix(p, "/proc/self/fd/")
+}
+
+// PrepareSpecDefaults resolves default CPU count, memory limit, session disk
+// ceiling and optional rootfs DiskVerity from a wall.Spec.
+func PrepareSpecDefaults(spec wall.Spec) (cpus int, mem, diskMax int64, img *DiskVerity) {
+	cpus = spec.CPUs
+	if cpus <= 0 {
+		cpus = 2
+	}
+	mem = spec.MemoryMax
+	if mem <= 0 {
+		mem = 1 << 30
+	}
+	diskMax = spec.DiskMax
+	if diskMax <= 0 {
+		diskMax = DefaultSessionDiskBytes
+	}
+	if spec.Image != nil && spec.Image.Path != "" {
+		img = &DiskVerity{
+			Path:          spec.Image.Path,
+			RootHash:      spec.Image.RootHash,
+			DataBlocks:    spec.Image.DataBlocks,
+			HasSuperblock: true,
+		}
+	}
+	return cpus, mem, diskMax, img
 }
