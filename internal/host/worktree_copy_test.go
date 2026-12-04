@@ -302,26 +302,33 @@ func TestCopyWorktreeIncludeBudgetsAndRootError(t *testing.T) {
 		}
 		growPath := filepath.Join(root, "grow.bin")
 		put(t, growPath, "ok", 0o644)
-		put(t, filepath.Join(root, includeFile), "grow.bin\n", 0o644)
+		// after.bin fits within maxFileBytes (40 KiB) and maxTotalBytes (48 KiB)
+		// on its own, but not after grow.bin writes a 32 KiB chunk before tripping
+		// the per-file cap; failed writes must still count against maxTotalBytes.
+		put(t, filepath.Join(root, "after.bin"), strings.Repeat("b", 24<<10), 0o644)
+		put(t, filepath.Join(root, includeFile), "grow.bin\nafter.bin\n", 0o644)
 
 		old := afterLstat
 		defer func() { afterLstat = old }()
 		afterLstat = func(name string) {
 			if name == "grow.bin" {
-				_ = os.Truncate(growPath, 500)
+				_ = os.Truncate(growPath, 80<<10)
 			}
 		}
 		lim := includeLimits{
 			maxDirEntries: 100,
 			maxMatches:    100,
-			maxFileBytes:  64,
-			maxTotalBytes: 1024,
+			maxFileBytes:  40 << 10,
+			maxTotalBytes: 48 << 10,
 			deadline:      time.Now().Add(time.Minute),
 		}
 		skipped := copyWorktreeIncludeWithLimits(root, wt, lim)
 		why := skipReasons(skipped)
 		if !strings.Contains(why["grow.bin"], "per-file copy limit") || !missing(filepath.Join(wt, "grow.bin")) {
 			t.Errorf("grow.bin skip = %q, missing=%v", why["grow.bin"], missing(filepath.Join(wt, "grow.bin")))
+		}
+		if !strings.Contains(why["after.bin"], "total copy limit") || !missing(filepath.Join(wt, "after.bin")) {
+			t.Errorf("after.bin skip = %q, missing=%v (failed grow.bin write should charge total copy budget)", why["after.bin"], missing(filepath.Join(wt, "after.bin")))
 		}
 	})
 

@@ -71,8 +71,9 @@ func makeWorktree(cwd, name, id, base string) (*GitInfo, error) {
 }
 
 // rollBackDeadline bounds the removal of a worktree whose add failed after
-// it began. A project choice: the removal checks out nothing.
-var rollBackDeadline = 30 * time.Second
+// it began, and re-locking a kept worktree whose removal failed after unlock.
+// A project choice: neither checks out files.
+const rollBackDeadline = 30 * time.Second
 
 // rollBackWorktree removes the worktree and branch that a failed add had
 // begun, through worktree.discard in a scope of its own. The plan names
@@ -154,12 +155,48 @@ func removeWorktree(g *GitInfo) (string, *proto.Error) {
 	}
 	ans, err := gitOp(gitOpWorktreeRemove, gitOpRequest{Git: g})
 	if err != nil {
+		if ans.Plan != nil && exists(ans.Plan.Worktree) {
+			err = relockWorktree(ans.Plan, err)
+		}
 		if pe := asProtoError(err); pe != nil && pe.Code == "worktree_kept" {
 			return pe.Message, pe
 		}
 		return keptWorktree(g, err), asProtoError(err)
 	}
 	return ans.Result, nil
+}
+
+// relockWorktree restores the worktree lock in a fresh bounded git-op after a
+// failed worktree.remove that had already unlocked the worktree. If re-locking
+// also fails, that error is appended to cause rather than silently dropped.
+func relockWorktree(plan *GitInfo, cause error) error {
+	if _, lerr := gitOpWithin(findGitOp(gitOpWorktreeLock), gitOpRequest{Git: plan}, rollBackDeadline); lerr != nil {
+		return relockWorktreeError(cause, plan, lerr)
+	}
+	return cause
+}
+
+// lockWorktreeHere is worktree.lock, in the git operation's child.
+func lockWorktreeHere(ctx context.Context, g *GitInfo) error {
+	if g == nil || !g.CreatedBy || !exists(g.Worktree) {
+		return nil
+	}
+	if _, err := gitRun(ctx, g.RepoRoot, "worktree", "lock", "--reason", brand.DisplayName+" worktree kept", g.Worktree); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "already locked") {
+			return nil
+		}
+		return asUserError(err, "worktree", "Check the worktree on the host with git worktree list.")
+	}
+	return nil
+}
+
+func relockWorktreeError(cause error, g *GitInfo, lockErr error) error {
+	pe := *asProtoError(cause)
+	pe.Message += fmt.Sprintf("; could not re-lock %s: %v", g.Worktree, lockErr)
+	if pe.Hint == "" {
+		pe.Hint = "Check the worktree on the host with git worktree list."
+	}
+	return &pe
 }
 
 // keptWorktree says that the worktree g stays, because of err.
@@ -171,6 +208,10 @@ func keptWorktree(g *GitInfo, err error) string {
 // returns what it did. A failure of git comes back as the error, with its
 // code and hint, such as git_hooks, so that the client can show them.
 func removeWorktreeHere(ctx context.Context, g *GitInfo) (string, error) {
+	return removeWorktreeHereWithPlan(ctx, g, nil)
+}
+
+func removeWorktreeHereWithPlan(ctx context.Context, g *GitInfo, plan func(*GitInfo)) (string, error) {
 	if g == nil || !g.CreatedBy {
 		return "", nil
 	}
@@ -188,11 +229,24 @@ func removeWorktreeHere(ctx context.Context, g *GitInfo) (string, error) {
 			plural(ahead, "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files"))
 		return "", UserError("worktree_kept", msg, hint)
 	}
+	// Report the worktree before unlocking so the parent can re-lock it on a
+	// fresh bounded deadline if removal fails or times out.
+	if plan != nil {
+		plan(g)
+	}
 	// Unlock only after deciding to remove so a kept worktree stays locked.
 	_, _ = gitRun(ctx, g.RepoRoot, "worktree", "unlock", g.Worktree)
 	if _, err := gitRun(ctx, g.RepoRoot, "worktree", "remove", g.Worktree); err != nil {
-		_, _ = gitRun(ctx, g.RepoRoot, "worktree", "lock", "--reason", brand.DisplayName+" worktree kept", g.Worktree)
-		return "", asUserError(err, "worktree", hint)
+		cause := asUserError(err, "worktree", hint)
+		if plan == nil {
+			relockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollBackDeadline)
+			lerr := lockWorktreeHere(relockCtx, g)
+			cancel()
+			if lerr != nil {
+				return "", relockWorktreeError(cause, g, lerr)
+			}
+		}
+		return "", cause
 	}
 	if _, err := gitRun(ctx, g.RepoRoot, "branch", "-D", g.Branch); err != nil {
 		return fmt.Sprintf("removed the clean worktree, but could not remove branch %s: %v", g.Branch, err), nil

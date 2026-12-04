@@ -183,7 +183,9 @@ func TestRemoveWorktreeKeptErrorAndRelockOnFailure(t *testing.T) {
 	}
 
 	// 2. When git worktree remove fails after unlock (for example on an
-	// initialized submodule), the worktree is re-locked.
+	// initialized submodule), both the git-op path (removeWorktree -> worktree.lock)
+	// and direct removeWorktreeHere re-lock the worktree, and lock-restoration
+	// failures are surfaced rather than dropped.
 	subRepo := t.TempDir()
 	wtGit(t, subRepo, "init", "-b", "main")
 	if err := os.WriteFile(filepath.Join(subRepo, "mod.txt"), []byte("m\n"), 0o644); err != nil {
@@ -200,18 +202,33 @@ func TestRemoveWorktreeKeptErrorAndRelockOnFailure(t *testing.T) {
 	}
 	wtGit(t, failGI.Worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
 
+	checkLocked := func(phase string) {
+		t.Helper()
+		list := wtGit(t, repo, "worktree", "list", "--porcelain")
+		for _, st := range strings.Split(list, "\n\n") {
+			if strings.Contains(st, failGI.Worktree) && strings.Contains(st, "locked") {
+				return
+			}
+		}
+		t.Fatalf("%s left worktree unlocked:\n%s", phase, list)
+	}
+
+	if _, pe := removeWorktree(failGI); pe == nil {
+		t.Fatal("removeWorktree succeeded despite initialized submodule")
+	}
+	checkLocked("removeWorktree via git-op")
+
 	if _, rerr := removeWorktreeHere(context.Background(), failGI); rerr == nil {
 		t.Fatal("removeWorktreeHere succeeded despite initialized submodule")
 	}
-	list := wtGit(t, repo, "worktree", "list", "--porcelain")
-	stanzas := strings.Split(list, "\n\n")
-	foundLocked := false
-	for _, st := range stanzas {
-		if strings.Contains(st, failGI.Worktree) && strings.Contains(st, "locked") {
-			foundLocked = true
-		}
-	}
-	if !foundLocked {
-		t.Fatalf("failed worktree remove left worktree unlocked:\n%s", list)
+	checkLocked("direct removeWorktreeHere")
+
+	// When re-locking fails in the fresh worktree.lock git-op, relockWorktree
+	// appends the lock-restoration error to the returned *proto.Error.
+	badRelock := &GitInfo{RepoRoot: t.TempDir(), Worktree: failGI.Worktree, Branch: failGI.Branch, CreatedBy: true}
+	relockErr := relockWorktree(badRelock, UserError("worktree", "remove failed", "Check git status."))
+	var pe *proto.Error
+	if !errors.As(relockErr, &pe) || !strings.Contains(pe.Message, "remove failed") || !strings.Contains(pe.Message, "could not re-lock") {
+		t.Fatalf("relockWorktree err = %#v, want remove failure plus re-lock failure", relockErr)
 	}
 }

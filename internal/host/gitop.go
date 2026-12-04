@@ -37,6 +37,7 @@ var (
 const (
 	gitOpWorktreeAdd     = "worktree.add"
 	gitOpWorktreeRemove  = "worktree.remove"
+	gitOpWorktreeLock    = "worktree.lock"
 	gitOpWorktreeDiscard = "worktree.discard"
 	gitOpWorktreeUnsaved = "worktree.unsaved"
 	gitOpRepoInfo        = api.GitOpRepoInfo
@@ -52,8 +53,9 @@ const (
 type gitOpKind struct {
 	name     string
 	deadline time.Duration
-	// run runs the operation under ctx. plan, when it is not nil, gets the
-	// worktree that worktree.add is about to make, before the checkout starts.
+	// run runs the operation under ctx. plan, when it is not nil, reports the
+	// worktree before a mutating step (checkout in worktree.add, unlock in
+	// worktree.remove) so the parent can clean up or re-lock on failure.
 	run func(ctx context.Context, r gitOpRequest, plan func(*GitInfo)) (gitOpAnswer, error)
 }
 
@@ -66,12 +68,18 @@ var gitOpKinds = []*gitOpKind{
 		a.Git, err = addWorktree(ctx, r.Add, plan)
 		return a, err
 	}},
-	{gitOpWorktreeRemove, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
+	{gitOpWorktreeRemove, time.Minute, func(ctx context.Context, r gitOpRequest, plan func(*GitInfo)) (gitOpAnswer, error) {
 		if err := gitVersionGate(ctx); err != nil {
 			return gitOpAnswer{}, err
 		}
-		res, err := removeWorktreeHere(ctx, r.Git)
+		res, err := removeWorktreeHereWithPlan(ctx, r.Git, plan)
 		return gitOpAnswer{Result: res}, err
+	}},
+	{gitOpWorktreeLock, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
+		if err := gitVersionGate(ctx); err != nil {
+			return gitOpAnswer{}, err
+		}
+		return gitOpAnswer{}, lockWorktreeHere(ctx, r.Git)
 	}},
 	{gitOpWorktreeDiscard, time.Minute, func(ctx context.Context, r gitOpRequest, _ func(*GitInfo)) (gitOpAnswer, error) {
 		if err := gitVersionGate(ctx); err != nil {

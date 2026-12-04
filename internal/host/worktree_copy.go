@@ -373,6 +373,7 @@ func copyInto(src, dst *os.Root, name string, budget *includeBudget) string {
 	remTotal := budget.lim.maxTotalBytes - budget.copiedBytes
 	limit := min(budget.lim.maxFileBytes, remTotal)
 	n, err := copyBounded(out, in, limit, budget.lim.deadline)
+	budget.copiedBytes += n
 	if err == nil {
 		err = out.Chmod(st.Mode().Perm())
 	}
@@ -393,7 +394,6 @@ func copyInto(src, dst *os.Root, name string, budget *includeBudget) string {
 			return "it could not be copied: " + err.Error()
 		}
 	}
-	budget.copiedBytes += n
 	return ""
 }
 
