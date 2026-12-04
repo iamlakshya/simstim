@@ -173,7 +173,9 @@ func policyLsCmd() *cobra.Command {
 			}
 			if strings.TrimSpace(in) != "" {
 				return withSession(cmd, in, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-					drainPolicyOnContact(ctx, h, conn)
+					if err := drainPolicyOnContact(ctx, h, conn); err != nil {
+						return err
+					}
 					snap, err := conn.PolicyList(ctx, s.ID)
 					if err != nil {
 						return err

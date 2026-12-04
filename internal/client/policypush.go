@@ -20,7 +20,9 @@ const (
 	// (isolation spec 8.8 step 1).
 	PolicyPushHostTimeout = 5 * time.Second
 	// PolicyReplaceMaxRetries caps CAS retries on hash_mismatch (spec 8.8 step 1).
-	PolicyReplaceMaxRetries = 3
+	PolicyReplaceMaxRetries      = 3
+	policyPushHostConcurrency    = 8
+	policyPushSessionConcurrency = 8
 )
 
 func (c *Conn) needPolicyReplace() error {
@@ -29,7 +31,7 @@ func (c *Conn) needPolicyReplace() error {
 	}
 	return &UserError{
 		Msg:  "the helper on " + c.Host.Name + " is too old for live policy updates",
-		Hint: brand.Name + " host upgrade " + c.Host.Name,
+		Hint: brand.Name + " host upgrade " + ShellWord(c.Host.Name),
 		Code: "wall_helper_old",
 	}
 }
@@ -106,6 +108,8 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 		return PolicyPushResult{}, nil
 	}
 
+	prePending, _ := st.LoadPolicyPending()
+
 	type hostOut struct {
 		host         string
 		unreached    bool
@@ -115,11 +119,19 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 		failed       []PolicyPushFailure
 	}
 	outs := make([]hostOut, len(targetHosts))
+	sem := make(chan struct{}, policyPushHostConcurrency)
 	var wg sync.WaitGroup
 	for i, h := range targetHosts {
 		wg.Add(1)
 		go func(idx int, host Host) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outs[idx] = hostOut{host: host.Name, unreached: true}
+				return
+			}
 			hctx, cancel := context.WithTimeout(ctx, PolicyPushHostTimeout)
 			defer cancel()
 			r := pushPolicyToOneHost(hctx, host, s, scope, onlyDrifted)
@@ -152,7 +164,8 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 	})
 	var persistErrs []error
 	for _, hostName := range toClear {
-		if perr := st.ClearPolicyPending(ctx, hostName, true, false); perr != nil {
+		gen := prePending.Hosts[hostName].LayersGen
+		if perr := st.ClearPolicyPendingIfGen(ctx, hostName, true, gen, false, 0); perr != nil {
 			persistErrs = append(persistErrs, perr)
 		}
 	}
@@ -208,11 +221,24 @@ func pushPolicyToOneHost(ctx context.Context, h Host, s Settings, scope PolicySc
 	out.updated = updated
 	out.failed = failed
 	if allOK || !hasRetryablePolicyFailure(failed) {
-		out.clearPending = true
+		if isHostWidePolicyScope(scope, h.Name) {
+			out.clearPending = true
+		}
 	} else {
 		out.markPending = true
 	}
 	return out
+}
+
+func isHostWidePolicyScope(scope PolicyScope, hostName string) bool {
+	switch scope.Kind {
+	case "", "all":
+		return true
+	case "host":
+		return scope.Name == hostName
+	default:
+		return false
+	}
 }
 
 func hasRetryablePolicyFailure(failed []PolicyPushFailure) bool {
@@ -228,45 +254,66 @@ func hasRetryablePolicyFailure(failed []PolicyPushFailure) bool {
 	return false
 }
 
+func policyPushFailureFor(hostName string, sess Session, ferr error) PolicyPushFailure {
+	code := ""
+	var ue *UserError
+	if errors.As(ferr, &ue) {
+		code = ue.Code
+	}
+	return PolicyPushFailure{
+		Host:      hostName,
+		SessionID: sess.ID,
+		Session:   sess.Name,
+		Code:      code,
+		Error:     ferr.Error(),
+	}
+}
+
 func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessions []Session, scope PolicyScope, onlyDrifted bool) ([]PolicyPushUpdate, []PolicyPushFailure, bool) {
 	var targets []Session
+	var failed []PolicyPushFailure
 	for _, sess := range sessions {
 		if !SessionMatchesScope(s, h, sess, scope) {
 			continue
 		}
-		if onlyDrifted && !SessionPolicyDrifted(s, &h, sess) {
-			continue
+		if onlyDrifted {
+			drifted, derr := SessionPolicyDrifted(s, &h, sess)
+			if derr != nil {
+				failed = append(failed, policyPushFailureFor(h.Name, sess, derr))
+				continue
+			}
+			if !drifted {
+				continue
+			}
 		}
 		targets = append(targets, sess)
 	}
 	if len(targets) == 0 {
-		return nil, nil, true
+		return nil, failed, len(failed) == 0
 	}
 
 	var mu sync.Mutex
 	var updated []PolicyPushUpdate
-	var failed []PolicyPushFailure
+	sem := make(chan struct{}, policyPushSessionConcurrency)
 	var wg sync.WaitGroup
 	for _, sess := range targets {
 		wg.Add(1)
 		go func(sess Session) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				mu.Lock()
+				failed = append(failed, policyPushFailureFor(h.Name, sess, ctx.Err()))
+				mu.Unlock()
+				return
+			}
 			upd, ferr := replaceSessionWithRetry(ctx, conn, h, s, sess)
 			mu.Lock()
 			defer mu.Unlock()
 			if ferr != nil {
-				code := ""
-				var ue *UserError
-				if errors.As(ferr, &ue) {
-					code = ue.Code
-				}
-				failed = append(failed, PolicyPushFailure{
-					Host:      h.Name,
-					SessionID: sess.ID,
-					Session:   sess.Name,
-					Code:      code,
-					Error:     ferr.Error(),
-				})
+				failed = append(failed, policyPushFailureFor(h.Name, sess, ferr))
 				return
 			}
 			updated = append(updated, upd)
@@ -341,27 +388,47 @@ func hashMismatchFromErr(err error) (string, bool) {
 
 // DrainPendingPolicyForHost sends any recorded pending lockdown and/or config
 // layer updates to a host that was previously unreachable (spec 8.8 step 3 & 4).
-// It sends NOTHING to a host not recorded in policy-pending.json, and sends NO
-// config layers when config.toml fails to parse (spec 8.2 rule 4).
-func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions []Session) (updatedCount int, lockdownApplied *bool) {
+// It sends NOTHING to a host not recorded in policy-pending.json, serialises
+// pending delivery under PolicyLock with version checks so newer updates are
+// never overwritten or erased, and surfaces read or persistence failures.
+func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions []Session) (updatedCount int, lockdownApplied *bool, err error) {
 	if conn == nil || !conn.HasFeature(api.FeaturePolicyReplace) {
-		return 0, nil
+		return 0, nil, nil
 	}
 	st := storeFromContext(ctx)
-	pf := st.LoadPolicyPending()
-	entry, ok := pf.Hosts[h.Name]
-	if !ok {
-		return 0, nil
+	pf, err := st.LoadPolicyPending()
+	if err != nil {
+		return 0, nil, fmt.Errorf("read pending policy state: %w", err)
+	}
+	if _, ok := pf.Hosts[h.Name]; !ok {
+		return 0, nil, nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, PolicyPushHostTimeout)
 	defer cancel()
 
+	unlock, err := LockPolicy(pctx)
+	if err != nil {
+		return 0, nil, fmt.Errorf("lock policy state: %w", err)
+	}
+	defer unlock()
+
+	pf, err = st.LoadPolicyPending()
+	if err != nil {
+		return 0, nil, fmt.Errorf("read pending policy state: %w", err)
+	}
+	entry, ok := pf.Hosts[h.Name]
+	if !ok {
+		return 0, nil, nil
+	}
+
+	var persistErrs []error
+
 	// 1. Lockdown comes from no config file, so it applies even if config.toml is broken.
 	if entry.Lockdown != nil {
 		en := *entry.Lockdown
-		if res, err := conn.PolicyLockdown(pctx, en); err == nil && len(res.Failed) == 0 {
-			if cerr := st.ClearPolicyPending(pctx, h.Name, false, true); cerr != nil {
-				DebugLog().Warn("clear pending lockdown state failed", "host", h.Name, "err", cerr)
+		if res, lerr := conn.PolicyLockdown(pctx, en); lerr == nil && len(res.Failed) == 0 {
+			if cerr := st.ClearPolicyPendingIfGen(pctx, h.Name, false, 0, true, entry.LockdownGen); cerr != nil {
+				persistErrs = append(persistErrs, cerr)
 			}
 			lockdownApplied = &en
 		}
@@ -369,35 +436,38 @@ func DrainPendingPolicyForHost(ctx context.Context, h Host, conn *Conn, sessions
 
 	// 2. Pending config layers require a valid config.toml (spec 8.2 rule 4).
 	if entry.Layers {
-		s, err := st.LoadSettingsRawStrict()
-		if err != nil {
-			return 0, lockdownApplied
+		s, serr := st.LoadSettingsRawStrict()
+		if serr != nil {
+			return 0, lockdownApplied, errors.Join(persistErrs...)
 		}
 		fh, ferr := st.FindHost(h.Name)
 		if ferr != nil {
 			var un *UnknownNameError
 			if !errors.As(ferr, &un) {
 				DebugLog().Warn("reload host for pending policy drain failed", "host", h.Name, "err", ferr)
-				return 0, lockdownApplied
+				return 0, lockdownApplied, errors.Join(persistErrs...)
 			}
 		} else {
 			h = fh
 		}
 		if sessions == nil {
-			sessions, err = conn.Sessions(pctx)
-			if err != nil {
-				return 0, lockdownApplied
+			sessions, serr = conn.Sessions(pctx)
+			if serr != nil {
+				return 0, lockdownApplied, errors.Join(persistErrs...)
 			}
 		}
-		updated, _, allOK := pushPolicyOnConn(pctx, conn, h, s, sessions, PolicyScope{Kind: "all"}, false)
+		updated, failed, allOK := pushPolicyOnConn(pctx, conn, h, s, sessions, PolicyScope{Kind: "all"}, false)
 		updatedCount = len(updated)
-		if allOK {
-			if cerr := st.ClearPolicyPending(pctx, h.Name, true, false); cerr != nil {
-				DebugLog().Warn("clear pending policy layers failed", "host", h.Name, "err", cerr)
+		if allOK || !hasRetryablePolicyFailure(failed) {
+			if cerr := st.ClearPolicyPendingIfGen(pctx, h.Name, true, entry.LayersGen, false, 0); cerr != nil {
+				persistErrs = append(persistErrs, cerr)
 			}
 		}
 	}
-	return updatedCount, lockdownApplied
+	if len(persistErrs) > 0 {
+		return updatedCount, lockdownApplied, fmt.Errorf("clear pending policy state: %w", errors.Join(persistErrs...))
+	}
+	return updatedCount, lockdownApplied, nil
 }
 
 // LockdownHostResult summarizes applying lockdown on one host.
@@ -409,81 +479,13 @@ type LockdownHostResult struct {
 	Error     string   `json:"error,omitempty"`
 }
 
-// LockdownAllResult summarizes `policy lockdown` across all targeted hosts.
-type LockdownAllResult struct {
-	Enabled   bool                 `json:"enabled"`
-	Hosts     []LockdownHostResult `json:"hosts,omitempty"`
-	Unreached []string             `json:"unreached,omitempty"`
-}
-
-// ApplyLockdownToHosts records laptop lockdown.json and applies or lifts
-// lockdown on each target host in parallel (5 s per host), recording any
-// unreachable host in policy-pending.json so the next contact applies it
-// (isolation spec 8.8 step 4).
-func ApplyLockdownToHosts(ctx context.Context, hosts []Host, onlyHost string, enable bool) (LockdownAllResult, error) {
-	st := storeFromContext(ctx)
-	if err := st.SetLaptopLockdown(ctx, enable, onlyHost); err != nil {
-		return LockdownAllResult{}, err
+// ApplyLockdownOnHost dials h without waking and applies or lifts host-wide
+// lockdown over a background connection.
+func ApplyLockdownOnHost(ctx context.Context, h Host, enable bool) (api.PolicyLockdownResult, error) {
+	conn, err := dialHostForPolicy(ctx, h)
+	if err != nil {
+		return api.PolicyLockdownResult{}, err
 	}
-	targets := hosts
-	if onlyHost != "" {
-		targets = filterHostsForScope(hosts, PolicyScope{Kind: "host", Name: onlyHost})
-	}
-	results := make([]LockdownHostResult, len(targets))
-	var wg sync.WaitGroup
-	for i, h := range targets {
-		wg.Add(1)
-		go func(idx int, host Host) {
-			defer wg.Done()
-			hctx, cancel := context.WithTimeout(ctx, PolicyPushHostTimeout)
-			defer cancel()
-			hr := LockdownHostResult{Host: host.Name}
-			conn, err := dialHostForPolicy(hctx, host)
-			if err != nil {
-				hr.Unreached = true
-				hr.Error = err.Error()
-				results[idx] = hr
-				return
-			}
-			defer conn.Close()
-			res, err := conn.PolicyLockdown(hctx, enable)
-			if err != nil {
-				hr.Unreached = true
-				hr.Error = err.Error()
-				results[idx] = hr
-				return
-			}
-			hr.Updated = res.Updated
-			hr.Failed = res.Failed
-			if len(res.Failed) > 0 {
-				hr.Unreached = true
-				hr.Error = fmt.Sprintf("%d sandbox(es) did not update", len(res.Failed))
-			}
-			results[idx] = hr
-		}(i, h)
-	}
-	wg.Wait()
-
-	out := LockdownAllResult{Enabled: enable, Hosts: results}
-	var persistErrs []error
-	for _, r := range results {
-		if r.Unreached {
-			out.Unreached = append(out.Unreached, r.Host)
-			continue
-		}
-		if perr := st.ClearPolicyPending(ctx, r.Host, false, true); perr != nil {
-			persistErrs = append(persistErrs, perr)
-		}
-	}
-	sort.Strings(out.Unreached)
-	if len(out.Unreached) > 0 {
-		en := enable
-		if perr := st.MarkPolicyPending(ctx, out.Unreached, false, &en); perr != nil {
-			persistErrs = append(persistErrs, perr)
-		}
-	}
-	if len(persistErrs) > 0 {
-		return out, fmt.Errorf("record pending lockdown state: %w", errors.Join(persistErrs...))
-	}
-	return out, nil
+	defer conn.Close()
+	return conn.PolicyLockdown(ctx, enable)
 }

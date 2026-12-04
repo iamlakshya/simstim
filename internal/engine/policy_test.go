@@ -74,8 +74,8 @@ func TestEngineApplyLockdownSerializesPendingClearsAndBoundsConcurrency(t *testi
 	if !st.LaptopLockdownEnabled("") {
 		t.Fatal("laptop lockdown not persisted in injected store")
 	}
-	if pf := st.LoadPolicyPending(); len(pf.Hosts) != 0 {
-		t.Fatalf("stale pending entries survived: %+v", pf.Hosts)
+	if pf, err := st.LoadPolicyPending(); err != nil || len(pf.Hosts) != 0 {
+		t.Fatalf("stale pending entries survived: %+v err=%v", pf.Hosts, err)
 	}
 }
 
@@ -147,5 +147,39 @@ func TestEngineAddConfigPolicyRuleEnforcesLockAndUsesStore(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "api.example.com") {
 		t.Fatalf("config.toml missing added rule:\n%s", raw)
+	}
+}
+
+func TestEngineApplyLockdownToHostsScopesSingleHostAndSurfacesPersistErr(t *testing.T) {
+	eng, st := newTestPolicyEngine(t)
+	ctx := context.Background()
+
+	// Scoped host lockdown via applyLockdown updates only that host in laptop lockdown.json.
+	res, err := eng.applyLockdown(ctx, "box-a", []LockdownTarget{{
+		Name: "box-a",
+		Apply: func(context.Context, bool) (api.PolicyLockdownResult, error) {
+			return api.PolicyLockdownResult{Updated: []string{"s1"}}, nil
+		},
+	}}, true)
+	if err != nil {
+		t.Fatalf("applyLockdown scoped: %v", err)
+	}
+	if !res.Enabled || res.Updated != 1 || len(res.Hosts) != 1 || res.Hosts[0].Host != "box-a" {
+		t.Fatalf("scoped LockdownResult = %+v", res)
+	}
+	if !st.LaptopLockdownEnabled("box-a") || st.LaptopLockdownEnabled("box-b") {
+		t.Fatal("scoped lockdown leaked to unrelated host")
+	}
+
+	// Make policy-pending.json a directory so ApplyLockdownToHosts surfaces persist error.
+	if err := os.MkdirAll(st.PolicyPendingPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := eng.ApplyLockdownToHosts(ctx, []client.Host{{Name: "box-a", SSH: "127.0.0.1"}}, "box-a", true)
+	if err == nil {
+		t.Fatalf("ApplyLockdownToHosts returned nil err despite pending-file EISDIR: %+v", out)
+	}
+	if len(out.Unreached) != 1 || out.Unreached[0] != "box-a" {
+		t.Fatalf("Unreached = %v, want [box-a]", out.Unreached)
 	}
 }

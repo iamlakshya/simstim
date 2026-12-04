@@ -9,14 +9,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
-var policyStateMu sync.Mutex
+const maxPolicyStateBytes = 1 << 20
 
 // PolicyLockPath returns <state>/policy.lock under s (spec 8.8 step 1).
 func (s *Store) PolicyLockPath() string { return filepath.Join(s.StateDir(), "policy.lock") }
@@ -47,8 +46,6 @@ func LockPolicy(ctx context.Context) (func(), error) {
 }
 
 func withPolicyStateLock(ctx context.Context, path string, fn func() error) error {
-	policyStateMu.Lock()
-	defer policyStateMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
@@ -124,7 +121,7 @@ func LoadLaptopLockdown() (LaptopLockdownRecord, bool) {
 
 func (s *Store) loadLaptopLockdown() (LaptopLockdownRecord, bool, error) {
 	p := s.LaptopLockdownPath()
-	raw, err := os.ReadFile(p)
+	raw, err := readBoundedRegularFile(p, maxPolicyStateBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return LaptopLockdownRecord{}, false, nil
@@ -220,10 +217,12 @@ func removeStringSorted(list []string, item string) []string {
 // PolicyPendingEntry records pending policy or lockdown deliveries for one host
 // that could not be reached (isolation spec 8.8 step 3 & 4).
 type PolicyPendingEntry struct {
-	Host      string    `json:"host"`
-	Layers    bool      `json:"layers,omitempty"`
-	Lockdown  *bool     `json:"lockdown,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Host        string    `json:"host"`
+	Layers      bool      `json:"layers,omitempty"`
+	LayersGen   uint64    `json:"layers_gen,omitempty"`
+	Lockdown    *bool     `json:"lockdown,omitempty"`
+	LockdownGen uint64    `json:"lockdown_gen,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // PolicyPendingFile is the on-disk shape of StateDir()/policy-pending.json.
@@ -231,22 +230,20 @@ type PolicyPendingFile struct {
 	Hosts map[string]PolicyPendingEntry `json:"hosts"`
 }
 
-// LoadPolicyPending reads policy-pending.json under s (empty when absent).
-func (s *Store) LoadPolicyPending() PolicyPendingFile {
-	pf, err := loadPolicyPendingStrict(s.PolicyPendingPath())
-	if err != nil {
-		return PolicyPendingFile{Hosts: map[string]PolicyPendingEntry{}}
-	}
-	return pf
+// LoadPolicyPending reads policy-pending.json under s, returning an empty map
+// only when the file does not exist.
+func (s *Store) LoadPolicyPending() (PolicyPendingFile, error) {
+	return loadPolicyPendingStrict(s.PolicyPendingPath())
 }
 
-// LoadPolicyPending reads StateDir()/policy-pending.json (empty when absent).
-func LoadPolicyPending() PolicyPendingFile {
+// LoadPolicyPending reads StateDir()/policy-pending.json, returning an empty
+// map only when the file does not exist.
+func LoadPolicyPending() (PolicyPendingFile, error) {
 	return DefaultStore().LoadPolicyPending()
 }
 
 func loadPolicyPendingStrict(path string) (PolicyPendingFile, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readBoundedRegularFile(path, maxPolicyStateBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PolicyPendingFile{Hosts: map[string]PolicyPendingEntry{}}, nil
@@ -291,10 +288,12 @@ func (s *Store) MarkPolicyPending(ctx context.Context, hosts []string, layers bo
 			e.Host = name
 			if layers {
 				e.Layers = true
+				e.LayersGen++
 			}
 			if lockdown != nil {
 				v := *lockdown
 				e.Lockdown = &v
+				e.LockdownGen++
 			}
 			e.UpdatedAt = now
 			pf.Hosts[name] = e
@@ -312,6 +311,17 @@ func ClearPolicyPending(hostName string, clearedLayers, clearedLockdown bool) er
 // ClearPolicyPending removes cleared flags for hostName under s, serialized
 // with an exclusive lock.
 func (s *Store) ClearPolicyPending(ctx context.Context, hostName string, clearedLayers, clearedLockdown bool) error {
+	return s.clearPolicyPendingCond(ctx, hostName, clearedLayers, false, 0, clearedLockdown, false, 0)
+}
+
+// ClearPolicyPendingIfGen clears hostName's pending layer and/or lockdown flags
+// only while their recorded generation matches what the caller delivered, so a
+// newer concurrent pending update is never erased.
+func (s *Store) ClearPolicyPendingIfGen(ctx context.Context, hostName string, clearedLayers bool, layersGen uint64, clearedLockdown bool, lockdownGen uint64) error {
+	return s.clearPolicyPendingCond(ctx, hostName, clearedLayers, true, layersGen, clearedLockdown, true, lockdownGen)
+}
+
+func (s *Store) clearPolicyPendingCond(ctx context.Context, hostName string, clearedLayers, checkLayersGen bool, layersGen uint64, clearedLockdown, checkLockdownGen bool, lockdownGen uint64) error {
 	p := s.PolicyPendingPath()
 	return withPolicyStateLock(ctx, p, func() error {
 		pf, err := loadPolicyPendingStrict(p)
@@ -322,11 +332,17 @@ func (s *Store) ClearPolicyPending(ctx context.Context, hostName string, cleared
 		if !ok {
 			return nil
 		}
-		if clearedLayers {
+		changed := false
+		if clearedLayers && e.Layers && (!checkLayersGen || e.LayersGen == layersGen) {
 			e.Layers = false
+			changed = true
 		}
-		if clearedLockdown {
+		if clearedLockdown && e.Lockdown != nil && (!checkLockdownGen || e.LockdownGen == lockdownGen) {
 			e.Lockdown = nil
+			changed = true
+		}
+		if !changed {
+			return nil
 		}
 		if !e.Layers && e.Lockdown == nil {
 			delete(pf.Hosts, hostName)
@@ -382,16 +398,20 @@ func SessionConfigLayers(s Settings, h *Host, sess Session) (layers []api.Layer,
 }
 
 // SessionPolicyDrifted reports whether a running walled primary session's
-// recorded LayersHash differs from the local laptop policy files.
-func SessionPolicyDrifted(s Settings, h *Host, sess Session) bool {
+// recorded LayersHash differs from the local laptop policy files, returning
+// any layer-building error instead of treating invalid sessions as undrifted.
+func SessionPolicyDrifted(s Settings, h *Host, sess Session) (bool, error) {
 	if !IsRunningWalledPrimary(sess) || sess.LayersHash == "" {
-		return false
+		return false, nil
 	}
 	_, _, localHash, err := SessionConfigLayers(s, h, sess)
-	if err != nil || localHash == "" {
-		return false
+	if err != nil {
+		return false, err
 	}
-	return localHash != sess.LayersHash
+	if localHash == "" {
+		return false, nil
+	}
+	return localHash != sess.LayersHash, nil
 }
 
 // IsRunningWalledPrimary reports whether sess is an active primary walled

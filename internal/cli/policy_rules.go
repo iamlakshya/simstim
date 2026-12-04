@@ -25,7 +25,9 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 	st := storeOf(cmd)
 	return withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 		if !dryRun {
-			drainPolicyOnContact(ctx, h, conn)
+			if err := drainPolicyOnContact(ctx, h, conn); err != nil {
+				return err
+			}
 		}
 		if door == api.DefaultPolicyDoor && action == "allow" {
 			if gerr := grant.CheckHostGrantGate(hostChk, h.Trusted); gerr != nil {

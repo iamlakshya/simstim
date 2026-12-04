@@ -84,7 +84,9 @@ func policyCheckCmd() *cobra.Command {
 
 func runPolicyCheckSession(cmd *cobra.Command, in, door, target, agent string, asJSON bool) error {
 	return withSession(cmd, in, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-		drainPolicyOnContact(ctx, h, conn)
+		if err := drainPolicyOnContact(ctx, h, conn); err != nil {
+			return err
+		}
 		dec, supported, err := conn.PolicyCheck(ctx, api.PolicyCheckArgs{
 			ID:     s.ID,
 			Door:   door,

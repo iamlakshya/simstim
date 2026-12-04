@@ -70,7 +70,9 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 			say(cmd, "Would remove %s from %s/%s.\n", shown(matched), shown(h.Name), shown(nameOf(*s)))
 			return nil
 		}
-		drainPolicyOnContact(ctx, h, conn)
+		if err := drainPolicyOnContact(ctx, h, conn); err != nil {
+			return err
+		}
 		snap, err := conn.PolicyRemove(ctx, s.ID, target)
 		if err != nil {
 			return err
@@ -212,7 +214,9 @@ func policyRefuseCmd() *cobra.Command {
 				}
 			}
 			return withSession(cmd, in, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				drainPolicyOnContact(ctx, h, conn)
+				if err := drainPolicyOnContact(ctx, h, conn); err != nil {
+					return err
+				}
 				snap, err := conn.PolicyRefuse(ctx, s.ID, args[0])
 				if err != nil {
 					return err

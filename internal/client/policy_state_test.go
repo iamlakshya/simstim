@@ -41,7 +41,10 @@ func TestConcurrentPolicyPendingMutationsPreserveAllUpdates(t *testing.T) {
 	for err := range errs {
 		t.Fatalf("concurrent ClearPolicyPending error: %v", err)
 	}
-	pf := st.LoadPolicyPending()
+	pf, err := st.LoadPolicyPending()
+	if err != nil {
+		t.Fatalf("LoadPolicyPending: %v", err)
+	}
 	for i := range n {
 		_, present := pf.Hosts[hosts[i]]
 		want := i%2 == 1
@@ -72,7 +75,7 @@ func TestLoadLaptopLockdownFailsClosedOnReadError(t *testing.T) {
 	}
 }
 
-func TestApplyLockdownAndPushPolicySurfacePendingWriteErrors(t *testing.T) {
+func TestPushPolicySurfacePendingWriteErrors(t *testing.T) {
 	st := newIsolatedTestStore(t)
 	ctx := WithStore(context.Background(), st)
 	// Make policy-pending.json a directory so writing it fails with EISDIR.
@@ -86,14 +89,6 @@ func TestApplyLockdownAndPushPolicySurfacePendingWriteErrors(t *testing.T) {
 	}
 
 	hosts := []Host{{Name: "box", SSH: "box"}}
-	out, err := ApplyLockdownToHosts(ctx, hosts, "", true)
-	if err == nil {
-		t.Fatalf("ApplyLockdownToHosts returned nil err despite pending-file EISDIR (unreached=%v)", out.Unreached)
-	}
-	if len(out.Unreached) != 1 || out.Unreached[0] != "box" {
-		t.Errorf("ApplyLockdownToHosts Unreached = %v, want [box]", out.Unreached)
-	}
-
 	res, err := PushPolicyToHosts(ctx, hosts, PolicyScope{Kind: "all"}, false)
 	if err == nil {
 		t.Fatalf("PushPolicyToHosts returned nil err despite pending-file EISDIR (unreached=%v)", res.Unreached)

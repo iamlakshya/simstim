@@ -69,7 +69,9 @@ func listAll(ctx context.Context, hosts []client.Host) []hostSessions {
 			if err != nil {
 				results[i].Error, results[i].err = err.Error(), err
 			} else {
-				if upd, lck := client.DrainPendingPolicyForHost(ctx, h, conn, list); upd > 0 || lck != nil {
+				if upd, lck, derr := client.DrainPendingPolicyForHost(ctx, h, conn, list); derr != nil {
+					results[i].Error, results[i].err = derr.Error(), derr
+				} else if upd > 0 || lck != nil {
 					if refreshed, rerr := listSessions(ctx, conn); rerr == nil {
 						list = refreshed
 					}
@@ -112,7 +114,8 @@ func printSessionsWithDrift(out io.Writer, colour bool, all []hostSessions, sett
 		if h, ok := hostMap[hostName]; ok {
 			hp = &h
 		}
-		return client.SessionPolicyDrifted(*settings, hp, s)
+		drifted, err := client.SessionPolicyDrifted(*settings, hp, s)
+		return err != nil || drifted
 	}
 	stateW := 12
 	wallW := 0

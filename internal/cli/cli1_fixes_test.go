@@ -306,8 +306,8 @@ func TestTryReuseFolderSessionDrainsPendingPolicy(t *testing.T) {
 	if err := client.MarkPolicyPending([]string{th.ch.Name}, true, &enable); err != nil {
 		t.Fatal(err)
 	}
-	if _, pending := client.LoadPolicyPending().Hosts[th.ch.Name]; !pending {
-		t.Fatal("expected pending policy before reuse")
+	if pf, err := client.LoadPolicyPending(); err != nil || !pf.Hosts[th.ch.Name].Layers {
+		t.Fatalf("expected pending policy before reuse: pf=%+v err=%v", pf, err)
 	}
 
 	sh, _ := agents.Find("shell")
@@ -323,8 +323,8 @@ func TestTryReuseFolderSessionDrainsPendingPolicy(t *testing.T) {
 	if err != nil || reused == nil || reused.ID != sess.ID {
 		t.Fatalf("tryReuseFolderSession = (%+v, %v), want session %s", reused, err, sess.ID)
 	}
-	if _, pending := client.LoadPolicyPending().Hosts[th.ch.Name]; pending {
-		t.Fatal("tryReuseFolderSession left pending lockdown/policy undrained")
+	if pf, err := client.LoadPolicyPending(); err != nil || pf.Hosts[th.ch.Name].Host != "" {
+		t.Fatalf("tryReuseFolderSession left pending lockdown/policy undrained: pf=%+v err=%v", pf, err)
 	}
 }
 

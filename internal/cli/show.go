@@ -114,7 +114,11 @@ func showChangedPolicyLayers(st *client.Store, host client.Host, s client.Sessio
 	if err != nil {
 		return nil, err
 	}
-	if !client.SessionPolicyDrifted(rawSettings, &host, s) {
+	drifted, err := client.SessionPolicyDrifted(rawSettings, &host, s)
+	if err != nil {
+		return nil, err
+	}
+	if !drifted {
 		return nil, nil
 	}
 	localLayers, _, _, err := client.SessionConfigLayers(rawSettings, &host, s)

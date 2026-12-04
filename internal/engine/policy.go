@@ -23,7 +23,9 @@ type LockdownTarget struct {
 
 // LockdownResult summarizes one ApplyLockdown call across targets.
 type LockdownResult struct {
+	Enabled    bool
 	Updated    int
+	Hosts      []client.LockdownHostResult
 	Unreached  []string
 	PersistErr error
 }
@@ -32,6 +34,44 @@ type LockdownResult struct {
 // lockdown to targets with bounded concurrency, and records pending retries
 // serially under PolicyLock.
 func (e *Engine) ApplyLockdown(ctx context.Context, targets []LockdownTarget, enable bool) (LockdownResult, error) {
+	return e.applyLockdown(ctx, "", targets, enable)
+}
+
+// ApplyLockdownToHosts applies or lifts lockdown for all hosts (or onlyHost
+// when non-empty) under PolicyLock with bounded concurrency, persisting laptop
+// lockdown state and pending retries under e's Store.
+func (e *Engine) ApplyLockdownToHosts(ctx context.Context, hosts []client.Host, onlyHost string, enable bool) (LockdownResult, error) {
+	selected := hosts
+	if onlyHost != "" {
+		selected = nil
+		for _, h := range hosts {
+			if h.Name == onlyHost {
+				selected = []client.Host{h}
+				break
+			}
+		}
+	}
+	targets := make([]LockdownTarget, len(selected))
+	for i, h := range selected {
+		host := h
+		targets[i] = LockdownTarget{
+			Name: host.Name,
+			Apply: func(hctx context.Context, en bool) (api.PolicyLockdownResult, error) {
+				return client.ApplyLockdownOnHost(hctx, host, en)
+			},
+		}
+	}
+	res, err := e.applyLockdown(ctx, onlyHost, targets, enable)
+	if err != nil {
+		return res, err
+	}
+	if res.PersistErr != nil {
+		return res, fmt.Errorf("record pending lockdown state: %w", res.PersistErr)
+	}
+	return res, nil
+}
+
+func (e *Engine) applyLockdown(ctx context.Context, onlyHost string, targets []LockdownTarget, enable bool) (LockdownResult, error) {
 	cctx := e.clientCtx(ctx)
 	unlock, err := client.LockPolicy(cctx)
 	if err != nil {
@@ -39,42 +79,48 @@ func (e *Engine) ApplyLockdown(ctx context.Context, targets []LockdownTarget, en
 	}
 	defer unlock()
 
-	if err := e.store.SetLaptopLockdown(cctx, enable, ""); err != nil {
+	if err := e.store.SetLaptopLockdown(cctx, enable, onlyHost); err != nil {
 		return LockdownResult{}, FromError(err)
 	}
 
-	type hostRes struct {
-		name      string
-		updated   int
-		unreached bool
-	}
-	outs := make([]hostRes, len(targets))
+	outs := make([]client.LockdownHostResult, len(targets))
 	sem := make(chan struct{}, maxPolicyLockdownConcurrency)
 	var wg sync.WaitGroup
 	for i, t := range targets {
 		wg.Add(1)
 		go func(idx int, t LockdownTarget) {
 			defer wg.Done()
-			outs[idx].name = t.Name
+			hr := client.LockdownHostResult{Host: t.Name}
 			if t.Apply == nil {
-				outs[idx].unreached = true
+				hr.Unreached = true
+				outs[idx] = hr
 				return
 			}
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-cctx.Done():
-				outs[idx].unreached = true
+				hr.Unreached = true
+				hr.Error = cctx.Err().Error()
+				outs[idx] = hr
 				return
 			}
 			hctx, cancel := context.WithTimeout(cctx, client.PolicyPushHostTimeout)
 			res, err := t.Apply(hctx, enable)
 			cancel()
-			if err != nil || len(res.Failed) > 0 {
-				outs[idx].unreached = true
+			if err != nil {
+				hr.Unreached = true
+				hr.Error = err.Error()
+				outs[idx] = hr
 				return
 			}
-			outs[idx].updated = len(res.Updated)
+			hr.Updated = res.Updated
+			hr.Failed = res.Failed
+			if len(res.Failed) > 0 {
+				hr.Unreached = true
+				hr.Error = fmt.Sprintf("%d sandbox(es) did not update", len(res.Failed))
+			}
+			outs[idx] = hr
 		}(i, t)
 	}
 	wg.Wait()
@@ -82,12 +128,12 @@ func (e *Engine) ApplyLockdown(ctx context.Context, targets []LockdownTarget, en
 	var updated int
 	var reached, unreached []string
 	for _, o := range outs {
-		if o.unreached {
-			unreached = append(unreached, o.name)
+		if o.Unreached {
+			unreached = append(unreached, o.Host)
 			continue
 		}
-		reached = append(reached, o.name)
-		updated += o.updated
+		reached = append(reached, o.Host)
+		updated += len(o.Updated)
 	}
 	sort.Strings(unreached)
 
@@ -104,7 +150,9 @@ func (e *Engine) ApplyLockdown(ctx context.Context, targets []LockdownTarget, en
 		}
 	}
 	return LockdownResult{
+		Enabled:    enable,
 		Updated:    updated,
+		Hosts:      outs,
 		Unreached:  unreached,
 		PersistErr: errors.Join(persistErrs...),
 	}, nil

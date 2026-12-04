@@ -100,8 +100,11 @@ func (e *Engine) prepareFullStart(ctx context.Context, prep *PreparedSessionStar
 	cc := clientConnOf(conn)
 	if cc != nil && req.AutoCandidate == nil {
 		drainCtx, drainCancel := context.WithTimeout(e.clientCtx(ctx), 60*time.Second)
-		client.DrainPendingPolicyForHost(drainCtx, prep.Host, cc, nil)
+		_, _, derr := client.DrainPendingPolicyForHost(drainCtx, prep.Host, cc, nil)
 		drainCancel()
+		if derr != nil {
+			return FromError(derr)
+		}
 	}
 	if deferWallForRuntime && cc != nil && cc.HasFeature("runtime") {
 		if err := e.ensureCandidateRuntime(ctx, cc, prep.Host, *req.AutoCandidate, req, obs); err != nil {

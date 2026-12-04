@@ -820,16 +820,16 @@ func TestPolicyApplyDryRunAndUnconfirmedDoNotWritePending(t *testing.T) {
 	if code != 0 || !strings.Contains(errOut, "box-offline") {
 		t.Fatalf("policy apply --dry-run: code=%d err=%q", code, errOut)
 	}
-	if pf := client.LoadPolicyPending(); len(pf.Hosts) != 0 {
-		t.Fatalf("policy apply --dry-run wrote policy-pending.json: %+v", pf.Hosts)
+	if pf, err := client.LoadPolicyPending(); err != nil || len(pf.Hosts) != 0 {
+		t.Fatalf("policy apply --dry-run wrote policy-pending.json: %+v err=%v", pf.Hosts, err)
 	}
 
 	// 2. policy apply --no-input without -y fails exit 4 and writes NO policy-pending.json.
 	if got, code := lineErr(t, "policy", "apply", "--no-input"); code != 4 || !strings.Contains(got, "-y") {
 		t.Fatalf("policy apply --no-input with unreachable host: code=%d out=%q", code, got)
 	}
-	if pf := client.LoadPolicyPending(); len(pf.Hosts) != 0 {
-		t.Fatalf("unconfirmed policy apply wrote policy-pending.json: %+v", pf.Hosts)
+	if pf, err := client.LoadPolicyPending(); err != nil || len(pf.Hosts) != 0 {
+		t.Fatalf("unconfirmed policy apply wrote policy-pending.json: %+v err=%v", pf.Hosts, err)
 	}
 
 	// 3. policy apply -y confirms queuing policy-pending.json for the offline host.
@@ -837,8 +837,8 @@ func TestPolicyApplyDryRunAndUnconfirmedDoNotWritePending(t *testing.T) {
 	if code != 0 || !strings.Contains(errOut, "box-offline") {
 		t.Fatalf("policy apply -y with unreachable host: code=%d err=%q", code, errOut)
 	}
-	if pf := client.LoadPolicyPending(); !pf.Hosts["box-offline"].Layers {
-		t.Fatalf("confirmed policy apply -y did not queue box-offline: %+v", pf.Hosts)
+	if pf, err := client.LoadPolicyPending(); err != nil || !pf.Hosts["box-offline"].Layers {
+		t.Fatalf("confirmed policy apply -y did not queue box-offline: %+v err=%v", pf.Hosts, err)
 	}
 }
 

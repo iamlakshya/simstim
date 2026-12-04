@@ -134,7 +134,8 @@ func (m *Model) sessionPolicyDrifted(h *hostConn, s client.Session) bool {
 	if h == nil || m.configInvalid {
 		return false
 	}
-	return client.SessionPolicyDrifted(m.settings, &h.host, s)
+	drifted, err := client.SessionPolicyDrifted(m.settings, &h.host, s)
+	return err != nil || drifted
 }
 
 func (m *Model) sessionsOf(h *hostConn) []client.Session {

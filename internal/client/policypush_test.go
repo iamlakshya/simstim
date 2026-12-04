@@ -27,21 +27,24 @@ func TestPolicyPendingAndLockdownStateFiles(t *testing.T) {
 	if err := MarkPolicyPending([]string{"box-a", "box-b"}, true, &en); err != nil {
 		t.Fatalf("MarkPolicyPending: %v", err)
 	}
-	pf := LoadPolicyPending()
-	if len(pf.Hosts) != 2 || !pf.Hosts["box-a"].Layers || pf.Hosts["box-a"].Lockdown == nil || !*pf.Hosts["box-a"].Lockdown {
-		t.Fatalf("LoadPolicyPending = %+v, want both hosts with layers+lockdown", pf)
+	pf, err := LoadPolicyPending()
+	if err != nil || len(pf.Hosts) != 2 || !pf.Hosts["box-a"].Layers || pf.Hosts["box-a"].Lockdown == nil || !*pf.Hosts["box-a"].Lockdown {
+		t.Fatalf("LoadPolicyPending = %+v err=%v, want both hosts with layers+lockdown", pf, err)
 	}
 	if err := ClearPolicyPending("box-a", true, false); err != nil {
 		t.Fatalf("ClearPolicyPending layers: %v", err)
 	}
-	pf = LoadPolicyPending()
-	if pf.Hosts["box-a"].Layers || pf.Hosts["box-a"].Lockdown == nil {
-		t.Fatalf("after clearing layers only, box-a = %+v", pf.Hosts["box-a"])
+	pf, err = LoadPolicyPending()
+	if err != nil || pf.Hosts["box-a"].Layers || pf.Hosts["box-a"].Lockdown == nil {
+		t.Fatalf("after clearing layers only, box-a = %+v err=%v", pf.Hosts["box-a"], err)
 	}
 	if err := ClearPolicyPending("box-a", false, true); err != nil {
 		t.Fatalf("ClearPolicyPending lockdown: %v", err)
 	}
-	pf = LoadPolicyPending()
+	pf, err = LoadPolicyPending()
+	if err != nil {
+		t.Fatalf("LoadPolicyPending: %v", err)
+	}
 	if _, exists := pf.Hosts["box-a"]; exists {
 		t.Fatalf("box-a should be removed once both flags clear: %+v", pf)
 	}
@@ -143,8 +146,8 @@ func TestSessionPolicyDriftedAndHashStability(t *testing.T) {
 		Network: &api.LayerNetwork{Allow: []string{"temp.example.com"}},
 	})
 	sess.LayersHash = grant.LayersHash(withSessRule)
-	if SessionPolicyDrifted(s1, h, sess) {
-		t.Fatal("session-only --in rule should not trigger policy drift")
+	if drifted, err := SessionPolicyDrifted(s1, h, sess); err != nil || drifted {
+		t.Fatalf("session-only --in rule should not trigger policy drift: drifted=%v err=%v", drifted, err)
 	}
 
 	// Hand edit to config.toml changes LayersHash -> triggers drift and names layer "all".
@@ -156,8 +159,8 @@ func TestSessionPolicyDriftedAndHashStability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSettingsRawStrict 3: %v", err)
 	}
-	if !SessionPolicyDrifted(s3, h, sess) {
-		t.Fatal("hand edit to config.toml did not trigger SessionPolicyDrifted")
+	if drifted, err := SessionPolicyDrifted(s3, h, sess); err != nil || !drifted {
+		t.Fatalf("hand edit to config.toml did not trigger SessionPolicyDrifted: drifted=%v err=%v", drifted, err)
 	}
 	layers3, _, _, err := SessionConfigLayers(s3, h, sess)
 	if err != nil {

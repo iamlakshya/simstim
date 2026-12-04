@@ -68,7 +68,9 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 	)
 	err = withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 		if !dryRun {
-			drainPolicyOnContact(ctx, h, conn)
+			if derr := drainPolicyOnContact(ctx, h, conn); derr != nil {
+				return derr
+			}
 		}
 		sessHost = h.Name
 		sessID = s.ID

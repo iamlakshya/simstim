@@ -355,7 +355,7 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 		}
 		hosts = []client.Host{h}
 	}
-	res, err := client.ApplyLockdownToHosts(cmd.Context(), hosts, hostName, !off)
+	res, err := appFrom(cmd).engine.ApplyLockdownToHosts(cmd.Context(), hosts, hostName, !off)
 	if err != nil {
 		return err
 	}
@@ -422,8 +422,9 @@ func confirmLockdownOff(cmd *cobra.Command, confirm string) error {
 	return nil
 }
 
-func drainPolicyOnContact(ctx context.Context, h client.Host, conn *client.Conn) {
-	_, _ = client.DrainPendingPolicyForHost(ctx, h, conn, nil)
+func drainPolicyOnContact(ctx context.Context, h client.Host, conn *client.Conn) error {
+	_, _, err := client.DrainPendingPolicyForHost(ctx, h, conn, nil)
+	return err
 }
 
 func finishPolicyApplyNoDiffs(cmd *cobra.Command, dryRun, yes, asJSON bool, unreached []string) error {
