@@ -351,13 +351,27 @@ type Limits struct {
 
 // Runtime is live process information.
 type Runtime struct {
-	HolderPID    int       `json:"holder_pid,omitempty"`
-	AgentPID     int       `json:"agent_pid,omitempty"`
-	Unit         string    `json:"unit,omitempty"`
-	Socket       string    `json:"socket"`
-	BootID       string    `json:"boot_id,omitempty"`
-	StartedAt    time.Time `json:"started_at,omitempty"`
-	RespawnCount int       `json:"respawn_count"`
+	HolderPID       int       `json:"holder_pid,omitempty"`
+	AgentPID        int       `json:"agent_pid,omitempty"`
+	Unit            string    `json:"unit,omitempty"`
+	Socket          string    `json:"socket"`
+	BootID          string    `json:"boot_id,omitempty"`
+	StartedAt       time.Time `json:"started_at,omitempty"`
+	RespawnCount    int       `json:"respawn_count"`
+	StopUnconfirmed bool      `json:"stop_unconfirmed,omitempty"`
+}
+
+// HasUnconfirmedStop reports whether m's last sandbox teardown failed to
+// confirm process exit on the current host boot. Once the host reboots
+// (BootID differs), no process from the previous boot can still hold the disk.
+func (m *Manifest) HasUnconfirmedStop() bool {
+	if m == nil || !m.Run.StopUnconfirmed {
+		return false
+	}
+	if curBoot := BootID(); curBoot != "" && m.Run.BootID != "" && m.Run.BootID != curBoot {
+		return false
+	}
+	return true
 }
 
 // Status is the session's state and why.

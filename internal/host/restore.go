@@ -112,6 +112,8 @@ func restoreOneWith(id string, m *Manifest, boot string, all bool, admitIdx *adm
 		return r, false
 	case m.ForkCopyPending:
 		r.Action, r.Why = "skipped", "fork copy did not finish"
+	case m.HasUnconfirmedStop():
+		r.Action, r.Why = "skipped", "previous sandbox stop did not confirm exit"
 	case m.Status.State == StateExited || (m.Status.State == StateErrored && !api.IsStatusSequenceSource(m.Status.Source)):
 		r.Action, r.Why = "skipped", "the agent had ended"
 	case m.Status.State == StateStopped && !all:
@@ -260,7 +262,7 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	m.RunHook = resumeHook(m)
 	m.Run.BootID = BootID()
 	// The old processes are gone. The new holder or supervisor records its own.
-	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit, m.Run.StopUnconfirmed = 0, 0, "", false
 	m.Guest = nil
 	m.DebugUntil = nil
 	m.Limits = resolveStartAgainLimits(m)

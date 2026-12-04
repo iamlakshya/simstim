@@ -7,7 +7,23 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+// UnconfirmedStopError returns the refusal error when a session's previous
+// sandbox teardown did not confirm exit on the current host boot.
+func UnconfirmedStopError(m *Manifest, op string) *proto.Error {
+	name := ""
+	if m != nil {
+		name = m.Name
+		if name == "" {
+			name = m.ID
+		}
+	}
+	return UserError("stop_failed",
+		fmt.Sprintf("session %s did not confirm its last sandbox stop; refusing to %s while the previous sandbox may still be running", name, op),
+		"Run stop or inspect running sandbox processes on the host before retrying.")
+}
 
 const keepMemoryRequestTimeout = 90 * time.Second
 
@@ -74,6 +90,7 @@ func markManifestStopped(sm *Manifest, now time.Time, keepMemory bool, reason st
 	sm.Run.AgentPID = 0
 	sm.Run.Unit = ""
 	sm.Run.RespawnCount = 0
+	sm.Run.StopUnconfirmed = false
 	sm.Guest = nil
 	sm.DebugUntil = nil
 	if sm.Wall != nil {
@@ -97,6 +114,7 @@ func childNeedsStopReconcile(c *Manifest, keepMemory bool) bool {
 		c.Run.AgentPID != 0 ||
 		c.Run.Unit != "" ||
 		c.Run.RespawnCount != 0 ||
+		c.Run.StopUnconfirmed ||
 		c.Guest != nil ||
 		c.DebugUntil != nil {
 		return true

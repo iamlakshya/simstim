@@ -692,4 +692,59 @@ func TestStartAgainCleansUpOnDeliverSecretsFailure(t *testing.T) {
 	}); !isProtoErrorCode(err, api.CodeNoRoom) {
 		t.Fatalf("third Nitro startAgain = %v, want no_room", err)
 	}
+
+	// 5. Persisted StopUnconfirmed blocks Fork, Restore and non-systemd Stop/Resume/Delete
+	// on the same boot, allows systemd Stop to recover once unit teardown succeeds, and
+	// clears automatically after a host reboot (different BootID).
+	const uncID = "unc72345"
+	uncM := &Manifest{
+		Schema: 1,
+		ID:     uncID,
+		Name:   "unconfirmed-disk",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Run:    Runtime{BootID: BootID(), StopUnconfirmed: true},
+		Status: Status{State: StateErrored, Since: time.Now().UTC(), Source: "system", Reason: "sandbox stop did not confirm exit"},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	if err := uncM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if !uncM.HasUnconfirmedStop() {
+		t.Fatal("HasUnconfirmedStop() = false on current boot, want true")
+	}
+	if _, err := Fork(api.ForkArgs{ID: uncID}); !isProtoErrorCode(err, "stop_failed") {
+		t.Fatalf("Fork on StopUnconfirmed = %v, want stop_failed", err)
+	}
+	if r, ok := restoreOneWith(uncID, nil, BootID(), true, nil, nil, false); !ok || r.Action != "skipped" || !strings.Contains(r.Why, "confirm exit") {
+		t.Fatalf("restoreOneWith on StopUnconfirmed = (%+v, %v), want skipped", r, ok)
+	}
+	if _, err := Stop(api.StopArgs{ID: uncID}); !isProtoErrorCode(err, "stop_failed") {
+		t.Fatalf("Stop without unit on StopUnconfirmed = %v, want stop_failed", err)
+	}
+	if _, err := Resume(api.ResumeArgs{ID: uncID}); !isProtoErrorCode(err, "stop_failed") {
+		t.Fatalf("Resume without unit on StopUnconfirmed = %v, want stop_failed", err)
+	}
+	if _, err := Delete(uncID); !isProtoErrorCode(err, "stop_failed") {
+		t.Fatalf("Delete without unit on StopUnconfirmed = %v, want stop_failed", err)
+	}
+	// Reboot (mismatched BootID) clears HasUnconfirmedStop automatically.
+	rebooted := *uncM
+	rebooted.Run.BootID = "different-boot-id"
+	if cur := BootID(); cur != "" && rebooted.HasUnconfirmedStop() {
+		t.Fatal("HasUnconfirmedStop() = true after BootID changed across reboot, want false")
+	}
+	// With a systemd unit whose teardown succeeds, Stop confirms exit and clears StopUnconfirmed.
+	fakeSystemctl(t, "not-found\n", nil)
+	uncM.Run.Unit = UnitName(uncID)
+	if err := uncM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Stop(api.StopArgs{ID: uncID}); err != nil {
+		t.Fatalf("Stop with systemd unit on StopUnconfirmed: %v", err)
+	}
+	cleared, lerr := LoadManifest(uncID)
+	if lerr != nil || cleared.Run.StopUnconfirmed || cleared.Status.State != StateStopped {
+		t.Fatalf("manifest after confirmed systemd Stop = (%+v, %v), want StopUnconfirmed=false StateStopped", cleared, lerr)
+	}
 }

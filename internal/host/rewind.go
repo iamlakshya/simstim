@@ -51,7 +51,7 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 
 	// Step 2: stop the sandbox cleanly (even when the socket already closed but
 	// a systemd unit or holder PID may still be tearing down).
-	if alive(m.ID) || m.Run.Unit != "" || m.Run.HolderPID > 0 {
+	if alive(m.ID) || m.Run.Unit != "" || m.Run.HolderPID > 0 || m.HasUnconfirmedStop() {
 		if _, err := checkpointStopHolder(m.ID, m); err != nil {
 			return api.RewindResult{}, err
 		}

@@ -304,6 +304,9 @@ func bootStoppedSandboxLocked(primary *host.Manifest, tmpPrefix, opDesc string) 
 			Hint:    "Run the command again.",
 		}
 	}
+	if primary.HasUnconfirmedStop() {
+		return nil, host.UnconfirmedStopError(primary, opDesc+" its stopped disk")
+	}
 	if isMicroVMDriver(primary.Wall.Driver) && (primary.Wall.MemoryKept || host.HasMemorySnapshot(primary.ID)) {
 		return nil, &proto.Error{
 			Code:    "memory_kept",

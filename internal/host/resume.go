@@ -310,6 +310,8 @@ func stopHolderUnitOrPID(id string, m *Manifest, _ bool) error {
 	switch {
 	case m != nil && m.Run.Unit != "":
 		return stopUnitChecked(m.Run.Unit)
+	case m != nil && m.HasUnconfirmedStop():
+		return UnconfirmedStopError(m, "confirm the sandbox stopped")
 	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
 		if curBoot := BootID(); curBoot != "" && m.Run.BootID != "" && m.Run.BootID != curBoot {
 			if alive(id) {

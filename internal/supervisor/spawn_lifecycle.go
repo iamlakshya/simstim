@@ -79,6 +79,10 @@ func (s *Supervisor) finalizeChildrenUnconfirmedLocked(reason string, now time.T
 		sess.ended = true
 		sess.m.DebugUntil = nil
 		sess.m.SSHConnections = 0
+		sess.m.Run.StopUnconfirmed = true
+		if sess.m.Run.BootID == "" {
+			sess.m.Run.BootID = host.BootID()
+		}
 		sess.m.Status = host.Status{
 			State:    host.StateErrored,
 			Since:    now,

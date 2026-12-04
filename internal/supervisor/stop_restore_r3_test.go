@@ -1,10 +1,13 @@
 package supervisor
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
@@ -125,8 +129,8 @@ func TestUnconfirmedStopPreservesRuntimeOwnershipAndPropagatesDestroyError(t *te
 	}
 	t.Cleanup(func() { close(sb.done) })
 
-	const id = "unc12345"
-	const childID = "unc22345"
+	const id = "unc22345"
+	const childID = "unc32345"
 	sup := newMinimalStopSupervisor(t, id, sb)
 	sup.m.Run = host.Runtime{HolderPID: 4242, AgentPID: 4343, Unit: "session-unc.service"}
 	if err := sup.m.Save(); err != nil {
@@ -179,18 +183,52 @@ func TestUnconfirmedStopPreservesRuntimeOwnershipAndPropagatesDestroyError(t *te
 	if gotPrimary.Status.State != host.StateErrored {
 		t.Fatalf("primary state = %q, want errored (not stopped)", gotPrimary.Status.State)
 	}
-	if gotPrimary.Run.HolderPID != 4242 || gotPrimary.Run.AgentPID != 4343 || gotPrimary.Run.Unit != "session-unc.service" {
-		t.Fatalf("primary Run ownership cleared on unconfirmed stop: %+v", gotPrimary.Run)
+	if gotPrimary.Run.HolderPID != 4242 || gotPrimary.Run.AgentPID != 4343 || gotPrimary.Run.Unit != "session-unc.service" || !gotPrimary.Run.StopUnconfirmed {
+		t.Fatalf("primary Run ownership on unconfirmed stop: %+v, want StopUnconfirmed=true", gotPrimary.Run)
 	}
 	gotChild, err := host.LoadManifest(childID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotChild.Status.State != host.StateErrored || gotChild.Run.HolderPID != 4242 || gotChild.Run.Unit != "session-unc.service" {
-		t.Fatalf("child state/Run on unconfirmed stop = (%q, %+v)", gotChild.Status.State, gotChild.Run)
+	if gotChild.Status.State != host.StateErrored || gotChild.Run.HolderPID != 4242 || gotChild.Run.Unit != "session-unc.service" || !gotChild.Run.StopUnconfirmed {
+		t.Fatalf("child state/Run on unconfirmed stop = (%q, %+v), want StopUnconfirmed=true", gotChild.Status.State, gotChild.Run)
 	}
 	if _, err := os.Stat(sock); err != nil {
 		t.Fatalf("primary socket was removed despite unconfirmed stop: %v", err)
+	}
+
+	// Stopped-disk access paths (stopped SFTP and stopped pull) must refuse while
+	// StopUnconfirmed is set, even though the preserved socket is no longer accepting.
+	origFactory := BundleSandboxFactory
+	BundleSandboxFactory = func(*host.Manifest, string) (Sandbox, error) {
+		t.Fatal("BundleSandboxFactory must not boot a temporary sandbox while stop is unconfirmed")
+		return nil, errors.New("unexpected boot")
+	}
+	t.Cleanup(func() { BundleSandboxFactory = origFactory })
+
+	if _, perr := bootStoppedSandboxLocked(gotPrimary, "unc-", "open SFTP on"); perr == nil || perr.Code != "stop_failed" {
+		t.Fatalf("bootStoppedSandboxLocked after unconfirmed stop = %+v, want stop_failed", perr)
+	}
+	var sftpResp proto.Response
+	ServeStoppedSFTP(gotPrimary, 7, bufio.NewReader(strings.NewReader("")), io.Discard, func(resp proto.Response) error {
+		sftpResp = resp
+		return nil
+	})
+	if sftpResp.OK || sftpResp.Error == nil || sftpResp.Error.Code != "stop_failed" {
+		t.Fatalf("ServeStoppedSFTP(primary) after unconfirmed stop = %+v, want stop_failed", sftpResp)
+	}
+	sftpResp = proto.Response{}
+	ServeStoppedSFTP(gotChild, 8, bufio.NewReader(strings.NewReader("")), io.Discard, func(resp proto.Response) error {
+		sftpResp = resp
+		return nil
+	})
+	if sftpResp.OK || sftpResp.Error == nil || sftpResp.Error.Code != "stop_failed" {
+		t.Fatalf("ServeStoppedSFTP(child) after unconfirmed stop = %+v, want stop_failed", sftpResp)
+	}
+	var pullBuf bytes.Buffer
+	_ = PullBundle(gotPrimary, api.PullBundleArgs{}, &pullBuf)
+	if !strings.Contains(pullBuf.String(), "stop_failed") {
+		t.Fatalf("PullBundle after unconfirmed stop output = %q, want stop_failed", pullBuf.String())
 	}
 
 	// Confirmed stop still calls Destroy and propagates destroy errors.
@@ -319,6 +357,10 @@ func TestFailedMemoryRestoreRequiresConfirmedKillAndDestroyBeforeColdBoot(t *tes
 		}
 		if _, statErr := os.Stat(snapDir); statErr != nil {
 			t.Fatalf("memory snapshot removed despite unconfirmed kill: %v", statErr)
+		}
+		gotM, lerr := host.LoadManifest(id)
+		if lerr != nil || !gotM.Run.StopUnconfirmed {
+			t.Fatalf("manifest after unconfirmed restore boot failure = (%+v, %v), want StopUnconfirmed=true", gotM, lerr)
 		}
 	})
 	t.Run("RunWith gates cold boot destroy on kill confirmation", func(t *testing.T) {

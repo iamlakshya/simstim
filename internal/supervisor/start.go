@@ -35,6 +35,7 @@ func (s *Supervisor) applyStartedRuntimeLocked(agentPID, cols, rows int, nowUTC 
 	s.m.Run.Socket = paths.Socket(s.id)
 	s.m.Run.BootID = host.BootID()
 	s.m.Run.StartedAt = nowUTC
+	s.m.Run.StopUnconfirmed = false
 	if exe, err := os.Executable(); err == nil {
 		s.m.HolderBinary = exe
 	}
@@ -203,6 +204,12 @@ func (s *Supervisor) finishBootFailure(err error) error {
 	s.wg.Wait()
 	s.cleanupFailedBoot()
 	s.mu.Lock()
+	if s.bootStopUnconfirmed {
+		s.m.Run.StopUnconfirmed = true
+		if s.m.Run.BootID == "" {
+			s.m.Run.BootID = host.BootID()
+		}
+	}
 	s.m.Status = host.Status{State: host.StateErrored, Since: time.Now().UTC(), Source: source, ExitCode: &code, Reason: reason}
 	s.mu.Unlock()
 	if serr := s.save(true); serr != nil {

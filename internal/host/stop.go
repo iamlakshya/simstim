@@ -116,7 +116,7 @@ func stopUnwalledSession(id string, m *Manifest, keepMemory bool) (*StopResult, 
 
 func stopUnwalledLocked(id string, m *Manifest) (*StopResult, error) {
 	running := alive(id)
-	if !running && m.Status.State == StateStopped {
+	if !running && m.Status.State == StateStopped && !m.HasUnconfirmedStop() {
 		if m.Run.Unit != "" {
 			if err := stopUnitChecked(m.Run.Unit); err != nil {
 				return nil, err
@@ -144,6 +144,7 @@ func stopUnwalledLocked(id string, m *Manifest) (*StopResult, error) {
 	m.Run.AgentPID = 0
 	m.Run.Unit = ""
 	m.Run.RespawnCount = 0
+	m.Run.StopUnconfirmed = false
 	m.Guest = nil
 	m.DebugUntil = nil
 	m.Status = Status{
@@ -190,7 +191,7 @@ func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult,
 	}
 
 	running := alive(primaryID)
-	if !running && primary.Status.State == StateStopped {
+	if !running && primary.Status.State == StateStopped && !primary.HasUnconfirmedStop() {
 		return stopAlreadyStoppedSandbox(requestedID, primaryID, primary, children)
 	}
 

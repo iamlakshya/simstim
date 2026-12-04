@@ -215,6 +215,10 @@ func (s *Supervisor) finishUnconfirmedStopTail(sr stopRequest, stopStart time.Ti
 	s.mu.Lock()
 	s.m.GrantedPorts = nil
 	s.m.SSHConnections = 0
+	s.m.Run.StopUnconfirmed = true
+	if s.m.Run.BootID == "" {
+		s.m.Run.BootID = host.BootID()
+	}
 	s.ended = true
 	s.m.DebugUntil = nil
 	s.m.Status = host.Status{
@@ -309,6 +313,14 @@ func (s *Supervisor) finishSandboxExitConfirmed(ex Exit, confirmed bool) error {
 	s.mu.Lock()
 	s.m.GrantedPorts = nil
 	s.m.SSHConnections = 0
+	if !confirmed {
+		s.m.Run.StopUnconfirmed = true
+		if s.m.Run.BootID == "" {
+			s.m.Run.BootID = host.BootID()
+		}
+	} else {
+		s.m.Run.StopUnconfirmed = false
+	}
 	if !s.ended {
 		s.ended = true
 		newKills := s.mem.Reap(s.id)
@@ -389,6 +401,7 @@ func (s *Supervisor) finishLinkClosed(sbExit <-chan Exit) error {
 func applyStopToManifest(m *host.Manifest, sr stopRequest, now time.Time) {
 	m.DebugUntil = nil
 	m.SSHConnections = 0
+	m.Run.StopUnconfirmed = false
 	switch sr.kind {
 	case stopKindHostStop:
 		// Host shutdown (SIGTERM/SIGINT/SIGHUP): preserve Status.State so

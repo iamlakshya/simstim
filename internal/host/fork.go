@@ -98,6 +98,9 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	if parent.ForkCopyPending {
 		return nil, forkCopyIncompleteError(parent)
 	}
+	if parent.HasUnconfirmedStop() {
+		return nil, UnconfirmedStopError(parent, "fork it")
+	}
 	if !isWalled(parent) {
 		return nil, UserError("fork_unwalled",
 			parent.Name+" runs with no sandbox wall, so it cannot be forked",
