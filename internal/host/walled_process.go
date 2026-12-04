@@ -70,7 +70,11 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 	if err != nil {
 		return nil, err
 	}
-	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, ws.classifierKey(), a.SSHKeys...)
+	rpol, err := mergeWalledPolicy(a, ws)
+	if err != nil {
+		return nil, err
+	}
+	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, rpol.classifierKey, a.SSHKeys...)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +129,7 @@ func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver strin
 	if repoName == "" && wsHost != "" {
 		repoName = detectHostRepoOrigin(wsHost) //nolint:contextcheck // git repo probe enforces bounded internal timeout
 	}
-	rpol, err := resolveWalledPolicy(a, name, kind, ws)
+	rpol, err = finalizeWalledPolicyTOML(rpol, name, kind)
 	if err != nil {
 		return nil, err
 	}

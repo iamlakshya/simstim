@@ -208,6 +208,28 @@ func TestResolveWalledPolicyMicroVMSandboxOverridesAndLocks(t *testing.T) {
 				}},
 			},
 		},
+		{
+			name: "idle_stop_locked",
+			args: NewArgs{
+				Wall:     "microvm",
+				IdleStop: "never",
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{IdleStop: "30m"}},
+				}},
+			},
+		},
+		{
+			name: "idle_keep_memory_locked",
+			args: NewArgs{
+				Wall:           "microvm",
+				IdleKeepMemory: &tr,
+				Layers: []api.Layer{{
+					Kind: api.LayerAll,
+					Lock: &api.Lock{Sandbox: &api.LayerSandbox{IdleKeepMemory: &f}},
+				}},
+			},
+		},
 	}
 	for _, tc := range lockedCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,10 +251,12 @@ func TestResolveWalledPolicyMicroVMSandboxOverridesAndLocks(t *testing.T) {
 		Layers: []api.Layer{{
 			Kind: api.LayerAll,
 			Sandbox: &api.LayerSandbox{
-				Sudo:        &tr,
-				Docker:      &tr,
-				System:      "keep",
-				Checkpoints: &cp3,
+				Sudo:           &tr,
+				Docker:         &tr,
+				System:         "keep",
+				Checkpoints:    &cp3,
+				IdleStop:       "45m",
+				IdleKeepMemory: &f,
 			},
 		}},
 	}
@@ -246,18 +270,24 @@ func TestResolveWalledPolicyMicroVMSandboxOverridesAndLocks(t *testing.T) {
 	}
 	sb := rpol.policy.Sandbox
 	if sb.Sudo == nil || !*sb.Sudo || sb.Docker == nil || !*sb.Docker ||
-		sb.System != "keep" || sb.Checkpoints == nil || *sb.Checkpoints != 3 {
-		t.Fatalf("inherited microVM sandbox fields lost: %+v", sb)
+		sb.System != "keep" || sb.Checkpoints == nil || *sb.Checkpoints != 3 ||
+		rpol.idleStop != "45m" || rpol.idleKeepMemory == nil || *rpol.idleKeepMemory {
+		t.Fatalf("inherited microVM sandbox fields lost: sb=%+v idleStop=%q idleKeepMemory=%v", sb, rpol.idleStop, rpol.idleKeepMemory)
 	}
 
 	// Unlocked flat overrides merge into the session layer.
 	ovArgs := NewArgs{
-		Wall:        "microvm",
-		Sudo:        true,
-		Docker:      true,
-		KeepSystem:  true,
-		Checkpoints: &cp0,
-		Layers:      []api.Layer{{Kind: api.LayerAll}},
+		Wall:           "microvm",
+		Sudo:           true,
+		Docker:         true,
+		KeepSystem:     true,
+		Checkpoints:    &cp0,
+		IdleStop:       "never",
+		IdleKeepMemory: &tr,
+		Layers: []api.Layer{{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{IdleStop: "45m", IdleKeepMemory: &f},
+		}},
 	}
 	ws, err = checkWalledSettings(ovArgs)
 	if err != nil {
@@ -269,8 +299,9 @@ func TestResolveWalledPolicyMicroVMSandboxOverridesAndLocks(t *testing.T) {
 	}
 	sb = rpol.policy.Sandbox
 	if sb.Sudo == nil || !*sb.Sudo || sb.Docker == nil || !*sb.Docker ||
-		sb.System != "keep" || sb.Checkpoints == nil || *sb.Checkpoints != 0 {
-		t.Fatalf("flat microVM sandbox overrides lost: %+v", sb)
+		sb.System != "keep" || sb.Checkpoints == nil || *sb.Checkpoints != 0 ||
+		rpol.idleStop != "" || rpol.idleKeepMemory == nil || !*rpol.idleKeepMemory {
+		t.Fatalf("flat microVM sandbox overrides lost: sb=%+v idleStop=%q idleKeepMemory=%v", sb, rpol.idleStop, rpol.idleKeepMemory)
 	}
 }
 

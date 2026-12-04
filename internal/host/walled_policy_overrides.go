@@ -52,6 +52,12 @@ func diffSandboxOverrides(base api.LayerSandbox, a NewArgs, ws walledSettings) (
 	if strings.TrimSpace(a.PackageManagers) != "" && ws.pkgLevel != base.PackageManagers {
 		sb.PackageManagers, has = ws.pkgLevel, true
 	}
+	if rawIdle := strings.TrimSpace(a.IdleStop); rawIdle != "" && rawIdle != strings.TrimSpace(base.IdleStop) {
+		sb.IdleStop, has = rawIdle, true
+	}
+	if a.IdleKeepMemory != nil && (base.IdleKeepMemory == nil || *base.IdleKeepMemory != *a.IdleKeepMemory) {
+		sb.IdleKeepMemory, has = cloneBoolPtrHost(a.IdleKeepMemory), true
+	}
 	if a.Decoys != nil && (base.Decoys == nil || *base.Decoys != *a.Decoys) {
 		sb.Decoys, has = cloneBoolPtrHost(a.Decoys), true
 	}

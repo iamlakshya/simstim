@@ -87,6 +87,7 @@ func collectSandboxLocks(sb *api.LayerSandbox, setLock func(key, val string)) {
 	setLock("sandbox.wall", sb.Wall)
 	setLock("sandbox.preset", sb.Preset)
 	setLock("sandbox.system", sb.System)
+	setLock("sandbox.idle_stop", sb.IdleStop)
 	setLock("sandbox.paste", sb.Paste)
 	setLock("sandbox.package_managers", sb.PackageManagers)
 	if sb.Sudo != nil {
@@ -97,6 +98,9 @@ func collectSandboxLocks(sb *api.LayerSandbox, setLock func(key, val string)) {
 	}
 	if sb.Push != nil {
 		setLock("sandbox.push", strconv.FormatBool(*sb.Push))
+	}
+	if sb.IdleKeepMemory != nil {
+		setLock("sandbox.idle_keep_memory", strconv.FormatBool(*sb.IdleKeepMemory))
 	}
 	if sb.Checkpoints != nil {
 		setLock("sandbox.checkpoints", strconv.Itoa(*sb.Checkpoints))
@@ -130,6 +134,8 @@ func applyLockedScalars(p *api.Policy, lockedVals map[string]string) {
 				p.Sandbox.Preset = v
 			case "sandbox.system":
 				p.Sandbox.System = v
+			case "sandbox.idle_stop":
+				p.Sandbox.IdleStop = v
 			case "sandbox.paste":
 				p.Sandbox.Paste = v
 			case "sandbox.package_managers":
@@ -143,6 +149,9 @@ func applyLockedScalars(p *api.Policy, lockedVals map[string]string) {
 			case "sandbox.push":
 				b := v == "true"
 				p.Sandbox.Push = &b
+			case "sandbox.idle_keep_memory":
+				b := v == "true"
+				p.Sandbox.IdleKeepMemory = &b
 			case "sandbox.checkpoints":
 				if n, err := strconv.Atoi(v); err == nil {
 					p.Sandbox.Checkpoints = &n

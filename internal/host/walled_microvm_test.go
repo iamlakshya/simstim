@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,11 +244,66 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 	if m.Wall.IdleStop != "" {
 		t.Errorf("idle_stop must be off by default, got %q", m.Wall.IdleStop)
 	}
+	if !slices.Equal(m.Wall.StateDirs, allAgentStateDirs()) {
+		t.Errorf("microvm StateDirs = %v, want allAgentStateDirs() %v", m.Wall.StateDirs, allAgentStateDirs())
+	}
 	if m.Image == nil || m.Image.PlatformDigest != "sha256:"+platHex || m.Limits.DiskMax != 32<<20 {
 		t.Fatalf("unexpected image/limits: image=%+v limits=%+v", m.Image, m.Limits)
 	}
 	if len(m.Agent.Argv) == 0 || m.Agent.Argv[0] != "/bin/sh" {
 		t.Fatalf("microvm shell argv = %v, want [/bin/sh]", m.Agent.Argv)
+	}
+
+	// 3a. Policy layers merge before secret classification and populate
+	// IdleStop and IdleKeepMemory on the microvm manifest.
+	keepMemFalse := false
+	vmLayers := []api.Layer{{
+		Kind: api.LayerAll,
+		Sandbox: &api.LayerSandbox{
+			IdleStop:       "30m",
+			IdleKeepMemory: &keepMemFalse,
+		},
+		Network: &api.LayerNetwork{Unknown: "classify"},
+		Classifier: &api.LayerClassifier{
+			Judge:    "model",
+			Endpoint: "https://judge.example/v1",
+			Model:    "haiku",
+			Key:      "JUDGE_KEY",
+		},
+	}}
+	if _, err := New(NewArgs{
+		Name:           "vm-cls-exposed",
+		Agent:          "shell",
+		Wall:           "microvm",
+		MemoryMax:      1 << 30,
+		DiskMax:        32 << 20,
+		Layers:         vmLayers,
+		Secrets:        map[string]api.Secret{"JUDGE_KEY": "tok"},
+		ExposedSecrets: []string{"JUDGE_KEY"},
+		DeferStart:     true,
+	}); !errors.As(err, &pe) || pe.Code != "bad_secret" || !strings.Contains(pe.Message, "egress classifier judge key") {
+		t.Fatalf("exposed layer classifier key on microvm err = %v, want bad_secret for classifier judge key", err)
+	}
+	infoLayerVM, err := New(NewArgs{
+		Name:       "vm-layers",
+		Agent:      "shell",
+		Wall:       "microvm",
+		MemoryMax:  1 << 30,
+		DiskMax:    32 << 20,
+		Layers:     vmLayers,
+		Secrets:    map[string]api.Secret{"JUDGE_KEY": "tok"},
+		DeferStart: true,
+	})
+	if err != nil {
+		t.Fatalf("New microvm with layer classifier/idle settings: %v", err)
+	}
+	mlv, err := LoadManifest(infoLayerVM.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mlv.Wall == nil || mlv.Wall.ClassifierKey != "JUDGE_KEY" || mlv.Wall.IdleStop != "30m" ||
+		mlv.Wall.IdleKeepMemory == nil || *mlv.Wall.IdleKeepMemory {
+		t.Fatalf("microvm manifest lost merged layer settings: %+v", mlv.Wall)
 	}
 
 	// 3b. Keep validation/persistence and Shell override on microvm.

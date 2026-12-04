@@ -11,26 +11,40 @@ import (
 )
 
 type resolvedWalledPolicy struct {
-	layers        []api.Layer
-	policy        *api.Policy
-	preset        string
-	unknown       string
-	lan           *bool
-	decoys        *bool
-	pkgLevel      string
-	minAge        string
-	modelBudget   int64
-	uploadBudget  string
-	hold          string
-	askOpen       string
-	classifierKey string
-	policyTOML    string
+	layers         []api.Layer
+	policy         *api.Policy
+	preset         string
+	unknown        string
+	lan            *bool
+	decoys         *bool
+	idleStop       string
+	idleKeepMemory *bool
+	pkgLevel       string
+	minAge         string
+	modelBudget    int64
+	uploadBudget   string
+	hold           string
+	askOpen        string
+	classifierKey  string
+	policyTOML     string
 }
 
 // resolveWalledPolicy merges a.Layers (or synthesises a canonical LayerAll from
 // flat walledSettings when a.Layers is empty) via internal/grant and produces
 // the initial PolicyTOML for the egress process.
 func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSettings) (resolvedWalledPolicy, error) {
+	rpol, err := mergeWalledPolicy(a, ws)
+	if err != nil {
+		return resolvedWalledPolicy{}, err
+	}
+	return finalizeWalledPolicyTOML(rpol, sessionName, agentKind)
+}
+
+// mergeWalledPolicy merges and validates policy layers, overrides, locks and
+// classifier settings without requiring the final session name, so callers can
+// classify secrets and reject bad or locked policies before side effects such
+// as image pulls or worktree creation.
+func mergeWalledPolicy(a NewArgs, ws walledSettings) (resolvedWalledPolicy, error) {
 	lockedDown := HostLockdownEnabled()
 	inLayers := cloneLayers(a.Layers)
 	synthesised := len(inLayers) == 0
@@ -84,26 +98,56 @@ func resolveWalledPolicy(a NewArgs, sessionName, agentKind string, ws walledSett
 	if derr != nil {
 		return resolvedWalledPolicy{}, derr
 	}
-	tomlDoc := buildEgressTOMLWithDefaults(pol, sessionName, agentKind)
+	idleStop, ierr := normalizeMergedIdleStop(pol.Sandbox.IdleStop, ws.idleStop)
+	if ierr != nil {
+		return resolvedWalledPolicy{}, ierr
+	}
+	idleKeepMemory := cloneBoolPtrHost(pol.Sandbox.IdleKeepMemory)
+	if idleKeepMemory == nil {
+		idleKeepMemory = cloneBoolPtrHost(ws.idleKeepMemory)
+	}
+	rpol := resolvedWalledPolicy{
+		layers:         pol.Layers,
+		policy:         pol,
+		preset:         preset,
+		unknown:        pol.Network.Unknown,
+		lan:            lan,
+		decoys:         decoys,
+		idleStop:       idleStop,
+		idleKeepMemory: idleKeepMemory,
+		pkgLevel:       fallbackString(pol.Sandbox.PackageManagers, ws.pkgLevel),
+		minAge:         fallbackString(pol.Network.MinReleaseAge, ws.minAge),
+		modelBudget:    modelBudget,
+		uploadBudget:   fallbackString(pol.Network.UploadBudget, ws.uploadBudget),
+		hold:           fallbackString(pol.Network.Hold, ws.hold),
+		askOpen:        fallbackString(pol.Network.AskOpen, ws.askOpen),
+		classifierKey:  fallbackString(pol.Classifier.Key, ws.classifierKey()),
+	}
+	return finalizeWalledPolicyTOML(rpol, "", "")
+}
+
+func finalizeWalledPolicyTOML(rpol resolvedWalledPolicy, sessionName, agentKind string) (resolvedWalledPolicy, error) {
+	tomlDoc := buildEgressTOMLWithDefaults(rpol.policy, sessionName, agentKind)
 	if _, perr := egress.ParsePolicy([]byte(tomlDoc)); perr != nil {
 		return resolvedWalledPolicy{}, UserError("bad_policy", perr.Error(), "Check the network allow and deny rules in config.toml.")
 	}
-	return resolvedWalledPolicy{
-		layers:        pol.Layers,
-		policy:        pol,
-		preset:        preset,
-		unknown:       pol.Network.Unknown,
-		lan:           lan,
-		decoys:        decoys,
-		pkgLevel:      fallbackString(pol.Sandbox.PackageManagers, ws.pkgLevel),
-		minAge:        fallbackString(pol.Network.MinReleaseAge, ws.minAge),
-		modelBudget:   modelBudget,
-		uploadBudget:  fallbackString(pol.Network.UploadBudget, ws.uploadBudget),
-		hold:          fallbackString(pol.Network.Hold, ws.hold),
-		askOpen:       fallbackString(pol.Network.AskOpen, ws.askOpen),
-		classifierKey: fallbackString(pol.Classifier.Key, ws.classifierKey()),
-		policyTOML:    tomlDoc,
-	}, nil
+	rpol.policyTOML = tomlDoc
+	return rpol, nil
+}
+
+func normalizeMergedIdleStop(merged, fallback string) (string, error) {
+	raw := strings.TrimSpace(merged)
+	if raw == "" {
+		return fallback, nil
+	}
+	d, err := ParseIdleStop(raw)
+	if err != nil {
+		return "", UserError("bad_idle_stop", err.Error(), "Set [sandbox] idle_stop to a duration of 1m or more (such as 30m or 2h), or never.")
+	}
+	if d <= 0 {
+		return "", nil
+	}
+	return raw, nil
 }
 
 func mapMergePolicyError(err error) error {

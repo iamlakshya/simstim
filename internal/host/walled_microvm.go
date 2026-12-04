@@ -181,7 +181,12 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 	if err != nil {
 		return nil, err
 	}
-	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, ws.classifierKey(), a.SSHKeys...)
+	name := microVMSessionName(a.Name, a.Cwd, a.WorkspaceGuest, kind)
+	rpol, err := resolveWalledPolicy(a, name, kind, ws)
+	if err != nil {
+		return nil, err
+	}
+	boundSecrets, exposedSecrets, sshKeys, err := resolveProcessSecrets(agent, known, secrets, a.SecretBinds, a.ExposedSecrets, rpol.classifierKey, a.SSHKeys...)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +206,6 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 	hookBin := filepath.Join("/run", brand.Name, "tools", "init")
 	argv, hooks, sessionUUID := processAgentArgv(argv, a, agent, known, inline, hookBin)
 
-	name := microVMSessionName(a.Name, a.Cwd, a.WorkspaceGuest, kind)
 	needAgent := ""
 	if len(a.Argv) == 0 && known && !agent.IsShell {
 		needAgent = agent.Kind
@@ -217,10 +221,6 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 	env, term := processWalledEnv(a, id, guestHome, extraPathDirs, agent, inline) //nolint:contextcheck // terminfo lookup uses bounded internal timeout
 	env = applyUserAndIdentityEnvWithBrowser(env, a.Env, id, a.HostName, kind, name, process.GuestRunDir()+"/browser")
 
-	rpol, err := resolveWalledPolicy(a, name, kind, ws)
-	if err != nil {
-		return nil, err
-	}
 	systemMode, sudo, docker, cpAsked := resolveMicroVMSandboxOptions(rpol.policy, a)
 	ownAccount := SeparateAccountsActive()
 	cpKeep, cpOff, err := resolveMicroVMCheckpoints(id, cpAsked, ownAccount)
@@ -244,7 +244,7 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 		version:          vmmVer,
 		wsGuest:          wsGuest,
 		guestHome:        guestHome,
-		stateDirs:        slices.Clone(agent.StateDirs),
+		stateDirs:        allAgentStateDirs(),
 		cacheDirs:        cacheDirs,
 		keepFiles:        keepFiles,
 		boundSecrets:     boundSecrets,
@@ -255,7 +255,7 @@ func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error
 		secrets:          secrets,
 	})
 	m.Agents = agentsDigest
-	m.Wall.IdleKeepMemory = ws.idleKeepMemory
+	m.Wall.IdleKeepMemory = rpol.idleKeepMemory
 	m.Wall.Runtime = runtimeLabel
 	m.Wall.RuntimeFiles = runtimeFiles
 	m.Wall.RuntimeAssets = runtimeAssets

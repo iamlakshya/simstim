@@ -111,6 +111,8 @@ func layerFromWalledSettings(kind api.LayerKind, preset string, ws walledSetting
 		Sandbox: &api.LayerSandbox{
 			Preset:          preset,
 			PackageManagers: ws.pkgLevel,
+			IdleStop:        ws.idleStop,
+			IdleKeepMemory:  cloneBoolPtrHost(ws.idleKeepMemory),
 			Decoys:          cloneBoolPtrHost(decoys),
 		},
 		Network:    nw,
@@ -385,7 +387,7 @@ func buildWalledManifest(s walledManifestSpec) *Manifest {
 			ExposedSecrets:   s.exposedSecrets,
 			SSHKeys:          s.sshKeys,
 			SubscriptionAuth: s.subscriptionAuth,
-			IdleStop:         s.ws.idleStop,
+			IdleStop:         s.rpol.idleStop,
 			ImageRef:         s.args.Image,
 			Keep:             s.keepFiles,
 			Shell:            strings.TrimSpace(s.args.Shell),

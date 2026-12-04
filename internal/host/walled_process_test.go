@@ -356,7 +356,9 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 	t.Cleanup(func() { probeProcessWall = origProbe })
 
 	origEnsure := ensureWallRootfs
+	rootfsCalls := 0
 	ensureWallRootfs = func(context.Context, string) (api.ImageRecord, string, error) {
+		rootfsCalls++
 		return api.ImageRecord{
 			Ref:            "example.test/dev:v1",
 			Digest:         "sha256:" + strings.Repeat("1", 64),
@@ -432,6 +434,61 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 	got, _, _, err := resolveWalledCommandContext(context.Background(), NewArgs{}, customShell, true, "", "/work", rf, "example.test/dev:v1")
 	if err != nil || got != "/bin/sh" {
 		t.Fatalf("resolveWalledCommandContext(IsShell=true) = (%q, %v), want (/bin/sh, nil)", got, err)
+	}
+
+	// Policy layers merge before secret classification and image pull: a
+	// layer-only classifier key is accepted as a classifier secret, refused if
+	// listed in ExposedSecrets before ensureWallRootfs runs, and layer idle_stop
+	// reaches the saved manifest.
+	classifierLayers := []api.Layer{{
+		Kind:    api.LayerAll,
+		Sandbox: &api.LayerSandbox{IdleStop: "20m"},
+		Network: &api.LayerNetwork{Unknown: "classify"},
+		Classifier: &api.LayerClassifier{
+			Judge:    "model",
+			Endpoint: "https://judge.example/v1",
+			Model:    "haiku",
+			Key:      "JUDGE_KEY",
+		},
+	}}
+	beforeCalls := rootfsCalls
+	if _, err := New(NewArgs{
+		Name:           "cls-exposed",
+		Agent:          "shell",
+		Wall:           "process",
+		Layers:         classifierLayers,
+		Secrets:        map[string]api.Secret{"JUDGE_KEY": "tok"},
+		ExposedSecrets: []string{"JUDGE_KEY"},
+		DeferStart:     true,
+	}); err == nil {
+		t.Fatal("New allowed layer classifier key in ExposedSecrets")
+	} else {
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "bad_secret" || !strings.Contains(pe.Message, "egress classifier judge key") {
+			t.Fatalf("exposed layer classifier key err = %v, want bad_secret for classifier judge key", err)
+		}
+	}
+	if rootfsCalls != beforeCalls {
+		t.Fatalf("ensureWallRootfs called %d times on refused policy/secret, want 0", rootfsCalls-beforeCalls)
+	}
+	drawID = origDraw
+	infoCls, err := New(NewArgs{
+		Name:       "cls-ok",
+		Agent:      "shell",
+		Wall:       "process",
+		Layers:     classifierLayers,
+		Secrets:    map[string]api.Secret{"JUDGE_KEY": "tok"},
+		DeferStart: true,
+	})
+	if err != nil {
+		t.Fatalf("New(process with layer classifier key): %v", err)
+	}
+	mCls, err := LoadManifest(infoCls.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mCls.Wall == nil || mCls.Wall.ClassifierKey != "JUDGE_KEY" || mCls.Wall.IdleStop != "20m" {
+		t.Fatalf("process manifest lost merged classifier/idle_stop: %+v", mCls.Wall)
 	}
 }
 
