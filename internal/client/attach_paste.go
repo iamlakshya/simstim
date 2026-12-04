@@ -48,8 +48,16 @@ func (a *attacher) paste(ctx context.Context, p keys.Piece) (retErr error) {
 		return nil
 	}
 	// A paste of the clipboard's text is not a drag, whatever wrote it.
-	if a.pastedFromClipboard(ctx, p.Text) {
+	// When no Linux clipboard tool is installed to tell a paste from a drag,
+	// keep the ambiguous path paste as text instead of uploading it.
+	switch a.clipboardCheck(ctx, p.Text) {
+	case clipNoMatch:
+	case clipMatch:
 		err := a.notify(ctx, clipboardNotice(files))
+		a.sendInput(p.Raw)
+		return err
+	case clipMissingTool:
+		err := a.notify(ctx, missingClipboardTextToolNotice(ctx, files))
 		a.sendInput(p.Raw)
 		return err
 	}

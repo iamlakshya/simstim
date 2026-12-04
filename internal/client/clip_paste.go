@@ -34,20 +34,25 @@ const maxClipboardText = 1 << 20
 // selection's, so a test never touches the user's clipboard. A missing
 // file is a read that failed.
 func clipboardTexts(ctx context.Context) []string {
+	texts, _ := readClipboardTexts(ctx)
+	return texts
+}
+
+func readClipboardTexts(ctx context.Context) (texts []string, missingTool bool) {
 	if texts, ok := clipboardTextsFromTestFiles(ctx); ok {
-		return texts
+		return texts, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout())
 	defer cancel()
 	switch clipGOOS() {
 	case "darwin":
-		return clipboardTextsDarwin(ctx)
+		return clipboardTextsDarwin(ctx), false
 	case "linux":
 		return clipboardTextsLinux(ctx)
 	case "windows":
-		return clipboardTextsWindows(ctx)
+		return clipboardTextsWindows(ctx), false
 	default:
-		return nil
+		return nil, false
 	}
 }
 
@@ -103,7 +108,7 @@ func clipboardTextsWindows(ctx context.Context) []string {
 	return nil
 }
 
-func clipboardTextsLinux(ctx context.Context) []string {
+func clipboardTextsLinux(ctx context.Context) ([]string, bool) {
 	var texts []string
 	boardTools := linuxClipboardTools(
 		ctx,
@@ -111,7 +116,8 @@ func clipboardTextsLinux(ctx context.Context) []string {
 		[]string{"xclip", "-selection", "clipboard", "-o"},
 		[]string{"xsel", "--clipboard", "--output"},
 	)
-	if t, ok := toolTextBounded(ctx, boardTools...); ok {
+	t, ranBoard, ok := toolTextBounded(ctx, boardTools...)
+	if ok {
 		texts = append(texts, t)
 	}
 	primaryTools := linuxClipboardTools(
@@ -120,25 +126,62 @@ func clipboardTextsLinux(ctx context.Context) []string {
 		[]string{"xclip", "-selection", "primary", "-o"},
 		[]string{"xsel", "--primary", "--output"},
 	)
-	if t, ok := toolTextBounded(ctx, primaryTools...); ok {
-		texts = append(texts, t)
+	pt, ranPrimary, ok := toolTextBounded(ctx, primaryTools...)
+	if ok {
+		texts = append(texts, pt)
 	}
-	return texts
+	missingTool := len(texts) == 0 && !ranBoard && !ranPrimary && ctx.Err() == nil
+	return texts, missingTool
 }
 
 // toolTextBounded runs bounded clipboard tools in order, stopping immediately on
-// output overflow or cancellation.
-func toolTextBounded(ctx context.Context, tools ...[]string) (text string, ok bool) {
+// output overflow or cancellation. ran reports whether at least one configured
+// tool existed and started.
+func toolTextBounded(ctx context.Context, tools ...[]string) (text string, ran, ok bool) {
 	for _, argv := range tools {
 		res := clipRunTool(ctx, maxClipboardText, argv)
+		ran = ran || res.ran
 		if res.tooLarge || ctx.Err() != nil {
-			return "", false
+			return "", ran, false
 		}
 		if res.ok {
-			return string(res.out), true
+			return string(res.out), true, true
 		}
 	}
-	return "", false
+	return "", ran, false
+}
+
+type clipCheckResult int
+
+const (
+	clipNoMatch clipCheckResult = iota
+	clipMatch
+	clipMissingTool
+)
+
+func (a *attacher) clipboardCheck(ctx context.Context, text []byte) clipCheckResult {
+	texts, missingTool := readClipboardTexts(ctx)
+	if missingTool {
+		if !a.clipUnread {
+			a.clipUnread = true
+			DebugLog().Debug("paste guard cannot read the clipboard: no Linux clipboard tool is installed", diag.CatKey, diag.CatAttach)
+		}
+		return clipMissingTool
+	}
+	if len(texts) == 0 {
+		if !a.clipUnread {
+			a.clipUnread = true
+			DebugLog().Debug("paste guard cannot read the clipboard: the hash check alone applies", diag.CatKey, diag.CatAttach)
+		}
+		return clipNoMatch
+	}
+	paste := pasteWords(string(text))
+	for _, t := range texts {
+		if len(paste) > 0 && slices.Equal(pasteWords(t), paste) {
+			return clipMatch
+		}
+	}
+	return clipNoMatch
 }
 
 // pastedFromClipboard reports whether a paste is the text on the local
@@ -146,21 +189,7 @@ func toolTextBounded(ctx context.Context, tools ...[]string) (text string, ok bo
 // that a drop's paths get. When neither can be read, it is false: the hash
 // check alone applies, and the attach says so once in its debug log.
 func (a *attacher) pastedFromClipboard(ctx context.Context, text []byte) bool {
-	texts := clipboardTexts(ctx)
-	if len(texts) == 0 {
-		if !a.clipUnread {
-			a.clipUnread = true
-			DebugLog().Debug("paste guard cannot read the clipboard: the hash check alone applies", diag.CatKey, diag.CatAttach)
-		}
-		return false
-	}
-	paste := pasteWords(string(text))
-	for _, t := range texts {
-		if len(paste) > 0 && slices.Equal(pasteWords(t), paste) {
-			return true
-		}
-	}
-	return false
+	return a.clipboardCheck(ctx, text) == clipMatch
 }
 
 // pasteWords is a paste's words, as localFiles reads them. A terminal may
@@ -179,4 +208,17 @@ func clipboardNotice(paths []string) string {
 	}
 	return fmt.Sprintf("did not upload %s: the paste names %s, but it is the text on your clipboard, not a drag. "+
 		"The paste went in as text. Try: drag the file onto the terminal window to upload it.", files, what)
+}
+
+// missingClipboardTextToolNotice says that a paste naming local files stayed as
+// text because no Linux clipboard tool is installed to distinguish a paste from
+// a drag.
+func missingClipboardTextToolNotice(ctx context.Context, paths []string) string {
+	files, pronoun := tildePath(paths[0]), "the file"
+	if len(paths) > 1 {
+		files, pronoun = fmt.Sprintf("%d files", len(paths)), "the files"
+	}
+	return fmt.Sprintf("did not upload %s: cannot tell a paste from a drag because no clipboard tool is installed. "+
+		"The paste went in as text. Try: %s, or copy %s with %s cp.",
+		files, missingClipboardToolHint(ctx, false), pronoun, brand.Name)
 }

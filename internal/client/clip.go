@@ -109,6 +109,33 @@ func clipboardTimeout() time.Duration {
 	return time.Second
 }
 
+func linuxHasDisplay(ctx context.Context) bool {
+	wayland, _ := lookupEnvFromContext(ctx, "WAYLAND_DISPLAY")
+	x11, _ := lookupEnvFromContext(ctx, "DISPLAY")
+	return wayland != "" || x11 != ""
+}
+
+func missingClipboardToolHint(ctx context.Context, imageOnly bool) string {
+	wayland, _ := lookupEnvFromContext(ctx, "WAYLAND_DISPLAY")
+	x11, _ := lookupEnvFromContext(ctx, "DISPLAY")
+	switch {
+	case wayland != "" && x11 == "":
+		return "install wl-clipboard (wl-paste)"
+	case x11 != "" && wayland == "":
+		if imageOnly {
+			return "install xclip"
+		}
+		return "install xclip or xsel"
+	default:
+		return "install wl-clipboard (Wayland) or xclip (X11)"
+	}
+}
+
+func missingClipboardImageToolNotice(ctx context.Context) string {
+	return fmt.Sprintf("cannot read clipboard images because no clipboard tool is installed. Try: %s.",
+		missingClipboardToolHint(ctx, true))
+}
+
 func linuxClipboardTools(ctx context.Context, waylandArgv, xclipArgv, xselArgv []string) [][]string {
 	wayland, _ := lookupEnvFromContext(ctx, "WAYLAND_DISPLAY")
 	x11, _ := lookupEnvFromContext(ctx, "DISPLAY")
@@ -268,23 +295,28 @@ func isValidClipboardPNG(b []byte) bool {
 // For end-to-end tests, <NAME>_TEST_CLIPBOARD_IMAGE names a file to use as the
 // clipboard's image instead, so a test never touches the user's real clipboard.
 func ClipboardImage(ctx context.Context) []byte {
+	img, _ := readClipboardImage(ctx)
+	return img
+}
+
+func readClipboardImage(ctx context.Context) (img []byte, missingTool bool) {
 	if p, _ := lookupEnvFromContext(ctx, brand.Env("TEST_CLIPBOARD_IMAGE")); p != "" {
 		if b, err := readBoundedRegularFile(p, MaxImage); err == nil && len(b) > 0 && clipboardImageDimensionsOK(b) {
-			return b
+			return b, false
 		}
-		return nil
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout())
 	defer cancel()
 	switch clipGOOS() {
 	case "darwin":
-		return clipboardImageDarwin(ctx)
+		return clipboardImageDarwin(ctx), false
 	case "linux":
 		return clipboardImageLinux(ctx)
 	case "windows":
-		return clipboardImageWindows(ctx)
+		return clipboardImageWindows(ctx), false
 	default:
-		return nil
+		return nil, false
 	}
 }
 
@@ -296,7 +328,8 @@ func clipboardImageDarwin(ctx context.Context) []byte {
 	return nil
 }
 
-func clipboardImageLinux(ctx context.Context) []byte {
+func clipboardImageLinux(ctx context.Context) ([]byte, bool) {
+	anyRan := false
 	for _, argv := range linuxClipboardTools(
 		ctx,
 		[]string{"wl-paste", "--no-newline", "--type", "image/png"},
@@ -304,17 +337,18 @@ func clipboardImageLinux(ctx context.Context) []byte {
 		nil,
 	) {
 		res := clipRunTool(ctx, MaxImage, argv)
+		anyRan = anyRan || res.ran
 		if res.tooLarge || ctx.Err() != nil {
-			return nil
+			return nil, false
 		}
 		if res.ok {
 			if isValidClipboardPNG(res.out) {
-				return res.out
+				return res.out, false
 			}
-			return nil
+			return nil, false
 		}
 	}
-	return nil
+	return nil, !anyRan && ctx.Err() == nil
 }
 
 func clipboardImageWindows(ctx context.Context) []byte {

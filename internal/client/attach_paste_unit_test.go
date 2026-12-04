@@ -265,4 +265,170 @@ func TestUploadAndDropPasteQuoteAndSanitizeRemotePath(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("linuxMissingClipboardToolKeepsPathPasteAsText", func(t *testing.T) {
+		origRun, origGOOS := clipRunTool, clipGOOS
+		t.Cleanup(func() { clipRunTool, clipGOOS = origRun, origGOOS })
+		clipGOOS = func() string { return "linux" }
+
+		dir := t.TempDir()
+		localFile := filepath.Join(dir, "shot.png")
+		if err := os.WriteFile(localFile, []byte("\x89PNG\r\n\x1a\ndata"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name     string
+			env      map[string]string
+			wantHint string
+		}{
+			{"wayland", map[string]string{"WAYLAND_DISPLAY": "wayland-0"}, "Try: install wl-clipboard (wl-paste)"},
+			{"x11", map[string]string{"DISPLAY": ":0"}, "Try: install xclip or xsel"},
+			{"headless", nil, "Try: install wl-clipboard (Wayland) or xclip (X11)"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clipRunTool = func(context.Context, int, []string) boundedToolResult { return boundedToolResult{} }
+				c, inputs := fakeUploadConn(t, hostilePath)
+				outFile, err := os.CreateTemp(dir, "out-"+tc.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer outFile.Close()
+				a := &attacher{
+					conn:    c,
+					o:       AttachOptions{Host: Host{Name: "box"}, Session: "sess1", Out: outFile, Settings: DefaultSettings()},
+					tracker: term.NewTracker(),
+					guard:   newPasteGuard(newClipMemory(filepath.Join(dir, "pg-"+tc.name+".json"), time.Now)),
+				}
+				st := NewStore(Roots{
+					LookupEnv: func(k string) (string, bool) {
+						v, ok := tc.env[k]
+						return v, ok
+					},
+				})
+				raw := []byte("\x1b[200~" + localFile + "\x1b[201~")
+				if err := a.paste(WithStore(context.Background(), st), keys.Piece{Text: []byte(localFile), Raw: raw}); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(<-inputs); got != string(raw) {
+					t.Fatalf("missing-tool paste forwarded %q, want raw %q", got, raw)
+				}
+				noticeBytes, err := os.ReadFile(outFile.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				notice := string(noticeBytes)
+				for _, want := range []string{"did not upload", "shot.png", "no clipboard tool is installed", "The paste went in as text.", tc.wantHint} {
+					if !strings.Contains(notice, want) {
+						t.Fatalf("missing-tool notice %q missing %q", notice, want)
+					}
+				}
+			})
+		}
+
+		// When a Linux clipboard tool IS present and runs (for example returning
+		// empty/non-text clipboard), a drag still uploads normally.
+		clipRunTool = func(context.Context, int, []string) boundedToolResult { return boundedToolResult{ran: true} }
+		c, inputs := fakeUploadConn(t, hostilePath)
+		outFile, err := os.CreateTemp(dir, "out-ran")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outFile.Close()
+		tr := term.NewTracker()
+		tr.M.Private[2004] = true
+		a := &attacher{
+			conn:    c,
+			o:       AttachOptions{Host: Host{Name: "box"}, Session: "sess1", Out: outFile, Settings: DefaultSettings()},
+			tracker: tr,
+			guard:   newPasteGuard(newClipMemory(filepath.Join(dir, "pg-ran.json"), time.Now)),
+		}
+		st := NewStore(Roots{
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DISPLAY" {
+					return ":0", true
+				}
+				return "", false
+			},
+		})
+		if err := a.paste(WithStore(context.Background(), st), keys.Piece{
+			Text: []byte(localFile),
+			Raw:  []byte("\x1b[200~" + localFile + "\x1b[201~"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := "\x1b[200~" + wantWord + " \x1b[201~"
+		if got := string(<-inputs); got != want {
+			t.Fatalf("drag with present clipboard tool sent %q, want %q", got, want)
+		}
+	})
+
+	t.Run("linuxMissingClipboardImageToolWarnsOnce", func(t *testing.T) {
+		origRun, origGOOS := clipRunTool, clipGOOS
+		t.Cleanup(func() { clipRunTool, clipGOOS = origRun, origGOOS })
+		clipGOOS = func() string { return "linux" }
+		clipRunTool = func(context.Context, int, []string) boundedToolResult { return boundedToolResult{} }
+
+		dir := t.TempDir()
+		outFile, err := os.CreateTemp(dir, "out-img")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outFile.Close()
+		c, inputs := fakeUploadConn(t, hostilePath)
+		a := &attacher{
+			conn:    c,
+			o:       AttachOptions{Host: Host{Name: "box"}, Session: "sess1", Out: outFile, Settings: DefaultSettings()},
+			tracker: term.NewTracker(),
+			swallow: map[int]bool{},
+		}
+		stDisplay := NewStore(Roots{
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DISPLAY" {
+					return ":0", true
+				}
+				return "", false
+			},
+		})
+		ctxDisplay := WithStore(context.Background(), stDisplay)
+		for range 2 {
+			if err := a.imageKey(ctxDisplay, keys.Piece{Raw: []byte{0x16}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(<-inputs); got != "\x16" {
+				t.Fatalf("imageKey forwarded %q, want Ctrl+V", got)
+			}
+		}
+		noticeBytes, err := os.ReadFile(outFile.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice := string(noticeBytes)
+		if count := strings.Count(notice, "Try: install xclip."); count != 1 {
+			t.Fatalf("missing image tool notice count = %d in %q, want 1", count, notice)
+		}
+
+		// Headless Linux (no WAYLAND_DISPLAY or DISPLAY) stays quiet on Ctrl+V.
+		outHeadless, err := os.CreateTemp(dir, "out-headless")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outHeadless.Close()
+		aHeadless := &attacher{
+			conn:    c,
+			o:       AttachOptions{Host: Host{Name: "box"}, Session: "sess1", Out: outHeadless, Settings: DefaultSettings()},
+			tracker: term.NewTracker(),
+			swallow: map[int]bool{},
+		}
+		stHeadless := NewStore(Roots{LookupEnv: func(string) (string, bool) { return "", false }})
+		if err := aHeadless.imageKey(WithStore(context.Background(), stHeadless), keys.Piece{Raw: []byte{0x16}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(<-inputs); got != "\x16" {
+			t.Fatalf("headless imageKey forwarded %q, want Ctrl+V", got)
+		}
+		if b, err := os.ReadFile(outHeadless.Name()); err != nil || len(b) != 0 {
+			t.Fatalf("headless imageKey wrote notice %q (err=%v), want none", b, err)
+		}
+	})
 }

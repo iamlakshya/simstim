@@ -100,6 +100,9 @@ type attacher struct {
 	// clipUnread says that the paste guard could not read the clipboard in
 	// this attach, which its debug log said once.
 	clipUnread bool
+	// clipImageToolNoted says that we already warned once in this attach that
+	// no Linux clipboard image tool is installed.
+	clipImageToolNoted bool
 	// walled is true when the attached session runs behind a supervisor.
 	walled        bool
 	bgWG          sync.WaitGroup

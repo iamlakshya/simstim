@@ -225,10 +225,14 @@ func (a *attacher) imageKey(ctx context.Context, p keys.Piece) error {
 		}
 		return nil
 	}
-	img := ClipboardImage(ctx)
+	img, missingTool := readClipboardImage(ctx)
 	if img == nil {
 		a.swallow[1] = false
 		a.sendInput(p.Raw)
+		if missingTool && linuxHasDisplay(ctx) && !a.clipImageToolNoted {
+			a.clipImageToolNoted = true
+			return a.notify(ctx, missingClipboardImageToolNotice(ctx))
+		}
 		return nil
 	}
 	a.swallow[1] = true

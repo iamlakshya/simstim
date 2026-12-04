@@ -7,6 +7,7 @@ While attached, copy a screenshot, then press **Ctrl+V** (Alt+V on Windows). The
 - A notice names each file that the client uploads, and its size, such as "uploaded ~/Desktop/shot.png (182.4 KiB)". A drop of several files gets one notice that names them all.
 - Uploaded files are private to your user on the host, and deleted after a day.
 - The key is a setting: `attach.image_paste_key` in [config.toml](../reference/config.md).
+- On Linux, reading the clipboard needs `wl-clipboard` (`wl-paste`) on Wayland or `xclip` on X11 (or `xsel` for text only). Without a clipboard tool on Linux, a paste of local file paths stays as plain text with an install hint instead of uploading. Pressing the image paste key under a display shows a one-time install hint and still forwards the key.
 
 ## Walled sessions
 
