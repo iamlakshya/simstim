@@ -205,6 +205,21 @@ func mirrorDirtyTooBigError(size, maxBytes int64) error {
 // cancelling git as soon as output exceeds cpMax so oversized binary changes
 // never accumulate in laptop memory.
 func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, diffArgs ...string) (patchPath string, patchSize int64, err error) {
+	outFile, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", 0, fmt.Errorf("create mirror patch: %w", err)
+	}
+	keep := false
+	fileClosed := false
+	defer func() {
+		if !fileClosed {
+			_ = outFile.Close()
+		}
+		if !keep {
+			_ = os.Remove(dstPath)
+		}
+	}()
+
 	dctx, dcancel := context.WithCancel(ctx)
 	defer dcancel()
 
@@ -216,19 +231,8 @@ func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, 
 	if err != nil {
 		return "", 0, fmt.Errorf("open git diff pipe: %w", err)
 	}
-	outFile, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", 0, fmt.Errorf("create mirror patch: %w", err)
-	}
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(dstPath)
-		}
-	}()
 
 	if err := cmd.Start(); err != nil {
-		_ = outFile.Close()
 		return "", 0, &UserError{
 			Msg:  fmt.Sprintf("could not diff uncommitted changes in %s: %v", CleanPath(top), CleanLine(err.Error())),
 			Hint: "Check the repository with git status and try again.",
@@ -268,6 +272,7 @@ func streamGitDiffToFile(ctx context.Context, top, dstPath string, cpMax int64, 
 		}
 	}
 	closeErr := outFile.Close()
+	fileClosed = true
 	waitErr := cmd.Wait()
 
 	if exceeded {

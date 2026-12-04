@@ -5,12 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/pkg/sftp"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -267,5 +271,163 @@ func TestCollectAgentSettingsFailsOnUnreadableDirAndBoundsRead(t *testing.T) {
 	var ue *UserError
 	if !errors.As(err, &ue) || ue.Code != "mirror_settings_too_big" {
 		t.Fatalf("oversized CollectAgentSettings err = %#v, want mirror_settings_too_big", err)
+	}
+}
+
+func TestPrepareMirrorFolderSurfacesGitInspectionFailures(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// 1. Confirmed unborn repository still falls back to MirrorModeCopy.
+	unborn := filepath.Join(home, "unborn")
+	if err := os.MkdirAll(unborn, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, unborn, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(unborn, "readme.txt"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pmUnborn, err := PrepareMirrorFolder(context.Background(), unborn, "claude", DefaultSettings(), Host{Name: "vps"}, nil)
+	if err != nil {
+		t.Fatalf("PrepareMirrorFolder(unborn): %v", err)
+	}
+	pmUnborn.Cleanup()
+	if pmUnborn.Mode != MirrorModeCopy {
+		t.Fatalf("unborn repo Mode = %q, want copy", pmUnborn.Mode)
+	}
+
+	// 2. Corrupt .git metadata must fail instead of falling back to copy mode.
+	corruptGit := filepath.Join(home, "corrupt-git")
+	if err := os.MkdirAll(filepath.Join(corruptGit, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptGit, ".git", "HEAD"), []byte("not a valid head\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pm, err := PrepareMirrorFolder(context.Background(), corruptGit, "claude", DefaultSettings(), Host{Name: "vps"}, nil); err == nil {
+		pm.Cleanup()
+		t.Fatal("PrepareMirrorFolder succeeded on corrupt .git, want error")
+	}
+
+	// 3. Corrupt HEAD in an otherwise initialized repository must fail.
+	corruptHead := filepath.Join(home, "corrupt-head")
+	if err := os.MkdirAll(corruptHead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, corruptHead, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(corruptHead, ".git", "HEAD"), []byte("0000000000000000000000000000000000000000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pm, err := PrepareMirrorFolder(context.Background(), corruptHead, "claude", DefaultSettings(), Host{Name: "vps"}, nil); err == nil {
+		pm.Cleanup()
+		t.Fatal("PrepareMirrorFolder succeeded on corrupt HEAD, want error")
+	}
+
+	// 4. Missing git on PATH must fail instead of silently copying a repository.
+	validRepo := filepath.Join(home, "valid-repo")
+	if err := os.MkdirAll(validRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, validRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(validRepo, "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runClientGit(t, validRepo, "add", "a.txt")
+	runClientGit(t, validRepo, "commit", "-m", "init")
+	t.Setenv("PATH", t.TempDir())
+	var ue *UserError
+	if pm, err := PrepareMirrorFolder(context.Background(), validRepo, "claude", DefaultSettings(), Host{Name: "vps"}, nil); !errors.As(err, &ue) || ue.Code != "no_git" {
+		if pm != nil {
+			pm.Cleanup()
+		}
+		t.Fatalf("PrepareMirrorFolder without git err = %#v, want no_git", err)
+	}
+}
+
+type failSetstatHandler struct {
+	base sftp.FileCmder
+}
+
+func (h failSetstatHandler) Filecmd(r *sftp.Request) error {
+	if r.Method == "Setstat" {
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	return h.base.Filecmd(r)
+}
+
+func TestUploadCheckedMirrorFileReturnsChmodError(t *testing.T) {
+	home := setHome(t)
+	work := filepath.Join(home, "proj")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	folders, err := privateFolderInfos()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, why, err := openCheckedBaseDir(work, folders)
+	if err != nil || why != "" {
+		t.Fatalf("openCheckedBaseDir: why=%q err=%v", why, err)
+	}
+	defer base.Close()
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	handlers := sftp.InMemHandler()
+	handlers.FileCmd = failSetstatHandler{base: handlers.FileCmd}
+	srv := sftp.NewRequestServer(testPipeRWC{r: c2sR, w: s2cW}, handlers)
+	go func() {
+		_ = srv.Serve()
+		_ = s2cW.Close()
+	}()
+	sc, err := sftp.NewClientPipe(s2cR, c2sW)
+	if err != nil {
+		t.Fatalf("sftp client: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = sc.Close()
+		_ = c2sW.Close()
+	})
+
+	_, err = uploadCheckedMirrorFile(sc, base, "run.sh", "/workspace/run.sh", 1<<20)
+	if err == nil {
+		t.Fatal("uploadCheckedMirrorFile ignored Chmod failure, want error")
+	}
+	if !strings.Contains(err.Error(), "run.sh") {
+		t.Fatalf("uploadCheckedMirrorFile error = %q, want affected path run.sh", err.Error())
+	}
+}
+
+func TestStreamGitDiffToFileDoesNotLeakPipeOnOpenError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("/proc/self/fd leak check is Linux-only")
+	}
+	countFDs := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatalf("read /proc/self/fd: %v", err)
+		}
+		return len(entries)
+	}
+
+	oldGC := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(oldGC)
+
+	missingDst := filepath.Join(t.TempDir(), "no-such-dir", "uncommitted.patch")
+	before := countFDs()
+	for range 8 {
+		if _, _, err := streamGitDiffToFile(context.Background(), t.TempDir(), missingDst, 1024, "diff"); err == nil {
+			t.Fatal("streamGitDiffToFile succeeded for missing parent dir, want error")
+		}
+	}
+	after := countFDs()
+	if after > before+2 {
+		t.Fatalf("file descriptor count grew from %d to %d after failed OpenFile calls (leaked pipes)", before, after)
 	}
 }

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -170,7 +171,11 @@ func PrepareMirrorFolderWithOptions(ctx context.Context, localDir, agentKind str
 		}
 	}()
 
-	if top, hasHead := detectMirrorGitRepo(ctx, absDir); hasHead {
+	top, hasHead, err := detectMirrorGitRepo(ctx, absDir)
+	if err != nil {
+		return nil, err
+	}
+	if hasHead {
 		if err := populateMirrorGit(ctx, pm, homeDir, absDir, top, sizes, mirrorPrivate, progress); err != nil {
 			return nil, err
 		}
@@ -295,22 +300,110 @@ func populateMirrorCopy(ctx context.Context, pm *PreparedMirror, homeDir, absDir
 	return nil
 }
 
-func detectMirrorGitRepo(ctx context.Context, absDir string) (top string, hasHead bool) {
-	if _, err := exec.LookPath("git"); err != nil {
-		return "", false
+func detectMirrorGitRepo(ctx context.Context, absDir string) (top string, hasHead bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
 	}
-	out, err := seedGitOut(ctx, absDir, nil, "rev-parse", "--show-toplevel")
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", false, &UserError{
+			Msg:  "git is not installed on this laptop",
+			Hint: "Install git, then run the command again.",
+			Code: "no_git",
+		}
+	}
+	out, err := seedGitOut(ctx, absDir, []string{"LC_ALL=C"}, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", false
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		if isConfirmedNotGitRepo(absDir, err) {
+			return "", false, nil
+		}
+		return "", false, mirrorGitInspectErr(absDir, err)
 	}
 	top = strings.TrimSpace(out)
 	if top == "" {
-		return "", false
+		return "", false, mirrorGitInspectErr(absDir, errors.New("git returned an empty repository root"))
 	}
-	if _, err := seedGitOut(ctx, top, nil, "rev-parse", "--verify", "HEAD"); err != nil {
-		return "", false
+	if _, err := seedGitOut(ctx, top, []string{"LC_ALL=C"}, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		unborn, uerr := isUnbornGitHead(ctx, top)
+		if uerr != nil {
+			if ctx.Err() != nil {
+				return "", false, ctx.Err()
+			}
+			return "", false, mirrorGitInspectErr(top, uerr)
+		}
+		if unborn {
+			return "", false, nil
+		}
+		return "", false, mirrorGitInspectErr(top, err)
 	}
-	return top, true
+	return top, true, nil
+}
+
+func isConfirmedNotGitRepo(absDir string, err error) bool {
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "not a git repository") {
+		return false
+	}
+	return !hasAncestorGitEntry(absDir)
+}
+
+func hasAncestorGitEntry(absDir string) bool {
+	cur := filepath.Clean(absDir)
+	for {
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+func isUnbornGitHead(ctx context.Context, top string) (bool, error) {
+	refOut, err := seedGitOut(ctx, top, []string{"LC_ALL=C"}, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
+	}
+	ref := strings.TrimSpace(refOut)
+	if !strings.HasPrefix(ref, "refs/heads/") {
+		return false, nil
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := seedGitCmd(cctx, top, []string{"LC_ALL=C"}, "show-ref", "--verify", "--quiet", ref)
+	_, stderr, _, rerr := runBoundedCmdOutput(cctx, cancel, cmd, maxSeedGitStdout)
+	if rerr == nil {
+		// The branch ref exists, so HEAD^{commit} failing means a corrupt commit/ref.
+		return false, nil
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if errors.As(rerr, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(stderr) == "" {
+		return true, nil
+	}
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return false, errors.New(msg)
+	}
+	return false, rerr
+}
+
+func mirrorGitInspectErr(dir string, err error) error {
+	return &UserError{
+		Msg:  fmt.Sprintf("could not inspect git repository in %s: %v", CleanPath(dir), CleanLine(err.Error())),
+		Hint: "Check the repository with git status and try again.",
+		Code: "seed_failed",
+	}
 }
 
 // logicalWorkspaceRoot computes the user-facing workspace root matching absDir

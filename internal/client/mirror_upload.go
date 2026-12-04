@@ -323,7 +323,9 @@ func uploadCheckedMirrorFile(sc *sftp.Client, baseDir *checkedBaseDir, rel, targ
 	if werr != nil {
 		return 0, werr
 	}
-	_ = sc.Chmod(target, fi.Mode().Perm())
+	if err := sc.Chmod(target, fi.Mode().Perm()); err != nil {
+		return 0, fmt.Errorf("set permissions on staged %s: %w", rel, err)
+	}
 	return n, nil
 }
 
