@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
@@ -115,13 +117,16 @@ func (e *Engine) StopSession(ctx context.Context, req StopSessionRequest) (StopS
 		return StopSessionResult{}, FromError(err)
 	}
 
+	var syncErrs []error
 	seenSync := map[string]bool{}
 	stopSync := func(id string) {
 		if id == "" || seenSync[id] {
 			return
 		}
 		seenSync[id] = true
-		e.stopSessionSync(ctx, host.Name, id)
+		if serr := e.stopSessionSyncErr(ctx, host.Name, id); serr != nil {
+			syncErrs = append(syncErrs, serr)
+		}
 	}
 	stopSync(targetID)
 	stopSync(res.Session.ID)
@@ -158,7 +163,25 @@ func (e *Engine) StopSession(ctx context.Context, req StopSessionRequest) (StopS
 			Reason:  stopReason,
 		})
 	}
-	return StopSessionResult{Host: host, Result: *res, Warnings: warnings}, nil
+	for _, serr := range syncErrs {
+		warnings = append(warnings, serr.Error())
+	}
+	out := StopSessionResult{Host: host, Result: *res, Warnings: warnings}
+	if len(syncErrs) > 0 {
+		cleanupErr := errors.Join(syncErrs...)
+		sessID := res.Session.ID
+		if sessID == "" {
+			sessID = targetID
+		}
+		return out, &Error{
+			Code:    "cleanup_failed",
+			Kind:    client.KindFailed,
+			Message: fmt.Sprintf("stopped %s on %s, but local cleanup failed: %v", sessID, host.Name, cleanupErr),
+			Try:     Try{Text: "Check permissions on " + e.store.AbbrevPath(e.store.StateDir()) + " and stop any remaining sync process."},
+			Err:     cleanupErr,
+		}
+	}
+	return out, nil
 }
 
 func stopEventReason(res client.StopResult) string {

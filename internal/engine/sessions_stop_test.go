@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/mutagen"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -132,5 +134,31 @@ func TestEngineStopSessionKeepMemoryDeadlineAndLaptopEvents(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Event != client.LaptopHookStop || events[0].Session.ID != "abcd2345" {
 		t.Fatalf("address StopSession laptop events = %+v, want 1 stop event for abcd2345", events)
+	}
+
+	// 4. Sync cleanup failure during StopSession must surface cleanup_failed
+	// instead of silently succeeding while leaving warnings populated.
+	mutagenDir := mutagen.DataDir(st.StateDir())
+	if err := os.MkdirAll(mutagenDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mutagen.SessionsPath(mutagenDir), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events = nil
+	stopRes, err := eng.StopSession(context.Background(), engine.StopSessionRequest{
+		Host:   &h,
+		Conn:   plainStopper,
+		Target: &primary,
+	})
+	var ee *engine.Error
+	if !errors.As(err, &ee) || ee.Code != "cleanup_failed" || ee.Kind != client.KindFailed {
+		t.Fatalf("StopSession with corrupt mutagen state err = %v, want cleanup_failed/KindFailed", err)
+	}
+	if len(stopRes.Warnings) == 0 {
+		t.Fatalf("StopSession cleanup failure warnings = %v, want non-empty", stopRes.Warnings)
+	}
+	if len(events) != 1 || events[0].Event != client.LaptopHookStop {
+		t.Fatalf("StopSession cleanup failure laptop events = %+v, want 1 stop event", events)
 	}
 }

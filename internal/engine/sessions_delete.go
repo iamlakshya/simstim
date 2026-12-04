@@ -160,10 +160,6 @@ func (e *Engine) cleanupDeletedSessionSideEffects(ctx context.Context, hostName,
 	return errs
 }
 
-func (e *Engine) stopSessionSync(ctx context.Context, hostName, sessionID string) {
-	_ = e.stopSessionSyncErr(ctx, hostName, sessionID)
-}
-
 func (e *Engine) stopSessionSyncErr(ctx context.Context, hostName, sessionID string) error {
 	if dir := e.store.StateDir(); dir != "" {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
