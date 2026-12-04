@@ -22,19 +22,18 @@ type stopReq struct {
 // holderLifecycle owns the holder's stop coordination, status ticker, and
 // shadow-terminal PTY writer so shutdown stops and joins every goroutine cleanly.
 type holderLifecycle struct {
-	stopCh       chan stopReq
-	stopOnce     sync.Once
-	stopRunOnce  sync.Once
-	doneCh       chan struct{}
-	tickDone     chan struct{}
-	waitDone     chan struct{}
-	proc         procrun.ProcessGuard
-	ptyEnqueueMu sync.Mutex
-	ptyMu        sync.Mutex
-	ptyClosed    bool
-	ptyQ         ptyWriteQueue
-	ptyOutStop   chan struct{}
-	ptyOutWG     sync.WaitGroup
+	stopCh      chan stopReq
+	stopOnce    sync.Once
+	stopRunOnce sync.Once
+	doneCh      chan struct{}
+	tickDone    chan struct{}
+	waitDone    chan struct{}
+	proc        procrun.ProcessGuard
+	ptyMu       sync.Mutex
+	ptyClosed   bool
+	ptyQ        ptyWriteQueue
+	ptyOutStop  chan struct{}
+	ptyOutWG    sync.WaitGroup
 }
 
 // lifecycleContext returns a context that cancels when the holder begins

@@ -27,11 +27,13 @@ var (
 )
 
 type ptyWriteQueue struct {
-	buf     []byte
-	started bool
-	wake    chan struct{}
-	space   chan struct{}
-	done    chan struct{}
+	buf         []byte
+	started     bool
+	enqueuing   bool
+	enqueueFree chan struct{}
+	wake        chan struct{}
+	space       chan struct{}
+	done        chan struct{}
 }
 
 // promotePTYMaster replaces a blocking PTY master *os.File with a non-blocking
@@ -86,12 +88,50 @@ func (h *Holder) writePTYCancel(p []byte, cancel <-chan struct{}) error {
 	return nil
 }
 
+func (h *Holder) acquirePTYEnqueue(timeoutC <-chan time.Time, cancel <-chan struct{}) error {
+	for {
+		h.life.ptyMu.Lock()
+		if h.life.ptyClosed || h.ptmx == nil {
+			h.life.ptyMu.Unlock()
+			return os.ErrClosed
+		}
+		q := &h.life.ptyQ
+		if !q.enqueuing {
+			q.enqueuing = true
+			h.life.ptyMu.Unlock()
+			return nil
+		}
+		if q.enqueueFree == nil {
+			q.enqueueFree = make(chan struct{})
+		}
+		freeCh := q.enqueueFree
+		h.life.ptyMu.Unlock()
+
+		select {
+		case <-freeCh:
+		case <-cancel:
+			return os.ErrClosed
+		case <-timeoutC:
+			return fmt.Errorf("write pty: %w", os.ErrDeadlineExceeded)
+		}
+	}
+}
+
+func (h *Holder) releasePTYEnqueue() {
+	h.life.ptyMu.Lock()
+	q := &h.life.ptyQ
+	q.enqueuing = false
+	if q.enqueueFree != nil {
+		close(q.enqueueFree)
+		q.enqueueFree = nil
+	}
+	h.life.ptyMu.Unlock()
+}
+
 func (h *Holder) writePTYBounded(p []byte, timeout time.Duration, cancel <-chan struct{}) error {
 	if len(p) == 0 {
 		return nil
 	}
-	h.life.ptyEnqueueMu.Lock()
-	defer h.life.ptyEnqueueMu.Unlock()
 
 	maxBuf := holderPTYMaxBufferedBytes
 	if maxBuf <= 0 {
@@ -107,6 +147,11 @@ func (h *Holder) writePTYBounded(p []byte, timeout time.Duration, cancel <-chan 
 		defer timer.Stop()
 		timeoutC = timer.C
 	}
+
+	if err := h.acquirePTYEnqueue(timeoutC, cancel); err != nil {
+		return err
+	}
+	defer h.releasePTYEnqueue()
 
 	rem := p
 	for len(rem) > 0 {
@@ -216,6 +261,10 @@ func (h *Holder) ptyWriteLoop(ptmx *os.File, wake <-chan struct{}, done chan str
 				close(q.space)
 				q.space = nil
 			}
+			if q.enqueueFree != nil {
+				close(q.enqueueFree)
+				q.enqueueFree = nil
+			}
 			h.life.ptyMu.Unlock()
 			return
 		}
@@ -236,6 +285,10 @@ func (h *Holder) closePTY() {
 	if h.life.ptyQ.space != nil {
 		close(h.life.ptyQ.space)
 		h.life.ptyQ.space = nil
+	}
+	if h.life.ptyQ.enqueueFree != nil {
+		close(h.life.ptyQ.enqueueFree)
+		h.life.ptyQ.enqueueFree = nil
 	}
 	signalPTYWakeLocked(&h.life.ptyQ)
 	ptmx := h.ptmx

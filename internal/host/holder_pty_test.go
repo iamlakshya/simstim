@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -246,4 +247,108 @@ func TestHolderWritePTYPreservesBytesAcrossBackpressureAndDeadline(t *testing.T)
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("delivered %d bytes != expected %d bytes (first diff around prefix)", len(got), len(payload))
 	}
+
+	// Enqueue ownership acquisition must respect both writePTY's timeout and
+	// writePTYCancel's cancel channel while an attached writer waits for space.
+	t.Run("cancellable_and_timed_enqueue_acquisition", func(t *testing.T) {
+		ptmx2, tty2, err := pty.Open()
+		if err != nil {
+			t.Fatalf("pty.Open: %v", err)
+		}
+		ptmx2 = promotePTYMaster(ptmx2)
+		defer ptmx2.Close()
+		defer tty2.Close()
+
+		oldMax2 := holderPTYMaxBufferedBytes
+		oldTimeout := holderPTYWriteTimeout
+		holderPTYMaxBufferedBytes = 4 << 10
+		holderPTYWriteTimeout = 60 * time.Millisecond
+		t.Cleanup(func() {
+			holderPTYMaxBufferedBytes = oldMax2
+			holderPTYWriteTimeout = oldTimeout
+		})
+
+		h2 := &Holder{
+			id:      "ptyenq01",
+			ptmx:    ptmx2,
+			log:     slog.New(slog.DiscardHandler),
+			clients: map[*hclient]struct{}{},
+		}
+		t.Cleanup(func() {
+			h2.closePTY()
+			waitChanBounded(h2.ptyWriterDone(), time.Second)
+		})
+
+		attachCancel := make(chan struct{})
+		attachDone := make(chan error, 1)
+		go func() {
+			attachDone <- h2.writePTYCancel(bytes.Repeat([]byte("x\n"), 65536), attachCancel)
+		}()
+
+		// Wait until the attached writer owns enqueue and is blocked waiting for space.
+		var blocked bool
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			h2.life.ptyMu.Lock()
+			blocked = h2.life.ptyQ.enqueuing && h2.life.ptyQ.space != nil
+			h2.life.ptyMu.Unlock()
+			if blocked {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !blocked {
+			t.Fatal("attached writer did not block holding enqueue ownership")
+		}
+
+		// A concurrent RPC send must time out within holderPTYWriteTimeout even
+		// while waiting to acquire enqueue ownership.
+		rpcErrCh := make(chan error, 1)
+		go func() {
+			rpcErrCh <- h2.writePTY([]byte("rpc"))
+		}()
+		select {
+		case err := <-rpcErrCh:
+			if !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("writePTY while enqueue held = %v, want os.ErrDeadlineExceeded", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("writePTY blocked indefinitely waiting for enqueue ownership")
+		}
+
+		// A concurrent cancellable writer must abort promptly when cancel closes.
+		cancel2 := make(chan struct{})
+		cancelErrCh := make(chan error, 1)
+		go func() {
+			cancelErrCh <- h2.writePTYCancel([]byte("cancelled"), cancel2)
+		}()
+		var waiting bool
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+			h2.life.ptyMu.Lock()
+			waiting = h2.life.ptyQ.enqueueFree != nil
+			h2.life.ptyMu.Unlock()
+			if waiting {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !waiting {
+			t.Fatal("second writer did not block waiting for enqueue ownership")
+		}
+		close(cancel2)
+		select {
+		case err := <-cancelErrCh:
+			if err != nil {
+				t.Fatalf("cancelled writePTYCancel = %v, want nil", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("cancelled writePTYCancel blocked indefinitely waiting for enqueue ownership")
+		}
+
+		close(attachCancel)
+		select {
+		case <-attachDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("attached writer did not exit after cancel")
+		}
+	})
 }
