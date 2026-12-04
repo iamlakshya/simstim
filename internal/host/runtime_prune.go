@@ -36,8 +36,11 @@ func PruneRuntime(ctx context.Context) ([]string, error) {
 	}
 	defer unlock()
 
-	old, err := oldRuntimeFiles()
+	old, err := oldRuntimeFiles() //nolint:contextcheck // oldRuntimeFiles uses bounded local socket liveness checks
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(old) == 0 {

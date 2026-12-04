@@ -65,10 +65,10 @@ type execInputWriter struct {
 	closeOnce sync.Once
 	maxBytes  int
 
-	mu         sync.Mutex
-	cond       *sync.Cond
-	queue      [][]byte
-	queued     int
+	mu      sync.Mutex
+	cond    *sync.Cond
+	queue   [][]byte
+	queued  int
 	eofSent bool
 	aborted bool
 	done    chan struct{}

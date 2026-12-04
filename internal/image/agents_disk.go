@@ -352,6 +352,13 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 		}
 		removed = append(removed, "sha256:"+hexName)
 	}
+	removeErrs = append(removeErrs, pruneOrphanAgentsDiskRecords(agentsDir, entries, latestHex, keepHexes, presentDisks)...)
+	sort.Strings(removed)
+	return removed, errors.Join(removeErrs...)
+}
+
+func pruneOrphanAgentsDiskRecords(agentsDir string, entries []os.DirEntry, latestHex string, keepHexes, presentDisks map[string]bool) []error {
+	var errs []error
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -361,11 +368,10 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 			continue
 		}
 		if rerr := os.Remove(filepath.Join(agentsDir, e.Name())); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			removeErrs = append(removeErrs, fmt.Errorf("remove agents disk record %s: %w", e.Name(), rerr))
+			errs = append(errs, fmt.Errorf("remove agents disk record %s: %w", e.Name(), rerr))
 		}
 	}
-	sort.Strings(removed)
-	return removed, errors.Join(removeErrs...)
+	return errs
 }
 
 func writeJSONAtomic(dst string, v any) error {

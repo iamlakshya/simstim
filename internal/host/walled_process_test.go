@@ -562,7 +562,7 @@ func TestCleanupUnadmittedSessionDiscardsDirtyWorktreeAndReportsFailure(t *testi
 
 	cause := UserError("capacity", "host is full", "Try again later.")
 	cleaned, got := cleanupUnadmittedSession(cause, id, gi)
-	if !cleaned || got != cause {
+	if !cleaned || !errors.Is(got, cause) {
 		t.Fatalf("cleanupUnadmittedSession = (%v, %v), want (true, %v)", cleaned, got, cause)
 	}
 	if _, err := os.Stat(gi.Worktree); !os.IsNotExist(err) {

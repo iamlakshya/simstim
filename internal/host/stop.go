@@ -64,7 +64,11 @@ func Stop(a api.StopArgs) (*StopResult, error) {
 		}
 		return stopSandbox(id, m, a.KeepMemory)
 	}
-	if a.KeepMemory {
+	return stopUnwalledSession(id, m, a.KeepMemory)
+}
+
+func stopUnwalledSession(id string, m *Manifest, keepMemory bool) (*StopResult, error) {
+	if keepMemory {
 		return nil, UserError("keep_memory_wall",
 			"keeping memory on stop needs a microvm sandbox, and "+m.Name+" runs without a wall",
 			"Run "+brand.Name+" stop without --keep-memory, or start the session with --wall microvm.")

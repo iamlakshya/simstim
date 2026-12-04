@@ -158,6 +158,7 @@ func TestServeSSHExecPipeExitsDespiteBackgroundDescendantHoldingStdout(t *testin
 				_ = json.Unmarshal(fr.Payload, &ed)
 				endedCh <- ed
 				return
+			default:
 			}
 		}
 	}()
