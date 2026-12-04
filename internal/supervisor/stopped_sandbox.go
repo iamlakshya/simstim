@@ -49,6 +49,14 @@ type stoppedCleanupTracker struct {
 var stoppedCleanups stoppedCleanupTracker
 
 func (t *stoppedCleanupTracker) handoff(primaryID string, sb Sandbox, waitDone <-chan struct{}, tmpDir string, unlock func()) {
+	handoffCleanup(t, primaryID, sb, waitDone, tmpDir, unlock, "stopped_sandbox_cleanup_failed", "destroy temporary stopped sandbox after late exit")
+}
+
+func (t *stoppedCleanupTracker) handoffExit(sessionID string, sb Sandbox, sbExit <-chan Exit) {
+	handoffCleanup(t, sessionID, sb, sbExit, "", nil, "stop_cleanup_failed", "destroy paused sandbox after late exit")
+}
+
+func handoffCleanup[T any](t *stoppedCleanupTracker, primaryID string, sb Sandbox, waitCh <-chan T, tmpDir string, unlock func(), auditEvent, auditPrefix string) {
 	interval := stoppedCleanupRetryIntervalForTest
 	if interval <= 0 {
 		interval = time.Second
@@ -63,14 +71,14 @@ func (t *stoppedCleanupTracker) handoff(primaryID string, sb Sandbox, waitDone <
 		defer ticker.Stop()
 		for {
 			select {
-			case <-waitDone:
+			case <-waitCh:
 				destroyErr := sb.Destroy()
 				if destroyErr == nil && tmpDir != "" {
 					_ = os.RemoveAll(tmpDir)
 				}
 				if destroyErr != nil && primaryID != "" {
-					recordStoppedCleanupAudit(primaryID, "stopped_sandbox_cleanup_failed",
-						fmt.Sprintf("destroy temporary stopped sandbox after late exit: %v", destroyErr))
+					recordStoppedCleanupAudit(primaryID, auditEvent,
+						fmt.Sprintf("%s: %v", auditPrefix, destroyErr))
 				}
 				return
 			case <-ticker.C:

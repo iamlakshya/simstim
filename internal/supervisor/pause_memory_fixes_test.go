@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -498,5 +500,152 @@ func TestPreparePauseAmbiguousErrorSendsCancelPause(t *testing.T) {
 				t.Fatal("supervisor did not exit after plain stop")
 			}
 		})
+	}
+}
+
+type wedgedPauseSandbox struct {
+	shutdownErr  error
+	killErr      error
+	done         chan struct{}
+	killCalls    atomic.Int32
+	destroyCalls atomic.Int32
+	retryKillCh  chan struct{}
+}
+
+func (*wedgedPauseSandbox) Start(context.Context) (net.Conn, error)      { return nil, nil }
+func (*wedgedPauseSandbox) Stop(context.Context, time.Duration) error    { return nil }
+func (*wedgedPauseSandbox) PauseAndSnapshot(context.Context, string) error { return nil }
+func (*wedgedPauseSandbox) ResumeVM(context.Context) error               { return nil }
+func (w *wedgedPauseSandbox) ShutdownVMM(context.Context) error          { return w.shutdownErr }
+
+func (w *wedgedPauseSandbox) Kill() error {
+	if n := w.killCalls.Add(1); n >= 2 && w.retryKillCh != nil {
+		select {
+		case w.retryKillCh <- struct{}{}:
+		default:
+		}
+	}
+	return w.killErr
+}
+
+func (w *wedgedPauseSandbox) Wait() Exit {
+	<-w.done
+	return Exit{Code: 1}
+}
+
+func (w *wedgedPauseSandbox) Destroy() error {
+	w.destroyCalls.Add(1)
+	return nil
+}
+
+func TestFinishPauseMemoryUnconfirmedExitDefersDestroyUntilWaitJoins(t *testing.T) {
+	origRetry := stoppedCleanupRetryIntervalForTest
+	stoppedCleanupRetryIntervalForTest = 10 * time.Millisecond
+	t.Cleanup(func() { stoppedCleanupRetryIntervalForTest = origRetry })
+
+	home := testhome.TempDir(t, "pm-unc")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", home)
+	id := host.NewID()
+	seedRollbackMicroVMManifest(t, id)
+	m, err := host.LoadManifest(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Run.HolderPID = 5151
+	m.Run.AgentPID = 5252
+	m.Run.Unit = "session-pmunc.service"
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	aud, err := openAuditLog(paths.AuditLog(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = aud.Close() })
+
+	sock := paths.Socket(id)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := host.ListenPrivate(sock, "test pause socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(sock) })
+
+	a, b := net.Pipe()
+	defer b.Close()
+	supLink := link.New(a, link.Supervisor, link.Options{})
+	acceptDone := make(chan struct{})
+	close(acceptDone)
+
+	sb := &wedgedPauseSandbox{
+		shutdownErr: errors.New("ch-remote shutdown-vmm failed"),
+		killErr:     errors.New("vmm still wedged"),
+		done:        make(chan struct{}),
+		retryKillCh: make(chan struct{}, 1),
+	}
+	sbExit := make(chan Exit, 1)
+	go func() { sbExit <- sb.Wait() }()
+	var closeOnce sync.Once
+	releaseVMM := func() {
+		closeOnce.Do(func() { close(sb.done) })
+	}
+	t.Cleanup(func() {
+		releaseVMM()
+		stoppedCleanups.wg.Wait()
+	})
+
+	s := &Supervisor{
+		id:                 id,
+		opt:                Options{StopGrace: 30 * time.Millisecond},
+		sbExitWaitOverride: 30 * time.Millisecond,
+		log:                slog.New(slog.DiscardHandler),
+		audit:              aud,
+		ln:                 ln,
+		sb:                 sb,
+		link:               supLink,
+		m:                  m,
+		sessions:           map[string]*sandboxSession{id: {id: id, m: m}},
+		doneCh:             make(chan struct{}),
+		acceptDone:         acceptDone,
+		conns:              map[net.Conn]struct{}{},
+		portGrants:         map[int]*portGrant{},
+	}
+
+	err = s.finishPauseMemory(stopRequest{kind: stopKindPauseMemory, reason: "paused"}, sbExit)
+	if err == nil || !strings.Contains(err.Error(), "did not confirm exit") {
+		t.Fatalf("finishPauseMemory err = %v, want unconfirmed exit error", err)
+	}
+	if got := sb.destroyCalls.Load(); got != 0 {
+		t.Fatalf("destroyCalls before VMM exit = %d, want 0 (control sockets must remain intact)", got)
+	}
+	reloaded, lerr := host.LoadManifest(id)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if reloaded.Status.State != host.StateErrored || reloaded.Run.HolderPID != 5151 || reloaded.Run.Unit != "session-pmunc.service" {
+		t.Fatalf("manifest after unconfirmed pause = (%q, %+v), want StateErrored with preserved Run ownership", reloaded.Status.State, reloaded.Run)
+	}
+	if _, statErr := os.Stat(sock); statErr != nil {
+		t.Fatalf("socket file removed on unconfirmed pause: %v", statErr)
+	}
+
+	// Verify the retained owner retries Kill() while Wait() is still blocked.
+	select {
+	case <-sb.retryKillCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retained cleanup owner did not retry Kill() while VMM remained unconfirmed")
+	}
+	if got := sb.destroyCalls.Load(); got != 0 {
+		t.Fatalf("destroyCalls before Wait() returned = %d, want 0", got)
+	}
+
+	// Once Wait() confirms VMM exit, the retained owner calls Destroy() and finishes.
+	releaseVMM()
+	stoppedCleanups.wg.Wait()
+	if got := sb.destroyCalls.Load(); got != 1 {
+		t.Fatalf("destroyCalls after late VMM exit = %d, want 1", got)
 	}
 }

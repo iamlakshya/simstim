@@ -387,11 +387,12 @@ func (s *Supervisor) finishPauseMemory(sr stopRequest, sbExit <-chan Exit) error
 			}
 		}
 	}
-	destroyErr := s.sb.Destroy()
 	if !confirmed {
-		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr, destroyErr)
-		return errors.Join(stopErr, destroyErr, tailErr)
+		tailErr := s.finishUnconfirmedStopTail(sr, stopStart, stopErr, nil)
+		stoppedCleanups.handoffExit(s.id, s.sb, sbExit)
+		return errors.Join(stopErr, tailErr)
 	}
+	destroyErr := s.sb.Destroy()
 
 	auditEvent := "pause_memory"
 	stopEventReason := "stop"
