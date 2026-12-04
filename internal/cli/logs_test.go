@@ -414,3 +414,72 @@ func TestLogsFailsClosedOnCorruptConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestLogsUnresolvedSecretWarningFormatsJSONAndText(t *testing.T) {
+	th := newTestHost(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(noInputEnv, "1")
+
+	id := api.NewSessionID()
+	sessDir := filepath.Join(th.h.Home, ".local", "state", brand.Name, "sessions", id)
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	m := host.Manifest{
+		Schema: 1, ID: id, Name: "warn-sec", Agent: host.AgentInfo{Kind: "claude"}, Cwd: "/work/app",
+		CreatedAt: now.Add(-time.Minute),
+		Status:    host.Status{State: host.StateStopped, Since: now.Add(-10 * time.Second)},
+		Secrets:   []string{"BROKEN_KEY"},
+	}
+	mb, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(sessDir, "manifest.json"), mb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessDir, "setup.log"), []byte(now.Format(time.RFC3339)+" hello logs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgDir := os.Getenv("XDG_CONFIG_HOME")
+	cfgPath := filepath.Join(cfgDir, brand.Name, "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("[secrets]\nBROKEN_KEY = \"exit 1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Text mode emits human-readable warning on stderr.
+	var textOut, textErr bytes.Buffer
+	cmd := Root()
+	cmd.SetOut(&textOut)
+	cmd.SetErr(&textErr)
+	cmd.SetArgs([]string{"logs", "box/warn-sec"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("logs text: %v (stderr=%q)", err, textErr.String())
+	}
+	if !strings.Contains(textErr.String(), "Warning:") || !strings.Contains(textErr.String(), "BROKEN_KEY") {
+		t.Fatalf("text stderr = %q, want Warning mentioning BROKEN_KEY", textErr.String())
+	}
+
+	// --json mode emits a valid schema.WarningLine JSON object on stderr.
+	var jsonOut, jsonErr bytes.Buffer
+	jcmd := Root()
+	jcmd.SetOut(&jsonOut)
+	jcmd.SetErr(&jsonErr)
+	jcmd.SetArgs([]string{"logs", "box/warn-sec", "--json"})
+	if err := jcmd.Execute(); err != nil {
+		t.Fatalf("logs --json: %v (stderr=%q)", err, jsonErr.String())
+	}
+	errLines := strings.Split(strings.TrimSpace(jsonErr.String()), "\n")
+	if len(errLines) != 1 {
+		t.Fatalf("logs --json stderr lines = %q, want 1 JSON warning line", jsonErr.String())
+	}
+	var wl schema.WarningLine
+	if err := json.Unmarshal([]byte(errLines[0]), &wl); err != nil {
+		t.Fatalf("logs --json stderr not valid JSON WarningLine: %v (%q)", err, errLines[0])
+	}
+	if wl.V != schema.Version || wl.Warning.Code != "secret_redaction_incomplete" || !strings.Contains(wl.Warning.Message, "BROKEN_KEY") {
+		t.Fatalf("logs --json warning = %+v, want code=secret_redaction_incomplete mentioning BROKEN_KEY", wl)
+	}
+}
