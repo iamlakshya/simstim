@@ -130,11 +130,48 @@ func decodeBoundedJSON(r io.Reader, maxBytes int64, timeout time.Duration, dst a
 	if maxBytes <= 0 {
 		maxBytes = 1 << 20
 	}
-	if timeout > 0 {
-		if ds, ok := r.(readDeadlineSetter); ok {
-			_ = ds.SetReadDeadline(time.Now().Add(timeout))
+	b, err := readBoundedBytes(r, maxBytes, timeout)
+	if err != nil {
+		return err
+	}
+	if int64(len(b)) > maxBytes {
+		return fmt.Errorf("%w (%d bytes)", errRequestTooBig, maxBytes)
+	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) == 0 {
+		return io.EOF
+	}
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return fmt.Errorf("decode request json: %w", err)
+	}
+	return nil
+}
+
+func readBoundedBytes(r io.Reader, maxBytes int64, timeout time.Duration) ([]byte, error) {
+	if timeout <= 0 {
+		return io.ReadAll(io.LimitReader(r, maxBytes+1))
+	}
+	if ds, ok := r.(readDeadlineSetter); ok {
+		if err := ds.SetReadDeadline(time.Now().Add(timeout)); err == nil {
 			defer func() { _ = ds.SetReadDeadline(time.Time{}) }()
+			b, rerr := io.ReadAll(io.LimitReader(r, maxBytes+1))
+			if errors.Is(rerr, os.ErrDeadlineExceeded) {
+				return nil, errRequestTimeout
+			}
+			return b, rerr
 		}
+	}
+	if f, ok := r.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+			return io.ReadAll(io.LimitReader(r, maxBytes+1))
+		}
+	}
+	closer, canClose := r.(io.Closer)
+	if !canClose {
+		// In-memory or non-closable reader (such as *strings.Reader or
+		// *bytes.Reader): read synchronously without spawning an unowned
+		// goroutine that could leak on timeout.
+		return io.ReadAll(io.LimitReader(r, maxBytes+1))
 	}
 	type readRes struct {
 		b   []byte
@@ -145,33 +182,17 @@ func decodeBoundedJSON(r io.Reader, maxBytes int64, timeout time.Duration, dst a
 		b, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 		ch <- readRes{b: b, err: err}
 	}()
-	var res readRes
-	if timeout > 0 {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case res = <-ch:
-		case <-timer.C:
-			return errRequestTimeout
-		}
-	} else {
-		res = <-ch
-	}
-	if res.err != nil {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
 		if errors.Is(res.err, os.ErrDeadlineExceeded) {
-			return errRequestTimeout
+			return nil, errRequestTimeout
 		}
-		return res.err
+		return res.b, res.err
+	case <-timer.C:
+		_ = closer.Close()
+		<-ch
+		return nil, errRequestTimeout
 	}
-	if int64(len(res.b)) > maxBytes {
-		return fmt.Errorf("%w (%d bytes)", errRequestTooBig, maxBytes)
-	}
-	trimmed := bytes.TrimSpace(res.b)
-	if len(trimmed) == 0 {
-		return io.EOF
-	}
-	if err := json.Unmarshal(trimmed, dst); err != nil {
-		return fmt.Errorf("decode request json: %w", err)
-	}
-	return nil
 }

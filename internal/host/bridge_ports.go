@@ -40,7 +40,8 @@ func (b *bridge) handlePortGrant(req proto.Request) {
 		Port  int    `json:"port"`
 		Lease string `json:"lease,omitempty"`
 	}{Port: a.Port, Lease: a.Lease}
-	res, err := HolderRequest(a.ID, req.Op, payload, 5*time.Second)
+	targetID := sandboxRootID(m)
+	res, err := HolderRequest(targetID, req.Op, payload, 5*time.Second)
 	if err != nil {
 		b.reply(req.ID, nil, err)
 		return

@@ -23,12 +23,12 @@ func (b *bridge) dispatchAttach(ctx context.Context, payload []byte) {
 	}
 	b.note("attach", 0)
 	if err := b.attach(ctx, a); err != nil {
-		if werr := b.w.WriteJSON(proto.TError, proto.Error{
+		if werr := b.writeJSON(proto.TError, proto.Error{
 			Code:    "attach_failed",
 			Message: err.Error(),
 			Hint:    "List sessions; it may have been deleted.",
-		}); werr != nil {
-			b.failTransport()
+		}); werr != nil && !b.closing.Load() {
+			b.failTransport(werr)
 		}
 	}
 }
@@ -83,37 +83,46 @@ func (b *bridge) attach(ctx context.Context, a proto.Attach) error {
 	return nil
 }
 
+func (b *bridge) clearHolderConn(conn net.Conn) bool {
+	b.mu.Lock()
+	mine := b.holder == conn
+	if mine {
+		b.holder, b.hw = nil, nil
+	}
+	b.mu.Unlock()
+	return mine
+}
+
 func (b *bridge) relayHolder(conn net.Conn, hr *bufio.Reader) {
 	defer b.wg.Done()
 	for {
 		f, err := proto.Read(hr)
 		if err != nil {
-			b.mu.Lock()
-			mine := b.holder == conn
-			if mine {
-				b.holder, b.hw = nil, nil
-			}
-			b.mu.Unlock()
+			mine := b.clearHolderConn(conn)
 			conn.Close()
 			if mine && !b.closing.Load() {
-				if werr := b.w.WriteJSON(proto.TError, proto.Error{
+				if werr := b.writeJSON(proto.TError, proto.Error{
 					Code:    "session_gone",
 					Message: "the session stopped",
 					Hint:    "List sessions to check its status, or start a new one.",
-				}); werr != nil {
-					b.failTransport()
+				}); werr != nil && !b.closing.Load() {
+					b.failTransport(werr)
 				}
 			}
 			return
 		}
 		if b.closing.Load() {
+			b.clearHolderConn(conn)
 			conn.Close()
 			return
 		}
 		switch f.Type {
 		case proto.TAttached, proto.TOutput, proto.TSnapshot, proto.TEnded, proto.TError:
-			if err := b.w.Write(f.Type, f.Payload); err != nil {
-				b.failTransport()
+			if err := b.writeFrame(f.Type, f.Payload); err != nil {
+				b.clearHolderConn(conn)
+				if !b.closing.Load() {
+					b.failTransport(err)
+				}
 				conn.Close()
 				return
 			}

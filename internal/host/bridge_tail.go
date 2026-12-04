@@ -147,8 +147,8 @@ func (b *bridge) serveBridgeLinkStream(
 	watchDirs []string,
 	onChange func(st *link.Stream) error,
 ) bool {
-	if err := b.w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: true}); err != nil {
-		b.failTransport()
+	if err := b.writeJSON(proto.TResponse, proto.Response{ID: reqID, OK: true}); err != nil {
+		b.failTransport(err)
 		return true
 	}
 

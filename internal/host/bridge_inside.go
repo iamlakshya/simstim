@@ -41,7 +41,7 @@ func (b *bridge) refuseInside(f proto.Frame, callerErr error) bool {
 	}
 	switch f.Type {
 	case proto.TAttach:
-		_ = b.w.WriteJSON(proto.TError, pe)
+		_ = b.writeJSON(proto.TError, pe)
 		return true
 	case proto.TRequest:
 		var req proto.Request

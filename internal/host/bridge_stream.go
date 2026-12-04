@@ -83,9 +83,9 @@ func (b *bridge) serveStream(ctx context.Context, req proto.Request, r *bufio.Re
 		b.reply(req.ID, nil, err)
 		return false
 	}
-	if werr := b.w.WriteJSON(proto.TResponse, resp); werr != nil {
+	if werr := b.writeJSON(proto.TResponse, resp); werr != nil {
 		_ = supConn.Close()
-		b.failTransport()
+		b.failTransport(werr)
 		return true
 	}
 	if !resp.OK {
@@ -157,7 +157,7 @@ func (b *bridge) serveStoppedSFTP(m *Manifest, rootID string, reqID uint64, r *b
 		stoppedM = rootM
 	}
 	return WalledStoppedSFTP(stoppedM, reqID, r, out, func(resp proto.Response) error {
-		return b.w.WriteJSON(proto.TResponse, resp)
+		return b.writeJSON(proto.TResponse, resp)
 	}, cancelReaderFunc(b.rawIn), cancelWriterFunc(out))
 }
 

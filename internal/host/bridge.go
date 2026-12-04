@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,57 +21,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
-
-// bridgeExtraFeatures are bridge capabilities not tied to one specific
-// api.BridgeOps() entry (attach replay, paste uploads, hooks, worktrees,
-// tracing, secrets, mkdir, setup trust, memory snapshots, pull bundles,
-// SSH keys and continue). Operation features are derived directly from
-// api.BridgeOps() in buildBridgeFeatures.
-var bridgeExtraFeatures = []string{
-	"attach.replay",
-	"upload",
-	"put",
-	"hooks",
-	"worktree",
-	"trace",
-	"secrets",
-	"mkdir",
-	"setup.trust",
-	api.FeatureKeepMemory,
-	api.FeaturePullBundle,
-	api.FeatureSSHKey,
-	api.FeatureContinue,
-}
-
-func buildBridgeFeatures() []string {
-	seen := make(map[string]bool, len(bridgeExtraFeatures)+32)
-	out := make([]string, 0, len(bridgeExtraFeatures)+32)
-	add := func(f string) {
-		if f == "" || seen[f] {
-			return
-		}
-		seen[f] = true
-		out = append(out, f)
-	}
-	for _, f := range bridgeExtraFeatures {
-		add(f)
-	}
-	for _, spec := range api.BridgeOps() {
-		add(spec.Feature)
-	}
-	return out
-}
-
-// Features lists the capabilities this host helper advertises in its hello
-// frame. Built explicitly in one place from bridgeExtraFeatures and
-// api.BridgeOps() without package init() mutations.
-var Features = buildBridgeFeatures()
-
-// BridgeFeatures returns a fresh copy of Features so callers cannot mutate
-// the package-level advertisement slice.
-func BridgeFeatures() []string {
-	return slices.Clone(Features)
-}
 
 const defaultBridgeErrorHint = "Retry the command, or check host health with doctor."
 
@@ -85,10 +33,13 @@ var bridgeAttachHandshakeTimeout = 10 * time.Second
 var maxBridgeConcurrentRequests = 32
 
 type bridge struct {
+	wmu     sync.Mutex
 	w       *proto.Writer
 	rawIn   io.Reader
 	cancel  context.CancelFunc
 	closing atomic.Bool
+	terrMu  sync.Mutex
+	terr    error
 	reqSem  chan struct{}
 	wg      sync.WaitGroup
 
@@ -162,7 +113,9 @@ func RunBridge(in io.Reader, out io.Writer) error {
 	// bridge debug recording. Non-context legacy ops (such as git worktree
 	// creation in OpNew) stay tracked in liveRequests for EndBridge().
 	defer func() {
+		b.wmu.Lock()
 		b.closing.Store(true)
+		b.wmu.Unlock()
 		cancel()
 		b.closeHolder()
 		b.wg.Wait()
@@ -173,20 +126,29 @@ func RunBridge(in io.Reader, out io.Writer) error {
 	}()
 	callerErr := CheckCaller() // bridge_inside.go
 	for {
+		if b.closing.Load() || ctx.Err() != nil {
+			return b.getTransportErr()
+		}
 		f, err := proto.Read(r)
 		if err != nil {
+			if terr := b.getTransportErr(); terr != nil {
+				return terr
+			}
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
+		}
+		if b.closing.Load() || ctx.Err() != nil {
+			return b.getTransportErr()
 		}
 		if callerErr != nil && b.refuseInside(f, callerErr) {
 			continue
 		}
 		switch f.Type {
 		case proto.TPing:
-			if werr := w.Write(proto.TPong, proto.Pong(f.Payload, diag.Now())); werr != nil {
-				b.failTransport()
+			if werr := b.writeFrame(proto.TPong, proto.Pong(f.Payload, diag.Now())); werr != nil {
+				b.failTransport(werr)
 				return werr
 			}
 		case proto.TRequest:
@@ -219,9 +181,57 @@ func RunBridge(in io.Reader, out io.Writer) error {
 	}
 }
 
-func (b *bridge) failTransport() {
+func (b *bridge) writeFrame(typ proto.Type, payload []byte) error {
+	b.wmu.Lock()
+	defer b.wmu.Unlock()
+	if b.closing.Load() {
+		return io.ErrClosedPipe
+	}
+	return b.w.Write(typ, payload)
+}
+
+func (b *bridge) writeJSON(typ proto.Type, v any) error {
+	b.wmu.Lock()
+	defer b.wmu.Unlock()
+	if b.closing.Load() {
+		return io.ErrClosedPipe
+	}
+	return b.w.WriteJSON(typ, v)
+}
+
+func (b *bridge) getTransportErr() error {
+	b.terrMu.Lock()
+	defer b.terrMu.Unlock()
+	return b.terr
+}
+
+func (b *bridge) failTransport(err error) {
+	if err != nil {
+		b.terrMu.Lock()
+		if b.terr == nil {
+			b.terr = err
+		}
+		b.terrMu.Unlock()
+	}
+	b.wmu.Lock()
+	b.closing.Store(true)
+	b.wmu.Unlock()
 	if b.cancel != nil {
 		b.cancel()
+	}
+	b.closeHolder()
+	interruptInputReader(b.rawIn)
+}
+
+func interruptInputReader(r io.Reader) {
+	if r == nil {
+		return
+	}
+	if rd, ok := r.(readDeadlineSetter); ok {
+		_ = rd.SetReadDeadline(time.Now())
+	}
+	if c, ok := r.(io.Closer); ok {
+		_ = c.Close()
 	}
 }
 
@@ -308,7 +318,7 @@ func (b *bridge) reply(id uint64, v any, err error) {
 			resp.Result = raw
 		}
 	}
-	werr := b.w.WriteJSON(proto.TResponse, resp)
+	werr := b.writeJSON(proto.TResponse, resp)
 	if errors.Is(werr, proto.ErrFrameTooBig) {
 		tooBig := proto.Response{
 			ID: id,
@@ -319,10 +329,10 @@ func (b *bridge) reply(id uint64, v any, err error) {
 				Hint:    "Narrow the query with --limit or --since, or use streaming follow mode.",
 			},
 		}
-		werr = b.w.WriteJSON(proto.TResponse, tooBig)
+		werr = b.writeJSON(proto.TResponse, tooBig)
 	}
-	if werr != nil {
-		b.failTransport()
+	if werr != nil && !b.closing.Load() {
+		b.failTransport(werr)
 	}
 }
 
