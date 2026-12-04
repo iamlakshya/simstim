@@ -732,8 +732,8 @@ func TestGoIndexMirrorExpandedWindowRetainsEntries(t *testing.T) {
 				t1 := baseNow.Add(-2 * time.Hour).Format(time.RFC3339Nano)
 				body = fmt.Sprintf("{\"Path\":\"example.com/recent\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n", t1)
 			case 1:
-				n := pageCalls.Add(1)
-				if n == 1 {
+				switch pageCalls.Add(1) {
+				case 1:
 					// Return a full 2000-entry page so walkFrom loops to page 2,
 					// letting refreshOnce fire mid-expansion after page 1 is ingested.
 					var b strings.Builder
@@ -744,11 +744,11 @@ func TestGoIndexMirrorExpandedWindowRetainsEntries(t *testing.T) {
 						fmt.Fprintf(&b, "{\"Path\":\"example.com/p%d\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n", i, ts.Format(time.RFC3339Nano))
 					}
 					body = b.String()
-				} else if n == 2 {
+				case 2:
 					close(page1Ingested)
 					<-releasePage2
 					body = ""
-				} else {
+				default:
 					// refreshOnce incremental fetch
 					body = ""
 				}

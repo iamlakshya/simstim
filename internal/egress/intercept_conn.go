@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -193,6 +195,66 @@ func (s *Server) rejectInterceptPolicyChange(w http.ResponseWriter, r *http.Requ
 		Decision: string(ActionDeny), Why: "denied by policy update",
 	})
 	http.Error(w, body, http.StatusForbidden)
+}
+
+func (s *Server) wrapInterceptUpgradeResponse(resp *http.Response, state *interceptReqState, emit func(upDelta, down int64)) {
+	rw, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		state.flow.addCloser(resp.Body)
+		emit(0, 0)
+		return
+	}
+	var budget *UploadBudget
+	if !state.skipUploadLimit {
+		budget = s.UploadBudget
+	}
+	auditRW := &auditReadWriteCloser{
+		ReadWriteCloser: rw,
+		budget:          budget,
+		host:            state.host,
+		onDone: func(up, down, used, limit int64, budgetHit bool) {
+			if budgetHit {
+				if !state.audited.Swap(true) {
+					s.auditUploadBudget(state.host, state.port, string(ModeIntercept), state.canon.Method, state.redactedPath, state.uploadedBytes()+up, down, used, limit)
+				}
+				return
+			}
+			emit(up, down)
+		},
+	}
+	state.flow.addCloser(auditRW)
+	resp.Body = auditRW
+}
+
+func (s *Server) scanInterceptBoundResponse(resp *http.Response, state *interceptReqState) (int, error) {
+	data, err := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+	if err != nil {
+		return 0, fmt.Errorf("decode bound host response: %w", err)
+	}
+	scanned, _, minted, merr := s.Mint.ScanAndMintResponse(state.host, data)
+	if merr != nil {
+		return 0, fmt.Errorf("scan bound host response: %w", merr)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(scanned))
+	resp.ContentLength = int64(len(scanned))
+	resp.Header.Del("Content-Encoding")
+	resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
+	if len(minted) == 0 {
+		return 0, nil
+	}
+	s.Redactor.Merge(s.Mint.RedactMapFor(minted))
+	ids := make([]string, 0, len(minted))
+	for _, m := range minted {
+		ids = append(ids, m.PatternID)
+	}
+	s.emitAudit(AuditEvent{
+		Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
+		Method: state.canon.Method, Path: state.redactedPath,
+		Status: resp.StatusCode, Rule: "secret_minted", Secret: state.secretName,
+		Decision: string(ActionAllow), Minted: len(minted),
+		Why: fmt.Sprintf("replaced %d minted credential(s): %v", len(minted), ids),
+	})
+	return len(minted), nil
 }
 
 func isEventStreamResponse(resp *http.Response) bool {

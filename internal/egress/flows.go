@@ -293,44 +293,49 @@ func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, cl *classify.Classifier,
 		dec := eng.Decide(Request{Host: f.host, Port: f.port})
 		return dec.Action != ActionAllow
 	case flowInterceptReq, flowHTTP:
-		dec := eng.DecideHTTP(Request{
-			Host:   f.host,
-			Port:   f.port,
-			Method: f.method,
-			Path:   f.path,
-		})
-		if dec.Action != ActionAllow {
-			return true
-		}
-		if _, denied := classifierPathDeny(eng, cl, f.host, f.method, f.path, dec.Rule, f.tunnelRule); denied {
-			return true
-		}
-		if pushGrantDenied(eng, f.host, f.method, f.path) {
-			return true
-		}
-		if !eng.NeedsServiceBody(f.host, f.method, f.path) {
-			if sdec := eng.CheckServiceRequest(f.host, f.port, f.method, f.path, nil); !sdec.Allowed {
-				return true
-			}
-		}
-		return false
+		return shouldEvictHTTPFlow(eng, cl, f)
 	case flowGateway:
-		dec := eng.DecideGateway(f.host, f.port, f.method, f.path)
-		if dec.Action != ActionAllow {
-			return true
-		}
-		for _, grant := range f.gwGrants {
-			if !eng.ToolAllowed(f.host, grant) {
-				return true
-			}
-		}
-		if f.gwSearch && eng.Preset() == PresetLocked && !eng.ToolAllowed(f.host, ToolGrantWebSearch) {
-			return true
-		}
-		return false
+		return shouldEvictGatewayFlow(eng, f)
 	default:
 		return false
 	}
+}
+
+func shouldEvictHTTPFlow(eng *Engine, cl *classify.Classifier, f *activeFlow) bool {
+	dec := eng.DecideHTTP(Request{
+		Host:   f.host,
+		Port:   f.port,
+		Method: f.method,
+		Path:   f.path,
+	})
+	if dec.Action != ActionAllow {
+		return true
+	}
+	if _, denied := classifierPathDeny(eng, cl, f.host, f.method, f.path, dec.Rule, f.tunnelRule); denied {
+		return true
+	}
+	if pushGrantDenied(eng, f.host, f.method, f.path) {
+		return true
+	}
+	if !eng.NeedsServiceBody(f.host, f.method, f.path) {
+		if sdec := eng.CheckServiceRequest(f.host, f.port, f.method, f.path, nil); !sdec.Allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldEvictGatewayFlow(eng *Engine, f *activeFlow) bool {
+	dec := eng.DecideGateway(f.host, f.port, f.method, f.path)
+	if dec.Action != ActionAllow {
+		return true
+	}
+	for _, grant := range f.gwGrants {
+		if !eng.ToolAllowed(f.host, grant) {
+			return true
+		}
+	}
+	return f.gwSearch && eng.Preset() == PresetLocked && !eng.ToolAllowed(f.host, ToolGrantWebSearch)
 }
 
 // flowHijackWriter wraps an http.ResponseWriter so hijacked WebSocket

@@ -372,60 +372,14 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 		})
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		if rw, ok := resp.Body.(io.ReadWriteCloser); ok {
-			var budget *UploadBudget
-			if !state.skipUploadLimit {
-				budget = s.UploadBudget
-			}
-			auditRW := &auditReadWriteCloser{
-				ReadWriteCloser: rw,
-				budget:          budget,
-				host:            state.host,
-				onDone: func(up, down, used, limit int64, budgetHit bool) {
-					if budgetHit {
-						if !state.audited.Swap(true) {
-							s.auditUploadBudget(state.host, state.port, string(ModeIntercept), state.canon.Method, state.redactedPath, state.uploadedBytes()+up, down, used, limit)
-						}
-						return
-					}
-					emit(up, down)
-				},
-			}
-			state.flow.addCloser(auditRW)
-			resp.Body = auditRW
-			return nil
-		}
-		state.flow.addCloser(resp.Body)
-		emit(0, 0)
+		s.wrapInterceptUpgradeResponse(resp, state, emit)
 		return nil
 	}
 	if state.boundHost && s.Mint != nil && !isEventStreamResponse(resp) && resp.Body != nil && resp.Body != http.NoBody {
-		data, err := WrapDecodedResponse(resp, MaxDecodedBodyBytes)
+		var err error
+		mintedCount, err = s.scanInterceptBoundResponse(resp, state)
 		if err != nil {
-			return fmt.Errorf("decode bound host response: %w", err)
-		}
-		scanned, _, minted, merr := s.Mint.ScanAndMintResponse(state.host, data)
-		if merr != nil {
-			return fmt.Errorf("scan bound host response: %w", merr)
-		}
-		resp.Body = io.NopCloser(bytes.NewReader(scanned))
-		resp.ContentLength = int64(len(scanned))
-		resp.Header.Del("Content-Encoding")
-		resp.Header.Set("Content-Length", strconv.Itoa(len(scanned)))
-		if len(minted) > 0 {
-			mintedCount = len(minted)
-			s.Redactor.Merge(s.Mint.RedactMapFor(minted))
-			ids := make([]string, 0, len(minted))
-			for _, m := range minted {
-				ids = append(ids, m.PatternID)
-			}
-			s.emitAudit(AuditEvent{
-				Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
-				Method: state.canon.Method, Path: state.redactedPath,
-				Status: resp.StatusCode, Rule: "secret_minted", Secret: state.secretName,
-				Decision: string(ActionAllow), Minted: mintedCount,
-				Why: fmt.Sprintf("replaced %d minted credential(s): %v", mintedCount, ids),
-			})
+			return err
 		}
 	}
 	if resp.Body == nil || resp.Body == http.NoBody {

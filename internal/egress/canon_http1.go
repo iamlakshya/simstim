@@ -163,7 +163,7 @@ func validateHTTP1RequestLine(line []byte) (int, int, error) {
 // Passthrough mode is only enabled after the server actually hijacks the
 // connection (for example after an upstream 101 Switching Protocols upgrade),
 // never from an unconfirmed client Upgrade header.
-const http1RejectTokenHeader = "X-Egress-HTTP1-Reject"
+const http1RejectSentinelHeader = "X-Egress-HTTP1-Reject"
 
 type validatingHTTP1Conn struct {
 	net.Conn
@@ -220,7 +220,7 @@ func (c *validatingHTTP1Conn) matchReject(r *http.Request) error {
 	c.rejectMu.Lock()
 	token, rerr := c.rejectToken, c.rejectErr
 	c.rejectMu.Unlock()
-	if rerr == nil || token == "" || r.Header.Get(http1RejectTokenHeader) != token {
+	if rerr == nil || token == "" || r.Header.Get(http1RejectSentinelHeader) != token {
 		return nil
 	}
 	return rerr
@@ -392,7 +392,7 @@ func (c *validatingHTTP1Conn) reject(err error) {
 	c.rejectErr = err
 	c.rejectToken = token
 	c.rejectMu.Unlock()
-	c.pending = fmt.Appendf(nil, "GET / HTTP/1.1\r\nHost: reject.invalid\r\nConnection: close\r\n%s: %s\r\n\r\n", http1RejectTokenHeader, token)
+	c.pending = fmt.Appendf(nil, "GET / HTTP/1.1\r\nHost: reject.invalid\r\nConnection: close\r\n%s: %s\r\n\r\n", http1RejectSentinelHeader, token)
 }
 
 func readRawHTTP1Head(br *bufio.Reader, maxBytes int) ([]byte, error) {
