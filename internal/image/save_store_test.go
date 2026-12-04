@@ -215,6 +215,18 @@ func TestPromoteStagedSaveRequiresRootfsAndPreservesStagingOnRetry(t *testing.T)
 		t.Fatalf("expected orphaned incoming lock file to be pruned, err=%v", err)
 	}
 
+	// 4b. KeepSaved on a missing saveID when images/incoming/ already exists
+	// must return CodeNotFound without creating a stray .<saveID>.lock file.
+	missingID := NewSaveID()
+	if _, _, err := store.KeepSaved(missingID); err == nil {
+		t.Fatal("KeepSaved(missingID) unexpectedly succeeded")
+	} else if ie, ok := AsError(err); !ok || ie.Code != CodeNotFound {
+		t.Fatalf("KeepSaved(missingID) err = %v, want CodeNotFound", err)
+	}
+	if _, statErr := os.Stat(store.incomingLockPath(missingID)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("KeepSaved(missingID) left stray lock file behind: err=%v", statErr)
+	}
+
 	// 5. Releasing an incoming lock with removeLock=true while a waiter is
 	// queued must NOT unlink .<saveID>.lock (preventing flock inode splits):
 	// the waiter acquires the same inode and a third caller must see ErrBusy.

@@ -90,8 +90,7 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 	if err != nil {
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
-	incDir := filepath.Dir(stageDir)
-	if _, statErr := os.Stat(incDir); errors.Is(statErr, os.ErrNotExist) {
+	if _, statErr := os.Stat(stageDir); errors.Is(statErr, os.ErrNotExist) {
 		return api.ImageRecord{}, SaveMeta{}, savedNotFoundError(saveID)
 	}
 	// Acquire the per-saveID incoming lock under the persistent .locks.lock
@@ -108,6 +107,9 @@ func (s *Store) KeepSaved(saveID string) (api.ImageRecord, SaveMeta, error) {
 
 	meta, hexDigest, gotRoot, gotBlocks, gotSize, err := readAndVerifyStagedSave(stageDir, saveID)
 	if err != nil {
+		if _, statErr := os.Stat(stageDir); errors.Is(statErr, os.ErrNotExist) {
+			removeIncLock = true
+		}
 		return api.ImageRecord{}, SaveMeta{}, err
 	}
 
