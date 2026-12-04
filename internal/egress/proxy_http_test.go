@@ -395,3 +395,126 @@ func TestProxyHTTPPlainBodyReadDeadlines(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyHTTPUpgradeEnforcesUploadBudgetAndNilRespHasTryHint(t *testing.T) {
+	t.Parallel()
+
+	// 1. Plain-HTTP 101 Switching Protocols upgrade enforces UploadBudget and audits upload_budget.
+	upLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	t.Cleanup(func() { _ = upLis.Close() })
+
+	upDone := make(chan int64, 1)
+	go func() {
+		conn, aerr := upLis.Accept()
+		if aerr != nil {
+			upDone <- -1
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		for {
+			line, rerr := br.ReadString('\n')
+			if rerr != nil || line == "\r\n" {
+				break
+			}
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		n, _ := io.Copy(io.Discard, br)
+		upDone <- n
+	}()
+
+	rec := &auditRecorder{}
+	eng, err := NewEngine(Config{
+		Session: "s/ws-budget",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Allow: []string{"ws.example:80", "eof.example:80"}},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+	}
+	dialer := &SafeDialer{
+		Addrs:    ap,
+		Engine:   eng,
+		Resolver: staticTestResolver{netip.MustParseAddr("93.184.216.34")},
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upLis.Addr().String())
+		},
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine:       eng,
+		Addrs:        ap,
+		Dialer:       dialer,
+		UploadBudget: NewUploadBudget(16),
+		Audit:        rec.add,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+
+	proxySrv := httptest.NewServer(srv)
+	t.Cleanup(proxySrv.Close)
+
+	conn, err := net.DialTimeout("tcp", proxySrv.Listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	if _, err := io.WriteString(conn, "GET http://ws.example/chat HTTP/1.1\r\nHost: ws.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+		t.Fatalf("write upgrade request: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("ReadResponse: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+
+	// Send 64 bytes against a 16-byte upload budget; relay must terminate at 16 bytes.
+	_, _ = io.WriteString(conn, strings.Repeat("A", 64))
+	received := <-upDone
+	if received < 0 || received > 16 {
+		t.Fatalf("upstream received %d bytes across upgraded WebSocket, want <= 16", received)
+	}
+	// Drain until the evicted proxy closes the client socket.
+	_, _ = io.Copy(io.Discard, br)
+
+	rec.waitFor(t, func(ev AuditEvent) bool {
+		return ev.Host == "ws.example" && ev.Rule == "upload_budget" && ev.Decision == string(ActionDeny)
+	})
+
+	// 2. Upstream EOF returns 502 with exactly one Try: hint.
+	eofLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen eof upstream: %v", err)
+	}
+	t.Cleanup(func() { _ = eofLis.Close() })
+	go func() {
+		if c, aerr := eofLis.Accept(); aerr == nil {
+			_ = c.Close()
+		}
+	}()
+	dialer.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, eofLis.Addr().String())
+	}
+	rec502 := httptest.NewRecorder()
+	srv.ServeHTTP(rec502, httptest.NewRequest(http.MethodGet, "http://eof.example/fail", nil))
+	if rec502.Code != http.StatusBadGateway {
+		t.Fatalf("upstream EOF status = %d, want 502", rec502.Code)
+	}
+	if got := strings.Count(rec502.Body.String(), "Try:"); got != 1 {
+		t.Fatalf("upstream EOF body = %q, want exactly one Try: hint (got %d)", rec502.Body.String(), got)
+	}
+}

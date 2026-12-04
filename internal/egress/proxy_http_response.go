@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/elazarl/goproxy"
 )
@@ -144,7 +145,18 @@ func (s *Server) handleNilHTTPResponse(meta httpAuditMeta, ctx *goproxy.ProxyCtx
 		Method: meta.method, Path: meta.path, Status: status,
 		Rule: meta.rule, Decision: decision, Why: why,
 	})
-	return textResponse(ctx.Req, status, why+"\n")
+	return textResponse(ctx.Req, status, formatUpstreamHTTPFailure(meta.host, ctx.Error)+"\n")
+}
+
+func formatUpstreamHTTPFailure(host string, err error) string {
+	if err == nil {
+		return "egress: upstream request to " + host + " failed. Try: Check upstream connectivity and TLS certificates."
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "Try:") {
+		return msg
+	}
+	return "egress: upstream request to " + host + " failed: " + msg + ". Try: Check upstream connectivity and TLS certificates."
 }
 
 func (s *Server) scanMintHTTPResponse(meta httpAuditMeta, resp *http.Response, ctx *goproxy.ProxyCtx) (int, *http.Response) {
