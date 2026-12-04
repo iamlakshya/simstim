@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -19,6 +20,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
+
+// pluginWaitDelay bounds pipe draining and graceful shutdown after a PATH
+// plugin exits or its context cancels (swapped in tests).
+var pluginWaitDelay = 2 * time.Second
 
 type pluginRootFlags struct {
 	noColor   bool
@@ -177,21 +182,35 @@ func tryRunPlugin(ctx context.Context, root *cobra.Command, args []string, ios *
 	cmd.Stdout = ios.Out
 	cmd.Stderr = ios.ErrOut
 	cmd.Env = mergePluginEnv(os.Environ(), extraEnv)
+	cmd.WaitDelay = pluginWaitDelay
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := cmd.Process.Signal(os.Interrupt); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
 
 	err := cmd.Run()
-	if err == nil {
+	if err == nil || (errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil) {
 		return 0, true
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return pluginExitCode(ee), true
 	}
+	if ctx.Err() != nil {
+		code := finish(ios.ErrOut, ctx.Err(), nil, !flags.noColor && ios.ColorEnabled(), true, false, nil)
+		return code, true
+	}
 	uerr := &client.UserError{
 		Msg:  fmt.Sprintf("could not run plugin %q (%s): %v", p.Name, p.Path, err),
 		Hint: fmt.Sprintf("Check that %s is executable and has a valid interpreter line.", p.Path),
 		Code: "plugin_exec_failed",
 	}
-	code := finish(ios.ErrOut, uerr, nil, !flags.noColor && ios.ColorEnabled(), ctx.Err() != nil, false, nil)
+	code := finish(ios.ErrOut, uerr, nil, !flags.noColor && ios.ColorEnabled(), false, false, nil)
 	return code, true
 }
 

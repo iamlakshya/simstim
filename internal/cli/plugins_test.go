@@ -2,11 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -178,5 +181,86 @@ func TestPathPluginsHelpSuggestionsAndCompletionNeverExecute(t *testing.T) {
 
 	if _, err := os.Stat(touched); !os.IsNotExist(err) {
 		t.Fatalf("help or completion executed an unvetted plugin binary")
+	}
+}
+
+func TestPathPluginWaitDelayGracefulInterruptAndPreStartCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell plugin test")
+	}
+	pluginDir := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	sigMarker := filepath.Join(t.TempDir(), "sigint.txt")
+
+	installTestPlugin(t, pluginDir, brand.Name+"-pipechild", `sleep 30 & echo $! > "`+pidFile+`"; echo ok; exit 0`)
+	installTestPlugin(t, pluginDir, brand.Name+"-graceful", `trap 'echo caught > "`+sigMarker+`"; exit 130' INT; echo ready; while :; do sleep 0.05; done`)
+	t.Setenv("PATH", pluginDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+				if proc, err := os.FindProcess(pid); err == nil {
+					_ = proc.Kill()
+				}
+			}
+		}
+	})
+
+	origDelay := pluginWaitDelay
+	pluginWaitDelay = 80 * time.Millisecond
+	t.Cleanup(func() { pluginWaitDelay = origDelay })
+
+	// 1. Plugin exiting 0 with a pipe-holding grandchild must return 0 once WaitDelay elapses.
+	var out, errOut bytes.Buffer
+	code, matched := tryRunPlugin(context.Background(), Root(), []string{"pipechild"}, &IOStreams{
+		In:     strings.NewReader(""),
+		Out:    &out,
+		ErrOut: &errOut,
+	})
+	if !matched || code != 0 || strings.TrimSpace(out.String()) != "ok" {
+		t.Fatalf("pipechild = (code=%d matched=%v out=%q err=%q), want (0, true, ok)", code, matched, out.String(), errOut.String())
+	}
+
+	// 2. Cancelling ctx sends os.Interrupt (not immediate SIGKILL) so plugin can trap INT and exit 130.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		var gErr bytes.Buffer
+		c, _ := tryRunPlugin(ctx, Root(), []string{"graceful"}, &IOStreams{
+			In:     strings.NewReader(""),
+			Out:    pw,
+			ErrOut: &gErr,
+		})
+		_ = pw.Close()
+		done <- c
+	}()
+	buf := make([]byte, 32)
+	if _, err := pr.Read(buf); err != nil {
+		t.Fatalf("wait ready: %v", err)
+	}
+	cancel()
+	if got := <-done; got != 130 {
+		t.Fatalf("graceful interrupt exit code = %d, want 130", got)
+	}
+	if b, err := os.ReadFile(sigMarker); err != nil || strings.TrimSpace(string(b)) != "caught" {
+		t.Fatalf("SIGINT trap marker = (%q, %v), want caught", string(b), err)
+	}
+
+	// 3. Pre-start cancelled ctx must report cancellation (130), not plugin_exec_failed.
+	preCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	var preErr bytes.Buffer
+	code, matched = tryRunPlugin(preCtx, Root(), []string{"pipechild"}, &IOStreams{
+		In:     strings.NewReader(""),
+		Out:    &bytes.Buffer{},
+		ErrOut: &preErr,
+	})
+	if !matched || code != 130 || strings.Contains(preErr.String(), "is executable") {
+		t.Fatalf("pre-start cancel = (code=%d matched=%v err=%q), want 130 without executable hint", code, matched, preErr.String())
 	}
 }
