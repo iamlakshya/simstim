@@ -302,6 +302,89 @@ func TestDrainPendingPolicyClearsNonRetryableFailure(t *testing.T) {
 	if pf.Hosts["box"].Layers {
 		t.Fatal("DrainPendingPolicyForHost left host stuck pending after non-retryable unknown_op failure")
 	}
+
+	// Retryable lockdown/layer failures, host reload errors, and session-list
+	// errors must all be surfaced while keeping pending entries intact for retry.
+	t.Run("surfaces_lockdown_and_layer_delivery_failures", func(t *testing.T) {
+		st2 := newIsolatedTestStore(t)
+		ctx2 := WithStore(context.Background(), st2)
+		en := true
+		if err := st2.MarkPolicyPending(ctx2, []string{"box"}, true, &en); err != nil {
+			t.Fatal(err)
+		}
+		sOK := Session{ID: "s-ok", Name: "ok", Alive: true, State: api.StateWorking, Wall: &api.WallInfo{Level: "process", Driver: "bwrap"}}
+		sBad := Session{ID: "s-bad", Name: "bad", Alive: true, State: api.StateWorking, Wall: &api.WallInfo{Level: "process", Driver: "bwrap"}}
+		c2 := newTestPolicyConn(t, h, func(req proto.Request) proto.Response {
+			switch req.Op {
+			case api.OpPolicyLockdown:
+				raw, _ := json.Marshal(api.PolicyLockdownResult{Failed: []string{"s-bad"}})
+				return proto.Response{OK: true, Result: raw}
+			case api.OpPolicyReplace:
+				var a api.PolicyReplaceArgs
+				_ = json.Unmarshal(req.Args, &a)
+				if a.ID == "s-bad" {
+					return proto.Response{Error: &proto.Error{Code: "internal", Message: "boom"}}
+				}
+				raw, _ := json.Marshal(api.PolicyReplaceResult{LayersHash: "h1"})
+				return proto.Response{OK: true, Result: raw}
+			}
+			return proto.Response{OK: true, Result: json.RawMessage(`{}`)}
+		})
+		upd, lck, err := DrainPendingPolicyForHost(ctx2, h, c2, []Session{sOK, sBad})
+		if err == nil || !strings.Contains(err.Error(), "lockdown") || !strings.Contains(err.Error(), "s-bad") {
+			t.Fatalf("DrainPendingPolicyForHost err = %v, want lockdown + s-bad error", err)
+		}
+		if upd != 1 || lck != nil {
+			t.Fatalf("DrainPendingPolicyForHost counts = (upd=%d lck=%v), want (1, nil)", upd, lck)
+		}
+		pf2, err := st2.LoadPolicyPending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pf2.Hosts["box"].Layers || pf2.Hosts["box"].Lockdown == nil {
+			t.Fatalf("failed drain cleared pending entry: %+v", pf2.Hosts["box"])
+		}
+	})
+
+	t.Run("surfaces_lockdown_rpc_sessions_and_host_reload_errors", func(t *testing.T) {
+		st2 := newIsolatedTestStore(t)
+		ctx2 := WithStore(context.Background(), st2)
+		en := true
+		if err := st2.MarkPolicyPending(ctx2, []string{"box"}, true, &en); err != nil {
+			t.Fatal(err)
+		}
+		c2 := newTestPolicyConn(t, h, func(req proto.Request) proto.Response {
+			if req.Op == api.OpPolicyLockdown || req.Op == api.OpLs {
+				return proto.Response{Error: &proto.Error{Code: "internal", Message: "rpc down"}}
+			}
+			return proto.Response{OK: true, Result: json.RawMessage(`{}`)}
+		})
+		if _, _, err := DrainPendingPolicyForHost(ctx2, h, c2, nil); err == nil || !strings.Contains(err.Error(), "lockdown") || !strings.Contains(err.Error(), "list sessions") {
+			t.Fatalf("lockdown+sessions err = %v, want both reported", err)
+		}
+
+		// Corrupt hosts.toml must surface a reload error for pending layers.
+		if err := os.MkdirAll(st2.ConfigDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(st2.HostsPath(), []byte("[[hosts\nbroken = [[\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c3 := newTestPolicyConn(t, h, func(req proto.Request) proto.Response {
+			return proto.Response{OK: true, Result: json.RawMessage(`{}`)}
+		})
+		_, lck, err := DrainPendingPolicyForHost(ctx2, h, c3, []Session{sess})
+		if err == nil || !strings.Contains(err.Error(), "reload host") || lck == nil || !*lck {
+			t.Fatalf("corrupt hosts.toml drain = (lck=%v err=%v), want lockdown applied + reload error", lck, err)
+		}
+		pf2, err := st2.LoadPolicyPending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pf2.Hosts["box"].Layers || pf2.Hosts["box"].Lockdown != nil {
+			t.Fatalf("after lockdown ok + hosts reload err: %+v, want layers kept and lockdown cleared", pf2.Hosts["box"])
+		}
+	})
 }
 
 func TestPushPolicyBoundsHostAndSessionConcurrency(t *testing.T) {
