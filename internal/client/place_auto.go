@@ -26,6 +26,7 @@ const (
 type PlaceRequest struct {
 	Store         *Store
 	Settings      Settings
+	Agent         string
 	Need          api.Need
 	MemoryPinned  bool  // CLI flag explicitly set memory, overriding [host.sandbox]
 	CPUsPinned    bool  // CLI flag explicitly set CPUs, overriding [host.sandbox]
@@ -143,8 +144,12 @@ func effectiveCandidateNeed(h Host, base api.Need, req PlaceRequest) (api.Need, 
 		if err != nil {
 			return out, err
 		}
-		if !req.MemoryPinned && strings.TrimSpace(h.Sandbox.Memory) != "" && sizes.Memory > 0 {
-			out.Memory = sizes.Memory
+		if !req.MemoryPinned && strings.TrimSpace(h.Sandbox.Memory) != "" {
+			mem, _, _, merr := effectivePlaceNeedFromSizes(req.Settings, sizes, req.Agent, 0, false, 0, false)
+			if merr != nil {
+				return out, merr
+			}
+			out.Memory = mem
 		}
 		if !req.CPUsPinned && h.Sandbox.CPUs > 0 {
 			out.CPUs = sizes.CPUs

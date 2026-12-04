@@ -215,6 +215,10 @@ func EffectivePlaceNeed(s Settings, agentKind string, memOverride int64, hasMemO
 	if err != nil {
 		return 0, 0, 0, err
 	}
+	return effectivePlaceNeedFromSizes(s, sizes, agentKind, memOverride, hasMemOverride, cpusOverride, hasCPUsOverride)
+}
+
+func effectivePlaceNeedFromSizes(s Settings, sizes SandboxSizes, agentKind string, memOverride int64, hasMemOverride bool, cpusOverride int, hasCPUsOverride bool) (mem int64, cpus int, disk int64, err error) {
 	defCPUs, defMem := agents.DefaultSize(agentKind)
 	mem = sizes.Memory
 	if hasMemOverride {

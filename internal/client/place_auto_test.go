@@ -257,6 +257,41 @@ func TestFilterPerHostNeedAndMissingImageDisk(t *testing.T) {
 	if len(rej) != 3 {
 		t.Fatalf("rej = %+v, want 3 rejections", rej)
 	}
+
+	// Per-host memory = "auto" overrides a larger global [sandbox] memory with
+	// the agent's default instead of retaining the global size.
+	sGlobal := DefaultSettings()
+	sGlobal.Sandbox.Memory = "16G"
+	autoReq, err := BuildPlaceRequest(PlaceRequestOptions{
+		Settings: sGlobal,
+		WallFlag: api.LevelGVisor,
+		Agent:    "claude",
+	})
+	if err != nil {
+		t.Fatalf("BuildPlaceRequest: %v", err)
+	}
+	autoReq.Now = now
+	if autoReq.Need.Memory != 16*gib {
+		t.Fatalf("global base memory = %d, want 16 GiB", autoReq.Need.Memory)
+	}
+	smallAuto := Candidate{
+		Host:  Host{Name: "small-auto", Sandbox: &HostSandbox{Memory: "auto"}},
+		Wake:  WakeClassAwake,
+		Facts: &api.HostFacts{Arch: "amd64", Level: "microvm", Room: 8 * gib, DiskFree: 40 * gib},
+	}
+	okAuto, rejAuto := Filter([]Candidate{smallAuto}, autoReq.Need, autoReq, nil)
+	if len(okAuto) != 1 || len(rejAuto) != 0 {
+		t.Fatalf("host memory=auto filter = (ok=%+v rej=%+v), want pass", okAuto, rejAuto)
+	}
+	if okAuto[0].Need.Memory != 4*gib {
+		t.Fatalf("host memory=auto Need.Memory = %d, want 4 GiB agent default", okAuto[0].Need.Memory)
+	}
+	// When --memory is explicitly pinned on the CLI, host memory = "auto" must not override it.
+	autoReq.MemoryPinned = true
+	okPinned, rejPinned := Filter([]Candidate{smallAuto}, autoReq.Need, autoReq, nil)
+	if len(okPinned) != 0 || len(rejPinned) != 1 || rejPinned[0].Need.Memory != 16*gib {
+		t.Fatalf("pinned memory filter = (ok=%+v rej=%+v), want rejected at 16 GiB", okPinned, rejPinned)
+	}
 }
 
 func TestRankOrderSpec14105(t *testing.T) {

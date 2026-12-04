@@ -61,6 +61,7 @@ func BuildPlaceRequest(opts PlaceRequestOptions) (PlaceRequest, error) {
 
 	return PlaceRequest{
 		Settings:     opts.Settings,
+		Agent:        opts.Agent,
 		MemoryPinned: opts.HasMemory,
 		CPUsPinned:   opts.HasCPUs,
 		ImagePinned:  imgPinned,
