@@ -360,7 +360,10 @@ func TestPolicyPushFailurePendingErrorAndPolicyListError(t *testing.T) {
 		}
 		hLive.addSandbox(t, "p3k4", "app", layers, 0)
 		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n[network]\nallow = [\"partial.example.com\"]\n", "")
-		if err := os.MkdirAll(client.PolicyPendingPath(), 0o700); err != nil {
+		// Block policy-pending.json.lock (not policy-pending.json itself) so
+		// LoadPolicyPending succeeds before the live push and MarkPolicyPending
+		// fails when persisting the unreachable host afterwards.
+		if err := os.MkdirAll(client.PolicyPendingPath()+".lock", 0o700); err != nil {
 			t.Fatal(err)
 		}
 

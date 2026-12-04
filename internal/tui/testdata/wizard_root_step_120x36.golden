@@ -31,6 +31,6 @@
       2 kvm-group   usermod -aG kvm me
                     keep access after a reboot · undo: gpasswd -d me kvm
 
-    SHA-256 d20828b66126. You type your password into sudo, not into simstim.
+    SHA-256 8963b3f623a2. You type your password into sudo, not into simstim.
 
     enter run with sudo   p print for the owner   s skip   esc back
