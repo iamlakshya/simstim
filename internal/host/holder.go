@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -35,7 +34,6 @@ type Holder struct {
 	log  *slog.Logger
 	ln   net.Listener
 	ptmx *os.File
-	fd   int
 	cmd  *exec.Cmd
 	// hookLn is the hook socket's listener. peerCheck is true when the
 	// holder checks where each peer runs (holder_peer.go).
@@ -138,6 +136,9 @@ func RunHolder(id string) error {
 	// A holder that starts again, as after a reboot, starts with debug off.
 	m.DebugUntil = nil
 	h.log.Info("holder starting", "session", id, "helper", brand.HostBinary, "version", version.Version, "guest", g != nil)
+	if g != nil && g.eventsNonblockErr != nil {
+		h.log.Warn("guest events pipe stayed blocking", "err", g.eventsNonblockErr)
+	}
 	restored := wasRestored(m)
 	if err := h.listen(); err != nil {
 		h.log.Error("listen failed", "err", err)
@@ -173,6 +174,8 @@ func RunHolder(id string) error {
 	go h.acceptLoop(h.hookLn, true)
 	h.emitGuestStart(nil)
 	h.startSetupWatch()
+	h.life.readDone = make(chan struct{})
+	h.life.waitDone = make(chan struct{})
 	go h.readLoop()
 	go h.waitLoop()
 	h.life.tickDone = make(chan struct{})
@@ -231,8 +234,7 @@ func (h *Holder) start() error {
 		h.abortStartedAgent(ptmx, cmd)
 		return fmt.Errorf("drop holder privileges: %w", err)
 	}
-	h.ptmx = ptmx
-	h.fd = int(ptmx.Fd())
+	h.ptmx = promotePTYMaster(ptmx)
 	if _, ok := agents.Find(m.Agent.Kind); ok {
 		h.scr = newScreenModel(cols, rows)
 	}
@@ -272,23 +274,6 @@ func (h *Holder) start() error {
 	// a prompt's text or a key, and the log goes into a debug bundle.
 	h.log.Info("agent started", "program", m.Agent.Argv[0], "args", len(m.Agent.Argv)-1, "pid", cmd.Process.Pid)
 	return nil
-}
-
-func (h *Holder) readLoop() {
-	defer close(h.readDone)
-	buf := make([]byte, 64<<10)
-	for {
-		n, err := h.ptmx.Read(buf)
-		if n > 0 {
-			h.output(buf[:n])
-		}
-		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EIO) {
-				h.log.Warn("pty read failed", "err", err)
-			}
-			return
-		}
-	}
 }
 
 func (h *Holder) output(data []byte) {
@@ -331,6 +316,11 @@ func (h *Holder) output(data []byte) {
 }
 
 func (h *Holder) waitLoop() {
+	defer func() {
+		if h.life.waitDone != nil {
+			close(h.life.waitDone)
+		}
+	}()
 	err := h.cmd.Wait()
 	newKills, snap := h.reap()
 	if snap > 0 {
@@ -339,9 +329,15 @@ func (h *Holder) waitLoop() {
 	// The agent's last output may still be in the PTY. Let the reader take
 	// it first, so that clients see it before they hear of the end. A
 	// process the agent left behind can keep the PTY open: wait a moment only.
+	drainWait := time.Second
+	h.mu.Lock()
+	if h.stopping || h.killed {
+		drainWait = 100 * time.Millisecond
+	}
+	h.mu.Unlock()
 	select {
 	case <-h.readDone:
-	case <-time.After(time.Second):
+	case <-time.After(drainWait):
 	}
 	h.waitSetupWatch()
 	ended, killed := endOf(err)
@@ -376,10 +372,14 @@ func (h *Holder) waitLoop() {
 		// Not the OOM flag: on an ended session, it means the cap stopped
 		// the agent itself.
 		st.Reason = oomChildReason
-		h.alertOOM()
+		if !h.killed {
+			h.alertOOM()
+		}
 	}
 	h.m.Status = st
-	h.alertEnded(ended)
+	if !h.killed {
+		h.alertEnded(ended)
+	}
 	b, _ := json.Marshal(ended)
 	attached := 0
 	for c := range h.clients {

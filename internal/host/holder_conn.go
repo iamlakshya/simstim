@@ -46,30 +46,52 @@ func (c *hclient) close() {
 
 // Handshake and connection bounds for the holder's local Unix sockets.
 var (
-	holderHelloTimeout = 5 * time.Second
-	maxHolderConns     = 64
+	holderHelloTimeout   = 5 * time.Second
+	holderLimitedTimeout = 5 * time.Second
+	maxHolderConns       = 64
+	maxLimitedConns      = 16
 )
 
 // holderConns tracks every accepted socket connection so shutdown closes
 // unauthenticated and unattached peers and waits for their goroutines.
+// Limited-access peers (hook socket and inside-session ping-only peers) use a
+// separate pool so they can never exhaust full-access control slots.
 type holderConns struct {
-	mu     sync.Mutex
-	active map[net.Conn]struct{}
-	closed bool
-	wg     sync.WaitGroup
+	mu      sync.Mutex
+	active  map[net.Conn]struct{}
+	limited map[net.Conn]struct{}
+	closed  bool
+	wg      sync.WaitGroup
 }
 
-func (h *Holder) trackConn(conn net.Conn) bool {
+func (h *Holder) trackConn(conn net.Conn, limited bool) bool {
 	h.conns.mu.Lock()
-	if h.conns.closed || (maxHolderConns > 0 && len(h.conns.active) >= maxHolderConns) {
+	if h.conns.closed {
 		h.conns.mu.Unlock()
 		_ = conn.Close()
 		return false
 	}
-	if h.conns.active == nil {
-		h.conns.active = map[net.Conn]struct{}{}
+	if limited {
+		if maxLimitedConns > 0 && len(h.conns.limited) >= maxLimitedConns {
+			h.conns.mu.Unlock()
+			_ = conn.Close()
+			return false
+		}
+		if h.conns.limited == nil {
+			h.conns.limited = map[net.Conn]struct{}{}
+		}
+		h.conns.limited[conn] = struct{}{}
+	} else {
+		if maxHolderConns > 0 && len(h.conns.active) >= maxHolderConns {
+			h.conns.mu.Unlock()
+			_ = conn.Close()
+			return false
+		}
+		if h.conns.active == nil {
+			h.conns.active = map[net.Conn]struct{}{}
+		}
+		h.conns.active[conn] = struct{}{}
 	}
-	h.conns.active[conn] = struct{}{}
 	h.conns.wg.Add(1)
 	h.conns.mu.Unlock()
 	return true
@@ -78,6 +100,7 @@ func (h *Holder) trackConn(conn net.Conn) bool {
 func (h *Holder) untrackConn(conn net.Conn) {
 	h.conns.mu.Lock()
 	delete(h.conns.active, conn)
+	delete(h.conns.limited, conn)
 	h.conns.mu.Unlock()
 	h.conns.wg.Done()
 }
@@ -85,8 +108,11 @@ func (h *Holder) untrackConn(conn net.Conn) {
 func (h *Holder) closeAllConns() {
 	h.conns.mu.Lock()
 	h.conns.closed = true
-	conns := make([]net.Conn, 0, len(h.conns.active))
+	conns := make([]net.Conn, 0, len(h.conns.active)+len(h.conns.limited))
 	for conn := range h.conns.active {
+		conns = append(conns, conn)
+	}
+	for conn := range h.conns.limited {
 		conns = append(conns, conn)
 	}
 	h.conns.mu.Unlock()
@@ -104,7 +130,8 @@ func (h *Holder) acceptLoop(ln net.Listener, hookSock bool) {
 		if err != nil {
 			return
 		}
-		if !h.trackConn(conn) {
+		limited := hookSock || !h.fullPeer(conn)
+		if !h.trackConn(conn, limited) {
 			continue
 		}
 		go func() {
@@ -146,8 +173,12 @@ func (h *Holder) serve(conn net.Conn, hookSock bool) {
 	if err := c.w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "holder"}); err != nil {
 		return
 	}
-	if holderHelloTimeout > 0 {
-		_ = conn.SetDeadline(time.Time{})
+	if c.access == accessFull {
+		if holderHelloTimeout > 0 {
+			_ = conn.SetDeadline(time.Time{})
+		}
+	} else if holderLimitedTimeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(holderLimitedTimeout))
 	}
 	h.dispatch(c, r)
 }
@@ -358,7 +389,7 @@ func (h *Holder) input(c *hclient, p []byte) {
 	// read p and emit its echo before h.ptmx.Write returns, so recording after
 	// Write lets readLoop pair that echo with an earlier key or drop it.
 	lt.key(c, len(p))
-	if _, err := h.ptmx.Write(p); err != nil {
+	if _, err := h.writePTY(p); err != nil {
 		h.log.Warn("pty write failed", "err", err)
 	}
 }
@@ -393,7 +424,7 @@ func (h *Holder) resize(c *hclient, rz proto.Resize, force bool) {
 	}
 	if force {
 		// Make the agent repaint even when the size did not change.
-		if pgrp, err := unix.IoctlGetInt(h.fd, unix.TIOCGPGRP); err == nil && pgrp > 0 {
+		if pgrp, ok := h.ptyForegroundPgrp(); ok {
 			_ = unix.Kill(-pgrp, unix.SIGWINCH)
 		}
 	}

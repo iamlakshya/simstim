@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -28,8 +29,29 @@ type holderLifecycle struct {
 	stopRunOnce sync.Once
 	doneCh      chan struct{}
 	tickDone    chan struct{}
+	readDone    chan struct{}
+	waitDone    chan struct{}
+	ptyMu       sync.Mutex
+	ptyClosed   bool
 	ptyOutStop  chan struct{}
 	ptyOutWG    sync.WaitGroup
+}
+
+// lifecycleContext returns a context that cancels when the holder begins
+// shutdown (doneCh closes), bounding background work such as CPU profiling.
+func (h *Holder) lifecycleContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if h.life.doneCh == nil {
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-h.life.doneCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // ptyOutQueue absorbs bursts of shadow-terminal query replies (DA, OSC colors,
@@ -119,7 +141,6 @@ func (h *Holder) stop(reason string, system bool) {
 		if h.life.tickDone != nil {
 			<-h.life.tickDone
 		}
-		h.closeAlerts()
 		h.mu.Lock()
 		exited := h.exited
 		h.stopping = system
@@ -128,12 +149,19 @@ func (h *Holder) stop(reason string, system bool) {
 		if !exited {
 			h.stopAgentProcess()
 		}
+		// Always tear down the PTY master before joining readLoop, waitLoop,
+		// ptyOut and socket handlers so blocked writes or descendants holding
+		// the slave PTY cannot stall shutdown.
+		h.closePTY()
+		waitChanBounded(h.life.readDone, holderStopJoinTimeout)
+		waitChanBounded(h.life.waitDone, holderStopJoinTimeout)
+		h.closeAlerts()
 		if h.vt != nil {
 			_ = h.vt.Close()
 		}
 		if h.life.ptyOutStop != nil {
 			close(h.life.ptyOutStop)
-			h.life.ptyOutWG.Wait()
+			waitGroupBounded(&h.life.ptyOutWG, holderStopJoinTimeout)
 		}
 		h.waitOOMSnapshots()
 		if h.log != nil {
@@ -161,10 +189,10 @@ func (h *Holder) stopAgentProcess() {
 		return
 	}
 	pid := h.cmd.Process.Pid
-	if h.guest != nil && h.guest.holderUID > 0 && h.ptmx != nil {
+	if h.guest != nil && h.guest.holderUID > 0 {
 		// When holder dropped to uid 900 after starting agent as uid 1000,
 		// closing the PTY master makes the kernel deliver SIGHUP across UIDs.
-		_ = h.ptmx.Close()
+		h.closePTY()
 	}
 	_ = syscall.Kill(-pid, syscall.SIGHUP)
 	if h.waitAgentExit(3 * time.Second) {
@@ -456,9 +484,7 @@ func (h *Holder) startVTWith(path string) {
 			case <-ptyOutStop:
 				return
 			case b := <-ptyOut:
-				if h.ptmx != nil {
-					_, _ = h.ptmx.Write(b)
-				}
+				_, _ = h.writePTY(b)
 			}
 		}
 	}()

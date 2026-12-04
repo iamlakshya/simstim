@@ -1,7 +1,6 @@
 package host
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -174,7 +173,9 @@ func (h *Holder) profile(a api.DebugProfileArgs) (api.DebugFile, *proto.Error) {
 	} else {
 		h.log.Info("writing a profile", "kind", a.Kind) // taken at once
 	}
-	path, err := diag.WriteProfile(context.Background(), a.Kind, d, dir)
+	pctx, cancel := h.lifecycleContext()
+	defer cancel()
+	path, err := diag.WriteProfile(pctx, a.Kind, d, dir)
 	if err != nil {
 		h.log.Warn("profile not written", "kind", a.Kind, "err", err)
 		return api.DebugFile{}, &proto.Error{Code: "profile", Message: "cannot write the profile: " + err.Error(),

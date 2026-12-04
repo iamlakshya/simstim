@@ -50,7 +50,7 @@ func sizeHolder(t *testing.T, v *VT, logs *lineLog) (h *Holder, c *hclient, tty 
 	}
 	t.Cleanup(func() { _ = ptmx.Close(); _ = tty.Close() })
 	c = &hclient{}
-	h = &Holder{id: "termsize", log: logs.logger(), ptmx: ptmx, fd: int(ptmx.Fd()), m: &Manifest{},
+	h = &Holder{id: "termsize", log: logs.logger(), ptmx: ptmx, m: &Manifest{},
 		leader: c, vt: v, scr: newScreenModel(80, 24)}
 	return h, c, tty
 }

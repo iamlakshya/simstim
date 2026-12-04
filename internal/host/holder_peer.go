@@ -119,7 +119,7 @@ func (h *Holder) serveLimited(c *hclient, f proto.Frame) bool {
 		}
 		if req.Op == "hook" && c.access == accessHook {
 			h.request(c, req)
-			return true
+			return false
 		}
 		h.log.Warn("refused a request", "op", req.Op, "hook_socket", c.access == accessHook)
 		_ = c.w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: refusal})
