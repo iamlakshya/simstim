@@ -19,7 +19,6 @@ import (
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
-	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/render"
@@ -169,11 +168,8 @@ func (m *Model) View() tea.View {
 func (m *Model) needYou() int {
 	n := 0
 	for _, h := range m.hosts {
-		for _, s := range h.sessions {
-			if s.State == api.StateNeedsInput {
-				n++
-			}
-		}
+		need, _ := m.sessionCounts(h)
+		n += need
 	}
 	return n
 }

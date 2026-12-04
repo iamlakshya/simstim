@@ -133,7 +133,7 @@ func (m *Model) hostSummary(h *hostConn, w int) []seg {
 	}
 	out := []seg{{m.summaryText(h), sFaint}}
 	used := cells(out[0].s)
-	if need := needCount(h); need > 0 {
+	if need := m.needCount(h); need > 0 {
 		needs := seg{fmt.Sprintf("%d needs you", need), sWarning}
 		if used+cells(dot+needs.s) > w {
 			return []seg{needs}
@@ -247,14 +247,9 @@ func hostWallSeg(h *hostConn) (seg, bool) {
 	}
 }
 
-// needCount counts h's sessions that need the user.
-func needCount(h *hostConn) int {
-	n := 0
-	for _, s := range h.sessions {
-		if s.State == api.StateNeedsInput {
-			n++
-		}
-	}
+// needCount returns h's cached count of sessions that need the user.
+func (m *Model) needCount(h *hostConn) int {
+	n, _ := m.sessionCounts(h)
 	return n
 }
 
@@ -273,7 +268,7 @@ func (m *Model) hostState(h *hostConn, w int) string {
 		// Online: below.
 	}
 	var need string
-	if n := needCount(h); n > 0 {
+	if n := m.needCount(h); n > 0 {
 		need = sWarning.Render(fmt.Sprintf("%d needs you", n))
 	}
 	count := sFaint.Render(plural(len(h.sessions), "session", "sessions"))

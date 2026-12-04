@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -143,13 +144,43 @@ func pathWord(w string) bool {
 	return w != "" && (strings.ContainsAny(w[:1], "~/.") || strings.Contains(w, "/"))
 }
 
-// results are the sessions of every host that match the search, the ones
-// that need you first.
-func (m *Model) results() []sessRow {
-	q := ""
-	if m.prompt != nil {
-		q = strings.TrimSpace(m.prompt.in.value())
+// searchCache stores the filtered, sorted cross-host search results until
+// the query, settings, config validity or host session lists change.
+type searchCache struct {
+	valid         bool
+	queryRunes    []rune
+	settings      uint64
+	configInvalid bool
+	stamps        []rowsHostStamp
+	rows          []sessRow
+}
+
+func (m *Model) searchCacheValid(raw []rune) bool {
+	c := &m.searchCache
+	if !c.valid || !slices.Equal(c.queryRunes, raw) || c.settings != m.settingsApplied ||
+		c.configInvalid != m.configInvalid || len(c.stamps) != len(m.hosts) {
+		return false
 	}
+	for i, h := range m.hosts {
+		if c.stamps[i] != hostStampOf(h) {
+			return false
+		}
+	}
+	return true
+}
+
+// results are the sessions of every host that match the search, the ones
+// that need you first. Results are cached until the query, settings or host
+// session lists change.
+func (m *Model) results() []sessRow {
+	var raw []rune
+	if m.prompt != nil {
+		raw = m.prompt.in.val
+	}
+	if m.searchCacheValid(raw) {
+		return m.searchCache.rows
+	}
+	q := strings.TrimSpace(string(raw))
 	var out []sessRow
 	for _, h := range m.hosts {
 		_, hostHit := fuzzy(q, h.name())
@@ -160,6 +191,16 @@ func (m *Model) results() []sessRow {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].s) < rank(out[j].s) })
+	stamps := m.searchCache.stamps[:0]
+	for _, h := range m.hosts {
+		stamps = append(stamps, hostStampOf(h))
+	}
+	m.searchCache.queryRunes = append(m.searchCache.queryRunes[:0], raw...)
+	m.searchCache.valid = true
+	m.searchCache.settings = m.settingsApplied
+	m.searchCache.configInvalid = m.configInvalid
+	m.searchCache.stamps = stamps
+	m.searchCache.rows = out
 	return out
 }
 

@@ -69,6 +69,8 @@ type picker struct {
 	cachedFilterRunes []rune
 	cachedRowsLen     int
 	cachedMatches     []PickRow
+	cachedAddrW       int
+	cachedAgentW      int
 	cacheValid        bool
 	filter            []rune
 	cur               int // the selected row, in the filtered list
@@ -174,9 +176,16 @@ func (p *picker) matches() []PickRow {
 			}
 		}
 	}
+	addrW, agentW := 0, 0
+	for _, r := range out {
+		addrW = max(addrW, cells(r.Address()))
+		agentW = max(agentW, cells(client.CleanLine(r.Session.Agent)))
+	}
 	p.cachedFilterRunes = append(p.cachedFilterRunes[:0], p.filter...)
 	p.cachedRowsLen = len(p.rows)
 	p.cachedMatches = out
+	p.cachedAddrW = addrW
+	p.cachedAgentW = agentW
 	p.cacheValid = true
 	return out
 }
@@ -309,12 +318,8 @@ func (p *picker) render() string {
 		b.WriteString("\n" + sFaint.Render("  No session matches."))
 		return b.String()
 	}
-	addrW, agentW := 0, 0
-	for _, r := range m {
-		addrW = max(addrW, cells(r.Address()))
-		agentW = max(agentW, cells(client.CleanLine(r.Session.Agent)))
-	}
-	addrW = min(addrW, max(12, w/2))
+	addrW := min(p.cachedAddrW, max(12, w/2))
+	agentW := p.cachedAgentW
 	now := p.now()
 	for i := p.top; i < len(m) && i < p.top+pickRows; i++ {
 		r := m[i]

@@ -53,6 +53,7 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	if warn != "" {
 		m.configInvalid = true
 		m.rowCache.valid = false
+		m.searchCache.valid = false
 		if warn == m.configWarn {
 			return nil
 		}
@@ -64,6 +65,7 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	m.configInvalid = false
 	m.settingsApplied++
 	m.rowCache.valid = false
+	m.searchCache.valid = false
 	m.commands = withKeymap(registry(), m.settings.Keymap)
 	if oldMotion != "" && s.UI.Motion != oldMotion {
 		m.motion = motionOn(s.UI.Motion, os.Getenv)

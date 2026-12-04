@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -49,6 +50,39 @@ type rowsCache struct {
 	configInvalid bool
 	stamps        []rowsHostStamp
 	rows          []sessRow
+}
+
+// hostSessionCounts caches the counts of needs-input and animating sessions
+// for one hostConn, validated in O(1) via hostStampOf so View and frameNeed
+// stay O(hosts) with zero allocations.
+type hostSessionCounts struct {
+	stamp     rowsHostStamp
+	needInput int
+	anim      int
+}
+
+func (m *Model) sessionCounts(h *hostConn) (needInput, anim int) {
+	if h == nil {
+		return 0, 0
+	}
+	st := hostStampOf(h)
+	if c, ok := m.hostCounts[h]; ok && c.stamp == st {
+		return c.needInput, c.anim
+	}
+	for _, s := range h.sessions {
+		switch s.State {
+		case api.StateNeedsInput:
+			needInput++
+			anim++
+		case api.StateWorking, api.StateStarting:
+			anim++
+		}
+	}
+	if m.hostCounts == nil {
+		m.hostCounts = make(map[*hostConn]hostSessionCounts, len(m.hosts))
+	}
+	m.hostCounts[h] = hostSessionCounts{stamp: st, needInput: needInput, anim: anim}
+	return needInput, anim
 }
 
 func hostStampOf(h *hostConn) rowsHostStamp {

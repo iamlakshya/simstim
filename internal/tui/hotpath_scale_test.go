@@ -217,3 +217,152 @@ func TestRowsCacheRefreshesAfterInFlightSettingsReloadAndHostUpdate(t *testing.T
 		t.Fatalf("rows after addHost host update = %+v, want policyDrifted=false", rowsAddHost)
 	}
 }
+
+func TestSessionCountsZeroAllocsAndTracksUpdates(t *testing.T) {
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	list := make([]client.Session, 300)
+	for i := range list {
+		st := api.StateIdle
+		switch i {
+		case 0, 150:
+			st = api.StateNeedsInput
+		case 299:
+			st = api.StateWorking
+		}
+		list[i] = client.Session{
+			ID:    fmt.Sprintf("c%07d", i),
+			Name:  fmt.Sprintf("sess-%03d", i),
+			Agent: "claude",
+			State: st,
+			Alive: true,
+		}
+	}
+	be.state["box"] = &fakeHost{sessions: list}
+	hs := newHarness(t, be, 120, 36)
+	h := hs.m.hostByName("box")
+
+	// Warm once and verify counts.
+	if got := hs.m.needYou(); got != 2 {
+		t.Fatalf("needYou() = %d, want 2", got)
+	}
+	if !hs.m.needSpin() {
+		t.Fatal("needSpin() = false, want true")
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		_ = hs.m.needYou()
+		_ = hs.m.needSpin()
+		_ = hs.m.needCount(h)
+	})
+	if allocs != 0 {
+		t.Fatalf("cached session count checks allocated %.1f times/op, want 0", allocs)
+	}
+
+	// Clearing all session states to idle updates cached counts immediately.
+	for i := range h.sessions {
+		h.sessions[i].State = api.StateIdle
+	}
+	if got := hs.m.needYou(); got != 0 {
+		t.Fatalf("needYou() after idling = %d, want 0", got)
+	}
+	if hs.m.needSpin() {
+		t.Fatal("needSpin() after idling = true, want false")
+	}
+}
+
+func TestSearchResultsCachedWithZeroAllocs(t *testing.T) {
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	list := make([]client.Session, 200)
+	for i := range list {
+		list[i] = client.Session{
+			ID:         fmt.Sprintf("q%07d", i),
+			Name:       fmt.Sprintf("feature-%03d", i),
+			Agent:      "claude",
+			Cwd:        "/work/app",
+			State:      api.StateIdle,
+			Alive:      true,
+			LayersHash: "0000000000000000000000000000000000000000000000000000000000000000",
+			Wall:       &api.WallInfo{Level: api.LevelProcess},
+		}
+	}
+	be.state["box"] = &fakeHost{sessions: list}
+	hs := newHarness(t, be, 120, 36)
+	hs.key("/")
+	hs.typeText("feature-1")
+
+	first := hs.m.results()
+	if len(first) == 0 {
+		t.Fatal("expected non-empty search results")
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		_ = hs.m.results()
+	})
+	if allocs != 0 {
+		t.Fatalf("cached results() allocated %.1f times/op, want 0", allocs)
+	}
+
+	// Query change rebuilds cache immediately.
+	hs.typeText("99")
+	if got := len(hs.m.results()); got != 1 {
+		t.Fatalf("len(results) for feature-199 = %d, want 1", got)
+	}
+}
+
+func TestHostTraceBoundedByBucketCount(t *testing.T) {
+	be := newFakeBackend()
+	be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	hs := newHarness(t, be, 100, 24)
+
+	traces := make(map[sessKey][]time.Time, 200)
+	var wantLatest time.Time
+	for i := range 200 {
+		k := sessKey{"box", fmt.Sprintf("t%07d", i)}
+		ev := make([]time.Time, 10)
+		for j := range 10 {
+			ts := now.Add(-traceKeep + time.Duration(j*4)*time.Second + time.Duration(i*17)*time.Millisecond)
+			ev[j] = ts
+			if ts.After(wantLatest) {
+				wantLatest = ts
+			}
+		}
+		traces[k] = ev
+	}
+	hs.m.seedTraces(traces)
+
+	maxBuckets := int(traceKeep/traceBucket) + 2
+	if got := len(hs.m.hostTraces["box"]); got == 0 || got > maxBuckets {
+		t.Fatalf("len(hostTraces[box]) = %d, want 1..%d", got, maxBuckets)
+	}
+	if !hs.m.traceIdx.latest.Equal(wantLatest) {
+		t.Fatalf("traceIdx.latest = %v, want exact latest %v", hs.m.traceIdx.latest, wantLatest)
+	}
+}
+
+func TestPickerRenderWorkIndependentOfTotalMatchCount(t *testing.T) {
+	const alpha = "abcdefghijklmnopqrstuvwxyz234567"
+	makeRows := func(n int) []PickRow {
+		rows := make([]PickRow, n)
+		for i := range rows {
+			id := fmt.Sprintf("r2aa%c%c%c%c", alpha[(i/1024)%32], alpha[(i/32)%32], alpha[i%32], alpha[(i*7)%32])
+			rows[i] = PickRow{
+				Host:    "box",
+				Session: client.Session{ID: id, Name: fmt.Sprintf("task-%04d", i), Agent: "claude", State: api.StateIdle, Alive: true},
+			}
+		}
+		return rows
+	}
+
+	small := newPicker("Pick", makeRows(20), func() time.Time { return now })
+	large := newPicker("Pick", makeRows(500), func() time.Time { return now })
+	// Warm match caches once.
+	_ = small.matches()
+	_ = large.matches()
+
+	smallAllocs := testing.AllocsPerRun(20, func() { _ = small.render() })
+	largeAllocs := testing.AllocsPerRun(20, func() { _ = large.render() })
+	if largeAllocs > smallAllocs+5 {
+		t.Fatalf("picker.render() allocs scaled with total rows: small(20)=%.1f large(500)=%.1f", smallAllocs, largeAllocs)
+	}
+}

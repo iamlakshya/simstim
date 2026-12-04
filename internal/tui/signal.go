@@ -26,6 +26,7 @@ const (
 	traceCells  = 8
 	traceWindow = 32 * time.Second
 	traceKeep   = 40 * time.Second
+	traceBucket = 500 * time.Millisecond
 	traceSpread = 1.7 // seconds either side of an event
 )
 
@@ -85,29 +86,54 @@ func (m *Model) seedTraces(traces map[sessKey][]time.Time) {
 	}
 }
 
-// rebuildHostTrace merges all current session traces for host into
-// m.hostTraces[host] and refreshes traceIdx, keeping View() read-only.
+// rebuildHostTrace merges all current session traces for host into a bounded,
+// bucketed timeline in m.hostTraces[host] and refreshes traceIdx with the exact
+// latest timestamp so View() stays O(1) per host regardless of session count.
 func (m *Model) rebuildHostTrace(host string) {
-	var all []timeList
+	var latest time.Time
 	for k, ev := range m.traces {
-		if k.host == host && len(ev) > 0 {
-			all = append(all, ev)
+		if k.host != host || len(ev) == 0 {
+			continue
+		}
+		if last := ev[len(ev)-1]; last.After(latest) {
+			latest = last
 		}
 	}
-	if len(all) == 0 {
+	if latest.IsZero() {
 		delete(m.hostTraces, host)
 		m.traceIdx.remove(host)
 		return
 	}
+	cutoff := latest.Add(-traceKeep)
+	seen := make(map[int64]struct{}, int(traceKeep/traceBucket)+2)
+	buckets := make([]time.Time, 0, int(traceKeep/traceBucket)+2)
+	for k, ev := range m.traces {
+		if k.host != host {
+			continue
+		}
+		for _, e := range ev {
+			if e.Before(cutoff) {
+				continue
+			}
+			b := e.Truncate(traceBucket)
+			ns := b.UnixNano()
+			if _, ok := seen[ns]; ok {
+				continue
+			}
+			seen[ns] = struct{}{}
+			buckets = append(buckets, b)
+		}
+	}
+	sort.Slice(buckets, func(i, j int) bool { return buckets[i].Before(buckets[j]) })
 	if m.hostTraces == nil {
 		m.hostTraces = map[string][]time.Time{}
 	}
-	merged := mergeTimes(all)
-	m.hostTraces[host] = merged
-	m.traceIdx.setHost(host, merged[len(merged)-1])
+	m.hostTraces[host] = buckets
+	m.traceIdx.setHost(host, latest)
 }
 
-// pruneHostState deletes all trace and activity entries belonging to host.
+// pruneHostState deletes all trace, activity and cached session-count entries
+// belonging to host.
 func (m *Model) pruneHostState(host string) {
 	for k := range m.traces {
 		if k.host == host {
@@ -117,6 +143,11 @@ func (m *Model) pruneHostState(host string) {
 	for k := range m.activity {
 		if k.host == host {
 			delete(m.activity, k)
+		}
+	}
+	for hc := range m.hostCounts {
+		if hc.name() == host {
+			delete(m.hostCounts, hc)
 		}
 	}
 	delete(m.hostTraces, host)
@@ -289,16 +320,4 @@ func activityLine(s *screenShot) string {
 		}
 	}
 	return ""
-}
-
-type timeList = []time.Time
-
-// mergeTimes joins several lists of moments into one, in order.
-func mergeTimes(lists []timeList) timeList {
-	var out timeList
-	for _, l := range lists {
-		out = append(out, l...)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
-	return out
 }

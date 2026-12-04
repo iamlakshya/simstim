@@ -111,14 +111,16 @@ type Model struct {
 	// it, so the logo stays still while nothing else moves.
 	logoClock time.Duration
 
-	traces     map[sessKey][]time.Time // moments of output, for each row's trace
-	traceIdx   traceIndex              // latest trace timestamps per host and overall (signal.go)
-	hostTraces map[string][]time.Time  // merged per-host traces, updated on session lists
-	activity   map[sessKey]activity    // what each session is doing, from its screen
-	activityAt time.Time               // when an activity line last changed
-	rowCache   rowsCache               // cached ordered sessions list and row badges
-	geo        boxGeo                  // where the launcher's box was last drawn
-	modalGeo   boxGeo                  // and the dialog on top
+	traces      map[sessKey][]time.Time         // moments of output, for each row's trace
+	traceIdx    traceIndex                      // latest trace timestamps per host and overall (signal.go)
+	hostTraces  map[string][]time.Time          // merged per-host traces, updated on session lists
+	hostCounts  map[*hostConn]hostSessionCounts // cached per-host needs-input/animating counts
+	activity    map[sessKey]activity            // what each session is doing, from its screen
+	activityAt  time.Time                       // when an activity line last changed
+	rowCache    rowsCache                       // cached ordered sessions list and row badges
+	searchCache searchCache                     // cached cross-host search results and row badges
+	geo         boxGeo                          // where the launcher's box was last drawn
+	modalGeo    boxGeo                          // and the dialog on top
 
 	// attach is kept for the whole run, so attaching to the same session
 	// again continues from the byte the terminal already shows.
