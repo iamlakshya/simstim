@@ -18,7 +18,7 @@ func (c *Conn) PolicyLog(ctx context.Context, a api.PolicyLogArgs) (api.PolicyLo
 	if !c.HasFeature(api.FeaturePolicyLog) {
 		return api.PolicyLogResult{}, &UserError{
 			Msg:  "the helper on " + c.Host.Name + " is too old for policy log",
-			Hint: brand.Name + " host upgrade " + ShellQuote(c.Host.Name),
+			Hint: brand.Name + " host upgrade " + ShellWord(c.Host.Name),
 			Code: "wall_helper_old",
 		}
 	}

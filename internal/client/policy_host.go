@@ -162,43 +162,6 @@ func clonePolicyNetwork(nw *PolicyNetwork) *PolicyNetwork {
 	return &cp
 }
 
-func validateConfigPolicyRule(action, door, target string) (key, canonical string, err error) {
-	switch door {
-	case api.DefaultPolicyDoor:
-		chk, cerr := grant.CheckDoorTarget(door, target, action == "deny", false)
-		if cerr != nil {
-			return "", "", targetErrToUser(cerr)
-		}
-		return action, chk.Canonical, nil
-	case string(api.DoorPush):
-		if action != "allow" {
-			return "", "", &UserError{
-				Msg:  "push grants are refused by default in config layers",
-				Hint: fmt.Sprintf("Remove an existing push rule with %s policy rm %s.", brand.Name, ShellWord(target)),
-				Code: "bad_value",
-				Kind: KindUsage,
-			}
-		}
-		_, _, canonPush, perr := api.NormalizePushRepo(target)
-		if perr != nil {
-			return "", "", &UserError{
-				Msg:  perr.Error(),
-				Hint: "Pass a repository such as github.com/owner/repo.",
-				Code: "bad_rule",
-				Kind: KindUsage,
-			}
-		}
-		return "push", canonPush, nil
-	default:
-		return "", "", &UserError{
-			Msg:  fmt.Sprintf("unsupported policy door %q", door),
-			Hint: "Use net or push.",
-			Code: "bad_value",
-			Kind: KindUsage,
-		}
-	}
-}
-
 func targetErrToUser(err error) error {
 	if te, ok := grant.IsTargetError(err); ok {
 		kind := KindUsage
