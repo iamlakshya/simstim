@@ -91,6 +91,18 @@ func TestSlotAdmissionRefusesSeventeenthWithNoRoom(t *testing.T) {
 		t.Fatalf("checkSlotAdmission(15 busy, 1 quarantined) = %v, want no_room", err)
 	}
 
+	// A microVM without OwnAccount does not consume a launcher slot and passes admission.
+	nonSlot := &Manifest{
+		Schema:   1,
+		ID:       "nosl2345",
+		Name:     "non-slot",
+		HostName: "slotbox",
+		Wall:     &WallRecord{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: false},
+	}
+	if err := checkSlotAdmission(nonSlot); err != nil {
+		t.Fatalf("checkSlotAdmission(OwnAccount=false) = %v, want nil", err)
+	}
+
 	// Off by default: when SeparateAccounts is false, launcher is not called.
 	called := false
 	restoreOff := SetSeparateAccountsForTest(false, func(_ context.Context, _ []byte, _ io.Reader) (LauncherResp, error) {
@@ -364,6 +376,46 @@ func TestSeparateAccountsCheckpointPruneAndSeededDiskImport(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.SessionDisk(m.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("local staging disk.img still exists after import: %v", err)
+	}
+
+	// Cancelling ctx right as LauncherPrepare finishes aborts ImportSeededSlotDisk
+	// without publishing session.disk, leaving temp files behind, or deleting disk.img.
+	const cancelID = "cncl2345"
+	if err := paths.EnsurePrivateDir(paths.SessionDir(cancelID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.SessionDisk(cancelID), []byte("keep-on-cancel"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cancelCtx, cancelImport := context.WithCancel(context.Background())
+	restoreCancel := SetSeparateAccountsForTest(true, func(_ context.Context, reqLine []byte, _ io.Reader) (LauncherResp, error) {
+		var req struct {
+			Op      string `json:"op"`
+			Session string `json:"session"`
+		}
+		if err := json.Unmarshal(reqLine, &req); err != nil {
+			t.Fatalf("unmarshal req: %v", err)
+		}
+		dir := filepath.Join(fakeVMs, req.Session)
+		if err := os.MkdirAll(dir, 0o770); err != nil {
+			return LauncherResp{}, err
+		}
+		cancelImport()
+		return LauncherResp{OK: true, VMsDir: dir}, nil
+	})
+	t.Cleanup(restoreCancel)
+
+	if err := ImportSeededSlotDisk(cancelCtx, cancelID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ImportSeededSlotDisk(canceled) = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(SlotSessionDiskPath(cancelID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled ImportSeededSlotDisk published session.disk: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fakeVMs, cancelID, ".session.disk.seed.tmp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("canceled ImportSeededSlotDisk left temp file: %v", err)
+	}
+	if gotSrc, err := os.ReadFile(paths.SessionDisk(cancelID)); err != nil || string(gotSrc) != "keep-on-cancel" {
+		t.Fatalf("canceled ImportSeededSlotDisk damaged source disk: got=%q err=%v", string(gotSrc), err)
 	}
 }
 

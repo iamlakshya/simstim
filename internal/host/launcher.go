@@ -226,6 +226,9 @@ func LauncherPrepare(ctx context.Context, sessionID string) (string, error) {
 // microVMs without entering the shared store. It is a no-op if no local seeded
 // disk exists.
 func ImportSeededSlotDisk(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	srcPath := paths.SessionDisk(sessionID)
 	srcDir, srcBase := filepath.Dir(srcPath), filepath.Base(srcPath)
 	srcRoot, err := os.OpenRoot(srcDir)
@@ -252,6 +255,9 @@ func ImportSeededSlotDisk(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dstRoot, err := os.OpenRoot(vmsDir)
 	if err != nil {
 		return fmt.Errorf("open prepared slot vm dir %s: %w", vmsDir, err)
@@ -260,9 +266,16 @@ func ImportSeededSlotDisk(ctx context.Context, sessionID string) error {
 
 	tmpName := ".session.disk.seed.tmp"
 	_ = dstRoot.Remove(tmpName)
-	if err := cloneFileBetweenRoots(srcRoot, dstRoot, srcBase, tmpName, st, 0o660, nil); err != nil {
+	if err := cloneFileBetweenRoots(srcRoot, dstRoot, srcBase, tmpName, st, 0o660, ctx.Err); err != nil {
 		_ = dstRoot.Remove(tmpName)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("copy seeded disk into slot vm dir: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = dstRoot.Remove(tmpName)
+		return err
 	}
 	if err := dstRoot.Rename(tmpName, "session.disk"); err != nil {
 		_ = dstRoot.Remove(tmpName)
@@ -349,10 +362,15 @@ func LauncherPrune(ctx context.Context, keep []string) (int, error) {
 	return resp.Removed, nil
 }
 
+// usesOwnAccountSlot reports whether m consumes a separate-account launcher slot.
+func usesOwnAccountSlot(m *Manifest) bool {
+	return m != nil && m.SandboxOf == "" && isMicroVM(m) && m.Wall != nil && m.Wall.OwnAccount
+}
+
 // checkSlotAdmission enforces the 16-slot limit under place.lock when separate
 // accounts are active (isolation spec 14.10.3, 21.9).
 func checkSlotAdmission(m *Manifest) error {
-	if !isMicroVM(m) || !SeparateAccountsActive() {
+	if !usesOwnAccountSlot(m) || !SeparateAccountsActive() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -421,10 +439,7 @@ func reservedStartingSlotCount(boot, excludeID string, now time.Time, liveSessio
 			scanErrs = append(scanErrs, fmt.Errorf("session %s: %w", e.Name(), lerr))
 			continue
 		}
-		if other == nil || other.SandboxOf != "" || !isMicroVM(other) {
-			continue
-		}
-		if other.Wall == nil || !other.Wall.OwnAccount {
+		if !usesOwnAccountSlot(other) {
 			continue
 		}
 		if other.Status.State != StateStarting || !countsTowardAdmission(other, boot, now) {
