@@ -194,14 +194,15 @@ func TestFinishNewNonTTYExecPreservesAndReportsCleanupFailure(t *testing.T) {
 			cmd.SetContext(withApp(withIO(context.Background(), ios), defaultApp()))
 
 			execErr := &client.UserError{Msg: "command stream broke", Hint: "Try again.", Code: "exec_failed", Kind: client.KindFailed}
-			cleanErr := errors.New("host unreachable during cleanup")
+			cleanErr := &engine.Error{Code: "unreachable", Kind: client.KindFailed, Message: "host unreachable during cleanup"}
 			err := finishNewNonTTYExecWith(
 				cmd,
 				client.Host{Name: "box"},
 				&client.Session{ID: "abcd2345", Name: "ci"},
 				[]string{"echo", "hello world"},
+				nil,
 				rm,
-				func(context.Context, client.Host, *client.Session, string, io.Reader, io.Writer, io.Writer) (int, error) {
+				func(context.Context, client.Host, *client.Session, string, map[string]string, io.Reader, io.Writer, io.Writer) (int, error) {
 					return 1, execErr
 				},
 				func(*cobra.Command, client.Host, string) error {
@@ -214,8 +215,15 @@ func TestFinishNewNonTTYExecPreservesAndReportsCleanupFailure(t *testing.T) {
 			if !errors.Is(err, cleanErr) {
 				t.Fatalf("err = %v, want to preserve cleanErr", err)
 			}
-			if !strings.Contains(errBuf.String(), "box/abcd2345") {
-				t.Fatalf("stderr warning missing retained session address:\n%s", errBuf.String())
+			if errBuf.Len() != 0 {
+				t.Fatalf("finishNewNonTTYExecWith printed to stderr instead of returning one combined error:\n%s", errBuf.String())
+			}
+			rep := describe(err, cmd)
+			if rep.code != "exec_failed" || rep.kind != client.KindFailed {
+				t.Fatalf("describe = %+v, want exec_failed/KindFailed", rep)
+			}
+			if !strings.Contains(rep.msg, "command stream broke") || !strings.Contains(rep.msg, "box/abcd2345") || !strings.Contains(rep.msg, "host unreachable during cleanup") {
+				t.Fatalf("describe.msg = %q, want both execErr, box/abcd2345, and cleanErr", rep.msg)
 			}
 		})
 	}

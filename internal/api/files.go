@@ -81,11 +81,12 @@ const GitOpSeedClone = "seed.clone"
 // SSHExecArgs starts an exec command or ephemeral shell over the helper's
 // ssh-exec command.
 type SSHExecArgs struct {
-	Command string `json:"command,omitempty"`
-	PTY     bool   `json:"pty,omitempty"`
-	Term    string `json:"term,omitempty"`
-	Cols    int    `json:"cols,omitempty"`
-	Rows    int    `json:"rows,omitempty"`
+	Command string            `json:"command,omitempty"`
+	PTY     bool              `json:"pty,omitempty"`
+	Term    string            `json:"term,omitempty"`
+	Cols    int               `json:"cols,omitempty"`
+	Rows    int               `json:"rows,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 
 // SessionStreamArgs identifies a walled session for a streaming bridge op

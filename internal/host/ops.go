@@ -94,8 +94,9 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 	env, term := sessionEnv(a, id, login, agent, inline)
 	env = applyUserAndIdentityEnv(env, a.Env, id, a.HostName, kind, name, false)
 	argv, hooks, sessionUUID := agentArgv(argv, a, agent, known, inline)
-	if _, err := lookPath(argv[0], envValue(env, "PATH")); err != nil {
-		return nil, UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+	launchBin := launchProgram(argv, a.InitialArgv)
+	if _, err := lookPath(launchBin, envValue(env, "PATH")); err != nil {
+		return nil, UserError("agent_missing", launchBin+" is not installed on this host", "Install it on the host, then try again.")
 	}
 	cleanupDir, err := ensureNewCwd(cwd, missing, a)
 	if err != nil {
@@ -172,7 +173,7 @@ func buildManifest(a NewArgs, id, name, cwd, kind string, argv, env []string, te
 	m.SetupHook, m.ResumeHook, m.StopHook, m.SetupHash = sessHooks.setup, sessHooks.resume, sessHooks.stop, sessHooks.hash
 	m.RunHook = m.SetupHook
 	m.Wall = newNoneWallRecord(a, now)
-	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
+	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 	return m
 }
 

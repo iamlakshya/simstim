@@ -158,6 +158,13 @@ func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdou
 // sessions, or `<helper> ssh-exec` for unwalled sessions), streaming stdout,
 // stderr and optional stdin, and returning the command's exit code (spec 17.6).
 func RunSessionExec(ctx context.Context, h Host, s *Session, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return RunSessionExecWithEnv(ctx, h, s, command, nil, stdin, stdout, stderr)
+}
+
+// RunSessionExecWithEnv is RunSessionExec with additional environment variables
+// (such as non-TTY session `--env` and allowed `--secret` values) overlaid on
+// the session's environment for this exec invocation.
+func RunSessionExecWithEnv(ctx context.Context, h Host, s *Session, command string, env map[string]string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if s == nil {
 		return 1, errors.New("missing session")
 	}
@@ -174,6 +181,7 @@ func RunSessionExec(ctx context.Context, h Host, s *Session, command string, std
 	es, err := backend.StartExec(ctx, api.SSHExecArgs{
 		Command: command,
 		PTY:     false,
+		Env:     env,
 	})
 	if err != nil {
 		return 1, err

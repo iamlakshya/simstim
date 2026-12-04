@@ -54,14 +54,17 @@ func runNewAuto(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSet
 		return runNewAutoCount(cmd, m, o, hosts, req, settings, rawSettings)
 	}
 
-	hooks := newAutoPlaceHooks(cmd, m, o, settings, rawSettings, req)
+	var resolvedArgs client.NewArgs
+	hooks := newAutoPlaceHooks(cmd, m, o, settings, rawSettings, req, func(a client.NewArgs) {
+		resolvedArgs = a
+	})
 	outcome, err := client.Place(cmd.Context(), hosts, req, hooks)
 	if err != nil {
 		return err
 	}
 	if m.nonTTYExec {
 		printHostRuleAttribution(cmd, o.asJSON, nil, outcome.Chosen.Host.Name, m.hostSource, m.hostReason)
-		return finishNewNonTTYExec(cmd, outcome.Chosen.Host, outcome.Session, m.userArgv, o.rm)
+		return finishNewNonTTYExec(cmd, outcome.Chosen.Host, outcome.Session, resolvedArgs, m.userArgv, o.rm)
 	}
 	printHostRuleAttribution(cmd, o.asJSON, nil, outcome.Chosen.Host.Name, m.hostSource, m.hostReason)
 	return finishNewSingle(cmd, outcome.Chosen.Host, outcome.Session, o)
@@ -125,7 +128,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 		oneOpts.name = sessName
 		oneMode := m
 		oneMode.countMode = false
-		hooks := newAutoPlaceHooks(cmd, oneMode, oneOpts, settings, rawSettings, req)
+		hooks := newAutoPlaceHooks(cmd, oneMode, oneOpts, settings, rawSettings, req, nil)
 		out, err := client.Place(cmd.Context(), hosts, req, hooks)
 		if err != nil {
 			err = adjustNewCountNoRoomHint(err, o.count, started, req.Need.MinLevel == api.LevelMicroVM || req.Need.MinLevel == "")
@@ -164,9 +167,9 @@ func autoPlaceHooks(cmd *cobra.Command, startFn func(context.Context, client.Can
 	}
 }
 
-func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSettings client.Settings, req client.PlaceRequest) client.PlaceHooks {
+func newAutoPlaceHooks(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, rawSettings client.Settings, req client.PlaceRequest, onResolved func(client.NewArgs)) client.PlaceHooks {
 	return autoPlaceHooks(cmd, func(_ context.Context, c client.Candidate) (*client.Session, error) {
-		return startNewAutoCandidate(cmd, m, o, settings, rawSettings, req.Need, c) //nolint:contextcheck // startNewAutoCandidate reads cmd.Context(), which is the same context passed to Place
+		return startNewAutoCandidate(cmd, m, o, settings, rawSettings, req.Need, c, onResolved) //nolint:contextcheck // startNewAutoCandidate reads cmd.Context(), which is the same context passed to Place
 	})
 }
 
@@ -177,6 +180,7 @@ func startNewAutoCandidate(
 	settings, rawSettings client.Settings,
 	baseNeed api.Need,
 	c client.Candidate,
+	onResolved func(client.NewArgs),
 ) (*client.Session, error) {
 	candCopy := c
 	needCopy := baseNeed
@@ -190,6 +194,9 @@ func startNewAutoCandidate(
 	res, err := appFrom(cmd).engine.StartSession(cmd.Context(), req, sessionObserver(cmd))
 	if err != nil {
 		return nil, err
+	}
+	if onResolved != nil {
+		onResolved(res.ResolvedArgs)
 	}
 	return res.Session, nil
 }

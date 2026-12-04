@@ -263,7 +263,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	m.Wall.CheckpointsOff = cpOff
 	m.Wall.OwnAccount = ownAccount
 	applyWalledSetupHooks(m, sessSetup)
-	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
+	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		return saveDeferredSessionWithNeed(m, a.Need)
 	}

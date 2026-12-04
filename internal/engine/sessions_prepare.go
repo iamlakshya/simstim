@@ -63,6 +63,9 @@ func normalizeStartRequest(req StartSessionRequest) StartSessionRequest {
 	if req.SecretBinds == nil && a.SecretBinds != nil {
 		req.SecretBinds = a.SecretBinds
 	}
+	if len(req.InitialArgv) == 0 && len(a.InitialArgv) > 0 {
+		req.InitialArgv = a.InitialArgv
+	}
 	return req
 }
 
@@ -212,6 +215,9 @@ func (e *Engine) finalizeFullStart(
 	}
 	if len(req.Argv) > 0 {
 		a.Argv = req.Argv
+	}
+	if len(req.InitialArgv) > 0 {
+		a.InitialArgv = req.InitialArgv
 	}
 	if req.In != "" {
 		if err := applyInSession(dctx, prep.Conn, prep.Host.Name, req, &a); err != nil {

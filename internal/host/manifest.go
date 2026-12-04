@@ -276,6 +276,10 @@ type AgentInfo struct {
 	// Argv is the command of the agent's latest start. After a restore or a
 	// resume, it is the command that resumeArgv picked.
 	Argv []string `json:"argv"`
+	// LaunchArgv, when non-empty, overrides Argv for the initial process launch
+	// (for example the non-TTY exec placeholder) while Argv and Command record
+	// the user's real command. Cleared on restore and resume.
+	LaunchArgv []string `json:"launch_argv,omitempty"`
 	// Command is the command that the session started with, when the user
 	// gave it rather than the agent's launch command. A restore or a resume
 	// runs it again, unless the agent resumes its own session by ID. An
@@ -292,6 +296,15 @@ type AgentInfo struct {
 	// Inline are the arguments that start the agent in its inline mode, when
 	// the session asked for it; kept so a respawn adds them again.
 	Inline []string `json:"inline,omitempty"`
+}
+
+// EffectiveLaunchArgv returns LaunchArgv when set for an initial placeholder
+// launch, or Argv otherwise.
+func (a AgentInfo) EffectiveLaunchArgv() []string {
+	if len(a.LaunchArgv) > 0 {
+		return a.LaunchArgv
+	}
+	return a.Argv
 }
 
 // IDEvent records a change of the agent's own session ID, for example after /clear.

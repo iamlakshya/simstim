@@ -352,6 +352,10 @@ func (e *Engine) startWithResources(
 		started.Notes = append(slices.Clone(s.Notes), started.Notes...)
 	}
 	created.Session = started
+	created.ResolvedArgs.Secrets = secrets
+	created.ResolvedArgs.SecretBinds = secretBinds
+	created.ResolvedArgs.ExposedSecrets = exposedSecrets
+	created.ResolvedArgs.SSHKeys = sshKeys
 	return created, nil
 }
 

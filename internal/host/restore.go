@@ -177,6 +177,7 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	}
 	dropUnusableID(m)
 	m.Agent.Argv = argv
+	m.Agent.LaunchArgv = nil
 	now := time.Now().UTC()
 	if !isWalled(m) {
 		ensureUnwalledWallRecord(m, now)

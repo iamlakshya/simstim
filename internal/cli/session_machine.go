@@ -79,12 +79,12 @@ func runNewMachine(cmd *cobra.Command, m parsedNewMode, o newOpts, settings, raw
 		return runNewMachineCount(cmd, p, m, o, settings, rawSettings, prep)
 	}
 	sessName := sessionMachineName(o, prep)
-	h, s, err := createAndStartSessionMachine(cmd, p, m, o, settings, rawSettings, prep, sessName)
+	h, s, resolvedArgs, err := createAndStartSessionMachine(cmd, p, m, o, settings, rawSettings, prep, sessName)
 	if err != nil {
 		return err
 	}
 	if m.nonTTYExec {
-		return finishNewNonTTYExec(cmd, h, s, m.userArgv, o.rm)
+		return finishNewNonTTYExec(cmd, h, s, resolvedArgs, m.userArgv, o.rm)
 	}
 	return finishNewSingle(cmd, h, s, o)
 }
@@ -115,7 +115,7 @@ func runNewMachineCount(
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		oneMode := m
 		oneMode.countMode = false
-		h, s, err := createAndStartSessionMachine(cmd, p, oneMode, o, settings, rawSettings, prep, sessName)
+		h, s, _, err := createAndStartSessionMachine(cmd, p, oneMode, o, settings, rawSettings, prep, sessName)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -143,14 +143,14 @@ func createAndStartSessionMachine(
 	settings, rawSettings client.Settings,
 	prep *preparedSessionResources,
 	sessName string,
-) (client.Host, *client.Session, error) {
+) (client.Host, *client.Session, client.NewArgs, error) {
 	ctx := cmd.Context()
 	if err := client.CheckSessionName(sessName); err != nil {
-		return client.Host{}, nil, err
+		return client.Host{}, nil, client.NewArgs{}, err
 	}
 	hostName := "m-" + sessName
 	if !client.ValidHostName(hostName) {
-		return client.Host{}, nil, &client.UserError{
+		return client.Host{}, nil, client.NewArgs{}, &client.UserError{
 			Msg:  fmt.Sprintf("%q cannot name a session machine host", hostName),
 			Hint: "Pass --name with letters, digits, dashes or underscores.",
 			Code: "bad_name",
@@ -159,7 +159,7 @@ func createAndStartSessionMachine(
 	}
 	st := storeOf(cmd)
 	if _, err := st.FindHost(hostName); err == nil {
-		return client.Host{}, nil, &client.UserError{
+		return client.Host{}, nil, client.NewArgs{}, &client.UserError{
 			Msg:  "there is already a host called " + hostName,
 			Hint: fmt.Sprintf("%s new --machine %s --name <another-name>, or %s host rm %s --destroy", brand.Name, p.Name(), brand.Name, client.ShellQuote(hostName)),
 			Code: "host_exists",
@@ -167,7 +167,7 @@ func createAndStartSessionMachine(
 	}
 	unlock, err := st.LockHost(ctx, hostName, "new --machine")
 	if err != nil {
-		return client.Host{}, nil, err
+		return client.Host{}, nil, client.NewArgs{}, err
 	}
 	defer unlock()
 
@@ -191,13 +191,13 @@ func createAndStartSessionMachine(
 	}
 	h, err := onboard.Create(ctx, p, req)
 	if err != nil {
-		return client.Host{}, nil, translateMachineCreateError(p.Name(), err)
+		return client.Host{}, nil, client.NewArgs{}, translateMachineCreateError(p.Name(), err)
 	}
 	fmt.Fprintf(w, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 
-	rollback := func(cause error) (client.Host, *client.Session, error) {
+	rollback := func(cause error) (client.Host, *client.Session, client.NewArgs, error) {
 		rollbackSessionMachine(ctx, cmd, h)
-		return client.Host{}, nil, cause
+		return client.Host{}, nil, client.NewArgs{}, cause
 	}
 	if ctx.Err() != nil {
 		return rollback(prompts(cmd).cancelOf(ctx.Err()))
@@ -260,7 +260,7 @@ func createAndStartSessionMachine(
 			// Retain an immutable ownership record under the host state dir so
 			// later `rm` still recognises s.ID even if the session is renamed.
 			_ = st.SaveSessionMachineOwner(h.Name, s.ID)
-			return client.Host{}, nil, &client.UserError{
+			return client.Host{}, nil, client.NewArgs{}, &client.UserError{
 				Msg:  fmt.Sprintf("started %s/%s (%s), but could not save its session ID to hosts.toml: %v", h.Name, s.ID, s.Name, err),
 				Hint: fmt.Sprintf("Fix %s, attach with `%s attach %s/%s`, or destroy it with `%s host rm %s --destroy`.", st.AbbrevPath(st.HostsPath()), brand.Name, client.ShellWord(h.Name), client.ShellWord(s.ID), brand.Name, client.ShellWord(h.Name)),
 				Code: "machine_save_failed",
@@ -268,7 +268,7 @@ func createAndStartSessionMachine(
 			}
 		}
 	}
-	return h, s, nil
+	return h, s, started.ResolvedArgs, nil
 }
 
 func translateMachineCreateError(prov string, err error) error {

@@ -156,7 +156,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		m.SeedHeads = map[string]string{m.Cwd: gi.BaseSHA}
 	}
 	applyWalledSetupHooks(m, sessSetup)
-	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
+	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		return saveDeferredSessionWithNeed(m, a.Need)
 	}

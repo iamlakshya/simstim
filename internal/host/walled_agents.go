@@ -122,8 +122,9 @@ func mapJoinedNoneArgv(primary *Manifest, a NewArgs, argv []string, agent agents
 	if searchPath == "" {
 		searchPath = os.Getenv("PATH")
 	}
-	if _, lerr := lookPath(argv[0], searchPath); lerr != nil {
-		return nil, nil, "", UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+	launchBin := launchProgram(argv, a.InitialArgv)
+	if _, lerr := lookPath(launchBin, searchPath); lerr != nil {
+		return nil, nil, "", UserError("agent_missing", launchBin+" is not installed on this host", "Install it on the host, then try again.")
 	}
 	return argv, hooks, sessionUUID, nil
 }

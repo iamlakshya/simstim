@@ -78,7 +78,7 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) (guest.StartReq, e
 		Session:           s.id,
 		Name:              s.m.Name,
 		Agent:             s.m.Agent.Kind,
-		Argv:              s.m.Agent.Argv,
+		Argv:              s.m.Agent.EffectiveLaunchArgv(),
 		Env:               s.m.Env,
 		Secrets:           secretEnv,
 		Cwd:               s.m.Cwd,

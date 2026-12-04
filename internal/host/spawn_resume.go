@@ -56,6 +56,7 @@ func wakeSandboxChildWith(primaryID string, primary *Manifest, childID string, s
 	}
 	dropUnusableID(child)
 	child.Agent.Argv = argv
+	child.Agent.LaunchArgv = nil
 	child.Run.BootID = BootID()
 	child.Guest = nil
 	child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "woken with sandbox: " + why}
@@ -162,6 +163,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 	}
 	dropUnusableID(child)
 	child.Agent.Argv = argv
+	child.Agent.LaunchArgv = nil
 	child.Run.BootID = BootID()
 	child.Guest = nil
 	child.Status = Status{State: StateStarting, Since: time.Now().UTC(), Reason: "started again by a resume: " + why}

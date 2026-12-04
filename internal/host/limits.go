@@ -26,7 +26,17 @@ func checkNewSessionArgs(a NewArgs) error {
 	if err := checkUserEnv(a.Env); err != nil {
 		return err
 	}
+	if len(a.InitialArgv) > 0 && strings.TrimSpace(a.InitialArgv[0]) == "" {
+		return UserError("bad_request", "initial_argv cannot start with an empty program", "Update the client and try again.")
+	}
 	return checkUserEnv(a.SandboxEnv)
+}
+
+func launchProgram(argv, initialArgv []string) string {
+	if len(initialArgv) > 0 {
+		return initialArgv[0]
+	}
+	return argv[0]
 }
 
 func checkCPUs(cpus int) error {

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,6 +72,7 @@ type streamOpenSpec struct {
 	auditDetail string
 	targetID    string
 	granted     *portGrant
+	clearEnv    map[string]string
 }
 
 func (s *Supervisor) prepareStreamOpen(sessionID string, conn net.Conn, req proto.Request) (streamOpenSpec, *proto.Error) {
@@ -100,6 +103,7 @@ func (s *Supervisor) prepareStreamOpen(sessionID string, conn net.Conn, req prot
 		if perr != nil {
 			return streamOpenSpec{}, perr
 		}
+		a.Exec.Env = s.sanitizeSSHExecEnv(a.Exec.Env)
 		execID := randomStreamID()
 		auditDetail := "shell"
 		if a.Exec.Command != "" {
@@ -112,6 +116,7 @@ func (s *Supervisor) prepareStreamOpen(sessionID string, conn net.Conn, req prot
 			auditEvent:  "exec_open",
 			auditDetail: auditDetail,
 			targetID:    targetID,
+			clearEnv:    a.Exec.Env,
 		}, nil
 	case api.OpPort:
 		return s.preparePortStreamOpen(sessionID, conn, req.Args)
@@ -192,6 +197,7 @@ func (s *Supervisor) handleStreamRequest(sessionID string, conn net.Conn, r *buf
 	ctx, cancel := context.WithTimeout(context.Background(), streamOpenTimeout)
 	guestSt, err := s.link.Open(ctx, spec.kind, spec.guestHdr)
 	cancel()
+	clear(spec.clearEnv)
 	if err != nil {
 		return fail("session_gone", "could not open guest "+string(spec.kind)+" stream: "+err.Error(), "Check the session status with ls.")
 	}
@@ -336,4 +342,45 @@ func (s *Supervisor) adjustSSHConnections(targetID string, delta int) {
 	if err := s.saveChild(targetID); err != nil {
 		s.log.Warn("child manifest not saved after ssh connection change", "session", targetID, "err", err)
 	}
+}
+
+// sanitizeSSHExecEnv drops protected identity variables and, on sandboxed walls,
+// any variable bound to the egress gateway, SSH agent or classifier so exec env
+// overrides cannot shadow placeholders or leak protected keys.
+func (s *Supervisor) sanitizeSSHExecEnv(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	var (
+		sandboxed     bool
+		boundNames    []string
+		sshKeys       []string
+		classifierKey string
+	)
+	if s.m != nil && s.m.Wall != nil && s.m.Wall.Level != "" && s.m.Wall.Level != api.LevelNone {
+		sandboxed = true
+		for _, b := range s.m.Wall.BoundSecrets {
+			boundNames = append(boundNames, b.Name)
+		}
+		sshKeys = slices.Clone(s.m.Wall.SSHKeys)
+		classifierKey = strings.TrimSpace(s.m.Wall.ClassifierKey)
+	}
+	s.mu.Unlock()
+
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) || strings.HasPrefix(k, brand.EnvPrefix()) {
+			continue
+		}
+		if sandboxed && (slices.Contains(boundNames, k) || slices.Contains(sshKeys, k) || (classifierKey != "" && k == classifierKey)) {
+			continue
+		}
+		out[k] = v
+	}
+	clear(in)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

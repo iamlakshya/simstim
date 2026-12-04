@@ -122,7 +122,8 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 	s.rememberSecretEnv(payload.SecretEnv)
 
 	cm := payload.Manifest
-	if !api.ValidSessionID(cm.ID) || len(cm.Agent.Argv) == 0 {
+	launchArgv := cm.Agent.EffectiveLaunchArgv()
+	if !api.ValidSessionID(cm.ID) || len(launchArgv) == 0 {
 		writeResponseError(w, req.ID, "bad_request", "spawn requires a valid session id and command", "Update the host helper.")
 		return
 	}
@@ -146,7 +147,7 @@ func (s *Supervisor) handleSpawn(w *proto.Writer, req proto.Request) {
 		Session:           cm.ID,
 		Name:              cm.Name,
 		Agent:             cm.Agent.Kind,
-		Argv:              cm.Agent.Argv,
+		Argv:              launchArgv,
 		Env:               cm.Env,
 		Secrets:           payload.SecretEnv,
 		Cwd:               cm.Cwd,

@@ -40,13 +40,13 @@ func (h *Holder) prepareStartCommand(m *Manifest) (argv []string, statusW, outW 
 	hook := m.RunHook
 	m.RunHook = ""
 	if hook == "" {
-		return startArgv(m.Agent.Argv, "", nil, h.notes), nil, nil
+		return startArgv(m.Agent.EffectiveLaunchArgv(), "", nil, h.notes), nil, nil
 	}
 	kind, vars := holderHookVars(m, h.guest)
 	sr, sw, err := os.Pipe()
 	if err != nil {
 		h.log.Warn("setup status pipe failed", "err", err)
-		return startArgv(m.Agent.Argv, hook, vars, h.notes), nil, nil
+		return startArgv(m.Agent.EffectiveLaunchArgv(), hook, vars, h.notes), nil, nil
 	}
 	or, ow, outErr := os.Pipe()
 	if outErr != nil {
@@ -57,7 +57,7 @@ func (h *Holder) prepareStartCommand(m *Manifest) (argv []string, statusW, outW 
 	h.setup.outR = or
 	h.setup.hook = hook
 	h.setup.kind = kind
-	return startArgvWithPipes(m.Agent.Argv, hook, vars, h.notes, true, ow != nil), sw, ow
+	return startArgvWithPipes(m.Agent.EffectiveLaunchArgv(), hook, vars, h.notes, true, ow != nil), sw, ow
 }
 
 func holderHookVars(m *Manifest, g *guestConfig) (kind string, vars []string) {

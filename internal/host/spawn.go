@@ -149,7 +149,7 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		Wall:        wallCopy,
 		Secrets:     secrets,
 	}
-	fillAgentManifest(cm, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
+	fillAgentManifest(cm, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 
 	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
 		return nil, err

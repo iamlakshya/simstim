@@ -9,12 +9,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/pty"
 )
@@ -90,14 +93,19 @@ func RunSSHExec(id string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer clear(args.Env)
 
-	login, err := LoginEnv(10 * time.Second)
-	if err != nil {
-		login = os.Environ()
+	var login []string
+	if len(m.Env) == 0 {
+		login, err = LoginEnv(10 * time.Second)
+		if err != nil {
+			login = os.Environ()
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := buildSSHExecCmd(ctx, m, login, args)
+	clear(args.Env)
 	return ServeSSHExecCmd(cmd, cancel, req.ID, args, in, r, w, ExecHooks{})
 }
 
@@ -158,12 +166,47 @@ func buildSSHExecCmd(ctx context.Context, m *Manifest, login []string, args api.
 		workDir, _ = os.UserHomeDir()
 	}
 	cmd.Dir = workDir
-	extra := map[string]string{}
-	if args.Term != "" {
-		extra["TERM"] = args.Term
+	var base []string
+	if len(m.Env) > 0 {
+		base = slices.Clone(m.Env)
+	} else {
+		base = AgentEnv(login, nil)
 	}
-	cmd.Env = AgentEnv(login, extra)
+	cmd.Env = overlaySSHExecEnv(base, args.Env, args.Term)
 	return cmd
+}
+
+func overlaySSHExecEnv(base []string, extra map[string]string, term string) []string {
+	overrides := make(map[string]string, len(extra)+1)
+	for k, v := range extra {
+		if !validEnvKey(k) || strings.HasPrefix(k, brand.EnvPrefix()) || strings.ContainsRune(v, 0) {
+			continue
+		}
+		overrides[k] = v
+	}
+	if term != "" {
+		overrides["TERM"] = term
+	}
+	if len(overrides) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, replaced := overrides[k]; replaced {
+			continue
+		}
+		out = append(out, kv)
+	}
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+overrides[k])
+	}
+	return out
 }
 
 func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args api.SSHExecArgs, rawIn io.Reader, r *bufio.Reader, w *proto.Writer, hooks ExecHooks) error {

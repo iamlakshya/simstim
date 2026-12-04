@@ -97,6 +97,7 @@ func runNewOnCandidates(cmd *cobra.Command, m parsedNewMode, o newOpts, settings
 		runPrepared func(*engine.PreparedSessionStart, func()) (bool, error)
 		execHost    client.Host
 		execSess    *client.Session
+		execArgs    client.NewArgs
 	)
 	if m.countMode {
 		runPrepared = func(prep *engine.PreparedSessionStart, onAdmitted func()) (bool, error) {
@@ -109,7 +110,7 @@ func runNewOnCandidates(cmd *cobra.Command, m parsedNewMode, o newOpts, settings
 				return false, serr
 			}
 			onAdmitted()
-			execHost, execSess = started.Host, started.Session
+			execHost, execSess, execArgs = started.Host, started.Session, started.ResolvedArgs
 			return true, nil
 		}
 	}
@@ -118,7 +119,7 @@ func runNewOnCandidates(cmd *cobra.Command, m parsedNewMode, o newOpts, settings
 		return err
 	}
 	if m.nonTTYExec {
-		return finishNewNonTTYExec(cmd, execHost, execSess, m.userArgv, o.rm)
+		return finishNewNonTTYExec(cmd, execHost, execSess, execArgs, m.userArgv, o.rm)
 	}
 	if m.countMode {
 		return nil

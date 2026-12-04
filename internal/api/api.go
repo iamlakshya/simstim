@@ -39,6 +39,10 @@ type NewArgs struct {
 	Name  string   `json:"name,omitempty"`
 	Agent string   `json:"agent,omitempty"`
 	Argv  []string `json:"argv,omitempty"`
+	// InitialArgv, when non-empty, runs as the session's initial process while
+	// Argv and Command still record the user's real command for resume or fork
+	// (isolation spec 17.6).
+	InitialArgv []string `json:"initial_argv,omitempty"`
 	// AgentArgs holds extra arguments appended to the chosen agent's launch
 	// command while keeping its hooks and inline settings (decision 0061).
 	AgentArgs []string `json:"agent_args,omitempty"`

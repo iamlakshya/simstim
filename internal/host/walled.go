@@ -224,7 +224,10 @@ func wallKernelVersion(w *WallRecord) string {
 	return supply.KernelVersionFromRuntime(w.Runtime)
 }
 
-func fillAgentManifest(m *Manifest, userArgv, argv []string, agent agents.Agent, known, inline bool, hooks []string, sessionUUID string) {
+func fillAgentManifest(m *Manifest, userArgv, argv, initialArgv []string, agent agents.Agent, known, inline bool, hooks []string, sessionUUID string) {
+	if len(initialArgv) > 0 {
+		m.Agent.LaunchArgv = slices.Clone(initialArgv)
+	}
 	if len(userArgv) > 0 {
 		// A restore or a resume runs the user's own command again, unless
 		// the agent resumes its own session by ID (resumeArgv).
@@ -297,9 +300,10 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	// Only PATH from the login shell is consulted to resolve the agent binary
 	// (spec 7.1). No other variable from LoginEnv enters the walled session.
 	searchPath := walledSearchPath()
-	resolved, err := lookPath(argv[0], searchPath)
+	launchBin := launchProgram(argv, a.InitialArgv)
+	resolved, err := lookPath(launchBin, searchPath)
 	if err != nil {
-		return nil, UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+		return nil, UserError("agent_missing", launchBin+" is not installed on this host", "Install it on the host, then try again.")
 	}
 	cleanupDir, err := ensureNewCwd(cwd, missing, a)
 	if err != nil {
@@ -386,7 +390,7 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	m.Secrets = secrets
 	m.SetupHook, m.ResumeHook, m.StopHook, m.SetupHash = sessHooks.setup, sessHooks.resume, sessHooks.stop, sessHooks.hash
 	m.RunHook = m.SetupHook
-	fillAgentManifest(m, a.Argv, argv, agent, known, inline, hooks, sessionUUID)
+	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
 	if a.DeferStart {
 		return saveDeferredSessionWithNeed(m, a.Need)
 	}

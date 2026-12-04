@@ -196,7 +196,8 @@ func RunHolder(id string) error {
 
 func (h *Holder) start() error {
 	m := h.m
-	if len(m.Agent.Argv) == 0 {
+	launchArgv := m.Agent.EffectiveLaunchArgv()
+	if len(launchArgv) == 0 {
 		return errors.New("no command to run")
 	}
 	// The setup (or resume) hook and any notes show in the session's
@@ -272,7 +273,7 @@ func (h *Holder) start() error {
 	}
 	// The program and the count of its arguments only: an argument can hold
 	// a prompt's text or a key, and the log goes into a debug bundle.
-	h.log.Info("agent started", "program", m.Agent.Argv[0], "args", len(m.Agent.Argv)-1, "pid", cmd.Process.Pid)
+	h.log.Info("agent started", "program", launchArgv[0], "args", len(launchArgv)-1, "pid", cmd.Process.Pid)
 	return nil
 }
 

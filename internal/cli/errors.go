@@ -126,10 +126,13 @@ type report struct {
 // any: it gives the --help hint for a non-KindFailed error without a hint,
 // and the command line that a suggestion for an unknown name repeats.
 func describe(err error, cmd *cobra.Command) report {
+	var ne *nonTTYExecCleanupError
 	var ue *client.UserError
 	var ee *engine.Error
 	var ce *cancelError
 	switch {
+	case errors.As(err, &ne):
+		return ne.rep
 	case errors.As(err, &ce):
 		return report{msg: ce.msg, code: "cancelled", kind: client.KindCancelled, data: ce.data, user: true, bare: true}
 	case errors.As(err, &ee):

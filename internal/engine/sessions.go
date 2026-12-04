@@ -33,6 +33,7 @@ type StartSessionRequest struct {
 	AgentArgs        []string
 	Continue         bool
 	Argv             []string
+	InitialArgv      []string
 	Dir              string
 	DirExplicit      bool
 	MakeFolder       bool

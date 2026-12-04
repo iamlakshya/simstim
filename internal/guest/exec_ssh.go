@@ -6,9 +6,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -29,6 +32,7 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	if hdr.SSH != nil {
 		args = *hdr.SSH
 	}
+	defer clear(args.Env)
 	workDir, env, err := r.sessionContext(hdr.Session)
 	if err != nil {
 		_ = proto.NewWriter(st).WriteJSON(proto.TResponse, proto.Response{
@@ -43,6 +47,21 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	}
 	if len(env) == 0 {
 		env = os.Environ()
+	}
+	if len(args.Env) > 0 {
+		keys := make([]string, 0, len(args.Env))
+		for k := range args.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := args.Env[k]
+			if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) || strings.HasPrefix(k, brand.EnvPrefix()) {
+				continue
+			}
+			env = withEnvVar(env, k, v)
+		}
+		clear(args.Env)
 	}
 	if args.Term != "" {
 		env = withEnvVar(env, "TERM", args.Term)
