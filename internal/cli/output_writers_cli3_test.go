@@ -13,15 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
-type failingOutWriter struct {
-	err error
-}
-
-func (f failingOutWriter) Write([]byte) (int, error) {
-	return 0, f.err
-}
-
-func TestStdoutPrintersPropagateWriteErrors(t *testing.T) {
+func TestCLI3StdoutPrintersPropagateWriteErrors(t *testing.T) {
 	boom := errors.New("broken stdout pipe")
 	fw := failingOutWriter{err: boom}
 
