@@ -320,6 +320,48 @@ func removeSyncStateUnlocked(dataDir, name, target, generation string) (remainin
 	return len(out), true, nil
 }
 
+func validateStartState(ctx context.Context, dataDir, homesPath, name string) (hasOtherActive bool, err error) {
+	err = withStateLock(ctx, dataDir, func() error {
+		if _, err := loadHomes(homesPath); err != nil {
+			return err
+		}
+		list, err := loadActiveSyncs(SessionsPath(dataDir))
+		if err != nil {
+			return err
+		}
+		for _, item := range list {
+			if item.Name != name {
+				hasOtherActive = true
+				break
+			}
+		}
+		return nil
+	})
+	return hasOtherActive, err
+}
+
+func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteHome string, rec ActiveSync) error {
+	return withStateLock(ctx, dataDir, func() error {
+		homes, err := loadHomes(homesPath)
+		if err != nil {
+			return err
+		}
+		prevHome, hadPrev := homes[target]
+		if err := saveSessionHomeUnlocked(homesPath, target, remoteHome); err != nil {
+			return err
+		}
+		if err := recordActiveSyncUnlocked(SessionsPath(dataDir), rec); err != nil {
+			if hadPrev {
+				_ = saveSessionHomeUnlocked(homesPath, target, prevHome)
+			} else {
+				_ = removeSessionHomeUnlocked(homesPath, target)
+			}
+			return err
+		}
+		return nil
+	})
+}
+
 func writeExecAtomic(dst string, data []byte) error {
 	return writeFileModeAtomic(dst, data, 0o700)
 }

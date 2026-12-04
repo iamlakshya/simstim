@@ -156,6 +156,70 @@ func TestStaleHandleStopDoesNotTerminateReplacementSync(t *testing.T) {
 	if active := ListActive(stateDir); len(active) != 0 {
 		t.Fatalf("ListActive after h2.Stop = %+v, want empty", active)
 	}
+
+	// Failed replacement Start (at daemon start or initial terminate) must
+	// preserve the existing generation so its handle can still stop the sync.
+	failDaemon := filepath.Join(tmp, "fail-daemon")
+	failTerm := filepath.Join(tmp, "fail-term")
+	repBin := filepath.Join(tmp, "rep-mutagen")
+	repScript := `#!/bin/sh
+printf '%s\n' "$*" >> '` + logPath + `'
+if [ "$1" = "daemon" ] && [ "$2" = "start" ] && [ -f '` + failDaemon + `' ]; then
+  echo "daemon start failed" >&2
+  exit 1
+fi
+if [ "$1" = "sync" ] && [ "$2" = "terminate" ] && [ -f '` + failTerm + `' ]; then
+  echo "daemon busy" >&2
+  exit 1
+fi
+exit 0
+`
+	if err := os.WriteFile(repBin, []byte(repScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opts.BinOverride = repBin
+	h3, err := Start(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Start(3): %v", err)
+	}
+	if err := os.WriteFile(failDaemon, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(context.Background(), opts); err == nil {
+		t.Fatal("replacement Start unexpectedly succeeded while daemon start failed")
+	}
+	if active := ListActive(stateDir); len(active) != 1 || active[0].Generation != h3.generation {
+		t.Fatalf("ListActive after failed daemon-start replacement = %+v, want preserved h3 generation %q", active, h3.generation)
+	}
+	_ = os.Remove(failDaemon)
+
+	if err := os.WriteFile(failTerm, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Start(context.Background(), opts); err == nil {
+		t.Fatal("replacement Start unexpectedly succeeded while initial terminate failed")
+	}
+	if active := ListActive(stateDir); len(active) != 1 || active[0].Generation != h3.generation {
+		t.Fatalf("ListActive after failed terminate replacement = %+v, want preserved h3 generation %q", active, h3.generation)
+	}
+	_ = os.Remove(failTerm)
+
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h3.Stop(context.Background()); err != nil {
+		t.Fatalf("h3.Stop after failed replacements: %v", err)
+	}
+	loggedAfter, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(loggedAfter), "sync terminate "+h3.Name()) {
+		t.Fatalf("h3.Stop did not terminate preserved sync:\n%s", string(loggedAfter))
+	}
+	if active := ListActive(stateDir); len(active) != 0 {
+		t.Fatalf("ListActive after h3.Stop = %+v, want empty", active)
+	}
 }
 
 func TestRunMutagenAndSSHProbesBoundCapturedOutput(t *testing.T) {

@@ -209,6 +209,37 @@ func startSyncLocked(ctx context.Context, opt StartOptions, dataDir, homesPath, 
 	if err != nil {
 		return nil, err
 	}
+	// Validate state registries before starting the daemon or terminating an
+	// existing sync so corrupt/unreadable registries fail closed without
+	// mutating live state.
+	hasOtherActive, err := validateStartState(ctx, dataDir, homesPath, name)
+	if err != nil {
+		return nil, &client.UserError{
+			Msg:  "could not record live sync state: " + client.CleanLine(err.Error()),
+			Hint: "Check permissions on your client state folder, or run without --sync to pull changes on detach.",
+			Code: "sync_failed",
+		}
+	}
+	env := mutagenEnv(dataDir, sshBinDir)
+	if err := runMutagen(ctx, daemonStartTimeout, bin, env, "daemon", "start"); err != nil {
+		return nil, &client.UserError{
+			Msg:  "could not start the Mutagen sync daemon: " + client.CleanLine(err.Error()),
+			Hint: "Run without --sync to use pull instead.",
+			Code: "sync_failed",
+		}
+	}
+
+	// Terminate any existing or stale session of the same name before
+	// overwriting its recorded generation in sessions.json; if termination
+	// fails, preserve the existing record so its owner can still stop it.
+	if err := runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name); err != nil && !isMissingSyncError(err) {
+		return nil, &client.UserError{
+			Msg:  "could not stop the previous live sync before restarting: " + client.CleanLine(err.Error()),
+			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
+			Code: "sync_failed",
+		}
+	}
+
 	rec := ActiveSync{
 		Name:       name,
 		Generation: gen,
@@ -221,28 +252,21 @@ func startSyncLocked(ctx context.Context, opt StartOptions, dataDir, homesPath, 
 		MutagenBin: bin,
 	}
 	if err := registerStartState(ctx, dataDir, homesPath, target, remoteHome, rec); err != nil {
+		if !hasOtherActive {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncCleanupTimeout)
+			_ = runMutagen(cleanCtx, syncTerminateWait, bin, env, "daemon", "stop")
+			cancel()
+		}
 		return nil, &client.UserError{
 			Msg:  "could not record live sync state: " + client.CleanLine(err.Error()),
 			Hint: "Check permissions on your client state folder, or run without --sync to pull changes on detach.",
 			Code: "sync_failed",
 		}
 	}
-	env := mutagenEnv(dataDir, sshBinDir)
-	if err := runMutagen(ctx, daemonStartTimeout, bin, env, "daemon", "start"); err != nil {
-		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen, false)
-		return nil, &client.UserError{
-			Msg:  "could not start the Mutagen sync daemon: " + client.CleanLine(err.Error()),
-			Hint: "Run without --sync to use pull instead.",
-			Code: "sync_failed",
-		}
-	}
-
-	// Clear any stale session of the same name before creating a fresh sync.
-	_ = runMutagen(ctx, syncTerminateWait, bin, env, "sync", "terminate", name)
 
 	createArgs := buildSyncCreateArgs(opt, name, target+":"+remoteWorkspace)
 	if err := createSyncWithRetry(ctx, bin, env, name, createArgs); err != nil {
-		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen, true)
+		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen)
 		return nil, &client.UserError{
 			Msg:  "could not start live two-way sync: " + client.CleanLine(err.Error()),
 			Hint: fmt.Sprintf("Check %s host doctor %s, or run without --sync to pull changes on detach.", brand.Name, opt.HostName),
@@ -250,7 +274,7 @@ func startSyncLocked(ctx context.Context, opt StartOptions, dataDir, homesPath, 
 		}
 	}
 	if err := runMutagen(ctx, syncFlushTimeout, bin, env, "sync", "flush", name); err != nil {
-		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen, true)
+		cleanupFailedStartLocked(ctx, dataDir, bin, env, name, target, gen)
 		return nil, &client.UserError{
 			Msg:  "initial live sync failed: " + client.CleanLine(err.Error()),
 			Hint: "Run without --sync to bring changes home with pull instead.",
@@ -289,32 +313,10 @@ func buildSyncCreateArgs(opt StartOptions, name, remoteSpec string) []string {
 	return append(args, opt.LaptopDir, remoteSpec)
 }
 
-func registerStartState(ctx context.Context, dataDir, homesPath, target, remoteHome string, rec ActiveSync) error {
-	return withStateLock(ctx, dataDir, func() error {
-		homes, err := loadHomes(homesPath)
-		if err != nil {
-			return err
-		}
-		prevHome, hadPrev := homes[target]
-		if err := saveSessionHomeUnlocked(homesPath, target, remoteHome); err != nil {
-			return err
-		}
-		if err := recordActiveSyncUnlocked(SessionsPath(dataDir), rec); err != nil {
-			if hadPrev {
-				_ = saveSessionHomeUnlocked(homesPath, target, prevHome)
-			} else {
-				_ = removeSessionHomeUnlocked(homesPath, target)
-			}
-			return err
-		}
-		return nil
-	})
-}
-
-func cleanupFailedStartLocked(ctx context.Context, dataDir, bin string, env []string, name, target, generation string, terminateSync bool) {
+func cleanupFailedStartLocked(ctx context.Context, dataDir, bin string, env []string, name, target, generation string) {
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncCleanupTimeout)
 	defer cancel()
-	if terminateSync && bin != "" {
+	if bin != "" {
 		if err := runMutagen(cleanCtx, syncTerminateWait, bin, env, "sync", "terminate", name); err != nil && !isMissingSyncError(err) {
 			// Leave sessions.json and homes.json intact so a later stop or rm
 			// can still find and terminate the live sync session.
