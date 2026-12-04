@@ -182,11 +182,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer finishBody()
 	}
 	if !strings.HasPrefix(r.URL.Path, GatewayPathPrefix) {
+		closeGatewayBodyBounded(w, r)
 		http.Error(w, "egress proxy: direct non-proxy requests are not allowed. Try: send requests through the HTTP proxy or under "+GatewayPathPrefix+"<route>/", http.StatusForbidden)
 		return
 	}
 	route, rawRest, escapedRest, ok := g.splitRoute(r)
 	if !ok {
+		closeGatewayBodyBounded(w, r)
 		http.Error(w, "egress gateway: unknown model gateway route. Try: check the agent's gateway base URL", http.StatusNotFound)
 		return
 	}
@@ -295,27 +297,14 @@ func (g *Gateway) prepareRequest(
 					Decision: string(ActionDeny), Why: fmt.Sprintf("model budget reached (%d/%d tokens)", used, budget),
 					BudgetUsed: used, BudgetLimit: budget,
 				})
+				closeGatewayBodyBounded(w, r)
 				writeModelBudgetError(w, wire, msg)
 				return nil, nil, false
 			}
 		}
 	}
-	var bodyBytes []byte
-	withBodyReadDeadline(r, false, func() {
-		bodyBytes, err = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
-	})
-	if r.Body != nil {
-		_ = r.Body.Close()
-	}
-	if err != nil {
-		status := http.StatusBadRequest
-		if isTimeoutErr(err) {
-			status = http.StatusRequestTimeout
-		} else if errors.Is(err, ErrBodyTooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
-		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s. Try: send a complete request body within the size and time limits", brand.Name, route.upstreamHost, err.Error())
-		g.rejectRequest(w, r, route, redactedPath, status, "model_guard", err.Error(), "invalid_request_error", msg)
+	bodyBytes, ok := g.readGatewayRequestBody(w, r, route, redactedPath)
+	if !ok {
 		return nil, nil, false
 	}
 	if g.checkGatewayDecoy(w, r, route, redactedPath, bodyBytes) {

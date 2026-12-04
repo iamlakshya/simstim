@@ -47,7 +47,7 @@ func attachBodyControl(w http.ResponseWriter, r *http.Request, inspectTimeout, d
 		inspectTimeout = defaultInterceptBodyReadTimeout
 	}
 	if drainTimeout <= 0 {
-		drainTimeout = defaultDrainBodyTimeout
+		drainTimeout = min(defaultDrainBodyTimeout, inspectTimeout)
 	}
 	var bodyCloser io.Closer
 	if r.Body != nil && r.Body != http.NoBody {
@@ -245,7 +245,26 @@ func isTimeoutErr(err error) bool {
 }
 
 func (b *boundedBodyReadCloser) Close() error {
-	return b.rc.Close() //nolint:wrapcheck // preserve underlying close error
+	b.bc.mu.Lock()
+	inExplicit := b.bc.explicitDepth > 0
+	b.bc.mu.Unlock()
+	if inExplicit {
+		err := b.rc.Close()
+		if isTimeoutErr(err) {
+			b.bc.markDead()
+		}
+		return err //nolint:wrapcheck // preserve underlying close error
+	}
+	stop := b.bc.arm(b.bc.drainTimeout)
+	err := b.rc.Close()
+	if isTimeoutErr(err) {
+		b.bc.markDead()
+	}
+	stop()
+	if b.bc.isDead() && b.bc.w != nil {
+		b.bc.w.Header().Set("Connection", "close")
+	}
+	return err //nolint:wrapcheck // preserve underlying close error
 }
 
 // drainSmallBody reads and discards a small known-length request body before

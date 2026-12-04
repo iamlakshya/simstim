@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 type gatewayResponseCapKey struct{}
@@ -36,7 +38,43 @@ func (g *Gateway) Close() {
 	g.tr.CloseIdleConnections()
 }
 
+func closeGatewayBodyBounded(w http.ResponseWriter, r *http.Request) {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	if err := r.Body.Close(); err != nil && w != nil {
+		w.Header().Set("Connection", "close")
+	}
+}
+
+func (g *Gateway) readGatewayRequestBody(w http.ResponseWriter, r *http.Request, route *gatewayRoute, redactedPath string) ([]byte, bool) {
+	var (
+		bodyBytes []byte
+		err       error
+	)
+	withBodyReadDeadline(r, false, func() {
+		bodyBytes, err = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+		if err == nil && r.Body != nil {
+			_ = r.Body.Close()
+		}
+	})
+	if err != nil {
+		closeGatewayBodyBounded(w, r)
+		status := http.StatusBadRequest
+		if isTimeoutErr(err) {
+			status = http.StatusRequestTimeout
+		} else if errors.Is(err, ErrBodyTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		msg := fmt.Sprintf("%s: cannot read model request body for %s: %s. Try: send a complete request body within the size and time limits", brand.Name, route.upstreamHost, err.Error())
+		g.rejectRequest(w, r, route, redactedPath, status, "model_guard", err.Error(), "invalid_request_error", msg)
+		return nil, false
+	}
+	return bodyBytes, true
+}
+
 func (g *Gateway) rejectRequest(w http.ResponseWriter, r *http.Request, route *gatewayRoute, redactedPath string, status int, rule, why, errType, msg string) {
+	closeGatewayBodyBounded(w, r)
 	g.emitAudit(AuditEvent{
 		Kind: "net", Host: route.upstreamHost, Port: route.upstreamPort,
 		Mode: string(ModeGateway), Method: r.Method, Path: redactedPath,

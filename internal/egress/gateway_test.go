@@ -805,6 +805,34 @@ func TestGatewayPrepareRequestEnforcesBodyReadDeadline(t *testing.T) {
 		t.Fatalf("stalled body response did not set Connection: close (resp.Close=%v, header=%v)", resp.Close, resp.Header)
 	}
 
+	// 1b. Unsupported Content-Encoding with a withheld body must bound r.Body.Close()
+	// and close the connection instead of hanging while draining unread bytes.
+	brConn, err := net.DialTimeout("tcp", ps.Listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy (unsupported encoding): %v", err)
+	}
+	defer func() { _ = brConn.Close() }()
+	_ = brConn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(brConn, "POST /gw/anthropic/v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Encoding: br\r\nContent-Length: 100\r\n\r\n"); err != nil {
+		t.Fatalf("write unsupported-encoding stalled request: %v", err)
+	}
+	brReader := bufio.NewReader(brConn)
+	brResp, err := http.ReadResponse(brReader, nil)
+	if err != nil {
+		t.Fatalf("expected timely error response on unsupported encoding with stalled body, got err=%v", err)
+	}
+	_, _ = io.ReadAll(brResp.Body)
+	_ = brResp.Body.Close()
+	if brResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unsupported-encoding stalled body status = %d, want 400", brResp.StatusCode)
+	}
+	if !brResp.Close {
+		t.Fatalf("unsupported-encoding stalled body response did not set Connection: close (resp.Close=%v, header=%v)", brResp.Close, brResp.Header)
+	}
+	if _, eofErr := brReader.ReadByte(); !errors.Is(eofErr, io.EOF) {
+		t.Fatalf("server did not close connection after unsupported-encoding stalled body: err=%v, want io.EOF", eofErr)
+	}
+
 	// 2. Completed request clears read deadline so keep-alive survives idle > bodyReadTimeout.
 	kaConn, err := net.DialTimeout("tcp", ps.Listener.Addr().String(), 5*time.Second)
 	if err != nil {
