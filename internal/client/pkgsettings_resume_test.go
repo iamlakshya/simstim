@@ -59,6 +59,84 @@ func TestWithPackageSettingsPreservesMergedPolicyFalseAndZeroOverrides(t *testin
 	}
 }
 
+func TestWithPackageSettingsUsesCanonicalLayersForProfilesReposAndLocks(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	if err := os.MkdirAll(st.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `
+[lock.network]
+unknown = "deny"
+
+[repos."github.com/acme/*".sandbox]
+package_managers = "strict"
+
+[repos."github.com/acme/*".sandbox.env]
+REPO_ENV = "from-repo"
+
+[profiles.strict.network]
+model_budget = 5000
+upload_budget = "10M"
+min_release_age = "14d"
+
+[profiles.strict.sandbox]
+package_managers = "off"
+keep = ["node_modules"]
+
+[network.model_tools]
+"api.anthropic.com" = ["web_search", "web_fetch"]
+
+[profiles.strict.network.model_tools]
+"api.anthropic.com" = ["!web_search"]
+`
+	if err := os.WriteFile(st.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &Host{
+		Name: "box",
+		Network: &PolicyNetwork{
+			Allow: []string{"host-allow.example"},
+		},
+	}
+	got, err := withPackageSettingsForHost(ctx, host, NewArgs{
+		Wall:    "process",
+		Repo:    "github.com/acme/app",
+		Profile: "strict",
+	})
+	if err != nil {
+		t.Fatalf("withPackageSettingsForHost(profile+repo+host): %v", err)
+	}
+	if got.ModelBudget != 5000 || got.UploadBudget != "10M" || got.MinReleaseAge != "14d" || got.PackageManagers != "off" {
+		t.Fatalf("merged profile/repo settings = (model=%d upload=%q age=%q pkg=%q), want (5000, 10M, 14d, off)",
+			got.ModelBudget, got.UploadBudget, got.MinReleaseAge, got.PackageManagers)
+	}
+	if got.SandboxEnv["REPO_ENV"] != "from-repo" || len(got.Keep) != 1 || got.Keep[0] != "node_modules" {
+		t.Fatalf("merged env/keep = (%+v, %v), want REPO_ENV=from-repo and [node_modules]", got.SandboxEnv, got.Keep)
+	}
+	if len(got.NetworkAllow) != 1 || got.NetworkAllow[0] != "host-allow.example" {
+		t.Fatalf("merged host NetworkAllow = %v, want [host-allow.example]", got.NetworkAllow)
+	}
+	if tools := got.NetworkModelTools["api.anthropic.com"]; len(tools) != 1 || tools[0] != "web_fetch" {
+		t.Fatalf("merged model_tools[api.anthropic.com] = %v, want [web_fetch] after !web_search drop", tools)
+	}
+	if len(got.Layers) == 0 {
+		t.Fatal("expected canonical Layers to be carried on NewArgs")
+	}
+
+	// [lock.network] unknown = "deny" must reject a session override to "allow".
+	_, err = withPackageSettingsContext(ctx, NewArgs{
+		Wall:           "process",
+		Profile:        "strict",
+		NetworkUnknown: "allow",
+	})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "policy_locked" {
+		t.Fatalf("locked override err = %v, want policy_locked", err)
+	}
+}
+
 func TestWithPackageSettingsFailsOnCorruptConfigAndUnknownProfile(t *testing.T) {
 	st := newIsolatedTestStore(t)
 	ctx := WithStore(context.Background(), st)

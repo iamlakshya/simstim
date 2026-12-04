@@ -2,12 +2,10 @@ package client
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/grant"
 )
 
@@ -15,79 +13,186 @@ import (
 // defaults, network budget and sandbox keep/shell defaults from config.toml
 // when the session is walled or explicitly specifies them.
 func withPackageSettings(a NewArgs) (NewArgs, error) {
-	return withPackageSettingsContext(context.Background(), a)
+	return withPackageSettingsForHost(context.Background(), nil, a)
 }
 
 func withPackageSettingsContext(ctx context.Context, a NewArgs) (NewArgs, error) {
+	return withPackageSettingsForHost(ctx, nil, a)
+}
+
+func withPackageSettingsForHost(ctx context.Context, h *Host, a NewArgs) (NewArgs, error) {
 	if len(a.Layers) > 0 {
 		return withMergedPolicyLayerSettings(a)
 	}
 	walled := a.Wall != "" && a.Wall != "none"
-	s, err := storeFromContext(ctx).LoadSettingsStrict()
+	raw, err := storeFromContext(ctx).LoadSettingsRawStrict()
 	if err != nil {
 		return a, err
-	}
-	if len(a.Keep) == 0 && walled && len(s.Sandbox.Keep) > 0 {
-		a.Keep = slices.Clone(s.Sandbox.Keep)
-	}
-	if len(a.Keep) > 0 {
-		keep, err := CheckSandboxKeep(a.Keep)
-		if err != nil {
-			return a, err
-		}
-		a.Keep = keep
-	}
-	if a.Shell == "" && (walled || a.In != "") && s.Sandbox.Shell != "" {
-		a.Shell = s.Sandbox.Shell
 	}
 	if !walled && !hasWalledSettingsOverride(a) {
+		if len(a.Keep) > 0 {
+			keep, kerr := CheckSandboxKeep(a.Keep)
+			if kerr != nil {
+				return a, kerr
+			}
+			a.Keep = keep
+		}
+		if a.Shell == "" && a.In != "" && raw.Sandbox.Shell != "" {
+			a.Shell = raw.Sandbox.Shell
+		}
 		return a, nil
 	}
-	a, err = applyPolicyLayers(a, s)
+	return applyPolicyLayersForHost(a, raw, h)
+}
+
+// applyPolicyLayers resolves policy layers through the canonical
+// BuildConfigLayers + grant.Merge pipeline (all -> host -> repo -> profile ->
+// session), enforcing locks, repo/profile sections and session overrides.
+func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
+	return applyPolicyLayersForHost(a, s, nil)
+}
+
+func applyPolicyLayersForHost(a NewArgs, s Settings, h *Host) (NewArgs, error) {
+	sessLayer := sessionLayerFromNewArgs(a)
+	layers, activeProfile, matchedRepos, err := BuildConfigLayers(s, h, a.Repo, a.Profile, sessLayer)
 	if err != nil {
 		return a, err
 	}
-	if a.PackageManagers == "" {
-		a.PackageManagers = s.Sandbox.PackageManagers
+	a.Layers = layers
+	a.Profile = activeProfile
+	if len(matchedRepos) > 0 && len(a.RepoSections) == 0 {
+		a.RepoSections = matchedRepos
 	}
-	sys, err := CheckSandboxSystem(s.Sandbox.System)
-	if err != nil {
-		return a, err
+	return withMergedPolicyLayerSettingsMode(a, true)
+}
+
+func sessionLayerFromNewArgs(a NewArgs) *api.Layer {
+	var sb *api.LayerSandbox
+	ensureSB := func() *api.LayerSandbox {
+		if sb == nil {
+			sb = &api.LayerSandbox{}
+		}
+		return sb
 	}
-	if !a.KeepSystem && sys == api.SandboxSystemKeep && a.Wall == "microvm" {
-		a.KeepSystem = true
+	if a.Preset != "" {
+		ensureSB().Preset = a.Preset
 	}
-	if a.Image == "" && s.Sandbox.Image != "" && walled && a.Wall != "plain" {
-		a.Image = s.Sandbox.Image
+	if len(a.Keep) > 0 {
+		ensureSB().Keep = slices.Clone(a.Keep)
 	}
-	if !a.Sudo && s.Sandbox.Sudo != nil && *s.Sandbox.Sudo && walled {
-		a.Sudo = true
+	if a.Shell != "" {
+		ensureSB().Shell = a.Shell
 	}
-	if !a.Docker && s.Sandbox.Docker != nil && *s.Sandbox.Docker && walled {
-		a.Docker = true
+	if a.PackageManagers != "" {
+		ensureSB().PackageManagers = a.PackageManagers
 	}
-	if a.MinReleaseAge == "" {
-		a.MinReleaseAge = s.Network.MinReleaseAge
+	if a.KeepSystem {
+		ensureSB().System = api.SandboxSystemKeep
 	}
-	if a.ModelBudget == 0 && s.Network.ModelBudget != nil {
-		a.ModelBudget = *s.Network.ModelBudget
+	if a.Image != "" {
+		ensureSB().Image = a.Image
 	}
-	if a.UploadBudget == "" {
-		a.UploadBudget = s.Network.UploadBudget
+	if a.Sudo {
+		t := true
+		ensureSB().Sudo = &t
 	}
-	a, err = validateWalledPackageArgs(a)
-	if err != nil {
-		return a, err
+	if a.Docker {
+		t := true
+		ensureSB().Docker = &t
 	}
-	if len(s.Sandbox.Env) > 0 {
-		merged := maps.Clone(s.Sandbox.Env)
-		maps.Copy(merged, a.SandboxEnv)
-		a.SandboxEnv = merged
+	if len(a.SandboxEnv) > 0 {
+		ensureSB().Env = maps.Clone(a.SandboxEnv)
 	}
-	return a, nil
+
+	var nw *api.LayerNetwork
+	ensureNW := func() *api.LayerNetwork {
+		if nw == nil {
+			nw = &api.LayerNetwork{}
+		}
+		return nw
+	}
+	if a.NetworkLAN != nil {
+		v := *a.NetworkLAN
+		ensureNW().LAN = &v
+	}
+	if a.NetworkUnknown != "" {
+		ensureNW().Unknown = a.NetworkUnknown
+	}
+	if a.NetworkHold != "" {
+		ensureNW().Hold = a.NetworkHold
+	}
+	if a.NetworkAskOpen != "" {
+		ensureNW().AskOpen = a.NetworkAskOpen
+	}
+	if len(a.NetworkAllow) > 0 {
+		ensureNW().Allow = slices.Clone(a.NetworkAllow)
+	}
+	if len(a.NetworkDeny) > 0 {
+		ensureNW().Deny = slices.Clone(a.NetworkDeny)
+	}
+	if len(a.NetworkPush) > 0 {
+		ensureNW().Push = slices.Clone(a.NetworkPush)
+	}
+	if len(a.NetworkModelTools) > 0 {
+		ensureNW().ModelTools = cloneModelToolsMap(a.NetworkModelTools)
+	}
+	if a.MinReleaseAge != "" {
+		ensureNW().MinReleaseAge = a.MinReleaseAge
+	}
+	if a.ModelBudget != 0 {
+		v := a.ModelBudget
+		ensureNW().ModelBudget = &v
+	}
+	if a.UploadBudget != "" {
+		ensureNW().UploadBudget = a.UploadBudget
+	}
+
+	var cl *api.LayerClassifier
+	if a.Classifier != nil {
+		cl = classifierConfigToLayer(*a.Classifier)
+	}
+	if sb == nil && nw == nil && cl == nil {
+		return nil
+	}
+	return &api.Layer{Kind: api.LayerSession, Sandbox: sb, Network: nw, Classifier: cl}
+}
+
+func classifierConfigToLayer(c api.ClassifierConfig) *api.LayerClassifier {
+	out := &api.LayerClassifier{
+		Judge:      c.Judge,
+		Endpoint:   c.Endpoint,
+		Model:      c.Model,
+		Key:        c.Key,
+		Command:    c.Command,
+		Unsure:     c.Unsure,
+		MaxScope:   c.MaxScope,
+		Timeout:    c.Timeout,
+		RDAP:       cloneBoolPtr(c.RDAP),
+		Popularity: c.Popularity,
+	}
+	if c.Rate != 0 {
+		r := c.Rate
+		out.Rate = &r
+	}
+	return out
+}
+
+func cloneModelToolsMap(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(src))
+	for k, vals := range src {
+		out[k] = slices.Clone(vals)
+	}
+	return out
 }
 
 func withMergedPolicyLayerSettings(a NewArgs) (NewArgs, error) {
+	return withMergedPolicyLayerSettingsMode(a, false)
+}
+
+func withMergedPolicyLayerSettingsMode(a NewArgs, applyPolicyFields bool) (NewArgs, error) {
 	walled := a.Wall != "" && a.Wall != "none"
 	pol, err := grant.Merge(a.Layers, grant.MergeOptions{})
 	if err != nil {
@@ -97,47 +202,52 @@ func withMergedPolicyLayerSettings(a NewArgs) (NewArgs, error) {
 		a.Keep = slices.Clone(pol.Sandbox.Keep)
 	}
 	if len(a.Keep) > 0 {
-		keep, err := CheckSandboxKeep(a.Keep)
-		if err != nil {
-			return a, err
+		keep, kerr := CheckSandboxKeep(a.Keep)
+		if kerr != nil {
+			return a, kerr
 		}
 		a.Keep = keep
 	}
 	if a.Shell == "" && (walled || a.In != "") && pol.Sandbox.Shell != "" {
 		a.Shell = pol.Sandbox.Shell
 	}
-	if !walled && !hasWalledSettingsOverride(a) {
+	if !applyPolicyFields && !walled && !hasWalledSettingsOverride(a) {
 		return a, nil
 	}
 	if a.PackageManagers == "" {
 		a.PackageManagers = pol.Sandbox.PackageManagers
 	}
 	if pol.Sandbox.System != "" {
-		sys, err := CheckSandboxSystem(pol.Sandbox.System)
-		if err != nil {
-			return a, err
+		sys, serr := CheckSandboxSystem(pol.Sandbox.System)
+		if serr != nil {
+			return a, serr
 		}
-		a.KeepSystem = sys == api.SandboxSystemKeep && a.Wall == "microvm"
+		if !a.KeepSystem && sys == api.SandboxSystemKeep && a.Wall == "microvm" {
+			a.KeepSystem = true
+		}
 	}
 	if a.Image == "" && pol.Sandbox.Image != "" && walled && a.Wall != "plain" {
 		a.Image = pol.Sandbox.Image
 	}
-	if pol.Sandbox.Sudo != nil {
-		a.Sudo = *pol.Sandbox.Sudo && walled
+	if !a.Sudo && pol.Sandbox.Sudo != nil && *pol.Sandbox.Sudo && walled {
+		a.Sudo = true
 	}
-	if pol.Sandbox.Docker != nil {
-		a.Docker = *pol.Sandbox.Docker && walled
+	if !a.Docker && pol.Sandbox.Docker != nil && *pol.Sandbox.Docker && walled {
+		a.Docker = true
 	}
 	if a.MinReleaseAge == "" {
 		a.MinReleaseAge = pol.Network.MinReleaseAge
 	}
-	if pol.Network.ModelBudget != nil {
+	if a.ModelBudget == 0 && pol.Network.ModelBudget != nil {
 		a.ModelBudget = *pol.Network.ModelBudget
 	}
 	if a.UploadBudget == "" {
 		a.UploadBudget = pol.Network.UploadBudget
 	}
-	a, err = checkResolvedPolicyArgs(a, resolvedPolicy{})
+	if applyPolicyFields {
+		a = applyMergedNetworkAndClassifier(a, pol)
+	}
+	a, err = validateResolvedPolicyArgs(a)
 	if err != nil {
 		return a, err
 	}
@@ -151,6 +261,41 @@ func withMergedPolicyLayerSettings(a NewArgs) (NewArgs, error) {
 		a.SandboxEnv = merged
 	}
 	return a, nil
+}
+
+func applyMergedNetworkAndClassifier(a NewArgs, pol *api.Policy) NewArgs {
+	d := DefaultSettings()
+	if pol.Sandbox.Preset != "" {
+		a.Preset = pol.Sandbox.Preset
+	}
+	if pol.Network.LAN != nil {
+		v := *pol.Network.LAN
+		a.NetworkLAN = &v
+	} else if a.NetworkLAN == nil {
+		a.NetworkLAN = cloneBoolPtr(d.Network.LAN)
+	}
+	if pol.Network.Unknown != "" {
+		a.NetworkUnknown = pol.Network.Unknown
+	}
+	if pol.Network.Hold != "" {
+		a.NetworkHold = pol.Network.Hold
+	} else if a.NetworkHold == "" {
+		a.NetworkHold = d.Network.Hold
+	}
+	if pol.Network.AskOpen != "" {
+		a.NetworkAskOpen = pol.Network.AskOpen
+	} else if a.NetworkAskOpen == "" {
+		a.NetworkAskOpen = d.Network.AskOpen
+	}
+	a.NetworkAllow = slices.Clone(pol.Network.Allow)
+	a.NetworkDeny = slices.Clone(pol.Network.Deny)
+	a.NetworkPush = slices.Clone(pol.Network.Push)
+	a.NetworkModelTools = cloneModelToolsMap(pol.Network.ModelTools)
+	cls := layerClassifierToAPI(pol.Classifier)
+	if !cls.IsZero() {
+		a.Classifier = &cls
+	}
+	return a
 }
 
 func validateWalledPackageArgs(a NewArgs) (NewArgs, error) {
@@ -185,120 +330,13 @@ func hasWalledSettingsOverride(a NewArgs) bool {
 		len(a.NetworkPush) > 0 || len(a.NetworkModelTools) > 0 || a.Classifier != nil
 }
 
-type resolvedPolicy struct {
-	preset, profile, unknown, hold, askOpen string
-	lan                                     *bool
-	allow, deny, push                       []string
-	modelTools                              map[string][]string
-	classifier                              api.ClassifierConfig
-}
-
-func (p *resolvedPolicy) merge(l PolicyLayer) {
-	if l.Sandbox.Preset != "" {
-		p.preset = l.Sandbox.Preset
-	}
-	if l.Sandbox.Profile != "" {
-		p.profile = l.Sandbox.Profile
-	}
-	if l.Network.LAN != nil {
-		p.lan = l.Network.LAN
-	}
-	if l.Network.Unknown != "" {
-		p.unknown = l.Network.Unknown
-	}
-	if l.Network.Hold != "" {
-		p.hold = l.Network.Hold
-	}
-	if l.Network.AskOpen != "" {
-		p.askOpen = l.Network.AskOpen
-	}
-	p.allow = append(p.allow, l.Network.Allow...)
-	p.deny = append(p.deny, l.Network.Deny...)
-	p.push = append(p.push, l.Network.Push...)
-	p.modelTools = mergeModelToolsMap(p.modelTools, l.Network.ModelTools)
-	p.classifier = MergeClassifierConfig(p.classifier, ClassifierSettingsToAPI(l.Classifier))
-}
-
-func mergeModelToolsMap(base, extra map[string][]string) map[string][]string {
-	if len(extra) == 0 {
-		return base
-	}
-	out := make(map[string][]string, len(base)+len(extra))
-	for k, vals := range base {
-		out[k] = slices.Clone(vals)
-	}
-	for k, vals := range extra {
-		cur := out[k]
-		for _, v := range vals {
-			if !slices.Contains(cur, v) {
-				cur = append(cur, v)
-			}
-		}
-		out[k] = cur
-	}
-	return out
-}
-
-// applyPolicyLayers resolves policy layers in spec 8.2 order:
-// all sessions -> repo -> profile -> session flags.
-func applyPolicyLayers(a NewArgs, s Settings) (NewArgs, error) {
-	p := resolvedPolicy{
-		preset:     s.Sandbox.Preset,
-		profile:    s.Sandbox.Profile,
-		lan:        s.Network.LAN,
-		unknown:    s.Network.Unknown,
-		hold:       s.Network.Hold,
-		askOpen:    s.Network.AskOpen,
-		allow:      slices.Clone(s.Network.Allow),
-		deny:       slices.Clone(s.Network.Deny),
-		push:       slices.Clone(s.Network.Push),
-		modelTools: mergeModelToolsMap(nil, s.Network.ModelTools),
-		classifier: SettingsClassifier(s),
-	}
-	if a.Repo != "" {
-		for _, pat := range MatchRepoSections(a.Repo, s.Repos) {
-			p.merge(s.Repos[pat])
-		}
-	}
-	if a.Profile != "" {
-		p.profile = a.Profile
-	}
-	if p.profile != "" {
-		pl, ok := s.Profiles[p.profile]
-		if !ok {
-			return a, &UserError{
-				Msg:  fmt.Sprintf("unknown profile %q", p.profile),
-				Hint: fmt.Sprintf("Define [profiles.%s] in config.toml or check %s config check.", p.profile, brand.Name),
-				Code: "profile_not_found",
-				Kind: KindNotFound,
-			}
-		}
-		p.merge(pl)
-	}
-	a.Profile = p.profile
-	a.NetworkAllow = append(p.allow, a.NetworkAllow...)
-	a.NetworkDeny = append(p.deny, a.NetworkDeny...)
-	a.NetworkPush = append(p.push, a.NetworkPush...)
-	a.NetworkModelTools = mergeModelToolsMap(p.modelTools, a.NetworkModelTools)
-	return checkResolvedPolicyArgs(a, p)
-}
-
-func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
-	if a.Preset == "" {
-		a.Preset = p.preset
-	}
-	if a.NetworkLAN == nil {
-		a.NetworkLAN = p.lan
-	}
+func validateResolvedPolicyArgs(a NewArgs) (NewArgs, error) {
 	if a.Preset != "" {
 		v, err := CheckSandboxPreset(a.Preset)
 		if err != nil {
 			return a, err
 		}
 		a.Preset = v
-	}
-	if a.NetworkUnknown == "" {
-		a.NetworkUnknown = p.unknown
 	}
 	if a.NetworkUnknown != "" {
 		v, err := CheckNetworkUnknown(a.NetworkUnknown)
@@ -307,18 +345,12 @@ func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
 		}
 		a.NetworkUnknown = v
 	}
-	if a.NetworkHold == "" {
-		a.NetworkHold = p.hold
-	}
 	if a.NetworkHold != "" {
 		v, err := CheckNetworkHold(a.NetworkHold)
 		if err != nil {
 			return a, err
 		}
 		a.NetworkHold = v
-	}
-	if a.NetworkAskOpen == "" {
-		a.NetworkAskOpen = p.askOpen
 	}
 	if a.NetworkAskOpen != "" {
 		v, err := CheckNetworkAskOpen(a.NetworkAskOpen)
@@ -334,9 +366,9 @@ func checkResolvedPolicyArgs(a NewArgs, p resolvedPolicy) (NewArgs, error) {
 	if a.NetworkModelTools, err = normalizeNetworkModelTools(a.NetworkModelTools); err != nil {
 		return a, err
 	}
-	cls := p.classifier
+	var cls api.ClassifierConfig
 	if a.Classifier != nil {
-		cls = MergeClassifierConfig(cls, *a.Classifier)
+		cls = *a.Classifier
 	}
 	if a.NetworkUnknown == "classify" || !cls.IsZero() {
 		validCls, cerr := CheckClassifierConfig(cls, a.NetworkUnknown == "classify")

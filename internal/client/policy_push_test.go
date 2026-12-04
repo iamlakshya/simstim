@@ -40,7 +40,7 @@ func TestApplyPolicyLayersMergesPushAndModelTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyPolicyLayers: %v", err)
 	}
-	wantPush := []string{"github.com/acme/base", "github.com/acme/app", "gitlab.com/team/dev"}
+	wantPush := []string{"gitlab.com/team/dev", "github.com/acme/app", "github.com/acme/base"}
 	if !slices.Equal(got.NetworkPush, wantPush) {
 		t.Fatalf("NetworkPush = %v, want %v", got.NetworkPush, wantPush)
 	}
