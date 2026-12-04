@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -57,60 +58,15 @@ var (
 	pullSessionConversation  func(context.Context, client.Host, *client.Session, string, client.PullConversationOptions) (client.PullConversationResult, error)
 )
 
-func sayConv(cmd *cobra.Command, format string, a ...any) {
-	if cmd != nil && jsonOn(cmd) {
-		return
-	}
-	fmt.Fprintf(ioOf(cmd).ErrOut, format, a...)
-}
-
-// confirmAndNoteCarriedConversation runs the user-facing confirmation when
-// transcript scanning finds potential pasted secrets, and prints the required
-// note that transcripts will live on the host as session data (decision 0067).
-func confirmAndNoteCarriedConversation(ctx context.Context, cmd *cobra.Command, hostName string, conv *client.PreparedConversation) error {
-	if conv == nil || len(conv.Files) == 0 {
-		return nil
-	}
-	if len(conv.Findings) > 0 {
-		p := prompts(cmd)
-		summary := conv.FindingSummary()
-		if !p.on {
-			return &client.UserError{
-				Msg:  "local conversation files may hold pasted secrets: " + client.CleanLine(summary),
-				Hint: fmt.Sprintf("Remove the secrets from those transcripts, or start a fresh session with %s run %s.", brand.Name, conv.AgentKind),
-				Code: "copy_sensitive",
-				Kind: client.KindRefused,
-			}
-		}
-		fmt.Fprintf(ioOf(cmd).ErrOut, "Warning: local %s conversation files may hold pasted secrets: %s.\n",
-			conv.AgentKind, client.CleanLine(summary))
-		ok, err := p.yesNo(ctx, fmt.Sprintf("Copy this conversation to %s anyway?", shownShort(hostName)), false)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return &client.UserError{
-				Msg:  "did not copy local conversation with possible secrets",
-				Hint: fmt.Sprintf("Start a fresh session with %s run %s.", brand.Name, conv.AgentKind),
-				Code: "copy_sensitive",
-				Kind: client.KindRefused,
-			}
-		}
-	}
-	sayConv(cmd, "Carrying local %s conversation (%d %s, %s) to %s. Transcripts stay on the host as session data; any secrets pasted into them travel too.\n",
-		conv.AgentKind, len(conv.Files), plural(len(conv.Files), "file", "files"), formatHumanBytes(conv.TotalBytes), shownShort(hostName))
-	for _, sk := range conv.Skipped {
-		sayConv(cmd, "Skipped %s.\n", client.CleanLine(sk))
-	}
-	return nil
-}
-
 type pullConversationOpts struct {
-	Mode         string // PullModeAsk, PullModeAuto, PullModeNever
-	Explicit     bool   // true when `pull --conversation` was passed
-	Force        bool
-	AllowFlagged bool
-	PriorChanges []string // completed earlier steps (e.g. git pull) reported if a later prompt cancels
+	Mode          string // PullModeAsk, PullModeAuto, PullModeNever
+	Explicit      bool   // true when `pull --conversation` was passed
+	Force         bool
+	AllowFlagged  bool
+	PriorChanges  []string // completed earlier steps (e.g. git pull) reported if a later prompt cancels
+	KnownFeatures bool
+	HasSFTP       bool
+	HasContinue   bool
 }
 
 func checkPullConversationEligible(h client.Host, conn *client.Conn, s *client.Session, opt pullConversationOpts) (agents.Agent, bool, error) {
@@ -143,7 +99,13 @@ func checkPullConversationEligible(h client.Host, conn *client.Conn, s *client.S
 	if opt.Mode == api.PullModeNever && !opt.Explicit {
 		return agents.Agent{}, false, nil
 	}
-	if conn != nil && !conn.HasFeature(api.FeatureSFTP) {
+	hasSFTP := conn == nil || conn.HasFeature(api.FeatureSFTP)
+	hasContinue := conn == nil || conn.HasFeature(api.FeatureContinue)
+	if opt.KnownFeatures {
+		hasSFTP = opt.HasSFTP
+		hasContinue = opt.HasContinue
+	}
+	if !hasSFTP {
 		if opt.Explicit {
 			return agents.Agent{}, false, &client.UserError{
 				Msg:  "the helper on " + h.Name + " is too old to pull conversations",
@@ -154,7 +116,7 @@ func checkPullConversationEligible(h client.Host, conn *client.Conn, s *client.S
 		return agents.Agent{}, false, nil
 	}
 	if !s.Alive || client.Ended(*s) {
-		if conn != nil && !conn.HasFeature(api.FeatureContinue) {
+		if !hasContinue {
 			if opt.Explicit {
 				return agents.Agent{}, false, &client.UserError{
 					Msg:  "the helper on " + h.Name + " is too old to pull conversations from stopped sessions",
@@ -225,7 +187,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	}
 	if probe.TotalFiles == 0 {
 		if opt.Explicit {
-			sayConv(cmd, "No %s conversation files found in %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
+			say(cmd, "No %s conversation files found in %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
 			return &schema.PullConversationResult{
 				Agent:  agent.Kind,
 				Target: probe.LocalTarget,
@@ -236,7 +198,7 @@ func pullConversationForJSON(ctx context.Context, cmd *cobra.Command, h client.H
 	}
 	if probe.NewFiles == 0 && !opt.Force {
 		if opt.Explicit {
-			sayConv(cmd, "Local %s conversation is already up to date with %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
+			say(cmd, "Local %s conversation is already up to date with %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
 			return &schema.PullConversationResult{
 				Agent:     agent.Kind,
 				Target:    probe.LocalTarget,
@@ -306,24 +268,40 @@ func runConvProbe(ctx context.Context, sharedSC *sftp.Client, sharedCloser io.Cl
 }
 
 func runConvPull(ctx context.Context, sharedSC *sftp.Client, sharedCloser io.Closer, h client.Host, s *client.Session, localDir string, opt client.PullConversationOptions) (client.PullConversationResult, error) {
-	pullCtx, pullCancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer pullCancel()
+	opt.TransferTimeout = 2 * time.Minute
 	if sharedSC != nil {
 		var stopCancel func() bool
+		var timer *time.Timer
+		var timedOut atomic.Bool
 		if sharedCloser != nil {
-			stopCancel = context.AfterFunc(pullCtx, func() { _ = sharedCloser.Close() })
+			stopCancel = context.AfterFunc(ctx, func() { _ = sharedCloser.Close() })
 			defer stopCancel()
+			timer = time.AfterFunc(opt.TransferTimeout, func() {
+				timedOut.Store(true)
+				_ = sharedCloser.Close()
+			})
+			defer timer.Stop()
 		}
-		res, err := client.PullSessionConversationOnContext(pullCtx, sharedSC, s, localDir, opt)
-		if err != nil && pullCtx.Err() != nil {
-			return client.PullConversationResult{}, pullCtx.Err()
+		if opt.ConfirmFlagged != nil && timer != nil {
+			origConfirm := opt.ConfirmFlagged
+			opt.ConfirmFlagged = func(r review.Result) (bool, error) {
+				timer.Stop()
+				return origConfirm(r)
+			}
+		}
+		res, err := client.PullSessionConversationOnContext(ctx, sharedSC, s, localDir, opt)
+		if err != nil && ctx.Err() != nil {
+			return client.PullConversationResult{}, ctx.Err()
+		}
+		if err != nil && timedOut.Load() {
+			return client.PullConversationResult{}, context.DeadlineExceeded
 		}
 		return res, err
 	}
 	if pullSessionConversation != nil {
-		return pullSessionConversation(pullCtx, h, s, localDir, opt)
+		return pullSessionConversation(ctx, h, s, localDir, opt)
 	}
-	return client.PullSessionConversation(pullCtx, h, s, localDir, opt)
+	return client.PullSessionConversation(ctx, h, s, localDir, opt)
 }
 
 func handleConvProbeError(cmd *cobra.Command, h client.Host, s *client.Session, opt pullConversationOpts, err error) error {
@@ -333,7 +311,7 @@ func handleConvProbeError(cmd *cobra.Command, h client.Host, s *client.Session, 
 	if ignorableConvProbeError(err) {
 		return nil
 	}
-	sayConv(cmd, "Could not check %s on %s for conversation files: %s\n",
+	say(cmd, "Could not check %s on %s for conversation files: %s\n",
 		shownShort(nameOf(*s)), shownShort(h.Name), client.CleanLine(err.Error()))
 	return nil
 }
@@ -347,7 +325,7 @@ func confirmOfferPullConversation(ctx context.Context, cmd *cobra.Command, p *pr
 		count = probe.TotalFiles
 	}
 	if !p.on {
-		sayConv(cmd, "%s has %s conversation updates (%d %s, %s). Bring them back with: %s pull %s --conversation\n",
+		say(cmd, "%s has %s conversation updates (%d %s, %s). Bring them back with: %s pull %s --conversation\n",
 			shownShort(nameOf(*s)), agent.Kind, count, plural(count, "file", "files"), formatHumanBytes(probe.NewBytes),
 			brand.Name, client.CommandTarget(h.Name, s.ID))
 		return false, nil
@@ -359,16 +337,16 @@ func confirmOfferPullConversation(ctx context.Context, cmd *cobra.Command, p *pr
 
 func reportPullConversationResult(cmd *cobra.Command, h client.Host, s *client.Session, agent agents.Agent, opt pullConversationOpts, res client.PullConversationResult) {
 	if res.Files > 0 {
-		sayConv(cmd, "Brought back %s conversation (%d %s, %s) to %s.\n",
+		say(cmd, "Brought back %s conversation (%d %s, %s) to %s.\n",
 			res.AgentKind, res.Files, plural(res.Files, "file", "files"), formatHumanBytes(res.Bytes), client.CleanPath(res.LocalTarget))
 	} else if len(res.Diverged) == 0 && opt.Explicit {
-		sayConv(cmd, "Local %s conversation is already up to date with %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
+		say(cmd, "Local %s conversation is already up to date with %s on %s.\n", agent.Kind, shownShort(nameOf(*s)), shownShort(h.Name))
 	}
 	for _, div := range res.Diverged {
-		sayConv(cmd, "Skipped %s (local conversation diverged; pass --force to replace).\n", client.CleanPath(div))
+		say(cmd, "Skipped %s (local conversation diverged; pass --force to replace).\n", client.CleanPath(div))
 	}
 	for _, sk := range res.Skipped {
-		sayConv(cmd, "Skipped %s.\n", client.CleanLine(sk))
+		say(cmd, "Skipped %s.\n", client.CleanLine(sk))
 	}
 }
 

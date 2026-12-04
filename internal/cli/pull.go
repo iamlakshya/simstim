@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -49,18 +50,36 @@ func pullCmd() *cobra.Command {
 			if wantGit && !inRepo {
 				return &client.UserError{Msg: "this folder is not in a git repository", Hint: "Run pull again in your clone of the repository.", Code: "not_a_repo"}
 			}
-			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-				return runPullWithSession(ctx, cmd, h, conn, s, pullRunOpts{
-					wantGit:      wantGit,
-					into:         into,
-					repo:         repo,
-					force:        force,
-					allowFlagged: allowFlagged,
-					includeDirty: includeDirty,
-					apply:        apply,
-					conversation: conversation,
-					asJSON:       asJSON,
-				})
+			addr, err := resolveAddress(cmd, args[0], false)
+			if err != nil {
+				return err
+			}
+			var host client.Host
+			var sess client.Session
+			var hasBundle, hasSFTP, hasContinue bool
+			if err := addr.open(cmd.Context(), cmd, func(_ context.Context, f found) error {
+				host, sess = f.host, *f.s
+				hasBundle = f.conn.HasFeature(api.FeaturePullBundle)
+				hasSFTP = f.conn.HasFeature(api.FeatureSFTP)
+				hasContinue = f.conn.HasFeature(api.FeatureContinue)
+				return nil
+			}); err != nil {
+				return err
+			}
+			return runPullWithSession(cmd.Context(), cmd, host, nil, &sess, pullRunOpts{
+				wantGit:       wantGit,
+				into:          into,
+				repo:          repo,
+				force:         force,
+				allowFlagged:  allowFlagged,
+				includeDirty:  includeDirty,
+				apply:         apply,
+				conversation:  conversation,
+				asJSON:        asJSON,
+				knownFeatures: true,
+				hasBundle:     hasBundle,
+				hasSFTP:       hasSFTP,
+				hasContinue:   hasContinue,
 			})
 		},
 	}
@@ -78,13 +97,18 @@ func pullCmd() *cobra.Command {
 type pullRunOpts struct {
 	wantGit, force, allowFlagged, includeDirty, apply, conversation, asJSON bool
 	into, repo                                                              string
+	knownFeatures, hasBundle, hasSFTP, hasContinue                          bool
 }
 
 func runPullWithSession(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, o pullRunOpts) error {
 	var gitRes *client.PullBundleResult
 	if o.wantGit {
+		useBundle := o.hasBundle
+		if !o.knownFeatures && conn != nil {
+			useBundle = conn.HasFeature(api.FeaturePullBundle)
+		}
 		var err error
-		gitRes, err = pullGitFromSession(cmd, ctx, h, conn, s, o.into, o.repo, o.force, o.allowFlagged, o.includeDirty, o.apply)
+		gitRes, err = pullGitFromSession(ctx, cmd, h, conn, s, o.into, o.repo, o.force, o.allowFlagged, o.includeDirty, o.apply, useBundle)
 		if err != nil {
 			return err
 		}
@@ -95,10 +119,13 @@ func runPullWithSession(ctx context.Context, cmd *cobra.Command, h client.Host, 
 		if o.conversation {
 			var err error
 			convRes, err = pullConversationForJSON(ctx, cmd, h, conn, s, "", pullConversationOpts{
-				Mode:         api.PullModeAsk,
-				Explicit:     true,
-				Force:        o.force,
-				AllowFlagged: o.allowFlagged,
+				Mode:          api.PullModeAsk,
+				Explicit:      true,
+				Force:         o.force,
+				AllowFlagged:  o.allowFlagged,
+				KnownFeatures: o.knownFeatures,
+				HasSFTP:       o.hasSFTP,
+				HasContinue:   o.hasContinue,
 			})
 			if err != nil {
 				return err
@@ -108,11 +135,14 @@ func runPullWithSession(ctx context.Context, cmd *cobra.Command, h client.Host, 
 		return printJSONCmd(cmd, mapPullResult(h.Name, *s, mode, gitRes, convRes))
 	}
 	if err := offerPullConversation(ctx, cmd, h, conn, s, "", pullConversationOpts{
-		Mode:         api.PullModeAsk,
-		Explicit:     o.conversation,
-		Force:        o.force,
-		AllowFlagged: o.allowFlagged,
-		PriorChanges: pullPriorChanges(s, gitRes, o.apply),
+		Mode:          api.PullModeAsk,
+		Explicit:      o.conversation,
+		Force:         o.force,
+		AllowFlagged:  o.allowFlagged,
+		PriorChanges:  pullPriorChanges(s, gitRes, o.apply),
+		KnownFeatures: o.knownFeatures,
+		HasSFTP:       o.hasSFTP,
+		HasContinue:   o.hasContinue,
 	}); err != nil {
 		return err
 	}
@@ -185,8 +215,7 @@ func checkPullFlags(into string, force, apply bool) error {
 	return nil
 }
 
-func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply bool) (*client.PullBundleResult, error) {
-	useBundle := conn.HasFeature(api.FeaturePullBundle)
+func pullGitFromSession(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply, useBundle bool) (*client.PullBundleResult, error) {
 	if !useBundle && (includeDirty || apply || repo != "") {
 		flag := "--include-dirty"
 		switch {
@@ -201,12 +230,16 @@ func pullGitFromSession(cmd *cobra.Command, ctx context.Context, h client.Host, 
 			Code: "helper_old",
 		}
 	}
-	return pullSessionGit(cmd, ctx, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply, useBundle)
+	return pullSessionGit(ctx, cmd, h, conn, s, into, repo, force, allowFlagged, includeDirty, apply, useBundle)
 }
 
-func pullSessionGit(cmd *cobra.Command, ctx context.Context, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply, useBundle bool) (*client.PullBundleResult, error) {
+func pullSessionGit(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, into, repo string, force, allowFlagged, includeDirty, apply, useBundle bool) (*client.PullBundleResult, error) {
 	settings := client.StoreFromContext(ctx).LoadSettings()
-	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
+	pullMaxRaw := settings.Sandbox.PullMax
+	if h.Sandbox != nil && strings.TrimSpace(h.Sandbox.PullMax) != "" {
+		pullMaxRaw = h.Sandbox.PullMax
+	}
+	maxBytes, _, err := client.CheckPullMax(pullMaxRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -245,19 +278,58 @@ func pullSessionGit(cmd *cobra.Command, ctx context.Context, h client.Host, conn
 	if err != nil {
 		return nil, err
 	}
-	if useBundle && !res.NothingNew {
+	if useBundle {
 		recordHead := res.CommitHead
-		if recordHead == "" && !res.HasDirty {
+		if recordHead == "" && !res.HasDirty && !res.NothingNew {
 			recordHead = res.Head
 		}
-		if conn != nil && recordHead != "" {
-			_ = conn.RecordPulled(ctx, s.ID, []string{recordHead})
+		if recordHead != "" {
+			if rerr := recordPulled(ctx, h, conn, s.ID, recordHead); rerr != nil {
+				if !jsonOn(cmd) {
+					printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
+				}
+				return nil, recordPulledError(h, s, res, apply, rerr)
+			}
 		}
 	}
 	if !jsonOn(cmd) {
 		printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
 	}
 	return &res, nil
+}
+
+var recordPulled = recordPulledOnHost
+
+func recordPulledOnHost(ctx context.Context, h client.Host, conn *client.Conn, sessionID, commitHead string) error {
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if conn != nil {
+		return conn.RecordPulled(rctx, sessionID, []string{commitHead})
+	}
+	c, err := client.Dial(rctx, h, false)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.RecordPulled(rctx, sessionID, []string{commitHead})
+}
+
+func recordPulledError(h client.Host, s *client.Session, res client.PullBundleResult, apply bool, err error) error {
+	done := "the commits are already in your local repository"
+	switch {
+	case !res.NothingNew && apply:
+		done = "applied changes to your working tree"
+	case !res.NothingNew && res.Into != "":
+		done = "updated local branch " + client.CleanLine(res.Into)
+	case !res.NothingNew:
+		done = "fetched changes locally"
+	}
+	return &client.UserError{
+		Msg:  fmt.Sprintf("%s, but could not mark commits as pulled on %s: %s", done, shown(h.Name), client.CleanLine(err.Error())),
+		Hint: fmt.Sprintf("Run %s pull %s again once %s answers so it records the pulled commits.", brand.Name, client.CommandTarget(h.Name, s.ID), shown(h.Name)),
+		Code: "record_pulled_failed",
+		Kind: client.KindFailed,
+	}
 }
 
 func printPullBundleResult(w io.Writer, h client.Host, s *client.Session, res client.PullBundleResult, includeDirty, apply bool) {

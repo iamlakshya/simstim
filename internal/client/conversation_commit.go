@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -276,4 +277,44 @@ func remoteMatchesLocalFile(sc *sftp.Client, root *os.Root, remotePath, localRel
 	defer rf.Close()
 	equal, _, err := compareReaders(lf, rf, "local "+localRel, "remote "+remotePath)
 	return equal, err
+}
+
+func classifyLocalConvOverlap(root *os.Root, destRel, tmpRel string, newSize int64, force bool) (convSkipKind, convLocalSnapshot, error) {
+	st, err := root.Lstat(destRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return convSkipNone, convLocalSnapshot{}, nil
+	}
+	if err != nil {
+		return convSkipNone, convLocalSnapshot{}, fmt.Errorf("inspect local conversation %s: %w", destRel, err)
+	}
+	if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return convSkipNone, convLocalSnapshot{}, convNotRegularError(destRel)
+	}
+	equal, isPrefix, err := compareRootFiles(root, destRel, tmpRel)
+	if err != nil {
+		return convSkipNone, convLocalSnapshot{}, err
+	}
+	if equal {
+		return convSkipUnchanged, convLocalSnapshot{}, nil
+	}
+	var snap convLocalSnapshot
+	if !force {
+		sum, herr := hashRootFile(root, destRel)
+		if herr != nil {
+			return convSkipNone, convLocalSnapshot{}, herr
+		}
+		snap = convLocalSnapshot{
+			existed: true,
+			size:    st.Size(),
+			modTime: st.ModTime(),
+			sum:     sum,
+		}
+	}
+	if force || isPrefix || !strings.HasSuffix(strings.ToLower(destRel), ".jsonl") {
+		return convSkipNone, snap, nil
+	}
+	if st.Size() > 0 && newSize >= 0 {
+		return convSkipDiverged, convLocalSnapshot{}, nil
+	}
+	return convSkipNone, snap, nil
 }

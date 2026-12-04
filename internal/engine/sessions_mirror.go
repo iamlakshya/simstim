@@ -162,6 +162,13 @@ func emitMirrorSeedProgress(obs Observer, ev client.SeedProgress) {
 	}
 }
 
+// ConfirmCarriedConversation runs the user-facing confirmation when transcript
+// scanning finds potential pasted secrets and emits the carry/skip notices
+// through obs.
+func ConfirmCarriedConversation(ctx context.Context, obs Observer, hostName string, conv *client.PreparedConversation) error {
+	return confirmAndNoteCarriedConversation(ctx, obs, hostName, conv)
+}
+
 func confirmAndNoteCarriedConversation(ctx context.Context, obs Observer, hostName string, conv *client.PreparedConversation) error {
 	if conv == nil || len(conv.Files) == 0 {
 		return nil

@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func TestRunContinuePrefixFlagAndCompletion(t *testing.T) {
@@ -103,18 +104,20 @@ func TestRunContinueValidationErrors(t *testing.T) {
 }
 
 func TestConfirmAndNoteCarriedConversation(t *testing.T) {
-	t.Run("clean transcript prints note on stderr", func(t *testing.T) {
+	t.Run("clean transcript prints note on stderr through engine and observer", func(t *testing.T) {
 		var stderr bytes.Buffer
 		cmd := &cobra.Command{}
-		cmd.SetErr(&stderr)
+		ios := &IOStreams{In: strings.NewReader(""), Out: &bytes.Buffer{}, ErrOut: &stderr}
+		cmd.SetContext(withIO(context.Background(), ios))
+		attachIO(cmd, ios)
 		conv := &client.PreparedConversation{
 			AgentKind:  "claude",
 			TotalBytes: 2048,
 			Files:      []client.ConversationFile{{SrcRel: ".claude/projects/-x/a.jsonl", DestRel: ".claude/projects/-x/a.jsonl", Size: 2048}},
 			Skipped:    []string{".claude/projects/-x/link (symbolic link)"},
 		}
-		if err := confirmAndNoteCarriedConversation(cmd.Context(), cmd, "my-vps", conv); err != nil {
-			t.Fatalf("confirmAndNoteCarriedConversation clean: %v", err)
+		if err := engine.ConfirmCarriedConversation(cmd.Context(), sessionObserver(cmd), "my-vps", conv); err != nil {
+			t.Fatalf("ConfirmCarriedConversation clean: %v", err)
 		}
 		got := stderr.String()
 		if !strings.Contains(got, "Carrying local claude conversation (1 file, 2.0 KiB) to my-vps") ||
@@ -128,14 +131,16 @@ func TestConfirmAndNoteCarriedConversation(t *testing.T) {
 		t.Setenv(noInputEnv, "1")
 		var stderr bytes.Buffer
 		cmd := &cobra.Command{}
-		cmd.SetErr(&stderr)
+		ios := &IOStreams{In: strings.NewReader(""), Out: &bytes.Buffer{}, ErrOut: &stderr}
+		cmd.SetContext(withIO(context.Background(), ios))
+		attachIO(cmd, ios)
 		conv := &client.PreparedConversation{
 			AgentKind:  "claude",
 			TotalBytes: 512,
 			Files:      []client.ConversationFile{{SrcRel: ".claude/projects/-x/a.jsonl", DestRel: ".claude/projects/-x/a.jsonl", Size: 512}},
 			Findings:   []client.ConversationFinding{{Path: ".claude/projects/-x/a.jsonl", Kind: "Anthropic API key"}},
 		}
-		err := confirmAndNoteCarriedConversation(cmd.Context(), cmd, "my-vps", conv)
+		err := engine.ConfirmCarriedConversation(cmd.Context(), sessionObserver(cmd), "my-vps", conv)
 		var ue *client.UserError
 		if !errors.As(err, &ue) || ue.Code != "copy_sensitive" || !strings.Contains(ue.Msg, "Anthropic API key") {
 			t.Fatalf("secret no-input err = %v, want copy_sensitive", err)

@@ -6,10 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/pkg/sftp"
 
@@ -44,6 +45,10 @@ type PullConversationOptions struct {
 	MaxEntries     int
 	Secrets        map[string]string
 	ConfirmFlagged func(res review.Result) (bool, error)
+	// TransferTimeout, when positive, bounds remote SFTP opening, listing, and
+	// staging without timing out interactive flagged-content prompts or local
+	// commits.
+	TransferTimeout time.Duration
 }
 
 // PullConversationResult reports what PullSessionConversation wrote locally.
@@ -161,14 +166,22 @@ func PullSessionConversation(ctx context.Context, h Host, s *Session, localProje
 	if !ok || !agent.SupportsContinueConversation() {
 		return PullConversationResult{}, nil
 	}
-	sc, closer, err := OpenSessionSFTPForRead(ctx, h, s)
+	openCtx := ctx
+	var openCancel context.CancelFunc
+	if opt.TransferTimeout > 0 {
+		openCtx, openCancel = context.WithTimeout(ctx, opt.TransferTimeout)
+	}
+	sc, closer, err := OpenSessionSFTPForRead(openCtx, h, s)
+	if openCancel != nil {
+		openCancel()
+	}
 	if err != nil {
 		return PullConversationResult{}, err
 	}
 	defer closer.Close()
 	stopCancel := context.AfterFunc(ctx, func() { _ = closer.Close() })
 	defer stopCancel()
-	res, err := pullSessionConversationOn(ctx, sc, s, localProjectDir, opt)
+	res, err := pullSessionConversationOn(ctx, sc, closer, s, localProjectDir, opt)
 	if err != nil && ctx.Err() != nil {
 		return PullConversationResult{}, ctx.Err()
 	}
@@ -186,10 +199,10 @@ func PullSessionConversationOn(sc *sftp.Client, s *Session, localProjectDir stri
 // PullSessionConversationOnContext behaves like PullSessionConversationOn
 // while honouring ctx for cancellation and Store lookup.
 func PullSessionConversationOnContext(ctx context.Context, sc *sftp.Client, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
-	return pullSessionConversationOn(ctx, sc, s, localProjectDir, opt)
+	return pullSessionConversationOn(ctx, sc, nil, s, localProjectDir, opt)
 }
 
-func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
+func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, closer io.Closer, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return PullConversationResult{}, err
 	}
@@ -215,8 +228,32 @@ func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session,
 	}
 	opt.MaxEntries = maxEntries
 
-	files, targetDir, skipped, err := listRemoteConversationFiles(ctx, sc, s, agent, localProjectDir, maxBytes, maxEntries)
+	stageCtx := ctx
+	var stageCancel context.CancelFunc
+	var stopStage func() bool
+	if opt.TransferTimeout > 0 {
+		stageCtx, stageCancel = context.WithTimeout(ctx, opt.TransferTimeout)
+		if closer != nil {
+			stopStage = context.AfterFunc(stageCtx, func() { _ = closer.Close() })
+		}
+	}
+	releaseStage := func() {
+		if stopStage != nil {
+			stopStage()
+			stopStage = nil
+		}
+		if stageCancel != nil {
+			stageCancel()
+			stageCancel = nil
+		}
+	}
+	defer releaseStage()
+
+	files, targetDir, skipped, err := listRemoteConversationFiles(stageCtx, sc, s, agent, localProjectDir, maxBytes, maxEntries)
 	if err != nil {
+		if stageCtx.Err() != nil {
+			return PullConversationResult{}, stageCtx.Err()
+		}
 		return PullConversationResult{}, err
 	}
 	res := PullConversationResult{
@@ -242,10 +279,16 @@ func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session,
 	}
 	defer root.Close()
 
-	staged, createdDirs, findings, unchanged, diverged, err := stageRemoteConversations(ctx, sc, root, files, maxBytes, opt)
+	staged, createdDirs, findings, unchanged, diverged, err := stageRemoteConversations(stageCtx, sc, root, files, maxBytes, opt)
 	if err != nil {
+		if stageCtx.Err() != nil {
+			return PullConversationResult{}, stageCtx.Err()
+		}
 		return PullConversationResult{}, err
 	}
+	// Release the remote transfer deadline before interactive review prompts
+	// and final local commits so user think time never triggers a timeout.
+	releaseStage()
 	cleanup := func() { cleanupStagedConv(root, staged.items, createdDirs) }
 
 	if findings.Flagged() && !opt.AllowFlagged {
@@ -386,46 +429,6 @@ func downloadAndCheckConversationFile(ctx context.Context, sc *sftp.Client, root
 		snap:       snap,
 	}
 	return item, findings, convSkipNone, nil
-}
-
-func classifyLocalConvOverlap(root *os.Root, destRel, tmpRel string, newSize int64, force bool) (convSkipKind, convLocalSnapshot, error) {
-	st, err := root.Lstat(destRel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return convSkipNone, convLocalSnapshot{}, nil
-	}
-	if err != nil {
-		return convSkipNone, convLocalSnapshot{}, fmt.Errorf("inspect local conversation %s: %w", destRel, err)
-	}
-	if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return convSkipNone, convLocalSnapshot{}, convNotRegularError(destRel)
-	}
-	equal, isPrefix, err := compareRootFiles(root, destRel, tmpRel)
-	if err != nil {
-		return convSkipNone, convLocalSnapshot{}, err
-	}
-	if equal {
-		return convSkipUnchanged, convLocalSnapshot{}, nil
-	}
-	var snap convLocalSnapshot
-	if !force {
-		sum, herr := hashRootFile(root, destRel)
-		if herr != nil {
-			return convSkipNone, convLocalSnapshot{}, herr
-		}
-		snap = convLocalSnapshot{
-			existed: true,
-			size:    st.Size(),
-			modTime: st.ModTime(),
-			sum:     sum,
-		}
-	}
-	if force || isPrefix || !strings.HasSuffix(strings.ToLower(destRel), ".jsonl") {
-		return convSkipNone, snap, nil
-	}
-	if st.Size() > 0 && newSize >= 0 {
-		return convSkipDiverged, convLocalSnapshot{}, nil
-	}
-	return convSkipNone, snap, nil
 }
 
 func resolveConversationHome(homeDir string) string {

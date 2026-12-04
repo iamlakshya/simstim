@@ -2,13 +2,12 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
@@ -130,72 +129,41 @@ func resumeSession(cmd *cobra.Command, target string, a client.ResumeArgs, passe
 	return r, err
 }
 
-// beforeResume runs in resumeFound just before the host's resume. Tests
-// set it to make another client resume the agent first.
+// beforeResume runs just before the host's resume RPC. Tests set it to make
+// another client resume the agent first.
 var beforeResume = func(found) {}
 
-// resumeRacing resumes the ended agent of the session f found, as
-// resumeFound does, when another client may start it again first: the
-// host then refuses with agent_running. The session's row decides what
-// follows. When it shows the agent running, running is that row, and the
-// command goes on as on a running agent. When it shows the agent ended
-// again, the resume tries once more, and a second refusal of that kind is
-// the error of an ended agent.
+// resumeRacing delegates session resume and agent_running race handling to
+// Engine.ResumeSessionWithRace while preserving CLI host-trust prompting and
+// ended-session error formatting.
 func resumeRacing(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (
 	res *client.ResumeResult, running *client.Session, err error,
 ) {
-	for try := 0; ; try++ {
-		res, err = resumeFound(ctx, cmd, f, a, passed, terminal)
-		row, refused := refusedRow(ctx, f, err)
-		switch {
-		case !refused || row == nil:
-			return res, nil, err
-		case !client.Ended(*row):
-			return nil, row, nil
-		case try > 0:
-			return nil, nil, endedError(f.host, *row)
-		}
-		f.s = row
-	}
-}
-
-// refusedRow reports whether err is the host's refusal of a resume
-// because the agent runs, and then reads the session's current row, or
-// nil when the host does not list it.
-func refusedRow(ctx context.Context, f found, err error) (*client.Session, bool) {
-	var ue *client.UserError
-	if !errors.As(err, &ue) || ue.Code != "agent_running" {
-		return nil, false
-	}
-	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	list, lerr := listSessions(lctx, f.conn)
-	if lerr != nil {
-		return nil, true
-	}
-	return byID(list, f.s.ID), true
-}
-
-// resumeFound starts again the ended agent of the session f found, with a.
-// It fetches the session's secrets again, as a start does: those that
-// hosts.toml gives the host, and those that the user passed. terminal lets
-// a secret's command ask on the terminal.
-func resumeFound(ctx context.Context, cmd *cobra.Command, f found, a client.ResumeArgs, passed []string, terminal bool) (*client.ResumeResult, error) {
 	eng := appFromContext(ctx).engine
-	secrets, err := fetchExistingSessionSecrets(client.WithStore(ctx, eng.Store()), cmd, &f.host, *f.s, f.conn, passed, terminal)
-	if err != nil {
-		return nil, err
-	}
-	return eng.ResumeSession(ctx, engine.ResumeSessionRequest{
-		Host:                 f.host,
-		Session:              *f.s,
-		Conn:                 f.conn,
-		Args:                 a,
-		PassedSecrets:        passed,
-		PreFetchedSecrets:    secrets,
-		HasPreFetchedSecrets: true,
-		BeforeResume:         func() { beforeResume(f) },
+	cur := f
+	out, err := eng.ResumeSessionWithRace(ctx, engine.ResumeSessionRequest{
+		Host:          f.host,
+		Session:       *f.s,
+		Conn:          f.conn,
+		Args:          a,
+		PassedSecrets: passed,
+		FetchAttemptSecrets: func(actx context.Context, host *client.Host, s client.Session) (map[string]api.Secret, error) {
+			secrets, ferr := fetchExistingSessionSecrets(actx, cmd, host, s, f.conn, passed, terminal)
+			if ferr != nil {
+				return nil, ferr
+			}
+			cur.host = *host
+			sCopy := s
+			cur.s = &sCopy
+			return secrets, nil
+		},
+		ListSessions: func(lctx context.Context) ([]client.Session, error) {
+			return listSessions(lctx, f.conn)
+		},
+		EndedError:   endedError,
+		BeforeResume: func() { beforeResume(cur) },
 	})
+	return out.Result, out.Running, err
 }
 
 // resumeRunning is resume on a session whose agent still runs: it attaches,

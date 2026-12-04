@@ -281,3 +281,23 @@ func TestOnStoppedSyncsSelectionWhenHideExited(t *testing.T) {
 		t.Fatalf("onStopped left selection on hidden stopped session %q instead of syncing selection", stoppedID)
 	}
 }
+
+func TestResumeHandlesAgentRunningRace(t *testing.T) {
+	hs := endedLab(t, 80, 24)
+	st := hs.be.state["gcp-dev"]
+	st.resumeErr = &client.UserError{Msg: "agent already runs", Code: "agent_running"}
+	for i := range st.sessions {
+		if st.sessions[i].ID == "g3" {
+			st.sessions[i].State = api.StateWorking
+			st.sessions[i].Alive = true
+			st.sessions[i].ExitCode = nil
+		}
+	}
+	hs.key("u")
+	if len(hs.be.attached) != 1 || hs.be.attached[0].Session != "g3" {
+		t.Fatalf("after agent_running race, attached = %+v, want g3", hs.be.attached)
+	}
+	if s := hs.m.selected(); s == nil || s.ID != "g3" || ended(*s) {
+		t.Fatalf("selected row after agent_running race = %+v, want running g3", s)
+	}
+}

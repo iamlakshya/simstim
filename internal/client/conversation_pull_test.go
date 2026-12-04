@@ -2,12 +2,14 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
@@ -374,5 +376,66 @@ func TestStageRemoteConversationsMultiFileByteCapReportsAggregateBytes(t *testin
 	}
 	if !strings.Contains(ue.Msg, "120 bytes") || !strings.Contains(ue.Msg, "at most 100 bytes") {
 		t.Fatalf("error message = %q, want aggregate total (120 bytes) and limit (100 bytes)", ue.Msg)
+	}
+}
+
+func TestPullConversationTransferTimeoutDoesNotExpireDuringConfirmFlagged(t *testing.T) {
+	laptopHome := t.TempDir()
+	remoteRoot := t.TempDir()
+	project := filepath.Join(t.TempDir(), "slow-prompt")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonProject := CanonicalFolder(project)
+	slug := agents.ConversationSlug(canonProject)
+
+	remoteHome := filepath.Join(remoteRoot, "guest-home")
+	remoteDir := filepath.Join(remoteHome, ".claude", "projects", slug)
+	if err := os.MkdirAll(remoteDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretVal := "top-secret-token-for-review-123456"
+	body := `{"type":"assistant","text":"leaked ` + secretVal + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(remoteDir, "s1.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc := newTestSFTP(t, remoteRoot)
+	sess := &Session{
+		ID:    "tmo12345",
+		Name:  "slow-prompt",
+		Agent: "claude",
+		Cwd:   canonProject,
+		Wall: &api.WallInfo{
+			Level:          api.LevelProcess,
+			GuestHome:      remoteHome,
+			WorkspaceGuest: canonProject,
+		},
+	}
+
+	confirmed := false
+	res, err := PullSessionConversationOnContext(context.Background(), sc, sess, canonProject, PullConversationOptions{
+		HomeDir:         laptopHome,
+		TransferTimeout: 35 * time.Millisecond,
+		Secrets:         map[string]string{"API_KEY": secretVal},
+		ConfirmFlagged: func(review.Result) (bool, error) {
+			confirmed = true
+			// Wait past TransferTimeout to verify interactive confirmation and
+			// final local commit are not bound by the remote transfer deadline.
+			time.Sleep(90 * time.Millisecond)
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("PullSessionConversationOnContext err = %v, want nil", err)
+	}
+	if !confirmed {
+		t.Fatal("ConfirmFlagged was not called")
+	}
+	if res.Files != 1 {
+		t.Fatalf("res.Files = %d, want 1", res.Files)
+	}
+	got, err := os.ReadFile(filepath.Join(laptopHome, ".claude", "projects", slug, "s1.jsonl"))
+	if err != nil || string(got) != body {
+		t.Fatalf("committed file = (%q, %v), want %q", string(got), err, body)
 	}
 }

@@ -1,0 +1,169 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/host/hosttest"
+)
+
+func TestPullHonoursHostPullMaxAndRecordsPulledRetries(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	hosttest.SkipOnGit254(t)
+	th := newTestHost(t)
+	th.h.Install(client.HelperVersion(), "")
+
+	gitc := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := runGit(dir, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+
+	remote := filepath.Join(th.h.Home, "src", "cli3-app")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitc(remote, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitc(remote, "add", "a.txt")
+	gitc(remote, "commit", "-q", "-m", "base")
+
+	local := filepath.Join(th.h.Root, "cli3-clone")
+	gitc(th.h.Root, "clone", "-q", remote, local)
+
+	gitc(remote, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(remote, "change.txt"), []byte(strings.Repeat("x", 2048)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitc(remote, "add", "change.txt")
+	gitc(remote, "commit", "-q", "-m", "add change")
+	wantHead := gitc(remote, "rev-parse", "HEAD")
+
+	okSaid(t, "new", "box", "--detach", "--wall", "none", "--downgrade", "--name", "cli3", "--dir", remote, "--", "sleep", "60")
+	t.Chdir(local)
+
+	// 1. Per-host sandbox.pull_max override is honoured even when global pull_max is larger.
+	hosts, err := client.LoadHosts()
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("LoadHosts = (%+v, %v)", hosts, err)
+	}
+	hosts[0].Sandbox = &client.HostSandbox{PullMax: "10B"}
+	if err := client.SaveHost(context.Background(), hosts[0]); err != nil {
+		t.Fatalf("SaveHost: %v", err)
+	}
+	errOut, code := lineErr(t, "pull", "box/cli3")
+	if code == 0 || !strings.Contains(strings.ToLower(errOut), "pull_max") && !strings.Contains(strings.ToLower(errOut), "limit") && !strings.Contains(strings.ToLower(errOut), "bundle") {
+		t.Fatalf("pull over host sandbox.pull_max: code=%d out=%q", code, errOut)
+	}
+
+	// Restore default host pull_max.
+	hosts[0].Sandbox = nil
+	if err := client.SaveHost(context.Background(), hosts[0]); err != nil {
+		t.Fatalf("SaveHost restore: %v", err)
+	}
+
+	// 2. If recording pulled commits fails, pull surfaces record_pulled_failed
+	// instead of silently succeeding, while preserving the updated local branch.
+	origRecord := recordPulled
+	t.Cleanup(func() { recordPulled = origRecord })
+	recordPulled = func(context.Context, client.Host, *client.Conn, string, string) error {
+		return errors.New("rpc timeout")
+	}
+	errOut, code = lineErr(t, "pull", "box/cli3")
+	if code == 0 || !strings.Contains(errOut, "could not record the pull on box") || !strings.Contains(errOut, "updated local branch feature") {
+		t.Fatalf("record_pulled_failed output: code=%d out=%q", code, errOut)
+	}
+	if got := gitc(local, "rev-parse", "refs/heads/feature"); got != wantHead {
+		t.Fatalf("local branch feature = %q, want %q", got, wantHead)
+	}
+
+	// 3. Re-running pull after local branch is already up to date (NothingNew)
+	// still calls RecordPulled with CommitHead so host state heals, and conn is
+	// nil because pullCmd closed the discovery connection before transferring.
+	var recorded []string
+	var sawNilConn bool
+	recordPulled = func(ctx context.Context, h client.Host, conn *client.Conn, sessionID, commitHead string) error {
+		recorded = append(recorded, commitHead)
+		sawNilConn = conn == nil
+		return origRecord(ctx, h, conn, sessionID, commitHead)
+	}
+	okSaid(t, "pull", "box/cli3")
+	if len(recorded) != 1 || recorded[0] != wantHead {
+		t.Fatalf("retry RecordPulled calls = %q, want [%q]", recorded, wantHead)
+	}
+	if !sawNilConn {
+		t.Fatal("pullCmd kept discovery conn open instead of closing it before git pull")
+	}
+}
+
+func TestPullDoesNotClampConversationContextTo60sDiscoveryTimeout(t *testing.T) {
+	th := newTestHost(t)
+	th.h.Install(client.HelperVersion(), "")
+
+	okSaid(t, "new", "box", "--detach", "--wall", "none", "--downgrade", "--name", "conv", "--", "sleep", "60")
+
+	origProbe, origPull := probeSessionConversation, pullSessionConversation
+	t.Cleanup(func() {
+		probeSessionConversation = origProbe
+		pullSessionConversation = origPull
+	})
+	probeSessionConversation = func(context.Context, client.Host, *client.Session, string, string) (client.ConversationProbe, error) {
+		return client.ConversationProbe{
+			AgentKind:   "claude",
+			LocalTarget: "~/.claude/projects/-app",
+			TotalFiles:  1,
+			NewFiles:    1,
+			NewBytes:    128,
+		}, nil
+	}
+	var gotHasDeadline bool
+	var gotTransferTimeout bool
+	pullSessionConversation = func(ctx context.Context, _ client.Host, _ *client.Session, _ string, opt client.PullConversationOptions) (client.PullConversationResult, error) {
+		_, gotHasDeadline = ctx.Deadline()
+		gotTransferTimeout = opt.TransferTimeout > 0
+		return client.PullConversationResult{AgentKind: "claude", LocalTarget: "~/.claude/projects/-app", Files: 1, Bytes: 128}, nil
+	}
+
+	// Run through runPullWithSession as pullCmd does (outer ctx with no deadline).
+	hosts, err := client.LoadHosts()
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("LoadHosts: %v", err)
+	}
+	sess := &client.Session{
+		ID:    "conv1234",
+		Name:  "conv",
+		Agent: "claude",
+		Alive: true,
+		Wall:  &api.WallInfo{Level: api.LevelProcess, GuestHome: "/home/agent"},
+	}
+	cmd := pullCmd()
+	cmd.SetContext(context.Background())
+	if err := runPullWithSession(context.Background(), cmd, hosts[0], nil, sess, pullRunOpts{
+		conversation:  true,
+		knownFeatures: true,
+		hasSFTP:       true,
+		hasContinue:   true,
+	}); err != nil {
+		t.Fatalf("runPullWithSession: %v", err)
+	}
+	if gotHasDeadline {
+		t.Fatal("pullSessionConversation received a deadlined outer context; expected unbounded outer ctx")
+	}
+	if !gotTransferTimeout {
+		t.Fatal("pullSessionConversation did not set TransferTimeout for the remote transfer phase")
+	}
+}

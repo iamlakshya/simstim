@@ -21,6 +21,7 @@ import (
 type resumedMsg struct {
 	key          sessKey
 	res          *client.ResumeResult
+	running      *client.Session
 	err          error
 	progressText string
 }
@@ -65,16 +66,17 @@ func (m *Model) resumeOrWakeSelected(waking bool) tea.Cmd {
 	}
 	c, be, eng, host, sess := h.conn, m.be, m.eng, h.host, *s
 	resume := m.bgCmd(func(ctx context.Context) tea.Msg {
-		// Secret validation, fetching, mirror refresh and resume run off the
-		// Bubble Tea Update loop through the shared engine use case.
-		res, err := eng.ResumeSession(ctx, engine.ResumeSessionRequest{
+		// Secret validation, fetching, mirror refresh, agent_running race
+		// handling and resume run off the Bubble Tea Update loop through the
+		// shared engine use case.
+		out, err := eng.ResumeSessionWithRace(ctx, engine.ResumeSessionRequest{
 			Host:         host,
 			Session:      sess,
 			Conn:         unclean(c),
 			Args:         client.ResumeArgs{ID: key.id},
 			FetchSecrets: be.SessionSecrets,
 		})
-		return resumedMsg{key: key, res: res, err: err, progressText: text}
+		return resumedMsg{key: key, res: out.Result, running: out.Running, err: err, progressText: text}
 	})
 	return tea.Batch(m.toast(toastInfo, text), resume)
 }
@@ -91,10 +93,18 @@ func (m *Model) onResumed(msg resumedMsg) tea.Cmd {
 		return m.toastErr(msg.err)
 	}
 	h := m.hostByName(msg.key.host)
-	if h == nil || msg.res == nil {
+	if h == nil || (msg.res == nil && msg.running == nil) {
 		return nil
 	}
-	s := msg.res.Session
+	var s client.Session
+	var fallback string
+	alreadyRunning := msg.res == nil && msg.running != nil
+	if msg.res != nil {
+		s = msg.res.Session
+		fallback = msg.res.MemoryFallback
+	} else {
+		s = *msg.running
+	}
 	for i := range h.sessions {
 		if h.sessions[i].ID == s.ID {
 			h.sessions[i] = s
@@ -108,19 +118,22 @@ func (m *Model) onResumed(msg resumedMsg) tea.Cmd {
 		m.attach.Valid = false
 	}
 	if m.sel == msg.key && m.modal == nil && m.prompt == nil && m.rename == nil {
-		if msg.res.MemoryFallback != "" {
+		if fallback != "" {
 			return tea.Batch(
-				m.toast(toastWarning, fmt.Sprintf("Memory could not be restored; %s started fresh: %s", s.Name, client.CleanLine(msg.res.MemoryFallback))),
+				m.toast(toastWarning, fmt.Sprintf("Memory could not be restored; %s started fresh: %s", s.Name, client.CleanLine(fallback))),
 				m.jack(h, s.ID, s.Name),
 			)
 		}
 		return m.jack(h, s.ID, s.Name)
 	}
-	if msg.res.MemoryFallback != "" {
+	if fallback != "" {
 		return tea.Batch(
-			m.toast(toastWarning, fmt.Sprintf("Memory could not be restored; %s started fresh: %s", s.Name, client.CleanLine(msg.res.MemoryFallback))),
+			m.toast(toastWarning, fmt.Sprintf("Memory could not be restored; %s started fresh: %s", s.Name, client.CleanLine(fallback))),
 			m.listSessions(h),
 		)
+	}
+	if alreadyRunning {
+		return tea.Batch(m.toast(toastInfo, fmt.Sprintf("%s on %s is already running.", s.Name, h.name())), m.listSessions(h))
 	}
 	return tea.Batch(m.toast(toastSuccess, fmt.Sprintf("Resumed %s on %s.", s.Name, h.name())), m.listSessions(h))
 }
