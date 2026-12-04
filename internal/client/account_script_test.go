@@ -1229,4 +1229,76 @@ func TestAccountScriptHardeningValidationIntentReloadAndTempCleanup(t *testing.T
 			t.Fatalf("TMP_KEYS leaked after undo abort: %v", keyLeftovers)
 		}
 	})
+
+	t.Run("undo fails with Try hint and keeps state on sshd -t or disable-linger errors", func(t *testing.T) {
+		// Pre-existing account where setup enabled linger (CREATED_ACCOUNT=0, ENABLED_LINGER=1, HAD_LINGER=0).
+		root, binDir := sandboxAccountRoot(t, sandboxAccountOpts{includeLine: "default"})
+		existingHome := filepath.Join(root, "home/worker")
+		if err := os.MkdirAll(filepath.Join(existingHome, ".ssh"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "etc/passwd.fake"), []byte("worker:x:1001:1001::"+existingHome+":/bin/sh\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "etc/group.fake"), []byte("worker:x:1001:\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		setupPath := filepath.Join(root, "setup.sh")
+		if err := os.WriteFile(setupPath, []byte(rewriteAccountScript(plan.Script, root)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runSandboxedScript(t, setupPath, binDir); err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		stateDir := filepath.Join(root, "var/lib", brand.Name, "account/worker")
+		undoPath := filepath.Join(stateDir, "undo.sh")
+		lingerPath := filepath.Join(root, "var/lib/systemd/linger/worker")
+
+		// 1. sshd -t failure during undo must fail with Error:/Try: and retain STATE_DIR.
+		if err := os.WriteFile(filepath.Join(binDir, "sshd"), []byte("#!/bin/sh\nif [ \"$1\" = \"-t\" ]; then echo 'bad sshd_config' >&2; exit 255; fi\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runSandboxedScript(t, undoPath, binDir)
+		if err == nil || !strings.Contains(out, "Error:") || !strings.Contains(out, "Try:") {
+			t.Fatalf("undo with failing sshd -t = (err=%v, out=%q), want non-zero with Error: and Try:", err, out)
+		}
+		if _, statErr := os.Stat(filepath.Join(stateDir, "state")); statErr != nil {
+			t.Fatalf("STATE_DIR was deleted despite sshd -t failure: %v", statErr)
+		}
+		if _, statErr := os.Stat(lingerPath); statErr != nil {
+			t.Fatalf("linger was removed before sshd -t check failed: %v", statErr)
+		}
+
+		// 2. Restore sshd -t, fail loginctl disable-linger: must fail with Error:/Try: and retain STATE_DIR.
+		if err := os.WriteFile(filepath.Join(binDir, "sshd"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "loginctl"), []byte("#!/bin/sh\nif [ \"$1\" = \"disable-linger\" ]; then echo 'logind unavailable' >&2; exit 1; fi\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, err = runSandboxedScript(t, undoPath, binDir)
+		if err == nil || !strings.Contains(out, "Error:") || !strings.Contains(out, "Try:") {
+			t.Fatalf("undo with failing disable-linger = (err=%v, out=%q), want non-zero with Error: and Try:", err, out)
+		}
+		if _, statErr := os.Stat(filepath.Join(stateDir, "state")); statErr != nil {
+			t.Fatalf("STATE_DIR was deleted despite disable-linger failure: %v", statErr)
+		}
+		if _, statErr := os.Stat(lingerPath); statErr != nil {
+			t.Fatalf("linger unexpectedly removed when loginctl failed: %v", statErr)
+		}
+
+		// 3. Once loginctl succeeds, retrying undo completes cleanly and removes STATE_DIR.
+		if err := os.WriteFile(filepath.Join(binDir, "loginctl"), []byte("#!/bin/sh\nif [ \"$1\" = \"disable-linger\" ]; then rm -f \""+lingerPath+"\"; fi\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runSandboxedScript(t, undoPath, binDir); err != nil {
+			t.Fatalf("retry undo failed: %v\n%s", err, out)
+		}
+		if _, statErr := os.Stat(lingerPath); !os.IsNotExist(statErr) {
+			t.Fatalf("linger still exists after retry undo: %v", statErr)
+		}
+		if _, statErr := os.Stat(stateDir); !os.IsNotExist(statErr) {
+			t.Fatalf("STATE_DIR still exists after retry undo: %v", statErr)
+		}
+	})
 }
