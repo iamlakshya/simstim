@@ -224,6 +224,9 @@ func TestRunDemoWithUsesOptionsStreamsAndNoColor(t *testing.T) {
 			getState: func(int) (*term.State, error) {
 				return &term.State{}, nil
 			},
+			restoreState: func(int, *term.State) error {
+				return nil
+			},
 			runProgram: func(_ context.Context, m tea.Model, _ io.Reader, out io.Writer) error {
 				gotOut = out
 				if nc, ok := m.(noColorModel); ok {
