@@ -417,32 +417,98 @@ func TestLegacyMatchesCtrlQuestionAndSingleByteKey(t *testing.T) {
 		t.Fatalf("bytes changed: %q", joined(ps))
 	}
 
-	// Unmatched legacy Alt and SS3 sequences pass through whole without matching
-	// their following byte as a standalone watched key.
-	for _, in := range []string{"\x1bq", "x\x1bqy", "\x1b\x7f", "\x1bOq"} {
-		ps := feedAll(New(ctrlQ, plainQ), []byte(in))
-		for _, p := range ps {
-			if p.Kind != Pass {
-				t.Errorf("%q: unexpected non-Pass piece %+v", in, p)
+	// Unmatched legacy Alt, SS3 and CSI sequences pass through whole without
+	// matching their trailing byte as a standalone watched key, including across
+	// every read split point.
+	splitCases := []string{"\x1bq", "x\x1bqy", "\x1b\x7f", "\x1bOq", "x\x1bOqy", "\x1b[q", "\x1b[1;5q", "x\x1b[1;5qy"}
+	for _, in := range splitCases {
+		checkAllPass := func(label string, chunks ...[]byte) {
+			ps := feedAll(New(ctrlQ, plainQ), chunks...)
+			for _, p := range ps {
+				if p.Kind != Pass {
+					t.Errorf("%q (%s): unexpected non-Pass piece %+v", in, label, p)
+				}
+			}
+			if string(joined(ps)) != in {
+				t.Errorf("%q (%s): bytes changed to %q", in, label, joined(ps))
 			}
 		}
-		if string(joined(ps)) != in {
-			t.Errorf("%q: bytes changed to %q", in, joined(ps))
+		checkAllPass("whole", []byte(in))
+		for cut := 1; cut < len(in); cut++ {
+			checkAllPass("1-cut", []byte(in[:cut]), []byte(in[cut:]))
+		}
+		for c1 := 1; c1 < len(in)-1; c1++ {
+			for c2 := c1 + 1; c2 < len(in); c2++ {
+				checkAllPass("2-cut", []byte(in[:c1]), []byte(in[c1:c2]), []byte(in[c2:]))
+			}
+		}
+		var byteChunks [][]byte
+		for i := range len(in) {
+			byteChunks = append(byteChunks, []byte{in[i]})
+		}
+		checkAllPass("byte-by-byte", byteChunks...)
+	}
+
+	// A watched key right after a split unmatched sequence still matches once.
+	for _, tc := range []struct {
+		seq   string
+		trail string
+	}{
+		{"\x1bq", "q"},
+		{"\x1bOq", "q"},
+		{"\x1b[1;5q", "q"},
+	} {
+		in := tc.seq + tc.trail
+		var byteChunks [][]byte
+		for i := range len(in) {
+			byteChunks = append(byteChunks, []byte{in[i]})
+		}
+		ps := feedAll(New(plainQ), byteChunks...)
+		matches := 0
+		for _, p := range ps {
+			if p.Kind == Match {
+				matches++
+			}
+		}
+		if matches != 1 || string(joined(ps)) != in {
+			t.Errorf("%q byte-by-byte: matches=%d bytes=%q, want 1 match and %q", in, matches, joined(ps), in)
 		}
 	}
 
-	// ESC followed by another ESC or a legacy C0 control key still parses the
-	// second key normally.
+	// After Flush clears an incomplete SS3 or ESC prefix, a following watched key matches.
+	for _, prefix := range []string{"\x1b", "\x1bO"} {
+		f := New(plainQ)
+		ps := f.Feed([]byte(prefix))
+		if string(joined(ps)) != prefix || !f.Pending() {
+			t.Fatalf("after %q: ps=%+v pending=%v", prefix, ps, f.Pending())
+		}
+		if b := f.Flush(); len(b) != 0 || f.Pending() {
+			t.Fatalf("Flush after %q: got %q pending=%v", prefix, b, f.Pending())
+		}
+		ps = f.Feed([]byte("q"))
+		if len(ps) != 1 || ps[0].Kind != Match || string(ps[0].Raw) != "q" {
+			t.Fatalf("after %q + Flush + q: got %+v", prefix, ps)
+		}
+	}
+
+	// ESC or ESC O followed by another ESC or a legacy C0 control key still parses
+	// the second key normally, both in one read and across splits.
 	for _, tc := range []struct {
-		in   string
-		want string
+		chunks [][]byte
+		want   string
 	}{
-		{"\x1b\x1c", "\x1c"},
-		{"\x1b\x1b[92;5u", "\x1b[92;5u"},
+		{[][]byte{[]byte("\x1b\x1c")}, "\x1c"},
+		{[][]byte{[]byte("\x1b"), []byte("\x1c")}, "\x1c"},
+		{[][]byte{[]byte("\x1bO"), []byte("\x1c")}, "\x1c"},
+		{[][]byte{[]byte("\x1b"), []byte("O"), []byte("\x1c")}, "\x1c"},
+		{[][]byte{[]byte("\x1b\x1b[92;5u")}, "\x1b[92;5u"},
+		{[][]byte{[]byte("\x1b"), []byte("\x1b[92;5u")}, "\x1b[92;5u"},
+		{[][]byte{[]byte("\x1bO"), []byte("\x1b[92;5u")}, "\x1b[92;5u"},
 	} {
-		ps := feedAll(New(detach), []byte(tc.in))
-		if len(ps) != 2 || ps[0].Kind != Pass || string(ps[0].Raw) != "\x1b" || ps[1].Kind != Match || string(ps[1].Raw) != tc.want {
-			t.Errorf("%q: got %+v, want Pass(\\x1b) + Match(%q)", tc.in, ps, tc.want)
+		ps := feedAll(New(detach), tc.chunks...)
+		last := ps[len(ps)-1]
+		if last.Kind != Match || string(last.Raw) != tc.want {
+			t.Errorf("chunks %q: got %+v, want trailing Match(%q)", tc.chunks, ps, tc.want)
 		}
 	}
 }
