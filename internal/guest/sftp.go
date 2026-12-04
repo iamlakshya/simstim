@@ -11,7 +11,6 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/link"
 )
 
@@ -46,6 +45,13 @@ func (rwcPair) Close() error { return nil }
 // (isolation spec 17.7, 21.1).
 func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 	defer st.Close()
+	sftpCtx, releaseExec, ok := r.beginExec(ctx)
+	if !ok {
+		_ = st.CloseRefused()
+		return
+	}
+	defer releaseExec()
+
 	var hdr SFTPHeader
 	_ = st.Header(&hdr)
 
@@ -61,7 +67,7 @@ func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 		workDir, _ = os.Getwd()
 	}
 	if r.opts.MicroVM && os.Geteuid() == 0 {
-		r.serveSFTPAsAgent(ctx, st, workDir)
+		r.serveSFTPAsAgent(sftpCtx, st, workDir)
 		return
 	}
 	var opts []sftp.ServerOption
@@ -74,7 +80,7 @@ func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 	}
 	defer srv.Close()
 
-	stop := context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(sftpCtx, func() {
 		_ = srv.Close()
 		_ = st.Close()
 	})
@@ -84,12 +90,9 @@ func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 }
 
 func (r *runner) serveSFTPAsAgent(ctx context.Context, st *link.Stream, workDir string) {
-	exe := os.Getenv(brand.Env("GUEST_HELPER"))
-	if exe == "" {
-		var err error
-		if exe, err = os.Executable(); err != nil {
-			return
-		}
+	exe, perr := guestHelperExecutable()
+	if perr != nil {
+		return
 	}
 	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
 	defer stop()
@@ -106,7 +109,7 @@ func (r *runner) serveSFTPAsAgent(ctx context.Context, st *link.Stream, workDir 
 			setCmdCgroupFD(c, cgFD)
 		}
 		return c, nil, nil
-	}, false, false)
+	}, false, true)
 	if err != nil {
 		return
 	}

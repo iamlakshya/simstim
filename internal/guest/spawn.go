@@ -17,6 +17,7 @@ const (
 	pendingExecTTL     = 30 * time.Second
 	maxPendingExecs    = 64
 	defaultKillGraceMS = 3000
+	maxKillGraceMS     = 30000
 )
 
 func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error), req proto.Request) {
@@ -57,6 +58,13 @@ func (r *runner) handleMoreCtl(ctx context.Context, reply func(any, *proto.Error
 				reply(nil, &proto.Error{Code: "bad_request", Message: "invalid freeze request", Hint: "Update the host helper."})
 				return
 			}
+		}
+		r.mu.Lock()
+		stopping := r.stopping
+		r.mu.Unlock()
+		if stopping {
+			reply(nil, &proto.Error{Code: "freeze_failed", Message: "the sandbox is shutting down", Hint: "Start a new session."})
+			return
 		}
 		res, perr := r.freezer.freeze(a.MaxMS, a.Renew)
 		reply(res, perr)
@@ -137,15 +145,29 @@ func (r *runner) spawnHolder(ctx context.Context, a SpawnReq, startReplied <-cha
 func (r *runner) killHolder(a KillSessionReq) {
 	r.mu.Lock()
 	mh := r.holders[a.Session]
-	delete(r.holders, a.Session)
-	r.mu.Unlock()
 	if mh == nil {
+		r.mu.Unlock()
 		return
 	}
-	grace := time.Duration(a.GraceMS) * time.Millisecond
-	if grace <= 0 {
-		grace = defaultKillGraceMS * time.Millisecond
+	delete(r.holders, a.Session)
+	if r.stoppingHolders == nil {
+		r.stoppingHolders = map[*managedHolder]struct{}{}
 	}
+	r.stoppingHolders[mh] = struct{}{}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.stoppingHolders, mh)
+		r.mu.Unlock()
+	}()
+
+	graceMS := a.GraceMS
+	if graceMS <= 0 {
+		graceMS = defaultKillGraceMS
+	} else if graceMS > maxKillGraceMS {
+		graceMS = maxKillGraceMS
+	}
+	grace := time.Duration(graceMS) * time.Millisecond
 	if mh.cmd != nil && mh.cmd.Process != nil {
 		_ = mh.cmd.Process.Signal(syscall.SIGTERM)
 	}
@@ -154,13 +176,7 @@ func (r *runner) killHolder(a KillSessionReq) {
 	select {
 	case <-mh.done:
 	case <-timer.C:
-		if mh.cmd != nil && mh.cmd.Process != nil {
-			_ = mh.cmd.Process.Kill()
-		}
-		if mh.agentPID > 1 {
-			killAgentGroup(mh.agentPID)
-		}
-		<-mh.done
+		terminateManagedHolder(mh)
 	}
 }
 

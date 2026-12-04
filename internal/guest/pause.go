@@ -45,7 +45,8 @@ func (r *runner) handlePauseCtl(ctx context.Context, reply func(any, *proto.Erro
 				return
 			}
 		}
-		reply(r.preparePause(a), nil)
+		res, perr := r.preparePause(a)
+		reply(res, perr)
 	case "cancel_pause":
 		if perr := r.cancelPause(); perr != nil {
 			reply(nil, perr)
@@ -195,7 +196,13 @@ func (r *runner) runCtlHeartbeats(connCtx context.Context, hbStop <-chan struct{
 // preparePause flushes and freezes the session filesystem and places wall-init
 // into paused-link mode so the VMM can snapshot guest RAM without wall-init
 // shutting down when the old supervisor's link closes (decision 0067, DX 17).
-func (r *runner) preparePause(req PauseReq) *PauseResp {
+func (r *runner) preparePause(req PauseReq) (*PauseResp, *proto.Error) {
+	r.mu.Lock()
+	stopping := r.stopping
+	r.mu.Unlock()
+	if stopping {
+		return nil, &proto.Error{Code: "pause_failed", Message: "the sandbox is shutting down", Hint: "Start a new session."}
+	}
 	syncGuestFS()
 	frozen := false
 	if r.opts.SessionMount != "" {
@@ -203,13 +210,25 @@ func (r *runner) preparePause(req PauseReq) *PauseResp {
 		if maxMS <= 0 {
 			maxMS = maxFreezeMaxMS
 		}
-		if resp, perr := r.freezer.freeze(maxMS, false); perr == nil && resp != nil && resp.Frozen {
-			frozen = true
+		resp, perr := r.freezer.freeze(maxMS, false)
+		if perr != nil {
+			return nil, perr
 		}
+		if resp == nil || !resp.Frozen {
+			return nil, &proto.Error{Code: "freeze_failed", Message: "session disk did not freeze", Hint: "Retry pausing once disk I/O settles."}
+		}
+		frozen = true
+	}
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		_ = r.freezer.thawNow()
+		return nil, &proto.Error{Code: "pause_failed", Message: "the sandbox is shutting down", Hint: "Start a new session."}
 	}
 	r.paused.Store(true)
+	r.mu.Unlock()
 	r.ensurePauseAcceptor()
-	return &PauseResp{Frozen: frozen}
+	return &PauseResp{Frozen: frozen}, nil
 }
 
 // cancelPause rolls back preparePause if the host failed to snapshot the VM,

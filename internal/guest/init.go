@@ -106,6 +106,7 @@ type runner struct {
 	initialized       bool
 	primarySession    string
 	holders           map[string]*managedHolder
+	stoppingHolders   map[*managedHolder]struct{}
 	starting          map[string]*startingHolder
 	stopping          bool
 	startWG           sync.WaitGroup
@@ -176,8 +177,9 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 	r := &runner{
 		runDir:         runDir,
 		opts:           opts,
-		holders:        map[string]*managedHolder{},
-		starting:       map[string]*startingHolder{},
+		holders:         map[string]*managedHolder{},
+		stoppingHolders: map[*managedHolder]struct{}{},
+		starting:        map[string]*startingHolder{},
 		managed:        map[int]struct{}{},
 		execs:          map[string]*pendingExec{},
 		freezer:        newFSFreezer(opts),

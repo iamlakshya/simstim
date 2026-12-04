@@ -181,6 +181,7 @@ func (r *runner) beginShutdown(grace time.Duration) {
 			cancels = append(cancels, cancel)
 		}
 		r.mu.Unlock()
+		r.freezer.close()
 		for _, cancel := range cancels {
 			cancel()
 		}
@@ -205,8 +206,11 @@ func (r *runner) shutdown(grace time.Duration) {
 func (r *runner) stopHolders(grace time.Duration) {
 	r.mu.Lock()
 	r.stopping = true
-	list := make([]*managedHolder, 0, len(r.holders)+len(r.starting))
+	list := make([]*managedHolder, 0, len(r.holders)+len(r.stoppingHolders)+len(r.starting))
 	for _, mh := range r.holders {
+		list = append(list, mh)
+	}
+	for mh := range r.stoppingHolders {
 		list = append(list, mh)
 	}
 	for _, sh := range r.starting {

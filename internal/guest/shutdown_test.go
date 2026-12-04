@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -524,5 +525,95 @@ func TestShutdownCancelsStartCtxBeforeHolderLaunch(t *testing.T) {
 	}
 	if perr := <-startErrCh; perr == nil {
 		t.Fatal("expected startHolder to fail after shutdown cancelled startCtx")
+	}
+}
+
+func TestShutdownJoinsHolderMidKillBeforeSavingKeepFiles(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	keepDir := filepath.Join(tmp, "keep")
+	for _, d := range []string{home, keepDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keepPath := filepath.Join(home, ".bash_history")
+	if err := os.WriteFile(keepPath, []byte("before\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Holder traps SIGTERM, signals readiness, then on SIGTERM waits briefly to
+	// simulate flushing kept state, updates .bash_history, and exits.
+	readyFile := filepath.Join(tmp, "ready")
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c",
+		`trap 'sleep 0.05; echo flushed > "$2"; exit 0' TERM; echo ok > "$1"; while :; do sleep 0.05; done`,
+		"_", readyFile, keepPath)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	mh := &managedHolder{
+		id:   "killrace1",
+		cmd:  cmd,
+		done: make(chan struct{}),
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(mh.done)
+	}()
+	for {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		select {
+		case <-mh.done:
+			t.Fatal("holder exited before installing SIGTERM trap")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	r := &runner{
+		runDir:       tmp,
+		opts:         RunOptions{SaveRootDir: keepDir},
+		guestHome:    home,
+		keepFiles:    []string{".bash_history"},
+		holders:      map[string]*managedHolder{"killrace1": mh},
+		managed:      map[int]struct{}{},
+		execs:        map[string]*pendingExec{},
+		freezer:      newFSFreezer(RunOptions{}),
+		shutdownDone: make(chan struct{}),
+		stopCh:       make(chan struct{}),
+	}
+
+	killDone := make(chan struct{})
+	go func() {
+		defer close(killDone)
+		r.killHolder(KillSessionReq{Session: "killrace1", GraceMS: 5000})
+	}()
+
+	// Wait until killHolder has moved the holder out of r.holders into r.stoppingHolders.
+	for {
+		r.mu.Lock()
+		inHolders := r.holders["killrace1"] != nil
+		inStopping := len(r.stoppingHolders) > 0
+		r.mu.Unlock()
+		if !inHolders && inStopping {
+			break
+		}
+		select {
+		case <-mh.done:
+			t.Fatal("holder exited before shutdown could race killHolder")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	// Concurrent shutdown must wait for mh.done before running saveKeepFiles.
+	r.shutdown(2 * time.Second)
+	<-killDone
+
+	saved, err := os.ReadFile(filepath.Join(keepDir, ".bash_history"))
+	if err != nil || string(saved) != "flushed\n" {
+		t.Fatalf("saved keep file = %q (%v), want flushed\\n (shutdown raced killHolder)", string(saved), err)
 	}
 }

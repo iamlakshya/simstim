@@ -225,13 +225,53 @@ func TestHandleResumeReturnsErrorOnThawFailure(t *testing.T) {
 		holders: map[string]*managedHolder{},
 		freezer: newFSFreezer(opts),
 	}
-	resp := r.preparePause(PauseReq{FreezeMaxMS: 30000})
-	if !resp.Frozen {
-		t.Fatal("preparePause did not freeze")
+	resp, perr := r.preparePause(PauseReq{FreezeMaxMS: 30000})
+	if perr != nil || resp == nil || !resp.Frozen {
+		t.Fatalf("preparePause = (%+v, %+v), want Frozen=true", resp, perr)
 	}
-	_, perr := r.handleResume(context.Background(), ResumeReq{})
+	_, perr = r.handleResume(context.Background(), ResumeReq{})
 	if perr == nil || perr.Code != "resume_failed" || !strings.Contains(perr.Message, "FITHAW EIO") {
 		t.Fatalf("handleResume on thaw error = %+v, want resume_failed mentioning FITHAW EIO", perr)
+	}
+
+	// Failed FIFREEZE must return an error and must not mark runner paused.
+	failOpts := RunOptions{
+		SessionMount: "/fake/session",
+		FreezeFS:     func(string) (any, error) { return nil, errors.New("FIFREEZE EBUSY") },
+	}
+	rFail := &runner{
+		runDir:       t.TempDir(),
+		opts:         failOpts,
+		holders:      map[string]*managedHolder{},
+		freezer:      newFSFreezer(failOpts),
+		shutdownDone: make(chan struct{}),
+		stopCh:       make(chan struct{}),
+	}
+	if resp, perr := rFail.preparePause(PauseReq{FreezeMaxMS: 5000}); perr == nil || resp != nil || !strings.Contains(perr.Message, "FIFREEZE EBUSY") {
+		t.Fatalf("preparePause on freeze failure = (%+v, %+v), want freeze error", resp, perr)
+	}
+	if rFail.paused.Load() {
+		t.Fatal("preparePause marked runner paused after freeze error")
+	}
+
+	// Once shutdown begins, both preparePause and freeze must be rejected.
+	rStop := &runner{
+		runDir:       t.TempDir(),
+		opts:         opts,
+		holders:      map[string]*managedHolder{},
+		freezer:      newFSFreezer(opts),
+		shutdownDone: make(chan struct{}),
+		stopCh:       make(chan struct{}),
+	}
+	rStop.shutdown(time.Second)
+	if resp, perr := rStop.preparePause(PauseReq{FreezeMaxMS: 5000}); perr == nil || resp != nil {
+		t.Fatalf("preparePause after shutdown = (%+v, %+v), want error", resp, perr)
+	}
+	if rStop.paused.Load() {
+		t.Fatal("preparePause after shutdown set paused=true")
+	}
+	if resp, perr := rStop.freezer.freeze(5000, false); perr == nil || resp != nil {
+		t.Fatalf("freeze after shutdown = (%+v, %+v), want error", resp, perr)
 	}
 }
 

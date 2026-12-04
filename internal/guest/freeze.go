@@ -27,6 +27,7 @@ type fsFreezer struct {
 	thawFn    func(handle any) error
 
 	mu              sync.Mutex
+	closed          bool
 	frozen          bool
 	handle          any
 	timer           *time.Timer
@@ -88,6 +89,14 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 
 	f.mu.Lock()
 	f.waitTransitionLocked()
+	if f.closed {
+		f.mu.Unlock()
+		return nil, &proto.Error{
+			Code:    "freeze_failed",
+			Message: "the sandbox is shutting down",
+			Hint:    "Start a new session.",
+		}
+	}
 	if f.frozen {
 		if f.timer != nil {
 			f.timer.Stop()
@@ -141,10 +150,29 @@ func (f *fsFreezer) freeze(maxMS int, renew bool) (*FreezeResp, *proto.Error) {
 	f.autoThawRetries = 0
 	f.lastAutoThawErr = nil
 	f.gen++
+	if f.closed {
+		f.mu.Unlock()
+		return nil, &proto.Error{
+			Code:    "freeze_failed",
+			Message: "the sandbox is shutting down",
+			Hint:    "Start a new session.",
+		}
+	}
 	gen := f.gen
 	f.timer = time.AfterFunc(dur, func() { f.autoThaw(gen) })
 	f.mu.Unlock()
 	return &FreezeResp{Frozen: true, MaxMS: maxMS}, nil
+}
+
+// close marks the freezer permanently closed for shutdown so subsequent freeze
+// requests are refused while an in-flight freeze can still be thawed cleanly.
+func (f *fsFreezer) close() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
 }
 
 // thaw releases the session filesystem freeze and stops the watchdog timer.
