@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-func lockEventsFile(string) func() { return func() {} }
-
 func watchLogDirs(ctx context.Context, _ []string, onChange func() error) error {
 	if err := onChange(); err != nil {
 		return err

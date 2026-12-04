@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/pty"
@@ -89,21 +90,32 @@ func (w *execInputWriter) closeTarget() {
 	w.closeOnce.Do(w.closeFn)
 }
 
-func (w *execInputWriter) enqueue(p []byte) {
+func errExecInputOverflow(maxBytes int) *proto.Error {
+	return UserError("input_overflow",
+		fmt.Sprintf("command stdin buffer exceeded %d bytes", maxBytes),
+		"Wait for the command to read input or reduce the input rate.")
+}
+
+func (w *execInputWriter) enqueue(p []byte) error {
 	if len(p) == 0 {
-		return
+		return nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for !w.aborted && !w.eofSent && w.queued > 0 && w.queued+len(p) > w.maxBytes {
-		w.cond.Wait()
-	}
 	if w.aborted || w.eofSent {
-		return
+		return nil
+	}
+	if w.queued+len(p) > w.maxBytes {
+		w.aborted = true
+		w.queue = nil
+		w.queued = 0
+		w.cond.Broadcast()
+		return errExecInputOverflow(w.maxBytes)
 	}
 	w.queue = append(w.queue, p)
 	w.queued += len(p)
 	w.cond.Signal()
+	return nil
 }
 
 func (w *execInputWriter) closeEOF() {
@@ -165,7 +177,7 @@ func (w *execInputWriter) loop() {
 	}
 }
 
-func pumpSSHPTYInput(r *bufio.Reader, ph *ptyHandle, inW *execInputWriter, ep *execProcess, cancel context.CancelFunc, done chan<- struct{}) {
+func pumpSSHPTYInput(r *bufio.Reader, ph *ptyHandle, inW *execInputWriter, ep *execProcess, cancel context.CancelFunc, onOverflow func(error), done chan<- struct{}) {
 	defer close(done)
 	for {
 		f, rerr := proto.Read(r)
@@ -179,7 +191,16 @@ func pumpSSHPTYInput(r *bufio.Reader, ph *ptyHandle, inW *execInputWriter, ep *e
 		switch f.Type {
 		case proto.TInput:
 			if len(f.Payload) > 0 {
-				inW.enqueue(f.Payload)
+				if err := inW.enqueue(f.Payload); err != nil {
+					if onOverflow != nil {
+						onOverflow(err)
+					}
+					ep.killGroup()
+					cancel()
+					ph.close()
+					inW.abort()
+					return
+				}
 			}
 		case proto.TResize:
 			resizeSSHPTY(ph, f.Payload)
@@ -205,7 +226,7 @@ func resizeSSHPTY(ph *ptyHandle, payload []byte) {
 	ph.resize(cols, rows)
 }
 
-func pumpSSHPipeInput(r *bufio.Reader, inW *execInputWriter, ep *execProcess, cancel context.CancelFunc, done chan<- struct{}) {
+func pumpSSHPipeInput(r *bufio.Reader, inW *execInputWriter, ep *execProcess, cancel context.CancelFunc, onOverflow func(error), done chan<- struct{}) {
 	defer close(done)
 	for {
 		f, rerr := proto.Read(r)
@@ -221,7 +242,15 @@ func pumpSSHPipeInput(r *bufio.Reader, inW *execInputWriter, ep *execProcess, ca
 				inW.closeEOF()
 				continue
 			}
-			inW.enqueue(f.Payload)
+			if err := inW.enqueue(f.Payload); err != nil {
+				if onOverflow != nil {
+					onOverflow(err)
+				}
+				ep.killGroup()
+				cancel()
+				inW.abort()
+				return
+			}
 		case proto.TDetach:
 			inW.abort()
 		case proto.TEvent:
@@ -237,8 +266,33 @@ func finishExecInput(rawIn io.Reader, inDone <-chan struct{}, afterEnd func()) {
 		<-inDone
 		return
 	}
-	if pr, ok := rawIn.(*io.PipeReader); ok {
-		_ = pr.Close()
+	select {
+	case <-inDone:
+		return
+	default:
+	}
+	if interruptExecInput(rawIn) {
 		<-inDone
 	}
+}
+
+func interruptExecInput(rawIn io.Reader) bool {
+	if rawIn == nil {
+		return false
+	}
+	if rd, ok := rawIn.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if rd.SetReadDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if d, ok := rawIn.(interface{ SetDeadline(time.Time) error }); ok {
+		if d.SetDeadline(time.Now()) == nil {
+			return true
+		}
+	}
+	if c, ok := rawIn.(io.Closer); ok {
+		_ = c.Close()
+		return true
+	}
+	return false
 }

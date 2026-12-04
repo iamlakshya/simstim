@@ -1,0 +1,349 @@
+package host
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/filelock"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
+)
+
+func TestBoundedFileTailerDrainsLargeBurstInOnePass(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "burst.log")
+
+	// Write > 160 KiB (> 2x 64 KiB read buffer and > 5x maxChunkBytes) in one burst.
+	var buf bytes.Buffer
+	const totalLines = 1200
+	for i := range totalLines {
+		fmt.Fprintf(&buf, "line-%04d %s\n", i, strings.Repeat("a", 140))
+	}
+	if err := os.WriteFile(logPath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tail := &boundedFileTailer{
+		path:          logPath,
+		maxChunkBytes: 32 << 10,
+		maxLineBytes:  4 << 10,
+	}
+	var got []string
+	if err := tail.drain(func(line []byte, oversized bool, _ os.FileInfo) error {
+		if oversized {
+			t.Fatalf("unexpected oversized line")
+		}
+		got = append(got, string(bytes.TrimSpace(line)))
+		return nil
+	}); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if len(got) != totalLines {
+		t.Fatalf("drained %d lines in one pass, want %d", len(got), totalLines)
+	}
+	if got[0] != fmt.Sprintf("line-0000 %s", strings.Repeat("a", 140)) ||
+		got[totalLines-1] != fmt.Sprintf("line-%04d %s", totalLines-1, strings.Repeat("a", 140)) {
+		t.Fatalf("first=%q last=%q", got[0], got[totalLines-1])
+	}
+	if tail.offset != int64(buf.Len()) {
+		t.Fatalf("offset = %d, want %d", tail.offset, buf.Len())
+	}
+}
+
+func TestReadWatchEventsCapsFileSizeAndRingBuffer(t *testing.T) {
+	home := testhome.TempDir(t, "evcap")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	logPath := paths.EventsLog()
+	if err := paths.EnsurePrivateDir(filepath.Dir(logPath)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write > maxEventsFileBytes (4 MiB) of older events, then 5 newest events.
+	pad := strings.Repeat("p", 512)
+	oldLine, err := json.Marshal(api.WatchEvent{
+		V: 1, Event: api.EventStateChanged, Session: "sess2345", Name: "old", Detail: pad,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLine = append(oldLine, '\n')
+	for written := int64(0); written < maxEventsFileBytes+(512<<10); written += int64(len(oldLine)) {
+		if _, err := f.Write(oldLine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 5 {
+		line, err := json.Marshal(api.WatchEvent{
+			V: 1, Event: api.EventNeedsInput, Session: "sess2345", Name: "new", Detail: fmt.Sprintf("tail-%d", i),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(append(line, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	evs, err := ReadWatchEvents("sess2345", 3)
+	if err != nil {
+		t.Fatalf("ReadWatchEvents: %v", err)
+	}
+	if len(evs) != 3 {
+		t.Fatalf("got %d events, want 3", len(evs))
+	}
+	for i, want := range []string{"tail-2", "tail-3", "tail-4"} {
+		if evs[i].Detail != want {
+			t.Fatalf("evs[%d].Detail = %q, want %q", i, evs[i].Detail, want)
+		}
+	}
+}
+
+func TestRecordWatchEventContentionTimesOutAndSkipsUnlockedWrite(t *testing.T) {
+	home := testhome.TempDir(t, "evbusy")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	if err := paths.EnsurePrivateDir(filepath.Dir(paths.EventsLock())); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := filelock.Lock(paths.EventsLock(), time.Second, true)
+	if err != nil {
+		t.Fatalf("lock EventsLock: %v", err)
+	}
+	defer unlock()
+
+	start := time.Now()
+	err = recordWatchEvent(api.WatchEvent{
+		Event:   api.EventNeedsInput,
+		Session: "busy2345",
+		Name:    "blocked",
+	}, 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if !errors.Is(err, filelock.ErrBusy) {
+		t.Fatalf("recordWatchEvent err = %v, want filelock.ErrBusy", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("recordWatchEvent waited %v under contention, want bounded wait", elapsed)
+	}
+	if _, serr := os.Stat(paths.EventsLog()); !errors.Is(serr, os.ErrNotExist) {
+		t.Fatalf("events.jsonl was written without holding lock (stat err=%v)", serr)
+	}
+}
+
+func TestExecInputWriterSaturationReturnsStructuredErrorImmediately(t *testing.T) {
+	blockWrite := make(chan struct{})
+	inWrite := make(chan struct{}, 1)
+	w := newExecInputWriter(func([]byte) error {
+		select {
+		case inWrite <- struct{}{}:
+		default:
+		}
+		<-blockWrite
+		return nil
+	}, func() {
+		select {
+		case <-blockWrite:
+		default:
+			close(blockWrite)
+		}
+	})
+	w.maxBytes = 64
+
+	// First chunk starts writing and blocks inside writeFn.
+	if err := w.enqueue(bytes.Repeat([]byte("a"), 32)); err != nil {
+		t.Fatalf("enqueue 1: %v", err)
+	}
+	<-inWrite
+	// Second chunk fills remaining budget.
+	if err := w.enqueue(bytes.Repeat([]byte("b"), 32)); err != nil {
+		t.Fatalf("enqueue 2: %v", err)
+	}
+	// Third chunk exceeds budget and must fail immediately without blocking.
+	done := make(chan error, 1)
+	go func() {
+		done <- w.enqueue([]byte("c"))
+	}()
+	select {
+	case err := <-done:
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "input_overflow" {
+			t.Fatalf("enqueue overflow err = %#v, want proto.Error{Code:input_overflow}", err)
+		}
+	case <-time.After(time.Second):
+		w.abort()
+		t.Fatal("enqueue blocked when input queue was saturated")
+	}
+	w.abort()
+}
+
+func TestRunSSHExecInputOverflowTerminatesCleanly(t *testing.T) {
+	work := t.TempDir()
+	const id = "ovfl2345"
+	saveTestManifest(t, id, work)
+
+	for _, usePTY := range []bool{false, true} {
+		mode := "pipe"
+		if usePTY {
+			mode = "pty"
+		}
+		t.Run(mode, func(t *testing.T) {
+			cliConn, srvConn := net.Pipe()
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- RunSSHExec(id, srvConn, srvConn)
+				_ = srvConn.Close()
+			}()
+			defer cliConn.Close()
+
+			w := proto.NewWriter(cliConn)
+			r := bufio.NewReader(cliConn)
+			argsBytes, _ := json.Marshal(api.SSHExecArgs{
+				Command: "sleep 30",
+				PTY:     usePTY,
+				Cols:    80,
+				Rows:    24,
+			})
+			if err := w.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: "exec", Args: argsBytes}); err != nil {
+				t.Fatal(err)
+			}
+			f, err := proto.Read(r)
+			if err != nil || f.Type != proto.TResponse {
+				t.Fatalf("start response = %v, %v", f.Type, err)
+			}
+
+			gotErr := make(chan proto.Error, 1)
+			gotEnd := make(chan proto.Ended, 1)
+			readDone := make(chan struct{})
+			go func() {
+				defer close(readDone)
+				for {
+					fr, rerr := proto.Read(r)
+					if rerr != nil {
+						return
+					}
+					switch fr.Type {
+					case proto.TError:
+						var pe proto.Error
+						if json.Unmarshal(fr.Payload, &pe) == nil {
+							select {
+							case gotErr <- pe:
+							default:
+							}
+						}
+					case proto.TEnded:
+						var ed proto.Ended
+						if json.Unmarshal(fr.Payload, &ed) == nil {
+							select {
+							case gotEnd <- ed:
+							default:
+							}
+						}
+						return
+					}
+				}
+			}()
+
+			// Flood past execInputMaxBytes (4 MiB) to a command that never reads stdin.
+			chunk := bytes.Repeat([]byte("z"), 64<<10)
+			for range (execInputMaxBytes / len(chunk)) + 8 {
+				if err := w.Write(proto.TInput, chunk); err != nil {
+					break
+				}
+			}
+
+			select {
+			case pe := <-gotErr:
+				if pe.Code != "input_overflow" {
+					t.Fatalf("TError = %+v, want input_overflow", pe)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("RunSSHExec(%s) did not report input_overflow on queue saturation", mode)
+			}
+			select {
+			case ed := <-gotEnd:
+				if ed.ExitCode == 0 {
+					t.Fatalf("TEnded = %+v, want non-zero exit code", ed)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("RunSSHExec(%s) did not send TEnded after overflow", mode)
+			}
+			<-readDone
+			select {
+			case err := <-errCh:
+				var pe *proto.Error
+				if !errors.As(err, &pe) || pe.Code != "input_overflow" {
+					t.Fatalf("RunSSHExec(%s) err = %#v, want input_overflow", mode, err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("RunSSHExec(%s) did not exit after overflow", mode)
+			}
+		})
+	}
+}
+
+func TestRunSSHExecJoinsInputPumpOnNetPipeWithoutClientClose(t *testing.T) {
+	work := t.TempDir()
+	const id = "join2345"
+	saveTestManifest(t, id, work)
+
+	cliConn, srvConn := net.Pipe()
+	defer cliConn.Close()
+	defer srvConn.Close()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- RunSSHExec(id, srvConn, srvConn)
+	}()
+
+	w := proto.NewWriter(cliConn)
+	r := bufio.NewReader(cliConn)
+	argsBytes, _ := json.Marshal(api.SSHExecArgs{
+		Command: "printf done",
+	})
+	if err := w.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: "exec", Args: argsBytes}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := proto.Read(r)
+	if err != nil || f.Type != proto.TResponse {
+		t.Fatalf("start response = %v, %v", f.Type, err)
+	}
+	// Read frames until TEnded while deliberately keeping cliConn open.
+	for {
+		fr, rerr := proto.Read(r)
+		if rerr != nil {
+			t.Fatalf("read frame: %v", rerr)
+		}
+		if fr.Type == proto.TEnded {
+			break
+		}
+	}
+	// RunSSHExec must interrupt and join pumpSSHPipeInput via SetReadDeadline
+	// without waiting for the client to close cliConn.
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("RunSSHExec on net.Pipe: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunSSHExec leaked input pump on net.Pipe when client stayed open")
+	}
+}

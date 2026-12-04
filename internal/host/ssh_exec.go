@@ -206,7 +206,15 @@ func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args 
 
 	inW := newExecInputWriter(ph.write, nil)
 	inDone := make(chan struct{})
-	go pumpSSHPTYInput(r, ph, inW, ep, cancel, inDone)
+	inputErrCh := make(chan error, 1)
+	onOverflow := func(oerr error) {
+		_ = w.WriteJSON(proto.TError, oerr)
+		select {
+		case inputErrCh <- oerr:
+		default:
+		}
+	}
+	go pumpSSHPTYInput(r, ph, inW, ep, cancel, onOverflow, inDone)
 
 	waitErr := waitExecProcess(cmd, ep)
 	if hooks.Reaped != nil {
@@ -216,6 +224,13 @@ func runSSHExecPTY(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, args 
 	inW.abort()
 	err = w.WriteJSON(proto.TEnded, endedFromWait(waitErr))
 	finishExecInput(rawIn, inDone, hooks.AfterEnd)
+	select {
+	case ierr := <-inputErrCh:
+		if err == nil {
+			err = ierr
+		}
+	default:
+	}
 	return err
 }
 
@@ -294,7 +309,15 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 		func() { _ = stdin.Close() },
 	)
 	inDone := make(chan struct{})
-	go pumpSSHPipeInput(r, inW, ep, cancel, inDone)
+	inputErrCh := make(chan error, 1)
+	onOverflow := func(oerr error) {
+		_ = w.WriteJSON(proto.TError, oerr)
+		select {
+		case inputErrCh <- oerr:
+		default:
+		}
+	}
+	go pumpSSHPipeInput(r, inW, ep, cancel, onOverflow, inDone)
 
 	<-outDone
 	<-errDone
@@ -305,6 +328,13 @@ func runSSHExecPipe(cmd *exec.Cmd, cancel context.CancelFunc, reqID uint64, rawI
 	inW.abort()
 	err = w.WriteJSON(proto.TEnded, endedFromWait(waitErr))
 	finishExecInput(rawIn, inDone, hooks.AfterEnd)
+	select {
+	case ierr := <-inputErrCh:
+		if err == nil {
+			err = ierr
+		}
+	default:
+	}
 	return err
 }
 

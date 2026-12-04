@@ -1,7 +1,6 @@
 package host
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -14,22 +13,32 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/filelock"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 const (
-	eventsLogMaxBytes   = 2 << 20 // 2 MiB before rotating to events.jsonl.1
-	defaultEventsLimit  = 100
-	maxEventsReadBuffer = 256 << 10
+	eventsLogMaxBytes     = 2 << 20 // 2 MiB before rotating to events.jsonl.1
+	maxEventsFileBytes    = 4 << 20 // 4 MiB read cap per events file
+	defaultEventsLimit    = 100
+	maxEventsLimit        = 5000
+	maxEventsReadBuffer   = 256 << 10
+	defaultEventsLockWait = 2 * time.Second
 )
 
 var eventsMemMu sync.Mutex
 
 // RecordWatchEvent appends one session or sandbox event to the host's event
 // stream (paths.EventsLog) so `events.watch` followers receive it immediately
-// without polling (isolation spec 17.6). Errors are ignored so event recording
-// never slows or disrupts a running session.
+// without polling (isolation spec 17.6). Lock or write failures are reported to
+// stderr and skipped rather than writing unlocked or stalling a session.
 func RecordWatchEvent(ev api.WatchEvent) {
+	if err := recordWatchEvent(ev, defaultEventsLockWait); err != nil {
+		fmt.Fprintf(os.Stderr, "watch event write failed for session %s (%s): %v\n", ev.Session, ev.Event, err)
+	}
+}
+
+func recordWatchEvent(ev api.WatchEvent, lockWait time.Duration) error {
 	ev.V = 1
 	if ev.Time.IsZero() {
 		ev.Time = time.Now().UTC()
@@ -41,64 +50,84 @@ func RecordWatchEvent(ev api.WatchEvent) {
 	}
 	b, err := json.Marshal(ev)
 	if err != nil {
-		return
+		return fmt.Errorf("encode watch event: %w", err)
 	}
 	b = append(b, '\n')
 
 	logPath := paths.EventsLog()
 	if err := paths.EnsurePrivateDir(filepath.Dir(logPath)); err != nil {
-		return
+		return fmt.Errorf("ensure events directory: %w", err)
 	}
 	eventsMemMu.Lock()
 	defer eventsMemMu.Unlock()
-	unlock := lockEventsFile(paths.EventsLock())
+	unlock, err := filelock.Lock(paths.EventsLock(), lockWait, true)
+	if err != nil {
+		return fmt.Errorf("acquire events lock: %w", err)
+	}
 	defer unlock()
 
 	if st, err := os.Stat(logPath); err == nil && st.Size()+int64(len(b)) > eventsLogMaxBytes {
-		_ = os.Rename(logPath, logPath+".1")
+		if rerr := os.Rename(logPath, logPath+".1"); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return fmt.Errorf("rotate events log: %w", rerr)
+		}
 	}
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return
+		return fmt.Errorf("open events log: %w", err)
 	}
-	_, _ = f.Write(b)
-	_ = f.Close()
+	_, writeErr := f.Write(b)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return fmt.Errorf("write events log: %w", writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close events log: %w", closeErr)
+	}
+	return nil
 }
 
 // ReadWatchEvents returns up to limit recent events from the host's event
-// stream, filtered to sessionID when non-empty. Non-absence open or read
-// errors are returned, while lines larger than maxEventsReadBuffer are skipped
-// so newer events are never truncated.
+// stream, filtered to sessionID when non-empty. Each file is capped to the
+// newest maxEventsFileBytes and only up to limit matching events are buffered.
+// Non-absence open or read errors are returned, while lines larger than
+// maxEventsReadBuffer are skipped so newer events are never truncated.
 func ReadWatchEvents(sessionID string, limit int) ([]api.WatchEvent, error) {
 	if limit <= 0 {
 		limit = defaultEventsLimit
 	}
+	if limit > maxEventsLimit {
+		limit = maxEventsLimit
+	}
 	logPath := paths.EventsLog()
-	var all []api.WatchEvent
+	ring := tailRing[api.WatchEvent]{limit: limit}
 	for _, p := range []string{logPath + ".1", logPath} {
-		evs, err := readEventsFile(p, sessionID)
-		if err != nil {
+		if err := readEventsFile(p, sessionID, &ring); err != nil {
 			return nil, err
 		}
-		all = append(all, evs...)
 	}
-	if len(all) > limit {
-		all = all[len(all)-limit:]
-	}
-	return all, nil
+	return ring.entries(), nil
 }
 
-func readEventsFile(path, sessionID string) ([]api.WatchEvent, error) {
+func readEventsFile(path, sessionID string, ring *tailRing[api.WatchEvent]) error {
 	f, err := diag.OpenPlain(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil
 		}
-		return nil, fmt.Errorf("read events log %s: %w", path, err)
+		return fmt.Errorf("read events log %s: %w", path, err)
 	}
 	defer f.Close()
-	var out []api.WatchEvent
-	r := bufio.NewReaderSize(f, 64<<10)
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat events log %s: %w", path, err)
+	}
+	r, _, done, err := openBoundedTailReader(f, fi.Size(), maxEventsFileBytes, maxEventsReadBuffer, "events log "+path)
+	if err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
 	for {
 		line, _, oversized, rawLen, rerr := readBoundedLine(r, maxEventsReadBuffer)
 		if rawLen > 0 && !oversized {
@@ -107,7 +136,7 @@ func readEventsFile(path, sessionID string) ([]api.WatchEvent, error) {
 				var ev api.WatchEvent
 				if json.Unmarshal(trimmed, &ev) == nil {
 					if sessionID == "" || ev.Session == sessionID {
-						out = append(out, ev)
+						ring.push(ev)
 					}
 				}
 			}
@@ -116,10 +145,10 @@ func readEventsFile(path, sessionID string) ([]api.WatchEvent, error) {
 			if errors.Is(rerr, io.EOF) {
 				break
 			}
-			return nil, fmt.Errorf("scan events log %s: %w", path, rerr)
+			return fmt.Errorf("scan events log %s: %w", path, rerr)
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // recordHolderStateEvent queues a state_changed event for an unwalled holder.

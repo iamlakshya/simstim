@@ -182,7 +182,7 @@ func readPolicyLogEntries(logPath, door string, since time.Time, limit int) ([]a
 		return nil, 0, 0, fmt.Errorf("stat audit log: %w", err)
 	}
 	inode := fileInode(fi)
-	r, offset, done, err := openPolicyLogTailReader(f, fi.Size())
+	r, offset, done, err := openBoundedTailReader(f, fi.Size(), maxPolicyLogFileBytes, maxPolicyLogLineBytes, "audit log")
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -190,8 +190,7 @@ func readPolicyLogEntries(logPath, door string, since time.Time, limit int) ([]a
 		return []api.PolicyLogEntry{}, offset, inode, nil
 	}
 
-	var ring policyLogRing
-	ring.limit = limit
+	ring := tailRing[api.PolicyLogEntry]{limit: limit}
 	for {
 		line, complete, oversized, rawLen, rerr := readBoundedLine(r, maxPolicyLogLineBytes)
 		if rawLen > 0 {
@@ -214,62 +213,6 @@ func readPolicyLogEntries(logPath, door string, since time.Time, limit int) ([]a
 		}
 	}
 	return ring.entries(), offset, inode, nil
-}
-
-func openPolicyLogTailReader(f *os.File, size int64) (r *bufio.Reader, offset int64, done bool, err error) {
-	if size > maxPolicyLogFileBytes {
-		offset = size - maxPolicyLogFileBytes
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return nil, 0, false, fmt.Errorf("seek audit log: %w", err)
-		}
-	}
-	r = bufio.NewReaderSize(io.LimitReader(f, maxPolicyLogFileBytes), 64<<10)
-	if offset == 0 {
-		return r, 0, false, nil
-	}
-	// Discard the partial first line after seeking into the tail window.
-	_, complete, _, rawLen, rerr := readBoundedLine(r, maxPolicyLogLineBytes)
-	if !complete {
-		return r, offset, true, nil
-	}
-	offset += rawLen
-	if rerr != nil {
-		if errors.Is(rerr, io.EOF) {
-			return r, offset, true, nil
-		}
-		return nil, 0, false, fmt.Errorf("scan audit log: %w", rerr)
-	}
-	return r, offset, false, nil
-}
-
-type policyLogRing struct {
-	limit   int
-	items   []api.PolicyLogEntry
-	head    int
-	wrapped bool
-}
-
-func (r *policyLogRing) push(e api.PolicyLogEntry) {
-	if len(r.items) < r.limit {
-		r.items = append(r.items, e)
-		return
-	}
-	r.items[r.head] = e
-	r.head = (r.head + 1) % r.limit
-	r.wrapped = true
-}
-
-func (r *policyLogRing) entries() []api.PolicyLogEntry {
-	if r.items == nil {
-		return []api.PolicyLogEntry{}
-	}
-	if !r.wrapped {
-		return r.items
-	}
-	out := make([]api.PolicyLogEntry, 0, r.limit)
-	out = append(out, r.items[r.head:]...)
-	out = append(out, r.items[:r.head]...)
-	return out
 }
 
 func decodePolicyLogLine(line []byte, door string, since time.Time) (api.PolicyLogEntry, bool) {

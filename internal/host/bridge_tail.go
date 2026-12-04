@@ -274,7 +274,8 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 		t.partial = nil
 		t.droppingOversized = false
 	}
-	if fi.Size() == t.offset {
+	remaining := fi.Size() - t.offset
+	if remaining <= 0 {
 		return nil
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
@@ -288,16 +289,29 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 	if maxLine <= 0 {
 		maxLine = maxSessionLogRedactBytes
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxChunk))
-	if err != nil && len(data) == 0 {
-		return nil
-	}
-	t.offset += int64(len(data))
 	t.inode = ino
 
+	chunkCap := min(maxChunk, int64(64<<10))
+	buf := make([]byte, chunkCap)
+	lr := io.LimitReader(f, remaining)
+	for {
+		n, rerr := lr.Read(buf)
+		if n > 0 {
+			if err := t.consumeChunk(buf[:n], maxLine, fi, onLine); err != nil {
+				return err
+			}
+		}
+		if rerr != nil {
+			return nil
+		}
+	}
+}
+
+func (t *boundedFileTailer) consumeChunk(data []byte, maxLine int, fi os.FileInfo, onLine func(line []byte, oversized bool, fi os.FileInfo) error) error {
 	for len(data) > 0 {
 		idx := bytes.IndexByte(data, '\n')
 		if idx < 0 {
+			t.offset += int64(len(data))
 			if !t.droppingOversized {
 				if len(t.partial)+len(data) > maxLine {
 					t.partial = nil
@@ -310,6 +324,7 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 		}
 		chunk := data[:idx+1]
 		data = data[idx+1:]
+		t.offset += int64(len(chunk))
 		if t.droppingOversized || len(t.partial)+len(chunk) > maxLine {
 			t.partial = nil
 			t.droppingOversized = false
@@ -326,4 +341,67 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 		}
 	}
 	return nil
+}
+
+// openBoundedTailReader returns a buffered reader capped to the newest
+// maxFileBytes of f. When size exceeds maxFileBytes, it seeks to the tail
+// window and discards the partial leading line before returning.
+func openBoundedTailReader(f *os.File, size, maxFileBytes int64, maxLineBytes int, label string) (r *bufio.Reader, offset int64, done bool, err error) {
+	if size > maxFileBytes {
+		offset = size - maxFileBytes
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, 0, false, fmt.Errorf("seek %s: %w", label, err)
+		}
+	}
+	r = bufio.NewReaderSize(io.LimitReader(f, maxFileBytes), 64<<10)
+	if offset == 0 {
+		return r, 0, false, nil
+	}
+	// Discard the partial first line after seeking into the tail window.
+	_, complete, _, rawLen, rerr := readBoundedLine(r, maxLineBytes)
+	if !complete {
+		return r, offset, true, nil
+	}
+	offset += rawLen
+	if rerr != nil {
+		if errors.Is(rerr, io.EOF) {
+			return r, offset, true, nil
+		}
+		return nil, 0, false, fmt.Errorf("scan %s: %w", label, rerr)
+	}
+	return r, offset, false, nil
+}
+
+// tailRing retains at most limit most recent items in chronological order.
+type tailRing[T any] struct {
+	limit   int
+	items   []T
+	head    int
+	wrapped bool
+}
+
+func (r *tailRing[T]) push(v T) {
+	if r.limit <= 0 {
+		return
+	}
+	if len(r.items) < r.limit {
+		r.items = append(r.items, v)
+		return
+	}
+	r.items[r.head] = v
+	r.head = (r.head + 1) % r.limit
+	r.wrapped = true
+}
+
+func (r *tailRing[T]) entries() []T {
+	if r.items == nil {
+		return []T{}
+	}
+	if !r.wrapped {
+		return r.items
+	}
+	out := make([]T, 0, r.limit)
+	out = append(out, r.items[r.head:]...)
+	out = append(out, r.items[:r.head]...)
+	return out
 }
