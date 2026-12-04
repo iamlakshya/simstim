@@ -66,4 +66,40 @@ func TestConnUploadCancelsStalledWriteAndReleasesTurn(t *testing.T) {
 	if dw.closeCounts.Load() != 1 {
 		t.Fatalf("stdin closed %d times, want 1", dw.closeCounts.Load())
 	}
+
+	t.Run("call_cancels_stalled_write", func(t *testing.T) {
+		inR2, inW2 := io.Pipe()
+		defer inR2.Close()
+		dw2 := &deadlineCountWriter{w: inW2}
+		writing := make(chan struct{})
+		c2 := &Conn{
+			stdin:   dw2,
+			w:       proto.NewWriter(&notifyWriteWriter{w: dw2, writing: writing}),
+			pending: map[uint64]chan proto.Response{},
+			done:    make(chan struct{}),
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- c2.Call(ctx, "doctor", nil, nil)
+		}()
+		<-writing
+		cancel()
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Call err = %v, want context.Canceled", err)
+			}
+		case <-time.After(500 * time.Millisecond):
+			_ = inR2.Close()
+			t.Fatal("Call hung after ctx cancel while underlying transport write was stalled")
+		}
+		if dw2.closeCounts.Load() != 1 {
+			t.Fatalf("stdin closed %d times, want 1", dw2.closeCounts.Load())
+		}
+		if err := c2.Call(context.Background(), "doctor", nil, nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("second Call err = %v, want ErrClosed", err)
+		}
+	})
 }

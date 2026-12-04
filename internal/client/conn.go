@@ -423,12 +423,11 @@ func (c *Conn) Call(ctx context.Context, op string, args any, out any) (err erro
 	c.pending[id] = ch
 	c.mu.Unlock()
 	requestStage("queued")
-	if err := c.w.WriteJSONCtx(ctx, proto.TRequest, req); err != nil {
+	if err := c.writeFrameCtx(ctx, func() error {
+		return c.w.WriteJSONCtx(ctx, proto.TRequest, req)
+	}); err != nil {
 		c.drop(id)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return ErrClosed
+		return err
 	}
 	select {
 	case <-ctx.Done():
