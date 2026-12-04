@@ -227,9 +227,7 @@ func (c *Client) WatchEvents(ctx context.Context, opts WatchEventsOptions) (*Eve
 			c.removeSubscription(subID)
 			stream.terminate(err)
 			if !c.isClosed() {
-				unwatchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fallbackUnwatchTimeout)
-				_, _ = c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
-				cancel()
+				c.cleanupAbandonedSubscription(ctx, subID, stream)
 			}
 		} else {
 			stream.terminate(err)

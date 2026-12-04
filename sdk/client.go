@@ -137,9 +137,14 @@ type Client struct {
 	abandoned      map[string]func(json.RawMessage)
 	abandonedOrder []string
 
-	globalProgMu     sync.Mutex
-	globalProgCh     chan schema.APIProgressNotification
-	globalProgClosed bool
+	progMu         sync.Mutex
+	progCond       *sync.Cond
+	progReady      []*pendingCall
+	progWorkers    int
+	progIdle       int
+	progPoolClosed bool
+	progWG         sync.WaitGroup
+	globalProg     *pendingCall
 
 	subMu sync.Mutex
 	subs  map[string]*EventStream
@@ -147,7 +152,9 @@ type Client struct {
 	discMu     sync.Mutex
 	discovered *schema.APIDiscoverResult
 
-	cleanupWG sync.WaitGroup
+	cleanupMu     sync.Mutex
+	cleanupClosed bool
+	cleanupWG     sync.WaitGroup
 
 	interruptInOnce  sync.Once
 	inputInterrupted atomic.Bool
@@ -284,7 +291,7 @@ func newClient(in io.Reader, out io.WriteCloser, closeInput func() error, maxLin
 	if maxLineBytes <= 0 {
 		maxLineBytes = DefaultMaxLineBytes
 	}
-	return &Client{
+	c := &Client{
 		in:           in,
 		out:          out,
 		closeInput:   closeInput,
@@ -299,6 +306,8 @@ func newClient(in io.Reader, out io.WriteCloser, closeInput func() error, maxLin
 		closedCh:     make(chan struct{}),
 		readDone:     make(chan struct{}),
 	}
+	c.progCond = sync.NewCond(&c.progMu)
+	return c
 }
 
 // Close shuts down the stdio stream, stops any active event subscriptions,
@@ -347,7 +356,10 @@ func (c *Client) Close() error {
 		}
 
 		c.closeAllStreams(c.transportError())
-		c.closeGlobalProgress()
+		c.closeProgressPool()
+		c.cleanupMu.Lock()
+		c.cleanupClosed = true
+		c.cleanupMu.Unlock()
 		waitGroupBounded(&c.cleanupWG, 200*time.Millisecond)
 
 		if procErr != nil {

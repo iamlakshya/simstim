@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -303,4 +304,147 @@ func TestEventStreamOverflowSchedulesRemoteUnwatch(t *testing.T) {
 	if err := stream.Close(context.Background()); err != nil {
 		t.Fatalf("stream.Close after overflow unwatch: %v", err)
 	}
+
+	t.Run("retries_transient_server_busy_then_succeeds", func(t *testing.T) {
+		var attempts atomic.Int32
+		done := make(chan struct{}, 1)
+		cl2 := startMockServer(t, func(req mockRPCReq, send func(any)) {
+			switch req.Method {
+			case "events.watch":
+				send(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": schema.APIEventsWatchResult{V: 1, Following: true, SubscriptionID: "sub-busy-ok"},
+				})
+				for _, state := range []string{"working", "idle"} {
+					send(map[string]any{
+						"jsonrpc": "2.0", "method": "events.event",
+						"params": schema.APIEventNotification{
+							V: 1, SubscriptionID: "sub-busy-ok",
+							Event: schema.Event{V: 1, Event: "state_changed", Host: "box", Session: "s1", State: state},
+						},
+					})
+				}
+			case "events.unwatch":
+				if attempts.Add(1) < 3 {
+					send(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"error": map[string]any{
+							"code":    sdk.CodeDomainError,
+							"message": "server busy",
+							"data":    schema.Error{Code: "server_busy", Kind: "failed", Message: "server busy", Try: "retry"},
+						},
+					})
+					return
+				}
+				send(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": schema.APIEventsUnwatchResult{V: 1, SubscriptionID: "sub-busy-ok", Stopped: true},
+				})
+				select {
+				case done <- struct{}{}:
+				default:
+				}
+			case "api.discover":
+				send(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": schema.APIDiscoverResult{V: 1, APILevel: 1, APICompatible: 1},
+				})
+			}
+		})
+
+		if _, err := cl2.WatchEvents(context.Background(), sdk.WatchEventsOptions{BufferSize: 1}); err != nil {
+			t.Fatalf("WatchEvents: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("abandoned unwatch did not succeed after retries (attempts=%d)", attempts.Load())
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("unwatch attempts = %d, want 3", got)
+		}
+		if _, err := cl2.Discover(context.Background()); err != nil {
+			t.Fatalf("Discover after successful retry failed: %v", err)
+		}
+	})
+
+	t.Run("persistent_unwatch_failure_closes_transport", func(t *testing.T) {
+		var attempts atomic.Int32
+		c2SR, c2SW := io.Pipe()
+		s2CR, s2CW := io.Pipe()
+		var wMu sync.Mutex
+		send2 := func(v any) {
+			b, err := json.Marshal(v)
+			if err != nil {
+				return
+			}
+			wMu.Lock()
+			_, _ = s2CW.Write(append(b, '\n'))
+			wMu.Unlock()
+		}
+		srvEOF := make(chan struct{})
+		go func() {
+			defer close(srvEOF)
+			defer s2CW.Close()
+			sc := bufio.NewScanner(c2SR)
+			for sc.Scan() {
+				var req mockRPCReq
+				if json.Unmarshal(sc.Bytes(), &req) != nil {
+					continue
+				}
+				switch req.Method {
+				case "events.watch":
+					send2(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"result": schema.APIEventsWatchResult{V: 1, Following: true, SubscriptionID: "sub-busy-fail"},
+					})
+					for _, state := range []string{"working", "idle"} {
+						send2(map[string]any{
+							"jsonrpc": "2.0", "method": "events.event",
+							"params": schema.APIEventNotification{
+								V: 1, SubscriptionID: "sub-busy-fail",
+								Event: schema.Event{V: 1, Event: "state_changed", Host: "box", Session: "s1", State: state},
+							},
+						})
+					}
+				case "events.unwatch":
+					attempts.Add(1)
+					send2(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"error": map[string]any{
+							"code":    sdk.CodeDomainError,
+							"message": "server busy",
+							"data":    schema.Error{Code: "server_busy", Kind: "failed", Message: "server busy", Try: "retry"},
+						},
+					})
+				}
+			}
+		}()
+
+		cl2, err := sdk.NewStreamClient(s2CR, c2SW, sdk.StreamOptions{})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = cl2.Close()
+			_ = c2SR.Close()
+			<-srvEOF
+		})
+
+		if _, err := cl2.WatchEvents(context.Background(), sdk.WatchEventsOptions{BufferSize: 1}); err != nil {
+			t.Fatalf("WatchEvents: %v", err)
+		}
+		select {
+		case <-srvEOF:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("persistent unwatch failure did not close transport EOF (attempts=%d)", attempts.Load())
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("unwatch attempts = %d, want 3", got)
+		}
+		_, err = cl2.Discover(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "failed to unwatch abandoned subscription") {
+			t.Fatalf("Discover after persistent unwatch failure = %v, want cleanup failure error", err)
+		}
+	})
 }

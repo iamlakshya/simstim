@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/iamlakshya/simstim/schema"
+)
+
+const (
+	abandonedUnwatchAttempts = 3
+	abandonedUnwatchBackoff  = 50 * time.Millisecond
 )
 
 // EventStream reads live `events.event` notifications for an active
@@ -20,9 +27,10 @@ type EventStream struct {
 
 	closeLocalOnce sync.Once
 
-	// unwatchMu serialises Close calls issuing events.unwatch. remoteClosed is
-	// atomic so readLoop can mark remote closure without locking unwatchMu.
-	unwatchMu    sync.Mutex
+	// unwatchSem serialises Close calls issuing events.unwatch while allowing
+	// concurrent callers to honour their own context deadline or client close.
+	// remoteClosed is atomic so readLoop can mark remote closure without waiting.
+	unwatchSem   chan struct{}
 	remoteClosed atomic.Bool
 
 	mu     sync.Mutex
@@ -37,7 +45,8 @@ func newEventStream(client *Client, bufSize int) *EventStream {
 		bufSize = DefaultEventBuffer
 	}
 	return &EventStream{
-		client: client,
+		client:     client,
+		unwatchSem: make(chan struct{}, 1),
 		// Bounded channel so a slow consumer never wedges the JSON-RPC reader loop.
 		ch: make(chan schema.Event, bufSize),
 	}
@@ -132,16 +141,27 @@ func (s *EventStream) Close(ctx context.Context) error {
 		return nil
 	}
 
-	s.unwatchMu.Lock()
-	defer s.unwatchMu.Unlock()
-	if s.remoteClosed.Load() {
-		return nil
-	}
 	unwatchCtx, cancel := cleanupContext(ctx, fallbackUnwatchTimeout)
 	defer cancel()
+
+	select {
+	case s.unwatchSem <- struct{}{}:
+		defer func() { <-s.unwatchSem }()
+	case <-unwatchCtx.Done():
+		if s.client.isClosed() || s.remoteClosed.Load() {
+			return nil
+		}
+		return unwatchCtx.Err()
+	case <-s.client.closedCh:
+		s.remoteClosed.Store(true)
+		return nil
+	}
+	if s.remoteClosed.Load() || s.client.isClosed() {
+		return nil
+	}
 	_, err := s.client.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
 	if err != nil {
-		if s.client.isClosed() {
+		if s.client.isClosed() || s.remoteClosed.Load() {
 			s.remoteClosed.Store(true)
 			return nil
 		}
@@ -261,33 +281,103 @@ func (c *Client) handleEventClosed(raw json.RawMessage) {
 }
 
 func (c *Client) unwatchAbandonedAsync(ctx context.Context, subID string, stream *EventStream) {
+	if subID == "" {
+		return
+	}
+	c.cleanupMu.Lock()
+	if c.cleanupClosed || c.isClosed() {
+		c.cleanupMu.Unlock()
+		return
+	}
+	c.cleanupWG.Add(1)
+	c.cleanupMu.Unlock()
+	go func() {
+		defer c.cleanupWG.Done()
+		c.cleanupAbandonedSubscription(ctx, subID, stream)
+	}()
+}
+
+func (c *Client) cleanupAbandonedSubscription(ctx context.Context, subID string, stream *EventStream) {
 	if subID == "" || c.isClosed() {
 		return
 	}
 	baseCtx := context.WithoutCancel(ctx)
-	c.cleanupWG.Add(1)
-	go func() {
-		defer c.cleanupWG.Done()
-		if c.isClosed() {
+	var lastErr error
+	for attempt := range abandonedUnwatchAttempts {
+		if c.isClosed() || (stream != nil && stream.remoteClosed.Load()) {
 			return
 		}
-		unwatchCtx, cancel := context.WithTimeout(baseCtx, fallbackUnwatchTimeout)
-		defer cancel()
-		if _, err := c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID}); err == nil && stream != nil {
-			stream.markRemoteClosed()
+		if attempt > 0 {
+			timer := time.NewTimer(abandonedUnwatchBackoff * time.Duration(attempt))
+			select {
+			case <-timer.C:
+			case <-c.closedCh:
+				timer.Stop()
+				return
+			}
 		}
-	}()
+		unwatchCtx, cancel := context.WithTimeout(baseCtx, fallbackUnwatchTimeout)
+		_, err := c.UnwatchEvents(unwatchCtx, UnwatchEventsOptions{SubscriptionID: subID})
+		cancel()
+		if err == nil {
+			if stream != nil {
+				stream.markRemoteClosed()
+			}
+			return
+		}
+		lastErr = err
+		if c.isClosed() || (stream != nil && stream.remoteClosed.Load()) {
+			return
+		}
+		if !isRetryableUnwatchError(err) {
+			break
+		}
+	}
+	if c.isClosed() || (stream != nil && stream.remoteClosed.Load()) {
+		return
+	}
+	c.failCleanupTransport(subID, lastErr)
 }
 
-// cleanupContext returns ctx as-is when live, or derives a bounded non-cancelled
-// cleanup context so teardown RPCs still reach the server after cancellation or
-// when a caller passes nil.
+func isRetryableUnwatchError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	if re, ok := AsRPCError(err); ok {
+		return re.Code == CodeInternalError ||
+			re.ErrorCode() == "server_busy" ||
+			re.Kind() == "timeout" ||
+			re.Kind() == "cancelled"
+	}
+	return false
+}
+
+func (c *Client) failCleanupTransport(subID string, err error) {
+	if c.isClosed() {
+		return
+	}
+	termErr := fmt.Errorf("sdk: failed to unwatch abandoned subscription %q: %w. Try: reopen the Client", subID, err)
+	if err != nil && strings.Contains(err.Error(), "Try:") {
+		termErr = fmt.Errorf("sdk: failed to unwatch abandoned subscription %q: %w", subID, err)
+	}
+	c.setCloseErr(termErr)
+	_ = c.shutdownOutput()
+	_ = c.interruptInput()
+	c.closeAllStreams(termErr)
+}
+
+// cleanupContext returns a bounded, non-cancelled cleanup context so teardown
+// RPCs still reach the server after cancellation or when a caller passes nil,
+// and never block indefinitely when ctx has no deadline.
 func cleanupContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		return context.WithTimeout(context.Background(), timeout)
 	}
 	if ctx.Err() != nil {
 		return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		return context.WithTimeout(ctx, timeout)
 	}
 	return ctx, func() {}
 }

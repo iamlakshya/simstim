@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/iamlakshya/simstim/schema"
 )
@@ -57,54 +56,14 @@ type pendingCall struct {
 	onResult     func(json.RawMessage)
 	onLateResult func(json.RawMessage)
 
-	progMu     sync.Mutex
-	progCh     chan schema.APIProgressNotification
-	progDone   chan struct{}
-	progClosed bool
-}
-
-func (pc *pendingCall) enqueueProgress(notif schema.APIProgressNotification) {
-	if pc.onProgress == nil && pc.onGlobalProg == nil {
-		return
-	}
-	pc.progMu.Lock()
-	if pc.progClosed {
-		pc.progMu.Unlock()
-		return
-	}
-	if pc.progCh == nil {
-		pc.progCh = make(chan schema.APIProgressNotification, 64)
-		pc.progDone = make(chan struct{})
-		go func(ch <-chan schema.APIProgressNotification, done chan struct{}, perCall, global func(schema.APIProgressNotification)) {
-			defer close(done)
-			for p := range ch {
-				if perCall != nil {
-					perCall(p)
-				}
-				if global != nil {
-					global(p)
-				}
-			}
-		}(pc.progCh, pc.progDone, pc.onProgress, pc.onGlobalProg)
-	}
-	select {
-	case pc.progCh <- notif:
-	default:
-	}
-	pc.progMu.Unlock()
-}
-
-func (pc *pendingCall) finishProgress() <-chan struct{} {
-	pc.progMu.Lock()
-	if !pc.progClosed {
-		pc.progClosed = true
-		if pc.progCh != nil {
-			close(pc.progCh)
-		}
-	}
-	done := pc.progDone
-	pc.progMu.Unlock()
-	return done
+	progCap        int
+	progQueue      []schema.APIProgressNotification
+	progDone       chan struct{}
+	progDoneClosed bool
+	progActive     bool
+	progQueued     bool
+	progClosed     bool
+	progCanceled   bool
 }
 
 // Call sends a raw JSON-RPC 2.0 request to `api --stdio` and unmarshals the
@@ -149,7 +108,14 @@ func (c *Client) call(
 	case <-c.closedCh:
 		return c.transportError()
 	}
-	defer func() { <-c.callSem }()
+	semHeld := true
+	releaseSem := func() {
+		if semHeld {
+			semHeld = false
+			<-c.callSem
+		}
+	}
+	defer releaseSem()
 
 	idStr := strconv.FormatUint(c.nextID.Add(1), 10)
 	idRaw := json.RawMessage(idStr)
@@ -176,42 +142,49 @@ func (c *Client) call(
 		Method:  method,
 		Params:  params,
 	}, idRaw); err != nil {
-		return c.handleCallWriteError(ctx, idKey, method, pc, err, out)
+		return c.handleCallWriteError(ctx, idKey, method, pc, releaseSem, err, out)
 	}
 
 	select {
 	case msg := <-pc.ch:
+		releaseSem()
 		return c.finishCallResponse(ctx, method, pc, msg, out)
 	case <-ctx.Done():
 		removed := c.abandonPending(idKey, pc, true)
 		if !removed {
 			<-pc.ch
 		}
-		pc.finishProgress()
+		releaseSem()
+		c.cancelCallProgress(pc)
 		if removed {
 			c.sendCancel(ctx, idRaw)
 		}
 		return ctx.Err()
 	case <-c.closedCh:
 		if !c.abandonPending(idKey, pc, false) {
-			return c.finishCallResponseClosed(method, pc, <-pc.ch, out)
+			msg := <-pc.ch
+			releaseSem()
+			return c.finishCallResponseClosed(method, pc, msg, out)
 		}
-		pc.finishProgress()
+		releaseSem()
+		c.cancelCallProgress(pc)
 		return c.transportError()
 	}
 }
 
-func (c *Client) handleCallWriteError(ctx context.Context, idKey, method string, pc *pendingCall, err error, out any) error {
+func (c *Client) handleCallWriteError(ctx context.Context, idKey, method string, pc *pendingCall, releaseSem func(), err error, out any) error {
 	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	if !c.abandonPending(idKey, pc, canceled) {
 		msg := <-pc.ch
+		releaseSem()
 		if canceled {
-			pc.finishProgress()
+			c.cancelCallProgress(pc)
 			return err
 		}
 		return c.finishCallResponse(ctx, method, pc, msg, out)
 	}
-	pc.finishProgress()
+	releaseSem()
+	c.cancelCallProgress(pc)
 	if canceled {
 		return err
 	}
@@ -222,15 +195,17 @@ func (c *Client) handleCallWriteError(ctx context.Context, idKey, method string,
 }
 
 func (c *Client) finishCallResponse(ctx context.Context, method string, pc *pendingCall, msg rpcMessage, out any) error {
-	if done := pc.finishProgress(); done != nil {
+	if done := c.finishCallProgress(pc); done != nil {
 		select {
 		case <-done:
 		default:
 			select {
 			case <-done:
 			case <-ctx.Done():
+				c.cancelCallProgress(pc)
 				return ctx.Err()
 			case <-c.closedCh:
+				c.cancelCallProgress(pc)
 				return c.transportError()
 			}
 		}
@@ -239,10 +214,11 @@ func (c *Client) finishCallResponse(ctx context.Context, method string, pc *pend
 }
 
 func (c *Client) finishCallResponseClosed(method string, pc *pendingCall, msg rpcMessage, out any) error {
-	if done := pc.finishProgress(); done != nil {
+	if done := c.finishCallProgress(pc); done != nil {
 		select {
 		case <-done:
 		default:
+			c.cancelCallProgress(pc)
 		}
 	}
 	return decodeCallResult(method, msg, out)
@@ -315,7 +291,7 @@ func (c *Client) dispatchMessage(baseCtx context.Context, msg rpcMessage) {
 			if msg.Error == nil && pc.onResult != nil {
 				pc.onResult(msg.Result)
 			}
-			pc.finishProgress()
+			c.finishCallProgress(pc)
 			pc.ch <- msg
 			return
 		}
@@ -347,44 +323,9 @@ func (c *Client) handleProgress(raw json.RawMessage) {
 		pc := c.pending[key]
 		c.pendingMu.Unlock()
 		if pc != nil {
-			pc.enqueueProgress(notif)
+			c.enqueueCallProgress(pc, notif)
 			return
 		}
 	}
 	c.enqueueGlobalProgress(notif)
-}
-
-func (c *Client) enqueueGlobalProgress(notif schema.APIProgressNotification) {
-	if c.onProgress == nil {
-		return
-	}
-	c.globalProgMu.Lock()
-	if c.globalProgClosed {
-		c.globalProgMu.Unlock()
-		return
-	}
-	if c.globalProgCh == nil {
-		c.globalProgCh = make(chan schema.APIProgressNotification, 256)
-		go func(ch <-chan schema.APIProgressNotification, fn func(schema.APIProgressNotification)) {
-			for p := range ch {
-				fn(p)
-			}
-		}(c.globalProgCh, c.onProgress)
-	}
-	select {
-	case c.globalProgCh <- notif:
-	default:
-	}
-	c.globalProgMu.Unlock()
-}
-
-func (c *Client) closeGlobalProgress() {
-	c.globalProgMu.Lock()
-	if !c.globalProgClosed {
-		c.globalProgClosed = true
-		if c.globalProgCh != nil {
-			close(c.globalProgCh)
-		}
-	}
-	c.globalProgMu.Unlock()
 }

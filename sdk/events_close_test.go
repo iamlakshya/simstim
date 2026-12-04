@@ -147,6 +147,54 @@ func TestEventStreamCloseCancelledContextAndRetry(t *testing.T) {
 			t.Fatalf("unwatch attempts = %d, want 2", got)
 		}
 	})
+
+	t.Run("concurrent_close_honours_deadline_behind_stalled_close", func(t *testing.T) {
+		unwatchEntered := make(chan struct{}, 1)
+		cl := startMockServer(t, func(req mockRPCReq, send func(any)) {
+			switch req.Method {
+			case "events.watch":
+				send(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": schema.APIEventsWatchResult{V: 1, Following: true, SubscriptionID: "sub-stall"},
+				})
+			case "events.unwatch":
+				select {
+				case unwatchEntered <- struct{}{}:
+				default:
+				}
+				// Intentionally drop response to simulate a stalled server.
+			}
+		})
+
+		stream, err := cl.WatchEvents(context.Background(), sdk.WatchEventsOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		bgErr := make(chan error, 1)
+		go func() {
+			bgErr <- stream.Close(context.Background())
+		}()
+		select {
+		case <-unwatchEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first Close never sent events.unwatch")
+		}
+
+		shortCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if err := stream.Close(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("second Close(shortCtx) = %v, want context.DeadlineExceeded", err)
+		}
+
+		// Closing the client wakes the first Close promptly too.
+		_ = cl.Close()
+		select {
+		case <-bgErr:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first Close(context.Background()) did not return after Client.Close")
+		}
+	})
 }
 
 func TestEventStreamCloseAndEventsClosedNoDeadlock(t *testing.T) {

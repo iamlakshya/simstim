@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,6 +280,135 @@ func TestBlockedProgressCallbackObeysCallDeadlineAndClose(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("RemoveHost waited %v past 120ms deadline", elapsed)
 	}
+
+	t.Run("bounded_workers_and_skip_queued_on_cancel", func(t *testing.T) {
+		c2SR, c2SW := io.Pipe()
+		s2CR, s2CW := io.Pipe()
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			defer s2CW.Close()
+			sc := bufio.NewScanner(c2SR)
+			for sc.Scan() {
+				var req struct {
+					ID json.RawMessage `json:"id"`
+				}
+				if json.Unmarshal(sc.Bytes(), &req) != nil || len(req.ID) == 0 {
+					continue
+				}
+				_, _ = fmt.Fprintf(s2CW, `{"jsonrpc":"2.0","method":"api.progress","params":{"v":1,"request_id":%s,"id":"step.1","state":"running"}}`+"\n", req.ID)
+				_, _ = fmt.Fprintf(s2CW, `{"jsonrpc":"2.0","method":"api.progress","params":{"v":1,"request_id":%s,"id":"step.2","state":"running"}}`+"\n", req.ID)
+				_, _ = fmt.Fprintf(s2CW, `{"jsonrpc":"2.0","id":%s,"result":{"v":1,"host":"box","action":"forgot"}}`+"\n", req.ID)
+			}
+		}()
+
+		cl2, err := NewStreamClient(s2CR, c2SW, StreamOptions{})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlockAll := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(func() {
+			unlockAll()
+			_ = cl2.Close()
+			_ = c2SR.Close()
+			<-srvDone
+		})
+
+		var step2Count atomic.Int32
+		totalCalls := maxProgressWorkers + 4
+		var callWG sync.WaitGroup
+		for range totalCalls {
+			callWG.Add(1)
+			go func() {
+				defer callWG.Done()
+				cctx, ccancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+				defer ccancel()
+				_, _ = cl2.RemoveHost(cctx, RemoveHostOptions{
+					APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box"},
+					OnProgress: func(p schema.APIProgressNotification) {
+						if p.ID == "step.2" {
+							step2Count.Add(1)
+							return
+						}
+						<-release
+					},
+				})
+			}()
+		}
+		callWG.Wait()
+
+		cl2.progMu.Lock()
+		workers := cl2.progWorkers
+		cl2.progMu.Unlock()
+		if workers > maxProgressWorkers {
+			t.Fatalf("progWorkers = %d, want <= %d", workers, maxProgressWorkers)
+		}
+
+		unlockAll()
+		if err := cl2.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if got := step2Count.Load(); got != 0 {
+			t.Fatalf("cancelled calls still invoked %d queued step.2 callbacks, want 0", got)
+		}
+	})
+
+	t.Run("reentrant_rpc_in_progress_at_call_sem_capacity", func(t *testing.T) {
+		c3SR, c3SW := io.Pipe()
+		s3CR, s3CW := io.Pipe()
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			defer s3CW.Close()
+			sc := bufio.NewScanner(c3SR)
+			for sc.Scan() {
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if json.Unmarshal(sc.Bytes(), &req) != nil || len(req.ID) == 0 {
+					continue
+				}
+				switch req.Method {
+				case "hosts.remove":
+					_, _ = fmt.Fprintf(s3CW, `{"jsonrpc":"2.0","method":"api.progress","params":{"v":1,"request_id":%s,"id":"step.1","state":"running"}}`+"\n", req.ID)
+					_, _ = fmt.Fprintf(s3CW, `{"jsonrpc":"2.0","id":%s,"result":{"v":1,"host":"box","action":"forgot"}}`+"\n", req.ID)
+				case "api.discover":
+					_, _ = fmt.Fprintf(s3CW, `{"jsonrpc":"2.0","id":%s,"result":{"v":1,"api_level":1,"api_compatible":1}}`+"\n", req.ID)
+				}
+			}
+		}()
+
+		cl3, err := NewStreamClient(s3CR, c3SW, StreamOptions{})
+		if err != nil {
+			t.Fatalf("NewStreamClient: %v", err)
+		}
+		cl3.callSem = make(chan struct{}, 1)
+		t.Cleanup(func() {
+			_ = cl3.Close()
+			_ = c3SR.Close()
+			<-srvDone
+		})
+
+		nestedErr := make(chan error, 1)
+		cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer ccancel()
+		_, err = cl3.RemoveHost(cctx, RemoveHostOptions{
+			APIHostRemoveParams: schema.APIHostRemoveParams{Host: "box"},
+			OnProgress: func(schema.APIProgressNotification) {
+				_, derr := cl3.Discover(cctx)
+				nestedErr <- derr
+			},
+		})
+		if err != nil {
+			t.Fatalf("RemoveHost at callSem capacity 1 failed: %v", err)
+		}
+		if derr := <-nestedErr; derr != nil {
+			t.Fatalf("nested Discover inside OnProgress at callSem capacity 1 failed: %v", derr)
+		}
+	})
 }
 
 type blockingWriteCloser struct {
