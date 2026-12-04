@@ -32,9 +32,8 @@ const (
 	jsonlHeaderMaxLines = 10
 	jsonlHeaderMaxBytes = 256 << 10
 
-	convScanChunkSize  = 64 << 10
-	convScanMinOverlap = 1024     // covers all redact.Patterns(), including ~1020-byte PyPI tokens
-	convScanMaxOverlap = 64 << 10 // caps overlap memory while covering PEM keys and long tokens
+	convScanChunkSize    = 64 << 10
+	convScanRegexOverlap = 1024 // covers all redact.Patterns(), including ~1020-byte PyPI tokens
 )
 
 // readJSONLCWD reads the first few JSON lines from r (bounded) and returns the
@@ -97,14 +96,67 @@ func jsonlMatchesCWD(root *os.Root, rel string, want map[string]bool) (bool, err
 	return want[cwd], nil
 }
 
-type secretNeedle struct {
-	name   string
-	needle []byte
+type kmpMatcher struct {
+	name    string
+	pattern []byte
+	lps     []int
+	matched int
+	found   bool
 }
 
-func buildSecretNeedles(secrets map[string]string) ([]secretNeedle, int) {
+func newKMPMatcher(name string, pattern []byte) *kmpMatcher {
+	lps := make([]int, len(pattern))
+	for i, j := 1, 0; i < len(pattern); {
+		if pattern[i] == pattern[j] {
+			j++
+			lps[i] = j
+			i++
+		} else if j > 0 {
+			j = lps[j-1]
+		} else {
+			lps[i] = 0
+			i++
+		}
+	}
+	return &kmpMatcher{
+		name:    name,
+		pattern: pattern,
+		lps:     lps,
+	}
+}
+
+func (m *kmpMatcher) reset() {
+	m.matched = 0
+	m.found = false
+}
+
+func (m *kmpMatcher) feed(chunk []byte) bool {
+	if m.found || len(m.pattern) == 0 {
+		return m.found
+	}
+	j := m.matched
+	pat := m.pattern
+	lps := m.lps
+	for _, b := range chunk {
+		for j > 0 && b != pat[j] {
+			j = lps[j-1]
+		}
+		if b == pat[j] {
+			j++
+			if j == len(pat) {
+				m.matched = 0
+				m.found = true
+				return true
+			}
+		}
+	}
+	m.matched = j
+	return false
+}
+
+func buildSecretMatchers(secrets map[string]string) []*kmpMatcher {
 	if len(secrets) == 0 {
-		return nil, convScanMinOverlap
+		return nil
 	}
 	names := make([]string, 0, len(secrets))
 	for name, val := range secrets {
@@ -113,44 +165,38 @@ func buildSecretNeedles(secrets map[string]string) ([]secretNeedle, int) {
 		}
 	}
 	sort.Strings(names)
-	var needles []secretNeedle
-	overlap := convScanMinOverlap
+	var matchers []*kmpMatcher
 	for _, name := range names {
 		for _, form := range redact.EscapedForms(secrets[name]) {
 			if len(form) < redact.MinSecretLen {
 				continue
 			}
-			b := []byte(form)
-			needles = append(needles, secretNeedle{name: name, needle: b})
-			if len(b)-1 > overlap {
-				overlap = len(b) - 1
-			}
+			matchers = append(matchers, newKMPMatcher(name, []byte(form)))
 		}
 	}
-	if overlap > convScanMaxOverlap {
-		overlap = convScanMaxOverlap
-	}
-	return needles, overlap
+	return matchers
 }
 
-func clearSecretNeedles(needles []secretNeedle) {
-	for i := range needles {
-		clear(needles[i].needle)
-		needles[i].needle = nil
+func clearSecretMatchers(matchers []*kmpMatcher) {
+	for _, m := range matchers {
+		clear(m.pattern)
+		clear(m.lps)
+		m.pattern = nil
+		m.lps = nil
 	}
 }
 
 // scanConversationSecrets scans each collected conversation file in bounded
-// overlapping chunks for canonical credential formats (internal/redact) and
-// configured secret values (raw and escaped forms), enforcing ctx and the
-// aggregate byte budget maxBytes without ever including secret values.
+// chunks for canonical credential formats (internal/redact) and configured
+// secret values (raw and escaped forms via streaming KMP matchers), enforcing
+// ctx and the aggregate byte budget maxBytes without ever including secret values.
 func scanConversationSecrets(ctx context.Context, root *os.Root, files []ConversationFile, maxBytes int64, agentKind string, secrets map[string]string) ([]ConversationFinding, error) {
 	pats, err := redact.Patterns()
 	if err != nil {
 		return nil, fmt.Errorf("load credential patterns: %w", err)
 	}
-	needles, overlap := buildSecretNeedles(secrets)
-	defer clearSecretNeedles(needles)
+	matchers := buildSecretMatchers(secrets)
+	defer clearSecretMatchers(matchers)
 
 	remaining := maxBytes
 	var scanned int64
@@ -164,7 +210,10 @@ func scanConversationSecrets(ctx context.Context, root *os.Root, files []Convers
 		if beforeScanConversationFile != nil {
 			beforeScanConversationFile(f.SrcRel)
 		}
-		ff, n, err := scanOneConversationFile(ctx, root, f.SrcRel, remaining, overlap, pats, needles)
+		for _, m := range matchers {
+			m.reset()
+		}
+		ff, n, err := scanOneConversationFile(ctx, root, f.SrcRel, remaining, pats, matchers)
 		if err != nil {
 			if errors.Is(err, errCopyTooBig) {
 				return nil, conversationTooBigError(agentKind, scanned+n, maxBytes)
@@ -180,7 +229,7 @@ func scanConversationSecrets(ctx context.Context, root *os.Root, files []Convers
 	return findings, nil
 }
 
-func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, limit int64, overlap int, pats []redact.Pattern, needles []secretNeedle) ([]ConversationFinding, int64, error) {
+func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, limit int64, pats []redact.Pattern, matchers []*kmpMatcher) ([]ConversationFinding, int64, error) {
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, 0, fmt.Errorf("scan conversation %s: %w", rel, err)
@@ -196,7 +245,7 @@ func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, lim
 		}
 	}
 
-	n, err := scanSlidingStream(ctx, nil, f, rel, limit, overlap, func(window []byte) {
+	n, err := scanSlidingStream(ctx, nil, f, rel, limit, convScanRegexOverlap, func(chunk, window []byte) {
 		for _, pat := range pats {
 			if pat.Re.Match(window) {
 				kind := pat.Description
@@ -212,9 +261,9 @@ func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, lim
 		if !seen["private key"] && pemPrivateKeyHeaderRe.Match(window) {
 			addFinding("private key")
 		}
-		for _, nd := range needles {
-			if bytes.Contains(window, nd.needle) {
-				addFinding("secret " + nd.name)
+		for _, m := range matchers {
+			if !seen["secret "+m.name] && m.feed(chunk) {
+				addFinding("secret " + m.name)
 			}
 		}
 	})
@@ -224,7 +273,7 @@ func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, lim
 	return findings, n, nil
 }
 
-func scanSlidingStream(ctx context.Context, dst io.Writer, src io.Reader, rel string, limit int64, overlap int, onWindow func(window []byte)) (int64, error) {
+func scanSlidingStream(ctx context.Context, dst io.Writer, src io.Reader, rel string, limit int64, overlap int, onChunk func(chunk, window []byte)) (int64, error) {
 	if overlap < 0 {
 		overlap = 0
 	}
@@ -246,15 +295,20 @@ func scanSlidingStream(ctx context.Context, dst io.Writer, src io.Reader, rel st
 			if limit >= 0 && written > limit {
 				return written, errCopyTooBig
 			}
+			chunk := buf[:n]
 			if dst != nil {
-				if _, werr := dst.Write(buf[:n]); werr != nil {
+				if _, werr := dst.Write(chunk); werr != nil {
 					return written, fmt.Errorf("write conversation %s: %w", rel, werr)
 				}
 			}
-			window := concatWindow(tail, buf[:n])
-			onWindow(window)
-			tail = keepTail(tail, window, overlap)
-			clear(window)
+			if overlap > 0 {
+				window := concatWindow(tail, chunk)
+				onChunk(chunk, window)
+				tail = keepTail(tail, window, overlap)
+				clear(window)
+			} else {
+				onChunk(chunk, chunk)
+			}
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
@@ -280,11 +334,11 @@ func keepTail(dst, window []byte, overlap int) []byte {
 }
 
 func copyAndReviewConvStream(ctx context.Context, dst io.Writer, src io.Reader, rel string, limit int64, secrets map[string]string) ([]review.Finding, int64, error) {
-	needles, overlap := buildSecretNeedles(secrets)
-	defer clearSecretNeedles(needles)
-	sentinel := []byte(review.DefaultSentinelPrefix)
-	if len(sentinel)-1 > overlap {
-		overlap = len(sentinel) - 1
+	matchers := buildSecretMatchers(secrets)
+	defer clearSecretMatchers(matchers)
+	var sentinelMatcher *kmpMatcher
+	if len(review.DefaultSentinelPrefix) > 0 {
+		sentinelMatcher = newKMPMatcher("", []byte(review.DefaultSentinelPrefix))
 	}
 
 	seen := map[string]bool{}
@@ -296,13 +350,14 @@ func copyAndReviewConvStream(ctx context.Context, dst io.Writer, src io.Reader, 
 		}
 	}
 
-	written, err := scanSlidingStream(ctx, dst, src, rel, limit, overlap, func(window []byte) {
-		if len(sentinel) > 0 && bytes.Contains(window, sentinel) {
+	written, err := scanSlidingStream(ctx, dst, src, rel, limit, 0, func(chunk, _ []byte) {
+		if sentinelMatcher != nil && !seen["contains a session sentinel"] && sentinelMatcher.feed(chunk) {
 			add("contains a session sentinel")
 		}
-		for _, nd := range needles {
-			if bytes.Contains(window, nd.needle) {
-				add("contains secret " + nd.name)
+		for _, m := range matchers {
+			detail := "contains secret " + m.name
+			if !seen[detail] && m.feed(chunk) {
+				add(detail)
 			}
 		}
 	})
