@@ -21,7 +21,6 @@ func newTestPolicyConn(t *testing.T, h Host, handler func(req proto.Request) pro
 	t.Helper()
 	c2sR, c2sW := io.Pipe()
 	s2cR, s2cW := io.Pipe()
-	bgCtx, bgCancel := context.WithCancel(context.Background())
 	c := &Conn{
 		Host:     h,
 		Features: []string{api.FeaturePolicy, api.FeaturePolicyReplace},
@@ -29,8 +28,6 @@ func newTestPolicyConn(t *testing.T, h Host, handler func(req proto.Request) pro
 		stdin:    c2sW,
 		pending:  map[uint64]chan proto.Response{},
 		done:     make(chan struct{}),
-		bgCtx:    bgCtx,
-		bgCancel: bgCancel,
 	}
 	go func() {
 		defer s2cW.Close()
