@@ -50,6 +50,35 @@ func TestSaveHostsRefusesCorruptExistingHostsFile(t *testing.T) {
 	}
 }
 
+func TestSaveHostsRefusesPayloadOverMaxConfigBytes(t *testing.T) {
+	st := NewStore(Roots{ConfigDir: t.TempDir(), StateDir: t.TempDir()})
+	if err := st.SaveHosts(t.Context(), []Host{{Name: "keep", SSH: "dev@keep"}}); err != nil {
+		t.Fatalf("initial SaveHosts: %v", err)
+	}
+	before, err := os.ReadFile(st.HostsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hugeHost := Host{
+		Name:   "huge",
+		SSH:    "dev@huge",
+		Labels: map[string]string{"pad": strings.Repeat("x", MaxConfigBytes+1024)},
+	}
+	err = st.SaveHosts(t.Context(), []Host{hugeHost})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Kind != KindRefused {
+		t.Fatalf("oversized SaveHosts err = %#v, want UserError KindRefused", err)
+	}
+	after, err := os.ReadFile(st.HostsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("oversized SaveHosts modified existing hosts.toml")
+	}
+}
+
 func TestStoreSecretInKeychainPreservesCancel(t *testing.T) {
 	for _, goOS := range []string{"darwin", "linux"} {
 		t.Run(goOS, func(t *testing.T) {

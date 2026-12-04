@@ -329,15 +329,7 @@ func writeCacheFile(p string, v any) error {
 // writeFileAtomic writes b to a new private (0600) temporary file beside p and
 // atomically renames it into place.
 func writeFileAtomic(p string, b []byte) error {
-	tmp, err := writeTemp(p, b)
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("replace %s: %w", p, err)
-	}
-	return nil
+	return writePrivateAtomic(p, b)
 }
 
 // writeTemp writes b to a new private (0600) temporary file beside p, and

@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 
 	tomlv2 "github.com/pelletier/go-toml/v2"
@@ -113,58 +111,20 @@ func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 	if err := tomlv2.NewEncoder(&buf).Encode(hf); err != nil {
 		return saveHostsError(dir, err)
 	}
+	if buf.Len() > MaxConfigBytes {
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot save hosts.toml: encoded size (%s) exceeds the %s limit", formatCopySize(int64(buf.Len())), formatCopySize(MaxConfigBytes)),
+			Hint: fmt.Sprintf("Remove unused hosts with `%s host rm <name>` and try again.", brand.Name),
+			Code: "hosts_too_big",
+			Kind: KindRefused,
+		}
+	}
 	if err := writeAtomicFileMode(ctx, s.HostsPath(), buf.Bytes(), 0o600); err != nil {
 		if ctx.Err() != nil {
 			return stoppedBefore("save the hosts", ctx.Err())
 		}
 		return saveHostsError(dir, err)
 	}
-	return nil
-}
-
-// writeAtomicFileMode writes data to dst atomically with permissions mode,
-// refusing to rename if ctx was cancelled before the rename.
-func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.FileMode) error {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("write %s: %w", dst, err)
-		}
-	}
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create directory %s: %w", dir, err)
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(mode); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("write %s: %w", dst, err)
-		}
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	cleanup = false
 	return nil
 }
 

@@ -252,16 +252,18 @@ func DiffBaseline(before, after HostBaseline, ignoreUnits []string) []string {
 }
 
 func writePrivateAtomic(dst string, data []byte) error {
-	return writePrivateAtomicImpl(dst, data, nil)
+	return writeAtomicFileMode(context.Background(), dst, data, 0o600)
 }
 
 func writePrivateAtomicContext(ctx context.Context, dst string, data []byte) error {
-	return writePrivateAtomicImpl(dst, data, ctx.Err)
+	return writeAtomicFileMode(ctx, dst, data, 0o600)
 }
 
-func writePrivateAtomicImpl(dst string, data []byte, checkCancel func() error) error {
-	if checkCancel != nil {
-		if err := checkCancel(); err != nil {
+// writeAtomicFileMode writes data to dst atomically with permissions mode,
+// refusing to rename if ctx was cancelled before the rename.
+func writeAtomicFileMode(ctx context.Context, dst string, data []byte, mode os.FileMode) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
@@ -269,7 +271,7 @@ func writePrivateAtomicImpl(dst string, data []byte, checkCancel func() error) e
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
-	f, err := os.CreateTemp(dir, filepath.Base(dst)+".tmp-*")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
@@ -280,7 +282,7 @@ func writePrivateAtomicImpl(dst string, data []byte, checkCancel func() error) e
 			_ = os.Remove(tmp)
 		}
 	}()
-	if err := f.Chmod(0o600); err != nil {
+	if err := f.Chmod(mode); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
@@ -291,8 +293,8 @@ func writePrivateAtomicImpl(dst string, data []byte, checkCancel func() error) e
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
-	if checkCancel != nil {
-		if err := checkCancel(); err != nil {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
