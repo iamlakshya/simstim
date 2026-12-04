@@ -32,11 +32,15 @@ func systemdUserContext(ctx context.Context) bool {
 	return err == nil && ok
 }
 
-func launchCommandContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+func effectiveLaunchTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
-		timeout = 15 * time.Second
+		return 15 * time.Second
 	}
-	return context.WithTimeout(parent, timeout)
+	return timeout
+}
+
+func launchCommandContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, effectiveLaunchTimeout(timeout))
 }
 
 // UnitName is the systemd unit of a session.
@@ -136,7 +140,8 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 		}
 		args = append(args, exe, subcmd, m.ID)
 		from = logFileSize(logPath)
-		cmdCtx, cmdCancel := launchCommandContext(ctx, timeout)
+		cmdTimeout := effectiveLaunchTimeout(timeout)
+		cmdCtx, cmdCancel := launchCommandContext(ctx, cmdTimeout)
 		cmd := exec.CommandContext(cmdCtx, "systemd-run", args...)
 		cmd.WaitDelay = 5 * time.Second
 		out := newCappedBuffer(64<<10, nil)
@@ -148,7 +153,7 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 				return ctx.Err()
 			}
 			if cmdCtx.Err() != nil {
-				return fmt.Errorf("systemd-run timed out after %s: %w", timeout, cmdCtx.Err())
+				return fmt.Errorf("systemd-run timed out after %s: %w", cmdTimeout, cmdCtx.Err())
 			}
 			return fmt.Errorf("systemd-run: %w: %s", runErr, strings.TrimSpace(out.String()))
 		}
