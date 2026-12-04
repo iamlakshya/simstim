@@ -314,6 +314,14 @@ func saveConfigMapFor(ctx context.Context, doc map[string]any, what string) erro
 	if err := tomlv2.NewEncoder(&buf).Encode(doc); err != nil {
 		return fmt.Errorf("save config.toml: %w", err)
 	}
+	if buf.Len() > MaxConfigBytes {
+		return &UserError{
+			Msg:  fmt.Sprintf("cannot save config.toml: encoded size (%s) exceeds the %s limit", formatCopySize(int64(buf.Len())), formatCopySize(MaxConfigBytes)),
+			Hint: "Remove unused rules or profiles from config.toml and try again.",
+			Code: "config_too_big",
+			Kind: KindRefused,
+		}
+	}
 	if err := writePrivateAtomicContext(ctx, storeFromContext(ctx).SettingsPath(), buf.Bytes()); err != nil {
 		if ctx.Err() != nil {
 			return stoppedBefore(what, ctx.Err())

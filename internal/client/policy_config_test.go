@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -96,6 +97,26 @@ func TestAddConfigPolicyDoorRuleSkipsSaveWhenUnchanged(t *testing.T) {
 	}
 	if string(after) != original {
 		t.Fatalf("unchanged AddConfigPolicyRule rewrote config.toml:\ngot:\n%s\nwant:\n%s", after, original)
+	}
+
+	// Refuses to save an encoded config.toml larger than MaxConfigBytes while
+	// keeping the existing file intact.
+	oversized := map[string]any{
+		"network": map[string]any{
+			"allow": []string{strings.Repeat("a", MaxConfigBytes)},
+		},
+	}
+	err = saveConfigMap(ctx, oversized)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "config_too_big" || ue.Kind != KindRefused {
+		t.Fatalf("saveConfigMap(oversized) = %v, want config_too_big/KindRefused", err)
+	}
+	after, err = os.ReadFile(st.SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != original {
+		t.Fatalf("oversized saveConfigMap modified existing config.toml")
 	}
 }
 
