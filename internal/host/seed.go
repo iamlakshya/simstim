@@ -302,6 +302,17 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 	}
 	defer stageRoot.Close()
 
+	var createdDirs []string
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		for _, d := range createdDirs {
+			_ = removeSessionDir(d)
+		}
+	}()
+
 	seenNames := map[string]bool{}
 	var records []api.SeedRepoRecord
 	for _, s := range seeds {
@@ -314,6 +325,9 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 		}
 		seenNames[s.Name] = true
 		destDir := filepath.Join(workBase, s.Name)
+		if _, statErr := os.Lstat(destDir); errors.Is(statErr, os.ErrNotExist) {
+			createdDirs = append(createdDirs, destDir)
+		}
 		head, err := cloneOneStagedSeed(stageRoot, stageDir, s, destDir)
 		if err != nil {
 			return err
@@ -325,14 +339,15 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 			SeedHead: head,
 		})
 	}
-	m.SeedRepos = records
-	attachSeedWorkspaces(m, workBase, records)
 	if len(records) == 1 && isMirroredWorkspace(m) {
 		if err := ensureGuestCwdSubdir(records[0].Dir, m); err != nil {
 			return err
 		}
 	}
+	m.SeedRepos = records
+	attachSeedWorkspaces(m, workBase, records)
 	recordSeedHeads(m, records)
+	committed = true
 	return nil
 }
 

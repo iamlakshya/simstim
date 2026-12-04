@@ -306,6 +306,94 @@ func TestConfigureSeedRepoFailsOnMissingPatchAndSkipsEmptyPatch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("configureSeedRepo(empty patch): %v", err)
 	}
+
+	// Failed multi-seed StartDeferred rolls back earlier cloned directories so
+	// re-staging and retrying succeeds.
+	t.Run("rollback_and_retry", func(t *testing.T) {
+		bundleA, _, headA := buildTestGitBundle(t, "main", false)
+		bundleB, _, headB := buildTestGitBundle(t, "dev", false)
+		setupSeedTestEnv(t)
+
+		origHasGit := sandboxHostHasGit
+		sandboxHostHasGit = func() bool { return true }
+		t.Cleanup(func() { sandboxHostHasGit = origHasGit })
+
+		origStart := startDeferredSession
+		startDeferredSession = func(m *Manifest, _ map[string]api.Secret) (*SessionInfo, error) {
+			if err := m.Save(); err != nil {
+				return nil, err
+			}
+			info := infoFrom(m, false)
+			return &info, nil
+		}
+		t.Cleanup(func() { startDeferredSession = origStart })
+
+		id := NewID()
+		workBase := paths.WorkDir(id)
+		if err := paths.EnsurePrivateDir(workBase); err != nil {
+			t.Fatal(err)
+		}
+		m := &Manifest{
+			Schema:        1,
+			ID:            id,
+			Name:          "rollback-seed",
+			CopiesPending: true,
+			Agent:         AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Cwd:           "/work/scratch",
+			Status:        Status{State: StateStopped, Reason: "waiting for laptop files", Since: time.Now().UTC()},
+			Wall: &WallRecord{
+				Level:          api.LevelProcess,
+				Driver:         "process",
+				WorkspaceHost:  workBase,
+				WorkspaceGuest: "/work/scratch",
+			},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		stageBundle := func(name, src string) {
+			t.Helper()
+			data, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(paths.StageDir(id), "seeds")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// First attempt: repo1 bundle exists, repo2 bundle is missing.
+		stageBundle("0.bundle", bundleA)
+		seeds := []api.SeedRepoSpec{
+			{Name: "repo1", Branch: "main", BundleRel: "seeds/0.bundle"},
+			{Name: "repo2", Branch: "dev", BundleRel: "seeds/1.bundle"},
+		}
+		if _, err := StartDeferred(api.SessionStartArgs{ID: id, Seeds: seeds}); err == nil {
+			t.Fatal("StartDeferred succeeded with missing second bundle, want error")
+		}
+		if _, err := os.Stat(filepath.Join(workBase, "repo1")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("work/repo1 survived failed multi-seed StartDeferred: %v", err)
+		}
+
+		// Re-stage both bundles and retry: succeeds cleanly.
+		stageBundle("0.bundle", bundleA)
+		stageBundle("1.bundle", bundleB)
+		if _, err := StartDeferred(api.SessionStartArgs{ID: id, Seeds: seeds}); err != nil {
+			t.Fatalf("retry StartDeferred after rollback: %v", err)
+		}
+		reloaded, err := LoadManifest(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(reloaded.SeedRepos) != 2 || reloaded.SeedRepos[0].SeedHead != headA || reloaded.SeedRepos[1].SeedHead != headB {
+			t.Fatalf("reloaded SeedRepos = %+v, want repo1=%s repo2=%s", reloaded.SeedRepos, headA, headB)
+		}
+	})
 }
 
 func TestStartDeferredRefusesAlreadyStartedSession(t *testing.T) {
