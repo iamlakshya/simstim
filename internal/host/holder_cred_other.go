@@ -40,16 +40,18 @@ func startSSHExecPipe(cmd *exec.Cmd, _ func() *exec.Cmd) (*exec.Cmd, io.WriteClo
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	stdin, stdout, stderr, err := openExecPipeTriple(cmd)
+	stdin, stdout, stderr, closeChild, err := openExecPipeTriple(cmd)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
+		closeChild()
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
 		return nil, nil, nil, nil, fmt.Errorf("start command: %w", err)
 	}
+	closeChild()
 	return cmd, stdin, stdout, stderr, nil
 }
 

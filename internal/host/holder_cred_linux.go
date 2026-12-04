@@ -134,30 +134,34 @@ func startSSHExecPipe(cmd *exec.Cmd, rebuildNoCgroup func() *exec.Cmd) (*exec.Cm
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	stdin, stdout, stderr, err := openExecPipeTriple(cmd)
+	stdin, stdout, stderr, closeChild, err := openExecPipeTriple(cmd)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if err := startExecCmd(cmd); err != nil {
+		closeChild()
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
 		if cmd.SysProcAttr.UseCgroupFD && IsCgroupFDUnsupported(err) {
 			retry := preparePipeRetryCmd(cmd, rebuildNoCgroup)
-			rin, rout, rerrPipe, perr := openExecPipeTriple(retry)
+			rin, rout, rerrPipe, closeRetryChild, perr := openExecPipeTriple(retry)
 			if perr != nil {
 				return nil, nil, nil, nil, perr
 			}
 			if rerr := startExecCmd(retry); rerr != nil {
+				closeRetryChild()
 				_ = rin.Close()
 				_ = rout.Close()
 				_ = rerrPipe.Close()
 				return nil, nil, nil, nil, fmt.Errorf("start command: %w", rerr)
 			}
+			closeRetryChild()
 			return retry, rin, rout, rerrPipe, nil
 		}
 		return nil, nil, nil, nil, fmt.Errorf("start command: %w", err)
 	}
+	closeChild()
 	return cmd, stdin, stdout, stderr, nil
 }
 

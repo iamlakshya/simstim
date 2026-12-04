@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -62,10 +65,10 @@ type execInputWriter struct {
 	closeOnce sync.Once
 	maxBytes  int
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	queue   [][]byte
-	queued  int
+	mu         sync.Mutex
+	cond       *sync.Cond
+	queue      [][]byte
+	queued     int
 	eofSent bool
 	aborted bool
 	done    chan struct{}
@@ -96,13 +99,17 @@ func errExecInputOverflow(maxBytes int) *proto.Error {
 		"Wait for the command to read input or reduce the input rate.")
 }
 
+// enqueue appends p without blocking the control-frame reader. If queuing p
+// would exceed maxBytes (a non-reading command), enqueue aborts and closes
+// stdin immediately and returns input_overflow so the caller can report the
+// error and tear down the command without stalling.
 func (w *execInputWriter) enqueue(p []byte) error {
 	if len(p) == 0 {
 		return nil
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.aborted || w.eofSent {
+		w.mu.Unlock()
 		return nil
 	}
 	if w.queued+len(p) > w.maxBytes {
@@ -110,11 +117,14 @@ func (w *execInputWriter) enqueue(p []byte) error {
 		w.queue = nil
 		w.queued = 0
 		w.cond.Broadcast()
+		w.mu.Unlock()
+		w.closeTarget()
 		return errExecInputOverflow(w.maxBytes)
 	}
 	w.queue = append(w.queue, p)
 	w.queued += len(p)
 	w.cond.Signal()
+	w.mu.Unlock()
 	return nil
 }
 
@@ -300,4 +310,148 @@ func interruptExecInput(rawIn io.Reader) bool {
 		return true
 	}
 	return false
+}
+
+const execOutputDrainTimeout = 250 * time.Millisecond
+
+func drainPTYOutput(outErrCh <-chan error, ph *ptyHandle) error {
+	timer := time.NewTimer(execOutputDrainTimeout)
+	defer timer.Stop()
+	var err error
+	select {
+	case err = <-outErrCh:
+	case <-timer.C:
+		ph.close()
+		err = <-outErrCh
+	}
+	ph.close()
+	return err
+}
+
+func awaitExecPipe(waitCh, outErrCh, errErrCh <-chan error, onPumpFail, closePipes func()) (waitErr, pumpErr error) {
+	waitDone := false
+	for !waitDone {
+		select {
+		case waitErr = <-waitCh:
+			waitDone = true
+		case perr := <-outErrCh:
+			outErrCh = nil
+			if perr != nil && pumpErr == nil {
+				pumpErr = perr
+				onPumpFail()
+			}
+		case perr := <-errErrCh:
+			errErrCh = nil
+			if perr != nil && pumpErr == nil {
+				pumpErr = perr
+				onPumpFail()
+			}
+		}
+	}
+	if drainErr := drainPipeOutputs(outErrCh, errErrCh, pumpErr != nil, closePipes); drainErr != nil && pumpErr == nil {
+		pumpErr = drainErr
+	}
+	return waitErr, pumpErr
+}
+
+func drainPipeOutputs(outErrCh, errErrCh <-chan error, alreadyClosed bool, closePipes func()) error {
+	if alreadyClosed {
+		closePipes()
+		return joinPumpErrs(outErrCh, errErrCh)
+	}
+	var firstErr error
+	timer := time.NewTimer(execOutputDrainTimeout)
+	defer timer.Stop()
+	for outErrCh != nil || errErrCh != nil {
+		select {
+		case err := <-outErrCh:
+			outErrCh = nil
+			firstErr = firstNonNil(firstErr, err)
+		case err := <-errErrCh:
+			errErrCh = nil
+			firstErr = firstNonNil(firstErr, err)
+		case <-timer.C:
+			closePipes()
+			return firstNonNil(firstErr, joinPumpErrs(outErrCh, errErrCh))
+		}
+	}
+	return firstErr
+}
+
+func joinPumpErrs(outErrCh, errErrCh <-chan error) error {
+	var firstErr error
+	for outErrCh != nil || errErrCh != nil {
+		select {
+		case err := <-outErrCh:
+			outErrCh = nil
+			firstErr = firstNonNil(firstErr, err)
+		case err := <-errErrCh:
+			errErrCh = nil
+			firstErr = firstNonNil(firstErr, err)
+		}
+	}
+	return firstErr
+}
+
+func firstNonNil(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+// openExecPipeTriple wires explicit os.Pipe pairs onto cmd so cmd.Wait never
+// closes the parent's read ends while pumpSSHStream is still draining them.
+// Callers must invoke closeChild after cmd.Start returns (success or failure).
+func openExecPipeTriple(cmd *exec.Cmd) (stdin io.WriteCloser, stdout, stderr io.ReadCloser, closeChild func(), err error) {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("open ssh-exec stdin: %w", err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, nil, nil, nil, fmt.Errorf("open ssh-exec stdout: %w", err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		return nil, nil, nil, nil, fmt.Errorf("open ssh-exec stderr: %w", err)
+	}
+	cmd.Stdin = inR
+	cmd.Stdout = outW
+	cmd.Stderr = errW
+	closeChild = func() {
+		_ = inR.Close()
+		_ = outW.Close()
+		_ = errW.Close()
+	}
+	return inW, outR, errR, closeChild, nil
+}
+
+func pumpSSHStream(src io.Reader, w *proto.Writer, tag byte, isPTY bool, closing *atomic.Bool, errCh chan<- error) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if werr := writeTaggedOutput(w, tag, buf[:n]); werr != nil {
+				errCh <- fmt.Errorf("write ssh-exec output: %w", werr)
+				return
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) ||
+				(closing != nil && closing.Load() && errors.Is(rerr, os.ErrClosed)) ||
+				(isPTY && errors.Is(rerr, syscall.EIO)) {
+				errCh <- nil
+				return
+			}
+			errCh <- fmt.Errorf("read ssh-exec output: %w", rerr)
+			return
+		}
+	}
 }
