@@ -101,6 +101,75 @@ func (e *Engine) AllowFor(target string, expiresAt time.Time) error {
 	return nil
 }
 
+// ReloadWithGrants atomically replaces the policy and installs timed session
+// grants in a single snapshot swap. If cfg or any grant is invalid or blocked
+// by a lock or model gateway host, the previous snapshot remains untouched.
+func (e *Engine) ReloadWithGrants(cfg Config, grants []TargetArgs) error {
+	notify := false
+	defer func() {
+		if notify {
+			e.notifyGrantChange()
+		}
+	}()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur := e.snap.Load()
+	s, err := compileSnapshot(cfg)
+	if err != nil {
+		return err
+	}
+	if len(cur.locks) > 0 {
+		s.locks = mergeLocks(cur.locks, s.locks)
+	}
+	if s.sessionID == "" {
+		s.sessionID = cur.sessionID
+	}
+	for h := range cur.gatewayHosts {
+		s.gatewayHosts[h] = struct{}{}
+	}
+	for h := range cur.boundHosts {
+		s.boundHosts[h] = struct{}{}
+	}
+	s.decoyHosts = slices.Clone(cur.decoyHosts)
+	if len(grants) > 0 {
+		parsed, gerr := compileReloadGrants(s, grants, e.now())
+		if gerr != nil {
+			return gerr
+		}
+		s.grants = parsed
+	}
+	notify = len(cur.grants) > 0 || len(s.grants) > 0
+	e.onceRules = nil
+	e.reloadGen++
+	s.reloadGen = e.reloadGen
+	e.snap.Store(s)
+	return nil
+}
+
+func compileReloadGrants(s *policySnapshot, grants []TargetArgs, now time.Time) ([]rule, error) {
+	parsed := make([]rule, 0, len(grants))
+	for _, g := range grants {
+		if g.Once || g.Count > 0 {
+			return nil, fmt.Errorf("replay timed session grant %q: once grants are not supported on reload", g.Target)
+		}
+		if g.ExpiresAt != nil && !now.Before(*g.ExpiresAt) {
+			continue
+		}
+		r, err := parseRule(g.Target, false)
+		if err != nil {
+			return nil, fmt.Errorf("replay timed session grant %q: %w", g.Target, err)
+		}
+		if g.ExpiresAt != nil {
+			r.ExpiresAt = *g.ExpiresAt
+		}
+		if err := checkRuleAllowable(s, g.Target, r); err != nil {
+			return nil, fmt.Errorf("replay timed session grant %q: %w", g.Target, err)
+		}
+		parsed = append(parsed, r)
+	}
+	return parsed, nil
+}
+
 // NextGrantExpiry returns the earliest non-zero expiry deadline among active
 // session grants.
 func (e *Engine) NextGrantExpiry() (time.Time, bool) {

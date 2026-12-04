@@ -377,3 +377,184 @@ func TestSupervisorLockdownBlocksSessionAllowsAndSerializesConcurrentOps(t *test
 		t.Fatalf("new-allow.example.com after lift = %+v err=%v, want allow", dec, err)
 	}
 }
+
+func TestPolicyReplaceAndReloadKeepPreviousPolicyWhenTimedGrantReplayFails(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", tmp)
+	t.Setenv("XDG_RUNTIME_DIR", tmp)
+
+	c1, c2 := net.Pipe()
+	egDone := make(chan error, 1)
+	go func() {
+		egDone <- egress.RunOnConn(context.Background(), "satm1", c2, nil)
+	}()
+
+	exp := time.Now().UTC().Add(30 * time.Minute)
+	// Start with an active timed session grant targeting api.anthropic.com
+	// (which is a registered model gateway host, so egress rejects replaying it
+	// as a direct net grant) under a locked-down session.
+	initialLayers := []api.Layer{
+		{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Wall: "process", Preset: "open"},
+			Network: &api.LayerNetwork{Unknown: "allow"},
+		},
+		{
+			Kind: api.LayerSession,
+			Rules: []api.Rule{{
+				ID:        api.PolicyRuleID("session", "", "allow", "net", "api.anthropic.com", ""),
+				Action:    "allow",
+				Door:      "net",
+				Target:    "api.anthropic.com",
+				Layer:     api.LayerSession,
+				ExpiresAt: &exp,
+			}},
+		},
+		{
+			Kind:    api.LayerLockdown,
+			Sandbox: &api.LayerSandbox{Preset: "locked"},
+			Network: &api.LayerNetwork{Unknown: "deny"},
+		},
+	}
+	initPol, err := grant.Merge(initialLayers, grant.MergeOptions{Floor: "process", Now: time.Now()})
+	if err != nil {
+		t.Fatalf("grant.Merge: %v", err)
+	}
+	initTOML := grant.BuildEgressTOML(initPol, "atm-sess", "claude")
+
+	egClient, err := egress.NewClient(context.Background(), c1, egress.StartArgs{
+		Session:    "atm-sess",
+		SessionID:  "satm1",
+		Agent:      "claude",
+		PolicyTOML: initTOML,
+	}, nil)
+	if err != nil {
+		t.Fatalf("egress.NewClient: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = egClient.Close()
+		<-egDone
+	})
+
+	m := &host.Manifest{
+		Schema: 1,
+		ID:     "satm1",
+		Name:   "atm-sess",
+		Agent:  host.AgentInfo{Kind: "claude"},
+		Layers: initPol.Layers,
+		Policy: initPol,
+		Wall: &host.WallRecord{
+			Level:      "process",
+			Driver:     "process",
+			Floor:      "process",
+			Preset:     "locked",
+			Unknown:    "deny",
+			PolicyTOML: initTOML,
+		},
+	}
+	audit, err := openAuditLog(filepath.Join(tmp, "audit.jsonl"))
+	if err != nil {
+		t.Fatalf("openAuditLog: %v", err)
+	}
+	t.Cleanup(func() { _ = audit.Close() })
+
+	sup := &Supervisor{
+		id:       "satm1",
+		m:        m,
+		sessions: map[string]*sandboxSession{"satm1": {id: "satm1", m: m}},
+		egress:   egClient,
+		audit:    audit,
+	}
+
+	callOp := func(op string, args any) proto.Response {
+		p1, p2 := net.Pipe()
+		defer p1.Close()
+		defer p2.Close()
+		rawArgs, _ := json.Marshal(args)
+		go func() {
+			w := proto.NewWriter(p2)
+			req := proto.Request{ID: 1, Op: op, Args: rawArgs}
+			switch op {
+			case api.OpPolicyReplace:
+				sup.handlePolicyReplace(w, req)
+			case "policy.reload":
+				sup.handlePolicyReload(w, req)
+			}
+		}()
+		f, err := proto.Read(bufio.NewReader(p1))
+		if err != nil {
+			t.Fatalf("read %s response: %v", op, err)
+		}
+		var resp proto.Response
+		if err := json.Unmarshal(f.Payload, &resp); err != nil {
+			t.Fatalf("unmarshal %s response: %v", op, err)
+		}
+		return resp
+	}
+
+	// Confirm lockdown currently refuses unknown hosts.
+	if dec, err := egClient.PolicyCheck(context.Background(), api.PolicyCheckArgs{Target: "relaxed-site.example.org"}); err != nil || dec.Action != "deny" {
+		t.Fatalf("baseline PolicyCheck = %+v err=%v, want deny under lockdown", dec, err)
+	}
+
+	// 1. Lifting lockdown via policy.replace fails during timed grant validation;
+	// egress MUST keep lockdown active and manifest hash/lockdown MUST remain intact.
+	off := false
+	origHash := initPol.LayersHash
+	rLift := callOp(api.OpPolicyReplace, api.PolicyReplaceArgs{ID: "satm1", Lockdown: &off})
+	if rLift.OK {
+		t.Fatalf("policy.replace lift with unreplayable timed grant succeeded unexpectedly: %+v", rLift)
+	}
+	if dec, err := egClient.PolicyCheck(context.Background(), api.PolicyCheckArgs{Target: "relaxed-site.example.org"}); err != nil || dec.Action != "deny" {
+		t.Fatalf("egress relaxed despite policy.replace error: %+v err=%v, want deny", dec, err)
+	}
+	sup.mu.Lock()
+	gotHash := sup.m.Policy.LayersHash
+	stillLocked := grant.HasLockdownLayer(sup.m.Layers)
+	sup.mu.Unlock()
+	if gotHash != origHash || !stillLocked {
+		t.Fatalf("manifest changed on failed policy.replace: hash=%q (want %q), locked=%v", gotHash, origHash, stillLocked)
+	}
+
+	// 2. policy.reload on a non-lockdown restrictive layered manifest relaxing to
+	// open when a timed session grant fails MUST likewise leave egress restricted.
+	restrictedLayers := []api.Layer{
+		{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Wall: "process", Preset: "locked"},
+			Network: &api.LayerNetwork{Unknown: "deny"},
+		},
+		initialLayers[1], // unreplayable timed session grant
+	}
+	restPol, err := grant.Merge(restrictedLayers, grant.MergeOptions{Floor: "process", Now: time.Now()})
+	if err != nil {
+		t.Fatalf("grant.Merge(restricted): %v", err)
+	}
+	restTOML := grant.BuildEgressTOML(restPol, "atm-sess", "claude")
+	if err := egClient.Reload(context.Background(), restTOML); err != nil {
+		t.Fatalf("egClient.Reload(restricted): %v", err)
+	}
+	sup.mu.Lock()
+	sup.m.Layers = restPol.Layers
+	sup.m.Policy = restPol
+	sup.m.Wall.Preset = "locked"
+	sup.m.Wall.Unknown = "deny"
+	sup.m.Wall.PolicyTOML = restTOML
+	sup.mu.Unlock()
+
+	rReload := callOp("policy.reload", egress.ReloadArgs{
+		PolicyTOML: "[sandbox]\npreset = \"open\"\n[network]\nunknown = \"allow\"\n",
+	})
+	if rReload.OK {
+		t.Fatalf("policy.reload with unreplayable timed grant succeeded unexpectedly: %+v", rReload)
+	}
+	if dec, err := egClient.PolicyCheck(context.Background(), api.PolicyCheckArgs{Target: "relaxed-site.example.org"}); err != nil || dec.Action != "deny" {
+		t.Fatalf("egress relaxed despite policy.reload error: %+v err=%v, want deny", dec, err)
+	}
+	sup.mu.Lock()
+	gotHashAfterReload := sup.m.Policy.LayersHash
+	sup.mu.Unlock()
+	if gotHashAfterReload != restPol.LayersHash {
+		t.Fatalf("manifest changed on failed policy.reload: hash=%q, want %q", gotHashAfterReload, restPol.LayersHash)
+	}
+}

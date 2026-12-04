@@ -354,39 +354,7 @@ func compileSnapshot(cfg Config) (*policySnapshot, error) {
 // Reload replaces the policy atomically while preserving existing locked denies
 // and clearing session grants.
 func (e *Engine) Reload(cfg Config) error {
-	hadGrants := false
-	defer func() {
-		if hadGrants {
-			e.notifyGrantChange()
-		}
-	}()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	cur := e.snap.Load()
-	hadGrants = len(cur.grants) > 0
-	s, err := compileSnapshot(cfg)
-	if err != nil {
-		hadGrants = false
-		return err
-	}
-	if len(cur.locks) > 0 {
-		s.locks = mergeLocks(cur.locks, s.locks)
-	}
-	if s.sessionID == "" {
-		s.sessionID = cur.sessionID
-	}
-	for h := range cur.gatewayHosts {
-		s.gatewayHosts[h] = struct{}{}
-	}
-	for h := range cur.boundHosts {
-		s.boundHosts[h] = struct{}{}
-	}
-	s.decoyHosts = slices.Clone(cur.decoyHosts)
-	e.onceRules = nil
-	e.reloadGen++
-	s.reloadGen = e.reloadGen
-	e.snap.Store(s)
-	return nil
+	return e.ReloadWithGrants(cfg, nil)
 }
 
 // ErrPolicyLocked is returned by Engine.Allow when a locked deny covers the

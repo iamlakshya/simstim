@@ -54,21 +54,16 @@ func (s *Supervisor) handlePolicyReload(w *proto.Writer, req proto.Request) {
 		applyUnlayeredPolicyReload(&cp, args.PolicyTOML, cfg)
 	}
 
+	var grants []egress.TargetArgs
+	if hasLayers && !grant.HasLockdownLayer(cp.Layers) {
+		grants = activeTimedSessionGrants(cp.Layers, time.Now())
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err = s.egress.Reload(ctx, reloadTOML)
+	_, err = s.egress.ReloadWithGrants(ctx, reloadTOML, grants)
 	cancel()
 	if err != nil {
-		writeResponseError(w, req.ID, "bad_policy", err.Error(), "Check the session policy fields.")
+		failPolicyError(w, req.ID, err)
 		return
-	}
-	if hasLayers && !grant.HasLockdownLayer(cp.Layers) {
-		replayCtx, replayCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		rerr := replayTimedSessionGrants(replayCtx, s.egress, cp.Layers)
-		replayCancel()
-		if rerr != nil {
-			failPolicyError(w, req.ID, rerr)
-			return
-		}
 	}
 
 	if !hasLayers && cp.Wall == nil && (cfg.Network.ModelBudget > 0 || cp.Usage != nil) {

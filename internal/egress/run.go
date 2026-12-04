@@ -73,7 +73,8 @@ type HoldAnswerArgs struct {
 
 // ReloadArgs is the payload of a live "policy.reload" request.
 type ReloadArgs struct {
-	PolicyTOML string `json:"policy_toml"`
+	PolicyTOML  string       `json:"policy_toml"`
+	TimedGrants []TargetArgs `json:"timed_grants,omitempty"`
 }
 
 // ArmSecretsArgs is the payload of a live "secrets.arm" request.

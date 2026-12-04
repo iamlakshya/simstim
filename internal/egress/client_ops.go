@@ -147,6 +147,21 @@ func (c *Client) Reload(ctx context.Context, policyTOML string) error {
 	return err
 }
 
+// ReloadWithGrants atomically replaces the policy TOML and installs timed
+// session grants on the running egress process, returning the resulting
+// PolicySnapshot. If the policy or any grant fails validation or lock checks,
+// the previous egress policy stays active unchanged.
+func (c *Client) ReloadWithGrants(ctx context.Context, policyTOML string, timedGrants []TargetArgs) (api.PolicySnapshot, error) {
+	raw, err := c.call(ctx, "policy.reload", ReloadArgs{
+		PolicyTOML:  policyTOML,
+		TimedGrants: timedGrants,
+	})
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	return decodePolicySnapshot(raw)
+}
+
 // AllowTools grants model API tool names (such as web_fetch or mcp) for host
 // on the running egress process.
 func (c *Client) AllowTools(ctx context.Context, host string, tools []string) error {

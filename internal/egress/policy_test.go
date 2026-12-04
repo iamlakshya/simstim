@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -903,5 +904,68 @@ func TestCheckTargetHTTPParityWithDecideHTTP(t *testing.T) {
 	chkMP := engLocked.CheckTarget("net", "POST example.com/b", "", nil, false)
 	if chkMP.Action != "deny" || chkMP.Rule != "method_path" {
 		t.Fatalf("CheckTarget unmatched scoped path = %+v, want deny/method_path", chkMP)
+	}
+}
+
+func TestReloadWithGrantsIsAtomicOnGrantError(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s/atomic-reload",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+		Lock:    LockConfig{Deny: []string{"locked.example"}},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	future := time.Now().Add(time.Hour)
+	past := time.Now().Add(-time.Minute)
+
+	// Attempting to relax to PresetOpen alongside a locked timed grant must fail
+	// without installing either the relaxed policy or the earlier valid grant.
+	err = eng.ReloadWithGrants(
+		Config{
+			Session: "s/atomic-reload",
+			Sandbox: SandboxConfig{Preset: PresetOpen},
+			Network: NetworkConfig{Unknown: UnknownAllow},
+		},
+		[]TargetArgs{
+			{Target: "timed.example", ExpiresAt: &future},
+			{Target: "locked.example", ExpiresAt: &future},
+		},
+	)
+	if !errors.Is(err, ErrPolicyLocked) {
+		t.Fatalf("ReloadWithGrants(locked grant) err = %v, want ErrPolicyLocked", err)
+	}
+	if dec := eng.Decide(Request{Host: "random.example", Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("relaxed policy leaked on failed ReloadWithGrants: random.example = %+v, want deny", dec)
+	}
+	if dec := eng.Decide(Request{Host: "timed.example", Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("partial timed grant leaked on failed ReloadWithGrants: timed.example = %+v, want deny", dec)
+	}
+
+	// Valid reload with active + already-expired timed grants installs only the
+	// active grant atomically and arms expiry tracking.
+	err = eng.ReloadWithGrants(
+		Config{
+			Session: "s/atomic-reload",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Unknown: UnknownDeny},
+		},
+		[]TargetArgs{
+			{Target: "timed.example", ExpiresAt: &future},
+			{Target: "expired.example", ExpiresAt: &past},
+		},
+	)
+	if err != nil {
+		t.Fatalf("ReloadWithGrants(valid): %v", err)
+	}
+	if dec := eng.Decide(Request{Host: "timed.example", Port: 443}); dec.Action != ActionAllow {
+		t.Fatalf("timed.example after ReloadWithGrants = %+v, want allow", dec)
+	}
+	if dec := eng.Decide(Request{Host: "expired.example", Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("expired.example after ReloadWithGrants = %+v, want deny", dec)
+	}
+	if nextExp, ok := eng.NextGrantExpiry(); !ok || !nextExp.Equal(future) {
+		t.Fatalf("NextGrantExpiry = (%v, %v), want (%v, true)", nextExp, ok, future)
 	}
 }

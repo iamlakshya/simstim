@@ -305,8 +305,14 @@ func handleCtlReload(req proto.Request, srv *Server) proto.Response {
 	if err != nil {
 		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy TOML"}}
 	}
-	if err := srv.ReloadPolicy(cfg); err != nil {
-		return proto.Response{ID: req.ID, Error: &proto.Error{Code: "bad_policy", Message: err.Error(), Hint: "fix the policy fields"}}
+	if err := srv.ReloadPolicyWithGrants(cfg, a.TimedGrants); err != nil {
+		code := "bad_policy"
+		hint := "fix the policy fields"
+		if errors.Is(err, ErrPolicyLocked) {
+			code = "policy_locked"
+			hint = "remove any matching lock first"
+		}
+		return proto.Response{ID: req.ID, Error: &proto.Error{Code: code, Message: err.Error(), Hint: hint}}
 	}
 	res, _ := json.Marshal(srv.Holds.Snapshot())
 	return proto.Response{ID: req.ID, OK: true, Result: res}

@@ -196,32 +196,8 @@ func (s *Supervisor) replyEnrichedSnapshot(w *proto.Writer, reqID uint64, snap a
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: true, Result: res})
 }
 
-func (s *Supervisor) reloadPolicyAndReplay(tomlDoc string, layers []api.Layer, lockedDown bool) (api.PolicySnapshot, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := s.egress.Reload(ctx, tomlDoc)
-	cancel()
-	if err != nil {
-		return api.PolicySnapshot{}, err
-	}
-	if !lockedDown {
-		replayCtx, replayCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = replayTimedSessionGrants(replayCtx, s.egress, layers)
-		replayCancel()
-		if err != nil {
-			return api.PolicySnapshot{}, err
-		}
-	}
-	snapCtx, snapCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	snap, err := s.egress.PolicySnapshot(snapCtx)
-	snapCancel()
-	return snap, err
-}
-
-func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) error {
-	if eg == nil {
-		return nil
-	}
-	now := time.Now()
+func activeTimedSessionGrants(layers []api.Layer, now time.Time) []egress.TargetArgs {
+	var grants []egress.TargetArgs
 	for _, l := range layers {
 		if l.Kind != api.LayerSession {
 			continue
@@ -233,12 +209,34 @@ func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []a
 			if !now.Before(*r.ExpiresAt) {
 				continue
 			}
-			if _, err := eg.AllowWithOptions(ctx, egress.TargetArgs{
+			exp := *r.ExpiresAt
+			grants = append(grants, egress.TargetArgs{
 				Target:    r.Target,
-				ExpiresAt: r.ExpiresAt,
-			}); err != nil {
-				return fmt.Errorf("replay timed session grant %q: %w", r.Target, err)
-			}
+				ExpiresAt: &exp,
+			})
+		}
+	}
+	return grants
+}
+
+func (s *Supervisor) reloadPolicyAndReplay(tomlDoc string, layers []api.Layer, lockedDown bool) (api.PolicySnapshot, error) {
+	var grants []egress.TargetArgs
+	if !lockedDown {
+		grants = activeTimedSessionGrants(layers, time.Now())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	snap, err := s.egress.ReloadWithGrants(ctx, tomlDoc, grants)
+	cancel()
+	return snap, err
+}
+
+func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) error {
+	if eg == nil {
+		return nil
+	}
+	for _, g := range activeTimedSessionGrants(layers, time.Now()) {
+		if _, err := eg.AllowWithOptions(ctx, g); err != nil {
+			return fmt.Errorf("replay timed session grant %q: %w", g.Target, err)
 		}
 	}
 	return nil

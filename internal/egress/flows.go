@@ -214,6 +214,14 @@ func (s *Server) closeIdleUpstreamConns() {
 // reconciles open holds, and immediately closes any open flow refused or newly
 // intercepted by cfg.
 func (s *Server) ReloadPolicy(cfg Config) error {
+	return s.ReloadPolicyWithGrants(cfg, nil)
+}
+
+// ReloadPolicyWithGrants atomically swaps cfg and timed session grants into
+// the server's Engine before updating the classifier, holds and active flows.
+// If cfg or any grant fails validation or lock checks, the previous policy
+// stays active unchanged.
+func (s *Server) ReloadPolicyWithGrants(cfg Config, grants []TargetArgs) error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 	genCell := new(atomic.Uint64)
@@ -223,7 +231,7 @@ func (s *Server) ReloadPolicy(cfg Config) error {
 	}
 	prevUnknown := s.Engine.Unknown()
 	prevCls := s.Engine.ClassifierConfig()
-	if err := s.Engine.Reload(cfg); err != nil {
+	if err := s.Engine.ReloadWithGrants(cfg, grants); err != nil {
 		if nextCl != nil {
 			nextCl.Close()
 		}
