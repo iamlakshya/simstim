@@ -210,6 +210,105 @@ func TestBuildRootScriptIncrementalUndoAndApplied(t *testing.T) {
 	if applied.User != "me" || !slices.Equal(applied.Steps, []string{"linger", "kvm-acl", "kvm-group"}) {
 		t.Fatalf("applied.json = %+v, want user=me steps=[linger kvm-acl kvm-group]", applied)
 	}
+
+	// Generated scripts must hold a per-account lock, use mktemp instead of
+	// fixed .new paths, and merge on-disk applied.json IDs under the lock even
+	// when two clients run concurrently without knowing each other's priorSteps.
+	if strings.Contains(script1, "undo.sh.new") || strings.Contains(script1, "applied.json.new") {
+		t.Fatalf("script still uses fixed .new temp files:\n%s", script1)
+	}
+	if !strings.Contains(script1, "flock") || !strings.Contains(script1, "mktemp") {
+		t.Fatalf("script missing flock or mktemp:\n%s", script1)
+	}
+
+	concRoot := t.TempDir()
+	rewriteConc := func(sc string) string {
+		sc = strings.ReplaceAll(sc, "/var/lib/"+brand.Name, filepath.Join(concRoot, brand.Name))
+		sc = strings.ReplaceAll(sc, "install -d -m 0755 -o root -g root", "install -d -m 0755")
+		sc = strings.ReplaceAll(sc, "chown root:root ", "true ")
+		return sc
+	}
+	// Run two independent scripts (neither passes priorSteps) concurrently for
+	// the same account; Run A holds the lock inside its step until Go releases
+	// a barrier pipe after launching Run B, proving serialisation and merging.
+	enteredPath := filepath.Join(concRoot, "entered.fifo")
+	releasePath := filepath.Join(concRoot, "release.fifo")
+	if out, err := exec.Command("mkfifo", enteredPath, releasePath).CombinedOutput(); err != nil {
+		t.Skipf("mkfifo unavailable: %v (%s)", err, out)
+	}
+	cmdA := "printf 'in\\n' > " + client.SingleQuotePOSIX(enteredPath) + " && cat < " + client.SingleQuotePOSIX(releasePath) + " >/dev/null"
+	scA, _, _, err := client.BuildRootScript("me", []client.RootStepItem{{
+		ID: "linger", Command: cmdA, Why: "linger", Undo: "loginctl disable-linger me",
+	}})
+	if err != nil {
+		t.Fatalf("BuildRootScript A: %v", err)
+	}
+	scB, _, _, err := client.BuildRootScript("me", []client.RootStepItem{{
+		ID: "kvm-acl", Command: "true acl", Why: "acl", Undo: "setfacl -x u:me /dev/kvm",
+	}})
+	if err != nil {
+		t.Fatalf("BuildRootScript B: %v", err)
+	}
+
+	errChA := make(chan error, 1)
+	go func() {
+		c := exec.Command("sh")
+		c.Stdin = strings.NewReader(rewriteConc(scA))
+		out, cerr := c.CombinedOutput()
+		if cerr != nil {
+			errChA <- errors.New(cerr.Error() + ": " + string(out))
+			return
+		}
+		errChA <- nil
+	}()
+	// Wait until Run A has acquired the per-account lock and entered its step.
+	if _, err := os.ReadFile(enteredPath); err != nil {
+		t.Fatalf("read entered fifo: %v", err)
+	}
+	errChB := make(chan error, 1)
+	go func() {
+		c := exec.Command("sh")
+		c.Stdin = strings.NewReader(rewriteConc(scB))
+		out, cerr := c.CombinedOutput()
+		if cerr != nil {
+			errChB <- errors.New(cerr.Error() + ": " + string(out))
+			return
+		}
+		errChB <- nil
+	}()
+	// Release Run A so Run A finishes and Run B proceeds under the same lock.
+	if err := os.WriteFile(releasePath, []byte("go\n"), 0o600); err != nil {
+		t.Fatalf("write release fifo: %v", err)
+	}
+	if err := <-errChA; err != nil {
+		t.Fatalf("concurrent run A failed: %v", err)
+	}
+	if err := <-errChB; err != nil {
+		t.Fatalf("concurrent run B failed: %v", err)
+	}
+
+	concState := filepath.Join(concRoot, brand.Name, "root-steps", "me")
+	concUndo, err := os.ReadFile(filepath.Join(concState, "undo.sh"))
+	if err != nil {
+		t.Fatalf("read concurrent undo.sh: %v", err)
+	}
+	if !strings.Contains(string(concUndo), "loginctl disable-linger me") || !strings.Contains(string(concUndo), "setfacl -x u:me /dev/kvm") {
+		t.Fatalf("concurrent undo.sh lost an entry:\n%s", string(concUndo))
+	}
+	concAppliedBytes, err := os.ReadFile(filepath.Join(concState, "applied.json"))
+	if err != nil {
+		t.Fatalf("read concurrent applied.json: %v", err)
+	}
+	var concApplied struct {
+		User  string   `json:"user"`
+		Steps []string `json:"steps"`
+	}
+	if err := json.Unmarshal(concAppliedBytes, &concApplied); err != nil {
+		t.Fatalf("parse concurrent applied.json: %v (%s)", err, string(concAppliedBytes))
+	}
+	if concApplied.User != "me" || !slices.Equal(concApplied.Steps, []string{"linger", "kvm-acl"}) {
+		t.Fatalf("concurrent applied.json = %+v, want user=me steps=[linger kvm-acl]", concApplied)
+	}
 }
 
 type stubRootTransport struct {

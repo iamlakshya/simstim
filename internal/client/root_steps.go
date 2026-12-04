@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -207,13 +206,32 @@ func BuildRootScript(user string, steps []RootStepItem, priorSteps ...string) (s
 	fmt.Fprintf(&b, "# %s one-time host setup for %s\n", brand.DisplayName, user)
 	fmt.Fprintf(&b, "install -d -m 0755 -o root -g root %s %s %s\n",
 		SingleQuotePOSIX(rootBase), SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(stateDir))
+	appendRootAccountLock(&b, stateDir, undoPath, appliedPath)
 	appendRootUndoUpdate(&b, undoPath, rootStepsDir, rootBase, headerAndNew, footerLines)
-	if err := appendRootStepApplies(&b, user, appliedPath, steps, priorSteps); err != nil {
-		return "", "", "", err
-	}
+	appendRootStepApplies(&b, user, appliedPath, steps, priorSteps)
 	fmt.Fprintf(&b, "\necho %s\n", rootStepDoneMarker)
 
 	return b.String(), undoScript, undoPath, nil
+}
+
+// appendRootAccountLock serialises concurrent root-step runs targeting the same
+// host account across undo.sh merging, step execution and applied.json updates
+// using flock on fd 7 (avoiding inner subshells' fd 8 and fd 9) with an atomic
+// mkdir fallback and symlink refusal.
+func appendRootAccountLock(b *strings.Builder, stateDir, undoPath, appliedPath string) {
+	qState := SingleQuotePOSIX(stateDir)
+	qLock := SingleQuotePOSIX(stateDir + "/.lock")
+	qUndo := SingleQuotePOSIX(undoPath)
+	qApplied := SingleQuotePOSIX(appliedPath)
+	fmt.Fprintf(b, "_rs_lock=%s\n", qLock)
+	b.WriteString("_rs_tmp=\"\"\n_rs_lockdir=\"\"\n")
+	b.WriteString("_rs_cleanup() {\n  if [ -n \"$_rs_tmp\" ]; then rm -f -- \"$_rs_tmp\"; fi\n  if [ -n \"$_rs_lockdir\" ]; then rmdir -- \"$_rs_lockdir\" 2>/dev/null || true; fi\n}\n")
+	b.WriteString("trap _rs_cleanup EXIT\ntrap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n")
+	fmt.Fprintf(b, "if [ -L %s ] || [ -L \"$_rs_lock\" ] || [ -L %s ] || [ -L %s ]; then exit 1; fi\n", qState, qUndo, qApplied)
+	b.WriteString("if command -v flock >/dev/null 2>&1; then\n  exec 7>\"$_rs_lock\"\n  flock -w 30 7\nelse\n")
+	b.WriteString("  _rs_cand=\"${_rs_lock}.d\"\n  if [ -L \"$_rs_cand\" ]; then exit 1; fi\n  _rs_i=0\n")
+	b.WriteString("  while ! mkdir -- \"$_rs_cand\" 2>/dev/null; do\n    if [ -L \"$_rs_cand\" ]; then exit 1; fi\n    _rs_i=$((_rs_i + 1))\n    if [ \"$_rs_i\" -ge 300 ]; then exit 1; fi\n    sleep 0.1 2>/dev/null || sleep 1\n  done\n  _rs_lockdir=\"$_rs_cand\"\nfi\n")
+	fmt.Fprintf(b, "if [ -L %s ] || [ -L %s ]; then exit 1; fi\n", qUndo, qApplied)
 }
 
 func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []RootStepItem) (headerAndNew string, footerLines []string, standalone string, err error) {
@@ -257,13 +275,14 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 	return headerAndNew, footerLines, standalone, nil
 }
 
-// appendRootUndoUpdate writes a new undo.sh atomically before any change,
-// placing new undo lines ahead of any earlier undo lines already on the host.
+// appendRootUndoUpdate writes a new undo.sh atomically via mktemp before any
+// change, placing new undo lines ahead of any earlier undo lines already on
+// the host under the per-account lock.
 func appendRootUndoUpdate(b *strings.Builder, undoPath, rootStepsDir, rootBase, headerAndNew string, footerLines []string) {
 	qUndo := SingleQuotePOSIX(undoPath)
-	qNew := SingleQuotePOSIX(undoPath + ".new")
 	footer := strings.Join(footerLines, "\n") + "\n"
 	legacyRmdir := fmt.Sprintf("rmdir %s %s 2>/dev/null || true", SingleQuotePOSIX(rootStepsDir), SingleQuotePOSIX(rootBase))
+	fmt.Fprintf(b, "_rs_tmp=$(mktemp %s)\n", SingleQuotePOSIX(undoPath+".XXXXXX"))
 	b.WriteString("{\n")
 	fmt.Fprintf(b, "  printf '%%s' %s\n", SingleQuotePOSIX(headerAndNew))
 	fmt.Fprintf(b, "  if [ -f %s ]; then\n", qUndo)
@@ -276,71 +295,67 @@ func appendRootUndoUpdate(b *strings.Builder, undoPath, rootStepsDir, rootBase, 
 	fmt.Fprintf(b, "    done < %s\n", qUndo)
 	b.WriteString("  fi\n")
 	fmt.Fprintf(b, "  printf '%%s' %s\n", SingleQuotePOSIX(footer))
-	fmt.Fprintf(b, "} > %s\n", qNew)
-	fmt.Fprintf(b, "chown root:root %s && chmod 0700 %s && mv -f %s %s\n", qNew, qNew, qNew, qUndo)
+	b.WriteString("} > \"$_rs_tmp\"\n")
+	fmt.Fprintf(b, "chown root:root \"$_rs_tmp\" && chmod 0700 \"$_rs_tmp\" && mv -f \"$_rs_tmp\" %s\n", qUndo)
+	b.WriteString("_rs_tmp=\"\"\n")
 }
 
-func appendRootStepApplies(b *strings.Builder, user, appliedPath string, steps []RootStepItem, priorSteps []string) error {
-	done := make([]string, 0, len(priorSteps)+len(steps))
-	seen := make(map[string]bool, len(priorSteps)+len(steps))
+func appendRootStepApplies(b *strings.Builder, user, appliedPath string, steps []RootStepItem, priorSteps []string) {
+	qApplied := SingleQuotePOSIX(appliedPath)
+	qAppliedTmpl := SingleQuotePOSIX(appliedPath + ".XXXXXX")
+	qUser := SingleQuotePOSIX(user)
+	b.WriteString("_rs_steps=\"\"\n")
+	b.WriteString("_rs_add_step() {\n  case \" $_rs_steps \" in\n    *\" $1 \"*) ;;\n    *) _rs_steps=\"${_rs_steps:+$_rs_steps }$1\" ;;\n  esac\n}\n")
+	b.WriteString("_rs_load_applied() {\n")
+	fmt.Fprintf(b, "  if [ -f %s ]; then\n    _rs_raw=$(tr -d ' \\t\\r\\n\"' < %s)\n", qApplied, qApplied)
+	b.WriteString("    case \"$_rs_raw\" in\n      *'steps:['*']'*)\n")
+	b.WriteString("        _rs_arr=\"${_rs_raw#*steps:\\[}\"\n        _rs_arr=\"${_rs_arr%%\\]*}\"\n")
+	b.WriteString("        _rs_old_ifs=\"$IFS\"\n        IFS=','\n        set -f\n")
+	b.WriteString("        for _rs_id in $_rs_arr; do\n          case \"$_rs_id\" in\n            ''|*[!a-z0-9-]*) ;;\n            *) _rs_add_step \"$_rs_id\" ;;\n          esac\n        done\n")
+	b.WriteString("        set +f\n        IFS=\"$_rs_old_ifs\"\n        ;;\n    esac\n  fi\n}\n")
+	b.WriteString("_rs_write_applied() {\n  _rs_json_items=\"\"\n  for _rs_id in $_rs_steps; do\n    _rs_json_items=\"${_rs_json_items:+$_rs_json_items,}\\\"${_rs_id}\\\"\"\n  done\n")
+	fmt.Fprintf(b, "  _rs_tmp=$(mktemp %s)\n", qAppliedTmpl)
+	fmt.Fprintf(b, "  if printf '{\"user\":\"%%s\",\"steps\":[%%s]}\\n' %s \"$_rs_json_items\" > \"$_rs_tmp\" && chown root:root \"$_rs_tmp\" && chmod 0644 \"$_rs_tmp\" && mv -f \"$_rs_tmp\" %s; then\n", qUser, qApplied)
+	b.WriteString("    _rs_tmp=\"\"\n  else\n    rm -f -- \"$_rs_tmp\"\n    _rs_tmp=\"\"\n    return 1\n  fi\n}\n")
+	b.WriteString("_rs_load_applied\n")
 	for _, raw := range priorSteps {
 		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] || !allowedRootStepID(id) {
+		if id == "" || !allowedRootStepID(id) {
 			continue
 		}
-		seen[id] = true
-		done = append(done, id)
+		fmt.Fprintf(b, "_rs_add_step %s\n", SingleQuotePOSIX(id))
 	}
-	qApplied := SingleQuotePOSIX(appliedPath)
-	qAppliedNew := SingleQuotePOSIX(appliedPath + ".new")
-	formatStepApply := func(idx int, st RootStepItem) ([]string, error) {
-		if !seen[st.ID] {
-			seen[st.ID] = true
-			done = append(done, st.ID)
-		}
-		appliedDoc, err := json.Marshal(struct {
-			User  string   `json:"user"`
-			Steps []string `json:"steps"`
-		}{User: user, Steps: done})
-		if err != nil {
-			return nil, fmt.Errorf("encode applied root steps: %w", err)
-		}
+	formatStepApply := func(idx int, st RootStepItem) []string {
 		cmdLines := strings.Split(st.Command, "\n")
 		lines := make([]string, 0, len(cmdLines)+3)
 		lines = append(lines, "echo "+SingleQuotePOSIX(fmt.Sprintf("%d/%d %s", idx+1, len(steps), st.ID)))
 		lines = append(lines, cmdLines...)
 		lines = append(lines,
-			fmt.Sprintf("printf '%%s\\n' %s > %s", SingleQuotePOSIX(string(appliedDoc)), qAppliedNew),
-			fmt.Sprintf("chown root:root %s && chmod 0644 %s && mv -f %s %s", qAppliedNew, qAppliedNew, qAppliedNew, qApplied),
+			"_rs_add_step "+SingleQuotePOSIX(st.ID),
+			"_rs_write_applied",
 		)
-		return lines, nil
+		return lines
 	}
 	for i := 0; i < len(steps); {
 		if j := launcherTxSpanForward(steps, i); j > i {
 			var txBody []string
 			for k := i; k <= j; k++ {
-				part, err := formatStepApply(k, steps[k])
-				if err != nil {
-					return err
-				}
-				txBody = append(txBody, part...)
+				txBody = append(txBody, formatStepApply(k, steps[k])...)
 			}
 			b.WriteByte('\n')
 			b.WriteString(launcherLockedBlock(launcherLockDir(), launcherLockPath(), txBody))
 			b.WriteByte('\n')
+			for k := i; k <= j; k++ {
+				fmt.Fprintf(b, "_rs_add_step %s\n", SingleQuotePOSIX(steps[k].ID))
+			}
 			i = j + 1
 			continue
 		}
-		part, err := formatStepApply(i, steps[i])
-		if err != nil {
-			return err
-		}
 		b.WriteByte('\n')
-		b.WriteString(strings.Join(part, "\n"))
+		b.WriteString(strings.Join(formatStepApply(i, steps[i]), "\n"))
 		b.WriteByte('\n')
 		i++
 	}
-	return nil
 }
 
 func launcherTxSpanForward(steps []RootStepItem, start int) int {
