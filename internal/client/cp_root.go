@@ -237,9 +237,16 @@ func openRootRelative(cleaned, asChildName string) (*os.Root, string, error) {
 	if err := checkNoGitSegment(cwd, cleaned); err != nil {
 		return nil, "", err
 	}
-	r, rerr := os.OpenRoot(cwd)
+	realCwd, rerr := filepath.EvalSymlinks(cwd)
 	if rerr != nil {
-		return nil, "", fmt.Errorf("open current folder: %w", rerr)
+		return nil, "", fmt.Errorf("resolve current folder: %w", rerr)
+	}
+	if err := checkNoGitSegment(realCwd, cleaned); err != nil {
+		return nil, "", err
+	}
+	r, oerr := os.OpenRoot(realCwd)
+	if oerr != nil {
+		return nil, "", fmt.Errorf("open current folder: %w", oerr)
 	}
 	if cleaned == "." {
 		return r, asChildName, nil
