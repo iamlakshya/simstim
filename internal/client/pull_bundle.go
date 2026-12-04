@@ -105,7 +105,7 @@ func validatePullHeader(ctx context.Context, opt PullBundleOptions, h Host, hdr 
 		}
 	}
 	if hdr.BundleRef != "" {
-		if !isValidBundleRef(hdr.BundleRef) {
+		if !api.ValidGitBundleRef(hdr.BundleRef) {
 			return "", "", "", &UserError{
 				Msg:  fmt.Sprintf("invalid bundle ref %q", CleanLine(hdr.BundleRef)),
 				Hint: "Check the repository on " + h.Name + ".",
@@ -150,13 +150,6 @@ func validatePullHeader(ctx context.Context, opt PullBundleOptions, h Host, hdr 
 		return "", "", "", err
 	}
 	return into, srcRef, qTail, nil
-}
-
-func isValidBundleRef(ref string) bool {
-	if !strings.HasPrefix(ref, "refs/") || len(ref) > 256 {
-		return false
-	}
-	return !strings.Contains(ref, "..") && !strings.ContainsAny(ref, " \t\r\n\x00~^:?*[\\")
 }
 
 func validateGitBranchName(ctx context.Context, repoDir, name, code, hint string) error {

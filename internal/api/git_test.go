@@ -27,3 +27,30 @@ func TestIsValidGitOID(t *testing.T) {
 		}
 	}
 }
+
+func TestValidGitRefPathAndBundleRef(t *testing.T) {
+	goodPaths := []string{"main", "feature/topic-1", "refs/heads/main", "refs/tags/v1.0"}
+	for _, p := range goodPaths {
+		if !ValidGitRefPath(p, 200) {
+			t.Errorf("ValidGitRefPath(%q, 200) = false, want true", p)
+		}
+	}
+	badPaths := []string{
+		"", "/leading", "trailing/", "a//b", "a..b", "a@{b}", "a.", ".hidden",
+		"sub/.hidden", "topic.lock", "a/b.lock/c", "has space", "a~b", "a^b",
+		"a:b", "a?b", "a*b", "a[b", "a\\b", "a\x1bb", "a\u202eb", strings.Repeat("a", 201),
+	}
+	for _, p := range badPaths {
+		if ValidGitRefPath(p, 200) {
+			t.Errorf("ValidGitRefPath(%q, 200) = true, want false", p)
+		}
+	}
+	if !ValidGitBundleRef("refs/heads/feature/ok") {
+		t.Error("ValidGitBundleRef valid ref returned false")
+	}
+	for _, bad := range []string{"refs/", "heads/main", "refs/heads/topic.lock", "refs/heads/topic@{0}", "refs/heads/a\u202eb"} {
+		if ValidGitBundleRef(bad) {
+			t.Errorf("ValidGitBundleRef(%q) = true, want false", bad)
+		}
+	}
+}

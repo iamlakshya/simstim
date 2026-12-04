@@ -122,3 +122,52 @@ func NormalizeRepoOrigin(raw string) string {
 	}
 	return strings.ToLower(s)
 }
+
+// ValidGitRefPath reports whether path is a syntactically safe relative Git
+// reference path (either a full ref such as "refs/heads/main" or a branch
+// suffix such as "topic/fix") within maxLen bytes, enforcing git-check-ref-format
+// safety rules and rejecting control or bidi characters via CleanText.
+func ValidGitRefPath(path string, maxLen int) bool {
+	if path == "" || (maxLen > 0 && len(path) > maxLen) {
+		return false
+	}
+	if strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") ||
+		strings.Contains(path, "//") || strings.Contains(path, "..") ||
+		strings.Contains(path, "@{") || strings.HasSuffix(path, ".") {
+		return false
+	}
+	if strings.ContainsAny(path, " \t\r\n\x00~^:?*[\\") {
+		return false
+	}
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	capLen := maxLen
+	if capLen <= 0 {
+		capLen = len(path)
+	}
+	if CleanText(path, capLen) != path {
+		return false
+	}
+	for seg := range strings.SplitSeq(path, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidGitBundleRef reports whether ref is a safe "refs/..." Git reference
+// accepted in pull bundle requests and headers (at most 256 bytes, with at
+// least one component after "refs/").
+func ValidGitBundleRef(ref string) bool {
+	if !strings.HasPrefix(ref, "refs/") {
+		return false
+	}
+	if strings.TrimPrefix(ref, "refs/") == "" {
+		return false
+	}
+	return ValidGitRefPath(ref, 256)
+}

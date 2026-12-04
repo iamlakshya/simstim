@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
@@ -129,6 +131,165 @@ func TestUploadAndExecKeepBoundedWriteDeadlineAndGuardNilLink(t *testing.T) {
 		case <-done:
 		case <-time.After(500 * time.Millisecond):
 			t.Fatal("handleExecConn blocked indefinitely writing error response to stalled peer")
+		}
+	})
+
+	t.Run("exec_resolves_child_cwd_audit_and_drains_after_guest_eof", func(t *testing.T) {
+		origDrain := bridgeDrainGrace
+		bridgeDrainGrace = 40 * time.Millisecond
+		t.Cleanup(func() { bridgeDrainGrace = origDrain })
+
+		tmp := testhome.TempDir(t, "exch-")
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "st"))
+		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rn"))
+
+		const primID, childID = "prim2345", "chld2345"
+		if err := paths.EnsurePrivateDir(paths.SessionDir(primID)); err != nil {
+			t.Fatal(err)
+		}
+		aud, err := openAuditLog(paths.AuditLog(primID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = aud.Close() })
+
+		supSide, guestSide := net.Pipe()
+		supLink := link.New(supSide, link.Supervisor, link.Options{})
+		guestLink := link.New(guestSide, link.Guest, link.Options{})
+		t.Cleanup(func() {
+			_ = supLink.Close()
+			_ = guestLink.Close()
+		})
+
+		gotExecReqCh := make(chan guest.ExecReq, 1)
+		go func() {
+			// Accept ctl stream and answer one exec request, then accept the KindExec stream and close it immediately.
+			ctlSt, err := guestLink.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			defer func() { _ = ctlSt.Close() }()
+			f, err := proto.Read(bufio.NewReader(ctlSt))
+			if err != nil {
+				return
+			}
+			var req proto.Request
+			if err := json.Unmarshal(f.Payload, &req); err != nil {
+				return
+			}
+			var er guest.ExecReq
+			_ = json.Unmarshal(req.Args, &er)
+			gotExecReqCh <- er
+			_ = proto.NewWriter(ctlSt).WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
+
+			execSt, err := guestLink.Accept(context.Background())
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(execSt, "done\n")
+			_ = execSt.Close()
+		}()
+
+		ctlCtx, ctlCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctlSt, err := supLink.Open(ctlCtx, link.KindCtl, nil)
+		ctlCancel()
+		if err != nil {
+			t.Fatalf("open ctl: %v", err)
+		}
+		t.Cleanup(func() { _ = ctlSt.Close() })
+
+		sup := &Supervisor{
+			id:      primID,
+			m:       &host.Manifest{ID: primID, Cwd: "/work/primary"},
+			log:     slog.New(slog.DiscardHandler),
+			audit:   aud,
+			link:    supLink,
+			ctl:     ctlSt,
+			ctlW:    proto.NewWriter(ctlSt),
+			pending: map[uint64]ctlPending{},
+			doneCh:  make(chan struct{}),
+			sessions: map[string]*sandboxSession{
+				primID:  {id: primID, m: &host.Manifest{ID: primID, Cwd: "/work/primary"}},
+				childID: {id: childID, m: &host.Manifest{ID: childID, SandboxOf: primID, Cwd: "/work/child"}},
+			},
+		}
+		go func() {
+			r := bufio.NewReader(ctlSt)
+			for {
+				f, err := proto.Read(r)
+				if err != nil {
+					return
+				}
+				if f.Type == proto.TResponse {
+					var resp proto.Response
+					if json.Unmarshal(f.Payload, &resp) == nil {
+						sup.ctlMu.Lock()
+						if p, ok := sup.pending[resp.ID]; ok {
+							delete(sup.pending, resp.ID)
+							p.ch <- resp
+						}
+						sup.ctlMu.Unlock()
+					}
+				}
+			}
+		}()
+
+		// 1. Unknown session ID is rejected by resolveStreamSession.
+		var badBuf bytes.Buffer
+		badArgs, _ := json.Marshal(api.ExecArgs{ID: "ghost234", Argv: []string{"pwd"}})
+		sup.handleExecConn(primID, nil, nil, proto.NewWriter(&badBuf), proto.Request{ID: 1, Op: api.OpExec, Args: badArgs})
+		if resp := readSingleProtoResp(t, &badBuf); resp.OK || resp.Error == nil || resp.Error.Code != "not_found" {
+			t.Fatalf("exec unknown session = %+v, want not_found", resp)
+		}
+
+		// 2. Child session exec defaults Cwd to child manifest, audits under childID,
+		// and finishes after guest EOF even when the client leaves stdin open.
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		execDone := make(chan struct{})
+		go func() {
+			defer close(execDone)
+			args, _ := json.Marshal(api.ExecArgs{ID: childID, Argv: []string{"pwd"}})
+			sup.handleExecConn(primID, c1, bufio.NewReader(c1), proto.NewWriter(c1), proto.Request{ID: 2, Op: api.OpExec, Args: args})
+		}()
+
+		cliR := bufio.NewReader(c2)
+		f, err := proto.Read(cliR)
+		if err != nil || f.Type != proto.TResponse {
+			t.Fatalf("read exec response: f=%+v err=%v", f, err)
+		}
+		var okResp proto.Response
+		if err := json.Unmarshal(f.Payload, &okResp); err != nil || !okResp.OK {
+			t.Fatalf("exec response = %+v (err=%v), want OK", okResp, err)
+		}
+
+		// Accept client-side bridge stream and leave it open (never closing stdin).
+		cliLink := link.New(&bufferedConn{Conn: c2, r: cliR}, link.Guest, link.Options{AllowVersionMismatch: true})
+		defer func() { _ = cliLink.Close() }()
+		cliSt, err := cliLink.Accept(context.Background())
+		if err != nil {
+			t.Fatalf("cliLink.Accept: %v", err)
+		}
+		out, _ := io.ReadAll(cliSt)
+		if string(out) != "done\n" {
+			t.Fatalf("exec output = %q, want %q", string(out), "done\n")
+		}
+
+		select {
+		case <-execDone:
+		case <-time.After(time.Second):
+			t.Fatal("handleExecConn stayed blocked with open client stdin after guest EOF")
+		}
+
+		gotReq := <-gotExecReqCh
+		if gotReq.Cwd != "/work/child" {
+			t.Fatalf("guest ExecReq.Cwd = %q, want /work/child", gotReq.Cwd)
+		}
+		audBytes, err := os.ReadFile(paths.AuditLog(primID))
+		if err != nil || !strings.Contains(string(audBytes), `"session":"`+childID+`"`) {
+			t.Fatalf("audit log missing child session %q: (%q, %v)", childID, audBytes, err)
 		}
 	})
 }

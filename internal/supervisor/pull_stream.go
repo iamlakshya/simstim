@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -272,21 +271,7 @@ func sanitizeGuestBundleHeader(hdr api.PullBundleHeader, maxBytes int64, probeOn
 }
 
 func isSafeBundleRef(ref string) bool {
-	if !strings.HasPrefix(ref, "refs/") || len(ref) > 256 {
-		return false
-	}
-	for _, r := range ref {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	if api.CleanText(ref, 256) != ref {
-		return false
-	}
-	if strings.Contains(ref, "..") || strings.ContainsAny(ref, " \t\r\n\x00~^:?*[\\") {
-		return false
-	}
-	return true
+	return api.ValidGitBundleRef(ref)
 }
 
 func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {

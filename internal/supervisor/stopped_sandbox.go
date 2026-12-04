@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -29,11 +30,69 @@ import (
 // in-process sandbox.
 var BundleSandboxFactory func(m *host.Manifest, tmpDir string) (Sandbox, error)
 
-// Test hooks for stoppedSandbox.close timeouts.
+// Test hooks for stoppedSandbox.close timeouts and retry intervals.
 var (
-	stoppedCloseStopTimeoutForTest time.Duration
-	stoppedCloseWaitTimeoutForTest time.Duration
+	stoppedCloseStopTimeoutForTest     time.Duration
+	stoppedCloseWaitTimeoutForTest     time.Duration
+	stoppedCleanupRetryIntervalForTest time.Duration
 )
+
+// stoppedCleanupTracker owns deferred cleanup for temporary stopped sandboxes
+// whose Wait did not confirm exit before Close returned. Each handed-off entry
+// retains the session lock and retries Kill until Wait returns, then runs
+// Destroy, removes tmpDir only if Destroy succeeded, and finally releases the
+// session lock.
+type stoppedCleanupTracker struct {
+	wg sync.WaitGroup
+}
+
+var stoppedCleanups stoppedCleanupTracker
+
+func (t *stoppedCleanupTracker) handoff(primaryID string, sb Sandbox, waitDone <-chan struct{}, tmpDir string, unlock func()) {
+	interval := stoppedCleanupRetryIntervalForTest
+	if interval <= 0 {
+		interval = time.Second
+	}
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		if unlock != nil {
+			defer unlock()
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-waitDone:
+				destroyErr := sb.Destroy()
+				if destroyErr == nil && tmpDir != "" {
+					_ = os.RemoveAll(tmpDir)
+				}
+				if destroyErr != nil && primaryID != "" {
+					recordStoppedCleanupAudit(primaryID, "stopped_sandbox_cleanup_failed",
+						fmt.Sprintf("destroy temporary stopped sandbox after late exit: %v", destroyErr))
+				}
+				return
+			case <-ticker.C:
+				_ = sb.Kill()
+			}
+		}
+	}()
+}
+
+func recordStoppedCleanupAudit(primaryID, event, detail string) {
+	if primaryID == "" {
+		return
+	}
+	if aud, aerr := openAuditLog(paths.AuditLog(primaryID)); aerr == nil {
+		aud.Record(AuditEntry{
+			Event:   event,
+			Session: primaryID,
+			Detail:  api.CleanText(detail, maxDetailRunes),
+		})
+		_ = aud.Close()
+	}
+}
 
 type stoppedSandbox struct {
 	primary *host.Manifest
@@ -45,14 +104,7 @@ type stoppedSandbox struct {
 
 func (ss *stoppedSandbox) Close() {
 	if err := ss.close(); err != nil && ss.primary != nil {
-		if aud, aerr := openAuditLog(paths.AuditLog(ss.primary.ID)); aerr == nil {
-			aud.Record(AuditEntry{
-				Event:   "stopped_sandbox_cleanup_failed",
-				Session: ss.primary.ID,
-				Detail:  api.CleanText(err.Error(), maxDetailRunes),
-			})
-			_ = aud.Close()
-		}
+		recordStoppedCleanupAudit(ss.primary.ID, "stopped_sandbox_cleanup_failed", err.Error())
 	}
 }
 
@@ -60,14 +112,19 @@ func (ss *stoppedSandbox) close() error {
 	if ss == nil {
 		return nil
 	}
-	if ss.unlock != nil {
-		defer ss.unlock()
-	}
+	unlock := ss.unlock
+	ss.unlock = nil
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 	if ss.link != nil {
 		_ = ss.link.Close()
 	}
 	var cleanupErr error
 	terminated := true
+	var waitDone <-chan struct{}
 	if ss.sb != nil {
 		stopTimeout := 3 * time.Second
 		if stoppedCloseStopTimeoutForTest > 0 {
@@ -77,17 +134,29 @@ func (ss *stoppedSandbox) close() error {
 		if stoppedCloseWaitTimeoutForTest > 0 {
 			waitTimeout = stoppedCloseWaitTimeoutForTest
 		}
-		terminated, cleanupErr = stopAndWaitSandbox(ss.sb, stopTimeout, waitTimeout)
+		terminated, waitDone, cleanupErr = stopAndWaitSandbox(ss.sb, stopTimeout, waitTimeout)
 	}
-	// Preserve ss.tmpDir when termination cannot be confirmed so live sandbox
-	// recovery state is not deleted while the process may still be running.
-	if terminated && ss.tmpDir != "" {
+	if !terminated {
+		// Retain ownership, tmpDir and session lock exclusion until Wait
+		// confirms exit; the retry owner will Destroy, remove tmpDir and
+		// release unlock once the process exits.
+		primaryID := ""
+		if ss.primary != nil {
+			primaryID = ss.primary.ID
+		}
+		handoffUnlock := unlock
+		unlock = nil
+		stoppedCleanups.handoff(primaryID, ss.sb, waitDone, ss.tmpDir, handoffUnlock)
+		return cleanupErr
+	}
+	// Remove ss.tmpDir only when termination is confirmed and Destroy succeeded.
+	if cleanupErr == nil && ss.tmpDir != "" {
 		_ = os.RemoveAll(ss.tmpDir)
 	}
 	return cleanupErr
 }
 
-func stopAndWaitSandbox(sb Sandbox, stopTimeout, waitTimeout time.Duration) (bool, error) {
+func stopAndWaitSandbox(sb Sandbox, stopTimeout, waitTimeout time.Duration) (bool, <-chan struct{}, error) {
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), stopTimeout)
 	stopErr := sb.Stop(stopCtx, min(2*time.Second, stopTimeout))
 	stopCancel()
@@ -108,18 +177,16 @@ func stopAndWaitSandbox(sb Sandbox, stopTimeout, waitTimeout time.Duration) (boo
 		killErr = sb.Kill()
 		terminated = waitWithTimeout(waitDone, min(waitTimeout, time.Second))
 	}
-
-	destroyErr := sb.Destroy()
-	if !terminated && destroyErr == nil {
-		terminated = waitWithTimeout(waitDone, min(waitTimeout, 200*time.Millisecond))
-	}
 	if !terminated {
-		if joined := errors.Join(stopErr, killErr, destroyErr); joined != nil {
-			return false, fmt.Errorf("temporary stopped sandbox did not exit within %s: %w. Try: Check host doctor and running sandbox processes", waitTimeout, joined)
+		if joined := errors.Join(stopErr, killErr); joined != nil {
+			return false, waitDone, fmt.Errorf("temporary stopped sandbox did not exit within %s: %w. Try: Check host doctor and running sandbox processes", waitTimeout, joined)
 		}
-		return false, fmt.Errorf("temporary stopped sandbox did not exit within %s. Try: Check host doctor and running sandbox processes", waitTimeout)
+		return false, waitDone, fmt.Errorf("temporary stopped sandbox did not exit within %s. Try: Check host doctor and running sandbox processes", waitTimeout)
 	}
-	return true, nil
+	if destroyErr := sb.Destroy(); destroyErr != nil {
+		return true, nil, fmt.Errorf("destroy temporary stopped sandbox: %w. Try: Check host doctor and running sandbox processes", destroyErr)
+	}
+	return true, nil, nil
 }
 
 func waitWithTimeout(done <-chan struct{}, d time.Duration) bool {
@@ -237,7 +304,13 @@ func bootStoppedSandboxLocked(primary *host.Manifest, tmpPrefix, opDesc string) 
 	conn, err := sb.Start(bootCtx)
 	bootCancel()
 	if err != nil {
-		_ = sb.Destroy()
+		if derr := sb.Destroy(); derr != nil {
+			return nil, &proto.Error{
+				Code:    "sandbox_boot",
+				Message: fmt.Sprintf("could not start temporary sandbox: %v (cleanup failed, preserved %s: %v)", err, tmpDir, derr),
+				Hint:    "Check host doctor and try again.",
+			}
+		}
 		_ = os.RemoveAll(tmpDir)
 		return nil, &proto.Error{Code: "sandbox_boot", Message: "could not start temporary sandbox: " + err.Error(), Hint: "Check host doctor and try again."}
 	}

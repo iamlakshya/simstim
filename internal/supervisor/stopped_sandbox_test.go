@@ -390,8 +390,13 @@ func (s *stubCloseSandbox) Wait() Exit {
 
 func TestStoppedSandboxCloseEscalatesKillBoundsWaitAndUnlocks(t *testing.T) {
 	origWait := stoppedCloseWaitTimeoutForTest
+	origRetry := stoppedCleanupRetryIntervalForTest
 	stoppedCloseWaitTimeoutForTest = 60 * time.Millisecond
-	t.Cleanup(func() { stoppedCloseWaitTimeoutForTest = origWait })
+	stoppedCleanupRetryIntervalForTest = 15 * time.Millisecond
+	t.Cleanup(func() {
+		stoppedCloseWaitTimeoutForTest = origWait
+		stoppedCleanupRetryIntervalForTest = origRetry
+	})
 
 	// 1. Stop fails, Kill succeeds and terminates sandbox -> clean close, tmpDir removed, unlocked.
 	tmp1 := t.TempDir()
@@ -408,17 +413,40 @@ func TestStoppedSandboxCloseEscalatesKillBoundsWaitAndUnlocks(t *testing.T) {
 		t.Fatalf("tmp1 still exists after confirmed stop: err=%v", err)
 	}
 
-	// 2. Stop, Kill, and Destroy all fail while Wait stays blocked -> bounded return, unlocked, tmpDir preserved.
+	// 2. Confirmed exit where Destroy fails -> returns actionable error, unlocks, preserves tmpDir.
+	tmpDestroy := t.TempDir()
+	unlockedDestroy := false
+	sbDestroy := &stubCloseSandbox{killCloses: true, stopErr: errors.New("stop failed"), destroyErr: errors.New("cgroup busy"), done: make(chan struct{})}
+	ssDestroy := &stoppedSandbox{sb: sbDestroy, tmpDir: tmpDestroy, unlock: func() { unlockedDestroy = true }}
+	if err := ssDestroy.close(); err == nil || !strings.Contains(err.Error(), "cgroup busy") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("ssDestroy.close() = %v, want destroy error with Try:", err)
+	}
+	if sbDestroy.destroyCalls != 1 || !unlockedDestroy {
+		t.Fatalf("ssDestroy state: destroy=%d unlocked=%v, want 1 and true", sbDestroy.destroyCalls, unlockedDestroy)
+	}
+	if _, statErr := os.Stat(tmpDestroy); statErr != nil {
+		t.Fatalf("tmpDestroy was deleted despite Destroy error: %v", statErr)
+	}
+
+	// 3. Stop and Kill fail while Wait stays blocked -> bounded return, Destroy NOT called yet,
+	// lock retained and tmpDir preserved until deferred retry owner observes exit.
 	tmp2 := t.TempDir()
+	var unlockMu sync.Mutex
 	unlocked2 := false
 	sb2 := &stubCloseSandbox{
-		stopErr:    errors.New("launcher kill failed"),
-		killErr:    errors.New("launcher kill failed"),
-		destroyErr: errors.New("launcher kill failed"),
-		done:       make(chan struct{}),
+		stopErr: errors.New("launcher kill failed"),
+		killErr: errors.New("launcher kill failed"),
+		done:    make(chan struct{}),
 	}
-	defer close(sb2.done)
-	ss2 := &stoppedSandbox{sb: sb2, tmpDir: tmp2, unlock: func() { unlocked2 = true }}
+	ss2 := &stoppedSandbox{
+		sb:     sb2,
+		tmpDir: tmp2,
+		unlock: func() {
+			unlockMu.Lock()
+			unlocked2 = true
+			unlockMu.Unlock()
+		},
+	}
 	start := time.Now()
 	err := ss2.close()
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -427,11 +455,64 @@ func TestStoppedSandboxCloseEscalatesKillBoundsWaitAndUnlocks(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Try:") {
 		t.Fatalf("ss2.close() = %v, want actionable error with Try:", err)
 	}
-	if !sb2.killCalled || sb2.destroyCalls != 1 || !unlocked2 {
-		t.Fatalf("ss2 state: kill=%v destroy=%d unlocked=%v", sb2.killCalled, sb2.destroyCalls, unlocked2)
+	sb2.mu.Lock()
+	killBefore, destroyBefore := sb2.killCalled, sb2.destroyCalls
+	sb2.mu.Unlock()
+	unlockMu.Lock()
+	unlockedBefore := unlocked2
+	unlockMu.Unlock()
+	if !killBefore || destroyBefore != 0 || unlockedBefore {
+		t.Fatalf("ss2 before exit: kill=%v destroy=%d unlocked=%v, want true, 0, false", killBefore, destroyBefore, unlockedBefore)
 	}
 	if _, statErr := os.Stat(tmp2); statErr != nil {
 		t.Fatalf("tmp2 was deleted despite unconfirmed termination: %v", statErr)
+	}
+
+	// Once the process eventually exits, the deferred cleanup owner calls Destroy,
+	// removes tmp2, and releases the session lock.
+	close(sb2.done)
+	stoppedCleanups.wg.Wait()
+	sb2.mu.Lock()
+	destroyAfter := sb2.destroyCalls
+	sb2.mu.Unlock()
+	unlockMu.Lock()
+	unlockedAfter := unlocked2
+	unlockMu.Unlock()
+	if destroyAfter != 1 || !unlockedAfter {
+		t.Fatalf("ss2 after late exit: destroy=%d unlocked=%v, want 1 and true", destroyAfter, unlockedAfter)
+	}
+	if _, statErr := os.Stat(tmp2); !os.IsNotExist(statErr) {
+		t.Fatalf("tmp2 still exists after deferred cleanup succeeded: %v", statErr)
+	}
+
+	// 4. bootStoppedSandboxLocked Start failure + Destroy failure preserves tmpDir and surfaces cleanup error.
+	home := testhome.TempDir(t, "bootd-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	var createdTmp string
+	prevFactory := BundleSandboxFactory
+	BundleSandboxFactory = func(_ *host.Manifest, tmpDir string) (Sandbox, error) {
+		createdTmp = tmpDir
+		return &stubCloseSandbox{destroyErr: errors.New("destroy blew up"), done: make(chan struct{})}, nil
+	}
+	t.Cleanup(func() { BundleSandboxFactory = prevFactory })
+	_, perr := bootStoppedSandboxLocked(&host.Manifest{
+		ID:   "boot2345",
+		Name: "boot-fail",
+		Wall: &host.WallRecord{Level: "process", Driver: "plain"},
+	}, "bootfail-", "pull")
+	if perr == nil || perr.Code != "sandbox_boot" || !strings.Contains(perr.Message, "destroy blew up") {
+		t.Fatalf("bootStoppedSandboxLocked = %+v, want sandbox_boot with destroy error", perr)
+	}
+	if createdTmp == "" {
+		t.Fatal("BundleSandboxFactory was not called")
+	}
+	if _, statErr := os.Stat(createdTmp); statErr != nil {
+		t.Fatalf("createdTmp was removed despite Destroy failure: %v", statErr)
 	}
 }
 

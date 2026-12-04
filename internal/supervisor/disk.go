@@ -1,22 +1,32 @@
 package supervisor
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
 )
 
-// defaultDiskFreePercent is the minimum free filesystem percentage required
-// under the session folder before the supervisor stops the sandbox (spec 17.1,
-// question 101).
-const defaultDiskFreePercent = 5
+const (
+	// defaultDiskFreePercent is the minimum free filesystem percentage required
+	// under the session folder before the supervisor stops the sandbox (spec 17.1,
+	// question 101).
+	defaultDiskFreePercent = 5
+
+	diskWalkBatchSize   = 256
+	diskWalkMaxEntries  = 200_000
+	diskWalkMaxDuration = 2 * time.Second
+)
 
 // DefaultDiskUsageFunc reads available and total filesystem bytes when
 // Options.DiskUsageFunc is nil. Production leaves this as host.DiskUsage;
@@ -76,10 +86,27 @@ func (s *Supervisor) checkDisk(now time.Time) {
 				s.triggerDiskFull(detail)
 				return
 			}
-		} else if used := dirSize(sessDir); used > diskMax {
-			detail := fmt.Sprintf("session used %d bytes, above disk_max %d bytes", used, diskMax)
-			s.triggerDiskFull(detail)
-			return
+		} else {
+			used, budgetHit, err := dirSizeBounded(sessDir, diskMax, s.doneCh, diskWalkMaxEntries, diskWalkMaxDuration)
+			if used > diskMax {
+				detail := fmt.Sprintf("session used %d bytes, above disk_max %d bytes", used, diskMax)
+				s.triggerDiskFull(detail)
+				return
+			}
+			if err != nil && !errors.Is(err, context.Canceled) {
+				if s.log != nil {
+					s.log.Warn("could not measure session disk usage", "dir", sessDir, "counted_bytes", used, "err", err)
+				}
+				if s.audit != nil {
+					s.audit.Record(AuditEntry{
+						Event:   "disk_check_failed",
+						Session: s.id,
+						Detail:  api.CleanText(fmt.Sprintf("could not measure session disk usage: %v", err), maxDetailRunes),
+					})
+				}
+			} else if budgetHit && s.log != nil {
+				s.log.Warn("session disk usage check hit traversal budget", "dir", sessDir, "counted_bytes", used)
+			}
 		}
 	}
 
@@ -115,19 +142,118 @@ func (s *Supervisor) triggerDiskFull(detail string) {
 	s.requestStopKind(stopKindDiskFull, "disk_full: "+detail, true)
 }
 
-func dirSize(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil //nolint:nilerr // best-effort walk skips entries that vanish while measuring
+// dirSizeBounded sums regular file sizes under root using bounded ReadDir
+// batches, stopping immediately when total exceeds limit, done closes, or the
+// entry/time budget expires. Vanished entries (fs.ErrNotExist) are skipped; the
+// first non-ErrNotExist error (such as EACCES on a guest-unreadable directory)
+// is retained and returned so callers never silently treat unreadable trees as
+// zero bytes, while still continuing to detect limit breaches in readable peers.
+func dirSizeBounded(root string, limit int64, done <-chan struct{}, maxEntries int, maxDur time.Duration) (int64, bool, error) {
+	var (
+		total    int64
+		entries  int
+		firstErr error
+		deadline time.Time
+	)
+	if maxDur > 0 {
+		deadline = time.Now().Add(maxDur)
+	}
+	stack := []string{root}
+	for len(stack) > 0 {
+		if diskWalkStopped(done) {
+			return total, false, context.Canceled
 		}
-		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
-			return nil
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return total, true, firstErr
 		}
-		if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
-			total += fi.Size()
+		dir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		exceeded, budgetHit, canceled := walkOneDirBatch(dir, limit, done, maxEntries, deadline, &total, &entries, &stack, &firstErr)
+		if exceeded {
+			return total, false, nil
 		}
-		return nil
-	})
-	return total
+		if canceled {
+			return total, false, context.Canceled
+		}
+		if budgetHit {
+			return total, true, firstErr
+		}
+	}
+	return total, false, firstErr
+}
+
+func walkOneDirBatch(
+	dir string,
+	limit int64,
+	done <-chan struct{},
+	maxEntries int,
+	deadline time.Time,
+	total *int64,
+	entries *int,
+	stack *[]string,
+	firstErr *error,
+) (exceeded, budgetHit, canceled bool) {
+	f, err := os.Open(dir)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) && *firstErr == nil {
+			*firstErr = err
+		}
+		return false, false, false
+	}
+	defer f.Close()
+
+	for {
+		if diskWalkStopped(done) {
+			return false, false, true
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return false, true, false
+		}
+		batch, rerr := f.ReadDir(diskWalkBatchSize)
+		for _, d := range batch {
+			*entries++
+			if maxEntries > 0 && *entries > maxEntries {
+				return false, true, false
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				continue
+			}
+			if d.IsDir() {
+				*stack = append(*stack, filepath.Join(dir, d.Name()))
+				continue
+			}
+			fi, ierr := d.Info()
+			if ierr != nil {
+				if !errors.Is(ierr, fs.ErrNotExist) && *firstErr == nil {
+					*firstErr = ierr
+				}
+				continue
+			}
+			if fi.Mode().IsRegular() {
+				*total += fi.Size()
+				if limit > 0 && *total > limit {
+					return true, false, false
+				}
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			return false, false, false
+		}
+		if rerr != nil {
+			if !errors.Is(rerr, fs.ErrNotExist) && *firstErr == nil {
+				*firstErr = rerr
+			}
+			return false, false, false
+		}
+	}
+}
+
+func diskWalkStopped(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }

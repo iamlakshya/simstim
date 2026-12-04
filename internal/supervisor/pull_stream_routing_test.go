@@ -35,7 +35,14 @@ func TestIsSafeBundleRefRejectsControlAndBidi(t *testing.T) {
 	}
 	bad := []string{
 		"heads/main",
+		"refs/",
 		"refs/heads/a..b",
+		"refs/heads/topic.lock",
+		"refs/heads/topic@{old",
+		"refs/heads/a//b",
+		"refs/heads/main/",
+		"refs/heads/.hidden",
+		"refs/heads/trailing.",
 		"refs/heads/a\x1b[31mb",
 		"refs/heads/a\x7fb",
 		"refs/heads/a\u202eb",

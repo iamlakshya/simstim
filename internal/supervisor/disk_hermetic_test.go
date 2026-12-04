@@ -1,12 +1,16 @@
 package supervisor
 
 import (
+	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // abundantTestDiskUsage returns a healthy 50% free reading (50 GiB of 100 GiB)
@@ -165,4 +169,57 @@ func optionsExprSetsDiskUsage(expr ast.Expr) bool {
 		return true
 	}
 	return false
+}
+
+func TestDirSizeBoundedEarlyExitBudgetCancelAndErrors(t *testing.T) {
+	root := t.TempDir()
+	for i := range 6 {
+		name := filepath.Join(root, "f"+string(rune('a'+i))+".bin")
+		if err := os.WriteFile(name, make([]byte, 512), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Early exit once limit is exceeded.
+	used, budgetHit, err := dirSizeBounded(root, 700, nil, 1000, time.Second)
+	if err != nil || budgetHit || used <= 700 || used >= 6*512 {
+		t.Fatalf("dirSizeBounded(limit=700) = (%d, %v, %v), want >700 and <3072 with no error/budgetHit", used, budgetHit, err)
+	}
+
+	// 2. Entry budget stops walk and reports budgetHit.
+	_, budgetHit, err = dirSizeBounded(root, 1<<20, nil, 2, time.Second)
+	if err != nil || !budgetHit {
+		t.Fatalf("dirSizeBounded(maxEntries=2) = (budgetHit=%v, err=%v), want (true, nil)", budgetHit, err)
+	}
+
+	// 3. Closed done channel cancels walk promptly.
+	done := make(chan struct{})
+	close(done)
+	if _, _, err := dirSizeBounded(root, 1<<20, done, 1000, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("dirSizeBounded(closed done) err = %v, want context.Canceled", err)
+	}
+
+	// 4. Unreadable subdirectory returns error instead of silently returning 0,
+	// while still counting readable peer files.
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(root, "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "hidden.bin"), make([]byte, 4096), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+
+		used, _, err := dirSizeBounded(root, 1<<20, nil, 1000, time.Second)
+		if err == nil {
+			t.Fatalf("dirSizeBounded with chmod 000 subdir returned nil error (used=%d), want permission error", used)
+		}
+		if used != 6*512 {
+			t.Fatalf("dirSizeBounded readable peer total = %d, want %d", used, 6*512)
+		}
+	}
 }

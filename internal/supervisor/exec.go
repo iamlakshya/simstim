@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -22,7 +20,7 @@ import (
 // AllowVersionMismatch) carrying one KindExec stream spliced to the guest's
 // KindExec stream. Closing the client's stream immediately closes the guest's
 // stream so guest init kills the running command.
-func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) {
+func (s *Supervisor) handleExecConn(sessionID string, conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) {
 	fail := func(code, msg, hint string) {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{
 			ID:    req.ID,
@@ -34,6 +32,11 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 		fail("bad_request", "exec requires a command", "Pass a command after --.")
 		return
 	}
+	targetID, perr := s.resolveStreamSession(sessionID, a.ID)
+	if perr != nil {
+		writeResponse(w, req.ID, nil, perr)
+		return
+	}
 	s.mu.Lock()
 	if s.ended || s.stopping {
 		s.mu.Unlock()
@@ -42,7 +45,11 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 	}
 	cwd := a.Cwd
 	if cwd == "" {
-		cwd = s.m.Cwd
+		if sess := s.sessions[targetID]; sess != nil && sess.m != nil && sess.m.Cwd != "" {
+			cwd = sess.m.Cwd
+		} else if s.m != nil {
+			cwd = s.m.Cwd
+		}
 	}
 	s.mu.Unlock()
 
@@ -87,7 +94,7 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 		return
 	}
 
-	s.audit.Record(AuditEntry{Event: "exec", Session: s.id, Detail: api.CleanText(a.Argv[0], 100)})
+	s.audit.Record(AuditEntry{Event: "exec", Session: targetID, Detail: api.CleanText(a.Argv[0], 100)})
 
 	// Switch the connection to an internal/link streaming session (spec 10.5).
 	clientLink := link.New(&bufferedConn{Conn: conn, r: r}, link.Supervisor, link.Options{
@@ -104,45 +111,18 @@ func (s *Supervisor) handleExecConn(conn net.Conn, r *bufio.Reader, w *proto.Wri
 	}
 	defer func() { _ = clientSt.Close() }()
 
-	spliceCtx, cancelSplice := context.WithCancel(context.Background())
-	var watchWG sync.WaitGroup
-	watchWG.Add(2)
+	spliceDone := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
-		defer watchWG.Done()
+		defer close(watchDone)
 		select {
 		case <-s.doneCh:
-			cancelSplice()
 			_ = guestSt.Close()
 			_ = clientSt.Close()
-		case <-spliceCtx.Done():
+		case <-spliceDone:
 		}
 	}()
-
-	// If the client closes its stream both ways (disconnect or Ctrl+C), close
-	// the guest stream immediately so guest init kills the command even when
-	// stdin was already closed and the command produces no output.
-	go func() {
-		defer watchWG.Done()
-		if clientSt.WaitPeerGone(spliceCtx) {
-			_ = guestSt.Close()
-		}
-	}()
-	defer func() {
-		cancelSplice()
-		watchWG.Wait()
-	}()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(clientSt, guestSt)
-		_ = clientSt.CloseWrite()
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(guestSt, clientSt)
-		_ = guestSt.CloseWrite()
-	}()
-	wg.Wait()
+	spliceBridgeStreams(clientSt, guestSt)
+	close(spliceDone)
+	<-watchDone
 }

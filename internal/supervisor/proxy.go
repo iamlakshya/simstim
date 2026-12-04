@@ -170,7 +170,7 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case api.OpSpawn:
 		s.handleSpawn(w, req)
 	case api.OpExec:
-		s.handleExecConn(conn, r, w, req)
+		s.handleExecConn(sessionID, conn, r, w, req)
 		return false
 	case api.OpPortGrant:
 		s.handlePortGrant(w, req)

@@ -21,10 +21,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
-const (
-	streamOpenTimeout = 15 * time.Second
-	bridgeDrainGrace  = 5 * time.Second
-)
+const streamOpenTimeout = 15 * time.Second
+
+var bridgeDrainGrace = 5 * time.Second
 
 func isStreamRequest(op string) bool {
 	return op == api.OpSFTP || op == api.OpSSHExec || op == api.OpSSHOpen || op == api.OpPort || op == "pull.bundle"

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -356,28 +357,7 @@ func IsAllowedSessionBranch(branch, branchPrefix string) bool {
 // ValidGitBranchSuffix verifies a branch name suffix after the session prefix
 // following git-check-ref-format safety rules.
 func ValidGitBranchSuffix(suffix string) bool {
-	if suffix == "" || len(suffix) > 200 {
-		return false
-	}
-	if strings.HasPrefix(suffix, "/") || strings.HasSuffix(suffix, "/") ||
-		strings.Contains(suffix, "//") || strings.Contains(suffix, "..") ||
-		strings.Contains(suffix, "@{") || strings.HasSuffix(suffix, ".") {
-		return false
-	}
-	if strings.ContainsAny(suffix, " \t\r\n\x00~^:?*[\\") {
-		return false
-	}
-	for i := range len(suffix) {
-		if suffix[i] < 0x20 || suffix[i] == 0x7f {
-			return false
-		}
-	}
-	for seg := range strings.SplitSeq(suffix, "/") {
-		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".lock") {
-			return false
-		}
-	}
-	return true
+	return api.ValidGitRefPath(suffix, 200)
 }
 
 func sessionBranchPrefixFor(sessionID string) string {
