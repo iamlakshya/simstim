@@ -76,8 +76,9 @@ func (r *runner) serveExec(ctx context.Context, st *link.Stream) {
 }
 
 const (
-	execTimeoutWriteGrace = 200 * time.Millisecond
-	execExitWriteTimeout  = 2 * time.Second
+	execTimeoutWriteGrace  = 200 * time.Millisecond
+	execPostExitDrainGrace = 200 * time.Millisecond
+	execExitWriteTimeout   = 2 * time.Second
 )
 
 type execStreamWriter struct {
@@ -164,7 +165,7 @@ func (r *runner) runCtlExecSession(
 	sw *execStreamWriter,
 	cmd *exec.Cmd,
 	stdinPipe io.WriteCloser,
-	stdoutPipe, stderrPipe io.ReadCloser,
+	stdoutPipe, stderrPipe *os.File,
 	timeoutMS int64,
 	timedOut *atomic.Bool,
 	releaseManaged func(),
@@ -187,10 +188,32 @@ func (r *runner) runCtlExecSession(
 	watchDone := r.watchExecControl(ctx, execCtx, st, pid, timeoutMS, reaped, timedOut, &peerGone)
 
 	outWG := startCtlExecOutputPumps(sw, stdoutPipe, stderrPipe)
-	outWG.Wait()
+	outDone := make(chan struct{})
+	go func() {
+		outWG.Wait()
+		close(outDone)
+	}()
+
+	// Reap the direct child before joining output pumps so a grandchild in a
+	// separate session/process group retaining stdout or stderr cannot block
+	// wait, exit reporting or shutdown indefinitely.
 	waitErr := cmd.Wait()
 	close(reaped)
 	releaseManaged()
+
+	drainTimer := time.NewTimer(execPostExitDrainGrace)
+	select {
+	case <-outDone:
+		drainTimer.Stop()
+	case <-drainTimer.C:
+		_ = stdoutPipe.SetReadDeadline(time.Now())
+		_ = stderrPipe.SetReadDeadline(time.Now())
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		<-outDone
+	}
+	_ = stdoutPipe.Close()
+	_ = stderrPipe.Close()
 
 	cancelExec()
 	<-watchDone
@@ -294,7 +317,8 @@ func (r *runner) startCtlExecCmd(
 	argv []string,
 	cwd string,
 	env []string,
-) (cmd *exec.Cmd, stdinPipe io.WriteCloser, stdoutPipe, stderrPipe io.ReadCloser, release func(), err error) {
+) (cmd *exec.Cmd, stdinPipe io.WriteCloser, stdoutPipe, stderrPipe *os.File, release func(), err error) {
+	var outW, errW *os.File
 	cmd, release, err = r.startAgentManagedCmd(func(cgFD int) (*exec.Cmd, func(), error) {
 		c := exec.CommandContext(context.WithoutCancel(ctx), exePath, argv[1:]...)
 		c.Args = append([]string{argv[0]}, argv[1:]...)
@@ -311,28 +335,36 @@ func (r *runner) startCtlExecCmd(
 		if ierr != nil {
 			return nil, nil, fmt.Errorf("stdin pipe: %w", ierr)
 		}
-		out, oerr := c.StdoutPipe()
+		or, ow, oerr := os.Pipe()
 		if oerr != nil {
 			_ = in.Close()
 			return nil, nil, fmt.Errorf("stdout pipe: %w", oerr)
 		}
-		errPipe, eerr := c.StderrPipe()
+		er, ew, eerr := os.Pipe()
 		if eerr != nil {
 			_ = in.Close()
-			_ = out.Close()
+			_ = or.Close()
+			_ = ow.Close()
 			return nil, nil, fmt.Errorf("stderr pipe: %w", eerr)
 		}
-		stdinPipe, stdoutPipe, stderrPipe = in, out, errPipe
+		c.Stdout = ow
+		c.Stderr = ew
+		stdinPipe, stdoutPipe, stderrPipe = in, or, er
+		outW, errW = ow, ew
 		cleanup := func() {
 			_ = in.Close()
-			_ = out.Close()
-			_ = errPipe.Close()
+			_ = or.Close()
+			_ = ow.Close()
+			_ = er.Close()
+			_ = ew.Close()
 		}
 		return c, cleanup, nil
 	}, true, true)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
+	_ = outW.Close()
+	_ = errW.Close()
 	return cmd, stdinPipe, stdoutPipe, stderrPipe, release, nil
 }
 

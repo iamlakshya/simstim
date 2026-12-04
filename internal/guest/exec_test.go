@@ -7,8 +7,11 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -126,4 +129,75 @@ func TestExecTimeoutUnblocksStalledStreamWrite(t *testing.T) {
 	if leftover != 0 {
 		t.Fatalf("leftover managed PIDs after timed-out stalled exec = %d, want 0", leftover)
 	}
+}
+
+func TestExecBoundedOutputDrainWhenDetachedGrandchildHoldsPipeOpen(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not installed")
+	}
+	tmp := t.TempDir()
+	pidFile := filepath.Join(tmp, "grandchild.pid")
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	r := &runner{
+		runDir:  tmp,
+		managed: map[int]struct{}{},
+		execs:   map[string]*pendingExec{},
+	}
+	if perr := r.registerExec(ExecReq{
+		ID:        "orphan1",
+		Argv:      []string{"/bin/sh", "-c", `setsid sh -c 'echo $$ > "$1"; exec sleep 30' _ "$1" & echo direct-out; sleep 30`, "_", pidFile},
+		Cwd:       tmp,
+		TimeoutMS: 100,
+	}); perr != nil {
+		t.Fatalf("registerExec: %+v", perr)
+	}
+
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+
+	guestSess := link.New(c1, link.Guest, link.Options{})
+	supSess := link.New(c2, link.Supervisor, link.Options{})
+	defer guestSess.Close()
+	defer supSess.Close()
+
+	execDone := make(chan struct{})
+	go func() {
+		defer close(execDone)
+		st, err := guestSess.Accept(t.Context())
+		if err != nil {
+			return
+		}
+		r.serveExec(t.Context(), st)
+	}()
+
+	st, err := supSess.Open(t.Context(), link.KindExec, ExecHeader{ID: "orphan1"})
+	if err != nil {
+		t.Fatalf("open exec stream: %v", err)
+	}
+	defer st.Close()
+	_ = st.CloseWrite()
+
+	var out, errOut bytes.Buffer
+	code, err := api.ReadExecStream(st, &out, &errOut)
+	if err != nil {
+		t.Fatalf("ReadExecStream: %v", err)
+	}
+	if code != 124 {
+		t.Fatalf("exit code = %d, want 124 (stdout=%q stderr=%q)", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "direct-out") {
+		t.Fatalf("stdout = %q, want direct-out", out.String())
+	}
+	<-execDone
+
+	// stopActiveExecs must return immediately instead of deadlocking on the orphan's pipe.
+	r.stopActiveExecs()
 }
