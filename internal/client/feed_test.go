@@ -137,7 +137,7 @@ func TestSyncFeedUnavailableReturnsSpecError(t *testing.T) {
 	if !strings.Contains(ue.Msg, "The copy from the release stays in use") {
 		t.Errorf("msg = %q, want spec 7.11 release-copy fallback text", ue.Msg)
 	}
-	wantHint := brand.Name + " host upgrade box --feed again later"
+	wantHint := brand.Name + " host upgrade box --feed (try again later)"
 	if ue.Hint != wantHint {
 		t.Errorf("hint = %q, want %q", ue.Hint, wantHint)
 	}
@@ -213,18 +213,30 @@ func TestSyncFeedAbortsOnMalformedMALEntryAndEnforcesBudgets(t *testing.T) {
 	if err := os.WriteFile(zipPath, multiZip, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := extractMALFromOSVZipWithBudget(zipPath, "npm", &feedExtractBudget{
+	if _, err := extractMALFromOSVZipWithBudget(context.Background(), zipPath, "npm", &feedExtractBudget{
 		maxRawBytes:     maxOSVTotalRawBytes,
 		maxDecodedBytes: feed.MaxDecodedBytes,
 		maxRecords:      1,
 	}); err == nil || !strings.Contains(err.Error(), "record cap") {
 		t.Fatalf("record cap err = %v, want record cap error", err)
 	}
-	if _, err := extractMALFromOSVZipWithBudget(zipPath, "npm", &feedExtractBudget{
+	if _, err := extractMALFromOSVZipWithBudget(context.Background(), zipPath, "npm", &feedExtractBudget{
 		maxRawBytes:     maxOSVTotalRawBytes,
 		maxDecodedBytes: 100,
 		maxRecords:      100,
 	}); err == nil || !strings.Contains(err.Error(), "decoded feed exceeds") {
 		t.Fatalf("decoded byte cap err = %v, want decoded feed cap error", err)
+	}
+
+	// 4. Context cancellation stops zip extraction cleanly, and normalizeOSVVersions deduplicates sorted versions.
+	cctx, cancelExtract := context.WithCancel(context.Background())
+	cancelExtract()
+	if _, err := extractMALFromOSVZipWithBudget(cctx, zipPath, "npm", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled extractMALFromOSVZipWithBudget = %v, want context.Canceled", err)
+	}
+	gotVers := normalizeOSVVersions([]string{" 2.0.0 ", "", "1.0.0", "2.0.0", "1.0.0", "3.0.0"})
+	wantVers := []string{"1.0.0", "2.0.0", "3.0.0"}
+	if strings.Join(gotVers, ",") != strings.Join(wantVers, ",") {
+		t.Fatalf("normalizeOSVVersions = %v, want %v", gotVers, wantVers)
 	}
 }

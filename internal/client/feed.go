@@ -194,7 +194,7 @@ func SyncFeed(ctx context.Context, conn *Conn, opts SyncFeedOptions) (api.FeedIn
 func feedUnavailableErr(hostName string, cause error) *UserError {
 	return &UserError{
 		Msg:  fmt.Sprintf("the malicious-package feed could not be downloaded: %v. The copy from the release stays in use", cause),
-		Hint: fmt.Sprintf("%s host upgrade %s --feed again later", brand.Name, ShellQuote(hostName)),
+		Hint: fmt.Sprintf("%s host upgrade %s --feed (try again later)", brand.Name, ShellQuote(hostName)),
 		Code: "feed_unavailable",
 		Kind: KindFailed,
 	}
@@ -233,7 +233,7 @@ func downloadOSVEcosystemMAL(ctx context.Context, hc *http.Client, baseURL, ecos
 	if n > maxOSVZipBytes {
 		return nil, fmt.Errorf("OSV %s archive exceeds %d byte cap", ecosystem, maxOSVZipBytes)
 	}
-	return extractMALFromOSVZipWithBudget(tmpPath, ecosystem, budget)
+	return extractMALFromOSVZipWithBudget(ctx, tmpPath, ecosystem, budget)
 }
 
 type osvAffectedRange struct {
@@ -254,7 +254,13 @@ type osvVulnDoc struct {
 	Affected []osvAffectedEntry `json:"affected"`
 }
 
-func extractMALFromOSVZipWithBudget(zipPath, defaultEcosystem string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
+func extractMALFromOSVZipWithBudget(ctx context.Context, zipPath, defaultEcosystem string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if budget == nil {
 		budget = defaultFeedExtractBudget()
 	}
@@ -266,6 +272,9 @@ func extractMALFromOSVZipWithBudget(zipPath, defaultEcosystem string, budget *fe
 
 	var out []api.FeedRecord
 	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		recs, err := parseOSVZipEntry(f, defaultEcosystem, budget)
 		if err != nil {
 			return nil, err
@@ -368,13 +377,15 @@ func normalizeOSVVersions(raw []string) []string {
 	}
 	vers := make([]string, 0, len(raw))
 	for _, v := range raw {
-		v = strings.TrimSpace(v)
-		if v != "" && !slices.Contains(vers, v) {
+		if v = strings.TrimSpace(v); v != "" {
 			vers = append(vers, v)
 		}
 	}
+	if len(vers) == 0 {
+		return nil
+	}
 	slices.Sort(vers)
-	return vers
+	return slices.Compact(vers)
 }
 
 func uploadFeedPart(ctx context.Context, tr Transport, data []byte, shaHex string) (string, error) {
