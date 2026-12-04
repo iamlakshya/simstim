@@ -55,6 +55,28 @@ func LauncherSudoersLine(user string) string {
 	return fmt.Sprintf(`%s ALL=(root) NOPASSWD: %s ""`, user, launch.InstallPath())
 }
 
+func isLauncherTxStep(id string) bool {
+	return id == "slots" || id == "launcher"
+}
+
+func formatLauncherTxUndo(steps []RootStepItem) string {
+	txBody := []string{"_tx_rc=0"}
+	for i := len(steps) - 1; i >= 0; i-- {
+		st := steps[i]
+		if strings.TrimSpace(st.Undo) == "" {
+			continue
+		}
+		txBody = append(txBody, "# undo "+st.ID, "(", "set -e")
+		txBody = append(txBody, strings.Split(st.Undo, "\n")...)
+		txBody = append(txBody, ")", `[ "$?" -eq 0 ] || _tx_rc=1`)
+	}
+	txBody = append(txBody, `exit "$_tx_rc"`)
+	return launcherLockedBlock(launcherLockDir(), launcherLockPath(), txBody)
+}
+
+func launcherLockDir() string  { return "/var/lib/" + brand.Name }
+func launcherLockPath() string { return launcherLockDir() + "/launcher.lock" }
+
 // LauncherRootStep constructs the `launcher` root step of isolation spec 14.4.6:
 // copies the static slot launcher into a fresh root-owned 0600 temp inode inside
 // /usr/local/libexec/<brand>, verifies its SHA-256 there (eliminating source-path
@@ -78,8 +100,8 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 
 	installDir := launch.InstallDir()
 	installPath := launch.InstallPath()
-	lockDir := "/var/lib/" + brand.Name
-	lockPath := lockDir + "/launcher.lock"
+	lockDir := launcherLockDir()
+	lockPath := launcherLockPath()
 	sudoersDir := "/etc/sudoers.d"
 	sudoersPath := LauncherSudoersPath(user)
 	sudoersGlobPrefix := sudoersDir + "/" + brand.Name + "-"
@@ -135,10 +157,12 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 	}, nil
 }
 
-// launcherLockedBlock wraps body in a POSIX subshell that serialises launcher
-// apply and undo across users/installers with one host-side lock (flock with
-// atomic mkdir fallback), refuses symlinks on the lock directory and lock file,
-// and cleans up any uncommitted temp files on exit.
+// launcherLockedBlock wraps body in a POSIX subshell that serialises slots and
+// launcher apply and undo across users/installers with one host-side lock
+// (flock with atomic mkdir fallback), refuses symlinks on the lock directory
+// and lock file, and cleans up any uncommitted temp files on exit or signal.
+// When an outer transaction already holds the lock (_launcher_lock_held=1),
+// the inner block reuses it without re-acquiring.
 func launcherLockedBlock(lockDir, lockPath string, body []string) string {
 	var b strings.Builder
 	w := func(line string) {
@@ -154,9 +178,15 @@ func launcherLockedBlock(lockDir, lockPath string, body []string) string {
 	w(`  _lockdir=""`)
 	w(`  _cleanup() { if [ -n "$_bin_tmp" ]; then rm -f -- "$_bin_tmp"; fi; if [ -n "$_sudoers_tmp" ]; then rm -f -- "$_sudoers_tmp"; fi; if [ -n "$_lockdir" ]; then rmdir -- "$_lockdir" 2>/dev/null || true; fi; }`)
 	w("  trap _cleanup EXIT")
-	w(`  if [ -L "$_lockdir_parent" ] || [ -L "$_lock" ]; then exit 1; fi`)
-	w(`  install -d -m 0755 -o root -g root "$_lockdir_parent"`)
-	appendPOSIXLockAcquire(w)
+	w("  trap 'exit 129' HUP")
+	w("  trap 'exit 130' INT")
+	w("  trap 'exit 143' TERM")
+	w(`  if [ "${_launcher_lock_held:-0}" -eq 0 ]; then`)
+	w(`    if [ -L "$_lockdir_parent" ] || [ -L "$_lock" ]; then exit 1; fi`)
+	w(`    install -d -m 0755 -o root -g root "$_lockdir_parent"`)
+	appendPOSIXLockAcquire(func(line string) { w("  " + line) }, 8)
+	w(`    _launcher_lock_held=1`)
+	w("  fi")
 	for _, line := range body {
 		w("  " + line)
 	}

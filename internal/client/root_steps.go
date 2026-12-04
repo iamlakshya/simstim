@@ -221,17 +221,26 @@ func buildRootUndoParts(user, stateDir, rootStepsDir, rootBase string, steps []R
 	head.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&head, "# Undoes the root step that %s prepared for %s. Run it as root.\n", brand.DisplayName, user)
 	head.WriteString("_rc=0\n")
-	for i := len(steps) - 1; i >= 0; i-- {
-		st := steps[i]
+	for _, st := range steps {
 		if !allowedRootStepID(st.ID) {
 			return "", nil, "", fmt.Errorf("refused unknown root step %q", st.ID)
 		}
 		if st.Command == "" {
 			return "", nil, "", fmt.Errorf("invalid root step %q", st.ID)
 		}
+	}
+	for i := len(steps) - 1; i >= 0; {
+		if j := launcherTxSpanBack(steps, i); j < i {
+			head.WriteString(formatLauncherTxUndo(steps[j : i+1]))
+			head.WriteString("\n[ \"$?\" -eq 0 ] || _rc=1\n")
+			i = j - 1
+			continue
+		}
+		st := steps[i]
 		if strings.TrimSpace(st.Undo) != "" {
 			fmt.Fprintf(&head, "# undo %s\n(\nset -e\n%s\n)\n[ \"$?\" -eq 0 ] || _rc=1\n", st.ID, st.Undo)
 		}
+		i--
 	}
 	journalPath := stateDir + "/" + nitroSlotsJournalName
 	cleanupLine := fmt.Sprintf(
@@ -284,9 +293,7 @@ func appendRootStepApplies(b *strings.Builder, user, appliedPath string, steps [
 	}
 	qApplied := SingleQuotePOSIX(appliedPath)
 	qAppliedNew := SingleQuotePOSIX(appliedPath + ".new")
-	for i, st := range steps {
-		fmt.Fprintf(b, "\necho %s\n", SingleQuotePOSIX(fmt.Sprintf("%d/%d %s", i+1, len(steps), st.ID)))
-		b.WriteString(st.Command + "\n")
+	formatStepApply := func(idx int, st RootStepItem) ([]string, error) {
 		if !seen[st.ID] {
 			seen[st.ID] = true
 			done = append(done, st.ID)
@@ -296,12 +303,66 @@ func appendRootStepApplies(b *strings.Builder, user, appliedPath string, steps [
 			Steps []string `json:"steps"`
 		}{User: user, Steps: done})
 		if err != nil {
-			return fmt.Errorf("encode applied root steps: %w", err)
+			return nil, fmt.Errorf("encode applied root steps: %w", err)
 		}
-		fmt.Fprintf(b, "printf '%%s\\n' %s > %s\n", SingleQuotePOSIX(string(appliedDoc)), qAppliedNew)
-		fmt.Fprintf(b, "chown root:root %s && chmod 0644 %s && mv -f %s %s\n", qAppliedNew, qAppliedNew, qAppliedNew, qApplied)
+		lines := []string{
+			fmt.Sprintf("echo %s", SingleQuotePOSIX(fmt.Sprintf("%d/%d %s", idx+1, len(steps), st.ID))),
+		}
+		lines = append(lines, strings.Split(st.Command, "\n")...)
+		lines = append(lines,
+			fmt.Sprintf("printf '%%s\\n' %s > %s", SingleQuotePOSIX(string(appliedDoc)), qAppliedNew),
+			fmt.Sprintf("chown root:root %s && chmod 0644 %s && mv -f %s %s", qAppliedNew, qAppliedNew, qAppliedNew, qApplied),
+		)
+		return lines, nil
+	}
+	for i := 0; i < len(steps); {
+		if j := launcherTxSpanForward(steps, i); j > i {
+			var txBody []string
+			for k := i; k <= j; k++ {
+				part, err := formatStepApply(k, steps[k])
+				if err != nil {
+					return err
+				}
+				txBody = append(txBody, part...)
+			}
+			b.WriteByte('\n')
+			b.WriteString(launcherLockedBlock(launcherLockDir(), launcherLockPath(), txBody))
+			b.WriteByte('\n')
+			i = j + 1
+			continue
+		}
+		part, err := formatStepApply(i, steps[i])
+		if err != nil {
+			return err
+		}
+		b.WriteByte('\n')
+		b.WriteString(strings.Join(part, "\n"))
+		b.WriteByte('\n')
+		i++
 	}
 	return nil
+}
+
+func launcherTxSpanForward(steps []RootStepItem, start int) int {
+	if !isLauncherTxStep(steps[start].ID) {
+		return start
+	}
+	j := start
+	for j+1 < len(steps) && isLauncherTxStep(steps[j+1].ID) {
+		j++
+	}
+	return j
+}
+
+func launcherTxSpanBack(steps []RootStepItem, end int) int {
+	if !isLauncherTxStep(steps[end].ID) {
+		return end
+	}
+	j := end
+	for j > 0 && isLauncherTxStep(steps[j-1].ID) {
+		j--
+	}
+	return j
 }
 
 // StepIDs returns the ordered IDs of the steps in p.

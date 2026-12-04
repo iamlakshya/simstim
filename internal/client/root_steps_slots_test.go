@@ -3,13 +3,17 @@ package client_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
@@ -307,4 +311,217 @@ func TestSlotsRootStepUndoPropagatesUserdelAndGroupdelFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSlotsAndLauncherTransactionLockGrepErrorAndSignalCleanup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("POSIX slots/launcher transaction lock test runs on Linux")
+	}
+	payload := []byte("#!/bin/sh\necho launcher-v1\n")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+	staged := filepath.Join(t.TempDir(), "launch.bin")
+	if err := os.WriteFile(staged, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("slots_and_launcher_undo_blocks_concurrent_apply_under_one_lock", func(t *testing.T) {
+		root := t.TempDir()
+		shimState := t.TempDir()
+		shims := makeFakeSlotAccountShims(t, shimState)
+
+		inUndo := filepath.Join(shimState, "in_slots_undo")
+		releaseUndo := filepath.Join(shimState, "release_undo")
+		origUserdel, err := os.ReadFile(filepath.Join(shims, "userdel"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pausedUserdel := "#!/bin/sh\nset -eu\n" +
+			"if [ ! -f " + client.SingleQuotePOSIX(inUndo) + " ]; then : > " + client.SingleQuotePOSIX(inUndo) + "; while [ ! -f " + client.SingleQuotePOSIX(releaseUndo) + " ]; do sleep 0.02; done; fi\n" +
+			strings.TrimPrefix(string(origUserdel), "#!/bin/sh\nset -eu\n")
+		if err := os.WriteFile(filepath.Join(shims, "userdel"), []byte(pausedUserdel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		env := append(os.Environ(), "PATH="+shims+":"+os.Getenv("PATH"))
+
+		makeScripts := func(user string) (string, string) {
+			sl, err := client.SlotsRootStep(user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, err := client.LauncherRootStep(user, staged, shaHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, u, _, err := client.BuildRootScript(user, []client.RootStepItem{sl, ln})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rewriteSlotsScriptForRoot(root, a), rewriteSlotsScriptForRoot(root, u)
+		}
+		aliceApply, aliceUndo := makeScripts("alice")
+		bobApply, _ := makeScripts("bob")
+
+		runSh := func(sc string) ([]byte, error) {
+			c := exec.Command("sh")
+			c.Env = env
+			c.Stdin = strings.NewReader(sc)
+			return c.CombinedOutput()
+		}
+		if out, err := runSh(aliceApply); err != nil {
+			t.Fatalf("alice apply: %v\n%s", err, out)
+		}
+
+		undoDone := make(chan error, 1)
+		go func() {
+			_, err := runSh(aliceUndo)
+			undoDone <- err
+		}()
+		for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); {
+			if _, err := os.Stat(inUndo); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := os.Stat(inUndo); err != nil {
+			t.Fatal("alice undo did not reach userdel")
+		}
+
+		// Start Bob's apply concurrently; it must wait for Alice's undo transaction
+		// to release launcher.lock rather than racing between undo launcher and undo slots.
+		bobDone := make(chan error, 1)
+		go func() {
+			_, err := runSh(bobApply)
+			bobDone <- err
+		}()
+		select {
+		case err := <-bobDone:
+			t.Fatalf("bob apply finished while alice undo still held launcher.lock (err=%v)", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := os.WriteFile(releaseUndo, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-undoDone; err != nil {
+			t.Fatalf("alice undo failed: %v", err)
+		}
+		if err := <-bobDone; err != nil {
+			t.Fatalf("bob apply failed after lock release: %v", err)
+		}
+		// Bob's sudoers, shared launcher, store and slot accounts must all be intact.
+		for _, want := range []string{
+			filepath.Join(root, "etc", "sudoers.d", brand.Name+"-bob"),
+			filepath.Join(root, "usr", "local", "libexec", brand.Name, "launch"),
+			filepath.Join(root, "var", "lib", brand.Name, "store", "sha256"),
+			filepath.Join(shimState, "users", launch.SlotAccountName(0)),
+		} {
+			if _, err := os.Stat(want); err != nil {
+				t.Errorf("concurrent undo/apply left Bob missing %s: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("grep_exit_2_does_not_wipe_shared_nitro_udev_rules", func(t *testing.T) {
+		root := t.TempDir()
+		udevDir := filepath.Join(root, "etc", "udev", "rules.d")
+		if err := os.MkdirAll(udevDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		udevFile := filepath.Join(udevDir, "50-"+brand.Name+"-nitro.rules")
+		origContent := "KERNEL==\"nitro_enclaves\", RUN+=\"/usr/bin/setfacl -m u:bob:rw /dev/nitro_enclaves\"\n"
+		if err := os.WriteFile(udevFile, []byte(origContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		shimDir := filepath.Join(t.TempDir(), "grep-fail")
+		if err := os.MkdirAll(shimDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Fail grep with exit 2 (I/O error) when reading the rules file.
+		if err := os.WriteFile(filepath.Join(shimDir, "grep"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		p := api.CapProbe{
+			OS: "linux", Arch: "arm64", Kernel: "6.18.0", User: "alice",
+			HasSetfacl: true, Nitro: &api.Nitro{Present: true, Usable: false},
+			Walls: []api.WallProbe{{Driver: "nitro", Level: api.LevelMicroVM, OK: false, Facts: map[string]string{"nitro_present": "true", "nitro_usable": "false"}}},
+		}
+		plan := client.PlanRootSteps(p, api.RuntimeStatus{})
+		env := append(os.Environ(), "PATH="+shimDir+":"+os.Getenv("PATH"))
+		for _, tc := range []struct {
+			name string
+			sc   string
+		}{
+			{name: "nitro_udev_apply", sc: rewriteSlotsScriptForRoot(root, plan.Script)},
+			{name: "nitro_udev_undo", sc: rewriteSlotsScriptForRoot(root, plan.UndoScript)},
+		} {
+			cmd := exec.Command("sh")
+			cmd.Env = env
+			cmd.Stdin = strings.NewReader(tc.sc)
+			if err := cmd.Run(); err == nil {
+				t.Errorf("%s succeeded despite grep exit 2", tc.name)
+			}
+			got, err := os.ReadFile(udevFile)
+			if err != nil || string(got) != origContent {
+				t.Fatalf("%s modified or deleted shared udev rules after grep exit 2: got=(%q, %v)", tc.name, string(got), err)
+			}
+		}
+	})
+
+	t.Run("sigterm_cleans_up_mkdir_fallback_lock_dir", func(t *testing.T) {
+		root := t.TempDir()
+		shimState := t.TempDir()
+		shims := makeFakeSlotAccountShims(t, shimState)
+		// Hide flock via a minimal PATH containing standard utils minus flock,
+		// and pause inside useradd so we can deliver SIGTERM mid-lock.
+		noFlockBin := filepath.Join(t.TempDir(), "noflock")
+		if err := os.MkdirAll(noFlockBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range []string{"sh", "install", "mkdir", "rmdir", "rm", "sleep", "mktemp", "chmod", "mv", "printf", "cat", "dirname"} {
+			if p, err := exec.LookPath(tool); err == nil {
+				_ = os.Symlink(p, filepath.Join(noFlockBin, tool))
+			}
+		}
+		lockedMarker := filepath.Join(shimState, "locked")
+		if err := os.WriteFile(filepath.Join(shims, "useradd"), []byte("#!/bin/sh\n: > "+client.SingleQuotePOSIX(lockedMarker)+"\nsleep 30\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sl, err := client.SlotsRootStep("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := rewriteSlotsScriptForRoot(root, sl.Command)
+		cmd := exec.Command("sh", "-c", sc)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Env = []string{"PATH=" + shims + ":" + noFlockBin}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); {
+			if _, err := os.Stat(lockedMarker); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if _, err := os.Stat(lockedMarker); err != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+			t.Fatal("slots script did not acquire mkdir fallback lock")
+		}
+		pgid := cmd.Process.Pid
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		_ = cmd.Wait()
+		for dl := time.Now().Add(2 * time.Second); time.Now().Before(dl); {
+			if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		lockDir := filepath.Join(root, "var", "lib", brand.Name, "launcher.lock.d")
+		if _, err := os.Stat(lockDir); !os.IsNotExist(err) {
+			t.Fatalf("SIGTERM leaked mkdir fallback lock dir %s (err=%v)", lockDir, err)
+		}
+	})
 }

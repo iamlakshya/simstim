@@ -98,7 +98,7 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 	undo.WriteString(nitroUdevLockedBlock(nitroRules, "  ", true, []string{
 		`if [ -f "$_rules" ]; then`,
 		`  _tmp=$(mktemp "${_rules}.XXXXXX")`,
-		fmt.Sprintf(`  grep -Ev 'RUN\+="/usr/bin/setfacl -m u:%s[0-9][0-9]*:rw ' "$_rules" > "$_tmp" || true`, prefix),
+		fmt.Sprintf(`  _grc=0; grep -Ev 'RUN\+="/usr/bin/setfacl -m u:%s[0-9][0-9]*:rw ' "$_rules" > "$_tmp" || _grc=$?; if [ "$_grc" -gt 1 ]; then exit "$_grc"; fi`, prefix),
 		`  if grep -q '[^[:space:]]' "$_tmp"; then`,
 		`    chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
 		`    _tmp=""`,
@@ -123,11 +123,14 @@ func SlotsRootStep(user string) (RootStepItem, error) {
 	fmt.Fprintf(&undo, "  rm -rf -- %s %s %s %s\n", qStore, qSlots, qSessions, qVMs)
 	undo.WriteString("fi")
 
+	lockDir := launcherLockDir()
+	lockPath := launcherLockPath()
+
 	return RootStepItem{
 		ID:          "slots",
-		Command:     cmd.String(),
+		Command:     launcherLockedBlock(lockDir, lockPath, strings.Split(cmd.String(), "\n")),
 		Why:         fmt.Sprintf("create %d slot system accounts (%s00..%s%02d) and the root-owned runtime store.", launch.SlotCount, prefix, prefix, launch.SlotCount-1),
-		Undo:        undo.String(),
+		Undo:        launcherLockedBlock(lockDir, lockPath, strings.Split(undo.String(), "\n")),
 		MachineWide: true,
 	}, nil
 }

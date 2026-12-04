@@ -117,11 +117,14 @@ func nitroUdevLockedBlock(rulesPath, indent string, requireDir bool, body []stri
 	w(`  _lockdir=""`)
 	w(`  _cleanup() { if [ -n "$_tmp" ]; then rm -f -- "$_tmp"; fi; if [ -n "$_lockdir" ]; then rmdir -- "$_lockdir" 2>/dev/null || true; fi; }`)
 	w("  trap _cleanup EXIT")
+	w("  trap 'exit 129' HUP")
+	w("  trap 'exit 130' INT")
+	w("  trap 'exit 143' TERM")
 	w("  if [ -L \"$_rules\" ] || [ -L \"$_lock\" ]; then exit 1; fi")
 	if requireDir {
 		w(`  if [ ! -d "$(dirname "$_rules")" ]; then exit 0; fi`)
 	}
-	appendPOSIXLockAcquire(w)
+	appendPOSIXLockAcquire(w, 9)
 	w(`  if [ -L "$_rules" ]; then exit 1; fi`)
 	for _, line := range body {
 		w("  " + line)
@@ -132,12 +135,13 @@ func nitroUdevLockedBlock(rulesPath, indent string, requireDir bool, body []stri
 }
 
 // appendPOSIXLockAcquire emits a POSIX flock acquisition on "$_lock" (30 s
-// timeout) with an atomic mkdir fallback ("${_lock}.d", stored in $_lockdir for
-// trap cleanup) when flock is unavailable.
-func appendPOSIXLockAcquire(w func(string)) {
+// timeout) using file descriptor fd, with an atomic mkdir fallback
+// ("${_lock}.d", stored in $_lockdir for trap cleanup) when flock is
+// unavailable.
+func appendPOSIXLockAcquire(w func(string), fd int) {
 	w("  if command -v flock >/dev/null 2>&1; then")
-	w(`    exec 9>"$_lock"`)
-	w("    flock -w 30 9")
+	w(fmt.Sprintf(`    exec %d>"$_lock"`, fd))
+	w(fmt.Sprintf("    flock -w 30 %d", fd))
 	w("  else")
 	w(`    _cand="${_lock}.d"`)
 	w(`    if [ -L "$_cand" ]; then exit 1; fi`)
@@ -162,7 +166,7 @@ func buildNitroUdevStep(user string) RootStepItem {
 	// when no non-empty rule lines remain.
 	applyCmd := nitroUdevLockedBlock(rulesPath, "", false, []string{
 		`_tmp=$(mktemp "${_rules}.XXXXXX")`,
-		fmt.Sprintf(`if [ -f "$_rules" ]; then grep -Fvx -- %s "$_rules" > "$_tmp" || true; else : > "$_tmp"; fi`, qRule),
+		fmt.Sprintf(`if [ -f "$_rules" ]; then _grc=0; grep -Fvx -- %s "$_rules" > "$_tmp" || _grc=$?; if [ "$_grc" -gt 1 ]; then exit "$_grc"; fi; else : > "$_tmp"; fi`, qRule),
 		fmt.Sprintf(`printf '%%s\n' %s >> "$_tmp"`, qRule),
 		`chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
 		`_tmp=""`,
@@ -172,7 +176,7 @@ func buildNitroUdevStep(user string) RootStepItem {
 	undoCmd := nitroUdevLockedBlock(rulesPath, "", false, []string{
 		`if [ -f "$_rules" ]; then`,
 		`  _tmp=$(mktemp "${_rules}.XXXXXX")`,
-		fmt.Sprintf(`  grep -Fvx -- %s "$_rules" > "$_tmp" || true`, qRule),
+		fmt.Sprintf(`  _grc=0; grep -Fvx -- %s "$_rules" > "$_tmp" || _grc=$?; if [ "$_grc" -gt 1 ]; then exit "$_grc"; fi`, qRule),
 		`  if grep -q '[^[:space:]]' "$_tmp"; then`,
 		`    chown root:root "$_tmp" && chmod 0644 "$_tmp" && mv -f "$_tmp" "$_rules"`,
 		`    _tmp=""`,
