@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -30,6 +31,10 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 	if s == nil || !s.CopiesPending {
 		return "", nil
 	}
+	rawSettings, err := e.store.LoadSettingsRawStrict()
+	if err != nil {
+		return "", err
+	}
 	settings, err := e.store.LoadSettingsStrict()
 	if err != nil {
 		return "", err
@@ -38,11 +43,18 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 	if err != nil {
 		return "", err
 	}
-	var laptopSpecs []string
-	laptopSpecs = append(laptopSpecs, settings.Sandbox.CopyIn...)
-	if h.Sandbox != nil {
-		laptopSpecs = append(laptopSpecs, h.Sandbox.CopyIn...)
+	sb, err := mergeConfigPolicySandbox(rawSettings, h, s.Repo, s.Profile, nil, true, e.Now())
+	if err != nil {
+		return "", err
 	}
+	copyMax := sizes.CopyMax
+	if sb.CopyMax != "" {
+		copyMax, err = parsePolicyCopyMax(sb.CopyMax)
+		if err != nil {
+			return "", err
+		}
+	}
+	laptopSpecs := slices.Clone(sb.CopyIn)
 	saved, err := e.store.SavedCopyIn(h.Name, s.ID)
 	if err != nil {
 		return "", fmt.Errorf("read saved --copy specs for %s: %w", s.ID, err)
@@ -56,7 +68,7 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 		return fmt.Sprintf("Warning: %s on %s has pending laptop files from another machine; they were not re-sent.",
 			client.CleanLine(s.Name), client.CleanLine(h.Name)), nil
 	}
-	if err := client.ValidateCopyIn(items, sizes.CopyMax, client.DefaultCopyInMaxEntries); err != nil {
+	if err := client.ValidateCopyIn(items, copyMax, client.DefaultCopyInMaxEntries); err != nil {
 		return "", err
 	}
 	uctx, ucancel := context.WithTimeout(e.clientCtx(ctx), pendingCopyInTimeout)
@@ -66,7 +78,7 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 		return "", err
 	}
 	stopUpload := context.AfterFunc(uctx, func() { _ = closer.Close() })
-	copyFiles, err := client.UploadCopyIn(sc, items, sizes.CopyMax, client.DefaultCopyInMaxEntries)
+	copyFiles, err := client.UploadCopyIn(sc, items, copyMax, client.DefaultCopyInMaxEntries)
 	stopUpload()
 	closeErr := closer.Close()
 	if err != nil {

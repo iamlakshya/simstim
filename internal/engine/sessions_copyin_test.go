@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -163,6 +164,55 @@ func TestEngineResendPendingCopiesUsesStoreAndHonoursTransferDeadline(t *testing
 	hWithCfg.Sandbox = &client.HostSandbox{CopyIn: []string{localFile + ":/home/agent/cfg.txt"}}
 	if _, err := eng.ResendPendingCopies(context.Background(), noopCopyInApplier{}, hWithCfg, sess); err == nil {
 		t.Fatal("ResendPendingCopies succeeded with corrupt copy-in.json, want error")
+	}
+
+	// Profile- and repo-scoped copy_in and copy_max must be resolved through the
+	// shared layer merge rather than only global + host settings.
+	if err := os.Remove(filepath.Join(stateDir, "copy-in.json")); err != nil {
+		t.Fatal(err)
+	}
+	bigFile := filepath.Join(t.TempDir(), "big.txt")
+	if err := os.WriteFile(bigFile, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgTOML := fmt.Sprintf(`
+[sandbox]
+copy_max = "64M"
+
+[profiles.dev.sandbox]
+copy_in = [%q]
+copy_max = "1K"
+
+[repos."github.com/acme/api".sandbox]
+copy_in = [%q]
+`, bigFile+":/home/agent/from-profile.txt", localFile+":/home/agent/from-repo.txt")
+	if err := os.WriteFile(st.SettingsPath(), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Profile copy_in (2 KiB) must be found (no "another machine" warning) and
+	// rejected against the profile's 1 KiB copy_max (not global 64M).
+	warn, err = eng.ResendPendingCopies(context.Background(), noopCopyInApplier{}, h, &client.Session{
+		ID:            "efgh6789",
+		Name:          "dev-sess",
+		Profile:       "dev",
+		CopiesPending: true,
+	})
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("ResendPendingCopies(profile copy_in + copy_max) = (%q, %v), want cp_too_big", warn, err)
+	}
+	// Repo-only copy_in must be found and attempt staging upload instead of
+	// returning the "another machine" warning.
+	ctxRepo, cancelRepo := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelRepo()
+	warn, err = eng.ResendPendingCopies(ctxRepo, noopCopyInApplier{}, h, &client.Session{
+		ID:            "efgh6789",
+		Name:          "repo-sess",
+		Repo:          "github.com/acme/api",
+		CopiesPending: true,
+	})
+	if warn != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ResendPendingCopies(repo copy_in) = (%q, %v), want empty warn + staging deadline", warn, err)
 	}
 }
 

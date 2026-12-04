@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -108,6 +109,42 @@ func setIfNonEmpty(dst *string, val string) {
 	}
 }
 
+func mergeConfigPolicySandbox(
+	rawSettings client.Settings,
+	h client.Host,
+	repoOrigin, profile string,
+	sessLayer *api.Layer,
+	downgrade bool,
+	now time.Time,
+) (api.LayerSandbox, error) {
+	layers, _, _, err := client.BuildConfigLayers(rawSettings, &h, repoOrigin, profile, sessLayer)
+	if err != nil {
+		return api.LayerSandbox{}, err
+	}
+	pol, err := grant.Merge(layers, grant.MergeOptions{
+		Floor:     h.WallFloor,
+		Downgrade: downgrade,
+		Now:       now,
+	})
+	if err != nil {
+		return api.LayerSandbox{}, grantErrToUser(err)
+	}
+	return pol.Sandbox, nil
+}
+
+func parsePolicyCopyMax(raw string) (int64, error) {
+	n, err := api.ParseByteSize(raw, 1<<10)
+	if err != nil {
+		return 0, &client.UserError{
+			Msg:  "sandbox.copy_max in policy: " + err.Error(),
+			Hint: "Set sandbox.copy_max to a size such as 64M.",
+			Code: "bad_config",
+			Kind: client.KindUsage,
+		}
+	}
+	return n, nil
+}
+
 func (e *Engine) earlyMergedResourceSettings(
 	ctx context.Context,
 	h client.Host,
@@ -122,19 +159,10 @@ func (e *Engine) earlyMergedResourceSettings(
 	if len(rawSettings.Repos) > 0 && len(req.SeedDirs) > 0 {
 		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, "")
 	}
-	layers, _, _, err := client.BuildConfigLayers(rawSettings, &h, repoOrigin, req.Profile, sessLayer)
+	sb, err := mergeConfigPolicySandbox(rawSettings, h, repoOrigin, req.Profile, sessLayer, req.Downgrade, e.Now())
 	if err != nil {
 		return settings, h, err
 	}
-	pol, err := grant.Merge(layers, grant.MergeOptions{
-		Floor:     h.WallFloor,
-		Downgrade: req.Downgrade,
-		Now:       e.Now(),
-	})
-	if err != nil {
-		return settings, h, grantErrToUser(err)
-	}
-	sb := pol.Sandbox
 	effSettings := settings
 	effHost := cloneHost(h)
 	if sb.CopyMax != "" {
@@ -156,14 +184,9 @@ func (e *Engine) earlyMergedResourceSettings(
 
 func applyMergedSandboxCopyAndSeed(res *StartSessionResources, sb api.LayerSandbox, copyFlags []string) error {
 	if sb.CopyMax != "" {
-		n, err := api.ParseByteSize(sb.CopyMax, 1<<10)
+		n, err := parsePolicyCopyMax(sb.CopyMax)
 		if err != nil {
-			return &client.UserError{
-				Msg:  "sandbox.copy_max in policy: " + err.Error(),
-				Hint: "Set sandbox.copy_max to a size such as 64M.",
-				Code: "bad_config",
-				Kind: client.KindUsage,
-			}
+			return err
 		}
 		res.CopyMax = n
 	}
