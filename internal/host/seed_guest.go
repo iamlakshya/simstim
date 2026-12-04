@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -54,31 +55,38 @@ func RemoveGuestSeedStage(id string) {
 // and untracked files under GuestSeedStageDir(m.ID) so wall-init extracts them
 // inside the process or gVisor wall with the session image's git when the host
 // has no usable git binary (decision 0061).
-func stageSandboxedReposForGuest(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) error {
+func stageSandboxedReposForGuest(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) (func(), error) {
 	workBase := paths.WorkDir(m.ID)
 	if err := paths.EnsurePrivateDir(workBase); err != nil {
-		return err
+		return nil, err
 	}
 	stageRoot, err := os.OpenRoot(stageDir)
 	if err != nil {
-		return UserError("seed_failed", "staged seed bundles are missing", "Run the command again.")
+		return nil, UserError("seed_failed", "staged seed bundles are missing", "Run the command again.")
 	}
 	defer stageRoot.Close()
 
 	seedStageDir := GuestSeedStageDir(m.ID)
 	_ = os.RemoveAll(seedStageDir)
 	if err := paths.EnsurePrivateDir(seedStageDir); err != nil {
-		return fmt.Errorf("create sandbox seed-stage folder: %w", err)
+		return nil, fmt.Errorf("create sandbox seed-stage folder: %w", err)
 	}
-	ok := false
+	var createdDirs []string
+	rollback := func() {
+		RemoveGuestSeedStage(m.ID)
+		for _, d := range createdDirs {
+			_ = removeSessionDir(d)
+		}
+	}
+	handedOff := false
 	defer func() {
-		if !ok {
-			RemoveGuestSeedStage(m.ID)
+		if !handedOff {
+			rollback()
 		}
 	}()
 	dstRoot, err := os.OpenRoot(seedStageDir)
 	if err != nil {
-		return fmt.Errorf("open sandbox seed-stage folder: %w", err)
+		return nil, fmt.Errorf("open sandbox seed-stage folder: %w", err)
 	}
 	defer dstRoot.Close()
 
@@ -88,20 +96,23 @@ func stageSandboxedReposForGuest(m *Manifest, stageDir string, seeds []api.SeedR
 	var budget stageCopyBudget
 	for i, s := range seeds {
 		if err := validateRepoBaseName(s.Name); err != nil {
-			return err
+			return nil, err
 		}
 		if seenNames[s.Name] {
-			return UserError("seed_conflict", fmt.Sprintf("two seeded repositories share the name %q", s.Name),
+			return nil, UserError("seed_conflict", fmt.Sprintf("two seeded repositories share the name %q", s.Name),
 				"Seed repositories with distinct folder names.")
 		}
 		seenNames[s.Name] = true
 		destDir := filepath.Join(workBase, s.Name)
+		if _, statErr := os.Lstat(destDir); errors.Is(statErr, os.ErrNotExist) {
+			createdDirs = append(createdDirs, destDir)
+		}
 		if err := paths.EnsurePrivateDir(destDir); err != nil {
-			return fmt.Errorf("create seed workspace folder %s: %w", s.Name, err)
+			return nil, fmt.Errorf("create seed workspace folder %s: %w", s.Name, err)
 		}
 		item, head, err := copyOneSeedForGuest(stageRoot, dstRoot, i, s, false, "", &budget)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		plan = append(plan, item)
 		records = append(records, api.SeedRepoRecord{
@@ -132,13 +143,13 @@ func stageSandboxedReposForGuest(m *Manifest, stageDir string, seeds []api.SeedR
 
 	rawPlan, err := json.Marshal(plan)
 	if err != nil {
-		return fmt.Errorf("encode guest seed plan: %w", err)
+		return nil, fmt.Errorf("encode guest seed plan: %w", err)
 	}
 	if err := dstRoot.WriteFile("plan.json", rawPlan, 0o600); err != nil {
-		return fmt.Errorf("write guest seed plan: %w", err)
+		return nil, fmt.Errorf("write guest seed plan: %w", err)
 	}
-	ok = true
-	return nil
+	handedOff = true
+	return rollback, nil
 }
 
 func hostToGuestPath(m *Manifest, hostDir string) string {

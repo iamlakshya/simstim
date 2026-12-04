@@ -519,6 +519,56 @@ func TestConfigureSeedRepoFailsOnMissingPatchAndSkipsEmptyPatch(t *testing.T) {
 			t.Fatalf("work/repo1 survived failed multi-seed StartDeferred: %v", err)
 		}
 
+		// Second attempt: both seeds clone, then CopyFiles fails; both repos must roll back.
+		stageBundle("0.bundle", bundleA)
+		stageBundle("1.bundle", bundleB)
+		if _, err := StartDeferred(api.SessionStartArgs{
+			ID:        id,
+			Seeds:     seeds,
+			CopyFiles: []api.CopyInFile{{StageRel: "copy/0/missing.txt", GuestPath: "/mnt/missing.txt"}},
+		}); err == nil {
+			t.Fatal("StartDeferred succeeded with missing staged copy file, want error")
+		}
+		for _, repo := range []string{"repo1", "repo2"} {
+			if _, err := os.Stat(filepath.Join(workBase, repo)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("work/%s survived failed CopyFiles in StartDeferred: %v", repo, err)
+			}
+		}
+
+		// Third attempt: both seeds clone, then mirror settings update fails; both repos must roll back.
+		stageBundle("0.bundle", bundleA)
+		stageBundle("1.bundle", bundleB)
+		if _, err := StartDeferred(api.SessionStartArgs{
+			ID:        id,
+			Seeds:     seeds,
+			HomeFiles: []api.HomeFile{{RelPath: "../escape", Data: []byte("x")}},
+		}); err == nil {
+			t.Fatal("StartDeferred succeeded with invalid mirror HomeFiles path, want error")
+		}
+		for _, repo := range []string{"repo1", "repo2"} {
+			if _, err := os.Stat(filepath.Join(workBase, repo)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("work/%s survived failed mirror settings update in StartDeferred: %v", repo, err)
+			}
+		}
+
+		// Fourth attempt: startDeferredSession fails before persisting manifest (stays pending);
+		// both repos must roll back so a retry succeeds.
+		prevStart := startDeferredSession
+		startDeferredSession = func(*Manifest, map[string]api.Secret) (*SessionInfo, error) {
+			return nil, UserError(api.CodeNoRoom, "no room", "Try later.")
+		}
+		stageBundle("0.bundle", bundleA)
+		stageBundle("1.bundle", bundleB)
+		if _, err := StartDeferred(api.SessionStartArgs{ID: id, Seeds: seeds}); err == nil {
+			t.Fatal("StartDeferred succeeded despite startDeferredSession refusal, want error")
+		}
+		startDeferredSession = prevStart
+		for _, repo := range []string{"repo1", "repo2"} {
+			if _, err := os.Stat(filepath.Join(workBase, repo)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("work/%s survived pre-save start refusal in StartDeferred: %v", repo, err)
+			}
+		}
+
 		// Re-stage both bundles and retry: succeeds cleanly.
 		stageBundle("0.bundle", bundleA)
 		stageBundle("1.bundle", bundleB)

@@ -201,9 +201,16 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	stageDir := paths.StageDir(a.ID)
 	defer func() { _ = removeSessionDir(stageDir) }()
 
-	if err := applyDeferredWorkspace(m, stageDir, a); err != nil {
+	rollbackWorkspace, err := applyDeferredWorkspace(m, stageDir, a)
+	if err != nil {
 		return nil, err
 	}
+	committed := false
+	defer func() {
+		if !committed && rollbackWorkspace != nil {
+			rollbackWorkspace()
+		}
+	}()
 	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, false); err != nil {
 		return nil, err
 	}
@@ -213,7 +220,17 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 	m.Secrets = secretNames
 	m.CopiesPending = false
 	m.Status = Status{State: StateStarting, Since: time.Now().UTC(), Source: "host"}
-	return startDeferredSession(m, a.Secrets)
+	info, err := startDeferredSession(m, a.Secrets)
+	if err != nil {
+		// Preserve cloned workspaces once the manifest has moved past pending
+		// on disk; roll back when StartDeferred failed before persisting state.
+		if cur, lerr := LoadManifest(a.ID); lerr == nil && !isPendingDeferredSession(cur) {
+			committed = true
+		}
+		return nil, err
+	}
+	committed = true
+	return info, nil
 }
 
 func isPendingDeferredSession(m *Manifest) bool {
@@ -288,28 +305,30 @@ func cloneOneStagedSeed(stageRoot *os.Root, stageDir string, s api.SeedRepoSpec,
 	return head, nil
 }
 
-func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) error {
+func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) (func(), error) {
 	if isSandboxedWall(m) && !sandboxHostHasGit() {
 		return stageSandboxedReposForGuest(m, stageDir, seeds)
 	}
 	workBase := paths.WorkDir(m.ID)
 	if err := paths.EnsurePrivateDir(workBase); err != nil {
-		return err
+		return nil, err
 	}
 	stageRoot, err := os.OpenRoot(stageDir)
 	if err != nil {
-		return UserError("seed_failed", "staged seed bundles are missing", "Run the command again.")
+		return nil, UserError("seed_failed", "staged seed bundles are missing", "Run the command again.")
 	}
 	defer stageRoot.Close()
 
 	var createdDirs []string
-	committed := false
-	defer func() {
-		if committed {
-			return
-		}
+	rollback := func() {
 		for _, d := range createdDirs {
 			_ = removeSessionDir(d)
+		}
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			rollback()
 		}
 	}()
 
@@ -317,10 +336,10 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 	var records []api.SeedRepoRecord
 	for _, s := range seeds {
 		if err := validateRepoBaseName(s.Name); err != nil {
-			return err
+			return nil, err
 		}
 		if seenNames[s.Name] {
-			return UserError("seed_conflict", fmt.Sprintf("two seeded repositories share the name %q", s.Name),
+			return nil, UserError("seed_conflict", fmt.Sprintf("two seeded repositories share the name %q", s.Name),
 				"Seed repositories with distinct folder names.")
 		}
 		seenNames[s.Name] = true
@@ -330,7 +349,7 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 		}
 		head, err := cloneOneStagedSeed(stageRoot, stageDir, s, destDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		records = append(records, api.SeedRepoRecord{
 			Name:     s.Name,
@@ -341,14 +360,14 @@ func applyStagedSeeds(m *Manifest, stageDir string, seeds []api.SeedRepoSpec) er
 	}
 	if len(records) == 1 && isMirroredWorkspace(m) {
 		if err := ensureGuestCwdSubdir(records[0].Dir, m); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	m.SeedRepos = records
 	attachSeedWorkspaces(m, workBase, records)
 	recordSeedHeads(m, records)
-	committed = true
-	return nil
+	handedOff = true
+	return rollback, nil
 }
 
 func recordSeedHeads(m *Manifest, records []api.SeedRepoRecord) {

@@ -51,37 +51,49 @@ func applyDeferredSecrets(m *Manifest, secretNames []string, a api.SessionStartA
 	return nil
 }
 
-func applyDeferredWorkspace(m *Manifest, stageDir string, a api.SessionStartArgs) error {
+func applyDeferredWorkspace(m *Manifest, stageDir string, a api.SessionStartArgs) (func(), error) {
 	if len(a.Seeds) > 0 && a.WorkspaceCopy != nil {
-		return UserError("bad_request", "cannot combine git seeds and a non-git workspace copy", "Update the client.")
+		return nil, UserError("bad_request", "cannot combine git seeds and a non-git workspace copy", "Update the client.")
 	}
+	var seedRollback func()
+	handedOff := false
+	defer func() {
+		if !handedOff && seedRollback != nil {
+			seedRollback()
+		}
+	}()
 	if isMicroVM(m) {
 		if len(a.Seeds) > 0 || a.WorkspaceCopy != nil || a.ConversationCopy != nil {
 			if err := seedMicroVMDisk(m, stageDir, a.Seeds, a.WorkspaceCopy, a.ConversationCopy); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	} else {
 		if len(a.Seeds) > 0 {
-			if err := applyStagedSeeds(m, stageDir, a.Seeds); err != nil {
-				return err
+			rb, err := applyStagedSeeds(m, stageDir, a.Seeds)
+			if err != nil {
+				return nil, err
 			}
+			seedRollback = rb
 		}
 		if a.WorkspaceCopy != nil {
 			if err := applyMirrorWorkspaceCopy(m, stageDir, a.WorkspaceCopy); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if a.ConversationCopy != nil {
 			if err := applyMirrorConversationCopy(m, stageDir, a.ConversationCopy); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if len(a.CopyFiles) > 0 {
-		return applyStagedCopies(m, stageDir, a.CopyFiles)
+		if err := applyStagedCopies(m, stageDir, a.CopyFiles); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	handedOff = true
+	return seedRollback, nil
 }
 
 // ensureMicroVMDiskFromDir can be overridden in unit tests that do not have
