@@ -66,18 +66,15 @@ type oscObserver struct {
 func (o *outputObserver) stepOSC(b []byte) int {
 	for i := 0; i < len(b); {
 		c := b[i]
+		next := vtNextX[vtOSC][c]
+		if next != vtOSC {
+			if c == 0x07 || c == 0x1b {
+				o.finishOSC()
+			}
+			o.state = next
+			return i + 1
+		}
 		switch {
-		case c == 0x07:
-			o.finishOSC()
-			o.state = obsGround
-			return i + 1
-		case c == 0x1b:
-			o.finishOSC()
-			o.state = obsEsc
-			return i + 1
-		case c == 0x18 || c == 0x1a:
-			o.state = obsGround
-			return i + 1
 		case c < 0x20:
 			i++
 		case o.canFastSkipOSC():

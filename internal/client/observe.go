@@ -90,55 +90,36 @@ func joinEnglish(parts []string) string {
 	}
 }
 
-// Parser states for the read-only terminal output observer.
-const (
-	obsGround uint8 = iota
-	obsEsc
-	obsEscInter
-	obsCSI
-	obsDCS
-	obsStr
-	obsOSC
-)
-
-// DCS sub-phases.
-const (
-	dcsHead uint8 = iota
-	dcsPass
-	dcsEsc
-)
-
 type csiObserver struct {
 	prefix   byte
 	first    int
 	hasFirst bool
 	inFirst  bool
-	interLen uint8
-	invalid  bool
 }
 
 type dcsObserver struct {
-	phase     uint8
 	paramSeen bool
 	inter     byte
 	interLen  uint8
 	decrqss   bool
+	awaitST   bool
 }
 
 // outputObserver watches session output bytes on their way to the terminal
 // and counts the six sequence classes of isolation spec 7.7. It only reads
-// bytes and never modifies them.
+// bytes and never modifies them. Terminal framing shares clip_vt.go's vtNextX
+// state table after clip_c1.go's C1 translation so the observer and paste guard
+// cannot drift on escape boundaries.
 type outputObserver struct {
 	wantDisplay string
 	wantName    string
 	counts      TerminalObserved
 
-	c1     c1Translator
-	state  uint8
-	strEsc bool
-	csi    csiObserver
-	dcs    dcsObserver
-	osc    oscObserver
+	c1    c1Translator
+	state uint8 // vtGround..vtString from clip_vt.go
+	csi   csiObserver
+	dcs   dcsObserver
+	osc   oscObserver
 
 	osc99Titles    map[string][]byte
 	osc99Order     []string
@@ -174,183 +155,136 @@ func (o *outputObserver) observe(b []byte) {
 	pos := 0
 	for pos < len(b) {
 		switch o.state {
-		case obsGround:
+		case vtGround:
 			i := bytes.IndexByte(b[pos:], 0x1b)
 			if i < 0 {
 				return
 			}
 			pos += i + 1
-			o.state = obsEsc
-		case obsEsc:
+			o.state = vtEscape
+		case vtEscape:
 			o.stepEsc(b[pos])
 			pos++
-		case obsEscInter:
-			o.stepEscInter(b[pos])
+		case vtEscInter:
+			o.state = vtNextX[vtEscInter][b[pos]]
 			pos++
-		case obsCSI:
+		case vtCSIEntry, vtCSIParam, vtCSIInter, vtCSIIgnore:
 			pos += o.stepCSI(b[pos:])
-		case obsDCS:
+		case vtDCSEntry, vtDCSParam, vtDCSInter, vtDCSIgnore, vtDCSPass:
 			pos += o.stepDCS(b[pos:])
-		case obsStr:
+		case vtString:
 			pos += o.stepStr(b[pos:])
-		case obsOSC:
+		case vtOSC:
 			pos += o.stepOSC(b[pos:])
 		default:
-			o.state = obsGround
+			o.state = vtGround
 		}
 	}
 }
 
 func (o *outputObserver) stepEsc(c byte) {
-	switch {
-	case c == 0x1b:
-		o.state = obsEsc
-	case c == 0x18 || c == 0x1a:
-		o.state = obsGround
-	case c < 0x20 || c == 0x7f:
-		// C0 controls and DEL keep the ESC state.
-	case c == '[':
+	next := vtNextX[vtEscape][c]
+	if o.dcs.awaitST {
+		if c == '\\' {
+			o.counts.DECRQSSReports++
+			o.dcs.awaitST = false
+		} else if c == 0x1b || next != vtEscape {
+			o.dcs.awaitST = false
+		}
+	}
+	switch next {
+	case vtCSIEntry:
 		o.csi = csiObserver{inFirst: true}
-		o.state = obsCSI
-	case c == ']':
+	case vtOSC:
 		o.osc = oscObserver{mode: obsOSCNum, buf: o.osc.buf[:0]}
-		o.state = obsOSC
-	case c == 'P':
-		o.dcs = dcsObserver{phase: dcsHead}
-		o.state = obsDCS
-	case c == 'X' || c == '^' || c == '_':
-		o.strEsc = false
-		o.state = obsStr
-	case c >= 0x20 && c <= 0x2f:
-		o.state = obsEscInter
-	default:
-		o.state = obsGround
+	case vtDCSEntry:
+		o.dcs = dcsObserver{}
 	}
-}
-
-func (o *outputObserver) stepEscInter(c byte) {
-	switch {
-	case c == 0x1b:
-		o.state = obsEsc
-	case c == 0x18 || c == 0x1a:
-		o.state = obsGround
-	case c >= 0x30 && c <= 0x7e:
-		o.state = obsGround
-	}
+	o.state = next
 }
 
 func (o *outputObserver) stepCSI(b []byte) int {
 	for i, c := range b {
-		switch {
-		case c == 0x1b:
-			o.state = obsEsc
-			return i + 1
-		case c == 0x18 || c == 0x1a:
-			o.state = obsGround
-			return i + 1
-		case c < 0x20 || c == 0x7f:
-			continue
-		case c >= 0x40 && c <= 0x7e:
-			o.finishCSI(c)
-			o.state = obsGround
-			return i + 1
-		case c >= 0x3c && c <= 0x3f:
-			if !o.csi.hasFirst && o.csi.inFirst && o.csi.prefix == 0 && o.csi.interLen == 0 {
+		prev := o.state
+		next := vtNextX[prev][c]
+		switch prev {
+		case vtCSIEntry:
+			switch {
+			case c >= 0x3c && c <= 0x3f:
 				o.csi.prefix = c
-			} else {
-				o.csi.invalid = true
-			}
-		case c >= '0' && c <= '9':
-			if o.csi.interLen > 0 {
-				o.csi.invalid = true
-			} else if o.csi.inFirst {
+			case c >= '0' && c <= '9':
 				o.csi.hasFirst = true
-				if o.csi.first < 1000 {
-					o.csi.first = o.csi.first*10 + int(c-'0')
+				o.csi.first = int(c - '0')
+			case c == ';':
+				o.csi.inFirst = false
+			}
+		case vtCSIParam:
+			switch {
+			case c >= '0' && c <= '9':
+				if o.csi.inFirst {
+					o.csi.hasFirst = true
+					if o.csi.first < 1000 {
+						o.csi.first = o.csi.first*10 + int(c-'0')
+					}
 				}
+			case c == ';' || c == ':':
+				o.csi.inFirst = false
 			}
-		case c == ';' || c == ':':
-			if o.csi.interLen > 0 {
-				o.csi.invalid = true
-			}
-			o.csi.inFirst = false
-		case c >= 0x20 && c <= 0x2f:
-			if o.csi.interLen < 2 {
-				o.csi.interLen++
-			}
-		default:
-			o.csi.invalid = true
+		}
+		if next == vtGround && c >= 0x40 && c <= 0x7e && (prev == vtCSIEntry || prev == vtCSIParam) {
+			o.finishCSI(c)
+		}
+		o.state = next
+		if next == vtGround || next == vtEscape {
+			return i + 1
 		}
 	}
 	return len(b)
 }
 
 func (o *outputObserver) finishCSI(final byte) {
-	if final == 't' && !o.csi.invalid && o.csi.prefix == 0 && o.csi.interLen == 0 &&
-		o.csi.hasFirst && (o.csi.first == 20 || o.csi.first == 21) {
+	if final == 't' && o.csi.prefix == 0 && o.csi.hasFirst && (o.csi.first == 20 || o.csi.first == 21) {
 		o.counts.TitleReports++
 	}
 }
 
 func (o *outputObserver) stepDCS(b []byte) int {
 	for i := 0; i < len(b); {
-		switch o.dcs.phase {
-		case dcsHead:
-			if o.stepDCSHead(b[i]) {
-				return i + 1
-			}
-			i++
-		case dcsPass:
+		if o.state == vtDCSPass {
 			n, done := o.stepDCSPass(b[i:])
 			i += n
 			if done {
 				return i
 			}
-		case dcsEsc:
-			c := b[i]
-			if c == '\\' {
-				if o.dcs.decrqss {
-					o.counts.DECRQSSReports++
+			continue
+		}
+		c := b[i]
+		prev := o.state
+		next := vtNextX[prev][c]
+		switch next {
+		case vtDCSParam:
+			o.dcs.paramSeen = true
+		case vtDCSInter:
+			if c >= 0x20 && c <= 0x2f {
+				if o.dcs.interLen == 0 {
+					o.dcs.inter = c
 				}
-				o.state = obsGround
-				return i + 1
+				if o.dcs.interLen < 2 {
+					o.dcs.interLen++
+				}
 			}
-			o.state = obsEsc
-			o.stepEsc(c)
-			return i + 1
-		default:
-			o.state = obsGround
+		case vtDCSPass:
+			if prev != vtDCSPass {
+				o.dcs.decrqss = !o.dcs.paramSeen && prev == vtDCSInter && o.dcs.interLen == 1 && o.dcs.inter == '$' && c == 'q'
+			}
+		}
+		o.state = next
+		i++
+		if next == vtGround || next == vtEscape {
 			return i
 		}
 	}
 	return len(b)
-}
-
-func (o *outputObserver) stepDCSHead(c byte) bool {
-	switch {
-	case c == 0x1b:
-		o.state = obsEsc
-		return true
-	case c == 0x18 || c == 0x1a:
-		o.state = obsGround
-		return true
-	case c < 0x20 || c == 0x7f:
-		return false
-	case c >= 0x40 && c <= 0x7e:
-		o.dcs.decrqss = !o.dcs.paramSeen && o.dcs.interLen == 1 && o.dcs.inter == '$' && c == 'q'
-		o.dcs.phase = dcsPass
-		return false
-	case c >= 0x20 && c <= 0x2f:
-		if o.dcs.interLen == 0 {
-			o.dcs.inter = c
-		}
-		if o.dcs.interLen < 2 {
-			o.dcs.interLen++
-		}
-	default:
-		o.dcs.paramSeen = true
-	}
-	return false
 }
 
 func (o *outputObserver) stepDCSPass(b []byte) (int, bool) {
@@ -358,41 +292,25 @@ func (o *outputObserver) stepDCSPass(b []byte) (int, bool) {
 	if idx < 0 {
 		return len(b), false
 	}
-	if b[idx] == 0x1b {
-		o.dcs.phase = dcsEsc
-		return idx + 1, false
+	c := b[idx]
+	next := vtNextX[vtDCSPass][c]
+	if next == vtEscape {
+		o.dcs.awaitST = o.dcs.decrqss
+		o.dcs.decrqss = false
+	} else {
+		o.dcs = dcsObserver{}
 	}
-	o.state = obsGround
+	o.state = next
 	return idx + 1, true
 }
 
 func (o *outputObserver) stepStr(b []byte) int {
-	for i := 0; i < len(b); {
-		if o.strEsc {
-			o.strEsc = false
-			c := b[i]
-			if c == '\\' {
-				o.state = obsGround
-				return i + 1
-			}
-			o.state = obsEsc
-			o.stepEsc(c)
-			return i + 1
-		}
-		idx := indexAnyControl(b[i:], 0x1b, 0x18, 0x1a)
-		if idx < 0 {
-			return len(b)
-		}
-		i += idx
-		if b[i] == 0x1b {
-			o.strEsc = true
-			i++
-			continue
-		}
-		o.state = obsGround
-		return i + 1
+	idx := indexAnyControl(b, 0x1b, 0x18, 0x1a)
+	if idx < 0 {
+		return len(b)
 	}
-	return len(b)
+	o.state = vtNextX[vtString][b[idx]]
+	return idx + 1
 }
 
 // indexAnyControl returns the first index of a, b or c in s, or -1.

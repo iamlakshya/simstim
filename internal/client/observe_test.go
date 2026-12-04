@@ -61,6 +61,22 @@ func TestOutputObserverOSC52(t *testing.T) {
 	}
 }
 
+func TestOutputObserverPreservesEscStateAcrossNonASCII(t *testing.T) {
+	// Matching clip_vt.go / Ghostty: non-ASCII UTF-8 bytes after ESC preserve
+	// the ESC state rather than dropping back to ground.
+	input := []byte("\x1b\xc3\xa9]52;c;YQ==\x07")
+	for _, chunk := range []int{1, 2, len(input)} {
+		obs := newOutputObserver("box")
+		for i := 0; i < len(input); i += chunk {
+			obs.observe(input[i:min(i+chunk, len(input))])
+		}
+		got := obs.result()
+		if got.OSC52Writes != 1 {
+			t.Fatalf("chunk=%d: OSC52Writes = %d, want 1 for ESC+UTF-8+OSC52 (full=%+v)", chunk, got.OSC52Writes, got)
+		}
+	}
+}
+
 func TestOutputObserverSpoofedNotifications(t *testing.T) {
 	title := brand.DisplayName + " · my-vps"
 	b64Title := base64.StdEncoding.EncodeToString([]byte(title))
