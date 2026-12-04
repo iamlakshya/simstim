@@ -213,3 +213,123 @@ func TestDecodeBoundedJSONInterruptsAndJoinsOnTimeout(t *testing.T) {
 		t.Fatalf("decodeBoundedJSON(net.Pipe timeout) = %v, want errRequestTimeout", err)
 	}
 }
+
+func TestRunBridgePropagatesStreamResponseTransportError(t *testing.T) {
+	setupEnv := func(t *testing.T) {
+		t.Helper()
+		tmp := testhome.TempDir(t, "brstr")
+		t.Setenv("HOME", tmp)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	}
+
+	t.Run("link_stream_events_watch", func(t *testing.T) {
+		setupEnv(t)
+		inR, inW := io.Pipe()
+		defer inW.Close()
+
+		wantErr := errors.New("broken stream stdout")
+		fw := &failAfterFirstWriter{failErr: wantErr}
+		done := make(chan error, 1)
+		go func() {
+			done <- RunBridge(inR, fw)
+		}()
+
+		cw := proto.NewWriter(inW)
+		if err := cw.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cw.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: api.OpEventsWatch}); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("RunBridge(events.watch write error) = %v, want %v", err, wantErr)
+			}
+		case <-time.After(2 * time.Second):
+			_ = inW.Close()
+			t.Fatal("RunBridge did not exit after serveBridgeLinkStream TResponse write failure")
+		}
+	})
+
+	t.Run("supervisor_stream_exec", func(t *testing.T) {
+		setupEnv(t)
+		sid := NewID()
+		m := &Manifest{
+			Schema: 1,
+			ID:     sid,
+			Name:   "walled-exec",
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		sock := paths.Socket(sid)
+		if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			r := bufio.NewReader(conn)
+			w := proto.NewWriter(conn)
+			for {
+				f, err := proto.Read(r)
+				if err != nil {
+					return
+				}
+				switch f.Type {
+				case proto.THello:
+					_ = w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Role: "supervisor"})
+				case proto.TRequest:
+					var req proto.Request
+					_ = json.Unmarshal(f.Payload, &req)
+					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
+					return
+				default:
+				}
+			}
+		}()
+
+		inR, inW := io.Pipe()
+		defer inW.Close()
+
+		wantErr := errors.New("broken exec stream stdout")
+		fw := &failAfterFirstWriter{failErr: wantErr}
+		done := make(chan error, 1)
+		go func() {
+			done <- RunBridge(inR, fw)
+		}()
+
+		cw := proto.NewWriter(inW)
+		if err := cw.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client"}); err != nil {
+			t.Fatal(err)
+		}
+		argsRaw, _ := json.Marshal(api.SessionStreamArgs{ID: sid})
+		if err := cw.WriteJSON(proto.TRequest, proto.Request{ID: 2, Op: api.OpExec, Args: argsRaw}); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("RunBridge(serveStream write error) = %v, want %v", err, wantErr)
+			}
+		case <-time.After(2 * time.Second):
+			_ = inW.Close()
+			t.Fatal("RunBridge did not exit after serveStream TResponse write failure")
+		}
+	})
+}

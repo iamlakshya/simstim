@@ -290,6 +290,11 @@ func interruptExecInput(rawIn io.Reader) bool {
 			return true
 		}
 	}
+	if _, isFile := rawIn.(*os.File); isFile {
+		// An *os.File whose read deadline failed is not pollable; Close() will
+		// not wake a blocked kernel read, so waiting on <-inDone would deadlock.
+		return false
+	}
 	if c, ok := rawIn.(io.Closer); ok {
 		_ = c.Close()
 		return true

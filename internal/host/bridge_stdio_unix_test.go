@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -239,4 +240,177 @@ func TestRunBridgeInheritedBlockingStdioStoppedSFTP(t *testing.T) {
 	t.Run("socketpair_open_stdin", func(t *testing.T) {
 		runMode(t, "socketpair-open-stdin", true)
 	})
+}
+
+func makeRawBlockingPipe(t *testing.T, name string) (r, w *os.File) {
+	t.Helper()
+	var fds [2]int
+	if err := unix.Pipe(fds[:]); err != nil {
+		t.Fatalf("unix.Pipe(%s): %v", name, err)
+	}
+	r = os.NewFile(uintptr(fds[0]), name+"-r")
+	w = os.NewFile(uintptr(fds[1]), name+"-w")
+	t.Cleanup(func() {
+		_ = r.Close()
+		_ = w.Close()
+	})
+	return r, w
+}
+
+func TestDecodeBoundedJSONPromotesBlockingUnixPipe(t *testing.T) {
+	// 1. Unpromoted blocking Unix pipe times out promptly without closing fd.
+	rRaw, _ := makeRawBlockingPipe(t, "json-timeout")
+	if err := rRaw.SetReadDeadline(time.Time{}); !errors.Is(err, os.ErrNoDeadline) {
+		t.Fatalf("precondition: SetReadDeadline on raw blocking pipe = %v, want os.ErrNoDeadline", err)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		var dst map[string]any
+		errCh <- decodeBoundedJSON(rRaw, 1024, 50*time.Millisecond, &dst)
+	}()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, errRequestTimeout) {
+			t.Fatalf("decodeBoundedJSON(blocking pipe timeout) = %v, want errRequestTimeout", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("decodeBoundedJSON deadlocked on unpromoted blocking Unix pipe")
+	}
+	if _, serr := rRaw.Stat(); serr != nil {
+		t.Fatalf("decodeBoundedJSON closed original blocking pipe fd: %v", serr)
+	}
+
+	// 2. Unpromoted blocking Unix pipe delivers valid JSON and keeps original fd open.
+	rData, wData := makeRawBlockingPipe(t, "json-data")
+	if _, err := wData.Write([]byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := wData.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]bool
+	if err := decodeBoundedJSON(rData, 1024, time.Second, &got); err != nil {
+		t.Fatalf("decodeBoundedJSON(blocking pipe data) = %v, want nil", err)
+	}
+	if !got["ok"] {
+		t.Fatalf("decoded = %+v, want ok=true", got)
+	}
+	if _, serr := rData.Stat(); serr != nil {
+		t.Fatalf("decodeBoundedJSON closed original data pipe fd: %v", serr)
+	}
+
+	// 3. Regular *os.File reads synchronously without closing fd.
+	reg, err := os.CreateTemp(t.TempDir(), "json-reg-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	if _, err := reg.WriteString(`{"reg":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := decodeBoundedJSON(reg, 1024, time.Second, &got); err != nil {
+		t.Fatalf("decodeBoundedJSON(regular file) = %v, want nil", err)
+	}
+	if !got["reg"] {
+		t.Fatalf("decoded regular file = %+v, want reg=true", got)
+	}
+	if _, serr := reg.Stat(); serr != nil {
+		t.Fatalf("decodeBoundedJSON closed regular file: %v", serr)
+	}
+}
+
+func TestRunSSHExecPromotesBlockingUnixPipe(t *testing.T) {
+	// Direct interruptExecInput must refuse non-pollable *os.File values so
+	// ServeSSHExecCmd callers cannot deadlock in Close(); <-inDone.
+	rawR, _ := makeRawBlockingPipe(t, "interrupt-check")
+	if interruptExecInput(rawR) {
+		t.Fatal("interruptExecInput(unpromoted blocking pipe) = true, want false")
+	}
+	if _, serr := rawR.Stat(); serr != nil {
+		t.Fatalf("interruptExecInput closed unpromoted blocking pipe: %v", serr)
+	}
+	reg, err := os.CreateTemp(t.TempDir(), "interrupt-reg-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	if interruptExecInput(reg) {
+		t.Fatal("interruptExecInput(regular file) = true, want false")
+	}
+	if _, serr := reg.Stat(); serr != nil {
+		t.Fatalf("interruptExecInput closed regular file: %v", serr)
+	}
+
+	// RunSSHExec over unpromoted blocking Unix pipes must exit promptly after
+	// TEnded while the client keeps stdin open (both pipe and PTY modes).
+	work := t.TempDir()
+	const id = "pipe2345"
+	saveTestManifest(t, id, work)
+
+	for _, usePTY := range []bool{false, true} {
+		mode := "pipe"
+		if usePTY {
+			mode = "pty"
+		}
+		t.Run(mode, func(t *testing.T) {
+			inR, inW := makeRawBlockingPipe(t, "exec-in-"+mode)
+			outR, outW := makeRawBlockingPipe(t, "exec-out-"+mode)
+			if err := inR.SetReadDeadline(time.Time{}); !errors.Is(err, os.ErrNoDeadline) {
+				t.Fatalf("precondition: SetReadDeadline on raw blocking inR = %v, want os.ErrNoDeadline", err)
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				errCh <- RunSSHExec(id, inR, outW)
+			}()
+
+			cw := proto.NewWriter(inW)
+			cr := bufio.NewReader(outR)
+			argsBytes, _ := json.Marshal(api.SSHExecArgs{
+				Command: "printf done",
+				PTY:     usePTY,
+				Cols:    80,
+				Rows:    24,
+			})
+			if err := cw.WriteJSON(proto.TRequest, proto.Request{ID: 1, Op: "exec", Args: argsBytes}); err != nil {
+				t.Fatal(err)
+			}
+			rf, err := proto.Read(cr)
+			if err != nil || rf.Type != proto.TResponse {
+				t.Fatalf("start response = %v, %v", rf.Type, err)
+			}
+			var sawOut strings.Builder
+			for {
+				fr, rerr := proto.Read(cr)
+				if rerr != nil {
+					t.Fatalf("read frame: %v", rerr)
+				}
+				if fr.Type == proto.TOutput && len(fr.Payload) > 1 {
+					sawOut.Write(fr.Payload[1:])
+				}
+				if fr.Type == proto.TEnded {
+					break
+				}
+			}
+			if !strings.Contains(sawOut.String(), "done") {
+				t.Fatalf("output = %q, want substring %q", sawOut.String(), "done")
+			}
+			// Deliberately keep inW open; RunSSHExec must exit promptly via promoted stdio.
+			select {
+			case err := <-errCh:
+				if err != nil {
+					t.Fatalf("RunSSHExec(%s) on blocking Unix pipe: %v", mode, err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("RunSSHExec(%s) deadlocked after TEnded on unpromoted blocking Unix pipe", mode)
+			}
+			if _, serr := inR.Stat(); serr != nil {
+				t.Fatalf("RunSSHExec(%s) closed original inR fd: %v", mode, serr)
+			}
+		})
+	}
 }

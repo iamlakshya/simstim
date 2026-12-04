@@ -300,6 +300,9 @@ func removeStaleSockets(ctx context.Context, list []staleSocketCandidate) error 
 			return err
 		}
 		if err := removeOneStaleSocket(ctx, cand); err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			failed = append(failed, err.Error())
 		}
 	}
@@ -315,6 +318,8 @@ func removeOneStaleSocket(ctx context.Context, cand staleSocketCandidate) error 
 		switch {
 		case lerr == nil:
 			defer unlock()
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case isProtoErrorCode(lerr, "not_found") || errors.Is(lerr, os.ErrNotExist):
 			// Orphan socket whose session directory is already gone.
 		default:

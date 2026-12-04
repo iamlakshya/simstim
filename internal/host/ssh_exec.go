@@ -82,6 +82,8 @@ func RunSSHExec(id string, in io.Reader, out io.Writer) error {
 			fmt.Sprintf("session %s runs inside a wall, so host ssh-exec is refused", id),
 			"Update the client so exec runs inside the sandbox through the supervisor.")
 	}
+	in, out, cleanupStdio := prepareBridgeStdio(in, out)
+	defer cleanupStdio()
 	r := bufio.NewReaderSize(in, 64<<10)
 	w := proto.NewWriter(out)
 	req, args, err := readSSHExecStart(r, w)

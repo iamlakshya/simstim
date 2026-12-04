@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -198,6 +199,53 @@ func TestStaleSocketsFixRespectsCancelAndRechecksIdentity(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); err != nil {
 		t.Fatalf("replaced live socket was removed: %v", err)
+	}
+}
+
+func TestStaleSocketsFixPropagatesCancelWhileLockHeld(t *testing.T) {
+	secretHome(t)
+	sid := NewID()
+	m := &Manifest{Schema: 1, ID: sid, Name: "locked"}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	stale := paths.Socket(sid)
+	if err := paths.EnsurePrivateDir(filepath.Dir(stale)); err != nil {
+		t.Fatal(err)
+	}
+	dead, err := net.Listen("unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead.(*net.UnixListener).SetUnlinkOnClose(false)
+	dead.Close()
+
+	unlock, err := lockSession(sid)
+	if err != nil {
+		t.Fatalf("lockSession: %v", err)
+	}
+	defer unlock()
+
+	// 1. Direct cancellation while the session lock is held returns ctx.Err(), not nil.
+	canceled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if err := removeOneStaleSocket(canceled, staleSocketCandidate{path: stale, sessionID: sid}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("removeOneStaleSocket(canceled, locked) = %v, want context.Canceled", err)
+	}
+
+	// 2. Context expiring while removeStaleSockets waits on the held lock fails
+	// the fix run rather than reporting Done: true.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	items := staleSocketsFix(ctx)
+	if len(items) != 1 || items[0].ID != "sockets" {
+		t.Fatalf("staleSocketsFix() = %+v, want one sockets fix", items)
+	}
+	if err := items[0].run(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sockets fix run() under cancelled lock wait = %v, want context.DeadlineExceeded", err)
+	}
+	if _, serr := os.Stat(stale); serr != nil {
+		t.Fatalf("stale socket disappeared after cancelled lock wait: %v", serr)
 	}
 }
 

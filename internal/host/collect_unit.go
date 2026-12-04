@@ -134,9 +134,6 @@ var journal = func(ctx context.Context, since time.Time) ([]byte, error) {
 	}
 	cmd.WaitDelay = 500 * time.Millisecond
 	err := cmd.Run()
-	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
 	data := out.Bytes()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

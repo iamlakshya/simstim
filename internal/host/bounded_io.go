@@ -155,23 +155,43 @@ func readAllBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 	return b, nil
 }
 
+func readBoundedWithDeadline(r io.Reader, ds readDeadlineSetter, maxBytes int64, timeout time.Duration) ([]byte, bool, error) {
+	if err := ds.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = ds.SetReadDeadline(time.Time{}) }()
+	b, rerr := readAllBounded(r, maxBytes)
+	if errors.Is(rerr, os.ErrDeadlineExceeded) {
+		return nil, true, errRequestTimeout
+	}
+	return b, true, rerr
+}
+
 func readBoundedBytes(r io.Reader, maxBytes int64, timeout time.Duration) ([]byte, error) {
 	if timeout <= 0 {
 		return readAllBounded(r, maxBytes)
 	}
 	if ds, ok := r.(readDeadlineSetter); ok {
-		if err := ds.SetReadDeadline(time.Now().Add(timeout)); err == nil {
-			defer func() { _ = ds.SetReadDeadline(time.Time{}) }()
-			b, rerr := readAllBounded(r, maxBytes)
-			if errors.Is(rerr, os.ErrDeadlineExceeded) {
-				return nil, errRequestTimeout
+		b, used, err := readBoundedWithDeadline(r, ds, maxBytes, timeout)
+		if used {
+			return b, err
+		}
+		if f, isFile := r.(*os.File); isFile && errors.Is(err, os.ErrNoDeadline) {
+			if pf, clean := promoteStdioFile(f, true); clean != nil {
+				defer clean()
+				if pb, pused, perr := readBoundedWithDeadline(pf, pf, maxBytes, timeout); pused {
+					return pb, perr
+				}
 			}
-			return b, rerr
 		}
 	}
 	if f, ok := r.(*os.File); ok {
-		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
-			return readAllBounded(r, maxBytes)
+		// An *os.File without read-deadline support (such as a regular file or
+		// an unpromoted blocking descriptor) cannot be woken by Close() once
+		// blocked in a kernel read; read synchronously instead of deadlocking
+		// in Close(); <-ch.
+		if f.SetReadDeadline(time.Time{}) != nil {
+			return readAllBounded(f, maxBytes)
 		}
 	}
 	closer, canClose := r.(io.Closer)

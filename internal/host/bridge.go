@@ -161,7 +161,7 @@ func (b *bridge) serveFrame(ctx context.Context, r *bufio.Reader, out io.Writer,
 		}
 	case proto.TRequest:
 		if b.dispatchRequest(ctx, f.Payload, r, out) {
-			return true, nil
+			return true, b.getTransportErr()
 		}
 	case proto.TAttach:
 		b.dispatchAttach(ctx, f.Payload)
