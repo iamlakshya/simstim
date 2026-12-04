@@ -75,13 +75,15 @@ func TestBuildAndEnsureToolsDefaultVTNameValidateNameAndCachePolicy(t *testing.T
 		t.Fatalf("EnsureToolsImage(EROFS-only on cached ext4) = %v, want mkfs.erofs error (cache miss)", err)
 	}
 
-	// Poisoned sidecar (invalid fs_type or invalid salt) must fail ValidateVerityDisk and trigger rebuild.
+	// Poisoned sidecar (invalid fs_type, invalid salt, or nonzero salt that
+	// does not match VerifyRawVerity's zero salt) must miss cache and trigger rebuild.
 	for _, tc := range []struct {
 		name   string
 		mutate func(*microvm.ToolsRecord)
 	}{
 		{"invalid_fs_type", func(r *microvm.ToolsRecord) { r.FSType = "xfs" }},
 		{"invalid_salt", func(r *microvm.ToolsRecord) { r.Salt = "not-valid-hex" }},
+		{"nonzero_salt", func(r *microvm.ToolsRecord) { r.Salt = strings.Repeat("a", 64) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			badRec := recNewEpoch
@@ -109,7 +111,26 @@ func TestBuildAndEnsureToolsDefaultVTNameValidateNameAndCachePolicy(t *testing.T
 			if err := microvm.ValidateVerityDisk("tools", rebuilt.DiskVerity()); err != nil {
 				t.Fatalf("rebuilt record failed ValidateVerityDisk: %v", err)
 			}
+			if rebuilt.Salt != microvm.ZeroSaltHex {
+				t.Fatalf("rebuilt record salt = %q, want %q", rebuilt.Salt, microvm.ZeroSaltHex)
+			}
 		})
+	}
+
+	// An older sidecar with an empty salt defaults to zero salt and stays valid.
+	emptySaltRec := recNewEpoch
+	emptySaltRec.Salt = ""
+	rawEmptySalt, _ := json.Marshal(emptySaltRec)
+	if err := os.WriteFile(outEnsure+".json", rawEmptySalt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadVerifiedToolsRecord(outEnsure, outEnsure+".json", emptySaltRec.HelperSHA256, emptySaltRec.ShadowVTSHA256, ToolsBuildOptions{
+		AllowExt4Fallback: true,
+		ShadowVT:          vt,
+		VTName:            brand.VTBinary,
+		Epoch:             200,
+	}); !ok {
+		t.Fatal("loadVerifiedToolsRecord rejected sidecar with empty salt")
 	}
 
 	// Invalid VTName (traversal or separator) must be rejected by all public entry points.

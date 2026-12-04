@@ -334,6 +334,13 @@ func loadVerifiedToolsRecord(toolsPath, metaPath, wantHelperSHA, wantVTSHA strin
 	if err != nil {
 		return microvm.ToolsRecord{}, false
 	}
+	salt := rec.Salt
+	if salt == "" {
+		salt = microvm.ZeroSaltHex
+	}
+	if !strings.EqualFold(salt, vi.Salt) {
+		return microvm.ToolsRecord{}, false
+	}
 	if !strings.EqualFold(vi.SHA256, rec.SHA256) {
 		return microvm.ToolsRecord{}, false
 	}
