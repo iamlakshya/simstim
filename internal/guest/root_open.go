@@ -16,6 +16,7 @@ import (
 var (
 	errNotRegularFile = errors.New("not a regular file")
 	currentEUID       = os.Geteuid
+	chownPathFn       = os.Chown
 
 	// chownOpenFileForAgentHook and chownRootDirForAgentHook let non-root tests
 	// observe MicroVM ownership updates on newly created agent directories and

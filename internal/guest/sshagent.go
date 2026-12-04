@@ -63,8 +63,12 @@ func ListenSSHAgent(ctx context.Context, opener AgentOpener, path string, microV
 		_ = os.Remove(path)
 		return nil, fmt.Errorf("guest ssh-agent: chmod %s: %w", path, err)
 	}
-	if microVM && os.Geteuid() == 0 {
-		_ = os.Chown(path, GuestAgentUID, GuestAgentGID)
+	if microVM && currentEUID() == 0 {
+		if err := chownPathFn(path, GuestAgentUID, GuestAgentGID); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(path)
+			return nil, fmt.Errorf("guest ssh-agent: chown %s: %w", path, err)
+		}
 	}
 	return &SSHAgentBridge{
 		opener:   opener,

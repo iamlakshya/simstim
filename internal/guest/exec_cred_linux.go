@@ -61,9 +61,11 @@ func chownMicroVMDir(dir string, uid, gid int, mode os.FileMode) error {
 	if err := os.Chmod(dir, mode); err != nil {
 		return fmt.Errorf("chmod dir %s: %w", dir, err)
 	}
-	if os.Geteuid() == 0 {
+	if currentEUID() == 0 {
 		//nolint:gosec // G703: dir is constructed by wall-init under guest /run
-		_ = os.Chown(dir, uid, gid)
+		if err := chownPathFn(dir, uid, gid); err != nil {
+			return fmt.Errorf("chown dir %s: %w", dir, err)
+		}
 	}
 	return nil
 }

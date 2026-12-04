@@ -250,7 +250,9 @@ func bindSessionPaths(sessMount, workTarget, homeTarget, guestHome string) ([]st
 	if needWorkChown(workSrc) {
 		chownPathForAgent(workSrc, "")
 	}
-	_ = os.Chown(workSrc, GuestAgentUID, GuestAgentGID)
+	if err := chownPathFn(workSrc, GuestAgentUID, GuestAgentGID); err != nil {
+		return nil, fmt.Errorf("chown session workspace %s: %w", workSrc, err)
+	}
 	if rel, ok := strings.CutPrefix(workTarget, homeTarget+"/"); ok {
 		if err := mkdirAllChowned(homeTarget, rel, GuestAgentUID, GuestAgentGID, 0o700); err != nil {
 			return nil, err

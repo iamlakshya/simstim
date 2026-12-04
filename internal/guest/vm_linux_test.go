@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,9 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestShouldRunMicroVMDisambiguation(t *testing.T) {
@@ -230,5 +234,80 @@ func TestSetupMicroVMCgroupsFailsClosedWithUserRoot(t *testing.T) {
 	}
 	if dir, err := setupMicroVMCgroups(false); err != nil || dir != "" {
 		t.Fatalf("setupMicroVMCgroups(hasUserRoot=false) = (%q, %v), want (\"\", nil)", dir, err)
+	}
+}
+
+type noopAgentOpener struct{}
+
+func (noopAgentOpener) OpenAgent(context.Context) (*link.Stream, error) {
+	return nil, errors.New("unused")
+}
+
+func TestMicroVMOwnershipAndDockerActivatorErrorsPropagate(t *testing.T) {
+	origEUID := currentEUID
+	origChown := chownPathFn
+	origCgroups := configureGuestCgroupsFn
+	origRunDir := microVMRunDirFn
+	origFindDockerd := findDockerdFn
+	origStartDocker := startDockerActivatorFn
+	t.Cleanup(func() {
+		currentEUID = origEUID
+		chownPathFn = origChown
+		configureGuestCgroupsFn = origCgroups
+		microVMRunDirFn = origRunDir
+		findDockerdFn = origFindDockerd
+		startDockerActivatorFn = origStartDocker
+	})
+
+	currentEUID = func() int { return 0 }
+	chownSentinel := errors.New("simulated EPERM chown")
+	chownPathFn = func(string, int, int) error { return chownSentinel }
+
+	// 1. chownMicroVMDir propagates os.Chown errors.
+	if err := chownMicroVMDir(filepath.Join(t.TempDir(), "run"), 0, 0, 0o755); !errors.Is(err, chownSentinel) {
+		t.Fatalf("chownMicroVMDir = %v, want %v", err, chownSentinel)
+	}
+
+	// 2. startDockerActivator propagates os.Chown errors and cleans up the socket.
+	sockDir := testhome.TempDir(t, "dk")
+	fakeDockerd := filepath.Join(sockDir, "dockerd")
+	if err := os.WriteFile(fakeDockerd, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dockerSock := filepath.Join(sockDir, "docker.sock")
+	if _, err := startDockerActivator(t.Context(), dockerOptions{
+		DockerdPath: fakeDockerd,
+		PublicSock:  dockerSock,
+		DockerGID:   999,
+	}); !errors.Is(err, chownSentinel) {
+		t.Fatalf("startDockerActivator = %v, want %v", err, chownSentinel)
+	}
+	if _, err := os.Stat(dockerSock); !os.IsNotExist(err) {
+		t.Fatalf("docker socket left behind after chown error: stat err = %v", err)
+	}
+
+	// 3. ListenSSHAgent propagates os.Chown errors and cleans up the socket.
+	agentSock := filepath.Join(sockDir, "ssh-agent.sock")
+	if _, err := ListenSSHAgent(t.Context(), noopAgentOpener{}, agentSock, true); !errors.Is(err, chownSentinel) {
+		t.Fatalf("ListenSSHAgent = %v, want %v", err, chownSentinel)
+	}
+	if _, err := os.Stat(agentSock); !os.IsNotExist(err) {
+		t.Fatalf("ssh-agent socket left behind after chown error: stat err = %v", err)
+	}
+
+	// 4. startMicroVMRuntime fails closed with hasUserRoot=true on both runtime
+	// directory chown failure and Docker activator startup failure.
+	configureGuestCgroupsFn = func(string, string, int) (string, error) { return "/cg/agent", nil }
+	microVMRunDirFn = func() string { return filepath.Join(t.TempDir(), "run") }
+	if _, _, _, err := startMicroVMRuntime(vmBootConfig{}, vmMountState{hasUserRoot: true}, 0); !errors.Is(err, chownSentinel) {
+		t.Fatalf("startMicroVMRuntime(chown fail) = %v, want %v", err, chownSentinel)
+	}
+
+	chownPathFn = func(string, int, int) error { return nil }
+	dockerErr := errors.New("docker listen failed")
+	findDockerdFn = func(...string) string { return "/usr/bin/dockerd" }
+	startDockerActivatorFn = func(context.Context, dockerOptions) (*dockerManager, error) { return nil, dockerErr }
+	if _, _, _, err := startMicroVMRuntime(vmBootConfig{Docker: true}, vmMountState{hasUserRoot: true}, 999); !errors.Is(err, dockerErr) {
+		t.Fatalf("startMicroVMRuntime(docker fail) = %v, want %v", err, dockerErr)
 	}
 }

@@ -114,8 +114,12 @@ func startDockerActivator(ctx context.Context, opts dockerOptions) (*dockerManag
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", opts.PublicSock, err)
 	}
-	if opts.DockerGID > 0 && os.Geteuid() == 0 {
-		_ = os.Chown(opts.PublicSock, 0, opts.DockerGID)
+	if opts.DockerGID > 0 && currentEUID() == 0 {
+		if err := chownPathFn(opts.PublicSock, 0, opts.DockerGID); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(opts.PublicSock)
+			return nil, fmt.Errorf("chown %s: %w", opts.PublicSock, err)
+		}
 	}
 	//nolint:gosec // G302: /run/docker.sock must be 0660 so docker group members can connect
 	if err := os.Chmod(opts.PublicSock, 0o660); err != nil {

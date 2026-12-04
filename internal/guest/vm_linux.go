@@ -166,7 +166,12 @@ func prepareMicroVMUserRoot(cfg vmBootConfig, mstate vmMountState) (int, error) 
 	return dockerGID, nil
 }
 
-var configureGuestCgroupsFn = configureGuestCgroups
+var (
+	configureGuestCgroupsFn = configureGuestCgroups
+	microVMRunDirFn         = func() string { return filepath.Join("/run", brand.Name) }
+	findDockerdFn           = findDockerd
+	startDockerActivatorFn  = startDockerActivator
+)
 
 func setupMicroVMCgroups(hasUserRoot bool) (string, error) {
 	agentCgroupDir, cgErr := configureGuestCgroupsFn(defaultGuestCgroupRoot, "/proc/meminfo", os.Getpid())
@@ -185,18 +190,35 @@ func startMicroVMRuntime(cfg vmBootConfig, mstate vmMountState, dockerGID int) (
 		return "", "", nil, err
 	}
 
-	runDir = filepath.Join("/run", brand.Name)
-	_ = chownMicroVMDir(runDir, 0, 0, 0o755)
-	_ = chownMicroVMDir(filepath.Join(runDir, "hooks"), GuestHolderUID, GuestAgentGID, 0o750)
-	_ = chownMicroVMDir(filepath.Join(runDir, "paste"), GuestAgentUID, GuestAgentGID, 0o700)
+	runDir = microVMRunDirFn()
+	for _, d := range []struct {
+		path string
+		uid  int
+		gid  int
+		mode os.FileMode
+	}{
+		{runDir, 0, 0, 0o755},
+		{filepath.Join(runDir, "hooks"), GuestHolderUID, GuestAgentGID, 0o750},
+		{filepath.Join(runDir, "paste"), GuestAgentUID, GuestAgentGID, 0o700},
+	} {
+		if cerr := chownMicroVMDir(d.path, d.uid, d.gid, d.mode); cerr != nil {
+			vmLog("prepare runtime dir %s failed: %v", d.path, cerr)
+			if mstate.hasUserRoot {
+				return "", "", nil, fmt.Errorf("prepare runtime dir %s: %w", d.path, cerr)
+			}
+		}
+	}
 
-	if cfg.Docker && findDockerd() != "" {
-		dm, derr := startDockerActivator(context.Background(), dockerOptions{
+	if cfg.Docker && findDockerdFn() != "" {
+		dm, derr := startDockerActivatorFn(context.Background(), dockerOptions{
 			DockerGID: dockerGID,
 			ProxyURL:  "http://127.0.0.1:3128",
 		})
 		if derr != nil {
 			vmLog("start docker activator failed: %v", derr)
+			if mstate.hasUserRoot {
+				return "", "", nil, fmt.Errorf("start docker activator: %w", derr)
+			}
 		} else {
 			dockerMgr = dm
 		}
