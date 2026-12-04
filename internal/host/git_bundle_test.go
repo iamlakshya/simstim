@@ -224,3 +224,60 @@ func TestBundleCreateWithDirtyRejectsNonUnbornHeadErrorAndInvalidBranch(t *testi
 		t.Fatal("bundleCreateWithDirty accepted invalid branch name, want bad_request")
 	}
 }
+
+func TestBundleCreateWithDirtySurfacesCleanupErrorAlongsideWriteError(t *testing.T) {
+	outsideSessionForTest(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), realGit, append([]string{"-C", repo}, args...)...)
+		if out, rerr := cmd.CombinedOutput(); rerr != nil {
+			t.Fatalf("git %v: %v\n%s", args, rerr, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "f.txt")
+	runGit("commit", "-m", "init")
+	if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("uncommitted\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrap git so snapshot-ref deletion fails while snapshot creation and bundle writing run.
+	binDir := t.TempDir()
+	wrapper := "#!/bin/sh\nprev=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"update-ref\" ] && [ \"$arg\" = \"-d\" ]; then\n    echo \"simulated delete refusal\" >&2\n    exit 1\n  fi\n  prev=\"$arg\"\ndone\nexec " + shellQuote(realGit) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "git"), []byte(wrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, berr := bundleCreateWithDirty(context.Background(), &bundleCreateArgs{
+		Dir:          repo,
+		IncludeDirty: true,
+		Full:         true,
+		MaxBytes:     1,
+	})
+	var pe *proto.Error
+	if !errors.As(berr, &pe) {
+		t.Fatalf("bundleCreateWithDirty err = %v, want *proto.Error", berr)
+	}
+	if pe.Code != "pull_too_big" {
+		t.Fatalf("err code = %q (msg=%q), want pull_too_big", pe.Code, pe.Message)
+	}
+	if !strings.Contains(pe.Message, "remove temporary snapshot ref") || !strings.Contains(pe.Message, "pull-snap-") {
+		t.Fatalf("err message = %q, want snapshot ref cleanup detail preserved alongside writeErr", pe.Message)
+	}
+}

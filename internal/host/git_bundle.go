@@ -219,7 +219,10 @@ func bundleCreateWithDirty(ctx context.Context, a *bundleCreateArgs) (*bundleCre
 			_ = os.Remove(res.Path)
 		}
 		if writeErr != nil {
-			return nil, asUserError(fmt.Errorf("%w (%w)", writeErr, cleanErr), "git", "Remove the leftover temporary snapshot ref with git update-ref -d.")
+			pe := asUserError(writeErr, "git", "Check the repository on the host with git status.")
+			cp := *pe
+			cp.Message = cp.Message + " (" + cleanErr.Error() + ")"
+			return nil, &cp
 		}
 		return nil, UserError("git", cleanErr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
 	}
