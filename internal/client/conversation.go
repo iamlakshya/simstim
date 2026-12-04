@@ -105,9 +105,13 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 	}
 	agent, ok := agents.Find(agentKind)
 	if !ok || !agent.SupportsContinueConversation() {
+		hint := fmt.Sprintf("Use an agent with --continue support (%s).", strings.Join(agents.ConversationKinds(), ", "))
+		if ok {
+			hint = fmt.Sprintf("Run %s run %s for a fresh session, or use an agent with --continue support (%s).", brand.Name, agent.Kind, strings.Join(agents.ConversationKinds(), ", "))
+		}
 		return nil, &UserError{
 			Msg:  agentKind + " does not support carrying local conversations with --continue",
-			Hint: fmt.Sprintf("Run %s run %s for a fresh session, or use an agent with --continue support (%s).", brand.Name, agentKind, strings.Join(agents.ConversationKinds(), ", ")),
+			Hint: hint,
 			Code: "continue_unsupported",
 			Kind: KindUsage,
 		}
@@ -145,6 +149,11 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 		return nil, fmt.Errorf("open home folder %s: %w", CleanPath(homeDir), err)
 	}
 	defer root.Close()
+	base, err := openConversationHomeBase(homeDir)
+	if err != nil {
+		return nil, err
+	}
+	defer base.Close()
 
 	c := &convCollector{
 		homeDir:    homeDir,
@@ -153,6 +162,7 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 		maxBytes:   maxBytes,
 		maxEntries: DefaultCPMaxEntries,
 		root:       root,
+		base:       base,
 	}
 	candidates := candidateProjectPaths(projectDir, guestCwd)
 	switch spec.Layout {
@@ -181,7 +191,7 @@ func collectProjectConversations(ctx context.Context, homeDir, projectDir, guest
 	var snapshotDir string
 	totalBytes := c.totalBytes
 	if scanSecrets {
-		findings, snapshotDir, totalBytes, err = scanConversationSecrets(ctx, root, c.files, maxBytes, agent.Kind, secrets)
+		findings, snapshotDir, totalBytes, err = scanConversationSecrets(ctx, base, c.files, maxBytes, agent.Kind, secrets)
 		if err != nil {
 			return nil, err
 		}
@@ -245,6 +255,7 @@ type convCollector struct {
 	maxEntries    int
 	visited       int
 	root          *os.Root
+	base          *checkedBaseDir
 	files         []ConversationFile
 	totalBytes    int64
 	skipped       []string
@@ -420,7 +431,7 @@ func (c *convCollector) walkJSONL(ctx context.Context, dir, suffix string, want 
 		if suffix != "" && !strings.HasSuffix(strings.ToLower(name), strings.ToLower(suffix)) {
 			return nil
 		}
-		matched, err := jsonlMatchesCWD(c.root, child, want)
+		matched, err := jsonlMatchesCWD(c.base, child, want)
 		if err != nil || !matched {
 			return nil //nolint:nilerr // unreadable or non-matching transcript is skipped
 		}

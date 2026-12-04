@@ -229,4 +229,24 @@ func TestConversationSecretScanningLongBoundaryJSONEscapedAndBudget(t *testing.T
 	if _, err := CollectProjectConversations(home, canonProject, canonProject, "claude", 1024, nil); !errors.As(err, &ue) || ue.Code != "cp_too_big" {
 		t.Fatalf("growing transcript during scan = %v, want cp_too_big", err)
 	}
+
+	// 4. Symlink swapped between walk and scan pointing at an in-home private file
+	// must be refused with copy_sensitive instead of snapshotting the target.
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "id_ed25519"), []byte("PRIVATE-SSH-KEY-DATA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(smallPath, []byte(`{"ok":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeScanConversationFile = func(_ string) {
+		_ = os.Remove(smallPath)
+		_ = os.Symlink(filepath.Join("..", "..", "..", ".ssh", "id_ed25519"), smallPath)
+	}
+	if _, err := CollectProjectConversations(home, canonProject, canonProject, "claude", DefaultCPMaxBytes, nil); !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
+		t.Fatalf("in-home symlink swap during scan = %v, want copy_sensitive", err)
+	}
 }

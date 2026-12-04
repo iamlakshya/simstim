@@ -11,12 +11,13 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"golang.org/x/crypto/ssh"
 )
 
 func TestBoundedRegularReadsRejectFIFOWithoutBlocking(t *testing.T) {
-	t.Parallel()
 	st := NewStore(Roots{ConfigDir: t.TempDir(), StateDir: t.TempDir(), HomeDir: t.TempDir()})
 
 	// FIFO at pin file path fails closed with host_key_unreadable without blocking.
@@ -80,5 +81,51 @@ func TestBoundedRegularReadsRejectFIFOWithoutBlocking(t *testing.T) {
 	defer root.Close()
 	if !isRemoteConvUpdated(nil, root, remoteConvFile{destRel: "pipe.jsonl", size: 0}) {
 		t.Fatal("isRemoteConvUpdated returned false for FIFO")
+	}
+
+	// FIFO swapped into a conversation transcript between walk and scan must fail
+	// promptly with copy_sensitive without blocking on open(2).
+	home := t.TempDir()
+	proj := filepath.Join(home, "work")
+	if err := os.MkdirAll(proj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	canonProj, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		canonProj = proj
+	}
+	slug := agents.ConversationSlug(canonProj)
+	projConv := filepath.Join(home, ".claude", "projects", slug)
+	if err := os.MkdirAll(projConv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chatPath := filepath.Join(projConv, "chat.jsonl")
+	if err := os.WriteFile(chatPath, []byte(`{"ok":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origHook := beforeScanConversationFile
+	beforeScanConversationFile = func(_ string) {
+		_ = os.Remove(chatPath)
+		_ = syscall.Mkfifo(chatPath, 0o600)
+	}
+	t.Cleanup(func() { beforeScanConversationFile = origHook })
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, cerr := CollectProjectConversations(home, canonProj, canonProj, "claude", DefaultCPMaxBytes, nil)
+		errCh <- cerr
+	}()
+	select {
+	case cerr := <-errCh:
+		var ue *UserError
+		if !errors.As(cerr, &ue) || ue.Code != "copy_sensitive" {
+			t.Fatalf("FIFO swap during conversation scan = %v, want copy_sensitive", cerr)
+		}
+	case <-time.After(500 * time.Millisecond):
+		// Unblock any hung reader before failing the test.
+		if f, oerr := os.OpenFile(chatPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); oerr == nil {
+			_ = f.Close()
+		}
+		t.Fatal("CollectProjectConversations hung opening a FIFO swapped during scan")
 	}
 }

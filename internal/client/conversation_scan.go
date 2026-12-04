@@ -84,10 +84,39 @@ func normalizeMatchedCWD(raw string) string {
 	return filepath.ToSlash(filepath.Clean(raw))
 }
 
-func jsonlMatchesCWD(root *os.Root, rel string, want map[string]bool) (bool, error) {
-	f, err := root.Open(rel)
+func openConversationHomeBase(homeDir string) (*checkedBaseDir, error) {
+	realHome, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve home folder %s: %w", CleanPath(homeDir), err)
+	}
+	var folders []privateFolder
+	for _, d := range privateFolders {
+		if fi, serr := os.Stat(filepath.Join(realHome, filepath.FromSlash(d))); serr == nil {
+			folders = append(folders, privateFolder{name: d, info: fi})
+		}
+	}
+	base, why, err := openCheckedBaseDir(realHome, folders)
+	if err != nil {
+		return nil, fmt.Errorf("open home folder %s: %w", CleanPath(homeDir), err)
+	}
+	if why != "" {
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("refused to read home folder %s: %s", CleanPath(homeDir), why),
+			Hint: "Keep conversation folders out of private directories.",
+			Code: "copy_sensitive",
+			Kind: KindRefused,
+		}
+	}
+	return base, nil
+}
+
+func jsonlMatchesCWD(base *checkedBaseDir, rel string, want map[string]bool) (bool, error) {
+	f, _, why, err := base.openRegular(rel)
 	if err != nil {
 		return false, fmt.Errorf("open %s: %w", rel, err)
+	}
+	if why != "" {
+		return false, nil
 	}
 	defer f.Close()
 	cwd, ok := readJSONLCWD(f)
@@ -194,7 +223,7 @@ func clearSecretMatchers(matchers []*kmpMatcher) {
 // exact private snapshot of the scanned bytes so later uploads never read
 // unreviewed appends from live files. It enforces ctx and the aggregate byte
 // budget maxBytes without ever including secret values.
-func scanConversationSecrets(ctx context.Context, root *os.Root, files []ConversationFile, maxBytes int64, agentKind string, secrets map[string]string) ([]ConversationFinding, string, int64, error) {
+func scanConversationSecrets(ctx context.Context, base *checkedBaseDir, files []ConversationFile, maxBytes int64, agentKind string, secrets map[string]string) ([]ConversationFinding, string, int64, error) {
 	pats, err := redact.Patterns()
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("load credential patterns: %w", err)
@@ -235,7 +264,7 @@ func scanConversationSecrets(ctx context.Context, root *os.Root, files []Convers
 			m.reset()
 		}
 		snapName := fmt.Sprintf("%d.snap", i)
-		ff, n, err := scanOneConversationFile(ctx, root, f.SrcRel, snapRoot, snapName, remaining, pats, matchers)
+		ff, n, err := scanOneConversationFile(ctx, base, f.SrcRel, snapRoot, snapName, remaining, pats, matchers)
 		if err != nil {
 			if errors.Is(err, errCopyTooBig) {
 				return nil, "", 0, conversationTooBigError(agentKind, scanned+n, maxBytes)
@@ -254,10 +283,26 @@ func scanConversationSecrets(ctx context.Context, root *os.Root, files []Convers
 	return findings, snapDir, scanned, nil
 }
 
-func scanOneConversationFile(ctx context.Context, root *os.Root, rel string, snapRoot *os.Root, snapName string, limit int64, pats []redact.Pattern, matchers []*kmpMatcher) ([]ConversationFinding, int64, error) {
-	f, err := root.Open(rel)
+func openConversationFileForScan(base *checkedBaseDir, rel string) (*os.File, error) {
+	f, _, why, err := base.openRegular(rel)
 	if err != nil {
-		return nil, 0, fmt.Errorf("scan conversation %s: %w", rel, err)
+		return nil, fmt.Errorf("scan conversation %s: %w", rel, err)
+	}
+	if why != "" {
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("refused to carry conversation file %s: %s", CleanPath(rel), why),
+			Hint: "Remove symbolic links, special files and private files from the agent's session folder before using --continue.",
+			Code: "copy_sensitive",
+			Kind: KindRefused,
+		}
+	}
+	return f, nil
+}
+
+func scanOneConversationFile(ctx context.Context, base *checkedBaseDir, rel string, snapRoot *os.Root, snapName string, limit int64, pats []redact.Pattern, matchers []*kmpMatcher) ([]ConversationFinding, int64, error) {
+	f, err := openConversationFileForScan(base, rel)
+	if err != nil {
+		return nil, 0, err
 	}
 	defer f.Close()
 
