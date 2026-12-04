@@ -149,7 +149,7 @@ func buildApplyConflictError(ctx context.Context, repoRoot, qRef, combined strin
 		}
 		return &UserError{
 			Msg:  "could not apply changes to the working tree: " + detail,
-			Hint: "Inspect the fetched changes with git diff " + qRef + ", or pull into a branch without --apply.",
+			Hint: "Inspect the fetched changes with git diff " + ShellQuote(qRef) + ", or pull into a branch without --apply.",
 			Code: "apply_conflict",
 		}
 	}

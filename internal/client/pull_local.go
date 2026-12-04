@@ -3,14 +3,15 @@ package client
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client/review"
 )
 
 const (
@@ -98,7 +99,7 @@ func ProbePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt
 	if hdr.Repo == nil {
 		return PullBundleResult{}, &UserError{
 			Msg:  "could not read repository details from " + h.Name,
-			Hint: brand.Name + " host upgrade " + h.Name,
+			Hint: brand.Name + " host upgrade " + ShellWord(h.Name),
 			Code: "protocol",
 		}
 	}
@@ -190,6 +191,14 @@ func localGitOut(ctx context.Context, dir string, args ...string) (string, error
 	return strings.TrimSpace(string(out)), nil
 }
 
+type gitCmdError struct {
+	msg string
+	err error
+}
+
+func (e *gitCmdError) Error() string { return e.msg }
+func (e *gitCmdError) Unwrap() error { return e.err }
+
 func localGitRawOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	full := append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
@@ -199,11 +208,14 @@ func localGitRawOut(ctx context.Context, dir string, args ...string) ([]byte, er
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: localGitMaxStderrBytes}
 	err := cmd.Run()
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, errors.New(msg)
+		return nil, &gitCmdError{msg: msg, err: err}
 	}
 	if stdout.Len() > localGitMaxStdoutBytes {
 		return nil, fmt.Errorf("git output exceeded %s limit", formatCopySize(localGitMaxStdoutBytes))
@@ -214,4 +226,83 @@ func localGitRawOut(ctx context.Context, dir string, args ...string) ([]byte, er
 func localGitRun(ctx context.Context, dir string, args ...string) error {
 	_, err := localGitOut(ctx, dir, args...)
 	return err
+}
+
+func computePullDiffStat(ctx context.Context, repoDir, reviewBase, qSHA string) PullDiffStat {
+	diffBase := reviewBase
+	if diffBase == "" {
+		diffBase = review.EmptyTreeHash(qSHA)
+	}
+	out, err := localGitRawOut(ctx, repoDir, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z", diffBase, qSHA, "--")
+	if err != nil || len(out) == 0 {
+		return PullDiffStat{}
+	}
+	return parseDiffNumstatZ(out)
+}
+
+func parseDiffNumstatZ(raw []byte) PullDiffStat {
+	var stat PullDiffStat
+	parts := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(parts); i++ {
+		if len(parts[i]) == 0 {
+			continue
+		}
+		fields := bytes.SplitN(parts[i], []byte{'\t'}, 3)
+		if len(fields) < 3 {
+			continue
+		}
+		stat.Files++
+		if n, err := strconv.Atoi(string(fields[0])); err == nil && n > 0 {
+			stat.Insertions += n
+		}
+		if n, err := strconv.Atoi(string(fields[1])); err == nil && n > 0 {
+			stat.Deletions += n
+		}
+		if len(fields[2]) == 0 {
+			// Rename/copy entry in --numstat -z is followed by old and new paths.
+			i += 2
+		}
+	}
+	return stat
+}
+
+func computeLocalCommits(ctx context.Context, repoDir, base, commitHead, qRef string, hasDirty bool, fallback int) int {
+	target := qRef
+	if hasDirty {
+		if isHexOID(commitHead) {
+			target = commitHead
+		} else if parent, err := localGitOut(ctx, repoDir, "rev-parse", "--verify", qRef+"^"); err == nil && parent != "" {
+			target = parent
+		} else {
+			return 0
+		}
+	}
+	var out string
+	var err error
+	if isHexOID(base) {
+		out, err = localGitOut(ctx, repoDir, "rev-list", "--count", target, "^"+base, "--")
+	} else {
+		out, err = localGitOut(ctx, repoDir, "rev-list", "--count", target, "--")
+	}
+	if err != nil {
+		return fallback
+	}
+	n, perr := strconv.Atoi(strings.TrimSpace(out))
+	if perr != nil {
+		return fallback
+	}
+	return n
+}
+
+func isHexOID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }

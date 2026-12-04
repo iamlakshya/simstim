@@ -1,14 +1,17 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -58,18 +61,6 @@ func TestHostError(t *testing.T) {
 		if ue.Msg != c.msg || ue.Hint != c.hint || ue.Code != c.in.Code {
 			t.Errorf("hostError(%+v) = %+v, want %q, %q", c.in, ue, c.msg, c.hint)
 		}
-	}
-}
-
-func TestFetchArgs(t *testing.T) {
-	h := Host{Name: "box", SSH: "dev@box"}
-	got := FetchArgs(h, "/home/dev/src/app", "auth-fix", "review/auth-fix", false)
-	want := []string{"fetch", "--no-tags", "dev@box:/home/dev/src/app", "refs/heads/auth-fix:refs/heads/review/auth-fix"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-	if got := FetchArgs(h, "/r", "b", "b", true); got[3] != "+refs/heads/b:refs/heads/b" {
-		t.Errorf("force: %q", got[3])
 	}
 }
 
@@ -156,4 +147,133 @@ exit 1
 			t.Fatalf("Msg = %q, want stdout fallback", ue.Msg)
 		}
 	})
+}
+
+func TestSessionRepoPreservesTypedRefusalAndCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX OpenSSH")
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skip("ssh not installed")
+	}
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	cfgPath := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(cfgPath, []byte("Host box\n  HostName 127.0.0.1\n  Port 1\n  SetEnv LEAK=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SessionRepo(ctx, Host{Name: "box", SSH: "box", SSHConfig: cfgPath, Trusted: false}, "/repo")
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
+		t.Fatalf("SessionRepo with SetEnv = %+v, want grant_refused KindRefused", err)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = SessionRepo(cctx, Host{Name: "box", SSH: "box"}, "/repo")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SessionRepo on cancelled ctx = %v, want context.Canceled", err)
+	}
+}
+
+func TestValidateGitBranchNameKinds(t *testing.T) {
+	err := validateGitBranchName(context.Background(), t.TempDir(), "-bad", "protocol", "hint")
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "protocol" || ue.Kind != KindFailed {
+		t.Fatalf("protocol branch error = %+v, want KindFailed", err)
+	}
+	err = validateGitBranchName(context.Background(), t.TempDir(), "-bad", "bad_branch", "hint")
+	if !errors.As(err, &ue) || ue.Code != "bad_branch" || ue.Kind != KindUsage {
+		t.Fatalf("bad_branch error = %+v, want KindUsage", err)
+	}
+}
+
+type failingWriteCloser struct{ err error }
+
+func (f failingWriteCloser) Write([]byte) (int, error) { return 0, f.err }
+func (f failingWriteCloser) Close() error              { return nil }
+
+func TestCopyDiffPatchKillsChildOnWriteFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell producer")
+	}
+	// Producer writes 2 MiB to stdout (far larger than pipe buffer) and blocks unless reader closes / child is killed.
+	cmd := exec.CommandContext(context.Background(), "sh", "-c", "dd if=/dev/zero bs=4096 count=512 2>/dev/null")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := copyDiffPatch(context.Background(), cmd, stdout, &stderr, failingWriteCloser{err: errors.New("no space left on device")}, 10<<20, "refs/test/q")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "apply_failed" || !strings.Contains(ue.Msg, "no space left on device") {
+			t.Fatalf("copyDiffPatch = %+v, want apply_failed with write error", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("copyDiffPatch hung waiting for child process after write failure")
+	}
+}
+
+type failOnStartTransport struct{ starts int }
+
+func (f *failOnStartTransport) Run(context.Context, string, io.Reader) ([]byte, error) {
+	return nil, errors.New("unexpected Run")
+}
+func (f *failOnStartTransport) Start(context.Context, string) (Proc, error) {
+	f.starts++
+	return nil, errors.New("unexpected Start retry")
+}
+func (f *failOnStartTransport) ReachHint() string { return "check host" }
+
+func TestPullLocalAndVerifyPreserveCancellation(t *testing.T) {
+	dir := t.TempDir()
+	// localGitRawOut wraps underlying *exec.ExitError on non-cancel failure.
+	_, err := localGitRawOut(context.Background(), dir, "rev-parse", "--verify", "HEAD")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		t.Fatalf("localGitRawOut error = %v (%T), want wrapped *exec.ExitError", err, err)
+	}
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := localGitRawOut(cctx, dir, "rev-parse", "--verify", "HEAD"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("localGitRawOut cancelled = %v, want context.Canceled", err)
+	}
+	tr := &failOnStartTransport{}
+	_, _, err = verifyOrRetryBundle(cctx, tr, Host{Name: "box"}, &Session{ID: "s1"}, PullBundleOptions{LocalRepo: dir}, api.PullBundleHeader{}, filepath.Join(dir, "missing.bundle"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("verifyOrRetryBundle cancelled = %v, want context.Canceled", err)
+	}
+	if tr.starts != 0 {
+		t.Fatalf("verifyOrRetryBundle retried %d times on cancelled ctx", tr.starts)
+	}
+	if _, err := applyPulledDiffToWorktree(cctx, dir, "", "deadbeef", "refs/test/q", 1024); !errors.Is(err, context.Canceled) {
+		t.Fatalf("applyPulledDiffToWorktree cancelled = %v, want context.Canceled", err)
+	}
+	if err := runLegacySSHFetch(cctx, dir, "ssh", "box:/repo", "+refs/heads/a:refs/test/q", "box"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("runLegacySSHFetch cancelled = %v, want context.Canceled", err)
+	}
+}
+
+func TestBuildApplyConflictErrorQuotesQRef(t *testing.T) {
+	qRef := "refs/" + brand.Name + "/sessions/box/s1/feat(a)#1-abcd"
+	err := buildApplyConflictError(context.Background(), t.TempDir(), qRef, "error: corrupt patch", errors.New("exit 1"))
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "apply_conflict" {
+		t.Fatalf("buildApplyConflictError = %+v", err)
+	}
+	if !strings.Contains(ue.Hint, "git diff "+ShellQuote(qRef)) {
+		t.Fatalf("Hint = %q, want ShellQuote(%q)", ue.Hint, qRef)
+	}
 }

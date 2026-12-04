@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -58,8 +59,15 @@ func SessionRepo(ctx context.Context, h Host, dir string) (RepoInfo, error) {
 	}
 	out, err := s.Run(ctx, RemoteHelper(HelperVersion())+" git-op "+api.GitOpRepoInfo, bytes.NewReader(req))
 	if err != nil {
+		if ctx.Err() != nil {
+			return RepoInfo{}, ctx.Err()
+		}
+		var ue *UserError
+		if errors.As(err, &ue) {
+			return RepoInfo{}, err
+		}
 		return RepoInfo{}, &UserError{Msg: fmt.Sprintf("could not ask %s about the repository at %s: %s", h.Name, CleanPath(dir), CleanLine(err.Error())),
-			Hint: brand.Name + " host doctor " + h.Name, Code: "ssh_failed"}
+			Hint: brand.Name + " host doctor " + ShellWord(h.Name), Code: "ssh_failed"}
 	}
 	return parseRepoInfo(h, dir, out)
 }
@@ -117,17 +125,6 @@ func WorktreeNote(host string, res DeleteResult) (note, hint string) {
 	}
 	ue := hostErrorOn(host, &proto.Error{Code: res.WorktreeCode, Message: res.Worktree, Hint: res.WorktreeHint})
 	return ue.Msg, ue.Hint
-}
-
-// FetchArgs is the git fetch that brings branch from the host's repository
-// at root into the local branch into. force allows a fetch that is not a
-// fast-forward.
-func FetchArgs(h Host, root, branch, into string, force bool) []string {
-	spec := "refs/heads/" + branch + ":refs/heads/" + into
-	if force {
-		spec = "+" + spec
-	}
-	return []string{"fetch", "--no-tags", h.SSH + ":" + root, spec}
 }
 
 // FetchPullReviewSecrets best-effort fetches locally configured secret values
@@ -273,6 +270,9 @@ func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspe
 	fetchCmd.Stdout = &limitedBuffer{buf: &stdout, max: localGitMaxStderrBytes}
 	fetchCmd.Stderr = &limitedBuffer{buf: &stderr, max: localGitMaxStderrBytes}
 	if err := fetchCmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())

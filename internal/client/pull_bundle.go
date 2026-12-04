@@ -160,20 +160,27 @@ func isValidBundleRef(ref string) bool {
 }
 
 func validateGitBranchName(ctx context.Context, repoDir, name, code, hint string) error {
+	kind := KindUsage
+	if code == "protocol" {
+		kind = KindFailed
+	}
 	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, ":\x00") || strings.ContainsFunc(name, unicode.IsControl) {
 		return &UserError{
 			Msg:  fmt.Sprintf("invalid branch name %q", CleanLine(name)),
 			Hint: hint,
 			Code: code,
-			Kind: KindUsage,
+			Kind: kind,
 		}
 	}
 	if err := localGitRun(ctx, repoDir, "check-ref-format", "--branch", name); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return &UserError{
 			Msg:  fmt.Sprintf("invalid branch name %q", CleanLine(name)),
 			Hint: hint,
 			Code: code,
-			Kind: KindUsage,
+			Kind: kind,
 		}
 	}
 	return nil
@@ -182,6 +189,8 @@ func validateGitBranchName(ctx context.Context, repoDir, name, code, hint string
 func verifyOrRetryBundle(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions, hdr api.PullBundleHeader, tmpPath string) (api.PullBundleHeader, string, error) {
 	if err := localGitRun(ctx, opt.LocalRepo, "bundle", "verify", tmpPath); err == nil {
 		return hdr, tmpPath, nil
+	} else if ctx.Err() != nil {
+		return hdr, tmpPath, ctx.Err()
 	} else if hdr.Full {
 		return hdr, tmpPath, &UserError{
 			Msg:  "git bundle verify failed: " + CleanLine(err.Error()),
@@ -210,6 +219,9 @@ func verifyOrRetryBundle(ctx context.Context, t Transport, h Host, s *Session, o
 		}
 	}
 	if err := localGitRun(ctx, opt.LocalRepo, "bundle", "verify", newPath); err != nil {
+		if ctx.Err() != nil {
+			return hdr, newPath, ctx.Err()
+		}
 		return hdr, newPath, &UserError{
 			Msg:  "git bundle verify failed: " + CleanLine(err.Error()),
 			Hint: "Run the pull again, or inspect the repository on " + h.Name + ".",
@@ -281,6 +293,9 @@ func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessi
 		allowReplace := opt.Force || (opt.AllowForceIfLastQuarantine && prevQSHAs[oldSHA])
 		if !allowReplace {
 			if err := localGitRun(ctx, opt.LocalRepo, "merge-base", "--is-ancestor", oldSHA, qSHA); err != nil {
+				if ctx.Err() != nil {
+					return "", "", ctx.Err()
+				}
 				return "", "", &UserError{
 					Msg:  fmt.Sprintf("%s here has commits that %s on %s does not", CleanLine(into), CleanLine(remoteBranch), h.Name),
 					Hint: "Pull into another branch with --into, or replace it with --force.",
@@ -290,6 +305,9 @@ func applyPulledBranch(ctx context.Context, opt PullBundleOptions, h Host, sessi
 		}
 	}
 	if err := localGitRun(ctx, opt.LocalRepo, "update-ref", targetRef, qSHA, expectedOld); err != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
 		detail := CleanLine(err.Error())
 		if strings.Contains(detail, "is at") || strings.Contains(detail, "expected") || strings.Contains(detail, "cannot lock ref") {
 			return "", "", &UserError{
@@ -357,6 +375,9 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 	br := bufio.NewReaderSize(proc.Stdout(), 64<<10)
 	line, err := readBoundedLine(br, pullHeaderMaxBytes)
 	if err != nil {
+		if ctx.Err() != nil {
+			return api.PullBundleHeader{}, "", ctx.Err()
+		}
 		if errors.Is(err, errPullHeaderTooLarge) {
 			return api.PullBundleHeader{}, "", &UserError{
 				Msg:  fmt.Sprintf("pull answer header from %s exceeded the %s limit", h.Name, formatCopySize(pullHeaderMaxBytes)),
@@ -430,6 +451,9 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 	waited = true
 	if waitErr := proc.Wait(); waitErr != nil {
 		_ = os.Remove(tmpPath)
+		if ctx.Err() != nil {
+			return api.PullBundleHeader{}, "", ctx.Err()
+		}
 		msg := tailStderr(proc.Stderr())
 		if msg == "" {
 			msg = waitErr.Error()

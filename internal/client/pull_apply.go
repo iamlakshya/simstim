@@ -121,6 +121,9 @@ func stageQuarantineAndReview(ctx context.Context, h Host, s *Session, opt PullB
 		"-c", "fetch.fsckObjects=true",
 		"fetch", "--no-tags", tmpPath, refspec,
 	); err != nil {
+		if ctx.Err() != nil {
+			return PullBundleResult{}, ctx.Err()
+		}
 		return PullBundleResult{}, &UserError{
 			Msg:  "git fetch from bundle failed: " + CleanLine(err.Error()),
 			Hint: "Check the repository on " + h.Name + ".",
@@ -251,88 +254,12 @@ func validatePullApplyOptions(opt PullBundleOptions) error {
 	return nil
 }
 
-func computePullDiffStat(ctx context.Context, repoDir, reviewBase, qSHA string) PullDiffStat {
-	diffBase := reviewBase
-	if diffBase == "" {
-		diffBase = review.EmptyTreeHash(qSHA)
-	}
-	out, err := localGitRawOut(ctx, repoDir, "diff-tree", "-r", "-M", "--no-commit-id", "--numstat", "-z", diffBase, qSHA, "--")
-	if err != nil || len(out) == 0 {
-		return PullDiffStat{}
-	}
-	return parseDiffNumstatZ(out)
-}
-
-func parseDiffNumstatZ(raw []byte) PullDiffStat {
-	var stat PullDiffStat
-	parts := bytes.Split(raw, []byte{0})
-	for i := 0; i < len(parts); i++ {
-		if len(parts[i]) == 0 {
-			continue
-		}
-		fields := bytes.SplitN(parts[i], []byte{'\t'}, 3)
-		if len(fields) < 3 {
-			continue
-		}
-		stat.Files++
-		if n, err := strconv.Atoi(string(fields[0])); err == nil && n > 0 {
-			stat.Insertions += n
-		}
-		if n, err := strconv.Atoi(string(fields[1])); err == nil && n > 0 {
-			stat.Deletions += n
-		}
-		if len(fields[2]) == 0 {
-			// Rename/copy entry in --numstat -z is followed by old and new paths.
-			i += 2
-		}
-	}
-	return stat
-}
-
-func computeLocalCommits(ctx context.Context, repoDir, base, commitHead, qRef string, hasDirty bool, fallback int) int {
-	target := qRef
-	if hasDirty {
-		if isHexOID(commitHead) {
-			target = commitHead
-		} else if parent, err := localGitOut(ctx, repoDir, "rev-parse", "--verify", qRef+"^"); err == nil && parent != "" {
-			target = parent
-		} else {
-			return 0
-		}
-	}
-	var out string
-	var err error
-	if isHexOID(base) {
-		out, err = localGitOut(ctx, repoDir, "rev-list", "--count", target, "^"+base, "--")
-	} else {
-		out, err = localGitOut(ctx, repoDir, "rev-list", "--count", target, "--")
-	}
-	if err != nil {
-		return fallback
-	}
-	n, perr := strconv.Atoi(strings.TrimSpace(out))
-	if perr != nil {
-		return fallback
-	}
-	return n
-}
-
-func isHexOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return false
-		}
-	}
-	return true
-}
-
 func applyPulledDiffToWorktree(ctx context.Context, repoDir, reviewBase, targetCommit, displayRef string, maxPatchBytes int64) (bool, error) {
 	inside, err := localGitOut(ctx, repoDir, "rev-parse", "--is-inside-work-tree")
 	if err != nil || inside != "true" {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		return false, &UserError{
 			Msg:  "cannot use --apply without a git working tree",
 			Hint: "Run pull --apply inside a working tree, or omit --apply to update a branch.",
@@ -389,6 +316,9 @@ func applyPulledDiffToWorktree(ctx context.Context, repoDir, reviewBase, targetC
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: pullApplyOutputMaxSize}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: pullApplyOutputMaxSize}
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		combined := stdout.String() + "\n" + stderr.String()
 		if mismatch := parseGitApplyIndexMismatchPaths(combined); len(mismatch) > 0 {
 			return false, buildApplyDirtyError(mismatch)
@@ -446,37 +376,63 @@ func writeDiffPatchToTempFile(ctx context.Context, repoRoot, diffBase, targetCom
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	n, copyErr := io.Copy(tmp, io.LimitReader(stdout, maxBytes+1))
-	closeErr := tmp.Close()
+	n, err := copyDiffPatch(ctx, cmd, stdout, &stderr, tmp, maxBytes, displayRef)
+	if err != nil {
+		return "", 0, err
+	}
+	cleanup = false
+	return tmpPath, n, nil
+}
+
+func copyDiffPatch(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser, stderr *bytes.Buffer, dst io.WriteCloser, maxBytes int64, displayRef string) (int64, error) {
+	n, copyErr := io.Copy(dst, io.LimitReader(stdout, maxBytes+1))
+	closeErr := dst.Close()
 	if n > maxBytes {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-		return "", 0, &UserError{
+		stopDiffCmd(cmd, stdout)
+		return 0, &UserError{
 			Msg:  fmt.Sprintf("the expanded diff to apply exceeded the %s limit", formatCopySize(maxBytes)),
 			Hint: "Pull into a branch without --apply instead.",
 			Code: "pull_too_big",
 			Kind: KindRefused,
 		}
 	}
-	waitErr := cmd.Wait()
-	if copyErr != nil || closeErr != nil || waitErr != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			for _, e := range []error{waitErr, copyErr, closeErr} {
-				if e != nil {
-					detail = e.Error()
-					break
-				}
+	if copyErr != nil || closeErr != nil {
+		stopDiffCmd(cmd, stdout)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, diffPatchError(stderr, displayRef, copyErr, closeErr)
+	}
+	if waitErr := cmd.Wait(); waitErr != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, diffPatchError(stderr, displayRef, waitErr)
+	}
+	return n, nil
+}
+
+func stopDiffCmd(cmd *exec.Cmd, stdout io.Closer) {
+	_ = stdout.Close()
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	_ = cmd.Wait()
+}
+
+func diffPatchError(stderr *bytes.Buffer, displayRef string, errs ...error) error {
+	detail := strings.TrimSpace(stderr.String())
+	if detail == "" {
+		for _, e := range errs {
+			if e != nil {
+				detail = e.Error()
+				break
 			}
 		}
-		return "", 0, &UserError{
-			Msg:  "could not compute diff to apply: " + CleanLine(detail),
-			Hint: "Inspect the fetched changes with git diff " + ShellQuote(displayRef) + ".",
-			Code: "apply_failed",
-		}
 	}
-	cleanup = false
-	return tmpPath, n, nil
+	return &UserError{
+		Msg:  "could not compute diff to apply: " + CleanLine(detail),
+		Hint: "Inspect the fetched changes with git diff " + ShellQuote(displayRef) + ".",
+		Code: "apply_failed",
+	}
 }
