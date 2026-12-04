@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -81,7 +82,8 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 	if err != nil {
 		return err
 	}
-	preview, err := queryPruneHosts(cmd.Context(), hosts, singleHost, api.PruneArgs{
+	ctx := client.WithStore(cmd.Context(), st)
+	preview, err := queryPruneHosts(ctx, hosts, singleHost, api.PruneArgs{
 		StoppedBefore: cutoff,
 		DryRun:        true,
 	})
@@ -100,7 +102,7 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 			return err
 		}
 	}
-	results, err := queryPruneHosts(cmd.Context(), hosts, singleHost, api.PruneArgs{
+	results, err := queryPruneHosts(ctx, hosts, singleHost, api.PruneArgs{
 		StoppedBefore: cutoff,
 		DryRun:        false,
 	})
@@ -125,10 +127,16 @@ func countRemovableSessions(preview []pruneHostJSON) int {
 
 func outputPruneResult(cmd *cobra.Command, results []pruneHostJSON, dryRun, asJSON bool) error {
 	if asJSON {
-		return printJSONCmd(cmd, mapPruneHosts(results))
+		if err := printJSONCmd(cmd, mapPruneHosts(results)); err != nil {
+			return err
+		}
+		if pruneFailureError(results) != nil {
+			return silentError{code: 1}
+		}
+		return nil
 	}
 	printPruneTable(ioOf(cmd).Out, results, dryRun)
-	return nil
+	return pruneFailureError(results)
 }
 
 func outputNothingToPrune(cmd *cobra.Command, preview []pruneHostJSON, asJSON bool) error {
@@ -136,11 +144,60 @@ func outputNothingToPrune(cmd *cobra.Command, preview []pruneHostJSON, asJSON bo
 		for i := range preview {
 			preview[i].DryRun = false
 		}
-		return printJSONCmd(cmd, mapPruneHosts(preview))
+		if err := printJSONCmd(cmd, mapPruneHosts(preview)); err != nil {
+			return err
+		}
+		if pruneFailureError(preview) != nil {
+			return silentError{code: 1}
+		}
+		return nil
 	}
 	printPruneTable(ioOf(cmd).Out, preview, false)
+	if err := pruneFailureError(preview); err != nil {
+		return err
+	}
 	say(cmd, "No stopped sessions to remove.\n")
 	return nil
+}
+
+func pruneFailureError(results []pruneHostJSON) error {
+	failedHosts, failedSessions := 0, 0
+	for _, r := range results {
+		if r.Error != "" {
+			failedHosts++
+			continue
+		}
+		for _, s := range r.Sessions {
+			if s.Action == "error" {
+				failedSessions++
+			}
+		}
+	}
+	switch {
+	case failedHosts > 0 && failedSessions > 0:
+		return &client.UserError{
+			Msg:  fmt.Sprintf("prune failed on %d %s and %d %s", failedHosts, plural(failedHosts, "host", "hosts"), failedSessions, plural(failedSessions, "session", "sessions")),
+			Hint: fmt.Sprintf("Check unreachable hosts with %s host doctor <host>, then run %s prune again.", brand.Name, brand.Name),
+			Code: "prune_failed",
+			Kind: client.KindFailed,
+		}
+	case failedHosts > 0:
+		return &client.UserError{
+			Msg:  fmt.Sprintf("could not prune %d %s", failedHosts, plural(failedHosts, "host", "hosts")),
+			Hint: fmt.Sprintf("Check unreachable hosts with %s host doctor <host>, then run %s prune again.", brand.Name, brand.Name),
+			Code: "prune_failed",
+			Kind: client.KindFailed,
+		}
+	case failedSessions > 0:
+		return &client.UserError{
+			Msg:  fmt.Sprintf("could not remove %d %s", failedSessions, plural(failedSessions, "session", "sessions")),
+			Hint: fmt.Sprintf("Inspect the failed sessions and run %s prune again.", brand.Name),
+			Code: "prune_failed",
+			Kind: client.KindFailed,
+		}
+	default:
+		return nil
+	}
 }
 
 func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, asJSON bool) error {
@@ -197,56 +254,111 @@ func resolvePruneHosts(st *client.Store, args []string) ([]client.Host, bool, er
 }
 
 func queryPruneHosts(ctx context.Context, hosts []client.Host, singleHost bool, req api.PruneArgs) ([]pruneHostJSON, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type hostOutcome struct {
+		row      pruneHostJSON
+		err      error
+		answered bool
+	}
+	outs := make([]hostOutcome, len(hosts))
+	sem := make(chan struct{}, maxHostFanout)
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Add(1)
+		go func(idx int, host client.Host) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outs[idx] = hostOutcome{err: ctx.Err()}
+				return
+			}
+			outs[idx] = queryOnePruneHost(ctx, host, singleHost, req)
+		}(i, h)
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	results := make([]pruneHostJSON, 0, len(hosts))
 	var firstErr error
 	answered := 0
-	for _, h := range hosts {
-		hctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		dialCtx := hctx
-		if !singleHost {
-			dialCtx = client.WithoutWake(hctx)
-		}
-		conn, err := client.Dial(dialCtx, h, false)
-		if err != nil {
-			cancel()
+	for _, o := range outs {
+		if o.err != nil {
 			if singleHost {
-				return nil, err
+				return nil, o.err
 			}
 			if firstErr == nil {
-				firstErr = err
+				firstErr = o.err
 			}
-			results = append(results, pruneHostJSON{Host: h.Name, DryRun: req.DryRun, Sessions: []api.PruneSession{}, Error: err.Error()})
+			results = append(results, o.row)
 			continue
 		}
-		res, err := conn.Prune(hctx, req)
-		conn.Close()
-		cancel()
-		if err != nil {
-			if singleHost {
-				return nil, err
-			}
-			if firstErr == nil {
-				firstErr = err
-			}
-			results = append(results, pruneHostJSON{Host: h.Name, DryRun: req.DryRun, Sessions: []api.PruneSession{}, Error: err.Error()})
-			continue
+		if o.answered {
+			answered++
 		}
-		answered++
-		sessions := res.Sessions
-		if sessions == nil {
-			sessions = []api.PruneSession{}
-		}
-		results = append(results, pruneHostJSON{
-			Host:          h.Name,
-			DryRun:        req.DryRun,
-			Sessions:      sessions,
-			RemovedImages: res.RemovedImages,
-		})
+		results = append(results, o.row)
 	}
 	if answered == 0 && firstErr != nil {
 		return nil, firstErr
 	}
 	return results, nil
+}
+
+func queryOnePruneHost(ctx context.Context, h client.Host, singleHost bool, req api.PruneArgs) struct {
+	row      pruneHostJSON
+	err      error
+	answered bool
+} {
+	hctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	dialCtx := hctx
+	if !singleHost {
+		dialCtx = client.WithoutWake(hctx)
+	}
+	conn, err := client.Dial(dialCtx, h, false)
+	if err != nil {
+		return struct {
+			row      pruneHostJSON
+			err      error
+			answered bool
+		}{
+			row: pruneHostJSON{Host: h.Name, DryRun: req.DryRun, Sessions: []api.PruneSession{}, Error: err.Error()},
+			err: err,
+		}
+	}
+	res, err := conn.Prune(hctx, req)
+	conn.Close()
+	if err != nil {
+		return struct {
+			row      pruneHostJSON
+			err      error
+			answered bool
+		}{
+			row: pruneHostJSON{Host: h.Name, DryRun: req.DryRun, Sessions: []api.PruneSession{}, Error: err.Error()},
+			err: err,
+		}
+	}
+	sessions := res.Sessions
+	if sessions == nil {
+		sessions = []api.PruneSession{}
+	}
+	return struct {
+		row      pruneHostJSON
+		err      error
+		answered bool
+	}{
+		row: pruneHostJSON{
+			Host:          h.Name,
+			DryRun:        req.DryRun,
+			Sessions:      sessions,
+			RemovedImages: res.RemovedImages,
+		},
+		answered: true,
+	}
 }
 
 func printPruneTable(w io.Writer, results []pruneHostJSON, dryRun bool) {

@@ -204,3 +204,24 @@ func TestTerminalProbeRestoresBeforeAndAfterDelayedReaderClose(t *testing.T) {
 	}
 	_ = finishedProbeOutput(t, out)
 }
+
+func TestTerminalProbePropagatesReadErrorInsteadOfFakeReport(t *testing.T) {
+	_, out, _ := probeTerminalFiles(t)
+	boom := errors.New("pty read eio")
+	newKeyReader = func(*os.File) (cancelreader.CancelReader, error) {
+		return preparedConsoleReader{
+			Reader: probeErrReader{err: boom},
+			cancel: func() bool { return true },
+			close:  func() error { return nil },
+		}, nil
+	}
+	err := terminalProbe(context.Background())
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "terminal_failed" || !strings.Contains(err.Error(), boom.Error()) {
+		t.Fatalf("terminalProbe I/O error = %v, want terminal_failed wrapping %q", err, boom.Error())
+	}
+	got := string(finishedProbeOutput(t, out))
+	if strings.Contains(got, "What this terminal supports") || strings.Contains(got, "not supported") {
+		t.Fatalf("terminalProbe printed a fake capability report after read error:\n%s", got)
+	}
+}

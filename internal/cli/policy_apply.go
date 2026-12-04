@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +45,25 @@ func policyApplyCmd() *cobra.Command {
 
 func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	st := storeOf(cmd)
+	ctx := client.WithStore(cmd.Context(), st)
+
+	var unlock func()
+	if yes && !dryRun {
+		var err error
+		unlock, err = client.LockPolicy(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+
+	var beforeDigest [32]byte
+	if !yes && !dryRun {
+		var err error
+		if beforeDigest, err = policyFilesDigest(st); err != nil {
+			return err
+		}
+	}
 	rawSettings, err := st.LoadSettingsRawStrict()
 	if err != nil {
 		return err
@@ -59,7 +80,10 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 		return nil
 	}
 
-	diffs, unreached := collectPolicyApplyDiffs(cmd.Context(), hosts, rawSettings)
+	diffs, unreached := collectPolicyApplyDiffs(ctx, hosts, rawSettings)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(diffs) == 0 {
 		return finishPolicyApplyNoDiffs(cmd, dryRun, yes, asJSON, unreached)
 	}
@@ -79,22 +103,33 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	}
 	if !yes {
 		noun := fmt.Sprintf("%d %s", len(diffs), plural(len(diffs), "sandbox", "sandboxes"))
-		ok, err := prompts(cmd).confirm(cmd.Context(), qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
+		ok, err := prompts(cmd).confirm(ctx, qPolicyApply, "Send these changes to "+noun+"?", "a yes to send changes to "+noun)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return cancelled()
 		}
+		unlock, err = client.LockPolicy(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		afterDigest, err := policyFilesDigest(st)
+		if err != nil {
+			return err
+		}
+		if afterDigest != beforeDigest {
+			return &client.UserError{
+				Msg:  "policy files changed on disk while waiting for confirmation",
+				Hint: fmt.Sprintf("Run %s policy apply again to review the updated changes.", brand.Name),
+				Code: "policy_changed",
+				Kind: client.KindRefused,
+			}
+		}
 	}
 
-	unlock, err := client.LockPolicy(cmd.Context())
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	pushRes, err := client.PushPolicyToHosts(cmd.Context(), hosts, client.PolicyScope{Kind: "all"}, true)
+	pushRes, err := client.PushPolicyToHostsWithSettings(ctx, hosts, rawSettings, client.PolicyScope{Kind: "all"}, true)
 	if err != nil {
 		return err
 	}
@@ -115,6 +150,26 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	}
 	reportPolicyPushResult(cmd, pushRes)
 	return policyPushError(nil, pushRes.Failed)
+}
+
+func policyFilesDigest(st *client.Store) ([32]byte, error) {
+	h := sha256.New()
+	for _, p := range []string{st.SettingsPath(), st.HostsPath()} {
+		data, err := os.ReadFile(p)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return [32]byte{}, fmt.Errorf("read %s: %w", st.AbbrevPath(p), err)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			_, _ = h.Write([]byte("absent\x00"))
+			continue
+		}
+		fmt.Fprintf(h, "present:%d\x00", len(data))
+		_, _ = h.Write(data)
+		_, _ = h.Write([]byte{0})
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum, nil
 }
 
 type hostPolicyDiffs struct {
@@ -300,124 +355,6 @@ func policyPushError(pushErr error, failed []client.PolicyPushFailure) error {
 			Hint: brand.Name + " policy apply",
 			Code: "policy_push_failed",
 		}
-	}
-	return nil
-}
-
-func policyLockdownCmd() *cobra.Command {
-	var hostName, confirm string
-	var off, asJSON bool
-	cmd := &cobra.Command{
-		Use:   "lockdown",
-		Short: "Pause session allowances and refuse unknown network destinations",
-		Long: "Adds a lockdown layer to every running sandbox (preset locked, unknown deny,\n" +
-			"session allows paused while session denies stay in force) and records it on this\n" +
-			"laptop and each reached host so later starts receive it too. Pass --off to lift\n" +
-			"lockdown after typing lockdown (or passing --confirm=lockdown).",
-		Example: "  " + brand.Name + " policy lockdown\n" +
-			"  " + brand.Name + " policy lockdown --host my-vps\n" +
-			"  " + brand.Name + " policy lockdown --off --confirm=lockdown",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runPolicyLockdown(cmd, strings.TrimSpace(hostName), off, confirm, asJSON)
-		},
-	}
-	addHostFlag(cmd, &hostName, "lock down or lift only this host")
-	cmd.Flags().BoolVar(&off, "off", false, "lift an active lockdown")
-	addConfirm(cmd, &confirm, "with --off, pass lockdown to lift without a prompt")
-	addJSON(cmd, &asJSON)
-	return cmd
-}
-
-func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm string, asJSON bool) error {
-	if !off && confirm != "" {
-		return &client.UserError{
-			Msg:  "--confirm applies only with --off",
-			Hint: brand.Name + " policy lockdown --off --confirm=lockdown",
-			Code: "flags_conflict",
-			Kind: client.KindUsage,
-		}
-	}
-	if off {
-		if err := confirmLockdownOff(cmd, confirm); err != nil {
-			return err
-		}
-	}
-	st := storeOf(cmd)
-	hosts, err := st.LoadHosts()
-	if err != nil {
-		return err
-	}
-	if hostName != "" {
-		h, err := st.FindHost(hostName)
-		if err != nil {
-			return fromFlag(err, "host")
-		}
-		hosts = []client.Host{h}
-	}
-	res, err := appFrom(cmd).engine.ApplyLockdownToHosts(cmd.Context(), hosts, hostName, !off)
-	if err != nil {
-		return err
-	}
-	if !off && len(res.Unreached) > 0 {
-		first := res.Unreached[0]
-		names := strings.Join(res.Unreached, ", ")
-		return &client.UserError{
-			Msg:  fmt.Sprintf("the lockdown did not reach %s, so its sandboxes still run without it", names),
-			Hint: fmt.Sprintf("Run %s policy lockdown again when %s is back, or %s host doctor %s.", brand.Name, client.ShellWord(first), brand.Name, client.ShellWord(first)),
-			Code: "policy_unreached",
-			Kind: client.KindFailed,
-		}
-	}
-	if asJSON {
-		return printJSONCmd(cmd, schema.PolicyLockdownResult{
-			V:         schema.Version,
-			Enabled:   res.Enabled,
-			Hosts:     mapLockdownHostResults(res.Hosts),
-			Unreached: res.Unreached,
-		})
-	}
-	totalUpdated := 0
-	for _, hr := range res.Hosts {
-		totalUpdated += len(hr.Updated)
-	}
-	if off {
-		say(cmd, "Lockdown lifted (%d %s updated).\n", totalUpdated, plural(totalUpdated, "sandbox", "sandboxes"))
-		if len(res.Unreached) > 0 {
-			say(cmd, "Could not reach %s; lockdown lift will apply at next contact.\n", strings.Join(res.Unreached, ", "))
-		}
-		return nil
-	}
-	say(cmd, "Lockdown active (%d %s updated).\n", totalUpdated, plural(totalUpdated, "sandbox", "sandboxes"))
-	return nil
-}
-
-func confirmLockdownOff(cmd *cobra.Command, confirm string) error {
-	if confirm != "" {
-		if confirm != "lockdown" {
-			return &client.UserError{
-				Msg:  fmt.Sprintf("--confirm must be %q, got %q", "lockdown", confirm),
-				Hint: brand.Name + " policy lockdown --off --confirm=lockdown",
-				Code: "bad_value",
-				Kind: client.KindUsage,
-			}
-		}
-		return nil
-	}
-	if !inputOn(cmd) {
-		return &client.UserError{
-			Msg:  "lifting a lockdown needs the word lockdown, and there is no terminal to type it",
-			Hint: brand.Name + " policy lockdown --off --confirm=lockdown",
-			Code: "lockdown_confirm",
-			Kind: client.KindNeedsAnswer,
-		}
-	}
-	ok, err := prompts(cmd).typedName(cmd.Context(), "Type lockdown to lift the lockdown, or press Enter to keep it:", "lockdown")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return cancelled()
 	}
 	return nil
 }

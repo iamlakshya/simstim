@@ -75,10 +75,50 @@ func keychainLookupCommand(goOS, name string, value []byte, cfgPath string) (com
 // ReadSecretFromReader reads a secret value from r up to MaxSecretBytes, trims
 // one trailing line break (CRLF or LF), and validates it against name.
 func ReadSecretFromReader(r io.Reader, name string) ([]byte, error) {
-	// Read up to MaxSecretBytes+3 so a 64 KiB+1 secret followed by CRLF still
-	// exceeds MaxSecretBytes after trimming one trailing line break.
-	raw, err := io.ReadAll(io.LimitReader(r, int64(MaxSecretBytes)+3))
+	return ReadSecretFromReaderContext(context.Background(), r, name)
+}
+
+// ReadSecretFromReaderContext behaves like ReadSecretFromReader while stopping
+// promptly if ctx is cancelled while waiting on r (for example, an open pipe).
+func ReadSecretFromReaderContext(ctx context.Context, r io.Reader, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	var err error
+	if ctx.Done() == nil {
+		// Read up to MaxSecretBytes+3 so a 64 KiB+1 secret followed by CRLF still
+		// exceeds MaxSecretBytes after trimming one trailing line break.
+		raw, err = io.ReadAll(io.LimitReader(r, int64(MaxSecretBytes)+3))
+	} else {
+		type readSecretRes struct {
+			raw []byte
+			err error
+		}
+		ch := make(chan readSecretRes, 1)
+		go func() {
+			b, rerr := io.ReadAll(io.LimitReader(r, int64(MaxSecretBytes)+3))
+			if ctx.Err() != nil {
+				clear(b)
+				return
+			}
+			ch <- readSecretRes{raw: b, err: rerr}
+		}()
+		select {
+		case <-ctx.Done():
+			if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok {
+				_ = d.SetReadDeadline(time.Now())
+			}
+			return nil, ctx.Err()
+		case res := <-ch:
+			raw, err = res.raw, res.err
+		}
+	}
 	if err != nil {
+		clear(raw)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, &UserError{
 			Msg:  fmt.Sprintf("could not read %s from standard input", name),
 			Hint: fmt.Sprintf("Pipe the value on stdin to %s secret set %s.", brand.Name, name),

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -98,11 +99,17 @@ func runTerminalProbe(ctx context.Context, ios *IOStreams, asJSON bool) error {
 		restore()
 		return fmt.Errorf("send terminal capability queries: %w", err)
 	}
-	reply := readUntilDA1(ctx, in, 2*time.Second)
+	reply, rerr := readUntilDA1(ctx, in, 2*time.Second)
 	done()
 	restore()
 	if ctx.Err() != nil {
 		return fmt.Errorf("check the terminal: %w", ctx.Err())
+	}
+	if rerr != nil {
+		if errors.Is(rerr, context.Canceled) || errors.Is(rerr, context.DeadlineExceeded) {
+			return fmt.Errorf("check the terminal: %w", rerr)
+		}
+		return terminalReadError(rerr)
 	}
 
 	rep := parseTerminalProbeReply(reply)
@@ -191,7 +198,10 @@ func parseTerminalProbeReply(reply []byte) terminalProbeReport {
 // readUntilDA1 reads replies from the already-owned in until the DA1 answer,
 // the timeout, the end of ctx or a signal. Its caller owns the reader and
 // terminal modes, so this helper never opens or closes another reader.
-func readUntilDA1(ctx context.Context, in keys.CancelReader, timeout time.Duration) []byte {
+// Only an intentional probe timeout (without caller cancellation or signal)
+// returns the partial bytes without error; terminal I/O errors and cancellation
+// are returned to the caller.
+func readUntilDA1(ctx context.Context, in keys.CancelReader, timeout time.Duration) ([]byte, error) {
 	sctx, cancel := stopping(ctx)
 	defer cancel()
 	tctx, stop := context.WithTimeout(sctx, timeout)
@@ -203,7 +213,13 @@ func readUntilDA1(ctx context.Context, in keys.CancelReader, timeout time.Durati
 		return !da1.Match(buf.Bytes())
 	})
 	if err != nil && !da1.Match(buf.Bytes()) {
-		return nil
+		if errors.Is(err, context.DeadlineExceeded) && sctx.Err() == nil {
+			return buf.Bytes(), nil
+		}
+		if sctx.Err() != nil {
+			return nil, sctx.Err()
+		}
+		return nil, fmt.Errorf("read terminal capability reply: %w", err)
 	}
-	return buf.Bytes()
+	return buf.Bytes(), nil
 }

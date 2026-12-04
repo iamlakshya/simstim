@@ -103,6 +103,13 @@ func PushPolicyToHosts(ctx context.Context, hosts []Host, scope PolicyScope, onl
 	if err != nil {
 		return PolicyPushResult{}, err
 	}
+	return PushPolicyToHostsWithSettings(ctx, hosts, s, scope, onlyDrifted)
+}
+
+// PushPolicyToHostsWithSettings pushes the already-loaded raw settings snapshot
+// s and hosts to matching running walled sandboxes without reloading config.toml.
+func PushPolicyToHostsWithSettings(ctx context.Context, hosts []Host, s Settings, scope PolicyScope, onlyDrifted bool) (PolicyPushResult, error) {
+	st := storeFromContext(ctx)
 	targetHosts := filterHostsForScope(hosts, scope)
 	if len(targetHosts) == 0 {
 		return PolicyPushResult{}, nil

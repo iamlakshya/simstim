@@ -84,7 +84,7 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 		if inputOff(cmd) {
 			return nil, &client.UserError{
 				Msg:  fmt.Sprintf("secret set %s needs a value on standard input when input is off", name),
-				Hint: fmt.Sprintf("Pipe the value on stdin: printf '%%s' \"$VALUE\" | %s secret set %s", brand.Name, name),
+				Hint: fmt.Sprintf("Pipe the value on stdin: printf '%%s' \"$VALUE\" | %s secret set %s.", brand.Name, name),
 				Code: "needs_input",
 				Kind: client.KindNeedsAnswer,
 			}
@@ -112,7 +112,7 @@ func readSecretValue(cmd *cobra.Command, name string) ([]byte, error) {
 		}
 		return b, nil
 	}
-	return client.ReadSecretFromReader(ios.In, name)
+	return client.ReadSecretFromReaderContext(cmd.Context(), ios.In, name)
 }
 
 func finishSecretStore(cmd *cobra.Command, res client.KeychainResult, asJSON bool, extraNote string) error {
