@@ -68,6 +68,7 @@ func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *buf
 		maxChunkBytes: 256 << 10,
 		maxLineBytes:  maxEventsReadBuffer,
 	}
+	defer func() { _ = tail.Close() }()
 
 	emitSnapshot := func(st *link.Stream) error {
 		for _, ev := range snapshot {

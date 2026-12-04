@@ -98,6 +98,7 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 		b.reply(req.ID, nil, err)
 		return false
 	}
+	defer closeSessionLogTails(states)
 	if err := redactEntriesWithSupervisor(m, entries); err != nil { //nolint:contextcheck // supervisor check uses bounded internal timeouts
 		b.reply(req.ID, nil, err)
 		return false
@@ -122,6 +123,7 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 }
 
 func drainSessionLogWatch(ctx context.Context, m *Manifest, states []*sessionLogTailState, secrets []redact.Rule, since time.Time, st *link.Stream) error {
+	defer closeSessionLogTails(states)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -202,6 +204,14 @@ type sessionLogTailState struct {
 	src      sessionLogSource
 	tail     boundedFileTailer
 	lastTime time.Time
+}
+
+func closeSessionLogTails(states []*sessionLogTailState) {
+	for _, state := range states {
+		if state != nil {
+			_ = state.tail.Close()
+		}
+	}
 }
 
 func readSessionLogEntries(sources []sessionLogSource, secrets []redact.Rule, since time.Time, limit int) ([]api.SessionLogEntry, []*sessionLogTailState, error) {

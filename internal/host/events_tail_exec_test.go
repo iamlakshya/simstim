@@ -77,6 +77,95 @@ func TestBoundedFileTailerDrainsLargeBurstInOnePass(t *testing.T) {
 		t.Fatalf("offset = %d, want %d", tail.offset, buf.Len())
 	}
 
+	// Rotating the file between bounded batches must finish draining the
+	// captured unread range of the old inode before switching to the new file.
+	t.Run("rotation_between_batches_preserves_old_inode_remainder", func(t *testing.T) {
+		rotPath := filepath.Join(dir, "rotate-mid-burst.log")
+		var oldBuf bytes.Buffer
+		const oldLines = 600
+		for i := range oldLines {
+			fmt.Fprintf(&oldBuf, "old-%04d %s\n", i, strings.Repeat("b", 140))
+		}
+		if err := os.WriteFile(rotPath, oldBuf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rotTail := &boundedFileTailer{
+			path:          rotPath,
+			maxChunkBytes: 32 << 10,
+			maxLineBytes:  4 << 10,
+		}
+		t.Cleanup(func() { _ = rotTail.Close() })
+		var rotGot []string
+		collectRot := func(line []byte, oversized bool, _ os.FileInfo) error {
+			if oversized {
+				t.Fatalf("unexpected oversized line")
+			}
+			rotGot = append(rotGot, string(bytes.TrimSpace(line)))
+			return nil
+		}
+		more, err := rotTail.drain(context.Background(), collectRot)
+		if err != nil || !more {
+			t.Fatalf("first rotated drain = (more=%v, err=%v), want (true, nil)", more, err)
+		}
+		if rotTail.activeFile == nil {
+			t.Fatal("expected retained activeFile after partial batch")
+		}
+		if len(rotGot) == 0 || len(rotGot) >= oldLines {
+			t.Fatalf("first batch read %d lines, want partial subset of %d", len(rotGot), oldLines)
+		}
+
+		// Rotate to a new inode while unread batches remain on the old inode.
+		if err := os.Rename(rotPath, rotPath+".1"); err != nil {
+			t.Fatal(err)
+		}
+		var newBuf bytes.Buffer
+		const newLines = 5
+		for i := range newLines {
+			fmt.Fprintf(&newBuf, "new-%04d\n", i)
+		}
+		if err := os.WriteFile(rotPath, newBuf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := rotTail.drainAll(context.Background(), collectRot); err != nil {
+			t.Fatalf("drainAll after rotation: %v", err)
+		}
+		if rotTail.activeFile != nil {
+			t.Fatal("retained activeFile not closed after drainAll completed")
+		}
+		if wantTotal := oldLines + newLines; len(rotGot) != wantTotal {
+			t.Fatalf("drained %d lines across rotation, want %d", len(rotGot), wantTotal)
+		}
+		for i := range oldLines {
+			want := fmt.Sprintf("old-%04d %s", i, strings.Repeat("b", 140))
+			if rotGot[i] != want {
+				t.Fatalf("old line %d = %q, want %q", i, rotGot[i], want)
+			}
+		}
+		for i := range newLines {
+			want := fmt.Sprintf("new-%04d", i)
+			if rotGot[oldLines+i] != want {
+				t.Fatalf("new line %d = %q, want %q", i, rotGot[oldLines+i], want)
+			}
+		}
+
+		// Early Close releases a retained descriptor cleanly after a partial batch.
+		earlyTail := &boundedFileTailer{
+			path:          rotPath + ".1",
+			maxChunkBytes: 32 << 10,
+			maxLineBytes:  4 << 10,
+		}
+		if more, err := earlyTail.drain(context.Background(), func([]byte, bool, os.FileInfo) error { return nil }); err != nil || !more || earlyTail.activeFile == nil {
+			t.Fatalf("early partial drain = (more=%v, err=%v, active=%v)", more, err, earlyTail.activeFile != nil)
+		}
+		if err := earlyTail.Close(); err != nil {
+			t.Fatalf("earlyTail.Close: %v", err)
+		}
+		if earlyTail.activeFile != nil {
+			t.Fatal("earlyTail.activeFile still set after Close")
+		}
+	})
+
 	// Non-absent open errors (such as a symlink rejected by diag.OpenPlain)
 	// surface from both boundedFileTailer.drain and readSessionLogFile.
 	badPath := filepath.Join(dir, "bad.log")

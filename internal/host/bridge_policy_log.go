@@ -71,6 +71,7 @@ func (b *bridge) servePolicyLogWatch(ctx context.Context, req proto.Request, r *
 		maxChunkBytes: 256 << 10,
 		maxLineBytes:  maxPolicyLogLineBytes,
 	}
+	defer func() { _ = tail.Close() }()
 	emitSnapshot := func(st *link.Stream) error {
 		for _, e := range entries {
 			line, merr := json.Marshal(e)
