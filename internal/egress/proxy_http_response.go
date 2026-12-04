@@ -96,11 +96,21 @@ func (s *Server) wrapSwitchingProtocolsResponse(resp *http.Response, ctx *goprox
 	if !ok {
 		return false
 	}
+	var budget *UploadBudget
+	if !meta.skipUploadLimit {
+		budget = s.UploadBudget
+	}
 	auditRW := &auditReadWriteCloser{
 		ReadWriteCloser: rw,
-		onDone: func(up, down int64) {
+		budget:          budget,
+		host:            meta.host,
+		onDone: func(up, down, used, limit int64, budgetHit bool) {
 			if meta.unregFlow != nil {
 				meta.unregFlow()
+			}
+			if budgetHit {
+				s.auditUploadBudget(meta.host, meta.port, string(ModeHTTP), meta.method, meta.path, upBytes()+up, down, used, limit)
+				return
 			}
 			s.emitAudit(AuditEvent{
 				Kind: "net", Host: meta.host, Port: meta.port, Mode: string(ModeHTTP),

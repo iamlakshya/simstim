@@ -25,14 +25,24 @@ type interceptReqState struct {
 	redactedPath string
 	decRule      string
 	decAudit     string
-	secretName   string
-	boundHost    bool
-	upReader     *uploadBudgetReader
-	reqBytes     int64
-	audited      atomic.Bool
-	evicted      atomic.Bool
-	hijacked     atomic.Bool
-	flow         *activeFlow
+	secretName      string
+	boundHost       bool
+	skipUploadLimit bool
+	upReader        *uploadBudgetReader
+	reqBytes        int64
+	audited         atomic.Bool
+	evicted         atomic.Bool
+	hijacked        atomic.Bool
+	flow            *activeFlow
+}
+
+func (st *interceptReqState) uploadedBytes() int64 {
+	if st.upReader != nil {
+		if uploaded, _, _, _ := st.upReader.snapshot(); uploaded > 0 {
+			return uploaded
+		}
+	}
+	return st.reqBytes
 }
 
 func (s *Server) rewriteInterceptRequest(pr *httputil.ProxyRequest) {

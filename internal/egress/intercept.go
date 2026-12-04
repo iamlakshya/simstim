@@ -168,9 +168,10 @@ func (s *Server) serveInterceptedRequest(w http.ResponseWriter, r *http.Request,
 		port:         target.port,
 		canon:        canon,
 		redactedPath: redactedPath,
-		decRule:      dec.Rule,
-		decAudit:     auditDecision(dec),
-		boundHost:    s.Mint != nil && s.Mint.HasBoundHost(target.host),
+		decRule:         dec.Rule,
+		decAudit:        auditDecision(dec),
+		boundHost:       s.Mint != nil && s.Mint.HasBoundHost(target.host),
+		skipUploadLimit: sdec.SkipUploadLimit,
 	}
 
 	reqCtx, reqCancel := context.WithCancel(r.Context())
@@ -358,29 +359,44 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 		}
 	}
 	mintedCount := 0
-	emit := func(down int64) {
+	emit := func(upDelta, down int64) {
 		if state.audited.Swap(true) {
 			return
-		}
-		upBytes := state.reqBytes
-		if state.upReader != nil {
-			if uploaded, _, _, _ := state.upReader.snapshot(); uploaded > 0 {
-				upBytes = uploaded
-			}
 		}
 		s.emitAudit(AuditEvent{
 			Kind: "net", Host: state.host, Port: state.port, Mode: string(ModeIntercept),
 			Method: state.canon.Method, Path: state.redactedPath,
-			Status: resp.StatusCode, Up: upBytes, Down: down,
+			Status: resp.StatusCode, Up: state.uploadedBytes() + upDelta, Down: down,
 			Rule: state.decRule, Secret: state.secretName, Decision: state.decAudit,
 			Minted: mintedCount,
 		})
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		// Preserve io.ReadWriteCloser on resp.Body so httputil.ReverseProxy can
-		// hijack and relay WebSocket frames, while registering it for eviction.
+		if rw, ok := resp.Body.(io.ReadWriteCloser); ok {
+			var budget *UploadBudget
+			if !state.skipUploadLimit {
+				budget = s.UploadBudget
+			}
+			auditRW := &auditReadWriteCloser{
+				ReadWriteCloser: rw,
+				budget:          budget,
+				host:            state.host,
+				onDone: func(up, down, used, limit int64, budgetHit bool) {
+					if budgetHit {
+						if !state.audited.Swap(true) {
+							s.auditUploadBudget(state.host, state.port, string(ModeIntercept), state.canon.Method, state.redactedPath, state.uploadedBytes()+up, down, used, limit)
+						}
+						return
+					}
+					emit(up, down)
+				},
+			}
+			state.flow.addCloser(auditRW)
+			resp.Body = auditRW
+			return nil
+		}
 		state.flow.addCloser(resp.Body)
-		emit(0)
+		emit(0, 0)
 		return nil
 	}
 	if state.boundHost && s.Mint != nil && !isEventStreamResponse(resp) && resp.Body != nil && resp.Body != http.NoBody {
@@ -413,13 +429,13 @@ func (s *Server) modifyInterceptResponse(resp *http.Response) error {
 		}
 	}
 	if resp.Body == nil || resp.Body == http.NoBody {
-		emit(0)
+		emit(0, 0)
 		return nil
 	}
 	state.flow.addCloser(resp.Body)
 	resp.Body = &auditReadCloser{
 		ReadCloser: resp.Body,
-		onDone:     emit,
+		onDone:     func(down int64) { emit(0, down) },
 	}
 	return nil
 }

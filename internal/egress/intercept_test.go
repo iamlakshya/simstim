@@ -1447,3 +1447,316 @@ func TestInterceptEarlyUpstreamResponseWithStalledBodyNoRace(t *testing.T) {
 		}
 	})
 }
+
+func startUpgradeEchoUpstream(t *testing.T, tlsCfg *tls.Config) (addr string, upBytes *atomic.Int64, closedCh <-chan struct{}) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var totalUp atomic.Int64
+	closed := make(chan struct{}, 4)
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() {
+					_ = conn.Close()
+					select {
+					case closed <- struct{}{}:
+					default:
+					}
+				}()
+				br := bufio.NewReader(conn)
+				req, rerr := http.ReadRequest(br)
+				if rerr != nil {
+					return
+				}
+				_ = req.Body.Close()
+				_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+				buf := make([]byte, 512)
+				for {
+					n, err := br.Read(buf)
+					if n > 0 {
+						totalUp.Add(int64(n))
+						_, _ = conn.Write(buf[:n])
+					}
+					if err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+	return ln.Addr().String(), &totalUp, closed
+}
+
+func TestInterceptUpgradeEnforcesUploadBudgetAndAuditsOnClose(t *testing.T) {
+	t.Run("intercepted upgrade enforces budget and counts bytes on close", func(t *testing.T) {
+		upCA, err := NewSessionCA()
+		if err != nil {
+			t.Fatalf("NewSessionCA: %v", err)
+		}
+		t.Cleanup(upCA.Close)
+		upTLS := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return upCA.LeafForHost(chi.ServerName)
+			},
+		}
+		upAddr, upRecv, upClosed := startUpgradeEchoUpstream(t, upTLS)
+
+		eng, err := NewEngine(Config{
+			Session: "s/ws-budget",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Allow:   []string{"GET ws.example/chat"},
+				Unknown: UnknownDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		sd := &SafeDialer{
+			Addrs:    ap,
+			Engine:   eng,
+			Resolver: interceptTestResolver{addr: netip.MustParseAddr("93.184.216.34")},
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+			},
+		}
+		ca, err := NewSessionCA()
+		if err != nil {
+			t.Fatalf("NewSessionCA: %v", err)
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		budget := NewUploadBudget(256)
+		srv, err := NewServer(ServerOptions{
+			Engine:       eng,
+			Addrs:        ap,
+			Dialer:       sd,
+			CA:           ca,
+			UpstreamTLS:  &tls.Config{RootCAs: upCA.CertPool()},
+			UploadBudget: budget,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+		ps := httptest.NewServer(srv)
+		defer ps.Close()
+
+		// 1. Clean upgrade within budget: no audit until close, then non-zero up/down.
+		conn1 := dialInterceptTLS(t, ps.Listener.Addr().String(), "ws.example:443", "ws.example", ca.CertPool(), []string{"http/1.1"})
+		_ = conn1.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn1, "GET /chat HTTP/1.1\r\nHost: ws.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+			t.Fatalf("write upgrade 1: %v", err)
+		}
+		br1 := bufio.NewReader(conn1)
+		resp1, err := http.ReadResponse(br1, nil)
+		if err != nil {
+			t.Fatalf("read upgrade 1: %v", err)
+		}
+		if resp1.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("status 1 = %d, want 101", resp1.StatusCode)
+		}
+		const msg1 = "hello-websocket"
+		if _, err := io.WriteString(conn1, msg1); err != nil {
+			t.Fatalf("write payload 1: %v", err)
+		}
+		got1 := make([]byte, len(msg1))
+		if _, err := io.ReadFull(br1, got1); err != nil {
+			t.Fatalf("read echo 1: %v", err)
+		}
+		if string(got1) != msg1 {
+			t.Fatalf("echo 1 = %q, want %q", got1, msg1)
+		}
+		auditMu.Lock()
+		midCount := len(events)
+		auditMu.Unlock()
+		if midCount != 0 {
+			t.Fatalf("audit emitted before upgraded connection closed: %+v", events)
+		}
+		_ = resp1.Body.Close()
+		_ = conn1.Close()
+		select {
+		case <-upClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("upstream 1 did not close")
+		}
+		waitForAudit := func(want int) []AuditEvent {
+			t.Helper()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				auditMu.Lock()
+				n := len(events)
+				cp := append([]AuditEvent(nil), events...)
+				auditMu.Unlock()
+				if n >= want {
+					return cp
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			auditMu.Lock()
+			defer auditMu.Unlock()
+			t.Fatalf("timed out waiting for %d audit events, got %+v", want, events)
+			return nil
+		}
+		evs := waitForAudit(1)
+		if evs[0].Status != http.StatusSwitchingProtocols || evs[0].Up != int64(len(msg1)) || evs[0].Down != int64(len(msg1)) {
+			t.Fatalf("audit[0] = %+v, want status=101 up=%d down=%d", evs[0], len(msg1), len(msg1))
+		}
+		rem, used, limit, _ := budget.Remaining("ws.example")
+		if used != int64(len(msg1)) || rem != limit-used {
+			t.Fatalf("budget after conn1: used=%d rem=%d limit=%d, want used=%d", used, rem, limit, len(msg1))
+		}
+
+		// 2. Second upgrade exceeding remaining budget must cut off upstream upload at limit.
+		conn2 := dialInterceptTLS(t, ps.Listener.Addr().String(), "ws.example:443", "ws.example", ca.CertPool(), []string{"http/1.1"})
+		defer func() { _ = conn2.Close() }()
+		_ = conn2.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn2, "GET /chat HTTP/1.1\r\nHost: ws.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+			t.Fatalf("write upgrade 2: %v", err)
+		}
+		br2 := bufio.NewReader(conn2)
+		resp2, err := http.ReadResponse(br2, nil)
+		if err != nil {
+			t.Fatalf("read upgrade 2: %v", err)
+		}
+		defer func() { _ = resp2.Body.Close() }()
+		if resp2.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("status 2 = %d, want 101", resp2.StatusCode)
+		}
+		_, _ = io.WriteString(conn2, strings.Repeat("x", 4096))
+		select {
+		case <-upClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("upstream 2 was not closed after exceeding upload budget")
+		}
+		evs = waitForAudit(2)
+		if evs[1].Rule != "upload_budget" || evs[1].Decision != string(ActionDeny) {
+			t.Fatalf("audit[1] = %+v, want upload_budget deny", evs[1])
+		}
+		rem, used, limit, _ = budget.Remaining("ws.example")
+		if used != 256 || rem != 0 || limit != 256 {
+			t.Fatalf("budget after overflow: used=%d rem=%d limit=%d, want 256/0/256", used, rem, limit)
+		}
+		if gotUp := upRecv.Load(); gotUp > 256 {
+			t.Fatalf("upstream received %d bytes across upgrades, want <= 256", gotUp)
+		}
+	})
+
+	t.Run("plain HTTP upgrade enforces upload budget", func(t *testing.T) {
+		upAddr, upRecv, upClosed := startUpgradeEchoUpstream(t, nil)
+
+		eng, err := NewEngine(Config{
+			Session: "s/http-ws-budget",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{
+				Allow:   []string{"ws.example:80"},
+				Unknown: UnknownDeny,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		ap, err := NewAddressPolicyWithHosts(nil)
+		if err != nil {
+			t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+		}
+		sd := &SafeDialer{
+			Addrs:    ap,
+			Engine:   eng,
+			Resolver: interceptTestResolver{addr: netip.MustParseAddr("93.184.216.34")},
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+			},
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		budget := NewUploadBudget(256)
+		srv, err := NewServer(ServerOptions{
+			Engine:       eng,
+			Addrs:        ap,
+			Dialer:       sd,
+			UploadBudget: budget,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		defer srv.Close()
+		ps := httptest.NewServer(srv)
+		defer ps.Close()
+
+		conn, err := net.DialTimeout("tcp", ps.Listener.Addr().String(), 5*time.Second)
+		if err != nil {
+			t.Fatalf("dial proxy: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(conn, "GET http://ws.example/chat HTTP/1.1\r\nHost: ws.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
+			t.Fatalf("write upgrade: %v", err)
+		}
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("status = %d, want 101", resp.StatusCode)
+		}
+		_, _ = io.WriteString(conn, strings.Repeat("y", 4096))
+		select {
+		case <-upClosed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("plain-HTTP upstream upgrade was not closed after exceeding upload budget")
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			auditMu.Lock()
+			n := len(events)
+			auditMu.Unlock()
+			if n > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		auditMu.Lock()
+		evs := append([]AuditEvent(nil), events...)
+		auditMu.Unlock()
+		if len(evs) == 0 || evs[0].Rule != "upload_budget" || evs[0].Decision != string(ActionDeny) {
+			t.Fatalf("audit events = %+v, want upload_budget deny", evs)
+		}
+		if gotUp := upRecv.Load(); gotUp > 256 {
+			t.Fatalf("plain-HTTP upstream received %d bytes, want <= 256", gotUp)
+		}
+	})
+}

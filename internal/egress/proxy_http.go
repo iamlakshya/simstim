@@ -58,9 +58,10 @@ type httpAuditMeta struct {
 	path       string
 	rule       string
 	decision   string
-	secretName string
-	boundHost  bool
-	upReader   *uploadBudgetReader
+	secretName      string
+	boundHost       bool
+	skipUploadLimit bool
+	upReader        *uploadBudgetReader
 	flow       *activeFlow
 	unregFlow  func()
 }
@@ -194,7 +195,7 @@ func (s *Server) handleHTTPRequest(r *http.Request, ctx *goproxy.ProxyCtx) (*htt
 	r = r.WithContext(withCheckedAddrs(flowCtx, addrs))
 	ctx.UserData = httpAuditMeta{
 		host: normHost, port: port, method: canon.Method, path: redactedPath,
-		rule: dec.Rule, decision: auditDecision(dec), secretName: secName, boundHost: boundHost, upReader: upReader,
+		rule: dec.Rule, decision: auditDecision(dec), secretName: secName, boundHost: boundHost, skipUploadLimit: sdec.SkipUploadLimit, upReader: upReader,
 		flow: reqFlow, unregFlow: func() { unreg(); flowCancel() },
 	}
 	return r, nil

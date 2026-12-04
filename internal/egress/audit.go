@@ -59,14 +59,21 @@ func auditDecision(d Decision) string {
 }
 
 // auditReadWriteCloser wraps a 101 Switching Protocols upstream body while
-// preserving io.ReadWriteCloser so goproxy can relay WebSocket frames and
-// recording transferred bytes on close.
+// preserving io.ReadWriteCloser so reverse proxies can relay WebSocket frames,
+// enforcing the per-host upload budget on client writes and recording final
+// transferred bytes on close.
 type auditReadWriteCloser struct {
 	io.ReadWriteCloser
-	up     atomic.Int64
-	down   atomic.Int64
-	once   sync.Once
-	onDone func(up, down int64)
+	budget   *UploadBudget
+	host     string
+	up       atomic.Int64
+	down     atomic.Int64
+	mu       sync.Mutex
+	exceeded bool
+	used     int64
+	limit    int64
+	once     sync.Once
+	onDone   func(up, down, used, limit int64, budgetHit bool)
 }
 
 func (a *auditReadWriteCloser) Read(p []byte) (int, error) {
@@ -81,6 +88,12 @@ func (a *auditReadWriteCloser) Read(p []byte) (int, error) {
 }
 
 func (a *auditReadWriteCloser) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if a.budget != nil {
+		return a.writeWithBudget(p)
+	}
 	n, err := a.ReadWriteCloser.Write(p)
 	if n > 0 {
 		a.up.Add(int64(n))
@@ -91,9 +104,47 @@ func (a *auditReadWriteCloser) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func (a *auditReadWriteCloser) writeWithBudget(p []byte) (int, error) {
+	a.mu.Lock()
+	already := a.exceeded
+	a.mu.Unlock()
+	if already {
+		return 0, errUploadBudgetExceeded
+	}
+	allowed, hit, used, limit := a.budget.Consume(a.host, int64(len(p)))
+	var (
+		wn   int
+		werr error
+	)
+	if allowed > 0 {
+		wn, werr = a.ReadWriteCloser.Write(p[:allowed])
+		if wn > 0 {
+			a.up.Add(int64(wn))
+		}
+	}
+	if hit {
+		a.mu.Lock()
+		a.exceeded = true
+		a.used = used
+		a.limit = limit
+		a.mu.Unlock()
+		_ = a.ReadWriteCloser.Close()
+		return wn, errUploadBudgetExceeded
+	}
+	if werr != nil {
+		return wn, fmt.Errorf("egress: write upgraded body: %w", werr)
+	}
+	return wn, nil
+}
+
 func (a *auditReadWriteCloser) Close() error {
 	err := a.ReadWriteCloser.Close()
-	a.once.Do(func() { a.onDone(a.up.Load(), a.down.Load()) })
+	a.once.Do(func() {
+		a.mu.Lock()
+		exceeded, used, limit := a.exceeded, a.used, a.limit
+		a.mu.Unlock()
+		a.onDone(a.up.Load(), a.down.Load(), used, limit, exceeded)
+	})
 	if err != nil {
 		return fmt.Errorf("egress: close upgraded body: %w", err)
 	}
