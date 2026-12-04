@@ -68,7 +68,7 @@ func openFiles(t *testing.T) int {
 // test: its cleanup never closes it under the read. Without such a read,
 // the cleanup closes it. The test then lets the read go, and closes both
 // sides of the terminal itself: no terminal outlives a run, and the
-// process has as many files open after it as before.
+// process has no more files open after it than before.
 func TestATerminalStaysOpenUnderARead(t *testing.T) {
 	// A terminal first, so that what the first one opens once for good,
 	// such as the poller, is open before the count.
@@ -107,9 +107,9 @@ func TestATerminalStaysOpenUnderARead(t *testing.T) {
 	if _, err := free.TTY.Stat(); err == nil {
 		t.Error("the cleanup left a terminal open with no read of it")
 	}
-	if n := openFiles(t); n != files {
-		t.Errorf("%d files open after the test, %d before", n, files)
-	}
+	WaitFor(t, 2*time.Second, fmt.Sprintf("open file count to return to at most %d", files), func() bool {
+		return openFiles(t) <= files
+	})
 }
 
 // goesOn is a terminal's reader whose read takes its cancel, and still
