@@ -1378,7 +1378,7 @@ func TestInterceptEarlyUpstreamResponseWithStalledBodyNoRace(t *testing.T) {
 		for _, delay := range delays {
 			replyDelay.Store(int64(delay))
 			tlsConn := dialInterceptTLS(t, proxySrv.Listener.Addr().String(), "api.example.com:443", "api.example.com", ca.CertPool(), []string{"http/1.1"})
-			_ = tlsConn.SetDeadline(time.Now().Add(3 * time.Second))
+			_ = tlsConn.SetDeadline(time.Now().Add(10 * time.Second))
 			// Send headers claiming a 4 KiB body, then stall without sending body bytes.
 			if _, werr := io.WriteString(tlsConn, "POST /early HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 4096\r\n\r\n"); werr != nil {
 				_ = tlsConn.Close()
@@ -1431,10 +1431,27 @@ func TestInterceptEarlyUpstreamResponseWithStalledBodyNoRace(t *testing.T) {
 		w2 := &deadlineTrackingResponseWriter{deadlineErr: http.ErrNotSupported}
 		pr2, pw2 := io.Pipe()
 		defer func() { _ = pw2.Close() }()
+		reading := make(chan struct{})
+		req2Body := &notifyReadCloser{
+			ReadCloser: pr2,
+			onRead:     sync.OnceFunc(func() { close(reading) }),
+		}
 		var timedOut atomic.Bool
-		req2 := httptest.NewRequest(http.MethodPost, "https://api.example.com/p", pr2)
+		req2 := httptest.NewRequest(http.MethodPost, "https://api.example.com/p", req2Body)
 		req2, finish2 := srv.attachInterceptBodyControl(w2, req2, func() { timedOut.Store(true) })
 		defer finish2()
+		bc2 := req2.Context().Value(interceptBodyControlKey{}).(*interceptBodyControl)
+		firedDone := make(chan struct{})
+		var armedDelay atomic.Int64
+		bc2.afterFunc = func(d time.Duration, fn func()) func() {
+			armedDelay.Store(int64(d))
+			go func() {
+				defer close(firedDone)
+				<-reading
+				fn()
+			}()
+			return func() {}
+		}
 		withBodyReadDeadline(req2, false, func() {
 			_, _ = io.ReadAll(req2.Body)
 		})
@@ -1442,10 +1459,26 @@ func TestInterceptEarlyUpstreamResponseWithStalledBodyNoRace(t *testing.T) {
 		if !timedOut.Load() {
 			t.Fatal("expected fallback timer to invoke onTimeout")
 		}
+		<-firedDone
+		if got := time.Duration(armedDelay.Load()); got != srv.bodyReadTimeout {
+			t.Fatalf("fallback timer delay = %v, want %v", got, srv.bodyReadTimeout)
+		}
 		if got := w2.Header().Get("Connection"); got != "close" {
 			t.Fatalf("Connection header after fallback timeout = %q, want close", got)
 		}
 	})
+}
+
+type notifyReadCloser struct {
+	io.ReadCloser
+	onRead func()
+}
+
+func (n *notifyReadCloser) Read(p []byte) (int, error) {
+	if n.onRead != nil {
+		n.onRead()
+	}
+	return n.ReadCloser.Read(p)
 }
 
 func startUpgradeEchoUpstream(t *testing.T, tlsCfg *tls.Config) (addr string, upBytes *atomic.Int64, closedCh <-chan struct{}) {

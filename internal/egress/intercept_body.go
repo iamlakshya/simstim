@@ -25,6 +25,7 @@ type interceptBodyControl struct {
 	inspectTimeout time.Duration
 	drainTimeout   time.Duration
 	onTimeout      func()
+	afterFunc      func(time.Duration, func()) func()
 
 	mu            sync.Mutex
 	explicitDepth int
@@ -175,20 +176,19 @@ func (bc *interceptBodyControl) disarmReadDeadline(deadline time.Time) {
 	_ = bc.rc.SetReadDeadline(time.Time{})
 }
 
+func (bc *interceptBodyControl) startTimer(d time.Duration, fn func()) func() {
+	if bc.afterFunc != nil {
+		return bc.afterFunc(d, fn)
+	}
+	timer := time.AfterFunc(d, fn)
+	return func() { timer.Stop() }
+}
+
 func (bc *interceptBodyControl) armFallbackTimer(d time.Duration) func() {
-	var (
-		mu   sync.Mutex
-		done bool
-	)
-	timer := time.AfterFunc(d, func() {
-		mu.Lock()
-		if done {
-			mu.Unlock()
-			return
-		}
-		mu.Unlock()
+	var done bool
+	stopTimer := bc.startTimer(d, func() {
 		bc.mu.Lock()
-		if bc.finished {
+		if done || bc.finished {
 			bc.mu.Unlock()
 			return
 		}
@@ -196,18 +196,18 @@ func (bc *interceptBodyControl) armFallbackTimer(d time.Duration) func() {
 		body := bc.body
 		onTimeout := bc.onTimeout
 		bc.mu.Unlock()
-		if body != nil {
-			_ = body.Close()
-		}
 		if onTimeout != nil {
 			onTimeout()
 		}
+		if body != nil {
+			_ = body.Close()
+		}
 	})
 	return func() {
-		mu.Lock()
+		bc.mu.Lock()
 		done = true
-		mu.Unlock()
-		timer.Stop()
+		bc.mu.Unlock()
+		stopTimer()
 	}
 }
 
