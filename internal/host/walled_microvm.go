@@ -124,10 +124,13 @@ func waitStartTimeout(m *Manifest) time.Duration {
 	return 10 * time.Second
 }
 
-func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
-	pctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func newMicroVMWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error) {
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	driver, vmmVer, reason, fix, ok := probeMicroVMWall(pctx, a.HostName)
 	cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !ok {
 		if fix == "" {
 			fix = brand.Name + " host show <host>"
@@ -203,7 +206,7 @@ func newMicroVMWalled(a NewArgs) (_ *SessionInfo, err error) {
 	if len(a.Argv) == 0 && known && !agent.IsShell {
 		needAgent = agent.Kind
 	}
-	agentsDigest, err := resolveMicroVMAgentsDigest(needAgent)
+	agentsDigest, err := resolveMicroVMAgentsDigest(ctx, needAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -358,9 +361,9 @@ func microVMSessionName(rawName, rawCwd, rawWorkspaceGuest, kind string) string 
 // without forcing a network download. Tests replace it to stay hermetic.
 var resolveMicroVMAgentsDigest = defaultResolveMicroVMAgentsDigest
 
-func defaultResolveMicroVMAgentsDigest(agentKind string) (string, error) {
+func defaultResolveMicroVMAgentsDigest(ctx context.Context, agentKind string) (string, error) {
 	if agentKind != "" {
-		actx, acancel := context.WithTimeout(context.Background(), pinnedAgentFetchTimeout)
+		actx, acancel := context.WithTimeout(ctx, pinnedAgentFetchTimeout)
 		defer acancel()
 		rec, _, err := EnsureAgentsDiskFor(actx, agentKind)
 		if err != nil {
@@ -368,7 +371,7 @@ func defaultResolveMicroVMAgentsDigest(agentKind string) (string, error) {
 		}
 		return rec.Digest, nil
 	}
-	actx, acancel := context.WithTimeout(context.Background(), 30*time.Second)
+	actx, acancel := context.WithTimeout(ctx, 30*time.Second)
 	defer acancel()
 	sources, err := PinnedAgentSources(actx, runtime.GOARCH)
 	if err != nil {

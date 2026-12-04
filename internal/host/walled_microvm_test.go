@@ -155,7 +155,7 @@ func TestNewMicroVMWalledValidationAndManifest(t *testing.T) {
 	origProbe := probeMicroVMWall
 	defer func() { probeMicroVMWall = origProbe }()
 	origAgentsDigest := resolveMicroVMAgentsDigest
-	resolveMicroVMAgentsDigest = func(string) (string, error) { return "", nil }
+	resolveMicroVMAgentsDigest = func(context.Context, string) (string, error) { return "", nil }
 	defer func() { resolveMicroVMAgentsDigest = origAgentsDigest }()
 	t.Setenv("SHELL", "/bin/sh")
 
@@ -461,7 +461,7 @@ func TestResolveMicroVMAgentsDigestIgnoresLegacyLatestDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := defaultResolveMicroVMAgentsDigest("")
+	got, err := defaultResolveMicroVMAgentsDigest(context.Background(), "")
 	if err != nil {
 		t.Fatalf("defaultResolveMicroVMAgentsDigest(\"\"): %v", err)
 	}

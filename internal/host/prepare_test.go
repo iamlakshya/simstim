@@ -54,7 +54,7 @@ func stubPrepareHooks(t *testing.T, probe api.CapProbe, onStart func(context.Con
 	preparePollInterval = 5 * time.Millisecond
 	prepareHasMicroVMImage = func(string) bool { return true }
 	prepareProbeFunc = func(context.Context) api.CapProbe { return probe }
-	prepareNewWalled = func(a NewArgs) (*SessionInfo, error) {
+	prepareNewWalled = func(_ context.Context, a NewArgs) (*SessionInfo, error) {
 		if a.Agent != "shell" || a.MemoryMax != 512<<20 || a.CPUs != 1 || a.Preset != "locked" || len(a.Argv) != 1 || a.Argv[0] != "true" {
 			t.Errorf("unexpected prepare NewArgs: %+v", a)
 		}
@@ -190,11 +190,11 @@ func TestPrepareSandboxFailureAndTimeoutCleanup(t *testing.T) {
 			startReturned.Store(true)
 			return ctx.Err()
 		})
-		prepareCleanupSession = func(id string) {
+		prepareCleanupSession = func(id string) error {
 			if startReturned.Load() {
 				cleanedAfterStart.Store(true)
 			}
-			oldCleanup(id)
+			return oldCleanup(id)
 		}
 		// Long enough that the steps before the start (real disk writes,
 		// slow under -race) never use it up, so the deadline always passes
@@ -227,9 +227,10 @@ func TestPrepareSandboxFailureAndTimeoutCleanup(t *testing.T) {
 			close(started)
 			return nil
 		})
-		prepareCleanupSession = func(id string) {
-			oldCleanup(id)
+		prepareCleanupSession = func(id string) error {
+			err := oldCleanup(id)
 			cleaned.Store(true)
+			return err
 		}
 
 		c2sR, c2sW := io.Pipe()
@@ -283,5 +284,72 @@ func TestPrepareSandboxFailureAndTimeoutCleanup(t *testing.T) {
 func TestPrepareSandboxRefusedInsideSession(t *testing.T) {
 	if !sessionOps["sandbox.prepare"] {
 		t.Fatal("sandbox.prepare must be listed in sessionOps")
+	}
+}
+
+func TestPrepareSandboxCancelsNewWalledProbe(t *testing.T) {
+	isolatePrepareEnv(t)
+	probe := api.CapProbe{
+		OS: "linux", Arch: "amd64",
+		Bwrap: true, LandlockABI: 4, Seccomp: true, UserNS: true,
+		Walls: []api.WallProbe{{Driver: "process", Level: api.LevelProcess, OK: true}},
+	}
+	oldProbe := prepareProbeFunc
+	oldNew := prepareNewWalled
+	oldProcProbe := probeProcessWall
+	t.Cleanup(func() {
+		prepareProbeFunc = oldProbe
+		prepareNewWalled = oldNew
+		probeProcessWall = oldProcProbe
+	})
+	prepareProbeFunc = func(context.Context) api.CapProbe { return probe }
+	prepareNewWalled = newWalledContext
+
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	defer parentCancel()
+	var probeCtxCanceled atomic.Bool
+	probeProcessWall = func(ctx context.Context) (bool, string, string, string) {
+		parentCancel()
+		select {
+		case <-ctx.Done():
+			probeCtxCanceled.Store(true)
+		case <-time.After(300 * time.Millisecond):
+		}
+		return false, "", "cancelled", ""
+	}
+
+	_, err := PrepareSandbox(parentCtx, api.PrepareArgs{Level: api.LevelProcess})
+	if err == nil {
+		t.Fatal("PrepareSandbox succeeded after cancellation, want error")
+	}
+	if !probeCtxCanceled.Load() {
+		t.Fatal("probeProcessWall context was not cancelled when PrepareSandbox parent ctx cancelled")
+	}
+}
+
+func TestCleanupPrepareSessionRetainsSessionDirOnSlotDestroyFailure(t *testing.T) {
+	isolatePrepareEnv(t)
+	id := "prep2345"
+	m := &Manifest{
+		Schema: 1,
+		ID:     id,
+		Name:   "prepare-test",
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv", OwnAccount: true},
+		Status: Status{State: StateStopped, Since: time.Now().UTC()},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	oldDestroy := launcherDestroyFn
+	t.Cleanup(func() { launcherDestroyFn = oldDestroy })
+	launcherDestroyFn = func(context.Context, string) error {
+		return UserError("launcher_failed", "slot destroy failed", "Retry later.")
+	}
+
+	if err := cleanupPrepareSession(id); err == nil {
+		t.Fatal("cleanupPrepareSession succeeded when OwnAccount slot destroy failed, want error")
+	}
+	if _, err := os.Stat(paths.Manifest(id)); err != nil {
+		t.Fatalf("manifest.json was deleted despite failed slot destroy: %v", err)
 	}
 }

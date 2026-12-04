@@ -256,7 +256,7 @@ func TestProcessWalledEnvAndProbeFailure(t *testing.T) {
 	probeProcessWall = func(context.Context) (bool, string, string, string) {
 		return false, "", "bubblewrap is missing", "sudo apt install bubblewrap"
 	}
-	_, err := newProcessWalled(NewArgs{Wall: "process"})
+	_, err := newProcessWalled(context.Background(), NewArgs{Wall: "process"})
 	if err == nil {
 		t.Fatal("newProcessWalled succeeded when probe failed")
 	}

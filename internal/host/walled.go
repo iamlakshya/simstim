@@ -255,16 +255,23 @@ func fillAgentManifest(m *Manifest, userArgv, argv, initialArgv []string, agent 
 // newWalled creates a session that runs under a supervisor and guest init.
 // Its environment comes from the fixed base of spec 4.2, never from LoginEnv.
 func newWalled(a NewArgs) (_ *SessionInfo, err error) {
+	return newWalledContext(context.Background(), a)
+}
+
+func newWalledContext(ctx context.Context, a NewArgs) (_ *SessionInfo, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := checkMicroVMOnlyOptions(a); err != nil {
 		return nil, err
 	}
 	switch a.Wall {
 	case "microvm":
-		return newMicroVMWalled(a)
+		return newMicroVMWalled(ctx, a)
 	case "process":
-		return newProcessWalled(a)
+		return newProcessWalled(ctx, a)
 	case "gvisor":
-		return newGVisorWalled(a)
+		return newGVisorWalled(ctx, a)
 	case "plain":
 		return newPlainWalled(a)
 	default:
@@ -469,12 +476,4 @@ func walledEnv(a NewArgs, id, guestHome, resolvedBin string, agent agents.Agent,
 	vars[brand.Env("SESSION")] = id
 	applyAgentEnv(vars, agent, inline, true, false)
 	return sortedEnvMap(vars), term
-}
-
-func cleanWalledRuntimeFiles(id string) {
-	_ = os.RemoveAll(paths.GuestRuntimeDir(id))
-	_ = os.RemoveAll(paths.PortDir(id))
-	_ = os.Remove(paths.VMMSocket(id))
-	_ = os.Remove(paths.VsockSocket(id))
-	_ = os.Remove(paths.VMMSocketDir(id))
 }

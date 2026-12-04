@@ -20,7 +20,7 @@ func TestNewSandboxedWalledCacheResolution(t *testing.T) {
 	}
 
 	t.Run("refuses .cargo/bin with cache_path_invalid", func(t *testing.T) {
-		_, err := newProcessWalled(NewArgs{
+		_, err := newProcessWalled(context.Background(), NewArgs{
 			Wall:   "process",
 			Agent:  "shell",
 			Caches: []string{".cargo/bin"},

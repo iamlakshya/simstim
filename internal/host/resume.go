@@ -279,6 +279,9 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 	if m != nil && m.SandboxOf != "" {
 		// Child sessions share the primary sandbox's unit and supervisor PID;
 		// never stop the shared unit or kill the supervisor when removing a child.
+		if alive(id) {
+			return opAcked, UserError("stop_failed", fmt.Sprintf("child session %s is still running after stop", id), "Check the primary sandbox and try again.")
+		}
 		os.Remove(paths.Socket(id))
 		return opAcked, nil
 	}
@@ -292,10 +295,17 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
 			}
 		} else if wasAlive || sameHelperExecutable(m.Run.HolderPID) {
-			if !waitGone(m.Run.HolderPID, stopWait) {
+			if !waitGone(m.Run.HolderPID, stopWait) && !killHolder(m.Run.HolderPID) {
 				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
 			}
 		}
+	default:
+		if alive(id) {
+			stopErr = UserError("stop_failed", fmt.Sprintf("session %s is still running with no unit or holder PID to stop", id), "Check host processes and try again.")
+		}
+	}
+	if stopErr == nil && alive(id) {
+		stopErr = UserError("stop_failed", fmt.Sprintf("session %s is still running after stop", id), "Check host processes and try again.")
 	}
 	if stopErr != nil {
 		return opAcked, stopErr
@@ -313,15 +323,19 @@ func sameHelperExecutable(pid int) bool {
 	if pid <= 1 {
 		return false
 	}
-	self, err := os.Executable()
-	if err != nil || self == "" {
-		return false
-	}
 	target, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "exe"))
 	if err != nil {
 		return false
 	}
-	return target == self
+	cleanTarget := strings.TrimSuffix(target, " (deleted)")
+	if versionOf(paths.BinDir(), cleanTarget) != "" {
+		return true
+	}
+	self, err := os.Executable()
+	if err != nil || self == "" {
+		return false
+	}
+	return target == self || cleanTarget == self
 }
 
 // killHolder stops a holder that did not stop when asked: SIGTERM first,

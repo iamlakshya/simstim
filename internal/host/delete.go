@@ -96,6 +96,14 @@ func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) err
 	return nil
 }
 
+func cleanWalledRuntimeFiles(id string) {
+	_ = os.RemoveAll(paths.GuestRuntimeDir(id))
+	_ = os.RemoveAll(paths.PortDir(id))
+	_ = os.Remove(paths.VMMSocket(id))
+	_ = os.Remove(paths.VsockSocket(id))
+	_ = os.Remove(paths.VMMSocketDir(id))
+}
+
 // launcherDestroyFn tears down root-owned OwnAccount slots. Tests may replace it.
 var launcherDestroyFn = LauncherDestroy
 

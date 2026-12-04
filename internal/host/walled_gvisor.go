@@ -15,10 +15,13 @@ var probeGVisorWall = func(ctx context.Context) wall.Probe {
 	return gvisor.Driver{}.Probe(ctx)
 }
 
-func newGVisorWalled(a NewArgs) (*SessionInfo, error) {
-	pctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func newGVisorWalled(ctx context.Context, a NewArgs) (*SessionInfo, error) {
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	p := probeGVisorWall(pctx)
 	cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !p.OK {
 		code := p.Code
 		if code == "" {
@@ -30,5 +33,5 @@ func newGVisorWalled(a NewArgs) (*SessionInfo, error) {
 		}
 		return nil, UserError(code, p.Reason, fix)
 	}
-	return newSandboxedWalled(a, "gvisor", gvisor.DriverName, p.Version)
+	return newSandboxedWalled(ctx, a, "gvisor", gvisor.DriverName, p.Version)
 }

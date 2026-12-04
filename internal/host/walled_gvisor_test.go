@@ -52,7 +52,7 @@ func TestGVisorWalledProbeErrorCodes(t *testing.T) {
 			probeGVisorWall = func(context.Context) wall.Probe {
 				return tc.probe
 			}
-			_, err := newGVisorWalled(NewArgs{Wall: "gvisor"})
+			_, err := newGVisorWalled(context.Background(), NewArgs{Wall: "gvisor"})
 			var pe *proto.Error
 			if !errors.As(err, &pe) || pe.Code != tc.wantCode || pe.Hint == "" {
 				t.Fatalf("err = %#v, want proto.Error{Code:%q, Hint:...}", err, tc.wantCode)

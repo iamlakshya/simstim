@@ -24,8 +24,8 @@ var (
 	preparePollInterval = 25 * time.Millisecond
 
 	// Test seams for PrepareSandbox.
-	prepareProbeFunc       = func(context.Context) api.CapProbe { return CapabilityProbe("") }
-	prepareNewWalled       = newWalled
+	prepareProbeFunc       = func(ctx context.Context) api.CapProbe { return CapabilityProbeContext(ctx, "") }
+	prepareNewWalled       = newWalledContext
 	prepareStartProc       = startSessionProcContext
 	preparePullImage       = PullImage
 	prepareHasMicroVMImage = func(query string) bool { _, err := resolveMicroVMImage(query); return err == nil }
@@ -37,7 +37,7 @@ var (
 // no seed running `true`, measures its boot time, and always destroys the
 // sandbox and its folder on success, failure, timeout or client disconnect. It
 // never increments sandboxes-started.
-func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (api.PrepareResult, error) {
+func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (res api.PrepareResult, retErr error) {
 	if err := CheckCaller(); err != nil {
 		return api.PrepareResult{}, err
 	}
@@ -49,7 +49,7 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (api.PrepareResult, 
 	if err != nil {
 		return api.PrepareResult{}, err
 	}
-	res := api.PrepareResult{
+	res = api.PrepareResult{
 		Level:    level,
 		Driver:   readyDriverForLevel(probe, level),
 		Arch:     probe.Arch,
@@ -76,7 +76,7 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (api.PrepareResult, 
 	}
 
 	start := time.Now()
-	info, err := prepareNewWalled(NewArgs{
+	info, err := prepareNewWalled(pctx, NewArgs{
 		Wall:       level,
 		Agent:      "shell",
 		Argv:       []string{"true"},
@@ -91,7 +91,23 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (api.PrepareResult, 
 		return api.PrepareResult{}, prepareBootError(err, level)
 	}
 	id := info.ID
-	defer prepareCleanupSession(id)
+	defer func() {
+		if cerr := prepareCleanupSession(id); cerr != nil {
+			if retErr == nil {
+				res = api.PrepareResult{}
+				retErr = prepareBootError(fmt.Errorf("cleanup test sandbox %s: %w", id, cerr), level)
+			} else {
+				var pe *proto.Error
+				if errors.As(retErr, &pe) && pe != nil {
+					cp := *pe
+					cp.Message = strings.TrimSuffix(cp.Message, ".") + "; cleanup failed: " + cerr.Error()
+					retErr = &cp
+				} else {
+					retErr = fmt.Errorf("%w (cleanup failed: %w)", retErr, cerr)
+				}
+			}
+		}
+	}()
 
 	if err := pctx.Err(); err != nil {
 		return api.PrepareResult{}, prepareBootError(err, level)
@@ -203,20 +219,48 @@ func waitPrepareBoot(ctx context.Context, id string) error {
 	}
 }
 
-func cleanupPrepareSession(id string) {
+func cleanupPrepareSession(id string) error {
 	if id == "" || !validID(id) {
-		return
+		return nil
 	}
-	_ = deleteSession(id, nil, &DeleteResult{})
-	// Ensure a systemd unit that started before the manifest recorded m.Run.Unit
-	// is also stopped cleanly.
+	derr := deleteSession(id, nil, &DeleteResult{})
+	if derr == nil || isProtoErrorCode(derr, "not_found") || errors.Is(derr, os.ErrNotExist) {
+		// Ensure a systemd unit that started before the manifest recorded
+		// m.Run.Unit is also stopped cleanly.
+		if SystemdUser() {
+			if serr := stopUnitChecked(UnitName(id)); serr != nil {
+				return serr
+			}
+		}
+		cleanWalledRuntimeFiles(id)
+		return nil
+	}
+	// deleteSession failed (for example the unit was still stopping or slot
+	// destruction failed). Confirm unit/holder stop and slot destruction before
+	// removing SessionDir so recovery metadata (manifest.json) is never lost
+	// while a unit or root-owned slot still exists.
 	if SystemdUser() {
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = systemctl(sctx, "stop", UnitName(id))
-		cancel()
+		if serr := stopUnitChecked(UnitName(id)); serr != nil {
+			return errors.Join(derr, serr)
+		}
 	}
-	_ = removeSessionDir(paths.SessionDir(id))
+	m, merr := LoadManifest(id)
+	if merr != nil && !errors.Is(merr, os.ErrNotExist) {
+		return errors.Join(derr, merr)
+	}
+	if m != nil {
+		if serr := stopHolderChecked(id, m); serr != nil {
+			return errors.Join(derr, serr)
+		}
+		if slotErr := destroyOwnAccountSession(id, m); slotErr != nil {
+			return errors.Join(derr, slotErr)
+		}
+	}
+	if rerr := removeSessionDir(paths.SessionDir(id)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return errors.Join(derr, rerr)
+	}
 	cleanWalledRuntimeFiles(id)
+	return nil
 }
 
 func prepareBootError(err error, level string) *proto.Error {

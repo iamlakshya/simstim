@@ -26,20 +26,23 @@ var probeProcessWall = func(ctx context.Context) (ok bool, ver, reason, fix stri
 	return p.OK, p.Version, p.Reason, p.Fix
 }
 
-func newProcessWalled(a NewArgs) (_ *SessionInfo, err error) {
-	pctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func newProcessWalled(ctx context.Context, a NewArgs) (_ *SessionInfo, err error) {
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	ok, bwrapVer, reason, fix := probeProcessWall(pctx)
 	cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !ok {
 		if fix == "" {
 			fix = "Install bubblewrap on the host and check host doctor."
 		}
 		return nil, UserError("wall_setup", reason, fix)
 	}
-	return newSandboxedWalled(a, "process", process.DriverName, bwrapVer)
+	return newSandboxedWalled(ctx, a, "process", process.DriverName, bwrapVer)
 }
 
-func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, err error) {
+func newSandboxedWalled(ctx context.Context, a NewArgs, level, driver, ver string) (_ *SessionInfo, err error) {
 	if err := checkNewSessionArgs(a); err != nil {
 		return nil, err
 	}
@@ -73,7 +76,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}
 	subscriptionAuth := detectSubscriptionAuth(agent, known, boundSecrets, exposedSecrets)
 
-	imgRec, rootfsDir, err := resolveSandboxedWallImage(a)
+	imgRec, rootfsDir, err := resolveSandboxedWallImageContext(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +102,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}()
 
 	imageRef := imageRefLabel(imgRec.Ref, a.Image, imgRec.PlatformDigest, imgRec.Digest)
-	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommand(a, agent, known, argv[0], wsGuest, rootfsDir, imageRef)
+	guestArg0, extraRO, extraPathDirs, err := resolveWalledCommandContext(ctx, a, agent, known, argv[0], wsGuest, rootfsDir, imageRef)
 	if err != nil {
 		return nil, err
 	}
@@ -220,11 +223,6 @@ func processAgentArgv(argv []string, a NewArgs, agent agents.Agent, known, inlin
 	return argv, hooks, vars["session_uuid"]
 }
 
-// resolveWalledCommand resolves the command to run inside a process or gVisor
-// wall. Known agents always come from their pinned, SHA-256-verified release in
-// the host's content-addressed artefact cache — never from ~/.local or host
-// PATH (decision 0061). Shells and custom commands resolve strictly against the
-// session's pinned image rootfs or guest paths.
 func defaultProcessSessionName(a NewArgs, wsGuest string, gi *GitInfo) string {
 	if name := strings.TrimSpace(a.Name); name != "" {
 		return name
@@ -238,13 +236,22 @@ func defaultProcessSessionName(a NewArgs, wsGuest string, gi *GitInfo) string {
 	return folderName(namePath)
 }
 
+// resolveWalledCommand resolves the command to run inside a process or gVisor
+// wall. Known agents always come from their pinned, SHA-256-verified release in
+// the host's content-addressed artefact cache — never from ~/.local or host
+// PATH (decision 0061). Shells and custom commands resolve strictly against the
+// session's pinned image rootfs or guest paths.
 func resolveWalledCommand(a NewArgs, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
+	return resolveWalledCommandContext(context.Background(), a, agent, known, arg0, wsGuest, rootfsDir, imageRef)
+}
+
+func resolveWalledCommandContext(ctx context.Context, a NewArgs, agent agents.Agent, known bool, arg0, wsGuest, rootfsDir, imageRef string) (guestArg0 string, extraRO []WallMount, extraPathDirs []string, err error) {
 	if len(a.Argv) == 0 && known && agent.IsShell {
 		mounts, pathDirs := mapCachedAgentMounts(CachedPinnedAgents(runtime.GOARCH))
 		return resolveSandboxShell(a.Shell, rootfsDir), mounts, pathDirs, nil
 	}
 	if len(a.Argv) == 0 && known {
-		actx, acancel := context.WithTimeout(context.Background(), pinnedAgentFetchTimeout)
+		actx, acancel := context.WithTimeout(ctx, pinnedAgentFetchTimeout)
 		pa, perr := EnsurePinnedAgent(actx, agent, runtime.GOARCH)
 		acancel()
 		if perr != nil {
@@ -409,7 +416,11 @@ func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, a
 }
 
 func resolveSandboxedWallImage(a NewArgs) (api.ImageRecord, string, error) {
-	imgCtx, imgCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	return resolveSandboxedWallImageContext(context.Background(), a)
+}
+
+func resolveSandboxedWallImageContext(ctx context.Context, a NewArgs) (api.ImageRecord, string, error) {
+	imgCtx, imgCancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer imgCancel()
 	query := strings.TrimSpace(a.Image)
 	if d := strings.TrimSpace(a.ImageDigest); d != "" {

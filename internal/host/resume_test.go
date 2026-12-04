@@ -71,3 +71,60 @@ func TestStopHolderWaitsForAStuckHolder(t *testing.T) {
 		t.Error("the stuck holder's socket is still there")
 	}
 }
+
+func TestStopHolderOpRefusesLiveSocketWithoutUnitOrPIDAndMatchesBinDirHelper(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	oldWait := stopWait
+	stopWait = 60 * time.Millisecond
+	t.Cleanup(func() { stopWait = oldWait })
+
+	id := "live2345"
+	sock := paths.Socket(id)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	// No unit and no HolderPID while socket stays alive must fail with stop_failed
+	// and must not unlink the live socket.
+	if err := stopHolderChecked(id, &Manifest{ID: id}); err == nil || !isProtoErrorCode(err, "stop_failed") {
+		t.Fatalf("stopHolderChecked(live, no unit/pid) = %v, want stop_failed", err)
+	}
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatalf("live socket was unlinked on stop_failed: %v", err)
+	}
+
+	// sameHelperExecutable must recognise an older/deleted helper under paths.BinDir().
+	fakeProc := t.TempDir()
+	oldProc := procRoot
+	procRoot = fakeProc
+	t.Cleanup(func() { procRoot = oldProc })
+	pidDir := filepath.Join(fakeProc, "4242")
+	if err := os.MkdirAll(pidDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldHelper := filepath.Join(paths.BinDir(), "0.1.0", "helper") + " (deleted)"
+	if err := os.Symlink(oldHelper, filepath.Join(pidDir, "exe")); err != nil {
+		t.Fatal(err)
+	}
+	if !sameHelperExecutable(4242) {
+		t.Fatal("sameHelperExecutable returned false for deleted older helper under paths.BinDir()")
+	}
+}

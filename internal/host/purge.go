@@ -71,38 +71,50 @@ func Purge(a api.PurgeArgs) (api.PurgeResult, error) {
 		unlock()
 		return api.PurgeResult{}, unreadableDrainError(derr)
 	}
-	if err := writeDrainMark(DrainReasonPurge); err != nil {
+	if hadPrevDrain && prevDrain.Reason == DrainReasonPurge {
+		unlock()
+		return api.PurgeResult{}, UserError("busy", "another host purge is already running",
+			"Wait for the running purge to finish, or inspect "+paths.DrainFile()+" if a prior purge crashed.")
+	}
+	purgeSince := time.Now().UTC()
+	if err := writeDrainMarkAt(DrainReasonPurge, purgeSince); err != nil {
 		unlock()
 		return api.PurgeResult{}, fmt.Errorf("write purge drain mark: %w", err)
 	}
 	unlock()
 
-	restoreDrain := func() {
+	restoreDrain := func() error {
 		u2, lerr := lockPlace()
-		if lerr == nil {
-			defer u2()
+		if lerr != nil {
+			return fmt.Errorf("lock placement to restore drain mark: %w", lerr)
+		}
+		defer u2()
+		cur, hasCur, rerr := readDrainMark()
+		if rerr != nil {
+			return fmt.Errorf("read current drain mark: %w", rerr)
+		}
+		if !hasCur || cur.Reason != DrainReasonPurge || !cur.Since.Equal(purgeSince) {
+			return nil
 		}
 		if hadPrevDrain {
-			_ = writeDrainMarkAt(prevDrain.Reason, prevDrain.Since)
-			return
+			return writeDrainMarkAt(prevDrain.Reason, prevDrain.Since)
 		}
-		if lerr == nil {
-			_ = clearDrainMark()
-		} else {
-			_ = os.Remove(paths.DrainFile())
-		}
+		return clearDrainMark()
 	}
 
 	if !a.Force {
 		if unsaved := findUnsavedForPurge(); len(unsaved) > 0 {
-			restoreDrain()
+			_ = restoreDrain()
 			return api.PurgeResult{}, unsavedPurgeError(unsaved)
 		}
 		// Stop live sessions before the final unsaved-work check so running
 		// agents cannot write uncommitted or unpulled work after preflight.
-		stopAllSessionsForPurge()
+		if serr := stopAllSessionsForPurge(); serr != nil {
+			_ = restoreDrain()
+			return api.PurgeResult{}, serr
+		}
 		if unsaved := findUnsavedForPurge(); len(unsaved) > 0 {
-			restoreDrain()
+			_ = restoreDrain()
 			return api.PurgeResult{}, unsavedPurgeError(unsaved)
 		}
 	}
@@ -119,6 +131,11 @@ func Purge(a api.PurgeArgs) (api.PurgeResult, error) {
 	purgeUnitsAndSlice(&res)
 	undoFootprint(footprintEntries, &res)
 	purgeHostDirs(a.Force, keepWorktrees, keepStateDir, &res)
+	if keepStateDir {
+		if rerr := restoreDrain(); rerr != nil {
+			res.Warnings = append(res.Warnings, "restore drain mark after partial purge: "+rerr.Error())
+		}
+	}
 	return res, nil
 }
 
@@ -155,22 +172,30 @@ func existingAgentLoginFiles() []string {
 	return out
 }
 
-func stopAllSessionsForPurge() {
+func stopAllSessionsForPurge() error {
 	ids, err := listSessionIDs()
 	if err != nil {
-		return
+		return UserError("read", "cannot list sessions on host: "+err.Error(), "Check permissions on the host state folder.")
 	}
 	for _, id := range ids {
-		unlock, err := lockSessionWait(id, 5*time.Second)
-		if err != nil {
-			continue
+		unlock, lerr := lockSessionWait(id, 5*time.Second)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) || isProtoErrorCode(lerr, "not_found") {
+				continue
+			}
+			return lerr
 		}
 		m, _ := LoadManifest(id)
-		if alive(id) {
-			stopHolder(id, m)
+		var serr error
+		if alive(id) || (m != nil && (m.Run.Unit != "" || m.Run.HolderPID > 0)) {
+			serr = stopHolderChecked(id, m)
 		}
 		unlock()
+		if serr != nil {
+			return serr
+		}
 	}
+	return nil
 }
 
 func purgeAllSessions(force bool, res *api.PurgeResult) (keepWorktrees, keepStateDir bool) {
@@ -217,7 +242,11 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree,
 	defer unlock()
 
 	m, _ := LoadManifest(id)
-	stopHolder(id, m)
+	if serr := stopHolderChecked(id, m); serr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("session %s stop: %v", id, serr))
+		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), serr))
+		return false, true
+	}
 	if derr := destroyOwnAccountSession(id, m); derr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("session %s slot: %v", id, derr))
 		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), derr))
@@ -228,10 +257,14 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree,
 			if _, err := gitOp(gitOpWorktreeDiscard, gitOpRequest{Git: m.Git}); err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("worktree %s: %v", homeRel(m.Git.Worktree, ""), err))
 			}
-		} else if _, kept := removeWorktree(m.Git); kept != nil {
+		} else if msg, kept := removeWorktree(m.Git); kept != nil || worktreeMsgKept(msg) {
 			keepWorktree = true
-			res.Warnings = append(res.Warnings, fmt.Sprintf("worktree %s: %s", homeRel(m.Git.Worktree, ""), kept.Message))
-			res.Kept = append(res.Kept, fmt.Sprintf("%s (%s)", homeRel(m.Git.Worktree, ""), kept.Message))
+			reason := msg
+			if kept != nil {
+				reason = kept.Message
+			}
+			res.Warnings = append(res.Warnings, fmt.Sprintf("worktree %s: %s", homeRel(m.Git.Worktree, ""), reason))
+			res.Kept = append(res.Kept, fmt.Sprintf("%s (%s)", homeRel(m.Git.Worktree, ""), reason))
 		}
 	}
 	if err := removeSessionDir(dir); err != nil {
@@ -306,6 +339,10 @@ func purgeUnitsAndSlice(res *api.PurgeResult) {
 	if removedAnyUnit && home != "" {
 		removeEmptyParents(unitDir, home)
 	}
+}
+
+func worktreeMsgKept(msg string) bool {
+	return strings.HasPrefix(msg, "kept the worktree")
 }
 
 func hasRemainingWorktrees(wtDir string) bool {
@@ -384,6 +421,9 @@ func purgeHostTargetDir(clean, wtDir, dataDir, stateDir, home string, keepWorktr
 func purgeDataDirExceptWorktrees(dataDir, wtDir, home string, res *api.PurgeResult) {
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dataDir, home), err))
+		}
 		return
 	}
 	for _, e := range entries {
