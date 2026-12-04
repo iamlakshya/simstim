@@ -215,13 +215,37 @@ func TestBundleCreateWithDirtyRejectsNonUnbornHeadErrorAndInvalidBranch(t *testi
 	runGit("add", "f.txt")
 	runGit("commit", "-m", "init")
 
+	var pe *proto.Error
 	if _, err := bundleCreateWithDirty(context.Background(), &bundleCreateArgs{
 		Dir:          repo,
 		Branch:       "bad..branch",
 		IncludeDirty: true,
 		Full:         true,
-	}); err == nil {
-		t.Fatal("bundleCreateWithDirty accepted invalid branch name, want bad_request")
+	}); !errors.As(err, &pe) || pe.Code != "bad_request" {
+		t.Fatalf("bundleCreateWithDirty(bad branch) = %v, want bad_request", err)
+	}
+
+	// 4. Un-disableable git hook config must surface git_hooks rather than
+	// being masked as bad_request ("invalid branch name") in both clean and dirty paths.
+	cfgPath := filepath.Join(repo, ".git", "config")
+	cfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgBytes = append(cfgBytes, []byte("\n[hook \"bad=name\"]\n\tcommand = /bin/true\n")...)
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dirty := range []bool{false, true} {
+		_, err := bundleCreate(context.Background(), &bundleCreateArgs{
+			Dir:          repo,
+			Branch:       "main",
+			IncludeDirty: dirty,
+			Full:         true,
+		})
+		if !errors.As(err, &pe) || pe.Code != api.CodeGitHooks {
+			t.Fatalf("bundleCreate(IncludeDirty=%v, bad hook) = %v, want %s", dirty, err, api.CodeGitHooks)
+		}
 	}
 }
 

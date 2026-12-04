@@ -2,6 +2,7 @@ package guest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,18 +22,6 @@ type guestRepoState struct {
 	head     string
 	detached bool
 	unborn   bool
-}
-
-type guestBundleTarget struct {
-	ref        string
-	bundleRef  string
-	head       string
-	commitHead string
-	commits    int
-	hasDirty   bool
-	full       bool
-	empty      bool
-	cleanup    func() error
 }
 
 // serveBundle packs the session's current branch (and optionally uncommitted
@@ -95,33 +84,37 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 
 	target, err := r.prepareBundleTarget(bctx, state, env, hdr)
 	if err != nil {
+		if errors.Is(err, gitbundle.ErrInvalidBranch) {
+			writeBundleErr(st, "bad_request", "invalid branch name", "Check the branch in the session.")
+			return
+		}
 		writeBundleErr(st, "git", err.Error(), "Check the repository in the session with git status.")
 		return
 	}
 	cleaned := false
 	runCleanup := func() error {
-		if cleaned || target.cleanup == nil {
+		if cleaned || target.Cleanup == nil {
 			return nil
 		}
 		cleaned = true
-		return target.cleanup()
+		return target.Cleanup()
 	}
 	defer func() {
 		if cerr := runCleanup(); cerr != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "wall-init: cleanup snapshot ref %s: %v\n", target.bundleRef, cerr)
+			_, _ = fmt.Fprintf(os.Stderr, "wall-init: cleanup snapshot ref %s: %v\n", target.BundleRef, cerr)
 		}
 	}()
-	if target.empty {
+	if target.Empty {
 		if cerr := runCleanup(); cerr != nil {
 			writeBundleErr(st, "git", cerr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
 			return
 		}
 		writeBundleHeader(st, api.PullBundleHeader{
 			Repo:       state.repo,
-			Head:       target.head,
-			CommitHead: target.commitHead,
-			Commits:    target.commits,
-			HasDirty:   target.hasDirty,
+			Head:       target.Head,
+			CommitHead: target.CommitHead,
+			Commits:    target.Commits,
+			HasDirty:   target.HasDirty,
 			Empty:      true,
 		})
 		return
@@ -161,10 +154,14 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 		return state, "git", err.Error(), "Check the repository in the session with git status."
 	}
 
-	head, headErr := r.runManagedGit(ctx, root, env, "rev-parse", "--verify", "HEAD")
+	ops := r.bundleOps(env)
+	hs, headErr := gitbundle.ResolveHead(ctx, ops, root)
 	if headErr != nil {
+		return state, "git", headErr.Error(), "Check the repository in the session with git status."
+	}
+	if hs.Unborn {
 		if !allowDetached {
-			return state, "git", headErr.Error(), "Check the repository in the session with git status."
+			return state, "git", "git rev-parse: HEAD does not point to a commit", "Check the repository in the session with git status."
 		}
 		branch, _ := r.runManagedGit(ctx, root, env, "symbolic-ref", "--quiet", "--short", "HEAD")
 		if branch == "" {
@@ -175,6 +172,7 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 			unborn: true,
 		}, "", "", ""
 	}
+	head := hs.Head
 
 	branch, err := r.runManagedGit(ctx, root, env, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
@@ -190,8 +188,11 @@ func (r *runner) inspectGuestRepo(ctx context.Context, workDir string, env []str
 			detached: true,
 		}, "", "", ""
 	}
-	if _, err := r.runManagedGit(ctx, root, env, "check-ref-format", "--branch", branch); err != nil {
-		return state, "bad_request", "invalid branch name", "Check the branch in the session."
+	if err := gitbundle.CheckBranchName(ctx, ops, root, branch); err != nil {
+		if errors.Is(err, gitbundle.ErrInvalidBranch) {
+			return state, "bad_request", "invalid branch name", "Check the branch in the session."
+		}
+		return state, "git", err.Error(), "Check the repository in the session with git status."
 	}
 	return guestRepoState{
 		repo: &api.RepoInfo{Root: root, Main: root, Branch: branch, Dirty: dirty},
@@ -237,13 +238,7 @@ func (r *runner) writeBundleProbe(ctx context.Context, st *link.Stream, state gu
 		return
 	}
 	hasDirty := hdr.IncludeDirty && state.repo.Dirty > 0
-	empty := false
-	switch {
-	case state.unborn:
-		empty = !hasDirty
-	case hdr.Base != "" && (hdr.Base == state.head || (isAnc && commits == 0)):
-		empty = !hasDirty
-	}
+	empty := gitbundle.ProbeEmpty(hdr.Base, state.head, state.unborn, isAnc, commits, hasDirty)
 	writeBundleHeader(st, api.PullBundleHeader{
 		Repo:       state.repo,
 		Head:       state.head,
@@ -254,59 +249,22 @@ func (r *runner) writeBundleProbe(ctx context.Context, st *link.Stream, state gu
 	})
 }
 
-func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, env []string, hdr BundleHeader) (guestBundleTarget, error) {
+func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, env []string, hdr BundleHeader) (gitbundle.Plan, error) {
 	ops := r.bundleOps(env)
-	commits, isAnc, err := gitbundle.CommitsAhead(ctx, ops, state.repo.Root, hdr.Base, state.head)
-	if err != nil {
-		return guestBundleTarget{}, err
-	}
-	if !hdr.IncludeDirty || (!state.unborn && !state.detached && state.repo.Dirty == 0) {
-		full := hdr.Full || hdr.Base == "" || !isAnc
-		empty := !full && (hdr.Base == state.head || commits == 0)
-		return guestBundleTarget{
-			ref:        "refs/heads/" + state.repo.Branch,
-			head:       state.head,
-			commitHead: state.head,
-			commits:    commits,
-			full:       full,
-			empty:      empty,
-		}, nil
-	}
-
-	targetOID, hasDirty, err := gitbundle.SnapshotDirtyTree(ctx, ops, state.repo.Root, state.head, state.unborn)
-	if err != nil {
-		return guestBundleTarget{}, err
-	}
-	if targetOID == "" {
-		return guestBundleTarget{commitHead: state.head, empty: true}, nil
-	}
-	if !hasDirty && !hdr.Full && hdr.Base != "" && (hdr.Base == state.head || (isAnc && commits == 0)) {
-		return guestBundleTarget{
-			head:       state.head,
-			commitHead: state.head,
-			commits:    0,
-			empty:      true,
-		}, nil
-	}
-
-	snapRef, cleanup, err := gitbundle.CreateSnapshotRef(ctx, ops, state.repo.Root, targetOID)
-	if err != nil {
-		return guestBundleTarget{}, err
-	}
-	full := hdr.Full || hdr.Base == "" || state.unborn || !isAnc
-	return guestBundleTarget{
-		ref:        snapRef,
-		bundleRef:  snapRef,
-		head:       targetOID,
-		commitHead: state.head,
-		commits:    commits,
-		hasDirty:   hasDirty,
-		full:       full,
-		cleanup:    cleanup,
-	}, nil
+	return gitbundle.PlanTarget(ctx, ops, gitbundle.PlanRequest{
+		Dir:          state.repo.Root,
+		Branch:       state.repo.Branch,
+		Base:         hdr.Base,
+		Head:         state.head,
+		Unborn:       state.unborn,
+		Detached:     state.detached,
+		IncludeDirty: hdr.IncludeDirty,
+		KnownClean:   state.repo.Dirty == 0,
+		Full:         hdr.Full,
+	})
 }
 
-func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo *api.RepoInfo, env []string, base string, target guestBundleTarget, maxBytes int64, cleanupRef func() error) {
+func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo *api.RepoInfo, env []string, base string, target gitbundle.Plan, maxBytes int64, cleanupRef func() error) {
 	f, err := os.CreateTemp(r.runDir, "pull-*.bundle")
 	if err != nil {
 		writeBundleErr(st, "write", "could not create bundle file: "+err.Error(), "Check disk space in the sandbox.")
@@ -327,8 +285,8 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 		OnExceed:  gcancel,
 		ExceedErr: errBundleTooBig,
 	}
-	args := []string{"bundle", "create", "-", target.ref}
-	if !target.full {
+	args := []string{"bundle", "create", "-", target.Ref}
+	if !target.Full {
 		args = append(args, "^"+base)
 	}
 	if err := r.runManagedGitStream(gctx, repo.Root, env, lw, args...); err != nil {
@@ -361,12 +319,12 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 
 	if !writeBundleHeader(st, api.PullBundleHeader{
 		Repo:       repo,
-		Head:       target.head,
-		CommitHead: target.commitHead,
-		BundleRef:  target.bundleRef,
-		Commits:    target.commits,
-		HasDirty:   target.hasDirty,
-		Full:       target.full,
+		Head:       target.Head,
+		CommitHead: target.CommitHead,
+		BundleRef:  target.BundleRef,
+		Commits:    target.Commits,
+		HasDirty:   target.HasDirty,
+		Full:       target.Full,
 		Size:       size,
 	}) {
 		return

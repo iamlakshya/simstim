@@ -23,6 +23,175 @@ import (
 // configured byte ceiling.
 var ErrTooBig = errors.New("git bundle exceeded size limit")
 
+// ErrInvalidBranch reports that `git check-ref-format --branch` rejected a branch name.
+var ErrInvalidBranch = errors.New("invalid branch name")
+
+// HeadState classifies a repository's HEAD for pull bundle operations.
+type HeadState struct {
+	Head   string
+	Unborn bool
+}
+
+// PlanRequest describes the inputs for planning a pull bundle target ref.
+type PlanRequest struct {
+	Dir          string
+	Branch       string
+	Base         string
+	Head         string
+	Unborn       bool
+	Detached     bool
+	IncludeDirty bool
+	KnownClean   bool
+	Full         bool
+}
+
+// Plan describes the git ref and metadata to pack into a pull bundle.
+type Plan struct {
+	Ref        string
+	BundleRef  string
+	Head       string
+	CommitHead string
+	Commits    int
+	HasDirty   bool
+	Full       bool
+	Empty      bool
+	Cleanup    func() error
+}
+
+// CheckBranchName validates branch as a literal branch ref via
+// `git check-ref-format refs/heads/<branch>`. A clean exit status 1 with an
+// active context returns ErrInvalidBranch; all other git failures (hook
+// refusals, timeouts, corrupt configs) are returned verbatim.
+func CheckBranchName(ctx context.Context, ops Ops, dir, branch string) error {
+	if branch == "" || branch == "HEAD" || branch == "@" || strings.HasPrefix(branch, "-") {
+		return ErrInvalidBranch
+	}
+	_, code, err := ops.Run(ctx, dir, nil, "check-ref-format", "refs/heads/"+branch)
+	if err == nil {
+		return nil
+	}
+	if code == 1 && ctx.Err() == nil {
+		return ErrInvalidBranch
+	}
+	return err
+}
+
+// ResolveHead resolves HEAD in dir. A clean exit status 1 with an active
+// context from `git rev-parse --verify --quiet HEAD` classifies the repository
+// as unborn; exit 128, hook refusals, and cancellation are returned as errors.
+func ResolveHead(ctx context.Context, ops Ops, dir string) (HeadState, error) {
+	head, code, err := ops.Run(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err == nil {
+		return HeadState{Head: head}, nil
+	}
+	if code == 1 && ctx.Err() == nil {
+		return HeadState{Unborn: true}, nil
+	}
+	return HeadState{}, err
+}
+
+// ResolveBranchHead resolves refs/heads/<branch> in dir after validating the
+// branch name. A clean exit status 1 with an active context reports exists=false
+// with a nil error; all other failures are returned.
+func ResolveBranchHead(ctx context.Context, ops Ops, dir, branch string) (oid string, exists bool, err error) {
+	if err := CheckBranchName(ctx, ops, dir, branch); err != nil {
+		return "", false, err
+	}
+	oid, code, err := ops.Run(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if err == nil {
+		return oid, true, nil
+	}
+	if code == 1 && ctx.Err() == nil {
+		return "", false, nil
+	}
+	return "", false, err
+}
+
+// ProbeEmpty reports whether a pull bundle probe has nothing new to transfer.
+func ProbeEmpty(base, head string, unborn, isAncestor bool, commits int, hasDirty bool) bool {
+	if hasDirty {
+		return false
+	}
+	if unborn {
+		return true
+	}
+	return base != "" && (base == head || (isAncestor && commits == 0))
+}
+
+// PlanTarget computes commits ahead, snapshots any dirty tree when requested,
+// selects either refs/heads/<branch> (for a clean branch matching HEAD) or a
+// temporary snapshot ref, and reports whether the bundle is empty or full.
+func PlanTarget(ctx context.Context, ops Ops, req PlanRequest) (Plan, error) {
+	var (
+		commits int
+		isAnc   bool
+		err     error
+	)
+	if !req.Unborn {
+		commits, isAnc, err = CommitsAhead(ctx, ops, req.Dir, req.Base, req.Head)
+		if err != nil {
+			return Plan{}, err
+		}
+	}
+	if !req.IncludeDirty || (!req.Unborn && !req.Detached && req.KnownClean) {
+		full := req.Full || req.Base == "" || !isAnc
+		empty := !full && (req.Base == req.Head || commits == 0)
+		return Plan{
+			Ref:        "refs/heads/" + req.Branch,
+			Head:       req.Head,
+			CommitHead: req.Head,
+			Commits:    commits,
+			Full:       full,
+			Empty:      empty,
+		}, nil
+	}
+
+	targetOID, hasDirty, err := SnapshotDirtyTree(ctx, ops, req.Dir, req.Head, req.Unborn)
+	if err != nil {
+		return Plan{}, err
+	}
+	if targetOID == "" || (!hasDirty && !req.Full && req.Base != "" && (req.Base == req.Head || (isAnc && commits == 0))) {
+		return Plan{
+			Head:       req.Head,
+			CommitHead: req.Head,
+			Commits:    0,
+			Empty:      true,
+		}, nil
+	}
+	if !hasDirty && !req.Unborn && !req.Detached && req.Branch != "" && req.Branch != "HEAD" {
+		branchOID, ok, berr := ResolveBranchHead(ctx, ops, req.Dir, req.Branch)
+		if berr != nil {
+			return Plan{}, berr
+		}
+		if ok && branchOID == req.Head {
+			full := req.Full || req.Base == "" || !isAnc
+			return Plan{
+				Ref:        "refs/heads/" + req.Branch,
+				Head:       req.Head,
+				CommitHead: req.Head,
+				Commits:    commits,
+				Full:       full,
+			}, nil
+		}
+	}
+
+	snapRef, cleanup, err := CreateSnapshotRef(ctx, ops, req.Dir, targetOID)
+	if err != nil {
+		return Plan{}, err
+	}
+	full := req.Full || req.Base == "" || req.Unborn || !isAnc
+	return Plan{
+		Ref:        snapRef,
+		BundleRef:  snapRef,
+		Head:       targetOID,
+		CommitHead: req.Head,
+		Commits:    commits,
+		HasDirty:   hasDirty,
+		Full:       full,
+		Cleanup:    cleanup,
+	}, nil
+}
+
 // Ops injects the caller's git execution boundary (host git-op vs guest
 // managed git) and temporary index creation so host and guest share one
 // pull-bundle algorithm.

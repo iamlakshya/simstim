@@ -16,7 +16,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/gitbundle"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 // DefaultPullMaxBytes is the default cap for a git bundle created by pull
@@ -99,64 +98,40 @@ func bundleCreate(ctx context.Context, a *bundleCreateArgs) (*bundleCreateResult
 	if a.IncludeDirty {
 		return bundleCreateWithDirty(ctx, a)
 	}
-	if _, err := gitRun(ctx, a.Dir, "check-ref-format", "--branch", a.Branch); err != nil {
-		return nil, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
+	ops := hostBundleOps()
+	if err := gitbundle.CheckBranchName(ctx, ops, a.Dir, a.Branch); err != nil {
+		if errors.Is(err, gitbundle.ErrInvalidBranch) {
+			return nil, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
+		}
+		return nil, asUserError(err, "git", "Check the branch in the session.")
 	}
 	ref := "refs/heads/" + a.Branch
 	head, err := gitRun(ctx, a.Dir, "rev-parse", "--verify", ref)
 	if err != nil {
 		return nil, asUserError(err, "git", "Check the branch in the session.")
 	}
-	ops := hostBundleOps()
-	commits, isAnc, err := gitbundle.CommitsAhead(ctx, ops, a.Dir, a.Base, head)
+	if a.ProbeOnly {
+		commits, isAnc, cerr := gitbundle.CommitsAhead(ctx, ops, a.Dir, a.Base, head)
+		if cerr != nil {
+			return nil, asUserError(cerr, "git", "Check the repository on the host with git status.")
+		}
+		empty := gitbundle.ProbeEmpty(a.Base, head, false, isAnc, commits, false)
+		return &bundleCreateResult{Head: head, CommitHead: head, Commits: commits, Empty: empty}, nil
+	}
+	plan, err := gitbundle.PlanTarget(ctx, ops, gitbundle.PlanRequest{
+		Dir:    a.Dir,
+		Branch: a.Branch,
+		Base:   a.Base,
+		Head:   head,
+		Full:   a.Full,
+	})
 	if err != nil {
 		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
-	if a.ProbeOnly {
-		empty := a.Base != "" && (a.Base == head || (isAnc && commits == 0))
-		return &bundleCreateResult{Head: head, CommitHead: head, Commits: commits, Empty: empty}, nil
+	if plan.Empty {
+		return &bundleCreateResult{Head: plan.Head, CommitHead: plan.CommitHead, Empty: true}, nil
 	}
-	full := a.Full || a.Base == "" || !isAnc
-	if !full && (a.Base == head || commits == 0) {
-		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
-	}
-	return writeHostBundleFile(ctx, a.Dir, a.OutPath, ref, "", head, head, a.Base, commits, false, full, a.MaxBytes)
-}
-
-func resolveDirtyHead(ctx context.Context, dir string) (head string, unborn bool, err error) {
-	head, code, headErr := gitRunEnvCode(ctx, dir, nil, "rev-parse", "--verify", "--quiet", "HEAD")
-	if headErr == nil {
-		return head, false, nil
-	}
-	var pe *proto.Error
-	if code == 1 && ctx.Err() == nil && !errors.As(headErr, &pe) {
-		return "", true, nil
-	}
-	return "", false, asUserError(headErr, "git", "Check the repository on the host with git status.")
-}
-
-func tryBundleCleanBranch(ctx context.Context, a *bundleCreateArgs, head string, commits int, isAnc bool) (*bundleCreateResult, bool, error) {
-	if a.Branch == "" || a.Branch == "HEAD" {
-		return nil, false, nil
-	}
-	if _, err := gitRun(ctx, a.Dir, "check-ref-format", "--branch", a.Branch); err != nil {
-		return nil, false, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
-	}
-	branchRef := "refs/heads/" + a.Branch
-	branchOID, code, berr := gitRunEnvCode(ctx, a.Dir, nil, "rev-parse", "--verify", "--quiet", branchRef)
-	if berr != nil {
-		var pe *proto.Error
-		if code == 1 && ctx.Err() == nil && !errors.As(berr, &pe) {
-			return nil, false, nil
-		}
-		return nil, false, asUserError(berr, "git", "Check the repository on the host with git status.")
-	}
-	if branchOID != head {
-		return nil, false, nil
-	}
-	full := a.Full || a.Base == "" || !isAnc
-	res, err := writeHostBundleFile(ctx, a.Dir, a.OutPath, branchRef, "", head, head, a.Base, commits, false, full, a.MaxBytes)
-	return res, true, err
+	return writeHostBundleFile(ctx, a.Dir, a.OutPath, plan.Ref, plan.BundleRef, plan.Head, plan.CommitHead, a.Base, plan.Commits, plan.HasDirty, plan.Full, a.MaxBytes)
 }
 
 func probeDirtyBundle(ctx context.Context, a *bundleCreateArgs, head string, unborn bool, commits int, isAnc bool) (*bundleCreateResult, error) {
@@ -165,7 +140,7 @@ func probeDirtyBundle(ctx context.Context, a *bundleCreateArgs, head string, unb
 		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
 	hasDirty := strings.TrimSpace(statusOut) != ""
-	empty := (!hasDirty) && (unborn || (a.Base != "" && (a.Base == head || (isAnc && commits == 0))))
+	empty := gitbundle.ProbeEmpty(a.Base, head, unborn, isAnc, commits, hasDirty)
 	return &bundleCreateResult{
 		Head:       head,
 		CommitHead: head,
@@ -177,54 +152,56 @@ func probeDirtyBundle(ctx context.Context, a *bundleCreateArgs, head string, unb
 
 func bundleCreateWithDirty(ctx context.Context, a *bundleCreateArgs) (*bundleCreateResult, error) {
 	ops := hostBundleOps()
-	head, unborn, err := resolveDirtyHead(ctx, a.Dir)
+	hs, err := gitbundle.ResolveHead(ctx, ops, a.Dir)
 	if err != nil {
-		return nil, err
-	}
-	var (
-		commits int
-		isAnc   bool
-	)
-	if !unborn {
-		commits, isAnc, err = gitbundle.CommitsAhead(ctx, ops, a.Dir, a.Base, head)
-		if err != nil {
-			return nil, asUserError(err, "git", "Check the repository on the host with git status.")
-		}
+		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
 	if a.ProbeOnly {
-		return probeDirtyBundle(ctx, a, head, unborn, commits, isAnc)
+		var (
+			commits int
+			isAnc   bool
+		)
+		if !hs.Unborn {
+			commits, isAnc, err = gitbundle.CommitsAhead(ctx, ops, a.Dir, a.Base, hs.Head)
+			if err != nil {
+				return nil, asUserError(err, "git", "Check the repository on the host with git status.")
+			}
+		}
+		return probeDirtyBundle(ctx, a, hs.Head, hs.Unborn, commits, isAnc)
 	}
 
-	targetOID, hasDirty, err := gitbundle.SnapshotDirtyTree(ctx, ops, a.Dir, head, unborn)
+	plan, err := gitbundle.PlanTarget(ctx, ops, gitbundle.PlanRequest{
+		Dir:          a.Dir,
+		Branch:       a.Branch,
+		Base:         a.Base,
+		Head:         hs.Head,
+		Unborn:       hs.Unborn,
+		IncludeDirty: true,
+		Full:         a.Full,
+	})
 	if err != nil {
+		if errors.Is(err, gitbundle.ErrInvalidBranch) {
+			return nil, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
+		}
 		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
-	if targetOID == "" || (!hasDirty && !a.Full && a.Base != "" && (a.Base == head || (isAnc && commits == 0))) {
-		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
+	if plan.Empty {
+		return &bundleCreateResult{Head: plan.Head, CommitHead: plan.CommitHead, Empty: true}, nil
 	}
-	if !hasDirty && !unborn {
-		if res, ok, berr := tryBundleCleanBranch(ctx, a, head, commits, isAnc); ok || berr != nil {
-			return res, berr
+	res, writeErr := writeHostBundleFile(ctx, a.Dir, a.OutPath, plan.Ref, plan.BundleRef, plan.Head, plan.CommitHead, a.Base, plan.Commits, plan.HasDirty, plan.Full, a.MaxBytes)
+	if plan.Cleanup != nil {
+		if cleanErr := plan.Cleanup(); cleanErr != nil {
+			if res != nil && res.Path != "" {
+				_ = os.Remove(res.Path)
+			}
+			if writeErr != nil {
+				pe := asUserError(writeErr, "git", "Check the repository on the host with git status.")
+				cp := *pe
+				cp.Message = cp.Message + " (" + cleanErr.Error() + ")"
+				return nil, &cp
+			}
+			return nil, UserError("git", cleanErr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
 		}
-	}
-
-	snapRef, cleanup, err := gitbundle.CreateSnapshotRef(ctx, ops, a.Dir, targetOID)
-	if err != nil {
-		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
-	}
-	full := a.Full || a.Base == "" || unborn || !isAnc
-	res, writeErr := writeHostBundleFile(ctx, a.Dir, a.OutPath, snapRef, snapRef, targetOID, head, a.Base, commits, hasDirty, full, a.MaxBytes)
-	if cleanErr := cleanup(); cleanErr != nil {
-		if res != nil && res.Path != "" {
-			_ = os.Remove(res.Path)
-		}
-		if writeErr != nil {
-			pe := asUserError(writeErr, "git", "Check the repository on the host with git status.")
-			cp := *pe
-			cp.Message = cp.Message + " (" + cleanErr.Error() + ")"
-			return nil, &cp
-		}
-		return nil, UserError("git", cleanErr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
 	}
 	return res, writeErr
 }

@@ -201,3 +201,92 @@ func TestSnapshotDirtyTreeRecognizesSHA256EmptyTree(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveHeadCheckBranchAndPlanTarget(t *testing.T) {
+	// ResolveHead: exit 1 with active ctx -> unborn; exit 128 or cancelled ctx -> error.
+	hs, err := ResolveHead(context.Background(), Ops{
+		Run: func(_ context.Context, _ string, _ []string, _ ...string) (string, int, error) {
+			return "", 1, errors.New("exit status 1")
+		},
+	}, "/repo")
+	if err != nil || !hs.Unborn || hs.Head != "" {
+		t.Fatalf("ResolveHead(exit 1) = (%+v, %v), want unborn", hs, err)
+	}
+	if _, err := ResolveHead(context.Background(), Ops{
+		Run: func(_ context.Context, _ string, _ []string, _ ...string) (string, int, error) {
+			return "", 128, errors.New("fatal: corrupt repo")
+		},
+	}, "/repo"); err == nil {
+		t.Fatal("ResolveHead(exit 128) succeeded, want error")
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ResolveHead(cctx, Ops{
+		Run: func(_ context.Context, _ string, _ []string, _ ...string) (string, int, error) {
+			return "", 1, context.Canceled
+		},
+	}, "/repo"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ResolveHead(cancelled) = %v, want context.Canceled", err)
+	}
+
+	// CheckBranchName: exit 1 -> ErrInvalidBranch; non-1 (e.g. hook refusal code -1) -> propagated verbatim.
+	hookErr := errors.New("git_hooks refusal")
+	if err := CheckBranchName(context.Background(), Ops{
+		Run: func(_ context.Context, _ string, _ []string, _ ...string) (string, int, error) {
+			return "", 1, errors.New("exit status 1")
+		},
+	}, "/repo", "bad..name"); !errors.Is(err, ErrInvalidBranch) {
+		t.Fatalf("CheckBranchName(exit 1) = %v, want ErrInvalidBranch", err)
+	}
+	if err := CheckBranchName(context.Background(), Ops{
+		Run: func(_ context.Context, _ string, _ []string, _ ...string) (string, int, error) {
+			return "", -1, hookErr
+		},
+	}, "/repo", "main"); !errors.Is(err, hookErr) {
+		t.Fatalf("CheckBranchName(code -1) = %v, want %v", err, hookErr)
+	}
+
+	// ProbeEmpty: dirty always non-empty; unborn clean empty; equal base/head clean empty.
+	if ProbeEmpty("", "", true, false, 0, true) {
+		t.Error("ProbeEmpty(unborn, dirty) = true, want false")
+	}
+	if !ProbeEmpty("", "", true, false, 0, false) {
+		t.Error("ProbeEmpty(unborn, clean) = false, want true")
+	}
+	if !ProbeEmpty("abc", "abc", false, true, 0, false) {
+		t.Error("ProbeEmpty(base==head, clean) = false, want true")
+	}
+
+	// PlanTarget: clean branch with IncludeDirty reuses refs/heads/<branch> without snapshot ref.
+	opsClean := Ops{
+		NewTempIndex: func() (string, func(), error) { return "/tmp/idx", func() {}, nil },
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			switch args[0] {
+			case "rev-list":
+				return "2", 0, nil
+			case "read-tree", "add", "check-ref-format":
+				return "", 0, nil
+			case "write-tree":
+				return "tree111", 0, nil
+			case "rev-parse":
+				if args[len(args)-1] == "HEAD^{tree}" {
+					return "tree111", 0, nil
+				}
+				return "head222", 0, nil
+			default:
+				t.Fatalf("unexpected git command %v", args)
+				return "", 1, errors.New("unexpected")
+			}
+		},
+	}
+	plan, err := PlanTarget(context.Background(), opsClean, PlanRequest{
+		Dir:          "/repo",
+		Branch:       "main",
+		Head:         "head222",
+		IncludeDirty: true,
+		Full:         true,
+	})
+	if err != nil || plan.Ref != "refs/heads/main" || plan.BundleRef != "" || plan.HasDirty || plan.Commits != 2 {
+		t.Fatalf("PlanTarget(clean branch) = (%+v, %v), want refs/heads/main", plan, err)
+	}
+}

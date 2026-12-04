@@ -296,6 +296,23 @@ func TestInspectGuestRepoPropagatesGitStatusError(t *testing.T) {
 		t.Fatalf("inspectGuestRepo(corrupt index) = (code=%q, msg=%q), want code=\"git\"", code, msg)
 	}
 
+	// A cancelled context or non-exit-1 HEAD failure must not be misclassified as unborn.
+	cleanRepo, _ := initBundleTestRepo(t, 64)
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if st, ccode, _, _ := r.inspectGuestRepo(cctx, cleanRepo, os.Environ(), true); ccode == "" || st.unborn {
+		t.Fatalf("inspectGuestRepo(cancelled ctx) = (state=%+v, code=%q), want error and unborn=false", st, ccode)
+	}
+	if err := os.Chmod(filepath.Join(cleanRepo, ".git", "HEAD"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(cleanRepo, ".git", "HEAD"), 0o600) })
+	if os.Geteuid() != 0 {
+		if st, ccode, _, _ := r.inspectGuestRepo(context.Background(), cleanRepo, os.Environ(), true); ccode == "" || st.unborn {
+			t.Fatalf("inspectGuestRepo(unreadable HEAD) = (state=%+v, code=%q), want error and unborn=false", st, ccode)
+		}
+	}
+
 	// Verify last-match env lookup semantics across envPath and guestExecShell.
 	dupEnv := []string{"PATH=/first", "PATH=/second", "SHELL=/no-such-shell", "SHELL=/bin/sh"}
 	if got := envPath(dupEnv); got != "/second" {
