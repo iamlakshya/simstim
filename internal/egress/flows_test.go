@@ -1198,3 +1198,100 @@ func TestCloseDisallowedFlowsClosesIdleGatewayConnections(t *testing.T) {
 		t.Fatal("idle gateway upstream connection stayed open after CloseDisallowedFlows")
 	}
 }
+
+func TestFlowEvictionAndRegistrationRecheckPushGrant(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s1",
+		Sandbox: SandboxConfig{Preset: PresetOpen},
+		Network: NetworkConfig{
+			Allow:   []string{"github.com"},
+			Unknown: UnknownDeny,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if err := eng.AllowPush("github.com/acme/app"); err != nil {
+		t.Fatalf("AllowPush: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+
+	interceptCtx, interceptCancel := context.WithCancel(context.Background())
+	defer interceptCancel()
+	var interceptEvicted atomic.Bool
+	unregIntercept, ok := srv.registerFlow(&activeFlow{
+		kind:    flowInterceptReq,
+		host:    "github.com",
+		port:    443,
+		method:  http.MethodPost,
+		path:    "/acme/app.git/git-receive-pack",
+		cancel:  interceptCancel,
+		evicted: &interceptEvicted,
+	})
+	if !ok {
+		t.Fatal("registerFlow rejected allowed intercepted git-receive-pack push")
+	}
+	defer unregIntercept()
+
+	httpCtx, httpCancel := context.WithCancel(context.Background())
+	defer httpCancel()
+	unregHTTP, ok := srv.registerFlow(&activeFlow{
+		kind:   flowHTTP,
+		host:   "github.com",
+		port:   80,
+		method: http.MethodPost,
+		path:   "/acme/app.git/git-receive-pack",
+		cancel: httpCancel,
+	})
+	if !ok {
+		t.Fatal("registerFlow rejected allowed HTTP git-receive-pack push")
+	}
+	defer unregHTTP()
+
+	readCtx, readCancel := context.WithCancel(context.Background())
+	defer readCancel()
+	unregRead, ok := srv.registerFlow(&activeFlow{
+		kind:   flowInterceptReq,
+		host:   "github.com",
+		port:   443,
+		method: http.MethodGet,
+		path:   "/acme/app.git/info/refs",
+		cancel: readCancel,
+	})
+	if !ok {
+		t.Fatal("registerFlow rejected allowed git info/refs GET")
+	}
+	defer unregRead()
+
+	// Revoke the push grant while github.com remains allowed.
+	if err := eng.DenyPush("github.com/acme/app"); err != nil {
+		t.Fatalf("DenyPush: %v", err)
+	}
+	if closed := srv.CloseDisallowedFlows(); closed != 2 {
+		t.Fatalf("CloseDisallowedFlows closed = %d, want 2 (intercept + http push flows)", closed)
+	}
+	if interceptCtx.Err() == nil || !interceptEvicted.Load() {
+		t.Fatal("intercepted git-receive-pack flow was not evicted after DenyPush")
+	}
+	if httpCtx.Err() == nil {
+		t.Fatal("HTTP git-receive-pack flow was not evicted after DenyPush")
+	}
+	if readCtx.Err() != nil {
+		t.Fatal("unaffected GET info/refs flow was evicted after DenyPush")
+	}
+
+	// Admission TOCTOU check: registerFlow must reject a new push flow once the grant is gone.
+	if _, ok := srv.registerFlow(&activeFlow{
+		kind:   flowInterceptReq,
+		host:   "github.com",
+		port:   443,
+		method: http.MethodPost,
+		path:   "/acme/app.git/git-receive-pack",
+	}); ok {
+		t.Fatal("registerFlow admitted git-receive-pack flow after DenyPush")
+	}
+}

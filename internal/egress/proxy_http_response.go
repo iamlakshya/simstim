@@ -188,7 +188,7 @@ func (s *Server) policyUpdateDenyResponse(r *http.Request, host string, port int
 		if curDec.Why != "" {
 			why = curDec.Why
 		}
-	} else if !s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) {
+	} else if !s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) || pushGrantDenied(s.Engine, host, canon.Method, canon.Path) {
 		if sdec := s.Engine.CheckServiceRequest(host, port, canon.Method, canon.Path, nil); !sdec.Allowed {
 			rule, why = sdec.Rule, sdec.Why
 			if sdec.Why != "" {

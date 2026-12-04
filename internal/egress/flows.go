@@ -247,6 +247,14 @@ func isOneShotDecision(dec Decision) bool {
 	return strings.HasPrefix(dec.Rule, "once:") || strings.HasPrefix(dec.Rule, "classify:")
 }
 
+func pushGrantDenied(eng *Engine, host, method, canonPath string) bool {
+	if eng == nil || !strings.EqualFold(method, http.MethodPost) {
+		return false
+	}
+	repoPath, isPush := ExtractGitReceivePackRepo(canonPath)
+	return isPush && !eng.IsPushAllowed(host, repoPath)
+}
+
 func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 	if eng == nil || f == nil {
 		return false
@@ -275,6 +283,9 @@ func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 			Path:   f.path,
 		})
 		if dec.Action != ActionAllow {
+			return true
+		}
+		if pushGrantDenied(eng, f.host, f.method, f.path) {
 			return true
 		}
 		if !eng.NeedsServiceBody(f.host, f.method, f.path) {
