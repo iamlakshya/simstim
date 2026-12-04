@@ -258,6 +258,88 @@ func TestPlacementsReturnsReadAndDecodeErrorsWithoutOverwriting(t *testing.T) {
 	if _, err := st.LoadPlacements(ctx); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Fatalf("LoadPlacements on oversized file = %v, want size-limit error", err)
 	}
+
+	// Writing more than maxPlacementsBytes trims only the oldest non-in-flight
+	// penalty entries so active reservations survive and the file stays readable.
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	stBounded := NewStore(Roots{
+		ConfigDir: filepath.Join(t.TempDir(), "cfg"),
+		StateDir:  filepath.Join(t.TempDir(), "state"),
+		CacheDir:  filepath.Join(t.TempDir(), "cache"),
+		Now:       func() time.Time { return now },
+	})
+	if err := os.MkdirAll(stBounded.CacheDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Seed >1 MiB of entries: 1500 old penalty-only entries (>60s) + 2 active in-flight (<60s).
+	entries := make([]Placement, 0, 1502)
+	longHost := strings.Repeat("h", 600)
+	for i := range 1500 {
+		entries = append(entries, Placement{
+			ID:     "old-" + strings.Repeat("0", 4) + string(rune('a'+i%26)),
+			Host:   longHost,
+			Memory: 4 * gib,
+			At:     now.Add(-5*time.Minute + time.Duration(i)*time.Millisecond),
+		})
+	}
+	entries = append(entries,
+		Placement{ID: "active-1", Host: "box-a", Memory: 4 * gib, At: now.Add(-10 * time.Second)},
+		Placement{ID: "active-2", Host: "box-b", Memory: 8 * gib, At: now.Add(-5 * time.Second)},
+	)
+	if err := stBounded.writePlacementsUnlocked(ctx, entries, now); err != nil {
+		t.Fatalf("writePlacementsUnlocked(history overflow): %v", err)
+	}
+	fi, err := os.Stat(stBounded.placementsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > maxPlacementsBytes {
+		t.Fatalf("placements.json size = %d, want <= %d", fi.Size(), maxPlacementsBytes)
+	}
+	loaded, err := stBounded.LoadPlacements(ctx)
+	if err != nil {
+		t.Fatalf("LoadPlacements after bounded write: %v", err)
+	}
+	if len(loaded) >= len(entries) {
+		t.Fatalf("expected oldest history entries to be trimmed: got %d of %d", len(loaded), len(entries))
+	}
+	var sawActive1, sawActive2 bool
+	for _, e := range loaded {
+		if e.ID == "active-1" {
+			sawActive1 = true
+		}
+		if e.ID == "active-2" {
+			sawActive2 = true
+		}
+	}
+	if !sawActive1 || !sawActive2 {
+		t.Fatalf("active reservations lost during trim: active-1=%v active-2=%v", sawActive1, sawActive2)
+	}
+
+	// If active in-flight reservations alone exceed maxPlacementsBytes, refuse
+	// rather than silently evicting them or writing an unreadable file.
+	prevData, err := os.ReadFile(stBounded.placementsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tooManyActive := make([]Placement, 1500)
+	for i := range tooManyActive {
+		tooManyActive[i] = Placement{
+			ID:     "act",
+			Host:   strings.Repeat("a", 800),
+			Memory: 4 * gib,
+			At:     now.Add(-5 * time.Second),
+		}
+	}
+	err = stBounded.writePlacementsUnlocked(ctx, tooManyActive, now)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "placements_full" || ue.Kind != KindRefused {
+		t.Fatalf("writePlacementsUnlocked(active overflow) = %v, want placements_full/KindRefused", err)
+	}
+	afterData, err := os.ReadFile(stBounded.placementsPath())
+	if err != nil || string(afterData) != string(prevData) {
+		t.Fatalf("active overflow modified existing placements.json")
+	}
 }
 
 func TestPlaceReportsCancelPlacementFailureInsteadOfSilentlyRetrying(t *testing.T) {

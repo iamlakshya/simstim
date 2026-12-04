@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -127,7 +128,7 @@ func (s *Store) withPlacementsLocked(ctx context.Context, fn func(entries []Plac
 	if !save {
 		return nil
 	}
-	return s.writePlacementsUnlocked(ctx, prunePlacements(next, now))
+	return s.writePlacementsUnlocked(ctx, prunePlacements(next, now), now)
 }
 
 func (s *Store) readPlacementsUnlocked() ([]Placement, error) {
@@ -146,19 +147,83 @@ func (s *Store) readPlacementsUnlocked() ([]Placement, error) {
 	return doc.Entries, nil
 }
 
-func (s *Store) writePlacementsUnlocked(ctx context.Context, entries []Placement) error {
+func marshalPlacementsDoc(entries []Placement) ([]byte, error) {
 	if entries == nil {
 		entries = []Placement{}
 	}
 	b, err := json.MarshalIndent(placementsDoc{Version: 1, Entries: entries}, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode placements: %w", err)
+		return nil, fmt.Errorf("encode placements: %w", err)
 	}
-	b = append(b, '\n')
+	return append(b, '\n'), nil
+}
+
+func (s *Store) writePlacementsUnlocked(ctx context.Context, entries []Placement, now time.Time) error {
+	b, err := marshalPlacementsDoc(entries)
+	if err != nil {
+		return err
+	}
+	if int64(len(b)) > maxPlacementsBytes {
+		b, err = fitPlacementsWithinLimit(entries, now, maxPlacementsBytes)
+		if err != nil {
+			return err
+		}
+	}
 	if err := writePrivateAtomicContext(ctx, s.placementsPath(), b); err != nil {
 		return fmt.Errorf("write placements: %w", err)
 	}
 	return nil
+}
+
+func fitPlacementsWithinLimit(entries []Placement, now time.Time, maxBytes int64) ([]byte, error) {
+	inFlightCutoff := now.Add(-PlacementInFlightWindow)
+	var history, active []Placement
+	for _, e := range entries {
+		if e.At.Before(inFlightCutoff) {
+			history = append(history, e)
+		} else {
+			active = append(active, e)
+		}
+	}
+	sort.SliceStable(history, func(i, j int) bool {
+		return history[i].At.Before(history[j].At)
+	})
+
+	activeBytes, err := marshalPlacementsDoc(active)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(activeBytes)) > maxBytes {
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("cannot save placement cache: %d active reservations exceed the %s limit", len(active), formatCopySize(maxBytes)),
+			Hint: "Wait a minute for in-flight placements to expire and try again.",
+			Code: "placements_full",
+			Kind: KindRefused,
+		}
+	}
+	if len(history) == 0 {
+		return activeBytes, nil
+	}
+
+	lo, hi := 1, len(history)
+	best := activeBytes
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		candidate := make([]Placement, 0, len(history)-mid+len(active))
+		candidate = append(candidate, history[mid:]...)
+		candidate = append(candidate, active...)
+		b, err := marshalPlacementsDoc(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(b)) <= maxBytes {
+			best = b
+			hi = mid - 1
+		} else {
+			lo = mid + 1
+		}
+	}
+	return best, nil
 }
 
 func prunePlacements(entries []Placement, now time.Time) []Placement {
