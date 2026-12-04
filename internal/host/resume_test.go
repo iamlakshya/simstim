@@ -136,7 +136,15 @@ func TestStopHolderOpRefusesLiveSocketWithoutUnitOrPIDAndMatchesBinDirHelper(t *
 		t.Fatal("sameHelperExecutable returned false for deleted older helper under paths.BinDir()")
 	}
 
-	// Codex #3: stale HolderPID from another boot or another session's helper must not be signalled.
+	// Codex #3: stale HolderPID from another boot, another session, or a non-holder
+	// helper subcommand (such as sftp or ssh-exec) must not be signalled.
+	if isHolderSubcmdArgv([]string{"helper", "sftp", "dead2345"}, "dead2345") {
+		t.Fatal("isHolderSubcmdArgv matched non-holder subcommand sftp")
+	}
+	if !isHolderSubcmdArgv([]string{"helper", "holder", "dead2345"}, "dead2345") ||
+		!isHolderSubcmdArgv([]string{"helper", "supervise", "dead2345"}, "dead2345") {
+		t.Fatal("isHolderSubcmdArgv rejected valid holder/supervise argv")
+	}
 	if runtime.GOOS == "linux" {
 		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("helper\x00supervise\x00other999\x00"), 0o600); err != nil {
 			t.Fatal(err)
@@ -144,11 +152,23 @@ func TestStopHolderOpRefusesLiveSocketWithoutUnitOrPIDAndMatchesBinDirHelper(t *
 		if matchesHolderProc(4242, "dead2345", "") {
 			t.Fatal("matchesHolderProc matched helper running for a different session ID")
 		}
+		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("helper\x00sftp\x00dead2345\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if matchesHolderProc(4242, "dead2345", "") {
+			t.Fatal("matchesHolderProc matched non-holder helper subcommand sftp")
+		}
+		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("helper\x00holder\x00dead2345\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !matchesHolderProc(4242, "dead2345", "") {
+			t.Fatal("matchesHolderProc rejected holder subcommand matching session ID")
+		}
 		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("helper\x00supervise\x00dead2345\x00"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if !matchesHolderProc(4242, "dead2345", "") {
-			t.Fatal("matchesHolderProc rejected helper matching session ID")
+			t.Fatal("matchesHolderProc rejected supervise subcommand matching session ID")
 		}
 	}
 	procRoot = oldProc

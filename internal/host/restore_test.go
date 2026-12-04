@@ -2,6 +2,7 @@ package host
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
+	"github.com/iamlakshya/simstim/internal/wall/nitro"
 )
 
 // Each kind of session comes back with its own command, in this order: the
@@ -545,5 +547,149 @@ func TestStartAgainCleansUpOnDeliverSecretsFailure(t *testing.T) {
 	}
 	if idx.scans != 1 {
 		t.Fatalf("admitFootprintIndex scans = %d across 3 admissions, want 1", idx.scans)
+	}
+
+	// 5. startAgain refreshes admitFootprintIndex after waitStarted:
+	// (a) a StateErrored manifest returned by waitStarted is dropped from the index;
+	// (b) sequential Nitro restores clear startingBytes once started instead of double-counting
+	// against live sysfs.MemPoolFreeBytes.
+	admitMemoryLimit = func() int64 { return 16 << 30 }
+	errIdx := &admitFootprintIndex{}
+	const errWaitID = "erwt2345"
+	errM := &Manifest{
+		Schema: 1,
+		ID:     errWaitID,
+		Name:   "errored-wait",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits: Limits{MemoryMax: 512 << 20, MemoryAsked: 512 << 20},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	if err := errM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	startSupervisor = func(sm *Manifest) error {
+		failed := *sm
+		failed.Status = Status{State: StateErrored, Since: time.Now().UTC(), Reason: "agent exited immediately"}
+		failed.Run.AgentPID = 0
+		return failed.Save()
+	}
+	if _, _, err := startAgain(errM, again{
+		label:      restoredLabel,
+		reason:     "test restore",
+		skipDrain:  true,
+		admitIndex: errIdx,
+	}); err == nil {
+		t.Fatal("startAgain(StateErrored after waitStarted) succeeded, want error")
+	}
+	if _, pinned := errIdx.entries[errWaitID]; pinned {
+		t.Fatalf("errored session %s stayed pinned in admitFootprintIndex: %+v", errWaitID, errIdx.entries[errWaitID])
+	}
+
+	// (b) Sequential Nitro restores with a 2-sandbox pool.
+	nitro1 := &Manifest{
+		Schema: 1,
+		ID:     "ntr12345",
+		Name:   "nitro-1",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits: Limits{MemoryMax: 512 << 20, MemoryAsked: 512 << 20, CPUs: 2},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: nitro.DriverName},
+	}
+	nitro2 := &Manifest{
+		Schema: 1,
+		ID:     "ntr22345",
+		Name:   "nitro-2",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits: Limits{MemoryMax: 512 << 20, MemoryAsked: 512 << 20, CPUs: 2},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: nitro.DriverName},
+	}
+	for _, nm := range []*Manifest{nitro1, nitro2} {
+		if err := nm.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unitMem := sandboxDeclaredMemory(nitro1)
+	poolTotal := 2 * unitMem
+	poolFree := poolTotal
+	oldNitroState := readNitroAdmitState
+	readNitroAdmitState = func() nitroAdmitState {
+		return nitroAdmitState{
+			HostCPUs: 16,
+			Sysfs: nitro.SysfsInfo{
+				HasMemPool:       true,
+				MemPoolBytes:     poolTotal,
+				MemPoolFreeBytes: poolFree,
+				HasPCIeSlots:     true,
+				PCIeSlots:        64,
+			},
+		}
+	}
+	t.Cleanup(func() { readNitroAdmitState = oldNitroState })
+	startSupervisor = func(sm *Manifest) error {
+		poolFree -= sandboxDeclaredMemory(sm)
+		sock := paths.Socket(sm.ID)
+		if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+			return err
+		}
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			return err
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		started := *sm
+		started.Run.AgentPID = 4242
+		started.Status = Status{State: StateIdle, Since: time.Now().UTC()}
+		return started.Save()
+	}
+	nitroIdx := &admitFootprintIndex{}
+	if _, _, err := startAgain(nitro1, again{
+		label:      restoredLabel,
+		reason:     "test nitro restore 1",
+		skipDrain:  true,
+		admitIndex: nitroIdx,
+	}); err != nil {
+		t.Fatalf("first Nitro startAgain failed: %v", err)
+	}
+	if nitroIdx.nitro.startingBytes != 0 || nitroIdx.nitro.activeBytes != unitMem {
+		t.Fatalf("admitFootprintIndex after first Nitro start = (starting=%d active=%d), want (0, %d)",
+			nitroIdx.nitro.startingBytes, nitroIdx.nitro.activeBytes, unitMem)
+	}
+	if _, _, err := startAgain(nitro2, again{
+		label:      restoredLabel,
+		reason:     "test nitro restore 2",
+		skipDrain:  true,
+		admitIndex: nitroIdx,
+	}); err != nil {
+		t.Fatalf("second Nitro startAgain falsely refused (stale startingBytes): %v", err)
+	}
+	if nitroIdx.scans != 1 || nitroIdx.nitro.startingBytes != 0 || nitroIdx.nitro.activeBytes != poolTotal {
+		t.Fatalf("nitroIdx after two restores = (scans=%d starting=%d active=%d), want (1, 0, %d)",
+			nitroIdx.scans, nitroIdx.nitro.startingBytes, nitroIdx.nitro.activeBytes, poolTotal)
+	}
+	nitro3 := &Manifest{
+		Schema: 1,
+		ID:     "ntr32345",
+		Name:   "nitro-3",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits: Limits{MemoryMax: 512 << 20, MemoryAsked: 512 << 20, CPUs: 2},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: nitro.DriverName},
+	}
+	if err := nitro3.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := startAgain(nitro3, again{
+		label:      restoredLabel,
+		reason:     "test nitro restore 3",
+		skipDrain:  true,
+		admitIndex: nitroIdx,
+	}); !isProtoErrorCode(err, api.CodeNoRoom) {
+		t.Fatalf("third Nitro startAgain = %v, want no_room", err)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,7 +34,7 @@ func procInfoPS(pid int) (startTok string, args []string, ok bool) {
 }
 
 func argsMatchHolder(args []string, id, holderBinary string) bool {
-	if len(args) == 0 || id == "" || !slices.Contains(args, id) {
+	if !isHolderSubcmdArgv(args, id) {
 		return false
 	}
 	exe := args[0]

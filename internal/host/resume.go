@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -341,6 +340,10 @@ func stopHolderUnitOrPID(id string, m *Manifest, _ bool) error {
 	}
 }
 
+func isHolderSubcmdArgv(args []string, id string) bool {
+	return id != "" && len(args) >= 3 && (args[1] == "holder" || args[1] == "supervise") && args[2] == id
+}
+
 func sameHelperExecutable(pid int) bool {
 	if pid <= 1 {
 		return false
@@ -358,45 +361,6 @@ func sameHelperExecutable(pid int) bool {
 		return false
 	}
 	return target == self || cleanTarget == self
-}
-
-// killHolder stops a holder that did not stop when asked: SIGTERM first,
-// then SIGKILL when it is still there after stopWait. It returns only once
-// the holder is gone, or after stopWait more. The holder saves the manifest
-// and removes its socket as it stops. Both must come before a new holder
-// starts.
-func killHolder(pid int) bool {
-	_ = syscall.Kill(pid, syscall.SIGTERM)
-	if waitGone(pid, stopWait) {
-		return true
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	return waitGone(pid, stopWait)
-}
-
-// waitGone waits until the process pid has exited, for timeout at most. It
-// reaps the process when it is a child of this one, since a child that is
-// not reaped still answers kill(pid, 0). When pid is a zombie owned by another
-// parent, it also counts as exited because the process has already terminated.
-func waitGone(pid int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	wait := 10 * time.Millisecond
-	for {
-		var ws syscall.WaitStatus
-		if p, _ := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid {
-			return true
-		}
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || processIsZombie(pid) {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(wait)
-		if wait < 50*time.Millisecond {
-			wait *= 2
-		}
-	}
 }
 
 // processIsZombie reports whether pid is in Linux zombie or dead state in

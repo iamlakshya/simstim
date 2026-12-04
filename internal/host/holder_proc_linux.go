@@ -24,16 +24,19 @@ func matchesHolderProc(pid int, id, holderBinary string) bool {
 		return false
 	}
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
-	if err != nil || len(b) == 0 {
+	if err != nil {
+		return false
+	}
+	b = bytes.TrimRight(b, "\x00")
+	if len(b) == 0 {
 		return false
 	}
 	parts := bytes.Split(b, []byte{0})
-	for _, arg := range parts {
-		if string(arg) == id {
-			return true
-		}
+	args := make([]string, len(parts))
+	for i, part := range parts {
+		args[i] = string(part)
 	}
-	return false
+	return isHolderSubcmdArgv(args, id)
 }
 
 func matchesHolderBinary(pid int, holderBinary string) bool {
@@ -174,6 +177,31 @@ func waitGoneStartTime(pid int, startTok string, timeout time.Duration) bool {
 			return true
 		}
 		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(wait)
+		if wait < 50*time.Millisecond {
+			wait *= 2
+		}
+	}
+}
+
+// waitGone waits until the process pid has exited, for timeout at most. It
+// reaps the process when it is a child of this one, since a child that is
+// not reaped still answers kill(pid, 0). When pid is a zombie owned by another
+// parent, it also counts as exited because the process has already terminated.
+func waitGone(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	wait := 10 * time.Millisecond
+	for {
+		var ws syscall.WaitStatus
+		if p, _ := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid {
+			return true
+		}
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || processIsZombie(pid) {
+			return true
+		}
+		if time.Now().After(deadline) {
 			return false
 		}
 		time.Sleep(wait)

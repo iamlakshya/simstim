@@ -302,12 +302,15 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	// The holder answers on its socket before it starts the agent, as New
 	// knows too: wait for the start before saying it worked.
 	if mm := waitStarted(m.ID, waitStartTimeout(m)); mm != nil {
+		a.admitIndex.recordManifest(mm, time.Now().UTC())
 		if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
 			return argv, why, erroredStartError(mm, sessionLogPath(mm), 0)
 		}
 		if WasMemoryRestored(mm) {
 			why = "restored from memory snapshot"
 		}
+	} else {
+		a.admitIndex.recordManifest(m, time.Now().UTC())
 	}
 	if m.SandboxOf == "" && usesSupervisor(m) {
 		wakeSandboxChildrenWith(m.ID, a.skipWakeChild, a.knownChildren, a.hasKnownChildren)
