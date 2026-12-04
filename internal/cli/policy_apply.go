@@ -46,30 +46,12 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 	st := storeOf(cmd)
 	ctx := client.WithStore(cmd.Context(), st)
 
-	var unlock func()
-	if yes && !dryRun {
-		var err error
-		unlock, err = client.LockPolicy(ctx)
-		if err != nil {
-			return err
-		}
+	rawSettings, hosts, beforeDigest, unlock, err := loadPolicyApplySnapshot(ctx, st, yes, dryRun)
+	if err != nil {
+		return err
+	}
+	if unlock != nil {
 		defer unlock()
-	}
-
-	var beforeDigest [32]byte
-	if !yes && !dryRun {
-		var err error
-		if beforeDigest, err = policyFilesDigest(st); err != nil {
-			return err
-		}
-	}
-	rawSettings, err := st.LoadSettingsRawStrict()
-	if err != nil {
-		return err
-	}
-	hosts, err := st.LoadHosts()
-	if err != nil {
-		return err
 	}
 	if len(hosts) == 0 {
 		if asJSON {
@@ -113,9 +95,56 @@ func runPolicyApply(cmd *cobra.Command, dryRun, yes, asJSON bool) error {
 
 	pushRes, err := client.PushPolicyToHostsWithSettings(ctx, hosts, rawSettings, client.PolicyScope{Kind: "all"}, true)
 	if err != nil {
-		return err
+		if !asJSON {
+			reportPolicyPushResult(cmd, pushRes)
+		}
+		var ue *client.UserError
+		if errors.As(err, &ue) {
+			return err
+		}
+		return &client.UserError{
+			Msg:  "could not record pending policy state: " + err.Error(),
+			Hint: fmt.Sprintf("Check permissions on %s, then run %s policy apply again.", st.AbbrevPath(st.StateDir()), brand.Name),
+			Code: "policy_pending_failed",
+		}
 	}
 	return emitPolicyApplyResult(cmd, diffs, pushRes, asJSON)
+}
+
+func loadPolicyApplySnapshot(ctx context.Context, st *client.Store, yes, dryRun bool) (rawSettings client.Settings, hosts []client.Host, beforeDigest [32]byte, unlock func(), err error) {
+	if !dryRun {
+		unlock, err = client.LockPolicy(ctx)
+		if err != nil {
+			return client.Settings{}, nil, [32]byte{}, nil, err
+		}
+	}
+	release := func() {
+		if unlock != nil {
+			unlock()
+			unlock = nil
+		}
+	}
+	if !yes && !dryRun {
+		beforeDigest, err = policyFilesDigest(st)
+		if err != nil {
+			release()
+			return client.Settings{}, nil, [32]byte{}, nil, err
+		}
+	}
+	rawSettings, err = st.LoadSettingsRawStrict()
+	if err != nil {
+		release()
+		return client.Settings{}, nil, [32]byte{}, nil, err
+	}
+	hosts, err = st.LoadHosts()
+	if err != nil {
+		release()
+		return client.Settings{}, nil, [32]byte{}, nil, err
+	}
+	if !yes {
+		release()
+	}
+	return rawSettings, hosts, beforeDigest, unlock, nil
 }
 
 func confirmAndLockPolicyApply(ctx context.Context, cmd *cobra.Command, st *client.Store, beforeDigest [32]byte, diffCount int) (func(), error) {
@@ -171,8 +200,12 @@ func emitPolicyApplyResult(cmd *cobra.Command, diffs []client.SessionPolicyDiff,
 func policyFilesDigest(st *client.Store) ([32]byte, error) {
 	h := sha256.New()
 	for _, p := range []string{st.SettingsPath(), st.HostsPath()} {
-		data, exists, err := client.ReadConfigFile(p)
+		data, exists, err := client.ReadConfigFileUser(p)
 		if err != nil {
+			var ue *client.UserError
+			if errors.As(err, &ue) {
+				return [32]byte{}, err
+			}
 			return [32]byte{}, fmt.Errorf("read %s: %w", st.AbbrevPath(p), err)
 		}
 		if !exists {
@@ -409,7 +442,7 @@ func finishPolicyApplyNoDiffs(cmd *cobra.Command, dryRun, yes, asJSON bool, unre
 	if err := storeOf(cmd).MarkPolicyPending(cmd.Context(), unreached, true, nil); err != nil {
 		return &client.UserError{
 			Msg:  "could not queue policy changes for unreachable hosts: " + err.Error(),
-			Hint: fmt.Sprintf("Check permissions on %s, then run %s policy apply again.", storeOf(cmd).StateDir(), brand.Name),
+			Hint: fmt.Sprintf("Check permissions on %s, then run %s policy apply again.", storeOf(cmd).AbbrevPath(storeOf(cmd).StateDir()), brand.Name),
 			Code: "policy_pending_failed",
 		}
 	}

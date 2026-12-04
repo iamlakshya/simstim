@@ -2,11 +2,14 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -338,6 +341,85 @@ func TestPolicyPushFailurePendingErrorAndPolicyListError(t *testing.T) {
 		}
 		if len(doc.Changes) != 0 || !slices.Equal(doc.Unreached, []string{"box"}) {
 			t.Fatalf("PolicyList error fabricated diffs: changes=%+v unreached=%v", doc.Changes, doc.Unreached)
+		}
+	})
+
+	t.Run("live push reports partial updates and returns policy_pending_failed on pending write error", func(t *testing.T) {
+		hLive := newLiveTestHost("box-live")
+		hDown := newLiveTestHost("box-down")
+		hDown.blocked.Store(true)
+		registerMultiLiveHosts(t, hLive, hDown)
+		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n", "")
+		s, err := client.LoadSettingsRawStrict()
+		if err != nil {
+			t.Fatal(err)
+		}
+		layers, _, _, err := client.BuildConfigLayers(s, &client.Host{Name: "box-live"}, "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hLive.addSandbox(t, "p3k4", "app", layers, 0)
+		writeConfigFiles(t, "[sandbox]\npreset = \"balanced\"\n[network]\nallow = [\"partial.example.com\"]\n", "")
+		if err := os.MkdirAll(client.PolicyPendingPath(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		_, errOut, code := mainRun(t, "policy", "apply", "-y")
+		if code == 0 {
+			t.Fatalf("expected non-zero exit on pending write error, err=%q", errOut)
+		}
+		if !strings.Contains(errOut, "Updated box-live/app") {
+			t.Fatalf("partial push updates hidden before pending error:\n%s", errOut)
+		}
+		if !strings.Contains(errOut, "policy apply again") || strings.Contains(errOut, "debug bundle") {
+			t.Fatalf("expected policy_pending_failed hint instead of internal debug bundle:\n%s", errOut)
+		}
+	})
+
+	t.Run("interactive snapshot locks policy atomically and returns config_too_large UserError", func(t *testing.T) {
+		st := client.NewStore(client.Roots{
+			ConfigDir: t.TempDir(),
+			CacheDir:  t.TempDir(),
+			StateDir:  t.TempDir(),
+		})
+		ctx := client.WithStore(context.Background(), st)
+		if err := os.MkdirAll(filepath.Dir(st.SettingsPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Oversized config.toml must return config_too_large, not raw ConfigReadError.
+		if err := os.WriteFile(st.SettingsPath(), []byte(strings.Repeat("#", (1<<20)+16)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := policyFilesDigest(st)
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "config_too_large" {
+			t.Fatalf("policyFilesDigest(oversized) = %#v, want config_too_large UserError", err)
+		}
+
+		// Valid config: interactive loadPolicyApplySnapshot must block while LockPolicy
+		// is held and release LockPolicy immediately after taking the snapshot.
+		if err := os.WriteFile(st.SettingsPath(), []byte("[sandbox]\npreset = \"balanced\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		unlockHeld, err := client.LockPolicy(ctx)
+		if err != nil {
+			t.Fatalf("LockPolicy: %v", err)
+		}
+		shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+		defer cancel()
+		if _, _, _, _, err := loadPolicyApplySnapshot(shortCtx, st, false, false); err == nil {
+			unlockHeld()
+			t.Fatal("interactive loadPolicyApplySnapshot proceeded while LockPolicy was held")
+		}
+		unlockHeld()
+
+		_, _, _, snapUnlock, err := loadPolicyApplySnapshot(ctx, st, false, false)
+		if err != nil {
+			t.Fatalf("loadPolicyApplySnapshot after unlock: %v", err)
+		}
+		if snapUnlock != nil {
+			snapUnlock()
+			t.Fatal("interactive loadPolicyApplySnapshot kept LockPolicy held after snapshot")
 		}
 	})
 }
