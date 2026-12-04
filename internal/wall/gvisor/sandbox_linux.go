@@ -188,7 +188,7 @@ func deleteRunscContainer(ctx context.Context, runscPath, rootDir, cid string) e
 	}
 	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(dctx, runscPath, DeleteArgs(rootDir, cid)...).CombinedOutput()
+	out, err := procrun.RunCmd(dctx, runscPath, DeleteArgs(rootDir, cid)...)
 	if err == nil || isContainerNotFound(string(out)) {
 		return nil
 	}

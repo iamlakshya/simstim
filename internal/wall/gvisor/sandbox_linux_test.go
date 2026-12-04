@@ -456,3 +456,41 @@ sys.exit(0)
 		t.Errorf("Kill during delete should not have invoked runsc kill KILL:\n%s", string(logged))
 	}
 }
+
+func TestDeleteRunscContainerBoundsHangingDescendant(t *testing.T) {
+	tmp := t.TempDir()
+	pidFile := filepath.Join(tmp, "sleep.pid")
+	fakeRunsc := filepath.Join(tmp, "fake-runsc")
+	script := "#!/bin/sh\n" +
+		"sleep 30 </dev/null &\n" +
+		"echo $! > " + pidFile + "\n" +
+		"exit 0\n"
+	if err := os.WriteFile(fakeRunsc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		done <- deleteRunscContainer(ctx, fakeRunsc, filepath.Join(tmp, "root"), "s-hang01")
+	}()
+
+	select {
+	case <-done:
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("deleteRunscContainer took %v, want bounded return under 1s", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("deleteRunscContainer hung past 1s when descendant held stdout/stderr open")
+	}
+}
