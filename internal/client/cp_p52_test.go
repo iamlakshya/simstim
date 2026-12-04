@@ -250,6 +250,9 @@ func TestCPFileSendingMoreThanStatedSize(t *testing.T) {
 	if !errors.As(err, &ue) || ue.Code != "cp_too_big" {
 		t.Fatalf("CopyFromSFTP(lying size) = %v, want cp_too_big", err)
 	}
+	if !strings.Contains(ue.Msg, "grew past its stated size") || strings.Contains(ue.Msg, "cp copies at most") {
+		t.Fatalf("CopyFromSFTP(lying size) msg = %q, want stated-size growth message (not aggregate cap)", ue.Msg)
+	}
 	entries, rerr := os.ReadDir(local)
 	if rerr != nil {
 		t.Fatal(rerr)

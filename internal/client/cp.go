@@ -248,6 +248,14 @@ func stageRemoteCopy(sc *sftp.Client, root *os.Root, baseRel string, isDir bool,
 		if werr != nil {
 			cleanup()
 			if errors.Is(werr, errCopyTooBig) {
+				if copiedBytes+tmp.written <= opt.MaxBytes && tmp.written > e.size {
+					return nil, nil, 0, review.Result{}, &UserError{
+						Msg:  fmt.Sprintf("%s grew past its stated size (%s) while copying", CleanPath(dest), formatCopySize(e.size)),
+						Hint: "Wait for the file to stop changing in the session, then run cp again.",
+						Code: "cp_too_big",
+						Kind: KindRefused,
+					}
+				}
 				return nil, nil, 0, review.Result{}, copyTooBigError(copiedBytes+tmp.written, opt.MaxBytes)
 			}
 			return nil, nil, 0, review.Result{}, werr
@@ -440,7 +448,7 @@ func handleFlagged(res review.Result, opt CopyOptions) error {
 func copyTooBigError(size, maxBytes int64) error {
 	return &UserError{
 		Msg:  fmt.Sprintf("the copy holds %s, and cp copies at most %s", formatCopySize(size), formatCopySize(maxBytes)),
-		Hint: brand.Name + " pull <host>/<session> for work in git, or raise sandbox.cp_max in config.toml.",
+		Hint: "Run " + brand.Name + " pull <host>/<session> for work in git, or raise sandbox.cp_max in config.toml.",
 		Code: "cp_too_big",
 		Kind: KindRefused,
 	}
