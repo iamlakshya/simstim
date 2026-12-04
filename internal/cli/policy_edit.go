@@ -95,7 +95,7 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	c := exec.CommandContext(cmd.Context(), parts[0], args...)
 	c.Stdin, c.Stdout, c.Stderr = ios.In, ios.Out, ios.ErrOut
 	c.WaitDelay = policyEditWaitDelay
-	if !ios.IsTerminal() {
+	if shouldIsolateEditorProcessGroup(ios) {
 		configureEditorProcessGroup(c)
 	}
 	if err := c.Run(); err != nil {
@@ -118,6 +118,13 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 		return silentError{code: 1}
 	}
 	return runPolicyApply(cmd, true, false, false)
+}
+
+// shouldIsolateEditorProcessGroup reports whether none of stdio is attached to
+// a TTY, so spawning the editor in its own process group cannot trigger
+// SIGTTIN/SIGTTOU on a partially redirected controlling terminal.
+func shouldIsolateEditorProcessGroup(ios *IOStreams) bool {
+	return !ios.IsInTTY() && !ios.IsOutTTY() && !ios.IsErrTTY()
 }
 
 func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, profile string, all bool) (path string, needles []string, err error) {

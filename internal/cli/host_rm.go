@@ -153,10 +153,10 @@ func recordRemovedHostChanges(log *onboard.Log, res engine.RemoveHostResult) boo
 			log.Add("deleted the machine for %s", res.Host)
 		}
 	}
-	if res.Purged && before == len(log.Lines()) && res.Host != "" {
+	if res.Purged && before == 0 && res.Host != "" {
 		log.Add("purged %s", res.Host)
 	}
-	if res.DeletedLogins && before == len(log.Lines()) && res.Host != "" {
+	if res.DeletedLogins && before == 0 && res.Host != "" {
 		log.Add("deleted agent login files on %s", res.Host)
 	}
 	return len(log.Lines()) > before

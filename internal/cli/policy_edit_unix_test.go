@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -68,5 +69,32 @@ func TestPolicyEditCancelsChildHoldingPipesAndMatchesSingleQuotedTOML(t *testing
 	}
 	if line, err := findTOMLSectionLine(cfgFile, tomlSectionNeedles("repos", "github.com/acme/api")...); err != nil || line != 3 {
 		t.Fatalf("findTOMLSectionLine(single-quoted repo) = (%d, %v), want (3, nil)", line, err)
+	}
+
+	// Partial TTY redirection must not isolate the editor into a background pgrp.
+	yes, no := true, false
+	if shouldIsolateEditorProcessGroup(&IOStreams{InTTY: &yes, OutTTY: &no, ErrTTY: &no}) {
+		t.Fatal("shouldIsolateEditorProcessGroup returned true when stdin is a TTY")
+	}
+	if shouldIsolateEditorProcessGroup(&IOStreams{InTTY: &no, OutTTY: &no, ErrTTY: &yes}) {
+		t.Fatal("shouldIsolateEditorProcessGroup returned true when stderr is a TTY")
+	}
+	if !shouldIsolateEditorProcessGroup(&IOStreams{InTTY: &no, OutTTY: &no, ErrTTY: &no}) {
+		t.Fatal("shouldIsolateEditorProcessGroup returned false when no stdio stream is a TTY")
+	}
+
+	// configureEditorProcessGroup.Cancel returns os.ErrProcessDone when Process is nil or ESRCH.
+	nilCmd := exec.Command("true")
+	configureEditorProcessGroup(nilCmd)
+	if err := nilCmd.Cancel(); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("Cancel(nil Process) = %v, want os.ErrProcessDone", err)
+	}
+	doneCmd := exec.CommandContext(context.Background(), "sh", "-c", "exit 0")
+	configureEditorProcessGroup(doneCmd)
+	if err := doneCmd.Run(); err != nil {
+		t.Fatalf("doneCmd.Run: %v", err)
+	}
+	if err := doneCmd.Cancel(); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("Cancel(exited pgid) = %v, want os.ErrProcessDone", err)
 	}
 }
