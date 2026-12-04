@@ -2,12 +2,17 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"io"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/bundle"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -399,6 +404,102 @@ func TestDeferredBackgroundCommandsDoNotStartAfterAttachHandoff(t *testing.T) {
 			executeHandoffCommand(cmd)
 			if n := call.calls.Load(); n != 0 {
 				t.Fatalf("request started %d times after the launcher handed off", n)
+			}
+		})
+	}
+}
+
+func TestRunNamedBoundsBackgroundJoinOnExitAndRefusesStuckHandoff(t *testing.T) {
+	for _, handoff := range []bool{false, true} {
+		name := "quit"
+		if handoff {
+			name = "attach-handoff"
+		}
+		t.Run(name, func(t *testing.T) {
+			oldWait := guideHaltWait
+			guideHaltWait = 25 * time.Millisecond
+			t.Cleanup(func() { guideHaltWait = oldWait })
+
+			inR, inW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inR.Close()
+			defer inW.Close()
+			outR, outW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer outR.Close()
+			defer outW.Close()
+			errR, errW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer errR.Close()
+			defer errW.Close()
+
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(letGo)
+			doneCmd := make(chan struct{})
+
+			be := newFakeBackend()
+			be.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+			runErr := make(chan error, 1)
+			go func() {
+				runErr <- runNamed(context.Background(), be, Options{
+					In:     inR,
+					Out:    outW,
+					ErrOut: errW,
+					deps: &launcherDeps{
+						isTerminal:   func(*os.File) bool { return true },
+						getState:     func(int) (*term.State, error) { return &term.State{}, nil },
+						restoreState: func(int, *term.State) error { return nil },
+						runProgram: func(_ context.Context, m tea.Model, _ io.Reader, _ io.Writer) error {
+							mdl := m.(*framed).m.(*Model)
+							cmd := mdl.bgCmd(func(context.Context) tea.Msg {
+								entered <- struct{}{}
+								<-release // simulate non-cancellable I/O
+								return nil
+							})
+							go func() {
+								defer close(doneCmd)
+								_ = cmd()
+							}()
+							<-entered
+							if handoff {
+								mdl.pendingAttach = &pendingAttach{host: "box", id: "s1", name: "work"}
+							}
+							return nil
+						},
+					},
+				}, "the launcher", "ls")
+			}()
+
+			select {
+			case err = <-runErr:
+			case <-time.After(2 * time.Second):
+				letGo()
+				<-doneCmd
+				<-runErr
+				t.Fatal("runNamed hung waiting for stuck background command")
+			}
+			letGo()
+			<-doneCmd
+			if len(be.attached) != 0 {
+				t.Fatalf("Attach ran %d times despite stuck background command", len(be.attached))
+			}
+			if !handoff {
+				if err != nil {
+					t.Fatalf("quit with stuck background command returned err = %v, want nil", err)
+				}
+				return
+			}
+			var ue *client.UserError
+			if !errors.As(err, &ue) || ue.Code != "background_busy" || !strings.Contains(ue.Hint, "attach box/s1") {
+				t.Fatalf("stuck handoff err = %v, want UserError code=background_busy with attach hint", err)
 			}
 		})
 	}

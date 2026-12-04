@@ -232,7 +232,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 func (m *Model) Close() {
 	m.cancelPreview()
 	deadline := time.Now().Add(guideHaltWait)
-	m.pauseBgWait(time.Until(deadline))
+	_ = m.pauseBgWait(time.Until(deadline))
 	_ = m.drainHostSaves(true)
 	if w, ok := m.modal.(*wizard); ok {
 		w.stop()

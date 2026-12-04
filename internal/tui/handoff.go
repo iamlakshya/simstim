@@ -95,15 +95,19 @@ func (m *Model) pauseBg() {
 }
 
 // pauseBgWait cancels active background commands and waits up to wait for them
-// to exit before dropping unadopted connections. Close uses a bounded wait so
-// a hung provider cleanup cannot freeze launcher shutdown.
-func (m *Model) pauseBgWait(wait time.Duration) {
+// to exit before dropping unadopted connections. It reports whether all tracked
+// commands retired within wait. Close and runNamed use a bounded wait so a hung
+// operation cannot freeze launcher shutdown or handoff.
+func (m *Model) pauseBgWait(wait time.Duration) bool {
 	idle := m.scope.cancelAndIdle()
+	joined := true
 	if idle != nil {
 		if wait <= 0 {
 			select {
 			case <-idle:
+				joined = m.scope.cancelAndIdle() == nil
 			default:
+				joined = false
 			}
 		} else {
 			timer := time.NewTimer(wait)
@@ -113,12 +117,14 @@ func (m *Model) pauseBgWait(wait time.Duration) {
 				case <-idle:
 					idle = m.scope.cancelAndIdle()
 				case <-timer.C:
+					joined = false
 					idle = nil
 				}
 			}
 		}
 	}
 	m.conns.dropUnadopted()
+	return joined
 }
 
 // bgCmd runs fn against the current program's background context so an attach

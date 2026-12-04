@@ -90,9 +90,14 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 		err = deps.runProgram(ctx, prog, li, out)
 		stuck := li.finish()
 		restoreErr := li.restoreTerminal()
-		m.pauseBg()
+		bgJoined := m.pauseBgWait(guideHaltWait)
 		if exitErr, stop := launcherTurnExit(ctx, err, restoreErr, m.inputErr); stop {
 			return exitErr
+		}
+		if !bgJoined && (m.pendingExec != nil || m.pendingAttach != nil) {
+			pa := m.pendingAttach
+			m.clearHandoff()
+			return stuckBackgroundHandoffError(pa)
 		}
 
 		if m.pendingExec != nil {
@@ -107,6 +112,18 @@ func runNamed(ctx context.Context, be Backend, o Options, what, hint string) err
 			return err
 		}
 		resumed = true
+	}
+}
+
+func stuckBackgroundHandoffError(pa *pendingAttach) error {
+	hint := brand.Name + " ls (lists the sessions in a new command)"
+	if pa != nil {
+		hint = brand.Name + " attach " + client.CommandTarget(pa.host, pa.id) + " (attaches in a new command)"
+	}
+	return &client.UserError{
+		Msg:  "background work in the launcher did not stop in time for handoff",
+		Hint: hint,
+		Code: "background_busy",
 	}
 }
 
