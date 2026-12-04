@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const (
@@ -68,7 +69,18 @@ func (j *CommandJudge) Judge(ctx context.Context, req JudgeRequest) (JudgeAnswer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	var guard procrun.ProcessGuard
+	started := make(chan struct{})
+	configureCommandProcessGroup(cmd, &guard, started)
+	startErr := cmd.Start()
+	if startErr == nil && cmd.Process != nil {
+		guard.SetPID(cmd.Process.Pid)
+	}
+	close(started)
+	if startErr != nil {
+		return JudgeAnswer{}, fmt.Errorf("classify: judge command failed: %w", startErr)
+	}
+	if err := guard.Reap(cmd); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
 			return JudgeAnswer{}, fmt.Errorf("classify: judge command failed (%s): %w", SanitiseReason(msg), err)
