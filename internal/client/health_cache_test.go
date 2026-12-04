@@ -1,12 +1,50 @@
 package client
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
+
+func TestHealthCacheAndSummary(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(t.TempDir(), "cache"))
+	UpdateCachedHostDrain("box", api.DrainResult{Draining: true, Reason: "reboot"})
+	cache := LoadHealthCache()
+	if cache["box"].Draining != "reboot" {
+		t.Fatalf("cached drain = %+v", cache["box"])
+	}
+	if sum := FormatHealthSummary(cache["box"].Health); !strings.Contains(sum, "draining (reboot)") {
+		t.Fatalf("FormatHealthSummary = %q", sum)
+	}
+	UpdateCachedHostDrain("box", api.DrainResult{Draining: false})
+	cache = LoadHealthCache()
+	if cache["box"].Draining != "" || len(cache["box"].Health) != 0 {
+		t.Fatalf("after undrain cache = %+v", cache["box"])
+	}
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			SaveHostHealth(fmt.Sprintf("host-%02d", i), &api.DrainResult{Draining: true, Reason: "maint"}, nil)
+		}(i)
+	}
+	wg.Wait()
+	cache = LoadHealthCache()
+	for i := range n {
+		name := fmt.Sprintf("host-%02d", i)
+		if cache[name].Draining != "maint" {
+			t.Fatalf("concurrent SaveHostHealth lost %s: %+v", name, cache[name])
+		}
+	}
+}
 
 func TestHealthCacheRecoversFromCorruptOrOversizedCache(t *testing.T) {
 	cacheDir := filepath.Join(t.TempDir(), "cache")
