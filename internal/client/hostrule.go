@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -363,36 +364,38 @@ type HostPassOver struct {
 }
 
 // HostPassOverReason classifies an attempt error on one candidate in a
-// sandbox.host list. Unreachable hosts and admission refusals pass over to the
-// next host; policy, secret, usage and cancel errors stop immediately.
+// sandbox.host list. Only recognised connectivity and admission refusals pass
+// over to the next host; local, policy, secret, usage, cancel and unrecognised
+// errors stop immediately so their real cause is preserved.
 func HostPassOverReason(err error) (reason string, passOver bool) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return "", false
 	}
 	var ue *UserError
-	if !errors.As(err, &ue) {
+	if errors.As(err, &ue) {
+		switch ue.Code {
+		case api.CodeNoRoom:
+			return "has no room", true
+		case api.CodeDraining:
+			return "is draining", true
+		case api.CodeBusy:
+			return "is busy", true
+		case api.CodeLevelBelow, "wall_unavailable", "wall_setup":
+			return "cannot run this wall level", true
+		case "timeout", "closed", "offline", "unreachable", "host_stopped", "ssh_failed":
+			return "is away", true
+		default:
+			return "", false
+		}
+	}
+	if errors.Is(err, ErrUnreachable) || errors.Is(err, ErrClosed) || errors.Is(err, context.DeadlineExceeded) {
 		return "is away", true
 	}
-	switch ue.Code {
-	case api.CodeNoRoom:
-		return "has no room", true
-	case api.CodeDraining:
-		return "is draining", true
-	case api.CodeBusy:
-		return "is busy", true
-	case api.CodeLevelBelow, "wall_unavailable", "wall_setup":
-		return "cannot run this wall level", true
-	case "timeout", "closed", "offline", "unreachable":
+	var netErr net.Error
+	if errors.As(err, &netErr) {
 		return "is away", true
 	}
-	if ue.Kind == KindUsage || ue.Kind == KindRefused || ue.Kind == KindCancelled || ue.Kind == KindNeedsAnswer {
-		return "", false
-	}
-	if strings.HasPrefix(ue.Code, "secret_") || ue.Code == "grant_refused" || ue.Code == "policy_locked" ||
-		ue.Code == "digest_mismatch" || ue.Code == "unknown_provider" || strings.HasPrefix(ue.Code, "host_key_") {
-		return "", false
-	}
-	return "is away", true
+	return "", false
 }
 
 // FormatPassOverNotice formats the notice printed when a sandbox.host list

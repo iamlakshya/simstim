@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -460,6 +461,29 @@ func TestHostPassOverAndNoHostError(t *testing.T) {
 	}
 	if _, ok := HostPassOverReason(context.Canceled); ok {
 		t.Fatal("context.Canceled must not pass over")
+	}
+	for _, nonPassOver := range []error{
+		&UserError{Code: "seed_failed", Msg: "git bundle failed"},
+		&UserError{Code: "git_op", Msg: "git failed"},
+		&UserError{Code: "no_git", Msg: "git not installed"},
+		&UserError{Code: "agent_missing", Msg: "claude not installed"},
+		os.ErrPermission,
+		errors.New("unexpected local error"),
+	} {
+		if r, ok := HostPassOverReason(nonPassOver); ok {
+			t.Errorf("HostPassOverReason(%v) = (%q, true), want passOver=false", nonPassOver, r)
+		}
+	}
+	for _, connErr := range []error{
+		ErrUnreachable,
+		ErrClosed,
+		context.DeadlineExceeded,
+		&UserError{Code: "unreachable", Msg: "away"},
+		&UserError{Code: "timeout", Msg: "timed out"},
+	} {
+		if r, ok := HostPassOverReason(connErr); !ok || r != "is away" {
+			t.Errorf("HostPassOverReason(%v) = (%q, %v), want (is away, true)", connErr, r, ok)
+		}
 	}
 
 	passed := []HostPassOver{{Host: "mac1", Reason: "has no room"}}
