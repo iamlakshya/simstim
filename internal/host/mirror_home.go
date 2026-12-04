@@ -389,7 +389,9 @@ func stageMirrorSettingsUpdate(m *Manifest, files []api.HomeFile, cleanDirs []st
 	if m == nil || m.Wall == nil {
 		return &stagedMirrorUpdate{}, nil
 	}
-	if !replaceEmpty && len(files) == 0 && len(cleanDirs) == 0 && gitName == "" && gitEmail == "" {
+	hasGitName := strings.TrimSpace(gitName) != ""
+	hasGitEmail := strings.TrimSpace(gitEmail) != ""
+	if !replaceEmpty && len(files) == 0 && len(cleanDirs) == 0 && !hasGitName && !hasGitEmail {
 		return &stagedMirrorUpdate{}, nil
 	}
 	if err := api.ValidateMirrorHomeFiles(files, cleanDirs); err != nil {
@@ -399,10 +401,8 @@ func stageMirrorSettingsUpdate(m *Manifest, files []api.HomeFile, cleanDirs []st
 	if err != nil {
 		return nil, err
 	}
-	st := &stagedMirrorUpdate{id: m.ID, active: true}
-	if len(files) == 0 {
-		st.clearDir = true
-	} else {
+	st := &stagedMirrorUpdate{id: m.ID}
+	if len(files) > 0 {
 		sessDir := paths.SessionDir(m.ID)
 		if err := paths.EnsurePrivateDir(sessDir); err != nil {
 			return nil, err
@@ -416,12 +416,18 @@ func stageMirrorSettingsUpdate(m *Manifest, files []api.HomeFile, cleanDirs []st
 			return nil, err
 		}
 		st.tmpDir = tmpDir
+		st.active = true
+	} else if replaceEmpty {
+		st.clearDir = true
+		st.active = true
 	}
-	m.Wall.MirrorCleanDirs = cleanedDirs
-	if replaceEmpty || strings.TrimSpace(gitName) != "" {
+	if replaceEmpty || len(cleanDirs) > 0 {
+		m.Wall.MirrorCleanDirs = cleanedDirs
+	}
+	if replaceEmpty || hasGitName {
 		m.Wall.GitUserName = api.CleanGitIdentityValue(gitName)
 	}
-	if replaceEmpty || strings.TrimSpace(gitEmail) != "" {
+	if replaceEmpty || hasGitEmail {
 		m.Wall.GitUserEmail = api.CleanGitIdentityValue(gitEmail)
 	}
 	return st, nil

@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -146,9 +145,13 @@ func prepareRewindLocked(a api.RewindArgs) (m *Manifest, keep int, secrets map[s
 		}
 	}
 	// Pre-check resumeArgv against the target checkpoint's agent state before
-	// stopping the live sandbox or mutating disk.img (Agy #9).
+	// stopping the live sandbox or mutating disk.img. Copy only Agent fields
+	// so m.Guest and m.Wall pointers stay untouched before preRefs capture.
 	checkM := *m
-	applyCheckpointAgentState(&checkM, target)
+	if st, ok := target.AgentSessions[m.ID]; ok {
+		checkM.Agent.AgentSessionID = st.AgentSessionID
+		checkM.Agent.IDSource = st.IDSource
+	}
 	if _, _, err := resumeArgv(&checkM); err != nil {
 		return nil, 0, nil, CheckpointRecord{}, "", err
 	}
@@ -236,11 +239,18 @@ func savePreRewindCheckpoint(m *Manifest, refs map[string]string) (string, error
 			return "", fmt.Errorf("commit pre-rewind disk: %w", err)
 		}
 	}
+	agentStates, err := snapshotSandboxAgentStates(m)
+	if err != nil {
+		if finalDisk != "" {
+			_ = os.Remove(finalDisk)
+		}
+		return "", err
+	}
 	rec := CheckpointRecord{
 		Name:          preName,
 		CreatedAt:     preTime,
 		Refs:          maps.Clone(refs),
-		AgentSessions: snapshotSandboxAgentStates(m),
+		AgentSessions: agentStates,
 	}
 	if err := WriteCheckpointRecord(CheckpointJSONPath(m.ID, preName), rec); err != nil {
 		if finalDisk != "" {
@@ -279,40 +289,24 @@ func restoreCheckpointDisk(m *Manifest, targetName, targetDisk string) error {
 	return nil
 }
 
-func snapshotSandboxAgentStates(primary *Manifest) map[string]CheckpointAgentState {
+func snapshotSandboxAgentStates(primary *Manifest) (map[string]CheckpointAgentState, error) {
 	out := map[string]CheckpointAgentState{
 		primary.ID: {
 			AgentSessionID: primary.Agent.AgentSessionID,
 			IDSource:       primary.Agent.IDSource,
 		},
 	}
-	for _, ch := range childManifests(primary.ID) {
+	children, err := sandboxChildren(primary.ID)
+	if err != nil {
+		return nil, fmt.Errorf("list child sessions for checkpoint: %w", err)
+	}
+	for _, ch := range children {
 		out[ch.ID] = CheckpointAgentState{
 			AgentSessionID: ch.Agent.AgentSessionID,
 			IDSource:       ch.Agent.IDSource,
 		}
 	}
-	return out
-}
-
-func childManifests(primaryID string) []*Manifest {
-	ids, err := listSessionIDs()
-	if err != nil {
-		return nil
-	}
-	sort.Strings(ids)
-	var out []*Manifest
-	for _, id := range ids {
-		if id == primaryID {
-			continue
-		}
-		cm, err := LoadManifest(id)
-		if err != nil || cm.SandboxOf != primaryID {
-			continue
-		}
-		out = append(out, cm)
-	}
-	return out
+	return out, nil
 }
 
 func applyCheckpointAgentState(m *Manifest, target CheckpointRecord) {
@@ -338,7 +332,11 @@ func restoreChildAgentStates(primaryID string, target CheckpointRecord) error {
 	if len(target.AgentSessions) == 0 {
 		return nil
 	}
-	for _, cm := range childManifests(primaryID) {
+	children, err := sandboxChildren(primaryID)
+	if err != nil {
+		return fmt.Errorf("list child sessions for rewind: %w", err)
+	}
+	for _, cm := range children {
 		st, ok := target.AgentSessions[cm.ID]
 		if !ok {
 			continue

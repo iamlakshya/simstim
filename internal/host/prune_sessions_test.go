@@ -272,6 +272,46 @@ func TestUnpulledCommitsFailsClosedOnGitErrorAndMicroVM(t *testing.T) {
 		t.Fatal("UnpulledCommits(corrupt repo) returned nil error, want failure")
 	}
 
+	// 1b. Seeded repo with unpulled commit on a non-checked-out branch must be counted (Codex #1).
+	const brID = "brch2345"
+	brRepo := filepath.Join(paths.WorkDir(brID), "app")
+	baseSHA := initTestGitRepo(t, brRepo)
+	gitStep := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = brRepo
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitStep("checkout", "-q", "-b", "feature")
+	addTestGitCommit(t, brRepo, "feat.txt", "work\n", "unpulled feature commit")
+	gitStep("checkout", "-q", "main")
+	brM := &Manifest{
+		Schema:    1,
+		ID:        brID,
+		Name:      "feature-branch-repo",
+		Cwd:       brRepo,
+		Agent:     AgentInfo{Kind: "shell"},
+		Status:    Status{State: StateStopped, Since: time.Now().UTC().Add(-time.Hour)},
+		SeedRepos: []api.SeedRepoRecord{{Name: "app", Dir: brRepo, Branch: "main", SeedHead: baseSHA}},
+	}
+	if n, err := UnpulledCommits(brM); err != nil || n != 1 {
+		t.Fatalf("UnpulledCommits(unpulled feature branch while on main) = (%d, %v), want (1, nil)", n, err)
+	}
+	// A managed worktree counts only HEAD + its own branch, ignoring unrelated branches.
+	wtM := &Manifest{
+		Schema: 1,
+		ID:     "wtrb2345",
+		Name:   "managed-wt",
+		Cwd:    brRepo,
+		Agent:  AgentInfo{Kind: "shell"},
+		Git:    &GitInfo{Worktree: brRepo, Branch: "main", BaseSHA: baseSHA},
+	}
+	if n, err := UnpulledCommits(wtM); err != nil || n != 0 {
+		t.Fatalf("UnpulledCommits(managed worktree on main with unrelated feature branch) = (%d, %v), want (0, nil)", n, err)
+	}
+
 	// 2. MicroVM manifest with guest path fails closed instead of statting host.
 	const vmID = "vmrp2345"
 	vmM := &Manifest{

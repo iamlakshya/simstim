@@ -55,6 +55,26 @@ func TestSaveMirrorHomeFilesAtomicAndRefreshMirrorRefusesAlive(t *testing.T) {
 		t.Fatalf("existing mirrored settings damaged after rejected update: %+v (%v)", loaded, err)
 	}
 
+	// 1b. Non-replace identity-only update keeps mirror-home files and MirrorCleanDirs intact (Agy #2).
+	m.Wall.MirrorCleanDirs = []string{".claude"}
+	st, err := stageMirrorSettingsUpdate(m, nil, nil, "Alice", "alice@example.com", false)
+	if err != nil {
+		t.Fatalf("stageMirrorSettingsUpdate(identity only): %v", err)
+	}
+	if err := st.commit(); err != nil {
+		t.Fatalf("commit(identity only): %v", err)
+	}
+	loaded, err = LoadMirrorHomeFiles(id)
+	if err != nil || len(loaded) != 1 || !strings.Contains(string(loaded[0].Data), `model = "o3"`) {
+		t.Fatalf("identity-only non-replace update wiped mirror-home: %+v (%v)", loaded, err)
+	}
+	if len(m.Wall.MirrorCleanDirs) != 1 || m.Wall.MirrorCleanDirs[0] != ".claude" {
+		t.Fatalf("identity-only non-replace update wiped MirrorCleanDirs: %v", m.Wall.MirrorCleanDirs)
+	}
+	if m.Wall.GitUserName != "Alice" || m.Wall.GitUserEmail != "alice@example.com" {
+		t.Fatalf("identity-only update = (%q, %q), want Alice / alice@example.com", m.Wall.GitUserName, m.Wall.GitUserEmail)
+	}
+
 	// 2. RefreshMirror refuses while session socket is alive (Codex #11).
 	sock := paths.Socket(id)
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {

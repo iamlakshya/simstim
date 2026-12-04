@@ -17,9 +17,11 @@ import (
 )
 
 type unpulledArgs struct {
-	Dir    string   `json:"dir"`
-	Base   string   `json:"base,omitempty"`
-	Pulled []string `json:"pulled,omitempty"`
+	Dir         string   `json:"dir"`
+	Base        string   `json:"base,omitempty"`
+	Pulled      []string `json:"pulled,omitempty"`
+	AllBranches bool     `json:"all_branches,omitempty"`
+	Branch      string   `json:"branch,omitempty"`
 }
 
 // unpulledCount runs inside git-op (with gitSafe: hooks and fsmonitor off,
@@ -38,7 +40,17 @@ func unpulledCount(ctx context.Context, a *unpulledArgs) (int, error) {
 	if _, err := gitRun(ctx, a.Dir, "rev-parse", "--verify", "HEAD"); err != nil {
 		return 0, fmt.Errorf("no HEAD commit: %w", err)
 	}
-	args := []string{"rev-list", "--count", "HEAD"}
+	args := []string{"rev-list", "--count"}
+	if a.AllBranches {
+		args = append(args, "--branches")
+	}
+	args = append(args, "HEAD")
+	if !a.AllBranches && a.Branch != "" {
+		ref := "refs/heads/" + a.Branch
+		if _, err := gitRun(ctx, a.Dir, "rev-parse", "--verify", "--", ref); err == nil {
+			args = append(args, ref)
+		}
+	}
 	if a.Base != "" && api.IsValidGitOID(a.Base) {
 		if _, err := gitRun(ctx, a.Dir, "cat-file", "-e", a.Base+"^{commit}"); err == nil {
 			args = append(args, "^"+a.Base)
@@ -81,21 +93,21 @@ func UnpulledCommits(m *Manifest) (int, error) {
 	total := 0
 	checked := map[string]bool{}
 	for _, r := range m.SeedRepos {
-		n, err := unpulledCommitsInDir(m, checked, r.Dir, r.SeedHead, true)
+		n, err := unpulledCommitsInDir(m, checked, r.Dir, r.SeedHead, true, true, "")
 		if err != nil {
 			return 0, err
 		}
 		total += n
 	}
 	if m.Git != nil && m.Git.Worktree != "" {
-		n, err := unpulledCommitsInDir(m, checked, m.Git.Worktree, m.Git.BaseSHA, false)
+		n, err := unpulledCommitsInDir(m, checked, m.Git.Worktree, m.Git.BaseSHA, false, false, m.Git.Branch)
 		if err != nil {
 			return 0, err
 		}
 		total += n
 	}
 	if m.Wall != nil && m.Wall.WorkspaceHost != "" && isInsideWorkDir(m.ID, m.Wall.WorkspaceHost) {
-		n, err := unpulledCommitsInDir(m, checked, m.Wall.WorkspaceHost, "", false)
+		n, err := unpulledCommitsInDir(m, checked, m.Wall.WorkspaceHost, "", false, true, "")
 		if err != nil {
 			return 0, err
 		}
@@ -104,7 +116,7 @@ func UnpulledCommits(m *Manifest) (int, error) {
 	return total, nil
 }
 
-func unpulledCommitsInDir(m *Manifest, checked map[string]bool, dir, base string, requireRepo bool) (int, error) {
+func unpulledCommitsInDir(m *Manifest, checked map[string]bool, dir, base string, requireRepo, allBranches bool, branch string) (int, error) {
 	if dir == "" {
 		return 0, nil
 	}
@@ -127,7 +139,13 @@ func unpulledCommitsInDir(m *Manifest, checked map[string]bool, dir, base string
 		}
 	}
 	ans, err := gitOp(gitOpUnpulledCount, gitOpRequest{
-		Unpulled: &unpulledArgs{Dir: clean, Base: base, Pulled: m.Pulled},
+		Unpulled: &unpulledArgs{
+			Dir:         clean,
+			Base:        base,
+			Pulled:      m.Pulled,
+			AllBranches: allBranches,
+			Branch:      branch,
+		},
 	})
 	if err != nil {
 		return 0, fmt.Errorf("count unpulled commits in %s: %w", clean, err)

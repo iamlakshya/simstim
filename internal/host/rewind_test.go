@@ -56,7 +56,8 @@ func TestRewindPrechecksResumeArgvStopsUnitAndQuotesHostName(t *testing.T) {
 		},
 		Run:    Runtime{Unit: UnitName(id)},
 		Status: Status{State: StateStopped, Since: time.Now().UTC()},
-		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
+		Guest:  &GuestClaims{Refs: map[string]string{"main": "pre-rewind-sha"}},
+		Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName, CheckpointsPaused: "disk", MemoryKept: true},
 	}
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
@@ -74,6 +75,7 @@ func TestRewindPrechecksResumeArgvStopsUnitAndQuotesHostName(t *testing.T) {
 	if err := WriteCheckpointRecord(CheckpointJSONPath(id, cpName), CheckpointRecord{
 		Name:      cpName,
 		CreatedAt: cpTime,
+		Refs:      map[string]string{"main": "target-old-sha"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,8 @@ func TestRewindPrechecksResumeArgvStopsUnitAndQuotesHostName(t *testing.T) {
 		t.Fatalf("disk.img modified despite resumeArgv refusal: %q (%v)", string(gotDisk), err)
 	}
 
-	// 3. Rewind invokes checkpointStopHolder when !alive(id) but m.Run.Unit != "".
+	// 3. Rewind invokes checkpointStopHolder when !alive(id) but m.Run.Unit != "",
+	// and preserves pre-rewind Guest.Refs in the saved undo checkpoint (Agy #1).
 	m.Agent = AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}}
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
@@ -115,11 +118,28 @@ func TestRewindPrechecksResumeArgvStopsUnitAndQuotesHostName(t *testing.T) {
 	checkpointStartAgain = func(*Manifest, again) ([]string, string, error) { return []string{"/bin/sh"}, "resumed", nil }
 	t.Cleanup(func() { checkpointStartAgain = oldStart })
 
-	if _, err := Rewind(api.RewindArgs{ID: id, Name: cpName}); err != nil {
+	res, err := Rewind(api.RewindArgs{ID: id, Name: cpName})
+	if err != nil {
 		t.Fatalf("Rewind(unit-only non-alive): %v", err)
 	}
 	if stopCalls != 1 {
 		t.Fatalf("checkpointStopHolder calls for unit-only session = %d, want 1", stopCalls)
+	}
+	recs, err := LoadCheckpoints(id)
+	if err != nil {
+		t.Fatalf("LoadCheckpoints: %v", err)
+	}
+	var foundPre bool
+	for _, r := range recs {
+		if r.Name == res.PreRewind {
+			foundPre = true
+			if r.Refs["main"] != "pre-rewind-sha" {
+				t.Fatalf("pre-rewind checkpoint Refs[main] = %q, want pre-rewind-sha", r.Refs["main"])
+			}
+		}
+	}
+	if !foundPre {
+		t.Fatalf("pre-rewind checkpoint %q missing from %+v", res.PreRewind, recs)
 	}
 }
 
@@ -173,5 +193,21 @@ func TestRestoreChildAgentStatesLocksChildAndPropagatesSaveError(t *testing.T) {
 	reloaded, err := LoadManifest(childID)
 	if err != nil || reloaded.Agent.AgentSessionID != "restored-id" {
 		t.Fatalf("reloaded child = (%+v, %v), want AgentSessionID=restored-id", reloaded, err)
+	}
+
+	// Corrupt sibling manifest must fail snapshotSandboxAgentStates and
+	// restoreChildAgentStates instead of being silently dropped (Agy #7).
+	const badID = "rwbd2345"
+	if err := os.MkdirAll(paths.SessionDir(badID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Manifest(badID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshotSandboxAgentStates(&Manifest{ID: primaryID}); err == nil {
+		t.Fatal("snapshotSandboxAgentStates swallowed corrupt manifest error")
+	}
+	if err := restoreChildAgentStates(primaryID, target); err == nil {
+		t.Fatal("restoreChildAgentStates swallowed corrupt manifest error")
 	}
 }
