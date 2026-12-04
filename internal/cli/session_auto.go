@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -119,18 +120,27 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
 	}
+	ctx := cmd.Context()
 	results := make([]newCountResult, 0, min(max(o.count, 0), maxNewCount))
 	started := 0
-	var firstErr error
+	var firstErr, cancelErr error
 	for i := 1; i <= o.count; i++ {
+		if stopped(ctx) {
+			cancelErr = prompts(cmd).cancelOf(ctx.Err())
+			break
+		}
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		oneOpts := o
 		oneOpts.name = sessName
 		oneMode := m
 		oneMode.countMode = false
 		hooks := newAutoPlaceHooks(cmd, oneMode, oneOpts, settings, rawSettings, req, nil)
-		out, err := client.Place(cmd.Context(), hosts, req, hooks)
+		out, err := client.Place(ctx, hosts, req, hooks)
 		if err != nil {
+			if stopped(ctx) || isCancel(err) {
+				cancelErr = prompts(cmd).cancelOf(err)
+				break
+			}
 			err = adjustNewCountNoRoomHint(err, o.count, started, req.Need.MinLevel == api.LevelMicroVM || req.Need.MinLevel == "")
 			if firstErr == nil {
 				firstErr = err
@@ -140,6 +150,17 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 		}
 		started++
 		results = append(results, newCountResult{name: sessName, host: out.Chosen.Host.Name, session: out.Session})
+	}
+	if cancelErr != nil {
+		if len(results) > 0 {
+			if rerr := reportNewCountResults(cmd, results, "", firstErr, o.asJSON); rerr != nil {
+				var se silentError
+				if !errors.As(rerr, &se) {
+					return rerr
+				}
+			}
+		}
+		return cancelErr
 	}
 	if started == 0 && firstErr != nil {
 		return firstErr

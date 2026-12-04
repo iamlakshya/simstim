@@ -207,6 +207,24 @@ func withV(obj json.RawMessage) json.RawMessage {
 // errorJSON is an error as one JSON line on stderr (cli-spec 7.4).
 type errorJSON = schema.Error
 
+func reportErrorJSON(err error, cmd *cobra.Command) errorJSON {
+	r := describe(err, cmd)
+	code := exitCode(r.kind)
+	var data json.RawMessage
+	if json.Valid(r.data) {
+		data = r.data
+	}
+	return errorJSON{
+		Code:        r.code,
+		Kind:        r.kind.String(),
+		Message:     r.msg,
+		Try:         r.try,
+		Exit:        code,
+		Suggestions: r.suggestions,
+		Data:        data,
+	}
+}
+
 // printJSON writes the report as one JSON line on w, and returns its exit
 // code.
 func (r report) printJSON(w io.Writer) int {

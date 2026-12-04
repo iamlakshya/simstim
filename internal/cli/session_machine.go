@@ -108,15 +108,24 @@ func runNewMachineCount(
 	prep *preparedSessionResources,
 ) error {
 	base := sessionMachineName(o, prep)
+	ctx := cmd.Context()
 	results := make([]newCountResult, 0, min(max(o.count, 0), maxNewCount))
 	started := 0
-	var firstErr error
+	var firstErr, cancelErr error
 	for i := 1; i <= o.count; i++ {
+		if stopped(ctx) {
+			cancelErr = prompts(cmd).cancelOf(ctx.Err())
+			break
+		}
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		oneMode := m
 		oneMode.countMode = false
 		h, s, _, err := createAndStartSessionMachine(cmd, p, oneMode, o, settings, rawSettings, prep, sessName)
 		if err != nil {
+			if stopped(ctx) || isCancel(err) {
+				cancelErr = prompts(cmd).cancelOf(err)
+				break
+			}
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -125,6 +134,17 @@ func runNewMachineCount(
 		}
 		started++
 		results = append(results, newCountResult{name: sessName, host: h.Name, session: s})
+	}
+	if cancelErr != nil {
+		if len(results) > 0 {
+			if rerr := reportNewCountResults(cmd, results, "", firstErr, o.asJSON); rerr != nil {
+				var se silentError
+				if !errors.As(rerr, &se) {
+					return rerr
+				}
+			}
+		}
+		return cancelErr
 	}
 	if started == 0 && firstErr != nil {
 		return firstErr

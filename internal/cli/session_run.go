@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -201,13 +202,22 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 	if base == "" {
 		base = defaultCountBase(o.dir, o.agent)
 	}
+	ctx := cmd.Context()
 	results := make([]newCountResult, 0, min(max(o.count, 0), maxNewCount))
 	started := 0
-	var firstErr error
+	var firstErr, cancelErr error
 	for i := 1; i <= o.count; i++ {
+		if stopped(ctx) {
+			cancelErr = prompts(cmd).cancelOf(ctx.Err())
+			break
+		}
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		s, err := startOneCountSession(cmd, eng, prep, sessName, obs)
 		if err != nil {
+			if stopped(ctx) || isCancel(err) {
+				cancelErr = prompts(cmd).cancelOf(err)
+				break
+			}
 			err = adjustNewCountNoRoomHint(err, o.count, started, prep.Args.Wall == api.LevelMicroVM)
 			if firstErr == nil {
 				firstErr = err
@@ -220,6 +230,20 @@ func runNewCount(cmd *cobra.Command, eng *engine.Engine, prep *engine.PreparedSe
 		}
 		started++
 		results = append(results, newCountResult{name: sessName, host: h.Name, session: s})
+	}
+	if cancelErr != nil {
+		if started == 0 && len(results) == 0 {
+			return false, cancelErr
+		}
+		if started > 0 || len(results) > 0 {
+			if rerr := reportNewCountResults(cmd, results, h.Name, firstErr, o.asJSON); rerr != nil {
+				var se silentError
+				if !errors.As(rerr, &se) {
+					return started > 0, rerr
+				}
+			}
+		}
+		return started > 0, cancelErr
 	}
 	if started == 0 && firstErr != nil {
 		return false, firstErr
