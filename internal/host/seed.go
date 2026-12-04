@@ -151,8 +151,9 @@ func RunStageSFTP(id string, in io.Reader, out io.Writer) error {
 }
 
 // startDeferredSession launches a deferred session after its manifest and
-// staged inputs are applied; tests may override it to inspect the final manifest.
-var startDeferredSession = startSession
+// staged inputs are applied; StartDeferred already holds op.lock. Tests may
+// override it to inspect the final manifest.
+var startDeferredSession = startSessionLocked
 
 // StartDeferred applies staged seed bundles and copy-in files for a session
 // created with DeferStart=true, cleans up the staging folder, and launches the

@@ -271,17 +271,42 @@ func startSession(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, err
 	return startSessionWithNeed(m, secrets, nil)
 }
 
+func startSessionLocked(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, error) {
+	return startSessionWithNeedLocked(m, secrets, nil)
+}
+
 func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.Need) (*SessionInfo, error) {
+	id := m.ID
+	sessDir := paths.SessionDir(id)
+	_, statErr := os.Stat(sessDir)
+	createdDir := errors.Is(statErr, os.ErrNotExist)
+	if err := paths.EnsurePrivateDir(sessDir); err != nil {
+		return nil, err
+	}
+	unlock, err := lockSession(id)
+	if err != nil {
+		if createdDir {
+			_ = removeSessionDir(sessDir)
+		}
+		return nil, err
+	}
+	defer func() {
+		unlock()
+		if createdDir && !exists(paths.Manifest(id)) {
+			_ = removeSessionDir(sessDir)
+		}
+	}()
+	return startSessionWithNeedLocked(m, secrets, need)
+}
+
+func startSessionWithNeedLocked(m *Manifest, secrets map[string]api.Secret, need *api.Need) (*SessionInfo, error) {
 	id := m.ID
 	if isWalled(m) && m.SandboxOf == "" {
 		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need}); err != nil {
 			return nil, err
 		}
 	} else {
-		if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
-			return nil, err
-		}
-		if err := m.Save(); err != nil {
+		if err := publishUnwalledManifest(m, false, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -291,7 +316,7 @@ func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.
 		return nil, attachStartSessionData(startFailedError(err), m)
 	}
 	if err := deliverSecrets(id, secrets); err != nil {
-		_ = deleteSession(id, nil, &DeleteResult{})
+		_ = deleteSessionLocked(id, nil, &DeleteResult{})
 		return nil, secretsFailed(err)
 	}
 	if mm := waitStarted(id, waitStartTimeout(m)); mm != nil {
@@ -300,9 +325,8 @@ func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.
 			// starts, and then could not start the agent.
 			return nil, attachStartSessionData(erroredStartError(mm, sessionLogPath(mm), 0), mm)
 		}
-		if mm.Run.Unit == "" && m.Run.Unit != "" {
+		if mm.Run.Unit == "" && m.Run.Unit != "" && !api.StatusEnded(mm.Status.State, mm.Status.Source) {
 			mm.Run.Unit = m.Run.Unit
-			_ = mm.Save()
 		}
 		m = mm
 	}

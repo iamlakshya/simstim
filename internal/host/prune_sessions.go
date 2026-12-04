@@ -156,8 +156,9 @@ func isInsideWorkDir(id, p string) bool {
 }
 
 // FinishSession finishes a throwaway (`new --rm`) session once its program has
-// ended: removes it when no commits wait to be pulled, or stops it and reports
-// the count when unpulled commits exist (isolation spec 17.6).
+// ended: holds op.lock across stopping the live session, checking unpulled
+// commits, and either keeping it stopped or deleting it via deleteSessionLocked
+// (isolation spec 17.6).
 func FinishSession(id string) (api.SessionFinishResult, error) {
 	if err := CheckCaller(); err != nil {
 		return api.SessionFinishResult{}, err
@@ -165,17 +166,43 @@ func FinishSession(id string) (api.SessionFinishResult, error) {
 	if !validID(id) {
 		return api.SessionFinishResult{}, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
+	unlock, err := lockSession(id)
+	if err != nil {
+		return api.SessionFinishResult{}, err
+	}
+	defer unlock()
+
 	m, err := LoadManifest(id)
 	if err != nil {
 		return api.SessionFinishResult{}, UserError("not_found", "no session "+id, "List sessions to find its ID.")
+	}
+	if alive(id) || m.Run.Unit != "" || m.Run.HolderPID > 0 {
+		if usesSupervisor(m) && m.SandboxOf == "" {
+			if _, serr := stopWalledHolderChecked(id, m); serr != nil {
+				return api.SessionFinishResult{}, serr
+			}
+		} else {
+			if serr := stopHolderChecked(id, m); serr != nil {
+				return api.SessionFinishResult{}, serr
+			}
+		}
+		if reloaded, rerr := LoadManifest(id); rerr == nil {
+			m = reloaded
+		}
 	}
 	name := m.Name
 	if name == "" {
 		name = m.ID
 	}
 	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
-		if _, err := Stop(api.StopArgs{ID: id}); err != nil {
-			return api.SessionFinishResult{}, err
+		if usesSupervisor(m) && m.SandboxOf == "" {
+			if _, err := stopSandbox(id, m, false); err != nil {
+				return api.SessionFinishResult{}, err
+			}
+		} else {
+			if _, err := stopUnwalledLocked(id, m); err != nil {
+				return api.SessionFinishResult{}, err
+			}
 		}
 		return api.SessionFinishResult{
 			ID:              id,
@@ -185,7 +212,7 @@ func FinishSession(id string) (api.SessionFinishResult, error) {
 			Message:         unpulledKeepMessage(name, n, uerr),
 		}, nil
 	}
-	if _, err := Delete(id); err != nil {
+	if err := deleteSessionLocked(id, nil, &DeleteResult{}); err != nil {
 		return api.SessionFinishResult{}, err
 	}
 	return api.SessionFinishResult{
@@ -235,7 +262,11 @@ func PruneSessions(a api.PruneArgs) (api.PruneResult, error) {
 		}
 	}
 	if !a.DryRun {
-		if removed, err := PruneImages(); err == nil && len(removed) > 0 {
+		removed, perr := PruneImages()
+		if perr != nil {
+			return res, perr
+		}
+		if len(removed) > 0 {
 			res.RemovedImages = removed
 		}
 	}
@@ -342,34 +373,62 @@ func pruneOneCandidate(cand *Manifest, cutoff *time.Time) (api.PruneSession, boo
 // finishDetachedOnExit removes or stops an unwalled throwaway (`new --rm`)
 // session when its program exits with no client attached (spec 17.6).
 func (h *Holder) finishDetachedOnExit() {
+	unlock, lerr := lockSessionWait(h.id, 5*time.Second)
+	if lerr != nil {
+		h.finishDetachedKeepStopped(nil, "kept session: could not lock session for removal ("+lerr.Error()+")", true, nil)
+		return
+	}
 	m, err := LoadManifest(h.id)
 	if err != nil {
+		unlock()
 		return
 	}
 	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
-		reason := unpulledKeepMessage(m.Name, n, uerr)
-		h.mu.Lock()
-		h.m.Status = Status{
-			State:  StateStopped,
-			Since:  m.Status.Since,
-			Source: "user",
-			Reason: reason,
+		h.finishDetachedKeepStopped(m, unpulledKeepMessage(m.Name, n, uerr), true, unlock)
+		return
+	}
+	if m.Git != nil {
+		msg, kept := removeWorktree(m.Git)
+		if kept != nil || worktreeMsgKept(msg) {
+			h.finishDetachedKeepStopped(m, worktreeKeepReason(m.Name, msg, kept), true, unlock)
+			return
 		}
-		h.m.Run.HolderPID, h.m.Run.AgentPID, h.m.Run.Unit = 0, 0, ""
-		snap := *h.m
-		h.mu.Unlock()
-		_ = h.save(&snap, true)
-		h.closeSockets()
-		h.closeAlerts()
-		os.Exit(0)
 	}
 	h.closeSockets()
 	h.closeAlerts()
-	if m.Git != nil {
-		_, _ = removeWorktree(m.Git)
+	if err := removeSessionDir(paths.SessionDir(h.id)); err != nil {
+		h.finishDetachedKeepStopped(m, fmt.Sprintf("kept session %s: could not remove session files (%v)", m.Name, err), false, unlock)
+		return
 	}
-	_ = removeSessionDir(paths.SessionDir(h.id))
+	RemoveResourceStats(h.id)
 	recordSessionRemoved(h.id, m)
+	unlock()
+	os.Exit(0)
+}
+
+func (h *Holder) finishDetachedKeepStopped(m *Manifest, reason string, closeIO bool, unlock func()) {
+	since := time.Now().UTC()
+	if m != nil && !m.Status.Since.IsZero() {
+		since = m.Status.Since
+	}
+	h.mu.Lock()
+	h.m.Status = Status{
+		State:  StateStopped,
+		Since:  since,
+		Source: "user",
+		Reason: reason,
+	}
+	h.m.Run.HolderPID, h.m.Run.AgentPID, h.m.Run.Unit = 0, 0, ""
+	snap := *h.m
+	h.mu.Unlock()
+	_ = h.save(&snap, true)
+	if closeIO {
+		h.closeSockets()
+		h.closeAlerts()
+	}
+	if unlock != nil {
+		unlock()
+	}
 	os.Exit(0)
 }
 
@@ -385,6 +444,11 @@ func FinishDetachedWalledOnExit(id string) (removed bool, stopReason string) {
 // removing the session directory so callers can drain per-session resources
 // such as alert dispatchers without closing them on the kept-stopped path.
 func FinishDetachedWalledOnExitWith(id string, beforeRemove func()) (removed bool, stopReason string) {
+	unlock, lerr := lockSessionWait(id, 5*time.Second)
+	if lerr != nil {
+		return false, "kept session: could not lock session for removal (" + lerr.Error() + ")"
+	}
+	defer unlock()
 	m, err := LoadManifest(id)
 	if err != nil {
 		return false, ""
@@ -392,19 +456,6 @@ func FinishDetachedWalledOnExitWith(id string, beforeRemove func()) (removed boo
 	if n, uerr := UnpulledCommits(m); uerr != nil || n > 0 {
 		return false, unpulledKeepMessage(m.Name, n, uerr)
 	}
-	if derr := destroyOwnAccountSession(id, m); derr != nil {
-		return false, fmt.Sprintf("kept session %s: could not destroy launcher slot (%v)", m.Name, derr)
-	}
-	if beforeRemove != nil {
-		beforeRemove()
-	}
-	if m.Git != nil {
-		_, _ = removeWorktree(m.Git)
-	}
-	_ = os.RemoveAll(paths.GuestRuntimeDir(id))
-	_ = os.RemoveAll(paths.PortDir(id))
-	RemoveResourceStats(id)
-	recordSessionRemoved(id, m)
-	_ = removeSessionDir(paths.SessionDir(id))
-	return true, ""
+	removed, keepReason, _ := removeStoppedSessionFilesLocked(id, m, true, beforeRemove, nil)
+	return removed, keepReason
 }

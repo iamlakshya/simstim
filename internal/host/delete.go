@@ -71,29 +71,78 @@ func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) err
 	if err := stopHolderChecked(id, m); err != nil {
 		return err
 	}
-	if err := destroyOwnAccountSession(id, m); err != nil {
-		return err
+	_, _, err := removeStoppedSessionFilesLocked(id, m, false, nil, res)
+	return err
+}
+
+func worktreeKeepReason(name, msg string, kept *proto.Error) string {
+	if kept != nil && strings.TrimSpace(kept.Message) != "" {
+		return kept.Message
+	}
+	if strings.TrimSpace(msg) != "" {
+		return msg
+	}
+	return fmt.Sprintf("kept session %s: worktree has unsaved changes", name)
+}
+
+// removeStoppedSessionFilesLocked performs post-stop session teardown under
+// op.lock, shared between Delete and detached throwaway exit paths. When
+// keepOnWorktreeRefusal is true (automatic --rm exit), any refusal from
+// removeWorktree, launcher slot destruction, child cleanup, or directory
+// removal keeps the session intact and returns (false, keepReason, nil).
+func removeStoppedSessionFilesLocked(id string, m *Manifest, keepOnWorktreeRefusal bool, beforeRemove func(), res *DeleteResult) (removed bool, keepReason string, err error) {
+	name := id
+	if m != nil && m.Name != "" {
+		name = m.Name
+	}
+	if keepOnWorktreeRefusal && m != nil && m.SandboxOf == "" && m.Git != nil {
+		msg, kept := removeWorktree(m.Git)
+		if kept != nil || worktreeMsgKept(msg) {
+			return false, worktreeKeepReason(name, msg, kept), nil
+		}
+	}
+	if derr := destroyOwnAccountSession(id, m); derr != nil {
+		if keepOnWorktreeRefusal {
+			return false, fmt.Sprintf("kept session %s: could not destroy launcher slot (%v)", name, derr), nil
+		}
+		return false, "", derr
 	}
 	if m != nil && m.SandboxOf == "" {
 		childInfos, cerr := deleteSandboxChildren(id)
-		res.Sessions = append([]SessionInfo{infoFrom(m, false)}, childInfos...)
-		if cerr != nil {
-			return cerr
+		if res != nil {
+			res.Sessions = append([]SessionInfo{infoFrom(m, false)}, childInfos...)
 		}
-		var kept *proto.Error
-		if res.Worktree, kept = removeWorktree(m.Git); kept != nil {
-			res.WorktreeCode, res.WorktreeHint = kept.Code, kept.Hint
+		if cerr != nil {
+			if keepOnWorktreeRefusal {
+				return false, fmt.Sprintf("kept session %s: could not remove child sessions (%v)", name, cerr), nil
+			}
+			return false, "", cerr
+		}
+		if !keepOnWorktreeRefusal {
+			var kept *proto.Error
+			if res.Worktree, kept = removeWorktree(m.Git); kept != nil {
+				res.WorktreeCode, res.WorktreeHint = kept.Code, kept.Hint
+			}
 		}
 	}
-	if err := removeSessionDir(paths.SessionDir(id)); err != nil {
-		return fmt.Errorf("remove the files of session %s: %w", id, err)
+	if beforeRemove != nil {
+		beforeRemove()
+	}
+	if rerr := removeSessionDir(paths.SessionDir(id)); rerr != nil {
+		if keepOnWorktreeRefusal {
+			return false, fmt.Sprintf("kept session %s: could not remove session files (%v)", name, rerr), nil
+		}
+		return false, "", fmt.Errorf("remove the files of session %s: %w", id, rerr)
 	}
 	if m != nil && m.SandboxOf == "" && usesSupervisor(m) {
 		cleanWalledRuntimeFiles(id)
 	}
+	RemoveResourceStats(id)
 	recordSessionRemoved(id, m)
-	res.Deleted = true
-	return nil
+	if res != nil {
+		res.Deleted = true
+	}
+	return true, "", nil
 }
 
 func cleanWalledRuntimeFiles(id string) {

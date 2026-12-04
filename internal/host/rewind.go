@@ -78,11 +78,20 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 		}
 	}
 
+	// Pre-check resumeArgv against the target checkpoint's agent state before
+	// stopping the live sandbox or mutating disk.img (Agy #9).
+	checkM := *m
+	applyCheckpointAgentState(&checkM, target)
+	if _, _, err := resumeArgv(&checkM); err != nil {
+		return api.RewindResult{}, err
+	}
+
 	// Capture live branch heads before stopping the sandbox (best-effort).
 	preRefs := currentRefsForSession(m)
 
-	// Step 2: stop the sandbox cleanly.
-	if alive(m.ID) {
+	// Step 2: stop the sandbox cleanly (even when the socket already closed but
+	// a systemd unit or holder PID may still be tearing down).
+	if alive(m.ID) || m.Run.Unit != "" || m.Run.HolderPID > 0 {
 		if _, err := checkpointStopHolder(m.ID, m); err != nil {
 			return api.RewindResult{}, err
 		}
@@ -102,7 +111,9 @@ func Rewind(a api.RewindArgs) (api.RewindResult, error) {
 	if err := restoreCheckpointDisk(m, target.Name, targetDisk); err != nil {
 		return api.RewindResult{}, UserError("rewind_failed", "restore checkpoint disk: "+err.Error(), "Check free disk space and try again.")
 	}
-	_ = PruneSessionCheckpoints(m.ID, keep, preName, ownAccount)
+	if perr := PruneSessionCheckpoints(m.ID, keep, preName, ownAccount); perr != nil {
+		warnSession(m.ID, "could not prune old checkpoints after rewind", "err", perr)
+	}
 
 	// Step 5: restore agent_session_id in trusted manifest(s) without touching
 	// Manifest.Pulled, then cold-start with the agent's resume command.
@@ -160,12 +171,26 @@ func resolveCheckpointTarget(m *Manifest, recs []CheckpointRecord, name string, 
 	return recs[index-1], nil
 }
 
+func validHintHostName(s string) bool {
+	if s == "" || s[0] == '-' || len(s) > 120 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func rewindListHint(m *Manifest) string {
 	target := m.ID
-	if m.HostName != "" {
+	if validHintHostName(m.HostName) {
 		target = m.HostName + "/" + m.ID
 	}
-	return fmt.Sprintf("%s rewind %s --list", brand.Name, target)
+	return fmt.Sprintf("%s rewind %s --list", brand.Name, api.ShellQuote(target))
 }
 
 func savePreRewindCheckpoint(m *Manifest, refs map[string]string) (string, error) {

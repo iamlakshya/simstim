@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 const maxDrainReasonRunes = api.MaxDrainReasonRunes
@@ -71,12 +72,34 @@ func clearDrainMark() error {
 	return nil
 }
 
-func unreadableDrainError(err error) error {
+func unreadableDrainError(err error) *proto.Error {
 	return UserError(
 		api.CodeDraining,
 		"cannot read the host drain mark: "+err.Error(),
 		"Inspect or remove "+paths.DrainFile()+" on the host, then try again.",
 	)
+}
+
+// checkDrainLocked enforces the host drain mark while the caller holds
+// place.lock. A "purge" mark refuses every start even when skipDrain is true;
+// other drain reasons refuse walled starts unless skipDrain is set.
+func checkDrainLocked(walled, skipDrain bool) *proto.Error {
+	m, ok, err := readDrainMark()
+	if err != nil {
+		return unreadableDrainError(err)
+	}
+	if !ok {
+		return nil
+	}
+	if m.Reason == DrainReasonPurge {
+		return UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
+			"Wait for the purge to finish.")
+	}
+	if walled && !skipDrain {
+		return UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", m.Reason),
+			brand.Name+" host set <host> drain=off, or pick another host")
+	}
+	return nil
 }
 
 // checkDrain refuses new starts when the host is draining or when its drain
@@ -90,20 +113,8 @@ func checkDrain(walled bool) error {
 		return err
 	}
 	defer unlock()
-	m, ok, err := readDrainMark()
-	if err != nil {
-		return unreadableDrainError(err)
-	}
-	if !ok {
-		return nil
-	}
-	if m.Reason == DrainReasonPurge {
-		return UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
-			"Wait for the purge to finish.")
-	}
-	if walled {
-		return UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", m.Reason),
-			brand.Name+" host set <host> drain=off, or pick another host")
+	if pe := checkDrainLocked(walled, false); pe != nil {
+		return pe
 	}
 	return nil
 }

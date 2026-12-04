@@ -6,10 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
@@ -126,5 +128,122 @@ func TestStopHolderOpRefusesLiveSocketWithoutUnitOrPIDAndMatchesBinDirHelper(t *
 	}
 	if !sameHelperExecutable(4242) {
 		t.Fatal("sameHelperExecutable returned false for deleted older helper under paths.BinDir()")
+	}
+}
+
+func TestResumePreservesMirrorHomeWhenAdmissionRefuses(t *testing.T) {
+	home := testhome.TempDir(t, "rsmh-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	oldSelf, oldNS := SelfCgroup, CgroupNamespaces
+	SelfCgroup = func() ([]byte, error) { return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil }
+	CgroupNamespaces = func() (string, string, error) { return "cgroup:[1]", "cgroup:[1]", nil }
+	t.Cleanup(func() { SelfCgroup, CgroupNamespaces = oldSelf, oldNS })
+
+	oldMem := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return 64 << 20 }
+	t.Cleanup(func() { admitMemoryLimit = oldMem })
+
+	const id = "rsmh2345"
+	m := &Manifest{
+		Schema: 1,
+		ID:     id,
+		Name:   "mirror-rollback",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits: Limits{MemoryMax: 512 << 20, MemoryAsked: 512 << 20},
+		Status: Status{State: StateStopped},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess, GitUserName: "Orig"},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveMirrorHomeFiles(id, []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"orig":true}`)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Resume(api.ResumeArgs{
+		ID:            id,
+		RefreshMirror: true,
+		GitUserName:   "Changed",
+		HomeFiles:     []api.HomeFile{{RelPath: ".claude/settings.json", Data: []byte(`{"new":true}`)}},
+	})
+	if !isProtoErrorCode(err, api.CodeNoRoom) {
+		t.Fatalf("Resume on full host = %v, want no_room", err)
+	}
+	loaded, err := LoadMirrorHomeFiles(id)
+	if err != nil || len(loaded) != 1 || !strings.Contains(string(loaded[0].Data), `"orig":true`) {
+		t.Fatalf("mirror-home mutated despite admission refusal: %+v (%v)", loaded, err)
+	}
+	entries, err := os.ReadDir(paths.SessionDir(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".mirror-home-tmp-") {
+			t.Fatalf("temporary mirror-home staging dir leaked: %s", e.Name())
+		}
+	}
+	reloaded, err := LoadManifest(id)
+	if err != nil || reloaded.Wall.GitUserName != "Orig" {
+		t.Fatalf("manifest wall mutated despite admission refusal: %+v (%v)", reloaded, err)
+	}
+}
+
+func TestStartSessionAndStartAgainDoNotClobberEndedManifestUnit(t *testing.T) {
+	home := testhome.TempDir(t, "noun-")
+	runDir := filepath.Join(home, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+
+	oldSup := startSupervisor
+	t.Cleanup(func() { startSupervisor = oldSup })
+	startSupervisor = func(m *Manifest) error {
+		m.Run.Unit = UnitName(m.ID)
+		ended := *m
+		ended.Run.Unit = ""
+		ended.Run.AgentPID = 1234
+		ended.Status = Status{State: StateExited, Since: time.Now().UTC(), Source: "exit"}
+		return ended.Save()
+	}
+
+	m := &Manifest{
+		Schema: 1,
+		ID:     "noun2345",
+		Name:   "fast-exit",
+		Cwd:    home,
+		Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Status: Status{State: StateStarting, Since: time.Now().UTC()},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	if _, err := startSessionWithNeed(m, nil, nil); err != nil {
+		t.Fatalf("startSessionWithNeed: %v", err)
+	}
+	reloaded, err := LoadManifest(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Run.Unit != "" {
+		t.Fatalf("startSessionWithNeed stamped stale Run.Unit %q onto ended manifest", reloaded.Run.Unit)
+	}
+
+	if _, _, err := startAgain(reloaded, again{label: resumedLabel, reason: "test"}); err != nil {
+		t.Fatalf("startAgain: %v", err)
+	}
+	reloaded, err = LoadManifest(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Run.Unit != "" {
+		t.Fatalf("startAgain stamped stale Run.Unit %q onto ended manifest", reloaded.Run.Unit)
 	}
 }

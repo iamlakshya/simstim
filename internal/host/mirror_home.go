@@ -324,15 +324,82 @@ func RefreshMirror(a api.MirrorRefreshArgs) error {
 }
 
 func applyMirrorSettingsUpdate(m *Manifest, files []api.HomeFile, cleanDirs []string, gitName, gitEmail string, replaceEmpty bool) error {
-	if m == nil || m.Wall == nil {
-		return nil
-	}
-	if !replaceEmpty && len(files) == 0 && len(cleanDirs) == 0 && gitName == "" && gitEmail == "" {
-		return nil
-	}
-	cleanedDirs, err := saveMirrorHomeFiles(m.ID, files, cleanDirs)
+	staged, err := stageMirrorSettingsUpdate(m, files, cleanDirs, gitName, gitEmail, replaceEmpty)
 	if err != nil {
 		return err
+	}
+	defer staged.cleanup()
+	return staged.commit()
+}
+
+type stagedMirrorUpdate struct {
+	id       string
+	tmpDir   string
+	clearDir bool
+	active   bool
+}
+
+func (s *stagedMirrorUpdate) commit() error {
+	if s == nil || !s.active {
+		return nil
+	}
+	dst := mirrorHomeDir(s.id)
+	if s.clearDir {
+		if err := os.RemoveAll(dst); err != nil {
+			return fmt.Errorf("clear mirrored settings: %w", err)
+		}
+		s.active = false
+		return nil
+	}
+	if err := swapDirAtomic(s.tmpDir, dst, paths.SessionDir(s.id), ".mirror-home-old-"); err != nil {
+		return fmt.Errorf("install mirrored settings: %w", err)
+	}
+	s.tmpDir = ""
+	s.active = false
+	return nil
+}
+
+func (s *stagedMirrorUpdate) cleanup() {
+	if s != nil && s.tmpDir != "" {
+		_ = os.RemoveAll(s.tmpDir)
+		s.tmpDir = ""
+	}
+}
+
+// stageMirrorSettingsUpdate validates and stages mirror-home changes into a
+// sibling temporary directory and updates m.Wall in memory without touching
+// mirror-home on disk until commit is called (Agy #10).
+func stageMirrorSettingsUpdate(m *Manifest, files []api.HomeFile, cleanDirs []string, gitName, gitEmail string, replaceEmpty bool) (*stagedMirrorUpdate, error) {
+	if m == nil || m.Wall == nil {
+		return &stagedMirrorUpdate{}, nil
+	}
+	if !replaceEmpty && len(files) == 0 && len(cleanDirs) == 0 && gitName == "" && gitEmail == "" {
+		return &stagedMirrorUpdate{}, nil
+	}
+	if err := api.ValidateMirrorHomeFiles(files, cleanDirs); err != nil {
+		return nil, mirrorPathError(err)
+	}
+	cleanedDirs, err := cleanMirrorDirs(cleanDirs)
+	if err != nil {
+		return nil, err
+	}
+	st := &stagedMirrorUpdate{id: m.ID, active: true}
+	if len(files) == 0 {
+		st.clearDir = true
+	} else {
+		sessDir := paths.SessionDir(m.ID)
+		if err := paths.EnsurePrivateDir(sessDir); err != nil {
+			return nil, err
+		}
+		tmpDir, err := os.MkdirTemp(sessDir, ".mirror-home-tmp-*")
+		if err != nil {
+			return nil, fmt.Errorf("create mirrored settings staging folder: %w", err)
+		}
+		if err := writeMirrorHomeStage(tmpDir, files); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return nil, err
+		}
+		st.tmpDir = tmpDir
 	}
 	m.Wall.MirrorCleanDirs = cleanedDirs
 	if replaceEmpty || strings.TrimSpace(gitName) != "" {
@@ -341,5 +408,5 @@ func applyMirrorSettingsUpdate(m *Manifest, files []api.HomeFile, cleanDirs []st
 	if replaceEmpty || strings.TrimSpace(gitEmail) != "" {
 		m.Wall.GitUserEmail = api.CleanGitIdentityValue(gitEmail)
 	}
-	return nil
+	return st, nil
 }

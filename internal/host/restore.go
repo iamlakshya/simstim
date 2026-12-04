@@ -93,8 +93,12 @@ func restoreOne(id, boot string, all bool) (RestoreResult, bool) {
 			Source: "system",
 			Reason: "stopped after host restart (attach to wake)",
 		}
-		_ = m.Save()
-		r.Action, r.Why = "stopped", "lazy restore: wakes on attach"
+		if err := m.Save(); err != nil {
+			r.Action, r.Why = "failed", "cannot save stopped session: "+err.Error()
+			r.Hint = "Check disk space and permissions on the host state folder."
+		} else {
+			r.Action, r.Why = "stopped", "lazy restore: wakes on attach"
+		}
 	default:
 		runRestoreStart(m, boot, &r)
 	}
@@ -130,7 +134,11 @@ func runRestoreStart(m *Manifest, boot string, r *RestoreResult) {
 				Source: "system",
 				Reason: "stopped after host restart: " + pe.Message,
 			}
-			_ = m.Save()
+			if serr := m.Save(); serr != nil {
+				r.Action, r.Why = "failed", fmt.Sprintf("admission refused (%s) and could not save stopped session: %v", pe.Message, serr)
+				r.Hint = "Check disk space and permissions on the host state folder."
+				return
+			}
 			r.Action, r.Why, r.Hint = "stopped", pe.Message, pe.Hint
 			return
 		}
@@ -164,6 +172,9 @@ type again struct {
 	// under primary-then-child locks so wakeSandboxChildren skips automatically
 	// waking it a second time.
 	skipWakeChild string
+	// afterAdmit runs after admission and manifest save succeed and before
+	// launching the holder or supervisor (for committing staged mirror-home).
+	afterAdmit func() error
 }
 
 func (a again) admitVerb() string {
@@ -207,9 +218,23 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	delete(m.Labels, MemoryFallbackLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
+	var prevManifest *Manifest
+	if a.afterAdmit != nil {
+		prevManifest, _ = LoadManifest(m.ID)
+	}
 	admitted, err := admitOrSaveStartAgain(m, a)
 	if err != nil {
 		return argv, why, err
+	}
+	if a.afterAdmit != nil {
+		if err := a.afterAdmit(); err != nil {
+			if prevManifest != nil {
+				_ = prevManifest.Save()
+			} else if admitted {
+				releaseAdmittedReservation(m, err)
+			}
+			return argv, why, err
+		}
 	}
 	if err := startSessionProc(m); err != nil {
 		if admitted {
@@ -226,10 +251,6 @@ func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
 	if mm := waitStarted(m.ID, waitStartTimeout(m)); mm != nil {
 		if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
 			return argv, why, erroredStartError(mm, sessionLogPath(mm), 0)
-		}
-		if mm.Run.Unit == "" && m.Run.Unit != "" {
-			mm.Run.Unit = m.Run.Unit
-			_ = mm.Save()
 		}
 		if WasMemoryRestored(mm) {
 			why = "restored from memory snapshot"
@@ -266,13 +287,6 @@ func ensureUnwalledWallRecord(m *Manifest, now time.Time) {
 
 func admitOrSaveStartAgain(m *Manifest, a again) (bool, error) {
 	if isWalled(m) && m.SandboxOf == "" {
-		lockedDown, err := hostLockdownState()
-		if err != nil {
-			return false, UserError("lockdown_unreadable", "cannot read host lockdown state: "+err.Error(), "Check permissions on lockdown.json in the host state folder.")
-		}
-		if _, err := SyncManifestLockdown(m, lockedDown); err != nil {
-			return false, err
-		}
 		if err := admitSandboxWith(m, admitOptions{
 			Verb:         a.admitVerb(),
 			Count:        1,
@@ -283,7 +297,7 @@ func admitOrSaveStartAgain(m *Manifest, a again) (bool, error) {
 		}
 		return true, nil
 	}
-	return false, m.Save()
+	return false, publishUnwalledManifest(m, a.skipDrain, nil)
 }
 
 func cleanupFailedRestart(m *Manifest, admitted bool, cause error) {

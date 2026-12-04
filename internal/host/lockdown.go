@@ -82,6 +82,12 @@ func SetHostLockdown(enable bool) error {
 }
 
 func setHostLockdownLocked(enable bool) error {
+	unlockPlace, err := lockPlace()
+	if err != nil {
+		return err
+	}
+	defer unlockPlace()
+
 	p := paths.LockdownFile()
 	if !enable {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -107,8 +113,9 @@ func setHostLockdownLocked(enable bool) error {
 
 // ApplyHostLockdown persists host-wide lockdown state in StateDir()/lockdown.json
 // and applies or lifts the lockdown layer on every running and stopped primary
-// walled sandbox on this host (isolation spec 8.8 step 4). The persist and
-// session-apply steps are serialised under one cross-process lock.
+// walled sandbox on this host (isolation spec 8.8 step 4). The persist step
+// serialises with session admission under place.lock (lock order:
+// lockHostLockdown -> lockSession -> lockPlace).
 func ApplyHostLockdown(enable bool) (api.PolicyLockdownResult, error) {
 	unlock, err := lockHostLockdown()
 	if err != nil {
@@ -126,7 +133,14 @@ func ApplyHostLockdown(enable bool) (api.PolicyLockdownResult, error) {
 	}
 	for _, id := range ids {
 		m, merr := LoadManifest(id)
-		if merr != nil || m.SandboxOf != "" || !isWalled(m) {
+		if merr != nil {
+			if errors.Is(merr, os.ErrNotExist) {
+				continue
+			}
+			res.Failed = append(res.Failed, id)
+			continue
+		}
+		if m.SandboxOf != "" || !isWalled(m) {
 			continue
 		}
 		if alive(m.ID) {
@@ -171,12 +185,19 @@ func SyncManifestLockdown(m *Manifest, enable bool) (bool, error) {
 }
 
 func syncStoppedManifestLockdown(id string, enable bool) (bool, error) {
-	unlock, err := lockSession(id)
+	unlock, err := lockSessionWait(id, 5*time.Second)
 	if err != nil {
 		return false, err
 	}
 	m, merr := LoadManifest(id)
-	if merr != nil || m.SandboxOf != "" || !isWalled(m) {
+	if merr != nil {
+		unlock()
+		if errors.Is(merr, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, merr
+	}
+	if m.SandboxOf != "" || !isWalled(m) {
 		unlock()
 		return false, nil
 	}

@@ -36,19 +36,19 @@ func saveDeferredSession(m *Manifest) (*SessionInfo, error) {
 
 func saveDeferredSessionWithNeed(m *Manifest, need *api.Need) (*SessionInfo, error) {
 	if isWalled(m) && m.SandboxOf == "" {
-		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need, DryRun: true}); err != nil {
+		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need, Deferred: true}); err != nil {
 			return nil, err
 		}
-	}
-	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
-		return nil, err
-	}
-	if err := paths.EnsurePrivateDir(paths.StageDir(m.ID)); err != nil {
-		return nil, err
-	}
-	m.Status = Status{State: StateStopped, Since: m.CreatedAt, Reason: "waiting for laptop files"}
-	if err := m.Save(); err != nil {
-		return nil, err
+	} else {
+		if err := publishUnwalledManifest(m, false, func() error {
+			if err := paths.EnsurePrivateDir(paths.StageDir(m.ID)); err != nil {
+				return err
+			}
+			m.Status = Status{State: StateStopped, Since: m.CreatedAt, Reason: "waiting for laptop files"}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	info := infoFrom(m, false)
 	return &info, nil

@@ -362,7 +362,7 @@ func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInf
 	if mm == nil {
 		return stopFailedForkChild(child, startFailedError(fmt.Errorf("%s did not report startup within %s", child.Name, timeout)))
 	}
-	if mm.Run.Unit == "" && child.Run.Unit != "" {
+	if mm.Run.Unit == "" && child.Run.Unit != "" && !api.StatusEnded(mm.Status.State, mm.Status.Source) {
 		mm.Run.Unit = child.Run.Unit
 	}
 	if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
@@ -370,9 +370,6 @@ func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInf
 	}
 	if mm.Status.State == StateStarting && mm.Run.AgentPID == 0 {
 		return stopFailedForkChild(mm, startFailedError(fmt.Errorf("%s did not finish starting within %s", child.Name, timeout)))
-	}
-	if mm.Run.Unit != "" {
-		_ = mm.Save()
 	}
 	info := infoFrom(mm, true)
 	return &info, true, nil

@@ -2,13 +2,19 @@ package host
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
 // Each kind of session comes back with its own command, in this order: the
@@ -335,5 +341,120 @@ func TestWithOptions(t *testing.T) {
 		if got := withOptions(in, []string{"-h"}, nil, []string{"-i"}); !slices.Equal(got, c.want) || !slices.Equal(in, c.argv) {
 			t.Errorf("withOptions(%q) = %q, want %q", c.argv, got, c.want)
 		}
+	}
+}
+
+func TestRestoreReportsSaveFailureOnParkedStopped(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+
+	// 1. Lazy-restore parked-stopped path: point m.ID at a regular-file path
+	// so LoadManifest(dirID) succeeds while m.Save() fails with ENOTDIR.
+	dirID := "rstf2345"
+	blockedID := "blkd2345"
+	if err := os.MkdirAll(paths.SessionsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.SessionDir(blockedID), []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manifest{
+		Schema:  1,
+		ID:      blockedID,
+		Name:    "lazy-save-fail",
+		Restart: Restart{Policy: "resume", MaxAttempts: 3},
+		Run:     Runtime{BootID: "old-boot"},
+		Status:  Status{State: StateIdle, Since: time.Now().UTC()},
+		Wall:    &WallRecord{Level: api.LevelMicroVM, Driver: chv.DriverName},
+	}
+	if err := m.SaveTo(paths.Manifest(dirID)); err != nil {
+		t.Fatal(err)
+	}
+
+	results := Restore(false)
+	if len(results) != 1 || results[0].ID != dirID || results[0].Action != "failed" {
+		t.Fatalf("Restore(lazy save failure) = %+v, want Action=failed", results)
+	}
+
+	// 2. CodeNoRoom parked-stopped path in runRestoreStart also reports Action=failed
+	// when saving the stopped manifest fails.
+	oldMem := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return 64 << 20 }
+	t.Cleanup(func() { admitMemoryLimit = oldMem })
+
+	m2 := &Manifest{
+		Schema:  1,
+		ID:      blockedID,
+		Name:    "noroom-save-fail",
+		Cwd:     home,
+		Agent:   AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+		Limits:  Limits{MemoryMax: 512 << 20, MemoryAsked: 512 << 20},
+		Restart: Restart{Policy: "resume", MaxAttempts: 3},
+		Run:     Runtime{BootID: "old-boot"},
+		Status:  Status{State: StateWorking, Since: time.Now().UTC()},
+		Wall:    &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess},
+	}
+	var r2 RestoreResult
+	runRestoreStart(m2, BootID(), &r2)
+	if r2.Action != "failed" {
+		t.Fatalf("runRestoreStart(no_room + save failure) = %+v, want Action=failed", r2)
+	}
+}
+
+func TestUnwalledStartAndDeferredSaveEnforcePurgeDrainUnderPlaceLock(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+
+	unlock, err := lockPlace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDrainMark(DrainReasonPurge); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+
+	m1 := &Manifest{
+		Schema:    1,
+		ID:        "unwp2345",
+		Name:      "unwalled-purge",
+		CreatedAt: time.Now().UTC(),
+		Agent:     AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := saveDeferredSession(m1)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("saveDeferredSession bypassed place.lock: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	unlock()
+	if err := <-done; !isProtoErrorCode(err, api.CodeDraining) {
+		t.Fatalf("saveDeferredSession under purge drain = %v, want draining", err)
+	}
+	if exists(paths.Manifest(m1.ID)) {
+		t.Fatal("saveDeferredSession persisted manifest despite purge drain")
+	}
+
+	m2 := &Manifest{
+		Schema:    1,
+		ID:        "unws2345",
+		Name:      "unwalled-start-purge",
+		CreatedAt: time.Now().UTC(),
+		Agent:     AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+	}
+	if _, err := startSession(m2, nil); !isProtoErrorCode(err, api.CodeDraining) {
+		t.Fatalf("startSession(unwalled) under purge drain = %v, want draining", err)
+	}
+	if exists(paths.SessionDir(m2.ID)) {
+		t.Fatal("startSession(unwalled) left session dir behind on purge drain refusal")
 	}
 }

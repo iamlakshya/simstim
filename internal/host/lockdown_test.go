@@ -3,11 +3,15 @@ package host
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/grant"
+	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
 
@@ -243,5 +247,164 @@ func TestStoppedWalledManifestSyncsLockdownOnApplyAndWake(t *testing.T) {
 	}
 	if reloaded.Wall.Hold != "" || reloaded.Wall.MinReleaseAge != "7d" {
 		t.Errorf("removed optional network fields did not reset on m.Wall: hold=%q min_age=%q (want \"\", \"7d\")", reloaded.Wall.Hold, reloaded.Wall.MinReleaseAge)
+	}
+}
+
+func TestApplyHostLockdownReportsCorruptManifestAndAdmitSyncsLockdown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+
+	// 1. Corrupt manifest is recorded in res.Failed instead of silently skipped.
+	corruptID := "corl2345"
+	if err := os.MkdirAll(paths.SessionDir(corruptID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Manifest(corruptID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ApplyHostLockdown(true)
+	if err != nil {
+		t.Fatalf("ApplyHostLockdown(true): %v", err)
+	}
+	if !slices.Contains(res.Failed, corruptID) {
+		t.Fatalf("ApplyHostLockdown Failed = %v, want %s", res.Failed, corruptID)
+	}
+	_ = os.RemoveAll(paths.SessionDir(corruptID))
+
+	// 2. admitSandboxWith syncs host lockdown under place.lock even when m was
+	// built while lockdown was disabled, and SetHostLockdown serialises with place.lock.
+	pol, err := mergeHostLayersWithFloor([]api.Layer{{
+		Kind:    api.LayerAll,
+		Sandbox: &api.LayerSandbox{Wall: "process", Preset: "open"},
+		Network: &api.LayerNetwork{Unknown: "allow"},
+	}}, "process", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manifest{
+		Schema: 1,
+		ID:     "adml2345",
+		Name:   "admit-lockdown",
+		Limits: Limits{MemoryMax: 256 << 20},
+		Layers: pol.Layers,
+		Policy: pol,
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess, Preset: "open", Unknown: "allow"},
+	}
+	if err := admitSandbox(m); err != nil {
+		t.Fatalf("admitSandbox under host lockdown: %v", err)
+	}
+	reloaded, err := LoadManifest(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grant.HasLockdownLayer(reloaded.Layers) {
+		t.Fatal("admitSandbox did not apply active host lockdown before saving manifest")
+	}
+
+	// SetHostLockdown must serialise behind place.lock.
+	unlockPlace, err := lockPlace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setDone := make(chan error, 1)
+	go func() { setDone <- SetHostLockdown(false) }()
+	select {
+	case err := <-setDone:
+		unlockPlace()
+		t.Fatalf("SetHostLockdown bypassed place.lock: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+	unlockPlace()
+	if err := <-setDone; err != nil {
+		t.Fatalf("SetHostLockdown after place unlock: %v", err)
+	}
+
+	// Corrupt lockdown.json makes admitSandbox fail closed with lockdown_unreadable.
+	if err := os.WriteFile(paths.LockdownFile(), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m2 := &Manifest{
+		Schema: 1,
+		ID:     "admu2345",
+		Name:   "admit-unreadable",
+		Limits: Limits{MemoryMax: 256 << 20},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: api.LevelProcess, Preset: "open"},
+	}
+	if err := admitSandbox(m2); !isProtoErrorCode(err, "lockdown_unreadable") {
+		t.Fatalf("admitSandbox on corrupt lockdown.json = %v, want lockdown_unreadable", err)
+	}
+}
+
+func TestReplaceConfigLayersEmptySliceClearsConfigLayersAndNilPreserves(t *testing.T) {
+	initial := []api.Layer{
+		{
+			Kind:    api.LayerAll,
+			Sandbox: &api.LayerSandbox{Wall: "process", Preset: "balanced"},
+			Network: &api.LayerNetwork{Allow: []string{"old.example.com"}},
+		},
+		{
+			Kind:    api.LayerSession,
+			Sandbox: &api.LayerSandbox{Preset: "balanced"},
+			Network: &api.LayerNetwork{Unknown: "deny", Deny: []string{"session-deny.example.com"}},
+		},
+	}
+	pol, err := mergeHostLayersWithFloor(initial, "process", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := grant.Decide(pol, string(api.DoorNet), "old.example.com", "", time.Now()); d.Action != "allow" {
+		t.Fatalf("initial Decide(old.example.com) = %+v, want allow", d)
+	}
+	base := &Manifest{
+		ID:     "empl2345",
+		Name:   "empty-layers",
+		Layers: pol.Layers,
+		Policy: pol,
+		Wall:   &WallRecord{Level: "process", Driver: "bwrap", Floor: "process", Preset: "balanced", Unknown: "deny"},
+	}
+
+	// 1. Explicitly empty slice clears existing config layers while preserving session layers.
+	m1 := *base
+	m1.Layers = cloneLayers(base.Layers)
+	if _, _, err := ReplaceConfigLayersInManifest(&m1, api.PolicyReplaceArgs{
+		ID:     m1.ID,
+		Layers: []api.Layer{},
+	}); err != nil {
+		t.Fatalf("ReplaceConfigLayersInManifest(empty slice): %v", err)
+	}
+	for _, l := range m1.Layers {
+		if grant.IsConfigLayer(l.Kind) {
+			t.Fatalf("explicitly empty Layers left config layer behind: %+v", m1.Layers)
+		}
+	}
+	if d := grant.Decide(m1.Policy, string(api.DoorNet), "old.example.com", "", time.Now()); d.Action != "deny" {
+		t.Fatalf("old config allow survived empty Layers replacement: %+v", d)
+	}
+	if d := grant.Decide(m1.Policy, string(api.DoorNet), "session-deny.example.com", "", time.Now()); d.Action != "deny" || d.Layer != "session" {
+		t.Fatalf("session layer not preserved after empty Layers replacement: %+v", d)
+	}
+
+	// 2. Omitted (nil) Layers with Lockdown update preserves existing config layers.
+	m2 := *base
+	m2.Layers = cloneLayers(base.Layers)
+	en := true
+	if _, _, err := ReplaceConfigLayersInManifest(&m2, api.PolicyReplaceArgs{
+		ID:       m2.ID,
+		Layers:   nil,
+		Lockdown: &en,
+	}); err != nil {
+		t.Fatalf("ReplaceConfigLayersInManifest(nil Layers, Lockdown): %v", err)
+	}
+	hasAll := false
+	for _, l := range m2.Layers {
+		if l.Kind == api.LayerAll {
+			hasAll = true
+		}
+	}
+	if !hasAll || !grant.HasLockdownLayer(m2.Layers) {
+		t.Fatalf("nil Layers lockdown update did not preserve config layer and add lockdown: %+v", m2.Layers)
 	}
 }

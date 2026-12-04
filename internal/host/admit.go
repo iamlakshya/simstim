@@ -137,6 +137,7 @@ type admitOptions struct {
 	Need              *api.Need
 	SkipDrain         bool
 	DryRun            bool
+	Deferred          bool
 	StatusReason      string
 }
 
@@ -236,8 +237,31 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 		return err
 	}
 
+	if isWalled(m) && m.SandboxOf == "" {
+		lockedDown, lerr := hostLockdownState()
+		if lerr != nil {
+			return UserError("lockdown_unreadable", "cannot read host lockdown state: "+lerr.Error(), "Check permissions on lockdown.json in the host state folder.")
+		}
+		if !opts.DryRun {
+			if _, serr := SyncManifestLockdown(m, lockedDown); serr != nil {
+				return serr
+			}
+		}
+	}
+
 	if opts.DryRun {
 		return nil
+	}
+
+	if opts.Deferred {
+		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+			return err
+		}
+		if err := paths.EnsurePrivateDir(paths.StageDir(m.ID)); err != nil {
+			return err
+		}
+		m.Status = Status{State: StateStopped, Since: m.CreatedAt, Reason: "waiting for laptop files"}
+		return m.Save()
 	}
 
 	reason := strings.TrimSpace(opts.StatusReason)
@@ -249,6 +273,29 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	m.Status = Status{State: StateStarting, Since: now, Reason: reason}
 	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
 		return err
+	}
+	return m.Save()
+}
+
+// publishUnwalledManifest re-checks the host drain mark (including an active
+// purge) and saves an unwalled session's manifest under place.lock so it
+// cannot appear after a concurrent Purge enumeration.
+func publishUnwalledManifest(m *Manifest, skipDrain bool, prepare func() error) error {
+	unlock, err := lockPlace()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if pe := checkDrainLocked(false, skipDrain); pe != nil {
+		return pe
+	}
+	if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
+		return err
+	}
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return err
+		}
 	}
 	return m.Save()
 }
@@ -287,20 +334,7 @@ func checkAdmitNeeds(need *api.Need, freshFacts func() api.HostFacts) error {
 }
 
 func checkAdmitDrain(opts admitOptions) *proto.Error {
-	dm, draining, derr := readDrainMark()
-	if derr != nil {
-		return UserError(api.CodeDraining, "cannot read the host drain mark: "+derr.Error(),
-			"Inspect or remove "+paths.DrainFile()+" on the host, then try again.")
-	}
-	if !draining || (opts.SkipDrain && dm.Reason != DrainReasonPurge) {
-		return nil
-	}
-	if dm.Reason == DrainReasonPurge {
-		return UserError(api.CodeDraining, "this host is being purged, so it takes no new sessions",
-			"Wait for the purge to finish.")
-	}
-	return UserError(api.CodeDraining, fmt.Sprintf("this host is draining (%s), so it takes no new sandboxes", dm.Reason),
-		brand.Name+" host set <host> drain=off, or pick another host")
+	return checkDrainLocked(true, opts.SkipDrain)
 }
 
 // sandboxAdmissionMemory returns the declared memory reservation required for

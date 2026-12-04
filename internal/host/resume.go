@@ -145,15 +145,18 @@ func resumePrimaryLocked(id string, m *Manifest, a api.ResumeArgs, skipWakeChild
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
 	applyResumeSettings(m, a)
-	if err := applyMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, a.RefreshMirror); err != nil {
+	stagedMirror, err := stageMirrorSettingsUpdate(m, a.HomeFiles, a.HomeCleanDirs, a.GitUserName, a.GitUserEmail, a.RefreshMirror)
+	if err != nil {
 		return nil, err
 	}
+	defer stagedMirror.cleanup()
 	m.Run.RespawnCount = 0
 	_, why, err := startAgain(m, again{
 		label:         resumedLabel,
 		reason:        "started again by a resume",
 		secrets:       secrets,
 		skipWakeChild: skipWakeChildID,
+		afterAdmit:    stagedMirror.commit,
 	})
 	var refused *proto.Error
 	switch {

@@ -36,11 +36,11 @@ func ReplaceConfigLayersInManifest(m *Manifest, a api.PolicyReplaceArgs) (nextSt
 
 	prevPol := m.Policy
 	existing := cloneLayers(m.Layers)
-	if len(existing) == 0 && len(a.Layers) == 0 && a.Lockdown != nil {
+	if len(existing) == 0 && a.Layers == nil && a.Lockdown != nil {
 		existing = seedLegacyLayersFromWall(m.Wall)
 	}
 	var cfgLayers []api.Layer
-	if len(a.Layers) > 0 {
+	if a.Layers != nil {
 		cfgLayers = a.Layers
 	} else {
 		for _, l := range existing {

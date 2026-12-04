@@ -73,6 +73,10 @@ func stopUnwalledSession(id string, m *Manifest, keepMemory bool) (*StopResult, 
 			"keeping memory on stop needs a microvm sandbox, and "+m.Name+" runs without a wall",
 			"Run "+brand.Name+" stop without --keep-memory, or start the session with --wall microvm.")
 	}
+	return stopUnwalledLocked(id, m)
+}
+
+func stopUnwalledLocked(id string, m *Manifest) (*StopResult, error) {
 	running := alive(id)
 	if !running && m.Status.State == StateStopped {
 		if m.Run.Unit != "" {
