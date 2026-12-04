@@ -134,20 +134,7 @@ func (r *runner) startAgentManagedCmd(
 	var placeErr error
 	if err == nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
-		if r.opts.MicroVM {
-			if usedCgroupFD {
-				setAgentOOMScoreAdj(pid)
-			} else {
-				placeErr = placePIDInAgentCgroup(r.agentCgroupDir(), pid)
-			}
-		}
-		r.trackManagedPIDLocked(pid, recordPGID && placeErr == nil)
-		if placeErr != nil {
-			_ = cmd.Process.Kill()
-			if recordPGID {
-				killAgentGroup(pid)
-			}
-		}
+		placeErr = r.finishStartedAgentPIDLocked(cmd, pid, usedCgroupFD, recordPGID)
 	}
 	r.mu.Unlock()
 
@@ -166,6 +153,29 @@ func (r *runner) startAgentManagedCmd(
 		return nil, nil, fmt.Errorf("start command: %w", err)
 	}
 	return cmd, func() { r.untrackManagedPID(pid, recordPGID) }, nil
+}
+
+// finishStartedAgentPIDLocked applies MicroVM agent cgroup fallback placement
+// (or oom_score_adj when CLONE_INTO_CGROUP succeeded), registers pid in
+// r.managed, and kills the child on fallback placement failure so the caller
+// can reap and untrack it outside r.mu. Caller holds r.mu.
+func (r *runner) finishStartedAgentPIDLocked(cmd *exec.Cmd, pid int, usedCgroupFD, recordPGID bool) error {
+	var placeErr error
+	if r.opts.MicroVM {
+		if usedCgroupFD {
+			setAgentOOMScoreAdj(pid)
+		} else {
+			placeErr = placePIDInAgentCgroup(r.agentCgroupDir(), pid)
+		}
+	}
+	r.trackManagedPIDLocked(pid, recordPGID && placeErr == nil)
+	if placeErr != nil && cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+		if recordPGID {
+			killAgentGroup(pid)
+		}
+	}
+	return placeErr
 }
 
 func (r *runner) agentGroups() []uint32 {

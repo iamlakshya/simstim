@@ -123,18 +123,18 @@ func applyCAEnv(caPath, bundlePath, agentKind string, env []string) []string {
 	return env
 }
 
-func applyStartCA(runDir string, microVM bool, a StartReq, existingCA, existingBundle string, env []string) (outEnv []string, caPath, bundlePath string, err error) {
+func applyStartCA(runDir string, microVM bool, a StartReq, existingCA, existingBundle string, env []string) ([]string, error) {
 	if strings.TrimSpace(a.CACertPEM) != "" {
-		caPath, bundlePath, err = writeSessionCA(runDir, a.CACertPEM, microVM)
+		caPath, bundlePath, err := writeSessionCA(runDir, a.CACertPEM, microVM)
 		if err != nil {
-			return nil, "", "", err
+			return nil, err
 		}
-		return applyCAEnv(caPath, bundlePath, a.Agent, env), caPath, bundlePath, nil
+		return applyCAEnv(caPath, bundlePath, a.Agent, env), nil
 	}
 	if existingCA != "" && existingBundle != "" {
-		return applyCAEnv(existingCA, existingBundle, a.Agent, env), existingCA, existingBundle, nil
+		return applyCAEnv(existingCA, existingBundle, a.Agent, env), nil
 	}
-	return env, "", "", nil
+	return env, nil
 }
 
 func validatePublicCertPEM(raw string) ([]byte, error) {

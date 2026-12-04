@@ -60,31 +60,33 @@ func mkdirAllInRoot(root *os.Root, rel string, perm fs.FileMode, onDir func(root
 		} else {
 			cur += "/" + seg
 		}
-		err := root.Mkdir(cur, perm)
-		if err == nil {
-			if onDir != nil {
-				if derr := onDir(root, cur, true); derr != nil {
-					return derr
-				}
-			}
-			continue
+		if err := ensureDirSegmentInRoot(root, cur, perm, onDir); err != nil {
+			return err
 		}
-		if errors.Is(err, fs.ErrExist) {
-			fi, lerr := root.Lstat(cur)
-			if lerr != nil {
-				return fmt.Errorf("stat dir %s: %w", cur, lerr)
-			}
-			if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
-				return fmt.Errorf("%s is not a directory", cur)
-			}
-			if onDir != nil {
-				if derr := onDir(root, cur, false); derr != nil {
-					return derr
-				}
-			}
-			continue
+	}
+	return nil
+}
+
+func ensureDirSegmentInRoot(root *os.Root, cur string, perm fs.FileMode, onDir func(root *os.Root, segRel string, created bool) error) error {
+	err := root.Mkdir(cur, perm)
+	if err == nil {
+		if onDir != nil {
+			return onDir(root, cur, true)
 		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("mkdir %s: %w", cur, err)
+	}
+	fi, lerr := root.Lstat(cur)
+	if lerr != nil {
+		return fmt.Errorf("stat dir %s: %w", cur, lerr)
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", cur)
+	}
+	if onDir != nil {
+		return onDir(root, cur, false)
 	}
 	return nil
 }
@@ -188,7 +190,7 @@ func openExistingDirNoFollow(anchorHint, absDir string) (*os.Root, error) {
 		fi, lerr := anchorRoot.Lstat(cur)
 		if lerr != nil {
 			_ = anchorRoot.Close()
-			return nil, lerr
+			return nil, fmt.Errorf("stat dir %s: %w", cur, lerr)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
 			_ = anchorRoot.Close()
@@ -198,7 +200,7 @@ func openExistingDirNoFollow(anchorHint, absDir string) (*os.Root, error) {
 	dirRoot, err := anchorRoot.OpenRoot(rel)
 	_ = anchorRoot.Close()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open dir %s: %w", absDir, err)
 	}
 	return dirRoot, nil
 }

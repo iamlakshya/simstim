@@ -110,37 +110,7 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 			return cmd
 		},
 		Start: func(start func() (int, error)) error {
-			r.mu.Lock()
-			if r.stopping {
-				r.mu.Unlock()
-				closeCG()
-				return errors.New("the sandbox is shutting down")
-			}
-			pid, err := start()
-			closeCG()
-			if err != nil {
-				r.mu.Unlock()
-				return err
-			}
-			var placeErr error
-			if r.opts.MicroVM {
-				if hasCmdCgroupFD(cmd) {
-					setAgentOOMScoreAdj(pid)
-				} else {
-					placeErr = placePIDInAgentCgroup(r.agentCgroupDir(), pid)
-				}
-			}
-			r.trackManagedPIDLocked(pid, placeErr == nil)
-			if placeErr != nil && cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			r.mu.Unlock()
-			if placeErr != nil {
-				_ = cmd.Wait()
-				r.untrackManagedPID(pid, false)
-				return placeErr
-			}
-			return nil
+			return r.startSSHExecHook(cmd, start, closeCG)
 		},
 		Reaped: func(pid int) {
 			r.untrackManagedPID(pid, true)
@@ -151,6 +121,29 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	}
 
 	_ = host.ServeSSHExecCmd(cmd, cancel, 1, args, st, bufio.NewReaderSize(st, 64<<10), proto.NewWriter(st), hooks)
+}
+
+func (r *runner) startSSHExecHook(cmd *exec.Cmd, start func() (int, error), closeCG func()) error {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		closeCG()
+		return errors.New("the sandbox is shutting down")
+	}
+	pid, err := start()
+	closeCG()
+	if err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	placeErr := r.finishStartedAgentPIDLocked(cmd, pid, hasCmdCgroupFD(cmd), true)
+	r.mu.Unlock()
+	if placeErr != nil {
+		_ = cmd.Wait()
+		r.untrackManagedPID(pid, false)
+		return placeErr
+	}
+	return nil
 }
 
 func guestExecShell(env []string) string {

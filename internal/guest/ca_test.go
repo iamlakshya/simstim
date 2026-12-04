@@ -121,7 +121,7 @@ func TestApplyStartCAMicroVMPreservesDirMode(t *testing.T) {
 	if err := os.Chmod(runDir, 0o755); err != nil {
 		t.Fatalf("chmod runDir: %v", err)
 	}
-	env, _, _, err := applyStartCA(runDir, true, StartReq{Agent: "codex", CACertPEM: ca.CertPEM()}, "", "", nil)
+	env, err := applyStartCA(runDir, true, StartReq{Agent: "codex", CACertPEM: ca.CertPEM()}, "", "", nil)
 	if err != nil {
 		t.Fatalf("applyStartCA microvm: %v", err)
 	}

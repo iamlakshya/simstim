@@ -2,6 +2,7 @@ package guest
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -139,7 +140,7 @@ var maxGuestPathB64Bytes = base64.RawURLEncoding.EncodedLen(api.MaxGuestPathByte
 
 func decodeB64Path(enc string) (string, error) {
 	if enc == "" {
-		return "", fmt.Errorf("empty base64 path")
+		return "", errors.New("empty base64 path")
 	}
 	if len(enc) > maxGuestPathB64Bytes {
 		return "", fmt.Errorf("encoded path is %d bytes, over the %d-byte limit", len(enc), maxGuestPathB64Bytes)

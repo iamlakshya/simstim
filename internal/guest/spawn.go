@@ -221,7 +221,7 @@ func (r *runner) prepareSessionEnv(runCtx, startCtx context.Context, a StartReq,
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
 	}
-	agentEnv, _, _, err = applyStartCA(r.runDir, r.opts.MicroVM, a, caPath, caBundlePath, agentEnv)
+	agentEnv, err = applyStartCA(r.runDir, r.opts.MicroVM, a, caPath, caBundlePath, agentEnv)
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the session CA certificate configuration."}
 	}

@@ -155,10 +155,8 @@ func resolveAgentConfigTarget(homeDir string, env map[string]string, configEnv, 
 func openPrivateGuestDirRoot(homeDir, dir string, microVM bool) (*os.Root, error) {
 	if !microVM && homeDir != "" {
 		cleanHome := filepath.Clean(homeDir)
-		if _, err := os.Lstat(cleanHome); errors.Is(err, fs.ErrNotExist) {
-			if err := paths.EnsurePrivateDir(cleanHome); err != nil {
-				return nil, fmt.Errorf("create folder %s: %w", cleanHome, err)
-			}
+		if err := paths.EnsurePrivateDir(cleanHome); err != nil {
+			return nil, fmt.Errorf("create folder %s: %w", cleanHome, err)
 		}
 	}
 	var onDir func(*os.Root, string, bool) error

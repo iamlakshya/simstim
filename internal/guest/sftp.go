@@ -98,7 +98,6 @@ func (r *runner) serveSFTPAsAgent(ctx context.Context, st *link.Stream, workDir 
 	defer stop()
 
 	cmd, release, err := r.startAgentManagedCmd(func(cgFD int) (*exec.Cmd, func(), error) {
-		//nolint:gosec // G702: exe is wall-init's own read-only helper binary
 		c := exec.CommandContext(ctx, exe, "wall-sftp", workDir)
 		c.Dir = workDir
 		c.Stdin = st
