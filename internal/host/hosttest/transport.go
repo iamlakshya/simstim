@@ -14,6 +14,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/supervisor"
 )
 
 const (
@@ -218,7 +219,7 @@ func runHelperInProcess(remote string, in io.Reader, out io.Writer) error {
 		case "dial-port":
 			return host.RunDialPort(args[2:], in, out)
 		case "pull-bundle":
-			return host.RunPullBundle(args[2], in, out)
+			return host.RunPullBundle(args[2], in, out, supervisor.PullBundle)
 		}
 	}
 	return host.RunBridge(in, out)

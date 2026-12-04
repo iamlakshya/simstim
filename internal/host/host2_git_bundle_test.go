@@ -157,7 +157,7 @@ func TestHost2GitOpAndPullBundleBoundStdinSizeAndTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := RunPullBundle(id, strings.NewReader(`{"repo":"`+strings.Repeat("b", 200)+`"}`), &out); err != nil {
+	if err := RunPullBundle(id, strings.NewReader(`{"repo":"`+strings.Repeat("b", 200)+`"}`), &out, nil); err != nil {
 		t.Fatalf("RunPullBundle(oversized) returned err %v, want header error", err)
 	}
 	var hdr api.PullBundleHeader

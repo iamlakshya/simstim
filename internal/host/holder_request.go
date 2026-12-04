@@ -56,6 +56,9 @@ func (h *Holder) request(c *hclient, req proto.Request) {
 	case api.OpRename:
 		res, perr := h.handleRenameRequest(req.Args)
 		reply(res, perr)
+	case api.OpPulled:
+		res, perr := h.handlePulledRequest(req.Args)
+		reply(res, perr)
 	case api.OpPorts:
 		h.mu.Lock()
 		unit, pid := h.m.Run.Unit != "", h.m.Run.AgentPID
@@ -157,4 +160,61 @@ func (h *Holder) handleSendRequest(raw json.RawMessage) (int, *proto.Error) {
 		return 0, &proto.Error{Code: "write", Message: err.Error(), Hint: "Check the session's status and try again."}
 	}
 	return len(data), nil
+}
+
+func (h *Holder) handlePulledRequest(raw json.RawMessage) (any, *proto.Error) {
+	var args struct {
+		Commits []string `json:"commits"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, &proto.Error{Code: "bad_request", Message: "the pulled request is not valid JSON", Hint: "Update the client."}
+	}
+	valid, err := validatePulledOIDs(args.Commits)
+	if err != nil {
+		return nil, asProtoError(err)
+	}
+	if len(valid) == 0 {
+		return map[string]bool{"ok": true}, nil
+	}
+	var perr *proto.Error
+	switch err := h.recordPulled(valid); {
+	case err == nil:
+		return map[string]bool{"ok": true}, nil
+	case errors.Is(err, errEnding):
+		return nil, &proto.Error{Code: "exiting", Message: "the session is ending, so pulled commits were not recorded", Hint: "Retry after the session stops."}
+	case errors.As(err, &perr):
+		return nil, perr
+	default:
+		return nil, &proto.Error{Code: "save", Message: "cannot save pulled commits: " + err.Error(), Hint: "Check the host's disk with the host doctor."}
+	}
+}
+
+func (h *Holder) recordPulled(valid []string) error {
+	unlock, err := lockSessionWait(h.id, renameWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	h.saveMu.Lock()
+	defer h.saveMu.Unlock()
+	if h.closed {
+		return errEnding
+	}
+	h.mu.Lock()
+	cp := *h.m
+	h.mu.Unlock()
+	added, err := appendPulledBounded(&cp, valid)
+	if err != nil {
+		return err
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	if err := cp.Save(); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.m.Pulled = cp.Pulled
+	h.mu.Unlock()
+	return nil
 }

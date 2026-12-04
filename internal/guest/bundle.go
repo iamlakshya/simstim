@@ -32,7 +32,7 @@ type guestBundleTarget struct {
 	hasDirty   bool
 	full       bool
 	empty      bool
-	cleanup    func()
+	cleanup    func() error
 }
 
 // serveBundle packs the session's current branch (and optionally uncommitted
@@ -98,10 +98,24 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 		writeBundleErr(st, "git", err.Error(), "Check the repository in the session with git status.")
 		return
 	}
-	if target.cleanup != nil {
-		defer target.cleanup()
+	cleaned := false
+	runCleanup := func() error {
+		if cleaned || target.cleanup == nil {
+			return nil
+		}
+		cleaned = true
+		return target.cleanup()
 	}
+	defer func() {
+		if cerr := runCleanup(); cerr != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "wall-init: cleanup snapshot ref %s: %v\n", target.bundleRef, cerr)
+		}
+	}()
 	if target.empty {
+		if cerr := runCleanup(); cerr != nil {
+			writeBundleErr(st, "git", cerr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
+			return
+		}
 		writeBundleHeader(st, api.PullBundleHeader{
 			Repo:       state.repo,
 			Head:       target.head,
@@ -113,7 +127,7 @@ func (r *runner) serveBundle(ctx context.Context, st *link.Stream) {
 		return
 	}
 
-	r.packAndStreamBundle(bctx, st, state.repo, env, hdr.Base, target, maxBytes)
+	r.packAndStreamBundle(bctx, st, state.repo, env, hdr.Base, target, maxBytes, runCleanup)
 }
 
 func (r *runner) bundleContext(hdr BundleHeader) (workDir string, env []string, err error) {
@@ -292,7 +306,7 @@ func (r *runner) prepareBundleTarget(ctx context.Context, state guestRepoState, 
 	}, nil
 }
 
-func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo *api.RepoInfo, env []string, base string, target guestBundleTarget, maxBytes int64) {
+func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo *api.RepoInfo, env []string, base string, target guestBundleTarget, maxBytes int64, cleanupRef func() error) {
 	f, err := os.CreateTemp(r.runDir, "pull-*.bundle")
 	if err != nil {
 		writeBundleErr(st, "write", "could not create bundle file: "+err.Error(), "Check disk space in the sandbox.")
@@ -318,13 +332,25 @@ func (r *runner) packAndStreamBundle(ctx context.Context, st *link.Stream, repo 
 		args = append(args, "^"+base)
 	}
 	if err := r.runManagedGitStream(gctx, repo.Root, env, lw, args...); err != nil {
+		cleanErr := cleanupRef()
 		if lw.IsExceeded() {
-			writeBundleErr(st, "pull_too_big",
-				fmt.Sprintf("the git bundle is above the %s limit", formatBundleBytes(maxBytes)),
+			msg := fmt.Sprintf("the git bundle is above the %s limit", formatBundleBytes(maxBytes))
+			if cleanErr != nil {
+				msg += " (" + cleanErr.Error() + ")"
+			}
+			writeBundleErr(st, "pull_too_big", msg,
 				"Push the branch to a shared remote, or raise sandbox.pull_max in config.toml.")
 			return
 		}
-		writeBundleErr(st, "git", err.Error(), "Check the repository in the session with git status.")
+		msg := err.Error()
+		if cleanErr != nil {
+			msg += " (" + cleanErr.Error() + ")"
+		}
+		writeBundleErr(st, "git", msg, "Check the repository in the session with git status.")
+		return
+	}
+	if cerr := cleanupRef(); cerr != nil {
+		writeBundleErr(st, "git", cerr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
 		return
 	}
 	size := lw.BytesWritten()

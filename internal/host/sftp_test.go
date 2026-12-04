@@ -338,7 +338,7 @@ func TestSFTPAndExecRefuseInsideSession(t *testing.T) {
 	if err := RunDialPort([]string{"abcd2345", "127.0.0.1", "80"}, strings.NewReader(""), &out); !strings.Contains(err.Error(), "inside a session") {
 		t.Errorf("RunDialPort inside session: %v", err)
 	}
-	if err := RunPullBundle("abcd2345", strings.NewReader(""), &out); !strings.Contains(err.Error(), "inside a session") {
+	if err := RunPullBundle("abcd2345", strings.NewReader(""), &out, nil); !strings.Contains(err.Error(), "inside a session") {
 		t.Errorf("RunPullBundle inside session: %v", err)
 	}
 }

@@ -21,7 +21,7 @@ import (
 const (
 	pullStreamTimeout      = 3 * time.Minute
 	maxBundleHdrBytes      = 64 << 10
-	maxPulledCommits       = 4096
+	maxPulledCommits       = host.MaxPulledCommits
 	maxPulledManifestBytes = 8 << 20
 )
 

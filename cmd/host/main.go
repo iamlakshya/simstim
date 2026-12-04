@@ -99,7 +99,6 @@ func newCommands() map[string]func(args []string) error {
 }
 
 func wireHostDependencies() {
-	host.WalledPullBundle = supervisor.PullBundle
 	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTPWithCancel
 }
 
@@ -201,7 +200,7 @@ func runPullBundle(args []string) error {
 	if len(args) != 1 {
 		return host.UserError("usage", fmt.Sprintf("usage: %s pull-bundle <id>", brand.HostBinary), fmt.Sprintf("pass a session ID from %s ls", brand.HostBinary))
 	}
-	return host.RunPullBundle(args[0], os.Stdin, os.Stdout)
+	return host.RunPullBundle(args[0], os.Stdin, os.Stdout, supervisor.PullBundle)
 }
 
 func runLs(args []string) error {

@@ -217,16 +217,25 @@ func CommitSnapshotTree(ctx context.Context, ops Ops, dir, treeOID, parentOID st
 }
 
 // CreateSnapshotRef points a temporary private ref at targetOID and returns a
-// cleanup function that deletes the ref using an uncancelled 5-second timeout.
-func CreateSnapshotRef(ctx context.Context, ops Ops, dir, targetOID string) (ref string, cleanup func(), err error) {
+// cleanup function that deletes the ref using an uncancelled 5-second timeout
+// and reports any deletion error naming the ref.
+func CreateSnapshotRef(ctx context.Context, ops Ops, dir, targetOID string) (ref string, cleanup func() error, err error) {
 	snapRef := "refs/" + brand.Name + "/pull-snap-" + RandHex8()
 	if _, _, err := ops.Run(ctx, dir, nil, "update-ref", snapRef, targetOID); err != nil {
 		return "", nil, err
 	}
-	cleanup = func() {
+	cleanup = func() error {
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer ccancel()
-		_, _, _ = ops.Run(cctx, dir, nil, "update-ref", "-d", snapRef)
+		out, _, derr := ops.Run(cctx, dir, nil, "update-ref", "-d", snapRef)
+		if derr != nil {
+			detail := strings.TrimSpace(out)
+			if detail != "" {
+				return fmt.Errorf("remove temporary snapshot ref %s: %w (%s)", snapRef, derr, detail)
+			}
+			return fmt.Errorf("remove temporary snapshot ref %s: %w", snapRef, derr)
+		}
+		return nil
 	}
 	return snapRef, cleanup, nil
 }

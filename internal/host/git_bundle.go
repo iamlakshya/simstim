@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/gitbundle"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 // DefaultPullMaxBytes is the default cap for a git bundle created by pull
@@ -30,11 +30,11 @@ var (
 	pullBundleReadTimeout        = 30 * time.Second
 )
 
-// WalledPullBundle streams a git bundle for a walled session strictly from
-// inside its sandbox via the supervisor (isolation spec 6.10, 7.1). Wired by
-// cmd/host and hosttest; when nil, RunPullBundle fails closed on walled
-// sessions and never runs git on the host in a sandbox-writable folder.
-var WalledPullBundle func(m *Manifest, req api.PullBundleArgs, out io.Writer) error
+// WalledPullBundleFunc streams a git bundle for a walled session strictly from
+// inside its sandbox via the supervisor (isolation spec 6.10, 7.1). When nil,
+// RunPullBundle fails closed on walled sessions and never runs git on the host
+// in a sandbox-writable folder.
+type WalledPullBundleFunc func(m *Manifest, req api.PullBundleArgs, out io.Writer) error
 
 func hostBundleDir() string {
 	// Store bundle/index staging files under StateDir (disk-backed) rather than
@@ -61,6 +61,7 @@ type bundleCreateArgs struct {
 	Dir          string `json:"dir"`
 	Branch       string `json:"branch"`
 	Base         string `json:"base,omitempty"`
+	OutPath      string `json:"out_path,omitempty"`
 	Full         bool   `json:"full,omitempty"`
 	MaxBytes     int64  `json:"max_bytes,omitempty"`
 	IncludeDirty bool   `json:"include_dirty,omitempty"`
@@ -119,13 +120,22 @@ func bundleCreate(ctx context.Context, a *bundleCreateArgs) (*bundleCreateResult
 	if !full && (a.Base == head || commits == 0) {
 		return &bundleCreateResult{Head: head, CommitHead: head, Empty: true}, nil
 	}
-	return writeHostBundleFile(ctx, a.Dir, ref, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+	return writeHostBundleFile(ctx, a.Dir, a.OutPath, ref, "", head, head, a.Base, commits, false, full, a.MaxBytes)
 }
 
 func bundleCreateWithDirty(ctx context.Context, a *bundleCreateArgs) (*bundleCreateResult, error) {
 	ops := hostBundleOps()
-	head, headErr := gitRun(ctx, a.Dir, "rev-parse", "--verify", "HEAD")
-	unborn := headErr != nil
+	head, code, headErr := gitRunEnvCode(ctx, a.Dir, nil, "rev-parse", "--verify", "--quiet", "HEAD")
+	unborn := false
+	if headErr != nil {
+		var pe *proto.Error
+		if code == 1 && ctx.Err() == nil && !errors.As(headErr, &pe) {
+			unborn = true
+			head = ""
+		} else {
+			return nil, asUserError(headErr, "git", "Check the repository on the host with git status.")
+		}
+	}
 	var (
 		commits int
 		isAnc   bool
@@ -166,32 +176,76 @@ func bundleCreateWithDirty(ctx context.Context, a *bundleCreateArgs) (*bundleCre
 	}
 
 	if !hasDirty && !unborn && a.Branch != "" && a.Branch != "HEAD" {
-		full := a.Full || a.Base == "" || !isAnc
-		return writeHostBundleFile(ctx, a.Dir, "refs/heads/"+a.Branch, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+		if _, err := gitRun(ctx, a.Dir, "check-ref-format", "--branch", a.Branch); err != nil {
+			return nil, UserError("bad_request", "invalid branch name", "Check the branch in the session.")
+		}
+		branchRef := "refs/heads/" + a.Branch
+		branchOID, berr := gitRun(ctx, a.Dir, "rev-parse", "--verify", branchRef)
+		if berr == nil && branchOID == head {
+			full := a.Full || a.Base == "" || !isAnc
+			return writeHostBundleFile(ctx, a.Dir, a.OutPath, branchRef, "", head, head, a.Base, commits, false, full, a.MaxBytes)
+		}
 	}
 
 	snapRef, cleanup, err := gitbundle.CreateSnapshotRef(ctx, ops, a.Dir, targetOID)
 	if err != nil {
 		return nil, asUserError(err, "git", "Check the repository on the host with git status.")
 	}
-	defer cleanup()
 	full := a.Full || a.Base == "" || unborn || !isAnc
-	return writeHostBundleFile(ctx, a.Dir, snapRef, snapRef, targetOID, head, a.Base, commits, hasDirty, full, a.MaxBytes)
+	res, writeErr := writeHostBundleFile(ctx, a.Dir, a.OutPath, snapRef, snapRef, targetOID, head, a.Base, commits, hasDirty, full, a.MaxBytes)
+	if cleanErr := cleanup(); cleanErr != nil {
+		if res != nil && res.Path != "" {
+			_ = os.Remove(res.Path)
+		}
+		if writeErr != nil {
+			return nil, asUserError(fmt.Errorf("%w (%w)", writeErr, cleanErr), "git", "Remove the leftover temporary snapshot ref with git update-ref -d.")
+		}
+		return nil, UserError("git", cleanErr.Error(), "Remove the leftover temporary snapshot ref with git update-ref -d.")
+	}
+	return res, writeErr
 }
 
-func writeHostBundleFile(ctx context.Context, dir, ref, bundleRef, head, commitHead, base string, commits int, hasDirty, full bool, maxBytes int64) (*bundleCreateResult, error) {
-	if maxBytes <= 0 {
-		maxBytes = DefaultPullMaxBytes
-	}
+func openHostBundleFile(outPath string) (*os.File, error) {
 	tmpDir := hostBundleDir()
 	if err := paths.EnsurePrivateDir(tmpDir); err != nil {
 		return nil, err
+	}
+	if outPath != "" {
+		cleanDir := filepath.Clean(tmpDir)
+		cleanOut := filepath.Clean(outPath)
+		if filepath.Dir(cleanOut) != cleanDir || !strings.HasPrefix(filepath.Base(cleanOut), "pull-") {
+			return nil, UserError("bad_request", "invalid bundle staging path", "Update the host helper.")
+		}
+		root, err := os.OpenRoot(cleanDir)
+		if err != nil {
+			return nil, fmt.Errorf("open bundle staging dir: %w", err)
+		}
+		defer root.Close()
+		f, err := root.OpenFile(filepath.Base(cleanOut), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open bundle file: %w", err)
+		}
+		return f, nil
 	}
 	f, err := os.CreateTemp(tmpDir, "pull-*.bundle")
 	if err != nil {
 		return nil, fmt.Errorf("create bundle file: %w", err)
 	}
-	tmpPath := f.Name()
+	return f, nil
+}
+
+func writeHostBundleFile(ctx context.Context, dir, outPath, ref, bundleRef, head, commitHead, base string, commits int, hasDirty, full bool, maxBytes int64) (*bundleCreateResult, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultPullMaxBytes
+	}
+	f, err := openHostBundleFile(outPath)
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := outPath
+	if tmpPath == "" {
+		tmpPath = f.Name()
+	}
 	keep := false
 	defer func() {
 		_ = f.Close()
@@ -239,8 +293,10 @@ func writeHostBundleFile(ctx context.Context, dir, ref, bundleRef, head, commitH
 
 // RunPullBundle streams a git bundle of session id's repository to out after a
 // one-line JSON PullBundleHeader. Both repo.info and bundle.create run through
-// git-op so hooks, fsmonitor and timeouts follow spec 19.3.
-func RunPullBundle(id string, in io.Reader, out io.Writer) error {
+// git-op so hooks, fsmonitor and timeouts follow spec 19.3. For walled
+// sessions, walledPull streams strictly from inside the sandbox; nil fails
+// closed without touching the sandbox workspace from the host.
+func RunPullBundle(id string, in io.Reader, out io.Writer, walledPull WalledPullBundleFunc) error {
 	if err := CheckCaller(); err != nil {
 		return err
 	}
@@ -269,10 +325,10 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 		return writeErr(UserError("bad_request", "pull-bundle could not read its request: "+err.Error(), "Update the client."))
 	}
 	if isWalled(m) {
-		if WalledPullBundle == nil {
+		if walledPull == nil {
 			return writeErr(UserError("forbidden", "cannot run host git in a walled session", "Update the host helper so walled pulls run through the supervisor."))
 		}
-		return WalledPullBundle(m, req, out)
+		return walledPull(m, req, out)
 	}
 	repoDir, err := resolvePullRepoDir(m, req.Repo)
 	if err != nil {
@@ -288,11 +344,28 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 	if infoAns.Repo.Branch == "HEAD" && !req.IncludeDirty {
 		return writeErr(UserError("detached_head", m.Name+" has no branch checked out (a detached HEAD)", "Create a branch in the session, then pull again."))
 	}
+	// Allocate the staging bundle path in the parent so cleanup runs even if
+	// the git-op child fails before delivering its JSON answer.
+	var stagedPath string
+	if !req.ProbeOnly {
+		tmpDir := hostBundleDir()
+		if err := paths.EnsurePrivateDir(tmpDir); err != nil {
+			return writeErr(err)
+		}
+		sf, err := os.CreateTemp(tmpDir, "pull-*.bundle")
+		if err != nil {
+			return writeErr(fmt.Errorf("create bundle staging file: %w", err))
+		}
+		stagedPath = sf.Name()
+		_ = sf.Close()
+		defer os.Remove(stagedPath)
+	}
 	bAns, err := gitOp(gitOpBundleCreate, gitOpRequest{
 		Bundle: &bundleCreateArgs{
 			Dir:          infoAns.Repo.Root,
 			Branch:       infoAns.Repo.Branch,
 			Base:         req.Base,
+			OutPath:      stagedPath,
 			Full:         req.Full,
 			MaxBytes:     req.MaxBytes,
 			IncludeDirty: req.IncludeDirty,
@@ -305,7 +378,7 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 	if bAns.Bundle == nil {
 		return writeErr(UserError("git", "bundle creation returned no result", gitOpHint))
 	}
-	if bAns.Bundle.Path != "" {
+	if bAns.Bundle.Path != "" && bAns.Bundle.Path != stagedPath {
 		defer os.Remove(bAns.Bundle.Path)
 	}
 	hdr := api.PullBundleHeader{
@@ -338,62 +411,6 @@ func RunPullBundle(id string, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("stream bundle file: %w", err)
 	}
 	return nil
-}
-
-// RecordPulled records commit OIDs successfully pulled from session a.ID in
-// its manifest (spec 6.10). For a running walled session it forwards to the
-// supervisor so in-memory state and audit.jsonl stay in step.
-func RecordPulled(a api.PulledArgs) error {
-	if err := CheckCaller(); err != nil {
-		return err
-	}
-	if !validID(a.ID) {
-		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
-	}
-	var valid []string
-	for _, c := range a.Commits {
-		if !api.IsValidGitOID(c) {
-			return UserError("bad_request", "invalid commit ID in pulled request", "Update the client.")
-		}
-		if !slices.Contains(valid, c) {
-			valid = append(valid, c)
-		}
-	}
-	if len(valid) == 0 {
-		return nil
-	}
-	m, err := LoadManifest(a.ID)
-	if err != nil {
-		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
-	}
-	if isWalled(m) && alive(a.ID) {
-		_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
-		return err
-	}
-	unlock, err := lockSessionWait(a.ID, renameWait)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	m, err = LoadManifest(a.ID)
-	if err != nil {
-		return UserError("not_found", "no session "+a.ID, "List sessions to find its ID.")
-	}
-	if isWalled(m) && alive(a.ID) {
-		_, err := HolderRequest(a.ID, api.OpPulled, map[string][]string{"commits": valid}, 5*time.Second)
-		return err
-	}
-	changed := false
-	for _, c := range valid {
-		if !slices.Contains(m.Pulled, c) {
-			m.Pulled = append(m.Pulled, c)
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	return m.Save()
 }
 
 func formatBytes(n int64) string {

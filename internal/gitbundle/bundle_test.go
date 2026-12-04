@@ -119,12 +119,33 @@ func TestCreateSnapshotRefCleanupUsesUncancelledContext(t *testing.T) {
 		t.Fatalf("ref = %q createdRef = %q", ref, createdRef)
 	}
 	cancel()
-	cleanup()
+	if cerr := cleanup(); cerr != nil {
+		t.Fatalf("cleanup: %v", cerr)
+	}
 	if cleanupCtxErr != nil {
 		t.Fatalf("cleanup received cancelled context: %v", cleanupCtxErr)
 	}
 	if deletedRef != ref {
 		t.Fatalf("deletedRef = %q, want %q", deletedRef, ref)
+	}
+}
+
+func TestCreateSnapshotRefPropagatesCleanupError(t *testing.T) {
+	ops := Ops{
+		Run: func(_ context.Context, _ string, _ []string, args ...string) (string, int, error) {
+			if len(args) >= 2 && args[0] == "update-ref" && args[1] == "-d" {
+				return "cannot lock ref", 128, errors.New("exit status 128")
+			}
+			return "", 0, nil
+		},
+	}
+	ref, cleanup, err := CreateSnapshotRef(context.Background(), ops, "/repo", "deadbeef")
+	if err != nil {
+		t.Fatalf("CreateSnapshotRef: %v", err)
+	}
+	cerr := cleanup()
+	if cerr == nil || !strings.Contains(cerr.Error(), ref) || !strings.Contains(cerr.Error(), "cannot lock ref") {
+		t.Fatalf("cleanup() = %v, want error naming %q and git detail", cerr, ref)
 	}
 }
 

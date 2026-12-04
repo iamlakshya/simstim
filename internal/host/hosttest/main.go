@@ -18,13 +18,11 @@ import (
 )
 
 func applyTestHooks() func() {
-	origPull := host.WalledPullBundle
 	origSFTP := host.WalledStoppedSFTP
 	origDisk := supervisor.DefaultDiskUsageFunc
 	origSync := host.SkipManifestSync
 	origTick := host.HolderTickInterval
 
-	host.WalledPullBundle = supervisor.PullBundle
 	host.WalledStoppedSFTP = supervisor.ServeStoppedSFTPWithCancel
 	// Keep harness-started supervisors independent of the test machine's free
 	// disk percentage; guard tests pass an explicit supervisor.Options.DiskUsageFunc.
@@ -35,7 +33,6 @@ func applyTestHooks() func() {
 	host.HolderTickInterval = 100 * time.Millisecond
 
 	return func() {
-		host.WalledPullBundle = origPull
 		host.WalledStoppedSFTP = origSFTP
 		supervisor.DefaultDiskUsageFunc = origDisk
 		host.SkipManifestSync = origSync
@@ -122,7 +119,7 @@ func runHelperSubcommand(args []string) bool {
 	case "dial-port":
 		mustRun(host.RunDialPort(args[1:], os.Stdin, os.Stdout))
 	case "pull-bundle":
-		mustRun(host.RunPullBundle(args[1], os.Stdin, os.Stdout))
+		mustRun(host.RunPullBundle(args[1], os.Stdin, os.Stdout, supervisor.PullBundle))
 	}
 	return true
 }

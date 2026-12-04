@@ -157,15 +157,11 @@ func TestPullBundleAndFoldersUseHostDirForWalledSession(t *testing.T) {
 	const id = "wgit2345"
 	m := saveWalledTestManifest(t, id, "/work/myrepo", repo)
 
-	// 1. RunPullBundle fails closed on walled sessions when WalledPullBundle
-	// is unset, and never runs host git-op in a sandbox-writable folder.
-	prevWalledPull := WalledPullBundle
-	WalledPullBundle = nil
-	t.Cleanup(func() { WalledPullBundle = prevWalledPull })
-
+	// 1. RunPullBundle fails closed on walled sessions when walledPull is nil,
+	// and never runs host git-op in a sandbox-writable folder.
 	var out bytes.Buffer
-	if err := RunPullBundle(id, strings.NewReader(`{"full":true}`), &out); err != nil {
-		t.Fatalf("RunPullBundle(walled, unset hook): %v", err)
+	if err := RunPullBundle(id, strings.NewReader(`{"full":true}`), &out, nil); err != nil {
+		t.Fatalf("RunPullBundle(walled, nil handler): %v", err)
 	}
 	br := bufio.NewReader(&out)
 	line, err := br.ReadBytes('\n')
@@ -194,7 +190,7 @@ func TestPullBundleAndFoldersUseHostDirForWalledSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := RunPullBundle(unwalledID, strings.NewReader(`{"full":true}`), &out); err != nil {
+	if err := RunPullBundle(unwalledID, strings.NewReader(`{"full":true}`), &out, nil); err != nil {
 		t.Fatalf("RunPullBundle(unwalled): %v", err)
 	}
 	br = bufio.NewReader(&out)

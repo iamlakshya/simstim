@@ -165,14 +165,21 @@ func gitOpWithin(kind *gitOpKind, req gitOpRequest, deadline time.Duration) (git
 	// The child leads a process group of its own, which holds git and its
 	// filters, so that the parent can stop all of them.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
+	retireChild := func() error {
 		if scope != gitNoScope {
 			stopScope(scope)
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
 	}
+	cmd.Cancel = retireChild
 	cmd.WaitDelay = gitOpWaitDelay
 	runErr := cmd.Run()
+	// Always retire the scope and process group after completion so background
+	// processes spawned by git filters cannot outlive the operation.
+	_ = retireChild()
 	if out.Overflowed() {
 		return gitOpAnswer{}, UserError("git_op", fmt.Sprintf("git-op %s output exceeded %d bytes", op, gitOpMaxStdoutBytes), gitOpHint)
 	}
@@ -247,12 +254,18 @@ func runGitOpChild(kind *gitOpKind, req gitOpRequest, enc *json.Encoder) error {
 		_ = answer(gitOpAnswer{Error: asProtoError(gitTimeoutError(kind.name, d))})
 		stopOwnProcesses()
 	}
+	afterDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(afterDone)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			timedOut()
 		}
 	})
-	defer stop()
+	defer func() {
+		if !stop() {
+			<-afterDone
+		}
+	}()
 	var planErr error
 	ans, err := kind.run(ctx, req, func(g *GitInfo) {
 		mu.Lock()
@@ -263,6 +276,9 @@ func runGitOpChild(kind *gitOpKind, req gitOpRequest, enc *json.Encoder) error {
 		planErr = enc.Encode(gitOpAnswer{Plan: g})
 	})
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if ans.Bundle != nil && ans.Bundle.Path != "" {
+			_ = os.Remove(ans.Bundle.Path)
+		}
 		timedOut()
 		return nil
 	}
@@ -272,7 +288,13 @@ func runGitOpChild(kind *gitOpKind, req gitOpRequest, enc *json.Encoder) error {
 	if err != nil {
 		ans.Error = asProtoError(err)
 	}
-	return answer(ans)
+	if aerr := answer(ans); aerr != nil {
+		if ans.Bundle != nil && ans.Bundle.Path != "" {
+			_ = os.Remove(ans.Bundle.Path)
+		}
+		return aerr
+	}
+	return nil
 }
 
 // stopOwnProcesses stops the git operation's child and all that it started:
