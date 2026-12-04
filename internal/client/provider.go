@@ -66,7 +66,7 @@ func RunProvider(ctx context.Context, h Host, action string) ([]byte, error) {
 	}
 	actCtx, cancel := context.WithTimeout(ctx, providerActionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(actCtx, expand(h.Provider.Script), action)
+	cmd := exec.CommandContext(actCtx, storeFromContext(ctx).expand(h.Provider.Script), action)
 	cmd.WaitDelay = providerWaitDelay
 	cmd.Stdin = bytes.NewReader(job)
 	cmd.Env = append(os.Environ(), brand.Env("HOST")+"="+h.Name, brand.Env("ACTION")+"="+action)
@@ -74,6 +74,9 @@ func RunProvider(ctx context.Context, h Host, action string) ([]byte, error) {
 	cmd.Stdout = &limitedBuffer{buf: &out, max: providerMaxStdout + 1}
 	cmd.Stderr = &limitedBuffer{buf: &errb, max: providerMaxStderr}
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		msg := CleanLine(strings.TrimSpace(errb.String()))
 		if msg == "" {
 			msg = CleanLine(err.Error())
@@ -117,18 +120,31 @@ func wakeWithTiming(ctx context.Context, h Host, waitFor, pollInterval time.Dura
 	}
 	store := explicitStoreFromContext(ctx)
 	deadline := time.Now().Add(waitFor)
-	for time.Now().Before(deadline) {
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
 		s := &SSH{Host: h, Store: store}
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		pctx, cancel := context.WithTimeout(ctx, min(20*time.Second, rem))
 		_, err := s.Run(pctx, "true", nil)
 		cancel()
 		if err == nil {
 			return nil
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rem = time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		timer := time.NewTimer(min(pollInterval, rem))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-timer.C:
 		}
 	}
 	return &UserError{

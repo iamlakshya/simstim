@@ -34,11 +34,13 @@ type RootStepRecord struct {
 // RootStepsPath returns the laptop path of host's recorded root steps.
 func RootStepsPath(hostName string) string { return DefaultStore().RootStepsPath(hostName) }
 
+const maxRootStepsBytes = 1 << 20
+
 // LoadRootSteps reads host's recorded root steps under s. Returns
 // (zero, false, nil) when no record exists.
 func (s *Store) LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
 	p := s.RootStepsPath(hostName)
-	b, err := os.ReadFile(p)
+	b, err := readBoundedRegularFile(p, maxRootStepsBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return RootStepRecord{}, false, nil
 	}
@@ -60,6 +62,10 @@ func LoadRootSteps(hostName string) (RootStepRecord, bool, error) {
 
 // SaveRootSteps atomically saves a host's root-step record under s with mode 0600.
 func (s *Store) SaveRootSteps(rec RootStepRecord) error {
+	return s.saveRootStepsContext(context.Background(), rec)
+}
+
+func (s *Store) saveRootStepsContext(ctx context.Context, rec RootStepRecord) error {
 	if rec.AppliedAt.IsZero() {
 		rec.AppliedAt = s.now().UTC()
 	}
@@ -68,16 +74,24 @@ func (s *Store) SaveRootSteps(rec RootStepRecord) error {
 		return fmt.Errorf("encode root-steps record: %w", err)
 	}
 	b = append(b, '\n')
-	return writePrivateAtomic(s.RootStepsPath(rec.Host), b)
+	return writePrivateAtomicContext(ctx, s.RootStepsPath(rec.Host), b)
 }
 
 // SaveRootSteps atomically saves a host's root-step record with mode 0600.
 func SaveRootSteps(rec RootStepRecord) error { return DefaultStore().SaveRootSteps(rec) }
 
-// RecordRootSteps merges rec into any earlier RootStepRecord for rec.Host
-// under s (preserving earlier step IDs and placing new undo lines before
-// earlier undo lines) and writes the result atomically with mode 0600 (spec 14.4.3, 14.4.5).
-func (s *Store) RecordRootSteps(rec RootStepRecord) error {
+// RecordRootStepsContext merges rec into any earlier RootStepRecord for
+// rec.Host under s while holding an exclusive file lock (spec 14.4.3, 14.4.5).
+func (s *Store) RecordRootStepsContext(ctx context.Context, rec RootStepRecord) error {
+	p := s.RootStepsPath(rec.Host)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", filepath.Dir(p), err)
+	}
+	unlock, err := lockPathContext(ctx, p+".lock", 10*time.Second, true)
+	if err != nil {
+		return fmt.Errorf("lock root-steps record: %w", err)
+	}
+	defer unlock()
 	prev, ok, err := s.LoadRootSteps(rec.Host)
 	if err != nil {
 		return err
@@ -85,7 +99,14 @@ func (s *Store) RecordRootSteps(rec RootStepRecord) error {
 	if ok && (prev.User == "" || rec.User == "" || prev.User == rec.User) {
 		rec = mergeRootStepRecords(prev, rec)
 	}
-	return s.SaveRootSteps(rec)
+	return s.saveRootStepsContext(ctx, rec)
+}
+
+// RecordRootSteps merges rec into any earlier RootStepRecord for rec.Host
+// under s (preserving earlier step IDs and placing new undo lines before
+// earlier undo lines) and writes the result atomically with mode 0600 (spec 14.4.3, 14.4.5).
+func (s *Store) RecordRootSteps(rec RootStepRecord) error {
+	return s.RecordRootStepsContext(context.Background(), rec)
 }
 
 // RecordRootSteps delegates to the default Store.

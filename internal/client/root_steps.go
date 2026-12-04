@@ -353,7 +353,7 @@ func RunRootApplyScriptWithHint(ctx context.Context, h Host, t Transport, plan R
 	if err != nil {
 		return err
 	}
-	return storeFromContext(ctx).RecordRootSteps(RootStepRecord{
+	return storeFromContext(ctx).RecordRootStepsContext(ctx, RootStepRecord{
 		Host:         h.Name,
 		User:         plan.User,
 		Steps:        plan.StepIDs(),

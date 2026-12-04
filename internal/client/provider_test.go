@@ -273,3 +273,58 @@ func TestWakeTimeoutReturnsUserErrorAndUsesStore(t *testing.T) {
 		t.Errorf("wake did not pass Store pin path %q to ssh; args=%q", pinPath, string(argsBytes))
 	}
 }
+
+func TestRunProviderUsesStoreHomeAndPreservesCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell provider script")
+	}
+	st := newIsolatedTestStore(t)
+	if err := os.MkdirAll(st.HomeDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(st.HomeDir(), "wake.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nprintf 'from-store-home'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithStore(context.Background(), st)
+	h := Host{Name: "sleepy", SSH: "sleepy", Provider: &Provider{Script: "~/wake.sh"}}
+	out, err := RunProvider(ctx, h, "status")
+	if err != nil || string(out) != "from-store-home" {
+		t.Fatalf("RunProvider(~/) = %q, %v; want from-store-home", out, err)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := RunProvider(cctx, h, "status"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunProvider cancelled = %v, want context.Canceled", err)
+	}
+}
+
+func TestWakeWithTimingCapsProbeTimeoutToDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake ssh")
+	}
+	dir := t.TempDir()
+	providerScript := filepath.Join(dir, "wake.sh")
+	if err := os.WriteFile(providerScript, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeSSH := filepath.Join(dir, "ssh")
+	// Fake ssh sleeps 10s so without clamping the 20s probe timeout would overrun waitFor.
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\nsleep 10\nexit 255\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	st := newIsolatedTestStore(t)
+	h := Host{Name: "sleepy", SSH: "sleepy.example", Provider: &Provider{Script: providerScript}}
+	start := time.Now()
+	err := wakeWithTiming(WithStore(context.Background(), st), h, 150*time.Millisecond, 5*time.Second)
+	elapsed := time.Since(start)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "wake_timeout" {
+		t.Fatalf("wakeWithTiming = %v, want wake_timeout", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("wakeWithTiming took %s for 150ms budget (probe timeout not clamped)", elapsed)
+	}
+}

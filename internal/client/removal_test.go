@@ -313,3 +313,56 @@ func TestSaveHostLockedRespectsLockAndConcurrentHosts(t *testing.T) {
 		t.Fatal("cancelled SaveHostLocked wrote gamma")
 	}
 }
+
+func TestRemovalContextWrappersUseStoreFromContextAndBoundedRead(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	dir := t.TempDir()
+	st := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(dir, "cfg"),
+		StateDir:  filepath.Join(dir, "state"),
+		CacheDir:  filepath.Join(dir, "cache"),
+	})
+	ctx := client.WithStore(context.Background(), st)
+
+	// SaveHostIfUnchanged / LockHost / RemoveHost must target st, not DefaultStore.
+	h := client.Host{Name: "scoped", SSH: "me@scoped"}
+	if err := client.SaveHostIfUnchanged(ctx, nil, h); err != nil {
+		t.Fatalf("SaveHostIfUnchanged: %v", err)
+	}
+	if defHosts, err := client.LoadHosts(); err != nil || len(defHosts) != 0 {
+		t.Fatalf("DefaultStore mutated by scoped SaveHostIfUnchanged: %+v (%v)", defHosts, err)
+	}
+	unlock, err := client.LockHost(ctx, "scoped", "test")
+	if err != nil {
+		t.Fatalf("LockHost: %v", err)
+	}
+	if _, err := st.LockHost(ctx, "scoped", "second"); err == nil {
+		t.Fatal("LockHost did not acquire lock in scoped store")
+	}
+	unlock()
+
+	if _, err := client.RemoveHost(ctx, "scoped", "test"); err != nil {
+		t.Fatalf("RemoveHost: %v", err)
+	}
+	if rem, err := st.LoadHosts(); err != nil || len(rem) != 0 {
+		t.Fatalf("scoped store after RemoveHost = %+v (%v)", rem, err)
+	}
+
+	// Oversized removal record must be rejected by bounded reader.
+	recPath := st.RemovalRecordPath("big")
+	if err := os.MkdirAll(filepath.Dir(recPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := make([]byte, (1<<20)+16)
+	for i := range big {
+		big[i] = ' '
+	}
+	if err := os.WriteFile(recPath, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.LoadRemovalRecord("big"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("LoadRemovalRecord oversized = %v, want size-limit error", err)
+	}
+}

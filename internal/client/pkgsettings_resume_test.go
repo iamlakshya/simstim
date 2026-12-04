@@ -137,4 +137,22 @@ func TestResumeAndResumeSecretsFailClosedOnCorruptConfigAndBadSSHKeys(t *testing
 	if _, err := ResumeSecrets(badHost, Session{ID: "abcd2345"}, nil); err == nil {
 		t.Fatal("ResumeSecrets dropped MergeSSHKeyLayers error for invalid host ssh_keys")
 	}
+
+	// (*Store).ResumeSecrets must read the scoped Store's config.toml even when
+	// DefaultStore's config.toml is corrupt.
+	if err := os.WriteFile(DefaultStore().SettingsPath(), []byte("[broken\n= [[\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scoped := newIsolatedTestStore(t)
+	if err := os.MkdirAll(scoped.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[sandbox]\nssh_keys = [\"KEY_A\"]\n[secrets.KEY_A]\nkind = \"ssh-key\"\nrun = \"echo k\"\n"
+	if err := os.WriteFile(scoped.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := scoped.ResumeSecrets(Host{Name: "box", Trusted: true}, Session{ID: "abcd2345", Secrets: []string{"KEY_A"}, SSHKeys: []string{"KEY_A"}}, nil)
+	if err != nil || len(got) != 1 || got[0] != "KEY_A" {
+		t.Fatalf("scoped.ResumeSecrets = %v (%v), want [KEY_A]", got, err)
+	}
 }

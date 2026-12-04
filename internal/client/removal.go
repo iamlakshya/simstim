@@ -14,7 +14,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
-const hostsLockWait = 10 * time.Second
+const (
+	hostsLockWait         = 10 * time.Second
+	maxRemovalRecordBytes = 1 << 20
+)
 
 // HostStateDir delegates to the default Store.
 func HostStateDir(name string) string { return DefaultStore().HostStateDir(name) }
@@ -43,7 +46,7 @@ type RemovalRecord struct {
 // (zero, false, nil) when no record exists.
 func (s *Store) LoadRemovalRecord(name string) (RemovalRecord, bool, error) {
 	p := s.RemovalRecordPath(name)
-	b, err := os.ReadFile(p)
+	b, err := readBoundedRegularFile(p, maxRemovalRecordBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return RemovalRecord{}, false, nil
 	}
@@ -399,24 +402,24 @@ func SaveRemovalRecord(rec RemovalRecord) error { return DefaultStore().SaveRemo
 // DeleteRemovalRecord delegates to the default Store.
 func DeleteRemovalRecord(name string) error { return DefaultStore().DeleteRemovalRecord(name) }
 
-// LockHost delegates to the default Store.
+// LockHost delegates to the Store carried in ctx (or the default Store).
 func LockHost(ctx context.Context, name, op string) (func(), error) {
-	return DefaultStore().LockHost(ctx, name, op)
+	return storeFromContext(ctx).LockHost(ctx, name, op)
 }
 
-// SaveHostIfUnchanged delegates to the default Store.
+// SaveHostIfUnchanged delegates to the Store carried in ctx (or the default Store).
 func SaveHostIfUnchanged(ctx context.Context, prev *Host, next Host) error {
-	return DefaultStore().SaveHostIfUnchanged(ctx, prev, next)
+	return storeFromContext(ctx).SaveHostIfUnchanged(ctx, prev, next)
 }
 
-// ForgetHostIfUnchanged delegates to the default Store.
+// ForgetHostIfUnchanged delegates to the Store carried in ctx (or the default Store).
 func ForgetHostIfUnchanged(ctx context.Context, prev Host) error {
-	return DefaultStore().ForgetHostIfUnchanged(ctx, prev)
+	return storeFromContext(ctx).ForgetHostIfUnchanged(ctx, prev)
 }
 
-// RemoveHost delegates to the default Store.
+// RemoveHost delegates to the Store carried in ctx (or the default Store).
 func RemoveHost(ctx context.Context, name, op string) (Host, error) {
-	return DefaultStore().RemoveHost(ctx, name, op)
+	return storeFromContext(ctx).RemoveHost(ctx, name, op)
 }
 
 func appendCleanupErr(msgs *[]string, hint, code *string, err error) {

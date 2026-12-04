@@ -2,10 +2,12 @@ package client_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -148,5 +150,56 @@ func TestRootStepRecordUndoAndQuoting(t *testing.T) {
 	}
 	if _, ok, err := client.LoadRootSteps("box"); err != nil || ok {
 		t.Fatalf("after delete = ok:%v err:%v", ok, err)
+	}
+}
+
+func TestRecordRootStepsConcurrentAndBoundedRead(t *testing.T) {
+	dir := t.TempDir()
+	st := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(dir, "cfg"),
+		StateDir:  filepath.Join(dir, "state"),
+		CacheDir:  filepath.Join(dir, "cache"),
+	})
+
+	const n = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- st.RecordRootSteps(client.RootStepRecord{
+				Host:       "box",
+				User:       "dev",
+				Steps:      []string{fmt.Sprintf("step-%02d", i)},
+				UndoScript: fmt.Sprintf("#!/bin/sh\necho undo-%02d\nexit 0\n", i),
+			})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent RecordRootSteps: %v", err)
+		}
+	}
+	got, ok, err := st.LoadRootSteps("box")
+	if err != nil || !ok {
+		t.Fatalf("LoadRootSteps = (%+v, %v, %v)", got, ok, err)
+	}
+	if len(got.Steps) != n {
+		t.Fatalf("merged steps = %v (%d), want all %d steps preserved", got.Steps, len(got.Steps), n)
+	}
+
+	// Oversized root-steps record must be rejected by bounded reader.
+	big := make([]byte, (1<<20)+16)
+	for i := range big {
+		big[i] = ' '
+	}
+	if err := os.WriteFile(st.RootStepsPath("box"), big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.LoadRootSteps("box"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("LoadRootSteps oversized = %v, want size-limit error", err)
 	}
 }

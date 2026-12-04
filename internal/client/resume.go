@@ -76,11 +76,17 @@ func ResumeSecrets(h Host, s Session, passed []string) ([]string, error) {
 // how to pass it. So is a name that no secret could have. The error shows it
 // quoted, since it comes from the host and could hold escapes for the terminal.
 func (s *Store) ResumeSecrets(h Host, sess Session, passed []string) ([]string, error) {
-	own := SecretNames(h, nil)
 	settings, err := s.orDefault().LoadSettingsStrict()
 	if err != nil {
 		return nil, err
 	}
+	return ResumeSecretsWithSettings(settings, h, sess, passed)
+}
+
+// ResumeSecretsWithSettings validates and selects the secrets to fetch when
+// resuming session sess on host h against explicit settings.
+func ResumeSecretsWithSettings(settings Settings, h Host, sess Session, passed []string) ([]string, error) {
+	own := SecretNames(h, nil)
 	var hostSSHKeys []string
 	if h.Sandbox != nil {
 		hostSSHKeys = h.Sandbox.SSHKeys
