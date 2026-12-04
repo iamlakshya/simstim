@@ -228,10 +228,11 @@ func TestPathPluginWaitDelayGracefulInterruptAndPreStartCancel(t *testing.T) {
 	defer pr.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	gracefulRoot := Root()
 	done := make(chan int, 1)
 	go func() {
 		var gErr bytes.Buffer
-		c, _ := tryRunPlugin(ctx, Root(), []string{"graceful"}, &IOStreams{
+		c, _ := tryRunPlugin(ctx, gracefulRoot, []string{"graceful"}, &IOStreams{
 			In:     strings.NewReader(""),
 			Out:    pw,
 			ErrOut: &gErr,

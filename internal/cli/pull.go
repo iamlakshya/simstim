@@ -287,29 +287,38 @@ func pullSessionGit(ctx context.Context, cmd *cobra.Command, h client.Host, conn
 		return nil, err
 	}
 	if useBundle {
-		recordHead := res.CommitHead
-		if recordHead == "" && !res.HasDirty && !res.NothingNew {
-			recordHead = res.Head
-		}
-		if recordHead != "" {
-			if rerr := recordPulled(ctx, h, conn, s.ID, recordHead); rerr != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				if errors.Is(rerr, context.Canceled) {
-					return nil, rerr
-				}
-				if !jsonOn(cmd) {
-					printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
-				}
-				return nil, recordPulledError(cmd, h, s, res, apply, rerr)
-			}
+		if err := recordPulledResult(ctx, cmd, h, conn, s, res, includeDirty, apply); err != nil {
+			return nil, err
 		}
 	}
 	if !jsonOn(cmd) {
 		printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
 	}
 	return &res, nil
+}
+
+func recordPulledResult(ctx context.Context, cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session, res client.PullBundleResult, includeDirty, apply bool) error {
+	recordHead := res.CommitHead
+	if recordHead == "" && !res.HasDirty && !res.NothingNew {
+		recordHead = res.Head
+	}
+	if recordHead == "" {
+		return nil
+	}
+	rerr := recordPulled(ctx, h, conn, s.ID, recordHead)
+	if rerr == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(rerr, context.Canceled) {
+		return rerr
+	}
+	if !jsonOn(cmd) {
+		printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
+	}
+	return recordPulledError(cmd, h, s, res, apply, rerr) //nolint:contextcheck // its Try: line parses a command line, which builds the command tree and runs nothing
 }
 
 var recordPulled = recordPulledOnHost
