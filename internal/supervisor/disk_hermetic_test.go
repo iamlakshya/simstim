@@ -192,8 +192,8 @@ func TestDirSizeBoundedEarlyExitBudgetCancelAndErrors(t *testing.T) {
 		t.Fatalf("dirSizeBounded(limit=700) = (%d, %v, %v), want >700 and <3072 with no error/budgetHit", used, budgetHit, err)
 	}
 
-	// 2. Entry budget stops walk and reports budgetHit.
-	_, budgetHit, err = dirSizeBounded(root, 1<<20, nil, 2, time.Second)
+	// 2. Entry budget stops walk and reports budgetHit (with unbounded duration).
+	_, budgetHit, err = dirSizeBounded(root, 1<<20, nil, 2, 0)
 	if err != nil || !budgetHit {
 		t.Fatalf("dirSizeBounded(maxEntries=2) = (budgetHit=%v, err=%v), want (true, nil)", budgetHit, err)
 	}

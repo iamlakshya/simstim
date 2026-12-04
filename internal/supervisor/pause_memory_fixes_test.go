@@ -512,11 +512,11 @@ type wedgedPauseSandbox struct {
 	retryKillCh  chan struct{}
 }
 
-func (*wedgedPauseSandbox) Start(context.Context) (net.Conn, error)      { return nil, nil }
-func (*wedgedPauseSandbox) Stop(context.Context, time.Duration) error    { return nil }
+func (*wedgedPauseSandbox) Start(context.Context) (net.Conn, error)        { return nil, nil }
+func (*wedgedPauseSandbox) Stop(context.Context, time.Duration) error      { return nil }
 func (*wedgedPauseSandbox) PauseAndSnapshot(context.Context, string) error { return nil }
-func (*wedgedPauseSandbox) ResumeVM(context.Context) error               { return nil }
-func (w *wedgedPauseSandbox) ShutdownVMM(context.Context) error          { return w.shutdownErr }
+func (*wedgedPauseSandbox) ResumeVM(context.Context) error                 { return nil }
+func (w *wedgedPauseSandbox) ShutdownVMM(context.Context) error            { return w.shutdownErr }
 
 func (w *wedgedPauseSandbox) Kill() error {
 	if n := w.killCalls.Add(1); n >= 2 && w.retryKillCh != nil {
