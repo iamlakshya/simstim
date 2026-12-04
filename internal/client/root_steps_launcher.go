@@ -96,24 +96,24 @@ func LauncherRootStep(user, sourcePath, sha256Hex string) (RootStepItem, error) 
 
 	applyBody := []string{
 		fmt.Sprintf("if [ -L %s ] || [ -d %s ]; then exit 1; fi", qDir, qBin),
-		fmt.Sprintf("install -d -m 0755 -o root -g root %s", qDir),
+		"install -d -m 0755 -o root -g root " + qDir,
 		fmt.Sprintf("if [ ! -f %s ] || [ -L %s ]; then exit 1; fi", qSrc, qSrc),
 		fmt.Sprintf("_bin_tmp=$(mktemp %s)", SingleQuotePOSIX(installPath+".XXXXXX")),
 		fmt.Sprintf("install -m 0600 -o root -g root %s \"$_bin_tmp\"", qSrc),
 		fmt.Sprintf("if ! printf '%%s  %%s\\n' %s \"$_bin_tmp\" | sha256sum -c - >/dev/null; then exit 1; fi",
 			SingleQuotePOSIX(sha256Hex)),
 		`chmod 0755 "$_bin_tmp"`,
-		fmt.Sprintf(`mv -f "$_bin_tmp" %s`, qBin),
+		`mv -f "$_bin_tmp" ` + qBin,
 		`_bin_tmp=""`,
 		fmt.Sprintf("if [ -L %s ] || [ -d %s ]; then exit 1; fi", qSudoersDir, qSudoers),
-		fmt.Sprintf("install -d -m 0750 -o root -g root %s", qSudoersDir),
+		"install -d -m 0750 -o root -g root " + qSudoersDir,
 		fmt.Sprintf("_sudoers_tmp=$(mktemp %s)", SingleQuotePOSIX(sudoersPath+".XXXXXX")),
 		fmt.Sprintf("(umask 077; printf '%%s\\n' %s > \"$_sudoers_tmp\")", SingleQuotePOSIX(sudoersLine)),
 		`chown root:root "$_sudoers_tmp"`,
 		`chmod 0440 "$_sudoers_tmp"`,
 		`if [ -x /usr/sbin/visudo ]; then _visudo=/usr/sbin/visudo; else _visudo=visudo; fi`,
 		`if ! "$_visudo" -cf "$_sudoers_tmp"; then exit 1; fi`,
-		fmt.Sprintf(`mv -f "$_sudoers_tmp" %s`, qSudoers),
+		`mv -f "$_sudoers_tmp" ` + qSudoers,
 		`_sudoers_tmp=""`,
 	}
 

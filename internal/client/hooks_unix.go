@@ -43,5 +43,8 @@ func runOwnedCmd(cmd *exec.Cmd, waitDelay time.Duration, isolateTree bool) error
 	if isolateTree && cmd.Process != nil && cmd.Process.Pid > 0 {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("run command: %w", err)
+	}
+	return nil
 }

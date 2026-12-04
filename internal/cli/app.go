@@ -178,9 +178,6 @@ func (a *app) warnBrokenConfigOnce(ctx context.Context, cmd *cobra.Command, warn
 }
 
 func loadSettingsContext(ctx context.Context, cmd *cobra.Command) client.Settings {
-	if cmd != nil && ctx == nil {
-		ctx = cmd.Context()
-	}
 	a := attachedApp(ctx)
 	var st *client.Store
 	if a != nil {

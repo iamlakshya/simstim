@@ -209,7 +209,7 @@ func OpenSSHPresence(ctx context.Context, t Transport, h Host, sessionID string)
 	)
 	if bs.keepAlive > 0 {
 		var kaCtx context.Context
-		kaCtx, kaCancel = context.WithCancel(context.Background())
+		kaCtx, kaCancel = context.WithCancel(context.WithoutCancel(ctx))
 		kaDone = make(chan struct{})
 		go func() {
 			defer close(kaDone)
