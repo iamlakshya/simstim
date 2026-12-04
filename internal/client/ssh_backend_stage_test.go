@@ -144,6 +144,64 @@ func TestOpenStageSFTPCancelsPostHandshakeTransferAndClose(t *testing.T) {
 	}
 }
 
+func TestOpenSessionSFTPCloseTerminatesStalledServer(t *testing.T) {
+	t.Parallel()
+	proc := newBlockingStageProc()
+	tr := &blockingStageTransport{proc: proc}
+
+	// Simulate an SFTP server that completes handshake then stalls forever
+	// even after stdin closes (e.g. hung SSH network transport).
+	go func() {
+		var hdr [4]byte
+		if _, err := io.ReadFull(proc.stdinR, hdr[:]); err != nil {
+			return
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		if _, err := io.CopyN(io.Discard, proc.stdinR, int64(n)); err != nil {
+			return
+		}
+		resp := []byte{0, 0, 0, 5, 2, 0, 0, 0, 3}
+		_, _ = proc.stdoutW.Write(resp)
+		<-proc.done
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sc, closer, err := openSFTPOn(ctx, tr, Host{Name: "box"}, "abcd2345", false)
+	if err != nil {
+		t.Fatalf("openSFTPOn handshake: %v", err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
+	defer stop()
+
+	done := make(chan error, 1)
+	go func() {
+		_, serr := sc.Stat("/stalled")
+		done <- serr
+	}()
+	time.Sleep(30 * time.Millisecond)
+	start := time.Now()
+	cancel()
+
+	select {
+	case serr := <-done:
+		if serr == nil {
+			t.Fatal("expected Stat to fail when context cancelled")
+		}
+	case <-time.After(2 * time.Second):
+		proc.Kill()
+		t.Fatal("Stat stayed blocked for 2s after context cancellation and closer.Close()")
+	}
+	_ = closer.Close()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("post-cancel close took too long: %v", elapsed)
+	}
+	if !proc.killed.Load() || !proc.waited.Load() {
+		t.Fatalf("proc not terminated and joined: killed=%v waited=%v", proc.killed.Load(), proc.waited.Load())
+	}
+}
+
 func TestStoreIsolatedTrustAndCopyIn(t *testing.T) {
 	t.Parallel()
 	dirA := t.TempDir()

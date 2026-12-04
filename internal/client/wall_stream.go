@@ -131,17 +131,39 @@ func openSessionSFTPOnOpts(ctx context.Context, t Transport, h Host, s *Session,
 		_ = closer.Close()
 		return nil, nil, ctx.Err()
 	}
+	var (
+		closeOnce sync.Once
+		closeErr  error
+	)
 	allClose := closeFunc(func() error {
-		unregisterSFTPReadDirGuard(sc)
-		cerr := sc.Close()
-		lerr := closer.Close()
-		if cerr != nil {
-			return fmt.Errorf("close SFTP client: %w", cerr)
-		}
-		if lerr != nil {
-			return fmt.Errorf("close sandbox SFTP stream: %w", lerr)
-		}
-		return nil
+		closeOnce.Do(func() {
+			unregisterSFTPReadDirGuard(sc)
+			scDone := make(chan error, 1)
+			go func() {
+				scDone <- sc.Close()
+			}()
+			var lerr error
+			timer := time.NewTimer(250 * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case cerr := <-scDone:
+				lerr = closer.Close()
+				if cerr != nil {
+					closeErr = fmt.Errorf("close SFTP client: %w", cerr)
+					return
+				}
+			case <-timer.C:
+				lerr = closer.Close()
+				if cerr := <-scDone; cerr != nil {
+					closeErr = fmt.Errorf("close SFTP client: %w", cerr)
+					return
+				}
+			}
+			if lerr != nil {
+				closeErr = fmt.Errorf("close sandbox SFTP stream: %w", lerr)
+			}
+		})
+		return closeErr
 	})
 	return sc, allClose, nil
 }

@@ -123,19 +123,25 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 		closeOnce.Do(func() {
 			defer stopStage()
 			unregisterSFTPReadDirGuard(sc)
-			cerr := sc.Close()
-			_ = proc.Stdin().Close()
-			if stage && ctx.Err() != nil {
-				killProc()
-			}
+			scDone := make(chan error, 1)
+			go func() {
+				scDone <- sc.Close()
+			}()
 			waitDone := make(chan struct{})
 			go func() {
 				_ = proc.Wait()
 				close(waitDone)
 			}()
+			if stage && ctx.Err() != nil {
+				killProc()
+			}
+			grace := 250 * time.Millisecond
 			if stage {
-				timer := time.NewTimer(5 * time.Second)
-				defer timer.Stop()
+				grace = 5 * time.Second
+			}
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+			if stage {
 				select {
 				case <-waitDone:
 				case <-ctx.Done():
@@ -146,8 +152,14 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 					<-waitDone
 				}
 			} else {
-				<-waitDone
+				select {
+				case <-waitDone:
+				case <-timer.C:
+					killProc()
+					<-waitDone
+				}
 			}
+			cerr := <-scDone
 			if cerr != nil {
 				closeErr = fmt.Errorf("close SFTP client: %w", cerr)
 			}

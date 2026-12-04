@@ -2,9 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 
+	"github.com/pkg/sftp"
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -75,35 +79,64 @@ func executeCP(cmd *cobra.Command, args []string, force, allowFlagged, asJSON bo
 	return runCPDirection(cmd, settings, dstHost+"/"+dstSess, "to_session", args[0], args[1], dstPath, opt, asJSON)
 }
 
+type sftpSessionOpener func(context.Context, client.Host, *client.Session) (*sftp.Client, io.Closer, error)
+
 func runCPDirection(cmd *cobra.Command, settings client.Settings, target, direction, srcArg, dstArg, remotePath string, opt client.CopyOptions, asJSON bool) error {
-	return runCP(cmd, target, func(ctx context.Context, h client.Host, s *client.Session) error {
-		var err error
-		if opt.MaxBytes, err = cpMaxFor(settings, h, opt.MaxBytes); err != nil {
-			return err
+	return runCPDirectionWith(cmd, settings, target, direction, srcArg, dstArg, remotePath, opt, asJSON, client.OpenSessionSFTP)
+}
+
+func runCPDirectionWith(
+	cmd *cobra.Command,
+	settings client.Settings,
+	target, direction, srcArg, dstArg, remotePath string,
+	opt client.CopyOptions,
+	asJSON bool,
+	openSFTP sftpSessionOpener,
+) error {
+	h, s, err := resolveCPSession(cmd, target)
+	if err != nil {
+		return err
+	}
+	if opt.MaxBytes, err = cpMaxFor(settings, h, opt.MaxBytes); err != nil {
+		return err
+	}
+	ctx := cmd.Context()
+	sc, closer, err := openSFTP(ctx, h, s)
+	if err != nil {
+		return err
+	}
+	var closeOnce sync.Once
+	closeSFTP := func() {
+		closeOnce.Do(func() { _ = closer.Close() })
+	}
+	stopCancel := context.AfterFunc(ctx, closeSFTP)
+	defer func() {
+		stopCancel()
+		closeSFTP()
+	}()
+	sopt := sessionCopyOptions(opt, s)
+	var res client.CopyResult
+	wherePrefix := "to"
+	if direction == "from_session" {
+		wherePrefix = "from"
+		res, err = client.CopyFromSFTP(sc, remotePath, dstArg, sopt)
+	} else {
+		res, err = client.CopyToSFTP(sc, srcArg, remotePath, sopt)
+	}
+	stopCancel()
+	closeSFTP()
+	if err != nil {
+		var ce *cancelError
+		if ctx.Err() != nil && !errors.Is(err, errInterrupted) && !errors.As(err, &ce) {
+			return ctx.Err()
 		}
-		sc, closer, err := client.OpenSessionSFTP(ctx, h, s)
-		if err != nil {
-			return err
-		}
-		defer closer.Close()
-		sopt := sessionCopyOptions(opt, s)
-		var res client.CopyResult
-		wherePrefix := "to"
-		if direction == "from_session" {
-			wherePrefix = "from"
-			res, err = client.CopyFromSFTP(sc, remotePath, dstArg, sopt)
-		} else {
-			res, err = client.CopyToSFTP(sc, srcArg, remotePath, sopt)
-		}
-		if err != nil {
-			return err
-		}
-		if asJSON {
-			return printJSONCmd(cmd, mapCopyResult(direction, h.Name, *s, srcArg, dstArg, res))
-		}
-		reportCP(cmd, "Copied", res, fmt.Sprintf("%s %s on %s", wherePrefix, client.CleanLine(s.Name), h.Name))
-		return nil
-	})
+		return err
+	}
+	if asJSON {
+		return printJSONCmd(cmd, mapCopyResult(direction, h.Name, *s, srcArg, dstArg, res))
+	}
+	reportCP(cmd, "Copied", res, fmt.Sprintf("%s %s on %s", wherePrefix, client.CleanLine(s.Name), h.Name))
+	return nil
 }
 
 // cpMaxFor returns the cp cap for h: the host's own sandbox size when one is
@@ -139,8 +172,14 @@ func sessionCopyOptions(base client.CopyOptions, s *client.Session) client.CopyO
 	return base
 }
 
-func runCP(cmd *cobra.Command, target string, fn func(context.Context, client.Host, *client.Session) error) error {
-	return withSession(cmd, target, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+// resolveCPSession resolves target and checks api.FeatureSFTP over a short-lived
+// discovery connection that closes before SFTP opens.
+func resolveCPSession(cmd *cobra.Command, target string) (client.Host, *client.Session, error) {
+	var (
+		host client.Host
+		sess *client.Session
+	)
+	err := withSession(cmd, target, func(_ context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 		if !conn.HasFeature(api.FeatureSFTP) {
 			return &client.UserError{
 				Msg:  "the helper on " + h.Name + " is too old for SFTP file copy",
@@ -148,8 +187,11 @@ func runCP(cmd *cobra.Command, target string, fn func(context.Context, client.Ho
 				Code: "helper_old",
 			}
 		}
-		return fn(ctx, h, s)
+		cp := *s
+		host, sess = h, &cp
+		return nil
 	})
+	return host, sess, err
 }
 
 // parseCPSpec checks whether arg has the remote form <host>/<session>:<path>.

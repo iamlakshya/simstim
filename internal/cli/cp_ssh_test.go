@@ -2,15 +2,20 @@ package cli
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"go/parser"
 	"go/token"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -228,5 +233,113 @@ func TestSSHProxyWakesStoppedSessionAndBadges(t *testing.T) {
 	withSSH.Wall = nil
 	if got := stateLabel(withSSH); got != "working" {
 		t.Errorf("stateLabel(no SSH) = %q, want %q", got, "working")
+	}
+}
+
+type stalledSFTPCloser struct {
+	calls atomic.Int32
+	once  sync.Once
+	fn    func()
+}
+
+func (c *stalledSFTPCloser) Close() error {
+	c.calls.Add(1)
+	c.once.Do(c.fn)
+	return nil
+}
+
+func newStalledSFTPClient(t *testing.T) (*sftp.Client, *stalledSFTPCloser) {
+	t.Helper()
+	sr, sw := io.Pipe()
+	or, ow := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var hdr [4]byte
+		if _, err := io.ReadFull(sr, hdr[:]); err != nil {
+			return
+		}
+		n := binary.BigEndian.Uint32(hdr[:])
+		if _, err := io.CopyN(io.Discard, sr, int64(n)); err != nil {
+			return
+		}
+		_, _ = ow.Write([]byte{0, 0, 0, 5, 2, 0, 0, 0, 3})
+		_, _ = io.Copy(io.Discard, sr)
+	}()
+	sc, err := sftp.NewClientPipe(or, sw)
+	if err != nil {
+		_ = sw.Close()
+		_ = ow.Close()
+		t.Fatalf("sftp.NewClientPipe: %v", err)
+	}
+	cl := &stalledSFTPCloser{
+		fn: func() {
+			_ = sw.Close()
+			_ = ow.Close()
+			_ = sr.Close()
+			_ = or.Close()
+			_ = sc.Close()
+			<-done
+		},
+	}
+	return sc, cl
+}
+
+func TestCPDirectionCancelsStalledTransferAndDropsDiscoveryDeadline(t *testing.T) {
+	newTestHost(t)
+	id := newSession(t, "work", "sleep", "60")
+	localFile := filepath.Join(t.TempDir(), "in.txt")
+	if err := os.WriteFile(localFile, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localDst := t.TempDir()
+
+	for _, dir := range []string{"from_session", "to_session"} {
+		t.Run(dir, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cmd := cpCmd()
+			ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: io.Discard}
+			attachIO(cmd, ios)
+			cmd.SetContext(withApp(withIO(ctx, ios), defaultApp()))
+
+			var openHasDeadline bool
+			var closer *stalledSFTPCloser
+			openSFTP := func(octx context.Context, _ client.Host, _ *client.Session) (*sftp.Client, io.Closer, error) {
+				_, openHasDeadline = octx.Deadline()
+				var sc *sftp.Client
+				sc, closer = newStalledSFTPClient(t)
+				go func() {
+					time.Sleep(30 * time.Millisecond)
+					cancel()
+				}()
+				return sc, closer, nil
+			}
+			start := time.Now()
+			err := runCPDirectionWith(
+				cmd,
+				client.Settings{},
+				"box/"+id,
+				dir,
+				localFile,
+				localDst,
+				"stalled.txt",
+				client.CopyOptions{MaxBytes: 1 << 20},
+				false,
+				openSFTP,
+			)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("runCPDirectionWith(%s) err = %v, want context.Canceled", dir, err)
+			}
+			if openHasDeadline {
+				t.Fatalf("runCPDirectionWith(%s) inherited withSession 60s deadline into openSFTP", dir)
+			}
+			if closer == nil || closer.calls.Load() != 1 {
+				t.Fatalf("closer.Close() calls = %v, want exactly 1", closer)
+			}
+			if time.Since(start) > 2*time.Second {
+				t.Fatalf("runCPDirectionWith(%s) took too long to cancel: %v", dir, time.Since(start))
+			}
+		})
 	}
 }
