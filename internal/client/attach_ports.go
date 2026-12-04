@@ -425,7 +425,7 @@ func (f *attachPortForwarder) startOneForward(ctx context.Context, port int, p P
 	}
 	delete(f.failed, port)
 	delete(f.pendingRevoke, port)
-	release := RegisterActiveForward(f.host.Name, f.sessionID, pair.Remote, pair.Local)
+	release := storeFromContext(ctx).RegisterActiveForward(f.host.Name, f.sessionID, pair.Remote, pair.Local)
 	f.active[port] = &runningPortForward{
 		pair:       pair,
 		ownedGrant: ownedGrant,

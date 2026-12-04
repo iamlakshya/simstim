@@ -127,14 +127,22 @@ func TestAttachPortForwarderLeasedConcurrentAndPolicyGrants(t *testing.T) {
 	}
 
 	h := Host{Name: "box", SSH: "dev@box"}
-	stop1 := startAttachPortForwarder(context.Background(), h, "abcd2345", true, nil, nil, nil)
+	iso := NewStore(Roots{StateDir: t.TempDir()})
+	isoCtx := WithStore(context.Background(), iso)
+	stop1 := startAttachPortForwarder(isoCtx, h, "abcd2345", true, nil, nil, nil)
 	waitUntil(t, 5*time.Second, "first attach acquires leases for 3000 and 8080", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return len(leases[3000]) == 1 && len(leases[8080]) == 1
 	})
+	if rec, ok := iso.LookupActiveForward("box", "abcd2345", 3000); !ok || rec.LocalPort != 3000 {
+		t.Fatalf("iso.LookupActiveForward(3000) = (%+v, %v), want active local port 3000", rec, ok)
+	}
+	if _, ok := DefaultStore().LookupActiveForward("box", "abcd2345", 3000); ok {
+		t.Fatal("isolated attach port forward leaked marker into DefaultStore")
+	}
 
-	stop2 := startAttachPortForwarder(context.Background(), h, "abcd2345", true, nil, nil, nil)
+	stop2 := startAttachPortForwarder(isoCtx, h, "abcd2345", true, nil, nil, nil)
 	waitUntil(t, 5*time.Second, "second attach acquires distinct leases for 3000 and 8080", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -160,6 +168,9 @@ func TestAttachPortForwarderLeasedConcurrentAndPolicyGrants(t *testing.T) {
 
 	// Detaching attach 2 releases the remaining leases cleanly.
 	stop2()
+	if _, ok := iso.LookupActiveForward("box", "abcd2345", 3000); ok {
+		t.Fatal("iso.LookupActiveForward(3000) still active after both attaches stopped")
+	}
 	mu.Lock()
 	if len(leases[3000]) != 0 || len(leases[8080]) != 0 {
 		t.Fatalf("after stop2 leases = 3000:%v 8080:%v, want 0", leases[3000], leases[8080])
