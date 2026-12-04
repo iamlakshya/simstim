@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,11 +11,13 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 // UploadMirrorStage uploads a PreparedMirror's git bundle/patch/untracked files
@@ -93,6 +96,9 @@ func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64) (a
 		for _, rel := range s.UntrackedFiles {
 			n, werr := uploadCheckedMirrorFile(sc, baseDir, rel, path.Join(untrackedRel, rel), remaining)
 			if werr != nil {
+				if errors.Is(werr, errCopyTooBig) {
+					return api.SeedRepoSpec{}, mirrorDirtyTooBigError((cpMax-remaining)+n, cpMax)
+				}
 				return api.SeedRepoSpec{}, werr
 			}
 			remaining -= n
@@ -288,18 +294,20 @@ func StartMirroredSessionWith(
 	if err != nil {
 		return nil, err
 	}
-	cleanupDeferred := func() {
+	cleanupDeferred := func(origErr error) error {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		_, _ = conn.Delete(cctx, s.ID)
+		if _, derr := conn.Delete(cctx, s.ID); derr != nil {
+			return attachMirrorCleanupError(origErr, h.Name, s.ID, derr)
+		}
+		return origErr
 	}
 
 	uctx, ucancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer ucancel()
 	sc, closer, err := OpenStageSFTP(uctx, h, s.ID)
 	if err != nil {
-		cleanupDeferred()
-		return nil, err
+		return nil, cleanupDeferred(err)
 	}
 	stopUploadCancel := context.AfterFunc(uctx, func() { _ = closer.Close() })
 	defer stopUploadCancel()
@@ -308,11 +316,10 @@ func StartMirroredSessionWith(
 		copyFiles, err = UploadCopyIn(sc, m.CopyItems, m.CopyInMax, DefaultCopyInMaxEntries)
 		if err != nil {
 			_ = closer.Close()
-			cleanupDeferred()
 			if uerr := uctx.Err(); uerr != nil {
-				return nil, uerr
+				err = uerr
 			}
-			return nil, err
+			return nil, cleanupDeferred(err)
 		}
 	}
 	seeds, wsCopy, err := UploadMirrorStage(sc, m)
@@ -323,18 +330,16 @@ func StartMirroredSessionWith(
 	stopUploadCancel()
 	closeErr := closer.Close()
 	if err != nil {
-		cleanupDeferred()
 		if uerr := uctx.Err(); uerr != nil {
-			return nil, uerr
+			err = uerr
 		}
-		return nil, err
+		return nil, cleanupDeferred(err)
 	}
 	if closeErr != nil {
-		cleanupDeferred()
 		if uerr := uctx.Err(); uerr != nil {
-			return nil, uerr
+			return nil, cleanupDeferred(uerr)
 		}
-		return nil, fmt.Errorf("close staging SFTP connection: %w", closeErr)
+		return nil, cleanupDeferred(fmt.Errorf("close staging SFTP connection: %w", closeErr))
 	}
 
 	sctx, scancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -357,7 +362,7 @@ func StartMirroredSessionWith(
 	})
 	if err != nil {
 		if _, leftRecord := StartFailedSessionData(err); !leftRecord {
-			cleanupDeferred()
+			return nil, cleanupDeferred(err)
 		}
 		return nil, err
 	}
@@ -383,4 +388,61 @@ func ResumeMirroredSession(ctx context.Context, conn *Conn, sessionID, localDir,
 		a.GitUserEmail = ref.GitUserEmail
 	}
 	return conn.Resume(ctx, a)
+}
+
+type deferredCleanupError struct {
+	*UserError
+	err error
+}
+
+func (e *deferredCleanupError) Unwrap() error { return e.err }
+
+func (e *deferredCleanupError) As(target any) bool {
+	if p, ok := target.(**UserError); ok {
+		*p = e.UserError
+		return true
+	}
+	return false
+}
+
+func attachMirrorCleanupError(origErr error, hostName, sessionID string, cleanupErr error) error {
+	addr := sessionID
+	if hostName != "" {
+		addr = hostName + "/" + sessionID
+	}
+	rmArg := "<host>/<session>"
+	if (hostName == "" || ValidHostName(hostName)) && api.ValidSessionID(sessionID) {
+		rmArg = ShellQuote(addr)
+	}
+	code, kind := "cleanup_failed", KindFailed
+	var data json.RawMessage
+	msg := strings.TrimRight(strings.TrimSpace(origErr.Error()), ".")
+	var ue *UserError
+	if errors.As(origErr, &ue) && ue != nil {
+		if ue.Code != "" {
+			code = ue.Code
+		}
+		kind = ue.Kind
+		data = ue.Data
+		msg = strings.TrimRight(strings.TrimSpace(ue.Msg), ".")
+	} else if errors.Is(origErr, context.Canceled) {
+		code = "cancelled"
+		kind = KindCancelled
+	}
+	note := fmt.Sprintf("Staged session %s could not be removed (%v)", CleanLine(addr), cleanupErr)
+	if msg == "" {
+		msg = note
+	} else {
+		msg = msg + ". " + note
+	}
+	return &deferredCleanupError{
+		UserError: &UserError{
+			Msg:  msg,
+			Hint: brand.Name + " rm " + rmArg,
+			Code: code,
+			Data: data,
+			Kind: kind,
+		},
+		err: errors.Join(origErr, cleanupErr),
+	}
 }
