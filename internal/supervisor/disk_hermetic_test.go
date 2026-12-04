@@ -3,14 +3,20 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // abundantTestDiskUsage returns a healthy 50% free reading (50 GiB of 100 GiB)
@@ -221,5 +227,152 @@ func TestDirSizeBoundedEarlyExitBudgetCancelAndErrors(t *testing.T) {
 		if used != 6*512 {
 			t.Fatalf("dirSizeBounded readable peer total = %d, want %d", used, 6*512)
 		}
+	}
+}
+
+func TestCheckDiskResumesAcrossBudgetAndEnforcesTotalCap(t *testing.T) {
+	origMax := diskWalkMaxEntriesForTest
+	origTotal := diskWalkMaxTotalEntriesForTest
+	origDur := diskWalkMaxDurationForTest
+	diskWalkMaxEntriesForTest = 2
+	diskWalkMaxTotalEntriesForTest = 20
+	diskWalkMaxDurationForTest = time.Second
+	t.Cleanup(func() {
+		diskWalkMaxEntriesForTest = origMax
+		diskWalkMaxTotalEntriesForTest = origTotal
+		diskWalkMaxDurationForTest = origDur
+	})
+
+	newTestDiskSup := func(t *testing.T, id string, diskMax int64) (*Supervisor, string) {
+		t.Helper()
+		home := testhome.TempDir(t, "dskres-")
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_RUNTIME_DIR", filepath.Join(home, "run"))
+		sessDir := paths.SessionDir(id)
+		if err := os.MkdirAll(sessDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		aud, err := openAuditLog(paths.AuditLog(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = aud.Close() })
+		m := &host.Manifest{
+			Schema: 1,
+			ID:     id,
+			Name:   "disk-resume",
+			Limits: host.Limits{DiskMax: diskMax},
+			Wall:   &host.WallRecord{Level: "process", Driver: "process"},
+		}
+		sup := &Supervisor{
+			id:     id,
+			opt:    Options{DiskCheckInterval: time.Nanosecond, DiskUsageFunc: abundantTestDiskUsage},
+			log:    slog.New(slog.DiscardHandler),
+			audit:  aud,
+			m:      m,
+			stopCh: make(chan stopRequest, 1),
+			doneCh: make(chan struct{}),
+		}
+		t.Cleanup(sup.closeDiskWalk)
+		return sup, sessDir
+	}
+
+	// 1. Flat directory with more entries than diskWalkMaxEntriesForTest plus a
+	// nested large file hidden beyond the first slice: resuming across ticks must
+	// eventually reach the large file and trigger disk_full instead of restarting.
+	sup1, sessDir1 := newTestDiskSup(t, "dskr1234", 1024)
+	for i := range 6 {
+		p := filepath.Join(sessDir1, fmt.Sprintf("tiny-%02d.txt", i))
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nested := filepath.Join(sessDir1, "sub")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "big.bin"), make([]byte, 2048), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	triggered := false
+	for i := range 10 {
+		sup1.checkDisk(now.Add(time.Duration(i) * time.Millisecond))
+		select {
+		case req := <-sup1.stopCh:
+			if req.kind != stopKindDiskFull || !strings.Contains(req.reason, "above disk_max") {
+				t.Fatalf("unexpected stopReq: %+v", req)
+			}
+			triggered = true
+		default:
+		}
+		if triggered {
+			break
+		}
+	}
+	if !triggered {
+		t.Fatal("checkDisk did not detect large file hidden beyond per-check traversal budget")
+	}
+	if sup1.diskWalk != nil {
+		t.Fatal("diskWalk was not closed and cleared after triggering disk_full")
+	}
+
+	// 2. Tree exceeding diskWalkMaxTotalEntriesForTest (all small files under
+	// disk_max) triggers a conservative disk_full stop instead of bypassing disk_max.
+	diskWalkMaxEntriesForTest = 2
+	diskWalkMaxTotalEntriesForTest = 5
+	sup2, sessDir2 := newTestDiskSup(t, "dskr2345", 1<<20)
+	for i := range 8 {
+		p := filepath.Join(sessDir2, fmt.Sprintf("f-%02d.txt", i))
+		if err := os.WriteFile(p, []byte("a"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	triggeredCap := false
+	for i := range 6 {
+		sup2.checkDisk(now.Add(time.Duration(i) * time.Millisecond))
+		select {
+		case req := <-sup2.stopCh:
+			if req.kind != stopKindDiskFull || !strings.Contains(req.reason, "measurement limit") {
+				t.Fatalf("unexpected cap stopReq: %+v", req)
+			}
+			triggeredCap = true
+		default:
+		}
+		if triggeredCap {
+			break
+		}
+	}
+	if !triggeredCap {
+		t.Fatal("checkDisk did not trigger conservative disk_full when total entry cap was exceeded")
+	}
+	if sup2.diskWalk != nil {
+		t.Fatal("diskWalk was not closed and cleared after hitting total entry cap")
+	}
+
+	// 3. Tree under both disk_max and total entry cap finishes across slices and
+	// clears s.diskWalk cleanly without triggering disk_full.
+	diskWalkMaxEntriesForTest = 2
+	diskWalkMaxTotalEntriesForTest = 20
+	sup3, sessDir3 := newTestDiskSup(t, "dskr3456", 1<<20)
+	for i := range 5 {
+		p := filepath.Join(sessDir3, fmt.Sprintf("ok-%02d.txt", i))
+		if err := os.WriteFile(p, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 6 {
+		sup3.checkDisk(now.Add(time.Duration(i) * time.Millisecond))
+	}
+	select {
+	case req := <-sup3.stopCh:
+		t.Fatalf("unexpected stopReq on healthy tree: %+v", req)
+	default:
+	}
+	if sup3.diskWalk != nil {
+		t.Fatal("diskWalk was not cleared after completing sweep")
 	}
 }

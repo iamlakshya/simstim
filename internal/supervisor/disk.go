@@ -23,10 +23,39 @@ const (
 	// question 101).
 	defaultDiskFreePercent = 5
 
-	diskWalkBatchSize   = 256
-	diskWalkMaxEntries  = 200_000
-	diskWalkMaxDuration = 2 * time.Second
+	diskWalkBatchSize       = 256
+	diskWalkMaxEntries      = 200_000
+	diskWalkMaxTotalEntries = 2_000_000
+	diskWalkMaxDuration     = 2 * time.Second
 )
+
+// Test hooks for disk walk budgets. Zero uses production defaults.
+var (
+	diskWalkMaxEntriesForTest      int
+	diskWalkMaxTotalEntriesForTest int
+	diskWalkMaxDurationForTest     time.Duration
+)
+
+func effectiveDiskWalkMaxEntries() int {
+	if diskWalkMaxEntriesForTest > 0 {
+		return diskWalkMaxEntriesForTest
+	}
+	return diskWalkMaxEntries
+}
+
+func effectiveDiskWalkMaxTotalEntries() int {
+	if diskWalkMaxTotalEntriesForTest > 0 {
+		return diskWalkMaxTotalEntriesForTest
+	}
+	return diskWalkMaxTotalEntries
+}
+
+func effectiveDiskWalkMaxDuration() time.Duration {
+	if diskWalkMaxDurationForTest > 0 {
+		return diskWalkMaxDurationForTest
+	}
+	return diskWalkMaxDuration
+}
 
 // DefaultDiskUsageFunc reads available and total filesystem bytes when
 // Options.DiskUsageFunc is nil. Production leaves this as host.DiskUsage;
@@ -98,6 +127,13 @@ func (s *Supervisor) checkDisk(now time.Time) {
 	}
 }
 
+func (s *Supervisor) closeDiskWalk() {
+	if s.diskWalk != nil {
+		s.diskWalk.close()
+		s.diskWalk = nil
+	}
+}
+
 func (s *Supervisor) checkSessionDiskMax(sessDir string, diskMax int64, isMicroVM, ownAccount bool) bool {
 	// On a microvm, disk.img (or /var/lib/<brand>/vms/<id>/session.disk for
 	// separate-account microVMs) is a sparse ext4 image whose hard cap is
@@ -114,13 +150,33 @@ func (s *Supervisor) checkSessionDiskMax(sessDir string, diskMax int64, isMicroV
 		}
 		return false
 	}
-	used, budgetHit, err := dirSizeBounded(sessDir, diskMax, s.doneCh, diskWalkMaxEntries, diskWalkMaxDuration)
-	if used > diskMax {
+	if s.diskWalk == nil || s.diskWalk.root != sessDir {
+		s.closeDiskWalk()
+		s.diskWalk = newDiskWalker(sessDir, diskMax, s.doneCh)
+	}
+	used, outcome, err := s.diskWalk.step(diskMax, effectiveDiskWalkMaxEntries(), effectiveDiskWalkMaxTotalEntries(), effectiveDiskWalkMaxDuration())
+	switch outcome {
+	case walkExceeded:
+		s.closeDiskWalk()
 		s.triggerDiskFull(fmt.Sprintf("session used %d bytes, above disk_max %d bytes", used, diskMax))
 		return true
+	case walkTotalCapHit:
+		counted := s.diskWalk.totalEntries
+		s.closeDiskWalk()
+		s.triggerDiskFull(fmt.Sprintf("session directory exceeded measurement limit (%d entries); cannot verify disk_max %d bytes", counted, diskMax))
+		return true
+	case walkBudgetHit:
+		// Keep s.diskWalk open so the next check resumes where this slice stopped.
+		s.reportDiskWalkOutcome(sessDir, used, true, nil)
+		return false
+	case walkCanceled:
+		s.closeDiskWalk()
+		return false
+	default:
+		s.closeDiskWalk()
+		s.reportDiskWalkOutcome(sessDir, used, false, err)
+		return false
 	}
-	s.reportDiskWalkOutcome(sessDir, used, budgetHit, err)
-	return false
 }
 
 func (s *Supervisor) reportDiskWalkOutcome(sessDir string, used int64, budgetHit bool, err error) {
@@ -138,7 +194,7 @@ func (s *Supervisor) reportDiskWalkOutcome(sessDir string, used int64, budgetHit
 		return
 	}
 	if budgetHit && s.log != nil {
-		s.log.Warn("session disk usage check hit traversal budget", "dir", sessDir, "counted_bytes", used)
+		s.log.Warn("session disk usage check hit traversal budget; continuing on next check", "dir", sessDir, "counted_bytes", used)
 	}
 }
 
@@ -157,18 +213,44 @@ const (
 	walkContinue diskWalkOutcome = iota
 	walkExceeded
 	walkBudgetHit
+	walkTotalCapHit
 	walkCanceled
 )
 
 type diskWalker struct {
-	limit      int64
-	done       <-chan struct{}
-	maxEntries int
-	deadline   time.Time
-	total      int64
-	entries    int
-	stack      []string
-	firstErr   error
+	root            string
+	limit           int64
+	done            <-chan struct{}
+	maxEntries      int
+	maxTotalEntries int
+	deadline        time.Time
+	total           int64
+	entries         int
+	totalEntries    int
+	stack           []string
+	curDir          string
+	curFile         *os.File
+	curBatch        []fs.DirEntry
+	firstErr        error
+}
+
+func newDiskWalker(root string, limit int64, done <-chan struct{}) *diskWalker {
+	return &diskWalker{
+		root:  root,
+		limit: limit,
+		done:  done,
+		stack: []string{root},
+	}
+}
+
+func (w *diskWalker) close() {
+	if w.curFile != nil {
+		_ = w.curFile.Close()
+		w.curFile = nil
+	}
+	w.curDir = ""
+	w.curBatch = nil
+	w.stack = nil
 }
 
 // dirSizeBounded sums regular file sizes under root using bounded ReadDir
@@ -178,14 +260,29 @@ type diskWalker struct {
 // is retained and returned so callers never silently treat unreadable trees as
 // zero bytes, while still continuing to detect limit breaches in readable peers.
 func dirSizeBounded(root string, limit int64, done <-chan struct{}, maxEntries int, maxDur time.Duration) (int64, bool, error) {
-	w := diskWalker{
-		limit:      limit,
-		done:       done,
-		maxEntries: maxEntries,
-		stack:      []string{root},
-	}
+	w := newDiskWalker(root, limit, done)
+	defer w.close()
+	total, outcome, err := w.step(limit, maxEntries, 0, maxDur)
+	return total, outcome == walkBudgetHit, err
+}
+
+func (w *diskWalker) step(limit int64, maxEntries, maxTotalEntries int, maxDur time.Duration) (int64, diskWalkOutcome, error) {
+	w.limit = limit
+	w.maxEntries = maxEntries
+	w.maxTotalEntries = maxTotalEntries
+	w.entries = 0
 	if maxDur > 0 {
 		w.deadline = time.Now().Add(maxDur)
+	} else {
+		w.deadline = time.Time{}
+	}
+	if w.limit > 0 && w.total > w.limit {
+		return w.finish(walkExceeded)
+	}
+	if w.curFile != nil || len(w.curBatch) > 0 {
+		if outcome := w.continueCurDir(); outcome != walkContinue {
+			return w.finish(outcome)
+		}
 	}
 	for len(w.stack) > 0 {
 		if outcome := w.checkStoppedOrExpired(); outcome != walkContinue {
@@ -193,23 +290,25 @@ func dirSizeBounded(root string, limit int64, done <-chan struct{}, maxEntries i
 		}
 		dir := w.stack[len(w.stack)-1]
 		w.stack = w.stack[:len(w.stack)-1]
-		if outcome := w.walkDir(dir); outcome != walkContinue {
+		if outcome := w.openAndWalkDir(dir); outcome != walkContinue {
 			return w.finish(outcome)
 		}
 	}
-	return w.total, false, w.firstErr
+	return w.total, walkContinue, w.firstErr
 }
 
-func (w *diskWalker) finish(outcome diskWalkOutcome) (int64, bool, error) {
+func (w *diskWalker) finish(outcome diskWalkOutcome) (int64, diskWalkOutcome, error) {
 	switch outcome {
 	case walkExceeded:
-		return w.total, false, nil
+		return w.total, walkExceeded, nil
 	case walkCanceled:
-		return w.total, false, context.Canceled
+		return w.total, walkCanceled, context.Canceled
 	case walkBudgetHit:
-		return w.total, true, w.firstErr
+		return w.total, walkBudgetHit, w.firstErr
+	case walkTotalCapHit:
+		return w.total, walkTotalCapHit, w.firstErr
 	default:
-		return w.total, false, w.firstErr
+		return w.total, walkContinue, w.firstErr
 	}
 }
 
@@ -231,39 +330,70 @@ func (w *diskWalker) checkStoppedOrExpired() diskWalkOutcome {
 	return walkContinue
 }
 
-func (w *diskWalker) walkDir(dir string) diskWalkOutcome {
+func (w *diskWalker) openAndWalkDir(dir string) diskWalkOutcome {
 	f, err := os.Open(dir)
 	if err != nil {
 		w.recordErr(err)
 		return walkContinue
 	}
-	defer f.Close()
+	w.curDir = dir
+	w.curFile = f
+	w.curBatch = nil
+	return w.continueCurDir()
+}
 
+func (w *diskWalker) continueCurDir() diskWalkOutcome {
 	for {
+		if outcome := w.drainBatch(); outcome != walkContinue {
+			return outcome
+		}
+		if w.curFile == nil {
+			w.curDir = ""
+			return walkContinue
+		}
 		if outcome := w.checkStoppedOrExpired(); outcome != walkContinue {
 			return outcome
 		}
-		batch, rerr := f.ReadDir(diskWalkBatchSize)
-		for _, d := range batch {
-			if outcome := w.visitEntry(dir, d); outcome != walkContinue {
-				return outcome
+		batch, rerr := w.curFile.ReadDir(diskWalkBatchSize)
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				w.recordErr(rerr)
+			}
+			_ = w.curFile.Close()
+			w.curFile = nil
+			if len(batch) == 0 {
+				w.curDir = ""
+				return walkContinue
 			}
 		}
-		if errors.Is(rerr, io.EOF) {
-			return walkContinue
+		w.curBatch = batch
+	}
+}
+
+func (w *diskWalker) drainBatch() diskWalkOutcome {
+	for len(w.curBatch) > 0 {
+		if outcome := w.checkStoppedOrExpired(); outcome != walkContinue {
+			return outcome
 		}
-		if rerr != nil {
-			w.recordErr(rerr)
-			return walkContinue
+		if w.maxTotalEntries > 0 && w.totalEntries >= w.maxTotalEntries {
+			return walkTotalCapHit
+		}
+		if w.maxEntries > 0 && w.entries >= w.maxEntries {
+			return walkBudgetHit
+		}
+		d := w.curBatch[0]
+		w.curBatch = w.curBatch[1:]
+		if outcome := w.visitEntry(w.curDir, d); outcome != walkContinue {
+			return outcome
 		}
 	}
+	w.curBatch = nil
+	return walkContinue
 }
 
 func (w *diskWalker) visitEntry(dir string, d fs.DirEntry) diskWalkOutcome {
 	w.entries++
-	if w.maxEntries > 0 && w.entries > w.maxEntries {
-		return walkBudgetHit
-	}
+	w.totalEntries++
 	if d.Type()&fs.ModeSymlink != 0 {
 		return walkContinue
 	}

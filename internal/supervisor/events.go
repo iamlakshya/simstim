@@ -22,6 +22,7 @@ const (
 
 func (s *Supervisor) tickLoop() {
 	defer s.wg.Done()
+	defer s.closeDiskWalk()
 	t := time.NewTicker(s.opt.TickInterval)
 	defer t.Stop()
 	for {

@@ -146,6 +146,7 @@ type Supervisor struct {
 	lastHB               time.Time
 	hbSilent             bool
 	lastDiskCheck        time.Time
+	diskWalk             *diskWalker
 	idleBusyAt           time.Time
 	budgetAlerted        bool
 	budgetAlertLimit     int64
