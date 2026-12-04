@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -183,5 +185,45 @@ func TestOpenSessionInEditorNoticeShownOnce(t *testing.T) {
 	}
 	if res2.Notice != "" {
 		t.Errorf("second Notice = %q, want empty", res2.Notice)
+	}
+}
+
+func TestLaunchEditorHonoursWaitDelayAndCapsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	origDelay := editorWaitDelay
+	editorWaitDelay = 80 * time.Millisecond
+	t.Cleanup(func() { editorWaitDelay = origDelay })
+
+	// 1. Launcher exits 0 while background GUI child retains stdout pipe: must not hang.
+	start := time.Now()
+	if err := LaunchEditor(context.Background(), "/bin/sh", []string{"-c", "(sleep 2) & echo launched"}); err != nil {
+		t.Fatalf("LaunchEditor detached child: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("LaunchEditor blocked %s waiting for detached child pipe", elapsed)
+	}
+
+	// 2. Launcher hangs past ctx timeout with child holding pipe: returns error promptly.
+	cctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	start = time.Now()
+	err := LaunchEditor(cctx, "/bin/sh", []string{"-c", "(sleep 2) & sleep 2"})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "editor_failed" {
+		t.Fatalf("LaunchEditor timed-out launcher = %v, want editor_failed", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("LaunchEditor hung %s past timeout and WaitDelay", elapsed)
+	}
+
+	// 3. Noisy failing launcher output is capped at maxEditorOutputBytes.
+	err = LaunchEditor(context.Background(), "/bin/sh", []string{"-c", "dd if=/dev/zero bs=1024 count=256 2>/dev/null | tr '\\0' 'A'; exit 1"})
+	if !errors.As(err, &ue) || ue.Code != "editor_failed" {
+		t.Fatalf("LaunchEditor noisy failure = %v, want editor_failed", err)
+	}
+	if len(ue.Msg) > maxEditorOutputBytes+128 {
+		t.Fatalf("error message length %d exceeds capped output budget", len(ue.Msg))
 	}
 }

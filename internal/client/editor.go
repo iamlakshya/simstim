@@ -289,6 +289,10 @@ func SetupSSHConfig(ctx context.Context, home string, look func(string) (string,
 	}, nil
 }
 
+const maxEditorOutputBytes = 64 << 10
+
+var editorWaitDelay = 2 * time.Second
+
 // LaunchEditor starts bin with args and waits up to 30 seconds for the editor
 // launcher command to hand off to its GUI window.
 func LaunchEditor(ctx context.Context, bin string, args []string) error {
@@ -296,8 +300,9 @@ func LaunchEditor(ctx context.Context, bin string, args []string) error {
 	defer cancel()
 	// bin is resolved by ResolveEditor from the fixed SupportedEditors table.
 	cmd := exec.CommandContext(cctx, bin, args...)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
+	cmd.WaitDelay = editorWaitDelay
+	out, err := runBoundedCombinedOutput(cmd, maxEditorOutputBytes)
+	if err == nil || (cctx.Err() == nil && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success()) {
 		return nil
 	}
 	detail := strings.TrimSpace(string(out))
