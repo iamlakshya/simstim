@@ -28,6 +28,14 @@ func notifyServiceArgs(cfg NotifyServiceConfig) ([]string, error) {
 		args = append(args, "--presence-file", p)
 	}
 	if t := strings.TrimSpace(cfg.Target); t != "" {
+		if strings.HasPrefix(t, "-") {
+			return nil, &UserError{
+				Msg:  fmt.Sprintf("invalid notification target %q", CleanLine(t)),
+				Hint: brand.Name + " events <host> --follow --notify --install",
+				Code: "bad_address",
+				Kind: KindUsage,
+			}
+		}
 		args = append(args, t)
 	}
 	return args, nil

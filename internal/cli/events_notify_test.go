@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
@@ -47,6 +49,9 @@ func TestEventsNotifyFlagValidation(t *testing.T) {
 		{[]string{"events", "--presence-file", "/tmp/x"}, "--min-turn and --presence-file apply only with --notify"},
 		{[]string{"events", "--follow", "--notify", "--min-turn", "-1s"}, "--min-turn cannot be negative"},
 		{[]string{"events", "--notify", "--install", "--json"}, "--json is not supported with --install or --uninstall"},
+		{[]string{"events", "--notify", "--uninstall", "my-vps"}, "--uninstall takes no host or session target"},
+		{[]string{"events", "--notify", "--uninstall", "--min-turn", "30s"}, "--min-turn and --presence-file cannot be used with --uninstall"},
+		{[]string{"events", "--notify", "--uninstall", "--presence-file", "/tmp/p"}, "--min-turn and --presence-file cannot be used with --uninstall"},
 	}
 	for _, tc := range cases {
 		got, code := lineErr(t, tc.args...)
@@ -208,6 +213,10 @@ func TestEventsFollowNotifyStreamsFiltersAndSuppresses(t *testing.T) {
 }
 
 func TestEventsNotifyInstallAndUninstallCLI(t *testing.T) {
+	hosttest.New(t)
+	if err := client.SaveHosts(context.Background(), []client.Host{{Name: "my-vps", SSH: "dev@my-vps"}}); err != nil {
+		t.Fatal(err)
+	}
 	origFactory := eventsNotifierFactory
 	origInstall := eventsServiceInstall
 	origUninstall := eventsServiceUninstall
@@ -273,5 +282,69 @@ func TestEventsNotifyStartsWithNoHostsAndWaitsForRefresh(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("events --follow --notify with empty hosts did not exit on cancel")
+	}
+}
+
+type failingEventWriter struct{ err error }
+
+func (w failingEventWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestEventsSnapshotTextPropagatesWriteError(t *testing.T) {
+	th := newTestHost(t)
+	newSession(t, "evsnap", "sleep", "60")
+	host.RecordWatchEvent(api.WatchEvent{Event: api.EventSandboxReady, Session: "abcd2345", Name: "evsnap"})
+
+	wantErr := errors.New("disk full")
+	ios := &IOStreams{In: strings.NewReader(""), Out: failingEventWriter{err: wantErr}, ErrOut: io.Discard}
+	a := defaultApp()
+	ctx := withIO(withApp(context.Background(), a), ios)
+	err := runEventsSnapshot(ctx, a.engine, engine.WatchEventsRequest{
+		Hosts:      []client.Host{th.ch},
+		SingleHost: true,
+	}, false)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("runEventsSnapshot(text) err = %v, want wrapped %v", err, wantErr)
+	}
+}
+
+func TestEventsNotifyInstallRejectsInvalidAndUnknownTargets(t *testing.T) {
+	hosttest.New(t)
+	if err := client.SaveHosts(context.Background(), []client.Host{{Name: "my-vps", SSH: "dev@my-vps"}}); err != nil {
+		t.Fatal(err)
+	}
+	origFactory := eventsNotifierFactory
+	origInstall := eventsServiceInstall
+	t.Cleanup(func() {
+		eventsNotifierFactory = origFactory
+		eventsServiceInstall = origInstall
+	})
+	eventsNotifierFactory = func() (client.DesktopNotifier, error) { return &recordingNotifier{}, nil }
+	installCalls := 0
+	eventsServiceInstall = func(_ context.Context, _ client.NotifyServiceConfig) (client.NotifyServiceResult, error) {
+		installCalls++
+		return client.NotifyServiceResult{Manager: "systemd", Unit: brand.Name + "-notify.service", Path: "/tmp/unit"}, nil
+	}
+
+	cases := []struct {
+		name     string
+		args     []string
+		wantCode int
+	}{
+		{name: "leading dash", args: []string{"events", "--follow", "--notify", "--install", "--", "--evil"}, wantCode: 2},
+		{name: "invalid host chars", args: []string{"events", "--follow", "--notify", "--install", "bad;host"}, wantCode: 2},
+		{name: "empty session part", args: []string{"events", "--follow", "--notify", "--install", "my-vps/"}, wantCode: 2},
+		{name: "extra slash", args: []string{"events", "--follow", "--notify", "--install", "my-vps/a/b"}, wantCode: 2},
+		{name: "unknown host", args: []string{"events", "--follow", "--notify", "--install", "ghost"}, wantCode: 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, code := lineErr(t, tc.args...)
+			if code != tc.wantCode || !strings.Contains(got, "Try: ") {
+				t.Errorf("%v -> code=%d out=%q, want code %d with Try:", tc.args, code, got, tc.wantCode)
+			}
+		})
+	}
+	if installCalls != 0 {
+		t.Fatalf("eventsServiceInstall called %d times on invalid targets, want 0", installCalls)
 	}
 }

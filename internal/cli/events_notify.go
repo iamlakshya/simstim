@@ -24,7 +24,7 @@ var (
 	eventsServiceUninstall = client.UninstallNotifyService
 )
 
-func validateEventsOpts(cmd *cobra.Command, o eventsOpts) error {
+func validateEventsOpts(cmd *cobra.Command, args []string, o eventsOpts) error {
 	if o.install && o.uninstall {
 		return &client.UserError{
 			Msg:  "--install and --uninstall cannot go together",
@@ -49,6 +49,22 @@ func validateEventsOpts(cmd *cobra.Command, o eventsOpts) error {
 		return &client.UserError{
 			Msg:  "--min-turn and --presence-file apply only with --notify",
 			Hint: brand.Name + " events --follow --notify",
+			Code: "flags_conflict",
+			Kind: client.KindUsage,
+		}
+	}
+	if o.uninstall && len(args) > 0 {
+		return &client.UserError{
+			Msg:  "--uninstall takes no host or session target",
+			Hint: brand.Name + " events --follow --notify --uninstall",
+			Code: "bad_args",
+			Kind: client.KindUsage,
+		}
+	}
+	if o.uninstall && (o.minTurnSet || cmd.Flags().Changed("presence-file")) {
+		return &client.UserError{
+			Msg:  "--min-turn and --presence-file cannot be used with --uninstall",
+			Hint: brand.Name + " events --follow --notify --uninstall",
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
@@ -143,12 +159,16 @@ func runEventsNotify(cmd *cobra.Command, hosts []client.Host, sessionID string, 
 }
 
 func runEventsNotifyInstall(cmd *cobra.Command, args []string, o eventsOpts) error {
-	if _, err := eventsNotifierFactory(); err != nil {
-		return err
-	}
 	target := ""
 	if len(args) == 1 {
-		target = strings.TrimSpace(args[0])
+		var err error
+		target, err = validateEventsNotifyTarget(cmd, args[0])
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := eventsNotifierFactory(); err != nil {
+		return err
 	}
 	res, err := eventsServiceInstall(cmd.Context(), client.NotifyServiceConfig{
 		Target:       target,
@@ -161,6 +181,34 @@ func runEventsNotifyInstall(cmd *cobra.Command, args []string, o eventsOpts) err
 	}
 	say(cmd, "Installed %s login notification service (%s) at %s.\n", res.Manager, res.Unit, res.Path)
 	return nil
+}
+
+func validateEventsNotifyTarget(cmd *cobra.Command, raw string) (string, error) {
+	target := strings.TrimSpace(raw)
+	invalid := func() error {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("invalid notification target %q", client.CleanLine(raw)),
+			Hint: brand.Name + " events <host> --follow --notify --install",
+			Code: "bad_address",
+			Kind: client.KindUsage,
+		}
+	}
+	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, " \t\r\n") || client.CleanLine(target) != target {
+		return "", invalid()
+	}
+	hostPart, sessPart, hasSlash := strings.Cut(target, "/")
+	if !client.ValidHostName(hostPart) {
+		return "", invalid()
+	}
+	if hasSlash {
+		if sessPart == "" || strings.Contains(sessPart, "/") || strings.HasPrefix(sessPart, "-") {
+			return "", invalid()
+		}
+	}
+	if _, err := storeOf(cmd).FindHost(hostPart); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 func runEventsNotifyUninstall(cmd *cobra.Command) error {

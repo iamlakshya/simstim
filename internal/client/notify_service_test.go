@@ -158,6 +158,15 @@ func TestInstallAndUninstallNotifyServiceDarwinAndLinux(t *testing.T) {
 	if !errors.As(err, &ue) || ue.Code != "unsupported_os" || ue.Hint == "" {
 		t.Fatalf("windows install err = %v, want unsupported_os with hint", err)
 	}
+
+	// Leading-dash Target is rejected so it can never be parsed as a flag.
+	_, err = client.RenderSystemdUnit(client.NotifyServiceConfig{
+		ExePath: "/usr/local/bin/" + brand.Name,
+		Target:  "--evil",
+	})
+	if !errors.As(err, &ue) || ue.Code != "bad_address" || ue.Hint == "" {
+		t.Fatalf("leading-dash target err = %v, want bad_address with hint", err)
+	}
 }
 
 func TestNotifyServiceUsesContextualStore(t *testing.T) {

@@ -64,7 +64,7 @@ func eventsCmd() *cobra.Command {
 }
 
 func runEvents(cmd *cobra.Command, args []string, o eventsOpts) error {
-	if err := validateEventsOpts(cmd, o); err != nil {
+	if err := validateEventsOpts(cmd, args, o); err != nil {
 		return err
 	}
 	if o.install {
@@ -149,7 +149,9 @@ func runEventsSnapshot(ctx context.Context, eng *engine.Engine, req engine.Watch
 		return writeJSON(outW, out)
 	}
 	for _, ev := range collected {
-		fmt.Fprintln(outW, formatEventLine(ev, time.Local))
+		if _, err := fmt.Fprintln(outW, formatEventLine(ev, time.Local)); err != nil {
+			return fmt.Errorf("write event line: %w", err)
+		}
 	}
 	return nil
 }
