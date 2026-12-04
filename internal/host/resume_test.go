@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,6 +134,43 @@ func TestStopHolderOpRefusesLiveSocketWithoutUnitOrPIDAndMatchesBinDirHelper(t *
 	}
 	if !sameHelperExecutable(4242) {
 		t.Fatal("sameHelperExecutable returned false for deleted older helper under paths.BinDir()")
+	}
+
+	// Codex #3: stale HolderPID from another boot or another session's helper must not be signalled.
+	if runtime.GOOS == "linux" {
+		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("helper\x00supervise\x00other999\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if matchesHolderProc(4242, "dead2345", "") {
+			t.Fatal("matchesHolderProc matched helper running for a different session ID")
+		}
+		if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("helper\x00supervise\x00dead2345\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !matchesHolderProc(4242, "dead2345", "") {
+			t.Fatal("matchesHolderProc rejected helper matching session ID")
+		}
+	}
+	procRoot = oldProc
+	unrelated := exec.Command("/bin/sh", "-c", "exec sleep 30")
+	if err := unrelated.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(unrelated.Process.Pid, syscall.SIGKILL)
+		_ = unrelated.Wait()
+	})
+	if err := stopHolderChecked("dead2345", &Manifest{
+		ID: "dead2345",
+		Run: Runtime{
+			BootID:    "previous-boot-id",
+			HolderPID: unrelated.Process.Pid,
+		},
+	}); err != nil {
+		t.Fatalf("stopHolderChecked(previous-boot stale pid): %v", err)
+	}
+	if err := syscall.Kill(unrelated.Process.Pid, 0); err != nil {
+		t.Fatalf("stopHolderChecked killed unrelated process from previous boot: %v", err)
 	}
 }
 

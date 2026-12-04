@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
@@ -22,6 +23,8 @@ var (
 	prepareBootTimeout = 60 * time.Second
 	// preparePollInterval is how often waitPrepareBoot inspects the manifest.
 	preparePollInterval = 25 * time.Millisecond
+	// prepareLockWaitForTest overrides defaultPrepareLockWait in tests.
+	prepareLockWaitForTest time.Duration
 
 	// Test seams for PrepareSandbox.
 	prepareProbeFunc       = func(ctx context.Context) api.CapProbe { return CapabilityProbeContext(ctx, "") }
@@ -78,7 +81,7 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (res api.PrepareResu
 	start := time.Now()
 	info, err := prepareNewWalled(pctx, NewArgs{
 		Wall:       level,
-		Agent:      "shell",
+		Agent:      agents.DefaultShell(),
 		Argv:       []string{"true"},
 		Name:       "prepare-test",
 		MemoryMax:  512 << 20,
@@ -91,11 +94,22 @@ func PrepareSandbox(ctx context.Context, a api.PrepareArgs) (res api.PrepareResu
 		return api.PrepareResult{}, prepareBootError(err, level)
 	}
 	id := info.ID
+	var unlock func()
 	defer func() {
+		if unlock != nil {
+			unlock()
+		}
 		finalizePrepareCleanup(id, level, &res, &retErr)
 	}()
 
 	if err := pctx.Err(); err != nil {
+		return api.PrepareResult{}, prepareBootError(err, level)
+	}
+	unlock, err = lockSessionWaitContext(pctx, id, effectivePrepareLockWait())
+	if err != nil {
+		return api.PrepareResult{}, prepareBootError(err, level)
+	}
+	if err := checkDrainContext(pctx, true); err != nil {
 		return api.PrepareResult{}, prepareBootError(err, level)
 	}
 
@@ -173,9 +187,17 @@ func readyDriverForLevel(probe api.CapProbe, level string) string {
 }
 
 const (
+	defaultPrepareLockWait = 5 * time.Second
 	prepareMaxManifestErrs = 3
 	prepareMaxMissingErrs  = 5
 )
+
+func effectivePrepareLockWait() time.Duration {
+	if prepareLockWaitForTest > 0 {
+		return prepareLockWaitForTest
+	}
+	return defaultPrepareLockWait
+}
 
 func waitPrepareBoot(ctx context.Context, id string) error {
 	ticker := time.NewTicker(preparePollInterval)
@@ -225,6 +247,16 @@ func waitPrepareBoot(ctx context.Context, id string) error {
 	}
 }
 
+func cleanupPrepareRuntime(id string) error {
+	if SystemdUser() {
+		if serr := stopUnitChecked(UnitName(id)); serr != nil {
+			return serr
+		}
+	}
+	cleanWalledRuntimeFiles(id)
+	return nil
+}
+
 func cleanupPrepareSession(id string) error {
 	if id == "" || !validID(id) {
 		return nil
@@ -233,18 +265,20 @@ func cleanupPrepareSession(id string) error {
 	if derr == nil || isProtoErrorCode(derr, "not_found") || errors.Is(derr, os.ErrNotExist) {
 		// Ensure a systemd unit that started before the manifest recorded
 		// m.Run.Unit is also stopped cleanly.
-		if SystemdUser() {
-			if serr := stopUnitChecked(UnitName(id)); serr != nil {
-				return serr
-			}
-		}
-		cleanWalledRuntimeFiles(id)
-		return nil
+		return cleanupPrepareRuntime(id)
 	}
-	// deleteSession failed (for example the unit was still stopping or slot
-	// destruction failed). Confirm unit/holder stop and slot destruction before
-	// removing SessionDir so recovery metadata (manifest.json) is never lost
-	// while a unit or root-owned slot still exists.
+	// deleteSession failed (for example op.lock was briefly held, the unit was
+	// still stopping, or slot destruction failed). Acquire op.lock before
+	// tearing down processes, slots, or SessionDir so fallback cleanup never
+	// runs underneath an active lock holder.
+	unlock, lerr := lockSessionWait(id, effectivePrepareLockWait())
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) || isProtoErrorCode(lerr, "not_found") {
+			return cleanupPrepareRuntime(id)
+		}
+		return errors.Join(derr, lerr)
+	}
+	defer unlock()
 	if SystemdUser() {
 		if serr := stopUnitChecked(UnitName(id)); serr != nil {
 			return errors.Join(derr, serr)

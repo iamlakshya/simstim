@@ -128,14 +128,16 @@ func Purge(a api.PurgeArgs) (api.PurgeResult, error) {
 	}
 
 	keepWorktrees, keepStateDir := purgeAllSessions(a.Force, &res)
-	purgeUnitsAndSlice(&res)
-	undoFootprint(footprintEntries, &res)
-	purgeHostDirs(a.Force, keepWorktrees, keepStateDir, &res)
 	if keepStateDir {
+		res.Warnings = append(res.Warnings, "kept shared host directories, units and runtime files because one or more sessions could not be removed")
 		if rerr := restoreDrain(); rerr != nil {
 			res.Warnings = append(res.Warnings, "restore drain mark after partial purge: "+rerr.Error())
 		}
+		return res, nil
 	}
+	purgeUnitsAndSlice(&res)
+	undoFootprint(footprintEntries, &res)
+	purgeHostDirs(a.Force, keepWorktrees, keepStateDir, &res)
 	return res, nil
 }
 
@@ -222,7 +224,9 @@ func purgeAllSessions(force bool, res *api.PurgeResult) (keepWorktrees, keepStat
 		keepWorktrees = keepWorktrees || kw
 		keepStateDir = keepStateDir || ks
 	}
-	stopRemainingSessionUnits(res)
+	if !keepStateDir {
+		stopRemainingSessionUnits(res)
+	}
 	return keepWorktrees, keepStateDir
 }
 
@@ -237,7 +241,7 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree,
 			return false, false
 		}
 		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), lerr))
-		return false, true
+		return true, true
 	}
 	defer unlock()
 
@@ -245,12 +249,12 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree,
 	if serr := stopHolderChecked(id, m); serr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("session %s stop: %v", id, serr))
 		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), serr))
-		return false, true
+		return true, true
 	}
 	if derr := destroyOwnAccountSession(id, m); derr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("session %s slot: %v", id, derr))
 		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), derr))
-		return false, true
+		return true, true
 	}
 	if m != nil && m.SandboxOf == "" && m.Git != nil && m.Git.CreatedBy && exists(m.Git.Worktree) {
 		if force {
@@ -268,6 +272,7 @@ func purgeOneSession(id string, force bool, res *api.PurgeResult) (keepWorktree,
 		}
 	}
 	if err := removeSessionDir(dir); err != nil {
+		keepWorktree = true
 		keepStateDir = true
 		res.Kept = append(res.Kept, fmt.Sprintf("%s (%v)", homeRel(dir, ""), err))
 	} else {

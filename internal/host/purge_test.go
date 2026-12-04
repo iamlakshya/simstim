@@ -379,4 +379,59 @@ func TestPurgeRefusesCorruptManifestAndUnreadableWorktrees(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Code != "unsaved" || !strings.Contains(pe.Message, "could not inspect worktree directory") {
 		t.Fatalf("Purge(unreadable worktree dir) = %v, want unsaved error", err)
 	}
+	_ = os.Chmod(badRepo, 0o700)
+
+	// Force purge must preserve worktrees, runtime, images, artefacts and DataDir
+	// when a session's op.lock cannot be acquired (Agy #3 / Codex #2).
+	h.Install("0.1.0-test", "")
+	const lockedID = "lock2345"
+	lockedM := &host.Manifest{
+		Schema: 1,
+		ID:     lockedID,
+		Name:   "locked-session",
+		Status: host.Status{State: host.StateStopped},
+	}
+	if err := lockedM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	wtMarker := filepath.Join(host.WorktreesDir(), "repo-a", "wt-a", ".git")
+	if err := os.MkdirAll(filepath.Dir(wtMarker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wtMarker, []byte("gitdir: /tmp/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(paths.ArtefactsDir(), "keep.bin"),
+		filepath.Join(paths.ImagesDir(), "keep.json"),
+		filepath.Join(paths.RuntimeDir(), "keep.sock"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock, err := host.LockSession(lockedID)
+	if err != nil {
+		t.Fatalf("LockSession(%s): %v", lockedID, err)
+	}
+	defer unlock()
+
+	if _, err := host.Purge(api.PurgeArgs{Force: true}); err != nil {
+		t.Fatalf("Purge(Force: true, locked): %v", err)
+	}
+	for _, p := range []string{
+		paths.Manifest(lockedID),
+		wtMarker,
+		filepath.Join(paths.ArtefactsDir(), "keep.bin"),
+		filepath.Join(paths.ImagesDir(), "keep.json"),
+		filepath.Join(paths.RuntimeDir(), "keep.sock"),
+		paths.BinDir(),
+	} {
+		if _, statErr := os.Stat(p); statErr != nil {
+			t.Fatalf("partial forced purge deleted %s while session %s remained locked: %v", p, lockedID, statErr)
+		}
+	}
 }

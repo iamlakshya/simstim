@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,7 +109,11 @@ func checkDrainLocked(walled, skipDrain bool) *proto.Error {
 // start, walled or not (isolation spec 14.12); other drain reasons refuse
 // walled sandboxes (isolation spec 14.11.3).
 func checkDrain(walled bool) error {
-	unlock, err := lockPlace()
+	return checkDrainContext(context.Background(), walled)
+}
+
+func checkDrainContext(ctx context.Context, walled bool) error {
+	unlock, err := lockPlaceContext(ctx)
 	if err != nil {
 		return err
 	}

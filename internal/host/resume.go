@@ -304,19 +304,33 @@ func cleanStoppedHolderRuntime(id string) {
 	RemoveResourceStats(id)
 }
 
-func stopHolderUnitOrPID(id string, m *Manifest, wasAlive bool) error {
+func stopHolderUnitOrPID(id string, m *Manifest, _ bool) error {
 	switch {
 	case m != nil && m.Run.Unit != "":
 		return stopUnitChecked(m.Run.Unit)
 	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
+		if curBoot := BootID(); curBoot != "" && m.Run.BootID != "" && m.Run.BootID != curBoot {
+			if alive(id) {
+				return UserError("stop_failed", fmt.Sprintf("session %s is still running with a stale holder PID from a previous boot", id), "Check host processes and try again.")
+			}
+			return nil
+		}
 		if alive(id) {
-			if !killHolder(m.Run.HolderPID) {
+			checkIdentity := m.HolderBinary != "" || m.Run.BootID != ""
+			killed, mismatched := killHolderSafe(m.Run.HolderPID, id, m.HolderBinary, checkIdentity)
+			if mismatched || !killed {
 				return UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
 			}
 			return nil
 		}
-		if (wasAlive || sameHelperExecutable(m.Run.HolderPID)) && !waitGone(m.Run.HolderPID, stopWait) && !killHolder(m.Run.HolderPID) {
-			return UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+		if !matchesHolderProc(m.Run.HolderPID, id, m.HolderBinary) {
+			return nil
+		}
+		if !waitGoneHolder(m.Run.HolderPID, id, m.HolderBinary, stopWait) {
+			killed, mismatched := killHolderSafe(m.Run.HolderPID, id, m.HolderBinary, true)
+			if !mismatched && !killed {
+				return UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+			}
 		}
 		return nil
 	default:

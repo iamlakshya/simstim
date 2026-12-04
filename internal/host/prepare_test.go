@@ -352,6 +352,55 @@ func TestCleanupPrepareSessionRetainsSessionDirOnSlotDestroyFailure(t *testing.T
 	if _, err := os.Stat(paths.Manifest(id)); err != nil {
 		t.Fatalf("manifest.json was deleted despite failed slot destroy: %v", err)
 	}
+
+	// Fallback cleanup must not delete a session while op.lock is held (Agy #5).
+	oldLockWait := prepareLockWaitForTest
+	prepareLockWaitForTest = 30 * time.Millisecond
+	t.Cleanup(func() { prepareLockWaitForTest = oldLockWait })
+	launcherDestroyFn = func(context.Context, string) error { return nil }
+	unlock, err := LockSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupPrepareSession(id); err == nil {
+		unlock()
+		t.Fatal("cleanupPrepareSession bypassed held op.lock, want error")
+	}
+	if _, err := os.Stat(paths.Manifest(id)); err != nil {
+		unlock()
+		t.Fatalf("cleanupPrepareSession removed manifest while op.lock was held: %v", err)
+	}
+	unlock()
+
+	// PrepareSandbox must acquire op.lock and recheck purge drain before launching (Codex #6).
+	probe := api.CapProbe{
+		OS: "linux", Arch: "amd64",
+		Bwrap: true, LandlockABI: 4, Seccomp: true, UserNS: true,
+		Walls: []api.WallProbe{{Driver: "process", Level: api.LevelProcess, OK: true}},
+	}
+	launched := false
+	stubPrepareHooks(t, probe, func(context.Context, *Manifest) error {
+		launched = true
+		return nil
+	})
+	origNew := prepareNewWalled
+	prepareNewWalled = func(ctx context.Context, a NewArgs) (*SessionInfo, error) {
+		info, nerr := origNew(ctx, a)
+		if nerr != nil {
+			return nil, nerr
+		}
+		if derr := writeDrainMark(DrainReasonPurge); derr != nil {
+			t.Fatal(derr)
+		}
+		return info, nil
+	}
+	if _, err := PrepareSandbox(context.Background(), api.PrepareArgs{Level: api.LevelProcess}); err == nil {
+		t.Fatal("PrepareSandbox launched despite purge drain mark set after creation")
+	}
+	if launched {
+		t.Fatal("PrepareSandbox called prepareStartProc despite purge drain mark")
+	}
+	_ = clearDrainMark()
 }
 
 // TestInstallRestoreUnitAndCleanupPrepareUseSeamAndXDG verifies Agy #14 / Codex #19
