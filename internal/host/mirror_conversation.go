@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,10 +12,9 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-const (
-	maxConversationEntries = 10_000
-	maxConversationDepth   = 32
-)
+const maxConversationDepth = 32
+
+var maxConversationEntries = 10_000
 
 // applyMirrorConversationCopy places staged local agent conversation files
 // into a process or gVisor session's persisted StateDirs folder before the
@@ -134,11 +134,13 @@ func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 			fmt.Sprintf("conversation folder exceeds maximum nesting depth (%d)", maxConversationDepth),
 			"Archive older local transcripts or start a fresh session.")
 	}
-	entries, err := fs.ReadDir(srcRoot.FS(), srcRel)
-	if err != nil {
-		return fmt.Errorf("read staged conversation folder %s: %w", srcRel, err)
-	}
-	for _, e := range entries {
+	return readDirBatchInRoot(srcRoot, srcRel, func(e fs.DirEntry) error {
+		budget.entries++
+		if budget.entries > maxConversationEntries {
+			return UserError("cp_too_big",
+				fmt.Sprintf("conversation holds more than %d files and folders", maxConversationEntries),
+				"Archive older local transcripts or start a fresh session.")
+		}
 		name := e.Name()
 		childSrc := srcRel + "/" + name
 		childDst := name
@@ -152,20 +154,11 @@ func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			return UserError("cp_path", "refused symbolic link in staged conversation files", "Keep only regular conversation files.")
 		}
-		budget.entries++
-		if budget.entries > maxConversationEntries {
-			return UserError("cp_too_big",
-				fmt.Sprintf("conversation holds more than %d files and folders", maxConversationEntries),
-				"Archive older local transcripts or start a fresh session.")
-		}
 		if fi.IsDir() {
-			if err := copyConversationWalk(srcRoot, childSrc, dstRoot, childDst, allowed, depth+1, budget); err != nil {
-				return err
-			}
-			continue
+			return copyConversationWalk(srcRoot, childSrc, dstRoot, childDst, allowed, depth+1, budget)
 		}
 		if !fi.Mode().IsRegular() {
-			continue
+			return nil
 		}
 		cleanDst, perr := api.CheckMirrorHomeRelPath(childDst)
 		if perr != nil {
@@ -176,17 +169,24 @@ func copyConversationWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dst
 				fmt.Sprintf("refused staged conversation file %q outside agent state folders", api.CleanText(cleanDst, 120)),
 				"Only files inside the agent's conversation state folders may be carried.")
 		}
-		budget.files++
-		budget.totalBytes += fi.Size()
-		if budget.totalBytes > budget.maxBytes {
+		rem := budget.maxBytes - budget.totalBytes
+		if rem < 0 || fi.Size() > rem {
 			return UserError("cp_too_big",
 				fmt.Sprintf("conversation exceeds the %d-byte limit", budget.maxBytes),
 				"Raise [sandbox] cp_max in config.toml, or archive older local transcripts.")
 		}
 		// Never mark conversation transcripts executable inside the sandbox.
-		if err := copyFileBetweenRoots(srcRoot, childSrc, dstRoot, cleanDst, 0o600); err != nil {
+		n, err := copyFileBetweenRootsBounded(srcRoot, childSrc, dstRoot, cleanDst, 0o600, rem)
+		if errors.Is(err, errCopyTooBig) {
+			return UserError("cp_too_big",
+				fmt.Sprintf("conversation exceeds the %d-byte limit", budget.maxBytes),
+				"Raise [sandbox] cp_max in config.toml, or archive older local transcripts.")
+		}
+		if err != nil {
 			return err
 		}
-	}
-	return nil
+		budget.files++
+		budget.totalBytes += n
+		return nil
+	})
 }

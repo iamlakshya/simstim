@@ -100,6 +100,9 @@ func PinnedAgentSources(ctx context.Context, arch string, ensureKinds ...string)
 		if ag.IsShell {
 			continue
 		}
+		if ag.IsShell {
+			continue
+		}
 		pa, err := EnsurePinnedAgent(ctx, ag, arch)
 		if err != nil {
 			return nil, err
@@ -183,7 +186,7 @@ func defaultEnsurePinnedAgent(ctx context.Context, ag agents.Agent, arch string)
 	case agents.ReleaseTarGz:
 		return materializeTarGzAgent(ctx, ag.Kind, ag.Release.Version, binName, asset, artefactPath)
 	case agents.ReleaseNPM:
-		return materializeNPMAgent(ag.Kind, ag.Release.Version, binName, asset, artefactPath)
+		return materializeNPMAgent(ctx, ag.Kind, ag.Release.Version, binName, asset, artefactPath)
 	default:
 		return PinnedAgent{}, UserError("bad_pin", fmt.Sprintf("%s uses unsupported release format %q", ag.Title, ag.Release.Format), "Update the host helper.")
 	}

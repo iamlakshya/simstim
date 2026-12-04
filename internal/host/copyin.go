@@ -225,41 +225,92 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 	return nil
 }
 
+var errCopyTooBig = errors.New("copied file exceeds byte limit")
+
+const rootReadDirBatchSize = 256
+
+// readDirBatchInRoot iterates directory entries inside root/rel in bounded
+// batches via os.File.ReadDir(rootReadDirBatchSize) instead of reading an
+// entire directory into memory up front.
+func readDirBatchInRoot(root *os.Root, rel string, visit func(fs.DirEntry) error) error {
+	if rel == "" {
+		rel = "."
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for {
+		entries, rerr := f.ReadDir(rootReadDirBatchSize)
+		for _, e := range entries {
+			if err := visit(e); err != nil {
+				return err
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+}
+
 func copyFileBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode) error {
+	_, err := copyFileBetweenRootsBounded(srcRoot, srcRel, dstRoot, dstRel, perm, -1)
+	return err
+}
+
+// copyFileBetweenRootsBounded copies one regular file between two os.Root
+// handles without following symlinks. When maxBytes >= 0, reads are capped at
+// maxBytes+1 bytes and any overflow removes the partial target and returns
+// errCopyTooBig. It returns the exact number of bytes copied.
+func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel string, perm fs.FileMode, maxBytes int64) (int64, error) {
 	if perm == 0 {
 		perm = 0o600
 	}
 	in, err := srcRoot.Open(srcRel)
 	if err != nil {
-		return fmt.Errorf("open staged %s: %w", srcRel, err)
+		return 0, fmt.Errorf("open staged %s: %w", srcRel, err)
 	}
 	defer in.Close()
 	if parent := path.Dir(dstRel); parent != "." {
 		if err := mkdirAllNoSymlinkInRoot(dstRoot, parent); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if st, err := dstRoot.Lstat(dstRel); err == nil {
 		if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			return UserError("cp_path", fmt.Sprintf("refused copy target %s: existing symbolic link or non-regular file", api.CleanText(dstRel, 120)),
+			return 0, UserError("cp_path", fmt.Sprintf("refused copy target %s: existing symbolic link or non-regular file", api.CleanText(dstRel, 120)),
 				"Remove the symbolic link or conflicting entry from the session workspace and try again.")
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("inspect target %s: %w", dstRel, err)
+		return 0, fmt.Errorf("inspect target %s: %w", dstRel, err)
 	}
 	out, err := dstRoot.OpenFile(dstRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", dstRel, err)
+		return 0, fmt.Errorf("create %s: %w", dstRel, err)
 	}
-	_, copyErr := io.Copy(out, in)
+	var src io.Reader = in
+	if maxBytes >= 0 {
+		src = io.LimitReader(in, maxBytes+1)
+	}
+	n, copyErr := io.Copy(out, src)
 	closeErr := out.Close()
 	if copyErr != nil {
-		return fmt.Errorf("write %s: %w", dstRel, copyErr)
+		_ = dstRoot.Remove(dstRel)
+		return n, fmt.Errorf("write %s: %w", dstRel, copyErr)
 	}
 	if closeErr != nil {
-		return fmt.Errorf("close %s: %w", dstRel, closeErr)
+		_ = dstRoot.Remove(dstRel)
+		return n, fmt.Errorf("close %s: %w", dstRel, closeErr)
 	}
-	return nil
+	if maxBytes >= 0 && n > maxBytes {
+		_ = dstRoot.Remove(dstRel)
+		return n, errCopyTooBig
+	}
+	return n, nil
 }
 
 func resolveCopyTarget(m *Manifest, guestPath string) (string, error) {

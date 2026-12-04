@@ -3,6 +3,7 @@ package host
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +19,10 @@ import (
 
 var safeEntryRelPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
-func materializeNPMAgent(kind, version, binName string, asset agents.ReleaseAsset, archivePath string) (PinnedAgent, error) {
+func materializeNPMAgent(ctx context.Context, kind, version, binName string, asset agents.ReleaseAsset, archivePath string) (PinnedAgent, error) {
+	if err := ctx.Err(); err != nil {
+		return PinnedAgent{}, err
+	}
 	targetDir := paths.ArtefactAgentDir(kind, asset.SHA256)
 	if pa, ok := verifyExtractedNPM(targetDir, kind, version, binName, asset.SHA256); ok {
 		return pa, nil
@@ -43,7 +47,7 @@ func materializeNPMAgent(kind, version, binName string, asset agents.ReleaseAsse
 	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
 		return PinnedAgent{}, fmt.Errorf("create package dir: %w", err)
 	}
-	if err := extractNPMTarball(archivePath, pkgDir); err != nil {
+	if err := extractNPMTarball(ctx, archivePath, pkgDir); err != nil {
 		return PinnedAgent{}, err
 	}
 
@@ -124,7 +128,10 @@ func verifyExtractedNPM(dir, kind, version, binName, archiveSHA string) (PinnedA
 	}, true
 }
 
-func extractNPMTarball(archivePath, pkgDir string) error {
+func extractNPMTarball(ctx context.Context, archivePath, pkgDir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("open verified npm tarball: %w", err)
@@ -143,11 +150,18 @@ func extractNPMTarball(archivePath, pkgDir string) error {
 	}
 	defer func() { _ = root.Close() }()
 
-	tr := tar.NewReader(gz)
+	stream := &io.LimitedReader{R: gz, N: maxTarGzStreamBytes + 1}
+	tr := tar.NewReader(stream)
 	var totalBytes int64
 	fileCount := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		hdr, rerr := tr.Next()
+		if stream.N == 0 {
+			return UserError("runtime_too_big", "npm tarball exceeds maximum decompressed stream size", "Update the host helper.")
+		}
 		if errors.Is(rerr, io.EOF) {
 			return nil
 		}
@@ -155,12 +169,22 @@ func extractNPMTarball(archivePath, pkgDir string) error {
 			return UserError("digest_mismatch", fmt.Sprintf("verified npm tarball is corrupt: %v", rerr), "Remove the cached artefact and retry.")
 		}
 		if err := extractNPMTarEntry(root, tr, hdr, &fileCount, &totalBytes); err != nil {
+			if stream.N == 0 {
+				return UserError("runtime_too_big", "npm tarball exceeds maximum decompressed stream size", "Update the host helper.")
+			}
 			return err
+		}
+		if stream.N == 0 {
+			return UserError("runtime_too_big", "npm tarball exceeds maximum decompressed stream size", "Update the host helper.")
 		}
 	}
 }
 
 func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCount *int, totalBytes *int64) error {
+	*fileCount++
+	if *fileCount > maxExtractedAgentFiles {
+		return UserError("runtime_too_big", "npm tarball exceeds maximum entry count", "Update the host helper.")
+	}
 	if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader {
 		return nil
 	}
@@ -169,6 +193,9 @@ func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCoun
 		return UserError("digest_mismatch", fmt.Sprintf("npm tarball has unsafe path %q", hdr.Name), "Update the host helper.")
 	}
 	if cleaned == "package" {
+		if hdr.Typeflag != tar.TypeDir {
+			return UserError("digest_mismatch", fmt.Sprintf("npm tarball root entry %q has unsupported type %q", hdr.Name, hdr.Typeflag), "Update the host helper.")
+		}
 		return nil
 	}
 	rel, ok := strings.CutPrefix(cleaned, "package/")
@@ -176,10 +203,6 @@ func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCoun
 		return UserError("digest_mismatch", fmt.Sprintf("npm tarball entry %q is outside package/", hdr.Name), "Update the host helper.")
 	}
 	if hdr.Typeflag == tar.TypeDir {
-		*fileCount++
-		if *fileCount > maxExtractedAgentFiles {
-			return UserError("runtime_too_big", "npm tarball exceeds maximum entry count", "Update the host helper.")
-		}
 		if err := root.MkdirAll(rel, 0o700); err != nil {
 			return fmt.Errorf("create npm dir %s: %w", rel, err)
 		}
@@ -187,10 +210,6 @@ func extractNPMTarEntry(root *os.Root, tr *tar.Reader, hdr *tar.Header, fileCoun
 	}
 	if hdr.Typeflag != tar.TypeReg {
 		return UserError("digest_mismatch", fmt.Sprintf("npm tarball contains unsupported entry type %q at %s", hdr.Typeflag, rel), "Update the host helper.")
-	}
-	*fileCount++
-	if *fileCount > maxExtractedAgentFiles {
-		return UserError("runtime_too_big", "npm tarball exceeds maximum file count", "Update the host helper.")
 	}
 	if hdr.Size < 0 || hdr.Size > maxExtractedAgentBytes-*totalBytes {
 		return UserError("runtime_too_big", "npm tarball exceeds maximum uncompressed size", "Update the host helper.")

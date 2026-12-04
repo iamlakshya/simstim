@@ -3,6 +3,7 @@ package host
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -87,5 +88,34 @@ func TestOOMKillsCountOnlyTheOwnUnit(t *testing.T) {
 		if got := readOOMKills(id); got != c.want {
 			t.Errorf("in %s: %d OOM kills, want %d", c.path, got, c.want)
 		}
+	}
+}
+
+func TestSessionPIDsFallsBackToDescendantsOnCgroupV1OrUnreadableProcs(t *testing.T) {
+	// 1. Cgroup v1 (no "0::" line) falls back to descendants(agentPID).
+	fakeProc(t, map[string]string{
+		"self/cgroup": "1:name=systemd:/user.slice/user-1000.slice/session-1.scope\n",
+		"100/stat":    "100 (agent) S 1 100 100 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
+		"101/stat":    "101 (child) S 100 100 100 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
+	})
+	got := sessionPIDs(true, 100)
+	slices.Sort(got)
+	if !slices.Equal(got, []int{100, 101}) {
+		t.Fatalf("sessionPIDs(cgroup v1) = %v, want [100 101]", got)
+	}
+
+	// 2. Cgroup v2 line whose cgroup.procs cannot be read also falls back to descendants.
+	oldCG := cgroupRoot
+	cgroupRoot = t.TempDir()
+	t.Cleanup(func() { cgroupRoot = oldCG })
+	fakeProc(t, map[string]string{
+		"self/cgroup": "0::/missing/unit.service\n",
+		"200/stat":    "200 (agent) S 1 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
+		"201/stat":    "201 (child) S 200 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
+	})
+	got = sessionPIDs(true, 200)
+	slices.Sort(got)
+	if !slices.Equal(got, []int{200, 201}) {
+		t.Fatalf("sessionPIDs(unreadable cgroup.procs) = %v, want [200 201]", got)
 	}
 }

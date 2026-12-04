@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,15 +22,20 @@ import (
 )
 
 const (
-	// maxExtractedAgentBytes caps total uncompressed bytes extracted from a
-	// verified agent release archive.
+	// maxExtractedAgentDepth caps directory nesting when hashing extracted agent trees.
+	maxExtractedAgentDepth = 64
+	agentMetaFileName      = ".verified.json"
+)
+
+var (
+	// maxExtractedAgentBytes caps total uncompressed bytes extracted or hashed
+	// for a verified agent release archive.
 	maxExtractedAgentBytes int64 = 1 << 30 // 1 GiB
-	// maxExtractedAgentFiles caps entries scanned or extracted from an archive.
+	// maxExtractedAgentFiles caps entries scanned, extracted, or hashed for an archive.
 	maxExtractedAgentFiles = 50_000
 	// maxTarGzStreamBytes caps total uncompressed bytes scanned across a tar.gz
 	// stream (including skipped members before the target binary).
 	maxTarGzStreamBytes int64 = 2 << 30 // 2 GiB
-	agentMetaFileName         = ".verified.json"
 )
 
 type agentExtractMeta struct {
@@ -256,21 +262,19 @@ func hashExtractedTree(dir string) (string, error) {
 	defer func() { _ = root.Close() }()
 
 	var files []string
-	var walk func(rel string) error
-	walk = func(rel string) error {
-		f, err := root.Open(rel)
-		if err != nil {
-			return fmt.Errorf("open %s: %w", rel, err)
+	entryCount := 0
+	var walk func(rel string, depth int) error
+	walk = func(rel string, depth int) error {
+		if depth > maxExtractedAgentDepth {
+			return fmt.Errorf("extracted tree %s exceeds maximum depth %d", rel, maxExtractedAgentDepth)
 		}
-		entries, rerr := f.ReadDir(-1)
-		_ = f.Close()
-		if rerr != nil {
-			return fmt.Errorf("readdir %s: %w", rel, rerr)
-		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-		for _, de := range entries {
+		return readDirBatchInRoot(root, rel, func(de fs.DirEntry) error {
 			if rel == "." && de.Name() == agentMetaFileName {
-				continue
+				return nil
+			}
+			entryCount++
+			if entryCount > maxExtractedAgentFiles {
+				return fmt.Errorf("extracted tree exceeds maximum entry count (%d)", maxExtractedAgentFiles)
 			}
 			child := de.Name()
 			if rel != "." {
@@ -282,33 +286,40 @@ func hashExtractedTree(dir string) (string, error) {
 			}
 			switch {
 			case fi.Mode().IsDir():
-				if err := walk(child); err != nil {
-					return err
-				}
+				return walk(child, depth+1)
 			case fi.Mode().IsRegular():
 				files = append(files, child)
+				return nil
 			default:
 				return fmt.Errorf("unexpected non-regular entry %s", child)
 			}
-		}
-		return nil
+		})
 	}
-	if err := walk("."); err != nil {
+	if err := walk(".", 0); err != nil {
 		return "", err
 	}
 	sort.Strings(files)
 	h := sha256.New()
+	var totalBytes int64
 	for _, rel := range files {
+		rem := maxExtractedAgentBytes - totalBytes
+		if rem < 0 {
+			return "", fmt.Errorf("extracted tree exceeds maximum byte limit (%d)", maxExtractedAgentBytes)
+		}
 		f, err := root.Open(rel)
 		if err != nil {
 			return "", fmt.Errorf("open %s for hashing: %w", rel, err)
 		}
 		fh := sha256.New()
-		n, copyErr := io.Copy(fh, f)
+		n, copyErr := io.Copy(fh, io.LimitReader(f, rem+1))
 		_ = f.Close()
 		if copyErr != nil {
 			return "", fmt.Errorf("hash %s: %w", rel, copyErr)
 		}
+		if n > rem {
+			return "", fmt.Errorf("extracted tree exceeds maximum byte limit (%d)", maxExtractedAgentBytes)
+		}
+		totalBytes += n
 		fmt.Fprintf(h, "%s\x00%d\x00%x\n", rel, n, fh.Sum(nil))
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -334,10 +345,10 @@ func readExtractMeta(dir string) (agentExtractMeta, bool) {
 	}
 	defer func() { _ = root.Close() }()
 	fi, err := root.Lstat(agentMetaFileName)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 64<<10 {
+	if err != nil || !fi.Mode().IsRegular() {
 		return agentExtractMeta{}, false
 	}
-	raw, err := root.ReadFile(agentMetaFileName)
+	raw, err := readBoundedRootFileStrict(root, agentMetaFileName, maxHostMetaBytes)
 	if err != nil {
 		return agentExtractMeta{}, false
 	}

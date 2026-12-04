@@ -18,28 +18,30 @@ import (
 type Port = api.Port
 
 // sessionPIDs returns the processes of this holder's session: its own systemd
-// unit's cgroup when it has one, or else the agent and its descendants.
+// unit's cgroup v2 when readable, falling back to the agent and its descendants
+// on cgroup v1 hosts or when cgroup.procs cannot be read.
 func sessionPIDs(unit bool, agentPID int) []int {
 	if !unit {
 		return descendants(agentPID)
 	}
-	var pids []int
 	b, err := os.ReadFile(filepath.Join(procRoot, "self", "cgroup"))
 	if err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			if rest, ok := strings.CutPrefix(line, "0::"); ok {
 				procs, err := os.ReadFile(filepath.Join(cgroupRoot, rest, "cgroup.procs")) //nolint:gosec // G703: rest is the kernel's own cgroup path, from /proc/self/cgroup
 				if err == nil {
+					var pids []int
 					for _, f := range strings.Fields(string(procs)) {
 						if n, err := strconv.Atoi(f); err == nil && n != os.Getpid() {
 							pids = append(pids, n)
 						}
 					}
+					return pids
 				}
 			}
 		}
 	}
-	return pids
+	return descendants(agentPID)
 }
 
 // listeningPorts finds TCP listening sockets that belong to the given processes.

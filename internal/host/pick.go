@@ -19,8 +19,14 @@ import (
 	xterm "golang.org/x/term"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/keys"
 	"github.com/iamlakshya/simstim/internal/paths"
+)
+
+var (
+	openPickReader  = cancelreader.NewReader
+	pickReleaseWait = 5 * time.Second
 )
 
 // The phone path (decision 0019, launched under decision 0067 DX 4) is the
@@ -139,6 +145,9 @@ func RunPickOptions(in, out *os.File, opts PickOptions) error {
 			i = idx
 			initial = ""
 		} else {
+			if err := keyread.CheckStuck(in); err != nil {
+				return err
+			}
 			cols, _ := ttySize(out)
 			fmt.Fprint(out, menu(host, sessions, time.Now(), cols))
 			var ok bool
@@ -151,6 +160,9 @@ func RunPickOptions(in, out *os.File, opts PickOptions) error {
 		fmt.Fprintf(out, "Attaching to %s. %s detaches.\n", s.Name, detachLabel)
 		end, err := attachTerminal(r, in, out, s.ID, detach)
 		switch {
+		case errors.Is(err, keyread.ErrStuck):
+			fmt.Fprintf(out, "\r\nCould not release the terminal after %s: %v\n", s.Name, err)
+			return err
 		case err != nil:
 			fmt.Fprintf(out, "\r\nCould not attach to %s: %v\n\n", s.Name, err)
 		case end.ended != nil:
@@ -304,7 +316,10 @@ func parseChoice(line string, sessions []SessionInfo) (i int, quit bool, err err
 
 // attachTerminal attaches this terminal to session id, in raw mode, until the
 // user detaches or the session ends. r holds anything typed after the choice.
-func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Key) (pickEnd, error) {
+func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Key) (end pickEnd, err error) {
+	if err := keyread.CheckStuck(in); err != nil {
+		return pickEnd{}, err
+	}
 	d := net.Dialer{Timeout: 10 * time.Second}
 	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
 	if err != nil {
@@ -318,7 +333,7 @@ func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Ke
 		}
 		defer func() { _ = xterm.Restore(fd, old) }()
 	}
-	cr, err := cancelreader.NewReader(in)
+	cr, err := openPickReader(in)
 	if err != nil {
 		return pickEnd{}, fmt.Errorf("read the terminal: %w", err)
 	}
@@ -335,14 +350,35 @@ func attachTerminal(r *bufio.Reader, in, out *os.File, id string, detach keys.Ke
 	stop, done := make(chan struct{}), make(chan struct{})
 	go readInput(first, cr, input, stop, done)
 	defer func() {
-		// Stop the reader before the menu reads the terminal again.
-		cr.Cancel()
+		// Stop the reader before the menu reads the terminal again. If the
+		// reader cannot be stopped, keep it recorded in keyread.HoldStuck
+		// without closing cr and return an error wrapping keyread.ErrStuck so
+		// RunPickOptions refuses to hand the terminal back to the menu.
 		close(stop)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+		var stuckCause error
+		if cr.Cancel() {
+			select {
+			case <-done:
+				_ = cr.Close()
+				return
+			case <-time.After(pickReleaseWait):
+				stuckCause = keyread.ErrReadGoesOn
+			}
+		} else {
+			select {
+			case <-done:
+				_ = cr.Close()
+				return
+			case <-time.After(20 * time.Millisecond):
+				stuckCause = keyread.ErrCannotCancel
+			}
 		}
-		_ = cr.Close()
+		keyread.HoldStuck(in, cr.Close, done, stuckCause)
+		if err == nil {
+			err = fmt.Errorf("%w: %w", keyread.ErrStuck, stuckCause)
+		} else {
+			err = fmt.Errorf("%w (%w: %w)", err, keyread.ErrStuck, stuckCause)
+		}
 	}()
 
 	winch := make(chan os.Signal, 1)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -205,6 +206,7 @@ func stageMicroVMReposForGuest(m *Manifest, stageRoot *os.Root, diskRoot string,
 
 	var plan []api.GuestSeedItem
 	var records []api.SeedRepoRecord
+	var budget stageCopyBudget
 	seenNames := map[string]bool{}
 	for i, s := range seeds {
 		if err := validateRepoBaseName(s.Name); err != nil {
@@ -215,7 +217,7 @@ func stageMicroVMReposForGuest(m *Manifest, stageRoot *os.Root, diskRoot string,
 				"Seed repositories with distinct folder names.")
 		}
 		seenNames[s.Name] = true
-		item, head, err := copyOneSeedForGuest(stageRoot, dstRoot, i, s, len(seeds) == 1, cwdRel)
+		item, head, err := copyOneSeedForGuest(stageRoot, dstRoot, i, s, len(seeds) == 1, cwdRel, &budget)
 		if err != nil {
 			return err
 		}
@@ -237,7 +239,7 @@ func stageMicroVMReposForGuest(m *Manifest, stageRoot *os.Root, diskRoot string,
 	return nil
 }
 
-func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpec, single bool, cwdRel string) (api.GuestSeedItem, string, error) {
+func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpec, single bool, cwdRel string, budget *stageCopyBudget) (api.GuestSeedItem, string, error) {
 	bundleSrc, err := cleanStageRel(s.BundleRel)
 	if err != nil {
 		return api.GuestSeedItem{}, "", err
@@ -251,9 +253,18 @@ func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpe
 		return api.GuestSeedItem{}, "", UserError("seed_failed", err.Error(), "Check that the local repository has commits on its current branch.")
 	}
 	bundleDst := strconv.Itoa(idx) + ".bundle"
-	if err := copyFileBetweenRoots(stageRoot, bundleSrc, dstRoot, bundleDst, 0o600); err != nil {
+	rem := maxStageCopyBytes - budget.bytes
+	if rem < 0 || st.Size() > rem {
+		return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged repository size and try again.")
+	}
+	n, err := copyFileBetweenRootsBounded(stageRoot, bundleSrc, dstRoot, bundleDst, 0o600, rem)
+	if errors.Is(err, errCopyTooBig) {
+		return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged repository size and try again.")
+	}
+	if err != nil {
 		return api.GuestSeedItem{}, "", err
 	}
+	budget.bytes += n
 	var patchDst string
 	if s.PatchRel != "" {
 		patchSrc, err := cleanStageRel(s.PatchRel)
@@ -265,9 +276,18 @@ func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpe
 			return api.GuestSeedItem{}, "", UserError("seed_failed", fmt.Sprintf("staged patch for %s is missing", s.Name), "Run the command again.")
 		}
 		patchDst = strconv.Itoa(idx) + ".patch"
-		if err := copyFileBetweenRoots(stageRoot, patchSrc, dstRoot, patchDst, 0o600); err != nil {
+		rem = maxStageCopyBytes - budget.bytes
+		if rem < 0 || pst.Size() > rem {
+			return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged patch size and try again.")
+		}
+		pn, err := copyFileBetweenRootsBounded(stageRoot, patchSrc, dstRoot, patchDst, 0o600, rem)
+		if errors.Is(err, errCopyTooBig) {
+			return api.GuestSeedItem{}, "", UserError("cp_too_big", fmt.Sprintf("staged seed files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged patch size and try again.")
+		}
+		if err != nil {
 			return api.GuestSeedItem{}, "", err
 		}
+		budget.bytes += pn
 	}
 	var untrackedDst string
 	if s.UntrackedRel != "" {
@@ -283,7 +303,7 @@ func copyOneSeedForGuest(stageRoot, dstRoot *os.Root, idx int, s api.SeedRepoSpe
 		if err := dstRoot.MkdirAll(untrackedDst, 0o700); err != nil {
 			return api.GuestSeedItem{}, "", fmt.Errorf("create staged untracked folder: %w", err)
 		}
-		if err := copyStageTreeToRoot(stageRoot, untrackedSrc, dstRoot, untrackedDst, true); err != nil {
+		if err := copyStageTreeWalk(stageRoot, untrackedSrc, dstRoot, untrackedDst, true, 0, budget); err != nil {
 			return api.GuestSeedItem{}, "", err
 		}
 	}
@@ -362,7 +382,7 @@ func parseGitBundleHeadFromRoot(root *os.Root, rel, branch string, detached bool
 			continue
 		}
 		oid, ref, ok := strings.Cut(line, " ")
-		if !ok || !isHexOID(oid) {
+		if !ok || !api.IsValidGitOID(oid) {
 			continue
 		}
 		if fallback == "" {
@@ -382,18 +402,6 @@ func parseGitBundleHeadFromRoot(root *os.Root, rel, branch string, detached bool
 		return fallback, nil
 	}
 	return "", fmt.Errorf("git bundle %s contains no matching ref %s", rel, wantRef)
-}
-
-func isHexOID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
-			return false
-		}
-	}
-	return true
 }
 
 func seedMicroVMWorkspaceCopy(m *Manifest, stageDir, workDir string, ws *api.WorkspaceCopySpec) error {

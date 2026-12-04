@@ -85,6 +85,7 @@ func stageSandboxedReposForGuest(m *Manifest, stageDir string, seeds []api.SeedR
 	seenNames := map[string]bool{}
 	plan := make([]api.GuestSeedItem, 0, len(seeds))
 	records := make([]api.SeedRepoRecord, 0, len(seeds))
+	var budget stageCopyBudget
 	for i, s := range seeds {
 		if err := validateRepoBaseName(s.Name); err != nil {
 			return err
@@ -98,7 +99,7 @@ func stageSandboxedReposForGuest(m *Manifest, stageDir string, seeds []api.SeedR
 		if err := paths.EnsurePrivateDir(destDir); err != nil {
 			return fmt.Errorf("create seed workspace folder %s: %w", s.Name, err)
 		}
-		item, head, err := copyOneSeedForGuest(stageRoot, dstRoot, i, s, false, "")
+		item, head, err := copyOneSeedForGuest(stageRoot, dstRoot, i, s, false, "", &budget)
 		if err != nil {
 			return err
 		}

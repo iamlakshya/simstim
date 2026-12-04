@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,10 +12,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-const (
-	maxStageCopyDepth   = 64
-	maxStageCopyEntries = 50_000
-	maxStageCopyBytes   = 2 << 30 // 2 GiB safety ceiling across staged tree copies
+const maxStageCopyDepth = 64
+
+var (
+	maxStageCopyEntries       = 50_000
+	maxStageCopyBytes   int64 = 2 << 30 // 2 GiB safety ceiling across staged tree copies
 )
 
 func openValidatedStageDir(stageDir, stageRel, errCode, what string) (*os.Root, string, error) {
@@ -97,11 +99,7 @@ func copyStageTreeWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel
 	if depth > maxStageCopyDepth {
 		return UserError("cp_too_big", fmt.Sprintf("staged folder exceeds maximum nesting depth (%d)", maxStageCopyDepth), "Reduce folder nesting and try again.")
 	}
-	entries, err := fs.ReadDir(srcRoot.FS(), srcRel)
-	if err != nil {
-		return fmt.Errorf("read staged folder %s: %w", srcRel, err)
-	}
-	for _, e := range entries {
+	err := readDirBatchInRoot(srcRoot, srcRel, func(e fs.DirEntry) error {
 		name := e.Name()
 		if refuseGit && strings.EqualFold(name, ".git") {
 			return UserError("seed_failed", "refused staged untracked file inside .git", "Remove .git from untracked files and try again.")
@@ -120,27 +118,33 @@ func copyStageTreeWalk(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel
 			return fmt.Errorf("stat staged %s: %w", childSrc, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			continue
+			return nil
 		}
 		if fi.IsDir() {
 			if err := dstRoot.MkdirAll(childDst, 0o700); err != nil {
 				return fmt.Errorf("create folder %s: %w", childDst, err)
 			}
-			if err := copyStageTreeWalk(srcRoot, childSrc, dstRoot, childDst, refuseGit, depth+1, budget); err != nil {
-				return err
-			}
-			continue
+			return copyStageTreeWalk(srcRoot, childSrc, dstRoot, childDst, refuseGit, depth+1, budget)
 		}
 		if !fi.Mode().IsRegular() {
-			continue
+			return nil
 		}
-		budget.bytes += fi.Size()
-		if budget.bytes > maxStageCopyBytes {
+		rem := maxStageCopyBytes - budget.bytes
+		if rem < 0 || fi.Size() > rem {
 			return UserError("cp_too_big", fmt.Sprintf("staged files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged file size and try again.")
 		}
-		if err := copyFileBetweenRoots(srcRoot, childSrc, dstRoot, childDst, fi.Mode().Perm()); err != nil {
+		n, err := copyFileBetweenRootsBounded(srcRoot, childSrc, dstRoot, childDst, fi.Mode().Perm(), rem)
+		if errors.Is(err, errCopyTooBig) {
+			return UserError("cp_too_big", fmt.Sprintf("staged files exceed the %d-byte limit", maxStageCopyBytes), "Reduce staged file size and try again.")
+		}
+		if err != nil {
 			return err
 		}
+		budget.bytes += n
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return nil
 }

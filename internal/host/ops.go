@@ -201,8 +201,9 @@ func pickAgent(a NewArgs) (argv []string, kind string, agent agents.Agent, known
 			argv = agent.Launch
 		}
 	case a.Agent == "":
-		agent, _ = agents.Find("shell")
-		argv, kind = agent.Launch, "shell"
+		kind = agents.DefaultShell()
+		agent, _ = agents.Find(kind)
+		argv = agent.Launch
 	default:
 		return nil, "", agent, known, UserError("unknown_agent", fmt.Sprintf("unknown agent %q", a.Agent), "Pick one of the listed agents, or pass a command.")
 	}

@@ -235,15 +235,21 @@ func (p *pickPump) frame(f proto.Frame) (end pickEnd, done bool, err error) {
 		p.cu.History(att.Live)
 		// Keep what the terminal shows in its scrollback, then start clean.
 		_, rows := p.size()
-		p.write([]byte(fmt.Sprintf("\x1b[%d;1H%s\x1b[H", rows, newlines(rows))))
+		if err := p.write([]byte(fmt.Sprintf("\x1b[%d;1H%s\x1b[H", rows, newlines(rows)))); err != nil {
+			return end, true, fmt.Errorf("write terminal output: %w", err)
+		}
 	case proto.TSnapshot:
-		p.write(f.Payload)
+		if err := p.write(f.Payload); err != nil {
+			return end, true, fmt.Errorf("write terminal output: %w", err)
+		}
 		p.tracker.Feed(f.Payload)
 	case proto.TOutput:
 		// A frame that does not decode is skipped; the next one goes on.
 		if off, data, derr := proto.DecodeOutput(f.Payload); derr == nil {
 			if show, fresh := p.cu.Feed(off, data); fresh != nil {
-				p.write(show)
+				if err := p.write(show); err != nil {
+					return end, true, fmt.Errorf("write terminal output: %w", err)
+				}
 				p.tracker.Feed(fresh)
 			}
 		}
@@ -298,10 +304,12 @@ func (p *pickPump) handleDetachKey(pc keys.Piece, dt time.Duration, detachTimer 
 	return nil
 }
 
-func (p *pickPump) write(b []byte) {
-	if len(b) > 0 {
-		_, _ = p.out.Write(b)
+func (p *pickPump) write(b []byte) error {
+	if len(b) == 0 {
+		return nil
 	}
+	_, err := p.out.Write(b)
+	return err
 }
 
 func newlines(n int) string {
