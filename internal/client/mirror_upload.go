@@ -178,12 +178,20 @@ func uploadMirrorGitSeed(sc *sftp.Client, s *PreparedMirrorSeed, cpMax int64) (a
 		if err != nil {
 			return api.SeedRepoSpec{}, fmt.Errorf("check private folders: %w", err)
 		}
+		baseDir, why, err := openCheckedBaseDir(realTop, folders)
+		if err != nil {
+			return api.SeedRepoSpec{}, fmt.Errorf("open repository %s: %w", s.UntrackedTop, err)
+		}
+		if why != "" {
+			return api.SeedRepoSpec{}, mirrorRefusedUploadError(s.UntrackedTop, why)
+		}
+		defer baseDir.Close()
 		remaining := cpMax - s.PatchSize
 		if remaining < 0 {
 			remaining = 0
 		}
 		for _, rel := range s.UntrackedFiles {
-			n, werr := uploadCheckedMirrorFile(sc, realTop, rel, path.Join(untrackedRel, rel), folders, remaining)
+			n, werr := uploadCheckedMirrorFile(sc, baseDir, rel, path.Join(untrackedRel, rel), remaining)
 			if werr != nil {
 				return api.SeedRepoSpec{}, werr
 			}
@@ -260,6 +268,14 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 	if err != nil {
 		return fmt.Errorf("check private folders: %w", err)
 	}
+	baseDir, why, err := openCheckedBaseDir(realBase, folders)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", CleanPath(localDir), err)
+	}
+	if why != "" {
+		return mirrorRefusedUploadError(localDir, why)
+	}
+	defer baseDir.Close()
 	remaining := maxBytes
 	for _, e := range entries {
 		target := path.Join(stageRel, e.remoteRel)
@@ -269,7 +285,7 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 			}
 			continue
 		}
-		n, werr := uploadCheckedMirrorFile(sc, realBase, e.rootRel, target, folders, remaining)
+		n, werr := uploadCheckedMirrorFile(sc, baseDir, e.rootRel, target, remaining)
 		if werr != nil {
 			return werr
 		}
@@ -278,8 +294,17 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 	return nil
 }
 
-func uploadCheckedMirrorFile(sc *sftp.Client, realBase, rel, target string, folders []privateFolder, remaining int64) (int64, error) {
-	in, fi, why, err := openRegularNoFollowInBase(realBase, rel, folders)
+func mirrorRefusedUploadError(name, why string) *UserError {
+	return &UserError{
+		Msg:  fmt.Sprintf("refused to upload %s: %s", CleanPath(name), why),
+		Hint: "Ensure mirrored workspace files are regular files without symbolic links or private paths, then try again.",
+		Code: "copy_sensitive",
+		Kind: KindRefused,
+	}
+}
+
+func uploadCheckedMirrorFile(sc *sftp.Client, baseDir *checkedBaseDir, rel, target string, remaining int64) (int64, error) {
+	in, fi, why, err := baseDir.openRegular(rel)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0, nil
@@ -287,12 +312,7 @@ func uploadCheckedMirrorFile(sc *sftp.Client, realBase, rel, target string, fold
 		return 0, fmt.Errorf("open %s: %w", rel, err)
 	}
 	if why != "" {
-		return 0, &UserError{
-			Msg:  fmt.Sprintf("refused to upload %s: %s", CleanPath(rel), why),
-			Hint: "Ensure mirrored workspace files are regular files without symbolic links or private paths, then try again.",
-			Code: "copy_sensitive",
-			Kind: KindRefused,
-		}
+		return 0, mirrorRefusedUploadError(rel, why)
 	}
 	if err := sc.MkdirAll(path.Dir(target)); err != nil {
 		_ = in.Close()

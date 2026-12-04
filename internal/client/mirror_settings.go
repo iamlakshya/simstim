@@ -61,13 +61,23 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 	if err != nil {
 		return nil, nil, fmt.Errorf("check private folders: %w", err)
 	}
+	baseDir, why, err := openCheckedBaseDir(realHome, folders)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, cleanDirs, nil
+		}
+		return nil, nil, fmt.Errorf("open home folder %s: %w", CleanPath(homeDir), err)
+	}
+	if why != "" {
+		return nil, cleanDirs, nil
+	}
+	defer baseDir.Close()
 
 	col := &mirrorSettingsCollector{
 		homeDir:   homeDir,
-		realHome:  realHome,
 		agentKind: agentKind,
 		root:      root,
-		folders:   folders,
+		baseDir:   baseDir,
 		seen:      map[string]bool{},
 	}
 	for _, rel := range spec.Files {
@@ -87,10 +97,9 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 
 type mirrorSettingsCollector struct {
 	homeDir   string
-	realHome  string
 	agentKind string
 	root      *os.Root
-	folders   []privateFolder
+	baseDir   *checkedBaseDir
 	seen      map[string]bool
 	files     []api.HomeFile
 	total     int64
@@ -126,7 +135,7 @@ func (c *mirrorSettingsCollector) addFile(rel string) error {
 	if privateRelPath(clean) != "" {
 		return nil
 	}
-	f, st, why, err := openRegularNoFollowInBase(c.realHome, clean, c.folders)
+	f, st, why, err := c.baseDir.openRegular(clean)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
