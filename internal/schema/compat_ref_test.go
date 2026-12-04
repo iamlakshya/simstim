@@ -225,6 +225,54 @@ func TestCheckCompatibilityRefsAndCombinators(t *testing.T) {
 			wantPath: "demo.any_field",
 		},
 		{
+			name: "ref_sibling_number_and_integer_intersection_catches_minimum",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				minVal := 1.0
+				oldS := baseObj()
+				oldS.Defs["Num"] = &jsonschema.Schema{Type: "number"}
+				oldS.Properties["count"] = &jsonschema.Schema{Ref: "#/$defs/Num", Type: "integer"}
+				curS := baseObj()
+				curS.Defs["Num"] = &jsonschema.Schema{Type: "number"}
+				curS.Properties["count"] = &jsonschema.Schema{Ref: "#/$defs/Num", Type: "integer", Minimum: &minVal}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "constraint_narrowed",
+			wantPath: "demo.count",
+		},
+		{
+			name: "ref_sibling_integer_and_number_intersection_catches_maximum",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				maxVal := 10.0
+				oldS := baseObj()
+				oldS.Defs["Int"] = &jsonschema.Schema{Type: "integer"}
+				oldS.Properties["count"] = &jsonschema.Schema{Ref: "#/$defs/Int", Type: "number"}
+				curS := baseObj()
+				curS.Defs["Int"] = &jsonschema.Schema{Type: "integer"}
+				curS.Properties["count"] = &jsonschema.Schema{Ref: "#/$defs/Int", Type: "number", Maximum: &maxVal}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "constraint_narrowed",
+			wantPath: "demo.count",
+		},
+		{
+			name: "ref_sibling_union_number_integer_intersection_catches_minimum",
+			mutate: func() (*schema.Baseline, *schema.Baseline) {
+				minVal := 0.0
+				oldS := baseObj()
+				oldS.Defs["NumOrStr"] = &jsonschema.Schema{Types: []string{"number", "string"}}
+				oldS.Properties["count"] = &jsonschema.Schema{Ref: "#/$defs/NumOrStr", Types: []string{"integer", "null"}}
+				curS := baseObj()
+				curS.Defs["NumOrStr"] = &jsonschema.Schema{Types: []string{"number", "string"}}
+				curS.Properties["count"] = &jsonschema.Schema{Ref: "#/$defs/NumOrStr", Types: []string{"integer", "null"}, Minimum: &minVal}
+				return makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: oldS}),
+					makeTestBaseline([]schema.BaselineEntry{entry}, map[schema.SchemaKey]*jsonschema.Schema{key: curS})
+			},
+			wantRule: "constraint_narrowed",
+			wantPath: "demo.count",
+		},
+		{
 			name: "ref_sibling_disjoint_enum_becomes_unsatisfiable",
 			mutate: func() (*schema.Baseline, *schema.Baseline) {
 				oldS := baseObj()

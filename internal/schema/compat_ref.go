@@ -104,7 +104,7 @@ func mergeScalarSiblings(dst, sib *jsonschema.Schema) bool {
 			dst.Type = sib.Type
 			dst.Types = slices.Clone(sib.Types)
 		} else {
-			inter := intersectStrings(dstTypes, sibTypes)
+			inter := intersectSchemaTypes(dstTypes, sibTypes)
 			if len(inter) == 0 {
 				return true
 			}
@@ -290,15 +290,22 @@ func mergeEnum(dst, sib []any) ([]any, bool) {
 	return out, true
 }
 
-func intersectStrings(a, b []string) []string {
-	set := toStringSet(b)
+// intersectSchemaTypes intersects two JSON Schema type sets semantically.
+// In JSON Schema, "integer" is a subset of "number", so number ∩ integer = integer.
+func intersectSchemaTypes(a, b []string) []string {
+	setA := toStringSet(a)
+	setB := toStringSet(b)
 	var out []string
 	for _, s := range a {
-		if set[s] {
+		if setB[s] {
 			out = append(out, s)
 		}
 	}
-	return out
+	if (!setA["number"] || !setB["number"]) && ((setA["number"] && setB["integer"]) || (setA["integer"] && setB["number"])) {
+		out = append(out, "integer")
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func unionStrings(a, b []string) []string {
