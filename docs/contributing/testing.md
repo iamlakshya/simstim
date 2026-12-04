@@ -73,8 +73,8 @@ test, lint, coverage, fuzz and benchmark commands and their counts remain.
 | `just cover` | The unit tests' coverage, which must stay at 70 % or more | Anywhere |
 | `go test -tags="$(sh scripts/go-build-tags.sh)" ./internal/tui -run TestGolden -update` | Rewrites the golden screens after an intended change; review the diff | Anywhere |
 | `just fuzz` | Fuzzes the input filter, the frame reader, the holder's hook handler, the text cleaner, the paste guard's reader and the link's frame reader for 30 s each (`just fuzz 5m` for longer) | Anywhere |
-| `just lint` | `go vet`, the strict golangci-lint set, and the name, private-detail, script, file-size and schema-compatibility checks | Anywhere |
-| `just lint-layers` | Runs the import-layer `depguard` and core-package `forbidigo` rules (`.golangci-layers.yml`) as a report, printing every finding and a per-rule summary without failing (`scripts/lint-layers.sh --strict` fails on any finding) | Anywhere |
+| `just lint` | `go vet`, the strict golangci-lint set, the import-layer and core-package I/O gate (`scripts/lint-layers.sh --strict`), and the name, private-detail, script, file-size and schema-compatibility checks | Anywhere |
+| `just lint-layers` | Runs the import-layer `depguard` and core-package `forbidigo` rules (`.golangci-layers.yml`) as a report without failing (`just lint` runs `scripts/lint-layers.sh --strict` as a gate) | Anywhere |
 | `just e2e` | The end-to-end suite against a real host | Needs a test host |
 | `just screenshots` | The README images, drawn from `demo` | Anywhere |
 | `just repro` | Two builds from empty caches of every release binary, the guest kernel and the dm-verity tools image; every artefact must match byte for byte (`REPRO_GUEST_ONLY=1` checks helpers, kernels and tools images without GoReleaser or Zig) | Needs GoReleaser, Zig and `mkfs.erofs` 1.9.3+ (built via `guest/build-erofs.sh`) |
@@ -91,12 +91,15 @@ These are the project's quality expectations, with tools to check them locally a
 | No Go source file over 500 lines (tests aside), and no Python file of the e2e harness, its tests too | `scripts/check-size.sh` |
 | Stable JSON schemas only grow additively against the stored release baseline (`internal/schema/baseline/`) | `go run ./cmd/schemacheck` (`just check-schemas`) and `internal/schema` tests |
 | Cognitive complexity of 30 or less in every function | gocognit |
+| Statement count of 90 or less in production functions (`lines: -1`, shell-script emitters and `(*Model).update` excluded; [decision 0071](decisions/0071-report-linters-as-gates.md)) | funlen |
+| Nesting complexity below 16 in production functions ([decision 0071](decisions/0071-report-linters-as-gates.md)) | nestif |
+| No production duplicate blocks of 150 tokens or more ([decision 0071](decisions/0071-report-linters-as-gates.md)) | dupl |
 | A doc comment on every exported name, and on each package | revive |
 | Errors from other packages wrapped with what was being done | wrapcheck |
 | A context on every blocking call | noctx, contextcheck |
 | Logs through `log/slog` | sloglint, and depguard, which keeps the standard `log` package to tests |
 | The strict lint set (`.golangci.yml`) reports nothing; every `nolint` names its linter and gives a reason | golangci-lint, nolintlint |
-| Import-layer boundaries and core-package I/O rules (`depguard` and `forbidigo`, [decision 0066](decisions/0066-one-core-thin-adapters.md)) | `.golangci-layers.yml` (`just lint-layers` report, `scripts/test-lint-layers.sh`) |
+| Import-layer boundaries and core-package I/O rules enforced as a gate (`depguard` and `forbidigo`, decisions [0066](decisions/0066-one-core-thin-adapters.md) and [0071](decisions/0071-report-linters-as-gates.md)) | `.golangci-layers.yml` (`scripts/lint-layers.sh --strict` in `just lint` and CI, `scripts/test-lint-layers.sh`) |
 | No known vulnerability in the code we call, and no dead code | govulncheck, deadcode (`just vulncheck`) |
 | Race-free tests, and 70 % or more coverage of `internal/` without the launcher | `go test -tags="$(sh scripts/go-build-tags.sh)" -race`, `just cover` |
 | The frame reader and the input filter never lose a byte | fuzz targets (`just fuzz`) |

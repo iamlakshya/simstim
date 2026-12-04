@@ -350,6 +350,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.startTimers())
 }
 
+//nolint:funlen // Bubble Tea update message-type dispatch; flat switch kept in one table (gocognit <= 30).
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case execInputFailedMsg:

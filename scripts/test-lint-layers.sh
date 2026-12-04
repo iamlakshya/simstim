@@ -50,15 +50,15 @@ set -e
 [ "$rc" -eq 2 ] || die "unknown flag exited ${rc}, want 2"
 grep -Fq "Try:" "$work/out" || die "unknown flag output missing Try: hint"
 
-# 2. Clean leaf packages in the real repository pass --strict with 0 findings.
-"${root}/scripts/lint-layers.sh" --strict ./schema ./sdk ./internal/api ./internal/proto ./internal/schema >"$work/out" 2>&1 \
-    || die "real leaf packages (schema, sdk, api, proto, internal/schema) should pass --strict"
-grep -Fq "lint-layers: 0 findings." "$work/out" || die "expected 0 findings line on clean leaf packages"
+# 2. Clean leaf and core packages in the real repository pass --strict with 0 findings.
+"${root}/scripts/lint-layers.sh" --strict ./schema ./sdk ./internal/api ./internal/proto ./internal/schema ./internal/client >"$work/out" 2>&1 \
+    || die "real leaf and client packages should pass --strict"
+grep -Fq "lint-layers: 0 findings." "$work/out" || die "expected 0 findings line on clean packages"
 
-# 3. Report mode on ./internal/client exits 0 and prints the summary table.
+# 3. Report mode on ./internal/client exits 0 and reports 0 findings.
 "${root}/scripts/lint-layers.sh" ./internal/client >"$work/out" 2>&1 \
     || die "report mode on ./internal/client must exit 0"
-grep -Fq "lint-layers summary:" "$work/out" || die "report mode missing summary table"
+grep -Fq "lint-layers: 0 findings." "$work/out" || die "expected 0 findings in clean report mode"
 
 # 4. Build an isolated temporary Go module with local stub dependencies so every
 #    rule in .golangci-layers.yml is tested offline without touching the repo.
@@ -544,9 +544,10 @@ do
     fi
 done
 
-# Also verify report mode (without --strict) exits 0 on the exact same violations.
+# Also verify report mode (without --strict) exits 0 and prints the summary table on the exact same violations.
 (cd "$mod" && "${root}/scripts/lint-layers.sh" --config "$mod/.golangci-layers.yml" ./...) >"$work/out" 2>&1 \
     || die "report mode must exit 0 when layer findings exist"
+grep -Fq "lint-layers summary:" "$work/out" || die "report mode missing summary table"
 
 # Verify internal/client importing internal/cli (distinct from internal/client) is caught.
 rm -f \

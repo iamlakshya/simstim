@@ -133,8 +133,9 @@ lint: check-name check-private check-scripts check-size check-schemas
     go mod tidy -diff
     go vet ./...
     golangci-lint run
+    scripts/lint-layers.sh --strict
 
-# Report import-layer and core-package I/O findings without failing (decision 0066).
+# Report import-layer and core-package I/O findings without failing (decisions 0066 and 0071; `just lint` runs `--strict`).
 lint-layers:
     scripts/lint-layers.sh
 

@@ -8,7 +8,7 @@ The rules follow the Go team's own guidance first: [Effective Go](https://go.dev
 
 - **One purpose for each package.** A package is a unit of change: describe it in one sentence, in its package comment. This is the single responsibility principle in Go.
 - **Name it for what it provides.** No `util`, `common`, `helpers`, `misc` or `types` packages.
-- **Keep the import graph wide and flat.** Low-level packages, such as `internal/api`, `internal/proto` and `internal/paths`, import nothing of ours that is above them. Decisions 0064 and 0066 write these layers into `depguard` and `forbidigo` rules (`.golangci-layers.yml`, run as a report with `just lint-layers`, graduating into `.golangci.yml` as gates once the migration clears them). A cycle that "needs" an import is a sign that the code is in the wrong package.
+- **Keep the import graph wide and flat.** Low-level packages, such as `internal/api`, `internal/proto` and `internal/paths`, import nothing of ours that is above them. Decisions 0064, 0066 and 0071 write these layers into `depguard` and `forbidigo` rules (`.golangci-layers.yml`, enforced by `just lint` via `scripts/lint-layers.sh --strict` and available as a report via `just lint-layers`). A cycle that "needs" an import is a sign that the code is in the wrong package.
 - **Split a package when users need only part of it**, and merge two packages when every user imports both.
 
 ## Files
@@ -23,7 +23,7 @@ There is no rule of one type to one file in Go ([Google](https://google.github.i
 ## Functions
 
 - **Short, and doing one thing.** Aim for 24 lines or fewer: in a study of about 785,000 methods, methods of that size needed less maintenance, and splitting longer ones reduced it ([Chowdhury, Uddin and Holmes, MSR 2022](https://www.cs.ubc.ca/~rtholmes/papers/msr_2022_chowdhury.pdf)). That study was of Java, so treat 24 as an aim. A longer function needs a reason, such as a table or one linear sequence of steps. Split by meaning, not by counting lines ([Go Code Review Comments](https://go.dev/wiki/CodeReviewComments)).
-- **Shallow.** Return early, and keep the main path at the left margin. `gocognit` fails above 30.
+- **Shallow.** Return early, and keep the main path at the left margin. `gocognit` fails above 30, `nestif` fails at 16 or above, and `funlen` caps production functions at 90 statements (`lines: -1`, [decision 0071](decisions/0071-report-linters-as-gates.md)). Limits stop growth and never force a split by line count.
 - **Context first**, as the first parameter, and never stored in a struct.
 - **Every goroutine has an owner** that can stop it and wait for it. No goroutine without a known end ([Uber](https://github.com/uber-go/guide/blob/master/style.md)).
 - **Handle an error once**: return it with context, or handle it. Never log it and return it, and never drop it. A function that falls back to a default when it cannot read a setting says so to the user.
@@ -39,7 +39,7 @@ There is no rule of one type to one file in Go ([Google](https://google.github.i
 
 - **One source of truth for a fact**: a digest, a limit, a path, an error code or a flag's meaning lives in one place, and every user reads it there. Two copies of a fact are a bug waiting to happen.
 - **One implementation of a behaviour.** Before writing a parser, a validator, a retry or a walk, search for the one that exists, and extend it.
-- **Duplicate code is a finding when it is the same knowledge**, not when two pieces of code only look alike. Three similar lines are often clearer than a helper with flags.
+- **Duplicate code is a finding when it is the same knowledge**, not when two pieces of code only look alike. Three similar lines are often clearer than a helper with flags. `dupl` fails on duplicate production blocks of 150 tokens or more ([decision 0071](decisions/0071-report-linters-as-gates.md)).
 
 ## KISS
 
@@ -59,4 +59,4 @@ The client works with many hosts and the host with many sessions. Code must not 
 
 ## How reviews use this page
 
-A reviewer reads the code against each section and reports a finding with its file and line, the rule it breaks, why it matters, and the smallest fix. A finding that is only taste is not a finding. Linters check what they can: `gocognit` and the file cap today, and the checks that decision 0064 adds.
+A reviewer reads the code against each section and reports a finding with its file and line, the rule it breaks, why it matters, and the smallest fix. A finding that is only taste is not a finding. Linters check what they can: `gocognit`, `dupl`, `funlen`, `nestif`, the import-layer rules and the file cap (decisions [0064](decisions/0064-code-design-rules.md), [0066](decisions/0066-one-core-thin-adapters.md) and [0071](decisions/0071-report-linters-as-gates.md)).
