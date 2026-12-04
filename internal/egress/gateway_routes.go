@@ -45,23 +45,6 @@ func (g *Gateway) rejectRequest(w http.ResponseWriter, r *http.Request, route *g
 	writeProviderError(w, routeWire(route), status, errType, msg)
 }
 
-// RouteForHost returns the gateway route slug whose upstream host matches
-// rawHost, if any, choosing deterministically by sorted slug order when
-// multiple routes share a host.
-func (g *Gateway) RouteForHost(rawHost string) (string, bool) {
-	if g == nil {
-		return "", false
-	}
-	want := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
-	matched := ""
-	for slug, r := range g.routes {
-		if r.upstreamHost == want && (matched == "" || slug < matched) {
-			matched = slug
-		}
-	}
-	return matched, matched != ""
-}
-
 // RouteForURL returns the gateway route slug whose complete upstream origin
 // (scheme, normalised host, and effective port) matches u, choosing
 // deterministically by sorted slug order if multiple routes match.
