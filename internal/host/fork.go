@@ -117,6 +117,7 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	if len(admitted) == 0 {
 		return nil, firstAdmitErr
 	}
+	defer releasePlannedForkChildren(admitted)
 
 	childIDs := make([]string, len(admitted))
 	for i, p := range admitted {
@@ -146,6 +147,45 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 type plannedForkChild struct {
 	idx      int
 	manifest *Manifest
+	unlock   func()
+}
+
+func (p *plannedForkChild) release() {
+	if p != nil && p.unlock != nil {
+		u := p.unlock
+		p.unlock = nil
+		u()
+	}
+}
+
+func releasePlannedForkChildren(admitted []plannedForkChild) {
+	for i := range admitted {
+		admitted[i].release()
+	}
+}
+
+func admitOneForkChild(parent *Manifest, name string, childArgv []string, why string, memMax int64, cpus int, now time.Time, opts admitOptions) (*Manifest, func(), error) {
+	child, cerr := cloneManifestForFork(parent, unusedID(), name, childArgv, why, now)
+	if cerr != nil {
+		return nil, nil, UserError("fork_failed", "preparing the forked session policy failed: "+cerr.Error(),
+			"Check the source session's policy and try again.")
+	}
+	applyForkLimits(child, parent, memMax, cpus)
+	if derr := paths.EnsurePrivateDir(paths.SessionDir(child.ID)); derr != nil {
+		return nil, nil, UserError("fork_failed", "creating the forked session folder failed: "+derr.Error(),
+			"Check permissions on the host state folder and try again.")
+	}
+	unlockChild, lerr := lockSession(child.ID)
+	if lerr != nil {
+		_ = removeSessionDir(paths.SessionDir(child.ID))
+		return nil, nil, lerr
+	}
+	if aerr := admitSandboxWith(child, opts); aerr != nil {
+		_ = removeSessionDir(paths.SessionDir(child.ID))
+		unlockChild()
+		return nil, nil, aerr
+	}
+	return child, unlockChild, nil
 }
 
 func admitForkChildren(parent *Manifest, names, childArgv []string, why string, memMax int64, cpus int) ([]api.ForkItem, []plannedForkChild, int64, error) {
@@ -159,24 +199,14 @@ func admitForkChildren(parent *Manifest, names, childArgv []string, why string, 
 	}
 	for i, name := range names {
 		items[i] = api.ForkItem{Name: name}
-		child, cerr := cloneManifestForFork(parent, unusedID(), name, childArgv, why, now)
-		if cerr != nil {
-			perr := UserError("fork_failed", "preparing the forked session policy failed: "+cerr.Error(),
-				"Check the source session's policy and try again.")
-			if firstErr == nil {
-				firstErr = perr
-			}
-			items[i].Error = forkErrorFrom(perr)
-			continue
-		}
-		applyForkLimits(child, parent, memMax, cpus)
 		opts := admitOptions{
 			Verb:              "fork",
 			Count:             len(names),
 			Admitted:          len(admitted),
 			SourceReclaimable: sourceReclaimable,
 		}
-		if aerr := admitSandboxWith(child, opts); aerr != nil {
+		child, unlockChild, aerr := admitOneForkChild(parent, name, childArgv, why, memMax, cpus, now, opts)
+		if aerr != nil {
 			if firstErr == nil {
 				firstErr = aerr
 			}
@@ -190,7 +220,7 @@ func admitForkChildren(parent *Manifest, names, childArgv []string, why string, 
 			}
 			continue
 		}
-		admitted = append(admitted, plannedForkChild{idx: i, manifest: child})
+		admitted = append(admitted, plannedForkChild{idx: i, manifest: child, unlock: unlockChild})
 	}
 	return items, admitted, sourceReclaimable, firstErr
 }
@@ -287,7 +317,8 @@ func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse
 func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild, livePolicy ForkCopyResponse, secrets map[string]api.Secret, sourceReclaimable int64, refresher *forkReservationRefresher) error {
 	started := 0
 	var firstStartErr error
-	for _, p := range admitted {
+	for i := range admitted {
+		p := &admitted[i]
 		child := p.manifest
 		var serr error
 		if len(livePolicy.Layers) > 0 {
@@ -325,12 +356,14 @@ func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild
 					serr = appendForkCleanupError(attachStartSessionData(startFailedError(serr), child), cleanErr)
 				}
 			}
+			p.release()
 			if firstStartErr == nil {
 				firstStartErr = serr
 			}
 			items[p.idx].Error = forkErrorFrom(serr)
 			continue
 		}
+		p.release()
 		started++
 		items[p.idx].Session = info
 	}

@@ -146,10 +146,18 @@ func TestHost2ForkRefreshesReservationsAndRevalidatesDrainBeforeStart(t *testing
 		forkReservationRefreshInterval = oldRefresh
 	})
 
-	var sawRefresh bool
+	var sawRefresh, childLockedDuringCopy bool
 	forkCopyRequestFunc = func(_ string, op string, args any, _ time.Duration) (json.RawMessage, error) {
 		req := args.(ForkCopyRequest)
 		cid := req.Children[0]
+		// Fork must hold each admitted child's op.lock across copying so
+		// concurrent rename/delete cannot race with the child's lifecycle.
+		var busyErr *proto.Error
+		if u, lerr := lockSession(cid); lerr == nil {
+			u()
+		} else if errors.As(lerr, &busyErr) && busyErr.Code == "busy" {
+			childLockedDuringCopy = true
+		}
 		before, err := LoadManifest(cid)
 		if err != nil {
 			t.Fatalf("load admitted child: %v", err)
@@ -180,6 +188,9 @@ func TestHost2ForkRefreshesReservationsAndRevalidatesDrainBeforeStart(t *testing
 	}
 	if !sawRefresh {
 		t.Fatal("fork reservation refresher did not update child manifest UpdatedAt during copy")
+	}
+	if !childLockedDuringCopy {
+		t.Fatal("Fork did not hold admitted child op.lock during copy")
 	}
 }
 
@@ -437,6 +448,44 @@ func TestForkReservationRefresherRetireAndStopPreventsClobberOrResurrection(t *t
 		}
 		if _, statErr := os.Stat(paths.SessionDir(failedID)); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("cleaned-up first child %s was resurrected: stat err = %v", failedID, statErr)
+		}
+	})
+
+	t.Run("direct_refresh_skips_child_when_op_lock_is_held", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+		now := time.Now().UTC().Add(-time.Second)
+		m := &Manifest{
+			Schema: 1, ID: "rflk2345", Name: "locked-child", CreatedAt: now,
+			Status: Status{State: StateStarting, Since: now},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := m.Save(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := LoadManifest(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := lockSession(m.ID)
+		if err != nil {
+			t.Fatalf("lockSession: %v", err)
+		}
+		defer unlock()
+
+		time.Sleep(10 * time.Millisecond)
+		refreshForkChildReservations([]string{m.ID})
+
+		after, err := LoadManifest(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatalf("refreshForkChildReservations rewrote manifest while op.lock was held: before=%v after=%v", before.UpdatedAt, after.UpdatedAt)
 		}
 	})
 }

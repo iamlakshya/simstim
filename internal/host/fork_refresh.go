@@ -11,7 +11,7 @@ import (
 // expire before later children start.
 type forkReservationRefresher struct {
 	mu       sync.Mutex
-	active   map[string]struct{}
+	active   map[string]bool // value is true when caller already holds child's op.lock
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	wg       sync.WaitGroup
@@ -22,9 +22,9 @@ func startForkReservationRefresher(admitted []plannedForkChild) *forkReservation
 	if interval <= 0 || len(admitted) == 0 {
 		return nil
 	}
-	active := make(map[string]struct{}, len(admitted))
+	active := make(map[string]bool, len(admitted))
 	for _, p := range admitted {
-		active[p.manifest.ID] = struct{}{}
+		active[p.manifest.ID] = p.unlock != nil
 	}
 	r := &forkReservationRefresher{
 		active: active,
@@ -53,11 +53,20 @@ func (r *forkReservationRefresher) refresh() {
 	if len(r.active) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(r.active))
-	for cid := range r.active {
-		ids = append(ids, cid)
+	var lockedIDs, unlockedIDs []string
+	for cid, callerHoldsLock := range r.active {
+		if callerHoldsLock {
+			lockedIDs = append(lockedIDs, cid)
+		} else {
+			unlockedIDs = append(unlockedIDs, cid)
+		}
 	}
-	refreshForkChildReservations(ids)
+	if len(lockedIDs) > 0 {
+		refreshForkChildReservationsUnderHeldOpLocks(lockedIDs)
+	}
+	if len(unlockedIDs) > 0 {
+		refreshForkChildReservations(unlockedIDs)
+	}
 }
 
 // retire removes cid from future refresh ticks after waiting for any in-flight
@@ -82,7 +91,24 @@ func (r *forkReservationRefresher) stop() {
 	r.wg.Wait()
 }
 
+// refreshForkChildReservations refreshes each StateStarting child manifest
+// while acquiring that child's op.lock before place.lock, skipping any child
+// currently locked by another session operation (such as rename or delete).
 func refreshForkChildReservations(childIDs []string) {
+	for _, cid := range childIDs {
+		unlockSess, err := lockSession(cid)
+		if err != nil {
+			continue
+		}
+		refreshForkChildReservationsUnderHeldOpLocks([]string{cid})
+		unlockSess()
+	}
+}
+
+// refreshForkChildReservationsUnderHeldOpLocks refreshes child manifests whose
+// op.lock is already exclusively held by the caller (Fork), acquiring
+// place.lock in the standard op.lock -> place.lock order.
+func refreshForkChildReservationsUnderHeldOpLocks(childIDs []string) {
 	unlock, err := lockPlace()
 	if err != nil {
 		return
