@@ -167,7 +167,8 @@ func TestEngineResendPendingCopiesUsesStoreAndHonoursTransferDeadline(t *testing
 	}
 
 	// Profile- and repo-scoped copy_in and copy_max must be resolved through the
-	// shared layer merge rather than only global + host settings.
+	// shared layer merge ONLY from laptop-recorded copy-in.json metadata, never
+	// from host-supplied s.Profile or s.Repo.
 	if err := os.Remove(filepath.Join(stateDir, "copy-in.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -189,30 +190,51 @@ copy_in = [%q]
 	if err := os.WriteFile(st.SettingsPath(), []byte(cfgTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Profile copy_in (2 KiB) must be found (no "another machine" warning) and
-	// rejected against the profile's 1 KiB copy_max (not global 64M).
+
+	// Untrusted host-supplied Profile/Repo without a local copy-in record must
+	// NEVER select local profile/repo copy_in layers (blocks host-driven file
+	// exfiltration across configured profiles/repositories).
+	warn, err = eng.ResendPendingCopies(context.Background(), noopCopyInApplier{}, h, &client.Session{
+		ID:            "unauth01",
+		Name:          "host-spoof-profile",
+		Profile:       "dev",
+		Repo:          "github.com/acme/api",
+		CopiesPending: true,
+	})
+	if err != nil || !strings.Contains(warn, "pending laptop files from another machine") {
+		t.Fatalf("ResendPendingCopies(unauthorised remote profile/repo) = (%q, %v), want warning and no upload", warn, err)
+	}
+
+	// Locally recorded Profile copy_in (2 KiB) must be resolved from copy-in.json
+	// even if remote s.Profile is absent or tampered, and rejected against the
+	// profile's 1 KiB copy_max (not global 64M).
+	if err := st.RememberCopyInRecord("box", "efgh6789", client.CopyInRecord{Profile: "dev"}); err != nil {
+		t.Fatal(err)
+	}
 	warn, err = eng.ResendPendingCopies(context.Background(), noopCopyInApplier{}, h, &client.Session{
 		ID:            "efgh6789",
 		Name:          "dev-sess",
-		Profile:       "dev",
+		Profile:       "spoofed-other-profile",
 		CopiesPending: true,
 	})
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "cp_too_big" {
-		t.Fatalf("ResendPendingCopies(profile copy_in + copy_max) = (%q, %v), want cp_too_big", warn, err)
+		t.Fatalf("ResendPendingCopies(recorded profile copy_in + copy_max) = (%q, %v), want cp_too_big", warn, err)
 	}
-	// Repo-only copy_in must be found and attempt staging upload instead of
-	// returning the "another machine" warning.
+	// Locally recorded Repo copy_in must be found and attempt staging upload
+	// instead of returning the "another machine" warning.
+	if err := st.RememberCopyInRecord("box", "repo1234", client.CopyInRecord{Repo: "github.com/acme/api"}); err != nil {
+		t.Fatal(err)
+	}
 	ctxRepo, cancelRepo := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelRepo()
 	warn, err = eng.ResendPendingCopies(ctxRepo, noopCopyInApplier{}, h, &client.Session{
-		ID:            "efgh6789",
+		ID:            "repo1234",
 		Name:          "repo-sess",
-		Repo:          "github.com/acme/api",
 		CopiesPending: true,
 	})
 	if warn != "" || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ResendPendingCopies(repo copy_in) = (%q, %v), want empty warn + staging deadline", warn, err)
+		t.Fatalf("ResendPendingCopies(recorded repo copy_in) = (%q, %v), want empty warn + staging deadline", warn, err)
 	}
 }
 

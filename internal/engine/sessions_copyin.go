@@ -22,8 +22,10 @@ type CopyInApplier interface {
 
 // ResendPendingCopies re-uploads configured copy_in files and laptop-saved
 // per-session --copy specs on attach when a boot-time restore ran without a
-// laptop connected (spec 17.3, question 102). It never reads local paths from
-// the remote host's response (G10).
+// laptop connected (spec 17.3, question 102). It never reads local paths or
+// profile/repository layer selectors from the remote host's response (G10):
+// profile and repository copy_in layers are only applied when recorded locally
+// in copy-in.json at session creation.
 //
 // When no matching laptop specs exist on this machine, it returns a non-empty
 // warning string and nil error so callers can surface it without failing attach.
@@ -43,7 +45,11 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 	if err != nil {
 		return "", err
 	}
-	sb, err := mergeConfigPolicySandbox(rawSettings, h, s.Repo, s.Profile, nil, true, e.Now())
+	savedRec, _, err := e.store.SavedCopyInRecord(h.Name, s.ID)
+	if err != nil {
+		return "", fmt.Errorf("read saved --copy specs for %s: %w", s.ID, err)
+	}
+	sb, err := mergeConfigPolicySandbox(rawSettings, h, savedRec.Repo, savedRec.Profile, nil, true, e.Now())
 	if err != nil {
 		return "", err
 	}
@@ -55,11 +61,7 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 		}
 	}
 	laptopSpecs := slices.Clone(sb.CopyIn)
-	saved, err := e.store.SavedCopyIn(h.Name, s.ID)
-	if err != nil {
-		return "", fmt.Errorf("read saved --copy specs for %s: %w", s.ID, err)
-	}
-	laptopSpecs = append(laptopSpecs, saved...)
+	laptopSpecs = append(laptopSpecs, savedRec.Specs...)
 	items, err := client.ParseCopyInSpecs(laptopSpecs, "")
 	if err != nil {
 		return "", err
@@ -100,4 +102,17 @@ func (e *Engine) ResendPendingCopies(ctx context.Context, conn CopyInApplier, h 
 		return "", err
 	}
 	return "", nil
+}
+
+func (e *Engine) rememberSessionCopyIn(obs Observer, hostName, sessionID string, rec client.CopyInRecord) {
+	if rec.Empty() {
+		return
+	}
+	if rerr := e.store.RememberCopyInRecord(hostName, sessionID, rec); rerr != nil {
+		emitWarningStep(obs, "session.copy_in_remember_warning", "copy_in_remember", &client.UserError{
+			Msg:  fmt.Sprintf("could not save --copy restore info for %s: %v", sessionID, rerr),
+			Hint: "Check that you can write to " + e.store.StateDir() + ".",
+			Code: "copy_in_remember",
+		})
+	}
 }

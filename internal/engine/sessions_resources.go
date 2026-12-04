@@ -339,14 +339,12 @@ func (e *Engine) startWithResources(
 		}
 		return nil, EnrichStartFailedError(h.Name, err)
 	}
-	if len(res.CLICopySpecs) > 0 {
-		if rerr := e.store.RememberCopyIn(h.Name, started.ID, res.CLICopySpecs); rerr != nil {
-			emitWarningStep(obs, "session.copy_in_remember_warning", "copy_in_remember", &client.UserError{
-				Msg:  fmt.Sprintf("could not save --copy restore info for %s: %v", started.ID, rerr),
-				Hint: "Check that you can write to " + e.store.StateDir() + ".",
-				Code: "copy_in_remember",
-			})
-		}
+	if len(res.CopyItems) > 0 {
+		e.rememberSessionCopyIn(obs, h.Name, started.ID, client.CopyInRecord{
+			Specs:   res.CLICopySpecs,
+			Repo:    a.Repo,
+			Profile: a.Profile,
+		})
 	}
 	if len(s.Notes) > 0 {
 		started.Notes = append(slices.Clone(s.Notes), started.Notes...)

@@ -115,8 +115,10 @@ func (e *Engine) startLocalMirrorSession(
 		pm.CopyItems = prep.CopyItems
 		pm.CopyInMax = prep.CopyMax
 	}
-	return client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(callCtx context.Context, args client.NewArgs) (*client.Session, error) {
+	var createdArgs client.NewArgs
+	started, err := client.StartMirroredSessionWith(startCtx, conn, host, a, pm, func(callCtx context.Context, args client.NewArgs) (*client.Session, error) {
 		args.HostName = host.Name
+		createdArgs = args
 		return sessionFromStartResult(e.CreateSession(callCtx, CreateSessionRequest{
 			Host:            host,
 			Conn:            conn,
@@ -127,6 +129,17 @@ func (e *Engine) startLocalMirrorSession(
 			RememberGrants:  opts.RememberGrants,
 		}, obs))
 	})
+	if err != nil {
+		return started, err
+	}
+	if started != nil && prep != nil && len(prep.CopyItems) > 0 {
+		e.rememberSessionCopyIn(obs, host.Name, started.ID, client.CopyInRecord{
+			Specs:   prep.CLICopySpecs,
+			Repo:    createdArgs.Repo,
+			Profile: createdArgs.Profile,
+		})
+	}
+	return started, nil
 }
 
 func sessionFromStartResult(res *StartSessionResult, err error) (*client.Session, error) {

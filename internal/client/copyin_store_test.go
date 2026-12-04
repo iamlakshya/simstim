@@ -35,6 +35,28 @@ func TestCopyInStoreConcurrentCapAndCorruptPreservation(t *testing.T) {
 		}
 	}
 
+	// Structured CopyInRecord round-trips alongside legacy []string entries and forgets cleanly.
+	wantRec := CopyInRecord{
+		Specs:   []string{"/tmp/cli.txt:/home/agent/cli.txt"},
+		Repo:    "github.com/acme/api",
+		Profile: "dev",
+	}
+	if err := RememberCopyInRecord("box", "layered1", wantRec); err != nil {
+		t.Fatalf("RememberCopyInRecord: %v", err)
+	}
+	gotRec, ok, err := SavedCopyInRecord("box", "layered1")
+	if err != nil || !ok || gotRec.Repo != wantRec.Repo || gotRec.Profile != wantRec.Profile || len(gotRec.Specs) != 1 || gotRec.Specs[0] != wantRec.Specs[0] {
+		t.Fatalf("SavedCopyInRecord(layered1) = (%+v, %v, %v), want %+v", gotRec, ok, err, wantRec)
+	}
+	gotLegacy, ok, err := SavedCopyInRecord("box", "sess0000")
+	if err != nil || !ok || gotLegacy.Repo != "" || gotLegacy.Profile != "" || len(gotLegacy.Specs) != 1 {
+		t.Fatalf("SavedCopyInRecord(legacy) = (%+v, %v, %v)", gotLegacy, ok, err)
+	}
+	ForgetCopyIn("box", "layered1")
+	if _, ok, err := SavedCopyInRecord("box", "layered1"); err != nil || ok {
+		t.Fatalf("SavedCopyInRecord after ForgetCopyIn = (ok=%v, err=%v), want false, nil", ok, err)
+	}
+
 	// Refuses to commit an update that would push copy-in.json past copyInStoreMaxBytes,
 	// preserving all existing records.
 	huge := strings.Repeat("a", copyInStoreMaxBytes)
