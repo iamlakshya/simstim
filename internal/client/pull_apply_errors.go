@@ -25,7 +25,7 @@ func checkApplyUnstagedTouchedFiles(ctx context.Context, repoRoot, diffBase, qRe
 	}
 	touched := make(map[string]bool)
 	for _, part := range bytes.Split(touchedOut, []byte{0}) {
-		if p := CleanPath(string(part)); p != "" {
+		if p := string(part); p != "" {
 			touched[p] = true
 		}
 	}
@@ -44,7 +44,7 @@ func checkApplyUnstagedTouchedFiles(ctx context.Context, repoRoot, diffBase, qRe
 	seen := make(map[string]bool)
 	var dirty []string
 	for _, part := range bytes.Split(unstagedOut, []byte{0}) {
-		p := CleanPath(string(part))
+		p := string(part)
 		if p != "" && touched[p] && !seen[p] {
 			seen[p] = true
 			dirty = append(dirty, p)
@@ -54,50 +54,64 @@ func checkApplyUnstagedTouchedFiles(ctx context.Context, repoRoot, diffBase, qRe
 	return dirty
 }
 
+func canShowPathInOneLineCommand(p string) bool {
+	return p != "" && CleanPath(p) == p && !strings.ContainsAny(p, "\r\n\t")
+}
+
 func buildApplyDirtyError(files []string) error {
-	cleaned := make([]string, 0, len(files))
+	raw := make([]string, 0, len(files))
 	seen := make(map[string]bool, len(files))
 	for _, f := range files {
-		c := CleanPath(f)
-		if c != "" && !seen[c] {
-			seen[c] = true
-			cleaned = append(cleaned, c)
+		if f != "" && !seen[f] {
+			seen[f] = true
+			raw = append(raw, f)
 		}
 	}
-	sort.Strings(cleaned)
+	sort.Strings(raw)
 
 	data, _ := json.Marshal(struct {
 		Files []string `json:"files"`
-	}{Files: cleaned})
+	}{Files: raw})
+
+	display := make([]string, len(raw))
+	allSafeForHint := len(raw) > 0
+	for i, f := range raw {
+		display[i] = ShowPath(f)
+		if !canShowPathInOneLineCommand(f) {
+			allSafeForHint = false
+		}
+	}
 
 	msg := "touched files have changes that are not staged"
-	switch len(cleaned) {
+	switch len(display) {
 	case 1:
-		msg = cleaned[0] + " has changes that are not staged"
+		msg = display[0] + " has changes that are not staged"
 	default:
-		if len(cleaned) > 1 {
-			msg = strings.Join(cleaned, ", ") + " have changes that are not staged"
+		if len(display) > 1 {
+			msg = strings.Join(display, ", ") + " have changes that are not staged"
 		}
 	}
 
-	quoted := make([]string, len(cleaned))
-	needsSep := false
-	for i, f := range cleaned {
-		if strings.HasPrefix(f, "-") {
-			needsSep = true
+	hint := "Stage or commit the modified files (see git status), then run pull --apply again; or pull into a branch without --apply."
+	if allSafeForHint {
+		quoted := make([]string, len(raw))
+		needsSep := false
+		for i, f := range raw {
+			if strings.HasPrefix(f, "-") {
+				needsSep = true
+			}
+			quoted[i] = ShellQuote(f)
 		}
-		quoted[i] = ShellQuote(f)
-	}
-	addCmd := "git add"
-	if len(quoted) > 0 {
+		addCmd := "git add"
 		if needsSep {
 			addCmd += " --"
 		}
 		addCmd += " " + strings.Join(quoted, " ")
+		hint = fmt.Sprintf("Stage or commit them (%s), then run pull --apply again; or pull into a branch without --apply.", addCmd)
 	}
 	return &UserError{
 		Msg:  msg,
-		Hint: fmt.Sprintf("Stage or commit them (%s), then run pull --apply again; or pull into a branch without --apply.", addCmd),
+		Hint: hint,
 		Code: "apply_dirty",
 		Data: data,
 	}
@@ -116,10 +130,10 @@ func parseGitApplyIndexMismatchPaths(output string) []string {
 		if !strings.HasSuffix(rest, suffix) {
 			continue
 		}
-		c := CleanPath(strings.TrimSuffix(rest, suffix))
-		if c != "" && !seen[c] {
-			seen[c] = true
-			paths = append(paths, c)
+		p := strings.TrimSuffix(rest, suffix)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
 		}
 	}
 	sort.Strings(paths)
@@ -133,10 +147,9 @@ func buildApplyConflictError(ctx context.Context, repoRoot, qRef, combined strin
 	var conflicts []string
 	for _, list := range [][]string{unmerged, fromOutput} {
 		for _, p := range list {
-			c := CleanPath(p)
-			if c != "" && !seen[c] {
-				seen[c] = true
-				conflicts = append(conflicts, c)
+			if p != "" && !seen[p] {
+				seen[p] = true
+				conflicts = append(conflicts, p)
 			}
 		}
 	}
@@ -165,9 +178,9 @@ func buildApplyConflictError(ctx context.Context, repoRoot, qRef, combined strin
 	var b strings.Builder
 	fmt.Fprintf(&b, "could not apply cleanly; %d %s with conflicts:\n", len(conflicts), word)
 	for _, f := range conflicts {
-		fmt.Fprintf(&b, "  %s\n", f)
+		fmt.Fprintf(&b, "  %s\n", ShowPath(f))
 	}
-	b.WriteString("The fetched changes stay in " + qRef + ".")
+	b.WriteString("The fetched changes stay in " + ShowPath(qRef) + ".")
 
 	hint := "Pull into a branch without --apply and merge with git merge (your working tree was left unchanged)."
 	if len(unmerged) > 0 {
@@ -188,7 +201,7 @@ func unmergedFiles(ctx context.Context, repoRoot string) []string {
 	}
 	var files []string
 	for _, part := range bytes.Split(out, []byte{0}) {
-		if p := CleanPath(string(part)); p != "" {
+		if p := string(part); p != "" {
 			files = append(files, p)
 		}
 	}
@@ -201,13 +214,9 @@ func parseGitApplyConflictPaths(output string) []string {
 	var paths []string
 	for _, line := range strings.Split(output, "\n") {
 		p := extractApplyConflictPath(strings.TrimSpace(line))
-		if p == "" {
-			continue
-		}
-		c := CleanPath(p)
-		if c != "" && !seen[c] {
-			seen[c] = true
-			paths = append(paths, c)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
 		}
 	}
 	sort.Strings(paths)

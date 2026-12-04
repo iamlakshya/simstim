@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -325,6 +326,80 @@ func TestBuildApplyConflictErrorQuotesQRef(t *testing.T) {
 	}
 	if !strings.Contains(ue.Hint, "git diff "+ShellQuote(qRef)) {
 		t.Fatalf("Hint = %q, want ShellQuote(%q)", ue.Hint, qRef)
+	}
+
+	// Paths containing invisible/control runes (such as U+200B) must stay
+	// distinct during dirty-file matching, preserve raw values in JSON Data,
+	// display escaped text in Msg, and avoid targeting another file in git add hints.
+	const zwName = "foo\u200b.txt"
+	if _, err := exec.LookPath("git"); err == nil {
+		repo := t.TempDir()
+		pullTestGit(t, repo, "init", "-q", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repo, "foo.txt"), []byte("a\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, zwName), []byte("b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pullTestGit(t, repo, "add", ".")
+		pullTestGit(t, repo, "commit", "-q", "-m", "base")
+		base := pullTestGit(t, repo, "rev-parse", "HEAD")
+
+		pullTestGit(t, repo, "checkout", "-q", "-b", "pulled")
+		if err := os.WriteFile(filepath.Join(repo, zwName), []byte("b-pulled\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pullTestGit(t, repo, "add", zwName)
+		pullTestGit(t, repo, "commit", "-q", "-m", "touch zw")
+		pulled := pullTestGit(t, repo, "rev-parse", "HEAD")
+		pullTestGit(t, repo, "checkout", "-q", "main")
+
+		// Modify only foo.txt (not touched by pulled commit): must not collide with foo\u200b.txt.
+		if err := os.WriteFile(filepath.Join(repo, "foo.txt"), []byte("a-local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if dirty := checkApplyUnstagedTouchedFiles(context.Background(), repo, base, pulled); len(dirty) != 0 {
+			t.Fatalf("checkApplyUnstagedTouchedFiles conflated foo.txt and foo\\u200b.txt: %q", dirty)
+		}
+		// Now modify foo\u200b.txt too: raw path must be returned intact.
+		if err := os.WriteFile(filepath.Join(repo, zwName), []byte("b-local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dirty := checkApplyUnstagedTouchedFiles(context.Background(), repo, base, pulled)
+		if len(dirty) != 1 || dirty[0] != zwName {
+			t.Fatalf("checkApplyUnstagedTouchedFiles = %q, want [%q]", dirty, zwName)
+		}
+	}
+
+	dirtyErr := buildApplyDirtyError([]string{zwName})
+	if !errors.As(dirtyErr, &ue) || ue.Code != "apply_dirty" {
+		t.Fatalf("buildApplyDirtyError = %v", dirtyErr)
+	}
+	var dirtyData struct {
+		Files []string `json:"files"`
+	}
+	if err := json.Unmarshal(ue.Data, &dirtyData); err != nil || len(dirtyData.Files) != 1 || dirtyData.Files[0] != zwName {
+		t.Fatalf("apply_dirty Data = %s (err=%v), want raw %q", string(ue.Data), err, zwName)
+	}
+	if !strings.Contains(ue.Msg, `\u200b`) {
+		t.Fatalf("apply_dirty Msg = %q, want escaped display path", ue.Msg)
+	}
+	if strings.Contains(ue.Hint, "git add") {
+		t.Fatalf("apply_dirty Hint = %q, want generic staging instruction without git add foo.txt", ue.Hint)
+	}
+
+	confErr := buildApplyConflictError(context.Background(), t.TempDir(), qRef, "U foo.txt\nU "+zwName+"\n", errors.New("exit 1"))
+	if !errors.As(confErr, &ue) || ue.Code != "apply_conflict" {
+		t.Fatalf("buildApplyConflictError = %v", confErr)
+	}
+	var confData struct {
+		Conflicts []string `json:"conflicts"`
+	}
+	if err := json.Unmarshal(ue.Data, &confData); err != nil || len(confData.Conflicts) != 2 || confData.Conflicts[0] != "foo.txt" || confData.Conflicts[1] != zwName {
+		t.Fatalf("apply_conflict Data = %s (err=%v), want both raw paths", string(ue.Data), err)
+	}
+	if !strings.Contains(ue.Msg, `\u200b`) {
+		t.Fatalf("apply_conflict Msg = %q, want escaped display path", ue.Msg)
 	}
 }
 
