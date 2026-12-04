@@ -349,6 +349,8 @@ func startOwnedStdinPump(dst io.Writer, closeWrite func() error, unblockWrite fu
 	}, nil
 }
 
+var errStdinNotInterruptible = errors.New("must support closing or read deadlines")
+
 func prepareInterruptibleStdin(src io.Reader) (reader io.Reader, interrupt, cleanup func(), err error) {
 	switch src.(type) {
 	case *bytes.Reader, *bytes.Buffer, *strings.Reader:
@@ -368,7 +370,7 @@ func prepareInterruptibleStdin(src io.Reader) (reader io.Reader, interrupt, clea
 	if cl, ok := src.(io.Closer); ok {
 		return src, func() { _ = cl.Close() }, nil, nil
 	}
-	return nil, nil, nil, fmt.Errorf("stdin reader %T must support closing or read deadlines", src)
+	return nil, nil, nil, fmt.Errorf("stdin reader %T %w", src, errStdinNotInterruptible)
 }
 
 type stdinWriteError struct {

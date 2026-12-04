@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -94,8 +93,12 @@ func ReadSecretFromReaderContext(ctx context.Context, r io.Reader, name string) 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		msg := fmt.Sprintf("could not read %s from standard input", name)
+		if errors.Is(err, errStdinNotInterruptible) {
+			msg = fmt.Sprintf("could not read %s from standard input: %s", name, err.Error())
+		}
 		return nil, &UserError{
-			Msg:  fmt.Sprintf("could not read %s from standard input", name),
+			Msg:  msg,
 			Hint: fmt.Sprintf("Pipe the value on stdin to %s secret set %s.", brand.Name, name),
 			Code: "read_failed",
 		}
@@ -109,14 +112,14 @@ func ReadSecretFromReaderContext(ctx context.Context, r io.Reader, name string) 
 }
 
 func readSecretBytesBounded(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("secret input reader is nil")
+	}
 	if ctx.Done() == nil {
 		return readAllSecretInput(ctx, r, limit)
 	}
 	reader, interrupt, cleanup, err := prepareInterruptibleStdin(r)
 	if err != nil {
-		if _, isFile := r.(*os.File); !isFile {
-			return readChunkedSecretInput(ctx, r, limit)
-		}
 		return nil, err
 	}
 	if interrupt == nil {
@@ -157,33 +160,6 @@ func readAllSecretInput(ctx context.Context, r io.Reader, limit int64) ([]byte, 
 		return nil, fmt.Errorf("read secret input: %w", err)
 	}
 	return b, nil
-}
-
-func readChunkedSecretInput(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
-	var out []byte
-	buf := make([]byte, 4096)
-	defer clear(buf)
-	var total int64
-	for total < limit {
-		if err := ctx.Err(); err != nil {
-			clear(out)
-			return nil, err
-		}
-		want := min(int64(len(buf)), limit-total)
-		n, rerr := r.Read(buf[:want])
-		if n > 0 {
-			out = append(out, buf[:n]...)
-			total += int64(n)
-		}
-		if errors.Is(rerr, io.EOF) {
-			return out, nil
-		}
-		if rerr != nil {
-			clear(out)
-			return nil, fmt.Errorf("read secret input: %w", rerr)
-		}
-	}
-	return out, nil
 }
 
 // TrimSecretLineBreak strips at most one trailing LF (and preceding CR).

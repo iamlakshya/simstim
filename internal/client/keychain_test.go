@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/hex"
@@ -187,6 +188,30 @@ func TestReadSecretFromReaderSizeLimits(t *testing.T) {
 		if err != nil || string(resumed) != "fresh-secret" {
 			t.Fatalf("subsequent read after cancel = (%q, %v), want fresh-secret", string(resumed), err)
 		}
+	}
+
+	// Non-interruptible wrappers over a blocking pipe (bufio.Reader, io.LimitedReader)
+	// must be rejected immediately under a cancellable context instead of hanging in Read.
+	for _, tc := range []struct {
+		name string
+		wrap func(io.Reader) io.Reader
+	}{
+		{"bufio.Reader", func(r io.Reader) io.Reader { return bufio.NewReader(r) }},
+		{"io.LimitedReader", func(r io.Reader) io.Reader { return io.LimitReader(r, 1024) }},
+	} {
+		t.Run("rejects non-interruptible "+tc.name, func(t *testing.T) {
+			npr, npw := io.Pipe()
+			defer npr.Close()
+			defer npw.Close()
+			cctx, ccancel := context.WithCancel(context.Background())
+			defer ccancel()
+
+			_, err := ReadSecretFromReaderContext(cctx, tc.wrap(npr), "GOOD_NAME")
+			var ue *UserError
+			if !errors.As(err, &ue) || ue.Code != "read_failed" || !strings.Contains(ue.Msg, "must support closing or read deadlines") {
+				t.Fatalf("ReadSecretFromReaderContext(%s) = %#v, want UserError{Code:read_failed} naming interruptible requirement", tc.name, err)
+			}
+		})
 	}
 }
 
