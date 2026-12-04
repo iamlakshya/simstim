@@ -379,3 +379,24 @@ func TestCheckURLCaseInsensitiveLocalhost(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckNtfyTokenFileUnsetHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	_, err := Check(api.AlertsConfig{
+		Destinations: []api.AlertDestination{{
+			Type:      "ntfy",
+			URL:       "https://ntfy.sh/topic",
+			TokenFile: "~/ntfy.token",
+		}},
+	})
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("Check with unset HOME = %v, want *Error", err)
+	}
+	if !strings.Contains(e.Msg, "cannot resolve home directory") {
+		t.Errorf("Msg = %q, want home resolution failure", e.Msg)
+	}
+	if !strings.Contains(e.Hint, "set HOME") {
+		t.Errorf("Hint = %q, want HOME hint", e.Hint)
+	}
+}

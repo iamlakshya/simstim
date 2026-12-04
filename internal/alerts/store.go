@@ -95,14 +95,19 @@ const DefaultLogMax = 1 << 20
 
 // Append adds one entry.
 func (l *DeliveryLog) Append(e api.AlertLogEntry) error {
+	return l.AppendContext(context.Background(), e)
+}
+
+// AppendContext adds one entry, bounded by ctx as well as lockWait.
+func (l *DeliveryLog) AppendContext(ctx context.Context, e api.AlertLogEntry) error {
 	line, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("encode log entry: %w", err)
 	}
 	line = append(line, '\n')
-	ctx, cancel := context.WithTimeout(context.Background(), lockWait)
+	lockCtx, cancel := context.WithTimeout(ctx, lockWait)
 	defer cancel()
-	return withLock(ctx, l.Lock, func(*os.File) error {
+	return withLock(lockCtx, l.Lock, func(*os.File) error {
 		limit := l.Max
 		if limit <= 0 {
 			limit = DefaultLogMax

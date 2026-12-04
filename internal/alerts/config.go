@@ -221,8 +221,18 @@ func checkNtfy(d api.AlertDestination, where string) error {
 	if strings.ContainsAny(d.Token, "\r\n\x00") {
 		return &Error{Msg: where + ": the token holds a line break", Hint: "Set the token again."}
 	}
-	if d.TokenFile != "" && !filepath.IsAbs(expandHome(d.TokenFile)) {
-		return &Error{Msg: where + ": token_file must be a full path", Hint: "Write it as ~/… or /…."}
+	if d.TokenFile != "" {
+		expanded, err := expandHomeChecked(d.TokenFile)
+		if err != nil {
+			var ae *Error
+			if errors.As(err, &ae) {
+				return &Error{Msg: where + ": " + ae.Msg, Hint: ae.Hint}
+			}
+			return &Error{Msg: where + ": " + err.Error(), Hint: "Use an absolute path or set HOME."}
+		}
+		if !filepath.IsAbs(expanded) {
+			return &Error{Msg: where + ": token_file must be a full path", Hint: "Write it as ~/… or /…."}
+		}
 	}
 	if err := CheckClickURL(d.Click, where); err != nil {
 		return err
@@ -350,13 +360,6 @@ func sortedKeys(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func expandHome(p string) string {
-	if out, err := expandHomeChecked(p); err == nil {
-		return out
-	}
-	return p
 }
 
 func expandHomeChecked(p string) (string, error) {

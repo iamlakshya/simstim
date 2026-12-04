@@ -126,7 +126,7 @@ func AlertsTestContext(ctx context.Context, a api.AlertsTestArgs) ([]api.AlertRe
 	if loginErr != nil {
 		env = os.Environ()
 	}
-	res, err := alerts.SendNow(alerts.Options{Env: env, Dir: home}, ev) //nolint:contextcheck // alerts.SendNow enforces per-destination timeouts internally
+	res, err := alerts.SendNow(ctx, alerts.Options{Env: env, Dir: home}, ev)
 	if err != nil {
 		return nil, alertsError(err)
 	}

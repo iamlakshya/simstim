@@ -107,7 +107,6 @@ type Dispatcher struct {
 	quit     chan struct{}
 	loopDone chan struct{} // closed when loop has drained d.in and exited
 	done     chan struct{} // closed when the last delivery has ended
-	ctx      context.Context
 	cancel   context.CancelFunc
 
 	gen   atomic.Uint64 // counts the session's state changes
@@ -115,10 +114,11 @@ type Dispatcher struct {
 	muted atomic.Bool
 
 	// Only the loop goroutine touches these.
-	set    *Settings
-	sinks  []sink
-	stamp  fileStamp
-	loaded bool
+	set     *Settings
+	sinks   []sink
+	stamp   fileStamp
+	loaded  bool
+	statErr string
 
 	// Only the worker goroutine touches sent.
 	sent map[string]time.Time // when each kind last went out
@@ -149,10 +149,10 @@ func New(o Options) *Dispatcher {
 	d := &Dispatcher{
 		o: o, in: make(chan Event, inQueue), work: make(chan job, workQueue),
 		quit: make(chan struct{}), loopDone: make(chan struct{}), done: make(chan struct{}),
-		ctx: ctx, cancel: cancel, sent: map[string]time.Time{},
+		cancel: cancel, sent: map[string]time.Time{},
 	}
-	go d.loop()
-	go d.worker()
+	go d.loop(ctx)
+	go d.worker(ctx)
 	return d
 }
 
@@ -230,20 +230,20 @@ func (d *Dispatcher) closeWork() {
 	close(d.work)
 }
 
-func (d *Dispatcher) loop() {
+func (d *Dispatcher) loop(ctx context.Context) {
 	defer close(d.loopDone)
 	for {
 		select {
 		case ev := <-d.in:
-			d.handle(ev, false)
+			d.handle(ctx, ev, false)
 		case <-d.quit:
 			for {
-				if d.ctx.Err() != nil {
+				if ctx.Err() != nil {
 					return
 				}
 				select {
 				case ev := <-d.in:
-					d.handle(ev, true)
+					d.handle(ctx, ev, true)
 				default:
 					return
 				}
@@ -255,13 +255,13 @@ func (d *Dispatcher) loop() {
 // handle decides what to do with one event: drop it, hold it for the delay,
 // or send it. When draining is true (during Close), immediate events still go
 // out and delayed needs_input events are dropped rather than arming a timer.
-func (d *Dispatcher) handle(ev Event, draining bool) {
-	set, sinks := d.settings()
+func (d *Dispatcher) handle(ctx context.Context, ev Event, draining bool) {
+	set, sinks := d.settings(ctx)
 	if set == nil || !set.wants(ev.Event) || (ev.Event == TurnDone && ev.Turn < set.MinTurn) {
 		return
 	}
 	if ev.Event != NeedsInput || set.Delay <= 0 {
-		d.fire(ev, set, sinks, true)
+		d.fire(ctx, ev, set, sinks, true)
 		return
 	}
 	if draining {
@@ -275,20 +275,20 @@ func (d *Dispatcher) handle(ev Event, draining bool) {
 	if d.pending != nil {
 		d.pending() // a newer needs_input replaces the waiting one
 	}
-	d.pending = d.o.Clock.AfterFunc(set.Delay, func() { d.fire(ev, set, sinks, false) })
+	d.pending = d.o.Clock.AfterFunc(set.Delay, func() { d.fire(ctx, ev, set, sinks, false) })
 }
 
 // fire applies the noise rules, then queues the event for delivery.
-func (d *Dispatcher) fire(ev Event, set *Settings, sinks []sink, immediate bool) {
+func (d *Dispatcher) fire(ctx context.Context, ev Event, set *Settings, sinks []sink, immediate bool) {
 	if !immediate && d.muted.Load() {
 		return
 	}
 	if why := d.stale(ev, set); why != "" {
-		d.skip(ev, why)
+		d.skip(ctx, ev, why)
 		return
 	}
 	if why := d.queue(ev, set, sinks); why != "" {
-		d.skip(ev, why)
+		d.skip(ctx, ev, why)
 	}
 }
 
@@ -332,45 +332,52 @@ func (d *Dispatcher) stale(ev Event, set *Settings) string {
 	return ""
 }
 
-func (d *Dispatcher) worker() {
+func (d *Dispatcher) worker(ctx context.Context) {
 	defer close(d.done)
 	for j := range d.work {
-		if d.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 		now := d.o.Clock.Now()
 		if last, ok := d.sent[j.ev.Event]; ok && !j.end && now.Sub(last) < sessionGap {
-			d.skip(j.ev, "this session sent one "+j.ev.Event+" in the last minute")
+			d.skip(ctx, j.ev, "this session sent one "+j.ev.Event+" in the last minute")
 			continue
 		}
 		if !d.o.Limiter.Allow(now) {
-			if d.ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			d.skip(j.ev, fmt.Sprintf("the host sent %d alerts in the last minute", HostLimit))
+			d.skip(ctx, j.ev, fmt.Sprintf("the host sent %d alerts in the last minute", HostLimit))
 			continue
 		}
-		if d.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
 		if !j.end {
 			d.sent[j.ev.Event] = now
 		}
-		deliverAll(d.ctx, &d.o, j.ev, j.set, j.sinks, false)
+		deliverAll(ctx, &d.o, j.ev, j.set, j.sinks, false)
 	}
 }
 
 // settings returns the alerts file's settings, read again when the file
 // changed. It returns nil when alerts are off.
-func (d *Dispatcher) settings() (*Settings, []sink) {
+func (d *Dispatcher) settings(ctx context.Context) (*Settings, []sink) {
 	st, err := os.Stat(d.o.Path)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) && d.loaded {
-			d.o.Logger.Warn("alerts are off: cannot read the alerts file", "error", err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			if msg := err.Error(); msg != d.statErr {
+				d.statErr = msg
+				d.o.Logger.Warn("alerts are off: cannot read the alerts file", "error", err)
+				_ = d.o.Log.AppendContext(ctx, api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: "config", Error: msg})
+			}
+		} else {
+			d.statErr = ""
 		}
 		d.set, d.sinks, d.loaded = nil, nil, false
 		return nil, nil
 	}
+	d.statErr = ""
 	stamp := fileStamp{mod: st.ModTime(), size: st.Size()}
 	if d.loaded && stamp.same(d.stamp) {
 		return d.set, d.sinks
@@ -381,7 +388,7 @@ func (d *Dispatcher) settings() (*Settings, []sink) {
 		d.set, d.sinks = nil, nil
 		if err != nil {
 			d.o.Logger.Warn("alerts are off: the alerts file is not valid", "error", err)
-			_ = d.o.Log.Append(api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: "config", Error: err.Error()})
+			_ = d.o.Log.AppendContext(ctx, api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: "config", Error: err.Error()})
 		}
 		return nil, nil
 	}
@@ -390,9 +397,9 @@ func (d *Dispatcher) settings() (*Settings, []sink) {
 }
 
 // skip records an event that was not sent, and why.
-func (d *Dispatcher) skip(ev Event, why string) {
+func (d *Dispatcher) skip(ctx context.Context, ev Event, why string) {
 	d.o.Logger.Info("alert not sent", "event", ev.Event, "why", why)
-	_ = d.o.Log.Append(api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID, Skipped: why})
+	_ = d.o.Log.AppendContext(ctx, api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID, Skipped: why})
 }
 
 // prepare fills in what destinations see: the version, host, time and summary.
@@ -423,19 +430,19 @@ func deliverAll(parentCtx context.Context, o *Options, ev Event, set *Settings, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			start := time.Now()
+			start := o.Clock.Now()
 			ctx, cancel := context.WithTimeout(parentCtx, deliverTimeout)
 			out, err := deliver(ctx, sinks[i], ev, o.RetryWait)
 			cancel()
-			r := &api.AlertResult{Type: dst.Type, Target: Target(dst), OK: err == nil, MS: time.Since(start).Milliseconds()}
+			doneAt := o.Clock.Now()
+			r := &api.AlertResult{Type: dst.Type, Target: Target(dst), OK: err == nil, MS: doneAt.Sub(start).Milliseconds()}
 			if err != nil {
 				r.Error = err.Error()
 				o.Logger.Warn("alert not delivered", "event", ev.Event, "type", r.Type, "target", r.Target, "error", r.Error)
 			}
 			results[i] = r
 			if parentCtx.Err() == nil {
-				//nolint:contextcheck // DeliveryLog.Append in store.go has no context parameter.
-				_ = o.Log.Append(api.AlertLogEntry{Time: time.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID,
+				_ = o.Log.AppendContext(parentCtx, api.AlertLogEntry{Time: doneAt.UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID,
 					Type: r.Type, Target: r.Target, OK: r.OK, Error: r.Error, MS: r.MS, Output: out})
 			}
 		}()
@@ -452,7 +459,7 @@ func deliverAll(parentCtx context.Context, o *Options, ev Event, set *Settings, 
 
 // SendNow sends ev to every destination in the alerts file at once, whatever
 // their events, and ignores the delay and the limits. The test command uses it.
-func SendNow(o Options, ev Event) ([]api.AlertResult, error) {
+func SendNow(ctx context.Context, o Options, ev Event) ([]api.AlertResult, error) {
 	o.fill()
 	set, err := Load(o.Path)
 	if err != nil {
@@ -467,5 +474,5 @@ func SendNow(o Options, ev Event) ([]api.AlertResult, error) {
 	}
 	ev.at = o.Clock.Now()
 	ev = prepare(ev, o.Host, set)
-	return deliverAll(context.Background(), &o, ev, set, o.sinks(set), true), nil
+	return deliverAll(ctx, &o, ev, set, o.sinks(set), true), nil
 }

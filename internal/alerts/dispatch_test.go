@@ -1,8 +1,11 @@
 package alerts
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -498,7 +501,7 @@ func TestSendNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := SendNow(Options{Path: r.path, Host: "box", Log: r.log, RetryWait: time.Millisecond}, ev)
+	res, err := SendNow(context.Background(), Options{Path: r.path, Host: "box", Log: r.log, RetryWait: time.Millisecond}, ev)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +517,7 @@ func TestSendNow(t *testing.T) {
 		t.Errorf("the log shows a secret: %s", raw)
 	}
 
-	if _, err := SendNow(Options{Path: filepath.Join(t.TempDir(), "none.toml"), Log: r.log}, ev); err == nil || !strings.Contains(err.Error(), "off") {
+	if _, err := SendNow(context.Background(), Options{Path: filepath.Join(t.TempDir(), "none.toml"), Log: r.log}, ev); err == nil || !strings.Contains(err.Error(), "off") {
 		t.Errorf("SendNow with no file = %v", err)
 	}
 	if _, err := TestEvent("nope", ""); err == nil {
@@ -837,5 +840,238 @@ func TestRateLimitsEvaluatedAtDeliveryTimeAfterSlowDelivery(t *testing.T) {
 	}
 	if !gotTimes[0].Equal(baseTime) || !gotTimes[1].Equal(baseTime.Add(65*time.Second)) {
 		t.Fatalf("Limiter.Allow timestamps = %v, want [%v, %v]", gotTimes, baseTime, baseTime.Add(65*time.Second))
+	}
+}
+
+func TestSendNowHonoursContextCancellation(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(hookCfg, "URL", srv.URL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	ev, err := TestEvent(NeedsInput, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-started:
+			cancel()
+		case <-time.After(5 * time.Second):
+			cancel()
+		}
+	}()
+
+	start := time.Now()
+	res, err := SendNow(ctx, Options{Path: cfgPath, Host: "box", Log: log, RetryWait: time.Millisecond}, ev)
+	if err != nil {
+		t.Fatalf("SendNow returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("SendNow took %s after cancel, want prompt return", elapsed)
+	}
+	if len(res) != 1 || res[0].OK || !strings.Contains(res[0].Error, context.Canceled.Error()) {
+		t.Fatalf("results = %+v, want failed context.Canceled result", res)
+	}
+}
+
+type steppingClock struct {
+	fakeClock
+	step time.Duration
+}
+
+func (c *steppingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.now
+	c.now = c.now.Add(c.step)
+	return cur
+}
+
+func TestDeliverAllUsesInjectedClock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(hookCfg, "URL", srv.URL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	base := time.Date(2026, 10, 15, 10, 0, 0, 0, time.UTC)
+	clk := &steppingClock{
+		fakeClock: fakeClock{now: base},
+		step:      25 * time.Millisecond,
+	}
+	ev, err := TestEvent(NeedsInput, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := SendNow(context.Background(), Options{Path: cfgPath, Host: "box", Clock: clk, Log: log, RetryWait: time.Millisecond}, ev)
+	if err != nil {
+		t.Fatalf("SendNow: %v", err)
+	}
+	if len(res) != 1 || !res[0].OK {
+		t.Fatalf("results = %+v", res)
+	}
+	// SendNow calls Clock.Now() once for ev.at (base), deliverAll calls it for
+	// start (base+25ms) and doneAt (base+50ms).
+	if res[0].MS != 25 {
+		t.Errorf("res[0].MS = %d, want 25 from injected clock", res[0].MS)
+	}
+	entries, err := log.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTime := base.Add(50 * time.Millisecond)
+	if len(entries) != 1 || !entries[0].Time.Equal(wantTime) || entries[0].MS != 25 {
+		t.Errorf("log entries = %+v, want Time=%v MS=25", entries, wantTime)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestSettingsLogsInitialStatErrorAndDeduplicates(t *testing.T) {
+	dir := t.TempDir()
+	parentFile := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(parentFile, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(parentFile, "alerts.toml")
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	var logBuf syncBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	clk := newFakeClock()
+
+	d := New(Options{Path: cfgPath, Host: "box", Clock: clk, Logger: logger, Log: log, RetryWait: time.Millisecond})
+	d.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	d.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	d.Close(time.Second)
+
+	entries, err := log.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Event != "config" || entries[0].Error == "" {
+		t.Fatalf("log entries = %+v, want exactly 1 config stat error", entries)
+	}
+	if got := strings.Count(logBuf.String(), "cannot read the alerts file"); got != 1 {
+		t.Fatalf("logger warnings = %d, want 1 (%s)", got, logBuf.String())
+	}
+
+	// Verify stat error state resets after recovery and logs again if the error recurs.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var logBuf2 syncBuffer
+	log2 := &DeliveryLog{Path: filepath.Join(dir, "alerts2.log"), Lock: filepath.Join(dir, "alerts2.rate")}
+	d2 := New(Options{
+		Path:      cfgPath,
+		Host:      "box",
+		Clock:     clk,
+		Logger:    slog.New(slog.NewTextHandler(&logBuf2, nil)),
+		Log:       log2,
+		Limiter:   &FileLimiter{Path: filepath.Join(dir, "alerts2.rate"), Max: 100, Window: time.Minute},
+		RetryWait: time.Millisecond,
+	})
+	d2.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e, _ := log2.Tail(10)
+		if len(e) >= 1 && e[0].Event == "config" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial stat error was not logged")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := os.Remove(parentFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(parentFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(hookCfg, "URL", srv.URL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		e, _ := log2.Tail(10)
+		if len(e) >= 2 && e[1].Event == Failed && e[1].OK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recovered delivery was not logged")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := os.RemoveAll(parentFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parentFile, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	d2.Close(time.Second)
+
+	entries2, err := log2.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgErrors := 0
+	for _, e := range entries2 {
+		if e.Event == "config" && e.Error != "" {
+			cfgErrors++
+		}
+	}
+	if cfgErrors != 2 {
+		t.Fatalf("config error entries = %d (%+v), want 2", cfgErrors, entries2)
+	}
+	if got := strings.Count(logBuf2.String(), "cannot read the alerts file"); got != 2 {
+		t.Fatalf("logger warnings = %d, want 2 (%s)", got, logBuf2.String())
 	}
 }
