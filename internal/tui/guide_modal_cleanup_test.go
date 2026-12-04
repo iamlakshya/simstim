@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,8 +167,18 @@ func TestGuideHaltAndCloseAreBounded(t *testing.T) {
 	if g.run || g.done != nil {
 		t.Fatalf("guide still marked running after bounded Close")
 	}
+	// Verify pauseBgWait did not leak a WaitGroup waiter goroutine while the
+	// wedged background worker is still blocked.
+	buf := make([]byte, 1<<20)
+	stacks := string(buf[:runtime.Stack(buf, true)])
+	if strings.Contains(stacks, "pauseBgWait.func") {
+		t.Fatalf("Close leaked a pauseBgWait waiter goroutine after timeout")
+	}
 	unblock()
 	lifecycleWait(t, doneCmd)
+	if m.scope.cancelAndIdle() != nil {
+		t.Fatalf("runScope remained active after wedged worker exited")
+	}
 }
 
 func TestRetiredGuideRetainsSavedHostOnClose(t *testing.T) {

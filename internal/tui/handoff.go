@@ -16,7 +16,8 @@ type runScope struct {
 	mu     sync.Mutex
 	bgFn   func() context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	active int
+	idle   chan struct{} // closed when active drops to 0; nil while active == 0
 }
 
 func newRunScope(root context.Context) runScope {
@@ -30,6 +31,39 @@ func (s *runScope) root() context.Context {
 		}
 	}
 	return context.Background()
+}
+
+func (s *runScope) cancelAndIdle() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	return s.idle
+}
+
+func (s *runScope) enter(bgCtx context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if bgCtx.Err() != nil {
+		return false
+	}
+	if s.active == 0 {
+		s.idle = make(chan struct{})
+	}
+	s.active++
+	return true
+}
+
+func (s *runScope) leave() {
+	s.mu.Lock()
+	s.active--
+	if s.active == 0 && s.idle != nil {
+		close(s.idle)
+		s.idle = nil
+	}
+	s.mu.Unlock()
 }
 
 func (m *Model) rootContext() context.Context {
@@ -50,13 +84,13 @@ func (m *Model) openBg(parent context.Context) {
 // pauseBg cancels and joins all active background commands for the current
 // tea.Program run and closes any dialled connection that Update never adopted.
 func (m *Model) pauseBg() {
-	m.scope.mu.Lock()
-	if m.scope.cancel != nil {
-		m.scope.cancel()
-		m.scope.cancel = nil
+	for {
+		idle := m.scope.cancelAndIdle()
+		if idle == nil {
+			break
+		}
+		<-idle
 	}
-	m.scope.mu.Unlock()
-	m.scope.wg.Wait()
 	m.conns.dropUnadopted()
 }
 
@@ -64,28 +98,24 @@ func (m *Model) pauseBg() {
 // to exit before dropping unadopted connections. Close uses a bounded wait so
 // a hung provider cleanup cannot freeze launcher shutdown.
 func (m *Model) pauseBgWait(wait time.Duration) {
-	m.scope.mu.Lock()
-	if m.scope.cancel != nil {
-		m.scope.cancel()
-		m.scope.cancel = nil
-	}
-	m.scope.mu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		m.scope.wg.Wait()
-		close(done)
-	}()
-	if wait <= 0 {
-		select {
-		case <-done:
-		default:
-		}
-	} else {
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
+	idle := m.scope.cancelAndIdle()
+	if idle != nil {
+		if wait <= 0 {
+			select {
+			case <-idle:
+			default:
+			}
+		} else {
+			timer := time.NewTimer(wait)
+			defer timer.Stop()
+			for idle != nil {
+				select {
+				case <-idle:
+					idle = m.scope.cancelAndIdle()
+				case <-timer.C:
+					idle = nil
+				}
+			}
 		}
 	}
 	m.conns.dropUnadopted()
@@ -100,14 +130,10 @@ func (m *Model) bgCmd(fn func(context.Context) tea.Msg) tea.Cmd {
 // bgCmdFrom tracks a request whose context also belongs to a modal operation.
 func (m *Model) bgCmdFrom(bgCtx context.Context, fn func(context.Context) tea.Msg) tea.Cmd {
 	return func() tea.Msg {
-		m.scope.mu.Lock()
-		if bgCtx.Err() != nil {
-			m.scope.mu.Unlock()
+		if !m.scope.enter(bgCtx) {
 			return nil
 		}
-		m.scope.wg.Add(1)
-		m.scope.mu.Unlock()
-		defer m.scope.wg.Done()
+		defer m.scope.leave()
 		return fn(bgCtx)
 	}
 }
