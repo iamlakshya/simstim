@@ -10,112 +10,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
-
-func validateMirrorCopyDir(localDir string, maxBytes int64, maxEntries int, mirrorPrivate string) (int64, []string, []string, error) {
-	if maxBytes <= 0 {
-		maxBytes = DefaultCPMaxBytes
-	}
-	if maxEntries <= 0 {
-		maxEntries = DefaultCPMaxEntries
-	}
-	if mirrorPrivate == "" {
-		mirrorPrivate = api.MirrorPrivateSkip
-	}
-	root, err := os.OpenRoot(localDir)
-	if err != nil {
-		return 0, nil, nil, fmt.Errorf("open %s: %w", CleanPath(localDir), err)
-	}
-	defer root.Close()
-
-	var entries []localEntry
-	var skipped []string
-	var leftBehind []string
-	var totalBytes int64
-	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, mirrorPrivate, &entries, &skipped, &leftBehind, &totalBytes); err != nil {
-		return 0, nil, nil, err
-	}
-	return totalBytes, skipped, api.CleanLeftOnLaptop(leftBehind), nil
-}
-
-func walkMirrorCopyDir(root *os.Root, baseDir, rel string, maxBytes int64, maxEntries int, mirrorPrivate string, entries *[]localEntry, skipped, leftBehind *[]string, totalBytes *int64) error {
-	dir := "."
-	if rel != "" {
-		dir = rel
-	}
-	list, err := fs.ReadDir(root.FS(), dir)
-	if err != nil {
-		return fmt.Errorf("list %s: %w", dir, err)
-	}
-	for _, d := range list {
-		name := d.Name()
-		if strings.EqualFold(name, ".git") {
-			*skipped = append(*skipped, name+" (unborn git metadata)")
-			continue
-		}
-		child := name
-		if rel != "" {
-			child = rel + "/" + name
-		}
-		fi, err := root.Lstat(child)
-		if err != nil {
-			return fmt.Errorf("stat %s: %w", child, err)
-		}
-		fullLocal := filepath.Join(baseDir, filepath.FromSlash(child))
-		if why := checkMirrorEntrySensitive(fullLocal, child, fi); why != "" {
-			if mirrorPrivate == api.MirrorPrivateRefuse {
-				return &UserError{
-					Msg:  fmt.Sprintf("refused to mirror %s: %s", CleanPath(fullLocal), why),
-					Hint: "Remove private files before starting the session, pass secrets through [secrets], or set [sandbox] mirror_private = \"skip\".",
-					Code: "copy_sensitive",
-					Kind: KindRefused,
-				}
-			}
-			*leftBehind = append(*leftBehind, child)
-			continue
-		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			*skipped = append(*skipped, child+" (symbolic link)")
-			continue
-		}
-		if !fi.IsDir() && !fi.Mode().IsRegular() {
-			*skipped = append(*skipped, child+" (special file)")
-			continue
-		}
-		if len(*entries)+1 > maxEntries {
-			return &UserError{
-				Msg:  fmt.Sprintf("folder holds more than %d entries", maxEntries),
-				Hint: "Initialize a git repository with .gitignore, or start in a smaller folder.",
-				Code: "cp_too_big",
-				Kind: KindRefused,
-			}
-		}
-		if fi.IsDir() {
-			*entries = append(*entries, localEntry{rootRel: child, remoteRel: child, isDir: true})
-			if err := walkMirrorCopyDir(root, baseDir, child, maxBytes, maxEntries, mirrorPrivate, entries, skipped, leftBehind, totalBytes); err != nil {
-				return err
-			}
-			continue
-		}
-		*totalBytes += fi.Size()
-		if *totalBytes > maxBytes {
-			return &UserError{
-				Msg:  fmt.Sprintf("folder holds %s, above sandbox.cp_max (%s)", formatCopySize(*totalBytes), formatCopySize(maxBytes)),
-				Hint: "Raise [sandbox] cp_max in config.toml, or initialize git with .gitignore.",
-				Code: "cp_too_big",
-				Kind: KindRefused,
-			}
-		}
-		*entries = append(*entries, localEntry{rootRel: child, remoteRel: child, isDir: false, size: fi.Size()})
-	}
-	return nil
-}
 
 // UploadMirrorStage uploads a PreparedMirror's git bundle/patch/untracked files
 // or non-git folder tree into the session's staging SFTP folder.
@@ -238,23 +138,8 @@ func uploadMirrorCopyTree(sc *sftp.Client, localDir, stageRel string, maxBytes i
 	if maxBytes <= 0 {
 		maxBytes = DefaultCPMaxBytes
 	}
-	if maxEntries <= 0 {
-		maxEntries = DefaultCPMaxEntries
-	}
-	if mirrorPrivate == "" {
-		mirrorPrivate = api.MirrorPrivateSkip
-	}
-	root, err := os.OpenRoot(localDir)
+	entries, _, _, _, err := collectMirrorCopyDir(localDir, maxBytes, maxEntries, mirrorPrivate)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", CleanPath(localDir), err)
-	}
-	defer root.Close()
-
-	var entries []localEntry
-	var skipped []string
-	var leftBehind []string
-	var totalBytes int64
-	if err := walkMirrorCopyDir(root, localDir, "", maxBytes, maxEntries, mirrorPrivate, &entries, &skipped, &leftBehind, &totalBytes); err != nil {
 		return err
 	}
 	if err := sc.MkdirAll(stageRel); err != nil {

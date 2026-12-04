@@ -86,7 +86,7 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 		}
 	}
 	for _, dir := range cleanDirs {
-		if err := col.walkDir(dir); err != nil {
+		if err := col.walkDir(dir, 0); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -95,12 +95,15 @@ func CollectAgentSettings(homeDir, agentKind string) (files []api.HomeFile, clea
 	return col.files, cleanDirs, nil
 }
 
+const maxMirrorSettingsVisited = api.MaxMirrorHomeFiles * 4
+
 type mirrorSettingsCollector struct {
 	homeDir   string
 	agentKind string
 	root      *os.Root
 	baseDir   *checkedBaseDir
 	seen      map[string]bool
+	visited   int
 	files     []api.HomeFile
 	total     int64
 }
@@ -205,7 +208,15 @@ func (c *mirrorSettingsCollector) checkCaps(clean string, size int64) error {
 	return nil
 }
 
-func (c *mirrorSettingsCollector) walkDir(rel string) error {
+func (c *mirrorSettingsCollector) walkDir(rel string, depth int) error {
+	if depth > defaultWalkMaxDepth {
+		return &UserError{
+			Msg:  fmt.Sprintf("mirrored %s settings folders exceed maximum depth (%d)", c.agentKind, defaultWalkMaxDepth),
+			Hint: "Flatten deeply nested folders under your agent settings directory.",
+			Code: "mirror_settings_too_big",
+			Kind: KindRefused,
+		}
+	}
 	fi, ok, err := c.statInRoot(rel)
 	if err != nil {
 		return err
@@ -213,36 +224,39 @@ func (c *mirrorSettingsCollector) walkDir(rel string) error {
 	if !ok || !fi.IsDir() {
 		return nil
 	}
-	entries, err := fs.ReadDir(c.root.FS(), rel)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+	err = forEachRootDirEntryIn(c.root, rel, "read mirrored settings folder", func(e fs.DirEntry) error {
+		c.visited++
+		if c.visited > maxMirrorSettingsVisited {
+			return &UserError{
+				Msg:  fmt.Sprintf("mirrored %s settings folders hold more than %d entries", c.agentKind, maxMirrorSettingsVisited),
+				Hint: "Remove unused files or subfolders from your agent settings directories.",
+				Code: "mirror_settings_too_big",
+				Kind: KindRefused,
+			}
 		}
-		return fmt.Errorf("read mirrored settings folder %s: %w", rel, err)
-	}
-	for _, e := range entries {
 		child := rel + "/" + e.Name()
 		if _, perr := api.CheckMirrorHomeRelPath(child); perr != nil {
-			continue
+			return nil
 		}
 		cfi, ok, err := c.statInRoot(child)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			continue
+			return nil
 		}
 		if cfi.IsDir() {
-			if err := c.walkDir(child); err != nil {
-				return err
-			}
-		} else if cfi.Mode().IsRegular() {
-			if err := c.addFile(child); err != nil {
-				return err
-			}
+			return c.walkDir(child, depth+1)
 		}
+		if cfi.Mode().IsRegular() {
+			return c.addFile(child)
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return nil
+	return err
 }
 
 // ReadLocalGitIdentity reads git user.name and user.email on this laptop with

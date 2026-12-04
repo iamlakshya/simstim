@@ -304,9 +304,13 @@ func (c *convCollector) collectSlugDir(candidates []string, guestCwd string) err
 }
 
 func forEachRootDirEntry(root *os.Root, dir string, fn func(fs.DirEntry) error) error {
+	return forEachRootDirEntryIn(root, dir, "read conversation folder", fn)
+}
+
+func forEachRootDirEntryIn(root *os.Root, dir, errPrefix string, fn func(fs.DirEntry) error) error {
 	f, err := root.Open(dir)
 	if err != nil {
-		return fmt.Errorf("read conversation folder %s: %w", dir, err)
+		return fmt.Errorf("%s %s: %w", errPrefix, dir, err)
 	}
 	defer f.Close()
 	for {
@@ -320,7 +324,7 @@ func forEachRootDirEntry(root *os.Root, dir string, fn func(fs.DirEntry) error) 
 			return nil
 		}
 		if rerr != nil {
-			return fmt.Errorf("read conversation folder %s: %w", dir, rerr)
+			return fmt.Errorf("%s %s: %w", errPrefix, dir, rerr)
 		}
 	}
 }
