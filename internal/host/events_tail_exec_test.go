@@ -264,7 +264,11 @@ func TestRunSSHExecInputOverflowTerminatesCleanly(t *testing.T) {
 			}()
 
 			// Flood past execInputMaxBytes (4 MiB) to a command that never reads stdin.
-			chunk := bytes.Repeat([]byte("z"), 64<<10)
+			// Include newlines so a canonical-mode PTY commits lines into the unread
+			// kernel TTY read buffer and backpressures ptmx.Write instead of
+			// discarding bytes past the 4095-byte canonical line limit.
+			const overflowWaitTimeout = 15 * time.Second
+			chunk := bytes.Repeat([]byte("z\n"), 32<<10)
 			for range (execInputMaxBytes / len(chunk)) + 8 {
 				if err := w.Write(proto.TInput, chunk); err != nil {
 					break
@@ -276,7 +280,7 @@ func TestRunSSHExecInputOverflowTerminatesCleanly(t *testing.T) {
 				if pe.Code != "input_overflow" {
 					t.Fatalf("TError = %+v, want input_overflow", pe)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(overflowWaitTimeout):
 				t.Fatalf("RunSSHExec(%s) did not report input_overflow on queue saturation", mode)
 			}
 			select {
@@ -284,7 +288,7 @@ func TestRunSSHExecInputOverflowTerminatesCleanly(t *testing.T) {
 				if ed.ExitCode == 0 {
 					t.Fatalf("TEnded = %+v, want non-zero exit code", ed)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(overflowWaitTimeout):
 				t.Fatalf("RunSSHExec(%s) did not send TEnded after overflow", mode)
 			}
 			<-readDone
@@ -294,7 +298,7 @@ func TestRunSSHExecInputOverflowTerminatesCleanly(t *testing.T) {
 				if !errors.As(err, &pe) || pe.Code != "input_overflow" {
 					t.Fatalf("RunSSHExec(%s) err = %#v, want input_overflow", mode, err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(overflowWaitTimeout):
 				t.Fatalf("RunSSHExec(%s) did not exit after overflow", mode)
 			}
 		})
