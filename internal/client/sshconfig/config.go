@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/atomicfile"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/filelock"
 )
@@ -206,10 +207,10 @@ func WriteFiles(homeDir string, signer ssh.Signer, proxyCmd string) (cfgPath, kh
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", fmt.Errorf("create %s: %w", dir, err)
 	}
-	if err := writeAtomic(cfgPath, []byte(renderConfigBlock(safeCmd))); err != nil {
+	if err := atomicfile.WriteFile(cfgPath, []byte(renderConfigBlock(safeCmd)), 0o600); err != nil {
 		return "", "", err
 	}
-	if err := writeAtomic(khPath, []byte(KnownHostsLine(signer))); err != nil {
+	if err := atomicfile.WriteFile(khPath, []byte(KnownHostsLine(signer)), 0o600); err != nil {
 		return "", "", err
 	}
 	return cfgPath, khPath, nil
@@ -250,7 +251,7 @@ func EnsureInclude(homeDir string) (bool, error) {
 	} else {
 		updated = line + "\n\n" + body
 	}
-	if err := writeAtomic(userCfg, []byte(updated)); err != nil {
+	if err := atomicfile.WriteFile(userCfg, []byte(updated), 0o600); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -285,7 +286,7 @@ func AppendBlock(homeDir, lines string) error {
 	updated = append(updated, existing...)
 	updated = append(updated, lead...)
 	updated = append(updated, lines...)
-	if err := writeAtomic(userCfg, updated); err != nil {
+	if err := atomicfile.WriteFile(userCfg, updated, 0o600); err != nil {
 		return fmt.Errorf("add to %s: %w", userCfg, err)
 	}
 	return nil
@@ -324,37 +325,9 @@ func Remove(homeDir string) (removedInclude, removedDir bool, err error) {
 	}
 	updated, removed := stripIncludeLines(string(existing), IncludeLine())
 	if removed {
-		if err := writeAtomic(userCfg, []byte(updated)); err != nil {
+		if err := atomicfile.WriteFile(userCfg, []byte(updated), 0o600); err != nil {
 			return false, removedDir, err
 		}
 	}
 	return removed, removedDir, nil
-}
-
-func writeAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	tmpName := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("chmod %s: %w", path, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("close %s: %w", path, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("rename %s: %w", path, err)
-	}
-	return nil
 }

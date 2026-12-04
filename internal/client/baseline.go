@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/atomicfile"
 )
 
 // baselineFiles are the home-directory startup and SSH files hashed at
@@ -279,36 +281,5 @@ func writeAtomicFileModeImpl(dst string, data []byte, mode os.FileMode, checkCan
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(mode); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	if checkCancel != nil {
-		if err := checkCancel(); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	cleanup = false
-	return nil
+	return atomicfile.WriteFileCancel(dst, data, mode, checkCancel)
 }

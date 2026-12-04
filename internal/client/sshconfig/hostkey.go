@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/iamlakshya/simstim/internal/atomicfile"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/filelock"
 )
@@ -68,7 +69,7 @@ func EnsureHostKey(stateDir string) (ssh.Signer, error) {
 		return nil, fmt.Errorf("encode SSH host key: %w", err)
 	}
 	pemBytes := pem.EncodeToMemory(block)
-	if err := writeAtomic(p, pemBytes); err != nil {
+	if err := atomicfile.WriteFile(p, pemBytes, 0o600); err != nil {
 		return nil, fmt.Errorf("save host key: %w", err)
 	}
 	signer, err := ssh.NewSignerFromKey(priv)

@@ -2,7 +2,6 @@ package hostbinaries
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/atomicfile"
 	"github.com/iamlakshya/simstim/internal/filelock"
 )
 
@@ -88,7 +88,7 @@ func cacheHelpers(dir string, files map[string][]byte) error {
 	var manifest strings.Builder
 	for _, leaf := range names {
 		b := canonical[leaf]
-		if err := writeRootAtomic(root, leaf, b); err != nil {
+		if err := atomicfile.WriteRoot(root, leaf, b, 0o600); err != nil {
 			return fmt.Errorf("cache helpers: %w", err)
 		}
 		sum := sha256.Sum256(b)
@@ -97,34 +97,8 @@ func cacheHelpers(dir string, files map[string][]byte) error {
 		manifest.WriteString(leaf)
 		manifest.WriteByte('\n')
 	}
-	if err := writeRootAtomic(root, cacheCompleteFile, []byte(manifest.String())); err != nil {
+	if err := atomicfile.WriteRoot(root, cacheCompleteFile, []byte(manifest.String()), 0o600); err != nil {
 		return fmt.Errorf("cache helpers: %w", err)
-	}
-	return nil
-}
-
-func writeRootAtomic(root *os.Root, leaf string, data []byte) error {
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return fmt.Errorf("generate temp suffix for %s: %w", leaf, err)
-	}
-	tmpLeaf := ".tmp-" + leaf + "-" + hex.EncodeToString(rnd[:])
-	f, err := root.OpenFile(tmpLeaf, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create temp %s: %w", leaf, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = root.Remove(tmpLeaf)
-		return fmt.Errorf("write %s: %w", leaf, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = root.Remove(tmpLeaf)
-		return fmt.Errorf("close %s: %w", leaf, err)
-	}
-	if err := root.Rename(tmpLeaf, leaf); err != nil {
-		_ = root.Remove(tmpLeaf)
-		return fmt.Errorf("publish %s: %w", leaf, err)
 	}
 	return nil
 }
