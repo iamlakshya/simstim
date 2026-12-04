@@ -2,14 +2,17 @@ package client
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client/sshserve"
 	"github.com/iamlakshya/simstim/internal/link"
@@ -39,7 +42,8 @@ func FindShellSession(list []Session, target Session) (Session, bool) {
 	var best Session
 	found := false
 	for _, s := range list {
-		if s.Agent != "shell" || !s.Alive || Ended(s) || s.SandboxOf != rootID {
+		a, ok := agents.Find(s.Agent)
+		if !ok || !a.IsShell || !s.Alive || Ended(s) || s.SandboxOf != rootID {
 			continue
 		}
 		if !found || s.CreatedAt.After(best.CreatedAt) {
@@ -69,7 +73,7 @@ func UnwalledShellArgs(h Host, target Session, opts ShellOptions) NewArgs {
 		}
 	}
 	return SessionArgs(NewArgs{
-		Agent:          "shell",
+		Agent:          agents.DefaultShell(),
 		Cwd:            target.Cwd,
 		Name:           opts.Name,
 		Wall:           api.LevelNone,
@@ -139,16 +143,22 @@ func Exec(ctx context.Context, h Host, args api.ExecArgs, stdin io.Reader, stdou
 	})
 	defer stopCancel()
 
-	stopStdin := startOwnedStdinPump(st, st.CloseWrite, stdin)
-	defer stopStdin()
+	stopStdin, err := startOwnedStdinPump(st, st.CloseWrite, stdin)
+	if err != nil {
+		return 125, err
+	}
+	defer func() { _ = stopStdin() }()
 
 	code, err := api.ReadExecStream(st, stdout, stderr)
-	stopStdin()
+	stdinErr := stopStdin()
 	if err != nil {
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
 		}
 		return 125, err
+	}
+	if stdinErr != nil && ctx.Err() == nil {
+		return 125, stdinErr
 	}
 	return code, nil
 }
@@ -189,17 +199,49 @@ func RunSessionExecWithEnv(ctx context.Context, h Host, s *Session, command stri
 	return runExecStream(ctx, es, stdin, stdout, stderr)
 }
 
+const execSignalTimeout = 200 * time.Millisecond
+
+var errStdinStopped = errors.New("stdin pump stopped")
+
+// stopExecStream attempts a bounded TERM signal before closing es so a blocked
+// control-frame write (for example behind a stalled stdin write) can never
+// prevent transport teardown. It joins the signal goroutine after Close unblocks
+// the transport.
+func stopExecStream(es sshserve.ExecStream, sigTimeout time.Duration) {
+	sigDone := make(chan struct{})
+	go func() {
+		defer close(sigDone)
+		_ = es.Signal("TERM")
+	}()
+	timer := time.NewTimer(sigTimeout)
+	select {
+	case <-sigDone:
+		timer.Stop()
+		_ = es.Close()
+	case <-timer.C:
+		_ = es.Close()
+		<-sigDone
+	}
+}
+
 func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	defer es.Close()
 
-	stopCtx := context.AfterFunc(ctx, func() {
-		_ = es.Signal("TERM")
-		_ = es.Close()
-	})
+	var stopOnce sync.Once
+	stopExec := func() {
+		stopOnce.Do(func() {
+			stopExecStream(es, execSignalTimeout)
+		})
+	}
+
+	stopCtx := context.AfterFunc(ctx, stopExec)
 	defer stopCtx()
 
-	stopStdin := startOwnedStdinPump(es.Stdin(), es.Stdin().Close, stdin)
-	defer stopStdin()
+	stopStdin, err := startOwnedStdinPump(es.Stdin(), es.Stdin().Close, stdin)
+	if err != nil {
+		return 1, err
+	}
+	defer func() { _ = stopStdin() }()
 
 	var (
 		errMu   sync.Mutex
@@ -214,8 +256,7 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 		if c, ok := src.(io.Closer); ok {
 			_ = c.Close()
 		}
-		_ = es.Signal("TERM")
-		_ = es.Close()
+		stopExec()
 	}
 
 	var wg sync.WaitGroup
@@ -242,7 +283,7 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 	}()
 
 	code, waitErr := es.Wait()
-	stopStdin()
+	stdinErr := stopStdin()
 	wg.Wait()
 
 	if ctx.Err() != nil {
@@ -257,58 +298,104 @@ func runExecStream(ctx context.Context, es sshserve.ExecStream, stdin io.Reader,
 	if perr != nil {
 		return 1, perr
 	}
+	if stdinErr != nil {
+		return 1, stdinErr
+	}
 	return code, waitErr
 }
 
 // startOwnedStdinPump copies src into dst in an owned goroutine and returns a
-// stop function that interrupts the read where supported (via SetReadDeadline
-// for pollable files/connections or Close for io.PipeReader) and joins the
-// goroutine before returning.
-func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) func() {
+// stop function that interrupts the read, joins the goroutine before returning,
+// and surfaces any stdin read or write error that occurred before stop.
+func startOwnedStdinPump(dst io.Writer, closeWrite func() error, src io.Reader) (func() error, error) {
 	if src == nil {
 		if closeWrite != nil {
 			_ = closeWrite()
 		}
-		return func() {}
+		return func() error { return nil }, nil
+	}
+	reader, interrupt, cleanup, err := prepareInterruptibleStdin(src)
+	if err != nil {
+		if closeWrite != nil {
+			_ = closeWrite()
+		}
+		return nil, err
 	}
 	stopCh := make(chan struct{})
 	done := make(chan struct{})
+	var pumpErr error
 	go func() {
 		defer close(done)
-		copyStdinUntilStop(dst, closeWrite, src, stopCh)
+		pumpErr = copyStdinUntilStop(dst, closeWrite, reader, stopCh)
 	}()
 	var once sync.Once
-	return func() {
+	return func() error {
 		once.Do(func() {
 			close(stopCh)
-			if closeWrite != nil {
-				_ = closeWrite()
+			if interrupt != nil {
+				interrupt()
 			}
-			interruptStdinReader(src, done)
+			<-done
+			if cleanup != nil {
+				cleanup()
+			}
 		})
-	}
+		return pumpErr
+	}, nil
 }
 
-func copyStdinUntilStop(dst io.Writer, closeWrite func() error, src io.Reader, stopCh <-chan struct{}) {
+func prepareInterruptibleStdin(src io.Reader) (reader io.Reader, interrupt, cleanup func(), err error) {
+	switch src.(type) {
+	case *bytes.Reader, *bytes.Buffer, *strings.Reader:
+		return src, nil, nil, nil
+	}
+	if dl, ok := src.(interface{ SetReadDeadline(time.Time) error }); ok {
+		if dl.SetReadDeadline(time.Time{}) == nil {
+			return src,
+				func() { _ = dl.SetReadDeadline(time.Now()) },
+				func() { _ = dl.SetReadDeadline(time.Time{}) },
+				nil
+		}
+	}
+	if f, ok := src.(*os.File); ok {
+		return wrapNonPollableStdinFile(f)
+	}
+	if cl, ok := src.(io.Closer); ok {
+		return src, func() { _ = cl.Close() }, nil, nil
+	}
+	return nil, nil, nil, fmt.Errorf("stdin reader %T must support closing or read deadlines", src)
+}
+
+func copyStdinUntilStop(dst io.Writer, closeWrite func() error, src io.Reader, stopCh <-chan struct{}) (retErr error) {
+	defer func() {
+		if closeWrite != nil {
+			if cerr := closeWrite(); cerr != nil && retErr == nil && !isClosed(stopCh) {
+				retErr = fmt.Errorf("close stdin: %w", cerr)
+			}
+		}
+	}()
 	buf := make([]byte, 32<<10)
 	for {
 		if isClosed(stopCh) {
-			return
+			return nil
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if isClosed(stopCh) {
-				return
+				return nil
 			}
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
+				if isClosed(stopCh) {
+					return nil
+				}
+				return fmt.Errorf("write stdin: %w", werr)
 			}
 		}
 		if rerr != nil {
-			if errors.Is(rerr, io.EOF) && closeWrite != nil {
-				_ = closeWrite()
+			if errors.Is(rerr, io.EOF) || errors.Is(rerr, errStdinStopped) || isClosed(stopCh) {
+				return nil
 			}
-			return
+			return fmt.Errorf("read stdin: %w", rerr)
 		}
 	}
 }
@@ -319,27 +406,6 @@ func isClosed(ch <-chan struct{}) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func interruptStdinReader(src io.Reader, done <-chan struct{}) {
-	if dl, ok := src.(interface{ SetReadDeadline(time.Time) error }); ok {
-		if dl.SetReadDeadline(time.Now()) == nil {
-			<-done
-			_ = dl.SetReadDeadline(time.Time{})
-			return
-		}
-	}
-	if pr, ok := src.(*io.PipeReader); ok {
-		_ = pr.Close()
-		<-done
-		return
-	}
-	timer := time.NewTimer(250 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
 	}
 }
 

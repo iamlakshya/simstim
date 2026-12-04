@@ -147,6 +147,9 @@ func (e *remoteExecStream) Resize(cols, rows int) error {
 }
 
 func (e *remoteExecStream) Signal(name string) error {
+	if e.closing.Load() {
+		return io.ErrClosedPipe
+	}
 	return e.w.WriteJSON(proto.TEvent, api.SSHSignalEvent{Signal: name})
 }
 
