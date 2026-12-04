@@ -128,6 +128,9 @@ func TestCheckAlertGrantAndURLCredentials(t *testing.T) {
 		"https://hooks.example.com/notify?token=abc",
 		"https://hooks.example.com/notify?api_key=abc",
 		"https://hooks.example.com/notify?sig=abc",
+		"https://hooks.example.com/notify?token=secret;extra=x",
+		"https://hooks.example.com/notify?bad=%zz&token=secret",
+		"https://[::1/malformed",
 	}
 	for _, u := range credURLs {
 		if !AlertURLHasCredential(u) {
@@ -140,6 +143,14 @@ func TestCheckAlertGrantAndURLCredentials(t *testing.T) {
 		if err := CheckAlertGrant(trusted, cfg, false); err != nil {
 			t.Errorf("CheckAlertGrant(trusted, %q) = %v, want nil", u, err)
 		}
+	}
+	if !clickURLHasCredential("https://example.com/?api_key=abc;x=1") {
+		t.Error("clickURLHasCredential with semicolon query = false, want true")
+	}
+	if err := CheckAlertGrant(untrusted, AlertsConfig{Destinations: []AlertDestination{{
+		Type: "ntfy", URL: "https://ntfy.example.com/topic", Click: "https://example.com/?api_key=abc;x=1",
+	}}}, false); !errors.As(err, &ue) || ue.Code != "grant_refused" {
+		t.Fatalf("CheckAlertGrant(untrusted, malformed click query) = %#v, want grant_refused", err)
 	}
 
 	withAuthHeader := AlertsConfig{Destinations: []AlertDestination{{

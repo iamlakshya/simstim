@@ -230,7 +230,8 @@ func untrustedAlertTokenErr(h Host) error {
 
 // AlertURLHasCredential reports whether rawURL embeds credentials: HTTP
 // userinfo, Slack or Discord incoming webhook secret paths, or authentication
-// query parameters.
+// query parameters. Malformed URLs and query strings fail closed (return true)
+// so parsing failures cannot bypass the untrusted-host gate.
 func AlertURLHasCredential(rawURL string) bool {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -238,7 +239,7 @@ func AlertURLHasCredential(rawURL string) bool {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return false
+		return true
 	}
 	if u.User != nil {
 		return true
@@ -264,7 +265,7 @@ func clickURLHasCredential(rawURL string) bool {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return false
+		return true
 	}
 	if u.User != nil {
 		if _, hasPass := u.User.Password(); hasPass {
@@ -275,7 +276,11 @@ func clickURLHasCredential(rawURL string) bool {
 }
 
 func queryHasCredential(u *url.URL) bool {
-	for k := range u.Query() {
+	vals, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return true
+	}
+	for k := range vals {
 		switch strings.ToLower(k) {
 		case "token", "auth", "key", "api_key", "apikey", "secret", "password", "passwd", "access_token", "sig", "signature":
 			return true
