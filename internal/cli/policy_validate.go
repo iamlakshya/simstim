@@ -55,7 +55,7 @@ func parseModelToolFlags(raw []string) ([]string, error) {
 	return out, nil
 }
 
-func checkPolicyFlagConflicts(door string, once, hasFor, public, hasTools bool) error {
+func checkPolicyFlagConflicts(action, door string, once, hasFor, public, hasTools bool) error {
 	if public && door != string(api.DoorPush) {
 		return &client.UserError{
 			Msg:  "--public applies only to the push door",
@@ -72,18 +72,10 @@ func checkPolicyFlagConflicts(door string, once, hasFor, public, hasTools bool) 
 			Kind: client.KindUsage,
 		}
 	}
-	if once && (door != api.DefaultPolicyDoor || hasTools) {
+	if issue := api.ValidatePolicyRuleLifetime(action, door, hasTools, once, hasFor); issue != nil {
 		return &client.UserError{
-			Msg:  "--once applies only to plain net allow rules",
-			Hint: "Leave out --once; only plain net allow rules (without --tools) take --once.",
-			Code: "flags_conflict",
-			Kind: client.KindUsage,
-		}
-	}
-	if hasFor && (door != api.DefaultPolicyDoor || hasTools) {
-		return &client.UserError{
-			Msg:  "--for applies only to plain net allow rules",
-			Hint: "Leave out --for; only plain net allow rules (without --tools) take --for.",
+			Msg:  issue.Message,
+			Hint: issue.Hint,
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}

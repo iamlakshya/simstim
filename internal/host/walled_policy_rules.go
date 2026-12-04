@@ -126,6 +126,9 @@ func ApplySessionRuleToManifest(m *Manifest, a api.PolicyAddArgs) (api.PolicyRul
 	if door == "" {
 		door = string(api.DoorNet)
 	}
+	if issue := api.ValidatePolicyRuleLifetime(action, door, len(a.Tools) > 0, a.Once, a.ExpiresAt != nil); issue != nil {
+		return api.PolicyRule{}, "", UserError("bad_request", issue.Message, issue.Hint)
+	}
 	layers := cloneLayers(m.Layers)
 	if len(layers) == 0 {
 		var serr error

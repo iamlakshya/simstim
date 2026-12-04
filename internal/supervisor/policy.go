@@ -105,6 +105,10 @@ func (s *Supervisor) handlePolicyAdd(w *proto.Writer, req proto.Request) {
 		fail("bad_request", "--tools applies only to net allow rules", "Pass a model host with policy allow <host> --tools <name> --in <session>.")
 		return
 	}
+	if issue := api.ValidatePolicyRuleLifetime(action, door, len(a.Tools) > 0, a.Once, a.ExpiresAt != nil); issue != nil {
+		fail("bad_request", issue.Message, issue.Hint)
+		return
+	}
 
 	// Serialize every policy mutation against policy.replace / policy.lockdown
 	// so manifest policy writes and egress reloads never interleave.
@@ -332,34 +336,33 @@ func (s *Supervisor) handlePolicyRemove(w *proto.Writer, req proto.Request) {
 	var manifestRemoved bool
 	var tomlDoc string
 	if hasLayers {
-		if _, doc, rerr := host.RemoveSessionRuleFromManifest(&cp, a.Target); rerr == nil {
+		_, doc, rerr := host.RemoveSessionRuleFromManifest(&cp, a.Target)
+		if rerr == nil {
 			manifestRemoved = true
 			tomlDoc = doc
+		} else {
+			var pe *proto.Error
+			if !errors.As(rerr, &pe) || pe == nil || pe.Code != "not_found" {
+				failPolicyError(w, req.ID, rerr)
+				return
+			}
 		}
 	}
 	lockedDown := grant.HasLockdownLayer(cp.Layers)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	var snap api.PolicySnapshot
 	var err error
 	if lockedDown && manifestRemoved && tomlDoc != "" {
-		err = s.egress.Reload(ctx, tomlDoc)
-		if err == nil {
-			snap, err = s.egress.PolicySnapshot(ctx)
-		}
+		snap, err = s.reloadPolicyAndReplay(tomlDoc, cp.Layers, true)
 	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		snap, err = s.egress.RemoveRule(ctx, a.Target)
+		cancel()
 		if err != nil && manifestRemoved && tomlDoc != "" {
 			// Rule came from the session layer persisted in manifest; reload egress.
-			if rerr := s.egress.Reload(ctx, tomlDoc); rerr == nil {
-				if !lockedDown {
-					replayTimedSessionGrants(ctx, s.egress, cp.Layers)
-				}
-				snap, err = s.egress.PolicySnapshot(ctx)
-			}
+			snap, err = s.reloadPolicyAndReplay(tomlDoc, cp.Layers, lockedDown)
 		}
 	}
-	cancel()
 	if err != nil {
 		failPolicyError(w, req.ID, err)
 		return
@@ -431,30 +434,6 @@ func (s *Supervisor) handleHoldAnswer(w *proto.Writer, req proto.Request) {
 	}
 	s.audit.Record(AuditEntry{Event: "hold_" + api.CleanText(a.Action, 16), Session: s.id, Detail: api.CleanText(a.HoldID, 64)})
 	s.replyEnrichedSnapshot(w, req.ID, snap)
-}
-
-func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) {
-	if eg == nil {
-		return
-	}
-	now := time.Now()
-	for _, l := range layers {
-		if l.Kind != api.LayerSession {
-			continue
-		}
-		for _, r := range l.Rules {
-			if r.Door != string(api.DoorNet) || r.Action != "allow" || r.Once || r.ExpiresAt == nil {
-				continue
-			}
-			if !now.Before(*r.ExpiresAt) {
-				continue
-			}
-			_, _ = eg.AllowWithOptions(ctx, egress.TargetArgs{
-				Target:    r.Target,
-				ExpiresAt: r.ExpiresAt,
-			})
-		}
-	}
 }
 
 func failPolicyError(w *proto.Writer, id uint64, err error) {

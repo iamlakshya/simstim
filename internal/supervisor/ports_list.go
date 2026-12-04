@@ -84,3 +84,34 @@ func (s *Supervisor) mergePorts(claimed []api.Port) []api.Port {
 	sort.Slice(out, func(i, j int) bool { return out[i].Port < out[j].Port })
 	return out
 }
+
+// grantedPortsLocked returns active granted ports sorted ascending. Caller holds s.portMu.
+func (s *Supervisor) grantedPortsLocked() []int {
+	if len(s.portGrants) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(s.portGrants))
+	for p := range s.portGrants {
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
+
+func (s *Supervisor) publishGrantedPortsLocked() {
+	granted := s.grantedPortsLocked()
+	s.mu.Lock()
+	if s.m != nil {
+		s.m.GrantedPorts = granted
+	}
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) persistGrantedPorts(persist bool) {
+	if !persist {
+		return
+	}
+	if err := s.saveOrMarkDirty(); err != nil && s.log != nil {
+		s.log.Warn("manifest not saved after port grant change", "err", err)
+	}
+}

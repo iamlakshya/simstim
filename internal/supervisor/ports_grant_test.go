@@ -320,3 +320,88 @@ func TestPortGrantCloseAllBoundsWedgedStreams(t *testing.T) {
 		t.Fatalf("closeAll on %d wedged streams took %s, want <= 1.5s", numStreams, elapsed)
 	}
 }
+
+func TestPortRevokeAndRegrantSerializedAndMarksDirtyOnSaveFailure(t *testing.T) {
+	s := setupPortGrantSupervisor(t)
+
+	rawSup, guestConn := net.Pipe()
+	stalled := &stallWriteConn{Conn: rawSup, stall: make(chan struct{}), unblock: make(chan struct{})}
+	supLink := link.New(stalled, link.Supervisor, link.Options{})
+	guestLink := link.New(guestConn, link.Guest, link.Options{})
+	t.Cleanup(func() {
+		close(stalled.unblock)
+		_ = supLink.Close()
+		_ = guestLink.Close()
+	})
+	s.link = supLink
+
+	res, perr := s.grantPort(9096)
+	if perr != nil || res == nil {
+		t.Fatalf("grantPort(9096): (%+v, %+v)", res, perr)
+	}
+	s.portMu.Lock()
+	g := s.portGrants[9096]
+	s.portMu.Unlock()
+
+	accepted := make(chan *link.Stream, 1)
+	go func() {
+		if st, err := guestLink.Accept(context.Background()); err == nil {
+			accepted <- st
+		}
+	}()
+	octx, ocancel := context.WithTimeout(context.Background(), 2*time.Second)
+	st, err := supLink.Open(octx, link.KindPort, map[string]int{"port": 9096})
+	ocancel()
+	if err != nil {
+		t.Fatalf("supLink.Open: %v", err)
+	}
+	if !g.trackStream(st) {
+		t.Fatal("trackStream returned false")
+	}
+	<-accepted
+	close(stalled.stall)
+
+	// Start revoking 9096 (closeAll will spend ~200ms draining the wedged stream),
+	// then immediately race a fresh grant for the exact same port.
+	revokeDone := make(chan bool, 1)
+	go func() { revokeDone <- s.revokePort(9096) }()
+	time.Sleep(20 * time.Millisecond)
+
+	res2, perr2 := s.grantPort(9096)
+	if perr2 != nil || res2 == nil {
+		t.Fatalf("regrantPort(9096): (%+v, %+v)", res2, perr2)
+	}
+	if !<-revokeDone {
+		t.Fatal("expected initial revokePort(9096) to return true")
+	}
+	if _, err := os.Stat(res2.Socket); err != nil {
+		t.Fatalf("replacement port socket was removed by delayed revoke: %v", err)
+	}
+	s.mu.Lock()
+	granted := append([]int(nil), s.m.GrantedPorts...)
+	s.mu.Unlock()
+	if len(granted) != 1 || granted[0] != 9096 {
+		t.Fatalf("m.GrantedPorts = %v, want [9096]", granted)
+	}
+
+	// Simulate transient manifest save failure: persistGrantedPorts must mark dirty.
+	mPath := paths.Manifest(s.id)
+	if err := os.Remove(mPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mPath, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.dirty = false
+	s.mu.Unlock()
+	if !s.revokePort(9096) {
+		t.Fatal("second revokePort(9096) = false, want true")
+	}
+	s.mu.Lock()
+	dirty := s.dirty
+	s.mu.Unlock()
+	if !dirty {
+		t.Fatal("expected s.dirty=true after port revocation manifest save failure")
+	}
+}

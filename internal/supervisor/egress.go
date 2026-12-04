@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 func (s *Supervisor) initEgress() error {
@@ -90,7 +92,7 @@ func (s *Supervisor) initEgress() error {
 		GatewayRoutes: s.gatewayRoutes(),
 		Decoys:        s.decoyTripwires,
 		InitialUsage:  initUsage,
-		FeedData:      loadHostFeedBytes(),
+		FeedData:      loadHostFeedBytes(s.log),
 	}
 	starter := s.opt.EgressStarter
 	if starter == nil {
@@ -106,7 +108,14 @@ func (s *Supervisor) initEgress() error {
 	s.egress.SetHoldSink(s.handleHoldState)
 	s.egressStop = stopFn
 	if !grant.HasLockdownLayer(layersCopy) {
-		replayTimedSessionGrants(ctx, s.egress, layersCopy)
+		replayCtx, replayCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rerr := replayTimedSessionGrants(replayCtx, s.egress, layersCopy)
+		replayCancel()
+		if rerr != nil {
+			s.closeEgress()
+			s.egress = nil
+			return rerr
+		}
 	}
 	for _, extra := range extraAgents {
 		s.allowAgentEgress(ctx, extra)
@@ -142,19 +151,34 @@ const maxHostFeedFileBytes = 32 << 20
 
 // loadHostFeedBytes reads the host's installed malicious-package feed file
 // (if present and within the size cap) so the egress process can load it into
-// memory before dropping filesystem access. Missing or unreadable files fall
-// back to the feed compiled into the binary.
-func loadHostFeedBytes() []byte {
+// memory before dropping filesystem access. Missing files silently fall back
+// to the embedded feed; unusable existing files log a warning before falling
+// back.
+func loadHostFeedBytes(log *slog.Logger) []byte {
 	p := paths.FeedFile()
 	if p == "" {
 		return nil
 	}
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxHostFeedFileBytes {
+	f, err := os.Open(p)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) && log != nil {
+			log.Warn("host package feed unreadable; using embedded feed", "path", p, "err", err)
+		}
 		return nil
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > maxHostFeedFileBytes {
+		if log != nil {
+			log.Warn("host package feed skipped; using embedded feed", "path", p, "err", err)
+		}
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxHostFeedFileBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxHostFeedFileBytes {
+		if log != nil {
+			log.Warn("host package feed read failed or exceeded size cap; using embedded feed", "path", p, "err", err)
+		}
 		return nil
 	}
 	return raw
@@ -179,14 +203,10 @@ func (s *Supervisor) recordEgressAudit(ev egress.AuditEvent) {
 }
 
 func startEgressProcess(ctx context.Context, id, exe string, args egress.StartArgs, sink egress.AuditSink) (*egress.Client, func(), error) {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	supFile, childFile, err := procrun.SocketpairCLOEXEC()
 	if err != nil {
 		return nil, nil, fmt.Errorf("create egress socket pair: %w. Try: check open file limits on the host", err)
 	}
-	syscall.CloseOnExec(fds[0])
-	syscall.CloseOnExec(fds[1])
-	supFile := os.NewFile(uintptr(fds[0]), "egress-supervisor")
-	childFile := os.NewFile(uintptr(fds[1]), "egress-child")
 
 	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
@@ -199,6 +219,7 @@ func startEgressProcess(ctx context.Context, id, exe string, args egress.StartAr
 	cmd.Stdin = devnull
 	cmd.Stdout = devnull
 	cmd.Stderr = devnull
+	cmd.WaitDelay = procrun.DefaultReapWaitDelay
 	cmd.ExtraFiles = []*os.File{childFile}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -218,9 +239,11 @@ func startEgressProcess(ctx context.Context, id, exe string, args egress.StartAr
 		return nil, nil, fmt.Errorf("wrap egress link socket: %w", err)
 	}
 
+	var proc procrun.ProcessGuard
+	proc.SetPID(cmd.Process.Pid)
 	done := make(chan struct{})
 	go func() {
-		_ = cmd.Wait()
+		_ = proc.Reap(cmd)
 		close(done)
 	}()
 
@@ -230,13 +253,17 @@ func startEgressProcess(ctx context.Context, id, exe string, args egress.StartAr
 			return
 		default:
 		}
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_, _ = proc.WithLivePID(done, func(pid int) error {
+			return syscall.Kill(pid, syscall.SIGTERM)
+		})
 		timer := time.NewTimer(2 * time.Second)
 		defer timer.Stop()
 		select {
 		case <-done:
 		case <-timer.C:
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_, _ = proc.WithLivePID(done, func(pid int) error {
+				return syscall.Kill(-pid, syscall.SIGKILL)
+			})
 			<-done
 		}
 	}

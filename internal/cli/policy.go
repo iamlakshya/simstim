@@ -270,7 +270,7 @@ func execPolicyRule(cmd *cobra.Command, args []string, action string, opts polic
 		return err
 	}
 	hasFor := cmd.Flags().Changed("for") || opts.forDur != 0
-	if err := checkPolicyFlagConflicts(door, opts.once, hasFor, opts.public, len(cleanTools) > 0); err != nil {
+	if err := checkPolicyFlagConflicts(action, door, opts.once, hasFor, opts.public, len(cleanTools) > 0); err != nil {
 		return err
 	}
 	norm, hostChk, err := normalizePolicyRuleTarget(door, rawTarget, action == "deny", opts.idn)
@@ -354,14 +354,6 @@ func checkPolicyRuleDoorForLayer(chosen resolvedLayer, action, door, target stri
 }
 
 func checkRuleLifetimeFlags(action, norm string, chosen resolvedLayer, once, hasFor bool, forDur time.Duration) error {
-	if once && hasFor {
-		return &client.UserError{
-			Msg:  "--once and --for cannot go together",
-			Hint: "Pass either --once for one flow or --for <duration> for a timed grant.",
-			Code: "flags_conflict",
-			Kind: client.KindUsage,
-		}
-	}
 	if hasFor && forDur <= 0 {
 		return &client.UserError{
 			Msg:  fmt.Sprintf("--for %s must be positive", forDur),

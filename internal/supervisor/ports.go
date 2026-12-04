@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -217,10 +216,16 @@ func (s *Supervisor) grantPortLease(port int, lease string) (*api.PortGrantResul
 }
 
 func (s *Supervisor) openPortGrant(port int, fromRPC bool, lease string, fromPolicy, persist bool) (*api.PortGrantResult, *proto.Error) {
+	s.portOpMu.Lock()
+	defer s.portOpMu.Unlock()
+
 	s.portMu.Lock()
 	if s.portsClosed {
 		s.portMu.Unlock()
 		return nil, &proto.Error{Code: "session_gone", Message: "the session is stopping", Hint: "Start or resume the session first."}
+	}
+	if s.portGrants == nil {
+		s.portGrants = map[int]*portGrant{}
 	}
 	if existing, ok := s.portGrants[port]; ok {
 		if fromRPC {
@@ -268,12 +273,12 @@ func (s *Supervisor) openPortGrant(port int, fromRPC bool, lease string, fromPol
 		conns:      map[net.Conn]struct{}{},
 	}
 	s.portGrants[port] = g
-	granted := s.grantedPortsLocked()
+	s.publishGrantedPortsLocked()
 	s.wg.Add(1)
 	go s.servePortGrant(g)
 	s.portMu.Unlock()
 
-	s.saveGrantedPorts(granted, persist)
+	s.persistGrantedPorts(persist)
 	s.audit.Record(AuditEntry{Event: "port_grant", Session: s.id, Detail: fmt.Sprintf("port %d", port)})
 	return &api.PortGrantResult{Port: port, Socket: sock, FirstForward: first, Lease: lease}, nil
 }
@@ -283,6 +288,9 @@ func (s *Supervisor) revokePort(port int) bool {
 }
 
 func (s *Supervisor) revokePortLease(port int, lease string) bool {
+	s.portOpMu.Lock()
+	defer s.portOpMu.Unlock()
+
 	s.portMu.Lock()
 	g, ok := s.portGrants[port]
 	if !ok {
@@ -298,37 +306,42 @@ func (s *Supervisor) revokePortLease(port int, lease string) bool {
 		s.portMu.Unlock()
 		return false
 	}
-	delete(s.portGrants, port)
-	empty := len(s.portGrants) == 0
-	granted := s.grantedPortsLocked()
+	empty := s.detachPortGrantLocked(port)
 	s.portMu.Unlock()
 
-	s.finishPortRevoke(port, g, empty, granted, true)
+	s.finishPortRevoke(port, g, empty, true)
 	return true
 }
 
 func (s *Supervisor) forceRevokePort(port int, persist bool) {
+	s.portOpMu.Lock()
+	defer s.portOpMu.Unlock()
+
 	s.portMu.Lock()
 	g, ok := s.portGrants[port]
 	if !ok {
 		s.portMu.Unlock()
 		return
 	}
-	delete(s.portGrants, port)
-	empty := len(s.portGrants) == 0
-	granted := s.grantedPortsLocked()
+	empty := s.detachPortGrantLocked(port)
 	s.portMu.Unlock()
 
-	s.finishPortRevoke(port, g, empty, granted, persist)
+	s.finishPortRevoke(port, g, empty, persist)
 }
 
-func (s *Supervisor) finishPortRevoke(port int, g *portGrant, empty bool, granted []int, persist bool) {
+func (s *Supervisor) detachPortGrantLocked(port int) bool {
+	delete(s.portGrants, port)
+	s.publishGrantedPortsLocked()
+	return len(s.portGrants) == 0
+}
+
+func (s *Supervisor) finishPortRevoke(port int, g *portGrant, empty, persist bool) {
 	g.closeAll()
 	<-g.done
 	if empty {
 		_ = os.Remove(paths.PortDir(s.id))
 	}
-	s.saveGrantedPorts(granted, persist)
+	s.persistGrantedPorts(persist)
 	s.audit.Record(AuditEntry{Event: "port_revoke", Session: s.id, Detail: fmt.Sprintf("port %d", port)})
 }
 
@@ -390,6 +403,9 @@ func (s *Supervisor) syncPolicyPorts(m *host.Manifest, persist bool) {
 }
 
 func (s *Supervisor) closeAllPorts() {
+	s.portOpMu.Lock()
+	defer s.portOpMu.Unlock()
+
 	s.portMu.Lock()
 	if s.portsClosed {
 		s.portMu.Unlock()
@@ -463,31 +479,6 @@ func (s *Supervisor) relayPortConn(g *portGrant, conn net.Conn) {
 		copyOneWay(conn, st)
 	}()
 	wg.Wait()
-}
-
-// grantedPortsLocked returns active granted ports sorted ascending. Caller holds s.portMu.
-func (s *Supervisor) grantedPortsLocked() []int {
-	if len(s.portGrants) == 0 {
-		return nil
-	}
-	out := make([]int, 0, len(s.portGrants))
-	for p := range s.portGrants {
-		out = append(out, p)
-	}
-	sort.Ints(out)
-	return out
-}
-
-func (s *Supervisor) saveGrantedPorts(ports []int, persist bool) {
-	s.mu.Lock()
-	s.m.GrantedPorts = ports
-	s.mu.Unlock()
-	if !persist {
-		return
-	}
-	if err := s.save(false); err != nil {
-		s.log.Warn("manifest not saved after port grant change", "err", err)
-	}
 }
 
 func copyOneWay(dst io.Writer, src io.Reader) {

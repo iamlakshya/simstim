@@ -182,6 +182,7 @@ type Supervisor struct {
 	conns        map[net.Conn]struct{}
 	limitedConns int
 
+	portOpMu       sync.Mutex
 	portMu         sync.Mutex
 	portGrants     map[int]*portGrant
 	hadPortForward bool

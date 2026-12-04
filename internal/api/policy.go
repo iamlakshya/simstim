@@ -386,3 +386,44 @@ func PolicyRuleIDMatches(fullID, query string) bool {
 	}
 	return strings.HasPrefix(fullID, query)
 }
+
+// PolicyRuleLifetimeIssue describes an invalid combination of policy rule
+// lifetime flags (--once / --for) with door, action or model tool grants.
+type PolicyRuleLifetimeIssue struct {
+	Message string
+	Hint    string
+}
+
+// ValidatePolicyRuleLifetime checks whether once and hasExpiry (such as
+// PolicyAddArgs.Once and PolicyAddArgs.ExpiresAt != nil) are permitted for the
+// given policy action, door and tool-grant presence. Both CLI flag checks and
+// host/supervisor policy handlers share this validation.
+func ValidatePolicyRuleLifetime(action, door string, hasTools, once, hasExpiry bool) *PolicyRuleLifetimeIssue {
+	act := strings.ToLower(strings.TrimSpace(action))
+	if act == "" {
+		act = "allow"
+	}
+	d := strings.ToLower(strings.TrimSpace(door))
+	if d == "" {
+		d = DefaultPolicyDoor
+	}
+	if once && hasExpiry {
+		return &PolicyRuleLifetimeIssue{
+			Message: "--once and --for cannot go together",
+			Hint:    "Pass either --once for one flow or --for <duration> for a timed grant.",
+		}
+	}
+	if once && (d != DefaultPolicyDoor || act != "allow" || hasTools) {
+		return &PolicyRuleLifetimeIssue{
+			Message: "--once applies only to plain net allow rules",
+			Hint:    "Leave out --once; only plain net allow rules (without --tools) take --once.",
+		}
+	}
+	if hasExpiry && (d != DefaultPolicyDoor || act != "allow" || hasTools) {
+		return &PolicyRuleLifetimeIssue{
+			Message: "--for applies only to plain net allow rules",
+			Hint:    "Leave out --for; only plain net allow rules (without --tools) take --for.",
+		}
+	}
+	return nil
+}

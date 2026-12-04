@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -41,15 +42,8 @@ func (s *Supervisor) handlePolicyReplace(w *proto.Writer, req proto.Request) {
 
 	var snap api.PolicySnapshot
 	if s.egress != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		rerr := s.egress.Reload(ctx, tomlDoc)
-		if rerr == nil {
-			if !grant.HasLockdownLayer(cp.Layers) {
-				replayTimedSessionGrants(ctx, s.egress, cp.Layers)
-			}
-			snap, rerr = s.egress.PolicySnapshot(ctx)
-		}
-		cancel()
+		var rerr error
+		snap, rerr = s.reloadPolicyAndReplay(tomlDoc, cp.Layers, grant.HasLockdownLayer(cp.Layers))
 		if rerr != nil {
 			failPolicyError(w, req.ID, rerr)
 			return
@@ -200,4 +194,52 @@ func (s *Supervisor) replyEnrichedSnapshot(w *proto.Writer, reqID uint64, snap a
 	}
 	res, _ := json.Marshal(enriched)
 	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: reqID, OK: true, Result: res})
+}
+
+func (s *Supervisor) reloadPolicyAndReplay(tomlDoc string, layers []api.Layer, lockedDown bool) (api.PolicySnapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := s.egress.Reload(ctx, tomlDoc)
+	cancel()
+	if err != nil {
+		return api.PolicySnapshot{}, err
+	}
+	if !lockedDown {
+		replayCtx, replayCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = replayTimedSessionGrants(replayCtx, s.egress, layers)
+		replayCancel()
+		if err != nil {
+			return api.PolicySnapshot{}, err
+		}
+	}
+	snapCtx, snapCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	snap, err := s.egress.PolicySnapshot(snapCtx)
+	snapCancel()
+	return snap, err
+}
+
+func replayTimedSessionGrants(ctx context.Context, eg *egress.Client, layers []api.Layer) error {
+	if eg == nil {
+		return nil
+	}
+	now := time.Now()
+	for _, l := range layers {
+		if l.Kind != api.LayerSession {
+			continue
+		}
+		for _, r := range l.Rules {
+			if r.Door != string(api.DoorNet) || r.Action != "allow" || r.Once || r.ExpiresAt == nil {
+				continue
+			}
+			if !now.Before(*r.ExpiresAt) {
+				continue
+			}
+			if _, err := eg.AllowWithOptions(ctx, egress.TargetArgs{
+				Target:    r.Target,
+				ExpiresAt: r.ExpiresAt,
+			}); err != nil {
+				return fmt.Errorf("replay timed session grant %q: %w", r.Target, err)
+			}
+		}
+	}
+	return nil
 }
