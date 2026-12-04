@@ -62,12 +62,22 @@ func (s *Store) RememberSetupContext(ctx context.Context, host, repo string, run
 // lockProcessMutexContext acquires mu before deadline while stopping promptly
 // on ctx cancellation. Shared by setup-trust and grant-trust stores.
 func lockProcessMutexContext(ctx context.Context, mu *sync.Mutex, deadline time.Time) error {
+	return lockProcessMutexDeadline(ctx.Done(), ctx.Err, mu, deadline)
+}
+
+func lockProcessMutexDeadline(done <-chan struct{}, checkErr func() error, mu *sync.Mutex, deadline time.Time) error {
+	canceled := func() error {
+		if checkErr == nil {
+			return nil
+		}
+		return checkErr()
+	}
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := canceled(); err != nil {
 			return err
 		}
 		if mu.TryLock() {
-			if err := ctx.Err(); err != nil {
+			if err := canceled(); err != nil {
 				mu.Unlock()
 				return err
 			}
@@ -78,9 +88,9 @@ func lockProcessMutexContext(ctx context.Context, mu *sync.Mutex, deadline time.
 		}
 		timer := time.NewTimer(time.Millisecond)
 		select {
-		case <-ctx.Done():
+		case <-done:
 			timer.Stop()
-			return ctx.Err()
+			return canceled()
 		case <-timer.C:
 		}
 	}

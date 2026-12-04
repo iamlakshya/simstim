@@ -255,9 +255,6 @@ type osvVulnDoc struct {
 }
 
 func extractMALFromOSVZipWithBudget(ctx context.Context, zipPath, defaultEcosystem string, budget *feedExtractBudget) ([]api.FeedRecord, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -20,6 +21,8 @@ const (
 	// Matches pkg/sftp's 256 KiB wire packet cap so a hostile peer cannot force
 	// unbounded draining or buffering on a single SSH_FXP_NAME packet.
 	maxSFTPReadDirPacketBytes = 256 << 10
+
+	sftpReadDirTooBigStatusMsg = "directory listing exceeded budget"
 )
 
 var (
@@ -30,11 +33,11 @@ var (
 // newBoundedSFTPClientPipe constructs a pkg/sftp client whose wire framing is
 // monitored by an sftpReadDirGuard so readDirBounded stops receiving and
 // decoding directory entries as soon as the traversal budget is exhausted.
-func newBoundedSFTPClientPipe(rd io.Reader, wr io.WriteCloser, opts ...sftp.ClientOption) (*sftp.Client, error) {
+func newBoundedSFTPClientPipe(rd io.Reader, wr io.WriteCloser) (*sftp.Client, error) {
 	guard := newSFTPReadDirGuard()
-	sc, err := sftp.NewClientPipe(guard.wrapReader(rd), guard.wrapWriter(wr), opts...)
+	sc, err := sftp.NewClientPipe(guard.wrapReader(rd), guard.wrapWriter(wr))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("start sftp client: %w", err)
 	}
 	sftpReadDirGuards.Store(sc, guard)
 	return sc, nil
@@ -46,32 +49,41 @@ func unregisterSFTPReadDirGuard(sc *sftp.Client) {
 	}
 }
 
-func readDirBounded(ctx context.Context, sc *sftp.Client, dir string, budget *walkBudget) ([]os.FileInfo, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func readDirBounded(sc *sftp.Client, dir string, budget *walkBudget) ([]os.FileInfo, error) {
+	return runReadDirBounded(sc, dir, budget, func() ([]os.FileInfo, error) {
+		return sc.ReadDir(dir)
+	})
+}
+
+func readDirBoundedContext(ctx context.Context, sc *sftp.Client, dir string, budget *walkBudget) ([]os.FileInfo, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
+	return runReadDirBounded(sc, dir, budget, func() ([]os.FileInfo, error) {
+		return sc.ReadDirContext(ctx, dir)
+	})
+}
+
+func runReadDirBounded(sc *sftp.Client, dir string, budget *walkBudget, readFn func() ([]os.FileInfo, error)) ([]os.FileInfo, error) {
 	if v, ok := sftpReadDirGuards.Load(sc); ok {
 		guard := v.(*sftpReadDirGuard)
 		finish := guard.begin(budget.remaining())
-		list, err := sc.ReadDirContext(ctx, dir)
+		list, err := readFn()
 		exceeded := finish()
 		if exceeded {
 			return nil, budget.tooBigError()
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("list %s: %w", dir, err)
 		}
 		if err := budget.visit(len(list)); err != nil {
 			return nil, err
 		}
 		return list, nil
 	}
-	list, err := sc.ReadDirContext(ctx, dir)
+	list, err := readFn()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
 	if err := budget.visit(len(list)); err != nil {
 		return nil, err
@@ -148,7 +160,7 @@ func (g *sftpReadDirGuard) recordNameBatch(pktLen, count uint32) bool {
 	// pkg/sftp filters out after decoding; exact accounting still runs in
 	// budget.visit(len(list)). Reject zero-entry batches so a hostile peer
 	// cannot spin indefinitely without consuming the budget.
-	if count == 0 || g.packets > g.limit+4 || uint64(g.seen)+uint64(count) > uint64(g.limit)+2 {
+	if count == 0 || g.packets > g.limit+4 || int64(g.seen)+int64(count) > int64(g.limit)+2 {
 		g.exceeded = true
 		return false
 	}
@@ -292,7 +304,7 @@ func (r *sftpGuardReader) nextPacket() error {
 		if _, err := io.CopyN(io.Discard, r.rd, int64(pktLen)-9); err != nil {
 			return err //nolint:wrapcheck // io.Reader pass-through for pkg/sftp
 		}
-		r.pending = appendSFTPStatusFailure(r.pending[:0], pktID, "directory listing exceeded budget")
+		r.pending = appendSFTPStatusFailure(r.pending[:0], pktID)
 		return nil
 	}
 	r.pending = append(r.pending[:0], hdr[:13]...)
@@ -300,14 +312,17 @@ func (r *sftpGuardReader) nextPacket() error {
 	return nil
 }
 
-func appendSFTPStatusFailure(dst []byte, id uint32, msg string) []byte {
-	pktLen := uint32(1 + 4 + 4 + 4 + len(msg) + 4)
+func appendSFTPStatusFailure(dst []byte, id uint32) []byte {
+	const (
+		msgLen = uint32(len(sftpReadDirTooBigStatusMsg))
+		pktLen = uint32(1 + 4 + 4 + 4 + len(sftpReadDirTooBigStatusMsg) + 4)
+	)
 	dst = binary.BigEndian.AppendUint32(dst, pktLen)
 	dst = append(dst, sshFxpStatus)
 	dst = binary.BigEndian.AppendUint32(dst, id)
 	dst = binary.BigEndian.AppendUint32(dst, sshFxFailure)
-	dst = binary.BigEndian.AppendUint32(dst, uint32(len(msg)))
-	dst = append(dst, msg...)
+	dst = binary.BigEndian.AppendUint32(dst, msgLen)
+	dst = append(dst, sftpReadDirTooBigStatusMsg...)
 	dst = binary.BigEndian.AppendUint32(dst, 0)
 	return dst
 }

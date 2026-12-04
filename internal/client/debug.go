@@ -103,7 +103,7 @@ const (
 // folder, for the bundle, once.
 func noteOutside(dir, path string) {
 	list := filepath.Join(dir, diag.OutsideList)
-	unlock, err := lockFileStorePath(context.Background(), list, 2*time.Second)
+	unlock, err := lockFileStorePath(list, 2*time.Second)
 	if err != nil {
 		return
 	}

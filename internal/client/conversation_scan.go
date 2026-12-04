@@ -108,13 +108,14 @@ type kmpMatcher struct {
 func newKMPMatcher(name string, pattern []byte) *kmpMatcher {
 	lps := make([]int, len(pattern))
 	for i, j := 1, 0; i < len(pattern); {
-		if pattern[i] == pattern[j] {
+		switch {
+		case pattern[i] == pattern[j]:
 			j++
 			lps[i] = j
 			i++
-		} else if j > 0 {
+		case j > 0:
 			j = lps[j-1]
-		} else {
+		default:
 			lps[i] = 0
 			i++
 		}
@@ -208,9 +209,6 @@ func scanConversationSecrets(ctx context.Context, root *os.Root, files []Convers
 			_ = os.RemoveAll(snapDir)
 		}
 	}()
-	if err := os.Chmod(snapDir, 0o700); err != nil {
-		return nil, "", 0, fmt.Errorf("restrict conversation snapshot folder: %w", err)
-	}
 	snapRoot, err := os.OpenRoot(snapDir)
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("open conversation snapshot folder: %w", err)

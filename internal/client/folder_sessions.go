@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,7 +220,7 @@ func loadFolderSessionsAt(p string) folderSessionsFile {
 }
 
 func updateFolderSessionsAt(p string, edit func(*folderSessionsFile) bool) error {
-	unlock, err := lockFileStorePath(context.Background(), p, folderSessionsLockWait)
+	unlock, err := lockFileStorePath(p, folderSessionsLockWait)
 	if err != nil {
 		return fmt.Errorf("lock folder sessions: %w", err)
 	}

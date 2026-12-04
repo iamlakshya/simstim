@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -373,7 +372,7 @@ func walkSFTP(sc *sftp.Client, curRemote, curRel string, depth int, opt CopyOpti
 	if err := budget.checkDepth(depth); err != nil {
 		return err
 	}
-	list, err := readDirBounded(context.Background(), sc, curRemote, budget)
+	list, err := readDirBounded(sc, curRemote, budget)
 	if err != nil {
 		var ue *UserError
 		if errors.As(err, &ue) {

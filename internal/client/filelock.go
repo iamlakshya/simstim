@@ -36,10 +36,7 @@ func lockPathContext(ctx context.Context, path string, wait time.Duration, exclu
 // acquirePathMutex acquires an in-process per-path mutex before deadline so
 // unrelated stores never block one another and concurrent callers on one store
 // share a single bounded deadline.
-func acquirePathMutex(ctx context.Context, key string, deadline time.Time) (func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func acquirePathMutex(key string, deadline time.Time) (func(), error) {
 	clean := filepath.Clean(key)
 	pathLocksMu.Lock()
 	e := pathLocks[clean]
@@ -50,7 +47,7 @@ func acquirePathMutex(ctx context.Context, key string, deadline time.Time) (func
 	e.refs++
 	pathLocksMu.Unlock()
 
-	if err := lockProcessMutexContext(ctx, &e.mu, deadline); err != nil {
+	if err := lockProcessMutexDeadline(nil, nil, &e.mu, deadline); err != nil {
 		pathLocksMu.Lock()
 		e.refs--
 		if e.refs == 0 {
@@ -76,12 +73,9 @@ func acquirePathMutex(ctx context.Context, key string, deadline time.Time) (func
 // lockFileStorePath acquires the per-path in-process mutex and the sibling
 // "<path>.lock" advisory file lock under one shared wait deadline, creating
 // filepath.Dir(path) first.
-func lockFileStorePath(ctx context.Context, path string, wait time.Duration) (func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func lockFileStorePath(path string, wait time.Duration) (func(), error) {
 	deadline := time.Now().Add(wait)
-	releaseMu, err := acquirePathMutex(ctx, path, deadline)
+	releaseMu, err := acquirePathMutex(path, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +85,7 @@ func lockFileStorePath(ctx context.Context, path string, wait time.Duration) (fu
 		return nil, fmt.Errorf("make %s: %w", dir, err)
 	}
 	remaining := max(time.Until(deadline), 0)
-	releaseFile, err := lockPathContext(ctx, path+".lock", remaining, true)
+	releaseFile, err := lockPath(path+".lock", remaining, true)
 	if err != nil {
 		releaseMu()
 		return nil, err

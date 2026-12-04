@@ -60,21 +60,7 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 		byID[h.ID] = h
 	}
 
-	if in.Info != nil {
-		for _, h := range in.Info.Health {
-			set(h)
-		}
-		if in.Info.Drain != nil && in.Info.Drain.Draining {
-			if _, ok := byID["drain"]; !ok {
-				set(api.Health{
-					ID:       "drain",
-					Severity: api.HealthBlocksNew,
-					Text:     fmt.Sprintf("draining (%s)", api.CleanText(in.Info.Drain.Reason, 200)),
-					Try:      brand.Name + " host set " + ShellQuote(in.Host.Name) + " drain=off",
-				})
-			}
-		}
-	}
+	mergeHostInfoHealth(in.Host.Name, in.Info, byID, set)
 
 	if h, ok := evalLevelDriftHealth(in.Host, in.Info, in.Probe); ok {
 		set(h)
@@ -107,6 +93,44 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 	} else {
 		delete(byID, "clock")
 	}
+	evalMacHostHealth(in, set)
+
+	out := make([]api.Health, 0, len(byID))
+	for _, h := range byID {
+		out = append(out, h)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ri, rj := api.HealthSeverityRank(out[i].Severity), api.HealthSeverityRank(out[j].Severity)
+		if ri != rj {
+			return ri < rj
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func mergeHostInfoHealth(hostName string, info *HostInfo, byID map[string]api.Health, set func(api.Health)) {
+	if info == nil {
+		return
+	}
+	for _, h := range info.Health {
+		set(h)
+	}
+	if info.Drain == nil || !info.Drain.Draining {
+		return
+	}
+	if _, ok := byID["drain"]; ok {
+		return
+	}
+	set(api.Health{
+		ID:       "drain",
+		Severity: api.HealthBlocksNew,
+		Text:     fmt.Sprintf("draining (%s)", api.CleanText(info.Drain.Reason, 200)),
+		Try:      brand.Name + " host set " + ShellQuote(hostName) + " drain=off",
+	})
+}
+
+func evalMacHostHealth(in HostHealthInput, set func(api.Health)) {
 	if in.MacBattery {
 		set(api.Health{
 			ID:       "mac-on-battery",
@@ -123,19 +147,6 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 			Try:      "disable sleep on the Mac host (for example: sudo pmset -a sleep 0 disablesleep 1)",
 		})
 	}
-
-	out := make([]api.Health, 0, len(byID))
-	for _, h := range byID {
-		out = append(out, h)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		ri, rj := api.HealthSeverityRank(out[i].Severity), api.HealthSeverityRank(out[j].Severity)
-		if ri != rj {
-			return ri < rj
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out
 }
 
 func evalLevelDriftHealth(h Host, info *HostInfo, probe *api.CapProbe) (api.Health, bool) {

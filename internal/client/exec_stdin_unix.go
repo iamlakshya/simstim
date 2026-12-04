@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 
@@ -57,12 +58,20 @@ func (p *pollFileReader) Read(buf []byte) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("access stdin descriptor: %w", err)
 	}
-	wakeFD := int32(p.wakeR.Fd())
+	rawWakeFD := p.wakeR.Fd()
+	if rawWakeFD > math.MaxInt32 {
+		return 0, fmt.Errorf("stdin wake descriptor %d out of range", rawWakeFD)
+	}
+	wakeFD := int32(rawWakeFD)
 	var (
 		stopped bool
 		pollErr error
 	)
 	ctrlErr := sc.Control(func(fd uintptr) {
+		if fd > math.MaxInt32 {
+			pollErr = fmt.Errorf("stdin descriptor %d out of range", fd)
+			return
+		}
 		fds := []unix.PollFd{
 			{Fd: int32(fd), Events: unix.POLLIN},
 			{Fd: wakeFD, Events: unix.POLLIN},
@@ -89,7 +98,7 @@ func (p *pollFileReader) Read(buf []byte) (int, error) {
 		return 0, ctrlErr //nolint:wrapcheck // io.Reader error reported by caller
 	}
 	if pollErr != nil {
-		return 0, pollErr //nolint:wrapcheck // io.Reader error reported by caller
+		return 0, pollErr
 	}
 	if stopped {
 		return 0, errStdinStopped

@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,7 +137,7 @@ func UpdateCachedHostDrain(hostName string, drain api.DrainResult) {
 
 func (s *Store) updateHealthCache(edit func(map[string]CachedHostHealth)) error {
 	p := s.healthCachePath()
-	unlock, err := lockFileStorePath(context.Background(), p, healthCacheLockWait)
+	unlock, err := lockFileStorePath(p, healthCacheLockWait)
 	if err != nil {
 		return fmt.Errorf("lock health cache: %w", err)
 	}

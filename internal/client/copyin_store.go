@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +35,7 @@ func (s *Store) RememberCopyIn(host, sessionID string, specs []string) error {
 		return nil
 	}
 	p := s.orDefault().copyInStorePath()
-	unlock, err := lockFileStorePath(context.Background(), p, copyInStoreLockWait)
+	unlock, err := lockFileStorePath(p, copyInStoreLockWait)
 	if err != nil {
 		return fmt.Errorf("lock copy-in store: %w", err)
 	}
@@ -63,7 +62,7 @@ func (s *Store) SavedCopyIn(host, sessionID string) []string {
 		return nil
 	}
 	p := s.orDefault().copyInStorePath()
-	releaseMu, err := acquirePathMutex(context.Background(), p, time.Now().Add(copyInStoreLockWait))
+	releaseMu, err := acquirePathMutex(p, time.Now().Add(copyInStoreLockWait))
 	if err != nil {
 		DebugLog().Debug("copy-in store mutex busy", "err", err)
 		return nil
@@ -91,7 +90,7 @@ func (s *Store) ForgetCopyIn(host, sessionID string) {
 	}
 	p := s.orDefault().copyInStorePath()
 	deadline := time.Now().Add(copyInStoreLockWait)
-	releaseMu, err := acquirePathMutex(context.Background(), p, deadline)
+	releaseMu, err := acquirePathMutex(p, deadline)
 	if err != nil {
 		DebugLog().Debug("lock copy-in store failed", "err", err)
 		return

@@ -117,7 +117,7 @@ func walkRemoteConvDir(ctx context.Context, sc *sftp.Client, remoteDir, destPref
 	if err := budget.checkDepth(depth); err != nil {
 		return err
 	}
-	entries, err := readDirBounded(ctx, sc, remoteDir, budget)
+	entries, err := readDirBoundedContext(ctx, sc, remoteDir, budget)
 	if err != nil {
 		var ue *UserError
 		if errors.As(err, &ue) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -177,7 +177,7 @@ func walkRemoteJSONLDir(ctx context.Context, sc *sftp.Client, remoteDir, destPre
 	if err := budget.checkDepth(depth); err != nil {
 		return err
 	}
-	entries, err := readDirBounded(ctx, sc, remoteDir, budget)
+	entries, err := readDirBoundedContext(ctx, sc, remoteDir, budget)
 	if err != nil {
 		var ue *UserError
 		if errors.As(err, &ue) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

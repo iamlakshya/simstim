@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,7 +15,7 @@ func TestLockFileStorePathEnforcesSharedDeadlineAndStoreIndependence(t *testing.
 	pathA := filepath.Join(dirA, "copy-in.json")
 	pathB := filepath.Join(dirB, "copy-in.json")
 
-	unlockA, err := lockFileStorePath(context.Background(), pathA, time.Second)
+	unlockA, err := lockFileStorePath(pathA, time.Second)
 	if err != nil {
 		t.Fatalf("lockFileStorePath(A): %v", err)
 	}
@@ -24,7 +23,7 @@ func TestLockFileStorePathEnforcesSharedDeadlineAndStoreIndependence(t *testing.
 
 	// Unrelated store B must acquire immediately while store A is held.
 	startB := time.Now()
-	unlockB, err := lockFileStorePath(context.Background(), pathB, time.Second)
+	unlockB, err := lockFileStorePath(pathB, time.Second)
 	if err != nil {
 		t.Fatalf("lockFileStorePath(B) while A held: %v", err)
 	}
@@ -35,7 +34,7 @@ func TestLockFileStorePathEnforcesSharedDeadlineAndStoreIndependence(t *testing.
 
 	// Second caller on store A must time out promptly within one wait window.
 	startA2 := time.Now()
-	_, err = lockFileStorePath(context.Background(), pathA, 80*time.Millisecond)
+	_, err = lockFileStorePath(pathA, 80*time.Millisecond)
 	if !errors.Is(err, errLockBusy) {
 		t.Fatalf("second lockFileStorePath(A) err = %v, want errLockBusy", err)
 	}
