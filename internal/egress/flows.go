@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/iamlakshya/simstim/internal/egress/classify"
 )
 
 type flowKind uint8
@@ -35,6 +37,7 @@ type activeFlow struct {
 	addrs       []netip.Addr
 	method      string
 	path        string
+	tunnelRule  string
 	gwGrants    []string
 	gwSearch    bool
 	oneShot     bool
@@ -116,9 +119,9 @@ func (t *flowTracker) register(f *activeFlow) func() {
 	}
 }
 
-func (t *flowTracker) registerIfAllowed(f *activeFlow, eng *Engine, addrs *AddressPolicy) (func(), bool) {
+func (t *flowTracker) registerIfAllowed(f *activeFlow, eng *Engine, addrs *AddressPolicy, cl *classify.Classifier) (func(), bool) {
 	unreg := t.register(f)
-	if shouldEvictFlow(eng, addrs, f) {
+	if shouldEvictFlow(eng, addrs, cl, f) {
 		unreg()
 		f.evict()
 		return func() {}, false
@@ -142,7 +145,7 @@ func (s *Server) registerFlow(f *activeFlow) (func(), bool) {
 	if s == nil || s.flows == nil {
 		return func() {}, true
 	}
-	return s.flows.registerIfAllowed(f, s.Engine, s.addrPolicy())
+	return s.flows.registerIfAllowed(f, s.Engine, s.addrPolicy(), s.classifier())
 }
 
 func (t *flowTracker) snapshot() []*activeFlow {
@@ -240,7 +243,7 @@ func (s *Server) ReloadPolicy(cfg Config) error {
 }
 
 func (s *Server) shouldEvictFlow(f *activeFlow) bool {
-	return shouldEvictFlow(s.Engine, s.addrPolicy(), f)
+	return shouldEvictFlow(s.Engine, s.addrPolicy(), s.classifier(), f)
 }
 
 func isOneShotDecision(dec Decision) bool {
@@ -255,7 +258,7 @@ func pushGrantDenied(eng *Engine, host, method, canonPath string) bool {
 	return isPush && !eng.IsPushAllowed(host, repoPath)
 }
 
-func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
+func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, cl *classify.Classifier, f *activeFlow) bool {
 	if eng == nil || f == nil {
 		return false
 	}
@@ -283,6 +286,9 @@ func shouldEvictFlow(eng *Engine, addrs *AddressPolicy, f *activeFlow) bool {
 			Path:   f.path,
 		})
 		if dec.Action != ActionAllow {
+			return true
+		}
+		if _, denied := classifierPathDeny(eng, cl, f.host, f.method, f.path, dec.Rule, f.tunnelRule); denied {
 			return true
 		}
 		if pushGrantDenied(eng, f.host, f.method, f.path) {

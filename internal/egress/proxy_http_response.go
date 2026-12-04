@@ -188,6 +188,11 @@ func (s *Server) policyUpdateDenyResponse(r *http.Request, host string, port int
 		if curDec.Why != "" {
 			why = curDec.Why
 		}
+	} else if fixed, denied := classifierPathDeny(s.Engine, s.classifier(), host, canon.Method, canon.Path, curDec.Rule, ""); denied {
+		rule, why = "classify:"+fixed.Step, fixed.Reason
+		if fixed.Reason != "" {
+			body = fixed.Reason + ". " + s.Engine.DenyHint(host, port)
+		}
 	} else if !s.Engine.NeedsServiceBody(host, canon.Method, canon.Path) || pushGrantDenied(s.Engine, host, canon.Method, canon.Path) {
 		if sdec := s.Engine.CheckServiceRequest(host, port, canon.Method, canon.Path, nil); !sdec.Allowed {
 			rule, why = sdec.Rule, sdec.Why

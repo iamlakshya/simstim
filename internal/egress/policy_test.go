@@ -728,10 +728,10 @@ func TestDecideGatewayScopedDenyAndFlowRevalidation(t *testing.T) {
 		t.Fatalf("POST /v1/batches DecideGateway = %+v, want lock deny", dec)
 	}
 	// Active gateway flows must evict only when their method/path matches.
-	if shouldEvictFlow(eng, nil, &activeFlow{kind: flowGateway, host: "api.anthropic.com", port: 443, method: http.MethodPost, path: "/v1/messages"}) {
+	if shouldEvictFlow(eng, nil, nil, &activeFlow{kind: flowGateway, host: "api.anthropic.com", port: 443, method: http.MethodPost, path: "/v1/messages"}) {
 		t.Fatal("shouldEvictFlow evicted unaffected POST /v1/messages gateway flow")
 	}
-	if !shouldEvictFlow(eng, nil, &activeFlow{kind: flowGateway, host: "api.anthropic.com", port: 443, method: http.MethodDelete, path: "/v1/files/f_123"}) {
+	if !shouldEvictFlow(eng, nil, nil, &activeFlow{kind: flowGateway, host: "api.anthropic.com", port: 443, method: http.MethodDelete, path: "/v1/files/f_123"}) {
 		t.Fatal("shouldEvictFlow failed to evict denied DELETE /v1/files/f_123 gateway flow")
 	}
 }

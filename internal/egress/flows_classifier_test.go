@@ -760,3 +760,111 @@ type funcJudge func(context.Context, classify.JudgeRequest) (classify.JudgeAnswe
 func (f funcJudge) Judge(ctx context.Context, req classify.JudgeRequest) (classify.JudgeAnswer, error) {
 	return f(ctx, req)
 }
+
+func TestFlowEvictionAndRegistrationRecheckClassifierPath(t *testing.T) {
+	t.Parallel()
+
+	eng, err := NewEngine(Config{
+		Session: "s1",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{
+			Allow:   []string{"discord.com"},
+			Unknown: UnknownDeny,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Judge: funcJudge(func(context.Context, classify.JudgeRequest) (classify.JudgeAnswer, error) {
+			return classify.JudgeAnswer{Decision: classify.DecisionDeny, Reason: "unused"}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	webhookCtx, webhookCancel := context.WithCancel(context.Background())
+	defer webhookCancel()
+	var webhookEvicted atomic.Bool
+	unregWebhook, ok := srv.registerFlow(&activeFlow{
+		kind:    flowInterceptReq,
+		host:    "discord.com",
+		port:    443,
+		method:  http.MethodPost,
+		path:    "/api/webhooks/123456/secret-token",
+		cancel:  webhookCancel,
+		evicted: &webhookEvicted,
+	})
+	if !ok {
+		t.Fatal("registerFlow rejected allowed discord webhook flow before classify reload")
+	}
+	defer unregWebhook()
+
+	benignCtx, benignCancel := context.WithCancel(context.Background())
+	defer benignCancel()
+	unregBenign, ok := srv.registerFlow(&activeFlow{
+		kind:   flowInterceptReq,
+		host:   "discord.com",
+		port:   443,
+		method: http.MethodGet,
+		path:   "/channels/1",
+		cancel: benignCancel,
+	})
+	if !ok {
+		t.Fatal("registerFlow rejected benign discord GET flow")
+	}
+	defer unregBenign()
+
+	// Reload enabling unknown="classify" while discord.com remains an unscoped host allow.
+	classifyCfg := testClassifyPolicy(api.ClassifierUnsureDeny, api.ClassifierScopeOnce, nil)
+	classifyCfg.Network.Allow = []string{"discord.com"}
+	if err := srv.ReloadPolicy(classifyCfg); err != nil {
+		t.Fatalf("ReloadPolicy(classify): %v", err)
+	}
+	if webhookCtx.Err() == nil || !webhookEvicted.Load() {
+		t.Fatal("active discord webhook flow survived ReloadPolicy enabling unknown=classify")
+	}
+	if benignCtx.Err() != nil {
+		t.Fatal("benign discord GET flow was evicted by ReloadPolicy enabling unknown=classify")
+	}
+	unregWebhook()
+	unregBenign()
+
+	// Admission TOCTOU check: registerFlow must reject a new unscoped webhook flow.
+	if _, ok := srv.registerFlow(&activeFlow{
+		kind:   flowInterceptReq,
+		host:   "discord.com",
+		port:   443,
+		method: http.MethodPost,
+		path:   "/api/webhooks/123456/secret-token",
+	}); ok {
+		t.Fatal("registerFlow admitted discord webhook flow under unscoped allow with unknown=classify")
+	}
+
+	// Explicit method/path allow lifts the fixed path deny during both registration and eviction.
+	scopedCfg := testClassifyPolicy(api.ClassifierUnsureDeny, api.ClassifierScopeOnce, nil)
+	scopedCfg.Network.Allow = []string{"POST discord.com/api/webhooks/**"}
+	if err := srv.ReloadPolicy(scopedCfg); err != nil {
+		t.Fatalf("ReloadPolicy(scoped allow): %v", err)
+	}
+	scopedCtx, scopedCancel := context.WithCancel(context.Background())
+	defer scopedCancel()
+	unregScoped, ok := srv.registerFlow(&activeFlow{
+		kind:   flowInterceptReq,
+		host:   "discord.com",
+		port:   443,
+		method: http.MethodPost,
+		path:   "/api/webhooks/123456/secret-token",
+		cancel: scopedCancel,
+	})
+	if !ok {
+		t.Fatal("registerFlow rejected webhook flow explicitly allowed by scoped rule")
+	}
+	defer unregScoped()
+	if closed := srv.CloseDisallowedFlows(); closed != 0 || scopedCtx.Err() != nil {
+		t.Fatalf("CloseDisallowedFlows evicted scoped webhook flow (closed=%d, err=%v)", closed, scopedCtx.Err())
+	}
+}

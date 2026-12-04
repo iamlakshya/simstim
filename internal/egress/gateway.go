@@ -211,7 +211,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gwGrants: state.gwGrants,
 		gwSearch: state.gwSearch,
 		cancel:   flowCancel,
-	}, g.engine, g.dialer.Addrs)
+	}, g.engine, g.dialer.Addrs, nil)
 	if !allowed {
 		msg := fmt.Sprintf("%s: %s was denied by a policy update. Try: check the session policy and remove any deny rule for %s", brand.Name, route.upstreamHost, route.upstreamHost)
 		g.rejectRequest(w, r, route, state.redactedPath, http.StatusForbidden, "policy_update", "denied by policy update", providerForbiddenType(routeWire(route)), msg)

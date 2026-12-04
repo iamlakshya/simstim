@@ -373,10 +373,7 @@ func classifierConfigEqual(a, b api.ClassifierConfig) bool {
 
 func (s *Server) checkClassifierPath(host, method, path, decRule, tunnelRule string) (Decision, bool) {
 	cl := s.classifier()
-	if !s.shouldCheckClassifierPath(cl, decRule, tunnelRule) {
-		return Decision{}, false
-	}
-	fixed, denied := cl.CheckPath(host, method, path)
+	fixed, denied := classifierPathDeny(s.Engine, cl, host, method, path, decRule, tunnelRule)
 	if !denied {
 		return Decision{}, false
 	}
@@ -384,8 +381,15 @@ func (s *Server) checkClassifierPath(host, method, path, decRule, tunnelRule str
 	return Decision{Action: ActionDeny, Rule: "classify:" + fixed.Step, Why: fixed.Reason}, true
 }
 
-func (s *Server) shouldCheckClassifierPath(cl *classify.Classifier, decRule, tunnelRule string) bool {
-	if cl == nil {
+func classifierPathDeny(eng *Engine, cl *classify.Classifier, host, method, path, decRule, tunnelRule string) (classify.FixedCheckResult, bool) {
+	if !shouldCheckClassifierPath(eng, cl, decRule, tunnelRule) {
+		return classify.FixedCheckResult{}, false
+	}
+	return cl.CheckPath(host, method, path)
+}
+
+func shouldCheckClassifierPath(eng *Engine, cl *classify.Classifier, decRule, tunnelRule string) bool {
+	if eng == nil || cl == nil {
 		return false
 	}
 	// An explicit method/path allow, session grant or consumed scoped --once
@@ -396,7 +400,7 @@ func (s *Server) shouldCheckClassifierPath(cl *classify.Classifier, decRule, tun
 	if isScopedGrant && (strings.Contains(decRule, "/") || strings.Contains(decRule, " ")) {
 		return false
 	}
-	return strings.HasPrefix(decRule, "classify:") || strings.HasPrefix(tunnelRule, "classify:") || s.Engine.Unknown() == UnknownClassify
+	return strings.HasPrefix(decRule, "classify:") || strings.HasPrefix(tunnelRule, "classify:") || eng.Unknown() == UnknownClassify
 }
 
 func (s *Server) resetClassifierRefusals() {
