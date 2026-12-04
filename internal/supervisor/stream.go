@@ -151,7 +151,7 @@ func (s *Supervisor) preparePortStreamOpen(sessionID string, conn net.Conn, rawA
 		return streamOpenSpec{}, &proto.Error{
 			Code:    "port_not_granted",
 			Message: fmt.Sprintf("port %d is not granted on %s", a.Port, name),
-			Hint:    fmt.Sprintf("%s policy allow port %d (or %s forward)", brand.Name, a.Port, brand.Name),
+			Hint:    fmt.Sprintf("%s policy allow port %d, or %s forward", brand.Name, a.Port, brand.Name),
 		}
 	}
 	return streamOpenSpec{
@@ -334,12 +334,12 @@ func (s *Supervisor) adjustSSHConnections(targetID string, delta int) {
 	s.mu.Unlock()
 
 	if targetID == s.id {
-		if err := s.save(false); err != nil {
+		if err := s.saveOrMarkDirty(); err != nil {
 			s.log.Warn("manifest not saved after ssh connection change", "err", err)
 		}
 		return
 	}
-	if err := s.saveChild(targetID); err != nil {
+	if err := s.saveChildOrMarkDirty(targetID); err != nil {
 		s.log.Warn("child manifest not saved after ssh connection change", "session", targetID, "err", err)
 	}
 }

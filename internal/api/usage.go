@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"unicode/utf8"
 )
 
 // Defaults and hints for session network budgets (isolation spec 7.2 and 17.8).
@@ -13,6 +14,16 @@ const (
 
 	ModelBudgetHint  = "Set network.model_budget to 0 (no limit) or a positive integer token count in config.toml."
 	UploadBudgetHint = `Set network.upload_budget to "0" (no limit) or a size such as "16M" in config.toml.`
+
+	// MaxUsageModelKeyLen caps each provider-supplied model name stored in
+	// SessionUsage.ByModel (in UTF-8 bytes).
+	MaxUsageModelKeyLen = 128
+	// MaxUsageModels caps distinct model keys tracked in SessionUsage.ByModel;
+	// overflow entries fold into UsageModelOther while preserving totals.
+	MaxUsageModels = 256
+	// UsageModelOther is the overflow bucket key used once ByModel reaches
+	// MaxUsageModels entries.
+	UsageModelOther = "other"
 )
 
 // TokenUsage holds model token counts reported by a provider response or
@@ -73,6 +84,50 @@ func AddUsage(dst *TokenUsage, src TokenUsage) {
 	case src.Estimated:
 		dst.EstimatedRequests++
 	}
+}
+
+// NormalizeUsageModelKey returns a bounded (at most MaxUsageModelKeyLen UTF-8
+// bytes), terminal-safe map key for a provider-reported model name, defaulting
+// empty names to "unknown".
+func NormalizeUsageModelKey(model string) string {
+	model = CleanText(strings.TrimSpace(model), MaxUsageModelKeyLen)
+	for len(model) > MaxUsageModelKeyLen {
+		_, sz := utf8.DecodeLastRuneInString(model)
+		if sz <= 0 {
+			model = model[:MaxUsageModelKeyLen]
+			break
+		}
+		model = model[:len(model)-sz]
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "unknown"
+	}
+	return model
+}
+
+// AddUsageByModel folds rec into byModel under a bounded model key, collapsing
+// distinct keys past MaxUsageModels into UsageModelOther so provider-supplied
+// model names cannot grow manifests or egress memory without bound.
+func AddUsageByModel(byModel map[string]TokenUsage, rec TokenUsage) map[string]TokenUsage {
+	if byModel == nil {
+		byModel = map[string]TokenUsage{}
+	}
+	key := NormalizeUsageModelKey(rec.Model)
+	if _, exists := byModel[key]; !exists && key != UsageModelOther {
+		distinct := len(byModel)
+		if _, hasOther := byModel[UsageModelOther]; hasOther {
+			distinct--
+		}
+		if distinct >= MaxUsageModels-1 {
+			key = UsageModelOther
+		}
+	}
+	cur := byModel[key]
+	cur.Model = key
+	AddUsage(&cur, rec)
+	byModel[key] = cur
+	return byModel
 }
 
 // ModelBudgetMessage returns the spec error sentence for an invalid

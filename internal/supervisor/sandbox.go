@@ -45,6 +45,8 @@ type Sandbox interface {
 // `<helper> wall-init` as a direct child with no namespaces, connected via a
 // Unix socket pair inherited on fd 3. Neither side opens a network port, and
 // the trusted side opens no listener for the guest.
+const defaultPlainKillWait = 5 * time.Second
+
 type plainSandbox struct {
 	id        string
 	helperExe string
@@ -52,12 +54,12 @@ type plainSandbox struct {
 
 	mu          sync.Mutex
 	started     bool
-	cmd         *exec.Cmd
 	stoppedPIDs []int
 	done        chan struct{}
 	exit        Exit
 	proc        procrun.ProcessGuard
 	killGroupFn func(pid int) error
+	killWait    time.Duration
 }
 
 // NewPlainSandbox builds a test-only plain driver for session id.
@@ -90,7 +92,8 @@ func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.started {
-		return nil, errors.New("sandbox already started. Try: stop the session first")
+		const hint = "Stop the session first."
+		return nil, fmt.Errorf("sandbox already started. Try: %s", hint)
 	}
 	if err := paths.EnsurePrivateDir(p.runDir); err != nil {
 		return nil, err
@@ -119,7 +122,8 @@ func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 	_ = guestFile.Close()
 	if startErr != nil {
 		_ = hostFile.Close()
-		return nil, fmt.Errorf("start guest init: %w. Try: check the host helper installation", startErr)
+		const hint = "Check the host helper installation."
+		return nil, fmt.Errorf("start guest init: %w. Try: %s", startErr, hint)
 	}
 
 	conn, err := net.FileConn(hostFile)
@@ -131,7 +135,6 @@ func (p *plainSandbox) Start(ctx context.Context) (net.Conn, error) {
 	}
 
 	p.started = true
-	p.cmd = cmd
 	p.proc.SetPID(cmd.Process.Pid)
 	go p.reap(cmd)
 	return conn, nil
@@ -142,7 +145,6 @@ func (p *plainSandbox) reap(cmd *exec.Cmd) {
 	ex := procrun.ExitFrom(err)
 	p.mu.Lock()
 	p.exit = ex
-	p.cmd = nil
 	p.mu.Unlock()
 	close(p.done)
 }
@@ -185,15 +187,29 @@ func (p *plainSandbox) Kill() error {
 	}
 	p.mu.Lock()
 	started := p.started
+	waitLimit := p.killWait
 	p.mu.Unlock()
 	if !started {
 		return nil
 	}
-	_, _ = p.proc.WithLivePID(p.done, func(pid int) error {
+	if waitLimit <= 0 {
+		waitLimit = defaultPlainKillWait
+	}
+	_, killErr := p.proc.WithLivePID(p.done, func(pid int) error {
 		return p.killGroup(pid)
 	})
-	<-p.done
-	return nil
+	if errors.Is(killErr, syscall.ESRCH) {
+		killErr = nil
+	}
+	timer := time.NewTimer(waitLimit)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+		return killErr
+	case <-timer.C:
+		timeoutErr := fmt.Errorf("plain sandbox process did not exit within %s after SIGKILL", waitLimit)
+		return errors.Join(killErr, timeoutErr)
+	}
 }
 
 func (p *plainSandbox) Wait() Exit {

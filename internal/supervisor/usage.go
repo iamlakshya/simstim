@@ -31,14 +31,7 @@ func (s *Supervisor) handleEgressUsageAndBudget(ev egress.AuditEvent) {
 			next.ByModel = map[string]api.TokenUsage{}
 		}
 		api.AddUsage(&next.Total, *ev.Usage)
-		model := ev.Usage.Model
-		if model == "" {
-			model = "unknown"
-		}
-		cur := next.ByModel[model]
-		cur.Model = model
-		api.AddUsage(&cur, *ev.Usage)
-		next.ByModel[model] = cur
+		next.ByModel = api.AddUsageByModel(next.ByModel, *ev.Usage)
 		if ev.BudgetLimit > 0 {
 			next.Budget = ev.BudgetLimit
 		} else if s.m.Wall != nil && s.m.Wall.ModelBudget > 0 {
@@ -53,8 +46,11 @@ func (s *Supervisor) handleEgressUsageAndBudget(ev egress.AuditEvent) {
 			if next == nil {
 				next = &api.SessionUsage{}
 			}
-			next.Budget = ev.BudgetLimit
-			s.m.Usage = next
+			if next.Budget != ev.BudgetLimit {
+				next.Budget = ev.BudgetLimit
+				s.m.Usage = next
+				needSave = true
+			}
 		}
 		if !s.budgetAlerted || (ev.BudgetLimit > 0 && ev.BudgetLimit != s.budgetAlertLimit) {
 			s.budgetAlerted = true
@@ -65,7 +61,7 @@ func (s *Supervisor) handleEgressUsageAndBudget(ev egress.AuditEvent) {
 	s.mu.Unlock()
 
 	if needSave {
-		if err := s.save(false); err != nil {
+		if err := s.saveOrMarkDirty(); err != nil {
 			s.log.Warn("manifest usage not saved", "err", err)
 		}
 	}

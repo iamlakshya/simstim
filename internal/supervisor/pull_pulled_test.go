@@ -132,17 +132,17 @@ func TestHandlePulledEnforcesCommitLimitAndManifestSize(t *testing.T) {
 	const id = "pld22345"
 	sup := newPulledTestSupervisor(t, id)
 
-	// Pre-populate to maxPulledCommits - 1.
-	sup.m.Pulled = make([]string, maxPulledCommits-1)
+	// Pre-populate to host.MaxPulledCommits - 1.
+	sup.m.Pulled = make([]string, host.MaxPulledCommits-1)
 	for i := range sup.m.Pulled {
 		sup.m.Pulled[i] = fmt.Sprintf("%040x", i+1)
 	}
 
-	// Adding 2 new OIDs crosses maxPulledCommits and must fail without mutating Pulled.
+	// Adding 2 new OIDs crosses host.MaxPulledCommits and must fail without mutating Pulled.
 	twoArgs, _ := json.Marshal(map[string][]string{
 		"commits": {
-			fmt.Sprintf("%040x", maxPulledCommits+10),
-			fmt.Sprintf("%040x", maxPulledCommits+11),
+			fmt.Sprintf("%040x", host.MaxPulledCommits+10),
+			fmt.Sprintf("%040x", host.MaxPulledCommits+11),
 		},
 	})
 	var buf1 bytes.Buffer
@@ -151,7 +151,7 @@ func TestHandlePulledEnforcesCommitLimitAndManifestSize(t *testing.T) {
 	if r1.OK || r1.Error == nil || r1.Error.Code != "pulled_limit" {
 		t.Fatalf("over-limit pulled = %+v, want pulled_limit", r1)
 	}
-	if len(sup.m.Pulled) != maxPulledCommits-1 {
+	if len(sup.m.Pulled) != host.MaxPulledCommits-1 {
 		t.Fatalf("m.Pulled mutated on rejected over-limit request: len=%d", len(sup.m.Pulled))
 	}
 
@@ -159,7 +159,7 @@ func TestHandlePulledEnforcesCommitLimitAndManifestSize(t *testing.T) {
 	oneArgs, _ := json.Marshal(map[string][]string{
 		"commits": {
 			sup.m.Pulled[0],
-			fmt.Sprintf("%040x", maxPulledCommits+12),
+			fmt.Sprintf("%040x", host.MaxPulledCommits+12),
 		},
 	})
 	var buf2 bytes.Buffer
@@ -170,9 +170,9 @@ func TestHandlePulledEnforcesCommitLimitAndManifestSize(t *testing.T) {
 	}
 	loaded, err := host.LoadManifest(id)
 	if err != nil {
-		t.Fatalf("LoadManifest after maxPulledCommits save: %v", err)
+		t.Fatalf("LoadManifest after MaxPulledCommits save: %v", err)
 	}
-	if len(loaded.Pulled) != maxPulledCommits {
-		t.Fatalf("loaded.Pulled len = %d, want %d", len(loaded.Pulled), maxPulledCommits)
+	if len(loaded.Pulled) != host.MaxPulledCommits {
+		t.Fatalf("loaded.Pulled len = %d, want %d", len(loaded.Pulled), host.MaxPulledCommits)
 	}
 }

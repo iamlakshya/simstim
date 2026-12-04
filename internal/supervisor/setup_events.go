@@ -82,15 +82,6 @@ func (s *Supervisor) drainEventSideEffects() {
 	}
 }
 
-func (s *Supervisor) runEventSideEffects(fx *eventSideEffects) {
-	if fx != nil && !fx.empty() {
-		s.mu.Lock()
-		s.enqueueEventSideEffectsLocked(fx)
-		s.mu.Unlock()
-	}
-	s.drainEventSideEffects()
-}
-
 func (s *Supervisor) execEventSideEffects(fx *eventSideEffects) {
 	if fx == nil {
 		return
@@ -166,13 +157,14 @@ func (s *Supervisor) ensureSetupLogOpenLocked(sess *sandboxSession) error {
 // preceding setup_output burst.
 func (s *Supervisor) allowCtlEventFrame(payload []byte, now time.Time) bool {
 	var hdr struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		Session string `json:"session"`
 	}
 	if json.Unmarshal(payload, &hdr) == nil {
 		switch hdr.Type {
 		case "setup_output":
 			s.mu.Lock()
-			ok := s.hasPendingSetupLocked() && s.setupOutputEvents < maxSupervisorSetupOutputEvents
+			ok := s.setupOutputEvents < maxSupervisorSetupOutputEvents && s.sessionSetupPendingLocked(hdr.Session)
 			if ok {
 				s.setupOutputEvents++
 			}
@@ -182,7 +174,7 @@ func (s *Supervisor) allowCtlEventFrame(payload []byte, now time.Time) bool {
 			}
 		case "setup", "setup_skipped":
 			s.mu.Lock()
-			ok := s.hasPendingSetupLocked() && s.lifecycleExemptCount < maxSupervisorLifecycleExempt
+			ok := s.lifecycleExemptCount < maxSupervisorLifecycleExempt && s.sessionSetupPendingLocked(hdr.Session)
 			if ok {
 				s.lifecycleExemptCount++
 			}
@@ -205,16 +197,15 @@ func (s *Supervisor) allowCtlEventFrame(payload []byte, now time.Time) bool {
 	return s.limiter.Allow(now)
 }
 
-func (s *Supervisor) hasPendingSetupLocked() bool {
+func (s *Supervisor) sessionSetupPendingLocked(sessionID string) bool {
 	if s.ended {
 		return false
 	}
-	for _, sess := range s.sessions {
-		if sess != nil && !sess.ended && sess.setupPending {
-			return true
-		}
+	if sessionID == "" {
+		sessionID = s.id
 	}
-	return false
+	sess := s.sessions[sessionID]
+	return sess != nil && !sess.ended && sess.setupPending
 }
 
 // applyGuestSetupOutput prepares redacted setup script output lines to append

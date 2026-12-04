@@ -73,8 +73,9 @@ func TestApplyGuestSetupOutputWritesSetupLogAndRejectsPostSetupForge(t *testing.
 		Type:  "setup_output",
 		Lines: []string{"FORGED_AGENT_OUTPUT"},
 	}, now.Add(time.Second), &fx)
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 
 	raw, err := os.ReadFile(paths.SetupLog(id))
 	if err != nil {
@@ -303,8 +304,9 @@ func TestSupervisorRedactsSetupOutputAndHandleRedact(t *testing.T) {
 			"key " + ant,
 		},
 	}, now, &fx)
+	s.enqueueEventSideEffectsLocked(&fx)
 	s.mu.Unlock()
-	s.runEventSideEffects(&fx)
+	s.drainEventSideEffects()
 	sess.closeSetupLog()
 
 	rawLog, err := os.ReadFile(paths.SetupLog(id))

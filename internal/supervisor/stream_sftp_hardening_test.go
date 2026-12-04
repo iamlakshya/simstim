@@ -310,9 +310,9 @@ func TestStdioNetConnInterruptsBlockedWriteEnforcesDeadlinesAndJoinsPumps(t *tes
 	})
 
 	t.Run("close_bounds_stuck_cancel_callback_so_teardown_never_wedges", func(t *testing.T) {
-		oldWait := stdioCloseJoinWait
-		stdioCloseJoinWait = 40 * time.Millisecond
-		t.Cleanup(func() { stdioCloseJoinWait = oldWait })
+		oldWait := stdioCloseJoinWaitForTest
+		stdioCloseJoinWaitForTest = 40 * time.Millisecond
+		t.Cleanup(func() { stdioCloseJoinWaitForTest = oldWait })
 
 		pr, pw := io.Pipe()
 		bw := &blockingStdioWriter{

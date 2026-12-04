@@ -30,7 +30,8 @@ func (s *Supervisor) buildStartReq(secretEnv, notes []string) (guest.StartReq, e
 	}
 	loaded, err := host.LoadMirrorHomeFiles(s.id)
 	if err != nil {
-		return guest.StartReq{}, fmt.Errorf("load mirrored home settings: %w. Try: check session mirror permissions or refresh mirrored settings", err)
+		const hint = "Check session mirror permissions or refresh mirrored settings."
+		return guest.StartReq{}, fmt.Errorf("load mirrored home settings: %w. Try: %s", err, hint)
 	}
 	if len(loaded) > 0 {
 		homeFiles = loaded

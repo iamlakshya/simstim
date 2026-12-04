@@ -17,10 +17,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
-// maxManifestBytes caps session manifest reads to protect list/load loops from
-// runaway or corrupt files.
+// MaxManifestBytes caps session manifest reads and bounded manifest growth to
+// protect list/load loops from runaway or corrupt files.
 const (
-	maxManifestBytes = 8 << 20
+	MaxManifestBytes = 8 << 20
+	maxManifestBytes = MaxManifestBytes
 	maxHostMetaBytes = 64 << 10
 )
 

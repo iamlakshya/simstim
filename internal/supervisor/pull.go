@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,10 +20,8 @@ import (
 )
 
 const (
-	pullStreamTimeout      = 3 * time.Minute
-	maxBundleHdrBytes      = 64 << 10
-	maxPulledCommits       = host.MaxPulledCommits
-	maxPulledManifestBytes = 8 << 20
+	pullStreamTimeout = 3 * time.Minute
+	maxBundleHdrBytes = 64 << 10
 )
 
 // PullBundle streams a git bundle for walled session m strictly from inside
@@ -232,41 +231,16 @@ func (s *Supervisor) preparePulledAdditions(sessionID string, valid []string) ([
 		s.mu.Unlock()
 		return nil, &proto.Error{Code: "not_found", Message: "session not in sandbox", Hint: "List sessions with ls."}
 	}
-	existing := make(map[string]struct{}, len(sess.m.Pulled)+len(valid))
-	for _, oid := range sess.m.Pulled {
-		existing[oid] = struct{}{}
-	}
-	var added []string
-	for _, c := range valid {
-		if _, ok := existing[c]; ok {
-			continue
-		}
-		existing[c] = struct{}{}
-		added = append(added, c)
-	}
-	if len(added) == 0 {
-		s.mu.Unlock()
-		return nil, nil
-	}
-	if len(sess.m.Pulled)+len(added) > maxPulledCommits {
-		s.mu.Unlock()
-		return nil, &proto.Error{
-			Code:    "pulled_limit",
-			Message: fmt.Sprintf("pulled commit history exceeds the %d-entry manifest limit", maxPulledCommits),
-			Hint:    "Start a fresh session after pulling your work.",
-		}
-	}
 	cp := snapshotManifest(sess.m)
 	s.mu.Unlock()
 
-	cp.Pulled = append(cp.Pulled, added...)
-	encoded, err := json.MarshalIndent(&cp, "", "  ")
-	if err != nil || len(encoded) > maxPulledManifestBytes {
-		return nil, &proto.Error{
-			Code:    "pulled_limit",
-			Message: fmt.Sprintf("recording pulled commits would exceed the %d-byte manifest limit", maxPulledManifestBytes),
-			Hint:    "Start a fresh session after pulling your work.",
+	added, err := host.PlanPulledAdditions(&cp, valid)
+	if err != nil {
+		var pe *proto.Error
+		if errors.As(err, &pe) {
+			return nil, pe
 		}
+		return nil, &proto.Error{Code: "pulled_limit", Message: err.Error(), Hint: "Start a fresh session after pulling your work."}
 	}
 	return added, nil
 }

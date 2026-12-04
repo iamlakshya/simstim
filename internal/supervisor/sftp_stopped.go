@@ -258,10 +258,18 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
-// stdioCloseJoinWait bounds how long stdioNetConn.Close waits for interrupted
-// read/write pump goroutines to exit so an uninterruptible underlying stream
-// can never wedge stopped-SFTP sandbox teardown or hold the session lock.
-var stdioCloseJoinWait = 2 * time.Second
+const defaultStdioCloseJoinWait = 2 * time.Second
+
+// stdioCloseJoinWaitForTest overrides defaultStdioCloseJoinWait in tests so
+// close-bound tests run quickly without mutating production defaults.
+var stdioCloseJoinWaitForTest time.Duration
+
+func effectiveStdioCloseJoinWait() time.Duration {
+	if stdioCloseJoinWaitForTest > 0 {
+		return stdioCloseJoinWaitForTest
+	}
+	return defaultStdioCloseJoinWait
+}
 
 func waitPumpDone(done <-chan struct{}, limit time.Duration) {
 	if limit <= 0 {
@@ -290,14 +298,13 @@ func (c *stdioNetConn) Close() error {
 		if c.cancelWrite != nil {
 			c.cancelWrite()
 		} else if wd, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-			_ = wd.SetWriteDeadline(time.Now())
+			_ = wd.SetWriteDeadline(time.Unix(1, 0))
 		}
+		joinWait := effectiveStdioCloseJoinWait()
 		if c.cancelRead != nil {
-			waitPumpDone(c.readDone, stdioCloseJoinWait)
+			waitPumpDone(c.readDone, joinWait)
 		}
-		if c.cancelWrite != nil {
-			waitPumpDone(c.writeDone, stdioCloseJoinWait)
-		}
+		waitPumpDone(c.writeDone, joinWait)
 	})
 	return nil
 }

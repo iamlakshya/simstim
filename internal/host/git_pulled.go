@@ -80,7 +80,11 @@ func validatePulledOIDs(commits []string) ([]string, error) {
 	return valid, nil
 }
 
-func appendPulledBounded(m *Manifest, valid []string) ([]string, error) {
+// PlanPulledAdditions deduplicates valid commit OIDs against m.Pulled and
+// validates that adding them stays within MaxPulledCommits and
+// MaxManifestBytes without mutating m. Shared by live supervisor pulls and
+// offline RecordPulled.
+func PlanPulledAdditions(m *Manifest, valid []string) ([]string, error) {
 	existing := make(map[string]struct{}, len(m.Pulled)+len(valid))
 	for _, oid := range m.Pulled {
 		existing[oid] = struct{}{}
@@ -104,11 +108,19 @@ func appendPulledBounded(m *Manifest, valid []string) ([]string, error) {
 	cp := *m
 	cp.Pulled = append(slices.Clone(m.Pulled), added...)
 	encoded, err := json.MarshalIndent(&cp, "", "  ")
-	if err != nil || len(encoded) > maxManifestBytes {
+	if err != nil || len(encoded) > MaxManifestBytes {
 		return nil, UserError("pulled_limit",
-			fmt.Sprintf("recording pulled commits would exceed the %d-byte manifest limit", maxManifestBytes),
+			fmt.Sprintf("recording pulled commits would exceed the %d-byte manifest limit", MaxManifestBytes),
 			"Start a fresh session after pulling your work.")
 	}
-	m.Pulled = cp.Pulled
+	return added, nil
+}
+
+func appendPulledBounded(m *Manifest, valid []string) ([]string, error) {
+	added, err := PlanPulledAdditions(m, valid)
+	if err != nil || len(added) == 0 {
+		return added, err
+	}
+	m.Pulled = append(slices.Clone(m.Pulled), added...)
 	return added, nil
 }

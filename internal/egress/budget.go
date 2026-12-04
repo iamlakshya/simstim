@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -30,12 +29,6 @@ func NewUsageTracker() *UsageTracker {
 	return &UsageTracker{byModel: map[string]TokenUsage{}}
 }
 
-const (
-	usageMaxModels         = 256
-	usageMaxModelNameBytes = 128
-	usageOverflowModel     = "other"
-)
-
 // Seed initializes the tracker from persisted session usage (for example on
 // resume or restore) so cumulative totals and budgets survive restarts.
 func (u *UsageTracker) Seed(summary UsageSummary) {
@@ -45,14 +38,13 @@ func (u *UsageTracker) Seed(summary UsageSummary) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.total = summary.Total
-	u.byModel = make(map[string]TokenUsage, min(len(summary.ByModel), usageMaxModels))
+	u.byModel = make(map[string]TokenUsage, min(len(summary.ByModel), api.MaxUsageModels))
 	for _, k := range slices.Sorted(maps.Keys(summary.ByModel)) {
 		rec := summary.ByModel[k]
-		rawModel := k
-		if rawModel == "" {
-			rawModel = rec.Model
+		if k != "" {
+			rec.Model = k
 		}
-		u.addModelLocked(rawModel, rec)
+		u.byModel = api.AddUsageByModel(u.byModel, rec)
 	}
 }
 
@@ -64,33 +56,7 @@ func (u *UsageTracker) Add(rec TokenUsage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	api.AddUsage(&u.total, rec)
-	u.addModelLocked(rec.Model, rec)
-}
-
-func (u *UsageTracker) addModelLocked(rawModel string, rec TokenUsage) {
-	model := u.resolveModelKeyLocked(rawModel)
-	cur := u.byModel[model]
-	cur.Model = model
-	api.AddUsage(&cur, rec)
-	u.byModel[model] = cur
-}
-
-func (u *UsageTracker) resolveModelKeyLocked(rawModel string) string {
-	model := truncateUTF8(strings.TrimSpace(rawModel), usageMaxModelNameBytes)
-	if model == "" {
-		model = "unknown"
-	}
-	if _, exists := u.byModel[model]; exists {
-		return model
-	}
-	limit := usageMaxModels
-	if _, hasOther := u.byModel[usageOverflowModel]; !hasOther {
-		limit = usageMaxModels - 1
-	}
-	if len(u.byModel) >= limit {
-		return usageOverflowModel
-	}
-	return model
+	u.byModel = api.AddUsageByModel(u.byModel, rec)
 }
 
 // TotalTokens returns the cumulative token count recorded so far.
