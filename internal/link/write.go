@@ -3,6 +3,7 @@ package link
 import (
 	"encoding/binary"
 	"fmt"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -26,9 +27,22 @@ func (s *Session) writeLoop() {
 		s.fail(fmt.Errorf("link: send the hello: %w", err))
 		return
 	}
+	var kaC <-chan time.Time
+	if s.opt.KeepAlive > 0 {
+		t := time.NewTicker(s.opt.KeepAlive)
+		defer t.Stop()
+		kaC = t.C
+	}
+	pingFrame := []byte{1, 0, 0, 0, byte(proto.TPing)}
 	for {
 		select {
 		case <-s.wake:
+		case <-kaC:
+			if _, err := s.conn.Write(pingFrame); err != nil {
+				s.fail(fmt.Errorf("link: write keepalive: %w", err))
+				return
+			}
+			continue
 		case <-s.done:
 			return
 		}

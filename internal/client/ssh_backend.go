@@ -21,19 +21,27 @@ import (
 
 const maxDialPortReplyBytes = 64 << 10
 
+// sftpCloseWait bounds how long openSFTPOn waits for the helper process to
+// exit after closing stdin before killing and reaping it. Tests shorten it.
+var sftpCloseWait = 5 * time.Second
+
 var errDialPortReplyTooLarge = errors.New("dial-port reply exceeded size limit")
 
 // procRWC wraps a Transport Proc's stdin/stdout as an io.ReadWriteCloser with
 // CloseWrite support for SFTP and port splicing.
 type procRWC struct {
-	proc Proc
-	r    io.Reader
+	proc       Proc
+	r          io.Reader
+	cancelLife context.CancelFunc
 }
 
 func (p *procRWC) Read(b []byte) (int, error)  { return p.r.Read(b) }             //nolint:wrapcheck // io.ReadWriteCloser pass-through
 func (p *procRWC) Write(b []byte) (int, error) { return p.proc.Stdin().Write(b) } //nolint:wrapcheck // io.ReadWriteCloser pass-through
 func (p *procRWC) CloseWrite() error           { return p.proc.Stdin().Close() }  //nolint:wrapcheck // io.ReadWriteCloser pass-through
 func (p *procRWC) Close() error {
+	if p.cancelLife != nil {
+		p.cancelLife()
+	}
 	_ = p.proc.Stdin().Close()
 	p.proc.Kill()
 	_ = p.proc.Wait()
@@ -70,11 +78,16 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	if stage {
 		remote = RemoteHelper(storeFromContext(ctx).HelperVersion()) + " sftp --stage " + ShellQuote(sessionID)
 	}
-	startCtx := context.WithoutCancel(ctx)
+	var (
+		proc       Proc
+		cancelLife context.CancelFunc
+		err        error
+	)
 	if stage {
-		startCtx = ctx
+		proc, err = t.Start(ctx, remote)
+	} else {
+		proc, cancelLife, err = startTransportProc(ctx, t, remote)
 	}
-	proc, err := t.Start(startCtx, remote)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -82,6 +95,9 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	var killOnce sync.Once
 	killProc := func() {
 		killOnce.Do(func() {
+			if cancelLife != nil {
+				cancelLife()
+			}
 			_ = stdin.Close()
 			proc.Kill()
 		})
@@ -95,11 +111,15 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		msg := tailStderr(proc.Stderr())
+		rawStderr := proc.Stderr()
+		if hkErr := storeFromContext(ctx).hostKeyChangedError(h, rawStderr); hkErr != nil {
+			return nil, nil, hkErr
+		}
+		msg := tailStderr(rawStderr)
 		if msg != "" {
 			return nil, nil, &UserError{
 				Msg:  fmt.Sprintf("could not open SFTP on %s: %s", h.Name, CleanLine(msg)),
-				Hint: brand.Name + " host add " + h.Name + " (updates the helper)",
+				Hint: brand.Name + " host add " + ShellQuote(h.Name) + " (updates the helper)",
 				Code: "sftp_failed",
 			}
 		}
@@ -116,7 +136,7 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	if stage {
 		stopStage = context.AfterFunc(ctx, killProc)
 	}
-	closer := newSFTPCloser(ctx, sc, proc, stage, stopStage, killProc)
+	closer := newSFTPCloser(ctx, sc, proc, stage, stopStage, cancelLife, killProc)
 	return sc, closer, nil
 }
 
@@ -136,7 +156,7 @@ func (o *onceWriteCloser) Close() error {
 	return o.err
 }
 
-func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, stopStage func() bool, killProc func()) io.Closer {
+func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, stopStage func() bool, cancelLife context.CancelFunc, killProc func()) io.Closer {
 	var (
 		closeOnce sync.Once
 		closeErr  error
@@ -149,10 +169,10 @@ func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, 
 			go func() {
 				scDone <- sc.Close()
 			}()
-			grace := 250 * time.Millisecond
+			grace := min(250*time.Millisecond, sftpCloseWait)
 			var cancelCh <-chan struct{}
 			if stage {
-				grace = 5 * time.Second
+				grace = sftpCloseWait
 				cancelCh = ctx.Done()
 			}
 			// Wait for sc.Close() to finish reading proc.Stdout() before calling
@@ -161,6 +181,9 @@ func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, 
 			waitSFTPProc(proc, cancelCh, grace, killProc)
 			if !scFinished {
 				cerr = <-scDone
+			}
+			if cancelLife != nil {
+				cancelLife()
 			}
 			if cerr != nil {
 				closeErr = fmt.Errorf("close SFTP client: %w", cerr)
@@ -243,30 +266,17 @@ func (b *SessionSSHBackend) OpenSFTP(ctx context.Context) (io.ReadWriteCloser, e
 		return rwc, nil
 	}
 	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " sftp " + ShellQuote(b.SessionID)
-	proc, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
+	proc, cancelLife, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
 	}
-	return &procRWC{proc: proc, r: proc.Stdout()}, nil
+	return &procRWC{proc: proc, r: proc.Stdout(), cancelLife: cancelLife}, nil
 }
 
 // startProcWithHandshakeCtx starts remote so a cancelled handshake context
 // interrupts setup while allowing an established stream to outlive setup ctx.
-func startProcWithHandshakeCtx(ctx context.Context, t Transport, remote string) (Proc, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	proc, err := t.Start(context.WithoutCancel(ctx), remote)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		_ = proc.Stdin().Close()
-		proc.Kill()
-		_ = proc.Wait()
-		return nil, err
-	}
-	return proc, nil
+func startProcWithHandshakeCtx(ctx context.Context, t Transport, remote string) (Proc, context.CancelFunc, error) {
+	return startTransportProc(ctx, t, remote)
 }
 
 // DialPort opens a granted loopback port stream through the supervisor (when
@@ -295,13 +305,14 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 		return rwc, nil
 	}
 	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " dial-port " + ShellQuote(b.SessionID) + " " + ShellQuote(host) + " " + strconv.FormatUint(uint64(port), 10)
-	proc, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
+	proc, cancelLife, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
 	}
 	var killOnce sync.Once
 	killProc := func() {
 		killOnce.Do(func() {
+			cancelLife()
 			_ = proc.Stdin().Close()
 			proc.Kill()
 		})
@@ -336,7 +347,7 @@ func (b *SessionSSHBackend) DialPort(ctx context.Context, host string, port uint
 		abort()
 		return nil, errors.New(CleanLine(rep.Error))
 	}
-	return &procRWC{proc: proc, r: br}, nil
+	return &procRWC{proc: proc, r: br, cancelLife: cancelLife}, nil
 }
 
 // StartExec starts exec inside the sandbox through the supervisor (when
@@ -355,13 +366,14 @@ func (b *SessionSSHBackend) StartExec(ctx context.Context, args api.SSHExecArgs)
 		return es, nil
 	}
 	remote := RemoteHelper(storeFromContext(ctx).HelperVersion()) + " ssh-exec " + ShellQuote(b.SessionID)
-	proc, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
+	proc, cancelLife, err := startProcWithHandshakeCtx(ctx, b.Transport, remote)
 	if err != nil {
 		return nil, err
 	}
 	var killOnce sync.Once
 	killProc := func() {
 		killOnce.Do(func() {
+			cancelLife()
 			_ = proc.Stdin().Close()
 			proc.Kill()
 		})

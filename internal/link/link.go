@@ -158,6 +158,10 @@ type Options struct {
 	// where the client and host helper may run different versions of the same
 	// major protocol.
 	AllowVersionMismatch bool
+	// KeepAlive, when positive, sends empty proto.TPing frames at this interval
+	// from writeLoop so transports without EOF-on-disconnect keep an idle-exit
+	// bridge alive while the link is open.
+	KeepAlive time.Duration
 }
 
 func (o Options) withDefaults() Options {

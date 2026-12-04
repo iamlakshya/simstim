@@ -54,6 +54,7 @@ type Conn struct {
 	hostTrusted    atomic.Bool
 	done           chan struct{}
 	bgCancel       context.CancelFunc
+	procCancel     context.CancelFunc
 	wg             sync.WaitGroup
 	closeOnce      sync.Once
 	closeStdinOnce sync.Once
@@ -131,18 +132,10 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	started := time.Now()
 	defer func() { recordDialFlight(h.Name, time.Since(started), err) }()
-	idleExit := 0
-	ka, _ := rt.t.(KeepAliver)
-	if ka != nil {
-		// This transport does not end the bridge when the client goes, so the
-		// bridge ends itself when the pings stop.
-		idleExit = int(BridgeIdleExit.Seconds())
-	}
+	idleExit, keepAlive := bridgeKeepAlivePolicy(rt.t)
 	st := storeFromContext(ctx)
 	remote := bridgeCommand(st.HelperVersion(), idleExit, helperDigestsFor(st))
-	// The bridge lives as long as the connection, not as long as this dial:
-	// it keeps ctx's values but not its deadline.
-	proc, err := rt.t.Start(context.WithoutCancel(ctx), remote)
+	proc, cancelLife, err := startTransportProc(ctx, rt.t, remote)
 	if err != nil {
 		return nil, err
 	}
@@ -150,10 +143,11 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 	// Buffer up to 4,096 attach frames so bursty PTY output cannot stall
 	// readLoop and block RPC replies or keep-alive pongs sharing this bridge,
 	// while keeping attach memory bounded.
-	c := &Conn{Host: h, Store: explicitStoreFromContext(ctx), proc: proc, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
+	c := &Conn{Host: h, Store: explicitStoreFromContext(ctx), proc: proc, procCancel: cancelLife, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
 		pending: map[uint64]chan proto.Response{}, stream: make(chan proto.Frame, 4096), done: make(chan struct{}),
 		tr: newConnTrace(ctx)}
 	stopCancel := context.AfterFunc(ctx, func() {
+		cancelLife()
 		_ = stdin.Close()
 		proc.Kill()
 	})
@@ -161,6 +155,7 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 
 	abortDial := func() {
 		stopCancel()
+		cancelLife()
 		_ = stdin.Close()
 		c.kill()
 		_ = proc.Wait()
@@ -225,11 +220,11 @@ func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
 		c.fail(ErrClosed)
 	}()
 	c.startBridgeDebug(bgCtx)
-	if ka != nil {
+	if keepAlive > 0 {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			c.keepAlive(bgCtx, ka.KeepAlive())
+			c.keepAlive(bgCtx, keepAlive)
 		}()
 	}
 	if l, ok := rt.lc.(Leaser); ok {
@@ -344,6 +339,9 @@ func (c *Conn) Close() {
 	c.closeOnce.Do(func() {
 		if c.bgCancel != nil {
 			c.bgCancel()
+		}
+		if c.procCancel != nil {
+			c.procCancel()
 		}
 		c.closeStdin()
 		if c.done != nil {

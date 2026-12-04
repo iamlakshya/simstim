@@ -171,6 +171,11 @@ func (s *Session) handle(f proto.Frame) error {
 		return s.onClose(f.Payload)
 	case proto.TStreamWindow:
 		return s.onWindow(f.Payload)
+	case proto.TPing:
+		if len(f.Payload) != 0 {
+			return breach("a ping frame of %d bytes", len(f.Payload))
+		}
+		return nil
 	default:
 		return breach("a frame of type %#02x, which a link does not carry", byte(f.Type))
 	}

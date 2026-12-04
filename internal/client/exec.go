@@ -93,15 +93,16 @@ func OpenStreamOp(ctx context.Context, h Host, interactive bool, op, requiredFea
 	if err != nil {
 		return nil, nil, err
 	}
-	proc, r, err := startBridgeOpWithOptions(ctx, rt.t, h, op, requiredFeature, args, respOut)
+	bs, err := startBridgeOpWithOptions(ctx, rt.t, h, op, requiredFeature, args, respOut)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	pconn := &procNetConn{proc: proc, br: r}
+	pconn := &procNetConn{proc: bs.proc, br: bs.br, cancelLife: bs.cancelLife}
 	ls := link.New(pconn, link.Guest, link.Options{
 		Opener:               link.BridgeOpener(),
 		AllowVersionMismatch: true,
+		KeepAlive:            bs.keepAlive,
 	})
 	var once sync.Once
 	cleanup := func() {

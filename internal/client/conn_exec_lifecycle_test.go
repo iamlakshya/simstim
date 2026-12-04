@@ -112,7 +112,7 @@ func TestDialCancelsBlockedHelloWriteAndReapsProcess(t *testing.T) {
 	}
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel2()
-	if _, _, err := startBridgeOpWithOptions(ctx2, mockStartTransport{proc: proc2}, Host{Name: "stuck"}, "exec", "spawn", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := startBridgeOpWithOptions(ctx2, mockStartTransport{proc: proc2}, Host{Name: "stuck"}, "exec", "spawn", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("startBridgeOpWithOptions blocked hello err = %v, want context.DeadlineExceeded", err)
 	}
 	if proc2.killCount.Load() == 0 || proc2.waitCount.Load() == 0 {
