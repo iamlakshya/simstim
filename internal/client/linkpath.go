@@ -232,7 +232,6 @@ func (l *limitedBuffer) StringEllipsis() string {
 	return s
 }
 
-//nolint:unparam // explicit byte cap mirrors runBoundedOutput and keeps callers self-documenting
 func runBoundedCombinedOutput(cmd *exec.Cmd, maxBytes int) ([]byte, error) {
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = 2 * time.Second

@@ -34,11 +34,17 @@ func TestKeepLeaseErrorHandlerClosingConnDoesNotDeadlock(t *testing.T) {
 		},
 	}
 
+	leaseCtx, leaseCancel := context.WithCancel(t.Context())
+	go func() {
+		<-conn.Done()
+		leaseCancel()
+	}()
+
 	// Run keepLease inside conn.wg just like dial() does.
 	conn.wg.Add(1)
 	go func() {
 		defer conn.wg.Done()
-		keepLease(conn.bgCtx, conn, leaser, 10*time.Millisecond)
+		keepLease(leaseCtx, conn, leaser, 10*time.Millisecond)
 	}()
 
 	select {
