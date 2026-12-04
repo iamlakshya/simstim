@@ -234,7 +234,7 @@ type HostNetwork struct {
 	Hold          string              `json:"hold,omitempty" jsonschema:"How long flows wait on held requests."`
 	LAN           *bool               `json:"lan,omitempty" jsonschema:"Whether LAN ranges are allowed."`
 	MinReleaseAge string              `json:"min_release_age,omitempty" jsonschema:"Minimum package release age."`
-	ModelBudget   int64               `json:"model_budget,omitempty" jsonschema:"Default model token budget."`
+	ModelBudget   *int64              `json:"model_budget,omitempty" jsonschema:"Default model token budget."`
 	ModelTools    map[string][]string `json:"model_tools,omitempty" jsonschema:"Allowed model server-side tools per host."`
 	Push          []string            `json:"push,omitempty" jsonschema:"Repositories allowed for git push."`
 	Unknown       string              `json:"unknown,omitempty" jsonschema:"Action for unknown destinations."`

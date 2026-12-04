@@ -178,11 +178,24 @@ func handleSessionsList(ctx context.Context, call methodCall, raw json.RawMessag
 	if err != nil {
 		return nil, nil, err
 	}
+	if p.Limit < 0 {
+		return nil, nil, invalidParamsError(fmt.Sprintf("limit must be zero or positive, not %d", p.Limit), "Omit limit or pass a positive session count.")
+	}
 	res, lerr := call.server.engine.ListSessions(ctx, engine.ListSessionsRequest{Host: p.Host})
 	if lerr != nil {
 		return nil, nil, lerr
 	}
-	return res.ToSchema(), nil, nil
+	out := res.ToSchema()
+	if p.Limit > 0 {
+		rem := p.Limit
+		for i := range out.Hosts {
+			if len(out.Hosts[i].Sessions) > rem {
+				out.Hosts[i].Sessions = out.Hosts[i].Sessions[:rem]
+			}
+			rem -= len(out.Hosts[i].Sessions)
+		}
+	}
+	return out, nil, nil
 }
 
 func handleSessionsShow(ctx context.Context, call methodCall, raw json.RawMessage) (any, func(bool), error) {
@@ -393,7 +406,7 @@ func handleEventsWatch(ctx context.Context, call methodCall, raw json.RawMessage
 		Following:      true,
 		SubscriptionID: sub.id,
 	}, func(delivered bool) {
-		if !delivered || ctx.Err() != nil {
+		if !delivered {
 			s.stopSubscription(sub.id)
 			return
 		}

@@ -120,9 +120,12 @@ func TestDiscoverAndCRUDAndSchemas(t *testing.T) {
 	}
 
 	// 5. sessions.list, sessions.show, sessions.peek (untrusted + JSONSafe), sessions.send, sessions.stop.
-	resp, _ = h.call(4, "sessions.list", map[string]any{"host": "my-vps"})
+	resp, _ = h.call(4, "sessions.list", map[string]any{"host": "my-vps", "limit": 1})
 	if resp.Error != nil || schema.Validate("api_sessions", resp.Result) != nil {
 		t.Fatalf("sessions.list failed: err=%+v res=%s", resp.Error, resp.Result)
+	}
+	if badLim, _ := h.call(401, "sessions.list", map[string]any{"host": "my-vps", "limit": -1}); badLim.Error == nil || badLim.Error.Code != -32602 {
+		t.Fatalf("sessions.list limit=-1 = %+v, want -32602", badLim.Error)
 	}
 	resp, _ = h.call(5, "sessions.show", map[string]any{"session": "my-vps/api-demo"})
 	if resp.Error != nil || schema.Validate("session", resp.Result) != nil {

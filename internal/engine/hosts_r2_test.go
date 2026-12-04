@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -334,5 +335,34 @@ func TestResolveAddWallFloorUsesRuntimeStatusAndReprobeFailureWarns(t *testing.T
 		if !errors.As(err, &ee) || strings.Contains(ee.Try.FormatCLI(), "rm -rf") || !strings.Contains(ee.Try.FormatCLI(), "<host>") {
 			t.Fatalf("checkRemoveHostMatch hint echoed invalid host name: %q", ee.Try.FormatCLI())
 		}
+	}
+}
+
+func TestMapHostPreservesExplicitZeroModelBudget(t *testing.T) {
+	t.Parallel()
+	zero := int64(0)
+	hZero := MapHost(client.Host{
+		Name:    "box",
+		Network: &client.PolicyNetwork{ModelBudget: &zero},
+		Lock:    &client.LockSettings{Network: &client.LockNetworkSettings{ModelBudget: &zero}},
+	})
+	rawZero, err := json.Marshal(hZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawZero), `"network":{"model_budget":0}`) {
+		t.Fatalf("Host.Network dropped explicit model_budget=0: %s", rawZero)
+	}
+
+	hNil := MapHost(client.Host{
+		Name:    "box",
+		Network: &client.PolicyNetwork{Unknown: "deny"},
+	})
+	rawNil, err := json.Marshal(hNil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawNil), `"model_budget"`) {
+		t.Fatalf("Host.Network emitted model_budget when nil: %s", rawNil)
 	}
 }

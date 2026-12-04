@@ -140,7 +140,8 @@ type APIHostRemoveParams struct {
 
 // APISessionListParams is the parameter object for `sessions.list`.
 type APISessionListParams struct {
-	Host string `json:"host,omitempty" jsonschema:"Optional saved host name to filter by."`
+	Host  string `json:"host,omitempty" jsonschema:"Optional saved host name to filter by."`
+	Limit int    `json:"limit,omitempty" jsonschema:"Maximum number of sessions to return."`
 }
 
 // APISessionAddressParams is the parameter object for `sessions.show` and
