@@ -587,11 +587,12 @@ func TestForkFailedChildStartStopsUnitAndCleansUp(t *testing.T) {
 
 		var stoppedID, stoppedUnit string
 		origStop := stopForkHolder
-		stopForkHolder = func(id string, m *Manifest) {
+		stopForkHolder = func(id string, m *Manifest) error {
 			stoppedID = id
 			if m != nil {
 				stoppedUnit = m.Run.Unit
 			}
+			return nil
 		}
 		defer func() { stopForkHolder = origStop }()
 
@@ -636,11 +637,12 @@ func TestForkFailedChildStartStopsUnitAndCleansUp(t *testing.T) {
 
 		var stoppedID, stoppedUnit string
 		origStop := stopForkHolder
-		stopForkHolder = func(id string, m *Manifest) {
+		stopForkHolder = func(id string, m *Manifest) error {
 			stoppedID = id
 			if m != nil {
 				stoppedUnit = m.Run.Unit
 			}
+			return nil
 		}
 		defer func() { stopForkHolder = origStop }()
 
@@ -662,6 +664,152 @@ func TestForkFailedChildStartStopsUnitAndCleansUp(t *testing.T) {
 		}
 		if _, statErr := os.Stat(paths.SessionDir(stoppedID)); !errors.Is(statErr, os.ErrNotExist) {
 			t.Fatalf("errored child dir still exists: %v", statErr)
+		}
+	})
+
+	t.Run("stop_failure_retains_session_dir_and_surfaces_error", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
+
+		parentID := "fail8912"
+		parentWork := paths.WorkDir(parentID)
+		if err := paths.EnsurePrivateDir(parentWork); err != nil {
+			t.Fatal(err)
+		}
+		parent := &Manifest{
+			Schema: 1, ID: parentID, Name: "fail-stop", Cwd: "/work",
+			Limits: Limits{MemoryMax: 512 << 20},
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process", WorkspaceHost: parentWork, WorkspaceGuest: "/work"},
+		}
+		if err := parent.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		var stoppedID string
+		origStop := stopForkHolder
+		stopForkHolder = func(id string, _ *Manifest) error {
+			stoppedID = id
+			return errors.New("unit refused to stop")
+		}
+		defer func() { stopForkHolder = origStop }()
+
+		origSup := startSupervisor
+		startSupervisor = func(m *Manifest) error {
+			m.Run.Unit = brand.Name + "-s-" + m.ID + ".service"
+			return errors.New("socket never opened")
+		}
+		defer func() { startSupervisor = origSup }()
+
+		_, err := Fork(api.ForkArgs{ID: parentID})
+		if err == nil || !strings.Contains(err.Error(), "unit refused to stop") {
+			t.Fatalf("Fork err = %v, want surfaced stop error", err)
+		}
+		if stoppedID == "" {
+			t.Fatal("stopForkHolder was not called")
+		}
+		if _, statErr := os.Stat(paths.SessionDir(stoppedID)); statErr != nil {
+			t.Fatalf("failed child dir must be retained when stop fails: %v", statErr)
+		}
+	})
+}
+
+func TestForkStoppedCopyDeadlineAndReservationRefreshDuringStart(t *testing.T) {
+	t.Run("stopped_parent_copy_enforces_forkCopyTimeout", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
+
+		origTimeout := forkCopyTimeout
+		forkCopyTimeout = time.Nanosecond
+		t.Cleanup(func() { forkCopyTimeout = origTimeout })
+
+		parent := &Manifest{
+			Schema: 1, ID: "cpyt2345", Name: "copy-timeout",
+			Wall: &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := paths.EnsurePrivateDir(paths.WorkDir(parent.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(paths.WorkDir(parent.ID), "a.txt"), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
+
+		origAlive := forkParentAliveFunc
+		forkParentAliveFunc = func(string) bool { return false }
+		t.Cleanup(func() { forkParentAliveFunc = origAlive })
+
+		_, _, err := copyForkChildrenData(parent, []string{"cpyc2345"})
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("copyForkChildrenData err = %v, want timeout error", err)
+		}
+	})
+
+	t.Run("refresher_stays_active_during_sequential_child_starts", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
+
+		origLimit := admitMemoryLimit
+		admitMemoryLimit = func() int64 { return 16 << 30 }
+		t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+		origRefresh := forkReservationRefreshInterval
+		forkReservationRefreshInterval = 15 * time.Millisecond
+		t.Cleanup(func() { forkReservationRefreshInterval = origRefresh })
+
+		parentID := "rfsh2345"
+		parentWork := paths.WorkDir(parentID)
+		if err := paths.EnsurePrivateDir(parentWork); err != nil {
+			t.Fatal(err)
+		}
+		parent := &Manifest{
+			Schema: 1, ID: parentID, Name: "refresh-seq", Cwd: "/work",
+			Limits: Limits{MemoryMax: 512 << 20},
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process", WorkspaceHost: parentWork, WorkspaceGuest: "/work"},
+		}
+		if err := parent.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		var secondUpdatedBefore, secondUpdatedDuring time.Time
+		startCall := 0
+		origSup := startSupervisor
+		startSupervisor = func(m *Manifest) error {
+			startCall++
+			if startCall == 1 {
+				// Find the second admitted child and observe its UpdatedAt advancing while child 1 boots.
+				for _, cid := range listSessionIDs() {
+					if cid == parentID || cid == m.ID {
+						continue
+					}
+					if other, err := LoadManifest(cid); err == nil {
+						secondUpdatedBefore = other.UpdatedAt
+						time.Sleep(80 * time.Millisecond)
+						if after, err := LoadManifest(cid); err == nil {
+							secondUpdatedDuring = after.UpdatedAt
+						}
+					}
+				}
+			}
+			m.Run.AgentPID = 1234 + startCall
+			m.Status = Status{State: StateWorking, Since: time.Now().UTC()}
+			return m.Save()
+		}
+		t.Cleanup(func() { startSupervisor = origSup })
+
+		res, err := Fork(api.ForkArgs{ID: parentID, Count: 2})
+		if err != nil {
+			t.Fatalf("Fork(count=2): %v", err)
+		}
+		if len(res.Children) != 2 {
+			t.Fatalf("children = %d, want 2", len(res.Children))
+		}
+		if !secondUpdatedDuring.After(secondUpdatedBefore) {
+			t.Fatalf("second child UpdatedAt did not refresh during first child start: before=%v during=%v", secondUpdatedBefore, secondUpdatedDuring)
 		}
 	})
 }
@@ -719,10 +867,13 @@ func TestForkClonesPolicyLayersExcludesOnceAndExpired(t *testing.T) {
 		t.Fatalf("child Layers=%d Policy=%v, want 3 layers and merged Policy", len(child.Layers), child.Policy)
 	}
 	// Merge a live egress hold-approved session grant alongside a live --once grant.
-	merged := MergeLiveSessionRulesIntoLayers(child.Layers, []api.PolicyRule{
+	merged, err := MergeLiveSessionRulesIntoLayers(child.Layers, []api.PolicyRule{
 		{Action: "allow", Door: "net", Target: "live.hold.example", Layer: "session"},
 		{Action: "allow", Door: "net", Target: "live.once.example", Layer: "session", Once: 1},
 	}, now)
+	if err != nil {
+		t.Fatalf("MergeLiveSessionRulesIntoLayers: %v", err)
+	}
 	if err := ApplyForkPolicyLayers(child, merged); err != nil {
 		t.Fatalf("ApplyForkPolicyLayers: %v", err)
 	}

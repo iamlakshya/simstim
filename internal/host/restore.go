@@ -366,6 +366,13 @@ func resumeArgv(m *Manifest) ([]string, string, error) {
 	default:
 		argv = append([]string(nil), m.Agent.Argv...)
 	}
+	return finalizeSessionArgv(m, agent, argv, why, "start again")
+}
+
+// finalizeSessionArgv resolves $SHELL, appends hook and inline options, and
+// refuses any argument run in agent.Dangers unless the user's original Command
+// explicitly contained it. Shared by resumeArgv and forkArgv.
+func finalizeSessionArgv(m *Manifest, agent agents.Agent, argv []string, why, failVerb string) ([]string, string, error) {
 	for i, s := range argv {
 		if s == "$SHELL" {
 			if isWalled(m) {
@@ -385,7 +392,7 @@ func resumeArgv(m *Manifest) ([]string, string, error) {
 		run := argv[sp.I : sp.I+sp.N]
 		if !holdsRun(m.Agent.Command, run) {
 			return nil, why, UserError(dangerRefused,
-				fmt.Sprintf("%s did not start again: you did not type %q, which turns the agent's own approvals off", m.Name, clip(strings.Join(run, " "), 60)),
+				fmt.Sprintf("%s did not %s: you did not type %q, which turns the agent's own approvals off", m.Name, failVerb, clip(strings.Join(run, " "), 60)),
 				"Start a new session, and put that argument in its command if you want it.")
 		}
 	}

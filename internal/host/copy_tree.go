@@ -264,29 +264,50 @@ func cloneDirEntry(srcRoot, dstRoot *os.Root, child string, onProgress func() er
 // settings for process/gvisor/plain walls) into childID's session directory.
 // It never copies sockets, logs, audit files or manifests.
 func CopyForkSessionData(parent *Manifest, childID string, onProgress func() error) error {
+	return CopyForkSessionDataContext(context.Background(), parent, childID, onProgress)
+}
+
+// CopyForkSessionDataContext is like CopyForkSessionData, cancelling local
+// copies and launcher disk copies when ctx expires.
+func CopyForkSessionDataContext(ctx context.Context, parent *Manifest, childID string, onProgress func() error) error {
 	if parent == nil {
 		return errors.New("missing parent manifest")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	progress := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if onProgress != nil {
+			return onProgress()
+		}
+		return nil
 	}
 	if err := paths.EnsurePrivateDir(paths.SessionDir(childID)); err != nil {
 		return err
 	}
 	if isMicroVM(parent) {
 		if parent.Wall != nil && parent.Wall.OwnAccount {
-			cctx, ccancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			cctx, ccancel := context.WithTimeout(ctx, 2*time.Minute)
 			err := LauncherCopy(cctx, parent.ID, childID)
 			ccancel()
 			if err != nil {
 				return fmt.Errorf("copy slot microvm session disk: %w", err)
 			}
-		} else if err := copyOptionalForkDisk(parent.ID, childID, onProgress); err != nil {
+		} else if err := copyOptionalForkDisk(parent.ID, childID, progress); err != nil {
 			return err
 		}
 	} else {
-		if err := copyForkNonMicroVMDirs(parent, childID, onProgress); err != nil {
+		if err := copyForkNonMicroVMDirs(parent, childID, progress); err != nil {
 			return err
 		}
 	}
-	return copyOptionalDirTree(mirrorHomeDir(parent.ID), mirrorHomeDir(childID), "mirrored settings", onProgress)
+	return copyOptionalDirTree(mirrorHomeDir(parent.ID), mirrorHomeDir(childID), "mirrored settings", progress)
 }
 
 func copyOptionalForkDisk(parentID, childID string, onProgress func() error) error {

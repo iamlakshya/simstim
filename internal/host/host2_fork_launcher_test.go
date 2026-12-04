@@ -188,7 +188,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 		defer func() { admitMemoryLimit = origLimit }()
 
 		origStop := stopForkHolder
-		stopForkHolder = func(string, *Manifest) {}
+		stopForkHolder = func(string, *Manifest) error { return nil }
 		defer func() { stopForkHolder = origStop }()
 
 		origSup := startSupervisor
@@ -272,7 +272,7 @@ func TestHost2ForkOwnAccountCleanupCallsLauncherDestroyAndKeepsDirOnDestroyError
 
 				var stopped []string
 				origStop := stopForkHolder
-				stopForkHolder = func(id string, _ *Manifest) { stopped = append(stopped, id) }
+				stopForkHolder = func(id string, _ *Manifest) error { stopped = append(stopped, id); return nil }
 				defer func() { stopForkHolder = origStop }()
 
 				// Start succeeds without opening a socket, so deliverSecrets fails immediately.
@@ -453,7 +453,7 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 
 	var stoppedID string
 	oldStop := stopForkHolder
-	stopForkHolder = func(id string, _ *Manifest) { stoppedID = id }
+	stopForkHolder = func(id string, _ *Manifest) error { stoppedID = id; return nil }
 	t.Cleanup(func() { stopForkHolder = oldStop })
 
 	oldSup := startSupervisor

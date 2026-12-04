@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	maxForkCount    = 64
-	forkCopyTimeout = 10 * time.Minute
+	maxForkCount = 64
 )
+
+// forkCopyTimeout bounds both running-parent and stopped-parent fork copies.
+// Tests may shorten it.
+var forkCopyTimeout = 10 * time.Minute
 
 // ForkCopyRequest is sent by host.Fork to a running parent's supervisor over
 // its session Unix socket to freeze the parent, copy session files for each
@@ -38,7 +41,7 @@ type ForkCopyResponse struct {
 
 // Test seams for fork lifecycle.
 var (
-	stopForkHolder                 = stopHolder
+	stopForkHolder                 = stopHolderChecked
 	forkCopyRequestFunc            = HolderRequest
 	forkParentAliveFunc            = alive
 	forkReservationRefreshInterval = startingReservationWindow / 3
@@ -121,8 +124,8 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 		childIDs[i] = p.manifest.ID
 	}
 	stopRefresh := startForkReservationRefresher(admitted)
+	defer stopRefresh()
 	livePolicy, copied, err := copyForkChildrenData(parent, childIDs)
-	stopRefresh()
 	if err != nil {
 		if cleanErr := cleanupForkChildren(admitted, copied); cleanErr != nil {
 			err = appendForkCleanupError(err, cleanErr)
@@ -312,10 +315,17 @@ func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse
 		}
 		return resp, nil, nil
 	}
+	copyCtx, cancelCopy := context.WithTimeout(context.Background(), forkCopyTimeout)
+	defer cancelCopy()
 	copied := make(map[string]bool, len(childIDs))
 	for _, cid := range childIDs {
 		copied[cid] = true
-		if cerr := CopyForkSessionData(parent, cid, nil); cerr != nil {
+		if cerr := CopyForkSessionDataContext(copyCtx, parent, cid, nil); cerr != nil {
+			if errors.Is(cerr, context.DeadlineExceeded) {
+				return ForkCopyResponse{}, copied, UserError("fork_failed",
+					fmt.Sprintf("copying the session timed out after %s", forkCopyTimeout),
+					"Check free disk space and host load, then try again.")
+			}
 			return ForkCopyResponse{}, copied, UserError("fork_failed", "copying the session failed: "+cerr.Error(),
 				"Check free disk space on the host and try again.")
 		}
@@ -348,14 +358,18 @@ func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild
 				StatusReason:      child.Status.Reason,
 			})
 		}
-		var info *SessionInfo
+		var (
+			info    *SessionInfo
+			stopped = true
+		)
 		if serr == nil {
-			info, serr = startForkChild(child, secrets)
+			info, stopped, serr = startForkChild(child, secrets)
 		}
 		if serr != nil {
-			cleanErr := cleanupForkChild(child, true, true)
-			if cleanErr != nil {
-				serr = appendForkCleanupError(attachStartSessionData(startFailedError(serr), child), cleanErr)
+			if stopped {
+				if cleanErr := cleanupForkChild(child, true, true); cleanErr != nil {
+					serr = appendForkCleanupError(attachStartSessionData(startFailedError(serr), child), cleanErr)
+				}
 			}
 			if firstStartErr == nil {
 				firstStartErr = serr
@@ -372,40 +386,42 @@ func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild
 	return nil
 }
 
-func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInfo, error) {
+func stopFailedForkChild(child *Manifest, cause error) (*SessionInfo, bool, error) {
+	if stopErr := stopForkHolder(child.ID, child); stopErr != nil {
+		return nil, false, appendForkCleanupError(attachStartSessionData(startFailedError(cause), child), fmt.Errorf("stop failed child %s: %w", child.ID, stopErr))
+	}
+	return nil, true, cause
+}
+
+func startForkChild(child *Manifest, secrets map[string]api.Secret) (*SessionInfo, bool, error) {
 	if err := child.Save(); err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	if err := startSessionProc(child); err != nil {
-		stopForkHolder(child.ID, child)
-		return nil, startFailedError(err)
+		return stopFailedForkChild(child, startFailedError(err))
 	}
 	if err := deliverSecrets(child.ID, secrets); err != nil {
-		stopForkHolder(child.ID, child)
-		return nil, secretsFailed(err)
+		return stopFailedForkChild(child, secretsFailed(err))
 	}
 	timeout := forkWaitStartTimeoutFunc(child)
 	mm := waitStarted(child.ID, timeout)
 	if mm == nil {
-		stopForkHolder(child.ID, child)
-		return nil, startFailedError(fmt.Errorf("%s did not report startup within %s", child.Name, timeout))
+		return stopFailedForkChild(child, startFailedError(fmt.Errorf("%s did not report startup within %s", child.Name, timeout)))
 	}
 	if mm.Run.Unit == "" && child.Run.Unit != "" {
 		mm.Run.Unit = child.Run.Unit
 	}
 	if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
-		stopForkHolder(child.ID, mm)
-		return nil, erroredStartError(mm, sessionLogPath(mm), 0)
+		return stopFailedForkChild(mm, erroredStartError(mm, sessionLogPath(mm), 0))
 	}
 	if mm.Status.State == StateStarting && mm.Run.AgentPID == 0 {
-		stopForkHolder(child.ID, mm)
-		return nil, startFailedError(fmt.Errorf("%s did not finish starting within %s", child.Name, timeout))
+		return stopFailedForkChild(mm, startFailedError(fmt.Errorf("%s did not finish starting within %s", child.Name, timeout)))
 	}
 	if mm.Run.Unit != "" {
 		_ = mm.Save()
 	}
 	info := infoFrom(mm, true)
-	return &info, nil
+	return &info, true, nil
 }
 
 // forkArgv picks the command for a forked child session (isolation spec 6.5):
@@ -445,24 +461,5 @@ func forkArgv(m *Manifest) ([]string, string, error) {
 	if len(argv) > 0 && len(m.Agent.Argv) > 0 && !filepath.IsAbs(argv[0]) && filepath.IsAbs(m.Agent.Argv[0]) && filepath.Base(m.Agent.Argv[0]) == argv[0] {
 		argv[0] = m.Agent.Argv[0]
 	}
-	for i, s := range argv {
-		if s == "$SHELL" {
-			pref := ""
-			if m.Wall != nil {
-				pref = m.Wall.Shell
-			}
-			rootfs, _ := ResolveWallRootfs(m)
-			argv[i] = resolveSandboxShell(pref, rootfs)
-		}
-	}
-	argv = withOptions(argv, m.Agent.Hooks, m.Agent.Inline)
-	for _, sp := range agent.Dangers(argv) {
-		run := argv[sp.I : sp.I+sp.N]
-		if !holdsRun(m.Agent.Command, run) {
-			return nil, why, UserError(dangerRefused,
-				fmt.Sprintf("%s did not fork: you did not type %q, which turns the agent's own approvals off", m.Name, clip(strings.Join(run, " "), 60)),
-				"Start a new session, and put that argument in its command if you want it.")
-		}
-	}
-	return argv, why, nil
+	return finalizeSessionArgv(m, agent, argv, why, "fork")
 }

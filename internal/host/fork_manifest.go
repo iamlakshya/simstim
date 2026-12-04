@@ -262,23 +262,24 @@ func CloneLayersForFork(in []api.Layer, now time.Time) []api.Layer {
 // MergeLiveSessionRulesIntoLayers returns a fork-safe copy of layers augmented
 // with any active, non-once, non-expired session-layer grants reported by a
 // running parent's egress process (for example hold approvals not yet written
-// to the parent manifest). Returns nil when layers is empty.
-func MergeLiveSessionRulesIntoLayers(layers []api.Layer, live []api.PolicyRule, now time.Time) []api.Layer {
+// to the parent manifest). Returns (nil, nil) when layers is empty and
+// propagates merge failures instead of silently discarding live grants.
+func MergeLiveSessionRulesIntoLayers(layers []api.Layer, live []api.PolicyRule, now time.Time) ([]api.Layer, error) {
 	if len(layers) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := CloneLayersForFork(layers, now)
 	if len(live) == 0 {
-		return out
+		return out, nil
 	}
 	sessIdx := ensureSessionLayer(&out)
 	if !appendLiveSessionRules(&out[sessIdx], live, now) {
-		return out
+		return out, nil
 	}
 	if _, err := mergeHostLayers(out); err != nil {
-		return CloneLayersForFork(layers, now)
+		return nil, fmt.Errorf("merge live session rules: %w", err)
 	}
-	return out
+	return out, nil
 }
 
 func ensureSessionLayer(layers *[]api.Layer) int {
@@ -294,7 +295,7 @@ func ensureSessionLayer(layers *[]api.Layer) int {
 func appendLiveSessionRules(sess *api.Layer, live []api.PolicyRule, now time.Time) bool {
 	seen := map[string]bool{}
 	for _, existing := range grant.NormalizeLayerRules(*sess) {
-		seen[forkRuleKey(existing.Door, existing.Action, existing.Target, existing.Mode)] = true
+		seen[forkRuleKey(existing.Door, existing.Action, existing.Target, existing.Tools, existing.ExpiresAt)] = true
 	}
 	added := false
 	for _, r := range live {
@@ -305,15 +306,16 @@ func appendLiveSessionRules(sess *api.Layer, live []api.PolicyRule, now time.Tim
 		if door == "" {
 			door = api.DefaultPolicyDoor
 		}
-		mode := ""
-		if len(r.Tools) > 0 {
-			mode = "tools=" + strings.Join(r.Tools, ",")
-		}
-		key := forkRuleKey(door, r.Action, r.Target, mode)
+		tools := slices.Clone(r.Tools)
+		key := forkRuleKey(door, r.Action, r.Target, tools, r.ExpiresAt)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
+		mode := ""
+		if len(tools) > 0 {
+			mode = "tools=" + strings.Join(tools, ",")
+		}
 		sess.Rules = append(sess.Rules, grant.FillRuleID(api.Rule{
 			Action:    r.Action,
 			Door:      door,
@@ -321,18 +323,28 @@ func appendLiveSessionRules(sess *api.Layer, live []api.PolicyRule, now time.Tim
 			Mode:      mode,
 			Layer:     api.LayerSession,
 			ExpiresAt: r.ExpiresAt,
-			Tools:     slices.Clone(r.Tools),
+			Tools:     tools,
 		}))
 		added = true
 	}
 	return added
 }
 
-func forkRuleKey(door, action, target, mode string) string {
+func forkRuleKey(door, action, target string, tools []string, expiresAt *time.Time) string {
 	if door == "" {
 		door = api.DefaultPolicyDoor
 	}
-	return door + "|" + strings.ToLower(action) + "|" + strings.ToLower(strings.TrimSpace(target)) + "|" + mode
+	normTools := slices.Clone(tools)
+	for i, t := range normTools {
+		normTools[i] = strings.ToLower(strings.TrimSpace(t))
+	}
+	slices.Sort(normTools)
+	normTools = slices.Compact(normTools)
+	exp := ""
+	if expiresAt != nil && !expiresAt.IsZero() {
+		exp = fmt.Sprintf("%d", expiresAt.UTC().UnixNano())
+	}
+	return door + "|" + strings.ToLower(action) + "|" + strings.ToLower(strings.TrimSpace(target)) + "|" + strings.Join(normTools, ",") + "|" + exp
 }
 
 // ApplyForkPolicyLayers installs fork-safe layers onto m, re-merges m.Policy

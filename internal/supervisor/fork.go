@@ -329,9 +329,15 @@ func (s *Supervisor) snapshotPolicyForFork(ctx context.Context, parent *host.Man
 	}
 	now := time.Now()
 	if len(parent.Layers) > 0 {
-		var liveLayers []api.Layer
+		var (
+			liveLayers []api.Layer
+			err        error
+		)
 		if haveSnap {
-			liveLayers = host.MergeLiveSessionRulesIntoLayers(parent.Layers, snap.Rules, now)
+			liveLayers, err = host.MergeLiveSessionRulesIntoLayers(parent.Layers, snap.Rules, now)
+			if err != nil {
+				return "", nil, err
+			}
 		} else {
 			liveLayers = host.CloneLayersForFork(parent.Layers, now)
 		}
@@ -358,7 +364,10 @@ func snapshotLegacyPolicyForFork(parent *host.Manifest, snap api.PolicySnapshot,
 	if !ok {
 		return baseTOML, nil, nil
 	}
-	liveLayers := host.MergeLiveSessionRulesIntoLayers(baseLayers, snap.Rules, now)
+	liveLayers, err := host.MergeLiveSessionRulesIntoLayers(baseLayers, snap.Rules, now)
+	if err != nil {
+		return "", nil, err
+	}
 	tmp := *parent
 	tmp.Layers = liveLayers
 	tomlDoc, err := host.RebuildPolicyTOML(&tmp)
