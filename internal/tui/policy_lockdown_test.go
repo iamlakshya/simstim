@@ -58,8 +58,8 @@ func TestDemoLockdownAndPolicyRuleNeverWriteDisk(t *testing.T) {
 		t.Fatalf("demo lockdown wrote real policy-pending.json: err=%v", err)
 	}
 
-	if err := savePolicyLayerRule(context.Background(), be, m.eng, "repo", "github.com/acme/app", "allow", "api.example.com"); err != nil {
-		t.Fatalf("demo savePolicyLayerRule: %v", err)
+	if saved, err := savePolicyLayerRule(context.Background(), be, m.eng, "repo", "github.com/acme/app", "allow", "api.example.com"); err != nil || !saved {
+		t.Fatalf("demo savePolicyLayerRule: saved=%v err=%v", saved, err)
 	}
 	cfgPath := filepath.Join(client.ConfigDir(), "config.toml")
 	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {

@@ -11,24 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/engine"
 )
-
-// policyConn is the optional connection surface for session policy and held
-// network requests. *client.Conn satisfies it; older helpers fail with
-// wall_helper_old and invent no list (ux-spec 8, isolation-spec 9.4).
-type policyConn interface {
-	PolicyList(ctx context.Context, id string) (api.PolicySnapshot, error)
-	PolicyRemove(ctx context.Context, id, target string) (api.PolicySnapshot, error)
-	PolicyRefuse(ctx context.Context, id, holdID string) (api.PolicySnapshot, error)
-	AnswerHold(ctx context.Context, id, holdID, action string) (api.PolicySnapshot, error)
-}
-
-var _ policyConn = (*client.Conn)(nil)
-
-type policyConfigWriter interface {
-	AddPolicyRule(ctx context.Context, layerKind, layerName, action, target string) error
-}
 
 type policyRowKind int
 
@@ -38,10 +21,12 @@ const (
 )
 
 type policyRow struct {
-	kind policyRowKind
-	id   string
-	held api.HeldRequest
-	rule api.PolicyRule
+	kind    policyRowKind
+	id      string          // raw operational ID (never display-truncated)
+	held    api.HeldRequest // display-cleaned copy for rendering
+	rawHeld api.HeldRequest // raw operational copy for RPCs/config writes
+	rule    api.PolicyRule  // display-cleaned copy for rendering
+	rawRule api.PolicyRule  // raw operational copy for RPCs
 }
 
 type policyLoadedMsg struct {
@@ -69,7 +54,8 @@ type policySheet struct {
 	sessionName string
 	conn        Conn
 
-	snap     *api.PolicySnapshot
+	snap     *api.PolicySnapshot // display-cleaned snapshot for rendering
+	rawSnap  *api.PolicySnapshot // raw snapshot for operational identifiers
 	rows     []policyRow
 	sel      int
 	selKind  policyRowKind
@@ -128,84 +114,9 @@ func (m *Model) fetchPolicySnapshot(ps *policySheet) tea.Cmd {
 	})
 }
 
-func policyConnChangedError(host string) error {
-	return &client.UserError{
-		Msg:  "the connection to " + host + " changed",
-		Hint: "Press Ctrl+R to refresh from the current connection.",
-		Code: "connection_changed",
-		Kind: client.KindFailed,
-	}
-}
-
-func policyHostOfflineError(host string, h *hostConn) error {
-	if h != nil {
-		return offlineErr(h)
-	}
-	return &client.UserError{
-		Msg:  "host " + host + " is no longer available",
-		Hint: "Close this sheet with Esc.",
-		Code: "host_not_found",
-		Kind: client.KindNotFound,
-	}
-}
-
 func (m *Model) policyConnectionValid(ps *policySheet, conn Conn) bool {
 	h := m.hostByName(ps.host)
 	return h != nil && h.conn == ps.conn && ps.conn == conn
-}
-
-func validatePolicySnapshot(snap api.PolicySnapshot, prev *api.PolicySnapshot) error {
-	invalid := func(msg string) error {
-		return &client.UserError{
-			Msg:  msg,
-			Hint: "Press Ctrl+R to refresh, or upgrade the host helper.",
-			Code: "policy_snapshot_invalid",
-			Kind: client.KindFailed,
-		}
-	}
-	if snap.Version != api.PolicySnapshotVersion {
-		return invalid(fmt.Sprintf("unsupported policy snapshot version %d", snap.Version))
-	}
-	if snap.Revision == 0 {
-		return invalid("policy snapshot has zero revision")
-	}
-	if len(snap.Held) > api.MaxOpenHeldRequests {
-		return invalid(fmt.Sprintf("policy snapshot holds %d requests, above the %d cap", len(snap.Held), api.MaxOpenHeldRequests))
-	}
-	if prev != nil && snap.Revision < prev.Revision {
-		return invalid(fmt.Sprintf("policy snapshot revision %d is older than %d", snap.Revision, prev.Revision))
-	}
-	return nil
-}
-
-func cleanPolicySnapshot(snap api.PolicySnapshot) api.PolicySnapshot {
-	cp := snap
-	cp.Session = api.CleanText(snap.Session, 128)
-	cp.Level = api.CleanText(snap.Level, 32)
-	cp.Preset = api.CleanText(snap.Preset, 64)
-	cp.Unknown = api.CleanText(snap.Unknown, 32)
-	cp.Profile = api.CleanText(snap.Profile, 64)
-	cp.Repo = api.CleanText(snap.Repo, 255)
-	cp.Hold = api.CleanText(snap.Hold, 32)
-	cp.AskOpen = api.CleanText(snap.AskOpen, 32)
-	cp.Held = make([]api.HeldRequest, len(snap.Held))
-	for i, h := range snap.Held {
-		h.ID = api.CleanText(h.ID, 64)
-		h.Host = api.CleanText(h.Host, 255)
-		h.Registrable = api.CleanText(h.Registrable, 255)
-		h.UnicodeHost = api.CleanText(h.UnicodeHost, 255)
-		cp.Held[i] = h
-	}
-	cp.Rules = make([]api.PolicyRule, len(snap.Rules))
-	for i, r := range snap.Rules {
-		r.ID = api.CleanText(r.ID, 64)
-		r.Action = api.CleanText(r.Action, 16)
-		r.Door = api.CleanText(r.Door, 32)
-		r.Target = api.CleanText(r.Target, 255)
-		r.Layer = api.CleanText(r.Layer, 64)
-		cp.Rules[i] = r
-	}
-	return cp
 }
 
 func (m *Model) onPolicyLoaded(msg policyLoadedMsg) tea.Cmd {
@@ -259,12 +170,24 @@ func (m *Model) onPolicyAction(msg policyActionMsg) tea.Cmd {
 	}
 	ps.busyOp = false
 	if msg.err != nil {
+		var cmds []tea.Cmd
+		snapApplied := false
 		if msg.snap.Version != 0 {
 			if err := validatePolicySnapshot(msg.snap, ps.snap); err == nil {
 				ps.applySnapshot(msg.snap)
+				snapApplied = true
 			}
 		}
-		return m.toastErr(msg.err)
+		cmds = append(cmds, m.toastErr(msg.err))
+		if msg.layerSaved {
+			cmds = append(cmds, m.reloadSettingsCmd())
+		}
+		if snapApplied || msg.layerSaved {
+			if h := m.hostByName(ps.host); h != nil {
+				cmds = append(cmds, m.listSessions(h))
+			}
+		}
+		return tea.Batch(cmds...)
 	}
 	if err := validatePolicySnapshot(msg.snap, ps.snap); err != nil {
 		ps.staleErr = err
@@ -285,21 +208,33 @@ func (m *Model) onPolicyAction(msg policyActionMsg) tea.Cmd {
 }
 
 func (p *policySheet) applySnapshot(snap api.PolicySnapshot) {
+	raw := clonePolicySnapshot(snap)
 	cp := cleanPolicySnapshot(snap)
+	p.rawSnap = &raw
 	p.snap = &cp
 	p.err = nil
 	p.staleErr = nil
 
 	rows := make([]policyRow, 0, len(cp.Held)+len(cp.Rules))
-	for _, h := range cp.Held {
-		rows = append(rows, policyRow{kind: policyRowHeld, id: h.ID, held: h})
+	for i, h := range cp.Held {
+		rows = append(rows, policyRow{
+			kind:    policyRowHeld,
+			id:      raw.Held[i].ID,
+			held:    h,
+			rawHeld: raw.Held[i],
+		})
 	}
-	for _, r := range cp.Rules {
-		rows = append(rows, policyRow{kind: policyRowRule, id: r.ID, rule: r})
+	for i, r := range cp.Rules {
+		rows = append(rows, policyRow{
+			kind:    policyRowRule,
+			id:      raw.Rules[i].ID,
+			rule:    r,
+			rawRule: raw.Rules[i],
+		})
 	}
 	p.rows = rows
 
-	// Preserve selection on the same opaque ID across refreshed row order.
+	// Preserve selection on the same opaque raw ID across refreshed row order.
 	if p.selID != "" {
 		for i, row := range rows {
 			if row.kind == p.selKind && row.id == p.selID {
@@ -390,36 +325,40 @@ func (p *policySheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if row.kind == policyRowHeld {
-		return p.handleHeldKey(m, ks, row.held)
+		return p.handleHeldKey(m, ks, row)
 	}
-	return p.handleRuleKey(m, ks, row.rule)
+	return p.handleRuleKey(m, ks, row)
 }
 
-func (p *policySheet) handleHeldKey(m *Model, ks string, h api.HeldRequest) tea.Cmd {
+func (p *policySheet) handleHeldKey(m *Model, ks string, row policyRow) tea.Cmd {
 	pc, ok := unclean(p.conn).(policyConn)
 	if !ok {
 		return nil
 	}
-	target := formatPolicyHostPort(h.Host, h.Port)
+	raw := row.rawHeld
+	dispTarget := formatPolicyHostPort(row.held.Host, row.held.Port)
+	layerTarget := formatRuleTargetForLayer(raw)
 	switch ks {
 	case "o":
-		return p.runHoldAction(m, pc, h.ID, "once", "", "", fmt.Sprintf("Allowed %s once in %s.", target, p.sessionName))
+		return p.runHoldAction(m, pc, raw.ID, "once", "", "", layerTarget, fmt.Sprintf("Allowed %s once in %s.", dispTarget, p.sessionName))
 	case "enter":
-		return p.runHoldAction(m, pc, h.ID, "session", "", "", fmt.Sprintf("Granted %s to %s for this session.", target, p.sessionName))
+		return p.runHoldAction(m, pc, raw.ID, "session", "", "", layerTarget, fmt.Sprintf("Granted %s to %s for this session.", dispTarget, p.sessionName))
 	case "r":
-		if p.snap == nil || strings.TrimSpace(p.snap.Repo) == "" {
+		if p.rawSnap == nil || strings.TrimSpace(p.rawSnap.Repo) == "" {
 			return m.toast(toastInfo, "This session has no repository layer.")
 		}
-		return p.runHoldAction(m, pc, h.ID, "session", "repo", p.snap.Repo, fmt.Sprintf("Granted %s for repository %s.", target, p.snap.Repo))
+		dispRepo := p.snap.Repo
+		return p.runHoldAction(m, pc, raw.ID, "session", "repo", p.rawSnap.Repo, layerTarget, fmt.Sprintf("Granted %s for repository %s.", dispTarget, dispRepo))
 	case "f":
-		if p.snap == nil || strings.TrimSpace(p.snap.Profile) == "" {
+		if p.rawSnap == nil || strings.TrimSpace(p.rawSnap.Profile) == "" {
 			return m.toast(toastInfo, "This session has no profile.")
 		}
-		return p.runHoldAction(m, pc, h.ID, "session", "profile", p.snap.Profile, fmt.Sprintf("Granted %s for profile %s.", target, p.snap.Profile))
+		dispProfile := p.snap.Profile
+		return p.runHoldAction(m, pc, raw.ID, "session", "profile", p.rawSnap.Profile, layerTarget, fmt.Sprintf("Granted %s for profile %s.", dispTarget, dispProfile))
 	case "x":
 		p.busyOp = true
-		token, conn, sid, holdID := p.token, p.conn, p.sessionID, h.ID
-		notice := fmt.Sprintf("Refused %s in %s.", target, p.sessionName)
+		token, conn, sid, holdID := p.token, p.conn, p.sessionID, raw.ID
+		notice := fmt.Sprintf("Refused %s in %s.", dispTarget, p.sessionName)
 		return m.bgCmd(func(bgCtx context.Context) tea.Msg {
 			cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 			defer cancel()
@@ -433,67 +372,57 @@ func (p *policySheet) handleHeldKey(m *Model, ks string, h api.HeldRequest) tea.
 	return nil
 }
 
-func (p *policySheet) runHoldAction(m *Model, pc policyConn, holdID, action, layerKind, layerName, notice string) tea.Cmd {
+func (p *policySheet) runHoldAction(m *Model, pc policyConn, holdID, action, layerKind, layerName, layerTarget, notice string) tea.Cmd {
 	p.busyOp = true
 	token, conn, sid := p.token, p.conn, p.sessionID
-	var target string
-	if row, ok := p.selectedRow(); ok && row.kind == policyRowHeld {
-		target = formatRuleTargetForLayer(row.held)
+	var host *client.Host
+	if hc := m.hostByName(p.host); hc != nil {
+		hCopy := hc.host
+		host = &hCopy
 	}
 	be, eng := m.be, m.eng
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
+		if layerKind != "" && layerTarget != "" {
+			if cerr := checkPolicyLayerRuleAllowed(cctx, be, eng, host, layerKind, layerName, "allow", layerTarget); cerr != nil {
+				return policyActionMsg{token: token, conn: conn, err: cerr}
+			}
+		}
 		snap, err := pc.AnswerHold(cctx, sid, holdID, action)
 		if err != nil {
 			return policyActionMsg{token: token, conn: conn, err: err}
 		}
 		layerSaved := false
-		if layerKind != "" && target != "" {
-			if serr := savePolicyLayerRule(cctx, be, eng, layerKind, layerName, "allow", target); serr != nil {
-				return policyActionMsg{token: token, conn: conn, snap: snap, err: serr}
+		if layerKind != "" && layerTarget != "" {
+			var serr error
+			layerSaved, serr = savePolicyLayerRule(cctx, be, eng, layerKind, layerName, "allow", layerTarget)
+			if serr != nil {
+				return policyActionMsg{token: token, conn: conn, snap: snap, layerSaved: layerSaved, err: serr}
 			}
-			layerSaved = true
 		}
 		return policyActionMsg{token: token, conn: conn, snap: snap, notice: notice, layerSaved: layerSaved}
 	})
 }
 
-func (p *policySheet) handleRuleKey(m *Model, ks string, r api.PolicyRule) tea.Cmd {
+func (p *policySheet) handleRuleKey(m *Model, ks string, row policyRow) tea.Cmd {
 	if ks != "delete" && ks != "backspace" {
 		return nil
 	}
-	if !r.Removable {
-		return m.toast(toastInfo, fmt.Sprintf("Cannot remove rule from %s here.", r.Layer))
+	if !row.rawRule.Removable {
+		return m.toast(toastInfo, fmt.Sprintf("Cannot remove rule from %s here.", row.rule.Layer))
 	}
 	pc, ok := unclean(p.conn).(policyConn)
 	if !ok {
 		return nil
 	}
 	p.busyOp = true
-	token, conn, sid, ruleID := p.token, p.conn, p.sessionID, r.ID
-	notice := fmt.Sprintf("Revoked %s from %s.", r.Target, p.sessionName)
+	token, conn, sid, ruleID := p.token, p.conn, p.sessionID, row.rawRule.ID
+	notice := fmt.Sprintf("Revoked %s from %s.", row.rule.Target, p.sessionName)
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 		defer cancel()
 		snap, err := pc.PolicyRemove(cctx, sid, ruleID)
 		return policyActionMsg{token: token, conn: conn, snap: snap, notice: notice, err: err}
 	})
-}
-
-func savePolicyLayerRule(ctx context.Context, be Backend, eng *engine.Engine, layerKind, layerName, action, target string) error {
-	if w, ok := be.(policyConfigWriter); ok {
-		return w.AddPolicyRule(ctx, layerKind, layerName, action, target)
-	}
-	res, err := eng.AddConfigPolicyRule(ctx, engine.AddConfigPolicyRuleRequest{
-		LayerKind: layerKind,
-		LayerName: layerName,
-		Action:    action,
-		Door:      api.DefaultPolicyDoor,
-		Target:    target,
-	})
-	if err != nil {
-		return err
-	}
-	return res.PushErr
 }

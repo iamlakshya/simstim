@@ -99,11 +99,11 @@ func (m *Model) onPolicyLogLoaded(msg policyLogLoadedMsg) tea.Cmd {
 	ps.loading = false
 	h := m.hostByName(ps.host)
 	if h == nil || !h.online() || h.conn != msg.conn {
-		ps.staleErr = policyConnChangedError(ps.host)
+		ps.recordError(policyConnChangedError(ps.host))
 		return nil
 	}
 	if msg.err != nil {
-		ps.err = msg.err
+		ps.recordError(msg.err)
 		return nil
 	}
 	ps.err = nil
@@ -113,6 +113,16 @@ func (m *Model) onPolicyLogLoaded(msg policyLogLoadedMsg) tea.Cmd {
 	listH := max(m.height-10, 3)
 	ps.top = max(len(ps.entries)-listH, 0)
 	return nil
+}
+
+func (p *policyLogSheet) recordError(err error) {
+	if len(p.entries) > 0 {
+		p.staleErr = err
+		p.err = nil
+		return
+	}
+	p.err = err
+	p.staleErr = nil
 }
 
 func (p *policyLogSheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
@@ -135,12 +145,7 @@ func (p *policyLogSheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		}
 		h := m.hostByName(p.host)
 		if h == nil || !h.online() || h.conn == nil {
-			err := policyHostOfflineError(p.host, h)
-			if len(p.entries) > 0 {
-				p.staleErr = err
-			} else {
-				p.err = err
-			}
+			p.recordError(policyHostOfflineError(p.host, h))
 			return nil
 		}
 		if h.conn != p.conn {
@@ -182,8 +187,11 @@ func (p *policyLogSheet) view(m *Model) string {
 func (p *policyLogSheet) renderBody(m *Model, cw int) []string {
 	var head []string
 	if p.staleErr != nil {
-		msg, _ := errText(p.staleErr)
+		msg, hint := errText(p.staleErr)
 		head = append(head, sWarning.Render(trunc("Stale view: "+msg, cw)))
+		if hint != "" {
+			head = append(head, sFaint.Render(trunc("Try: "+hint, cw)))
+		}
 	}
 	if len(p.entries) == 0 {
 		head = append(head, sFaint.Render("No policy log entries yet."))

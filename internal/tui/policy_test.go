@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func policyTestBackend() *fakeBackend {
@@ -403,5 +406,154 @@ func TestPolicySheetFailedAnswerHoldDoesNotMutateConfig(t *testing.T) {
 	}
 	if !sawErrToast {
 		t.Fatalf("expected error toast with policy_locked on failed AnswerHold, got toasts=%+v", hs.m.toasts.shown)
+	}
+}
+
+func TestPolicySheetRawIdentifiersPreservedForLongProfileAndHoldID(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	longProfile := "profile-" + strings.Repeat("a", 70) // 78 runes > 64-rune display cap
+	longHoldID := "hold-" + strings.Repeat("b", 70)     // 75 runes > 64-rune display cap
+	longRuleID := "rule-" + strings.Repeat("c", 70)     // 75 runes > 64-rune display cap
+	snap := st.policySnap["s4"]
+	snap.Profile = longProfile
+	snap.Held[0].ID = longHoldID
+	snap.Rules[0].ID = longRuleID
+	snap.Rules[0].Removable = true
+	st.policySnap["s4"] = snap
+
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter", "p")
+
+	// Pressing 'f' must target the full untruncated profile name and full raw hold ID.
+	hs.key("f")
+	if len(be.policyRulesAdded) != 1 || be.policyRulesAdded[0] != "profile:"+longProfile+" allow api.example.com" {
+		t.Fatalf("policyRulesAdded = %v, want full untruncated profile %q", be.policyRulesAdded, longProfile)
+	}
+	foundAnswer := false
+	for _, c := range be.callList() {
+		if c == "hold.answer atlas-dev s4 "+longHoldID+" session" {
+			foundAnswer = true
+		}
+	}
+	if !foundAnswer {
+		t.Fatalf("AnswerHold did not receive raw untruncated hold ID %q; calls=%v", longHoldID, be.callList())
+	}
+
+	// Move past remaining held row h2 to the removable rule and delete it with its full raw rule ID.
+	hs.key("down", "delete")
+	foundRm := false
+	for _, c := range be.callList() {
+		if c == "policy.rm atlas-dev s4 "+longRuleID {
+			foundRm = true
+		}
+	}
+	if !foundRm {
+		t.Fatalf("PolicyRemove did not receive raw untruncated rule ID %q; calls=%v", longRuleID, be.callList())
+	}
+}
+
+func TestPolicySheetLocalLockBlocksAnswerHoldAndPushErrStillReloadsSettings(t *testing.T) {
+	// 1. A local [lock] in config.toml blocks 'f' before calling AnswerHold.
+	store := client.NewStore(client.Roots{ConfigDir: t.TempDir()})
+	if err := os.MkdirAll(store.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgTOML := "[lock.network]\ndeny = [\"api.example.com\"]\n\n[profiles.review]\n"
+	if err := os.WriteFile(store.SettingsPath(), []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	be := policyTestBackend()
+	// Wrap fakeBackend without policyConfigWriter so runHoldAction uses m.eng (real store).
+	type baseOnly struct{ Backend }
+	hs := newHarness(t, be, 100, 24)
+	hs.m.be = baseOnly{be}
+	hs.m.eng = engine.New(engine.Deps{Store: store})
+	hs.key("enter", "p")
+
+	beforeCalls := len(be.callList())
+	hs.key("f")
+	for _, c := range be.callList()[beforeCalls:] {
+		if strings.HasPrefix(c, "hold.answer ") {
+			t.Fatalf("AnswerHold was called despite local [lock] refusal: %v", be.callList()[beforeCalls:])
+		}
+	}
+	if len(hs.m.toasts.shown) == 0 || hs.m.toasts.shown[len(hs.m.toasts.shown)-1].kind != toastError {
+		t.Fatalf("expected error toast for local [lock] refusal, got %+v", hs.m.toasts.shown)
+	}
+
+	// 2. When config.toml saved locally (layerSaved=true) and only push failed
+	// (err != nil), onPolicyAction still triggers settings reload and session refresh.
+	be2 := policyTestBackend()
+	hs2 := newHarness(t, be2, 100, 24)
+	hs2.key("enter", "p")
+	ps := hs2.m.modal.(*policySheet)
+	be2.mu.Lock()
+	be2.state["atlas-dev"].sessions[0].Name = "refreshed-after-push-err"
+	be2.mu.Unlock()
+	nextSnap := *ps.rawSnap
+	nextSnap.Revision++
+	nextSnap.Held = nil
+	seqBefore := hs2.m.settingsSeq
+	hs2.do(hs2.m.onPolicyAction(policyActionMsg{
+		token:      ps.token,
+		conn:       ps.conn,
+		snap:       nextSnap,
+		layerSaved: true,
+		err:        &client.UserError{Msg: "push failed on another host", Hint: "Retry policy push.", Code: "push_failed"},
+	}))
+	if hs2.m.settingsSeq <= seqBefore {
+		t.Fatalf("onPolicyAction did not reload settings after partial push failure (seq %d <= %d)", hs2.m.settingsSeq, seqBefore)
+	}
+	if got := hs2.m.hostByName("atlas-dev").sessions[0].Name; got != "refreshed-after-push-err" {
+		t.Fatalf("onPolicyAction did not refresh host sessions after partial push failure: got %q", got)
+	}
+}
+
+func TestPolicyLogSheetFailedRefreshShowsStaleWarningAndHint(t *testing.T) {
+	be := policyTestBackend()
+	st := be.state["atlas-dev"]
+	st.policyLog = map[string][]api.PolicyLogEntry{
+		"s4": {{
+			Time:    now.Add(-5 * time.Second).UTC().Format(time.RFC3339),
+			Door:    api.DefaultPolicyDoor,
+			Event:   "allow",
+			Session: "s4",
+			Detail:  "api.stripe.com",
+		}},
+	}
+	hs := newHarness(t, be, 100, 24)
+	hs.key("enter")
+	hs.do(hs.m.openPolicyLogSheet())
+	pl := hs.m.modal.(*policyLogSheet)
+
+	// Failed Ctrl+R refresh with existing entries marks view stale with recovery hint.
+	hs.do(hs.m.onPolicyLogLoaded(policyLogLoadedMsg{
+		token: pl.token,
+		conn:  pl.conn,
+		err: &client.UserError{
+			Msg:  "log refresh timed out",
+			Hint: "Press Ctrl+R to retry.",
+			Code: "timeout",
+		},
+	}))
+	if pl.staleErr == nil || pl.err != nil {
+		t.Fatalf("after failed refresh with entries: staleErr=%v err=%v, want staleErr set and err nil", pl.staleErr, pl.err)
+	}
+	screen := plainScreen(hs.m)
+	if !strings.Contains(screen, "Stale view: log refresh timed out") || !strings.Contains(screen, "Press Ctrl+R to retry.") || !strings.Contains(screen, "api.stripe.com") {
+		t.Fatalf("failed refresh did not show stale warning, hint and prior entries:\n%s", screen)
+	}
+
+	// Connection change with zero loaded entries sets pl.err (not staleErr alongside empty state).
+	pl.entries = nil
+	pl.staleErr = nil
+	hs.do(hs.m.onPolicyLogLoaded(policyLogLoadedMsg{
+		token: pl.token,
+		conn:  &fakeConn{be: be, name: "atlas-dev", done: make(chan struct{})},
+	}))
+	if pl.err == nil || pl.staleErr != nil {
+		t.Fatalf("connection change with no entries: err=%v staleErr=%v, want err set and staleErr nil", pl.err, pl.staleErr)
 	}
 }
