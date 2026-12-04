@@ -341,12 +341,23 @@ func saveFactsCacheUpdates(ctx context.Context, updates map[string]CachedHostFac
 }
 
 func marshalBoundedFactsCache(cur, keep map[string]CachedHostFacts) ([]byte, bool) {
+	return marshalBoundedFactsCacheWith(cur, keep, encodeFactsCacheDoc)
+}
+
+func encodeFactsCacheDoc(hosts map[string]CachedHostFacts) ([]byte, error) {
+	b, err := json.MarshalIndent(factsCacheDoc{Version: 1, Hosts: hosts}, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode facts cache: %w", err)
+	}
+	return append(b, '\n'), nil
+}
+
+func marshalBoundedFactsCacheWith(cur, keep map[string]CachedHostFacts, encodeFn func(map[string]CachedHostFacts) ([]byte, error)) ([]byte, bool) {
 	encode := func(hosts map[string]CachedHostFacts) ([]byte, bool) {
-		b, err := json.MarshalIndent(factsCacheDoc{Version: 1, Hosts: hosts}, "", "  ")
+		b, err := encodeFn(hosts)
 		if err != nil {
 			return nil, false
 		}
-		b = append(b, '\n')
 		return b, int64(len(b)) <= maxFactsCacheBytes
 	}
 	if b, ok := encode(cur); ok {
@@ -358,6 +369,9 @@ func marshalBoundedFactsCache(cur, keep map[string]CachedHostFacts) ([]byte, boo
 			evictable = append(evictable, k)
 		}
 	}
+	if len(evictable) == 0 {
+		return nil, false
+	}
 	sort.Slice(evictable, func(i, j int) bool {
 		ti, tj := cur[evictable[i]].At, cur[evictable[j]].At
 		if !ti.Equal(tj) {
@@ -365,13 +379,34 @@ func marshalBoundedFactsCache(cur, keep map[string]CachedHostFacts) ([]byte, boo
 		}
 		return evictable[i] < evictable[j]
 	})
-	for _, k := range evictable {
-		delete(cur, k)
-		if b, ok := encode(cur); ok {
-			return b, true
+	buildSubset := func(drop int) map[string]CachedHostFacts {
+		dropped := make(map[string]struct{}, drop)
+		for _, k := range evictable[:drop] {
+			dropped[k] = struct{}{}
+		}
+		sub := make(map[string]CachedHostFacts, len(cur)-drop)
+		for k, v := range cur {
+			if _, ok := dropped[k]; !ok {
+				sub[k] = v
+			}
+		}
+		return sub
+	}
+	bestBytes, ok := encode(buildSubset(len(evictable)))
+	if !ok {
+		return nil, false
+	}
+	lo, hi := 1, len(evictable)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if b, fits := encode(buildSubset(mid)); fits {
+			bestBytes = b
+			hi = mid
+		} else {
+			lo = mid + 1
 		}
 	}
-	return nil, false
+	return bestBytes, true
 }
 
 // ParseNoRoomFacts extracts fresh HostFacts embedded in a host's no_room error

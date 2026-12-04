@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -183,5 +184,57 @@ func TestSaveFactsCacheUpdatesEnforcesSizeCapAndPreservesValidFile(t *testing.T)
 	}
 	if _, ok := after["giant"]; ok {
 		t.Fatalf("oversized giant entry should not have been published: %+v", after)
+	}
+
+	// Binary-search eviction bounds marshal passes to O(log N) when many hosts are evicted,
+	// and fails oversized protected updates in 2 passes instead of N+1.
+	maxFactsCacheBytes = 4096
+	many := map[string]CachedHostFacts{}
+	for i := range 64 {
+		many[fmt.Sprintf("h-%02d", i)] = CachedHostFacts{
+			At:    t0.Add(time.Duration(i) * time.Second),
+			Facts: api.HostFacts{At: t0.Add(time.Duration(i) * time.Second), CPUs: 4},
+		}
+	}
+	keep := map[string]CachedHostFacts{
+		"keep-host": {At: t0.Add(time.Hour), Facts: api.HostFacts{At: t0.Add(time.Hour), CPUs: 8}},
+	}
+	many["keep-host"] = keep["keep-host"]
+	encodes := 0
+	b, ok := marshalBoundedFactsCacheWith(many, keep, func(m map[string]CachedHostFacts) ([]byte, error) {
+		encodes++
+		return encodeFactsCacheDoc(m)
+	})
+	if !ok || int64(len(b)) > maxFactsCacheBytes {
+		t.Fatalf("binary-search eviction failed: ok=%v len=%d cap=%d", ok, len(b), maxFactsCacheBytes)
+	}
+	if encodes > 10 {
+		t.Fatalf("binary-search eviction ran %d marshals for 64 hosts, want <= 10", encodes)
+	}
+	var decoded factsCacheDoc
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatalf("unmarshal evicted cache: %v", err)
+	}
+	if _, ok := decoded.Hosts["keep-host"]; !ok {
+		t.Fatal("protected keep-host was evicted")
+	}
+	if _, ok := decoded.Hosts["h-00"]; ok {
+		t.Fatal("oldest evictable host h-00 was not evicted")
+	}
+	if _, ok := decoded.Hosts["h-63"]; !ok {
+		t.Fatal("newest evictable host h-63 was evicted")
+	}
+
+	// Oversized protected update must fail in 2 passes without marshaling every subset.
+	oversizedKeep := map[string]CachedHostFacts{
+		"huge": {At: t0.Add(time.Hour), Facts: api.HostFacts{Images: []string{strings.Repeat("z", 5000)}}},
+	}
+	many["huge"] = oversizedKeep["huge"]
+	encodes = 0
+	if _, ok := marshalBoundedFactsCacheWith(many, oversizedKeep, func(m map[string]CachedHostFacts) ([]byte, error) {
+		encodes++
+		return encodeFactsCacheDoc(m)
+	}); ok || encodes != 2 {
+		t.Fatalf("oversized keep eviction = (ok=%v, encodes=%d), want (false, 2)", ok, encodes)
 	}
 }
