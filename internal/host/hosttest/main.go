@@ -69,9 +69,12 @@ func runHelperSubcommand(args []string) bool {
 	switch args[0] {
 	case "bridge":
 		applyTestHooks()
-		mustRun(host.RunBridgeWithOptions(host.BridgeInput(os.Stdin, args[1:]), os.Stdout, host.BridgeOptions{
+		err := host.RunBridgeWithOptions(host.BridgeInput(os.Stdin, args[1:]), os.Stdout, host.BridgeOptions{
 			WalledStoppedSFTP: supervisor.ServeStoppedSFTPWithCancel,
-		}))
+		})
+		host.EndBridge()
+		supervisor.WaitPendingCleanups()
+		mustRun(err)
 		return true
 	case "wall-init":
 		applyTestHooks()
@@ -98,7 +101,9 @@ func runHelperSubcommand(args []string) bool {
 	case "holder":
 		mustRun(host.RunHolder(args[1]))
 	case "supervise":
-		mustRun(supervisor.Run(args[1]))
+		err := supervisor.Run(args[1])
+		supervisor.WaitPendingCleanups()
+		mustRun(err)
 	case "egress":
 		mustRun(egress.Run(args[1]))
 	case "hook":
@@ -118,7 +123,9 @@ func runHelperSubcommand(args []string) bool {
 	case "dial-port":
 		mustRun(host.RunDialPort(args[1:], os.Stdin, os.Stdout))
 	case "pull-bundle":
-		mustRun(host.RunPullBundle(args[1], os.Stdin, os.Stdout, supervisor.PullBundle))
+		err := host.RunPullBundle(args[1], os.Stdin, os.Stdout, supervisor.PullBundle)
+		supervisor.WaitPendingCleanups()
+		mustRun(err)
 	}
 	return true
 }

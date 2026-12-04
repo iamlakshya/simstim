@@ -46,6 +46,7 @@ Usage:
 func newCommands() map[string]func(args []string) error {
 	return map[string]func(args []string) error{
 		"bridge": func(args []string) error {
+			defer supervisor.WaitPendingCleanups()
 			err := host.RunBridgeWithOptions(host.BridgeInput(os.Stdin, args), os.Stdout, host.BridgeOptions{
 				WalledStoppedSFTP: supervisor.ServeStoppedSFTPWithCancel,
 			})
@@ -151,6 +152,7 @@ func runSupervise(args []string) error {
 	if len(args) != 1 {
 		return host.UserError("usage", fmt.Sprintf("usage: %s supervise <id>", brand.HostBinary), fmt.Sprintf("start sessions with %s new", brand.HostBinary))
 	}
+	defer supervisor.WaitPendingCleanups()
 	return supervisor.Run(args[0])
 }
 
@@ -194,6 +196,7 @@ func runPullBundle(args []string) error {
 	if len(args) != 1 {
 		return host.UserError("usage", fmt.Sprintf("usage: %s pull-bundle <id>", brand.HostBinary), fmt.Sprintf("pass a session ID from %s ls", brand.HostBinary))
 	}
+	defer supervisor.WaitPendingCleanups()
 	return host.RunPullBundle(args[0], os.Stdin, os.Stdout, supervisor.PullBundle)
 }
 

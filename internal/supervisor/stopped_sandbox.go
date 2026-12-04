@@ -37,6 +37,22 @@ var (
 	stoppedCleanupRetryIntervalForTest time.Duration
 )
 
+// SetStoppedCleanupTimeoutsForTest overrides stoppedSandbox close and deferred
+// retry timeouts in tests and returns a cleanup function that restores them.
+func SetStoppedCleanupTimeoutsForTest(stopTimeout, waitTimeout, retryInterval time.Duration) func() {
+	origStop := stoppedCloseStopTimeoutForTest
+	origWait := stoppedCloseWaitTimeoutForTest
+	origRetry := stoppedCleanupRetryIntervalForTest
+	stoppedCloseStopTimeoutForTest = stopTimeout
+	stoppedCloseWaitTimeoutForTest = waitTimeout
+	stoppedCleanupRetryIntervalForTest = retryInterval
+	return func() {
+		stoppedCloseStopTimeoutForTest = origStop
+		stoppedCloseWaitTimeoutForTest = origWait
+		stoppedCleanupRetryIntervalForTest = origRetry
+	}
+}
+
 // stoppedCleanupTracker owns deferred cleanup for temporary stopped sandboxes
 // whose Wait did not confirm exit before Close returned. Each handed-off entry
 // retains the session lock and retries Kill until Wait returns, then runs
@@ -47,6 +63,15 @@ type stoppedCleanupTracker struct {
 }
 
 var stoppedCleanups stoppedCleanupTracker
+
+// WaitPendingCleanups blocks until any deferred unconfirmed-sandbox cleanup
+// goroutines have observed sandbox exit, run Destroy, removed temporary
+// directories, and released retained session locks. Host helper entry points
+// call this before process exit so deferred cleanup and flock ownership are
+// not terminated prematurely while a sandbox may still be running.
+func WaitPendingCleanups() {
+	stoppedCleanups.wg.Wait()
+}
 
 func (t *stoppedCleanupTracker) handoff(primaryID string, sb Sandbox, waitDone <-chan struct{}, tmpDir string, unlock func()) {
 	handoffCleanup(t, primaryID, sb, waitDone, tmpDir, unlock, "stopped_sandbox_cleanup_failed", "destroy temporary stopped sandbox after late exit")
