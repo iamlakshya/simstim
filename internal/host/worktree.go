@@ -154,6 +154,9 @@ func removeWorktree(g *GitInfo) (string, *proto.Error) {
 	}
 	ans, err := gitOp(gitOpWorktreeRemove, gitOpRequest{Git: g})
 	if err != nil {
+		if pe := asProtoError(err); pe != nil && pe.Code == "worktree_kept" {
+			return pe.Message, pe
+		}
 		return keptWorktree(g, err), asProtoError(err)
 	}
 	return ans.Result, nil
@@ -181,12 +184,14 @@ func removeWorktreeHere(ctx context.Context, g *GitInfo) (string, error) {
 		return "", asUserError(err, "worktree", hint)
 	}
 	if dirty != "" || ahead > 0 {
-		return fmt.Sprintf("kept the worktree %s (branch %s): it has %s and %s", g.Worktree, g.Branch,
-			plural(ahead, "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files")), nil
+		msg := fmt.Sprintf("kept the worktree %s (branch %s): it has %s and %s", g.Worktree, g.Branch,
+			plural(ahead, "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files"))
+		return "", UserError("worktree_kept", msg, hint)
 	}
 	// Unlock only after deciding to remove so a kept worktree stays locked.
 	_, _ = gitRun(ctx, g.RepoRoot, "worktree", "unlock", g.Worktree)
 	if _, err := gitRun(ctx, g.RepoRoot, "worktree", "remove", g.Worktree); err != nil {
+		_, _ = gitRun(ctx, g.RepoRoot, "worktree", "lock", "--reason", brand.DisplayName+" worktree kept", g.Worktree)
 		return "", asUserError(err, "worktree", hint)
 	}
 	if _, err := gitRun(ctx, g.RepoRoot, "branch", "-D", g.Branch); err != nil {

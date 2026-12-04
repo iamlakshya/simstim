@@ -373,3 +373,42 @@ func TestCopyWorktreeIncludeBudgetsAndRootError(t *testing.T) {
 		}
 	})
 }
+
+// A FIFO swapped in place of an intermediate traversal directory between glob
+// discovery and directory open must not block the copy.
+func TestCopyWorktreeIncludeDirToFIFORace(t *testing.T) {
+	base := t.TempDir()
+	root, wt := filepath.Join(base, "repo"), filepath.Join(base, "wt")
+	put(t, filepath.Join(root, "sub", "a.env"), "A=1\n", 0o644)
+	put(t, filepath.Join(root, includeFile), "sub/*.env\n", 0o644)
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	subPath := filepath.Join(root, "sub")
+	old := beforeOpenDir
+	beforeOpenDir = func(dir string) {
+		if dir == "sub" {
+			_ = os.RemoveAll(subPath)
+			if err := syscall.Mkfifo(subPath, 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	defer func() { beforeOpenDir = old }()
+
+	done := make(chan []skippedCopy, 1)
+	go func() { done <- copyWorktreeInclude(root, wt) }()
+	select {
+	case s := <-done:
+		why := skipReasons(s)
+		if !strings.Contains(why["sub/*.env"], "changed while it was copied") || !missing(filepath.Join(wt, "sub", "a.env")) {
+			t.Fatalf("dir-to-FIFO race skipped = %+v", s)
+		}
+	case <-time.After(10 * time.Second):
+		if f, err := os.OpenFile(subPath, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+		t.Fatal("glob traversal blocked on a directory replaced with a FIFO")
+	}
+}

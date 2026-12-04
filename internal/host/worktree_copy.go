@@ -272,9 +272,9 @@ func globElem(src *os.Root, dir, elem string, budget *includeBudget) ([]string, 
 	if _, err := path.Match(elem, ""); err != nil {
 		return nil, "the pattern is not valid: " + err.Error()
 	}
-	f, err := src.Open(dir)
-	if err != nil {
-		return nil, "its folder " + dir + " cannot be read inside the repository: " + err.Error()
+	f, why := openDir(src, dir)
+	if why != "" {
+		return nil, why
 	}
 	defer f.Close()
 	entries, err := f.ReadDir(budget.lim.maxDirEntries + 1)
@@ -294,6 +294,30 @@ func globElem(src *os.Root, dir, elem string, budget *includeBudget) ([]string, 
 		}
 	}
 	return out, ""
+}
+
+// beforeOpenDir runs right before openDir opens a directory during glob
+// traversal. Tests use it to swap a directory with a FIFO after discovery.
+var beforeOpenDir func(dir string)
+
+// openDir opens dir inside src without blocking and requiring a directory, so
+// a FIFO swapped in after glob discovery cannot hang the copy.
+func openDir(src *os.Root, dir string) (*os.File, string) {
+	if beforeOpenDir != nil {
+		beforeOpenDir(dir)
+	}
+	f, err := src.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENOTDIR) {
+			return nil, "its folder " + dir + " changed while it was copied"
+		}
+		return nil, "its folder " + dir + " cannot be read inside the repository: " + err.Error()
+	}
+	if st, err := f.Stat(); err != nil || !st.IsDir() {
+		f.Close()
+		return nil, "its folder " + dir + " changed while it was copied"
+	}
+	return f, ""
 }
 
 // openRegular opens name in r for reading, where st is its Lstat. It opens

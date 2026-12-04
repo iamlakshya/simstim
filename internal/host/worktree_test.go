@@ -2,11 +2,14 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func wtGit(t *testing.T, dir string, args ...string) string {
@@ -65,11 +68,12 @@ func TestWorktreeDetachedHeadProtectedOnRemoveAndCheck(t *testing.T) {
 	}
 
 	note, err := removeWorktreeHere(context.Background(), gi)
-	if err != nil {
-		t.Fatalf("removeWorktreeHere: %v", err)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "worktree_kept" || pe.Hint == "" {
+		t.Fatalf("removeWorktreeHere = (%q, %v), want worktree_kept proto.Error with hint", note, err)
 	}
-	if !strings.Contains(note, "kept the worktree") || !strings.Contains(note, "1 new commit") {
-		t.Fatalf("removeWorktreeHere = %q, want kept with 1 new commit", note)
+	if !strings.Contains(pe.Message, "kept the worktree") || !strings.Contains(pe.Message, "1 new commit") {
+		t.Fatalf("worktree_kept message = %q, want kept with 1 new commit", pe.Message)
 	}
 	if _, statErr := os.Stat(gi.Worktree); statErr != nil {
 		t.Fatalf("worktree was removed despite detached commit: %v", statErr)
@@ -146,5 +150,68 @@ func TestRemoveWorktreeReportsFailedBranchDelete(t *testing.T) {
 	}
 	if !strings.Contains(note, "could not remove branch") {
 		t.Fatalf("removeWorktreeHere = %q, want branch-delete warning", note)
+	}
+}
+
+func TestRemoveWorktreeKeptErrorAndRelockOnFailure(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repo := initWorktreeTestRepo(t)
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sub", "tracked.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, repo, "add", "sub/tracked.txt")
+	wtGit(t, repo, "commit", "-m", "add sub")
+
+	// 1. Dirty worktree returns worktree_kept *proto.Error via removeWorktree
+	// without wrapping in "could not check it".
+	dirtyGI, err := makeWorktree(repo, "dirtywt", "id4", "")
+	if err != nil {
+		t.Fatalf("makeWorktree(dirty): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirtyGI.Worktree, "uncommitted.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	msg, kept := removeWorktree(dirtyGI)
+	if kept == nil || kept.Code != "worktree_kept" || kept.Hint == "" {
+		t.Fatalf("removeWorktree(dirty) = (%q, %+v), want worktree_kept error with hint", msg, kept)
+	}
+	if !strings.Contains(msg, "kept the worktree") || strings.Contains(msg, "could not check it") {
+		t.Fatalf("removeWorktree(dirty) msg = %q, want direct kept message", msg)
+	}
+
+	// 2. When git worktree remove fails after unlock (for example on an
+	// initialized submodule), the worktree is re-locked.
+	subRepo := t.TempDir()
+	wtGit(t, subRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(subRepo, "mod.txt"), []byte("m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wtGit(t, subRepo, "add", "mod.txt")
+	wtGit(t, subRepo, "commit", "-m", "sub init")
+	wtGit(t, repo, "-c", "protocol.file.allow=always", "submodule", "add", subRepo, "mod")
+	wtGit(t, repo, "commit", "-m", "add submodule")
+
+	failGI, err := makeWorktree(repo, "failrm", "id5", "")
+	if err != nil {
+		t.Fatalf("makeWorktree(failrm): %v", err)
+	}
+	wtGit(t, failGI.Worktree, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+
+	if _, rerr := removeWorktreeHere(context.Background(), failGI); rerr == nil {
+		t.Fatal("removeWorktreeHere succeeded despite initialized submodule")
+	}
+	list := wtGit(t, repo, "worktree", "list", "--porcelain")
+	stanzas := strings.Split(list, "\n\n")
+	foundLocked := false
+	for _, st := range stanzas {
+		if strings.Contains(st, failGI.Worktree) && strings.Contains(st, "locked") {
+			foundLocked = true
+		}
+	}
+	if !foundLocked {
+		t.Fatalf("failed worktree remove left worktree unlocked:\n%s", list)
 	}
 }
