@@ -210,6 +210,28 @@ func PullSessionConversationOnCloser(ctx context.Context, sc *sftp.Client, close
 	return pullSessionConversationOn(ctx, sc, closer, s, localProjectDir, opt)
 }
 
+func beginConvStageContext(ctx context.Context, closer io.Closer, timeout time.Duration) (context.Context, func()) {
+	stageCtx := ctx
+	var stageCancel context.CancelFunc
+	if timeout > 0 {
+		stageCtx, stageCancel = context.WithTimeout(ctx, timeout)
+	}
+	var stopStage func() bool
+	if closer != nil {
+		stopStage = context.AfterFunc(stageCtx, func() { _ = closer.Close() })
+	}
+	return stageCtx, func() {
+		if stopStage != nil {
+			stopStage()
+			stopStage = nil
+		}
+		if stageCancel != nil {
+			stageCancel()
+			stageCancel = nil
+		}
+	}
+}
+
 func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, closer io.Closer, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
 	if err := ctx.Err(); err != nil {
 		if closer != nil {
@@ -239,25 +261,7 @@ func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, closer io.C
 	}
 	opt.MaxEntries = maxEntries
 
-	stageCtx := ctx
-	var stageCancel context.CancelFunc
-	var stopStage func() bool
-	if opt.TransferTimeout > 0 {
-		stageCtx, stageCancel = context.WithTimeout(ctx, opt.TransferTimeout)
-	}
-	if closer != nil {
-		stopStage = context.AfterFunc(stageCtx, func() { _ = closer.Close() })
-	}
-	releaseStage := func() {
-		if stopStage != nil {
-			stopStage()
-			stopStage = nil
-		}
-		if stageCancel != nil {
-			stageCancel()
-			stageCancel = nil
-		}
-	}
+	stageCtx, releaseStage := beginConvStageContext(ctx, closer, opt.TransferTimeout)
 	defer releaseStage()
 
 	files, targetDir, skipped, err := listRemoteConversationFiles(stageCtx, sc, s, agent, localProjectDir, maxBytes, maxEntries)
