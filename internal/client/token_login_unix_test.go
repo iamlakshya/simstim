@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -102,6 +103,22 @@ func TestRunTokenLoginKillsProcessGroupDescendants(t *testing.T) {
 		}
 		t.Fatalf("descendant pid %d still alive after RunTokenLogin returned", pid)
 	}
+
+	t.Run("kill_group_guards_invalid_and_esrch", func(t *testing.T) {
+		for _, bad := range []int{-1, 0, 1, syscall.Getpgrp()} {
+			if err := killTokenLoginGroup(bad); !errors.Is(err, os.ErrProcessDone) {
+				t.Fatalf("killTokenLoginGroup(%d) = %v, want os.ErrProcessDone", bad, err)
+			}
+		}
+		gone := exec.Command("/bin/sh", "-c", "exit 0")
+		gone.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := gone.Run(); err != nil {
+			t.Fatalf("gone.Run: %v", err)
+		}
+		if err := killTokenLoginGroup(gone.Process.Pid); !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("killTokenLoginGroup(exited pgid) = %v, want os.ErrProcessDone", err)
+		}
+	})
 
 	t.Run("cancelled", func(t *testing.T) {
 		dir := t.TempDir()

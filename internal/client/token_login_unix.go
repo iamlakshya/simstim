@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -26,14 +27,21 @@ var openTokenLoginReader = cancelreader.NewReader
 func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, filter *TokenStreamFilter) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.WaitDelay = 2 * time.Second
+	var (
+		pgidMu       sync.Mutex
+		pgidReleased bool
+	)
 	// pty.StartWithSize places cmd in its own session and process group
-	// (PGID == PID). Signal the whole process group on cancellation so
-	// descendants that ignore SIGHUP cannot outlive the login run.
+	// (PGID == PID). Signal the whole process group on cancellation while the
+	// leader PID is still unreaped so descendants ignoring SIGHUP cannot
+	// outlive the login run and recycled PGIDs are never signalled.
 	cmd.Cancel = func() error {
-		if cmd.Process == nil || cmd.Process.Pid <= 0 {
-			return nil
+		pgidMu.Lock()
+		defer pgidMu.Unlock()
+		if pgidReleased || cmd.Process == nil {
+			return os.ErrProcessDone
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return killTokenLoginGroup(cmd.Process.Pid)
 	}
 
 	ws := &pty.Winsize{Rows: 24, Cols: 120}
@@ -65,11 +73,6 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 		}
 		return fmt.Errorf("start pty for %s: %w", argv[0], err)
 	}
-	pgid := 0
-	if cmd.Process != nil && cmd.Process.Pid > 0 {
-		pgid = cmd.Process.Pid
-		defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }()
-	}
 	defer func() { _ = ptmx.Close() }()
 
 	if inFile != nil {
@@ -86,10 +89,7 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 	doneOut := make(chan struct{})
 	go pumpPTYOutput(ptmx, filter, doneOut)
 
-	waitErr := cmd.Wait()
-	if pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	}
+	waitErr := waitAndKillTokenLoginGroup(cmd, argv[0], &pgidMu, &pgidReleased)
 	// Drain any remaining bytes buffered in the PTY before closing ptmx.
 	// If a background child kept the slave PTY open, closing unblocks Read.
 	select {
@@ -99,8 +99,42 @@ func runTokenLoginPlatform(ctx context.Context, argv []string, in io.Reader, fil
 		<-doneOut
 	}
 	stopInput()
+	return waitErr
+}
+
+func waitAndKillTokenLoginGroup(cmd *exec.Cmd, prog string, pgidMu *sync.Mutex, pgidReleased *bool) error {
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	observed := pid > 1 && waitTokenLoginUnreaped(pid)
+	if observed {
+		pgidMu.Lock()
+		_ = killTokenLoginGroup(pid)
+		*pgidReleased = true
+		pgidMu.Unlock()
+	}
+	waitErr := cmd.Wait()
+	if !observed {
+		pgidMu.Lock()
+		*pgidReleased = true
+		pgidMu.Unlock()
+	}
 	if waitErr != nil {
-		return fmt.Errorf("wait %s: %w", argv[0], waitErr)
+		return fmt.Errorf("wait %s: %w", prog, waitErr)
+	}
+	return nil
+}
+
+func killTokenLoginGroup(pid int) error {
+	if pid <= 1 || pid == syscall.Getpgrp() {
+		return os.ErrProcessDone
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return fmt.Errorf("kill process group %d: %w", pid, err)
 	}
 	return nil
 }
