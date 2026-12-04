@@ -28,7 +28,10 @@ func unitDir() string {
 	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" && filepath.IsAbs(v) {
 		return filepath.Join(v, "systemd", "user")
 	}
-	h, _ := os.UserHomeDir()
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" || !filepath.IsAbs(h) {
+		return ""
+	}
 	return filepath.Join(h, ".config", "systemd", "user")
 }
 

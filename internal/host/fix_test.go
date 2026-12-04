@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"net"
 	"os"
 	"os/exec"
@@ -160,5 +161,76 @@ func TestTerminfoFix(t *testing.T) {
 	}
 	if !HasTerminfo("xterm-ghostty") {
 		t.Fatal("tic ran, but the entry is not there")
+	}
+}
+
+func TestStaleSocketsFixRespectsCancelAndRechecksIdentity(t *testing.T) {
+	live, stale := fixHome(t)
+
+	// Cancelled context must not classify or unlink live or stale sockets.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := FixesContext(canceled, api.FixArgs{Apply: true, IDs: []string{"sockets"}}); len(got) != 0 {
+		t.Fatalf("FixesContext(canceled) = %+v, want nil", got)
+	}
+	if _, err := os.Stat(paths.Socket(live)); err != nil {
+		t.Fatalf("live socket disappeared after cancelled FixesContext: %v", err)
+	}
+	if got := staleSocketsFix(canceled); len(got) != 0 {
+		t.Fatalf("staleSocketsFix(canceled) = %+v, want nil", got)
+	}
+
+	// Discover stale socket, then replace it with a live listener before apply.
+	items := staleSocketsFix(context.Background())
+	if len(items) != 1 || items[0].ID != "sockets" {
+		t.Fatalf("staleSocketsFix() = %+v, want one sockets fix", items)
+	}
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	revived, err := net.Listen("unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { revived.Close() })
+	if err := items[0].run(); err != nil {
+		t.Fatalf("run() on replaced socket: %v", err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("replaced live socket was removed: %v", err)
+	}
+}
+
+func TestRestoreUnitFixUsesXDGConfigHomeAndContext(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(t.TempDir(), "xdg-config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	// Without a restore unit under XDG_CONFIG_HOME, restoreUnitFix points at xdg.
+	items := restoreUnitFix(context.Background())
+	if len(items) != 1 || items[0].ID != "restore-unit" {
+		t.Fatalf("restoreUnitFix() = %+v, want restore-unit", items)
+	}
+	wantUnit := filepath.Join(xdg, "systemd", "user", restoreUnit())
+	if !strings.Contains(items[0].Action, wantUnit) {
+		t.Fatalf("restoreUnitFix Action = %q, want path under XDG_CONFIG_HOME (%s)", items[0].Action, wantUnit)
+	}
+
+	// Cancelled context aborts both discovery and InstallRestoreUnitContext.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := restoreUnitFix(canceled); len(got) != 0 {
+		t.Fatalf("restoreUnitFix(canceled) = %+v, want nil", got)
+	}
+	if c := InstallRestoreUnitContext(canceled); c.OK || !strings.Contains(c.Detail, context.Canceled.Error()) {
+		t.Fatalf("InstallRestoreUnitContext(canceled) = %+v, want cancelled error", c)
+	}
+
+	// Unset HOME and non-absolute XDG_CONFIG_HOME must not inspect relative paths.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "relative-config")
+	if got := restoreUnitFix(context.Background()); len(got) != 0 {
+		t.Fatalf("restoreUnitFix(empty home) = %+v, want nil", got)
 	}
 }

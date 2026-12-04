@@ -2,6 +2,7 @@ package host
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 // findUnsavedForPurge inspects every session and leftover worktree for
@@ -29,9 +31,37 @@ func findUnsavedForPurge() []api.PurgeUnsaved {
 
 func findUnsavedSessions(checkedWorktrees map[string]bool) []api.PurgeUnsaved {
 	var out []api.PurgeUnsaved
-	for _, id := range listSessionIDs() {
+	sessDir := paths.SessionsDir()
+	entries, rerr := os.ReadDir(sessDir)
+	if rerr != nil {
+		if !errors.Is(rerr, os.ErrNotExist) {
+			out = append(out, api.PurgeUnsaved{
+				Kind:   "sandbox",
+				Path:   sessDir,
+				Detail: "could not inspect sessions directory: " + rerr.Error(),
+			})
+		}
+		return out
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !validID(e.Name()) {
+			continue
+		}
+		id := e.Name()
 		m, err := LoadManifest(id)
-		if err != nil || m.SandboxOf != "" {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !exists(paths.SessionDir(id)) {
+				continue
+			}
+			out = append(out, api.PurgeUnsaved{
+				SessionID: id,
+				Kind:      "sandbox",
+				Path:      paths.SessionDir(id),
+				Detail:    "could not read session manifest: " + err.Error(),
+			})
+			continue
+		}
+		if m.SandboxOf != "" {
 			continue
 		}
 		if item, ok := checkSessionUnsaved(m, checkedWorktrees); ok {
@@ -90,18 +120,33 @@ func checkSessionUnsaved(m *Manifest, checkedWorktrees map[string]bool) (api.Pur
 }
 
 func findUnsavedOrphanWorktrees(checkedWorktrees map[string]bool) []api.PurgeUnsaved {
-	repoDirs, err := os.ReadDir(WorktreesDir())
+	wtRoot := WorktreesDir()
+	repoDirs, err := os.ReadDir(wtRoot)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return []api.PurgeUnsaved{{
+			Kind:   "worktree",
+			Path:   wtRoot,
+			Detail: "could not inspect worktrees directory: " + err.Error(),
+		}}
 	}
 	var out []api.PurgeUnsaved
 	for _, rd := range repoDirs {
 		if !rd.IsDir() {
 			continue
 		}
-		wtParent := filepath.Join(WorktreesDir(), rd.Name())
+		wtParent := filepath.Join(wtRoot, rd.Name())
 		wts, err := os.ReadDir(wtParent)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				out = append(out, api.PurgeUnsaved{
+					Kind:   "worktree",
+					Path:   wtParent,
+					Detail: "could not inspect worktree directory: " + err.Error(),
+				})
+			}
 			continue
 		}
 		for _, wt := range wts {

@@ -325,3 +325,58 @@ func TestPurgeLoginFilesIgnoresDirectorySymlink(t *testing.T) {
 		t.Fatalf("Purge LoginFiles = %v, want ~/.config/anthropic/", res2.LoginFiles)
 	}
 }
+
+func TestPurgeRefusesCorruptManifestAndUnreadableWorktrees(t *testing.T) {
+	h := hosttest.New(t)
+	h.Install("0.1.0-test", "")
+
+	// Corrupt manifest in a session directory containing disk.img must fail closed
+	// on ordinary Purge(Force: false) instead of deleting the session.
+	id := host.NewID()
+	sdir := paths.SessionDir(id)
+	if err := os.MkdirAll(sdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdir, "manifest.json"), []byte("{corrupt json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	diskPath := filepath.Join(sdir, "disk.img")
+	if err := os.WriteFile(diskPath, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := host.Purge(api.PurgeArgs{Force: false})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "unsaved" || !strings.Contains(pe.Message, id) {
+		t.Fatalf("Purge(corrupt manifest) = %v, want unsaved error mentioning %s", err, id)
+	}
+	if _, statErr := os.Stat(diskPath); statErr != nil {
+		t.Fatalf("Purge deleted disk.img despite corrupt manifest: %v", statErr)
+	}
+
+	// With --force, purge removes the damaged session.
+	if _, err := host.Purge(api.PurgeArgs{Force: true}); err != nil {
+		t.Fatalf("Purge(Force: true): %v", err)
+	}
+	if _, statErr := os.Stat(diskPath); !os.IsNotExist(statErr) {
+		t.Fatalf("Force purge left disk.img behind: %v", statErr)
+	}
+
+	// Unreadable worktrees subdirectory must fail closed when non-root.
+	if os.Geteuid() == 0 {
+		return
+	}
+	badRepo := filepath.Join(host.WorktreesDir(), "repo-unreadable")
+	if err := os.MkdirAll(badRepo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(badRepo, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(badRepo, 0o700) })
+
+	_, err = host.Purge(api.PurgeArgs{Force: false})
+	if !errors.As(err, &pe) || pe.Code != "unsaved" || !strings.Contains(pe.Message, "could not inspect worktree directory") {
+		t.Fatalf("Purge(unreadable worktree dir) = %v, want unsaved error", err)
+	}
+}

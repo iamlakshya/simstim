@@ -301,7 +301,7 @@ func purgeUnitsAndSlice(res *api.PurgeResult) {
 func hasRemainingWorktrees(wtDir string) bool {
 	repoDirs, err := os.ReadDir(wtDir)
 	if err != nil {
-		return false
+		return !errors.Is(err, os.ErrNotExist)
 	}
 	for _, rd := range repoDirs {
 		if !rd.IsDir() {
@@ -309,6 +309,9 @@ func hasRemainingWorktrees(wtDir string) bool {
 		}
 		wts, err := os.ReadDir(filepath.Join(wtDir, rd.Name()))
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return true
+			}
 			continue
 		}
 		for _, wt := range wts {

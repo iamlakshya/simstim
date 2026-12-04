@@ -31,19 +31,35 @@ WantedBy=default.target
 
 // InstallRestoreUnit writes and enables the boot-time restore unit.
 func InstallRestoreUnit() Check {
+	return InstallRestoreUnitContext(context.Background())
+}
+
+// InstallRestoreUnitContext is InstallRestoreUnit bounded by ctx.
+func InstallRestoreUnitContext(ctx context.Context) Check {
 	c := Check{ID: "restore-after-restart", Name: "restore after restart"}
-	if !SystemdUser() {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		c.Detail = err.Error()
+		return c
+	}
+	if !SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes
 		c.Detail = "no systemd user manager; sessions are not restored after a restart"
 		return c
 	}
 	dir := unitDir()
+	if dir == "" || !filepath.IsAbs(dir) {
+		c.Detail = "cannot find systemd user unit folder without HOME or XDG_CONFIG_HOME"
+		return c
+	}
 	unit := restoreUnitText()
 	path := filepath.Join(dir, restoreUnit())
 	before := "absent"
 	if exists(path) {
 		before = "present"
 	}
-	_ = RecordFootprint(FootprintEntry{Kind: FootprintUnit, Target: restoreUnit(), Path: path, Before: before})
+	_ = RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintUnit, Target: restoreUnit(), Path: path, Before: before})
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		c.Detail = err.Error()
 		return c
@@ -53,7 +69,7 @@ func InstallRestoreUnit() Check {
 			c.Detail = err.Error()
 			return c
 		}
-		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
 		out, derr := systemctl(rctx, "daemon-reload")
 		rcancel()
 		if derr != nil {
@@ -65,7 +81,7 @@ func InstallRestoreUnit() Check {
 			return c
 		}
 	}
-	ectx, ecancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ectx, ecancel := context.WithTimeout(ctx, 10*time.Second)
 	out, err := systemctl(ectx, "enable", restoreUnit())
 	ecancel()
 	if err != nil {

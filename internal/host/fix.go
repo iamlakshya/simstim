@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -42,6 +44,12 @@ func Fixes(a api.FixArgs) []api.Fix {
 
 // FixesContext is Fixes bounded by ctx and per-command deadlines.
 func FixesContext(ctx context.Context, a api.FixArgs) []api.Fix {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	items := findFixes(ctx, a)
 	out := make([]api.Fix, 0, len(items))
 	want := map[string]bool{}
@@ -50,7 +58,9 @@ func FixesContext(ctx context.Context, a api.FixArgs) []api.Fix {
 	}
 	for _, it := range items {
 		if a.Apply && want[it.ID] && !it.Manual {
-			if err := it.run(); err != nil {
+			if err := ctx.Err(); err != nil {
+				it.Error = err.Error()
+			} else if err := it.run(); err != nil {
 				it.Error = err.Error()
 			} else {
 				it.Done = true
@@ -100,15 +110,28 @@ func lingerFix(ctx context.Context) []fixItem {
 }
 
 func restoreUnitFix(ctx context.Context) []fixItem {
+	if ctx.Err() != nil {
+		return nil
+	}
+	dir := unitDir()
+	if dir == "" || !filepath.IsAbs(dir) {
+		return nil
+	}
 	home, _ := os.UserHomeDir()
-	path := filepath.Join(home, ".config", "systemd", "user", restoreUnit())
+	path := filepath.Join(dir, restoreUnit())
 	problem := ""
 	if b, err := os.ReadFile(path); err != nil {
 		problem = "the unit that restores sessions after a restart is missing"
 	} else if string(b) != restoreUnitText() {
 		problem = "the unit that restores sessions after a restart is out of date"
-	} else if out, _ := runBoundedOutput(ctx, 4<<10, "systemctl", "--user", "is-enabled", restoreUnit()); strings.TrimSpace(string(out)) != "enabled" {
-		problem = "the unit that restores sessions after a restart is not enabled"
+	} else {
+		out, err := runBoundedOutput(ctx, 4<<10, "systemctl", "--user", "is-enabled", restoreUnit())
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil || strings.TrimSpace(string(out)) != "enabled" {
+			problem = "the unit that restores sessions after a restart is not enabled"
+		}
 	}
 	if problem == "" {
 		return nil
@@ -116,7 +139,7 @@ func restoreUnitFix(ctx context.Context) []fixItem {
 	return []fixItem{{Fix: api.Fix{ID: "restore-unit", Problem: problem,
 		Action: "write " + homeRel(path, home) + " and enable it", Command: "systemctl --user enable " + restoreUnit()},
 		run: func() error {
-			if c := InstallRestoreUnit(); !c.OK {
+			if c := InstallRestoreUnitContext(ctx); !c.OK {
 				return fmt.Errorf("%s", c.Detail)
 			}
 			return nil
@@ -208,32 +231,129 @@ func currentLinkFix() []fixItem {
 		}}}
 }
 
+type staleSocketCandidate struct {
+	path      string
+	sessionID string
+	inode     uint64
+}
+
+func isStaleSocketDialErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
 // staleSocketsFix finds the session sockets (s/) and hook sockets (h/) that
 // nothing answers on.
 func staleSocketsFix(ctx context.Context) []fixItem {
+	if ctx.Err() != nil {
+		return nil
+	}
 	dir := paths.RuntimeDir()
-	var stale []string
+	var stale []staleSocketCandidate
+	var pathsList []string
 	for _, sub := range []string{"s", "h"} {
 		entries, _ := os.ReadDir(filepath.Join(dir, sub))
 		for _, e := range entries {
+			if ctx.Err() != nil {
+				return nil
+			}
 			p := filepath.Join(dir, sub, e.Name())
 			if e.Type()&os.ModeSocket == 0 || !strings.HasSuffix(e.Name(), ".sock") {
 				continue
 			}
+			fi, lerr := os.Lstat(p)
+			if lerr != nil || fi.Mode()&os.ModeSocket == 0 {
+				continue
+			}
 			d := net.Dialer{Timeout: 300 * time.Millisecond}
-			if c, err := d.DialContext(ctx, "unix", p); err == nil {
+			c, err := d.DialContext(ctx, "unix", p)
+			if err == nil {
 				c.Close()
 				continue
 			}
-			stale = append(stale, p)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !isStaleSocketDialErr(err) {
+				continue
+			}
+			sid := strings.TrimSuffix(e.Name(), ".sock")
+			if !validID(sid) {
+				sid = ""
+			}
+			stale = append(stale, staleSocketCandidate{
+				path:      p,
+				sessionID: sid,
+				inode:     fileInode(fi),
+			})
+			pathsList = append(pathsList, p)
 		}
 	}
 	if len(stale) == 0 {
 		return nil
 	}
 	return []fixItem{{Fix: api.Fix{ID: "sockets", Problem: plural(len(stale), "stale session socket", "stale session sockets") + " with no session behind them, in " + homeRel(dir, ""),
-		Action: "remove them; no running session uses them", Command: "rm " + strings.Join(stale, " ")},
-		run: func() error { return removeAll(stale, os.Remove) }}}
+		Action: "remove them; no running session uses them", Command: "rm " + strings.Join(pathsList, " ")},
+		run: func() error { return removeStaleSockets(ctx, stale) }}}
+}
+
+func removeStaleSockets(ctx context.Context, list []staleSocketCandidate) error {
+	var failed []string
+	for _, cand := range list {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := removeOneStaleSocket(ctx, cand); err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%s", strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+func removeOneStaleSocket(ctx context.Context, cand staleSocketCandidate) error {
+	if cand.sessionID != "" {
+		unlock, lerr := lockSessionWait(cand.sessionID, 500*time.Millisecond)
+		switch {
+		case lerr == nil:
+			defer unlock()
+		case isProtoErrorCode(lerr, "not_found") || errors.Is(lerr, os.ErrNotExist):
+			// Orphan socket whose session directory is already gone.
+		default:
+			// Session lifecycle operation is active or unreadable; leave socket untouched.
+			return nil
+		}
+	}
+	fi, err := os.Lstat(cand.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	if cand.inode != 0 && fileInode(fi) != cand.inode {
+		return nil
+	}
+	d := net.Dialer{Timeout: 300 * time.Millisecond}
+	c, err := d.DialContext(ctx, "unix", cand.path)
+	if err == nil {
+		c.Close()
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !isStaleSocketDialErr(err) {
+		return nil
+	}
+	if err := os.Remove(cand.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func oldHelpersFix() []fixItem {
