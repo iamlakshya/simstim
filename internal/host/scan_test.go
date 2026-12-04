@@ -36,12 +36,21 @@ func TestScannerSignals(t *testing.T) {
 		"\x1b]133;D;0\x07":                                      {sigCmdDone},
 		"\x1b]133;D;2;aid=99\x1b\\":                             {sigCmdDone},
 		"\x1b]133;P;k=i\x07":                                    nil,
-		"\x1b_Ga=T,f=100;AAAA\x07\x1b]9;spoofed\x07\x1b\\":      nil, // Kitty APC ignores letters, BEL and inner OSC until ST
-		"\x1bPtmux;\x1b\x1b]7501;state=error\x07\x1b\\":         nil, // tmux DCS ignores letters, doubled ESC and inner OSC until ST
-		"\x1b^private message\x07\x1b\\":                        nil, // PM control string ignores BEL until ST
-		"\x1bXsos string\x07\x1b\\":                             nil, // SOS control string ignores BEL until ST
+		"\x1b_Ga=T,f=100;AAAA\x07\x1b\\":                        nil,             // Kitty APC ignores payload letters and BEL until ST
+		"\x1bPtmux;payload\x07\x1b\\":                           nil,             // DCS ignores payload letters and BEL until ST
+		"\x1b_Ga=T,f=100;unclosed\x1b]7501;state=working\x07":   {sigStatus7501}, // ESC ] ends unclosed APC and starts OSC
+		"\x1bPtmux;\x1b\x1b]7501;state=error\x07":               {sigStatus7501}, // ESC ESC ] ends DCS and starts OSC
+		"\x1b_Ga=T;unclosed\x1b[0m\x07":                         {sigBell},       // ESC [ ends unclosed APC and recovers before BEL
+		"\x1b^private message\x07\x1b\\":                        nil,             // PM control string ignores BEL until ST
+		"\x1bXsos string\x07\x1b\\":                             nil,             // SOS control string ignores BEL until ST
 		"\x1b_Ga=T;data\x1b\\\x07\x1b]7501;state=working\x1b\\": {sigBell, sigStatus7501},
 		"\x1b_Ga=T;aborted\x18\x07":                             {sigBell}, // CAN ends APC
+		"\x1b]7501;state=working:msg=x\x18\x1b\\":               nil,       // CAN cancels OSC before ST
+		"\x1b]7501;state=blocked:msg=y\x1a\x1b\\":               nil,       // SUB cancels OSC before ST
+		"\x1b]7501;state=working:msg=x\x18\x07":                 {sigBell}, // CAN cancels OSC; trailing BEL is plain bell
+		"\x1b]7501;state=blocked:msg=y\x1a\x07":                 {sigBell}, // SUB cancels OSC; trailing BEL is plain bell
+		"\x1b]7501;state=working\x1b\x18\x1b\\":                 nil,       // CAN after ESC in OSC cancels without emitting status
+		"\x1b]9;aborted\x18\x07":                                {sigBell}, // CAN cancels OSC 9 notify
 	}
 	for in, want := range cases {
 		var s scanner

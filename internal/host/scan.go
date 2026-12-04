@@ -72,6 +72,19 @@ func (s *scanner) feed(p []byte, fn func(outSignal)) {
 	}
 }
 
+// isControlCancel reports whether b is CAN (0x18) or SUB (0x1a), which abort
+// an in-progress CSI, OSC or control string per ECMA-48 / VT500. Shared with
+// screen_route.go so both stream consumers cancel sequences identically.
+func isControlCancel(b byte) bool {
+	return b == 0x18 || b == 0x1a
+}
+
+func (s *scanner) resetOSC() {
+	s.osc = s.osc[:0]
+	s.oscTrunc = false
+	s.state = sNormal
+}
+
 func (s *scanner) feedByte(c byte, fn func(outSignal)) {
 	switch s.state {
 	case sNormal:
@@ -86,19 +99,22 @@ func (s *scanner) feedByte(c byte, fn func(outSignal)) {
 	case sCSI:
 		if c == 0x1b {
 			s.state = sEsc
-		} else if c == 0x18 || c == 0x1a || (c >= 0x40 && c <= 0x7e) {
+		} else if isControlCancel(c) || (c >= 0x40 && c <= 0x7e) {
 			s.state = sNormal
 		}
 	case sString:
 		s.feedString(c)
 	case sStringEsc:
-		s.feedStringEsc(c)
+		s.feedStringEsc(c, fn)
 	case sOSC:
 		s.feedOSC(c, fn)
 	case sOSCEsc:
-		if c == '\\' {
+		switch {
+		case c == '\\':
 			s.endOSC(fn)
-		} else {
+		case isControlCancel(c):
+			s.resetOSC()
+		default:
 			s.state = sEsc
 			s.feedByte(c, fn)
 		}
@@ -107,6 +123,8 @@ func (s *scanner) feedByte(c byte, fn func(outSignal)) {
 
 func (s *scanner) feedEsc(c byte) {
 	switch c {
+	case 0x1b:
+		s.state = sEsc
 	case ']':
 		s.state = sOSC
 		s.osc = s.osc[:0]
@@ -121,31 +139,32 @@ func (s *scanner) feedEsc(c byte) {
 }
 
 func (s *scanner) feedString(c byte) {
-	switch c {
-	case 0x1b:
+	switch {
+	case c == 0x1b:
 		s.state = sStringEsc
-	case 0x18, 0x1a:
+	case isControlCancel(c):
 		s.state = sNormal
 	}
 }
 
-func (s *scanner) feedStringEsc(c byte) {
-	switch c {
-	case '\\', 0x18, 0x1a:
+func (s *scanner) feedStringEsc(c byte, fn func(outSignal)) {
+	switch {
+	case c == '\\' || isControlCancel(c):
 		s.state = sNormal
-	case 0x1b:
-		s.state = sStringEsc
 	default:
-		s.state = sString
+		s.state = sEsc
+		s.feedByte(c, fn)
 	}
 }
 
 func (s *scanner) feedOSC(c byte, fn func(outSignal)) {
-	switch c {
-	case 0x07:
+	switch {
+	case c == 0x07:
 		s.endOSC(fn)
-	case 0x1b:
+	case c == 0x1b:
 		s.state = sOSCEsc
+	case isControlCancel(c):
+		s.resetOSC()
 	default:
 		if len(s.osc) < maxOSC {
 			s.osc = append(s.osc, c)
