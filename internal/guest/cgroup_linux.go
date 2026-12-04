@@ -129,5 +129,5 @@ func setCmdCgroupFD(cmd *exec.Cmd, fd int) {
 }
 
 func hasCmdCgroupFD(cmd *exec.Cmd) bool {
-	return cmd.SysProcAttr != nil && cmd.SysProcAttr.UseCgroupFD
+	return cmd != nil && cmd.SysProcAttr != nil && cmd.SysProcAttr.UseCgroupFD
 }

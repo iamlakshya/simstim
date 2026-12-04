@@ -110,7 +110,7 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 			return cmd
 		},
 		Start: func(start func() (int, error)) error {
-			return r.startSSHExecHook(cmd, start, closeCG)
+			return r.startSSHExecHook(func() *exec.Cmd { return cmd }, start, closeCG)
 		},
 		Reaped: func(pid int) {
 			r.untrackManagedPID(pid, true)
@@ -123,7 +123,7 @@ func (r *runner) serveSSHExec(ctx context.Context, st *link.Stream, hdr ExecHead
 	_ = host.ServeSSHExecCmd(cmd, cancel, 1, args, st, bufio.NewReaderSize(st, 64<<10), proto.NewWriter(st), hooks)
 }
 
-func (r *runner) startSSHExecHook(cmd *exec.Cmd, start func() (int, error), closeCG func()) error {
+func (r *runner) startSSHExecHook(currentCmd func() *exec.Cmd, start func() (int, error), closeCG func()) error {
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()
@@ -136,10 +136,13 @@ func (r *runner) startSSHExecHook(cmd *exec.Cmd, start func() (int, error), clos
 		r.mu.Unlock()
 		return err
 	}
-	placeErr := r.finishStartedAgentPIDLocked(cmd, pid, hasCmdCgroupFD(cmd), true)
+	started := currentCmd()
+	placeErr := r.finishStartedAgentPIDLocked(started, pid, hasCmdCgroupFD(started), true)
 	r.mu.Unlock()
 	if placeErr != nil {
-		_ = cmd.Wait()
+		if started != nil {
+			_ = started.Wait()
+		}
 		r.untrackManagedPID(pid, false)
 		return placeErr
 	}

@@ -8,6 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,5 +93,106 @@ done:
 	want := "exp-val-99|hello|"
 	if stdout.String() != want {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestStartSSHExecHookUsesRebuiltCommandAfterCgroupFallback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux CLONE_INTO_CGROUP fallback")
+	}
+	tmp := t.TempDir()
+	cgDir := filepath.Join(tmp, "cgroup-agent")
+	if err := os.MkdirAll(cgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	procsPath := filepath.Join(cgDir, "cgroup.procs")
+	if err := os.WriteFile(procsPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := &runner{
+		opts: RunOptions{
+			MicroVM:        true,
+			AgentCgroupDir: cgDir,
+		},
+		managed: map[int]struct{}{},
+	}
+
+	buildCmd := func(useCgroup bool) *exec.Cmd {
+		c := exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 30")
+		setExecSysProcAttr(c)
+		if useCgroup {
+			setCmdCgroupFD(c, 99999)
+		}
+		return c
+	}
+
+	// 1. Successful fallback rebuild clears UseCgroupFD: startSSHExecHook must
+	// inspect the replacement command and place its PID into cgroup.procs.
+	cmd := buildCmd(true)
+	var startedPID int
+	err := r.startSSHExecHook(
+		func() *exec.Cmd { return cmd },
+		func() (int, error) {
+			// Simulate RebuildNoCgroup replacing cmd before starting.
+			cmd = buildCmd(false)
+			if err := cmd.Start(); err != nil {
+				return 0, err
+			}
+			startedPID = cmd.Process.Pid
+			return startedPID, nil
+		},
+		func() {},
+	)
+	if err != nil {
+		t.Fatalf("startSSHExecHook fallback: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		r.untrackManagedPID(startedPID, true)
+	})
+	rawProcs, err := os.ReadFile(procsPath)
+	if err != nil {
+		t.Fatalf("read cgroup.procs: %v", err)
+	}
+	if got := strings.TrimSpace(string(rawProcs)); got != strconv.Itoa(startedPID) {
+		t.Fatalf("cgroup.procs = %q, want rebuilt pid %d", got, startedPID)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	r.untrackManagedPID(startedPID, true)
+
+	// 2. When fallback placement fails after RebuildNoCgroup, startSSHExecHook
+	// must kill, reap and untrack the replacement command rather than waiting on
+	// the unstarted original command.
+	r.opts.AgentCgroupDir = filepath.Join(tmp, "missing-cgroup")
+	cmd2 := buildCmd(true)
+	var failedPID int
+	err = r.startSSHExecHook(
+		func() *exec.Cmd { return cmd2 },
+		func() (int, error) {
+			cmd2 = buildCmd(false)
+			if err := cmd2.Start(); err != nil {
+				return 0, err
+			}
+			failedPID = cmd2.Process.Pid
+			return failedPID, nil
+		},
+		func() {},
+	)
+	if err == nil {
+		t.Fatal("startSSHExecHook unexpectedly succeeded with missing cgroup dir")
+	}
+	if cmd2.ProcessState == nil {
+		t.Fatal("replacement command was not reaped after fallback placement failure")
+	}
+	r.mu.Lock()
+	_, stillManaged := r.managed[failedPID]
+	r.mu.Unlock()
+	if stillManaged {
+		t.Fatalf("failed fallback pid %d remained tracked in r.managed", failedPID)
 	}
 }
