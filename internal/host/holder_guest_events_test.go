@@ -33,18 +33,51 @@ func TestGuestEventsPreserveCriticalLifecycleAndMarkBroken(t *testing.T) {
 	g := &guestConfig{events: pw}
 	h := &Holder{
 		id:    "gevcrit1",
+		m:     &Manifest{Schema: 1, ID: "gevcrit1", Status: Status{State: StateWorking}},
 		log:   slog.New(slog.DiscardHandler),
 		guest: g,
 	}
 
-	// Saturate evCh with non-critical status events while the pipe is stalled.
-	for range guestEventQueue + 20 {
-		h.emitGuest(GuestEvent{Type: "status", State: StateWorking})
+	// Emit one filler event so writeGuestEventsLoop blocks on pw.Write, then queue
+	// "started" followed by enough non-critical events to saturate evQueue.
+	h.emitGuest(GuestEvent{Type: "activity"})
+	// Wait until the writer goroutine pops the filler and blocks on pw.Write.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		g.evMu.Lock()
+		n := len(g.evQueue)
+		g.evMu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
 	}
-	// Emit a critical terminal lifecycle event ("ended"): must evict a non-critical event rather than dropping.
+	h.emitGuest(GuestEvent{Type: "started", HolderPID: 100, AgentPID: 101})
+	for range guestEventQueue + 20 {
+		h.emitGuest(GuestEvent{Type: "activity"})
+	}
+	// Under full back-pressure, emitGuestStatus and emitGuestAgentID must retain
+	// their latest values without prematurely advancing lastSent or losing them.
+	h.mu.Lock()
+	h.m.Status = Status{State: StateIdle, Source: "hook"}
+	h.emitGuestStatus()
+	h.m.Status = Status{State: StateNeedsInput, Source: "hook", Reason: "waiting"}
+	h.emitGuestStatus()
+	h.emitGuestAgentID("conv-final", "hook")
+	h.mu.Unlock()
+
+	g.evMu.Lock()
+	if g.lastSent.State == StateNeedsInput {
+		g.evMu.Unlock()
+		t.Fatal("lastSent advanced before coalesced status was delivered")
+	}
+	g.evMu.Unlock()
+
+	// Emit critical "ended": must evict the oldest non-critical entry in place
+	// so "started" stays BEFORE every subsequent event and "ended" arrives last.
 	h.emitGuestEnded(proto.Ended{ExitCode: 7})
 
-	// Drain the pipe and close guest events cleanly; verify "ended" arrived!
+	// Drain the pipe and close guest events cleanly; verify exact ordering and delivery!
 	drained := make(chan []byte, 1)
 	go func() {
 		b, _ := io.ReadAll(pr)
@@ -53,6 +86,9 @@ func TestGuestEventsPreserveCriticalLifecycleAndMarkBroken(t *testing.T) {
 	h.closeGuestEvents()
 
 	raw := <-drained
+	var types []string
+	var lastStatus GuestEvent
+	var lastAgentID string
 	sawEnded := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		idx := strings.IndexByte(line, '{')
@@ -60,12 +96,42 @@ func TestGuestEventsPreserveCriticalLifecycleAndMarkBroken(t *testing.T) {
 			continue
 		}
 		var ev GuestEvent
-		if json.Unmarshal([]byte(line[idx:]), &ev) == nil && ev.Type == "ended" && ev.ExitCode == 7 {
-			sawEnded = true
+		if json.Unmarshal([]byte(line[idx:]), &ev) != nil {
+			continue
+		}
+		types = append(types, ev.Type)
+		switch ev.Type {
+		case "status":
+			lastStatus = ev
+		case "agent_id":
+			lastAgentID = ev.AgentID
+		case "ended":
+			if ev.ExitCode == 7 {
+				sawEnded = true
+			}
 		}
 	}
 	if !sawEnded {
-		t.Fatal("critical ended event was dropped under status backpressure")
+		t.Fatal("critical ended event was dropped under backpressure")
+	}
+	startedIdx, endedIdx := -1, -1
+	for i, typ := range types {
+		if typ == "started" && startedIdx < 0 {
+			startedIdx = i
+		}
+		if typ == "ended" {
+			endedIdx = i
+		}
+	}
+	// types[0] is the initial activity filler popped before back-pressure; started must be types[1].
+	if startedIdx != 1 || endedIdx != len(types)-1 {
+		t.Fatalf("event order corrupted under eviction: startedIdx=%d endedIdx=%d total=%d", startedIdx, endedIdx, len(types))
+	}
+	if lastStatus.State != StateNeedsInput || lastStatus.Reason != "waiting" {
+		t.Fatalf("coalesced final status lost: got %+v, want needs_input/waiting", lastStatus)
+	}
+	if lastAgentID != "conv-final" {
+		t.Fatalf("coalesced agent_id lost: got %q, want conv-final", lastAgentID)
 	}
 
 	// Second check: pipe write failure marks evClosed=true instead of leaving a dead queue open.

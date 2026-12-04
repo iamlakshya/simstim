@@ -22,6 +22,7 @@ var guestEventCloseTimeout = 100 * time.Millisecond
 type guestEventMsg struct {
 	data     []byte
 	critical bool
+	ended    bool
 	flush    chan struct{}
 }
 
@@ -29,72 +30,127 @@ func isCriticalGuestEvent(evType string) bool {
 	return evType == "started" || evType == "start_failed" || evType == "ended"
 }
 
+func statusEqual(a, b Status) bool {
+	return a.State == b.State &&
+		a.Source == b.Source &&
+		a.Reason == b.Reason &&
+		a.FullScreen == b.FullScreen
+}
+
+func ensureGuestEventLoopLocked(g *guestConfig) {
+	if g.evStarted {
+		return
+	}
+	g.evWake = make(chan struct{}, 1)
+	g.evStop = make(chan struct{})
+	g.evDone = make(chan struct{})
+	g.evStarted = true
+	go writeGuestEventsLoop(g, g.events, g.evWake, g.evStop, g.evDone)
+}
+
+func signalGuestEventWakeLocked(g *guestConfig) {
+	if g.evWake == nil {
+		return
+	}
+	select {
+	case g.evWake <- struct{}{}:
+	default:
+	}
+}
+
+func marshalGuestEvent(sessionID string, ev GuestEvent) ([]byte, bool) {
+	if ev.Session == "" {
+		ev.Session = sessionID
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return nil, false
+	}
+	return append(b, '\n'), true
+}
+
 func (h *Holder) emitGuest(ev GuestEvent) {
 	if h.guest == nil {
 		return
 	}
-	if ev.Session == "" {
-		ev.Session = h.id
-	}
-	b, err := json.Marshal(ev)
-	if err != nil {
+	b, ok := marshalGuestEvent(h.id, ev)
+	if !ok {
 		return
 	}
-	b = append(b, '\n')
 	h.guest.evMu.Lock()
 	if h.guest.evClosed || h.guest.events == nil {
 		h.guest.evMu.Unlock()
 		return
 	}
-	if !h.guest.evStarted {
-		h.guest.evCh = make(chan guestEventMsg, guestEventQueue)
-		h.guest.evDrain = make(chan struct{})
-		h.guest.evStop = make(chan struct{})
-		h.guest.evDone = make(chan struct{})
-		h.guest.evStarted = true
-		go writeGuestEventsLoop(h.guest, h.guest.events, h.guest.evCh, h.guest.evDrain, h.guest.evStop, h.guest.evDone)
+	ensureGuestEventLoopLocked(h.guest)
+	msg := guestEventMsg{
+		data:     b,
+		critical: isCriticalGuestEvent(ev.Type),
+		ended:    ev.Type == "ended",
 	}
-	msg := guestEventMsg{data: b, critical: isCriticalGuestEvent(ev.Type)}
 	enqueueGuestEventLocked(h.guest, msg)
 	h.guest.evMu.Unlock()
 }
 
-func enqueueGuestEventLocked(g *guestConfig, msg guestEventMsg) {
-	select {
-	case g.evCh <- msg:
-		return
-	default:
+// enqueueGuestEventLocked appends msg to g.evQueue while preserving FIFO order.
+// When full, critical lifecycle events evict the oldest non-critical entry in
+// place so earlier critical events (such as "started") are never reordered
+// behind later events. Returns true when msg was accepted into the queue.
+func enqueueGuestEventLocked(g *guestConfig, msg guestEventMsg) bool {
+	if len(g.evQueue) < guestEventQueue {
+		g.evQueue = append(g.evQueue, msg)
+		signalGuestEventWakeLocked(g)
+		return true
 	}
 	if !msg.critical {
-		// Consumer is stalled; drop non-terminal updates rather than blocking h.mu or PTY I/O.
-		return
+		return false
 	}
-	// Terminal lifecycle events ("started", "start_failed", "ended") evict the
-	// oldest non-critical queued event while preserving earlier critical events.
-	var keep []guestEventMsg
-	evicted := false
-	for !evicted {
-		select {
-		case old := <-g.evCh:
-			if !old.critical && old.flush == nil {
-				evicted = true
-			} else {
-				keep = append(keep, old)
+	evictIdx := -1
+	for i, existing := range g.evQueue {
+		if !existing.critical && existing.flush == nil {
+			evictIdx = i
+			break
+		}
+	}
+	if evictIdx >= 0 {
+		copy(g.evQueue[evictIdx:], g.evQueue[evictIdx+1:])
+		g.evQueue[len(g.evQueue)-1] = msg
+	} else {
+		// Lifecycle events are at most a handful per session; keep them in order.
+		g.evQueue = append(g.evQueue, msg)
+	}
+	signalGuestEventWakeLocked(g)
+	return true
+}
+
+func nextGuestEventLocked(g *guestConfig) (guestEventMsg, bool) {
+	popPending := func() (guestEventMsg, bool) {
+		if len(g.evPendingAgentID) > 0 {
+			b := g.evPendingAgentID
+			g.evPendingAgentID = nil
+			return guestEventMsg{data: b}, true
+		}
+		if len(g.evPendingStatus) > 0 {
+			b := g.evPendingStatus
+			g.evPendingStatus = nil
+			g.lastSent = g.evPendingStatusVal
+			return guestEventMsg{data: b}, true
+		}
+		return guestEventMsg{}, false
+	}
+	if len(g.evQueue) > 0 {
+		head := g.evQueue[0]
+		if head.ended || head.flush != nil {
+			if pending, ok := popPending(); ok {
+				return pending, true
 			}
-		default:
-			evicted = true
 		}
+		copy(g.evQueue, g.evQueue[1:])
+		g.evQueue[len(g.evQueue)-1] = guestEventMsg{}
+		g.evQueue = g.evQueue[:len(g.evQueue)-1]
+		return head, true
 	}
-	for _, k := range keep {
-		select {
-		case g.evCh <- k:
-		default:
-		}
-	}
-	select {
-	case g.evCh <- msg:
-	default:
-	}
+	return popPending()
 }
 
 func handleGuestEventMsg(w *os.File, msg guestEventMsg) bool {
@@ -121,31 +177,32 @@ func markGuestEventsBroken(g *guestConfig, w *os.File) {
 	}
 }
 
-func writeGuestEventsLoop(g *guestConfig, w *os.File, ch <-chan guestEventMsg, drain, stop <-chan struct{}, done chan struct{}) {
+func writeGuestEventsLoop(g *guestConfig, w *os.File, wake <-chan struct{}, stop <-chan struct{}, done chan struct{}) {
 	defer close(done)
 	for {
 		select {
 		case <-stop:
 			return
-		case msg := <-ch:
+		default:
+		}
+		g.evMu.Lock()
+		msg, ok := nextGuestEventLocked(g)
+		draining := g.evDrain
+		g.evMu.Unlock()
+		if ok {
 			if !handleGuestEventMsg(w, msg) {
 				markGuestEventsBroken(g, w)
 				return
 			}
-		case <-drain:
-			for {
-				select {
-				case <-stop:
-					return
-				case msg := <-ch:
-					if !handleGuestEventMsg(w, msg) {
-						markGuestEventsBroken(g, w)
-						return
-					}
-				default:
-					return
-				}
-			}
+			continue
+		}
+		if draining {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-wake:
 		}
 	}
 }
@@ -154,25 +211,19 @@ func (h *Holder) flushGuestEvents(timeout time.Duration) {
 	if h.guest == nil {
 		return
 	}
+	flushed := make(chan struct{})
 	h.guest.evMu.Lock()
 	if h.guest.evClosed || !h.guest.evStarted {
 		h.guest.evMu.Unlock()
 		return
 	}
-	evCh := h.guest.evCh
+	h.guest.evQueue = append(h.guest.evQueue, guestEventMsg{flush: flushed})
+	signalGuestEventWakeLocked(h.guest)
 	evDone := h.guest.evDone
 	h.guest.evMu.Unlock()
 
-	flushed := make(chan struct{})
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	select {
-	case evCh <- guestEventMsg{flush: flushed}:
-	case <-evDone:
-		return
-	case <-timer.C:
-		return
-	}
 	select {
 	case <-flushed:
 	case <-evDone:
@@ -205,25 +256,46 @@ func (h *Holder) emitGuestStart(startErr error) {
 }
 
 // emitGuestStatus reports a status change to guest init. The caller holds h.mu.
+// Under back-pressure, the latest undelivered status is coalesced into a
+// bounded pending slot and lastSent only advances once accepted for delivery.
 func (h *Holder) emitGuestStatus() {
 	if !h.isGuest() || h.exited {
 		return
 	}
 	st := h.m.Status
-	if st.State == h.guest.lastSent.State &&
-		st.Source == h.guest.lastSent.Source &&
-		st.Reason == h.guest.lastSent.Reason &&
-		st.FullScreen == h.guest.lastSent.FullScreen {
+	h.guest.evMu.Lock()
+	if h.guest.evClosed || h.guest.events == nil {
+		h.guest.evMu.Unlock()
 		return
 	}
-	h.guest.lastSent = st
-	h.emitGuest(GuestEvent{
+	if len(h.guest.evPendingStatus) == 0 && statusEqual(st, h.guest.lastSent) {
+		h.guest.evMu.Unlock()
+		return
+	}
+	if len(h.guest.evPendingStatus) > 0 && statusEqual(st, h.guest.evPendingStatusVal) {
+		h.guest.evMu.Unlock()
+		return
+	}
+	b, ok := marshalGuestEvent(h.id, GuestEvent{
 		Type:       "status",
 		State:      st.State,
 		Source:     st.Source,
 		Reason:     st.Reason,
 		FullScreen: st.FullScreen,
 	})
+	if !ok {
+		h.guest.evMu.Unlock()
+		return
+	}
+	ensureGuestEventLoopLocked(h.guest)
+	if len(h.guest.evPendingStatus) == 0 && enqueueGuestEventLocked(h.guest, guestEventMsg{data: b}) {
+		h.guest.lastSent = st
+	} else {
+		h.guest.evPendingStatus = b
+		h.guest.evPendingStatusVal = st
+		signalGuestEventWakeLocked(h.guest)
+	}
+	h.guest.evMu.Unlock()
 }
 
 // emitGuestAlert reports an agent-side alert to guest init. The caller holds h.mu.
@@ -239,12 +311,28 @@ func (h *Holder) emitGuestAlert(kind, detail string, turn time.Duration) {
 	})
 }
 
-// emitGuestAgentID reports a verified agent session ID change. The caller holds h.mu.
+// emitGuestAgentID reports a verified agent session ID change. The caller holds
+// h.mu. Under back-pressure, the latest agent ID is retained in a coalesced
+// pending slot so the supervisor never misses a conversation ID update.
 func (h *Holder) emitGuestAgentID(id, source string) {
 	if !h.isGuest() {
 		return
 	}
-	h.emitGuest(GuestEvent{Type: "agent_id", AgentID: id, IDSource: source})
+	b, ok := marshalGuestEvent(h.id, GuestEvent{Type: "agent_id", AgentID: id, IDSource: source})
+	if !ok {
+		return
+	}
+	h.guest.evMu.Lock()
+	if h.guest.evClosed || h.guest.events == nil {
+		h.guest.evMu.Unlock()
+		return
+	}
+	ensureGuestEventLoopLocked(h.guest)
+	if len(h.guest.evPendingAgentID) > 0 || !enqueueGuestEventLocked(h.guest, guestEventMsg{data: b}) {
+		h.guest.evPendingAgentID = b
+		signalGuestEventWakeLocked(h.guest)
+	}
+	h.guest.evMu.Unlock()
 }
 
 func (h *Holder) emitGuestEnded(ended proto.Ended) {
@@ -311,11 +399,11 @@ func (h *Holder) closeGuestEvents() {
 	events := h.guest.events
 	h.guest.events = nil
 	started := h.guest.evStarted
-	evDrain := h.guest.evDrain
 	evStop := h.guest.evStop
 	evDone := h.guest.evDone
 	if started {
-		close(evDrain)
+		h.guest.evDrain = true
+		signalGuestEventWakeLocked(h.guest)
 	}
 	h.guest.evMu.Unlock()
 

@@ -75,17 +75,21 @@ type guestConfig struct {
 	runHookKind  string
 	worktreeNew  bool
 
-	evMu              sync.Mutex
-	events            *os.File
-	eventsNonblockErr error
-	evCh              chan guestEventMsg
-	evDrain           chan struct{}
-	evStop            chan struct{}
-	evDone            chan struct{}
-	evStarted         bool
-	evClosed          bool
-	lastAct           time.Time
-	lastSent          Status
+	evMu               sync.Mutex
+	events             *os.File
+	eventsNonblockErr  error
+	evQueue            []guestEventMsg
+	evPendingStatus    []byte
+	evPendingStatusVal Status
+	evPendingAgentID   []byte
+	evWake             chan struct{}
+	evDrain            bool
+	evStop             chan struct{}
+	evDone             chan struct{}
+	evStarted          bool
+	evClosed           bool
+	lastAct            time.Time
+	lastSent           Status
 }
 
 // loadHolderManifest loads the manifest for RunHolder. When GUEST_SOCKET is
