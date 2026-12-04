@@ -132,19 +132,19 @@ func TestResolveHostRouteUsesContextStore(t *testing.T) {
 
 	binDir := t.TempDir()
 	fakeSSH := filepath.Join(binDir, "ssh")
-	script := "#!/bin/sh\nprintf 'hostname 100.64.0.42\\nproxyjump none\\nproxycommand none\\n'\n"
+	script := "#!/bin/sh\nprintf 'hostname 203.0.113.7\\nproxyjump bastion\\nproxycommand none\\n'\n"
 	if err := os.WriteFile(fakeSSH, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	ctx := WithStore(context.Background(), st)
-	route, err := ResolveHostRoute(ctx, Host{Name: "my-vps", SSH: "dev@100.64.0.42"})
+	route, err := ResolveHostRoute(ctx, Host{Name: "my-vps", SSH: "dev@203.0.113.7"})
 	if err != nil {
 		t.Fatalf("ResolveHostRoute: %v", err)
 	}
-	if route.Kind != RouteTailnet {
-		t.Fatalf("route = %+v, want %q", route, RouteTailnet)
+	if route.Kind != RouteJump || route.Via != "bastion" {
+		t.Fatalf("route = %+v, want %q via bastion", route, RouteJump)
 	}
 
 	// Wrapper config must exist inside st.ConfigDir()/ssh, never globalCfg.
@@ -242,14 +242,17 @@ func TestConnSessionOpsRespectConnStore(t *testing.T) {
 
 func TestStoreRemotePathUsesStoreHomeDir(t *testing.T) {
 	t.Parallel()
-	st := NewStore(Roots{HomeDir: "/home/alice"})
-	if got := st.RemotePath("/home/alice"); got != "~" {
+	base := t.TempDir()
+	homeA := filepath.Join(base, "user-a")
+	homeB := filepath.Join(base, "user-b")
+	st := NewStore(Roots{HomeDir: homeA})
+	if got := st.RemotePath(homeA); got != "~" {
 		t.Fatalf("RemotePath(home) = %q, want ~", got)
 	}
-	if got := st.RemotePath("/home/alice/src/app"); got != "~/src/app" {
+	if got := st.RemotePath(homeA + "/src/app"); got != "~/src/app" {
 		t.Fatalf("RemotePath(sub) = %q, want ~/src/app", got)
 	}
-	if got := st.RemotePath("/home/bob/src/app"); got != "/home/bob/src/app" {
+	if got := st.RemotePath(homeB + "/src/app"); got != homeB+"/src/app" {
 		t.Fatalf("RemotePath(other) = %q, want unchanged", got)
 	}
 }
