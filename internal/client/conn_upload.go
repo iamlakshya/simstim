@@ -54,7 +54,7 @@ func (c *Conn) Upload(ctx context.Context, session, name string, data []byte) (s
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", ErrClosed
+		return "", c.closedErr()
 	}
 	requestStage("upload begin")
 	if err := c.writeFrameCtx(ctx, func() error {

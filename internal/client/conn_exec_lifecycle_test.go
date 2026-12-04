@@ -201,6 +201,35 @@ func TestConnMalformedResponseFailsPendingCall(t *testing.T) {
 		t.Fatal("Conn.Close did not reap proc.Wait")
 	}
 	<-srvDone
+
+	// Deterministic check for the writeFrameCtx <-c.done race: when a write
+	// blocks while the connection fails with a specific error, writeFrameCtx
+	// must surface that first error rather than generic ErrClosed.
+	cause := errors.New("decode response frame: synthetic")
+	wDone := make(chan struct{})
+	c2 := &Conn{
+		done:    make(chan struct{}),
+		pending: map[uint64]chan proto.Response{},
+		stdin:   nopWriteCloser{},
+		proc: &mockLifecycleProc{
+			exited: make(chan struct{}),
+			onKill: func() { close(wDone) },
+		},
+	}
+	started := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- c2.writeFrameCtx(context.Background(), func() error {
+			close(started)
+			<-wDone
+			return io.ErrClosedPipe
+		})
+	}()
+	<-started
+	c2.fail(cause)
+	if werr := <-errCh; !errors.Is(werr, cause) {
+		t.Fatalf("writeFrameCtx on failed conn = %v, want %v", werr, cause)
+	}
 }
 
 type failingWriter struct {

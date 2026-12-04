@@ -57,7 +57,7 @@ func (c *Conn) RoundTrip(ctx context.Context) (time.Duration, error) {
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	case <-c.done:
-		return 0, ErrClosed
+		return 0, c.closedErr()
 	case <-wait.C:
 	}
 	// No pong yet: a slow link, or a bridge that does not answer pings.
@@ -134,7 +134,7 @@ func (c *Conn) writeFrameCtx(ctx context.Context, fn func() error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return ErrClosed
+			return c.closedErr()
 		}
 		return nil
 	case <-ctx.Done():
@@ -153,7 +153,7 @@ func (c *Conn) writeFrameCtx(ctx context.Context, fn func() error) error {
 	case <-c.done:
 		c.abortWrite()
 		<-writeDone
-		return ErrClosed
+		return c.closedErr()
 	}
 }
 
