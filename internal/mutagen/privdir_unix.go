@@ -44,13 +44,13 @@ func verifyPrivateDir(dir string) error {
 		return fmt.Errorf("inspect Mutagen dir %s: %w", dir, err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("Mutagen dir %s is not a real directory", dir)
+		return fmt.Errorf("mutagen dir %s is not a real directory", dir)
 	}
 	if fi.Mode().Perm() != 0o700 {
-		return fmt.Errorf("Mutagen dir %s has mode %04o, want 0700", dir, fi.Mode().Perm())
+		return fmt.Errorf("mutagen dir %s has mode %04o, want 0700", dir, fi.Mode().Perm())
 	}
 	if ownerOf(fi) != os.Getuid() {
-		return fmt.Errorf("Mutagen dir %s is not owned by the current user", dir)
+		return fmt.Errorf("mutagen dir %s is not owned by the current user", dir)
 	}
 	return nil
 }

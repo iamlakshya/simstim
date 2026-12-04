@@ -195,14 +195,7 @@ func (e *Envd) start(ctx context.Context, remote string, options startOptions) (
 		return nil, joinTerminationErr(base, serr)
 	}
 	if resp.StatusCode != http.StatusOK {
-		err := responseError(resp)
-		timedOut := stopStartTimer()
-		resp.Body.Close()
-		cancel()
-		if timedOut && ctx.Err() == nil {
-			return nil, fmt.Errorf("cannot reach the sandbox %s: starting command timed out after %s: %w", e.SandboxID, startTimeout, context.DeadlineExceeded)
-		}
-		return nil, withCause(ctx, fmt.Errorf("cannot start a command in the sandbox %s: %w", e.SandboxID, err))
+		return nil, e.nonOKStartError(ctx, resp, stopStartTimer, cancel, startTimeout)
 	}
 	p.body = resp.Body
 	mayRun, err := p.readStart()
@@ -256,6 +249,17 @@ func (e *Envd) start(ctx context.Context, remote string, options startOptions) (
 	}
 	go p.pump()
 	return p, nil
+}
+
+func (e *Envd) nonOKStartError(ctx context.Context, resp *http.Response, stopStartTimer func() bool, cancel context.CancelFunc, startTimeout time.Duration) error {
+	err := responseError(resp)
+	timedOut := stopStartTimer()
+	resp.Body.Close()
+	cancel()
+	if timedOut && ctx.Err() == nil {
+		return fmt.Errorf("cannot reach the sandbox %s: starting command timed out after %s: %w", e.SandboxID, startTimeout, context.DeadlineExceeded)
+	}
+	return withCause(ctx, fmt.Errorf("cannot start a command in the sandbox %s: %w", e.SandboxID, err))
 }
 
 // sentReader notes when the transport begins to read the Start body, which

@@ -392,25 +392,11 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 		if pinned[hexName] {
 			continue
 		}
-		unlock, lerr := lockFileWithWait(context.Background(), s.lockPath(hexName), 10*time.Millisecond, true)
-		if lerr != nil {
-			if errors.Is(lerr, filelock.ErrBusy) {
-				continue
-			}
-			errs = append(errs, lerr)
-			continue
+		if digest, perr := s.pruneOneImageDir(hexName, pinned, now); perr != nil {
+			errs = append(errs, perr)
+		} else if digest != "" {
+			removed = append(removed, digest)
 		}
-		shouldDelete := s.canPruneLocked(hexName, pinned, now)
-		if shouldDelete {
-			if rerr := RemoveTree(filepath.Join(s.Dir, hexName)); rerr != nil {
-				if !errors.Is(rerr, os.ErrNotExist) {
-					errs = append(errs, fmt.Errorf("remove image sha256:%s: %w", hexName, rerr))
-				}
-			} else {
-				removed = append(removed, "sha256:"+hexName)
-			}
-		}
-		unlock()
 	}
 
 	agentKeep := make(map[string]bool)
@@ -426,6 +412,27 @@ func (s *Store) Prune(keep PruneKeep) ([]string, error) {
 	s.pruneIncoming(now)
 	sort.Strings(removed)
 	return removed, errors.Join(errs...)
+}
+
+func (s *Store) pruneOneImageDir(hexName string, pinned map[string]bool, now time.Time) (string, error) {
+	unlock, lerr := lockFileWithWait(context.Background(), s.lockPath(hexName), 10*time.Millisecond, true)
+	if lerr != nil {
+		if errors.Is(lerr, filelock.ErrBusy) {
+			return "", nil
+		}
+		return "", lerr
+	}
+	defer unlock()
+	if !s.canPruneLocked(hexName, pinned, now) {
+		return "", nil
+	}
+	if rerr := RemoveTree(filepath.Join(s.Dir, hexName)); rerr != nil {
+		if errors.Is(rerr, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("remove image sha256:%s: %w", hexName, rerr)
+	}
+	return "sha256:" + hexName, nil
 }
 
 func (s *Store) canPruneLocked(hexName string, pinned map[string]bool, now time.Time) bool {
