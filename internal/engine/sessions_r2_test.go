@@ -136,6 +136,31 @@ func TestReconcileSessionLayersExcludesProfileSSHKeysAndHonoursPreFetched(t *tes
 	if fetchCalls != 1 || values2["CLS"] != api.Secret("cls-val") {
 		t.Fatalf("classifier key not fetched: calls=%d values=%+v", fetchCalls, values2)
 	}
+
+	// 3. When lp is nil and inspecting config.toml fails with a non-ENOENT
+	// filesystem error, resolveSessionSecretNames must fail closed instead of
+	// silently retaining fallback settings, while explicit RawSettings bypasses disk.
+	notDir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write not-a-dir: %v", err)
+	}
+	badStore := client.NewStore(client.Roots{ConfigDir: notDir})
+	badEng := New(Deps{Store: badStore})
+	if _, _, err := badEng.resolveSessionSecretNames(settings, &h, StartSessionRequest{Host: h, Profile: "cls"}, api.LevelProcess, nil, ""); err == nil {
+		t.Fatal("resolveSessionSecretNames silently ignored non-ENOENT config.toml stat error")
+	}
+	rawCopy := settings
+	names, _, err := badEng.resolveSessionSecretNames(client.Settings{}, &h, StartSessionRequest{
+		Host:        h,
+		Profile:     "cls",
+		RawSettings: &rawCopy,
+	}, api.LevelProcess, nil, "")
+	if err != nil {
+		t.Fatalf("resolveSessionSecretNames(RawSettings): %v", err)
+	}
+	if !slices.Contains(names, "CLS") {
+		t.Fatalf("resolveSessionSecretNames(RawSettings) = %v, want CLS", names)
+	}
 }
 
 func TestPrepareSessionLayersRejectsInvalidAllowAndPropagatesRepoInfoErrors(t *testing.T) {

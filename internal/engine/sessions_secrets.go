@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -86,15 +88,9 @@ func (e *Engine) resolveSessionSecretNames(
 			effJudge = lp.policy.Classifier.Judge
 			effKey = lp.policy.Classifier.Key
 		} else {
-			clsSettings := settings
-			if e.store != nil {
-				if _, statErr := os.Stat(e.store.SettingsPath()); statErr == nil {
-					raw, rerr := e.store.LoadSettingsRawStrict()
-					if rerr != nil {
-						return nil, nil, rerr
-					}
-					clsSettings = raw
-				}
+			clsSettings, rerr := e.resolveClassifierSettings(settings, req)
+			if rerr != nil {
+				return nil, nil, rerr
 			}
 			u, cls, cerr := client.ResolveEffectiveClassifierForHost(clsSettings, h, req.Profile, repoOrigin, req.Sets)
 			if cerr != nil {
@@ -108,6 +104,28 @@ func (e *Engine) resolveSessionSecretNames(
 		}
 	}
 	return names, excluded, nil
+}
+
+func (e *Engine) resolveClassifierSettings(settings client.Settings, req StartSessionRequest) (client.Settings, error) {
+	if req.RawSettings != nil {
+		return *req.RawSettings, nil
+	}
+	if e.store == nil {
+		return settings, nil
+	}
+	path := e.store.SettingsPath()
+	_, statErr := os.Stat(path)
+	if errors.Is(statErr, os.ErrNotExist) {
+		return settings, nil
+	}
+	raw, rerr := e.store.LoadSettingsRawStrict()
+	if rerr != nil {
+		return client.Settings{}, rerr
+	}
+	if statErr != nil {
+		return client.Settings{}, fmt.Errorf("inspect %s: %w", path, statErr)
+	}
+	return raw, nil
 }
 
 func resolveSessionSSHKeyNames(
