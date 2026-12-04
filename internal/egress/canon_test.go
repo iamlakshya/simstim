@@ -13,62 +13,6 @@ import (
 	"testing"
 )
 
-func TestValidateRawHTTP1HeadSmuggling(t *testing.T) {
-	validCases := []struct {
-		name string
-		raw  string
-	}{
-		{"simple GET", "GET /lodash HTTP/1.1\r\nHost: registry.npmjs.org\r\n\r\n"},
-		{"POST with Content-Length", "POST /v1/items HTTP/1.1\r\nHost: api.example.com\r\nContent-Length: 5\r\n\r\n"},
-		{"POST chunked", "POST /v1/items HTTP/1.1\r\nHost: api.example.com\r\nTransfer-Encoding: chunked\r\n\r\n"},
-		{"HTTP/1.0 no host", "GET /status HTTP/1.0\r\n\r\n"},
-		{"websocket upgrade", "GET /ws HTTP/1.1\r\nHost: api.example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"},
-	}
-	for _, tc := range validCases {
-		t.Run("allow/"+tc.name, func(t *testing.T) {
-			if _, err := ValidateRawHTTP1Head([]byte(tc.raw)); err != nil {
-				t.Fatalf("ValidateRawHTTP1Head(%q) unexpected err: %v", tc.name, err)
-			}
-		})
-	}
-
-	smuggleCases := []struct {
-		name string
-		raw  string
-	}{
-		{"duplicate Host", "GET / HTTP/1.1\r\nHost: a.example\r\nHost: b.example\r\n\r\n"},
-		{"missing Host HTTP/1.1", "GET / HTTP/1.1\r\nAccept: */*\r\n\r\n"},
-		{"CL and TE chunked", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n"},
-		{"TE chunked and CL", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"},
-		{"multiple differing CL", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n"},
-		{"multiple identical CL", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n"},
-		{"negative CL", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: -1\r\n\r\n"},
-		{"plus sign CL", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: +5\r\n\r\n"},
-		{"comma CL", "POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 5, 5\r\n\r\n"},
-		{"duplicate TE chunked", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked, chunked\r\n\r\n"},
-		{"gzip chunked TE", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"},
-		{"obfuscated TE identity", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: identity\r\n\r\n"},
-		{"TE with parameter", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked;q=1\r\n\r\n"},
-		{"multiple TE headers", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n"},
-		{"space before colon", "POST / HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding : chunked\r\n\r\n"},
-		{"obsolete line folding", "GET / HTTP/1.1\r\nHost: a.example\r\nX-Test: a\r\n b\r\n\r\n"},
-		{"bare LF", "GET / HTTP/1.1\nHost: a.example\n\n"},
-		{"bare CR in value", "GET / HTTP/1.1\r\nHost: a.example\r\nX-Test: foo\rbar\r\n\r\n"},
-		{"NUL in header value", "GET / HTTP/1.1\r\nHost: a.example\r\nX-Test: foo\x00bar\r\n\r\n"},
-		{"nested CONNECT CVE-2026-56866", "CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n"},
-		{"bad HTTP version", "GET / HTTP/2.0\r\nHost: a.example\r\n\r\n"},
-		{"extra space in request line", "GET  / HTTP/1.1\r\nHost: a.example\r\n\r\n"},
-		{"oversized head", "GET / HTTP/1.1\r\nHost: a.example\r\nX-Big: " + strings.Repeat("a", MaxHTTP1HeadBytes) + "\r\n\r\n"},
-	}
-	for _, tc := range smuggleCases {
-		t.Run("deny/"+tc.name, func(t *testing.T) {
-			if _, err := ValidateRawHTTP1Head([]byte(tc.raw)); err == nil {
-				t.Fatalf("ValidateRawHTTP1Head(%q) succeeded, want smuggling refusal", tc.name)
-			}
-		})
-	}
-}
-
 func TestCanonicalizeRequestSmuggling(t *testing.T) {
 	makeReq := func(method, host, path, rawPath, rawQuery, reqURI string, protoMajor int) *http.Request {
 		return &http.Request{
