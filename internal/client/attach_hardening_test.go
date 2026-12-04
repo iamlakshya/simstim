@@ -348,6 +348,30 @@ func TestAttachMalformedProtocolFramesAndPresenceWriteFailure(t *testing.T) {
 		}
 	})
 
+	t.Run("markerMatchesActiveAttach treats lock errors as inactive", func(t *testing.T) {
+		st := NewStore(Roots{StateDir: t.TempDir()})
+		dir := st.attachedSessionsDir()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stale := filepath.Join(dir, "999999-1.json")
+		if err := os.WriteFile(stale, []byte(`{"host":"box","session":"s1","pid":999999}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		origTryLock := attachPresenceTryLock
+		attachPresenceTryLock = func(_ *os.File, _ bool) (bool, error) {
+			return false, errors.New("operation not supported")
+		}
+		t.Cleanup(func() { attachPresenceTryLock = origTryLock })
+
+		if st.IsLocallyAttached("box", "s1") {
+			t.Fatal("IsLocallyAttached returned true on TryLockFile error")
+		}
+		if _, err := os.Stat(stale); err != nil {
+			t.Fatalf("marker removed despite locking error: %v", err)
+		}
+	})
+
 	t.Run("Store owns isolated clipMemory instances without global sharing", func(t *testing.T) {
 		stA := NewStore(Roots{StateDir: t.TempDir()})
 		stB := NewStore(Roots{StateDir: stA.StateDir()})

@@ -121,6 +121,10 @@ func writeTempAttachMarker(tmpPath string, rec localAttachRecord) error {
 // to simulate write errors.
 var attachRecordWriter = func(w io.Writer, b []byte) (int, error) { return w.Write(b) }
 
+// attachPresenceTryLock probes a presence marker's advisory lock. Tests swap it
+// to simulate OS locking errors.
+var attachPresenceTryLock = filelock.TryLockFile
+
 func writeLocalAttachRecord(w io.Writer, rec localAttachRecord) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
@@ -180,8 +184,12 @@ func markerMatchesActiveAttach(path, host, session string) bool {
 	if err != nil {
 		return false
 	}
-	locked, err := filelock.TryLockFile(f, true)
-	if err == nil && locked {
+	locked, err := attachPresenceTryLock(f, true)
+	if err != nil {
+		_ = f.Close()
+		return false
+	}
+	if locked {
 		// No live process holds this marker anymore; unlock and close before
 		// removing so Windows allows deletion. Caller holds attached.lock.
 		_ = filelock.UnlockFile(f)
