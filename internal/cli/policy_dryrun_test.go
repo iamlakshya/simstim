@@ -48,8 +48,8 @@ func TestPolicyLearnAndSessionDryRunValidateWithoutMutating(t *testing.T) {
 	if lockOps != 0 || h1.lockdown.Load() {
 		t.Fatalf("policy learn --dry-run drained lockdown (lockOps=%d, lockdown=%v)", lockOps, h1.lockdown.Load())
 	}
-	if _, ok := client.LoadPolicyPending().Hosts["box"]; !ok {
-		t.Fatal("policy learn --dry-run cleared policy-pending.json")
+	if pf, err := client.LoadPolicyPending(); err != nil || pf.Hosts["box"].Host == "" {
+		t.Fatalf("policy learn --dry-run cleared policy-pending.json (err=%v, hosts=%v)", err, pf.Hosts)
 	}
 
 	// 2. policy rm --in --dry-run rejects missing host/session and missing session rules.
@@ -77,8 +77,8 @@ func TestPolicyLearnAndSessionDryRunValidateWithoutMutating(t *testing.T) {
 	if code != 5 || !strings.Contains(errOut, "lock") {
 		t.Fatalf("policy allow locked target --dry-run: code=%d err=%q, want exit 5 policy_locked", code, errOut)
 	}
-	if _, ok := client.LoadPolicyPending().Hosts["box"]; !ok {
-		t.Fatal("session --dry-run commands cleared policy-pending.json")
+	if pf, err := client.LoadPolicyPending(); err != nil || pf.Hosts["box"].Host == "" {
+		t.Fatalf("session --dry-run commands cleared policy-pending.json (err=%v, hosts=%v)", err, pf.Hosts)
 	}
 
 	// 4. Clear pending lockdown, add a real session rule, and preview rm --dry-run without removing it.
