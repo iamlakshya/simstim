@@ -830,3 +830,65 @@ func TestUploadBudgetAtHostCapThrottlesPruneAndStillReclaims(t *testing.T) {
 		t.Fatal("Consume after 1h expiry failed to reclaim expired hosts at cap")
 	}
 }
+
+func TestUsageTrackerBoundsModelsAndNameLength(t *testing.T) {
+	t.Parallel()
+
+	u := NewUsageTracker()
+	const nModels = 600
+	longSuffix := strings.Repeat("m", 400)
+	for i := range nModels {
+		u.Add(TokenUsage{
+			Model:        fmt.Sprintf("model-%04d-%s", i, longSuffix),
+			InputTokens:  2,
+			OutputTokens: 3,
+			TotalTokens:  5,
+		})
+	}
+	snap := u.Snapshot()
+	if snap.Total.TotalTokens != nModels*5 {
+		t.Fatalf("Total.TotalTokens = %d, want %d", snap.Total.TotalTokens, nModels*5)
+	}
+	if len(snap.ByModel) > 256 {
+		t.Fatalf("len(ByModel) = %d, want <= 256", len(snap.ByModel))
+	}
+	var sumByModel int64
+	for k, v := range snap.ByModel {
+		if len(k) > 128 || len(v.Model) > 128 {
+			t.Fatalf("model name exceeded 128-byte cap: len(key)=%d len(Model)=%d", len(k), len(v.Model))
+		}
+		sumByModel += v.TotalTokens
+	}
+	if sumByModel != snap.Total.TotalTokens {
+		t.Fatalf("sum(ByModel.TotalTokens) = %d, want %d", sumByModel, snap.Total.TotalTokens)
+	}
+	if _, hasOther := snap.ByModel["other"]; !hasOther {
+		t.Fatalf("expected overflow bucket %q in ByModel", "other")
+	}
+
+	// Seed must enforce the exact same bounds and preserve totals.
+	seedMap := make(map[string]TokenUsage, nModels)
+	for i := range nModels {
+		name := fmt.Sprintf("seed-%04d-%s", i, longSuffix)
+		seedMap[name] = TokenUsage{Model: name, InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+	}
+	u2 := NewUsageTracker()
+	u2.Seed(UsageSummary{
+		Total:   TokenUsage{InputTokens: nModels, OutputTokens: nModels, TotalTokens: nModels * 2},
+		ByModel: seedMap,
+	})
+	snap2 := u2.Snapshot()
+	if len(snap2.ByModel) > 256 {
+		t.Fatalf("seeded len(ByModel) = %d, want <= 256", len(snap2.ByModel))
+	}
+	var sumSeed int64
+	for k, v := range snap2.ByModel {
+		if len(k) > 128 || len(v.Model) > 128 {
+			t.Fatalf("seeded model name exceeded 128-byte cap: len(key)=%d len(Model)=%d", len(k), len(v.Model))
+		}
+		sumSeed += v.TotalTokens
+	}
+	if sumSeed != nModels*2 || snap2.Total.TotalTokens != nModels*2 {
+		t.Fatalf("seeded totals = (sum=%d, total=%d), want %d", sumSeed, snap2.Total.TotalTokens, nModels*2)
+	}
+}
