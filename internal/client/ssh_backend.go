@@ -78,15 +78,16 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	if err != nil {
 		return nil, nil, err
 	}
+	stdin := &onceWriteCloser{WriteCloser: proc.Stdin()}
 	var killOnce sync.Once
 	killProc := func() {
 		killOnce.Do(func() {
-			_ = proc.Stdin().Close()
+			_ = stdin.Close()
 			proc.Kill()
 		})
 	}
 	stopHandshake := context.AfterFunc(ctx, killProc)
-	sc, err := newBoundedSFTPClientPipe(proc.Stdout(), proc.Stdin())
+	sc, err := newBoundedSFTPClientPipe(proc.Stdout(), stdin)
 	handshakeStopped := !stopHandshake()
 	if err != nil {
 		killProc()
@@ -106,8 +107,8 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	}
 	if handshakeStopped && ctx.Err() != nil {
 		unregisterSFTPReadDirGuard(sc)
-		_ = sc.Close()
 		killProc()
+		_ = sc.Close()
 		_ = proc.Wait()
 		return nil, nil, ctx.Err()
 	}
@@ -117,6 +118,22 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	}
 	closer := newSFTPCloser(ctx, sc, proc, stage, stopStage, killProc)
 	return sc, closer, nil
+}
+
+// onceWriteCloser makes Close idempotent so sftp.Client.Close and killProc can
+// share a raw *os.File stdin pipe (from exec.Cmd.StdinPipe) without triggering
+// os.ErrClosed double-close failures.
+type onceWriteCloser struct {
+	io.WriteCloser
+	once sync.Once
+	err  error
+}
+
+func (o *onceWriteCloser) Close() error {
+	o.once.Do(func() {
+		o.err = o.WriteCloser.Close()
+	})
+	return o.err
 }
 
 func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, stopStage func() bool, killProc func()) io.Closer {
@@ -132,13 +149,20 @@ func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, 
 			go func() {
 				scDone <- sc.Close()
 			}()
-			waitDone := make(chan struct{})
-			go func() {
-				_ = proc.Wait()
-				close(waitDone)
-			}()
-			waitSFTPExit(ctx, waitDone, stage, killProc)
-			if cerr := <-scDone; cerr != nil {
+			grace := 250 * time.Millisecond
+			var cancelCh <-chan struct{}
+			if stage {
+				grace = 5 * time.Second
+				cancelCh = ctx.Done()
+			}
+			// Wait for sc.Close() to finish reading proc.Stdout() before calling
+			// proc.Wait() so exec.Cmd.Wait() never violates StdoutPipe's contract.
+			cerr, scFinished := finishSFTPClientClose(ctx, scDone, cancelCh, grace, stage, killProc)
+			waitSFTPProc(proc, cancelCh, grace, killProc)
+			if !scFinished {
+				cerr = <-scDone
+			}
+			if cerr != nil {
 				closeErr = fmt.Errorf("close SFTP client: %w", cerr)
 			}
 		})
@@ -146,16 +170,38 @@ func newSFTPCloser(ctx context.Context, sc *sftp.Client, proc Proc, stage bool, 
 	})
 }
 
-func waitSFTPExit(ctx context.Context, waitDone <-chan struct{}, stage bool, killProc func()) {
+func finishSFTPClientClose(ctx context.Context, scDone <-chan error, cancelCh <-chan struct{}, grace time.Duration, stage bool, killProc func()) (error, bool) {
 	if stage && ctx.Err() != nil {
 		killProc()
+		return waitSFTPClose(scDone, nil, 500*time.Millisecond)
 	}
-	grace := 250 * time.Millisecond
-	var cancelCh <-chan struct{}
-	if stage {
-		grace = 5 * time.Second
-		cancelCh = ctx.Done()
+	cerr, ok := waitSFTPClose(scDone, cancelCh, grace)
+	if ok {
+		return cerr, true
 	}
+	killProc()
+	return waitSFTPClose(scDone, nil, 500*time.Millisecond)
+}
+
+func waitSFTPClose(scDone <-chan error, cancelCh <-chan struct{}, grace time.Duration) (error, bool) {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case cerr := <-scDone:
+		return cerr, true
+	case <-cancelCh:
+		return nil, false
+	case <-timer.C:
+		return nil, false
+	}
+}
+
+func waitSFTPProc(proc Proc, cancelCh <-chan struct{}, grace time.Duration, killProc func()) {
+	waitDone := make(chan struct{})
+	go func() {
+		_ = proc.Wait()
+		close(waitDone)
+	}()
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {
