@@ -65,6 +65,12 @@ func TestPinLookupsAndImmutability(t *testing.T) {
 	if got := GVisorRequiredBinaries(); got[0] != "runsc" {
 		t.Fatalf("GVisorRequiredBinaries mutated package slice: %v", got)
 	}
+	fcKernels := FirecrackerSupportedHostKernels()
+	origFirst := fcKernels[0]
+	fcKernels[0] = KernelVersion{Major: 99, Minor: 99}
+	if got := FirecrackerSupportedHostKernels(); got[0] != origFirst {
+		t.Fatalf("FirecrackerSupportedHostKernels mutated package slice: got %v, want first %v", got, origFirst)
+	}
 	gp, err := GVisorForArch("amd64")
 	if err != nil {
 		t.Fatal(err)
@@ -185,23 +191,20 @@ func TestWallpinsMatchSupplyLock(t *testing.T) {
 		lock.Kernel.ArchiveMember != kataKernelFile || lock.Kernel.ConfigMember != kataConfigFile {
 		t.Errorf("kernel metadata mismatch against supply.lock: %+v", lock.Kernel)
 	}
-	if got := CHVMinHostKernelConstraint(); got != CHVHostKernel {
-		t.Errorf("CHVMinHostKernelConstraint() = %q, want %q", got, CHVHostKernel)
+	if !CHVHostKernelSupported(6, 8) || !CHVHostKernelSupported(7, 0) || CHVHostKernelSupported(6, 7) {
+		t.Errorf("CHVHostKernelSupported disagrees with CHVMinHostKernel=%s", CHVMinHostKernel())
 	}
-	if got := FirecrackerHostKernelsConstraint(); got != FirecrackerHostKernels {
-		t.Errorf("FirecrackerHostKernelsConstraint() = %q, want %q", got, FirecrackerHostKernels)
+	if !FirecrackerHostKernelSupported(5, 10) || !FirecrackerHostKernelSupported(6, 1) || !FirecrackerHostKernelSupported(6, 18) || FirecrackerHostKernelSupported(6, 12) {
+		t.Errorf("FirecrackerHostKernelSupported disagrees with FirecrackerSupportedHostKernels=%v", FirecrackerSupportedHostKernels())
 	}
-	if !CHVHostKernelSupported("6.8.0") || CHVHostKernelSupported("6.7.9") || !CHVHostKernelTooOld("6.7.9") || CHVHostKernelTooOld("") {
-		t.Errorf("CHV host kernel predicates disagree with CHVMinHostKernel=%s", CHVMinHostKernel)
-	}
-	if !FirecrackerHostKernelSupported("5.10.220") || !FirecrackerHostKernelSupported("6.1.99") || !FirecrackerHostKernelSupported("6.18.1") || FirecrackerHostKernelSupported("6.12.0") {
-		t.Errorf("FirecrackerHostKernelSupported disagrees with FirecrackerSupportedHostKernels=%v", FirecrackerSupportedHostKernels)
+	if got := FirecrackerHostKernelsDisplay(); got != "5.10, 6.1 or 6.18" {
+		t.Errorf("FirecrackerHostKernelsDisplay() = %q, want %q", got, "5.10, 6.1 or 6.18")
 	}
 
 	for _, v := range lock.VMM {
 		switch v.Name {
 		case "cloud-hypervisor":
-			if v.Version != CHVVersion || v.AdvisoryFloor != CHVAdvisoryFloor || v.HostKernel != CHVHostKernel {
+			if v.Version != CHVVersion || v.AdvisoryFloor != CHVAdvisoryFloor || v.HostKernel != CHVMinHostKernelConstraint() {
 				t.Errorf("CHV metadata mismatch: %+v", v)
 			}
 			amd, _ := CHVForArch("amd64")
@@ -215,7 +218,7 @@ func TestWallpinsMatchSupplyLock(t *testing.T) {
 				t.Errorf("CHV arm64 pins diverged from supply.lock")
 			}
 		case "firecracker":
-			if v.Version != FirecrackerVersion || v.AdvisoryFloor != FirecrackerAdvisoryFloor || v.HostKernel != FirecrackerHostKernels {
+			if v.Version != FirecrackerVersion || v.AdvisoryFloor != FirecrackerAdvisoryFloor || v.HostKernel != FirecrackerHostKernelsConstraint() {
 				t.Errorf("Firecracker metadata mismatch: %+v", v)
 			}
 			amd, _ := FirecrackerForArch("amd64")

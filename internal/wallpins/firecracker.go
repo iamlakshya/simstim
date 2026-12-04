@@ -10,7 +10,6 @@ const FirecrackerDriverName = "firecracker"
 const (
 	FirecrackerVersion       = "1.18.0"
 	FirecrackerAdvisoryFloor = "1.17.0"
-	FirecrackerHostKernels   = "5.10,6.1,6.18"
 	FirecrackerRuntimeLabel  = "firecracker-v" + FirecrackerVersion + "-k" + CHVKernelVersion
 
 	fcReleaseBase = "https://github.com/firecracker-microvm/firecracker/releases/download/v" + FirecrackerVersion + "/firecracker-v" + FirecrackerVersion + "-"

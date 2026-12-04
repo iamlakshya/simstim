@@ -30,7 +30,6 @@ const DriverName = wallpins.FirecrackerDriverName
 const (
 	PinnedVMMVersion    = wallpins.FirecrackerVersion
 	AdvisoryFloor       = wallpins.FirecrackerAdvisoryFloor
-	HostKernels         = wallpins.FirecrackerHostKernels
 	PinnedKataVersion   = wallpins.CHVKataVersion
 	PinnedKernelVersion = wallpins.CHVKernelVersion
 	RuntimeLabel        = wallpins.FirecrackerRuntimeLabel

@@ -13,7 +13,6 @@ const (
 	CHVKataVersion   = "4.4.0"
 	CHVKernelVersion = "6.18.62"
 	CHVKernelBuild   = "211"
-	CHVHostKernel    = ">=6.8"
 	CHVRuntimeLabel  = "chv-v" + CHVVersion + "-k" + CHVKernelVersion
 
 	chvReleaseBase  = "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v" + CHVVersion + "/"

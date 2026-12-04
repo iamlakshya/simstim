@@ -40,7 +40,7 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 					FSVerity:   cp.VMM.FSVerity,
 					Size:       cp.VMM.Size,
 					URL:        cp.VMM.URL,
-					HostKernel: wallpins.CHVHostKernel,
+					HostKernel: wallpins.CHVMinHostKernelConstraint(),
 				},
 				api.RuntimeAsset{
 					Kind:       "vmm",
@@ -51,7 +51,7 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 					FSVerity:   cp.CHRemote.FSVerity,
 					Size:       cp.CHRemote.Size,
 					URL:        cp.CHRemote.URL,
-					HostKernel: wallpins.CHVHostKernel,
+					HostKernel: wallpins.CHVMinHostKernelConstraint(),
 				},
 				api.RuntimeAsset{
 					Kind:          "kernel",
@@ -82,7 +82,7 @@ func buildDefaultRuntimeManifest() api.RuntimeManifest {
 				ArchiveMember: fp.VMM.ArchiveMember,
 				ArchiveSHA256: fp.VMM.ArchiveSHA256,
 				ArchiveSize:   fp.VMM.ArchiveSize,
-				HostKernel:    wallpins.FirecrackerHostKernels,
+				HostKernel:    wallpins.FirecrackerHostKernelsConstraint(),
 			})
 		}
 		if gp, err := wallpins.GVisorForArch(arch); err == nil && gp.TarballSize > 0 {

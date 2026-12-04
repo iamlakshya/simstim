@@ -88,8 +88,8 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 	if release != "" {
 		facts["kernel"] = release
 	}
-	if wallpins.CHVHostKernelTooOld(release) {
-		minKern := wallpins.CHVMinHostKernel.String()
+	if maj, minVal, ok := api.ParseKernelMajorMinor(release); ok && !wallpins.CHVHostKernelSupported(maj, minVal) {
+		minKern := wallpins.CHVMinHostKernel().String()
 		p.Reason = fmt.Sprintf("host kernel %s is older than Linux %s (Cloud Hypervisor minimum)", release, minKern)
 		p.Fix = fmt.Sprintf("upgrade the host kernel to Linux %s or later", minKern)
 		return p

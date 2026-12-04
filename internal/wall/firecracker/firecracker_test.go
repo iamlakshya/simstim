@@ -31,6 +31,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 func shaHex(b []byte) string {
@@ -53,8 +54,8 @@ func TestPinsMatchSupplyLock(t *testing.T) {
 	if vmm.AdvisoryFloor != AdvisoryFloor {
 		t.Fatalf("lock advisory_floor = %q, want %q", vmm.AdvisoryFloor, AdvisoryFloor)
 	}
-	if vmm.HostKernel != HostKernels {
-		t.Fatalf("lock host_kernel = %q, want %q", vmm.HostKernel, HostKernels)
+	if want := wallpins.FirecrackerHostKernelsConstraint(); vmm.HostKernel != want {
+		t.Fatalf("lock host_kernel = %q, want %q", vmm.HostKernel, want)
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
 		pin, err := PinsForArch(arch)

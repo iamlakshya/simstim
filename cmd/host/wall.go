@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/wall"
@@ -91,10 +92,11 @@ func runWallInstall(args []string) error {
 func preferFirecrackerForKernel(release string) bool {
 	// Cloud Hypervisor wins whenever the host kernel meets CHVMinHostKernel
 	// (including 6.18); Firecracker covers older supported kernels (5.10, 6.1).
-	if wallpins.CHVHostKernelSupported(release) {
+	maj, minVal, ok := api.ParseKernelMajorMinor(release)
+	if !ok || wallpins.CHVHostKernelSupported(maj, minVal) {
 		return false
 	}
-	return wallpins.FirecrackerHostKernelSupported(release)
+	return wallpins.FirecrackerHostKernelSupported(maj, minVal)
 }
 
 func helperAndVTPaths() (exe, vtPath, vtName string, err error) {

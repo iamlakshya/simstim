@@ -65,8 +65,8 @@ func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver
 		rel = strings.TrimSpace(fcP.Facts["kernel"])
 	}
 	maj, minVal, hasKern := api.ParseKernelMajorMinor(rel)
-	chvKernOK := !hasKern || wallpins.CHVHostKernelSupported(rel)
-	fcKernOK := hasKern && wallpins.FirecrackerHostKernelSupported(rel)
+	chvKernOK := !hasKern || wallpins.CHVHostKernelSupported(maj, minVal)
+	fcKernOK := hasKern && wallpins.FirecrackerHostKernelSupported(maj, minVal)
 	if hasKern && !chvKernOK && !fcKernOK {
 		label := strings.TrimSpace(hostName)
 		if label == "" {
@@ -74,7 +74,7 @@ func chooseMicroVMDrivers(nitroP, chvP, fcP wall.Probe, hostName string) (driver
 		}
 		showTarget := safeHintHost(hostName)
 		return "", "",
-			fmt.Sprintf("%s runs Linux %d.%d, and neither Cloud Hypervisor (%s or later) nor Firecracker (%s) supports it", label, maj, minVal, wallpins.CHVMinHostKernel.String(), wallpins.FirecrackerHostKernelsDisplay()),
+			fmt.Sprintf("%s runs Linux %d.%d, and neither Cloud Hypervisor (%s or later) nor Firecracker (%s) supports it", label, maj, minVal, wallpins.CHVMinHostKernel().String(), wallpins.FirecrackerHostKernelsDisplay()),
 			fmt.Sprintf("%s host show %s (shows what this host can run)", brand.Name, showTarget),
 			false
 	}

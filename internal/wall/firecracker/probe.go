@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply/semver"
@@ -57,7 +58,8 @@ func defaultProbeDeps() ProbeDeps {
 // IsSupportedHostKernel reports whether release matches Firecracker's supported
 // host kernel set defined in internal/wallpins (isolation spec 5.1, 21.5).
 func IsSupportedHostKernel(release string) bool {
-	return wallpins.FirecrackerHostKernelSupported(release)
+	maj, minVal, ok := api.ParseKernelMajorMinor(release)
+	return ok && wallpins.FirecrackerHostKernelSupported(maj, minVal)
 }
 
 // ProbeWith checks whether this host can boot Firecracker microvms using the
@@ -104,7 +106,7 @@ func ProbeWith(ctx context.Context, d ProbeDeps) wall.Probe {
 		} else {
 			p.Reason = fmt.Sprintf("host kernel %s is not supported by Firecracker (requires Linux %s)", release, fcKernels)
 		}
-		p.Fix = fmt.Sprintf("use a host running Linux %s (or %s or later for Cloud Hypervisor)", fcKernels, wallpins.CHVMinHostKernel.String())
+		p.Fix = fmt.Sprintf("use a host running Linux %s (or %s or later for Cloud Hypervisor)", fcKernels, wallpins.CHVMinHostKernel().String())
 		return p
 	}
 	facts["kernel_supported"] = "true"
