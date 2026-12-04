@@ -49,7 +49,9 @@ type placeState struct {
 // facts fan-out, locked filter+rank+reserve, optional wake with post-wake
 // re-filter, and up to MaxAutoPlaceAttempts retries on no_room (spec 14.10.5).
 func Place(ctx context.Context, hosts []Host, req PlaceRequest, hooks PlaceHooks) (PlaceOutcome, error) {
-	if req.Store == nil {
+	if req.Store != nil {
+		ctx = WithStore(ctx, req.Store)
+	} else {
 		req.Store = explicitStoreFromContext(ctx)
 	}
 	if len(hosts) == 0 {
@@ -151,7 +153,11 @@ func runPlaceAttempt(ctx context.Context, attempt int, st *placeState, req Place
 			Rejected:      st.lastRejected,
 		}, false, nil
 	}
-	if recordStartFailure(ctx, chosen, reservation.ID, serr, st.fetched, st.tried, st.triedReason) {
+	retry, cancelErr := recordStartFailure(ctx, chosen, reservation.ID, serr, st.fetched, st.tried, st.triedReason)
+	if cancelErr != nil {
+		return PlaceOutcome{Chosen: chosen, Attempts: attempt, Ranked: pick.ranked, Rejected: st.lastRejected}, false, errors.Join(serr, cancelErr)
+	}
+	if retry {
 		st.lastRejected = append(append([]Candidate(nil), st.lastRejected...), Candidate{
 			Host:    chosen.Host,
 			Facts:   chosen.Facts,
@@ -298,10 +304,12 @@ func recordStartFailure(
 	fetched map[string]FactsResult,
 	tried map[string]bool,
 	triedReason map[string]string,
-) bool {
-	_ = CancelPlacement(context.WithoutCancel(ctx), reservationID)
+) (bool, error) {
+	if err := CancelPlacement(context.WithoutCancel(ctx), reservationID); err != nil {
+		return false, fmt.Errorf("cancel placement reservation: %w", err)
+	}
 	if !IsRetryablePlacementErr(serr) {
-		return false
+		return false, nil
 	}
 	if fresh, ok := ParseNoRoomFacts(serr); ok {
 		fetched[chosen.Host.Name] = FactsResult{
@@ -314,7 +322,7 @@ func recordStartFailure(
 	}
 	tried[chosen.Host.Name] = true
 	triedReason[chosen.Host.Name] = "refused earlier attempt"
-	return true
+	return true, nil
 }
 
 func authorizeAndWake(ctx context.Context, chosen Candidate, req PlaceRequest, hooks PlaceHooks) error {

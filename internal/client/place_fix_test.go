@@ -187,3 +187,119 @@ func TestNoPoolHostErrorUsesStructuredRejectCodes(t *testing.T) {
 		t.Fatalf("NoRoomData = %+v (err=%v), want Avail=2GiB Needed=4GiB", data, err)
 	}
 }
+
+func TestPlaceUsesReqStoreWithoutWithStoreContext(t *testing.T) {
+	defaultCache := filepath.Join(t.TempDir(), "default-cache")
+	t.Setenv("XDG_CACHE_HOME", defaultCache)
+
+	st := newIsolatedTestStore(t)
+	hosts := []Host{{Name: "box-a", SSH: "box-a"}}
+	req := PlaceRequest{
+		Settings: DefaultSettings(),
+		Need:     api.Need{Memory: 4 * gib, MinLevel: api.LevelMicroVM},
+		Store:    st,
+	}
+	hooks := PlaceHooks{
+		FetchFacts: func(_ context.Context, _ []Host, _ time.Duration) map[string]FactsResult {
+			return map[string]FactsResult{
+				"box-a": {
+					Host:  hosts[0],
+					Awake: true,
+					Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelMicroVM, Room: 16 * gib, DiskFree: 20 * gib},
+				},
+			}
+		},
+	}
+	// Pass plain context.Background() without WithStore.
+	out, err := Place(context.Background(), hosts, req, hooks)
+	if err != nil {
+		t.Fatalf("Place: %v", err)
+	}
+	if out.ReservationID == "" {
+		t.Fatal("expected non-empty ReservationID")
+	}
+	if _, err := os.Stat(st.placementsPath()); err != nil {
+		t.Fatalf("expected placements.json in req.Store: %v", err)
+	}
+	if _, err := os.Stat(DefaultStore().placementsPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Place leaked placements.json into DefaultStore: %v", err)
+	}
+}
+
+func TestPlacementsReturnsReadAndDecodeErrorsWithoutOverwriting(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	p := st.placementsPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const corrupt = "{corrupt json"
+	if err := os.WriteFile(p, []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LoadPlacements(ctx); err == nil {
+		t.Fatal("LoadPlacements succeeded on corrupt JSON")
+	}
+	if _, err := st.ReservePlacement(ctx, "box-a", 4*gib); err == nil {
+		t.Fatal("ReservePlacement succeeded on corrupt JSON")
+	}
+	gotBytes, err := os.ReadFile(p)
+	if err != nil || string(gotBytes) != corrupt {
+		t.Fatalf("corrupt placements.json was overwritten: got=%q err=%v", gotBytes, err)
+	}
+	// Oversized file must also fail cleanly.
+	big := make([]byte, maxPlacementsBytes+32)
+	for i := range big {
+		big[i] = ' '
+	}
+	if err := os.WriteFile(p, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.LoadPlacements(ctx); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("LoadPlacements on oversized file = %v, want size-limit error", err)
+	}
+}
+
+func TestPlaceReportsCancelPlacementFailureInsteadOfSilentlyRetrying(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	hosts := []Host{
+		{Name: "box-a", SSH: "box-a"},
+		{Name: "box-b", SSH: "box-b"},
+	}
+	req := PlaceRequest{
+		Settings: DefaultSettings(),
+		Need:     api.Need{Memory: 4 * gib, MinLevel: api.LevelMicroVM},
+		Store:    st,
+	}
+	starts := 0
+	hooks := PlaceHooks{
+		FetchFacts: func(_ context.Context, _ []Host, _ time.Duration) map[string]FactsResult {
+			return map[string]FactsResult{
+				"box-a": {Host: hosts[0], Awake: true, Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelMicroVM, Room: 16 * gib, DiskFree: 20 * gib}},
+				"box-b": {Host: hosts[1], Awake: true, Facts: &api.HostFacts{Arch: "amd64", Level: api.LevelMicroVM, Room: 16 * gib, DiskFree: 20 * gib}},
+			}
+		},
+		Start: func(_ context.Context, _ Candidate) (*Session, error) {
+			starts++
+			// Corrupt placements.json right before failure so CancelPlacement fails.
+			if err := os.WriteFile(st.placementsPath(), []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return nil, &UserError{Msg: "not enough room", Hint: "try another host", Code: api.CodeNoRoom}
+		},
+	}
+	_, err := Place(context.Background(), hosts, req, hooks)
+	if err == nil {
+		t.Fatal("Place succeeded despite start + cancel placement failure")
+	}
+	if starts != 1 {
+		t.Fatalf("Place retried %d times after CancelPlacement failed, want 1", starts)
+	}
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != api.CodeNoRoom {
+		t.Fatalf("combined err lost original no_room UserError: %v", err)
+	}
+	if !strings.Contains(err.Error(), "cancel placement reservation") {
+		t.Fatalf("combined err = %q, want cancel placement reservation detail", err.Error())
+	}
+}

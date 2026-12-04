@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ const (
 	// PlacementPenaltyWindow is how long recent auto placements count toward
 	// the imbalance penalty (>50% of >=4 placements in 10 min, spec 14.10.5).
 	PlacementPenaltyWindow = 10 * time.Minute
+	maxPlacementsBytes     = 1 << 20
 )
 
 // Placement is one auto-placement entry recorded in ~/.cache/<name>/placements.json.
@@ -113,7 +115,11 @@ func (s *Store) withPlacementsLocked(ctx context.Context, fn func(entries []Plac
 	defer unlock()
 
 	now := s.now()
-	entries := prunePlacements(s.readPlacementsUnlocked(), now)
+	rawEntries, err := s.readPlacementsUnlocked()
+	if err != nil {
+		return err
+	}
+	entries := prunePlacements(rawEntries, now)
 	next, save, err := fn(entries, now)
 	if err != nil {
 		return err
@@ -124,16 +130,20 @@ func (s *Store) withPlacementsLocked(ctx context.Context, fn func(entries []Plac
 	return s.writePlacementsUnlocked(ctx, prunePlacements(next, now))
 }
 
-func (s *Store) readPlacementsUnlocked() []Placement {
-	b, err := os.ReadFile(s.placementsPath())
+func (s *Store) readPlacementsUnlocked() ([]Placement, error) {
+	p := s.placementsPath()
+	b, err := readBoundedRegularFile(p, maxPlacementsBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read placements %s: %w", p, err)
 	}
 	var doc placementsDoc
-	if json.Unmarshal(b, &doc) != nil {
-		return nil
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("parse placements %s: %w", p, err)
 	}
-	return doc.Entries
+	return doc.Entries, nil
 }
 
 func (s *Store) writePlacementsUnlocked(ctx context.Context, entries []Placement) error {
