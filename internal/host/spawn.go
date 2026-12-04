@@ -312,6 +312,9 @@ func handleSpawnRequestError(id string, cm *Manifest, err error) error {
 			_ = cm.Save()
 			return err
 		}
+		if strings.Contains(pe.Message, "rollback failed") {
+			return err
+		}
 		if !alive(id) {
 			_ = removeSessionDir(paths.SessionDir(id))
 		}

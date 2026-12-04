@@ -485,6 +485,38 @@ func TestSpawnInSandboxEnforcesSecretIsolation(t *testing.T) {
 	if retainedM.Run.HolderPID != 4321 || retainedM.Run.AgentPID != 8765 || retainedM.Run.Unit != "session-retain.service" || retainedM.Status.State != StateWorking {
 		t.Fatalf("retained child manifest missing recovery metadata: %+v", retainedM)
 	}
+
+	// 6. A legacy/fallback protocol error reporting "rollback failed" without
+	// SpawnRetainedData must also preserve the child directory and manifest
+	// when !alive(id).
+	t.Run("message_rollback_failed", func(t *testing.T) {
+		pRBID := NewID()
+		pRB := &Manifest{
+			Schema: 1, ID: pRBID, Name: "rb-message", CreatedAt: now,
+			Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+			Cwd:    "/work/app",
+			Status: Status{State: StateWorking, Since: now},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := pRB.Save(); err != nil {
+			t.Fatal(err)
+		}
+		getRBReqs := listenMockSupervisorSpawn(t, pRBID, &proto.Error{
+			Code:    "spawn_failed",
+			Message: "listen failed; rollback failed: guest refused kill_session",
+		})
+		if _, err := SpawnInSandbox(NewArgs{In: pRBID, Agent: "shell", Argv: []string{"/bin/sh"}}); !errors.As(err, &pe) || pe.Code != "spawn_failed" {
+			t.Fatalf("SpawnInSandbox(message_rollback_failed) = %v, want spawn_failed", err)
+		}
+		rbReqs := getRBReqs()
+		if len(rbReqs) != 1 {
+			t.Fatalf("rollback-failed spawn requests = %d, want 1", len(rbReqs))
+		}
+		childID := rbReqs[0].Manifest.ID
+		if _, err := LoadManifest(childID); err != nil {
+			t.Fatalf("child manifest deleted despite rollback-failed message: %v", err)
+		}
+	})
 }
 
 func TestResumeStoppedPrimaryRoutesSecretsSeparatelyAndWakeMarksError(t *testing.T) {

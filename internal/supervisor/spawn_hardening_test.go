@@ -394,6 +394,70 @@ func TestHandleSpawnRollsBackOnTimeoutInvalidReplyAndDirFailure(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("missing kill_session rollback after EnsurePrivateDir failure")
 		}
+		if len(resp.Error.Data) != 0 {
+			t.Fatalf("confirmed rollback unexpectedly set Error.Data = %s", resp.Error.Data)
+		}
+	})
+
+	t.Run("rollback_failed_sets_structured_data", func(t *testing.T) {
+		sup, gr, gw := newFakeCtlSupervisor(t, "spvr2345")
+		const childID = "rbfd2345"
+
+		// Block the child socket directory so listenChildSocket fails before creating a socket.
+		sockDir := filepath.Dir(paths.Socket(childID))
+		if err := os.MkdirAll(filepath.Dir(sockDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sockDir, []byte("blocker"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		go func() {
+			for {
+				f, err := proto.Read(gr)
+				if err != nil {
+					return
+				}
+				var req proto.Request
+				if json.Unmarshal(f.Payload, &req) != nil {
+					continue
+				}
+				switch req.Op {
+				case "spawn":
+					res, _ := json.Marshal(guest.SpawnResp{PID: 9002})
+					_ = gw.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+				case "kill_session":
+					_ = gw.WriteJSON(proto.TResponse, proto.Response{
+						ID:    req.ID,
+						OK:    false,
+						Error: &proto.Error{Code: "kill_failed", Message: "guest refused"},
+					})
+				}
+			}
+		}()
+
+		raw, _ := json.Marshal(SpawnPayload{
+			Manifest: host.Manifest{
+				ID:    childID,
+				Agent: host.AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			},
+		})
+		var buf bytes.Buffer
+		sup.handleSpawn(proto.NewWriter(&buf), proto.Request{ID: 1, Op: api.OpSpawn, Args: raw})
+		resp := readSingleResp(t, &buf)
+		if resp.OK || resp.Error == nil {
+			t.Fatalf("failed rollback spawn = %+v, want error", resp)
+		}
+		var data host.SpawnRetainedData
+		if err := json.Unmarshal(resp.Error.Data, &data); err != nil || !data.Retained || data.ID != childID {
+			t.Fatalf("Error.Data = %s (err=%v), want {retained:true, id:%q}", resp.Error.Data, err, childID)
+		}
+		sup.mu.Lock()
+		_, stillTracked := sup.sessions[childID]
+		sup.mu.Unlock()
+		if !stillTracked {
+			t.Fatal("child dropped from supervisor sessions despite failed rollback")
+		}
 	})
 }
 
