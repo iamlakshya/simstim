@@ -338,15 +338,31 @@ func TestHost2IdleQuotingDisableErrorsFootprintAndCorruptState(t *testing.T) {
 		t.Fatalf("IdleCheck(corrupt idle.json) = %v, want parse error", err)
 	}
 
-	// 5. IdleDoctor and idle status probe `sudo -n -l systemctl poweroff` and distinguish
-	// allowed, refused, and unreadable permission outcomes (and recommend `host set`).
+	// 5. IdleDoctor and idle status probe `sudo -n -l -l systemctl poweroff`,
+	// inspect verbose rule authentication options, and distinguish allowed,
+	// refused, and unreadable/unestablished permission outcomes.
 	svc, _ := IdleUnits("/usr/local/bin/helper", 30*time.Minute)
 	if err := os.WriteFile(filepath.Join(userUnitDir(), idleUnit("service")), []byte(svc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sudoBin := filepath.Join(binDir, "sudo")
-	// Least-privilege sudo: permits `-n -l systemctl poweroff` while refusing `-n true`.
-	if err := os.WriteFile(sudoBin, []byte("#!/bin/sh\nif [ \"$*\" = \"-n -l systemctl poweroff\" ]; then echo /usr/bin/systemctl poweroff; exit 0; fi\necho 'sudo: a password is required' >&2\nexit 1\n"), 0o700); err != nil {
+	// Least-privilege sudo: permits `-n -l -l systemctl poweroff` with Options: !authenticate.
+	allowScript := `#!/bin/sh
+if [ "$*" = "-n -l -l systemctl poweroff" ]; then
+cat <<'EOF'
+Sudoers entry: /etc/sudoers.d/poweroff
+    RunAsUsers: root
+    Options: setenv, !authenticate
+    Commands:
+	/usr/bin/systemctl poweroff
+    Matched: /usr/bin/systemctl poweroff
+EOF
+exit 0
+fi
+echo 'sudo: a password is required' >&2
+exit 1
+`
+	if err := os.WriteFile(sudoBin, []byte(allowScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if chks := IdleDoctor(); len(chks) != 1 || !chks[0].OK {
@@ -354,6 +370,65 @@ func TestHost2IdleQuotingDisableErrorsFootprintAndCorruptState(t *testing.T) {
 	}
 	if msg, err := RunIdle([]string{"status"}); err != nil || !strings.HasSuffix(msg, "passwordless sudo: true") {
 		t.Fatalf("RunIdle(status, allowed) = (%q, %v), want true", msg, err)
+	}
+	// Unrelated NOPASSWD entry allows listing under listpw=any, while the matched
+	// poweroff rule omits !authenticate: must NOT report OK/true.
+	noAuthOptScript := `#!/bin/sh
+if [ "$*" = "-n -l -l systemctl poweroff" ]; then
+cat <<'EOF'
+Sudoers entry: /etc/sudoers
+    RunAsUsers: ALL
+    Commands:
+	ALL
+    Matched: /usr/bin/systemctl poweroff
+EOF
+exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(sudoBin, []byte(noAuthOptScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if chks := IdleDoctor(); len(chks) != 1 || chks[0].OK || !strings.Contains(chks[0].Detail, "could not check") || !strings.Contains(chks[0].Detail, "!authenticate") {
+		t.Fatalf("IdleDoctor(rule without !authenticate) = %+v, want unknown detail", chks)
+	}
+	if msg, err := RunIdle([]string{"status"}); err != nil || !strings.Contains(msg, "passwordless sudo: unknown (") {
+		t.Fatalf("RunIdle(status, without !authenticate) = (%q, %v), want unknown", msg, err)
+	}
+	// Matched rule explicitly declares Options: authenticate (PASSWD:): refused.
+	explicitAuthScript := `#!/bin/sh
+if [ "$*" = "-n -l -l systemctl poweroff" ]; then
+cat <<'EOF'
+Sudoers entry: /etc/sudoers.d/poweroff
+    RunAsUsers: root
+    Options: authenticate
+    Commands:
+	/usr/bin/systemctl poweroff
+    Matched: /usr/bin/systemctl poweroff
+EOF
+exit 0
+fi
+exit 1
+`
+	if err := os.WriteFile(sudoBin, []byte(explicitAuthScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if chks := IdleDoctor(); len(chks) != 1 || chks[0].OK || !strings.Contains(chks[0].Detail, "not allowed without a password") {
+		t.Fatalf("IdleDoctor(explicit authenticate) = %+v, want refused detail", chks)
+	}
+	if msg, err := RunIdle([]string{"status"}); err != nil || !strings.HasSuffix(msg, "passwordless sudo: false") {
+		t.Fatalf("RunIdle(status, explicit authenticate) = (%q, %v), want false", msg, err)
+	}
+	// Non-verbose listing output (e.g. older sudo ignoring repeated -l): unknown.
+	nonVerboseScript := "#!/bin/sh\necho '/usr/bin/systemctl poweroff'\nexit 0\n"
+	if err := os.WriteFile(sudoBin, []byte(nonVerboseScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if chks := IdleDoctor(); len(chks) != 1 || chks[0].OK || !strings.Contains(chks[0].Detail, "could not check") {
+		t.Fatalf("IdleDoctor(non-verbose) = %+v, want unknown detail", chks)
+	}
+	if msg, err := RunIdle([]string{"status"}); err != nil || !strings.Contains(msg, "passwordless sudo: unknown (") {
+		t.Fatalf("RunIdle(status, non-verbose) = (%q, %v), want unknown", msg, err)
 	}
 	// Refusal: password required.
 	if err := os.WriteFile(sudoBin, []byte("#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"), 0o700); err != nil {
