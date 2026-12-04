@@ -39,11 +39,12 @@ func newTestSFTP(t *testing.T, workDir string) *sftp.Client {
 		_ = srv.Serve()
 		_ = s2cW.Close()
 	}()
-	sc, err := sftp.NewClientPipe(s2cR, c2sW)
+	sc, err := newBoundedSFTPClientPipe(s2cR, c2sW)
 	if err != nil {
 		t.Fatalf("sftp client: %v", err)
 	}
 	t.Cleanup(func() {
+		unregisterSFTPReadDirGuard(sc)
 		_ = sc.Close()
 		_ = c2sW.Close()
 	})

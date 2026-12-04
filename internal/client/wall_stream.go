@@ -116,7 +116,7 @@ func openSessionSFTPOnOpts(ctx context.Context, t Transport, h Host, s *Session,
 		return nil, nil, err
 	}
 	stopHandshake := context.AfterFunc(ctx, func() { _ = closer.Close() })
-	sc, err := sftp.NewClientPipe(st, st)
+	sc, err := newBoundedSFTPClientPipe(st, st)
 	handshakeStopped := !stopHandshake()
 	if err != nil {
 		_ = closer.Close()
@@ -126,11 +126,13 @@ func openSessionSFTPOnOpts(ctx context.Context, t Transport, h Host, s *Session,
 		return nil, nil, fmt.Errorf("open SFTP in sandbox on %s: %w", h.Name, err)
 	}
 	if handshakeStopped && ctx.Err() != nil {
+		unregisterSFTPReadDirGuard(sc)
 		_ = sc.Close()
 		_ = closer.Close()
 		return nil, nil, ctx.Err()
 	}
 	allClose := closeFunc(func() error {
+		unregisterSFTPReadDirGuard(sc)
 		cerr := sc.Close()
 		lerr := closer.Close()
 		if cerr != nil {

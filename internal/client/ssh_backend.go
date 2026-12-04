@@ -86,7 +86,7 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 		})
 	}
 	stopHandshake := context.AfterFunc(ctx, killProc)
-	sc, err := sftp.NewClientPipe(proc.Stdout(), proc.Stdin())
+	sc, err := newBoundedSFTPClientPipe(proc.Stdout(), proc.Stdin())
 	handshakeStopped := !stopHandshake()
 	if err != nil {
 		killProc()
@@ -105,6 +105,7 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 		return nil, nil, fmt.Errorf("open SFTP on %s: %w", h.Name, err)
 	}
 	if handshakeStopped && ctx.Err() != nil {
+		unregisterSFTPReadDirGuard(sc)
 		_ = sc.Close()
 		killProc()
 		_ = proc.Wait()
@@ -121,6 +122,7 @@ func openSFTPOn(ctx context.Context, t Transport, h Host, sessionID string, stag
 	closer := closeFunc(func() error {
 		closeOnce.Do(func() {
 			defer stopStage()
+			unregisterSFTPReadDirGuard(sc)
 			cerr := sc.Close()
 			_ = proc.Stdin().Close()
 			if stage && ctx.Err() != nil {

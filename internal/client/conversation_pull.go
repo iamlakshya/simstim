@@ -123,7 +123,7 @@ func ProbeSessionConversationOnContext(ctx context.Context, sc *sftp.Client, s *
 	if maxEntries <= 0 {
 		maxEntries = DefaultCPMaxEntries
 	}
-	files, targetDir, _, err := listRemoteConversationFiles(sc, s, agent, localProjectDir, maxBytes, maxEntries)
+	files, targetDir, _, err := listRemoteConversationFiles(ctx, sc, s, agent, localProjectDir, maxBytes, maxEntries)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ConversationProbe{}, ctx.Err()
@@ -215,7 +215,7 @@ func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, s *Session,
 	}
 	opt.MaxEntries = maxEntries
 
-	files, targetDir, skipped, err := listRemoteConversationFiles(sc, s, agent, localProjectDir, maxBytes, maxEntries)
+	files, targetDir, skipped, err := listRemoteConversationFiles(ctx, sc, s, agent, localProjectDir, maxBytes, maxEntries)
 	if err != nil {
 		return PullConversationResult{}, err
 	}
