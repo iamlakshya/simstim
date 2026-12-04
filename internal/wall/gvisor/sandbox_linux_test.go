@@ -210,13 +210,22 @@ func TestSandboxReapIgnoresAlreadyAbsentRunscContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeRunsc := filepath.Join(tmp, "fake-runsc")
+	// Upstream runsc delete --force exits 0 when the container is already
+	// absent, and exits non-zero without --force.
 	script := `#!/bin/sh
+is_delete=0
+has_force=0
 for arg in "$@"; do
-  if [ "$arg" = "delete" ]; then
-    echo 'container "s-absent01" not found' >&2
-    exit 1
-  fi
+  if [ "$arg" = "delete" ]; then is_delete=1; fi
+  if [ "$arg" = "--force" ]; then has_force=1; fi
 done
+if [ "$is_delete" -eq 1 ]; then
+  if [ "$has_force" -eq 1 ]; then
+    exit 0
+  fi
+  echo 'container "s-absent01" not found' >&2
+  exit 1
+fi
 exit 0
 `
 	if err := os.WriteFile(fakeRunsc, []byte(script), 0o700); err != nil {
@@ -492,5 +501,79 @@ func TestDeleteRunscContainerBoundsHangingDescendant(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("deleteRunscContainer hung past 1s when descendant held stdout/stderr open")
+	}
+}
+
+func TestSandboxReapPreservesNonZeroRunscDeleteNotFoundFailure(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "work")
+	rootfs := filepath.Join(tmp, "rootfs")
+	helper := filepath.Join(tmp, "bin", brand.HostBinary)
+	for _, d := range []string{ws, rootfs, filepath.Dir(helper)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(helper, []byte("ELF"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	deleteCountFile := filepath.Join(tmp, "delete-count")
+	fakeRunsc := filepath.Join(tmp, "fake-runsc")
+	// First two delete attempts fail with generic "no such file or directory"
+	// output (e.g. a missing helper binary); third attempt succeeds.
+	script := `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "delete" ]; then
+    count=0
+    if [ -f "` + deleteCountFile + `" ]; then
+      count=$(cat "` + deleteCountFile + `")
+    fi
+    count=$((count + 1))
+    echo "$count" > "` + deleteCountFile + `"
+    if [ "$count" -le 2 ]; then
+      echo "destroying container: exec gvisor-bin/gvisor-proc-umounter: no such file or directory" >&2
+      exit 1
+    fi
+    exit 0
+  fi
+done
+exit 0
+`
+	if err := os.WriteFile(fakeRunsc, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	sessDir := filepath.Join(tmp, "sess")
+	sb := NewSandbox(Spec{
+		SessionID:      "notfoundfail",
+		SessionDir:     sessDir,
+		HelperExe:      helper,
+		Rootfs:         rootfs,
+		WorkspaceHost:  ws,
+		WorkspaceGuest: "/work/app",
+		RunscPath:      fakeRunsc,
+	})
+	conn, err := sb.Start(context.Background())
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	_ = conn.Close()
+
+	ex := sb.Wait()
+	if ex.Err == nil || ex.Code == 0 || !strings.Contains(ex.Err.Error(), "no such file or directory") {
+		t.Fatalf("Wait() = %+v, want non-zero delete error preserving 'no such file or directory'", ex)
+	}
+	if err := sb.Destroy(); err == nil || !strings.Contains(err.Error(), "no such file or directory") {
+		t.Fatalf("first Destroy() = %v, want preserved delete failure", err)
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, "runsc")); err != nil {
+		t.Fatalf("runsc rootDir removed while delete still pending: %v", err)
+	}
+	if err := sb.Destroy(); err != nil {
+		t.Fatalf("second Destroy() = %v, want nil after retry succeeds", err)
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, "runsc")); !os.IsNotExist(err) {
+		t.Fatalf("runsc rootDir still exists after successful delete retry: %v", err)
 	}
 }

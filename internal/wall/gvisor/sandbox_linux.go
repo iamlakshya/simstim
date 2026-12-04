@@ -189,7 +189,7 @@ func deleteRunscContainer(ctx context.Context, runscPath, rootDir, cid string) e
 	dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	out, err := procrun.RunCmd(dctx, runscPath, DeleteArgs(rootDir, cid)...)
-	if err == nil || isContainerNotFound(string(out)) {
+	if err == nil {
 		return nil
 	}
 	msg := wall.FirstNonEmptyLine(string(out))
@@ -197,14 +197,6 @@ func deleteRunscContainer(ctx context.Context, runscPath, rootDir, cid string) e
 		return fmt.Errorf("delete gVisor container %s: %w (%s). Try: run %s delete --force --root %s %s", cid, err, msg, runscPath, rootDir, cid)
 	}
 	return fmt.Errorf("delete gVisor container %s: %w. Try: run %s delete --force --root %s %s", cid, err, runscPath, rootDir, cid)
-}
-
-func isContainerNotFound(output string) bool {
-	lower := strings.ToLower(output)
-	return strings.Contains(lower, "does not exist") ||
-		strings.Contains(lower, "not found") ||
-		strings.Contains(lower, "cannot find container") ||
-		strings.Contains(lower, "no such file or directory")
 }
 
 // Stderr returns bounded diagnostic stderr captured from runsc.
