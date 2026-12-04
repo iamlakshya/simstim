@@ -61,6 +61,15 @@ type egressTOMLLockNetwork struct {
 // BuildEgressTOML serialises a merged Policy into the TOML document consumed by
 // internal/egress.ParsePolicy.
 func BuildEgressTOML(p *api.Policy, session, agent string) string {
+	doc := buildEgressDoc(p, session, agent)
+	b, err := toml.Marshal(doc)
+	if err != nil {
+		panic(fmt.Sprintf("grant: marshal egress TOML: %v", err))
+	}
+	return string(b)
+}
+
+func buildEgressDoc(p *api.Policy, session, agent string) egressTOMLDoc {
 	preset := p.Sandbox.Preset
 	if preset == "" {
 		preset = api.DefaultSandboxPreset
@@ -108,11 +117,21 @@ func BuildEgressTOML(p *api.Policy, session, agent string) string {
 			}
 		}
 	}
-	b, err := toml.Marshal(doc)
-	if err != nil {
-		panic(fmt.Sprintf("grant: marshal egress TOML: %v", err))
+	return doc
+}
+
+func egressLockNetworkDeny(lock *egressTOMLLock) []string {
+	if lock == nil || lock.Network == nil {
+		return nil
 	}
-	return string(b)
+	return lock.Network.Deny
+}
+
+func egressClassifierOrZero(cl *egressTOMLClassifier) egressTOMLClassifier {
+	if cl == nil {
+		return egressTOMLClassifier{}
+	}
+	return *cl
 }
 
 func buildEgressTOMLClassifier(c api.LayerClassifier, force bool) *egressTOMLClassifier {

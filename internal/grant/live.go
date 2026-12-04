@@ -21,20 +21,23 @@ type LivePolicyChange struct {
 }
 
 // DiffLivePolicyChanges returns the ordered list of live egress-visible policy
-// fields that differ between oldPol and newPol, matching the fields serialised
-// by BuildEgressTOML.
+// fields that differ between oldPol and newPol, sharing the effective egress
+// projection used by BuildEgressTOML.
 func DiffLivePolicyChanges(oldPol, newPol *api.Policy) []LivePolicyChange {
 	if oldPol == nil || newPol == nil {
 		return nil
 	}
+	oldDoc := buildEgressDoc(oldPol, "", "")
+	newDoc := buildEgressDoc(newPol, "", "")
 	var out []LivePolicyChange
-	out = appendLiveScalar(out, "sandbox.preset", oldPol.Sandbox.Preset, newPol.Sandbox.Preset)
-	out = appendLiveNetworkChanges(out, oldPol.Network, newPol.Network)
-	out = appendLiveClassifierChanges(out, oldPol.Classifier, newPol.Classifier)
+	out = appendLiveScalar(out, "sandbox.preset", oldDoc.Sandbox.Preset, newDoc.Sandbox.Preset)
+	out = appendLiveNetworkChanges(out, oldDoc.Network, newDoc.Network)
+	out = appendLiveClassifierChanges(out, egressClassifierOrZero(oldDoc.Classifier), egressClassifierOrZero(newDoc.Classifier))
+	out = appendLiveSetDiff(out, "lock.network.deny", egressLockNetworkDeny(oldDoc.Lock), egressLockNetworkDeny(newDoc.Lock))
 	return out
 }
 
-func appendLiveNetworkChanges(out []LivePolicyChange, oldN, newN api.LayerNetwork) []LivePolicyChange {
+func appendLiveNetworkChanges(out []LivePolicyChange, oldN, newN egressTOMLNetwork) []LivePolicyChange {
 	out = appendLiveScalar(out, "network.unknown", oldN.Unknown, newN.Unknown)
 	out = appendLiveScalar(out, "network.lan", formatBoolPtr(oldN.LAN), formatBoolPtr(newN.LAN))
 	out = appendLiveScalar(out, "network.hold", oldN.Hold, newN.Hold)
@@ -49,7 +52,7 @@ func appendLiveNetworkChanges(out []LivePolicyChange, oldN, newN api.LayerNetwor
 	return out
 }
 
-func appendLiveClassifierChanges(out []LivePolicyChange, oldC, newC api.LayerClassifier) []LivePolicyChange {
+func appendLiveClassifierChanges(out []LivePolicyChange, oldC, newC egressTOMLClassifier) []LivePolicyChange {
 	out = appendLiveScalar(out, "classifier.judge", oldC.Judge, newC.Judge)
 	out = appendLiveScalar(out, "classifier.endpoint", oldC.Endpoint, newC.Endpoint)
 	out = appendLiveScalar(out, "classifier.model", oldC.Model, newC.Model)
@@ -72,15 +75,29 @@ func appendLiveScalar(out []LivePolicyChange, field, oldVal, newVal string) []Li
 }
 
 func appendLiveSetDiff(out []LivePolicyChange, field string, oldList, newList []string) []LivePolicyChange {
+	oldSet := stringSet(oldList)
+	newSet := stringSet(newList)
+	seenNew := make(map[string]struct{}, len(newList))
 	for _, x := range newList {
-		if !slices.Contains(oldList, x) {
-			out = append(out, LivePolicyChange{Field: field, Action: "+", Item: x})
+		if _, inOld := oldSet[x]; inOld {
+			continue
 		}
+		if _, dup := seenNew[x]; dup {
+			continue
+		}
+		seenNew[x] = struct{}{}
+		out = append(out, LivePolicyChange{Field: field, Action: "+", Item: x})
 	}
+	seenOld := make(map[string]struct{}, len(oldList))
 	for _, x := range oldList {
-		if !slices.Contains(newList, x) {
-			out = append(out, LivePolicyChange{Field: field, Action: "-", Item: x})
+		if _, inNew := newSet[x]; inNew {
+			continue
 		}
+		if _, dup := seenOld[x]; dup {
+			continue
+		}
+		seenOld[x] = struct{}{}
+		out = append(out, LivePolicyChange{Field: field, Action: "-", Item: x})
 	}
 	return out
 }
@@ -103,18 +120,28 @@ func appendLiveModelToolsDiff(out []LivePolicyChange, oldMap, newMap map[string]
 		newTools := slices.Clone(newMap[h])
 		sort.Strings(oldTools)
 		sort.Strings(newTools)
+		oldSet := stringSet(oldTools)
+		newSet := stringSet(newTools)
 		for _, tool := range newTools {
-			if !slices.Contains(oldTools, tool) {
+			if _, ok := oldSet[tool]; !ok {
 				out = append(out, LivePolicyChange{Field: "network.model_tools", Action: "+", Item: h + ":" + tool})
 			}
 		}
 		for _, tool := range oldTools {
-			if !slices.Contains(newTools, tool) {
+			if _, ok := newSet[tool]; !ok {
 				out = append(out, LivePolicyChange{Field: "network.model_tools", Action: "-", Item: h + ":" + tool})
 			}
 		}
 	}
 	return out
+}
+
+func stringSet(list []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(list))
+	for _, x := range list {
+		set[x] = struct{}{}
+	}
+	return set
 }
 
 func formatBoolPtr(b *bool) string {
@@ -127,16 +154,16 @@ func formatBoolPtr(b *bool) string {
 	return "false"
 }
 
-func formatModelBudget(p *int64) string {
-	if p == nil || *p <= 0 {
+func formatModelBudget(n int64) string {
+	if n <= 0 {
 		return "0"
 	}
-	return strconv.FormatInt(*p, 10)
+	return strconv.FormatInt(n, 10)
 }
 
-func formatClassifierRate(p *int) string {
-	if p == nil || *p <= 0 {
+func formatClassifierRate(r int) string {
+	if r <= 0 {
 		return "default"
 	}
-	return strconv.Itoa(*p)
+	return strconv.Itoa(r)
 }
