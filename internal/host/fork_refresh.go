@@ -114,11 +114,17 @@ func refreshForkChildReservationsUnderHeldOpLocks(childIDs []string) {
 		return
 	}
 	defer unlock()
+	bumped := false
 	for _, cid := range childIDs {
 		m, err := LoadManifest(cid)
 		if err != nil || m == nil || m.Status.State != StateStarting {
 			continue
 		}
-		_ = m.Save()
+		if err := m.Save(); err == nil {
+			bumped = true
+		}
+	}
+	if bumped {
+		_, _ = bumpPlaceGenLocked()
 	}
 }

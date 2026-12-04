@@ -253,7 +253,7 @@ func admitSandboxWith(m *Manifest, opts admitOptions) error {
 	if err := m.Save(); err != nil {
 		return err
 	}
-	opts.Footprint.recordManifest(m, now)
+	opts.Footprint.recordAdmittedLocked(m, now)
 	return nil
 }
 
@@ -315,7 +315,11 @@ func publishUnwalledManifest(m *Manifest, skipDrain bool, prepare func() error) 
 			return err
 		}
 	}
-	return m.Save()
+	if err := m.Save(); err != nil {
+		return err
+	}
+	_, _ = bumpPlaceGenLocked()
+	return nil
 }
 
 func checkAdmitNeeds(need *api.Need, freshFacts func() api.HostFacts) error {

@@ -747,4 +747,69 @@ func TestStartAgainCleansUpOnDeliverSecretsFailure(t *testing.T) {
 	if lerr != nil || cleared.Run.StopUnconfirmed || cleared.Status.State != StateStopped {
 		t.Fatalf("manifest after confirmed systemd Stop = (%+v, %v), want StopUnconfirmed=false StateStopped", cleared, lerr)
 	}
+
+	// 6. Concurrent admission outside the restore index must invalidate the cached
+	// footprint under place.lock so the next restore admission rescans and
+	// refuses over-subscription instead of overlooking the new reservation.
+	t.Run("concurrent_admission_invalidates_restore_index", func(t *testing.T) {
+		subHome := t.TempDir()
+		t.Setenv("HOME", subHome)
+		t.Setenv("XDG_STATE_HOME", filepath.Join(subHome, "state"))
+		t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+		oldLimit := admitMemoryLimit
+		admitMemoryLimit = func() int64 { return 2 << 30 }
+		t.Cleanup(func() { admitMemoryLimit = oldLimit })
+
+		idx := &admitFootprintIndex{}
+		m1 := &Manifest{
+			Schema: 1,
+			ID:     NewID(),
+			Name:   "restore-1",
+			Cwd:    subHome,
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Limits: Limits{MemoryMax: 1 << 30, MemoryAsked: 1 << 30},
+			Status: Status{State: StateStopped},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := admitSandboxWith(m1, admitOptions{Verb: "restore", Count: 1, SkipDrain: true, Footprint: idx}); err != nil {
+			t.Fatalf("admitSandboxWith(m1): %v", err)
+		}
+		if idx.scans != 1 {
+			t.Fatalf("idx.scans after m1 = %d, want 1", idx.scans)
+		}
+
+		// Another process admits a 1 GiB sandbox using its own place.lock cycle.
+		other := &Manifest{
+			Schema: 1,
+			ID:     NewID(),
+			Name:   "concurrent-new",
+			Cwd:    subHome,
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Limits: Limits{MemoryMax: 1 << 30, MemoryAsked: 1 << 30},
+			Status: Status{State: StateStopped},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := admitSandbox(other); err != nil {
+			t.Fatalf("admitSandbox(other): %v", err)
+		}
+
+		// Host now has 2 GiB / 2 GiB reserved; restore's next admission must
+		// rescan and refuse m2 with no_room rather than relying on stale cache.
+		m2 := &Manifest{
+			Schema: 1,
+			ID:     NewID(),
+			Name:   "restore-2",
+			Cwd:    subHome,
+			Agent:  AgentInfo{Kind: "shell", Argv: []string{"/bin/sh"}},
+			Limits: Limits{MemoryMax: 1 << 30, MemoryAsked: 1 << 30},
+			Status: Status{State: StateStopped},
+			Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+		}
+		if err := admitSandboxWith(m2, admitOptions{Verb: "restore", Count: 1, SkipDrain: true, Footprint: idx}); !isProtoErrorCode(err, api.CodeNoRoom) {
+			t.Fatalf("admitSandboxWith(m2 after concurrent admit) = %v, want no_room", err)
+		}
+		if idx.scans != 2 {
+			t.Fatalf("idx.scans after concurrent invalidation = %d, want 2", idx.scans)
+		}
+	})
 }

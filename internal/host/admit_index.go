@@ -16,10 +16,13 @@ type admitFootprintEntry struct {
 
 // admitFootprintIndex caches host-wide admission totals across sequential
 // starts during Restore under place.lock so restoring N primaries stays O(N)
-// instead of rescanning every manifest per primary.
+// when uncontended, while rescanning whenever another operation advances
+// place.gen between lock acquisitions.
 type admitFootprintIndex struct {
 	initialized bool
+	forceRescan bool
 	boot        string
+	gen         string
 	scanErr     error
 	reserved    int64
 	sandboxes   int
@@ -29,11 +32,20 @@ type admitFootprintIndex struct {
 }
 
 func (idx *admitFootprintIndex) initLocked(boot string, now time.Time) {
-	if idx == nil || idx.initialized {
+	if idx == nil {
+		return
+	}
+	curGen, gerr := readPlaceGenLocked()
+	if idx.initialized && !idx.forceRescan && idx.scanErr == nil && idx.boot == boot && gerr == nil && curGen == idx.gen {
 		return
 	}
 	idx.initialized = true
+	idx.forceRescan = gerr != nil
 	idx.boot = boot
+	idx.gen = curGen
+	idx.reserved = 0
+	idx.sandboxes = 0
+	idx.nitro = nitroFootprint{}
 	idx.entries = make(map[string]admitFootprintEntry)
 	idx.scans++
 	manifests, scanErr := scanSessionManifests("")
@@ -41,6 +53,30 @@ func (idx *admitFootprintIndex) initLocked(boot string, now time.Time) {
 	for _, other := range manifests {
 		idx.setEntry(other.ID, computeAdmitEntry(other, boot, now))
 	}
+}
+
+func (idx *admitFootprintIndex) setGen(gen string) {
+	if idx == nil || !idx.initialized {
+		return
+	}
+	idx.gen = gen
+	idx.forceRescan = false
+}
+
+func (idx *admitFootprintIndex) invalidate() {
+	if idx == nil {
+		return
+	}
+	idx.forceRescan = true
+}
+
+func (idx *admitFootprintIndex) recordAdmittedLocked(m *Manifest, now time.Time) {
+	if gen, err := bumpPlaceGenLocked(); err == nil {
+		idx.setGen(gen)
+	} else {
+		idx.invalidate()
+	}
+	idx.recordManifest(m, now)
 }
 
 func computeAdmitEntry(other *Manifest, boot string, now time.Time) admitFootprintEntry {
