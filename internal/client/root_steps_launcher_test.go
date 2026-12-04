@@ -542,4 +542,53 @@ func TestLauncherRootStepHardeningAndMultiUserUndo(t *testing.T) {
 			t.Fatalf("alice sudoers still present after undo: %v", err)
 		}
 	})
+
+	// 6. Grouped launcher+slots undo must abort without running either undo
+	// when acquiring launcher.lock fails (even though undo.sh runs without set -e).
+	t.Run("grouped-undo-aborts-when-flock-fails", func(t *testing.T) {
+		root := t.TempDir()
+		staged := filepath.Join(t.TempDir(), "good.bin")
+		if err := os.WriteFile(staged, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		slotsStep, err := client.SlotsRootStep("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		launcherStep, err := client.LauncherRootStep("alice", staged, shaHex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, undoScript, _, err := client.BuildRootScript("alice", []client.RootStepItem{slotsStep, launcherStep})
+		if err != nil {
+			t.Fatalf("BuildRootScript: %v", err)
+		}
+		// Plant sentinel files that a buggy unlocked undo would delete.
+		aliceSudo := filepath.Join(root, "etc", "sudoers.d", brand.Name+"-alice")
+		sharedBin := filepath.Join(root, "usr", "local", "libexec", brand.Name, "launch")
+		for _, p := range []string{aliceSudo, sharedBin} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("keep"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Shim flock to fail immediately (simulating lock timeout/contention).
+		binDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(binDir, "flock"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh")
+		cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+		cmd.Stdin = strings.NewReader(rewriteLauncherScriptForRoot(root, undoScript))
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("grouped undo succeeded despite failing flock:\n%s", out)
+		}
+		for _, keep := range []string{aliceSudo, sharedBin} {
+			if _, err := os.Stat(keep); err != nil {
+				t.Fatalf("grouped undo deleted %s without holding launcher.lock: %v", keep, err)
+			}
+		}
+	})
 }

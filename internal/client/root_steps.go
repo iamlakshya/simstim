@@ -222,7 +222,7 @@ func appendRootAccountLock(b *strings.Builder, stateDir, undoPath, appliedPath s
 	b.WriteString("_rs_cleanup() {\n  if [ -n \"$_rs_tmp\" ]; then rm -f -- \"$_rs_tmp\"; fi\n  if [ -n \"$_rs_lockdir\" ]; then rmdir -- \"$_rs_lockdir\" 2>/dev/null || true; fi\n}\n")
 	b.WriteString("trap _rs_cleanup EXIT\ntrap 'exit 129' HUP\ntrap 'exit 130' INT\ntrap 'exit 143' TERM\n")
 	fmt.Fprintf(b, "if [ -L %s ] || [ -L \"$_rs_lock\" ] || [ -L %s ] || [ -L %s ]; then exit 1; fi\n", qState, qUndo, qApplied)
-	b.WriteString("if command -v flock >/dev/null 2>&1; then\n  exec 7>\"$_rs_lock\"\n  flock -w 30 7\nelse\n")
+	b.WriteString("if command -v flock >/dev/null 2>&1; then\n  exec 7>\"$_rs_lock\" || exit 1\n  flock -w 30 7 || exit 1\nelse\n")
 	b.WriteString("  _rs_cand=\"${_rs_lock}.d\"\n  if [ -L \"$_rs_cand\" ]; then exit 1; fi\n  _rs_i=0\n")
 	b.WriteString("  while ! mkdir -- \"$_rs_cand\" 2>/dev/null; do\n    if [ -L \"$_rs_cand\" ]; then exit 1; fi\n    _rs_i=$((_rs_i + 1))\n    if [ \"$_rs_i\" -ge 300 ]; then exit 1; fi\n    sleep 0.1 2>/dev/null || sleep 1\n  done\n  _rs_lockdir=\"$_rs_cand\"\nfi\n")
 	fmt.Fprintf(b, "if [ -L %s ] || [ -L %s ]; then exit 1; fi\n", qUndo, qApplied)

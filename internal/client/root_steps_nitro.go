@@ -140,8 +140,8 @@ func nitroUdevLockedBlock(rulesPath, indent string, requireDir bool, body []stri
 // unavailable.
 func appendPOSIXLockAcquire(w func(string), fd int) {
 	w("  if command -v flock >/dev/null 2>&1; then")
-	w(fmt.Sprintf(`    exec %d>"$_lock"`, fd))
-	w(fmt.Sprintf("    flock -w 30 %d", fd))
+	w(fmt.Sprintf(`    exec %d>"$_lock" || exit 1`, fd))
+	w(fmt.Sprintf("    flock -w 30 %d || exit 1", fd))
 	w("  else")
 	w(`    _cand="${_lock}.d"`)
 	w(`    if [ -L "$_cand" ]; then exit 1; fi`)

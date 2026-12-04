@@ -183,7 +183,7 @@ func launcherLockedBlock(lockDir, lockPath string, body []string) string {
 	w("  trap 'exit 143' TERM")
 	w(`  if [ "${_launcher_lock_held:-0}" -eq 0 ]; then`)
 	w(`    if [ -L "$_lockdir_parent" ] || [ -L "$_lock" ]; then exit 1; fi`)
-	w(`    install -d -m 0755 -o root -g root "$_lockdir_parent"`)
+	w(`    install -d -m 0755 -o root -g root "$_lockdir_parent" || exit 1`)
 	appendPOSIXLockAcquire(func(line string) { w("  " + line) }, 8)
 	w(`    _launcher_lock_held=1`)
 	w("  fi")
