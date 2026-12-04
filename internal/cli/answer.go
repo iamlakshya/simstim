@@ -218,6 +218,16 @@ func terminalReadError(err error) error {
 	}
 }
 
+// terminalRestoreError reports that raw mode could not be undone after reading
+// a line, giving the user a concrete command to reset their terminal.
+func terminalRestoreError(err error) error {
+	return &client.UserError{
+		Msg:  "could not restore the terminal from raw mode: " + err.Error(),
+		Hint: "Run `stty sane` or `reset`, or open a new terminal.",
+		Code: "terminal_restore_failed",
+	}
+}
+
 // readTerminalLine puts the terminal in raw mode, writes q on echo, and
 // reads one line, through the terminal's one key reader, and echoes it on
 // echo. It returns the line with a newline. Backspace, ctrl+w and ctrl+u
@@ -242,7 +252,13 @@ func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string,
 	}
 	// A panic restores the terminal too, before the handler stops. The
 	// restore runs once: the call below keeps the order of a normal end.
-	defer func() { _ = restore() }()
+	var restoreOnce sync.Once
+	var restoreErr error
+	doRestore := func() error {
+		restoreOnce.Do(func() { restoreErr = restore() })
+		return restoreErr
+	}
+	defer func() { _ = doRestore() }()
 	// Bracketed paste is on while the line is read (pasteOn). It goes off
 	// before the restore, once, on a panic too.
 	pasteEnd := func() {}
@@ -255,7 +271,7 @@ func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string,
 	_, _ = io.WriteString(echo, strings.ReplaceAll(q, "\n", "\r\n"))
 	line, err := editLine(ctx, keys, sigs, echo, hidden)
 	pasteEnd()
-	_ = restore()
+	rerr := doRestore()
 	promptStage("restored")
 	// When Stop returns, any signal that came before it is in sigs.
 	signal.Stop(sigs)
@@ -270,7 +286,13 @@ func readTerminalLine(ctx context.Context, f *os.File, echo io.Writer, q string,
 		// has ended the command's context (endAtSignal).
 		return "", errPromptSignal
 	}
-	return line, err
+	if err != nil {
+		return "", err
+	}
+	if rerr != nil {
+		return "", terminalRestoreError(rerr)
+	}
+	return line, nil
 }
 
 // editLine reads keys from a terminal in raw mode until the line is done
