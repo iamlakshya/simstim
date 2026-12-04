@@ -106,14 +106,19 @@ func clearDirContentsInRoot(root *os.Root, dir string) error {
 		child := dir + "/" + e.Name()
 		cfi, err := root.Lstat(child)
 		if err != nil {
-			continue
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("guest mirror: stat %s: %w", child, err)
 		}
 		if cfi.IsDir() && cfi.Mode()&fs.ModeSymlink == 0 {
 			if err := clearDirContentsInRoot(root, child); err != nil {
 				return err
 			}
 		}
-		_ = root.Remove(child)
+		if err := root.Remove(child); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("guest mirror: remove %s: %w", child, err)
+		}
 	}
 	return nil
 }
@@ -145,12 +150,14 @@ func writeMirroredGitConfig(root *os.Root, name, email string) error {
 	return writeMirrorFileInRoot(root, ".gitconfig", []byte(b.String()), 0o600)
 }
 
+const maxGatewayConfigBytes = api.MaxMirrorHomeFileBytes
+
 // mergeTOMLGatewayConfig merges rendered gateway TOML (overlay) onto an
 // existing mirrored user TOML config file (such as ~/.codex/config.toml).
 // User preferences survive while gateway routing, sandbox_mode and provider
 // settings always win and any accidental inline credential keys are stripped.
-// An absent file or empty file uses overlay directly; unreadable or malformed
-// existing TOML fails closed instead of silently overwriting the user's file.
+// An absent file or empty file uses overlay directly; unreadable, oversized, or
+// malformed existing TOML fails closed instead of silently overwriting the user's file.
 func mergeTOMLGatewayConfig(homeDir, target string, overlay []byte) ([]byte, error) {
 	if !strings.HasSuffix(strings.ToLower(target), ".toml") {
 		return overlay, nil
@@ -172,10 +179,13 @@ func mergeTOMLGatewayConfig(homeDir, target string, overlay []byte) ([]byte, err
 		}
 		return nil, fmt.Errorf("read existing gateway config %s: %w", clean, err)
 	}
-	existing, err := io.ReadAll(f)
+	existing, err := io.ReadAll(io.LimitReader(f, maxGatewayConfigBytes+1))
 	_ = f.Close()
 	if err != nil {
 		return nil, fmt.Errorf("read existing gateway config %s: %w", clean, err)
+	}
+	if len(existing) > maxGatewayConfigBytes {
+		return nil, fmt.Errorf("existing gateway config %s exceeds %d-byte limit", clean, maxGatewayConfigBytes)
 	}
 	if len(bytes.TrimSpace(existing)) == 0 {
 		return overlay, nil

@@ -62,6 +62,26 @@ func TestApplyStartMirrorHomeWritesAndRefreshes(t *testing.T) {
 	if !strings.Contains(string(gitconfig), `name = "Alice Dev"`) || !strings.Contains(string(gitconfig), `email = "alice@example.com"`) {
 		t.Fatalf("unexpected .gitconfig:\n%s", gitconfig)
 	}
+
+	// Unremovable entries during directory refresh must propagate an error.
+	if os.Geteuid() != 0 {
+		roDir := filepath.Join(home, ".claude", "commands")
+		if err := os.Chmod(roDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+		root, err := os.OpenRoot(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := clearDirContentsInRoot(root, ".claude/commands"); err == nil {
+			t.Fatal("clearDirContentsInRoot returned nil when removing stale entry failed")
+		}
+		if err := os.Chmod(roDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestApplyStartMirrorHomeRefusesCredentials(t *testing.T) {
@@ -174,6 +194,16 @@ func TestMergeTOMLGatewayConfigFailsClosedOnMalformedAndPreservesOriginal(t *tes
 	}
 	if _, err := mergeTOMLGatewayConfig(dir, dirTarget, overlay); err == nil {
 		t.Fatal("expected non-regular TOML target to fail closed")
+	}
+
+	// Oversized existing TOML fails closed instead of allocating unbounded memory.
+	bigTarget := filepath.Join(dir, "big.toml")
+	big := "note = \"" + strings.Repeat("a", maxGatewayConfigBytes) + "\"\n"
+	if err := os.WriteFile(bigTarget, []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mergeTOMLGatewayConfig(dir, bigTarget, overlay); err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("oversized TOML err = %v, want size limit error", err)
 	}
 }
 
