@@ -5,8 +5,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -121,5 +123,60 @@ func TestRunBoundedMkfsCapsOutputAndKillsProcessGroup(t *testing.T) {
 	}
 	if _, serr := os.Stat(marker); !errors.Is(serr, os.ErrNotExist) {
 		t.Fatalf("runBoundedMkfs executed binary despite pre-cancelled context (stat=%v)", serr)
+	}
+}
+
+func TestCloneOrCopyReflinkValidatesExactSize(t *testing.T) {
+	orig := ioctlFileCloneFn
+	t.Cleanup(func() { ioctlFileCloneFn = orig })
+
+	cases := []struct {
+		name      string
+		dstSize   int64
+		wantSize  int64
+		maxBytes  int64
+		wantErrIs error
+		wantSub   string
+	}{
+		{name: "shorter than wantSize with max", dstSize: 512, wantSize: 4096, maxBytes: 8192, wantErrIs: io.ErrUnexpectedEOF},
+		{name: "shorter than wantSize without max", dstSize: 512, wantSize: 4096, maxBytes: 0, wantErrIs: io.ErrUnexpectedEOF},
+		{name: "grew past wantSize under max", dstSize: 6144, wantSize: 4096, maxBytes: 8192, wantSub: "grew while cloning"},
+		{name: "grew past maxBytes", dstSize: 9000, wantSize: 4096, maxBytes: 8192, wantSub: "exceeds maximum"},
+		{name: "exact match with max", dstSize: 4096, wantSize: 4096, maxBytes: 8192},
+		{name: "exact match without max", dstSize: 4096, wantSize: 4096, maxBytes: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, err := os.CreateTemp(dir, "src-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			dst, err := os.CreateTemp(dir, "dst-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.Close()
+			if err := dst.Truncate(tc.dstSize); err != nil {
+				t.Fatal(err)
+			}
+			ioctlFileCloneFn = func(int, int) error { return nil }
+
+			err = (osRuntimeOps{}).CloneOrCopy(context.Background(), src, dst, tc.wantSize, tc.maxBytes)
+			switch {
+			case tc.wantErrIs != nil:
+				if !errors.Is(err, tc.wantErrIs) {
+					t.Fatalf("CloneOrCopy = %v, want errors.Is(_, %v)", err, tc.wantErrIs)
+				}
+			case tc.wantSub != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("CloneOrCopy = %v, want substring %q", err, tc.wantSub)
+				}
+			case err != nil:
+				t.Fatalf("CloneOrCopy unexpected error: %v", err)
+			}
+		})
 	}
 }

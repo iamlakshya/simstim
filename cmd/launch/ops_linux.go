@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -277,26 +278,40 @@ func (osRuntimeOps) ChownFile(f *os.File, uid, gid int) error {
 	return nil
 }
 
+var ioctlFileCloneFn = unix.IoctlFileClone
+
 func (osRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error {
+	if wantSize < 0 {
+		return fmt.Errorf("invalid source disk size %d", wantSize)
+	}
 	if maxBytes > 0 && wantSize > maxBytes {
 		return fmt.Errorf("source disk size %d exceeds maximum %d bytes", wantSize, maxBytes)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("copy disk cancelled: %w", err)
 	}
-	if err := unix.IoctlFileClone(int(dst.Fd()), int(src.Fd())); err == nil {
-		if maxBytes > 0 {
-			fi, serr := dst.Stat()
-			if serr != nil {
-				return fmt.Errorf("stat cloned disk: %w", serr)
-			}
-			if fi.Size() > maxBytes {
-				return fmt.Errorf("cloned disk size %d exceeds maximum %d bytes", fi.Size(), maxBytes)
-			}
-		}
-		return nil
+	if err := ioctlFileCloneFn(int(dst.Fd()), int(src.Fd())); err == nil {
+		return validateClonedDiskSize(dst, wantSize, maxBytes)
 	}
 	return sparseCopy(ctx, src, dst, wantSize, maxBytes)
+}
+
+func validateClonedDiskSize(dst *os.File, wantSize, maxBytes int64) error {
+	fi, err := dst.Stat()
+	if err != nil {
+		return fmt.Errorf("stat cloned disk: %w", err)
+	}
+	got := fi.Size()
+	if maxBytes > 0 && got > maxBytes {
+		return fmt.Errorf("cloned disk size %d exceeds maximum %d bytes", got, maxBytes)
+	}
+	if got < wantSize {
+		return fmt.Errorf("source disk truncated: cloned %d of %d bytes: %w", got, wantSize, io.ErrUnexpectedEOF)
+	}
+	if got != wantSize {
+		return fmt.Errorf("source disk grew while cloning: cloned %d bytes, expected %d", got, wantSize)
+	}
+	return nil
 }
 
 func (o osRuntimeOps) EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int) error {
