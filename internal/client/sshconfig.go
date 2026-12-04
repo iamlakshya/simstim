@@ -2,8 +2,7 @@ package client
 
 import (
 	"bufio"
-	"io"
-	"os"
+	"bytes"
 	"path/filepath"
 	"strings"
 )
@@ -52,15 +51,14 @@ func (w *sshConfigWalker) walk(path string, depth int) {
 	if w.visited[key] {
 		return
 	}
-	f, err := os.Open(path)
+	data, err := readBoundedRegularFile(path, maxSSHConfigBytes)
 	if err != nil {
 		return
 	}
-	defer f.Close()
 	w.visited[key] = true
 	w.files++
 
-	sc := bufio.NewScanner(io.LimitReader(f, maxSSHConfigBytes))
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
 		w.handleLine(sc.Text(), depth)
 	}

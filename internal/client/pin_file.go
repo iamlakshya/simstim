@@ -72,7 +72,7 @@ func writePinFileLocked(ctx context.Context, name string, keys []ssh.PublicKey, 
 }
 
 func checkExistingPinUnderLock(p, name string, newFPs []string, wantFP string) ([]string, bool, error) {
-	raw, err := os.ReadFile(p)
+	raw, err := readBoundedRegularFile(p, maxPinFileBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil

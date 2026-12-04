@@ -150,38 +150,13 @@ func rotateCorruptFileContext(ctx context.Context, targetPath string, renameFn f
 
 // writeTrustFileContext atomically writes data to targetPath via a private
 // temporary file, stopping before publication if ctx is cancelled.
-func writeTrustFileContext(ctx context.Context, targetPath, tmpPattern string, data []byte, onCancel func(error) error) error {
-	if err := ctx.Err(); err != nil {
-		return onCancel(err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(targetPath), tmpPattern)
-	if err != nil {
-		return fmt.Errorf("create temp file for %s: %w", filepath.Base(targetPath), err)
-	}
-	committed := false
-	defer func() {
-		_ = tmp.Close()
-		if !committed {
-			_ = os.Remove(tmp.Name())
+func writeTrustFileContext(ctx context.Context, targetPath string, data []byte, onCancel func(error) error) error {
+	return writeAtomicFileModeImpl(targetPath, data, 0o600, func() error {
+		if err := ctx.Err(); err != nil {
+			return onCancel(err)
 		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return fmt.Errorf("chmod %s: %w", tmp.Name(), err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return fmt.Errorf("write %s: %w", tmp.Name(), err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", tmp.Name(), err)
-	}
-	if err := ctx.Err(); err != nil {
-		return onCancel(err)
-	}
-	if err := os.Rename(tmp.Name(), targetPath); err != nil {
-		return fmt.Errorf("save %s: %w", filepath.Base(targetPath), err)
-	}
-	committed = true
-	return nil
+		return nil
+	})
 }
 
 func (s *Store) setupTrustWaitError(err error) error {

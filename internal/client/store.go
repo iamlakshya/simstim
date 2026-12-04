@@ -301,6 +301,8 @@ func (s *Store) SessionMachineOwnerPath(hostName string) string {
 	return filepath.Join(s.HostStateDir(hostName), "machine-session.txt")
 }
 
+const maxSessionMachineOwnerBytes = 4 << 10
+
 // SaveSessionMachineOwner stores the immutable owning session ID for a
 // per-session machine under its host state directory so ownership survives even
 // if saving hosts.toml fails after session start.
@@ -309,7 +311,7 @@ func (s *Store) SaveSessionMachineOwner(hostName, sessionID string) error {
 	if hostName == "" || id == "" {
 		return nil
 	}
-	return writeFileAtomic(s.SessionMachineOwnerPath(hostName), []byte(id+"\n"))
+	return writePrivateAtomic(s.SessionMachineOwnerPath(hostName), []byte(id+"\n"))
 }
 
 // LoadSessionMachineOwner returns the fallback immutable session ID recorded
@@ -318,7 +320,7 @@ func (s *Store) LoadSessionMachineOwner(hostName string) string {
 	if hostName == "" {
 		return ""
 	}
-	b, err := os.ReadFile(s.SessionMachineOwnerPath(hostName))
+	b, err := readBoundedRegularFile(s.SessionMachineOwnerPath(hostName), maxSessionMachineOwnerBytes)
 	if err != nil {
 		return ""
 	}

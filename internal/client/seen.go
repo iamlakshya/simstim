@@ -113,35 +113,52 @@ func (s *Store) RememberSessions(lists map[string][]Session) {
 // RememberSessions delegates to the default Store.
 func RememberSessions(lists map[string][]Session) { DefaultStore().RememberSessions(lists) }
 
+const sessionCacheLockWait = 5 * time.Second
+
+func (s *Store) updateSessionCache(edit func(*SessionCache) bool) {
+	dir := s.StateDir()
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	unlock, err := lockPath(filepath.Join(dir, "launcher.json.lock"), sessionCacheLockWait, true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	c := s.LoadSessionCache()
+	if edit(&c) {
+		_ = s.saveSessionCache(c)
+	}
+}
+
 // RememberLists writes each host's list with the time when it arrived from
 // the host under s, which the cache keeps as it is. A list older than the one
 // that the cache has for its host changes nothing, and so does one without a
 // time, unless the cache's time is in the future, as after the clock was set
 // back. A host that is not in lists keeps what the cache had.
 func (s *Store) RememberLists(lists map[string]HostList) {
-	if s.StateDir() == "" {
-		return
-	}
-	c := s.LoadSessionCache()
-	changed := false
-	for h, l := range lists {
-		old := c.Seen[h]
-		if l.At.IsZero() || l.At.Before(old) && !old.After(s.cacheTime()) {
-			continue
+	s.updateSessionCache(func(c *SessionCache) bool {
+		changed := false
+		for h, l := range lists {
+			old := c.Seen[h]
+			if l.At.IsZero() || l.At.Before(old) && !old.After(s.cacheTime()) {
+				continue
+			}
+			if c.Sessions == nil {
+				c.Sessions = map[string][]Session{}
+			}
+			if c.Seen == nil {
+				c.Seen = map[string]time.Time{}
+			}
+			c.Sessions[h] = append([]Session(nil), l.Sessions...)
+			c.Seen[h] = l.At.UTC()
+			changed = true
 		}
-		if c.Sessions == nil {
-			c.Sessions = map[string][]Session{}
-		}
-		if c.Seen == nil {
-			c.Seen = map[string]time.Time{}
-		}
-		c.Sessions[h] = append([]Session(nil), l.Sessions...)
-		c.Seen[h] = l.At.UTC()
-		changed = true
-	}
-	if changed {
-		_ = s.saveSessionCache(c)
-	}
+		return changed
+	})
 }
 
 // RememberLists delegates to the default Store.
@@ -150,28 +167,25 @@ func RememberLists(lists map[string]HostList) { DefaultStore().RememberLists(lis
 // RememberSession puts the session sess, which a command just started or
 // renamed, in host's cached list under s, in place of the row with its ID.
 func (s *Store) RememberSession(host string, sess Session) {
-	dir := s.StateDir()
-	if dir == "" {
-		return
-	}
-	c := s.LoadSessionCache()
-	if c.Sessions == nil {
-		c.Sessions = map[string][]Session{}
-	}
-	list := append([]Session(nil), c.Sessions[host]...)
-	replaced := false
-	for i := range list {
-		if list[i].ID == sess.ID {
-			list[i] = sess
-			replaced = true
-			break
+	s.updateSessionCache(func(c *SessionCache) bool {
+		if c.Sessions == nil {
+			c.Sessions = map[string][]Session{}
 		}
-	}
-	if !replaced {
-		list = append(list, sess)
-	}
-	c.Sessions[host] = list
-	_ = s.saveSessionCache(c)
+		list := append([]Session(nil), c.Sessions[host]...)
+		replaced := false
+		for i := range list {
+			if list[i].ID == sess.ID {
+				list[i] = sess
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			list = append(list, sess)
+		}
+		c.Sessions[host] = list
+		return true
+	})
 }
 
 func (s *Store) saveSessionCache(c SessionCache) error {
@@ -237,29 +251,28 @@ func (s *Store) ForgetSessionsByHost(byHost map[string][]string) {
 	if len(dropByHost) == 0 {
 		return
 	}
-	c := s.LoadSessionCache()
-	if c.Sessions == nil {
-		return
-	}
-	changed := false
-	for host, drop := range dropByHost {
-		list := c.Sessions[host]
-		if len(list) == 0 {
-			continue
+	s.updateSessionCache(func(c *SessionCache) bool {
+		if c.Sessions == nil {
+			return false
 		}
-		out := make([]Session, 0, len(list))
-		for _, sess := range list {
-			if _, rm := drop[sess.ID]; rm {
-				changed = true
+		changed := false
+		for host, drop := range dropByHost {
+			list := c.Sessions[host]
+			if len(list) == 0 {
 				continue
 			}
-			out = append(out, sess)
+			out := make([]Session, 0, len(list))
+			for _, sess := range list {
+				if _, rm := drop[sess.ID]; rm {
+					changed = true
+					continue
+				}
+				out = append(out, sess)
+			}
+			c.Sessions[host] = out
 		}
-		c.Sessions[host] = out
-	}
-	if changed {
-		_ = s.saveSessionCache(c)
-	}
+		return changed
+	})
 }
 
 // ForgetSession delegates to the default Store.

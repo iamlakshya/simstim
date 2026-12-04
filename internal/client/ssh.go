@@ -108,8 +108,6 @@ func (st *Store) writeConfig(path, what, hostConfig string, defaults, restrictEn
 		return "", fmt.Errorf("make %s: %w", filepath.Dir(path), err)
 	}
 	want := []byte(b.String())
-	sshConfigMu.Lock()
-	defer sshConfigMu.Unlock()
 	lockFile := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
 	unlock, lerr := lockPath(lockFile, clipWait, true)
 	if lerr != nil {
@@ -124,8 +122,6 @@ func (st *Store) writeConfig(path, what, hostConfig string, defaults, restrictEn
 	}
 	return path, nil
 }
-
-var sshConfigMu sync.Mutex
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 

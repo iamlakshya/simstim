@@ -346,7 +346,7 @@ func (s *Store) saveAnswerContext(ctx context.Context, f trustFile, host, repo s
 	if err != nil {
 		return fmt.Errorf("save the setup answers: %w", err)
 	}
-	return writeTrustFileContext(ctx, s.trustPath(), ".setup-trust-*.tmp", append(b, '\n'), setupTrustStopped)
+	return writeTrustFileContext(ctx, s.trustPath(), append(b, '\n'), setupTrustStopped)
 }
 
 func saveAnswerContext(ctx context.Context, f trustFile, host, repo string, run bool, hash string) error {

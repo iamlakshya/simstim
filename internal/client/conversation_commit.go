@@ -23,7 +23,44 @@ import (
 // to simulate a concurrent local write or creation.
 var beforeCommitConvHook func(destRel string)
 
-var convPullMu sync.Mutex
+type convTargetLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	convTargetLocksMu sync.Mutex
+	convTargetLocks   = map[string]*convTargetLock{}
+)
+
+func lockConvTargetFallback(ctx context.Context, key string, wait time.Duration) (func(), error) {
+	convTargetLocksMu.Lock()
+	entry := convTargetLocks[key]
+	if entry == nil {
+		entry = &convTargetLock{}
+		convTargetLocks[key] = entry
+	}
+	entry.refs++
+	convTargetLocksMu.Unlock()
+
+	releaseRef := func() {
+		convTargetLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && convTargetLocks[key] == entry {
+			delete(convTargetLocks, key)
+		}
+		convTargetLocksMu.Unlock()
+	}
+
+	if err := lockProcessMutexContext(ctx, &entry.mu, time.Now().Add(wait)); err != nil {
+		releaseRef()
+		return nil, err
+	}
+	return func() {
+		entry.mu.Unlock()
+		releaseRef()
+	}, nil
+}
 
 type convLocalSnapshot struct {
 	existed bool
@@ -57,40 +94,29 @@ func cleanupEmptyDirs(root *os.Root, createdDirs []string) {
 }
 
 func lockConvPullTarget(ctx context.Context, homeDir, targetDir string) (func(), error) {
-	convPullMu.Lock()
+	key := filepath.Clean(homeDir) + "\x00" + targetDir
 	stateDir := storeFromContext(ctx).StateDir()
 	if stateDir == "" {
-		return func() { convPullMu.Unlock() }, nil
+		return lockConvTargetFallback(ctx, key, 5*time.Second)
 	}
 	lockDir := filepath.Join(stateDir, "locks")
 	if err := os.MkdirAll(lockDir, 0o700); err != nil {
-		convPullMu.Unlock()
 		return nil, fmt.Errorf("create conversation lock folder: %w", err)
 	}
-	h := sha256.Sum256([]byte(filepath.Clean(homeDir) + "\x00" + targetDir))
+	h := sha256.Sum256([]byte(key))
 	lp := filepath.Join(lockDir, "conv-"+hex.EncodeToString(h[:8])+".lock")
-	unlock, err := lockPathContext(ctx, lp, 5*time.Second, true)
-	if err != nil {
-		convPullMu.Unlock()
-		return nil, err
-	}
-	return func() {
-		unlock()
-		convPullMu.Unlock()
-	}, nil
+	return lockPathContext(ctx, lp, 5*time.Second, true)
 }
 
 func commitStagedConversations(ctx context.Context, root *os.Root, homeDir, targetDir string, items []stagedConvFile, _ []string, force bool) (installed int, installedBytes int64, unchanged int, diverged []string, err error) {
 	if len(items) == 0 {
 		return 0, 0, 0, nil, nil
 	}
-	if !force {
-		unlock, lerr := lockConvPullTarget(ctx, homeDir, targetDir)
-		if lerr != nil {
-			return 0, 0, 0, nil, lerr
-		}
-		defer unlock()
+	unlock, lerr := lockConvPullTarget(ctx, homeDir, targetDir)
+	if lerr != nil {
+		return 0, 0, 0, nil, lerr
 	}
+	defer unlock()
 	for _, st := range items {
 		if beforeCommitConvHook != nil {
 			beforeCommitConvHook(st.destRel)
@@ -252,6 +278,9 @@ func isRemoteConvUpdated(sc *sftp.Client, root *os.Root, rf remoteConvFile) bool
 	}
 	st, err := root.Lstat(rf.destRel)
 	if err != nil {
+		return true
+	}
+	if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
 		return true
 	}
 	if st.Size() != rf.size {

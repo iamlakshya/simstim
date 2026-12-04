@@ -252,7 +252,7 @@ func (s *Store) saveGrantAnswerContext(ctx context.Context, f grantTrustFile, ho
 			Code: "grant_trust_file",
 		}
 	}
-	return writeTrustFileContext(ctx, s.grantTrustPath(), ".grant-trust-*.tmp", b, grantTrustStopped)
+	return writeTrustFileContext(ctx, s.grantTrustPath(), b, grantTrustStopped)
 }
 
 func (s *Store) unreadableGrantTrustFile(err error) *UserError {
