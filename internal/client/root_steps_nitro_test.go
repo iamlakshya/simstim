@@ -106,10 +106,13 @@ func TestBuildNitroSlotsStepAndADR0049Undo(t *testing.T) {
 		},
 	}
 	// Already >= requested slots -> omitted.
-	if plan := client.PlanRootStepsWith(p, api.RuntimeStatus{}, client.RootStepOptions{NitroSlots: 8}); len(plan.Steps) != 0 {
-		t.Fatalf("slots already satisfied offered steps: %+v", plan.Steps)
+	if plan, err := client.PlanRootStepsWithOptions(p, api.RuntimeStatus{}, client.RootStepOptions{NitroSlots: 8}); err != nil || len(plan.Steps) != 0 {
+		t.Fatalf("slots already satisfied offered steps: plan=%+v err=%v", plan.Steps, err)
 	}
-	plan := client.PlanRootStepsWith(p, api.RuntimeStatus{}, client.RootStepOptions{NitroSlots: 24})
+	plan, err := client.PlanRootStepsWithOptions(p, api.RuntimeStatus{}, client.RootStepOptions{NitroSlots: 24})
+	if err != nil {
+		t.Fatalf("PlanRootStepsWithOptions(24): %v", err)
+	}
 	if got := strings.Join(plan.StepIDs(), ","); got != "nitro-slots" {
 		t.Fatalf("steps = %q, want nitro-slots", got)
 	}

@@ -63,13 +63,7 @@ func RuntimeStatusFromManifest(m api.RuntimeManifest, arch string) api.RuntimeSt
 // steps (isolation spec 14.3, 14.4.2, decision 0053). The helper never runs
 // sudo for these; the client shows every line and its SHA-256 first.
 func PlanRootSteps(p api.CapProbe, rt api.RuntimeStatus) RootStepPlan {
-	return PlanRootStepsWith(p, rt, RootStepOptions{})
-}
-
-// PlanRootStepsWith plans optional one-time root steps including user-requested
-// options such as --nitro-slots (isolation spec 14.3, 14.4.2, decision 0049).
-func PlanRootStepsWith(p api.CapProbe, rt api.RuntimeStatus, opts RootStepOptions) RootStepPlan {
-	plan, _ := PlanRootStepsWithOptions(p, rt, opts)
+	plan, _ := PlanRootStepsWithOptions(p, rt, RootStepOptions{})
 	return plan
 }
 
