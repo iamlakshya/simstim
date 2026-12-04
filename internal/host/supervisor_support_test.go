@@ -138,13 +138,13 @@ func TestMapJoinedAgentArgvMicroVMChecksAgentsDisk(t *testing.T) {
 func TestDefaultChildNameUsesAgentTableMetadata(t *testing.T) {
 	useTempHostDirs(t)
 	primID := NewID()
-	if got := defaultChildName("app", primID, "shell"); got != "app-sh" {
-		t.Errorf("defaultChildName(shell) = %q, want app-sh", got)
+	if got, err := defaultChildName("app", primID, "shell"); err != nil || got != "app-sh" {
+		t.Errorf("defaultChildName(shell) = %q (%v), want app-sh", got, err)
 	}
-	if got := defaultChildName("app", primID, "claude"); got != "app-claude" {
-		t.Errorf("defaultChildName(claude) = %q, want app-claude", got)
+	if got, err := defaultChildName("app", primID, "claude"); err != nil || got != "app-claude" {
+		t.Errorf("defaultChildName(claude) = %q (%v), want app-claude", got, err)
 	}
-	if got := defaultChildName("app", primID, ""); got != "app-run" {
-		t.Errorf("defaultChildName(empty) = %q, want app-run", got)
+	if got, err := defaultChildName("app", primID, ""); err != nil || got != "app-run" {
+		t.Errorf("defaultChildName(empty) = %q (%v), want app-run", got, err)
 	}
 }

@@ -136,3 +136,37 @@ func recordSessionRemoved(id string, m *Manifest) {
 		Agent:   agent,
 	})
 }
+
+// deleteSandboxChildren removes all child session directories belonging to
+// primaryID (after the primary supervisor has already been stopped) while
+// acquiring each child's operation lock in primary-then-child order, and
+// returns the SessionInfo summaries of deleted children along with any error.
+func deleteSandboxChildren(primaryID string) ([]SessionInfo, error) {
+	children, err := sandboxChildren(primaryID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionInfo, 0, len(children))
+	var errs []error
+	for _, c := range children {
+		var removed *Manifest
+		ok, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
+			_ = os.Remove(paths.Socket(fresh.ID))
+			if rerr := removeSessionDir(paths.SessionDir(fresh.ID)); rerr != nil {
+				return fmt.Errorf("remove child session %s: %w", fresh.ID, rerr)
+			}
+			removed = fresh
+			return nil
+		})
+		if lerr != nil {
+			errs = append(errs, lerr)
+			continue
+		}
+		if !ok || removed == nil {
+			continue
+		}
+		out = append(out, infoFrom(removed, false))
+		recordSessionRemoved(removed.ID, removed)
+	}
+	return out, errors.Join(errs...)
+}

@@ -9,11 +9,16 @@ import (
 )
 
 // wakeSandboxChildren respawns persisted child sessions of primaryID inside
-// its freshly started supervisor (isolation spec 6.11). Agents resume with
-// resumeArgv, custom commands run again, and shells start fresh.
+// its freshly started supervisor (isolation spec 6.11). Callers must already
+// hold lockSession(primaryID); each sibling child is locked in
+// primary-then-child order, skipping skipID without touching its lock.
 func wakeSandboxChildren(primaryID, skipID string) {
 	primary, _ := LoadManifest(primaryID)
-	for _, listed := range sandboxChildren(primaryID) {
+	children, err := sandboxChildren(primaryID)
+	if err != nil {
+		warnSession(primaryID, "could not list child sessions to wake: "+err.Error())
+	}
+	for _, listed := range children {
 		if listed.ID == skipID {
 			continue
 		}
@@ -93,11 +98,12 @@ func wakeSandboxChildWith(primaryID string, primary *Manifest, childID string, s
 	}
 }
 
-// resumeChildInSandbox resumes a child session. If the sandbox is stopped, it
-// wakes the primary sandbox (routing primary secrets separately from the
-// child's secrets) and then spawns this child with its validated secrets.
-func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*ResumeResult, error) {
-	primaryID := child.SandboxOf
+// resumeChildInSandboxLocked resumes a child session while the caller holds
+// lockSession(primaryID) and lockSession(id) in primary-then-child order. If
+// the sandbox is stopped, it wakes the primary under the held primary lock
+// (skipping id in wakeSandboxChildren) and then spawns this child with its
+// validated secrets.
+func resumeChildInSandboxLocked(id, primaryID string, child *Manifest, a api.ResumeArgs) (*ResumeResult, error) {
 	primary, err := LoadManifest(primaryID)
 	if err != nil {
 		return nil, UserError("not_found", "primary sandbox session "+primaryID+" is gone", "List sessions with `"+brand.Name+" ls`.")
@@ -125,7 +131,7 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 			return nil, serr
 		}
 		defer clear(primarySecrets)
-		pres, rerr := resumeWithOptions(api.ResumeArgs{
+		pres, rerr := resumePrimaryLocked(primaryID, primary, api.ResumeArgs{
 			ID:             primaryID,
 			MemoryMax:      a.MemoryMax,
 			CPUs:           a.CPUs,
@@ -156,7 +162,9 @@ func resumeChildInSandbox(id string, child *Manifest, a api.ResumeArgs) (*Resume
 		return nil, err
 	}
 	if !wokeSandbox {
-		stopHolder(id, child)
+		if err := stopHolderChecked(id, child); err != nil {
+			return nil, err
+		}
 	}
 	if reloaded, rerr := LoadManifest(id); rerr == nil {
 		child = reloaded

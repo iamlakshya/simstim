@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -26,9 +27,13 @@ func stopSandboxKeepMemory(requestedID, primaryID string, primary *Manifest, chi
 	if !running && primary.Status.State == StateStopped {
 		if primary.Wall != nil && primary.Wall.MemoryKept && HasMemorySnapshot(primaryID) {
 			if primary.Run.Unit != "" {
-				stopUnit(primary.Run.Unit)
+				if err := stopUnitChecked(primary.Run.Unit); err != nil {
+					return nil, err
+				}
 				primary.Run.Unit = ""
-				_ = primary.Save()
+				if err := primary.Save(); err != nil {
+					return nil, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
+				}
 			}
 			all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
 			return &StopResult{Session: reqInfo, AlreadyStopped: true, MemoryKept: true, Sessions: all}, nil
@@ -89,16 +94,31 @@ func finalizeStoppedSandbox(
 	pInfo := infoFrom(primary, false)
 	all = append(all, pInfo)
 	reqInfo = pInfo
+	var childErrs []error
 	for _, c := range children {
-		if reloaded, rerr := LoadManifest(c.ID); rerr == nil {
-			c = reloaded
+		var saved *Manifest
+		ok, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
+			if serr := markStopped(fresh); serr != nil {
+				return fmt.Errorf("save the manifest of child session %s: %w", fresh.ID, serr)
+			}
+			saved = fresh
+			return nil
+		})
+		if lerr != nil {
+			childErrs = append(childErrs, lerr)
+			continue
 		}
-		_ = markStopped(c)
-		ci := infoFrom(c, false)
+		if !ok || saved == nil {
+			continue
+		}
+		ci := infoFrom(saved, false)
 		all = append(all, ci)
-		if c.ID == requestedID {
+		if saved.ID == requestedID {
 			reqInfo = ci
 		}
+	}
+	if len(childErrs) > 0 {
+		return nil, SessionInfo{}, errors.Join(childErrs...)
 	}
 	return all, reqInfo, nil
 }
@@ -115,15 +135,21 @@ func stopWalledHolderKeepMemory(id string, m *Manifest) error {
 	for alive(id) && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
+	var stopErr error
 	switch {
 	case m != nil && m.Run.Unit != "":
-		stopUnit(m.Run.Unit)
+		stopErr = stopUnitChecked(m.Run.Unit)
 	case m != nil && m.Run.HolderPID > 0 && m.Run.HolderPID != os.Getpid():
 		if alive(id) {
-			killHolder(m.Run.HolderPID)
-		} else {
-			waitGone(m.Run.HolderPID, stopWait)
+			if !killHolder(m.Run.HolderPID) {
+				stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
+			}
+		} else if !waitGone(m.Run.HolderPID, stopWait) {
+			stopErr = UserError("stop_failed", fmt.Sprintf("session %s holder (pid %d) did not exit", id, m.Run.HolderPID), "Check host processes and try again.")
 		}
+	}
+	if stopErr != nil {
+		return stopErr
 	}
 	_ = os.Remove(paths.Socket(id))
 	_ = os.Remove(paths.HookSocket(id))
@@ -153,17 +179,28 @@ func discardSavedMemoryIfPresent(primaryID string, primary *Manifest, children [
 			return false, fmt.Errorf("save manifest of session %s after discarding memory: %w", primary.ID, err)
 		}
 	}
-	for _, c := range children {
-		if c.Wall != nil {
-			c.Wall.MemoryKept = false
+	var childErrs []error
+	for i, c := range children {
+		_, lerr := withSandboxChildLock(primaryID, c.ID, func(fresh *Manifest) error {
+			if fresh.Wall != nil {
+				fresh.Wall.MemoryKept = false
+			}
+			if fresh.Status.State == StateStopped {
+				fresh.Status.Reason = "stopped by request"
+				fresh.Status.Since = now
+			}
+			if err := fresh.Save(); err != nil {
+				return fmt.Errorf("save manifest of child session %s after discarding memory: %w", fresh.ID, err)
+			}
+			children[i] = fresh
+			return nil
+		})
+		if lerr != nil {
+			childErrs = append(childErrs, lerr)
 		}
-		if c.Status.State == StateStopped {
-			c.Status.Reason = "stopped by request"
-			c.Status.Since = now
-		}
-		if err := c.Save(); err != nil {
-			return false, fmt.Errorf("save manifest of child session %s after discarding memory: %w", c.ID, err)
-		}
+	}
+	if len(childErrs) > 0 {
+		return false, errors.Join(childErrs...)
 	}
 	return true, nil
 }
@@ -214,10 +251,14 @@ func checkResumeMemorySnapshotSize(m *Manifest, a api.ResumeArgs) error {
 	if !memChanged && !cpuChanged {
 		return nil
 	}
+	target := "<host>/" + m.ID
+	if m.HostName != "" {
+		target = shellQuote(m.HostName + "/" + m.ID)
+	}
 	return UserError("memory_snapshot_size",
 		fmt.Sprintf("cannot change CPUs or memory while %s has saved memory (%s, %d CPUs)",
 			m.Name, formatSnapshotMemBytes(meta.MemoryBytes), meta.CPUs),
-		fmt.Sprintf("Run %s stop <host>/%s to discard saved memory, then resume with the new size.", brand.Name, m.ID))
+		fmt.Sprintf("Run %s stop %s to discard saved memory, then resume with the new size.", brand.Name, target))
 }
 
 func tryLoadMemorySnapshotMeta(id string) (MemorySnapshotMeta, bool) {

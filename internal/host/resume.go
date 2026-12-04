@@ -45,10 +45,6 @@ type ResumeResult = api.ResumeResult
 // is the size asked for now, else the size the session asked for before,
 // else the host's default.
 func Resume(a api.ResumeArgs) (*ResumeResult, error) {
-	return resumeWithOptions(a, "")
-}
-
-func resumeWithOptions(a api.ResumeArgs, skipWakeChild string) (*ResumeResult, error) {
 	id := a.ID
 	if !validID(id) {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
@@ -77,14 +73,45 @@ func resumeWithOptions(a api.ResumeArgs, skipWakeChild string) (*ResumeResult, e
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
 	m, err := LoadManifest(id)
 	if err != nil {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
 	if m.SandboxOf != "" {
-		return resumeChildInSandbox(id, m, a)
+		primaryID := m.SandboxOf
+		// Release the child lock and reacquire locks in primary-then-child
+		// order so child resume serialises with Stop, Delete, Rename and
+		// sibling resumes without AB-BA deadlocks.
+		unlock()
+		locked = false
+		unlockPrimary, lerr := lockSession(primaryID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		defer unlockPrimary()
+		unlockChild, cerr := lockSessionWait(id, childLockWait)
+		if cerr != nil {
+			return nil, cerr
+		}
+		defer unlockChild()
+		m, err = LoadManifest(id)
+		if err != nil || m.SandboxOf != primaryID {
+			return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
+		}
+		return resumeChildInSandboxLocked(id, primaryID, m, a)
 	}
+	return resumePrimaryLocked(id, m, a, "")
+}
+
+// resumePrimaryLocked resumes a primary (or standalone) session while its
+// session lock is already held by the caller.
+func resumePrimaryLocked(id string, m *Manifest, a api.ResumeArgs, skipWakeChildID string) (*ResumeResult, error) {
 	if alive(id) && !api.StatusEnded(m.Status.State, m.Status.Source) {
 		return nil, UserError("agent_running", "the agent of "+m.Name+" still runs",
 			"Attach to it. To start it again, quit the agent first, then resume the session.")
@@ -126,7 +153,7 @@ func resumeWithOptions(a api.ResumeArgs, skipWakeChild string) (*ResumeResult, e
 		label:         resumedLabel,
 		reason:        "started again by a resume",
 		secrets:       secrets,
-		skipWakeChild: skipWakeChild,
+		skipWakeChild: skipWakeChildID,
 	})
 	var refused *proto.Error
 	switch {
@@ -222,17 +249,11 @@ func stopHolderChecked(id string, m *Manifest) error {
 	return err
 }
 
-// stopWalledHolder asks a walled session's supervisor for a clean stop (ACPI
-// power-button on microvm, graceful shutdown on process/gvisor, emitting
+// stopWalledHolderChecked asks a walled session's supervisor for a clean stop
+// (ACPI power-button on microvm, graceful shutdown on process/gvisor, emitting
 // sandbox_stopped) before tearing down its systemd unit so no VMM, supervisor
-// or egress process remains. It reports whether the supervisor accepted "stop".
-func stopWalledHolder(id string, m *Manifest) bool {
-	acked, _ := stopHolderOp(id, m, "stop")
-	return acked
-}
-
-// stopWalledHolderChecked is like stopWalledHolder, returning an error if the
-// unit or process could not be confirmed stopped.
+// or egress process remains. It reports whether the supervisor accepted "stop",
+// and returns an error if the unit or process could not be confirmed stopped.
 func stopWalledHolderChecked(id string, m *Manifest) (bool, error) {
 	return stopHolderOp(id, m, "stop")
 }

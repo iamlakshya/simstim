@@ -41,20 +41,65 @@ func sandboxRootID(m *Manifest) string {
 	return ""
 }
 
+// childLockWait bounds how long primary-owned sandbox lifecycle operations wait
+// for a child session's operation lock (such as a concurrent Rename). Tests may
+// shorten it.
+var childLockWait = 5 * time.Second
+
+// withSandboxChildLock acquires childID's operation lock after the caller has
+// already locked primaryID (primary-then-child lock ordering), reloads childID,
+// verifies it still belongs to primaryID, and runs fn. A child that disappeared
+// before locking returns (false, nil).
+func withSandboxChildLock(primaryID, childID string, fn func(*Manifest) error) (bool, error) {
+	unlock, err := lockSessionWait(childID, childLockWait)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || isProtoErrorCode(err, "not_found") {
+			return false, nil
+		}
+		return false, fmt.Errorf("lock child session %s: %w", childID, err)
+	}
+	defer unlock()
+	fresh, lerr := LoadManifest(childID)
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reload child session %s: %w", childID, lerr)
+	}
+	if fresh.SandboxOf != primaryID {
+		return false, nil
+	}
+	return true, fn(fresh)
+}
+
 // sandboxChildren returns all persisted child session manifests belonging to
-// primaryID, sorted oldest-first.
-func sandboxChildren(primaryID string) []*Manifest {
+// primaryID, sorted oldest-first. Missing session directories or vanished
+// manifests are skipped; directory-read, permission and corrupt-manifest errors
+// are returned alongside any readable children so lifecycle callers never treat
+// an unreadable inventory as empty.
+func sandboxChildren(primaryID string) ([]*Manifest, error) {
 	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read sessions directory: %w", err)
 	}
 	var out []*Manifest
+	var errs []error
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == primaryID {
 			continue
 		}
-		m, err := LoadManifest(e.Name())
-		if err != nil || m.SandboxOf != primaryID {
+		m, lerr := LoadManifest(e.Name())
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("load session manifest %s: %w", e.Name(), lerr))
+			continue
+		}
+		if m.SandboxOf != primaryID {
 			continue
 		}
 		out = append(out, m)
@@ -65,7 +110,10 @@ func sandboxChildren(primaryID string) []*Manifest {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	if len(errs) > 0 {
+		return out, errors.Join(errs...)
+	}
+	return out, nil
 }
 
 // SpawnInSandbox starts a new session inside an existing running walled
@@ -115,7 +163,11 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 	id := unusedID()
 	name := strings.TrimSpace(a.Name)
 	if name == "" {
-		name = defaultChildName(primary.Name, primary.ID, kind)
+		var nerr error
+		name, nerr = defaultChildName(primary.Name, primary.ID, kind)
+		if nerr != nil {
+			return nil, nerr
+		}
 	}
 	childEnv, term := buildChildEnv(a, agent, inline, isWallNone(primary))
 
@@ -285,9 +337,13 @@ func encodeSecretEnv(secrets map[string]api.Secret) []string {
 	return out
 }
 
-func defaultChildName(primaryName, primaryID, kind string) string {
+func defaultChildName(primaryName, primaryID, kind string) (string, error) {
+	children, err := sandboxChildren(primaryID)
+	if err != nil {
+		return "", err
+	}
 	used := map[string]bool{primaryName: true}
-	for _, c := range sandboxChildren(primaryID) {
+	for _, c := range children {
 		used[c.Name] = true
 	}
 	suffix := kind
@@ -298,92 +354,13 @@ func defaultChildName(primaryName, primaryID, kind string) string {
 	}
 	base := primaryName + "-" + suffix
 	if !used[base] {
-		return base
+		return base, nil
 	}
 	for n := 2; n < 1000; n++ {
 		cand := base + strconv.Itoa(n)
 		if !used[cand] {
-			return cand
+			return cand, nil
 		}
 	}
-	return base + "-" + NewID()[:4]
-}
-
-// stopSandbox stops a walled sandbox (whether called on its primary or any
-// child session), marks every session in the sandbox stopped, and returns
-// StopResult with Sessions listing every stopped session (spec 6.11).
-// When keepMemory is true (microvm only, DX 17), it asks the supervisor to
-// pause the VM and save its memory snapshot to disk before stopping.
-func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult, error) {
-	primaryID := sandboxRootID(m)
-	primary := m
-	if primaryID != requestedID {
-		var err error
-		primary, err = LoadManifest(primaryID)
-		if err != nil {
-			primary = m
-			primaryID = requestedID
-		}
-	}
-	children := sandboxChildren(primaryID)
-	if keepMemory {
-		return stopSandboxKeepMemory(requestedID, primaryID, primary, children)
-	}
-
-	running := alive(primaryID)
-	if !running && primary.Status.State == StateStopped {
-		if primary.Run.Unit != "" {
-			stopUnit(primary.Run.Unit)
-			primary.Run.Unit = ""
-			_ = primary.Save()
-		}
-		discarded, derr := discardSavedMemoryIfPresent(primaryID, primary, children)
-		if derr != nil {
-			return nil, derr
-		}
-		all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
-		return &StopResult{Session: reqInfo, AlreadyStopped: !discarded, MemoryDiscarded: discarded, Sessions: all}, nil
-	}
-
-	if running && isWallNone(primary) {
-		runStopHook(primary)
-	}
-	stoppedBySup := stopWalledHolder(primaryID, primary)
-	if err := RemoveMemorySnapshot(primaryID); err != nil {
-		return nil, fmt.Errorf("remove saved memory snapshot for session %s: %w", primaryID, err)
-	}
-	all, reqInfo, err := finalizeStoppedSandbox(requestedID, primaryID, primary, children, false, "stopped by request")
-	if err != nil {
-		return nil, err
-	}
-	if !stoppedBySup {
-		RecordWatchEvent(api.WatchEvent{
-			Event:   api.EventSandboxStopped,
-			Session: primaryID,
-			Name:    all[0].Name,
-			Agent:   all[0].Agent,
-			State:   StateStopped,
-			Reason:  "stop",
-		})
-	}
-	return &StopResult{Session: reqInfo, Sessions: all}, nil
-}
-
-// deleteSandboxChildren removes all child session directories belonging to
-// primaryID (after the primary supervisor has already been stopped) and returns
-// the SessionInfo summaries of deleted children along with any removal error.
-func deleteSandboxChildren(primaryID string) ([]SessionInfo, error) {
-	children := sandboxChildren(primaryID)
-	out := make([]SessionInfo, 0, len(children))
-	var errs []error
-	for _, c := range children {
-		_ = os.Remove(paths.Socket(c.ID))
-		if err := removeSessionDir(paths.SessionDir(c.ID)); err != nil {
-			errs = append(errs, fmt.Errorf("remove child session %s: %w", c.ID, err))
-			continue
-		}
-		out = append(out, infoFrom(c, false))
-		recordSessionRemoved(c.ID, c)
-	}
-	return out, errors.Join(errs...)
+	return base + "-" + NewID()[:4], nil
 }

@@ -75,8 +75,8 @@ func TestSandboxStopDeleteAndResumeArgvCommand(t *testing.T) {
 	}
 
 	// Default child naming avoids collisions: app-sh is taken, so next is app-sh2.
-	if name := defaultChildName("app", pID, "shell"); name != "app-sh2" {
-		t.Fatalf("defaultChildName = %q, want app-sh2", name)
+	if name, derr := defaultChildName("app", pID, "shell"); derr != nil || name != "app-sh2" {
+		t.Fatalf("defaultChildName = %q (%v), want app-sh2", name, derr)
 	}
 
 	// Custom command survives wake via resumeArgv.

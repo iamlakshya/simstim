@@ -152,8 +152,9 @@ type again struct {
 	secrets map[string]api.Secret
 	// skipDrain skips the draining check during boot restore (spec 14.10.3).
 	skipDrain bool
-	// skipWakeChild, when set, names a child session being resumed directly so
-	// wakeSandboxChildren skips automatically waking it a second time.
+	// skipWakeChild, when set, names a child session being resumed directly
+	// under primary-then-child locks so wakeSandboxChildren skips automatically
+	// waking it a second time.
 	skipWakeChild string
 }
 

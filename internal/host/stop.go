@@ -72,16 +72,22 @@ func Stop(a api.StopArgs) (*StopResult, error) {
 	running := alive(id)
 	if !running && m.Status.State == StateStopped {
 		if m.Run.Unit != "" {
-			stopUnit(m.Run.Unit)
+			if err := stopUnitChecked(m.Run.Unit); err != nil {
+				return nil, err
+			}
 			m.Run.Unit = ""
-			_ = m.Save()
+			if err := m.Save(); err != nil {
+				return nil, fmt.Errorf("save the manifest of session %s: %w", id, err)
+			}
 		}
 		return &StopResult{Session: infoFrom(m, false), AlreadyStopped: true}, nil
 	}
 	if running {
 		runStopHook(m)
 	}
-	stopHolder(id, m)
+	if err := stopHolderChecked(id, m); err != nil {
+		return nil, err
+	}
 	// Reload the manifest: the holder saves a last time as it stops, keeping
 	// any updated agent session ID or activity timestamp.
 	if reloaded, err := LoadManifest(id); err == nil {
@@ -114,6 +120,76 @@ func Stop(a api.StopArgs) (*StopResult, error) {
 		})
 	}
 	return &StopResult{Session: infoFrom(m, false)}, nil
+}
+
+// stopSandbox stops a walled sandbox (whether called on its primary or any
+// child session), marks every session in the sandbox stopped, and returns
+// StopResult with Sessions listing every stopped session (spec 6.11).
+// When keepMemory is true (microvm only, DX 17), it asks the supervisor to
+// pause the VM and save its memory snapshot to disk before stopping.
+func stopSandbox(requestedID string, m *Manifest, keepMemory bool) (*StopResult, error) {
+	primaryID := sandboxRootID(m)
+	primary := m
+	if primaryID != requestedID {
+		var err error
+		primary, err = LoadManifest(primaryID)
+		if err != nil {
+			primary = m
+			primaryID = requestedID
+		}
+	}
+	children, err := sandboxChildren(primaryID)
+	if err != nil {
+		return nil, err
+	}
+	if keepMemory {
+		return stopSandboxKeepMemory(requestedID, primaryID, primary, children)
+	}
+
+	running := alive(primaryID)
+	if !running && primary.Status.State == StateStopped {
+		if primary.Run.Unit != "" {
+			if err := stopUnitChecked(primary.Run.Unit); err != nil {
+				return nil, err
+			}
+			primary.Run.Unit = ""
+			if err := primary.Save(); err != nil {
+				return nil, fmt.Errorf("save the manifest of session %s: %w", primary.ID, err)
+			}
+		}
+		discarded, derr := discardSavedMemoryIfPresent(primaryID, primary, children)
+		if derr != nil {
+			return nil, derr
+		}
+		all, reqInfo := collectSandboxStopSessions(requestedID, primary, children)
+		return &StopResult{Session: reqInfo, AlreadyStopped: !discarded, MemoryDiscarded: discarded, Sessions: all}, nil
+	}
+
+	if running && isWallNone(primary) {
+		runStopHook(primary)
+	}
+	stoppedBySup, serr := stopWalledHolderChecked(primaryID, primary)
+	if serr != nil {
+		return nil, serr
+	}
+	if err := RemoveMemorySnapshot(primaryID); err != nil {
+		return nil, fmt.Errorf("remove saved memory snapshot for session %s: %w", primaryID, err)
+	}
+	all, reqInfo, err := finalizeStoppedSandbox(requestedID, primaryID, primary, children, false, "stopped by request")
+	if err != nil {
+		return nil, err
+	}
+	if !stoppedBySup {
+		RecordWatchEvent(api.WatchEvent{
+			Event:   api.EventSandboxStopped,
+			Session: primaryID,
+			Name:    all[0].Name,
+			Agent:   all[0].Agent,
+			State:   StateStopped,
+			Reason:  "stop",
+		})
+	}
+	return &StopResult{Session: reqInfo, Sessions: all}, nil
 }
 
 // stopHook returns the stop script that may run for m, or "". When the hook is
