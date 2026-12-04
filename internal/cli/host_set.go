@@ -269,10 +269,6 @@ func applyRemoteIdle(ctx context.Context, w io.Writer, h client.Host, parsed par
 	}
 }
 
-func cloneHost(h client.Host) client.Host {
-	return h.Clone()
-}
-
 func appliedBeforeRemote(items []hostSetting, hasRemoteIdle bool) []string {
 	var out []string
 	for _, s := range items {

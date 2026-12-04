@@ -105,6 +105,7 @@ func TestHostCloneDeepCopiesEveryNestedField(t *testing.T) {
 			if of.Pointer() == cf.Pointer() {
 				t.Fatalf("Host.Clone() aliased field Host.%s", f.Name)
 			}
+		default:
 		}
 	}
 
