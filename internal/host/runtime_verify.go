@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,31 +34,80 @@ type activeRuntimeTransfer struct {
 	bytes  atomic.Int64
 }
 
-var (
-	runtimeTransfersMu sync.Mutex
-	runtimeTransfers   = map[string]*activeRuntimeTransfer{}
-)
+// runtimeTransferTracker tracks in-flight runtime and pinned-agent downloads
+// for a concrete owner (such as a bridge instance) without package-global
+// mutable state. A nil tracker is a safe no-op.
+type runtimeTransferTracker struct {
+	mu        sync.Mutex
+	transfers map[string]*activeRuntimeTransfer
+}
 
-func registerTransfer(shaHex, name string, size int64) *activeRuntimeTransfer {
+func newRuntimeTransferTracker() *runtimeTransferTracker {
+	return &runtimeTransferTracker{transfers: map[string]*activeRuntimeTransfer{}}
+}
+
+func (r *runtimeTransferTracker) register(shaHex, name string, size int64) *activeRuntimeTransfer {
+	if r == nil {
+		return nil
+	}
 	t := &activeRuntimeTransfer{
 		id:     randomHex(),
 		sha256: shaHex,
 		name:   name,
 		size:   size,
 	}
-	runtimeTransfersMu.Lock()
-	runtimeTransfers[t.id] = t
-	runtimeTransfersMu.Unlock()
+	r.mu.Lock()
+	if r.transfers == nil {
+		r.transfers = map[string]*activeRuntimeTransfer{}
+	}
+	r.transfers[t.id] = t
+	r.mu.Unlock()
 	return t
 }
 
-func unregisterTransfer(t *activeRuntimeTransfer) {
-	if t == nil {
+func (r *runtimeTransferTracker) unregister(t *activeRuntimeTransfer) {
+	if r == nil || t == nil {
 		return
 	}
-	runtimeTransfersMu.Lock()
-	delete(runtimeTransfers, t.id)
-	runtimeTransfersMu.Unlock()
+	r.mu.Lock()
+	delete(r.transfers, t.id)
+	r.mu.Unlock()
+}
+
+func (r *runtimeTransferTracker) snapshot() []api.RuntimeTransfer {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	active := make([]api.RuntimeTransfer, 0, len(r.transfers))
+	for _, tr := range r.transfers {
+		active = append(active, api.RuntimeTransfer{
+			SHA256: tr.sha256,
+			Name:   tr.name,
+			Bytes:  tr.bytes.Load(),
+			Size:   tr.size,
+		})
+	}
+	r.mu.Unlock()
+	sort.Slice(active, func(i, j int) bool { return active[i].SHA256 < active[j].SHA256 })
+	return active
+}
+
+type runtimeTransfersCtxKey struct{}
+
+func withRuntimeTransfers(ctx context.Context, r *runtimeTransferTracker) context.Context {
+	if r == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, runtimeTransfersCtxKey{}, r)
+}
+
+func runtimeTransfersFromContext(ctx context.Context) *runtimeTransferTracker {
+	if ctx == nil {
+		return nil
+	}
+	r, _ := ctx.Value(runtimeTransfersCtxKey{}).(*runtimeTransferTracker)
+	return r
 }
 
 type progressWriter struct {

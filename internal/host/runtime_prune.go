@@ -29,8 +29,8 @@ const keepRuntimeLabels = 2
 //   - Keep every tools image matching an installed kept helper, the running
 //     helper, the current helper link or any live session's holder binary.
 //   - Keep every file that arrived within the last hour (pruneGrace).
-func PruneRuntime() ([]string, error) {
-	unlock, err := lockRuntimeStore(context.Background(), true)
+func PruneRuntime(ctx context.Context) ([]string, error) {
+	unlock, err := lockRuntimeStore(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -43,11 +43,16 @@ func PruneRuntime() ([]string, error) {
 	if len(old) == 0 {
 		return nil, nil
 	}
-	names := make([]string, len(old))
-	for i, p := range old {
-		names[i] = filepath.Base(p)
+	names := make([]string, 0, len(old))
+	var errs []error
+	for _, p := range old {
+		if rerr := removeArtefactEntry(p); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			errs = append(errs, rerr)
+			continue
+		}
+		names = append(names, filepath.Base(p))
 	}
-	return names, removeAll(old, removeArtefactEntry)
+	return names, errors.Join(errs...)
 }
 
 func removeArtefactEntry(p string) error {
@@ -338,10 +343,12 @@ func isLowerHexLen(s string, want int) bool {
 func keptHelperDigests() (map[string]bool, error) {
 	keep := map[string]bool{}
 	seenPaths := map[string]bool{}
-	if exe, err := selfExe(); err == nil {
-		if err := addHelperDigest(exe, seenPaths, keep); err != nil {
-			return nil, err
-		}
+	exe, err := selfExe()
+	if err != nil {
+		return nil, fmt.Errorf("locate running helper: %w", err)
+	}
+	if err := addHelperDigest(exe, seenPaths, keep); err != nil {
+		return nil, err
 	}
 	bin := paths.BinDir()
 	if err := addHelperDigest(filepath.Join(bin, "current", brand.HostBinary), seenPaths, keep); err != nil {
@@ -427,7 +434,11 @@ func oldRuntimeFix() []fixItem {
 	quoted := make([]string, len(old))
 	for i, p := range old {
 		if fi, err := os.Lstat(p); err == nil {
-			size += fi.Size()
+			if fi.IsDir() {
+				size += dirSize(p)
+			} else {
+				size += fi.Size()
+			}
 		}
 		quoted[i] = shellArg(p)
 	}
@@ -437,7 +448,7 @@ func oldRuntimeFix() []fixItem {
 		Action:  fmt.Sprintf("remove them, and keep the newest %d runtime labels, any runtime or tools image in use, and files from the last hour", keepRuntimeLabels),
 		Command: "rm -rf -- " + strings.Join(quoted, " "),
 	}, run: func() error {
-		_, err := PruneRuntime()
+		_, err := PruneRuntime(context.Background())
 		return err
 	}}}
 }

@@ -101,11 +101,14 @@ func TestStopUnitViaDBus(t *testing.T) {
 	})
 
 	t.Run("resets failed unit so --collect unloads it", func(t *testing.T) {
+		oldPoll := systemdUnloadPoll
+		systemdUnloadPoll = time.Millisecond
+		t.Cleanup(func() { systemdUnloadPoll = oldPoll })
 		fb := &fakeBus{
 			jobResult: "done",
 			props: map[string][]string{
 				"ActiveState": {"failed"},
-				"LoadState":   {"not-found"},
+				"LoadState":   {"loaded", "not-found"},
 			},
 		}
 		withFakeBus(t, fb, nil)
@@ -114,6 +117,26 @@ func TestStopUnitViaDBus(t *testing.T) {
 		}
 		if !slices.Equal(fb.resetCalls, []string{"s-fail.service"}) {
 			t.Errorf("reset-failed calls = %q, want [s-fail.service]", fb.resetCalls)
+		}
+	})
+
+	t.Run("resets unit that transitions to failed on a later poll", func(t *testing.T) {
+		oldPoll := systemdUnloadPoll
+		systemdUnloadPoll = time.Millisecond
+		t.Cleanup(func() { systemdUnloadPoll = oldPoll })
+		fb := &fakeBus{
+			jobResult: "done",
+			props: map[string][]string{
+				"ActiveState": {"deactivating", "failed"},
+				"LoadState":   {"loaded", "loaded", "not-found"},
+			},
+		}
+		withFakeBus(t, fb, nil)
+		if !stopUnitViaDBus(context.Background(), "s-late-fail.service") {
+			t.Fatal("stopUnitViaDBus returned false")
+		}
+		if !slices.Equal(fb.resetCalls, []string{"s-late-fail.service"}) {
+			t.Errorf("reset-failed calls = %q, want [s-late-fail.service]", fb.resetCalls)
 		}
 	})
 

@@ -234,13 +234,15 @@ func TestFetchRuntimeConcurrentTransfersAndActiveProgress(t *testing.T) {
 		}},
 	}
 
+	tracker := newRuntimeTransferTracker()
+	otherTracker := newRuntimeTransferTracker()
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range 2 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, errs[idx] = FetchRuntime(context.Background(), args)
+			_, errs[idx] = fetchRuntimeWith(context.Background(), tracker, args)
 		}(i)
 	}
 
@@ -249,20 +251,26 @@ func TestFetchRuntimeConcurrentTransfersAndActiveProgress(t *testing.T) {
 		<-started
 	}
 
-	// Verify incoming holds two distinct .part files and RuntimeStatusReport sees active transfers.
+	// Verify incoming holds two distinct .part files and the owning tracker
+	// sees active transfers while an unrelated tracker remains isolated.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		st := RuntimeStatusReport()
+		st := runtimeStatusReportWith(tracker, false, nil)
 		if len(st.Active) == 2 && st.Active[0].Bytes > 0 && st.Active[1].Bytes > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	st := RuntimeStatusReport()
+	st := runtimeStatusReportWith(tracker, false, nil)
 	if len(st.Active) != 2 {
 		close(release)
 		wg.Wait()
 		t.Fatalf("active transfers = %+v, want 2", st.Active)
+	}
+	if other := runtimeStatusReportWith(otherTracker, false, nil); len(other.Active) != 0 {
+		close(release)
+		wg.Wait()
+		t.Fatalf("unrelated tracker observed active transfers %+v, want empty", other.Active)
 	}
 	entries, err := os.ReadDir(paths.ArtefactsIncomingDir())
 	if err != nil || len(entries) != 2 {
@@ -301,7 +309,7 @@ func TestInstallRuntimePartChecksAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := InstallRuntime(api.RuntimeInstallArgs{
+	res, err := InstallRuntime(context.Background(), api.RuntimeInstallArgs{
 		Release: "0.9.0",
 		Runtime: "2026.11.0",
 		Items: []api.RuntimeInstallEntry{{
@@ -325,7 +333,7 @@ func TestInstallRuntimePartChecksAndCleanup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(paths.ArtefactsIncomingDir(), badPart), []byte("corrupted-tools-image-byte"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InstallRuntime(api.RuntimeInstallArgs{
+	_, err = InstallRuntime(context.Background(), api.RuntimeInstallArgs{
 		Items: []api.RuntimeInstallEntry{{
 			Asset: api.RuntimeAsset{Kind: "tools", Name: "tools", SHA256: wantHex, Size: int64(len(data))},
 			Part:  badPart,
@@ -344,7 +352,7 @@ func TestInstallRuntimePartChecksAndCleanup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(paths.ArtefactsIncomingDir(), bigPart), append(append([]byte(nil), data...), 'X'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InstallRuntime(api.RuntimeInstallArgs{
+	_, err = InstallRuntime(context.Background(), api.RuntimeInstallArgs{
 		Items: []api.RuntimeInstallEntry{{
 			Asset: api.RuntimeAsset{Kind: "tools", Name: "tools", SHA256: wantHex, Size: int64(len(data))},
 			Part:  bigPart,
@@ -366,7 +374,7 @@ func TestInstallRuntimePartChecksAndCleanup(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(paths.ArtefactsIncomingDir(), symPart)); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InstallRuntime(api.RuntimeInstallArgs{
+	_, err = InstallRuntime(context.Background(), api.RuntimeInstallArgs{
 		Items: []api.RuntimeInstallEntry{{
 			Asset: api.RuntimeAsset{Kind: "tools", Name: "tools", SHA256: wantHex, Size: int64(len(data))},
 			Part:  symPart,
@@ -378,7 +386,7 @@ func TestInstallRuntimePartChecksAndCleanup(t *testing.T) {
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("symlink target was touched: %v", err)
 	}
-	_, err = InstallRuntime(api.RuntimeInstallArgs{
+	_, err = InstallRuntime(context.Background(), api.RuntimeInstallArgs{
 		Items: []api.RuntimeInstallEntry{{
 			Asset: api.RuntimeAsset{Kind: "tools", Name: "tools", SHA256: wantHex, Size: int64(len(data))},
 			Part:  "../escape.part",
@@ -386,6 +394,18 @@ func TestInstallRuntimePartChecksAndCleanup(t *testing.T) {
 	})
 	if !errors.As(err, &pe) || pe.Code != "bad_request" {
 		t.Fatalf("traversal part err = %v, want bad_request", err)
+	}
+
+	// Cancelled context aborts while waiting on an exclusive runtime store lock.
+	unlockExcl, err := lockRuntimeStore(context.Background(), true)
+	if err != nil {
+		t.Fatalf("lockRuntimeStore(exclusive): %v", err)
+	}
+	defer unlockExcl()
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := InstallRuntime(cctx, api.RuntimeInstallArgs{Runtime: "2026.11.0"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("InstallRuntime(canceled ctx) = %v, want context.Canceled", err)
 	}
 }
 
@@ -537,7 +557,7 @@ func TestPruneRuntimeAndOldRuntimeFix(t *testing.T) {
 	}
 
 	// PruneRuntime on an already-clean cache removes nothing.
-	removed, err := PruneRuntime()
+	removed, err := PruneRuntime(context.Background())
 	if err != nil || len(removed) != 0 {
 		t.Fatalf("second PruneRuntime = (%v, %v), want empty", removed, err)
 	}
@@ -669,7 +689,7 @@ func TestPruneRuntimeRemovesOldToolsImagesAndKeepsActive(t *testing.T) {
 		}
 	}
 
-	removed, err := PruneRuntime()
+	removed, err := PruneRuntime(context.Background())
 	if err != nil {
 		t.Fatalf("PruneRuntime: %v", err)
 	}

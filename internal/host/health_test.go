@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,11 +224,11 @@ func TestRecordRuntimeLabelMergesExistingPresentItemsAcrossPrune(t *testing.T) {
 	gvItem := api.RuntimeAsset{Kind: supply.KindGVisor, Name: "runsc", Arch: "arm64", Version: "20261123.1", SHA256: gvSHA, Size: int64(len(gvBytes))}
 
 	const label = "chv55.0-gv20261123.1"
-	if err := recordRuntimeLabel(label, "0.2.0", nil, []api.RuntimeAsset{vmmItem}); err != nil {
-		t.Fatalf("recordRuntimeLabel(vmm): %v", err)
+	if err := recordRuntimeLabelCtx(context.Background(), label, "0.2.0", nil, []api.RuntimeAsset{vmmItem}); err != nil {
+		t.Fatalf("recordRuntimeLabelCtx(vmm): %v", err)
 	}
-	if err := recordRuntimeLabel(label, "0.2.0", nil, []api.RuntimeAsset{gvItem}); err != nil {
-		t.Fatalf("recordRuntimeLabel(gvisor): %v", err)
+	if err := recordRuntimeLabelCtx(context.Background(), label, "0.2.0", nil, []api.RuntimeAsset{gvItem}); err != nil {
+		t.Fatalf("recordRuntimeLabelCtx(gvisor): %v", err)
 	}
 
 	// Age both artefacts past pruneGrace and ensure PruneRuntime keeps both.
@@ -237,7 +238,7 @@ func TestRecordRuntimeLabelMergesExistingPresentItemsAcrossPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pruned, err := PruneRuntime()
+	pruned, err := PruneRuntime(context.Background())
 	if err != nil {
 		t.Fatalf("PruneRuntime: %v", err)
 	}

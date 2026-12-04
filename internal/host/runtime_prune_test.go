@@ -44,7 +44,7 @@ func TestRecordRuntimeLabelConcurrentMergePreservesAllWalls(t *testing.T) {
 			wg.Add(1)
 			go func(it api.RuntimeAsset) {
 				defer wg.Done()
-				if err := recordRuntimeLabel(label, "1.0.0", nil, []api.RuntimeAsset{it}); err != nil {
+				if err := recordRuntimeLabelCtx(context.Background(), label, "1.0.0", nil, []api.RuntimeAsset{it}); err != nil {
 					errs <- err
 				}
 			}(item)
@@ -52,7 +52,7 @@ func TestRecordRuntimeLabelConcurrentMergePreservesAllWalls(t *testing.T) {
 		wg.Wait()
 		close(errs)
 		for err := range errs {
-			t.Fatalf("iter %d: recordRuntimeLabel: %v", iter, err)
+			t.Fatalf("iter %d: recordRuntimeLabelCtx: %v", iter, err)
 		}
 
 		labels, err := readStoredRuntimeLabels()
@@ -101,7 +101,7 @@ func TestPruneRuntimeWaitsForSharedStoreLock(t *testing.T) {
 	runtimeLockWait = 80 * time.Millisecond
 	t.Cleanup(func() { runtimeLockWait = origWait })
 
-	if _, err := PruneRuntime(); err == nil {
+	if _, err := PruneRuntime(context.Background()); err == nil {
 		unlockShared()
 		t.Fatal("PruneRuntime succeeded while shared store lock was held")
 	} else {
@@ -116,11 +116,19 @@ func TestPruneRuntimeWaitsForSharedStoreLock(t *testing.T) {
 		t.Fatalf("artefact deleted while shared lock held: %v", err)
 	}
 
-	// Restore longer timeout and verify PruneRuntime proceeds as soon as the shared lock releases.
+	// Cancelled context aborts PruneRuntime promptly while the shared lock is held.
 	runtimeLockWait = 5 * time.Second
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := PruneRuntime(cctx); !errors.Is(err, context.Canceled) {
+		unlockShared()
+		t.Fatalf("PruneRuntime(canceled ctx) = %v, want context.Canceled", err)
+	}
+
+	// Restore longer timeout and verify PruneRuntime proceeds as soon as the shared lock releases.
 	done := make(chan error, 1)
 	go func() {
-		_, err := PruneRuntime()
+		_, err := PruneRuntime(context.Background())
 		done <- err
 	}()
 	time.Sleep(60 * time.Millisecond)
@@ -163,7 +171,7 @@ func TestPruneRuntimeFailsClosedOnCorruptLabelOrManifest(t *testing.T) {
 		if err := os.WriteFile(paths.RuntimeLabelFile("2026.12.0"), []byte("{not-json"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := PruneRuntime(); err == nil {
+		if _, err := PruneRuntime(context.Background()); err == nil {
 			t.Fatal("PruneRuntime succeeded with corrupt runtime label file, want error")
 		}
 		if _, err := os.Stat(p); err != nil {
@@ -183,7 +191,7 @@ func TestPruneRuntimeFailsClosedOnCorruptLabelOrManifest(t *testing.T) {
 		if err := os.WriteFile(paths.Manifest(sessID), []byte("{corrupt"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := PruneRuntime(); err == nil {
+		if _, err := PruneRuntime(context.Background()); err == nil {
 			t.Fatal("PruneRuntime succeeded with corrupt session manifest, want error")
 		}
 		if _, err := os.Stat(p); err != nil {
@@ -252,7 +260,7 @@ func TestPruneRuntimeRetainsExtraROAgentAndAssetDigests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, err := PruneRuntime()
+	removed, err := PruneRuntime(context.Background())
 	if err != nil {
 		t.Fatalf("PruneRuntime: %v", err)
 	}
@@ -301,5 +309,92 @@ func TestOldRuntimeFixQuotesPathsWithSpacesAndMetacharacters(t *testing.T) {
 	}
 	if !strings.Contains(fixes[0].Command, `'\''quote'\''`) {
 		t.Fatalf("expected single quotes to be shell-escaped in %q", fixes[0].Command)
+	}
+}
+
+func TestPruneRuntimeFailsClosedOnSelfExeError(t *testing.T) {
+	useTempHostDirs(t)
+	if err := ensureArtefactDirs(); err != nil {
+		t.Fatal(err)
+	}
+	toolsDir := paths.ToolsImagesDir()
+	if err := os.MkdirAll(toolsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-3 * pruneGrace)
+	imgPath := filepath.Join(toolsDir, "tools-"+strings.Repeat("a", 64)+".erofs")
+	if err := os.WriteFile(imgPath, []byte("tools-image"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(imgPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	origSelfExe := selfExe
+	t.Cleanup(func() { selfExe = origSelfExe })
+	selfExe = func() (string, error) {
+		return "", errors.New("proc self exe unreadable")
+	}
+
+	if _, err := PruneRuntime(context.Background()); err == nil || !strings.Contains(err.Error(), "locate running helper") {
+		t.Fatalf("PruneRuntime(selfExe error) = %v, want locate running helper error", err)
+	}
+	if _, err := os.Stat(imgPath); err != nil {
+		t.Fatalf("PruneRuntime deleted tools image despite selfExe failure: %v", err)
+	}
+}
+
+func TestPruneRuntimeOmitsFailedRemovalsAndOldRuntimeFixMeasuresDirs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses parent directory write permission checks")
+	}
+	useTempHostDirs(t)
+	if err := ensureArtefactDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	oldTime := time.Now().Add(-3 * pruneGrace)
+	staleHex := strings.Repeat("e", 64)
+	staleDir := paths.ArtefactAgentDir("codex", staleHex)
+	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 2_500_000)
+	if err := os.WriteFile(filepath.Join(staleDir, "codex"), payload, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// oldRuntimeFix must count directory contents (~2.5 MB), not just the 4 KiB inode.
+	fixes := oldRuntimeFix()
+	if len(fixes) != 1 || !strings.Contains(fixes[0].Problem, "2.5 MB") {
+		t.Fatalf("oldRuntimeFix = %+v, want problem mentioning 2.5 MB", fixes)
+	}
+
+	// Lock the parent directory so removing staleDir fails, while a separate
+	// artefact file succeeds: only the actually removed file is returned.
+	okBytes := []byte("removable-old")
+	okHex := sha256HexBytes(okBytes)
+	okPath := paths.ArtefactFile(okHex)
+	if err := os.WriteFile(okPath, okBytes, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(okPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	parentDir := filepath.Dir(staleDir)
+	if err := os.Chmod(parentDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parentDir, 0o700) })
+
+	removed, err := PruneRuntime(context.Background())
+	if err == nil {
+		t.Fatal("PruneRuntime succeeded despite unwritable parent dir")
+	}
+	if len(removed) != 1 || removed[0] != okHex {
+		t.Fatalf("PruneRuntime removed = %v, want only [%s] (must omit failed %s)", removed, okHex, staleHex)
 	}
 }

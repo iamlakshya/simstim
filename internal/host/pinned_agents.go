@@ -236,8 +236,9 @@ func fetchPinnedAgentArtefact(ctx context.Context, label string, asset agents.Re
 		return dst, nil
 	}
 
-	tr := registerTransfer(asset.SHA256, label, asset.Size)
-	defer unregisterTransfer(tr)
+	tracker := runtimeTransfersFromContext(ctx)
+	tr := tracker.register(asset.SHA256, label, asset.Size)
+	defer tracker.unregister(tr)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
 	if err != nil {

@@ -46,9 +46,10 @@ type bridge struct {
 
 	// log takes the bridge's debug lines, while its debug is on
 	// (bridge_debug.go).
-	log *slog.Logger
-	dbg bridgeDebug
-	bun bundleFiles // what debug.collect listed (bridge_collect.go)
+	log       *slog.Logger
+	dbg       bridgeDebug
+	bun       bundleFiles // what debug.collect listed (bridge_collect.go)
+	transfers *runtimeTransferTracker
 
 	// traced is true while the attach asked for a debug trace of its keys.
 	// Only the loop in RunBridge uses it.
@@ -99,13 +100,14 @@ func RunBridge(in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	capLimit := max(maxBridgeConcurrentRequests, 1)
 	b := &bridge{
-		w:       w,
-		rawIn:   unwrapInputReader(in),
-		cancel:  cancel,
-		reqSem:  make(chan struct{}, capLimit),
-		log:     slog.New(lines),
-		dbg:     bridgeDebug{lines: lines},
-		uploads: map[uint64]*upload{},
+		w:         w,
+		rawIn:     unwrapInputReader(in),
+		cancel:    cancel,
+		reqSem:    make(chan struct{}, capLimit),
+		log:       slog.New(lines),
+		dbg:       bridgeDebug{lines: lines},
+		transfers: newRuntimeTransferTracker(),
+		uploads:   map[uint64]*upload{},
 	}
 	liveBridges.Store(b, true)
 	// Orderly shutdown: stop further replies on the closed connection, cancel

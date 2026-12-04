@@ -41,20 +41,20 @@ func (b *bridge) handleSandbox(ctx context.Context, req proto.Request) bool {
 		if !b.decodeOptionalArgs(req, &a) {
 			return true
 		}
-		b.reply(req.ID, RuntimeStatusReportWith(a.Verify, a.Digests), nil)
+		b.reply(req.ID, runtimeStatusReportWith(b.transfers, a.Verify, a.Digests), nil)
 	case api.OpRuntimeFetch:
 		var a api.RuntimeFetchArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		res, err := FetchRuntime(ctx, a)
+		res, err := fetchRuntimeWith(ctx, b.transfers, a)
 		b.reply(req.ID, res, err)
 	case api.OpRuntimeInstall:
 		var a api.RuntimeInstallArgs
 		if !b.decodeArgs(req, &a) {
 			return true
 		}
-		res, err := InstallRuntime(a) //nolint:contextcheck // InstallRuntime uses bounded local verification
+		res, err := InstallRuntime(ctx, a)
 		b.reply(req.ID, res, err)
 	case api.OpFeedInstall:
 		var a api.FeedInstallArgs
@@ -117,7 +117,7 @@ func (b *bridge) handleSandboxPrepare(ctx context.Context, req proto.Request) {
 	if !b.decodeOptionalArgs(req, &a) {
 		return
 	}
-	res, err := PrepareSandbox(ctx, a)
+	res, err := PrepareSandbox(withRuntimeTransfers(ctx, b.transfers), a)
 	b.reply(req.ID, res, err)
 }
 

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -433,7 +434,7 @@ func runPrune(args []string) error {
 	if imgErr != nil {
 		return imgErr
 	}
-	removedRuntime, rtErr := host.PruneRuntime()
+	removedRuntime, rtErr := host.PruneRuntime(context.Background())
 	if rtErr != nil {
 		return rtErr
 	}

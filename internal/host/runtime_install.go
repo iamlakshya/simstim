@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
@@ -66,7 +65,7 @@ func SetRuntimeHTTPForTest(c *http.Client, allowHTTP bool) func() {
 // content-addressed files present in artefacts/sha256/, and any live
 // runtime.fetch downloads in progress (isolation spec 14.9.3).
 func RuntimeStatusReport() api.RuntimeStatusResult {
-	return RuntimeStatusReportWith(false, nil)
+	return runtimeStatusReportWith(nil, false, nil)
 }
 
 // RuntimeStatusReportWith returns runtime status and, when verify is true,
@@ -74,6 +73,10 @@ func RuntimeStatusReport() api.RuntimeStatusResult {
 // whose bytes no longer match their digest are omitted and repaired by
 // host upgrade.
 func RuntimeStatusReportWith(verify bool, digests []string) api.RuntimeStatusResult {
+	return runtimeStatusReportWith(nil, verify, digests)
+}
+
+func runtimeStatusReportWith(tracker *runtimeTransferTracker, verify bool, digests []string) api.RuntimeStatusResult {
 	labels, _ := readStoredRuntimeLabels()
 	runtimes := make([]string, 0, len(labels))
 	for _, l := range labels {
@@ -87,7 +90,7 @@ func RuntimeStatusReportWith(verify bool, digests []string) api.RuntimeStatusRes
 	return api.RuntimeStatusResult{
 		Runtimes:    runtimes,
 		Files:       files,
-		Active:      snapshotActiveRuntimeTransfers(),
+		Active:      tracker.snapshot(),
 		ArtefactDir: paths.ArtefactsSHA256Dir(),
 	}
 }
@@ -148,27 +151,15 @@ func dropUnextractedGVisor(files map[string]int64, checkSet map[string]bool) {
 	}
 }
 
-func snapshotActiveRuntimeTransfers() []api.RuntimeTransfer {
-	runtimeTransfersMu.Lock()
-	active := make([]api.RuntimeTransfer, 0, len(runtimeTransfers))
-	for _, tr := range runtimeTransfers {
-		active = append(active, api.RuntimeTransfer{
-			SHA256: tr.sha256,
-			Name:   tr.name,
-			Bytes:  tr.bytes.Load(),
-			Size:   tr.size,
-		})
-	}
-	runtimeTransfersMu.Unlock()
-	sort.Slice(active, func(i, j int) bool { return active[i].SHA256 < active[j].SHA256 })
-	return active
-}
-
 // FetchRuntime downloads each missing runtime asset from its HTTPS URL into a
 // unique part file under artefacts/incoming/, enforces the exact size ceiling,
 // verifies its SHA-256, and moves it atomically into artefacts/sha256/<hex>
 // with mode 0444 (or 0555 for VMM and runsc) (isolation spec 14.5 and 14.9.3).
 func FetchRuntime(ctx context.Context, args api.RuntimeFetchArgs) (api.RuntimeInstallResult, error) {
+	return fetchRuntimeWith(ctx, runtimeTransfersFromContext(ctx), args)
+}
+
+func fetchRuntimeWith(ctx context.Context, tracker *runtimeTransferTracker, args api.RuntimeFetchArgs) (api.RuntimeInstallResult, error) {
 	if args.Runtime != "" && !api.ValidRuntimeLabel(args.Runtime) {
 		return api.RuntimeInstallResult{}, UserError("bad_request", fmt.Sprintf("invalid runtime label %q", args.Runtime), "Update the client.")
 	}
@@ -192,7 +183,7 @@ func FetchRuntime(ctx context.Context, args api.RuntimeFetchArgs) (api.RuntimeIn
 		if err != nil {
 			return api.RuntimeInstallResult{}, err
 		}
-		rec, err := fetchOneRuntimeAsset(ctx, hc, item)
+		rec, err := fetchOneRuntimeAsset(ctx, tracker, hc, item)
 		if err != nil {
 			return api.RuntimeInstallResult{}, err
 		}
@@ -210,14 +201,14 @@ func FetchRuntime(ctx context.Context, args api.RuntimeFetchArgs) (api.RuntimeIn
 // InstallRuntime verifies part files uploaded by the laptop into
 // artefacts/incoming/ against their expected size and SHA-256 and installs each
 // atomically into artefacts/sha256/<hex> (isolation spec 14.5 and 14.9.3).
-func InstallRuntime(args api.RuntimeInstallArgs) (api.RuntimeInstallResult, error) {
+func InstallRuntime(ctx context.Context, args api.RuntimeInstallArgs) (api.RuntimeInstallResult, error) {
 	if args.Runtime != "" && !api.ValidRuntimeLabel(args.Runtime) {
 		return api.RuntimeInstallResult{}, UserError("bad_request", fmt.Sprintf("invalid runtime label %q", args.Runtime), "Update the client.")
 	}
 	if err := ensureArtefactDirs(); err != nil {
 		return api.RuntimeInstallResult{}, err
 	}
-	unlockStore, err := lockRuntimeStore(context.Background(), false)
+	unlockStore, err := lockRuntimeStore(ctx, false)
 	if err != nil {
 		return api.RuntimeInstallResult{}, err
 	}
@@ -233,7 +224,7 @@ func InstallRuntime(args api.RuntimeInstallArgs) (api.RuntimeInstallResult, erro
 		if err != nil {
 			return api.RuntimeInstallResult{}, err
 		}
-		rec, err := installOneRuntimePart(item, entry.Part)
+		rec, err := installOneRuntimePart(ctx, item, entry.Part)
 		if err != nil {
 			return api.RuntimeInstallResult{}, err
 		}
@@ -241,14 +232,14 @@ func InstallRuntime(args api.RuntimeInstallArgs) (api.RuntimeInstallResult, erro
 		assets = append(assets, item)
 	}
 	if args.Runtime != "" {
-		if err := recordRuntimeLabel(args.Runtime, args.Release, assets, args.LabelItems); err != nil {
+		if err := recordRuntimeLabelCtx(ctx, args.Runtime, args.Release, assets, args.LabelItems); err != nil {
 			return api.RuntimeInstallResult{}, err
 		}
 	}
 	return res, nil
 }
 
-func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.RuntimeAsset) (api.RuntimeInstalledFile, error) {
+func fetchOneRuntimeAsset(ctx context.Context, tracker *runtimeTransferTracker, hc *http.Client, item api.RuntimeAsset) (api.RuntimeInstalledFile, error) {
 	dst := paths.ArtefactFile(item.SHA256)
 	mode := runtimeFileMode(item)
 	wantVerity := shouldEnableFSVerity(item)
@@ -278,7 +269,7 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 		wantSize = item.ArchiveSize
 		wantSHA = item.ArchiveSHA256
 	}
-	dlPath, err := downloadRuntimeToIncoming(ctx, hc, item.Name, item.URL, wantSHA, wantSize)
+	dlPath, err := downloadRuntimeToIncoming(ctx, tracker, hc, item.Name, item.URL, wantSHA, wantSize)
 	if err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
@@ -318,9 +309,9 @@ func fetchOneRuntimeAsset(ctx context.Context, hc *http.Client, item api.Runtime
 	}, nil
 }
 
-func downloadRuntimeToIncoming(ctx context.Context, hc *http.Client, name, rawURL, wantSHA string, wantSize int64) (string, error) {
-	tr := registerTransfer(wantSHA, name, wantSize)
-	defer unregisterTransfer(tr)
+func downloadRuntimeToIncoming(ctx context.Context, tracker *runtimeTransferTracker, hc *http.Client, name, rawURL, wantSHA string, wantSize int64) (string, error) {
+	tr := tracker.register(wantSHA, name, wantSize)
+	defer tracker.unregister(tr)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -388,7 +379,7 @@ func ensureGVisorFromArtefact(ctx context.Context, dst string, item api.RuntimeA
 	return gvisor.InstallFromArtefact(ctx, dst, arch)
 }
 
-func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeInstalledFile, error) {
+func installOneRuntimePart(ctx context.Context, item api.RuntimeAsset, partName string) (api.RuntimeInstalledFile, error) {
 	if partName == "" || filepath.Base(partName) != partName || !strings.HasSuffix(partName, ".part") ||
 		strings.ContainsAny(partName, `/\`) || partName == "." || partName == ".." {
 		return api.RuntimeInstalledFile{}, UserError("bad_request", fmt.Sprintf("invalid incoming part name %q", partName), "Update the client.")
@@ -448,7 +439,7 @@ func installOneRuntimePart(item api.RuntimeAsset, partName string) (api.RuntimeI
 		return api.RuntimeInstalledFile{}, err
 	}
 	cleanup = false
-	if err := ensureGVisorFromArtefact(context.Background(), dst, item); err != nil {
+	if err := ensureGVisorFromArtefact(ctx, dst, item); err != nil {
 		return api.RuntimeInstalledFile{}, err
 	}
 	return api.RuntimeInstalledFile{

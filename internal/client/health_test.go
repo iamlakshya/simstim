@@ -551,7 +551,7 @@ func TestUpgradeRuntimeOnUsePartialWallsPreserveBothAcrossPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if pruned, err := host.PruneRuntime(); err != nil || len(pruned) != 0 {
+	if pruned, err := host.PruneRuntime(context.Background()); err != nil || len(pruned) != 0 {
 		t.Fatalf("PruneRuntime after both walls installed = %v, err=%v; want none pruned", pruned, err)
 	}
 	for _, sha := range []string{vmmSHA, gvSHA} {

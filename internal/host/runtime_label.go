@@ -111,10 +111,6 @@ func readOneStoredRuntimeLabel(root *os.Root, dir string, e os.DirEntry) (stored
 	}, true, nil
 }
 
-func recordRuntimeLabel(label, release string, installed, labelItems []api.RuntimeAsset) error {
-	return recordRuntimeLabelCtx(context.Background(), label, release, installed, labelItems)
-}
-
 func recordRuntimeLabelCtx(ctx context.Context, label, release string, installed, labelItems []api.RuntimeAsset) error {
 	unlock, err := lockRuntimeLabel(ctx, label)
 	if err != nil {

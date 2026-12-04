@@ -54,10 +54,6 @@ func stopUnitViaDBus(ctx context.Context, unit string) bool {
 		return false
 	}
 
-	if active, _, ok := unitStringProp(ctx, conn, unit, "ActiveState"); ok && active == "failed" {
-		_ = conn.ResetFailedUnitContext(ctx, unit)
-	}
-
 	deadline := time.Now().Add(systemdUnloadWait)
 	resetTried := false
 	for {
@@ -72,8 +68,8 @@ func stopUnitViaDBus(ctx context.Context, unit string) bool {
 			return true
 		}
 		if !resetTried {
-			resetTried = true
 			if active, _, aok := unitStringProp(ctx, conn, unit, "ActiveState"); aok && active == "failed" {
+				resetTried = true
 				_ = conn.ResetFailedUnitContext(ctx, unit)
 			}
 		}

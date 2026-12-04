@@ -291,7 +291,7 @@ func TestPruneRuntimeRetainsPinnedAgentArtefactsAndPrunesOldExtractedDirs(t *tes
 	}
 	_ = os.Chtimes(staleDir, oldTime, oldTime)
 
-	removed, err := PruneRuntime()
+	removed, err := PruneRuntime(context.Background())
 	if err != nil {
 		t.Fatalf("PruneRuntime: %v", err)
 	}
