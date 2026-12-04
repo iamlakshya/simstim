@@ -19,16 +19,18 @@ const maxStderrMirrorQueue = 64
 type stderrRelay struct {
 	pipeR    *os.File
 	dst      io.Writer
+	ownedDst *os.File
 	closeDst func() error
 
 	drainDone  chan struct{}
 	mirrorCh   chan []byte
 	mirrorDone chan struct{}
 
-	closePipeOnce sync.Once
-	interruptOnce sync.Once
-	closeDstOnce  sync.Once
-	stopped       atomic.Bool
+	closePipeOnce  sync.Once
+	interruptOnce  sync.Once
+	closeOwnedOnce sync.Once
+	closeDstOnce   sync.Once
+	stopped        atomic.Bool
 
 	mu  sync.Mutex
 	max int
@@ -44,6 +46,12 @@ func startStderrRelay(pipeR *os.File, maxBytes int, dst io.Writer, closeDst func
 		max:       maxBytes,
 	}
 	if dst != nil {
+		if closeDst == nil {
+			if owned := dupPollableStderrFile(dst); owned != nil {
+				r.ownedDst = owned
+				r.dst = owned
+			}
+		}
 		r.mirrorCh = make(chan []byte, maxStderrMirrorQueue)
 		r.mirrorDone = make(chan struct{})
 		go r.mirrorLoop()
@@ -88,12 +96,46 @@ func (r *stderrRelay) drainLoop() {
 
 func (r *stderrRelay) mirrorLoop() {
 	defer close(r.mirrorDone)
+	defer r.closeOwnedDst()
 	for chunk := range r.mirrorCh {
 		if r.stopped.Load() {
 			continue
 		}
 		if _, err := r.dst.Write(chunk); err != nil {
 			r.stopped.Store(true)
+		}
+	}
+}
+
+func (r *stderrRelay) closeOwnedDst() {
+	if r.ownedDst == nil {
+		return
+	}
+	r.closeOwnedOnce.Do(func() {
+		_ = r.ownedDst.Close()
+	})
+}
+
+func (r *stderrRelay) interruptOwnedDst() {
+	if r.ownedDst == nil {
+		return
+	}
+	_ = r.ownedDst.SetWriteDeadline(time.Now())
+	r.closeOwnedDst()
+}
+
+func (r *stderrRelay) drainMirrorQueue() {
+	if r.mirrorCh == nil {
+		return
+	}
+	for {
+		select {
+		case _, ok := <-r.mirrorCh:
+			if !ok {
+				return
+			}
+		default:
+			return
 		}
 	}
 }
@@ -130,8 +172,10 @@ func (r *stderrRelay) interrupt() {
 // finish waits up to grace for child stderr drainage and mirroring to finish
 // after the child exits. If a grandchild holds stderr open, finish closes the
 // SDK-owned pipe to join the drain goroutine. If a caller-supplied writer stays
-// blocked, finish stops mirroring and invokes CloseStderr when provided so the
-// mirror goroutine is joined without touching caller deadlines.
+// blocked, finish drops remaining queued buffers and interrupts an SDK-owned
+// duplicate descriptor (for pollable *os.File pipes/sockets) or invokes
+// CloseStderr when provided so the mirror goroutine is joined without touching
+// caller deadlines.
 func (r *stderrRelay) finish(grace time.Duration) {
 	if r == nil {
 		return
@@ -154,10 +198,17 @@ func (r *stderrRelay) finish(grace time.Duration) {
 	waitChanBounded(r.mirrorDone, rem)
 	select {
 	case <-r.mirrorDone:
+		r.closeOwnedDst()
 		return
 	default:
 	}
 	r.stopped.Store(true)
+	r.drainMirrorQueue()
+	if r.ownedDst != nil {
+		r.interruptOwnedDst()
+		waitChanBounded(r.mirrorDone, closeWaitTimeout)
+		return
+	}
 	if r.closeDst != nil {
 		r.closeDstOnce.Do(func() { _ = r.closeDst() })
 		waitChanBounded(r.mirrorDone, closeWaitTimeout)

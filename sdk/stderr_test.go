@@ -1,6 +1,7 @@
 package sdk_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
@@ -123,6 +124,61 @@ func TestOpenUnreadStderrPipeDoesNotHangClose(t *testing.T) {
 		}
 		if string(buf) != "still-usable\n" {
 			t.Fatalf("caller stderr pipe read %q, want %q", string(buf), "still-usable\n")
+		}
+	})
+
+	t.Run("full_unread_os_pipe_without_close_stderr_keeps_caller_pipe_usable", func(t *testing.T) {
+		burstStub := filepath.Join(t.TempDir(), "stderr-ospipe-burst.sh")
+		burstScript := "#!/bin/sh\nread line\nhead -c 262144 /dev/zero | tr '\\0' 'e' >&2\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"v\":1,\"api_level\":1,\"api_compatible\":1}}\\n'\n"
+		if err := os.WriteFile(burstStub, []byte(burstScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		dstR, dstW, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		defer dstR.Close()
+		defer dstW.Close()
+
+		clPipe, err := sdk.Open(context.Background(), sdk.Options{
+			Binary: burstStub,
+			Stderr: dstW,
+		})
+		if err != nil {
+			t.Fatalf("sdk.Open: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := clPipe.Discover(ctx); err != nil {
+			_ = clPipe.Close()
+			t.Fatalf("Discover failed behind full unread os.Pipe stderr: %v", err)
+		}
+		if err := clPipe.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		// Drain buffered stderr concurrently while writing a marker on caller's
+		// original dstW to verify it remains open and unpoisoned.
+		const marker = "\nstill-open\n"
+		writeErr := make(chan error, 1)
+		go func() {
+			_, werr := io.WriteString(dstW, marker)
+			writeErr <- werr
+		}()
+		var got bytes.Buffer
+		buf := make([]byte, 32<<10)
+		for !bytes.HasSuffix(got.Bytes(), []byte(marker)) {
+			n, rerr := dstR.Read(buf)
+			if n > 0 {
+				got.Write(buf[:n])
+			}
+			if rerr != nil {
+				t.Fatalf("read caller os.Pipe after Close: %v", rerr)
+			}
+		}
+		if werr := <-writeErr; werr != nil {
+			t.Fatalf("caller os.Pipe unusable after full-pipe Close: %v", werr)
 		}
 	})
 }

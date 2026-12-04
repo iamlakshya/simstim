@@ -79,8 +79,11 @@ type Options struct {
 
 	// CloseStderr optionally interrupts or closes a blocking Stderr writer
 	// during Client.Close when stderr mirroring does not drain within the
-	// shutdown grace window. The SDK never mutates deadlines on caller-owned
-	// Stderr writers.
+	// shutdown grace window. On Unix, pollable *os.File pipes and sockets are
+	// duplicated onto an SDK-owned descriptor so shutdown joins stalled writes
+	// without mutating caller deadlines or closing the caller's file; other
+	// blocking writers (such as io.Pipe) need CloseStderr to join the mirror
+	// goroutine on shutdown.
 	CloseStderr func() error
 
 	// OnProgress receives `api.progress` notifications for every request on
