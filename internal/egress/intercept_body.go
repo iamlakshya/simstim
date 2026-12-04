@@ -255,16 +255,26 @@ func (b *boundedBodyReadCloser) Close() error {
 		}
 		return err //nolint:wrapcheck // preserve underlying close error
 	}
-	stop := b.bc.arm(b.bc.drainTimeout)
-	err := b.rc.Close()
-	if isTimeoutErr(err) {
-		b.bc.markDead()
-	}
-	stop()
-	if b.bc.isDead() && b.bc.w != nil {
-		b.bc.w.Header().Set("Connection", "close")
-	}
+	var err error
+	b.bc.withDeadline(b.bc.drainTimeout, func() {
+		err = b.rc.Close()
+		if isTimeoutErr(err) {
+			b.bc.markDead()
+		}
+	})
 	return err //nolint:wrapcheck // preserve underlying close error
+}
+
+// closeRejectedBody closes an unread or partially read rejected request body
+// under the short drain deadline so a client withholding body bytes cannot
+// stall net/http's body-drain close path indefinitely.
+func closeRejectedBody(r *http.Request) {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	withBodyReadDeadline(r, true, func() {
+		_ = r.Body.Close()
+	})
 }
 
 // drainSmallBody reads and discards a small known-length request body before

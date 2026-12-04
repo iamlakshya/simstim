@@ -340,7 +340,7 @@ func TestProxyHTTPPlainBodyReadDeadlines(t *testing.T) {
 		Session: "s/plain-deadlines",
 		Sandbox: SandboxConfig{Preset: PresetBalanced},
 		Network: NetworkConfig{
-			Allow: []string{"api.github.com:80"},
+			Allow: []string{"api.github.com:80", "github.com:80"},
 			Deny:  []string{"denied.example:80"},
 		},
 	})
@@ -366,6 +366,16 @@ func TestProxyHTTPPlainBodyReadDeadlines(t *testing.T) {
 		{
 			name:       "service_body_inspection",
 			rawReq:     "POST http://api.github.com/graphql HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: 64\r\n\r\n",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "service_body_unsupported_encoding",
+			rawReq:     "POST http://api.github.com/graphql HTTP/1.1\r\nHost: api.github.com\r\nContent-Encoding: br\r\nContent-Length: 64\r\n\r\n",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "receive_pack_unsupported_encoding",
+			rawReq:     "POST http://github.com/org/repo.git/git-receive-pack HTTP/1.1\r\nHost: github.com\r\nContent-Encoding: br\r\nContent-Length: 64\r\n\r\n",
 			wantStatus: http.StatusBadRequest,
 		},
 		{

@@ -271,18 +271,22 @@ func (s *Server) inspectAndCheckService(
 			var replay io.ReadCloser
 			withBodyReadDeadline(r, false, func() {
 				bodyBytes, replay, berr = peekReceivePackHeader(r.Body, r.Header)
+				if berr == nil {
+					r.Body = replay
+				}
 			})
-			if berr == nil {
-				r.Body = replay
-			} else if r.Body != nil {
-				_ = r.Body.Close()
+			if berr != nil {
+				closeRejectedBody(r)
 			}
 		} else {
 			withBodyReadDeadline(r, false, func() {
 				bodyBytes, berr = decodeBoundedHeaderBody(r.Body, r.Header, MaxDecodedBodyBytes)
+				if berr == nil && r.Body != nil {
+					_ = r.Body.Close()
+				}
 			})
-			if r.Body != nil {
-				_ = r.Body.Close()
+			if berr != nil {
+				closeRejectedBody(r)
 			}
 			hasBody = berr == nil
 		}
