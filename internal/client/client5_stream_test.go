@@ -434,3 +434,75 @@ func TestWatchResizeStopIsIdempotentAndJoins(t *testing.T) {
 	stop()
 	stop()
 }
+
+type lifeAwareFailTransport struct {
+	failWrite bool
+	sawCancel atomic.Bool
+}
+
+type lifeAwareFailProc struct {
+	lifeCtx   context.Context
+	sawCancel *atomic.Bool
+	stdin     io.WriteCloser
+	stdout    io.Reader
+}
+
+func (p *lifeAwareFailProc) Stdin() io.WriteCloser { return p.stdin }
+func (p *lifeAwareFailProc) Stdout() io.Reader     { return p.stdout }
+func (p *lifeAwareFailProc) Kill()                 {}
+func (p *lifeAwareFailProc) Stderr() string        { return "ssh: connect to host box: Connection refused\n" }
+func (p *lifeAwareFailProc) Wait() error {
+	if p.lifeCtx.Err() != nil {
+		p.sawCancel.Store(true)
+		return errors.New("signal: killed")
+	}
+	return ErrUnreachable
+}
+
+type errWriteCloser struct{}
+
+func (errWriteCloser) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+func (errWriteCloser) Close() error              { return nil }
+
+func (t *lifeAwareFailTransport) Run(context.Context, string, io.Reader) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+
+func (t *lifeAwareFailTransport) Start(ctx context.Context, _ string) (Proc, error) {
+	var in io.WriteCloser = errWriteCloser{}
+	if !t.failWrite {
+		in = nopWriteCloser{}
+	}
+	return &lifeAwareFailProc{
+		lifeCtx:   ctx,
+		sawCancel: &t.sawCancel,
+		stdin:     in,
+		stdout:    bytes.NewReader(nil),
+	}, nil
+}
+
+func (t *lifeAwareFailTransport) ReachHint() string { return "check ssh box" }
+
+func TestStartBridgeOpPreservesLifeContextDuringStartErrorClassification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		failWrite bool
+	}{
+		{name: "hello_write_error", failWrite: true},
+		{name: "hello_read_error", failWrite: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tr := &lifeAwareFailTransport{failWrite: tc.failWrite}
+			_, err := startBridgeOpWithOptions(context.Background(), tr, Host{Name: "box"}, api.OpSFTP, "", nil, nil)
+			if tr.sawCancel.Load() {
+				t.Fatalf("%s cancelled lifeCtx before streamBridgeStartError waited on proc", tc.name)
+			}
+			var ue *UserError
+			if !errors.As(err, &ue) || ue.Code != "unreachable" {
+				t.Fatalf("%s err = %v, want UserError code=unreachable", tc.name, err)
+			}
+		})
+	}
+}

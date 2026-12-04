@@ -294,14 +294,16 @@ func startBridgeOpWithOptions(ctx context.Context, t Transport, h Host, op, requ
 		Role:     "client",
 	}); err != nil {
 		stopCancel()
+		serr := streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("send bridge hello to %s: %w", h.Name, err))
 		cancelLife()
-		return bridgeOpStream{}, streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("send bridge hello to %s: %w", h.Name, err))
+		return bridgeOpStream{}, serr
 	}
 	hf, err := readFrameCtx(ctx, br, cancelProc)
 	if err != nil {
 		stopCancel()
+		serr := streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("read bridge hello from %s: %w", h.Name, err))
 		cancelLife()
-		return bridgeOpStream{}, streamBridgeStartError(ctx, h, proc, t.ReachHint(), fmt.Errorf("read bridge hello from %s: %w", h.Name, err))
+		return bridgeOpStream{}, serr
 	}
 	if hf.Type != proto.THello {
 		abort()
