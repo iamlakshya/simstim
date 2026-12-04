@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -111,44 +112,38 @@ func readSecretBytesBounded(ctx context.Context, r io.Reader, limit int64) ([]by
 	if ctx.Done() == nil {
 		return readAllSecretInput(ctx, r, limit)
 	}
-	if d, ok := r.(interface{ SetReadDeadline(time.Time) error }); ok && d.SetReadDeadline(time.Time{}) == nil {
-		var mu sync.Mutex
-		done := false
-		stop := context.AfterFunc(ctx, func() {
-			mu.Lock()
-			defer mu.Unlock()
-			if !done {
-				_ = d.SetReadDeadline(time.Now())
-			}
-		})
-		defer func() {
-			stop()
-			mu.Lock()
-			done = true
-			_ = d.SetReadDeadline(time.Time{})
-			mu.Unlock()
-		}()
-		return readAllSecretInput(ctx, r, limit)
+	reader, interrupt, cleanup, err := prepareInterruptibleStdin(r)
+	if err != nil {
+		if _, isFile := r.(*os.File); !isFile {
+			return readChunkedSecretInput(ctx, r, limit)
+		}
+		return nil, err
 	}
-	if c, ok := r.(io.Closer); ok {
-		var mu sync.Mutex
-		done := false
-		stop := context.AfterFunc(ctx, func() {
-			mu.Lock()
-			defer mu.Unlock()
-			if !done {
-				_ = c.Close()
-			}
-		})
-		defer func() {
-			stop()
-			mu.Lock()
-			done = true
-			mu.Unlock()
-		}()
-		return readAllSecretInput(ctx, r, limit)
+	if interrupt == nil {
+		if cleanup != nil {
+			defer cleanup()
+		}
+		return readAllSecretInput(ctx, reader, limit)
 	}
-	return readChunkedSecretInput(ctx, r, limit)
+	var mu sync.Mutex
+	done := false
+	stop := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			interrupt()
+		}
+	})
+	defer func() {
+		stop()
+		mu.Lock()
+		done = true
+		if cleanup != nil {
+			cleanup()
+		}
+		mu.Unlock()
+	}()
+	return readAllSecretInput(ctx, reader, limit)
 }
 
 func readAllSecretInput(ctx context.Context, r io.Reader, limit int64) ([]byte, error) {
