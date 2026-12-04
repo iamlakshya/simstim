@@ -165,4 +165,22 @@ func TestMapJoinedAgentArgvMicroVMChecksAgentsDisk(t *testing.T) {
 	if err != nil || shKind != "shell" || len(shArgv) != 1 || shArgv[0] != "/bin/sh" {
 		t.Fatalf("mapJoinedAgentArgv(shell) = (%v, %q, %v), want ([/bin/sh], shell, nil)", shArgv, shKind, err)
 	}
+
+	// 5. Process/gVisor shell join propagates missing/mismatched rootfs errors instead
+	// of falling back to inspecting the host's /bin/bash, while plain wall uses host shell.
+	missingProc := &Manifest{
+		ID:    "proc2345",
+		Image: &ManifestImage{Ref: "example.test/missing:v1", Digest: "sha256:" + strings.Repeat("1", 64)},
+		Wall:  &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if got, _, _, _, _, _, _, err := mapJoinedAgentArgv(missingProc, NewArgs{Agent: "shell"}); err == nil {
+		t.Fatalf("mapJoinedAgentArgv(process, missing rootfs) = %v, nil; want rootfs error", got)
+	}
+	plainPrimary := &Manifest{
+		ID:   "plai2345",
+		Wall: &WallRecord{Level: api.LevelNone, Driver: "plain"},
+	}
+	if got, _, _, _, _, _, _, err := mapJoinedAgentArgv(plainPrimary, NewArgs{Agent: "shell"}); err != nil || len(got) != 1 || got[0] == "" {
+		t.Fatalf("mapJoinedAgentArgv(plain, shell) = (%v, %v), want host shell", got, err)
+	}
 }

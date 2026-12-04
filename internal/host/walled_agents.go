@@ -155,7 +155,10 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 	}
 
 	if len(a.Argv) == 0 && known && agent.IsShell {
-		argv = resolveJoinedShellArgv(primary, a)
+		argv, err = resolveJoinedShellArgv(primary, a)
+		if err != nil {
+			return nil, "", agents.Agent{}, false, nil, "", false, err
+		}
 		return argv, kind, agent, known, nil, "", false, nil
 	}
 
@@ -181,7 +184,7 @@ func mapJoinedAgentArgv(primary *Manifest, a NewArgs) (argv []string, kind strin
 	return argv, kind, agent, known, hooks, sessionUUID, inline, nil
 }
 
-func resolveJoinedShellArgv(primary *Manifest, a NewArgs) []string {
+func resolveJoinedShellArgv(primary *Manifest, a NewArgs) ([]string, error) {
 	pref := strings.TrimSpace(a.Shell)
 	if pref == "" && primary.Wall != nil {
 		pref = primary.Wall.Shell
@@ -190,10 +193,16 @@ func resolveJoinedShellArgv(primary *Manifest, a NewArgs) []string {
 		if pref == "" {
 			pref = "/bin/sh"
 		}
-		return []string{pref}
+		return []string{pref}, nil
 	}
-	rootfs, _ := ResolveWallRootfs(primary)
-	return []string{resolveSandboxShell(pref, rootfs)}
+	if primary != nil && primary.Wall != nil && primary.Wall.Driver == "plain" {
+		return []string{resolveSandboxShell(pref, "")}, nil
+	}
+	rootfs, err := ResolveWallRootfs(primary)
+	if err != nil {
+		return nil, err
+	}
+	return []string{resolveSandboxShell(pref, rootfs)}, nil
 }
 
 func resolveJoinedPinnedBinary(primary *Manifest, agent agents.Agent, arg0 string) (string, error) {
