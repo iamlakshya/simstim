@@ -110,8 +110,8 @@ func TestLauncherDeleteCleansFolderCacheAndSessionMachine(t *testing.T) {
 	if hs.m.hostByName(hostCfg.Name) != nil {
 		t.Fatal("expected destroyed per-session host to be removed from launcher host list")
 	}
-	if _, ok := client.LookupFolderSession(workDir, "claude", hostCfg.Name); ok {
-		t.Fatal("expected folder-session mapping to be removed on launcher delete")
+	if _, ok, err := client.LookupFolderSession(workDir, "claude", hostCfg.Name); err != nil || ok {
+		t.Fatalf("expected folder-session mapping to be removed on launcher delete: ok=%v err=%v", ok, err)
 	}
 	if cache := st.LoadSessionCache(); len(cache.Sessions[hostCfg.Name]) != 0 {
 		t.Fatalf("expected deleted session removed from session cache, got %+v", cache.Sessions[hostCfg.Name])

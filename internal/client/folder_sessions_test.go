@@ -21,8 +21,8 @@ func TestFolderSessionMappingRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := LookupFolderSession(realDir, "claude", "box"); ok {
-		t.Fatal("expected no mapping before RememberFolderSession")
+	if _, ok, err := LookupFolderSession(realDir, "claude", "box"); err != nil || ok {
+		t.Fatalf("expected no mapping before RememberFolderSession: ok=%v err=%v", ok, err)
 	}
 
 	// Save through the symlink and look up through the real path.
@@ -35,17 +35,17 @@ func TestFolderSessionMappingRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := LookupFolderSession(realDir, "claude", "box")
-	if !ok || got.SessionID != "abcd2345" || got.Name != "repo-real" {
-		t.Fatalf("LookupFolderSession = %+v, %v; want abcd2345", got, ok)
+	got, ok, err := LookupFolderSession(realDir, "claude", "box")
+	if err != nil || !ok || got.SessionID != "abcd2345" || got.Name != "repo-real" {
+		t.Fatalf("LookupFolderSession = %+v, %v, %v; want abcd2345", got, ok, err)
 	}
 
 	// Another agent or host in the same folder gets its own slot.
-	if _, ok := LookupFolderSession(realDir, "codex", "box"); ok {
-		t.Fatal("codex unexpectedly matched claude's mapping")
+	if _, ok, err := LookupFolderSession(realDir, "codex", "box"); err != nil || ok {
+		t.Fatalf("codex unexpectedly matched claude's mapping: ok=%v err=%v", ok, err)
 	}
-	if _, ok := LookupFolderSession(realDir, "claude", "other"); ok {
-		t.Fatal("other host unexpectedly matched box's mapping")
+	if _, ok, err := LookupFolderSession(realDir, "claude", "other"); err != nil || ok {
+		t.Fatalf("other host unexpectedly matched box's mapping: ok=%v err=%v", ok, err)
 	}
 	if err := RememberFolderSession(FolderSession{
 		Folder:    realDir,
@@ -67,30 +67,30 @@ func TestFolderSessionMappingRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := LookupFolderSession(linkDir, "claude", "box"); !ok || got.SessionID != "ijkl2345" {
-		t.Fatalf("after update = %+v, %v; want ijkl2345", got, ok)
+	if got, ok, err := LookupFolderSession(linkDir, "claude", "box"); err != nil || !ok || got.SessionID != "ijkl2345" {
+		t.Fatalf("after update = %+v, %v, %v; want ijkl2345", got, ok, err)
 	}
-	if got, ok := LookupFolderSession(realDir, "codex", "box"); !ok || got.SessionID != "efgh6789" {
-		t.Fatalf("codex mapping disturbed: %+v, %v", got, ok)
+	if got, ok, err := LookupFolderSession(realDir, "codex", "box"); err != nil || !ok || got.SessionID != "efgh6789" {
+		t.Fatalf("codex mapping disturbed: %+v, %v, %v", got, ok, err)
 	}
 
 	// ForgetFolderSessionsByID clears only entries pointing to that session.
 	if err := ForgetFolderSessionsByID("box", "ijkl2345"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := LookupFolderSession(realDir, "claude", "box"); ok {
-		t.Fatal("claude mapping survived ForgetFolderSessionsByID")
+	if _, ok, err := LookupFolderSession(realDir, "claude", "box"); err != nil || ok {
+		t.Fatalf("claude mapping survived ForgetFolderSessionsByID: ok=%v err=%v", ok, err)
 	}
-	if _, ok := LookupFolderSession(realDir, "codex", "box"); !ok {
-		t.Fatal("codex mapping was removed by unrelated ForgetFolderSessionsByID")
+	if _, ok, err := LookupFolderSession(realDir, "codex", "box"); err != nil || !ok {
+		t.Fatalf("codex mapping was removed by unrelated ForgetFolderSessionsByID: ok=%v err=%v", ok, err)
 	}
 
 	// ForgetFolderSession clears by tuple.
 	if err := ForgetFolderSession(linkDir, "codex", "box"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := LookupFolderSession(realDir, "codex", "box"); ok {
-		t.Fatal("codex mapping survived ForgetFolderSession")
+	if _, ok, err := LookupFolderSession(realDir, "codex", "box"); err != nil || ok {
+		t.Fatalf("codex mapping survived ForgetFolderSession: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -126,17 +126,23 @@ func TestFolderSessionConcurrentUpdatesAndCorruptPreservation(t *testing.T) {
 	}
 	for i := range n {
 		dir := filepath.Join(base, fmt.Sprintf("proj-%02d", i))
-		got, ok := LookupFolderSession(dir, "claude", "box")
-		if !ok || got.SessionID != fmt.Sprintf("sess%04d", i) {
-			t.Fatalf("lost concurrent folder mapping %d: got=%+v ok=%v", i, got, ok)
+		got, ok, err := LookupFolderSession(dir, "claude", "box")
+		if err != nil || !ok || got.SessionID != fmt.Sprintf("sess%04d", i) {
+			t.Fatalf("lost concurrent folder mapping %d: got=%+v ok=%v err=%v", i, got, ok, err)
 		}
 	}
 
-	// Corrupt JSON must not be silently wiped by a subsequent RememberFolderSession.
+	// Corrupt JSON must fail closed on lookup and must not be silently wiped by RememberFolderSession.
 	corrupt := []byte("{broken json")
 	p := folderSessionsPath()
 	if err := os.WriteFile(p, corrupt, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, err := LookupFolderSession(filepath.Join(base, "proj-00"), "claude", "box"); err == nil {
+		t.Fatal("LookupFolderSession succeeded on corrupt folder-sessions.json, want error")
+	}
+	if _, _, _, err := LookupFolderSessionAnyHost(filepath.Join(base, "proj-00"), "claude", []Host{{Name: "box"}}); err == nil {
+		t.Fatal("LookupFolderSessionAnyHost succeeded on corrupt folder-sessions.json, want error")
 	}
 	if err := RememberFolderSession(FolderSession{
 		Folder:    filepath.Join(base, "proj-00"),

@@ -93,8 +93,8 @@ exec sleep 60
 	if err := wait(t, done); err != nil {
 		t.Fatalf("one-shot claude run: %v\n%s", err, term.Output())
 	}
-	if rec, ok := client.LookupFolderSession(workDir, "claude", "box"); ok {
-		t.Fatalf("one-shot run unexpectedly pinned folder session: %+v", rec)
+	if rec, ok, err := client.LookupFolderSession(workDir, "claude", "box"); err != nil || ok {
+		t.Fatalf("one-shot run unexpectedly pinned folder session: %+v, %v", rec, err)
 	}
 
 	// 1. First interactive run in workDir starts a session, records folder mapping, attaches, and runs hooks.
@@ -104,9 +104,9 @@ exec sleep 60
 	if err := wait(t, done); err != nil {
 		t.Fatalf("first claude run: %v\n%s", err, term.Output())
 	}
-	rec1, ok := client.LookupFolderSession(workDir, "claude", "box")
-	if !ok || rec1.SessionID == "" {
-		t.Fatalf("expected folder session mapping after first run, got %+v, %v", rec1, ok)
+	rec1, ok, lerr := client.LookupFolderSession(workDir, "claude", "box")
+	if lerr != nil || !ok || rec1.SessionID == "" {
+		t.Fatalf("expected folder session mapping after first run, got %+v, %v, %v", rec1, ok, lerr)
 	}
 	if syncCalls != 1 || len(postOutcomes) != 2 || !postOutcomes[1].Detached || !postOutcomes[1].SyncEnabled {
 		t.Fatalf("hooks: syncCalls=%d post=%+v", syncCalls, postOutcomes)
@@ -119,9 +119,9 @@ exec sleep 60
 	if err := wait(t, done); err != nil {
 		t.Fatalf("re-attach run: %v\n%s", err, term.Output())
 	}
-	rec2, ok := client.LookupFolderSession(workDir, "claude", "box")
-	if !ok || rec2.SessionID != rec1.SessionID {
-		t.Fatalf("expected same session %s on re-attach, got %+v", rec1.SessionID, rec2)
+	rec2, ok, lerr := client.LookupFolderSession(workDir, "claude", "box")
+	if lerr != nil || !ok || rec2.SessionID != rec1.SessionID {
+		t.Fatalf("expected same session %s on re-attach, got %+v, %v", rec1.SessionID, rec2, lerr)
 	}
 
 	// 3. Passing --new starts a new session and updates the folder mapping.
@@ -131,9 +131,9 @@ exec sleep 60
 	if err := wait(t, done); err != nil {
 		t.Fatalf("--new run: %v\n%s", err, term.Output())
 	}
-	rec3, ok := client.LookupFolderSession(workDir, "claude", "box")
-	if !ok || rec3.SessionID == rec1.SessionID {
-		t.Fatalf("expected a new session ID after --new, still got %s", rec3.SessionID)
+	rec3, ok, lerr := client.LookupFolderSession(workDir, "claude", "box")
+	if lerr != nil || !ok || rec3.SessionID == rec1.SessionID {
+		t.Fatalf("expected a new session ID after --new, still got %s (err=%v)", rec3.SessionID, lerr)
 	}
 
 	// 4. Passing agent args passes them through unchanged and exits with the agent's exit code.
@@ -148,8 +148,8 @@ exec sleep 60
 		t.Errorf("agent args not passed through verbatim:\n%s", out)
 	}
 	// Existing folder mapping stays pointed to rec3 because --new was not set.
-	if recAfter, ok := client.LookupFolderSession(workDir, "claude", "box"); !ok || recAfter.SessionID != rec3.SessionID {
-		t.Fatalf("agent-arg run disturbed folder mapping: got %+v, want %s", recAfter, rec3.SessionID)
+	if recAfter, ok, lerr := client.LookupFolderSession(workDir, "claude", "box"); lerr != nil || !ok || recAfter.SessionID != rec3.SessionID {
+		t.Fatalf("agent-arg run disturbed folder mapping: got %+v, %v, want %s", recAfter, lerr, rec3.SessionID)
 	}
 
 	// 5. Stopping the mapped session and running `claude` again wakes/resumes it automatically.
@@ -160,14 +160,14 @@ exec sleep 60
 	if err := wait(t, done); err != nil {
 		t.Fatalf("resume stopped mapped session: %v\n%s", err, term.Output())
 	}
-	if recResumed, ok := client.LookupFolderSession(workDir, "claude", "box"); !ok || recResumed.SessionID != rec3.SessionID {
-		t.Fatalf("expected resumed session %s, got %+v", rec3.SessionID, recResumed)
+	if recResumed, ok, lerr := client.LookupFolderSession(workDir, "claude", "box"); lerr != nil || !ok || recResumed.SessionID != rec3.SessionID {
+		t.Fatalf("expected resumed session %s, got %+v, %v", rec3.SessionID, recResumed, lerr)
 	}
 
 	// 6. Deleting the mapped session clears/invalidates it and the next run starts a fresh session.
 	okSaid(t, "rm", "box/"+rec3.SessionID, "-y")
-	if _, ok := client.LookupFolderSession(workDir, "claude", "box"); ok {
-		t.Fatal("expected rm to clear folder session mapping")
+	if _, ok, lerr := client.LookupFolderSession(workDir, "claude", "box"); lerr != nil || ok {
+		t.Fatalf("expected rm to clear folder session mapping: ok=%v err=%v", ok, lerr)
 	}
 	// Also verify stale mapping recovery if the session disappeared outside rm.
 	_ = client.RememberFolderSession(client.FolderSession{
@@ -183,8 +183,8 @@ exec sleep 60
 	if err := wait(t, done); err != nil {
 		t.Fatalf("stale mapping recovery: %v\n%s", err, term.Output())
 	}
-	if rec4, ok := client.LookupFolderSession(workDir, "claude", "box"); !ok || rec4.SessionID == "dead2345" || rec4.SessionID == "" {
-		t.Fatalf("expected fresh session ID after stale mapping, got %+v", rec4)
+	if rec4, ok, lerr := client.LookupFolderSession(workDir, "claude", "box"); lerr != nil || !ok || rec4.SessionID == "dead2345" || rec4.SessionID == "" {
+		t.Fatalf("expected fresh session ID after stale mapping, got %+v, %v", rec4, lerr)
 	}
 }
 

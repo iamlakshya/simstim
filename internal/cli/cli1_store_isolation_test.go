@@ -115,11 +115,11 @@ func TestFolderSessionsUseInjectedStoreAndWarnOnForgetError(t *testing.T) {
 		Name:      "work",
 	}
 	rememberFolderSessionOrWarn(cmd, rec)
-	if _, ok := isoStore.LookupFolderSession(workDir, "claude", "box"); !ok {
-		t.Fatal("rememberFolderSessionOrWarn did not write to injected Store")
+	if _, ok, err := isoStore.LookupFolderSession(workDir, "claude", "box"); err != nil || !ok {
+		t.Fatalf("rememberFolderSessionOrWarn did not write to injected Store: ok=%v err=%v", ok, err)
 	}
-	if _, ok := client.DefaultStore().LookupFolderSession(workDir, "claude", "box"); ok {
-		t.Fatal("rememberFolderSessionOrWarn leaked into DefaultStore")
+	if _, ok, err := client.DefaultStore().LookupFolderSession(workDir, "claude", "box"); err != nil || ok {
+		t.Fatalf("rememberFolderSessionOrWarn leaked into DefaultStore: ok=%v err=%v", ok, err)
 	}
 
 	// Corrupt folder-sessions.json in the injected Store so ForgetFolderSession fails
@@ -138,6 +138,11 @@ func TestFolderSessionsUseInjectedStoreAndWarnOnForgetError(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "Warning: could not remove the stale folder mapping") {
 		t.Fatalf("tryReuseFolderSession dropped ForgetFolderSession error; stderr=%q", errOut.String())
+	}
+
+	// Corrupt folder-sessions.json must fail resolveOrReuseAgentSession rather than creating a duplicate session.
+	if _, _, _, _, err := resolveOrReuseAgentSession(cmd, cl, agentRunOpts{}, client.Settings{}, client.Settings{}, th.ch, nil, false, workDir, "", "", nil); err == nil {
+		t.Fatal("resolveOrReuseAgentSession succeeded with corrupt folder-sessions.json, want error")
 	}
 }
 

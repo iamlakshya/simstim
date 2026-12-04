@@ -130,20 +130,20 @@ func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
 	if err := st.RememberFolderSession(FolderSession{Folder: proj, Agent: "claude", Host: "box", SessionID: "s1"}); err != nil {
 		t.Fatalf("st.RememberFolderSession: %v", err)
 	}
-	if rec, ok := st.LookupFolderSession(proj, "claude", "box"); !ok || rec.SessionID != "s1" {
-		t.Fatalf("st.LookupFolderSession = (%+v, %v), want s1", rec, ok)
+	if rec, ok, err := st.LookupFolderSession(proj, "claude", "box"); err != nil || !ok || rec.SessionID != "s1" {
+		t.Fatalf("st.LookupFolderSession = (%+v, %v, %v), want s1", rec, ok, err)
 	}
-	if rec, host, ok := st.LookupFolderSessionAnyHost(proj, "claude", []Host{{Name: "box"}}); !ok || rec.SessionID != "s1" || host.Name != "box" {
-		t.Fatalf("st.LookupFolderSessionAnyHost = (%+v, %+v, %v), want s1/box", rec, host, ok)
+	if rec, host, ok, err := st.LookupFolderSessionAnyHost(proj, "claude", []Host{{Name: "box"}}); err != nil || !ok || rec.SessionID != "s1" || host.Name != "box" {
+		t.Fatalf("st.LookupFolderSessionAnyHost = (%+v, %+v, %v, %v), want s1/box", rec, host, ok, err)
 	}
-	if _, ok := DefaultStore().LookupFolderSession(proj, "claude", "box"); ok {
-		t.Fatal("explicit store folder session leaked into DefaultStore")
+	if _, ok, err := DefaultStore().LookupFolderSession(proj, "claude", "box"); err != nil || ok {
+		t.Fatalf("explicit store folder session leaked into DefaultStore: ok=%v err=%v", ok, err)
 	}
 	if err := st.ForgetFolderSession(proj, "claude", "box"); err != nil {
 		t.Fatalf("st.ForgetFolderSession: %v", err)
 	}
-	if _, ok := st.LookupFolderSession(proj, "claude", "box"); ok {
-		t.Fatal("st.ForgetFolderSession did not remove entry")
+	if _, ok, err := st.LookupFolderSession(proj, "claude", "box"); err != nil || ok {
+		t.Fatalf("st.ForgetFolderSession did not remove entry: ok=%v err=%v", ok, err)
 	}
 
 	// 5. CheckSecretsDefined is pure (no global settingsPath); (*Store).CheckSecretsDefined names st.SettingsPath().

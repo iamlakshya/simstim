@@ -57,44 +57,50 @@ func CanonicalFolder(dir string) string {
 }
 
 // LookupFolderSession returns the remembered session for (folder, agent, host).
-func LookupFolderSession(folder, agent, host string) (FolderSession, bool) {
+func LookupFolderSession(folder, agent, host string) (FolderSession, bool, error) {
 	return DefaultStore().LookupFolderSession(folder, agent, host)
 }
 
 // LookupFolderSession returns the remembered session for (folder, agent, host)
 // under s.
-func (s *Store) LookupFolderSession(folder, agent, host string) (FolderSession, bool) {
+func (s *Store) LookupFolderSession(folder, agent, host string) (FolderSession, bool, error) {
 	key := CanonicalFolder(folder)
 	if key == "" || agent == "" || host == "" {
-		return FolderSession{}, false
+		return FolderSession{}, false, nil
 	}
-	doc := loadFolderSessionsAt(s.folderSessionsPath())
+	doc, err := loadFolderSessionsStrict(s.folderSessionsPath())
+	if err != nil {
+		return FolderSession{}, false, err
+	}
 	for _, e := range doc.Entries {
 		if e.Folder == key && e.Agent == agent && e.Host == host && e.SessionID != "" {
-			return e, true
+			return e, true, nil
 		}
 	}
-	return FolderSession{}, false
+	return FolderSession{}, false, nil
 }
 
 // LookupFolderSessionAnyHost returns the most recently updated remembered
 // session for (folder, agent) on any host in hosts.
-func LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool) {
+func LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool, error) {
 	return DefaultStore().LookupFolderSessionAnyHost(folder, agent, hosts)
 }
 
 // LookupFolderSessionAnyHost returns the most recently updated remembered
 // session for (folder, agent) on any host in hosts under s.
-func (s *Store) LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool) {
+func (s *Store) LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool, error) {
 	key := CanonicalFolder(folder)
 	if key == "" || agent == "" || len(hosts) == 0 {
-		return FolderSession{}, Host{}, false
+		return FolderSession{}, Host{}, false, nil
 	}
 	byName := make(map[string]Host, len(hosts))
 	for _, h := range hosts {
 		byName[h.Name] = h
 	}
-	doc := loadFolderSessionsAt(s.folderSessionsPath())
+	doc, err := loadFolderSessionsStrict(s.folderSessionsPath())
+	if err != nil {
+		return FolderSession{}, Host{}, false, err
+	}
 	var best FolderSession
 	var bestHost Host
 	found := false
@@ -110,7 +116,7 @@ func (s *Store) LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (
 			best, bestHost, found = e, h, true
 		}
 	}
-	return best, bestHost, found
+	return best, bestHost, found, nil
 }
 
 // RememberFolderSession saves or updates the mapping for (entry.Folder,
@@ -208,15 +214,6 @@ func loadFolderSessionsStrict(p string) (folderSessionsFile, error) {
 		return doc, fmt.Errorf("decode folder sessions %s: %w", p, err)
 	}
 	return doc, nil
-}
-
-func loadFolderSessionsAt(p string) folderSessionsFile {
-	doc, err := loadFolderSessionsStrict(p)
-	if err != nil {
-		DebugLog().Debug("folder sessions unreadable", "err", err)
-		return folderSessionsFile{}
-	}
-	return doc
 }
 
 func updateFolderSessionsAt(p string, edit func(*folderSessionsFile) bool) error {
