@@ -138,11 +138,7 @@ func ruleMatchesKey(r rule, layer, action, key, normKey string, allowIDMatch boo
 // HTTP method to uppercase and host/IP to lowercase while preserving HTTP path
 // case, matching grant.CheckHost and grant.RuleID.
 func normalizeRuleTarget(target string) string {
-	trimmed := strings.TrimSpace(target)
-	if chk, err := grant.CheckHost(trimmed, true, false); err == nil {
-		return chk.Canonical
-	}
-	return trimmed
+	return grant.NormalizeRuleTarget(target)
 }
 
 // ruleFullID computes the full 53-character deterministic rule identifier of

@@ -232,15 +232,11 @@ func runConfigPolicyRule(cmd *cobra.Command, rawSettings client.Settings, chosen
 		Target: target,
 		Layer:  chosen.label(),
 	}
-	// When per-sandbox failures are reported in engRes.Push.Failed, let
-	// finishPolicyFilePush emit the JSON payload with Failed populated before
-	// returning exit code 1; only treat PushErr as a fatal pre-JSON error when
-	// no sandbox failure list was produced.
-	pushErr := engRes.PushErr
-	if len(engRes.Push.Failed) > 0 {
-		pushErr = nil
-	}
-	return finishPolicyFilePush(cmd, asJSON, engRes.Push, pushErr, schema.PolicyRuleResult{
+	// Pass only independent push/persistence errors (engRes.PushOpErr) as
+	// pushErr; when only per-sandbox failures occurred (PushOpErr == nil &&
+	// len(Failed) > 0), finishPolicyFilePush emits the JSON payload with
+	// Failed populated and still exits 1.
+	return finishPolicyFilePush(cmd, asJSON, engRes.Push, engRes.PushOpErr, schema.PolicyRuleResult{
 		V:         schema.Version,
 		Rule:      mapPolicyRule(rule),
 		When:      policyDoorWhen(door),
@@ -271,7 +267,14 @@ func finishPolicyFilePush(cmd *cobra.Command, asJSON bool, pushRes client.Policy
 		return nil
 	}
 	say(cmd, "%s\n", summary)
-	reportPolicyPushResult(cmd, pushRes)
+	if pushErr != nil && len(pushRes.Unreached) > 0 {
+		noUnreached := pushRes
+		noUnreached.Unreached = nil
+		reportPolicyPushResult(cmd, noUnreached)
+		say(cmd, "Could not reach %s; pending retry state could not be saved.\n", strings.Join(pushRes.Unreached, ", "))
+	} else {
+		reportPolicyPushResult(cmd, pushRes)
+	}
 	return policyPushError(pushErr, pushRes.Failed)
 }
 

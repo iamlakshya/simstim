@@ -50,8 +50,7 @@ type learnedRule struct {
 }
 
 func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun, yes, asJSON bool) error {
-	rawSettings, err := storeOf(cmd).LoadSettingsRawStrict()
-	if err != nil {
+	if _, err := storeOf(cmd).LoadSettingsRawStrict(); err != nil {
 		return err
 	}
 	chosen, explicit, err := resolveLearnLayer(cmd.Context(), repo, profile, all)
@@ -129,31 +128,43 @@ func runPolicyLearn(cmd *cobra.Command, addr, repo, profile string, all, dryRun,
 		return cancelled()
 	}
 
-	written, err := writeLearnedPolicyRules(cmd.Context(), rawSettings, chosen, picked)
+	written, pushRes, pushErr, err := commitAndPushLearnedPolicyRules(cmd.Context(), storeOf(cmd), chosen, picked)
 	if err != nil {
 		return err
 	}
-	pushRes, pushErr := pushPolicyAfterFileEdit(cmd.Context(), storeOf(cmd), client.PolicyScope{Kind: chosen.kind, Name: chosen.name})
 	return emitPolicyLearnResult(cmd, chosen, sessAddr, proposals, written, pushRes, pushErr, asJSON)
 }
 
-func writeLearnedPolicyRules(ctx context.Context, rawSettings client.Settings, chosen resolvedLayer, picked []learnedRule) ([]schema.PolicyRule, error) {
+func commitAndPushLearnedPolicyRules(
+	ctx context.Context,
+	st *client.Store,
+	chosen resolvedLayer,
+	picked []learnedRule,
+) ([]schema.PolicyRule, client.PolicyPushResult, error, error) {
 	unlock, err := client.LockPolicy(ctx)
 	if err != nil {
-		return nil, err
+		return nil, client.PolicyPushResult{}, nil, err
 	}
 	defer unlock()
 
+	rawSettings, err := st.LoadSettingsRawStrict()
+	if err != nil {
+		return nil, client.PolicyPushResult{}, nil, err
+	}
 	for _, item := range picked {
 		if lerr := client.CheckConfigLayerLock(rawSettings, nil, api.LayerKind(chosen.kind), chosen.name, "allow", api.DefaultPolicyDoor, item.Target); lerr != nil {
-			return nil, lerr
+			return nil, client.PolicyPushResult{}, nil, lerr
 		}
 	}
 	written := make([]schema.PolicyRule, 0, len(picked))
+	scope := client.PolicyScope{Kind: chosen.kind, Name: chosen.name}
 	for _, item := range picked {
 		id, _, werr := client.AddConfigPolicyDoorRule(ctx, chosen.kind, chosen.name, "allow", api.DefaultPolicyDoor, item.Target)
 		if werr != nil {
-			return nil, werr
+			if len(written) > 0 {
+				_, _ = pushPolicyAfterFileEdit(ctx, st, scope)
+			}
+			return nil, client.PolicyPushResult{}, nil, werr
 		}
 		written = append(written, schema.PolicyRule{
 			ID:     id,
@@ -163,7 +174,8 @@ func writeLearnedPolicyRules(ctx context.Context, rawSettings client.Settings, c
 			Layer:  chosen.label(),
 		})
 	}
-	return written, nil
+	pushRes, pushErr := pushPolicyAfterFileEdit(ctx, st, scope)
+	return written, pushRes, pushErr, nil
 }
 
 func emitPolicyLearnResult(

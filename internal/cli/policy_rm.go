@@ -10,6 +10,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -54,7 +55,7 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 			if err != nil {
 				return err
 			}
-			matched, err := matchSessionPolicyRuleRemoval(snap, h.Name, nameOf(*s), target)
+			matched, err := matchSessionPolicyRuleRemoval(snap, h.Name, s.ID, nameOf(*s), target)
 			if err != nil {
 				return err
 			}
@@ -85,7 +86,7 @@ func runPolicyRmSession(cmd *cobra.Command, chosen resolvedLayer, target string,
 	})
 }
 
-func matchSessionPolicyRuleRemoval(snap api.PolicySnapshot, hostName, sessName, idOrTarget string) (string, error) {
+func matchSessionPolicyRuleRemoval(snap api.PolicySnapshot, hostName, sessID, sessName, idOrTarget string) (string, error) {
 	key := strings.TrimSpace(idOrTarget)
 	if key == "" {
 		return "", &client.UserError{
@@ -96,7 +97,7 @@ func matchSessionPolicyRuleRemoval(snap api.PolicySnapshot, hostName, sessName, 
 		}
 	}
 	for _, lk := range snap.Locks {
-		if sessionRuleMatches(lk.ID, lk.Target, key) {
+		if sessionRuleMatches(lk.ID, lk.Door, lk.Target, key) {
 			return "", &client.UserError{
 				Msg:  fmt.Sprintf("%q is a lock and cannot be removed from a session", lk.Target),
 				Hint: "Edit [lock] in config.toml or hosts.toml.",
@@ -106,7 +107,7 @@ func matchSessionPolicyRuleRemoval(snap api.PolicySnapshot, hostName, sessName, 
 		}
 	}
 	for _, r := range snap.Rules {
-		if strings.HasPrefix(r.Layer, "lock") && sessionRuleMatches(r.ID, r.Target, key) {
+		if strings.HasPrefix(r.Layer, "lock") && sessionRuleMatches(r.ID, r.Door, r.Target, key) {
 			return "", &client.UserError{
 				Msg:  fmt.Sprintf("%q is a lock and cannot be removed from a session", r.Target),
 				Hint: "Edit [lock] in config.toml or hosts.toml.",
@@ -119,22 +120,26 @@ func matchSessionPolicyRuleRemoval(snap api.PolicySnapshot, hostName, sessName, 
 		if r.Layer != "session" && r.Layer != "once" {
 			continue
 		}
-		if sessionRuleMatches(r.ID, r.Target, key) {
+		if sessionRuleMatches(r.ID, r.Door, r.Target, key) {
 			if r.Target != "" {
 				return r.Target, nil
 			}
 			return key, nil
 		}
 	}
+	targetRef := sessID
+	if targetRef == "" {
+		targetRef = sessName
+	}
 	return "", &client.UserError{
 		Msg:  fmt.Sprintf("no session rule matching %q in %s/%s", key, shown(hostName), shown(sessName)),
-		Hint: fmt.Sprintf("%s policy ls --in %s/%s", brand.Name, client.ShellWord(hostName), client.ShellWord(sessName)),
+		Hint: fmt.Sprintf("%s policy ls --in %s", brand.Name, client.CommandTarget(hostName, targetRef)),
 		Code: "rule_not_found",
 		Kind: client.KindNotFound,
 	}
 }
 
-func sessionRuleMatches(id, target, key string) bool {
+func sessionRuleMatches(id, door, target, key string) bool {
 	if id != "" && id == key {
 		return true
 	}
@@ -144,10 +149,15 @@ func sessionRuleMatches(id, target, key string) bool {
 	if target == key {
 		return true
 	}
-	if !strings.Contains(target, "/") && !strings.Contains(key, "/") {
-		return strings.EqualFold(strings.TrimSuffix(target, "."), strings.TrimSuffix(key, "."))
+	if strings.EqualFold(strings.TrimSpace(door), string(api.DoorPush)) {
+		_, _, canonTarget, errT := api.NormalizePushRepo(target)
+		_, _, canonKey, errK := api.NormalizePushRepo(key)
+		if errT == nil && errK == nil {
+			return canonTarget == canonKey
+		}
+		return false
 	}
-	return false
+	return grant.NormalizeRuleTarget(target) == grant.NormalizeRuleTarget(key)
 }
 
 func runPolicyRmFile(cmd *cobra.Command, chosen resolvedLayer, target string, dryRun, asJSON bool) error {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -95,5 +96,28 @@ func TestPolicyLearnAndSessionDryRunValidateWithoutMutating(t *testing.T) {
 	lsOut, lsErr, lsCode := mainRun(t, "policy", "ls", "--in", "box/live-sess", "--json")
 	if lsCode != 0 || !strings.Contains(lsOut, `"ok.example.com"`) {
 		t.Fatalf("policy rm --dry-run mutated the session rule: code=%d err=%q out=%s", lsCode, lsErr, lsOut)
+	}
+
+	// 5. Session dry-run rule matcher normalises HTTP method and host while preserving path case,
+	// matches push rules canonically, and prints host/ID in the not-found Try hint.
+	snap := api.PolicySnapshot{
+		Rules: []api.PolicyRule{
+			{ID: "g123456", Action: "allow", Door: "net", Target: "GET example.com/Report", Layer: "session"},
+			{ID: "g234567", Action: "allow", Door: "push", Target: "github.com/org/repo", Layer: "session"},
+		},
+	}
+	if got, err := matchSessionPolicyRuleRemoval(snap, "box", "dead2345", "live-sess", "get EXAMPLE.COM/Report"); err != nil || got != "GET example.com/Report" {
+		t.Fatalf("matchSessionPolicyRuleRemoval(method+host case) = (%q, %v), want GET example.com/Report", got, err)
+	}
+	if _, err := matchSessionPolicyRuleRemoval(snap, "box", "dead2345", "live-sess", "GET example.com/report"); err == nil {
+		t.Fatal("matchSessionPolicyRuleRemoval wrongly matched lower-case path /report against /Report")
+	} else {
+		var ue *client.UserError
+		if !errors.As(err, &ue) || !strings.Contains(ue.Hint, "box/dead2345") {
+			t.Fatalf("rule_not_found err = %#v, want UserError with hint box/dead2345", err)
+		}
+	}
+	if got, err := matchSessionPolicyRuleRemoval(snap, "box", "dead2345", "live-sess", "https://github.com/org/repo.git"); err != nil || got != "github.com/org/repo" {
+		t.Fatalf("matchSessionPolicyRuleRemoval(push URL) = (%q, %v), want github.com/org/repo", got, err)
 	}
 }

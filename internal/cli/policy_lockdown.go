@@ -40,14 +40,9 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 	if !off && confirm != "" {
 		return &client.UserError{
 			Msg:  "--confirm applies only with --off",
-			Hint: brand.Name + " policy lockdown --off --confirm=lockdown",
+			Hint: lockdownOffHint(hostName),
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
-		}
-	}
-	if off {
-		if err := confirmLockdownOff(cmd, confirm); err != nil {
-			return err
 		}
 	}
 	st := storeOf(cmd)
@@ -61,6 +56,11 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 			return fromFlag(err, "host")
 		}
 		hosts = []client.Host{h}
+	}
+	if off {
+		if err := confirmLockdownOff(cmd, hostName, confirm); err != nil {
+			return err
+		}
 	}
 	res, err := appFrom(cmd).engine.ApplyLockdownToHosts(cmd.Context(), hosts, hostName, !off)
 	if err != nil {
@@ -99,12 +99,19 @@ func runPolicyLockdown(cmd *cobra.Command, hostName string, off bool, confirm st
 	return nil
 }
 
-func confirmLockdownOff(cmd *cobra.Command, confirm string) error {
+func lockdownOffHint(hostName string) string {
+	if hostName != "" && client.ValidHostName(hostName) {
+		return fmt.Sprintf("%s policy lockdown --host %s --off --confirm=lockdown", brand.Name, client.ShellWord(hostName))
+	}
+	return brand.Name + " policy lockdown --off --confirm=lockdown"
+}
+
+func confirmLockdownOff(cmd *cobra.Command, hostName, confirm string) error {
 	if confirm != "" {
 		if confirm != "lockdown" {
 			return &client.UserError{
 				Msg:  fmt.Sprintf("--confirm must be %q, got %q", "lockdown", confirm),
-				Hint: brand.Name + " policy lockdown --off --confirm=lockdown",
+				Hint: lockdownOffHint(hostName),
 				Code: "bad_value",
 				Kind: client.KindUsage,
 			}
@@ -114,7 +121,7 @@ func confirmLockdownOff(cmd *cobra.Command, confirm string) error {
 	if !inputOn(cmd) {
 		return &client.UserError{
 			Msg:  "lifting a lockdown needs the word lockdown, and there is no terminal to type it",
-			Hint: brand.Name + " policy lockdown --off --confirm=lockdown",
+			Hint: lockdownOffHint(hostName),
 			Code: "lockdown_confirm",
 			Kind: client.KindNeedsAnswer,
 		}

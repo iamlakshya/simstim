@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,5 +139,34 @@ func TestPolicyLearnSelectionDryRunNoInputAndPolicyEdit(t *testing.T) {
 	}
 	if !strings.Contains(editOut, "edited-in-editor.example") || !strings.Contains(editErr, "Dry run") {
 		t.Errorf("policy edit output missing dry-run preview: out=%q err=%q", editOut, editErr)
+	}
+
+	// 6. commitAndPushLearnedPolicyRules reloads [lock] under LockPolicy before writing.
+	writeConfigFiles(t, "[lock.network]\ndeny = [\"locked-late.example\"]\n", "")
+	if _, _, _, err := commitAndPushLearnedPolicyRules(context.Background(), client.DefaultStore(), resolvedLayer{kind: "all"}, []learnedRule{{Target: "locked-late.example"}}); err == nil {
+		t.Fatal("commitAndPushLearnedPolicyRules ignored [lock] added on disk")
+	}
+
+	// 7. finishPolicyFilePush preserves independent persistence errors even when Failed is non-empty,
+	// and does not promise "will apply at next contact" when pending state could not be saved.
+	var textOut, textErr bytes.Buffer
+	cmdText := RootWithIO(&IOStreams{Out: &textOut, ErrOut: &textErr})
+	pushRes := client.PolicyPushResult{
+		Failed:    []client.PolicyPushFailure{{Host: "a", Session: "w1", Error: "sandbox rejected"}},
+		Unreached: []string{"b"},
+	}
+	persistErr := errors.New("record pending policy state: permission denied")
+	err := finishPolicyFilePush(cmdText, false, pushRes, persistErr, map[string]any{"v": 1}, "Allowed example.com.")
+	if err == nil || !strings.Contains(err.Error(), "record pending policy state") {
+		t.Fatalf("finishPolicyFilePush(text) err = %v, want persistence error", err)
+	}
+	if strings.Contains(textErr.String(), "will apply at next contact") || !strings.Contains(textErr.String(), "pending retry state could not be saved") {
+		t.Fatalf("finishPolicyFilePush(text) stderr = %q, want pending-save failure notice", textErr.String())
+	}
+	var jsonOut, jsonErr bytes.Buffer
+	cmdJSON := RootWithIO(&IOStreams{Out: &jsonOut, ErrOut: &jsonErr})
+	jerr := finishPolicyFilePush(cmdJSON, true, pushRes, persistErr, map[string]any{"v": 1}, "Allowed example.com.")
+	if jerr == nil || !strings.Contains(jerr.Error(), "record pending policy state") || jsonOut.Len() != 0 {
+		t.Fatalf("finishPolicyFilePush(json) = (err=%v, out=%q), want persistence error and empty stdout", jerr, jsonOut.String())
 	}
 }

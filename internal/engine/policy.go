@@ -170,11 +170,14 @@ type AddConfigPolicyRuleRequest struct {
 }
 
 // AddConfigPolicyRuleResult summarizes one config-layer policy rule write.
+// PushOpErr holds an independent host-load, transport, or pending-state
+// persistence failure, distinct from PushErr's per-sandbox failure summary.
 type AddConfigPolicyRuleResult struct {
-	RuleID  string
-	Added   bool
-	Push    client.PolicyPushResult
-	PushErr error
+	RuleID    string
+	Added     bool
+	Push      client.PolicyPushResult
+	PushErr   error
+	PushOpErr error
 }
 
 // AddConfigPolicyRule enforces [lock] rules, writes a config-layer policy rule
@@ -207,6 +210,7 @@ func (e *Engine) AddConfigPolicyRule(ctx context.Context, req AddConfigPolicyRul
 	out := AddConfigPolicyRuleResult{RuleID: ruleID, Added: added}
 	hosts, herr := e.store.LoadHosts()
 	if herr != nil {
+		out.PushOpErr = herr
 		out.PushErr = FromError(herr)
 		return out, nil
 	}
@@ -216,6 +220,7 @@ func (e *Engine) AddConfigPolicyRule(ctx context.Context, req AddConfigPolicyRul
 	pushRes, pushErr := client.PushPolicyToHosts(cctx, hosts, client.PolicyScope{Kind: req.LayerKind, Name: req.LayerName}, false)
 	out.Push = pushRes
 	if pushErr != nil {
+		out.PushOpErr = pushErr
 		out.PushErr = &Error{
 			Code:    "policy_push_failed",
 			Kind:    client.KindFailed,

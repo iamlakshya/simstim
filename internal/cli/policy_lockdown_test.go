@@ -69,6 +69,14 @@ func TestPolicyLockdownUnreachedPendingDrainAndConfirmOff(t *testing.T) {
 	if jcode != 4 || !strings.Contains(jerr, `"lockdown_confirm"`) || !strings.Contains(jerr, "--confirm=lockdown") {
 		t.Fatalf("policy lockdown --off --json: code=%d err=%q", jcode, jerr)
 	}
+	// Host-scoped lockdown --off hints must preserve --host <host> so users do not lift globally.
+	_, jerr, jcode = mainRun(t, "policy", "lockdown", "--host", "box-ok", "--off", "--json")
+	if jcode != 4 || !strings.Contains(jerr, "--host box-ok --off --confirm=lockdown") {
+		t.Fatalf("policy lockdown --host box-ok --off --json: code=%d err=%q", jcode, jerr)
+	}
+	if got, code := lineErr(t, "policy", "lockdown", "--host", "box-ok", "--off", "--confirm=wrong"); code != 2 || !strings.Contains(got, "--host box-ok --off --confirm=lockdown") {
+		t.Fatalf("policy lockdown --host box-ok --off --confirm=wrong: code=%d err=%q", code, got)
+	}
 
 	// 4. policy lockdown --off --confirm=lockdown lifts lockdown everywhere and restores session allows.
 	_, errOut, code := mainRun(t, "policy", "lockdown", "--off", "--confirm=lockdown")

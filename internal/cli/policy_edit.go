@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
+
+var policyEditWaitDelay = 2 * time.Second
 
 func policyEditCmd() *cobra.Command {
 	var hostName, repo, profile string
@@ -91,6 +94,10 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 	//nolint:gosec // user-configured $VISUAL/$EDITOR command parsed via client.SplitShellWords
 	c := exec.CommandContext(cmd.Context(), parts[0], args...)
 	c.Stdin, c.Stdout, c.Stderr = ios.In, ios.Out, ios.ErrOut
+	c.WaitDelay = policyEditWaitDelay
+	if !ios.IsTerminal() {
+		configureEditorProcessGroup(c)
+	}
 	if err := c.Run(); err != nil {
 		if cerr := cmd.Context().Err(); cerr != nil {
 			return cerr
@@ -115,10 +122,10 @@ func runPolicyEdit(cmd *cobra.Command, hostName, repo, profile string, all bool)
 
 func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, profile string, all bool) (path string, needles []string, err error) {
 	chosen := 0
-	if strings.TrimSpace(hostName) != "" {
+	if h := strings.TrimSpace(hostName); h != "" {
 		chosen++
 		path = st.HostsPath()
-		needles = []string{fmt.Sprintf(`name = %q`, strings.TrimSpace(hostName))}
+		needles = tomlHostNameNeedles(h)
 	}
 	if strings.TrimSpace(repo) != "" {
 		chosen++
@@ -127,12 +134,12 @@ func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, pr
 			return "", nil, rerr
 		}
 		path = st.SettingsPath()
-		needles = []string{fmt.Sprintf(`[repos.%q]`, r)}
+		needles = tomlSectionNeedles("repos", r)
 	}
 	if p := strings.TrimSpace(profile); p != "" {
 		chosen++
 		path = st.SettingsPath()
-		needles = profileSectionNeedles(p)
+		needles = tomlSectionNeedles("profiles", p)
 	}
 	if all {
 		chosen++
@@ -153,15 +160,25 @@ func resolveEditTarget(ctx context.Context, st *client.Store, hostName, repo, pr
 	return path, needles, nil
 }
 
-// profileSectionNeedles returns the TOML header patterns that identify
-// [profiles.<name>] whether bare, double-quoted or literal-quoted.
-func profileSectionNeedles(name string) []string {
-	out := []string{fmt.Sprintf("[profiles.%q]", name)}
+// tomlHostNameNeedles returns both double-quoted and literal single-quoted
+// TOML assignments for name = <host>, matching go-toml/v2's literal encoding.
+func tomlHostNameNeedles(name string) []string {
+	out := []string{fmt.Sprintf("name = %q", name)}
+	if !strings.ContainsRune(name, '\'') {
+		out = append(out, "name = '"+name+"'")
+	}
+	return out
+}
+
+// tomlSectionNeedles returns the TOML header patterns that identify
+// [<table>.<name>] whether bare, double-quoted or literal-quoted.
+func tomlSectionNeedles(table, name string) []string {
+	out := []string{fmt.Sprintf("[%s.%q]", table, name)}
 	if isTOMLBareKey(name) {
-		out = append([]string{"[profiles." + name + "]"}, out...)
+		out = append([]string{"[" + table + "." + name + "]"}, out...)
 	}
 	if !strings.ContainsRune(name, '\'') {
-		out = append(out, "[profiles.'"+name+"']")
+		out = append(out, "["+table+".'"+name+"']")
 	}
 	return out
 }

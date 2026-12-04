@@ -47,6 +47,17 @@ func CheckDoor(door string) bool {
 	return api.IsValidDoor(door)
 }
 
+// NormalizeRuleTarget returns one canonical network rule target string that
+// normalises the HTTP method to uppercase and host/IP to lowercase while
+// preserving HTTP path case, matching CheckHost and RuleID.
+func NormalizeRuleTarget(target string) string {
+	trimmed := strings.TrimSpace(target)
+	if chk, err := CheckHost(trimmed, true, false); err == nil {
+		return chk.Canonical
+	}
+	return trimmed
+}
+
 // CheckHost validates a network policy target (host, host:port, wildcard,
 // IP/CIDR, or "METHOD host/path") per isolation spec 7.2 and 9.3.
 // RFC 1918 addresses (in 10/8, 172.16/12 or 192.168/16) pass CheckHost with
