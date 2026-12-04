@@ -31,7 +31,6 @@ func newTestHolder(t *testing.T, id string) *Holder {
 			Status: Status{State: StateWorking, Since: time.Now().UTC()},
 		},
 		exitedCh: make(chan struct{}),
-		readDone: make(chan struct{}),
 		life: holderLifecycle{
 			stopCh: make(chan stopReq, 1),
 			doneCh: make(chan struct{}),

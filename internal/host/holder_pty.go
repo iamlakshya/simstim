@@ -12,11 +12,27 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	// defaultHolderPTYMaxBufferedBytes bounds queued unwritten PTY input bytes
+	// before callers apply back-pressure.
+	defaultHolderPTYMaxBufferedBytes = 1 << 20
+	holderPTYWriteChunkBytes         = 32 << 10
+)
+
 // PTY write and shutdown-join bounds for Holder. Tests may shorten them.
 var (
-	holderPTYWriteTimeout = 2 * time.Second
-	holderStopJoinTimeout = 3 * time.Second
+	holderPTYWriteTimeout     = 2 * time.Second
+	holderStopJoinTimeout     = 3 * time.Second
+	holderPTYMaxBufferedBytes = defaultHolderPTYMaxBufferedBytes
 )
+
+type ptyWriteQueue struct {
+	buf     []byte
+	started bool
+	wake    chan struct{}
+	space   chan struct{}
+	done    chan struct{}
+}
 
 // promotePTYMaster replaces a blocking PTY master *os.File with a non-blocking
 // F_DUPFD_CLOEXEC duplicate registered with Go's netpoller so SetDeadline and
@@ -54,27 +70,162 @@ func promotePTYMaster(f *os.File) *os.File {
 	return pf
 }
 
-// writePTY writes p to the holder's PTY master under a bounded write deadline
-// coordinated with closePTY so shutdown interrupts stalled writes cleanly.
+// writePTY enqueues p for ordered, byte-exact delivery to the holder's PTY
+// master, bounding how long RPC callers wait if the PTY write queue is full.
 func (h *Holder) writePTY(p []byte) error {
-	h.life.ptyMu.Lock()
-	if h.life.ptyClosed || h.ptmx == nil {
-		h.life.ptyMu.Unlock()
-		return os.ErrClosed
-	}
-	ptmx := h.ptmx
-	if holderPTYWriteTimeout > 0 {
-		_ = ptmx.SetWriteDeadline(time.Now().Add(holderPTYWriteTimeout))
-	}
-	h.life.ptyMu.Unlock()
-	if _, err := ptmx.Write(p); err != nil {
-		return fmt.Errorf("write pty: %w", err)
+	return h.writePTYBounded(p, holderPTYWriteTimeout, nil)
+}
+
+// writePTYCancel enqueues p for ordered, byte-exact delivery to the holder's
+// PTY master, applying back-pressure when the queue is full until either the
+// agent drains, cancel closes, or closePTY shuts down the holder.
+func (h *Holder) writePTYCancel(p []byte, cancel <-chan struct{}) error {
+	if err := h.writePTYBounded(p, 0, cancel); err != nil && !errors.Is(err, os.ErrClosed) {
+		return err
 	}
 	return nil
 }
 
+func (h *Holder) writePTYBounded(p []byte, timeout time.Duration, cancel <-chan struct{}) error {
+	if len(p) == 0 {
+		return nil
+	}
+	h.life.ptyEnqueueMu.Lock()
+	defer h.life.ptyEnqueueMu.Unlock()
+
+	maxBuf := holderPTYMaxBufferedBytes
+	if maxBuf <= 0 {
+		maxBuf = defaultHolderPTYMaxBufferedBytes
+	}
+
+	var (
+		timer    *time.Timer
+		timeoutC <-chan time.Time
+	)
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutC = timer.C
+	}
+
+	rem := p
+	for len(rem) > 0 {
+		h.life.ptyMu.Lock()
+		if h.life.ptyClosed || h.ptmx == nil {
+			h.life.ptyMu.Unlock()
+			return os.ErrClosed
+		}
+		h.ensurePTYWriterLocked()
+		q := &h.life.ptyQ
+		avail := maxBuf - len(q.buf)
+		need := 1
+		if timeout > 0 && len(rem) <= maxBuf {
+			need = len(rem)
+		}
+		if avail >= need {
+			take := min(len(rem), avail)
+			q.buf = append(q.buf, rem[:take]...)
+			rem = rem[take:]
+			signalPTYWakeLocked(q)
+			h.life.ptyMu.Unlock()
+			continue
+		}
+		if q.space == nil {
+			q.space = make(chan struct{})
+		}
+		spaceCh := q.space
+		h.life.ptyMu.Unlock()
+
+		select {
+		case <-spaceCh:
+		case <-cancel:
+			return os.ErrClosed
+		case <-timeoutC:
+			return fmt.Errorf("write pty: %w", os.ErrDeadlineExceeded)
+		}
+	}
+	return nil
+}
+
+func (h *Holder) ensurePTYWriterLocked() {
+	q := &h.life.ptyQ
+	if q.started {
+		return
+	}
+	q.started = true
+	q.wake = make(chan struct{}, 1)
+	q.done = make(chan struct{})
+	ptmx := h.ptmx
+	go h.ptyWriteLoop(ptmx, q.wake, q.done)
+}
+
+func signalPTYWakeLocked(q *ptyWriteQueue) {
+	if q.wake == nil {
+		return
+	}
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Holder) ptyWriteLoop(ptmx *os.File, wake <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	scratch := make([]byte, 0, holderPTYWriteChunkBytes)
+	for {
+		h.life.ptyMu.Lock()
+		if h.life.ptyClosed {
+			h.life.ptyMu.Unlock()
+			return
+		}
+		q := &h.life.ptyQ
+		if len(q.buf) == 0 {
+			h.life.ptyMu.Unlock()
+			<-wake
+			continue
+		}
+		nChunk := min(len(q.buf), holderPTYWriteChunkBytes)
+		scratch = append(scratch[:0], q.buf[:nChunk]...)
+		h.life.ptyMu.Unlock()
+
+		n, err := ptmx.Write(scratch)
+
+		h.life.ptyMu.Lock()
+		if n > 0 {
+			if n > len(q.buf) {
+				n = len(q.buf)
+			}
+			copy(q.buf, q.buf[n:])
+			q.buf = q.buf[:len(q.buf)-n]
+			if q.space != nil {
+				close(q.space)
+				q.space = nil
+			}
+		}
+		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) && !h.life.ptyClosed {
+				_ = ptmx.SetWriteDeadline(time.Time{})
+				h.life.ptyMu.Unlock()
+				continue
+			}
+			if !h.life.ptyClosed && h.log != nil && !errors.Is(err, os.ErrClosed) && !errors.Is(err, syscall.EIO) {
+				h.log.Warn("pty write failed", "err", err)
+			}
+			h.life.ptyClosed = true
+			if q.space != nil {
+				close(q.space)
+				q.space = nil
+			}
+			h.life.ptyMu.Unlock()
+			return
+		}
+		h.life.ptyMu.Unlock()
+	}
+}
+
 // closePTY cancels pending PTY deadlines and closes the PTY master once so
-// readLoop, ptyOut and socket input writers unblock before shutdown joins them.
+// readLoop, ptyWriteLoop, ptyOut and socket input writers unblock before
+// shutdown joins them.
 func (h *Holder) closePTY() {
 	h.life.ptyMu.Lock()
 	if h.life.ptyClosed {
@@ -82,12 +233,24 @@ func (h *Holder) closePTY() {
 		return
 	}
 	h.life.ptyClosed = true
+	if h.life.ptyQ.space != nil {
+		close(h.life.ptyQ.space)
+		h.life.ptyQ.space = nil
+	}
+	signalPTYWakeLocked(&h.life.ptyQ)
 	ptmx := h.ptmx
 	h.life.ptyMu.Unlock()
 	if ptmx != nil {
 		_ = ptmx.SetDeadline(time.Now())
 		_ = ptmx.Close()
 	}
+}
+
+func (h *Holder) ptyWriterDone() <-chan struct{} {
+	h.life.ptyMu.Lock()
+	done := h.life.ptyQ.done
+	h.life.ptyMu.Unlock()
+	return done
 }
 
 func (h *Holder) ptyForegroundPgrp() (int, bool) {
@@ -143,9 +306,8 @@ func waitGroupBounded(wg *sync.WaitGroup, timeout time.Duration) bool {
 
 func (h *Holder) readLoop() {
 	defer func() {
-		close(h.readDone)
-		if h.life.readDone != nil {
-			close(h.life.readDone)
+		if h.readDone != nil {
+			close(h.readDone)
 		}
 	}()
 	buf := make([]byte, 64<<10)

@@ -21,17 +21,18 @@ type stopReq struct {
 // holderLifecycle owns the holder's stop coordination, status ticker, and
 // shadow-terminal PTY writer so shutdown stops and joins every goroutine cleanly.
 type holderLifecycle struct {
-	stopCh      chan stopReq
-	stopOnce    sync.Once
-	stopRunOnce sync.Once
-	doneCh      chan struct{}
-	tickDone    chan struct{}
-	readDone    chan struct{}
-	waitDone    chan struct{}
-	ptyMu       sync.Mutex
-	ptyClosed   bool
-	ptyOutStop  chan struct{}
-	ptyOutWG    sync.WaitGroup
+	stopCh       chan stopReq
+	stopOnce     sync.Once
+	stopRunOnce  sync.Once
+	doneCh       chan struct{}
+	tickDone     chan struct{}
+	waitDone     chan struct{}
+	ptyEnqueueMu sync.Mutex
+	ptyMu        sync.Mutex
+	ptyClosed    bool
+	ptyQ         ptyWriteQueue
+	ptyOutStop   chan struct{}
+	ptyOutWG     sync.WaitGroup
 }
 
 // lifecycleContext returns a context that cancels when the holder begins
@@ -150,7 +151,8 @@ func (h *Holder) stop(reason string, system bool) {
 		// ptyOut and socket handlers so blocked writes or descendants holding
 		// the slave PTY cannot stall shutdown.
 		h.closePTY()
-		waitChanBounded(h.life.readDone, holderStopJoinTimeout)
+		waitChanBounded(h.ptyWriterDone(), holderStopJoinTimeout)
+		waitChanBounded(h.readDone, holderStopJoinTimeout)
 		waitChanBounded(h.life.waitDone, holderStopJoinTimeout)
 		h.closeAlerts()
 		if h.vt != nil {

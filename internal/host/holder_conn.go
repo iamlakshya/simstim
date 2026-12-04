@@ -389,7 +389,7 @@ func (h *Holder) input(c *hclient, p []byte) {
 	// read p and emit its echo before h.ptmx.Write returns, so recording after
 	// Write lets readLoop pair that echo with an earlier key or drop it.
 	lt.key(c, len(p))
-	if err := h.writePTY(p); err != nil {
+	if err := h.writePTYCancel(p, c.done); err != nil {
 		h.log.Warn("pty write failed", "err", err)
 	}
 }

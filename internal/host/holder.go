@@ -174,7 +174,6 @@ func RunHolder(id string) error {
 	go h.acceptLoop(h.hookLn, true)
 	h.emitGuestStart(nil)
 	h.startSetupWatch()
-	h.life.readDone = make(chan struct{})
 	h.life.waitDone = make(chan struct{})
 	go h.readLoop()
 	go h.waitLoop()

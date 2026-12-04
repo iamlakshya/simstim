@@ -74,7 +74,7 @@ func (h *Holder) startVTWith(path string) {
 			case <-ptyOutStop:
 				return
 			case b := <-ptyOut:
-				_ = h.writePTY(b)
+				_ = h.writePTYCancel(b, ptyOutStop)
 			}
 		}
 	}()

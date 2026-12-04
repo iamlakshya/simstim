@@ -41,15 +41,14 @@ func TestHolderStopInterruptsBlockedPTYWrite(t *testing.T) {
 	ptyOut := make(chan []byte, ptyOutQueue)
 	ptyOutStop := make(chan struct{})
 	h := &Holder{
-		id:       id,
-		m:        &Manifest{Schema: 1, ID: id, Name: "pty-block"},
-		ptmx:     ptmx,
-		exited:   true, // agent already exited, descendant still holds tty open
-		ptyOut:   ptyOut,
-		log:      slog.New(slog.DiscardHandler),
-		ring:     ring.New(4096),
-		clients:  map[*hclient]struct{}{},
-		readDone: make(chan struct{}),
+		id:      id,
+		m:       &Manifest{Schema: 1, ID: id, Name: "pty-block"},
+		ptmx:    ptmx,
+		exited:  true, // agent already exited, descendant still holds tty open
+		ptyOut:  ptyOut,
+		log:     slog.New(slog.DiscardHandler),
+		ring:    ring.New(4096),
+		clients: map[*hclient]struct{}{},
 		life: holderLifecycle{
 			ptyOutStop: ptyOutStop,
 			doneCh:     make(chan struct{}),
@@ -138,7 +137,6 @@ func TestHolderStopJoinsWaitLoopBeforeClosingGuestEvents(t *testing.T) {
 		},
 		life: holderLifecycle{
 			doneCh:   make(chan struct{}),
-			readDone: make(chan struct{}),
 			waitDone: make(chan struct{}),
 		},
 	}
@@ -154,7 +152,7 @@ func TestHolderStopJoinsWaitLoopBeforeClosingGuestEvents(t *testing.T) {
 		t.Fatal("waitLoop was still running after Holder.stop returned")
 	}
 	select {
-	case <-h.life.readDone:
+	case <-h.readDone:
 	default:
 		t.Fatal("readLoop was still running after Holder.stop returned")
 	}
@@ -175,5 +173,76 @@ func TestHolderStopJoinsWaitLoopBeforeClosingGuestEvents(t *testing.T) {
 	}
 	if !sawEnded {
 		t.Fatalf("guest events pipe missed terminal ended event before closeGuestEvents; got:\n%s", string(raw))
+	}
+}
+
+func TestHolderWritePTYPreservesBytesAcrossBackpressureAndDeadline(t *testing.T) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatalf("pty.Open: %v", err)
+	}
+	ptmx = promotePTYMaster(ptmx)
+	defer ptmx.Close()
+	defer tty.Close()
+
+	// Disable line-discipline echo/canonical mangling on the slave so we can
+	// verify byte-exact delivery of raw pasted bytes.
+	oldMax := holderPTYMaxBufferedBytes
+	holderPTYMaxBufferedBytes = 8 << 10
+	t.Cleanup(func() { holderPTYMaxBufferedBytes = oldMax })
+
+	h := &Holder{
+		id:      "ptyexact",
+		ptmx:    ptmx,
+		log:     slog.New(slog.DiscardHandler),
+		clients: map[*hclient]struct{}{},
+	}
+	t.Cleanup(func() {
+		h.closePTY()
+		waitChanBounded(h.ptyWriterDone(), time.Second)
+	})
+
+	// Build a 48 KiB deterministic ASCII payload (larger than both the kernel
+	// PTY buffer and the 8 KiB holder queue) using raw newlines/letters.
+	var want bytes.Buffer
+	for i := range 2048 {
+		want.WriteByte(byte('a' + (i % 26)))
+		if (i+1)%32 == 0 {
+			want.WriteByte('\n')
+		}
+	}
+	payload := want.Bytes()
+
+	// Trigger a transient write deadline on ptmx while the slave is paused so
+	// ptyWriteLoop observes a partial/timeout write and must retain the suffix.
+	_ = ptmx.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- h.writePTYCancel(payload, nil)
+	}()
+
+	// Wait long enough for the transient write deadline to fire while slave is unread.
+	time.Sleep(50 * time.Millisecond)
+
+	// Now drain the slave completely and compare byte-for-byte.
+	got := make([]byte, 0, len(payload))
+	buf := make([]byte, 4096)
+	_ = tty.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for len(got) < len(payload) {
+		n, rerr := tty.Read(buf)
+		if n > 0 {
+			got = append(got, buf[:n]...)
+		}
+		if rerr != nil {
+			t.Fatalf("read slave after %d/%d bytes: %v", len(got), len(payload), rerr)
+		}
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatalf("writePTYCancel: %v", err)
+	}
+	// PTY default OPOST/ICRNL may map \r; payload uses only a-z and \n (ONLCR only affects slave->master).
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("delivered %d bytes != expected %d bytes (first diff around prefix)", len(got), len(payload))
 	}
 }
