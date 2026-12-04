@@ -13,7 +13,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/grant"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
@@ -445,35 +444,4 @@ func resolvePlainSSHKeys(requested, secrets []string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
-}
-
-// walledSearchPath returns only the PATH value used on the trusted side to
-// locate the agent binary, never passing the rest of LoginEnv to the session.
-func walledSearchPath() string {
-	if login, err := LoginEnv(15 * time.Second); err == nil {
-		if p := envValue(login, "PATH"); p != "" {
-			return p
-		}
-	}
-	return os.Getenv("PATH")
-}
-
-// walledEnv constructs the agent's environment from the fixed base of spec 4.2,
-// never from LoginEnv.
-func walledEnv(a NewArgs, id, guestHome, resolvedBin string, agent agents.Agent, inline bool) (env []string, term string) {
-	vars, term := baseTerminalEnvMap(a)
-	pathDirs := []string{"/usr/local/bin", "/usr/bin", "/bin"}
-	if binDir := filepath.Dir(resolvedBin); binDir != "" && binDir != "." && !slices.Contains(pathDirs, binDir) {
-		pathDirs = append([]string{binDir}, pathDirs...)
-	}
-	// Fixed base from spec 4.2: HOME, USER, LOGNAME, LANG, PATH, terminal vars,
-	// session ID, and optional agent inline/sandbox vars. Guest init sets HOOK_SOCK.
-	vars["HOME"] = guestHome
-	vars["USER"] = "agent"
-	vars["LOGNAME"] = "agent"
-	vars["LANG"] = "C.UTF-8"
-	vars["PATH"] = strings.Join(pathDirs, string(os.PathListSeparator))
-	vars[brand.Env("SESSION")] = id
-	applyAgentEnv(vars, agent, inline, true, false)
-	return sortedEnvMap(vars), term
 }
