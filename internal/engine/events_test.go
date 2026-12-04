@@ -69,9 +69,17 @@ ssh = "down"
 		}
 	})
 
-	got, err := eng.WatchEventsSnapshot(context.Background(), WatchEventsRequest{})
+	var reported []string
+	got, err := eng.WatchEventsSnapshot(context.Background(), WatchEventsRequest{
+		OnError: func(host string, _ error) {
+			reported = append(reported, host)
+		},
+	})
 	if err != nil {
-		t.Fatalf("WatchEventsSnapshot: %v", err)
+		t.Fatalf("WatchEventsSnapshot(with OnError): %v", err)
+	}
+	if len(reported) != 1 || reported[0] != "down" {
+		t.Fatalf("reported partial errors = %v, want [down]", reported)
 	}
 	if wokeCount.Load() != 0 {
 		t.Fatalf("multi-host snapshot woke %d hosts, want 0", wokeCount.Load())
@@ -84,6 +92,13 @@ ssh = "down"
 		if got[i].Session != want {
 			t.Errorf("got[%d].Session = %q, want %q", i, got[i].Session, want)
 		}
+	}
+
+	// Without OnError, partial host failures must be returned rather than silently dropped.
+	_, err = eng.WatchEventsSnapshot(context.Background(), WatchEventsRequest{})
+	var ee *Error
+	if !errors.As(err, &ee) || ee.Code != "events_partial_failed" || ee.Kind != client.KindFailed {
+		t.Fatalf("WatchEventsSnapshot(without OnError) err = %v, want events_partial_failed", err)
 	}
 }
 

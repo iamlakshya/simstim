@@ -212,9 +212,21 @@ func TestWatchEventsFollowReportsDroppedHostStream(t *testing.T) {
 		t.Fatal("OnError was not called for dropped host stream")
 	}
 	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(failedHosts, []string{"bad"}) {
-		t.Fatalf("failedHosts = %v, want [bad]", failedHosts)
+	gotFailed := slices.Clone(failedHosts)
+	mu.Unlock()
+	if !slices.Equal(gotFailed, []string{"bad"}) {
+		t.Fatalf("failedHosts = %v, want [bad]", gotFailed)
+	}
+
+	// Without OnError, a failed host during multi-host follow cancels the
+	// remaining host streams and returns an error instead of hiding the loss.
+	errNoCB := eng.WatchEvents(context.Background(), WatchEventsRequest{
+		Hosts:  []client.Host{{Name: "good", SSH: "good"}, {Name: "bad", SSH: "bad"}},
+		Follow: true,
+	}, func(api.WatchEvent) error { return nil })
+	var ee *Error
+	if !errors.As(errNoCB, &ee) || ee.Code != "events_partial_failed" || ee.Kind != client.KindFailed {
+		t.Fatalf("WatchEvents follow(without OnError) err = %v, want events_partial_failed", errNoCB)
 	}
 }
 

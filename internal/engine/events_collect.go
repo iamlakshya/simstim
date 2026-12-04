@@ -4,7 +4,9 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -119,7 +121,12 @@ func (e *Engine) collectEventsSnapshot(ctx context.Context, hosts []client.Host,
 	if answered == 0 && firstErr != nil {
 		return nil, firstErr
 	}
-	reportSnapshotHostErrors(hostErrs, onError)
+	if len(hostErrs) > 0 {
+		if onError == nil {
+			return collector.Events(), partialHostEventsError(hostErrs)
+		}
+		reportSnapshotHostErrors(hostErrs, onError)
+	}
 	return collector.Events(), nil
 }
 
@@ -159,6 +166,23 @@ func reportSnapshotHostErrors(hostErrs []hostEventErr, onError func(host string,
 	sort.SliceStable(hostErrs, func(i, j int) bool { return hostErrs[i].host < hostErrs[j].host })
 	for _, he := range hostErrs {
 		onError(he.host, he.err)
+	}
+}
+
+func partialHostEventsError(hostErrs []hostEventErr) error {
+	sort.SliceStable(hostErrs, func(i, j int) bool { return hostErrs[i].host < hostErrs[j].host })
+	parts := make([]string, 0, len(hostErrs))
+	errs := make([]error, 0, len(hostErrs))
+	for _, he := range hostErrs {
+		parts = append(parts, fmt.Sprintf("%s: %s", he.host, client.CleanLine(he.err.Error())))
+		errs = append(errs, he.err)
+	}
+	return &Error{
+		Code:    "events_partial_failed",
+		Kind:    client.KindFailed,
+		Message: fmt.Sprintf("could not read events from %d host(s): %s", len(hostErrs), strings.Join(parts, "; ")),
+		Try:     Try{Text: "Check host connectivity or pass a single host to inspect."},
+		Err:     errors.Join(errs...),
 	}
 }
 

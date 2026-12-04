@@ -338,7 +338,7 @@ func (e *Engine) followEvents(ctx context.Context, hosts []client.Host, singleHo
 	if len(hosts) == 1 {
 		hostErr = e.watchHost(watchContext(followCtx, singleHost), hosts[0], args, safeEmit)
 	} else {
-		hostErr = e.followMultiHostEvents(followCtx, hosts, singleHost, args, safeEmit, reportErr)
+		hostErr = e.followMultiHostEvents(followCtx, cancel, hosts, singleHost, args, safeEmit, reportErr, onError != nil)
 	}
 
 	emitMu.Lock()
@@ -360,9 +360,19 @@ func watchContext(ctx context.Context, singleHost bool) context.Context {
 	return client.WithoutWake(ctx)
 }
 
-func (e *Engine) followMultiHostEvents(ctx context.Context, hosts []client.Host, singleHost bool, args api.EventsWatchArgs, emit func(api.WatchEvent) error, reportErr func(host string, err error)) error {
+func (e *Engine) followMultiHostEvents(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	hosts []client.Host,
+	singleHost bool,
+	args api.EventsWatchArgs,
+	emit func(api.WatchEvent) error,
+	reportErr func(host string, err error),
+	hasOnError bool,
+) error {
 	var mu sync.Mutex
 	var firstErr error
+	var hostErrs []hostEventErr
 	okAny := false
 	var wg sync.WaitGroup
 	for _, h := range hosts {
@@ -373,8 +383,13 @@ func (e *Engine) followMultiHostEvents(ctx context.Context, hosts []client.Host,
 			if err != nil {
 				reportErr(h.Name, err)
 				mu.Lock()
+				alreadyCanceled := ctx.Err() != nil
 				if firstErr == nil {
 					firstErr = err
+				}
+				if !hasOnError && !alreadyCanceled {
+					hostErrs = append(hostErrs, hostEventErr{host: h.Name, err: err})
+					cancel()
 				}
 				mu.Unlock()
 				return
@@ -385,6 +400,9 @@ func (e *Engine) followMultiHostEvents(ctx context.Context, hosts []client.Host,
 		}(h)
 	}
 	wg.Wait()
+	if !hasOnError && len(hostErrs) > 0 {
+		return partialHostEventsError(hostErrs)
+	}
 	if !okAny && firstErr != nil {
 		return firstErr
 	}
