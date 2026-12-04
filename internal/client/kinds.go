@@ -156,6 +156,7 @@ var hostKinds = map[string]Kind{
 	"upload":                 KindFailed,
 	"usage":                  KindUsage,
 	"worktree":               KindFailed,
+	"worktree_kept":          KindFailed,
 	"write":                  KindFailed,
 
 	// The isolation spec (cli-spec 5.3).
