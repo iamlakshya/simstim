@@ -315,10 +315,11 @@ func (s *Supervisor) buildMemorySnapshotMeta(m *host.Manifest) host.MemorySnapsh
 		}
 		return meta
 	}
+	cpus, mem, _ := resolveMicroVMLimits(m.Limits)
 	meta := host.MemorySnapshotMeta{
 		Version:      host.MemorySnapshotSchemaVersion,
-		CPUs:         m.Limits.CPUs,
-		MemoryBytes:  m.Limits.MemoryMax,
+		CPUs:         cpus,
+		MemoryBytes:  mem,
 		AgentsDigest: m.Agents,
 		VsockSocket:  paths.VsockSocket(s.id),
 		PausedAt:     time.Now().UTC(),

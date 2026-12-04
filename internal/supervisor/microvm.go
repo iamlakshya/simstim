@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/supply"
+	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 	"github.com/iamlakshya/simstim/internal/wall/firecracker"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
@@ -162,20 +163,12 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 	if err != nil {
 		return nil, host.MemorySnapshotExpect{}, err
 	}
-	agentsPath := resolveMicroVMAgentsDisk(m)
+	agentsPath, err := resolveMicroVMAgentsDisk(m)
+	if err != nil {
+		return nil, host.MemorySnapshotExpect{}, err
+	}
 
-	cpus := m.Limits.CPUs
-	if cpus <= 0 {
-		cpus = 2
-	}
-	mem := m.Limits.MemoryMax
-	if mem <= 0 {
-		mem = 1 << 30
-	}
-	diskMax := m.Limits.DiskMax
-	if diskMax <= 0 {
-		diskMax = microvm.DefaultSessionDiskBytes
-	}
+	cpus, mem, diskMax := resolveMicroVMLimits(m.Limits)
 
 	bwrapPath, _ := exec.LookPath("bwrap")
 
@@ -261,6 +254,9 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 				ExecHelper:       exe,
 				BootTimeout:      microvm.DefaultBootTimeout,
 			}),
+			runtimeLabel:  bundle.Label,
+			cpus:          cpus,
+			memoryBytes:   mem,
 			vmmVersion:    firecracker.PinnedVMMVersion,
 			toolsRootHash: bundle.Tools.RootHash,
 			imageRootHash: imgHash,
@@ -308,6 +304,9 @@ func newMicroVMSandboxFor(id, exe string, m *host.Manifest, restoreDir string) (
 			ExecHelper:       exe,
 			BootTimeout:      microvm.DefaultBootTimeout,
 		}),
+		runtimeLabel:  bundle.Label,
+		cpus:          cpus,
+		memoryBytes:   mem,
 		vmmVersion:    chv.PinnedVMMVersion,
 		toolsRootHash: bundle.Tools.RootHash,
 		imageRootHash: imgHash,
@@ -350,16 +349,27 @@ func resolveMicroVMRootfs(m *host.Manifest) (*microvm.DiskVerity, error) {
 	}, nil
 }
 
-func resolveMicroVMAgentsDisk(m *host.Manifest) string {
+func resolveMicroVMLimits(lim host.Limits) (cpus int, mem, diskMax int64) {
+	cpus, mem, diskMax, _ = microvm.PrepareSpecDefaults(wall.Spec{
+		CPUs:      lim.CPUs,
+		MemoryMax: lim.MemoryMax,
+		DiskMax:   lim.DiskMax,
+	})
+	return cpus, mem, diskMax
+}
+
+func resolveMicroVMAgentsDisk(m *host.Manifest) (string, error) {
 	// Only attach the verified pinned agents disk recorded on the session
 	// manifest; never fall back to LatestAgentsDisk(), which on an upgraded
 	// host could point at a legacy host-installed disk (decision 0061).
-	if m.Agents != "" {
-		if p, err := host.AgentsDiskPath(m.Agents); err == nil {
-			return p
-		}
+	if m.Agents == "" {
+		return "", nil
 	}
-	return ""
+	p, err := host.AgentsDiskPath(m.Agents)
+	if err != nil {
+		return "", err
+	}
+	return p, nil
 }
 
 func buildMicroVMVerifySpecs(driver string, vmmBase, kernBase *supply.VerifiedSpec, m *host.Manifest) (vmmVerify, kernelVerify *supply.VerifiedSpec) {
