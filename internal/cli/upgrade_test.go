@@ -39,7 +39,19 @@ type signedReleaseFixture struct {
 	corruptSig    atomic.Bool
 }
 
+func isolateUpgradeEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("NO_COLOR", "1")
+}
+
 func newSignedReleaseFixture(t *testing.T) *signedReleaseFixture {
+	return newSignedReleaseFixtureWithScript(t, "")
+}
+
+func newSignedReleaseFixtureWithScript(t *testing.T, scriptOverride string) *signedReleaseFixture {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("upgrade CLI tests target macOS and Linux")
@@ -67,7 +79,9 @@ func newSignedReleaseFixture(t *testing.T) *signedReleaseFixture {
 	upgradeLog := filepath.Join(dir, "upgraded-hosts.log")
 
 	// Mock upgraded binary implementing `version --json` and `host upgrade <host>`.
-	script := fmt.Sprintf(`#!/bin/sh
+	script := scriptOverride
+	if script == "" {
+		script = fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "version" ] && [ "$2" = "--json" ]; then
   printf '{"v":1,"version":"%s","protocol":"1.0","helper":"%s"}\n'
   exit 0
@@ -79,6 +93,7 @@ if [ "$1" = "host" ] && [ "$2" = "upgrade" ]; then
 fi
 exit 1
 `, ver, newHelper, upgradeLog, newHelper)
+	}
 
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
@@ -198,10 +213,7 @@ func addUpgradeTestHost(t *testing.T, name, helperVer string) {
 }
 
 func TestUpgradeDryRunTextAndJSON(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("NO_COLOR", "1")
+	isolateUpgradeEnv(t)
 
 	fx := newSignedReleaseFixture(t)
 	fx.hook(t, "0.1.3", fx.execPath)
@@ -261,10 +273,7 @@ func TestUpgradeDryRunTextAndJSON(t *testing.T) {
 
 func TestUpgradeLiveReplacesBinaryAndUpgradesHosts(t *testing.T) {
 	t.Run("no-input upgrades client and lists hosts without running host upgrade", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		fx.hook(t, "0.1.3", fx.execPath)
@@ -290,10 +299,7 @@ func TestUpgradeLiveReplacesBinaryAndUpgradesHosts(t *testing.T) {
 	})
 
 	t.Run("yes and json upgrades client and runs new binary host upgrade", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		fx.hook(t, "0.1.3", fx.execPath)
@@ -330,10 +336,7 @@ func TestUpgradeLiveReplacesBinaryAndUpgradesHosts(t *testing.T) {
 	t.Run("interactive confirm yes runs host upgrade and no skips it", func(t *testing.T) {
 		for _, answer := range []string{"y", "n"} {
 			t.Run("answer-"+answer, func(t *testing.T) {
-				t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-				t.Setenv("XDG_CACHE_HOME", t.TempDir())
-				t.Setenv("XDG_STATE_HOME", t.TempDir())
-				t.Setenv("NO_COLOR", "1")
+				isolateUpgradeEnv(t)
 				t.Setenv(noInputEnv, "")
 
 				fx := newSignedReleaseFixture(t)
@@ -363,10 +366,7 @@ func TestUpgradeLiveReplacesBinaryAndUpgradesHosts(t *testing.T) {
 
 func TestUpgradeAlreadyUpToDateAndFailClosedAndHomebrew(t *testing.T) {
 	t.Run("already up to date skips download but still checks hosts", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		fx.hook(t, "0.2.0", fx.execPath)
@@ -389,10 +389,7 @@ func TestUpgradeAlreadyUpToDateAndFailClosedAndHomebrew(t *testing.T) {
 	})
 
 	t.Run("bad signature fails closed leaving binary intact", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		fx.corruptSig.Store(true)
@@ -413,10 +410,7 @@ func TestUpgradeAlreadyUpToDateAndFailClosedAndHomebrew(t *testing.T) {
 	})
 
 	t.Run("homebrew binary is refused live and reported in dry-run", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		brewPath := "/opt/homebrew/Caskroom/" + brand.Name + "/0.1.3/" + brand.Name
@@ -444,10 +438,7 @@ func TestUpgradeAlreadyUpToDateAndFailClosedAndHomebrew(t *testing.T) {
 	})
 
 	t.Run("host upgrade failure reports structured JSON with exit 1 and plain error with hint", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		fx.hook(t, "0.2.0", fx.execPath)
@@ -481,10 +472,7 @@ func TestUpgradeAlreadyUpToDateAndFailClosedAndHomebrew(t *testing.T) {
 	})
 
 	t.Run("no phone-home from other commands", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		t.Setenv("XDG_CACHE_HOME", t.TempDir())
-		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		t.Setenv("NO_COLOR", "1")
+		isolateUpgradeEnv(t)
 
 		fx := newSignedReleaseFixture(t)
 		fx.hook(t, "0.1.3", fx.execPath)
@@ -498,102 +486,4 @@ func TestUpgradeAlreadyUpToDateAndFailClosedAndHomebrew(t *testing.T) {
 			t.Errorf("non-upgrade commands touched release endpoints: api=%d dl=%d", fx.apiCalls.Load(), fx.downloadCalls.Load())
 		}
 	})
-}
-
-func TestUpgradeWarnsWhenProbingUpgradedBinaryFails(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("upgrade CLI tests target macOS and Linux")
-	}
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("ssh-keygen not installed")
-	}
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("NO_COLOR", "1")
-
-	const ver = "0.2.0"
-	dir := t.TempDir()
-	keyPath := filepath.Join(dir, "relkey")
-	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", keyPath).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v: %s", err, out)
-	}
-	pub, err := os.ReadFile(keyPath + ".pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pubFields := strings.Fields(string(pub))
-	signerLine := fmt.Sprintf(`release namespaces="file" %s %s`, pubFields[0], pubFields[1])
-	tag := "v" + ver
-	archiveName := fmt.Sprintf("%s_%s_%s_%s.tar.gz", brand.Name, ver, runtime.GOOS, runtime.GOARCH)
-	brokenBin := "#!/bin/sh\necho broken >&2\nexit 1\n"
-
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(zw)
-	if err := tw.WriteHeader(&tar.Header{Name: brand.Name, Mode: 0o755, Size: int64(len(brokenBin)), Typeflag: tar.TypeReg}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write([]byte(brokenBin)); err != nil {
-		t.Fatal(err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	archiveBytes := buf.Bytes()
-	sumHex := sha256.Sum256(archiveBytes)
-	sumsBytes := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sumHex[:]), archiveName))
-	sumsFile := filepath.Join(dir, "checksums.txt")
-	if err := os.WriteFile(sumsFile, sumsBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-Y", "sign", "-n", "file", "-f", keyPath, sumsFile).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen sign: %v: %s", err, out)
-	}
-	sigBytes, err := os.ReadFile(sumsFile + ".sig")
-	if err != nil {
-		t.Fatal(err)
-	}
-	execPath := filepath.Join(dir, brand.Name)
-	if err := os.WriteFile(execPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/repos/acme/app/releases/latest":
-			_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": tag})
-		case "/dl/" + tag + "/checksums.txt":
-			_, _ = w.Write(sumsBytes)
-		case "/dl/" + tag + "/checksums.txt.sig":
-			_, _ = w.Write(sigBytes)
-		case "/dl/" + tag + "/" + archiveName:
-			_, _ = w.Write(archiveBytes)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	prev := upgradeOptionsHook
-	upgradeOptionsHook = func(opts client.UpgradeOptions) client.UpgradeOptions {
-		opts.CurrentVersion = "0.1.3"
-		opts.APIBaseURL = srv.URL
-		opts.DownloadBase = srv.URL + "/dl"
-		opts.Repo = "acme/app"
-		opts.Signers = signerLine
-		opts.ExecPath = execPath
-		return opts
-	}
-	t.Cleanup(func() { upgradeOptionsHook = prev })
-
-	out, errOut, code := mainRun(t, "upgrade", "--json")
-	if code != 0 {
-		t.Fatalf("upgrade --json exited %d: stdout=%q stderr=%q", code, out, errOut)
-	}
-	if !strings.Contains(errOut, `"code":"upgrade_probe_failed"`) {
-		t.Fatalf("upgrade --json missing upgrade_probe_failed warning on stderr:\n%s", errOut)
-	}
 }

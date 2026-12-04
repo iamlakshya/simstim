@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -106,7 +107,13 @@ func RootsFromEnv(lookup func(string) (string, bool), homeDir string) Roots {
 		v, _ := lookup(key)
 		return v
 	}
-	resolve := func(envKey string, fallback ...string) string {
+	if v := get(brand.Env("HOME_DIR")); v != "" && filepath.IsAbs(v) {
+		homeDir = filepath.Clean(v)
+	}
+	resolve := func(exactKey, envKey string, fallback ...string) string {
+		if v := get(exactKey); v != "" && filepath.IsAbs(v) {
+			return filepath.Clean(v)
+		}
 		if v := get(envKey); v != "" && filepath.IsAbs(v) {
 			return filepath.Join(v, brand.Name)
 		}
@@ -115,7 +122,9 @@ func RootsFromEnv(lookup func(string) (string, bool), homeDir string) Roots {
 		return filepath.Join(parts...)
 	}
 	runtimeDir := ""
-	if v := get("XDG_RUNTIME_DIR"); v != "" && filepath.IsAbs(v) {
+	if v := get(brand.Env("RUNTIME_DIR")); v != "" && filepath.IsAbs(v) {
+		runtimeDir = filepath.Clean(v)
+	} else if v := get("XDG_RUNTIME_DIR"); v != "" && filepath.IsAbs(v) {
 		runtimeDir = filepath.Join(v, brand.Name)
 	} else {
 		tmp := ""
@@ -136,13 +145,61 @@ func RootsFromEnv(lookup func(string) (string, bool), homeDir string) Roots {
 		}
 	}
 	return Roots{
-		ConfigDir:  resolve("XDG_CONFIG_HOME", ".config"),
-		CacheDir:   resolve("XDG_CACHE_HOME", ".cache"),
-		StateDir:   resolve("XDG_STATE_HOME", ".local", "state"),
+		ConfigDir:  resolve(brand.Env("CONFIG_DIR"), "XDG_CONFIG_HOME", ".config"),
+		CacheDir:   resolve(brand.Env("CACHE_DIR"), "XDG_CACHE_HOME", ".cache"),
+		StateDir:   resolve(brand.Env("STATE_DIR"), "XDG_STATE_HOME", ".local", "state"),
 		HomeDir:    homeDir,
 		RuntimeDir: runtimeDir,
 		LookupEnv:  lookup,
 	}
+}
+
+// SubprocessEnv returns base with environment variables updated so a child
+// invocation of this CLI reconstructs the same Store roots (ConfigDir,
+// StateDir, CacheDir, RuntimeDir and HomeDir).
+func (s *Store) SubprocessEnv(base []string) []string {
+	roots := s.orDefault().roots
+	updates := map[string]string{}
+	setDir := func(exactKey, xdgKey, dir string) {
+		if dir == "" {
+			return
+		}
+		updates[exactKey] = dir
+		if filepath.Base(dir) == brand.Name {
+			updates[xdgKey] = filepath.Dir(dir)
+		}
+	}
+	setDir(brand.Env("CONFIG_DIR"), "XDG_CONFIG_HOME", roots.ConfigDir)
+	setDir(brand.Env("STATE_DIR"), "XDG_STATE_HOME", roots.StateDir)
+	setDir(brand.Env("CACHE_DIR"), "XDG_CACHE_HOME", roots.CacheDir)
+	setDir(brand.Env("RUNTIME_DIR"), "XDG_RUNTIME_DIR", roots.RuntimeDir)
+	if roots.HomeDir != "" {
+		updates[brand.Env("HOME_DIR")] = roots.HomeDir
+		updates["HOME"] = roots.HomeDir
+		if runtime.GOOS == "windows" {
+			updates["USERPROFILE"] = roots.HomeDir
+		}
+	}
+	if len(updates) == 0 {
+		return append([]string(nil), base...)
+	}
+	out := make([]string, 0, len(base)+len(updates))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, replaced := updates[k]; replaced {
+			continue
+		}
+		out = append(out, kv)
+	}
+	keys := make([]string, 0, len(updates))
+	for k := range updates {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+updates[k])
+	}
+	return out
 }
 
 // StoreFromEnv builds a Store from lookup and homeDir.

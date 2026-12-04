@@ -2,12 +2,12 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -107,7 +107,7 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, targetVersion string, d
 
 	if plan.ManagedBy == "homebrew" {
 		return &client.UserError{
-			Msg:  fmt.Sprintf("%s is managed by Homebrew (%s)", brand.Name, plan.BinaryPath),
+			Msg:  fmt.Sprintf("%s is managed by Homebrew (%s)", brand.Name, client.CleanPath(plan.BinaryPath)),
 			Hint: "brew upgrade --cask " + brand.Name,
 			Code: "managed_by_homebrew",
 			Kind: client.KindRefused,
@@ -169,13 +169,13 @@ func runUpgradeDryRun(ctx context.Context, cmd *cobra.Command, plan client.Upgra
 	switch plan.Action {
 	case client.UpgradeActionManagedExternally:
 		say(cmd, "Dry run: %s %s is managed by Homebrew (%s); run `brew upgrade --cask %s` (latest release: %s).\n",
-			brand.Name, plan.CurrentVersion, plan.BinaryPath, brand.Name, plan.TargetTag)
+			brand.Name, plan.CurrentVersion, client.CleanPath(plan.BinaryPath), brand.Name, plan.TargetTag)
 	case client.UpgradeActionUpToDate:
 		say(cmd, "Dry run: %s %s is already up to date (target: %s).\n",
 			brand.Name, plan.CurrentVersion, plan.TargetTag)
 	default:
 		say(cmd, "Dry run: would upgrade %s from %s to %s (%s).\n",
-			brand.Name, plan.CurrentVersion, plan.TargetTag, plan.BinaryPath)
+			brand.Name, plan.CurrentVersion, plan.TargetTag, client.CleanPath(plan.BinaryPath))
 	}
 	printUpgradeHosts(cmd, statuses, true)
 	return nil
@@ -202,7 +202,7 @@ func applyClientUpgrade(
 	}
 	p.changes().Add("upgraded %s to %s", brand.Name, plan.TargetTag)
 	say(cmd, "Upgraded %s from %s to %s (%s): signature and checksum verified.\n",
-		brand.Name, plan.CurrentVersion, plan.TargetTag, plan.BinaryPath)
+		brand.Name, plan.CurrentVersion, plan.TargetTag, client.CleanPath(plan.BinaryPath))
 
 	if info, probeErr := client.ProbeBinaryVersion(ctx, plan.BinaryPath); probeErr != nil {
 		note(cmd, "upgrade_probe_failed", fmt.Sprintf("Warning: could not read helper version from upgraded %s (%s); checking hosts against release %s instead.",
@@ -323,8 +323,20 @@ func maybeUpgradeOutdatedHosts(
 	}
 	var failed []string
 	for _, idx := range needIdx {
+		if ctx.Err() != nil {
+			return failed, ctx.Err()
+		}
+		if stopped(ctx) {
+			return failed, p.cancel()
+		}
 		name := statuses[idx].Host
 		if err := execHost(ctx, cmd, execPath, replaced, name, asJSON); err != nil {
+			if ctx.Err() != nil {
+				return failed, ctx.Err()
+			}
+			if stopped(ctx) {
+				return failed, p.cancel()
+			}
 			statuses[idx].Status = client.HostUpgradeFailed
 			statuses[idx].Error = err.Error()
 			failed = append(failed, name)
@@ -360,26 +372,53 @@ func runExternalHostUpgrade(ctx context.Context, cmd *cobra.Command, execPath, h
 	defer cancel()
 	args := []string{"host", "upgrade", hostName, "--no-input"}
 	sub := exec.CommandContext(uctx, execPath, args...)
+	sub.Env = storeOf(cmd).SubprocessEnv(os.Environ())
 	sub.WaitDelay = externalHostUpgradeWaitDelay
 	if !asJSON {
 		ios := ioOf(cmd)
 		sub.Stdout = ios.ErrOut
 		sub.Stderr = ios.ErrOut
 		if err := sub.Run(); err != nil {
-			return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, err)
+			cause := err
+			if uctx.Err() != nil {
+				cause = uctx.Err()
+			}
+			return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, cause)
 		}
 		return nil
 	}
 	stderr := ring.NewTailBuffer(maxForwardStderrBytes)
 	sub.Stderr = stderr
 	if err := sub.Run(); err != nil {
+		cause := err
+		if uctx.Err() != nil {
+			cause = uctx.Err()
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
-			return errors.New(msg)
+			prefix := fmt.Sprintf("%s host upgrade %s: %v", brand.Name, hostName, cause)
+			const sep = ": "
+			if budget := maxForwardStderrBytes - len(prefix) - len(sep); budget > 0 {
+				if len(msg) > budget {
+					msg = trimUTF8Suffix(msg, budget)
+				}
+				return fmt.Errorf("%s host upgrade %s: %w%s%s", brand.Name, hostName, cause, sep, msg)
+			}
 		}
-		return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, err)
+		return fmt.Errorf("%s host upgrade %s: %w", brand.Name, hostName, cause)
 	}
 	return nil
+}
+
+func trimUTF8Suffix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
 }
 
 func mapUpgradeResult(
