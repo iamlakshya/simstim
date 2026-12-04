@@ -148,7 +148,8 @@ func expectedPlatformDigest(ctx context.Context, pin ImagePinResult, hostName, a
 // ensures the host has that exact pinned digest stored with matching root hash
 // when the host advertises the "images" feature.
 func (c *Conn) PrepareSessionImage(ctx context.Context, settings Settings, ref string) (ImagePinResult, error) {
-	st := storeFromContext(ctx)
+	st := c.storeFor(ctx)
+	ctx = WithStore(ctx, st)
 	canonical, pinnedDefault, isDefault := image.ResolveDefault(ref)
 	if isDefault {
 		arch, err := c.cachedHostArch(ctx)
@@ -233,7 +234,8 @@ func (c *Conn) ensureSessionImage(ctx context.Context, a NewArgs) (NewArgs, erro
 	if rawImg == "" || rawImg == image.DefaultName {
 		return a, nil
 	}
-	st := storeFromContext(ctx)
+	st := c.storeFor(ctx)
+	ctx = WithStore(ctx, st)
 	settings, err := st.LoadSettingsStrict()
 	if err != nil {
 		return a, err

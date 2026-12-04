@@ -261,6 +261,27 @@ func TestImagePinsIsolatedPerStore(t *testing.T) {
 	if e, ok := lf2.Find("example.com/acme/dev:1"); !ok || e.Digest != digest2 {
 		t.Fatalf("s2 images.lock missing expected pin: %+v", lf2)
 	}
+
+	// PrepareSessionImage with conn.Store set and no Store on ctx must use conn.Store, not DefaultStore.
+	s3 := NewStore(Roots{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), StateDir: t.TempDir()})
+	conn.Store = s3
+	if _, err := conn.PrepareSessionImage(context.Background(), Settings{}, "example.com/acme/dev:1"); err != nil {
+		t.Fatalf("PrepareSessionImage(conn.Store): %v", err)
+	}
+	lf3, err := image.LoadLock(s3.ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := lf3.Find("example.com/acme/dev:1"); !ok || e.Digest != digest2 {
+		t.Fatalf("conn.Store images.lock missing expected pin: %+v", lf3)
+	}
+	lfDefault, err := image.LoadLock(DefaultStore().ImagesLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lfDefault.Find("example.com/acme/dev:1"); ok {
+		t.Fatal("PrepareSessionImage(conn.Store) leaked pin into DefaultStore images.lock")
+	}
 }
 
 func TestImageVerificationEmptyDigestDoctorErrorAndDefaultPin(t *testing.T) {
