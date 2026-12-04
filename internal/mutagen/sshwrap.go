@@ -45,8 +45,11 @@ func DataDir(stateDir string) string {
 // that route Mutagen's OpenSSH calls through `<exe> mutagen-ssh` and
 // `<exe> mutagen-scp` using the client's generated ssh-config file.
 func WriteSSHWrappers(dataDir, exePath, cfgPath, homesPath string) (string, error) {
+	if err := ensurePrivateDir(dataDir); err != nil {
+		return "", fmt.Errorf("prepare Mutagen data dir: %w", err)
+	}
 	binDir := filepath.Join(dataDir, "sshbin")
-	if err := os.MkdirAll(binDir, 0o700); err != nil {
+	if err := ensurePrivateDir(binDir); err != nil {
 		return "", fmt.Errorf("create Mutagen ssh wrapper dir: %w", err)
 	}
 	if runtime.GOOS == "windows" {

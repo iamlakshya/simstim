@@ -147,8 +147,12 @@ func Start(ctx context.Context, opt StartOptions) (*Handle, error) {
 		}
 	}
 	dataDir := DataDir(opt.StateDir)
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create Mutagen data dir: %w", err)
+	if err := ensurePrivateDir(dataDir); err != nil {
+		return nil, &client.UserError{
+			Msg:  "refused unsafe Mutagen state directory: " + client.CleanLine(err.Error()),
+			Hint: "Remove or fix permissions (chmod 0700) on " + client.CleanPath(dataDir) + ", or set XDG_RUNTIME_DIR to a private folder.",
+			Code: "sync_failed",
+		}
 	}
 	target := fmt.Sprintf("%s.%s.%s", opt.SessionID, opt.HostName, brand.Name)
 	homesPath := HomesPath(dataDir)
@@ -390,7 +394,7 @@ func StopForSession(ctx context.Context, stateDir, hostName, sessionID string) e
 		return nil
 	}
 	dataDir := DataDir(stateDir)
-	if _, err := os.Stat(dataDir); err != nil {
+	if _, err := os.Lstat(dataDir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}

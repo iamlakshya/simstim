@@ -93,7 +93,7 @@ func SessionsPath(dataDir string) string { return filepath.Join(dataDir, "sessio
 // Mutagen session name across goroutines and processes. Lock ordering: always
 // acquire withSessionLock before withStateLock, never the reverse.
 func withSessionLock(ctx context.Context, dataDir, name string, fn func() error) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if err := ensurePrivateDir(dataDir); err != nil {
 		return fmt.Errorf("create Mutagen state dir %s: %w", dataDir, err)
 	}
 	unlock, err := filelock.LockContext(ctx, filepath.Join(dataDir, ".session-"+name+".lock"), sessionLockTimeout, true)
@@ -105,7 +105,7 @@ func withSessionLock(ctx context.Context, dataDir, name string, fn func() error)
 }
 
 func withStateLock(ctx context.Context, dataDir string, fn func() error) error {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if err := ensurePrivateDir(dataDir); err != nil {
 		return fmt.Errorf("create Mutagen state dir %s: %w", dataDir, err)
 	}
 	unlock, err := filelock.LockContext(ctx, filepath.Join(dataDir, ".state.lock"), stateLockTimeout, true)
