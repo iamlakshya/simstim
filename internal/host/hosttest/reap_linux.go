@@ -4,6 +4,7 @@ package hosttest
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,7 +15,8 @@ import (
 // reapEnvChildren waits for and reaps any remaining subprocesses spawned under
 // root (identified by XDG_RUNTIME_DIR=<root>/run in /proc/<pid>/environ), such
 // as a --rm supervisor finishing its exit after removing its session directory.
-// This prevents late background writes from recreating ht* after RemoveAll.
+// Discovered PIDs are retained across scans so exited or SIGKILLed zombies
+// (whose /proc/<pid>/environ is empty) are still reaped before returning.
 func reapEnvChildren(root string, timeout time.Duration) {
 	if root == "" {
 		return
@@ -22,20 +24,34 @@ func reapEnvChildren(root string, timeout time.Duration) {
 	needle := []byte("XDG_RUNTIME_DIR=" + filepath.Join(root, "run") + "\x00")
 	self := os.Getpid()
 	deadline := time.Now().Add(timeout)
+	tracked := map[int]bool{}
 	killed := false
 	for {
-		pids := findEnvPIDs(needle, self)
-		if len(pids) == 0 {
-			return
+		for _, pid := range findEnvPIDs(needle, self) {
+			tracked[pid] = true
 		}
-		for _, pid := range pids {
+		for pid := range tracked {
 			var ws syscall.WaitStatus
-			_, _ = syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+			wpid, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil)
+			switch {
+			case err == nil && wpid == pid:
+				delete(tracked, pid)
+			case errors.Is(err, syscall.EINTR):
+			case errors.Is(err, syscall.ECHILD):
+				if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || isProcessZombie(pid) {
+					delete(tracked, pid)
+				}
+			case err != nil:
+				delete(tracked, pid)
+			}
+		}
+		if len(tracked) == 0 {
+			return
 		}
 		if time.Now().After(deadline) {
 			if !killed {
 				killed = true
-				for _, pid := range pids {
+				for pid := range tracked {
 					_ = syscall.Kill(pid, syscall.SIGKILL)
 				}
 				deadline = time.Now().Add(2 * time.Second)

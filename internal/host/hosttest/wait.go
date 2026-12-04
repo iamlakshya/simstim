@@ -23,6 +23,11 @@ func Reap(pid int, timeout time.Duration) error {
 	return fmt.Errorf("process %d did not exit within %s", pid, timeout)
 }
 
+var (
+	waitKillZero = func(pid int) error { return syscall.Kill(pid, 0) }
+	waitIsZombie = isProcessZombie
+)
+
 func waitProcessExit(pid int, deadline time.Time) bool {
 	for {
 		var ws syscall.WaitStatus
@@ -33,7 +38,7 @@ func waitProcessExit(pid int, deadline time.Time) bool {
 		case errors.Is(err, syscall.EINTR):
 			continue
 		case errors.Is(err, syscall.ECHILD):
-			if syscall.Kill(pid, 0) != nil {
+			if errors.Is(waitKillZero(pid), syscall.ESRCH) || waitIsZombie(pid) {
 				return true
 			}
 		case err != nil:

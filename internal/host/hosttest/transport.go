@@ -9,19 +9,29 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/host"
+)
+
+const (
+	defaultDropTimeout       = 10 * time.Second
+	defaultRunMaxOutputBytes = 4 << 20
 )
 
 // Transport is a client.Transport to this machine. Start serves the real
 // bridge, host.RunBridge, in this process over pipes, whatever the remote
 // command says; Run runs the command with sh, here.
 type Transport struct {
-	mu      sync.Mutex
-	remotes []string
-	open    map[*bridgeProc]bool
-	down    error
+	mu                sync.Mutex
+	remotes           []string
+	open              map[*bridgeProc]bool
+	down              error
+	tb                testing.TB
+	dropTimeout       time.Duration
+	maxRunOutputBytes int
 }
 
 // Remotes lists the commands that Start and Run were given, in order.
@@ -32,20 +42,34 @@ func (t *Transport) Remotes() []string {
 }
 
 // Drop ends every open bridge connection at once, as a dropped network
-// would, and waits for each in-process helper goroutine to finish. It returns
-// how many connections it ended.
+// would, and waits up to a bounded deadline for each in-process helper
+// goroutine to finish. It returns how many connections it ended.
 func (t *Transport) Drop() int {
 	t.mu.Lock()
 	procs := make([]*bridgeProc, 0, len(t.open))
 	for p := range t.open {
 		procs = append(procs, p)
 	}
+	timeout := t.dropTimeout
+	tb := t.tb
 	t.mu.Unlock()
+	if timeout <= 0 {
+		timeout = defaultDropTimeout
+	}
 	for _, p := range procs {
 		p.Kill()
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	for _, p := range procs {
-		<-p.done
+		select {
+		case <-p.done:
+		case <-timer.C:
+			if tb != nil {
+				tb.Errorf("hosttest: Transport.Drop timed out after %s waiting for helper goroutine to stop", timeout)
+			}
+			return len(procs)
+		}
 	}
 	return len(procs)
 }
@@ -68,20 +92,81 @@ func (t *Transport) SetDown(err error) {
 // ReachHint is fixed.
 func (t *Transport) ReachHint() string { return "check the test host" }
 
-// Run runs remote with sh on this machine.
+// Run runs remote with sh on this machine in its own process group, with
+// bounded stdout and stderr capture and finite pipe draining on cancel.
 func (t *Transport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
 	t.mu.Lock()
 	t.remotes = append(t.remotes, remote)
+	maxBytes := t.maxRunOutputBytes
 	t.mu.Unlock()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", remote)
+	if maxBytes <= 0 {
+		maxBytes = defaultRunMaxOutputBytes
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", remote)
+	configureRunCmd(cmd)
 	cmd.Stdin = stdin
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	stdout := &limitedRunBuffer{limit: maxBytes, onOverflow: cancel}
+	stderr := &limitedRunBuffer{limit: maxBytes, onOverflow: cancel}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	out := stdout.Bytes()
+	if stdout.Overflowed() {
+		return out, fmt.Errorf("command stdout exceeded %d-byte limit", maxBytes)
+	}
+	if stderr.Overflowed() {
+		return out, fmt.Errorf("command stderr exceeded %d-byte limit: %s", maxBytes, bytes.TrimSpace(stderr.Bytes()))
+	}
 	if err != nil {
 		return out, fmt.Errorf("%w: %s", err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return out, nil
+}
+
+type limitedRunBuffer struct {
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	limit      int
+	overflowed bool
+	onOverflow func()
+}
+
+func (b *limitedRunBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	if b.overflowed {
+		b.mu.Unlock()
+		return len(p), nil
+	}
+	rem := b.limit - b.buf.Len()
+	if len(p) <= rem {
+		_, _ = b.buf.Write(p)
+		b.mu.Unlock()
+		return len(p), nil
+	}
+	if rem > 0 {
+		_, _ = b.buf.Write(p[:rem])
+	}
+	b.overflowed = true
+	cb := b.onOverflow
+	b.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return len(p), nil
+}
+
+func (b *limitedRunBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func (b *limitedRunBuffer) Overflowed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.overflowed
 }
 
 // Start serves the bridge on the returned process's stdin and stdout. When
@@ -275,7 +360,7 @@ func (h *Host) ClientHost(name string) (client.Host, *Transport) {
 			return machine{t}, nil
 		})
 	})
-	t := &Transport{}
+	t := &Transport{tb: h.t}
 	id := h.Root + "/" + name
 	machinesMu.Lock()
 	machines[id] = t
