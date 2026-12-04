@@ -15,6 +15,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/image/imagetest"
@@ -217,8 +218,8 @@ func TestAgentsInstallAndLoginRecordDowngrade(t *testing.T) {
 		Cwd:  "~",
 		Argv: []string{"/bin/sh", "-c", "sleep 60"},
 	}, 80, 24)
-	if err := applyNoneDowngrade(ctx, conn, th.ch, &args); err != nil {
-		t.Fatalf("applyNoneDowngrade: %v", err)
+	if err := engine.ApplyUnwalledDowngrade(ctx, conn, th.ch, &args, nil); err != nil {
+		t.Fatalf("ApplyUnwalledDowngrade: %v", err)
 	}
 	s, err := conn.NewSession(ctx, args)
 	if err != nil {

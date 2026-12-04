@@ -4,51 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-
-	"github.com/spf13/cobra"
+	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 )
-
-// startSession asks through the command's input policy while preserving the
-// content-bound setup and repository-grant answers via engine.CreateSession
-// (decision 0066).
-func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error) {
-	ctx := context.Background()
-	if cmd != nil && cmd.Context() != nil {
-		ctx = cmd.Context()
-	}
-	res, err := appFrom(cmd).engine.CreateSession(ctx, engine.CreateSessionRequest{
-		Host:            h,
-		Conn:            conn,
-		Args:            a,
-		Interactive:     prompts(cmd).on,
-		RuntimeManifest: runtimeManifestFunc,
-		RememberSetup:   cliRememberSetup,
-		RememberGrants:  cliRememberGrants,
-	}, sessionObserver(cmd))
-	if err != nil {
-		if res != nil {
-			return res.Session, err
-		}
-		return nil, err
-	}
-	return res.Session, nil
-}
-
-func formatGrantTarget(raw string) string { return engine.FormatGrantTarget(raw) }
-
-func skipNote(host string, q client.SetupQuestion, past client.SetupPast) string {
-	return engine.SetupSkipNote(host, q, past)
-}
-
-func rememberAnswer(ctx context.Context, w io.Writer, host string, q client.SetupQuestion, run bool) error {
-	warn, err := cliRememberSetup(ctx, host, q.Repo, run, q.Hash)
-	printWarning(w, warn)
-	return err
-}
 
 func askGrants(ctx context.Context, p *prompter, host string, q client.GrantQuestion, past client.GrantPast) (map[string]bool, error) {
 	repo := client.ShowPath(q.Repo)
@@ -62,13 +23,13 @@ func askGrants(ctx context.Context, p *prompter, host string, q client.GrantQues
 			fmt.Fprintf(p.out, "The repository %s on %s proposes network grants in %s (%s):\n\n", repo, host, file, short)
 		}
 		for _, target := range q.Allow {
-			fmt.Fprintf(p.out, "    %s\n", formatGrantTarget(target))
+			fmt.Fprintf(p.out, "    %s\n", engine.FormatGrantTarget(target))
 		}
 		fmt.Fprintf(p.out, "\nSay yes only for hosts this session should reach. The answer is kept for this\nversion of %s on %s; any change to the file asks again.\n\n", file, host)
 	}
 	out := make(map[string]bool, len(q.Allow))
 	for _, target := range q.Allow {
-		label := formatGrantTarget(target)
+		label := engine.FormatGrantTarget(target)
 		yes, err := p.confirm(ctx, qRepoGrants, "Allow "+label+"?", "an answer for the proposed network grants of "+repo)
 		if err != nil {
 			return nil, err
@@ -79,9 +40,15 @@ func askGrants(ctx context.Context, p *prompter, host string, q client.GrantQues
 }
 
 func printWarning(w io.Writer, warn *client.UserError) {
-	if warn != nil {
-		fmt.Fprintf(w, "Warning: %s\nTry: %s\n", client.CleanLine(warn.Msg), client.CleanLine(warn.Hint))
+	if warn == nil {
+		return
 	}
+	msg := client.CleanLine(warn.Msg)
+	if hint := strings.TrimSpace(client.CleanLine(warn.Hint)); hint != "" {
+		fmt.Fprintf(w, "Warning: %s\nTry: %s\n", msg, hint)
+		return
+	}
+	fmt.Fprintf(w, "Warning: %s\n", msg)
 }
 
 func setupValue(run bool) string {

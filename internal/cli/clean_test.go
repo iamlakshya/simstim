@@ -16,6 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -137,7 +138,7 @@ func TestQuestionsShowHostPaths(t *testing.T) {
 	// Each wording of the setup question, and the note without a terminal.
 	for _, past := range []client.SetupPast{client.SetupNotTrusted, client.SetupChanged, client.SetupUnchecked} {
 		_, _ = askSetup(context.Background(), testPrompts("n\n", &out), "box", q, past)
-		out.WriteString(skipNote("box", q, past) + "\n")
+		out.WriteString(engine.SetupSkipNote("box", q, past) + "\n")
 	}
 	_, _ = askMakeFolder(context.Background(), testPrompts("n\n", &out), "box", client.FolderQuestion{Folder: "/home/dev/src/mi\u200cnd"})
 	noHostBits(t, "the questions", out.String())

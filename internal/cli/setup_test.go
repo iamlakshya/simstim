@@ -14,12 +14,46 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
+
+// startSession is a test helper that routes CreateSession through the CLI's
+// observer and setup/grant persistence callbacks.
+func startSession(cmd *cobra.Command, conn *client.Conn, h client.Host, a client.NewArgs) (*client.Session, error) {
+	ctx := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		ctx = cmd.Context()
+	}
+	res, err := appFrom(cmd).engine.CreateSession(ctx, engine.CreateSessionRequest{
+		Host:            h,
+		Conn:            conn,
+		Args:            a,
+		Interactive:     prompts(cmd).on,
+		RuntimeManifest: runtimeManifestFunc,
+		RememberSetup:   cliRememberSetup,
+		RememberGrants:  cliRememberGrants,
+	}, sessionObserver(cmd))
+	if err != nil {
+		if res != nil {
+			return res.Session, err
+		}
+		return nil, err
+	}
+	return res.Session, nil
+}
+
+func rememberAnswer(ctx context.Context, w io.Writer, host string, q client.SetupQuestion, run bool) error {
+	warn, err := cliRememberSetup(ctx, host, q.Repo, run, q.Hash)
+	printWarning(w, warn)
+	return err
+}
 
 // testPrompts is a prompter with input on, which reads in and writes to out.
 func testPrompts(in string, out *bytes.Buffer) *prompter {
@@ -72,7 +106,7 @@ func TestAskSetupAfterAChange(t *testing.T) {
 		client.SetupChanged:    "Skipping the setup script of /home/me/src/app: it changed after you trusted it on box. Pass --setup-script to run it.",
 		client.SetupUnchecked:  "Skipping the setup script of /home/me/src/app: you trusted it on box before this version checked its content. Pass --setup-script to run it.",
 	} {
-		if got := skipNote("box", q, past); got != want {
+		if got := engine.SetupSkipNote("box", q, past); got != want {
 			t.Errorf("past %v: %q, want %q", past, got, want)
 		}
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"time"
 
@@ -40,8 +39,8 @@ func sshConfigCmd() *cobra.Command {
 }
 
 func runSSHConfig(cmd *cobra.Command, remove, yes, asJSON bool) error {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := storeOf(cmd).HomeDir()
+	if home == "" {
 		return &client.UserError{
 			Msg:  "could not find your home folder",
 			Hint: "Set HOME and run ssh-config again.",
@@ -69,7 +68,7 @@ func runSSHConfig(cmd *cobra.Command, remove, yes, asJSON bool) error {
 		}
 		return err
 	}
-	say(cmd, "Wrote %s and %s.\n", cfgPath, khPath)
+	say(cmd, "Wrote %s and %s.\n", client.CleanPath(cfgPath), client.CleanPath(khPath))
 	say(cmd, "%s\n", sshconfig.TrustNotice)
 	added, present, err := maybeAddSSHInclude(cmd, home, cfgPath, yes)
 	if err != nil {
@@ -127,7 +126,7 @@ func maybeAddSSHInclude(cmd *cobra.Command, home, cfgPath string, yes bool) (add
 	if changed {
 		say(cmd, "Added %s to ~/.ssh/config.\n", sshconfig.IncludeLine())
 	} else {
-		say(cmd, "~/.ssh/config already includes %s.\n", cfgPath)
+		say(cmd, "~/.ssh/config already includes %s.\n", client.CleanPath(cfgPath))
 	}
 	return changed, true, nil
 }
@@ -190,7 +189,9 @@ func openSSHProxyBackend(cmd *cobra.Command, target string) (backend *client.Ses
 	if err != nil {
 		return nil, nil, err
 	}
-	tr, err := client.HostTransport(cmd.Context(), h, false)
+	tctx, tcancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+	tr, err := client.HostTransport(tctx, h, false)
+	tcancel()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -228,7 +229,7 @@ func resolveAndWakeSSHProxy(cmd *cobra.Command, h client.Host, sessRef string) (
 	}
 	s, err = findIn(cmd, list, sessRef, h.Name)
 	if err != nil {
-		return nil, false, err
+		return nil, false, rewriteSSHProxyFindError(err, h.Name, list, sessRef)
 	}
 	if !conn.HasFeature(api.FeatureSFTP) || !conn.HasFeature(api.FeatureSSHExec) {
 		return nil, false, &client.UserError{
@@ -249,13 +250,29 @@ func resolveAndWakeSSHProxy(cmd *cobra.Command, h client.Host, sessRef string) (
 	return s, hasSSHOpen, nil
 }
 
+func rewriteSSHProxyFindError(err error, hostName string, list []client.Session, ref string) error {
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "session_ambiguous" {
+		return err
+	}
+	cp := *ue
+	cp.Hint = lsOf(hostName)
+	_, byName, _ := api.MatchSession(list, ref)
+	if len(byName) > 0 && api.ValidSessionID(byName[0].ID) && client.ValidHostName(hostName) {
+		cp.Hint = fmt.Sprintf("Use %s.%s.%s (or run %s)", byName[0].ID, hostName, brand.Name, lsOf(hostName))
+	}
+	return &cp
+}
+
 // wakeForSSHProxy wakes a stopped session without touching stdin or stdout
 // (which belong to the OpenSSH ProxyCommand stream, spec 17.7).
 func wakeForSSHProxy(cmd *cobra.Command, h client.Host, conn *client.Conn, s *client.Session) (*client.Session, error) {
 	if !conn.HasFeature("resume") {
 		return nil, endedError(h, *s)
 	}
-	res, now, err := resumeRacing(cmd.Context(), cmd, found{host: h, conn: conn, s: s}, client.ResumeArgs{}, nil, false)
+	wctx, wcancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+	defer wcancel()
+	res, now, err := resumeRacing(wctx, cmd, found{host: h, conn: conn, s: s}, client.ResumeArgs{}, nil, false)
 	if err != nil {
 		return nil, err
 	}

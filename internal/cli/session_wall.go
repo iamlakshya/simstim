@@ -1,13 +1,11 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func parseWallFlag(raw string) (string, error) {
@@ -26,10 +24,4 @@ func parseWallFlag(raw string) (string, error) {
 			Kind: client.KindUsage,
 		}
 	}
-}
-
-// applyNoneDowngrade populates Wall, Downgrade, WallFloor and DowngradedFrom on
-// an intentionally unwalled session via engine.ApplyUnwalledDowngrade.
-func applyNoneDowngrade(ctx context.Context, conn *client.Conn, h client.Host, a *client.NewArgs) error {
-	return engine.ApplyUnwalledDowngrade(ctx, conn, h, a, nil)
 }
