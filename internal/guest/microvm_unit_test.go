@@ -21,13 +21,13 @@ import (
 )
 
 func TestParseMicroVMFlags(t *testing.T) {
-	cfg := parseMicroVMFlags([]string{"--keep-system", "--sudo", "--docker"})
-	if cfg.SelfTest || !cfg.KeepSystem || !cfg.Sudo || !cfg.Docker {
-		t.Fatalf("parseMicroVMFlags = %+v", cfg)
+	cfg, err := parseMicroVMFlags([]string{"--keep-system", "--sudo", "--docker"})
+	if err != nil || cfg.SelfTest || !cfg.KeepSystem || !cfg.Sudo || !cfg.Docker {
+		t.Fatalf("parseMicroVMFlags = (%+v, %v)", cfg, err)
 	}
-	st := parseMicroVMFlags([]string{"--self-test"})
-	if !st.SelfTest || st.KeepSystem || st.Sudo || st.Docker {
-		t.Fatalf("parseMicroVMFlags(--self-test) = %+v", st)
+	st, err := parseMicroVMFlags([]string{"--self-test"})
+	if err != nil || !st.SelfTest || st.KeepSystem || st.Sudo || st.Docker {
+		t.Fatalf("parseMicroVMFlags(--self-test) = (%+v, %v)", st, err)
 	}
 }
 
@@ -419,19 +419,19 @@ func TestTransparentListenAddrAndLoopGuard(t *testing.T) {
 }
 
 func TestParseMicroVMFlagsFirecracker(t *testing.T) {
-	cfg := parseMicroVMFlags([]string{
+	cfg, err := parseMicroVMFlags([]string{
 		"wall-init",
 		"--poweroff-reboot",
 		"--agents-dev=vdc",
 		"--session-dev=vdd",
 		"--keep-system",
 	})
-	if !cfg.PowerOffReboot || !cfg.KeepSystem || cfg.AgentsDev != "vdc" || cfg.SessionDev != "vdd" {
-		t.Fatalf("parseMicroVMFlags = %+v", cfg)
+	if err != nil || !cfg.PowerOffReboot || !cfg.KeepSystem || cfg.AgentsDev != "vdc" || cfg.SessionDev != "vdd" {
+		t.Fatalf("parseMicroVMFlags = (%+v, %v)", cfg, err)
 	}
 	// Unsafe block device names must be ignored.
-	bad := parseMicroVMFlags([]string{"--agents-dev=../etc/passwd", "--session-dev=sda1"})
-	if bad.AgentsDev != "" || bad.SessionDev != "" {
-		t.Fatalf("unsafe dev flags accepted: %+v", bad)
+	bad, err := parseMicroVMFlags([]string{"--agents-dev=../etc/passwd", "--session-dev=sda1"})
+	if err != nil || bad.AgentsDev != "" || bad.SessionDev != "" {
+		t.Fatalf("unsafe dev flags accepted: (%+v, %v)", bad, err)
 	}
 }

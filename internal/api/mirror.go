@@ -78,6 +78,10 @@ const (
 	// DefaultGuestHome is the default home directory inside walled sessions when
 	// GuestHome is not set.
 	DefaultGuestHome = "/home/agent"
+	// MaxGuestPathBytes caps mirrored guest HOME, workspace, config and cwd
+	// paths so their raw base64url encoding fits within microVM boot flag caps
+	// (base64.RawURLEncoding.EncodedLen(768) == 1024).
+	MaxGuestPathBytes = 768
 	// GuestAgentUID is the dedicated unprivileged UID for the guest agent.
 	GuestAgentUID = 1000
 	// GuestAgentGID is the primary GID for the guest agent.
@@ -266,6 +270,9 @@ func checkCleanGuestAbsPath(label, raw string, forbidColon bool) (string, error)
 		}
 	}
 	clean := path.Clean(raw)
+	if len(clean) > MaxGuestPathBytes {
+		return "", hintError(fmt.Sprintf("%s is %d bytes, over the %d-byte limit", label, len(clean), MaxGuestPathBytes), "Use a shorter directory path.")
+	}
 	if protectedGuestExact[clean] {
 		return "", hintError(fmt.Sprintf("%s %q is a protected directory", label, clean), "Use a user home or project directory.")
 	}

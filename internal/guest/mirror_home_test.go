@@ -231,12 +231,32 @@ func TestParseMicroVMFlagsAndPasswdCustomHome(t *testing.T) {
 			},
 		},
 	} {
-		cfg := parseMicroVMFlags(tc.args)
+		cfg, err := parseMicroVMFlags(tc.args)
+		if err != nil {
+			t.Fatalf("%s parseMicroVMFlags unexpected err: %v", tc.name, err)
+		}
 		if cfg.guestHome() != home {
 			t.Fatalf("%s guestHome = %q, want %q", tc.name, cfg.guestHome(), home)
 		}
 		if cfg.workspaceGuest() != ws {
 			t.Fatalf("%s workspaceGuest = %q, want %q", tc.name, cfg.workspaceGuest(), ws)
+		}
+	}
+
+	// Oversized or invalid --guest-home-b64 / --workspace-b64 flags must return
+	// an error instead of silently falling back to defaults.
+	overHome := base64.RawURLEncoding.EncodeToString([]byte("/Users/" + strings.Repeat("h", api.MaxGuestPathBytes)))
+	overWS := base64.RawURLEncoding.EncodeToString([]byte("/Users/me/" + strings.Repeat("w", api.MaxGuestPathBytes)))
+	badHome := base64.RawURLEncoding.EncodeToString([]byte("/etc/passwd"))
+	for _, badArgs := range [][]string{
+		{"wall-init", "--guest-home-b64", overHome},
+		{"wall-init", "--workspace-b64", overWS},
+		{"wall-init", "--guest-home-b64", badHome},
+		{"wall-init", "--guest-home-b64", "!!!not-base64!!!"},
+		{"wall-init", "--workspace-b64"},
+	} {
+		if _, err := parseMicroVMFlags(badArgs); err == nil {
+			t.Errorf("parseMicroVMFlags(%v) succeeded, want error", badArgs)
 		}
 	}
 

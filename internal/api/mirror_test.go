@@ -39,6 +39,7 @@ func TestCheckGuestHomePath(t *testing.T) {
 		"/home/dev" + ":extra",
 		"/home/dev" + "\nroot",
 		"/home/dev" + `\sub`,
+		"/home/" + strings.Repeat("a", MaxGuestPathBytes),
 	} {
 		if _, err := CheckGuestHomePath(bad); err == nil {
 			t.Errorf("CheckGuestHomePath(%q) succeeded, want error", bad)
@@ -68,6 +69,7 @@ func TestCheckGuestWorkspacePath(t *testing.T) {
 		{"/etc/app", "/home/dev"},
 		{"/Users/me/../etc", "/Users/me"},
 		{"", "/Users/me"},
+		{"/Users/me/" + strings.Repeat("b", MaxGuestPathBytes), "/Users/me"},
 	} {
 		if _, err := CheckGuestWorkspacePath(tc.ws, tc.home); err == nil {
 			t.Errorf("CheckGuestWorkspacePath(%q, %q) succeeded, want error", tc.ws, tc.home)

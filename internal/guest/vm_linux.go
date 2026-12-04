@@ -38,7 +38,12 @@ func maybeRunMicroVM(args []string) (bool, error) {
 	if !handled {
 		return false, nil
 	}
-	cfg := parseMicroVMFlags(args)
+	cfg, err := parseMicroVMFlags(args)
+	if err != nil {
+		vmLog("parse microvm flags failed: %v", err)
+		shutdownMicroVM(microVMShutdownConfig{PowerOffReboot: cfg.PowerOffReboot})
+		return true, err
+	}
 	cfg.SelfTest = selfTest
 	return true, runMicroVMInit(cfg)
 }
