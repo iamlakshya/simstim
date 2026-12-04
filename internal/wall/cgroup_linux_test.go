@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestPrepareChildCgroupRejectsDotNames(t *testing.T) {
@@ -50,5 +52,29 @@ func TestChildCgroupFreezeTimeoutRollsBackToThawed(t *testing.T) {
 	}
 	if strings.TrimSpace(string(got)) != "0" {
 		t.Fatalf("cgroup.freeze = %q after timed-out Freeze, want \"0\"", string(got))
+	}
+}
+
+func TestRemoveCgroupDirRetriesTransientEBUSY(t *testing.T) {
+	attempts := 0
+	err := removeCgroupDir("/fake/cgroup", 200*time.Millisecond, func(string) error {
+		attempts++
+		if attempts < 3 {
+			return &os.PathError{Op: "remove", Path: "/fake/cgroup", Err: unix.EBUSY}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("removeCgroupDir transient EBUSY = %v, want nil", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+
+	err = removeCgroupDir("/fake/cgroup", 15*time.Millisecond, func(string) error {
+		return &os.PathError{Op: "remove", Path: "/fake/cgroup", Err: unix.EBUSY}
+	})
+	if !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("removeCgroupDir persistent EBUSY = %v, want EBUSY", err)
 	}
 }

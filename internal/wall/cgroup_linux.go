@@ -15,7 +15,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const cgroupThawTimeout = 5 * time.Second
+const (
+	cgroupThawTimeout   = 5 * time.Second
+	cgroupRemoveTimeout = 2 * time.Second
+)
 
 // ChildCgroup manages one delegated cgroup v2 child directory for a sandbox so
 // the supervisor can freeze and thaw every process inside the sandbox without
@@ -143,7 +146,8 @@ func (c *ChildCgroup) thawContext(ctx context.Context) error {
 	return c.waitFrozen(ctx, false)
 }
 
-// Remove deletes the empty child cgroup directory.
+// Remove deletes the empty child cgroup directory, retrying briefly on EBUSY
+// while the kernel finishes releasing exiting sandbox tasks from cgroup v2.
 func (c *ChildCgroup) Remove() error {
 	if c == nil {
 		return nil
@@ -152,10 +156,21 @@ func (c *ChildCgroup) Remove() error {
 	if c.dir == "" {
 		return nil
 	}
-	if err := os.Remove(c.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove sandbox cgroup: %w", err)
+	return removeCgroupDir(c.dir, cgroupRemoveTimeout, os.Remove)
+}
+
+func removeCgroupDir(dir string, timeout time.Duration, removeFn func(string) error) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := removeFn(dir)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if !errors.Is(err, unix.EBUSY) || !time.Now().Before(deadline) {
+			return fmt.Errorf("remove sandbox cgroup: %w", err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return nil
 }
 
 func (c *ChildCgroup) waitFrozen(ctx context.Context, want bool) error {
