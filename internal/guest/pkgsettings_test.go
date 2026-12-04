@@ -91,11 +91,15 @@ func TestBuildPackageSettingsGolden(t *testing.T) {
 }
 
 func TestDecodePackageSettingsTableRejectsUnknownKeysWithPosition(t *testing.T) {
-	_, err := decodePackageSettingsTable([]byte("[defaults]\nlevel = \"guarded\"\nbogus = 1\n"))
-	if err == nil || !strings.Contains(err.Error(), "defaults.bogus") || !strings.Contains(err.Error(), "line 3, column 1") {
-		t.Fatalf("decodePackageSettingsTable unknown key = %v, want defaults.bogus at line 3, column 1", err)
+	_, err := decodePackageSettingsTable([]byte("[[tools]]\nname = \"npm\"\nsource = \"https://example.invalid\"\nbogus = 1\n"))
+	if err == nil || !strings.Contains(err.Error(), "tools.bogus") || !strings.Contains(err.Error(), "line 4, column 1") {
+		t.Fatalf("decodePackageSettingsTable unknown key = %v, want tools.bogus at line 4, column 1", err)
 	}
-	_, err = decodePackageSettingsTable([]byte("[defaults]\nlevel = [broken\n"))
+	_, err = decodePackageSettingsTable([]byte("[defaults]\nlevel = \"guarded\"\n"))
+	if err == nil || !strings.Contains(err.Error(), "defaults") {
+		t.Fatalf("decodePackageSettingsTable removed [defaults] = %v, want unknown key error", err)
+	}
+	_, err = decodePackageSettingsTable([]byte("[[tools]]\nname = [broken\n"))
 	if err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("decodePackageSettingsTable bad TOML = %v, want line 2", err)
 	}
