@@ -189,6 +189,7 @@ var hostKinds = map[string]Kind{
 	"unsaved":                  KindFailed,
 	"pull_flagged":             KindRefused,
 	"pull_too_big":             KindRefused,
+	"pulled_limit":             KindFailed,
 	"mount_microvm":            KindFailed,
 	"digest_mismatch":          KindFailed,
 	"judge_unavailable":        KindFailed,
