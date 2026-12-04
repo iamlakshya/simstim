@@ -194,6 +194,18 @@ func applySettingsDefaults(s *Settings, d Settings) {
 			*dst = def
 		}
 	}
+	fillBool := func(dst **bool, def *bool) {
+		if *dst == nil && def != nil {
+			v := *def
+			*dst = &v
+		}
+	}
+	fillInt := func(dst **int, def *int) {
+		if *dst == nil && def != nil {
+			v := *def
+			*dst = &v
+		}
+	}
 	fill(&s.UI.Motion, d.UI.Motion)
 	fill(&s.Attach.DetachKey, d.Attach.DetachKey)
 	fill(&s.Attach.ImagePasteKey, d.Attach.ImagePasteKey)
@@ -201,23 +213,23 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Sessions.MemoryMax, d.Sessions.MemoryMax)
 	fill(&s.Sessions.Pull, d.Sessions.Pull)
 	fill(&s.Sessions.ForwardPorts, d.Sessions.ForwardPorts)
+	fill(&s.Sandbox.Wall, d.Sandbox.Wall)
 	fill(&s.Sandbox.Preset, d.Sandbox.Preset)
 	fill(&s.Sandbox.Paste, d.Sandbox.Paste)
 	fill(&s.Sandbox.PackageManagers, d.Sandbox.PackageManagers)
-	if s.Sandbox.KeepCaches == nil {
-		s.Sandbox.KeepCaches = d.Sandbox.KeepCaches
-	}
-	if s.Sandbox.Decoys == nil {
-		s.Sandbox.Decoys = d.Sandbox.Decoys
-	}
+	fillBool(&s.Sandbox.KeepCaches, d.Sandbox.KeepCaches)
+	fillBool(&s.Sandbox.Decoys, d.Sandbox.Decoys)
+	fillInt(&s.Sandbox.Checkpoints, d.Sandbox.Checkpoints)
 	fill(&s.Sandbox.CopyMax, d.Sandbox.CopyMax)
 	fill(&s.Sandbox.CPMax, d.Sandbox.CPMax)
 	fill(&s.Sandbox.SeedMax, d.Sandbox.SeedMax)
 	fill(&s.Sandbox.System, d.Sandbox.System)
+	fillBool(&s.Sandbox.Sudo, d.Sandbox.Sudo)
+	fillBool(&s.Sandbox.Docker, d.Sandbox.Docker)
+	fillBool(&s.Sandbox.Push, d.Sandbox.Push)
 	fill(&s.Sandbox.PullMax, d.Sandbox.PullMax)
-	if s.Network.LAN == nil {
-		s.Network.LAN = d.Network.LAN
-	}
+	fill(&s.Sandbox.MirrorPrivate, d.Sandbox.MirrorPrivate)
+	fillBool(&s.Network.LAN, d.Network.LAN)
 	fill(&s.Network.Unknown, d.Network.Unknown)
 	fill(&s.Network.Hold, d.Network.Hold)
 	fill(&s.Network.AskOpen, d.Network.AskOpen)
@@ -227,12 +239,8 @@ func applySettingsDefaults(s *Settings, d Settings) {
 	fill(&s.Classifier.Unsure, d.Classifier.Unsure)
 	fill(&s.Classifier.MaxScope, d.Classifier.MaxScope)
 	fill(&s.Classifier.Timeout, d.Classifier.Timeout)
-	if s.Classifier.Rate == nil {
-		s.Classifier.Rate = d.Classifier.Rate
-	}
-	if s.Classifier.RDAP == nil {
-		s.Classifier.RDAP = d.Classifier.RDAP
-	}
+	fillInt(&s.Classifier.Rate, d.Classifier.Rate)
+	fillBool(&s.Classifier.RDAP, d.Classifier.RDAP)
 	fill(&s.Images.Fetch, d.Images.Fetch)
 	fill(&s.Placement.Strategy, d.Placement.Strategy)
 	fill(&s.Placement.Wake, d.Placement.Wake)

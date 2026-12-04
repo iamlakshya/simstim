@@ -306,3 +306,58 @@ func TestStoreRememberSessionsAndBoundedCacheRead(t *testing.T) {
 		t.Fatal("oversized last.json should be ignored")
 	}
 }
+
+func TestApplySettingsDefaultsMatchesDefaultSettings(t *testing.T) {
+	t.Parallel()
+	want := DefaultSettings()
+
+	var zero Settings
+	applySettingsDefaults(&zero, want)
+	if !reflect.DeepEqual(zero, want) {
+		t.Fatalf("applySettingsDefaults(&Settings{}, DefaultSettings()) != DefaultSettings():\n got: %+v\nwant: %+v", zero, want)
+	}
+
+	st := newIsolatedTestStore(t)
+	strictMissing, err := st.LoadSettingsStrict()
+	if err != nil {
+		t.Fatalf("LoadSettingsStrict(missing): %v", err)
+	}
+	if !reflect.DeepEqual(strictMissing, want) {
+		t.Fatalf("LoadSettingsStrict(missing) != DefaultSettings():\n got: %+v\nwant: %+v", strictMissing, want)
+	}
+
+	if err := os.MkdirAll(st.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.SettingsPath(), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	strictEmpty, err := st.LoadSettingsStrict()
+	if err != nil {
+		t.Fatalf("LoadSettingsStrict(empty): %v", err)
+	}
+	if !reflect.DeepEqual(strictEmpty, want) {
+		t.Fatalf("LoadSettingsStrict(empty) != DefaultSettings():\n got: %+v\nwant: %+v", strictEmpty, want)
+	}
+	checkedEmpty, warn := st.LoadSettingsChecked()
+	if warn != "" || !reflect.DeepEqual(checkedEmpty, want) {
+		t.Fatalf("LoadSettingsChecked(empty) = (%+v, %q), want DefaultSettings", checkedEmpty, warn)
+	}
+
+	// Explicit zero/true values must be preserved rather than overwritten by defaults.
+	explicit := "[sandbox]\nwall = \"gvisor\"\ncheckpoints = 0\nsudo = true\ndocker = true\npush = true\nmirror_private = \"allow\"\n"
+	if err := os.WriteFile(st.SettingsPath(), []byte(explicit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.LoadSettingsStrict()
+	if err != nil {
+		t.Fatalf("LoadSettingsStrict(explicit): %v", err)
+	}
+	if got.Sandbox.Wall != "gvisor" || got.Sandbox.MirrorPrivate != "allow" ||
+		got.Sandbox.Checkpoints == nil || *got.Sandbox.Checkpoints != 0 ||
+		got.Sandbox.Sudo == nil || !*got.Sandbox.Sudo ||
+		got.Sandbox.Docker == nil || !*got.Sandbox.Docker ||
+		got.Sandbox.Push == nil || !*got.Sandbox.Push {
+		t.Fatalf("explicit settings overwritten by defaults: %+v", got.Sandbox)
+	}
+}
