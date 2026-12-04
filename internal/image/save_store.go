@@ -20,12 +20,13 @@ func (s *Store) incomingLockPath(saveID string) string {
 }
 
 func (s *Store) incomingLocksGatePath() string {
-	return filepath.Join(s.Dir, "incoming", ".locks.lock")
+	return filepath.Join(s.Dir, ".incoming-locks.lock")
 }
 
 // LockIncoming acquires the per-saveID incoming lock coordinated under the
-// persistent directory-level .locks.lock gate so no incoming lock file can be
-// unlinked while another process holds or waits on any incoming lock.
+// persistent store-level .incoming-locks.lock gate so no incoming lock file
+// can be unlinked while another process holds or waits on any incoming lock,
+// while leaving images/incoming/ completely empty when no saves are staged.
 // Callers must call the returned unlock function; pass removeLock=true only
 // when the staged directory for saveID has been removed.
 func (s *Store) LockIncoming(saveID string) (func(removeLock bool), error) {
