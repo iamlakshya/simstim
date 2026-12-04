@@ -322,13 +322,8 @@ func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decisi
 	if !hostAllowed {
 		return e.decideHTTPUnallowedHost(s, host, req.Port, method, canonPath, now, consumeOnce, onceMode)
 	}
-	allowLAN := s.preset == PresetOpen && s.lan
-	var allowExp func(netip.Addr) bool
-	if explicitIP {
-		allowExp = func(netip.Addr) bool { return true }
-	}
-	if why, refused := checkLiteralIPRange(addrs, host, allowLAN, allowExp); refused {
-		return Decision{Action: ActionDeny, Rule: "range", Why: why}
+	if dec, ok := e.checkHTTPAllowedHostRange(s, addrs, host, req.Port, method, canonPath, explicitIP, consumeOnce, onceMode); ok {
+		return dec
 	}
 	if dec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, req.Port, method, canonPath); denied {
 		if consumeOnce {
@@ -344,6 +339,32 @@ func (e *Engine) decideHTTP(req Request, consumeOnce bool, onceMode Mode) Decisi
 		}
 		return allow
 	}
+}
+
+func (e *Engine) checkHTTPAllowedHostRange(
+	s *policySnapshot,
+	addrs *AddressPolicy,
+	host string,
+	port int,
+	method, canonPath string,
+	explicitIP, consumeOnce bool,
+	onceMode Mode,
+) (Decision, bool) {
+	allowLAN := s.preset == PresetOpen && s.lan
+	var allowExp func(netip.Addr) bool
+	if explicitIP {
+		allowExp = func(netip.Addr) bool { return true }
+	}
+	why, refused := checkLiteralIPRange(addrs, host, allowLAN, allowExp)
+	if !refused {
+		return Decision{}, false
+	}
+	if consumeOnce && !explicitIP {
+		if dec, ok := e.decideHTTPOnceForUnallowedHost(host, port, method, canonPath, onceMode); ok {
+			return dec, true
+		}
+	}
+	return Decision{Action: ActionDeny, Rule: "range", Why: why}, true
 }
 
 func (e *Engine) decideHTTPUnallowedHost(s *policySnapshot, host string, port int, method, canonPath string, now time.Time, consumeOnce bool, onceMode Mode) Decision {

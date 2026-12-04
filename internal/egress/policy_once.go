@@ -102,9 +102,10 @@ func (e *Engine) DecideForFlow(req Request) Decision {
 	if dec.Action == ActionAllow {
 		return dec
 	}
-	// Only unknown flows may use a --once rule; locks, denies and gateway
-	// hosts always win.
-	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" {
+	// Unknown flows — and private-IP range refusals where an explicit-IP --once
+	// grant lifts the LAN block — may use a --once rule; locks, denies, gateway
+	// hosts and hard range blocks (loopback, metadata, host interfaces) always win.
+	if dec.Rule != "unknown:ask" && dec.Rule != "unknown:deny" && dec.Rule != "unknown:classify" && dec.Rule != "range" {
 		return dec
 	}
 	if m, ok := e.consumeOnceMatch(host, req.Port); ok {
@@ -334,9 +335,12 @@ func (e *Engine) mayReuseTunnelDecision(dec, tunnelDec Decision) bool {
 		return false
 	}
 	if dec.Rule == "unknown:ask" || dec.Rule == "unknown:classify" {
-		return true
+		return isOneShotDecision(tunnelDec)
 	}
-	return (dec.Rule == "unknown:deny" || dec.Rule == "method_path") && strings.HasPrefix(tunnelDec.Rule, "once:")
+	if !strings.HasPrefix(tunnelDec.Rule, "once:") {
+		return false
+	}
+	return dec.Rule == "unknown:deny" || dec.Rule == "method_path" || (dec.Rule == "range" && decisionAllowsExplicitIP(tunnelDec))
 }
 
 func (e *Engine) reuseTunnelDecision(dec, tunnelDec Decision, host string, port int, method, canonPath string) (Decision, bool) {
@@ -344,6 +348,9 @@ func (e *Engine) reuseTunnelDecision(dec, tunnelDec Decision, host string, port 
 		return Decision{}, false
 	}
 	s := e.snap.Load()
+	if tunnelDec.snap != nil && tunnelDec.snap != s {
+		return Decision{}, false
+	}
 	denyDec, denied, svcChecked := e.checkHTTPServiceAndClass(s, host, port, method, canonPath)
 	if denied {
 		return denyDec, true

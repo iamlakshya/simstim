@@ -92,6 +92,11 @@ func EvaluateNet(p NetPolicy, opts NetEvalOptions) NetEvalResult {
 	}
 	res := evalNetAllowsOrUnknown(p, target, host, pfx, isIP, port, opts.Method, opts.Path, now, opts.PeekOnce)
 	res = applyLANRangeCheck(p, res, target, pfx, isIP, addrs)
+	if res.EgressRule == "range" && opts.PeekOnce {
+		if r, ok := matchExplicitIPNetAllow(p.Once, host, pfx, isIP, port, opts.Method, opts.Path, now); ok {
+			res = applyLANRangeCheck(p, allowRuleResult(target, r, "once:"+r.Raw, "allowed once"), target, pfx, isIP, addrs)
+		}
+	}
 	if isIP && !addrs.HasHostAddrs() && (res.Decision.Action != "deny" || res.Decision.IsUnknown) {
 		res.Decision.Note = OfflineHostInterfaceNote
 	}
@@ -403,6 +408,18 @@ func matchNetDeny(rules []NetRule, host string, pfx netip.Prefix, isIP bool, por
 func matchNetAllow(rules []NetRule, host string, pfx netip.Prefix, isIP bool, port int, method, path string, now time.Time) (NetRule, bool) {
 	for _, r := range rules {
 		if !r.IsActive(now) {
+			continue
+		}
+		if matchOneNetRule(r, host, pfx, isIP, port, method, path, false) {
+			return r, true
+		}
+	}
+	return NetRule{}, false
+}
+
+func matchExplicitIPNetAllow(rules []NetRule, host string, pfx netip.Prefix, isIP bool, port int, method, path string, now time.Time) (NetRule, bool) {
+	for _, r := range rules {
+		if !r.ExplicitIP || !r.IsActive(now) {
 			continue
 		}
 		if matchOneNetRule(r, host, pfx, isIP, port, method, path, false) {

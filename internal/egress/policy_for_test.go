@@ -267,3 +267,81 @@ func TestTimedGrantExpiryEvictsOpenSpliceTunnelAndPrunesGrant(t *testing.T) {
 	}
 	srv.Close()
 }
+
+func TestOpenPresetPrivateIPOnceGrantsAndTunnelReuseBounds(t *testing.T) {
+	t.Parallel()
+	lanIP := ip4(192, 168, 1, 50).String()
+	lanTarget := lanIP + ":8080"
+	deniedIP := ip4(192, 168, 1, 99).String()
+	deniedTarget := deniedIP + ":8080"
+	lanFalse := false
+	eng, err := NewEngine(Config{
+		Session: "s/open-once-ip",
+		Sandbox: SandboxConfig{Preset: PresetOpen},
+		Network: NetworkConfig{
+			LAN:     &lanFalse,
+			Deny:    []string{deniedTarget},
+			Unknown: UnknownAsk,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatalf("NewAddressPolicyWithHosts: %v", err)
+	}
+	eng.SetAddressPolicy(ap)
+
+	if err := eng.AllowOnce(lanTarget, 2); err != nil {
+		t.Fatalf("AllowOnce private IP: %v", err)
+	}
+	// CheckTarget peeks the explicit-IP one-shot grant without consuming it.
+	chk := eng.CheckTarget(string(api.DoorNet), lanTarget, "", ap, false)
+	if chk.Action != "allow" {
+		t.Fatalf("CheckTarget(private IP with --once under open) = %+v, want allow", chk)
+	}
+	// DecideForFlow consumes use #1.
+	flowDec := eng.DecideForFlow(Request{Host: lanIP, Port: 8080, Method: http.MethodConnect})
+	if flowDec.Action != ActionAllow || !flowDec.explicitIP || flowDec.Rule != "once:"+lanTarget {
+		t.Fatalf("DecideForFlow = %+v, want explicitIP allow once:%s", flowDec, lanTarget)
+	}
+	// DecideHTTPForFlow consumes use #2.
+	httpDec := eng.DecideHTTPForFlow(Request{Host: lanIP, Port: 8080, Method: http.MethodGet, Path: "/ok"})
+	if httpDec.Action != ActionAllow || !httpDec.explicitIP || httpDec.Rule != "once:"+lanTarget {
+		t.Fatalf("DecideHTTPForFlow = %+v, want explicitIP allow once:%s", httpDec, lanTarget)
+	}
+	// Once exhausted, private IP is refused again as range.
+	if after := eng.DecideForFlow(Request{Host: lanIP, Port: 8080}); after.Action != ActionDeny || after.Rule != "range" {
+		t.Fatalf("after exhaustion DecideForFlow = %+v, want deny(range)", after)
+	}
+	// Explicit deny and hard loopback/metadata ranges still win over --once.
+	if err := eng.AllowOnce(deniedTarget, 1); err != nil {
+		t.Fatalf("AllowOnce denied private IP: %v", err)
+	}
+	if d := eng.DecideForFlow(Request{Host: deniedIP, Port: 8080}); d.Action != ActionDeny {
+		t.Fatalf("explicit deny private IP = %+v, want deny", d)
+	}
+	if err := eng.AllowOnce("127.0.0.1:8080", 1); err != nil {
+		t.Fatalf("AllowOnce loopback: %v", err)
+	}
+	if d := eng.DecideForFlow(Request{Host: "127.0.0.1", Port: 8080}); d.Action != ActionDeny || d.Rule != "range" {
+		t.Fatalf("loopback with --once = %+v, want deny(range)", d)
+	}
+
+	// Tunnel reuse: reject non-one-shot static grant under unknown:ask and reject pre-reload one-shot snapshots.
+	if eng.mayReuseTunnelDecision(Decision{Action: ActionDeny, Rule: "unknown:ask"}, Decision{Action: ActionAllow, Rule: "grant:timed.example"}) {
+		t.Fatal("mayReuseTunnelDecision reused non-one-shot grant under unknown:ask")
+	}
+	staleSnap := eng.snap.Load()
+	if err := eng.Allow("other.example"); err != nil {
+		t.Fatalf("Allow: %v", err)
+	}
+	if _, ok := eng.reuseTunnelDecision(
+		Decision{Action: ActionDeny, Rule: "unknown:ask"},
+		Decision{Action: ActionAllow, Rule: "once:stale.example", snap: staleSnap},
+		"stale.example", 443, http.MethodGet, "/",
+	); ok {
+		t.Fatal("reuseTunnelDecision reused pre-mutation one-shot snapshot")
+	}
+}
