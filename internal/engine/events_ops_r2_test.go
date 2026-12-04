@@ -145,6 +145,29 @@ func TestWatchEventsSnapshotBoundsConcurrencyCapOrderAndReportsPartialErrors(t *
 	if len(capped) != maxSnapshotEvents {
 		t.Fatalf("capped snapshot len = %d, want %d", len(capped), maxSnapshotEvents)
 	}
+
+	// 3. Multi-host snapshot accumulation stays bounded at maxSnapshotEvents
+	// during merge rather than growing linearly with host count.
+	c := newBoundedSnapshotCollector(5)
+	for hIdx := range 4 {
+		batch := make([]api.WatchEvent, 0, 5)
+		for j := range 5 {
+			batch = append(batch, api.WatchEvent{
+				Host:    fmt.Sprintf("m-%d", hIdx),
+				Session: fmt.Sprintf("s-%d", j),
+				Event:   api.EventTurnDone,
+				Time:    t0.Add(time.Duration(hIdx*5+j) * time.Second),
+			})
+		}
+		c.AddBatch(batch)
+		if len(c.heap) > 5 {
+			t.Fatalf("collector heap grew to %d after host %d, want <= 5", len(c.heap), hIdx)
+		}
+	}
+	top5 := c.Events()
+	if len(top5) != 5 || !top5[0].Time.Equal(t0.Add(15*time.Second)) || !top5[4].Time.Equal(t0.Add(19*time.Second)) {
+		t.Fatalf("bounded collector retained wrong newest window: %+v", top5)
+	}
 }
 
 func TestWatchEventsFollowReportsDroppedHostStream(t *testing.T) {

@@ -2,9 +2,7 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -301,102 +299,6 @@ func (e *Engine) watchHost(ctx context.Context, h client.Host, args api.EventsWa
 		return e.watchHostEvents(cctx, h, args, emit)
 	}
 	return client.WatchEvents(cctx, h, args, emit)
-}
-
-func (e *Engine) collectEventsSnapshot(ctx context.Context, hosts []client.Host, singleHost bool, args api.EventsWatchArgs, timeout time.Duration, onError func(host string, err error)) ([]api.WatchEvent, error) {
-	if timeout <= 0 {
-		timeout = defaultEventSnapshotTimeout
-	}
-	var mu sync.Mutex
-	collected := make([]api.WatchEvent, 0)
-	var firstErr error
-	var hostErrs []hostEventErr
-	answered := 0
-
-	sem := make(chan struct{}, maxBareLookupConcurrency)
-	var wg sync.WaitGroup
-	for _, h := range hosts {
-		wg.Add(1)
-		go func(h client.Host) {
-			defer wg.Done()
-			hostEvents, err := e.collectHostSnapshotBounded(ctx, sem, h, singleHost, args, timeout)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				hostErrs = append(hostErrs, hostEventErr{host: h.Name, err: err})
-				return
-			}
-			answered++
-			collected = append(collected, hostEvents...)
-		}(h)
-	}
-	wg.Wait()
-	if answered == 0 && firstErr != nil {
-		return nil, firstErr
-	}
-	reportSnapshotHostErrors(hostErrs, onError)
-	sortWatchEvents(collected)
-	if len(collected) > maxSnapshotEvents {
-		collected = collected[len(collected)-maxSnapshotEvents:]
-	}
-	return collected, nil
-}
-
-func (e *Engine) collectHostSnapshotBounded(ctx context.Context, sem chan struct{}, h client.Host, singleHost bool, args api.EventsWatchArgs, timeout time.Duration) ([]api.WatchEvent, error) {
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	hctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	watchCtx := hctx
-	if !singleHost {
-		watchCtx = client.WithoutWake(hctx)
-	}
-	var hostEvents []api.WatchEvent
-	err := e.watchHost(watchCtx, h, args, func(ev api.WatchEvent) error {
-		if len(hostEvents) >= maxSnapshotEvents {
-			cancel()
-			return snapshotCapReachedError{}
-		}
-		hostEvents = append(hostEvents, ev)
-		return nil
-	})
-	var capErr snapshotCapReachedError
-	if errors.As(err, &capErr) {
-		return hostEvents, nil
-	}
-	return hostEvents, err
-}
-
-func reportSnapshotHostErrors(hostErrs []hostEventErr, onError func(host string, err error)) {
-	if onError == nil || len(hostErrs) == 0 {
-		return
-	}
-	sort.SliceStable(hostErrs, func(i, j int) bool { return hostErrs[i].host < hostErrs[j].host })
-	for _, he := range hostErrs {
-		onError(he.host, he.err)
-	}
-}
-
-func sortWatchEvents(evs []api.WatchEvent) {
-	sort.SliceStable(evs, func(i, j int) bool {
-		if !evs[i].Time.Equal(evs[j].Time) {
-			return evs[i].Time.Before(evs[j].Time)
-		}
-		if evs[i].Host != evs[j].Host {
-			return evs[i].Host < evs[j].Host
-		}
-		if evs[i].Session != evs[j].Session {
-			return evs[i].Session < evs[j].Session
-		}
-		return evs[i].Event < evs[j].Event
-	})
 }
 
 func (e *Engine) followEvents(ctx context.Context, hosts []client.Host, singleHost bool, args api.EventsWatchArgs, emit func(api.WatchEvent) error, onError func(host string, err error)) error {
