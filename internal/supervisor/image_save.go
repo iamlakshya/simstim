@@ -29,7 +29,10 @@ const (
 	maxSaveChangeBytes = 8 << 20
 )
 
-var errSaveLinkLost = errors.New("session link closed during image save")
+var (
+	errSaveLinkLost            = errors.New("session link closed during image save")
+	errSaveScopeTeardownFailed = errors.New("save converter scope teardown unconfirmed")
+)
 
 func (s *Supervisor) imageStore() *image.Store {
 	if s.opt.ImageStoreDir != "" {
@@ -187,14 +190,7 @@ func (s *Supervisor) execImageSave(a api.ImageSaveArgs, snap *host.Manifest) (*a
 	meta, err := s.runSaveConverter(ctx, st, stageDir, saveID, cfg, memMax, hostLabel)
 	cfg.ClearSensitive()
 	if err != nil {
-		_ = image.RemoveTree(stageDir)
-		if ie, ok := image.AsError(err); ok && ie.Code == image.CodeSecret {
-			return nil, supervisorImageError(err, targetArg)
-		}
-		if errors.Is(err, errSaveLinkLost) || s.sessionStopped() {
-			return nil, stoppedDuringSaveError(targetArg)
-		}
-		return nil, supervisorImageError(err, targetArg)
+		return nil, handleFailedSaveConverter(stageDir, err, s.sessionStopped(), targetArg)
 	}
 
 	return &api.ImageSaveResult{
@@ -373,6 +369,22 @@ func (s *Supervisor) runSaveConverter(ctx context.Context, r io.ReadCloser, stag
 		}
 	}
 	return image.StageSaveFromTar(r, stageDir, saveID, cfg)
+}
+
+func handleFailedSaveConverter(stageDir string, err error, sessionStopped bool, targetArg string) *proto.Error {
+	if errors.Is(err, errSaveScopeTeardownFailed) {
+		// Keep stageDir while converter scope teardown is unconfirmed so
+		// surviving scope processes do not race with staging directory removal.
+		return supervisorImageError(err, targetArg)
+	}
+	_ = image.RemoveTree(stageDir)
+	if ie, ok := image.AsError(err); ok && ie.Code == image.CodeSecret {
+		return supervisorImageError(err, targetArg)
+	}
+	if errors.Is(err, errSaveLinkLost) || sessionStopped {
+		return stoppedDuringSaveError(targetArg)
+	}
+	return supervisorImageError(err, targetArg)
 }
 
 // ensure os import stays used across platforms.

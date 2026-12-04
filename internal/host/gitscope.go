@@ -156,13 +156,21 @@ func scopeArgv(unit string) []string {
 
 // stopScope stops a scope, and so every process in it.
 func stopScope(unit string) {
-	stopScopeContext(context.Background(), unit)
+	_ = stopScopeContext(context.Background(), unit)
 }
 
-func stopScopeContext(parent context.Context, unit string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+func stopScopeContext(parent context.Context, unit string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
-	_, _ = systemctl(ctx, "stop", unit)
+	if err := stopUnitCheckedContext(ctx, unit); err == nil {
+		return nil
+	} else if ctx.Err() != nil {
+		return err
+	}
+	// Bounded escalation: SIGKILL every remaining process in the scope and
+	// confirm that systemd has unloaded it before reporting teardown complete.
+	_, _ = systemctl(ctx, "kill", "-s", "SIGKILL", "--kill-who=all", unit)
+	return stopUnitCLI(ctx, unit)
 }
 
 // gitScopeCheck is the host doctor's line about git's scope: whether

@@ -149,14 +149,29 @@ func runJailedSaveConverter(
 	}()
 
 	waitErr := cmd.Wait()
+	var scopeErr error
 	if waitErr != nil && scopeUnit != "" {
-		host.StopScope(ctx, scopeUnit)
+		scopeErr = host.StopScope(ctx, scopeUnit)
 	}
 	copyErr := finishSaveTarCopy(ctx, tarStream, copyDone, waitErr, saveTarDrainGrace)
 	<-writeDone
 
 	stopped := sessionStopped != nil && sessionStopped()
-	return decodeSaveConverterResult(ctx, stdout.Bytes(), stderr.String(), waitErr, copyErr, cfg.Ref, hostLabel, stopped)
+	meta, err := decodeSaveConverterResult(ctx, stdout.Bytes(), stderr.String(), waitErr, copyErr, cfg.Ref, hostLabel, stopped)
+	if scopeErr == nil && err != nil && scopeUnit != "" {
+		scopeErr = host.StopScope(ctx, scopeUnit)
+	}
+	if scopeErr != nil {
+		return image.SaveMeta{}, wrapSaveScopeTeardownError(scopeErr, err)
+	}
+	return meta, err
+}
+
+func wrapSaveScopeTeardownError(scopeErr, convErr error) error {
+	if convErr != nil {
+		return fmt.Errorf("%w: %w (after converter error: %w)", errSaveScopeTeardownFailed, scopeErr, convErr)
+	}
+	return fmt.Errorf("%w: %w", errSaveScopeTeardownFailed, scopeErr)
 }
 
 // finishSaveTarCopy joins the tarStream -> converter stdin copy goroutine
@@ -253,11 +268,12 @@ func wrapSaveConverterScope(ctx context.Context, cmd *exec.Cmd, scopeUnit string
 	// DBUS_SESSION_BUS_ADDRESS; bwrap (--clearenv) and jail-exec (cfg.Env) still
 	// apply the clean converter environment inside the jail.
 	wrapped.Cancel = func() error {
-		host.StopScope(ctx, scopeUnit)
+		scopeErr := host.StopScope(ctx, scopeUnit)
+		var killErr error
 		if wrapped.Process != nil {
-			return wrapped.Process.Kill()
+			killErr = wrapped.Process.Kill()
 		}
-		return nil
+		return errors.Join(scopeErr, killErr)
 	}
 	wrapped.WaitDelay = 5 * time.Second
 	return wrapped

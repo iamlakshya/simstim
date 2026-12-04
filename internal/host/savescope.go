@@ -85,12 +85,14 @@ func SaveScopeArgv(unit string, memoryMax int64) []string {
 	return append(argv, "--")
 }
 
-// StopScope stops a transient systemd user scope and every process left in it.
-func StopScope(ctx context.Context, unit string) {
+// StopScope stops a transient systemd user scope and every process left in it,
+// escalating to SIGKILL if needed, and returns an error when teardown cannot
+// be confirmed.
+func StopScope(ctx context.Context, unit string) error {
 	if strings.TrimSpace(unit) == "" {
-		return
+		return nil
 	}
-	stopScopeContext(ctx, unit)
+	return stopScopeContext(ctx, unit)
 }
 
 func shortHexToken(raw string) string {

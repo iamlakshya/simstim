@@ -447,8 +447,14 @@ func TestGitOpDeadline(t *testing.T) {
 				}
 				filterGone(t, pids)
 				stops := logLines(log)
-				if scoped && (len(stops) != 1 || !regexp.MustCompile(`^systemctl --user stop `+regexp.QuoteMeta(brand.Name)+`-git-[0-9a-f]{8}\.scope$`).MatchString(stops[0])) {
-					t.Errorf("systemctl calls = %q, want one stop of the scope", stops)
+				if scoped {
+					var m []string
+					if len(stops) == 2 {
+						m = regexp.MustCompile(`^systemctl --user stop (` + regexp.QuoteMeta(brand.Name) + `-git-[0-9a-f]{8}\.scope)$`).FindStringSubmatch(stops[0])
+					}
+					if len(m) != 2 || stops[1] != "systemctl --user show "+m[1]+" -p LoadState --value" {
+						t.Errorf("systemctl calls = %q, want stop and LoadState check of the scope", stops)
+					}
 				}
 				if !scoped && len(stops) != 0 {
 					t.Errorf("systemctl calls without a scope: %q", stops)

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -48,6 +50,34 @@ func TestDecodeSaveConverterResultChecksTarCopyError(t *testing.T) {
 	ie, ok := image.AsError(err)
 	if !ok || ie.Code != image.CodeSecret {
 		t.Fatalf("secret rejection got %v, want image.CodeSecret", err)
+	}
+
+	// Unconfirmed scope teardown must retain stageDir and surface stop_failed,
+	// whereas a normal converter error removes stageDir.
+	stageKeep := filepath.Join(t.TempDir(), "stage-keep")
+	if err := os.MkdirAll(stageKeep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scopeErr := &proto.Error{Code: "stop_failed", Message: "scope still loaded", Hint: "Check systemctl."}
+	wrapped := wrapSaveScopeTeardownError(scopeErr, errors.New("converter killed"))
+	pe := handleFailedSaveConverter(stageKeep, wrapped, true, "my-vps/app")
+	if pe == nil || pe.Code != "stop_failed" {
+		t.Fatalf("handleFailedSaveConverter(scope teardown failed) = %+v, want stop_failed", pe)
+	}
+	if _, err := os.Stat(stageKeep); err != nil {
+		t.Fatalf("stageDir removed despite unconfirmed scope teardown: %v", err)
+	}
+
+	stageDrop := filepath.Join(t.TempDir(), "stage-drop")
+	if err := os.MkdirAll(stageDrop, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	peDrop := handleFailedSaveConverter(stageDrop, errors.New("converter failed"), false, "my-vps/app")
+	if peDrop == nil || peDrop.Code != "image_save_failed" {
+		t.Fatalf("handleFailedSaveConverter(normal failure) = %+v, want image_save_failed", peDrop)
+	}
+	if _, err := os.Stat(stageDrop); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stageDir survived normal converter failure: %v", err)
 	}
 }
 

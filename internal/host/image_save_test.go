@@ -3,6 +3,7 @@ package host
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -116,6 +117,62 @@ func TestSaveScopeArgvAndUnit(t *testing.T) {
 	}
 	if !slices.Equal(argv, want) {
 		t.Fatalf("SaveScopeArgv =\n  %q\nwant\n  %q", argv, want)
+	}
+
+	oldPoll := stopUnitPollTimeout
+	stopUnitPollTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { stopUnitPollTimeout = oldPoll })
+	oldSys := systemctl
+	t.Cleanup(func() { systemctl = oldSys })
+
+	// Empty unit is a no-op.
+	called := false
+	systemctl = func(_ context.Context, _ ...string) ([]byte, error) {
+		called = true
+		return nil, nil
+	}
+	if err := StopScope(context.Background(), "  "); err != nil || called {
+		t.Fatalf("StopScope(blank) = %v (called=%v), want nil without calling systemctl", err, called)
+	}
+
+	// Clean stop unloads on first show check.
+	systemctl = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "show" {
+			return []byte("not-found\n"), nil
+		}
+		return nil, nil
+	}
+	if err := StopScope(context.Background(), unit); err != nil {
+		t.Fatalf("StopScope(clean): %v", err)
+	}
+
+	// Scope still loaded after stop escalates to SIGKILL and verifies unload.
+	var killed bool
+	systemctl = func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "kill" {
+			killed = true
+			return nil, nil
+		}
+		if len(args) > 0 && args[0] == "show" {
+			if killed {
+				return []byte("not-found\n"), nil
+			}
+			return []byte("loaded\n"), nil
+		}
+		return nil, nil
+	}
+	if err := StopScope(context.Background(), unit); err != nil || !killed {
+		t.Fatalf("StopScope(escalate) = %v (killed=%v), want nil with SIGKILL escalation", err, killed)
+	}
+
+	// Unrecoverable systemctl error surfaces stop_failed instead of succeeding silently.
+	systemctl = func(_ context.Context, _ ...string) ([]byte, error) {
+		return nil, errors.New("dbus unavailable")
+	}
+	err := StopScope(context.Background(), unit)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "stop_failed" {
+		t.Fatalf("StopScope(dbus error) = %v, want stop_failed", err)
 	}
 }
 

@@ -417,6 +417,10 @@ func stopUnit(unit string) {
 func stopUnitChecked(unit string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	return stopUnitCheckedContext(ctx, unit)
+}
+
+func stopUnitCheckedContext(ctx context.Context, unit string) error {
 	if !systemctlReplaced() && stopUnitViaDBus(ctx, unit) {
 		return nil
 	}
