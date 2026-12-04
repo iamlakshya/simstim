@@ -54,7 +54,10 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 		defer plan.CleanupPlan()
 	}
 
-	repoOrigin, cwd, name := e.resolveAgentFolderMetadata(ctx, req, plan)
+	repoOrigin, cwd, name, err := e.resolveAgentFolderMetadata(ctx, req, plan)
+	if err != nil {
+		return nil, err
+	}
 	if err := client.CheckSessionName(name); err != nil {
 		return nil, err
 	}
@@ -128,7 +131,7 @@ func (e *Engine) StartAgentFolderSession(ctx context.Context, req AgentFolderSes
 	}, nil
 }
 
-func (e *Engine) resolveAgentFolderMetadata(ctx context.Context, req AgentFolderSessionRequest, plan *MirrorPlan) (repoOrigin, cwd, name string) {
+func (e *Engine) resolveAgentFolderMetadata(ctx context.Context, req AgentFolderSessionRequest, plan *MirrorPlan) (repoOrigin, cwd, name string, err error) {
 	cwd, name = "~", req.DefaultName
 	if plan != nil {
 		repoOrigin = seedRepoOrigin(plan.Resources)
@@ -140,9 +143,12 @@ func (e *Engine) resolveAgentFolderMetadata(ctx context.Context, req AgentFolder
 		}
 	}
 	if repoOrigin == "" && strings.TrimSpace(req.LaptopDir) != "" {
-		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
+		repoOrigin, err = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), nil, req.LaptopDir)
+		if err != nil {
+			return "", "", "", err
+		}
 	}
-	return repoOrigin, cwd, name
+	return repoOrigin, cwd, name, nil
 }
 
 func buildAgentFolderNewArgs(

@@ -114,7 +114,10 @@ func (e *Engine) resolveStartTarget(ctx context.Context, hostArg string, req Sta
 		}
 		repoOrigin := ""
 		if len(rawSettings.Repos) > 0 {
-			repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, ".")
+			repoOrigin, err = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, ".")
+			if err != nil {
+				return client.ResolvedHost{}, err
+			}
 		}
 		matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, req.Profile, setHost)
 		if err != nil {

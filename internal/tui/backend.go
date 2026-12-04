@@ -260,7 +260,12 @@ type repoOriginResolver interface {
 }
 
 func (realBackend) RepoOrigin(ctx context.Context) string {
-	return client.ResolveLaptopRepoOrigin(ctx, nil, ".")
+	origin, err := client.ResolveLaptopRepoOrigin(ctx, nil, ".")
+	if err != nil {
+		client.DebugLog().Warn("resolve laptop repo origin failed", "err", err)
+		return ""
+	}
+	return origin
 }
 
 type savedImageLoader interface {

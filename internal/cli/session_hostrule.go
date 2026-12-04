@@ -52,7 +52,13 @@ func resolveNewHostTarget(cmd *cobra.Command, hostArg string, o newOpts, rawSett
 		if cmd != nil && cmd.Context() != nil {
 			ctx = cmd.Context()
 		}
-		repoOrigin := client.ResolveLaptopRepoOrigin(ctx, o.resources.seedDirs, ".")
+		repoOrigin := ""
+		if len(rawSettings.Repos) > 0 {
+			repoOrigin, err = client.ResolveLaptopRepoOrigin(ctx, o.resources.seedDirs, ".")
+			if err != nil {
+				return client.ResolvedHost{}, err
+			}
+		}
 		matched, hasRule, err := client.ResolveHostRule(rawSettings, repoOrigin, o.profile, setHost)
 		if err != nil {
 			return client.ResolvedHost{}, err
@@ -149,7 +155,13 @@ func resolveAgentHostRule(cmd *cobra.Command, hostFlag string, rawSettings *clie
 	if cmd != nil && cmd.Context() != nil {
 		ctx = cmd.Context()
 	}
-	repoOrigin := client.ResolveLaptopRepoOrigin(ctx, nil, cwd)
+	repoOrigin := ""
+	if len(raw.Repos) > 0 {
+		repoOrigin, err = client.ResolveLaptopRepoOrigin(ctx, nil, cwd)
+		if err != nil {
+			return nil, err
+		}
+	}
 	matched, hasRule, err := client.ResolveHostRule(raw, repoOrigin, "", nil)
 	if err != nil {
 		return nil, err

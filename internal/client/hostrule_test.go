@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -453,10 +454,33 @@ func TestResolveLaptopRepoOriginSeedBeatsCwd(t *testing.T) {
 	acmeDir := mkRepo("git@github.com:acme/api.git")
 	webDir := mkRepo("https://GitHub.COM/other/web.git")
 
-	if got := ResolveLaptopRepoOrigin(context.Background(), nil, acmeDir); got != "github.com/acme/api" {
-		t.Fatalf("cwd origin = %q, want github.com/acme/api", got)
+	if got, err := ResolveLaptopRepoOrigin(context.Background(), nil, acmeDir); err != nil || got != "github.com/acme/api" {
+		t.Fatalf("cwd origin = (%q, %v), want github.com/acme/api", got, err)
 	}
-	if got := ResolveLaptopRepoOrigin(context.Background(), []string{webDir}, acmeDir); got != "github.com/other/web" {
-		t.Fatalf("--seed origin = %q, want github.com/other/web", got)
+	if got, err := ResolveLaptopRepoOrigin(context.Background(), []string{webDir}, acmeDir); err != nil || got != "github.com/other/web" {
+		t.Fatalf("--seed origin = (%q, %v), want github.com/other/web", got, err)
+	}
+	if got, err := ResolveLaptopRepoOrigin(context.Background(), nil, t.TempDir()); err != nil || got != "" {
+		t.Fatalf("plain dir origin = (%q, %v), want empty/nil", got, err)
+	}
+	noOrigin := t.TempDir()
+	cmd := exec.Command("git", "-C", noOrigin, "init", "-q")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if got, err := ResolveLaptopRepoOrigin(context.Background(), nil, noOrigin); err != nil || got != "" {
+		t.Fatalf("no-origin repo = (%q, %v), want empty/nil", got, err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := ResolveLaptopRepoOrigin(cctx, nil, acmeDir); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled origin err = %v, want context.Canceled", err)
+	}
+	corrupt := t.TempDir()
+	if err := os.WriteFile(filepath.Join(corrupt, ".git"), []byte("gitdir: /nonexistent/path\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveLaptopRepoOrigin(context.Background(), nil, corrupt); err == nil {
+		t.Fatal("corrupt .git unexpectedly returned nil error")
 	}
 }

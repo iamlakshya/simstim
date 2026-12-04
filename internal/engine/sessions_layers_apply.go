@@ -161,7 +161,10 @@ func (e *Engine) earlyMergedResourceSettings(
 	}
 	repoOrigin := ""
 	if len(rawSettings.Repos) > 0 && len(req.SeedDirs) > 0 {
-		repoOrigin = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, "")
+		repoOrigin, err = client.ResolveLaptopRepoOrigin(e.clientCtx(ctx), req.SeedDirs, "")
+		if err != nil {
+			return settings, h, err
+		}
 	}
 	sb, err := mergeConfigPolicySandbox(rawSettings, h, repoOrigin, req.Profile, sessLayer, req.Downgrade, e.Now())
 	if err != nil {

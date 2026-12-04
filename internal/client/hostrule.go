@@ -121,6 +121,7 @@ func parseHostRuleList(items []string) (HostRule, bool, error) {
 		}
 	}
 	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
 	for _, raw := range items {
 		s := strings.TrimSpace(raw)
 		if strings.EqualFold(s, HostAuto) {
@@ -135,7 +136,8 @@ func parseHostRuleList(items []string) (HostRule, bool, error) {
 				Msg:  fmt.Sprintf("sandbox.host %q cannot name a host", raw),
 			}
 		}
-		if !slices.Contains(out, s) {
+		if _, dup := seen[s]; !dup {
+			seen[s] = struct{}{}
 			out = append(out, s)
 		}
 	}
@@ -340,21 +342,32 @@ func HostUnknownRuleError(ruleLabel, hostName string) *UserError {
 // ResolveLaptopRepoOrigin returns the normalized origin remote of the laptop
 // repository that picks a host rule: the first --seed folder when any --seed
 // is given, or else cwd (isolation spec 18.2). A host --dir never picks a host.
-func ResolveLaptopRepoOrigin(ctx context.Context, seedDirs []string, cwd string) string {
+// An absent repository or origin remote returns ("", nil); cancellation,
+// timeouts and repository inspection failures return an error.
+func ResolveLaptopRepoOrigin(ctx context.Context, seedDirs []string, cwd string) (string, error) {
 	dir := cwd
 	if len(seedDirs) > 0 {
 		dir = seedDirs[0]
 	}
 	if strings.TrimSpace(dir) == "" {
-		return ""
+		return "", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	origin, err := RepoOrigin(rctx, dir)
+	origin, _, absent, err := repoOriginDetailed(rctx, dir)
 	if err != nil {
-		return ""
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", err
 	}
-	return origin
+	if absent {
+		return "", nil
+	}
+	return origin, nil
 }
 
 // HostPassOver records one candidate host passed over in a sandbox.host list.
