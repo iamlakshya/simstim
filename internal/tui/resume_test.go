@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // resumeCalls are the resumes that the launcher asked the hosts for.
@@ -299,5 +300,85 @@ func TestResumeHandlesAgentRunningRace(t *testing.T) {
 	}
 	if s := hs.m.selected(); s == nil || s.ID != "g3" || ended(*s) {
 		t.Fatalf("selected row after agent_running race = %+v, want running g3", s)
+	}
+}
+
+func TestStopSelectedUsesEngineStopSessionForSyncAndHooks(t *testing.T) {
+	stateDir := testhome.TempDir(t, "stop")
+	st := client.NewStore(client.Roots{
+		ConfigDir: t.TempDir(),
+		StateDir:  stateDir,
+		CacheDir:  t.TempDir(),
+	})
+	fb := newFakeBackend()
+	fb.hosts = []client.Host{{Name: "box", SSH: "dev@box"}}
+	fb.state["box"] = &fakeHost{
+		sessions: []client.Session{{
+			ID:    "abcd2345",
+			Name:  "web",
+			Agent: "claude",
+			Cwd:   "/repo",
+			State: api.StateWorking,
+			Alive: true,
+		}},
+	}
+	hb := &hookTestBackend{
+		fakeBackend: fb,
+		settings: client.Settings{
+			Hooks: []client.HookConfig{{Run: "echo stop"}},
+		},
+	}
+
+	// Corrupt the mutagen sync state under Store.StateDir so Engine.StopSession's
+	// managed sync cleanup surfaces cleanup_failed if and only if stopSelected
+	// routes through Engine.StopSession.
+	mutDir := filepath.Join(stateDir, "mutagen")
+	if err := os.MkdirAll(mutDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mutDir, "sessions.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := engine.New(engine.Deps{Store: st})
+	m := New(context.Background(), hb, Options{Engine: eng})
+	t.Cleanup(m.Close)
+	m.settings = hb.settings
+	hc := m.hostByName("box")
+	hc.status = stOnline
+	hc.conn = &fakeConn{be: fb, name: "box", done: make(chan struct{})}
+	hc.sessions = append([]client.Session(nil), fb.state["box"].sessions...)
+	m.screen, m.cur = scrSessions, "box"
+	m.syncSel()
+
+	cmd := m.stopSelected()
+	if cmd == nil {
+		t.Fatal("stopSelected returned nil cmd")
+	}
+	msg, ok := cmd().(stoppedMsg)
+	if !ok {
+		t.Fatalf("stopSelected msg = %T, want stoppedMsg", msg)
+	}
+	if msg.err == nil || !strings.Contains(msg.err.Error(), "local cleanup failed") {
+		t.Fatalf("stopSelected err = %v, want cleanup_failed from Engine.StopSession sync cleanup", msg.err)
+	}
+	if msg.res == nil || msg.res.Session.State != api.StateStopped {
+		t.Fatalf("stopSelected res = %+v, want stopped session preserved despite sync cleanup error", msg.res)
+	}
+	hb.mu.Lock()
+	events := append([]string(nil), func() []string {
+		out := make([]string, len(hb.events))
+		for i, ev := range hb.events {
+			out[i] = ev.Event
+		}
+		return out
+	}()...)
+	hb.mu.Unlock()
+	if len(events) != 1 || events[0] != client.LaptopHookStop {
+		t.Fatalf("laptop hook events = %v, want [%s]", events, client.LaptopHookStop)
+	}
+	_ = m.onStopped(msg)
+	if hc.sessions[0].State != api.StateStopped {
+		t.Fatalf("onStopped did not update row state to stopped: %+v", hc.sessions[0])
 	}
 }

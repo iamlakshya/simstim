@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -138,24 +137,20 @@ func (m *Model) onResumed(msg resumedMsg) tea.Cmd {
 	return tea.Batch(m.toast(toastSuccess, fmt.Sprintf("Resumed %s on %s.", s.Name, h.name())), m.listSessions(h))
 }
 
-// stopConn is implemented by *client.Conn and test connections that support
-// stopping a session while keeping its work (isolation spec 9.4).
-type stopConn interface {
-	Stop(ctx context.Context, id string) (*client.StopResult, error)
-}
-
-var _ stopConn = (*client.Conn)(nil)
-
 type stoppedMsg struct {
-	host string
-	id   string
-	name string
-	res  *client.StopResult
-	err  error
+	host      string
+	id        string
+	name      string
+	res       *client.StopResult
+	hookFails []client.HookFailure
+	warnings  []string
+	err       error
 }
 
 // stopSelected stops the selected session while keeping its workspace and
-// state so it can be woken later (isolation spec 9.4).
+// state so it can be woken later (isolation spec 9.4). It delegates to
+// Engine.StopSession so managed laptop sync cleanup and stop hooks share one
+// implementation with the CLI.
 func (m *Model) stopSelected() tea.Cmd {
 	h, s := m.selectedPair()
 	if h == nil || s == nil {
@@ -164,7 +159,7 @@ func (m *Model) stopSelected() tea.Cmd {
 	if !h.online() {
 		return m.toastErr(offlineErr(h))
 	}
-	sc, ok := unclean(h.conn).(stopConn)
+	sc, ok := unclean(h.conn).(engine.SessionStopper)
 	if !ok {
 		return m.toastErr(&client.UserError{
 			Msg:  "the helper on " + h.name() + " is too old to stop sessions",
@@ -172,27 +167,44 @@ func (m *Model) stopSelected() tea.Cmd {
 			Code: "helper_old",
 		})
 	}
+	hostCfg := h.host.Clone()
+	target := *s
 	hostName, id, name := h.name(), s.ID, s.Name
 	if name == "" {
 		name = id
 	}
+	be, eng, settings := m.be, m.eng, m.settings
 	return m.bgCmd(func(ctx context.Context) tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		res, err := sc.Stop(cctx, id)
-		return stoppedMsg{host: hostName, id: id, name: name, res: res, err: err}
+		var hookFails []client.HookFailure
+		sctx := withTUIHookSink(ctx, be, &hookFails)
+		sCopy := settings
+		out, err := eng.StopSession(sctx, engine.StopSessionRequest{
+			Host:     &hostCfg,
+			Conn:     sc,
+			Target:   &target,
+			Settings: &sCopy,
+		})
+		var res *client.StopResult
+		if err == nil || out.Result.Session.ID != "" || len(out.Result.Sessions) > 0 {
+			r := out.Result
+			res = &r
+		}
+		return stoppedMsg{
+			host:      hostName,
+			id:        id,
+			name:      name,
+			res:       res,
+			hookFails: hookFails,
+			warnings:  out.Warnings,
+			err:       err,
+		}
 	})
 }
 
 func (m *Model) onStopped(msg stoppedMsg) tea.Cmd {
-	if msg.err != nil {
-		return m.toastErr(msg.err)
-	}
+	cmds := m.hookWarningCmds(msg.hookFails)
 	h := m.hostByName(msg.host)
-	if h == nil {
-		return nil
-	}
-	if msg.res != nil {
+	if h != nil && msg.res != nil {
 		updated := msg.res.Sessions
 		if len(updated) == 0 && msg.res.Session.ID != "" {
 			updated = []client.Session{msg.res.Session}
@@ -207,50 +219,27 @@ func (m *Model) onStopped(msg stoppedMsg) tea.Cmd {
 		h.changes++
 		m.syncSel()
 	}
+	if msg.err != nil {
+		if h != nil && msg.res != nil {
+			cmds = append(cmds, m.listSessions(h))
+		}
+		cmds = append(cmds, m.toastErr(msg.err))
+		return tea.Batch(cmds...)
+	}
+	if h == nil {
+		return tea.Batch(cmds...)
+	}
 	name := client.CleanLine(msg.name)
 	host := client.CleanLine(msg.host)
 	notice := fmt.Sprintf("Stopped %s on %s. Its work stays.", name, host)
-	reason := ""
-	if msg.res != nil {
-		switch {
-		case msg.res.AlreadyStopped && msg.res.MemoryKept:
-			notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
-			reason = "already stopped (memory kept)"
-		case msg.res.AlreadyStopped:
-			notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
-			reason = "already stopped"
-		case msg.res.MemoryDiscarded:
-			reason = "memory discarded"
-		case msg.res.MemoryKept:
-			reason = "memory kept"
+	if msg.res != nil && msg.res.AlreadyStopped {
+		notice = fmt.Sprintf("%s on %s is already stopped.", name, host)
+	}
+	for _, w := range msg.warnings {
+		if w != "" {
+			cmds = append(cmds, m.toast(toastWarning, w))
 		}
 	}
-	cmds := []tea.Cmd{m.toast(toastSuccess, notice), m.listSessions(h)}
-	if msg.res != nil && msg.res.Session.ID != "" {
-		cmds = append(cmds, m.fireLaptopHook(client.HookInput{
-			Event:   client.LaptopHookStop,
-			Host:    msg.host,
-			Session: client.HookSession(msg.res.Session),
-			Reason:  reason,
-		}))
-		for _, ss := range msg.res.Sessions {
-			if ss.ID == msg.res.Session.ID {
-				continue
-			}
-			cmds = append(cmds, m.fireLaptopHook(client.HookInput{
-				Event:   client.LaptopHookStop,
-				Host:    msg.host,
-				Session: client.HookSession(ss),
-				Reason:  reason,
-			}))
-		}
-	} else {
-		cmds = append(cmds, m.fireLaptopHook(client.HookInput{
-			Event:   client.LaptopHookStop,
-			Host:    msg.host,
-			Session: m.sessionMeta(msg.host, msg.id, msg.name),
-			Reason:  reason,
-		}))
-	}
+	cmds = append(cmds, m.toast(toastSuccess, notice), m.listSessions(h))
 	return tea.Batch(cmds...)
 }
