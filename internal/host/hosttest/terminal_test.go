@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -175,4 +176,39 @@ func TestACancelledReadThatGoesOnFailsTheTest(t *testing.T) {
 	}
 	close(src.release)
 	closeBoth(t, term)
+}
+
+func TestScreenDoesNotLeakGoroutines(t *testing.T) {
+	runtime.GC()
+	before := runtime.NumGoroutine()
+	for range 25 {
+		lines, _ := Screen([]byte("hello\x1b[6nworld"), 40, 5)
+		if len(lines) != 5 || !strings.Contains(lines[0], "helloworld") {
+			t.Fatalf("unexpected Screen lines: %q", lines)
+		}
+	}
+	runtime.GC()
+	time.Sleep(10 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if after > before+2 {
+		t.Fatalf("Screen leaked goroutines: before=%d after=%d", before, after)
+	}
+}
+
+func TestTerminalOutputBoundedWithTail(t *testing.T) {
+	term := newTerminalWithLimit(t, 80, 24, 256, false)
+	payload := strings.Repeat("A", 512) + "TAILMARKER"
+	if _, err := term.TTY.Write([]byte(payload)); err != nil {
+		t.Fatalf("write tty: %v", err)
+	}
+	Eventually(t, "bounded terminal tail", func() bool {
+		return term.Overflowed() && strings.Contains(string(term.Output()), "TAILMARKER")
+	})
+	out := term.Output()
+	if len(out) > 256 {
+		t.Fatalf("len(Output) = %d, want <= 256", len(out))
+	}
+	if !strings.HasSuffix(string(out), "TAILMARKER") {
+		t.Fatalf("tail did not preserve end marker: %q", string(out))
+	}
 }

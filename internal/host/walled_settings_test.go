@@ -1,10 +1,14 @@
 package host
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/image"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 func TestCheckWalledSettingsBudgetsAndPolicyTOML(t *testing.T) {
@@ -115,5 +119,40 @@ func TestWalledSettingsPushAndModelToolsPolicyTOMLRoundTrip(t *testing.T) {
 	}
 	if _, err := checkWalledSettings(NewArgs{NetworkModelTools: map[string][]string{"api.anthropic.com": {"not_a_tool"}}}); err == nil {
 		t.Error("expected error for unknown network_model_tools grant")
+	}
+}
+
+func TestFillWallInfoDigestAndImageWallSettings(t *testing.T) {
+	// fillWallInfo populates Image and ImageDigest from Manifest.Image.
+	m := &Manifest{
+		ID: "abcd2345",
+		Image: &ManifestImage{
+			Ref:            image.DefaultRef,
+			Digest:         image.DefaultDigest,
+			PlatformDigest: "sha256:" + strings.Repeat("1", 64),
+			RootHash:       strings.Repeat("2", 64),
+		},
+		Wall: &WallRecord{
+			Level:  "process",
+			Driver: "process",
+		},
+	}
+	info := infoFrom(m, false)
+	if info.Wall == nil || info.Wall.Image != image.DefaultRef || info.Wall.ImageDigest != m.Image.PlatformDigest {
+		t.Fatalf("infoFrom Wall = %+v, want Image=%q ImageDigest=%q", info.Wall, image.DefaultRef, m.Image.PlatformDigest)
+	}
+
+	// checkWalledSettings allows --image on process/gvisor/microvm and refuses it on none/plain.
+	for _, w := range []string{"process", "gvisor", "microvm"} {
+		if _, err := checkWalledSettings(NewArgs{Wall: w, Image: "debian:trixie"}); err != nil {
+			t.Errorf("checkWalledSettings(wall=%s, image) unexpected error: %v", w, err)
+		}
+	}
+	for _, w := range []string{"none", "plain"} {
+		_, err := checkWalledSettings(NewArgs{Wall: w, Image: "debian:trixie"})
+		var pe *proto.Error
+		if !errors.As(err, &pe) || pe.Code != "image_wall" || pe.Hint == "" {
+			t.Errorf("checkWalledSettings(wall=%s, image) = %#v, want image_wall with hint", w, err)
+		}
 	}
 }

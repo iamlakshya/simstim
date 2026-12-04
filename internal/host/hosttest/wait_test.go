@@ -2,10 +2,35 @@ package hosttest
 
 import (
 	"os"
+	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func TestReapTimeoutKillsAndReapsWithoutLeakingGoroutines(t *testing.T) {
+	runtime.GC()
+	before := runtime.NumGoroutine()
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sleep: %v", err)
+	}
+	pid := cmd.Process.Pid
+	err := Reap(pid, 20*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected timeout error from Reap")
+	}
+	if kerr := syscall.Kill(pid, 0); kerr == nil {
+		t.Fatalf("process %d still alive after Reap timeout", pid)
+	}
+	runtime.GC()
+	time.Sleep(10 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if after > before+2 {
+		t.Fatalf("Reap leaked goroutines on timeout: before=%d after=%d", before, after)
+	}
+}
 
 func TestWaitProcessExitHandlesEPERMAndZombie(t *testing.T) {
 	origKill := waitKillZero

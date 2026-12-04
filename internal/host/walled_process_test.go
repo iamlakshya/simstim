@@ -12,6 +12,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
@@ -431,5 +432,111 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 	got, _, _, err := resolveWalledCommand(NewArgs{}, customShell.Kind, customShell, true, "", "/work", rf, "example.test/dev:v1")
 	if err != nil || got != "/bin/sh" {
 		t.Fatalf("resolveWalledCommand(IsShell=true) = (%q, %v), want (/bin/sh, nil)", got, err)
+	}
+}
+
+func TestSandboxedShellUsesImageShellAndIgnoresHostLoginShell(t *testing.T) {
+	// Point host SHELL at a host-only shell that is not in the session image.
+	t.Setenv("SHELL", "/usr/bin/fish")
+
+	// 1. processAgentArgv never leaks host LoginShell(); uses a.Shell or /bin/sh.
+	shellAgent, ok := agents.Find("shell")
+	if !ok {
+		t.Fatal("shell agent not found")
+	}
+	gotDefault, _, _ := processAgentArgv([]string{"$SHELL"}, NewArgs{}, shellAgent, true, false, "/run/bin/hook")
+	if len(gotDefault) != 1 || gotDefault[0] != "/bin/sh" {
+		t.Fatalf("processAgentArgv($SHELL, no a.Shell) = %v, want [/bin/sh]", gotDefault)
+	}
+	gotPref, _, _ := processAgentArgv([]string{"$SHELL"}, NewArgs{Shell: "/bin/zsh"}, shellAgent, true, false, "/run/bin/hook")
+	if len(gotPref) != 1 || gotPref[0] != "/bin/zsh" {
+		t.Fatalf("processAgentArgv($SHELL, a.Shell=/bin/zsh) = %v, want [/bin/zsh]", gotPref)
+	}
+
+	// 2. newSandboxedWalled expands "$SHELL" against the session image rootfs
+	// (/bin/bash when present, /bin/sh otherwise, or explicit a.Shell).
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	t.Cleanup(func() { _ = image.RemoveTree(paths.ImagesDir()) })
+
+	rf := filepath.Join(tmp, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rf, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/bin", filepath.Join(rf, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "bash"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rf, "usr", "bin", "zsh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origProbe := probeProcessWall
+	probeProcessWall = func(context.Context) (bool, string, string, string) {
+		return true, "0.12.0", "", ""
+	}
+	t.Cleanup(func() { probeProcessWall = origProbe })
+
+	origEnsure := ensureWallRootfs
+	ensureWallRootfs = func(context.Context, string) (api.ImageRecord, string, error) {
+		return api.ImageRecord{
+			Ref:            "example.test/dev:v1",
+			Digest:         "sha256:" + strings.Repeat("1", 64),
+			PlatformDigest: "sha256:" + strings.Repeat("2", 64),
+			Arch:           runtime.GOARCH,
+			RootHash:       strings.Repeat("3", 64),
+		}, rf, nil
+	}
+	t.Cleanup(func() { ensureWallRootfs = origEnsure })
+
+	// Default shell with /bin/bash in rootfs picks /bin/bash.
+	infoBash, err := New(NewArgs{Name: "sh-bash", Agent: "shell", Wall: "process", DeferStart: true})
+	if err != nil {
+		t.Fatalf("New(shell, bash rootfs): %v", err)
+	}
+	mBash, err := LoadManifest(infoBash.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mBash.Agent.Argv) == 0 || mBash.Agent.Argv[0] != "/bin/bash" {
+		t.Fatalf("newSandboxedWalled shell argv (bash present) = %v, want /bin/bash", mBash.Agent.Argv)
+	}
+
+	// Explicit a.Shell overrides /bin/bash.
+	infoZsh, err := New(NewArgs{Name: "sh-zsh", Agent: "shell", Wall: "process", Shell: "/bin/zsh", DeferStart: true})
+	if err != nil {
+		t.Fatalf("New(shell, a.Shell=/bin/zsh): %v", err)
+	}
+	mZsh, err := LoadManifest(infoZsh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mZsh.Agent.Argv) == 0 || mZsh.Agent.Argv[0] != "/bin/zsh" {
+		t.Fatalf("newSandboxedWalled shell argv (a.Shell=/bin/zsh) = %v, want /bin/zsh", mZsh.Agent.Argv)
+	}
+
+	// Without /bin/bash in rootfs, falls back to /bin/sh (never host /usr/bin/fish).
+	if err := os.Remove(filepath.Join(rf, "usr", "bin", "bash")); err != nil {
+		t.Fatal(err)
+	}
+	infoSh, err := New(NewArgs{Name: "sh-only", Agent: "shell", Wall: "process", DeferStart: true})
+	if err != nil {
+		t.Fatalf("New(shell, sh-only rootfs): %v", err)
+	}
+	mSh, err := LoadManifest(infoSh.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mSh.Agent.Argv) == 0 || mSh.Agent.Argv[0] != "/bin/sh" {
+		t.Fatalf("newSandboxedWalled shell argv (sh-only) = %v, want /bin/sh", mSh.Agent.Argv)
 	}
 }

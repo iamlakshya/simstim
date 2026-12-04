@@ -5,12 +5,75 @@ import (
 	"errors"
 	"io"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func TestBridgeProcWaitPropagatesHelperError(t *testing.T) {
+	New(t)
+	tr := &Transport{}
+	p, err := tr.Start(context.Background(), "helper sftp nonexistent-session")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	werr := p.Wait()
+	if werr == nil {
+		t.Fatalf("Wait() = nil, want helper error (stderr=%q)", p.Stderr())
+	}
+	if p.Stderr() == "" {
+		t.Fatal("expected non-empty stderr on helper failure")
+	}
+}
+
+func TestTransportDropJoinsHelperGoroutine(t *testing.T) {
+	New(t)
+	tr := &Transport{}
+	p, err := tr.Start(context.Background(), "helper bridge")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	bp := p.(*bridgeProc)
+	if n := tr.Drop(); n != 1 {
+		t.Fatalf("Drop() = %d, want 1", n)
+	}
+	select {
+	case <-bp.done:
+	default:
+		t.Fatal("bridgeProc goroutine still running after Transport.Drop returned")
+	}
+	if open := tr.Open(); open != 0 {
+		t.Fatalf("Open() = %d, want 0", open)
+	}
+}
+
+func TestSplitRemoteArgsPOSIXQuoting(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{
+			in:   `helper sftp 'a'\''b'`,
+			want: []string{"helper", "sftp", "a'b"},
+		},
+		{
+			in:   `helper dial-port "hello \"world\"" path\ with\ spaces`,
+			want: []string{"helper", "dial-port", `hello "world"`, "path with spaces"},
+		},
+		{
+			in:   `helper pull-bundle ''`,
+			want: []string{"helper", "pull-bundle", ""},
+		},
+	}
+	for _, tc := range cases {
+		if got := splitRemoteArgs(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("splitRemoteArgs(%q) = %#v, want %#v", tc.in, got, tc.want)
+		}
+	}
+}
 
 func TestTransportDropTimesOutOnStuckHelper(t *testing.T) {
 	probe := &cleanupProbeTB{TB: t}
