@@ -65,9 +65,10 @@ func (e *errWriter) Write(p []byte) (int, error) {
 	}
 	n, err := e.w.Write(p)
 	if err != nil {
-		e.err = err
+		e.err = fmt.Errorf("write output: %w", err)
+		return n, e.err
 	}
-	return n, err
+	return n, nil
 }
 
 // say prints a message on stderr: a confirmation, a note or progress. With

@@ -22,6 +22,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		t := time.Now().UTC().Add(forDur)
 		expiresAt = &t
 	}
+	st := storeOf(cmd)
 	return withSession(cmd, addr, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 		if !dryRun {
 			drainPolicyOnContact(ctx, h, conn)
@@ -32,34 +33,7 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 			}
 		}
 		if dryRun {
-			snap, err := conn.PolicyList(ctx, s.ID)
-			if err != nil {
-				return err
-			}
-			if err := checkSessionDryRunLocks(storeOf(cmd), h, snap, action, door, target); err != nil {
-				return err
-			}
-			mode := ""
-			if len(tools) > 0 {
-				mode = "tools=" + strings.Join(tools, ",")
-			}
-			rule := api.PolicyRule{
-				ID:        api.PolicyRuleID("session", "", action, door, target, mode),
-				Action:    action,
-				Door:      door,
-				Target:    target,
-				Layer:     "session",
-				ExpiresAt: expiresAt,
-				Tools:     tools,
-			}
-			if once {
-				rule.Once = 1
-			}
-			if asJSON {
-				return printJSONCmd(cmd, schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
-			}
-			say(cmd, "Would %s %s (%s) in %s/%s.\n", action, shown(formatDoorTarget(door, target, tools)), rule.ID, shown(h.Name), shown(nameOf(*s)))
-			return nil
+			return previewSessionPolicyRule(ctx, cmd, st, h, conn, s, action, door, target, once, expiresAt, tools, asJSON)
 		}
 		res, err := conn.PolicyAdd(ctx, api.PolicyAddArgs{
 			ID:        s.ID,
@@ -77,19 +51,51 @@ func runSessionPolicyRule(cmd *cobra.Command, addr, action, door, target string,
 		if asJSON {
 			return printJSONCmd(cmd, mapPolicyRuleResult(res))
 		}
-		scope := "for this session"
-		if once {
-			scope = "once"
-		} else if hasFor {
-			scope = "for " + forDur.String()
-		}
-		verb := "Allowed"
-		if action == "deny" {
-			verb = "Denied"
-		}
-		say(cmd, "%s %s (%s) on %s/%s %s.\n", verb, shown(formatDoorTarget(door, res.Rule.Target, res.Rule.Tools)), res.Rule.ID, shown(h.Name), shown(nameOf(*s)), scope)
+		scope := sessionRuleScopeLabel(once, hasFor, forDur)
+		say(cmd, "%s %s (%s) on %s/%s %s.\n", policyActionVerb(action), shown(formatDoorTarget(door, res.Rule.Target, res.Rule.Tools)), res.Rule.ID, shown(h.Name), shown(nameOf(*s)), scope)
 		return nil
 	})
+}
+
+func previewSessionPolicyRule(ctx context.Context, cmd *cobra.Command, st *client.Store, h client.Host, conn *client.Conn, s *client.Session, action, door, target string, once bool, expiresAt *time.Time, tools []string, asJSON bool) error {
+	snap, err := conn.PolicyList(ctx, s.ID)
+	if err != nil {
+		return err
+	}
+	if err := checkSessionDryRunLocks(st, h, snap, action, door, target); err != nil {
+		return err
+	}
+	mode := ""
+	if len(tools) > 0 {
+		mode = "tools=" + strings.Join(tools, ",")
+	}
+	rule := api.PolicyRule{
+		ID:        api.PolicyRuleID("session", "", action, door, target, mode),
+		Action:    action,
+		Door:      door,
+		Target:    target,
+		Layer:     "session",
+		ExpiresAt: expiresAt,
+		Tools:     tools,
+	}
+	if once {
+		rule.Once = 1
+	}
+	if asJSON {
+		return printJSONCmd(cmd, schema.PolicyRuleResult{V: schema.Version, DryRun: true, Rule: mapPolicyRule(rule)})
+	}
+	say(cmd, "Would %s %s (%s) in %s/%s.\n", action, shown(formatDoorTarget(door, target, tools)), rule.ID, shown(h.Name), shown(nameOf(*s)))
+	return nil
+}
+
+func sessionRuleScopeLabel(once, hasFor bool, forDur time.Duration) string {
+	if once {
+		return "once"
+	}
+	if hasFor {
+		return "for " + forDur.String()
+	}
+	return "for this session"
 }
 
 func checkSessionDryRunLocks(st *client.Store, h client.Host, snap api.PolicySnapshot, action, door, target string) error {
@@ -106,7 +112,12 @@ func checkSessionDryRunLocks(st *client.Store, h client.Host, snap api.PolicySna
 	}
 	cand, err := grant.ParseNetRule(target, false)
 	if err != nil {
-		return nil
+		return &client.UserError{
+			Msg:  "invalid network target: " + err.Error(),
+			Hint: "Check the rule target.",
+			Code: "bad_rule",
+			Kind: client.KindUsage,
+		}
 	}
 	var lockRules []grant.NetRule
 	for _, lk := range snap.Locks {
