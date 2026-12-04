@@ -57,6 +57,7 @@ type Model struct {
 	settingsSeq     uint64
 	settingsApplied uint64
 	configWarn      string
+	configInvalid   bool
 	now             func() time.Time
 	motion, noColor bool
 
@@ -183,7 +184,9 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 	}
 	m.epoch, m.revealAt = m.now(), m.now()
 	m.settings, m.configWarn = readBackendSettings(be)
-	if m.configWarn == "" {
+	if m.configWarn != "" {
+		m.configInvalid = true
+	} else {
 		m.configWarn = oldKeymapWarning(m.settings.Keymap)
 	}
 	m.commands = withKeymap(registry(), m.settings.Keymap)
@@ -217,6 +220,7 @@ func New(ctx context.Context, be Backend, o Options) *Model {
 // Close closes every connection and saves what the launcher saw. Run calls
 // it after the program ends.
 func (m *Model) Close() {
+	m.cancelPreview()
 	m.pauseBg()
 	_ = m.drainHostSaves(true)
 	if w, ok := m.modal.(*wizard); ok {
@@ -310,6 +314,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	before, modal, scr, cur, armed := m.sel, m.modal, m.screen, m.cur, m.quitArmed
 	selIdx, hostSel := m.selIdx, m.hostSel
 	cmd := m.update(msg)
+	if _, wasPreview := modal.(*previewModal); wasPreview && !m.previewOpen() {
+		m.cancelPreview()
+	}
 	if m.sel != before {
 		cmd = tea.Batch(cmd, m.schedulePreview())
 	}

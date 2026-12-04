@@ -92,3 +92,51 @@ func TestPaletteIncludesPolicyLockdownUnbound(t *testing.T) {
 		t.Fatal("policy: lockdown missing from launcher keymap/palette")
 	}
 }
+
+func TestPolicyDriftStillDetectedWithRetiredKeymapWarning(t *testing.T) {
+	be := newFakeBackend()
+	var s client.Settings
+	s.UI.Motion = "off"
+	s.Sandbox.Preset = "balanced"
+	s.Network.Deny = []string{"edited.example.com"}
+	s.Keymap = map[string]any{"session: preview": "space"}
+	be.customSettings = &s
+
+	h := client.Host{Name: "box", SSH: "dev@box"}
+	be.hosts = []client.Host{h}
+	be.state["box"] = &fakeHost{
+		sessions: []client.Session{{
+			ID:         "s-drift",
+			Name:       "drifted",
+			Agent:      "claude",
+			Cwd:        "/work",
+			State:      api.StateWorking,
+			Alive:      true,
+			Since:      ago(time.Minute),
+			CreatedAt:  ago(2 * time.Minute),
+			LayersHash: "0000000000000000000000000000000000000000000000000000000000000000",
+			Wall:       &api.WallInfo{Level: api.LevelProcess, Driver: "bwrap"},
+		}},
+	}
+
+	hs := newHarness(t, be, 120, 28)
+	if hs.m.configWarn == "" || hs.m.configInvalid {
+		t.Fatalf("retired keymap state: configWarn=%q configInvalid=%v, want non-empty warn and configInvalid=false",
+			hs.m.configWarn, hs.m.configInvalid)
+	}
+	out := ansi.Strip(hs.m.View().Content)
+	if !strings.Contains(out, "~ drifted") {
+		t.Fatalf("retired keymap warning suppressed policy drift mark:\n%s", out)
+	}
+
+	// A truly broken config.toml load sets configInvalid and suppresses false drift.
+	seq := hs.m.nextSettingsSeq()
+	_ = hs.m.applySettings(client.DefaultSettings(), "config.toml has an error on line 2", seq)
+	if !hs.m.configInvalid {
+		t.Fatal("broken config.toml did not set configInvalid=true")
+	}
+	outBroken := ansi.Strip(hs.m.View().Content)
+	if strings.Contains(outBroken, "~ drifted") {
+		t.Fatalf("broken config.toml still rendered drift mark:\n%s", outBroken)
+	}
+}

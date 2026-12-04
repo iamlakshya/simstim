@@ -41,14 +41,14 @@ type rowsHostStamp struct {
 }
 
 type rowsCache struct {
-	valid      bool
-	screen     screen
-	cur        string
-	hideExited bool
-	settings   uint64
-	configWarn string
-	stamps     []rowsHostStamp
-	rows       []sessRow
+	valid         bool
+	screen        screen
+	cur           string
+	hideExited    bool
+	settings      uint64
+	configInvalid bool
+	stamps        []rowsHostStamp
+	rows          []sessRow
 }
 
 func hostStampOf(h *hostConn) rowsHostStamp {
@@ -71,7 +71,7 @@ func hostStampOf(h *hostConn) rowsHostStamp {
 func (m *Model) rowsCacheValid() bool {
 	c := &m.rowCache
 	if !c.valid || c.screen != m.screen || c.cur != m.cur || c.hideExited != m.hideExited ||
-		c.settings != m.settingsApplied || c.configWarn != m.configWarn || len(c.stamps) != len(m.hosts) {
+		c.settings != m.settingsApplied || c.configInvalid != m.configInvalid || len(c.stamps) != len(m.hosts) {
 		return false
 	}
 	for i, h := range m.hosts {
@@ -97,7 +97,7 @@ func (m *Model) makeSessRow(h *hostConn, s client.Session, indent bool) sessRow 
 // recorded LayersHash differs from the launcher's current good config.toml
 // and hosts.toml layers (isolation spec 8.8 step 2, 9.4).
 func (m *Model) sessionPolicyDrifted(h *hostConn, s client.Session) bool {
-	if h == nil || m.configWarn != "" {
+	if h == nil || m.configInvalid {
 		return false
 	}
 	return client.SessionPolicyDrifted(m.settings, &h.host, s)
@@ -156,14 +156,14 @@ func (m *Model) rows() []sessRow {
 		stamps = append(stamps, hostStampOf(h))
 	}
 	m.rowCache = rowsCache{
-		valid:      true,
-		screen:     m.screen,
-		cur:        m.cur,
-		hideExited: m.hideExited,
-		settings:   m.settingsApplied,
-		configWarn: m.configWarn,
-		stamps:     stamps,
-		rows:       out,
+		valid:         true,
+		screen:        m.screen,
+		cur:           m.cur,
+		hideExited:    m.hideExited,
+		settings:      m.settingsApplied,
+		configInvalid: m.configInvalid,
+		stamps:        stamps,
+		rows:          out,
 	}
 	return out
 }

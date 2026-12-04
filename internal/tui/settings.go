@@ -51,6 +51,8 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	}
 	m.settingsSeq = seq
 	if warn != "" {
+		m.configInvalid = true
+		m.rowCache.valid = false
 		if warn == m.configWarn {
 			return nil
 		}
@@ -59,6 +61,7 @@ func (m *Model) applySettings(s client.Settings, warn string, seq uint64) tea.Cm
 	}
 	oldMotion := m.settings.UI.Motion
 	m.settings = s
+	m.configInvalid = false
 	m.settingsApplied++
 	m.rowCache.valid = false
 	m.commands = withKeymap(registry(), m.settings.Keymap)

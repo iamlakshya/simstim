@@ -154,6 +154,8 @@ func (w *wizard) onSaved(m *Model, msg hostSavedMsg) tea.Cmd {
 		w.checks = append(w.checks, check{name: "baseline", state: ckNote, detail: msg.baselineWarn})
 	}
 	w.saved = true
+	saved := cloneWizardHost(w.host)
+	w.savedHost = &saved
 	conn := w.takeConn()
 	cmd := m.addHost(w.host, conn, w.info)
 	if h := m.hostByName(w.host.Name); h != nil {

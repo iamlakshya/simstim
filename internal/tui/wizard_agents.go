@@ -256,8 +256,20 @@ func (w *wizard) onActStarted(m *Model, msg actStartedMsg) tea.Cmd {
 	w.starting = false
 	w.finishOp()
 	h := m.hostByName(w.host.Name)
-	if msg.err != nil || msg.s == nil || h == nil {
+	if msg.err != nil {
 		w.err = msg.err
+		return nil
+	}
+	if h == nil {
+		w.err = w.hostErr(h)
+		return nil
+	}
+	if msg.s == nil {
+		w.err = &client.UserError{
+			Msg:  "the host returned no session",
+			Hint: "Try again, or press s to skip.",
+			Code: "start_failed",
+		}
 		return nil
 	}
 	h.sessions = append(h.sessions, *msg.s)

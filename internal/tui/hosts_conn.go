@@ -77,6 +77,7 @@ func (m *Model) adoptConn(h *hostConn, conn Conn, info *client.HostInfo, bumpGen
 		cmds = append(cmds, m.doctor(h))
 	}
 	if m.previewOpen() && m.preview.key.host == h.name() {
+		m.cancelPreview()
 		cmds = append(cmds, m.peek())
 	}
 	return tea.Batch(cmds...), true
@@ -119,6 +120,11 @@ func (m *Model) onConnDone(msg connDoneMsg) tea.Cmd {
 		Code: "closed",
 	}
 	h.backoff = nextBackoff(h.backoff)
+	if m.previewOpen() && m.preview.key.host == h.name() {
+		m.cancelPreview()
+		m.preview.loading = false
+		m.preview.err = h.err
+	}
 	return tea.Batch(m.dropConn(old), m.after(h.backoff, redialMsg{name: h.name(), gen: h.gen}))
 }
 

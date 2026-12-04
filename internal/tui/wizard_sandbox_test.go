@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func newSandboxHarness(t *testing.T, be *sandboxFakeBackend) *harness {
@@ -371,4 +373,168 @@ func TestWizardRootStepDefaultGuards(t *testing.T) {
 			t.Fatalf("pressing r on shared host must require typed confirmation: runs=%d confirm=%v", be.rootRuns.Load(), wz.rootConfirm)
 		}
 	})
+}
+
+type casFakeBackend struct {
+	*sandboxFakeBackend
+	casCalls int
+	casErr   error
+}
+
+func (b *casFakeBackend) SaveHostIfUnchanged(ctx context.Context, expected *client.Host, h client.Host) error {
+	b.casCalls++
+	if expected == nil {
+		return errors.New("expected snapshot was nil")
+	}
+	if b.casErr != nil {
+		return b.casErr
+	}
+	return b.SaveHost(ctx, h)
+}
+
+func TestWizardSandboxSaveUsesCASAndDetectsConcurrentEdit(t *testing.T) {
+	// 1. realBackend.SaveHostIfUnchanged fails closed on concurrent hosts.toml edit.
+	dir := t.TempDir()
+	st := client.NewStore(client.Roots{
+		ConfigDir: filepath.Join(dir, "config"),
+		StateDir:  filepath.Join(dir, "state"),
+	})
+	orig := client.Host{Name: "box", SSH: "me@box"}
+	if err := st.SaveHost(context.Background(), orig); err != nil {
+		t.Fatal(err)
+	}
+	concurrent := orig
+	concurrent.Trusted = true
+	if err := st.SaveHost(context.Background(), concurrent); err != nil {
+		t.Fatal(err)
+	}
+	rbe := realBackend{engine: engine.New(engine.Deps{Store: st})}
+	staleWrite := orig
+	staleWrite.WallFloor = api.LevelProcess
+	err := rbe.SaveHostIfUnchanged(context.Background(), &orig, staleWrite)
+	var ue *client.UserError
+	if !errors.As(err, &ue) || ue.Code != "host_changed" {
+		t.Fatalf("SaveHostIfUnchanged after concurrent edit = %v, want host_changed", err)
+	}
+	gotHost, err := st.FindHost("box")
+	if err != nil || !gotHost.Trusted || gotHost.WallFloor != "" {
+		t.Fatalf("hosts.toml after failed CAS = (%+v, %v), want Trusted=true WallFloor=\"\"", gotHost, err)
+	}
+
+	// 2. Wizard sandbox save routes through hostCASUpdater and surfaces host_changed.
+	base := newFakeBackend()
+	base.probe = client.Platform{OS: "linux", Arch: "amd64", Installed: true}
+	base.installed = true
+	sbe := &sandboxFakeBackend{
+		fakeBackend: base,
+		scriptDir:   t.TempDir(),
+		conn: &sandboxFakeConn{
+			features: map[string]bool{"sandbox": true, api.FeaturePrepare: true},
+			probe: api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0", User: "me",
+				UserManager: true, Linger: true,
+				Walls: []api.WallProbe{{Driver: "bwrap", Level: api.LevelProcess, OK: true}},
+			},
+			prepRes: api.PrepareResult{Level: api.LevelProcess, Driver: "bwrap"},
+		},
+	}
+	cbe := &casFakeBackend{
+		sandboxFakeBackend: sbe,
+		casErr: &client.UserError{
+			Msg:  "box changed while the command ran, so it was not saved",
+			Hint: "Run host show box.",
+			Code: "host_changed",
+		},
+	}
+	hs := &harness{t: t, be: base, clock: now, results: make(chan tea.Msg, 4096)}
+	m := New(context.Background(), cbe, Options{Now: func() time.Time { return hs.clock }})
+	m.after = func(d time.Duration, msg tea.Msg) tea.Cmd { return func() tea.Msg { return timerMsg{d, msg} } }
+	hs.m = m
+	t.Cleanup(m.Close)
+	hs.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+	hs.do(m.Init())
+
+	hs.key("a")
+	hs.typeText("me@box")
+	hs.key("enter", "enter")
+	wz, ok := hs.m.modal.(*wizard)
+	if !ok {
+		t.Fatalf("modal = %T, want *wizard", hs.m.modal)
+	}
+	if cbe.casCalls != 1 {
+		t.Fatalf("SaveHostIfUnchanged calls = %d, want 1", cbe.casCalls)
+	}
+	if wz.step != wzSandboxes || wz.err == nil {
+		t.Fatalf("after CAS conflict: step=%v err=%v, want wzSandboxes with error", wz.step, wz.err)
+	}
+	if hc := hs.m.hostByName("box"); hc == nil || hc.host.WallFloor != "" {
+		t.Fatalf("CAS conflict clobbered in-memory host: %+v", hc)
+	}
+}
+
+func TestWizardSandboxProbeUnsupportedHintUsesHostUpgrade(t *testing.T) {
+	be := newFakeBackend()
+	set := newConnSet()
+	wz := newWizard()
+	// fakeConn does not implement sandboxPreparer.
+	fc := &fakeConn{be: be, name: "box", done: make(chan struct{})}
+	msg := runSandboxProbe(context.Background(), wz, 1, be, set, client.Host{Name: "box"}, fc, "amd64", false, now, func() time.Time { return now })
+	pmsg, ok := msg.(sandboxProbeMsg)
+	if !ok || pmsg.err == nil {
+		t.Fatalf("runSandboxProbe = %#v, want sandboxProbeMsg with error", msg)
+	}
+	_, hint := errText(pmsg.err)
+	if !strings.Contains(hint, "host upgrade ") || strings.Contains(hint, "host add ") {
+		t.Fatalf("unsupported probe hint = %q, want host upgrade", hint)
+	}
+}
+
+func TestWizardOnActStartedNilHostOrSessionSetsError(t *testing.T) {
+	hs := newHarness(t, newFakeBackend(), 80, 24)
+	wz := newWizard()
+	wz.host = client.Host{Name: "missing", SSH: "me@missing"}
+	wz.step = wzRun
+	wz.starting = true
+	wz.seq = 1
+
+	_ = wz.onActStarted(hs.m, actStartedMsg{owner: wz, seq: 1, s: &client.Session{ID: "s1"}})
+	if wz.err == nil {
+		t.Fatal("onActStarted with missing host left w.err nil")
+	}
+
+	// Host exists, but msg.s is nil with msg.err == nil.
+	hs.m.hosts = append(hs.m.hosts, &hostConn{host: client.Host{Name: "box", SSH: "me@box"}})
+	wz.host = client.Host{Name: "box", SSH: "me@box"}
+	wz.err = nil
+	wz.starting = true
+	wz.seq = 2
+	_ = wz.onActStarted(hs.m, actStartedMsg{owner: wz, seq: 2})
+	var ue *client.UserError
+	if !errors.As(wz.err, &ue) || ue.Code != "start_failed" || ue.Hint == "" {
+		t.Fatalf("onActStarted with nil session: w.err = %v, want start_failed with hint", wz.err)
+	}
+}
+
+func TestWizardPasteIntoNameSetsNamedAndPreservesName(t *testing.T) {
+	wz := newWizard()
+	wz.field = 0
+	wz.paste("me@prod.example.com")
+	if got := wz.in[1].value(); got != "prod.example.com" {
+		t.Fatalf("after pasting target, name = %q, want prod.example.com", got)
+	}
+
+	// Focus the Name field, clear it, and paste a custom name.
+	wz.field = 1
+	wz.in[1].set("")
+	wz.paste("my-custom")
+	if !wz.named || wz.in[1].value() != "my-custom" {
+		t.Fatalf("after pasting name: named=%v val=%q, want true / my-custom", wz.named, wz.in[1].value())
+	}
+
+	// Editing the Target field afterwards must not overwrite the pasted Name.
+	wz.field = 0
+	wz.paste("-2")
+	if got := wz.in[1].value(); got != "my-custom" {
+		t.Fatalf("pasted name was overwritten by follow(): got %q, want my-custom", got)
+	}
 }

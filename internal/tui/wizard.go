@@ -59,6 +59,7 @@ type wizard struct {
 	pick    int
 
 	host        client.Host
+	savedHost   *client.Host // last saved snapshot of host in hosts.toml for CAS updates
 	plat        client.Platform
 	checks      []check
 	err         error
@@ -131,10 +132,23 @@ func (w *wizard) busy() bool { return w.run || w.checking }
 
 func (w *wizard) paste(s string) {
 	if w.step == wzWhere && w.field < len(w.in) {
+		before := w.in[w.field].value()
 		w.in[w.field].insert(s)
-		w.follow()
+		if w.in[w.field].value() != before {
+			w.afterWhereEdit()
+		}
 	} else if w.step == wzRootStep && w.rootConfirm {
 		w.rootIn.insert(s)
+	}
+}
+
+func (w *wizard) afterWhereEdit() {
+	switch w.field {
+	case 0:
+		w.pick = -1
+		w.follow()
+	case 1:
+		w.named = true
 	}
 }
 
@@ -294,13 +308,7 @@ func (w *wizard) whereKey(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if w.in[w.field].key(k) {
-		switch w.field {
-		case 0:
-			w.pick = -1
-			w.follow()
-		case 1:
-			w.named = true
-		}
+		w.afterWhereEdit()
 	}
 	return nil
 }

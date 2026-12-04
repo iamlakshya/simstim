@@ -166,7 +166,7 @@ func runSandboxProbe(ctx context.Context, w *wizard, seq int, be Backend, set *c
 			seq:   seq,
 			err: &client.UserError{
 				Msg:  "this host helper does not support sandbox probes",
-				Hint: fmt.Sprintf("Update the host helper with %s host add %s.", brand.Name, client.ShellQuote(hostCfg.Name)),
+				Hint: fmt.Sprintf("Update the host helper with %s host upgrade %s.", brand.Name, client.ShellQuote(hostCfg.Name)),
 				Code: "unsupported",
 				Kind: client.KindFailed,
 			},
@@ -363,64 +363,6 @@ func (w *wizard) onSandboxBoot(m *Model, msg sandboxBootMsg) tea.Cmd {
 	w.host.WallFloor = msg.level
 	w.host.Prepared = w.buildPreparedRecord(msg.level, afterRoot, msg.res, m.now().UTC())
 	return w.saveSandboxHost(m)
-}
-
-func (w *wizard) buildPreparedRecord(level, afterRoot string, res api.PrepareResult, at time.Time) *client.HostPrepared {
-	rt := res.Runtime
-	if rt == "" && w.sandboxProbe != nil && len(w.sandboxProbe.Runtimes) > 0 {
-		rt = w.sandboxProbe.Runtimes[len(w.sandboxProbe.Runtimes)-1]
-	}
-	if rt == "" {
-		rt = w.sandboxRTLabel
-	}
-	arch := res.Arch
-	if arch == "" && w.sandboxProbe != nil {
-		arch = w.sandboxProbe.Arch
-	}
-	if arch == "" {
-		arch = w.plat.Arch
-	}
-	mem := res.MemTotal
-	if mem <= 0 && w.sandboxProbe != nil {
-		mem = w.sandboxProbe.MemTotal
-	}
-	return &client.HostPrepared{
-		Level:          level,
-		LevelAfterRoot: afterRoot,
-		Runtime:        rt,
-		Arch:           arch,
-		MemTotal:       mem,
-		PreparedAt:     at,
-	}
-}
-
-func (w *wizard) saveSandboxHost(m *Model) tea.Cmd {
-	ctx, seq := w.beginSandboxOp(m)
-	be, hostCfg := m.be, w.host
-	return m.bgCmdFrom(ctx, func(cctx context.Context) tea.Msg {
-		if err := cctx.Err(); err != nil {
-			return sandboxSavedMsg{owner: w, seq: seq, host: hostCfg, err: err}
-		}
-		err := be.SaveHost(cctx, hostCfg)
-		return sandboxSavedMsg{owner: w, seq: seq, host: hostCfg, err: err}
-	})
-}
-
-func (w *wizard) onSandboxSaved(m *Model, msg sandboxSavedMsg) tea.Cmd {
-	if !w.owns(msg.owner, msg.seq) || w.step != wzSandboxes || !w.run {
-		return nil
-	}
-	w.run = false
-	w.finishOp()
-	if msg.err != nil {
-		w.err = msg.err
-		return nil
-	}
-	if h := m.hostByName(w.host.Name); h != nil {
-		h.host = msg.host
-		m.rowCache.valid = false
-	}
-	return w.finishSandboxesToReady(m)
 }
 
 func (w *wizard) finishSandboxesToReady(m *Model) tea.Cmd {
