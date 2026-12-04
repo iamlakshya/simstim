@@ -42,7 +42,7 @@ func TestForkStoppedCopyDeadlineAndReservationRefreshDuringStart(t *testing.T) {
 		forkParentAliveFunc = func(string) bool { return false }
 		t.Cleanup(func() { forkParentAliveFunc = origAlive })
 
-		_, _, err := copyForkChildrenData(parent, []string{"cpyc2345"})
+		_, _, _, err := copyForkChildrenData(parent, []string{"cpyc2345"})
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("copyForkChildrenData err = %v, want timeout error", err)
 		}
@@ -229,12 +229,45 @@ func TestHost2ForkCopyValidationAndStartTimeoutAndPolicyErrors(t *testing.T) {
 		t.Fatalf("malformed fork.copy reply = %v, want fork_failed", err)
 	}
 
-	// 2. Copied == false from fork.copy must fail with fork_failed.
-	forkCopyRequestFunc = func(string, string, any, time.Duration) (json.RawMessage, error) {
+	// 2. Copied == false from fork.copy must fail with fork_failed and remove admitted child.
+	var noCopyChildID string
+	forkCopyRequestFunc = func(_ string, _ string, args any, _ time.Duration) (json.RawMessage, error) {
+		noCopyChildID = args.(ForkCopyRequest).Children[0]
 		return json.RawMessage(`{"copied":false}`), nil
 	}
 	if _, err := Fork(api.ForkArgs{ID: parent.ID}); !errors.As(err, &pe) || pe.Code != "fork_failed" {
 		t.Fatalf("Copied=false fork.copy reply = %v, want fork_failed", err)
+	}
+	if _, statErr := os.Stat(paths.SessionDir(noCopyChildID)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Copied=false child dir still exists: %v", statErr)
+	}
+
+	// 2b. Transport/timeout error from running supervisor leaves rollback to
+	// supervisor and retains the child manifest instead of deleting concurrently.
+	var transportChildID string
+	forkCopyRequestFunc = func(_ string, _ string, args any, _ time.Duration) (json.RawMessage, error) {
+		transportChildID = args.(ForkCopyRequest).Children[0]
+		return nil, errors.New("read unix: i/o timeout")
+	}
+	if _, err := Fork(api.ForkArgs{ID: parent.ID}); !errors.As(err, &pe) || pe.Code != "fork_failed" {
+		t.Fatalf("transport error fork.copy = %v, want fork_failed", err)
+	}
+	if _, statErr := os.Stat(paths.Manifest(transportChildID)); statErr != nil {
+		t.Fatalf("child manifest was removed on ambiguous transport failure: %v", statErr)
+	}
+	_ = removeSessionDir(paths.SessionDir(transportChildID))
+
+	// 2c. Structured proto.Error refusal from supervisor confirms supervisor is done and cleans up child.
+	var refusedChildID string
+	forkCopyRequestFunc = func(_ string, _ string, args any, _ time.Duration) (json.RawMessage, error) {
+		refusedChildID = args.(ForkCopyRequest).Children[0]
+		return nil, &proto.Error{Code: "sandbox_stopped", Message: "stopped"}
+	}
+	if _, err := Fork(api.ForkArgs{ID: parent.ID}); !errors.As(err, &pe) || pe.Code != "sandbox_stopped" {
+		t.Fatalf("refused fork.copy = %v, want sandbox_stopped", err)
+	}
+	if _, statErr := os.Stat(paths.SessionDir(refusedChildID)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("refused child dir still exists after terminal supervisor refusal: %v", statErr)
 	}
 
 	// 3. Startup timeout (waitStarted returns still-StateStarting manifest with AgentPID=0) must fail and clean up.

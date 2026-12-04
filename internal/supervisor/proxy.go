@@ -199,7 +199,8 @@ func (s *Supervisor) handleRequest(sessionID string, conn net.Conn, r *bufio.Rea
 	case api.OpPulled:
 		s.handlePulled(sessionID, w, req)
 	case "fork.copy":
-		s.handleForkCopy(w, req)
+		s.handleForkCopyConn(conn, r, w, req)
+		return false
 	case "refs":
 		s.handleRefs(w, req)
 	case api.OpImageSave:

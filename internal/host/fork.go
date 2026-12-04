@@ -125,11 +125,13 @@ func Fork(a api.ForkArgs) (*api.ForkResult, error) {
 	}
 	refresher := startForkReservationRefresher(admitted)
 	defer refresher.stop()
-	livePolicy, copied, err := copyForkChildrenData(parent, childIDs)
+	livePolicy, copied, cleanupLocally, err := copyForkChildrenData(parent, childIDs)
 	if err != nil {
 		refresher.stop()
-		if cleanErr := cleanupForkChildren(admitted, copied); cleanErr != nil {
-			err = appendForkCleanupError(err, cleanErr)
+		if cleanupLocally {
+			if cleanErr := cleanupForkChildren(admitted, copied); cleanErr != nil {
+				err = appendForkCleanupError(err, cleanErr)
+			}
 		}
 		return nil, err
 	}
@@ -272,29 +274,40 @@ func appendForkCleanupError(err, cleanErr error) error {
 	return fmt.Errorf("%w (cleanup failed: %w)", err, cleanErr)
 }
 
-func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse, map[string]bool, error) {
+// copyForkChildrenData copies parent's workspace/disk and state for childIDs.
+// It returns cleanupLocally=true only when the caller owns rollback (stopped
+// parent copy, or the running supervisor returned a terminal protocol reply).
+// On transport errors, timeouts, or unreadable replies from a running
+// supervisor, cleanupLocally is false so Fork retains child manifests and
+// leaves rollback to the supervisor rather than deleting directories while the
+// supervisor may still be copying.
+func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse, map[string]bool, bool, error) {
 	if forkParentAliveFunc(parent.ID) {
 		raw, cerr := forkCopyRequestFunc(parent.ID, "fork.copy", ForkCopyRequest{Children: childIDs}, forkCopyTimeout)
 		if cerr != nil {
 			var pe *proto.Error
 			if errors.As(cerr, &pe) {
-				return ForkCopyResponse{}, nil, pe
+				var copied map[string]bool
+				if pe.Code == "bad_request" || pe.Code == "sandbox_stopped" || pe.Code == "bad_policy" || pe.Code == "unknown_op" {
+					copied = map[string]bool{}
+				}
+				return ForkCopyResponse{}, copied, true, pe
 			}
-			return ForkCopyResponse{}, nil, UserError("fork_failed", "copying the running sandbox failed: "+cerr.Error(),
+			return ForkCopyResponse{}, nil, false, UserError("fork_failed", "copying the running sandbox failed: "+cerr.Error(),
 				"Check the session logs and try again.")
 		}
 		var resp ForkCopyResponse
 		if err := json.Unmarshal(raw, &resp); err != nil {
-			return ForkCopyResponse{}, nil, UserError("fork_failed",
+			return ForkCopyResponse{}, nil, false, UserError("fork_failed",
 				"copying the running sandbox returned an unreadable reply: "+err.Error(),
 				"Check the session logs and try again.")
 		}
 		if !resp.Copied {
-			return ForkCopyResponse{}, nil, UserError("fork_failed",
+			return ForkCopyResponse{}, map[string]bool{}, true, UserError("fork_failed",
 				"the running sandbox did not confirm that its files were copied",
 				"Check the session logs and try again.")
 		}
-		return resp, nil, nil
+		return resp, nil, true, nil
 	}
 	copyCtx, cancelCopy := context.WithTimeout(context.Background(), forkCopyTimeout)
 	defer cancelCopy()
@@ -303,15 +316,15 @@ func copyForkChildrenData(parent *Manifest, childIDs []string) (ForkCopyResponse
 		copied[cid] = true
 		if cerr := CopyForkSessionDataContext(copyCtx, parent, cid, nil); cerr != nil {
 			if errors.Is(cerr, context.DeadlineExceeded) {
-				return ForkCopyResponse{}, copied, UserError("fork_failed",
+				return ForkCopyResponse{}, copied, true, UserError("fork_failed",
 					fmt.Sprintf("copying the session timed out after %s", forkCopyTimeout),
 					"Check free disk space and host load, then try again.")
 			}
-			return ForkCopyResponse{}, copied, UserError("fork_failed", "copying the session failed: "+cerr.Error(),
+			return ForkCopyResponse{}, copied, true, UserError("fork_failed", "copying the session failed: "+cerr.Error(),
 				"Check free disk space on the host and try again.")
 		}
 	}
-	return ForkCopyResponse{}, copied, nil
+	return ForkCopyResponse{}, copied, true, nil
 }
 
 func startAdmittedForkChildren(items []api.ForkItem, admitted []plannedForkChild, livePolicy ForkCopyResponse, secrets map[string]api.Secret, sourceReclaimable int64, refresher *forkReservationRefresher) error {

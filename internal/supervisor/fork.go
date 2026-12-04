@@ -1,10 +1,12 @@
 package supervisor
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -31,6 +33,31 @@ const (
 // or failed renewal, thaws the source, and returns the parent's merged live
 // policy TOML so children inherit live grants (isolation spec 6.5).
 func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
+	s.handleForkCopyContext(context.Background(), w, req)
+}
+
+func (s *Supervisor) handleForkCopyConn(conn net.Conn, r *bufio.Reader, w *proto.Writer, req proto.Request) {
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	defer cancelReq()
+
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		if r != nil {
+			_, _ = r.ReadByte()
+			cancelReq()
+		}
+	}()
+
+	s.handleForkCopyContext(reqCtx, w, req)
+
+	if conn != nil {
+		_ = conn.SetReadDeadline(time.Now())
+	}
+	<-watchDone
+}
+
+func (s *Supervisor) handleForkCopyContext(parentCtx context.Context, w *proto.Writer, req proto.Request) {
 	fail := func(code, msg, hint string) {
 		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, Error: &proto.Error{Code: code, Message: msg, Hint: hint}})
 	}
@@ -62,7 +89,7 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 	}
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Minute)
 	defer cancel()
 
 	policyTOML, liveLayers, perr := s.snapshotPolicyForFork(ctx, &parentSnap)
@@ -74,7 +101,9 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 	ownAccount := parentSnap.Wall != nil && parentSnap.Wall.OwnAccount
 	copyFn := s.opt.ForkCopyFunc
 	if copyFn == nil {
-		copyFn = host.CopyForkSessionData
+		copyFn = func(parent *host.Manifest, childID string, onProgress func() error) error {
+			return host.CopyForkSessionDataContext(ctx, parent, childID, onProgress)
+		}
 	}
 
 	thaw, onProgress, renewStop, renewErr, ferr := s.freezeForFork(ctx, driver)
@@ -113,9 +142,19 @@ func (s *Supervisor) handleForkCopy(w *proto.Writer, req proto.Request) {
 		return
 	}
 
-	s.audit.Record(AuditEntry{Event: "fork", Session: s.id, Detail: strings.Join(a.Children, ",")})
+	if ctx.Err() != nil {
+		_ = s.cleanupForkChildren(ctx, a.Children, copiedSlotChildren, ownAccount)
+		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: "fork copy cancelled by caller"})
+		return
+	}
+
 	res, _ := json.Marshal(host.ForkCopyResponse{Copied: true, PolicyTOML: policyTOML, Layers: liveLayers})
-	_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	if werr := w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res}); werr != nil {
+		_ = s.cleanupForkChildren(ctx, a.Children, copiedSlotChildren, ownAccount)
+		s.audit.Record(AuditEntry{Event: "fork_failed", Session: s.id, Detail: api.CleanText("fork copy reply failed: "+werr.Error(), maxDetailRunes)})
+		return
+	}
+	s.audit.Record(AuditEntry{Event: "fork", Session: s.id, Detail: strings.Join(a.Children, ",")})
 }
 
 func copyForkChildren(

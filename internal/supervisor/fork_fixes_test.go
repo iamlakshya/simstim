@@ -1,6 +1,7 @@
 package supervisor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -306,5 +307,74 @@ func TestSnapshotPolicyForForkFailsClosedOnEgressSnapshotError(t *testing.T) {
 	}
 	if _, _, err := s.snapshotPolicyForFork(context.Background(), parent); err == nil {
 		t.Fatal("snapshotPolicyForFork succeeded when egress PolicySnapshot failed; want fail-closed error")
+	}
+}
+
+func TestHandleForkCopyConnCancelsAndRollsBackOnPeerDisconnect(t *testing.T) {
+	childID := host.NewID()
+	copyStarted := make(chan struct{})
+	copyCancelled := make(chan error, 1)
+
+	fx := newCheckpointTestFixture(t, 5, Options{
+		ForkCopyFunc: func(_ *host.Manifest, cid string, onProgress func() error) error {
+			if err := paths.EnsurePrivateDir(paths.SessionDir(cid)); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(paths.SessionDir(cid), "partial.dat"), []byte("x"), 0o600); err != nil {
+				return err
+			}
+			close(copyStarted)
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if err := onProgress(); err != nil {
+					copyCancelled <- err
+					return err
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			return nil
+		},
+	})
+
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	args, _ := json.Marshal(host.ForkCopyRequest{Children: []string{childID}})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fx.s.handleForkCopyConn(serverConn, bufio.NewReader(serverConn), proto.NewWriter(serverConn), proto.Request{
+			ID:   1,
+			Op:   "fork.copy",
+			Args: args,
+		})
+	}()
+
+	select {
+	case <-copyStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fork copy did not start")
+	}
+
+	// Simulate requester timeout/disconnect by closing the client end of the socket.
+	_ = clientConn.Close()
+
+	select {
+	case err := <-copyCancelled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("copy cancel err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing peer conn did not cancel in-flight supervisor fork.copy")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handleForkCopyConn did not exit after peer disconnect")
+	}
+
+	if _, err := os.Stat(paths.SessionDir(childID)); !os.IsNotExist(err) {
+		t.Fatalf("supervisor did not roll back child dir %s after peer disconnect: err=%v", childID, err)
 	}
 }
