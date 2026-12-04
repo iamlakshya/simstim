@@ -213,25 +213,15 @@ func pickAgent(a NewArgs) (argv []string, kind string, agent agents.Agent, known
 // terminal's identity, the session's own variables and those of the agent's
 // inline mode. It also returns the TERM it chose.
 func sessionEnv(a NewArgs, id string, login []string, agent agents.Agent, inline bool) (env []string, term string) {
-	term = a.Term
-	if !HasTerminfo(term) {
-		term = "xterm-256color"
-	}
-	colorterm := a.ColorTerm
-	if colorterm == "" {
-		colorterm = "truecolor"
-	}
+	var colorterm string
+	term, colorterm = resolveTerminalEnv(a)
 	extra := map[string]string{
 		"TERM": term, "COLORTERM": colorterm,
 		"TERM_PROGRAM": a.TermProgram, "TERM_PROGRAM_VERSION": a.TermProgramVersion,
 		// Only the hook socket: guest init places hook.sock in GuestRuntimeDir (spec 21.6).
 		brand.Env("SESSION"): id, brand.Env("HOOK_SOCK"): paths.GuestHookSocket(id),
 	}
-	if inline {
-		for k, v := range agent.Inline.Env {
-			extra[k] = v
-		}
-	}
+	applyAgentEnv(extra, agent, inline, false, false)
 	return AgentEnv(login, extra), term
 }
 

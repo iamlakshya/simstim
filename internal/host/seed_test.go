@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
@@ -268,5 +270,39 @@ func TestFilterSandboxEnvProtectsIdentityAndBrowser(t *testing.T) {
 		if v, exists := got[blocked]; exists {
 			t.Errorf("protected var %s leaked into SandboxEnv with value %q", blocked, v)
 		}
+	}
+}
+
+func TestConfigureSeedRepoFailsOnMissingPatchAndSkipsEmptyPatch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	destDir := t.TempDir()
+	initCmd := exec.Command("git", "init", destDir)
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+
+	// Missing PatchPath must fail closed with seed_failed.
+	missingPatch := filepath.Join(t.TempDir(), "missing.patch")
+	err := configureSeedRepo(context.Background(), &seedCloneArgs{
+		DestDir:   destDir,
+		PatchPath: missingPatch,
+	})
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != "seed_failed" {
+		t.Fatalf("configureSeedRepo(missing patch) = %#v, want seed_failed", err)
+	}
+
+	// Empty existing patch file succeeds without invoking git apply.
+	emptyPatch := filepath.Join(t.TempDir(), "empty.patch")
+	if err := os.WriteFile(emptyPatch, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureSeedRepo(context.Background(), &seedCloneArgs{
+		DestDir:   destDir,
+		PatchPath: emptyPatch,
+	}); err != nil {
+		t.Fatalf("configureSeedRepo(empty patch): %v", err)
 	}
 }

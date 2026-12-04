@@ -109,7 +109,11 @@ func configureSeedRepo(ctx context.Context, a *seedCloneArgs) error {
 		}
 	}
 	if a.PatchPath != "" {
-		if st, err := os.Stat(a.PatchPath); err == nil && st.Size() > 0 {
+		st, err := os.Stat(a.PatchPath)
+		if err != nil {
+			return asUserError(err, "seed_failed", "Check the uncommitted changes in your local repository and try again.")
+		}
+		if st.Size() > 0 {
 			if _, err := gitRun(ctx, a.DestDir, "apply", "--whitespace=nowarn", "--", a.PatchPath); err != nil {
 				return asUserError(err, "seed_failed", "Check the uncommitted changes in your local repository and try again.")
 			}
@@ -194,7 +198,7 @@ func StartDeferred(a api.SessionStartArgs) (*SessionInfo, error) {
 		return nil, err
 	}
 	stageDir := paths.StageDir(a.ID)
-	defer os.RemoveAll(stageDir)
+	defer func() { _ = removeSessionDir(stageDir) }()
 
 	if err := applyDeferredWorkspace(m, stageDir, a); err != nil {
 		return nil, err

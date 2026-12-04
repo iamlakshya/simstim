@@ -193,7 +193,7 @@ func swapDirAtomic(src, dst, parent, backupPrefix string) error {
 		return fmt.Errorf("rename %s into %s: %w", src, dst, err)
 	}
 	if backup != "" {
-		_ = removeReadOnlyTree(backup)
+		_ = removeSessionDir(backup)
 	}
 	return nil
 }

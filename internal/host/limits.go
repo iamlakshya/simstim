@@ -124,6 +124,75 @@ func resolveSessionLimits(askedMem int64, askedCPUs int, diskMax int64, kind str
 	}
 }
 
+// resolveTerminalEnv returns the effective TERM and COLORTERM values for a.
+func resolveTerminalEnv(a NewArgs) (term, colorterm string) {
+	term = a.Term
+	if !HasTerminfo(term) {
+		term = "xterm-256color"
+	}
+	colorterm = a.ColorTerm
+	if colorterm == "" {
+		colorterm = "truecolor"
+	}
+	return term, colorterm
+}
+
+// baseTerminalEnvMap builds the shared terminal identity variables for walled
+// and joined sessions, returning the chosen TERM alongside the map.
+func baseTerminalEnvMap(a NewArgs) (map[string]string, string) {
+	term, colorterm := resolveTerminalEnv(a)
+	vars := map[string]string{
+		"TERM":      term,
+		"COLORTERM": colorterm,
+	}
+	if a.TermProgram != "" {
+		vars["TERM_PROGRAM"] = a.TermProgram
+	}
+	if a.TermProgramVersion != "" {
+		vars["TERM_PROGRAM_VERSION"] = a.TermProgramVersion
+	}
+	return vars, term
+}
+
+// applyAgentEnv merges optional inline, sandbox and proxy environment defaults
+// from agent into vars.
+func applyAgentEnv(vars map[string]string, agent agents.Agent, inline, sandboxVars, proxyVars bool) {
+	if inline {
+		for k, v := range agent.Inline.Env {
+			if v != "" {
+				vars[k] = v
+			}
+		}
+	}
+	if sandboxVars {
+		for k, v := range agent.SandboxEnv {
+			if v != "" {
+				vars[k] = v
+			}
+		}
+	}
+	if proxyVars {
+		for k, v := range agent.ProxyEnv {
+			if v != "" {
+				vars[k] = v
+			}
+		}
+	}
+}
+
+func sortedEnvMap(vars map[string]string) []string {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+vars[k])
+	}
+	return out
+}
+
 // applyUserAndIdentityEnv merges user-configured env vars into base and always
 // forces the session's identity variables (and BROWSER on walled sessions) on
 // top so identity vars win over all layers (spec 17.2).

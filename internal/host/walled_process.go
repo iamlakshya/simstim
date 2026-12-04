@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -90,8 +89,12 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 		return nil, err
 	}
 	defer func() {
-		if err != nil && cleanupUnadmittedSession(id, gi) && len(missing) > 0 {
-			removeFolders(missing)
+		if err != nil {
+			var cleaned bool
+			cleaned, err = cleanupUnadmittedSession(err, id, gi)
+			if cleaned && len(missing) > 0 {
+				removeFolders(missing)
+			}
 		}
 	}()
 
@@ -102,6 +105,7 @@ func newSandboxedWalled(a NewArgs, level, driver, ver string) (_ *SessionInfo, e
 	}
 	sessSetup, err := resolveSandboxedSetupHooks(a, wsHost, wsGuest, wsHost == paths.WorkDir(id), gi)
 	if err != nil {
+		gi = nil // resolveSandboxedSetupHooks already called discardWorktreeOnErr
 		return nil, err
 	}
 	guestCwd, err := resolveMirrorGuestCwd(a.GuestCwd, wsGuest)
@@ -388,53 +392,20 @@ func processWalledEnv(a NewArgs, id, guestHome string, extraPathDirs []string, a
 	if guestHome == "" {
 		guestHome = process.GuestHome
 	}
-	term = a.Term
-	if !HasTerminfo(term) {
-		term = "xterm-256color"
-	}
-	colorterm := a.ColorTerm
-	if colorterm == "" {
-		colorterm = "truecolor"
-	}
+	vars, term := baseTerminalEnvMap(a)
 	pathDirs := append([]string(nil), extraPathDirs...)
 	for _, d := range []string{"/usr/local/bin", "/usr/bin", "/bin"} {
 		pathDirs = appendUnique(pathDirs, d)
 	}
-	vars := map[string]string{
-		"HOME":               guestHome,
-		"USER":               "agent",
-		"LOGNAME":            "agent",
-		"LANG":               "C.UTF-8",
-		"PATH":               strings.Join(pathDirs, string(os.PathListSeparator)),
-		"TERM":               term,
-		"COLORTERM":          colorterm,
-		brand.Env("SESSION"): id,
-	}
+	vars["HOME"] = guestHome
+	vars["USER"] = "agent"
+	vars["LOGNAME"] = "agent"
+	vars["LANG"] = "C.UTF-8"
+	vars["PATH"] = strings.Join(pathDirs, string(os.PathListSeparator))
+	vars[brand.Env("SESSION")] = id
 	maps.Copy(vars, sandbox.ProxyEnv(process.GuestProxyURL, agent.ProxyEnv))
-	maps.Copy(vars, agent.SandboxEnv)
-	if a.TermProgram != "" {
-		vars["TERM_PROGRAM"] = a.TermProgram
-	}
-	if a.TermProgramVersion != "" {
-		vars["TERM_PROGRAM_VERSION"] = a.TermProgramVersion
-	}
-	if inline {
-		for k, v := range agent.Inline.Env {
-			if v != "" {
-				vars[k] = v
-			}
-		}
-	}
-	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	env = make([]string, 0, len(keys))
-	for _, k := range keys {
-		env = append(env, k+"="+vars[k])
-	}
-	return env, term
+	applyAgentEnv(vars, agent, inline, true, false)
+	return sortedEnvMap(vars), term
 }
 
 func resolveSandboxedWallImage(a NewArgs) (api.ImageRecord, string, error) {

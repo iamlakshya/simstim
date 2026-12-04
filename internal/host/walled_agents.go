@@ -221,10 +221,9 @@ func checkMicroVMJoinedAgent(primary *Manifest, agent agents.Agent) error {
 	if _, err := AgentsDiskPath(primary.Agents); err != nil {
 		return agentNotInSandboxError(primary, agent)
 	}
-	if rec, err := ImageStore().LatestAgentsDisk(); err == nil && rec.Digest == primary.Agents {
-		if len(rec.Agents) > 0 && !slices.Contains(rec.Agents, agent.Kind) {
-			return agentNotInSandboxError(primary, agent)
-		}
+	rec, err := ImageStore().AgentsDiskRecord(primary.Agents)
+	if err != nil || len(rec.Agents) == 0 || !slices.Contains(rec.Agents, agent.Kind) {
+		return agentNotInSandboxError(primary, agent)
 	}
 	return nil
 }

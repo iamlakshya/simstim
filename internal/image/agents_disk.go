@@ -233,8 +233,50 @@ func (s *Store) writeAgentsDiskLocked(ctx context.Context, agentsDir, mkfsBin, f
 		Agents:       agentKinds,
 		BuiltAt:      s.now(),
 	}
+	if err := writeJSONAtomic(filepath.Join(agentsDir, hexDigest+".json"), rec); err != nil {
+		return api.AgentsDiskRecord{}, fmt.Errorf("save agents disk record: %w", err)
+	}
 	if err := writeJSONAtomic(filepath.Join(agentsDir, "latest.json"), rec); err != nil {
 		return api.AgentsDiskRecord{}, fmt.Errorf("save latest agents disk record: %w", err)
+	}
+	return rec, nil
+}
+
+// AgentsDiskRecord returns the persisted metadata record for the agents disk
+// identified by digest ("sha256:<hex>" or "<hex>"). It reads the per-digest
+// sidecar `<hex>.json`, falling back to `latest.json` only when the sidecar
+// does not exist yet and `latest.json` matches digest.
+func (s *Store) AgentsDiskRecord(digest string) (api.AgentsDiskRecord, error) {
+	hexDigest := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(digest), "sha256:"))
+	if !isHex64(hexDigest) {
+		return api.AgentsDiskRecord{}, agentsDiskError(fmt.Sprintf("invalid agents disk digest %q", digest), "Rebuild the agents disk on the host.", nil)
+	}
+	root, err := os.OpenRoot(s.AgentsDir())
+	if err != nil {
+		return api.AgentsDiskRecord{}, fmt.Errorf("open agents disk store: %w", err)
+	}
+	defer root.Close()
+	b, rerr := root.ReadFile(hexDigest + ".json")
+	if rerr != nil {
+		if errors.Is(rerr, os.ErrNotExist) {
+			if latest, lerr := s.LatestAgentsDisk(); lerr == nil {
+				latestHex := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(latest.Digest), "sha256:"))
+				if latestHex == hexDigest {
+					return latest, nil
+				}
+			}
+		}
+		return api.AgentsDiskRecord{}, fmt.Errorf("read agents disk record %s: %w", hexDigest, rerr)
+	}
+	var rec api.AgentsDiskRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		return api.AgentsDiskRecord{}, fmt.Errorf("decode agents disk record %s: %w", hexDigest, err)
+	}
+	if rec.Digest != "" {
+		gotHex := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(rec.Digest), "sha256:"))
+		if gotHex != hexDigest {
+			return api.AgentsDiskRecord{}, fmt.Errorf("agents disk record %s has mismatched digest %q", hexDigest, rec.Digest)
+		}
 	}
 	return rec, nil
 }
@@ -285,6 +327,7 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 	}
 	var removed []string
 	var removeErrs []error
+	presentDisks := map[string]bool{}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -294,6 +337,7 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 			continue
 		}
 		if hexName == latestHex || keepHexes[hexName] {
+			presentDisks[hexName] = true
 			continue
 		}
 		if rerr := os.Remove(filepath.Join(agentsDir, e.Name())); rerr != nil {
@@ -303,7 +347,22 @@ func (s *Store) PruneAgentsDisks(keepHexes map[string]bool) ([]string, error) {
 			removeErrs = append(removeErrs, fmt.Errorf("remove agents disk %s: %w", e.Name(), rerr))
 			continue
 		}
+		if rerr := os.Remove(filepath.Join(agentsDir, hexName+".json")); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			removeErrs = append(removeErrs, fmt.Errorf("remove agents disk record %s.json: %w", hexName, rerr))
+		}
 		removed = append(removed, "sha256:"+hexName)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		hexName, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !isHex64(hexName) || hexName == latestHex || keepHexes[hexName] || presentDisks[hexName] {
+			continue
+		}
+		if rerr := os.Remove(filepath.Join(agentsDir, e.Name())); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			removeErrs = append(removeErrs, fmt.Errorf("remove agents disk record %s: %w", e.Name(), rerr))
+		}
 	}
 	sort.Strings(removed)
 	return removed, errors.Join(removeErrs...)

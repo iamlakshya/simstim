@@ -103,7 +103,7 @@ func materializeTarGzAgent(ctx context.Context, kind, version, binName string, a
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = removeReadOnlyTree(tmpDir)
+			_ = removeSessionDir(tmpDir)
 		}
 	}()
 
@@ -426,39 +426,4 @@ func installExtractedDir(tmpDir, targetDir string) error {
 		return fmt.Errorf("install extracted agent %s: %w", targetDir, err)
 	}
 	return nil
-}
-
-func removeReadOnlyTree(dir string) error {
-	if root, err := os.OpenRoot(dir); err == nil {
-		makeDirsWritableInRoot(root, ".")
-		_ = root.Close()
-	}
-	//nolint:gosec // G302: restore owner rwx on temporary or stale dir before removal
-	_ = os.Chmod(dir, 0o700)
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("remove %s: %w", dir, err)
-	}
-	return nil
-}
-
-func makeDirsWritableInRoot(root *os.Root, rel string) {
-	f, err := root.Open(rel)
-	if err != nil {
-		return
-	}
-	entries, rerr := f.ReadDir(-1)
-	_ = f.Close()
-	if rerr != nil {
-		return
-	}
-	for _, de := range entries {
-		child := de.Name()
-		if rel != "." {
-			child = rel + "/" + de.Name()
-		}
-		if fi, err := root.Lstat(child); err == nil && fi.Mode().IsDir() {
-			_ = root.Chmod(child, 0o700)
-			makeDirsWritableInRoot(root, child)
-		}
-	}
 }

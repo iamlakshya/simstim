@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/process"
 )
 
 // SpawnSocketRequest is the payload sent by the host helper to a running
@@ -169,7 +171,15 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 			return nil, nerr
 		}
 	}
-	childEnv, term := buildChildEnv(a, agent, inline, isWallNone(primary))
+	hostName := a.HostName
+	if hostName == "" {
+		hostName = primary.HostName
+	}
+	sandboxName := primary.SandboxName
+	if sandboxName == "" {
+		sandboxName = primary.Name
+	}
+	childEnv, term := buildChildEnv(primary, a, id, kind, hostName, sandboxName, agent, inline)
 
 	now := time.Now().UTC()
 	var wallCopy *WallRecord
@@ -187,6 +197,8 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		ID:          id,
 		Name:        name,
 		SandboxOf:   primary.ID,
+		HostName:    hostName,
+		SandboxName: sandboxName,
 		Task:        strings.TrimSpace(a.Task),
 		CreatedAt:   now,
 		HostVersion: version.Version,
@@ -290,40 +302,19 @@ func socketPeerRole(id string) (live bool, role string) {
 	return true, h.Role
 }
 
-func buildChildEnv(a NewArgs, agent agents.Agent, inline, wallNone bool) ([]string, string) {
-	term := a.Term
-	if !HasTerminfo(term) {
-		term = "xterm-256color"
-	}
-	colorterm := a.ColorTerm
-	if colorterm == "" {
-		colorterm = "truecolor"
-	}
-	childEnv := []string{
-		"TERM=" + term,
-		"COLORTERM=" + colorterm,
-	}
-	if a.TermProgram != "" {
-		childEnv = append(childEnv, "TERM_PROGRAM="+a.TermProgram)
-	}
-	if a.TermProgramVersion != "" {
-		childEnv = append(childEnv, "TERM_PROGRAM_VERSION="+a.TermProgramVersion)
-	}
-	if inline {
-		for k, v := range agent.Inline.Env {
-			if v != "" {
-				childEnv = append(childEnv, k+"="+v)
-			}
+func buildChildEnv(primary *Manifest, a NewArgs, id, kind, hostName, sandboxName string, agent agents.Agent, inline bool) ([]string, string) {
+	vars, term := baseTerminalEnvMap(a)
+	walled := !isWallNone(primary)
+	applyAgentEnv(vars, agent, inline, walled, walled)
+	browserPath := ""
+	if walled {
+		if primary != nil && primary.Wall != nil && primary.Wall.Driver == "plain" {
+			browserPath = filepath.Join(paths.GuestRuntimeDir(primary.ID), "browser")
+		} else {
+			browserPath = process.GuestRunDir() + "/browser"
 		}
 	}
-	if !wallNone {
-		for k, v := range agent.ProxyEnv {
-			if v != "" {
-				childEnv = append(childEnv, k+"="+v)
-			}
-		}
-	}
-	return childEnv, term
+	return applyUserAndIdentityEnvWithBrowser(sortedEnvMap(vars), a.Env, id, hostName, kind, sandboxName, browserPath), term
 }
 
 func encodeSecretEnv(secrets map[string]api.Secret) []string {

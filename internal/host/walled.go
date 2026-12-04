@@ -311,8 +311,12 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	}
 	var gi *GitInfo
 	defer func() {
-		if err != nil && cleanupUnadmittedSession(id, gi) && cleanupDir != nil {
-			cleanupDir()
+		if err != nil {
+			var cleaned bool
+			cleaned, err = cleanupUnadmittedSession(err, id, gi)
+			if cleaned && cleanupDir != nil {
+				cleanupDir()
+			}
 		}
 	}()
 	if a.Worktree {
@@ -328,6 +332,7 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 	}
 	sessHooks, err := setupHooks(a, cwd, gi)
 	if err != nil {
+		gi = nil // setupHooks already called discardWorktreeOnErr
 		return nil, err
 	}
 	guestHome := filepath.Join(paths.SessionDir(id), "home")
@@ -399,19 +404,22 @@ func newPlainWalled(a NewArgs) (_ *SessionInfo, err error) {
 
 // cleanupUnadmittedSession removes pre-created session directories and git
 // worktrees when New fails before persisting manifest.json (for example on an
-// admission refusal), and reports whether the session was unadmitted so callers
-// apply the same guard to any extra workspace folders they created.
-// Post-admission errors that keep a StateErrored manifest leave the session
-// directory untouched.
-func cleanupUnadmittedSession(id string, gi *GitInfo) bool {
+// admission refusal), reports whether the session was unadmitted so callers
+// apply the same guard to any extra workspace folders they created, and
+// surfaces any worktree-discard failure via worktreeStays. Post-admission
+// errors that keep a StateErrored manifest leave the session directory
+// untouched.
+func cleanupUnadmittedSession(cause error, id string, gi *GitInfo) (bool, error) {
 	if _, statErr := os.Stat(paths.Manifest(id)); !errors.Is(statErr, os.ErrNotExist) {
-		return false
+		return false, cause
 	}
 	if gi != nil {
-		_, _ = removeWorktree(gi)
+		if derr := discardWorktree(gi); derr != nil {
+			cause = worktreeStays(cause, gi)
+		}
 	}
 	_ = removeSessionDir(paths.SessionDir(id))
-	return true
+	return true, cause
 }
 
 func resolvePlainSSHKeys(requested, secrets []string) ([]string, error) {
@@ -446,49 +454,21 @@ func walledSearchPath() string {
 // walledEnv constructs the agent's environment from the fixed base of spec 4.2,
 // never from LoginEnv.
 func walledEnv(a NewArgs, id, guestHome, resolvedBin string, agent agents.Agent, inline bool) (env []string, term string) {
-	term = a.Term
-	if !HasTerminfo(term) {
-		term = "xterm-256color"
-	}
-	colorterm := a.ColorTerm
-	if colorterm == "" {
-		colorterm = "truecolor"
-	}
+	vars, term := baseTerminalEnvMap(a)
 	pathDirs := []string{"/usr/local/bin", "/usr/bin", "/bin"}
 	if binDir := filepath.Dir(resolvedBin); binDir != "" && binDir != "." && !slices.Contains(pathDirs, binDir) {
 		pathDirs = append([]string{binDir}, pathDirs...)
 	}
 	// Fixed base from spec 4.2: HOME, USER, LOGNAME, LANG, PATH, terminal vars,
-	// session ID, and optional agent inline vars. Guest init sets HOOK_SOCK.
-	env = []string{
-		"HOME=" + guestHome,
-		"USER=agent",
-		"LOGNAME=agent",
-		"LANG=C.UTF-8",
-		"PATH=" + strings.Join(pathDirs, string(os.PathListSeparator)),
-		"TERM=" + term,
-		"COLORTERM=" + colorterm,
-		brand.Env("SESSION") + "=" + id,
-	}
-	if a.TermProgram != "" {
-		env = append(env, "TERM_PROGRAM="+a.TermProgram)
-	}
-	if a.TermProgramVersion != "" {
-		env = append(env, "TERM_PROGRAM_VERSION="+a.TermProgramVersion)
-	}
-	if inline {
-		for k, v := range agent.Inline.Env {
-			if v != "" {
-				env = append(env, k+"="+v)
-			}
-		}
-	}
-	for k, v := range agent.SandboxEnv {
-		if v != "" {
-			env = append(env, k+"="+v)
-		}
-	}
-	return env, term
+	// session ID, and optional agent inline/sandbox vars. Guest init sets HOOK_SOCK.
+	vars["HOME"] = guestHome
+	vars["USER"] = "agent"
+	vars["LOGNAME"] = "agent"
+	vars["LANG"] = "C.UTF-8"
+	vars["PATH"] = strings.Join(pathDirs, string(os.PathListSeparator))
+	vars[brand.Env("SESSION")] = id
+	applyAgentEnv(vars, agent, inline, true, false)
+	return sortedEnvMap(vars), term
 }
 
 func cleanWalledRuntimeFiles(id string) {

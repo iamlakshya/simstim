@@ -44,10 +44,10 @@ func RemoveGuestSeedStage(id string) {
 	dir := GuestSeedStageDir(id)
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
-			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			_ = removeSessionDir(filepath.Join(dir, e.Name()))
 		}
 	}
-	_ = os.RemoveAll(dir)
+	_ = removeSessionDir(dir)
 }
 
 // stageSandboxedReposForGuest prepares staged git bundles, uncommitted patches

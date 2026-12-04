@@ -35,7 +35,7 @@ func materializeNPMAgent(kind, version, binName string, asset agents.ReleaseAsse
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = removeReadOnlyTree(tmpDir)
+			_ = removeSessionDir(tmpDir)
 		}
 	}()
 

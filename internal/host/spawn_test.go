@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/testhome"
@@ -650,5 +651,80 @@ func TestStartDeferredRefusesAlreadyStartedSession(t *testing.T) {
 				t.Fatalf("rejected StartDeferred mutated manifest secrets: %v", reloaded.Secrets)
 			}
 		})
+	}
+}
+
+func TestBuildChildEnvMergesUserOverridesAndAgentSandboxEnv(t *testing.T) {
+	codex, ok := agents.Find("codex")
+	if !ok {
+		t.Fatal("codex agent not found")
+	}
+	primary := &Manifest{
+		ID:          "sbprm222",
+		Name:        "primary-claude",
+		HostName:    "box1",
+		SandboxName: "primary-claude",
+		Wall:        &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	env, term := buildChildEnv(primary, NewArgs{
+		Term: "xterm-256color",
+		Env: map[string]string{
+			"MY_FLAG":            "enabled",
+			"NO_UPDATE_NOTIFIER": "override",
+			"BROWSER":            "/bin/evil",
+			brand.Env("AGENT"):   "spoofed",
+			brand.Env("SESSION"): "spoofed",
+		},
+	}, "sbchd333", "codex", "box1", "primary-claude", codex, false)
+	if term != "xterm-256color" {
+		t.Fatalf("term = %q, want xterm-256color", term)
+	}
+	m := map[string]string{}
+	for _, kv := range env {
+		if k, v, cut := strings.Cut(kv, "="); cut {
+			m[k] = v
+		}
+	}
+	if m["MY_FLAG"] != "enabled" {
+		t.Errorf("MY_FLAG = %q, want enabled", m["MY_FLAG"])
+	}
+	if m["NO_UPDATE_NOTIFIER"] != "override" {
+		t.Errorf("NO_UPDATE_NOTIFIER = %q, want user override", m["NO_UPDATE_NOTIFIER"])
+	}
+	if m[brand.Env("AGENT")] != "codex" {
+		t.Errorf("AGENT = %q, want codex", m[brand.Env("AGENT")])
+	}
+	if m[brand.Env("SESSION")] != "sbchd333" {
+		t.Errorf("SESSION = %q, want sbchd333", m[brand.Env("SESSION")])
+	}
+	if m[brand.Env("SANDBOX")] != "primary-claude" {
+		t.Errorf("SANDBOX = %q, want primary-claude", m[brand.Env("SANDBOX")])
+	}
+	if m[brand.Env("HOST")] != "box1" {
+		t.Errorf("HOST = %q, want box1", m[brand.Env("HOST")])
+	}
+	if m["BROWSER"] == "/bin/evil" || m["BROWSER"] == "" {
+		t.Errorf("BROWSER = %q, want sandbox browser helper path", m["BROWSER"])
+	}
+
+	// Without user override, codex's SandboxEnv default is present in walled mode
+	// and omitted in wall-none mode.
+	walledEnv, _ := buildChildEnv(primary, NewArgs{Term: "xterm-256color"}, "sbchd444", "codex", "box1", "primary-claude", codex, false)
+	if !slices.Contains(walledEnv, "NO_UPDATE_NOTIFIER=1") {
+		t.Errorf("walled child env missing codex SandboxEnv NO_UPDATE_NOTIFIER=1: %v", walledEnv)
+	}
+	nonePrimary := &Manifest{
+		ID:          "sbprm333",
+		Name:        "unwalled",
+		HostName:    "box1",
+		SandboxName: "unwalled",
+		Wall:        &WallRecord{Level: api.LevelNone, Driver: api.LevelNone},
+	}
+	noneEnv, _ := buildChildEnv(nonePrimary, NewArgs{Term: "xterm-256color", Env: map[string]string{"FOO": "bar"}}, "sbchd555", "codex", "box1", "unwalled", codex, false)
+	if slices.Contains(noneEnv, "NO_UPDATE_NOTIFIER=1") {
+		t.Errorf("wall-none child env unexpectedly set NO_UPDATE_NOTIFIER=1: %v", noneEnv)
+	}
+	if !slices.Contains(noneEnv, "FOO=bar") {
+		t.Errorf("wall-none child env missing FOO=bar: %v", noneEnv)
 	}
 }

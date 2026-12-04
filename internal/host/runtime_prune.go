@@ -52,7 +52,7 @@ func PruneRuntime() ([]string, error) {
 
 func removeArtefactEntry(p string) error {
 	if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
-		return removeReadOnlyTree(p)
+		return removeSessionDir(p)
 	}
 	if err := os.Remove(p); err != nil {
 		return fmt.Errorf("remove %s: %w", p, err)

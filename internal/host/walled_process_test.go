@@ -420,10 +420,10 @@ func TestNewSandboxedWalledUnusedIDWorktreeNameAndAdmittedCleanup(t *testing.T) 
 
 	// cleanupUnadmittedSession returns false once admitted (preserving created
 	// workspace folders) and true when unadmitted.
-	if cleanupUnadmittedSession(info.ID, nil) {
+	if cleaned, _ := cleanupUnadmittedSession(nil, info.ID, nil); cleaned {
 		t.Fatalf("cleanupUnadmittedSession(%s) = true for admitted session, want false", info.ID)
 	}
-	if !cleanupUnadmittedSession("unadmit1", nil) {
+	if cleaned, _ := cleanupUnadmittedSession(nil, "unadmit1", nil); !cleaned {
 		t.Fatal("cleanupUnadmittedSession(unadmit1) = false for unadmitted session, want true")
 	}
 
@@ -538,5 +538,53 @@ func TestSandboxedShellUsesImageShellAndIgnoresHostLoginShell(t *testing.T) {
 	}
 	if len(mSh.Agent.Argv) == 0 || mSh.Agent.Argv[0] != "/bin/sh" {
 		t.Fatalf("newSandboxedWalled shell argv (sh-only) = %v, want /bin/sh", mSh.Agent.Argv)
+	}
+}
+
+func TestCleanupUnadmittedSessionDiscardsDirtyWorktreeAndReportsFailure(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
+	repo := initWorktreeTestRepo(t)
+	id := NewID()
+	gi, err := makeWorktree(repo, "dirty-unadmitted", id, "")
+	if err != nil {
+		t.Fatalf("makeWorktree: %v", err)
+	}
+	// Simulate an untracked file copied by .worktreeinclude into the fresh worktree.
+	if err := os.WriteFile(filepath.Join(gi.Worktree, ".env.local"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+		t.Fatal(err)
+	}
+
+	cause := UserError("capacity", "host is full", "Try again later.")
+	cleaned, got := cleanupUnadmittedSession(cause, id, gi)
+	if !cleaned || got != cause {
+		t.Fatalf("cleanupUnadmittedSession = (%v, %v), want (true, %v)", cleaned, got, cause)
+	}
+	if _, err := os.Stat(gi.Worktree); !os.IsNotExist(err) {
+		t.Fatalf("dirty unadmitted worktree still exists: stat err = %v", err)
+	}
+	if branches := wtGit(t, repo, "branch", "--list", gi.Branch); strings.TrimSpace(branches) != "" {
+		t.Fatalf("unadmitted branch %s was not deleted: %q", gi.Branch, branches)
+	}
+	if _, err := os.Stat(paths.SessionDir(id)); !os.IsNotExist(err) {
+		t.Fatalf("session dir still exists after cleanupUnadmittedSession: %v", err)
+	}
+
+	// When discardWorktree fails, cleanupUnadmittedSession surfaces worktreeStays.
+	failID := NewID()
+	keptWT := filepath.Join(t.TempDir(), "wt-kept")
+	if err := os.MkdirAll(keptWT, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fakeGI := &GitInfo{RepoRoot: filepath.Join(t.TempDir(), "missing-repo"), Worktree: keptWT, Branch: "kept-branch"}
+	cleaned, wrapped := cleanupUnadmittedSession(cause, failID, fakeGI)
+	var pe *proto.Error
+	if !cleaned || !errors.As(wrapped, &pe) || !strings.Contains(pe.Message, fakeGI.Worktree) || !strings.Contains(pe.Message, fakeGI.Branch) {
+		t.Fatalf("wrapped = (%v, %#v), want (true, worktreeStays note naming %s and %s)", cleaned, wrapped, fakeGI.Worktree, fakeGI.Branch)
 	}
 }

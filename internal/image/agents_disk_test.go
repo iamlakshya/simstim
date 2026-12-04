@@ -256,3 +256,73 @@ func TestBuildPinnedAgentsDiskContainsNoHostPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsDiskPerDigestRecordAndPruneSidecars(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	store := NewStore(filepath.Join(t.TempDir(), "store"))
+
+	claudeDir := t.TempDir()
+	claudeBin := filepath.Join(claudeDir, "claude")
+	if err := os.WriteFile(claudeBin, []byte("#!/bin/sh\necho claude\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexDir := t.TempDir()
+	codexBin := filepath.Join(codexDir, "codex")
+	if err := os.WriteFile(codexBin, []byte("#!/bin/sh\necho codex\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := AgentsDiskOptions{AllowExt4Fallback: true}
+	rec1, err := store.BuildAgentsDisk(context.Background(), []AgentSource{
+		{Kind: "claude", BinaryName: "claude", BinaryPath: claudeBin, Pinned: true},
+	}, opts)
+	if err != nil {
+		t.Fatalf("BuildAgentsDisk(1): %v", err)
+	}
+	rec2, err := store.BuildAgentsDisk(context.Background(), []AgentSource{
+		{Kind: "claude", BinaryName: "claude", BinaryPath: claudeBin, Pinned: true},
+		{Kind: "codex", BinaryName: "codex", BinaryPath: codexBin, Pinned: true},
+	}, opts)
+	if err != nil {
+		t.Fatalf("BuildAgentsDisk(2): %v", err)
+	}
+	if rec1.Digest == rec2.Digest {
+		t.Fatalf("expected distinct digests, both %s", rec1.Digest)
+	}
+
+	// Non-latest disk still loads its own per-digest agent inventory.
+	got1, err := store.AgentsDiskRecord(rec1.Digest)
+	if err != nil {
+		t.Fatalf("AgentsDiskRecord(rec1): %v", err)
+	}
+	if len(got1.Agents) != 1 || got1.Agents[0] != "claude" {
+		t.Fatalf("AgentsDiskRecord(rec1).Agents = %v, want [claude]", got1.Agents)
+	}
+	got2, err := store.AgentsDiskRecord(rec2.Digest)
+	if err != nil {
+		t.Fatalf("AgentsDiskRecord(rec2): %v", err)
+	}
+	if len(got2.Agents) != 2 {
+		t.Fatalf("AgentsDiskRecord(rec2).Agents = %v, want [claude codex]", got2.Agents)
+	}
+
+	// Pruning without keeping rec1 deletes both rec1's image and its .json sidecar,
+	// while retaining rec2's image and sidecar.
+	removed, err := store.PruneAgentsDisks(nil)
+	if err != nil {
+		t.Fatalf("PruneAgentsDisks: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != rec1.Digest {
+		t.Fatalf("PruneAgentsDisks removed = %v, want [%s]", removed, rec1.Digest)
+	}
+	hex1 := strings.TrimPrefix(rec1.Digest, "sha256:")
+	if _, err := os.Stat(filepath.Join(store.AgentsDir(), hex1+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected pruned sidecar %s.json to be removed, stat err = %v", hex1, err)
+	}
+	if _, err := store.AgentsDiskRecord(rec1.Digest); err == nil {
+		t.Fatal("AgentsDiskRecord(pruned) unexpectedly succeeded")
+	}
+	if _, err := store.AgentsDiskRecord(rec2.Digest); err != nil {
+		t.Fatalf("AgentsDiskRecord(latest) after prune: %v", err)
+	}
+}

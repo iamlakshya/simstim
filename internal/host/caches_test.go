@@ -94,3 +94,56 @@ func TestRemoveSessionDirReadOnlyCacheAndSymlinkSafety(t *testing.T) {
 		t.Fatalf("outside dir permissions changed to %o, want 0555 (symlink must never be followed)", fi.Mode().Perm())
 	}
 }
+
+func TestRemoveSessionDirReadOnlyRootDirAndGuestSeedStage(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+
+	roRoot := filepath.Join(tmp, "ro-root")
+	nested := filepath.Join(roRoot, "sub")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roRoot, "top.txt"), []byte("top"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "leaf.txt"), []byte("leaf"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nested, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roRoot, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roRoot, 0o700)
+		_ = os.Chmod(nested, 0o700)
+	})
+
+	if err := removeSessionDir(roRoot); err != nil {
+		t.Fatalf("removeSessionDir(0500 root): %v", err)
+	}
+	if _, err := os.Stat(roRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("roRoot still exists after removeSessionDir: err=%v", err)
+	}
+
+	// RemoveGuestSeedStage also cleans up read-only untracked subdirectories.
+	id := NewID()
+	stageSub := filepath.Join(GuestSeedStageDir(id), "untracked", "ro-sub")
+	if err := os.MkdirAll(stageSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageSub, "f.txt"), []byte("x"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stageSub, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stageSub, 0o700) })
+
+	RemoveGuestSeedStage(id)
+	if _, err := os.Stat(GuestSeedStageDir(id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GuestSeedStageDir still exists after RemoveGuestSeedStage: err=%v", err)
+	}
+}
