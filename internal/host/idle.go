@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +29,9 @@ func runIdleCmd(ctx context.Context, name string, args ...string) (string, error
 	out := newCappedBuffer(64<<10, nil)
 	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
+	if err != nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
+		return strings.TrimSpace(out.String()), fmt.Errorf("%s timed out after %s: %w", name, idleCmdTimeout, cctx.Err())
+	}
 	return strings.TrimSpace(out.String()), err
 }
 
@@ -227,10 +228,14 @@ func IdleSetup(after string) (string, error) {
 	if out, err := runIdleCmd(ctx, "systemctl", "--user", "enable", "--now", idleUnit("timer")); err != nil {
 		return "", fmt.Errorf("enable the idle timer: %w: %s", err, out)
 	}
-	if !canPowerOff() {
-		return fmt.Sprintf("idle stop is set to %s, but it cannot power off without passwordless sudo", d), nil
+	switch perm, detail := probePowerOffPermission(ctx); perm {
+	case powerOffAllowed:
+		return fmt.Sprintf("powers off after %s with no client connected and no session working", d), nil
+	case powerOffRefused:
+		return fmt.Sprintf("idle stop is set to %s, but it cannot run `sudo -n systemctl poweroff` without a password", d), nil
+	default:
+		return fmt.Sprintf("idle stop is set to %s, but could not check `sudo -n systemctl poweroff` permission: %s", d, detail), nil
 	}
-	return fmt.Sprintf("powers off after %s with no client connected and no session working", d), nil
 }
 
 func disableIdleStop(ctx context.Context) (string, error) {
@@ -286,9 +291,38 @@ func idleAfter() time.Duration {
 	return d
 }
 
-func canPowerOff() bool {
-	_, err := runIdleCmd(context.Background(), "sudo", "-n", "true")
-	return err == nil
+type powerOffPermission int
+
+const (
+	powerOffAllowed powerOffPermission = iota
+	powerOffRefused
+	powerOffUnknown
+)
+
+func probePowerOffPermission(ctx context.Context) (powerOffPermission, string) {
+	out, err := runIdleCmd(ctx, "sudo", "-n", "-l", "systemctl", "poweroff")
+	if err == nil {
+		return powerOffAllowed, ""
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return powerOffRefused, "sudo is not installed"
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		low := strings.ToLower(out)
+		if out == "" ||
+			strings.Contains(low, "password is required") ||
+			strings.Contains(low, "not allowed to execute") ||
+			strings.Contains(low, "may not run sudo") ||
+			strings.Contains(low, "not in the sudoers") ||
+			strings.Contains(low, "command not found") {
+			return powerOffRefused, out
+		}
+	}
+	if out != "" {
+		return powerOffUnknown, out
+	}
+	return powerOffUnknown, err.Error()
 }
 
 // IdleDoctor is the doctor's line about idle stop, or nil when it is off.
@@ -297,11 +331,25 @@ func IdleDoctor() []Check {
 	if d == 0 {
 		return nil
 	}
-	if !canPowerOff() {
-		return []Check{{ID: "idle-stop", Name: "idle stop", Detail: fmt.Sprintf("set to %s, but there is no passwordless sudo, so the host never powers off", d),
-			Fix: "allow your user `sudo -n systemctl poweroff`, or turn it off: " + brand.Name + " host idle <host> never"}}
+	fix := "Allow your user `sudo -n systemctl poweroff`, or turn it off with `" + brand.Name + " host set <host> idle=never`."
+	switch perm, detail := probePowerOffPermission(context.Background()); perm {
+	case powerOffAllowed:
+		return []Check{{ID: "idle-stop", Name: "idle stop", OK: true, Detail: fmt.Sprintf("powers off after %s with no client and no working session", d)}}
+	case powerOffRefused:
+		return []Check{{
+			ID:     "idle-stop",
+			Name:   "idle stop",
+			Detail: fmt.Sprintf("set to %s, but `sudo -n systemctl poweroff` is not allowed without a password, so the host never powers off", d),
+			Fix:    fix,
+		}}
+	default:
+		return []Check{{
+			ID:     "idle-stop",
+			Name:   "idle stop",
+			Detail: fmt.Sprintf("set to %s, but could not check `sudo -n systemctl poweroff` permission: %s", d, detail),
+			Fix:    fix,
+		}}
 	}
-	return []Check{{ID: "idle-stop", Name: "idle stop", OK: true, Detail: fmt.Sprintf("powers off after %s with no client and no working session", d)}}
 }
 
 // IdleCheck runs the check once, at now.
@@ -427,64 +475,4 @@ func procDirOwnedByUID(pdir string, uid int) bool {
 func isClientCmdline(b []byte) bool {
 	argv := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
 	return len(argv) >= 2 && filepath.Base(argv[0]) == brand.HostBinary && (argv[1] == "bridge" || argv[1] == "attach")
-}
-
-// RunIdle runs `idle check --after D`, `idle setup D|never` or `idle status`.
-func RunIdle(args []string) (string, error) {
-	if len(args) == 0 {
-		return "", errors.New("usage: idle check --after <duration> | setup <duration|never> | status")
-	}
-	switch args[0] {
-	case "check":
-		after, err := parseIdleCheckArgs(args[1:])
-		if err != nil {
-			return "", err
-		}
-		if after <= 0 {
-			return "idle stop is off", nil
-		}
-		return IdleCheck(after, time.Now())
-	case "setup":
-		if len(args) != 2 {
-			return "", errors.New("usage: idle setup <duration|never>")
-		}
-		return IdleSetup(args[1])
-	case "status":
-		if len(args) != 1 {
-			return "", errors.New("usage: idle status")
-		}
-		if d := idleAfter(); d > 0 {
-			return fmt.Sprintf("idle stop after %s; passwordless sudo: %v", d, canPowerOff()), nil
-		}
-		return "idle stop is off", nil
-	}
-	return "", fmt.Errorf("unknown idle command %q", args[0])
-}
-
-func parseIdleCheckArgs(args []string) (time.Duration, error) {
-	fs := flag.NewFlagSet("idle check", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var (
-		afterRaw string
-		afterSet bool
-	)
-	fs.Func("after", "", func(v string) error {
-		afterRaw = v
-		afterSet = true
-		return nil
-	})
-	if err := fs.Parse(args); err != nil {
-		return 0, fmt.Errorf("usage: idle check [--after <duration>]: %w", err)
-	}
-	if fs.NArg() > 0 {
-		return 0, fmt.Errorf("usage: idle check [--after <duration>]: unexpected argument %q", fs.Arg(0))
-	}
-	if !afterSet {
-		return idleAfter(), nil
-	}
-	d, err := time.ParseDuration(afterRaw)
-	if err != nil {
-		return 0, fmt.Errorf("read the idle time: %w", err)
-	}
-	return d, nil
 }

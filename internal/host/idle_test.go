@@ -273,6 +273,7 @@ func TestRunIdleCheckValidatesFlagsAndRejectsStrayArgs(t *testing.T) {
 func TestHost2IdleQuotingDisableErrorsFootprintAndCorruptState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	rtDir := filepath.Join(home, "run")
 	t.Setenv("XDG_RUNTIME_DIR", rtDir)
@@ -335,5 +336,46 @@ func TestHost2IdleQuotingDisableErrorsFootprintAndCorruptState(t *testing.T) {
 	}
 	if _, err := IdleCheck(30*time.Minute, time.Now()); err == nil || !strings.Contains(err.Error(), "parse idle state") {
 		t.Fatalf("IdleCheck(corrupt idle.json) = %v, want parse error", err)
+	}
+
+	// 5. IdleDoctor and idle status probe `sudo -n -l systemctl poweroff` and distinguish
+	// allowed, refused, and unreadable permission outcomes (and recommend `host set`).
+	svc, _ := IdleUnits("/usr/local/bin/helper", 30*time.Minute)
+	if err := os.WriteFile(filepath.Join(userUnitDir(), idleUnit("service")), []byte(svc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sudoBin := filepath.Join(binDir, "sudo")
+	// Least-privilege sudo: permits `-n -l systemctl poweroff` while refusing `-n true`.
+	if err := os.WriteFile(sudoBin, []byte("#!/bin/sh\nif [ \"$*\" = \"-n -l systemctl poweroff\" ]; then echo /usr/bin/systemctl poweroff; exit 0; fi\necho 'sudo: a password is required' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if chks := IdleDoctor(); len(chks) != 1 || !chks[0].OK {
+		t.Fatalf("IdleDoctor(least-privilege sudo) = %+v, want OK", chks)
+	}
+	if msg, err := RunIdle([]string{"status"}); err != nil || !strings.HasSuffix(msg, "passwordless sudo: true") {
+		t.Fatalf("RunIdle(status, allowed) = (%q, %v), want true", msg, err)
+	}
+	// Refusal: password required.
+	if err := os.WriteFile(sudoBin, []byte("#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chksRefused := IdleDoctor()
+	if len(chksRefused) != 1 || chksRefused[0].OK || !strings.Contains(chksRefused[0].Detail, "not allowed without a password") {
+		t.Fatalf("IdleDoctor(refused) = %+v, want refused detail", chksRefused)
+	}
+	wantFix := "Allow your user `sudo -n systemctl poweroff`, or turn it off with `" + brand.Name + " host set <host> idle=never`."
+	if chksRefused[0].Fix != wantFix {
+		t.Fatalf("IdleDoctor Fix = %q, want %q", chksRefused[0].Fix, wantFix)
+	}
+	// Unreadable sudoers / probe failure: distinct from refusal.
+	if err := os.WriteFile(sudoBin, []byte("#!/bin/sh\necho 'sudo: parse error in /etc/sudoers' >&2\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chksUnknown := IdleDoctor()
+	if len(chksUnknown) != 1 || chksUnknown[0].OK || !strings.Contains(chksUnknown[0].Detail, "could not check") {
+		t.Fatalf("IdleDoctor(unreadable) = %+v, want unreadable detail", chksUnknown)
+	}
+	if msg, err := RunIdle([]string{"status"}); err != nil || !strings.Contains(msg, "passwordless sudo: unknown (") {
+		t.Fatalf("RunIdle(status, unreadable) = (%q, %v), want unknown", msg, err)
 	}
 }
