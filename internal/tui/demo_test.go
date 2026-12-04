@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -164,7 +165,7 @@ func TestDemoAgentUsesKeysFilterForDetach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := &demoInput{keys: make(chan []byte, 4), wantRead: make(chan struct{}, 4)}
+	in := &demoInput{keys: make(chan []byte, 4)}
 	in.keys <- []byte{0x1c}
 	in.keys <- []byte("hi")
 	in.keys <- []byte{0x1d}
@@ -175,7 +176,7 @@ func TestDemoAgentUsesKeysFilterForDetach(t *testing.T) {
 	}
 
 	// Default detach key also matches xterm modifyOtherKeys sequence for Ctrl+\.
-	in2 := &demoInput{keys: make(chan []byte, 2), wantRead: make(chan struct{}, 2)}
+	in2 := &demoInput{keys: make(chan []byte, 2)}
 	in2.keys <- []byte("\x1b[27;5;92~")
 	a2 := &demoAgent{out: devNull}
 	a2.run(context.Background(), in2)
@@ -247,5 +248,44 @@ func TestRunDemoWithUsesOptionsStreamsAndNoColor(t *testing.T) {
 	}
 	if !gotNoColor {
 		t.Fatal("RunDemoWith did not propagate Options.NoColor into the demo model")
+	}
+}
+
+func TestDemoAgentBoundsInputAndSent(t *testing.T) {
+	a := &demoAgent{s: newDemoBackend(false).sessions["homelab"][0]}
+	a.key([]byte(strings.Repeat("a", maxDemoInputRunes+500)))
+	if len(a.input) != maxDemoInputRunes {
+		t.Fatalf("input length = %d, want %d", len(a.input), maxDemoInputRunes)
+	}
+	row := a.inputRow(80, 24)
+	if !strings.Contains(row, strings.Repeat("a", 74)) {
+		t.Fatalf("inputRow did not show tail of capped input: %q", row)
+	}
+	for i := range maxDemoSent + 25 {
+		a.input = nil
+		a.key([]byte(fmt.Sprintf("prompt-%d\r", i)))
+	}
+	if len(a.sent) != maxDemoSent {
+		t.Fatalf("sent length = %d, want %d", len(a.sent), maxDemoSent)
+	}
+	if got := a.sent[len(a.sent)-1]; got != fmt.Sprintf("prompt-%d", maxDemoSent+24) {
+		t.Fatalf("last sent = %q", got)
+	}
+	scr := a.screen(80, 24)
+	if !strings.Contains(scr, fmt.Sprintf("prompt-%d", maxDemoSent+24)) {
+		t.Fatalf("screen missing latest prompt")
+	}
+}
+
+func TestDemoRenameMissingSessionReturnsError(t *testing.T) {
+	be := newDemoBackend(false)
+	c, err := be.Dial(context.Background(), client.Host{Name: "homelab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ue *client.UserError
+	err = c.RenameSession(context.Background(), "missing-id", "nope")
+	if !errors.As(err, &ue) || ue.Code != "session_not_found" {
+		t.Fatalf("RenameSession(missing) = %v, want session_not_found UserError", err)
 	}
 }

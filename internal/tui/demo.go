@@ -309,9 +309,10 @@ func (c *demoConn) RenameSession(_ context.Context, id, name string) error {
 	for i, s := range c.be.sessions[c.host] {
 		if s.ID == id {
 			c.be.sessions[c.host][i].Name = name
+			return nil
 		}
 	}
-	return nil
+	return demoNoSuchSession()
 }
 
 func (c *demoConn) Doctor(context.Context) (client.HostInfo, error) {

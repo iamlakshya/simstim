@@ -3,10 +3,8 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/muesli/cancelreader"
@@ -77,29 +75,15 @@ func checkAttachInput(in *os.File) error {
 }
 
 type attachInput struct {
-	in       *os.File
-	cr       cancelreader.CancelReader
-	wantRead chan struct{}
-	stop     chan struct{}
-	readDone chan struct{}
-
-	mu       sync.Mutex
-	reading  bool
-	stopping bool
-	readErr  error
-}
-
-func isNormalAttachReadEnd(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, cancelreader.ErrCanceled)
+	stream   *keyread.Stream
+	readDone <-chan struct{}
 }
 
 func (ai *attachInput) err() error {
-	if ai == nil {
+	if ai == nil || ai.stream == nil {
 		return nil
 	}
-	ai.mu.Lock()
-	defer ai.mu.Unlock()
-	return ai.readErr
+	return ai.stream.Err()
 }
 
 // startAttachInput opens the reader but leaves its first read parked until ask.
@@ -108,66 +92,22 @@ func startAttachInput(in *os.File, ch chan []byte, tr *attachTrace) (*attachInpu
 	if err := checkAttachInput(in); err != nil {
 		return nil, err
 	}
-	cr, err := openAttachReader(in)
+	s, err := keyread.StartStream(in, keyread.StreamOptions{
+		Open:        openAttachReader,
+		Ch:          ch,
+		BufSize:     32 << 10,
+		ReleaseWait: attachReleaseWait,
+		OnRead:      tr.stdin,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read the terminal: %w", err)
+		return nil, err
 	}
-	ai := &attachInput{
-		in:       in,
-		cr:       cr,
-		wantRead: make(chan struct{}, 1),
-		stop:     make(chan struct{}),
-		readDone: make(chan struct{}),
-	}
-	go func() {
-		defer close(ai.readDone)
-		buf := make([]byte, 32<<10)
-		for {
-			select {
-			case <-ai.wantRead:
-			case <-ai.stop:
-				return
-			}
-			ai.mu.Lock()
-			if ai.stopping {
-				ai.mu.Unlock()
-				return
-			}
-			ai.reading = true
-			ai.mu.Unlock()
-
-			n, err := cr.Read(buf)
-
-			ai.mu.Lock()
-			ai.reading = false
-			if err != nil && !ai.stopping && !isNormalAttachReadEnd(err) {
-				ai.readErr = fmt.Errorf("read the terminal: %w", err)
-			}
-			ai.mu.Unlock()
-			if n > 0 {
-				tr.stdin(n)
-				select {
-				case ch <- append([]byte(nil), buf[:n]...):
-				case <-ai.stop:
-					return
-				}
-			}
-			if err != nil {
-				close(ch)
-				return
-			}
-		}
-	}()
-	return ai, nil
+	return &attachInput{stream: s, readDone: s.Done()}, nil
 }
 
 func (ai *attachInput) ask() {
-	if ai == nil {
-		return
-	}
-	select {
-	case ai.wantRead <- struct{}{}:
-	default:
+	if ai != nil && ai.stream != nil {
+		ai.stream.Ask()
 	}
 }
 
@@ -175,36 +115,10 @@ func (ai *attachInput) ask() {
 // When the read cannot be stopped, the reader stays open and recorded for
 // ai.in rather than race with its close, and finish reports stuck = true.
 func (ai *attachInput) finish() (stuck bool) {
-	ai.mu.Lock()
-	ai.stopping = true
-	reading := ai.reading
-	ai.mu.Unlock()
-	close(ai.stop)
-	if !reading {
-		<-ai.readDone
-		_ = ai.cr.Close()
+	if ai == nil || ai.stream == nil {
 		return false
 	}
-	var cause error
-	if ai.cr.Cancel() {
-		select {
-		case <-ai.readDone:
-			_ = ai.cr.Close()
-			return false
-		case <-time.After(attachReleaseWait):
-			cause = keyread.ErrReadGoesOn
-		}
-	} else {
-		select {
-		case <-ai.readDone:
-			_ = ai.cr.Close()
-			return false
-		default:
-			cause = keyread.ErrCannotCancel
-		}
-	}
-	keyread.HoldStuck(ai.in, ai.cr.Close, ai.readDone, cause)
-	return true
+	return ai.stream.Finish()
 }
 
 // onKeys handles bytes from the local terminal; ok is false when it closed.

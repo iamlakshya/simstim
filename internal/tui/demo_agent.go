@@ -102,6 +102,10 @@ const (
 	keyNone  keyChange = iota
 	keyTyped           // the input line
 	keySent            // the transcript too: Enter sent a prompt
+
+	// Bounds on the made-up agent's in-memory input line and prompt history.
+	maxDemoInputRunes = 4096
+	maxDemoSent       = 200
 )
 
 // run draws the screen, and draws it again when the terminal's size changes
@@ -175,14 +179,21 @@ func (a *demoAgent) key(k []byte) keyChange {
 		switch {
 		case (r == '\r' || r == '\n') && len(a.input) > 0:
 			a.sent = append(a.sent, string(a.input))
-			a.input = nil
+			if len(a.sent) > maxDemoSent {
+				tail := make([]string, maxDemoSent)
+				copy(tail, a.sent[len(a.sent)-maxDemoSent:])
+				a.sent = tail
+			}
+			a.input = a.input[:0]
 			change = keySent
 		case (r == 0x7f || r == 0x08) && len(a.input) > 0:
 			a.input = a.input[:len(a.input)-1]
 			change = max(change, keyTyped)
 		case r != utf8.RuneError && unicode.IsPrint(r):
-			a.input = append(a.input, r)
-			change = max(change, keyTyped)
+			if len(a.input) < maxDemoInputRunes {
+				a.input = append(a.input, r)
+				change = max(change, keyTyped)
+			}
 		}
 	}
 	return change
@@ -196,7 +207,14 @@ func demoScreen(s client.Session, cols, rows int) string {
 
 // screen is the agent's whole screen, cols by rows, as its own bytes.
 func (a *demoAgent) screen(cols, rows int) string {
-	talk := demoTalk(a.s, a.sent)
+	sent := a.sent
+	if rows >= 6 && cols >= 20 {
+		room := rows - 5 // a blank first row, and the prompt box with its status line
+		if len(sent) > room {
+			sent = sent[len(sent)-room:]
+		}
+	}
+	talk := demoTalk(a.s, sent)
 	if rows < 6 || cols < 20 {
 		return "\x1b[H\x1b[2J" + strings.Join(talk, "\r\n")
 	}
@@ -229,13 +247,20 @@ func (a *demoAgent) inputRow(cols, rows int) string {
 		return ""
 	}
 	room := cols - 6 // the borders, " > ", and a cell for the cursor
-	text := a.input
-	for ansi.StringWidth(string(text)) > room {
-		text = text[1:]
+	start := len(a.input)
+	w := 0
+	for start > 0 && w < room {
+		rw := ansi.StringWidth(string(a.input[start-1]))
+		if w+rw > room {
+			break
+		}
+		w += rw
+		start--
 	}
-	w := ansi.StringWidth(string(text))
+	shown := string(a.input[start:])
+	w = ansi.StringWidth(shown)
 	return fmt.Sprintf("\x1b[%d;1H%s│%s > %s%s%s│%s\x1b[%d;%dH", rows-2, sgrDim, sgrReset,
-		string(text), strings.Repeat(" ", cols-5-w), sgrDim, sgrReset, rows-2, 5+w)
+		shown, strings.Repeat(" ", max(cols-5-w, 0)), sgrDim, sgrReset, rows-2, 5+w)
 }
 
 // demoTalk is the transcript of a made-up agent in the session's state,
