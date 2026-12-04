@@ -14,8 +14,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/render"
-	"github.com/iamlakshya/simstim/internal/screen"
 )
 
 // show describes one session (docs/contributing/cli-spec.md 9.6).
@@ -40,31 +40,48 @@ func showCmd() *cobra.Command {
 			}
 			// Describing a session is no reason to start a machine.
 			err = a.open(client.WithoutWake(cmd.Context()), cmd, func(ctx context.Context, f found) error {
-				if screen {
-					return showScreen(cmd, ctx, f, asJSON)
+				eng := appFromContext(ctx).engine
+				if screen && !asJSON {
+					res, perr := eng.PeekSession(ctx, engine.PeekSessionRequest{
+						Host:   &f.host,
+						Conn:   f.conn,
+						Target: f.s,
+					})
+					if perr != nil {
+						return perr
+					}
+					for _, line := range res.Lines {
+						if err := outPrintf(cmd, "%s\n", line); err != nil {
+							return err
+						}
+					}
+					return nil
 				}
-				snap, policyErr := fetchShowPolicySnapshot(ctx, f)
-				if policyErr != nil {
-					note(cmd, "policy_read_failed", "Warning: could not read session policy: "+describe(policyErr, cmd).msg)
+				res, serr := eng.ShowSession(ctx, engine.ShowSessionRequest{
+					IncludeScreen: screen,
+					Host:          &f.host,
+					Conn:          f.conn,
+					Target:        f.s,
+				})
+				if serr != nil {
+					return serr
 				}
-				st := appFromContext(ctx).engine.Store()
-				changedLayers, driftErr := showChangedPolicyLayers(st, f.host, *f.s, snap)
+				if res.PolicyErr != nil {
+					note(cmd, "policy_read_failed", "Warning: could not read session policy: "+describe(res.PolicyErr, cmd).msg)
+				}
+				if asJSON {
+					return printJSONCmd(cmd, res.ToSchema())
+				}
+				st := eng.Store()
+				changedLayers, driftErr := showChangedPolicyLayers(st, res.Host, res.Session, res.Policy)
 				if driftErr != nil {
 					note(cmd, "policy_drift_failed", "Warning: could not check local policy drift: "+describe(driftErr, cmd).msg)
 				}
-				if asJSON {
-					obj := sessionObject(f.host.Name, *f.s)
-					if snap != nil {
-						mapped := mapPolicySnapshot(*snap)
-						obj.Policy = &mapped
-					}
-					return printJSONCmd(cmd, obj)
-				}
 				imageOrigin := ""
-				if f.s.Wall != nil && f.s.Wall.Image != "" {
-					imageOrigin = loadSavedImageIndexNote(cmd, st).Origin(f.s.Wall.Image, f.s.Wall.ImageDigest)
+				if res.Session.Wall != nil && res.Session.Wall.Image != "" {
+					imageOrigin = loadSavedImageIndexNote(cmd, st).Origin(res.Session.Wall.Image, res.Session.Wall.ImageDigest)
 				}
-				return outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers, imageOrigin))
+				return outPrintf(cmd, "%s", describeSessionFull(res.Host.Name, res.Session, res.Policy, changedLayers, imageOrigin))
 			})
 			return stoppedHost(cmd.Context(), a.host, err)
 		},
@@ -72,19 +89,6 @@ func showCmd() *cobra.Command {
 	addJSON(cmd, &asJSON)
 	cmd.Flags().BoolVar(&screen, "screen", false, "print the session's last screen as plain text (with --json, adds screen)")
 	return cmd
-}
-
-func fetchShowPolicySnapshot(ctx context.Context, f found) (*api.PolicySnapshot, error) {
-	if !api.IsWalled(f.s.Wall) || client.Ended(*f.s) || !f.conn.HasFeature(api.FeaturePolicy) {
-		return nil, nil
-	}
-	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	got, err := f.conn.PolicyList(pctx, f.s.ID)
-	if err != nil {
-		return nil, err
-	}
-	return &got, nil
 }
 
 func showChangedPolicyLayers(st *client.Store, host client.Host, s client.Session, snap *api.PolicySnapshot) ([]string, error) {
@@ -106,36 +110,6 @@ func showChangedPolicyLayers(st *client.Store, host client.Host, s client.Sessio
 		return nil, err
 	}
 	return client.DiffSessionLayers(host.Name, s, localLayers, snap.Layers).ChangedLayers, nil
-}
-
-// showScreen reads the session's last screen through the peek op and prints it
-// as plain text, or adds it to the session's JSON object (cli-spec 9.6).
-func showScreen(cmd *cobra.Command, ctx context.Context, f found, asJSON bool) error {
-	if !f.conn.HasFeature("peek") {
-		return &client.UserError{
-			Msg:  "the helper on " + f.host.Name + " is too old to read a session's screen",
-			Hint: brand.Name + " host upgrade " + client.ShellQuote(f.host.Name),
-			Code: "helper_old",
-		}
-	}
-	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	data, cols, rows, err := f.conn.Peek(pctx, f.s.ID, screen.PeekBytes)
-	if err != nil {
-		return err
-	}
-	lines := screen.RenderPlain(data, cols, rows)
-	if asJSON {
-		obj := sessionObject(f.host.Name, *f.s)
-		obj.Screen = lines
-		return printJSONCmd(cmd, obj)
-	}
-	for _, line := range lines {
-		if err := outPrintf(cmd, "%s\n", line); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // detail is one line of show: a label, and the value.

@@ -11,6 +11,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func waitCmd() *cobra.Command {
@@ -122,7 +123,7 @@ func runSendWith(cmd *cobra.Command, args []string, noEnter bool, rawWait string
 	} else if cmd.Flags().Changed("timeout") {
 		addr := typedAddress(args[0])
 		text := "<text>"
-		if args[1] != "" && len(args[1]) <= 80 && whole(args[1]) && !strings.ContainsAny(args[1], "\r\n") {
+		if args[1] != "" && len(args[1]) <= 80 && whole(args[1]) && !strings.ContainsAny(args[1], "\r\n") && !strings.HasPrefix(args[1], "-") {
 			text = client.ShellQuote(args[1])
 		}
 		return &client.UserError{
@@ -138,39 +139,33 @@ func runSendWith(cmd *cobra.Command, args []string, noEnter bool, rawWait string
 		return err
 	}
 	return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
-		if target == "" {
-			sctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-			defer cancel()
-			if err := f.conn.SendText(sctx, f.s.ID, args[1], !noEnter); err != nil {
-				return err
-			}
-			if asJSON {
-				return printJSONCmd(cmd, sessionObject(f.host.Name, *f.s))
-			}
-			say(cmd, "Sent to %s on %s.\n", shown(nameOf(*f.s)), shown(f.host.Name))
-			return nil
+		req := engine.SendSessionRequest{
+			Host:       &f.host,
+			Conn:       f.conn,
+			Target:     f.s,
+			Text:       args[1],
+			NoEnter:    noEnter,
+			Wait:       target,
+			Timeout:    timeout,
+			TimeoutSet: target != "",
+			WaitFunc:   engine.WaitSessionFunc(waitFn),
 		}
-		reached, err := waitFn(ctx, f.host, f.conn, f.s.ID, client.WaitOptions{
-			Target:    target,
-			Timeout:   timeout,
-			AfterSend: true,
-			Initial:   f.s,
-			BeforeWait: func(bctx context.Context) error {
-				sctx, cancel := context.WithTimeout(bctx, 60*time.Second)
-				defer cancel()
-				if err := f.conn.SendText(sctx, f.s.ID, args[1], !noEnter); err != nil {
-					return err
-				}
-				if !asJSON {
-					say(cmd, "Sent to %s on %s.\n", shown(nameOf(*f.s)), shown(f.host.Name))
-				}
-				return nil
-			},
-		})
+		if !asJSON {
+			req.OnSent = func(h client.Host, s client.Session) {
+				say(cmd, "Sent to %s on %s.\n", shown(nameOf(s)), shown(h.Name))
+			}
+		}
+		res, err := appFromContext(ctx).engine.SendSession(ctx, req)
 		if err != nil {
 			return err
 		}
-		return printWaitResult(cmd, f.host.Name, reached, asJSON)
+		if target == "" {
+			if asJSON {
+				return printJSONCmd(cmd, res.ToSchema())
+			}
+			return nil
+		}
+		return printWaitResult(cmd, res.Host.Name, res.Session, asJSON)
 	})
 }
 

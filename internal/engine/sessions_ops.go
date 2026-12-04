@@ -77,15 +77,26 @@ func (r ListSessionsResult) ToSchema() schema.APISessionListResult {
 }
 
 // ShowSessionRequest names one session to describe without waking stopped hosts.
+// Callers may supply Session (resolved by Engine) or pass an already-opened
+// Host, Conn and Target (such as interactive CLI resolution).
 type ShowSessionRequest struct {
-	Session string
+	Session       string
+	IncludeScreen bool
+	MaxBytes      int
+	Host          *client.Host
+	Conn          SessionConn
+	Target        *client.Session
 }
 
 // ShowSessionResult is returned by Engine.ShowSession.
 type ShowSessionResult struct {
-	Host    client.Host
-	Session client.Session
-	Policy  *api.PolicySnapshot
+	Host      client.Host
+	Session   client.Session
+	Policy    *api.PolicySnapshot
+	PolicyErr error
+	Screen    []string
+	Cols      int
+	Rows      int
 }
 
 // ToSchema projects r into the stable schema.Session shape.
@@ -95,13 +106,21 @@ func (r ShowSessionResult) ToSchema() schema.Session {
 		mapped := MapPolicySnapshot(*r.Policy)
 		obj.Policy = &mapped
 	}
+	if r.Screen != nil {
+		obj.Screen = r.Screen
+	}
 	return obj
 }
 
 // PeekSessionRequest names one session whose last screen should be read.
+// Callers may supply Session (resolved by Engine) or pass an already-opened
+// Host, Conn and Target.
 type PeekSessionRequest struct {
 	Session  string
 	MaxBytes int
+	Host     *client.Host
+	Conn     SessionConn
+	Target   *client.Session
 }
 
 // PeekSessionResult is returned by Engine.PeekSession. Screen lines are always
@@ -134,7 +153,13 @@ func (r PeekSessionResult) ToSchema() schema.APISessionPeekResult {
 	}
 }
 
+// WaitSessionFunc matches client.WaitSession so adapters and tests can supply
+// an alternate wait implementation to Engine.SendSession.
+type WaitSessionFunc func(ctx context.Context, h client.Host, conn *client.Conn, id string, opts client.WaitOptions) (client.Session, error)
+
 // SendSessionRequest types text into a running session without attaching.
+// Callers may supply Session (resolved by Engine) or pass an already-opened
+// Host, Conn and Target.
 type SendSessionRequest struct {
 	Session    string
 	Text       string
@@ -142,6 +167,11 @@ type SendSessionRequest struct {
 	Wait       string
 	Timeout    time.Duration
 	TimeoutSet bool
+	Host       *client.Host
+	Conn       SessionConn
+	Target     *client.Session
+	OnSent     func(host client.Host, session client.Session)
+	WaitFunc   WaitSessionFunc
 }
 
 // SendSessionResult is returned by Engine.SendSession.
@@ -244,15 +274,37 @@ func (e *Engine) listHostSessions(ctx context.Context, h client.Host) HostSessio
 	return HostSessionsResult{Host: h.Name, Sessions: list}
 }
 
+func (e *Engine) resolveSessionOp(ctx context.Context, addr string, host *client.Host, conn SessionConn, target *client.Session, allowWake bool) (openedSession, func(), error) {
+	if host != nil && conn != nil && target != nil {
+		return openedSession{host: *host, conn: conn, session: *target}, func() {}, nil
+	}
+	opened, err := e.openSession(ctx, addr, allowWake)
+	if err != nil {
+		return openedSession{}, nil, err
+	}
+	return opened, func() { opened.conn.Close() }, nil
+}
+
 // ShowSession resolves and describes one session without waking a stopped host.
 func (e *Engine) ShowSession(ctx context.Context, req ShowSessionRequest) (ShowSessionResult, error) {
-	opened, err := e.openSession(ctx, req.Session, false)
+	opened, cleanup, err := e.resolveSessionOp(ctx, req.Session, req.Host, req.Conn, req.Target, false)
 	if err != nil {
 		return ShowSessionResult{}, err
 	}
-	defer opened.conn.Close()
+	defer cleanup()
+
+	var screenLines []string
+	var cols, rows int
+	if req.IncludeScreen {
+		peeked, perr := e.peekOnConn(ctx, opened, req.MaxBytes)
+		if perr != nil {
+			return ShowSessionResult{}, perr
+		}
+		screenLines, cols, rows = peeked.Lines, peeked.Cols, peeked.Rows
+	}
 
 	var snap *api.PolicySnapshot
+	var policyErr error
 	if api.IsWalled(opened.session.Wall) && !client.Ended(opened.session) {
 		if pl, ok := opened.conn.(sessionPolicyLister); ok && hasFeature(opened.conn, api.FeaturePolicy) {
 			pctx, cancel := context.WithTimeout(ctx, policyListTimeout)
@@ -260,10 +312,20 @@ func (e *Engine) ShowSession(ctx context.Context, req ShowSessionRequest) (ShowS
 			cancel()
 			if perr == nil {
 				snap = &got
+			} else {
+				policyErr = FromError(perr)
 			}
 		}
 	}
-	return ShowSessionResult{Host: opened.host, Session: opened.session, Policy: snap}, nil
+	return ShowSessionResult{
+		Host:      opened.host,
+		Session:   opened.session,
+		Policy:    snap,
+		PolicyErr: policyErr,
+		Screen:    screenLines,
+		Cols:      cols,
+		Rows:      rows,
+	}, nil
 }
 
 // PeekSession reads a session's last screen as plain text without waking a
@@ -277,20 +339,30 @@ func (e *Engine) PeekSession(ctx context.Context, req PeekSessionRequest) (PeekS
 			Try:     Try{Text: fmt.Sprintf("Omit max_bytes for the %d-byte default or pass a positive integer.", DefaultPeekBytes)},
 		}
 	}
-	n := req.MaxBytes
+	opened, cleanup, err := e.resolveSessionOp(ctx, req.Session, req.Host, req.Conn, req.Target, false)
+	if err != nil {
+		return PeekSessionResult{}, err
+	}
+	defer cleanup()
+	return e.peekOnConn(ctx, opened, req.MaxBytes)
+}
+
+func (e *Engine) peekOnConn(ctx context.Context, opened openedSession, maxBytes int) (PeekSessionResult, error) {
+	if maxBytes < 0 {
+		return PeekSessionResult{}, &Error{
+			Code:    "bad_value",
+			Kind:    client.KindUsage,
+			Message: fmt.Sprintf("max_bytes must be zero or positive, not %d", maxBytes),
+			Try:     Try{Text: fmt.Sprintf("Omit max_bytes for the %d-byte default or pass a positive integer.", DefaultPeekBytes)},
+		}
+	}
+	n := maxBytes
 	if n == 0 {
 		n = DefaultPeekBytes
 	}
 	if n > MaxPeekBytes {
 		n = MaxPeekBytes
 	}
-
-	opened, err := e.openSession(ctx, req.Session, false)
-	if err != nil {
-		return PeekSessionResult{}, err
-	}
-	defer opened.conn.Close()
-
 	if !hasFeature(opened.conn, "peek") {
 		return PeekSessionResult{}, &Error{
 			Code:    "helper_old",
@@ -315,6 +387,9 @@ func (e *Engine) PeekSession(ctx context.Context, req PeekSessionRequest) (PeekS
 		return PeekSessionResult{}, FromError(err)
 	}
 	lines := e.renderPlainScreen(data, cols, rows)
+	if lines == nil {
+		lines = []string{}
+	}
 	return PeekSessionResult{
 		Host:      opened.host,
 		Session:   opened.session,
@@ -352,11 +427,11 @@ func (e *Engine) SendSession(ctx context.Context, req SendSessionRequest) (SendS
 		}
 	}
 
-	opened, err := e.openSession(ctx, req.Session, true)
+	opened, cleanup, err := e.resolveSessionOp(ctx, req.Session, req.Host, req.Conn, req.Target, true)
 	if err != nil {
 		return SendSessionResult{}, err
 	}
-	defer opened.conn.Close()
+	defer cleanup()
 
 	sender, ok := opened.conn.(sessionSender)
 	if !ok {
@@ -367,38 +442,47 @@ func (e *Engine) SendSession(ctx context.Context, req SendSessionRequest) (SendS
 			Try:     Try{Text: "Run against a live host helper connection."},
 		}
 	}
-	if target == "" {
-		sctx, cancel := context.WithTimeout(ctx, defaultOpTimeout)
+	sendText := func(bctx context.Context) error {
+		sctx, cancel := context.WithTimeout(bctx, defaultOpTimeout)
 		defer cancel()
 		if err := sender.SendText(sctx, opened.session.ID, req.Text, !req.NoEnter); err != nil {
+			return err
+		}
+		if req.OnSent != nil {
+			req.OnSent(opened.host, opened.session)
+		}
+		return nil
+	}
+	if target == "" {
+		if err := sendText(ctx); err != nil {
 			return SendSessionResult{}, FromError(err)
 		}
 		return SendSessionResult{Host: opened.host, Session: opened.session}, nil
 	}
 	cc := clientConnOf(opened.conn)
-	if cc == nil {
-		return SendSessionResult{}, &Error{
-			Code:    "unsupported",
-			Kind:    client.KindFailed,
-			Message: "send with wait requires a live host connection",
-			Try:     Try{Text: "Omit wait or connect to a live host helper."},
+	waitFn := req.WaitFunc
+	if waitFn == nil {
+		if cc == nil {
+			return SendSessionResult{}, &Error{
+				Code:    "unsupported",
+				Kind:    client.KindFailed,
+				Message: "send with wait requires a live host connection",
+				Try:     Try{Text: "Omit wait or connect to a live host helper."},
+			}
 		}
+		waitFn = client.WaitSession
 	}
 	timeout := req.Timeout
 	if !req.TimeoutSet {
 		timeout = client.DefaultWaitTimeout
 	}
 	sessCopy := opened.session
-	reached, err := client.WaitSession(e.clientCtx(ctx), opened.host, cc, opened.session.ID, client.WaitOptions{
-		Target:    target,
-		Timeout:   timeout,
-		AfterSend: true,
-		Initial:   &sessCopy,
-		BeforeWait: func(bctx context.Context) error {
-			sctx, cancel := context.WithTimeout(bctx, defaultOpTimeout)
-			defer cancel()
-			return sender.SendText(sctx, opened.session.ID, req.Text, !req.NoEnter)
-		},
+	reached, err := waitFn(e.clientCtx(ctx), opened.host, cc, opened.session.ID, client.WaitOptions{
+		Target:     target,
+		Timeout:    timeout,
+		AfterSend:  true,
+		Initial:    &sessCopy,
+		BeforeWait: sendText,
 	})
 	if err != nil {
 		return SendSessionResult{}, FromError(err)
