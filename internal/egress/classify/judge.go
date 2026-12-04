@@ -48,18 +48,18 @@ type Classifier struct {
 	unsure          string
 	now             func() time.Time
 
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
-	bgWG       sync.WaitGroup
+	bgWG sync.WaitGroup
 
 	unavailableOnce atomic.Bool
 
-	mu       sync.Mutex
-	closed   bool
-	calls    []time.Time
-	refusals map[string]time.Time // normalised host -> latest refusal time within window
-	paused   bool
-	inflight map[inflightKey]*inflightCall
+	mu           sync.Mutex
+	closed       bool
+	calls        []time.Time
+	refusals     map[string]time.Time // normalised host -> latest refusal time within window
+	paused       bool
+	inflight     map[inflightKey]*inflightCall
+	nextCancelID int
+	cancels      map[int]context.CancelFunc
 }
 
 // New constructs a Classifier from opts.
@@ -102,7 +102,6 @@ func New(opts Options) (*Classifier, error) {
 	if tWait > jTimeout {
 		tWait = jTimeout
 	}
-	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	return &Classifier{
 		cfg: cfg,
 		session: SessionContext{
@@ -124,10 +123,9 @@ func New(opts Options) (*Classifier, error) {
 		maxScope:        cfg.MaxScope,
 		unsure:          cfg.Unsure,
 		now:             nowFn,
-		lifeCtx:         lifeCtx,
-		lifeCancel:      lifeCancel,
 		refusals:        map[string]time.Time{},
 		inflight:        map[inflightKey]*inflightCall{},
+		cancels:         map[int]context.CancelFunc{},
 	}, nil
 }
 
@@ -139,8 +137,11 @@ func (c *Classifier) Close() {
 	}
 	c.mu.Lock()
 	c.closed = true
+	for _, cancel := range c.cancels {
+		cancel()
+	}
+	clear(c.cancels)
 	c.mu.Unlock()
-	c.lifeCancel()
 	c.bgWG.Wait()
 	if c.facts != nil {
 		c.facts.Close()
@@ -279,19 +280,27 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 		done:     make(chan struct{}),
 		deadline: time.Now().Add(c.judgeTimeout),
 	}
+	callCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), call.deadline)
+	cancelID := c.nextCancelID
+	c.nextCancelID++
+	c.cancels[cancelID] = cancel
 	c.inflight[key] = call
 	c.bgWG.Add(1)
 	c.mu.Unlock()
 
-	c.startInflight(call, key, info, in.Port, reqMethod, cleanPath) //nolint:contextcheck // detached facts+judge call uses classifier lifecycle context so late answers outlive transparent flow cancellation
+	c.startInflight(callCtx, cancelID, cancel, call, key, info, in.Port, reqMethod, cleanPath)
 	return c.waitForInflight(ctx, call, in.Transparent, transDeadline)
 }
 
-func (c *Classifier) startInflight(call *inflightCall, key inflightKey, info HostInfo, port int, method, path string) {
+func (c *Classifier) startInflight(callCtx context.Context, cancelID int, cancel context.CancelFunc, call *inflightCall, key inflightKey, info HostInfo, port int, method, path string) {
 	go func() {
-		defer c.bgWG.Done()
-		callCtx, cancel := context.WithDeadline(c.lifeCtx, call.deadline)
-		defer cancel()
+		defer func() {
+			cancel()
+			c.mu.Lock()
+			delete(c.cancels, cancelID)
+			c.mu.Unlock()
+			c.bgWG.Done()
+		}()
 		facts := c.facts.Collect(callCtx, info)
 		req := JudgeRequest{
 			Host:           info.ASCII,
@@ -421,7 +430,10 @@ func (c *Classifier) waitForInflight(ctx context.Context, call *inflightCall, tr
 
 func (c *Classifier) resultFromAnswer(ans JudgeAnswer, err error) Result {
 	if err != nil {
-		if c.lifeCtx.Err() == nil {
+		c.mu.Lock()
+		closed := c.closed
+		c.mu.Unlock()
+		if !closed {
 			c.noteUnavailable(err.Error())
 		}
 		return Result{
