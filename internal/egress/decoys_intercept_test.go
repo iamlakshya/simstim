@@ -1225,3 +1225,73 @@ func TestRegisterFlowRejectionWrites403AndAuditsPolicyChanged(t *testing.T) {
 		}
 	})
 }
+
+func TestDecoyRefusalsIncludeTryHintAndKeepAuditWhy(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s-decoy-try",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap, err := NewAddressPolicyWithHosts(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		auditMu sync.Mutex
+		events  []AuditEvent
+	)
+	decoys := NewDecoyRegistry()
+	decoys.Register([]DecoyTripwire{{Name: "aws", Values: []string{"AKIA1234567890ABCDEF"}, Hosts: []string{"sts.amazonaws.com"}}})
+	srv, err := NewServer(ServerOptions{
+		Engine: eng,
+		Addrs:  ap,
+		Dialer: NewSafeDialer(ap, eng),
+		Decoys: decoys,
+		Audit: func(ev AuditEvent) {
+			auditMu.Lock()
+			events = append(events, ev)
+			auditMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// 1. Host check refusal includes Try: hint while audit Why stays concise.
+	hostMsg, hit := srv.checkDecoyHost("AKIA1234567890ABCDEF.evil.example", 443, string(ModeSplice), http.MethodConnect)
+	if !hit || !strings.Contains(hostMsg, "decoy aws") || !strings.Contains(hostMsg, "Try:") {
+		t.Fatalf("checkDecoyHost = (%q, %v), want decoy aws + Try: hint", hostMsg, hit)
+	}
+
+	// 2. Request check refusal includes Try: hint while audit Why stays concise.
+	req := httptest.NewRequest(http.MethodPost, "https://sts.amazonaws.com/v1", strings.NewReader("key=AKIA1234567890ABCDEF"))
+	status, reqMsg, hit := srv.checkRequestDecoy(req, "sts.amazonaws.com", 443, string(ModeIntercept), http.MethodPost, "/v1", true)
+	if !hit || status != http.StatusForbidden || !strings.Contains(reqMsg, "decoy aws") || !strings.Contains(reqMsg, "Try:") {
+		t.Fatalf("checkRequestDecoy = (%d, %q, %v), want 403 + decoy aws + Try: hint", status, reqMsg, hit)
+	}
+
+	// 3. Gateway check refusal includes Try: hint while audit Why stays concise.
+	rec := httptest.NewRecorder()
+	gwReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3128/gw/anthropic/v1/messages", nil)
+	route := &gatewayRoute{slug: "anthropic", upstreamHost: "api.anthropic.com", upstreamPort: 443}
+	if !srv.Gateway.checkGatewayDecoy(rec, gwReq, route, "/v1/messages", []byte("AKIA1234567890ABCDEF")) {
+		t.Fatal("checkGatewayDecoy did not block decoy body")
+	}
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "decoy aws") || !strings.Contains(rec.Body.String(), "Try:") {
+		t.Fatalf("checkGatewayDecoy response = %d %q, want 403 + decoy aws + Try: hint", rec.Code, rec.Body.String())
+	}
+
+	auditMu.Lock()
+	defer auditMu.Unlock()
+	if len(events) != 3 {
+		t.Fatalf("audit events = %d, want 3: %+v", len(events), events)
+	}
+	for i, ev := range events {
+		if strings.Contains(ev.Why, "Try:") || !strings.HasPrefix(ev.Why, "decoy aws, sent to ") {
+			t.Fatalf("audit[%d].Why = %q, want concise audit reason without Try: hint", i, ev.Why)
+		}
+	}
+}

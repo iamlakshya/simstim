@@ -64,6 +64,10 @@ func (s *Server) emitDecoyAudit(kind, host string, port int, mode, method, redac
 	return why
 }
 
+func decoyRefusalMessage(why string) string {
+	return "egress: " + why + ". Try: remove the decoy credential from the request and retry"
+}
+
 func (s *Server) checkDecoyHost(rawHost string, port int, mode, method string) (string, bool) {
 	if s.Decoys == nil || !s.Decoys.HasAny() {
 		return "", false
@@ -73,7 +77,7 @@ func (s *Server) checkDecoyHost(rawHost string, port int, mode, method string) (
 		return "", false
 	}
 	why := s.emitDecoyAudit("net", rawHost, port, mode, method, "", http.StatusForbidden, m)
-	return "egress: " + why, true
+	return decoyRefusalMessage(why), true
 }
 
 func (s *Server) checkRequestDecoy(r *http.Request, host string, port int, mode, method, redactedPath string, inspectBody bool) (int, string, bool) {
@@ -92,7 +96,7 @@ func (s *Server) checkRequestDecoy(r *http.Request, host string, port int, mode,
 			drainSmallBody(r)
 		}
 		why := s.emitDecoyAudit("net", host, port, mode, method, redactedPath, http.StatusForbidden, m)
-		return http.StatusForbidden, "egress: " + why, true
+		return http.StatusForbidden, decoyRefusalMessage(why), true
 	}
 	if peekErr != nil {
 		s.emitAudit(AuditEvent{
@@ -123,7 +127,7 @@ func (g *Gateway) checkGatewayDecoy(w http.ResponseWriter, r *http.Request, rout
 		Status: http.StatusForbidden, Rule: "decoy", Secret: m.Name,
 		Decision: string(ActionDeny), Why: why,
 	})
-	writeProviderError(w, routeWire(route), http.StatusForbidden, providerForbiddenType(routeWire(route)), "egress: "+why)
+	writeProviderError(w, routeWire(route), http.StatusForbidden, providerForbiddenType(routeWire(route)), decoyRefusalMessage(why))
 	return true
 }
 
