@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -172,11 +171,11 @@ func emitPolicyApplyResult(cmd *cobra.Command, diffs []client.SessionPolicyDiff,
 func policyFilesDigest(st *client.Store) ([32]byte, error) {
 	h := sha256.New()
 	for _, p := range []string{st.SettingsPath(), st.HostsPath()} {
-		data, err := os.ReadFile(p)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		data, exists, err := client.ReadConfigFile(p)
+		if err != nil {
 			return [32]byte{}, fmt.Errorf("read %s: %w", st.AbbrevPath(p), err)
 		}
-		if errors.Is(err, os.ErrNotExist) {
+		if !exists {
 			_, _ = h.Write([]byte("absent\x00"))
 			continue
 		}

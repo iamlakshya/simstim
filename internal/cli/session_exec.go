@@ -41,18 +41,6 @@ type nonTTYExecRunner func(ctx context.Context, h client.Host, s *client.Session
 
 type nonTTYExecCleaner func(cmd *cobra.Command, h client.Host, id string) error
 
-// nonTTYExecCleanupError combines an exec failure with a subsequent stop/remove
-// failure into one error rendered once by describe while preserving errors.Is
-// for both underlying causes.
-type nonTTYExecCleanupError struct {
-	rep      report
-	execErr  error
-	cleanErr error
-}
-
-func (e *nonTTYExecCleanupError) Error() string   { return e.rep.msg }
-func (e *nonTTYExecCleanupError) Unwrap() []error { return []error{e.execErr, e.cleanErr} }
-
 func newNonTTYExecCleanupError(cmd *cobra.Command, hostName, id string, rm bool, execErr, cleanErr error) error {
 	execRep := describe(execErr, cmd)
 	cleanRep := describe(cleanErr, cmd)
@@ -69,9 +57,9 @@ func newNonTTYExecCleanupError(cmd *cobra.Command, hostName, id string, rm bool,
 		hostName+"/"+id,
 		cleanRep.msg,
 	)
-	return &nonTTYExecCleanupError{
+	return &combinedReportError{
 		rep:      rep,
-		execErr:  execErr,
+		primary:  execErr,
 		cleanErr: cleanErr,
 	}
 }

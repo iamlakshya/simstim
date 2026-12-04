@@ -22,6 +22,7 @@ type fakeE2BMachine struct {
 	tr         *fakeE2BTransport
 	state      string
 	destroyErr error
+	onDestroy  func()
 	mu         sync.Mutex
 	calls      []string
 }
@@ -51,12 +52,19 @@ func (m *fakeE2BMachine) Stop(context.Context) error {
 
 func (m *fakeE2BMachine) Destroy(context.Context) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.calls = append(m.calls, "destroy")
-	if m.destroyErr != nil {
-		return m.destroyErr
+	err := m.destroyErr
+	cb := m.onDestroy
+	if err == nil {
+		m.state = client.MachineMissing
 	}
-	m.state = client.MachineMissing
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if cb != nil {
+		cb()
+	}
 	return nil
 }
 

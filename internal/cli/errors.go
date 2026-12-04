@@ -124,17 +124,29 @@ type report struct {
 	bare bool
 }
 
+// combinedReportError pairs a primary failure with a secondary cleanup failure
+// into one report rendered once by describe while preserving errors.Is and
+// errors.As for both underlying causes.
+type combinedReportError struct {
+	rep      report
+	primary  error
+	cleanErr error
+}
+
+func (e *combinedReportError) Error() string   { return e.rep.msg }
+func (e *combinedReportError) Unwrap() []error { return []error{e.primary, e.cleanErr} }
+
 // describe turns err into its report. cmd is the command that ran, if
 // any: it gives the --help hint for a non-KindFailed error without a hint,
 // and the command line that a suggestion for an unknown name repeats.
 func describe(err error, cmd *cobra.Command) report {
-	var ne *nonTTYExecCleanupError
+	var cr *combinedReportError
 	var ue *client.UserError
 	var ee *engine.Error
 	var ce *cancelError
 	switch {
-	case errors.As(err, &ne):
-		return ne.rep
+	case errors.As(err, &cr):
+		return cr.rep
 	case errors.As(err, &ce):
 		return report{msg: ce.msg, code: "cancelled", kind: client.KindCancelled, data: ce.data, user: true, bare: true}
 	case errors.As(err, &ee):

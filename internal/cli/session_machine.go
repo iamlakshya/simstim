@@ -207,7 +207,7 @@ func createAndStartSessionMachine(
 
 	rollback := func(cause error) (client.Host, *client.Session, client.NewArgs, error) {
 		if rerr := rollbackSessionMachine(client.WithStore(ctx, st), cmd, h); rerr != nil {
-			return client.Host{}, nil, client.NewArgs{}, errors.Join(cause, rerr)
+			return client.Host{}, nil, client.NewArgs{}, newRollbackCleanupError(cmd, h, cause, rerr)
 		}
 		return client.Host{}, nil, client.NewArgs{}, cause
 	}
