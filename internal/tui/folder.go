@@ -39,3 +39,14 @@ func (f *makeFolderAsk) view(m *Model) string {
 	body = append(body, wrap("Make it, with any missing folders above it, and start the session there?", w-4)...)
 	return sheet(w, "Make the folder?", "", []hint{{"y", "make it"}, {"n", "cancel"}}, body, toneNormal)
 }
+
+// onFolders takes folder completions, for the quick start or the form.
+func (m *Model) onFolders(msg foldersMsg) tea.Cmd {
+	if p := m.prompt; msg.quick && p != nil && p.host == msg.host && p.asked == msg.prefix {
+		p.folders = msg.res.Matches
+	}
+	if d, ok := m.modal.(*newSession); ok && d.host == msg.host && !msg.quick {
+		d.setSuggestions(msg.prefix, msg.res)
+	}
+	return nil
+}

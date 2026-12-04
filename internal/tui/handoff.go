@@ -159,6 +159,15 @@ func (m *Model) loadSSHHosts() tea.Cmd {
 	})
 }
 
+// onSSHHosts keeps the hosts from the SSH config, for the add-host wizard.
+func (m *Model) onSSHHosts(msg sshHostsMsg) tea.Cmd {
+	m.sshHosts = msg.hosts
+	if w, ok := m.modal.(*wizard); ok {
+		w.known = msg.hosts
+	}
+	return nil
+}
+
 func (m *Model) resumeAfterAttach(msg attachDoneMsg) tea.Cmd {
 	return m.resumeAfterHandoffWith(false, func() tea.Cmd { return m.onAttachEnded(msg) })
 }

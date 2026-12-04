@@ -458,3 +458,20 @@ func (m *Model) rowAlpha(i int) float64 {
 	s := m.since(m.revealAt) - time.Duration(i)*revealStep
 	return ease(float64(s) / float64(revealFade))
 }
+
+// needSpin reports whether something on screen moves slowly: a spinner, a
+// working glyph or a breathing dot.
+func (m *Model) needSpin() bool {
+	if b, ok := m.modal.(interface{ busy() bool }); ok && b.busy() {
+		return true
+	}
+	for _, h := range m.hosts {
+		if h.status == stConnecting {
+			return true
+		}
+		if _, anim := m.sessionCounts(h); anim > 0 {
+			return true
+		}
+	}
+	return false
+}

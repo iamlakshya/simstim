@@ -328,3 +328,13 @@ func appendEllipsis(line string, w int) string {
 	}
 	return line + sFaint.Render("…")
 }
+
+// onToastTick drops expired toasts and waits for the next to expire.
+func (m *Model) onToastTick() tea.Cmd {
+	if m.toasts.expire(m.now()) {
+		if d, ok := m.toasts.next(m.now()); ok {
+			return m.after(d, toastTickMsg{})
+		}
+	}
+	return nil
+}

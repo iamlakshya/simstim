@@ -431,3 +431,12 @@ func (m *Model) onAttachDone(msg attachDoneMsg) tea.Cmd {
 	}
 	return tea.Batch(cmds...)
 }
+
+// onAttachEnded comes back from an attach, and tells the wizard if it waited for it.
+func (m *Model) onAttachEnded(msg attachDoneMsg) tea.Cmd {
+	cmd := m.onAttachDone(msg)
+	if w, ok := m.modal.(*wizard); ok && w.waiting != "" && w.waiting == msg.id && w.host.Name == msg.host {
+		cmd = tea.Batch(cmd, w.afterAttach(m, msg))
+	}
+	return cmd
+}
