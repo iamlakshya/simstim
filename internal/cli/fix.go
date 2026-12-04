@@ -104,7 +104,7 @@ func cleanFix(f api.Fix) api.Fix {
 func applyLocal(ctx context.Context, ids []string) ([]api.Fix, error) {
 	sctx, cancel := stopping(ctx)
 	defer cancel()
-	res, err := client.ApplyLocalFixes(sctx, ids)
+	res, err := client.StoreFromContext(ctx).ApplyLocalFixes(sctx, ids)
 	if err != nil {
 		return res, fixesCancelled(res, err)
 	}

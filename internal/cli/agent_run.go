@@ -353,23 +353,24 @@ func resolveOrReuseAgentSession(
 	var existingRec client.FolderSession
 	var hosts []client.Host
 	target = h
+	st := storeOf(cmd)
 	switch {
 	case isAuto:
-		hosts, err = storeOf(cmd).LoadHosts()
+		hosts, err = st.LoadHosts()
 		if err != nil {
 			return client.Host{}, nil, false, false, err
 		}
 		if !o.fresh && !o.continueConv && len(agentArgs) == 0 {
-			if rec, recHost, ok := client.LookupFolderSessionAnyHost(laptopDir, a.Kind, hosts); ok {
+			if rec, recHost, ok := st.LookupFolderSessionAnyHost(laptopDir, a.Kind, hosts); ok {
 				existingRec, target, hasExisting = rec, recHost, true
 			}
 		}
 	case len(candidates) > 1:
-		if rec, recHost, ok := client.LookupFolderSessionAnyHost(laptopDir, a.Kind, candidates); ok {
+		if rec, recHost, ok := st.LookupFolderSessionAnyHost(laptopDir, a.Kind, candidates); ok {
 			existingRec, target, hasExisting = rec, recHost, true
 		}
 	default:
-		existingRec, hasExisting = client.LookupFolderSession(laptopDir, a.Kind, target.Name)
+		existingRec, hasExisting = st.LookupFolderSession(laptopDir, a.Kind, target.Name)
 	}
 	if !o.fresh && !o.continueConv && len(agentArgs) == 0 && hasExisting {
 		sess, err = tryReuseFolderSession(cmd, target, a, laptopDir, existingRec, wallLevel, setupMode)

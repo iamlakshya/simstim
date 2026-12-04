@@ -171,6 +171,7 @@ func runEventsNotifyInstall(cmd *cobra.Command, args []string, o eventsOpts) err
 		return err
 	}
 	res, err := eventsServiceInstall(cmd.Context(), client.NotifyServiceConfig{
+		Store:        storeOf(cmd),
 		Target:       target,
 		MinTurn:      o.minTurn,
 		MinTurnSet:   o.minTurnSet,
@@ -212,7 +213,7 @@ func validateEventsNotifyTarget(cmd *cobra.Command, raw string) (string, error) 
 }
 
 func runEventsNotifyUninstall(cmd *cobra.Command) error {
-	res, err := eventsServiceUninstall(cmd.Context(), client.NotifyServiceConfig{})
+	res, err := eventsServiceUninstall(cmd.Context(), client.NotifyServiceConfig{Store: storeOf(cmd)})
 	if err != nil {
 		return err
 	}

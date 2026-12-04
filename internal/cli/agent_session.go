@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -37,7 +38,10 @@ func tryReuseFolderSession(cmd *cobra.Command, h client.Host, a agents.Agent, la
 
 	s := byID(list, rec.SessionID)
 	if s == nil {
-		_ = client.ForgetFolderSession(rec.Folder, rec.Agent, rec.Host)
+		if ferr := storeOf(cmd).ForgetFolderSession(rec.Folder, rec.Agent, rec.Host); ferr != nil && !errors.Is(ferr, os.ErrNotExist) {
+			errPrintf(cmd, "Warning: could not remove the stale folder mapping for %s: %s.\n",
+				client.CommandTarget(rec.Host, rec.SessionID), client.CleanLine(ferr.Error()))
+		}
 		return nil, nil
 	}
 	if wallLevel != "" {
@@ -224,7 +228,7 @@ func warnSyncStopFailed(cmd *cobra.Command, h client.Host, s client.Session, err
 }
 
 func rememberFolderSessionOrWarn(cmd *cobra.Command, rec client.FolderSession) {
-	if err := client.RememberFolderSession(rec); err != nil {
+	if err := storeOf(cmd).RememberFolderSession(rec); err != nil {
 		target := client.CommandTarget(rec.Host, rec.SessionID)
 		errPrintf(cmd, "Warning: could not save the folder mapping for %s: %s.\nTry: attach directly with %s attach %s.\n",
 			target, client.CleanLine(err.Error()), brand.Name, target)

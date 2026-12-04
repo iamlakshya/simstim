@@ -50,7 +50,13 @@ func (r PickRow) Address() string {
 // CachedSessions is the session cache's rows for hosts: the sessions each
 // host had when the launcher or a command last saw it.
 func CachedSessions(hosts []string) []PickRow {
-	mem := loadMemory()
+	return CachedSessionsFrom(loadMemory(), hosts)
+}
+
+// CachedSessionsFrom builds picker rows for hosts from a pre-loaded session
+// cache, avoiding ambient DefaultStore reads when callers hold an explicit
+// client.Store.
+func CachedSessionsFrom(mem client.SessionCache, hosts []string) []PickRow {
 	var rows []PickRow
 	for _, h := range hosts {
 		for _, s := range client.ValidSessions(h, mem.Sessions[h]) {

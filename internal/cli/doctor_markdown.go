@@ -78,17 +78,18 @@ type doctorMarkdownData struct {
 }
 
 func runDoctorMarkdown(cmd *cobra.Command, hostName string) error {
+	st := storeOf(cmd)
 	data := doctorMarkdownData{
 		Version:    version.Version,
 		Protocol:   version.Protocol,
 		Helper:     client.HelperVersion(),
 		ClientOS:   runtime.GOOS,
 		ClientArch: runtime.GOARCH,
-		Checks:     client.LocalChecks(),
-		Fixes:      client.LocalFixes(false, nil),
+		Checks:     st.LocalChecks(),
+		Fixes:      st.LocalFixes(false, nil),
 	}
 	if hostName != "" {
-		h, err := storeOf(cmd).FindHost(hostName)
+		h, err := st.FindHost(hostName)
 		if err != nil {
 			return err
 		}

@@ -145,7 +145,7 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 	if err := onboard.CheckCreate(p, req); err != nil {
 		return err
 	}
-	unlock, err := client.LockHost(ctx, req.Name, "host create")
+	unlock, err := client.StoreFromContext(ctx).LockHost(ctx, req.Name, "host create")
 	if err != nil {
 		return err
 	}
@@ -189,7 +189,9 @@ func createHostWithOptions(ctx context.Context, cmd *cobra.Command, p provider.P
 
 // saveHost adds h to hosts.toml, or replaces the host of the same name,
 // unless ctx has ended.
-func saveHost(ctx context.Context, h client.Host) error { return client.SaveHost(ctx, h) }
+func saveHost(ctx context.Context, h client.Host) error {
+	return client.StoreFromContext(ctx).SaveHost(ctx, h)
+}
 
 func applyIdleWithOut(ctx context.Context, w io.Writer, h client.Host) (string, error) {
 	var p provider.Provider

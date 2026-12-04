@@ -46,7 +46,8 @@ func doctorCmd() *cobra.Command {
 				// With --json nothing is asked, so -y must answer for each fix.
 				return prompts(cmd).needs(qFix, "a yes for each fix")
 			}
-			checks, fixes := client.LocalChecks(), client.LocalFixes(false, nil)
+			st := storeOf(cmd)
+			checks, fixes := st.LocalChecks(), st.LocalFixes(false, nil)
 			if asJSON && fix {
 				res, err := applyAll(fixes, func(ids []string) ([]client.Fix, error) {
 					return applyLocal(cmd.Context(), ids)

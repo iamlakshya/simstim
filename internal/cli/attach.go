@@ -308,7 +308,7 @@ func pickSession(cmd *cobra.Command, want string) (address, error) {
 	for i, h := range hosts {
 		names[i] = h.Name
 	}
-	rows := tui.CachedSessions(names)
+	rows := tui.CachedSessionsFrom(st.LoadSessionCache(), names)
 	ios := ioOf(cmd)
 	picked, err := tui.Pick(cmd.Context(), tui.PickOptions{
 		Title: shortPath(cmd), Hosts: names, Rows: rows, Refresh: pickRefresh(hosts, rows), In: ios.InFile(), Out: ios.ErrFile(), NoColor: ios.NoColor || boolFlag(cmd, "no-color"),
@@ -343,6 +343,10 @@ func pickedAddressFrom(st *client.Store, picked tui.PickRow) (address, error) {
 // does not answer keeps its rows of cached, whatever their age
 // (cli-spec 9.2). When no host answers, the error is the first host's.
 func pickRefresh(hosts []client.Host, cached []tui.PickRow) func(context.Context) ([]tui.PickRow, error) {
+	cachedByHost := make(map[string][]tui.PickRow, len(hosts))
+	for _, c := range cached {
+		cachedByHost[c.Host] = append(cachedByHost[c.Host], c)
+	}
 	return func(ctx context.Context) ([]tui.PickRow, error) {
 		results := listAll(ctx, hosts)
 		rememberListsOn(client.StoreFromContext(ctx), results)
@@ -354,11 +358,7 @@ func pickRefresh(hosts []client.Host, cached []tui.PickRow) func(context.Context
 				if unreached == nil {
 					unreached = r.err
 				}
-				for _, c := range cached {
-					if c.Host == r.Host {
-						rows = append(rows, c)
-					}
-				}
+				rows = append(rows, cachedByHost[r.Host]...)
 				continue
 			}
 			answered = true
