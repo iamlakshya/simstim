@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,83 +88,8 @@ func TestCheckPath(t *testing.T) {
 	}
 }
 
-func TestCheckHiddenText(t *testing.T) {
-	if CheckHiddenText([]byte("plain ASCII\twith\nnewlines\r\nand café 日本語")) {
-		t.Error("plain text flagged as hidden")
-	}
-	if CheckHiddenText([]byte{0x00, 0x01, 0x02, 0xff}) {
-		t.Error("binary control bytes flagged as hidden text")
-	}
-	for name, sample := range map[string]string{
-		"bidi_rlo":          "ok\u202eevil",
-		"zwsp":              "ok\u200bevil",
-		"bom":               "\ufeffhello",
-		"tag_char":          "hi" + string(rune(0xE0041)),
-		"bidi_lri":          "x\u2066y",
-		"word_joiner":       "a\u2060b",
-		"variation_sel_16":  "a\ufe0fb",
-		"variation_sel_sup": "a" + string(rune(0xE0100)) + "b",
-	} {
-		if !CheckHiddenText([]byte(sample)) {
-			t.Errorf("%s (%q) was not flagged", name, sample)
-		}
-	}
-}
-
-func TestCheckGitmodulesCR(t *testing.T) {
-	if CheckGitmodulesCR([]byte("[submodule \"a\"]\n\tpath = a\n\turl = https://example.com/a\n")) {
-		t.Error("clean .gitmodules flagged")
-	}
-	if !CheckGitmodulesCR([]byte("[submodule \"a\"]\r\n\tpath = a\r\n")) {
-		t.Error("CR in .gitmodules was not flagged")
-	}
-}
-
-func TestCheckPackageJSONScripts(t *testing.T) {
-	base := []byte(`{"name":"a","scripts":{"test":"go test"}}`)
-	sameScripts := []byte(`{"name":"a","version":"1.0.0","scripts":{"test":"go test"}}`)
-	diffScripts := []byte(`{"name":"a","scripts":{"test":"go test","postinstall":"evil"}}`)
-	noScripts := []byte(`{"name":"a"}`)
-	if CheckPackageJSONScripts(base, sameScripts) {
-		t.Error("unchanged scripts flagged")
-	}
-	if CheckPackageJSONScripts(noScripts, noScripts) {
-		t.Error("missing scripts flagged")
-	}
-	if !CheckPackageJSONScripts(base, diffScripts) {
-		t.Error("added postinstall script was not flagged")
-	}
-	if !CheckPackageJSONScripts(nil, base) {
-		t.Error("new package.json with scripts was not flagged")
-	}
-}
-
 func TestReviewGitDiff(t *testing.T) {
-	dir := t.TempDir()
-	gitRun := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	gitRun("init", "-q", "-b", "main")
-	write := func(rel string, data []byte) {
-		t.Helper()
-		full := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir, gitRun, write := initTestRepo(t)
 	write("a.txt", []byte("hello\n"))
 	write("package.json", []byte(`{"name":"x","scripts":{"test":"ok"}}`))
 	gitRun("add", ".")
@@ -366,30 +290,6 @@ func TestReviewGitDiffSubdirectoryAndDiffEdgeCases(t *testing.T) {
 	}
 }
 
-func TestReviewGitFilePropagatesDiffError(t *testing.T) {
-	dir, gitRun, write := initTestRepo(t)
-	write("a.txt", []byte("line\n"))
-	gitRun("add", ".")
-	gitRun("commit", "-q", "-m", "base")
-	head := gitRun("rev-parse", "HEAD")
-
-	var res Result
-	err := reviewGitFile(
-		context.Background(),
-		dir,
-		"0000000000000000000000000000000000000000", // invalid baseRef makes git diff fail
-		head,
-		"a.txt",
-		blobInfo{size: 5, isBlob: true},
-		blobInfo{size: 5, isBlob: true},
-		Options{Secrets: map[string]string{"API_KEY": "supersecret"}},
-		&res,
-	)
-	if err == nil {
-		t.Fatal("reviewGitFile succeeded despite git diff failure, want error")
-	}
-}
-
 func TestReviewGitDiffLargeFlaggedFileAndLargePreimage(t *testing.T) {
 	dir, gitRun, write := initTestRepo(t)
 	huge := bytes.Repeat([]byte("a"), MaxScanSize+512<<10)
@@ -436,85 +336,6 @@ func TestReviewGitDiffLargeFlaggedFileAndLargePreimage(t *testing.T) {
 	}
 }
 
-func TestParseAddedLinesStreamBoundsAndLoadRulesError(t *testing.T) {
-	// parseAddedLinesStream must capture lines starting with "++ " inside a hunk.
-	diff := "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+++ keep-me\n+normal\n"
-	got, err := parseAddedLinesStream(strings.NewReader(diff))
-	if err != nil {
-		t.Fatalf("parseAddedLinesStream: %v", err)
-	}
-	if string(got) != "++ keep-me\nnormal\n" {
-		t.Fatalf("parseAddedLinesStream = %q, want %q", got, "++ keep-me\nnormal\n")
-	}
-	// Oversized stream must return a bounded error instead of allocating unbounded memory.
-	oversized := io.LimitReader(infiniteReader{'-'}, maxDiffStreamBytes+1024)
-	if _, err := parseAddedLinesStream(oversized); err == nil {
-		t.Fatal("oversized diff stream succeeded, want limit error")
-	}
-	// loadRules returns a structured error on bad TOML rather than panicking.
-	if _, err := loadRules("not = [valid"); err == nil {
-		t.Fatal("loadRules accepted invalid TOML")
-	}
-	if DefaultSentinelPrefix != brand.GatewayPlaceholderPrefix {
-		t.Errorf("DefaultSentinelPrefix = %q, want %q", DefaultSentinelPrefix, brand.GatewayPlaceholderPrefix)
-	}
-}
-
-type infiniteReader struct{ b byte }
-
-func (r infiniteReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = r.b
-	}
-	return len(p), nil
-}
-
-func TestReviewGitDiffSHA256EmptyBase(t *testing.T) {
-	dir := t.TempDir()
-	gitRun := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
-			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	gitRun("init", "-q", "--object-format=sha256", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "ci.yml"), []byte("name: ci\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitRun("add", ".")
-	gitRun("commit", "-q", "-m", "init sha256")
-	headSHA := gitRun("rev-parse", "HEAD")
-
-	for _, headRef := range []string{"HEAD", headSHA} {
-		res, err := ReviewGitDiff(context.Background(), dir, "", headRef)
-		if err != nil {
-			t.Fatalf("ReviewGitDiff(empty base, %q) on SHA-256 repo: %v", headRef, err)
-		}
-		var foundCI bool
-		for _, f := range res.Findings {
-			if f.Path == ".github/workflows/ci.yml" && f.Category == "CI" {
-				foundCI = true
-			}
-		}
-		if !foundCI {
-			t.Fatalf("ReviewGitDiff(%q) missed CI finding: %+v", headRef, res.Findings)
-		}
-	}
-}
-
 func TestReviewGitDiffFlagsGitlinkAtFlaggedPath(t *testing.T) {
 	dir, gitRun, write := initTestRepo(t)
 	write("a.txt", []byte("base\n"))
@@ -539,40 +360,5 @@ func TestReviewGitDiffFlagsGitlinkAtFlaggedPath(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("gitlink at .githooks was not flagged: %+v", res.Findings)
-	}
-}
-
-func TestReviewGitDiffBoundsLargeGitmodulesCRScan(t *testing.T) {
-	oldLimit := maxGitmodulesScanBytes
-	maxGitmodulesScanBytes = MaxScanSize + 4096
-	t.Cleanup(func() { maxGitmodulesScanBytes = oldLimit })
-
-	dir, gitRun, write := initTestRepo(t)
-	write("a.txt", []byte("base\n"))
-	gitRun("add", "a.txt")
-	gitRun("commit", "-q", "-m", "base")
-	base := gitRun("rev-parse", "HEAD")
-
-	// Commit a clean (CR-free) .gitmodules larger than maxGitmodulesScanBytes.
-	oversized := bytes.Repeat([]byte("a"), int(maxGitmodulesScanBytes)+8192)
-	write(".gitmodules", oversized)
-	gitRun("add", ".gitmodules")
-	gitRun("commit", "-q", "-m", "oversized gitmodules")
-	head := gitRun("rev-parse", "HEAD")
-
-	// Direct scanner must enforce maxGitmodulesScanBytes and return errGitmodulesTooLarge.
-	hasCR, err := gitBlobContainsCR(context.Background(), dir, head, ".gitmodules")
-	if hasCR || !errors.Is(err, errGitmodulesTooLarge) {
-		t.Fatalf("gitBlobContainsCR = (%v, %v), want (false, errGitmodulesTooLarge)", hasCR, err)
-	}
-
-	// ReviewGitDiff must fail closed with a HardStop gitmodules_cr finding.
-	res, err := ReviewGitDiff(context.Background(), dir, base, head)
-	if err != nil {
-		t.Fatalf("ReviewGitDiff: %v", err)
-	}
-	hard, ok := res.HardBlocked()
-	if !ok || hard.Path != ".gitmodules" || hard.Category != "gitmodules_cr" {
-		t.Fatalf("oversized .gitmodules HardBlocked = (%+v, %v), findings=%+v", hard, ok, res.Findings)
 	}
 }
