@@ -565,4 +565,130 @@ func TestPushPolicyHonoursCancelAndPreservesCompletedState(t *testing.T) {
 			t.Fatalf("policy-pending.json after queued cancel = %+v, want empty", pf.Hosts)
 		}
 	})
+
+	t.Run("preserves_pending_marker_on_partial_delivery_when_cancelled", func(t *testing.T) {
+		st := newIsolatedTestStore(t)
+		baseCtx := WithStore(context.Background(), st)
+		cctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		// Spawn policyPushSessionConcurrency+1 sessions on one host: s0 succeeds
+		// immediately while the others block until cancel. Seeing the 9th RPC
+		// proves s0 has already completed replaceSessionWithRetry, appended to
+		// updated, and released its session semaphore slot.
+		totalSessions := policyPushSessionConcurrency + 1
+		sessions := make([]Session, totalSessions)
+		for i := range sessions {
+			sessions[i] = Session{
+				ID:    fmt.Sprintf("abcd234%c", api.SessionIDAlphabet[i]),
+				Name:  fmt.Sprintf("sess-%d", i),
+				Alive: true,
+				State: api.StateWorking,
+				Wall:  &api.WallInfo{Level: "process", Driver: "bwrap"},
+			}
+		}
+
+		var seenReplace atomic.Int32
+		origDial := dialHostForPolicy
+		t.Cleanup(func() { dialHostForPolicy = origDial })
+		dialHostForPolicy = func(_ context.Context, host Host) (*Conn, error) {
+			return newTestPolicyConn(t, host, func(req proto.Request) proto.Response {
+				if req.Op == api.OpLs {
+					raw, _ := json.Marshal(sessions)
+					return proto.Response{OK: true, Result: raw}
+				}
+				var a api.PolicyReplaceArgs
+				_ = json.Unmarshal(req.Args, &a)
+				if a.ID == sessions[0].ID {
+					seenReplace.Add(1)
+					return proto.Response{OK: true, Result: json.RawMessage(`{"layers_hash":"newhash"}`)}
+				}
+				if int(seenReplace.Add(1)) == totalSessions {
+					cancel()
+				}
+				<-cctx.Done()
+				return proto.Response{OK: false, Error: &proto.Error{Code: "cancelled", Message: "cancelled"}}
+			}), nil
+		}
+
+		res, err := PushPolicyToHostsWithSettings(cctx, []Host{{Name: "h-partial", SSH: "h-partial"}}, Settings{}, PolicyScope{Kind: "all"}, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PushPolicyToHostsWithSettings err = %v, want context.Canceled", err)
+		}
+		if len(res.Updated) != 1 || res.Updated[0].SessionID != sessions[0].ID {
+			t.Fatalf("res.Updated = %+v, want [%s]", res.Updated, sessions[0].ID)
+		}
+		if len(res.Failed) != totalSessions-1 {
+			t.Fatalf("len(res.Failed) = %d, want %d", len(res.Failed), totalSessions-1)
+		}
+		pf, err := st.LoadPolicyPending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pf.Hosts["h-partial"].Layers {
+			t.Fatalf("policy-pending.json after partial cancel = %+v, want h-partial marked pending", pf.Hosts)
+		}
+	})
+
+	t.Run("preserves_pending_marker_on_non_cancel_host_failure_when_other_host_cancels", func(t *testing.T) {
+		st := newIsolatedTestStore(t)
+		baseCtx := WithStore(context.Background(), st)
+		cctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		failFinished := make(chan struct{})
+		waitEntered := make(chan struct{}, 1)
+		origDial := dialHostForPolicy
+		t.Cleanup(func() { dialHostForPolicy = origDial })
+		dialHostForPolicy = func(ctx context.Context, host Host) (*Conn, error) {
+			if host.Name == "h-fail" {
+				conn := newTestPolicyConn(t, host, func(req proto.Request) proto.Response {
+					if req.Op == api.OpLs {
+						raw, _ := json.Marshal([]Session{{
+							ID:    "bcde2345",
+							Name:  "fail-sess",
+							Alive: true,
+							State: api.StateWorking,
+							Wall:  &api.WallInfo{Level: "process", Driver: "bwrap"},
+						}})
+						return proto.Response{OK: true, Result: raw}
+					}
+					return proto.Response{OK: false, Error: &proto.Error{Code: "busy", Message: "session busy"}}
+				})
+				go func() {
+					<-conn.done
+					close(failFinished)
+				}()
+				return conn, nil
+			}
+			waitEntered <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+
+		go func() {
+			<-failFinished
+			<-waitEntered
+			cancel()
+		}()
+
+		hosts := []Host{{Name: "h-fail", SSH: "h-fail"}, {Name: "h-wait", SSH: "h-wait"}}
+		res, err := PushPolicyToHostsWithSettings(cctx, hosts, Settings{}, PolicyScope{Kind: "all"}, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PushPolicyToHostsWithSettings err = %v, want context.Canceled", err)
+		}
+		if len(res.Unreached) != 0 {
+			t.Fatalf("cancelled push reported unreached hosts: %v", res.Unreached)
+		}
+		pf, err := st.LoadPolicyPending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !pf.Hosts["h-fail"].Layers {
+			t.Fatalf("policy-pending.json = %+v, want h-fail marked pending", pf.Hosts)
+		}
+		if _, ok := pf.Hosts["h-wait"]; ok {
+			t.Fatalf("policy-pending.json = %+v, must not mark cancelled dial h-wait pending", pf.Hosts)
+		}
+	})
 }

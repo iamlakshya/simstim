@@ -155,7 +155,9 @@ func PushPolicyToHostsWithSettings(ctx context.Context, hosts []Host, s Settings
 			r := pushPolicyToOneHost(hctx, host, s, scope, onlyDrifted)
 			if ctx.Err() != nil {
 				r.unreached = false
-				r.markPending = false
+				if len(r.updated) == 0 && !r.nonCancelRetryable {
+					r.markPending = false
+				}
 			}
 			outs[idx] = hostOut{
 				host:         r.host,
@@ -242,12 +244,13 @@ func filterHostsForScope(hosts []Host, scope PolicyScope) []Host {
 }
 
 func pushPolicyToOneHost(ctx context.Context, h Host, s Settings, scope PolicyScope, onlyDrifted bool) (out struct {
-	host         string
-	unreached    bool
-	clearPending bool
-	markPending  bool
-	updated      []PolicyPushUpdate
-	failed       []PolicyPushFailure
+	host               string
+	unreached          bool
+	clearPending       bool
+	markPending        bool
+	nonCancelRetryable bool
+	updated            []PolicyPushUpdate
+	failed             []PolicyPushFailure
 }) {
 	out.host = h.Name
 	conn, err := dialHostForPolicy(ctx, h)
@@ -265,9 +268,10 @@ func pushPolicyToOneHost(ctx context.Context, h Host, s Settings, scope PolicySc
 		out.unreached = true
 		return out
 	}
-	updated, failed, allOK := pushPolicyOnConn(ctx, conn, h, s, sessions, scope, onlyDrifted)
+	updated, failed, allOK, nonCancelRetryable := pushPolicyOnConnDetail(ctx, conn, h, s, sessions, scope, onlyDrifted)
 	out.updated = updated
 	out.failed = failed
+	out.nonCancelRetryable = nonCancelRetryable
 	if allOK || !hasRetryablePolicyFailure(failed) {
 		if isHostWidePolicyScope(scope, h.Name) {
 			out.clearPending = true
@@ -324,8 +328,14 @@ func policyPushFailureFor(hostName string, sess Session, ferr error) PolicyPushF
 }
 
 func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessions []Session, scope PolicyScope, onlyDrifted bool) ([]PolicyPushUpdate, []PolicyPushFailure, bool) {
+	updated, failed, allOK, _ := pushPolicyOnConnDetail(ctx, conn, h, s, sessions, scope, onlyDrifted)
+	return updated, failed, allOK
+}
+
+func pushPolicyOnConnDetail(ctx context.Context, conn *Conn, h Host, s Settings, sessions []Session, scope PolicyScope, onlyDrifted bool) ([]PolicyPushUpdate, []PolicyPushFailure, bool, bool) {
 	var targets []Session
 	var failed []PolicyPushFailure
+	nonCancelRetryable := false
 	for _, sess := range sessions {
 		if !SessionMatchesScope(s, h, sess, scope) {
 			continue
@@ -333,7 +343,11 @@ func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessi
 		if onlyDrifted {
 			drifted, derr := SessionPolicyDrifted(s, &h, sess)
 			if derr != nil {
-				failed = append(failed, policyPushFailureFor(h.Name, sess, derr))
+				f := policyPushFailureFor(h.Name, sess, derr)
+				failed = append(failed, f)
+				if isRetryablePolicyFailure(f) && !errors.Is(derr, context.Canceled) && !errors.Is(derr, context.DeadlineExceeded) {
+					nonCancelRetryable = true
+				}
 				continue
 			}
 			if !drifted {
@@ -343,7 +357,7 @@ func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessi
 		targets = append(targets, sess)
 	}
 	if len(targets) == 0 {
-		return nil, failed, len(failed) == 0
+		return nil, failed, len(failed) == 0, nonCancelRetryable
 	}
 
 	var mu sync.Mutex
@@ -367,14 +381,18 @@ func pushPolicyOnConn(ctx context.Context, conn *Conn, h Host, s Settings, sessi
 			mu.Lock()
 			defer mu.Unlock()
 			if ferr != nil {
-				failed = append(failed, policyPushFailureFor(h.Name, sess, ferr))
+				f := policyPushFailureFor(h.Name, sess, ferr)
+				failed = append(failed, f)
+				if isRetryablePolicyFailure(f) && !errors.Is(ferr, context.Canceled) && !errors.Is(ferr, context.DeadlineExceeded) {
+					nonCancelRetryable = true
+				}
 				return
 			}
 			updated = append(updated, upd)
 		}(sess)
 	}
 	wg.Wait()
-	return updated, failed, len(failed) == 0
+	return updated, failed, len(failed) == 0, nonCancelRetryable
 }
 
 func replaceSessionWithRetry(ctx context.Context, conn *Conn, h Host, s Settings, sess Session) (PolicyPushUpdate, error) {
