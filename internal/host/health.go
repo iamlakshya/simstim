@@ -303,6 +303,9 @@ func recentVMCrashes(now time.Time) []VMCrashRecord {
 		if (!isMicroVM(m) && (m.Wall == nil || m.Wall.Level != api.LevelMicroVM)) || m.Status.State != StateErrored || m.Status.Since.IsZero() {
 			continue
 		}
+		if m.Status.Claimed || m.Status.Source == "guest" || m.Status.Source == "host" || api.IsStatusSequenceSource(m.Status.Source) {
+			continue
+		}
 		if m.Status.Reason == "oom" || m.Status.Reason == api.ReasonChildOOM || m.Status.Reason == "disk_full" {
 			continue
 		}

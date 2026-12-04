@@ -160,17 +160,29 @@ func TestCollectHealthWithFakeHostFiles(t *testing.T) {
 		t.Fatalf("SetDrain: %v", err)
 	}
 
-	// Write one recent microvm VMM crash and one OOM microvm (OOM should not count as VMM crash).
+	// Write one recent microvm VMM crash alongside OOM, guest exit, and OSC status
+	// errors (only trusted sandbox/VMM crashes should trigger vm-crashed).
+	exitOne := 1
 	for _, m := range []*Manifest{
 		{
 			Schema: 1, ID: "vm222222", Name: "crashed-vm",
 			Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
-			Status: Status{State: StateErrored, Since: now.Add(-1 * time.Hour), Reason: "vmm died"},
+			Status: Status{State: StateErrored, Since: now.Add(-1 * time.Hour), Source: "sandbox", Reason: "vmm died"},
 		},
 		{
 			Schema: 1, ID: "vm333333", Name: "oom-vm",
 			Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
 			Status: Status{State: StateErrored, Since: now.Add(-1 * time.Hour), Reason: "oom"},
+		},
+		{
+			Schema: 1, ID: "vm444444", Name: "guest-exit-vm",
+			Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
+			Status: Status{State: StateErrored, Since: now.Add(-1 * time.Hour), Source: "guest", Claimed: true, ExitCode: &exitOne, Reason: "exit 1"},
+		},
+		{
+			Schema: 1, ID: "vm555555", Name: "osc-err-vm",
+			Wall:   &WallRecord{Level: api.LevelMicroVM, Driver: "chv"},
+			Status: Status{State: StateErrored, Since: now.Add(-1 * time.Hour), Source: api.SourceOSC133, Claimed: true, Reason: "command exited with code 2"},
 		},
 	} {
 		if err := paths.EnsurePrivateDir(paths.SessionDir(m.ID)); err != nil {
@@ -191,7 +203,10 @@ func TestCollectHealthWithFakeHostFiles(t *testing.T) {
 			t.Errorf("CollectHealthWith missing %q; got %+v", wantID, items)
 		}
 	}
-	if !strings.Contains(byID["vm-crashed"].Text, "crashed-vm") || strings.Contains(byID["vm-crashed"].Text, "oom-vm") {
+	if !strings.Contains(byID["vm-crashed"].Text, "crashed-vm") ||
+		strings.Contains(byID["vm-crashed"].Text, "oom-vm") ||
+		strings.Contains(byID["vm-crashed"].Text, "guest-exit-vm") ||
+		strings.Contains(byID["vm-crashed"].Text, "osc-err-vm") {
 		t.Errorf("vm-crashed = %+v, want only crashed-vm", byID["vm-crashed"])
 	}
 }
