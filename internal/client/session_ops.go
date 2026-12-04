@@ -173,7 +173,7 @@ func (c *Conn) Delete(ctx context.Context, id string) (DeleteResult, error) {
 	var r DeleteResult
 	err := c.Call(ctx, api.OpDelete, api.DeleteArgs{ID: id}, &r)
 	if err == nil && r.Deleted {
-		ForgetCopyIn(c.Host.Name, id)
+		c.storeFor(ctx).ForgetCopyIn(c.Host.Name, id)
 	}
 	return r, err
 }
@@ -187,7 +187,7 @@ func (c *Conn) DeleteNamed(ctx context.Context, id, name string) (DeleteResult, 
 	var r DeleteResult
 	err := c.Call(ctx, api.OpDelete, api.DeleteArgs{ID: id, Name: &name}, &r)
 	if err == nil && r.Deleted {
-		ForgetCopyIn(c.Host.Name, id)
+		c.storeFor(ctx).ForgetCopyIn(c.Host.Name, id)
 	}
 	return r, err
 }

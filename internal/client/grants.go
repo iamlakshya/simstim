@@ -28,6 +28,19 @@ func (e *UntrustedSecretError) Unwrap() error { return e.UserError }
 // CheckSecretsDefined validates every name in names and verifies that each is
 // defined in s.Secrets with a non-empty command, without running any command.
 func CheckSecretsDefined(s Settings, names []string) error {
+	return checkSecretsDefinedAt(s, names, "config.toml")
+}
+
+// CheckSecretsDefined validates every name in names against s.Secrets and
+// names st.SettingsPath() in the Try hint when a secret is missing.
+func (st *Store) CheckSecretsDefined(s Settings, names []string) error {
+	return checkSecretsDefinedAt(s, names, st.orDefault().SettingsPath())
+}
+
+func checkSecretsDefinedAt(s Settings, names []string, cfgPath string) error {
+	if cfgPath == "" {
+		cfgPath = "config.toml"
+	}
 	for _, name := range names {
 		if !ValidSecretName(name) {
 			return &UserError{
@@ -44,7 +57,7 @@ func CheckSecretsDefined(s Settings, names []string) error {
 		if !ok || cfg.Run == "" {
 			return &UserError{
 				Msg:  fmt.Sprintf("no secret named %s in config.toml", name),
-				Hint: fmt.Sprintf("Add %s = \"<the command that prints it>\" under [secrets] in %s.", name, settingsPath()),
+				Hint: fmt.Sprintf("Add %s = \"<the command that prints it>\" under [secrets] in %s.", name, cfgPath),
 				Code: "secret_not_found",
 				Kind: KindNotFound,
 			}
@@ -241,13 +254,7 @@ func AlertURLHasCredential(rawURL string) bool {
 			return true
 		}
 	}
-	for k := range u.Query() {
-		switch strings.ToLower(k) {
-		case "token", "auth", "key", "api_key", "apikey", "secret", "password", "passwd", "access_token", "sig", "signature":
-			return true
-		}
-	}
-	return false
+	return queryHasCredential(u)
 }
 
 func clickURLHasCredential(rawURL string) bool {
@@ -264,6 +271,10 @@ func clickURLHasCredential(rawURL string) bool {
 			return true
 		}
 	}
+	return queryHasCredential(u)
+}
+
+func queryHasCredential(u *url.URL) bool {
 	for k := range u.Query() {
 		switch strings.ToLower(k) {
 		case "token", "auth", "key", "api_key", "apikey", "secret", "password", "passwd", "access_token", "sig", "signature":

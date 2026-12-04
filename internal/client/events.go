@@ -41,7 +41,7 @@ func (c *Conn) FinishSession(ctx context.Context, id string) (api.SessionFinishR
 	var out api.SessionFinishResult
 	err := c.Call(ctx, api.OpSessionFinish, api.SessionFinishArgs{ID: id}, &out)
 	if err == nil && out.Action == "removed" {
-		ForgetCopyIn(c.Host.Name, id)
+		c.storeFor(ctx).ForgetCopyIn(c.Host.Name, id)
 	}
 	return out, err
 }

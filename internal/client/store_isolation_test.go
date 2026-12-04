@@ -1,0 +1,130 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/proto"
+)
+
+func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
+	globalCfg := filepath.Join(t.TempDir(), "global-cfg")
+	globalCache := filepath.Join(t.TempDir(), "global-cache")
+	globalState := filepath.Join(t.TempDir(), "global-state")
+	t.Setenv("XDG_CONFIG_HOME", globalCfg)
+	t.Setenv("XDG_CACHE_HOME", globalCache)
+	t.Setenv("XDG_STATE_HOME", globalState)
+
+	st := NewStore(Roots{
+		ConfigDir: filepath.Join(t.TempDir(), "st-cfg"),
+		CacheDir:  filepath.Join(t.TempDir(), "st-cache"),
+		StateDir:  filepath.Join(t.TempDir(), "st-state"),
+	})
+	ctx := WithStore(context.Background(), st)
+
+	// 1. Conn.FinishSession uses c.storeFor(ctx).ForgetCopyIn instead of DefaultStore.
+	if err := DefaultStore().RememberCopyIn("box", "s1", []string{"/tmp/global.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RememberCopyIn("box", "s1", []string{"/tmp/custom.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	conn := dialStubBridgeConn(t, "box", []string{api.FeatureEvents}, func(req proto.Request) (any, *proto.Error) {
+		if req.Op == api.OpSessionFinish {
+			return api.SessionFinishResult{Action: "removed"}, nil
+		}
+		return nil, &proto.Error{Code: "bad_request", Message: "unexpected op"}
+	})
+	conn.Store = st
+	if _, err := conn.FinishSession(ctx, "s1"); err != nil {
+		t.Fatalf("FinishSession: %v", err)
+	}
+	if got := st.SavedCopyIn("box", "s1"); len(got) != 0 {
+		t.Fatalf("explicit store copy-in not forgotten: %v", got)
+	}
+	if got := DefaultStore().SavedCopyIn("box", "s1"); len(got) != 1 || got[0] != "/tmp/global.txt" {
+		t.Fatalf("DefaultStore copy-in was clobbered by explicit store FinishSession: %v", got)
+	}
+
+	// 2. ApplyLocalFixes operates on storeFromContext(ctx), leaving global ConfigDir untouched.
+	if err := os.MkdirAll(filepath.Join(DefaultStore().ConfigDir(), "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	globalOrphan := filepath.Join(DefaultStore().ConfigDir(), "ssh", "config-ghost")
+	if err := os.WriteFile(globalOrphan, []byte("Host ghost\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(st.ConfigDir(), "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	customOrphan := filepath.Join(st.ConfigDir(), "ssh", "config-stale")
+	if err := os.WriteFile(customOrphan, []byte("Host stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixes, err := ApplyLocalFixes(ctx, []string{"ssh-configs"})
+	if err != nil {
+		t.Fatalf("ApplyLocalFixes: %v", err)
+	}
+	if len(fixes) != 1 || !fixes[0].Done {
+		t.Fatalf("ApplyLocalFixes = %+v, want 1 completed ssh-configs fix", fixes)
+	}
+	if _, err := os.Stat(customOrphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("custom store orphan not removed: %v", err)
+	}
+	if _, err := os.Stat(globalOrphan); err != nil {
+		t.Fatalf("global store orphan was deleted by isolated ApplyLocalFixes: %v", err)
+	}
+
+	// 3. (*Store).RegisterActiveForward / LookupActiveForward stay isolated from DefaultStore.
+	release := st.RegisterActiveForward("box", "s1", 3000, 41234)
+	defer release()
+	if rec, ok := st.LookupActiveForward("box", "s1", 3000); !ok || rec.LocalPort != 41234 {
+		t.Fatalf("st.LookupActiveForward = (%+v, %v), want port 41234", rec, ok)
+	}
+	if _, ok := DefaultStore().LookupActiveForward("box", "s1", 3000); ok {
+		t.Fatal("explicit store forward leaked into DefaultStore")
+	}
+
+	// 4. (*Store) folder-session methods stay isolated from DefaultStore.
+	proj := t.TempDir()
+	if err := st.RememberFolderSession(FolderSession{Folder: proj, Agent: "claude", Host: "box", SessionID: "s1"}); err != nil {
+		t.Fatalf("st.RememberFolderSession: %v", err)
+	}
+	if rec, ok := st.LookupFolderSession(proj, "claude", "box"); !ok || rec.SessionID != "s1" {
+		t.Fatalf("st.LookupFolderSession = (%+v, %v), want s1", rec, ok)
+	}
+	if rec, host, ok := st.LookupFolderSessionAnyHost(proj, "claude", []Host{{Name: "box"}}); !ok || rec.SessionID != "s1" || host.Name != "box" {
+		t.Fatalf("st.LookupFolderSessionAnyHost = (%+v, %+v, %v), want s1/box", rec, host, ok)
+	}
+	if _, ok := DefaultStore().LookupFolderSession(proj, "claude", "box"); ok {
+		t.Fatal("explicit store folder session leaked into DefaultStore")
+	}
+	if err := st.ForgetFolderSession(proj, "claude", "box"); err != nil {
+		t.Fatalf("st.ForgetFolderSession: %v", err)
+	}
+	if _, ok := st.LookupFolderSession(proj, "claude", "box"); ok {
+		t.Fatal("st.ForgetFolderSession did not remove entry")
+	}
+
+	// 5. CheckSecretsDefined is pure (no global settingsPath); (*Store).CheckSecretsDefined names st.SettingsPath().
+	var ue *UserError
+	err = CheckSecretsDefined(Settings{}, []string{"MISSING"})
+	if !errors.As(err, &ue) || ue.Code != "secret_not_found" {
+		t.Fatalf("CheckSecretsDefined = %v, want secret_not_found", err)
+	}
+	if strings.Contains(ue.Hint, globalCfg) || !strings.Contains(ue.Hint, "in config.toml.") {
+		t.Fatalf("CheckSecretsDefined hint = %q, want generic config.toml without global path", ue.Hint)
+	}
+	err = st.CheckSecretsDefined(Settings{}, []string{"MISSING"})
+	if !errors.As(err, &ue) || !strings.Contains(ue.Hint, st.SettingsPath()) {
+		t.Fatalf("st.CheckSecretsDefined hint = %q, want %q", ue.Hint, st.SettingsPath())
+	}
+	if !AlertURLHasCredential("https://example.com/hook?api_key=abc") || !clickURLHasCredential("https://example.com/open?signature=abc") {
+		t.Fatal("queryHasCredential failed to detect credential query keys")
+	}
+}

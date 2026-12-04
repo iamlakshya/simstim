@@ -33,8 +33,12 @@ func folderSessionsPathAt(stateDir string) string {
 	return filepath.Join(stateDir, "folder-sessions.json")
 }
 
+func (s *Store) folderSessionsPath() string {
+	return folderSessionsPathAt(s.orDefault().StateDir())
+}
+
 func folderSessionsPath() string {
-	return folderSessionsPathAt(StateDir())
+	return DefaultStore().folderSessionsPath()
 }
 
 // CanonicalFolder turns dir into a stable absolute path with symlinks resolved
@@ -55,11 +59,17 @@ func CanonicalFolder(dir string) string {
 
 // LookupFolderSession returns the remembered session for (folder, agent, host).
 func LookupFolderSession(folder, agent, host string) (FolderSession, bool) {
+	return DefaultStore().LookupFolderSession(folder, agent, host)
+}
+
+// LookupFolderSession returns the remembered session for (folder, agent, host)
+// under s.
+func (s *Store) LookupFolderSession(folder, agent, host string) (FolderSession, bool) {
 	key := CanonicalFolder(folder)
 	if key == "" || agent == "" || host == "" {
 		return FolderSession{}, false
 	}
-	doc := loadFolderSessions()
+	doc := loadFolderSessionsAt(s.folderSessionsPath())
 	for _, e := range doc.Entries {
 		if e.Folder == key && e.Agent == agent && e.Host == host && e.SessionID != "" {
 			return e, true
@@ -71,6 +81,12 @@ func LookupFolderSession(folder, agent, host string) (FolderSession, bool) {
 // LookupFolderSessionAnyHost returns the most recently updated remembered
 // session for (folder, agent) on any host in hosts.
 func LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool) {
+	return DefaultStore().LookupFolderSessionAnyHost(folder, agent, hosts)
+}
+
+// LookupFolderSessionAnyHost returns the most recently updated remembered
+// session for (folder, agent) on any host in hosts under s.
+func (s *Store) LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSession, Host, bool) {
 	key := CanonicalFolder(folder)
 	if key == "" || agent == "" || len(hosts) == 0 {
 		return FolderSession{}, Host{}, false
@@ -79,7 +95,7 @@ func LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSessi
 	for _, h := range hosts {
 		byName[h.Name] = h
 	}
-	doc := loadFolderSessions()
+	doc := loadFolderSessionsAt(s.folderSessionsPath())
 	var best FolderSession
 	var bestHost Host
 	found := false
@@ -101,14 +117,21 @@ func LookupFolderSessionAnyHost(folder, agent string, hosts []Host) (FolderSessi
 // RememberFolderSession saves or updates the mapping for (entry.Folder,
 // entry.Agent, entry.Host) atomically in the client's state folder.
 func RememberFolderSession(entry FolderSession) error {
+	return DefaultStore().RememberFolderSession(entry)
+}
+
+// RememberFolderSession saves or updates the mapping for (entry.Folder,
+// entry.Agent, entry.Host) atomically under s.
+func (s *Store) RememberFolderSession(entry FolderSession) error {
 	entry.Folder = CanonicalFolder(entry.Folder)
 	if entry.Folder == "" || entry.Agent == "" || entry.Host == "" || entry.SessionID == "" {
 		return errors.New("folder session entry is incomplete")
 	}
+	st := s.orDefault()
 	if entry.UpdatedAt.IsZero() {
-		entry.UpdatedAt = cacheNow().UTC()
+		entry.UpdatedAt = st.now().UTC()
 	}
-	return updateFolderSessions(func(doc *folderSessionsFile) bool {
+	return updateFolderSessionsAt(st.folderSessionsPath(), func(doc *folderSessionsFile) bool {
 		for i := range doc.Entries {
 			e := doc.Entries[i]
 			if e.Folder == entry.Folder && e.Agent == entry.Agent && e.Host == entry.Host {
@@ -123,11 +146,16 @@ func RememberFolderSession(entry FolderSession) error {
 
 // ForgetFolderSession removes the mapping for (folder, agent, host).
 func ForgetFolderSession(folder, agent, host string) error {
+	return DefaultStore().ForgetFolderSession(folder, agent, host)
+}
+
+// ForgetFolderSession removes the mapping for (folder, agent, host) under s.
+func (s *Store) ForgetFolderSession(folder, agent, host string) error {
 	key := CanonicalFolder(folder)
 	if key == "" || agent == "" || host == "" {
 		return nil
 	}
-	return updateFolderSessions(func(doc *folderSessionsFile) bool {
+	return updateFolderSessionsAt(s.folderSessionsPath(), func(doc *folderSessionsFile) bool {
 		out := doc.Entries[:0]
 		changed := false
 		for _, e := range doc.Entries {
@@ -148,7 +176,7 @@ func (s *Store) ForgetFolderSessionsByID(host, sessionID string) error {
 	if host == "" || sessionID == "" {
 		return nil
 	}
-	return updateFolderSessionsAt(folderSessionsPathAt(s.StateDir()), func(doc *folderSessionsFile) bool {
+	return updateFolderSessionsAt(s.folderSessionsPath(), func(doc *folderSessionsFile) bool {
 		out := doc.Entries[:0]
 		changed := false
 		for _, e := range doc.Entries {
@@ -183,17 +211,13 @@ func loadFolderSessionsStrict(p string) (folderSessionsFile, error) {
 	return doc, nil
 }
 
-func loadFolderSessions() folderSessionsFile {
-	doc, err := loadFolderSessionsStrict(folderSessionsPath())
+func loadFolderSessionsAt(p string) folderSessionsFile {
+	doc, err := loadFolderSessionsStrict(p)
 	if err != nil {
 		DebugLog().Debug("folder sessions unreadable", "err", err)
 		return folderSessionsFile{}
 	}
 	return doc
-}
-
-func updateFolderSessions(edit func(*folderSessionsFile) bool) error {
-	return updateFolderSessionsAt(folderSessionsPath(), edit)
 }
 
 func updateFolderSessionsAt(p string, edit func(*folderSessionsFile) bool) error {
