@@ -287,12 +287,12 @@ func inOwnUnit(id string) bool {
 	return len(paths) > 0 && placeAmong(paths, UnitName(id)) == placeOwn
 }
 
-// placeOf says where the peer of conn runs. It reads the peer's pid and
-// uid, then its cgroup. A peer of another user, root included, counts as
-// inside. Where the kernel gives a pidfd, it then checks that the same
-// process still lives, so a pid that another process took in between
+// peerPlaceOf says where the peer of conn runs for session id. It reads the
+// peer's pid and uid, then its cgroup. A peer of another user, root included,
+// counts as inside. Where the kernel gives a pidfd, it then checks that the
+// same process still lives, so a pid that another process took in between
 // cannot pass.
-func (h *Holder) placeOf(conn net.Conn) peerPlace {
+func peerPlaceOf(id string, conn net.Conn) peerPlace {
 	p, err := readPeer(conn)
 	if err != nil {
 		return placeInside
@@ -307,11 +307,15 @@ func (h *Holder) placeOf(conn net.Conn) peerPlace {
 	if err != nil {
 		return placeInside
 	}
-	place := placeIn(b, UnitName(h.id))
+	place := placeIn(b, UnitName(id))
 	if p.alive != nil && !p.alive() {
 		return placeInside
 	}
 	return place
+}
+
+func (h *Holder) placeOf(conn net.Conn) peerPlace {
+	return peerPlaceOf(h.id, conn)
 }
 
 // pidfdAnswer says what the answer of getsockopt(SO_PEERPIDFD) means. A

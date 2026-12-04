@@ -303,7 +303,7 @@ func TestOldRuntimeFixQuotesPathsWithSpacesAndMetacharacters(t *testing.T) {
 	if len(fixes) != 1 {
 		t.Fatalf("oldRuntimeFix len = %d, want 1", len(fixes))
 	}
-	wantCmd := "rm -rf -- " + shellArg(p)
+	wantCmd := "rm -rf -- " + shellQuote(p)
 	if fixes[0].Command != wantCmd {
 		t.Fatalf("oldRuntimeFix Command = %q, want %q", fixes[0].Command, wantCmd)
 	}

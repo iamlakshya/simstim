@@ -4,9 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/proto"
@@ -32,25 +30,7 @@ func ReadOOMKills(id string) int64 { return readOOMKills(id) }
 // PeerOutside reports whether conn's peer runs outside every session unit and
 // git scope under the sessions slice.
 func PeerOutside(id string, conn net.Conn) bool {
-	p, err := readPeer(conn)
-	if err != nil {
-		return false
-	}
-	if p.done != nil {
-		defer p.done()
-	}
-	if p.pid <= 0 || p.uid != os.Getuid() {
-		return false
-	}
-	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(p.pid), "cgroup"))
-	if err != nil {
-		return false
-	}
-	place := placeIn(b, UnitName(id))
-	if p.alive != nil && !p.alive() {
-		return false
-	}
-	return place == placeOutside
+	return peerPlaceOf(id, conn) == placeOutside
 }
 
 // ErrInside is the forbidden error sent to a peer running inside a session.

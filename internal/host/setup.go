@@ -242,13 +242,8 @@ func keptNote(g *GitInfo) string {
 // branch: also a locked worktree (force twice), and the record of one whose
 // folder is gone (prune). Each step runs whether the one before worked.
 func removeCommand(g *GitInfo) string {
-	repo := "git -C " + shellArg(g.RepoRoot)
-	return repo + " worktree remove --force --force " + shellArg(g.Worktree) + "; " + repo + " worktree prune; " + repo + " branch -D " + shellArg(g.Branch)
-}
-
-// shellArg quotes s as one word for a POSIX shell, whatever it holds.
-func shellArg(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	repo := "git -C " + shellQuote(g.RepoRoot)
+	return repo + " worktree remove --force --force " + shellQuote(g.Worktree) + "; " + repo + " worktree prune; " + repo + " branch -D " + shellQuote(g.Branch)
 }
 
 // hostHook is the host's own executable hook of this kind, or "".

@@ -45,19 +45,14 @@ func startArgv(argv []string, hook string, vars, notes []string) []string {
 	return startArgvWithPipes(argv, hook, vars, notes, false, false)
 }
 
-// startArgvWithStatus is startArgv with an optional status pipe on fd 3.
-func startArgvWithStatus(argv []string, hook string, vars, notes []string, statusFD bool) []string {
-	return startArgvWithPipes(argv, hook, vars, notes, statusFD, false)
-}
-
 // startArgvWithPipes is startArgv with an optional status pipe on fd 3 and an
 // optional setup-output pipe on fd 4. When statusFD is true and hook is
 // non-empty, fd 3 is closed for the hook child itself so untrusted script code
 // cannot write to or retain it; once the hook exits, the wrapper writes its
 // numeric exit code to fd 3 and closes fd 3 before execing the agent. When
-// outputFD is also true, the hook's stdout and stderr (and its start/exit
-// banners) go to fd 4 while fd 4 is closed before execing the agent so no
-// agent output can ever reach the setup log pipe.
+// outputFD is true, the hook's stdout and stderr (and its start/exit banners)
+// go to fd 4 while fd 4 is closed before execing the agent so no agent output
+// can ever reach the setup log pipe.
 func startArgvWithPipes(argv []string, hook string, vars, notes []string, statusFD, outputFD bool) []string {
 	if hook == "" && len(notes) == 0 {
 		return argv
@@ -69,25 +64,29 @@ func startArgvWithPipes(argv []string, hook string, vars, notes []string, status
 	label := brand.Name
 	if hook != "" {
 		name := shellQuote(brand.Name)
-		if statusFD && outputFD {
-			fmt.Fprintf(&b, `printf '[%%s: running %%s]\n' %s "$0" >&4; `, name)
-			if len(vars) > 0 {
-				b.WriteString(quoteVars(vars) + " ")
-			}
-			b.WriteString(`"$0" 1>&4 2>&4 3>&- 4>&-; s=$?; `)
-			fmt.Fprintf(&b, `[ $s -eq 0 ] || printf '\n[%%s: %%s exited with %%s; the agent starts anyway]\n\n' %s "$0" $s >&4; `, name)
-			b.WriteString(`exec 4>&-; printf '%s\n' "$s" >&3; exec 3>&-; `)
-		} else {
-			fmt.Fprintf(&b, `printf '[%%s: running %%s]\n' %s "$0"; `, name)
-			if len(vars) > 0 {
-				b.WriteString(quoteVars(vars) + " ")
-			}
-			if statusFD {
-				b.WriteString(`"$0" 3>&-; s=$?; printf '%s\n' "$s" >&3; exec 3>&-; `)
-			} else {
-				b.WriteString(`"$0"; s=$?; `)
-			}
-			fmt.Fprintf(&b, `[ $s -eq 0 ] || printf '\n[%%s: %%s exited with %%s; the agent starts anyway]\n\n' %s "$0" $s; `, name)
+		outRedir := ""
+		hookRedirs := ""
+		if outputFD {
+			outRedir = " >&4"
+			hookRedirs += " 1>&4 2>&4"
+		}
+		if statusFD {
+			hookRedirs += " 3>&-"
+		}
+		if outputFD {
+			hookRedirs += " 4>&-"
+		}
+		fmt.Fprintf(&b, `printf '[%%s: running %%s]\n' %s "$0"%s; `, name, outRedir)
+		if len(vars) > 0 {
+			b.WriteString(quoteVars(vars) + " ")
+		}
+		fmt.Fprintf(&b, `"$0"%s; s=$?; `, hookRedirs)
+		fmt.Fprintf(&b, `[ $s -eq 0 ] || printf '\n[%%s: %%s exited with %%s; the agent starts anyway]\n\n' %s "$0" $s%s; `, name, outRedir)
+		if outputFD {
+			b.WriteString(`exec 4>&-; `)
+		}
+		if statusFD {
+			b.WriteString(`printf '%s\n' "$s" >&3; exec 3>&-; `)
 		}
 		label = hook
 	}

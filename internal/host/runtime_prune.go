@@ -440,7 +440,7 @@ func oldRuntimeFix() []fixItem {
 				size += fi.Size()
 			}
 		}
-		quoted[i] = shellArg(p)
+		quoted[i] = shellQuote(p)
 	}
 	return []fixItem{{Fix: api.Fix{
 		ID:      "old-runtime",

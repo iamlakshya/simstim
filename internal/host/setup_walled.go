@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // walledSetupHooks holds the guest-side repository setup and resume scripts
@@ -138,19 +138,19 @@ func resolveProvidedWalledSetupHooks(a NewArgs, wsGuest string) (walledSetupHook
 		return walledSetupHooks{}, nil
 	}
 	if a.Setup != api.SetupRun && (rs.Hash == "" || a.SetupHashes[repo] != rs.Hash) {
-		rel := "." + brand.Name + "/setup"
+		rel := sandbox.SetupScriptRel("setup")
 		if !rs.HasSetup {
-			rel = "." + brand.Name + "/resume"
+			rel = sandbox.SetupScriptRel("resume")
 		}
 		script := filepath.Join(repo, filepath.FromSlash(rel))
 		return walledSetupHooks{}, setupQuestionWalled(repo, script, rs.Hash, a.SetupHashes[repo] != "")
 	}
 	var setupRel, resumeRel, resumeSHA string
 	if rs.HasSetup {
-		setupRel = "." + brand.Name + "/setup"
+		setupRel = sandbox.SetupScriptRel("setup")
 	}
 	if rs.HasResume {
-		resumeRel = "." + brand.Name + "/resume"
+		resumeRel = sandbox.SetupScriptRel("resume")
 		resumeSHA = rs.ResumeSHA256
 	} else if rs.HasSetup {
 		resumeRel = setupRel
@@ -176,7 +176,7 @@ func resolveProvidedWalledSetupHooks(a NewArgs, wsGuest string) (walledSetupHook
 func providedScriptError(rs *api.RepoSetupScripts) error {
 	script := rs.ErrorScript
 	if script == "" {
-		script = "." + brand.Name + "/setup"
+		script = sandbox.SetupScriptRel("setup")
 	}
 	msg := rs.ErrorMessage
 	if rs.ErrorCode == api.CodeSetupOutside {

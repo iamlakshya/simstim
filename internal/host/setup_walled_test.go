@@ -204,7 +204,7 @@ func TestStartArgvWithStatusIsolatesFD3FromScript(t *testing.T) {
 	}
 	defer r.Close()
 
-	argv := startArgvWithStatus([]string{"/bin/sh", "-c", "echo from-agent"}, script, []string{brand.Env("HOOK") + "=setup"}, nil, true)
+	argv := startArgvWithPipes([]string{"/bin/sh", "-c", "echo from-agent"}, script, []string{brand.Env("HOOK") + "=setup"}, nil, true, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -289,6 +289,55 @@ func TestStartArgvWithPipesCapturesOnlySetupOutput(t *testing.T) {
 		if !strings.Contains(agentText, want) {
 			t.Errorf("agent terminal output missing %q:\n%s", want, agentText)
 		}
+	}
+}
+
+func TestStartArgvWithPipesOutputFDWithoutStatusFD(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh pipe test runs on Unix only")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "setup")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho setup-only-out\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// fd 3 placeholder (unused) and fd 4 output pipe.
+	placeholderR, placeholderW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer placeholderR.Close()
+	or, ow, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer or.Close()
+
+	agentArgv := []string{"/bin/sh", "-c", "echo AGENT_OUT; echo LEAK >&4 2>/dev/null || true"}
+	argv := startArgvWithPipes(agentArgv, script, nil, nil, false, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.ExtraFiles = []*os.File{placeholderW, ow}
+	agentOut, err := cmd.CombinedOutput()
+	_ = placeholderW.Close()
+	_ = ow.Close()
+	if err != nil {
+		t.Fatalf("wrapper failed: %v\n%s", err, string(agentOut))
+	}
+	setupBytes, err := io.ReadAll(or)
+	if err != nil {
+		t.Fatalf("read setup output pipe: %v", err)
+	}
+	setupText := string(setupBytes)
+	if !strings.Contains(setupText, "setup-only-out") || !strings.Contains(setupText, "exited with 3") {
+		t.Fatalf("setup output pipe missing hook output:\n%s", setupText)
+	}
+	if strings.Contains(setupText, "AGENT_OUT") || strings.Contains(setupText, "LEAK") {
+		t.Fatalf("setup output pipe leaked agent output:\n%s", setupText)
+	}
+	if !strings.Contains(string(agentOut), "AGENT_OUT") || strings.Contains(string(agentOut), "setup-only-out") {
+		t.Fatalf("unexpected agent terminal output:\n%s", string(agentOut))
 	}
 }
 
