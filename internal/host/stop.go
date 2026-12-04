@@ -281,7 +281,16 @@ func stopAlreadyStoppedSandbox(requestedID, primaryID string, primary *Manifest,
 // a repository's own .<name>/stop, it verifies the setup hash first, just as
 // resumeHook does for .<name>/resume (spec 19.2).
 func stopHook(m *Manifest) string {
-	hook := m.StopHook
+	return verifyRepoHook(m, "stop", m.StopHook)
+}
+
+// verifyRepoHook returns hook when it is safe to run for m, or falls back to
+// the host's own hook of the same kind. When hook is a repository's own
+// .<name>/<kind> script, it re-reads the scripts at the top level of m's
+// folder and checks that their setup hash and script path still match the
+// session's recorded SetupHash (spec 19.2). Any other path is the user's host
+// hook and is not checked.
+func verifyRepoHook(m *Manifest, kind, hook string) string {
 	if hook == "" || filepath.Base(filepath.Dir(hook)) != "."+brand.Name {
 		return hook
 	}
@@ -297,14 +306,25 @@ func stopHook(m *Manifest) string {
 		switch s, err := readScripts(top); {
 		case err != nil:
 			why = "could not check it: " + err.Error()
-		case s.hash != m.SetupHash || s.stop != hook:
+		case s.hash != m.SetupHash || repoScriptForKind(s, kind) != hook:
 			why = "it changed after the start"
 		default:
 			return hook
 		}
 	}
-	warnSession(m.ID, "skipped the stop script of "+repo+": "+why)
-	return hostHook("stop")
+	warnSession(m.ID, "skipped the "+kind+" script of "+repo+": "+why)
+	return hostHook(kind)
+}
+
+func repoScriptForKind(s sessionHooks, kind string) string {
+	switch kind {
+	case "stop":
+		return s.stop
+	case "resume":
+		return s.resume
+	default:
+		return ""
+	}
 }
 
 // runStopHook executes m's verified stop hook in m.HostDir() with a bounded

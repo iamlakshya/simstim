@@ -3,7 +3,6 @@ package host
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -322,36 +320,7 @@ func resumeHook(m *Manifest) string {
 	if isSandboxedWall(m) || isMicroVM(m) {
 		return walledResumeHook(m)
 	}
-	hook := m.ResumeHook
-	// The repository's script is <top>/.<name>/resume. Any other hook is
-	// the host's own, which is the user's: it is never checked. The path of
-	// the host's hooks depends on the environment of the moment, so it is
-	// not the test.
-	if hook == "" || filepath.Base(filepath.Dir(hook)) != "."+brand.Name {
-		return hook
-	}
-	// git answers in a git operation's child. When it cannot, as for
-	// git_scope, the script is not checked, so it does not run.
-	hostDir := m.HostDir()
-	repo, top, err := repoOf(hostDir)
-	var why string
-	switch {
-	case err != nil:
-		repo, why = hostDir, "could not find its repository: "+err.Error()
-	case m.SetupHash == "":
-		why = "the session kept no setup hash to check it against"
-	default:
-		switch s, err := readScripts(top); {
-		case err != nil:
-			why = "could not check it: " + err.Error()
-		case s.hash != m.SetupHash || s.resume != hook:
-			why = "it changed after the start"
-		default:
-			return hook
-		}
-	}
-	warnSession(m.ID, "skipped the resume script of "+repo+": "+why)
-	return hostHook("resume")
+	return verifyRepoHook(m, "resume", m.ResumeHook)
 }
 
 // resumeArgv picks how to bring an agent back, in this order:
