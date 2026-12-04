@@ -248,4 +248,62 @@ func TestSpliceTunnelPolicyEvictionDoesNotChargeReplayAndWrites403AndAudits(t *t
 			t.Fatalf("audit events = %+v, want 1 403 deny event", events)
 		}
 	})
+
+	t.Run("transfer_error_audits_502_error_and_unblocks_peer", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s/splice-err",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Allow: []string{"err.example:443"}},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		readErr := errors.New("read tcp: connection reset by peer")
+		dialer := NewSafeDialer(nil, eng)
+		dialer.Dial = func(context.Context, string, string) (net.Conn, error) {
+			return &failingSpliceConn{readErr: readErr}, nil
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Dialer: dialer,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+
+		c1, c2 := net.Pipe()
+		defer func() { _ = c1.Close() }()
+		dec := Decision{Action: ActionAllow, Mode: ModeSplice, Rule: "allow:err.example:443"}
+		srv.runSpliceTunnel(context.Background(), c2, []netip.Addr{netip.MustParseAddr("93.184.216.34")}, "err.example", 443, http.MethodConnect, dec, nil, false)
+		_ = c2.Close()
+
+		auditMu.Lock()
+		defer auditMu.Unlock()
+		if len(events) != 1 || events[0].Status != http.StatusBadGateway || events[0].Decision != "error" || !strings.Contains(events[0].Why, readErr.Error()) {
+			t.Fatalf("audit events = %+v, want 502 error containing %q", events, readErr.Error())
+		}
+	})
+}
+
+type failingSpliceConn struct {
+	net.Conn
+	readErr error
+	closed  atomic.Bool
+}
+
+func (f *failingSpliceConn) Read([]byte) (int, error)    { return 0, f.readErr }
+func (f *failingSpliceConn) Write(p []byte) (int, error) { return len(p), nil }
+func (f *failingSpliceConn) Close() error {
+	f.closed.Store(true)
+	return nil
 }

@@ -429,7 +429,7 @@ func (r *uploadBudgetReader) Close() error {
 // copyUpWithBudget copies bytes from client to upstream while enforcing host's
 // rolling upload budget. When the cap is reached, only the permitted prefix is
 // written and hit is returned as true.
-func copyUpWithBudget(upstream, client net.Conn, host string, budget *UploadBudget) (up int64, hit bool) {
+func copyUpWithBudget(upstream, client net.Conn, host string, budget *UploadBudget) (up int64, hit bool, err error) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, rerr := client.Read(buf)
@@ -439,15 +439,18 @@ func copyUpWithBudget(upstream, client net.Conn, host string, budget *UploadBudg
 				wn, werr := upstream.Write(buf[:allowed])
 				up += int64(wn)
 				if werr != nil {
-					return up, exceeded
+					return up, exceeded, fmt.Errorf("write upstream: %w", werr)
 				}
 			}
 			if exceeded {
-				return up, true
+				return up, true, nil
 			}
 		}
 		if rerr != nil {
-			return up, false
+			if errors.Is(rerr, io.EOF) {
+				return up, false, nil
+			}
+			return up, false, fmt.Errorf("read client: %w", rerr)
 		}
 	}
 }

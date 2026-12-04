@@ -2,11 +2,15 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"sync"
+	"sync/atomic"
+
+	"github.com/iamlakshya/simstim/internal/link"
 )
 
 type closeWriter interface {
@@ -100,11 +104,19 @@ func (s *Server) runSpliceTunnel(
 			return
 		}
 	}
-	up, down, budgetHit := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
+	up, down, budgetHit, copyErr := spliceConnsWithBudget(flowCtx, clientConn, upstream, host, s.UploadBudget)
 	totalUp := int64(len(replay)) + up
 	if budgetHit {
 		_, used, limit, _ := s.UploadBudget.Remaining(host)
 		s.auditUploadBudget(host, port, string(ModeSplice), method, "", totalUp, down, used, limit)
+		return
+	}
+	if copyErr != nil {
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: method,
+			Status: http.StatusBadGateway, Up: totalUp, Down: down,
+			Rule: dec.Rule, Decision: "error", Why: copyErr.Error(),
+		})
 		return
 	}
 	s.emitAudit(AuditEvent{
@@ -117,46 +129,115 @@ func (s *Server) runSpliceTunnel(
 // spliceConnsWithBudget copies bytes bidirectionally while enforcing host's
 // rolling upload budget when budget is non-nil and has a positive limit.
 // It propagates half-closes when the connections support CloseWrite so
-// protocols that rely on EOF work cleanly.
-func spliceConnsWithBudget(ctx context.Context, client, upstream net.Conn, host string, budget *UploadBudget) (up, down int64, budgetHit bool) {
+// protocols that rely on EOF work cleanly, and returns any unexpected
+// transport error after terminating the peer direction.
+func spliceConnsWithBudget(ctx context.Context, client, upstream net.Conn, host string, budget *UploadBudget) (up, down int64, budgetHit bool, copyErr error) {
 	stop := context.AfterFunc(ctx, func() {
 		_ = client.Close()
 		_ = upstream.Close()
 	})
 	defer stop()
-	var wg sync.WaitGroup
+	var (
+		wg               sync.WaitGroup
+		upErr            error
+		downErr          error
+		upClosedUpstream atomic.Bool
+		downClosedClient atomic.Bool
+	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if budget != nil && budget.Limit() > 0 && host != "" {
-			up, budgetHit = copyUpWithBudget(upstream, client, host, budget)
+			up, budgetHit, upErr = copyUpWithBudget(upstream, client, host, budget)
 			if budgetHit {
 				_ = client.Close()
 				_ = upstream.Close()
 				return
 			}
 		} else {
-			up, _ = io.Copy(upstream, client)
+			up, upErr = io.Copy(upstream, client)
+		}
+		if upErr != nil {
+			if isGuestLinkClose(upErr) {
+				upErr = nil
+				upClosedUpstream.Store(true)
+				_ = upstream.Close()
+				return
+			}
+			_ = client.Close()
+			_ = upstream.Close()
+			return
 		}
 		if cw, ok := upstream.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		} else {
+			upClosedUpstream.Store(true)
 			_ = upstream.Close()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		down, _ = io.Copy(client, upstream)
+		down, downErr = io.Copy(client, upstream)
+		if downErr != nil {
+			if isGuestLinkClose(downErr) {
+				downErr = nil
+				downClosedClient.Store(true)
+				_ = client.Close()
+				return
+			}
+			_ = client.Close()
+			_ = upstream.Close()
+			return
+		}
 		if cw, ok := client.(closeWriter); ok {
 			_ = cw.CloseWrite()
 		} else {
+			downClosedClient.Store(true)
 			_ = client.Close()
 		}
 	}()
 	wg.Wait()
 	_ = client.Close()
 	_ = upstream.Close()
-	return up, down, budgetHit
+	if budgetHit {
+		return up, down, true, nil
+	}
+	return up, down, false, pickSpliceCopyErr(ctx, upErr, downErr, upClosedUpstream.Load(), downClosedClient.Load())
+}
+
+func isExpectedSpliceClose(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
+}
+
+func isGuestLinkClose(err error) bool {
+	return errors.Is(err, link.ErrPeerClosed) || errors.Is(err, link.ErrRefused) || errors.Is(err, link.ErrLinkClosed)
+}
+
+func pickSpliceCopyErr(ctx context.Context, upErr, downErr error, upClosedUpstream, downClosedClient bool) error {
+	if upErr != nil && downClosedClient && isExpectedSpliceClose(upErr) {
+		upErr = nil
+	}
+	if downErr != nil && upClosedUpstream && isExpectedSpliceClose(downErr) {
+		downErr = nil
+	}
+	if ctx.Err() != nil {
+		if upErr != nil && isExpectedSpliceClose(upErr) {
+			upErr = nil
+		}
+		if downErr != nil && isExpectedSpliceClose(downErr) {
+			downErr = nil
+		}
+	}
+	if upErr != nil && !isExpectedSpliceClose(upErr) {
+		return upErr
+	}
+	if downErr != nil && !isExpectedSpliceClose(downErr) {
+		return downErr
+	}
+	if upErr != nil {
+		return upErr
+	}
+	return downErr
 }
 
 // streamListenerBuffer holds twice link.DefaultMaxSupervisorStreams (32)
