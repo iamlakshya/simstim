@@ -122,6 +122,27 @@ func TestWaitSocketLogNeverReturnsEmptyErrorAndIgnoresStartedAgentExit(t *testin
 	if err := waitSocketLog(id2, paths.SupervisorLog(id2), 0, 2*time.Second); err != nil {
 		t.Fatalf("waitSocketLog failed for started-then-exited agent: %v", err)
 	}
+
+	// lastErrorLogLine reads at most maxErrorLogTailBytes and skips lines before from.
+	bigLog := filepath.Join(t.TempDir(), "holder.log")
+	prefix := strings.Repeat("time=2026-01-01 level=INFO msg=noise\n", 4000) // ~148 KiB > 64 KiB
+	earlyErr := "time=2026-01-01 level=ERROR msg=\"old error\"\n"
+	tailErr := "time=2026-01-01 level=ERROR msg=\"tail error\"\n"
+	full := earlyErr + prefix + tailErr
+	if err := os.WriteFile(bigLog, []byte(full), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastErrorLogLine(bigLog, 0); !strings.Contains(got, "tail error") {
+		t.Fatalf("lastErrorLogLine(bigLog, 0) = %q, want tail error", got)
+	}
+	// An error older than maxErrorLogTailBytes before EOF must not trigger an unbounded read.
+	onlyEarly := earlyErr + prefix
+	if err := os.WriteFile(bigLog, []byte(onlyEarly), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastErrorLogLine(bigLog, 0); got != "" {
+		t.Fatalf("lastErrorLogLine(oversized prefix only) = %q, want empty beyond tail cap", got)
+	}
 }
 
 func TestDigestMismatchErrorPropagation(t *testing.T) {

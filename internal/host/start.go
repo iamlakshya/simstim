@@ -203,13 +203,12 @@ func sessionLogPath(m *Manifest) string {
 	return paths.HolderLog(m.ID)
 }
 
+const maxErrorLogTailBytes = 64 << 10
+
 func lastErrorLogLine(logPath string, from int64) string {
-	b, err := os.ReadFile(logPath)
+	b, err := readBoundedTail(logPath, from, maxErrorLogTailBytes)
 	if err != nil {
 		return ""
-	}
-	if from > 0 && int64(len(b)) >= from {
-		b = b[from:]
 	}
 	trimmed := strings.TrimSpace(string(b))
 	if trimmed == "" {
