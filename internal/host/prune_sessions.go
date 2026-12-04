@@ -47,7 +47,7 @@ func unpulledCount(ctx context.Context, a *unpulledArgs) (int, error) {
 	args = append(args, "HEAD")
 	if !a.AllBranches && a.Branch != "" {
 		ref := "refs/heads/" + a.Branch
-		if _, err := gitRun(ctx, a.Dir, "rev-parse", "--verify", "--", ref); err == nil {
+		if _, err := gitRun(ctx, a.Dir, "rev-parse", "--verify", "--end-of-options", ref); err == nil {
 			args = append(args, ref)
 		}
 	}

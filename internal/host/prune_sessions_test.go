@@ -311,6 +311,19 @@ func TestUnpulledCommitsFailsClosedOnGitErrorAndMicroVM(t *testing.T) {
 	if n, err := UnpulledCommits(wtM); err != nil || n != 0 {
 		t.Fatalf("UnpulledCommits(managed worktree on main with unrelated feature branch) = (%d, %v), want (0, nil)", n, err)
 	}
+	// When the managed worktree's own recorded branch ("feature") has unpulled
+	// commits while HEAD points at base ("main"), those commits must be counted.
+	wtOwnBranchM := &Manifest{
+		Schema: 1,
+		ID:     "wtob2345",
+		Name:   "managed-wt-own-branch",
+		Cwd:    brRepo,
+		Agent:  AgentInfo{Kind: "shell"},
+		Git:    &GitInfo{Worktree: brRepo, Branch: "feature", BaseSHA: baseSHA},
+	}
+	if n, err := UnpulledCommits(wtOwnBranchM); err != nil || n != 1 {
+		t.Fatalf("UnpulledCommits(managed worktree with unpulled commits on recorded branch while HEAD at base) = (%d, %v), want (1, nil)", n, err)
+	}
 
 	// 2. MicroVM manifest with guest path fails closed instead of statting host.
 	const vmID = "vmrp2345"
