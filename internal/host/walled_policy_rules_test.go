@@ -335,4 +335,44 @@ func TestApplyAndRemovePreserveWallFloor(t *testing.T) {
 	if m.Policy == nil || m.Policy.Sandbox.Wall != "microvm" {
 		t.Fatalf("m.Policy.Sandbox.Wall after remove = %+v, want microvm floor enforced", m.Policy)
 	}
+
+	// Collision-extended displayed IDs must be removable while rejecting the
+	// colliding sibling's ID and the ambiguous short 7-char prefix.
+	colM := &Manifest{
+		ID:   "col1",
+		Wall: &WallRecord{Level: "microvm", Preset: "balanced", Floor: "microvm"},
+		Layers: []api.Layer{
+			{Kind: api.LayerAll, Network: &api.LayerNetwork{Allow: []string{"allow-10578.example.com"}}},
+			{Kind: api.LayerSession, Network: &api.LayerNetwork{Deny: []string{"deny-3860.example.com"}}},
+		},
+	}
+	pol, err := mergedPolicyForManifest(colM)
+	if err != nil {
+		t.Fatalf("mergedPolicyForManifest: %v", err)
+	}
+	var allID, sessID string
+	for _, r := range pol.Rules {
+		switch r.Target {
+		case "allow-10578.example.com":
+			allID = r.ID
+		case "deny-3860.example.com":
+			sessID = r.ID
+		}
+	}
+	if len(sessID) <= 7 || allID == sessID {
+		t.Fatalf("expected collision-extended IDs, got all=%q session=%q", allID, sessID)
+	}
+	if _, _, err := RemoveSessionRuleFromManifest(colM, allID); err == nil {
+		t.Fatalf("RemoveSessionRuleFromManifest(%q from all layer) succeeded, want error", allID)
+	}
+	if _, _, err := RemoveSessionRuleFromManifest(colM, sessID[:7]); err == nil {
+		t.Fatalf("RemoveSessionRuleFromManifest(ambiguous short %q) succeeded, want error", sessID[:7])
+	}
+	rmRule, _, err := RemoveSessionRuleFromManifest(colM, sessID)
+	if err != nil {
+		t.Fatalf("RemoveSessionRuleFromManifest(%q): %v", sessID, err)
+	}
+	if rmRule.Target != "deny-3860.example.com" {
+		t.Fatalf("removed target = %q, want deny-3860.example.com", rmRule.Target)
+	}
 }

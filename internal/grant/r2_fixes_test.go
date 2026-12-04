@@ -49,6 +49,52 @@ func TestMergePreservesCollidingShortRuleIDs(t *testing.T) {
 	if dec.Action != "deny" || dec.IsUnknown {
 		t.Fatalf("Decide(deny-3860.example.com) = %+v, want explicit deny", dec)
 	}
+
+	// RuleMatchesID must match each disambiguated ID only to its own rule and
+	// reject the ambiguous 7-char prefix on disambiguated rules.
+	for _, r := range pol.Rules {
+		if !RuleMatchesID(r, r.ID) {
+			t.Fatalf("RuleMatchesID(%q, %q) = false, want true", r.Target, r.ID)
+		}
+		if RuleMatchesID(r, allowID) {
+			t.Fatalf("RuleMatchesID(%q with disambiguated ID %q, short %q) = true, want false", r.Target, r.ID, allowID)
+		}
+	}
+	if RuleMatchesID(pol.Rules[0], pol.Rules[1].ID) || RuleMatchesID(pol.Rules[1], pol.Rules[0].ID) {
+		t.Fatalf("disambiguated IDs cross-matched: %+v", pol.Rules)
+	}
+
+	// Locked and unlocked rules sharing the same tuple must receive distinct IDs
+	// and never cross-match in RuleMatchesID.
+	lockedRules := NormalizeLayerRules(api.Layer{
+		Kind: api.LayerAll,
+		Rules: []api.Rule{
+			{Action: "deny", Door: string(api.DoorNet), Target: "same.example.com", Locked: false},
+			{Action: "deny", Door: string(api.DoorNet), Target: "same.example.com", Locked: true},
+		},
+	})
+	if len(lockedRules) != 2 || lockedRules[0].ID == lockedRules[1].ID {
+		t.Fatalf("locked/unlocked duplicate tuple kept identical IDs: %+v", lockedRules)
+	}
+	sameShortID := RuleID(api.LayerAll, "", "deny", string(api.DoorNet), "same.example.com", "")
+	for _, r := range lockedRules {
+		if !RuleMatchesID(r, r.ID) {
+			t.Fatalf("RuleMatchesID(locked=%v, %q) = false, want true", r.Locked, r.ID)
+		}
+		if RuleMatchesID(r, sameShortID) {
+			t.Fatalf("RuleMatchesID(locked=%v, ambiguous short %q) = true, want false", r.Locked, sameShortID)
+		}
+		full := FullRuleID(r)
+		if r.Locked {
+			full = lockedFullRuleID(r)
+		}
+		if !RuleMatchesID(r, full[:len(r.ID)+2]) {
+			t.Fatalf("RuleMatchesID(locked=%v, extended prefix %q) = false, want true", r.Locked, full[:len(r.ID)+2])
+		}
+	}
+	if RuleMatchesID(lockedRules[0], lockedRules[1].ID) || RuleMatchesID(lockedRules[1], lockedRules[0].ID) {
+		t.Fatalf("locked/unlocked sibling IDs cross-matched: %+v", lockedRules)
+	}
 }
 
 func TestDedupRuleLifetimeUpgradesAndToolUnion(t *testing.T) {
@@ -95,6 +141,37 @@ func TestDedupRuleLifetimeUpgradesAndToolUnion(t *testing.T) {
 		if !slices.Contains(pol.Network.Allow, perm) {
 			t.Errorf("pol.Network.Allow = %v, missing upgraded permanent target %q", pol.Network.Allow, perm)
 		}
+	}
+
+	// Expired timed grants must be filtered before lifetime/tool merging so they
+	// neither swallow active --once rules nor leak tools onto permanent rules.
+	past := now.Add(-time.Minute)
+	polExp, err := Merge([]api.Layer{{
+		Kind: api.LayerSession,
+		Rules: []api.Rule{
+			{Action: "allow", Door: string(api.DoorNet), Target: "exp-before-once.example.com", ExpiresAt: &past},
+			{Action: "allow", Door: string(api.DoorNet), Target: "exp-before-once.example.com", Once: true},
+			{Action: "allow", Door: string(api.DoorNet), Target: "once-before-exp.example.com", Once: true},
+			{Action: "allow", Door: string(api.DoorNet), Target: "once-before-exp.example.com", ExpiresAt: &past},
+			{Action: "allow", Door: string(api.DoorNet), Target: "exp-tool-leak.example.com", ExpiresAt: &past, Tools: []string{"expired_tool"}},
+			{Action: "allow", Door: string(api.DoorNet), Target: "exp-tool-leak.example.com"},
+		},
+	}}, MergeOptions{Now: now})
+	if err != nil {
+		t.Fatalf("Merge expired+active: %v", err)
+	}
+	byTargetExp := map[string]api.Rule{}
+	for _, r := range polExp.Rules {
+		byTargetExp[r.Target] = r
+	}
+	for _, target := range []string{"exp-before-once.example.com", "once-before-exp.example.com"} {
+		r, ok := byTargetExp[target]
+		if !ok || !r.Once || r.ExpiresAt != nil {
+			t.Errorf("%s = (%+v, ok=%v), want active Once rule", target, r, ok)
+		}
+	}
+	if r, ok := byTargetExp["exp-tool-leak.example.com"]; !ok || len(r.Tools) != 0 {
+		t.Errorf("exp-tool-leak.example.com = (%+v, ok=%v), want permanent rule without expired_tool", r, ok)
 	}
 }
 

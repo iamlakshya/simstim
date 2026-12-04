@@ -358,13 +358,31 @@ func AuditEventDoor(event string) string {
 	}
 }
 
+// PolicyRuleFullID returns the full 53-character deterministic spec 8.2 rule
+// identifier: "g" followed by the 52 lower-case base32 characters of SHA-256
+// over layer kind, layer name, action, door, target and mode. PolicyRuleID
+// returns its 7-character prefix, and collision disambiguation extends from
+// this full ID.
+func PolicyRuleFullID(layerKind, layerName, action, door, target, mode string) string {
+	sum := sha256.Sum256([]byte(
+		layerKind + "\n" + layerName + "\n" + action + "\n" + door + "\n" + target + "\n" + mode,
+	))
+	return "g" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
+}
+
 // PolicyRuleID returns the deterministic spec 8.2 rule identifier: "g" followed
 // by the first 6 lower-case base32 characters of SHA-256 over layer kind, layer
 // name, action, door, target and mode.
 func PolicyRuleID(layerKind, layerName, action, door, target, mode string) string {
-	sum := sha256.Sum256([]byte(
-		layerKind + "\n" + layerName + "\n" + action + "\n" + door + "\n" + target + "\n" + mode,
-	))
-	enc := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
-	return "g" + enc[:6]
+	return PolicyRuleFullID(layerKind, layerName, action, door, target, mode)[:7]
+}
+
+// PolicyRuleIDMatches reports whether query matches a rule's full deterministic
+// ID, either as its standard 7-character short ID or as any collision-extended
+// prefix (length 7..53) produced by disambiguation.
+func PolicyRuleIDMatches(fullID, query string) bool {
+	if len(query) < 7 || len(query) > len(fullID) || query[0] != 'g' {
+		return false
+	}
+	return strings.HasPrefix(fullID, query)
 }

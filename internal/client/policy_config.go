@@ -177,31 +177,54 @@ func matchConfigPolicyRuleRemoval(netTbl map[string]any, layerKind, layerName, i
 	}
 	for _, f := range fields {
 		list := stringSliceFromAny(netTbl[f.key])
-		matchIdx := findPolicyRuleMatchIndex(list, layerKind, layerName, f.action, f.door, want, normPush, pushErr == nil)
-		if matchIdx < 0 {
-			continue
+		if matchIdx := slices.Index(list, want); matchIdx >= 0 {
+			return removeIndexFromList(f.key, list, matchIdx)
 		}
-		out := make([]string, 0, len(list)-1)
-		out = append(out, list[:matchIdx]...)
-		out = append(out, list[matchIdx+1:]...)
-		return f.key, out, list[matchIdx], true
+	}
+	if matchField, matchList, matchIdx, ok := findUniquePolicyRuleIDMatch(netTbl, fields, layerKind, layerName, want); ok {
+		return removeIndexFromList(matchField, matchList, matchIdx)
+	}
+	for _, f := range fields {
+		list := stringSliceFromAny(netTbl[f.key])
+		for i, entry := range list {
+			if policyRuleEntryFuzzyMatches(f.door, entry, want, normPush, pushErr == nil) {
+				return removeIndexFromList(f.key, list, i)
+			}
+		}
 	}
 	return "", nil, "", false
 }
 
-func findPolicyRuleMatchIndex(list []string, layerKind, layerName, action, door, want, normPush string, hasNormPush bool) int {
-	for i, entry := range list {
-		id := api.PolicyRuleID(layerKind, layerName, action, door, entry, "")
-		if entry == want || id == want {
-			return i
+func removeIndexFromList(key string, list []string, idx int) (string, []string, string, bool) {
+	out := make([]string, 0, len(list)-1)
+	out = append(out, list[:idx]...)
+	out = append(out, list[idx+1:]...)
+	return key, out, list[idx], true
+}
+
+func findUniquePolicyRuleIDMatch(netTbl map[string]any, fields []struct{ key, action, door string }, layerKind, layerName, want string) (string, []string, int, bool) {
+	var (
+		matchField string
+		matchList  []string
+		matchIdx   = -1
+		matches    int
+	)
+	for _, f := range fields {
+		list := stringSliceFromAny(netTbl[f.key])
+		for i, entry := range list {
+			fullID := api.PolicyRuleFullID(layerKind, layerName, f.action, f.door, entry, "")
+			if api.PolicyRuleIDMatches(fullID, want) {
+				matches++
+				if matches > 1 {
+					return "", nil, -1, false
+				}
+				matchField = f.key
+				matchList = list
+				matchIdx = i
+			}
 		}
 	}
-	for i, entry := range list {
-		if policyRuleEntryFuzzyMatches(door, entry, want, normPush, hasNormPush) {
-			return i
-		}
-	}
-	return -1
+	return matchField, matchList, matchIdx, matches == 1
 }
 
 func policyRuleEntryFuzzyMatches(door, entry, want, normPush string, hasNormPush bool) bool {

@@ -260,10 +260,7 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 	if key == "" {
 		return api.Rule{}, "", UserError("bad_request", "rule ID or target is empty", "Pass a rule ID (such as g7k2m4q) or target.")
 	}
-	var preModelTools map[string][]string
-	if prePol, perr := mergedPolicyForManifest(m); perr == nil && prePol != nil {
-		preModelTools = prePol.Network.ModelTools
-	}
+	preModelTools, mergedSessionIDs := collectMergedSessionPolicyState(m)
 	layers := cloneLayers(m.Layers)
 	removed := 0
 	var removedRule api.Rule
@@ -271,18 +268,9 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 		if layers[i].Kind != api.LayerSession {
 			continue
 		}
-		rules := grant.NormalizeLayerRules(layers[i])
-		kept := make([]api.Rule, 0, len(rules))
-		for _, r := range rules {
-			if r.ID == key || strings.EqualFold(r.Target, key) {
-				if removed == 0 {
-					removedRule = r
-				}
-				removed++
-				continue
-			}
-			kept = append(kept, r)
-		}
+		kept, layerRemoved, first := filterSessionLayerRules(layers[i], mergedSessionIDs, key, removed == 0, removedRule)
+		removed += layerRemoved
+		removedRule = first
 		layers[i].Rules = kept
 		if layers[i].Network != nil {
 			nw := *layers[i].Network
@@ -298,23 +286,62 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 		}
 	}
 	if removed == 0 {
-		sel := m.ID
-		if sel == "" {
-			sel = m.Name
-		}
-		target := "<host>/<session>"
-		if m.HostName != "" && sel != "" {
-			target = api.ShellQuote(m.HostName + "/" + sel)
-		} else if sel != "" {
-			target = "<host>/" + api.ShellQuote(sel)
-		}
-		return api.Rule{}, "", UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with `"+brand.Name+" policy ls --in "+target+"`.")
+		return api.Rule{}, "", sessionRuleNotFoundError(m, key)
 	}
 	_, tomlDoc, err := commitMergedManifestPolicy(m, layers)
 	if err != nil {
 		return api.Rule{}, "", err
 	}
 	return removedRule, tomlDoc, nil
+}
+
+func collectMergedSessionPolicyState(m *Manifest) (map[string][]string, map[string]string) {
+	prePol, perr := mergedPolicyForManifest(m)
+	if perr != nil || prePol == nil {
+		return nil, nil
+	}
+	mergedSessionIDs := make(map[string]string, len(prePol.Rules))
+	for _, r := range prePol.Rules {
+		if r.Layer == api.LayerSession && r.ID != "" {
+			mergedSessionIDs[grant.FullRuleID(r)] = r.ID
+		}
+	}
+	return prePol.Network.ModelTools, mergedSessionIDs
+}
+
+func filterSessionLayerRules(layer api.Layer, mergedSessionIDs map[string]string, key string, captureFirst bool, prev api.Rule) ([]api.Rule, int, api.Rule) {
+	rules := grant.NormalizeLayerRules(layer)
+	kept := make([]api.Rule, 0, len(rules))
+	removed := 0
+	first := prev
+	for _, r := range rules {
+		if mid, ok := mergedSessionIDs[grant.FullRuleID(r)]; ok && len(mid) > len(r.ID) {
+			r.ID = mid
+		}
+		if grant.RuleMatchesID(r, key) || strings.EqualFold(r.Target, key) {
+			if captureFirst && removed == 0 {
+				first = r
+			}
+			removed++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	return kept, removed, first
+}
+
+func sessionRuleNotFoundError(m *Manifest, key string) error {
+	sel := m.ID
+	if sel == "" {
+		sel = m.Name
+	}
+	target := "<host>/<session>"
+	if m.HostName != "" && sel != "" {
+		target = api.ShellQuote(m.HostName + "/" + sel)
+	} else if sel != "" {
+		target = "<host>/" + api.ShellQuote(sel)
+	}
+	return UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with `"+brand.Name+" policy ls --in "+target+"`.")
 }
 
 func removeSessionModelTools(raw, merged map[string][]string, key string, captureFirst bool, prev api.Rule) (map[string][]string, int, api.Rule) {
@@ -328,21 +355,24 @@ func removeSessionModelTools(raw, merged map[string][]string, key string, captur
 	first := prev
 	for _, h := range hosts {
 		tools := sortedUniqueStrings(mt[h])
-		toolID := api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(tools, ","))
+		toolFullID := api.PolicyRuleFullID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(tools, ","))
+		toolID := toolFullID[:7]
 		mergedRaw := merged[h]
 		if len(mergedRaw) == 0 {
 			mergedRaw = merged[strings.ToLower(strings.TrimSpace(h))]
 		}
 		mergedTools := sortedUniqueStrings(mergedRaw)
-		mergedID := ""
+		mergedFullID := ""
 		if len(mergedTools) > 0 {
-			mergedID = api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(mergedTools, ","))
+			mergedFullID = api.PolicyRuleFullID("session", "", "allow", api.DefaultPolicyDoor, h, "tools="+strings.Join(mergedTools, ","))
 		}
-		if toolID == key || (mergedID != "" && mergedID == key) || strings.EqualFold(h, key) {
+		toolMatched := api.PolicyRuleIDMatches(toolFullID, key)
+		mergedMatched := mergedFullID != "" && api.PolicyRuleIDMatches(mergedFullID, key)
+		if toolMatched || mergedMatched || strings.EqualFold(h, key) {
 			if captureFirst && removed == 0 {
 				matchedID := toolID
-				if mergedID != "" && mergedID == key {
-					matchedID = mergedID
+				if mergedMatched || toolMatched {
+					matchedID = key
 				}
 				first = api.Rule{
 					ID:     matchedID,

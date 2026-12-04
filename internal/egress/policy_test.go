@@ -786,6 +786,59 @@ func TestRuleIDAndRemoveRulePreservePathCase(t *testing.T) {
 	if err != nil || !removed2 {
 		t.Fatalf("RemoveRule(get EXAMPLE.COM/Report) = (%v, %v), want (true, nil)", removed2, err)
 	}
+
+	// Collision-extended displayed rule IDs remove only their matching rule.
+	if err := eng.Deny("deny-3860.example.com"); err != nil {
+		t.Fatalf("Deny(deny-3860.example.com): %v", err)
+	}
+	if removed, err := eng.RemoveRule("gayzlhiw"); err != nil || removed {
+		t.Fatalf("RemoveRule(sibling extended ID gayzlhiw) = (%v, %v), want (false, nil)", removed, err)
+	}
+	if removed, err := eng.RemoveRule("gayzlhiq"); err != nil || !removed {
+		t.Fatalf("RemoveRule(extended ID gayzlhiq) = (%v, %v), want (true, nil)", removed, err)
+	}
+
+	// Ambiguous 7-char prefixes across colliding removable session rules must
+	// not remove either rule, while each 8-char extended ID removes only its own.
+	const (
+		collidingA = "s-34982.example.com"
+		collidingB = "s-47427.example.com"
+	)
+	fullA := ruleFullID("session", "allow", collidingA)
+	fullB := ruleFullID("session", "allow", collidingB)
+	if fullA[:7] != fullB[:7] || fullA[:8] == fullB[:8] {
+		t.Fatalf("expected colliding 7-char / distinct 8-char IDs, got %q and %q", fullA, fullB)
+	}
+	if err := eng.Allow(collidingA); err != nil {
+		t.Fatalf("Allow(%s): %v", collidingA, err)
+	}
+	if err := eng.Allow(collidingB); err != nil {
+		t.Fatalf("Allow(%s): %v", collidingB, err)
+	}
+	if removed, err := eng.RemoveRule(fullA[:7]); err != nil || removed {
+		t.Fatalf("RemoveRule(ambiguous short ID %s) = (%v, %v), want (false, nil)", fullA[:7], removed, err)
+	}
+	if dec := eng.Decide(Request{Host: collidingA, Port: 443}); dec.Action != ActionAllow {
+		t.Fatalf("Decide(%s) after ambiguous RemoveRule = %+v, want allow", collidingA, dec)
+	}
+	if dec := eng.Decide(Request{Host: collidingB, Port: 443}); dec.Action != ActionAllow {
+		t.Fatalf("Decide(%s) after ambiguous RemoveRule = %+v, want allow", collidingB, dec)
+	}
+	if removed, err := eng.RemoveRule(fullA[:8]); err != nil || !removed {
+		t.Fatalf("RemoveRule(extended ID %s) = (%v, %v), want (true, nil)", fullA[:8], removed, err)
+	}
+	if dec := eng.Decide(Request{Host: collidingA, Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("Decide(%s) after removing %s = %+v, want deny", collidingA, fullA[:8], dec)
+	}
+	if dec := eng.Decide(Request{Host: collidingB, Port: 443}); dec.Action != ActionAllow {
+		t.Fatalf("Decide(%s) after removing %s = %+v, want allow", collidingB, fullA[:8], dec)
+	}
+	if removed, err := eng.RemoveRule(fullB[:8]); err != nil || !removed {
+		t.Fatalf("RemoveRule(extended ID %s) = (%v, %v), want (true, nil)", fullB[:8], removed, err)
+	}
+	if dec := eng.Decide(Request{Host: collidingB, Port: 443}); dec.Action != ActionDeny {
+		t.Fatalf("Decide(%s) after removing %s = %+v, want deny", collidingB, fullB[:8], dec)
+	}
 }
 
 func TestCheckTargetHTTPParityWithDecideHTTP(t *testing.T) {

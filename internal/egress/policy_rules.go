@@ -171,14 +171,16 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 	normKey := normalizeRuleTarget(key)
 	// Check locks first so removing a lock gives a clear policy_locked error.
 	for _, r := range cur.locks {
-		if ruleMatchesKey(r, "lock", "deny", key, normKey) {
+		if ruleMatchesKey(r, "lock", "deny", key, normKey, true) {
 			return false, fmt.Errorf("egress: %w: %q is a lock and cannot be removed from a session. Try: edit [lock] in config.toml", ErrPolicyLocked, r.Raw)
 		}
 	}
 
+	allowIDMatch := !ambiguousSessionRuleID(cur, e.onceRules, key)
+
 	// Check --once rules.
 	for i, or := range e.onceRules {
-		if or.id == key || normalizeRuleTarget(or.rule.Raw) == normKey || (!or.rule.IsHTTPScoped() && canonicalRuleTarget(or.rule) == normKey) {
+		if or.id == key || (allowIDMatch && api.PolicyRuleIDMatches(ruleFullID("session", "allow", or.rule.Raw), key)) || normalizeRuleTarget(or.rule.Raw) == normKey || (!or.rule.IsHTTPScoped() && canonicalRuleTarget(or.rule) == normKey) {
 			e.onceRules = append(e.onceRules[:i], e.onceRules[i+1:]...)
 			return true, nil
 		}
@@ -186,94 +188,25 @@ func (e *Engine) RemoveRule(idOrTarget string) (bool, error) {
 
 	next := *cur
 	removed := false
-	next.grants, removed = removeMatchingRule(cur.grants, "session", "allow", key, normKey)
+	next.grants, removed = removeMatchingRule(cur.grants, "session", "allow", key, normKey, allowIDMatch)
 	removedGrant = removed
 	if !removed {
-		next.allows, removed = removeMatchingRule(cur.allows, "session", "allow", key, normKey)
+		next.allows, removed = removeMatchingRule(cur.allows, "session", "allow", key, normKey, allowIDMatch)
 	}
 	if !removed {
-		next.denies, removed = removeMatchingRule(cur.denies, "session", "deny", key, normKey)
+		next.denies, removed = removeMatchingRule(cur.denies, "session", "deny", key, normKey, allowIDMatch)
 	}
 	if !removed {
-		next.pushGrants, removed = removeMatchingPushGrant(cur.pushGrants, key)
+		next.pushGrants, removed = removeMatchingPushGrant(cur.pushGrants, key, allowIDMatch)
 	}
 	if !removed {
-		next.modelTools, removed = removeMatchingModelTools(cur.modelTools, key)
+		next.modelTools, removed = removeMatchingModelTools(cur.modelTools, key, allowIDMatch)
 	}
 	if !removed {
 		return false, nil
 	}
 	e.snap.Store(&next)
 	return true, nil
-}
-
-func removeMatchingModelTools(cur map[string]map[string]bool, key string) (map[string]map[string]bool, bool) {
-	if len(cur) == 0 {
-		return cur, false
-	}
-	for host, set := range cur {
-		tools := sortedToolGrants(set)
-		if len(tools) == 0 {
-			continue
-		}
-		id := api.PolicyRuleID("session", "", "allow", api.DefaultPolicyDoor, host, "tools="+strings.Join(tools, ","))
-		if id == key {
-			next := cloneModelTools(cur)
-			delete(next, host)
-			return next, true
-		}
-	}
-	return cur, false
-}
-
-func sortedToolGrants(set map[string]bool) []string {
-	if len(set) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(set))
-	for name, ok := range set {
-		if ok {
-			out = append(out, name)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func removeMatchingPushGrant(list []pushGrant, key string) ([]pushGrant, bool) {
-	_, _, normKey, normErr := api.NormalizePushRepo(key)
-	for i, pg := range list {
-		id := api.PolicyRuleID("session", "", "allow", string(api.DoorPush), pg.canonical, "")
-		if id == key || strings.EqualFold(pg.canonical, key) || (normErr == nil && strings.EqualFold(pg.canonical, normKey)) {
-			out := make([]pushGrant, 0, len(list)-1)
-			out = append(out, list[:i]...)
-			out = append(out, list[i+1:]...)
-			return out, true
-		}
-	}
-	return list, false
-}
-
-func removeMatchingRule(list []rule, layer, action, key, normKey string) ([]rule, bool) {
-	for i, r := range list {
-		if ruleMatchesKey(r, layer, action, key, normKey) {
-			out := make([]rule, 0, len(list)-1)
-			out = append(out, list[:i]...)
-			out = append(out, list[i+1:]...)
-			return out, true
-		}
-	}
-	return list, false
-}
-
-func ruleMatchesKey(r rule, layer, action, key, normKey string) bool {
-	if ruleID(layer, action, r.Raw) == key {
-		return true
-	}
-	if normalizeRuleTarget(r.Raw) == normKey {
-		return true
-	}
-	return !r.IsHTTPScoped() && canonicalRuleTarget(r) == normKey
 }
 
 // SnapshotRules returns the effective network rules in evaluation order, each
@@ -402,33 +335,6 @@ func directAgentRules(s *policySnapshot) []rule {
 		out = append(out, r)
 	}
 	return out
-}
-
-// normalizeRuleTarget returns one canonical target string that normalises the
-// HTTP method to uppercase and host/IP to lowercase while preserving HTTP path
-// case, matching grant.CheckHost and grant.RuleID.
-func normalizeRuleTarget(target string) string {
-	trimmed := strings.TrimSpace(target)
-	if chk, err := grant.CheckHost(trimmed, true, false); err == nil {
-		return chk.Canonical
-	}
-	return trimmed
-}
-
-// ruleID computes the deterministic rule identifier of spec 8.2 via grant.RuleID.
-func ruleID(layer, action, target string) string {
-	kind, name, _ := strings.Cut(layer, ":")
-	return grant.RuleID(api.LayerKind(kind), name, action, api.DefaultPolicyDoor, normalizeRuleTarget(target), "")
-}
-
-func canonicalRuleTarget(r rule) string {
-	if r.Kind == ruleExactHost && r.Port == 443 {
-		return r.Host
-	}
-	if r.Kind == ruleExactHost && r.Port > 0 {
-		return net.JoinHostPort(r.Host, strconv.Itoa(r.Port))
-	}
-	return r.Raw
 }
 
 func formatHostPortTarget(host string, port int) string {

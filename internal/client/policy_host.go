@@ -108,32 +108,26 @@ func RemoveHostPolicyRule(ctx context.Context, hostName, idOrTarget string, dryR
 	}
 	prev := h
 	h.Network = clonePolicyNetwork(h.Network)
-	for _, pair := range []struct {
+	pairs := []struct {
 		action string
 		list   *[]string
 	}{
 		{"allow", &h.Network.Allow},
 		{"deny", &h.Network.Deny},
-	} {
-		out := make([]string, 0, len(*pair.list))
-		for _, entry := range *pair.list {
-			id := api.PolicyRuleID(string(api.LayerHost), h.Name, pair.action, string(api.DoorNet), entry, "")
-			if removedTarget == "" && (entry == want || strings.EqualFold(entry, want) || id == want) {
-				removedTarget = entry
-				continue
-			}
-			out = append(out, entry)
-		}
-		if removedTarget != "" {
-			*pair.list = out
-			if dryRun {
-				return removedTarget, nil
-			}
-			if err := st.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
-				return "", err
-			}
+	}
+	if matchPair, matchIdx, ok := findHostPolicyRuleMatch(h.Name, pairs, want); ok {
+		removedTarget = (*matchPair)[matchIdx]
+		out := make([]string, 0, len(*matchPair)-1)
+		out = append(out, (*matchPair)[:matchIdx]...)
+		out = append(out, (*matchPair)[matchIdx+1:]...)
+		*matchPair = out
+		if dryRun {
 			return removedTarget, nil
 		}
+		if err := st.SaveHostIfUnchanged(ctx, &prev, h); err != nil {
+			return "", err
+		}
+		return removedTarget, nil
 	}
 	return "", &UserError{
 		Msg:  fmt.Sprintf("no rule matching %q in host:%s", want, h.Name),
@@ -141,6 +135,45 @@ func RemoveHostPolicyRule(ctx context.Context, hostName, idOrTarget string, dryR
 		Code: "rule_not_found",
 		Kind: KindNotFound,
 	}
+}
+
+func findHostPolicyRuleMatch(hostName string, pairs []struct {
+	action string
+	list   *[]string
+}, want string) (*[]string, int, bool) {
+	for _, pair := range pairs {
+		for i, entry := range *pair.list {
+			if entry == want {
+				return pair.list, i, true
+			}
+		}
+	}
+	var (
+		matchList *[]string
+		matchIdx  = -1
+		idMatches int
+	)
+	for _, pair := range pairs {
+		for i, entry := range *pair.list {
+			fullID := api.PolicyRuleFullID(string(api.LayerHost), hostName, pair.action, string(api.DoorNet), entry, "")
+			if api.PolicyRuleIDMatches(fullID, want) {
+				idMatches++
+				matchList = pair.list
+				matchIdx = i
+			}
+		}
+	}
+	if idMatches == 1 {
+		return matchList, matchIdx, true
+	}
+	for _, pair := range pairs {
+		for i, entry := range *pair.list {
+			if strings.EqualFold(entry, want) {
+				return pair.list, i, true
+			}
+		}
+	}
+	return nil, -1, false
 }
 
 func clonePolicyNetwork(nw *PolicyNetwork) *PolicyNetwork {

@@ -116,7 +116,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 		return nil, err
 	}
 
-	p.Rules = dedupAndSortRules(allRules)
+	p.Rules = dedupAndSortRulesAt(allRules, now)
 	rebuildMergedNetworkLists(p)
 	p.LayersHash = LayersHash(p.Layers)
 	return p, nil
@@ -124,7 +124,7 @@ func Merge(layers []api.Layer, opts MergeOptions) (*api.Policy, error) {
 
 func mergeOneLayer(p *api.Policy, l api.Layer, opts MergeOptions, now time.Time, lockedVals map[string]string, wt *wallTrack, allRules *[]api.Rule) error {
 	cp := l
-	cp.Rules = NormalizeLayerRules(l)
+	cp.Rules = normalizeLayerRulesAt(l, now)
 	p.Layers = append(p.Layers, cp)
 	origin := LayerLabel(l.Kind, l.Name)
 

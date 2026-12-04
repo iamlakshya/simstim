@@ -26,6 +26,16 @@ func TestRemoveConfigPolicyRulePushPrefersExactCaseAndAvoidsEqualFold(t *testing
 	if !ok || key != "allow" || removed != "api.example.com" || len(remaining) != 0 {
 		t.Fatalf("net door case-insensitive removal = (%q, %v, %q, %v)", key, remaining, removed, ok)
 	}
+
+	// Collision-extended displayed rule IDs match their exact rule and reject sibling extended IDs.
+	netTbl3 := map[string]any{"allow": []string{"allow-10578.example.com"}}
+	if _, _, _, ok := matchConfigPolicyRuleRemoval(netTbl3, "all", "", "gayzlhiq"); ok {
+		t.Fatal("sibling extended ID gayzlhiq matched allow-10578.example.com")
+	}
+	key, remaining, removed, ok = matchConfigPolicyRuleRemoval(netTbl3, "all", "", "gayzlhiw")
+	if !ok || key != "allow" || removed != "allow-10578.example.com" || len(remaining) != 0 {
+		t.Fatalf("extended ID removal = (%q, %v, %q, %v), want allow/allow-10578.example.com", key, remaining, removed, ok)
+	}
 }
 
 func TestAddConfigPolicyDoorRuleSkipsSaveWhenUnchanged(t *testing.T) {

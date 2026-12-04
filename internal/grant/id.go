@@ -5,11 +5,11 @@ package grant
 import (
 	"cmp"
 	"crypto/sha256"
-	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -31,8 +31,7 @@ func RuleID(layer api.LayerKind, layerName, action, door, target, mode string) s
 	)
 }
 
-// FillRuleID computes and assigns r.ID when empty, ensuring default door "net".
-func FillRuleID(r api.Rule) api.Rule {
+func normalizeRuleFields(r api.Rule) api.Rule {
 	if r.Door == "" {
 		r.Door = string(api.DoorNet)
 	}
@@ -40,10 +39,52 @@ func FillRuleID(r api.Rule) api.Rule {
 	r.Door = strings.ToLower(strings.TrimSpace(r.Door))
 	r.Target = strings.TrimSpace(r.Target)
 	r.Mode = strings.TrimSpace(r.Mode)
+	return r
+}
+
+// FillRuleID computes and assigns r.ID when empty, ensuring default door "net".
+func FillRuleID(r api.Rule) api.Rule {
+	r = normalizeRuleFields(r)
 	if r.ID == "" {
 		r.ID = RuleID(r.Layer, r.LayerName, r.Action, r.Door, r.Target, r.Mode)
 	}
 	return r
+}
+
+// FullRuleID returns the full 53-character deterministic ID for r using the
+// same field normalisation as RuleID and FillRuleID.
+func FullRuleID(r api.Rule) string {
+	r = normalizeRuleFields(r)
+	return api.PolicyRuleFullID(string(r.Layer), r.LayerName, r.Action, r.Door, r.Target, r.Mode)
+}
+
+func lockedFullRuleID(r api.Rule) string {
+	r = normalizeRuleFields(r)
+	return api.PolicyRuleFullID(string(r.Layer), r.LayerName, r.Action, r.Door, r.Target, r.Mode+"\nlocked")
+}
+
+// RuleMatchesID reports whether query matches r by rule ID: either an exact
+// match on r.ID or a valid collision-extended prefix of r's full rule ID
+// (using lockedFullRuleID when r.ID was disambiguated for a locked sibling)
+// that starts with r.ID.
+func RuleMatchesID(r api.Rule, query string) bool {
+	if query == "" {
+		return false
+	}
+	if r.ID != "" {
+		if r.ID == query {
+			return true
+		}
+		if !strings.HasPrefix(query, r.ID) {
+			return false
+		}
+		if r.Locked && len(r.ID) > 7 {
+			if lf := lockedFullRuleID(r); strings.HasPrefix(lf, r.ID) {
+				return api.PolicyRuleIDMatches(lf, query)
+			}
+		}
+	}
+	return api.PolicyRuleIDMatches(FullRuleID(r), query)
 }
 
 // LayerLabel formats a layer's human-readable origin label (e.g. "all",
@@ -76,6 +117,10 @@ func LayerLabel(kind api.LayerKind, name string) string {
 // by their deterministic IDs (spec 8.2), so repeated reads produce identical
 // rule lists and hashes.
 func NormalizeLayerRules(layer api.Layer) []api.Rule {
+	return normalizeLayerRulesAt(layer, time.Time{})
+}
+
+func normalizeLayerRulesAt(layer api.Layer, now time.Time) []api.Rule {
 	var raw []api.Rule
 	if layer.Network != nil {
 		for _, t := range layer.Network.Deny {
@@ -116,7 +161,7 @@ func NormalizeLayerRules(layer api.Layer) []api.Rule {
 		}
 		raw = append(raw, cp)
 	}
-	return dedupAndSortRules(raw)
+	return dedupAndSortRulesAt(raw, now)
 }
 
 type ruleIdentityKey struct {
@@ -142,12 +187,19 @@ func ruleKey(r api.Rule) ruleIdentityKey {
 }
 
 func dedupAndSortRules(in []api.Rule) []api.Rule {
+	return dedupAndSortRulesAt(in, time.Time{})
+}
+
+func dedupAndSortRulesAt(in []api.Rule, now time.Time) []api.Rule {
 	if len(in) == 0 {
 		return nil
 	}
 	seen := make(map[ruleIdentityKey]int, len(in))
 	out := make([]api.Rule, 0, len(in))
 	for _, r := range in {
+		if !now.IsZero() && r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+			continue
+		}
 		nr := FillRuleID(r)
 		if len(nr.Tools) > 0 {
 			nr.Tools = slices.Clone(nr.Tools)
@@ -247,16 +299,9 @@ func sortRulesDeterministic(out []api.Rule) {
 	})
 }
 
-func fullRuleBase32(r api.Rule) string {
-	sum := sha256.Sum256([]byte(
-		string(r.Layer) + "\n" + r.LayerName + "\n" + r.Action + "\n" + r.Door + "\n" + r.Target + "\n" + r.Mode,
-	))
-	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
-}
-
 // disambiguateRuleIDs detects distinct rules that share a truncated 30-bit rule
-// ID and extends only the colliding IDs from their full SHA-256 base32 hash
-// until every rule ID in out is unique.
+// ID and extends only the colliding IDs from their cached full SHA-256 base32
+// hash until every rule ID in out is unique.
 func disambiguateRuleIDs(out []api.Rule) bool {
 	if len(out) < 2 {
 		return false
@@ -265,16 +310,22 @@ func disambiguateRuleIDs(out []api.Rule) bool {
 	for _, r := range out {
 		counts[r.ID]++
 	}
+	fullIDs := cacheCollidingRuleFullIDs(out, counts)
+	if fullIDs == nil {
+		return false
+	}
 	changed := false
-	for length := 7; length <= 52; length++ {
+	for prefixLen := 8; prefixLen <= 53; prefixLen++ {
 		hasCollision := false
 		for i := range out {
 			if counts[out[i].ID] < 2 {
 				continue
 			}
 			hasCollision = true
-			enc := fullRuleBase32(out[i])
-			out[i].ID = "g" + enc[:min(length, len(enc))]
+			if fullIDs[i] == "" {
+				fullIDs[i] = FullRuleID(out[i])
+			}
+			out[i].ID = fullIDs[i][:min(prefixLen, len(fullIDs[i]))]
 			changed = true
 		}
 		if !hasCollision {
@@ -286,6 +337,31 @@ func disambiguateRuleIDs(out []api.Rule) bool {
 		}
 	}
 	return changed
+}
+
+func cacheCollidingRuleFullIDs(out []api.Rule, counts map[string]int) []string {
+	var fullIDs []string
+	baseCounts := make(map[string]int)
+	for i := range out {
+		if counts[out[i].ID] < 2 {
+			continue
+		}
+		if fullIDs == nil {
+			fullIDs = make([]string, len(out))
+		}
+		fid := FullRuleID(out[i])
+		fullIDs[i] = fid
+		baseCounts[fid]++
+	}
+	if fullIDs == nil {
+		return nil
+	}
+	for i := range out {
+		if fullIDs[i] != "" && out[i].Locked && baseCounts[fullIDs[i]] > 1 {
+			fullIDs[i] = lockedFullRuleID(out[i])
+		}
+	}
+	return fullIDs
 }
 
 // LayersHash returns the hex SHA-256 of the config layers (all, host, repo,
