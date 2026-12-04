@@ -3,7 +3,6 @@ package supervisor
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -202,40 +201,7 @@ func (s *Supervisor) ensureCheckpointReflink(sessDir string, ownAccount bool) bo
 }
 
 func (s *Supervisor) probeCheckpointReflinkDir(sessDir string, ownAccount bool) (bool, string) {
-	probeDir := sessDir
-	if ownAccount {
-		slotDir := filepath.Dir(host.SlotSessionDiskPath(s.id))
-		if _, err := os.Stat(slotDir); err == nil {
-			probeDir = slotDir
-		}
-	}
-	if s.opt.ProbeReflinkFunc != nil {
-		return s.opt.ProbeReflinkFunc(probeDir)
-	}
-	if ownAccount && probeDir != sessDir {
-		// Slot directories under /var/lib/<brand>/vms/<id> are owned by the
-		// slot account and may not be writable by the unprivileged supervisor.
-		// Only run the write-based FICLONE probe directly when writable; on
-		// permission denial, inspect the filesystem type instead of probing
-		// the unrelated $HOME session directory.
-		f, err := os.CreateTemp(probeDir, ".reflink-access-*")
-		if err == nil {
-			tmp := f.Name()
-			_ = f.Close()
-			_ = os.Remove(tmp)
-			return host.ProbeDirReflink(probeDir)
-		}
-		if errors.Is(err, os.ErrPermission) {
-			_, fsName := host.ProbeDirReflink(probeDir)
-			switch fsName {
-			case "btrfs", "xfs":
-				return true, fsName
-			default:
-				return false, fsName
-			}
-		}
-	}
-	return host.ProbeDirReflink(probeDir)
+	return host.ProbeCheckpointReflinkDir(s.id, sessDir, ownAccount, s.opt.ProbeReflinkFunc)
 }
 
 func (s *Supervisor) hasCheckpointDiskRoom(sessDir string, diskMax int64) bool {

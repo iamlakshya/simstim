@@ -185,11 +185,7 @@ func mkdirAllNoSymlinkInRoot(root *os.Root, dir string) error {
 }
 
 func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstRel, guestBase string, walled bool, sessionID string) error {
-	entries, err := fs.ReadDir(srcRoot.FS(), srcRel)
-	if err != nil {
-		return fmt.Errorf("read staged folder %s: %w", srcRel, err)
-	}
-	for _, e := range entries {
+	return readDirBatchInRoot(srcRoot, srcRel, func(e fs.DirEntry) error {
 		childSrc := srcRel + "/" + e.Name()
 		childDst := e.Name()
 		if dstRel != "" {
@@ -201,19 +197,16 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 			return fmt.Errorf("stat staged %s: %w", childSrc, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			continue
+			return nil
 		}
 		if fi.IsDir() {
 			if err := mkdirAllNoSymlinkInRoot(dstRoot, childDst); err != nil {
 				return err
 			}
-			if err := copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, childGuest, walled, sessionID); err != nil {
-				return err
-			}
-			continue
+			return copyDirBetweenRoots(srcRoot, childSrc, dstRoot, childDst, childGuest, walled, sessionID)
 		}
 		if !fi.Mode().IsRegular() {
-			continue
+			return nil
 		}
 		if err := copyFileBetweenRoots(srcRoot, childSrc, dstRoot, childDst, fi.Mode().Perm()); err != nil {
 			return err
@@ -221,8 +214,8 @@ func copyDirBetweenRoots(srcRoot *os.Root, srcRel string, dstRoot *os.Root, dstR
 		if walled {
 			AppendAuditEntry(sessionID, "copy_in", "", "", childGuest)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 var errCopyTooBig = errors.New("copied file exceeds byte limit")
@@ -288,7 +281,7 @@ func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Ro
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return 0, fmt.Errorf("inspect target %s: %w", dstRel, err)
 	}
-	out, err := dstRoot.OpenFile(dstRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	out, tmpRel, err := createCopyinTemp(dstRoot, dstRel, perm)
 	if err != nil {
 		return 0, fmt.Errorf("create %s: %w", dstRel, err)
 	}
@@ -297,20 +290,46 @@ func copyFileBetweenRootsBounded(srcRoot *os.Root, srcRel string, dstRoot *os.Ro
 		src = io.LimitReader(in, maxBytes+1)
 	}
 	n, copyErr := io.Copy(out, src)
+	if copyErr == nil {
+		copyErr = out.Chmod(perm)
+	}
 	closeErr := out.Close()
 	if copyErr != nil {
-		_ = dstRoot.Remove(dstRel)
+		_ = dstRoot.Remove(tmpRel)
 		return n, fmt.Errorf("write %s: %w", dstRel, copyErr)
 	}
 	if closeErr != nil {
-		_ = dstRoot.Remove(dstRel)
+		_ = dstRoot.Remove(tmpRel)
 		return n, fmt.Errorf("close %s: %w", dstRel, closeErr)
 	}
 	if maxBytes >= 0 && n > maxBytes {
-		_ = dstRoot.Remove(dstRel)
+		_ = dstRoot.Remove(tmpRel)
 		return n, errCopyTooBig
 	}
+	if err := dstRoot.Rename(tmpRel, dstRel); err != nil {
+		_ = dstRoot.Remove(tmpRel)
+		return n, fmt.Errorf("replace %s: %w", dstRel, err)
+	}
 	return n, nil
+}
+
+func createCopyinTemp(dstRoot *os.Root, dstRel string, perm fs.FileMode) (*os.File, string, error) {
+	dir := path.Dir(dstRel)
+	for range 32 {
+		name := ".copyin-" + NewID() + ".tmp"
+		tmpRel := name
+		if dir != "." {
+			tmpRel = dir + "/" + name
+		}
+		f, err := dstRoot.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if err == nil {
+			return f, tmpRel, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, "", fmt.Errorf("open temporary file %s: %w", tmpRel, err)
+		}
+	}
+	return nil, "", fmt.Errorf("allocate temporary file for %s: %w", dstRel, fs.ErrExist)
 }
 
 func resolveCopyTarget(m *Manifest, guestPath string) (string, error) {

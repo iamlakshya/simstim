@@ -305,6 +305,55 @@ func effectiveCheckpoints(m *Manifest) int {
 	return api.DefaultCheckpoints
 }
 
+// ProbeCheckpointReflinkDir probes whether the filesystem holding sessionID's
+// disk checkpoints supports reflinks, probing the separate-account slot
+// directory (with a permission-safe filesystem-type fallback when owned by a
+// slot account) whenever ownAccount is true. If probe is nil,
+// checkpointProbeReflink is used.
+func ProbeCheckpointReflinkDir(sessionID, sessDir string, ownAccount bool, probe func(string) (bool, string)) (bool, string) {
+	probeDir := existingAncestor(sessDir)
+	usedSlot := false
+	if ownAccount {
+		slotDir := filepath.Dir(SlotSessionDiskPath(sessionID))
+		if _, err := os.Stat(slotDir); err == nil {
+			probeDir = slotDir
+			usedSlot = true
+		} else if vmsDir := slotVMsDirFunc(); vmsDir != "" {
+			if _, serr := os.Stat(vmsDir); serr == nil {
+				probeDir = vmsDir
+				usedSlot = true
+			}
+		}
+	}
+	if probe != nil {
+		return probe(probeDir)
+	}
+	if ownAccount && usedSlot {
+		// Slot directories under /var/lib/<brand>/vms/<id> are owned by the
+		// slot account and may not be writable by the unprivileged caller.
+		// Run the write-based FICLONE probe directly when writable; on
+		// permission denial, inspect the filesystem type instead of probing
+		// the unrelated $HOME session directory.
+		f, err := os.CreateTemp(probeDir, ".reflink-access-*")
+		if err == nil {
+			tmp := f.Name()
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return checkpointProbeReflink(probeDir)
+		}
+		if errors.Is(err, os.ErrPermission) {
+			_, fsName := checkpointProbeReflink(probeDir)
+			switch fsName {
+			case "btrfs", "xfs":
+				return true, fsName
+			default:
+				return false, fsName
+			}
+		}
+	}
+	return checkpointProbeReflink(probeDir)
+}
+
 func checkCheckpointEligible(m *Manifest) (int, error) {
 	if m.SandboxOf != "" {
 		return 0, UserError("rewind_off",
@@ -322,7 +371,7 @@ func checkCheckpointEligible(m *Manifest) (int, error) {
 			fmt.Sprintf("checkpoints are off for %s: sandbox.checkpoints is 0", m.Name),
 			"Set sandbox.checkpoints to a positive number in config.toml.")
 	}
-	ok, fsName := checkpointProbeReflink(existingAncestor(paths.SessionDir(m.ID)))
+	ok, fsName := ProbeCheckpointReflinkDir(m.ID, paths.SessionDir(m.ID), m.Wall != nil && m.Wall.OwnAccount, nil)
 	if !ok {
 		hostLabel := "this host"
 		hintHost := "<host>"

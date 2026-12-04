@@ -107,6 +107,17 @@ func TestManifestLayersPersistenceAndPolicyOps(t *testing.T) {
 	if rmRule.ID != rule.ID || strings.Contains(tomlAfter, "api.stripe.com") || !strings.Contains(tomlAfter, "api.acme.example") {
 		t.Fatalf("unexpected removal state: rule=%+v toml=\n%s", rmRule, tomlAfter)
 	}
+	// Missing-rule hint uses immutable session ID and shell-quotes hostile
+	// host/session values instead of interpolating raw m.Name (Codex #2).
+	hostile := &Manifest{ID: "ab12cd34", HostName: "vps; rm -rf /", Name: "fix; touch /tmp/pwn", Wall: &WallRecord{Level: "process", Preset: "balanced"}}
+	if _, _, merr := RemoveSessionRuleFromManifest(hostile, "missing.example"); merr == nil {
+		t.Fatal("expected not_found error for missing rule")
+	} else {
+		var pe *proto.Error
+		if !errors.As(merr, &pe) || pe.Code != "not_found" || strings.Contains(pe.Hint, "touch /tmp/pwn") || !strings.Contains(pe.Hint, "'vps; rm -rf //ab12cd34'") {
+			t.Fatalf("missing rule hint = %q (err=%v), want shell-quoted host/id without raw name", pe.Hint, merr)
+		}
+	}
 
 	// Timed --for rules are excluded from static PolicyTOML (replayed live with deadline).
 	future := time.Now().UTC().Add(1 * time.Hour)

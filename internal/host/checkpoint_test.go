@@ -123,6 +123,34 @@ func TestRewindErrorsWhenOffOrUnknown(t *testing.T) {
 	if !errors.As(err, &pe) || pe.Code != "rewind_unknown" || !strings.Contains(pe.Message, "has no checkpoint 5: it keeps 0") {
 		t.Fatalf("unknown index err = %+v, want rewind_unknown", err)
 	}
+
+	// OwnAccount microvm probes the slot vms directory rather than $HOME (Agy #3).
+	ownID := "owna2345"
+	ownM := saveMicroVMFixture(t, ownID, 10, "conv-own", nil)
+	ownM.Wall.OwnAccount = true
+	if err := ownM.Save(); err != nil {
+		t.Fatal(err)
+	}
+	slotVMs := t.TempDir()
+	slotDir := filepath.Join(slotVMs, ownID)
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(SetSlotVMsDirForTest(slotVMs))
+	var probedDir string
+	checkpointProbeReflink = func(dir string) (bool, string) {
+		probedDir = dir
+		if dir == slotDir {
+			return true, "xfs"
+		}
+		return false, "ext4"
+	}
+	if _, err := ListCheckpoints(api.CheckpointsArgs{ID: ownID}); err != nil {
+		t.Fatalf("ListCheckpoints(OwnAccount) failed: %v (probedDir=%q, want %q)", err, probedDir, slotDir)
+	}
+	if probedDir != slotDir {
+		t.Fatalf("ListCheckpoints(OwnAccount) probed %q, want %q", probedDir, slotDir)
+	}
 }
 
 func TestRewindToOldestWhenFullPreservesPulledRestoresAgentIDAndUndoes(t *testing.T) {

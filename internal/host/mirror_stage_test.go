@@ -41,6 +41,36 @@ func TestCopyFileBetweenRootsBoundedEnforcesCapAndRemovesPartial(t *testing.T) {
 	if err != nil || n != 16 {
 		t.Fatalf("copyFileBetweenRootsBounded(16B, max=16) = (%d, %v), want (16, nil)", n, err)
 	}
+
+	// Failed copy over an existing file must preserve both the destination and
+	// any hard-linked alias without leaving temporary files behind (Codex #1).
+	existingPath := filepath.Join(dstDir, "notes.txt")
+	aliasPath := filepath.Join(dstDir, "alias.txt")
+	if err := os.WriteFile(existingPath, []byte("precious-work"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(existingPath, aliasPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyFileBetweenRootsBounded(srcRoot, "big.bin", dstRoot, "notes.txt", 0o600, 8); !errors.Is(err, errCopyTooBig) {
+		t.Fatalf("copyFileBetweenRootsBounded(overwrite overflow) = %v, want errCopyTooBig", err)
+	}
+	for _, p := range []string{existingPath, aliasPath} {
+		got, rerr := os.ReadFile(p)
+		if rerr != nil || string(got) != "precious-work" {
+			t.Fatalf("%s after failed overwrite = (%q, %v), want precious-work", p, got, rerr)
+		}
+	}
+	// Successful overwrite replaces notes.txt atomically without mutating alias.txt.
+	if _, err := copyFileBetweenRootsBounded(srcRoot, "big.bin", dstRoot, "notes.txt", 0o600, 16); err != nil {
+		t.Fatalf("atomic overwrite: %v", err)
+	}
+	if got, _ := os.ReadFile(existingPath); string(got) != "0123456789abcdef" {
+		t.Fatalf("notes.txt = %q, want 0123456789abcdef", got)
+	}
+	if got, _ := os.ReadFile(aliasPath); string(got) != "precious-work" {
+		t.Fatalf("alias.txt mutated through hard link: %q", got)
+	}
 }
 
 func TestStageConversationAndGuestSeedEnforceActualByteAndEntryCaps(t *testing.T) {

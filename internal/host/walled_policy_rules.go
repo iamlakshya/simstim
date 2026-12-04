@@ -298,11 +298,15 @@ func RemoveSessionRuleFromManifest(m *Manifest, idOrTarget string) (api.Rule, st
 		}
 	}
 	if removed == 0 {
+		sel := m.ID
+		if sel == "" {
+			sel = m.Name
+		}
 		target := "<host>/<session>"
-		if m.HostName != "" && m.Name != "" {
-			target = m.HostName + "/" + m.Name
-		} else if m.Name != "" {
-			target = "<host>/" + m.Name
+		if m.HostName != "" && sel != "" {
+			target = api.ShellQuote(m.HostName + "/" + sel)
+		} else if sel != "" {
+			target = "<host>/" + api.ShellQuote(sel)
 		}
 		return api.Rule{}, "", UserError("not_found", fmt.Sprintf("no rule matching %q in session %s", key, m.ID), "List rules with `"+brand.Name+" policy ls --in "+target+"`.")
 	}
