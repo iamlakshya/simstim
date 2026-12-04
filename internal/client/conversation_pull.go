@@ -429,7 +429,7 @@ func downloadAndCheckConversationFile(ctx context.Context, sc *sftp.Client, root
 		return stagedConvFile{}, nil, convSkipNone, fmt.Errorf("close temp conversation file %s: %w", f.destRel, err)
 	}
 
-	skip, snap, cerr := classifyLocalConvOverlap(root, f.destRel, tmpRel, written, opt.Force)
+	skip, snap, cerr := classifyLocalConvOverlap(ctx, root, f.destRel, tmpRel, written, opt.MaxBytes, opt.Force)
 	if cerr != nil {
 		_ = root.Remove(tmpRel)
 		return stagedConvFile{}, nil, convSkipNone, cerr

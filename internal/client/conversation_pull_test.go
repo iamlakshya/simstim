@@ -462,3 +462,61 @@ func TestPullConversationTransferTimeoutDoesNotExpireDuringConfirmFlagged(t *tes
 		t.Fatal("PullSessionConversationOnCloser closed shared closer after staging completed")
 	}
 }
+
+func TestHashRootFileAndConvOverlapRespectLimitsAndCancel(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	bigLocal := make([]byte, 128<<10)
+	for i := range bigLocal {
+		bigLocal[i] = 'a'
+	}
+	if err := os.WriteFile(filepath.Join(dir, "conv.jsonl"), bigLocal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "conv.tmp"), []byte("diverged-remote\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. hashRootFile stops at maxBytes and honours ctx cancellation.
+	_, tooBig, err := hashRootFile(context.Background(), root, "conv.jsonl", 4096)
+	if err != nil || !tooBig {
+		t.Fatalf("hashRootFile(over cap) = (tooBig=%v, err=%v), want (true, nil)", tooBig, err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := hashRootFile(cctx, root, "conv.jsonl", 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("hashRootFile(cancelled) err = %v, want context.Canceled", err)
+	}
+
+	// 2. Diverged .jsonl skips hashing and succeeds even when local file exceeds maxBytes.
+	skip, snap, err := classifyLocalConvOverlap(context.Background(), root, "conv.jsonl", "conv.tmp", 16, 4096, false)
+	if err != nil || skip != convSkipDiverged || snap.existed {
+		t.Fatalf("classifyLocalConvOverlap(diverged big jsonl) = (%v, %+v, %v), want convSkipDiverged with empty snap", skip, snap, err)
+	}
+
+	// 3. Non-.jsonl file exceeding maxBytes fails with cp_too_big instead of unbounded hashing.
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), bigLocal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = classifyLocalConvOverlap(context.Background(), root, "meta.json", "conv.tmp", 16, 4096, false)
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Code != "cp_too_big" {
+		t.Fatalf("classifyLocalConvOverlap(big non-jsonl) err = %v, want cp_too_big", err)
+	}
+
+	// 4. commitOneConvNoForce checks Lstat size/mtime before hashing and detects concurrent growth.
+	item := stagedConvFile{
+		stagedFile: stagedFile{tmpRel: "conv.tmp", destRel: "conv.jsonl"},
+		written:    16,
+		snap:       convLocalSnapshot{existed: true, size: 10},
+	}
+	outcome, err := commitOneConvNoForce(cctx, root, item)
+	if err != nil || outcome != convSkipDiverged {
+		t.Fatalf("commitOneConvNoForce(grew, cancelled ctx) = (%v, %v), want (convSkipDiverged, nil) without hashing", outcome, err)
+	}
+}

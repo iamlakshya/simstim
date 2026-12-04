@@ -89,7 +89,7 @@ func commitStagedConversations(ctx context.Context, root *os.Root, homeDir, targ
 			installedBytes += st.written
 			continue
 		}
-		outcome, cerr := commitOneConvNoForce(root, st)
+		outcome, cerr := commitOneConvNoForce(ctx, root, st)
 		if cerr != nil {
 			return installed, installedBytes, unchanged, diverged, cerr
 		}
@@ -106,7 +106,7 @@ func commitStagedConversations(ctx context.Context, root *os.Root, homeDir, targ
 	return installed, installedBytes, unchanged, diverged, nil
 }
 
-func commitOneConvNoForce(root *os.Root, item stagedConvFile) (convSkipKind, error) {
+func commitOneConvNoForce(ctx context.Context, root *os.Root, item stagedConvFile) (convSkipKind, error) {
 	if !item.snap.existed {
 		return linkOrSkipConcurrentConv(root, item)
 	}
@@ -120,11 +120,14 @@ func commitOneConvNoForce(root *os.Root, item stagedConvFile) (convSkipKind, err
 	if st.Mode()&fs.ModeSymlink != 0 || !st.Mode().IsRegular() {
 		return convSkipNone, convNotRegularError(item.destRel)
 	}
-	curSum, err := hashRootFile(root, item.destRel)
+	if st.Size() != item.snap.size || !st.ModTime().Equal(item.snap.modTime) {
+		return classifyConcurrentConvChange(root, item)
+	}
+	curSum, tooBig, err := hashRootFile(ctx, root, item.destRel, item.snap.size)
 	if err != nil {
 		return convSkipNone, err
 	}
-	if st.Size() != item.snap.size || !st.ModTime().Equal(item.snap.modTime) || curSum != item.snap.sum {
+	if tooBig || curSum != item.snap.sum {
 		return classifyConcurrentConvChange(root, item)
 	}
 	if err := root.Rename(item.tmpRel, item.destRel); err != nil {
@@ -173,19 +176,40 @@ func convNotRegularError(destRel string) error {
 	}
 }
 
-func hashRootFile(root *os.Root, rel string) ([sha256.Size]byte, error) {
+func hashRootFile(ctx context.Context, root *os.Root, rel string, maxBytes int64) ([sha256.Size]byte, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return [sha256.Size]byte{}, false, err
+	}
 	f, err := root.Open(rel)
 	if err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf("open local %s: %w", rel, err)
+		return [sha256.Size]byte{}, false, fmt.Errorf("open local %s: %w", rel, err)
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return [sha256.Size]byte{}, fmt.Errorf("hash local %s: %w", rel, err)
+	buf := make([]byte, 32<<10)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return [sha256.Size]byte{}, false, err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if maxBytes > 0 && total > maxBytes {
+				return [sha256.Size]byte{}, true, nil
+			}
+			_, _ = h.Write(buf[:n])
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return [sha256.Size]byte{}, false, fmt.Errorf("hash local %s: %w", rel, rerr)
+		}
 	}
 	var sum [sha256.Size]byte
 	copy(sum[:], h.Sum(nil))
-	return sum, nil
+	return sum, false, nil
 }
 
 // compareReaders compares a against b in streaming chunks, reporting whether
@@ -268,7 +292,7 @@ func remoteMatchesLocalFile(sc *sftp.Client, root *os.Root, remotePath, localRel
 	return equal, err
 }
 
-func classifyLocalConvOverlap(root *os.Root, destRel, tmpRel string, newSize int64, force bool) (convSkipKind, convLocalSnapshot, error) {
+func classifyLocalConvOverlap(ctx context.Context, root *os.Root, destRel, tmpRel string, newSize, maxBytes int64, force bool) (convSkipKind, convLocalSnapshot, error) {
 	st, err := root.Lstat(destRel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return convSkipNone, convLocalSnapshot{}, nil
@@ -286,11 +310,20 @@ func classifyLocalConvOverlap(root *os.Root, destRel, tmpRel string, newSize int
 	if equal {
 		return convSkipUnchanged, convLocalSnapshot{}, nil
 	}
+	if !force && !isPrefix && strings.HasSuffix(strings.ToLower(destRel), ".jsonl") && st.Size() > 0 && newSize >= 0 {
+		return convSkipDiverged, convLocalSnapshot{}, nil
+	}
 	var snap convLocalSnapshot
 	if !force {
-		sum, herr := hashRootFile(root, destRel)
+		if maxBytes > 0 && st.Size() > maxBytes {
+			return convSkipNone, convLocalSnapshot{}, copyTooBigError(st.Size(), maxBytes)
+		}
+		sum, tooBig, herr := hashRootFile(ctx, root, destRel, maxBytes)
 		if herr != nil {
 			return convSkipNone, convLocalSnapshot{}, herr
+		}
+		if tooBig {
+			return convSkipNone, convLocalSnapshot{}, copyTooBigError(maxBytes+1, maxBytes)
 		}
 		snap = convLocalSnapshot{
 			existed: true,
@@ -298,12 +331,6 @@ func classifyLocalConvOverlap(root *os.Root, destRel, tmpRel string, newSize int
 			modTime: st.ModTime(),
 			sum:     sum,
 		}
-	}
-	if force || isPrefix || !strings.HasSuffix(strings.ToLower(destRel), ".jsonl") {
-		return convSkipNone, snap, nil
-	}
-	if st.Size() > 0 && newSize >= 0 {
-		return convSkipDiverged, convLocalSnapshot{}, nil
 	}
 	return convSkipNone, snap, nil
 }
