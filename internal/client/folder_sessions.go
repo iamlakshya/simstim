@@ -201,6 +201,43 @@ func ForgetFolderSessionsByID(host, sessionID string) error {
 	return DefaultStore().ForgetFolderSessionsByID(host, sessionID)
 }
 
+// ForgetFolderSessionsByHost removes any folder mappings pointing to the
+// listed session IDs per host in a single locked update under s.
+func (s *Store) ForgetFolderSessionsByHost(byHost map[string][]string) error {
+	drop := make(map[string]map[string]bool, len(byHost))
+	for host, ids := range byHost {
+		if host == "" || len(ids) == 0 {
+			continue
+		}
+		set := drop[host]
+		if set == nil {
+			set = make(map[string]bool, len(ids))
+			drop[host] = set
+		}
+		for _, id := range ids {
+			if id != "" {
+				set[id] = true
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	return updateFolderSessionsAt(s.folderSessionsPath(), func(doc *folderSessionsFile) bool {
+		out := doc.Entries[:0]
+		changed := false
+		for _, e := range doc.Entries {
+			if drop[e.Host][e.SessionID] {
+				changed = true
+				continue
+			}
+			out = append(out, e)
+		}
+		doc.Entries = out
+		return changed
+	})
+}
+
 func loadFolderSessionsStrict(p string) (folderSessionsFile, error) {
 	var doc folderSessionsFile
 	b, err := readBoundedRegularFile(p, folderSessionsMaxBytes)

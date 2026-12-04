@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 type pruneHostJSON struct {
@@ -109,8 +111,18 @@ func runPrune(cmd *cobra.Command, args []string, stoppedBefore string, dryRun, y
 	if err != nil {
 		return err
 	}
-	forgetRemovedSessions(st, results)
-	return outputPruneResult(cmd, results, false, asJSON)
+	cleanupErr := forgetRemovedSessions(ctx, cmd, st, hosts, results)
+	if err := outputPruneResult(cmd, results, false, asJSON); err != nil {
+		if cleanupErr != nil {
+			if asJSON {
+				note(cmd, "cleanup_failed", cleanupErr.Error())
+			} else {
+				say(cmd, "Warning: %s\n", shown(cleanupErr.Error()))
+			}
+		}
+		return err
+	}
+	return cleanupErr
 }
 
 func countRemovableSessions(preview []pruneHostJSON) int {
@@ -227,16 +239,43 @@ func confirmPrune(cmd *cobra.Command, preview []pruneHostJSON, removable int, as
 	return nil
 }
 
-func forgetRemovedSessions(st *client.Store, results []pruneHostJSON) {
+func forgetRemovedSessions(ctx context.Context, cmd *cobra.Command, st *client.Store, hosts []client.Host, results []pruneHostJSON) error {
 	byHost := make(map[string][]string, len(results))
+	hostByName := make(map[string]client.Host, len(hosts))
+	for _, h := range hosts {
+		hostByName[h.Name] = h
+	}
+	var destroyHosts []client.Host
+	destroyedSet := map[string]bool{}
 	for _, r := range results {
+		h, hasHost := hostByName[r.Host]
 		for _, s := range r.Sessions {
-			if s.Action == "removed" {
-				byHost[r.Host] = append(byHost[r.Host], s.ID)
+			if s.Action != "removed" {
+				continue
+			}
+			byHost[r.Host] = append(byHost[r.Host], s.ID)
+			if hasHost && !destroyedSet[h.Name] && engine.SessionMachineOwnsSession(st, h, &client.Session{ID: s.ID, Name: s.Name}) {
+				destroyedSet[h.Name] = true
+				destroyHosts = append(destroyHosts, h)
 			}
 		}
 	}
 	st.ForgetSessionsByHost(byHost)
+	var errs []error
+	if err := st.ForgetFolderSessionsByHost(byHost); err != nil {
+		errs = append(errs, &client.UserError{
+			Msg:  "pruned sessions, but could not clean folder-sessions.json: " + err.Error(),
+			Hint: fmt.Sprintf("Check permissions on %s.", st.AbbrevPath(st.StateDir())),
+			Code: "cleanup_failed",
+			Kind: client.KindFailed,
+		})
+	}
+	for _, h := range destroyHosts {
+		if err := destroySessionMachine(ctx, cmd, h); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func resolvePruneHosts(st *client.Store, args []string) ([]client.Host, bool, error) {
