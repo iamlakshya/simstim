@@ -61,7 +61,7 @@ memory = "2G"
 cpus = 2
 ```
 
-A size is a number and a unit, in powers of 1024: `512M`, `4G`, `4GiB` or `1.5G`. The smallest is `256M`. `auto` gives the default: the host's session limit for an unwalled session, or the agent's default size (`4 GiB` and `2` CPUs) for a sandbox. `--memory auto` gives that default to one session whatever the config says. For an unwalled session, a size above what the host gives all its sessions is lowered to that ([decision 0024](../contributing/decisions/0024-memory-cap.md)). For a sandbox, a size that does not fit is refused instead of lowered ([decision 0042](../contributing/decisions/0042-admission-refuses-what-does-not-fit.md)). `max` and `infinity` are not sizes here: `auto` already uses the default.
+A size is a number and a unit, in powers of 1024: `512M`, `4G`, `4GiB` or `1.5G`. The smallest is `256M`. `auto` gives the default: the host's session limit for an unwalled session, or the agent's default size (`4 GiB` and `2` CPUs) capped at the host's session ceiling for a sandbox (accounting for microvm host overhead). `--memory auto` gives that default to one session whatever the config says. For an unwalled session, a size above what the host gives all its sessions is lowered to that ([decision 0024](../contributing/decisions/0024-memory-cap.md)). For a sandbox, an explicit size that does not fit, or a default session when other sessions leave too little free room, is refused instead of lowered ([decision 0042](../contributing/decisions/0042-admission-refuses-what-does-not-fit.md)). `max` and `infinity` are not sizes here: `auto` already uses the default.
 
 A running session keeps the cap it started with. A new cap applies to the sessions that start after the change, and to the sessions that `host restore` starts again.
 
@@ -74,7 +74,7 @@ Every sandbox start (`new`, `resume`, `fork` and `host restore`) passes host adm
 - Admission counts each running or starting sandbox's full declared memory (including the microvm VMM reserve from [decision 0040](../contributing/decisions/0040-memory-of-microvm-guests.md)) with no overcommit, plus the live memory usage of any running unwalled sessions.
 - Secondary shell sessions opened inside an existing sandbox (`--in`) add nothing, and ended or stopped sessions do not hold room.
 - If a sandbox does not fit in the host's remaining room, the host refuses with `no_room` and fresh host facts instead of shrinking the sandbox, and suggests a `--memory` size that fits or stopping a session you do not need.
-- On a 4 GB host (about `2.8 GiB` for sessions), pass a smaller size such as `--memory 1G` or `--memory 2G` (or set `[host.sandbox] memory = "2G"` in `hosts.toml`) rather than the `4 GiB` agent default.
+- On an empty 4 GB host (about `2.8 GiB` for sessions), a default session with no `--memory` caps at the host's session ceiling and starts at once. To run more than one sandbox at once on a 4 GB host, pass a smaller size such as `--memory 1G` (or set `[host.sandbox] memory = "1G"` in `hosts.toml`).
 - After a host reboot, `host restore` skips the host's `draining` check and leaves any sandbox that no longer fits `stopped` so you can wake it once room frees up.
 
 ## Microvm sessions

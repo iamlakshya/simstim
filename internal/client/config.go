@@ -97,10 +97,12 @@ type Settings struct {
 	// Sessions holds what new sessions get.
 	Sessions struct {
 		// MemoryMax caps the memory of each new session, with everything it
-		// starts. "auto" gives the host's default: its memory minus a reserve
-		// for the system. A size is a number and a unit in powers of 1024,
-		// such as "512M", "4G", "4GiB" or "1.5G", from 256M. A host lowers a
-		// size above its limit for all sessions together to that limit.
+		// starts. "auto" gives the default: the host's session limit on an
+		// unwalled session, or the agent default (4 GiB) capped at the host's
+		// session ceiling on a sandbox. A size is a number and a unit in powers
+		// of 1024, such as "512M", "4G", "4GiB" or "1.5G", from 256M. An
+		// unwalled session lowers a size above the host's limit to that limit;
+		// a sandbox refuses an explicit size that does not fit.
 		// `new --memory-max` sets it for one session.
 		MemoryMax string `toml:"memory_max"`
 		// Pull sets what happens on detach or exit of `run` when `--sync` is
@@ -148,7 +150,8 @@ type Settings struct {
 		// unwalled sessions unbounded. `new --cpus` overrides it.
 		CPUs int `toml:"cpus"`
 		// Memory caps the memory of each new session, such as "4G" or "auto".
-		// `new --memory` overrides it.
+		// When unset or "auto", a sandbox uses the agent default (4 GiB) capped
+		// at the host's session ceiling. `new --memory` overrides it.
 		Memory string `toml:"memory"`
 		// DiskMax sets the session disk cap for a walled session, such as "10G":
 		// a hard cap on microvm sandboxes, and a soft folder cap on process walls.

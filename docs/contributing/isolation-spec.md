@@ -2958,7 +2958,7 @@ On a host with the `nitro` driver, admission also refuses with `no_room` in thes
 
 Nitro donates a sandbox's memory whole, with no balloon ([EC2](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nitro-sandboxes.html)).
 
-A sandbox that does not fit is refused, not made smaller. This differs from [0024](decisions/0024-memory-cap.md), which lowers a session's request to the limit. Sessions without a sandbox keep 0024's rule. Admission counts declared memory, with no overcommit ([question 13](#15-open-questions)).
+A sandbox that does not fit is refused, not made smaller. This differs from [0024](decisions/0024-memory-cap.md), which lowers a session's explicit request to the limit. When neither flags nor config name a size (`auto`), the sandbox default is capped at the host's session ceiling for that wall (never at remaining free room) so a plain start fits on an empty 4 GB host while a second start on a busy host is still refused. Sessions without a sandbox keep 0024's rule. Admission counts declared memory, with no overcommit ([question 13](#15-open-questions)).
 
 #### 14.10.4 Named placement
 
@@ -3480,7 +3480,7 @@ This is the only full list. Each question has its options and a recommended defa
     - (a) The template's size.
     - (b) A size for each agent in the agent table.
     - (c) A fixed 4 GiB.
-    - **Recommended:** (a), with (b) as the template's default, so that agents stay data.
+    - **Recommended:** (a), with (b) as the template's default, capped at the host's session ceiling when unset or `auto` so small hosts still start one default session, and so that agents stay data.
 
 ### Doors and secrets
 
@@ -4065,7 +4065,7 @@ The research raised four more questions, and the design answers them, so they ar
 ### 17.1 Sizes (P1.14)
 
 - `sandbox.cpus` and `sandbox.memory` in any layer, and `new --cpus <n> --memory <size>`. A profile can name a size, as the hosted VM service's `--type` does.
-- Without either, the size comes from the template, then the agent table ([question 14](#15-open-questions)), then 2 CPUs and 4 GiB.
+- Without either (unset or `auto`), the size comes from the template, then the agent table ([question 14](#15-open-questions)), then 2 CPUs and 4 GiB, with memory capped at the host's session ceiling for that wall (accounting for microvm overhead) so an empty 4 GB host starts a default session without shrinking explicit requests or shrinking to remaining free room.
 - A new size applies at the next start, as the hosted VM service's `resume --type` does. `resume` and `attach` take `--cpus` and `--memory` for the wake. On a running sandbox they change nothing, as `--memory-max` on a running session does (CLI spec 9.4). The command says so, and says to pass them again at the next wake. A size in a layer applies at the sandbox's next start (8.8). For a walled session, `--memory-max` sets the same size as `--memory`, and the two together fail with exit code 2. No wall changes the size of a running sandbox, and a Nitro Sandbox cannot ([research, 10.1](../research/isolation.md#101-aws-nitro-sandboxes-on-ec2)).
 - Admission counts the size (14.10.3), from task H11.
 - `sandbox.disk_max` caps the session disk of a microvm. On a process wall it is a soft cap: the supervisor measures the session folder, kept caches included, every minute, and stops the sandbox with the alert `disk_full` past it. A hard quota needs root, and is a later root step. A microvm's session disk is sparse, so its cap reserves no host space. Each supervisor also reads the free space of the session folder's file system every minute. Below 5 %, it stops its sandbox with `disk_full`, and the host keeps room. The 5 % is a project choice.
