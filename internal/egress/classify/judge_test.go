@@ -491,3 +491,141 @@ func TestClassifierCoalescingRateLimitAndDetachedDenyRefusal(t *testing.T) {
 		}
 	})
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestClassifierSharesSingleJudgeTimeoutAcrossFactsAndJudge(t *testing.T) {
+	t.Run("judge inherits remaining budget after RDAP", func(t *testing.T) {
+		rdapDelay := 120 * time.Millisecond
+		budget := 220 * time.Millisecond
+
+		facts, err := NewFactsCollector(FactsOptions{
+			RDAPEnabled: true,
+			RDAPClient: &http.Client{
+				Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					select {
+					case <-time.After(rdapDelay):
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Body:       http.NoBody,
+							Header:     make(http.Header),
+						}, nil
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+				}),
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewFactsCollector: %v", err)
+		}
+
+		judgeDone := make(chan time.Duration, 1)
+		judgeRem := make(chan time.Duration, 1)
+		start := time.Now()
+		cl, err := New(Options{
+			Config: api.ClassifierConfig{
+				Judge:    api.ClassifierJudgeCommand,
+				Command:  "true",
+				MaxScope: api.ClassifierScopeOnce,
+				Unsure:   api.ClassifierUnsureDeny,
+			},
+			Facts: facts,
+			Judge: fakeJudge{fn: func(ctx context.Context, _ JudgeRequest) (JudgeAnswer, error) {
+				if dl, ok := ctx.Deadline(); ok {
+					judgeRem <- time.Until(dl)
+				} else {
+					judgeRem <- -1
+				}
+				<-ctx.Done()
+				judgeDone <- time.Since(start)
+				return JudgeAnswer{}, ctx.Err()
+			}},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer cl.Close()
+		cl.judgeTimeout = budget
+
+		res := cl.Classify(context.Background(), Input{Host: "shared-budget.example", Port: 443})
+		if res.Decision != DecisionUnsure {
+			t.Fatalf("Classify = %+v, want DecisionUnsure", res)
+		}
+
+		select {
+		case rem := <-judgeRem:
+			// Remaining deadline at judge entry must reflect RDAP elapsed time
+			// (~100ms left, definitely below budget - rdapDelay/2 = 160ms).
+			if rem <= 0 || rem > budget-rdapDelay/2 {
+				t.Fatalf("judge ctx remaining deadline = %v after %v RDAP (budget %v), want shared budget <= %v",
+					rem, rdapDelay, budget, budget-rdapDelay/2)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("judge was not called")
+		}
+		select {
+		case total := <-judgeDone:
+			// Background goroutine must terminate around budget (~220ms), not rdapDelay+budget (~340ms).
+			if total > budget+80*time.Millisecond {
+				t.Fatalf("background judge ran for %v (budget %v + RDAP %v)", total, budget, rdapDelay)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("background judge did not exit on shared timeout")
+		}
+	})
+
+	t.Run("RDAP exceeding judgeTimeout cancels facts and skips judge", func(t *testing.T) {
+		budget := 100 * time.Millisecond
+		rdapCanceled := make(chan struct{})
+		var judgeCalls atomic.Int32
+
+		facts, err := NewFactsCollector(FactsOptions{
+			RDAPEnabled: true,
+			RDAPClient: &http.Client{
+				Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+					<-r.Context().Done()
+					close(rdapCanceled)
+					return nil, r.Context().Err()
+				}),
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewFactsCollector: %v", err)
+		}
+
+		cl, err := New(Options{
+			Config: api.ClassifierConfig{
+				Judge:    api.ClassifierJudgeCommand,
+				Command:  "true",
+				MaxScope: api.ClassifierScopeOnce,
+				Unsure:   api.ClassifierUnsureDeny,
+			},
+			Facts: facts,
+			Judge: fakeJudge{fn: func(_ context.Context, _ JudgeRequest) (JudgeAnswer, error) {
+				judgeCalls.Add(1)
+				return JudgeAnswer{Decision: DecisionAllow}, nil
+			}},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer cl.Close()
+		cl.judgeTimeout = budget
+
+		res := cl.Classify(context.Background(), Input{Host: "slow-rdap.example", Port: 443})
+		if res.Decision != DecisionUnsure {
+			t.Fatalf("Classify = %+v, want DecisionUnsure", res)
+		}
+		select {
+		case <-rdapCanceled:
+		case <-time.After(1 * time.Second):
+			t.Fatal("RDAP request was not cancelled when shared judgeTimeout expired")
+		}
+		if got := judgeCalls.Load(); got != 0 {
+			t.Fatalf("judge was invoked %d times after budget expired during RDAP, want 0", got)
+		}
+	})
+}

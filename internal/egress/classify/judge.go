@@ -21,6 +21,7 @@ type inflightKey struct {
 
 type inflightCall struct {
 	done                chan struct{}
+	deadline            time.Time
 	answer              JudgeAnswer
 	err                 error
 	finished            bool // guarded by Classifier.mu
@@ -274,7 +275,10 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 			Why:      fmt.Sprintf("classifier rate limit (%d/min) reached", c.rateLimit),
 		}
 	}
-	call := &inflightCall{done: make(chan struct{})}
+	call := &inflightCall{
+		done:     make(chan struct{}),
+		deadline: time.Now().Add(c.judgeTimeout),
+	}
 	c.inflight[key] = call
 	c.bgWG.Add(1)
 	c.mu.Unlock()
@@ -286,7 +290,9 @@ func (c *Classifier) Classify(ctx context.Context, in Input) Result {
 func (c *Classifier) startInflight(call *inflightCall, key inflightKey, info HostInfo, port int, method, path string) {
 	go func() {
 		defer c.bgWG.Done()
-		facts := c.facts.Collect(c.lifeCtx, info)
+		callCtx, cancel := context.WithDeadline(c.lifeCtx, call.deadline)
+		defer cancel()
+		facts := c.facts.Collect(callCtx, info)
 		req := JudgeRequest{
 			Host:           info.ASCII,
 			Port:           port,
@@ -302,9 +308,13 @@ func (c *Classifier) startInflight(call *inflightCall, key inflightKey, info Hos
 			Profile:        c.session.Profile,
 			Task:           c.session.Task,
 		}
-		jctx, cancel := context.WithTimeout(c.lifeCtx, c.judgeTimeout)
-		ans, err := c.judge.Judge(jctx, req)
-		cancel()
+		var (
+			ans JudgeAnswer
+			err error
+		)
+		if err = callCtx.Err(); err == nil {
+			ans, err = c.judge.Judge(callCtx, req)
+		}
 
 		c.mu.Lock()
 		call.answer = ans
@@ -341,7 +351,12 @@ func (c *Classifier) startInflight(call *inflightCall, key inflightKey, info Hos
 }
 
 func (c *Classifier) waitForInflight(ctx context.Context, call *inflightCall, transparent bool, transDeadline time.Time) Result {
-	waitDur := c.judgeTimeout
+	select {
+	case <-call.done:
+		return c.resultFromAnswer(call.answer, call.err)
+	default:
+	}
+	waitDur := max(time.Until(call.deadline), 0)
 	transparentCap := false
 	if transparent {
 		rem := time.Until(transDeadline)
