@@ -40,9 +40,9 @@ func prepareBridgeStdio(in io.Reader, out io.Writer) (io.Reader, io.Writer, func
 }
 
 func promoteStdioFile(f *os.File, forRead bool) (*os.File, func()) {
-	pf, owned, err := stdiopoll.Promote(f, forRead)
-	if err != nil || !owned {
+	pf, release, err := stdiopoll.Promote(f, forRead)
+	if err != nil || release == nil {
 		return f, nil
 	}
-	return pf, func() { _ = pf.Close() }
+	return pf, func() { _ = release() }
 }

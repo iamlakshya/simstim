@@ -130,15 +130,22 @@ func appendOriginalCloser(extra []io.Closer, f *os.File) []io.Closer {
 // on Unix and are never closed by ServeStdio.
 func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Signer, backend Backend) error {
 	var extra []io.Closer
+	var releases []func() error
+	defer func() {
+		for _, rel := range releases {
+			_ = rel()
+		}
+	}()
 	if in == nil {
 		in = bytes.NewReader(nil)
 	} else if f, ok := in.(*os.File); ok {
-		pf, owned, err := stdiopoll.Promote(f, true)
+		pf, release, err := stdiopoll.Promote(f, true)
 		if err != nil {
 			return err
 		}
 		in = pf
-		if owned {
+		if release != nil {
+			releases = append(releases, release)
 			extra = appendOriginalCloser(extra, f)
 		}
 	} else if !isInterruptibleReader(in) {
@@ -148,7 +155,7 @@ func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Si
 	if out == nil {
 		out = io.Discard
 	} else if f, ok := out.(*os.File); ok {
-		pf, owned, err := stdiopoll.Promote(f, false)
+		pf, release, err := stdiopoll.Promote(f, false)
 		if err != nil {
 			if cl, ok := in.(io.Closer); ok && !stdiopoll.IsProcessStdio(in) {
 				_ = cl.Close()
@@ -159,7 +166,8 @@ func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Si
 			return err
 		}
 		out = pf
-		if owned {
+		if release != nil {
+			releases = append(releases, release)
 			extra = appendOriginalCloser(extra, f)
 		}
 	}

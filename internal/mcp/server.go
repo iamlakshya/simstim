@@ -101,6 +101,8 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		_ = reader.Close()
 		_ = writer.Close()
 		reader.waitRead()
+		reader.release()
+		writer.release()
 	}()
 	stopInterrupt := context.AfterFunc(ctx, func() {
 		_ = reader.Close()
@@ -117,6 +119,8 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	_ = reader.Close()
 	_ = writer.Close()
 	reader.waitRead()
+	reader.release()
+	writer.release()
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return nil
 	}
@@ -202,6 +206,7 @@ type writeDeadliner interface {
 type interruptibleReadCloser struct {
 	r             io.Reader
 	origCloser    io.Closer
+	releaseDup    func() error
 	ownsDup       bool
 	interruptible bool
 
@@ -217,12 +222,14 @@ type interruptibleReadCloser struct {
 func newInterruptibleReader(in io.Reader) *interruptibleReadCloser {
 	use := in
 	var origCloser io.Closer
+	var releaseDup func() error
 	ownsDup := false
 	if f, ok := in.(*os.File); ok {
-		if pf, dup, err := stdiopoll.Promote(f, true); err == nil {
+		if pf, rel, err := stdiopoll.Promote(f, true); err == nil {
 			use = pf
-			ownsDup = dup
-			if dup && !stdiopoll.IsProcessStdio(f) {
+			releaseDup = rel
+			ownsDup = rel != nil
+			if ownsDup && !stdiopoll.IsProcessStdio(f) {
 				origCloser = f
 			}
 		}
@@ -238,6 +245,7 @@ func newInterruptibleReader(in io.Reader) *interruptibleReadCloser {
 	return &interruptibleReadCloser{
 		r:             use,
 		origCloser:    origCloser,
+		releaseDup:    releaseDup,
 		ownsDup:       ownsDup,
 		interruptible: interruptible,
 	}
@@ -295,10 +303,17 @@ func (r *interruptibleReadCloser) waitRead() {
 	}
 }
 
+func (r *interruptibleReadCloser) release() {
+	if r.releaseDup != nil {
+		_ = r.releaseDup()
+	}
+}
+
 type jsonSafeWriteCloser struct {
 	mu         sync.Mutex
 	w          io.Writer
 	origCloser io.Closer
+	releaseDup func() error
 	ownsDup    bool
 	closeOnce  sync.Once
 	closeErr   error
@@ -307,12 +322,14 @@ type jsonSafeWriteCloser struct {
 func newJSONSafeWriter(out io.Writer) *jsonSafeWriteCloser {
 	use := out
 	var origCloser io.Closer
+	var releaseDup func() error
 	ownsDup := false
 	if f, ok := out.(*os.File); ok {
-		if pf, dup, err := stdiopoll.Promote(f, false); err == nil {
+		if pf, rel, err := stdiopoll.Promote(f, false); err == nil {
 			use = pf
-			ownsDup = dup
-			if dup && !stdiopoll.IsProcessStdio(f) {
+			releaseDup = rel
+			ownsDup = rel != nil
+			if ownsDup && !stdiopoll.IsProcessStdio(f) {
 				origCloser = f
 			}
 		}
@@ -320,6 +337,7 @@ func newJSONSafeWriter(out io.Writer) *jsonSafeWriteCloser {
 	return &jsonSafeWriteCloser{
 		w:          use,
 		origCloser: origCloser,
+		releaseDup: releaseDup,
 		ownsDup:    ownsDup,
 	}
 }
@@ -350,6 +368,12 @@ func (w *jsonSafeWriteCloser) Close() error {
 		}
 	})
 	return w.closeErr
+}
+
+func (w *jsonSafeWriteCloser) release() {
+	if w.releaseDup != nil {
+		_ = w.releaseDup()
+	}
 }
 
 func ptrBool(v bool) *bool { return &v }
