@@ -254,7 +254,9 @@ func TestAccountScriptSSHDDropInEnforcesRestrictions(t *testing.T) {
 	if err != nil {
 		t.Skipf("unprivileged sshd -T -C unsupported here: %v\n%s", err, effOut)
 	}
-	effLines := "\n" + string(effOut) + "\n"
+	// sshd -T prints keywords in lower case on Linux but in their canonical
+	// mixed case on macOS (OpenSSH 10.5p1): compare without case.
+	effLines := "\n" + strings.ToLower(string(effOut)) + "\n"
 	for _, want := range []string{
 		"pubkeyauthentication yes",
 		"authenticationmethods publickey",
