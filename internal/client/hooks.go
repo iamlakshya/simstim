@@ -18,6 +18,8 @@ import (
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
+var errOwnedGroupCleanup = errors.New("clean up command process group")
+
 // Laptop hook event names raised on this computer (decision 0066).
 const (
 	LaptopHookDetach = "detach"
@@ -386,7 +388,7 @@ func runOneLaptopHook(ctx context.Context, run string, payload []byte, env []str
 	switch {
 	case errors.Is(hctx.Err(), context.DeadlineExceeded):
 		return text, fmt.Errorf("timed out after %s", timeout)
-	case errors.Is(err, exec.ErrWaitDelay):
+	case errors.Is(err, exec.ErrWaitDelay) && !errors.Is(err, errOwnedGroupCleanup):
 		// The hook exited cleanly and its process group was cleaned up after
 		// a background child held stdio open.
 		return text, nil

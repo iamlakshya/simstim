@@ -3,6 +3,7 @@
 package client
 
 import (
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -10,7 +11,7 @@ import (
 
 // waitOwnedPIDUnreaped blocks until pid has exited while leaving it unreaped
 // so killOwnedProcessGroup can signal -pid before cmd.Wait releases the PID.
-func waitOwnedPIDUnreaped(pid int) bool {
+func waitOwnedPIDUnreaped(pid int) error {
 	var siginfo [16]uint64
 	for {
 		//nolint:gosec // G103: Linux waitid(2) takes a pointer to siginfo_t.
@@ -26,6 +27,9 @@ func waitOwnedPIDUnreaped(pid int) bool {
 		if errno == unix.EINTR {
 			continue
 		}
-		return errno == 0
+		if errno != 0 {
+			return fmt.Errorf("waitid pid %d: %w", pid, errno)
+		}
+		return nil
 	}
 }

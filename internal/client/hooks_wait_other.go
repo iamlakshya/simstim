@@ -2,4 +2,8 @@
 
 package client
 
-func waitOwnedPIDUnreaped(int) bool { return false }
+import "fmt"
+
+func waitOwnedPIDUnreaped(pid int) error {
+	return fmt.Errorf("unreaped exit watch for pid %d is unsupported on this platform", pid)
+}

@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+var waitOwnedPIDUnreapedFn = waitOwnedPIDUnreaped
+
 func hookShellCommand(ctx context.Context, run string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/bin/sh", "-c", run)
 }
@@ -68,21 +70,26 @@ func runOwnedCmd(cmd *exec.Cmd, waitDelay time.Duration, isolateTree bool) error
 	if cmd.Process != nil {
 		pid = cmd.Process.Pid
 	}
-	observed := pid > 1 && waitOwnedPIDUnreaped(pid)
-	if observed {
-		mu.Lock()
-		_ = killOwnedProcessGroup(pid)
-		released = true
-		mu.Unlock()
+	var obsErr error
+	if pid <= 1 {
+		obsErr = fmt.Errorf("invalid started pid %d", pid)
+	} else {
+		obsErr = waitOwnedPIDUnreapedFn(pid)
 	}
-	err := cmd.Wait()
-	if !observed {
-		mu.Lock()
-		released = true
-		mu.Unlock()
+	mu.Lock()
+	killErr := killOwnedProcessGroup(pid)
+	released = true
+	mu.Unlock()
+	if errors.Is(killErr, os.ErrProcessDone) {
+		killErr = nil
 	}
-	if err != nil {
-		return fmt.Errorf("run command: %w", err)
+	waitErr := cmd.Wait()
+	if obsErr != nil || killErr != nil {
+		cleanupErr := fmt.Errorf("%w: %w", errOwnedGroupCleanup, errors.Join(obsErr, killErr))
+		return fmt.Errorf("run command: %w", errors.Join(cleanupErr, waitErr))
+	}
+	if waitErr != nil {
+		return fmt.Errorf("run command: %w", waitErr)
 	}
 	return nil
 }
