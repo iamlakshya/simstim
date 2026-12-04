@@ -9,11 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.design/x/clipboard"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
@@ -127,11 +124,11 @@ func TestRunBoundedToolCapsStdoutAndClipboardUsesStoreEnv(t *testing.T) {
 		t.Skip("POSIX shell test")
 	}
 	// Output under limit succeeds; output over limit is rejected.
-	if out, ok := runBoundedTool(context.Background(), 10, []string{"/bin/sh", "-c", "printf '12345'"}); !ok || string(out) != "12345" {
-		t.Fatalf("runBoundedTool(under limit) = (%q, %v), want (12345, true)", out, ok)
+	if res := runBoundedToolResult(context.Background(), 10, []string{"/bin/sh", "-c", "printf '12345'"}); !res.ok || string(res.out) != "12345" {
+		t.Fatalf("runBoundedToolResult(under limit) = %+v, want ok with 12345", res)
 	}
-	if out, ok := runBoundedTool(context.Background(), 10, []string{"/bin/sh", "-c", "printf '0123456789EXTRA'"}); ok {
-		t.Fatalf("runBoundedTool(over limit) = (%q, true), want false", out)
+	if res := runBoundedToolResult(context.Background(), 10, []string{"/bin/sh", "-c", "printf '0123456789EXTRA'"}); res.ok || !res.tooLarge {
+		t.Fatalf("runBoundedToolResult(over limit) = %+v, want ok=false tooLarge=true", res)
 	}
 
 	// Clipboard test file overrides respect the Store attached via WithStore.
@@ -279,75 +276,95 @@ func TestClipboardBoundsCancellationDimensionsAndNoFallbackOnOverflow(t *testing
 		}
 	})
 
-	t.Run("tool overflow does not fall back to unbounded library backend", func(t *testing.T) {
-		origRun, origGOOS, origLib := clipRunTool, clipGOOS, clipReadLib
-		t.Cleanup(func() { clipRunTool, clipGOOS, clipReadLib = origRun, origGOOS, origLib })
+	t.Run("platform tool overflow stops immediately without retrying or fallback", func(t *testing.T) {
+		origRun, origGOOS := clipRunTool, clipGOOS
+		t.Cleanup(func() { clipRunTool, clipGOOS = origRun, origGOOS })
 
-		libCalls := 0
-		clipReadLib = func(context.Context, clipboard.Format, ...clipboard.Option) ([]byte, error) {
-			libCalls++
-			return []byte("should not run"), nil
-		}
-		clipRunTool = func(context.Context, int, []string) boundedToolResult {
+		var seen [][]string
+		clipRunTool = func(_ context.Context, _ int, argv []string) boundedToolResult {
+			seen = append(seen, argv)
 			return boundedToolResult{ran: true, tooLarge: true}
 		}
 		ctx := WithStore(context.Background(), NewStore(Roots{
 			LookupEnv: func(string) (string, bool) { return "", false },
 		}))
-		for _, goos := range []string{"darwin", "linux"} {
+		for _, goos := range []string{"darwin", "linux", "windows"} {
+			seen = nil
 			clipGOOS = func() string { return goos }
 			if got := ClipboardImage(ctx); got != nil {
 				t.Fatalf("%s ClipboardImage on tool overflow = %d bytes, want nil", goos, len(got))
 			}
+			if len(seen) != 1 {
+				t.Fatalf("%s ClipboardImage ran %d tools after overflow, want 1", goos, len(seen))
+			}
+			seen = nil
 			if got := clipboardTexts(ctx); len(got) != 0 {
 				t.Fatalf("%s clipboardTexts on tool overflow = %q, want empty", goos, got)
 			}
-		}
-		if libCalls != 0 {
-			t.Fatalf("clipReadLib called %d times after tool overflow, want 0", libCalls)
+			wantTextCalls := 1
+			if goos == "linux" {
+				wantTextCalls = 2 // clipboard + primary selection
+			}
+			if len(seen) != wantTextCalls {
+				t.Fatalf("%s clipboardTexts ran %d tools after overflow, want %d", goos, len(seen), wantTextCalls)
+			}
 		}
 	})
 
-	t.Run("readLibraryClipboard cancels promptly and limits stuck reads", func(t *testing.T) {
-		unblock := make(chan struct{})
-		exited := make(chan struct{})
-		t.Cleanup(func() {
-			close(unblock)
-			<-exited
-			// Wait until the single-flight gate is released before later tests run.
-			clipLibGate <- struct{}{}
-			<-clipLibGate
-		})
-		var calls atomic.Int32
+	t.Run("windows uses bounded PowerShell helpers with pre-allocation caps", func(t *testing.T) {
+		origRun, origGOOS := clipRunTool, clipGOOS
+		t.Cleanup(func() { clipRunTool, clipGOOS = origRun, origGOOS })
+		clipGOOS = func() string { return "windows" }
 
-		ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
-		defer cancel1()
+		goodPNG := makePNGHeader(100, 100)
+		var imgArgv, txtArgv []string
+		clipRunTool = func(_ context.Context, limit int, argv []string) boundedToolResult {
+			if argv[0] != "powershell.exe" {
+				return boundedToolResult{}
+			}
+			if limit == MaxImage {
+				imgArgv = argv
+				return boundedToolResult{out: goodPNG, ran: true, ok: true}
+			}
+			txtArgv = argv
+			return boundedToolResult{out: []byte("/tmp/clip.txt"), ran: true, ok: true}
+		}
+		ctx := WithStore(context.Background(), NewStore(Roots{
+			LookupEnv: func(string) (string, bool) { return "", false },
+		}))
+		if got := ClipboardImage(ctx); string(got) != string(goodPNG) {
+			t.Fatalf("windows ClipboardImage = %d bytes, want %d", len(got), len(goodPNG))
+		}
+		if len(imgArgv) < 6 || imgArgv[0] != "powershell.exe" || !strings.Contains(imgArgv[5], "DeviceIndependentBitmap") || !strings.Contains(imgArgv[5], "$maxDim") {
+			t.Fatalf("windows image argv = %q, want powershell.exe with DIB dimension check", imgArgv)
+		}
+		if got := clipboardTexts(ctx); len(got) != 1 || got[0] != "/tmp/clip.txt" {
+			t.Fatalf("windows clipboardTexts = %q, want [/tmp/clip.txt]", got)
+		}
+		if len(txtArgv) < 6 || txtArgv[0] != "powershell.exe" || !strings.Contains(txtArgv[5], "GetByteCount") {
+			t.Fatalf("windows text argv = %q, want powershell.exe with UTF-8 byte cap", txtArgv)
+		}
+	})
+
+	t.Run("cancelled helper kills descendants and never wedges later reads", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell test")
+		}
+		cctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
 		start := time.Now()
-		got, ok := readLibraryClipboard(ctx1, 1024, func(context.Context) ([]byte, error) {
-			defer close(exited)
-			calls.Add(1)
-			<-unblock
-			return []byte("late"), nil
-		})
-		if ok || got != nil {
-			t.Fatalf("timed-out readLibraryClipboard = (%q, %v), want (nil, false)", got, ok)
+		res := runBoundedToolResult(cctx, 1024, []string{"/bin/sh", "-c", "sleep 30 & sleep 30"})
+		if res.ok {
+			t.Fatalf("timed-out helper succeeded: %+v", res)
 		}
-		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-			t.Fatalf("timed-out readLibraryClipboard blocked %v", elapsed)
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("timed-out helper with background descendant blocked %v", elapsed)
 		}
 
-		// While the first backend call is still stuck, a second call must not
-		// spawn another backend invocation.
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Millisecond)
-		defer cancel2()
-		if _, ok := readLibraryClipboard(ctx2, 1024, func(context.Context) ([]byte, error) {
-			calls.Add(1)
-			return []byte("second"), nil
-		}); ok {
-			t.Fatal("second readLibraryClipboard succeeded while gate was held")
-		}
-		if gotCalls := calls.Load(); gotCalls != 1 {
-			t.Fatalf("backend calls = %d, want 1", gotCalls)
+		// Subsequent read succeeds immediately with no wedged global gate.
+		res2 := runBoundedToolResult(context.Background(), 1024, []string{"/bin/sh", "-c", "printf 'ok'"})
+		if !res2.ok || string(res2.out) != "ok" {
+			t.Fatalf("follow-up runBoundedToolResult = %+v, want ok with 'ok'", res2)
 		}
 	})
 }

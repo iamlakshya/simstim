@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
-
-	"golang.design/x/clipboard"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
@@ -40,22 +37,18 @@ func clipboardTexts(ctx context.Context) []string {
 	if texts, ok := clipboardTextsFromTestFiles(ctx); ok {
 		return texts
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout())
 	defer cancel()
 	switch clipGOOS() {
 	case "darwin":
-		if texts, handled := clipboardTextsDarwin(ctx); handled {
-			return texts
-		}
+		return clipboardTextsDarwin(ctx)
 	case "linux":
 		return clipboardTextsLinux(ctx)
+	case "windows":
+		return clipboardTextsWindows(ctx)
+	default:
+		return nil
 	}
-	if b, ok := readLibraryClipboard(ctx, maxClipboardText, func(rctx context.Context) ([]byte, error) {
-		return clipReadLib(rctx, clipboard.FmtText)
-	}); ok {
-		return []string{string(b)}
-	}
-	return nil
 }
 
 func clipboardTextsFromTestFiles(ctx context.Context) ([]string, bool) {
@@ -76,15 +69,38 @@ func clipboardTextsFromTestFiles(ctx context.Context) ([]string, bool) {
 	return texts, true
 }
 
-func clipboardTextsDarwin(ctx context.Context) ([]string, bool) {
+func clipboardTextsDarwin(ctx context.Context) []string {
 	res := clipRunTool(ctx, maxClipboardText, []string{"pbpaste"})
-	if res.tooLarge || ctx.Err() != nil {
-		return nil, true
-	}
 	if res.ok {
-		return []string{string(res.out)}, true
+		return []string{string(res.out)}
 	}
-	return nil, res.ran
+	return nil
+}
+
+func windowsClipboardTextScript() string {
+	return fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms
+$maxBytes = %d
+if (-not [System.Windows.Forms.Clipboard]::ContainsText()) { exit 1 }
+$t = [System.Windows.Forms.Clipboard]::GetText()
+if ($t.Length -gt $maxBytes -or [System.Text.Encoding]::UTF8.GetByteCount($t) -gt $maxBytes) { exit 2 }
+$b = [System.Text.Encoding]::UTF8.GetBytes($t)
+[Console]::OpenStandardOutput().Write($b, 0, $b.Length)`, maxClipboardText)
+}
+
+func clipboardTextsWindows(ctx context.Context) []string {
+	for _, argv := range windowsClipboardTools(windowsClipboardTextScript()) {
+		res := clipRunTool(ctx, maxClipboardText, argv)
+		if res.tooLarge || ctx.Err() != nil {
+			return nil
+		}
+		if res.ok {
+			return []string{string(res.out)}
+		}
+		if res.ran {
+			return nil
+		}
+	}
+	return nil
 }
 
 func clipboardTextsLinux(ctx context.Context) []string {
@@ -95,7 +111,7 @@ func clipboardTextsLinux(ctx context.Context) []string {
 		[]string{"xclip", "-selection", "clipboard", "-o"},
 		[]string{"xsel", "--clipboard", "--output"},
 	)
-	if t, ok := readLinuxSelectionText(ctx, boardTools); ok {
+	if t, ok := toolTextBounded(ctx, boardTools...); ok {
 		texts = append(texts, t)
 	}
 	primaryTools := linuxClipboardTools(
@@ -104,42 +120,25 @@ func clipboardTextsLinux(ctx context.Context) []string {
 		[]string{"xclip", "-selection", "primary", "-o"},
 		[]string{"xsel", "--primary", "--output"},
 	)
-	if t, ok := readLinuxSelectionText(ctx, primaryTools, clipboard.FromPrimary()); ok {
+	if t, ok := toolTextBounded(ctx, primaryTools...); ok {
 		texts = append(texts, t)
 	}
 	return texts
 }
 
-func readLinuxSelectionText(ctx context.Context, tools [][]string, opts ...clipboard.Option) (string, bool) {
-	if t, handled, ok := toolTextBounded(ctx, tools...); ok {
-		return t, true
-	} else if handled || ctx.Err() != nil {
-		return "", false
-	}
-	b, ok := readLibraryClipboard(ctx, maxClipboardText, func(rctx context.Context) ([]byte, error) {
-		return clipReadLib(rctx, clipboard.FmtText, opts...)
-	})
-	if !ok {
-		return "", false
-	}
-	return string(b), true
-}
-
-// toolTextBounded runs bounded clipboard tools in order. handled is true when
-// at least one tool existed and ran (including overflow or ctx cancellation),
-// preventing a fallthrough to unbounded library reads.
-func toolTextBounded(ctx context.Context, tools ...[]string) (text string, handled, ok bool) {
+// toolTextBounded runs bounded clipboard tools in order, stopping immediately on
+// output overflow or cancellation.
+func toolTextBounded(ctx context.Context, tools ...[]string) (text string, ok bool) {
 	for _, argv := range tools {
 		res := clipRunTool(ctx, maxClipboardText, argv)
 		if res.tooLarge || ctx.Err() != nil {
-			return "", true, false
+			return "", false
 		}
 		if res.ok {
-			return string(res.out), true, true
+			return string(res.out), true
 		}
-		handled = handled || res.ran
 	}
-	return "", handled, false
+	return "", false
 }
 
 // pastedFromClipboard reports whether a paste is the text on the local

@@ -14,17 +14,15 @@ import (
 	"runtime"
 	"time"
 
-	"golang.design/x/clipboard"
-
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
 const (
 	// MaxImage is the largest image pasted from the clipboard.
 	MaxImage = 16 << 20
-	// maxClipboardTIFFBytes caps uncompressed macOS TIFF clipboard data before
-	// converting to PNG in the bounded helper subprocess.
-	maxClipboardTIFFBytes = 4 * MaxImage
+	// maxClipboardRawImageBytes caps uncompressed macOS TIFF and Windows DIB
+	// clipboard data before converting to PNG in a bounded helper subprocess.
+	maxClipboardRawImageBytes = 4 * MaxImage
 	// maxImageDimension and maxImagePixels reject decompression-bomb images
 	// whose encoded size is small but decoded dimensions are huge.
 	maxImageDimension = 16384
@@ -35,14 +33,9 @@ var (
 	errClipboardTooLarge = errors.New("clipboard output exceeds limit")
 	pngSignature         = []byte("\x89PNG\r\n\x1a\n")
 
-	// clipLibGate keeps at most one fallback library clipboard read in flight so
-	// a backend that ignores ctx cannot accumulate goroutines on repeated reads.
-	clipLibGate = make(chan struct{}, 1)
-
 	// Test hooks for bounded clipboard reads.
 	clipRunTool = runBoundedToolResult
 	clipGOOS    = func() string { return runtime.GOOS }
-	clipReadLib = defaultClipReadLib
 )
 
 type boundedToolResult struct {
@@ -81,17 +74,10 @@ func lookupEnvFromContext(ctx context.Context, key string) (string, bool) {
 	return "", false
 }
 
-// runBoundedTool executes a local clipboard helper command, capping captured
-// stdout at limit bytes, killing the subprocess as soon as output overflows or
-// ctx ends, and setting WaitDelay so inherited pipes cannot block past ctx.
-func runBoundedTool(ctx context.Context, limit int, argv []string) ([]byte, bool) {
-	res := runBoundedToolResult(ctx, limit, argv)
-	if !res.ok {
-		return nil, false
-	}
-	return res.out, true
-}
-
+// runBoundedToolResult executes a local clipboard helper command in an owned
+// process tree, capping captured stdout at limit bytes, killing the subprocess
+// tree as soon as output overflows or ctx ends, and setting WaitDelay so
+// inherited pipes cannot block past ctx.
 func runBoundedToolResult(ctx context.Context, limit int, argv []string) boundedToolResult {
 	if len(argv) == 0 || ctx.Err() != nil {
 		return boundedToolResult{}
@@ -106,8 +92,7 @@ func runBoundedToolResult(ctx context.Context, limit int, argv []string) bounded
 	cmd.Stdin = nil
 	cmd.Stdout = w
 	cmd.Stderr = nil
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	err := runOwnedCmd(cmd, time.Second, true)
 	if w.over {
 		return boundedToolResult{ran: true, tooLarge: true}
 	}
@@ -117,47 +102,11 @@ func runBoundedToolResult(ctx context.Context, limit int, argv []string) bounded
 	return boundedToolResult{out: w.buf.Bytes(), ran: true, ok: true}
 }
 
-func defaultClipReadLib(ctx context.Context, format clipboard.Format, opts ...clipboard.Option) ([]byte, error) {
-	if err := clipboard.Init(); err != nil {
-		return nil, fmt.Errorf("init clipboard: %w", err)
+func clipboardTimeout() time.Duration {
+	if clipGOOS() == "windows" {
+		return 3 * time.Second
 	}
-	b, err := clipboard.Read(ctx, format, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("read clipboard: %w", err)
-	}
-	return b, nil
-}
-
-// readLibraryClipboard wraps the fallback clipboard library so callers honour
-// ctx cancellation and byte limits even on platforms whose backend ignores ctx.
-func readLibraryClipboard(ctx context.Context, limit int, fn func(context.Context) ([]byte, error)) ([]byte, bool) {
-	if ctx.Err() != nil {
-		return nil, false
-	}
-	select {
-	case clipLibGate <- struct{}{}:
-	case <-ctx.Done():
-		return nil, false
-	}
-	type libResult struct {
-		data []byte
-		err  error
-	}
-	done := make(chan libResult, 1)
-	go func() {
-		defer func() { <-clipLibGate }()
-		data, err := fn(ctx)
-		done <- libResult{data: data, err: err}
-	}()
-	select {
-	case res := <-done:
-		if res.err != nil || len(res.data) > limit {
-			return nil, false
-		}
-		return res.data, true
-	case <-ctx.Done():
-		return nil, false
-	}
+	return time.Second
 }
 
 func linuxClipboardTools(ctx context.Context, waylandArgv, xclipArgv, xselArgv []string) [][]string {
@@ -220,8 +169,64 @@ if (png && !png.isNil()) {
       }
     }
   }
-}`, MaxImage, maxClipboardTIFFBytes, maxImageDimension, maxImagePixels)
+}`, MaxImage, maxClipboardRawImageBytes, maxImageDimension, maxImagePixels)
 	return []string{"osascript", "-l", "JavaScript", "-e", script}
+}
+
+func windowsClipboardTools(script string) [][]string {
+	return [][]string{
+		{"powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-Command", script},
+		{"pwsh", "-NoProfile", "-NonInteractive", "-STA", "-Command", script},
+	}
+}
+
+func windowsClipboardImageScript() string {
+	return fmt.Sprintf(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+$maxBytes = %d
+$maxRaw = %d
+$maxDim = %d
+$maxPixels = %d
+$d = [System.Windows.Forms.Clipboard]::GetDataObject()
+if ($null -eq $d) { exit 1 }
+if ($d.GetDataPresent('PNG')) {
+  $s = $d.GetData('PNG')
+  if ($s -is [System.IO.Stream]) {
+    try {
+      if ($s.Length -gt 0 -and $s.Length -le $maxBytes) {
+        $s.CopyTo([Console]::OpenStandardOutput())
+        exit 0
+      }
+    } finally { $s.Dispose() }
+  }
+  exit 1
+}
+if (-not [System.Windows.Forms.Clipboard]::ContainsImage()) { exit 1 }
+$dib = $d.GetData('DeviceIndependentBitmap')
+if (-not ($dib -is [System.IO.Stream])) { exit 1 }
+try {
+  if ($dib.Length -lt 16 -or $dib.Length -gt $maxRaw) { exit 1 }
+  $hdr = New-Object byte[] 16
+  if ($dib.Read($hdr, 0, 16) -lt 16) { exit 1 }
+  $w = [Math]::Abs([int64][BitConverter]::ToInt32($hdr, 4))
+  $h = [Math]::Abs([int64][BitConverter]::ToInt32($hdr, 8))
+  if ($w -le 0 -or $h -le 0 -or $w -gt $maxDim -or $h -gt $maxDim -or ($w * $h) -gt $maxPixels) { exit 1 }
+} finally { $dib.Dispose() }
+$img = [System.Windows.Forms.Clipboard]::GetImage()
+if ($null -eq $img) { exit 1 }
+try {
+  if ($img.Width -gt 0 -and $img.Height -gt 0 -and $img.Width -le $maxDim -and $img.Height -le $maxDim -and ([int64]$img.Width * [int64]$img.Height) -le $maxPixels) {
+    $ms = New-Object System.IO.MemoryStream
+    try {
+      $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+      if ($ms.Length -gt 0 -and $ms.Length -le $maxBytes) {
+        $ms.Position = 0
+        $ms.CopyTo([Console]::OpenStandardOutput())
+        exit 0
+      }
+    } finally { $ms.Dispose() }
+  }
+} finally { $img.Dispose() }
+exit 1`, MaxImage, maxClipboardRawImageBytes, maxImageDimension, maxImagePixels)
 }
 
 func dimensionsInRange(w, h uint64) bool {
@@ -269,43 +274,29 @@ func ClipboardImage(ctx context.Context) []byte {
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, clipboardTimeout())
 	defer cancel()
 	switch clipGOOS() {
 	case "darwin":
-		if img, handled := clipboardImageDarwin(ctx); handled {
-			return img
-		}
+		return clipboardImageDarwin(ctx)
 	case "linux":
-		if img, handled := clipboardImageLinux(ctx); handled {
-			return img
-		}
+		return clipboardImageLinux(ctx)
+	case "windows":
+		return clipboardImageWindows(ctx)
+	default:
+		return nil
 	}
-	b, ok := readLibraryClipboard(ctx, MaxImage, func(rctx context.Context) ([]byte, error) {
-		return clipReadLib(rctx, clipboard.FmtImage)
-	})
-	if ok && isValidClipboardPNG(b) {
-		return b
+}
+
+func clipboardImageDarwin(ctx context.Context) []byte {
+	res := clipRunTool(ctx, MaxImage, darwinClipboardImageArgv())
+	if res.ok && isValidClipboardPNG(res.out) {
+		return res.out
 	}
 	return nil
 }
 
-func clipboardImageDarwin(ctx context.Context) ([]byte, bool) {
-	res := clipRunTool(ctx, MaxImage, darwinClipboardImageArgv())
-	if res.tooLarge || ctx.Err() != nil {
-		return nil, true
-	}
-	if res.ok {
-		if isValidClipboardPNG(res.out) {
-			return res.out, true
-		}
-		return nil, true
-	}
-	return nil, res.ran
-}
-
-func clipboardImageLinux(ctx context.Context) ([]byte, bool) {
-	anyRan := false
+func clipboardImageLinux(ctx context.Context) []byte {
 	for _, argv := range linuxClipboardTools(
 		ctx,
 		[]string{"wl-paste", "--no-newline", "--type", "image/png"},
@@ -314,15 +305,33 @@ func clipboardImageLinux(ctx context.Context) ([]byte, bool) {
 	) {
 		res := clipRunTool(ctx, MaxImage, argv)
 		if res.tooLarge || ctx.Err() != nil {
-			return nil, true
+			return nil
 		}
 		if res.ok {
 			if isValidClipboardPNG(res.out) {
-				return res.out, true
+				return res.out
 			}
-			return nil, true
+			return nil
 		}
-		anyRan = anyRan || res.ran
 	}
-	return nil, anyRan
+	return nil
+}
+
+func clipboardImageWindows(ctx context.Context) []byte {
+	for _, argv := range windowsClipboardTools(windowsClipboardImageScript()) {
+		res := clipRunTool(ctx, MaxImage, argv)
+		if res.tooLarge || ctx.Err() != nil {
+			return nil
+		}
+		if res.ok {
+			if isValidClipboardPNG(res.out) {
+				return res.out
+			}
+			return nil
+		}
+		if res.ran {
+			return nil
+		}
+	}
+	return nil
 }
