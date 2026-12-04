@@ -3,8 +3,6 @@ package host
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
 )
 
@@ -38,12 +37,15 @@ var (
 	separateAccountsActiveFunc = defaultSeparateAccountsActive
 	launcherExecFunc           = defaultLauncherExec
 	launcherSudoPath           = "/usr/bin/sudo"
+	launcherStoreDirFunc       = launch.SlotStoreSHA256Dir
+	launcherNowFunc            = time.Now
 )
 
 const (
-	launcherMaxStdoutBytes = 1 << 20 // 1 MiB cap for launcher JSON reply
-	launcherMaxStderrBytes = 64 << 10
-	launcherWaitDelay      = 5 * time.Second
+	launcherMaxStdoutBytes  = 1 << 20 // 1 MiB cap for launcher JSON reply
+	launcherMaxStderrBytes  = 64 << 10
+	launcherWaitDelay       = 5 * time.Second
+	launcherStoreRefreshAge = pruneGrace / 2
 )
 
 // SetSeparateAccountsForTest overrides SeparateAccountsActive and launcher
@@ -140,12 +142,10 @@ func callLauncher(ctx context.Context, req any, payload io.Reader) (LauncherResp
 
 func launcherHostLabels(hostName string) (label, arg string) {
 	label = strings.TrimSpace(hostName)
-	arg = label
 	if label == "" {
-		label = "this host"
-		arg = "<host>"
+		return "this host", "<host>"
 	}
-	return label, arg
+	return label, api.ShellQuote(api.CleanText(label, 120))
 }
 
 // LauncherSlots queries the root-owned launcher for all 16 slot statuses.
@@ -162,17 +162,7 @@ func LauncherSlots(ctx context.Context) ([]LauncherSlotInfo, error) {
 
 // FileSHA256 returns the lowercase SHA-256 hex digest and byte size of path.
 func FileSHA256(path string) (string, int64, error) {
-	f, err := os.Open(filepath.Clean(path))
-	if err != nil {
-		return "", 0, fmt.Errorf("open %s: %w", path, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return "", 0, fmt.Errorf("hash %s: %w", path, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	return supply.FileDigest(path)
 }
 
 // LauncherStore ensures the file at path (with expected lowercase sha256Hex)
@@ -184,8 +174,14 @@ func LauncherStore(ctx context.Context, path, sha256Hex string) error {
 			"Pass a 64-character hexadecimal SHA-256 digest.")
 	}
 	sha256Hex = norm
-	if fi, err := os.Lstat(filepath.Join(launch.SlotStoreSHA256Dir(), sha256Hex)); err == nil && fi.Mode().IsRegular() {
-		return nil
+	if fi, err := os.Lstat(filepath.Join(launcherStoreDirFunc(), sha256Hex)); err == nil && fi.Mode().IsRegular() {
+		// Only skip OpStore when the cached object's mtime is well inside
+		// cmd/launch's 1-hour prune grace window; older entries go through
+		// OpStore so cmd/launch refreshes their mtime under .store.lock.
+		age := launcherNowFunc().Sub(fi.ModTime())
+		if age >= 0 && age < launcherStoreRefreshAge {
+			return nil
+		}
 	}
 	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
@@ -201,7 +197,7 @@ func LauncherStore(ctx context.Context, path, sha256Hex string) error {
 		return err
 	}
 	if !resp.OK {
-		return UserError(api.CodeLauncherRefused, fmt.Sprintf("The slot launcher refused storing %s: %s", sha256Hex[:min(12, len(sha256Hex))], resp.Error), brand.Name+" host doctor <host>")
+		return UserError(api.CodeLauncherRefused, fmt.Sprintf("the slot launcher refused storing %s: %s", sha256Hex[:min(12, len(sha256Hex))], resp.Error), brand.Name+" host doctor <host>")
 	}
 	return nil
 }
@@ -215,7 +211,7 @@ func LauncherPrepare(ctx context.Context, sessionID string) (string, error) {
 		return "", err
 	}
 	if !resp.OK {
-		return "", UserError(api.CodeLauncherRefused, fmt.Sprintf("The slot launcher refused prepare for %s: %s", sessionID, resp.Error), brand.Name+" host doctor <host>")
+		return "", UserError(api.CodeLauncherRefused, fmt.Sprintf("the slot launcher refused prepare for %s: %s", sessionID, resp.Error), brand.Name+" host doctor <host>")
 	}
 	if strings.TrimSpace(resp.VMsDir) == "" {
 		return filepath.Join(slotVMsDirFunc(), sessionID), nil
@@ -284,17 +280,17 @@ func LauncherStart(ctx context.Context, req LauncherStartReq, hostName string) (
 	label, arg := launcherHostLabels(hostName)
 	if err != nil {
 		return LauncherResp{}, UserError(api.CodeLauncherRefused,
-			fmt.Sprintf("The slot launcher on %s refused the start: %v", label, err),
+			fmt.Sprintf("the slot launcher on %s refused the start: %v", label, err),
 			brand.Name+" host doctor "+arg)
 	}
 	if !resp.OK {
 		if resp.Code == api.CodeNoRoom {
 			return LauncherResp{}, UserError(api.CodeNoRoom,
 				fmt.Sprintf("%s has no free slot: %d sandboxes run under accounts of their own", label, launch.SlotCount),
-				fmt.Sprintf("%s ls %s, then stop one", brand.Name, arg))
+				fmt.Sprintf("List sessions with `%s ls %s` and stop one.", brand.Name, arg))
 		}
 		return LauncherResp{}, UserError(api.CodeLauncherRefused,
-			fmt.Sprintf("The slot launcher on %s refused the start: %s", label, resp.Error),
+			fmt.Sprintf("the slot launcher on %s refused the start: %s", label, resp.Error),
 			brand.Name+" host doctor "+arg)
 	}
 	return resp, nil
@@ -307,7 +303,7 @@ func LauncherKill(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if !resp.OK {
-		return UserError(api.CodeLauncherRefused, fmt.Sprintf("The slot launcher refused kill for %s: %s", sessionID, resp.Error), brand.Name+" host doctor <host>")
+		return UserError(api.CodeLauncherRefused, fmt.Sprintf("the slot launcher refused kill for %s: %s", sessionID, resp.Error), brand.Name+" host doctor <host>")
 	}
 	return nil
 }
@@ -320,7 +316,7 @@ func LauncherCopy(ctx context.Context, fromRef, toRef string) error {
 		return err
 	}
 	if !resp.OK {
-		return UserError(api.CodeLauncherRefused, fmt.Sprintf("The slot launcher refused copy %s -> %s: %s", fromRef, toRef, resp.Error), brand.Name+" host doctor <host>")
+		return UserError(api.CodeLauncherRefused, fmt.Sprintf("the slot launcher refused copy %s -> %s: %s", fromRef, toRef, resp.Error), brand.Name+" host doctor <host>")
 	}
 	return nil
 }
@@ -333,7 +329,7 @@ func LauncherDestroy(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if !resp.OK {
-		return UserError(api.CodeLauncherRefused, fmt.Sprintf("The slot launcher refused destroy for %s: %s", sessionID, resp.Error), brand.Name+" host doctor <host>")
+		return UserError(api.CodeLauncherRefused, fmt.Sprintf("the slot launcher refused destroy for %s: %s", sessionID, resp.Error), brand.Name+" host doctor <host>")
 	}
 	return nil
 }
@@ -348,7 +344,7 @@ func LauncherPrune(ctx context.Context, keep []string) (int, error) {
 		return 0, err
 	}
 	if !resp.OK {
-		return 0, UserError(api.CodeLauncherRefused, "The slot launcher refused prune: "+resp.Error, brand.Name+" host doctor <host>")
+		return 0, UserError(api.CodeLauncherRefused, "the slot launcher refused prune: "+resp.Error, brand.Name+" host doctor <host>")
 	}
 	return resp.Removed, nil
 }
@@ -365,7 +361,7 @@ func checkSlotAdmission(m *Manifest) error {
 	if err != nil {
 		label, arg := launcherHostLabels(m.HostName)
 		return UserError(api.CodeLauncherRefused,
-			fmt.Sprintf("The slot launcher on %s refused the start: %v", label, err),
+			fmt.Sprintf("the slot launcher on %s refused the start: %v", label, err),
 			brand.Name+" host doctor "+arg)
 	}
 	liveSessions := make(map[string]bool, len(slots))
@@ -378,7 +374,14 @@ func checkSlotAdmission(m *Manifest) error {
 			free++
 		}
 	}
-	free -= reservedStartingSlotCount(BootID(), m.ID, time.Now().UTC(), liveSessions)
+	reserved, serr := reservedStartingSlotCount(BootID(), m.ID, time.Now().UTC(), liveSessions)
+	if serr != nil {
+		label, arg := launcherHostLabels(m.HostName)
+		return UserError(api.CodeLauncherRefused,
+			fmt.Sprintf("cannot inspect reserved session slots on %s: %v", label, serr),
+			brand.Name+" host doctor "+arg)
+	}
+	free -= reserved
 	if free <= 0 {
 		total := len(slots)
 		if total == 0 {
@@ -387,26 +390,38 @@ func checkSlotAdmission(m *Manifest) error {
 		label, arg := launcherHostLabels(m.HostName)
 		return UserError(api.CodeNoRoom,
 			fmt.Sprintf("%s has no free slot: %d sandboxes run under accounts of their own", label, total),
-			fmt.Sprintf("%s ls %s, then stop one", brand.Name, arg))
+			fmt.Sprintf("List sessions with `%s ls %s` and stop one.", brand.Name, arg))
 	}
 	return nil
 }
 
 // reservedStartingSlotCount counts admitted StateStarting separate-account
 // microVM manifests (excluding excludeID and sessions already assigned a live
-// slot in liveSessions) still within startingReservationWindow.
-func reservedStartingSlotCount(boot, excludeID string, now time.Time, liveSessions map[string]bool) int {
+// slot in liveSessions) still within startingReservationWindow. It fails closed
+// when SessionsDir or an existing session manifest cannot be read.
+func reservedStartingSlotCount(boot, excludeID string, now time.Time, liveSessions map[string]bool) (int, error) {
 	entries, err := os.ReadDir(paths.SessionsDir())
 	if err != nil {
-		return 0
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read sessions directory: %w", err)
 	}
 	reserved := 0
+	var scanErrs []error
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == excludeID || liveSessions[e.Name()] {
 			continue
 		}
-		other, err := LoadManifest(e.Name())
-		if err != nil || other == nil || other.SandboxOf != "" || !isMicroVM(other) {
+		other, lerr := LoadManifest(e.Name())
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			scanErrs = append(scanErrs, fmt.Errorf("session %s: %w", e.Name(), lerr))
+			continue
+		}
+		if other == nil || other.SandboxOf != "" || !isMicroVM(other) {
 			continue
 		}
 		if other.Wall == nil || !other.Wall.OwnAccount {
@@ -417,5 +432,5 @@ func reservedStartingSlotCount(boot, excludeID string, now time.Time, liveSessio
 		}
 		reserved++
 	}
-	return reserved
+	return reserved, errors.Join(scanErrs...)
 }

@@ -1,8 +1,11 @@
 package host
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 )
@@ -394,5 +397,20 @@ func TestKernelBugWarningNeverLowersFloor(t *testing.T) {
 	nowAfter, afterAfter := api.LevelsFor(probe, rt)
 	if nowBefore != api.LevelMicroVM || nowAfter != nowBefore || afterAfter != afterBefore {
 		t.Fatalf("kernel bug warning changed levels: before=(%s,%s) after=(%s,%s)", nowBefore, afterBefore, nowAfter, afterAfter)
+	}
+}
+
+func TestCollectKernelBugEnvBoundsHungUnameWithWaitDelay(t *testing.T) {
+	binDir := t.TempDir()
+	script := "#!/bin/sh\n(sleep 6) &\necho 6.12.0\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "uname"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	start := time.Now()
+	_ = collectKernelBugEnv()
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("collectKernelBugEnv took %v with lingering uname stdout child, want WaitDelay bound", elapsed)
 	}
 }

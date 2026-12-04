@@ -35,12 +35,14 @@ const (
 )
 
 // SaveRoomSnapshot holds the host memory and disk readings inspected before an
-// image save starts. Zero fields mean the host could not read that metric.
+// image save starts. Zero fields mean the host could not read that metric;
+// ScanErr records any unreadable-session error during reservation scanning.
 type SaveRoomSnapshot struct {
 	SliceLimit   int64
 	Reserved     int64
 	MemAvailable int64
 	DiskFree     int64
+	ScanErr      error
 }
 
 // imageSaveRoomCheck is overridden in tests to exercise up-front refusals
@@ -51,9 +53,12 @@ var imageSaveRoomCheck = CheckImageSaveRoom
 // space on this host.
 func DefaultSaveRoomSnapshot(storeDir string) SaveRoomSnapshot {
 	limit := admitMemoryLimit()
-	var reserved int64
+	var (
+		reserved int64
+		scanErr  error
+	)
 	if limit > 0 {
-		reserved, _ = reservedSandboxFootprint(BootID(), "", time.Now().UTC())
+		reserved, _, scanErr = scanReservedSandboxFootprint(BootID(), "", time.Now().UTC())
 	}
 	if strings.TrimSpace(storeDir) == "" {
 		storeDir = paths.ImagesDir()
@@ -63,6 +68,7 @@ func DefaultSaveRoomSnapshot(storeDir string) SaveRoomSnapshot {
 		Reserved:     reserved,
 		MemAvailable: meminfoBytes("MemAvailable:"),
 		DiskFree:     DiskFree(existingAncestor(storeDir)),
+		ScanErr:      scanErr,
 	}
 }
 
@@ -90,6 +96,13 @@ func CheckImageSaveRoomSnapshot(snap SaveRoomSnapshot, needMem, baseImageBytes i
 	}
 	if needMem <= 0 {
 		needMem = SaveConverterMemoryMax
+	}
+	if snap.ScanErr != nil {
+		return UserError(
+			image.CodeNoRoom,
+			fmt.Sprintf("cannot verify reserved session memory on %s: %v", hostLabel, snap.ScanErr),
+			fmt.Sprintf("Run `%s host doctor %s` and try again.", brand.Name, imageSaveHostArg(hostLabel)),
+		)
 	}
 	if snap.SliceLimit > 0 {
 		sliceRoom := max(snap.SliceLimit-snap.Reserved, 0)

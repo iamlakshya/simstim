@@ -305,3 +305,31 @@ func TestBridgeImageSaveLostHolderLinkMapsToStoppedMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultSaveRoomSnapshotSurfacesScanErrorAndFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(root, "run"))
+
+	origLimit := admitMemoryLimit
+	admitMemoryLimit = func() int64 { return 16 << 30 }
+	t.Cleanup(func() { admitMemoryLimit = origLimit })
+
+	if err := paths.EnsurePrivateDir(paths.SessionDir("badsave1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Manifest("badsave1"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := DefaultSaveRoomSnapshot(filepath.Join(root, "images"))
+	if snap.ScanErr == nil {
+		t.Fatal("DefaultSaveRoomSnapshot dropped corrupt manifest scan error, want ScanErr != nil")
+	}
+	var pe *proto.Error
+	if err := CheckImageSaveRoomSnapshot(snap, SaveConverterMemoryMax, 0, "box"); !errors.As(err, &pe) || pe.Code != image.CodeNoRoom {
+		t.Fatalf("CheckImageSaveRoomSnapshot(ScanErr) = %v, want image_no_room", err)
+	}
+}

@@ -193,7 +193,7 @@ func evalDiskLowHealth(avail, total, largestImage int64) (api.Health, bool) {
 			ID:       "disk-low",
 			Severity: api.HealthBlocksNew,
 			Text:     fmt.Sprintf("free disk (%s) is below the largest stored image (%s)", gibText(avail), gibText(largestImage)),
-			Try:      brand.Name + " prune, or remove unused images with " + brand.Name + " image rm",
+			Try:      fmt.Sprintf("Run `%s prune` or remove unused images with `%s image rm`.", brand.Name, brand.Name),
 		}, true
 	}
 	if largestImage > 0 && avail < 2*largestImage {
@@ -201,7 +201,7 @@ func evalDiskLowHealth(avail, total, largestImage int64) (api.Health, bool) {
 			ID:       "disk-low",
 			Severity: api.HealthWarn,
 			Text:     fmt.Sprintf("free disk (%s) is below twice the largest stored image (%s)", gibText(avail), gibText(largestImage)),
-			Try:      brand.Name + " prune, or remove unused images with " + brand.Name + " image rm",
+			Try:      fmt.Sprintf("Run `%s prune` or remove unused images with `%s image rm`.", brand.Name, brand.Name),
 		}, true
 	}
 	if total > 0 && avail >= 0 && avail*10 < total {
@@ -209,7 +209,7 @@ func evalDiskLowHealth(avail, total, largestImage int64) (api.Health, bool) {
 			ID:       "disk-low",
 			Severity: api.HealthWarn,
 			Text:     fmt.Sprintf("free disk is below 10%% (%s free of %s)", gibText(avail), gibText(total)),
-			Try:      brand.Name + " prune, or free disk space on the host",
+			Try:      fmt.Sprintf("Run `%s prune` or free disk space on the host.", brand.Name),
 		}, true
 	}
 	return api.Health{}, false

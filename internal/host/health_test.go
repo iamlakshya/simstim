@@ -246,3 +246,20 @@ func TestRecordRuntimeLabelMergesExistingPresentItemsAcrossPrune(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskLowHealthHintsFollowErrorStyle(t *testing.T) {
+	cases := [][3]int64{
+		{500 << 20, 20 << 30, 1 << 30},
+		{1500 << 20, 20 << 30, 1 << 30},
+		{500 << 20, 20 << 30, 0},
+	}
+	for _, c := range cases {
+		h, ok := evalDiskLowHealth(c[0], c[1], c[2])
+		if !ok {
+			t.Fatalf("evalDiskLowHealth(%v) = not ok", c)
+		}
+		if h.Try == "" || h.Try[0] < 'A' || h.Try[0] > 'Z' || !strings.HasSuffix(h.Try, ".") {
+			t.Errorf("disk-low Try = %q, want capitalised sentence ending with '.'", h.Try)
+		}
+	}
+}

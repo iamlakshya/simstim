@@ -6,12 +6,10 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
 
@@ -113,12 +111,10 @@ func collectKernelBugEnv() KernelBugEnv {
 		},
 		Facts: map[string]string{},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "uname", "-r").Output(); err == nil {
+	if out, err := runBoundedOutput(context.Background(), 4<<10, "uname", "-r"); err == nil {
 		env.UnameR = strings.TrimSpace(string(out))
 	}
-	if out, err := exec.CommandContext(ctx, "uname", "-v").Output(); err == nil {
+	if out, err := runBoundedOutput(context.Background(), 4<<10, "uname", "-v"); err == nil {
 		env.UnameV = strings.TrimSpace(string(out))
 	}
 	if b, err := os.ReadFile("/proc/version_signature"); err == nil {
