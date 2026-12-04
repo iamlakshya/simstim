@@ -44,10 +44,6 @@ type PackageSettingsPlan struct {
 }
 
 type pkgSettingsTable struct {
-	Defaults struct {
-		Level         string `toml:"level"`
-		MinReleaseAge string `toml:"min_release_age"`
-	} `toml:"defaults"`
 	Tools []pkgToolEntry `toml:"tools"`
 }
 

@@ -4,19 +4,39 @@ import (
 	"os"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
-	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
-// ProxyEnv returns the proxy environment variables for a walled session
-// pointing at proxyURL (for example "http://127.0.0.1:3128"). Standard and
-// package-manager proxy keys are defined once in sandbox.ProxyEnv; any
-// agent-specific ProxyEnv entries are merged on top.
-func ProxyEnv(proxyURL string, agent agents.Agent) map[string]string {
-	return sandbox.ProxyEnv(proxyURL, agent.ProxyEnv)
+const defaultAgentsBinDir = "/opt/agents/bin"
+
+// ensureAgentsPath prepends binDir (default /opt/agents/bin) to PATH in env
+// when binDir exists as a directory (isolation spec 20.4).
+func ensureAgentsPath(env []string, binDir string) []string {
+	if binDir == "" {
+		binDir = defaultAgentsBinDir
+	}
+	fi, err := os.Stat(binDir)
+	if err != nil || !fi.IsDir() {
+		return env
+	}
+	cur := envLookup(env, "PATH")
+	if cur == "" {
+		return withEnvVar(env, "PATH", binDir+":/usr/local/bin:/usr/bin:/bin")
+	}
+	parts := strings.Split(cur, ":")
+	if parts[0] == binDir {
+		return env
+	}
+	out := make([]string, 0, len(parts)+1)
+	out = append(out, binDir)
+	for _, p := range parts {
+		if p != "" && p != binDir {
+			out = append(out, p)
+		}
+	}
+	return withEnvVar(env, "PATH", strings.Join(out, ":"))
 }
 
 // applyGuestWallMeta populates the guest holder manifest's Wall and Image

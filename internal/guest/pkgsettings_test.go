@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
 )
@@ -236,7 +236,7 @@ func TestApplyPackageSettingsFilesOverridesAndOff(t *testing.T) {
 }
 
 func TestProxyEnvIncludesPackageManagerVars(t *testing.T) {
-	env := ProxyEnv("http://127.0.0.1:3128", agents.Agent{})
+	env := sandbox.ProxyEnv("http://127.0.0.1:3128", nil)
 	for _, k := range []string{
 		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 		"http_proxy", "https_proxy", "all_proxy",

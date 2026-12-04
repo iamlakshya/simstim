@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/link"
 )
@@ -88,7 +89,7 @@ func runLiveGuestInsideBwrap() error {
 
 	// 3. Run real Codex CLI through generated .codex/config.toml (supports_websockets = false).
 	codexAgent, _ := agents.Find("codex")
-	codexEnvMap := ProxyEnv(proxyURL, codexAgent)
+	codexEnvMap := sandbox.ProxyEnv(proxyURL, codexAgent.ProxyEnv)
 	for k, v := range GatewayEnv(proxyURL, codexAgent, "OPENAI_API_KEY") {
 		codexEnvMap[k] = v
 	}
@@ -181,7 +182,7 @@ func assertForbiddenToolRefused(targetURL, body string) error {
 }
 
 func buildSandboxEnv(proxyURL string, agent agents.Agent, boundEnv, homeDir string) []string {
-	m := ProxyEnv(proxyURL, agent)
+	m := sandbox.ProxyEnv(proxyURL, agent.ProxyEnv)
 	for k, v := range GatewayEnv(proxyURL, agent, boundEnv) {
 		m[k] = v
 	}

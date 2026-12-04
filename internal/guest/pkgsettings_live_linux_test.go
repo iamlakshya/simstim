@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
@@ -144,7 +144,7 @@ func TestLiveHostAPackageManagersInBwrap(t *testing.T) {
 
 	home := t.TempDir()
 	base := []string{"HOME=/home/agent", "USER=agent", "PATH=/usr/local/bin:/usr/bin:/bin"}
-	for k, v := range ProxyEnv("http://127.0.0.1:3128", agents.Agent{}) {
+	for k, v := range sandbox.ProxyEnv("http://127.0.0.1:3128", nil) {
 		base = append(base, k+"="+v)
 	}
 	env, err := ApplyPackageSettings(home, base, nil, PackageSettingsConfig{

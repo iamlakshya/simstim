@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/link"
 )
@@ -189,7 +190,7 @@ func TestProxyEnv(t *testing.T) {
 		Kind:     "custom",
 		ProxyEnv: map[string]string{"CUSTOM_PROXY_FLAG": "1"},
 	}
-	env := ProxyEnv("http://127.0.0.1:3128", a)
+	env := sandbox.ProxyEnv("http://127.0.0.1:3128", a.ProxyEnv)
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		if env[k] != "http://127.0.0.1:3128" {
 			t.Errorf("env[%s] = %q, want http://127.0.0.1:3128", k, env[k])

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/link"
@@ -61,7 +61,7 @@ func TestPackageSettingsGoEnvInBwrapSandbox(t *testing.T) {
 			"GOFLAGS=-mod=vendor",
 			"GOPRIVATE=host-leak.example/*",
 		}
-		for k, v := range ProxyEnv("http://127.0.0.1:3128", agents.Agent{}) {
+		for k, v := range sandbox.ProxyEnv("http://127.0.0.1:3128", nil) {
 			base = append(base, k+"="+v)
 		}
 		env, err := ApplyPackageSettings(home, base, userEnv, PackageSettingsConfig{
