@@ -118,7 +118,7 @@ func (s *Server) serveInterceptHTTPConn(ctx context.Context, conn net.Conn, cfg 
 		serveConn = conn
 	} else {
 		protos.SetHTTP1(true)
-		vconn = newValidatingHTTP1Conn(conn, func(rejectErr error) {
+		vconn = newValidatingHTTP1ServerConn(conn, func(rejectErr error) {
 			if cfg.onReject != nil {
 				cfg.onReject(rejectErr)
 			}
@@ -148,6 +148,11 @@ func (s *Server) serveInterceptHTTPConn(ctx context.Context, conn net.Conn, cfg 
 			return
 		}
 		defer handlers.leave()
+		if rejectErr := vconn.matchReject(r); rejectErr != nil {
+			w.Header().Set("Connection", "close")
+			http.Error(w, rejectErr.Error(), http.StatusBadRequest)
+			return
+		}
 		r, finishBody := s.attachInterceptBodyControl(w, r, connCancel)
 		defer finishBody()
 		cfg.handle(w, r, connCancel)

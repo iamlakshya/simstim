@@ -167,3 +167,104 @@ func TestValidatingHTTP1ConnUpgradeHeaderDoesNotBypassSmugglingChecks(t *testing
 		t.Fatalf("rejected = %v, want ErrRequestSmuggling", rejected)
 	}
 }
+
+// Regression test for Codex #6: a malformed pipelined second request read by
+// net/http's connReader.backgroundRead while the first request's handler is
+// still running must not write a raw 400 ahead of the first response or close
+// the connection out from under the first handler.
+func TestServeInterceptHTTPConnPipelinedMalformedSecondDoesNotCorruptFirst(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Session: "s-pipe-order",
+		Sandbox: SandboxConfig{Preset: PresetLocked},
+		Network: NetworkConfig{Unknown: UnknownDeny},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(ServerOptions{Engine: eng})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	rejectedCh := make(chan error, 1)
+
+	c1, c2 := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.serveInterceptHTTPConn(context.Background(), c2, interceptConnConfig{
+			host:        "example.com",
+			port:        443,
+			idleTimeout: 5 * time.Second,
+			onReject: func(rerr error) {
+				select {
+				case rejectedCh <- rerr:
+				default:
+				}
+			},
+			handle: func(w http.ResponseWriter, r *http.Request, _ context.CancelFunc) {
+				if r.URL.Path == "/first" {
+					close(firstEntered)
+					<-releaseFirst
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, "first-ok")
+					return
+				}
+				t.Errorf("unexpected handler invocation for path %q", r.URL.Path)
+			},
+		})
+	}()
+
+	_ = c1.SetDeadline(time.Now().Add(5 * time.Second))
+	pipelined := "GET /first HTTP/1.1\r\nHost: example.com\r\n\r\n" +
+		"GET /second HTTP/1.1\r\nHost: example.com\r\nHost: evil.example\r\n\r\n"
+	writeErr := make(chan error, 1)
+	go func() {
+		_, werr := io.WriteString(c1, pipelined)
+		writeErr <- werr
+	}()
+
+	select {
+	case <-firstEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first handler did not start")
+	}
+
+	// Wait until net/http's backgroundRead has read and rejected the pipelined
+	// malformed second request while the first handler is still blocked.
+	select {
+	case rerr := <-rejectedCh:
+		if !errors.Is(rerr, ErrRequestSmuggling) {
+			t.Fatalf("onReject = %v, want ErrRequestSmuggling", rerr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for backgroundRead to reject pipelined second request")
+	}
+
+	close(releaseFirst)
+	if werr := <-writeErr; werr != nil {
+		t.Fatalf("write pipelined requests: %v", werr)
+	}
+
+	rawResp, _ := io.ReadAll(c1)
+	_ = c1.Close()
+	<-done
+
+	respStr := string(rawResp)
+	idx200 := strings.Index(respStr, "HTTP/1.1 200 OK")
+	idxBody := strings.Index(respStr, "first-ok")
+	idx400 := strings.Index(respStr, "HTTP/1.1 400 Bad Request")
+	if idx200 < 0 || idxBody < 0 {
+		t.Fatalf("first 200 OK response missing or corrupted:\n%s", respStr)
+	}
+	if idx400 < 0 || !strings.Contains(respStr, "duplicate Host header") {
+		t.Fatalf("second 400 Bad Request response missing:\n%s", respStr)
+	}
+	if idx400 < idxBody {
+		t.Fatalf("400 Bad Request was injected before first response completed:\n%s", respStr)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -162,11 +163,18 @@ func validateHTTP1RequestLine(line []byte) (int, int, error) {
 // Passthrough mode is only enabled after the server actually hijacks the
 // connection (for example after an upstream 101 Switching Protocols upgrade),
 // never from an unconfirmed client Upgrade header.
+const http1RejectTokenHeader = "X-Egress-HTTP1-Reject"
+
 type validatingHTTP1Conn struct {
 	net.Conn
-	br          *bufio.Reader
-	onReject    func(err error)
-	passthrough atomic.Bool
+	br           *bufio.Reader
+	onReject     func(err error)
+	deferHTTP400 bool
+	passthrough  atomic.Bool
+
+	rejectMu    sync.Mutex
+	rejectErr   error
+	rejectToken string
 
 	state   int
 	pending []byte
@@ -193,6 +201,29 @@ func newValidatingHTTP1Conn(conn net.Conn, onReject func(error)) *validatingHTTP
 		onReject: onReject,
 		state:    h1StateHead,
 	}
+}
+
+// newValidatingHTTP1ServerConn builds a validatingHTTP1Conn wired to an
+// http.Server handler. Head rejections are handed off via a synthetic sentinel
+// request so net/http remains the sole writer of HTTP responses on the
+// connection even when connReader.backgroundRead validates a pipelined request.
+func newValidatingHTTP1ServerConn(conn net.Conn, onReject func(error)) *validatingHTTP1Conn {
+	vc := newValidatingHTTP1Conn(conn, onReject)
+	vc.deferHTTP400 = true
+	return vc
+}
+
+func (c *validatingHTTP1Conn) matchReject(r *http.Request) error {
+	if c == nil || r == nil {
+		return nil
+	}
+	c.rejectMu.Lock()
+	token, rerr := c.rejectToken, c.rejectErr
+	c.rejectMu.Unlock()
+	if rerr == nil || token == "" || r.Header.Get(http1RejectTokenHeader) != token {
+		return nil
+	}
+	return rerr
 }
 
 // enablePassthrough switches the connection to raw forwarding once the HTTP
@@ -244,6 +275,9 @@ func (c *validatingHTTP1Conn) stepHead() error {
 	if err != nil {
 		if errors.Is(err, ErrRequestSmuggling) {
 			c.reject(err)
+			if len(c.pending) > 0 {
+				return nil
+			}
 			return io.EOF
 		}
 		return err
@@ -251,6 +285,9 @@ func (c *validatingHTTP1Conn) stepHead() error {
 	framing, err := ValidateRawHTTP1Head(head)
 	if err != nil {
 		c.reject(err)
+		if len(c.pending) > 0 {
+			return nil
+		}
 		return io.EOF
 	}
 	c.pending = head
@@ -346,9 +383,16 @@ func (c *validatingHTTP1Conn) reject(err error) {
 	if c.onReject != nil {
 		c.onReject(err)
 	}
-	msg := err.Error() + "\n"
-	_, _ = fmt.Fprintf(c.Conn, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
-	_ = c.Close()
+	c.failed = io.EOF
+	if !c.deferHTTP400 {
+		return
+	}
+	token := randomHex(16)
+	c.rejectMu.Lock()
+	c.rejectErr = err
+	c.rejectToken = token
+	c.rejectMu.Unlock()
+	c.pending = fmt.Appendf(nil, "GET / HTTP/1.1\r\nHost: reject.invalid\r\nConnection: close\r\n%s: %s\r\n\r\n", http1RejectTokenHeader, token)
 }
 
 func readRawHTTP1Head(br *bufio.Reader, maxBytes int) ([]byte, error) {
