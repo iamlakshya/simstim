@@ -84,7 +84,7 @@ func TestPullHonoursHostPullMaxAndRecordsPulledRetries(t *testing.T) {
 		return errors.New("rpc timeout")
 	}
 	errOut, code = lineErr(t, "pull", "box/cli3")
-	if code == 0 || !strings.Contains(errOut, "could not record the pull on box") || !strings.Contains(errOut, "updated local branch feature") {
+	if code == 0 || !strings.Contains(errOut, "could not mark commits as pulled on box") || !strings.Contains(errOut, "updated local branch feature") {
 		t.Fatalf("record_pulled_failed output: code=%d out=%q", code, errOut)
 	}
 	if got := gitc(local, "rev-parse", "refs/heads/feature"); got != wantHead {

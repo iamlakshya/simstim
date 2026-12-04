@@ -26,7 +26,7 @@ import (
 func TestPolicyApplyRefusesWhenConfigChangesDuringConfirmation(t *testing.T) {
 	lh := newLiveTestHost("box")
 	baseLayers := []api.Layer{
-		{Name: "default", Sandbox: &api.LayerSandbox{Preset: "standard"}, Network: &api.LayerNetwork{Unknown: "deny"}},
+		{Kind: api.LayerAll, Sandbox: &api.LayerSandbox{Preset: "balanced"}, Network: &api.LayerNetwork{Unknown: "deny"}},
 	}
 	lh.addSandbox(t, "pol12345", "work", baseLayers, 0)
 	registerMultiLiveHosts(t, lh)
@@ -38,7 +38,7 @@ func TestPolicyApplyRefusesWhenConfigChangesDuringConfirmation(t *testing.T) {
 	term := hosttest.NewTerminal(t, 90, 20)
 	t.Setenv(noInputEnv, "")
 	ios := &IOStreams{In: term.TTY, Out: term.TTY, ErrOut: term.TTY}
-	root := Root()
+	root := RootWithIO(ios)
 	root.SetArgs([]string{"policy", "apply"})
 	runCtx := withIO(withApp(context.Background(), defaultApp()), ios)
 
@@ -140,6 +140,7 @@ func servePruneBridge(ctx context.Context, onPrune func() api.PruneResult) clien
 			Protocol: version.Protocol,
 			Version:  version.Version,
 			Role:     "bridge",
+			Features: []string{api.FeatureEvents},
 		})
 		for {
 			if ctx.Err() != nil {
@@ -268,7 +269,8 @@ func TestPruneFansOutInParallelPropagatesCancelAndFailsOnErrors(t *testing.T) {
 		t.Run(tc.name+"_text", func(t *testing.T) {
 			var out bytes.Buffer
 			cmd := &cobra.Command{}
-			cmd.SetContext(withIO(context.Background(), &IOStreams{Out: &out, ErrOut: &bytes.Buffer{}}))
+			attachIO(cmd, &IOStreams{Out: &out, ErrOut: &bytes.Buffer{}})
+			cmd.SetContext(context.Background())
 			err := outputPruneResult(cmd, tc.results, false, false)
 			var ue *client.UserError
 			if !errors.As(err, &ue) || ue.Code != "prune_failed" {
@@ -281,7 +283,8 @@ func TestPruneFansOutInParallelPropagatesCancelAndFailsOnErrors(t *testing.T) {
 		t.Run(tc.name+"_json", func(t *testing.T) {
 			var out bytes.Buffer
 			cmd := &cobra.Command{}
-			cmd.SetContext(withIO(context.Background(), &IOStreams{Out: &out, ErrOut: &bytes.Buffer{}}))
+			attachIO(cmd, &IOStreams{Out: &out, ErrOut: &bytes.Buffer{}})
+			cmd.SetContext(context.Background())
 			err := outputPruneResult(cmd, tc.results, false, true)
 			var se silentError
 			if !errors.As(err, &se) || se.code != 1 {
@@ -292,7 +295,8 @@ func TestPruneFansOutInParallelPropagatesCancelAndFailsOnErrors(t *testing.T) {
 		t.Run(tc.name+"_nothing_to_prune_json", func(t *testing.T) {
 			var out bytes.Buffer
 			cmd := &cobra.Command{}
-			cmd.SetContext(withIO(context.Background(), &IOStreams{Out: &out, ErrOut: &bytes.Buffer{}}))
+			attachIO(cmd, &IOStreams{Out: &out, ErrOut: &bytes.Buffer{}})
+			cmd.SetContext(context.Background())
 			err := outputNothingToPrune(cmd, tc.results, true)
 			var se silentError
 			if !errors.As(err, &se) || se.code != 1 {

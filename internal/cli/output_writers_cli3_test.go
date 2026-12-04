@@ -25,7 +25,8 @@ func TestCLI3StdoutPrintersPropagateWriteErrors(t *testing.T) {
 	}
 
 	cmd := &cobra.Command{}
-	cmd.SetContext(withIO(context.Background(), &IOStreams{Out: fw, ErrOut: &bytes.Buffer{}}))
+	attachIO(cmd, &IOStreams{Out: fw, ErrOut: &bytes.Buffer{}})
+	cmd.SetContext(context.Background())
 	if err := printPolicyApplyDiffs(cmd, []client.SessionPolicyDiff{{Host: "box", SessionID: "s1"}}); !errors.Is(err, boom) {
 		t.Fatalf("printPolicyApplyDiffs err = %v, want %v", err, boom)
 	}
@@ -45,11 +46,12 @@ func TestCLI3StdoutPrintersPropagateWriteErrors(t *testing.T) {
 	// Verify policy log snapshot propagates stdout write errors.
 	lh := newLiveTestHost("box")
 	lh.addSandbox(t, "log12345", "work", []api.Layer{
-		{Name: "default", Sandbox: &api.LayerSandbox{Preset: "standard"}, Network: &api.LayerNetwork{Unknown: "deny"}},
+		{Kind: api.LayerAll, Sandbox: &api.LayerSandbox{Preset: "balanced"}, Network: &api.LayerNetwork{Unknown: "deny"}},
 	}, 0)
 	registerMultiLiveHosts(t, lh)
 	logCmd := policyLogCmd()
-	logCmd.SetContext(withIO(withApp(context.Background(), defaultApp()), &IOStreams{Out: fw, ErrOut: &bytes.Buffer{}}))
+	attachIO(logCmd, &IOStreams{Out: fw, ErrOut: &bytes.Buffer{}})
+	logCmd.SetContext(withApp(context.Background(), defaultApp()))
 	if err := runPolicyLogSnapshot(logCmd, "box/work", "", "", false); !errors.Is(err, boom) {
 		t.Fatalf("runPolicyLogSnapshot err = %v, want %v", err, boom)
 	}
