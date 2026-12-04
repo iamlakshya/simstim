@@ -4,6 +4,8 @@ package guest
 
 import (
 	"context"
+	"encoding/binary"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -199,4 +201,139 @@ func TestShutdownStopsAndJoinsActiveSFTPBeforeSavingKeepFiles(t *testing.T) {
 	if err != nil || string(saved) != "clean\n" {
 		t.Fatalf("saved keep file = %q (%v), want clean\\n", string(saved), err)
 	}
+
+	// Also verify shutdown does not deadlock when the SFTP server's response
+	// write is blocked on stream backpressure (holding pkg/sftp's conn.Mutex).
+	t.Run("blocked_response_write", func(t *testing.T) {
+		tmp2 := t.TempDir()
+		home2 := filepath.Join(tmp2, "home")
+		keepDir2 := filepath.Join(tmp2, "keep")
+		for _, d := range []string{home2, keepDir2} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(home2, ".bash_history"), []byte("saved-after-stall\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home2, "big.bin"), make([]byte, 64<<10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		sc, gc := net.Pipe()
+		sup2 := link.New(sc, link.Supervisor, link.Options{Window: 8 << 10})
+		gst2 := link.New(gc, link.Guest, link.Options{Window: 8 << 10})
+		defer func() {
+			_ = sup2.Close()
+			_ = gst2.Close()
+		}()
+
+		r2 := &runner{
+			runDir:       tmp2,
+			opts:         RunOptions{SaveRootDir: keepDir2},
+			guestHome:    home2,
+			keepFiles:    []string{".bash_history"},
+			holders:      map[string]*managedHolder{},
+			managed:      map[int]struct{}{},
+			execs:        map[string]*pendingExec{},
+			freezer:      newFSFreezer(RunOptions{}),
+			shutdownDone: make(chan struct{}),
+			stopCh:       make(chan struct{}),
+		}
+
+		done2 := make(chan struct{})
+		go func() {
+			defer close(done2)
+			st, err := gst2.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			r2.serveSFTP(t.Context(), st)
+		}()
+
+		st, err := sup2.Open(t.Context(), link.KindSFTP, SFTPHeader{WorkDir: home2})
+		if err != nil {
+			t.Fatalf("open sftp stream: %v", err)
+		}
+		defer st.Close()
+
+		writePkt := func(pktType byte, body []byte) {
+			t.Helper()
+			hdr := make([]byte, 5)
+			binary.BigEndian.PutUint32(hdr[:4], uint32(1+len(body)))
+			hdr[4] = pktType
+			if _, err := st.Write(append(hdr, body...)); err != nil {
+				t.Fatalf("write sftp packet %d: %v", pktType, err)
+			}
+		}
+		readPkt := func() (byte, []byte) {
+			t.Helper()
+			var lenBuf [4]byte
+			if _, err := io.ReadFull(st, lenBuf[:]); err != nil {
+				t.Fatalf("read sftp packet length: %v", err)
+			}
+			n := binary.BigEndian.Uint32(lenBuf[:])
+			buf := make([]byte, n)
+			if _, err := io.ReadFull(st, buf); err != nil {
+				t.Fatalf("read sftp packet body: %v", err)
+			}
+			return buf[0], buf[1:]
+		}
+
+		// SFTP v3 handshake (SSH_FXP_INIT=1 -> SSH_FXP_VERSION=2).
+		initBody := make([]byte, 4)
+		binary.BigEndian.PutUint32(initBody, 3)
+		writePkt(1, initBody)
+		if typ, _ := readPkt(); typ != 2 {
+			t.Fatalf("handshake reply type = %d, want 2 (FXP_VERSION)", typ)
+		}
+
+		// SSH_FXP_OPEN=3 for "big.bin" -> SSH_FXP_HANDLE=102.
+		var openBody []byte
+		openBody = binary.BigEndian.AppendUint32(openBody, 1) // req id
+		openBody = binary.BigEndian.AppendUint32(openBody, uint32(len("big.bin")))
+		openBody = append(openBody, "big.bin"...)
+		openBody = binary.BigEndian.AppendUint32(openBody, 0x00000001) // FXF_READ
+		openBody = binary.BigEndian.AppendUint32(openBody, 0)          // attrs flags
+		writePkt(3, openBody)
+		typ, hBody := readPkt()
+		if typ != 102 || len(hBody) < 8 {
+			t.Fatalf("open reply = (type=%d, len=%d), want FXP_HANDLE", typ, len(hBody))
+		}
+		hLen := binary.BigEndian.Uint32(hBody[4:8])
+		handle := hBody[8 : 8+hLen]
+
+		// Request 32 KiB (> 8 KiB window) and read only 1 byte of the reply so
+		// the SFTP server blocks inside sendPacket -> st.Write holding conn.Mutex.
+		var readBody []byte
+		readBody = binary.BigEndian.AppendUint32(readBody, 2) // req id
+		readBody = binary.BigEndian.AppendUint32(readBody, uint32(len(handle)))
+		readBody = append(readBody, handle...)
+		readBody = binary.BigEndian.AppendUint64(readBody, 0)
+		readBody = binary.BigEndian.AppendUint32(readBody, 32<<10)
+		writePkt(5, readBody) // SSH_FXP_READ=5
+
+		var one [1]byte
+		if _, err := io.ReadFull(st, one[:]); err != nil {
+			t.Fatalf("wait for SFTP response write start: %v", err)
+		}
+
+		shutDone := make(chan struct{})
+		go func() {
+			defer close(shutDone)
+			r2.shutdown(time.Second)
+		}()
+		select {
+		case <-shutDone:
+		case <-time.After(2 * time.Second):
+			_ = st.Close()
+			t.Fatal("shutdown deadlocked while SFTP response write was blocked on stream backpressure")
+		}
+		<-done2
+
+		saved2, err := os.ReadFile(filepath.Join(keepDir2, ".bash_history"))
+		if err != nil || string(saved2) != "saved-after-stall\n" {
+			t.Fatalf("saved keep file after blocked SFTP = %q (%v), want saved-after-stall\\n", string(saved2), err)
+		}
+	})
 }

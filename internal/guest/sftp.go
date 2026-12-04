@@ -81,8 +81,9 @@ func (r *runner) serveSFTP(ctx context.Context, st *link.Stream) {
 	defer srv.Close()
 
 	stop := context.AfterFunc(sftpCtx, func() {
-		_ = srv.Close()
+		_ = st.SetDeadline(time.Now())
 		_ = st.Close()
+		_ = srv.Close()
 	})
 	defer stop()
 
@@ -94,7 +95,10 @@ func (r *runner) serveSFTPAsAgent(ctx context.Context, st *link.Stream, workDir 
 	if perr != nil {
 		return
 	}
-	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
+	stop := context.AfterFunc(ctx, func() {
+		_ = st.SetDeadline(time.Now())
+		_ = st.Close()
+	})
 	defer stop()
 
 	cmd, release, err := r.startAgentManagedCmd(func(cgFD int) (*exec.Cmd, func(), error) {
