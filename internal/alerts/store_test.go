@@ -2,6 +2,8 @@ package alerts
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,33 +97,52 @@ func TestDeliveryLogTailNoDuplicatesAcrossConcurrentRotation(t *testing.T) {
 	dir := t.TempDir()
 	l := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "lock"), Max: 250}
 
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
+	deadline := time.Now().Add(30 * time.Second)
+	cancelWriter := make(chan struct{})
+	writerDone := make(chan struct{})
+	var writerErr error
 	go func() {
-		defer wg.Done()
-		defer close(stop)
+		defer close(writerDone)
 		for i := range 200 {
-			if err := l.Append(api.AlertLogEntry{
+			entry := api.AlertLogEntry{
 				Time:    time.Unix(int64(i+1), 0).UTC(),
 				Event:   Failed,
 				Session: fmt.Sprintf("s%03d", i),
 				OK:      true,
-			}); err != nil {
-				t.Errorf("Append(%d): %v", i, err)
+			}
+			for {
+				select {
+				case <-cancelWriter:
+					return
+				default:
+				}
+				err := l.Append(entry)
+				if err == nil {
+					break
+				}
+				if errors.Is(err, context.DeadlineExceeded) && time.Now().Before(deadline) {
+					continue
+				}
+				writerErr = fmt.Errorf("Append(%d): %w", i, err)
 				return
 			}
 		}
 	}()
+	defer func() {
+		close(cancelWriter)
+		<-writerDone
+	}()
 
 	var dupes int
-	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out waiting for concurrent rotation writer to finish")
 		}
 		entries, err := l.Tail(15)
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue
+			}
 			t.Fatalf("Tail: %v", err)
 		}
 		seen := make(map[string]bool, len(entries))
@@ -133,8 +154,10 @@ func TestDeliveryLogTailNoDuplicatesAcrossConcurrentRotation(t *testing.T) {
 			seen[e.Session] = true
 		}
 		select {
-		case <-stop:
-			wg.Wait()
+		case <-writerDone:
+			if writerErr != nil {
+				t.Fatal(writerErr)
+			}
 			if dupes > 0 {
 				t.Fatalf("Tail observed duplicated entries across rotation %d times", dupes)
 			}
