@@ -14,7 +14,10 @@ import (
 	"github.com/iamlakshya/simstim/internal/render"
 )
 
-type savedImagesMsg struct{ index client.SavedImageIndex }
+type savedImagesMsg struct {
+	index client.SavedImageIndex
+	err   error
+}
 
 // loadSavedImages reads images.lock off the UI thread so View() never does
 // synchronous disk I/O on animation or redraw frames.
@@ -22,13 +25,15 @@ func (m *Model) loadSavedImages() tea.Cmd {
 	be, eng := m.be, m.eng
 	return m.bgCmd(func(context.Context) tea.Msg {
 		if loader, ok := be.(savedImageLoader); ok {
-			return savedImagesMsg{index: loader.LoadSavedImages()}
+			idx, err := loader.LoadSavedImages()
+			return savedImagesMsg{index: idx, err: err}
 		}
 		store := client.DefaultStore()
 		if eng != nil {
 			store = eng.Store()
 		}
-		return savedImagesMsg{index: store.LoadSavedImageIndex()}
+		idx, err := store.LoadSavedImageIndexStrict()
+		return savedImagesMsg{index: idx, err: err}
 	})
 }
 

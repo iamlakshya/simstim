@@ -61,7 +61,7 @@ func imageLsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			idx := st.LoadSavedImageIndex()
+			idx := loadSavedImageIndexNote(cmd, st)
 			if asJSON {
 				return printJSONCmd(cmd, mapImageRecordsForHostWithIndex(idx, list, h.Name))
 			}
@@ -162,7 +162,7 @@ func imagePullCmd() *cobra.Command {
 				return err
 			}
 			if asJSON {
-				return printJSONCmd(cmd, mapImageRecordForHostWithIndex(st.LoadSavedImageIndex(), verifiedRec, ""))
+				return printJSONCmd(cmd, mapImageRecordForHostWithIndex(loadSavedImageIndexNote(cmd, st), verifiedRec, ""))
 			}
 			say(cmd, "Stored %s on %s (%s, %s, root %s).\n",
 				client.CleanLine(verifiedRec.Ref), h.Name, shortDigestCol(verifiedRec.PlatformDigest),
@@ -215,7 +215,7 @@ func imageRmCmd() *cobra.Command {
 					Kind: client.KindFailed,
 				}
 			}
-			mapped := mapImageRecordForHostWithIndex(st.LoadSavedImageIndex(), rec, h.Name)
+			mapped := mapImageRecordForHostWithIndex(loadSavedImageIndexNote(cmd, st), rec, h.Name)
 			if len(dropped) > 0 {
 				mapped.Saved = true
 				mapped.MadeOn = h.Name
@@ -244,6 +244,15 @@ func imageRmCmd() *cobra.Command {
 	}
 	addJSON(cmd, &asJSON)
 	return cmd
+}
+
+func loadSavedImageIndexNote(cmd *cobra.Command, st *client.Store) client.SavedImageIndex {
+	idx, err := st.LoadSavedImageIndexStrict()
+	if err != nil {
+		note(cmd, "images_lock_failed", "Warning: could not read images.lock: "+describe(err, cmd).msg)
+		return client.SavedImageIndex{}
+	}
+	return idx
 }
 
 func expectedRootHash(pin client.ImagePinResult, arch string) string {

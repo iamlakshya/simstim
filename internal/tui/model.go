@@ -124,15 +124,16 @@ type Model struct {
 
 	// attach is kept for the whole run, so attaching to the same session
 	// again continues from the byte the terminal already shows.
-	attach        *client.AttachState
-	defaultHost   string
-	repoOrigin    string
-	savedImages   client.SavedImageIndex
-	lastAgent     map[string]string
-	unpinnedNoted map[string]bool  // hosts whose "no wall floor yet" notice already showed (spec 8.4)
-	resuming      map[sessKey]bool // the sessions whose resume runs (resume.go)
-	conns         *connSet
-	dbg           launcherDebug // what the debug commands turned on (debug.go)
+	attach         *client.AttachState
+	defaultHost    string
+	repoOrigin     string
+	savedImages    client.SavedImageIndex
+	savedImagesErr string
+	lastAgent      map[string]string
+	unpinnedNoted  map[string]bool  // hosts whose "no wall floor yet" notice already showed (spec 8.4)
+	resuming       map[sessKey]bool // the sessions whose resume runs (resume.go)
+	conns          *connSet
+	dbg            launcherDebug // what the debug commands turned on (debug.go)
 
 	// exec hands the terminal to a blocking command; after delivers msg
 	// after d. Tests replace both.

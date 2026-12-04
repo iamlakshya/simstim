@@ -265,10 +265,12 @@ func (s *Store) LoadSavedImageIndexStrict() (SavedImageIndex, error) {
 }
 
 // LoadSavedImageIndex reads images.lock under s once and builds a lookup index
-// of host-saved images. Missing or unreadable files return an empty index.
+// of host-saved images. Missing files return an empty index; unreadable or
+// corrupt files log a debug warning and return an empty index.
 func (s *Store) LoadSavedImageIndex() SavedImageIndex {
 	idx, err := s.LoadSavedImageIndexStrict()
 	if err != nil {
+		DebugLog().Warn("cannot read images.lock; saved image origins unavailable", "path", s.ImagesLockPath(), "err", err)
 		return SavedImageIndex{}
 	}
 	return idx

@@ -35,7 +35,16 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 		return nil
 	case savedImagesMsg:
 		m.savedImages = msg.index
-		return nil
+		if msg.err == nil {
+			m.savedImagesErr = ""
+			return nil
+		}
+		errMsg := client.CleanLine(msg.err.Error())
+		if errMsg == m.savedImagesErr {
+			return nil
+		}
+		m.savedImagesErr = errMsg
+		return m.toastNext(toastWarning, "Could not read images.lock", errMsg)
 	case refreshTickMsg:
 		return m.onRefreshTick()
 	case latencyTickMsg:

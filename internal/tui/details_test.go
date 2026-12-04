@@ -298,4 +298,23 @@ func TestSavedImageMarkedMadeOnHost(t *testing.T) {
 	if line3 := ansi.Strip(hs.m.sessionDetail(hc, sess, 140, false)); !strings.Contains(line3, "image devtools (made on other-box)") {
 		t.Errorf("sessionDetail did not pick up updated images.lock after refresh: %q", line3)
 	}
+
+	// Corrupt images.lock surfaces a warning toast once per error instead of disappearing silently.
+	if err := os.WriteFile(client.ImagesLockPath(), []byte("[[broken\n"), 0o600); err != nil {
+		t.Fatalf("write corrupt images.lock: %v", err)
+	}
+	hs.fire(func(msg tea.Msg) bool { _, ok := msg.(refreshTickMsg); return ok })
+	if hs.m.savedImagesErr == "" {
+		t.Fatal("expected savedImagesErr to record corrupt images.lock warning")
+	}
+	foundToast := false
+	for _, ts := range hs.m.toasts.shown {
+		if strings.Contains(ts.text, "images.lock") {
+			foundToast = true
+			break
+		}
+	}
+	if !foundToast {
+		t.Fatalf("toasts = %+v, want warning toast mentioning images.lock", hs.m.toasts.shown)
+	}
 }

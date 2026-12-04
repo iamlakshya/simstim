@@ -253,11 +253,11 @@ func (realBackend) RepoOrigin(ctx context.Context) string {
 }
 
 type savedImageLoader interface {
-	LoadSavedImages() client.SavedImageIndex
+	LoadSavedImages() (client.SavedImageIndex, error)
 }
 
-func (b realBackend) LoadSavedImages() client.SavedImageIndex {
-	return b.eng().Store().LoadSavedImageIndex()
+func (b realBackend) LoadSavedImages() (client.SavedImageIndex, error) {
+	return b.eng().Store().LoadSavedImageIndexStrict()
 }
 
 func (b realBackend) Attach(ctx context.Context, o client.AttachOptions) (client.AttachResult, error) {

@@ -197,3 +197,28 @@ func TestShortDigestColCleansControlSequences(t *testing.T) {
 		t.Fatalf("shortDigestCol length = %d, want <= 19 (%q)", len(got), got)
 	}
 }
+
+func TestImageLsWarnsOnCorruptImagesLock(t *testing.T) {
+	_ = newTestHost(t)
+	lockPath := client.DefaultStore().ImagesLockPath()
+	if err := os.WriteFile(lockPath, []byte("[[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	said := okSaid(t, "image", "ls", "box")
+	if !strings.Contains(said, "images.lock") {
+		t.Fatalf("image ls stderr = %q, want warning naming images.lock", said)
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	cmd := Root()
+	cmd.SetOut(&outBuf)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"image", "ls", "box", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("image ls --json: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "images_lock_failed") {
+		t.Fatalf("image ls --json stderr = %q, want structured images_lock_failed warning", errBuf.String())
+	}
+}

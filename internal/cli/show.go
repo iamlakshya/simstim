@@ -62,7 +62,7 @@ func showCmd() *cobra.Command {
 				}
 				imageOrigin := ""
 				if f.s.Wall != nil && f.s.Wall.Image != "" {
-					imageOrigin = st.LoadSavedImageIndex().Origin(f.s.Wall.Image, f.s.Wall.ImageDigest)
+					imageOrigin = loadSavedImageIndexNote(cmd, st).Origin(f.s.Wall.Image, f.s.Wall.ImageDigest)
 				}
 				return outPrintf(cmd, "%s", describeSessionFull(f.host.Name, *f.s, snap, changedLayers, imageOrigin))
 			})
