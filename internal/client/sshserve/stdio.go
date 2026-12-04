@@ -30,6 +30,7 @@ func (stdioAddr) String() string  { return "stdio" }
 type stdioConn struct {
 	r         io.Reader
 	w         io.Writer
+	extra     []io.Closer
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -66,6 +67,11 @@ func (c *stdioConn) Close() error {
 		}
 		if cl, ok := c.w.(io.Closer); ok && !stdiopoll.IsProcessStdio(c.w) && !sameInterfaceValue(c.w, c.r) {
 			errs = append(errs, cl.Close())
+		}
+		for _, cl := range c.extra {
+			if err := cl.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+				errs = append(errs, err)
+			}
 		}
 		c.closeErr = errors.Join(errs...)
 	})
@@ -105,13 +111,25 @@ func isInterruptibleReader(r io.Reader) bool {
 	return ok
 }
 
+func appendOriginalCloser(extra []io.Closer, f *os.File) []io.Closer {
+	if stdiopoll.IsProcessStdio(f) {
+		return extra
+	}
+	for _, existing := range extra {
+		if existing == f {
+			return extra
+		}
+	}
+	return append(extra, f)
+}
+
 // ServeStdio serves SSH over in and out for OpenSSH ProxyCommand.
 // Non-nil input streams must support closing or read deadlines so handshake
 // timeouts and context cancellation can unblock reads. Process standard
 // streams (os.Stdin, os.Stdout, os.Stderr) are promoted to pollable duplicates
 // on Unix and are never closed by ServeStdio.
 func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Signer, backend Backend) error {
-	var ownedIn *os.File
+	var extra []io.Closer
 	if in == nil {
 		in = bytes.NewReader(nil)
 	} else if f, ok := in.(*os.File); ok {
@@ -121,7 +139,7 @@ func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Si
 		}
 		in = pf
 		if owned {
-			ownedIn = pf
+			extra = appendOriginalCloser(extra, f)
 		}
 	} else if !isInterruptibleReader(in) {
 		return fmt.Errorf("stdio input stream %T must support closing or read deadlines", in)
@@ -130,17 +148,23 @@ func ServeStdio(ctx context.Context, in io.Reader, out io.Writer, hostKey ssh.Si
 	if out == nil {
 		out = io.Discard
 	} else if f, ok := out.(*os.File); ok {
-		pf, _, err := stdiopoll.Promote(f, false)
+		pf, owned, err := stdiopoll.Promote(f, false)
 		if err != nil {
-			if ownedIn != nil {
-				_ = ownedIn.Close()
+			if cl, ok := in.(io.Closer); ok && !stdiopoll.IsProcessStdio(in) {
+				_ = cl.Close()
+			}
+			for _, cl := range extra {
+				_ = cl.Close()
 			}
 			return err
 		}
 		out = pf
+		if owned {
+			extra = appendOriginalCloser(extra, f)
+		}
 	}
 
-	conn := &stdioConn{r: in, w: out}
+	conn := &stdioConn{r: in, w: out, extra: extra}
 	defer func() { _ = conn.Close() }()
 	return Serve(ctx, conn, hostKey, backend)
 }

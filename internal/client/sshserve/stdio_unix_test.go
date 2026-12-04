@@ -5,6 +5,7 @@ package sshserve
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -160,5 +161,112 @@ func TestServeStdioInheritedBlockingStdin(t *testing.T) {
 	})
 	t.Run("socketpair handshake timeout", func(t *testing.T) {
 		runSubprocess(t, "socketpair-timeout", true, false)
+	})
+}
+
+func dupBlockingFile(t *testing.T, orig *os.File, name string) *os.File {
+	t.Helper()
+	rawFD, err := unix.FcntlInt(orig.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("F_DUPFD_CLOEXEC %s: %v", name, err)
+	}
+	if err := unix.SetNonblock(rawFD, false); err != nil {
+		_ = unix.Close(rawFD)
+		t.Fatalf("SetNonblock(false) %s: %v", name, err)
+	}
+	if err := orig.Close(); err != nil {
+		_ = unix.Close(rawFD)
+		t.Fatalf("close original %s: %v", name, err)
+	}
+	return os.NewFile(uintptr(rawFD), name)
+}
+
+func TestServeStdioClosesPromotedNonStdioStreams(t *testing.T) {
+	key, err := sshconfig.EnsureHostKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("cancel closes original blocking pipes and delivers peer EOF", func(t *testing.T) {
+		inR, inW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inW.Close()
+		blockingIn := dupBlockingFile(t, inR, "blocking-in")
+		defer blockingIn.Close()
+
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outR.Close()
+		blockingOut := dupBlockingFile(t, outW, "blocking-out")
+		defer blockingOut.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err = ServeStdio(ctx, blockingIn, blockingOut, key, &fakeBackend{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ServeStdio(cancelled) = %v, want context.Canceled", err)
+		}
+		if _, statErr := blockingIn.Stat(); !errors.Is(statErr, os.ErrClosed) {
+			t.Fatalf("original blocking input Stat = %v, want os.ErrClosed", statErr)
+		}
+		if _, statErr := blockingOut.Stat(); !errors.Is(statErr, os.ErrClosed) {
+			t.Fatalf("original blocking output Stat = %v, want os.ErrClosed", statErr)
+		}
+		// With both the promoted duplicate and original output writer closed,
+		// draining the peer's read end reaches EOF immediately.
+		if _, err := io.ReadAll(outR); err != nil {
+			t.Fatalf("peer read after ServeStdio return = %v, want EOF", err)
+		}
+	})
+
+	t.Run("out preparation failure closes original blocking input pipe", func(t *testing.T) {
+		inR, inW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inW.Close()
+		blockingIn := dupBlockingFile(t, inR, "blocking-in-out-err")
+		defer blockingIn.Close()
+
+		closedR, closedW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = closedR.Close()
+		_ = closedW.Close()
+
+		if err := ServeStdio(t.Context(), blockingIn, closedW, key, &fakeBackend{}); err == nil {
+			t.Fatal("ServeStdio with closed out = nil, want error")
+		}
+		if _, statErr := blockingIn.Stat(); !errors.Is(statErr, os.ErrClosed) {
+			t.Fatalf("original blocking input Stat after out failure = %v, want os.ErrClosed", statErr)
+		}
+	})
+
+	t.Run("same blocking socket for input and output closes once cleanly", func(t *testing.T) {
+		fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+		if err != nil {
+			t.Fatalf("Socketpair: %v", err)
+		}
+		peer := os.NewFile(uintptr(fds[0]), "peer-sock")
+		defer peer.Close()
+		sock := os.NewFile(uintptr(fds[1]), "srv-sock")
+		defer sock.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := ServeStdio(ctx, sock, sock, key, &fakeBackend{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("ServeStdio(sock, sock) = %v, want context.Canceled", err)
+		}
+		if _, statErr := sock.Stat(); !errors.Is(statErr, os.ErrClosed) {
+			t.Fatalf("original blocking socket Stat = %v, want os.ErrClosed", statErr)
+		}
+		if _, err := io.ReadAll(peer); err != nil {
+			t.Fatalf("peer socket read after ServeStdio return = %v, want EOF", err)
+		}
 	})
 }
