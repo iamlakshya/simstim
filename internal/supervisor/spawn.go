@@ -104,19 +104,7 @@ func (s *Supervisor) rollbackCommittedChild(id string, child *sandboxSession, so
 			}
 			// Keep tracking ownership so subsequent kill or sandbox teardown can
 			// retry stopping the guest process instead of orphaning it.
-			startLoop := false
-			s.mu.Lock()
-			if s.sessions[id] == child {
-				child.starting = false
-				if ln != nil && child.ln == nil {
-					child.ln = ln
-				}
-				startLoop = child.ln != nil && child.acceptDone == nil
-			}
-			s.mu.Unlock()
-			if startLoop {
-				s.startChildAcceptLoop(child)
-			}
+			s.retainFailedRollbackChild(id, child, sock, ln)
 			if s.log != nil {
 				s.log.Error("spawn rollback kill_session failed; retaining tracked child", "session", id, "err", rbErr)
 			}
@@ -372,15 +360,13 @@ func (s *Supervisor) commitSpawnedChild(pending *sandboxSession, cm host.Manifes
 	var fx eventSideEffects
 	s.mu.Lock()
 	if s.ended || s.stopping || s.sessions[cm.ID] != pending {
-		removed := false
 		if s.sessions[cm.ID] == pending {
-			delete(s.sessions, cm.ID)
-			removed = true
+			pending.m = &cm
+			if ln != nil && pending.ln == nil {
+				pending.ln = ln
+			}
 		}
 		s.mu.Unlock()
-		if removed {
-			pending.closeSetupLog()
-		}
 		rbErr := s.rollbackCommittedChild(cm.ID, pending, sock, ln)
 		return host.Manifest{}, rbErr, false
 	}

@@ -141,6 +141,8 @@ type Supervisor struct {
 	stopping             bool
 	pausing              bool
 	maxRunPending        bool
+	childSocketsClosed   bool
+	childSocketsUnlink   bool
 	sbStarted            bool
 	bootSandboxCleaned   bool
 	bootStopUnconfirmed  bool

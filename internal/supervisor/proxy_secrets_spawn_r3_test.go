@@ -624,4 +624,130 @@ func TestRollbackCommittedChildRetainsTrackingOnKillFailureAndRecordExtraAgentUs
 	if !slices.Contains(extra, "codex") {
 		t.Fatalf("ExtraAgents = %v, want codex", extra)
 	}
+
+	// 4. When shutdown races commitSpawnedChild and rollback kill_session fails,
+	// pending entry and listener stay registered for final manifest handling and
+	// closeChildSockets (R4 #4).
+	const raceID = "rbk32345"
+	raceSock := paths.Socket(raceID)
+	raceLn, err := host.ListenPrivate(raceSock, "race child rollback test socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	racePending := &sandboxSession{
+		id:       raceID,
+		m:        &host.Manifest{Schema: 1, ID: raceID, SandboxOf: id, Name: "race-child"},
+		starting: true,
+	}
+	sup.mu.Lock()
+	sup.sessions[raceID] = racePending
+	sup.stopping = true
+	sup.mu.Unlock()
+	killOKMu.Lock()
+	killOK = false
+	killOKMu.Unlock()
+
+	_, rbErr, ok := sup.commitSpawnedChild(
+		racePending,
+		host.Manifest{Schema: 1, ID: raceID, SandboxOf: id, Name: "race-child", Agent: host.AgentInfo{Kind: "shell"}},
+		raceSock,
+		raceLn,
+		guest.SpawnResp{PID: 7777, Cols: 80, Rows: 24},
+		"session-rbk.service",
+	)
+	if ok || rbErr == nil {
+		t.Fatalf("commitSpawnedChild during stopping with failed rollback = (ok=%v, rbErr=%v), want (false, err)", ok, rbErr)
+	}
+	sup.mu.Lock()
+	gotRace := sup.sessions[raceID]
+	gotRaceStarting := racePending.starting
+	gotRaceAgentPID := racePending.m.Run.AgentPID
+	gotRaceLn := racePending.ln
+	childCopies := sup.finalizeChildrenUnconfirmedLocked("stop unconfirmed", time.Now().UTC())
+	sup.mu.Unlock()
+	if gotRace != racePending || gotRaceStarting || gotRaceAgentPID != 7777 || gotRaceLn != raceLn {
+		t.Fatalf("retained race child = (tracked=%v starting=%v pid=%d lnMatch=%v), want tracked/false/7777/true",
+			gotRace == racePending, gotRaceStarting, gotRaceAgentPID, gotRaceLn == raceLn)
+	}
+	if len(childCopies) != 1 || childCopies[0].ID != raceID {
+		t.Fatalf("finalizeChildrenUnconfirmedLocked copies = %+v, want [%s]", childCopies, raceID)
+	}
+	sup.closeChildSockets()
+	if _, err := raceLn.Accept(); err == nil {
+		t.Fatal("closeChildSockets did not close retained race child listener")
+	}
+	if _, err := os.Stat(raceSock); !os.IsNotExist(err) {
+		t.Fatalf("closeChildSockets left race child socket on disk: %v", err)
+	}
+
+	// 5. If child sockets were already closed before rollback failed, retainFailedRollbackChild
+	// closes the late listener immediately instead of leaking it.
+	const lateID = "rbk42345"
+	lateSock := paths.Socket(lateID)
+	lateLn, err := host.ListenPrivate(lateSock, "late child rollback test socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latePending := &sandboxSession{
+		id:       lateID,
+		m:        &host.Manifest{Schema: 1, ID: lateID, SandboxOf: id, Name: "late-child"},
+		starting: true,
+	}
+	sup.mu.Lock()
+	sup.sessions[lateID] = latePending
+	sup.mu.Unlock()
+	if _, lateErr, lateOK := sup.commitSpawnedChild(
+		latePending,
+		host.Manifest{Schema: 1, ID: lateID, SandboxOf: id, Name: "late-child"},
+		lateSock,
+		lateLn,
+		guest.SpawnResp{PID: 8888},
+		"session-rbk.service",
+	); lateOK || lateErr == nil {
+		t.Fatalf("late commitSpawnedChild = (ok=%v, err=%v), want (false, err)", lateOK, lateErr)
+	}
+	if _, err := lateLn.Accept(); err == nil {
+		t.Fatal("late listener leaked open after closeChildSockets already ran")
+	}
+	if _, err := os.Stat(lateSock); !os.IsNotExist(err) {
+		t.Fatalf("late socket left on disk after unlink close: %v", err)
+	}
+
+	// 6. When rollback kill_session succeeds during stopping, entry and listener are cleaned up.
+	const cleanID = "rbk52345"
+	cleanSock := paths.Socket(cleanID)
+	cleanLn, err := host.ListenPrivate(cleanSock, "clean race child test socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanPending := &sandboxSession{
+		id:       cleanID,
+		m:        &host.Manifest{Schema: 1, ID: cleanID, SandboxOf: id, Name: "clean-child"},
+		starting: true,
+	}
+	sup.mu.Lock()
+	sup.sessions[cleanID] = cleanPending
+	sup.mu.Unlock()
+	killOKMu.Lock()
+	killOK = true
+	killOKMu.Unlock()
+	if _, cleanErr, cleanOK := sup.commitSpawnedChild(
+		cleanPending,
+		host.Manifest{Schema: 1, ID: cleanID, SandboxOf: id, Name: "clean-child"},
+		cleanSock,
+		cleanLn,
+		guest.SpawnResp{PID: 9999},
+		"session-rbk.service",
+	); cleanOK || cleanErr != nil {
+		t.Fatalf("clean shutdown rollback commitSpawnedChild = (ok=%v, err=%v), want (false, nil)", cleanOK, cleanErr)
+	}
+	sup.mu.Lock()
+	_, stillTracked := sup.sessions[cleanID]
+	sup.mu.Unlock()
+	if stillTracked {
+		t.Fatal("successful shutdown rollback left child in s.sessions")
+	}
+	if _, err := cleanLn.Accept(); err == nil {
+		t.Fatal("successful shutdown rollback left listener open")
+	}
 }

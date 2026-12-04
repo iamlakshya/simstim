@@ -27,10 +27,13 @@ func (s *Supervisor) closeChildSocketsWithUnlink(unlink bool) {
 		acceptDone chan struct{}
 	}
 	s.mu.Lock()
+	s.childSocketsClosed = true
+	s.childSocketsUnlink = unlink
 	var children []childSock
 	for id, sess := range s.sessions {
 		if id != s.id {
 			children = append(children, childSock{id: sess.id, ln: sess.ln, acceptDone: sess.acceptDone})
+			sess.ln = nil
 		}
 	}
 	s.mu.Unlock()
@@ -143,5 +146,47 @@ func (s *Supervisor) recordExtraAgent(kind string) {
 	s.mu.Unlock()
 	if err := s.saveOrMarkDirty(); err != nil && s.log != nil {
 		s.log.Warn("manifest extra agent not saved", "agent", kind, "err", err)
+	}
+}
+
+// retainFailedRollbackChild preserves tracking ownership of child when a
+// rollback kill_session failed so later kill or sandbox teardown handles its
+// manifest and listener. If child sockets were already closed by shutdown (or
+// child was displaced from s.sessions), ln is closed immediately instead of
+// leaking.
+func (s *Supervisor) retainFailedRollbackChild(id string, child *sandboxSession, sock string, ln net.Listener) {
+	startLoop := false
+	var closeLateLn net.Listener
+	unlinkLate := false
+	s.mu.Lock()
+	if s.sessions[id] == child {
+		child.starting = false
+		if ln != nil && child.ln == nil {
+			child.ln = ln
+		}
+		if s.childSocketsClosed && child.ln != nil {
+			closeLateLn = child.ln
+			child.ln = nil
+			unlinkLate = s.childSocketsUnlink
+		} else {
+			startLoop = !s.stopping && !s.ended && child.ln != nil && child.acceptDone == nil
+		}
+	} else if ln != nil {
+		closeLateLn = ln
+		unlinkLate = true
+	}
+	s.mu.Unlock()
+	if closeLateLn != nil {
+		if unlinkLate {
+			_ = closeLateLn.Close()
+			if sock != "" {
+				_ = os.Remove(sock)
+			}
+		} else {
+			closeListenerKeepFile(closeLateLn)
+		}
+	}
+	if startLoop {
+		s.startChildAcceptLoop(child)
 	}
 }
