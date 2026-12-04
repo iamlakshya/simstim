@@ -174,6 +174,7 @@ func TestFinishDetachedWalledOnExitRecordsSessionRemoved(t *testing.T) {
 
 func TestFinishDetachedWalledOnExitLocksDeletesChildrenAndKeepsDirtyWorktree(t *testing.T) {
 	alertHome(t)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(t.TempDir(), "data"))
 
 	// 1. Primary with child session deletes child manifest too and honours op.lock.
 	primaryID := "detp2345"
