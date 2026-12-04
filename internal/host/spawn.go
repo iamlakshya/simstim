@@ -80,25 +80,22 @@ func withSandboxChildLock(primaryID, childID string, fn func(*Manifest) error) (
 // are returned alongside any readable children so lifecycle callers never treat
 // an unreadable inventory as empty.
 func sandboxChildren(primaryID string) ([]*Manifest, error) {
-	entries, err := os.ReadDir(paths.SessionsDir())
+	ids, err := listSessionIDs()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read sessions directory: %w", err)
+		return nil, err
 	}
 	var out []*Manifest
 	var errs []error
-	for _, e := range entries {
-		if !e.IsDir() || e.Name() == primaryID {
+	for _, id := range ids {
+		if id == primaryID {
 			continue
 		}
-		m, lerr := LoadManifest(e.Name())
+		m, lerr := LoadManifest(id)
 		if lerr != nil {
 			if errors.Is(lerr, os.ErrNotExist) {
 				continue
 			}
-			errs = append(errs, fmt.Errorf("load session manifest %s: %w", e.Name(), lerr))
+			errs = append(errs, fmt.Errorf("load session manifest %s: %w", id, lerr))
 			continue
 		}
 		if m.SandboxOf != primaryID {

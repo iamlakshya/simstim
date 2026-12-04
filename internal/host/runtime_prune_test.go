@@ -191,7 +191,7 @@ func TestPruneRuntimeFailsClosedOnCorruptLabelOrManifest(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("PruneRuntime deleted artefact despite corrupt label: %v", err)
 		}
-		if fixes := oldRuntimeFix(); len(fixes) != 0 {
+		if fixes := oldRuntimeFix(context.Background()); len(fixes) != 0 {
 			t.Fatalf("oldRuntimeFix returned %v despite corrupt label, want empty", fixes)
 		}
 	})
@@ -211,7 +211,7 @@ func TestPruneRuntimeFailsClosedOnCorruptLabelOrManifest(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("PruneRuntime deleted artefact despite corrupt manifest: %v", err)
 		}
-		if fixes := oldRuntimeFix(); len(fixes) != 0 {
+		if fixes := oldRuntimeFix(context.Background()); len(fixes) != 0 {
 			t.Fatalf("oldRuntimeFix returned %v despite corrupt manifest, want empty", fixes)
 		}
 	})
@@ -273,6 +273,16 @@ func TestPruneRuntimeRetainsExtraROAgentAndAssetDigests(t *testing.T) {
 	if err := m.Save(); err != nil {
 		t.Fatal(err)
 	}
+	// Stray non-ID and dot-prefixed directories with corrupt manifests must be ignored via listSessionIDs.
+	for _, stray := range []string{"not-an-id", ".staging-tmp"} {
+		strayDir := filepath.Join(paths.SessionsDir(), stray)
+		if err := os.MkdirAll(strayDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(strayDir, "manifest.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	removed, err := PruneRuntime(context.Background())
 	if err != nil {
@@ -313,7 +323,7 @@ func TestOldRuntimeFixQuotesPathsWithSpacesAndMetacharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	fixes := oldRuntimeFix()
+	fixes := oldRuntimeFix(context.Background())
 	if len(fixes) != 1 {
 		t.Fatalf("oldRuntimeFix len = %d, want 1", len(fixes))
 	}
@@ -382,7 +392,7 @@ func TestPruneRuntimeOmitsFailedRemovalsAndOldRuntimeFixMeasuresDirs(t *testing.
 	}
 
 	// oldRuntimeFix must count directory contents (~2.5 MB), not just the 4 KiB inode.
-	fixes := oldRuntimeFix()
+	fixes := oldRuntimeFix(context.Background())
 	if len(fixes) != 1 || !strings.Contains(fixes[0].Problem, "2.5 MB") {
 		t.Fatalf("oldRuntimeFix = %+v, want problem mentioning 2.5 MB", fixes)
 	}

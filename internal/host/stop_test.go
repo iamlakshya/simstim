@@ -447,6 +447,20 @@ func TestSandboxChildrenPropagatesUnreadableManifestAndChildResumeLocksPrimary(t
 		t.Fatalf("Resume(child) while primary locked = %v, want busy", err)
 	}
 
+	// 1b. Stray non-ID / dot-prefixed dirs with corrupt manifests are ignored by sandboxChildren.
+	for _, stray := range []string{"not-an-id", ".dot-tmp"} {
+		strayDir := filepath.Join(paths.SessionsDir(), stray)
+		if err := os.MkdirAll(strayDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(strayDir, "manifest.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kids, err := sandboxChildren(pID); err != nil || len(kids) != 1 || kids[0].ID != cID {
+		t.Fatalf("sandboxChildren with stray dirs = (%v, %v), want [%s]", kids, err, cID)
+	}
+
 	// 2. Unreadable child manifest causes sandboxChildren and Delete(primary) to fail.
 	if os.Geteuid() != 0 {
 		if err := os.Chmod(paths.Manifest(cID), 0o000); err != nil {

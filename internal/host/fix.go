@@ -78,7 +78,7 @@ func findFixes(ctx context.Context, a api.FixArgs) []fixItem {
 	out = append(out, currentLinkFix()...)
 	out = append(out, staleSocketsFix(ctx)...)
 	out = append(out, oldHelpersFix()...) //nolint:contextcheck // oldHelpersFix uses bounded socket checks
-	out = append(out, oldRuntimeFix()...) //nolint:contextcheck // oldRuntimeFix uses bounded socket checks
+	out = append(out, oldRuntimeFix(ctx)...)
 	out = append(out, bwrapFixContext(ctx)...)
 	out = append(out, kvmFixContext(ctx)...)
 	out = append(out, nitroFixContext(ctx)...)

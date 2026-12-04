@@ -475,7 +475,7 @@ func TestPruneRuntimeAndOldRuntimeFix(t *testing.T) {
 	// Non-deleted session manifest referencing label 2026.09.0 and direct file hSessionFile.
 	m := &Manifest{
 		Schema: 1,
-		ID:     "sess1234",
+		ID:     "sess2345",
 		Name:   "keep-me",
 		Wall: &WallRecord{
 			Level:        api.LevelMicroVM,

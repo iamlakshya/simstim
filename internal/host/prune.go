@@ -2,6 +2,7 @@ package host
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -52,7 +53,11 @@ func Prune() ([]string, error) {
 // newest keepHelpers, not in use (helpersInUse), and not installed within
 // pruneGrace. Newest first.
 func oldHelpers() []string {
-	used := helpersInUse()
+	return oldHelpersContext(context.Background())
+}
+
+func oldHelpersContext(ctx context.Context) []string {
+	used := helpersInUseContext(ctx)
 	var old []string
 	for i, d := range helperDirs() {
 		if i < keepHelpers || used[d.Name()] || time.Since(modTime(d)) < pruneGrace {
@@ -69,6 +74,10 @@ func oldHelpers() []string {
 // terminal, which restarts from the same folder), and any unit file that
 // names one.
 func helpersInUse() map[string]bool {
+	return helpersInUseContext(context.Background())
+}
+
+func helpersInUseContext(ctx context.Context) map[string]bool {
 	bin := paths.BinDir()
 	used := map[string]bool{}
 	if t, err := os.Readlink(filepath.Join(bin, "current")); err == nil {
@@ -84,7 +93,7 @@ func helpersInUse() map[string]bool {
 	}
 	if ids, err := listSessionIDs(); err == nil {
 		for _, id := range ids {
-			if m, err := LoadManifest(id); err == nil && alive(id) {
+			if m, err := LoadManifest(id); err == nil && aliveContext(ctx, id) {
 				mark(m.HolderBinary)
 			}
 		}

@@ -36,7 +36,7 @@ func PruneRuntime(ctx context.Context) ([]string, error) {
 	}
 	defer unlock()
 
-	old, err := oldRuntimeFiles() //nolint:contextcheck // oldRuntimeFiles uses bounded local socket liveness checks
+	old, err := oldRuntimeFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func removeArtefactEntry(p string) error {
 	return nil
 }
 
-func oldRuntimeFiles() ([]string, error) {
+func oldRuntimeFiles(ctx context.Context) ([]string, error) {
 	labels, err := readStoredRuntimeLabels()
 	if err != nil {
 		return nil, err
@@ -102,7 +102,7 @@ func oldRuntimeFiles() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	tools, err := oldToolsImageFiles()
+	tools, err := oldToolsImageFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -210,18 +210,12 @@ func oldIncomingPartFiles() ([]string, error) {
 func sessionRuntimeRefs() (digests, labels map[string]bool, err error) {
 	digests = map[string]bool{}
 	labels = map[string]bool{}
-	entries, err := os.ReadDir(paths.SessionsDir())
+	ids, err := listSessionIDs()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return digests, labels, nil
-		}
-		return nil, nil, fmt.Errorf("read sessions directory: %w", err)
+		return nil, nil, err
 	}
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		m, err := LoadManifest(e.Name())
+	for _, id := range ids {
+		m, err := LoadManifest(id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
@@ -256,7 +250,7 @@ func addManifestRuntimeRefs(m *Manifest, digests, labels map[string]bool) {
 	}
 }
 
-func oldToolsImageFiles() ([]string, error) {
+func oldToolsImageFiles(ctx context.Context) ([]string, error) {
 	dir := paths.ToolsImagesDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -265,7 +259,7 @@ func oldToolsImageFiles() ([]string, error) {
 		}
 		return nil, fmt.Errorf("read tools images directory: %w", err)
 	}
-	keep, err := keptHelperDigests()
+	keep, err := keptHelperDigests(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +337,7 @@ func isLowerHexLen(s string, want int) bool {
 	return true
 }
 
-func keptHelperDigests() (map[string]bool, error) {
+func keptHelperDigests(ctx context.Context) (map[string]bool, error) {
 	keep := map[string]bool{}
 	seenPaths := map[string]bool{}
 	exe, err := selfExe()
@@ -359,7 +353,7 @@ func keptHelperDigests() (map[string]bool, error) {
 	}
 
 	prunable := map[string]bool{}
-	for _, p := range oldHelpers() {
+	for _, p := range oldHelpersContext(ctx) {
 		prunable[filepath.Base(p)] = true
 	}
 	for _, d := range helperDirs() {
@@ -369,7 +363,7 @@ func keptHelperDigests() (map[string]bool, error) {
 			}
 		}
 	}
-	if err := addLiveSessionHelperDigests(seenPaths, keep); err != nil {
+	if err := addLiveSessionHelperDigests(ctx, seenPaths, keep); err != nil {
 		return nil, err
 	}
 	return keep, nil
@@ -400,26 +394,20 @@ func addHelperDigest(p string, seenPaths, keep map[string]bool) error {
 	return nil
 }
 
-func addLiveSessionHelperDigests(seenPaths, keep map[string]bool) error {
-	entries, err := os.ReadDir(paths.SessionsDir())
+func addLiveSessionHelperDigests(ctx context.Context, seenPaths, keep map[string]bool) error {
+	ids, err := listSessionIDs()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("read sessions directory for tools images: %w", err)
+		return err
 	}
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		m, err := LoadManifest(e.Name())
+	for _, id := range ids {
+		m, err := LoadManifest(id)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			return err
 		}
-		if alive(e.Name()) && m.HolderBinary != "" {
+		if aliveContext(ctx, id) && m.HolderBinary != "" {
 			if err := addHelperDigest(m.HolderBinary, seenPaths, keep); err != nil {
 				return err
 			}
@@ -428,8 +416,8 @@ func addLiveSessionHelperDigests(seenPaths, keep map[string]bool) error {
 	return nil
 }
 
-func oldRuntimeFix() []fixItem {
-	old, err := oldRuntimeFiles()
+func oldRuntimeFix(ctx context.Context) []fixItem {
+	old, err := oldRuntimeFiles(ctx)
 	if err != nil || len(old) == 0 {
 		return nil
 	}
@@ -451,7 +439,7 @@ func oldRuntimeFix() []fixItem {
 		Action:  fmt.Sprintf("remove them, and keep the newest %d runtime labels, any runtime or tools image in use, and files from the last hour", keepRuntimeLabels),
 		Command: "rm -rf -- " + strings.Join(quoted, " "),
 	}, run: func() error {
-		_, err := PruneRuntime(context.Background())
+		_, err := PruneRuntime(ctx)
 		return err
 	}}}
 }
