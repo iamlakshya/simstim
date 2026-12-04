@@ -106,12 +106,28 @@ func TestSessionPIDsFallsBackToDescendantsOnCgroupV1OrUnreadableProcs(t *testing
 		t.Fatalf("sessionPIDs(cgroup v1) = %v, want [100 101]", got)
 	}
 
-	// 2. Cgroup v2 line whose cgroup.procs cannot be read also falls back to descendants.
+	// 2. Hybrid cgroup v1 with unused "0::/" falls back to descendants.
+	fakeProc(t, map[string]string{
+		"self/cgroup": "1:name=systemd:/user.slice/user-1000.slice/session-1.scope\n0::/\n",
+		"150/stat":    "150 (agent) S 1 150 150 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
+		"151/stat":    "151 (child) S 150 150 150 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
+	})
+	got = sessionPIDs(true, 150)
+	slices.Sort(got)
+	if !slices.Equal(got, []int{150, 151}) {
+		t.Fatalf("sessionPIDs(hybrid cgroup v1) = %v, want [150 151]", got)
+	}
+
+	// 3. Cgroup v2 line whose cgroup.procs fails with a non-ENOENT read error falls back to descendants.
 	oldCG := cgroupRoot
 	cgroupRoot = t.TempDir()
 	t.Cleanup(func() { cgroupRoot = oldCG })
+	// Creating a directory at cgroup.procs produces EISDIR even under root.
+	if err := os.MkdirAll(filepath.Join(cgroupRoot, "unreadable", "unit.service", "cgroup.procs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	fakeProc(t, map[string]string{
-		"self/cgroup": "0::/missing/unit.service\n",
+		"self/cgroup": "0::/unreadable/unit.service\n",
 		"200/stat":    "200 (agent) S 1 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
 		"201/stat":    "201 (child) S 200 200 200 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\n",
 	})

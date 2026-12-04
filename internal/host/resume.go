@@ -288,11 +288,7 @@ func stopHolderOp(id string, m *Manifest, op string) (bool, error) {
 		os.Remove(paths.Socket(id))
 		return opAcked, nil
 	}
-	stopErr := stopHolderUnitOrPID(id, m, wasAlive)
-	if stopErr == nil && alive(id) {
-		stopErr = UserError("stop_failed", fmt.Sprintf("session %s is still running after stop", id), "Check host processes and try again.")
-	}
-	if stopErr != nil {
+	if stopErr := stopHolderUnitOrPID(id, m, wasAlive); stopErr != nil {
 		return opAcked, stopErr
 	}
 	os.Remove(paths.Socket(id))

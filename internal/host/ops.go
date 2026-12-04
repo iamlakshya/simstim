@@ -317,7 +317,7 @@ func startSessionWithNeedLocked(m *Manifest, secrets map[string]api.Secret, need
 		return nil, attachStartSessionData(startFailedError(err), m)
 	}
 	if err := deliverSecrets(id, secrets); err != nil {
-		_ = deleteSessionLocked(id, nil, &DeleteResult{})
+		cleanupFailedSecretsStartLocked(id, m)
 		return nil, secretsFailed(err)
 	}
 	if mm := waitStarted(id, waitStartTimeout(m)); mm != nil {

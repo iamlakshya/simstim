@@ -75,6 +75,34 @@ func deleteSessionLocked(id string, expectedName *string, res *DeleteResult) err
 	return err
 }
 
+// cleanupFailedSecretsStartLocked tears down a session whose initial secret
+// delivery failed before the agent started. It merges any just-launched unit or
+// holder PID from launched onto the on-disk manifest so real launched processes
+// are stopped cleanly. When stopping a real unit or holder PID fails (or on any
+// walled session), the session directory is preserved for recovery.
+func cleanupFailedSecretsStartLocked(id string, launched *Manifest) {
+	target, err := LoadManifest(id)
+	if err != nil || target == nil {
+		target = launched
+	} else if launched != nil {
+		cp := *target
+		if cp.Run.Unit == "" && launched.Run.Unit != "" {
+			cp.Run.Unit = launched.Run.Unit
+		}
+		if cp.Run.HolderPID == 0 && launched.Run.HolderPID > 0 {
+			cp.Run.HolderPID = launched.Run.HolderPID
+		}
+		target = &cp
+	}
+	if err := stopHolderChecked(id, target); err != nil {
+		hasLaunchedProc := target != nil && (target.Run.Unit != "" || target.Run.HolderPID > 0)
+		if hasLaunchedProc || (target != nil && isWalled(target)) {
+			return
+		}
+	}
+	_, _, _ = removeStoppedSessionFilesLocked(id, target, false, nil, &DeleteResult{})
+}
+
 func worktreeKeepReason(name, msg string, kept *proto.Error) string {
 	if kept != nil && strings.TrimSpace(kept.Message) != "" {
 		return kept.Message

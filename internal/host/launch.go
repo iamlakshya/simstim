@@ -175,6 +175,7 @@ func launchSessionProcessContext(ctx context.Context, m *Manifest, subcmd, logPa
 		if err := cmd.Start(); err != nil {
 			return fmt.Errorf("start the %s: %w", subcmd, err)
 		}
+		m.Run.HolderPID = cmd.Process.Pid
 		_ = cmd.Process.Release()
 	}
 	return waitSocketLogContext(ctx, m.ID, logPath, from, timeout)
