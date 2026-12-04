@@ -389,7 +389,7 @@ func (f *Filter) Flush() []byte {
 
 func (f *Filter) matchLegacyByte(c byte) int {
 	for i, l := range f.legacy {
-		if len(l) == 1 && l[0] == c && c < 0x20 {
+		if len(l) == 1 && l[0] == c {
 			return i
 		}
 	}

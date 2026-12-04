@@ -29,3 +29,39 @@ func TestCatchup(t *testing.T) {
 		t.Errorf("straddle: show %q offset %d", show, c.Offset)
 	}
 }
+
+func TestCatchupReconnectPreservesPendingSanitizer(t *testing.T) {
+	var c Catchup
+	c.Reset(0, 10)
+	// First chunk ends mid-escape inside history; sanitizer holds "\x1b[31".
+	show1, _ := c.Feed(0, []byte("\x1b[31"))
+	if len(show1) != 0 || c.Offset != 4 {
+		t.Fatalf("first chunk: show=%q offset=%d", show1, c.Offset)
+	}
+	// Replay reconnect extends history without discarding buffered escape bytes.
+	c.History(12)
+	show2, _ := c.Feed(4, []byte("mX\x1b[6nY"))
+	if string(show2) != "\x1b[31mXY" || c.Offset != 11 {
+		t.Fatalf("after reconnect: show=%q offset=%d, want %q offset 11", show2, c.Offset, "\x1b[31mXY")
+	}
+
+	// If reconnect moves Live to Offset while bytes are buffered, live output still gets them.
+	var c2 Catchup
+	c2.Reset(0, 10)
+	_, _ = c2.Feed(0, []byte("\x1b[31"))
+	c2.History(4)
+	show, _ := c2.Feed(4, []byte("mZ"))
+	if string(show) != "\x1b[31mZ" {
+		t.Fatalf("live after pending history: show=%q, want %q", show, "\x1b[31mZ")
+	}
+
+	// Reset starts a fresh stream and discards earlier partial bytes.
+	var c3 Catchup
+	c3.Reset(0, 10)
+	_, _ = c3.Feed(0, []byte("\x1b[31"))
+	c3.Reset(50, 60)
+	show, _ = c3.Feed(50, []byte("fresh"))
+	if string(show) != "fresh" || c3.Offset != 55 {
+		t.Fatalf("after Reset: show=%q offset=%d", show, c3.Offset)
+	}
+}

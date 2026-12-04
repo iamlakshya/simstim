@@ -11,11 +11,18 @@ type Catchup struct {
 	san  Sanitizer
 }
 
-// History starts a new stretch of replayed history that ends at live, as
-// after an attach.
-func (c *Catchup) History(live int64) {
+// Reset starts a fresh stream at offset from with replayed history ending at
+// live, discarding any partial sequence buffered from an earlier stream.
+func (c *Catchup) Reset(from, live int64) {
+	c.Offset = from
 	c.Live = live
 	c.san = Sanitizer{}
+}
+
+// History marks replayed history up to live on the current stream, keeping any
+// partial escape sequence already buffered at c.Offset across a reconnect.
+func (c *Catchup) History(live int64) {
+	c.Live = live
 }
 
 // Feed takes an output frame that starts at offset off. It returns the bytes
@@ -39,6 +46,9 @@ func (c *Catchup) Feed(off int64, data []byte) (show, fresh []byte) {
 		}
 		hist = append(hist, data[n:]...)
 		show = hist
+	} else if rem := c.san.Flush(); len(rem) > 0 {
+		rem = append(rem, data...)
+		show = rem
 	}
 	c.Offset = end
 	return show, data

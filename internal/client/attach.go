@@ -260,11 +260,10 @@ func (a *attacher) size() (cols, rows, xpx, ypx int) { return termSize(a.o.Out) 
 
 // begin prepares the screen for the bytes that follow.
 func (a *attacher) begin(ctx context.Context, att proto.Attached, st *AttachState, rows int) error {
-	a.cu.History(att.Live)
+	a.cu.Reset(att.From, att.Live)
 	if att.Mode == "replay" && st.Valid && st.Key == a.key {
 		// The terminal still shows this session up to st.Offset: put its modes back and continue.
 		a.tracker = &term.Tracker{M: st.Modes}
-		a.cu.Offset = att.From
 		if err := a.write(ctx, st.Modes.RestoreSequence()); err != nil {
 			return err
 		}
@@ -273,7 +272,6 @@ func (a *attacher) begin(ctx context.Context, att proto.Attached, st *AttachStat
 	}
 	// A full redraw. Keep what is on screen in the scrollback, then start clean.
 	a.tracker = term.NewTracker()
-	a.cu.Offset = att.From
 	// For "snapshot", a TSnapshot frame redraws the screen as of From, and the
 	// output from From follows; bytes before Live are history and are sanitised.
 	var seq []byte

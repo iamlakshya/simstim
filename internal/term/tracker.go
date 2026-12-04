@@ -23,8 +23,10 @@ type Modes struct {
 	// Kitty keyboard flag stacks, for the main and the alternate screen.
 	KittyMain []int
 	KittyAlt  []int
-	// KittySetFlags holds the flags set by CSI = f u outside any push, or 0.
-	KittySetFlags int
+	// KittyMainSetFlags and KittyAltSetFlags hold the flags set by CSI = f u
+	// outside any push on each screen, or 0.
+	KittyMainSetFlags int
+	KittyAltSetFlags  int
 	// ModifyOtherKeys is the xterm modifyOtherKeys level, or -1.
 	ModifyOtherKeys int
 	// CursorShape is the DECSCUSR value, or -1.
@@ -72,6 +74,13 @@ func (t *Tracker) kitty() *[]int {
 		return &t.M.KittyAlt
 	}
 	return &t.M.KittyMain
+}
+
+func (t *Tracker) kittySetFlags() *int {
+	if t.M.AltScreen {
+		return &t.M.KittyAltSetFlags
+	}
+	return &t.M.KittyMainSetFlags
 }
 
 func (t *Tracker) token(tok Token) {
@@ -140,6 +149,7 @@ func (t *Tracker) privateModes(modes []int, on bool) {
 		case 1049, 1047, 47:
 			if on && !m.AltScreen {
 				m.KittyAlt = nil
+				m.KittyAltSetFlags = 0
 			}
 			m.AltScreen = on
 		default:
@@ -191,7 +201,8 @@ func (t *Tracker) kittyKeys(prefix byte, v []int) {
 		if len(*st) > 0 {
 			(*st)[len(*st)-1] = apply((*st)[len(*st)-1])
 		} else {
-			t.M.KittySetFlags = apply(t.M.KittySetFlags)
+			sf := t.kittySetFlags()
+			*sf = apply(*sf)
 		}
 	}
 }
@@ -201,10 +212,13 @@ func (t *Tracker) kittyKeys(prefix byte, v []int) {
 func (t *Tracker) softReset() {
 	m := &t.M
 	alt := m.AltScreen
-	main, altStack, setFlags := m.KittyMain, m.KittyAlt, m.KittySetFlags
+	main, altStack := m.KittyMain, m.KittyAlt
+	mainSet, altSet := m.KittyMainSetFlags, m.KittyAltSetFlags
 	colors, title := m.Colors, m.Title
 	t.Reset()
-	m.AltScreen, m.KittyMain, m.KittyAlt, m.KittySetFlags, m.Colors, m.Title = alt, main, altStack, setFlags, colors, title
+	m.AltScreen, m.KittyMain, m.KittyAlt = alt, main, altStack
+	m.KittyMainSetFlags, m.KittyAltSetFlags = mainSet, altSet
+	m.Colors, m.Title = colors, title
 }
 
 // escToken handles the keypad modes and RIS.
@@ -294,12 +308,15 @@ func (m *Modes) ResetSequence() []byte {
 		if n := len(m.KittyAlt); n > 0 {
 			csi(&b, fmt.Sprintf("<%du", n))
 		}
+		if m.KittyAltSetFlags != 0 {
+			csi(&b, "=0;1u")
+		}
 		csi(&b, "?1049l")
 	}
 	if n := len(m.KittyMain); n > 0 {
 		csi(&b, fmt.Sprintf("<%du", n))
 	}
-	if m.KittySetFlags != 0 {
+	if m.KittyMainSetFlags != 0 {
 		csi(&b, "=0;1u")
 	}
 	// Mouse, focus and paste modes: turn all of them off, which is always safe.
@@ -353,14 +370,17 @@ func (m *Modes) ResetSequence() []byte {
 // for a reattach that continues from the bytes the terminal already shows.
 func (m *Modes) RestoreSequence() []byte {
 	var b bytes.Buffer
+	if m.KittyMainSetFlags != 0 {
+		csi(&b, fmt.Sprintf("=%d;1u", m.KittyMainSetFlags))
+	}
 	for _, f := range m.KittyMain {
 		csi(&b, ">"+strconv.Itoa(f)+"u")
 	}
-	if m.KittySetFlags != 0 && len(m.KittyMain) == 0 {
-		csi(&b, fmt.Sprintf("=%d;1u", m.KittySetFlags))
-	}
 	if m.AltScreen {
 		csi(&b, "?1049h")
+		if m.KittyAltSetFlags != 0 {
+			csi(&b, fmt.Sprintf("=%d;1u", m.KittyAltSetFlags))
+		}
 		for _, f := range m.KittyAlt {
 			csi(&b, ">"+strconv.Itoa(f)+"u")
 		}

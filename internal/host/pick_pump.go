@@ -231,8 +231,7 @@ func (p *pickPump) frame(f proto.Frame) (end pickEnd, done bool, err error) {
 		if err := json.Unmarshal(f.Payload, &att); err != nil {
 			return end, true, fmt.Errorf("attach: %w", err)
 		}
-		p.cu.Offset = att.From
-		p.cu.History(att.Live)
+		p.cu.Reset(att.From, att.Live)
 		// Keep what the terminal shows in its scrollback, then start clean.
 		_, rows := p.size()
 		if err := p.write([]byte(fmt.Sprintf("\x1b[%d;1H%s\x1b[H", rows, newlines(rows)))); err != nil {

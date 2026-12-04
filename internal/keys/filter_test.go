@@ -386,3 +386,34 @@ func TestIncompleteCSIIsBounded(t *testing.T) {
 		t.Fatalf("last piece = %+v, want detach match after overlong CSI", out[len(out)-1])
 	}
 }
+
+func TestLegacyMatchesCtrlQuestionAndSingleByteKey(t *testing.T) {
+	ctrlQ, err := Parse("ctrl+?")
+	if err != nil {
+		t.Fatalf("Parse(ctrl+?): %v", err)
+	}
+	plainQ, err := Parse("q")
+	if err != nil {
+		t.Fatalf("Parse(q): %v", err)
+	}
+	f := New(ctrlQ, plainQ)
+	ps := feedAll(f, []byte("a\x7fbqc"))
+	wantKinds := []Kind{Pass, Match, Pass, Match, Pass}
+	if len(ps) != len(wantKinds) {
+		t.Fatalf("pieces = %+v, want %d pieces", ps, len(wantKinds))
+	}
+	for i, wk := range wantKinds {
+		if ps[i].Kind != wk {
+			t.Fatalf("piece[%d] = %+v, want kind %v", i, ps[i], wk)
+		}
+	}
+	if ps[1].Index != 0 || string(ps[1].Raw) != "\x7f" {
+		t.Fatalf("ctrl+? match = %+v", ps[1])
+	}
+	if ps[3].Index != 1 || string(ps[3].Raw) != "q" {
+		t.Fatalf("plain q match = %+v", ps[3])
+	}
+	if string(joined(ps)) != "a\x7fbqc" {
+		t.Fatalf("bytes changed: %q", joined(ps))
+	}
+}
