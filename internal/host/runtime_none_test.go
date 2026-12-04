@@ -492,6 +492,7 @@ func measureKeyToPTY(tb testing.TB, id, traceID string, warmup, keys int) keyBen
 	r := bufio.NewReaderSize(outR, 64<<10)
 	defer func() {
 		_ = inW.Close()
+		_ = outR.Close()
 		<-done
 	}()
 
