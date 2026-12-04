@@ -131,9 +131,7 @@ func runNewAutoCount(cmd *cobra.Command, m parsedNewMode, o newOpts, hosts []cli
 		sessName := fmt.Sprintf("%s-%d", base, i)
 		oneOpts := o
 		oneOpts.name = sessName
-		oneMode := m
-		oneMode.countMode = false
-		hooks := newAutoPlaceHooks(cmd, oneMode, oneOpts, settings, rawSettings, req, nil)
+		hooks := newAutoPlaceHooks(cmd, m, oneOpts, settings, rawSettings, req, nil)
 		out, err := client.Place(ctx, hosts, req, hooks)
 		if err != nil {
 			if stopped(ctx) || isCancel(err) {

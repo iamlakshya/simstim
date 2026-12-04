@@ -184,7 +184,19 @@ func (e *Engine) DestroySessionMachine(ctx context.Context, h client.Host) error
 		return FromError(err)
 	}
 	defer unlock()
+	return e.destroySessionMachineLocked(cctx, h)
+}
 
+// DestroySessionMachineLocked destroys h's provider machine and conditionally
+// forgets the matching entry from e.store. The caller must already hold
+// e.store.LockHost for h.Name.
+func (e *Engine) DestroySessionMachineLocked(ctx context.Context, h client.Host) error {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	return e.destroySessionMachineLocked(e.clientCtx(dctx), h)
+}
+
+func (e *Engine) destroySessionMachineLocked(cctx context.Context, h client.Host) error {
 	target := h
 	hasSaved := false
 	cur, err := e.store.FindHost(h.Name)
@@ -216,7 +228,12 @@ func (e *Engine) DestroySessionMachine(ctx context.Context, h client.Host) error
 		return nil
 	}
 	if err := e.store.ForgetHostIfUnchanged(cctx, target); err != nil && !isHostNotFoundErr(err) {
-		return FromError(err)
+		return &Error{
+			Code:    "cleanup_failed",
+			Kind:    client.KindFailed,
+			Message: "destroyed " + target.Name + ", but could not remove it from hosts.toml: " + err.Error(),
+			Try:     Try{Action: "host rm", Args: []string{safeHostHintArg(target.Name)}},
+		}
 	}
 	return nil
 }

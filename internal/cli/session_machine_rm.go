@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,21 +15,39 @@ import (
 )
 
 // rollbackSessionMachine destroys a per-session machine created during a
-// failed or cancelled `new --machine` and forgets its host entry. If destroy
-// fails, the host entry stays in hosts.toml marked `machine` for `host rm`.
-func rollbackSessionMachine(ctx context.Context, cmd *cobra.Command, h client.Host) {
-	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-	defer cancel()
-	lc, err := client.OpenMachineContext(bg, h)
+// failed or cancelled `new --machine` and forgets its host entry. The caller
+// must hold st.LockHost(h.Name). If destroy fails, the host entry stays in
+// hosts.toml marked `machine` for `host rm`. If destroy succeeds but forgetting
+// hosts.toml fails, rollback reports and returns the cleanup error.
+func rollbackSessionMachine(ctx context.Context, cmd *cobra.Command, h client.Host) error {
+	err := appFromContext(ctx).engine.DestroySessionMachineLocked(ctx, h)
+	if err == nil {
+		return nil
+	}
+	var engErr *engine.Error
+	if errors.As(err, &engErr) && engErr.Code == "cleanup_failed" {
+		printRollbackCleanupError(cmd, h, err)
+		return err
+	}
+	printLeftoverSessionMachine(cmd, h, err)
+	return nil
+}
+
+func printRollbackCleanupError(cmd *cobra.Command, h client.Host, err error) {
+	errText := ""
 	if err != nil {
-		printLeftoverSessionMachine(cmd, h, err)
+		errText = client.CleanLine(err.Error())
+	}
+	cleanName := shown(h.Name)
+	if cmd != nil && jsonOn(cmd) {
+		note(cmd, "machine_cleanup_failed", fmt.Sprintf(
+			"Destroyed %s (%s %s), but could not forget %s: %s. Try: %s host rm %s",
+			cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), cleanName, errText, brand.Name, client.ShellQuote(cleanName),
+		))
 		return
 	}
-	if err := destroyMachineIgnoringMissing(bg, lc); err != nil {
-		printLeftoverSessionMachine(cmd, h, err)
-		return
-	}
-	_ = client.StoreFromContext(bg).ForgetHost(bg, h.Name)
+	fmt.Fprintf(ioOf(cmd).ErrOut, "Destroyed %s (%s %s), but could not forget %s: %s.\nTry: %s host rm %s\n",
+		cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), cleanName, errText, brand.Name, client.ShellQuote(cleanName))
 }
 
 func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
@@ -50,18 +67,11 @@ func printLeftoverSessionMachine(cmd *cobra.Command, h client.Host, err error) {
 		cleanName, shown(h.Machine.Provider), shown(h.Machine.ID), errText, brand.Name, client.ShellQuote(cleanName))
 }
 
-func destroyMachineIgnoringMissing(ctx context.Context, lc client.Lifecycle) error {
-	st, stErr := lc.Status(ctx)
-	if stErr == nil && st == client.MachineMissing {
-		return nil
+func sameSessionMachine(a, b client.Host) bool {
+	if a.Machine == nil || b.Machine == nil {
+		return false
 	}
-	if err := lc.Destroy(ctx); err != nil {
-		if st2, stErr2 := lc.Status(ctx); stErr2 == nil && st2 == client.MachineMissing {
-			return nil
-		}
-		return err
-	}
-	return nil
+	return a.Machine.Provider == b.Machine.Provider && a.Machine.ID == b.Machine.ID
 }
 
 // destroySessionMachine destroys h's provider machine (treating an already-gone
@@ -136,23 +146,46 @@ func rmGoneSessionMachine(ctx context.Context, cmd *cobra.Command, a address, ye
 			}
 		}
 	}
+	unlock, err := st.LockHost(ctx, h.Name, "rm")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	cur, err := st.FindHost(h.Name)
+	var ue *client.UserError
+	switch {
+	case err == nil:
+		if !sameSessionMachine(h, cur) {
+			return &client.UserError{
+				Msg:  h.Name + " changed before its gone per-session machine could be forgotten",
+				Hint: brand.Name + " host show " + client.ShellQuote(h.Name),
+				Code: "host_changed",
+				Kind: client.KindFailed,
+			}
+		}
+		if ferr := st.ForgetHostIfUnchanged(context.WithoutCancel(ctx), cur); ferr != nil {
+			var fue *client.UserError
+			if !errors.As(ferr, &fue) || fue.Code != "host_not_found" {
+				return ferr
+			}
+		}
+	case errors.As(err, &ue) && ue.Code == "host_not_found":
+	default:
+		return err
+	}
+
 	var ids []string
 	if ownerID != "" {
 		ids = append(ids, ownerID)
-		_ = client.ForgetFolderSessionsByID(h.Name, ownerID)
+		_ = st.ForgetFolderSessionsByID(h.Name, ownerID)
 	}
 	cache := st.LoadSessionCache()
 	for _, s := range slices.Clone(cache.Sessions[h.Name]) {
 		ids = append(ids, s.ID)
-		_ = client.ForgetFolderSessionsByID(h.Name, s.ID)
+		_ = st.ForgetFolderSessionsByID(h.Name, s.ID)
 	}
 	st.ForgetSessions(h.Name, ids)
-	if err := st.ForgetHost(context.WithoutCancel(ctx), h.Name); err != nil {
-		var ue *client.UserError
-		if !errors.As(err, &ue) || ue.Code != "host_not_found" {
-			return err
-		}
-	}
 	if jsonOn(cmd) {
 		return printJSONCmd(cmd, mapRemoveResult(h.Name, client.Session{ID: id, Name: name}, api.DeleteResult{Deleted: true}))
 	}

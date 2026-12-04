@@ -118,9 +118,7 @@ func runNewMachineCount(
 			break
 		}
 		sessName := fmt.Sprintf("%s-%d", base, i)
-		oneMode := m
-		oneMode.countMode = false
-		h, s, _, err := createAndStartSessionMachine(cmd, p, oneMode, o, settings, rawSettings, prep, sessName)
+		h, s, _, err := createAndStartSessionMachine(cmd, p, m, o, settings, rawSettings, prep, sessName)
 		if err != nil {
 			if stopped(ctx) || isCancel(err) {
 				cancelErr = prompts(cmd).cancelOf(err)
@@ -201,14 +199,16 @@ func createAndStartSessionMachine(
 		Interactive:  inputOn(cmd),
 		Out:          w,
 	}
-	h, err := onboard.Create(ctx, p, req)
+	h, err := onboard.Create(client.WithStore(ctx, st), p, req)
 	if err != nil {
 		return client.Host{}, nil, client.NewArgs{}, translateMachineCreateError(p.Name(), err)
 	}
 	fmt.Fprintf(w, "  ✓ created %s %s in %s\n\n", h.Machine.Provider, h.Machine.ID, time.Since(start).Round(time.Second))
 
 	rollback := func(cause error) (client.Host, *client.Session, client.NewArgs, error) {
-		rollbackSessionMachine(ctx, cmd, h)
+		if rerr := rollbackSessionMachine(client.WithStore(ctx, st), cmd, h); rerr != nil {
+			return client.Host{}, nil, client.NewArgs{}, errors.Join(cause, rerr)
+		}
 		return client.Host{}, nil, client.NewArgs{}, cause
 	}
 	if ctx.Err() != nil {
@@ -271,9 +271,12 @@ func createAndStartSessionMachine(
 		if err := st.SaveHost(saveCtx, h); err != nil {
 			// Retain an immutable ownership record under the host state dir so
 			// later `rm` still recognises s.ID even if the session is renamed.
-			_ = st.SaveSessionMachineOwner(h.Name, s.ID)
+			msg := fmt.Sprintf("started %s/%s (%s), but could not save its session ID to hosts.toml: %v", h.Name, s.ID, shown(s.Name), err)
+			if ownerErr := st.SaveSessionMachineOwner(h.Name, s.ID); ownerErr != nil {
+				msg += fmt.Sprintf(" (also could not save fallback owner record: %v)", ownerErr)
+			}
 			return client.Host{}, nil, client.NewArgs{}, &client.UserError{
-				Msg:  fmt.Sprintf("started %s/%s (%s), but could not save its session ID to hosts.toml: %v", h.Name, s.ID, s.Name, err),
+				Msg:  msg,
 				Hint: fmt.Sprintf("Fix %s, attach with `%s attach %s/%s`, or destroy it with `%s host rm %s --destroy`.", st.AbbrevPath(st.HostsPath()), brand.Name, client.ShellWord(h.Name), client.ShellWord(s.ID), brand.Name, client.ShellWord(h.Name)),
 				Code: "machine_save_failed",
 				Kind: client.KindFailed,

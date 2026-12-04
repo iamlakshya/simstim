@@ -19,8 +19,10 @@ import (
 
 // Test hooks for `ports --open`.
 var (
-	openBrowser           = client.OpenBrowser
-	lookupActiveForward   = client.LookupActiveForward
+	openBrowser         = client.OpenBrowser
+	lookupActiveForward = func(st *client.Store, host, session string, remotePort int) (client.ActiveForward, bool) {
+		return st.LookupActiveForward(host, session, remotePort)
+	}
 	portsWaitForwardReady = waitLocalForwardReady
 )
 
@@ -66,13 +68,13 @@ func portsCmd() *cobra.Command {
 
 func runPortsOpen(cmd *cobra.Command, target, rawPort string, asJSON bool) error {
 	if asJSON {
-		portHint := strings.TrimSpace(rawPort)
-		if portHint == "" {
-			portHint = "3000"
+		portHint := "3000"
+		if n, err := strconv.Atoi(strings.TrimSpace(rawPort)); err == nil && n >= 1 && n <= 65535 {
+			portHint = strconv.Itoa(n)
 		}
 		return &client.UserError{
 			Msg:  "--open cannot be combined with --json",
-			Hint: fmt.Sprintf("%s ports %s --open %s", brand.Name, shellWord(target), shellWord(portHint)),
+			Hint: fmt.Sprintf("%s ports %s --open %s", brand.Name, typedAddress(target), portHint),
 			Code: "flags_conflict",
 			Kind: client.KindUsage,
 		}
@@ -82,12 +84,13 @@ func runPortsOpen(cmd *cobra.Command, target, rawPort string, asJSON bool) error
 		return err
 	}
 
+	st := storeOf(cmd)
 	var existingURL string
 	var existingHost string
 	var plan forwardPlan
 	var openURL string
 	err = withSession(cmd, target, func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
-		if active, ok := lookupActiveForward(h.Name, s.ID, remotePort); ok {
+		if active, ok := lookupActiveForward(st, h.Name, s.ID, remotePort); ok {
 			u, uerr := client.ForwardOriginURL(s.ID, active.LocalPort)
 			if uerr != nil {
 				return uerr
@@ -136,7 +139,7 @@ func runPortsOpen(cmd *cobra.Command, target, rawPort string, asJSON bool) error
 		return nil
 	}
 	defer revokeForwardGrants(cmd.Context(), plan.host, plan.sessionID, plan.ownedGrants, plan.leaseID)
-	return runForwardAndOpen(cmd.Context(), plan, openURL)
+	return runForwardAndOpen(client.WithStore(cmd.Context(), st), plan, openURL)
 }
 
 func parseSinglePort(raw, target string) (int, error) {
@@ -145,7 +148,7 @@ func parseSinglePort(raw, target string) (int, error) {
 	if err != nil || n < 1 || n > 65535 {
 		return 0, &client.UserError{
 			Msg:  fmt.Sprintf("%q is not a valid port number", raw),
-			Hint: fmt.Sprintf("%s ports %s --open 3000", brand.Name, shellWord(target)),
+			Hint: fmt.Sprintf("%s ports %s --open 3000", brand.Name, typedAddress(target)),
 			Code: "bad_value",
 			Kind: client.KindUsage,
 		}
@@ -208,7 +211,7 @@ func runForwardAndOpen(ctx context.Context, plan forwardPlan, rawURL string) err
 	if err := c.Start(); err != nil {
 		return client.ForwardErrorContext(ctx, plan.host, err, errb.String())
 	}
-	release := client.RegisterActiveForward(plan.host.Name, plan.sessionID, pair.Remote, pair.Local)
+	release := client.StoreFromContext(ctx).RegisterActiveForward(plan.host.Name, plan.sessionID, pair.Remote, pair.Local)
 	defer release()
 
 	waitCh := make(chan error, 1)

@@ -31,15 +31,24 @@ func PowersOffWhenIdle(p provider.Provider) bool { return capabilitiesFor(p).Def
 func DefaultTrusted(p provider.Provider) bool { return capabilitiesFor(p).DefaultTrusted }
 
 // CheckCreate checks a new host's name and idle time before anything is
-// made.
+// made, using the default Store.
 func CheckCreate(p provider.Provider, req provider.Request) error {
+	return CheckCreateOn(client.DefaultStore(), p, req)
+}
+
+// CheckCreateOn checks a new host's name and idle time against st before
+// anything is made.
+func CheckCreateOn(st *client.Store, p provider.Provider, req provider.Request) error {
+	if st == nil {
+		st = client.DefaultStore()
+	}
 	if !client.ValidHostName(req.Name) {
 		return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", req.Name), Hint: "Use letters, digits, dots, dashes and underscores.", Code: "bad_name", Kind: client.KindUsage}
 	}
 	if err := client.CheckIdleStop(req.IdleStop); err != nil {
 		return err
 	}
-	if _, err := client.FindHost(req.Name); err == nil {
+	if _, err := st.FindHost(req.Name); err == nil {
 		return &client.UserError{Msg: "there is already a host called " + req.Name, Hint: brand.Name + " host create " + p.Name() + " <another-name>", Code: "host_exists"}
 	} else {
 		var ue *client.UserError
@@ -60,10 +69,11 @@ func CheckCreate(p provider.Provider, req provider.Request) error {
 // hosts.toml fails after p.Create succeeds, Create destroys the newly created
 // machine so it is not orphaned.
 func Create(ctx context.Context, p provider.Provider, req provider.Request) (client.Host, error) {
-	if err := CheckCreate(p, req); err != nil {
+	st := client.StoreFromContext(ctx)
+	if err := CheckCreateOn(st, p, req); err != nil {
 		return client.Host{}, err
 	}
-	if err := client.DeleteRemovalRecord(req.Name); err != nil {
+	if err := st.DeleteRemovalRecord(req.Name); err != nil {
 		return client.Host{}, err
 	}
 	caps := capabilitiesFor(p)
@@ -92,7 +102,7 @@ func Create(ctx context.Context, p provider.Provider, req provider.Request) (cli
 		// The machine is made: it is saved, also when a cancel came just
 		// now, so that host destroy finds it. If saving fails, destroy the
 		// newly created machine so it is not orphaned.
-		if saveErr := client.SaveHost(context.WithoutCancel(ctx), h); saveErr != nil {
+		if saveErr := st.SaveHost(context.WithoutCancel(ctx), h); saveErr != nil {
 			return client.Host{}, cleanupAfterSaveFailure(ctx, p, h, saveErr)
 		}
 		return h, nil
