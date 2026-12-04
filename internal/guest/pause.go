@@ -235,9 +235,14 @@ func (r *runner) handleResume(ctx context.Context, req ResumeReq) (*ResumeResp, 
 		setGuestWallTime(req.HostTimeUnixNano)
 	}
 	if strings.TrimSpace(req.CACertPEM) != "" {
-		if _, _, err := writeSessionCA(r.runDir, req.CACertPEM, r.opts.MicroVM); err != nil {
+		caPath, bundlePath, err := writeSessionCA(r.runDir, req.CACertPEM, r.opts.MicroVM)
+		if err != nil {
 			return nil, &proto.Error{Code: "resume_failed", Message: err.Error(), Hint: "Stop and resume the session cold."}
 		}
+		r.mu.Lock()
+		r.caPath = caPath
+		r.caBundlePath = bundlePath
+		r.mu.Unlock()
 	}
 	if req.SSHAgent {
 		if _, err := r.ensureSSHAgent(ctx); err != nil {

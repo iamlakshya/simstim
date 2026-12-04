@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
 )
@@ -360,6 +361,12 @@ func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(
 		t.Fatal("r.initialized must stay false after failed first-start preparation")
 	}
 
+	ca, err := egress.NewSessionCA()
+	if err != nil {
+		t.Fatalf("NewSessionCA: %v", err)
+	}
+	defer ca.Close()
+
 	// Fix the blocking directory and retry first start: must succeed and set initialized.
 	if err := os.Remove(filepath.Join(home, ".bash_history")); err != nil {
 		t.Fatal(err)
@@ -369,6 +376,7 @@ func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(
 		Agent:             "claude",
 		Cwd:               tmp,
 		ProxyURL:          "http://127.0.0.1:3128",
+		CACertPEM:         ca.CertPEM(),
 		BoundSecretEnv:    "ANTHROPIC_API_KEY",
 		BoundPlaceholders: []string{"ACME_TOKEN=placeholder-acme"},
 		Keep:              []string{".bash_history"},
@@ -378,9 +386,11 @@ func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(
 		t.Fatalf("retried prepareSessionEnv(first): %+v", perr)
 	}
 
-	// Now spawn a different agent (codex) in the same sandbox: it must inherit
-	// the sandbox proxy URL and receive Codex's own gateway env + config.toml
-	// chowned for the MicroVM agent user.
+	// Now spawn a different agent (codex) in the same sandbox with no
+	// BoundPlaceholders: it must NOT inherit Claude's gateway vars or primary
+	// placeholders, and MUST receive Codex's own gateway env, config.toml
+	// chowned for the MicroVM agent user, and CODEX_CA_CERTIFICATE from the
+	// retained session CA bundle.
 	origFileHook := chownOpenFileForAgentHook
 	t.Cleanup(func() { chownOpenFileForAgentHook = origFileHook })
 	var chowned int
@@ -390,13 +400,12 @@ func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(
 	}
 
 	childEnv, perr := r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
-		Session:           "chld2222",
-		Agent:             "codex",
-		Cwd:               tmp,
-		ProxyURL:          r.proxyURL,
-		BoundSecretEnv:    "OPENAI_API_KEY",
-		BoundPlaceholders: r.boundPlaceholders,
-		Env:               []string{"TERM=xterm-256color"},
+		Session:        "chld2222",
+		Agent:          "codex",
+		Cwd:            tmp,
+		ProxyURL:       r.proxyURL,
+		BoundSecretEnv: "OPENAI_API_KEY",
+		Env:            []string{"TERM=xterm-256color"},
 	}, false, "")
 	if perr != nil {
 		t.Fatalf("prepareSessionEnv(child codex): %+v", perr)
@@ -405,13 +414,44 @@ func TestPrepareFirstSessionEnvFailureLeavesUninitializedAndChildGetsOwnGateway(
 	if !strings.Contains(m["OPENAI_BASE_URL"], "/gw/openai") {
 		t.Errorf("child codex OPENAI_BASE_URL = %q, want /gw/openai", m["OPENAI_BASE_URL"])
 	}
-	if m["ACME_TOKEN"] != "placeholder-acme" {
-		t.Errorf("child codex ACME_TOKEN = %q, want placeholder-acme", m["ACME_TOKEN"])
+	if _, leaked := m["ANTHROPIC_BASE_URL"]; leaked {
+		t.Errorf("child codex leaked primary ANTHROPIC_BASE_URL = %q", m["ANTHROPIC_BASE_URL"])
+	}
+	if _, leaked := m["ANTHROPIC_API_KEY"]; leaked {
+		t.Errorf("child codex leaked primary ANTHROPIC_API_KEY = %q", m["ANTHROPIC_API_KEY"])
+	}
+	if _, leaked := m["ACME_TOKEN"]; leaked {
+		t.Errorf("child codex leaked primary ACME_TOKEN = %q when BoundPlaceholders omitted", m["ACME_TOKEN"])
+	}
+	wantBundle := filepath.Join(runDir, "ca-bundle.pem")
+	if m["CODEX_CA_CERTIFICATE"] != wantBundle {
+		t.Errorf("child codex CODEX_CA_CERTIFICATE = %q, want %q", m["CODEX_CA_CERTIFICATE"], wantBundle)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); err != nil {
 		t.Errorf("child codex config.toml not written: %v", err)
 	}
 	if chowned == 0 {
 		t.Error("expected child codex config.toml to be chowned in MicroVM mode")
+	}
+
+	// An explicit child BoundPlaceholders list is still applied.
+	childWithPH, perr := r.prepareSessionEnv(context.Background(), context.Background(), StartReq{
+		Session:           "chld3333",
+		Agent:             "codex",
+		Cwd:               tmp,
+		ProxyURL:          r.proxyURL,
+		SubscriptionRoute: "chatgpt",
+		BoundPlaceholders: []string{"ACME_TOKEN=placeholder-acme"},
+		Env:               []string{"TERM=xterm-256color"},
+	}, false, "")
+	if perr != nil {
+		t.Fatalf("prepareSessionEnv(child codex subscription): %+v", perr)
+	}
+	m2 := parseEnvSlice(childWithPH)
+	if m2["ACME_TOKEN"] != "placeholder-acme" {
+		t.Errorf("explicit child ACME_TOKEN = %q, want placeholder-acme", m2["ACME_TOKEN"])
+	}
+	if _, leaked := m2["OPENAI_BASE_URL"]; leaked {
+		t.Errorf("subscription child leaked OPENAI_BASE_URL = %q", m2["OPENAI_BASE_URL"])
 	}
 }

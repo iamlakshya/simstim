@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -99,9 +100,6 @@ func (r *runner) spawnHolder(ctx context.Context, a SpawnReq, startReplied <-cha
 	if proxyURL == "" {
 		proxyURL = r.proxyURL
 	}
-	if len(boundPlaceholders) == 0 && len(r.boundPlaceholders) > 0 {
-		boundPlaceholders = append([]string(nil), r.boundPlaceholders...)
-	}
 	r.mu.Unlock()
 	res, perr := r.startHolder(ctx, StartReq{
 		Session:           a.Session,
@@ -193,6 +191,8 @@ func (r *runner) prepareSessionEnv(runCtx, startCtx context.Context, a StartReq,
 	}
 	r.mu.Lock()
 	base := append([]string(nil), r.baseEnv...)
+	caPath := r.caPath
+	caBundlePath := r.caBundlePath
 	hasAgent := r.sshAgent != nil
 	agentSock := ""
 	if hasAgent {
@@ -205,7 +205,7 @@ func (r *runner) prepareSessionEnv(runCtx, startCtx context.Context, a StartReq,
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
 	}
-	agentEnv, err = applyStartCA(r.runDir, r.opts.MicroVM, a, agentEnv)
+	agentEnv, _, _, err = applyStartCA(r.runDir, r.opts.MicroVM, a, caPath, caBundlePath, agentEnv)
 	if err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the session CA certificate configuration."}
 	}
@@ -246,13 +246,16 @@ func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a Star
 	if err := applyStartDecoys(a, agentEnv); err != nil {
 		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the sandbox home permissions."}
 	}
-	agentEnv, err = applyStartGateway(a, agentEnv, r.opts.MicroVM)
-	if err != nil {
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
-	}
-	agentEnv, err = applyStartCA(r.runDir, r.opts.MicroVM, a, agentEnv)
-	if err != nil {
-		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the session CA certificate configuration."}
+	var caPath, caBundlePath string
+	if strings.TrimSpace(a.CACertPEM) != "" {
+		caPath, caBundlePath, err = writeSessionCA(r.runDir, a.CACertPEM, r.opts.MicroVM)
+		if err != nil {
+			return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the session CA certificate configuration."}
+		}
+		// Apply generic CA vars to the shared base environment so ctl exec and
+		// child agents trust the session CA, while keeping agent-specific CAEnv
+		// keys scoped to each agent's own prepareSessionEnv call.
+		agentEnv = applyCAEnv(caPath, caBundlePath, "", agentEnv)
 	}
 	if r.opts.MicroVM {
 		agentEnv = ensureAgentsPath(agentEnv, r.agentsBinDir())
@@ -275,7 +278,15 @@ func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a Star
 	if h := envLookup(agentEnv, "HOME"); h != "" {
 		_ = os.Setenv("HOME", h)
 	}
+	// Capture r.baseEnv before applying primary-agent gateway variables,
+	// placeholders and agent-specific CA keys so spawned child agents do not
+	// inherit primary provider routing or placeholders.
 	base := stripSessionEnv(agentEnv)
+	agentEnv, err = applyStartGateway(a, agentEnv, r.opts.MicroVM)
+	if err != nil {
+		return nil, &proto.Error{Code: "start_failed", Message: err.Error(), Hint: "Check the agent's model gateway configuration."}
+	}
+	agentEnv = applyCAEnv(caPath, caBundlePath, a.Agent, agentEnv)
 	r.mu.Lock()
 	r.baseEnv = base
 	r.baseCwd = a.Cwd
@@ -283,7 +294,8 @@ func (r *runner) prepareFirstSessionEnv(runCtx, startCtx context.Context, a Star
 	r.workspaceGuest = a.WorkspaceGuest
 	r.cacheDirs = append([]string(nil), a.CacheDirs...)
 	r.proxyURL = a.ProxyURL
-	r.boundPlaceholders = append([]string(nil), a.BoundPlaceholders...)
+	r.caPath = caPath
+	r.caBundlePath = caBundlePath
 	r.mu.Unlock()
 	if err := r.restoreKeepFileList(a.Keep); err != nil {
 		return nil, &proto.Error{

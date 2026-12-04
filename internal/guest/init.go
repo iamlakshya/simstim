@@ -122,7 +122,8 @@ type runner struct {
 	workspaceGuest    string
 	cacheDirs         []string
 	proxyURL          string
-	boundPlaceholders []string
+	caPath            string
+	caBundlePath      string
 	keepFiles         []string
 	keepRestoreFailed bool
 	sshAgent          *SSHAgentBridge

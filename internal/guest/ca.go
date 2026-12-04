@@ -103,15 +103,14 @@ func CAEnvVars(caPath, bundlePath string, agent agents.Agent) map[string]string 
 	return env
 }
 
-func applyStartCA(runDir string, microVM bool, a StartReq, env []string) ([]string, error) {
-	if strings.TrimSpace(a.CACertPEM) == "" {
-		return env, nil
+func applyCAEnv(caPath, bundlePath, agentKind string, env []string) []string {
+	if caPath == "" || bundlePath == "" {
+		return env
 	}
-	caPath, bundlePath, err := writeSessionCA(runDir, a.CACertPEM, microVM)
-	if err != nil {
-		return nil, err
+	var agent agents.Agent
+	if agentKind != "" {
+		agent, _ = agents.Find(agentKind)
 	}
-	agent, _ := agents.Find(a.Agent)
 	caEnv := CAEnvVars(caPath, bundlePath, agent)
 	keys := make([]string, 0, len(caEnv))
 	for k := range caEnv {
@@ -121,7 +120,21 @@ func applyStartCA(runDir string, microVM bool, a StartReq, env []string) ([]stri
 	for _, k := range keys {
 		env = withEnvVar(env, k, caEnv[k])
 	}
-	return env, nil
+	return env
+}
+
+func applyStartCA(runDir string, microVM bool, a StartReq, existingCA, existingBundle string, env []string) (outEnv []string, caPath, bundlePath string, err error) {
+	if strings.TrimSpace(a.CACertPEM) != "" {
+		caPath, bundlePath, err = writeSessionCA(runDir, a.CACertPEM, microVM)
+		if err != nil {
+			return nil, "", "", err
+		}
+		return applyCAEnv(caPath, bundlePath, a.Agent, env), caPath, bundlePath, nil
+	}
+	if existingCA != "" && existingBundle != "" {
+		return applyCAEnv(existingCA, existingBundle, a.Agent, env), existingCA, existingBundle, nil
+	}
+	return env, "", "", nil
 }
 
 func validatePublicCertPEM(raw string) ([]byte, error) {
