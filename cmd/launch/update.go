@@ -175,6 +175,8 @@ func installVerifiedBinary(
 		return fmt.Errorf("replace launcher binary: %w", err)
 	}
 	installed = true
-	_ = dirFD.Sync()
+	if err := dirFD.Sync(); err != nil {
+		return fmt.Errorf("fsync launcher directory: %w", err)
+	}
 	return nil
 }

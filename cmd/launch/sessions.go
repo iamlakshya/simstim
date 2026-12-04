@@ -201,6 +201,15 @@ func handleCopy(cfg Config, req copyRequest) response {
 	}
 	defer unlock()
 
+	// Hold the shared store lock across source-record validation and
+	// destination-record publication (matching handleStart's session -> store
+	// lock order) so concurrent handlePrune cannot miss newly pinned digests.
+	unlockStore, err := lockStore(cfg.storeDir(), false, cfg.lockTimeout(), ops)
+	if err != nil {
+		return errResp(err.Error())
+	}
+	defer unlockStore()
+
 	fromRec, toRec, hasTo, refusal := verifyCopyOwnership(cfg.sessionsDir(), fromSess, toSess, caller.UID)
 	if refusal != nil {
 		return *refusal
@@ -274,6 +283,22 @@ func performSessionDiskCopy(
 	}
 	defer closeSrc()
 
+	// Record ownership and pinned digests for a brand-new destination session
+	// BEFORE creating vms/<toSess>/ so a copy failure never leaves an unowned
+	// directory that destroy refuses or another user reclaims (spec 21.9).
+	if !hasTo {
+		newRec := sessionRecord{
+			Session:   toSess,
+			OwnerUID:  caller.UID,
+			OwnerGID:  caller.GID,
+			SlotIndex: -1,
+			Digests:   slices.Clone(fromRec.Digests),
+		}
+		if err := writeSessionRecord(cfg.sessionsDir(), toSess, newRec, ops); err != nil {
+			return fmt.Errorf("write destination session record %s: %w", toSess, err)
+		}
+	}
+
 	dstDirRoot, dstBase, closeDstRoot, err := openCopyDestDir(vmsRoot, toSess, toRel, toIsCP, dstUID, caller.GID, ops)
 	if err != nil {
 		return err
@@ -289,27 +314,13 @@ func performSessionDiskCopy(
 		return fmt.Errorf("copy disk %s -> %s: %w", req.From, req.To, err)
 	}
 
-	// Write ownership record for a brand-new destination session BEFORE moving
-	// the disk into place so ownership is always recorded (spec 21.9).
-	if !hasTo {
-		newRec := sessionRecord{
-			Session:   toSess,
-			OwnerUID:  caller.UID,
-			OwnerGID:  caller.GID,
-			SlotIndex: -1,
-			Digests:   slices.Clone(fromRec.Digests),
-		}
-		if err := writeSessionRecord(cfg.sessionsDir(), toSess, newRec, ops); err != nil {
-			_ = dstDirRoot.Remove(tmpName)
-			return fmt.Errorf("write destination session record %s: %w", toSess, err)
-		}
-	}
-
 	if err := dstDirRoot.Rename(tmpName, dstBase); err != nil {
 		_ = dstDirRoot.Remove(tmpName)
 		return fmt.Errorf("replace destination disk %s: %w", req.To, err)
 	}
-	ops.DirFSync(dstDirRoot)
+	if err := ops.DirFSync(dstDirRoot); err != nil {
+		return fmt.Errorf("fsync destination dir %s: %w", req.To, err)
+	}
 	return nil
 }
 

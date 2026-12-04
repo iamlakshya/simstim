@@ -65,7 +65,7 @@ type runtimeOps interface {
 	ChownFile(f *os.File, uid, gid int) error
 	CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error
 	EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes int64, uid, gid int) error
-	DirFSync(root *os.Root)
+	DirFSync(root *os.Root) error
 }
 
 func resolveCallerIdentity(cfg Config) (callerIdentity, error) {
@@ -125,6 +125,7 @@ func sparseCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64
 	}
 	buf := make([]byte, 128<<10)
 	var hole int64
+	var copied int64
 	lr := io.LimitReader(src, wantSize)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -135,6 +136,7 @@ func sparseCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64
 			if err := writeSparseChunk(dst, buf[:n], &hole); err != nil {
 				return err
 			}
+			copied += int64(n)
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
@@ -142,6 +144,9 @@ func sparseCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64
 		if rerr != nil {
 			return fmt.Errorf("read source chunk: %w", rerr)
 		}
+	}
+	if copied != wantSize {
+		return fmt.Errorf("source disk truncated: copied %d of %d bytes: %w", copied, wantSize, io.ErrUnexpectedEOF)
 	}
 	if hole > 0 {
 		cur, err := dst.Seek(0, io.SeekCurrent)

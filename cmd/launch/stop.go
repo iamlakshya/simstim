@@ -76,7 +76,9 @@ func handleDestroy(cfg Config, req sessionRequest) response {
 	if err := removeTreeInRoot(vmsRoot, req.Session); err != nil {
 		return errResp(fmt.Sprintf("remove vm dir %s: %v", req.Session, err))
 	}
-	ops.DirFSync(vmsRoot)
+	if err := ops.DirFSync(vmsRoot); err != nil {
+		return errResp(fmt.Sprintf("fsync vms dir: %v", err))
+	}
 
 	// Remove session JSON and lock while still holding the session lock fd so
 	// lockSession's inode verification serialises any concurrent waiter.
@@ -84,7 +86,9 @@ func handleDestroy(cfg Config, req sessionRequest) response {
 		return errResp(fmt.Sprintf("remove session record %s: %v", req.Session, err))
 	}
 	_ = lock.root.Remove(req.Session + ".lock")
-	ops.DirFSync(lock.root)
+	if err := ops.DirFSync(lock.root); err != nil {
+		return errResp(fmt.Sprintf("fsync sessions dir: %v", err))
+	}
 	return response{OK: true}
 }
 

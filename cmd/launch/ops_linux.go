@@ -286,7 +286,11 @@ func (osRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize
 	}
 	if err := unix.IoctlFileClone(int(dst.Fd()), int(src.Fd())); err == nil {
 		if maxBytes > 0 {
-			if fi, serr := dst.Stat(); serr == nil && fi.Size() > maxBytes {
+			fi, serr := dst.Stat()
+			if serr != nil {
+				return fmt.Errorf("stat cloned disk: %w", serr)
+			}
+			if fi.Size() > maxBytes {
 				return fmt.Errorf("cloned disk size %d exceeds maximum %d bytes", fi.Size(), maxBytes)
 			}
 		}
@@ -299,12 +303,21 @@ func (o osRuntimeOps) EnsureDisk(sessRoot *os.Root, stagingDir string, sizeBytes
 	return stageAndInstallSessionDisk(sessRoot, stagingDir, sizeBytes, uid, gid, o)
 }
 
-func (osRuntimeOps) DirFSync(root *os.Root) {
+func (osRuntimeOps) DirFSync(root *os.Root) error {
 	if root == nil {
-		return
+		return nil
 	}
-	if df, err := root.Open("."); err == nil {
-		_ = df.Sync()
-		_ = df.Close()
+	df, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open dir for fsync: %w", err)
 	}
+	syncErr := df.Sync()
+	closeErr := df.Close()
+	if syncErr != nil {
+		return fmt.Errorf("fsync dir: %w", syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close fsynced dir: %w", closeErr)
+	}
+	return nil
 }

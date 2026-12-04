@@ -281,7 +281,9 @@ func handlePrepare(cfg Config, req sessionRequest) response {
 		return errResp(fmt.Sprintf("prepare vm dir %s: %v", req.Session, err))
 	}
 	_ = sessRoot.Close()
-	ops.DirFSync(vmsRoot)
+	if err := ops.DirFSync(vmsRoot); err != nil {
+		return errResp(fmt.Sprintf("fsync vms dir: %v", err))
+	}
 
 	return response{
 		OK:     true,

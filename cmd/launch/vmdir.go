@@ -99,7 +99,9 @@ func writeFileAtomicInRoot(root *os.Root, name string, raw []byte, mode os.FileM
 		return fmt.Errorf("rename %s: %w", base, err)
 	}
 	ok = true
-	ops.DirFSync(root)
+	if err := ops.DirFSync(root); err != nil {
+		return fmt.Errorf("fsync dir for %s: %w", base, err)
+	}
 	return nil
 }
 

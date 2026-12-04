@@ -86,6 +86,8 @@ type fakeRuntimeOps struct {
 	vacancyFail   map[string]string
 	killFail      map[string]string
 	ensureCgErr   error
+	dirFSyncErr   error
+	onCloneOrCopy func(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error
 	onStartVMM    func(vmmLaunchParams) error
 	startedParams []vmmLaunchParams
 }
@@ -191,12 +193,23 @@ func (f *fakeRuntimeOps) StartJailedVMM(params vmmLaunchParams, lease *slotLease
 }
 func (f *fakeRuntimeOps) ChownFile(*os.File, int, int) error { return nil }
 func (f *fakeRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSize, maxBytes int64) error {
+	f.mu.Lock()
+	hook := f.onCloneOrCopy
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, src, dst, wantSize, maxBytes)
+	}
 	return sparseCopy(ctx, src, dst, wantSize, maxBytes)
 }
 func (f *fakeRuntimeOps) EnsureDisk(sessRoot *os.Root, _ string, _ int64, _, _ int) error {
 	return sessRoot.WriteFile("session.disk", []byte("initial-session-disk-bytes"), 0o660)
 }
-func (f *fakeRuntimeOps) DirFSync(*os.Root) {}
+func (f *fakeRuntimeOps) DirFSync(*os.Root) error {
+	f.mu.Lock()
+	err := f.dirFSyncErr
+	f.mu.Unlock()
+	return err
+}
 
 func seedFiveStoreAssets(t *testing.T, env *testLaunchEnv) (vmm, kernel, tools, img, agents string) {
 	t.Helper()

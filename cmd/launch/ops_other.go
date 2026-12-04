@@ -46,4 +46,4 @@ func (stubRuntimeOps) CloneOrCopy(ctx context.Context, src, dst *os.File, wantSi
 func (stubRuntimeOps) EnsureDisk(*os.Root, string, int64, int, int) error {
 	return errors.New("slot launcher requires Linux")
 }
-func (stubRuntimeOps) DirFSync(*os.Root) {}
+func (stubRuntimeOps) DirFSync(*os.Root) error { return nil }

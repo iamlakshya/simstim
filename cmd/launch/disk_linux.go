@@ -95,7 +95,9 @@ func stageAndInstallSessionDisk(sessRoot *os.Root, stagingDir string, sizeBytes 
 		_ = sessRoot.Remove(tmpName)
 		return fmt.Errorf("commit session disk: %w", err)
 	}
-	ops.DirFSync(sessRoot)
+	if err := ops.DirFSync(sessRoot); err != nil {
+		return fmt.Errorf("fsync session vm dir: %w", err)
+	}
 	return nil
 }
 

@@ -141,7 +141,9 @@ func handleStore(cfg Config, br *bufio.Reader, req storeRequest) response {
 		return errResp(fmt.Sprintf("move store file into place: %v", err))
 	}
 	staged = true
-	ops.DirFSync(shaRoot)
+	if err := ops.DirFSync(shaRoot); err != nil {
+		return errResp(fmt.Sprintf("fsync store sha256 dir: %v", err))
+	}
 	return response{OK: true, SHA256: req.SHA256}
 }
 
@@ -255,7 +257,9 @@ func handlePrune(cfg Config, req pruneRequest) response {
 		}
 		removed++
 	}
-	ops.DirFSync(shaRoot)
+	if ferr := ops.DirFSync(shaRoot); ferr != nil && firstRemoveErr == nil {
+		firstRemoveErr = fmt.Errorf("fsync store sha256 dir: %w", ferr)
+	}
 	if firstRemoveErr != nil {
 		return response{OK: false, Error: firstRemoveErr.Error(), Removed: removed}
 	}
