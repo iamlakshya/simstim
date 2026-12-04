@@ -44,9 +44,6 @@ func Fixes(a api.FixArgs) []api.Fix {
 
 // FixesContext is Fixes bounded by ctx and per-command deadlines.
 func FixesContext(ctx context.Context, a api.FixArgs) []api.Fix {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -314,7 +311,7 @@ func removeStaleSockets(ctx context.Context, list []staleSocketCandidate) error 
 
 func removeOneStaleSocket(ctx context.Context, cand staleSocketCandidate) error {
 	if cand.sessionID != "" {
-		unlock, lerr := lockSessionWait(cand.sessionID, 500*time.Millisecond)
+		unlock, lerr := lockSessionWaitContext(ctx, cand.sessionID, 500*time.Millisecond)
 		switch {
 		case lerr == nil:
 			defer unlock()
@@ -330,7 +327,7 @@ func removeOneStaleSocket(ctx context.Context, cand staleSocketCandidate) error 
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return err
+		return fmt.Errorf("stat socket %s: %w", cand.path, err)
 	}
 	if fi.Mode()&os.ModeSocket == 0 {
 		return nil
@@ -351,7 +348,7 @@ func removeOneStaleSocket(ctx context.Context, cand staleSocketCandidate) error 
 		return nil
 	}
 	if err := os.Remove(cand.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fmt.Errorf("remove socket %s: %w", cand.path, err)
 	}
 	return nil
 }

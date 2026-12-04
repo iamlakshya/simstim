@@ -147,14 +147,22 @@ func decodeBoundedJSON(r io.Reader, maxBytes int64, timeout time.Duration, dst a
 	return nil
 }
 
+func readAllBounded(r io.Reader, maxBytes int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return b, fmt.Errorf("read request: %w", err)
+	}
+	return b, nil
+}
+
 func readBoundedBytes(r io.Reader, maxBytes int64, timeout time.Duration) ([]byte, error) {
 	if timeout <= 0 {
-		return io.ReadAll(io.LimitReader(r, maxBytes+1))
+		return readAllBounded(r, maxBytes)
 	}
 	if ds, ok := r.(readDeadlineSetter); ok {
 		if err := ds.SetReadDeadline(time.Now().Add(timeout)); err == nil {
 			defer func() { _ = ds.SetReadDeadline(time.Time{}) }()
-			b, rerr := io.ReadAll(io.LimitReader(r, maxBytes+1))
+			b, rerr := readAllBounded(r, maxBytes)
 			if errors.Is(rerr, os.ErrDeadlineExceeded) {
 				return nil, errRequestTimeout
 			}
@@ -163,7 +171,7 @@ func readBoundedBytes(r io.Reader, maxBytes int64, timeout time.Duration) ([]byt
 	}
 	if f, ok := r.(*os.File); ok {
 		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
-			return io.ReadAll(io.LimitReader(r, maxBytes+1))
+			return readAllBounded(r, maxBytes)
 		}
 	}
 	closer, canClose := r.(io.Closer)
@@ -171,7 +179,7 @@ func readBoundedBytes(r io.Reader, maxBytes int64, timeout time.Duration) ([]byt
 		// In-memory or non-closable reader (such as *strings.Reader or
 		// *bytes.Reader): read synchronously without spawning an unowned
 		// goroutine that could leak on timeout.
-		return io.ReadAll(io.LimitReader(r, maxBytes+1))
+		return readAllBounded(r, maxBytes)
 	}
 	type readRes struct {
 		b   []byte
@@ -179,7 +187,7 @@ func readBoundedBytes(r io.Reader, maxBytes int64, timeout time.Duration) ([]byt
 	}
 	ch := make(chan readRes, 1)
 	go func() {
-		b, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+		b, err := readAllBounded(r, maxBytes)
 		ch <- readRes{b: b, err: err}
 	}()
 	timer := time.NewTimer(timeout)

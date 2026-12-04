@@ -258,6 +258,7 @@ func TestRunSSHExecInputOverflowTerminatesCleanly(t *testing.T) {
 							}
 						}
 						return
+					default:
 					}
 				}
 			}()

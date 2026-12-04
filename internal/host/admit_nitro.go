@@ -64,7 +64,7 @@ func reservedNitroFootprint(boot, excludeID string, now time.Time) (nitroFootpri
 	var fp nitroFootprint
 	manifests, err := scanSessionManifests(excludeID)
 	if err != nil {
-		return nitroFootprint{}, fmt.Errorf("Nitro admission: %w", err)
+		return nitroFootprint{}, fmt.Errorf("nitro admission: %w", err)
 	}
 	for _, other := range manifests {
 		if !isNitro(other) || !countsTowardAdmission(other, boot, now) {

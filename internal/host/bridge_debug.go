@@ -110,7 +110,7 @@ func (b *bridge) handleDebug(ctx context.Context, req proto.Request) bool {
 		return true
 	}
 	if a.ID == "" && (req.Op == api.OpDebugStart || req.Op == api.OpDebugStop) {
-		v, err := b.ownDebug(req)
+		v, err := b.ownDebug(req) //nolint:contextcheck // debug.start runtime tracing outlives the request
 		b.reply(req.ID, v, err)
 		return true
 	}
@@ -127,7 +127,7 @@ func (b *bridge) handleDebug(ctx context.Context, req proto.Request) bool {
 		wait += min(d, diag.ProfileMax)
 	}
 	b.log.Debug("debug request", "op", req.Op, "session", a.ID)
-	res, err := HolderRequest(a.ID, req.Op, req.Args, wait)
+	res, err := HolderRequestContext(ctx, a.ID, req.Op, req.Args, wait)
 	b.reply(req.ID, res, err)
 	return true
 }

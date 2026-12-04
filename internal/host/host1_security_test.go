@@ -3,6 +3,7 @@ package host
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -108,7 +109,7 @@ func TestBridgeInsideRefusesUploadFramesAndMissingSessionUpload(t *testing.T) {
 
 	// uploadBegin for a nonexistent session ID must refuse and not create PasteDir.
 	out.Reset()
-	b.uploadBegin(beginPayload)
+	b.uploadBegin(context.Background(), beginPayload)
 	if _, err := os.Stat(paths.PasteDir("abcd2345")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("uploadBegin created PasteDir for nonexistent session: err=%v", err)
 	}
@@ -144,7 +145,7 @@ func TestBridgeUploadReportsWriteError(t *testing.T) {
 	payload := []byte("hello world")
 	sum := sha256.Sum256(payload)
 	beginPayload, _ := json.Marshal(proto.UploadBegin{ID: 11, Session: m.ID, Name: "a.txt", Size: int64(len(payload))})
-	b.uploadBegin(beginPayload)
+	b.uploadBegin(context.Background(), beginPayload)
 
 	b.umu.Lock()
 	up := b.uploads[11]

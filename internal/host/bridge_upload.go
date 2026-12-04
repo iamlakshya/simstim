@@ -158,7 +158,7 @@ func (b *bridge) reclaimUpload(id uint64, u *upload) {
 	b.uploadsWG.Done()
 }
 
-func (b *bridge) uploadBegin(p []byte) {
+func (b *bridge) uploadBegin(ctx context.Context, p []byte) {
 	var u proto.UploadBegin
 	if err := json.Unmarshal(p, &u); err != nil {
 		return
@@ -181,7 +181,7 @@ func (b *bridge) uploadBegin(p []byte) {
 		return
 	}
 	if usesSupervisor(m) {
-		if b.uploadBeginWalled(u, p, isWallNone(m)) {
+		if b.uploadBeginWalled(ctx, u, p, isWallNone(m)) {
 			return
 		}
 	}
@@ -297,7 +297,7 @@ func (b *bridge) uploadEnd(p []byte) {
 	b.reply(e.ID, proto.UploadResult{Path: final}, nil)
 }
 
-func (b *bridge) uploadBeginWalled(u proto.UploadBegin, raw []byte, allowDirectFallback bool) bool {
+func (b *bridge) uploadBeginWalled(ctx context.Context, u proto.UploadBegin, raw []byte, allowDirectFallback bool) bool {
 	fail := func(err error) { b.reply(u.ID, nil, err) }
 	b.umu.Lock()
 	if b.uploadsDone {
@@ -314,7 +314,7 @@ func (b *bridge) uploadBeginWalled(u proto.UploadBegin, raw []byte, allowDirectF
 	}()
 
 	d := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(u.Session))
+	conn, err := d.DialContext(ctx, "unix", paths.Socket(u.Session))
 	if err != nil {
 		fail(UserError("upload", "session "+u.Session+" is not running", "Start or wake the session first."))
 		return true

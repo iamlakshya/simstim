@@ -146,40 +146,47 @@ func RunBridge(in io.Reader, out io.Writer) error {
 		if callerErr != nil && b.refuseInside(f, callerErr) {
 			continue
 		}
-		switch f.Type {
-		case proto.TPing:
-			if werr := b.writeFrame(proto.TPong, proto.Pong(f.Payload, diag.Now())); werr != nil {
-				b.failTransport(werr)
-				return werr
-			}
-		case proto.TRequest:
-			if b.dispatchRequest(ctx, f.Payload, r, out) {
-				return nil
-			}
-		case proto.TAttach:
-			b.dispatchAttach(ctx, f.Payload)
-		case proto.TInput:
-			if b.traced {
-				// When the bridge read the key, for the holder's trace.
-				b.forward(proto.Frame{Type: proto.TTrace, Payload: proto.EncodeTime(diag.Now())})
-			}
-			b.forward(f)
-		case proto.TResize:
-			b.forward(f)
-		case proto.TDetach:
-			b.note("detach", 0)
-			b.forward(f)
-			b.closeHolder()
-		case proto.TUploadBegin:
-			b.uploadBegin(f.Payload)
-		case proto.TUploadChunk:
-			b.uploadChunk(f.Payload)
-		case proto.TUploadEnd:
-			b.uploadEnd(f.Payload)
-		default:
-			// A client sends no other frame: drop it.
+		if stop, serr := b.serveFrame(ctx, r, out, f); stop {
+			return serr
 		}
 	}
+}
+
+func (b *bridge) serveFrame(ctx context.Context, r *bufio.Reader, out io.Writer, f proto.Frame) (stop bool, err error) {
+	switch f.Type {
+	case proto.TPing:
+		if werr := b.writeFrame(proto.TPong, proto.Pong(f.Payload, diag.Now())); werr != nil {
+			b.failTransport(werr)
+			return true, werr
+		}
+	case proto.TRequest:
+		if b.dispatchRequest(ctx, f.Payload, r, out) {
+			return true, nil
+		}
+	case proto.TAttach:
+		b.dispatchAttach(ctx, f.Payload)
+	case proto.TInput:
+		if b.traced {
+			// When the bridge read the key, for the holder's trace.
+			b.forward(proto.Frame{Type: proto.TTrace, Payload: proto.EncodeTime(diag.Now())})
+		}
+		b.forward(f)
+	case proto.TResize:
+		b.forward(f)
+	case proto.TDetach:
+		b.note("detach", 0)
+		b.forward(f)
+		b.closeHolder()
+	case proto.TUploadBegin:
+		b.uploadBegin(ctx, f.Payload)
+	case proto.TUploadChunk:
+		b.uploadChunk(f.Payload)
+	case proto.TUploadEnd:
+		b.uploadEnd(f.Payload)
+	default:
+		// A client sends no other frame: drop it.
+	}
+	return false, nil
 }
 
 func (b *bridge) writeFrame(typ proto.Type, payload []byte) error {

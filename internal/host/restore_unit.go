@@ -37,14 +37,11 @@ func InstallRestoreUnit() Check {
 // InstallRestoreUnitContext is InstallRestoreUnit bounded by ctx.
 func InstallRestoreUnitContext(ctx context.Context) Check {
 	c := Check{ID: "restore-after-restart", Name: "restore after restart"}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		c.Detail = err.Error()
 		return c
 	}
-	if !SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes
+	if !systemdUserContext(ctx) {
 		c.Detail = "no systemd user manager; sessions are not restored after a restart"
 		return c
 	}

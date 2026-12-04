@@ -56,11 +56,15 @@ func lockSession(id string) (unlock func(), err error) {
 // something else holds. A rename waits briefly so it serialises cleanly
 // with a delete or a quick start.
 func lockSessionWait(id string, d time.Duration) (unlock func(), err error) {
+	return lockSessionWaitContext(context.Background(), id, d)
+}
+
+func lockSessionWaitContext(ctx context.Context, id string, d time.Duration) (unlock func(), err error) {
 	if !validID(id) {
 		return nil, UserError("not_found", "no session "+id, "List sessions to find its ID.")
 	}
 	lockPath := filepath.Join(paths.SessionDir(id), lockFile)
-	unlock, err = flockPathWait(context.Background(), lockPath, d, 20*time.Millisecond, true)
+	unlock, err = flockPathWait(ctx, lockPath, d, 20*time.Millisecond, true)
 	if err == nil {
 		return unlock, nil
 	}

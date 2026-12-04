@@ -363,8 +363,12 @@ func debugUntil(m *Manifest, alive bool) *time.Time {
 }
 
 func alive(id string) bool {
+	return aliveContext(context.Background(), id)
+}
+
+func aliveContext(ctx context.Context, id string) bool {
 	d := net.Dialer{Timeout: time.Second}
-	c, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
+	c, err := d.DialContext(ctx, "unix", paths.Socket(id))
 	if err != nil {
 		return false
 	}
@@ -423,9 +427,6 @@ func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMess
 
 // HolderRequestContext is HolderRequest bounded by ctx as well as timeout.
 func HolderRequestContext(ctx context.Context, id, op string, args any, timeout time.Duration) (json.RawMessage, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

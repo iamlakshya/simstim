@@ -32,9 +32,6 @@ var unitProps = []string{
 // unitState is the state of a session's unit, from `systemctl --user show`,
 // and its cgroup's memory.events.
 func unitState(ctx context.Context, unit string) ([]byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := systemctl(tctx, "show", unit, "-p", strings.Join(unitProps, ","))
@@ -121,9 +118,6 @@ const journalMax = 64 << 20
 
 // journal returns the kernel's messages since a time. Tests replace it.
 var journal = func(ctx context.Context, since time.Time) ([]byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	jctx, jcancel := context.WithCancel(ctx)
 	defer jcancel()
 	cmd := exec.CommandContext(jctx, "journalctl", "-k", "-q", "--no-pager", "-o", "short-iso",
@@ -160,9 +154,6 @@ var journal = func(ctx context.Context, since time.Time) ([]byte, error) {
 // after each oom-kill line. The kernel's report spans more lines, but only
 // these name the session.
 func kernelReport(ctx context.Context, unit string, since time.Time) ([]byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	all, err := journal(tctx, since)

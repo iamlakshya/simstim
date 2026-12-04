@@ -88,9 +88,6 @@ func cloneRedactRules(rules []redact.Rule) []redact.Rule {
 // collect lists the host's part of a bundle, and keeps the list for
 // debug.read.
 func (b *bridge) collect(ctx context.Context, a api.DebugCollectArgs) (api.DebugCollected, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if err := ctx.Err(); err != nil {
 		return api.DebugCollected{}, err
 	}
@@ -177,7 +174,7 @@ func hasDebugFiles(id string) bool {
 func collectSession(ctx context.Context, id string, files map[string]collected) []string {
 	var notes []string
 	prefix := "host/sessions/" + id + "/"
-	if alive(id) {
+	if aliveContext(ctx, id) {
 		for _, kind := range []string{diag.ProfileHeap, diag.ProfileGoroutine} {
 			if ctx.Err() != nil {
 				return notes

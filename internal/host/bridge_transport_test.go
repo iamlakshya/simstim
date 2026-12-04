@@ -38,6 +38,13 @@ func (w *failAfterFirstWriter) Write(p []byte) (int, error) {
 }
 
 func TestBridgeFailTransportUnblocksRunBridgeAndClearsRelayHolder(t *testing.T) {
+	tmp := testhome.TempDir(t, "brfail")
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+
 	inR, inW := io.Pipe()
 	defer inW.Close()
 
@@ -92,7 +99,7 @@ func TestHandlePortGrantRoutesSecondarySessionToPrimarySandboxRoot(t *testing.T)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "data"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(tmp, "rt"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
 
 	primaryID := NewID()
 	childID := NewID()
