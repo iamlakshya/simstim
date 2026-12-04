@@ -100,22 +100,31 @@ func appAttached(ctx context.Context) bool {
 	return ok && a != nil
 }
 
-// attachApp ensures every runnable command under root receives a and its
-// machine opener on cmd.Context(), even when callers invoke Root().Execute*
-// directly without going through Main.
+// attachApp ensures every runnable command and PersistentPreRunE hook under
+// root receives a and its machine opener on cmd.Context(), even when callers
+// invoke Root().Execute* directly without going through Main.
 func attachApp(root *cobra.Command, a *app) {
 	if a == nil {
 		return
 	}
+	ensureApp := func(cmd *cobra.Command) {
+		ctx := cmd.Context()
+		if !appAttached(ctx) {
+			ctx = withApp(ctx, a)
+		}
+		cmd.SetContext(withHookCommand(ctx, cmd))
+	}
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
+		if origPre := c.PersistentPreRunE; origPre != nil {
+			c.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+				ensureApp(cmd)
+				return origPre(cmd, args)
+			}
+		}
 		if orig := c.RunE; orig != nil {
 			c.RunE = func(cmd *cobra.Command, args []string) error {
-				ctx := cmd.Context()
-				if !appAttached(ctx) {
-					ctx = withApp(ctx, a)
-				}
-				cmd.SetContext(withHookCommand(ctx, cmd))
+				ensureApp(cmd)
 				return orig(cmd, args)
 			}
 		}
@@ -135,5 +144,5 @@ func storeOf(cmd *cobra.Command) *client.Store {
 }
 
 func localHooksFor(cmd *cobra.Command) localSessionHooks {
-	return mergeLocalHooks(appFrom(cmd).hooks, activeLocalHooks)
+	return appFrom(cmd).hooks
 }

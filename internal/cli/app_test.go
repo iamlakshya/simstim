@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
@@ -195,5 +197,68 @@ func TestPrompterObserverInputOff(t *testing.T) {
 	})
 	if !errors.As(err, &na) || !strings.HasSuffix(na.Try.FormatCLI(), " --root-step run") {
 		t.Fatalf("observer AnswerChoice Try = %v, want suffix --root-step run", err)
+	}
+}
+
+func TestAttachAppIsolatesPersistentPreRunEAndExplicitHooks(t *testing.T) {
+	// Write a broken config.toml in the process-default Store.
+	defCfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", defCfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	brandCfgDir := filepath.Join(defCfg, brand.Name)
+	if err := os.MkdirAll(brandCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brandCfgDir, "config.toml"), []byte("[ui]\nmotion = \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build an isolated app with a clean config directory and an explicit PostAttach hook.
+	cleanCfg := t.TempDir()
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir: cleanCfg,
+		StateDir:  t.TempDir(),
+		CacheDir:  t.TempDir(),
+		HomeDir:   t.TempDir(),
+	})
+	explicitCalled := false
+	explicitHooks := localSessionHooks{
+		PostAttach: func(context.Context, *cobra.Command, localAttachOutcome) error {
+			explicitCalled = true
+			return nil
+		},
+	}
+	origActive := activeLocalHooks
+	globalCalled := false
+	activeLocalHooks = localSessionHooks{
+		PostAttach: func(context.Context, *cobra.Command, localAttachOutcome) error {
+			globalCalled = true
+			return nil
+		},
+	}
+	t.Cleanup(func() { activeLocalHooks = origActive })
+
+	a := newApp(engine.Deps{Store: isoStore}, explicitHooks)
+	var out, errOut bytes.Buffer
+	ios := &IOStreams{In: strings.NewReader(""), Out: &out, ErrOut: &errOut}
+	root := rootWithAppAndIO(a, ios)
+	root.SetArgs([]string{"version"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("root.Execute(version): %v\nstderr=%q", err, errOut.String())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("isolated app leaked DefaultStore broken-config warning on stderr: %q", errOut.String())
+	}
+
+	// localHooksFor must keep the explicit app's hook rather than overriding it with activeLocalHooks.
+	cmd := &cobra.Command{Use: "test"}
+	cmd.SetContext(withApp(context.Background(), a))
+	hooks := localHooksFor(cmd)
+	if err := hooks.PostAttach(context.Background(), cmd, localAttachOutcome{}); err != nil {
+		t.Fatal(err)
+	}
+	if !explicitCalled || globalCalled {
+		t.Fatalf("localHooksFor called explicit=%v global=%v, want explicit=true global=false", explicitCalled, globalCalled)
 	}
 }
