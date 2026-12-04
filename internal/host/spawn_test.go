@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -204,6 +205,18 @@ func TestResumeChildInSandboxRefusesLiveStatusSequenceError(t *testing.T) {
 
 func listenMockSupervisorSpawn(t *testing.T, id string, failErr *proto.Error) (getReqs func() []SpawnSocketRequest) {
 	t.Helper()
+	return listenMockSupervisorSpawnHandler(t, id, func(w *proto.Writer, req proto.Request, sr SpawnSocketRequest) {
+		if failErr != nil {
+			_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: false, Error: failErr})
+			return
+		}
+		res, _ := json.Marshal(sr.Manifest)
+		_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+	})
+}
+
+func listenMockSupervisorSpawnHandler(t *testing.T, id string, onSpawn func(w *proto.Writer, req proto.Request, sr SpawnSocketRequest)) (getReqs func() []SpawnSocketRequest) {
+	t.Helper()
 	sock := paths.Socket(id)
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)
@@ -253,12 +266,7 @@ func listenMockSupervisorSpawn(t *testing.T, id string, failErr *proto.Error) (g
 					mu.Lock()
 					reqs = append(reqs, sr)
 					mu.Unlock()
-					if failErr != nil {
-						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: false, Error: failErr})
-						return
-					}
-					res, _ := json.Marshal(sr.Manifest)
-					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
+					onSpawn(w, req, sr)
 					return
 				}
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true})
@@ -362,6 +370,66 @@ func TestSpawnInSandboxEnforcesSecretIsolation(t *testing.T) {
 	}
 	if !slices.Equal(reqs[1].SecretEnv, []string{"EXPOSED_TOKEN=exp-val-2"}) {
 		t.Fatalf("resume SecretEnv = %v, want only [EXPOSED_TOKEN=exp-val-2]", reqs[1].SecretEnv)
+	}
+
+	// 4. Explicit supervisor refusal removes the uncommitted child dir;
+	// a lost transport response after commit retains the live child dir and manifest.
+	pRefuseID := NewID()
+	pRefuse := &Manifest{
+		Schema: 1, ID: pRefuseID, Name: "refuse-app", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := pRefuse.Save(); err != nil {
+		t.Fatal(err)
+	}
+	getRefuseReqs := listenMockSupervisorSpawn(t, pRefuseID, &proto.Error{Code: "spawn_failed", Message: "refused"})
+	if _, err := SpawnInSandbox(NewArgs{In: pRefuseID, Agent: "shell", Argv: []string{"/bin/sh"}}); !errors.As(err, &pe) || pe.Code != "spawn_failed" {
+		t.Fatalf("SpawnInSandbox(refused) = %v, want spawn_failed", err)
+	}
+	refuseReqs := getRefuseReqs()
+	if len(refuseReqs) != 1 {
+		t.Fatalf("refuse spawn requests = %d, want 1", len(refuseReqs))
+	}
+	if _, err := os.Stat(paths.SessionDir(refuseReqs[0].Manifest.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused child session dir still exists: %v", err)
+	}
+
+	pDropID := NewID()
+	pDrop := &Manifest{
+		Schema: 1, ID: pDropID, Name: "drop-app", CreatedAt: now,
+		Agent:  AgentInfo{Kind: "claude", Argv: []string{"claude"}},
+		Cwd:    "/work/app",
+		Status: Status{State: StateWorking, Since: now},
+		Wall:   &WallRecord{Level: api.LevelProcess, Driver: "process"},
+	}
+	if err := pDrop.Save(); err != nil {
+		t.Fatal(err)
+	}
+	getDropReqs := listenMockSupervisorSpawnHandler(t, pDropID, func(_ *proto.Writer, _ proto.Request, sr SpawnSocketRequest) {
+		committed := sr.Manifest
+		committed.Status.State = StateWorking
+		_ = committed.Save()
+		listenFakeSessionSocket(t, committed.ID)
+		// Return without writing TResponse to simulate a dropped connection after commit.
+	})
+	_, dropErr := SpawnInSandbox(NewArgs{In: pDropID, Agent: "shell", Argv: []string{"/bin/sh"}})
+	if !errors.Is(dropErr, io.EOF) {
+		t.Fatalf("SpawnInSandbox(dropped response) = %v, want error wrapping io.EOF", dropErr)
+	}
+	dropReqs := getDropReqs()
+	if len(dropReqs) != 1 {
+		t.Fatalf("dropped spawn requests = %d, want 1", len(dropReqs))
+	}
+	committedID := dropReqs[0].Manifest.ID
+	if !alive(committedID) {
+		t.Fatalf("committed child %s is no longer alive", committedID)
+	}
+	reloaded, err := LoadManifest(committedID)
+	if err != nil || reloaded.Status.State != StateWorking {
+		t.Fatalf("committed child manifest after dropped response = (%+v, %v), want preserved working manifest", reloaded, err)
 	}
 }
 

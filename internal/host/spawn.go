@@ -216,6 +216,7 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		return nil, err
 	}
 	if err := cm.Save(); err != nil {
+		_ = removeSessionDir(paths.SessionDir(id))
 		return nil, err
 	}
 
@@ -224,8 +225,17 @@ func SpawnInSandbox(a NewArgs) (*SessionInfo, error) {
 		SecretEnv: secretEnv,
 	}, 20*time.Second)
 	if err != nil {
-		_ = removeSessionDir(paths.SessionDir(id))
-		return nil, err
+		var pe *proto.Error
+		if errors.As(err, &pe) {
+			if !alive(id) {
+				_ = removeSessionDir(paths.SessionDir(id))
+			}
+			return nil, err
+		}
+		// Transport error or timeout: the supervisor may already have committed
+		// and started the child. Keep its session directory and manifest so a
+		// live session never disappears from inventory.
+		return nil, fmt.Errorf("confirm spawned session %s (it may still be starting or running): %w", id, err)
 	}
 	var updated Manifest
 	if json.Unmarshal(raw, &updated) == nil && updated.ID == id {
