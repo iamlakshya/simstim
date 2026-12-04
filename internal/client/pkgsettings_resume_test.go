@@ -233,4 +233,30 @@ func TestResumeAndResumeSecretsFailClosedOnCorruptConfigAndBadSSHKeys(t *testing
 	if err != nil || len(got) != 1 || got[0] != "KEY_A" {
 		t.Fatalf("scoped.ResumeSecrets = %v (%v), want [KEY_A]", got, err)
 	}
+
+	// (*Conn).Resume must enforce c.Store's on_hosts grant rules even when
+	// called with a plain context and a permissive DefaultStore.
+	if err := os.WriteFile(DefaultStore().SettingsPath(), []byte("[secrets.API_KEY]\nrun = \"echo k\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restricted := newIsolatedTestStore(t)
+	if err := os.MkdirAll(restricted.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(restricted.SettingsPath(), []byte("[secrets.API_KEY]\nrun = \"echo k\"\non_hosts = [\"other\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	connWithStore := &Conn{
+		Host:     Host{Name: "box", Trusted: true},
+		Features: []string{"resume"},
+		Store:    restricted,
+	}
+	_, err = connWithStore.Resume(context.Background(), ResumeArgs{
+		ID:      "abcd2345",
+		Secrets: map[string]api.Secret{"API_KEY": api.Secret("secret")},
+	})
+	var ue *UserError
+	if !errors.As(err, &ue) || ue.Kind != KindRefused {
+		t.Fatalf("connWithStore.Resume err = %v, want KindRefused from c.Store on_hosts", err)
+	}
 }

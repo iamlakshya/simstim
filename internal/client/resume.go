@@ -27,14 +27,8 @@ func (c *Conn) Resume(ctx context.Context, a ResumeArgs) (*ResumeResult, error) 
 	if !c.HasFeature("resume") {
 		return nil, c.tooOldToResume()
 	}
-	if len(a.Secrets) > 0 {
-		s, err := storeFromContext(ctx).LoadSettingsStrict()
-		if err != nil {
-			return nil, err
-		}
-		if err := CheckSecretGrant(s, c.effectiveHost(), sortedSecretKeys(a.Secrets)); err != nil {
-			return nil, err
-		}
+	if err := c.requireSecretGrantCtx(ctx, a.Secrets); err != nil {
+		return nil, err
 	}
 	var r ResumeResult
 	if err := c.Call(ctx, api.OpResume, a, &r); err != nil {
