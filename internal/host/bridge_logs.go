@@ -115,31 +115,57 @@ func (b *bridge) serveSessionLogsWatch(ctx context.Context, req proto.Request, r
 		}
 		return nil
 	}
-	onChange := func(st *link.Stream) error { //nolint:contextcheck // supervisor redaction uses bounded internal timeouts
-		batch := make([]mergedLogRecord, 0, len(states))
-		for _, state := range states {
-			batch = append(batch, state.drain(secrets, since)...)
-		}
-		if len(batch) == 0 {
-			return nil
-		}
-		sortMergedLogRecords(batch)
-		followEntries := make([]api.SessionLogEntry, len(batch))
-		for i, rec := range batch {
-			followEntries[i] = rec.entry
-		}
-		if err := redactEntriesWithSupervisor(m, followEntries); err != nil {
-			return err
-		}
-		capSessionLogEntries(followEntries)
-		for _, e := range followEntries {
-			if err := writeSessionLogFrame(st, e); err != nil {
-				return err
-			}
-		}
-		return nil
+	onChange := func(fctx context.Context, st *link.Stream) error {
+		return drainSessionLogWatch(fctx, m, states, secrets, since, st)
 	}
 	return b.serveBridgeLinkStream(ctx, req.ID, args, r, out, emitSnapshot, args.Follow, dirs, onChange)
+}
+
+func drainSessionLogWatch(ctx context.Context, m *Manifest, states []*sessionLogTailState, secrets []redact.Rule, since time.Time, st *link.Stream) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch := make([]mergedLogRecord, 0, len(states))
+		anyMore := false
+		for _, state := range states {
+			recs, more, err := state.drain(ctx, secrets, since)
+			if err != nil {
+				return err
+			}
+			if more {
+				anyMore = true
+			}
+			batch = append(batch, recs...)
+		}
+		if err := emitSessionLogBatch(m, batch, st); err != nil { //nolint:contextcheck // supervisor redaction uses bounded internal timeouts
+			return err
+		}
+		if !anyMore {
+			return nil
+		}
+	}
+}
+
+func emitSessionLogBatch(m *Manifest, batch []mergedLogRecord, st *link.Stream) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	sortMergedLogRecords(batch)
+	followEntries := make([]api.SessionLogEntry, len(batch))
+	for i, rec := range batch {
+		followEntries[i] = rec.entry
+	}
+	if err := redactEntriesWithSupervisor(m, followEntries); err != nil {
+		return err
+	}
+	capSessionLogEntries(followEntries)
+	for _, e := range followEntries {
+		if err := writeSessionLogFrame(st, e); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func parseSessionLogsRequest(raw json.RawMessage) (args api.SessionLogsArgs, m *Manifest, since time.Time, err error) {
@@ -205,7 +231,7 @@ func readSessionLogEntries(sources []sessionLogSource, secrets []redact.Rule, si
 				path:          src.path,
 				offset:        offset,
 				inode:         inode,
-				maxChunkBytes: maxSessionLogFileBytes,
+				maxChunkBytes: 256 << 10,
 				maxLineBytes:  maxSessionLogRedactBytes,
 			},
 			lastTime: lt,
@@ -225,9 +251,12 @@ func readSessionLogEntries(sources []sessionLogSource, secrets []redact.Rule, si
 func readSessionLogFile(path string, src sessionLogSource, secrets []redact.Rule, since, lastTime time.Time, seq *int) (recs []mergedLogRecord, outTime time.Time, offset int64, inode uint64, err error) {
 	f, err := diag.OpenPlain(path)
 	if err != nil {
-		// Missing or non-regular files (such as supervisor.log on an unwalled
-		// session or setup.log when no setup ran) contribute no entries.
-		return nil, lastTime, 0, 0, nil
+		if errors.Is(err, os.ErrNotExist) {
+			// Missing log files (such as supervisor.log on an unwalled session
+			// or setup.log when no setup ran) contribute no entries.
+			return nil, lastTime, 0, 0, nil
+		}
+		return nil, lastTime, 0, 0, fmt.Errorf("read %s log: %w", src.name, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
@@ -355,10 +384,10 @@ func trimEntriesToFrameBudget[T any](entries []T, budget int) []T {
 	return slices.Clone(entries[start:])
 }
 
-func (s *sessionLogTailState) drain(secrets []redact.Rule, since time.Time) []mergedLogRecord {
+func (s *sessionLogTailState) drain(ctx context.Context, secrets []redact.Rule, since time.Time) ([]mergedLogRecord, bool, error) {
 	var recs []mergedLogRecord
 	seq := 0
-	_ = s.tail.drain(func(line []byte, oversized bool, fi os.FileInfo) error {
+	more, err := s.tail.drain(ctx, func(line []byte, oversized bool, fi os.FileInfo) error {
 		if oversized {
 			line = []byte(oversizedLogLineNotice + "\n")
 		}
@@ -371,7 +400,10 @@ func (s *sessionLogTailState) drain(secrets []redact.Rule, since time.Time) []me
 		}
 		return nil
 	})
-	return recs
+	if err != nil {
+		return nil, false, err
+	}
+	return recs, more, nil
 }
 
 func writeSessionLogFrame(st *link.Stream, e api.SessionLogEntry) error {

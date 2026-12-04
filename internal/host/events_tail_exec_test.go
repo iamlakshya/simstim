@@ -3,6 +3,7 @@ package host
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,17 +41,33 @@ func TestBoundedFileTailerDrainsLargeBurstInOnePass(t *testing.T) {
 		maxLineBytes:  4 << 10,
 	}
 	var got []string
-	if err := tail.drain(func(line []byte, oversized bool, _ os.FileInfo) error {
+	collect := func(line []byte, oversized bool, _ os.FileInfo) error {
 		if oversized {
 			t.Fatalf("unexpected oversized line")
 		}
 		got = append(got, string(bytes.TrimSpace(line)))
 		return nil
-	}); err != nil {
-		t.Fatalf("drain: %v", err)
+	}
+	// A single drain call respects maxChunkBytes and reports more=true.
+	more, err := tail.drain(context.Background(), collect)
+	if err != nil {
+		t.Fatalf("first drain: %v", err)
+	}
+	if !more || tail.offset != 32<<10 {
+		t.Fatalf("first drain = (more=%v, offset=%d), want (true, %d)", more, tail.offset, 32<<10)
+	}
+	// Cancelled context stops drain immediately.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, cerr := tail.drain(cctx, collect); !errors.Is(cerr, context.Canceled) {
+		t.Fatalf("cancelled drain err = %v, want context.Canceled", cerr)
+	}
+	// drainAll finishes remaining bounded batches without waiting for another event.
+	if err := tail.drainAll(context.Background(), collect); err != nil {
+		t.Fatalf("drainAll: %v", err)
 	}
 	if len(got) != totalLines {
-		t.Fatalf("drained %d lines in one pass, want %d", len(got), totalLines)
+		t.Fatalf("drained %d lines across bounded batches, want %d", len(got), totalLines)
 	}
 	if got[0] != fmt.Sprintf("line-0000 %s", strings.Repeat("a", 140)) ||
 		got[totalLines-1] != fmt.Sprintf("line-%04d %s", totalLines-1, strings.Repeat("a", 140)) {
@@ -58,6 +75,45 @@ func TestBoundedFileTailerDrainsLargeBurstInOnePass(t *testing.T) {
 	}
 	if tail.offset != int64(buf.Len()) {
 		t.Fatalf("offset = %d, want %d", tail.offset, buf.Len())
+	}
+
+	// Non-absent open errors (such as a symlink rejected by diag.OpenPlain)
+	// surface from both boundedFileTailer.drain and readSessionLogFile.
+	badPath := filepath.Join(dir, "bad.log")
+	if err := os.Symlink(logPath, badPath); err != nil {
+		t.Fatal(err)
+	}
+	badTail := &boundedFileTailer{path: badPath}
+	if _, err := badTail.drain(context.Background(), collect); err == nil {
+		t.Fatal("boundedFileTailer.drain swallowed symlink open error")
+	}
+	seq := 0
+	if _, _, _, _, err := readSessionLogFile(badPath, sessionLogSource{name: api.LogSourceHolder}, nil, time.Time{}, time.Time{}, &seq); err == nil {
+		t.Fatal("readSessionLogFile swallowed symlink open error")
+	}
+
+	// openBoundedTailReader returns non-EOF read errors instead of treating
+	// them as clean EOF, and advances offset across a newline-free tail window.
+	noNL := filepath.Join(dir, "nonl.log")
+	if err := os.WriteFile(noNL, bytes.Repeat([]byte("x"), 200), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rf, err := os.Open(noNL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, off, done, err := openBoundedTailReader(rf, 200, 64, 128, "nonl")
+	_ = rf.Close()
+	if err != nil || !done || off != 200 {
+		t.Fatalf("openBoundedTailReader(no newline) = (off=%d, done=%v, err=%v), want (200, true, nil)", off, done, err)
+	}
+	wf, err := os.OpenFile(noNL, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wf.Close()
+	if _, _, _, err := openBoundedTailReader(wf, 200, 64, 128, "writeonly"); err == nil {
+		t.Fatal("openBoundedTailReader swallowed read error on write-only fd")
 	}
 }
 

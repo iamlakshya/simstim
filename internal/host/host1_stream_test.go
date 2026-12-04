@@ -157,7 +157,7 @@ func TestBoundedFileTailerHandlesOversizedLinesAndRotation(t *testing.T) {
 		seen = append(seen, strings.TrimSpace(string(line)))
 		return nil
 	}
-	if err := tail.drain(collect); err != nil {
+	if err := tail.drainAll(context.Background(), collect); err != nil {
 		t.Fatal(err)
 	}
 	if len(tail.partial) != 0 || !tail.droppingOversized {
@@ -171,7 +171,7 @@ func TestBoundedFileTailerHandlesOversizedLinesAndRotation(t *testing.T) {
 	}
 	_, _ = f.WriteString("tail\nnormal-1\n")
 	_ = f.Close()
-	if err := tail.drain(collect); err != nil {
+	if err := tail.drainAll(context.Background(), collect); err != nil {
 		t.Fatal(err)
 	}
 	if oversizedCount != 1 || len(seen) != 1 || seen[0] != "normal-1" {
@@ -185,7 +185,7 @@ func TestBoundedFileTailerHandlesOversizedLinesAndRotation(t *testing.T) {
 	if err := os.WriteFile(p, []byte("rotated-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := tail.drain(collect); err != nil {
+	if err := tail.drainAll(context.Background(), collect); err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) != 2 || seen[1] != "rotated-1" {

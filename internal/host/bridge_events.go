@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,6 +55,9 @@ func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *buf
 				startInode = fileInode(fi)
 			}
 			_ = f.Close()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			b.reply(req.ID, nil, UserError("events_read", "cannot read host events: "+err.Error(), "Check permissions on "+homeRel(logPath, "")+" and try again."))
+			return false
 		}
 	}
 
@@ -61,7 +65,7 @@ func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *buf
 		path:          logPath,
 		offset:        startOffset,
 		inode:         startInode,
-		maxChunkBytes: maxSessionLogFileBytes,
+		maxChunkBytes: 256 << 10,
 		maxLineBytes:  maxEventsReadBuffer,
 	}
 
@@ -77,8 +81,8 @@ func (b *bridge) serveEventsWatch(ctx context.Context, req proto.Request, r *buf
 		}
 		return nil
 	}
-	onChange := func(st *link.Stream) error {
-		return tail.drain(func(raw []byte, oversized bool, _ os.FileInfo) error {
+	onChange := func(fctx context.Context, st *link.Stream) error {
+		return tail.drainAll(fctx, func(raw []byte, oversized bool, _ os.FileInfo) error {
 			if oversized {
 				return nil
 			}

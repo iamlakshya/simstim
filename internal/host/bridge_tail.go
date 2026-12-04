@@ -145,7 +145,7 @@ func (b *bridge) serveBridgeLinkStream(
 	emitSnapshot func(st *link.Stream) error,
 	follow bool,
 	watchDirs []string,
-	onChange func(st *link.Stream) error,
+	onChange func(ctx context.Context, st *link.Stream) error,
 ) bool {
 	if err := b.writeJSON(proto.TResponse, proto.Response{ID: reqID, OK: true}); err != nil {
 		b.failTransport(err)
@@ -170,7 +170,10 @@ func (b *bridge) serveBridgeLinkStream(
 	defer st.Close()
 
 	if emitSnapshot != nil {
-		if err := emitSnapshot(st); err != nil {
+		if serr := emitSnapshot(st); serr != nil {
+			if ctx.Err() == nil && !st.PeerGone() {
+				_ = st.CloseRefused()
+			}
 			return true
 		}
 	}
@@ -207,9 +210,14 @@ func (b *bridge) serveBridgeLinkStream(
 		}
 	}()
 
-	_ = watchLogDirs(fctx, watchDirs, func() error { return onChange(st) })
+	werr := watchLogDirs(fctx, watchDirs, func() error { return onChange(fctx, st) })
+	streamErr := werr != nil && ctx.Err() == nil && fctx.Err() == nil && !st.PeerGone()
 	fcancel()
-	_ = st.Close()
+	if streamErr {
+		_ = st.CloseRefused()
+	} else {
+		_ = st.Close()
+	}
 	_ = cliLink.Close()
 	watchWG.Wait()
 	return true
@@ -257,15 +265,26 @@ type boundedFileTailer struct {
 	droppingOversized bool
 }
 
-func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os.FileInfo) error) error {
+// drain reads at most maxChunkBytes from t.path, honouring ctx cancellation,
+// and reports whether additional unread bytes remain in the file so callers can
+// continue draining bounded batches without waiting for another watch event.
+func (t *boundedFileTailer) drain(ctx context.Context, onLine func(line []byte, oversized bool, fi os.FileInfo) error) (more bool, err error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
 	f, err := diag.OpenPlain(t.path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open %s: %w", t.path, err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil
+		return false, fmt.Errorf("stat %s: %w", t.path, err)
 	}
 	ino := fileInode(fi)
 	if (t.inode != 0 && ino != 0 && ino != t.inode) || fi.Size() < t.offset {
@@ -276,10 +295,10 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 	}
 	remaining := fi.Size() - t.offset
 	if remaining <= 0 {
-		return nil
+		return false, nil
 	}
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
-		return nil
+		return false, fmt.Errorf("seek %s: %w", t.path, err)
 	}
 	maxChunk := t.maxChunkBytes
 	if maxChunk <= 0 {
@@ -291,18 +310,50 @@ func (t *boundedFileTailer) drain(onLine func(line []byte, oversized bool, fi os
 	}
 	t.inode = ino
 
-	chunkCap := min(maxChunk, int64(64<<10))
-	buf := make([]byte, chunkCap)
-	lr := io.LimitReader(f, remaining)
+	batchLimit := min(remaining, maxChunk)
+	readTotal, err := t.readBatch(ctx, f, batchLimit, maxLine, fi, onLine)
+	if err != nil {
+		return false, err
+	}
+	return remaining > batchLimit && readTotal >= batchLimit, nil
+}
+
+func (t *boundedFileTailer) readBatch(ctx context.Context, f io.Reader, batchLimit int64, maxLine int, fi os.FileInfo, onLine func(line []byte, oversized bool, fi os.FileInfo) error) (int64, error) {
+	buf := make([]byte, min(batchLimit, int64(64<<10)))
+	lr := io.LimitReader(f, batchLimit)
+	var readTotal int64
 	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return readTotal, err
+			}
+		}
 		n, rerr := lr.Read(buf)
+		readTotal += int64(n)
 		if n > 0 {
 			if err := t.consumeChunk(buf[:n], maxLine, fi, onLine); err != nil {
-				return err
+				return readTotal, err
 			}
 		}
 		if rerr != nil {
-			return nil
+			if errors.Is(rerr, io.EOF) {
+				return readTotal, nil
+			}
+			return readTotal, fmt.Errorf("read %s: %w", t.path, rerr)
+		}
+	}
+}
+
+func (t *boundedFileTailer) drainAll(ctx context.Context, onLine func(line []byte, oversized bool, fi os.FileInfo) error) error {
+	for {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		more, err := t.drain(ctx, onLine)
+		if err != nil || !more {
+			return err
 		}
 	}
 }
@@ -359,15 +410,12 @@ func openBoundedTailReader(f *os.File, size, maxFileBytes int64, maxLineBytes in
 	}
 	// Discard the partial first line after seeking into the tail window.
 	_, complete, _, rawLen, rerr := readBoundedLine(r, maxLineBytes)
-	if !complete {
-		return r, offset, true, nil
+	if rerr != nil && !errors.Is(rerr, io.EOF) {
+		return nil, 0, false, fmt.Errorf("scan %s: %w", label, rerr)
 	}
 	offset += rawLen
-	if rerr != nil {
-		if errors.Is(rerr, io.EOF) {
-			return r, offset, true, nil
-		}
-		return nil, 0, false, fmt.Errorf("scan %s: %w", label, rerr)
+	if !complete || errors.Is(rerr, io.EOF) {
+		return r, offset, true, nil
 	}
 	return r, offset, false, nil
 }

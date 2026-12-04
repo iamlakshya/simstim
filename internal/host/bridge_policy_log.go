@@ -68,7 +68,7 @@ func (b *bridge) servePolicyLogWatch(ctx context.Context, req proto.Request, r *
 		path:          logPath,
 		offset:        startOffset,
 		inode:         startInode,
-		maxChunkBytes: maxPolicyLogFileBytes,
+		maxChunkBytes: 256 << 10,
 		maxLineBytes:  maxPolicyLogLineBytes,
 	}
 	emitSnapshot := func(st *link.Stream) error {
@@ -83,8 +83,8 @@ func (b *bridge) servePolicyLogWatch(ctx context.Context, req proto.Request, r *
 		}
 		return nil
 	}
-	onChange := func(st *link.Stream) error {
-		return tail.drain(func(raw []byte, oversized bool, _ os.FileInfo) error {
+	onChange := func(fctx context.Context, st *link.Stream) error {
+		return tail.drainAll(fctx, func(raw []byte, oversized bool, _ os.FileInfo) error {
 			if oversized {
 				return nil
 			}

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -284,6 +286,73 @@ func TestBridgeSessionLogsWatchFollowsAppendsAndRotation(t *testing.T) {
 	appendLine(t, paths.HolderLog(id),
 		"time="+now.Add(time.Second).Format(time.RFC3339)+" level=INFO msg=\"after rotation\"\n")
 	waitEntry(api.LogSourceHolder, "after rotation")
+
+	// Replacing a watched log file with a symlink triggers a drain error on
+	// follow; serveBridgeLinkStream must refuse the stream (link.ErrRefused)
+	// rather than closing cleanly as EOF.
+	scanErrCh := make(chan error, 1)
+	if err := os.Remove(paths.HolderLog(id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(paths.SetupLog(id), paths.HolderLog(id)); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the scanner check using a fresh bridge stream directly.
+	_ = st.Close()
+	_ = cliLink.Close()
+
+	cliConn2, srvConn2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = cliConn2.Close()
+		_ = srvConn2.Close()
+	})
+	go func() {
+		b2 := &bridge{w: proto.NewWriter(srvConn2), rawIn: srvConn2}
+		b2.serveBridgeLinkStream(
+			context.Background(),
+			1,
+			api.SessionLogsArgs{ID: id, Follow: true},
+			bufio.NewReader(srvConn2),
+			srvConn2,
+			nil,
+			true,
+			[]string{filepath.Dir(paths.HolderLog(id))},
+			func(context.Context, *link.Stream) error {
+				return errors.New("redaction failed")
+			},
+		)
+		_ = srvConn2.Close()
+	}()
+	br2 := bufio.NewReader(cliConn2)
+	if _, err := proto.Read(br2); err != nil {
+		t.Fatalf("read error-stream response: %v", err)
+	}
+	cliLink2 := link.New(&bufferedNetConn{Conn: cliConn2, br: br2}, link.Guest, link.Options{
+		Opener:               link.BridgeOpener(),
+		AllowVersionMismatch: true,
+		MaxSupervisorStreams: 4,
+		MaxGuestStreams:      1,
+	})
+	defer cliLink2.Close()
+	st2, err := cliLink2.Accept(actx)
+	if err != nil {
+		t.Fatalf("Accept error stream: %v", err)
+	}
+	defer st2.Close()
+	go func() {
+		sc := bufio.NewScanner(st2)
+		for sc.Scan() {
+		}
+		scanErrCh <- sc.Err()
+	}()
+	select {
+	case serr := <-scanErrCh:
+		if !errors.Is(serr, link.ErrRefused) {
+			t.Fatalf("follow stream error = %v, want link.ErrRefused", serr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for refused follow stream")
+	}
 }
 
 func writeSessionLogFixture(t *testing.T, path, body string) {
