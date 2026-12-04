@@ -338,7 +338,7 @@ func TestFailedMemoryRestoreRequiresConfirmedKillAndDestroyBeforeColdBoot(t *tes
 			startErr: errors.New("restore vmm failed"),
 			killErr:  errors.New("VMM did not exit within 5s"),
 		}
-		err := RunWith(id, sb, Options{
+		err := runTestSupervisor(id, sb, Options{
 			RestoreMemory: true,
 			ColdSandbox: func() (Sandbox, error) {
 				t.Fatal("ColdSandbox must not be called when restore Kill fails")
@@ -391,7 +391,7 @@ func TestFailedMemoryRestoreRequiresConfirmedKillAndDestroyBeforeColdBoot(t *tes
 			startErr: errors.New("vmm start failed"),
 			killErr:  errors.New("vmm kill failed"),
 		}
-		err := RunWith(id, sb, Options{BootTimeout: 200 * time.Millisecond})
+		err := runTestSupervisor(id, sb, Options{BootTimeout: 200 * time.Millisecond})
 		if err == nil {
 			t.Fatal("RunWith succeeded despite startErr")
 		}
