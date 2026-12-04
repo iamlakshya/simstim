@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/pkg/sftp"
 	"github.com/spf13/cobra"
@@ -15,6 +17,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/review"
+)
+
+var (
+	cpOpenTimeout     = 60 * time.Second
+	cpTransferTimeout = 10 * time.Minute
 )
 
 func cpCmd() *cobra.Command {
@@ -85,6 +92,47 @@ func runCPDirection(cmd *cobra.Command, settings client.Settings, target, direct
 	return runCPDirectionWith(cmd, settings, target, direction, srcArg, dstArg, remotePath, opt, asJSON, client.OpenSessionSFTP)
 }
 
+type cpTransferGuard struct {
+	timeout  time.Duration
+	onExpire func()
+	mu       sync.Mutex
+	timer    *time.Timer
+	expired  atomic.Bool
+}
+
+func newCPTransferGuard(timeout time.Duration, onExpire func()) *cpTransferGuard {
+	g := &cpTransferGuard{timeout: timeout, onExpire: onExpire}
+	g.arm()
+	return g
+}
+
+func (g *cpTransferGuard) arm() {
+	if g.timeout <= 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.timer != nil {
+		g.timer.Stop()
+	}
+	g.timer = time.AfterFunc(g.timeout, func() {
+		g.expired.Store(true)
+		g.onExpire()
+	})
+}
+
+func (g *cpTransferGuard) stop() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.timer != nil {
+		g.timer.Stop()
+	}
+}
+
+func (g *cpTransferGuard) timedOut() bool {
+	return g.expired.Load()
+}
+
 func runCPDirectionWith(
 	cmd *cobra.Command,
 	settings client.Settings,
@@ -101,8 +149,22 @@ func runCPDirectionWith(
 		return err
 	}
 	ctx := cmd.Context()
-	sc, closer, err := openSFTP(ctx, h, s)
+	openTimeout := cpOpenTimeout
+	openCtx, openCancel := context.WithTimeout(ctx, openTimeout)
+	sc, closer, err := openSFTP(openCtx, h, s)
+	openCancel()
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(openCtx.Err(), context.DeadlineExceeded) {
+			var ue *client.UserError
+			if !errors.As(err, &ue) {
+				return &client.UserError{
+					Msg:  fmt.Sprintf("opening SFTP to %s timed out after %s", h.Name, openTimeout),
+					Hint: brand.Name + " host doctor " + client.ShellQuote(h.Name),
+					Code: "cp_timeout",
+					Kind: client.KindTimeout,
+				}
+			}
+		}
 		return err
 	}
 	var closeOnce sync.Once
@@ -110,11 +172,25 @@ func runCPDirectionWith(
 		closeOnce.Do(func() { _ = closer.Close() })
 	}
 	stopCancel := context.AfterFunc(ctx, closeSFTP)
+	transferTimeout := cpTransferTimeout
+	guard := newCPTransferGuard(transferTimeout, closeSFTP)
 	defer func() {
+		guard.stop()
 		stopCancel()
 		closeSFTP()
 	}()
 	sopt := sessionCopyOptions(opt, s)
+	if sopt.ConfirmFlagged != nil {
+		origConfirm := sopt.ConfirmFlagged
+		sopt.ConfirmFlagged = func(r review.Result) (bool, error) {
+			guard.stop()
+			ok, cerr := origConfirm(r)
+			if cerr == nil && ok {
+				guard.arm()
+			}
+			return ok, cerr
+		}
+	}
 	var res client.CopyResult
 	wherePrefix := "to"
 	if direction == "from_session" {
@@ -123,12 +199,21 @@ func runCPDirectionWith(
 	} else {
 		res, err = client.CopyToSFTP(sc, srcArg, remotePath, sopt)
 	}
+	guard.stop()
 	stopCancel()
 	closeSFTP()
 	if err != nil {
 		var ce *cancelError
 		if ctx.Err() != nil && !errors.Is(err, errInterrupted) && !errors.As(err, &ce) {
 			return ctx.Err()
+		}
+		if guard.timedOut() && !errors.Is(err, errInterrupted) && !errors.As(err, &ce) {
+			return &client.UserError{
+				Msg:  fmt.Sprintf("copy %s %s timed out after %s", wherePrefix, h.Name, transferTimeout),
+				Hint: brand.Name + " host doctor " + client.ShellQuote(h.Name),
+				Code: "cp_timeout",
+				Kind: client.KindTimeout,
+			}
 		}
 		return err
 	}

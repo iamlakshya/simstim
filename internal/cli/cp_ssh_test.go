@@ -303,10 +303,10 @@ func TestCPDirectionCancelsStalledTransferAndDropsDiscoveryDeadline(t *testing.T
 			attachIO(cmd, ios)
 			cmd.SetContext(withApp(withIO(ctx, ios), defaultApp()))
 
-			var openHasDeadline bool
+			var openCtx context.Context
 			var closer *stalledSFTPCloser
 			openSFTP := func(octx context.Context, _ client.Host, _ *client.Session) (*sftp.Client, io.Closer, error) {
-				_, openHasDeadline = octx.Deadline()
+				openCtx = octx
 				var sc *sftp.Client
 				sc, closer = newStalledSFTPClient(t)
 				go func() {
@@ -331,8 +331,11 @@ func TestCPDirectionCancelsStalledTransferAndDropsDiscoveryDeadline(t *testing.T
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("runCPDirectionWith(%s) err = %v, want context.Canceled", dir, err)
 			}
-			if openHasDeadline {
-				t.Fatalf("runCPDirectionWith(%s) inherited withSession 60s deadline into openSFTP", dir)
+			if _, ok := openCtx.Deadline(); !ok {
+				t.Fatalf("runCPDirectionWith(%s) passed unbounded context to openSFTP", dir)
+			}
+			if !errors.Is(openCtx.Err(), context.Canceled) {
+				t.Fatalf("runCPDirectionWith(%s) did not cancel openCtx immediately after openSFTP returned: %v", dir, openCtx.Err())
 			}
 			if closer == nil || closer.calls.Load() != 1 {
 				t.Fatalf("closer.Close() calls = %v, want exactly 1", closer)
@@ -342,4 +345,51 @@ func TestCPDirectionCancelsStalledTransferAndDropsDiscoveryDeadline(t *testing.T
 			}
 		})
 	}
+
+	t.Run("handshake_timeout_bounds_openSFTP", func(t *testing.T) {
+		origOpen := cpOpenTimeout
+		cpOpenTimeout = 10 * time.Millisecond
+		t.Cleanup(func() { cpOpenTimeout = origOpen })
+
+		cmd := cpCmd()
+		ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: io.Discard}
+		attachIO(cmd, ios)
+		cmd.SetContext(withApp(withIO(context.Background(), ios), defaultApp()))
+
+		openSFTP := func(octx context.Context, _ client.Host, _ *client.Session) (*sftp.Client, io.Closer, error) {
+			<-octx.Done()
+			return nil, nil, octx.Err()
+		}
+		err := runCPDirectionWith(cmd, client.Settings{}, "box/"+id, "from_session", localFile, localDst, "stalled.txt", client.CopyOptions{MaxBytes: 1 << 20}, false, openSFTP)
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "cp_timeout" || ue.Kind != client.KindTimeout {
+			t.Fatalf("handshake timeout err = %v, want cp_timeout/KindTimeout", err)
+		}
+	})
+
+	t.Run("transfer_timeout_closes_stalled_sftp", func(t *testing.T) {
+		origTransfer := cpTransferTimeout
+		cpTransferTimeout = 20 * time.Millisecond
+		t.Cleanup(func() { cpTransferTimeout = origTransfer })
+
+		cmd := cpCmd()
+		ios := &IOStreams{In: strings.NewReader(""), Out: io.Discard, ErrOut: io.Discard}
+		attachIO(cmd, ios)
+		cmd.SetContext(withApp(withIO(context.Background(), ios), defaultApp()))
+
+		var closer *stalledSFTPCloser
+		openSFTP := func(_ context.Context, _ client.Host, _ *client.Session) (*sftp.Client, io.Closer, error) {
+			var sc *sftp.Client
+			sc, closer = newStalledSFTPClient(t)
+			return sc, closer, nil
+		}
+		err := runCPDirectionWith(cmd, client.Settings{}, "box/"+id, "from_session", localFile, localDst, "stalled.txt", client.CopyOptions{MaxBytes: 1 << 20}, false, openSFTP)
+		var ue *client.UserError
+		if !errors.As(err, &ue) || ue.Code != "cp_timeout" || ue.Kind != client.KindTimeout {
+			t.Fatalf("transfer timeout err = %v, want cp_timeout/KindTimeout", err)
+		}
+		if closer == nil || closer.calls.Load() != 1 {
+			t.Fatalf("closer.Close() calls = %v, want 1", closer)
+		}
+	})
 }
