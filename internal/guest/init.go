@@ -175,17 +175,17 @@ func RunConnWithOptions(conn net.Conn, runDir string, opts RunOptions) error {
 		return err
 	}
 	r := &runner{
-		runDir:         runDir,
-		opts:           opts,
+		runDir:          runDir,
+		opts:            opts,
 		holders:         map[string]*managedHolder{},
 		stoppingHolders: map[*managedHolder]struct{}{},
 		starting:        map[string]*startingHolder{},
-		managed:        map[int]struct{}{},
-		execs:          map[string]*pendingExec{},
-		freezer:        newFSFreezer(opts),
-		shutdownDone:   make(chan struct{}),
-		nextConnNotify: make(chan struct{}, 1),
-		stopCh:         make(chan struct{}),
+		managed:         map[int]struct{}{},
+		execs:           map[string]*pendingExec{},
+		freezer:         newFSFreezer(opts),
+		shutdownDone:    make(chan struct{}),
+		nextConnNotify:  make(chan struct{}, 1),
+		stopCh:          make(chan struct{}),
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())
 	defer runCancel()

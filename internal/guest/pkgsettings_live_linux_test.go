@@ -23,10 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 // TestLiveHostAPackageManagersInBwrap is an opt-in live proof run on host-a

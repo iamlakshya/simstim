@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 func socketpairStream() ([2]int, error) {

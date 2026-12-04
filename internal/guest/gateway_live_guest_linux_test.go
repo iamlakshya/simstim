@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
-	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/egress"
 	"github.com/iamlakshya/simstim/internal/link"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 type guestLinkOpener struct {

@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/sandbox"
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
+	"github.com/iamlakshya/simstim/internal/sandbox"
 )
 
 var updateGolden = flag.Bool("update-golden", false, "rewrite testdata/pkgsettings.golden")
