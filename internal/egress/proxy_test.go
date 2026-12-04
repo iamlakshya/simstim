@@ -140,7 +140,15 @@ func proxyClientOverEgress(cli *Client, pool *x509.CertPool) *http.Client {
 				return url.Parse("http://egress.local:3128")
 			},
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return cli.OpenEgress(ctx, StreamHeader{Via: "explicit"})
+				st, err := cli.OpenEgress(ctx, StreamHeader{Via: "explicit"})
+				if err != nil {
+					return nil, err
+				}
+				// Mirror production guest/proxy.go (where TLS runs over TCP, not a raw
+				// link.Stream): crypto/tls.Conn.closeNotify sets SetWriteDeadline(now)
+				// right before Close(), which would otherwise cause link.Stream.Close
+				// to time out linger and emit closeRefused instead of closeBoth.
+				return &tlsCloseConn{Conn: st}, nil
 			},
 			TLSClientConfig: &tls.Config{RootCAs: pool},
 		},

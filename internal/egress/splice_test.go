@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/link"
 )
 
 type trackCloseConn struct {
@@ -291,6 +293,81 @@ func TestSpliceTunnelPolicyEvictionDoesNotChargeReplayAndWrites403AndAudits(t *t
 		defer auditMu.Unlock()
 		if len(events) != 1 || events[0].Status != http.StatusBadGateway || events[0].Decision != "error" || !strings.Contains(events[0].Why, readErr.Error()) {
 			t.Fatalf("audit events = %+v, want 502 error containing %q", events, readErr.Error())
+		}
+	})
+
+	t.Run("guest_link_refused_audits_502_error", func(t *testing.T) {
+		eng, err := NewEngine(Config{
+			Session: "s/splice-refused",
+			Sandbox: SandboxConfig{Preset: PresetLocked},
+			Network: NetworkConfig{Allow: []string{"refused.example:443"}},
+		})
+		if err != nil {
+			t.Fatalf("NewEngine: %v", err)
+		}
+		var (
+			auditMu sync.Mutex
+			events  []AuditEvent
+		)
+		upClient, upServer := net.Pipe()
+		defer func() { _ = upServer.Close() }()
+		dialer := NewSafeDialer(nil, eng)
+		dialer.Dial = func(context.Context, string, string) (net.Conn, error) {
+			return upClient, nil
+		}
+		srv, err := NewServer(ServerOptions{
+			Engine: eng,
+			Dialer: dialer,
+			Audit: func(ev AuditEvent) {
+				auditMu.Lock()
+				events = append(events, ev)
+				auditMu.Unlock()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(srv.Close)
+
+		supPipe, egPipe := net.Pipe()
+		supSess := link.New(supPipe, link.Supervisor, link.Options{Opener: EgressOpener()})
+		egSess := link.New(egPipe, link.Guest, link.Options{Opener: EgressOpener()})
+		t.Cleanup(func() {
+			_ = supSess.Close()
+			_ = egSess.Close()
+		})
+
+		acceptCh := make(chan *link.Stream, 1)
+		go func() {
+			st, aerr := egSess.Accept(context.Background())
+			if aerr == nil {
+				acceptCh <- st
+			}
+		}()
+		guestSt, err := supSess.Open(context.Background(), link.KindEgress, StreamHeader{Via: "explicit"})
+		if err != nil {
+			t.Fatalf("Open egress stream: %v", err)
+		}
+		egressSt := <-acceptCh
+
+		done := make(chan struct{})
+		dec := Decision{Action: ActionAllow, Mode: ModeSplice, Rule: "allow:refused.example:443"}
+		go func() {
+			defer close(done)
+			srv.runSpliceTunnel(context.Background(), egressSt, []netip.Addr{netip.MustParseAddr("93.184.216.34")}, "refused.example", 443, http.MethodConnect, dec, nil, false)
+		}()
+
+		// Resetting the guest link stream with CloseRefused must be preserved
+		// as a transfer error (HTTP 502), never masked as HTTP 200 allow.
+		if err := guestSt.CloseRefused(); err != nil {
+			t.Fatalf("CloseRefused: %v", err)
+		}
+		<-done
+
+		auditMu.Lock()
+		defer auditMu.Unlock()
+		if len(events) != 1 || events[0].Status != http.StatusBadGateway || events[0].Decision != "error" || !strings.Contains(events[0].Why, link.ErrRefused.Error()) {
+			t.Fatalf("audit events = %+v, want 502 error containing %q", events, link.ErrRefused.Error())
 		}
 	})
 }

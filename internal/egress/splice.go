@@ -158,12 +158,6 @@ func spliceConnsWithBudget(ctx context.Context, client, upstream net.Conn, host 
 			up, upErr = io.Copy(upstream, client)
 		}
 		if upErr != nil {
-			if isGuestLinkClose(upErr) {
-				upErr = nil
-				upClosedUpstream.Store(true)
-				_ = upstream.Close()
-				return
-			}
 			_ = client.Close()
 			_ = upstream.Close()
 			return
@@ -179,7 +173,7 @@ func spliceConnsWithBudget(ctx context.Context, client, upstream net.Conn, host 
 		defer wg.Done()
 		down, downErr = io.Copy(client, upstream)
 		if downErr != nil {
-			if isGuestLinkClose(downErr) {
+			if isPeerStreamClose(downErr) {
 				downErr = nil
 				downClosedClient.Store(true)
 				_ = client.Close()
@@ -209,8 +203,8 @@ func isExpectedSpliceClose(err error) bool {
 	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
 }
 
-func isGuestLinkClose(err error) bool {
-	return errors.Is(err, link.ErrPeerClosed) || errors.Is(err, link.ErrRefused) || errors.Is(err, link.ErrLinkClosed)
+func isPeerStreamClose(err error) bool {
+	return errors.Is(err, link.ErrPeerClosed)
 }
 
 func pickSpliceCopyErr(ctx context.Context, upErr, downErr error, upClosedUpstream, downClosedClient bool) error {
@@ -221,10 +215,10 @@ func pickSpliceCopyErr(ctx context.Context, upErr, downErr error, upClosedUpstre
 		downErr = nil
 	}
 	if ctx.Err() != nil {
-		if upErr != nil && isExpectedSpliceClose(upErr) {
+		if upErr != nil && (isExpectedSpliceClose(upErr) || errors.Is(upErr, link.ErrLinkClosed)) {
 			upErr = nil
 		}
-		if downErr != nil && isExpectedSpliceClose(downErr) {
+		if downErr != nil && (isExpectedSpliceClose(downErr) || errors.Is(downErr, link.ErrLinkClosed)) {
 			downErr = nil
 		}
 	}
