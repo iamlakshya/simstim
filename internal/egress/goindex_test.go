@@ -631,3 +631,172 @@ func TestGoIndexMirrorOverflowNeverAdvancesLastTSOrFailsOpen(t *testing.T) {
 		t.Fatalf("stale entries remaining after overflowed refreshOnce prune = %d, want 0", remaining)
 	}
 }
+
+func TestGoIndexMirrorExpandedWindowRetainsEntries(t *testing.T) {
+	baseNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	t.Run("capacity pruning respects reserved expanded window", func(t *testing.T) {
+		var phase atomic.Int32
+		rt := goIndexRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, ".info"):
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"Version":"v1.0.0"}`)),
+					Header:     make(http.Header),
+				}, nil
+			case r.URL.Path == "/index":
+				var body string
+				if phase.Load() == 0 {
+					t1 := baseNow.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+					t2 := baseNow.Add(-1 * time.Hour).Format(time.RFC3339Nano)
+					body = fmt.Sprintf(
+						"{\"Path\":\"example.com/recent1\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n"+
+							"{\"Path\":\"example.com/recent2\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n",
+						t1, t2,
+					)
+				} else {
+					tOld1 := baseNow.Add(-48 * time.Hour).Format(time.RFC3339Nano)
+					tOld2 := baseNow.Add(-47 * time.Hour).Format(time.RFC3339Nano)
+					tOld3 := baseNow.Add(-46 * time.Hour).Format(time.RFC3339Nano)
+					body = fmt.Sprintf(
+						"{\"Path\":\"example.com/target\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n"+
+							"{\"Path\":\"example.com/old2\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n"+
+							"{\"Path\":\"example.com/old3\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n",
+						tOld1, tOld2, tOld3,
+					)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     make(http.Header),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("not found")),
+					Header:     make(http.Header),
+				}, nil
+			}
+		})
+
+		m := NewGoIndexMirror(GoIndexOptions{
+			Transport:       rt,
+			Now:             func() time.Time { return baseNow },
+			MaxEntries:      4,
+			LookupTimeout:   5 * time.Second,
+			WaitTimeout:     2 * time.Second,
+			PollInterval:    10 * time.Millisecond,
+			RefreshInterval: time.Hour,
+		})
+		defer m.Close()
+
+		// Seed 24h window with 2 entries.
+		if err := m.ensureSeeded(context.Background(), 24*time.Hour); err != nil {
+			t.Fatalf("seed 24h: %v", err)
+		}
+		phase.Store(1)
+
+		// Expanding to 72h adds 3 entries at ~48h ago (total 5 > MaxEntries=4).
+		// None of the 48h-old entries may be pruned against the old 24h window;
+		// Check must fail closed with errGoIndexCapacity and must not publish 72h.
+		_, tooYoung, err := m.Check(context.Background(), "example.com/target", "example.com/target", "v1.0.0", "v1.0.0", 72*time.Hour)
+		if !errors.Is(err, errGoIndexCapacity) {
+			t.Fatalf("Check(72h) = (tooYoung=%v, err=%v), want errGoIndexCapacity", tooYoung, err)
+		}
+		m.mu.Lock()
+		gotDur := m.windowDur
+		m.mu.Unlock()
+		if gotDur != 24*time.Hour {
+			t.Fatalf("windowDur = %v after failed expansion, want 24h", gotDur)
+		}
+	})
+
+	t.Run("refreshOnce during expansion does not prune newly fetched entries", func(t *testing.T) {
+		var phase atomic.Int32
+		page1Ingested := make(chan struct{})
+		releasePage2 := make(chan struct{})
+		var pageCalls atomic.Int32
+
+		rt := goIndexRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/index" {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("not found")),
+					Header:     make(http.Header),
+				}, nil
+			}
+			var body string
+			switch phase.Load() {
+			case 0:
+				t1 := baseNow.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+				body = fmt.Sprintf("{\"Path\":\"example.com/recent\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n", t1)
+			case 1:
+				n := pageCalls.Add(1)
+				if n == 1 {
+					// Return a full 2000-entry page so walkFrom loops to page 2,
+					// letting refreshOnce fire mid-expansion after page 1 is ingested.
+					var b strings.Builder
+					startTS := baseNow.Add(-48 * time.Hour)
+					fmt.Fprintf(&b, "{\"Path\":\"example.com/target\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n", startTS.Format(time.RFC3339Nano))
+					for i := 1; i < goIndexPageLimit; i++ {
+						ts := startTS.Add(time.Duration(i) * time.Millisecond)
+						fmt.Fprintf(&b, "{\"Path\":\"example.com/p%d\",\"Version\":\"v1.0.0\",\"Timestamp\":%q}\n", i, ts.Format(time.RFC3339Nano))
+					}
+					body = b.String()
+				} else if n == 2 {
+					close(page1Ingested)
+					<-releasePage2
+					body = ""
+				} else {
+					// refreshOnce incremental fetch
+					body = ""
+				}
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		})
+
+		m := NewGoIndexMirror(GoIndexOptions{
+			Transport:       rt,
+			Now:             func() time.Time { return baseNow },
+			MaxEntries:      10_000,
+			LookupTimeout:   5 * time.Second,
+			WaitTimeout:     2 * time.Second,
+			PollInterval:    10 * time.Millisecond,
+			RefreshInterval: time.Hour,
+		})
+		defer m.Close()
+
+		if err := m.ensureSeeded(context.Background(), 24*time.Hour); err != nil {
+			t.Fatalf("seed 24h: %v", err)
+		}
+		phase.Store(1)
+
+		seedErr := make(chan error, 1)
+		go func() {
+			seedErr <- m.ensureSeeded(context.Background(), 72*time.Hour)
+		}()
+
+		select {
+		case <-page1Ingested:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for expansion page 1")
+		}
+
+		// Background refresh fires mid-expansion; it must not prune the 48h-old target entry.
+		m.refreshOnce(context.Background())
+		close(releasePage2)
+
+		if err := <-seedErr; err != nil {
+			t.Fatalf("ensureSeeded(72h): %v", err)
+		}
+		_, tooYoung, err := m.Check(context.Background(), "example.com/target", "example.com/target", "v1.0.0", "v1.0.0", 72*time.Hour)
+		if err != nil || !tooYoung {
+			t.Fatalf("Check(72h) after concurrent refreshOnce = (tooYoung=%v, err=%v), want (true, nil)", tooYoung, err)
+		}
+	})
+}

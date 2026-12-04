@@ -78,6 +78,7 @@ type GoIndexMirror struct {
 	overflowed   bool
 	windowStart  time.Time
 	windowDur    time.Duration
+	retainDur    time.Duration
 	lastTS       time.Time
 	entries      map[[16]byte]time.Time
 	bgStarted    bool
@@ -275,17 +276,27 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 	}
 	needSeed = m.needsSeedLocked(wantStart, minAge)
 	maxPages := m.maxSeedPages
-	if needSeed && m.overflowed {
-		clear(m.entries)
-		m.overflowed = false
-		m.seeded = false
-		m.windowStart = time.Time{}
-		m.lastTS = time.Time{}
+	if needSeed {
+		if m.overflowed {
+			clear(m.entries)
+			m.overflowed = false
+			m.seeded = false
+			m.windowStart = time.Time{}
+			m.lastTS = time.Time{}
+		}
+		if minAge > m.retainDur {
+			m.retainDur = minAge
+		}
 	}
 	m.mu.Unlock()
 	if !needSeed {
 		return nil
 	}
+	defer func() {
+		m.mu.Lock()
+		m.retainDur = 0
+		m.mu.Unlock()
+	}()
 	if maxPages <= 0 {
 		maxPages = maxGoIndexPagesPerSeed
 	}
@@ -298,12 +309,17 @@ func (m *GoIndexMirror) ensureSeeded(ctx context.Context, minAge time.Duration) 
 		m.mu.Unlock()
 		return errGoIndexClosed
 	}
+	if m.overflowed {
+		m.mu.Unlock()
+		return m.capacityErr()
+	}
 	if !m.seeded || wantStart.Before(m.windowStart) {
 		m.windowStart = wantStart
 	}
 	if minAge > m.windowDur {
 		m.windowDur = minAge
 	}
+	m.retainDur = 0
 	m.seeded = true
 	if !m.bgStarted {
 		m.bgStarted = true
@@ -343,7 +359,6 @@ func (m *GoIndexMirror) refreshLoop(ctx context.Context) {
 func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 	m.mu.Lock()
 	since := m.lastTS
-	windowDur := m.windowDur
 	overflowed := m.overflowed
 	m.mu.Unlock()
 	var walkErr error
@@ -353,28 +368,22 @@ func (m *GoIndexMirror) refreshOnce(ctx context.Context) {
 		cancel()
 	}
 	now := m.now().UTC()
-	if windowDur > 0 {
-		// Always prune entries safely past the retention window even when
-		// refresh fails or the mirror overflowed, without advancing
-		// windowStart on error or overflow.
-		m.pruneOlderThan(now.Add(-windowDur - time.Hour))
+	m.mu.Lock()
+	if retain := m.retentionDurLocked(); retain > 0 {
+		// Always prune entries safely past the active retention window even
+		// when refresh fails or the mirror overflowed, without advancing
+		// windowStart on error, overflow or an active window expansion.
+		m.pruneOlderThanLocked(now.Add(-retain - time.Hour))
 	}
-	if walkErr != nil {
-		if m.onRefreshError != nil {
-			m.onRefreshError(walkErr)
-		}
-		return
-	}
-	if overflowed {
-		return
-	}
-	if windowDur > 0 {
-		newStart := now.Add(-windowDur)
-		m.mu.Lock()
-		if !m.closed && !m.overflowed && newStart.After(m.windowStart) {
+	if walkErr == nil && !overflowed && !m.closed && !m.overflowed && m.retainDur == 0 && m.windowDur > 0 {
+		newStart := now.Add(-m.windowDur)
+		if newStart.After(m.windowStart) {
 			m.windowStart = newStart
 		}
-		m.mu.Unlock()
+	}
+	m.mu.Unlock()
+	if walkErr != nil && m.onRefreshError != nil {
+		m.onRefreshError(walkErr)
 	}
 }
 

@@ -133,10 +133,8 @@ func (m *GoIndexMirror) lookupState(key [16]byte) (ts time.Time, ok, overflowed,
 	return ts, ok, overflowed, seeded
 }
 
-func (m *GoIndexMirror) pruneOlderThan(cutoff time.Time) {
-	m.mu.Lock()
-	m.pruneOlderThanLocked(cutoff)
-	m.mu.Unlock()
+func (m *GoIndexMirror) retentionDurLocked() time.Duration {
+	return max(m.windowDur, m.retainDur)
 }
 
 func (m *GoIndexMirror) ingestPage(entries []goIndexEntry) (time.Time, error) {
@@ -172,8 +170,8 @@ func (m *GoIndexMirror) recordEntryLocked(k [16]byte, ts time.Time) error {
 		return nil
 	}
 	if m.maxEntries > 0 && len(m.entries) >= m.maxEntries {
-		if m.windowDur > 0 {
-			m.pruneOlderThanLocked(m.now().UTC().Add(-m.windowDur - time.Hour))
+		if retain := m.retentionDurLocked(); retain > 0 {
+			m.pruneOlderThanLocked(m.now().UTC().Add(-retain - time.Hour))
 		}
 		if len(m.entries) >= m.maxEntries {
 			m.overflowed = true
