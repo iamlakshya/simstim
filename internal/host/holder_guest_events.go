@@ -20,10 +20,11 @@ const (
 var guestEventCloseTimeout = 100 * time.Millisecond
 
 type guestEventMsg struct {
-	data     []byte
-	critical bool
-	ended    bool
-	flush    chan struct{}
+	data      []byte
+	critical  bool
+	ended     bool
+	hasStatus bool
+	flush     chan struct{}
 }
 
 func isCriticalGuestEvent(evType string) bool {
@@ -94,8 +95,9 @@ func (h *Holder) emitGuest(ev GuestEvent) {
 
 // enqueueGuestEventLocked appends msg to g.evQueue while preserving FIFO order.
 // When full, critical lifecycle events evict the oldest non-critical entry in
-// place so earlier critical events (such as "started") are never reordered
-// behind later events. Returns true when msg was accepted into the queue.
+// place (preferring non-status entries so earlier status transitions survive)
+// so earlier critical events (such as "started") are never reordered behind
+// later events. Returns true when msg was accepted into the queue.
 func enqueueGuestEventLocked(g *guestConfig, msg guestEventMsg) bool {
 	if len(g.evQueue) < guestEventQueue {
 		g.evQueue = append(g.evQueue, msg)
@@ -106,11 +108,21 @@ func enqueueGuestEventLocked(g *guestConfig, msg guestEventMsg) bool {
 		return false
 	}
 	evictIdx := -1
+	statusEvictIdx := -1
 	for i, existing := range g.evQueue {
-		if !existing.critical && existing.flush == nil {
+		if existing.critical || existing.flush != nil {
+			continue
+		}
+		if !existing.hasStatus {
 			evictIdx = i
 			break
 		}
+		if statusEvictIdx < 0 {
+			statusEvictIdx = i
+		}
+	}
+	if evictIdx < 0 {
+		evictIdx = statusEvictIdx
 	}
 	if evictIdx >= 0 {
 		copy(g.evQueue[evictIdx:], g.evQueue[evictIdx+1:])
@@ -256,8 +268,10 @@ func (h *Holder) emitGuestStart(startErr error) {
 }
 
 // emitGuestStatus reports a status change to guest init. The caller holds h.mu.
-// Under back-pressure, the latest undelivered status is coalesced into a
-// bounded pending slot and lastSent only advances once accepted for delivery.
+// Enqueues in FIFO order when space is available so status updates stay ahead
+// of subsequent alerts; under back-pressure, the latest undelivered status is
+// coalesced into a bounded pending slot and lastSent only advances once
+// accepted for delivery.
 func (h *Holder) emitGuestStatus() {
 	if !h.isGuest() || h.exited {
 		return
@@ -288,7 +302,7 @@ func (h *Holder) emitGuestStatus() {
 		return
 	}
 	ensureGuestEventLoopLocked(h.guest)
-	if len(h.guest.evPendingStatus) == 0 && enqueueGuestEventLocked(h.guest, guestEventMsg{data: b}) {
+	if len(h.guest.evPendingStatus) == 0 && enqueueGuestEventLocked(h.guest, guestEventMsg{data: b, hasStatus: true}) {
 		h.guest.lastSent = st
 	} else {
 		h.guest.evPendingStatus = b
@@ -312,8 +326,9 @@ func (h *Holder) emitGuestAlert(kind, detail string, turn time.Duration) {
 }
 
 // emitGuestAgentID reports a verified agent session ID change. The caller holds
-// h.mu. Under back-pressure, the latest agent ID is retained in a coalesced
-// pending slot so the supervisor never misses a conversation ID update.
+// h.mu. Always retain the latest agent ID in the coalesced pending slot until
+// delivery so critical-event eviction on a saturated queue can never discard a
+// conversation ID update.
 func (h *Holder) emitGuestAgentID(id, source string) {
 	if !h.isGuest() {
 		return
@@ -328,10 +343,8 @@ func (h *Holder) emitGuestAgentID(id, source string) {
 		return
 	}
 	ensureGuestEventLoopLocked(h.guest)
-	if len(h.guest.evPendingAgentID) > 0 || !enqueueGuestEventLocked(h.guest, guestEventMsg{data: b}) {
-		h.guest.evPendingAgentID = b
-		signalGuestEventWakeLocked(h.guest)
-	}
+	h.guest.evPendingAgentID = b
+	signalGuestEventWakeLocked(h.guest)
 	h.guest.evMu.Unlock()
 }
 

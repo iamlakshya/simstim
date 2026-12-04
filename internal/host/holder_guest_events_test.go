@@ -156,6 +156,90 @@ func TestGuestEventsPreserveCriticalLifecycleAndMarkBroken(t *testing.T) {
 	if !closed {
 		t.Fatal("guest event writer exited on write error without setting evClosed=true")
 	}
+
+	// Third check: agent_id and status updates emitted before queue saturation
+	// must not be evicted when a critical ended event arrives after saturation.
+	t.Run("pre_saturation_agent_id_survives_ended_eviction", func(t *testing.T) {
+		pr3, pw3, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe 3: %v", err)
+		}
+		defer pr3.Close()
+
+		for range 256 {
+			_ = pw3.SetWriteDeadline(time.Now().Add(5 * time.Millisecond))
+			if _, werr := pw3.Write(chunk); werr != nil {
+				break
+			}
+		}
+		_ = pw3.SetWriteDeadline(time.Time{})
+
+		g3 := &guestConfig{events: pw3}
+		h3 := &Holder{
+			id:    "gevcrit3",
+			m:     &Manifest{Schema: 1, ID: "gevcrit3", Status: Status{State: StateWorking}},
+			log:   slog.New(slog.DiscardHandler),
+			guest: g3,
+		}
+
+		h3.emitGuest(GuestEvent{Type: "activity"})
+		for dl := time.Now().Add(time.Second); time.Now().Before(dl); {
+			g3.evMu.Lock()
+			n := len(g3.evQueue)
+			g3.evMu.Unlock()
+			if n == 0 {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		h3.emitGuest(GuestEvent{Type: "started", HolderPID: 100, AgentPID: 101})
+		h3.mu.Lock()
+		h3.m.Status = Status{State: StateNeedsInput, Source: "hook", Reason: "prompt"}
+		h3.emitGuestStatus()
+		h3.emitGuestAgentID("conv-early", "hook")
+		h3.mu.Unlock()
+		for range guestEventQueue + 20 {
+			h3.emitGuest(GuestEvent{Type: "activity"})
+		}
+		h3.emitGuestEnded(proto.Ended{ExitCode: 0})
+
+		drained3 := make(chan []byte, 1)
+		go func() {
+			b, _ := io.ReadAll(pr3)
+			drained3 <- b
+		}()
+		h3.closeGuestEvents()
+
+		var gotID string
+		var gotStatus GuestEvent
+		var seenTypes []string
+		for _, line := range strings.Split(string(<-drained3), "\n") {
+			idx := strings.IndexByte(line, '{')
+			if idx < 0 {
+				continue
+			}
+			var ev GuestEvent
+			if json.Unmarshal([]byte(line[idx:]), &ev) != nil {
+				continue
+			}
+			seenTypes = append(seenTypes, ev.Type)
+			if ev.Type == "agent_id" {
+				gotID = ev.AgentID
+			}
+			if ev.Type == "status" {
+				gotStatus = ev
+			}
+		}
+		if gotID != "conv-early" {
+			t.Fatalf("pre-saturation agent_id evicted: got %q, want conv-early", gotID)
+		}
+		if gotStatus.State != StateNeedsInput || gotStatus.Reason != "prompt" {
+			t.Fatalf("pre-saturation status evicted: got %+v, want needs_input/prompt", gotStatus)
+		}
+		if len(seenTypes) < 4 || seenTypes[1] != "started" || seenTypes[len(seenTypes)-1] != "ended" {
+			t.Fatalf("unexpected lifecycle order: %v", seenTypes)
+		}
+	})
 }
 
 func TestHost2HolderGuestEventsBackpressureAndClose(t *testing.T) {
