@@ -212,6 +212,9 @@ func PullSessionConversationOnCloser(ctx context.Context, sc *sftp.Client, close
 
 func pullSessionConversationOn(ctx context.Context, sc *sftp.Client, closer io.Closer, s *Session, localProjectDir string, opt PullConversationOptions) (PullConversationResult, error) {
 	if err := ctx.Err(); err != nil {
+		if closer != nil {
+			_ = closer.Close()
+		}
 		return PullConversationResult{}, err
 	}
 	if s == nil {

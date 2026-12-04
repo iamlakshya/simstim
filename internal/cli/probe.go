@@ -129,16 +129,9 @@ func runTerminalProbeWith(ctx context.Context, ios *IOStreams, asJSON bool, ops 
 	if err != nil {
 		return probeTerminalError(err)
 	}
-	in, done, err := ops.openInput(inFile)
-	if err != nil {
-		return err
-	}
-	defer done()
-
-	rawEntered := false
 	restored := false
 	restoreTerm := func() error {
-		if !rawEntered || restored {
+		if restored {
 			return nil
 		}
 		if rerr := ops.restore(fd, original); rerr != nil {
@@ -155,10 +148,15 @@ func runTerminalProbeWith(ctx context.Context, ios *IOStreams, asJSON bool, ops 
 	}
 	defer func() { _ = restoreTerm() }()
 
+	in, done, err := ops.openInput(inFile)
+	if err != nil {
+		return err
+	}
+	defer done()
+
 	if _, err := ops.makeRaw(fd); err != nil {
 		return probeTerminalError(err)
 	}
-	rawEntered = true
 	// Opening a Windows console reader can flush queued replies. Own it
 	// before sending queries, and start reading only after raw mode is set.
 	if _, err := io.WriteString(ctrlW, probeQueries); err != nil {
