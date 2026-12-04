@@ -456,6 +456,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case guideRetiredMsg:
 		m.finishRetiringGuide(msg.run)
 		return nil
+	case createdMsg:
+		if m.finishRetiringGuide(msg.run) {
+			return nil
+		}
 	case setupMsg:
 		return m.onSetup(msg)
 	case sandboxProbeMsg:

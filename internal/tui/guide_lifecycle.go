@@ -43,6 +43,15 @@ func (r *guideCreate) start() bool {
 
 func (r *guideCreate) end() { r.once.Do(func() { close(r.done) }) }
 
+func (r *guideCreate) finished() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (r *guideCreate) complete(msg createdMsg) {
 	r.mu.Lock()
 	r.msg, r.completed = msg, true
@@ -98,8 +107,12 @@ func (m *Model) stopGuide(g *guide) {
 func (m *Model) stopGuideWait(g *guide, wait time.Duration) {
 	g.haltWait(wait)
 	if r := g.creation; r != nil {
-		if msg, ok := r.result(); ok && msg.err == nil {
-			m.rememberCreatedHost(msg.host)
+		if msg, ok := r.result(); ok {
+			if msg.err == nil {
+				m.rememberCreatedHost(msg.host)
+			}
+		} else if !r.finished() && !slices.Contains(m.retiringGuides, r) {
+			m.retiringGuides = append(m.retiringGuides, r)
 		}
 		g.creation = nil
 	}
@@ -155,26 +168,37 @@ func (m *Model) retireGuide(g *guide) tea.Cmd {
 	})
 }
 
-func (m *Model) finishRetiringGuide(r *guideCreate) {
-	if r == nil {
-		return
+func (m *Model) finishRetiringGuide(r *guideCreate) bool {
+	if r == nil || !slices.Contains(m.retiringGuides, r) {
+		return false
 	}
-	if msg, ok := r.result(); ok && msg.err == nil {
+	msg, ok := r.result()
+	if !ok && !r.finished() {
+		return false
+	}
+	if ok && msg.err == nil {
 		m.rememberCreatedHost(msg.host)
 	}
 	m.retiringGuides = slices.DeleteFunc(m.retiringGuides, func(x *guideCreate) bool { return x == r })
+	return true
 }
 
 func (m *Model) drainRetiringGuides(wait bool, deadline time.Time) {
+	var pending []*guideCreate
 	for _, r := range m.retiringGuides {
 		if wait {
 			r.stopAndWait(max(time.Until(deadline), 0))
 		}
-		if msg, ok := r.result(); ok && msg.err == nil {
+		msg, ok := r.result()
+		if !ok && !r.finished() {
+			pending = append(pending, r)
+			continue
+		}
+		if ok && msg.err == nil {
 			m.rememberCreatedHost(msg.host)
 		}
 	}
-	m.retiringGuides = nil
+	m.retiringGuides = pending
 }
 
 // closeGuides joins the active guide and any asynchronously retired guides

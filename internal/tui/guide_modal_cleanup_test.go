@@ -204,6 +204,63 @@ func TestRetiredGuideRetainsSavedHostOnClose(t *testing.T) {
 	}
 }
 
+func TestRetiredGuideSurvivesTimerUntilCompletion(t *testing.T) {
+	for _, via := range []string{"late-created-msg", "resume-guide"} {
+		t.Run(via, func(t *testing.T) {
+			oldWait := guideHaltWait
+			guideHaltWait = 15 * time.Millisecond
+			t.Cleanup(func() { guideHaltWait = oldWait })
+
+			m, h, _, be, _ := newHandoffCommandModel(t)
+			entered, gate := make(chan struct{}, 1), make(chan struct{})
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(gate) }) }
+			t.Cleanup(letGo)
+			local := be.Local()
+			m.be = ownerCreateBackend{Backend: be, local: lifecycleLocal{Local: local, create: func(ctx context.Context, kind, name string, out io.Writer) (client.Host, error) {
+				entered <- struct{}{}
+				<-ctx.Done()
+				<-gate
+				return local.Create(ctx, kind, name, out)
+			}}}
+			_, cmd := lifecycleCreate(t, m)
+			reply := make(chan tea.Msg, 1)
+			go func() { reply <- cmd() }()
+			lifecycleWait(t, entered)
+
+			disposeCmd := m.onStarted(lifecycleQuestion(t, m, h, "folder-question"))
+			lifecycleIsQuestion(t, m, "folder-question")
+
+			// Let the retirement timer expire while the provider is still running.
+			retired := executeHandoffCommandResult(disposeCmd)
+			if retired != nil {
+				_ = m.update(retired)
+			}
+			if len(m.retiringGuides) != 1 {
+				t.Fatalf("unfinished retiring guide dropped on timeout: got %d", len(m.retiringGuides))
+			}
+
+			letGo()
+			if via == "late-created-msg" {
+				late := lifecycleWait(t, reply)
+				_ = m.update(late)
+				lifecycleIsQuestion(t, m, "folder-question")
+			} else {
+				m.pauseBg()
+				_ = lifecycleWait(t, reply) // dropped by exiting program
+				m.openBg(m.rootContext())
+				_ = m.resumeGuide()
+			}
+			if m.hostByName("made") == nil {
+				t.Fatalf("%s: saved host lost after retirement timer expired", via)
+			}
+			if len(m.retiringGuides) != 0 {
+				t.Fatalf("%s: retiringGuides not cleared after completion: %d", via, len(m.retiringGuides))
+			}
+		})
+	}
+}
+
 func TestStartQuestionRetiresPreparedWizardConnection(t *testing.T) {
 	for _, kind := range []string{"folder-question", "setup-question", "setup-skip"} {
 		for _, deliver := range []bool{false, true} {

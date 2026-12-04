@@ -72,6 +72,7 @@ type (
 	}
 	createdMsg struct {
 		scope guideScope
+		run   *guideCreate
 		host  client.Host
 		err   error
 		took  time.Duration
@@ -365,7 +366,7 @@ func (g *guide) create(m *Model) tea.Cmd {
 		defer cancel()
 		start := clock()
 		h, err := local.Create(cctx, kind, name, out)
-		msg := createdMsg{scope: scope, host: h, err: err, took: clock().Sub(start)}
+		msg := createdMsg{scope: scope, run: run, host: h, err: err, took: clock().Sub(start)}
 		run.complete(msg)
 		return msg
 	})
