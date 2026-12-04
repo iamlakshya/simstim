@@ -317,7 +317,8 @@ func (r *resumedModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := r.m.Update(msg)
 	return r, cmd
 }
-func (r *resumedModel) View() tea.View { return r.m.View() }
+func (r *resumedModel) View() tea.View     { return r.m.View() }
+func (r *resumedModel) noColorEnabled() bool { return r.m.noColorEnabled() }
 
 // attachTo hands the terminal to the session until the user detaches.
 func (m *Model) attachTo(h *hostConn, id, name string) tea.Cmd {

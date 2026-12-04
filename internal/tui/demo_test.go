@@ -249,6 +249,23 @@ func TestRunDemoWithUsesOptionsStreamsAndNoColor(t *testing.T) {
 	if !gotNoColor {
 		t.Fatal("RunDemoWith did not propagate Options.NoColor into the demo model")
 	}
+
+	// 3. Restarted program wrappers (attach and exec handoffs) preserve NoColor.
+	for _, want := range []bool{true, false} {
+		base := &Model{noColor: want}
+		for _, tc := range []struct {
+			name string
+			m    tea.Model
+		}{
+			{"resumedModel", timeFrames(&resumedModel{m: base})},
+			{"resumedExecModel", timeFrames(&resumedExecModel{m: base})},
+		} {
+			nc, ok := tc.m.(noColorModel)
+			if !ok || nc.noColorEnabled() != want {
+				t.Fatalf("%s(noColor=%v): ok=%v noColorEnabled=%v, want %v", tc.name, want, ok, ok && nc.noColorEnabled(), want)
+			}
+		}
+	}
 }
 
 func TestDemoAgentBoundsInputAndSent(t *testing.T) {
