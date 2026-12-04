@@ -16,7 +16,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/render"
 )
 
-var defaultErrHint = brand.Name + " debug bundle (it writes one file to attach to a bug report)"
+const defaultErrHint = brand.Name + " debug bundle (it writes one file to attach to a bug report)"
 
 // cells is the width of s in terminal cells, ignoring escape sequences.
 func cells(s string) int { return ansi.StringWidth(s) }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
 )
@@ -133,5 +134,65 @@ func TestPreviewShowsErrorHintAndStaleBannerOnRefreshFailure(t *testing.T) {
 		if !strings.Contains(staleScreen, want) {
 			t.Fatalf("stale preview missing %q:\n%s", want, staleScreen)
 		}
+	}
+}
+
+func TestRenderScreen(t *testing.T) {
+	// A terminal query in the output must not block the emulator.
+	done := make(chan *screenShot, 1)
+	go func() { done <- renderScreen([]byte("\x1b[c\x1b[6n\x1b[?2048hhello\r\n\x1b[31mworld\x1b[0m"), 20, 5) }()
+	select {
+	case s := <-done:
+		got := s.view(10, 3)
+		if len(got) != 3 || !strings.Contains(got[0], "hello") || !strings.Contains(got[1], "world") {
+			t.Fatalf("view %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the emulator blocked")
+	}
+}
+
+func TestPreviewOpensOnAKey(t *testing.T) {
+	hs := sessions(t, 80, 24)
+	if strings.Contains(plainScreen(hs.m), "Welcome back") {
+		t.Fatal("a preview shows before it is asked for")
+	}
+	hs.key("space")
+	if !hs.m.previewOpen() || hs.m.preview.shot == nil || hs.m.preview.shot.blank {
+		t.Fatal("space did not load the preview")
+	}
+	if !strings.Contains(plainScreen(hs.m), "Welcome back") {
+		t.Fatal("the preview does not show the last screen")
+	}
+	hs.key("esc")
+	if hs.m.modal != nil {
+		t.Fatal("esc did not close the preview")
+	}
+	hs.key("space", "enter")
+	if len(hs.be.attached) != 1 || hs.be.attached[0].Session != "s4" {
+		t.Fatal("enter in the preview did not attach")
+	}
+}
+
+func TestPreviewClosesOnReboundPeekKey(t *testing.T) {
+	be := labBackend()
+	s := client.DefaultSettings()
+	s.UI.Motion = "off"
+	s.Keymap = map[string]any{"session: peek": "v"}
+	be.customSettings = &s
+	hs := newHarness(t, be, 80, 24)
+	hs.key("enter") // open atlas-dev sessions
+
+	hs.key("v")
+	if !hs.m.previewOpen() {
+		t.Fatal("rebound v did not open preview")
+	}
+	hs.key("space")
+	if !hs.m.previewOpen() {
+		t.Fatal("old default space closed preview when session: peek was rebound to v")
+	}
+	hs.key("v")
+	if hs.m.previewOpen() {
+		t.Fatal("rebound v did not close preview")
 	}
 }

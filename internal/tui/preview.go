@@ -68,10 +68,12 @@ func (m *Model) openPreview() tea.Cmd {
 }
 
 func (p *previewModal) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
-	switch k.String() {
-	case "esc", "space", "q":
+	ks := k.String()
+	switch ks {
+	case "esc", "q":
 		m.cancelPreview()
 		m.modal = nil
+		return nil
 	case "enter":
 		if s := m.selected(); s != nil && ended(*s) {
 			return nil // the agent's last screen is what Enter opens
@@ -81,8 +83,14 @@ func (p *previewModal) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return m.attachSelected()
 	case "up", "k":
 		m.moveSel(-1)
+		return nil
 	case "down", "j":
 		m.moveSel(1)
+		return nil
+	}
+	if m.cmdMatches("session: peek", ks) {
+		m.cancelPreview()
+		m.modal = nil
 	}
 	return nil
 }

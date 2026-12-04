@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -157,5 +159,72 @@ func TestWideCharCellWidthInTruncPathAndInputView(t *testing.T) {
 	}
 	if fitted := fit(focused, 4); !strings.Contains(fitted, "\x1b[7m") {
 		t.Fatalf("fit(focused, 4) clipped out the cursor cell: %q", fitted)
+	}
+}
+
+func TestToasts(t *testing.T) {
+	var s toastStack
+	for _, x := range []string{"a", "b", "c", "d", "e"} {
+		s.push(now, toastInfo, x, "")
+	}
+	if len(s.shown) != 3 || len(s.queue) != 2 {
+		t.Fatalf("%d shown, %d queued", len(s.shown), len(s.queue))
+	}
+	s.push(now.Add(2*time.Second), toastInfo, "a", "")
+	s.push(now, toastInfo, "d", "")
+	if len(s.queue) != 2 {
+		t.Fatal("a repeat was queued")
+	}
+	s.expire(now.Add(toastLife))
+	var texts []string
+	for _, x := range s.shown {
+		texts = append(texts, x.text)
+	}
+	if !slices.Equal(texts, []string{"a", "d", "e"}) || len(s.queue) != 0 {
+		t.Fatalf("after expiry %q", texts)
+	}
+	if d, ok := s.next(now.Add(toastLife)); !ok || d != 2*time.Second {
+		t.Fatalf("next %v", d)
+	}
+}
+
+func TestFit(t *testing.T) {
+	if got := fit("auth-refactor", 6); got != "auth-…" {
+		t.Errorf("fit = %q", got)
+	}
+	if got := truncPath("/home/dev/src/app/internal/auth", 20); got != "/home/dev/src/…/auth" {
+		t.Errorf("truncPath = %q", got)
+	}
+	if got := fmtMemory(6549825126, 8<<30); got != "6.1 of 8 GiB" {
+		t.Errorf("fmtMemory = %q", got)
+	}
+	if _, ok := fuzzy("sn", "session: new"); !ok {
+		t.Error("fuzzy missed")
+	}
+}
+
+func TestMarkMotion(t *testing.T) {
+	hs := newHarness(t, newFakeBackend(), 80, 24)
+	still := strings.Join(hs.m.markLines(), "\n")
+	hs.clock = hs.clock.Add(700 * time.Millisecond)
+	if strings.Join(hs.m.markLines(), "\n") != still {
+		t.Fatal("the mark moved with motion off")
+	}
+	spaced := strings.Join(strings.Split(brand.Name, ""), " ")
+	if got := ansi.Strip(hs.m.welcomeTitle()); got != spaced {
+		t.Fatalf("with motion off the title is whole at once, got %q", got)
+	}
+	hs.m.motion = true
+	hs.m.epoch = hs.clock
+	if got := ansi.Strip(hs.m.welcomeTitle()); got == spaced {
+		t.Fatalf("with motion on the title decodes, got %q at once", got)
+	}
+	a := strings.Join(hs.m.markLines(), "\n")
+	hs.clock = hs.clock.Add(800 * time.Millisecond)
+	if strings.Join(hs.m.markLines(), "\n") == a {
+		t.Fatal("the mark did not move with motion on")
+	}
+	if got := ansi.Strip(hs.m.welcomeTitle()); got != spaced {
+		t.Fatalf("the title did not finish decoding in 800 ms: %q", got)
 	}
 }

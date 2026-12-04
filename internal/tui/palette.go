@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 
@@ -398,88 +397,4 @@ func (p *palette) view(m *Model) string {
 		body = append(body, sFaint.Render(trunc(fmt.Sprintf("Nothing matches '%s'.", p.in.value()), cw)))
 	}
 	return sheet(w, "Commands", "", []hint{{"enter", "run"}, {"↑↓", "move"}, {"esc", "close"}}, body, toneNormal)
-}
-
-// Keys (docs/contributing/ux-spec.md 2.7): ? opens a sheet of every key that works here,
-// built from the live registry, so a rebound key shows its new name.
-
-type helpSheet struct{}
-
-func (h *helpSheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
-	switch k.String() {
-	case "esc", "?", "q", "enter":
-		m.modal = nil
-	}
-	return nil
-}
-
-func (h *helpSheet) view(m *Model) string {
-	w := m.dialogWidth()
-	return sheet(w, "Keys", "", []hint{{"esc", "close"}}, m.helpLines(w-4), toneNormal)
-}
-
-// helpItems are the keys that work on this screen.
-func (m *Model) helpItems() [][2]string {
-	var items [][2]string
-	if len(m.hosts) > 0 {
-		items = append(items, [2]string{"↑↓ jk", "move"}, [2]string{"1–9", "open that row"})
-		if m.screen == scrSessions {
-			items = append(items, [2]string{"esc", "back to hosts"})
-		}
-	}
-	for _, c := range m.cmds() {
-		// The sheet leaves out its own key: it is open already.
-		if c.hidden || len(m.hosts) == 0 && !c.firstRun || c.name() == "view: shortcuts" {
-			continue
-		}
-		var keys []string
-		for _, b := range c.keys {
-			if c.applies(m, b) && !slices.Contains(keys, keyName(b.key)) {
-				keys = append(keys, keyName(b.key))
-			}
-		}
-		if len(keys) == 0 {
-			continue
-		}
-		words := c.short
-		if words == "" {
-			words = c.verb
-		}
-		items = append(items, [2]string{strings.Join(keys, " "), words})
-	}
-	if k := m.cmdKey("view: commands"); k != "" {
-		items = append(items, [2]string{k, "commands"})
-	}
-	return append(items, [2]string{"ctrl+c ctrl+c", "quit"})
-}
-
-// helpLines lays the keys out in two columns, or one when narrow.
-func (m *Model) helpLines(cw int) []string {
-	items := m.helpItems()
-	keyW := 0
-	for _, it := range items {
-		keyW = max(keyW, cells(it[0]))
-	}
-	keyW = min(keyW, 13)
-	cell := func(it [2]string, w int) string {
-		return sKey.Render(fit(it[0], keyW)) + "  " + sFaint.Render(trunc(it[1], max(w-keyW-2, 1)))
-	}
-	if cw < 64 {
-		out := make([]string, len(items))
-		for i, it := range items {
-			out[i] = cell(it, cw)
-		}
-		return out
-	}
-	colW := cw / 2
-	half := (len(items) + 1) / 2
-	var out []string
-	for i := range half {
-		l := fit(cell(items[i], colW-2), colW)
-		if i+half < len(items) {
-			l += cell(items[i+half], cw-colW)
-		}
-		out = append(out, l)
-	}
-	return out
 }

@@ -43,10 +43,6 @@ func (s *setupAsk) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	})
 }
 
-// setupWarnMsg is a warning about the user's answers file, such as one that
-// did not parse and moved aside while an answer was kept.
-type setupWarnMsg struct{ warn *client.UserError }
-
 // toastSetupWarn shows a warning about the user's answers file.
 func (m *Model) toastSetupWarn(w *client.UserError) tea.Cmd {
 	return m.toastNext(toastWarning, sentence(w.Msg), w.Hint)

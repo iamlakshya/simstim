@@ -43,14 +43,19 @@ func (m *Model) openSearch() tea.Cmd {
 }
 
 func (m *Model) openQuickStart() tea.Cmd {
-	h, auto := m.newSessionTarget()
+	h, auto, reason := m.newSessionTargetWithReason()
 	if auto {
-		m.modal = newSessionDialogAuto(m)
+		d := newSessionDialogAuto(m)
+		d.hostReason = reason
+		m.modal = d
 		return nil
 	}
 	if h == nil {
 		m.backToHosts()
-		return m.toast(toastInfo, "Choose a host, then press n.")
+		if k := m.cmdKey("session: new"); k != "" {
+			return m.toast(toastInfo, fmt.Sprintf("Choose a host, then press %s.", k))
+		}
+		return m.toast(toastInfo, "Choose a host, then start a session.")
 	}
 	m.prompt = &promptState{mode: promptNew, host: h.name(), in: newInput("", m.defaultAgent(h)+" ~/folder name"), at: m.now()}
 	return nil

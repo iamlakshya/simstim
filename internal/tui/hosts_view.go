@@ -15,7 +15,9 @@ import (
 func (m *Model) hostsView(cw int) listView {
 	hints := make([]hint, 0, 5)
 	hints = m.appendCmdHint(hints, "host: open", "open")
-	hints = append(hints, hint{"1–9", "jump"})
+	if jp := jumpKeysLabel(m.claimedKeys()); jp != "" {
+		hints = append(hints, hint{jp, "jump"})
+	}
 	hints = m.appendCmdHint(hints, "host: add", "add host")
 	hints = m.appendCmdHint(hints, "view: commands", "commands")
 	hints = m.appendCmdHint(hints, "view: shortcuts", "keys")
