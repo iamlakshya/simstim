@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -48,11 +49,7 @@ func (m *Model) onConn(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		m.savedImagesErr = key
-		text := "Could not read images.lock."
-		if errMsg != "" {
-			text = "Could not read images.lock: " + sentence(errMsg)
-		}
-		return m.toastNext(toastWarning, text, hint)
+		return m.toastNext(toastWarning, prefixedSentence("Could not read images.lock", errMsg), hint)
 	case refreshTickMsg:
 		return m.onRefreshTick()
 	case latencyTickMsg:
@@ -303,11 +300,18 @@ func (m *Model) warnHostRefresh(h *hostConn, lastKey *string, prefix string, err
 		return nil
 	}
 	*lastKey = key
-	text := prefix + "."
-	if errMsg != "" {
-		text = prefix + ": " + sentence(errMsg)
+	return m.toastNext(toastWarning, prefixedSentence(prefix, errMsg), hint)
+}
+
+func prefixedSentence(prefix, detail string) string {
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return prefix + "."
 	}
-	return m.toastNext(toastWarning, text, hint)
+	if !strings.HasSuffix(detail, ".") && !strings.HasSuffix(detail, "!") && !strings.HasSuffix(detail, "?") {
+		detail += "."
+	}
+	return prefix + ": " + detail
 }
 
 // onFactsTick asks every online host for fresh sandbox facts every 10 s
