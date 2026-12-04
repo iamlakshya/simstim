@@ -205,6 +205,78 @@ func TestFetchBundleStreamBoundsHeaderChecksSizeAndWaitError(t *testing.T) {
 	if tmpPath != "" {
 		t.Errorf("expected empty tmpPath on wait error, got %q", tmpPath)
 	}
+
+	// 4. Cancelled ctx during short-read EOF or read error returns ctx.Err() instead of ssh_failed/save bundle.
+	cctx, cancel := context.WithCancel(context.Background())
+	trShort := &cancelMidStreamTransport{
+		hdr:    hdrBytes,
+		chunk:  []byte("short"),
+		cancel: cancel,
+	}
+	_, tmpPath, err = fetchBundleStream(cctx, trShort, h, s, api.PullBundleArgs{MaxBytes: 1024})
+	if !errors.Is(err, context.Canceled) || tmpPath != "" {
+		t.Fatalf("cancelled short-read = (%q, %v), want empty path + context.Canceled", tmpPath, err)
+	}
+
+	cctx2, cancel2 := context.WithCancel(context.Background())
+	trErr := &cancelMidStreamTransport{
+		hdr:     hdrBytes,
+		chunk:   []byte("short"),
+		readErr: errors.New("broken pipe"),
+		cancel:  cancel2,
+	}
+	_, tmpPath, err = fetchBundleStream(cctx2, trErr, h, s, api.PullBundleArgs{MaxBytes: 1024})
+	if !errors.Is(err, context.Canceled) || tmpPath != "" {
+		t.Fatalf("cancelled read-error = (%q, %v), want empty path + context.Canceled", tmpPath, err)
+	}
+
+	cctx3, cancel3 := context.WithCancel(context.Background())
+	cancel3()
+	trStdin := &cancelMidStreamTransport{closeStdin: true}
+	_, tmpPath, err = fetchBundleStream(cctx3, trStdin, h, s, api.PullBundleArgs{MaxBytes: 1024})
+	if !errors.Is(err, context.Canceled) || tmpPath != "" {
+		t.Fatalf("cancelled stdin write = (%q, %v), want empty path + context.Canceled", tmpPath, err)
+	}
+}
+
+type cancelMidStreamTransport struct {
+	hdr        []byte
+	chunk      []byte
+	readErr    error
+	cancel     context.CancelFunc
+	closeStdin bool
+}
+
+func (t *cancelMidStreamTransport) Run(context.Context, string, io.Reader) ([]byte, error) {
+	return nil, errors.New("unused")
+}
+func (t *cancelMidStreamTransport) ReachHint() string { return "check host" }
+func (t *cancelMidStreamTransport) Start(_ context.Context, _ string) (Proc, error) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	p := &rawBundleProc{inW: inW, outR: outR, done: make(chan error, 1)}
+	if t.closeStdin {
+		_ = inR.Close()
+		_ = outW.Close()
+		p.done <- nil
+		return p, nil
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, inR)
+		_ = inR.Close()
+		_, _ = outW.Write(append(append([]byte(nil), t.hdr...), '\n'))
+		_, _ = outW.Write(t.chunk)
+		if t.cancel != nil {
+			t.cancel()
+		}
+		if t.readErr != nil {
+			_ = outW.CloseWithError(t.readErr)
+		} else {
+			_ = outW.Close()
+		}
+		p.done <- nil
+	}()
+	return p, nil
 }
 
 func TestApplyPulledDiffEnforcesPatchSizeCapAndSupportsSHA256EmptyTree(t *testing.T) {

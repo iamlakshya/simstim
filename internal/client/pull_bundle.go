@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -355,6 +354,9 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 
 	reqBytes, _ := json.Marshal(args)
 	if _, err := proc.Stdin().Write(append(reqBytes, '\n')); err != nil {
+		if ctx.Err() != nil {
+			return api.PullBundleHeader{}, "", ctx.Err()
+		}
 		return api.PullBundleHeader{}, "", fmt.Errorf("send pull-bundle request: %w", err)
 	}
 	_ = proc.Stdin().Close()
@@ -404,36 +406,9 @@ func fetchBundleStream(ctx context.Context, t Transport, h Host, s *Session, arg
 			Kind: KindRefused,
 		}
 	}
-	tmp, err := os.CreateTemp("", brand.Name+"-pull-*.bundle")
+	tmpPath, err := writeBundleTempFile(ctx, br, h, hdr, args.MaxBytes)
 	if err != nil {
-		return api.PullBundleHeader{}, "", fmt.Errorf("create temp bundle: %w", err)
-	}
-	tmpPath := tmp.Name()
-	n, err := io.Copy(tmp, io.LimitReader(br, args.MaxBytes+1))
-	cerr := tmp.Close()
-	if n > args.MaxBytes {
-		_ = os.Remove(tmpPath)
-		return api.PullBundleHeader{}, "", &UserError{
-			Msg:  fmt.Sprintf("the git bundle from %s exceeded the %s limit", h.Name, formatCopySize(args.MaxBytes)),
-			Hint: "Push the branch to a shared remote instead.",
-			Code: "pull_too_big",
-			Kind: KindRefused,
-		}
-	}
-	if err != nil || cerr != nil {
-		_ = os.Remove(tmpPath)
-		if err == nil {
-			err = cerr
-		}
-		return api.PullBundleHeader{}, "", fmt.Errorf("save bundle: %w", err)
-	}
-	if hdr.Size > 0 && n != hdr.Size {
-		_ = os.Remove(tmpPath)
-		return api.PullBundleHeader{}, "", &UserError{
-			Msg:  fmt.Sprintf("the git bundle from %s was cut short (%d of %d bytes)", h.Name, n, hdr.Size),
-			Hint: "Run the pull again, or check the connection to " + h.Name + ".",
-			Code: "ssh_failed",
-		}
+		return api.PullBundleHeader{}, "", err
 	}
 	waited = true
 	if waitErr := proc.Wait(); waitErr != nil {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -291,4 +293,43 @@ func computeLocalCommits(ctx context.Context, repoDir, base, commitHead, qRef st
 		return fallback
 	}
 	return n
+}
+
+func writeBundleTempFile(ctx context.Context, r io.Reader, h Host, hdr api.PullBundleHeader, maxBytes int64) (string, error) {
+	tmp, err := os.CreateTemp("", brand.Name+"-pull-*.bundle")
+	if err != nil {
+		return "", fmt.Errorf("create temp bundle: %w", err)
+	}
+	tmpPath := tmp.Name()
+	n, err := io.Copy(tmp, io.LimitReader(r, maxBytes+1))
+	cerr := tmp.Close()
+	if ctx.Err() != nil {
+		_ = os.Remove(tmpPath)
+		return "", ctx.Err()
+	}
+	if n > maxBytes {
+		_ = os.Remove(tmpPath)
+		return "", &UserError{
+			Msg:  fmt.Sprintf("the git bundle from %s exceeded the %s limit", h.Name, formatCopySize(maxBytes)),
+			Hint: "Push the branch to a shared remote instead.",
+			Code: "pull_too_big",
+			Kind: KindRefused,
+		}
+	}
+	if err != nil || cerr != nil {
+		_ = os.Remove(tmpPath)
+		if err == nil {
+			err = cerr
+		}
+		return "", fmt.Errorf("save bundle: %w", err)
+	}
+	if hdr.Size > 0 && n != hdr.Size {
+		_ = os.Remove(tmpPath)
+		return "", &UserError{
+			Msg:  fmt.Sprintf("the git bundle from %s was cut short (%d of %d bytes)", h.Name, n, hdr.Size),
+			Hint: "Run the pull again, or check the connection to " + h.Name + ".",
+			Code: "ssh_failed",
+		}
+	}
+	return tmpPath, nil
 }
