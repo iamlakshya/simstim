@@ -65,7 +65,7 @@ func TestRenderSystemdUnitQuotingAndFlags(t *testing.T) {
 		Target:       "box",
 		MinTurn:      2 * time.Minute,
 		MinTurnSet:   true,
-		PresenceFile: `/tmp/100% "active"`,
+		PresenceFile: `/tmp/100% ${USER}/$HOME "active"`,
 	}
 	raw, err := client.RenderSystemdUnit(cfg)
 	if err != nil {
@@ -75,12 +75,71 @@ func TestRenderSystemdUnitQuotingAndFlags(t *testing.T) {
 	for _, want := range []string{
 		"[Unit]",
 		"[Service]",
-		`ExecStart="/home/me/my tools/` + brand.Name + `" "events" "--follow" "--notify" "--min-turn" "2m0s" "--presence-file" "/tmp/100%% \"active\"" "box"`,
+		`ExecStart="/home/me/my tools/` + brand.Name + `" "events" "--follow" "--notify" "--min-turn" "2m0s" "--presence-file" "/tmp/100%% $${USER}/$$HOME \"active\"" "box"`,
 		"Restart=on-failure",
 		"WantedBy=default.target",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("systemd unit missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestRenderNotifyServicePreservesStoreSubprocessEnv(t *testing.T) {
+	base := t.TempDir()
+	wantRoots := client.Roots{
+		ConfigDir:  filepath.Join(base, "custom-cfg"),
+		StateDir:   filepath.Join(base, "state-parent", brand.Name),
+		CacheDir:   filepath.Join(base, "custom-cache"),
+		RuntimeDir: filepath.Join(base, "custom-run"),
+		HomeDir:    filepath.Join(base, "custom-home"),
+		LookupEnv: func(k string) (string, bool) {
+			if k == "PATH" {
+				return "/opt/custom/bin:/usr/bin", true
+			}
+			return "", false
+		},
+	}
+	cfg := client.NotifyServiceConfig{
+		Store:   client.NewStore(wantRoots),
+		ExePath: "/usr/local/bin/" + brand.Name,
+	}
+
+	plist, err := client.RenderLaunchdPlist(cfg)
+	if err != nil {
+		t.Fatalf("RenderLaunchdPlist: %v", err)
+	}
+	plistText := string(plist)
+	for _, want := range []string{
+		"<key>" + brand.Env("CONFIG_DIR") + "</key>\n    <string>" + wantRoots.ConfigDir + "</string>",
+		"<key>" + brand.Env("STATE_DIR") + "</key>\n    <string>" + wantRoots.StateDir + "</string>",
+		"<key>XDG_STATE_HOME</key>\n    <string>" + filepath.Dir(wantRoots.StateDir) + "</string>",
+		"<key>" + brand.Env("CACHE_DIR") + "</key>\n    <string>" + wantRoots.CacheDir + "</string>",
+		"<key>" + brand.Env("RUNTIME_DIR") + "</key>\n    <string>" + wantRoots.RuntimeDir + "</string>",
+		"<key>HOME</key>\n    <string>" + wantRoots.HomeDir + "</string>",
+		"<key>PATH</key>\n    <string>/opt/custom/bin:/usr/bin</string>",
+	} {
+		if !strings.Contains(plistText, want) {
+			t.Errorf("plist missing %q:\n%s", want, plistText)
+		}
+	}
+
+	unit, err := client.RenderSystemdUnit(cfg)
+	if err != nil {
+		t.Fatalf("RenderSystemdUnit: %v", err)
+	}
+	unitText := string(unit)
+	for _, want := range []string{
+		`Environment="` + brand.Env("CONFIG_DIR") + `=` + wantRoots.ConfigDir + `"`,
+		`Environment="` + brand.Env("STATE_DIR") + `=` + wantRoots.StateDir + `"`,
+		`Environment="XDG_STATE_HOME=` + filepath.Dir(wantRoots.StateDir) + `"`,
+		`Environment="` + brand.Env("CACHE_DIR") + `=` + wantRoots.CacheDir + `"`,
+		`Environment="` + brand.Env("RUNTIME_DIR") + `=` + wantRoots.RuntimeDir + `"`,
+		`Environment="HOME=` + wantRoots.HomeDir + `"`,
+		`Environment="PATH=/opt/custom/bin:/usr/bin"`,
+	} {
+		if !strings.Contains(unitText, want) {
+			t.Errorf("systemd unit missing %q:\n%s", want, unitText)
 		}
 	}
 }

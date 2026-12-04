@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -52,10 +53,7 @@ func RenderLaunchdPlist(cfg NotifyServiceConfig) ([]byte, error) {
 		stateDir = cfg.Store.StateDir()
 	}
 	logPath := filepath.Join(stateDir, "notify.log")
-	pathEnv := cfg.PathEnv
-	if pathEnv == "" {
-		pathEnv = cfg.Store.Getenv("PATH")
-	}
+	env := notifyServiceEnv(cfg, true)
 
 	var b strings.Builder
 	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
@@ -72,9 +70,11 @@ func RenderLaunchdPlist(cfg NotifyServiceConfig) ([]byte, error) {
 	b.WriteString("  <key>ThrottleInterval</key>\n  <integer>10</integer>\n")
 	writePlistString(&b, "StandardOutPath", logPath)
 	writePlistString(&b, "StandardErrorPath", logPath)
-	if pathEnv != "" {
+	if len(env) > 0 {
 		b.WriteString("  <key>EnvironmentVariables</key>\n  <dict>\n")
-		b.WriteString("    <key>PATH</key>\n    <string>" + xmlEscape(pathEnv) + "</string>\n")
+		for _, kv := range env {
+			b.WriteString("    <key>" + xmlEscape(kv[0]) + "</key>\n    <string>" + xmlEscape(kv[1]) + "</string>\n")
+		}
 		b.WriteString("  </dict>\n")
 	}
 	b.WriteString("</dict>\n</plist>\n")
@@ -102,12 +102,16 @@ func RenderSystemdUnit(cfg NotifyServiceConfig) ([]byte, error) {
 	for i, a := range args {
 		quoted[i] = systemdQuoteArg(a)
 	}
+	env := notifyServiceEnv(cfg, false)
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
 	fmt.Fprintf(&b, "Description=%s laptop session notifications\n", brand.DisplayName)
 	b.WriteString("After=default.target network-online.target\n\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
+	for _, kv := range env {
+		fmt.Fprintf(&b, "Environment=%s\n", systemdQuoteEnv(kv[0]+"="+kv[1]))
+	}
 	fmt.Fprintf(&b, "ExecStart=%s\n", strings.Join(quoted, " "))
 	b.WriteString("Restart=on-failure\n")
 	b.WriteString("RestartSec=5\n\n")
@@ -116,7 +120,58 @@ func RenderSystemdUnit(cfg NotifyServiceConfig) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
+func notifyServiceEnv(cfg NotifyServiceConfig, fallbackDefaultPath bool) [][2]string {
+	values := map[string]string{}
+	if cfg.Store != nil {
+		for _, kv := range cfg.Store.SubprocessEnv(nil) {
+			if k, v, ok := strings.Cut(kv, "="); ok && k != "" && v != "" {
+				values[k] = v
+			}
+		}
+	}
+	if cfg.StateDir != "" {
+		values[brand.Env("STATE_DIR")] = cfg.StateDir
+		if filepath.Base(cfg.StateDir) == brand.Name {
+			values["XDG_STATE_HOME"] = filepath.Dir(cfg.StateDir)
+		} else {
+			delete(values, "XDG_STATE_HOME")
+		}
+	}
+	pathEnv := cfg.PathEnv
+	if pathEnv == "" {
+		if cfg.Store != nil {
+			pathEnv = cfg.Store.Getenv("PATH")
+		} else if fallbackDefaultPath {
+			pathEnv = DefaultStore().Getenv("PATH")
+		}
+	}
+	if pathEnv != "" {
+		values["PATH"] = pathEnv
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([][2]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, [2]string{k, values[k]})
+	}
+	return out
+}
+
 func systemdQuoteArg(s string) string {
+	return systemdQuote(s, true)
+}
+
+func systemdQuoteEnv(s string) string {
+	return systemdQuote(s, false)
+}
+
+func systemdQuote(s string, escapeDollar bool) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for _, r := range s {
@@ -126,6 +181,12 @@ func systemdQuoteArg(s string) string {
 			b.WriteRune(r)
 		case '%':
 			b.WriteString("%%")
+		case '$':
+			if escapeDollar {
+				b.WriteString("$$")
+			} else {
+				b.WriteByte('$')
+			}
 		case '\n':
 			b.WriteString(`\n`)
 		case '\r':
