@@ -74,6 +74,7 @@ func (m *Model) adoptConn(h *hostConn, conn Conn, info *client.HostInfo, bumpGen
 	h.rtts, h.rtt = nil, rttSpread{}
 	if info != nil {
 		h.info = info
+		h.infoAt = m.now()
 	}
 	if resolveRoute {
 		h.route = ""
@@ -169,10 +170,12 @@ func (m *Model) onSessions(msg sessionsMsg) tea.Cmd {
 	m.markHostLoaded(h)
 	if h.info != nil {
 		h.info.Health = client.EvaluateHostHealth(client.HostHealthInput{
-			Host:     h.host,
-			Info:     h.info,
-			Probe:    h.info.Sandbox,
-			Sessions: h.sessions,
+			Host:           h.host,
+			Info:           h.info,
+			Probe:          h.info.Sandbox,
+			Sessions:       h.sessions,
+			Now:            m.now(),
+			InfoObservedAt: h.infoAt,
 		})
 	}
 	m.syncSel()
@@ -209,14 +212,21 @@ func (m *Model) onDoctor(msg doctorMsg) tea.Cmd {
 	if msg.err != nil {
 		return nil
 	}
+	observedAt := msg.observedAt
+	if observedAt.IsZero() {
+		observedAt = m.now()
+	}
 	info := msg.info
 	info.Health = client.EvaluateHostHealth(client.HostHealthInput{
-		Host:     h.host,
-		Info:     &info,
-		Probe:    info.Sandbox,
-		Sessions: h.sessions,
+		Host:           h.host,
+		Info:           &info,
+		Probe:          info.Sandbox,
+		Sessions:       h.sessions,
+		Now:            m.now(),
+		InfoObservedAt: observedAt,
 	})
 	h.info = &info
+	h.infoAt = observedAt
 	if d, ok := m.modal.(*newSession); ok {
 		d.refresh(m)
 	}

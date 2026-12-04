@@ -25,8 +25,13 @@ type HostHealthInput struct {
 	RuntimeUnknown  bool
 	Manifest        api.RuntimeManifest
 	Now             time.Time
-	MacBattery      bool
-	MacSleepOn      bool
+	// InfoObservedAt is the local timestamp captured alongside Info. When set,
+	// clock skew compares Info.HostTime against InfoObservedAt rather than Now
+	// so re-evaluating an earlier doctor snapshot does not report snapshot age
+	// as clock drift.
+	InfoObservedAt time.Time
+	MacBattery     bool
+	MacSleepOn     bool
 }
 
 // EvaluateHostHealth merges host-reported health items with laptop-side checks
@@ -93,8 +98,14 @@ func EvaluateHostHealth(in HostHealthInput) []api.Health {
 			delete(byID, "advisory")
 		}
 	}
-	if h, ok := evalClockHealth(in.Info, now); ok {
+	clockNow := in.InfoObservedAt
+	if clockNow.IsZero() {
+		clockNow = now
+	}
+	if h, ok := evalClockHealth(in.Info, clockNow); ok {
 		set(h)
+	} else {
+		delete(byID, "clock")
 	}
 	if in.MacBattery {
 		set(api.Health{

@@ -655,3 +655,39 @@ func TestEvaluateHostHealthPreservesAdvisoryWhenSessionsUnknown(t *testing.T) {
 		t.Fatalf("stB health cache leaked from stA: %+v", got)
 	}
 }
+
+func TestEvaluateHostHealthClockSkewUsesInfoObservedAt(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	info := &HostInfo{HostTime: t0.Add(30 * time.Second)}
+
+	// Re-evaluating the same doctor snapshot 10 minutes later must compare
+	// HostTime against InfoObservedAt (t0), not against Now (t0+10m).
+	got := EvaluateHostHealth(HostHealthInput{
+		Host:           Host{Name: "box"},
+		Info:           info,
+		Now:            t0.Add(10 * time.Minute),
+		InfoObservedAt: t0,
+	})
+	for _, h := range got {
+		if h.ID == "clock" {
+			t.Fatalf("snapshot age falsely reported as clock skew: %+v", h)
+		}
+	}
+
+	// Genuine skew at observation time still warns.
+	skewed := EvaluateHostHealth(HostHealthInput{
+		Host:           Host{Name: "box"},
+		Info:           &HostInfo{HostTime: t0.Add(-10 * time.Minute)},
+		Now:            t0.Add(10 * time.Minute),
+		InfoObservedAt: t0,
+	})
+	foundClock := false
+	for _, h := range skewed {
+		if h.ID == "clock" {
+			foundClock = true
+		}
+	}
+	if !foundClock {
+		t.Fatalf("expected clock skew warning when HostTime differed at InfoObservedAt: %+v", skewed)
+	}
+}

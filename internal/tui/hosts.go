@@ -39,6 +39,7 @@ type hostConn struct {
 	rtt       rttSpread // their spread, as the launcher shows it
 	route     string    // resolved SSH route from `ssh -G` (spec 14.13)
 	info      *client.HostInfo
+	infoAt    time.Time
 	facts     *api.HostFacts
 	backoff   time.Duration
 	listing   bool
@@ -95,10 +96,11 @@ type (
 		d    time.Duration
 	}
 	doctorMsg struct {
-		name string
-		gen  int
-		info client.HostInfo
-		err  error
+		name       string
+		gen        int
+		info       client.HostInfo
+		observedAt time.Time
+		err        error
 	}
 	factsMsg struct {
 		name  string
@@ -225,12 +227,12 @@ func (m *Model) doctor(h *hostConn) tea.Cmd {
 		return nil
 	}
 	h.doctoring = true
-	name, gen, c := h.name(), h.gen, h.conn
+	name, gen, c, nowFn := h.name(), h.gen, h.conn, m.now
 	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 		defer cancel()
 		info, err := c.Doctor(cctx)
-		return doctorMsg{name: name, gen: gen, info: info, err: err}
+		return doctorMsg{name: name, gen: gen, info: info, observedAt: nowFn(), err: err}
 	})
 }
 

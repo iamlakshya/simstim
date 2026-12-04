@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,7 +20,10 @@ const (
 	healthCacheLockWait = 5 * time.Second
 )
 
-var healthCacheMu sync.Mutex
+var (
+	healthCacheMu         sync.Mutex
+	errHealthCacheCorrupt = errors.New("health cache corrupt or oversized")
+)
 
 // CachedHostHealth is the last observed health and drain state for a host,
 // kept in CacheDir()/health.json so offline commands such as `host ls` can
@@ -35,24 +37,19 @@ type CachedHostHealth struct {
 func (s *Store) healthCachePath() string { return filepath.Join(s.CacheDir(), "health.json") }
 
 func loadHealthCacheStrict(p string) (map[string]CachedHostHealth, error) {
-	f, err := os.Open(p)
+	b, err := readBoundedRegularFile(p, healthCacheMaxBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]CachedHostHealth{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open health cache %s: %w", p, err)
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, healthCacheMaxBytes+1))
-	if err != nil {
+		if errors.Is(err, errFileTooLarge) {
+			return nil, fmt.Errorf("health cache %s: %w: %w", p, errHealthCacheCorrupt, err)
+		}
 		return nil, fmt.Errorf("read health cache %s: %w", p, err)
-	}
-	if int64(len(b)) > healthCacheMaxBytes {
-		return nil, fmt.Errorf("health cache %s exceeds %d byte cap", p, healthCacheMaxBytes)
 	}
 	var out map[string]CachedHostHealth
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("decode health cache %s: %w", p, err)
+		return nil, fmt.Errorf("decode health cache %s: %w: %w", p, errHealthCacheCorrupt, err)
 	}
 	if out == nil {
 		out = map[string]CachedHostHealth{}
@@ -160,7 +157,11 @@ func (s *Store) updateHealthCache(edit func(map[string]CachedHostHealth)) error 
 
 	cache, err := loadHealthCacheStrict(p)
 	if err != nil {
-		return err
+		if !errors.Is(err, errHealthCacheCorrupt) {
+			return err
+		}
+		DebugLog().Debug("resetting corrupt health cache", "path", p, "err", err)
+		cache = map[string]CachedHostHealth{}
 	}
 	edit(cache)
 	b, err := json.MarshalIndent(cache, "", "  ")

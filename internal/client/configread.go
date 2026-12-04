@@ -124,6 +124,8 @@ func ReadConfigFile(path string) (data []byte, exists bool, err error) {
 	return nil, true, re
 }
 
+var errFileTooLarge = errors.New("file exceeds size limit")
+
 // readBoundedRegularFile opens path non-blocking, checks that it is a regular
 // file, and reads at most maxBytes of it. A missing file returns os.ErrNotExist.
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
@@ -137,7 +139,7 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 	case re.NonRegular:
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	case re.Code == "too_large":
-		return nil, fmt.Errorf("%s %s", path, re.Msg)
+		return nil, fmt.Errorf("%s %s: %w", path, re.Msg, errFileTooLarge)
 	default:
 		return nil, fmt.Errorf("read %s: %w", path, re.Err)
 	}
