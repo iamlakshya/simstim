@@ -121,6 +121,11 @@ func TestFilterRulesSpec14105(t *testing.T) {
 			Facts: &api.HostFacts{Arch: "amd64", Level: "microvm", MemTotal: 128 * gib, Room: 64 * gib, DiskFree: 20 * gib},
 		},
 		{
+			Host:  Host{Name: "drift-mem-overflow", Trusted: true, Prepared: &HostPrepared{Arch: "amd64", MemTotal: 8 * gib, Level: "microvm"}},
+			Wake:  WakeClassAwake,
+			Facts: &api.HostFacts{Arch: "amd64", Level: "microvm", MemTotal: (8 * gib) + (1 << 57), Room: 16 * gib, DiskFree: 20 * gib},
+		},
+		{
 			Host:  Host{Name: "drift-level", Trusted: true, Prepared: &HostPrepared{Arch: "amd64", MemTotal: 32 * gib, Level: "gvisor"}},
 			Wake:  WakeClassAwake,
 			Facts: &api.HostFacts{Arch: "amd64", Level: "microvm", MemTotal: 32 * gib, Room: 16 * gib, DiskFree: 20 * gib},
@@ -157,13 +162,13 @@ func TestFilterRulesSpec14105(t *testing.T) {
 	for _, c := range rej {
 		gotRej[c.Host.Name] = c
 	}
-	for _, name := range []string{"outside-pool", "shared-e2b", "gpu-mandatory", "draining", "untrusted", "process-only", "gvisor-only", "low-room", "low-disk", "at-cap", "drift-mem", "drift-level", "offline"} {
+	for _, name := range []string{"outside-pool", "shared-e2b", "gpu-mandatory", "draining", "untrusted", "process-only", "gvisor-only", "low-room", "low-disk", "at-cap", "drift-mem", "drift-mem-overflow", "drift-level", "offline"} {
 		if _, found := gotRej[name]; !found {
 			t.Errorf("expected %q to be rejected", name)
 		}
 	}
-	if gotRej["drift-mem"].Warning == "" || gotRej["drift-level"].Warning == "" {
-		t.Errorf("expected warnings on prepared drift: mem=%q level=%q", gotRej["drift-mem"].Warning, gotRej["drift-level"].Warning)
+	if gotRej["drift-mem"].Warning == "" || gotRej["drift-mem-overflow"].Warning == "" || gotRej["drift-level"].Warning == "" {
+		t.Errorf("expected warnings on prepared drift: mem=%q overflow=%q level=%q", gotRej["drift-mem"].Warning, gotRej["drift-mem-overflow"].Warning, gotRej["drift-level"].Warning)
 	}
 
 	// Microvm-scoped blocks_new item does NOT reject a gvisor request.
@@ -179,6 +184,37 @@ func TestFilterRulesSpec14105(t *testing.T) {
 	gvOK, gvRej := Filter(gvCands, gvisorNeed, PlaceRequest{Settings: s, Need: gvisorNeed, Now: now}, nil)
 	if len(gvOK) != 1 || len(gvRej) != 0 {
 		t.Fatalf("microvm blocks_new should not reject gvisor: ok=%+v rej=%+v", gvOK, gvRej)
+	}
+
+	// Explicit --need arch=<arch> fails closed when Facts.Arch is empty.
+	archNeed := api.Need{Memory: 4 * gib, MinLevel: api.LevelMicroVM, Arch: "arm64"}
+	archOK, archRej := Filter([]Candidate{{
+		Host:  Host{Name: "arch-unknown", Trusted: true},
+		Wake:  WakeClassAwake,
+		Facts: &api.HostFacts{Arch: "", Level: "microvm", Room: 16 * gib, DiskFree: 20 * gib},
+	}}, archNeed, PlaceRequest{Settings: s, Need: archNeed, Now: now}, nil)
+	if len(archOK) != 0 || len(archRej) != 1 || archRej[0].Reason != "arch unknown, need arm64" {
+		t.Fatalf("unknown arch filter = (ok=%+v rej=%+v), want arch unknown rejection", archOK, archRej)
+	}
+
+	// runtime-missing scoped to gvisor unlocks a gvisor request (NeedsRuntime=true)
+	// but must NOT bypass the wall-level check for a microvm request.
+	gvRT := Candidate{
+		Host: Host{Name: "gvisor-rt-missing", Trusted: true},
+		Wake: WakeClassAwake,
+		Facts: &api.HostFacts{
+			Arch: "amd64", Level: "process", Room: 16 * gib, DiskFree: 20 * gib,
+			Health: []api.Health{{ID: "runtime-missing", Severity: api.HealthBlocksNew, Level: api.LevelGVisor, Text: "missing runsc"}},
+		},
+	}
+	okGV, rejGV := Filter([]Candidate{gvRT}, gvisorNeed, PlaceRequest{Settings: s, Need: gvisorNeed, Now: now}, nil)
+	if len(okGV) != 1 || !okGV[0].NeedsRuntime || len(rejGV) != 0 {
+		t.Fatalf("gvisor runtime-missing under gvisor need = (ok=%+v rej=%+v), want pass with NeedsRuntime=true", okGV, rejGV)
+	}
+	vmNeed := api.Need{Memory: 4 * gib, MinLevel: api.LevelMicroVM}
+	okVM, rejVM := Filter([]Candidate{gvRT}, vmNeed, PlaceRequest{Settings: s, Need: vmNeed, Now: now}, nil)
+	if len(okVM) != 0 || len(rejVM) != 1 {
+		t.Fatalf("gvisor runtime-missing under microvm need = (ok=%+v rej=%+v), want rejection", okVM, rejVM)
 	}
 }
 

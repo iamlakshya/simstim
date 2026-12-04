@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -299,12 +300,20 @@ func filterCandidateWall(c *Candidate, need api.Need) (reason string, needsRT bo
 	if minLvl == "" {
 		minLvl = api.LevelMicroVM
 	}
+	missingRTLevel := ""
 	for _, h := range c.Facts.Health {
 		if !api.HealthBlocksLevel(h, minLvl) {
 			continue
 		}
 		if strings.EqualFold(h.ID, "runtime-missing") && !IsSharedHost(c.Host) {
 			needsRT = true
+			rtLvl := strings.ToLower(strings.TrimSpace(h.Level))
+			if rtLvl == "" {
+				rtLvl = api.LevelMicroVM
+			}
+			if levelOrder(rtLvl) > levelOrder(missingRTLevel) {
+				missingRTLevel = rtLvl
+			}
 			continue
 		}
 		if h.Text != "" {
@@ -312,11 +321,17 @@ func filterCandidateWall(c *Candidate, need api.Need) (reason string, needsRT bo
 		}
 		return h.ID, false
 	}
-	if need.Arch != "" && c.Facts.Arch != "" && !strings.EqualFold(c.Facts.Arch, need.Arch) {
-		return fmt.Sprintf("arch is %s, need %s", c.Facts.Arch, need.Arch), false
+	if need.Arch != "" {
+		hostArch := strings.TrimSpace(c.Facts.Arch)
+		if hostArch == "" {
+			return "arch unknown, need " + need.Arch, false
+		}
+		if !strings.EqualFold(hostArch, need.Arch) {
+			return fmt.Sprintf("arch is %s, need %s", hostArch, need.Arch), false
+		}
 	}
 	hostLvl := strings.ToLower(strings.TrimSpace(c.Facts.Level))
-	if levelOrder(hostLvl) < levelOrder(minLvl) && (!needsRT || minLvl != api.LevelMicroVM) {
+	if levelOrder(hostLvl) < levelOrder(minLvl) && (!needsRT || levelOrder(missingRTLevel) < levelOrder(minLvl)) {
 		if hostLvl == "" {
 			hostLvl = api.LevelNone
 		}
@@ -371,7 +386,7 @@ func checkPreparedDrift(h Host, f api.HostFacts) (reason, warning string) {
 		if diff < 0 {
 			diff = -diff
 		}
-		if diff*100 > p.MemTotal {
+		if diff > math.MaxInt64/100 || diff*100 > p.MemTotal {
 			w := fmt.Sprintf("%s reports %s of memory, but had %s at prepare, so auto placement skips it",
 				h.Name, FormatGiBCompact(f.MemTotal), FormatGiBCompact(p.MemTotal))
 			return "memory differs from prepared", w
