@@ -11,6 +11,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -68,12 +69,7 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 	}
 	oldHasPin := st.HasPin(h.Name)
 	oldFPs, oldErr := st.PinnedFingerprints(h.Name)
-	before := hostIdentitySnapshot{
-		host:       cloneHost(h),
-		hasPin:     oldHasPin,
-		pinFPs:     validFingerprints(oldFPs, oldErr),
-		pinReadErr: oldHasPin && oldErr != nil,
-	}
+	before := engine.NewHostIdentitySnapshot(h, oldHasPin, validFingerprints(oldFPs, oldErr), oldHasPin && oldErr != nil)
 	fctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	keys, newFPs, err := client.FetchRekeyKeys(fctx, h, hostKey)
 	cancel()
@@ -122,7 +118,7 @@ func rekeyHostResult(ctx context.Context, p *prompter, name, hostKey, confirm st
 	if err != nil {
 		return schema.HostRekeyResult{}, err
 	}
-	if hostIdentityChanged(before, st, h) {
+	if engine.HostIdentityChanged(before, st, h) {
 		q := client.ShellQuote(h.Name)
 		return schema.HostRekeyResult{}, &client.UserError{
 			Msg:  h.Name + " changed while waiting to confirm its new host key; kept its current pin",

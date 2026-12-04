@@ -371,3 +371,46 @@ func TestEnsureSecretGrantRefusesConcurrentHostOrPinChange(t *testing.T) {
 		t.Fatalf("host after pin change = %+v, err=%v; want untrusted", cur, ferr)
 	}
 }
+
+func TestFetchExistingSessionSecretsUsesContextStoreAndStrictSettings(t *testing.T) {
+	hosttest.New(t)
+	writeConfigFiles(t, "", "")
+
+	isoRoot := t.TempDir()
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir:  filepath.Join(isoRoot, "config"),
+		CacheDir:   filepath.Join(isoRoot, "cache"),
+		StateDir:   filepath.Join(isoRoot, "state"),
+		HomeDir:    filepath.Join(isoRoot, "home"),
+		RuntimeDir: filepath.Join(isoRoot, "run"),
+	})
+	if err := os.MkdirAll(isoStore.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Context Store grants SECRET_A via on_hosts while DefaultStore has empty config.
+	validCfg := "[secrets.SECRET_A]\nrun = \"printf iso-secret\"\non_hosts = [\"box\"]\n"
+	if err := os.WriteFile(isoStore.SettingsPath(), []byte(validCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := client.WithStore(context.Background(), isoStore)
+	h := client.Host{Name: "box", SSH: "box", Trusted: false, Secrets: []string{"SECRET_A"}}
+	s := client.Session{ID: "s1", Name: "s1", Secrets: []string{"SECRET_A"}}
+	cmd := &cobra.Command{Use: "resume"}
+	cmd.SetContext(ctx)
+
+	vals, err := fetchExistingSessionSecrets(ctx, cmd, &h, s, nil, nil, false)
+	if err != nil {
+		t.Fatalf("fetchExistingSessionSecrets with isolated store = %v, want success", err)
+	}
+	if string(vals["SECRET_A"]) != "iso-secret" {
+		t.Fatalf("SECRET_A = %q, want %q", vals["SECRET_A"], "iso-secret")
+	}
+
+	// Broken config.toml must fail closed instead of falling back to empty defaults.
+	if err := os.WriteFile(isoStore.SettingsPath(), []byte("[broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetchExistingSessionSecrets(ctx, cmd, &h, s, nil, nil, false); err == nil {
+		t.Fatal("fetchExistingSessionSecrets succeeded on broken config.toml, want error")
+	}
+}

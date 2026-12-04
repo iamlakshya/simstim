@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -129,8 +128,8 @@ func checkSessionOpenable(hostName string, s client.Session) error {
 }
 
 func ensureOpenSSHConfig(cmd *cobra.Command, hostName, sessionID string, yes bool) error {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home := storeOf(cmd).HomeDir()
+	if home == "" {
 		return &client.UserError{
 			Msg:  "could not find your home folder",
 			Hint: "Set HOME and run " + brand.Name + " ssh-config.",

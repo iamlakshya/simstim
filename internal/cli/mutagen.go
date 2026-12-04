@@ -55,7 +55,8 @@ func mutagenSCPCmd() *cobra.Command {
 }
 
 func startLocalMutagenSync(ctx context.Context, cmd *cobra.Command, h client.Host, s client.Session, laptopDir string) (localSyncHandle, error) {
-	stateDir := client.StoreFromContext(ctx).StateDir()
+	st := client.StoreFromContext(ctx)
+	stateDir := st.StateDir()
 	errOut := ioFrom(ctx).ErrOut
 	if cmd != nil {
 		errOut = ioOf(cmd).ErrOut
@@ -65,7 +66,7 @@ func startLocalMutagenSync(ctx context.Context, cmd *cobra.Command, h client.Hos
 	if err != nil {
 		return nil, fmt.Errorf("locate client executable for --sync: %w", err)
 	}
-	homeDir, _ := os.UserHomeDir()
+	homeDir := st.HomeDir()
 	remoteWS := resolveSessionRemoteWorkspace(s)
 	return mutagen.Start(ctx, mutagen.StartOptions{
 		StateDir:        stateDir,

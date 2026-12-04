@@ -92,7 +92,7 @@ func fireAttachedLaptopHook(ctx context.Context, settings client.Settings, in cl
 
 func attachSessionMeta(ctx context.Context, host, id, name string) schema.AlertEventSession {
 	sess := schema.AlertEventSession{ID: id, Name: name}
-	store := client.DefaultStore()
+	store := client.StoreFromContext(ctx)
 	if ctx != nil {
 		if a, ok := ctx.Value(appKey{}).(*app); ok && a != nil {
 			store = a.engine.Store()

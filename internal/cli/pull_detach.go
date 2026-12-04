@@ -23,7 +23,10 @@ var (
 )
 
 func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome) error {
-	settings := client.StoreFromContext(ctx).LoadSettings()
+	settings, err := client.StoreFromContext(ctx).LoadSettingsStrict()
+	if err != nil {
+		return err
+	}
 	mode := out.PullMode
 	if mode == "" {
 		mode = settings.Sessions.Pull
@@ -45,7 +48,11 @@ func offerPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachO
 }
 
 func offerGitPullOnDetach(ctx context.Context, cmd *cobra.Command, out localAttachOutcome, settings client.Settings, mode string) error {
-	maxBytes, _, err := client.CheckPullMax(settings.Sandbox.PullMax)
+	pullMaxRaw := settings.Sandbox.PullMax
+	if out.Host.Sandbox != nil && strings.TrimSpace(out.Host.Sandbox.PullMax) != "" {
+		pullMaxRaw = out.Host.Sandbox.PullMax
+	}
+	maxBytes, _, err := client.CheckPullMax(pullMaxRaw)
 	if err != nil {
 		return err
 	}

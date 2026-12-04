@@ -27,13 +27,9 @@ type hostSessions struct {
 	at  time.Time
 }
 
-// rememberLists writes the lists of the hosts that answered to the session
-// cache, each with the time when it arrived, so that the picker, the
+// rememberListsOn writes the lists of the hosts that answered to the session
+// cache under st, each with the time when it arrived, so that the picker, the
 // launcher and bare session addresses read them at once.
-func rememberLists(results []hostSessions) {
-	rememberListsOn(client.DefaultStore(), results)
-}
-
 func rememberListsOn(st *client.Store, results []hostSessions) {
 	lists := map[string]client.HostList{}
 	for _, r := range results {
@@ -213,7 +209,7 @@ func lsCmd() *cobra.Command {
 				return &client.UserError{Msg: "no hosts yet", Hint: brand.Name + " host add <name>", Code: "no_hosts"}
 			}
 			results := listAll(cmd.Context(), hosts)
-			rememberLists(results)
+			rememberListsOn(st, results)
 			if asJSON {
 				return printJSONCmd(cmd, mapHostSessionsList(results))
 			}

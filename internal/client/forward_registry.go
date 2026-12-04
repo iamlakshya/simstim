@@ -84,8 +84,12 @@ func FormatPortForwardNotice(pair ForwardPair, busy bool) string {
 	return fmt.Sprintf("%d → http://127.0.0.1:%d (port %d was busy)", pair.Remote, pair.Local, pair.Remote)
 }
 
+func (s *Store) activeForwardsDir() string {
+	return filepath.Join(s.orDefault().StateDir(), "forwards")
+}
+
 func activeForwardsDir() string {
-	return filepath.Join(StateDir(), "forwards")
+	return DefaultStore().activeForwardsDir()
 }
 
 // RegisterActiveForward records that this laptop process is forwarding
@@ -96,10 +100,15 @@ func activeForwardsDir() string {
 // lock so LookupActiveForward cleans up the stale files instead of returning a
 // dead port.
 func RegisterActiveForward(host, session string, remotePort, localPort int) func() {
+	return DefaultStore().RegisterActiveForward(host, session, remotePort, localPort)
+}
+
+// RegisterActiveForward records an active local forward under s.StateDir()/forwards/.
+func (s *Store) RegisterActiveForward(host, session string, remotePort, localPort int) func() {
 	if host == "" || session == "" || remotePort < 1 || remotePort > 65535 || localPort < 1 || localPort > 65535 {
 		return func() {}
 	}
-	dir := activeForwardsDir()
+	dir := s.activeForwardsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return func() {}
 	}
@@ -156,10 +165,16 @@ func RegisterActiveForward(host, session string, remotePort, localPort int) func
 // remotePort if any live process on this laptop owns one. Unlocked stale files
 // left by crashed processes are removed as they are encountered.
 func LookupActiveForward(host, session string, remotePort int) (ActiveForward, bool) {
+	return DefaultStore().LookupActiveForward(host, session, remotePort)
+}
+
+// LookupActiveForward returns the active local forward for host/session and
+// remotePort under s.StateDir()/forwards/.
+func (s *Store) LookupActiveForward(host, session string, remotePort int) (ActiveForward, bool) {
 	if host == "" || session == "" || remotePort < 1 || remotePort > 65535 {
 		return ActiveForward{}, false
 	}
-	dir := activeForwardsDir()
+	dir := s.activeForwardsDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return ActiveForward{}, false

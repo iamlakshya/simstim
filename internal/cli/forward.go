@@ -369,9 +369,10 @@ func runForward(ctx context.Context, plan forwardPlan) error {
 	}
 	errb := ring.NewTailBuffer(maxForwardStderrBytes)
 	c.Stdout, c.Stderr = ios.Out, io.MultiWriter(ios.ErrOut, errb)
+	st := client.StoreFromContext(ctx)
 	releases := make([]func(), 0, len(plan.pairs))
 	for _, p := range plan.pairs {
-		releases = append(releases, client.RegisterActiveForward(plan.host.Name, plan.sessionID, p.Remote, p.Local))
+		releases = append(releases, st.RegisterActiveForward(plan.host.Name, plan.sessionID, p.Remote, p.Local))
 	}
 	defer func() {
 		for _, rel := range releases {

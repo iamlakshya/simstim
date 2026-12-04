@@ -2,14 +2,17 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/schema"
 )
 
@@ -136,5 +139,29 @@ run = "echo broken hook output; exit 7"
 	linesAfter := strings.Split(strings.TrimSpace(string(rawAfter)), "\n")
 	if len(linesAfter) != 3 {
 		t.Fatalf("expected 3 hook events (recursion guard active), got %d:\n%s", len(linesAfter), rawAfter)
+	}
+}
+
+func TestAttachSessionMetaUsesContextStore(t *testing.T) {
+	isoRoot := t.TempDir()
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir:  filepath.Join(isoRoot, "config"),
+		CacheDir:   filepath.Join(isoRoot, "cache"),
+		StateDir:   filepath.Join(isoRoot, "state"),
+		HomeDir:    filepath.Join(isoRoot, "home"),
+		RuntimeDir: filepath.Join(isoRoot, "run"),
+	})
+	isoStore.RememberLists(map[string]client.HostList{
+		"box": {
+			At: time.Now(),
+			Sessions: []client.Session{{
+				ID: "s1", Name: "iso-sess", Agent: "claude", Cwd: "/iso/work",
+			}},
+		},
+	})
+	ctx := client.WithStore(context.Background(), isoStore)
+	got := attachSessionMeta(ctx, "box", "s1", "")
+	if got.Name != "iso-sess" || got.Agent != "claude" || got.Dir != "/iso/work" {
+		t.Fatalf("attachSessionMeta = %+v, want metadata from context Store", got)
 	}
 }

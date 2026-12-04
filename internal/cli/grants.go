@@ -5,81 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
-
-type hostIdentitySnapshot struct {
-	host       client.Host
-	hasPin     bool
-	pinFPs     []string
-	pinReadErr bool
-}
-
-func snapshotHostIdentity(st *client.Store, h client.Host) hostIdentitySnapshot {
-	snap := hostIdentitySnapshot{
-		host:   cloneHost(h),
-		hasPin: st.HasPin(h.Name),
-	}
-	if snap.hasPin {
-		fps, err := st.PinnedFingerprints(h.Name)
-		if err != nil {
-			snap.pinReadErr = true
-		} else {
-			snap.pinFPs = slices.Clone(fps)
-		}
-	}
-	return snap
-}
-
-func hostIdentityChanged(before hostIdentitySnapshot, st *client.Store, after client.Host) bool {
-	if before.host.Name != after.Name ||
-		before.host.SSH != after.SSH ||
-		before.host.SSHConfig != after.SSHConfig ||
-		!sameHostMachine(before.host.Machine, after.Machine) ||
-		!sameHostProvider(before.host.Provider, after.Provider) {
-		return true
-	}
-	nowHasPin := st.HasPin(after.Name)
-	if before.hasPin != nowHasPin {
-		return true
-	}
-	if !nowHasPin {
-		return false
-	}
-	fps, err := st.PinnedFingerprints(after.Name)
-	if before.pinReadErr != (err != nil) {
-		return true
-	}
-	if err != nil {
-		return false
-	}
-	return !slices.Equal(before.pinFPs, fps)
-}
-
-func sameHostMachine(a, b *client.Machine) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Provider == b.Provider &&
-		a.ID == b.ID &&
-		a.User == b.User &&
-		a.Image == b.Image &&
-		a.Template == b.Template
-}
-
-func sameHostProvider(a, b *client.Provider) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Script == b.Script
-}
 
 // secretPrompter returns a prompter bound to stdin/stderr for secret grant
 // confirmation. Unlike prompts(cmd), it allows asking when stdout is
@@ -90,80 +23,20 @@ func secretPrompter(cmd *cobra.Command) *prompter {
 	return p
 }
 
-// ensureSecretGrant enforces client.CheckSecretGrant for names on host h.
-// When the refusal is solely because h is untrusted (no secret sets on_hosts)
-// and stdin and stderr are a terminal with input on, it asks once whether to
-// mark h trusted and runs the same pinned-key trust path as `host set <host>
-// trusted=true` (isolation spec 14.8).
+// ensureSecretGrant delegates host-trust secret grant enforcement and prompt
+// confirmation to Engine.EnsureSecretGrant (isolation spec 14.8).
 func ensureSecretGrant(ctx context.Context, cmd *cobra.Command, settings client.Settings, h *client.Host, names []string, conn *client.Conn) error {
-	if len(names) == 0 {
-		return nil
+	var eng *engine.Engine
+	if appAttached(ctx) {
+		eng = appFromContext(ctx).engine
+	} else {
+		eng = engine.New(engine.Deps{Store: client.StoreFromContext(ctx)})
 	}
-	err := client.CheckSecretGrant(settings, *h, names)
-	if err == nil {
-		return nil
-	}
-	var ue *client.UntrustedSecretError
-	if !errors.As(err, &ue) || !secretTerminal(cmd) {
-		return err
-	}
-	st := client.StoreFromContext(ctx)
-	before := snapshotHostIdentity(st, *h)
-	p := secretPrompter(cmd)
-	prompt := fmt.Sprintf(
-		"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
-		h.Name, strings.Join(ue.Secrets, ", "), h.Name,
-	)
-	ok, perr := p.yesNo(ctx, prompt, false)
-	if perr != nil {
-		return perr
-	}
-	if !ok {
-		return err
-	}
-	if err := markHostTrustedAfterPrompt(ctx, cmd, h, before, conn); err != nil {
-		return err
-	}
-	return client.CheckSecretGrant(settings, *h, names)
-}
-
-// markHostTrustedAfterPrompt persists trusted = true for h using the same lock,
-// pinned-key check and compare-and-swap save path as `host set <host> trusted=true`.
-func markHostTrustedAfterPrompt(ctx context.Context, cmd *cobra.Command, h *client.Host, before hostIdentitySnapshot, conn *client.Conn) error {
-	st := client.StoreFromContext(ctx)
-	unlock, err := st.LockHost(ctx, h.Name, "host set")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	cur, err := st.FindHost(h.Name)
-	if err != nil {
-		return err
-	}
-	if hostIdentityChanged(before, st, cur) {
-		return &client.UserError{
-			Msg:  cur.Name + " changed while waiting for trust confirmation; left it untrusted",
-			Hint: fmt.Sprintf("Check %s with %s host show %s and try again.", cur.Name, brand.Name, client.ShellQuote(cur.Name)),
-			Code: "host_changed",
-		}
-	}
-	if !cur.Trusted {
-		prev := cloneHost(cur)
-		if err := verifyHostBeforeTrust(ctx, cur, true); err != nil {
-			return err
-		}
-		cur.Trusted = true
-		if err := st.SaveHostIfUnchanged(ctx, &prev, cur); err != nil {
-			return err
-		}
-		say(cmd, "%s: trusted false → true.\n", cur.Name)
-	}
-	*h = cur
+	var sc engine.SessionConn
 	if conn != nil {
-		conn.Host = cur
+		sc = conn
 	}
-	return nil
+	return eng.EnsureSecretGrant(ctx, settings, h, names, sc, secretTerminal(cmd), sessionObserver(cmd))
 }
 
 // fetchExistingSessionSecrets resolves, enforces host trust for, fetches and
@@ -178,7 +51,10 @@ func fetchExistingSessionSecrets(
 	terminal bool,
 ) (map[string]api.Secret, error) {
 	st := client.StoreFromContext(ctx)
-	settings := st.LoadSettings()
+	settings, err := st.LoadSettingsStrict()
+	if err != nil {
+		return nil, err
+	}
 	names, err := st.ResumeSecrets(*h, s, passed)
 	if err != nil {
 		var ue *client.UntrustedSecretError

@@ -2,13 +2,10 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -352,121 +349,6 @@ func mergeExcludedMap(dst, src map[string]bool) map[string]bool {
 		dst[k] = true
 	}
 	return dst
-}
-
-func (e *Engine) ensureSecretGrant(
-	ctx context.Context,
-	settings client.Settings,
-	h *client.Host,
-	names []string,
-	conn SessionConn,
-	secretTTY bool,
-	obs Observer,
-) error {
-	if len(names) == 0 {
-		return nil
-	}
-	err := client.CheckSecretGrant(settings, *h, names)
-	if err == nil {
-		return nil
-	}
-	var ue *client.UntrustedSecretError
-	if !errors.As(err, &ue) || !secretTTY {
-		return err
-	}
-	ans, perr := SafeObserver(obs).Ask(ctx, Question{
-		Prompt: MustPrompt(PromptIDTrustHost),
-		Text: fmt.Sprintf(
-			"%s is not marked trusted. It would hold %s in memory, and its root could read it. Mark %s trusted?",
-			h.Name, strings.Join(ue.Secrets, ", "), h.Name,
-		),
-		Need:   fmt.Sprintf("a yes to mark %s trusted for %s", client.CleanLine(h.Name), strings.Join(ue.Secrets, ", ")),
-		Target: h.Name,
-		Detail: map[string]any{"host": h.Name, "secrets": ue.Secrets},
-	})
-	if perr != nil {
-		return perr
-	}
-	if !ans.Confirmed {
-		return err
-	}
-	if err := e.markHostTrustedAfterPrompt(ctx, h, conn, obs); err != nil {
-		return err
-	}
-	return client.CheckSecretGrant(settings, *h, names)
-}
-
-func (e *Engine) markHostTrustedAfterPrompt(ctx context.Context, h *client.Host, conn SessionConn, obs Observer) error {
-	orig := cloneHost(*h)
-	unlock, err := e.store.LockHost(ctx, orig.Name, "host set")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	cur, err := e.store.FindHost(orig.Name)
-	if err != nil {
-		return err
-	}
-	if !sameHostConnectionIdentity(orig, cur) {
-		return &Error{
-			Code:    "host_changed",
-			Kind:    client.KindRefused,
-			Message: fmt.Sprintf("saved host %s changed its connection target after connecting; refusing to mark this connection trusted", orig.Name),
-			Try:     Try{Text: "Run the command again to connect to the updated host and confirm trust."},
-		}
-	}
-	if !cur.Trusted {
-		prev := cloneHost(cur)
-		if err := e.verifyHostBeforeTrust(ctx, cur, true); err != nil {
-			return err
-		}
-		cur.Trusted = true
-		if err := e.store.SaveHostIfUnchanged(ctx, &prev, cur); err != nil {
-			return err
-		}
-		emitSayStep(obs, "host.trust_changed", cur.Name+": trusted false → true.")
-	}
-	*h = cur
-	if tm, ok := connCap[hostTrustMarker](conn); ok {
-		tm.MarkHostTrusted()
-	}
-	return nil
-}
-
-func sameHostConnectionIdentity(a, b client.Host) bool {
-	if a.Name != b.Name || a.SSH != b.SSH || a.SSHConfig != b.SSHConfig {
-		return false
-	}
-	if (a.Provider == nil) != (b.Provider == nil) {
-		return false
-	}
-	if a.Provider != nil && a.Provider.Script != b.Provider.Script {
-		return false
-	}
-	if (a.Machine == nil) != (b.Machine == nil) {
-		return false
-	}
-	if a.Machine != nil {
-		am, bm := a.Machine, b.Machine
-		if am.Provider != bm.Provider || am.ID != bm.ID || am.User != bm.User ||
-			am.Image != bm.Image || am.Template != bm.Template || am.Created != bm.Created ||
-			am.Session != bm.Session || am.SessionID != bm.SessionID {
-			return false
-		}
-	}
-	return true
-}
-
-func (e *Engine) verifyHostBeforeTrust(ctx context.Context, h client.Host, interactive bool) error {
-	dctx, cancel := context.WithTimeout(client.WithoutInstall(ctx), 30*time.Second)
-	defer cancel()
-	conn, err := e.dialSession(dctx, h, interactive)
-	if err != nil {
-		return err
-	}
-	conn.Close()
-	return nil
 }
 
 // applySessionMachineSecrets records every non-SSH secret passed to a

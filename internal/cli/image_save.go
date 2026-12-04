@@ -68,7 +68,11 @@ func runImageSave(ctx context.Context, cmd *cobra.Command, f found, ref string, 
 		return err
 	}
 
-	secretsRaw := fetchPullReviewSecrets(ctx, st.LoadSettings(), f.s)
+	settings, err := st.LoadSettingsStrict()
+	if err != nil {
+		return err
+	}
+	secretsRaw := fetchPullReviewSecrets(ctx, settings, f.s)
 	defer clear(secretsRaw)
 	secrets := make(map[string]api.Secret, len(secretsRaw))
 	for k, v := range secretsRaw {

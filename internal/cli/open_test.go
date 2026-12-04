@@ -5,13 +5,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/sshconfig"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 func setupFakeOpenHooks(t *testing.T, editors ...string) (*string, *[]string) {
@@ -191,5 +195,48 @@ func TestOpenErrorsAndConfigCheck(t *testing.T) {
 	out, errOut, err := runApart(t, "config", "check")
 	if err == nil || !strings.Contains(out+errOut, `sessions.editor must be "code", "cursor" or "zed"`) {
 		t.Errorf("config check invalid editor: err=%v\nout=%s\nerr=%s", err, out, errOut)
+	}
+}
+
+func TestEnsureOpenSSHConfigUsesStoreHomeDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake ssh script")
+	}
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	configureFakeSSH(t, realHome)
+
+	isoRoot := t.TempDir()
+	isoHome := filepath.Join(isoRoot, "iso-home")
+	if err := os.MkdirAll(isoHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	isoStore := client.NewStore(client.Roots{
+		ConfigDir:  filepath.Join(isoRoot, "config"),
+		CacheDir:   filepath.Join(isoRoot, "cache"),
+		StateDir:   filepath.Join(isoRoot, "state"),
+		HomeDir:    isoHome,
+		RuntimeDir: filepath.Join(isoRoot, "run"),
+	})
+	a := newApp(engine.Deps{Store: isoStore}, localSessionHooks{})
+	cmd := &cobra.Command{Use: "open"}
+	cmd.SetContext(withApp(client.WithStore(context.Background(), isoStore), a))
+
+	oldLook := lookPath
+	t.Cleanup(func() { lookPath = oldLook })
+	lookPath = func(string) (string, error) { return "/usr/bin/ssh", nil }
+	// Use a fake ssh binary in PATH so CheckLocalOpenSSH succeeds offline.
+	binDir := t.TempDir()
+	fakeSSH := filepath.Join(binDir, "ssh")
+	if err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\ncase \" $* \" in *'probe$x'*) exit 255;; esac\necho 'OpenSSH_9.9p1' >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := ensureOpenSSHConfig(cmd, "box", "s1", true); err != nil {
+		t.Fatalf("ensureOpenSSHConfig: %v", err)
+	}
+	if !sshconfig.IsConfigured(isoHome) {
+		t.Fatalf("expected SSH config in isolated Store HomeDir %s", isoHome)
 	}
 }
