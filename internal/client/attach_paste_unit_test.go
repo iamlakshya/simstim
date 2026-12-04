@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -151,6 +152,117 @@ func TestUploadAndDropPasteQuoteAndSanitizeRemotePath(t *testing.T) {
 		}
 		if strings.Count(got, "\x1b[201~") != 1 {
 			t.Fatalf("paste payload %q broke out of bracketed paste", got)
+		}
+	})
+
+	t.Run("oversizedDroppedFileEmitsNotice", func(t *testing.T) {
+		c, inputs := fakeUploadConn(t, hostilePath)
+		dir := t.TempDir()
+		bigFile := filepath.Join(dir, "huge.png")
+		f, err := os.OpenFile(bigFile, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(MaxImage + 1); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		outFile, err := os.CreateTemp(dir, "out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outFile.Close()
+		a := &attacher{
+			conn:    c,
+			o:       AttachOptions{Host: Host{Name: "box"}, Session: "sess1", Out: outFile, Settings: DefaultSettings()},
+			tracker: term.NewTracker(),
+			guard:   newPasteGuard(newClipMemory(filepath.Join(dir, "paste-guard.json"), time.Now)),
+		}
+		st := NewStore(Roots{
+			LookupEnv: func(k string) (string, bool) {
+				if strings.HasSuffix(k, "_TEST_CLIPBOARD_TEXT") {
+					return "", true
+				}
+				return "", false
+			},
+		})
+		raw := []byte("\x1b[200~" + bigFile + "\x1b[201~")
+		if err := a.paste(WithStore(context.Background(), st), keys.Piece{Text: []byte(bigFile), Raw: raw}); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(<-inputs); got != string(raw) {
+			t.Fatalf("oversized drop forwarded %q, want raw %q", got, raw)
+		}
+		noticeBytes, err := os.ReadFile(outFile.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice := string(noticeBytes)
+		for _, want := range []string{"did not upload", "huge.png", "is larger than 16 MiB", "The paste went in as text.", "Try:"} {
+			if !strings.Contains(notice, want) {
+				t.Fatalf("oversized drop notice %q missing %q", notice, want)
+			}
+		}
+	})
+
+	t.Run("droppedFileReadErrorEmitsNotice", func(t *testing.T) {
+		c, inputs := fakeUploadConn(t, hostilePath)
+		dir := t.TempDir()
+		okFile := filepath.Join(dir, "ok.png")
+		badFile := filepath.Join(dir, "broken.png")
+		for _, p := range []string{okFile, badFile} {
+			if err := os.WriteFile(p, []byte("\x89PNG\r\n\x1a\ndata"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		origRead := attachReadDropped
+		attachReadDropped = func(f *os.File, limit int) ([]byte, bool, error) {
+			if filepath.Base(f.Name()) == "broken.png" {
+				return nil, false, errors.New("i/o error")
+			}
+			return origRead(f, limit)
+		}
+		t.Cleanup(func() { attachReadDropped = origRead })
+
+		outFile, err := os.CreateTemp(dir, "out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outFile.Close()
+		a := &attacher{
+			conn:    c,
+			o:       AttachOptions{Host: Host{Name: "box"}, Session: "sess1", Out: outFile, Settings: DefaultSettings()},
+			tracker: term.NewTracker(),
+			guard:   newPasteGuard(newClipMemory(filepath.Join(dir, "paste-guard.json"), time.Now)),
+		}
+		st := NewStore(Roots{
+			LookupEnv: func(k string) (string, bool) {
+				if strings.HasSuffix(k, "_TEST_CLIPBOARD_TEXT") {
+					return "", true
+				}
+				return "", false
+			},
+		})
+		joined := okFile + " " + badFile
+		raw := []byte("\x1b[200~" + joined + "\x1b[201~")
+		if err := a.paste(WithStore(context.Background(), st), keys.Piece{Text: []byte(joined), Raw: raw}); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(<-inputs); got != string(raw) {
+			t.Fatalf("failed read drop forwarded %q, want raw %q", got, raw)
+		}
+		noticeBytes, err := os.ReadFile(outFile.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice := string(noticeBytes)
+		for _, want := range []string{"did not upload 2 files", "broken.png", "could not be read (i/o error)", "The paste went in as text.", "Try:"} {
+			if !strings.Contains(notice, want) {
+				t.Fatalf("read error drop notice %q missing %q", notice, want)
+			}
 		}
 	})
 }

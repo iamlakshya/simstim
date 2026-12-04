@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,10 +66,16 @@ func (a *attacher) paste(ctx context.Context, p keys.Piece) (retErr error) {
 	payloads := make([][]byte, len(files))
 	for i, f := range files {
 		// Read through the file that the guard checked, not the path again.
-		data, ok, err := readDropped(drop.files[i], MaxImage)
-		if err != nil || !ok {
+		data, ok, err := attachReadDropped(drop.files[i], MaxImage)
+		if err != nil {
+			nerr := a.notify(ctx, refusalNotice(files, f, "could not be read ("+CleanLine(err.Error())+")"))
 			a.sendInput(p.Raw)
-			return nil
+			return nerr
+		}
+		if !ok {
+			nerr := a.notify(ctx, refusalNotice(files, f, fmt.Sprintf("is larger than %d MiB", MaxImage/(1<<20))))
+			a.sendInput(p.Raw)
+			return nerr
 		}
 		if !pasteTypeAllowed(a.walled, a.o.Settings.Sandbox.Paste, data) {
 			err := a.notify(ctx, pasteTypeNotice(files, f))
@@ -107,6 +114,10 @@ func (a *attacher) paste(ctx context.Context, p keys.Piece) (retErr error) {
 // dropRead, when set, runs after the guard opened the files of a drop and
 // before the client reads them. Tests use it to change the path just there.
 var dropRead func()
+
+// attachReadDropped reads an open dropped file up to limit bytes. Tests swap it
+// to simulate read failures.
+var attachReadDropped = readDropped
 
 // localFiles returns the paths in t if every token is an existing local regular file.
 func localFiles(t []byte) []string {
