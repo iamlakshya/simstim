@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
-	"time"
 )
 
 // SetProcessGroup places cmd in its own process group and sets a finite
@@ -24,27 +23,6 @@ func SetProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = vmmStderrWaitDelay
-	}
-}
-
-// ConfigureManagedCmd isolates cmd in its own process group, kills that group
-// on context cancellation, and bounds pipe drains with WaitDelay.
-func ConfigureManagedCmd(cmd *exec.Cmd) {
-	if cmd == nil {
-		return
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	if cmd.WaitDelay == 0 {
-		cmd.WaitDelay = 250 * time.Millisecond
 	}
 }
 

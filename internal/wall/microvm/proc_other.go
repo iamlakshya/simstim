@@ -7,20 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"time"
 )
 
 // SetProcessGroup applies a finite WaitDelay on non-Unix platforms.
 func SetProcessGroup(cmd *exec.Cmd) {
 	if cmd != nil && cmd.WaitDelay == 0 {
 		cmd.WaitDelay = vmmStderrWaitDelay
-	}
-}
-
-// ConfigureManagedCmd applies a finite WaitDelay on non-Unix platforms.
-func ConfigureManagedCmd(cmd *exec.Cmd) {
-	if cmd != nil && cmd.WaitDelay == 0 {
-		cmd.WaitDelay = 250 * time.Millisecond
 	}
 }
 

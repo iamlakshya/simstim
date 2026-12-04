@@ -20,9 +20,14 @@ import (
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wall/microvm"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 const maxToolsExt4Bytes = 256 << 20 // 256 MiB ceiling for fallback ext4 tools image
+
+// toolsBuildFallbackTimeout bounds mkfs.erofs when callers pass a context
+// without a deadline (test hook).
+var toolsBuildFallbackTimeout = 2 * time.Minute
 
 // beforeBuildToolsHook is called right before BuildToolsImage inside
 // EnsureToolsImage; nil in production, set in concurrency tests.
@@ -314,18 +319,25 @@ func buildToolsEROFS(ctx context.Context, mkfsBin, helperBin, vtBin, vtName stri
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("build EROFS tools image: %w", err)
 	}
+	runCtx := ctx
+	var cancelFallback context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		runCtx, cancelFallback = context.WithTimeout(ctx, toolsBuildFallbackTimeout)
+		defer cancelFallback()
+	}
 	pr, pw := io.Pipe()
-	stopCancel := context.AfterFunc(ctx, func() {
-		cerr := ctx.Err()
+	stopCancel := context.AfterFunc(runCtx, func() {
+		cerr := runCtx.Err()
 		_ = pr.CloseWithError(cerr)
 		_ = pw.CloseWithError(cerr)
 	})
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- writeToolsTar(ctx, pw, helperBin, vtBin, vtName, epoch)
+		errCh <- writeToolsTar(runCtx, pw, helperBin, vtBin, vtName, epoch)
 	}()
 
-	cmd := exec.CommandContext(ctx, mkfsBin,
+	stderr := microvm.NewTailBuffer(microvm.MaxVMMStderrBytes)
+	runErr := procrun.RunCmdStdio(runCtx, pr, nil, stderr, mkfsBin,
 		"--tar=f",
 		"--all-root",
 		"-U", "clear",
@@ -335,15 +347,10 @@ func buildToolsEROFS(ctx context.Context, mkfsBin, helperBin, vtBin, vtName stri
 		"--quiet",
 		outPath,
 	)
-	cmd.Stdin = pr
-	stderr := microvm.NewTailBuffer(microvm.MaxVMMStderrBytes)
-	cmd.Stderr = stderr
-	microvm.ConfigureManagedCmd(cmd)
-	runErr := cmd.Run()
 	_ = pr.Close()
 	tarErr := <-errCh
 	stopCancel()
-	if cerr := ctx.Err(); cerr != nil {
+	if cerr := runCtx.Err(); cerr != nil {
 		return fmt.Errorf("build EROFS tools image: %w", cerr)
 	}
 	if tarErr != nil && !errors.Is(tarErr, io.ErrClosedPipe) {
