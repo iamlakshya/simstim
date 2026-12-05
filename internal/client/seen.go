@@ -278,12 +278,6 @@ func (s *Store) ForgetSessionsByHost(byHost map[string][]string) {
 // ForgetSession delegates to the default Store.
 func ForgetSession(host, id string) { DefaultStore().ForgetSession(host, id) }
 
-// ForgetSessions delegates to the default Store.
-func ForgetSessions(host string, ids []string) { DefaultStore().ForgetSessions(host, ids) }
-
-// ForgetSessionsByHost delegates to the default Store.
-func ForgetSessionsByHost(byHost map[string][]string) { DefaultStore().ForgetSessionsByHost(byHost) }
-
 func saveSessionCache(c SessionCache) error { return DefaultStore().saveSessionCache(c) }
 
 // LoadLast is the session last attached to under s, for the address "-" and for

@@ -141,15 +141,6 @@ func (r *LogRedactor) RedactEntry(e api.SessionLogEntry) api.SessionLogEntry {
 	return e
 }
 
-// ResolveHostSecretValues resolves non-interactively every secret value from
-// [secrets] in s that applies to host h or appears in sessionSecrets. Callers
-// that need to disclose incomplete redaction coverage should call
-// ResolveHostSecretValuesWithWarnings.
-func ResolveHostSecretValues(ctx context.Context, s Settings, h Host, sessionSecrets []string) []string {
-	vals, _, _ := ResolveHostSecretValuesWithWarnings(ctx, s, h, sessionSecrets)
-	return vals
-}
-
 // ResolveHostSecretValuesWithWarnings resolves non-interactively every secret
 // value from [secrets] in s that applies to host h or appears in
 // sessionSecrets. Failing, invalid or timed-out secret commands are skipped for

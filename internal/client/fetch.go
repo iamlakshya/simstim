@@ -56,9 +56,6 @@ func (s *Store) ReleaseURL() string {
 	return fmt.Sprintf("https://%s/releases/download/v%s", mod, version.Version)
 }
 
-// ReleaseURL delegates to the default Store.
-func ReleaseURL() string { return DefaultStore().ReleaseURL() }
-
 // HelperVersionContext names the folder the helper is installed into on hosts
 // for s, loading verified cached helpers from s.CacheDir() when this build
 // does not embed them.

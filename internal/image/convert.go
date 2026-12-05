@@ -32,15 +32,6 @@ type ConvertResult struct {
 	Stats      FlattenStats
 }
 
-// ConvertImage flattens img, converts it to a read-only ext4 file with an
-// appended dm-verity superblock and Merkle tree via hcsshim tar2ext4, verifies
-// the root hash if opts.ExpectedRootHash is set, and atomically writes outPath
-// with mode 0444.
-func ConvertImage(img v1.Image, ref, outPath string, opts ConvertOptions) (res ConvertResult, err error) {
-	res, _, err = ConvertAndExtractImage(img, ref, outPath, "", opts)
-	return res, err
-}
-
 type pipeConvertResult struct {
 	rf      RootfsRecord
 	prodErr error

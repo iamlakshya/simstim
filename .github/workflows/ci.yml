@@ -208,7 +208,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: No dead code, tests included
         run: |
-          out=$(GOTOOLCHAIN=auto go run golang.org/x/tools/cmd/deadcode@v0.38.0 -test ./...)
+          out=$(GOTOOLCHAIN=auto go run golang.org/x/tools/cmd/deadcode@v0.53.0 -test ./...)
           [ -z "$out" ] || { echo "$out"; echo "::error::Dead code: remove it, or use it."; exit 1; }
 
   workflows:

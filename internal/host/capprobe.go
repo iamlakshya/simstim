@@ -43,15 +43,10 @@ func AllWallDrivers() []wall.Driver {
 	})
 }
 
-// CapabilityProbe answers sandbox.probe (isolation spec 14.3).
-// It runs every registered wall driver's probe, refreshes StateDir()/walls.json,
-// and touches no other file outside artefacts/incoming/.
-func CapabilityProbe(releaseURL string) api.CapProbe {
-	return CapabilityProbeContext(context.Background(), releaseURL)
-}
-
-// CapabilityProbeContext is CapabilityProbe bounded by parentCtx as well as a
-// 15-second overall deadline.
+// CapabilityProbeContext answers sandbox.probe (isolation spec 14.3), bounded
+// by parentCtx as well as a 15-second overall deadline. It runs every
+// registered wall driver's probe, refreshes StateDir()/walls.json, and touches
+// no other file outside artefacts/incoming/.
 func CapabilityProbeContext(parentCtx context.Context, releaseURL string) api.CapProbe {
 	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 	defer cancel()

@@ -246,16 +246,11 @@ func ApplyMirrorNewArgs(a *NewArgs, m *PreparedMirror) {
 	}
 }
 
-// StartMirroredSession creates a deferred mirrored session on conn, uploads the
+// StartMirroredSessionWith creates a deferred mirrored session on conn using
+// createSession (such as the CLI's interactive startSession loop) to ask
+// hash-bound repository grant questions and emit start notes, uploads the
 // prepared repository/folder over stage SFTP, and starts it with refreshed
 // non-secret agent settings and git identity (decision 0061).
-func StartMirroredSession(ctx context.Context, conn *Conn, h Host, a NewArgs, m *PreparedMirror) (*Session, error) {
-	return StartMirroredSessionWith(ctx, conn, h, a, m, conn.NewSession)
-}
-
-// StartMirroredSessionWith is StartMirroredSession using createSession (such as
-// the CLI's interactive startSession loop) to create the deferred session, ask
-// hash-bound repository grant questions, and emit start notes before uploading.
 func StartMirroredSessionWith(
 	ctx context.Context,
 	conn *Conn,
@@ -336,24 +331,6 @@ func StartMirroredSessionWith(
 		started.Notes = append(slices.Clone(s.Notes), started.Notes...)
 	}
 	return started, nil
-}
-
-// ResumeMirroredSession refreshes laptop agent settings and git identity before
-// resuming a mirrored session on conn (decision 0061).
-func ResumeMirroredSession(ctx context.Context, conn *Conn, sessionID, localDir, agentKind string, a ResumeArgs) (*ResumeResult, error) {
-	a.ID = sessionID
-	if conn.HasFeature(api.FeatureMirror) {
-		ref, err := PrepareMirrorRefresh(ctx, localDir, agentKind)
-		if err != nil {
-			return nil, err
-		}
-		a.RefreshMirror = true
-		a.HomeFiles = ref.HomeFiles
-		a.HomeCleanDirs = ref.HomeCleanDirs
-		a.GitUserName = ref.GitUserName
-		a.GitUserEmail = ref.GitUserEmail
-	}
-	return conn.Resume(ctx, a)
 }
 
 func uploadMirroredStageFiles(

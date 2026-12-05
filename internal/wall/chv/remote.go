@@ -32,12 +32,6 @@ func PowerButton(ctx context.Context, chRemoteBin, apiSocket string) error {
 	return err
 }
 
-// Shutdown asks the VMM to shut down the VM via ch-remote.
-func Shutdown(ctx context.Context, chRemoteBin, apiSocket string) error {
-	_, err := runCHRemote(ctx, chRemoteBin, apiSocket, "shutdown")
-	return err
-}
-
 // ShutdownVMM asks Cloud Hypervisor to exit cleanly via `ch-remote shutdown-vmm`.
 func ShutdownVMM(ctx context.Context, chRemoteBin, apiSocket string) error {
 	_, err := runCHRemote(ctx, chRemoteBin, apiSocket, "shutdown-vmm")

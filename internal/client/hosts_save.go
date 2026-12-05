@@ -131,10 +131,6 @@ func (s *Store) lockedSaveHostsFile(ctx context.Context, hf hostsFile) error {
 // LoadHosts reads the saved hosts from the default Store.
 func LoadHosts() ([]Host, error) { return DefaultStore().LoadHosts() }
 
-// LoadHostsWithDefault reads the saved hosts and top-level `default` key from
-// the default Store.
-func LoadHostsWithDefault() ([]Host, string, error) { return DefaultStore().LoadHostsWithDefault() }
-
 // LoadDefaultHost reads the top-level `default` key from the default Store.
 func LoadDefaultHost() (string, error) { return DefaultStore().LoadDefaultHost() }
 

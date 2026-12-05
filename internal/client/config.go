@@ -382,11 +382,6 @@ func (p ImagePolicySettings) ToSupplyIn(st *Store) sigstore.ImagePolicy {
 	}
 }
 
-// ExpandTildePath expands a leading "~/" to the current user's home directory.
-func ExpandTildePath(path string) string {
-	return DefaultStore().ExpandTildePath(path)
-}
-
 // DefaultSettings are the settings with nothing in config.toml.
 func DefaultSettings() Settings {
 	var s Settings

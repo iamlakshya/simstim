@@ -181,12 +181,8 @@ type SetupArgs = api.SetupArgs
 // SetupResult reports each step that setup took.
 type SetupResult = api.SetupResult
 
-// Setup turns on linger and installs terminfo entries.
-func Setup(a SetupArgs) SetupResult {
-	return SetupContext(context.Background(), a)
-}
-
-// SetupContext is Setup bounded by ctx and per-command deadlines.
+// SetupContext turns on linger and installs terminfo entries, bounded by ctx
+// and per-command deadlines.
 func SetupContext(ctx context.Context, a SetupArgs) SetupResult {
 	var res SetupResult
 	if a.Linger && SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes

@@ -238,40 +238,6 @@ func StoreSecretInKeychain(ctx context.Context, name string, value []byte) (Keyc
 	}, nil
 }
 
-// SaveConfigSecret updates [secrets] in config.toml atomically under an
-// exclusive file lock. When [secrets.NAME] is already a table, only its `run`
-// field is updated so existing bindings (hosts, header, format, route,
-// on_hosts, kind) stay intact.
-func SaveConfigSecret(ctx context.Context, name, command string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", stoppedBefore("save config.toml", err)
-	}
-	if !ValidSecretName(name) {
-		return "", &UserError{
-			Msg:  fmt.Sprintf("%q cannot name a secret", name),
-			Hint: "Use letters, digits and underscores, as in ANTHROPIC_API_KEY.",
-			Code: "bad_secret",
-			Kind: KindUsage,
-		}
-	}
-	command = strings.TrimSpace(command)
-	if command == "" {
-		return "", &UserError{
-			Msg:  fmt.Sprintf("lookup command for %s is empty", name),
-			Hint: fmt.Sprintf("Provide a command that prints %s.", name),
-			Code: "bad_value",
-			Kind: KindUsage,
-		}
-	}
-	unlock, err := lockConfigFileFor(ctx, "save config.toml")
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-
-	return saveConfigSecretLocked(ctx, nil, name, command)
-}
-
 func saveConfigSecretLocked(ctx context.Context, doc map[string]any, name, command string) (string, error) {
 	st := storeFromContext(ctx)
 	if doc == nil {

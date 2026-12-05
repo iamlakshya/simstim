@@ -73,17 +73,9 @@ func sanitizePullBranchSegment(raw string) string {
 	return seg
 }
 
-// ProbePullBundle inspects a session's repository for new commits and
-// uncommitted changes without downloading bundle bytes (decision 0061).
-func ProbePullBundle(ctx context.Context, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
-	t, err := HostTransport(ctx, h, true)
-	if err != nil {
-		return PullBundleResult{}, err
-	}
-	return ProbePullBundleOn(ctx, t, h, s, opt)
-}
-
-// ProbePullBundleOn runs ProbePullBundle over an explicit Transport.
+// ProbePullBundleOn inspects a session's repository over an explicit Transport
+// for new commits and uncommitted changes without downloading bundle bytes
+// (decision 0061).
 func ProbePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
 	if opt.LocalRepo == "" {
 		opt.LocalRepo = "."

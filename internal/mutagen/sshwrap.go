@@ -290,12 +290,3 @@ func wrapExecExit(err error) error {
 func posixQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
-
-// ExitCodeFromError extracts a process exit code from err if available.
-func ExitCodeFromError(err error) int {
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return ee.ExitCode()
-	}
-	return 1
-}

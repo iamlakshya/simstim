@@ -152,10 +152,6 @@ func DebugLog() *slog.Logger {
 	return clientLog
 }
 
-// RecordFlight appends r to the client's in-memory flight recorder ring. It
-// never writes to disk and never blocks.
-func RecordFlight(r diag.Record) { flightRing.Add(r) }
-
 // FlightRecords returns up to limit recent records held in memory, oldest first.
 func FlightRecords(limit int) []diag.Record { return flightRing.Last(limit) }
 

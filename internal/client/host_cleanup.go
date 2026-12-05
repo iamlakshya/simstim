@@ -22,9 +22,6 @@ func (s *Store) RemoveWrapperConfig(h Host) error {
 	return nil
 }
 
-// RemoveWrapperConfig delegates to the default Store.
-func RemoveWrapperConfig(h Host) error { return DefaultStore().RemoveWrapperConfig(h) }
-
 // CleanupHostFiles stops the host's shared SSH connection and removes its
 // private known_hosts pin and generated SSH config under s, running every step
 // and reporting every error.
@@ -40,11 +37,6 @@ func (s *Store) CleanupHostFiles(ctx context.Context, h Host) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
-}
-
-// CleanupHostFiles delegates to the default Store.
-func CleanupHostFiles(ctx context.Context, h Host) error {
-	return DefaultStore().CleanupHostFiles(ctx, h)
 }
 
 // ForgetHost removes a host from hosts.toml under s, stops its shared

@@ -45,11 +45,6 @@ func EnvelopeAssetName(arch string) string {
 	return fmt.Sprintf("launch-%s.json", arch)
 }
 
-// EnvelopeSigAssetName returns the SSHSIG signature filename for arch.
-func EnvelopeSigAssetName(arch string) string {
-	return fmt.Sprintf("launch-%s.json.sig", arch)
-}
-
 // Envelope is the signed release metadata for one architecture's slot
 // launcher binary (isolation spec 14.9.2, 21.9).
 type Envelope struct {

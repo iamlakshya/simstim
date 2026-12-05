@@ -21,12 +21,6 @@ func OwnUnit(id string) string { return ownUnit(id) }
 // InOwnUnit reports whether this process runs in the systemd unit of session id.
 func InOwnUnit(id string) bool { return inOwnUnit(id) }
 
-// UnitCgroupDir returns the cgroup folder of session id's unit, or "".
-func UnitCgroupDir(id string) string { return unitCgroupDir(id) }
-
-// ReadOOMKills reads the oom_kill counter of session id's systemd unit.
-func ReadOOMKills(id string) int64 { return readOOMKills(id) }
-
 // PeerOutside reports whether conn's peer runs outside every session unit and
 // git scope under the sessions slice.
 func PeerOutside(id string, conn net.Conn) bool {
@@ -58,9 +52,6 @@ func SafeName(n string) string { return safeName(n) }
 
 // WasRestored reports whether restore started the session after a host restart.
 func WasRestored(m *Manifest) bool { return wasRestored(m) }
-
-// WasResumed reports whether resume started the session again.
-func WasResumed(m *Manifest) bool { return wasResumed(m) }
 
 // MissingSecretsNote returns the terminal notice shown when a session starts
 // without its secrets.

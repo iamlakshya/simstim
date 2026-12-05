@@ -29,9 +29,6 @@ var HeartbeatInterval = 5 * time.Second
 // linkFD is the file descriptor inherited from the supervisor's socket pair.
 const linkFD = 3
 
-// Run is the entry point of `<helper> wall-init` with no extra arguments.
-func Run() error { return RunArgs(nil) }
-
 // RunArgs is the entry point of `<helper> wall-init [args...]`. Inside a
 // microvm (PID 1 or --self-test) it mounts the verified rootfs and serves over
 // AF_VSOCK; otherwise it applies Landlock (when configured) and attaches fd 3.

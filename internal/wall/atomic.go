@@ -8,13 +8,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/atomicfile"
 )
 
-// WriteRootFileAtomic writes data atomically into root/name using a random
-// sibling temp file (O_CREATE|O_EXCL|O_WRONLY), explicit chmod, fsync, close
-// and root-confined rename, leaving no partial file on error.
-func WriteRootFileAtomic(root *os.Root, name string, data []byte, perm os.FileMode) error {
-	return atomicfile.WriteRoot(root, name, data, perm)
-}
-
 // WriteDirFileAtomic writes data atomically into dir/name via os.Root.
 func WriteDirFileAtomic(dir, name string, data []byte, perm os.FileMode) error {
 	return atomicfile.WriteDir(dir, name, data, perm)

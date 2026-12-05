@@ -58,13 +58,6 @@ func (s *Store) CheckSavedImageRef(ref, hostName string, replace bool) error {
 	return clientImageError(image.CheckSavedRefAvailable(s.ImagesLockPath(), ref, hostName, replace))
 }
 
-// CheckSavedImageRef checks before streaming whether ref can be saved on
-// hostName in the default Store, returning image_exists or image_elsewhere on
-// conflict.
-func CheckSavedImageRef(ref, hostName string, replace bool) error {
-	return DefaultStore().CheckSavedImageRef(ref, hostName, replace)
-}
-
 // PinSavedImage records a saved host-local image in s's images.lock scoped to
 // hostName via host_id (isolation spec 14.9.5, 21.3 step 10).
 func (s *Store) PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) error {
@@ -83,24 +76,12 @@ func (s *Store) PinSavedImage(ref, hostName string, rec api.ImageRecord, replace
 	return clientImageError(err)
 }
 
-// PinSavedImage records a saved host-local image in the default Store's
-// images.lock.
-func PinSavedImage(ref, hostName string, rec api.ImageRecord, replace bool) error {
-	return DefaultStore().PinSavedImage(ref, hostName, rec, replace)
-}
-
 // UnpinSavedImage drops any saved-image pin in s's images.lock that belongs to
 // hostName and matches rec's digest. Pins for pulled OCI images and pins saved
 // on other hosts are kept untouched.
 func (s *Store) UnpinSavedImage(hostName string, rec api.ImageRecord) ([]string, error) {
 	dropped, err := image.UnpinSaved(s.ImagesLockPath(), hostName, rec.PlatformDigest, rec.Digest)
 	return dropped, clientImageError(err)
-}
-
-// UnpinSavedImage drops any saved-image pin in the default Store's images.lock
-// that belongs to hostName and matches rec's digest.
-func UnpinSavedImage(hostName string, rec api.ImageRecord) ([]string, error) {
-	return DefaultStore().UnpinSavedImage(hostName, rec)
 }
 
 // ResolvePinnedImageForHost checks s's images.lock for ref when starting a
@@ -301,17 +282,4 @@ func (idx SavedImageIndex) OnHost(hostName string) []string {
 		return nil
 	}
 	return slices.Clone(idx.byHost[hostName])
-}
-
-// SavedImageOrigin returns the host name recorded in images.lock for a
-// host-saved image matching ref or digest, or "" if the image is not a saved
-// host-local image.
-func SavedImageOrigin(ref, digest string) string {
-	return DefaultStore().LoadSavedImageIndex().Origin(ref, digest)
-}
-
-// SavedImagesOnHost returns the sorted references of host-saved images in
-// images.lock that were made on hostName.
-func SavedImagesOnHost(hostName string) []string {
-	return DefaultStore().LoadSavedImageIndex().OnHost(hostName)
 }

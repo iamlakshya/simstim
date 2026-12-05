@@ -16,13 +16,8 @@ import (
 // connects anywhere. It lets people try the screens before they add a host,
 // and it is how the screenshots in the README are made.
 
-// RunDemo opens the launcher on sample data. With empty, it shows the
-// first-run screen instead.
-func RunDemo(ctx context.Context, empty bool) error {
-	return RunDemoWith(ctx, empty, Options{})
-}
-
 // RunDemoWith opens the launcher on sample data with the supplied options.
+// With empty, it shows the first-run screen instead.
 func RunDemoWith(ctx context.Context, empty bool, o Options) error {
 	return runDemoWith(ctx, empty, o)
 }

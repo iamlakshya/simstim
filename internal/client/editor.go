@@ -201,12 +201,6 @@ func shouldShowEditorNoticeAt(stateDir string) bool {
 	return errors.Is(err, os.ErrNotExist)
 }
 
-// MarkEditorNoticeShown records that the one-time editor trust warning was
-// shown on this laptop.
-func MarkEditorNoticeShown() error {
-	return markEditorNoticeShownAt(StateDir())
-}
-
 func markEditorNoticeShownAt(stateDir string) error {
 	if stateDir == "" {
 		return nil

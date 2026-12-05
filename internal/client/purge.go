@@ -109,9 +109,6 @@ func (s *Store) RecordRootSteps(rec RootStepRecord) error {
 	return s.RecordRootStepsContext(context.Background(), rec)
 }
 
-// RecordRootSteps delegates to the default Store.
-func RecordRootSteps(rec RootStepRecord) error { return DefaultStore().RecordRootSteps(rec) }
-
 func mergeRootStepRecords(prev, next RootStepRecord) RootStepRecord {
 	merged := next
 	if merged.User == "" {

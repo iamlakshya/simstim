@@ -338,12 +338,6 @@ func (s *Store) RecordImageConversion(pin ImagePinResult, hostName string, rec a
 	return clientImageError(err)
 }
 
-// RecordImageConversion records a host's conversion root hash in the default
-// Store's images.lock.
-func RecordImageConversion(pin ImagePinResult, hostName string, rec api.ImageRecord) error {
-	return DefaultStore().RecordImageConversion(pin, hostName, rec)
-}
-
 func imageDigestMismatchError(ref, hostName, detail string) *UserError {
 	label := strings.TrimSpace(ref)
 	if label == "" {

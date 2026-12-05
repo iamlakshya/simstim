@@ -137,21 +137,6 @@ func SaveSessionHome(homesPath, target, remoteHome string) error {
 	})
 }
 
-// RemoveSessionHome removes target from homesPath under the state directory lock.
-func RemoveSessionHome(homesPath, target string) {
-	if target == "" {
-		return
-	}
-	if _, err := os.Stat(homesPath); err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), stateLockTimeout)
-	defer cancel()
-	_ = withStateLock(ctx, filepath.Dir(homesPath), func() error {
-		return removeSessionHomeUnlocked(homesPath, target)
-	})
-}
-
 // LookupSessionHome returns the recorded remote HOME for target, or "".
 func LookupSessionHome(homesPath, target string) string {
 	m, err := loadHomes(homesPath)

@@ -48,17 +48,6 @@ func (p *procRWC) Close() error {
 	return nil
 }
 
-// OpenSFTP opens a pkg/sftp client to session id on host h through the host's
-// Transport (`<helper> sftp <id>`). The returned closer shuts down the remote
-// process as well as the SFTP client.
-func OpenSFTP(ctx context.Context, h Host, sessionID string) (*sftp.Client, io.Closer, error) {
-	t, err := HostTransport(ctx, h, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	return openSFTPOn(ctx, t, h, sessionID, false)
-}
-
 // OpenStageSFTP opens a pkg/sftp client rooted at session id's private staging
 // directory (`<helper> sftp --stage <id>`) so the client can upload copy-in
 // files and seed bundles before start or after a boot-time restore.

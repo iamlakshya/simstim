@@ -243,15 +243,6 @@ func Validate(name string, raw []byte) error { return pub.Validate(name, raw) }
 // ValidateCLIOutput validates a CLI --json payload against the named schema.
 func ValidateCLIOutput(name string, raw []byte) error { return pub.ValidateCLIOutput(name, raw) }
 
-// IsFalseSchema reports whether s is the JSON Schema boolean false schema.
-func IsFalseSchema(s *jsonschema.Schema) bool { return pub.IsFalseSchema(s) }
-
-// LookupLocalRef resolves a local RFC 6901 JSON Pointer $ref under #/$defs/ or
-// #/definitions/ against root.
-func LookupLocalRef(root *jsonschema.Schema, ref string) *jsonschema.Schema {
-	return pub.LookupLocalRef(root, ref)
-}
-
 // CanonicalJSONRPCID normalises a raw JSON-RPC 2.0 request ID into a stable
 // map key.
 func CanonicalJSONRPCID(raw json.RawMessage) (string, bool) {
@@ -260,9 +251,3 @@ func CanonicalJSONRPCID(raw json.RawMessage) (string, bool) {
 
 // APIMethodParamsFor derives discovery parameter metadata directly from T.
 func APIMethodParamsFor[T any]() []APIMethodParam { return pub.APIMethodParamsFor[T]() }
-
-// APIMethodParamsForErr derives discovery parameter metadata directly from T,
-// returning an error if schema inference fails.
-func APIMethodParamsForErr[T any]() ([]APIMethodParam, error) {
-	return pub.APIMethodParamsForErr[T]()
-}

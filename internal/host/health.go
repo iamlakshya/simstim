@@ -51,16 +51,6 @@ type HealthInput struct {
 	RuntimePins     []supply.RuntimePinAge
 }
 
-// CollectHealth inspects this host and returns its current health items.
-func CollectHealth() []api.Health {
-	sd := SystemdUser()
-	linger := false
-	if sd {
-		linger = lingerOn()
-	}
-	return CollectHealthWith(sd, linger)
-}
-
 // CollectHealthWith inspects this host using already-probed systemd and linger
 // state, avoiding duplicate loginctl calls during host.Doctor().
 func CollectHealthWith(sd, linger bool) []api.Health {

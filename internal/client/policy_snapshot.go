@@ -37,40 +37,6 @@ func GrantErrToUser(err error) error {
 	return err
 }
 
-// AppendModelToolRuleList appends sorted synthetic allow rules representing
-// model_tools grants declared on a single policy layer.
-func AppendModelToolRuleList(rules []api.PolicyRule, layerKind, layerName string, m map[string][]string) []api.PolicyRule {
-	if len(m) == 0 {
-		return rules
-	}
-	layer := layerKind
-	if layerName != "" {
-		layer = layerKind + ":" + layerName
-	}
-	hosts := make([]string, 0, len(m))
-	for h := range m {
-		hosts = append(hosts, h)
-	}
-	slices.Sort(hosts)
-	for _, h := range hosts {
-		tools := append([]string(nil), m[h]...)
-		if len(tools) == 0 {
-			continue
-		}
-		slices.Sort(tools)
-		rules = append(rules, api.PolicyRule{
-			ID:        api.PolicyRuleID(layerKind, layerName, "allow", api.DefaultPolicyDoor, strings.ToLower(strings.TrimSpace(h)), "tools="+strings.Join(tools, ",")),
-			Action:    "allow",
-			Door:      api.DefaultPolicyDoor,
-			Target:    h,
-			Layer:     layer,
-			Tools:     tools,
-			Removable: false,
-		})
-	}
-	return rules
-}
-
 func appendMergedModelToolRules(rules []api.PolicyRule, pol *api.Policy) []api.PolicyRule {
 	if pol == nil || len(pol.Network.ModelTools) == 0 {
 		return rules

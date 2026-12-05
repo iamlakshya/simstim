@@ -1,6 +1,7 @@
 package sdk_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -307,5 +309,93 @@ func main() {
 	build.Dir = extDir
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("external module importing sdk and schema failed to compile: %v\n%s", err, string(out))
+	}
+}
+
+func TestSDKExamples(t *testing.T) {
+	srcDir := t.TempDir()
+	binDir := t.TempDir()
+	binName := brand.Name
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	helperSrc := `package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+func main() {
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage ` + "`json:\"id\"`" + `
+			Method string          ` + "`json:\"method\"`" + `
+		}
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			continue
+		}
+		switch req.Method {
+		case "api.discover":
+			fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"v\":1,\"api_level\":1,\"methods\":[{\"name\":\"sessions.list\"}]}}\n", req.ID)
+		case "sessions.list":
+			fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"v\":1,\"hosts\":[{\"v\":1,\"host\":\"box\",\"sessions\":[{\"id\":\"s1\"}]}]}}\n", req.ID)
+		case "events.watch":
+			fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"v\":1,\"following\":true,\"subscription_id\":\"sub1\"}}\n", req.ID)
+			fmt.Println("{\"jsonrpc\":\"2.0\",\"method\":\"events.event\",\"params\":{\"v\":1,\"subscription_id\":\"sub1\",\"event\":{\"v\":1,\"host\":\"box\",\"session\":\"s1\",\"event\":\"state_changed\",\"state\":\"idle\"}}}")
+			fmt.Println("{\"jsonrpc\":\"2.0\",\"method\":\"events.closed\",\"params\":{\"v\":1,\"subscription_id\":\"sub1\"}}")
+		}
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module example.com/fakeclient\n\ngo 1.27.0\n"), 0o600); err != nil {
+		t.Fatalf("write fake go.mod: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(helperSrc), 0o600); err != nil {
+		t.Fatalf("write fake main.go: %v", err)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(binDir, binName), ".")
+	build.Dir = srcDir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake client: %v\n%s", err, string(out))
+	}
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	captureStdout := func(fn func()) string {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		orig := os.Stdout
+		os.Stdout = w
+		var buf bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(&buf, r)
+			close(done)
+		}()
+		defer func() {
+			os.Stdout = orig
+			_ = w.Close()
+			<-done
+			_ = r.Close()
+		}()
+		fn()
+		os.Stdout = orig
+		_ = w.Close()
+		<-done
+		return buf.String()
+	}
+
+	if got := strings.TrimSpace(captureStdout(ExampleOpen)); got != "box 1" {
+		t.Fatalf("ExampleOpen output = %q, want %q", got, "box 1")
+	}
+	if got := strings.TrimSpace(captureStdout(ExampleClient_WatchEvents)); got != "box s1 state_changed idle" {
+		t.Fatalf("ExampleClient_WatchEvents output = %q, want %q", got, "box s1 state_changed idle")
 	}
 }

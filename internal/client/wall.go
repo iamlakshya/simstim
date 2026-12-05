@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -272,28 +271,6 @@ func DowngradeForNone(h Host, probedFloor api.WallLevel) (floor, downgradedFrom 
 		downgradedFrom = minLevel.String()
 	}
 	return floor, downgradedFrom, nil
-}
-
-// ProbeConnWallFloor queries conn for the host's currently available wall
-// level name ("none", "process", "gvisor" or "microvm"). Connections without
-// the "sandbox" feature report api.LevelNone.
-func ProbeConnWallFloor(ctx context.Context, conn *Conn) (string, error) {
-	if conn == nil || !conn.HasFeature("sandbox") {
-		return api.LevelNone, nil
-	}
-	p, err := conn.CapProbe(ctx, "")
-	if err != nil {
-		return api.LevelNone, err
-	}
-	nowName, _ := api.LevelsFor(p, api.RuntimeStatus{})
-	if strings.TrimSpace(nowName) == "" {
-		return api.LevelNone, nil
-	}
-	lvl, err := api.ParseLevel(nowName)
-	if err != nil {
-		return api.LevelNone, fmt.Errorf("parse probed wall floor %q: %w", nowName, err)
-	}
-	return lvl.String(), nil
 }
 
 // ResolveWallByName resolves the wall level for a new session using a

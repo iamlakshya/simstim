@@ -26,9 +26,6 @@ func (s *Store) PolicyPendingPath() string { return filepath.Join(s.StateDir(), 
 // LaptopLockdownPath returns <state>/lockdown.json under s (spec 8.8 step 4).
 func (s *Store) LaptopLockdownPath() string { return filepath.Join(s.StateDir(), "lockdown.json") }
 
-// PolicyLockPath returns ~/.local/state/<name>/policy.lock (spec 8.8 step 1).
-func PolicyLockPath() string { return DefaultStore().PolicyLockPath() }
-
 // PolicyPendingPath returns ~/.local/state/<name>/policy-pending.json (spec 8.8 step 3).
 func PolicyPendingPath() string { return DefaultStore().PolicyPendingPath() }
 
@@ -107,16 +104,6 @@ func (s *Store) LaptopLockdownEnabled(hostName string) bool {
 // hostName (or globally/for any host when hostName is empty).
 func LaptopLockdownEnabled(hostName string) bool {
 	return DefaultStore().LaptopLockdownEnabled(hostName)
-}
-
-// LoadLaptopLockdown reads StateDir()/lockdown.json if present. Any read or
-// parse error other than os.ErrNotExist fails closed with global lockdown.
-func LoadLaptopLockdown() (LaptopLockdownRecord, bool) {
-	rec, ok, err := DefaultStore().loadLaptopLockdown()
-	if err != nil {
-		DebugLog().Warn("failed to read laptop lockdown state; failing closed", "err", err)
-	}
-	return rec, ok
 }
 
 func (s *Store) loadLaptopLockdown() (LaptopLockdownRecord, bool, error) {

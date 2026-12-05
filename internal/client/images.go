@@ -136,16 +136,6 @@ func (r ImagePinResult) ApplyToNewArgs(a *NewArgs) {
 	a.Image = r.HostImageArg()
 }
 
-// ResolveAndPinImage resolves ref on the laptop and pins it in images.lock
-// using the current config.toml [sandbox.image_policy] settings.
-func ResolveAndPinImage(ctx context.Context, ref, hostName string, update bool) (ImagePinResult, error) {
-	settings, err := storeFromContext(ctx).LoadSettingsStrict()
-	if err != nil {
-		return ImagePinResult{}, err
-	}
-	return ResolveAndPinImageForHost(ctx, settings, ref, hostName, "", update)
-}
-
 // ResolveAndPinImageForHost resolves ref on the laptop, enforces
 // [sandbox.image_policy] for arch before writing or moving a pin, and records
 // the pin (and accepted signature, when configured) in images.lock (spec 20.8).
