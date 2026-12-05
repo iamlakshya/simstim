@@ -953,49 +953,118 @@ func TestJailGitBundleBothModes(t *testing.T) {
 	}
 }
 
+// buildTestCatELF compiles a tiny static ELF binary that reads each file
+// argument in os.Args[1:] and writes its bytes to stdout. Unlike host /usr/bin/cat
+// (which on Ubuntu 26.04 is a uutils multi-call binary that refuses argv[0]
+// "/proc/self/fd/3"), a standalone ELF exercises execve("/proc/self/fd/3") the
+// same way real VMM binaries do.
+func buildTestCatELF(t *testing.T) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	src := `package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func main() {
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
+		if arg == "--assert-closed" && i+1 < len(os.Args) {
+			i++
+			if target, err := os.Readlink(os.Args[i]); err == nil && !strings.HasPrefix(target, "anon_inode:") {
+				fmt.Fprintf(os.Stderr, "expected %s to be closed (points to %q)\n", os.Args[i], target)
+				os.Exit(2)
+			}
+			continue
+		}
+		f, err := os.Open(arg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "open %s: %v\n", arg, err)
+			os.Exit(1)
+		}
+		_, err = io.Copy(os.Stdout, f)
+		_ = f.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read %s: %v\n", arg, err)
+			os.Exit(1)
+		}
+	}
+}
+`
+	srcPath := filepath.Join(dir, "main.go")
+	outPath := filepath.Join(dir, "test-cat")
+	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-o", outPath, srcPath)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build test-cat ELF: %v\n%s", err, out)
+	}
+	b, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func makeTestSealedMemfd(t *testing.T, name string, data []byte, noExec bool) *os.File {
+	t.Helper()
+	const base = unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
+	flags := base | unix.MFD_EXEC
+	if noExec {
+		flags = base | unix.MFD_NOEXEC_SEAL
+	}
+	fd, err := unix.MemfdCreate(name, flags)
+	if errors.Is(err, unix.EINVAL) {
+		if noExec {
+			t.Skip("kernel does not support MFD_NOEXEC_SEAL")
+		}
+		fd, err = unix.MemfdCreate(name, base)
+	}
+	if err != nil {
+		t.Fatalf("MemfdCreate(%s): %v", name, err)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		t.Fatalf("write memfd: %v", err)
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		_ = f.Close()
+		t.Fatalf("seek memfd: %v", err)
+	}
+	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL); err != nil {
+		_ = f.Close()
+		t.Fatalf("F_ADD_SEALS: %v", err)
+	}
+	return f
+}
+
 func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 	selfExe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	catBin, err := exec.LookPath("cat")
-	if err != nil {
-		t.Skip("cat not on PATH")
-	}
-	catBytes, err := os.ReadFile(catBin)
-	if err != nil {
-		t.Fatalf("read cat binary: %v", err)
-	}
-
-	makeSealedMemfd := func(t *testing.T, name string, data []byte) *os.File {
-		t.Helper()
-		fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
-		if err != nil {
-			t.Fatalf("MemfdCreate: %v", err)
-		}
-		f := os.NewFile(uintptr(fd), name)
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			t.Fatalf("write memfd: %v", err)
-		}
-		if _, err := f.Seek(0, 0); err != nil {
-			_ = f.Close()
-			t.Fatalf("seek memfd: %v", err)
-		}
-		if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_WRITE|unix.F_SEAL_SEAL); err != nil {
-			_ = f.Close()
-			t.Fatalf("F_ADD_SEALS: %v", err)
-		}
-		return f
-	}
+	catBytes := buildTestCatELF(t)
 
 	for _, tc := range []struct {
-		name   string
-		wantNS bool
-		rules  bool
+		name           string
+		wantNS         bool
+		rules          bool
+		noExecMemfd    bool
+		denyBwrapMemfd bool
 	}{
-		{"bwrap_with_landlock_rules", true, true},
-		{"no_userns_jail_exec", false, false},
+		{name: "bwrap_with_landlock_rules", wantNS: true, rules: true},
+		{name: "bwrap_direct_memfd_exec_denied_fallback", wantNS: true, rules: false, denyBwrapMemfd: true},
+		{name: "bwrap_with_landlock_memfd_exec_denied_fallback", wantNS: true, rules: true, denyBwrapMemfd: true},
+		{name: "bwrap_noexec_memfd_fallback", wantNS: true, rules: true, noExecMemfd: true},
+		{name: "no_userns_jail_exec", wantNS: false, rules: false},
+		{name: "no_userns_noexec_memfd_fallback", wantNS: false, rules: false, noExecMemfd: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -1003,9 +1072,15 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 
 			d := defaultDeps()
 			d.selfExe = func() (string, error) { return selfExe, nil }
+			if tc.denyBwrapMemfd {
+				d.bwrapMemfdExec = func(context.Context, string) bool { return false }
+			}
 			if tc.wantNS {
 				if !probeUserNS(ctx, "") {
 					t.Skip("user namespaces with tmpfs mount are unavailable on this host")
+				}
+				if tc.rules && landlockKernelABI() < 1 {
+					t.Skip("Landlock unavailable on this kernel")
 				}
 			} else {
 				if abi := landlockKernelABI(); abi < MinNoUserNSLandlockABI {
@@ -1014,12 +1089,12 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 				d.userns = func(context.Context, string) bool { return false }
 			}
 
-			// Prepare a sealed memfd executable (fd 3), a sealed memfd kernel (fd 4),
-			// and a regular disk file (fd 5) whose on-disk path is overwritten by rename
-			// before the jail starts.
-			binFD := makeSealedMemfd(t, "test-bin", catBytes)
+			// Prepare a sealed memfd executable (fd 3), a sealed non-exec memfd
+			// kernel (fd 4), and a regular disk file (fd 5) whose on-disk path
+			// is overwritten by rename before the jail starts.
+			binFD := makeTestSealedMemfd(t, "test-bin", catBytes, tc.noExecMemfd)
 			defer binFD.Close()
-			kernFD := makeSealedMemfd(t, "test-kern", []byte("MEMFD_KERN_OK\n"))
+			kernFD := makeTestSealedMemfd(t, "test-kern", []byte("MEMFD_KERN_OK\n"), true)
 			defer kernFD.Close()
 
 			dir := t.TempDir()
@@ -1040,8 +1115,18 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			argv := []string{"/proc/self/fd/3"}
+			if tc.rules && (tc.denyBwrapMemfd || tc.noExecMemfd) {
+				// extraFiles: [3:bin, 4:kern, 5:disk, 6:seccomp, 7:stagedExec, 8:cfg]
+				// jail-exec marks fd 7 close-on-exec before execve so it does not leak.
+				argv = append(argv, "--assert-closed", "/proc/self/fd/7")
+			} else if !tc.wantNS && tc.noExecMemfd {
+				// extraFiles: [3:bin, 4:kern, 5:disk, 6:stagedExec, 7:cfg]
+				argv = append(argv, "--assert-closed", "/proc/self/fd/6")
+			}
+			argv = append(argv, "/proc/self/fd/4", "/proc/self/fd/5")
 			spec := Spec{
-				Argv:       []string{"/proc/self/fd/3", "/proc/self/fd/4", "/proc/self/fd/5"},
+				Argv:       argv,
 				Net:        NetNone,
 				Seccomp:    ProfileVMM,
 				Files:      []*os.File{binFD, kernFD, diskFD},
@@ -1071,6 +1156,124 @@ func TestJailProcSelfFDMemfdAndRenamedDisk(t *testing.T) {
 				t.Fatalf("stdout = %q, want %q (stderr=%q)", stdout.String(), want, stderr.String())
 			}
 		})
+	}
+}
+
+func TestJailMemfdFallbackRefusesAllNoExecDirsWithTryHint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	binFD := makeTestSealedMemfd(t, "test-bin", []byte("#!/bin/sh\nexit 0\n"), false)
+	defer binFD.Close()
+
+	d := defaultDeps()
+	d.selfExe = func() (string, error) { return selfExe, nil }
+	d.userns = func(context.Context, string) bool { return true }
+	d.bwrapMemfdExec = func(context.Context, string) bool { return false }
+	d.execTempDirs = func() []string { return []string{t.TempDir()} }
+	d.fstatfsFlags = func(int) (int64, error) { return unix.ST_NOEXEC, nil }
+
+	cmd, err := commandWithDeps(ctx, Spec{
+		Argv:       []string{"/proc/self/fd/3"},
+		Net:        NetNone,
+		Seccomp:    ProfileVMM,
+		Files:      []*os.File{binFD},
+		BwrapPath:  "/usr/bin/bwrap",
+		ExecHelper: selfExe,
+	}, d)
+	if cmd != nil {
+		CloseInternalFiles(cmd, 1)
+	}
+	if err == nil {
+		t.Fatal("expected error when memfd exec is denied and all temp dirs are mounted noexec")
+	}
+	if !strings.Contains(err.Error(), "noexec") || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("err = %q, want noexec message and Try: hint", err.Error())
+	}
+}
+
+func TestStageUnlinkedExecPreservesSourceOffsetAndClosesWriteFD(t *testing.T) {
+	payload := []byte("0123456789ABCDEF")
+	src := makeTestSealedMemfd(t, "offset-check", payload, true)
+	defer src.Close()
+	if _, err := src.Seek(6, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	staged, err := stageUnlinkedExecFromFD(src, []string{dir}, fdStatfsFlags)
+	if err != nil {
+		t.Fatalf("stageUnlinkedExecFromFD: %v", err)
+	}
+	defer staged.Close()
+
+	// Source offset must remain untouched (SectionReader uses pread).
+	pos, err := src.Seek(0, io.SeekCurrent)
+	if err != nil || pos != 6 {
+		t.Fatalf("src offset = %d (err=%v), want 6", pos, err)
+	}
+
+	var st unix.Stat_t
+	if err := unix.Fstat(int(staged.Fd()), &st); err != nil {
+		t.Fatalf("fstat staged: %v", err)
+	}
+	if st.Nlink != 0 || st.Mode&0o777 != 0o500 {
+		t.Fatalf("staged nlink=%d mode=0%o, want nlink=0 mode=0500", st.Nlink, st.Mode&0o777)
+	}
+	got, err := io.ReadAll(staged)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("staged bytes = %q (err=%v), want %q", got, err, payload)
+	}
+
+	// Also verify the named-create + immediate-unlink fallback path leaves no
+	// directory entries behind and starts with nlink == 0.
+	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfd, err := createUnlinkedNamedFile(dirfd)
+	_ = unix.Close(dirfd)
+	if err != nil {
+		t.Fatalf("createUnlinkedNamedFile: %v", err)
+	}
+	defer unix.Close(wfd)
+	var wst unix.Stat_t
+	if err := unix.Fstat(wfd, &wst); err != nil {
+		t.Fatal(err)
+	}
+	if wst.Nlink != 0 || wst.Mode&0o777 != 0o600 {
+		t.Fatalf("createUnlinkedNamedFile nlink=%d mode=0%o, want nlink=0 mode=0600", wst.Nlink, wst.Mode&0o777)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("dir entries = %v (err=%v), want empty", entries, err)
+	}
+}
+
+func TestMemFileUsesNoExecSealWhenSupported(t *testing.T) {
+	f, err := MemFile("test-data", []byte("abc"))
+	if err != nil {
+		t.Fatalf("MemFile: %v", err)
+	}
+	defer f.Close()
+
+	got, err := io.ReadAll(f)
+	if err != nil || string(got) != "abc" {
+		t.Fatalf("MemFile read = %q (err=%v), want abc", got, err)
+	}
+	// If the kernel supports MFD_NOEXEC_SEAL, MemFile must clear execute bits.
+	if probeFD, perr := unix.MemfdCreate("probe-noexec", unix.MFD_CLOEXEC|unix.MFD_NOEXEC_SEAL); perr == nil {
+		_ = unix.Close(probeFD)
+		var st unix.Stat_t
+		if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+			t.Fatalf("fstat MemFile: %v", err)
+		}
+		if st.Mode&0o111 != 0 {
+			t.Fatalf("MemFile mode = 0%o, want non-executable mode when MFD_NOEXEC_SEAL is supported", st.Mode)
+		}
 	}
 }
 

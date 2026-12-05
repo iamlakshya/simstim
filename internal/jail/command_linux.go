@@ -22,21 +22,41 @@ import (
 )
 
 type deps struct {
-	fs          jailFS
-	userns      func(ctx context.Context, bwrapPath string) bool
-	landlockABI func() int
-	bwrapVer    func(ctx context.Context, bwrapPath string) string
-	selfExe     func() (string, error)
+	fs             jailFS
+	userns         func(ctx context.Context, bwrapPath string) bool
+	bwrapMemfdExec func(ctx context.Context, bwrapPath string) bool
+	execTempDirs   func() []string
+	fstatfsFlags   func(fd int) (int64, error)
+	landlockABI    func() int
+	bwrapVer       func(ctx context.Context, bwrapPath string) string
+	selfExe        func() (string, error)
 }
 
 func defaultDeps() deps {
 	return deps{
-		fs:          defaultJailFS,
-		userns:      defaultUsernsForPath,
-		landlockABI: landlockKernelABI,
-		bwrapVer:    BwrapVersion,
-		selfExe:     os.Executable,
+		fs:             defaultJailFS,
+		userns:         defaultUsernsForPath,
+		bwrapMemfdExec: defaultBwrapMemfdExec,
+		execTempDirs:   defaultExecTempDirs,
+		fstatfsFlags:   fdStatfsFlags,
+		landlockABI:    landlockKernelABI,
+		bwrapVer:       BwrapVersion,
+		selfExe:        os.Executable,
 	}
+}
+
+func (d deps) execDirs() []string {
+	if d.execTempDirs != nil {
+		return d.execTempDirs()
+	}
+	return defaultExecTempDirs()
+}
+
+func (d deps) statfsFlags() func(int) (int64, error) {
+	if d.fstatfsFlags != nil {
+		return d.fstatfsFlags
+	}
+	return fdStatfsFlags
 }
 
 var (
@@ -109,7 +129,7 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 	}
 
 	secFD := 3 + len(s.Files)
-	extraFiles := make([]*os.File, 0, len(s.Files)+2)
+	extraFiles := make([]*os.File, 0, len(s.Files)+3)
 	extraFiles = append(extraFiles, s.Files...)
 	extraFiles = append(extraFiles, secFile)
 
@@ -118,16 +138,30 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 		disableUserNS = BwrapSupportsDisableUserNS(d.bwrapVer(ctx, bwrapPath))
 	}
 
+	targetPath := resolveTargetPath(s.Argv[0], d.fs)
+	stagedFile, err := maybeStageMemfdExec(ctx, targetPath, s.Files, bwrapPath, true, d)
+	if err != nil {
+		closeOwnedExtras(extraFiles[len(s.Files):])
+		return nil, err
+	}
+	stagedExecFD := false
+	if stagedFile != nil {
+		stagedNum := 3 + len(extraFiles)
+		extraFiles = append(extraFiles, stagedFile)
+		targetPath = "/proc/self/fd/" + strconv.Itoa(stagedNum)
+		stagedExecFD = true
+	}
+
 	launchSpec := s
 	if len(s.Rules) > 0 {
 		helperExe, herr := resolveExecHelper(s.ExecHelper, d)
 		if herr != nil {
-			_ = secFile.Close()
+			closeOwnedExtras(extraFiles[len(s.Files):])
 			return nil, herr
 		}
-		targetPath := resolveTargetPath(s.Argv[0], d.fs)
 		cfgFile, cerr := stageExecConfig(execConfig{
 			TargetPath:         targetPath,
+			CloseTargetFD:      stagedExecFD,
 			Argv:               slices.Clone(s.Argv),
 			Env:                buildEnvList(s.Env),
 			Net:                s.Net,
@@ -139,7 +173,7 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 			InheritedFileCount: len(s.Files),
 		})
 		if cerr != nil {
-			_ = secFile.Close()
+			closeOwnedExtras(extraFiles[len(s.Files):])
 			return nil, cerr
 		}
 		cfgFD := 3 + len(extraFiles)
@@ -151,6 +185,9 @@ func commandBwrap(ctx context.Context, s Spec, bwrapPath string, d deps) (*exec.
 			launchSpec.Binds = append(slices.Clone(s.Binds), Bind{Src: targetPath, Dest: targetPath, Mode: BindRO})
 		}
 		launchSpec.Argv = []string{helperExe, ExecSubcommand, "--config-fd", strconv.Itoa(cfgFD)}
+	} else if stagedExecFD {
+		launchSpec.Argv = slices.Clone(s.Argv)
+		launchSpec.Argv[0] = targetPath
 	}
 
 	args, err := buildBwrapArgsWithFS(launchSpec, secFD, disableUserNS, d.fs)
@@ -184,9 +221,25 @@ func commandNoUserNS(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 		return nil, fmt.Errorf("jail: could not find executable %q on PATH. Try: pass an absolute path or install the program", s.Argv[0])
 	}
 
+	extraFiles := make([]*os.File, 0, len(s.Files)+2)
+	extraFiles = append(extraFiles, s.Files...)
+
+	stagedFile, err := maybeStageMemfdExec(ctx, targetPath, s.Files, "", false, d)
+	if err != nil {
+		return nil, err
+	}
+	stagedExecFD := false
+	if stagedFile != nil {
+		stagedNum := 3 + len(extraFiles)
+		extraFiles = append(extraFiles, stagedFile)
+		targetPath = "/proc/self/fd/" + strconv.Itoa(stagedNum)
+		stagedExecFD = true
+	}
+
 	env := buildEnvList(s.Env)
 	cfgFile, err := stageExecConfig(execConfig{
 		TargetPath:         targetPath,
+		CloseTargetFD:      stagedExecFD,
 		Argv:               slices.Clone(s.Argv),
 		Env:                env,
 		Net:                s.Net,
@@ -198,12 +251,11 @@ func commandNoUserNS(ctx context.Context, s Spec, d deps) (*exec.Cmd, error) {
 		InheritedFileCount: len(s.Files),
 	})
 	if err != nil {
+		closeOwnedExtras(extraFiles[len(s.Files):])
 		return nil, err
 	}
 
-	cfgFD := 3 + len(s.Files)
-	extraFiles := make([]*os.File, 0, len(s.Files)+1)
-	extraFiles = append(extraFiles, s.Files...)
+	cfgFD := 3 + len(extraFiles)
 	extraFiles = append(extraFiles, cfgFile)
 
 	cmd := exec.CommandContext(ctx, helperExe, ExecSubcommand, "--config-fd", strconv.Itoa(cfgFD))
@@ -250,6 +302,25 @@ func closeOwnedExtras(files []*os.File) {
 	}
 }
 
+func maybeStageMemfdExec(ctx context.Context, targetPath string, files []*os.File, bwrapPath string, inBwrap bool, d deps) (*os.File, error) {
+	idx, ok := procFDTargetIndex(targetPath, files)
+	if !ok {
+		return nil, nil
+	}
+	src := files[idx]
+	if !isMemfdFile(src) {
+		return nil, nil
+	}
+	needStage := !isFileExecutable(src)
+	if !needStage && inBwrap {
+		needStage = d.bwrapMemfdExec == nil || !d.bwrapMemfdExec(ctx, bwrapPath)
+	}
+	if !needStage {
+		return nil, nil
+	}
+	return stageUnlinkedExecFromFD(src, d.execDirs(), d.statfsFlags())
+}
+
 // BwrapVersion returns the installed bubblewrap version string (for example
 // "0.9.0"), or "" if bwrap is unavailable.
 func BwrapVersion(ctx context.Context, bwrapPath string) string {
@@ -273,10 +344,15 @@ func BwrapVersion(ctx context.Context, bwrapPath string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// MemFile creates an anonymous readable file holding data, backed by memfd on
-// Linux (falling back to an unlinked temp file if memfd_create is unavailable).
+// MemFile creates an anonymous readable non-executable file holding data,
+// backed by memfd on Linux (falling back to an unlinked temp file if
+// memfd_create is unavailable).
 func MemFile(name string, data []byte) (*os.File, error) {
-	if fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC); err == nil {
+	fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_NOEXEC_SEAL)
+	if errors.Is(err, unix.EINVAL) {
+		fd, err = unix.MemfdCreate(name, unix.MFD_CLOEXEC)
+	}
+	if err == nil {
 		f := os.NewFile(uintptr(fd), name)
 		if _, werr := f.Write(data); werr != nil {
 			_ = f.Close()

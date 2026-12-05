@@ -21,6 +21,12 @@ const (
 	// VerifySealedMemfd means the descriptor points to an immutable sealed
 	// memfd copy whose SHA-256 was verified after sealing.
 	VerifySealedMemfd VerifyMode = "memfd"
+	// VerifyUnlinkedFile means the descriptor points to an unlinked,
+	// read-only executable regular file (mode 0500, nlink 0, no open write
+	// descriptors) whose SHA-256 was verified after unlinking and closing
+	// the write descriptor. Used when executable memfd creation is blocked
+	// (for example vm.memfd_noexec=2).
+	VerifyUnlinkedFile VerifyMode = "unlinked"
 )
 
 // VerifiedSpec names the expected digests and byte size of one runtime file
@@ -31,10 +37,12 @@ type VerifiedSpec struct {
 	SHA256   string // 64-character lowercase hex SHA-256 (required)
 	FSVerity string // optional 64-character lowercase hex fs-verity digest
 	Size     int64  // exact expected byte size (> 0)
+	NoExec   bool   // true when the file is read-only data (such as a guest kernel), never executed
 }
 
 // VerifiedFile is an open, read-only, immutable file descriptor verified
-// against a VerifiedSpec via fs-verity or a sealed memfd copy.
+// against a VerifiedSpec via fs-verity, a sealed memfd copy, or a verified
+// unlinked regular file.
 type VerifiedFile struct {
 	File   *os.File
 	Mode   VerifyMode

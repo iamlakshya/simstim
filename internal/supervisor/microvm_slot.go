@@ -135,7 +135,9 @@ func (s *slotMicroVMSandbox) Start(ctx context.Context) (net.Conn, error) {
 	}
 	hashOne := func(label, p string, verify *supply.VerifiedSpec) (string, error) {
 		if verify != nil {
-			vf, err := openVerified(p, *verify)
+			specCopy := *verify
+			specCopy.NoExec = true
+			vf, err := openVerified(p, specCopy)
 			if err != nil {
 				return "", fmt.Errorf("verify %s for slot store: %w", label, err)
 			}

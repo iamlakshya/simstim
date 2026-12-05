@@ -26,15 +26,40 @@ import (
 //     and returns the store descriptor directly (the kernel forbids writes and
 //     verifies every page read).
 //  2. Sealed copy path: otherwise copies at most spec.Size+1 bytes into a
-//     memfd_create file (MFD_CLOEXEC|MFD_ALLOW_SEALING), refuses any file even
+//     memfd_create file (passing MFD_EXEC for executable files or
+//     MFD_NOEXEC_SEAL for non-executable data on Linux 6.3+, with fallback to
+//     MFD_CLOEXEC|MFD_ALLOW_SEALING on older kernels), refuses any file even
 //     one byte longer or shorter with digest_mismatch, seals it with
 //     F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_WRITE|F_SEAL_SEAL, hashes from offset 0,
 //     and verifies SHA-256 against spec.SHA256.
+//  3. Unlinked executable fallback: when spec.NoExec is false and the kernel
+//     blocks executable memfds (for example vm.memfd_noexec=2), copies into an
+//     unlinked mode-0500 read-only regular file on an executable filesystem
+//     (zero open write descriptors, nlink == 0) and verifies SHA-256 after
+//     unlinking and closing the write descriptor.
 func OpenVerified(path string, spec VerifiedSpec) (*VerifiedFile, error) {
 	return openVerifiedWith(path, spec, fsverityOps)
 }
 
+type verifiedCopyOps struct {
+	memfdCreate  func(name string, flags int) (int, error)
+	fstatfsFlags func(fd int) (int64, error)
+	fallbackDirs func(storePath string) []string
+}
+
+func defaultVerifiedCopyOps() verifiedCopyOps {
+	return verifiedCopyOps{
+		memfdCreate:  unix.MemfdCreate,
+		fstatfsFlags: fdStatfsFlags,
+		fallbackDirs: execFallbackDirs,
+	}
+}
+
 func openVerifiedWith(path string, rawSpec VerifiedSpec, ops fsverityIOOps) (*VerifiedFile, error) {
+	return openVerifiedWithCopyOps(path, rawSpec, ops, defaultVerifiedCopyOps())
+}
+
+func openVerifiedWithCopyOps(path string, rawSpec VerifiedSpec, ops fsverityIOOps, copyOps verifiedCopyOps) (*VerifiedFile, error) {
 	spec, err := validateVerifiedSpec(rawSpec)
 	if err != nil {
 		return nil, err
@@ -74,19 +99,26 @@ func openVerifiedWith(path string, rawSpec VerifiedSpec, ops fsverityIOOps) (*Ve
 		}
 	}
 
-	// Step 3-4: sealed memfd copy path.
-	return copyToSealedMemfd(f, spec)
+	// Step 3-4: sealed memfd copy path (or unlinked executable fallback when
+	// kernel policy blocks executable memfds).
+	return copyToVerifiedCopy(f, path, spec, copyOps)
 }
 
-func copyToSealedMemfd(src *os.File, spec VerifiedSpec) (*VerifiedFile, error) {
+func copyToVerifiedCopy(src *os.File, storePath string, spec VerifiedSpec, copyOps verifiedCopyOps) (*VerifiedFile, error) {
 	defer func() { _ = src.Close() }()
 
 	memName := sanitizeMemfdName(spec.Name)
-	fd, err := unix.MemfdCreate(memName, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
-	if err != nil {
-		return nil, fmt.Errorf("supply: memfd_create(%s): %w", memName, err)
+	memCreate := copyOps.memfdCreate
+	if memCreate == nil {
+		memCreate = unix.MemfdCreate
 	}
-	mfd := os.NewFile(uintptr(fd), memName)
+	mfd, needFallback, err := createVerifiedMemfd(memName, spec.NoExec, memCreate)
+	if err != nil {
+		return nil, err
+	}
+	if needFallback {
+		return copyToVerifiedUnlinkedFile(src, storePath, spec, copyOps)
+	}
 	keep := false
 	defer func() {
 		if !keep {
@@ -117,23 +149,9 @@ func copyToSealedMemfd(src *os.File, spec VerifiedSpec) (*VerifiedFile, error) {
 		return nil, fmt.Errorf("supply: seal memfd for %s: %w", spec.Name, err)
 	}
 
-	if _, err := mfd.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("supply: rewind sealed memfd for %s: %w", spec.Name, err)
-	}
-	h := sha256.New()
-	hashed, err := io.Copy(h, mfd)
+	gotHex, err := hashAndRewindVerified(mfd, spec)
 	if err != nil {
-		return nil, fmt.Errorf("supply: hash sealed memfd for %s: %w", spec.Name, err)
-	}
-	if hashed != spec.Size {
-		return nil, newDigestMismatchError(spec, fmt.Sprintf("sealed copy size %d differs from expected %d bytes", hashed, spec.Size))
-	}
-	gotHex := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(gotHex, spec.SHA256) {
-		return nil, newDigestMismatchError(spec, fmt.Sprintf("SHA-256 %s differs from expected %s", shortHex(gotHex), shortHex(spec.SHA256)))
-	}
-	if _, err := mfd.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("supply: rewind verified memfd for %s: %w", spec.Name, err)
+		return nil, err
 	}
 
 	keep = true
@@ -143,6 +161,63 @@ func copyToSealedMemfd(src *os.File, spec VerifiedSpec) (*VerifiedFile, error) {
 		Digest: gotHex,
 		Size:   n,
 	}, nil
+}
+
+func createVerifiedMemfd(memName string, noExec bool, memCreate func(string, int) (int, error)) (mfd *os.File, needFallback bool, err error) {
+	const baseFlags = unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
+	if noExec {
+		fd, cerr := memCreate(memName, baseFlags|unix.MFD_NOEXEC_SEAL)
+		if errors.Is(cerr, unix.EINVAL) {
+			fd, cerr = memCreate(memName, baseFlags)
+		}
+		if cerr != nil {
+			return nil, false, fmt.Errorf("supply: memfd_create(%s): %w", memName, cerr)
+		}
+		return os.NewFile(uintptr(fd), memName), false, nil
+	}
+
+	fd, cerr := memCreate(memName, baseFlags|unix.MFD_EXEC)
+	if errors.Is(cerr, unix.EINVAL) {
+		fd, cerr = memCreate(memName, baseFlags)
+	}
+	if cerr != nil {
+		if errors.Is(cerr, unix.EACCES) || errors.Is(cerr, unix.EPERM) {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("supply: memfd_create(%s): %w", memName, cerr)
+	}
+	var st unix.Stat_t
+	if serr := unix.Fstat(fd, &st); serr != nil {
+		_ = unix.Close(fd)
+		return nil, false, fmt.Errorf("supply: stat memfd(%s): %w", memName, serr)
+	}
+	if st.Mode&0o111 == 0 {
+		_ = unix.Close(fd)
+		return nil, true, nil
+	}
+	return os.NewFile(uintptr(fd), memName), false, nil
+}
+
+func hashAndRewindVerified(f *os.File, spec VerifiedSpec) (string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("supply: rewind verified copy for %s: %w", spec.Name, err)
+	}
+	h := sha256.New()
+	hashed, err := io.Copy(h, f)
+	if err != nil {
+		return "", fmt.Errorf("supply: hash verified copy for %s: %w", spec.Name, err)
+	}
+	if hashed != spec.Size {
+		return "", newDigestMismatchError(spec, fmt.Sprintf("verified copy size %d differs from expected %d bytes", hashed, spec.Size))
+	}
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotHex, spec.SHA256) {
+		return "", newDigestMismatchError(spec, fmt.Sprintf("SHA-256 %s differs from expected %s", shortHex(gotHex), shortHex(spec.SHA256)))
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("supply: rewind verified copy for %s: %w", spec.Name, err)
+	}
+	return gotHex, nil
 }
 
 func sanitizeMemfdName(name string) string {

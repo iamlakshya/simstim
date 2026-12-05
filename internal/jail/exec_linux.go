@@ -20,6 +20,7 @@ import (
 
 type execConfig struct {
 	TargetPath         string     `json:"target_path"`
+	CloseTargetFD      bool       `json:"close_target_fd,omitempty"`
 	Argv               []string   `json:"argv"`
 	Env                []string   `json:"env"`
 	Net                NetMode    `json:"net"`
@@ -95,6 +96,12 @@ func RunExec(args []string) error {
 
 	if err := applyJailLandlock(cfg); err != nil {
 		return err
+	}
+
+	if cfg.CloseTargetFD {
+		if targetFD, ok := parseProcFDNumber(cfg.TargetPath); ok {
+			unix.CloseOnExec(targetFD)
+		}
 	}
 
 	if !cfg.SkipSeccomp {

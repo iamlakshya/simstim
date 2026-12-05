@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -338,4 +339,302 @@ func TestDigestMismatchHintRejectsInvalidHostNames(t *testing.T) {
 			t.Errorf("host %q: Hint = %q, want suffix %q", tc.host, err.Hint, tc.want)
 		}
 	}
+}
+
+func TestOpenVerifiedMemfdFlagsAndKernelFallbacks(t *testing.T) {
+	dir := t.TempDir()
+	payload := []byte("verified-runtime-payload-bytes")
+	storePath := filepath.Join(dir, "runtime")
+	if err := os.WriteFile(storePath, payload, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	noVerity := fsverityIOOps{measure: func(uintptr) (string, error) { return "", ErrNoFSVerity }}
+
+	t.Run("executable spec requests MFD_EXEC and stays executable", func(t *testing.T) {
+		var sawFlags []int
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(name string, flags int) (int, error) {
+			sawFlags = append(sawFlags, flags)
+			return unix.MemfdCreate(name, flags)
+		}
+		vf, err := openVerifiedWithCopyOps(storePath, VerifiedSpec{
+			Name:   "VMM",
+			SHA256: testSHA(payload),
+			Size:   int64(len(payload)),
+		}, noVerity, ops)
+		if err != nil {
+			t.Fatalf("openVerifiedWithCopyOps: %v", err)
+		}
+		defer vf.Close()
+		if len(sawFlags) == 0 || sawFlags[0]&unix.MFD_EXEC == 0 {
+			t.Fatalf("first MemfdCreate flags = %v, want MFD_EXEC set", sawFlags)
+		}
+		if vf.Mode != VerifySealedMemfd {
+			t.Fatalf("Mode = %q, want %q", vf.Mode, VerifySealedMemfd)
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(int(vf.File.Fd()), &st); err != nil {
+			t.Fatalf("fstat: %v", err)
+		}
+		if st.Mode&0o111 == 0 {
+			t.Fatalf("executable memfd mode = 0%o, want execute bit set", st.Mode)
+		}
+	})
+
+	t.Run("NoExec spec requests MFD_NOEXEC_SEAL and succeeds even when MFD_EXEC is denied", func(t *testing.T) {
+		var sawFlags []int
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(name string, flags int) (int, error) {
+			sawFlags = append(sawFlags, flags)
+			if flags&unix.MFD_EXEC != 0 {
+				return -1, unix.EACCES
+			}
+			return unix.MemfdCreate(name, flags)
+		}
+		vf, err := openVerifiedWithCopyOps(storePath, VerifiedSpec{
+			Name:   "guest kernel",
+			SHA256: testSHA(payload),
+			Size:   int64(len(payload)),
+			NoExec: true,
+		}, noVerity, ops)
+		if err != nil {
+			t.Fatalf("openVerifiedWithCopyOps(NoExec): %v", err)
+		}
+		defer vf.Close()
+		if len(sawFlags) == 0 || sawFlags[0]&unix.MFD_NOEXEC_SEAL == 0 {
+			t.Fatalf("first MemfdCreate flags = %v, want MFD_NOEXEC_SEAL set", sawFlags)
+		}
+		if vf.Mode != VerifySealedMemfd {
+			t.Fatalf("Mode = %q, want %q", vf.Mode, VerifySealedMemfd)
+		}
+	})
+
+	t.Run("older kernel EINVAL falls back cleanly without MFD_EXEC or MFD_NOEXEC_SEAL", func(t *testing.T) {
+		for _, noExec := range []bool{false, true} {
+			var calls int
+			ops := defaultVerifiedCopyOps()
+			ops.memfdCreate = func(name string, flags int) (int, error) {
+				calls++
+				if flags&(unix.MFD_EXEC|unix.MFD_NOEXEC_SEAL) != 0 {
+					return -1, unix.EINVAL
+				}
+				return unix.MemfdCreate(name, flags)
+			}
+			vf, err := openVerifiedWithCopyOps(storePath, VerifiedSpec{
+				Name:   "runtime",
+				SHA256: testSHA(payload),
+				Size:   int64(len(payload)),
+				NoExec: noExec,
+			}, noVerity, ops)
+			if err != nil {
+				t.Fatalf("noExec=%v: openVerifiedWithCopyOps: %v", noExec, err)
+			}
+			_ = vf.Close()
+			if calls != 2 {
+				t.Fatalf("noExec=%v: memfdCreate calls = %d, want 2", noExec, calls)
+			}
+		}
+	})
+
+	t.Run("non-executable memfd returned for executable spec falls back to unlinked file", func(t *testing.T) {
+		execDir := t.TempDir()
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(name string, flags int) (int, error) {
+			// Simulate a kernel that strips execute bits (for example vm.memfd_noexec=1).
+			return unix.MemfdCreate(name, unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING|unix.MFD_NOEXEC_SEAL)
+		}
+		ops.fallbackDirs = func(string) []string { return []string{execDir} }
+		vf, err := openVerifiedWithCopyOps(storePath, VerifiedSpec{
+			Name:   "VMM",
+			SHA256: testSHA(payload),
+			Size:   int64(len(payload)),
+		}, noVerity, ops)
+		if err != nil {
+			t.Fatalf("openVerifiedWithCopyOps: %v", err)
+		}
+		defer vf.Close()
+		if vf.Mode != VerifyUnlinkedFile {
+			t.Fatalf("Mode = %q, want %q", vf.Mode, VerifyUnlinkedFile)
+		}
+	})
+}
+
+func TestOpenVerifiedUnlinkedExecutableFallbackAndTamperResistance(t *testing.T) {
+	dir := t.TempDir()
+	// Build a tiny static ELF so we can prove real execve("/proc/self/fd/3")
+	// succeeds without ETXTBSY on the verified unlinked descriptor.
+	srcPath := filepath.Join(dir, "main.go")
+	binPath := filepath.Join(dir, "tiny-vmm")
+	if err := os.WriteFile(srcPath, []byte("package main\nimport \"fmt\"\nfunc main() { fmt.Print(\"UNLINKED_EXEC_OK\") }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	buildCmd := exec.Command("go", "build", "-o", binPath, srcPath)
+	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("build tiny ELF: %v\n%s", err, out)
+	}
+	payload, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spec := VerifiedSpec{
+		Name:     "VMM",
+		HostName: "my-vps",
+		SHA256:   testSHA(payload),
+		Size:     int64(len(payload)),
+	}
+	noVerity := fsverityIOOps{measure: func(uintptr) (string, error) { return "", ErrNoFSVerity }}
+
+	t.Run("EACCES memfd falls back to mode-0500 unlinked executable file", func(t *testing.T) {
+		noexecDir := t.TempDir()
+		execDir := t.TempDir()
+		storePath := filepath.Join(dir, "store-vmm")
+		if err := os.WriteFile(storePath, payload, 0o555); err != nil {
+			t.Fatal(err)
+		}
+
+		var noexecSt unix.Stat_t
+		if err := unix.Stat(noexecDir, &noexecSt); err != nil {
+			t.Fatal(err)
+		}
+		var skippedNoExec bool
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
+		ops.fallbackDirs = func(string) []string { return []string{noexecDir, execDir} }
+		ops.fstatfsFlags = func(fd int) (int64, error) {
+			var st unix.Stat_t
+			if ferr := unix.Fstat(fd, &st); ferr == nil && st.Dev == noexecSt.Dev && st.Ino == noexecSt.Ino {
+				skippedNoExec = true
+				return unix.ST_NOEXEC, nil
+			}
+			return fdStatfsFlags(fd)
+		}
+
+		vf, err := openVerifiedWithCopyOps(storePath, spec, noVerity, ops)
+		if err != nil {
+			t.Fatalf("openVerifiedWithCopyOps(unlinked fallback): %v", err)
+		}
+		defer vf.Close()
+		if !skippedNoExec {
+			t.Fatal("expected first noexec dir to be checked and skipped")
+		}
+
+		if vf.Mode != VerifyUnlinkedFile {
+			t.Fatalf("Mode = %q, want %q", vf.Mode, VerifyUnlinkedFile)
+		}
+		if vf.Digest != spec.SHA256 || vf.Size != spec.Size {
+			t.Fatalf("VerifiedFile = %+v, want digest=%s size=%d", vf, spec.SHA256, spec.Size)
+		}
+		var st unix.Stat_t
+		if err := unix.Fstat(int(vf.File.Fd()), &st); err != nil {
+			t.Fatalf("fstat: %v", err)
+		}
+		if st.Nlink != 0 {
+			t.Fatalf("nlink = %d, want 0", st.Nlink)
+		}
+		if st.Mode&0o777 != 0o500 {
+			t.Fatalf("mode = 0%o, want 0500", st.Mode&0o777)
+		}
+		flags, err := unix.FcntlInt(vf.File.Fd(), unix.F_GETFL, 0)
+		if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY {
+			t.Fatalf("access mode = 0x%x (err=%v), want O_RDONLY", flags, err)
+		}
+		if _, werr := vf.File.Write([]byte("X")); werr == nil {
+			t.Fatal("write to read-only unlinked executable succeeded unexpectedly")
+		}
+
+		// Overwriting and renaming storePath must not affect the verified copy.
+		if err := os.Chmod(storePath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(storePath, []byte("EVIL"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Executing the unlinked descriptor via /proc/self/fd/3 must succeed with no ETXTBSY.
+		run := exec.Command("/proc/self/fd/3")
+		run.ExtraFiles = []*os.File{vf.File}
+		out, err := run.CombinedOutput()
+		if err != nil {
+			t.Fatalf("exec /proc/self/fd/3 failed: %v\noutput: %s", err, out)
+		}
+		if string(out) != "UNLINKED_EXEC_OK" {
+			t.Fatalf("exec output = %q, want UNLINKED_EXEC_OK", string(out))
+		}
+		// No leftover directory entries in execDir.
+		entries, err := os.ReadDir(execDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("execDir has leftover entries: %v", entries)
+		}
+	})
+
+	t.Run("unlinked fallback rejects tampered digest with DigestMismatchError", func(t *testing.T) {
+		bad := append([]byte(nil), payload...)
+		bad[0] ^= 0xff
+		badPath := filepath.Join(dir, "bad-vmm")
+		if err := os.WriteFile(badPath, bad, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
+		ops.fallbackDirs = func(string) []string { return []string{t.TempDir()} }
+		vf, err := openVerifiedWithCopyOps(badPath, spec, noVerity, ops)
+		if vf != nil {
+			_ = vf.Close()
+		}
+		if !IsDigestMismatch(err) {
+			t.Fatalf("err = %v, want DigestMismatchError", err)
+		}
+	})
+
+	t.Run("all candidate dirs mounted noexec fails closed with Try hint", func(t *testing.T) {
+		storePath := filepath.Join(dir, "noexec-vmm")
+		if err := os.WriteFile(storePath, payload, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		ops := defaultVerifiedCopyOps()
+		ops.memfdCreate = func(string, int) (int, error) { return -1, unix.EACCES }
+		ops.fallbackDirs = func(string) []string { return []string{t.TempDir()} }
+		ops.fstatfsFlags = func(int) (int64, error) { return unix.ST_NOEXEC, nil }
+		vf, err := openVerifiedWithCopyOps(storePath, spec, noVerity, ops)
+		if vf != nil {
+			_ = vf.Close()
+		}
+		if err == nil {
+			t.Fatal("expected failure when all candidate dirs are noexec")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "noexec") || !strings.Contains(msg, "Try:") {
+			t.Fatalf("err = %q, want noexec explanation and Try: hint", msg)
+		}
+	})
+
+	t.Run("named create and immediate unlink fallback leaves no directory entry", func(t *testing.T) {
+		d := t.TempDir()
+		dirfd, err := unix.Open(d, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wfd, err := createUnlinkedNamedFile(dirfd)
+		_ = unix.Close(dirfd)
+		if err != nil {
+			t.Fatalf("createUnlinkedNamedFile: %v", err)
+		}
+		defer unix.Close(wfd)
+		var st unix.Stat_t
+		if err := unix.Fstat(wfd, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Nlink != 0 || st.Mode&0o777 != 0o600 {
+			t.Fatalf("nlink=%d mode=0%o, want nlink=0 mode=0600", st.Nlink, st.Mode&0o777)
+		}
+		entries, err := os.ReadDir(d)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("dir entries = %v (err=%v), want empty", entries, err)
+		}
+	})
 }

@@ -115,7 +115,9 @@ func PrepareVerifiedLaunch(in VerifyLaunchInput) (*PreparedLaunch, error) {
 			}
 			p.KernelPath = addFD(nf)
 		} else {
-			kf, err := openVerified(in.KernelPath, *in.KernelVerify)
+			kernSpec := *in.KernelVerify
+			kernSpec.NoExec = true
+			kf, err := openVerified(in.KernelPath, kernSpec)
 			if err != nil {
 				return nil, err
 			}
