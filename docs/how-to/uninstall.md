@@ -1,17 +1,36 @@
 # Uninstall
 
+Use this guide when you want to take `simstim` off one remote host cleanly, destroy a cloud or local VM that `simstim` created, or remove the client and every file it created from your laptop.
+
+![Clean uninstall order: first purge each remote host with host rm --purge, next remove generated SSH configs with ssh-config --remove, then delete the client binary and local folders from your laptop.](../images/uninstall-cleanup.svg)
+
+Always purge your remote hosts **before** deleting the client binary from your laptop, so `host rm --purge` can stop sessions, undo host setup changes and audit your host files for you.
+
 ## From a host
 
-Remove everything simstim put on a host with one command:
+Remove everything `simstim` put on a host with one command:
 
 <!-- test: help (needs a saved host) -->
 ```sh
 simstim host rm my-server --purge
 ```
 
-The command asks you to type the host's name before it changes anything. Pass `--confirm my-server` in a script when input is off.
+The command asks you to type the host's name before it changes anything. With input off (`--no-input`), it refuses with exit code `4` and prints the exact `--confirm` flag to pass in a script:
 
-`host rm --purge`:
+<!-- test: help (needs a saved host) -->
+```sh
+simstim host rm my-server --purge --no-input
+```
+
+Real output from the current build:
+
+```text
+Error: host rm needs the typed host name to purge my-server, and input is off.
+
+Try: simstim host rm my-server --purge --no-input --confirm my-server
+```
+
+What `host rm --purge` does, step by step:
 
 1. Refuses while a session is working, or while a worktree has uncommitted or unpushed work or a sandbox has unpulled commits, unless you pass `--force`.
 2. Stops and deletes every session on the host while blocking new starts.
@@ -60,7 +79,20 @@ If you ran `simstim ssh-config` for editors or file tools, remove the generated 
 
 <!-- test: help (edits ~/.ssh) -->
 ```sh
-simstim ssh-config --remove
+simstim ssh-config --remove --json
+```
+
+Real output from the current build:
+
+```json
+{
+  "v": 1,
+  "action": "removed",
+  "config_path": "~/.ssh/simstim/config",
+  "known_hosts_path": "~/.ssh/simstim/known_hosts",
+  "user_config_path": "~/.ssh/config",
+  "include_line": "Include ~/.ssh/simstim/config"
+}
 ```
 
 Then remove the client and its local files:
@@ -72,3 +104,8 @@ rm -rf ~/.config/simstim ~/.cache/simstim ~/.local/state/simstim
 ```
 
 If you never ran `simstim ssh-config`, the client never edited `~/.ssh/config`.
+
+## Next steps
+
+- Keep a host but reclaim stopped sessions and old images instead in [work with sessions](sessions.md#clean-up-stopped-sessions).
+- Reinstall later on a new machine in [install](install.md).

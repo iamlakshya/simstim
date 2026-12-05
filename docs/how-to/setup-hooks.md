@@ -1,11 +1,17 @@
 # Set up a repository when a session starts
 
-A repository can prepare each new session itself: install dependencies, start a database, write a config file. Put an executable script at `.simstim/setup` in the repository. When a session starts in the repository, or in a new worktree of it, the script runs in the session's terminal before the agent, so you see its output when you attach.
+Use this guide when every new session in a repository needs the same preparation step — installing dependencies, generating a local config file or starting a test database — automatically before the coding agent begins.
+
+![Before starting an agent, your laptop checks the SHA-256 hash of .simstim/setup against setup-trust.json. Once trusted, .simstim/setup runs inside the sandbox wall, writes setup.log and raises setup_done, and then the agent starts.](../images/setup-hooks-flow.svg)
+
+Put an executable script at `.simstim/setup` in your repository. When a session starts in that repository (or in a new worktree or seeded copy of it), `simstim` runs the script inside the session's terminal before the agent, so you can watch its progress when you attach and inspect it later with `simstim logs`.
 
 > [!NOTE]
 > On walled sessions (`process`, `gvisor` and `microvm`), `.simstim/setup` runs inside the sandbox as the user `agent`, under the session's network policy, after the workspace is ready and before the agent starts. Host hooks (`~/.config/simstim/hooks/*`) and `.simstim/stop` run only on unwalled sessions (`--wall none --downgrade`). A repository whose setup needs tools outside the default microVM image should name an image with `--image` or `sandbox.image` ([session images](images.md)).
 
 ## Write the script
+
+Create `.simstim/setup`, make it executable, and commit it so new worktrees and seeded sandboxes include it:
 
 <!-- test: skip (writes files in a repository) -->
 ```sh
@@ -22,9 +28,28 @@ chmod +x .simstim/setup
 git add .simstim/setup
 ```
 
+## Walk through starting a session and reading `setup.log`
+
+Start a detached session with `--setup-script` (to run the script on this start) and check `simstim logs` to confirm the script ran before the agent:
+
+<!-- test: help (starts a session with a setup script and reads its log) -->
+```sh
+simstim new my-server --seed . --name auth-fix --setup-script --detach
+simstim logs my-server/auth-fix
+```
+
+Real output from the current build:
+
+```text
+02:28:06  supervisor  info   supervisor starting  session=hlnaoe3p version=0.1.3-0.20261204231835-9329e4696005
+02:28:08  setup       -      [simstim: running /work/.simstim/setup]
+02:28:08  supervisor  info   setup finished  kind=setup script=/work/.simstim/setup session=hlnaoe3p
+02:28:08  setup       -      Setting up auth-fix in /work
+```
+
 It must be executable, in the repository's top folder: a session that starts in a subfolder finds it there too. It runs in the session's folder. Commit it, so new worktrees and seeded sandboxes have it.
 
-Write an idempotent script — one that is safe and fast to run again. On walled sessions, `resume` and `restore` run `.simstim/setup` again when the repository has no separate `.simstim/resume` script, with `SIMSTIM_HOOK=resume`. Kept package caches make repeat runs fast ([kept caches](sandboxes.md#kept-caches)).
+Write an **idempotent** script — one that is safe and fast to run again. On walled sessions, `resume` and `restore` run `.simstim/setup` again when the repository has no separate `.simstim/resume` script, with `SIMSTIM_HOOK=resume`. Kept package caches make repeat runs fast ([kept caches](sandboxes.md#kept-caches)).
 
 The script must be a file in the repository. It can be a relative symlink to another file in the repository. A symlink to an executable file outside the repository, or an absolute symlink to one, stops the start with this error:
 
@@ -127,3 +152,9 @@ An executable `~/.config/simstim/hooks/setup` on the host runs for every session
 ## With .worktreeinclude
 
 A new worktree starts with only the files git tracks. List other files the repository needs in `.worktreeinclude`, one pattern a line, for example `.env`, and they are copied from the main folder into each new worktree ([worktrees](worktrees.md)). The copy happens before the setup script runs, so the script can use them. Keep the copy in `.worktreeinclude`, and the commands in the script.
+
+## Next steps
+
+- Copy untracked files into each worktree automatically in [worktrees](worktrees.md).
+- Build a custom microVM image when setup needs extra system packages in [session images](images.md).
+- Run commands on your laptop on client events in [laptop hooks and plugins](hooks-and-plugins.md).

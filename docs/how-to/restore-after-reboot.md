@@ -1,17 +1,40 @@
 # Bring sessions back after the host restarts
 
-When the host restarts, its processes stop, and so do the agents. With a systemd user manager and the restore unit enabled, eligible sessions start again at boot, in their folders, with the agent's own resume command: Claude Code and Codex can continue the same conversation. A session that runs a command of its own runs that command again ([what comes back](#what-comes-back)). The old terminal screen and output ring are not saved across the reboot.
+When a Linux host restarts for updates or a power cycle, every running process stops, and so do your coding agents. Use this guide when you want to stop a session cleanly before maintenance, understand what returns automatically after a reboot, or wake a stopped session on demand without losing your files or conversation.
 
-To do it by hand, for example when the host has no systemd user manager:
+![Before a reboot, sessions keep their workspace, caches and conversation files on disk. At boot, systemd restore wakes eligible active agents and leaves idle microVMs stopped until attach or resume from your laptop.](../images/reboot-and-restore.svg)
+
+With a systemd user manager and the restore unit (`simstim-restore.service`) enabled — which `simstim host add` sets up for you — eligible sessions start again at boot, in their folders, using each agent's own resume command. Claude Code and Codex pick up the same conversation. A session started with a command of its own runs that command again ([what comes back](#what-comes-back)). The old terminal screen and output ring (the in-memory buffer of recent screen bytes) are not saved across a reboot.
+
+## Walk through stopping, waking and restoring
+
+This short example stops a running session on `my-server`, brings it back in the same folder with `resume`, and runs `host restore` to check whether any crashed or rebooted sessions remain:
+
+<!-- test: help (stops, resumes and checks restore on a host) -->
+```sh
+simstim stop my-server/app
+simstim resume my-server/app --detach
+simstim host restore my-server
+```
+
+Real output from the current build:
+
+```text
+Stopped app (gu5pnpza) on my-server. Resume it with simstim resume my-server/gu5pnpza.
+Resumed my-server/gu5pnpza (app, shell): continued the latest conversation in its folder.
+Nothing to restore on my-server.
+```
+
+To restore sessions by hand — for example when the host has no systemd user manager — run:
 
 <!-- test: help (restarts sessions) -->
 ```sh
 simstim host restore my-server
 ```
 
-`--all` also restarts sessions whose holder stopped for another reason. A process that was running when the host stopped does not come back; the conversation does.
+Add `--all` to also restart sessions whose holder (the small host process that owns the session's terminal) stopped for another reason. A build or shell command that was mid-flight when the host stopped does not come back; the agent's conversation does.
 
-A session that had laptop-fetched [secrets](secrets.md) or [SSH keys](ssh-keys.md) comes back without them, because nothing on the host keeps them. Its terminal and the launcher say so; pass `--secret` to `resume`, or start a new session, to provide them again.
+A session that had laptop-fetched [secrets](secrets.md) or [SSH keys](ssh-keys.md) comes back without them after a reboot, because nothing on the host stores secret values on disk. Its terminal and the launcher tell you which secrets are missing; pass `--secret` to `resume`, or start a new session, to provide them again.
 
 ## Walled and microvm sessions
 
@@ -20,7 +43,7 @@ A session that had laptop-fetched [secrets](secrets.md) or [SSH keys](ssh-keys.m
 
 ## What comes back
 
-What a session runs again depends on how it started. `host restore` and `resume` follow the same rules, each time they bring a session back.
+What a session runs again depends on how it started. `host restore` and `resume` follow the same rules each time they bring a session back.
 
 | The session started with | It comes back with |
 | --- | --- |
@@ -47,7 +70,7 @@ A stopped session appears as `stopped` in `ls` and stays stopped after a host re
 
 ## Bring back one session
 
-`resume` starts the agent of one session again, whenever its agent is not running. That can be after `stop`, after the [memory cap](memory.md#when-the-cap-stops-an-agent) stopped it, after a crash or a quit, or after its holder was lost. In the launcher, select the session and press `u`.
+`resume` starts the agent of one session again whenever its agent is not running. That can be after `stop`, after the [memory cap](memory.md#when-the-cap-stops-an-agent) stopped it, after a crash or a quit, or after its holder was lost. In the launcher, select the session and press `u`.
 
 <!-- test: help (resumes a session) -->
 ```sh
@@ -66,3 +89,9 @@ Both start the agent again as [what comes back](#what-comes-back) says, in the s
 | First | Nothing to stop: the restart stopped it all | Stops the old holder. With systemd, it also stops any process that the agent left in the session. |
 | At the same time | One at a time for each session, with a resume or a delete | The same: another one says that the session is busy |
 | Memory cap | The size the session asked for, or the host's default | The same, or the size that `--memory-max` gives |
+
+## Next steps
+
+- Plan a clean host maintenance window in [restart a host safely](restart-a-host.md).
+- Re-send credentials after a resume in [pass secrets to a session](secrets.md#after-a-resume).
+- Learn how `stop --keep-memory` pauses a microVM with live processes in [sandboxes](sandboxes.md#microvm-lifecycle).

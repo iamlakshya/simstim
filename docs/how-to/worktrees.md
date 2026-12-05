@@ -1,25 +1,55 @@
 # Keep each task in its own worktree
 
-A session can get its own git worktree and branch, so several agents can work in one repository without touching each other's files.
+Use this guide when you want two or more coding agents to work on the same git repository on a host at the same time without stepping on each other's files or branches.
+
+![One git repository on a host splits into two locked worktrees on separate branches, copying regular files named in .worktreeinclude into each worktree and mounting each inside its own sandbox wall.](../images/worktree-isolation.svg)
+
+A **git worktree** is a second checkout folder linked to the same repository, on its own branch, sharing git's object history. Pass `--worktree` to `new` to give a session its own locked worktree and branch automatically.
+
+## Walk through starting a worktree session
+
+Start a session on a new branch based on `main`, check its branch and copied files inside the sandbox, and clean it up when finished:
 
 <!-- test: help (needs a repository on the host) -->
 ```sh
-simstim new my-server --agent claude --dir ~/src/app --name auth-fix --worktree --detach
+simstim new my-server --agent claude --dir ~/src/app --base main --name auth-fix --worktree --detach
 ```
 
-The session starts in a new worktree next to the repository, on a branch named after the session. `--base main` starts the branch from `main` instead of the current `HEAD`.
+Real output shape when starting a detached session:
 
+```text
+Started my-server/abcd2345 (auth-fix, claude).
+```
+
+Check the branch and workspace inside the session using [`exec`](shells.md#run-one-command):
+
+<!-- test: skip (needs a running session and --help after -- goes to the command) -->
+```sh
+simstim exec my-server/auth-fix -- git branch --show-current
+```
+
+```text
+auth-fix
+```
+
+What `simstim` does for a `--worktree` session:
+
+- The session starts in a new worktree next to the repository, on a branch named after the session. `--base main` starts the branch from `main` instead of the current `HEAD`.
 - On `process` and `gvisor` sandboxes, the new worktree is mounted into the sandbox at `/work/<name>`. A `microvm` sandbox uses its own session disk at `/work` instead; pass `--seed .` to bring a laptop repository into a microVM and [`simstim pull`](pull.md) to bring commits back.
 - The worktree is locked while the session lives, so `git worktree prune` leaves it alone.
 - Files listed in the repository's `.worktreeinclude` (one pattern a line, for example `.env`) are copied into the new worktree. The rules for the copy are in [what `.worktreeinclude` copies](#what-worktreeinclude-copies).
 - If the repository has a [setup script](setup-hooks.md), it runs in the new worktree after the copy, before the agent, once you trust the repository (inside the sandbox as `agent` on walled sessions, or on the host on unwalled sessions).
-- When you delete the session, the worktree is removed only if nothing would be lost: no uncommitted changes and no commits that are not on another branch. Otherwise it stays, and the client says where.
+- When you delete the session with `rm`, the worktree is removed only if nothing would be lost: no uncommitted changes and no commits that are not on another branch. Otherwise it stays, and the client tells you where.
 
-In the launcher, press `n`, then `+wt` at the end of the quick-start line, or `ctrl+f` for the form, which has a worktree switch.
+In the launcher, press `n`, then add `+wt` at the end of the quick-start line, or press `ctrl+f` for the form, which has a worktree switch.
+
+If instead you want a second shell or second agent inside the **same** running sandbox and worktree, use `shell`, `exec` or `new --in` ([shells and commands](shells.md)):
+
+![From your laptop, shell opens an interactive shell, exec runs one command and returns its output, and new --in starts a second agent inside the same running sandbox wall.](../images/shells-and-join.svg)
 
 ## What `.worktreeinclude` copies
 
-The copy takes files from inside the repository only, and writes them only inside the new worktree:
+A new git worktree starts with only tracked files. List untracked files the project needs (such as `.env` or local fixture files) in `.worktreeinclude` at the top of the repository. The copy takes files from inside the repository only, and writes them only inside the new worktree:
 
 - A pattern is a path in the repository, as in `.env` or `config/*.env`. It may hold `*`, `?` and `[…]`. A leading `/` anchors it to the repository's top folder, as in `.gitignore`: `/.env` is the `.env` there.
 - It copies regular files, with their permissions. It skips a symbolic link, also one that points to a file in the repository, and a special file such as a FIFO. A link to `~/.ssh/id_ed25519` copies nothing.
@@ -52,3 +82,9 @@ Git 2.54 runs the hooks that a repository's config defines, and has no switch th
 ```sh
 git version
 ```
+
+## Next steps
+
+- Run a repository setup script inside each new worktree with [setup scripts](setup-hooks.md).
+- Open an extra shell or second agent inside a running sandbox with [shells and commands](shells.md).
+- Bring commits from a session back to your laptop with [pull changes home](pull.md).

@@ -1,0 +1,25 @@
+flowchart LR
+  accTitle: Draining before a host reboot and bringing eligible sessions back afterwards
+  accDescr: Left to right lifecycle. Before a reboot, running sessions keep their workspace, caches and conversation files on host disk. When the host restarts, processes stop and laptop secrets are gone. At boot, systemd restore starts eligible sessions with each agent's resume command while leaving idle microVMs stopped until attach or resume; running resume from your laptop brings back any stopped session and fetches its secrets again.
+
+  run("Running session\n/work & conversation")
+  reboot["Host reboots\nprocesses & RAM stop"]
+  boot("At boot\nsimstim-restore")
+  woken[["Active agents\nresume command"]]
+  lazy("Idle microVMs\nstopped until attach")
+  laptop(["Your laptop\nsimstim resume --secret"])
+
+  run -->|Saved on disk| reboot
+  reboot --> boot
+  boot -->|Eligible| woken
+  boot -->|Idle microVM| lazy
+  laptop -->|Wakes & re-sends secrets| lazy
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class laptop laptop
+  class run,boot,lazy session
+  class woken agent
+  class reboot warn

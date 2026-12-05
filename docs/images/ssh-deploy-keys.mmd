@@ -1,0 +1,30 @@
+flowchart LR
+  accTitle: A sandbox uses a deploy key through a forwarded SSH agent socket without holding the private key
+  accDescr: Left to right flow. Your laptop fetches a named deploy key from your password manager after checking host trust and sends it over SSH at session start. On your host, the supervisor keeps the private key in memory only and exposes a restricted SSH agent socket inside the sandbox wall. Git and SSH inside the wall ask the socket to sign requests, while outbound port 22 traffic passes through the egress gateway to the git remote.
+
+  laptop(["Your laptop\npassword manager"])
+
+  subgraph host["Your host"]
+    sup("Supervisor\nkey in memory only")
+    gw{{"Egress gateway\nport 22 allowlist"}}
+    subgraph wall["Sandbox wall (no private key)"]
+      agent[["Agent & git\nSSH agent socket"]]
+    end
+    agent <-->|Sign only| sup
+    agent -->|SSH via proxy| gw
+  end
+
+  remote["Git remote\ngithub.com:22"]
+
+  laptop -->|Key at start| sup
+  gw -->|Allowed host| remote
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  class laptop laptop
+  class sup session
+  class agent agent
+  class gw gateway
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

@@ -1,0 +1,21 @@
+flowchart LR
+  accTitle: Everyday commands across a session's life from start to delete
+  accDescr: Left to right flow. Start a session with run or new. Work with it using attach, show, send, wait and logs. Pause it without losing files using stop, wake it again with resume or attach, and delete its sandbox and files with rm or prune.
+
+  start(["Start\nrun · new"])
+  live("Running\nattach · send · wait · logs")
+  paused("Stopped\n/work & chat kept")
+  gone["Removed\nrm -y · prune"]
+
+  start --> live
+  live -->|stop / --keep-memory| paused
+  paused -->|resume / attach| live
+  live -->|rm -y| gone
+  paused -->|rm -y / prune| gone
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class start laptop
+  class live session
+  class paused warn

@@ -1,8 +1,34 @@
 # Shell completion
 
-`simstim` prints a completion script for bash, zsh, fish and PowerShell. Pressing Tab fills in commands, flags, saved hosts, cached sessions, agents and fixed flag values.
+Use this guide when you want pressing `Tab` in your terminal to finish `simstim` commands, flags, saved host names, cached session addresses, agent names and secret names for you without waiting on SSH.
 
-If you installed `simstim` from Homebrew or a release package, the completion script may already be in place.
+![Pressing Tab runs simstim completion locally on your laptop, reading hosts.toml, the local session cache, config.toml and built-in tables with zero SSH connections.](../images/shell-completion-sources.svg)
+
+`simstim` prints a ready-to-use completion script for bash, zsh, fish and PowerShell. If you installed `simstim` from Homebrew or a release package, the completion script may already be in place.
+
+## Try generating a script first
+
+Run `simstim completion` with your shell's name to confirm it prints the script cleanly before wiring it into your shell startup:
+
+<!-- test: skip (pipes completion output to head) -->
+```sh
+simstim completion bash | head -n 10
+```
+
+Real output from the current build:
+
+```text
+# bash completion V2 for simstim                              -*- shell-script -*-
+
+__simstim_debug()
+{
+    if [[ -n ${BASH_COMP_DEBUG_FILE-} ]]; then
+        echo "$*" >> "${BASH_COMP_DEBUG_FILE}"
+    fi
+}
+
+# Macs have bash3 for which the bash-completion package doesn't include
+```
 
 ## bash
 
@@ -72,11 +98,15 @@ To load completions in every new session, add that line to your `$PROFILE` file.
 
 ## Where the values come from
 
-Completion reads local files only. It never dials a host, runs a provider script or opens a network connection, so Tab stays fast and never asks for a password or a host key.
+Completion reads local files only. It never dials a host, runs a provider script or opens a network connection, so `Tab` stays fast and never asks for a password or a host key.
 
 - **Hosts** come from `hosts.toml` (`simstim config path` prints where it lives).
 - **Sessions** (`<host>/<session>`, or `<host>/<id>` when two sessions on one host share a name) come from the last list that the launcher or `simstim ls` saw. When a host's cached list is more than 60 seconds old, the description notes its age, such as `seen 5m ago`. Run `simstim ls` or open the launcher to refresh the cache.
 - **Agents** come from the built-in agent table, and **secrets** and **SSH keys** (`--secret`, `--expose`, `--ssh-key`) come from `[secrets]` in `config.toml`.
 - **Settings and fixed values** (`host set` keys and values, `--wall`, `--preset`, `--floor`, `--images`, `--debug`, `--autostart`, `--format`, `--events`, `--event`) come from the command definitions.
 
-See the [`completion`](../reference/cli/completion.md) reference for every shell flag, including `--no-descriptions`.
+## Next steps
+
+- Read every shell flag, including `--no-descriptions`, in the [`completion` reference](../reference/cli/completion.md).
+- Customise launcher and detach keys in [change keys](rebind-keys.md).
+- Learn how to use `simstim` without interactive prompts in [use in scripts](scripting.md).

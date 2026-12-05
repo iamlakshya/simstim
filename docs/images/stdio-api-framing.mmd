@@ -1,0 +1,18 @@
+flowchart LR
+  accTitle: Newline-delimited JSON-RPC 2.0 over stdin and stdout with no listening ports
+  accDescr: Left to right flow. Your editor, script or automation spawns simstim api --stdio as a child process. Requests and cancellation notifications travel as one JSON line per message on stdin; responses, api.progress updates and live events.event notifications return on stdout. simstim talks to your hosts over your own SSH with no local TCP or Unix listening socket.
+
+  parent(["Parent tool\neditor or automation"])
+  server("simstim api --stdio\nchild process · no ports")
+  subgraph host["Your hosts (over SSH)"]
+    sess("Sessions & events\nhosts · sessions · events")
+  end
+
+  parent -->|stdin: JSON-RPC requests| server
+  server -->|stdout: replies & notifications| parent
+  server <-->|Your SSH| sess
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  class parent laptop
+  class server,sess session

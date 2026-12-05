@@ -1,11 +1,54 @@
 # Troubleshoot
 
+Use this guide when a host will not connect, a sandbox refuses to start, typing feels laggy, an outbound request hits HTTP 403, or an agent stops unexpectedly.
+
+![Three-step troubleshooting path: run simstim doctor on your laptop, simstim host test across the SSH link, then simstim host doctor and simstim logs on the host, applying --fix or generating a redacted Markdown report.](../images/troubleshoot-checks.svg)
+
+Work from your laptop outwards: check your local SSH and config first, test the SSH path second, and inspect the host and session logs third. Every failing check prints a `Try:` hint telling you what to run next.
+
 ## Start here
+
+Run these three commands first:
 
 ```sh
 simstim doctor
 simstim host test my-server
 simstim host doctor my-server
+```
+
+Real output from a healthy laptop and Debian Linux host on the current build:
+
+```text
+This computer:
+  ✓ ssh                    OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.9 29 Sep 2026
+  ✓ config.toml            ~/.config/simstim/config.toml
+  ✓ hosts.toml             ~/.config/simstim/hosts.toml
+```
+
+```text
+my-server answers: connect 743ms, round trip 1ms
+Path: direct
+Verdict: steady link.
+```
+
+```text
+my-server: Debian GNU/Linux 13 (trixie) (linux/amd64), 2 CPUs, 3.8 GiB, 32.7 GiB free disk, helper 0.1.3-0.20261204231835-9329e4696005
+route: direct
+  ✓ systemd user manager   sessions run as user services with memory caps
+  ✓ linger                 sessions survive logout
+  ✓ memory caps            cgroup v2 memory controller is delegated
+  ✓ session sockets        a program in a session gets only a ping on a session's socket...
+  ✓ git scope              the helper's git runs in a scope under simstim.slice
+  ✓ Ghostty terminfo       xterm-ghostty is installed
+
+Sandboxes on my-server:
+  ✓ kernel 6.12.118+deb13-cloud-amd64, systemd 257, cgroup v2 with cpu, memory, pids
+  ✓ /dev/kvm present, Intel VT-x
+  ✓ Cloud Hypervisor 55.0
+  ✓ gVisor release-20261123.1 (systrap)
+  ✓ bubblewrap 0.12.0
+  ✓ Landlock ABI 6, seccomp, user namespaces
+  Level now: microvm (floor: microvm).
 ```
 
 To check your terminal's own capabilities (interactive terminal required):
@@ -14,6 +57,8 @@ To check your terminal's own capabilities (interactive terminal required):
 ```sh
 simstim doctor terminal
 ```
+
+What each check looks at:
 
 - `doctor` checks this computer: `ssh`, the config files, and the commands of your [secrets](secrets.md). Every check in `doctor --json` and `host doctor --json` carries a stable `id` (such as `ssh`, `config-toml`, `systemd-user-manager` or `runtime-pin-cloud-hypervisor`) so scripts and bug reports can match checks reliably.
 - `doctor --format markdown` runs `version`, `doctor` and (with `--host <host>`) `host doctor`, and prints one redacted Markdown block ready to paste into a bug report. `host doctor <host> --format markdown` prints the same block for that host. Private values (host names, user names, home folders, addresses, emails and SSH keys) are replaced with placeholders using the same scrubber as `debug bundle`. Nothing is uploaded.
@@ -88,6 +133,18 @@ simstim logs my-server/app --follow
 simstim logs my-server/app --follow --json
 ```
 
+Real output from the current build showing supervisor start, sandbox boot timings and a setup script finishing:
+
+```text
+02:28:06  supervisor  info   supervisor starting  session=hlnaoe3p version=0.1.3-0.20261204231835-9329e4696005
+02:28:06  supervisor  info   session socket open  peer_check=true
+02:28:07  supervisor  info   secrets received  count=2
+02:28:08  supervisor  info   sandbox boot timings  guest_init_ms=851 holder_ms=59 link_ctl_ms=1 sandbox_start_ms=1026 total_ms=1087 vmm_up_ms=0
+02:28:08  setup       -      [simstim: running /work/.simstim/setup]
+02:28:08  supervisor  info   setup finished  kind=setup script=/work/.simstim/setup session=hlnaoe3p
+02:28:08  setup       -      Setting up auth-fix in /work
+```
+
 `logs` merges the session's `holder.log`, `supervisor.log` and `setup.log` (when present) in time order. It works on running, stopped and ended sessions, and it never shows the agent's own output. Before printing (in plain text, `--json` and `--follow`), the host and the client redact alert destination credentials as `(hidden)`, session and host `[secrets]` values (raw, JSON-escaped and URL-escaped) as `<secret>`, and well-known token shapes (such as GitHub, Anthropic, OpenAI, AWS, Stripe, Slack and PEM private keys) as `<secret:<type>>`, sharing the same rules as [debug bundles](debug-a-session.md#what-the-bundle-replaces).
 
 On the host itself, those logs live in `~/.local/state/simstim/sessions/<id>/` (`holder.log`, `supervisor.log` for walled sessions, and `setup.log` when a setup or resume script runs). Each line of `holder.log` and `supervisor.log` is one event: the time, a level (`INFO`, `WARN` or `ERROR`), a short message, and its details as `key=value` pairs:
@@ -110,4 +167,27 @@ simstim doctor --format markdown
 simstim doctor --format markdown --host my-server
 ```
 
+Real output from the current build:
+
+```text
+### Diagnostics
+
+- **Version:** `simstim 0.1.3-0.20261205010629-974d83fb004b (protocol 1.0, host helper 0.1.3-0.20261205010629-974d83fb004b-33b6ce1f)`
+- **Client:** `linux/amd64`
+
+#### Local doctor
+
+- [x] `ssh` — OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.9 29 Sep 2026
+- [x] `config-toml` — none yet, at ~/.config/simstim/config.toml
+- [x] `hosts-toml` — ~/.config/simstim/hosts.toml
+
+Redacted 2 home folders. Nothing was uploaded — review and paste into your bug report.
+```
+
 Open an issue with the bug form and paste that block (or attach a redacted [debug bundle](debug-a-session.md#collect-the-files-in-a-bundle)), after checking that nothing private remains.
+
+## Next steps
+
+- Collect a full redacted support archive in [debug a session](debug-a-session.md).
+- Inspect blocked outbound requests with `simstim policy log` in [network policy](policy.md).
+- Check host memory budgets in [memory](memory.md).

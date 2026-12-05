@@ -1,6 +1,10 @@
 # Use with coding agents
 
-Tell a coding agent, such as Claude Code or Codex, how your project uses simstim. Paste a short snippet into the project's `AGENTS.md`, and point the agent at the docs in Markdown.
+Use this guide when you want a coding agent — such as Claude Code, Codex, Gemini CLI or Aider — to inspect your remote `simstim` sessions, read their screens and check exit codes without guessing commands or hanging on prompts.
+
+![A coding agent reads AGENTS.md at your repository root, runs local read-only CLI commands with --json and --help, and fetches Markdown docs from llms.txt when it needs reference details.](../images/agents-docs-flow.svg)
+
+Paste a short read-only snippet into your project's `AGENTS.md` file, and point the agent at the Markdown copy of these docs (`llms.txt`).
 
 ## Add the snippet to `AGENTS.md`
 
@@ -21,7 +25,53 @@ This project runs coding agents in simstim sessions on remote hosts.
 - Docs for agents: https://simstim.astrel.sh/llms.txt
 ```
 
-The commands in the snippet start, stop and delete no session. `host ls` reads only your own config, and connects to no host (and `simstim config check` checks your config files locally). `ls` connects to each host. It leaves a stopped host made by `host create` or `host add --local` as it is. A host you added with a [provider script](../../examples/providers/README.md) and [`wake_on_attach`](../reference/config.md#hoststoml) set starts through its script when it does not answer, as it does when you attach. A cloud host costs money while it runs. To inspect a walled session's live network policy and held requests without changing anything, an agent can also run `simstim policy ls --in <host>/<session> --json`.
+## Check what an agent sees locally
+
+Every command in that snippet starts, stops and deletes no session. Try the local ones yourself to see the exact machine-readable output an agent gets with zero network traffic:
+
+<!-- test: help (prints exit codes and checks local config) -->
+```sh
+simstim config check --json
+simstim help exit-codes
+```
+
+Real output from the current build (`config check --json` and `help exit-codes` excerpt):
+
+```json
+{
+  "v": 1,
+  "ok": true,
+  "files": [
+    {
+      "path": "~/.config/simstim/config.toml",
+      "exists": false
+    },
+    {
+      "path": "~/.config/simstim/hosts.toml",
+      "exists": true
+    }
+  ],
+  "findings": [],
+  "layers": [
+    "built-in",
+    "all"
+  ]
+}
+```
+
+```text
+Code  Kind          Meaning
+0                   Done.
+1     failed        The command could not do its job.
+2     usage         The command line or a config file is wrong.
+3     not_found     A named thing does not exist.
+4     needs_answer  The command needs an answer, and input is off.
+5     refused       A policy, wall floor or host check refuses the action.
+124   timeout       A wait ran out of time.
+130   cancelled     The user or a signal cancelled.
+```
+
+`host ls` reads only your own config and connects to no host (and `simstim config check` checks your config files locally). `ls` connects to each host. It leaves a stopped host made by `host create` or `host add --local` as it is. A host you added with a [provider script](../../examples/providers/README.md) and [`wake_on_attach`](../reference/config.md#hoststoml) set starts through its script when it does not answer, as it does when you attach. A cloud host costs money while it runs. To inspect a walled session's live network policy and held requests without changing anything, an agent can also run `simstim policy ls --in <host>/<session> --json`.
 
 ## Where each agent reads it
 
@@ -56,3 +106,9 @@ The docs site publishes a copy of its pages for agents, as [llmstxt.org](https:/
 Each version of the docs has its own `llms.txt`, such as `/v1.2/llms.txt`.
 
 `simstim <command> --help` prints the command's description, usage, examples and flags. Its page in the [reference](../reference/cli/_index.md) shows the same, in another layout. An agent that has the client can read the help with no network.
+
+## Next steps
+
+- Connect an AI assistant directly over the Model Context Protocol in [MCP server](mcp.md).
+- Automate sessions from scripts using `--no-input` and `--json` in [use in scripts](scripting.md).
+- Use the child-process JSON-RPC server in [stdio JSON-RPC API](stdio-api.md).

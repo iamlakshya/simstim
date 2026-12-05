@@ -1,6 +1,10 @@
 # Sandboxes
 
-A sandbox runs an agent session inside a wall on a Linux host, so the agent sees only the files and network destinations that you allow.
+Use this guide when you want to see which isolation wall your Linux host can run, raise or enforce a host's pinned wall floor, keep package caches fast across restarts, or configure microVM options such as memory pause, Docker, disk limits and signed images.
+
+![host add probes a host and pins its strongest wall as wall_floor from microvm down through gvisor and process to none. New sessions start at or above the floor; weaker levels or none are refused with exit code 5 unless you pass --downgrade.](../images/sandbox-wall-choice.svg)
+
+A **sandbox** runs an agent session behind an isolation wall on a Linux host, so the agent sees only the workspace, pinned root image, bound gateway routes and network destinations that you allow — never your host home folder, SSH keys or raw API keys.
 
 ## Wall levels
 
@@ -21,6 +25,31 @@ Run `host show` or `host doctor` to probe a host's sandbox features:
 ```sh
 simstim host show my-vps
 simstim host doctor my-vps
+```
+
+Real `host show` output from a Debian Linux host with `/dev/kvm` on the current build:
+
+```text
+my-server
+  Target      my-server
+  SSH config  ~/.ssh/config
+  Trusted     yes
+  Floor       microvm
+  System      Debian GNU/Linux 13 (trixie) · amd64 · 2 CPUs · 3.8 GiB · 32.7 GiB free
+  Helper      simstim-host 0.1.3-0.20261204231835-9329e4696005
+  Agents      claude 2.1.332, codex 0.172.0, shell
+  Limits      2.8 GiB for sessions · 0 sessions
+
+Sandboxes on my-server:
+  ✓ kernel 6.12.118+deb13-cloud-amd64, systemd 257, cgroup v2 with cpu, memory, pids
+  ✓ /dev/kvm present, Intel VT-x
+  ✓ Cloud Hypervisor 55.0
+  ✓ gVisor release-20261123.1 (systrap)
+  ✓ bubblewrap 0.12.0
+  ✓ Landlock ABI 6, seccomp, user namespaces
+  ✓ 32.7 GiB free in ~/.local/share/simstim, ext4
+  – checkpoints: off, ext4 cannot clone files (use XFS with reflinks or Btrfs)
+  Level now: microvm (floor: microvm).
 ```
 
 The probe checks `bwrap` by running it in new user, mount, PID, network, IPC, UTS and cgroup namespaces, checks Landlock and seccomp in the kernel, and checks `/dev/kvm`, systemd and cgroup v2. For the Cloud Hypervisor `microvm` driver (`chv`), the probe checks Linux 6.8 or later, opens `/dev/kvm` read/write and verifies `KVM_GET_API_VERSION` returns `12`, records `systemd-detect-virt`, checks `mkfs.ext4`, and checks that the pinned `cloud-hypervisor`, `ch-remote` and guest kernel files are in the host's artefact store with a valid SHA-256 digest. When `/dev/kvm` is present but not open to your user, `host doctor` and `host doctor --fix` show the one-time `sudo` command to add your user to the `kvm` group (with `setfacl` as well when the `acl` package is installed), and `host show` names missing optional `acl` and `uidmap` packages. When anything is missing, the output names what is missing with a `Try:` hint. `host doctor` retires any stale shared SSH connection (`ssh -O stop`) and opens a fresh SSH login session without closing active sessions, so group changes such as joining `kvm` take effect on the next run; `host show` and `host set` also retry on a fresh SSH session when a probe detects stale `kvm` group membership.
@@ -49,6 +78,27 @@ You can also name a wall level explicitly with `--wall` (or set `[sandbox] wall`
 <!-- test: help (needs a reachable host) -->
 ```sh
 simstim new my-vps --wall process --dir /path/to/repo
+```
+
+Starting a walled session with `--detach` and inspecting it with `show` confirms the wall driver, pinned image digest and policy in effect (real output from the current build):
+
+<!-- test: help (starts a microvm session and inspects it) -->
+```sh
+simstim new my-server --wall microvm --memory 512M --name auth-fix --detach
+simstim show my-server/auth-fix
+```
+
+```text
+auth-fix on my-server
+  ID              hlnaoe3p
+  Agent           shell
+  Folder          /work
+  State           working (from start)
+  Memory          340 of 512 MiB
+  Sandbox         microvm (image docker.io/library/buildpack-deps:trixie-scm)
+  Image digest    sha256:7a8e8efa733d02ed2cf13e2bcc9c249941bf3dd750e043043c734b770404b341
+  Policy          preset open, unknown deny
+  Attach          simstim attach my-server/hlnaoe3p
 ```
 
 How `new` picks the wall level:
@@ -457,3 +507,10 @@ How per-session machines work:
 - **Shared floor:** E2B is a `shared` host, so the minimum automatic wall level is `gvisor`. If the machine's probe returns `process` or `none`, `new --machine e2b` refuses with `wall_floor`, destroys the machine and forgets the host unless you pass `--downgrade`.
 - **Exposed-only secrets:** secrets reach a per-session machine only when `[secrets.<name>]` lists `"e2b"` in `on_hosts`. Every secret sent is recorded as an exposed secret and stays in E2B memory while the sandbox is paused.
 - **Cleanup and rollback:** `simstim rm m-<session>/<session>` runs its normal delete checks, then destroys the machine and forgets the host (and forgets an already-removed machine without error). If preparation or start fails, the client destroys the machine and forgets the host automatically; `--count <n>` makes one machine per session and cleans up only a session that failed. If a crash leaves a machine behind, `simstim host rm m-<session> --destroy` removes it.
+
+## Next steps
+
+- Narrow outbound domains and inspect audit logs in [network policy](policy.md).
+- Keep API keys and subscriptions outside the wall in [pass secrets to a session](secrets.md).
+- Pull, save and pin custom OCI images in [manage session images](images.md).
+- Read the full threat model behind each wall level in [security model](../explanation/security.md).

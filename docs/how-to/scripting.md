@@ -1,6 +1,37 @@
 # Use simstim in scripts
 
-Every command works without a terminal. Three things make it safe in a script: `--no-input`, `--json` and the exit codes.
+Use this guide when you want shell scripts, CI pipelines or automation to start, inspect, wait on or clean up `simstim` sessions safely without ever hanging on a prompt or breaking when human text changes.
+
+![A script passes --no-input and --json to a simstim command: clean JSON with v equals 1 goes to stdout, warnings and structured JSON errors go to stderr, and typed exit codes report the outcome.](../images/scripting-streams.svg)
+
+Every command works without a terminal. Three things make it safe in a script: `--no-input` (never ask a question), `--json` (structured machine output with a versioned schema) and typed exit codes.
+
+## Walk through a script-safe check
+
+Try running a valid local command and a failing command with `--json` to see how stdout, stderr and exit codes stay separate:
+
+<!-- test: help (prints JSON version and error shapes) -->
+```sh
+simstim version --json
+simstim host test my-servr --json
+```
+
+Real output from the current build — `version --json` writes one JSON object to stdout and exits `0`:
+
+```json
+{
+  "v": 1,
+  "helper": "0.1.3-0.20261205010629-974d83fb004b-33b6ce1f",
+  "protocol": "1.0",
+  "version": "0.1.3-0.20261205010629-974d83fb004b"
+}
+```
+
+When a host name is mistyped, `host test --json` writes nothing to stdout, writes one structured error line with `suggestions` and `try` to stderr, and exits `3` (`not_found`):
+
+```json
+{"v":1,"error":{"code":"host_not_found","kind":"not_found","message":"no host named \"my-servr\"","try":"simstim host test my-server --json","exit":3,"suggestions":["my-server"]}}
+```
 
 ## Ask nothing
 
@@ -218,3 +249,9 @@ These old forms work today:
 | The Go keys of `host ls --json` | The same keys in `snake_case` |
 
 Each works until v0.4.0 and 11 November 2027, whichever comes later. `host ls --json` printed each host's keys as `Name`, `SSH` and `SSHConfig`. It now prints them in `snake_case` too, as `name`, `ssh` and `ssh_config`. Both forms print until v0.4.0 and 11 November 2027, whichever comes later. The 12 months start on the day of the release that adds the warning. Move your scripts to the `snake_case` keys. `host ls --json` prints the warning on every run, also when you have no hosts, so that a script learns of the change before it needs it.
+
+## Next steps
+
+- Stream live events and multiplexed calls over one process in [stdio JSON-RPC API](stdio-api.md).
+- Inspect every JSON result shape in [schemas](../reference/schemas.md) and every exit code in [exit codes](../reference/exit-codes.md).
+- React to client events on your laptop in [laptop hooks and plugins](hooks-and-plugins.md).

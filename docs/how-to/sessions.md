@@ -1,6 +1,31 @@
 # Work with sessions
 
-A session is one agent, or one shell, that runs on a host and keeps running when you leave. These commands find a session, attach to it, describe it and delete it. The launcher does the same with keys: run `simstim` with no arguments.
+Use this guide when you want to start coding agents on a host from the command line, jump back into running work, inspect what an agent is doing, pause a session to free RAM without losing files, or clean up finished sessions.
+
+![Everyday session commands: start with run or new, interact with attach, send, wait and logs, pause with stop or --keep-memory, wake with resume or attach, and delete with rm or prune.](../images/session-commands-flow.svg)
+
+A **session** is one agent — or one shell — running inside a persistent holder on a host so it keeps working after you detach or close your laptop. These commands find a session, attach to it, describe it, pause it and delete it. The interactive launcher does the same with keyboard shortcuts: run `simstim` with no arguments.
+
+## Walk through a session's lifecycle
+
+Here is a complete command-line round trip: start a detached session, pause it with `stop`, wake it with `resume`, and remove it with `rm -y`:
+
+<!-- test: help (starts, stops, resumes and removes a session) -->
+```sh
+simstim new my-server --memory 512M --name app --detach
+simstim stop my-server/app
+simstim resume my-server/app --detach
+simstim rm my-server/app -y
+```
+
+Real output from the current build:
+
+```text
+Started my-server/gu5pnpza (app, shell).
+Stopped app (gu5pnpza) on my-server. Resume it with simstim resume my-server/gu5pnpza.
+Resumed my-server/gu5pnpza (app, shell): continued the latest conversation in its folder.
+Deleted app (gu5pnpza) on my-server.
+```
 
 ## Run an agent directly
 
@@ -130,21 +155,29 @@ simstim show my-server/app --screen
 simstim show app --json
 ```
 
-`show` prints one line for each detail that the session has, and ends with the command that attaches to it:
+`show` prints one line for each detail that the session has — including its sandbox wall, pinned image digest, network policy and live memory usage — and ends with the exact command that attaches to it (real output from the current build):
 
 ```text
-app on my-server
-  ID              abcd2345
-  Agent           claude
-  Folder          /home/dev/src/app
-  State           working (from hooks)
-  Since           11 Nov 2026 10:40
-  Created         11 Nov 2026 10:40
-  Memory          2.1 of 2.9 GiB
-  CPU             40%
-  Host helper     0.2.0
-  Size            120×36
-  Attach          simstim attach my-server/abcd2345
+auth-fix on my-server
+  ID              hlnaoe3p
+  Agent           shell
+  Folder          /work
+  State           working (from start)
+  Since           5 Dec 2026 02:28
+  Created         5 Dec 2026 02:28
+  Last activity   5 Dec 2026 02:28
+  Unit            simstim-s-hlnaoe3p.service
+  Memory          340 of 512 MiB
+  CPU             1%
+  Host helper     0.1.3-0.20261204231835-9329e4696005
+  Size            80×24
+  Sandbox         microvm (image docker.io/library/buildpack-deps:trixie-scm)
+  Image digest    sha256:7a8e8efa733d02ed2cf13e2bcc9c249941bf3dd750e043043c734b770404b341
+  Checkpoints     off, ext4 cannot clone files
+  Policy          preset open, unknown deny
+  Policy layers   built-in:gateway
+  Policy rules    0 allow, 4 deny
+  Attach          simstim attach my-server/hlnaoe3p
 ```
 
 The state says where the client learnt it, and why an agent ended, such as `errored (exit code 3, from process)`. A detail that the state does not say has its own line, such as live `Memory` and `CPU` usage on hosts with systemd cgroups, the reason of a start that failed, the `Sandbox` wall level and preset (with `!` when downgraded), `Secrets`, `SSH keys` (`ssh-key: …`), and model `Usage` when present. With `--screen`, `show` prints the session's last screen as plain text, one line per row, with no escape sequences. With `--json`, `show` prints the session as one object, with `host`, `address` and every field that has a value (and a `screen` array when combined with `--screen`). [Use in scripts](scripting.md) has its keys. Without a session, at a terminal, `show` opens the list of sessions. It never starts a stopped host. When a provider script says that the host is stopped, `show` says so, and names `simstim host start`.
@@ -164,6 +197,10 @@ A live `errored` state from `osc7501` or `osc133` does not end the session: `att
 simstim ls
 simstim ls my-server
 ```
+
+In the interactive launcher, selecting a host shows the same live session list with state marks, wall badges and quick-action keys:
+
+![The interactive launcher showing a host's sessions with live states, memory usage and shortcut hints.](../images/sessions.svg)
 
 `ls` lists the sessions of every host, or of one. `--host my-server` still works. Each list goes to the cache that the address of a session without a host reads.
 
@@ -288,3 +325,9 @@ These still work, and print a warning on stderr, until v0.4.0 and 11 November 20
 | `simstim kill my-server/app` | `simstim rm my-server/app -y`. Like `kill`, it does not ask. |
 | `simstim flip my-server/app` | `simstim attach my-server/app` |
 | `simstim flip` | The launcher's list of every host's sessions, as before. `simstim attach` with no session opens a short list instead. |
+
+## Next steps
+
+- Open a shell, run one command or join a second agent inside a running sandbox in [shells and commands](shells.md).
+- Understand sandbox walls, memory caps and image choices in [sandboxes](sandboxes.md).
+- Automate sessions cleanly without prompts in [use in scripts](scripting.md).

@@ -1,0 +1,28 @@
+flowchart LR
+  accTitle: Open shells, run one command or join a second agent inside one running sandbox
+  accDescr: Left to right flow. From your laptop you can run shell to open an interactive shell, exec to run one command without a terminal, or new --in to add a second coding agent. All three connect through the host to the same running sandbox wall, sharing the primary session's workspace, home files, network policy and memory cap.
+
+  laptop(["Your laptop\nshell · exec · new --in"])
+
+  subgraph host["Your host"]
+    subgraph wall["Running sandbox wall (shared workspace & policy)"]
+      primary("Primary session\nClaude Code")
+      child_sh("Child shell\nsimstim shell")
+      one_cmd("One command\nsimstim exec")
+      second_ag[["Second agent\nnew --in"]]
+    end
+  end
+
+  laptop <-->|Attach| child_sh
+  laptop <-->|Stdout & stderr| one_cmd
+  laptop <-->|Join| second_ag
+  primary --- child_sh
+  primary --- second_ag
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  class laptop laptop
+  class primary,child_sh,one_cmd session
+  class second_ag agent
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

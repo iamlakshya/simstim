@@ -1,10 +1,50 @@
 # Shells and commands in a sandbox
 
-Open an interactive shell or run a single command inside the same sandbox as a running agent. Both share the agent's workspace, home files, network policy and installed tools.
+Use this guide when a coding agent is already running inside a sandbox and you want to run tests, inspect files, watch a build or start a second agent inside that **same** sandbox without stopping or restarting it.
+
+![From your laptop, shell opens an interactive shell, exec runs one command and returns its output, and new --in starts a second agent inside the same running sandbox wall.](../images/shells-and-join.svg)
+
+Everything you start with `shell`, `exec` or `new --in` joins the running sandbox wall. It shares the primary session's `/work` workspace, `/home/agent` files, network policy, installed tools and memory cap.
+
+## Walk through joining a running sandbox
+
+Suppose `auth-fix` (`hlnaoe3p`) is already running in a `microvm` sandbox on `my-server`. Here is a real sequence that checks the sandbox kernel with `exec`, opens a detached helper shell with `shell`, starts a background watcher with `new --in`, and lists the sandbox tree:
+
+<!-- test: skip (needs a running session and --help after -- goes to the command) -->
+```sh
+simstim exec my-server/auth-fix -- uname -sr
+simstim shell my-server/auth-fix --name debug-sh --detach --json
+simstim new my-server --in auth-fix --name watcher --detach -- sh -c 'sleep 120'
+simstim ls my-server
+```
+
+Real output from the current build:
+
+```text
+Linux 6.18.62
+```
+
+`ls` indents the child sessions directly under their primary session (`auth-fix`), showing that all three share the same `microvm` sandbox:
+
+```text
+my-server      hlnaoe3p   auth-fix             shell     microvm idle             9s  /work  (checkpoints: off, ext4 cannot clone files)
+my-server      vp2tlp5p     watcher            custom    microvm working          0s  /work  (checkpoints: off, ext4 cannot clone files)
+my-server      fnwclhd5     debug-sh           shell     microvm working          1s  /work  (checkpoints: off, ext4 cannot clone files)
+```
+
+Stopping the primary session stops every child session inside that sandbox together:
+
+```text
+Stopped sandbox on my-server (3 sessions):
+  auth-fix (hlnaoe3p)
+  debug-sh (fnwclhd5)
+  watcher (vp2tlp5p)
+Resume it with simstim resume my-server/hlnaoe3p.
+```
 
 ## Open a shell
 
-`shell` attaches to a shell inside a session's sandbox:
+`shell` attaches your terminal to an interactive shell inside a session's sandbox:
 
 <!-- test: help (needs a host) -->
 ```sh
@@ -27,11 +67,11 @@ simstim shell my-server/auth-fix --detach --json
 
 On an unwalled session (`--wall none`), `shell` opens a normal host shell in the session's folder.
 
-In the launcher, select a walled session and press `t` (or open the command palette and choose `Shell in sandbox`). Child sessions appear indented directly under their primary session.
+In the launcher, select a walled session and press `t` (or open the command palette with `ctrl+o` and choose `Shell in sandbox`). Child sessions appear indented directly under their primary session.
 
 ## Run one command
 
-`exec` runs one command inside a walled session's sandbox without a terminal. It keeps stdout and stderr apart and exits with the command's own exit code:
+`exec` runs one command inside a walled session's sandbox without needing a terminal. It keeps stdout and stderr apart and exits with the command's own exit code:
 
 <!-- test: skip (needs a host, and --help after -- goes to the command) -->
 ```sh
@@ -39,7 +79,7 @@ simstim exec my-server/auth-fix -- git status
 simstim exec my-server/auth-fix --timeout 2m -- go test ./...
 ```
 
-The default timeout is 10 minutes. Pass `--timeout 0` to turn the timeout off. Closing stdin (for example with a pipe) sends EOF to the command without stopping it. Pressing Ctrl+C stops the command and its process group inside the sandbox.
+The default timeout is 10 minutes. Pass `--timeout 0` to turn the timeout off. Closing stdin (for example with a pipe) sends EOF to the command without stopping it. Pressing `Ctrl+C` stops the command and its process group inside the sandbox.
 
 `exec` uses these exit codes:
 
@@ -54,7 +94,7 @@ The default timeout is 10 minutes. Pass `--timeout 0` to turn the timeout off. C
 
 `simstim help exit-codes` and the [exit codes reference](../reference/exit-codes.md) show the full table.
 
-`exec` needs a running walled sandbox. If the sandbox is stopped, wake it first with `simstim resume <host>/<session>`. Commands started with `exec` run inside the same sandbox cgroup and resource caps (memory, CPU and task limits) as the agent, and any TCP port they listen on appears in [`simstim ports`](ports.md) and auto-forwarding on attach.
+`exec` needs a running walled sandbox. If the sandbox is stopped, wake it first with `simstim resume <host>/<session>`. Commands started with `exec` run inside the same sandbox cgroup (Linux resource group) and caps (memory, CPU and task limits) as the agent, and any TCP port they listen on appears in [`simstim ports`](ports.md) and auto-forwarding on attach.
 
 ## Start another agent or background command in the same sandbox
 
@@ -94,3 +134,9 @@ keep = [".bash_history", ".zsh_history"]
 ```
 
 Only regular files under `/home/agent` are copied back and forth without following symlinks. Shell startup and hook files (such as `.bashrc`, `.profile`, `.zshrc`, `.zshenv` and `.claude/settings.json`) are refused with `keep_refused`. Run `simstim config check` to check your configuration.
+
+## Next steps
+
+- Isolate parallel tasks on separate branches with [worktrees](worktrees.md).
+- Expose a development server started inside a sandbox to your laptop browser with [ports](ports.md).
+- Copy files in and out of a running sandbox with [copy files](copy-files.md).

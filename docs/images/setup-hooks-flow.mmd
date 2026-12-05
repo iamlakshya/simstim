@@ -1,0 +1,28 @@
+flowchart LR
+  accTitle: Trust check and setup script execution before an agent starts
+  accDescr: Left to right flow. When starting a session in a repository with .simstim/setup, your laptop checks the SHA-256 hash of the repository scripts against setup-trust.json and asks before running a new or changed script. Once trusted, .worktreeinclude copies regular files, .simstim/setup runs inside the sandbox writing setup.log and a setup_done event, and then the agent starts.
+
+  laptop(["Your laptop\nSHA-256 trust check"])
+
+  subgraph host["Your host"]
+    subgraph wall["Sandbox wall"]
+      setup("Setup script\n.simstim/setup")
+      agent[["Agent\nstarts next"]]
+      setup -->|setup_done & setup.log| agent
+    end
+  end
+
+  skip("Skipped\nuntil trusted")
+
+  laptop -->|Trusted hash| setup
+  laptop -->|Declined or changed| skip
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class laptop laptop
+  class setup session
+  class agent agent
+  class skip warn
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4
