@@ -1,0 +1,28 @@
+flowchart LR
+  accTitle: Local stdio boundary of the experimental MCP server
+  accDescr: Left to right flow. An MCP client on your laptop spawns simstim mcp and speaks JSON-RPC over stdin and stdout with no listening port or socket. Read tools inspect hosts, sessions, peeks and events without waking stopped hosts; write tools require explicit confirm arguments; widening controls such as wall none, policy allow and secret bindings are always refused.
+
+  client(["MCP client\nClaude or Cursor"])
+
+  subgraph server["simstim mcp (local stdio, no port)"]
+    reads["6 read tools\nnever wake hosts"]
+    writes("3 write tools\nexplicit confirm")
+    blocked["Refused controls\nno widening or secrets"]
+  end
+
+  hosts["Your saved hosts\nover your own SSH"]
+
+  client <-->|stdin / stdout| reads
+  client <-->|confirm required| writes
+  client -.->|Always refused| blocked
+  reads <--> hosts
+  writes <--> hosts
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef blocked fill:#fbe4e2,stroke:#b3261e,color:#8f1d17
+  class client laptop
+  class reads ok
+  class writes session
+  class blocked blocked

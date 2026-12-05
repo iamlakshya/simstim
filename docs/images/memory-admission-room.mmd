@@ -1,0 +1,24 @@
+flowchart LR
+  accTitle: How host memory splits into system reserve and sandbox room
+  accDescr: Left to right flow. Host RAM is split into a fixed system reserve and a session pool with no swap. Every sandbox start passes through admission under place.lock, counting each running sandbox's declared memory plus microVM VMM reserve. A sandbox that fits starts with its full cap; one that does not fit is refused with no_room rather than shrunk.
+
+  subgraph host["Your host RAM (no swap for sessions)"]
+    sys["System reserve\nOS + helper"]
+    admit{{"Admission\nplace.lock"}}
+    fit("Running sandboxes\nfull cap + VMM reserve")
+    reject["Refused: no_room\nnever shrunk"]
+    admit -->|Fits in free room| fit
+    admit -.->|Exceeds free room| reject
+  end
+
+  req(["simstim new\n--memory 2G"])
+  req --> admit
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef blocked fill:#fbe4e2,stroke:#b3261e,color:#8f1d17
+  class req laptop
+  class admit gateway
+  class fit session
+  class reject blocked

@@ -1,0 +1,26 @@
+flowchart LR
+  accTitle: Verified client install and host helper update flow
+  accDescr: Left to right flow. Installing or running upgrade fetches a signed release only when you ask, verifies the SSH signature on checksums.txt and the archive SHA-256 checksum on your laptop, replaces the local binary atomically, and updates awake saved hosts over SSH while running sessions keep their current helper.
+
+  release["Signed release\nchecksums.txt + .sig"]
+  verify{{"Verify on laptop\nssh-keygen + SHA-256"}}
+  binary(["Local client\natomic replace"])
+
+  subgraph fleet["Your saved hosts"]
+    helper("Awake hosts\nhost upgrade")
+    running["Running sessions\nkeep current helper"]
+  end
+
+  release -->|Only when asked| verify
+  verify --> binary
+  binary -->|SSH| helper
+  binary -.->|Unaffected| running
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  class binary laptop
+  class verify ok
+  class helper session
+  class running gateway
