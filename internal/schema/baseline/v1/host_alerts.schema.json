@@ -79,6 +79,10 @@
                     "type": "string",
                     "description": "ntfy priority level."
                   },
+                  "click": {
+                    "type": "string",
+                    "description": "Optional URI opened when tapping an ntfy alert."
+                  },
                   "format": {
                     "type": "string",
                     "description": "Webhook format: json, slack, discord or otlp."

@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "address": {
+      "type": "string",
+      "description": "Stable session address in host/id form."
+    },
+    "old_name": {
+      "type": "string",
+      "description": "Previous session name."
+    },
+    "name": {
+      "type": "string",
+      "description": "New session name."
+    }
+  },
+  "$id": "urn:schema:v1:rename",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Session rename result",
+  "description": "Updated session address, previous name and new name returned by rename --json.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "address",
+    "name"
+  ]
+}

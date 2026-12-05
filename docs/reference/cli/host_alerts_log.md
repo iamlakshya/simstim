@@ -38,6 +38,6 @@ These still work, and print a warning on stderr, until their end.
 
 | Old | New | Works until |
 | --- | --- | --- |
-| host alerts log -n | host alerts log --lines | v0.4.0 and 11 November 2027, whichever comes later |
+| host alerts log -n | host alerts log --lines | v0.4.0 and 5 December 2027, whichever comes later |
 
 Part of [`host alerts`](host_alerts.md): show where a host sends alerts, and the last deliveries.

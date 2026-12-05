@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "address": {
+      "type": "string",
+      "description": "Stable session address in host/id form."
+    },
+    "session": {
+      "type": "string",
+      "description": "Human-readable session name."
+    },
+    "path": {
+      "type": "string",
+      "description": "Path to the saved execution trace file on the host."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "description": "Size of the saved file in bytes."
+    }
+  },
+  "$id": "urn:schema:v1:debug_save",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Debug save result",
+  "description": "Saved execution trace file path and size on the host.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "address",
+    "path",
+    "size_bytes"
+  ]
+}

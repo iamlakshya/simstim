@@ -91,6 +91,10 @@
             "type": "integer",
             "description": "Current memory usage in bytes."
           },
+          "cpu_percent": {
+            "type": "number",
+            "description": "Live CPU usage percentage from the session's cgroup."
+          },
           "cpus": {
             "type": "integer",
             "description": "Configured CPU quota cap."
@@ -161,6 +165,10 @@
             },
             "description": "Served SSH key names."
           },
+          "ssh_connections": {
+            "type": "integer",
+            "description": "Number of open ssh-proxy editor connections."
+          },
           "debug_until": {
             "type": "string",
             "description": "UTC timestamp when debug ends.",
@@ -172,6 +180,10 @@
               "level": {
                 "type": "string",
                 "description": "Sandbox wall level: none, process, gvisor or microvm."
+              },
+              "next_level": {
+                "type": "string",
+                "description": "Wall level that takes effect at the next start when changed live."
               },
               "driver": {
                 "type": "string",
@@ -228,6 +240,30 @@
               "workspace_guest": {
                 "type": "string",
                 "description": "Workspace mount path inside the sandbox."
+              },
+              "checkpoints": {
+                "type": "integer",
+                "description": "Maximum microvm disk checkpoints kept."
+              },
+              "checkpoints_paused": {
+                "type": "string",
+                "description": "Reason checkpoints are paused, such as low disk."
+              },
+              "checkpoints_off": {
+                "type": "string",
+                "description": "Reason checkpoints are off on this sandbox."
+              },
+              "memory_kept": {
+                "type": "boolean",
+                "description": "Whether a stopped microvm has a saved memory snapshot on disk."
+              },
+              "own_account": {
+                "type": "boolean",
+                "description": "Whether the sandbox VMM runs under a dedicated slot account."
+              },
+              "slot": {
+                "type": "string",
+                "description": "Dedicated slot account name when separate accounts are active."
               }
             },
             "description": "Sandbox wall metadata.",
@@ -239,6 +275,10 @@
           "layers_hash": {
             "type": "string",
             "description": "Policy layers SHA-256."
+          },
+          "lockdown": {
+            "type": "boolean",
+            "description": "Whether host-wide lockdown is active on this session."
           },
           "claimed": {
             "type": "boolean",
@@ -410,12 +450,42 @@
             "type": "string",
             "description": "Associated repository origin."
           },
+          "repo_sections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Matched repository policy section names."
+          },
           "notes": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "Start-time informational notes."
+          },
+          "left_on_laptop": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Private laptop files skipped when mirroring the workspace."
+          },
+          "placed_by": {
+            "type": "string",
+            "description": "How the host was chosen, such as auto."
+          },
+          "place_reason": {
+            "type": "string",
+            "description": "Why automatic placement chose this host."
+          },
+          "decoy_used": {
+            "type": "boolean",
+            "description": "Whether a decoy credential tripwire was triggered in this session."
+          },
+          "decoy_detail": {
+            "type": "string",
+            "description": "Detail of the triggered decoy credential tripwire."
           }
         },
         "required": [

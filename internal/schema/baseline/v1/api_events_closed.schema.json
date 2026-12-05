@@ -1,0 +1,64 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "subscription_id": {
+      "type": "string",
+      "description": "Subscription identifier returned by events.watch."
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Stable machine-readable error code."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Error category: failed, usage, not_found, needs_answer, refused, timeout or cancelled."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable error message without the Error: prefix."
+        },
+        "try": {
+          "type": "string",
+          "description": "Next command or step to try."
+        },
+        "exit": {
+          "type": "integer",
+          "description": "Process exit code corresponding to kind."
+        },
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Closest valid names when an input was mistyped."
+        },
+        "data": {
+          "description": "Optional structured error data."
+        }
+      },
+      "description": "Structured failure details when the watch ended with an error.",
+      "required": [
+        "code",
+        "kind",
+        "message",
+        "exit"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:api_events_closed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API event stream closed notification",
+  "description": "Terminal notification emitted when a live events.watch subscription ends on the server.",
+  "required": [
+    "v",
+    "subscription_id"
+  ]
+}

@@ -1,0 +1,125 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Removed host name."
+    },
+    "action": {
+      "type": "string",
+      "description": "Removal mode completed: forgot, destroyed, purged or purged_and_destroyed."
+    },
+    "forgot": {
+      "type": "boolean",
+      "description": "Whether the host entry was removed from hosts.toml."
+    },
+    "destroyed": {
+      "type": "boolean",
+      "description": "Whether the provider machine was deleted."
+    },
+    "already_gone": {
+      "type": "boolean",
+      "description": "Whether the provider machine was already missing before destroy."
+    },
+    "machine_kept": {
+      "type": "boolean",
+      "description": "Whether a created provider machine was kept because --destroy was not passed."
+    },
+    "provider": {
+      "type": "string",
+      "description": "Managed machine provider name when the host had a machine."
+    },
+    "machine_id": {
+      "type": "string",
+      "description": "Managed machine identifier when the host had a machine."
+    },
+    "purged": {
+      "type": "boolean",
+      "description": "Whether host purge ran."
+    },
+    "helper_gone": {
+      "type": "boolean",
+      "description": "Whether the helper was already absent on the host during purge."
+    },
+    "removed_sessions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Sessions stopped and removed during purge."
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Host paths and units removed during purge."
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Host paths that could not be removed during purge."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Purge notes or warnings returned by the host."
+    },
+    "root_step": {
+      "type": "string",
+      "description": "Root-step undo action taken: run, print or skip."
+    },
+    "root_step_script": {
+      "type": "string",
+      "description": "Path to the written root-undo script when root_step is print."
+    },
+    "login_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Agent login files found on the host during purge."
+    },
+    "deleted_logins": {
+      "type": "boolean",
+      "description": "Whether discovered agent login files were deleted."
+    },
+    "baseline_changed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Startup files, user units or crontab entries changed since host add."
+    },
+    "baseline_error": {
+      "type": "string",
+      "description": "Error message when comparing the host baseline failed."
+    },
+    "rotate_secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Secret names that were configured for this host and should be rotated."
+    }
+  },
+  "$id": "urn:schema:v1:host_rm",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host removal result",
+  "description": "Outcome of forgetting a host, destroying its created machine or purging everything placed on it.",
+  "required": [
+    "v",
+    "host",
+    "action",
+    "forgot"
+  ]
+}

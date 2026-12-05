@@ -1,0 +1,162 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "address": {
+      "type": "string",
+      "description": "Stable session address in host/id form."
+    },
+    "session": {
+      "type": "string",
+      "description": "Human-readable session name."
+    },
+    "mode": {
+      "type": "string",
+      "description": "Pull mode: branch, apply or conversation."
+    },
+    "branch": {
+      "type": "string",
+      "description": "Checked-out branch name in the session."
+    },
+    "into": {
+      "type": "string",
+      "description": "Local branch updated when mode is branch."
+    },
+    "head": {
+      "type": "string",
+      "description": "Fetched commit or snapshot SHA."
+    },
+    "commit_head": {
+      "type": "string",
+      "description": "Session git HEAD commit SHA."
+    },
+    "quarantine_ref": {
+      "type": "string",
+      "description": "Local quarantine ref updated during verification."
+    },
+    "commits": {
+      "type": "integer",
+      "description": "Number of new commits fetched."
+    },
+    "ahead": {
+      "type": "integer",
+      "description": "Commits ahead of local HEAD."
+    },
+    "dirty": {
+      "type": "integer",
+      "description": "Number of files with uncommitted changes in the session."
+    },
+    "has_dirty": {
+      "type": "boolean",
+      "description": "Whether uncommitted changes were included as a snapshot."
+    },
+    "nothing_new": {
+      "type": "boolean",
+      "description": "Whether the session had no new changes to pull."
+    },
+    "applied": {
+      "type": "boolean",
+      "description": "Whether changes were applied to the local working tree."
+    },
+    "stat": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "description": "Number of files changed."
+        },
+        "insertions": {
+          "type": "integer",
+          "description": "Number of inserted lines."
+        },
+        "deletions": {
+          "type": "integer",
+          "description": "Number of deleted lines."
+        }
+      },
+      "description": "Diffstat of the pulled changes against local HEAD.",
+      "required": [
+        "files",
+        "insertions",
+        "deletions"
+      ]
+    },
+    "conversation": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Agent kind whose conversation was pulled."
+        },
+        "target": {
+          "type": "string",
+          "description": "Local destination folder for the conversation."
+        },
+        "files": {
+          "type": "integer",
+          "description": "Number of conversation files written."
+        },
+        "size_bytes": {
+          "type": "integer",
+          "description": "Total bytes written."
+        },
+        "unchanged": {
+          "type": "integer",
+          "description": "Number of conversation files already up to date."
+        },
+        "up_to_date": {
+          "type": "boolean",
+          "description": "Whether the local conversation was already up to date."
+        },
+        "found": {
+          "type": "boolean",
+          "description": "Whether any matching conversation files existed in the session."
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Conversation files skipped during copy."
+        },
+        "diverged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Local conversation files skipped because they diverged."
+        }
+      },
+      "description": "Conversation pull result when --conversation was passed.",
+      "required": [
+        "agent",
+        "files",
+        "size_bytes",
+        "found"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:pull",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pull result",
+  "description": "Git branch, working-tree apply and conversation changes pulled from a session.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "address",
+    "mode"
+  ]
+}

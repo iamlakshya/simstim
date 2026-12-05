@@ -43,6 +43,6 @@ These still work, and print a warning on stderr, until their end.
 
 | Old | New | Works until |
 | --- | --- | --- |
-| --force | --reinstall | v0.4.0 and 11 November 2027, whichever comes later |
+| --force | --reinstall | v0.4.0 and 5 December 2027, whichever comes later |
 
 Part of [`agents`](agents.md): list the agents, install one on a host, and log in to it.

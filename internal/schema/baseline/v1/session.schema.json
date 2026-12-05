@@ -37,6 +37,10 @@
       "type": "boolean",
       "description": "Whether initial laptop copies have not been sent yet."
     },
+    "cpu_percent": {
+      "type": "number",
+      "description": "Live CPU usage percentage from the session's cgroup."
+    },
     "cpus": {
       "type": "integer",
       "description": "Configured CPU quota cap."
@@ -54,6 +58,14 @@
       "type": "string",
       "description": "UTC timestamp when session debugging turns off automatically.",
       "format": "date-time"
+    },
+    "decoy_detail": {
+      "type": "string",
+      "description": "Detail of the triggered decoy credential tripwire."
+    },
+    "decoy_used": {
+      "type": "boolean",
+      "description": "Whether a decoy credential tripwire was triggered in this session."
     },
     "disk_max": {
       "type": "integer",
@@ -115,6 +127,17 @@
       "type": "string",
       "description": "SHA-256 hash of merged policy layers."
     },
+    "left_on_laptop": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Private laptop files skipped when mirroring the workspace."
+    },
+    "lockdown": {
+      "type": "boolean",
+      "description": "Whether host-wide lockdown is active on this session."
+    },
     "max_run_seconds": {
       "type": "integer",
       "description": "Maximum unattended run duration in seconds."
@@ -122,6 +145,10 @@
     "memory_current": {
       "type": "integer",
       "description": "Current memory usage in bytes."
+    },
+    "memory_fallback": {
+      "type": "string",
+      "description": "Reason a saved microvm memory snapshot fell back to a cold start."
     },
     "memory_max": {
       "type": "integer",
@@ -148,6 +175,14 @@
     "oom_killed": {
       "type": "boolean",
       "description": "Whether the session was terminated by the memory cap."
+    },
+    "place_reason": {
+      "type": "string",
+      "description": "Why automatic placement chose this host."
+    },
+    "placed_by": {
+      "type": "string",
+      "description": "How the host was chosen, such as auto."
     },
     "policy": {
       "type": "object",
@@ -449,9 +484,17 @@
                     "type": "string",
                     "description": "Session disk cap."
                   },
+                  "checkpoints": {
+                    "type": "integer",
+                    "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                  },
                   "idle_stop": {
                     "type": "string",
                     "description": "Idle-stop duration."
+                  },
+                  "idle_keep_memory": {
+                    "type": "boolean",
+                    "description": "Whether idle_stop keeps microvm memory on disk."
                   },
                   "paste": {
                     "type": "string",
@@ -504,6 +547,10 @@
                   "keep_caches": {
                     "type": "boolean",
                     "description": "Keep caches across starts."
+                  },
+                  "decoys": {
+                    "type": "boolean",
+                    "description": "Plant decoy credential files and egress tripwires."
                   },
                   "max_run": {
                     "type": "string",
@@ -720,9 +767,17 @@
                         "type": "string",
                         "description": "Session disk cap."
                       },
+                      "checkpoints": {
+                        "type": "integer",
+                        "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                      },
                       "idle_stop": {
                         "type": "string",
                         "description": "Idle-stop duration."
+                      },
+                      "idle_keep_memory": {
+                        "type": "boolean",
+                        "description": "Whether idle_stop keeps microvm memory on disk."
                       },
                       "paste": {
                         "type": "string",
@@ -775,6 +830,10 @@
                       "keep_caches": {
                         "type": "boolean",
                         "description": "Keep caches across starts."
+                      },
+                      "decoys": {
+                        "type": "boolean",
+                        "description": "Plant decoy credential files and egress tripwires."
                       },
                       "max_run": {
                         "type": "string",
@@ -1076,9 +1135,17 @@
                   "type": "string",
                   "description": "Session disk cap."
                 },
+                "checkpoints": {
+                  "type": "integer",
+                  "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                },
                 "idle_stop": {
                   "type": "string",
                   "description": "Idle-stop duration."
+                },
+                "idle_keep_memory": {
+                  "type": "boolean",
+                  "description": "Whether idle_stop keeps microvm memory on disk."
                 },
                 "paste": {
                   "type": "string",
@@ -1131,6 +1198,10 @@
                 "keep_caches": {
                   "type": "boolean",
                   "description": "Keep caches across starts."
+                },
+                "decoys": {
+                  "type": "boolean",
+                  "description": "Plant decoy credential files and egress tripwires."
                 },
                 "max_run": {
                   "type": "string",
@@ -1515,9 +1586,17 @@
                         "type": "string",
                         "description": "Session disk cap."
                       },
+                      "checkpoints": {
+                        "type": "integer",
+                        "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                      },
                       "idle_stop": {
                         "type": "string",
                         "description": "Idle-stop duration."
+                      },
+                      "idle_keep_memory": {
+                        "type": "boolean",
+                        "description": "Whether idle_stop keeps microvm memory on disk."
                       },
                       "paste": {
                         "type": "string",
@@ -1570,6 +1649,10 @@
                       "keep_caches": {
                         "type": "boolean",
                         "description": "Keep caches across starts."
+                      },
+                      "decoys": {
+                        "type": "boolean",
+                        "description": "Plant decoy credential files and egress tripwires."
                       },
                       "max_run": {
                         "type": "string",
@@ -1786,9 +1869,17 @@
                             "type": "string",
                             "description": "Session disk cap."
                           },
+                          "checkpoints": {
+                            "type": "integer",
+                            "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+                          },
                           "idle_stop": {
                             "type": "string",
                             "description": "Idle-stop duration."
+                          },
+                          "idle_keep_memory": {
+                            "type": "boolean",
+                            "description": "Whether idle_stop keeps microvm memory on disk."
                           },
                           "paste": {
                             "type": "string",
@@ -1841,6 +1932,10 @@
                           "keep_caches": {
                             "type": "boolean",
                             "description": "Keep caches across starts."
+                          },
+                          "decoys": {
+                            "type": "boolean",
+                            "description": "Plant decoy credential files and egress tripwires."
                           },
                           "max_run": {
                             "type": "string",
@@ -2150,6 +2245,13 @@
       "type": "string",
       "description": "Associated repository origin."
     },
+    "repo_sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Matched repository policy section names."
+    },
     "rows": {
       "type": "integer",
       "description": "Terminal height in rows."
@@ -2215,6 +2317,10 @@
             "type": "boolean",
             "description": "Whether initial laptop copies have not been sent yet."
           },
+          "cpu_percent": {
+            "type": "number",
+            "description": "Live CPU usage percentage from the session's cgroup."
+          },
           "cpus": {
             "type": "integer",
             "description": "Configured CPU quota cap."
@@ -2232,6 +2338,14 @@
             "type": "string",
             "description": "UTC timestamp when session debugging turns off automatically.",
             "format": "date-time"
+          },
+          "decoy_detail": {
+            "type": "string",
+            "description": "Detail of the triggered decoy credential tripwire."
+          },
+          "decoy_used": {
+            "type": "boolean",
+            "description": "Whether a decoy credential tripwire was triggered in this session."
           },
           "disk_max": {
             "type": "integer",
@@ -2293,6 +2407,17 @@
             "type": "string",
             "description": "SHA-256 hash of merged policy layers."
           },
+          "left_on_laptop": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Private laptop files skipped when mirroring the workspace."
+          },
+          "lockdown": {
+            "type": "boolean",
+            "description": "Whether host-wide lockdown is active on this session."
+          },
           "max_run_seconds": {
             "type": "integer",
             "description": "Maximum unattended run duration in seconds."
@@ -2327,6 +2452,14 @@
             "type": "boolean",
             "description": "Whether the session was terminated by the memory cap."
           },
+          "place_reason": {
+            "type": "string",
+            "description": "Why automatic placement chose this host."
+          },
+          "placed_by": {
+            "type": "string",
+            "description": "How the host was chosen, such as auto."
+          },
           "ports": {
             "type": "array",
             "items": {
@@ -2349,6 +2482,13 @@
           "repo": {
             "type": "string",
             "description": "Associated repository origin."
+          },
+          "repo_sections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Matched repository policy section names."
           },
           "rows": {
             "type": "integer",
@@ -2384,6 +2524,10 @@
           "source": {
             "type": "string",
             "description": "How the session state was learned (hooks, process or screen)."
+          },
+          "ssh_connections": {
+            "type": "integer",
+            "description": "Number of open ssh-proxy editor connections."
           },
           "ssh_keys": {
             "type": "array",
@@ -2531,6 +2675,10 @@
                 "type": "string",
                 "description": "Sandbox wall level: none, process, gvisor or microvm."
               },
+              "next_level": {
+                "type": "string",
+                "description": "Wall level that takes effect at the next start when changed live."
+              },
               "driver": {
                 "type": "string",
                 "description": "Wall driver name such as bwrap, runsc, chv, firecracker or none."
@@ -2586,6 +2734,30 @@
               "workspace_guest": {
                 "type": "string",
                 "description": "Workspace mount path inside the sandbox."
+              },
+              "checkpoints": {
+                "type": "integer",
+                "description": "Maximum microvm disk checkpoints kept."
+              },
+              "checkpoints_paused": {
+                "type": "string",
+                "description": "Reason checkpoints are paused, such as low disk."
+              },
+              "checkpoints_off": {
+                "type": "string",
+                "description": "Reason checkpoints are off on this sandbox."
+              },
+              "memory_kept": {
+                "type": "boolean",
+                "description": "Whether a stopped microvm has a saved memory snapshot on disk."
+              },
+              "own_account": {
+                "type": "boolean",
+                "description": "Whether the sandbox VMM runs under a dedicated slot account."
+              },
+              "slot": {
+                "type": "string",
+                "description": "Dedicated slot account name when separate accounts are active."
               }
             },
             "description": "Sandbox wall metadata.",
@@ -2618,6 +2790,10 @@
     "source": {
       "type": "string",
       "description": "How the session state was learned (hooks, process or screen)."
+    },
+    "ssh_connections": {
+      "type": "integer",
+      "description": "Number of open ssh-proxy editor connections."
     },
     "ssh_keys": {
       "type": "array",
@@ -2769,6 +2945,10 @@
           "type": "string",
           "description": "Sandbox wall level: none, process, gvisor or microvm."
         },
+        "next_level": {
+          "type": "string",
+          "description": "Wall level that takes effect at the next start when changed live."
+        },
         "driver": {
           "type": "string",
           "description": "Wall driver name such as bwrap, runsc, chv, firecracker or none."
@@ -2824,6 +3004,30 @@
         "workspace_guest": {
           "type": "string",
           "description": "Workspace mount path inside the sandbox."
+        },
+        "checkpoints": {
+          "type": "integer",
+          "description": "Maximum microvm disk checkpoints kept."
+        },
+        "checkpoints_paused": {
+          "type": "string",
+          "description": "Reason checkpoints are paused, such as low disk."
+        },
+        "checkpoints_off": {
+          "type": "string",
+          "description": "Reason checkpoints are off on this sandbox."
+        },
+        "memory_kept": {
+          "type": "boolean",
+          "description": "Whether a stopped microvm has a saved memory snapshot on disk."
+        },
+        "own_account": {
+          "type": "boolean",
+          "description": "Whether the sandbox VMM runs under a dedicated slot account."
+        },
+        "slot": {
+          "type": "string",
+          "description": "Dedicated slot account name when separate accounts are active."
         }
       },
       "description": "Sandbox wall metadata.",

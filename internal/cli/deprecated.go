@@ -50,7 +50,7 @@ type oldForm struct {
 // when users first see the warning. The release step of
 // docs/contributing/releasing.md sets the day of a new release here.
 var releaseDays = map[string]string{
-	"0.2.0": "2026-11-11",
+	"0.2.0": "2026-12-05",
 }
 
 // oldForms is every old form that still works. Each task of cli-spec 3.2

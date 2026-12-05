@@ -46,6 +46,6 @@ These still work, and print a warning on stderr, until their end.
 
 | Old | New | Works until |
 | --- | --- | --- |
-| host idle | host set &lt;host&gt; idle=&lt;duration&gt;\|never | v0.4.0 and 11 November 2027, whichever comes later |
+| host idle | host set &lt;host&gt; idle=&lt;duration&gt;\|never | v0.4.0 and 5 December 2027, whichever comes later |
 
 Part of [`host`](host.md): add, create, list, test and remove hosts.

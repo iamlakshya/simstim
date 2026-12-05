@@ -1,0 +1,43 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "action": {
+      "type": "string",
+      "description": "Action performed: stop."
+    },
+    "state": {
+      "type": "string",
+      "description": "Machine state after stopping, such as stopped."
+    },
+    "provider": {
+      "type": "string",
+      "description": "Managed machine provider name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Managed machine identifier."
+    },
+    "output": {
+      "type": "string",
+      "description": "Trimmed output from a provider script."
+    }
+  },
+  "$id": "urn:schema:v1:host_stop",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host stop result",
+  "description": "Outcome of stopping a host through its provider or provider script.",
+  "required": [
+    "v",
+    "host",
+    "action"
+  ]
+}

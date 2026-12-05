@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "description": "Lifecycle action requested: start, stop or status."
+    },
+    "host": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Saved host name."
+        },
+        "ssh": {
+          "type": "string",
+          "description": "SSH target from hosts.toml."
+        },
+        "labels": {
+          "type": "object",
+          "description": "User-defined host labels from hosts.toml.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Target host settings passed to the script.",
+      "required": [
+        "name",
+        "ssh"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:provider_job",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Provider script job",
+  "description": "JSON job written to a host provider script's stdin for start, stop or status.",
+  "required": [
+    "v",
+    "action",
+    "host"
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "address": {
+      "type": "string",
+      "description": "Stable session address in host/id form."
+    },
+    "session": {
+      "type": "string",
+      "description": "Human-readable session name."
+    },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Host debug categories enabled."
+    },
+    "until_at": {
+      "type": "string",
+      "description": "UTC timestamp when session debugging turns off automatically.",
+      "format": "date-time"
+    },
+    "file": {
+      "type": "string",
+      "description": "Path to the debug record file on the host."
+    }
+  },
+  "$id": "urn:schema:v1:debug_start",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Debug start result",
+  "description": "Enabled host debug categories, expiry timestamp and record file for a session.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "address",
+    "categories"
+  ]
+}

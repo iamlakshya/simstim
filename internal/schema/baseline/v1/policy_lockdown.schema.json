@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "Whether lockdown is active after the command."
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "updated": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Session IDs updated on this host."
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Session IDs that failed to update."
+          },
+          "unreached": {
+            "type": "boolean",
+            "description": "Whether the host could not be reached."
+          },
+          "error": {
+            "type": "string",
+            "description": "Reachability or update error message."
+          }
+        },
+        "required": [
+          "host"
+        ]
+      },
+      "description": "Per-host lockdown outcomes."
+    },
+    "unreached": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Hosts that could not be reached."
+    }
+  },
+  "$id": "urn:schema:v1:policy_lockdown",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy lockdown result",
+  "description": "Result of enabling or lifting host-wide sandbox lockdown.",
+  "required": [
+    "v",
+    "enabled",
+    "hosts"
+  ]
+}

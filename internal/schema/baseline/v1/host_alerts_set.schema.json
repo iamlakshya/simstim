@@ -1,0 +1,141 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "added": {
+      "type": "boolean",
+      "description": "Whether existing destinations were kept (--add or settings-only update) rather than replaced."
+    },
+    "alerts": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to alerts.toml on the host."
+        },
+        "exists": {
+          "type": "boolean",
+          "description": "Whether alerts.toml exists."
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Enabled alert event kinds."
+            },
+            "delay": {
+              "type": "string",
+              "description": "Delay before sending needs_input alerts."
+            },
+            "min_turn": {
+              "type": "string",
+              "description": "Minimum turn duration for turn_done alerts."
+            },
+            "detail": {
+              "type": "boolean",
+              "description": "Whether agent questions are included."
+            },
+            "quiet_when_typing": {
+              "type": "boolean",
+              "description": "Whether alerts pause while typing."
+            },
+            "destinations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "description": "Destination type: command, ntfy or webhook."
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Event filter for this destination."
+                  },
+                  "run": {
+                    "type": "string",
+                    "description": "Command line for command destinations."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "Topic or webhook URL."
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "Redacted token marker when configured."
+                  },
+                  "token_file": {
+                    "type": "string",
+                    "description": "Token file path on the host."
+                  },
+                  "priority": {
+                    "type": "string",
+                    "description": "ntfy priority level."
+                  },
+                  "click": {
+                    "type": "string",
+                    "description": "Optional URI opened when tapping an ntfy alert."
+                  },
+                  "format": {
+                    "type": "string",
+                    "description": "Webhook format: json, slack, discord or otlp."
+                  },
+                  "headers": {
+                    "type": "object",
+                    "description": "Extra webhook HTTP headers.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "description": "Configured alert destinations."
+            }
+          },
+          "description": "Effective alerts configuration."
+        },
+        "error": {
+          "type": "string",
+          "description": "Error if alerts.toml could not be loaded."
+        },
+        "hint": {
+          "type": "string",
+          "description": "Suggested fix for a broken alerts file."
+        }
+      },
+      "description": "Effective host alerts configuration and file status after the update.",
+      "required": [
+        "path",
+        "exists"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:host_alerts_set",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host alerts update",
+  "description": "Updated host alerts configuration and file status after host alerts set.",
+  "required": [
+    "v",
+    "host",
+    "added",
+    "alerts"
+  ]
+}

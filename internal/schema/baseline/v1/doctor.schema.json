@@ -11,6 +11,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable check identifier."
+          },
           "name": {
             "type": "string",
             "description": "Short check name."

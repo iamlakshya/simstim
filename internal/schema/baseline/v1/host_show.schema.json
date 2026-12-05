@@ -119,6 +119,10 @@
           "items": {
             "type": "object",
             "properties": {
+              "id": {
+                "type": "string",
+                "description": "Stable check identifier."
+              },
               "name": {
                 "type": "string",
                 "description": "Short check name."
@@ -602,6 +606,67 @@
             ]
           },
           "description": "Host kernel advisory evaluations."
+        },
+        "host_time": {
+          "type": "string",
+          "description": "Host UTC clock when the report was generated.",
+          "format": "date-time"
+        },
+        "drain": {
+          "type": "object",
+          "properties": {
+            "draining": {
+              "type": "boolean",
+              "description": "Whether the host is draining new sandboxes."
+            },
+            "reason": {
+              "type": "string",
+              "description": "Reason the host is draining."
+            },
+            "since": {
+              "type": "string",
+              "description": "UTC timestamp when draining started.",
+              "format": "date-time"
+            }
+          },
+          "description": "Host drain state when draining.",
+          "required": [
+            "draining"
+          ]
+        },
+        "health": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Stable health item identifier."
+              },
+              "severity": {
+                "type": "string",
+                "description": "Health severity: ok, warn or blocks_new."
+              },
+              "text": {
+                "type": "string",
+                "description": "Human-readable health description."
+              },
+              "try": {
+                "type": "string",
+                "description": "Suggested next step to resolve the issue."
+              },
+              "level": {
+                "type": "string",
+                "description": "Optional wall level blocked by this item."
+              }
+            },
+            "required": [
+              "id",
+              "severity",
+              "text"
+            ]
+          },
+          "description": "Structured host health items."
         }
       },
       "description": "Live host system info.",
@@ -722,6 +787,14 @@
         "sandbox": {
           "type": "object",
           "properties": {
+            "checkpoints": {
+              "type": "integer",
+              "description": "Locked microvm disk checkpoints count."
+            },
+            "decoys": {
+              "type": "boolean",
+              "description": "Locked decoy credential setting."
+            },
             "docker": {
               "type": "boolean",
               "description": "Locked docker setting."
@@ -790,6 +863,14 @@
         "provider": {
           "type": "string",
           "description": "Machine provider name such as lima, docker or e2b."
+        },
+        "session": {
+          "type": "string",
+          "description": "Session name when made by new --machine."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Stable session ID when made by new --machine."
         },
         "stdin": {
           "type": "string",
@@ -883,6 +964,38 @@
       },
       "description": "Per-host network overrides."
     },
+    "place": {
+      "type": "object",
+      "properties": {
+        "cost": {
+          "type": "string",
+          "description": "Wake cost override: free or paid."
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities offered for new auto --need."
+        },
+        "mandatory": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Features a request must name with --need before new auto picks this host."
+        },
+        "max_sandboxes": {
+          "type": "integer",
+          "description": "Maximum sandboxes new auto may place on this host at once."
+        },
+        "pool": {
+          "type": "boolean",
+          "description": "Whether new auto may pick this host."
+        }
+      },
+      "description": "Per-host automatic placement overrides."
+    },
     "prepared": {
       "type": "object",
       "properties": {
@@ -917,6 +1030,10 @@
     "provider": {
       "type": "object",
       "properties": {
+        "cost": {
+          "type": "string",
+          "description": "Wake cost class for new auto: free or paid."
+        },
         "script": {
           "type": "string",
           "description": "Path to the provider script."

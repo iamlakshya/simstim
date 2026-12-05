@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "removed": {
+      "type": "boolean",
+      "description": "Whether an alerts file was removed (false when alerts were already off)."
+    }
+  },
+  "$id": "urn:schema:v1:host_alerts_off",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host alerts off result",
+  "description": "Result of removing a host's alerts file.",
+  "required": [
+    "v",
+    "host",
+    "removed"
+  ]
+}

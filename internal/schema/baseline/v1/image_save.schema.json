@@ -1,0 +1,110 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "ref": {
+      "type": "string",
+      "description": "Saved image name."
+    },
+    "host": {
+      "type": "string",
+      "description": "Host where the saved image lives."
+    },
+    "session": {
+      "type": "string",
+      "description": "Source session ID."
+    },
+    "digest": {
+      "type": "string",
+      "description": "SHA-256 digest of the saved rootfs.img."
+    },
+    "platform_digest": {
+      "type": "string",
+      "description": "SHA-256 digest of the saved rootfs.img."
+    },
+    "arch": {
+      "type": "string",
+      "description": "Target CPU architecture."
+    },
+    "root_hash": {
+      "type": "string",
+      "description": "dm-verity root hash."
+    },
+    "data_blocks": {
+      "type": "integer",
+      "description": "Number of dm-verity data blocks.",
+      "minimum": 0
+    },
+    "size": {
+      "type": "integer",
+      "description": "Saved image size in bytes."
+    },
+    "flagged": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path inside the saved image."
+          },
+          "category": {
+            "type": "string",
+            "description": "Review rule category (for example shell, git, path, systemd, cron, loader or setuid)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this path was flagged for review."
+          }
+        },
+        "required": [
+          "path",
+          "category",
+          "reason"
+        ]
+      },
+      "description": "Changed paths flagged by review.toml."
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path omitted from the saved image."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this path was omitted."
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ]
+      },
+      "description": "Paths omitted from the saved image."
+    }
+  },
+  "$id": "urn:schema:v1:image_save",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Saved session image",
+  "description": "Saved microvm session image digest, root hash, flagged changes and omitted paths returned by image save --json.",
+  "required": [
+    "v",
+    "ref",
+    "host",
+    "session",
+    "digest",
+    "platform_digest",
+    "arch",
+    "root_hash",
+    "data_blocks",
+    "size"
+  ]
+}

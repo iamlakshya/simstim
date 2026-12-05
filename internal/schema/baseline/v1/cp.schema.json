@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "direction": {
+      "type": "string",
+      "description": "Copy direction: from_session or to_session."
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Immutable session identifier."
+    },
+    "address": {
+      "type": "string",
+      "description": "Stable session address in host/id form."
+    },
+    "session": {
+      "type": "string",
+      "description": "Human-readable session name."
+    },
+    "source": {
+      "type": "string",
+      "description": "Source argument passed to cp."
+    },
+    "destination": {
+      "type": "string",
+      "description": "Destination argument passed to cp."
+    },
+    "files": {
+      "type": "integer",
+      "description": "Number of files copied."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "description": "Total bytes copied."
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Entries skipped during the copy."
+    }
+  },
+  "$id": "urn:schema:v1:cp",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Copy result",
+  "description": "Files and byte count transferred between this machine and a session over SFTP.",
+  "required": [
+    "v",
+    "direction",
+    "host",
+    "id",
+    "address",
+    "source",
+    "destination",
+    "files",
+    "size_bytes"
+  ]
+}

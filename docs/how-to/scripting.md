@@ -72,7 +72,7 @@ These are the questions, and the flag that answers each:
 | `open` | Set up SSH configuration for `*.simstim` when missing? | `-y` or `--yes` | Fails with exit code 4 |
 | `prune` | Remove stopped sessions with no unpulled commits? | `-y` or `--yes` | Fails with exit code 4 when stopped sessions would be removed |
 | `cp`, `pull` | Accept flagged files (such as `.github/workflows/**` or `.envrc`)? | `--allow-flagged` | Refuses with exit code 5 (and keeps changes in the quarantine ref for `pull`) |
-| `rm` | Delete the session? | `-y` | With `--json`, fails with exit code 4. Otherwise deletes, and warns, until v0.4.0 and 11 November 2027, whichever comes later. Then fails with exit code 4 |
+| `rm` | Delete the session? | `-y` | With `--json`, fails with exit code 4. Otherwise deletes, and warns, until v0.4.0 and 5 December 2027, whichever comes later. Then fails with exit code 4 |
 | `attach`, on an agent that has ended | Start the agent again? | `--restart` | At a terminal, fails with exit code 4. Without one, `attach` fails with exit code 2 first: use `resume --detach` |
 
 At a terminal, `attach`, `show` and `rm` with no session open a short list of your sessions to pick from. It shows the sessions that it saw last at once, then asks the hosts. Type to filter it, then press Enter, or Esc to cancel. Type to the session after its screen appears: keys typed before that can be lost. With input off, these commands need the session, and fail with exit code 2 without one. When the hosts answer with no session, they fail with exit code 3, and when no host answers, with the host's error and exit code 1.
@@ -227,7 +227,7 @@ Colour and progress lines appear only on a terminal. Colour is also off with `--
 A name or a form that changes keeps working for two releases or 12 months, whichever is longer, and prints a warning on stderr. With `--json`, the warning is one JSON line, before the result or the error:
 
 ```json
-{"v":1,"warning":{"code":"old_keys","message":"\"host ls --json\" now prints its keys in snake_case too, such as \"ssh_config\" for \"SSHConfig\".","new":"snake_case keys","old":"the Go keys of \"host ls --json\"","until_date":"2027-11-11","until_version":"0.4.0"}}
+{"v":1,"warning":{"code":"old_keys","message":"\"host ls --json\" now prints its keys in snake_case too, such as \"ssh_config\" for \"SSHConfig\".","new":"snake_case keys","old":"the Go keys of \"host ls --json\"","until_date":"2027-12-05","until_version":"0.4.0"}}
 ```
 
 These old forms work today:
@@ -248,7 +248,7 @@ These old forms work today:
 | `host create --memory 8`, `--disk 40` (bare numbers) | `--memory 8G`, `--disk 40G` |
 | The Go keys of `host ls --json` | The same keys in `snake_case` |
 
-Each works until v0.4.0 and 11 November 2027, whichever comes later. `host ls --json` printed each host's keys as `Name`, `SSH` and `SSHConfig`. It now prints them in `snake_case` too, as `name`, `ssh` and `ssh_config`. Both forms print until v0.4.0 and 11 November 2027, whichever comes later. The 12 months start on the day of the release that adds the warning. Move your scripts to the `snake_case` keys. `host ls --json` prints the warning on every run, also when you have no hosts, so that a script learns of the change before it needs it.
+Each works until v0.4.0 and 5 December 2027, whichever comes later. `host ls --json` printed each host's keys as `Name`, `SSH` and `SSHConfig`. It now prints them in `snake_case` too, as `name`, `ssh` and `ssh_config`. Both forms print until v0.4.0 and 5 December 2027, whichever comes later. The 12 months start on the day of the release that adds the warning. Move your scripts to the `snake_case` keys. `host ls --json` prints the warning on every run, also when you have no hosts, so that a script learns of the change before it needs it.
 
 ## Next steps
 

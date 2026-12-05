@@ -38,6 +38,6 @@ These still work, and print a warning on stderr, until their end.
 
 | Old | New | Works until |
 | --- | --- | --- |
-| -v | --version | v0.4.0 and 11 November 2027, whichever comes later |
+| -v | --version | v0.4.0 and 5 December 2027, whichever comes later |
 
 See [all commands](_index.md).

@@ -1,0 +1,193 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "session": {
+      "type": "string",
+      "description": "Source session address in host/id form."
+    },
+    "layer": {
+      "type": "string",
+      "description": "Target policy layer label."
+    },
+    "dry_run": {
+      "type": "boolean",
+      "description": "Whether the command previewed without writing."
+    },
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "description": "Proposed destination host or host:port."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of observed flows."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Decision sources such as allow-unknown, judge or hold."
+          }
+        },
+        "required": [
+          "target",
+          "count",
+          "sources"
+        ]
+      },
+      "description": "Proposed rules extracted from the audit log."
+    },
+    "written": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Deterministic rule identifier."
+          },
+          "action": {
+            "type": "string",
+            "description": "Rule action: allow or deny."
+          },
+          "door": {
+            "type": "string",
+            "description": "Policy door such as net or push."
+          },
+          "target": {
+            "type": "string",
+            "description": "Rule target such as a domain or repository."
+          },
+          "layer": {
+            "type": "string",
+            "description": "Originating layer label."
+          },
+          "once": {
+            "type": "integer",
+            "description": "Remaining one-shot uses when set."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "UTC expiry timestamp for timed rules.",
+            "format": "date-time"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed server-side model API tools."
+          },
+          "removable": {
+            "type": "boolean",
+            "description": "Whether the rule can be removed live."
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "door",
+          "target",
+          "layer"
+        ]
+      },
+      "description": "Rules written to the target layer."
+    },
+    "updated": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "layers_hash": {
+            "type": "string",
+            "description": "New SHA-256 hash of merged config layers."
+          },
+          "next_start": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings that will take effect at the next start."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session",
+          "layers_hash"
+        ]
+      },
+      "description": "Running sandboxes updated immediately."
+    },
+    "failed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Immutable session identifier."
+          },
+          "session": {
+            "type": "string",
+            "description": "Human-readable session name."
+          },
+          "error": {
+            "type": "string",
+            "description": "Failure message."
+          }
+        },
+        "required": [
+          "host",
+          "session_id",
+          "session",
+          "error"
+        ]
+      },
+      "description": "Running sandboxes whose live policy update failed."
+    },
+    "unreached": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Hosts that could not be reached."
+    }
+  },
+  "$id": "urn:schema:v1:policy_learn",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy learn result",
+  "description": "Proposed and written allow rules learned from a session's audit log.",
+  "required": [
+    "v",
+    "session",
+    "layer",
+    "proposals"
+  ]
+}

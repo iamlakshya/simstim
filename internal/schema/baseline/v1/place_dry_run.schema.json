@@ -1,0 +1,121 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "need": {
+      "type": "object",
+      "properties": {
+        "memory": {
+          "type": "integer",
+          "description": "Requested session memory in bytes."
+        },
+        "cpus": {
+          "type": "integer",
+          "description": "Requested CPU count."
+        },
+        "disk": {
+          "type": "integer",
+          "description": "Requested disk space in bytes."
+        },
+        "arch": {
+          "type": "string",
+          "description": "Requested CPU architecture."
+        },
+        "min_level": {
+          "type": "string",
+          "description": "Minimum sandbox wall level."
+        },
+        "image": {
+          "type": "string",
+          "description": "Requested session image reference."
+        },
+        "runtime": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Required runtime artefact digests."
+        }
+      },
+      "description": "Requirements evaluated against the host pool.",
+      "required": [
+        "memory"
+      ]
+    },
+    "chosen": {
+      "type": "string",
+      "description": "Host name that would be selected, or empty when no host fits."
+    },
+    "reason": {
+      "type": "string",
+      "description": "Why the chosen host ranked first."
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Saved host name."
+          },
+          "level": {
+            "type": "string",
+            "description": "Observed or cached sandbox wall level."
+          },
+          "room_bytes": {
+            "type": "integer",
+            "description": "Effective free session memory in bytes."
+          },
+          "rtt_ms": {
+            "type": "integer",
+            "description": "Measured bridge round-trip time in milliseconds."
+          },
+          "wake": {
+            "type": "string",
+            "description": "Wake class: awake, free, paid or none."
+          },
+          "verdict": {
+            "type": "string",
+            "description": "Evaluation verdict: fit, skipped or rejected."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why this host was ranked, skipped or rejected."
+          },
+          "warning": {
+            "type": "string",
+            "description": "Non-fatal warning such as prepared-host drift."
+          },
+          "image_cached": {
+            "type": "boolean",
+            "description": "Whether the requested image is already cached on this host."
+          },
+          "needs_runtime": {
+            "type": "boolean",
+            "description": "Whether microvm runtime artefacts will be installed before start."
+          }
+        },
+        "required": [
+          "host",
+          "wake",
+          "verdict"
+        ]
+      },
+      "description": "Evaluated hosts in ranked order followed by skipped or rejected hosts."
+    }
+  },
+  "$id": "urn:schema:v1:place_dry_run",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Placement dry-run",
+  "description": "Ranked and rejected pool hosts evaluated by new auto --dry-run --json.",
+  "required": [
+    "v",
+    "need",
+    "candidates"
+  ]
+}

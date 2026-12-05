@@ -55,6 +55,14 @@
       "type": "string",
       "description": "Terminating signal name."
     },
+    "oom": {
+      "type": "boolean",
+      "description": "True when the memory cap stopped the process."
+    },
+    "turn_ms": {
+      "type": "integer",
+      "description": "Completed agent turn duration in milliseconds."
+    },
     "target": {
       "type": "string",
       "description": "Network or door target."

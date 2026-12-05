@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "kind": {
+      "type": "string",
+      "description": "Input event kind: key, detach, image_paste or paste."
+    },
+    "quoted": {
+      "type": "string",
+      "description": "Go-quoted representation of the raw bytes received."
+    },
+    "hex": {
+      "type": "string",
+      "description": "Lower-case hexadecimal encoding of the raw bytes received."
+    },
+    "text": {
+      "type": "string",
+      "description": "UTF-8 text of the raw bytes when valid UTF-8."
+    },
+    "release": {
+      "type": "boolean",
+      "description": "Whether the event is a key-release event for a matched shortcut."
+    }
+  },
+  "$id": "urn:schema:v1:doctor_key",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Terminal key event",
+  "description": "One compact JSON object line per key or paste event streamed by doctor keys --json.",
+  "required": [
+    "v",
+    "kind",
+    "quoted",
+    "hex"
+  ]
+}

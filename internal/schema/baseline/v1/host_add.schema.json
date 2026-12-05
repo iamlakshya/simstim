@@ -1,0 +1,294 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "target": {
+      "type": "string",
+      "description": "Resolved host target (SSH alias/address or provider machine)."
+    },
+    "ssh": {
+      "type": "string",
+      "description": "SSH target alias or user@host[:port]."
+    },
+    "ssh_config": {
+      "type": "string",
+      "description": "Extra SSH configuration file path."
+    },
+    "trusted": {
+      "type": "boolean",
+      "description": "Whether you control root on this host."
+    },
+    "local": {
+      "type": "boolean",
+      "description": "Whether this host was created as a local Mac Lima VM (--local)."
+    },
+    "host_key": {
+      "type": "string",
+      "description": "Pinned SSH host key SHA-256 fingerprint."
+    },
+    "host_key_source": {
+      "type": "string",
+      "description": "How the SSH host key pin was established."
+    },
+    "helper": {
+      "type": "string",
+      "description": "Host helper version ensured on the host."
+    },
+    "helper_outcome": {
+      "type": "string",
+      "description": "Helper install outcome: unchanged, installed or reinstalled."
+    },
+    "os": {
+      "type": "string",
+      "description": "Detected host operating system."
+    },
+    "arch": {
+      "type": "string",
+      "description": "Detected host CPU architecture."
+    },
+    "wall_floor": {
+      "type": "string",
+      "description": "Pinned weakest sandbox wall level."
+    },
+    "boot_failed": {
+      "type": "boolean",
+      "description": "Whether the sandbox prepare test boot failed (host saved without a floor)."
+    },
+    "root_step": {
+      "type": "string",
+      "description": "Optional root-step action taken: run, print or skip."
+    },
+    "root_step_script": {
+      "type": "string",
+      "description": "Path to the written root-step script when root_step is print."
+    },
+    "idle_stop": {
+      "type": "string",
+      "description": "Applied idle-stop timer description for a local VM."
+    },
+    "labels": {
+      "type": "object",
+      "description": "User-defined host labels.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "cost": {
+          "type": "string",
+          "description": "Wake cost class for new auto: free or paid."
+        },
+        "script": {
+          "type": "string",
+          "description": "Path to the provider script."
+        },
+        "wake_on_attach": {
+          "type": "boolean",
+          "description": "Whether attaching automatically starts the host."
+        }
+      },
+      "description": "Provider script configuration.",
+      "required": [
+        "script"
+      ]
+    },
+    "machine": {
+      "type": "object",
+      "properties": {
+        "autostart": {
+          "type": "string",
+          "description": "Autostart mode (boot or login)."
+        },
+        "busy_lease": {
+          "type": "string",
+          "description": "Busy lease duration."
+        },
+        "created": {
+          "type": "string",
+          "description": "Creation timestamp in RFC 3339 format."
+        },
+        "id": {
+          "type": "string",
+          "description": "Provider-specific machine identifier."
+        },
+        "idle_stop": {
+          "type": "string",
+          "description": "Idle stop duration or never."
+        },
+        "image": {
+          "type": "string",
+          "description": "Container image name."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Machine provider name such as lima, docker or e2b."
+        },
+        "session": {
+          "type": "string",
+          "description": "Session name when made by new --machine."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Stable session ID when made by new --machine."
+        },
+        "stdin": {
+          "type": "string",
+          "description": "Stdin transport mode."
+        },
+        "template": {
+          "type": "string",
+          "description": "Provider template name."
+        },
+        "token_command": {
+          "type": "string",
+          "description": "Command that supplies the provider API token."
+        },
+        "user": {
+          "type": "string",
+          "description": "Remote user account inside the machine."
+        }
+      },
+      "description": "Managed machine details for --local hosts.",
+      "required": [
+        "id",
+        "provider"
+      ]
+    },
+    "prepared": {
+      "type": "object",
+      "properties": {
+        "arch": {
+          "type": "string",
+          "description": "Host CPU architecture."
+        },
+        "level": {
+          "type": "string",
+          "description": "Proven sandbox wall level."
+        },
+        "level_after_root": {
+          "type": "string",
+          "description": "Wall level reachable after optional root setup."
+        },
+        "mem_total": {
+          "type": "integer",
+          "description": "Host total memory in bytes at prepare time."
+        },
+        "prepared_at": {
+          "type": "string",
+          "description": "UTC timestamp of last prepare.",
+          "format": "date-time"
+        },
+        "runtime": {
+          "type": "string",
+          "description": "Installed runtime label."
+        }
+      },
+      "description": "Cached sandbox prepare metadata."
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable check identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Short check name."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the check passed."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Diagnostic detail."
+          },
+          "fix": {
+            "type": "string",
+            "description": "Suggested command or step to resolve a failure."
+          }
+        },
+        "required": [
+          "name",
+          "ok"
+        ]
+      },
+      "description": "Host setup check steps."
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Agent kind."
+          },
+          "title": {
+            "type": "string",
+            "description": "Display title."
+          },
+          "support": {
+            "type": "string",
+            "description": "Support level: first-class, supported or best-effort."
+          },
+          "installed": {
+            "type": "boolean",
+            "description": "Whether the agent binary was found."
+          },
+          "path": {
+            "type": "string",
+            "description": "Resolved binary path."
+          },
+          "on_path": {
+            "type": "boolean",
+            "description": "Whether a login shell finds the binary on PATH."
+          },
+          "login": {
+            "type": "string",
+            "description": "Login state: yes, no or unknown."
+          },
+          "login_how": {
+            "type": "string",
+            "description": "How login status was detected."
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "support",
+          "installed",
+          "on_path",
+          "login"
+        ]
+      },
+      "description": "Detected agent install and login checks."
+    }
+  },
+  "$id": "urn:schema:v1:host_add",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host add result",
+  "description": "Saved host details, helper install outcome, setup checks and sandbox prepare status from host add.",
+  "required": [
+    "v",
+    "host",
+    "target",
+    "trusted",
+    "helper",
+    "helper_outcome",
+    "steps"
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "request_id": {
+      "description": "JSON-RPC request id that emitted this progress step."
+    },
+    "id": {
+      "type": "string",
+      "description": "Stable dotted step identifier."
+    },
+    "state": {
+      "type": "string",
+      "description": "Step state: running, done, skipped, warn or failed."
+    },
+    "message": {
+      "type": "string",
+      "description": "Short plain-English progress message."
+    },
+    "detail": {
+      "type": "object",
+      "description": "Optional structured step metadata.",
+      "additionalProperties": true
+    }
+  },
+  "$id": "urn:schema:v1:api_progress",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stdio API progress notification",
+  "description": "Progress step notification emitted during a long-running stdio JSON-RPC call.",
+  "required": [
+    "v",
+    "id",
+    "state"
+  ]
+}

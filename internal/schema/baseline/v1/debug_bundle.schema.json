@@ -1,0 +1,107 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "path": {
+      "type": "string",
+      "description": "Path to the written .tar.gz debug bundle."
+    },
+    "size_bytes": {
+      "type": "integer",
+      "description": "Archive size in bytes."
+    },
+    "over_github_limit": {
+      "type": "boolean",
+      "description": "Whether the archive exceeds GitHub's 25 MB attachment limit."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Path of the file inside the archive."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "description": "Uncompressed file size in bytes."
+          }
+        },
+        "required": [
+          "name",
+          "size_bytes"
+        ]
+      },
+      "description": "Files included in the archive."
+    },
+    "replaced": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Category of private value replaced."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of replaced values of this kind."
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ]
+      },
+      "description": "Counts of private values replaced inside the archive."
+    },
+    "left_out": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Archive path of the omitted file."
+          },
+          "from": {
+            "type": "string",
+            "description": "Local source path when distinct from name."
+          },
+          "why": {
+            "type": "string",
+            "description": "Reason the file was left out."
+          }
+        },
+        "required": [
+          "name",
+          "why"
+        ]
+      },
+      "description": "Files excluded from the archive."
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Host notes on items that could not be gathered."
+    }
+  },
+  "$id": "urn:schema:v1:debug_bundle",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Debug bundle result",
+  "description": "Written local debug archive path, contents, replacement counts and notes.",
+  "required": [
+    "v",
+    "path",
+    "size_bytes",
+    "files",
+    "replaced"
+  ]
+}

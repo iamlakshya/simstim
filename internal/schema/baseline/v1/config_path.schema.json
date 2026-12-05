@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "dir": {
+      "type": "string",
+      "description": "Configuration directory path."
+    },
+    "config": {
+      "type": "string",
+      "description": "Path to config.toml."
+    },
+    "hosts": {
+      "type": "string",
+      "description": "Path to hosts.toml."
+    }
+  },
+  "$id": "urn:schema:v1:config_path",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config file paths",
+  "description": "Configuration directory and paths to config.toml and hosts.toml.",
+  "required": [
+    "v",
+    "dir",
+    "config",
+    "hosts"
+  ]
+}

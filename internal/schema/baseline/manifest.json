@@ -1,5 +1,5 @@
 {
-  "baseline": "unreleased",
+  "baseline": "v0.2.0",
   "schemas": [
     {
       "name": "error",
@@ -37,11 +37,32 @@
       "file": "v1/count_error.schema.json"
     },
     {
+      "name": "place_dry_run",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/place_dry_run.schema.json"
+    },
+    {
       "name": "fork",
       "version": 1,
       "tier": "stable",
       "top_level": "object",
       "file": "v1/fork.schema.json"
+    },
+    {
+      "name": "rewind_list",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/rewind_list.schema.json"
+    },
+    {
+      "name": "rewind",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/rewind.schema.json"
     },
     {
       "name": "prune_host",
@@ -58,11 +79,53 @@
       "file": "v1/event.schema.json"
     },
     {
+      "name": "session_log",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array|stream",
+      "file": "v1/session_log.schema.json"
+    },
+    {
       "name": "ports",
       "version": 1,
       "tier": "stable",
       "top_level": "object",
       "file": "v1/ports.schema.json"
+    },
+    {
+      "name": "pull",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/pull.schema.json"
+    },
+    {
+      "name": "cp",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/cp.schema.json"
+    },
+    {
+      "name": "rm",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/rm.schema.json"
+    },
+    {
+      "name": "rename",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/rename.schema.json"
+    },
+    {
+      "name": "ssh_config",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/ssh_config.schema.json"
     },
     {
       "name": "policy_snapshot",
@@ -100,11 +163,39 @@
       "file": "v1/policy_log.schema.json"
     },
     {
+      "name": "policy_apply",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_apply.schema.json"
+    },
+    {
+      "name": "policy_lockdown",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_lockdown.schema.json"
+    },
+    {
+      "name": "policy_learn",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_learn.schema.json"
+    },
+    {
       "name": "image",
       "version": 1,
       "tier": "stable",
       "top_level": "array|object",
       "file": "v1/image.schema.json"
+    },
+    {
+      "name": "image_save",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/image_save.schema.json"
     },
     {
       "name": "doctor",
@@ -114,11 +205,95 @@
       "file": "v1/doctor.schema.json"
     },
     {
+      "name": "doctor_terminal",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/doctor_terminal.schema.json"
+    },
+    {
+      "name": "doctor_key",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "stream",
+      "file": "v1/doctor_key.schema.json"
+    },
+    {
+      "name": "debug_start",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/debug_start.schema.json"
+    },
+    {
+      "name": "debug_stop",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/debug_stop.schema.json"
+    },
+    {
+      "name": "debug_save",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/debug_save.schema.json"
+    },
+    {
+      "name": "debug_profile",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/debug_profile.schema.json"
+    },
+    {
+      "name": "debug_bundle",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/debug_bundle.schema.json"
+    },
+    {
       "name": "host",
       "version": 1,
       "tier": "stable",
       "top_level": "array",
       "file": "v1/host.schema.json"
+    },
+    {
+      "name": "host_add",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_add.schema.json"
+    },
+    {
+      "name": "host_create",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_create.schema.json"
+    },
+    {
+      "name": "host_rekey",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_rekey.schema.json"
+    },
+    {
+      "name": "host_rm",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_rm.schema.json"
+    },
+    {
+      "name": "host_set",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_set.schema.json"
     },
     {
       "name": "host_show",
@@ -163,6 +338,20 @@
       "file": "v1/host_restore.schema.json"
     },
     {
+      "name": "host_start",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_start.schema.json"
+    },
+    {
+      "name": "host_stop",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_stop.schema.json"
+    },
+    {
       "name": "host_status",
       "version": 1,
       "tier": "stable",
@@ -175,6 +364,27 @@
       "tier": "stable",
       "top_level": "object",
       "file": "v1/host_alerts.schema.json"
+    },
+    {
+      "name": "host_alerts_set",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_alerts_set.schema.json"
+    },
+    {
+      "name": "host_alerts_off",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_alerts_off.schema.json"
+    },
+    {
+      "name": "host_alerts_test",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_alerts_test.schema.json"
     },
     {
       "name": "alert_log",
@@ -191,11 +401,25 @@
       "file": "v1/agent.schema.json"
     },
     {
+      "name": "agent_install",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/agent_install.schema.json"
+    },
+    {
       "name": "keymap",
       "version": 1,
       "tier": "stable",
       "top_level": "array",
       "file": "v1/keymap.schema.json"
+    },
+    {
+      "name": "config_path",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/config_path.schema.json"
     },
     {
       "name": "config_check",
@@ -205,6 +429,13 @@
       "file": "v1/config_check.schema.json"
     },
     {
+      "name": "secret_set",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/secret_set.schema.json"
+    },
+    {
       "name": "version",
       "version": 1,
       "tier": "stable",
@@ -212,11 +443,95 @@
       "file": "v1/version.schema.json"
     },
     {
+      "name": "upgrade",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/upgrade.schema.json"
+    },
+    {
       "name": "schema_list",
       "version": 1,
       "tier": "stable",
       "top_level": "object",
       "file": "v1/schema_list.schema.json"
+    },
+    {
+      "name": "provider_job",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/provider_job.schema.json"
+    },
+    {
+      "name": "alert_event",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/alert_event.schema.json"
+    },
+    {
+      "name": "api_discover",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "object",
+      "file": "v1/api_discover.schema.json"
+    },
+    {
+      "name": "api_progress",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "stream",
+      "file": "v1/api_progress.schema.json"
+    },
+    {
+      "name": "api_event",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "stream",
+      "file": "v1/api_event.schema.json"
+    },
+    {
+      "name": "api_events_closed",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "stream",
+      "file": "v1/api_events_closed.schema.json"
+    },
+    {
+      "name": "api_hosts",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "object",
+      "file": "v1/api_hosts.schema.json"
+    },
+    {
+      "name": "api_sessions",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "object",
+      "file": "v1/api_sessions.schema.json"
+    },
+    {
+      "name": "api_session_peek",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "object",
+      "file": "v1/api_session_peek.schema.json"
+    },
+    {
+      "name": "api_events_watch",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "object",
+      "file": "v1/api_events_watch.schema.json"
+    },
+    {
+      "name": "api_events_unwatch",
+      "version": 1,
+      "tier": "experimental",
+      "top_level": "object",
+      "file": "v1/api_events_unwatch.schema.json"
     }
   ]
 }

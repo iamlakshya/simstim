@@ -159,6 +159,14 @@
         "sandbox": {
           "type": "object",
           "properties": {
+            "checkpoints": {
+              "type": "integer",
+              "description": "Locked microvm disk checkpoints count."
+            },
+            "decoys": {
+              "type": "boolean",
+              "description": "Locked decoy credential setting."
+            },
             "docker": {
               "type": "boolean",
               "description": "Locked docker setting."
@@ -227,6 +235,14 @@
         "provider": {
           "type": "string",
           "description": "Machine provider name such as lima, docker or e2b."
+        },
+        "session": {
+          "type": "string",
+          "description": "Session name when made by new --machine."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Stable session ID when made by new --machine."
         },
         "stdin": {
           "type": "string",
@@ -320,6 +336,38 @@
       },
       "description": "Per-host network policy overrides."
     },
+    "place": {
+      "type": "object",
+      "properties": {
+        "cost": {
+          "type": "string",
+          "description": "Wake cost override: free or paid."
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Capabilities offered for new auto --need."
+        },
+        "mandatory": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Features a request must name with --need before new auto picks this host."
+        },
+        "max_sandboxes": {
+          "type": "integer",
+          "description": "Maximum sandboxes new auto may place on this host at once."
+        },
+        "pool": {
+          "type": "boolean",
+          "description": "Whether new auto may pick this host."
+        }
+      },
+      "description": "Per-host automatic placement overrides."
+    },
     "prepared": {
       "type": "object",
       "properties": {
@@ -354,6 +402,10 @@
     "provider": {
       "type": "object",
       "properties": {
+        "cost": {
+          "type": "string",
+          "description": "Wake cost class for new auto: free or paid."
+        },
         "script": {
           "type": "string",
           "description": "Path to the provider script."
@@ -382,6 +434,10 @@
           },
           "description": "Relative cache paths kept across starts."
         },
+        "checkpoints": {
+          "type": "integer",
+          "description": "Maximum microvm disk checkpoints kept (0 turns checkpoints off)."
+        },
         "copy_in": {
           "type": "array",
           "items": {
@@ -400,6 +456,10 @@
         "cpus": {
           "type": "integer",
           "description": "Default CPU quota cap."
+        },
+        "decoys": {
+          "type": "boolean",
+          "description": "Plant decoy credential files and egress tripwires."
         },
         "disk_max": {
           "type": "string",
@@ -422,6 +482,10 @@
             "type": "string"
           },
           "description": "Invalid layer key captured for diagnostics."
+        },
+        "idle_keep_memory": {
+          "type": "boolean",
+          "description": "Whether idle_stop keeps microvm memory on disk."
         },
         "idle_stop": {
           "type": "string",
@@ -456,6 +520,10 @@
         "memory": {
           "type": "string",
           "description": "Default session memory cap."
+        },
+        "mirror_private": {
+          "type": "string",
+          "description": "How mirroring handles private files: skip or refuse."
         },
         "mounts": {
           "type": "array",
