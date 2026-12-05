@@ -1,0 +1,99 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "Whether no errors were found."
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Configuration file path."
+          },
+          "exists": {
+            "type": "boolean",
+            "description": "Whether the file exists on disk."
+          }
+        },
+        "required": [
+          "path",
+          "exists"
+        ]
+      },
+      "description": "Configuration files inspected."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Configuration file path."
+          },
+          "line": {
+            "type": "integer",
+            "description": "1-based line number when known."
+          },
+          "column": {
+            "type": "integer",
+            "description": "1-based column number when known."
+          },
+          "severity": {
+            "type": "string",
+            "description": "Finding severity: error or warning."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable finding code."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable problem description."
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Closest valid key names for typos."
+          }
+        },
+        "required": [
+          "path",
+          "severity",
+          "code",
+          "message"
+        ]
+      },
+      "description": "Errors and warnings found."
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Active policy layers for the current directory when valid."
+    }
+  },
+  "$id": "urn:schema:v1:config_check",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config check report",
+  "description": "Validation report for config.toml and hosts.toml with per-finding locations.",
+  "required": [
+    "v",
+    "ok",
+    "files",
+    "findings",
+    "layers"
+  ]
+}

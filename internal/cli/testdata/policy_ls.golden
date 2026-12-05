@@ -1,0 +1,9 @@
+wall: process (host-floor)  preset: locked (profile:review)  unknown: deny (all)  profile: review  repos: github.com/acme/api
+
+Rules (net):
+  gueapu7  deny   pastebin.com                     all
+  gzdk5by  deny   evil.example                     lock:all
+  ga3yviu  allow  api.acme.example                 repo:github.com/acme/api
+  gk2vcwo  allow  host.example.com                 host:box
+  gousui5  allow  docs.acme.example                profile:review
+  gsuccce  allow  all.example.com                  all

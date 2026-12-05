@@ -63,6 +63,8 @@ if (screen) {
 		if (!entries.some((e) => e.isIntersecting)) return;
 		io.disconnect();
 		const launcher = new Launcher(screen, { name, say });
+		const tag = document.querySelector('[data-screen-tag]');
+		if (tag) tag.textContent = '[ live ]';
 		if (launcher.bootAt < 0) launcher.boot();
 	}, { rootMargin: '200px 0px' }).observe(screen);
 }

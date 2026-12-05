@@ -1,0 +1,62 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "action": {
+      "type": "string",
+      "description": "Decided action: allow, deny, ask or classify."
+    },
+    "door": {
+      "type": "string",
+      "description": "Evaluated policy door."
+    },
+    "target": {
+      "type": "string",
+      "description": "Canonical evaluated target."
+    },
+    "rule_id": {
+      "type": "string",
+      "description": "Matching rule identifier when a rule matched."
+    },
+    "rule": {
+      "type": "string",
+      "description": "Matching rule target pattern."
+    },
+    "layer": {
+      "type": "string",
+      "description": "Deciding policy layer label."
+    },
+    "reason": {
+      "type": "string",
+      "description": "Explanation of the decision."
+    },
+    "note": {
+      "type": "string",
+      "description": "Additional context note (for example offline IP checks)."
+    },
+    "locked": {
+      "type": "boolean",
+      "description": "Whether a policy lock forced this decision."
+    },
+    "is_unknown": {
+      "type": "boolean",
+      "description": "Whether the target fell through to the unknown-destination policy."
+    }
+  },
+  "$id": "urn:schema:v1:policy_decision",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy check decision",
+  "description": "Deciding rule, layer and action for a target evaluated against merged policy.",
+  "required": [
+    "v",
+    "action",
+    "door",
+    "target",
+    "layer",
+    "reason"
+  ]
+}

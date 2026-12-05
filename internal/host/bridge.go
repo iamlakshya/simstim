@@ -3,8 +3,6 @@ package host
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,55 +11,88 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
-	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-// Features this host helper offers. Clients check them before using a feature.
-var Features = []string{"attach.replay", "upload", "peek", "setup", "rename", "send", "hooks", "restore", "ports", "worktree", "folders", "alerts", "trace"}
+var defaultBridgeErrorHint = "Retry the command, or check host health with `" + brand.Name + " host doctor`."
 
-// MaxUpload is the largest file a client may upload.
-const MaxUpload = 16 << 20
+// bridgeAttachHandshakeTimeout bounds the holder hello/attach exchange before
+// a live attach relay starts. Tests may shorten it.
+var bridgeAttachHandshakeTimeout = 10 * time.Second
 
-type upload struct {
-	session string
-	name    string
-	size    int64
-	f       *os.File
-	n       int64
-}
+// bridgeWriteTimeout bounds each frame write from the bridge to the client
+// when the underlying stdout writer supports write deadlines. Tests may shorten it.
+var bridgeWriteTimeout = 10 * time.Second
+
+// bridgeHolderWriteTimeout bounds each forwarded frame write from the bridge
+// to an attached holder socket. Tests may shorten it.
+var bridgeHolderWriteTimeout = 5 * time.Second
+
+// maxBridgeConcurrentRequests bounds the number of non-streaming requests a
+// single bridge serves at once. Tests may shorten it.
+var maxBridgeConcurrentRequests = 32
 
 type bridge struct {
-	w *proto.Writer
+	wmu     sync.Mutex
+	w       *proto.Writer
+	rawIn   io.Reader
+	rawOut  io.Writer
+	cancel  context.CancelFunc
+	closing atomic.Bool
+	terrMu  sync.Mutex
+	terr    error
+	reqSem  chan struct{}
+	wg      sync.WaitGroup
+
 	// log takes the bridge's debug lines, while its debug is on
 	// (bridge_debug.go).
-	log *slog.Logger
-	dbg bridgeDebug
-	bun bundleFiles // what debug.collect listed (bridge_collect.go)
+	log       *slog.Logger
+	dbg       bridgeDebug
+	bun       bundleFiles // what debug.collect listed (bridge_collect.go)
+	transfers *runtimeTransferTracker
 
 	// traced is true while the attach asked for a debug trace of its keys.
 	// Only the loop in RunBridge uses it.
 	traced bool
 
-	mu      sync.Mutex
-	holder  net.Conn
-	hw      *proto.Writer
-	uploads map[uint64]*upload
-	hashes  map[uint64]interface {
-		Write([]byte) (int, error)
-		Sum([]byte) []byte
-	}
+	mu     sync.Mutex
+	holder net.Conn
+	hw     *proto.Writer
+
+	walledStoppedSFTP StoppedSFTPHandler
+
+	// umu guards uploads, the uploads that have begun and not ended, the
+	// files of each, and uploadsDone, whether the bridge takes no more
+	// (bridge_upload.go). uploadsWG counts every tracked upload until its
+	// disk cleanup or finalisation has finished.
+	umu         sync.Mutex
+	uploads     map[uint64]*upload
+	uploadsDone bool
+	uploadsWG   sync.WaitGroup
 }
 
 // RunBridge serves one client over in and out (the SSH channel's stdio).
 func RunBridge(in io.Reader, out io.Writer) error {
+	return RunBridgeWithOptions(in, out, BridgeOptions{})
+}
+
+// RunBridgeWithOptions serves one client over in and out with explicit bridge
+// dependencies supplied by the caller.
+func RunBridgeWithOptions(in io.Reader, out io.Writer, opts BridgeOptions) error {
+	if s, ok := in.(interface{ stop() }); ok {
+		defer s.stop()
+	}
+	in, out, cleanupStdio := prepareBridgeStdio(in, out)
+	defer cleanupStdio()
 	r := bufio.NewReaderSize(in, 256<<10)
 	w := proto.NewWriter(out)
 	f, err := proto.Read(r)
@@ -79,261 +110,332 @@ func RunBridge(in io.Reader, out io.Writer) error {
 		_ = w.WriteJSON(proto.TError, proto.Error{Code: "protocol", Message: err.Error(), Hint: "Update the client."})
 		return err
 	}
-	if err := w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge", Features: Features}); err != nil {
+	if err := w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge", Features: BridgeFeatures()}); err != nil {
 		return err
 	}
 	lines := diag.NewLines()
-	b := &bridge{w: w, log: slog.New(lines), dbg: bridgeDebug{lines: lines}, uploads: map[uint64]*upload{}, hashes: map[uint64]interface {
-		Write([]byte) (int, error)
-		Sum([]byte) []byte
-	}{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	capLimit := max(maxBridgeConcurrentRequests, 1)
+	b := &bridge{
+		w:                 w,
+		rawIn:             unwrapInputReader(in),
+		rawOut:            out,
+		cancel:            cancel,
+		reqSem:            make(chan struct{}, capLimit),
+		log:               slog.New(lines),
+		dbg:               bridgeDebug{lines: lines},
+		transfers:         newRuntimeTransferTracker(),
+		walledStoppedSFTP: opts.WalledStoppedSFTP,
+		uploads:           map[uint64]*upload{},
+	}
 	liveBridges.Store(b, true)
-	defer liveBridges.Delete(b)
-	defer b.stopDebug("end")
-	defer b.closeHolder()
+	// Orderly shutdown: mark closing and interrupt any blocked stdout write
+	// before cancelling context-aware ops, closing any attached holder socket
+	// and waiting for in-flight request/relay goroutines to finish.
+	defer func() {
+		b.closing.Store(true)
+		cancel()
+		b.closeHolder()
+		_ = interruptWriter(b.rawOut)
+		b.wg.Wait()
+		b.reclaimUploadsAt(true)
+		b.clearBundle()
+		b.stopDebug("end")
+		liveBridges.Delete(b)
+	}()
+	callerErr := CheckCaller() // bridge_inside.go
 	for {
+		if b.closing.Load() || ctx.Err() != nil {
+			return b.getTransportErr()
+		}
 		f, err := proto.Read(r)
 		if err != nil {
+			if terr := b.getTransportErr(); terr != nil {
+				return terr
+			}
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
 		}
-		switch f.Type {
-		case proto.TPing:
-			_ = w.Write(proto.TPong, proto.Pong(f.Payload, diag.Now()))
-		case proto.TRequest:
-			var req proto.Request
-			if json.Unmarshal(f.Payload, &req) == nil {
-				go b.serve(req)
-			}
-		case proto.TAttach:
-			var a proto.Attach
-			if json.Unmarshal(f.Payload, &a) == nil {
-				b.note("attach", 0)
-				if err := b.attach(a); err != nil {
-					_ = w.WriteJSON(proto.TError, proto.Error{Code: "attach_failed", Message: err.Error(), Hint: "List sessions; it may have been deleted."})
-				}
-			}
-		case proto.TInput:
-			if b.traced {
-				// When the bridge read the key, for the holder's trace.
-				b.forward(proto.Frame{Type: proto.TTrace, Payload: proto.EncodeTime(diag.Now())})
-			}
-			b.forward(f)
-		case proto.TResize:
-			b.forward(f)
-		case proto.TDetach:
-			b.note("detach", 0)
-			b.forward(f)
-			b.closeHolder()
-		case proto.TUploadBegin:
-			b.uploadBegin(f.Payload)
-		case proto.TUploadChunk:
-			b.uploadChunk(f.Payload)
-		case proto.TUploadEnd:
-			b.uploadEnd(f.Payload)
-		default:
-			// A client sends no other frame: drop it.
+		if b.closing.Load() || ctx.Err() != nil {
+			return b.getTransportErr()
 		}
+		if callerErr != nil && b.refuseInside(f, callerErr) {
+			continue
+		}
+		if stop, serr := b.serveFrame(ctx, r, out, f); stop {
+			return serr
+		}
+	}
+}
+
+func (b *bridge) serveFrame(ctx context.Context, r *bufio.Reader, out io.Writer, f proto.Frame) (stop bool, err error) {
+	switch f.Type {
+	case proto.TPing:
+		if werr := b.writeFrame(proto.TPong, proto.Pong(f.Payload, diag.Now())); werr != nil {
+			b.failTransport(werr)
+			return true, werr
+		}
+	case proto.TRequest:
+		if b.dispatchRequest(ctx, f.Payload, r, out) {
+			return true, b.getTransportErr()
+		}
+	case proto.TAttach:
+		b.dispatchAttach(ctx, f.Payload)
+	case proto.TInput:
+		if !b.traced || b.forward(proto.Frame{Type: proto.TTrace, Payload: proto.EncodeTime(diag.Now())}) == nil {
+			_ = b.forward(f)
+		}
+	case proto.TResize:
+		_ = b.forward(f)
+	case proto.TDetach:
+		b.note("detach", 0)
+		_ = b.forward(f)
+		b.closeHolder()
+	case proto.TUploadBegin:
+		b.uploadBegin(ctx, f.Payload)
+	case proto.TUploadChunk:
+		b.uploadChunk(f.Payload)
+	case proto.TUploadEnd:
+		b.uploadEnd(f.Payload)
+	default:
+		// A client sends no other frame: drop it.
+	}
+	return false, nil
+}
+
+func (b *bridge) writeLocked(fn func() error) error {
+	b.wmu.Lock()
+	defer b.wmu.Unlock()
+	if b.closing.Load() {
+		return io.ErrClosedPipe
+	}
+	clearDL := armWriteDeadline(b.rawOut, bridgeWriteTimeout)
+	err := fn()
+	if err == nil && !b.closing.Load() {
+		clearDL()
+	}
+	return err
+}
+
+func armWriteDeadline(w io.Writer, d time.Duration) func() {
+	if w == nil || d <= 0 {
+		return func() {}
+	}
+	wd, ok := w.(interface{ SetWriteDeadline(time.Time) error })
+	if !ok {
+		return func() {}
+	}
+	if wd.SetWriteDeadline(time.Now().Add(d)) != nil {
+		return func() {}
+	}
+	return func() {
+		_ = wd.SetWriteDeadline(time.Time{})
+	}
+}
+
+func (b *bridge) writeFrame(typ proto.Type, payload []byte) error {
+	return b.writeLocked(func() error {
+		return b.w.Write(typ, payload)
+	})
+}
+
+func (b *bridge) writeJSON(typ proto.Type, v any) error {
+	return b.writeLocked(func() error {
+		return b.w.WriteJSON(typ, v)
+	})
+}
+
+func (b *bridge) getTransportErr() error {
+	b.terrMu.Lock()
+	defer b.terrMu.Unlock()
+	return b.terr
+}
+
+func (b *bridge) failTransport(err error) {
+	if err != nil {
+		b.terrMu.Lock()
+		if b.terr == nil {
+			b.terr = err
+		}
+		b.terrMu.Unlock()
+	}
+	b.closing.Store(true)
+	if b.cancel != nil {
+		b.cancel()
+	}
+	b.closeHolder()
+	_ = interruptReader(b.rawIn)
+	_ = interruptWriter(b.rawOut)
+}
+
+func (b *bridge) dispatchRequest(ctx context.Context, payload []byte, r *bufio.Reader, out io.Writer) bool {
+	var req proto.Request
+	if json.Unmarshal(payload, &req) != nil {
+		return false
+	}
+	if isStreamingOp(req.Op) {
+		return b.serveStream(ctx, req, r, out)
+	}
+	if b.reqSem != nil {
+		select {
+		case b.reqSem <- struct{}{}:
+		default:
+			b.reply(req.ID, nil, UserError("busy",
+				"this bridge already has too many requests in flight",
+				"Wait for in-flight requests to finish, then try again."))
+			return false
+		}
+	}
+	liveRequests.Add(1) // EndBridge waits for it
+	trackInBridge := isContextBridgeOp(req.Op)
+	if trackInBridge {
+		b.wg.Add(1)
+	}
+	go func() {
+		defer func() {
+			if b.reqSem != nil {
+				<-b.reqSem
+			}
+			if trackInBridge {
+				b.wg.Done()
+			}
+			liveRequests.Add(-1)
+		}()
+		b.serve(ctx, req)
+	}()
+	return false
+}
+
+// isContextBridgeOp reports whether op observes ctx cancellation promptly so
+// RunBridge can join it on disconnect without blocking EndBridge() teardown of
+// non-context legacy git operations (such as OpNew).
+func isContextBridgeOp(op string) bool {
+	switch op {
+	case api.OpSandboxPrepare, api.OpSandboxProbe, api.OpRuntimeFetch,
+		api.OpImagePull, api.OpImageAgents, api.OpImageAgentsEnsure,
+		api.OpDoctor, api.OpSetup, api.OpAgentsCheck, api.OpDoctorFix,
+		api.OpAlertsTest, api.OpDebugCollect:
+		return true
+	default:
+		return false
 	}
 }
 
 func (b *bridge) reply(id uint64, v any, err error) {
 	b.noteReply(id)
+	if b.closing.Load() {
+		return
+	}
 	resp := proto.Response{ID: id, OK: err == nil}
 	if err != nil {
 		var pe *proto.Error
 		if errors.As(err, &pe) {
-			resp.Error = pe
+			cp := *pe
+			if strings.TrimSpace(cp.Hint) == "" {
+				cp.Hint = defaultBridgeErrorHint
+			}
+			resp.Error = &cp
 		} else {
-			resp.Error = &proto.Error{Code: "error", Message: err.Error()}
+			resp.Error = &proto.Error{Code: "error", Message: err.Error(), Hint: defaultBridgeErrorHint}
 		}
 	} else if v != nil {
-		resp.Result, _ = json.Marshal(v)
+		raw, merr := json.Marshal(v)
+		if merr != nil {
+			resp.OK = false
+			resp.Error = &proto.Error{
+				Code:    "encode_error",
+				Message: "cannot encode response: " + merr.Error(),
+				Hint:    defaultBridgeErrorHint,
+			}
+		} else {
+			resp.Result = raw
+		}
 	}
-	_ = b.w.WriteJSON(proto.TResponse, resp)
+	werr := b.writeJSON(proto.TResponse, resp)
+	if errors.Is(werr, proto.ErrFrameTooBig) {
+		tooBig := proto.Response{
+			ID: id,
+			OK: false,
+			Error: &proto.Error{
+				Code:    "response_too_big",
+				Message: fmt.Sprintf("response exceeds the %d MiB frame limit", proto.MaxFrame>>20),
+				Hint:    "Narrow the query with --limit or --since, or use streaming follow mode.",
+			},
+		}
+		werr = b.writeJSON(proto.TResponse, tooBig)
+	}
+	if werr != nil && !b.closing.Load() {
+		b.failTransport(werr)
+	}
 }
 
-func (b *bridge) handle(req proto.Request) {
+func (b *bridge) handle(ctx context.Context, req proto.Request) {
 	switch req.Op {
-	case "ls":
-		v, err := List()
+	case api.OpLs:
+		v, err := List() //nolint:contextcheck // List uses bounded per-socket dial timeouts
 		b.reply(req.ID, v, err)
-	case "new":
+	case api.OpNew:
 		var a NewArgs
-		if err := json.Unmarshal(req.Args, &a); err != nil {
-			b.reply(req.ID, nil, err)
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		v, err := New(a)
+		v, err := New(a) //nolint:contextcheck // New manages session startup with internal deadlines
 		b.reply(req.ID, v, err)
-	case "delete":
-		var a struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(req.Args, &a)
-		res, err := Delete(a.ID)
-		b.reply(req.ID, res, err)
-	case "rename":
-		var a struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		}
-		_ = json.Unmarshal(req.Args, &a)
-		b.reply(req.ID, map[string]string{"name": a.Name}, Rename(a.ID, a.Name))
-	case "peek":
-		var a struct {
-			ID    string `json:"id"`
-			Bytes int    `json:"bytes"`
-		}
-		_ = json.Unmarshal(req.Args, &a)
-		if !validID(a.ID) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, ""))
+	case api.OpDelete:
+		b.handleDelete(req) //nolint:contextcheck // Delete manages bounded holder/launcher teardown
+	case api.OpRename:
+		var a api.RenameArgs
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		res, err := HolderRequest(a.ID, "peek", map[string]int{"bytes": a.Bytes}, 3*time.Second)
-		if err != nil {
-			b.reply(req.ID, nil, err)
+		b.reply(req.ID, api.RenameResult{Name: a.Name}, Rename(a.ID, a.Name)) //nolint:contextcheck // Rename uses bounded socket checks
+	case api.OpPeek:
+		var a api.PeekArgs
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, res, nil)
-	case "send":
-		var a struct {
-			ID    string `json:"id"`
-			Text  string `json:"text"`
-			Enter bool   `json:"enter"`
-		}
-		_ = json.Unmarshal(req.Args, &a)
-		if !validID(a.ID) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, ""))
+		b.forwardSimpleHolderOp(req.ID, a.ID, api.OpPeek, map[string]int{"bytes": a.Bytes}) //nolint:contextcheck // HolderRequest carries a 3s timeout
+	case api.OpSend:
+		var a api.SendArgs
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		res, err := HolderRequest(a.ID, "send", map[string]any{"text": a.Text, "enter": a.Enter}, 3*time.Second)
-		if err != nil {
-			b.reply(req.ID, nil, err)
+		b.forwardSimpleHolderOp(req.ID, a.ID, api.OpSend, map[string]any{"text": a.Text, "enter": a.Enter}) //nolint:contextcheck // HolderRequest carries a 3s timeout
+	case api.OpPorts:
+		var a api.PortsArgs
+		if !b.decodeArgs(req, &a) {
 			return
 		}
-		b.reply(req.ID, res, nil)
-	case "ports":
-		var a struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(req.Args, &a)
-		if !validID(a.ID) {
-			b.reply(req.ID, nil, UserError("not_found", "no session "+a.ID, ""))
+		b.forwardSimpleHolderOp(req.ID, a.ID, api.OpPorts, nil) //nolint:contextcheck // HolderRequest carries a 3s timeout
+	case api.OpFolders:
+		var a api.FoldersArgs
+		if !b.decodeOptionalArgs(req, &a) {
 			return
 		}
-		res, err := HolderRequest(a.ID, "ports", nil, 3*time.Second)
-		if err != nil {
-			b.reply(req.ID, nil, err)
-			return
-		}
-		b.reply(req.ID, res, nil)
-	case "folders":
-		var a struct {
-			Prefix string `json:"prefix"`
-			Limit  int    `json:"limit"`
-		}
-		_ = json.Unmarshal(req.Args, &a)
 		b.reply(req.ID, Folders(a.Prefix, a.Limit), nil)
-	case "restore":
-		var a struct {
-			All bool `json:"all"`
+	case api.OpRestore:
+		var a api.RestoreArgs
+		if !b.decodeOptionalArgs(req, &a) {
+			return
 		}
-		_ = json.Unmarshal(req.Args, &a)
-		b.reply(req.ID, Restore(a.All), nil)
-	case "doctor":
-		b.reply(req.ID, Doctor(), nil)
-	case "setup":
+		b.reply(req.ID, Restore(a.All), nil) //nolint:contextcheck // Restore manages bounded session starts
+	case api.OpDoctor:
+		b.reply(req.ID, DoctorContext(ctx), nil)
+	case api.OpSetup:
 		var a SetupArgs
-		_ = json.Unmarshal(req.Args, &a)
-		b.reply(req.ID, Setup(a), nil)
-	case "alerts.get", "alerts.set", "alerts.test", "alerts.log", "alerts.off":
-		v, err := alertsRequest(req.Op, req.Args)
+		if !b.decodeOptionalArgs(req, &a) {
+			return
+		}
+		b.reply(req.ID, SetupContext(ctx, a), nil)
+	case api.OpAlertsGet, api.OpAlertsSet, api.OpAlertsTest, api.OpAlertsLog, api.OpAlertsOff:
+		v, err := alertsRequest(ctx, req.Op, req.Args)
 		b.reply(req.ID, v, err)
 	default:
-		if !b.handleMore(req) && !b.handleDebug(req) {
+		if !b.handleMore(ctx, req) && !b.handleSandbox(ctx, req) && !b.handleDebug(ctx, req) && !b.handleImages(ctx, req) {
 			b.reply(req.ID, nil, UserError("unknown_op", "unknown request "+req.Op, "Update the host helper."))
 		}
-	}
-}
-
-func (b *bridge) attach(a proto.Attach) error {
-	b.closeHolder()
-	b.traced = a.Trace != "" && (len(a.Categories) == 0 || slices.Contains(a.Categories, diag.CatAttach))
-	if !validID(a.Session) {
-		return fmt.Errorf("no session %s", a.Session)
-	}
-	d := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(a.Session))
-	if err != nil {
-		return fmt.Errorf("session %s is not running", a.Session)
-	}
-	hw := proto.NewWriter(conn)
-	hr := bufio.NewReaderSize(conn, 256<<10)
-	if err := hw.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge"}); err != nil {
-		conn.Close()
-		return err
-	}
-	f, err := proto.Read(hr)
-	if err != nil || f.Type != proto.THello {
-		conn.Close()
-		return errors.New("the session's holder did not answer")
-	}
-	if err := hw.WriteJSON(proto.TAttach, a); err != nil {
-		conn.Close()
-		return err
-	}
-	b.mu.Lock()
-	b.holder, b.hw = conn, hw
-	b.mu.Unlock()
-	go func() {
-		for {
-			f, err := proto.Read(hr)
-			if err != nil {
-				b.mu.Lock()
-				mine := b.holder == conn
-				if mine {
-					b.holder, b.hw = nil, nil
-				}
-				b.mu.Unlock()
-				conn.Close()
-				if mine {
-					_ = b.w.WriteJSON(proto.TError, proto.Error{Code: "session_gone", Message: "the session stopped"})
-				}
-				return
-			}
-			switch f.Type {
-			case proto.TAttached, proto.TOutput, proto.TSnapshot, proto.TEnded, proto.TError:
-				if err := b.w.Write(f.Type, f.Payload); err != nil {
-					conn.Close()
-					return
-				}
-			default:
-				// Other frames from the holder are not for the client.
-			}
-		}
-	}()
-	return nil
-}
-
-func (b *bridge) forward(f proto.Frame) {
-	b.mu.Lock()
-	hw := b.hw
-	b.mu.Unlock()
-	if hw != nil {
-		_ = hw.Write(f.Type, f.Payload)
-	}
-}
-
-func (b *bridge) closeHolder() {
-	b.mu.Lock()
-	c := b.holder
-	b.holder, b.hw = nil, nil
-	b.mu.Unlock()
-	if c != nil {
-		c.Close()
 	}
 }
 
@@ -356,89 +458,6 @@ func safeName(n string) string {
 		s = s[len(s)-80:]
 	}
 	return s
-}
-
-func (b *bridge) uploadBegin(p []byte) {
-	var u proto.UploadBegin
-	if err := json.Unmarshal(p, &u); err != nil {
-		return
-	}
-	fail := func(err error) { b.reply(u.ID, nil, err) }
-	if !validID(u.Session) {
-		fail(UserError("not_found", "no session "+u.Session, ""))
-		return
-	}
-	if u.Size < 0 || u.Size > MaxUpload {
-		fail(UserError("too_big", "the file is larger than 16 MiB", ""))
-		return
-	}
-	dir := paths.PasteDir(u.Session)
-	if err := paths.EnsurePrivateDir(dir); err != nil {
-		fail(err)
-		return
-	}
-	cleanOld(dir, 24*time.Hour)
-	f, err := os.CreateTemp(dir, ".upload-*")
-	if err != nil {
-		fail(err)
-		return
-	}
-	b.mu.Lock()
-	b.uploads[u.ID] = &upload{session: u.Session, name: safeName(u.Name), size: u.Size, f: f}
-	b.hashes[u.ID] = sha256.New()
-	b.mu.Unlock()
-}
-
-func (b *bridge) uploadChunk(p []byte) {
-	id, data, err := proto.DecodeChunk(p)
-	if err != nil {
-		return
-	}
-	b.mu.Lock()
-	u := b.uploads[id]
-	h := b.hashes[id]
-	b.mu.Unlock()
-	if u == nil {
-		return
-	}
-	u.n += int64(len(data))
-	if u.n > MaxUpload {
-		return
-	}
-	_, _ = u.f.Write(data)
-	_, _ = h.Write(data)
-}
-
-func (b *bridge) uploadEnd(p []byte) {
-	var e proto.UploadEnd
-	if err := json.Unmarshal(p, &e); err != nil {
-		return
-	}
-	b.mu.Lock()
-	u := b.uploads[e.ID]
-	h := b.hashes[e.ID]
-	delete(b.uploads, e.ID)
-	delete(b.hashes, e.ID)
-	b.mu.Unlock()
-	if u == nil {
-		b.reply(e.ID, nil, UserError("upload", "unknown upload", ""))
-		return
-	}
-	u.f.Close()
-	sum := hex.EncodeToString(h.Sum(nil))
-	if u.n != u.size || !strings.EqualFold(sum, e.SHA256) {
-		os.Remove(u.f.Name())
-		b.reply(e.ID, nil, UserError("upload", "the upload was damaged in transit", "Try again."))
-		return
-	}
-	final := filepath.Join(filepath.Dir(u.f.Name()), sum[:12]+"-"+u.name)
-	if err := os.Rename(u.f.Name(), final); err != nil {
-		b.reply(e.ID, nil, err)
-		return
-	}
-	_ = os.Chmod(final, 0o600)
-	b.note("upload", int(u.n))
-	b.reply(e.ID, proto.UploadResult{Path: final}, nil)
 }
 
 func cleanOld(dir string, age time.Duration) {

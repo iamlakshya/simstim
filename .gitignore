@@ -7,6 +7,10 @@
 /site/src/content/docs/
 /site/src/generated/
 /site/public/images/
+# The docs for coding agents that cmd/docgen -site writes: llms.txt and a
+# Markdown copy of each page
+/site/public/llms.txt
+/site/public/**/*.md
 # Pinned developer tools (scripts/setup.sh)
 /.tools/
 /dist/
@@ -16,9 +20,11 @@
 coverage.*
 
 # Host helpers embedded into the client at build time (see justfile: helpers, vt)
-/internal/client/helpers/*
-!/internal/client/helpers/*.go
-!/internal/client/helpers/README.md
+/internal/client/hostbinaries/*
+!/internal/client/hostbinaries/*.go
+!/internal/client/hostbinaries/README.md
+/internal/client/helpers/host-linux-*
+/internal/client/helpers/vt-linux-*
 
 # Zig build output and fetched packages for the shadow terminal
 /vt/zig-out/

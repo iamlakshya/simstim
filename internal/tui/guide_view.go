@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
@@ -102,7 +105,7 @@ func (g *guide) createView(m *Model, cw int) ([]string, []hint) {
 		return body, []hint{{"enter", "make it"}, {"esc", "back"}}
 	}
 	body = append(append(body, ""), m.checkLines(g.checks, cw)...)
-	if l := g.out.String(); l != "" && g.run {
+	if l := strings.TrimSpace(client.CleanLine(ansi.Strip(g.out.String()))); l != "" && g.run {
 		body = append(body, "  "+sFaint.Render(trunc(l, cw-2)))
 	}
 	if g.note != "" {

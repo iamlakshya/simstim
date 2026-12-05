@@ -17,12 +17,16 @@ import (
 // "record save": the screen each time it changes, for an animated picture,
 // and the raw output with its timing, for an asciicast.
 type recording struct {
-	mu     sync.Mutex
-	start  time.Time
-	frames []frame
-	out    []castEvent
-	stop   chan struct{}
-	done   chan struct{}
+	mu           sync.Mutex
+	start        time.Time
+	frames       []frame
+	out          []castEvent
+	outBytes     int
+	maxOutBytes  int
+	outTruncated bool
+	stopOnce     sync.Once
+	stop         chan struct{}
+	done         chan struct{}
 }
 
 type frame struct {
@@ -39,10 +43,18 @@ type castEvent struct {
 // first frames.
 const maxFrames = 240
 
+// maxCastBytes caps raw terminal output retained for an asciicast recording.
+const maxCastBytes = 8 << 20
+
 // startRecording samples the screen every 40 ms and keeps the frames that
 // differ from the one before.
 func startRecording(emu *vt.SafeEmulator, lock *sync.Mutex) *recording {
-	r := &recording{start: time.Now(), stop: make(chan struct{}), done: make(chan struct{})}
+	r := &recording{
+		start:       time.Now(),
+		maxOutBytes: maxCastBytes,
+		stop:        make(chan struct{}),
+		done:        make(chan struct{}),
+	}
 	go func() {
 		defer close(r.done)
 		t := time.NewTicker(40 * time.Millisecond)
@@ -74,32 +86,72 @@ func startRecording(emu *vt.SafeEmulator, lock *sync.Mutex) *recording {
 	return r
 }
 
-// output keeps a chunk of the program's output for the cast.
+// signalStop asks the sampler goroutine to exit without waiting for it.
+// Safe to call more than once.
+func (r *recording) signalStop() {
+	r.stopOnce.Do(func() { close(r.stop) })
+}
+
+// wait blocks until the sampler goroutine has exited.
+func (r *recording) wait() {
+	<-r.done
+}
+
+// stopAndWait stops the sampler goroutine and waits for it to exit. It is
+// safe to call more than once.
+func (r *recording) stopAndWait() {
+	r.signalStop()
+	r.wait()
+}
+
+// output keeps a bounded chunk of the program's output for the cast.
 func (r *recording) output(b []byte) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(b) == 0 || r.outTruncated {
+		return
+	}
+	limit := r.maxOutBytes
+	if limit <= 0 {
+		limit = maxCastBytes
+	}
+	rem := limit - r.outBytes
+	if rem <= 0 {
+		r.outTruncated = true
+		return
+	}
+	if len(b) > rem {
+		b = b[:rem]
+		r.outTruncated = true
+	}
 	r.out = append(r.out, castEvent{at: time.Since(r.start), data: string(b)})
-	r.mu.Unlock()
+	r.outBytes += len(b)
 }
 
 // save stops the recording and writes an animated SVG, and an asciicast v2
 // file when castPath is set. The last frame holds for hold before the loop
-// starts again.
-func (r *recording) save(svgPath, castPath string, cols, rows int, hold time.Duration) error {
-	close(r.stop)
-	<-r.done
+// starts again. It reports whether the retained cast output was truncated.
+func (r *recording) save(svgPath, castPath string, cols, rows int, hold time.Duration) (truncated bool, err error) {
+	r.stopAndWait()
+	if hold < 0 {
+		return false, fmt.Errorf("record: negative hold duration %s", hold)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.frames) == 0 {
-		return errors.New("record: no frames")
+		return false, errors.New("record: no frames")
 	}
 	end := time.Since(r.start) + hold
 	if err := os.WriteFile(svgPath, []byte(animatedSVG(r.frames, end, cols, rows)), 0o644); err != nil {
-		return fmt.Errorf("record: %w", err)
+		return false, fmt.Errorf("record: %w", err)
 	}
 	if castPath == "" {
-		return nil
+		return false, nil
 	}
-	return writeCast(castPath, r.out, cols, rows)
+	if err := writeCast(castPath, r.out, cols, rows); err != nil {
+		return false, err
+	}
+	return r.outTruncated, nil
 }
 
 // animatedSVG shows each frame from its time until the next one's, in a loop
@@ -107,6 +159,9 @@ func (r *recording) save(svgPath, castPath string, cols, rows int, hold time.Dur
 // row shows during the spans when the screen has it. With reduced motion,
 // only the last frame shows.
 func animatedSVG(frames []frame, end time.Duration, cols, rows int) string {
+	if end <= 0 {
+		end = time.Millisecond
+	}
 	width, height := windowSize(cols, rows)
 	pieces := rowPieces(frames, end)
 	var body strings.Builder
@@ -173,10 +228,16 @@ func rowPieces(frames []frame, end time.Duration) []*rowPiece {
 
 // pieceCSS is the animation that shows each piece during its spans.
 func pieceCSS(pieces []*rowPiece, end time.Duration) string {
+	if end <= 0 {
+		end = time.Millisecond
+	}
 	total := end.Seconds()
 	pct := func(d time.Duration) float64 { return 100 * d.Seconds() / total }
 	var css strings.Builder
-	fmt.Fprintf(&css, "g.p{opacity:0;animation:%.2fs steps(1,end) infinite}", total)
+	// Use animation longhands on g.p so its (0,1,1) selector never resets
+	// animation-name from the (0,1,0) .pN rules; reduced motion still overrides
+	// .pN with g.p{animation:none}.
+	fmt.Fprintf(&css, "g.p{opacity:0;animation-duration:%.2fs;animation-timing-function:steps(1,end);animation-iteration-count:infinite}", total)
 	fmt.Fprint(&css, "@media (prefers-reduced-motion:reduce){g.p{animation:none}g.l{opacity:1}}")
 	for i, p := range pieces {
 		fmt.Fprintf(&css, "@keyframes k%d{", i)

@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "command": {
+      "type": "string",
+      "description": "Launcher command name."
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Effective key bindings (empty for palette-only commands)."
+    }
+  },
+  "$id": "urn:schema:v1:keymap",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Launcher keymap entry",
+  "description": "One launcher command and its effective key bindings.",
+  "required": [
+    "v",
+    "command",
+    "keys"
+  ]
+}

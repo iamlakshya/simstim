@@ -607,7 +607,7 @@ Amp primary sources (fetched 14 and 15 October 2026):
 - https://ampcode.com/news/one-runner-is-now-enough
 - https://ampcode.com/news/the-mac-app-is-your-runner
 - https://ampcode.com/news/less-noise
-- https://ampcode.com/news/use-your-claude-plan
+- `https://ampcode.com/news/use-your-claude-plan` (removed upstream)
 - https://ampcode.com/news/take-puck-with-you
 - https://ampcode.com/news/the-dial and https://ampcode.com/news/one-runner-many-worktrees (screenshots)
 

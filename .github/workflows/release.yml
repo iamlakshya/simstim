@@ -9,31 +9,53 @@ permissions: {}
 jobs:
   release:
     runs-on: ubuntu-latest
+    # The release secrets live in this environment, not in the repository,
+    # so a workflow from before the signed-tag gate cannot read them
+    # (decision 0041, docs/contributing/releasing.md).
+    environment: release
     permissions:
       contents: write # create the draft release
-      id-token: write # keyless signing with cosign, and attestations
+      id-token: write # GitHub build-provenance attestations
       attestations: write
       pages: read # the docs site's address, for this version's docs
-    outputs:
-      hashes: ${{ steps.hashes.outputs.hashes }}
     steps:
+      # Pinned at v6.0.2 or later, as spec 20.7 asks. The gate fetches the
+      # tag again, so it does not rely on the checkout's copy.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: The signed-tag gate, before any build step (decision 0041)
+        # main's copy of the gate, never the tagged commit's, so a tag cannot
+        # bring its own gate. Both fetches use no token on purpose: the
+        # repository is public, and a token here would be one more secret
+        # that a tag's run can reach. It wants a signed annotated tag, by a key in
+        # .github/tag-signers as main has it, on a commit on main that this
+        # job checked out. Any failure stops the job here.
+        # scripts/test-verify-tag.sh runs this block as it stands.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! git fetch --quiet --force origin +refs/heads/main:refs/remotes/origin/main ||
+            ! git show refs/remotes/origin/main:scripts/verify-tag.sh >"$RUNNER_TEMP/verify-tag.sh"; then
+            echo "release: cannot read scripts/verify-tag.sh from main. The gate fetches with no token, so it needs a public repository." >&2
+            echo "Try: run the release job again. If it fails again, check that main has the script. A private fork must give the gate's fetch a read-only token, and remove it before the build." >&2
+            exit 1
+          fi
+          bash "$RUNNER_TEMP/verify-tag.sh" "$TAG"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false # a release builds from nothing
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.0
           use-cache: false # a release builds from nothing
       - uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Read the product name, the module path and the notes
         env:
           TAG: ${{ github.ref_name }}
+          LINK_BASE: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/
         run: |
           echo "APP_NAME=$(sed -n 's/^const Name = "\(.*\)"/\1/p' internal/brand/brand.go)" >> "$GITHUB_ENV"
           echo "MODULE=$(sed -n 's/^module //p' go.mod)" >> "$GITHUB_ENV"
@@ -45,12 +67,79 @@ jobs:
           args: release --clean --release-notes=${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Set this secret once the tap repository exists; until then the
-          # cask is built into dist/ and not pushed.
+          # Build the tag that the gate checked. Without it, GoReleaser picks
+          # the highest version among the tags on this commit, which may be
+          # another, unsigned tag.
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+          # Set this secret, in the release environment, once the tap
+          # repository exists; until then the cask is built into dist/ and
+          # not pushed.
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      - name: Sign the checksums with the release SSH key
-        # install.sh checks this signature with ssh-keygen, which every host
-        # with OpenSSH has; the public key is .github/release-signers.
+      - name: Build and verify the microvm boot pair and release manifest (spec 20.1)
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GUEST_MIRROR_SOURCE: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool pkg-config zstd
+          mkfs_bin="$(guest/build-erofs.sh "$RUNNER_TEMP/erofs-bin")"
+          ver="${TAG#v}"
+          mkdir -p build/guest
+          for arch in amd64 arm64; do
+            launch_src="$(find dist -maxdepth 2 -path "dist/launch_linux_${arch}_*/${APP_NAME}-launch" -type f | head -n 1)"
+            if [ -z "$launch_src" ]; then
+              echo "release: missing GoReleaser launcher binary for linux/${arch} under dist/" >&2
+              exit 1
+            fi
+            cp "$launch_src" "build/guest/${APP_NAME}-launch-linux-${arch}"
+            go run ./cmd/supply launch-envelope \
+              --binary "build/guest/${APP_NAME}-launch-linux-${arch}" \
+              --version "$ver" \
+              --arch "$arch" \
+              --out "build/guest/launch-${arch}.json"
+          done
+          GUEST_MKFS_EROFS="$mkfs_bin" \
+            GUEST_REQUIRE_REPRO_EROFS=1 \
+            GUEST_REQUIRE_LAUNCH=1 \
+            GUEST_RELEASE_VERSION="$ver" \
+            GUEST_RELEASE_BASE_URL="https://${MODULE}/releases/download/${TAG}" \
+            guest/build.sh all
+          (cd build/guest && sha256sum \
+            vmlinux-amd64 Image-arm64 \
+            config-amd64 config-arm64 \
+            tools-amd64.erofs tools-arm64.erofs \
+            linux-*.tar.xz \
+            cloud-hypervisor-*-linux-* ch-remote-*-linux-* \
+            cloud-hypervisor-*.tar.xz \
+            firecracker-*-linux-* \
+            firecracker-*.tar.gz \
+            "${APP_NAME}-launch-linux-amd64" "${APP_NAME}-launch-linux-arm64" \
+            launch-amd64.json launch-arm64.json \
+            release-manifest.json) >> dist/checksums.txt
+          gh release upload "$TAG" \
+            build/guest/vmlinux-amd64 \
+            build/guest/Image-arm64 \
+            build/guest/config-amd64 \
+            build/guest/config-arm64 \
+            build/guest/tools-amd64.erofs \
+            build/guest/tools-arm64.erofs \
+            build/guest/linux-*.tar.xz \
+            build/guest/cloud-hypervisor-*-linux-* \
+            build/guest/ch-remote-*-linux-* \
+            build/guest/cloud-hypervisor-*.tar.xz \
+            build/guest/firecracker-*-linux-* \
+            build/guest/firecracker-*.tar.gz \
+            "build/guest/${APP_NAME}-launch-linux-amd64" \
+            "build/guest/${APP_NAME}-launch-linux-arm64" \
+            build/guest/launch-amd64.json \
+            build/guest/launch-arm64.json \
+            build/guest/release-manifest.json \
+            dist/checksums.txt --clobber
+      - name: Sign the checksums and launcher envelopes with the release SSH key
+        # install.sh checks checksums.txt.sig with ssh-keygen; the root-owned
+        # slot launcher checks launch-<arch>.json.sig in Go with sshsig in the
+        # dedicated <name>-launch namespace (spec 14.9.2, 21.9).
         env:
           RELEASE_SSH_KEY: ${{ secrets.RELEASE_SSH_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,7 +151,18 @@ jobs:
           printf '%s\n' "$RELEASE_SSH_KEY" > "$key"
           ssh-keygen -q -Y sign -n file -f "$key" dist/checksums.txt
           ssh-keygen -Y verify -f .github/release-signers -I release -n file -s dist/checksums.txt.sig < dist/checksums.txt
-          gh release upload "$TAG" dist/checksums.txt.sig
+          for arch in amd64 arm64; do
+            ssh-keygen -q -Y sign -n "${APP_NAME}-launch" -f "$key" "build/guest/launch-${arch}.json"
+            go run ./cmd/supply verify-launch \
+              --envelope "build/guest/launch-${arch}.json" \
+              --sig "build/guest/launch-${arch}.json.sig" \
+              --binary "build/guest/${APP_NAME}-launch-linux-${arch}" \
+              --signers .github/release-signers
+          done
+          gh release upload "$TAG" \
+            dist/checksums.txt.sig \
+            build/guest/launch-amd64.json.sig \
+            build/guest/launch-arm64.json.sig --clobber
       - name: Docs tools (pinned in scripts/tools.lock)
         # A step of its own: setup.sh adds .tools/bin to GITHUB_PATH, which
         # only the steps after it see.
@@ -80,45 +180,7 @@ jobs:
           site="https://${site#*://}"
           scripts/docs-site.sh "$TAG" "${site%/}/$minor/"
           tar -czf dist/docs-site.tar.gz -C build/site/public .
-          gh release upload "$TAG" dist/docs-site.tar.gz
+          gh release upload "$TAG" dist/docs-site.tar.gz --clobber
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
-      - name: Hashes for the SLSA provenance
-        id: hashes
-        run: echo "hashes=$(base64 -w0 < dist/checksums.txt)" >> "$GITHUB_OUTPUT"
-
-  provenance:
-    # A signed SLSA level 3 provenance file (*.intoto.jsonl) for every
-    # archive, attached to the release.
-    needs: [release]
-    permissions:
-      actions: read
-      id-token: write
-      contents: write
-    # Reusable workflows from this project must be referenced by tag.
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0 # zizmor: ignore[unpinned-uses]
-    with:
-      base64-subjects: ${{ needs.release.outputs.hashes }}
-      upload-assets: true
-      draft-release: true
-
-  notes:
-    # The release's notes, from the CHANGELOG, written last: the provenance
-    # job's upload replaces the body of the draft it adds its file to.
-    needs: [release, provenance]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Write the notes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          LINK_BASE: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/
-        run: |
-          scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"

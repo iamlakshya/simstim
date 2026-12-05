@@ -1,0 +1,617 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "hostname": {
+      "type": "string",
+      "description": "Host system hostname."
+    },
+    "os": {
+      "type": "string",
+      "description": "Host operating system."
+    },
+    "arch": {
+      "type": "string",
+      "description": "Host CPU architecture."
+    },
+    "kernel": {
+      "type": "string",
+      "description": "Host kernel release."
+    },
+    "distro": {
+      "type": "string",
+      "description": "Host distribution description."
+    },
+    "cpus": {
+      "type": "integer",
+      "description": "Host CPU count."
+    },
+    "mem_total": {
+      "type": "integer",
+      "description": "Total host memory in bytes."
+    },
+    "disk_free": {
+      "type": "integer",
+      "description": "Free disk bytes."
+    },
+    "version": {
+      "type": "string",
+      "description": "Running host helper version."
+    },
+    "user": {
+      "type": "string",
+      "description": "Remote account name."
+    },
+    "route": {
+      "type": "string",
+      "description": "Resolved SSH route description."
+    },
+    "agents": {
+      "type": "object",
+      "description": "Installed agent binary paths keyed by kind.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Short check name."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the check passed."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Diagnostic detail."
+          },
+          "fix": {
+            "type": "string",
+            "description": "Suggested command or step to resolve a failure."
+          }
+        },
+        "required": [
+          "name",
+          "ok"
+        ]
+      },
+      "description": "Host diagnostic checks."
+    },
+    "memory_max": {
+      "type": "integer",
+      "description": "Default session memory limit in bytes."
+    },
+    "agent_versions": {
+      "type": "object",
+      "description": "Detected agent versions keyed by kind.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "agent_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Agent kind."
+          },
+          "title": {
+            "type": "string",
+            "description": "Display title."
+          },
+          "support": {
+            "type": "string",
+            "description": "Support level: first-class, supported or best-effort."
+          },
+          "installed": {
+            "type": "boolean",
+            "description": "Whether the agent binary was found."
+          },
+          "path": {
+            "type": "string",
+            "description": "Resolved binary path."
+          },
+          "on_path": {
+            "type": "boolean",
+            "description": "Whether a login shell finds the binary on PATH."
+          },
+          "login": {
+            "type": "string",
+            "description": "Login state: yes, no or unknown."
+          },
+          "login_how": {
+            "type": "string",
+            "description": "How login status was detected."
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "support",
+          "installed",
+          "on_path",
+          "login"
+        ]
+      },
+      "description": "Detailed agent install and login checks."
+    },
+    "walls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "driver": {
+            "type": "string",
+            "description": "Wall driver name."
+          },
+          "level": {
+            "type": "string",
+            "description": "Wall isolation level."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether this wall driver can run now."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the driver is unavailable."
+          },
+          "fix": {
+            "type": "string",
+            "description": "Next step to enable this driver."
+          },
+          "version": {
+            "type": "string",
+            "description": "Detected driver or runtime version."
+          },
+          "facts": {
+            "type": "object",
+            "description": "Additional driver probe facts.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "driver",
+          "level",
+          "ok"
+        ]
+      },
+      "description": "Wall driver probe results."
+    },
+    "sandbox": {
+      "type": "object",
+      "properties": {
+        "os": {
+          "type": "string",
+          "description": "Host operating system."
+        },
+        "arch": {
+          "type": "string",
+          "description": "Host CPU architecture."
+        },
+        "kernel": {
+          "type": "string",
+          "description": "Host kernel release string."
+        },
+        "distro": {
+          "type": "string",
+          "description": "Host Linux distribution."
+        },
+        "user": {
+          "type": "string",
+          "description": "Remote account name."
+        },
+        "uid": {
+          "type": "integer",
+          "description": "Remote account numeric UID."
+        },
+        "systemd": {
+          "type": "integer",
+          "description": "Systemd major version, or 0 if absent."
+        },
+        "user_manager": {
+          "type": "boolean",
+          "description": "Whether a systemd user manager is reachable."
+        },
+        "linger": {
+          "type": "boolean",
+          "description": "Whether systemd user sessions persist after logout."
+        },
+        "cgroup_v2": {
+          "type": "boolean",
+          "description": "Whether cgroup v2 is active."
+        },
+        "delegated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Delegated cgroup v2 controllers."
+        },
+        "kvm": {
+          "type": "object",
+          "properties": {
+            "present": {
+              "type": "boolean",
+              "description": "Whether /dev/kvm exists."
+            },
+            "usable": {
+              "type": "boolean",
+              "description": "Whether the current user can open /dev/kvm."
+            },
+            "mode": {
+              "type": "string",
+              "description": "File mode of /dev/kvm."
+            },
+            "group": {
+              "type": "string",
+              "description": "Owning group of /dev/kvm."
+            },
+            "acl_user": {
+              "type": "boolean",
+              "description": "Whether a per-user ACL grants access."
+            },
+            "in_group": {
+              "type": "boolean",
+              "description": "Whether the user belongs to the KVM group in the user database."
+            },
+            "in_group_now": {
+              "type": "boolean",
+              "description": "Whether the current process holds the KVM supplementary group."
+            },
+            "in_group_manager": {
+              "type": "boolean",
+              "description": "Whether the systemd user manager holds the KVM group."
+            }
+          },
+          "description": "KVM probe results.",
+          "required": [
+            "present",
+            "usable"
+          ]
+        },
+        "cpu_virt": {
+          "type": "string",
+          "description": "Detected CPU virtualisation feature."
+        },
+        "virt": {
+          "type": "string",
+          "description": "Detected hypervisor or container environment."
+        },
+        "nitro": {
+          "type": "object",
+          "properties": {
+            "present": {
+              "type": "boolean",
+              "description": "Whether /dev/nitro_enclaves exists."
+            },
+            "usable": {
+              "type": "boolean",
+              "description": "Whether the current user can open /dev/nitro_enclaves."
+            },
+            "acl_user": {
+              "type": "boolean",
+              "description": "Whether a per-user ACL grants access."
+            },
+            "pools": {
+              "type": "object",
+              "description": "Configured Nitro allocator pools.",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            }
+          },
+          "description": "Nitro Enclaves probe results.",
+          "required": [
+            "present",
+            "usable"
+          ]
+        },
+        "bwrap": {
+          "type": "boolean",
+          "description": "Whether bubblewrap is installed."
+        },
+        "bwrap_path": {
+          "type": "string",
+          "description": "Resolved bubblewrap path."
+        },
+        "bwrap_version": {
+          "type": "string",
+          "description": "Detected bubblewrap version."
+        },
+        "bwrap_apparmor": {
+          "type": "string",
+          "description": "AppArmor status for bubblewrap."
+        },
+        "landlock_abi": {
+          "type": "integer",
+          "description": "Highest supported Landlock ABI version."
+        },
+        "seccomp": {
+          "type": "boolean",
+          "description": "Whether seccomp filtering is supported."
+        },
+        "userns": {
+          "type": "boolean",
+          "description": "Whether unprivileged user namespaces work."
+        },
+        "apparmor_userns": {
+          "type": "boolean",
+          "description": "Whether AppArmor restricts unprivileged user namespaces."
+        },
+        "io_uring_disabled": {
+          "type": "integer",
+          "description": "Value of kernel.io_uring_disabled sysctl."
+        },
+        "vsock_blocked": {
+          "type": "boolean",
+          "description": "Whether AF_VSOCK is blocked."
+        },
+        "subuid": {
+          "type": "boolean",
+          "description": "Whether subordinate UIDs are configured."
+        },
+        "has_setfacl": {
+          "type": "boolean",
+          "description": "Whether setfacl is installed."
+        },
+        "has_newuidmap": {
+          "type": "boolean",
+          "description": "Whether newuidmap is installed."
+        },
+        "sudo": {
+          "type": "boolean",
+          "description": "Whether sudo is installed."
+        },
+        "sudo_passwordless": {
+          "type": "boolean",
+          "description": "Whether passwordless sudo is available."
+        },
+        "disk_free": {
+          "type": "integer",
+          "description": "Free bytes on the state filesystem."
+        },
+        "disk_fs": {
+          "type": "string",
+          "description": "Filesystem type of the state directory."
+        },
+        "reflink": {
+          "type": "boolean",
+          "description": "Whether copy-on-write reflinks are supported."
+        },
+        "mem_total": {
+          "type": "integer",
+          "description": "Total host memory in bytes."
+        },
+        "mem_for_sessions": {
+          "type": "integer",
+          "description": "Memory budget available for sessions in bytes."
+        },
+        "root_steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional privileged setup steps that unlock stronger walls."
+        },
+        "runtimes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Installed runtime labels."
+        },
+        "release_reachable": {
+          "type": "boolean",
+          "description": "Whether the host can reach release downloads directly."
+        },
+        "started": {
+          "type": "integer",
+          "description": "Number of active sessions during probe."
+        },
+        "walls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "driver": {
+                "type": "string",
+                "description": "Wall driver name."
+              },
+              "level": {
+                "type": "string",
+                "description": "Wall isolation level."
+              },
+              "ok": {
+                "type": "boolean",
+                "description": "Whether this wall driver can run now."
+              },
+              "reason": {
+                "type": "string",
+                "description": "Why the driver is unavailable."
+              },
+              "fix": {
+                "type": "string",
+                "description": "Next step to enable this driver."
+              },
+              "version": {
+                "type": "string",
+                "description": "Detected driver or runtime version."
+              },
+              "facts": {
+                "type": "object",
+                "description": "Additional driver probe facts.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "driver",
+              "level",
+              "ok"
+            ]
+          },
+          "description": "Per-driver wall probe results."
+        }
+      },
+      "description": "Full sandbox capability probe.",
+      "required": [
+        "os",
+        "arch",
+        "kernel",
+        "distro",
+        "user",
+        "uid",
+        "systemd",
+        "user_manager",
+        "linger",
+        "cgroup_v2",
+        "kvm",
+        "bwrap",
+        "landlock_abi",
+        "seccomp",
+        "userns",
+        "apparmor_userns",
+        "io_uring_disabled",
+        "vsock_blocked",
+        "subuid",
+        "has_setfacl",
+        "has_newuidmap",
+        "sudo",
+        "sudo_passwordless",
+        "disk_free",
+        "reflink",
+        "mem_total",
+        "mem_for_sessions",
+        "started",
+        "walls"
+      ]
+    },
+    "kernel_bugs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Advisory identifier such as a CVE ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "Short advisory name."
+          },
+          "status": {
+            "type": "string",
+            "description": "Evaluation status: affected, maybe, mitigated, fixed or unknown."
+          },
+          "severity": {
+            "type": "string",
+            "description": "Severity level."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explanation of the match."
+          },
+          "fix": {
+            "type": "string",
+            "description": "Mitigation or upgrade guidance."
+          },
+          "url": {
+            "type": "string",
+            "description": "Reference advisory URL."
+          },
+          "fixed_version": {
+            "type": "string",
+            "description": "First kernel version with the fix."
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ]
+      },
+      "description": "Host kernel advisory evaluations."
+    },
+    "fixes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable fix identifier."
+          },
+          "problem": {
+            "type": "string",
+            "description": "Description of the problem found."
+          },
+          "action": {
+            "type": "string",
+            "description": "What applying the fix does."
+          },
+          "command": {
+            "type": "string",
+            "description": "Command run by the fix or printed for manual execution."
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "Whether the user must run the command manually."
+          },
+          "done": {
+            "type": "boolean",
+            "description": "Whether the fix succeeded."
+          },
+          "error": {
+            "type": "string",
+            "description": "Failure message when applying the fix failed."
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Individual changes completed by the fix."
+          }
+        },
+        "required": [
+          "id",
+          "problem",
+          "action"
+        ]
+      },
+      "description": "Applied or manual fixes (present with --fix -y)."
+    }
+  },
+  "$id": "urn:schema:v1:host_doctor",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host doctor report",
+  "description": "System info, checks, sandbox probe, agent checks and optional fixes for one host.",
+  "required": [
+    "v",
+    "hostname",
+    "os",
+    "arch",
+    "cpus",
+    "mem_total",
+    "disk_free",
+    "version",
+    "user",
+    "agents",
+    "checks",
+    "memory_max"
+  ]
+}

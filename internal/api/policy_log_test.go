@@ -1,0 +1,279 @@
+package api
+
+import (
+	"testing"
+)
+
+func TestPolicyLogParseDoorAndFormatAllDoors(t *testing.T) {
+	exit0 := 0
+	exit137 := 137
+	cases := []struct {
+		name        string
+		entry       PolicyLogEntry
+		wantDoor    string
+		checkDetail func(t *testing.T, d *PolicyLogDetail)
+	}{
+		{
+			name: "net allow CONNECT splice",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:24.18Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"t":"2026-11-29T00:00:24.18Z","kind":"net","host":"example.com","port":443,"mode":"splice","method":"CONNECT","status":200,"up":1877,"down":6467,"rule":"preset:open","decision":"allow"}`,
+			},
+			wantDoor: "net",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Decision != "allow" || d.Host != "example.com" || d.Port != 443 || d.UpBytes != 1877 || d.DownBytes != 6467 || d.Rule != "preset:open" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "net deny RFC 3927 metadata",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:24.20Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"t":"2026-11-29T00:00:24.20Z","kind":"net","host":"169.254.169.254","port":80,"mode":"http","method":"GET","path":"/","status":403,"rule":"range","decision":"deny","why":"link-local and cloud metadata (RFC 3927)"}`,
+			},
+			wantDoor: "net",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Decision != "deny" || d.Reason != "link-local and cloud metadata (RFC 3927)" || d.Rule != "range" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "net dns query",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:25Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"dns","host":"example.com","mode":"synthetic","rule":"preset:open","decision":"allow","why":"synthetic"}`,
+			},
+			wantDoor: "net",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Kind != "dns" || d.Host != "example.com" || d.Mode != "synthetic" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "net upload budget deny",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:26Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"api.example.com","port":443,"mode":"intercept","method":"POST","path":"/upload","status":403,"rule":"upload_budget","decision":"deny","why":"upload budget reached (100 MiB of 100 MiB)","budget_used":104857600,"budget_limit":104857600}`,
+			},
+			wantDoor: "net",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.BudgetUsedBytes != 104857600 || d.BudgetLimitBytes != 104857600 || d.BudgetUsedTokens != 0 {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "model gateway allow with tokens",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:27Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"api.anthropic.com","port":443,"mode":"gateway","method":"POST","path":"/v1/messages","status":200,"rule":"agent:claude","secret":"ANTHROPIC_API_KEY","decision":"allow","tokens":{"model":"claude-sonnet-4-5","input_tokens":1000,"output_tokens":250,"total_tokens":1250},"usage":"reported"}`,
+			},
+			wantDoor: "model",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Tokens == nil || d.Tokens.TotalTokens != 1250 || d.UsageKind != "reported" || d.Secret != "ANTHROPIC_API_KEY" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "model budget deny",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:28Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"api.anthropic.com","port":443,"mode":"gateway","method":"POST","path":"/v1/messages","status":429,"rule":"model_budget","decision":"deny","why":"model budget reached (2000000/2000000 tokens)","budget_used":2000000,"budget_limit":2000000}`,
+			},
+			wantDoor: "model",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.BudgetUsedTokens != 2000000 || d.BudgetLimitTokens != 2000000 || d.BudgetUsedBytes != 0 {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "push receive-pack deny",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:29Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"github.com","port":443,"mode":"intercept","method":"POST","path":"/acme/api.git/git-receive-pack","status":403,"rule":"service:receive_pack","decision":"deny","why":"pushing ref \"refs/heads/main\" is not allowed"}`,
+			},
+			wantDoor: "push",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Rule != "service:receive_pack" || d.Decision != "deny" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "push policy allow rule",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:30Z", Event: "policy_allow", Session: "s1",
+				Detail: "push:github.com/acme/api",
+			},
+			wantDoor: "push",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Decision != "allow" || d.Target != "github.com/acme/api" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "pull bundle and stopped mode",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:31Z", Event: "pull", Session: "s1",
+				Detail: "stopped-sandbox empty=false size=14336 head=a1b2c3d4e5f6",
+			},
+			wantDoor: "pull",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Mode != "stopped" || d.Empty == nil || *d.Empty || d.SizeBytes != 14336 || d.Head != "a1b2c3d4e5f6" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "pulled repos",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:32Z", Event: "pulled", Session: "s1",
+				Detail: "acme/api,acme/web",
+			},
+			wantDoor: "pull",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || len(d.Repos) != 2 || d.Repos[0] != "acme/api" || d.Repos[1] != "acme/web" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "port refused",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:33Z", Event: "port_refused", Session: "s1",
+				Detail: "port 8080 peer inside session",
+			},
+			wantDoor: "port",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Port != 8080 || d.Decision != "refuse" || d.Reason != "peer inside session" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "ssh sign JSON",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:34Z", Event: "ssh_sign", Session: "s1",
+				Detail: `{"key":"deploy","fingerprint":"SHA256:abc","algorithm":"ssh-ed25519","host_key":"SHA256:xyz","host_key_type":"ssh-ed25519"}`,
+			},
+			wantDoor: "ssh",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Key != "deploy" || d.Fingerprint != "SHA256:abc" || d.Algorithm != "ssh-ed25519" || d.HostKey != "SHA256:xyz" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "ssh open",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:34.1Z", Event: "ssh_open", Session: "s1",
+			},
+			wantDoor: "ssh",
+		},
+		{
+			name: "ssh close",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:34.2Z", Event: "ssh_close", Session: "s1",
+			},
+			wantDoor: "ssh",
+		},
+		{
+			name: "secret minted",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:35Z", Event: "egress", Session: "s1",
+				Detail: `{"v":1,"kind":"net","host":"api.github.com","port":443,"mode":"intercept","method":"POST","path":"/repos/acme/api/tokens","status":201,"rule":"secret_minted","secret":"GITHUB_TOKEN","decision":"allow","minted":1}`,
+			},
+			wantDoor: "secret",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Minted != 1 || d.Rule != "secret_minted" || d.Secret != "GITHUB_TOKEN" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "secret exposed and armed",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:36Z", Event: "secret_exposed", Session: "s1",
+				Detail: "OPENAI_API_KEY, ANTHROPIC_API_KEY",
+			},
+			wantDoor: "secret",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || len(d.Secrets) != 2 || d.Secrets[0] != "OPENAI_API_KEY" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "exec and sftp upload",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:37Z", Event: "exec", Session: "s1",
+				Detail: "pytest",
+			},
+			wantDoor: "exec",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d == nil || d.Command != "pytest" {
+					t.Fatalf("detail = %+v", d)
+				}
+			},
+		},
+		{
+			name: "wall start and guest_end and link_error oom",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:38Z", Event: "link_error", Session: "s1",
+				ExitCode: &exit137, Signal: "SIGKILL", OOM: true,
+			},
+			wantDoor: "wall",
+			checkDetail: func(t *testing.T, d *PolicyLogDetail) {
+				t.Helper()
+				if d != nil {
+					t.Fatalf("expected nil detail when wire detail empty, got %+v", d)
+				}
+			},
+		},
+		{
+			name: "wall guest_end clean exit",
+			entry: PolicyLogEntry{
+				Time: "2026-11-29T00:00:39Z", Event: "guest_end", Session: "s1",
+				ExitCode: &exit0,
+			},
+			wantDoor: "wall",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PolicyLogEntryDoor(tc.entry); got != tc.wantDoor {
+				t.Errorf("PolicyLogEntryDoor = %q, want %q", got, tc.wantDoor)
+			}
+			d := ParsePolicyLogDetail(tc.entry)
+			if tc.checkDetail != nil {
+				tc.checkDetail(t, d)
+			}
+		})
+	}
+
+	if d := ParsePolicyLogDetail(PolicyLogEntry{Event: "future_event", Detail: `{"opaque":123}`}); d != nil {
+		t.Errorf("opaque JSON fallback should not put raw JSON in Message: %+v", d)
+	}
+}

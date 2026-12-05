@@ -11,19 +11,89 @@
 #   VERSION       a release tag, for example v0.1.0 (default: the latest)
 #   GITHUB_TOKEN  needed only while the repository is private
 #   BASE_URL      a mirror of the release files, used instead of GitHub
-#   SIGNERS       an allowed-signers line other than the release key (tests)
+#   SIGNERS       allowed-signers lines to trust instead of the release keys (tests)
 set -eu
 
 MODULE="github.com/iamlakshya/simstim"
 REPO="${MODULE#github.com/}"
 NAME="${REPO##*/}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
-# The release key, the same as .github/release-signers.
-RELEASE_SIGNER='release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGyv3BRbYeIpUvqwia5q4CuqngP+aUzouWZ8x73U2LOy'
-SIGNERS="${SIGNERS:-$RELEASE_SIGNER}"
+# The release keys, one allowed-signers line each, the same as
+# .github/release-signers. A signature by any of them passes. During a key
+# rotation the new key is listed beside the old one, until a release that the
+# new key signed ships (docs/contributing/releasing.md).
+RELEASE_SIGNERS='release namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGyv3BRbYeIpUvqwia5q4CuqngP+aUzouWZ8x73U2LOy'
+SIGNERS="${SIGNERS:-$RELEASE_SIGNERS}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "Error: $*"; exit 1; }
+
+# Format an exact, copy-pasteable PATH line for the user's current shell.
+print_path_hint() {
+  dir=$1
+  host_os=$2
+  sh_name=""
+  if [ -n "${SHELL:-}" ]; then
+    sh_name=$(basename "$SHELL")
+  fi
+
+  # Prefer $HOME/... when dir is inside $HOME and contains only shell-safe bytes.
+  display_dir=""
+  if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
+    home_clean="${HOME%/}"
+    case "$dir" in
+      "$home_clean") display_dir='$HOME' ;;
+      "$home_clean"/*)
+        rel="${dir#"$home_clean"}"
+        case "$rel" in
+          *[!A-Za-z0-9_./@-]*) display_dir="" ;;
+          *) display_dir="\$HOME$rel" ;;
+        esac
+        ;;
+    esac
+  fi
+  if [ -z "$display_dir" ]; then
+    case "$dir" in
+      *[!A-Za-z0-9_./@-]*) display_dir="" ;;
+      *) display_dir="$dir" ;;
+    esac
+  fi
+
+  case "$sh_name" in
+    fish)
+      if [ -n "$display_dir" ]; then
+        fish_arg="$display_dir"
+      else
+        sq=$(printf '%s' "$dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
+        fish_arg="'$sq'"
+      fi
+      say "Add $dir to your PATH:"
+      say "  fish_add_path $fish_arg"
+      return
+      ;;
+    zsh) rc="~/.zshrc" ;;
+    bash)
+      if [ "$host_os" = "darwin" ]; then rc="~/.bash_profile"
+      else rc="~/.bashrc"; fi
+      ;;
+    *) rc="~/.profile" ;;
+  esac
+
+  if [ -n "$display_dir" ]; then
+    line="export PATH=\"$display_dir:\$PATH\""
+    say "Add $dir to your PATH, then restart your shell (or run the export line now):"
+    say "  echo '$line' >> $rc"
+    say "  $line"
+  else
+    # Escape characters that double quotes expand so the line stays literal.
+    dq=$(printf '%s' "$dir" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')
+    line="export PATH=\"$dq:\$PATH\""
+    sq_line=$(printf '%s' "$line" | sed "s/'/'\\\\''/g")
+    say "Add $dir to your PATH, then restart your shell (or run the export line now):"
+    say "  printf '%s\\n' '$sq_line' >> $rc"
+    say "  $line"
+  fi
+}
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$os" in darwin|linux) ;; *) die "this installer supports macOS and Linux, not $os" ;; esac
@@ -71,4 +141,9 @@ mkdir -p "$INSTALL_DIR"
 mv -f "$tmp/$NAME" "$INSTALL_DIR/$NAME"
 chmod 755 "$INSTALL_DIR/$NAME"
 say "Installed $INSTALL_DIR/$NAME ($VERSION): signature and checksum verified."
-case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *) say "Add $INSTALL_DIR to your PATH to run it." ;; esac
+clean_dir="${INSTALL_DIR%/}"
+[ -n "$clean_dir" ] || clean_dir="/"
+case ":$PATH:" in
+  *":$clean_dir:"*|*":$clean_dir/:"*) ;;
+  *) print_path_hint "$clean_dir" "$os" ;;
+esac

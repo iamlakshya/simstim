@@ -22,14 +22,21 @@ const HostBinary = Name + "-host"
 // VTBinary is the name of the shadow-terminal helper on each host.
 const VTBinary = Name + "-vt"
 
+// LaunchBinary is the name of the optional root-owned slot launcher binary.
+const LaunchBinary = Name + "-launch"
+
 // UnitPrefix starts the name of each session's systemd unit.
 const UnitPrefix = Name + "-s-"
 
 // Slice is the systemd slice that holds all sessions.
 const Slice = Name + ".slice"
 
+// GatewayPlaceholderPrefix starts the non-secret credential placeholder placed
+// inside walled sandboxes so agents reach the model gateway without holding real keys.
+const GatewayPlaceholderPrefix = Name + "-gateway-placeholder-"
+
 // EnvPrefix starts every environment variable the product reads or sets.
-var EnvPrefix = strings.ToUpper(Name) + "_"
+func EnvPrefix() string { return strings.ToUpper(Name) + "_" }
 
 // Env returns the full name of an environment variable, for example Env("SESSION").
-func Env(suffix string) string { return EnvPrefix + suffix }
+func Env(suffix string) string { return EnvPrefix() + suffix }

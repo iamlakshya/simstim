@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -239,6 +240,41 @@ func TestAlertsOps(t *testing.T) {
 	}
 	if info := AlertsGet(); info.Exists {
 		t.Error("the file is still there")
+	}
+}
+
+func TestAlertsSetConcurrentAddPreservesAllDestinations(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hosts are Linux")
+	}
+	alertHome(t)
+	const n = 8
+	start := make(chan struct{})
+	errCh := make(chan error, n)
+	for i := range n {
+		go func(idx int) {
+			<-start
+			_, err := AlertsSet(api.AlertsSetArgs{
+				Add: true,
+				Config: api.AlertsConfig{
+					Destinations: []api.AlertDestination{{Type: "command", Run: fmt.Sprintf("echo dest-%d", idx)}},
+				},
+			})
+			errCh <- err
+		}(i)
+	}
+	close(start)
+	for range n {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent AlertsSet --add failed: %v", err)
+		}
+	}
+	cfg, exists, err := alerts.Read(paths.AlertsConfig())
+	if err != nil || !exists {
+		t.Fatalf("alerts.Read = (%+v, %v, %v)", cfg, exists, err)
+	}
+	if len(cfg.Destinations) != n {
+		t.Fatalf("got %d destinations after %d concurrent --add calls, want %d (%+v)", len(cfg.Destinations), n, n, cfg.Destinations)
 	}
 }
 

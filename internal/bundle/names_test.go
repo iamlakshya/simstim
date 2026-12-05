@@ -84,3 +84,42 @@ func TestWordsThatStay(t *testing.T) {
 		t.Errorf("an email address stayed: %q", got)
 	}
 }
+
+// Go toolchain and module cache paths carry @v0.0.1-go1.27.4.linux-amd64
+// suffixes that must not be mistaken for email addresses during scrubbing or
+// the final profile check, while real addresses (including ones inside URLs
+// or with version-like hosts) are still caught.
+func TestGoModuleVersionPathsAreNotEmails(t *testing.T) {
+	s := reviewScrubber()
+	keep := []string{
+		"/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.linux-amd64/src/runtime/malloc.go",
+		"~/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.darwin-arm64/src/runtime/proc.go",
+		`C:\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.27.4.windows-amd64\src\runtime\proc.go`,
+		"/go/pkg/mod/github.com/example/!my!pkg@v1.2.3-beta.alpha/file.go",
+		"stack frame golang.org/toolchain@v0.0.1-go1.27.4.linux-arm64/src/net/fd_unix.go:42",
+	}
+	for _, in := range keep {
+		if got := string(s.Scrub([]byte(in))); got != in {
+			t.Errorf("Scrub(%q) = %q, want unchanged", in, got)
+		}
+		if k := s.Check([]byte(in)); k != "" {
+			t.Errorf("Check(%q) = %q, want empty", in, k)
+		}
+	}
+
+	scrub := []string{
+		"contact carol" + "@example.com now",
+		"contact bob" + "@v1.2.3.com now",
+		"https://carol" + "@v1.0.0-mail.example.com/inbox",
+		"/accounts/carol" + "@example.com/profile",
+		"/accounts/bob" + "@v1.2.3.com/profile",
+	}
+	for _, in := range scrub {
+		if got := string(s.Scrub([]byte(in))); !strings.Contains(got, "<email>") {
+			t.Errorf("Scrub(%q) = %q, want <email> replacement", in, got)
+		}
+		if k := s.Check([]byte(in)); k != bundle.KindEmail {
+			t.Errorf("Check(%q) = %q, want %q", in, k, bundle.KindEmail)
+		}
+	}
+}

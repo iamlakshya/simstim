@@ -67,7 +67,7 @@ func TestDefaults(t *testing.T) {
 	if s.Delay != DefaultDelay || s.MinTurn != DefaultMinTurn || s.Detail || !s.QuietWhenTyping {
 		t.Errorf("defaults = %+v", s)
 	}
-	for _, k := range DefaultEvents {
+	for _, k := range DefaultEvents() {
 		if !s.Events[k] {
 			t.Errorf("default event %s missing", k)
 		}
@@ -78,19 +78,57 @@ func TestDefaults(t *testing.T) {
 }
 
 func TestParseRejectsUnknownKeys(t *testing.T) {
-	for _, in := range []string{
-		"delai = \"5s\"\n",
-		"[[destination]]\ntype = \"ntfy\"\nurl = \"https://ntfy.sh/x\"\ntokn = \"tk_test\"\n",
-		"[other]\nx = 1\n",
+	for _, tc := range []struct {
+		in      string
+		wantKey string
+		wantPos string
+	}{
+		{"delai = \"5s\"\n", "delai", "line 1, column 1"},
+		{"[[destination]]\ntype = \"ntfy\"\nurl = \"https://ntfy.sh/x\"\ntokn = \"tk_test\"\n", "destination.tokn", "line 4, column 1"},
+		{"[other]\nx = 1\n", "other", "line 1, column 2"},
 	} {
-		_, err := Parse([]byte(in))
+		_, err := Parse([]byte(tc.in))
 		var e *Error
-		if !errors.As(err, &e) || !strings.Contains(e.Msg, "unknown key") || e.Hint == "" {
-			t.Errorf("Parse(%q) = %v, want an unknown key error with a hint", in, err)
+		if !errors.As(err, &e) || !strings.Contains(e.Msg, "unknown key") ||
+			!strings.Contains(e.Msg, tc.wantKey) || !strings.Contains(e.Msg, tc.wantPos) || e.Hint == "" {
+			t.Errorf("Parse(%q) = %v, want unknown key %q at %q with a hint", tc.in, err, tc.wantKey, tc.wantPos)
 		}
 	}
-	if _, err := Parse([]byte("delay = ")); err == nil {
-		t.Error("a syntax error was accepted")
+	_, err := Parse([]byte("events = [\"failed\"]\ndelay = \n"))
+	var e *Error
+	if !errors.As(err, &e) || !strings.Contains(e.Msg, "line 2") || e.Hint == "" {
+		t.Errorf("syntax error = %v, want line 2 and a hint", err)
+	}
+}
+
+func TestSaveRoundTripExplicitFalseBooleans(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "alerts.toml")
+	off := false
+	in := api.AlertsConfig{
+		Detail:          &off,
+		QuietWhenTyping: &off,
+		Destinations:    []api.AlertDestination{{Type: "command", Run: "true"}},
+	}
+	if err := Save(path, in); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, exists, err := Read(path)
+	if err != nil || !exists {
+		t.Fatalf("Read = (%+v, %v, %v)", got, exists, err)
+	}
+	if got.Detail == nil || *got.Detail != false {
+		t.Errorf("Detail = %v, want explicit false", got.Detail)
+	}
+	if got.QuietWhenTyping == nil || *got.QuietWhenTyping != false {
+		t.Errorf("QuietWhenTyping = %v, want explicit false", got.QuietWhenTyping)
+	}
+	s, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if s.QuietWhenTyping {
+		t.Error("Load dropped quiet_when_typing = false back to default true")
 	}
 }
 
@@ -127,6 +165,10 @@ func TestCheckRejects(t *testing.T) {
 		"bad header":             {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Headers: map[string]string{"X-A": "a\r\nB: c"}}}}, "header"},
 		"token on webhook":       {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Token: "tk_test"}}}, "token does not apply"},
 		"reserved header":        {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Headers: map[string]string{"Host": "x"}}}}, "set for you"},
+		"click on command":       {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "command", Run: "true", Click: "ssh://me@my-vps"}}}, "click does not apply"},
+		"click on webhook":       {api.AlertsConfig{Destinations: []api.AlertDestination{{Type: "webhook", URL: "https://x.example", Click: "ssh://me@my-vps"}}}, "click does not apply"},
+		"bad click scheme":       {ntfy(func(d *api.AlertDestination) { d.Click = "javascript:alert(1)" }), "not allowed"},
+		"click with password":    {ntfy(func(d *api.AlertDestination) { d.Click = "ssh://me:secret@my-vps" }), "password"},
 	}
 	for name, tc := range cases {
 		_, err := Check(tc.c)
@@ -216,6 +258,24 @@ func TestLoadRefusesReadableFiles(t *testing.T) {
 	if _, err := Load(path); err != nil {
 		t.Errorf("Load with a private token file = %v", err)
 	}
+
+	// Permission checks must run before TOML parsing on alerts.toml.
+	corrupt := filepath.Join(dir, "corrupt.toml")
+	if err := os.WriteFile(corrupt, []byte("not = [valid toml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(corrupt); !errors.As(err, &e) || !strings.Contains(e.Hint, "chmod 600 "+corrupt) {
+		t.Errorf("Load of readable corrupt file = %v, want chmod hint before parse error", err)
+	}
+
+	// Oversized token file is rejected before allocating unbounded memory.
+	bigTok := filepath.Join(dir, "big-token")
+	if err := os.WriteFile(bigTok, []byte(strings.Repeat("x", 32*1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readToken(bigTok); !errors.As(err, &e) || !strings.Contains(e.Msg, "larger than") {
+		t.Errorf("readToken(32 KiB) = %v, want size-limit error", err)
+	}
 }
 
 func TestMerge(t *testing.T) {
@@ -251,5 +311,92 @@ func TestRedact(t *testing.T) {
 	}
 	if RedactURL("https://ntfy.sh") != "https://ntfy.sh" || RedactURL("https://x.example/?k=v") != "https://x.example/…" {
 		t.Error("RedactURL is wrong")
+	}
+}
+
+func TestCheckAndRedactClickURL(t *testing.T) {
+	for _, good := range []string{
+		"",
+		"ssh://me@my-vps",
+		"ssh://me@my-vps:2222",
+		"ssh://[2001:db8::1]:2222",
+		"blinkshell://run?cmd=ssh%20my-vps",
+		"https://example.com/open",
+	} {
+		if err := CheckClickURL(good, "test"); err != nil {
+			t.Errorf("CheckClickURL(%q) = %v, want nil", good, err)
+		}
+	}
+	for name, bad := range map[string]string{
+		"no scheme":      "my-vps",
+		"password":       "ssh://me:secret@my-vps",
+		"javascript":     "javascript:alert(1)",
+		"data":           "data:text/plain,hi",
+		"file":           "file:///etc/passwd",
+		"newline":        "ssh://my-vps\r\nX-Inject: 1",
+		"space":          "ssh://my vps",
+		"missing host":   "ssh://",
+		"too long":       "ssh://" + strings.Repeat("a", maxURL),
+		"invalid scheme": "1bad://host",
+	} {
+		err := CheckClickURL(bad, "test")
+		var e *Error
+		if !errors.As(err, &e) || e.Hint == "" {
+			t.Errorf("%s (%q): CheckClickURL = %v, want *Error with hint", name, bad, err)
+		}
+	}
+
+	if got := RedactClickURL("ssh://me@my-vps:2222"); got != "ssh://me@my-vps:2222" {
+		t.Errorf("RedactClickURL(ssh) = %q", got)
+	}
+	if got := RedactClickURL("ssh://me@my-vps/extra?token=secret"); got != "ssh://me@my-vps/…" {
+		t.Errorf("RedactClickURL(ssh path) = %q", got)
+	}
+	if got := RedactClickURL("https://example.com/secret?t=1"); got != "https://example.com/…" {
+		t.Errorf("RedactClickURL(https) = %q", got)
+	}
+	if got := RedactClickURL("blinkshell://run?cmd=ssh%20my-vps"); got != "blinkshell://run/…" {
+		t.Errorf("RedactClickURL(custom scheme) = %q", got)
+	}
+
+	cfg := api.AlertsConfig{Destinations: []api.AlertDestination{
+		{Type: "ntfy", URL: "https://ntfy.example.com/topic", Click: "ssh://me@my-vps:2222"},
+	}}
+	red := Redact(cfg)
+	if red.Destinations[0].Click != "ssh://me@my-vps:2222" {
+		t.Errorf("Redact kept click = %q", red.Destinations[0].Click)
+	}
+}
+
+func TestCheckURLCaseInsensitiveLocalhost(t *testing.T) {
+	for _, raw := range []string{
+		"http://LOCALHOST:8080/hook",
+		"http://LocalHost/hook",
+		"HTTPS://ntfy.sh/topic",
+	} {
+		if err := CheckURL(raw, "test"); err != nil {
+			t.Errorf("CheckURL(%q) = %v, want nil", raw, err)
+		}
+	}
+}
+
+func TestCheckNtfyTokenFileUnsetHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	_, err := Check(api.AlertsConfig{
+		Destinations: []api.AlertDestination{{
+			Type:      "ntfy",
+			URL:       "https://ntfy.sh/topic",
+			TokenFile: "~/ntfy.token",
+		}},
+	})
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("Check with unset HOME = %v, want *Error", err)
+	}
+	if !strings.Contains(e.Msg, "cannot resolve home directory") {
+		t.Errorf("Msg = %q, want home resolution failure", e.Msg)
+	}
+	if !strings.Contains(e.Hint, "set HOME") {
+		t.Errorf("Hint = %q, want HOME hint", e.Hint)
 	}
 }

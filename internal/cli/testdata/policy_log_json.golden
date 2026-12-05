@@ -1,0 +1,324 @@
+[
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:20Z",
+    "event": "start",
+    "door": "wall",
+    "session": "abcd2345",
+    "wall": "microvm",
+    "driver": "chv"
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:21Z",
+    "event": "wall_downgraded",
+    "door": "wall",
+    "session": "abcd2345",
+    "wall": "process",
+    "driver": "process",
+    "detail": {
+      "reason": "from microvm"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:22Z",
+    "event": "secrets_armed",
+    "door": "secret",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "armed",
+      "routes": 2
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:23Z",
+    "event": "secret_exposed",
+    "door": "secret",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "exposed",
+      "secrets": [
+        "OPENAI_API_KEY"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:24.18Z",
+    "event": "egress",
+    "door": "net",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "allow",
+      "kind": "net",
+      "host": "example.com",
+      "port": 443,
+      "mode": "splice",
+      "method": "CONNECT",
+      "status": 200,
+      "rule": "preset:open",
+      "up_bytes": 1877,
+      "down_bytes": 6467
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:24.20Z",
+    "event": "egress",
+    "door": "net",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "deny",
+      "kind": "net",
+      "host": "169.254.169.254",
+      "port": 80,
+      "mode": "http",
+      "method": "GET",
+      "path": "/",
+      "status": 403,
+      "rule": "range",
+      "reason": "link-local and cloud metadata (RFC 3927)"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:25Z",
+    "event": "egress",
+    "door": "net",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "allow",
+      "kind": "dns",
+      "host": "example.com",
+      "mode": "synthetic",
+      "rule": "preset:open",
+      "reason": "synthetic"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:26Z",
+    "event": "egress",
+    "door": "model",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "allow",
+      "kind": "net",
+      "host": "api.anthropic.com",
+      "port": 443,
+      "mode": "gateway",
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 200,
+      "rule": "agent:claude",
+      "secret": "ANTHROPIC_API_KEY",
+      "up_bytes": 900,
+      "down_bytes": 4200,
+      "tokens": {
+        "model": "claude-sonnet-4-5",
+        "input_tokens": 1000,
+        "output_tokens": 250,
+        "total_tokens": 1250
+      },
+      "usage_kind": "reported"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:27Z",
+    "event": "egress",
+    "door": "model",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "deny",
+      "kind": "net",
+      "host": "api.anthropic.com",
+      "port": 443,
+      "mode": "gateway",
+      "method": "POST",
+      "path": "/v1/messages",
+      "status": 429,
+      "rule": "model_budget",
+      "reason": "model budget reached (2000000/2000000 tokens)",
+      "budget_used_tokens": 2000000,
+      "budget_limit_tokens": 2000000
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:28Z",
+    "event": "egress",
+    "door": "push",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "deny",
+      "kind": "net",
+      "host": "github.com",
+      "port": 443,
+      "mode": "intercept",
+      "method": "POST",
+      "path": "/acme/api.git/git-receive-pack",
+      "status": 403,
+      "rule": "service:receive_pack",
+      "reason": "pushing ref \"refs/heads/main\" is not allowed"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:29Z",
+    "event": "policy_allow",
+    "door": "push",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "allow",
+      "target": "github.com/acme/api"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:30Z",
+    "event": "egress",
+    "door": "secret",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "allow",
+      "kind": "net",
+      "host": "api.github.com",
+      "port": 443,
+      "mode": "intercept",
+      "method": "POST",
+      "path": "/repos/acme/api/tokens",
+      "status": 201,
+      "rule": "secret_minted",
+      "secret": "GITHUB_TOKEN",
+      "minted": 1
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:31Z",
+    "event": "pull",
+    "door": "pull",
+    "session": "abcd2345",
+    "detail": {
+      "empty": false,
+      "size_bytes": 14336,
+      "head": "a1b2c3d4e5f6"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:32Z",
+    "event": "pulled",
+    "door": "pull",
+    "session": "abcd2345",
+    "detail": {
+      "repos": [
+        "acme/api"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:33Z",
+    "event": "port_grant",
+    "door": "port",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "grant",
+      "port": 8080
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:34Z",
+    "event": "port_refused",
+    "door": "port",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "refuse",
+      "port": 8080,
+      "reason": "peer inside session"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:35Z",
+    "event": "ssh_key_armed",
+    "door": "ssh",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "armed",
+      "key": "deploy",
+      "fingerprint": "SHA256:abc"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:36Z",
+    "event": "ssh_sign",
+    "door": "ssh",
+    "session": "abcd2345",
+    "detail": {
+      "decision": "sign",
+      "key": "deploy",
+      "fingerprint": "SHA256:abc",
+      "algorithm": "ssh-ed25519",
+      "host_key": "SHA256:xyz",
+      "host_key_type": "ssh-ed25519"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:37Z",
+    "event": "exec",
+    "door": "exec",
+    "session": "abcd2345",
+    "detail": {
+      "command": "pytest"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:38Z",
+    "event": "upload",
+    "door": "sftp",
+    "session": "abcd2345",
+    "detail": {
+      "file": "spec.txt"
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:39Z",
+    "event": "fork",
+    "door": "wall",
+    "session": "abcd2345",
+    "detail": {
+      "children": [
+        "c1",
+        "c2"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:40Z",
+    "event": "guest_end",
+    "door": "wall",
+    "session": "abcd2345",
+    "exit_code": 0
+  },
+  {
+    "v": 1,
+    "time": "2026-11-29T00:00:41Z",
+    "event": "link_error",
+    "door": "wall",
+    "session": "abcd2345",
+    "exit_code": 137,
+    "signal": "SIGKILL",
+    "oom": true
+  }
+]

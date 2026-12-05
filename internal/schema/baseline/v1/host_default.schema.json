@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "default_host": {
+      "type": "string",
+      "description": "Effective default host name, or empty when none is set."
+    },
+    "env": {
+      "type": "string",
+      "description": "Environment variable name when the default comes from the environment."
+    },
+    "source": {
+      "type": "string",
+      "description": "Where the default came from: env, config or empty."
+    }
+  },
+  "$id": "urn:schema:v1:host_default",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Default host",
+  "description": "Effective default host name and where it came from.",
+  "required": [
+    "v",
+    "default_host",
+    "source"
+  ]
+}

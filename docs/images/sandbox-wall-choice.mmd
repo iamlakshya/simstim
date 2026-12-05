@@ -1,0 +1,19 @@
+flowchart LR
+  accTitle: How a host's pinned wall floor guards every new session
+  accDescr: Left to right decision flow. Adding a host checks which isolation walls it supports and pins the strongest one as its floor, from microVM down through gVisor and process to none. When you start a session, any level at or above that floor starts cleanly; asking for a weaker level or no wall is refused unless you explicitly confirm a downgrade.
+
+  probe(["Add host\npins strongest wall"])
+  check{"Requested level\nvs host floor"}
+  allow("Starts walled\nat floor or stronger")
+  deny("Refused\nneeds explicit downgrade")
+
+  probe --> check
+  check -->|At or above floor| allow
+  check -->|Weaker or none| deny
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  classDef blocked fill:#fbe4e2,stroke:#b3261e,color:#8f1d17
+  class probe laptop
+  class allow ok
+  class deny blocked

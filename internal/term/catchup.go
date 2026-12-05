@@ -11,17 +11,36 @@ type Catchup struct {
 	san  Sanitizer
 }
 
-// History starts a new stretch of replayed history that ends at live, as
-// after an attach.
-func (c *Catchup) History(live int64) {
+// Reset starts a fresh stream at offset from with replayed history ending at
+// live, discarding any partial sequence buffered from an earlier stream.
+func (c *Catchup) Reset(from, live int64) {
+	c.Offset = from
 	c.Live = live
 	c.san = Sanitizer{}
 }
+
+// History marks replayed history up to live on the current stream, keeping any
+// partial escape sequence already buffered at c.Offset across a reconnect.
+func (c *Catchup) History(live int64) {
+	c.Live = live
+}
+
+// Pending reports whether an incomplete history escape sequence is buffered in
+// the replay sanitiser.
+func (c *Catchup) Pending() bool { return c.san.Pending() }
 
 // Feed takes an output frame that starts at offset off. It returns the bytes
 // to write to the terminal, and the frame's new bytes as they came, for a mode
 // tracker. Both are empty when the terminal already shows the whole frame.
 func (c *Catchup) Feed(off int64, data []byte) (show, fresh []byte) {
+	if off >= c.Offset && off >= c.Live && len(c.san.p.buf) == 0 && len(data) > 0 {
+		c.Offset = off + int64(len(data))
+		return data, data
+	}
+	return c.feedSlow(off, data)
+}
+
+func (c *Catchup) feedSlow(off int64, data []byte) (show, fresh []byte) {
 	end := off + int64(len(data))
 	if end <= c.Offset {
 		return nil, nil
@@ -39,6 +58,9 @@ func (c *Catchup) Feed(off int64, data []byte) (show, fresh []byte) {
 		}
 		hist = append(hist, data[n:]...)
 		show = hist
+	} else if rem := c.san.Flush(); len(rem) > 0 {
+		rem = append(rem, data...)
+		show = rem
 	}
 	c.Offset = end
 	return show, data

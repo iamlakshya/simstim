@@ -1,0 +1,25 @@
+flowchart LR
+  accTitle: Your laptop connects over SSH to a persistent session on your host
+  accDescr: Left to right flow. Your laptop runs the terminal client and connects over your own SSH to a temporary bridge on your Linux host or Mac VM. The bridge connects over a private socket to a persistent session inside a sandbox wall, which runs your agent in its own terminal. When you detach or close your laptop, the bridge ends while the session and agent keep running.
+
+  laptop(["Your laptop\nterminal client"])
+
+  subgraph host["Your host (Linux server or Mac VM)"]
+    bridge["Bridge\nends on detach"]
+    subgraph wall["Sandbox wall"]
+      session("Session\nkeeps running")
+      agent[["Agent\nClaude or Codex"]]
+      session <-->|Terminal| agent
+    end
+    bridge <-->|Private socket| session
+  end
+
+  laptop <-->|Your SSH| bridge
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  class laptop laptop
+  class session session
+  class agent agent
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

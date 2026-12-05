@@ -1,0 +1,28 @@
+flowchart LR
+  accTitle: Three steps from installing the client to running a sandboxed agent on your host
+  accDescr: Left to right flow of the newcomer path. Step 1 installs the client on your laptop. Step 2 connects your Linux server or Mac VM host with simstim setup over your own SSH. Step 3 starts a persistent session inside a sandbox wall on that host where Claude or Codex runs in your real terminal. When you detach or close your laptop, the agent keeps working until you attach again or pull commits home.
+
+  laptop(["1. Install client\non your laptop"])
+
+  subgraph host["2. Connect host (simstim setup over SSH)"]
+    subgraph wall["Sandbox wall"]
+      session("3. Start session\nnew or run")
+      agent[["Agent\nClaude or Codex"]]
+      session <-->|Real terminal| agent
+    end
+  end
+
+  keep("Detach cleanly\nattach or pull")
+
+  laptop <-->|Your SSH| session
+  agent -->|Keeps working| keep
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  class laptop laptop
+  class session session
+  class agent agent
+  class keep ok
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

@@ -1,0 +1,438 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client/review"
+)
+
+const pullApplyOutputMaxSize = 1 << 20
+
+func stageQuarantineNonce() string {
+	var raw [4]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+// PullDiffStat holds the laptop-computed diffstat of a staged or pulled bundle
+// relative to the merge-base with local HEAD.
+type PullDiffStat struct {
+	Files      int
+	Insertions int
+	Deletions  int
+}
+
+// StagePullBundle fetches session s's git bundle into the local quarantine ref,
+// computes its diffstat against the merge-base with HEAD, and runs the laptop
+// flagged-file review without moving any local branch or touching the working
+// tree (decision 0067). Pass the returned result to ApplyStagedPullBundle to
+// update a branch or apply the diff to the working tree without a second fetch.
+func StagePullBundle(ctx context.Context, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
+	t, err := HostTransport(ctx, h, true)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+	return StagePullBundleOn(ctx, t, h, s, opt)
+}
+
+// StagePullBundleOn runs StagePullBundle over an explicit Transport.
+func StagePullBundleOn(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions) (PullBundleResult, error) {
+	if err := validatePullApplyOptions(opt); err != nil {
+		return PullBundleResult{}, err
+	}
+	if opt.MaxBytes <= 0 {
+		opt.MaxBytes = DefaultPullMaxBytes
+	}
+	if opt.LocalRepo == "" {
+		opt.LocalRepo = "."
+	}
+	base, _ := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", "HEAD")
+
+	hdr, tmpPath, into, srcRef, qTail, err := fetchValidatedPullBundle(ctx, t, h, s, opt, base)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if hdr.Empty {
+		return emptyPullResult(hdr, into), nil
+	}
+	return stageQuarantineAndReview(ctx, h, s, opt, base, hdr, tmpPath, into, srcRef, qTail)
+}
+
+func fetchValidatedPullBundle(ctx context.Context, t Transport, h Host, s *Session, opt PullBundleOptions, base string) (api.PullBundleHeader, string, string, string, string, error) {
+	hdr, bundlePath, err := fetchBundleStream(ctx, t, h, s, api.PullBundleArgs{
+		Base: base, MaxBytes: opt.MaxBytes, Repo: opt.Repo, IncludeDirty: opt.IncludeDirty,
+	})
+	if err != nil {
+		return api.PullBundleHeader{}, "", "", "", "", err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup && bundlePath != "" {
+			_ = os.Remove(bundlePath)
+		}
+	}()
+	into, _, _, err := validatePullHeader(ctx, opt, h, &hdr)
+	if err != nil {
+		return api.PullBundleHeader{}, "", "", "", "", err
+	}
+	if hdr.Empty {
+		cleanup = false
+		return hdr, bundlePath, into, "", "", nil
+	}
+	hdr, bundlePath, err = verifyOrRetryBundle(ctx, t, h, s, opt, hdr, bundlePath)
+	if err != nil {
+		return api.PullBundleHeader{}, "", "", "", "", err
+	}
+	into, srcRef, qTail, err := validatePullHeader(ctx, opt, h, &hdr)
+	if err != nil {
+		return api.PullBundleHeader{}, "", "", "", "", err
+	}
+	cleanup = false
+	return hdr, bundlePath, into, srcRef, qTail, nil
+}
+
+func stageQuarantineAndReview(ctx context.Context, h Host, s *Session, opt PullBundleOptions, base string, hdr api.PullBundleHeader, tmpPath, into, srcRef, qTail string) (PullBundleResult, error) {
+	qRef := fmt.Sprintf("refs/%s/sessions/%s/%s/%s-%s", brand.Name, h.Name, s.ID, qTail, stageQuarantineNonce())
+	prevQSHAs := sessionQuarantineSHAs(ctx, opt.LocalRepo, h.Name, s.ID)
+
+	refspec := "+" + srcRef + ":" + qRef
+	if err := localGitRun(ctx, opt.LocalRepo,
+		"-c", "transfer.fsckObjects=true",
+		"-c", "fetch.fsckObjects=true",
+		"fetch", "--no-tags", tmpPath, refspec,
+	); err != nil {
+		if ctx.Err() != nil {
+			return PullBundleResult{}, ctx.Err()
+		}
+		return PullBundleResult{}, &UserError{
+			Msg:  "git fetch from bundle failed: " + CleanLine(err.Error()),
+			Hint: "Check the repository on " + h.Name + ".",
+			Code: "fetch_failed",
+		}
+	}
+
+	qSHA, err := localGitOut(ctx, opt.LocalRepo, "rev-parse", "--verify", qRef)
+	if err != nil {
+		return PullBundleResult{}, fmt.Errorf("resolve %s: %w", qRef, err)
+	}
+
+	reviewBase := ""
+	if base != "" {
+		if mb, err := localGitOut(ctx, opt.LocalRepo, "merge-base", base, qSHA); err == nil && mb != "" {
+			reviewBase = mb
+		}
+	}
+	stat := computePullDiffStat(ctx, opt.LocalRepo, reviewBase, qSHA)
+	rev, err := review.ReviewGitDiffWithOptions(ctx, opt.LocalRepo, reviewBase, qSHA, review.Options{
+		Secrets: opt.Secrets,
+	})
+	if err != nil {
+		return PullBundleResult{}, fmt.Errorf("review pulled changes: %w", err)
+	}
+
+	commitHead := hdr.CommitHead
+	if commitHead == "" && !hdr.HasDirty {
+		commitHead = qSHA
+	}
+	commits := computeLocalCommits(ctx, opt.LocalRepo, base, commitHead, qSHA, hdr.HasDirty, hdr.Commits)
+
+	return PullBundleResult{
+		Branch:             hdr.Repo.Branch,
+		Into:               into,
+		Head:               qSHA,
+		CommitHead:         commitHead,
+		QuarantineRef:      qRef,
+		ReviewBase:         reviewBase,
+		Dirty:              hdr.Repo.Dirty,
+		Commits:            commits,
+		HasDirty:           hdr.HasDirty,
+		Stat:               stat,
+		Review:             rev,
+		prevQuarantineSHAs: prevQSHAs,
+	}, nil
+}
+
+// ApplyStagedPullBundle enforces the review decision on a staged pull result
+// and either applies its diff to the working tree (opt.Apply) or moves the
+// local branch ref (opt.Into / staged.Into).
+func ApplyStagedPullBundle(ctx context.Context, h Host, s *Session, staged PullBundleResult, opt PullBundleOptions) (PullBundleResult, error) {
+	if err := validatePullApplyOptions(opt); err != nil {
+		return PullBundleResult{}, err
+	}
+	if opt.LocalRepo == "" {
+		opt.LocalRepo = "."
+	}
+	if staged.NothingNew {
+		return staged, nil
+	}
+	targetCommit, err := resolveStagedCommit(staged)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+	if err := enforcePullReview(h, s, staged.ReviewBase, staged.QuarantineRef, staged.Review, opt); err != nil {
+		return PullBundleResult{}, err
+	}
+	if opt.Apply {
+		applied, err := applyPulledDiffToWorktree(ctx, opt.LocalRepo, staged.ReviewBase, targetCommit, staged.QuarantineRef, opt.MaxBytes)
+		if err != nil {
+			return PullBundleResult{}, err
+		}
+		staged.Into = ""
+		staged.Applied = applied
+		if !applied {
+			staged.NothingNew = true
+		}
+		return staged, nil
+	}
+	into := opt.Into
+	if into == "" {
+		into = staged.Into
+	}
+	qSHA, ahead, err := applyPulledBranch(ctx, opt, h, s.ID, staged.Branch, into, targetCommit, staged.prevQuarantineSHAs)
+	if err != nil {
+		return PullBundleResult{}, err
+	}
+	staged.Into = into
+	staged.Head = qSHA
+	staged.Ahead = ahead
+	return staged, nil
+}
+
+func resolveStagedCommit(staged PullBundleResult) (string, error) {
+	if staged.Head != "" {
+		if !api.IsValidGitOID(staged.Head) {
+			return "", fmt.Errorf("invalid staged commit %q", staged.Head)
+		}
+		return staged.Head, nil
+	}
+	if staged.QuarantineRef == "" {
+		return "", errors.New("missing staged commit and quarantine ref")
+	}
+	return staged.QuarantineRef, nil
+}
+
+func validatePullApplyOptions(opt PullBundleOptions) error {
+	if !opt.Apply {
+		return nil
+	}
+	if opt.Into != "" {
+		return &UserError{
+			Msg:  "--apply and --into cannot be used together",
+			Hint: "Drop --into to apply to the working tree, or drop --apply to update a branch.",
+			Code: "usage",
+			Kind: KindUsage,
+		}
+	}
+	if opt.Force {
+		return &UserError{
+			Msg:  "--apply and --force cannot be used together",
+			Hint: "Drop --force when applying to the working tree.",
+			Code: "usage",
+			Kind: KindUsage,
+		}
+	}
+	return nil
+}
+
+func applyPulledDiffToWorktree(ctx context.Context, repoDir, reviewBase, targetCommit, displayRef string, maxPatchBytes int64) (bool, error) {
+	inside, err := localGitOut(ctx, repoDir, "rev-parse", "--is-inside-work-tree")
+	if err != nil || inside != "true" {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, &UserError{
+			Msg:  "cannot use --apply without a git working tree",
+			Hint: "Run pull --apply inside a working tree, or omit --apply to update a branch.",
+			Code: "no_worktree",
+		}
+	}
+	repoRoot, err := localGitOut(ctx, repoDir, "rev-parse", "--show-toplevel")
+	if err != nil || repoRoot == "" {
+		repoRoot = repoDir
+	}
+	if existing := unmergedFiles(ctx, repoRoot); len(existing) > 0 {
+		return false, &UserError{
+			Msg:  "this working tree already has unresolved conflicts: " + strings.Join(existing, ", "),
+			Hint: "Resolve the existing conflicts first, then run pull --apply again.",
+			Code: "apply_conflict",
+		}
+	}
+
+	diffBase := reviewBase
+	if diffBase == "" {
+		diffBase = api.EmptyTreeOIDFor(targetCommit)
+	}
+	if displayRef == "" {
+		displayRef = targetCommit
+	}
+	patchPath, patchSize, err := writeDiffPatchToTempFile(ctx, repoRoot, diffBase, targetCommit, displayRef, maxPatchBytes)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.Remove(patchPath) }()
+	if patchSize == 0 {
+		return false, nil
+	}
+	if dirty := checkApplyUnstagedTouchedFiles(ctx, repoRoot, diffBase, targetCommit); len(dirty) > 0 {
+		return false, buildApplyDirtyError(dirty)
+	}
+	patchFile, err := os.Open(patchPath)
+	if err != nil {
+		return false, fmt.Errorf("open temp patch: %w", err)
+	}
+	defer func() { _ = patchFile.Close() }()
+
+	cmd := exec.CommandContext(ctx, "git",
+		"-C", repoRoot,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.quotePath=false",
+		"apply", "--3way", "--whitespace=nowarn",
+	)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	cmd.Stdin = patchFile
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &stdout, max: pullApplyOutputMaxSize}
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: pullApplyOutputMaxSize}
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		combined := stdout.String() + "\n" + stderr.String()
+		if mismatch := parseGitApplyIndexMismatchPaths(combined); len(mismatch) > 0 {
+			return false, buildApplyDirtyError(mismatch)
+		}
+		return false, buildApplyConflictError(ctx, repoRoot, displayRef, combined, err)
+	}
+	return true, nil
+}
+
+func writeDiffPatchToTempFile(ctx context.Context, repoRoot, diffBase, targetCommit, displayRef string, maxBytes int64) (string, int64, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultPullMaxBytes
+	}
+	diffFlags := review.MachineDiffFlags()
+	args := make([]string, 0, 16+len(diffFlags))
+	args = append(args,
+		"-C", repoRoot,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"diff-tree", "-r", "-p", "-M",
+		"--binary", "--full-index",
+	)
+	args = append(args, diffFlags...)
+	args = append(args,
+		"--src-prefix=a/", "--dst-prefix=b/",
+		diffBase, targetCommit, "--",
+	)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.WaitDelay = 2 * time.Second
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", 0, fmt.Errorf("create diff pipe: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: localGitMaxStderrBytes}
+	if err := cmd.Start(); err != nil {
+		return "", 0, &UserError{
+			Msg:  "could not compute diff to apply: " + CleanLine(err.Error()),
+			Hint: "Inspect the fetched changes with git diff " + ShellQuote(displayRef) + ".",
+			Code: "apply_failed",
+		}
+	}
+	tmp, err := os.CreateTemp("", brand.Name+"-apply-*.patch")
+	if err != nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		return "", 0, fmt.Errorf("create temp patch: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	n, err := copyDiffPatch(ctx, cmd, stdout, &stderr, tmp, maxBytes, displayRef)
+	if err != nil {
+		return "", 0, err
+	}
+	cleanup = false
+	return tmpPath, n, nil
+}
+
+func copyDiffPatch(ctx context.Context, cmd *exec.Cmd, stdout io.ReadCloser, stderr *bytes.Buffer, dst io.WriteCloser, maxBytes int64, displayRef string) (int64, error) {
+	n, copyErr := io.Copy(dst, io.LimitReader(stdout, maxBytes+1))
+	closeErr := dst.Close()
+	if n > maxBytes {
+		stopDiffCmd(cmd, stdout)
+		return 0, &UserError{
+			Msg:  fmt.Sprintf("the expanded diff to apply exceeded the %s limit", formatCopySize(maxBytes)),
+			Hint: "Pull into a branch without --apply instead.",
+			Code: "pull_too_big",
+			Kind: KindRefused,
+		}
+	}
+	if copyErr != nil || closeErr != nil {
+		stopDiffCmd(cmd, stdout)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, diffPatchError(stderr, displayRef, copyErr, closeErr)
+	}
+	if waitErr := cmd.Wait(); waitErr != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, diffPatchError(stderr, displayRef, waitErr)
+	}
+	return n, nil
+}
+
+func stopDiffCmd(cmd *exec.Cmd, stdout io.Closer) {
+	_ = stdout.Close()
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	_ = cmd.Wait()
+}
+
+func diffPatchError(stderr *bytes.Buffer, displayRef string, errs ...error) error {
+	detail := strings.TrimSpace(stderr.String())
+	if detail == "" {
+		for _, e := range errs {
+			if e != nil {
+				detail = e.Error()
+				break
+			}
+		}
+	}
+	return &UserError{
+		Msg:  "could not compute diff to apply: " + CleanLine(detail),
+		Hint: "Inspect the fetched changes with git diff " + ShellQuote(displayRef) + ".",
+		Code: "apply_failed",
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -82,6 +83,30 @@ func TestGolden(t *testing.T) {
 			hs.key("down")
 			return hs.m
 		}},
+		{"sandbox_group", func(t *testing.T, w, h int) *Model {
+			hs := sessions(t, w, h)
+			hc := hs.m.hostByName("atlas-dev")
+			if hc != nil && len(hc.sessions) > 0 {
+				hc.sessions[0].Wall = &api.WallInfo{Level: "process", Driver: "process"}
+				primary := hc.sessions[0]
+				hc.sessions = append(hc.sessions,
+					client.Session{
+						ID: "sb-sh1", Name: primary.Name + "-sh", SandboxOf: primary.ID,
+						Agent: "shell", Cwd: primary.Cwd, State: api.StateIdle, Alive: true,
+						Since: primary.Since, CreatedAt: primary.CreatedAt.Add(time.Minute),
+						Wall: primary.Wall,
+					},
+					client.Session{
+						ID: "sb-ag2", Name: primary.Name + "-codex", SandboxOf: primary.ID,
+						Agent: "codex", Cwd: primary.Cwd, State: api.StateWorking, Alive: true,
+						Since: primary.Since, CreatedAt: primary.CreatedAt.Add(2 * time.Minute),
+						Wall: primary.Wall,
+					},
+				)
+				hs.m.syncSel()
+			}
+			return hs.m
+		}},
 		{"debug_mark", func(t *testing.T, w, h int) *Model {
 			hs := sessions(t, w, h)
 			hs.be.debugFile = "/state/debug/client-1.jsonl"
@@ -125,6 +150,12 @@ func TestGolden(t *testing.T) {
 			hs.typeText("te")
 			return hs.m
 		}},
+		{"setup_skip", func(t *testing.T, w, h int) *Model {
+			hs := home(t, w, h)
+			hs.be.state["atlas-dev"].setupErr = api.CodeSetupOutside
+			hs.key("n", "enter")
+			return hs.m
+		}},
 		{"new_session_error", func(t *testing.T, w, h int) *Model {
 			hs := home(t, w, h)
 			hs.be.state["atlas-dev"].newErr = &client.UserError{Msg: "aider is not installed on this host", Hint: "Install it on the host, then try again."}
@@ -154,6 +185,12 @@ func TestGolden(t *testing.T) {
 			hs.typeText("ses")
 			return hs.m
 		}},
+		{"palette_peek", func(t *testing.T, w, h int) *Model {
+			hs := sessions(t, w, h)
+			hs.key("ctrl+o")
+			hs.typeText("peek")
+			return hs.m
+		}},
 		{"help", func(t *testing.T, w, h int) *Model {
 			hs := sessions(t, w, h)
 			hs.key("?")
@@ -162,6 +199,12 @@ func TestGolden(t *testing.T) {
 		{"preview", func(t *testing.T, w, h int) *Model {
 			hs := sessions(t, w, h)
 			hs.key("space")
+			return hs.m
+		}},
+		{"policy", func(t *testing.T, w, h int) *Model {
+			hs := newHarness(t, policyTestBackend(), w, h)
+			hs.m.motion = false
+			hs.key("enter", "p")
 			return hs.m
 		}},
 		{"details", func(t *testing.T, w, h int) *Model {
@@ -224,6 +267,55 @@ func TestGolden(t *testing.T) {
 			hs.key("a")
 			hs.typeText("pi@raspberry")
 			hs.key("enter", "enter", "enter")
+			return hs.m
+		}},
+		{"wizard_sandboxes", func(t *testing.T, w, h int) *Model {
+			hs := newHarness(t, newFakeBackend(), w, h)
+			wz := newWizard()
+			wz.host = client.Host{Name: "box", SSH: "me@box", Trusted: true}
+			wz.saved = true
+			wz.step = wzSandboxes
+			wz.sandboxAttempted = true
+			probe := api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0", User: "me",
+				UserManager: true, Linger: true, HasSetfacl: true, Sudo: true,
+				KVM:   api.KVM{Present: true, Usable: false, Mode: "crw-rw----", Group: "kvm"},
+				Bwrap: true, BwrapVersion: "0.11.0", LandlockABI: 6, Seccomp: true, UserNS: true,
+				Walls: []api.WallProbe{
+					{Driver: "chv", Level: api.LevelMicroVM, OK: false, Facts: map[string]string{"kvm": "present", "kvm_usable": "false"}},
+					{Driver: "process", Level: api.LevelProcess, Version: "0.11.0", OK: true},
+				},
+			}
+			rt := api.RuntimeStatus{Items: []api.RuntimeItem{{Kind: "vmm", Name: "cloud-hypervisor", Arch: "amd64"}}}
+			wz.sandboxProbe = &probe
+			wz.sandboxRT = rt
+			wz.rootPlan = client.PlanRootSteps(probe, rt)
+			wz.checks = sandboxProbeChecks(probe, rt, wz.rootPlan, false, 140*time.Millisecond)
+			hs.m.modal = wz
+			return hs.m
+		}},
+		{"wizard_root_step", func(t *testing.T, w, h int) *Model {
+			hs := newHarness(t, newFakeBackend(), w, h)
+			wz := newWizard()
+			wz.host = client.Host{Name: "box", SSH: "me@box", Trusted: true}
+			wz.saved = true
+			wz.step = wzRootStep
+			wz.sandboxAttempted = true
+			probe := api.CapProbe{
+				OS: "linux", Arch: "amd64", Kernel: "6.12.0", User: "me",
+				UserManager: true, Linger: true, HasSetfacl: true, Sudo: true,
+				KVM:   api.KVM{Present: true, Usable: false, Mode: "crw-rw----", Group: "kvm"},
+				Bwrap: true, BwrapVersion: "0.11.0", LandlockABI: 6, Seccomp: true, UserNS: true,
+				Walls: []api.WallProbe{
+					{Driver: "chv", Level: api.LevelMicroVM, OK: false, Facts: map[string]string{"kvm": "present", "kvm_usable": "false"}},
+					{Driver: "process", Level: api.LevelProcess, Version: "0.11.0", OK: true},
+				},
+			}
+			rt := api.RuntimeStatus{Items: []api.RuntimeItem{{Kind: "vmm", Name: "cloud-hypervisor", Arch: "amd64"}}}
+			wz.sandboxProbe = &probe
+			wz.sandboxRT = rt
+			wz.rootPlan = client.PlanRootSteps(probe, rt)
+			hs.m.modal = wz
 			return hs.m
 		}},
 	}

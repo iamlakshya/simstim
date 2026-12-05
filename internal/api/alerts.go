@@ -38,6 +38,9 @@ type AlertDestination struct {
 	TokenFile string `json:"token_file,omitempty" toml:"token_file,omitempty"`
 	// Priority is the ntfy priority: 1 to 5, or min, low, default, high, urgent.
 	Priority string `json:"priority,omitempty" toml:"priority,omitempty"`
+	// Click is an optional link opened when a user taps an ntfy alert,
+	// such as "ssh://me@my-vps.example.com" to open a phone SSH app.
+	Click string `json:"click,omitempty" toml:"click,omitempty"`
 	// Format is the webhook's body: "json" (the event), "slack" or "discord".
 	Format string `json:"format,omitempty" toml:"format,omitempty"`
 	// Headers are extra HTTP headers for a webhook.
@@ -97,4 +100,53 @@ type AlertLogEntry struct {
 	Skipped string    `json:"skipped,omitempty"` // why the event was not sent
 	MS      int64     `json:"ms,omitempty"`
 	Output  string    `json:"output,omitempty"` // a command's output, cut short
+}
+
+// AlertEventKind describes one configurable host alert event kind shared by
+// the CLI help, shell completion, and host alert dispatcher.
+type AlertEventKind struct {
+	Name    string
+	Summary string
+}
+
+var alertEventKinds = []AlertEventKind{
+	{Name: "needs_input", Summary: "Agent is waiting for input"},
+	{Name: "turn_done", Summary: "Agent finished a turn"},
+	{Name: "exited", Summary: "Agent exited"},
+	{Name: "failed", Summary: "Agent failed"},
+	{Name: "oom", Summary: "Session hit its memory cap"},
+	{Name: "memory", Summary: "Session memory warning"},
+	{Name: "started", Summary: "Session started"},
+	{Name: "restored", Summary: "Session restored after restart"},
+	{Name: "link_silent", Summary: "Guest init stopped sending heartbeats"},
+	{Name: "model_budget", Summary: "Session reached its model token budget"},
+	{Name: "disk_full", Summary: "Session exceeded disk cap or host disk is low"},
+	{Name: "wall_downgraded", Summary: "Session started below its host's wall floor"},
+	{Name: "egress_blocked", Summary: "Outbound request blocked or held"},
+	{Name: "secret_minted", Summary: "Bound host returned a new credential"},
+	{Name: "secret_exposed", Summary: "Walled session started with an exposed secret"},
+	{Name: "secret_misuse", Summary: "Sentinel, foreign credential or decoy used"},
+	{Name: "sandbox_ready", Summary: "Sandbox started and guest init answered"},
+	{Name: "sandbox_stopped", Summary: "Sandbox stopped"},
+	{Name: "sandbox_error", Summary: "Sandbox failed to start or wall failed"},
+	{Name: "health_degraded", Summary: "Host health degraded"},
+	{Name: "health_recovered", Summary: "Host health recovered"},
+	{Name: "setup_done", Summary: "Repository setup script finished"},
+	{Name: "setup_failed", Summary: "Repository setup script failed"},
+}
+
+// AlertEventKinds returns a copy of the configurable alert event catalogue.
+func AlertEventKinds() []AlertEventKind {
+	out := make([]AlertEventKind, len(alertEventKinds))
+	copy(out, alertEventKinds)
+	return out
+}
+
+// AlertEventNames returns the configurable alert event names in catalogue order.
+func AlertEventNames() []string {
+	out := make([]string, len(alertEventKinds))
+	for i, k := range alertEventKinds {
+		out[i] = k.Name
+	}
+	return out
 }

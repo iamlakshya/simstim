@@ -23,8 +23,10 @@ type Modes struct {
 	// Kitty keyboard flag stacks, for the main and the alternate screen.
 	KittyMain []int
 	KittyAlt  []int
-	// KittySet is true when the session used CSI = … u outside any push.
-	KittySet bool
+	// KittyMainSetFlags and KittyAltSetFlags hold the flags set by CSI = f u
+	// outside any push on each screen, or 0.
+	KittyMainSetFlags int
+	KittyAltSetFlags  int
 	// ModifyOtherKeys is the xterm modifyOtherKeys level, or -1.
 	ModifyOtherKeys int
 	// CursorShape is the DECSCUSR value, or -1.
@@ -64,8 +66,11 @@ func (t *Tracker) Reset() {
 
 // Feed reads more output.
 func (t *Tracker) Feed(p []byte) {
-	t.p.Feed(p, t.token)
+	t.p.feedTracker(p, t)
 }
+
+// Pending reports whether an incomplete escape sequence is buffered.
+func (t *Tracker) Pending() bool { return t.p.Pending() }
 
 func (t *Tracker) kitty() *[]int {
 	if t.M.AltScreen {
@@ -74,43 +79,38 @@ func (t *Tracker) kitty() *[]int {
 	return &t.M.KittyMain
 }
 
-func (t *Tracker) token(tok Token) {
-	switch tok.Kind {
-	case CSI:
-		t.csiToken(tok)
-	case Esc:
-		t.escToken(tok)
-	case OSC:
-		t.oscToken(tok)
-	default:
-		// Text, DCS and other strings change no mode the tracker keeps.
+func (t *Tracker) kittySetFlags() *int {
+	if t.M.AltScreen {
+		return &t.M.KittyAltSetFlags
 	}
+	return &t.M.KittyMainSetFlags
 }
 
 // csiToken handles the control sequences that set modes.
 func (t *Tracker) csiToken(tok Token) {
 	m := &t.M
 	plain := len(tok.Intermediate) == 0
+	var buf [8]int
 	switch {
 	case tok.Prefix == '?' && (tok.Final == 'h' || tok.Final == 'l') && plain:
-		t.privateModes(Ints(tok.Params), tok.Final == 'h')
+		t.privateModes(appendInts(buf[:0], tok.Params), tok.Final == 'h')
 	case tok.Prefix == 0 && (tok.Final == 'h' || tok.Final == 'l') && plain:
-		for _, n := range Ints(tok.Params) {
+		for _, n := range appendInts(buf[:0], tok.Params) {
 			if n == 4 {
 				m.Insert = tok.Final == 'h'
 			}
 		}
 	case tok.Final == 'u' && plain:
-		t.kittyKeys(tok.Prefix, Ints(tok.Params))
+		t.kittyKeys(tok.Prefix, appendInts(buf[:0], tok.Params))
 	case tok.Prefix == '>' && (tok.Final == 'm' || tok.Final == 'n'):
-		t.modifyOtherKeys(tok.Final, Ints(tok.Params))
+		t.modifyOtherKeys(tok.Final, appendInts(buf[:0], tok.Params))
 	case tok.Prefix == 0 && tok.Final == 'q' && bytes.Equal(tok.Intermediate, []byte(" ")):
 		m.CursorShape = -1
-		if v := Ints(tok.Params); len(v) > 0 && v[0] > 0 {
+		if v := appendInts(buf[:0], tok.Params); len(v) > 0 && v[0] > 0 {
 			m.CursorShape = v[0]
 		}
 	case tok.Prefix == 0 && tok.Final == 'r' && plain:
-		v := Ints(tok.Params)
+		v := appendInts(buf[:0], tok.Params)
 		m.ScrollTop, m.ScrollBottom = 0, 0
 		if len(v) >= 2 && v[0] > 0 && v[1] > 0 {
 			m.ScrollTop, m.ScrollBottom = v[0], v[1]
@@ -140,6 +140,7 @@ func (t *Tracker) privateModes(modes []int, on bool) {
 		case 1049, 1047, 47:
 			if on && !m.AltScreen {
 				m.KittyAlt = nil
+				m.KittyAltSetFlags = 0
 			}
 			m.AltScreen = on
 		default:
@@ -173,10 +174,26 @@ func (t *Tracker) kittyKeys(prefix byte, v []int) {
 			*st = (*st)[:len(*st)-n]
 		}
 	case '=':
-		if f := first(0); len(*st) > 0 {
-			(*st)[len(*st)-1] = f
+		f := first(0)
+		mode := 1
+		if len(v) >= 2 && v[1] > 0 {
+			mode = v[1]
+		}
+		apply := func(cur int) int {
+			switch mode {
+			case 2:
+				return cur | f
+			case 3:
+				return cur &^ f
+			default:
+				return f
+			}
+		}
+		if len(*st) > 0 {
+			(*st)[len(*st)-1] = apply((*st)[len(*st)-1])
 		} else {
-			t.M.KittySet = f != 0
+			sf := t.kittySetFlags()
+			*sf = apply(*sf)
 		}
 	}
 }
@@ -187,9 +204,12 @@ func (t *Tracker) softReset() {
 	m := &t.M
 	alt := m.AltScreen
 	main, altStack := m.KittyMain, m.KittyAlt
+	mainSet, altSet := m.KittyMainSetFlags, m.KittyAltSetFlags
 	colors, title := m.Colors, m.Title
 	t.Reset()
-	m.AltScreen, m.KittyMain, m.KittyAlt, m.Colors, m.Title = alt, main, altStack, colors, title
+	m.AltScreen, m.KittyMain, m.KittyAlt = alt, main, altStack
+	m.KittyMainSetFlags, m.KittyAltSetFlags = mainSet, altSet
+	m.Colors, m.Title = colors, title
 }
 
 // escToken handles the keypad modes and RIS.
@@ -213,15 +233,19 @@ func (t *Tracker) oscToken(tok Token) {
 	num, rest, _ := bytes.Cut(tok.Payload, []byte(";"))
 	switch string(num) {
 	case "0", "2":
-		m.Title = append([]byte(nil), tok.Raw...)
+		m.Title = ended(tok.Raw)
 	case "10", "11", "12", "17", "19":
 		if !bytes.HasSuffix(rest, []byte("?")) {
-			m.Colors[string(num)] = append([]byte(nil), tok.Raw...)
+			m.Colors[string(num)] = ended(tok.Raw)
 		}
 	case "4":
 		if !bytes.Contains(rest, []byte("?")) {
-			idx, _, _ := bytes.Cut(rest, []byte(";"))
-			m.Colors["4;"+string(idx)] = append([]byte(nil), tok.Raw...)
+			idx, val, ok := bytes.Cut(rest, []byte(";"))
+			if ok && len(val) > 0 {
+				if n, ok := parsePaletteIndex(idx); ok {
+					m.Colors["4;"+strconv.Itoa(n)] = ended(tok.Raw)
+				}
+			}
 		}
 	case "104":
 		for k := range m.Colors {
@@ -236,6 +260,34 @@ func (t *Tracker) oscToken(tok Token) {
 	}
 }
 
+// parsePaletteIndex accepts decimal OSC 4 palette indices 0..255.
+func parsePaletteIndex(idx []byte) (int, bool) {
+	if len(idx) == 0 || len(idx) > 3 {
+		return 0, false
+	}
+	n := 0
+	for _, b := range idx {
+		if b < '0' || b > '9' {
+			return 0, false
+		}
+		n = n*10 + int(b-'0')
+	}
+	if n > 255 {
+		return 0, false
+	}
+	return n, true
+}
+
+// ended is a copy of an OSC sequence to send again, with an ST when an ESC
+// that started the next sequence ended it.
+func ended(raw []byte) []byte {
+	out := append([]byte(nil), raw...)
+	if !bytes.HasSuffix(out, []byte("\a")) && !bytes.HasSuffix(out, []byte("\x1b\\")) {
+		out = append(out, "\x1b\\"...)
+	}
+	return out
+}
+
 func csi(b *bytes.Buffer, s string) { b.WriteString("\x1b[" + s) }
 
 // ResetSequence returns the sequence that undoes every change the session made,
@@ -247,12 +299,15 @@ func (m *Modes) ResetSequence() []byte {
 		if n := len(m.KittyAlt); n > 0 {
 			csi(&b, fmt.Sprintf("<%du", n))
 		}
+		if m.KittyAltSetFlags != 0 {
+			csi(&b, "=0;1u")
+		}
 		csi(&b, "?1049l")
 	}
 	if n := len(m.KittyMain); n > 0 {
 		csi(&b, fmt.Sprintf("<%du", n))
 	}
-	if m.KittySet {
+	if m.KittyMainSetFlags != 0 {
 		csi(&b, "=0;1u")
 	}
 	// Mouse, focus and paste modes: turn all of them off, which is always safe.
@@ -293,7 +348,7 @@ func (m *Modes) ResetSequence() []byte {
 	}
 	csi(&b, "?25h")
 	if len(m.Colors) > 0 {
-		b.WriteString("\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\")
+		b.WriteString("\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]117\x1b\\\x1b]119\x1b\\")
 	}
 	if m.Pointer {
 		b.WriteString("\x1b]22;\x1b\\")
@@ -306,14 +361,17 @@ func (m *Modes) ResetSequence() []byte {
 // for a reattach that continues from the bytes the terminal already shows.
 func (m *Modes) RestoreSequence() []byte {
 	var b bytes.Buffer
+	if m.KittyMainSetFlags != 0 {
+		csi(&b, fmt.Sprintf("=%d;1u", m.KittyMainSetFlags))
+	}
 	for _, f := range m.KittyMain {
 		csi(&b, ">"+strconv.Itoa(f)+"u")
 	}
-	if m.KittySet && len(m.KittyMain) == 0 {
-		csi(&b, "=1;1u")
-	}
 	if m.AltScreen {
 		csi(&b, "?1049h")
+		if m.KittyAltSetFlags != 0 {
+			csi(&b, fmt.Sprintf("=%d;1u", m.KittyAltSetFlags))
+		}
 		for _, f := range m.KittyAlt {
 			csi(&b, ">"+strconv.Itoa(f)+"u")
 		}

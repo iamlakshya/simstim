@@ -1,21 +1,17 @@
 package host
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"sort"
-	"strings"
 	"time"
 
-	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/none"
 )
 
 // RestoreResult is one session that restore looked at.
@@ -27,13 +23,43 @@ type RestoreResult = api.RestoreResult
 // A turn that was running is not resumed.
 func Restore(all bool) []RestoreResult {
 	boot := BootID()
-	entries, _ := os.ReadDir(paths.SessionsDir())
-	var out []RestoreResult
-	for _, e := range entries {
-		if !e.IsDir() {
+	ids, err := listSessionIDs()
+	if err != nil {
+		return []RestoreResult{{
+			Action: "failed",
+			Why:    "cannot list sessions: " + err.Error(),
+			Hint:   "Check permissions on the host state folder.",
+		}}
+	}
+	sort.Strings(ids)
+	childrenByPrimary := map[string][]string{}
+	preloaded := make(map[string]*Manifest, len(ids))
+	preloadErr := map[string]error{}
+	for _, id := range ids {
+		m, lerr := LoadManifest(id)
+		if lerr != nil {
+			if !errors.Is(lerr, os.ErrNotExist) {
+				preloadErr[id] = lerr
+			}
 			continue
 		}
-		if r, ok := restoreOne(e.Name(), boot, all); ok {
+		preloaded[id] = m
+		if m.SandboxOf != "" {
+			childrenByPrimary[m.SandboxOf] = append(childrenByPrimary[m.SandboxOf], id)
+		}
+	}
+	admitIdx := &admitFootprintIndex{}
+	var out []RestoreResult
+	for _, id := range ids {
+		if lerr, bad := preloadErr[id]; bad {
+			out = append(out, unreadableRestoreResult(id, lerr))
+			continue
+		}
+		m := preloaded[id]
+		if m == nil || m.SandboxOf != "" {
+			continue
+		}
+		if r, ok := restoreOneWith(id, m, boot, all, admitIdx, childrenByPrimary[id], true); ok {
 			out = append(out, r)
 		}
 	}
@@ -41,12 +67,30 @@ func Restore(all bool) []RestoreResult {
 	return out
 }
 
-// restoreOne looks at one session for Restore, under the session's lock.
+func unreadableRestoreResult(id string, err error) RestoreResult {
+	return RestoreResult{
+		ID:     id,
+		Action: "failed",
+		Why:    "cannot read manifest: " + err.Error(),
+		Hint:   "Inspect or remove " + homeRel(paths.Manifest(id), "") + " on the host.",
+	}
+}
+
+// restoreOneWith looks at one session for Restore, under the session's lock.
 // It reports false for a session to leave out of the results: one whose
-// holder runs, or one without a manifest.
-func restoreOne(id, boot string, all bool) (RestoreResult, bool) {
-	m, err := LoadManifest(id)
-	if err != nil {
+// holder runs, or one whose manifest vanished concurrently.
+func restoreOneWith(id string, m *Manifest, boot string, all bool, admitIdx *admitFootprintIndex, knownChildren []string, hasKnownChildren bool) (RestoreResult, bool) {
+	if m == nil {
+		var err error
+		m, err = LoadManifest(id)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return RestoreResult{}, false
+			}
+			return unreadableRestoreResult(id, err), true
+		}
+	}
+	if m.SandboxOf != "" {
 		return RestoreResult{}, false
 	}
 	r := RestoreResult{ID: id, Name: m.Name}
@@ -58,30 +102,112 @@ func restoreOne(id, boot string, all bool) (RestoreResult, bool) {
 	defer unlock()
 	// Read it again under the lock: a resume may have changed it.
 	if m, err = LoadManifest(id); err != nil {
-		return RestoreResult{}, false
+		if errors.Is(err, os.ErrNotExist) {
+			return RestoreResult{}, false
+		}
+		return unreadableRestoreResult(id, err), true
 	}
 	switch {
 	case alive(id):
 		return r, false
-	case m.Status.State == StateExited || m.Status.State == StateErrored:
+	case m.ForkCopyPending:
+		r.Action, r.Why = "skipped", "fork copy did not finish"
+	case m.HasUnconfirmedStop():
+		r.Action, r.Why = "skipped", "previous sandbox stop did not confirm exit"
+	case m.Status.State == StateExited || (m.Status.State == StateErrored && !api.IsStatusSequenceSource(m.Status.Source)):
 		r.Action, r.Why = "skipped", "the agent had ended"
+	case m.Status.State == StateStopped && !all:
+		r.Action, r.Why = "skipped", "the session was stopped (use --all or resume)"
 	case m.Restart.Policy != "resume":
 		r.Action, r.Why = "skipped", "restart policy is "+m.Restart.Policy
 	case !all && m.Run.BootID == boot:
 		r.Action, r.Why = "skipped", "no restart since it stopped (use --all)"
 	case m.Restart.MaxAttempts > 0 && m.Run.RespawnCount >= m.Restart.MaxAttempts:
 		r.Action, r.Why = "skipped", fmt.Sprintf("already restored %d times", m.Run.RespawnCount)
-	default:
-		m.Run.RespawnCount++
-		argv, why, err := startAgain(m, again{label: restoredLabel, reason: "restored after a host restart"})
-		r.Argv = argv
-		if err != nil {
-			r.Action, r.Why = "failed", err.Error()
-			break
+	case !all && isMicroVM(m) && m.Status.State != StateWorking && m.Status.State != StateStarting:
+		// Lazy restore (spec 6.8, P3.6): a microvm that was not actively working
+		// before the host reboot stays stopped until attach or resume wakes it,
+		// so idle microvms use no RAM after a reboot.
+		m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+		m.Guest = nil
+		m.Status = Status{
+			State:  StateStopped,
+			Since:  time.Now().UTC(),
+			Source: "system",
+			Reason: "stopped after host restart (attach to wake)",
 		}
-		r.Action, r.Why = "restored", why
+		if err := m.Save(); err != nil {
+			r.Action, r.Why = "failed", "cannot save stopped session: "+err.Error()
+			r.Hint = "Check disk space and permissions on the host state folder."
+		} else {
+			r.Action, r.Why = "stopped", "lazy restore: wakes on attach"
+		}
+	default:
+		runRestoreStartWith(m, boot, &r, admitIdx, knownChildren, hasKnownChildren)
 	}
 	return r, true
+}
+
+func runRestoreStart(m *Manifest, boot string, r *RestoreResult) {
+	runRestoreStartWith(m, boot, r, nil, nil, false)
+}
+
+func runRestoreStartWith(m *Manifest, boot string, r *RestoreResult, admitIdx *admitFootprintIndex, knownChildren []string, hasKnownChildren bool) {
+	reason := "restored after a host restart"
+	if m.Status.State == StateStopped {
+		reason = "restored from stopped state"
+	}
+	m.Run.RespawnCount++
+	if len(m.CopyIn) > 0 {
+		m.CopiesPending = true
+	}
+	argv, why, err := startAgain(m, again{
+		label:            restoredLabel,
+		reason:           reason,
+		skipDrain:        true,
+		admitIndex:       admitIdx,
+		knownChildren:    knownChildren,
+		hasKnownChildren: hasKnownChildren,
+	})
+	r.Argv = argv
+	if err != nil {
+		var pe *proto.Error
+		if errors.As(err, &pe) && pe.Code == api.CodeNoRoom {
+			// Admission refused the session at boot: leave it stopped rather
+			// than lost so it uses no room and can wake once room frees up
+			// (isolation spec 14.10.3).
+			if m.Run.RespawnCount > 0 {
+				m.Run.RespawnCount--
+			}
+			m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+			m.Run.BootID = boot
+			m.Guest = nil
+			m.Status = Status{
+				State:  StateStopped,
+				Since:  time.Now().UTC(),
+				Source: "system",
+				Reason: "stopped after host restart: " + pe.Message,
+			}
+			if serr := m.Save(); serr != nil {
+				r.Action, r.Why = "failed", fmt.Sprintf("admission refused (%s) and could not save stopped session: %v", pe.Message, serr)
+				r.Hint = "Check disk space and permissions on the host state folder."
+				return
+			}
+			r.Action, r.Why, r.Hint = "stopped", pe.Message, pe.Hint
+			return
+		}
+		r.Action, r.Why = "failed", err.Error()
+		if errors.As(err, &pe) {
+			r.Hint = pe.Hint
+		}
+		return
+	}
+	r.Action, r.Why = "restored", why
+	if mm, merr := LoadManifest(m.ID); merr == nil {
+		if fb := MemoryFallbackReason(mm); fb != "" {
+			r.Why = why + " (memory could not be restored: " + fb + ")"
+		}
+	}
 }
 
 // again says why a session's agent starts again: restore after a host
@@ -94,6 +220,25 @@ type again struct {
 	reason string
 	// secrets go to the new holder before it starts the agent.
 	secrets map[string]api.Secret
+	// skipDrain skips the draining check during boot restore (spec 14.10.3).
+	skipDrain bool
+	// skipWakeChild, when set, names a child session being resumed directly
+	// under primary-then-child locks so wakeSandboxChildren skips automatically
+	// waking it a second time.
+	skipWakeChild string
+	// afterAdmit runs after admission and manifest save succeed and before
+	// launching the holder or supervisor (for committing staged mirror-home).
+	afterAdmit       func() error
+	admitIndex       *admitFootprintIndex
+	knownChildren    []string
+	hasKnownChildren bool
+}
+
+func (a again) admitVerb() string {
+	if a.label == resumedLabel {
+		return "resume"
+	}
+	return "restore"
 }
 
 // startAgain starts the agent of session m again, in a new holder. It runs
@@ -103,126 +248,165 @@ type again struct {
 // returns the command and what it does, such as "continued the latest
 // conversation in its folder".
 func startAgain(m *Manifest, a again) (argv []string, why string, err error) {
-	argv, why = resumeArgv(m)
+	argv, why, err = resumeArgv(m)
+	if err != nil {
+		return nil, why, err
+	}
+	dropUnusableID(m)
 	m.Agent.Argv = argv
-	m.RunHook = m.ResumeHook
+	m.Agent.LaunchArgv = nil
+	now := time.Now().UTC()
+	if !isWalled(m) {
+		ensureUnwalledWallRecord(m, now)
+	}
+	m.RunHook = resumeHook(m)
 	m.Run.BootID = BootID()
-	// The old processes are gone. The new holder records its own.
-	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
-	m.Limits.MemoryMax = sessionMemoryMax(m.Limits.MemoryAsked)
+	// The old processes are gone. The new holder or supervisor records its own.
+	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit, m.Run.StopUnconfirmed = 0, 0, "", false
+	m.Guest = nil
+	m.DebugUntil = nil
+	m.Limits = resolveStartAgainLimits(m)
 	// To the nanosecond: the holder compares it with the last start, which
 	// can be in the same second. The other label goes: after a restore
 	// that failed to start the agent, a resume must not look like one.
-	now := time.Now().UTC()
 	delete(m.Labels, restoredLabel)
 	delete(m.Labels, resumedLabel)
+	delete(m.Labels, MemoryRestoredLabel)
+	delete(m.Labels, MemoryFallbackLabel)
 	m.Labels = withLabel(m.Labels, a.label, now.Format(time.RFC3339Nano))
 	m.Status = Status{State: StateStarting, Since: now, Reason: a.reason + ": " + why}
-	if err := m.Save(); err != nil {
+	var prevManifest *Manifest
+	if a.afterAdmit != nil {
+		prevManifest, _ = LoadManifest(m.ID)
+	}
+	admitted, err := admitOrSaveStartAgain(m, a)
+	if err != nil {
 		return argv, why, err
 	}
-	if err := launchHolder(m); err != nil {
+	if a.afterAdmit != nil {
+		if err := a.afterAdmit(); err != nil {
+			if prevManifest == nil || prevManifest.Save() != nil {
+				releaseAdmittedReservation(m, err)
+			}
+			a.admitIndex.drop(m.ID)
+			return argv, why, err
+		}
+	}
+	if err := startSessionProc(m); err != nil {
+		releaseAdmittedReservation(m, err)
+		a.admitIndex.drop(m.ID)
 		return argv, why, err
 	}
 	if err := deliverSecrets(m.ID, a.secrets); err != nil {
+		if cerr := cleanupFailedRestart(m, admitted, err, a.admitIndex); cerr != nil {
+			return argv, why, cerr
+		}
 		return argv, why, err
 	}
 	// The holder answers on its socket before it starts the agent, as New
 	// knows too: wait for the start before saying it worked.
-	if mm := waitStarted(m.ID, 5*time.Second); mm != nil && mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
-		return argv, why, errors.New(mm.Status.Reason)
+	if mm := waitStarted(m.ID, waitStartTimeout(m)); mm != nil {
+		a.admitIndex.recordManifest(mm, time.Now().UTC())
+		if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
+			return argv, why, erroredStartError(mm, sessionLogPath(mm), 0)
+		}
+		if WasMemoryRestored(mm) {
+			why = "restored from memory snapshot"
+		}
+	} else {
+		a.admitIndex.recordManifest(m, time.Now().UTC())
+	}
+	if m.SandboxOf == "" && usesSupervisor(m) {
+		wakeSandboxChildrenWith(m.ID, a.skipWakeChild, a.knownChildren, a.hasKnownChildren)
 	}
 	return argv, why, nil
 }
 
-// resumeArgv picks how to bring an agent back, in this order:
-//
-//  1. the agent's resume command with its own session ID, when the table
-//     gives a resume command and the session recorded an ID;
-//  2. the command that the user gave the session, if any;
-//  3. the agent's continue command: "continue the latest in this folder";
-//  4. a fresh start with the command of the last start.
-//
-// A resume by ID keeps the conversation, but drops the extra arguments of
-// the user's own command, as before Command. The user's command comes from
-// Command, which no start changes. An older manifest has no Command: a
-// command without an agent then starts fresh from Argv, which still holds it.
-func resumeArgv(m *Manifest) ([]string, string) {
-	vars := map[string]string{"agent_session_id": m.Agent.AgentSessionID}
-	var argv []string
-	why := "started fresh"
-	switch {
-	case m.Agent.AgentSessionID != "" && len(m.Agent.ResumeArgv) > 0:
-		argv, why = agents.Expand(m.Agent.ResumeArgv, vars), "resumed its own session "+m.Agent.AgentSessionID
-	case len(m.Agent.Command) > 0:
-		argv, why = slices.Clone(m.Agent.Command), "started its own command again"
-	case len(m.Agent.ContinueArgv) > 0:
-		argv, why = append([]string(nil), m.Agent.ContinueArgv...), "continued the latest conversation in its folder"
-	default:
-		argv = append([]string(nil), m.Agent.Argv...)
-	}
-	for i, s := range argv {
-		if s == "$SHELL" {
-			argv[i] = LoginShell()
+func ensureUnwalledWallRecord(m *Manifest, now time.Time) {
+	// Sessions started before P6.3 had no Wall record; restoring or
+	// resuming them moves them onto the supervisor path via the none driver
+	// (isolation spec 21.6).
+	if m.Wall == nil {
+		m.Wall = &WallRecord{
+			Level:   api.LevelNone,
+			Driver:  none.DriverName,
+			Version: version.Version,
+			At:      now,
 		}
-	}
-	return append(append(argv, m.Agent.Hooks...), m.Agent.Inline...), why
-}
-
-func withLabel(l map[string]string, k, v string) map[string]string {
-	if l == nil {
-		l = map[string]string{}
-	}
-	l[k] = v
-	return l
-}
-
-// restoreUnit is the systemd user unit that runs restore at boot.
-func restoreUnit() string { return brand.Name + "-restore.service" }
-
-// restoreUnitText is the restore unit's file.
-func restoreUnitText() string {
-	return fmt.Sprintf(`[Unit]
-Description=Restore %s sessions after a restart
-After=default.target
-
-[Service]
-Type=oneshot
-ExecStart=%s restore
-
-[Install]
-WantedBy=default.target
-`, brand.DisplayName, currentHelper())
-}
-
-// InstallRestoreUnit writes and enables the boot-time restore unit.
-func InstallRestoreUnit() Check {
-	c := Check{Name: "restore after restart"}
-	if !SystemdUser() {
-		c.Detail = "no systemd user manager; sessions are not restored after a restart"
-		return c
-	}
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".config", "systemd", "user")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		c.Detail = err.Error()
-		return c
-	}
-	unit := restoreUnitText()
-	path := filepath.Join(dir, restoreUnit())
-	if old, err := os.ReadFile(path); err != nil || string(old) != unit {
-		//nolint:gosec // G306: systemd warns about a unit file that others cannot read; its text is public through systemd anyway
-		if err := os.WriteFile(path, []byte(unit), 0o644); err != nil {
-			c.Detail = err.Error()
-			return c
+	} else {
+		wCopy := *m.Wall
+		wCopy.Level = api.LevelNone
+		wCopy.Driver = none.DriverName
+		if wCopy.Version == "" {
+			wCopy.Version = version.Version
 		}
-		_ = exec.CommandContext(context.Background(), "systemctl", "--user", "daemon-reload").Run()
+		m.Wall = &wCopy
 	}
-	out, err := exec.CommandContext(context.Background(), "systemctl", "--user", "enable", restoreUnit()).CombinedOutput()
-	if err != nil {
-		c.Detail = "could not enable it: " + strings.TrimSpace(string(out))
-		return c
+	m.Env = withHookSocketPath(m.Env, paths.GuestHookSocket(m.ID))
+}
+
+func admitOrSaveStartAgain(m *Manifest, a again) (bool, error) {
+	if isWalled(m) && m.SandboxOf == "" {
+		if err := admitSandboxWith(m, admitOptions{
+			Verb:         a.admitVerb(),
+			Count:        1,
+			SkipDrain:    a.skipDrain,
+			StatusReason: m.Status.Reason,
+			Footprint:    a.admitIndex,
+		}); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
-	c.OK, c.Detail = true, "sessions come back after a host restart"
-	return c
+	return false, publishUnwalledManifest(m, a.skipDrain, nil)
+}
+
+func cleanupFailedRestart(m *Manifest, admitted bool, cause error, admitIdx *admitFootprintIndex) error {
+	target := mergeLaunchedRuntime(m)
+	if stopErr := stopHolderChecked(m.ID, target); stopErr != nil {
+		// Shutdown was not confirmed: preserve runtime identity and admission
+		// reservation instead of marking errored and releasing host room.
+		return fmt.Errorf("%w (could not confirm shutdown of %s: %w)", cause, m.ID, stopErr)
+	}
+	admitIdx.drop(m.ID)
+	if admitted {
+		releaseAdmittedReservation(m, cause)
+		return nil
+	}
+	m.Run.HolderPID, m.Run.AgentPID, m.Run.Unit = 0, 0, ""
+	m.Status = Status{State: StateErrored, Since: time.Now().UTC(), Source: "host", Reason: cause.Error()}
+	_ = m.Save()
+	return nil
+}
+
+func mergeLaunchedRuntime(launched *Manifest) *Manifest {
+	if launched == nil {
+		return nil
+	}
+	target, err := LoadManifest(launched.ID)
+	if err != nil || target == nil {
+		return launched
+	}
+	cp := *target
+	if cp.Run.Unit == "" && launched.Run.Unit != "" {
+		cp.Run.Unit = launched.Run.Unit
+	}
+	if cp.Run.HolderPID == 0 && launched.Run.HolderPID > 0 {
+		cp.Run.HolderPID = launched.Run.HolderPID
+	}
+	return &cp
+}
+
+// resumeHook is the hook that runs before the agent of m starts again: the
+// session's resume hook. When that is the repository's own script, the host
+// reads the scripts again first, at the top level of the session's folder
+// (spec 19.2). If their setup hash differs from the one that the session
+// started with, or the session kept none, the script is skipped, and the
+// host's own hook runs, as for a repository that is not trusted. A line in
+// the session's log says so.
+func resumeHook(m *Manifest) string {
+	if isSandboxedWall(m) || isMicroVM(m) {
+		return walledResumeHook(m)
+	}
+	return verifyRepoHook(m, "resume", m.ResumeHook)
 }

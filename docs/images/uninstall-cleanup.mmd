@@ -1,0 +1,17 @@
+flowchart LR
+  accTitle: Clean uninstall order from remote host purge to laptop cleanup
+  accDescr: Left to right flow. First run simstim host rm --purge to stop sessions, remove systemd units, undo recorded footprint changes, check your host baseline and forget the host. Next run simstim ssh-config --remove to remove generated SSH configs. Finally remove the local simstim binary and its config, cache and state folders from your laptop.
+
+  host("1. Purge each host\nhost rm my-server --purge")
+  sshcfg("2. Clean SSH config\nssh-config --remove")
+  local(["3. Remove local files\n~/.local/bin & ~/.config"])
+
+  host --> sshcfg
+  sshcfg --> local
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class host warn
+  class sshcfg session
+  class local laptop

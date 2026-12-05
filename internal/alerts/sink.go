@@ -12,11 +12,14 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/version"
+	"github.com/iamlakshya/simstim/internal/wall/procrun"
 )
 
 // Delivery timings.
@@ -60,11 +63,24 @@ func Target(d api.AlertDestination) string {
 	if d.Type == "command" {
 		run := strings.Join(strings.Fields(d.Run), " ")
 		if len(run) > 60 {
-			run = run[:57] + "…"
+			return truncateUTF8(run, 57)
 		}
 		return run
 	}
 	return RedactURL(d.URL)
+}
+
+// truncateUTF8 trims s to at most maxBytes without splitting a multi-byte UTF-8
+// rune, appending "…" when truncated.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // NewHTTPClient returns the client the HTTP sinks use: a 10 s timeout, and
@@ -76,7 +92,7 @@ func NewHTTPClient() *http.Client {
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			first := via[0].URL
-			if len(via) >= 3 || req.URL.Host != first.Host || (first.Scheme == "https" && req.URL.Scheme != "https") {
+			if len(via) >= 3 || !strings.EqualFold(req.URL.Host, first.Host) || (strings.EqualFold(first.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")) {
 				return http.ErrUseLastResponse
 			}
 			return nil
@@ -153,13 +169,9 @@ func post(client *http.Client, req *http.Request) error {
 	return &statusError{code: resp.StatusCode, body: oneLine(string(body), 200)}
 }
 
-// oneLine makes s fit on one log line of at most n bytes.
+// oneLine makes s fit on one log line of at most n bytes without splitting UTF-8 runes.
 func oneLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > n {
-		s = s[:n] + "…"
-	}
-	return s
+	return truncateUTF8(strings.Join(strings.Fields(s), " "), n)
 }
 
 // headerText makes s safe for an HTTP header: one line, and RFC 2047 encoded
@@ -180,12 +192,6 @@ type ntfySink struct {
 	client *http.Client
 }
 
-var ntfyTags = map[string]string{
-	NeedsInput: "bell", TurnDone: "white_check_mark", Exited: "checkered_flag", Failed: "x",
-	OOM: "warning", Memory: "chart_with_upwards_trend", Started: "arrow_forward", Restored: "arrows_counterclockwise",
-	Test: "test_tube",
-}
-
 func (n *ntfySink) send(ctx context.Context, ev Event) (string, error) {
 	token := n.d.Token
 	if n.d.TokenFile != "" {
@@ -201,8 +207,11 @@ func (n *ntfySink) send(ctx context.Context, ev Event) (string, error) {
 	}
 	req.Header.Set("Title", headerText(brand.DisplayName+" · "+ev.Host))
 	req.Header.Set("Priority", n.priority(ev.Event))
-	req.Header.Set("Tags", ntfyTags[ev.Event])
+	req.Header.Set("Tags", ntfyTagFor(ev.Event))
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	if n.d.Click != "" {
+		req.Header.Set("Click", n.d.Click)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -213,11 +222,7 @@ func (n *ntfySink) priority(kind string) string {
 	if n.d.Priority != "" {
 		return strings.ToLower(n.d.Priority)
 	}
-	switch kind {
-	case NeedsInput, Failed, OOM, Memory:
-		return "high"
-	}
-	return "default"
+	return defaultNtfyPriority(kind)
 }
 
 // webhookSink posts JSON to a web address: the event itself, or a message
@@ -233,11 +238,9 @@ func (w *webhookSink) send(ctx context.Context, ev Event) (string, error) {
 	case "slack":
 		body, _ = json.Marshal(map[string]string{"text": ev.Text()})
 	case "discord":
-		text := ev.Text()
-		if len(text) > 1900 {
-			text = text[:1900] + "…"
-		}
-		body, _ = json.Marshal(map[string]string{"content": text})
+		body, _ = json.Marshal(map[string]string{"content": truncateUTF8(ev.Text(), 1900)})
+	case "otlp":
+		body = ev.OTLPJSON()
 	default:
 		body = ev.JSON()
 	}
@@ -269,17 +272,42 @@ func (c *commandSink) send(ctx context.Context, ev Event) (string, error) {
 	cmd.Stdin = bytes.NewReader(append(ev.JSON(), '\n'))
 	out := &capped{max: maxOutput}
 	cmd.Stdout, cmd.Stderr = out, out
-	ownGroup(cmd)
-	err := cmd.Run()
+	var (
+		guard     procrun.ProcessGuard
+		cancelMu  sync.Mutex
+		cancelErr error
+	)
+	started := make(chan struct{})
+	ownGroup(cmd, &guard, started, &cancelMu, &cancelErr)
+	startErr := cmd.Start()
+	if startErr == nil && cmd.Process != nil {
+		guard.SetPID(cmd.Process.Pid)
+	}
+	close(started)
+	if startErr != nil {
+		return "", fmt.Errorf("the command failed: %w", startErr)
+	}
+	err := guard.Reap(cmd)
+	cancelMu.Lock()
+	cerr := cancelErr
+	cancelMu.Unlock()
 	text := strings.TrimSpace(out.String())
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		if cerr != nil {
+			return text, fmt.Errorf("the command took longer than %s and was stopped (%w)", commandTimeout, cerr)
+		}
 		return text, fmt.Errorf("the command took longer than %s and was stopped", commandTimeout)
 	case errors.Is(err, exec.ErrWaitDelay):
 		// The command succeeded, but left a child holding its output open.
-		return text, nil
+		return text, cerr
 	case err != nil:
+		if cerr != nil {
+			return text, fmt.Errorf("the command failed: %w", errors.Join(err, cerr))
+		}
 		return text, fmt.Errorf("the command failed: %w", err)
+	case cerr != nil:
+		return text, cerr
 	}
 	return text, nil
 }
@@ -304,7 +332,11 @@ func (c *capped) Write(p []byte) (int, error) {
 
 func (c *capped) String() string {
 	if c.cut {
-		return c.buf.String() + "…"
+		b := c.buf.Bytes()
+		for len(b) > 0 && !utf8.Valid(b) {
+			b = b[:len(b)-1]
+		}
+		return string(b) + "…"
 	}
 	return c.buf.String()
 }

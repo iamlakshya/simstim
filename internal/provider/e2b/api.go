@@ -7,12 +7,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
+
+// defaultAPITimeout bounds E2B REST API requests when the caller supplies a
+// context without an earlier deadline. Tests may shorten it.
+var defaultAPITimeout = 60 * time.Second
+
+func newDefaultTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = 15 * time.Second
+	tr.ResponseHeaderTimeout = responseHeaderTimeout
+	return tr
+}
+
+var defaultAPIClient = &http.Client{
+	Transport: newDefaultTransport(60 * time.Second),
+}
 
 // The E2B REST API, as much as the provider needs. The shapes come from
 // spec/openapi.yml in e2b-dev/E2B; testdata/ holds recorded examples with
@@ -89,6 +107,8 @@ type api struct {
 
 // do sends one request. want lists the statuses that mean success.
 func (a *api) do(ctx context.Context, method, path string, in, out any, want ...int) error {
+	reqCtx, cancel := context.WithTimeout(ctx, defaultAPITimeout)
+	defer cancel()
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -97,7 +117,7 @@ func (a *api) do(ctx context.Context, method, path string, in, out any, want ...
 		}
 		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(a.base, "/")+path, body)
+	req, err := http.NewRequestWithContext(reqCtx, method, strings.TrimRight(a.base, "/")+path, body)
 	if err != nil {
 		return fmt.Errorf("E2B API %s %s: %w", method, path, err)
 	}
@@ -108,7 +128,7 @@ func (a *api) do(ctx context.Context, method, path string, in, out any, want ...
 	}
 	c := a.http
 	if c == nil {
-		c = http.DefaultClient
+		c = defaultAPIClient
 	}
 	resp, err := c.Do(req)
 	if err != nil {

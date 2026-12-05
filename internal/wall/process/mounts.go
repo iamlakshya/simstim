@@ -1,0 +1,326 @@
+package process
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/wall"
+	"github.com/iamlakshya/simstim/internal/wall/guestenv"
+)
+
+// Guest paths inside every process-wall sandbox (isolation spec 7.1).
+const (
+	GuestHome     = guestenv.GuestHome
+	GuestUID      = guestenv.GuestUID
+	GuestGID      = guestenv.GuestGID
+	GuestProxyURL = guestenv.GuestProxyURL
+)
+
+// GuestHelperDir is the read-only folder holding the host helper and shadow
+// terminal inside a process-wall sandbox.
+func GuestHelperDir() string { return guestenv.GuestHelperDir() }
+
+// GuestRunDir is the private runtime folder inside a process-wall sandbox.
+func GuestRunDir() string { return guestenv.GuestRunDir() }
+
+// Mount describes one bind mount into the sandbox.
+type Mount = guestenv.PreparedMount
+
+// BindData is a small synthetic file mounted read-only into the sandbox via
+// bubblewrap's --ro-bind-data flag.
+type BindData struct {
+	Name string
+	Dest string
+	Data []byte
+}
+
+// Spec describes one process-wall sandbox to launch via bubblewrap.
+type Spec struct {
+	SessionID      string
+	HelperExe      string
+	Rootfs         string
+	WorkspaceHost  string
+	WorkspaceGuest string
+	GuestHome      string
+	StateHost      string
+	StateDirs      []string
+	CacheHost      string
+	CacheDirs      []string
+	KeepHost       string
+	KeepFiles      []string
+	SeedStageHost  string
+	ExtraRO        []Mount
+	ExtraRW        []Mount
+	GuestPATH      string
+	ExtraEnv       []string
+	ShareNet       bool
+	BwrapPath      string
+	// DisableUserNS passes --disable-userns to bwrap when true (supported since
+	// bubblewrap 0.8.0). Seccomp also blocks nested user namespaces regardless.
+	DisableUserNS bool
+}
+
+// Plan is the validated bubblewrap command and confinement plan built from Spec.
+type Plan struct {
+	BwrapPath   string
+	Args        []string
+	BindData    []BindData
+	Landlock    LandlockConfig
+	GuestRunDir string
+	GuestHelper string
+	StatePaths  []string
+	CachePaths  []string
+}
+
+type planFS struct {
+	lstat    func(string) (fs.FileInfo, error)
+	stat     func(string) (fs.FileInfo, error)
+	readFile func(string) ([]byte, error)
+	readlink func(string) (string, error)
+	readDir  func(string) ([]os.DirEntry, error)
+	lookPath func(string) (string, error)
+	homeDir  func() (string, error)
+}
+
+var defaultPlanFS = planFS{
+	lstat:    os.Lstat,
+	stat:     os.Stat,
+	readFile: func(p string) ([]byte, error) { return guestenv.ReadFileBounded(p, guestenv.MaxResolvConfBytes) },
+	readlink: os.Readlink,
+	readDir:  os.ReadDir,
+	lookPath: exec.LookPath,
+	homeDir:  os.UserHomeDir,
+}
+
+// BuildPlan validates spec and builds the bubblewrap argument list, synthetic
+// /etc files and Landlock path rules for a process-wall sandbox backed by the
+// session's read-only unpacked image rootfs (decision 0061).
+//
+// File descriptor slots reserved by Start():
+//   - fd 3: inherited internal/link socketpair (ExtraFiles[0])
+//   - fd 4: compiled seccomp-bpf program (--seccomp 4)
+//   - fd 5+i: synthetic /etc files (--ro-bind-data <5+i> <dest>)
+func BuildPlan(spec Spec) (*Plan, error) {
+	return buildPlanWithFS(spec, defaultPlanFS)
+}
+
+const (
+	seccompFD      = 4
+	firstBindDataF = 5
+)
+
+func buildPlanWithFS(spec Spec, fsOps planFS) (*Plan, error) {
+	if err := validateSpec(spec, fsOps); err != nil {
+		return nil, err
+	}
+	bwrapPath := spec.BwrapPath
+	if bwrapPath == "" {
+		appArmorRestrict := wall.ReadIntEquals(fsOps.readFile, procAppArmorUserNS, 1)
+		p, err := resolveBwrapPath(fsOps.lookPath, fsOps.stat, appArmorRestrict)
+		if err != nil {
+			return nil, errors.New("bubblewrap (bwrap) is not installed. Try: install the bubblewrap package on the host (for example: sudo apt install bubblewrap)")
+		}
+		bwrapPath = p
+	}
+
+	guestRun := GuestRunDir()
+	guestHome := spec.guestHome()
+	helperDir := filepath.Dir(spec.HelperExe)
+	guestHelper := GuestHelperDir() + "/" + filepath.Base(spec.HelperExe)
+
+	llCfg := buildLandlockConfig(spec, guestRun, guestHome, fsOps)
+	llJSON, err := EncodeLandlockEnv(llCfg)
+	if err != nil {
+		return nil, err
+	}
+
+	writableRoot := needsWritableRoot(spec, guestHome, fsOps)
+	bindData := syntheticEtcFiles(spec.ShareNet, guestHome, fsOps.readFile)
+	args := namespaceArgs(spec)
+	args, err = appendRootfsMounts(args, spec.Rootfs, bindData, writableRoot, fsOps)
+	if err != nil {
+		return nil, err
+	}
+	args = appendHelperAndExtraROMounts(args, spec, helperDir, guestHelper, fsOps)
+
+	args, statePaths, cachePaths, err := appendWritableMounts(args, spec, guestRun, guestHome, writableRoot, fsOps)
+	if err != nil {
+		return nil, err
+	}
+	args = appendEnvArgs(args, spec, guestRun, guestHome, llJSON)
+	args = append(args, "--seccomp", strconv.Itoa(seccompFD))
+	args = append(args, "--", guestHelper, "wall-init")
+
+	return &Plan{
+		BwrapPath:   bwrapPath,
+		Args:        args,
+		BindData:    bindData,
+		Landlock:    llCfg,
+		GuestRunDir: guestRun,
+		GuestHelper: guestHelper,
+		StatePaths:  statePaths,
+		CachePaths:  cachePaths,
+	}, nil
+}
+
+func validateSpec(spec Spec, fsOps planFS) error {
+	return guestenv.ValidateMountSpec("process wall", guestenv.MountSpec{
+		SessionID:        spec.SessionID,
+		HelperExe:        spec.HelperExe,
+		RequireHelperExe: true,
+		Rootfs:           spec.Rootfs,
+		WorkspaceHost:    spec.WorkspaceHost,
+		WorkspaceGuest:   spec.WorkspaceGuest,
+		GuestHome:        spec.GuestHome,
+		StateHost:        spec.StateHost,
+		StateDirs:        spec.StateDirs,
+		CacheHost:        spec.CacheHost,
+		CacheDirs:        spec.CacheDirs,
+		KeepHost:         spec.KeepHost,
+		KeepFiles:        spec.KeepFiles,
+		SeedStageHost:    spec.SeedStageHost,
+		ExtraRO:          spec.ExtraRO,
+		ExtraRW:          spec.ExtraRW,
+	}, fsOps.stat, fsOps.homeDir)
+}
+
+func sharedNamespaceArgs(shareNet bool) []string {
+	args := []string{
+		"--unshare-user",
+		"--unshare-ipc",
+		"--unshare-pid",
+		"--unshare-uts",
+		"--unshare-cgroup-try",
+	}
+	if !shareNet {
+		args = append(args, "--unshare-net")
+	}
+	return append(args,
+		"--uid", strconv.Itoa(GuestUID),
+		"--gid", strconv.Itoa(GuestGID),
+		"--die-with-parent",
+		"--new-session",
+	)
+}
+
+func namespaceArgs(spec Spec) []string {
+	args := sharedNamespaceArgs(spec.ShareNet)
+	args = append(args,
+		"--hostname", brand.Name,
+		"--cap-drop", "ALL",
+	)
+	if spec.DisableUserNS {
+		args = append(args, "--disable-userns")
+	}
+	return args
+}
+
+func appendRootfsMounts(args []string, rootfs string, bindData []BindData, writableRoot bool, fsOps planFS) ([]string, error) {
+	clean := filepath.Clean(rootfs)
+	if !writableRoot {
+		args = append(args,
+			"--ro-bind", clean, "/",
+			"--proc", "/proc",
+			"--dev", "/dev",
+		)
+	} else {
+		var entries []os.DirEntry
+		if fsOps.readDir != nil {
+			var err error
+			entries, err = fsOps.readDir(clean)
+			if err != nil {
+				return nil, fmt.Errorf("process wall: list session root file system %s: %w. Try: re-pull the session image", clean, err)
+			}
+		}
+		for _, e := range entries {
+			name := e.Name()
+			switch name {
+			case "proc", "dev", "tmp", "run":
+				continue
+			}
+			src := filepath.Join(clean, name)
+			dst := "/" + name
+			if e.Type()&os.ModeSymlink != 0 {
+				target, err := fsOps.readlink(src)
+				if err != nil {
+					return nil, fmt.Errorf("process wall: read symlink %s: %w. Try: re-pull the session image", src, err)
+				}
+				args = append(args, "--symlink", target, dst)
+				continue
+			}
+			args = append(args, "--ro-bind", src, dst)
+		}
+		args = append(args, "--proc", "/proc", "--dev", "/dev")
+	}
+	for i, bd := range bindData {
+		args = append(args, "--perms", "0444", "--ro-bind-data", strconv.Itoa(firstBindDataF+i), bd.Dest)
+	}
+	return args, nil
+}
+
+func appendHelperAndExtraROMounts(args []string, spec Spec, helperDir, guestHelper string, fsOps planFS) []string {
+	optBrand := "/opt/" + brand.Name
+	var agentRO, otherOptRO, otherRO []Mount
+	for _, m := range spec.ExtraRO {
+		switch {
+		case m.Dest == "/opt/agents" || strings.HasPrefix(m.Dest, "/opt/agents/"):
+			agentRO = append(agentRO, m)
+		case strings.HasPrefix(m.Dest, "/opt/"):
+			otherOptRO = append(otherOptRO, m)
+		default:
+			otherRO = append(otherRO, m)
+		}
+	}
+
+	// Only overlay /opt with a remounted-RO tmpfs when a caller mounts an
+	// ExtraRO path under /opt outside /opt/<brand> and /opt/agents; otherwise
+	// keep /opt from the session image visible and mount /opt/<brand> and
+	// /opt/agents independently.
+	if len(otherOptRO) > 0 {
+		args = append(args, "--perms", "0755", "--tmpfs", "/opt")
+		args = appendHelperBinds(args, spec.HelperExe, helperDir, guestHelper, fsOps)
+		for _, m := range agentRO {
+			args = append(args, "--ro-bind", m.Source, m.Dest)
+		}
+		for _, m := range otherOptRO {
+			args = append(args, "--ro-bind", m.Source, m.Dest)
+		}
+		args = append(args, "--remount-ro", "/opt")
+	} else {
+		args = append(args, "--perms", "0755", "--tmpfs", optBrand)
+		args = appendHelperBinds(args, spec.HelperExe, helperDir, guestHelper, fsOps)
+		args = append(args, "--remount-ro", optBrand)
+		if len(agentRO) == 1 && agentRO[0].Dest == "/opt/agents" {
+			args = append(args, "--ro-bind", agentRO[0].Source, "/opt/agents")
+		} else if len(agentRO) > 0 {
+			args = append(args, "--perms", "0755", "--tmpfs", "/opt/agents")
+			for _, m := range agentRO {
+				args = append(args, "--ro-bind", m.Source, m.Dest)
+			}
+			args = append(args, "--remount-ro", "/opt/agents")
+		}
+	}
+	for _, m := range otherRO {
+		args = append(args, "--ro-bind", m.Source, m.Dest)
+	}
+	return args
+}
+
+func appendHelperBinds(args []string, helperExe, helperDir, guestHelper string, fsOps planFS) []string {
+	args = append(args,
+		"--perms", "0755", "--dir", GuestHelperDir(),
+		"--ro-bind", helperExe, guestHelper,
+	)
+	vtHost := filepath.Join(helperDir, brand.VTBinary)
+	if fi, serr := fsOps.stat(vtHost); serr == nil && !fi.IsDir() {
+		args = append(args, "--ro-bind", vtHost, GuestHelperDir()+"/"+brand.VTBinary)
+	}
+	return args
+}

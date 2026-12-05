@@ -1,0 +1,31 @@
+flowchart LR
+  accTitle: Local port forwarding from a walled sandbox to your laptop
+  accDescr: Left to right flow. Your browser on your laptop opens http://<id>.localhost:<local-port> bound only to 127.0.0.1. Your SSH client forwards that local port to a private mode-0600 Unix socket on the host. The host supervisor forwards traffic over a private port stream through the sandbox wall to the dev server inside the session. No TCP port opens on the host.
+
+  subgraph client["Your laptop"]
+    browser(["Your browser\nlocalhost:3000"])
+    localport["127.0.0.1:3000\nssh -L local bind"]
+    browser <--> localport
+  end
+
+  subgraph host["Your host (no host TCP listener)"]
+    sock{{"Unix socket\nmode 0600"}}
+    sup("Supervisor\nport grant")
+    subgraph wall["Sandbox wall"]
+      srv[["Dev server\n127.0.0.1:3000"]]
+    end
+    sock <--> sup
+    sup <-->|Port stream| srv
+  end
+
+  localport <-->|Your SSH| sock
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  class browser laptop
+  class sock gateway
+  class sup session
+  class srv agent
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

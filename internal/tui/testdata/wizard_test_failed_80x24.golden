@@ -12,13 +12,13 @@
                           ⠈⠒⠢⢄⣀⣀⣀⡠⠤⠒⠁ ⠈⠢⢄⡀ ⣀⡠⠝⠉
                                          ⠈⠉
 
-  ── Add a host ─────────────────────────────────────────────── step 2 of 6 ──
+  ── Add a host ─────────────────────────────────────────────── step 2 of 8 ──
 
     Testing box
 
     ✕ connect
 
     ✕ Cannot reach box: Permission denied (publickey).
-    → simstim host add box   (it can ask for passwords)
+    → simstim host add box (it can ask for passwords)
 
     enter try again   esc back

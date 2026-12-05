@@ -1,0 +1,31 @@
+flowchart LR
+  accTitle: Join a machine from its console without trust on first use
+  accDescr: Left to right flow. At the Linux machine's console you read its Ed25519 SSH fingerprint or run the printed account setup script as root. On your laptop you run host add with --host-key, which verifies the exact key, pins it in known_hosts, installs the helper and checks sandbox support with no relay or invite service.
+
+  subgraph step1["1. At the machine's console"]
+    console["Read SHA256 key\nor run account script"]
+  end
+
+  subgraph step2["2. On your laptop"]
+    laptop(["host add --host-key\nverifies exact key"])
+    pin["Pinned known_hosts\nno trust on first use"]
+    laptop --> pin
+  end
+
+  subgraph step3["3. Ready host over SSH"]
+    sshd{{"OpenSSH server\nrestricted account"}}
+    helper("Host helper\n+ sandbox probe")
+    sshd --> helper
+  end
+
+  console -.->|Type fingerprint| laptop
+  laptop <-->|Verified SSH| sshd
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  class laptop laptop
+  class sshd gateway
+  class helper session
+  class pin ok

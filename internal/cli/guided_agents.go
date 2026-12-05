@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -10,25 +11,52 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
+	"github.com/iamlakshya/simstim/internal/keyread"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
+// walledAgents prints the pinned agent releases available on a walled host and
+// finishes setup without offering unwalled host installers.
+func (g *guide) walledAgents(h client.Host, report onboard.HostAgentsReport) {
+	g.heading("Agents on " + h.Name)
+	fmt.Fprintf(g.out, "Walled sessions (floor: %s) run pinned releases automatically; no host install is needed.\n", report.Floor)
+	if g.o.agentsSet {
+		fmt.Fprintf(g.out, "Note: --agents installs host binaries only for unwalled (--wall none) sessions; use `%s agents install <agent> %s` if you need one.\n", brand.Name, shellWord(h.Name))
+	}
+	fmt.Fprintln(g.out)
+	printAgentLines(g.out, report.Lines)
+	fmt.Fprintf(g.out, "\nDone. %s is ready. Floor: %s.\n", h.Name, report.Floor)
+	fmt.Fprintf(g.out, "\nStart your first session:\n\n    %s\n\nOr run `%s` to open the launcher.\n", report.FirstSession(h.Name), brand.Name)
+}
+
 // agents shows the checklist, installs the ticked agents one after
 // another, then offers each login, unless the flow leaves logins out.
-func (g *guide) agents(h client.Host, f *onboard.Flow) error {
+func (g *guide) agents(ctx context.Context, h client.Host, f *onboard.Flow) error {
 	g.heading("Agents on " + h.Name)
-	if err := g.checklist(f); err != nil {
+	if err := g.checklist(ctx, f); err != nil {
 		return err
 	}
 	f.Start()
 	for {
 		a := f.Next()
+		if a.Kind != onboard.ActInstall && a.Kind != onboard.ActLogin {
+			return nil
+		}
+		if g.tty && g.terminalBusy() {
+			f.Stop()
+			return &client.UserError{
+				Msg:  "the terminal's reader from the last session is still running",
+				Hint: brand.Name + " setup --host " + shellWord(h.Name) + " (continues setup in a new command)",
+				Code: "terminal_busy",
+			}
+		}
 		var err error
 		switch a.Kind {
 		case onboard.ActInstall:
-			err = g.install(h, f, a)
+			err = g.install(ctx, h, f, a)
 		case onboard.ActLogin:
-			err = g.login(h, f, a)
+			err = g.login(ctx, h, f, a)
 		default:
 			return nil
 		}
@@ -39,17 +67,27 @@ func (g *guide) agents(h client.Host, f *onboard.Flow) error {
 	}
 }
 
+func (g *guide) terminalBusy() bool {
+	if g.readerStuck {
+		return true
+	}
+	if f, ok := g.in.(*os.File); ok {
+		return keyread.CheckStuck(f) != nil
+	}
+	return false
+}
+
 // checklist shows every agent with an installer, ticks what --agents names,
 // or asks which to install.
-func (g *guide) checklist(f *onboard.Flow) error {
+func (g *guide) checklist(ctx context.Context, f *onboard.Flow) error {
 	if g.o.agentsSet {
-		if err := f.Choose(g.o.agents); err != nil {
+		if err := f.Choose(strings.Join(g.o.agents, ",")); err != nil {
 			return err
 		}
 	}
 	g.printChecklist(f)
 	if !g.o.agentsSet && g.tty && !g.o.yes {
-		if err := g.askChecklist(f); err != nil {
+		if err := g.askChecklist(ctx, f); err != nil {
 			return err
 		}
 	}
@@ -82,9 +120,9 @@ func (g *guide) printChecklist(f *onboard.Flow) {
 }
 
 // askChecklist reads the numbers to tick, again until they are all good.
-func (g *guide) askChecklist(f *onboard.Flow) error {
+func (g *guide) askChecklist(ctx context.Context, f *onboard.Flow) error {
 	for {
-		a, err := g.ask("Type the numbers to install, such as 2 3, or press Enter for none: ")
+		a, err := g.ask(ctx, "Type the numbers to install, such as 2 3, or press Enter for none: ")
 		if err != nil {
 			return err
 		}
@@ -113,23 +151,23 @@ func (g *guide) askChecklist(f *onboard.Flow) error {
 
 // install runs one agent's official installer in a session, then checks
 // the host again.
-func (g *guide) install(h client.Host, f *onboard.Flow, a onboard.Action) error {
+func (g *guide) install(ctx context.Context, h client.Host, f *onboard.Flow, a onboard.Action) error {
 	if a.N == 1 {
 		g.heading("Install")
 	}
 	fmt.Fprintf(g.out, "%s (%d of %d), with its vendor's installer, from %s:\n\n    %s\n\n", a.Agent.Title, a.N, a.Of, a.Agent.Setup.Source, a.Agent.Setup.Install)
-	return g.inSession(h, f, a)
+	return g.inSession(ctx, h, f, a)
 }
 
 // login offers an agent's own login in a session. The product never sees
 // it.
-func (g *guide) login(h client.Host, f *onboard.Flow, a onboard.Action) error {
+func (g *guide) login(ctx context.Context, h client.Host, f *onboard.Flow, a onboard.Action) error {
 	if a.N == 1 {
 		g.heading("Log in")
 		fmt.Fprintf(g.out, "Each agent logs in its own way, in a session on %s. %s never sees the login.\n\n", h.Name, brand.DisplayName)
 	}
 	fmt.Fprintf(g.out, "%s is not logged in. Its login:\n\n    %s\n\n", a.Agent.Title, a.Agent.Setup.Login)
-	ok, err := g.yesNo("Log in now?", true)
+	ok, err := g.yesNo(ctx, "Log in now?", true)
 	if err != nil {
 		return err
 	}
@@ -138,20 +176,28 @@ func (g *guide) login(h client.Host, f *onboard.Flow, a onboard.Action) error {
 		fmt.Fprintf(g.out, "Skipped. Later: %s\n", onboard.LoginCommand(h.Name, a.Agent))
 		return nil
 	}
-	return g.inSession(h, f, a)
+	return g.inSession(ctx, h, f, a)
 }
 
 // inSession runs an install or a login, checks the host again, and says
 // how it went.
-func (g *guide) inSession(h client.Host, f *onboard.Flow, a onboard.Action) error {
-	if g.tty {
-		fmt.Fprintf(g.out, "It runs in the session %s on %s. Answer it there; ctrl+\\ leaves it running.\n", a.Args.Name, h.Name)
+func (g *guide) inSession(ctx context.Context, h client.Host, f *onboard.Flow, a onboard.Action) error {
+	if err := ctx.Err(); err != nil {
+		// A Ctrl+C that came with the last answer: start nothing.
+		return err
 	}
-	id, ended, err := g.session(h, a)
+	if g.tty {
+		detachKey := strings.TrimSpace(loadSettingsContext(ctx, nil).Attach.DetachKey)
+		if detachKey == "" {
+			detachKey = `ctrl+\`
+		}
+		fmt.Fprintf(g.out, "It runs in the session %s on %s. Answer it there; %s leaves it running.\n", a.Args.Name, h.Name, detachKey)
+	}
+	id, ended, err := g.session(ctx, h, a)
 	if err != nil {
 		return err
 	}
-	checks, err := g.checks(h)
+	checks, err := g.checks(ctx, h)
 	if err != nil {
 		return err
 	}
@@ -165,41 +211,40 @@ func (g *guide) inSession(h client.Host, f *onboard.Flow, a onboard.Action) erro
 // done sums up, and gives the command for the first session.
 func (g *guide) done(h client.Host, f *onboard.Flow) {
 	fmt.Fprintf(g.out, "\nDone. %s is ready.\n\n", h.Name)
-	for _, l := range f.Summary() {
-		printLine(g.out, l)
-	}
+	printAgentLines(g.out, f.Summary())
 	fmt.Fprintf(g.out, "\nStart your first session:\n\n    %s\n\nOr run `%s` to open the launcher.\n", f.FirstSession(), brand.Name)
 }
 
-// runSession starts an install or a login in a session on h. On a terminal
-// it attaches; without one, it waits for the session to end. It returns the
-// session's ID, and whether the session ended.
-func (g *guide) runSession(h client.Host, a onboard.Action) (string, bool, error) {
-	cctx, cancel := context.WithTimeout(g.ctx, 90*time.Second)
-	conn, err := client.Dial(cctx, h, true)
-	if err != nil {
-		cancel()
-		return "", false, err
-	}
-	cols, rows := termSize()
-	s, err := conn.NewSession(cctx, client.TerminalArgs(a.Args, cols, rows))
-	conn.Close()
-	cancel()
+// runSession starts an install or a login in a session on h through
+// engine.StartUnwalledSession. On a terminal it attaches; without one, it
+// waits for the session to end. It returns the session's ID, and whether the
+// session ended.
+func (g *guide) runSession(ctx context.Context, h client.Host, a onboard.Action) (string, bool, error) {
+	res, err := appFromContext(ctx).engine.StartUnwalledSession(ctx, engine.UnwalledSessionRequest{
+		Host:            h,
+		DialInteractive: true,
+		Args:            a.Args,
+		Terminal:        terminalInfoCtx(ctx),
+		Timeout:         90 * time.Second,
+	}, nil)
 	if err != nil {
 		return "", false, err
 	}
-	var ended bool
+	s := res.Session
+	var ended, stuck bool
 	if g.tty {
-		ended, err = attachEnded(g.ctx, h, s.ID, s.Name)
+		ended, stuck, err = attachSession(ctx, h, s.ID, s.Name)
+		g.readerStuck = g.readerStuck || stuck
 	} else {
-		fmt.Fprintf(g.out, "Started %s/%s. Waiting for it to end (%s attach %s/%s shows it)…\n", h.Name, s.Name, brand.Name, h.Name, s.ID)
-		ended, err = waitEnded(g.ctx, h, s.ID, 15*time.Minute)
+		d := client.CleanSession(*s) // the host's own text, only printed
+		fmt.Fprintf(g.out, "Started %s/%s. Waiting for it to end (%s attach %s shows it)…\n", h.Name, d.Name, brand.Name, client.CommandTarget(h.Name, s.ID))
+		ended, err = waitEnded(ctx, h, s.ID, 15*time.Minute)
 	}
 	return s.ID, ended, err
 }
 
-// waitEnded waits until a session ends, or for limit. It reports whether
-// the session ended.
+// waitEnded waits until a session ends (or disappears from the host's session
+// list), or for limit. It reports whether the session ended.
 func waitEnded(ctx context.Context, h client.Host, id string, limit time.Duration) (bool, error) {
 	wctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -213,8 +258,18 @@ func waitEnded(ctx context.Context, h client.Host, id string, limit time.Duratio
 		if err != nil && ctx.Err() == nil && wctx.Err() == nil {
 			return false, err
 		}
-		for _, s := range list {
-			if s.ID == id && (!s.Alive || s.State == api.StateExited || s.State == api.StateErrored || s.State == api.StateLost) {
+		if err == nil {
+			found := false
+			for _, s := range list {
+				if s.ID == id {
+					found = true
+					if !s.Alive || client.Ended(s) {
+						return true, nil
+					}
+					break
+				}
+			}
+			if !found {
 				return true, nil
 			}
 		}
@@ -229,13 +284,17 @@ func waitEnded(ctx context.Context, h client.Host, id string, limit time.Duratio
 }
 
 // agentChecks asks the host about its agents again.
-func (g *guide) agentChecks(h client.Host) ([]api.AgentCheck, error) {
-	cctx, cancel := context.WithTimeout(g.ctx, 60*time.Second)
+func (g *guide) agentChecks(ctx context.Context, h client.Host) ([]api.AgentCheck, error) {
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	conn, err := client.Dial(cctx, h, true)
+	conn, err := client.Dial(cctx, h, !g.readerStuck)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	return conn.AgentChecks(cctx)
+	checks, err := conn.AgentChecks(cctx)
+	if err != nil {
+		return nil, err
+	}
+	return checks, nil
 }

@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -212,10 +213,35 @@ func nameSegs(name string, w int, st lipgloss.Style, q string) []seg {
 	return append(out, pad)
 }
 
+// nameWithSSHSegs draws a session name with an "ssh" indicator on the row while
+// an ssh-proxy connection is open, fitting cleanly inside w cells (spec 17.7).
+func nameWithSSHSegs(name string, w int, st, sshSt lipgloss.Style, q string) []seg {
+	const badge = "ssh"
+	const badgeCells = 4 // " " + "ssh"
+	if w <= badgeCells+1 {
+		return nameSegs(name, w, st, q)
+	}
+	shownName := trunc(name, w-badgeCells)
+	nameW := cells(shownName)
+	segs := nameSegs(shownName, nameW, st, q)
+	if n := len(segs); n > 0 && segs[n-1].s == "" {
+		segs = segs[:n-1]
+	}
+	pad := seg{strings.Repeat(" ", max(w-nameW-badgeCells, 0)), sPlain}
+	return append(segs, seg{" ", sPlain}, seg{badge, sshSt}, pad)
+}
+
 // Sessions.
 
 func (m *Model) sessionsView(cw int) listView {
-	v := listView{hints: []hint{{"enter", "attach"}, {"space", "peek"}, {"r", "rename"}, {"esc", "hosts"}, {"ctrl+o", "commands"}, {"?", "keys"}}}
+	hints := make([]hint, 0, 6)
+	hints = m.appendCmdHint(hints, "session: attach", "attach")
+	hints = m.appendCmdHint(hints, "session: peek", "peek")
+	hints = m.appendCmdHint(hints, "session: rename", "rename")
+	hints = append(hints, hint{"esc", "hosts"})
+	hints = m.appendCmdHint(hints, "view: commands", "commands")
+	hints = m.appendCmdHint(hints, "view: shortcuts", "keys")
+	v := listView{hints: hints}
 	h := m.selectedHost()
 	if h == nil {
 		v.crumb, v.facts = sFaint.Render("all sessions"), m.needFacts(sFaint.Render(plural(len(m.hosts), "host", "hosts")))
@@ -223,36 +249,34 @@ func (m *Model) sessionsView(cw int) listView {
 		v.crumb = sFaint.Render("› ") + sBold.Render(m.decode(h.name(), m.revealAt))
 		v.facts = m.hostState(h, cw-cells(m.headLeft(v.crumb))-2)
 	}
-	rows := m.rows()
-	if sessionRows(rows) == 0 {
+	rows, sessCount, hasWall := m.rowsMeta()
+	if sessCount == 0 {
 		// With no session to act on, offer only what works here.
-		v.hints = []hint{{"n", "new session"}, {"esc", "hosts"}, {"ctrl+o", "commands"}, {"?", "keys"}}
+		emptyHints := make([]hint, 0, 4)
 		if h != nil && (h.status == stOffline || h.status == stFailed) {
-			v.hints = []hint{{"esc", "hosts"}, {"i", "details"}, {"ctrl+o", "commands"}, {"?", "keys"}}
+			emptyHints = append(emptyHints, hint{"esc", "hosts"})
+			emptyHints = m.appendCmdHint(emptyHints, "host: details", "details")
+		} else {
+			emptyHints = m.appendCmdHint(emptyHints, "session: new", "new session")
+			emptyHints = append(emptyHints, hint{"esc", "hosts"})
 		}
+		emptyHints = m.appendCmdHint(emptyHints, "view: commands", "commands")
+		emptyHints = m.appendCmdHint(emptyHints, "view: shortcuts", "keys")
+		v.hints = emptyHints
 		for _, l := range m.emptyState(cw - 2) {
 			v.rows = append(v.rows, "  "+l)
 		}
 		return v
 	}
-	cols := sessCols(cw - 2)
-	n := 0
-	for i := range m.sessTop {
-		if rows[i].kind == rowSession {
-			n++
-		}
-	}
+	cols := sessCols(cw-2, hasWall)
 	v.listed, v.top, v.sel = true, m.sessTop, m.selIdx
 	for i := m.sessTop; i < len(rows) && i < m.sessTop+m.listRoom(); i++ {
-		if rows[i].kind == rowSession {
-			n++
-		}
-		v.rows = append(v.rows, marker(i == m.selIdx && rows[i].kind == rowSession)+m.sessRowView(rows[i], n, cols, i == m.selIdx, false))
+		v.rows = append(v.rows, marker(i == m.selIdx && rows[i].kind == rowSession)+m.sessRowView(rows[i], rows[i].ordinal, cols, i == m.selIdx, false))
 	}
 	if hc, s := m.selectedPair(); s != nil {
 		v.detail = "  " + m.sessionDetail(hc, *s, cw-2, false)
 		if ended(*s) {
-			v.hints = endedHints(hc, *s)
+			v.hints = m.endedHints(hc, *s)
 		}
 	}
 	return v
@@ -262,14 +286,14 @@ func (m *Model) sessionsView(cw int) listView {
 func (m *Model) searchView(cw int) listView {
 	v := listView{crumb: sFaint.Render("› ") + sBold.Render("search"), facts: sFaint.Render("every host"),
 		hints: []hint{{"enter", "attach"}, {"↑↓", "move"}, {"esc", "close"}}}
-	rs := m.results()
+	rs, hasWall := m.resultsMeta()
 	p := m.prompt
 	p.sel = min(p.sel, max(len(rs)-1, 0))
 	if len(rs) == 0 {
 		v.rows = []string{"  " + sFaint.Render(trunc(fmt.Sprintf("Nothing matches '%s'.", p.in.value()), cw-2))}
 		return v
 	}
-	cols := sessCols(cw - 2)
+	cols := sessCols(cw-2, hasWall)
 	room := m.listRoom()
 	top := max(0, p.sel-room+1)
 	v.listed, v.top, v.sel = true, top, p.sel
@@ -279,6 +303,8 @@ func (m *Model) searchView(cw int) listView {
 	if r := rs[p.sel]; true {
 		v.detail = "  " + m.sessionDetail(r.h, r.s, cw-2, cols.folder == 0)
 		switch {
+		case r.s.State == api.StateStopped:
+			v.hints[0] = hint{"enter", "wake"}
 		case ended(r.s) && r.s.Alive:
 			v.hints[0] = hint{"enter", "peek"} // the agent's last screen
 		case ended(r.s):
@@ -301,20 +327,48 @@ const (
 const minFolder = 8
 
 // sessColumns is the width of the columns that share the free space, and
-// of the whole row. A folder of 0 means the column is hidden.
+// of the whole row. A folder of 0 means the column is hidden. wallMark is
+// true when the list shows a one-cell wall mark between state glyph and name.
 type sessColumns struct {
 	name, folder, row int
+	wallMark          bool
 }
 
-func sessCols(cw int) sessColumns {
+func sessCols(cw int, wallMark ...bool) sessColumns {
+	wm := len(wallMark) > 0 && wallMark[0]
 	fixed := 4 + 2 + colAgent + 2 + colState + 2 + colAge + 2 + traceCells // all but the folder
-	rest := cw - fixed - 2                                                 // name and folder, after the folder's gap
-	c := sessColumns{name: min(max(rest*45/100, 10), 28), row: cw}
+	if wm {
+		fixed += 2 // one-cell wall mark + space
+	}
+	rest := cw - fixed - 2 // name and folder, after the folder's gap
+	c := sessColumns{name: min(max(rest*45/100, 10), 28), row: cw, wallMark: wm}
 	c.folder = rest - c.name
 	if c.folder < minFolder {
-		c = sessColumns{name: max(cw-fixed, 6), row: cw}
+		c = sessColumns{name: max(cw-fixed, 6), row: cw, wallMark: wm}
 	}
 	return c
+}
+
+// wallMarkSeg returns the one-cell wall mark between state glyph and name:
+// ▣ microvm, ▤ gvisor, □ process, space for none, and yellow ! when running
+// below the host's floor (isolation spec 9.4).
+func wallMarkSeg(w *api.WallInfo) seg {
+	if w == nil {
+		return seg{" ", sPlain}
+	}
+	if w.DowngradedFrom != "" {
+		return seg{"!", sWarning.Bold(true)}
+	}
+	switch w.Level {
+	case api.LevelMicroVM:
+		return seg{"▣", sFaint}
+	case api.LevelGVisor:
+		return seg{"▤", sFaint}
+	case api.LevelProcess:
+		return seg{"□", sFaint}
+	default:
+		return seg{" ", sPlain}
+	}
 }
 
 func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost bool) string {
@@ -330,7 +384,7 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 	default:
 		// A session row is drawn by the caller.
 	}
-	s := r.s
+	s := shown(r.s)
 	glyph, label := m.look(s)
 	traceSt := traceStyle(s)
 	if !r.h.loaded {
@@ -342,7 +396,30 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 	if m.prompt != nil && m.prompt.mode == promptSearch {
 		q = m.prompt.in.value()
 	}
-	name := nameSegs(s.Name, c.name, sBold, q)
+	nameW := c.name
+	var name []seg
+	if r.indent {
+		name = append(name, seg{"  ", sPlain})
+		nameW = max(nameW-2, 4)
+	}
+	exposedAdv := r.hasAdvisory
+	if !c.wallMark && (exposedAdv || (s.Wall != nil && s.Wall.DowngradedFrom != "")) {
+		name = append(name, seg{"! ", sWarning.Bold(true)})
+		nameW = max(nameW-2, 4)
+	}
+	if r.policyDrifted {
+		name = append(name, seg{"~ ", sFaint})
+		nameW = max(nameW-2, 4)
+	}
+	if s.SSHConnections > 0 {
+		sshSt := sAccent
+		if !r.h.loaded {
+			sshSt = sFaint
+		}
+		name = append(name, nameWithSSHSegs(s.Name, nameW, sBold, sshSt, q)...)
+	} else {
+		name = append(name, nameSegs(s.Name, nameW, sBold, q)...)
+	}
 	if m.rename != nil && m.rename.key == r.key() {
 		name = []seg{{fit(m.rename.in.view(c.name, true), c.name), sPlain}}
 	}
@@ -351,6 +428,16 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		where = trunc(r.h.name()+":"+homePath(r.h, s.Cwd), c.folder)
 	}
 	segs := []seg{gutter(n), {" ", sPlain}, glyph, {" ", sPlain}}
+	if c.wallMark {
+		wm := wallMarkSeg(s.Wall)
+		if exposedAdv {
+			wm = seg{"!", sWarning.Bold(true)}
+		}
+		if !r.h.loaded {
+			wm.st = sFaint
+		}
+		segs = append(segs, wm, seg{" ", sPlain})
+	}
 	segs = append(segs, name...)
 	segs = append(segs, seg{"  ", sPlain}, seg{fit(s.Agent, colAgent), sFaint}, seg{"  ", sPlain})
 	if c.folder > 0 {
@@ -361,75 +448,4 @@ func (m *Model) sessRowView(r sessRow, n int, c sessColumns, selected, withHost 
 		seg{fitRight(fmtAge(m.now().Sub(since(s))), colAge), sFaint}, seg{"  ", sPlain},
 		seg{m.trace(r.key(), traceSt), sPlain})
 	return listRow(selected, segs...)
-}
-
-// emptyState explains an empty sessions list, and what to do next.
-func (m *Model) emptyState(cw int) []string {
-	h := m.selectedHost()
-	if h == nil {
-		loaded, connecting := false, false
-		for _, x := range m.hosts {
-			loaded = loaded || x.loaded
-			connecting = connecting || x.status == stConnecting
-		}
-		var out []string
-		switch {
-		case loaded && m.hideExited:
-			out = append(out, sFaint.Render("No running sessions."), "", keyHint(optKey+"+e", "show ended sessions"))
-		case loaded:
-			out = append(out, sFaint.Render("No sessions yet."), "", keyHint("esc", "pick a host, then n for a new session"))
-		case connecting:
-			out = append(out, sAccent.Render(m.spinner())+" "+m.shimmer("Connecting…"))
-		}
-		for _, x := range m.hosts {
-			if x.status == stOffline || x.status == stFailed {
-				out = append(out, sFaint.Render(trunc(glyphOffline+" "+x.name()+" is offline.", cw)))
-			}
-		}
-		return out
-	}
-	switch {
-	case h.status == stOffline || h.status == stFailed:
-		return m.hostError(h, cw)
-	case !h.loaded:
-		return []string{sAccent.Render(m.spinner()) + " " + m.shimmer(trunc("Connecting to "+h.name()+"…", cw-2))}
-	case len(h.sessions) > 0 && m.hideExited:
-		return []string{sFaint.Render("No running sessions."), "", keyHint(optKey+"+e", "show ended sessions")}
-	default:
-		return []string{sFaint.Render(trunc("No sessions on "+h.name()+" yet.", cw)), "", keyHint("n", "start one from a single line, like: claude ~/src/app")}
-	}
-}
-
-// keyHint is the faint hint of an empty list: "n new session".
-func keyHint(key, desc string) string {
-	return sKey.Render(key) + sFaint.Render(" "+desc)
-}
-
-// hostError says why a host cannot be used, and what to try.
-func (m *Model) hostError(h *hostConn, cw int) []string {
-	msg, hint := errText(h.err)
-	if msg == "" {
-		msg = h.name() + " is offline"
-	}
-	if hint == "" {
-		hint = fmt.Sprintf("%s host test %s", brand.Name, h.name())
-	}
-	return append(errorBlock(msg, hint, cw), "", sFaint.Render("Retrying in the background."))
-}
-
-// errorBlock is an error and the step to try next, wrapped to w cells: a red
-// cross and the message, then an arrow and the step.
-func errorBlock(msg, hint string, w int) []string {
-	var out []string
-	for i, l := range wrap(sentence(msg), w-2) {
-		lead := sErrHead.Render(glyphFail) + " "
-		if i > 0 {
-			lead = "  "
-		}
-		out = append(out, lead+l)
-	}
-	if hint != "" {
-		out = append(out, nextLines(hint, w)...)
-	}
-	return out
 }

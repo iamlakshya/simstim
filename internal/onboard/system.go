@@ -1,7 +1,6 @@
 package onboard
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,8 +14,8 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/client/sshconfig"
 	"github.com/iamlakshya/simstim/internal/provider"
-	"github.com/iamlakshya/simstim/internal/provider/e2b"
 )
 
 // Local is what the guided setup reads and changes on this computer. System
@@ -35,6 +34,9 @@ type Local interface {
 	SSHWorks(ctx context.Context, target string) error
 	// Create makes a host with a provider and saves it (see Create).
 	Create(ctx context.Context, provider, name string, out io.Writer) (client.Host, error)
+	// PowersOffWhenIdle reports whether the named provider powers machines off
+	// with the helper's idle timer.
+	PowersOffWhenIdle(provider string) bool
 	// SetIdle sets up idle stop on a created VM (see SetIdle).
 	SetIdle(ctx context.Context, h client.Host) (string, error)
 }
@@ -47,19 +49,14 @@ type System struct {
 
 var _ Local = System{}
 
-// Places probes this computer: ssh, limactl and docker on PATH, the SSH
-// config's hosts, and an E2B key.
+// Places probes this computer: ssh, the SSH config's hosts, and each provider
+// wired into System.Providers.
 func (s System) Places() []Place {
-	names := make([]string, 0, len(s.Providers))
-	for _, p := range s.Providers {
-		names = append(names, p.Name())
-	}
 	return Places(Probe{
 		GOOS:      runtime.GOOS,
 		Has:       func(n string) bool { _, err := exec.LookPath(n); return err == nil },
 		SSHHosts:  client.SSHConfigHosts(),
-		E2BKey:    e2b.KeyFound(),
-		Providers: names,
+		Providers: s.Providers,
 	})
 }
 
@@ -88,60 +85,55 @@ func (System) PublicKey() string {
 // HasSSHHost reads ~/.ssh/config and the files it includes.
 func (System) HasSSHHost(name string) bool { return slices.Contains(client.SSHConfigHosts(), name) }
 
-// AddSSHHost appends lines to ~/.ssh/config, after a blank line. It makes
-// the folder and the file, private to the user, when they are missing.
+// AddSSHHost appends lines to ~/.ssh/config, after a blank line, serialised
+// under the shared SSH config lock and written atomically. It makes the folder
+// and the file, private to the user, when they are missing.
 func (System) AddSSHHost(lines string) error {
-	dir := sshDir()
-	if dir == "" {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" {
 		return errors.New("cannot find the home folder")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", dir, err)
-	}
-	path := filepath.Join(dir, "config")
-	old, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", path, err)
-	}
-	lead := ""
-	switch {
-	case len(old) > 0 && !bytes.HasSuffix(old, []byte("\n")):
-		lead = "\n\n"
-	case len(old) > 0:
-		lead = "\n"
-	}
-	if _, err := f.WriteString(lead + lines); err != nil {
-		f.Close()
-		return fmt.Errorf("add to %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("add to %s: %w", path, err)
-	}
-	return nil
+	return sshconfig.AppendBlock(h, lines)
 }
 
 // SSHWorks runs `ssh -o BatchMode=yes target true`: it works only when no
-// password, passphrase or host key question stands in the way.
+// password, passphrase or host key question stands in the way. Like every
+// ssh command of the client, it forwards nothing to the host. It reads the
+// user's config through the client's generated one, which turns forwarding
+// off for a ProxyJump hop too, and it has a connection of its own, so it
+// never uses a master that the user's config names.
 func (System) SSHWorks(ctx context.Context, target string) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	cfg, err := client.DefaultSSHConfig()
+	if err != nil {
+		var ue *client.UserError
+		if errors.As(err, &ue) {
+			return err
+		}
+		dir := filepath.Join(client.ConfigDir(), "ssh")
+		return &client.UserError{Msg: "cannot write the SSH config that ssh needs: " + err.Error(),
+			Hint: "Make " + dir + " a folder that you can write to, or set XDG_CONFIG_HOME to one.", Code: "ssh_config_write"}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", target, "true")
-	var errb bytes.Buffer
-	cmd.Stderr = &errb
+	args := slices.Concat([]string{"-F", cfg, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"},
+		client.NoForwarding(), client.NoPortForwards(), client.OwnConnection(), []string{"--", target, "true"})
+	cmd := exec.CommandContext(runCtx, "ssh", args...)
+	cmd.WaitDelay = 2 * time.Second // a child of ssh may hold stderr open
+	errb := provider.NewTailBuffer(provider.MaxStderrBytes)
+	cmd.Stderr = errb
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("check ssh %s: %w", target, ctx.Err())
+		}
 		msg := provider.Tail(errb.String(), 1)
 		if msg == "" {
 			msg = err.Error()
 		}
-		hint := "ssh " + target + "   (run it yourself to see what it asks)"
+		hint := client.SSHCommand(target) + " (run it yourself to see what it asks)"
 		if strings.Contains(msg, "Host key verification failed") {
-			hint = "ssh " + target + "   (once, by hand: check the key's fingerprint, then answer yes)"
+			hint = client.SSHCommand(target) + " (once, by hand: check the key's fingerprint, then answer yes)"
 		}
-		return &client.UserError{Msg: fmt.Sprintf("cannot log in to %s with ssh yet: %s", target, msg), Hint: hint}
+		return &client.UserError{Msg: fmt.Sprintf("cannot log in to %s with ssh yet: %s", target, msg), Hint: hint, Code: "unreachable"}
 	}
 	return nil
 }
@@ -151,11 +143,43 @@ func (System) SSHWorks(ctx context.Context, target string) error {
 func (s System) Create(ctx context.Context, kind, name string, out io.Writer) (client.Host, error) {
 	for _, p := range s.Providers {
 		if p.Name() == kind {
-			return Create(ctx, p, provider.Request{Name: name, Out: out})
+			req := provider.Request{Name: name, Out: out}
+			if err := CheckCreateOn(client.StoreFromContext(ctx), p, req); err != nil {
+				return client.Host{}, err
+			}
+			unlock, err := client.LockHost(ctx, name, "host create")
+			if err != nil {
+				return client.Host{}, err
+			}
+			defer unlock()
+			return Create(ctx, p, req)
 		}
 	}
-	return client.Host{}, &client.UserError{Msg: fmt.Sprintf("this build cannot make %s hosts", kind), Hint: "Pick another place."}
+	return client.Host{}, &client.UserError{Msg: fmt.Sprintf("this build cannot make %s hosts", kind), Hint: "Pick another place.", Code: "unknown_provider"}
 }
 
-// SetIdle sets up idle stop (see SetIdle).
-func (System) SetIdle(ctx context.Context, h client.Host) (string, error) { return SetIdle(ctx, h) }
+// PowersOffWhenIdle reports whether the named configured provider powers
+// machines off using the helper's idle timer.
+func (s System) PowersOffWhenIdle(kind string) bool {
+	for _, p := range s.Providers {
+		if p.Name() == kind {
+			return PowersOffWhenIdle(p)
+		}
+	}
+	return false
+}
+
+// SetIdle sets up idle stop (see SetIdle), using the matching provider's
+// declared default idle stop when available.
+func (s System) SetIdle(ctx context.Context, h client.Host) (string, error) {
+	def := ""
+	if h.Machine != nil {
+		for _, p := range s.Providers {
+			if p.Name() == h.Machine.Provider {
+				def = capabilitiesFor(p).DefaultIdleStop
+				break
+			}
+		}
+	}
+	return setIdleWithDefault(ctx, h, def)
+}

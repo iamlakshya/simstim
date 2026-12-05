@@ -22,6 +22,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "The Herdr authors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# Sigstore public-good TUF trusted_root.json, copied verbatim; see NOTICE.
+[[annotations]]
+path = "internal/supply/sigstore/trusted_root.json"
+precedence = "override"
+SPDX-FileCopyrightText = "The Sigstore Authors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # The site's fonts, cut down from JetBrains Mono, Inter and Schibsted Grotesk
 # (scripts/site-vendor.sh).
 [[annotations]]

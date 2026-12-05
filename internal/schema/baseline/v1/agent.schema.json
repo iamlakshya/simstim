@@ -1,0 +1,584 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "kind": {
+      "type": "string",
+      "description": "Agent identifier."
+    },
+    "title": {
+      "type": "string",
+      "description": "Display name."
+    },
+    "binaries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Executable names looked up on PATH."
+    },
+    "launch": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Launch argv template."
+    },
+    "resume": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Resume argv template."
+    },
+    "continue": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Continue argv template."
+    },
+    "id_capture": {
+      "type": "string",
+      "description": "How the agent's own session ID is captured: choose, hook, scan or none."
+    },
+    "hooks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Hook arguments passed at launch."
+    },
+    "id_pattern": {
+      "type": "string",
+      "description": "Validation regexp for captured agent session IDs."
+    },
+    "danger_flags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Flags that disable the agent's own approvals."
+    },
+    "danger_text": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Argument text rules for approval-disabling settings."
+    },
+    "support": {
+      "type": "string",
+      "description": "Support tier: first-class, supported or best-effort."
+    },
+    "inline": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra command arguments for inline mode."
+        },
+        "env": {
+          "type": "object",
+          "description": "Extra environment variables for inline mode.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Inline mode switches when supported."
+    },
+    "memory": {
+      "type": "integer",
+      "description": "Documented minimum machine memory in bytes."
+    },
+    "install_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Home subdirectories containing agent files."
+    },
+    "state_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Relative home folders preserved across sandbox stops."
+    },
+    "project_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Repository files that can direct this agent."
+    },
+    "setup": {
+      "type": "object",
+      "properties": {
+        "install": {
+          "type": "string",
+          "description": "Official vendor install command."
+        },
+        "source": {
+          "type": "string",
+          "description": "Vendor documentation URL."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Default install paths."
+        },
+        "login": {
+          "type": "string",
+          "description": "Command that starts vendor login."
+        },
+        "login_status": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Command that exits 0 when logged in."
+        },
+        "login_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Credential files checked for login state."
+        },
+        "login_env": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Environment variables that provide login credentials."
+        }
+      },
+      "description": "Vendor install and login metadata."
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Pinned upstream version."
+        },
+        "format": {
+          "type": "string",
+          "description": "Package format: binary, tar.gz or npm."
+        },
+        "binary": {
+          "type": "string",
+          "description": "Executable binary name."
+        },
+        "package": {
+          "type": "string",
+          "description": "Package name for npm releases."
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "platform": {
+                "type": "string",
+                "description": "Target OS/architecture pair."
+              },
+              "url": {
+                "type": "string",
+                "description": "Upstream download URL."
+              },
+              "sha256": {
+                "type": "string",
+                "description": "Verified SHA-256 hex digest."
+              },
+              "size": {
+                "type": "integer",
+                "description": "Artefact size in bytes."
+              },
+              "integrity": {
+                "type": "string",
+                "description": "Optional SRI integrity hash."
+              },
+              "archive_member": {
+                "type": "string",
+                "description": "Binary path inside a tar archive."
+              },
+              "entrypoint": {
+                "type": "string",
+                "description": "Entrypoint inside an npm package."
+              }
+            },
+            "required": [
+              "platform",
+              "url",
+              "sha256",
+              "size"
+            ]
+          },
+          "description": "Per-platform verified assets."
+        },
+        "tarball": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "Upstream download URL."
+            },
+            "sha256": {
+              "type": "string",
+              "description": "Verified SHA-256 hex digest."
+            },
+            "size": {
+              "type": "integer",
+              "description": "Artefact size in bytes."
+            },
+            "integrity": {
+              "type": "string",
+              "description": "Optional SRI integrity hash."
+            },
+            "archive_member": {
+              "type": "string",
+              "description": "Binary path inside a tar archive."
+            },
+            "entrypoint": {
+              "type": "string",
+              "description": "Entrypoint inside an npm package."
+            }
+          },
+          "description": "Platform-independent tarball asset.",
+          "required": [
+            "url",
+            "sha256",
+            "size"
+          ]
+        }
+      },
+      "description": "Pinned upstream release for walled sessions.",
+      "required": [
+        "version",
+        "format",
+        "binary"
+      ]
+    },
+    "egress": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Required upstream hostnames."
+    },
+    "proxy_env": {
+      "type": "object",
+      "description": "Extra proxy environment variables.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "ca_env": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Environment variables pointing at the session CA."
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "env": {
+            "type": "string",
+            "description": "Credential environment variable name."
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed upstream API hostnames."
+          },
+          "header": {
+            "type": "string",
+            "description": "Outbound HTTP header name."
+          },
+          "format": {
+            "type": "string",
+            "description": "Header value template using {value}."
+          },
+          "source": {
+            "type": "string",
+            "description": "Vendor documentation URL."
+          }
+        },
+        "required": [
+          "env",
+          "hosts",
+          "header",
+          "format"
+        ]
+      },
+      "description": "Credential header bindings."
+    },
+    "model_gateway": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "type": "string",
+          "description": "Gateway path segment under /gw/."
+        },
+        "upstream": {
+          "type": "string",
+          "description": "Verified upstream HTTPS origin."
+        },
+        "base_url_env": {
+          "type": "string",
+          "description": "Environment variable pointing at the gateway route."
+        },
+        "base_url_path": {
+          "type": "string",
+          "description": "Path suffix appended to the gateway route."
+        },
+        "dummy_env": {
+          "type": "string",
+          "description": "Placeholder credential environment variable."
+        },
+        "config_file": {
+          "type": "string",
+          "description": "Guest config file written for the gateway."
+        },
+        "config_env": {
+          "type": "string",
+          "description": "Environment variable overriding the config directory."
+        },
+        "config_tmpl": {
+          "type": "string",
+          "description": "Config file template."
+        },
+        "source": {
+          "type": "string",
+          "description": "Vendor documentation URL."
+        }
+      },
+      "description": "Plain-HTTP model gateway configuration.",
+      "required": [
+        "route",
+        "upstream"
+      ]
+    },
+    "model_guard": {
+      "type": "object",
+      "properties": {
+        "wire": {
+          "type": "string",
+          "description": "Model wire format."
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Model API hostnames blocked from direct CONNECT."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowed METHOD /path endpoints."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "File-upload endpoints gated by --tools files."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowed server-side tool types."
+        },
+        "search": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Web-search tool types."
+        }
+      },
+      "description": "Model API guard rules.",
+      "required": [
+        "wire",
+        "hosts",
+        "paths",
+        "tools"
+      ]
+    },
+    "subscription_gateway": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "type": "string",
+          "description": "Gateway path segment under /gw/."
+        },
+        "upstream": {
+          "type": "string",
+          "description": "Verified upstream HTTPS origin."
+        },
+        "base_url_path": {
+          "type": "string",
+          "description": "Path suffix appended to the gateway route."
+        },
+        "root_url_path": {
+          "type": "string",
+          "description": "Root path suffix."
+        },
+        "secret_env": {
+          "type": "string",
+          "description": "Optional laptop-pushed auth secret variable."
+        },
+        "auth_file": {
+          "type": "string",
+          "description": "Relative OAuth auth file path."
+        },
+        "auth_format": {
+          "type": "string",
+          "description": "Auth file format identifier."
+        },
+        "token_url": {
+          "type": "string",
+          "description": "OAuth token refresh endpoint URL."
+        },
+        "client_id": {
+          "type": "string",
+          "description": "OAuth client identifier."
+        },
+        "account_header": {
+          "type": "string",
+          "description": "Account identifier header name."
+        },
+        "config_file": {
+          "type": "string",
+          "description": "Guest config file path."
+        },
+        "config_env": {
+          "type": "string",
+          "description": "Environment variable overriding the config directory."
+        },
+        "config_tmpl": {
+          "type": "string",
+          "description": "Config file template."
+        },
+        "guard": {
+          "type": "object",
+          "properties": {
+            "wire": {
+              "type": "string",
+              "description": "Model wire format."
+            },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Model API hostnames blocked from direct CONNECT."
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Allowed METHOD /path endpoints."
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "File-upload endpoints gated by --tools files."
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Allowed server-side tool types."
+            },
+            "search": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Web-search tool types."
+            }
+          },
+          "description": "Model API guard rules for this route.",
+          "required": [
+            "wire",
+            "hosts",
+            "paths",
+            "tools"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "description": "Vendor documentation URL."
+        }
+      },
+      "description": "Subscription OAuth gateway configuration.",
+      "required": [
+        "route",
+        "upstream",
+        "auth_format",
+        "token_url",
+        "client_id"
+      ]
+    },
+    "settings_mirror": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Mirrored relative file paths."
+        },
+        "dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Mirrored relative directory paths."
+        }
+      },
+      "description": "Non-secret laptop settings mirrored into sandboxes."
+    }
+  },
+  "$id": "urn:schema:v1:agent",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent table entry",
+  "description": "One built-in agent definition from the agent table.",
+  "required": [
+    "v",
+    "kind",
+    "title",
+    "binaries",
+    "launch",
+    "id_capture",
+    "support"
+  ]
+}

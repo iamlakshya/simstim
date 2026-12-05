@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/bundle"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // The home folders of the tests, built at run time, so that no tracked
@@ -27,7 +28,7 @@ func testScrubber() *bundle.Scrubber {
 		Laptop:   []string{"alices-mbp.local", "alices-mbp"},
 		Users:    []string{"alice", "ubuntu"},
 		Homes:    []string{usersAlice, homeAlice},
-		Sessions: []string{"api", "fix login bug", "net"},
+		Sessions: []string{"svc", "fix login bug", "net", "api"},
 		Folders:  []string{"~/src/acme", homeAlice + "/src/acme/web", "/tmp", "~"},
 		Keys:     []string{"~/.ssh/id_work"},
 	})
@@ -44,9 +45,10 @@ func jsonString(s string) string {
 func TestTheRulesMatchWholeTokensAndPaths(t *testing.T) {
 	fp := "SHA256:" + strings.Repeat("Ab1+", 10) + "xyz"
 	cases := []struct{ in, want string }{
-		{"session=api host=my-vps", "session=<session-1> host=<host-1>"},
-		{"github.com/x/internal/api.Secret", "github.com/x/internal/api.Secret"},
-		{"attach my-vps/api.", "attach <host-1>/<session-1>."},
+		{"session=svc host=my-vps", "session=<session-1> host=<host-1>"},
+		{"github.com/x/internal/svc.Secret", "github.com/x/internal/svc.Secret"},
+		{"attach my-vps/svc.", "attach <host-1>/<session-1>."},
+		{"api schema session", "api schema session"},
 		{"ssh://my-vps:22/x", "ssh://<host-1>:22/x"},
 		{`{"user":"alice","cat":"net"}`, `{"user":"<user>","cat":"net"}`},
 		{"user=ubuntu on dev as root", "user=ubuntu on dev as root"},
@@ -104,8 +106,8 @@ func TestTheLastCheckFindsWhatTheRulesMiss(t *testing.T) {
 		"émy-vps":                         bundle.KindHost,
 		"x" + homeAlice + "y/z":           "",
 		"x " + strings.ToUpper(homeAlice): bundle.KindHome,
-		"internal/api and fix-api":        "",
-		"apis and api2":                   "",
+		"internal/svc and fix-svc":        "",
+		"svcs and svc2":                   "",
 		"from 203.0.113.9":                bundle.KindAddr,
 		"<host-1> <user> (hidden)":        "",
 	} {
@@ -169,5 +171,60 @@ func TestASavedWindowWithAHomeFolder(t *testing.T) {
 	}
 	if s.HoldsHome([]byte("\x00/home/runner/work/x\x00runtime/proc.go")) {
 		t.Error("a generic home folder counted")
+	}
+}
+
+func TestScrubberUsesSharedTokenShapeRedaction(t *testing.T) {
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	ant := "sk-ant-" + "api03-" + strings.Repeat("Ab12_cd34-", 8) + "Ab12_cd34X"
+	secretVal := `Tok+1/2=A&b<"C"`
+	in := []byte("token " + ghp + "\nkey " + ant + "\nraw " + secretVal + "\n")
+
+	wantTokens, wantCount := redact.TokenShapes([]byte("token " + ghp + "\nkey " + ant + "\n"))
+	if wantCount != 2 {
+		t.Fatalf("redact.TokenShapes count = %d, want 2", wantCount)
+	}
+
+	s := bundle.NewScrubber(bundle.Values{Secrets: []string{secretVal}})
+	got := s.Scrub(in)
+	if !strings.HasPrefix(string(got), string(wantTokens)) {
+		t.Fatalf("bundle Scrubber diverged from redact.TokenShapes:\ngot:  %q\nwant prefix: %q", got, wantTokens)
+	}
+	if strings.Contains(string(got), secretVal) || !strings.Contains(string(got), redact.Placeholder) {
+		t.Fatalf("bundle Scrubber missed literal secret: %q", got)
+	}
+	if k := s.Check(got); k != "" {
+		t.Fatalf("bundle Check failed after Scrub: %q on %q", k, got)
+	}
+	if k := s.Check([]byte("unredacted " + ghp)); k != bundle.KindSecret {
+		t.Fatalf("bundle Check on raw token = %q, want %q", k, bundle.KindSecret)
+	}
+	if k := s.Check([]byte("unredacted " + secretVal)); k != bundle.KindSecret {
+		t.Fatalf("bundle Check on raw secret = %q, want %q", k, bundle.KindSecret)
+	}
+}
+
+func TestNewScrubberPreservesOrderingAndNumberingAtScale(t *testing.T) {
+	hosts := make([]string, 0, 502)
+	hosts = append(hosts, "alpha", "alpha-long")
+	for i := range 500 {
+		hosts = append(hosts, "hostbox-"+strings.Repeat("x", i%5)+string(rune('a'+i%26))+string(rune('0'+i%10)))
+	}
+	sessions := make([]string, 0, 504)
+	sessions = append(sessions, "api", "first work", "first work", "second work", "first work extra")
+	for i := range 500 {
+		sessions = append(sessions, "sess-"+string(rune('a'+i%26))+"-"+string(rune('a'+(i/26)%26))+"-"+string(rune('0'+i%10)))
+	}
+
+	s := bundle.NewScrubber(bundle.Values{Hosts: hosts, Sessions: sessions})
+	got := string(s.Scrub([]byte("host=alpha-long-1 other=alpha s1=\"first work\" s2=\"first work extra\" s3=\"second work\" ts=box.example-tailnet.ts.net ts2=box.example-tailnet.ts.net-extra")))
+	if strings.Contains(got, "alpha") {
+		t.Fatalf("host names leaked: %s", got)
+	}
+	if !strings.Contains(got, `s1="<session-1>"`) || !strings.Contains(got, `s2="<session-3>"`) || !strings.Contains(got, `s3="<session-2>"`) {
+		t.Fatalf("unexpected session numbering or phrase priority: %s", got)
+	}
+	if strings.Contains(got, "box.example-tailnet.ts.net") {
+		t.Fatalf("dynamic tailnet host leaked: %s", got)
 	}
 }

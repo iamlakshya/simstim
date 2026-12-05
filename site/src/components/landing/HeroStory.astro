@@ -226,10 +226,11 @@ function wide() {
 		r(96, 268, 300, 14, 'box', ' rx="3"'),
 		g('k k-lidfade', g('k k-lidfold lid', r(112, 82, 268, 186, 'box', ' rx="6"') + rows({ x: 132, y: 128, gap: 36, label: 72, barW: 136, cellH: 10, fs: 13 }, 'l'))),
 		r(112, 258, 268, 10, 'box k k-lidshut', ' rx="3"'),
-		// The host, with its three agents.
+		// The host, with its three sandboxed agents.
 		r(600, 40, 320, 252, 'box', ' rx="8"'),
 		'<path d="M600 76H920" class="rule"/>',
-		text(618, 63, 'my-server', 'tx muted', 14, 'start'),
+		text(618, 63, 'my-vps', 'tx muted', 14, 'start'),
+		text(902, 63, '[ walled ]', 'tx muted', 13, 'end'),
 		rows({ x: 620, y: 120, gap: 52, label: 92, barW: 170, cellH: 12, fs: 15 }, 'h'),
 		// The link: live, or dropped while the lid is shut.
 		g('k k-linkon', '<path d="M400 200H596" class="wire"/>' + text(498, 184, '[ ssh ]', 'tx ink', 14, 'middle')),
@@ -256,7 +257,8 @@ function tall() {
 		packets(d),
 		r(40, 224, 320, 180, 'box', ' rx="8"'),
 		'<path d="M40 258H360" class="rule"/>',
-		text(56, 246, 'my-server', 'tx muted', 12),
+		text(56, 246, 'my-vps', 'tx muted', 12),
+		text(344, 246, '[ walled ]', 'tx muted', 11, 'end'),
 		rows({ x: 58, y: 290, gap: 34, label: 84, barW: 180, cellH: 11, fs: 13 }, 'h'),
 		g('k k-tag', r(125, 10, 150, 24, 'tagbg') + text(200, 27, 'replayed 18 KiB', 'tx on', 12, 'middle')),
 		g('k k-sync', r(110, 54, 180, 90, 'mark', ' rx="3"') + r(50, 268, 300, 126, 'mark', ' rx="3"')),
@@ -273,9 +275,9 @@ const drawings = svg('w', wide()) + svg('t', tall());
 	<Fragment set:html={style} />
 	<Fragment set:html={drawings} />
 	<p id="hs-desc" class="sr-only">
-		Animation: your laptop is linked over SSH to your host, where three coding agents work. You close the lid. Through
-		the night the agents keep working on the host, and finish one by one. You open the lid: the laptop replays the 18 KiB
-		it missed, and both screens show the same thing again.
+		Animation: your laptop is linked over SSH to your host, where three sandboxed coding agents work. You close the lid.
+		Through the night the agents keep working on the host, and finish one by one. You open the lid: the laptop replays
+		the 18 KiB it missed, and both screens show the same thing again.
 	</p>
 	<Marks />
 </figure>

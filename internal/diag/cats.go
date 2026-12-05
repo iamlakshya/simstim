@@ -23,15 +23,21 @@ var catNames = []string{CatAttach, CatNet, CatMemory, CatLauncher, CatRuntime}
 
 // AllCats is every category, and HostCats the ones a holder records.
 // BridgeCats are the ones a bridge records.
-var (
-	AllCats    = CatsOf(catNames)
-	HostCats   = CatsOf([]string{CatAttach, CatMemory, CatRuntime})
-	BridgeCats = CatsOf([]string{CatNet, CatRuntime})
-)
+const (
+	catBitAttach Cats = 1 << iota
+	catBitNet
+	catBitMemory
+	catBitLauncher
+	catBitRuntime
 
-// CatList is every category's name, separated by commas: the value that
-// `--debug` takes when it has none.
-var CatList = strings.Join(catNames, ",")
+	AllCats    = catBitAttach | catBitNet | catBitMemory | catBitLauncher | catBitRuntime
+	HostCats   = catBitAttach | catBitMemory | catBitRuntime
+	BridgeCats = catBitNet | catBitRuntime
+
+	// CatList is every category's name, separated by commas: the value that
+	// `--debug` takes when it has none.
+	CatList = CatAttach + "," + CatNet + "," + CatMemory + "," + CatLauncher + "," + CatRuntime
+)
 
 func catBit(name string) Cats {
 	for i, n := range catNames {

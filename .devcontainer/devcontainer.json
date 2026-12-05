@@ -5,6 +5,9 @@
   "name": "dev",
   // 2-1.26-bookworm, pinned by digest; Dependabot keeps it current.
   "image": "mcr.microsoft.com/devcontainers/go:2-1.26-bookworm@sha256:2b79ecf3072235dd9bf0074e7dc5c6c9df66e0173cac0ec92a0603e1f14a918a",
+  // Reap killed child processes as PID 1 and run as the image's non-root user.
+  "init": true,
+  "remoteUser": "vscode",
   "postCreateCommand": "scripts/setup.sh",
   "remoteEnv": {
     "PATH": "${containerWorkspaceFolder}/.tools/bin:${containerEnv:PATH}"

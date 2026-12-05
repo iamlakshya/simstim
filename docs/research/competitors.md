@@ -99,7 +99,7 @@ What each column asks:
 | Devin | Devin Desktop succeeded Windsurf (2 June). Outposts launched (22 July). `devin --cloud` and `devin ssh` arrived (21 September). | 2026 | [post][dv-desktop], [notes][dv-notes], [CLI][dv-clilog] |
 | Factory | factory.ai now redirects to factory.com (date UNVERIFIED). Pro gained managed computers (9 September). Bring-your-own-computer was renamed Remote Control (10 October). Environments became generally available (12 October). | 2026 | [changelog][fa-notes], [post][fa-fleet] |
 | Amp | Split from Sourcegraph as Amp Inc. | 2 Dec 2025 | [post][amp-inc] |
-| Amp | Orb prices cut and new a1 sizes (July and August). "Free Agent" pricing made runners free (13 September). Claude Code mode added (10 October). | 2026 | [sizes][amp-sizes-news], [post][amp-free], [post][amp-claude] |
+| Amp | Orb prices cut and new a1 sizes (July and August). "Free Agent" pricing made runners free (13 September). Claude Code mode added (10 October). | 2026 | [sizes][amp-sizes-news], [post][amp-free], `ampcode.com/news/use-your-claude-plan` (removed upstream) |
 | Coder | Tasks deprecated in v2.34 (2 June) and removed in v2.36 (4 August). AgentAPI archived. `coder/mux` renamed Xum (20 August). | 2026 | [migration][co-tasks], [AgentAPI][co-agentapi], [Xum][gh-xum] |
 | Daytona | Went closed source, giving security as the reason. The repository is archived, and the SDKs moved to a new organisation. | 11 Jun 2026 | [post][dt-closed], [repo][gh-daytona], [clients][dt-clients] |
 | Jules | Left beta, with paid tiers. The changelog's last entry is 9 March 2026. | 6 Aug 2025 | [changelog][jl-changelog] |
@@ -113,7 +113,7 @@ What each column asks:
 
 | Product | List price (read 15 Oct 2026) | What paid tiers add | Self-host | Open source (licence) | Any agent |
 | --- | --- | --- | --- | --- | --- |
-| **Amp** (orbs, runners) | Hobby $0, with orbs pay-as-you-go at $0.08–2.13 an hour. Individual $20 a month includes 45,000 orb-minutes. A $200 top tier appears only in the page's script (UNVERIFIED) ([pricing][amp-pricing], [sizes][amp-sizes]) | Included orb time, custom portal domains, the largest orb size; Enterprise adds SCIM and audit logs ([pricing][amp-pricing]) | ◐ Runners run threads on your machine for free; the control plane stays at Amp ([runners][amp-runners]) | Closed; the CLI is proprietary ([npm][amp-npm]) | ◐ Amp's agent, plus a Claude Code mode ([news][amp-claude], [runners][amp-runners]) |
+| **Amp** (orbs, runners) | Hobby $0, with orbs pay-as-you-go at $0.08–2.13 an hour. Individual $20 a month includes 45,000 orb-minutes. A $200 top tier appears only in the page's script (UNVERIFIED) ([pricing][amp-pricing], [sizes][amp-sizes]) | Included orb time, custom portal domains, the largest orb size; Enterprise adds SCIM and audit logs ([pricing][amp-pricing]) | ◐ Runners run threads on your machine for free; the control plane stays at Amp ([runners][amp-runners]) | Closed; the CLI is proprietary ([npm][amp-npm]) | ◐ Amp's agent, plus a Claude Code mode ([runners][amp-runners], `ampcode.com/news/use-your-claude-plan` removed upstream) |
 | **Claude Code on the web** | No extra charge. Needs Pro $20 a month ($17 yearly), Max $100 or $200, Team from $25 a seat, or Enterprise ([pricing][cc-pricing], [docs][cc-cloud]) | Max: 5x or 20x usage, which bounds parallel sessions. Team and Enterprise: self-hosted and shared environments ([environments][cc-env], [self-hosted][cc-selfhost]) | ◐ Self-hosted environments (Team and Enterprise, beta); the control plane stays at Anthropic ([docs][cc-selfhost]) | Closed; the CLI is proprietary ([licence][cc-licence]) | ❌ Claude Code only ([docs][cc-cloud]) |
 | **Codex cloud** | Plus $20 a month; Pro from $100; Business $25 a user monthly; Enterprise by quote. Whether Free and Go include cloud is UNVERIFIED ([pricing][cx-pricing]) | Bigger VMs: 2 vCPU and 8 GiB on Plus, 4 vCPU and 16 GiB on Pro and Business, custom on Enterprise ([environments][cx-env]) | ❌ OpenAI runs it ([environments][cx-env]) | CLI Apache-2.0 ([repo][gh-codex]); cloud closed | ❌ Codex only ([docs][cx-cloud]) |
 | **Cursor cloud agents** | Free $0, Plus $8, Premium $30, Super $100, Ultra $200 a month; Teams from $30 a seat. Cloud agents from Premium, billed at the model's API price ([pricing][cu-pricing], [billing][cu-billing]) | Premium: cloud agents, automations, phone remote control. Teams: CI auto-fix. Enterprise: bigger VMs, team pools ([docs][cu-agent], [setup][cu-setup]) | ◐ "My Machines" runs tools on your host; the agent loop stays in Cursor's cloud ([docs][cu-self]) | Closed; only a sample worker chart is open ([repo][cu-k8s]) | ❌ Cursor's agent, with a choice of models ([docs][cu-agent]) |
@@ -358,7 +358,6 @@ Each table cell links its own primary source. The link targets are defined at th
 [amp-secrets]: https://ampcode.com/docs/orbs/handling-secrets
 [amp-free]: https://ampcode.com/news/free-agent
 [amp-inc]: https://ampcode.com/news/amp-inc
-[amp-claude]: https://ampcode.com/news/use-your-claude-plan
 [amp-sizes-news]: https://ampcode.com/news/size-the-orbs-of-production
 
 [cc-pricing]: https://claude.com/pricing

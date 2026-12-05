@@ -1,0 +1,37 @@
+flowchart LR
+  accTitle: API keys stay outside the sandbox wall in the egress gateway
+  accDescr: Left to right flow. Your laptop sends API keys or subscription tokens over SSH into the egress gateway's memory on the trusted side of the host; keys are never written to host disk or placed inside the wall. Inside the sandbox wall, the agent holds only a placeholder and sends every connection across the private link to the egress gateway. Model API calls routed through the gateway get the real key added and go over HTTPS to the provider. Allowed internet calls are checked for safe addresses and hostnames. Direct calls to model providers and any call to the host's own interfaces, loopback or cloud metadata are refused.
+
+  laptop(["Your laptop\nsends keys"])
+
+  subgraph wall["Sandbox wall (placeholder only)"]
+    agent[["Agent\nno real keys"]]
+  end
+
+  subgraph host["Trusted side of host"]
+    gw{{"Egress gateway\nkeys in RAM only"}}
+  end
+
+  model["Model API\nHTTPS + real key"]
+  web["Allowed hosts\nIP and host check"]
+  direct["Direct model API\nRefused"]
+  hostnet["Host, loopback\nand metadata"]
+
+  laptop -->|"SSH into RAM"| gw
+  agent -->|"All traffic via link"| gw
+  gw -->|"Gateway route + key"| model
+  gw -->|"Policy allows"| web
+  gw -.->|"Direct call"| direct
+  gw -.->|"Always refused"| hostnet
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  classDef blocked fill:#fbe4e2,stroke:#b3261e,color:#8f1d17
+  class laptop laptop
+  class agent agent
+  class gw gateway
+  class model,web ok
+  class direct,hostnet blocked
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

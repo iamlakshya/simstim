@@ -18,7 +18,7 @@ import (
 
 // The debug mode (decision 0025): the global flags --debug and
 // --debug-file, and the commands that start and stop the debug of a
-// running session, save its flight recorder, and write its profiles.
+// running session, save its recent debug record, and write its profiles.
 
 // addDebugFlags adds the global debug flags to root. They turn on the
 // client's debug before any command runs.
@@ -27,9 +27,39 @@ func addDebugFlags(root *cobra.Command) {
 	f.String("debug", "", "turn on the debug mode, with every category, or with the `categories` listed: "+
 		strings.ReplaceAll(diag.CatList, ",", ", ")+". A list binds only in the = form, such as --debug=net")
 	f.Lookup("debug").NoOptDefVal = diag.CatList
-	f.String("debug-file", "", "write the client's debug records to this `file`. On its own, it turns on every category ("+diag.EnvFile+" does the same)")
+	f.String("debug-file", "", "write the client's debug records to this `file`. On its own, it turns on every category ("+diag.EnvFile()+" does the same)")
+	markSharedFlag(f.Lookup("debug"))
+	markSharedFlag(f.Lookup("debug-file"))
 	_ = root.RegisterFlagCompletionFunc("debug", completeCats(diag.AllCats))
-	root.PersistentPreRunE = startDebug
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		applyNoColor(cmd)
+		if !inputOn(cmd) {
+			// Nothing asks: SSH runs with BatchMode=yes, and keeps its words
+			// out of the terminal (cli-spec 6.1).
+			cmd.SetContext(client.WithoutInput(cmd.Context()))
+		}
+		warnBrokenConfig(cmd, args)
+		return startDebug(cmd, args)
+	}
+}
+
+// warnBrokenConfig warns once on stderr when config.toml cannot be used,
+// unless the command is config check, doctor, completion, help, or the
+// launcher (which reports the warning as a notice itself; cli-spec 13.4).
+func warnBrokenConfig(cmd *cobra.Command, args []string) {
+	name := cmd.Name()
+	if name == cobra.ShellCompRequestCmd || name == cobra.ShellCompNoDescRequestCmd ||
+		name == "help" || name == "completion" || name == "doctor" ||
+		(cmd.Parent() != nil && cmd.Parent().Name() == "completion") {
+		return
+	}
+	if shortPath(cmd) == "config check" {
+		return
+	}
+	if !cmd.HasParent() || (name == "flip" && len(args) == 0) {
+		return
+	}
+	_ = loadSettingsFor(cmd)
 }
 
 // completeCats completes a list of categories from cats, separated by
@@ -60,8 +90,14 @@ func startDebug(cmd *cobra.Command, args []string) error {
 	val, _ := flags.GetString("debug")
 	file, _ := flags.GetString("debug-file")
 	set := flags.Changed("debug")
+	if !set {
+		if envVal := strings.TrimSpace(os.Getenv(diag.EnvCats())); envVal != "" {
+			val = envVal
+			set = true
+		}
+	}
 	if !flags.Changed("debug-file") {
-		file = os.Getenv(diag.EnvFile)
+		file = os.Getenv(diag.EnvFile())
 	}
 	if !set && file == "" {
 		return nil
@@ -71,7 +107,7 @@ func startDebug(cmd *cobra.Command, args []string) error {
 		c, err := diag.ParseCats(val)
 		if err != nil {
 			return &client.UserError{Msg: "--debug: " + err.Error(),
-				Hint: "Pass --debug alone for every category, or a list in the = form, such as --debug=attach,net."}
+				Hint: "Pass --debug alone for every category, or a list in the = form, such as --debug=attach,net.", Code: "bad_value", Kind: client.KindUsage}
 		}
 		cats = c
 	}
@@ -81,7 +117,7 @@ func startDebug(cmd *cobra.Command, args []string) error {
 	}
 	launcher := !cmd.HasParent() || cmd.Name() == "flip" && len(args) == 0
 	if !launcher {
-		fmt.Fprintf(os.Stderr, "debug on: %s\n", tildeHome(path))
+		note(cmd, "debug_on", "debug on: "+tildeHome(path))
 	}
 	return nil
 }
@@ -99,11 +135,12 @@ func tildeHome(p string) string {
 func debugCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "debug",
-		Short: "Record why a session goes wrong: debug in a running session, profiles and the flight recorder",
+		Short: "Record why a session goes wrong: debug files, profiles and traces",
 		Long: "The debug mode records what the client and the host helper do, into files on each side.\n" +
 			"Nothing listens and nothing is uploaded. --debug turns it on for one command. These commands work\n" +
 			"on a running session, from any terminal, with no restart. See docs/how-to/debug-a-session.md.",
-		Args: cobra.NoArgs,
+		Example: "  " + brand.Name + " debug start my-vps/auth-fix\n" +
+			"  " + brand.Name + " debug bundle my-vps/auth-fix",
 	}
 	cmd.AddCommand(debugStartCmd(), debugStopCmd(), debugSaveCmd(), debugProfileCmd(), debugBundleCmd())
 	return cmd
@@ -111,58 +148,66 @@ func debugCmd() *cobra.Command {
 
 func debugStartCmd() *cobra.Command {
 	var d time.Duration
-	var only string
+	var only []string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "start <host>/<session>",
-		Short: "Turn on the debug of a running session, for 30 minutes or the time that --for gives",
-		Long: "The session's holder records the host's categories, attach, memory and runtime, for every\n" +
-			"attached client, until debug stop or the time limit. A second debug start sets a new end.",
+		Short: "Turn on the debug of a running session, for 30 minutes or --for",
+		Long: "The session's process on the host records the host's categories, attach, memory and runtime,\n" +
+			"for every attached client, until debug stop or the time limit. A second debug start sets a new end.",
 		Example: "  " + brand.Name + " debug start my-vps/auth-fix\n" +
-			"  " + brand.Name + " debug start my-vps/auth-fix --for 8h --only memory",
+			"  " + brand.Name + " debug start my-vps/auth-fix --for 8h --only memory\n" +
+			"  " + brand.Name + " debug start my-vps/auth-fix --json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if d < time.Second || d > api.DebugForMax {
-				return &client.UserError{Msg: "--for: " + d.String() + " is not between 1s and 24h", Hint: "Pass a time such as 30m or 8h."}
+				return &client.UserError{Msg: "--for: " + d.String() + " is not between 1s and 24h", Hint: "Pass a time such as 30m or 8h.", Code: "bad_value", Kind: client.KindUsage}
 			}
 			cats, err := hostCats(only)
 			if err != nil {
 				return err
 			}
-			return withSession(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 				st, err := conn.DebugStart(ctx, s.ID, cats, d)
 				if err != nil {
 					return err
+				}
+				if asJSON {
+					return printJSONCmd(cmd, mapDebugStartResult(h.Name, *s, st))
 				}
 				until := "the end of its time"
 				if st.Until != nil {
 					until = clockTime(*st.Until)
 				}
-				fmt.Printf("Debug is on for %s on %s until %s (%s).\n", s.Name, h.Name, until, strings.Join(st.Categories, ", "))
-				fmt.Printf("The host writes its records to %s.\n", st.File)
-				fmt.Printf("To trace your keys too, attach with --debug. To stop: %s debug stop %s/%s\n", brand.Name, h.Name, s.Name)
+				errOut := ioOf(cmd).ErrOut
+				fmt.Fprintf(errOut, "Debug is on for %s on %s until %s (%s).\n", shownShort(nameOf(*s)), shownShort(h.Name), until, shownShort(strings.Join(st.Categories, ", ")))
+				fmt.Fprintf(errOut, "The host writes its records to %s.\n", shown(st.File))
+				fmt.Fprintf(errOut, "To trace your keys too, attach with --debug. To stop: %s\n", sessionCommand(h.Name, s.ID, "debug stop"))
 				return nil
 			})
 		},
 	}
-	cmd.Flags().DurationVar(&d, "for", api.DebugFor, "how long debug stays on, up to 24h")
-	cmd.Flags().StringVar(&only, "only", "", "record only these host `categories`: attach, memory or runtime (default: all three)")
+	addFor(cmd, &d, api.DebugFor, "how long debug stays on, up to 24h")
+	cmd.Flags().StringSliceVar(&only, "only", nil, "record only these host `categories`: attach, memory or runtime (default: all three)")
 	_ = cmd.RegisterFlagCompletionFunc("only", completeCats(diag.HostCats))
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
 // hostCats reads --only: categories of the host only. An empty list is
 // every one of them.
-func hostCats(only string) (diag.Cats, error) {
-	if only == "" {
+func hostCats(only []string) (diag.Cats, error) {
+	items, _ := parseNameList("--only", only, true, "")
+	if len(items) == 0 {
 		return diag.HostCats, nil
 	}
-	cats, err := diag.ParseCats(only)
+	cats, err := diag.ParseCats(strings.Join(items, ","))
 	if err != nil {
-		return 0, &client.UserError{Msg: "--only: " + err.Error(), Hint: "Name attach, memory or runtime."}
+		return 0, &client.UserError{Msg: "--only: " + err.Error(), Hint: "Name attach, memory or runtime.", Code: "bad_value", Kind: client.KindUsage}
 	}
 	if other := cats &^ diag.HostCats; other != 0 {
 		return 0, &client.UserError{Msg: "--only: " + other.String() + " is not a category of the host",
-			Hint: "Name attach, memory or runtime. The client records net and launcher with --debug."}
+			Hint: "Name attach, memory or runtime, and record net and launcher on this computer with --debug.", Code: "bad_value", Kind: client.KindUsage}
 	}
 	return cats, nil
 }
@@ -178,104 +223,124 @@ func clockTime(t time.Time) string {
 }
 
 func debugStopCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "stop <host>/<session>",
-		Short: "Turn off the debug of a session at once, and the host side of each traced attach",
-		Args:  cobra.ExactArgs(1),
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:     "stop <host>/<session>",
+		Short:   "Turn off the debug of a session at once",
+		Long:    "Turns off the debug of a session at once, and the host side of each traced attach.",
+		Example: "  " + brand.Name + " debug stop my-vps/auth-fix\n  " + brand.Name + " debug stop my-vps/auth-fix --json",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withSession(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 				st, err := conn.DebugStop(ctx, s.ID)
 				if err != nil {
 					return err
 				}
+				if asJSON {
+					return printJSONCmd(cmd, mapDebugStopResult(h.Name, *s, st))
+				}
 				if !st.Stopped {
-					fmt.Printf("Debug was not on for %s on %s.\n", s.Name, h.Name)
+					errPrintf(cmd, "Debug was not on for %s on %s.\n", shown(nameOf(*s)), shown(h.Name))
 					return nil
 				}
-				fmt.Printf("Debug is off for %s on %s. Its records are in %s on the host.\n", s.Name, h.Name, st.File)
+				errPrintf(cmd, "Debug is off for %s on %s. Its records are in %s on the host.\n", shown(nameOf(*s)), shown(h.Name), shown(st.File))
 				return nil
 			})
 		},
 	}
+	addJSON(cmd, &asJSON)
+	return cmd
 }
 
 func debugSaveCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "save <host>/<session>",
-		Short: "Save the last seconds of the session's flight recorder, just after a lag",
-		Long: "While the session's runtime category is on, its holder keeps the newest 10 s or so of Go's\n" +
-			"execution trace. This saves that window to a file on the host, for go tool trace.",
-		Example: "  " + brand.Name + " debug save my-vps/auth-fix",
+		Short: "Save the session's recent debug record, just after a lag",
+		Long: "While the session's runtime category is on, the session's process on the host keeps the newest\n" +
+			"10 s or so of Go's execution trace. This saves that window to a file on the host, for go tool trace.",
+		Example: "  " + brand.Name + " debug save my-vps/auth-fix\n  " + brand.Name + " debug save my-vps/auth-fix --json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withSession(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+			return withSession(cmd, args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
 				f, err := conn.DebugSave(ctx, s.ID)
 				if err != nil {
 					return err
 				}
-				fmt.Printf("Saved the flight recorder of %s: %s on %s (%s).\n", s.Name, f.Path, h.Name, sizeText(f.Size))
+				if asJSON {
+					return printJSONCmd(cmd, mapDebugSaveResult(h.Name, *s, f))
+				}
+				errPrintf(cmd, "Saved the recent debug record of %s: %s on %s (%s).\n", shown(nameOf(*s)), shown(f.Path), shown(h.Name), client.FormatByteSize(f.Size))
 				return nil
 			})
 		},
 	}
+	addJSON(cmd, &asJSON)
+	return cmd
 }
 
 func debugProfileCmd() *cobra.Command {
 	var d time.Duration
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "profile <host>/<session> cpu|heap|goroutine",
-		Short: "Write a profile of the session's holder on the host, for go tool pprof",
+		Short: "Write a profile of the session's process, for go tool pprof",
 		Example: "  " + brand.Name + " debug profile my-vps/auth-fix cpu --for 1m\n" +
-			"  " + brand.Name + " debug profile my-vps/auth-fix heap",
+			"  " + brand.Name + " debug profile my-vps/auth-fix heap --json",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind := args[1]
 			switch kind {
 			case diag.ProfileCPU, diag.ProfileHeap, diag.ProfileGoroutine:
 			default:
-				return &client.UserError{Msg: "no profile " + kind, Hint: "Name cpu, heap or goroutine."}
+				return &client.UserError{Msg: "no profile " + kind, Hint: "Name cpu, heap or goroutine.", Code: "bad_value", Kind: client.KindUsage}
 			}
 			if kind != diag.ProfileCPU && cmd.Flags().Changed("for") {
 				return &client.UserError{Msg: "--for is for a cpu profile only: a " + kind + " profile is taken at once",
-					Hint: "Leave out --for, or name cpu."}
+					Hint: "Leave out --for, or name cpu.", Code: "flags_conflict", Kind: client.KindUsage}
 			}
 			if d < time.Second || d > diag.ProfileMax {
-				return &client.UserError{Msg: "--for: " + d.String() + " is not between 1s and 5m", Hint: "Pass a time such as 30s or 2m."}
+				return &client.UserError{Msg: "--for: " + d.String() + " is not between 1s and 5m", Hint: "Pass a time such as 30s or 2m.", Code: "bad_value", Kind: client.KindUsage}
 			}
-			return withSession(cmd.Context(), args[0], func(ctx context.Context, h client.Host, conn *client.Conn, s *client.Session) error {
+			a, err := resolveAddress(cmd, args[0], false)
+			if err != nil {
+				return err
+			}
+			return a.open(cmd.Context(), cmd, func(ctx context.Context, f found) error {
 				wait := 30 * time.Second
 				if kind == diag.ProfileCPU {
 					wait += d
-					defer countDown("Profiling the CPU of "+s.Name, d)()
+					if !asJSON {
+						defer countDown(ioOf(cmd), "Profiling the CPU of "+shown(nameOf(*f.s)), d)()
+					}
 				}
-				// A CPU profile may take longer than the connection's own time.
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+				// Derive the profiling deadline from the command context so
+				// CPU profiles longer than 60s work while Ctrl+C cancels at once.
+				pctx, cancel := context.WithTimeout(ctx, wait)
 				defer cancel()
-				f, err := conn.DebugProfile(ctx, s.ID, kind, d)
+				prof, err := f.conn.DebugProfile(pctx, f.s.ID, kind, d)
 				if err != nil {
 					return err
 				}
-				fmt.Printf("Wrote a %s profile of %s: %s on %s (%s).\n", kind, s.Name, f.Path, h.Name, sizeText(f.Size))
+				if asJSON {
+					return printJSONCmd(cmd, mapDebugProfileResult(f.host.Name, *f.s, kind, d, prof))
+				}
+				errPrintf(cmd, "Wrote a %s profile of %s: %s on %s (%s).\n", kind, shown(nameOf(*f.s)), shown(prof.Path), shown(f.host.Name), client.FormatByteSize(prof.Size))
 				return nil
 			})
 		},
 	}
-	cmd.Flags().DurationVar(&d, "for", diag.ProfileDefault, "cpu only: how long the profile runs, up to 5m")
-	cmd.ValidArgsFunction = func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
-		if len(args) == 1 {
-			return []string{diag.ProfileCPU, diag.ProfileHeap, diag.ProfileGoroutine}, cobra.ShellCompDirectiveNoFileComp
-		}
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
+	addFor(cmd, &d, diag.ProfileDefault, "cpu only: how long the profile runs, up to 5m")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
 // countDown shows the time left on stderr while the client waits, and
 // returns the function that clears it. Without a terminal, it says the
 // time once.
-func countDown(what string, d time.Duration) func() {
-	if !isTerminal(os.Stderr) {
-		fmt.Fprintf(os.Stderr, "%s for %s.\n", what, d)
+func countDown(ios *IOStreams, what string, d time.Duration) func() {
+	if !ios.IsErrTTY() {
+		fmt.Fprintf(ios.ErrOut, "%s for %s.\n", what, d)
 		return func() {}
 	}
 	end := time.Now().Add(d)
@@ -287,10 +352,10 @@ func countDown(what string, d time.Duration) func() {
 		defer t.Stop()
 		for {
 			left := max(time.Until(end).Round(time.Second), 0)
-			fmt.Fprintf(os.Stderr, "\r\x1b[K%s: %s left", what, left)
+			fmt.Fprintf(ios.ErrOut, "\r\x1b[K%s: %s left", what, left)
 			select {
 			case <-stop:
-				fmt.Fprint(os.Stderr, "\r\x1b[K")
+				fmt.Fprint(ios.ErrOut, "\r\x1b[K")
 				return
 			case <-t.C:
 			}
@@ -299,17 +364,5 @@ func countDown(what string, d time.Duration) func() {
 	return func() {
 		close(stop)
 		<-done
-	}
-}
-
-// sizeText is a file's size for people, such as 8.1 MiB.
-func sizeText(n int64) string {
-	switch {
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%d bytes", n)
 	}
 }

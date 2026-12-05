@@ -1,0 +1,26 @@
+flowchart LR
+  accTitle: The three kinds of host over SSH
+  accDescr: Left to right flow from your laptop client over SSH with pinned host keys to three kinds of host. First, a Linux server such as a VPS, cloud VM or homelab added with host add, supporting process, gVisor or microVM sandboxes. Second, a remote Mac added with host add, running a pinned Lima Linux VM inside that Mac. Third, this Apple silicon Mac set up with host add --local, running a local pinned Lima Linux VM with autostart.
+
+  laptop(["Your laptop\nsimstim client"])
+
+  subgraph linux["1. Linux server (host add)"]
+    srv("VPS or homelab\nprocess, gVisor, microVM")
+  end
+
+  subgraph remotemac["2. Remote Mac (host add)"]
+    rmvm("Pinned Lima VM\ninside that Mac")
+  end
+
+  subgraph localmac["3. This Mac (host add --local)"]
+    lmvm("Local Lima VM\nApple silicon · autostart")
+  end
+
+  laptop <-->|"Your SSH + pinned key"| srv
+  laptop <-->|"Your SSH + pinned key"| rmvm
+  laptop <-->|"Local SSH + pinned key"| lmvm
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  class laptop laptop
+  class srv,rmvm,lmvm session

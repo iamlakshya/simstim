@@ -1,11 +1,10 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
-
-	"charm.land/lipgloss/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -42,7 +41,7 @@ func endedLab(t *testing.T, w, h int) *harness {
 	hs.m.motion = false
 	hs.key("down", "down", "enter", "down")
 	// What the agent's screen said last, before it ended.
-	hs.m.activity[sessKey{"gcp-dev", "g3"}] = activity{text: "⎿ Tip: Use /btw to ask a quick side question"}
+	hs.m.setSessionActivity("gcp-dev", "g3", activity{text: "⎿ Tip: Use /btw to ask a quick side question"})
 	return hs
 }
 
@@ -88,6 +87,7 @@ func TestLookSaysHowTheAgentEnded(t *testing.T) {
 		{"done", client.Session{State: api.StateExited, ExitCode: code(0)}, glyphOK, "exited 0", "exited with code 0"},
 		{"no code", client.Session{State: api.StateErrored}, glyphFail, "failed", "ended"},
 		{"stopped by request", client.Session{State: api.StateExited, Reason: "killed by request"}, glyphOK, "exited", "killed by request"},
+		{"stopped session", client.Session{State: api.StateStopped, Reason: "stopped by request"}, glyphOffline, "stopped", "stopped by request"},
 		{"lost", client.Session{State: api.StateLost, Reason: "the host restarted", OOM: true}, glyphOffline, "lost", "the host restarted"},
 	}
 	for _, c := range cases {
@@ -114,36 +114,26 @@ func TestLookSaysHowTheAgentEnded(t *testing.T) {
 			t.Errorf("%s with a stopped process looks like %q", state, label.s)
 		}
 	}
-}
-
-// The trace is coloured like the state: cyan for working, yellow for needs
-// input, and faint otherwise, also for an agent that failed.
-func TestTraceIsFaintUnlessWorkingOrWaiting(t *testing.T) {
-	cases := map[string]lipgloss.Style{
-		api.StateWorking: sKey, api.StateNeedsInput: sWarning, api.StateStarting: sFaint,
-		api.StateIdle: sFaint, api.StateExited: sFaint, api.StateErrored: sFaint, api.StateLost: sFaint,
-	}
-	for state, want := range cases {
-		got := traceStyle(client.Session{State: state, OOM: true})
-		if got.GetForeground() != want.GetForeground() || got.GetFaint() != want.GetFaint() {
-			t.Errorf("the trace of a %s session is not drawn like %v", state, want)
+	for _, src := range []string{api.SourceOSC7501, api.SourceOSC133} {
+		s := client.Session{State: api.StateErrored, Source: src, Reason: "build failed", Alive: true}
+		if ended(s) {
+			t.Errorf("live %s errored session counts as ended", src)
+		}
+		if rank(s) != 1 {
+			t.Errorf("rank(live %s errored) = %d, want 1", src, rank(s))
+		}
+		glyph, label := m.look(s)
+		if glyph.s != glyphFail || label.s != "errored" {
+			t.Errorf("look(live %s errored) = %q %q, want %q %q", src, glyph.s, label.s, glyphFail, "errored")
+		}
+		if got := traceStyle(s); got.GetForeground() != sDanger.GetForeground() {
+			t.Errorf("traceStyle(live %s errored) was not sDanger", src)
+		}
+		nowLine, steps := m.sessionNow(&hostConn{}, s)
+		if !strings.Contains(nowLine, "build failed") || len(steps) != 0 {
+			t.Errorf("sessionNow(live %s errored) = (%q, %v), want reason with no ended steps", src, nowLine, steps)
 		}
 	}
-	// As drawn: the row of the killed agent, not selected, has a faint
-	// trace, though its state is red.
-	hs := endedLab(t, 80, 24)
-	flat := strings.Repeat("⣀", traceCells)
-	for i, r := range hs.m.rows() {
-		if r.s.ID != "g4" {
-			continue
-		}
-		row := hs.m.sessRowView(r, i+1, sessCols(74), false, false)
-		if !strings.Contains(row, sDanger.Render(fit("killed", colState))) || !strings.HasSuffix(row, sFaint.Render(flat)) {
-			t.Errorf("the killed agent's row is not drawn with a red state and a faint trace: %q", row)
-		}
-		return
-	}
-	t.Fatal("no row for the killed agent")
 }
 
 // An agent that the memory cap stopped: the row shows the whole state, and
@@ -194,7 +184,7 @@ func TestEndedSessionSaysWhyAndWhatNext(t *testing.T) {
 	if len(hs.be.attached) != 0 {
 		t.Fatalf("attached to an agent that has ended: %+v", hs.be.attached)
 	}
-	for _, c := range commands {
+	for _, c := range hs.m.cmds() {
 		if n := c.name(); (n == "session: attach" || n == "session: copy attach command") && c.reason(hs.m) != agentEnded {
 			t.Errorf("the palette offers %q: %q", n, c.reason(hs.m))
 		}
@@ -244,8 +234,8 @@ func TestLostSessionOffersResumeAndRestore(t *testing.T) {
 		if strings.Contains(out, "peek") {
 			t.Errorf("the keys offer a peek without a holder:\n%s", out)
 		}
-		for _, cmd := range commands {
-			if cmd.name() == "session: preview" && cmd.reason(hs.m) == "" {
+		for _, cmd := range hs.m.cmds() {
+			if cmd.name() == "session: peek" && cmd.reason(hs.m) == "" {
 				t.Error("the palette offers a peek without a holder")
 			}
 		}
@@ -282,7 +272,7 @@ func TestEnterWithoutAHolder(t *testing.T) {
 		return ts[len(ts)-1]
 	}
 	hs.key("enter")
-	if n := last(); hs.m.modal != nil || n.text != "importer on gcp-dev ended (out of memory)." || n.hint != endHint(&proto.Ended{OOM: true}) {
+	if n := last(); hs.m.modal != nil || n.text != "importer on gcp-dev ended (out of memory)." || n.hint != hs.m.endHint(&proto.Ended{OOM: true}) {
 		t.Errorf("Enter gave %T and %+v", hs.m.modal, n)
 	}
 	hs.key("down", "enter")
@@ -370,89 +360,54 @@ func TestEndedLineFitsAndKeepsKeysTrue(t *testing.T) {
 	}
 }
 
-// When the memory cap stops another process while the agent runs on, the
-// session keeps its live state, and the left of the line keeps what the
-// agent asks or does. A short note at the right says what the cap did, when
-// there is room for it.
-func TestRunningSessionNotesAStoppedProcess(t *testing.T) {
-	for _, w := range []int{60, 80, 120} {
-		be := labBackend()
-		s := &be.state["atlas-dev"].sessions[2] // api-tests, working
-		s.OOM, s.Reason, s.MemoryCurrent, s.MemoryMax = true, staleMark, 1<<30, gib15
-		hs := newHarness(t, be, w, 24)
-		hs.m.motion = false
-		hs.key("enter", "down")
-		// A question that a screen rule found: the session has no reason.
-		hs.m.activity[sessKey{"atlas-dev", "s3"}] = activity{text: "Allow command?"}
-		out := plainScreen(hs.m)
-		line := strings.Split(out, "\n")[hs.m.geo.detailY]
-		if !strings.Contains(out, "working  ") || !strings.Contains(out, "enter attach") || !strings.Contains(line, "▸ Allow command?") {
-			t.Errorf("at %d columns the session does not keep its live state:\n%s", w, out)
-		}
-		if cells(line) > w {
-			t.Errorf("at %d columns the line is %d cells: %q", w, cells(line), line)
-		}
-		note := strings.Contains(hs.m.sessionDetail(hs.m.hostByName("atlas-dev"), *hs.m.selected(), hs.m.cw()-2, false), sWarning.Render(capNote))
-		if want := w > 60; note != want || note && !strings.Contains(line, "~/src/api · 1 of 1.5 GiB · "+capNote) {
-			t.Errorf("at %d columns the note shows: %v, want %v: %q", w, note, want, line)
-		}
-		hs.key("enter")
-		if len(hs.be.attached) != 1 {
-			t.Fatal("Enter did not attach to a session whose agent runs")
-		}
+func TestEndedHintsFollowConfiguredKeymap(t *testing.T) {
+	// Rebound resume and delete keys appear in endedSteps, endedHints, endHint and openEnded.
+	be := newFakeBackend()
+	s1 := client.DefaultSettings()
+	s1.Keymap = map[string]any{
+		"session: resume": "z",
+		"session: delete": "x",
+		"view: commands":  "ctrl+k",
+		"view: shortcuts": "",
 	}
-}
+	be.customSettings = &s1
+	hs := newHarness(t, be, 120, 36)
+	hc := &hostConn{host: client.Host{Name: "my host"}}
+	sess := client.Session{ID: "s1", Name: "job", State: api.StateErrored, OOM: true}
 
-// The cap note never cuts the agent's question: it shows only when the
-// question still fits whole, and the line is then as it would be without
-// the mark.
-func TestCapNoteKeepsTheQuestionWhole(t *testing.T) {
-	const question = "Claude needs your permission to use Bash: npm test --coverage"
-	line := func(w int, oom bool) string {
-		be := labBackend()
-		s := &be.state["atlas-dev"].sessions[3] // auth-refactor, needs input
-		s.Reason, s.OOM = question, oom
-		hs := newHarness(t, be, w, 24)
-		hs.m.motion = false
-		hs.key("enter")
-		if sel := hs.m.selected(); sel == nil || sel.ID != "s4" {
-			t.Fatalf("selected %v", sel)
-		}
-		return strings.Split(plainScreen(hs.m), "\n")[hs.m.geo.detailY]
+	gotHint := hs.m.endHint(&proto.Ended{OOM: true})
+	if !strings.Contains(gotHint, "Press z to resume") || strings.Contains(gotHint, "--memory-max") || !strings.Contains(gotHint, "resume --help") {
+		t.Fatalf("endHint with rebound resume key = %q", gotHint)
 	}
-	if with, without := line(80, true), line(80, false); with != without || strings.Contains(with, capNote) {
-		t.Errorf("at 80 columns the note changes the line:\n%q\n%q", with, without)
+	steps := hs.m.endedSteps(hc, sess)
+	if len(steps) != 2 || steps[0] != (hint{"z", "resume"}) || steps[1] != (hint{"x", "delete"}) {
+		t.Fatalf("endedSteps with rebound keys = %+v", steps)
 	}
-	if got := line(120, true); !strings.Contains(got, "● "+question+"   ") || !strings.Contains(got, capNote) || cells(got) > 120 {
-		t.Errorf("at 120 columns the line is %q", got)
+	hints := hs.m.endedHints(hc, sess)
+	if !strings.Contains(fmt.Sprint(hints), "ctrl+k commands") || strings.Contains(fmt.Sprint(hints), "keys") {
+		t.Fatalf("endedHints did not reflect rebound commands / unbound shortcuts: %+v", hints)
 	}
-}
+	if cmd := restoreCommand(hc); !strings.Contains(cmd, "'my host'") {
+		t.Fatalf("restoreCommand did not shell-quote host name: %q", cmd)
+	}
 
-// Tips say nothing about the agent's work, but a tool's result under "⎿"
-// says what it did.
-func TestActivityLineSkipsTips(t *testing.T) {
-	screen := "\x1b[2J\x1b[H" +
-		"● Loading all 40 files at once\r\n" +
-		"  ⎿  Read 31 of 40 files (2.1 GB)\r\n" +
-		"  ⎿  Tip: Use /btw to ask a quick side question without interrupting\r\n" +
-		"Tip: Press Tab to queue a message\r\n"
-	if got := activityLine(renderScreen([]byte(screen), 80, 10)); got != "⎿ Read 31 of 40 files (2.1 GB)" {
-		t.Fatalf("activity %q", got)
+	// Unbinding both resume and delete omits them cleanly from hints and openEnded fallback.
+	be2 := newFakeBackend()
+	s2 := client.DefaultSettings()
+	s2.Keymap = map[string]any{
+		"session: resume": "",
+		"session: delete": "",
 	}
-}
-
-// The demo has an agent that the memory cap stopped, for the screenshots
-// and for people who try the launcher.
-func TestDemoHasAnAgentTheMemoryCapStopped(t *testing.T) {
-	be := newDemoBackend(false)
-	for _, s := range be.sessions["gcp-dev"] {
-		if !s.OOM {
-			continue
-		}
-		if _, label := endLook(s); !ended(s) || !s.Alive || label.s != "out of memory" || endWhy(s) != "stopped at its memory cap of 6 GiB" {
-			t.Fatalf("the demo's stopped agent looks like %q, %q", label.s, endWhy(s))
-		}
-		return
+	be2.customSettings = &s2
+	hs2 := newHarness(t, be2, 120, 36)
+	if got := hs2.m.endedSteps(hc, sess); len(got) != 0 {
+		t.Fatalf("endedSteps with unbound resume/delete = %+v, want empty", got)
 	}
-	t.Fatal("no session in the demo was stopped by the memory cap")
+	if got := hs2.m.endHint(&proto.Ended{OOM: true}); strings.Contains(got, "Press ") || !strings.Contains(got, "resume --help") {
+		t.Fatalf("endHint with unbound resume = %q", got)
+	}
+	_ = hs2.m.openEnded(hc, client.Session{ID: "s2", Name: "job", State: api.StateExited})
+	if ts := hs2.m.toasts.shown; len(ts) == 0 || strings.Contains(ts[len(ts)-1].hint, "Press ") {
+		t.Fatalf("openEnded advertised unbound key: %+v", ts)
+	}
 }

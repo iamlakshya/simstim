@@ -121,19 +121,24 @@ type memWatch struct {
 // memRead is what one tick reads of the unit's memory files. Sizes are in
 // bytes.
 type memRead struct {
-	limit  int64   // memory.max, or 0 for no cap
-	pinned int64   // the memory that the kernel cannot reclaim, or memory.current when that is below memLow of the cap
-	hits   int64   // the "max" count of memory.events
-	kills  int64   // the "oom_kill" count of memory.events
-	stall  float64 // "some avg10" of memory.pressure, in %, read only at memHigh
+	current int64   // memory.current, regardless of whether memory.max is set
+	limit   int64   // memory.max, or 0 for no cap
+	pinned  int64   // the memory that the kernel cannot reclaim, or memory.current when that is below memLow of the cap
+	hits    int64   // the "max" count of memory.events
+	kills   int64   // the "oom_kill" count of memory.events
+	stall   float64 // "some avg10" of memory.pressure, in %, read only at memHigh
 }
 
 // startMemory finds the unit's cgroup folder and its "max" count, when
 // the agent starts.
 func (h *Holder) startMemory() {
+	if h.isGuest() {
+		return
+	}
 	h.mem.dir = unitCgroupDir(h.id)
 	if h.mem.dir != "" {
 		h.mem.hits = readKeyed(filepath.Join(h.mem.dir, "memory.events"))["max"]
+		h.res.Prime(h.mem.dir, time.Now())
 	}
 }
 
@@ -156,13 +161,17 @@ func (h *Holder) readMem() memRead {
 // memory.pressure only when the pinned memory is at memHigh.
 func readUnitMemory(dir string) memRead {
 	ev := readKeyed(filepath.Join(dir, "memory.events"))
-	r := memRead{hits: ev["max"], kills: ev["oom_kill"]}
+	r := memRead{
+		current: readInt(filepath.Join(dir, "memory.current")),
+		hits:    ev["max"],
+		kills:   ev["oom_kill"],
+	}
 	// "max" means no cap, and reads as 0.
 	if r.limit = readInt(filepath.Join(dir, "memory.max")); r.limit <= 0 {
 		return r
 	}
 	// The pinned memory is part of memory.current.
-	if r.pinned = readInt(filepath.Join(dir, "memory.current")); share(r.pinned, r.limit) < memLow {
+	if r.pinned = r.current; share(r.pinned, r.limit) < memLow {
 		return r
 	}
 	r.pinned = pinned(r.pinned, readKeyed(filepath.Join(dir, "memory.stat")))
@@ -214,67 +223,87 @@ func (w *memWatch) growth(r memRead) float64 {
 	return share(r.pinned-old, r.limit)
 }
 
-// checkMemory starts and ends the warning's episodes from one tick's read,
-// and sends the memory alert when a warning starts. The caller holds h.mu.
-func (h *Holder) checkMemory(r memRead) {
-	if h.reaped {
-		// The agent has ended, and waitLoop sets the session's end.
-		return
-	}
-	w := &h.mem
+type memStepResult struct {
+	warned       bool
+	rose         bool
+	grew         float64
+	usageChanged bool
+}
+
+// step advances the memory warning episode and clear-on-attach state for one
+// tick's read. Both Holder.checkMemory and MemTracker.Step call this so
+// unwalled and supervised sessions share identical transition rules.
+func (w *memWatch) step(r memRead, oomSeen int64, showingMem bool, lastTyped time.Time) memStepResult {
 	rose := r.hits > w.hits
 	w.hits = r.hits
 	grew := w.growth(r)
+	var out memStepResult
 	switch {
 	case r.limit <= 0:
 		w.on, w.mark = false, false
-		return
-	case r.kills > h.oomSeen:
+		return out
+	case r.kills > oomSeen:
 		// A kill at the cap that checkOOM has not yet accounted for. It
-		// clears the mark as it claims the kill.
+		// clears the mark as it claims the kill, without mutating shown/usage.
 		w.on = true
-		return
+		return out
 	case w.on && share(r.pinned, r.limit) < memLow:
 		w.on, w.mark = false, false
-		return
+		return out
 	case !w.on && near(r, rose, grew):
 		w.on, w.mark = true, true
 		w.shown, w.attach, w.typed = time.Time{}, time.Time{}, time.Time{}
 		w.usage = memUsage(r.pinned, r.limit)
-		h.log.Info("close to the memory cap", "pinned", r.pinned, "limit", r.limit, "max_rose", rose, "stall", r.stall, "grew", grew)
-		h.alertMemory()
+		out.warned, out.rose, out.grew = true, rose, grew
 	case !w.on:
-		return
+		return out
 	}
 	// An episode is under way.
-	h.clearMark()
+	w.clearMark(showingMem, lastTyped)
 	if usage := memUsage(r.pinned, r.limit); usage != w.usage {
-		// The numbers in the reason follow the session's memory.
 		w.usage = usage
-		if h.m.Status.Source == srcMemory {
-			h.m.Status.Reason = w.reason()
-			h.dirty = true
-		}
+		out.usageChanged = true
 	}
+	return out
 }
 
 // clearMark clears the mark when a person attached after the session showed
 // the warning, and then typed. It looks only while the warning shows: an
-// attach or a key while the agent's question hides it does not count. It
-// compares times of typing only with each other, from the alert
-// dispatcher's clock. So a key in the tick in which the holder sees the
-// attach does not count, but the next one does. The caller holds h.mu.
-func (h *Holder) clearMark() {
-	w := &h.mem
-	if !w.mark || h.m.Status.Source != srcMemory {
+// attach or a key while the agent's question hides it does not count.
+func (w *memWatch) clearMark(showingMem bool, lastTyped time.Time) {
+	if !w.mark || !showingMem {
 		return
+	}
+	if w.shown.IsZero() {
+		w.shown = time.Now()
 	}
 	if at := w.attached; at.After(w.shown) && !at.Equal(w.attach) {
-		w.attach, w.typed = at, h.lastTyped()
+		w.attach, w.typed = at, lastTyped
 		return
 	}
-	if !w.attach.IsZero() && h.lastTyped().After(w.typed) {
+	if !w.attach.IsZero() && lastTyped.After(w.typed) {
 		w.mark = false
+	}
+}
+
+// checkMemory starts and ends the warning's episodes from one tick's read,
+// and sends the memory alert when a warning starts. The caller holds h.mu.
+func (h *Holder) checkMemory(r memRead) {
+	if h.isGuest() || h.reaped {
+		// The agent has ended, and waitLoop sets the session's end; in guest
+		// mode, the supervisor outside the wall owns unit memory checks.
+		return
+	}
+	showingMem := h.m.Status.Source == srcMemory
+	out := h.mem.step(r, h.oomSeen, showingMem, h.lastTyped())
+	if out.warned {
+		h.log.Info("close to the memory cap", "pinned", r.pinned, "limit", r.limit, "max_rose", out.rose, "stall", r.stall, "grew", out.grew)
+		h.alertMemory()
+	}
+	if out.usageChanged && showingMem {
+		// The numbers in the reason follow the session's memory.
+		h.m.Status.Reason = h.mem.reason()
+		h.dirty = true
 	}
 }
 

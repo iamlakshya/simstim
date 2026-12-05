@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -119,13 +120,20 @@ func checkMemoryMax(asked int64) error {
 	return nil
 }
 
-// systemctl runs `systemctl --user` with args. Tests replace it.
-var systemctl = func(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+func runSystemctl(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput() //nolint:gosec // G702: args are fixed systemctl flags and validated unit names
 	if err != nil {
 		return out, fmt.Errorf("systemctl --user %s: %w", strings.Join(args, " "), err)
 	}
 	return out, nil
+}
+
+// systemctl runs `systemctl --user` with args. Tests replace it.
+var systemctl = runSystemctl
+
+// systemctlReplaced reports whether a test replaced systemctl.
+func systemctlReplaced() bool {
+	return reflect.ValueOf(systemctl).Pointer() != reflect.ValueOf(runSystemctl).Pointer()
 }
 
 // userManagerCgroup is the user's systemd manager in the cgroup tree.
@@ -174,10 +182,15 @@ func sliceLimitArgs(limit int64) []string {
 // sessions use together, since the kernel would then stop one of them. It
 // says so instead, and a later start sets the limit once they use less.
 func limitSessions(limit int64) error {
+	return limitSessionsContext(context.Background(), limit)
+}
+
+func limitSessionsContext(ctx context.Context, limit int64) error {
 	if limit <= 0 {
 		return nil
 	}
-	if have, ok := sliceBytes("memory.max"); ok && have == limit {
+	have, haveOK := sliceBytes("memory.max")
+	if haveOK && have == limit {
 		return nil
 	}
 	if !memoryDelegated() {
@@ -186,9 +199,16 @@ func limitSessions(limit int64) error {
 	if used, ok := sliceBytes("memory.current"); ok && used > limit {
 		return fmt.Errorf("the sessions use %s together, more than the new limit of %s, so a later start sets it", mibText(used), mibText(limit))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	before := "none"
+	if haveOK && have > 0 {
+		before = strconv.FormatInt(have, 10)
+	}
+	if err := RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintSlice, Target: brand.Slice, Before: before}); err != nil {
+		return fmt.Errorf("record host footprint before setting slice limit: %w", err)
+	}
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if out, err := systemctl(ctx, sliceLimitArgs(limit)...); err != nil {
+	if out, err := systemctl(sctx, sliceLimitArgs(limit)...); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -207,15 +227,16 @@ func sliceLimit() int64 {
 	return n
 }
 
-// warnSession writes a warning to the log of session id, where a failed
-// start and the host doctor look.
-func warnSession(id, msg string, err error) {
-	f, ferr := os.OpenFile(paths.HolderLog(id), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if ferr != nil {
+// warnSession writes a warning, with its details as key and value pairs,
+// to the log of session id, where a failed start and the host doctor look.
+// It writes through the log's turnover, as the holder does.
+func warnSession(id, msg string, args ...any) {
+	l, err := openHolderLog(paths.HolderLog(id), holderLogMax)
+	if err != nil {
 		return
 	}
-	defer f.Close()
-	newHolderLog(f, nil).Warn(msg, "err", err)
+	defer l.Close()
+	newHolderLog(l, nil).Warn(msg, args...)
 }
 
 // sessionsMemoryCheck is the host doctor's line about the memory of all
@@ -224,7 +245,7 @@ func warnSession(id, msg string, err error) {
 func sessionsMemoryCheck() Check {
 	total, want := MemTotal(), DefaultMemoryMax()
 	if want <= 0 {
-		return Check{Name: "memory for sessions", Detail: "the host's memory is not known, so sessions have no memory cap"}
+		return Check{ID: "memory-for-sessions", Name: "memory for sessions", Detail: "the host's memory is not known, so sessions have no memory cap"}
 	}
 	c := sliceMemoryCheck(total, want)
 	c.Detail += ". " + swapText(swapTotal())
@@ -243,7 +264,7 @@ func swapText(n int64) string {
 // sliceMemoryCheck compares the limit of the sessions' slice with want, the
 // limit that a host with total bytes of memory gives them.
 func sliceMemoryCheck(total, want int64) Check {
-	c := Check{Name: "memory for sessions", OK: true,
+	c := Check{ID: "memory-for-sessions", Name: "memory for sessions", OK: true,
 		Detail: fmt.Sprintf("sessions may use %s together, and %s is kept for the system", gibText(want), gibText(total-want))}
 	if !exists(sliceCgroup()) {
 		// The next start sets the limit, also after the host was resized.
@@ -279,11 +300,11 @@ func AgentMemoryChecks(installed map[string]string, total, limit int64) []Check 
 		return nil
 	}
 	var out []Check
-	for _, a := range agents.Table {
+	for _, a := range agents.All() {
 		if a.Memory <= 0 || installed[a.Kind] == "" {
 			continue
 		}
-		c := Check{Name: a.Title + " memory", OK: total >= a.Memory,
+		c := Check{ID: "agent-memory-" + a.Kind, Name: a.Title + " memory", OK: total >= a.Memory,
 			Detail: fmt.Sprintf("its docs ask for %s of RAM: this host has %s, and a session may use %s", gbText(a.Memory), gibText(total), gibText(limit))}
 		if !c.OK {
 			c.Detail = fmt.Sprintf("its docs ask for %s of RAM: this host has only %s, and a session may use %s", gbText(a.Memory), gibText(total), gibText(limit))
@@ -317,4 +338,12 @@ func limitText(n int64) string {
 		return "all the host's memory"
 	}
 	return gibText(n)
+}
+
+// memoryCurrent reads the memory that the unit of a session uses now.
+func memoryCurrent(unit string) int64 {
+	if unit == "" {
+		return 0
+	}
+	return readInt(filepath.Join(sliceCgroup(), unit, "memory.current"))
 }

@@ -1,0 +1,27 @@
+flowchart LR
+  accTitle: How host rules and automatic placement pick a host
+  accDescr: Left to right decision flow. Starting from a new session command on your laptop, an explicit host name always wins first. Otherwise sandbox.host rules from profiles or repositories pick a host or failover list, or new auto filters the host pool and ranks awake hosts by live room, cached images and latency before starting the session.
+
+  start(["simstim new\nin your repo"])
+  named{"Named\nhost?"}
+  rules{"Profile or\nrepo rule?"}
+  auto{{"Auto placement\nroom, image, RTT"}}
+  chosen("Chosen host\nstarts sandbox")
+  skip["Skipped hosts\nno room / wall"]
+
+  start --> named
+  named -->|Yes| chosen
+  named -->|No| rules
+  rules -->|Fixed / list| chosen
+  rules -->|auto| auto
+  auto -->|Best fit| chosen
+  auto -.->|Dropped| skip
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class start laptop
+  class auto gateway
+  class chosen session
+  class skip warn

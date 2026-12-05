@@ -51,9 +51,9 @@ func writeSettings(t *testing.T, text string) {
 // size stops the start with a hint before anything starts.
 func TestNewMemoryMax(t *testing.T) {
 	newTestHost(t)
-	failsWithHint(t, `"100M" is below the smallest cap, 256M`, "size of 256M or more", "new", "box", "--detach", "--memory-max", "100M", "--", "sleep", "60")
-	failsWithHint(t, `"4096" has no unit`, api.MemorySizes, "new", "box", "--detach", "--memory-max", "4096", "--", "sleep", "60")
-	failsWithHint(t, `"infinity" is not a size: auto already`, api.MemorySizes, "new", "box", "--detach", "--memory-max", "infinity", "--", "sleep", "60")
+	failsWithHint(t, `"100M" is below the smallest cap, 256M`, "size of 256M or more", "new", "box", "--detach", "--wall", "none", "--downgrade", "--memory-max", "100M", "--", "sleep", "60")
+	failsWithHint(t, `"4096" has no unit`, api.MemorySizes, "new", "box", "--detach", "--wall", "none", "--downgrade", "--memory-max", "4096", "--", "sleep", "60")
+	failsWithHint(t, `"infinity" is not a size: auto already`, api.MemorySizes, "new", "box", "--detach", "--wall", "none", "--downgrade", "--memory-max", "infinity", "--", "sleep", "60")
 	if list, _ := host.List(); len(list) != 0 {
 		t.Fatalf("a refused start left sessions: %+v", list)
 	}
@@ -71,14 +71,14 @@ func TestNewMemoryMax(t *testing.T) {
 		t.Errorf("new --memory-max auto: the cap is %d, want the default %d", got, capFor(0))
 	}
 	writeSettings(t, "[sessions]\nmemory_max = \"lots\"\n")
-	failsWithHint(t, `memory_max in config.toml: "lots" is not a size`, "[sessions] memory_max", "new", "box", "--detach", "--", "sleep", "60")
+	failsWithHint(t, `memory_max in config.toml: "lots" is not a size`, "[sessions] memory_max", "new", "box", "--detach", "--wall", "none", "--downgrade", "--", "sleep", "60")
 }
 
-// newSessionArgs starts a detached session with flags, and returns its ID.
+// newSessionArgs starts a detached unwalled session with flags, and returns its ID.
 func newSessionArgs(t *testing.T, flags ...string) string {
 	t.Helper()
-	args := append(append([]string{"new", "box", "--detach"}, flags...), "--", "sleep", "60")
-	m := startedRE.FindStringSubmatch(ok(t, args...))
+	args := append(append([]string{"new", "box", "--detach", "--wall", "none", "--downgrade"}, flags...), "--", "sleep", "60")
+	m := startedRE.FindStringSubmatch(okSaid(t, args...))
 	if m == nil {
 		t.Fatalf("%q started nothing", args)
 	}
@@ -90,7 +90,7 @@ func newSessionArgs(t *testing.T, flags ...string) string {
 func TestHostDoctorPrintsAgentMemory(t *testing.T) {
 	installed := map[string]string{"claude": "/home/dev/.local/bin/claude", "codex": "/home/dev/.local/bin/codex"}
 	var b strings.Builder
-	printChecks(&b, host.AgentMemoryChecks(installed, 2<<30, 1436<<20)) // a 2 GiB host
+	printChecks(&b, &b, host.AgentMemoryChecks(installed, 2<<30, 1436<<20)) // a 2 GiB host
 	hint := "    Try: give the host at least 4 GB (3.7 GiB) of memory. Swap does not count, because sessions do not use it. See docs/how-to/memory.md.\n"
 	want := "  ✕ Claude Code memory     its docs ask for 4 GB of RAM: this host has only 2.0 GiB, and a session may use 1.4 GiB\n" + hint +
 		"  ✕ Codex memory           its docs ask for 4 GB of RAM: this host has only 2.0 GiB, and a session may use 1.4 GiB\n" + hint
@@ -98,7 +98,7 @@ func TestHostDoctorPrintsAgentMemory(t *testing.T) {
 		t.Errorf("on a 2 GiB host:\n%s\nwant:\n%s", b.String(), want)
 	}
 	b.Reset()
-	printChecks(&b, host.AgentMemoryChecks(installed, 3891<<20, 2818<<20)) // a VM sold as 4 GB
+	printChecks(&b, &b, host.AgentMemoryChecks(installed, 3891<<20, 2818<<20)) // a VM sold as 4 GB
 	want = "  ✓ Claude Code memory     its docs ask for 4 GB of RAM: this host has 3.8 GiB, and a session may use 2.8 GiB\n" +
 		"  ✓ Codex memory           its docs ask for 4 GB of RAM: this host has 3.8 GiB, and a session may use 2.8 GiB\n"
 	if b.String() != want {

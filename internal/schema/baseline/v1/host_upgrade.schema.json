@@ -1,0 +1,112 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "helper": {
+      "type": "string",
+      "description": "Target helper version."
+    },
+    "outcome": {
+      "type": "string",
+      "description": "Helper outcome: unchanged, installed or reinstalled."
+    },
+    "runtime_label": {
+      "type": "string",
+      "description": "Verified runtime label."
+    },
+    "runtime": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Runtime artefact kind."
+          },
+          "name": {
+            "type": "string",
+            "description": "Artefact name."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Verified SHA-256 hex digest."
+          },
+          "size": {
+            "type": "integer",
+            "description": "Size in bytes."
+          },
+          "path": {
+            "type": "string",
+            "description": "Stored path on the host."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "description": "Transfer or install duration in milliseconds."
+          },
+          "already_present": {
+            "type": "boolean",
+            "description": "Whether the verified file was already present."
+          },
+          "fsverity_enabled": {
+            "type": "boolean",
+            "description": "Whether fs-verity was enabled on the file."
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "sha256",
+          "size",
+          "path"
+        ]
+      },
+      "description": "Verified or installed runtime files."
+    },
+    "feed": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "description": "Verified SHA-256 hex digest."
+        },
+        "size": {
+          "type": "integer",
+          "description": "Size in bytes."
+        },
+        "count": {
+          "type": "integer",
+          "description": "Number of malicious-package records."
+        },
+        "path": {
+          "type": "string",
+          "description": "Stored path on the host."
+        }
+      },
+      "description": "Installed malicious-package feed result.",
+      "required": [
+        "sha256",
+        "size",
+        "count",
+        "path"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:host_upgrade",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host upgrade result",
+  "description": "Helper, runtime artefact and malicious-package feed installation status for one host.",
+  "required": [
+    "v",
+    "host",
+    "helper",
+    "outcome"
+  ]
+}

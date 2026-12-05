@@ -351,6 +351,8 @@ After the upload, simstim types the remote path into the session:
 
 ### 4.1 Reading an image from the local clipboard
 
+Superseded 2026-12-04: the library's reads cannot be cancelled; the client now uses bounded platform tools only (round 3 client-1).
+
 **Use `golang.design/x/clipboard`** (MIT, v0.11.0, 2026-09-26). Since v0.8.0 (2026-06-07) it needs **no cgo** on any desktop platform:
 
 - macOS uses `purego/objc` and NSPasteboard.

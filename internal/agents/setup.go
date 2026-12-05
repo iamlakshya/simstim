@@ -30,14 +30,36 @@ type Setup struct {
 	// LoginEnv are environment variables that log the agent in when set, for
 	// example an API key passed as a session secret.
 	LoginEnv []string `json:"login_env,omitempty"`
+	// TokenLogin describes how to run the agent's own CLI on this laptop to
+	// mint a long-lived subscription token and store it in the OS keychain
+	// under [secrets] (decision 0067).
+	TokenLogin *TokenLogin `json:"token_login,omitempty"`
+}
+
+// TokenLogin describes a local command that prints a long-lived subscription
+// token for an agent so the client can capture it without showing it, store it
+// in the OS keychain and wire [secrets] in config.toml.
+type TokenLogin struct {
+	// Command is the local command argv that prints the token (for example,
+	// "claude setup-token").
+	Command []string `json:"command,omitempty"`
+	// SecretEnv is the [secrets] key configured in config.toml.
+	SecretEnv string `json:"secret_env,omitempty"`
+	// TokenPrefix is the literal prefix that begins the token in the command's
+	// output (for example, "sk-ant-oat01-").
+	TokenPrefix string `json:"token_prefix,omitempty"`
 }
 
 // Installable lists the agents that have an install command, in table order.
 func Installable() []Agent {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
 	var out []Agent
-	for _, a := range Table {
+	for _, a := range table {
 		if a.Setup != nil && a.Setup.Install != "" {
-			out = append(out, a)
+			out = append(out, cloneAgent(a))
 		}
 	}
 	return out

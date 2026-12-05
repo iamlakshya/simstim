@@ -4,7 +4,11 @@
 // add a row here.
 package agents
 
-import "strings"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
 
 // Agent describes one agent CLI.
 type Agent struct {
@@ -13,9 +17,21 @@ type Agent struct {
 	Binaries []string `json:"binaries"`
 	// Launch is the argv to start a new session. {session_uuid} is replaced.
 	Launch []string `json:"launch"`
-	// Resume and Continue are used to respawn after a host reboot (v2).
-	// {agent_session_id} is replaced.
+	// SessionIDFlag is the flag in Launch paired with "{session_uuid}" (for
+	// example "--session-id") that the host omits when extra agent arguments
+	// already select or resume a conversation via SessionSelectFlags.
+	SessionIDFlag string `json:"session_id_flag,omitempty"`
+	// SessionSelectFlags lists CLI flags (for example "--resume", "-r",
+	// "--continue", "-c", "--session-id") that select or resume a conversation
+	// when passed in extra agent arguments.
+	SessionSelectFlags []string `json:"session_select_flags,omitempty"`
+	// Resume, Fork and Continue are used to respawn after a host reboot or to
+	// fork a session's conversation. {agent_session_id} is replaced. Where the
+	// agent takes the ID as a positional argument and accepts "--" before it,
+	// Resume and Fork have "--" there. The hooks' and the inline mode's
+	// arguments then go before the "--".
 	Resume   []string `json:"resume,omitempty"`
+	Fork     []string `json:"fork,omitempty"`
 	Continue []string `json:"continue,omitempty"`
 	// IDCapture says how we learn the agent's own session ID:
 	// "choose" (we pass it), "hook", "scan" or "none".
@@ -23,6 +39,32 @@ type Agent struct {
 	// Hooks are extra arguments that make the agent report its status and session
 	// ID to the holder. {hook} is replaced by the command that forwards an event.
 	Hooks []string `json:"hooks,omitempty"`
+	// HookRules maps agent-specific hook event payloads (such as Codex's notify
+	// callback) to holder status and conversation-ID updates.
+	HookRules []HookEventRule `json:"hook_rules,omitempty"`
+	// IDPattern is a regular expression for the agent's own session ID. An ID
+	// enters a resume command only when it matches. The host checks it when a
+	// hook reports it, and again before each resume, so it also checks an ID
+	// that an older helper saved. An ID that the host chose itself (IDSource
+	// "chosen") needs no match. Without a pattern, the host keeps no other ID.
+	IDPattern string `json:"id_pattern,omitempty"`
+	// DangerFlags are arguments that turn the agent's own approvals off. The
+	// host refuses a command with one unless the user typed that argument:
+	// the same argument, with the same values, in the session's own command.
+	// "--flag" is a switch. "--flag=*" takes one value, any value.
+	// "--flag=a|b" takes one value and counts only with one of these, and
+	// "--flag!=a|b" with any value but these. "--flag=..." takes a list of
+	// values, up to the next argument that starts with "-". A value is joined
+	// with "=", joined to a short flag, or the next argument. The value "{}"
+	// stands for a JSON object (danger.go).
+	DangerFlags []string `json:"danger_flags,omitempty"`
+	// DangerText is text that makes any argument dangerous, such as
+	// "bypassPermissions" inside a --settings value. The host checks it as it
+	// checks DangerFlags. It checks the argument as written, and the keys and
+	// strings that it decodes to: a JSON object, or a key=value override
+	// whose value is TOML. "key!=a|b" is that key with any value but these,
+	// and "key=*" is that key with any value (danger.go).
+	DangerText []string `json:"danger_text,omitempty"`
 	// Support says how much the project promises for this agent.
 	Support Support `json:"support"`
 	// Inline is how to start the agent in its inline mode, where it draws in
@@ -35,8 +77,107 @@ type Agent struct {
 	// not a size for one process. The host doctor warns when a host has less.
 	// In October 2026, the docs of opencode and Antigravity CLI named none.
 	Memory int64 `json:"memory,omitempty"`
-	// Setup is how to install the agent and log in (setup.go).
+	// InstallDirs are folders under the home that hold the agent's files.
+	// Process walls mount them read-only and the agents disk copies them into
+	// microvm sandboxes.
+	InstallDirs []string `json:"install_dirs,omitempty"`
+	// StateDirs are relative folders under the guest home kept across sandbox
+	// stops so conversations can resume without keeping shell startup scripts
+	// or hooks (isolation spec 7.1).
+	StateDirs []string `json:"state_dirs,omitempty"`
+	// RefusedPersistPaths lists relative files under the guest home that run
+	// hooks or executable configuration when this agent starts, so they must
+	// not persist across sandbox starts via [sandbox] keep, StateDirs or
+	// sandbox.caches (isolation spec 6.11, 7.1).
+	RefusedPersistPaths []string `json:"refused_persist_paths,omitempty"`
+	// ProjectFiles lists repository-relative file or folder patterns that can
+	// direct this agent when opened on the laptop (isolation spec 7.1).
+	ProjectFiles []string `json:"project_files,omitempty"`
+	// Setup is how to install the agent and log in for unwalled sessions (setup.go).
 	Setup *Setup `json:"setup,omitempty"`
+	// Release pins the agent's verified upstream release (version, URLs, SHA-256
+	// and optional SRI integrity) for walled sessions (decision 0061, releases.toml).
+	Release *Release `json:"release,omitempty"`
+	// Egress lists the hosts the agent needs: its model API and its login.
+	// The locked preset allows these on port 443 and nothing else. An entry
+	// with a path, such as "api.github.com/copilot_internal/", makes the host
+	// intercepted and allows only that path: a trailing "/" allows every path
+	// below it, and a path without one allows that exact path only (spec 8.6).
+	// Model API hosts listed in ModelGuard are served only through the model gateway.
+	Egress []string `json:"egress,omitempty"`
+	// ProxyEnv are extra variables that make the agent use HTTPS_PROXY.
+	ProxyEnv map[string]string `json:"proxy_env,omitempty"`
+	// SandboxEnv are extra variables set in walled sessions (for example to
+	// disable background self-updaters when binaries come read-only from the
+	// host or agents disk; question 21).
+	SandboxEnv map[string]string `json:"-"`
+	// CAEnv names variables that point the agent at the session's CA file (spec 8.6).
+	CAEnv []string `json:"ca_env,omitempty"`
+	// Secrets binds the agent's credential variables to hosts and headers (spec 8.6).
+	Secrets []SecretBinding `json:"secrets,omitempty"`
+	// ModelGateway configures the plain-HTTP gateway route that keeps model
+	// credentials outside the sandbox (decision 0053, spec 7.2 and 7.3).
+	ModelGateway *ModelGateway `json:"model_gateway,omitempty"`
+	// ModelGuard lists the wire format, hosts, paths and tool types allowed on
+	// the agent's model API route (spec 7.2 and 8.6).
+	ModelGuard *ModelGuard `json:"model_guard,omitempty"`
+	// SubscriptionGateway configures a subscription OAuth gateway route
+	// (such as Codex's ChatGPT sign-in) where the trusted egress process injects
+	// and refreshes OAuth tokens while the sandbox sees only a placeholder
+	// (decision 0059, spec 7.3 and question 72).
+	SubscriptionGateway *SubscriptionGateway `json:"subscription_gateway,omitempty"`
+	// SettingsMirror lists non-secret user configuration files and folders under
+	// the laptop's home directory mirrored into a local-feel sandbox and
+	// refreshed on each start (decision 0061). Credentials are never listed.
+	SettingsMirror *SettingsMirror `json:"settings_mirror,omitempty"`
+	// Conversations describes where per-project conversation files live under
+	// the user's home directory so `run --continue` can carry a local
+	// conversation into a session and `pull` can bring it back (decision 0067).
+	Conversations *ConversationMirror `json:"conversations,omitempty"`
+	// IsShell marks the general-purpose shell row in the agent table so callers
+	// resolve interactive shell commands from table data rather than branching
+	// on agent kind names.
+	IsShell bool `json:"is_shell,omitempty"`
+	// ChildSuffix is the short suffix used when naming a child session of this
+	// agent inside a sandbox (for example "sh" for shell). Empty defaults to Kind.
+	ChildSuffix string `json:"child_suffix,omitempty"`
+}
+
+// ChildNameSuffix returns the short suffix used when naming a child session
+// for this agent inside a sandbox, falling back to Kind when ChildSuffix is empty.
+func (a Agent) ChildNameSuffix() string {
+	if a.ChildSuffix != "" {
+		return a.ChildSuffix
+	}
+	return a.Kind
+}
+
+// Conversation layout identifiers for ConversationMirror.Layout.
+const (
+	// ConversationLayoutSlugDir stores per-project transcripts under a single
+	// subdirectory of Dir named by ConversationSlug(projectDir) (Claude Code).
+	ConversationLayoutSlugDir = "slug_dir"
+	// ConversationLayoutJSONLCWD stores JSONL transcripts beneath Dir whose
+	// header JSON object records payload.cwd (or cwd) matching the project path
+	// (Codex).
+	ConversationLayoutJSONLCWD = "jsonl_cwd"
+)
+
+// ConversationMirror describes how an agent stores per-project conversation
+// files under the user's home directory (decision 0067). Dir must be within
+// the agent's StateDirs so carried transcripts persist across stops.
+type ConversationMirror struct {
+	Dir        string `json:"dir"`
+	Layout     string `json:"layout"`
+	FileSuffix string `json:"file_suffix,omitempty"`
+}
+
+// SettingsMirror names non-secret user configuration files and folders under
+// the laptop's home directory that are copied into a sandbox and refreshed on
+// each start (decision 0061).
+type SettingsMirror struct {
+	Files []string `json:"files,omitempty"`
+	Dirs  []string `json:"dirs,omitempty"`
 }
 
 // GB is a gigabyte as agents' docs give memory: 10^9 bytes, a little less
@@ -69,214 +210,290 @@ const (
 	BestEffort Support = "best-effort"
 )
 
-// claudeHooks makes Claude Code report its session ID, prompts, finished turns
-// and notifications, through --settings (merged with the user's own settings).
-const claudeHooks = `{"hooks":{` +
-	`"SessionStart":[{"hooks":[{"type":"command","command":"{hook} session-start","timeout":5}]}],` +
-	`"UserPromptSubmit":[{"hooks":[{"type":"command","command":"{hook} prompt","timeout":5}]}],` +
-	`"Stop":[{"hooks":[{"type":"command","command":"{hook} stop","timeout":5}]}],` +
-	`"Notification":[{"hooks":[{"type":"command","command":"{hook} notification","timeout":5}]}]}}`
-
-// Table is the built-in agent table, checked against each agent's docs in
-// October 2026. First-class agents come first: the launcher lists them in
-// this order.
-var Table = []Agent{
-	{
-		Kind: "claude", Title: "Claude Code", Binaries: []string{"claude"},
-		Launch:    []string{"claude", "--session-id", "{session_uuid}"},
-		Resume:    []string{"claude", "--resume", "{agent_session_id}"},
-		Continue:  []string{"claude", "--continue"},
-		IDCapture: "choose",
-		Hooks:     []string{"--settings", claudeHooks},
-		Support:   FirstClass,
-		// https://code.claude.com/docs/en/fullscreen: forces the classic
-		// renderer, which keeps the conversation in the terminal's scrollback.
-		Inline: Inline{Env: map[string]string{"CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"}},
-		// "4 GB+ RAM": https://code.claude.com/docs/en/setup#system-requirements.
-		Memory: 4 * GB,
-		Setup: &Setup{
-			Install: "curl -fsSL https://claude.ai/install.sh | bash",
-			Source:  "https://code.claude.com/docs/en/setup",
-			Paths:   []string{"~/.local/bin/claude"},
-			// `claude auth login` and `claude auth status` (exit 0 when logged
-			// in, 1 when not): https://code.claude.com/docs/en/cli-reference.
-			// The credentials file and the variables:
-			// https://code.claude.com/docs/en/authentication.
-			Login:       "claude auth login",
-			LoginStatus: []string{"claude", "auth", "status"},
-			LoginFiles:  []string{"~/.claude/.credentials.json"},
-			LoginEnv:    []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"},
-		},
-	},
-	{
-		Kind: "codex", Title: "Codex", Binaries: []string{"codex"},
-		// --no-daemon keeps Codex's work inside the session's PTY and cgroup.
-		Launch:    []string{"codex", "--no-daemon"},
-		Resume:    []string{"codex", "--no-daemon", "resume", "{agent_session_id}"},
-		Continue:  []string{"codex", "--no-daemon", "resume", "--last"},
-		IDCapture: "hook",
-		// Codex runs the notify program after each turn, with a JSON argument.
-		Hooks:   []string{"-c", `notify=["{hook_bin}","hook","codex-notify"]`},
-		Support: FirstClass,
-		// codex-rs/tui/src/cli.rs in openai/codex: "Runs the TUI in inline
-		// mode, preserving terminal scrollback history."
-		Inline: Inline{Args: []string{"--no-alt-screen"}},
-		// "4-GB minimum (8-GB recommended)":
-		// https://github.com/openai/codex/blob/main/docs/install.md#system-requirements.
-		Memory: 4 * GB,
-		Setup: &Setup{
-			// The installer puts codex in $CODEX_INSTALL_DIR, by default ~/.local/bin.
-			Install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-			Source:  "https://github.com/openai/codex#readme",
-			Paths:   []string{"~/.local/bin/codex"},
-			// Device-code login for hosts without a browser, and auth.json:
-			// https://developers.openai.com/codex/auth. `codex login status`
-			// exits 0 when logged in and 1 when not (codex-rs/cli/src/login.rs).
-			Login:       "codex login --device-auth",
-			LoginStatus: []string{"codex", "login", "status"},
-			LoginFiles:  []string{"~/.codex/auth.json"},
-		},
-	},
-	{
-		Kind: "opencode", Title: "opencode", Binaries: []string{"opencode"},
-		Launch:    []string{"opencode"},
-		Resume:    []string{"opencode", "-s", "{agent_session_id}"},
-		Continue:  []string{"opencode", "-c"},
-		IDCapture: "scan",
-		Support:   Supported,
-		Setup: &Setup{
-			Install: "curl -fsSL https://opencode.ai/install | bash",
-			Source:  "https://opencode.ai/docs/",
-			Paths:   []string{"~/.opencode/bin/opencode"},
-			// `opencode auth login` keeps keys in auth.json: https://opencode.ai/docs/cli/.
-			Login:      "opencode auth login",
-			LoginFiles: []string{"~/.local/share/opencode/auth.json"},
-		},
-	},
-	{
-		// Antigravity CLI replaced Gemini CLI for Google's consumer plans on
-		// 18 June 2026 (https://www.antigravity.google/docs/cli/commands/resume).
-		Kind: "antigravity", Title: "Antigravity CLI", Binaries: []string{"agy"},
-		Launch:    []string{"agy"},
-		Resume:    []string{"agy", "--conversation", "{agent_session_id}"},
-		Continue:  []string{"agy", "--continue"},
-		IDCapture: "none",
-		Support:   Supported,
-		Setup: &Setup{
-			// The first start walks through the sign-in. The docs name no
-			// status command or credentials file, so the login is unknown.
-			Install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-			Source:  "https://www.antigravity.google/docs/getting-started?tab=cli",
-			Paths:   []string{"~/.local/bin/agy"},
-			Login:   "agy",
-		},
-	},
-	{
-		Kind: "gemini", Title: "Gemini CLI", Binaries: []string{"gemini"},
-		Launch:    []string{"gemini", "--session-id", "{session_uuid}"},
-		Resume:    []string{"gemini", "--resume", "{agent_session_id}"},
-		Continue:  []string{"gemini", "--resume"},
-		IDCapture: "choose",
-		Support:   BestEffort, // consumer plans moved to Antigravity CLI
-		Setup: &Setup{
-			Install: "npm install -g @google/gemini-cli",
-			Source:  "https://github.com/google-gemini/gemini-cli#readme",
-			// The first start offers "Sign in with Google", kept in
-			// ~/.gemini/oauth_creds.json (packages/core/src/config/storage.ts);
-			// the variables: https://www.geminicli.com/docs/get-started/authentication.
-			Login:      "gemini",
-			LoginFiles: []string{"~/.gemini/oauth_creds.json"},
-			LoginEnv:   []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
-		},
-	},
-	{
-		Kind: "amp", Title: "Amp", Binaries: []string{"amp"},
-		Launch:    []string{"amp"},
-		Resume:    []string{"amp", "threads", "continue", "{agent_session_id}"},
-		Continue:  []string{"amp", "threads", "continue", "--last"},
-		IDCapture: "scan",
-		Support:   BestEffort,
-		Setup: &Setup{
-			// `amp login` and AMP_API_KEY: https://ampcode.com/docs/cli.
-			Install:  "curl -fsSL https://ampcode.com/install.sh | bash",
-			Source:   "https://ampcode.com/docs/cli",
-			Paths:    []string{"~/.local/bin/amp", "~/.amp/bin/amp"},
-			Login:    "amp login",
-			LoginEnv: []string{"AMP_API_KEY"},
-		},
-	},
-	{
-		Kind: "cursor", Title: "Cursor CLI", Binaries: []string{"agent", "cursor-agent"},
-		Launch:    []string{"agent"},
-		Resume:    []string{"agent", "--resume", "{agent_session_id}"},
-		Continue:  []string{"agent", "--continue"},
-		IDCapture: "scan",
-		Support:   BestEffort,
-		Setup: &Setup{
-			// `agent login` and CURSOR_API_KEY:
-			// https://cursor.com/docs/cli/reference/authentication.
-			Install:  "curl https://cursor.com/install -fsS | bash",
-			Source:   "https://cursor.com/docs/cli/installation",
-			Paths:    []string{"~/.local/bin/agent", "~/.local/bin/cursor-agent"},
-			Login:    "agent login",
-			LoginEnv: []string{"CURSOR_API_KEY"},
-		},
-	},
-	{
-		Kind: "aider", Title: "Aider", Binaries: []string{"aider"},
-		Launch:    []string{"aider"},
-		Continue:  []string{"aider", "--restore-chat-history"},
-		IDCapture: "none",
-		Support:   BestEffort,
-		Setup: &Setup{
-			// Aider has no login of its own: it uses the model provider's API key.
-			Install:  "curl -LsSf https://aider.chat/install.sh | sh",
-			Source:   "https://aider.chat/docs/install.html",
-			Paths:    []string{"~/.local/bin/aider"},
-			LoginEnv: []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
-		},
-	},
-	{
-		Kind: "goose", Title: "Goose", Binaries: []string{"goose"},
-		Launch:    []string{"goose", "session"},
-		Continue:  []string{"goose", "session", "-r"},
-		IDCapture: "none",
-		Support:   BestEffort,
-		Setup: &Setup{
-			// `goose configure` sets up a provider and its key.
-			Install: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
-			Source:  "https://goose-docs.ai/docs/getting-started/installation",
-			Paths:   []string{"~/.local/bin/goose"},
-			Login:   "goose configure",
-		},
-	},
-	{
-		Kind: "shell", Title: "Shell", Binaries: []string{"$SHELL"},
-		Launch:    []string{"$SHELL", "-l"},
-		Continue:  []string{"$SHELL", "-l"},
-		IDCapture: "none",
-		Support:   Supported, // and through it, any program
-	},
+func builtinTable() []Agent {
+	return slices.Concat(supportedAgents, bestEffortAgents, []Agent{shellAgent})
 }
 
-// Find returns the agent with the given kind.
+// LoadTable returns a defensive copy of the built-in agent catalogue with
+// pinned releases attached from embedded releases.toml. The catalogue is
+// decoded lazily once on first use.
+func LoadTable() ([]Agent, error) {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil, err
+	}
+	return cloneAgents(table), nil
+}
+
+// All returns a read-only copy of the built-in agent table in support-tier
+// order (first-class, supported, best-effort, then shell). Embedded release
+// data is verified by tests; callers that need explicit load errors can use
+// LoadTable.
+func All() []Agent {
+	table, err := loadTableCached()
+	if err != nil {
+		return nil
+	}
+	return cloneAgents(table)
+}
+
+// Find returns a copy of the agent with the given kind.
 func Find(kind string) (Agent, bool) {
-	for _, a := range Table {
+	table, err := loadTableCached()
+	if err != nil {
+		return Agent{}, false
+	}
+	for _, a := range table {
 		if a.Kind == kind {
-			return a, true
+			return cloneAgent(a), true
 		}
 	}
 	return Agent{}, false
 }
 
-// Expand replaces placeholders in argv.
-func Expand(argv []string, vars map[string]string) []string {
-	out := make([]string, len(argv))
-	for i, a := range argv {
-		for k, v := range vars {
-			a = strings.ReplaceAll(a, "{"+k+"}", v)
+// DefaultShell returns the kind of the built-in shell row in the agent table.
+func DefaultShell() string {
+	table, err := loadTableCached()
+	if err == nil {
+		for _, a := range table {
+			if a.IsShell {
+				return a.Kind
+			}
 		}
-		out[i] = a
+	}
+	return shellAgent.Kind
+}
+
+func cloneAgents(src []Agent) []Agent {
+	out := make([]Agent, len(src))
+	for i, a := range src {
+		out[i] = cloneAgent(a)
+	}
+	return out
+}
+
+func cloneAgent(a Agent) Agent {
+	out := a
+	out.Binaries = slices.Clone(a.Binaries)
+	out.Launch = slices.Clone(a.Launch)
+	out.SessionSelectFlags = slices.Clone(a.SessionSelectFlags)
+	out.Resume = slices.Clone(a.Resume)
+	out.Fork = slices.Clone(a.Fork)
+	out.Continue = slices.Clone(a.Continue)
+	out.Hooks = slices.Clone(a.Hooks)
+	out.HookRules = cloneHookRules(a.HookRules)
+	out.DangerFlags = slices.Clone(a.DangerFlags)
+	out.DangerText = slices.Clone(a.DangerText)
+	out.Inline = Inline{
+		Args: slices.Clone(a.Inline.Args),
+		Env:  maps.Clone(a.Inline.Env),
+	}
+	out.InstallDirs = slices.Clone(a.InstallDirs)
+	out.StateDirs = slices.Clone(a.StateDirs)
+	out.RefusedPersistPaths = slices.Clone(a.RefusedPersistPaths)
+	out.ProjectFiles = slices.Clone(a.ProjectFiles)
+	out.Setup = cloneSetup(a.Setup)
+	out.Release = cloneRelease(a.Release)
+	out.Egress = slices.Clone(a.Egress)
+	out.ProxyEnv = maps.Clone(a.ProxyEnv)
+	out.SandboxEnv = maps.Clone(a.SandboxEnv)
+	out.CAEnv = slices.Clone(a.CAEnv)
+	out.Secrets = cloneSecrets(a.Secrets)
+	if a.ModelGateway != nil {
+		gw := *a.ModelGateway
+		out.ModelGateway = &gw
+	}
+	out.ModelGuard = cloneModelGuard(a.ModelGuard)
+	if a.SubscriptionGateway != nil {
+		sg := *a.SubscriptionGateway
+		sg.Guard = cloneModelGuard(a.SubscriptionGateway.Guard)
+		out.SubscriptionGateway = &sg
+	}
+	if a.SettingsMirror != nil {
+		out.SettingsMirror = &SettingsMirror{
+			Files: slices.Clone(a.SettingsMirror.Files),
+			Dirs:  slices.Clone(a.SettingsMirror.Dirs),
+		}
+	}
+	if a.Conversations != nil {
+		cm := *a.Conversations
+		out.Conversations = &cm
+	}
+	return out
+}
+
+func cloneSetup(s *Setup) *Setup {
+	if s == nil {
+		return nil
+	}
+	out := *s
+	out.Paths = slices.Clone(s.Paths)
+	out.LoginStatus = slices.Clone(s.LoginStatus)
+	out.LoginFiles = slices.Clone(s.LoginFiles)
+	out.LoginEnv = slices.Clone(s.LoginEnv)
+	if s.TokenLogin != nil {
+		tl := *s.TokenLogin
+		tl.Command = slices.Clone(s.TokenLogin.Command)
+		out.TokenLogin = &tl
+	}
+	return &out
+}
+
+func cloneRelease(r *Release) *Release {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	out.Platforms = maps.Clone(r.Platforms)
+	if r.Tarball != nil {
+		tb := *r.Tarball
+		out.Tarball = &tb
+	}
+	return &out
+}
+
+func cloneModelGuard(g *ModelGuard) *ModelGuard {
+	if g == nil {
+		return nil
+	}
+	out := *g
+	out.Hosts = slices.Clone(g.Hosts)
+	out.Paths = slices.Clone(g.Paths)
+	out.Files = slices.Clone(g.Files)
+	out.Tools = slices.Clone(g.Tools)
+	out.Search = slices.Clone(g.Search)
+	return &out
+}
+
+func cloneSecrets(src []SecretBinding) []SecretBinding {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SecretBinding, len(src))
+	for i, b := range src {
+		out[i] = cloneSecretBinding(b)
+	}
+	return out
+}
+
+func cloneSecretBinding(b SecretBinding) SecretBinding {
+	out := b
+	out.Hosts = slices.Clone(b.Hosts)
+	return out
+}
+
+// RefusedPersistPaths returns the deduplicated list of relative guest-home
+// paths declared by agents as executable hook/config files that must not
+// persist across sandbox starts.
+func RefusedPersistPaths() []string {
+	var out []string
+	for _, a := range All() {
+		for _, p := range a.RefusedPersistPaths {
+			if p != "" && !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// IsRefusedPersistPath reports whether clean (a cleaned POSIX relative path
+// under the guest home) names an agent hook/config file that must not persist
+// across sandbox starts.
+func IsRefusedPersistPath(clean string) bool {
+	if clean == "" || clean == "." {
+		return false
+	}
+	for _, p := range RefusedPersistPaths() {
+		if clean == p {
+			return true
+		}
+	}
+	return false
+}
+
+// OverlapsRefusedPersistPath reports whether clean equals, lies inside, or is
+// an ancestor directory of any agent's refused persistence path.
+func OverlapsRefusedPersistPath(clean string) (string, bool) {
+	if clean == "" || clean == "." {
+		return "", false
+	}
+	prefix := clean + "/"
+	for _, p := range RefusedPersistPaths() {
+		if clean == p || strings.HasPrefix(p, prefix) || strings.HasPrefix(clean, p+"/") {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// HookEventRule describes how one agent-specific hook event maps to holder
+// status and conversation-ID updates.
+type HookEventRule struct {
+	Event         string   `json:"event"`
+	TypeField     string   `json:"type_field,omitempty"`
+	TurnDoneTypes []string `json:"turn_done_types,omitempty"`
+	PromptTypes   []string `json:"prompt_types,omitempty"`
+	NotifyTypes   []string `json:"notify_types,omitempty"`
+	IDField       string   `json:"id_field,omitempty"`
+	MessageField  string   `json:"message_field,omitempty"`
+}
+
+// FindHookRule returns the agent-defined hook rule matching event, preferring
+// the row for kind and falling back to any row in the agent table that defines
+// that event name (for example when a custom command invokes a known agent's
+// hook).
+func FindHookRule(kind, event string) (HookEventRule, bool) {
+	table, err := loadTableCached()
+	if err != nil {
+		return HookEventRule{}, false
+	}
+	if kind != "" {
+		for _, a := range table {
+			if a.Kind == kind {
+				if r, ok := findHookRuleIn(a.HookRules, event); ok {
+					return r, true
+				}
+				break
+			}
+		}
+	}
+	for _, a := range table {
+		if r, ok := findHookRuleIn(a.HookRules, event); ok {
+			return r, true
+		}
+	}
+	return HookEventRule{}, false
+}
+
+func findHookRuleIn(rules []HookEventRule, event string) (HookEventRule, bool) {
+	for _, r := range rules {
+		if r.Event == event {
+			return cloneHookRule(r), true
+		}
+	}
+	return HookEventRule{}, false
+}
+
+func cloneHookRule(r HookEventRule) HookEventRule {
+	return HookEventRule{
+		Event:         r.Event,
+		TypeField:     r.TypeField,
+		TurnDoneTypes: slices.Clone(r.TurnDoneTypes),
+		PromptTypes:   slices.Clone(r.PromptTypes),
+		NotifyTypes:   slices.Clone(r.NotifyTypes),
+		IDField:       r.IDField,
+		MessageField:  r.MessageField,
+	}
+}
+
+func cloneHookRules(src []HookEventRule) []HookEventRule {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]HookEventRule, len(src))
+	for i, r := range src {
+		out[i] = cloneHookRule(r)
 	}
 	return out
 }

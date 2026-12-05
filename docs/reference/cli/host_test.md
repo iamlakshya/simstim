@@ -7,8 +7,29 @@ title: "simstim host test"
 Check that a host answers, and how fast.
 
 ```text
-simstim host test <name>
+simstim host test <host> [flags]
 ```
+
+Checks that a host answers, prints its connect and round-trip times, names the SSH path (direct, ProxyJump chain, ProxyCommand such as IAP or SSM, or Tailscale direct vs relayed when `tailscale` is installed) and prints a verdict. With `--samples`, sends multiple bridge pings and reports the median, 95th percentile, maximum and loss. With `--speed`, times an upload over the transport. With `--reconnect`, closes the shared SSH connection first and tests a new one.
+
+## Examples
+
+```sh
+simstim host test my-vps
+simstim host test my-vps --samples 50
+simstim host test my-vps --samples 50 --speed
+simstim host test my-vps --reconnect
+simstim host test my-vps --json
+```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--reconnect` | close the shared SSH connection first, then test a new one |
+| `--samples <int>` | number of bridge ping samples to measure (1 to 500) (default: `1`) |
+| `--speed` | time an upload over the host transport |
 
 ## Flags from the parent command
 
@@ -16,5 +37,7 @@ simstim host test <name>
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
 
 Part of [`host`](host.md): add, create, list, test and remove hosts.

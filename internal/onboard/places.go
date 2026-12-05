@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/iamlakshya/simstim/internal/provider/e2b"
+	"github.com/iamlakshya/simstim/internal/provider"
 )
 
 // The places agents can run, as Place.Kind names them. Lima, Docker and E2B
@@ -56,10 +56,12 @@ type Probe struct {
 	Has func(name string) bool
 	// SSHHosts are the Host aliases in ~/.ssh/config.
 	SSHHosts []string
-	// E2BKey says where an E2B API key comes from, or "" (never the key).
-	E2BKey string
-	// Providers names the providers this build can make hosts with.
-	Providers []string
+	// CredentialSource overrides a provider's live credential check when
+	// non-nil (used by tests and demos).
+	CredentialSource func(provider string) string
+	// Providers are the providers this build can make hosts with. Those that
+	// implement provider.PlaceProvider appear in the picker.
+	Providers []provider.Provider
 }
 
 // Places lists where agents can run, in the order the guided setup offers
@@ -67,14 +69,6 @@ type Probe struct {
 // how to make it possible.
 func Places(p Probe) []Place {
 	has := func(name string) bool { return p.Has != nil && p.Has(name) }
-	built := func(kind string) bool {
-		for _, k := range p.Providers {
-			if k == kind {
-				return true
-			}
-		}
-		return false
-	}
 	var out []Place
 
 	ssh := Place{Kind: SSH, Title: "A host in your SSH config", Ready: has("ssh"), Hosts: p.SSHHosts}
@@ -89,29 +83,28 @@ func Places(p Probe) []Place {
 	}
 	out = append(out, ssh)
 
-	if built(Lima) {
-		pl := Place{Kind: Lima, Title: "A local VM, with Lima", Ready: has("limactl"),
-			Note: "free, on this computer"}
-		if !pl.Ready {
-			pl.Note, pl.Steps = "limactl is not on your PATH", limaSteps(p.GOOS)
-		}
-		out = append(out, pl)
+	pp := provider.PlaceProbe{
+		GOOS:             p.GOOS,
+		Has:              has,
+		CredentialSource: p.CredentialSource,
 	}
-	if built(Docker) {
-		pl := Place{Kind: Docker, Title: "A container, for testing (Docker)", Ready: has("docker"),
-			Note: "no systemd, so no memory caps"}
-		if !pl.Ready {
-			pl.Note, pl.Steps = "docker is not on your PATH", dockerSteps(p.GOOS)
+	for _, prov := range p.Providers {
+		desc, ok := prov.(provider.PlaceProvider)
+		if !ok {
+			continue
 		}
-		out = append(out, pl)
-	}
-	if built(E2B) {
-		pl := Place{Kind: E2B, Title: "A cloud sandbox, with E2B", Ready: p.E2BKey != "",
-			Note: "key from " + p.E2BKey}
-		if !pl.Ready {
-			pl.Note, pl.Steps = "no E2B API key found", e2bSteps()
+		info := desc.DescribePlace(pp)
+		steps := make([]Step, 0, len(info.Steps))
+		for _, st := range info.Steps {
+			steps = append(steps, Step{Say: st.Say, Run: st.Run})
 		}
-		out = append(out, pl)
+		out = append(out, Place{
+			Kind:  prov.Name(),
+			Title: info.Title,
+			Ready: info.Ready,
+			Note:  info.Note,
+			Steps: steps,
+		})
 	}
 	out = append(out, Place{Kind: Rent, Title: "A server I will rent", Ready: true,
 		Note: "step by step, with checks"})
@@ -141,47 +134,4 @@ func sshSteps(goos string) []Step {
 		s = append(s, Step{Say: "macOS has ssh in /usr/bin. Check that your PATH includes it."})
 	}
 	return s
-}
-
-// limaSteps come from Lima's install guide, https://lima-vm.io/docs/installation/.
-func limaSteps(goos string) []Step {
-	var s []Step
-	if onMac(goos) || either(goos) {
-		s = append(s,
-			Step{Say: "On macOS, with Homebrew:", Run: "brew install lima"},
-			Step{Say: "or with MacPorts:", Run: "sudo port install lima"})
-	}
-	if onLinux(goos) || either(goos) {
-		s = append(s,
-			Step{Say: "On Linux, with Homebrew:", Run: "brew install lima"},
-			Step{Say: "or with Nix:", Run: "nix-env -i lima"},
-			Step{Say: "On Linux, Lima runs VMs with QEMU: install it from your distribution's packages."})
-	}
-	return append(s, Step{Say: "Other ways, such as the release archive, are in Lima's guide: https://lima-vm.io/docs/installation/"})
-}
-
-// dockerSteps come from Docker's install guides.
-func dockerSteps(goos string) []Step {
-	var s []Step
-	if onMac(goos) || either(goos) {
-		s = append(s, Step{Say: "On macOS, install Docker Desktop and start it: https://docs.docker.com/desktop/setup/install/mac-install/"})
-	}
-	if onLinux(goos) || either(goos) {
-		s = append(s,
-			Step{Say: "On Linux, install Docker Engine for your distribution: https://docs.docker.com/engine/install/"},
-			Step{Say: "Then let your user run it without sudo: https://docs.docker.com/engine/install/linux-postinstall/"})
-	}
-	return append(s, Step{Say: "Check that it answers:", Run: "docker info"})
-}
-
-// e2bSteps come from E2B's docs, https://e2b.dev/docs/api-key. Signing up
-// is the user's own step: the setup never makes an account.
-func e2bSteps() []Step {
-	return []Step{
-		{Say: "Make an E2B account, then copy an API key from its console: https://console.e2b.dev/?tab=keys"},
-		{Say: "Put the key in your shell's environment, for example in ~/.zshrc:", Run: "export E2B_API_KEY=e2b_your_key"},
-		{Say: "or log in with the E2B CLI:", Run: "e2b auth login"},
-		{Say: "Agents want 2 CPUs and 4 GiB, which belong to an E2B template. Build it once: write `FROM e2bdev/base` into e2b.Dockerfile, then run:",
-			Run: fmt.Sprintf("e2b template create %s --cpu-count 2 --memory-mb 4096", e2b.DefaultTemplate)},
-	}
 }

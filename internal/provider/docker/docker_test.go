@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -35,7 +36,13 @@ exec)
   while [ "$1" != "sh" ]; do last=$1; shift; done
   if [ "$(state "$last")" != running ]; then echo "Error response from daemon: container $last is not running" >&2; exit 1; fi
   shift; shift
-  case $1 in *useradd*) exit 0 ;; esac # no users are made on this machine
+  case $1 in *useradd*)
+    if [ -n "$FAKE_USERADD_BLOCK" ]; then
+      echo ready > "$FAKE_USERADD_BLOCK"
+      exec sleep 30
+    fi
+    exit 0 ;;
+  esac # no users are made on this machine
   exec sh -c "$1" ;;
 start|unpause) echo running > "$FAKE_DIR/state-$1" ;;
 stop) echo exited > "$FAKE_DIR/state-$3" ;;
@@ -132,6 +139,29 @@ func TestCreateAndLifecycle(t *testing.T) {
 	if err := lc.Destroy(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	// Cancelling context during user creation must return context.Canceled
+	// instead of falling back to root and succeeding.
+	t.Run("cancel_during_addUser_does_not_fallback_to_root", func(t *testing.T) {
+		fifo := filepath.Join(dir, "useradd-ready.fifo")
+		if out, err := exec.Command("mkfifo", fifo).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo: %v (%s)", err, out)
+		}
+		t.Setenv("FAKE_USERADD_BLOCK", fifo)
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		waitDone := make(chan struct{})
+		go func() {
+			defer close(waitDone)
+			_, _ = os.ReadFile(fifo)
+			cancel()
+		}()
+		_, err := docker.Provider{}.Create(cancelCtx, provider.Request{Name: "box-cancel"})
+		<-waitDone
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Create cancelled during useradd = %v, want context.Canceled", err)
+		}
+	})
 }
 
 // Docker words a missing container in more than one way, and newer Docker
@@ -185,6 +215,12 @@ func TestTransportRun(t *testing.T) {
 	if _, err := tr.Run(context.Background(), "echo oops >&2; exit 3", nil); err == nil || !strings.Contains(err.Error(), "oops") {
 		t.Fatalf("a failing command: %v", err)
 	}
+	// What the command writes to stderr is the host's text: the error keeps
+	// it cleaned, ESC c and OSC 52 and hidden characters gone.
+	_, err = tr.Run(context.Background(), `printf 'a\033c b\033]52;c;aGk=\007 c\342\200\256d\342\200\213e\n' >&2; exit 3`, nil)
+	if err == nil || !strings.Contains(err.Error(), "ac b]52;c;aGk= cde") || strings.ContainsAny(err.Error(), "\x1b\x07\u202e\u200b") {
+		t.Fatalf("a failing command with a hostile stderr: %q", err)
+	}
 	if h := tr.ReachHint(); !strings.Contains(h, "docker exec -it -u user") {
 		t.Fatal(h)
 	}
@@ -199,5 +235,11 @@ func TestMissingDocker(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || !strings.Contains(ue.Hint, "Install Docker") {
 		t.Fatalf("err = %v, want a user error that says to install Docker", err)
+	}
+	tr := &docker.Transport{Container: "x", User: "user"}
+	_, err = tr.Run(context.Background(), "true", nil)
+	ue = nil
+	if !errors.As(err, &ue) || ue.Code != "tool_missing" || !strings.Contains(ue.Hint, "Install Docker") {
+		t.Fatalf("Transport.Run missing docker err = %v, want tool_missing with Install Docker hint", err)
 	}
 }

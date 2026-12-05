@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "description": "Session name that failed to start."
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Stable machine-readable error code."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Error category: failed, usage, not_found, needs_answer, refused or cancelled."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable error message without the Error: prefix."
+        },
+        "try": {
+          "type": "string",
+          "description": "Next command or step to try."
+        },
+        "exit": {
+          "type": "integer",
+          "description": "Process exit code corresponding to kind."
+        },
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Closest valid names when an input was mistyped."
+        },
+        "data": {
+          "description": "Optional structured error data."
+        }
+      },
+      "description": "Structured error explaining why the session did not start.",
+      "required": [
+        "code",
+        "kind",
+        "message",
+        "exit"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:count_error",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Batch start error",
+  "description": "One failed session item in the array returned by new --count --json.",
+  "required": [
+    "v",
+    "name",
+    "error"
+  ]
+}

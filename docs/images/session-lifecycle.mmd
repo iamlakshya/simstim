@@ -1,0 +1,27 @@
+flowchart LR
+  accTitle: How a session moves from start to stop, resume, fork and removal
+  accDescr: Left to right lifecycle. simstim new starts a running session with its /work folder and agent active. Running stop or hitting an idle timeout moves the session to stopped with zero RAM used while keeping /work, caches and conversation state on disk; resume or attach wakes it back to running. Running fork splits a running or stopped walled session into a new independent session copy. When the agent finishes, the session becomes exited while still keeping its final screen and /work. Only simstim rm deletes /work and the session state.
+
+  start(["simstim new\nstarts sandbox"])
+  running("Running\n/work active")
+  stopped["Stopped\n0 RAM · keeps /work"]
+  forked("Forked copy\nnew session")
+  exited["Exited\nkeeps /work"]
+  gone["Removed\n/work deleted"]
+
+  start --> running
+  running -->|"stop or idle"| stopped
+  stopped -->|"resume or attach"| running
+  running -->|"fork"| forked
+  running -->|"agent exits"| exited
+  stopped -->|"rm"| gone
+  exited -->|"rm"| gone
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  classDef blocked fill:#fbe4e2,stroke:#b3261e,color:#8f1d17
+  class start laptop
+  class running,forked session
+  class stopped warn
+  class gone blocked

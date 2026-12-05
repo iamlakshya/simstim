@@ -1,20 +1,14 @@
 package e2b
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/provider"
 )
 
 // The API key is found when needed and kept in memory only. It is never
@@ -53,30 +47,9 @@ func cliKey(path string) string {
 	return c.TeamAPIKey
 }
 
-// runTokenCommand runs the user's token command and returns what it prints.
+// runTokenCommand runs the user's token command using client.SecretFromCommand.
 func runTokenCommand(ctx context.Context, command string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
-	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
-	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	cmd.Stdin = os.Stdin // a keychain or password manager may ask
-	if err := cmd.Run(); err != nil {
-		return "", &client.UserError{
-			Msg:  fmt.Sprintf("the token command failed: %v: %s", err, provider.Tail(errb.String(), 2)),
-			Hint: "Run it by hand to check it prints the key: " + command,
-		}
-	}
-	key := strings.TrimSpace(out.String())
-	if key == "" {
-		return "", &client.UserError{Msg: "the token command printed nothing", Hint: "Run it by hand to check it prints the key: " + command}
-	}
-	return key, nil
+	return client.SecretFromCommand(ctx, command)
 }
 
 // apiKey finds the E2B API key: E2B_API_KEY, then the E2B CLI's login file,
@@ -93,7 +66,8 @@ func apiKey(ctx context.Context, tokenCommand, cliPath string) (string, error) {
 	}
 	return "", &client.UserError{
 		Msg:  "no E2B API key: E2B_API_KEY is not set, the E2B CLI is not logged in, and the host has no token_command",
-		Hint: "export E2B_API_KEY=…   (or run `e2b auth login`, or pass --token-command to `" + brand.Name + " host create e2b`)",
+		Hint: "export E2B_API_KEY=… (or run `e2b auth login`, or pass --token-command to `" + brand.Name + " host create e2b`)",
+		Code: "no_api_key",
 	}
 }
 

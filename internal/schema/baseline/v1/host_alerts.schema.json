@@ -1,0 +1,187 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "alerts": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to alerts.toml on the host."
+        },
+        "exists": {
+          "type": "boolean",
+          "description": "Whether alerts.toml exists."
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Enabled alert event kinds."
+            },
+            "delay": {
+              "type": "string",
+              "description": "Delay before sending needs_input alerts."
+            },
+            "min_turn": {
+              "type": "string",
+              "description": "Minimum turn duration for turn_done alerts."
+            },
+            "detail": {
+              "type": "boolean",
+              "description": "Whether agent questions are included."
+            },
+            "quiet_when_typing": {
+              "type": "boolean",
+              "description": "Whether alerts pause while typing."
+            },
+            "destinations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "description": "Destination type: command, ntfy or webhook."
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Event filter for this destination."
+                  },
+                  "run": {
+                    "type": "string",
+                    "description": "Command line for command destinations."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "Topic or webhook URL."
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "Redacted token marker when configured."
+                  },
+                  "token_file": {
+                    "type": "string",
+                    "description": "Token file path on the host."
+                  },
+                  "priority": {
+                    "type": "string",
+                    "description": "ntfy priority level."
+                  },
+                  "format": {
+                    "type": "string",
+                    "description": "Webhook format: json, slack, discord or otlp."
+                  },
+                  "headers": {
+                    "type": "object",
+                    "description": "Extra webhook HTTP headers.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "description": "Configured alert destinations."
+            }
+          },
+          "description": "Effective alerts configuration."
+        },
+        "error": {
+          "type": "string",
+          "description": "Error if alerts.toml could not be loaded."
+        },
+        "hint": {
+          "type": "string",
+          "description": "Suggested fix for a broken alerts file."
+        }
+      },
+      "description": "Host alerts configuration and file status.",
+      "required": [
+        "path",
+        "exists"
+      ]
+    },
+    "log": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "time": {
+            "type": "string",
+            "description": "UTC timestamp of delivery attempt.",
+            "format": "date-time"
+          },
+          "event": {
+            "type": "string",
+            "description": "Event kind."
+          },
+          "session": {
+            "type": "string",
+            "description": "Session name."
+          },
+          "id": {
+            "type": "string",
+            "description": "Session identifier."
+          },
+          "type": {
+            "type": "string",
+            "description": "Destination type."
+          },
+          "target": {
+            "type": "string",
+            "description": "Redacted destination target."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether delivery succeeded."
+          },
+          "error": {
+            "type": "string",
+            "description": "Delivery error message."
+          },
+          "skipped": {
+            "type": "string",
+            "description": "Reason the alert was skipped."
+          },
+          "ms": {
+            "type": "integer",
+            "description": "Delivery latency in milliseconds."
+          },
+          "output": {
+            "type": "string",
+            "description": "Truncated command destination output."
+          }
+        },
+        "required": [
+          "time",
+          "event",
+          "ok"
+        ]
+      },
+      "description": "Recent alert delivery entries."
+    }
+  },
+  "$id": "urn:schema:v1:host_alerts",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host alerts status",
+  "description": "Host alerts configuration and recent delivery log entries.",
+  "required": [
+    "v",
+    "alerts",
+    "log"
+  ]
+}

@@ -2,31 +2,35 @@ package tui
 
 import (
 	"context"
-	"io"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
+
+	"github.com/iamlakshya/simstim/internal/render"
+	plainscreen "github.com/iamlakshya/simstim/internal/screen"
 )
 
-// peekBytes is how much of a session's newest output the preview reads.
-const peekBytes = 64 << 10
+const peekBytes = plainscreen.PeekBytes
 
 // previewState is the preview of the selected session.
 type previewState struct {
 	key      sessKey
 	seq      int
+	conn     Conn
+	cancel   context.CancelFunc
 	loading  bool
 	inflight bool
 	shot     *screenShot
-	err      string
+	err      error
 }
 
 type peekMsg struct {
 	key  sessKey
+	seq  int
+	conn Conn
 	shot *screenShot
 	err  error
 }
@@ -40,51 +44,80 @@ func (m *Model) previewOpen() bool {
 	return ok
 }
 
+// cancelPreview cancels any in-flight peek request and advances the sequence
+// token so stale replies are ignored.
+func (m *Model) cancelPreview() {
+	if m.preview.cancel != nil {
+		m.preview.cancel()
+		m.preview.cancel = nil
+	}
+	m.preview.inflight = false
+	m.preview.conn = nil
+	m.preview.seq++
+}
+
 // openPreview shows the preview and loads it at once.
 func (m *Model) openPreview() tea.Cmd {
 	if m.selected() == nil {
 		return nil
 	}
+	m.cancelPreview()
 	m.modal = &previewModal{}
 	m.preview = previewState{key: m.sel, seq: m.preview.seq + 1, loading: true}
 	return m.peek()
 }
 
 func (p *previewModal) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
-	switch k.String() {
-	case "esc", "space", "q":
+	ks := k.String()
+	switch ks {
+	case "esc", "q":
+		m.cancelPreview()
 		m.modal = nil
+		return nil
 	case "enter":
 		if s := m.selected(); s != nil && ended(*s) {
 			return nil // the agent's last screen is what Enter opens
 		}
+		m.cancelPreview()
 		m.modal = nil
 		return m.attachSelected()
 	case "up", "k":
 		m.moveSel(-1)
+		return nil
 	case "down", "j":
 		m.moveSel(1)
+		return nil
+	}
+	if m.cmdMatches("session: peek", ks) {
+		m.cancelPreview()
+		m.modal = nil
 	}
 	return nil
 }
 
 func (p *previewModal) view(m *Model) string {
-	hc, s := m.selectedPair()
-	if s == nil {
+	hc, row := m.selectedPair()
+	if row == nil {
 		return ""
 	}
+	s := shown(*row)
 	w := m.dialogWidth()
 	cw := w - 4
-	_, label := m.look(*s)
+	_, label := m.look(s)
 	hints := []hint{{"enter", "attach"}, {"↑↓", "next"}, {"esc", "close"}}
-	mem := fmtMemory(s.MemoryCurrent, s.MemoryMax)
-	if ended(*s) {
+	mem, cpu := "", ""
+	if ended(s) {
 		// The last screen of an agent that has ended: nothing to attach to,
-		// and the memory is no longer the agent's.
-		hints, mem = hints[1:], ""
+		// and the memory and CPU are no longer the agent's.
+		hints = hints[1:]
+	} else {
+		mem = fmtMemory(s.MemoryCurrent, s.MemoryMax)
+		if c := render.FormatCPUPercent(s.CPUPercent); c != "" {
+			cpu = "CPU " + c
+		}
 	}
 	var facts []string
-	for _, f := range []string{s.Agent, truncPath(homePath(hc, s.Cwd), max(cw/3, 16)), mem} {
+	for _, f := range []string{s.Agent, truncPath(homePath(hc, s.Cwd), max(cw/3, 16)), mem, cpu} {
 		if f != "" {
 			facts = append(facts, f)
 		}
@@ -102,7 +135,7 @@ func (m *Model) schedulePreview() tea.Cmd {
 	if !m.previewOpen() {
 		return nil
 	}
-	m.preview.seq++
+	m.cancelPreview()
 	if m.sel == (sessKey{}) {
 		m.preview = previewState{seq: m.preview.seq}
 		return nil
@@ -120,32 +153,45 @@ func (m *Model) peek() tea.Cmd {
 	}
 	h := m.hostByName(m.preview.key.host)
 	if h == nil || !h.online() {
+		m.preview.loading = false
+		if h != nil {
+			m.preview.err = offlineErr(h)
+		}
 		return nil
 	}
+	if m.preview.cancel != nil {
+		m.preview.cancel()
+	}
+	ctx, cancel := context.WithCancel(m.backgroundContext())
+	m.preview.cancel = cancel
+	m.preview.conn = h.conn
 	m.preview.inflight = true
-	key, c, ctx := m.preview.key, h.conn, m.ctx
-	return func() tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
+	key, seq, c := m.preview.key, m.preview.seq, h.conn
+	return m.bgCmdFrom(ctx, func(bgCtx context.Context) tea.Msg {
+		cctx, timeoutCancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer timeoutCancel()
 		data, cols, rows, err := c.Peek(cctx, key.id, peekBytes)
 		if err != nil {
-			return peekMsg{key: key, err: err}
+			return peekMsg{key: key, seq: seq, conn: c, err: err}
 		}
-		return peekMsg{key: key, shot: renderScreen(data, cols, rows)}
-	}
+		return peekMsg{key: key, seq: seq, conn: c, shot: renderScreen(data, cols, rows)}
+	})
 }
 
 func (m *Model) onPeek(msg peekMsg) {
-	if msg.key != m.preview.key {
-		return // an answer for a session no longer selected
+	if !m.previewOpen() || msg.seq != m.preview.seq || msg.key != m.preview.key || msg.conn != m.preview.conn {
+		return // stale answer after close, selection change, or reconnect
+	}
+	if m.preview.cancel != nil {
+		m.preview.cancel()
+		m.preview.cancel = nil
 	}
 	m.preview.inflight, m.preview.loading = false, false
 	if msg.err != nil {
-		e, _ := errText(msg.err)
-		m.preview.err = e
+		m.preview.err = msg.err
 		return
 	}
-	m.preview.shot, m.preview.err = msg.shot, ""
+	m.preview.shot, m.preview.err = msg.shot, nil
 }
 
 // screenShot is a session's screen as the terminal would show it.
@@ -158,63 +204,10 @@ type screenShot struct {
 // renderScreen runs bytes through a terminal emulator of the session's size.
 // The bytes are the tail of the session's output, so the first few may be the
 // end of a cut sequence; the emulator shrugs those off.
-func renderScreen(data []byte, cols, rows int) (shot *screenShot) {
-	// A preview is never worth a crash: odd bytes give an empty screen.
-	defer func() {
-		if recover() != nil {
-			shot = &screenShot{blank: true}
-		}
-	}()
-	if cols <= 0 || cols > 1000 {
-		cols = 80
-	}
-	if rows <= 0 || rows > 500 {
-		rows = 24
-	}
-	emu := vt.NewEmulator(cols, rows)
-	// The emulator answers terminal queries through a pipe. Drain it, so a
-	// query in the output cannot block the write.
-	done := make(chan struct{})
-	pw, _ := emu.InputPipe().(*io.PipeWriter)
-	if pw != nil {
-		go func() {
-			_, _ = io.Copy(io.Discard, emu)
-			close(done)
-		}()
-	} else {
-		data = stripQueries(data)
-		close(done)
-	}
-	_, _ = emu.Write(data)
-	if pw != nil {
-		_ = pw.Close()
-	}
-	<-done
-
-	shot = &screenShot{blank: true}
-	for y := range rows {
-		line := make(uv.Line, cols)
-		for x := range cols {
-			if c := emu.CellAt(x, y); c != nil {
-				line[x] = *c
-			} else {
-				line[x] = uv.EmptyCell
-			}
-		}
-		shot.lines = append(shot.lines, line)
-		if strings.TrimSpace(line.String()) != "" {
-			shot.bottom, shot.blank = y, false
-		}
-	}
-	if pos := emu.CursorPosition(); !emu.CursorHidden() && pos.Y > shot.bottom && pos.Y < rows {
-		shot.bottom = pos.Y
-	}
-	return shot
+func renderScreen(data []byte, cols, rows int) *screenShot {
+	s := plainscreen.Render(data, cols, rows)
+	return &screenShot{lines: s.Lines, bottom: s.Bottom, blank: s.Blank}
 }
-
-// stripQueries is the fallback when the emulator's reply pipe cannot be
-// drained: it drops escape sequences, keeping the text.
-func stripQueries(b []byte) []byte { return []byte(ansi.Strip(string(b))) }
 
 // view returns h rows of w cells: the bottom of the screen, cut to the width.
 func (s *screenShot) view(w, h int) []string {
@@ -226,14 +219,15 @@ func (s *screenShot) view(w, h int) []string {
 	return out
 }
 
-// renderCells draws the first w cells of a line with their styles.
+// renderCells draws the first w cells of a line with their styles. The
+// cells hold what the session printed, so each is cleaned (plainscreen.CleanCell).
 func renderCells(l uv.Line, w int) string {
 	if w <= 0 {
 		return ""
 	}
 	cut := make(uv.Line, 0, w)
 	for x := 0; x < len(l) && x < w; x++ {
-		c := l[x]
+		c := plainscreen.CleanCell(l[x])
 		if c.Width > 1 && x+c.Width > w {
 			c = uv.EmptyCell
 		}
@@ -248,16 +242,21 @@ func (m *Model) previewLines(w, h int) []string {
 	switch {
 	case p.key != m.sel || (p.shot == nil && p.loading):
 		return []string{sKey.Render(m.spinner()) + " " + sFaint.Render("Loading the last screen…")}
-	case p.shot == nil && p.err != "":
-		var out []string
-		for _, l := range wrap(sentence(p.err), w) {
-			out = append(out, sFaint.Render(l))
-		}
-		return out
+	case p.shot == nil && p.err != nil:
+		return errorLines(p.err, w)
 	case p.shot == nil:
 		return []string{sFaint.Render("No screen to show.")}
-	case p.shot.blank:
-		return []string{sFaint.Render("No output yet.")}
 	}
-	return p.shot.view(w, h)
+	var head []string
+	if p.err != nil {
+		msg, hint := errText(p.err)
+		head = append(head, sWarning.Render(trunc("Stale preview: "+msg, w)))
+		if hint != "" {
+			head = append(head, sFaint.Render(trunc("Try: "+hint, w)))
+		}
+	}
+	if p.shot.blank {
+		return append(head, sFaint.Render("No output yet."))
+	}
+	return append(head, p.shot.view(w, max(h-len(head), 1))...)
 }

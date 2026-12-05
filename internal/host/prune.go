@@ -2,6 +2,9 @@ package host
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,10 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/paths"
 )
+
+// maxSystemdUnitBytes caps how many bytes helpersInUse reads from any single
+// file in the user's systemd unit folder.
+const maxSystemdUnitBytes = 256 << 10
 
 // procRoot is /proc; tests point it at a fake one.
 var procRoot = "/proc"
@@ -22,7 +29,10 @@ func unitDir() string {
 	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" && filepath.IsAbs(v) {
 		return filepath.Join(v, "systemd", "user")
 	}
-	h, _ := os.UserHomeDir()
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" || !filepath.IsAbs(h) {
+		return ""
+	}
 	return filepath.Join(h, ".config", "systemd", "user")
 }
 
@@ -43,7 +53,11 @@ func Prune() ([]string, error) {
 // newest keepHelpers, not in use (helpersInUse), and not installed within
 // pruneGrace. Newest first.
 func oldHelpers() []string {
-	used := helpersInUse()
+	return oldHelpersContext(context.Background())
+}
+
+func oldHelpersContext(ctx context.Context) []string {
+	used := helpersInUseContext(ctx)
 	var old []string
 	for i, d := range helperDirs() {
 		if i < keepHelpers || used[d.Name()] || time.Since(modTime(d)) < pruneGrace {
@@ -60,6 +74,10 @@ func oldHelpers() []string {
 // terminal, which restarts from the same folder), and any unit file that
 // names one.
 func helpersInUse() map[string]bool {
+	return helpersInUseContext(context.Background())
+}
+
+func helpersInUseContext(ctx context.Context) map[string]bool {
 	bin := paths.BinDir()
 	used := map[string]bool{}
 	if t, err := os.Readlink(filepath.Join(bin, "current")); err == nil {
@@ -73,10 +91,11 @@ func helpersInUse() map[string]bool {
 			used[v] = true
 		}
 	}
-	entries, _ := os.ReadDir(paths.SessionsDir())
-	for _, e := range entries {
-		if m, err := LoadManifest(e.Name()); err == nil && alive(e.Name()) {
-			mark(m.HolderBinary)
+	if ids, err := listSessionIDs(); err == nil {
+		for _, id := range ids {
+			if m, err := LoadManifest(id); err == nil && aliveContext(ctx, id) {
+				mark(m.HolderBinary)
+			}
 		}
 	}
 	procs, _ := os.ReadDir(procRoot)
@@ -85,10 +104,14 @@ func helpersInUse() map[string]bool {
 			mark(exe)
 		}
 	}
-	files, _ := os.ReadDir(unitDir())
+	dir := unitDir()
+	files, _ := os.ReadDir(dir)
 	prefix := []byte(bin + "/")
 	for _, f := range files {
-		b, err := os.ReadFile(filepath.Join(unitDir(), f.Name()))
+		if f.IsDir() {
+			continue
+		}
+		b, err := readBoundedFile(filepath.Join(dir, f.Name()), maxSystemdUnitBytes)
 		if err != nil {
 			continue
 		}
@@ -99,6 +122,19 @@ func helpersInUse() map[string]bool {
 		}
 	}
 	return used
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return b, nil
 }
 
 // versionOf is the version folder that path lies in under bin, or "".

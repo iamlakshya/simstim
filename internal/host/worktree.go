@@ -1,18 +1,21 @@
 package host
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/proto"
 )
 
 // GitInfo is the git part of a manifest, for a session that has its own worktree.
@@ -23,16 +26,10 @@ type GitInfo struct {
 	BaseRef   string `json:"base_ref"`
 	BaseSHA   string `json:"base_sha"`
 	CreatedBy bool   `json:"created_by_us"`
-}
 
-func git(dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(context.Background(), "git", append([]string{"-C", dir}, args...)...)
-	out, err := cmd.CombinedOutput()
-	s := strings.TrimSpace(string(out))
-	if err != nil {
-		return s, fmt.Errorf("git %s: %s", strings.Join(args, " "), s)
-	}
-	return s, nil
+	// skipped are the entries of .worktreeinclude that a new worktree did
+	// not get, and why. The start writes them to the session's log.
+	skipped []skippedCopy
 }
 
 var slugRE = regexp.MustCompile(`[^a-z0-9]+`)
@@ -53,113 +50,208 @@ func Slug(s string) string {
 func WorktreesDir() string { return filepath.Join(paths.DataDir(), "worktrees") }
 
 // makeWorktree creates a git worktree for a new session: a new branch from base,
-// in a folder of its own, locked while the session lives.
+// in a folder of its own, locked while the session lives. git runs in a git
+// operation's child. The copy of .worktreeinclude runs no git, so it runs
+// here. When the add fails after it began, as when it runs past its
+// deadline or StopGitOps stops it, makeWorktree removes what the add had
+// begun, or says where it stays.
 func makeWorktree(cwd, name, id, base string) (*GitInfo, error) {
+	ans, err := gitOp(gitOpWorktreeAdd, gitOpRequest{Add: &worktreeAddArgs{Dir: cwd, Name: name, ID: id, Base: base}})
+	if err != nil && ans.Plan != nil {
+		return nil, rollBackWorktree(ans.Plan, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if ans.Git == nil {
+		return nil, UserError("worktree", "git made no worktree", "Check the repository's state with git status.")
+	}
+	ans.Git.skipped = copyWorktreeInclude(ans.Git.RepoRoot, ans.Git.Worktree)
+	return ans.Git, nil
+}
+
+// rollBackDeadline bounds the removal of a worktree whose add failed after
+// it began, and re-locking a kept worktree whose removal failed after unlock.
+// A project choice: neither checks out files.
+const rollBackDeadline = 30 * time.Second
+
+// rollBackWorktree removes the worktree and branch that a failed add had
+// begun, through worktree.discard in a scope of its own. The plan names
+// them: a branch and a folder of this session's own ID, which nothing else
+// uses. It returns err, and when the removal fails, it adds where they stay.
+func rollBackWorktree(plan *GitInfo, err error) error {
+	if _, derr := gitOpWithin(findGitOp(gitOpWorktreeDiscard), gitOpRequest{Git: plan}, rollBackDeadline); derr != nil {
+		return worktreeStays(err, plan)
+	}
+	return err
+}
+
+// addWorktree is worktree.add, in the git operation's child. Before the
+// checkout, which runs a repository's filters, it gives plan the worktree
+// that it is about to make.
+func addWorktree(ctx context.Context, a *worktreeAddArgs, plan func(*GitInfo)) (*GitInfo, error) {
+	if a == nil {
+		return nil, UserError("bad_request", "worktree.add needs its arguments", "Send them as the request's add.")
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, UserError("no_git", "git is not installed on this host", "Install git on the host, or start the session without a worktree.")
 	}
-	root, err := git(cwd, "rev-parse", "--show-toplevel")
+	root, err := gitRun(ctx, a.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, UserError("not_a_repo", cwd+" is not inside a git repository", "Pick a folder inside a repository, or start without a worktree.")
+		return nil, notARepo(a.Dir, err)
 	}
+	base := a.Base
 	if base == "" {
 		base = "HEAD"
 	}
-	sha, err := git(root, "rev-parse", "--verify", base+"^{commit}")
+	sha, err := gitRun(ctx, root, "rev-parse", "--verify", base+"^{commit}")
 	if err != nil {
 		return nil, UserError("bad_base", fmt.Sprintf("%s is not a commit in %s", base, root), "Pass an existing branch or commit as the base.")
 	}
-	slug := Slug(name)
-	branch := brand.Name + "/" + slug + "-" + id
-	wt := filepath.Join(WorktreesDir(), filepath.Base(root), slug+"-"+id)
+	// The checkout fires hooks, so the version gate comes before anything
+	// is made.
+	if err := gitVersionGate(ctx); err != nil {
+		return nil, err
+	}
+	slug := Slug(a.Name)
+	branch := brand.Name + "/" + slug + "-" + a.ID
+	wt := filepath.Join(WorktreesDir(), filepath.Base(root), slug+"-"+a.ID)
 	if err := os.MkdirAll(filepath.Dir(wt), 0o700); err != nil {
-		return nil, fmt.Errorf("make the folder for the worktree: %w", err)
+		return nil, UserError("worktree", "could not make the folder for the worktree: "+err.Error(), "Check the host's disk with the host doctor.")
 	}
-	if _, err := git(root, "worktree", "add", "-b", branch, wt, sha); err != nil {
-		return nil, UserError("worktree", err.Error(), "Check the repository's state with git status.")
+	// When the add fails, makeWorktree removes the plan's folder and
+	// branch. So both must be new: this add's own, and nothing that was
+	// there before.
+	if _, err := os.Lstat(wt); !errors.Is(err, fs.ErrNotExist) {
+		return nil, UserError("worktree", "the folder "+wt+" for the new worktree is already there", "Start the session again: a new start picks a new ID.")
 	}
-	_, _ = git(root, "worktree", "lock", "--reason", brand.DisplayName+" session "+id, wt)
-	copyWorktreeInclude(root, wt)
-	return &GitInfo{RepoRoot: root, Worktree: wt, Branch: branch, BaseRef: base, BaseSHA: sha, CreatedBy: true}, nil
-}
-
-// copyWorktreeInclude copies files listed in .worktreeinclude (for example .env,
-// which git ignores) from the repository into the new worktree.
-func copyWorktreeInclude(root, wt string) {
-	f, err := os.Open(filepath.Join(root, ".worktreeinclude"))
-	if err != nil {
-		return
+	switch gone, err := branchMissing(ctx, root, branch); {
+	case err != nil:
+		return nil, asUserError(err, "worktree", "Check the repository's state with git status.")
+	case !gone:
+		return nil, UserError("worktree", fmt.Sprintf("the branch %s is already in %s", branch, root), "Start the session again: a new start picks a new ID.")
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		matches, _ := filepath.Glob(filepath.Join(root, line))
-		for _, src := range matches {
-			rel, err := filepath.Rel(root, src)
-			if err != nil || strings.HasPrefix(rel, "..") {
-				continue
-			}
-			_ = copyFile(src, filepath.Join(wt, rel))
-		}
+	g := &GitInfo{RepoRoot: root, Worktree: wt, Branch: branch, BaseRef: base, BaseSHA: sha, CreatedBy: true}
+	if plan != nil {
+		plan(g)
 	}
-}
-
-func copyFile(src, dst string) error {
-	st, err := os.Stat(src)
-	if err != nil {
-		return fmt.Errorf("copy %s: %w", src, err)
+	if _, err := gitRun(ctx, root, "worktree", "add", "-b", branch, wt, sha); err != nil {
+		return nil, asUserError(err, "worktree", "Check the repository's state with git status.")
 	}
-	if !st.Mode().IsRegular() {
-		return nil
+	if _, err := gitRun(ctx, root, "worktree", "lock", "--reason", brand.DisplayName+" session "+a.ID, wt); err != nil {
+		return nil, asUserError(err, "worktree", "Check the repository's state with git status.")
 	}
-	in, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("copy %s: %w", src, err)
-	}
-	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return fmt.Errorf("copy %s: %w", src, err)
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, st.Mode().Perm())
-	if err != nil {
-		return fmt.Errorf("copy %s: %w", src, err)
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return fmt.Errorf("copy %s: %w", src, err)
-	}
-	if err := out.Close(); err != nil {
-		return fmt.Errorf("copy %s: %w", src, err)
-	}
-	return nil
+	return g, nil
 }
 
 // removeWorktree removes a session's worktree and branch only when that loses
 // nothing: no uncommitted changes and no commits beyond the base. It reports
-// what it did, for the user.
-func removeWorktree(g *GitInfo) string {
+// what it did, for the user, and the error that kept the worktree, if any,
+// so that the client can name the host and give its hint. git runs in a git
+// operation's child.
+func removeWorktree(g *GitInfo) (string, *proto.Error) {
+	if g == nil || !g.CreatedBy || !exists(g.Worktree) {
+		return "", nil
+	}
+	ans, err := gitOp(gitOpWorktreeRemove, gitOpRequest{Git: g})
+	if err != nil {
+		if ans.Plan != nil && exists(ans.Plan.Worktree) {
+			err = relockWorktree(ans.Plan, err)
+		}
+		if pe := asProtoError(err); pe != nil && pe.Code == "worktree_kept" {
+			return pe.Message, pe
+		}
+		return keptWorktree(g, err), asProtoError(err)
+	}
+	return ans.Result, nil
+}
+
+// relockWorktree restores the worktree lock in a fresh bounded git-op after a
+// failed worktree.remove that had already unlocked the worktree. If re-locking
+// also fails, that error is appended to cause rather than silently dropped.
+func relockWorktree(plan *GitInfo, cause error) error {
+	if _, lerr := gitOpWithin(findGitOp(gitOpWorktreeLock), gitOpRequest{Git: plan}, rollBackDeadline); lerr != nil {
+		return relockWorktreeError(cause, plan, lerr)
+	}
+	return cause
+}
+
+// lockWorktreeHere is worktree.lock, in the git operation's child.
+func lockWorktreeHere(ctx context.Context, g *GitInfo) error {
+	if g == nil || !g.CreatedBy || !exists(g.Worktree) {
+		return nil
+	}
+	if _, err := gitRun(ctx, g.RepoRoot, "worktree", "lock", "--reason", brand.DisplayName+" worktree kept", g.Worktree); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "already locked") {
+			return nil
+		}
+		return asUserError(err, "worktree", "Check the worktree on the host with git worktree list.")
+	}
+	return nil
+}
+
+func relockWorktreeError(cause error, g *GitInfo, lockErr error) error {
+	pe := *asProtoError(cause)
+	pe.Message += fmt.Sprintf("; could not re-lock %s: %v", g.Worktree, lockErr)
+	if pe.Hint == "" {
+		pe.Hint = "Check the worktree on the host with git worktree list."
+	}
+	return &pe
+}
+
+// keptWorktree says that the worktree g stays, because of err.
+func keptWorktree(g *GitInfo, err error) string {
+	return fmt.Sprintf("kept the worktree %s (branch %s): could not check it: %v", g.Worktree, g.Branch, err)
+}
+
+// removeWorktreeHere is worktree.remove, in the git operation's child. It
+// returns what it did. A failure of git comes back as the error, with its
+// code and hint, such as git_hooks, so that the client can show them.
+func removeWorktreeHere(ctx context.Context, g *GitInfo) (string, error) {
+	return removeWorktreeHereWithPlan(ctx, g, nil)
+}
+
+func removeWorktreeHereWithPlan(ctx context.Context, g *GitInfo, plan func(*GitInfo)) (string, error) {
 	if g == nil || !g.CreatedBy {
-		return ""
+		return "", nil
 	}
-	if _, err := os.Stat(g.Worktree); err != nil {
-		return ""
+	hint := "Check the worktree on the host with git status."
+	dirty, err := gitRun(ctx, g.Worktree, "status", "--porcelain")
+	if err != nil {
+		return "", asUserError(err, "worktree", hint)
 	}
-	_, _ = git(g.RepoRoot, "worktree", "unlock", g.Worktree)
-	dirty, _ := git(g.Worktree, "status", "--porcelain")
-	ahead, _ := git(g.RepoRoot, "rev-list", "--count", g.BaseSHA+".."+g.Branch)
-	if dirty != "" || (ahead != "" && ahead != "0") {
-		return fmt.Sprintf("kept the worktree %s (branch %s): it has %s and %s", g.Worktree, g.Branch,
-			plural(atoi(ahead), "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files"))
+	ahead, err := worktreeRevCount(ctx, g.Worktree, worktreeAheadArgs(g.BaseSHA, g.Branch, false)...)
+	if err != nil {
+		return "", asUserError(err, "worktree", hint)
 	}
-	if _, err := git(g.RepoRoot, "worktree", "remove", g.Worktree); err != nil {
-		return "could not remove the worktree: " + err.Error()
+	if dirty != "" || ahead > 0 {
+		msg := fmt.Sprintf("kept the worktree %s (branch %s): it has %s and %s", g.Worktree, g.Branch,
+			plural(ahead, "new commit", "new commits"), plural(countLines(dirty), "changed file", "changed files"))
+		return "", UserError("worktree_kept", msg, hint)
 	}
-	_, _ = git(g.RepoRoot, "branch", "-D", g.Branch)
-	return "removed the clean worktree and its branch"
+	// Report the worktree before unlocking so the parent can re-lock it on a
+	// fresh bounded deadline if removal fails or times out.
+	if plan != nil {
+		plan(g)
+	}
+	// Unlock only after deciding to remove so a kept worktree stays locked.
+	_, _ = gitRun(ctx, g.RepoRoot, "worktree", "unlock", g.Worktree)
+	if _, err := gitRun(ctx, g.RepoRoot, "worktree", "remove", g.Worktree); err != nil {
+		cause := asUserError(err, "worktree", hint)
+		if plan == nil {
+			relockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollBackDeadline)
+			lerr := lockWorktreeHere(relockCtx, g)
+			cancel()
+			if lerr != nil {
+				return "", relockWorktreeError(cause, g, lerr)
+			}
+		}
+		return "", cause
+	}
+	if _, err := gitRun(ctx, g.RepoRoot, "branch", "-D", g.Branch); err != nil {
+		return fmt.Sprintf("removed the clean worktree, but could not remove branch %s: %v", g.Branch, err), nil
+	}
+	return "removed the clean worktree and its branch", nil
 }
 
 func countLines(s string) int {
@@ -176,13 +268,108 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
+func worktreeAheadArgs(baseSHA, branch string, excludeRemotes bool) []string {
+	args := []string{"HEAD"}
+	if branch != "" {
+		args = append(args, branch)
 	}
-	return n
+	args = append(args, "--not", baseSHA)
+	if excludeRemotes {
+		args = append(args, "--remotes")
+	}
+	return args
+}
+
+func worktreeRevCount(ctx context.Context, dir string, args ...string) (int, error) {
+	out, err := gitRun(ctx, dir, append([]string{"rev-list", "--count"}, args...)...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("parse git rev-list count %q: %w", strings.TrimSpace(out), err)
+	}
+	return n, nil
+}
+
+func orphanLocalCommits(ctx context.Context, wt string) (int, error) {
+	branch, err := gitRun(ctx, wt, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err == nil && branch != "" {
+		return worktreeRevCount(ctx, wt, branch, "--not", "--exclude=refs/heads/"+branch, "--branches")
+	}
+	if _, verr := gitRun(ctx, wt, "rev-parse", "--verify", "HEAD^{commit}"); verr != nil {
+		return 0, verr
+	}
+	return worktreeRevCount(ctx, wt, "HEAD", "--not", "--branches")
+}
+
+// worktreeCheckArgs asks git-op worktree.unsaved to check one worktree for
+// uncommitted changes or unpushed commits.
+type worktreeCheckArgs struct {
+	RepoRoot string `json:"repo_root,omitempty"`
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch,omitempty"`
+	BaseSHA  string `json:"base_sha,omitempty"`
+}
+
+func checkWorktreeUnsaved(a *worktreeCheckArgs) (string, error) {
+	ans, err := gitOp(gitOpWorktreeUnsaved, gitOpRequest{WorktreeCheck: a})
+	if err != nil {
+		return "", err
+	}
+	return ans.Result, nil
+}
+
+// checkWorktreeUnsavedHere runs inside git-op (hooks off, gitVersionGate
+// passed). It returns a non-empty summary when a.Worktree has uncommitted
+// changes or commits not pushed to any remote.
+func checkWorktreeUnsavedHere(ctx context.Context, a *worktreeCheckArgs) (string, error) {
+	if a == nil || a.Worktree == "" || !exists(a.Worktree) {
+		return "", nil
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", UserError("no_git", "git is not installed on this host", "Install git on the host, or purge with --force.")
+	}
+	hint := "Check the worktree on the host with git status."
+	dirty, err := gitRun(ctx, a.Worktree, "status", "--porcelain")
+	if err != nil {
+		return "", asUserError(err, "worktree", hint)
+	}
+	dirtyCount := countLines(dirty)
+
+	unpushed, err := countWorktreeUnpushed(ctx, a)
+	if err != nil {
+		return "", asUserError(err, "worktree", hint)
+	}
+
+	var parts []string
+	if dirtyCount > 0 {
+		parts = append(parts, plural(dirtyCount, "changed file", "changed files"))
+	}
+	if unpushed > 0 {
+		parts = append(parts, plural(unpushed, "unpushed commit", "unpushed commits"))
+	}
+	return strings.Join(parts, " and "), nil
+}
+
+func countWorktreeUnpushed(ctx context.Context, a *worktreeCheckArgs) (int, error) {
+	if a.BaseSHA != "" {
+		if n, err := worktreeRevCount(ctx, a.Worktree, worktreeAheadArgs(a.BaseSHA, a.Branch, true)...); err == nil {
+			return n, nil
+		}
+		if a.Branch != "" {
+			if n, err := worktreeRevCount(ctx, a.Worktree, "HEAD", "--not", a.BaseSHA, "--remotes"); err == nil {
+				return n, nil
+			}
+		}
+		return worktreeRevCount(ctx, a.Worktree, "HEAD", "--not", "--remotes")
+	}
+	remotes, err := gitRun(ctx, a.Worktree, "remote")
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(remotes) != "" {
+		return worktreeRevCount(ctx, a.Worktree, "HEAD", "--not", "--remotes")
+	}
+	return orphanLocalCommits(ctx, a.Worktree)
 }

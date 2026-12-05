@@ -10,21 +10,33 @@ Bring a session's branch into the git repository you are in.
 simstim pull <host>/<session> [flags]
 ```
 
-Fetches the branch that the session's folder has checked out, over your SSH connection, into a branch of the repository in the current folder: the same name, or `--into`. It changes neither working tree.
+Fetches the branch that the session's folder has checked out, as a git bundle verified into a quarantine ref, reviews flagged files, and updates a branch of the current repository: the same name, or `--into`. Pass `--apply` to apply the reviewed changes directly to your working tree as staged changes with a three-way merge instead of updating a branch. Works over any host transport. Use `--repo` when a session holds more than one repository, `--include-dirty` to snapshot uncommitted files on top, and `--conversation` to bring the session's agent conversation back without asking (interactively, pull offers when the session has new conversation files for this folder). Alone, `--conversation` brings back only the conversation; combine it with `--into`, `--repo`, `--include-dirty` or `--apply` to pull both.
 
 ## Examples
 
 ```sh
 simstim pull my-vps/auth-fix
 simstim pull my-vps/auth-fix --into review/auth-fix
+simstim pull my-vps/auth-fix --apply
+simstim pull my-vps/auth-fix --include-dirty --apply
+simstim pull my-vps/auth-fix --include-dirty --into simstim/auth-fix
+simstim pull my-vps/auth-fix --conversation
+simstim pull my-vps/auth-fix --repo api
+simstim pull my-vps/auth-fix --apply --json
 ```
 
 ## Flags
 
 | Flag | What it does |
 | --- | --- |
+| `--allow-flagged` | update the branch or working tree even when the diff touches flagged files |
+| `--apply` | apply the session's changes to the working tree as staged changes with a three-way merge instead of updating a branch |
+| `--conversation` | bring the session's agent conversation back to this laptop without asking (conversation only unless combined with `--into`, `--repo`, `--include-dirty` or `--apply`) |
 | `--force` | move the local branch even when the fetch is not a fast-forward |
+| `--include-dirty` | include uncommitted and untracked files as a snapshot commit on top of the session's HEAD |
 | `--into <string>` | the local branch to fetch into (default: the session's branch name) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--repo <string>` | the repository base name to pull when the session holds more than one |
 
 ## Flags from the parent command
 
@@ -32,5 +44,7 @@ simstim pull my-vps/auth-fix --into review/auth-fix
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
 
 See [all commands](_index.md).

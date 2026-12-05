@@ -3,15 +3,14 @@ package tui
 import (
 	"context"
 	"errors"
+	"net"
 	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -28,19 +27,29 @@ const (
 // hostConn is one saved host and its background connection. Only Update
 // touches it; the work happens in tea.Cmds that report back with messages.
 type hostConn struct {
-	host     client.Host
-	status   connStatus
-	conn     Conn
-	gen      int // bumped on every dial, so late answers from old connections are dropped
-	err      error
-	sessions []client.Session
-	loaded   bool
-	rtts     rttWindow // the round trips of the last minute (rtt.go)
-	rtt      rttSpread // their spread, as the launcher shows it
-	info     *client.HostInfo
-	backoff  time.Duration
-	listing  bool
-	pinging  bool
+	host       client.Host
+	status     connStatus
+	conn       Conn
+	gen        int // bumped on every dial, so late answers from old connections are dropped
+	err        error
+	sessions   []client.Session
+	loaded     bool
+	seenAt     time.Time
+	rtts       rttWindow // the round trips of the last minute (rtt.go)
+	rtt        rttSpread // their spread, as the launcher shows it
+	route      string    // resolved SSH route from `ssh -G` (spec 14.13)
+	info       *client.HostInfo
+	infoAt     time.Time
+	infoStale  bool
+	doctorErr  string
+	facts      *api.HostFacts
+	factsStale bool
+	factsErr   string
+	backoff    time.Duration
+	listing    bool
+	pinging    bool
+	doctoring  bool
+	factsing   bool
 	// changes counts local edits to the list (a new, renamed or deleted
 	// session). A list asked for before the latest edit is stale.
 	changes int
@@ -49,6 +58,18 @@ type hostConn struct {
 func (h *hostConn) name() string { return h.host.Name }
 
 func (h *hostConn) online() bool { return h.status == stOnline && h.conn != nil }
+
+// routeText returns the host's cleaned SSH route label for the launcher's
+// details line ("direct", "jump via <alias>", "proxy command" or "tailnet").
+func (h *hostConn) routeText() string {
+	if h.route != "" {
+		return api.CleanText(h.route, 200)
+	}
+	if h.info != nil && h.info.Route != "" {
+		return api.CleanText(h.info.Route, 200)
+	}
+	return ""
+}
 
 // Messages from the connection commands.
 type (
@@ -79,50 +100,128 @@ type (
 		d    time.Duration
 	}
 	doctorMsg struct {
-		name string
-		gen  int
-		info client.HostInfo
-		err  error
+		name       string
+		gen        int
+		info       client.HostInfo
+		observedAt time.Time
+		err        error
+	}
+	factsMsg struct {
+		name  string
+		gen   int
+		facts api.HostFacts
+		err   error
+	}
+	routeMsg struct {
+		name  string
+		gen   int
+		route string
 	}
 	refreshTickMsg struct{}
 	latencyTickMsg struct{}
+	factsTickMsg   struct{}
 )
 
-func (m *Model) hostByName(name string) *hostConn {
+type hostNameIndex struct {
+	byName map[string]*hostConn
+	length int
+	first  *hostConn
+	last   *hostConn
+}
+
+func (m *Model) hostIndexFresh() bool {
+	if m.hostIndex.byName == nil || m.hostIndex.length != len(m.hosts) {
+		return false
+	}
+	if len(m.hosts) > 0 && (m.hosts[0] != m.hostIndex.first || m.hosts[len(m.hosts)-1] != m.hostIndex.last) {
+		return false
+	}
+	return true
+}
+
+func (m *Model) syncHostIndex() {
+	if m.hostIndex.byName == nil {
+		m.hostIndex.byName = make(map[string]*hostConn, len(m.hosts))
+	} else {
+		clear(m.hostIndex.byName)
+	}
 	for _, h := range m.hosts {
-		if h.name() == name {
-			return h
+		if _, exists := m.hostIndex.byName[h.name()]; !exists {
+			m.hostIndex.byName[h.name()] = h
 		}
 	}
-	return nil
+	m.hostIndex.length = len(m.hosts)
+	if len(m.hosts) > 0 {
+		m.hostIndex.first = m.hosts[0]
+		m.hostIndex.last = m.hosts[len(m.hosts)-1]
+	} else {
+		m.hostIndex.first = nil
+		m.hostIndex.last = nil
+	}
+}
+
+func (m *Model) hostByName(name string) *hostConn {
+	if !m.hostIndexFresh() {
+		m.syncHostIndex()
+	}
+	return m.hostIndex.byName[name]
 }
 
 // dial starts a background connection to h.
 func (m *Model) dial(h *hostConn) tea.Cmd {
 	h.gen++
 	h.status = stConnecting
-	h.listing, h.pinging = false, false
+	h.listing, h.pinging, h.doctoring, h.factsing = false, false, false, false
 	h.rtts, h.rtt = nil, rttSpread{} // a new connection starts its own round trips
-	gen, host, be, ctx, set := h.gen, h.host, m.be, m.ctx, m.conns
-	return func() tea.Msg {
-		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	gen, host, be, set := h.gen, h.host, m.be, m.conns
+	dialCmd := m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		dctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 		defer cancel()
-		c, err := be.Dial(dctx, host)
-		if err == nil && !set.add(c) {
-			return nil
+		c, err := dialClean(dctx, be, host)
+		if err == nil && c != nil {
+			if bgCtx.Err() != nil || !set.addUnadopted(c) {
+				c.Close()
+				return nil
+			}
 		}
 		return dialledMsg{name: host.Name, gen: gen, conn: c, err: err}
+	})
+	if routeCmd := m.resolveRoute(h); routeCmd != nil {
+		return tea.Batch(dialCmd, routeCmd)
 	}
+	return dialCmd
 }
 
-func waitDone(name string, gen int, c Conn) tea.Cmd {
-	return func() tea.Msg {
-		<-c.Done()
-		return connDoneMsg{name: name, gen: gen}
+func (m *Model) resolveRoute(h *hostConn) tea.Cmd {
+	rr, ok := m.be.(routeResolver)
+	if !ok || h.host.SSH == "" || (h.host.Machine != nil && h.host.Machine.Provider != "lima") {
+		return nil
 	}
+	gen, host := h.gen, h.host
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		rctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		return routeMsg{name: host.Name, gen: gen, route: rr.HostRoute(rctx, host)}
+	})
+}
+
+func (m *Model) waitDone(name string, gen int, c Conn) tea.Cmd {
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		m.waiters.Add(1)
+		defer m.waiters.Add(-1)
+		select {
+		case <-c.Done():
+			return connDoneMsg{name: name, gen: gen}
+		case <-bgCtx.Done():
+			return nil
+		}
+	})
 }
 
 func (m *Model) dropConn(c Conn) tea.Cmd {
+	if c == nil {
+		return nil
+	}
 	set := m.conns
 	return func() tea.Msg {
 		set.drop(c)
@@ -136,13 +235,13 @@ func (m *Model) listSessions(h *hostConn) tea.Cmd {
 		return nil
 	}
 	h.listing = true
-	name, gen, changes, c, ctx := h.name(), h.gen, h.changes, h.conn, m.ctx
-	return func() tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	name, gen, changes, c := h.name(), h.gen, h.changes, h.conn
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
 		defer cancel()
 		list, err := c.Sessions(cctx)
 		return sessionsMsg{name: name, gen: gen, changes: changes, list: list, err: err}
-	}
+	})
 }
 
 // ping times one round trip to h, unless one is on its way.
@@ -151,26 +250,50 @@ func (m *Model) ping(h *hostConn) tea.Cmd {
 		return nil
 	}
 	h.pinging = true
-	name, gen, c, ctx := h.name(), h.gen, h.conn, m.ctx
-	return func() tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	name, gen, c := h.name(), h.gen, h.conn
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
 		defer cancel()
 		d, err := c.RoundTrip(cctx)
 		if err != nil {
 			d = 0
 		}
 		return latencyMsg{name: name, gen: gen, d: d}
-	}
+	})
 }
 
 func (m *Model) doctor(h *hostConn) tea.Cmd {
-	name, gen, c, ctx := h.name(), h.gen, h.conn, m.ctx
-	return func() tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if !h.online() || h.doctoring {
+		return nil
+	}
+	h.doctoring = true
+	name, gen, c, nowFn := h.name(), h.gen, h.conn, m.now
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 		defer cancel()
 		info, err := c.Doctor(cctx)
-		return doctorMsg{name: name, gen: gen, info: info, err: err}
+		return doctorMsg{name: name, gen: gen, info: info, observedAt: nowFn(), err: err}
+	})
+}
+
+// fetchFacts asks an online host for its live sandbox facts, unless a request
+// is already in flight or the helper does not advertise the facts feature
+// (isolation spec 14.10.2).
+func (m *Model) fetchFacts(h *hostConn) tea.Cmd {
+	if !h.online() || h.factsing {
+		return nil
 	}
+	if fc, ok := unclean(h.conn).(interface{ HasFeature(string) bool }); ok && !fc.HasFeature(api.FeatureFacts) {
+		return nil
+	}
+	h.factsing = true
+	name, gen, c := h.name(), h.gen, h.conn
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		facts, err := c.Facts(cctx)
+		return factsMsg{name: name, gen: gen, facts: facts, err: err}
+	})
 }
 
 // nextBackoff is 1 s, then doubles up to 30 s.
@@ -185,6 +308,14 @@ func nextBackoff(d time.Duration) time.Duration {
 // as opposed to reached but not ready.
 func offline(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, client.ErrClosed) {
+		return true
+	}
+	var ue *client.UserError
+	if errors.As(err, &ue) && ue.Code != "" {
+		return ue.Code == "unreachable"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
 		return true
 	}
 	msg, _ := errText(err)
@@ -212,8 +343,10 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 		h = &hostConn{host: host}
 		m.hosts = append(m.hosts, h)
 		sort.SliceStable(m.hosts, func(i, j int) bool { return m.hosts[i].name() < m.hosts[j].name() })
+		m.syncHostIndex()
 	} else {
 		h.host = host
+		m.rowCache.valid = false
 		if h.conn != nil {
 			cmds = append(cmds, m.dropConn(h.conn))
 			h.conn = nil
@@ -222,11 +355,19 @@ func (m *Model) addHost(host client.Host, conn Conn, info *client.HostInfo) tea.
 	if conn == nil {
 		return tea.Batch(append(cmds, m.dial(h))...)
 	}
-	h.gen++
-	h.conn, h.status, h.err, h.backoff, h.info = conn, stOnline, nil, 0, info
-	h.listing, h.pinging = false, false
-	h.rtts, h.rtt = nil, rttSpread{} // the host may be reached another way now
-	return tea.Batch(append(cmds, m.listSessions(h), m.ping(h), waitDone(h.name(), h.gen, conn))...)
+	h.info = info
+	cmd, ok := m.adoptConn(h, conn, info, true, true)
+	if !ok {
+		return tea.Batch(append(cmds, m.dial(h))...)
+	}
+	return tea.Batch(append(cmds, cmd)...)
+}
+
+func (m *Model) markHostLoaded(h *hostConn) {
+	if !h.loaded {
+		h.loaded = true
+		m.loadedHosts++
+	}
 }
 
 // removeHost forgets h here. Its sessions keep running on the host.
@@ -235,8 +376,16 @@ func (m *Model) removeHost(name string) tea.Cmd {
 		if h.name() != name {
 			continue
 		}
+		if h.loaded && m.loadedHosts > 0 {
+			m.loadedHosts--
+		}
 		m.hosts = append(m.hosts[:i], m.hosts[i+1:]...)
+		m.syncHostIndex()
 		h.gen++
+		m.pruneHostState(h)
+		if m.defaultHost == name {
+			m.defaultHost = ""
+		}
 		if m.cur == name {
 			m.screen, m.cur = scrHosts, ""
 		}
@@ -249,128 +398,14 @@ func (m *Model) removeHost(name string) tea.Cmd {
 	return nil
 }
 
-// Session order and looks.
-
-// rank orders sessions: needs input, then working, idle, exited.
-func rank(s client.Session) int {
-	switch s.State {
-	case api.StateNeedsInput:
-		return 0
-	case api.StateWorking, api.StateStarting:
-		return 1
-	case api.StateIdle:
-		return 2
-	default:
-		return 3
+// rememberCreatedHost lists a machine that Create already saved when a stop
+// raced its completion. It issues no dial or preparation request after the stop.
+func (m *Model) rememberCreatedHost(host client.Host) {
+	if m.hostByName(host.Name) != nil {
+		return
 	}
-}
-
-func sortSessions(list []client.Session) {
-	sort.SliceStable(list, func(i, j int) bool {
-		ri, rj := rank(list[i]), rank(list[j])
-		if ri != rj {
-			return ri < rj
-		}
-		if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
-			return list[i].CreatedAt.After(list[j].CreatedAt)
-		}
-		return list[i].ID < list[j].ID
-	})
-}
-
-// look is how a session's state is drawn: its glyph and its label. A
-// working session's glyph is alive, and one that needs the user breathes.
-// An ended session's look says how its agent ended (endLook).
-func (m *Model) look(s client.Session) (glyph, label seg) {
-	if ended(s) {
-		return endLook(s)
-	}
-	switch s.State {
-	case api.StateNeedsInput:
-		return seg{glyphNeedsInput, m.breath(sWarning)}, seg{"needs input", sWarning}
-	case api.StateWorking:
-		return seg{m.working(s.ID), sKey}, seg{"working", sKey}
-	case api.StateStarting:
-		return seg{m.spinner(), sKey}, seg{"starting", sFaint}
-	case api.StateIdle:
-		return seg{glyphIdle, sFaint}, seg{"idle", sFaint}
-	}
-	return seg{glyphIdle, sFaint}, seg{strings.ReplaceAll(s.State, "_", " "), sFaint}
-}
-
-// traceStyle colours a session's trace like its state: cyan for working,
-// yellow for needs input, faint otherwise.
-func traceStyle(s client.Session) lipgloss.Style {
-	switch s.State {
-	case api.StateWorking:
-		return sKey
-	case api.StateNeedsInput:
-		return sWarning
-	default:
-		return sFaint
-	}
-}
-
-// homePath shows a path on h with its home folder as "~".
-func homePath(h *hostConn, p string) string {
-	if h == nil || h.info == nil || h.info.User == "" {
-		return p
-	}
-	home := "/home/" + h.info.User
-	if h.info.User == "root" {
-		home = "/root"
-	}
-	if p == home {
-		return "~"
-	}
-	if rest, ok := strings.CutPrefix(p, home+"/"); ok {
-		return "~/" + rest
-	}
-	return p
-}
-
-// since is when the session entered its state, for the age column.
-func since(s client.Session) time.Time {
-	if !s.Since.IsZero() {
-		return s.Since
-	}
-	return s.CreatedAt
-}
-
-// alertNew raises a desktop notification (OSC 777) when a session starts to
-// need the user while the terminal is in the background. The launcher draws
-// the same news in its list; this is for when nobody is looking.
-func (m *Model) alertNew(h *hostConn, list []client.Session) tea.Cmd {
-	if m.focused || !h.loaded {
-		return nil
-	}
-	before := map[string]string{}
-	for _, s := range h.sessions {
-		before[s.ID] = s.State
-	}
-	var b strings.Builder
-	for _, s := range list {
-		if s.State != api.StateNeedsInput || before[s.ID] == api.StateNeedsInput {
-			continue
-		}
-		body := s.Name + " needs you"
-		if s.Reason != "" {
-			body += ": " + s.Reason
-		}
-		b.WriteString("\x1b]777;notify;" + oscText(brand.DisplayName+" · "+h.name()) + ";" + oscText(body) + "\x1b\\")
-	}
-	if b.Len() == 0 {
-		return nil
-	}
-	return tea.Raw(b.String())
-}
-
-// oscText keeps text safe inside an OSC string.
-func oscText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == ';' {
-			return ' '
-		}
-		return r
-	}, s)
+	m.hosts = append(m.hosts, &hostConn{host: host, status: stOffline})
+	sort.SliceStable(m.hosts, func(i, j int) bool { return m.hosts[i].name() < m.hosts[j].name() })
+	m.syncHostIndex()
+	m.syncSel()
 }

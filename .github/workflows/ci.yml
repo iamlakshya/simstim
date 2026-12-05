@@ -28,16 +28,20 @@ jobs:
           go-version-file: go.mod
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.0
       - name: Build the host helpers and the shadow terminal (the client embeds them)
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o internal/client/helpers/host-linux-$arch ./cmd/host
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -o internal/client/hostbinaries/host-linux-$arch ./cmd/host
           done
           (cd vt && zig build linux)
-          for arch in amd64 arm64; do cp vt/zig-out/linux/shadow-vt-$arch internal/client/helpers/vt-linux-$arch; done
+          for arch in amd64 arm64; do cp vt/zig-out/linux/shadow-vt-$arch internal/client/hostbinaries/vt-linux-$arch; done
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      - name: The link's tests again, over a pipe with no buffer
+        env:
+          LINK_TEST_PIPE: "1"
+        run: go test -race -count=1 ./internal/link
       - name: Coverage of internal/ without the launcher (70 % or more)
         run: scripts/cover.sh 70
       - name: Cross-build the client
@@ -53,8 +57,31 @@ jobs:
         run: scripts/check-scripts.sh
       - name: Public-readiness checker regression tests (offline)
         run: python3 scripts/test-scorecard-check.py
+      - name: End-to-end runner tests (offline)
+        run: python3 test/e2e/test_run.py
+      - name: End-to-end cleanup tests (offline)
+        run: python3 test/e2e/test_sandbox_hosts.py
+      - name: Offline tests of the session sockets' end-to-end probe
+        run: python3 test/e2e/test_session_sockets.py
+      - name: Pins watch tests (offline, with recorded answers)
+        run: python3 scripts/test-pins-watch.py
+      - name: Guest kernel config check tests, supply lock check and repro script tests
+        run: |
+          guest/kernel/test-check-config.sh
+          go run ./cmd/supply check-lock --lock guest/supply.lock
+          scripts/test-repro.sh
+      - name: Benchmark confirmation matcher tests (offline)
+        run: python3 scripts/test-bench-pattern.py
+      - name: The release job's signed-tag gate, in a temporary repository
+        run: scripts/test-verify-tag.sh
+      - name: End-to-end cleanup tests of host git (offline)
+        run: python3 test/e2e/test_host_git.py
+      - name: llms.txt checker tests (offline)
+        run: python3 scripts/test-check-llms-txt.py
       - name: No Go source file over 500 lines
         run: scripts/check-size.sh
+      - name: Schema compatibility gate
+        run: go run ./cmd/schemacheck
       - name: Generated docs are current
         run: |
           go run ./cmd/docgen
@@ -80,13 +107,13 @@ jobs:
           go-version-file: go.mod
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.0
       - name: Build the client, with the host helper and the shadow terminal
         run: |
           echo "XDG_CONFIG_HOME=$RUNNER_TEMP/config" >> "$GITHUB_ENV"
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o internal/client/helpers/host-linux-amd64 ./cmd/host
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o internal/client/hostbinaries/host-linux-amd64 ./cmd/host
           (cd vt && zig build linux)
-          cp vt/zig-out/linux/shadow-vt-amd64 internal/client/helpers/vt-linux-amd64
+          cp vt/zig-out/linux/shadow-vt-amd64 internal/client/hostbinaries/vt-linux-amd64
           CGO_ENABLED=0 go build -trimpath -o bin/client .
       - name: Create a host in a container
         run: bin/client host create docker ci
@@ -150,7 +177,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Unit tests of the portable packages
-        run: go test -count=1 ./internal/client/... ./internal/keys/... ./internal/term/... ./internal/ring/... ./internal/proto/... ./internal/agents/... ./internal/api/...
+        run: go test -count=1 ./schema/... ./sdk/... ./internal/client/... ./internal/keys/... ./internal/keyread/... ./internal/term/... ./internal/ring/... ./internal/proto/... ./internal/agents/... ./internal/api/... ./internal/schema/... ./internal/testhome/... ./cmd/schemacheck/...
       - name: Build the client
         run: go build -o client.exe .
 
@@ -168,16 +195,20 @@ jobs:
       - name: Build the host helpers (the client embeds them)
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o internal/client/helpers/host-linux-$arch ./cmd/host
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o internal/client/hostbinaries/host-linux-$arch ./cmd/host
           done
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.14.0
+      - name: Import-layer lint
+        run: scripts/lint-layers.sh --strict
+      - name: Import-layer lint rule tests
+        run: scripts/test-lint-layers.sh
       - name: Known vulnerabilities in the code we call
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: No dead code, tests included
         run: |
-          out=$(GOTOOLCHAIN=auto go run golang.org/x/tools/cmd/deadcode@v0.38.0 -test ./...)
+          out=$(GOTOOLCHAIN=auto go run golang.org/x/tools/cmd/deadcode@v0.53.0 -test ./...)
           [ -z "$out" ] || { echo "$out"; echo "::error::Dead code: remove it, or use it."; exit 1; }
 
   workflows:
@@ -195,8 +226,8 @@ jobs:
           advanced-security: false
 
   reproducible:
-    # Two builds of every release binary from empty caches must match byte
-    # for byte, so anyone can check a release against the source.
+    # Two builds of every release binary, the guest kernel and the dm-verity
+    # tools image from empty caches must match byte for byte (spec 20.6).
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -211,13 +242,19 @@ jobs:
           cache: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.0
           use-cache: false
       - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           distribution: goreleaser
           version: "~> v2"
           install-only: true
+      - name: Build pinned erofs-utils (>= 1.9.3) for reproducible tools images
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake libtool pkg-config zstd
+          guest/build-erofs.sh "$RUNNER_TEMP/erofs-bin"
+          echo "$RUNNER_TEMP/erofs-bin" >> "$GITHUB_PATH"
       - run: scripts/repro.sh
 
   install:
@@ -241,7 +278,7 @@ jobs:
           cache: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: 0.17.0
           use-cache: false
       - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:

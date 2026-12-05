@@ -1,19 +1,14 @@
 package tui
 
 import (
-	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
-	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -33,18 +28,41 @@ type binding struct {
 
 // command is one entry of the registry. The same registry feeds the
 // palette, the shortcuts and the keys of the launcher (docs/contributing/ux-spec.md 2.7).
+// Each entry carries either cli (its CLI command path) or launcherOnly (why it
+// has no CLI command; docs/contributing/cli-spec.md 15.3).
 type command struct {
-	noun, verb string
-	short      string // the words in the shortcuts, if not the verb
-	keys       []binding
-	firstRun   bool // works on the first-run screen too
-	hidden     bool // kept out of the palette
-	why        func(m *Model) string
-	run        func(m *Model) tea.Cmd
+	noun, verb   string
+	short        string // the words in the shortcuts, if not the verb
+	cli          string // CLI command path, such as "host show" or "show --screen"
+	launcherOnly string // reason when the command is launcher-only
+	defaultScope scope  // scope applied to keys from keymap.DefaultCommands
+	keys         []binding
+	firstRun     bool // works on the first-run screen too
+	hidden       bool // kept out of the palette
+	why          func(m *Model) string
+	run          func(m *Model) tea.Cmd
 	// instead, if set, is what the command's key does when the command
 	// cannot run, in place of the notice that says why. It reports whether
 	// it took the key.
 	instead func(m *Model) (tea.Cmd, bool)
+}
+
+// PaletteEntry describes one command in the launcher's palette registry for
+// cross-checking against the CLI tree (docs/contributing/cli-spec.md 15.3).
+type PaletteEntry struct {
+	Name         string
+	CLI          string
+	LauncherOnly string
+}
+
+// PaletteEntries returns every command in the launcher's palette registry.
+func PaletteEntries() []PaletteEntry {
+	cmds := registry()
+	out := make([]PaletteEntry, len(cmds))
+	for i, c := range cmds {
+		out[i] = PaletteEntry{Name: c.name(), CLI: c.cli, LauncherOnly: c.launcherOnly}
+	}
+	return out
 }
 
 func (c *command) name() string { return c.noun + ": " + c.verb }
@@ -122,11 +140,49 @@ func (m *Model) runCommand(c *command) tea.Cmd {
 	return c.run(m)
 }
 
-// commands is the registry. It is built in init, because its commands open
-// the palette, which reads the registry.
-var commands []*command
+// cmds returns this model's effective command registry.
+func (m *Model) cmds() []*command {
+	if m.commands == nil {
+		m.commands = withKeymap(registry(), m.settings.Keymap)
+	}
+	return m.commands
+}
 
-func init() { commands = registry() }
+// cmdKey returns the display name of the first effective key bound to command
+// name in this model's keymap, or "" when the command is unbound.
+func (m *Model) cmdKey(name string) string {
+	for _, c := range m.cmds() {
+		if c.name() != name {
+			continue
+		}
+		for _, b := range c.keys {
+			if c.applies(m, b) {
+				return keyName(b.key)
+			}
+		}
+		if len(c.keys) > 0 {
+			return keyName(c.keys[0].key)
+		}
+		return ""
+	}
+	return ""
+}
+
+func (m *Model) cmdMatches(name, ks string) bool {
+	for _, c := range m.cmds() {
+		if c.name() == name {
+			return c.matches(m, ks)
+		}
+	}
+	return false
+}
+
+func (m *Model) appendCmdHint(hs []hint, name, desc string) []hint {
+	if k := m.cmdKey(name); k != "" {
+		return append(hs, hint{k, desc})
+	}
+	return hs
+}
 
 func registry() []*command {
 	needSession := func(m *Model) string {
@@ -161,41 +217,43 @@ func registry() []*command {
 		}
 		return needSession(m)
 	}
-	return append([]*command{
-		{noun: "session", verb: "new", short: "new session", keys: []binding{{"n", anywhere}},
-			why: func(m *Model) string {
-				h := m.newSessionHost()
-				switch {
-				case h == nil:
-					return "choose a host first"
-				case h.status == stOffline || h.status == stFailed:
-					return h.name() + " is offline"
-				}
-				return ""
-			},
+	needWalled := func(m *Model) string {
+		if r := needSession(m); r != "" {
+			return r
+		}
+		if s := m.selected(); s != nil && !api.IsWalled(s.Wall) {
+			return "only walled sessions have a policy log"
+		}
+		return ""
+	}
+	specs := append([]*command{
+		{noun: "session", verb: "new", short: "new session", cli: "new",
+			why: newSessionReason,
 			run: (*Model).openQuickStart},
-		{noun: "session", verb: "new with the form", short: "new session, with the form", why: func(m *Model) string {
-			if m.newSessionHost() == nil {
-				return "choose a host first"
-			}
-			return ""
-		}, run: (*Model).openNewSession},
-		{noun: "session", verb: "attach", keys: []binding{{"enter", onSessions}},
+		{noun: "session", verb: "new with the form", short: "new session, with the form", cli: "new",
+			why: newSessionFormReason,
+			run: (*Model).openNewSession},
+		{noun: "session", verb: "attach", cli: "attach", defaultScope: onSessions,
 			why: func(m *Model) string {
-				if m.screen == scrSessions && m.selected() == nil && sessionRows(m.rows()) == 0 {
+				if m.screen == scrSessions && m.selected() == nil && m.cachedSessionRowCount() == 0 {
 					return ""
 				}
 				return needAgent(m)
 			},
 			run: (*Model).attachSelected, instead: (*Model).enterEnded},
-		{noun: "session", verb: "preview", short: "peek at the screen", keys: []binding{{"space", onSessions}}, why: needScreen, run: (*Model).openPreview},
-		{noun: "session", verb: "rename", keys: []binding{{"r", onSessions}, {"f2", onSessions}}, why: needSession, run: (*Model).startRename},
-		{noun: "session", verb: "delete", keys: []binding{{"d", onSessions}}, why: needSession, run: (*Model).confirmDelete},
-		{noun: "session", verb: "resume", keys: []binding{{resumeKey, onSessions}}, why: needEnded, run: (*Model).resumeSelected},
-		{noun: "session", verb: "copy attach command", short: "copy attach command", keys: []binding{{"y", onSessions}}, why: needAgent, run: (*Model).copyAttach},
-		{noun: "session", verb: "next waiting", short: "next waiting session", keys: []binding{{"w", anywhere}}, run: (*Model).nextWaiting},
+		{noun: "session", verb: "shell", short: "shell in sandbox", cli: "shell", defaultScope: onSessions, why: needAgent, run: (*Model).openSandboxShell},
+		{noun: "session", verb: "open in editor", short: "open in editor", cli: "open", defaultScope: onSessions, why: needAgent, run: (*Model).openInEditor},
+		{noun: "session", verb: "policy", short: "policy", cli: "policy ls", defaultScope: onSessions, why: needAgent, run: (*Model).openPolicySheet},
+		{noun: "session", verb: "policy log", short: "policy log", cli: "policy log", why: needWalled, run: (*Model).openPolicyLogSheet},
+		{noun: "session", verb: "peek", short: "peek at the screen", cli: "show --screen", defaultScope: onSessions, why: needScreen, run: (*Model).openPreview},
+		{noun: "session", verb: "stop", short: "stop session", cli: "stop", why: needAgent, run: (*Model).stopSelected},
+		{noun: "session", verb: "rename", cli: "rename", defaultScope: onSessions, why: needSession, run: (*Model).startRename},
+		{noun: "session", verb: "delete", cli: "rm", defaultScope: onSessions, why: needSession, run: (*Model).confirmDelete},
+		{noun: "session", verb: "resume", cli: "resume", defaultScope: onSessions, why: needEnded, run: (*Model).resumeSelected},
+		{noun: "session", verb: "copy attach command", short: "copy attach command", launcherOnly: "copies a command to the clipboard", defaultScope: onSessions, why: needAgent, run: (*Model).copyAttach},
+		{noun: "session", verb: "next waiting", short: "next waiting session", launcherOnly: "moves the selection", run: (*Model).nextWaiting},
 
-		{noun: "host", verb: "open", short: "open host", keys: []binding{{"enter", onHosts}},
+		{noun: "host", verb: "open", short: "open host", cli: "ls", defaultScope: onHosts,
 			why: func(m *Model) string {
 				if m.screen != scrHosts {
 					return "the sessions are open"
@@ -203,38 +261,41 @@ func registry() []*command {
 				return needHost(m)
 			},
 			run: (*Model).openSelectedHost},
-		{noun: "host", verb: "add", short: "add host", keys: []binding{{"a", anywhere}}, firstRun: true, run: (*Model).openWizard},
-		{noun: "host", verb: "set up", short: "guided setup", keys: []binding{{"s", anywhere}}, firstRun: true, run: (*Model).openGuide},
-		{noun: "host", verb: "details", short: "host details", keys: []binding{{"i", anywhere}}, why: needHost,
+		{noun: "host", verb: "add", short: "add host", cli: "host add", firstRun: true, run: (*Model).openWizard},
+		{noun: "host", verb: "set up", short: "guided setup", cli: "setup", firstRun: true, run: (*Model).openGuide},
+		{noun: "host", verb: "details", short: "host details", cli: "host show", why: needHost,
 			run: func(m *Model) tea.Cmd { m.modal = &details{host: m.selectedHost().name()}; return nil }},
-		{noun: "host", verb: "test", why: needHost, run: func(m *Model) tea.Cmd { return m.testHost(m.selectedHost()) }},
-		{noun: "host", verb: "reconnect", why: needHost, run: func(m *Model) tea.Cmd { return m.reconnect(m.selectedHost()) }},
-		{noun: "host", verb: "remove", why: needHost,
+		{noun: "host", verb: "test", cli: "host test", why: needHost, run: func(m *Model) tea.Cmd { return m.testHost(m.selectedHost()) }},
+		{noun: "host", verb: "reconnect", cli: "host test --reconnect", why: needHost, run: func(m *Model) tea.Cmd { return m.reconnect(m.selectedHost()) }},
+		{noun: "host", verb: "remove", cli: "host rm", why: needHost,
 			run: func(m *Model) tea.Cmd { m.modal = removeHostDialog(m.selectedHost().host); return nil }},
 
-		{noun: "view", verb: "hosts", short: "back to the hosts", why: func(m *Model) string {
+		{noun: "policy", verb: "lockdown", short: "lockdown", cli: "policy lockdown", run: (*Model).triggerLockdown},
+
+		{noun: "view", verb: "hosts", short: "back to the hosts", launcherOnly: "changes the view", why: func(m *Model) string {
 			if m.screen == scrHosts {
 				return "the hosts are open"
 			}
 			return ""
 		}, run: func(m *Model) tea.Cmd { m.backToHosts(); return nil }},
-		{noun: "view", verb: "all sessions", run: func(m *Model) tea.Cmd { m.openHost(nil); return nil }},
-		{noun: "view", verb: "search", short: "search every host", keys: []binding{{"/", anywhere}}, run: (*Model).openSearch},
-		{noun: "view", verb: "toggle ended", short: "show ended", keys: []binding{{"alt+e", onSessions}},
+		{noun: "view", verb: "all sessions", cli: "ls", run: func(m *Model) tea.Cmd { m.openHost(nil); return nil }},
+		{noun: "view", verb: "search", short: "search every host", launcherOnly: "changes the view", run: (*Model).openSearch},
+		{noun: "view", verb: "toggle ended", short: "show ended", launcherOnly: "changes the view", defaultScope: onSessions,
 			run: func(m *Model) tea.Cmd { m.hideExited = !m.hideExited; m.syncSel(); return nil }},
-		{noun: "view", verb: "shortcuts", short: "keys", keys: []binding{{"?", anywhere}}, firstRun: true,
+		{noun: "view", verb: "shortcuts", short: "keys", launcherOnly: "changes the view", firstRun: true,
 			run: func(m *Model) tea.Cmd { m.modal = &helpSheet{}; return nil }},
-		{noun: "view", verb: "commands", keys: []binding{{"ctrl+o", anywhere}}, firstRun: true, hidden: true,
+		{noun: "view", verb: "commands", launcherOnly: "changes the view", firstRun: true, hidden: true,
 			run: func(m *Model) tea.Cmd { m.modal = &palette{in: newInput("", "")}; return nil }},
 
-		{noun: brand.Name, verb: "settings", firstRun: true, run: (*Model).openSettings},
-		{noun: brand.Name, verb: "about", firstRun: true,
+		{noun: brand.Name, verb: "settings", launcherOnly: "edits config.toml in an editor", firstRun: true, run: (*Model).openSettings},
+		{noun: brand.Name, verb: "about", cli: "version", firstRun: true,
 			run: func(m *Model) tea.Cmd {
 				return m.toast(toastInfo, fmt.Sprintf("%s %s, protocol %s, host helper %s.", brand.DisplayName, version.Version, version.Protocol, m.be.HelperVersion()))
 			}},
-		{noun: brand.Name, verb: "quit", keys: []binding{{"q", anywhere}}, firstRun: true,
+		{noun: brand.Name, verb: "quit", launcherOnly: "quits the launcher", firstRun: true,
 			run: func(*Model) tea.Cmd { return tea.Quit }},
 	}, debugCommands()...)
+	return bindDefaultCommands(specs)
 }
 
 // Palette (docs/contributing/ux-spec.md 2.7): Ctrl+O, a filter line, then "noun  verb" rows
@@ -257,7 +318,7 @@ func (p *palette) items(m *Model) []paletteItem {
 		score, order int
 	}
 	var list []scored
-	for i, c := range commands {
+	for i, c := range m.cmds() {
 		if c.hidden {
 			continue
 		}
@@ -281,8 +342,9 @@ func (p *palette) paste(s string) { p.in.insert(s); p.sel = 0 }
 
 func (p *palette) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	items := p.items(m)
-	switch k.String() {
-	case "esc", "ctrl+o":
+	ks := k.String()
+	switch ks {
+	case "esc":
 		m.modal = nil
 	case "up", "ctrl+p":
 		p.sel = max(p.sel-1, 0)
@@ -299,6 +361,10 @@ func (p *palette) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		m.modal = nil
 		return it.c.run(m)
 	default:
+		if m.cmdMatches("view: commands", ks) {
+			m.modal = nil
+			return nil
+		}
 		if p.in.key(k) {
 			p.sel, p.top = 0, 0
 		}
@@ -331,117 +397,4 @@ func (p *palette) view(m *Model) string {
 		body = append(body, sFaint.Render(trunc(fmt.Sprintf("Nothing matches '%s'.", p.in.value()), cw)))
 	}
 	return sheet(w, "Commands", "", []hint{{"enter", "run"}, {"↑↓", "move"}, {"esc", "close"}}, body, toneNormal)
-}
-
-// Keys (docs/contributing/ux-spec.md 2.7): ? opens a sheet of every key that works here,
-// built from the live registry, so a rebound key shows its new name.
-
-type helpSheet struct{}
-
-func (h *helpSheet) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
-	switch k.String() {
-	case "esc", "?", "q", "enter":
-		m.modal = nil
-	}
-	return nil
-}
-
-func (h *helpSheet) view(m *Model) string {
-	w := m.dialogWidth()
-	return sheet(w, "Keys", "", []hint{{"esc", "close"}}, m.helpLines(w-4), toneNormal)
-}
-
-// helpItems are the keys that work on this screen.
-func (m *Model) helpItems() [][2]string {
-	var items [][2]string
-	if len(m.hosts) > 0 {
-		items = append(items, [2]string{"↑↓ jk", "move"}, [2]string{"1–9", "open that row"})
-		if m.screen == scrSessions {
-			items = append(items, [2]string{"esc", "back to hosts"})
-		}
-	}
-	for _, c := range commands {
-		// The sheet leaves out its own key: it is open already.
-		if c.hidden || len(m.hosts) == 0 && !c.firstRun || c.name() == "view: shortcuts" {
-			continue
-		}
-		var keys []string
-		for _, b := range c.keys {
-			if c.applies(m, b) && !slices.Contains(keys, keyName(b.key)) {
-				keys = append(keys, keyName(b.key))
-			}
-		}
-		if len(keys) == 0 {
-			continue
-		}
-		words := c.short
-		if words == "" {
-			words = c.verb
-		}
-		items = append(items, [2]string{strings.Join(keys, " "), words})
-	}
-	return append(items, [2]string{"ctrl+o", "commands"}, [2]string{"ctrl+c ctrl+c", "quit"})
-}
-
-// helpLines lays the keys out in two columns, or one when narrow.
-func (m *Model) helpLines(cw int) []string {
-	items := m.helpItems()
-	keyW := 0
-	for _, it := range items {
-		keyW = max(keyW, cells(it[0]))
-	}
-	keyW = min(keyW, 13)
-	cell := func(it [2]string, w int) string {
-		return sKey.Render(fit(it[0], keyW)) + "  " + sFaint.Render(trunc(it[1], max(w-keyW-2, 1)))
-	}
-	if cw < 64 {
-		out := make([]string, len(items))
-		for i, it := range items {
-			out[i] = cell(it, cw)
-		}
-		return out
-	}
-	colW := cw / 2
-	half := (len(items) + 1) / 2
-	var out []string
-	for i := range half {
-		l := fit(cell(items[i], colW-2), colW)
-		if i+half < len(items) {
-			l += cell(items[i+half], cw-colW)
-		}
-		out = append(out, l)
-	}
-	return out
-}
-
-// Settings open in $EDITOR.
-
-type editorDoneMsg struct{ err error }
-
-func (m *Model) openSettings() tea.Cmd {
-	path := filepath.Join(client.ConfigDir(), "config.toml")
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
-	}
-	if editor == "" {
-		editor = "vi"
-	}
-	argv := strings.Fields(editor)
-	x := &funcExec{run: func(in, out *os.File) error {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
-		}
-		// The user's own editor, from their $VISUAL or $EDITOR; no timeout,
-		// since they edit for as long as they like.
-		cmd := exec.CommandContext(context.Background(), argv[0], append(argv[1:], path)...) //nolint:gosec // G702: see above
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
-		return cmd.Run()
-	}}
-	return m.exec(x, func(err error) tea.Msg {
-		if err != nil {
-			err = &client.UserError{Msg: "the editor failed: " + err.Error(), Hint: "Set $EDITOR, or edit " + path + " by hand."}
-		}
-		return editorDoneMsg{err: err}
-	})
 }

@@ -5,7 +5,7 @@
     No sessions on pi yet.
 
     n start one from a single line, like: claude ~/src/app
-  ── Agents on pi ───────────────────────── step 5 of 6 ──
+  ── Agents on pi ───────────────────────── step 7 of 8 ──
 
     Tick the agents to install on pi. Each one installs
     with its vendor's own installer, in a session you
@@ -15,6 +15,6 @@
     ▍ ● Codex             not installed
       ○ opencode          not installed
       ○ Antigravity CLI   not installed
-      ▸ 5 more agents, best effort
+      ▸ 11 more agents, best effort
 
     space tick   enter install 1 agent   esc back

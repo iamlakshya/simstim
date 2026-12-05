@@ -1,0 +1,24 @@
+
+  ⢄⡠⠊ simstim  › atlas-dev                      9ms · 4 sessions · 1 needs you
+  ────────────────────────────────────────────────────────────────────────────
+
+  ▍ 1 ● □ auth-refac…  claude    ~/src/app       needs input      2m  ⣀⣀⣀⣀⣀⣀⣀⣀
+    2 ⠶   api-tests    codex     ~/src/api       working         14s  ⣀⣀⣀⣀⣀⣀⣀⣼
+    3 ○   notes        shell     ~               idle             1h  ⣀⣀⣀⣀⣀⣀⣀⣀
+    4 ✓   docs-pass    opencode  ~/src/docs      exited 0         3h  ⣀⣀⣀⣀⣀⣀⣀⣀
+
+    ● wants api.example.com:443   p policy   ~/src/app · process · 6.1 of 8 G…
+
+
+
+  ── Policy · auth-refactor ──────────────── process · balanced · ask · web ──
+
+    Held requests
+    ▍ h1    api.example.com:443                            2 waiting · 4m50s
+      h2    münchen.de (xn--mnchen-3ya.de:443)     waiting for retry · 4m30s
+
+    Rules · net
+      allow  api.stripe.com                                          session
+      allow  registry.npmjs.org                              preset:balanced
+
+    o once   enter session   r repo   f profile   x refuse   esc close

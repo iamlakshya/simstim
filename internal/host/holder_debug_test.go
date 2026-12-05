@@ -14,6 +14,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/paths"
 )
 
 // holder.log turns over to holder.log.1 at its limit, so the two files
@@ -234,5 +235,59 @@ func TestNoSnapshotOutsideTheUnit(t *testing.T) {
 	h.goSnapshot(1)
 	if h.mem.dir != "" || log.String() != "" {
 		t.Fatalf("outside its unit: folder %q, holder.log %s", h.mem.dir, log.String())
+	}
+}
+
+func TestHolderStopCancelsInFlightCPUProfile(t *testing.T) {
+	outsideSessionForTest(t)
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	const id = "profcan1"
+	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+		t.Fatal(err)
+	}
+	h := &Holder{
+		id:      id,
+		m:       &Manifest{Schema: 1, ID: id, Name: "prof-cancel"},
+		log:     slog.New(slog.DiscardHandler),
+		clients: map[*hclient]struct{}{},
+		life:    holderLifecycle{doneCh: make(chan struct{})},
+	}
+
+	profDone := make(chan struct{})
+	h.conns.wg.Add(1)
+	go func() {
+		defer h.conns.wg.Done()
+		defer close(profDone)
+		_, _ = h.profile(api.DebugProfileArgs{Kind: diag.ProfileCPU, Seconds: 30})
+	}()
+
+	// Wait until profile has claimed the busy flag.
+	deadline := time.Now().Add(2 * time.Second)
+	for !h.dbg.busy.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !h.dbg.busy.Load() {
+		t.Fatal("profile did not start")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		h.stop("killed by request", false)
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Holder.stop blocked on 30s in-flight CPU profile")
+	}
+	select {
+	case <-profDone:
+	case <-time.After(time.Second):
+		t.Fatal("profile goroutine did not exit after Holder.stop cancelled it")
 	}
 }

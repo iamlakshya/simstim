@@ -1,0 +1,29 @@
+flowchart LR
+  accTitle: Reach hosts behind NAT over your own SSH without a relay
+  accDescr: Left to right flow. Your laptop connects directly over your own SSH using one of three paths you control: Tailscale or Headscale overlay network, ProxyJump through a reachable jump host, or a hardened reverse SSH tunnel on your own rendezvous machine. Each path reaches hosts behind home or office NAT with pinned SSH host keys and no central relay.
+
+  laptop(["Your laptop\nOpenSSH client"])
+
+  subgraph paths["Paths you control (no central relay)"]
+    tailnet{{"Tailscale or Headscale\noverlay network"}}
+    jump{{"Jump host\nProxyJump"}}
+    reverse{{"Your rendezvous server\nreverse tunnel on :2222"}}
+  end
+
+  subgraph nat["Hosts behind home or office NAT"]
+    home["Home server\nroute: tailnet"]
+    office["Office machine\nroute: jump via jump-box"]
+    locked["Locked-down host\nroute: jump via rendezvous"]
+  end
+
+  laptop <-->|Tailnet SSH| tailnet
+  tailnet <--> home
+  laptop <-->|End-to-end SSH| jump
+  jump <--> office
+  laptop <-->|ProxyJump| reverse
+  locked -->|Outbound -R :2222| reverse
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  class laptop laptop
+  class tailnet,jump,reverse gateway

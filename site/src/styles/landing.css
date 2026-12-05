@@ -44,6 +44,9 @@
 	line-height: 1.6;
 	overflow-x: clip;
 }
+.landing:focus {
+	outline: none;
+}
 
 .landing .sheet {
 	max-width: var(--sheet);
@@ -126,10 +129,17 @@
 	padding: clamp(2.5rem, 1.5rem + 3vw, 4.25rem) var(--pad) clamp(2rem, 1.5rem + 1.5vw, 2.75rem);
 }
 .lead {
-	max-width: 40ch;
+	max-width: 44ch;
 	margin-top: var(--s5) !important;
 	font-size: clamp(1.125rem, 1rem + 0.4vw, 1.3125rem);
 	line-height: 1.5;
+	color: var(--strong);
+}
+.hero-why {
+	max-width: 56ch;
+	margin-top: var(--s3) !important;
+	font-size: var(--t-small);
+	line-height: 1.6;
 	color: var(--muted);
 }
 .act {
@@ -365,6 +375,11 @@
 	object-fit: cover;
 	object-position: top left;
 }
+.term-recording img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
 .term-screen:focus-visible {
 	outline: 2px solid var(--site-focus);
 	outline-offset: -2px;
@@ -488,14 +503,23 @@
 }
 .steps li {
 	display: grid;
-	grid-template-columns: minmax(0, 13rem) minmax(0, 1fr);
-	align-items: center;
+	grid-template-columns: minmax(0, 20rem) minmax(0, 1fr);
+	align-items: start;
 	gap: var(--s3) var(--s6);
 	padding: var(--s5) 1.1rem;
 	counter-increment: step;
 }
 .steps li + li {
 	border-top: 1px solid var(--rule-2);
+}
+.steps .step-copy {
+	display: grid;
+	gap: var(--s2);
+}
+.steps .step-note {
+	font-size: var(--t-small);
+	line-height: 1.5;
+	color: var(--muted);
 }
 .steps h3::before {
 	content: '[ ' counter(step) ' ] ';
@@ -505,6 +529,71 @@
 }
 .steps .cmd {
 	max-width: none;
+}
+
+/* Real output sample beneath the three steps. */
+.output-sample {
+	margin-top: var(--s5);
+}
+.output-sample pre {
+	margin: 0;
+	padding: var(--s4) 1.1rem;
+	overflow-x: auto;
+	background: var(--term-bg);
+	color: var(--term-fg);
+	border-radius: 0 0 6px 6px;
+	font: var(--t-label) / 1.55 var(--sl-font-mono);
+}
+.output-sample pre code {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+}
+
+/* Four-step newcomer docs path. */
+.path-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	max-width: 62rem;
+	margin: 0 auto;
+	padding: 0;
+	list-style: none;
+	border: 2px solid var(--strong);
+	border-radius: 8px;
+	background: var(--bg);
+	overflow: hidden;
+}
+.path-grid li {
+	border-top: 0;
+}
+.path-grid li + li {
+	border-inline-start: 1px solid var(--rule-2);
+}
+.path-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s2);
+	height: 100%;
+	padding: var(--s5) 1.1rem;
+	text-decoration: none !important;
+	transition: background-color 0.15s;
+}
+.path-card:hover {
+	background: var(--site-tint);
+}
+.path-card:hover h3 {
+	color: var(--orange-text);
+}
+.path-step {
+	font: 500 var(--t-label) var(--sl-font-mono);
+	color: var(--orange-text);
+}
+.path-card p {
+	font-size: var(--t-small);
+	line-height: 1.5;
+	color: var(--muted);
 }
 
 /* The agents: the host's screen, one agent to a row. */
@@ -581,6 +670,18 @@
 	.steps li {
 		grid-template-columns: minmax(0, 1fr);
 	}
+	.path-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.path-grid li + li {
+		border-inline-start: 0;
+	}
+	.path-grid li:nth-child(even) {
+		border-inline-start: 1px solid var(--rule-2);
+	}
+	.path-grid li:nth-child(n + 3) {
+		border-top: 1px solid var(--rule-2);
+	}
 	.cell-head {
 		grid-template-columns: minmax(0, 1fr);
 	}
@@ -592,6 +693,15 @@
 	}
 }
 @media (max-width: 40rem) {
+	.path-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.path-grid li:nth-child(even) {
+		border-inline-start: 0;
+	}
+	.path-grid li + li {
+		border-top: 1px solid var(--rule-2);
+	}
 	.hero-text {
 		padding-top: 1.75rem;
 		padding-bottom: 1.5rem;

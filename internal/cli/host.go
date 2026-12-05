@@ -1,401 +1,418 @@
 package cli
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
-	"github.com/iamlakshya/simstim/internal/client/helpers"
+	"github.com/iamlakshya/simstim/internal/engine"
 	"github.com/iamlakshya/simstim/internal/onboard"
 )
 
 func hostCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "host", Short: "Add, create, list, test and remove hosts"}
-	cmd.AddCommand(hostAddCmd(), hostLsCmd(), hostRmCmd(), hostTestCmd(), hostDoctorCmd(), hostRestoreCmd(), hostAlertsCmd(),
+	cmd := &cobra.Command{
+		Use:   "host",
+		Short: "Add, create, list, test and remove hosts",
+		Example: "  " + brand.Name + " host add my-vps\n" +
+			"  " + brand.Name + " host ls",
+	}
+	cmd.AddCommand(hostAddCmd(), hostPrepareCmd(), hostDefaultCmd(), hostLsCmd(), hostShowCmd(), hostSetCmd(), hostUpgradeCmd(), hostRmCmd(), hostRekeyCmd(), hostTestCmd(), hostDoctorCmd(), hostRestoreCmd(), hostAlertsCmd(),
 		hostCreateCmd(), hostDestroyCmd(), hostIdleCmd(),
-		hostProviderCmd("start", "Start the host through its provider or provider script"),
-		hostProviderCmd("stop", "Stop the host through its provider or provider script (a VM's sessions stop too; a sandbox's are paused)"),
-		hostProviderCmd("status", "Ask the provider or provider script whether the host is running"))
+		hostProviderCmd("start", "Start the host through its provider or provider script", ""),
+		hostProviderCmd("stop", "Stop the host through its provider or provider script",
+			"Stops the host through its provider or provider script. A VM's sessions stop too, and a sandbox's are paused."),
+		hostProviderCmd("status", "Ask the provider or provider script whether the host is running", ""))
 	return cmd
 }
 
 func hostAddCmd() *cobra.Command {
-	var sshConfig, label, providerScript string
-	var yes, wake bool
+	var sshConfig, providerScript, hostKey, floor, imagesMode, rootStepMode, accountScriptMode string
+	var label []string
+	var nitroSlots int
+	var yes, wake, trusted, noSandbox, separateAccounts, asJSON bool
+	var loc localMacOpts
 	cmd := &cobra.Command{
-		Use:   "add <name> [ssh-target]",
+		Use:   "add [<name>] [<ssh-target>]",
 		Short: "Connect a host: check it, install the helper, prepare it",
-		Long: "Connect a host. The ssh target is a Host from your SSH config, or user@host.\n" +
-			"It defaults to the name. --ssh-config adds an extra SSH config file, for example a repo's own.",
-		Args: cobra.RangeArgs(1, 2),
+		Long: "Connect a host, pin its SSH host key, install the helper and prepare it for sandboxes.\n" +
+			"The ssh target is a Host from your SSH config, or user@host. It defaults to the name.\n" +
+			"--ssh-config adds an extra SSH config file, for example a repo's own. --host-key pins\n" +
+			"the host key with the given SHA256 fingerprint instead of asking OpenSSH. --trusted\n" +
+			"marks the host as trusted (you control root on it); SSH hosts default to untrusted,\n" +
+			"while --local defaults to trusted (--trusted=false overrides). --images chooses how\n" +
+			"sandbox runtime files reach the host: auto (default), host or laptop. --root-step\n" +
+			"chooses what to do with optional root setup: run, print or skip. --nitro-slots raises\n" +
+			"the EC2 Nitro PCIe slot budget during root setup. --separate-accounts requests the\n" +
+			"optional root-owned slot launcher step (not available in release builds yet while\n" +
+			"the launcher waits for an outside security review). --account-script print prints a\n" +
+			"reviewable Linux account, sshd drop-in and undo script and exits without connecting.\n" +
+			"--no-sandbox keeps the pre-sandbox flow.\n\n" +
+			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
+			"started automatically with limactl autostart.",
+		Example: "  " + brand.Name + " host add my-vps\n" +
+			"  " + brand.Name + " host add my-vps dev@203.0.113.10\n" +
+			"  " + brand.Name + " host add my-vps dev@203.0.113.10 --host-key SHA256:… --trusted\n" +
+			"  " + brand.Name + " host add my-vps --account-script print\n" +
+			"  " + brand.Name + " host add --local",
+		Args: cobra.RangeArgs(0, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			h := client.Host{Name: args[0], SSH: args[0], SSHConfig: sshConfig}
+			labels, err := parseLabels(label)
+			if err != nil {
+				return err
+			}
+			nitroSlotsSet := cmd.Flags().Changed("nitro-slots")
+			floor, imagesMode, rootStepMode, err = validateHostAddFlags(floor, imagesMode, rootStepMode, noSandbox, separateAccounts, nitroSlots, nitroSlotsSet)
+			if err != nil {
+				return err
+			}
+			accountScriptMode, err = parseAccountScriptFlag(accountScriptMode)
+			if err != nil {
+				return err
+			}
+			loc.imagesMode = imagesMode
+			loc.rootStepMode = rootStepMode
+			loc.noSandbox = noSandbox
+			if loc.local {
+				if sshConfig != "" || hostKey != "" || providerScript != "" || wake || accountScriptMode != "" || nitroSlotsSet || separateAccounts {
+					return &client.UserError{
+						Msg:  "--local cannot be combined with --ssh-config, --host-key, --provider-script, --wake, --account-script, --nitro-slots or --separate-accounts",
+						Hint: brand.Name + " host add --local",
+						Code: "bad_flag",
+						Kind: client.KindUsage,
+					}
+				}
+				return addLocalMacHost(cmd, args, loc, labels, floor, defaultTrueFlag(cmd, "trusted", trusted), yes)
+			}
+			if err := checkNonLocalFlags(cmd); err != nil {
+				return err
+			}
+			if accountScriptMode != "" {
+				return runHostAddAccountScript(cmd, args)
+			}
+			if len(args) == 0 {
+				return &client.UserError{
+					Msg:  "host add needs a host name, or --local for this Mac",
+					Hint: brand.Name + " host add my-vps (or " + brand.Name + " host add --local on a Mac)",
+					Code: "missing_name",
+					Kind: client.KindUsage,
+				}
+			}
+			h := client.Host{Name: args[0], SSH: args[0], SSHConfig: sshConfig, Labels: labels, WallFloor: floor, Trusted: trusted}
 			if providerScript != "" {
 				h.Provider = &client.Provider{Script: providerScript, WakeOnAttach: wake}
 			}
 			if len(args) == 2 {
 				h.SSH = args[1]
 			}
-			if label != "" {
-				h.Labels = map[string]string{}
-				for _, kv := range strings.Split(label, ",") {
-					k, v, _ := strings.Cut(kv, "=")
-					h.Labels[strings.TrimSpace(k)] = strings.TrimSpace(v)
-				}
+			if err := validateNewHostName(h.Name); err != nil {
+				return err
 			}
-			if !client.ValidHostName(h.Name) {
-				return &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", h.Name), Hint: "Use letters, digits, dots, dashes and underscores."}
+			var out hostAddOutcome
+			if err := addHostWithOptions(cmd.Context(), prompts(cmd), h, hostAddOpts{
+				hostKey:          hostKey,
+				requestedFloor:   floor,
+				imagesMode:       imagesMode,
+				rootStepMode:     rootStepMode,
+				nitroSlots:       nitroSlots,
+				separateAccounts: separateAccounts,
+				noSandbox:        noSandbox,
+				installYes:       yes,
+				skipAgents:       yes,
+				asJSON:           asJSON,
+				outcome:          &out,
+			}); err != nil {
+				return err
 			}
-			return addHost(cmd.Context(), h, yes)
+			if asJSON {
+				return printJSONCmd(cmd, mapHostAddResult(out, false, ""))
+			}
+			return nil
 		},
 	}
-	cmd.Flags().StringVar(&sshConfig, "ssh-config", "", "an extra SSH config file to include")
-	cmd.Flags().StringVar(&label, "label", "", "labels, for example provider=gcp,region=eu")
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "install the helper without asking")
-	cmd.Flags().StringVar(&providerScript, "provider-script", "", "a script that starts and stops the host (see examples/providers)")
-	cmd.Flags().BoolVar(&wake, "wake", false, "start the host through its provider script when it does not answer")
+	f := cmd.Flags()
+	f.StringVar(&sshConfig, "ssh-config", "", "an extra SSH config file to include")
+	f.StringVar(&hostKey, "host-key", "", "pin the host key with this SHA256 fingerprint (SHA256:…)")
+	addLabel(cmd, &label, "labels, for example provider=gcp,region=eu")
+	addYes(cmd, &yes, "install the helper without asking, pin an unknown host key on first use, and offer no agents to install")
+	f.StringVar(&providerScript, "provider-script", "", "a script that starts and stops the host (see examples/providers)")
+	f.BoolVar(&wake, "wake", false, "start the host through its provider script when it does not answer")
+	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
+	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
+	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
+	f.StringVar(&accountScriptMode, "account-script", "", "print a dedicated Linux account, sshd drop-in and undo script without connecting: print")
+	f.IntVar(&nitroSlots, "nitro-slots", 0, "EC2 Nitro: raise PCIe slot budget during root setup (whole number above 0; donates 128 MiB per 8 extra slots until reboot)")
+	f.BoolVar(&separateAccounts, "separate-accounts", false, "include the optional root-owned slot launcher step (not available in release builds yet)")
+	f.BoolVar(&noSandbox, "no-sandbox", false, "keep the pre-sandbox flow without sandbox prepare")
+	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
+	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")
+	addCPUs(cmd, &loc.cpus, 0, "--local: VM CPUs (default: under half of this Mac)")
+	addMemory(cmd, &loc.memory, "", "--local: VM memory `size`, such as 8G (default: under half of this Mac)")
+	addDisk(cmd, &loc.disk, "", "--local: VM disk `size`, such as 40G (sparse, default 40G)")
+	f.StringVar(&loc.autostart, "autostart", "", "--local: start VM automatically: boot, login or off (default boot)")
+	f.StringVar(&loc.idleStop, "idle-stop", "", "--local: idle power-off time, or never (default never)")
+	addJSON(cmd, &asJSON)
 	return cmd
 }
 
-func addHost(ctx context.Context, h client.Host, yes bool) error {
-	consent := func(q string) (bool, error) { return yes || confirm(q), nil }
-	checks, err := connectHost(ctx, os.Stdout, h, consent, nil)
+func validLabelKey(k string) bool {
+	return k != "" && !strings.ContainsAny(k, " \t\r\n=")
+}
+
+func parseLabels(values []string) (map[string]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	hint := brand.Name + " host add <name> --label env=dev"
+	items, err := parseNameList("--label", values, true, hint)
 	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(items))
+	for _, kv := range items {
+		rawK, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			return nil, &client.UserError{
+				Msg:  fmt.Sprintf("--label %q must be key=value", kv),
+				Hint: hint,
+				Code: "bad_value",
+				Kind: client.KindUsage,
+			}
+		}
+		k := strings.TrimSpace(rawK)
+		if !validLabelKey(k) {
+			return nil, &client.UserError{
+				Msg:  fmt.Sprintf("--label %q is not a valid label key", kv),
+				Hint: hint,
+				Code: "bad_value",
+				Kind: client.KindUsage,
+			}
+		}
+		out[k] = strings.TrimSpace(v)
+	}
+	return out, nil
+}
+
+// hostAddGuide changes the guide that host add offers agents with. Tests
+// replace its sessions and its checks.
+var hostAddGuide = func(*guide) {}
+
+// runtimeManifestFunc returns the client's release runtime manifest for host
+// add and host upgrade. Tests replace it to verify runtime delivery end to end.
+var runtimeManifestFunc = client.DefaultRuntimeManifest
+
+// addHost connects h and saves it. Its progress goes to stderr. Unless yes,
+// it asks p before it installs the helper, and with input on it offers the
+// agents that the host lacks, as setup does.
+func addHost(ctx context.Context, p *prompter, h client.Host, yes bool) error {
+	return addHostWithOptions(ctx, p, h, hostAddOpts{requestedFloor: h.WallFloor, installYes: yes, skipAgents: yes})
+}
+
+func addHostWithOptions(ctx context.Context, p *prompter, h client.Host, opts hostAddOpts) error {
+	w := ioFrom(ctx).ErrOut
+	if opts.asJSON {
+		w = io.Discard
+	}
+	consent := installConsent(ctx, p, h, opts.installYes)
+	pinOpts := client.PinOptions{
+		HostKey:        opts.hostKey,
+		AcceptFirstUse: opts.installYes || (h.Machine != nil && h.Machine.Provider == "lima"),
+		Interactive:    p.on,
+	}
+	// connectHostWithOptions records each change in p's log as it makes it, so a
+	// cancel at any point after it says so.
+	checks, prepOut, err := connectHostWithOptions(ctx, w, p, &h, pinOpts, opts, consent, p.changes())
+	if err != nil {
+		if isCancel(err) || ctx.Err() != nil {
+			return p.cancelOf(err)
+		}
 		return err
 	}
-	if checks != nil {
-		fmt.Println("\nAgents:")
-		printAgentChecks(os.Stdout, h.Name, checks)
+	if opts.asJSON {
+		return nil
 	}
-	// In a terminal, offer the agents the host lacks, as setup does.
-	if !yes && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
-		f := onboard.NewFlow(h.Name, checks, nil)
+	report := onboard.HostAgents(h.Name, h.WallFloor, hostReportArch(h, prepOut), checks)
+	if report.Walled || checks != nil {
+		fmt.Fprintln(w, "\nAgents:")
+		printAgentLines(w, report.Lines)
+	}
+	if !report.Walled && !opts.skipAgents && p.asks(qAddAgents) {
+		// The flow records each install in p's log as it makes it.
+		f := onboard.NewFlow(h.Name, checks, p.changes())
 		f.NoLogin = true
 		if f.Missing() {
-			g := newGuide(ctx, guideOpts{}, nil)
-			if err := g.agents(h, f); err != nil {
+			g := newGuide(ioFrom(ctx), guideOpts{}, nil)
+			g.in, g.out, g.p, g.tty, g.log = p.in, p.out, p, p.on, p.changes()
+			hostAddGuide(g)
+			if err := g.agents(ctx, h, f); err != nil {
+				if isCancel(err) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					// The host is saved, maybe its helper and some agents
+					// installed: the cancel says so (cli-spec 6.2, rule 6).
+					return p.cancelOf(err)
+				}
 				return err
 			}
 		}
 	}
-	fmt.Printf("\n%s is ready. Start a session with `%s new %s --agent claude`, or run `%s`.\n", h.Name, brand.Name, h.Name, brand.Name)
+	printHostAddReadySummary(w, h, prepOut)
 	return nil
 }
 
-// connectHost checks a host, installs the helper after consent says yes,
-// prepares the host, and saves it. It returns the host's agent checks, or
-// none from a helper too old to check. log, when set, gets a line for each
-// change.
-func connectHost(ctx context.Context, w io.Writer, h client.Host, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, error) {
-	step := func(format string, a ...any) { fmt.Fprintf(w, "  "+format+"\n", a...) }
-	fmt.Fprintf(w, "Connecting to %s (%s)…\n", h.Name, h.Target())
-	start := time.Now()
-	pctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	s, err := client.HostTransport(pctx, h, true)
-	if err != nil {
-		cancel()
-		return nil, err
+func hostReportArch(h client.Host, out prepareOutcome) string {
+	if h.Prepared != nil && strings.TrimSpace(h.Prepared.Arch) != "" {
+		return strings.TrimSpace(h.Prepared.Arch)
 	}
-	p, err := client.Probe(pctx, s)
-	cancel()
-	if err != nil {
-		return nil, err
-	}
-	step("✓ connected in %s: %s/%s", time.Since(start).Round(time.Millisecond), p.OS, p.Arch)
-	if !p.Installed {
-		bin, ok := helpers.For(p.OS, p.Arch)
-		if !ok {
-			return nil, &client.UserError{Msg: fmt.Sprintf("no helper for %s/%s in this build", p.OS, p.Arch), Hint: "Linux hosts on amd64 and arm64 are supported."}
-		}
-		fmt.Fprintf(w, "\n%s needs a small helper on the host to keep sessions alive.\n", brand.DisplayName)
-		fmt.Fprintf(w, "    What   %s %s, %.1f MB, SHA-256 checked\n", brand.HostBinary, client.HelperVersion(), float64(len(bin))/1e6)
-		fmt.Fprintf(w, "    Where  ~/.local/share/%s/bin/%s/\n", brand.Name, client.HelperVersion())
-		fmt.Fprintf(w, "    Also   turn on linger, install this terminal's terminfo\n")
-		fmt.Fprintf(w, "  Nothing listens on the network. To remove it later, delete ~/.local/share/%s on the host.\n\n", brand.Name)
-		ok, err := consent("Install it?")
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, &client.UserError{Msg: "cancelled; nothing was installed", Hint: brand.Name + " host add " + h.Name}
-		}
-		ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		err = client.Install(ictx, s, p)
-		cancel()
-		if err != nil {
-			return nil, err
-		}
-		step("✓ installed %s %s", brand.HostBinary, client.HelperVersion())
-		log.Add("installed the helper on %s", h.Name)
-	} else {
-		step("✓ %s %s is already installed", brand.HostBinary, client.HelperVersion())
-	}
-	dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	conn, err := client.Dial(dctx, h, true)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	res, err := conn.Setup(dctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, s := range res.Steps {
-		mark := "✓"
-		if !s.OK {
-			mark = "✕"
-		}
-		step("%s %s: %s", mark, s.Name, s.Detail)
-		if !s.OK && s.Fix != "" {
-			step("  Try: %s", s.Fix)
-		}
-	}
-	d, err := conn.Doctor(dctx)
-	if err != nil {
-		return nil, err
-	}
-	step("✓ %s, %d CPUs, %.1f GiB, %.1f GiB of it for sessions", d.Distro, d.CPUs, float64(d.MemTotal)/(1<<30), float64(d.MemoryMax)/(1<<30))
-	checks, _ := conn.AgentChecks(dctx)
-	if err := client.SaveHost(h); err != nil {
-		return nil, err
-	}
-	log.Add("saved the host %s", h.Name)
-	return checks, nil
+	return strings.TrimSpace(out.arch)
 }
 
-func confirm(q string) bool {
-	fmt.Printf("%s [y/N] ", q)
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	line = strings.ToLower(strings.TrimSpace(line))
-	return line == "y" || line == "yes"
+// installConsent is host add's question before it installs the helper on
+// h: yes answers it. A cancel of ctx that came with the yes, after the
+// question saw its answer, installs nothing.
+func installConsent(ctx context.Context, p *prompter, h client.Host, yes bool) func(q string) (bool, error) {
+	return func(q string) (bool, error) {
+		if yes {
+			return true, nil
+		}
+		ok, err := p.confirm(ctx, qInstallHelper, q, "a yes to install the helper on "+h.Name)
+		switch {
+		case err != nil:
+			return false, err
+		case !ok:
+			return false, p.cancel()
+		case stopped(ctx):
+			// A signal that came with the yes: install nothing.
+			return false, errInterrupted
+		}
+		return true, nil
+	}
+}
+
+// connectHostWithOptions pins an SSH host's key, probes it, installs the helper
+// after consent says yes, prepares the host, and saves it. It updates *h with
+// the saved floor and prepared record.
+func connectHostWithOptions(ctx context.Context, w io.Writer, pr *prompter, h *client.Host, pinOpts client.PinOptions, opts hostAddOpts, consent func(q string) (bool, error), log *onboard.Log) ([]api.AgentCheck, prepareOutcome, error) {
+	req := engine.AddHostRequest{
+		Host:             *h,
+		Pin:              pinOpts,
+		RequestedFloor:   opts.requestedFloor,
+		ImagesMode:       opts.imagesMode,
+		RootStepMode:     opts.rootStepMode,
+		NitroSlots:       opts.nitroSlots,
+		SeparateAccounts: opts.separateAccounts,
+		NoSandbox:        opts.noSandbox,
+		CommandName:      opts.commandName,
+		InstallYes:       opts.installYes,
+		Interactive:      pr != nil && pr.on,
+		LockHeld:         opts.lockHeld,
+		InitTimeout:      hostAddInitTimeout,
+		RPCTimeout:       hostAddRPCTimeout,
+		RuntimeManifest:  runtimeManifestFunc,
+		PrepareSandbox:   prepareSandboxBoot,
+	}
+	var jsonErrOut io.Writer
+	if opts.asJSON {
+		jsonErrOut = ioFrom(ctx).ErrOut
+	}
+	res, err := appFromContext(ctx).engine.AddHost(ctx, req, hostAddObserverWithJSON(w, jsonErrOut, pr, consent, log))
+	if res.Host.Name != "" {
+		*h = res.Host
+	}
+	prepOut := prepareOutcomeFromEngine(res.Prepare)
+	if err != nil {
+		var ue *client.UserError
+		if pr != nil && errors.As(err, &ue) && ue.Kind == client.KindNeedsAnswer && strings.Contains(ue.Hint, "--host-key") {
+			ue.Hint = pr.withFlags("--host-key", "SHA256:…") + " (or " + pr.withFlags("--yes") + " to pin on first use)"
+		}
+		return nil, prepOut, err
+	}
+	if opts.outcome != nil {
+		*opts.outcome = hostAddOutcome{
+			host: res.Host, hostKey: res.HostKey, hostKeySource: res.HostKeySource,
+			helper:        appFromContext(ctx).engine.Store().HelperVersionContext(ctx),
+			helperOutcome: res.HelperOutcome, osName: res.OS, arch: res.Arch,
+			steps: res.Steps, agents: res.Agents, prep: prepOut,
+		}
+	}
+	return res.CleanAgents, prepOut, nil
+}
+
+func validateNewHostName(name string) error {
+	if client.ValidHostName(name) {
+		return nil
+	}
+	hint := "Use letters, digits, dots, dashes and underscores."
+	if strings.EqualFold(name, client.HostAuto) || strings.HasPrefix(name, "-") {
+		hint = "Pick another name."
+	}
+	return &client.UserError{
+		Msg:  fmt.Sprintf("%q cannot name a host", name),
+		Hint: hint,
+		Code: "bad_name",
+		Kind: client.KindUsage,
+	}
 }
 
 func hostLsCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "ls",
-		Short: "List hosts",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			hosts, err := client.LoadHosts()
+		Use:     "ls",
+		Short:   "List hosts",
+		Example: "  " + brand.Name + " host ls\n  " + brand.Name + " host ls --json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			st := storeOf(cmd)
+			hosts, err := st.LoadHosts()
 			if err != nil {
 				return err
 			}
 			if asJSON {
-				return printJSON(hosts)
+				// Each host has its keys in snake_case, and in Go form until
+				// the end of the old form.
+				warnOld(cmd, oldHostKeys)
+				objs := make([]legacyHostListEntry, len(hosts))
+				for i, h := range hosts {
+					objs[i] = hostObject(h)
+				}
+				return printJSONCmd(cmd, objs)
 			}
 			if len(hosts) == 0 {
-				fmt.Printf("No hosts yet. Add one with `%s host add <name>`.\n", brand.Name)
+				say(cmd, "No hosts yet. Add one with `%s host add <name>`.\n", brand.Name)
 				return nil
 			}
+			healthCache := st.LoadHealthCache()
 			for _, h := range hosts {
+				trust := "untrusted"
+				if h.Trusted {
+					trust = "trusted"
+				}
 				extra := ""
+				if h.IsSessionMachine() {
+					extra = "  machine"
+				}
 				if h.SSHConfig != "" {
-					extra = "  (+ " + h.SSHConfig + ")"
+					extra += "  (+ " + h.SSHConfig + ")"
 				}
-				fmt.Printf("%-16s %s%s\n", h.Name, h.Target(), extra)
-			}
-			return nil
-		},
-	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
-	return cmd
-}
-
-func hostRmCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "rm <name>",
-		Short: "Forget a host (its sessions keep running)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			hosts, err := client.LoadHosts()
-			if err != nil {
-				return err
-			}
-			out := hosts[:0]
-			var gone *client.Host
-			for _, h := range hosts {
-				if h.Name == args[0] {
-					gone = &h
-					continue
+				if ch, ok := healthCache[h.Name]; ok {
+					if summary := client.FormatHealthSummary(ch.Health); summary != "" {
+						extra += "  [" + shown(summary) + "]"
+					}
 				}
-				out = append(out, h)
-			}
-			if gone == nil {
-				return &client.UserError{Msg: fmt.Sprintf("no host named %q", args[0]), Hint: brand.Name + " host ls"}
-			}
-			if err := client.SaveHosts(out); err != nil {
-				return err
-			}
-			fmt.Printf("Forgot %s. Its sessions and the helper stay on the host.\n", args[0])
-			if m := gone.Machine; m != nil {
-				fmt.Printf("Its %s machine %s is kept. `host destroy` would have deleted it; now delete it with %s's own tools.\n", m.Provider, m.ID, m.Provider)
+				if err := outPrintf(cmd, "%-16s %-24s %s%s\n", h.Name, h.Target(), trust, extra); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
 	}
-}
-
-func hostTestCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "test <name>",
-		Short: "Check that a host answers, and how fast",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			start := time.Now()
-			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
-			defer cancel()
-			conn, err := client.Dial(ctx, h, true)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			connect := time.Since(start)
-			rt, err := conn.RoundTrip(ctx)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("%s answers: connect %s, round trip %s\n", h.Name, connect.Round(time.Millisecond), rt.Round(time.Millisecond))
-			return nil
-		},
-	}
-}
-
-func hostDoctorCmd() *cobra.Command {
-	var asJSON, fix, yes bool
-	cmd := &cobra.Command{
-		Use:   "doctor <name>",
-		Short: "Check a host's setup, and with --fix fix what it can",
-		Long: "Checks a host: systemd and linger, the restore unit, terminfo, memory caps, swap and the\n" +
-			"agents. It warns when the host has less memory than an agent's docs ask for. With\n" +
-			"--fix it offers to fix linger, the restore unit, Ghostty's terminfo, a broken current\n" +
-			"helper link, stale session sockets and old helper versions. Each fix is shown and\n" +
-			"explained before it runs; one that needs root is printed for you.",
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-			defer cancel()
-			conn, err := client.Dial(ctx, h, true)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			d, err := conn.Doctor(ctx)
-			if err != nil {
-				return err
-			}
-			if d.AgentChecks, err = conn.AgentChecks(ctx); err != nil {
-				return err
-			}
-			if asJSON {
-				return printJSON(d)
-			}
-			fmt.Printf("%s: %s (%s/%s), %d CPUs, %.1f GiB, %.1f GiB free disk, helper %s\n", h.Name, d.Distro, d.OS, d.Arch, d.CPUs,
-				float64(d.MemTotal)/(1<<30), float64(d.DiskFree)/(1<<30), d.Version)
-			printChecks(os.Stdout, d.Checks)
-			fmt.Println("Agents:")
-			printAgentChecks(os.Stdout, h.Name, d.AgentChecks)
-			printScrollback(ctx, conn)
-			if !fix {
-				return nil
-			}
-			return fixHost(cmd.Context(), conn, h, yes)
-		},
-	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON")
-	cmd.Flags().BoolVar(&fix, "fix", false, "offer to fix the problems found, one by one")
-	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "with --fix, apply every fix without asking")
+	addJSON(cmd, &asJSON)
 	return cmd
-}
-
-func printJSON(v any) error {
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
-		return fmt.Errorf("write JSON: %w", err)
-	}
-	return nil
-}
-
-func hostRestoreCmd() *cobra.Command {
-	var all bool
-	cmd := &cobra.Command{
-		Use:   "restore <name>",
-		Short: "Start again the sessions a host restart stopped (the host also does this at boot)",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
-			defer cancel()
-			conn, err := client.Dial(ctx, h, true)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			res, err := conn.Restore(ctx, all)
-			if err != nil {
-				return err
-			}
-			if len(res) == 0 {
-				fmt.Printf("Nothing to restore on %s.\n", h.Name)
-			}
-			for _, r := range res {
-				fmt.Printf("%-10s %-20s %-9s %s\n", r.ID, r.Name, r.Action, r.Why)
-			}
-			return nil
-		},
-	}
-	cmd.Flags().BoolVar(&all, "all", false, "also restart sessions whose holder crashed without a host restart")
-	return cmd
-}
-
-func hostProviderCmd(action, short string) *cobra.Command {
-	return &cobra.Command{
-		Use:   action + " <name>",
-		Short: short,
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			h, err := client.FindHost(args[0])
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Minute)
-			defer cancel()
-			if h.Machine != nil {
-				return machineAction(ctx, h, action)
-			}
-			out, err := client.RunProvider(ctx, h, action)
-			if err != nil {
-				return err
-			}
-			if s := strings.TrimSpace(string(out)); s != "" {
-				fmt.Println(s)
-			} else {
-				fmt.Printf("%s: %s done.\n", h.Name, action)
-			}
-			return nil
-		},
-	}
 }

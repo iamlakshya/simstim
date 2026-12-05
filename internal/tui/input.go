@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // input is a one-line text field. It draws its own cursor as a reverse-video
@@ -93,7 +94,9 @@ func (in *input) key(k tea.KeyPressMsg) bool {
 	return true
 }
 
-// view draws the field in w cells. A focused field shows its cursor.
+// view draws the field in at most w terminal cells. A focused field scrolls
+// horizontally by display cell width so the cursor stays visible even with
+// wide East Asian or emoji characters.
 func (in *input) view(w int, focused bool) string {
 	if w <= 0 {
 		return ""
@@ -103,26 +106,46 @@ func (in *input) view(w int, focused bool) string {
 		if !focused {
 			return sFaint.Render(string(ph))
 		}
-		if len(ph) == 0 {
+		if len(ph) == 0 || cells(string(ph[:1])) > w {
 			return sPlain.Reverse(true).Render(" ")
 		}
 		return sPlain.Reverse(true).Render(string(ph[:1])) + sFaint.Render(string(ph[1:]))
 	}
-	start := 0
-	if focused && in.pos >= w {
-		start = in.pos - w + 1
-	}
-	end := min(len(in.val), start+w)
 	if !focused {
-		return string(in.val[start:end])
+		return ansi.Truncate(string(in.val), w, "")
 	}
-	before := string(in.val[start:in.pos])
-	cur, after := " ", ""
+	cur := " "
 	if in.pos < len(in.val) {
 		cur = string(in.val[in.pos])
-		if in.pos+1 < end {
-			after = string(in.val[in.pos+1 : end])
+	}
+	curW := cells(cur)
+	if curW > w {
+		cur, curW = " ", 1
+	}
+	beforeBudget := max(w-curW, 0)
+	start, beforeW := in.pos, 0
+	for i := in.pos - 1; i >= 0; i-- {
+		rw := cells(string(in.val[i]))
+		if beforeW+rw > beforeBudget {
+			break
 		}
+		beforeW += rw
+		start = i
+	}
+	afterBudget := max(w-beforeW-curW, 0)
+	end, afterW := min(in.pos+1, len(in.val)), 0
+	for i := in.pos + 1; i < len(in.val); i++ {
+		rw := cells(string(in.val[i]))
+		if afterW+rw > afterBudget {
+			break
+		}
+		afterW += rw
+		end = i + 1
+	}
+	before := string(in.val[start:in.pos])
+	after := ""
+	if in.pos+1 < end {
+		after = string(in.val[in.pos+1 : end])
 	}
 	return before + sPlain.Reverse(true).Render(cur) + after
 }

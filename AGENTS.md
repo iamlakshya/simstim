@@ -12,13 +12,19 @@ A client and a host helper that run AI coding agents in sessions on hosts the us
 | `cmd/host` | The host helper, which the client installs on hosts |
 | `cmd/docgen` | Writes `docs/reference/` from the code (`just docs`) |
 | `internal/brand` | The product name. **The only place that spells it.** |
-| `internal/client` | Config, SSH, bootstrap, the attach pump, the clipboard |
+| `internal/engine` | Adapter-free core (`Deps`, `Observer`, `Error`, `NeedsAnswer`, prompt table, host add/remove, session start, multi-host events and config check) |
+| `internal/keymap`, `internal/screen` | Bubble Tea-free keymap table/validator and plain-text screen renderer shared across CLI, engine, launcher and `cmd/docgen` |
+| `schema/`, `internal/schema` | Public `--json`, exec-contract and stdio API types plus Draft 2020-12 JSON Schemas (`schema/`), and internal aliases and release-baseline compatibility checks (`internal/schema`) |
+| `sdk/` | Public v0 Go SDK spawning `api --stdio` over stdin and stdout (imports only `schema/` and `internal/brand`) |
+| `internal/stdioapi` | Experimental newline-delimited JSON-RPC 2.0 adapter (`api --stdio`) over `internal/engine` |
+| `internal/client` | `Store` (explicit-root config/state), SSH, bootstrap, the attach pump, the clipboard |
 | `internal/host` | Holder, bridge, session operations, doctor |
 | `internal/alerts` | Alerts and event hooks on the host: events, destinations, noise control |
 | `internal/bundle` | The debug bundle: what it gathers, its replacements and its last check, the archive |
 | `internal/agents` | The agent table, as data |
 | `internal/tui` | The launcher (Bubble Tea v2) |
 | `internal/proto`, `ring`, `term`, `keys` | Wire protocol, output ring, terminal modes, input filter |
+| `internal/link` | Streams over one connection between a supervisor and its guest init |
 | `test/e2e`, `test/ttyshot` | End-to-end tests, and a tool that renders a TUI |
 | `docs/` | User docs (tutorials, how-to, reference, explanation), contributor docs, research, roadmap |
 | `site/` | The docs site (Astro with Starlight; built from `docs/` by `cmd/docgen -site`) |

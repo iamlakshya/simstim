@@ -31,11 +31,11 @@ func newTestBuilder(t *testing.T, o Options) *builder {
 func TestTheClientTrustsNoNameFromTheHost(t *testing.T) {
 	h := client.Host{Name: "box"}
 	b := newTestBuilder(t, Options{Host: &h})
-	bad := []string{"../../.zshrc", "/etc/x", "laptop/x", "host/\x1b]52;c;eA==\x07x", "host/../../x"}
+	bad := []string{"../../.zshrc", "/etc/x", "laptop/x", "host/\x1b]52;c;eA==\x07x", "host/../../x", "/host/\u202ex\u200by\U000e0041\ufe0f"}
 	for _, p := range bad {
 		b.col.Files = append(b.col.Files, client.DebugFileInfo{Path: p, Size: 1})
 	}
-	b.col.Notes = []string{"note \x1b]52;c;eA==\x07 end"}
+	b.col.Notes = []string{"note \x1b]52;c;eA==\x07 \u202ebidi\u200b zero\U000e0041 tag end"}
 	// b.conn is nil: a name that passed would make the bundle ask for it.
 	if err := b.hostFiles(context.Background()); err != nil {
 		t.Fatal(err)
@@ -43,12 +43,15 @@ func TestTheClientTrustsNoNameFromTheHost(t *testing.T) {
 	if len(b.res.Left) != len(bad) {
 		t.Fatalf("left out %+v", b.res.Left)
 	}
+	// Neither control codes nor bidirectional, zero-width, tag or
+	// variation characters (api.CleanText).
+	const hidden = "\x1b\x07\u202e\u200b\U000e0041\ufe0f"
 	for _, l := range b.res.Left {
-		if strings.ContainsAny(l.Name, "\x1b\x07") {
-			t.Errorf("a name with control codes: %q", l.Name)
+		if strings.ContainsAny(l.Name, hidden) {
+			t.Errorf("a name with control or hidden characters: %q", l.Name)
 		}
 	}
-	if len(b.res.Notes) != 1 || strings.ContainsAny(b.res.Notes[0], "\x1b\x07") {
+	if len(b.res.Notes) != 1 || strings.ContainsAny(b.res.Notes[0], hidden) || !strings.Contains(b.res.Notes[0], "bidi zero tag end") {
 		t.Errorf("notes %q", b.res.Notes)
 	}
 	for _, f := range b.a.files {
@@ -124,5 +127,62 @@ func TestTheLaptopsLinksStayOut(t *testing.T) {
 		if !left[n] {
 			t.Errorf("%s is not among the files left out: %+v", n, b.res.Left)
 		}
+	}
+}
+
+func TestOutsideFilesReportsScannerError(t *testing.T) {
+	dir := t.TempDir()
+	longLine := "/" + strings.Repeat("a", 70*1024) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, diag.OutsideList), []byte(longLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := newTestBuilder(t, Options{})
+	if err := b.outsideFiles(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.res.Notes) == 0 || !strings.Contains(b.res.Notes[0], "outside.txt") {
+		t.Fatalf("notes = %q, want a note reporting the outside.txt scanner error", b.res.Notes)
+	}
+}
+
+func TestOutsideFilesEnforcesCountAndByteCaps(t *testing.T) {
+	dir := t.TempDir()
+	rec := `{"t":1700000000000,"ev":"start","cat":""}` + "\n"
+	p1 := filepath.Join(dir, "one.jsonl")
+	p2 := filepath.Join(dir, "two.jsonl")
+	p3 := filepath.Join(dir, "three.jsonl")
+	for _, p := range []string{p1, p2, p3} {
+		if err := os.WriteFile(p, []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Duplicate p1 to verify deduplication too.
+	list := strings.Join([]string{p1, p1, p2, p3}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(dir, diag.OutsideList), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// File-count cap of 2 keeps p1 and p2 and leaves p3 out.
+	b := newTestBuilder(t, Options{})
+	if err := b.outsideFilesWithLimits(context.Background(), dir, 2, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.a.files) != 2 {
+		t.Fatalf("added %d files (%+v), want 2", len(b.a.files), b.a.files)
+	}
+	if len(b.res.Left) != 1 || !strings.Contains(b.res.Left[0].Why, "limit of 2 files") {
+		t.Fatalf("left = %+v, want 1 entry citing file limit", b.res.Left)
+	}
+
+	// Byte cap of len(rec)+1 keeps only 1 file and leaves the others out.
+	b2 := newTestBuilder(t, Options{})
+	if err := b2.outsideFilesWithLimits(context.Background(), dir, 10, int64(len(rec)+1)); err != nil {
+		t.Fatal(err)
+	}
+	if len(b2.a.files) != 1 {
+		t.Fatalf("added %d files (%+v), want 1 under byte cap", len(b2.a.files), b2.a.files)
+	}
+	if len(b2.res.Left) != 2 || !strings.Contains(b2.res.Left[0].Why, "size limit") {
+		t.Fatalf("left = %+v, want 2 entries citing size limit", b2.res.Left)
 	}
 }

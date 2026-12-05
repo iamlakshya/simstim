@@ -1,0 +1,24 @@
+flowchart LR
+  accTitle: How host memory splits into system reserve and sandbox room
+  accDescr: Left to right flow. A host keeps a fixed reserve of RAM for the operating system and shares the rest among sessions with no swap. Every new sandbox start checks live free room one start at a time, counting each running session's full size plus microVM overhead. A session that fits starts with its full cap; one that does not fit is refused rather than silently shrunk.
+
+  subgraph host["Your host RAM (no swap for sessions)"]
+    sys["System reserve\nOS + system services"]
+    admit{{"Room check\none start at a time"}}
+    fit("Running sandboxes\nfull cap + VM reserve")
+    reject["Refused\nfull size does not fit"]
+    admit -->|Fits in free room| fit
+    admit -.->|Exceeds free room| reject
+  end
+
+  req(["New session\nrequested size"])
+  req --> admit
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef blocked fill:#fbe4e2,stroke:#b3261e,color:#8f1d17
+  class req laptop
+  class admit gateway
+  class fit session
+  class reject blocked

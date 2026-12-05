@@ -1,0 +1,1982 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "revision": {
+      "type": "integer",
+      "description": "Monotonic snapshot revision.",
+      "minimum": 0
+    },
+    "session": {
+      "type": "string",
+      "description": "Session identifier when inspecting a live session."
+    },
+    "agent": {
+      "type": "string",
+      "description": "Session agent kind."
+    },
+    "level": {
+      "type": "string",
+      "description": "Effective sandbox wall level."
+    },
+    "preset": {
+      "type": "string",
+      "description": "Effective network preset."
+    },
+    "unknown": {
+      "type": "string",
+      "description": "Effective unknown-destination action."
+    },
+    "lan": {
+      "type": "boolean",
+      "description": "Whether private LAN ranges are allowed."
+    },
+    "profile": {
+      "type": "string",
+      "description": "Active profile name."
+    },
+    "repo": {
+      "type": "string",
+      "description": "Active repository origin."
+    },
+    "repo_sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Matched repository config section names."
+    },
+    "hold": {
+      "type": "string",
+      "description": "Effective hold duration."
+    },
+    "ask_open": {
+      "type": "string",
+      "description": "Effective open-hold duration."
+    },
+    "ask_paused": {
+      "type": "boolean",
+      "description": "Whether unknown prompts are paused after repeated refusals."
+    },
+    "refusals": {
+      "type": "integer",
+      "description": "Recent held-request refusal count."
+    },
+    "refusal_limit": {
+      "type": "integer",
+      "description": "Refusal threshold before pausing prompts."
+    },
+    "held": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Opaque held-request identifier."
+          },
+          "host": {
+            "type": "string",
+            "description": "Requested destination host."
+          },
+          "port": {
+            "type": "integer",
+            "description": "Requested destination port."
+          },
+          "waiting": {
+            "type": "integer",
+            "description": "Number of connections waiting on this decision."
+          },
+          "opened_at": {
+            "type": "string",
+            "description": "UTC timestamp when the request opened.",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "UTC timestamp when the held request expires.",
+            "format": "date-time"
+          },
+          "registrable": {
+            "type": "string",
+            "description": "Registrable domain label."
+          },
+          "unicode_host": {
+            "type": "string",
+            "description": "Decoded Unicode domain name for IDNs."
+          }
+        },
+        "required": [
+          "id",
+          "host",
+          "port",
+          "waiting",
+          "opened_at",
+          "expires_at"
+        ]
+      },
+      "description": "Currently open held network requests."
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Deterministic rule identifier."
+          },
+          "action": {
+            "type": "string",
+            "description": "Rule action: allow or deny."
+          },
+          "door": {
+            "type": "string",
+            "description": "Policy door such as net or push."
+          },
+          "target": {
+            "type": "string",
+            "description": "Rule target such as a domain or repository."
+          },
+          "layer": {
+            "type": "string",
+            "description": "Originating layer label."
+          },
+          "once": {
+            "type": "integer",
+            "description": "Remaining one-shot uses when set."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "UTC expiry timestamp for timed rules.",
+            "format": "date-time"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed server-side model API tools."
+          },
+          "removable": {
+            "type": "boolean",
+            "description": "Whether the rule can be removed live."
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "door",
+          "target",
+          "layer"
+        ]
+      },
+      "description": "Effective policy rules."
+    },
+    "locks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Deterministic rule identifier."
+          },
+          "action": {
+            "type": "string",
+            "description": "Rule action: allow or deny."
+          },
+          "door": {
+            "type": "string",
+            "description": "Policy door."
+          },
+          "target": {
+            "type": "string",
+            "description": "Rule target."
+          },
+          "mode": {
+            "type": "string",
+            "description": "Optional rule mode."
+          },
+          "layer": {
+            "type": "string",
+            "description": "Policy layer kind."
+          },
+          "layer_name": {
+            "type": "string",
+            "description": "Layer instance name."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "Whether the rule comes from a lock."
+          },
+          "once": {
+            "type": "boolean",
+            "description": "Whether the rule is one-shot."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "UTC expiry timestamp.",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "description": "Rule source."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed model API tools."
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "door",
+          "target",
+          "layer"
+        ]
+      },
+      "description": "Effective lock rules."
+    },
+    "value_sources": {
+      "type": "object",
+      "description": "Winning layer label for each scalar setting.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "locked_keys": {
+      "type": "object",
+      "description": "Locking layer label for each locked key.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "Layer kind: builtin, all, host, repo, repo_file, profile, session or lockdown."
+          },
+          "name": {
+            "type": "string",
+            "description": "Layer instance name."
+          },
+          "sandbox": {
+            "type": "object",
+            "properties": {
+              "wall": {
+                "type": "string",
+                "description": "Sandbox wall level."
+              },
+              "preset": {
+                "type": "string",
+                "description": "Network preset."
+              },
+              "profile": {
+                "type": "string",
+                "description": "Policy profile name."
+              },
+              "system": {
+                "type": "string",
+                "description": "MicroVM rootfs persistence mode."
+              },
+              "image": {
+                "type": "string",
+                "description": "Session image reference."
+              },
+              "disk_max": {
+                "type": "string",
+                "description": "Session disk cap."
+              },
+              "idle_stop": {
+                "type": "string",
+                "description": "Idle-stop duration."
+              },
+              "paste": {
+                "type": "string",
+                "description": "Allowed paste types."
+              },
+              "pull_max": {
+                "type": "string",
+                "description": "Pull bundle size cap."
+              },
+              "cp_max": {
+                "type": "string",
+                "description": "Copy size cap."
+              },
+              "docker": {
+                "type": "boolean",
+                "description": "Enable dockerd inside microvm."
+              },
+              "sudo": {
+                "type": "boolean",
+                "description": "Enable passwordless sudo inside microvm."
+              },
+              "push": {
+                "type": "boolean",
+                "description": "Enable git push."
+              },
+              "package_managers": {
+                "type": "string",
+                "description": "Package manager guard mode."
+              },
+              "shell": {
+                "type": "string",
+                "description": "Interactive shell path."
+              },
+              "cpus": {
+                "type": "integer",
+                "description": "CPU quota cap."
+              },
+              "memory": {
+                "type": "string",
+                "description": "Memory cap."
+              },
+              "copy_max": {
+                "type": "string",
+                "description": "Copy-in size cap."
+              },
+              "seed_max": {
+                "type": "string",
+                "description": "Seed bundle size cap."
+              },
+              "keep_caches": {
+                "type": "boolean",
+                "description": "Keep caches across starts."
+              },
+              "max_run": {
+                "type": "string",
+                "description": "Maximum unattended run duration."
+              },
+              "host": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Host allowlist."
+              },
+              "mounts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Extra host folder mounts."
+              },
+              "secrets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Secret names."
+              },
+              "ssh_keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "SSH key names."
+              },
+              "include": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Included repository files."
+              },
+              "keep": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Kept home files."
+              },
+              "copy_in": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Laptop paths copied at start."
+              },
+              "caches": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Relative cache paths."
+              },
+              "env": {
+                "type": "object",
+                "description": "Non-secret environment variables.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Sandbox settings in this layer."
+          },
+          "network": {
+            "type": "object",
+            "properties": {
+              "allow": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Allowed destinations."
+              },
+              "deny": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Denied destinations."
+              },
+              "push": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Allowed git push repositories."
+              },
+              "unknown": {
+                "type": "string",
+                "description": "Unknown-destination action."
+              },
+              "lan": {
+                "type": "boolean",
+                "description": "Whether private LAN ranges are allowed."
+              },
+              "hold": {
+                "type": "string",
+                "description": "Hold duration for unknown requests."
+              },
+              "ask_open": {
+                "type": "string",
+                "description": "Duration a held request stays open."
+              },
+              "upload_budget": {
+                "type": "string",
+                "description": "Hourly upload budget."
+              },
+              "min_release_age": {
+                "type": "string",
+                "description": "Minimum package release age."
+              },
+              "model_budget": {
+                "type": "integer",
+                "description": "Model token budget."
+              },
+              "model_tools": {
+                "type": "object",
+                "description": "Allowed model tools per host.",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "description": "Network settings in this layer."
+          },
+          "classifier": {
+            "type": "object",
+            "properties": {
+              "judge": {
+                "type": "string",
+                "description": "Classifier judge mode."
+              },
+              "endpoint": {
+                "type": "string",
+                "description": "Model judge endpoint URL."
+              },
+              "model": {
+                "type": "string",
+                "description": "Judge model name."
+              },
+              "key": {
+                "type": "string",
+                "description": "Secret name for judge auth."
+              },
+              "command": {
+                "type": "string",
+                "description": "External classifier command."
+              },
+              "unsure": {
+                "type": "string",
+                "description": "Fallback action when unsure."
+              },
+              "max_scope": {
+                "type": "string",
+                "description": "Maximum scope granted by the judge."
+              },
+              "timeout": {
+                "type": "string",
+                "description": "Judge decision timeout."
+              },
+              "rate": {
+                "type": "integer",
+                "description": "Maximum decisions per minute."
+              },
+              "rdap": {
+                "type": "boolean",
+                "description": "Enable RDAP domain-age checks."
+              },
+              "popularity": {
+                "type": "string",
+                "description": "Popularity signal mode."
+              }
+            },
+            "description": "Classifier settings in this layer."
+          },
+          "lock": {
+            "type": "object",
+            "properties": {
+              "sandbox": {
+                "type": "object",
+                "properties": {
+                  "wall": {
+                    "type": "string",
+                    "description": "Sandbox wall level."
+                  },
+                  "preset": {
+                    "type": "string",
+                    "description": "Network preset."
+                  },
+                  "profile": {
+                    "type": "string",
+                    "description": "Policy profile name."
+                  },
+                  "system": {
+                    "type": "string",
+                    "description": "MicroVM rootfs persistence mode."
+                  },
+                  "image": {
+                    "type": "string",
+                    "description": "Session image reference."
+                  },
+                  "disk_max": {
+                    "type": "string",
+                    "description": "Session disk cap."
+                  },
+                  "idle_stop": {
+                    "type": "string",
+                    "description": "Idle-stop duration."
+                  },
+                  "paste": {
+                    "type": "string",
+                    "description": "Allowed paste types."
+                  },
+                  "pull_max": {
+                    "type": "string",
+                    "description": "Pull bundle size cap."
+                  },
+                  "cp_max": {
+                    "type": "string",
+                    "description": "Copy size cap."
+                  },
+                  "docker": {
+                    "type": "boolean",
+                    "description": "Enable dockerd inside microvm."
+                  },
+                  "sudo": {
+                    "type": "boolean",
+                    "description": "Enable passwordless sudo inside microvm."
+                  },
+                  "push": {
+                    "type": "boolean",
+                    "description": "Enable git push."
+                  },
+                  "package_managers": {
+                    "type": "string",
+                    "description": "Package manager guard mode."
+                  },
+                  "shell": {
+                    "type": "string",
+                    "description": "Interactive shell path."
+                  },
+                  "cpus": {
+                    "type": "integer",
+                    "description": "CPU quota cap."
+                  },
+                  "memory": {
+                    "type": "string",
+                    "description": "Memory cap."
+                  },
+                  "copy_max": {
+                    "type": "string",
+                    "description": "Copy-in size cap."
+                  },
+                  "seed_max": {
+                    "type": "string",
+                    "description": "Seed bundle size cap."
+                  },
+                  "keep_caches": {
+                    "type": "boolean",
+                    "description": "Keep caches across starts."
+                  },
+                  "max_run": {
+                    "type": "string",
+                    "description": "Maximum unattended run duration."
+                  },
+                  "host": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Host allowlist."
+                  },
+                  "mounts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Extra host folder mounts."
+                  },
+                  "secrets": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Secret names."
+                  },
+                  "ssh_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "SSH key names."
+                  },
+                  "include": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Included repository files."
+                  },
+                  "keep": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Kept home files."
+                  },
+                  "copy_in": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Laptop paths copied at start."
+                  },
+                  "caches": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Relative cache paths."
+                  },
+                  "env": {
+                    "type": "object",
+                    "description": "Non-secret environment variables.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "description": "Locked sandbox settings."
+              },
+              "network": {
+                "type": "object",
+                "properties": {
+                  "allow": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Allowed destinations."
+                  },
+                  "deny": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Denied destinations."
+                  },
+                  "push": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Allowed git push repositories."
+                  },
+                  "unknown": {
+                    "type": "string",
+                    "description": "Unknown-destination action."
+                  },
+                  "lan": {
+                    "type": "boolean",
+                    "description": "Whether private LAN ranges are allowed."
+                  },
+                  "hold": {
+                    "type": "string",
+                    "description": "Hold duration for unknown requests."
+                  },
+                  "ask_open": {
+                    "type": "string",
+                    "description": "Duration a held request stays open."
+                  },
+                  "upload_budget": {
+                    "type": "string",
+                    "description": "Hourly upload budget."
+                  },
+                  "min_release_age": {
+                    "type": "string",
+                    "description": "Minimum package release age."
+                  },
+                  "model_budget": {
+                    "type": "integer",
+                    "description": "Model token budget."
+                  },
+                  "model_tools": {
+                    "type": "object",
+                    "description": "Allowed model tools per host.",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "description": "Locked network settings."
+              },
+              "classifier": {
+                "type": "object",
+                "properties": {
+                  "judge": {
+                    "type": "string",
+                    "description": "Classifier judge mode."
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "description": "Model judge endpoint URL."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Judge model name."
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "Secret name for judge auth."
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "External classifier command."
+                  },
+                  "unsure": {
+                    "type": "string",
+                    "description": "Fallback action when unsure."
+                  },
+                  "max_scope": {
+                    "type": "string",
+                    "description": "Maximum scope granted by the judge."
+                  },
+                  "timeout": {
+                    "type": "string",
+                    "description": "Judge decision timeout."
+                  },
+                  "rate": {
+                    "type": "integer",
+                    "description": "Maximum decisions per minute."
+                  },
+                  "rdap": {
+                    "type": "boolean",
+                    "description": "Enable RDAP domain-age checks."
+                  },
+                  "popularity": {
+                    "type": "string",
+                    "description": "Popularity signal mode."
+                  }
+                },
+                "description": "Locked classifier settings."
+              },
+              "deny": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Locked deny rules."
+              }
+            },
+            "description": "Lock rules in this layer."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Deterministic rule identifier."
+                },
+                "action": {
+                  "type": "string",
+                  "description": "Rule action: allow or deny."
+                },
+                "door": {
+                  "type": "string",
+                  "description": "Policy door."
+                },
+                "target": {
+                  "type": "string",
+                  "description": "Rule target."
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "Optional rule mode."
+                },
+                "layer": {
+                  "type": "string",
+                  "description": "Policy layer kind."
+                },
+                "layer_name": {
+                  "type": "string",
+                  "description": "Layer instance name."
+                },
+                "locked": {
+                  "type": "boolean",
+                  "description": "Whether the rule comes from a lock."
+                },
+                "once": {
+                  "type": "boolean",
+                  "description": "Whether the rule is one-shot."
+                },
+                "expires_at": {
+                  "type": "string",
+                  "description": "UTC expiry timestamp.",
+                  "format": "date-time"
+                },
+                "source": {
+                  "type": "string",
+                  "description": "Rule source."
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Allowed model API tools."
+                }
+              },
+              "required": [
+                "id",
+                "action",
+                "door",
+                "target",
+                "layer"
+              ]
+            },
+            "description": "Explicit rules contributed by this layer."
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "description": "Ordered policy layers."
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "wall": {
+              "type": "string",
+              "description": "Sandbox wall level."
+            },
+            "preset": {
+              "type": "string",
+              "description": "Network preset."
+            },
+            "profile": {
+              "type": "string",
+              "description": "Policy profile name."
+            },
+            "system": {
+              "type": "string",
+              "description": "MicroVM rootfs persistence mode."
+            },
+            "image": {
+              "type": "string",
+              "description": "Session image reference."
+            },
+            "disk_max": {
+              "type": "string",
+              "description": "Session disk cap."
+            },
+            "idle_stop": {
+              "type": "string",
+              "description": "Idle-stop duration."
+            },
+            "paste": {
+              "type": "string",
+              "description": "Allowed paste types."
+            },
+            "pull_max": {
+              "type": "string",
+              "description": "Pull bundle size cap."
+            },
+            "cp_max": {
+              "type": "string",
+              "description": "Copy size cap."
+            },
+            "docker": {
+              "type": "boolean",
+              "description": "Enable dockerd inside microvm."
+            },
+            "sudo": {
+              "type": "boolean",
+              "description": "Enable passwordless sudo inside microvm."
+            },
+            "push": {
+              "type": "boolean",
+              "description": "Enable git push."
+            },
+            "package_managers": {
+              "type": "string",
+              "description": "Package manager guard mode."
+            },
+            "shell": {
+              "type": "string",
+              "description": "Interactive shell path."
+            },
+            "cpus": {
+              "type": "integer",
+              "description": "CPU quota cap."
+            },
+            "memory": {
+              "type": "string",
+              "description": "Memory cap."
+            },
+            "copy_max": {
+              "type": "string",
+              "description": "Copy-in size cap."
+            },
+            "seed_max": {
+              "type": "string",
+              "description": "Seed bundle size cap."
+            },
+            "keep_caches": {
+              "type": "boolean",
+              "description": "Keep caches across starts."
+            },
+            "max_run": {
+              "type": "string",
+              "description": "Maximum unattended run duration."
+            },
+            "host": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Host allowlist."
+            },
+            "mounts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Extra host folder mounts."
+            },
+            "secrets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Secret names."
+            },
+            "ssh_keys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "SSH key names."
+            },
+            "include": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Included repository files."
+            },
+            "keep": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Kept home files."
+            },
+            "copy_in": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Laptop paths copied at start."
+            },
+            "caches": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Relative cache paths."
+            },
+            "env": {
+              "type": "object",
+              "description": "Non-secret environment variables.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Effective sandbox settings."
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "allow": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Allowed destinations."
+            },
+            "deny": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Denied destinations."
+            },
+            "push": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Allowed git push repositories."
+            },
+            "unknown": {
+              "type": "string",
+              "description": "Unknown-destination action."
+            },
+            "lan": {
+              "type": "boolean",
+              "description": "Whether private LAN ranges are allowed."
+            },
+            "hold": {
+              "type": "string",
+              "description": "Hold duration for unknown requests."
+            },
+            "ask_open": {
+              "type": "string",
+              "description": "Duration a held request stays open."
+            },
+            "upload_budget": {
+              "type": "string",
+              "description": "Hourly upload budget."
+            },
+            "min_release_age": {
+              "type": "string",
+              "description": "Minimum package release age."
+            },
+            "model_budget": {
+              "type": "integer",
+              "description": "Model token budget."
+            },
+            "model_tools": {
+              "type": "object",
+              "description": "Allowed model tools per host.",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "description": "Effective network settings."
+        },
+        "classifier": {
+          "type": "object",
+          "properties": {
+            "judge": {
+              "type": "string",
+              "description": "Classifier judge mode."
+            },
+            "endpoint": {
+              "type": "string",
+              "description": "Model judge endpoint URL."
+            },
+            "model": {
+              "type": "string",
+              "description": "Judge model name."
+            },
+            "key": {
+              "type": "string",
+              "description": "Secret name for judge auth."
+            },
+            "command": {
+              "type": "string",
+              "description": "External classifier command."
+            },
+            "unsure": {
+              "type": "string",
+              "description": "Fallback action when unsure."
+            },
+            "max_scope": {
+              "type": "string",
+              "description": "Maximum scope granted by the judge."
+            },
+            "timeout": {
+              "type": "string",
+              "description": "Judge decision timeout."
+            },
+            "rate": {
+              "type": "integer",
+              "description": "Maximum decisions per minute."
+            },
+            "rdap": {
+              "type": "boolean",
+              "description": "Enable RDAP domain-age checks."
+            },
+            "popularity": {
+              "type": "string",
+              "description": "Popularity signal mode."
+            }
+          },
+          "description": "Effective classifier settings."
+        },
+        "locks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Deterministic rule identifier."
+              },
+              "action": {
+                "type": "string",
+                "description": "Rule action: allow or deny."
+              },
+              "door": {
+                "type": "string",
+                "description": "Policy door."
+              },
+              "target": {
+                "type": "string",
+                "description": "Rule target."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Optional rule mode."
+              },
+              "layer": {
+                "type": "string",
+                "description": "Policy layer kind."
+              },
+              "layer_name": {
+                "type": "string",
+                "description": "Layer instance name."
+              },
+              "locked": {
+                "type": "boolean",
+                "description": "Whether the rule comes from a lock."
+              },
+              "once": {
+                "type": "boolean",
+                "description": "Whether the rule is one-shot."
+              },
+              "expires_at": {
+                "type": "string",
+                "description": "UTC expiry timestamp.",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "description": "Rule source."
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Allowed model API tools."
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "door",
+              "target",
+              "layer"
+            ]
+          },
+          "description": "Effective locked rules."
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Deterministic rule identifier."
+              },
+              "action": {
+                "type": "string",
+                "description": "Rule action: allow or deny."
+              },
+              "door": {
+                "type": "string",
+                "description": "Policy door."
+              },
+              "target": {
+                "type": "string",
+                "description": "Rule target."
+              },
+              "mode": {
+                "type": "string",
+                "description": "Optional rule mode."
+              },
+              "layer": {
+                "type": "string",
+                "description": "Policy layer kind."
+              },
+              "layer_name": {
+                "type": "string",
+                "description": "Layer instance name."
+              },
+              "locked": {
+                "type": "boolean",
+                "description": "Whether the rule comes from a lock."
+              },
+              "once": {
+                "type": "boolean",
+                "description": "Whether the rule is one-shot."
+              },
+              "expires_at": {
+                "type": "string",
+                "description": "UTC expiry timestamp.",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "description": "Rule source."
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Allowed model API tools."
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "door",
+              "target",
+              "layer"
+            ]
+          },
+          "description": "Effective merged rules."
+        },
+        "value_sources": {
+          "type": "object",
+          "description": "Winning layer label for each scalar setting.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "locked_keys": {
+          "type": "object",
+          "description": "Locking layer label for each locked setting.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "wall_notice": {
+          "type": "string",
+          "description": "Notice when the wall level was raised to a host floor."
+        },
+        "layers_hash": {
+          "type": "string",
+          "description": "SHA-256 hash of merged layers."
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "Layer kind: builtin, all, host, repo, repo_file, profile, session or lockdown."
+              },
+              "name": {
+                "type": "string",
+                "description": "Layer instance name."
+              },
+              "sandbox": {
+                "type": "object",
+                "properties": {
+                  "wall": {
+                    "type": "string",
+                    "description": "Sandbox wall level."
+                  },
+                  "preset": {
+                    "type": "string",
+                    "description": "Network preset."
+                  },
+                  "profile": {
+                    "type": "string",
+                    "description": "Policy profile name."
+                  },
+                  "system": {
+                    "type": "string",
+                    "description": "MicroVM rootfs persistence mode."
+                  },
+                  "image": {
+                    "type": "string",
+                    "description": "Session image reference."
+                  },
+                  "disk_max": {
+                    "type": "string",
+                    "description": "Session disk cap."
+                  },
+                  "idle_stop": {
+                    "type": "string",
+                    "description": "Idle-stop duration."
+                  },
+                  "paste": {
+                    "type": "string",
+                    "description": "Allowed paste types."
+                  },
+                  "pull_max": {
+                    "type": "string",
+                    "description": "Pull bundle size cap."
+                  },
+                  "cp_max": {
+                    "type": "string",
+                    "description": "Copy size cap."
+                  },
+                  "docker": {
+                    "type": "boolean",
+                    "description": "Enable dockerd inside microvm."
+                  },
+                  "sudo": {
+                    "type": "boolean",
+                    "description": "Enable passwordless sudo inside microvm."
+                  },
+                  "push": {
+                    "type": "boolean",
+                    "description": "Enable git push."
+                  },
+                  "package_managers": {
+                    "type": "string",
+                    "description": "Package manager guard mode."
+                  },
+                  "shell": {
+                    "type": "string",
+                    "description": "Interactive shell path."
+                  },
+                  "cpus": {
+                    "type": "integer",
+                    "description": "CPU quota cap."
+                  },
+                  "memory": {
+                    "type": "string",
+                    "description": "Memory cap."
+                  },
+                  "copy_max": {
+                    "type": "string",
+                    "description": "Copy-in size cap."
+                  },
+                  "seed_max": {
+                    "type": "string",
+                    "description": "Seed bundle size cap."
+                  },
+                  "keep_caches": {
+                    "type": "boolean",
+                    "description": "Keep caches across starts."
+                  },
+                  "max_run": {
+                    "type": "string",
+                    "description": "Maximum unattended run duration."
+                  },
+                  "host": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Host allowlist."
+                  },
+                  "mounts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Extra host folder mounts."
+                  },
+                  "secrets": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Secret names."
+                  },
+                  "ssh_keys": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "SSH key names."
+                  },
+                  "include": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Included repository files."
+                  },
+                  "keep": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Kept home files."
+                  },
+                  "copy_in": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Laptop paths copied at start."
+                  },
+                  "caches": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Relative cache paths."
+                  },
+                  "env": {
+                    "type": "object",
+                    "description": "Non-secret environment variables.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "description": "Sandbox settings in this layer."
+              },
+              "network": {
+                "type": "object",
+                "properties": {
+                  "allow": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Allowed destinations."
+                  },
+                  "deny": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Denied destinations."
+                  },
+                  "push": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Allowed git push repositories."
+                  },
+                  "unknown": {
+                    "type": "string",
+                    "description": "Unknown-destination action."
+                  },
+                  "lan": {
+                    "type": "boolean",
+                    "description": "Whether private LAN ranges are allowed."
+                  },
+                  "hold": {
+                    "type": "string",
+                    "description": "Hold duration for unknown requests."
+                  },
+                  "ask_open": {
+                    "type": "string",
+                    "description": "Duration a held request stays open."
+                  },
+                  "upload_budget": {
+                    "type": "string",
+                    "description": "Hourly upload budget."
+                  },
+                  "min_release_age": {
+                    "type": "string",
+                    "description": "Minimum package release age."
+                  },
+                  "model_budget": {
+                    "type": "integer",
+                    "description": "Model token budget."
+                  },
+                  "model_tools": {
+                    "type": "object",
+                    "description": "Allowed model tools per host.",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "description": "Network settings in this layer."
+              },
+              "classifier": {
+                "type": "object",
+                "properties": {
+                  "judge": {
+                    "type": "string",
+                    "description": "Classifier judge mode."
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "description": "Model judge endpoint URL."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Judge model name."
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "Secret name for judge auth."
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "External classifier command."
+                  },
+                  "unsure": {
+                    "type": "string",
+                    "description": "Fallback action when unsure."
+                  },
+                  "max_scope": {
+                    "type": "string",
+                    "description": "Maximum scope granted by the judge."
+                  },
+                  "timeout": {
+                    "type": "string",
+                    "description": "Judge decision timeout."
+                  },
+                  "rate": {
+                    "type": "integer",
+                    "description": "Maximum decisions per minute."
+                  },
+                  "rdap": {
+                    "type": "boolean",
+                    "description": "Enable RDAP domain-age checks."
+                  },
+                  "popularity": {
+                    "type": "string",
+                    "description": "Popularity signal mode."
+                  }
+                },
+                "description": "Classifier settings in this layer."
+              },
+              "lock": {
+                "type": "object",
+                "properties": {
+                  "sandbox": {
+                    "type": "object",
+                    "properties": {
+                      "wall": {
+                        "type": "string",
+                        "description": "Sandbox wall level."
+                      },
+                      "preset": {
+                        "type": "string",
+                        "description": "Network preset."
+                      },
+                      "profile": {
+                        "type": "string",
+                        "description": "Policy profile name."
+                      },
+                      "system": {
+                        "type": "string",
+                        "description": "MicroVM rootfs persistence mode."
+                      },
+                      "image": {
+                        "type": "string",
+                        "description": "Session image reference."
+                      },
+                      "disk_max": {
+                        "type": "string",
+                        "description": "Session disk cap."
+                      },
+                      "idle_stop": {
+                        "type": "string",
+                        "description": "Idle-stop duration."
+                      },
+                      "paste": {
+                        "type": "string",
+                        "description": "Allowed paste types."
+                      },
+                      "pull_max": {
+                        "type": "string",
+                        "description": "Pull bundle size cap."
+                      },
+                      "cp_max": {
+                        "type": "string",
+                        "description": "Copy size cap."
+                      },
+                      "docker": {
+                        "type": "boolean",
+                        "description": "Enable dockerd inside microvm."
+                      },
+                      "sudo": {
+                        "type": "boolean",
+                        "description": "Enable passwordless sudo inside microvm."
+                      },
+                      "push": {
+                        "type": "boolean",
+                        "description": "Enable git push."
+                      },
+                      "package_managers": {
+                        "type": "string",
+                        "description": "Package manager guard mode."
+                      },
+                      "shell": {
+                        "type": "string",
+                        "description": "Interactive shell path."
+                      },
+                      "cpus": {
+                        "type": "integer",
+                        "description": "CPU quota cap."
+                      },
+                      "memory": {
+                        "type": "string",
+                        "description": "Memory cap."
+                      },
+                      "copy_max": {
+                        "type": "string",
+                        "description": "Copy-in size cap."
+                      },
+                      "seed_max": {
+                        "type": "string",
+                        "description": "Seed bundle size cap."
+                      },
+                      "keep_caches": {
+                        "type": "boolean",
+                        "description": "Keep caches across starts."
+                      },
+                      "max_run": {
+                        "type": "string",
+                        "description": "Maximum unattended run duration."
+                      },
+                      "host": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Host allowlist."
+                      },
+                      "mounts": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Extra host folder mounts."
+                      },
+                      "secrets": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Secret names."
+                      },
+                      "ssh_keys": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "SSH key names."
+                      },
+                      "include": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Included repository files."
+                      },
+                      "keep": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Kept home files."
+                      },
+                      "copy_in": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Laptop paths copied at start."
+                      },
+                      "caches": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Relative cache paths."
+                      },
+                      "env": {
+                        "type": "object",
+                        "description": "Non-secret environment variables.",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "description": "Locked sandbox settings."
+                  },
+                  "network": {
+                    "type": "object",
+                    "properties": {
+                      "allow": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Allowed destinations."
+                      },
+                      "deny": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Denied destinations."
+                      },
+                      "push": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Allowed git push repositories."
+                      },
+                      "unknown": {
+                        "type": "string",
+                        "description": "Unknown-destination action."
+                      },
+                      "lan": {
+                        "type": "boolean",
+                        "description": "Whether private LAN ranges are allowed."
+                      },
+                      "hold": {
+                        "type": "string",
+                        "description": "Hold duration for unknown requests."
+                      },
+                      "ask_open": {
+                        "type": "string",
+                        "description": "Duration a held request stays open."
+                      },
+                      "upload_budget": {
+                        "type": "string",
+                        "description": "Hourly upload budget."
+                      },
+                      "min_release_age": {
+                        "type": "string",
+                        "description": "Minimum package release age."
+                      },
+                      "model_budget": {
+                        "type": "integer",
+                        "description": "Model token budget."
+                      },
+                      "model_tools": {
+                        "type": "object",
+                        "description": "Allowed model tools per host.",
+                        "additionalProperties": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "description": "Locked network settings."
+                  },
+                  "classifier": {
+                    "type": "object",
+                    "properties": {
+                      "judge": {
+                        "type": "string",
+                        "description": "Classifier judge mode."
+                      },
+                      "endpoint": {
+                        "type": "string",
+                        "description": "Model judge endpoint URL."
+                      },
+                      "model": {
+                        "type": "string",
+                        "description": "Judge model name."
+                      },
+                      "key": {
+                        "type": "string",
+                        "description": "Secret name for judge auth."
+                      },
+                      "command": {
+                        "type": "string",
+                        "description": "External classifier command."
+                      },
+                      "unsure": {
+                        "type": "string",
+                        "description": "Fallback action when unsure."
+                      },
+                      "max_scope": {
+                        "type": "string",
+                        "description": "Maximum scope granted by the judge."
+                      },
+                      "timeout": {
+                        "type": "string",
+                        "description": "Judge decision timeout."
+                      },
+                      "rate": {
+                        "type": "integer",
+                        "description": "Maximum decisions per minute."
+                      },
+                      "rdap": {
+                        "type": "boolean",
+                        "description": "Enable RDAP domain-age checks."
+                      },
+                      "popularity": {
+                        "type": "string",
+                        "description": "Popularity signal mode."
+                      }
+                    },
+                    "description": "Locked classifier settings."
+                  },
+                  "deny": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Locked deny rules."
+                  }
+                },
+                "description": "Lock rules in this layer."
+              },
+              "rules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Deterministic rule identifier."
+                    },
+                    "action": {
+                      "type": "string",
+                      "description": "Rule action: allow or deny."
+                    },
+                    "door": {
+                      "type": "string",
+                      "description": "Policy door."
+                    },
+                    "target": {
+                      "type": "string",
+                      "description": "Rule target."
+                    },
+                    "mode": {
+                      "type": "string",
+                      "description": "Optional rule mode."
+                    },
+                    "layer": {
+                      "type": "string",
+                      "description": "Policy layer kind."
+                    },
+                    "layer_name": {
+                      "type": "string",
+                      "description": "Layer instance name."
+                    },
+                    "locked": {
+                      "type": "boolean",
+                      "description": "Whether the rule comes from a lock."
+                    },
+                    "once": {
+                      "type": "boolean",
+                      "description": "Whether the rule is one-shot."
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "description": "UTC expiry timestamp.",
+                      "format": "date-time"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "Rule source."
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Allowed model API tools."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "action",
+                    "door",
+                    "target",
+                    "layer"
+                  ]
+                },
+                "description": "Explicit rules contributed by this layer."
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "description": "Ordered input layers."
+        }
+      },
+      "description": "Full merged policy structure.",
+      "required": [
+        "sandbox",
+        "network",
+        "classifier"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:policy_snapshot",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy snapshot",
+  "description": "Merged sandbox policy, rules, layers and held network requests.",
+  "required": [
+    "v",
+    "revision"
+  ]
+}

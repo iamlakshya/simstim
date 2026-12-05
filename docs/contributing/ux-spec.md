@@ -20,7 +20,7 @@ simstim has two kinds of screen, with opposite rules:
 
 ## 1. Principles
 
-1. **One job per screen.** Pick a host, then pick or start a session. Each screen is one list in one column. There are no sidebars, split panes, permanent previews or dashboards.
+1. **One job per screen.** Pick a host, then pick or start a session. Each screen is one list in one column. There are no sidebars, split panes, permanent peek panes or dashboards.
 2. **The session owns the terminal.** Once you attach, every row and column belongs to the agent. The client shows only two things of its own: the reconnect notice while the link is down, and system notifications (OSC 777), which draw nothing on the screen.
 3. **A signal, not a box.** No frame round the list. The look is a cyan accent, braille traces of each session's output, rules instead of boxes, and sheets that rise from the bottom. It reads like a console tuned to your sessions.
 4. **The terminal's own colours.** Every colour is a palette slot or the terminal's default, so simstim matches your theme. Fixed RGB is kept for the brand gradient.
@@ -70,7 +70,7 @@ Every list screen has the same parts, top to bottom:
 
     ● Do you want to proceed?              ~/src/app · 6.1 of 8 GiB · s4          ← the line under the list
 
-    ✓ Copied: simstim attach atlas-dev/auth-refactor.                            ← notices
+    ✓ Copied: simstim attach atlas-dev/s4.                                       ← notices
   ────────────────────────────────────────────────────────────────────────────   ← bottom rule
     ❯ / search every host   n start a session                                     ← the prompt line
     enter attach   space peek   r rename   esc hosts   ? keys                      ← the keys
@@ -106,9 +106,10 @@ Every list screen has the same parts, top to bottom:
 
 - **Each row:**
   - The state: `●` green online, the spinner while connecting, `◌` faint offline, `✕` red not ready.
-  - The name, then a faint summary, in which the count that needs you is yellow. When the summary does not fit, the session count goes, so that the count that needs you stays whole.
+  - The name, then a faint summary: session count, the count that needs you (yellow), the host's current wall level or pinned floor (yellow when `process` or `none`, or when the host fell below its pinned floor), and free disk room. On narrow screens it drops free disk room first, then the wall level, then the session count so the count that needs you stays whole.
   - The round trip, then the trace of all the host's sessions together. The round trip's column is as wide as its widest value, and at least six cells.
-- **The line under the list:** how the host is reached, and what it runs.
+- **The line under the list:** how the host is reached, whether it is trusted, its wall floor/level, and what it runs.
+- **Host details (`i`):** includes **Floor** and **Sandboxes** (the live wall level, yellow when `process` or below the floor) alongside route, trust, system, helper, agents and limits.
 - **Keys:** Enter (or `l`, `→`, or its number) opens the host's sessions. `n` starts a session there, `a` adds a host and `i` shows its details. With exactly one host, the launcher opens on its sessions.
 
 **The round trip** shows in the list, in the header of a host's sessions, and in the host's details. It tells you whether the network is why keys feel slow. Here the link to atlas-dev is uneven, and the one to gcp-dev is steady:
@@ -142,22 +143,23 @@ Every list screen has the same parts, top to bottom:
     ▸ ∴ Working (14s · esc to interrupt)                      ~/src/api · s3
 ```
 
-- **Each row:** the number, the state glyph, the name, the agent and folder (faint), the state in its colour, the time in that state, and the trace.
+- **Each row:** the number, the state glyph, an optional one-cell wall mark when walled or downgraded sessions are shown (`▣` microvm, `▤` gvisor, `□` process, space for `none`, yellow `!` when running below the host's floor), the name, the agent and folder (faint), the state in its colour, the time in that state, and the trace.
   - A working session's glyph is a tiny Game of Life in one braille cell.
   - The dot of a session that needs you breathes.
   - The state column fits the longest label, `out of memory`.
 - **Order:** needs input, working, idle, then ended.
 - **The live activity line** says what the selected session is doing now:
-  - If it waits for you, its question, in yellow.
+  - If it waits for you, its question (or `● wants <host>   p policy` for a held network request), in yellow.
   - Near its memory cap, the host's warning, such as "close to its memory cap (2.7 of 2.9 GiB)". The agent's question comes first.
   - Otherwise, the most telling line of its screen, after a cyan `▸`. That line is read from the session about every 1.5 s, and borders, prompts, tips and the hints an agent always shows are skipped. A tool's result under `⎿` stays, because it says what the agent did. The line decodes in when it changes.
-  - Its folder, memory and ID sit at the right.
-  - If the memory cap stopped another process in the session, "a process hit the cap" follows the memory, in yellow. The agent runs on, and the row keeps its live state. The note shows only when the left still fits whole, so it never cuts a question or an activity. When there is no room, the note goes before the folder is cut.
+  - Its folder, wall level (when walled), memory and ID sit at the right, with `net: deny`/`allow` and `(claimed)` when applicable.
+  - If the memory cap stopped another process in the session ("a process hit the cap"), if the session runs below its host's floor (`! <level>, below the floor <floor>`), or if it started with `--expose` (`exposed: NAME`), the warning note appears in yellow before the ID. The note shows only when the left still fits whole, so it never cuts a question or an activity. When there is no room, the note goes before the folder is cut.
 - **Keys:**
-  - Enter, or the row's number, attaches. On an empty list, Enter opens the quick start.
-  - `n` opens the quick start, `space` peeks at the screen, and `r` renames in place.
+  - Enter, or the row's number, attaches. On a stopped session, Enter wakes it ("Waking `<name>` on `<host>`…") and attaches. On an empty list, Enter opens the quick start.
+  - `n` opens the quick start, `space` peeks at the screen, `p` opens the policy sheet, `t` opens a shell in the sandbox, and `r` renames in place.
   - `u` resumes an agent that has ended (2.4.1).
-  - `d` deletes after a confirm, `y` copies the attach command, and `alt+e` (`opt+e` on a Mac) hides or shows ended sessions.
+  - `d` deletes after a confirm (for a walled session, listing the sandbox, workspace disk, state, audit log and unpulled work that will go), `y` copies the attach command, and `alt+e` (`opt+e` on a Mac) hides or shows ended sessions.
+  - `session: stop` and `session: policy log` are in the command palette (`ctrl+o`) with no default key.
   - Esc (or `h`, `←`) goes back to the hosts, on the same host.
 - **An agent that has ended:** a session's holder outlives its agent, so the launcher reads the agent's state, not only whether the holder answers.
 
@@ -200,7 +202,7 @@ Every list screen has the same parts, top to bottom:
     Retrying in the background.
   ```
 
-- **Every host:** `simstim flip`, or "All sessions" in the palette, lists every host's sessions in one list, under each host's name.
+- **Every host:** "All sessions" in the palette lists every host's sessions in one list, under each host's name. `simstim flip` opens the same list, and warns: it is an old name ([CLI spec, section 3](cli-spec.md#3-old-names-and-warnings-c5-c6-c7)). `simstim attach` with no session opens the picker instead, an inline list.
 
 #### 2.4.1 Resume
 
@@ -234,7 +236,9 @@ Enter attaches the selected result, and Esc closes the search. On a result whose
 
 ### 2.6 Quick start
 
-`n` opens the prompt line for a new session on the host in play. The whole session is one line: `claude ~/src/app auth`.
+`n` first resolves the effective default host in every launcher view. It opens the full new-session form for that host. The environment override wins over the saved default, then the only eligible non-shared host. A restored last-session view does not override this choice. A configured default that is invalid, shared, stale or unreadable shows its error and hint; it never selects another host.
+
+When there is no default, `n` keeps the quick start for the current usable host. That host must still be saved and online. The whole session is one line: `claude ~/src/app auth`.
 
 ```text
     claude  codex  opencode  shell   ~/src/api/  ~/src/app/
@@ -268,14 +272,17 @@ Every dialog is a sheet. It rises from the bottom of the screen over the dimmed 
 
 | Sheet | Opens on | What it holds |
 | --- | --- | --- |
-| New session | `ctrl+f` in the quick start, or the palette | Agent (the chosen one lit while the row has focus), folder with completion from the host, name, and worktree. "other…" runs any command you type. |
-| Delete | `d` | Red rule and title: "Delete api-tests?", what stops and what stays. For an agent that has ended, only what it removes. |
+| New session | `n` with an effective default, `ctrl+f` in the quick start, or the palette | Agent (the chosen one lit while the row has focus), folder with completion from the host, name, worktree, wall and host. The Host row changes only this start; left and right choose a saved host. "other…" runs any command you type. |
+| Delete | `d` | Red rule and title: "Delete api-tests?", what stops and what stays. For an agent that has ended, only what it removes. `simstim rm` asks with the same lines (`client.DeleteLines`). |
 | Peek | `space` | The session's last screen, refreshed while the agent runs. ↑↓ move to the next session, and Enter attaches. For an agent that has ended, it shows no memory, and Enter keeps it open. |
+| Policy | `p` | The session's level, preset, unknown action and profile, then held network requests first in yellow (with opaque ID, bold registrable domain, `xn--` ASCII form for IDNs and waiting count or "waiting for retry") and ordinary rules by door. Keys: `o` once, `enter` session, `r` repository, `f` profile, `x` refuse, `del` remove rule, `ctrl+r` refresh, `esc` close. Never offers "all sessions". |
 | Commands | `ctrl+o` | The palette: a filter, then every command as plain words ("New session", "Peek at the screen") with its key in cyan. A command that cannot run says why, faint. |
 | Keys | `?` | Every key that works here, in two columns, built from the live registry. It leaves out `?` itself. |
-| Host details | `i` | Route, system, helper, agents with their versions (wrapped under the label when they do not fit), limits; `t` test, `s` shell, `r` reconnect, `x` remove |
+| Host details | `i` | The lines of `host show`, from one function in the client. First come the saved route, labels, machine, idle, provider script and secrets. Then come the system, the helper, the agents with their versions, and the limits. A list, such as the agents, wraps under its label when it does not fit. `t` test, `s` shell, `r` reconnect, `x` remove |
 | Add a host | `a` | The wizard (2.10) |
 | Set up | Enter on the first-run screen, `s` | The guided setup (2.12) |
+
+The new-session form marks an automatic host choice as `default`. Selecting another Host row makes that an explicit choice for this start and leaves the saved default unchanged. The form checks its default or explicit saved entry again before starting. If that choice changed, it asks the user to choose again. Escape cancels a pending local host selection; a late result cannot open a form or start a session.
 
 A click outside the palette, the peek, the host details or a confirm closes it.
 
@@ -298,6 +305,7 @@ The agent owns the whole terminal: every row and every column. There is no borde
 - **Size:** the agent's PTY is the terminal's size, and follows every resize.
 - **Window title:** the agent's own. simstim saves the title before attaching and puts it back on detach.
 - **Detach:** Ctrl+\ goes back to the launcher, on the same session, and the rows fade back in. Press it twice quickly to send it to the agent.
+- **Handoff:** the launcher cancels and joins its background requests before attaching. On return, it applies completed host removals before refreshing the lists and clears a cancelled rename. A failed reader restart after a shell, an editor or key creation exits the launcher and restores the terminal. While the launcher prepares a handoff, queued keys, clicks, scrolling and pastes cannot replace its target. Interrupted setup checks can be tried again after the launcher returns. Completed host creations stay saved.
 - **Lost connection** is the only thing the client draws on the screen:
   - At once, the title shows `⧗ reconnecting · atlas-dev/s4`, and an OSC 9;4 progress mark appears.
   - After 3 s, one faint line is drawn on the bottom row: `simstim · connection lost · reconnecting · keys are not sent · ctrl+\ to leave`.
@@ -306,16 +314,18 @@ The agent owns the whole terminal: every row and every column. There is no borde
 
 ### 2.10 Add a host
 
-`a`, from any screen: a sheet with one step per screen, the step count at the right of its rule. Esc goes back one step.
+`a`, from any screen: a sheet with one step per screen, the step count at the right of its rule. Esc goes back one step. A reply to a closed setup step cannot advance a later setup. A check that times out shows its error and can be tried again.
 
-1. **Where.** A target from `~/.ssh/config` (↑↓ pick, and typing filters), a name, and an optional extra SSH config file.
-2. **Test.** Each check shows the spinner, then `✓` or `✕` with the time it took. A failure shows the error and its next step.
-3. **Install the helper.** This is the consent screen. It says what is installed and where, what else changes (linger, terminfo), and that nothing listens on the network.
-4. **Ready.** The agents found, the system, and the memory for sessions. The host's sessions are now open behind the sheet. When a first-class or supported agent is missing or not logged in, Enter goes on to the agents. Otherwise it starts a session.
-5. **Agents.** The checklist: every agent with an installer, first-class and supported ones first. An installed agent has a green `✓`, a ticked one a cyan `●`, the rest a faint `○`, each with its state. The best-effort agents wait under a fold, `▸ 5 more agents, best effort`, which Enter or Space opens. Space ticks, and Enter installs what is ticked.
+1. **Where.** A target from `~/.ssh/config` (↑↓ pick, and typing filters), a name, an optional extra SSH config file, and a `Control root` toggle (`no (untrusted)` by default, [decision 0062](decisions/0062-simple-host-trust.md)).
+2. **Test.** Each check shows the spinner, then `✓` or `✕` with the time it took. A failure shows the error and its next step. The first check is the host key, which the wizard pins as `host add` does, before it connects (isolation spec 14.7.1). When your settings do not name the key, the step shows its fingerprint and the command that prints it on the host, with `enter pin this key` and `esc back`.
+3. **Install the helper.** This is the consent screen when the helper is not installed yet. It says what is installed and where, what else changes (linger, terminfo), and that nothing listens on the network.
+4. **Sandboxes.** After the host is saved with its pin, separate saved-host requests probe the sandbox drivers and verify the pinned runtime and images. When no optional root step unlocks a stronger wall, the wizard runs the short sandbox test boot at once and advances on success, saving `wall_floor` and `[host.prepared]`. When optional root setup can unlock a stronger wall, the sheet pauses (`enter root step   s skip   esc close`). If the test boot fails, the floor stays unchanged (`enter try again   s continue   esc close`).
+5. **Root step.** Shows each privileged step, its command, why, undo and the script's SHA-256 before anything runs. On a trusted host, Enter runs with `sudo` in the terminal; on an untrusted host, Enter prints the script for the owner, and `r` asks for the exact host name before running `sudo`. `p` prints, `s` skips, and Esc goes back to Sandboxes.
+6. **Ready.** Shows `connect`, `linger`, `terminfo`, the agents found, the system, the memory for sessions, and the sandbox `Floor`. If no sandbox wall was verified yet, the headline says the host is saved and its sandbox wall is not ready yet, rather than claiming it is ready. When a first-class or supported agent is missing or not logged in, Enter goes on to the agents. Otherwise it starts a session.
+7. **Agents.** The checklist: every agent with an installer, first-class and supported ones first. An installed agent has a green `✓`, a ticked one a cyan `●`, the rest a faint `○`, each with its state. The best-effort agents wait under a fold, `▸ 5 more agents, best effort`, which Enter or Space opens. Space ticks, and Enter installs what is ticked.
 
    ```text
-     ── Agents on pi ───────────────────────────────────────────── step 5 of 6 ──
+     ── Agents on pi ───────────────────────────────────────────── step 7 of 8 ──
 
        Tick the agents to install on pi. Each one installs with its vendor's
        own installer, in a session you watch.
@@ -329,19 +339,19 @@ The agent owns the whole terminal: every row and every column. There is no borde
        space tick   enter install 1 agent   esc back
    ```
 
-6. **Install, then log in.** One sheet for each install, then one for each agent that is installed but not logged in. Each shows the command, where it comes from, and the session it runs in (`install-codex`, `login-codex`). Enter starts the session and attaches; the user answers the installer or the login there. When they detach, or the session ends, the sheet checks the host again, and the next sheet shows how it went. `s` skips one, and Esc stops the rest.
-7. **Done.** Each agent with its mark (`✓` ready, `!` not logged in, `?` login unknown, `✕` missing) and the step to try, then the command for the first session. Enter opens the new-session form with that agent chosen.
+8. **Install, then log in.** One sheet for each install (step 7 of 8), then one for each agent that is installed but not logged in (step 8 of 8). Each shows the command, where it comes from, and the session it runs in (`install-codex`, `login-codex`). Enter starts the session and attaches; the user answers the installer or the login there. When they detach, or the session ends, the sheet checks the host again, and the next sheet shows how it went. `s` skips one, and Esc stops the rest.
+9. **Done.** Each agent with its mark (`✓` ready, `!` not logged in, `?` login unknown, `✕` missing) and the step to try, then the command for the first session. Enter opens the new-session form with that agent chosen.
 
 ### 2.11 Fast paths
 
 - **Where you left off.** The launcher opens on the sessions of the host you last attached to, with that session selected. `simstim` then Enter takes you back in.
 - **At once.** It draws the sessions it remembers before any host answers.
 - **Numbers.** 1–9 open the row with that number.
-- **Search and quick start.** `/` finds a session on any host; `n` starts one from a single line.
+- **Search and new sessions.** `/` finds a session on any host. `n` opens the form for the effective default, or keeps the single-line quick start when there is no default and the current host is usable.
 - **The mouse.** Click a row to select it, and click the selected row to open it. The wheel moves the selection, and a click on a palette row runs it.
 - **The tab title** counts the sessions that need you: `● 1 · simstim · homelab`.
 - **When nobody is looking.** If a session starts to need you while the terminal is in the background, the launcher sends a desktop notification.
-- **From the shell.** `simstim attach -` attaches to the last session.
+- **From the shell.** `simstim attach -` attaches to the last session. `simstim attach auth-refactor` finds the host of a session whose name is unique.
 
 ### 2.12 Guided setup
 
@@ -373,6 +383,8 @@ Enter on the first-run screen, or `s` from any screen: a sheet that asks where a
 
 2. **A host in the SSH config** opens the wizard's first step, with the hosts listed. Esc there comes back.
 3. **Lima, Docker or E2B** asks for a name, then makes the machine. The spinner shows the provider's last line of progress. Esc stops it, and a half-made Lima VM or container is deleted. The wizard then installs the helper without its consent screen, since making the host was the user's yes, and turns on idle stop for a VM.
+   If creation completed before the stop, the host stays saved and appears in the list without further preparation. The notice gives the command to continue setup.
+
 4. **A server I will rent** has one screen for each step, with the step count at the right of the rule:
    1. **An SSH key.** The key it found, or how to make one. `k` runs `ssh-keygen` in the terminal.
    2. **A server.** What to rent, and the command that prints the key to paste. Then its address.
@@ -392,10 +404,14 @@ These keys work in the launcher. You can rebind any key in `config.toml`, and `s
 | Click, wheel | Lists, palette | Select, open the selected row, move; run a palette command |
 | `enter`, `l`, `→` | Hosts | Open the host's sessions |
 | `esc`, `h`, `←` | Sessions | Back to the hosts |
-| `enter` | Sessions | Attach, or open the quick start on an empty list. On a session whose agent has ended, open its last screen. |
-| `n` | Anywhere | Quick start on the host in play |
+| `enter` | Sessions | Attach, wake a stopped session and attach, or open the quick start on an empty list. On an ended session whose holder still runs, open its last screen. |
+| `n` | Anywhere | New-session form on the effective default; quick start on the current usable host only when no default exists |
 | `/` | Anywhere | Search every host |
 | `space` | Sessions | Peek at the screen |
+| `p` | Sessions | Open the policy sheet (held requests and rules) |
+| `t` | Sessions | Open a shell in the session's sandbox |
+| `o` | Sessions | Open the session in VS Code, Cursor or Zed |
+| `o`, `enter`, `r`, `f`, `x`, `del`, `ctrl+r` | Policy sheet | Allow once, session, repository or profile; refuse; remove selected rule; refresh |
 | `r`, `f2` | Sessions | Rename |
 | `d` | Sessions | Delete, with a confirm |
 | `u` | Sessions | Resume an agent that has ended, in the same session (2.4.1) |
@@ -413,7 +429,7 @@ These keys work in the launcher. You can rebind any key in `config.toml`, and `s
 | `ctrl+\` | Attached | Detach. Press it twice to send it to the agent. |
 | `ctrl+v` | Attached | Paste an image if the clipboard holds one; otherwise the key passes through |
 
-The palette's debug commands, `debug: start`, `debug: stop`, `debug: save` and `debug: bundle`, have no default key. A user can bind one under `[keymap]`. No key turns debug on while attached.
+The palette's debug commands (`debug: start`, `debug: stop`, `debug: save` and `debug: bundle`), `session: stop` and `session: policy log` have no default key. A user can bind one under `[keymap]`. No key turns debug on while attached.
 
 ## 4. Visual language
 
@@ -474,7 +490,9 @@ One fixed gradient, from deep teal to electric cyan, colours the welcome mark, t
 | `✕` red | Failed, an error, a host that is not ready |
 | `→` cyan | The step to try next |
 | `▸` cyan | What the selected session is doing now |
-| `◌` | Offline, lost |
+| `◌` | Offline, lost, stopped |
+| `▣` / `▤` / `□` | Sandbox wall mark: microvm / gvisor / process |
+| `!` yellow | Session running below its host's wall floor |
 | `❯` | The prompt |
 
 ### 4.5 Motion and sequences
@@ -521,7 +539,7 @@ It shows what the agent will get through the pass-through.
 
 - "Detached. auth-refactor keeps running on atlas-dev."
 - "Reconnected to atlas-dev."
-- "Copied: simstim attach atlas-dev/auth-refactor."
+- "Copied: simstim attach atlas-dev/s4." The command names the session by its host and its ID.
 
 A repeat extends the notice instead of adding a line.
 
@@ -549,34 +567,137 @@ A repeat extends the notice instead of adding a line.
 
 The launcher is the home, and every action also has a command, for scripts and terminal keybindings.
 
+The root help groups the commands as this table does: Sessions, Hosts, Agents, and Setup and help ([CLI spec, 8.1](cli-spec.md#81-the-root-help)). Every command has an example in its help, and `simstim help concepts` explains the words that the tool uses.
+
+An address names a session: `<host>/<session>`, or `<session>` alone when no other host has a session of that name, or `-` for the last session attached to ([CLI spec, section 9.2](cli-spec.md#92-addresses)).
+
+A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice of `host default`, then the only eligible non-shared host. `new -` uses the still-saved host of the last attached session. A shared host cannot be the default. The launcher uses the same local resolver, and its last-session cache grants no permission to start work. Changing the Host row changes only that form's target. Every start still uses its actual accepted host connection and current checks.
+
+`host default <host>` sets the saved choice, `host default` prints it, and `host default --clear` clears it. Local host selection reads no room estimate and starts or wakes no machine. The chosen host still admits or refuses the actual session.
+
 | Command | Does |
 | --- | --- |
-| `simstim` | Opens the launcher |
-| `simstim setup [--host h \| --create lima\|docker\|e2b] [--name n] [--agents a,b] [--yes] [--no-login]` | The guided setup: where agents run, the host, the agent checklist, the installs and the logins, then the first session's command |
-| `simstim host add <name> [target] [--ssh-config f] [--provider-script s --wake] [--yes]` | Connects a host: probe, consent, install, setup, doctor; in a terminal, the agent checklist when an agent is missing |
-| `simstim host ls`, `test`, `doctor`, `rm` | Host management |
-| `simstim host restore <name> [--all]` | Starts again the sessions that a host restart stopped (or, with `--all`, a crash) |
-| `simstim host start\|stop\|status <name>` | Runs the host's provider script |
-| `simstim new <host> [--agent claude] [--dir ~/src/app [--mkdir]] [--name x] [--worktree [--base ref]] [--memory-max 4G] [--detach] [-- cmd…]` | Starts a session, and attaches unless `--detach` |
-| `simstim ls [--host h] [--json]` | Lists sessions, with their state and where the state came from, and why an agent ended: `errored (out of memory)` |
-| `simstim attach <host>/<session>`, `attach -` | Attaches directly; `-` is the last session. Good for a Ghostty keybinding. To a session whose agent has ended, it says why and what to try, as at the end of an attach. |
-| `simstim resume <host>/<session> [--memory-max 4G] [--secret NAME] [--detach]` | Starts an ended agent again in its session, with its resume command, and attaches unless `--detach`. Without `--memory-max`, the cap is the one the session asked for. |
-| `simstim flip [<host>/<session>]` | A quick switch: the sessions of every host in one list, then attach |
-| `simstim send <host>/<session> <text> [--no-enter]` | Types text into a session without attaching |
-| `simstim rename <host>/<session> <name>`, `kill <host>/<session>` | Renames; stops and removes (keeping a worktree that has work) |
-| `simstim ports <host>/<session>`, `forward <host>/<session> [port…]` | Lists the ports a session listens on; forwards them to localhost |
-| `simstim demo [--empty]` | The launcher on sample data; nothing connects anywhere |
-| `simstim doctor keys` | Prints each key event as the terminal sends it, and marks the client's own keys |
-| `simstim doctor terminal` | Asks the terminal what it supports: kitty keys, synchronized output, colours, and more |
-| `simstim --debug[=<categories>] <command>` | Turns on the debug mode for one command, or the launcher: every category, or those listed (`attach`, `net`, `memory`, `launcher`, `runtime`). A command prints the debug file's path on stderr first. The launcher shows its debug mark (2.2), and a notice with the path |
-| `simstim --debug-file <file> <command>` | Names the client's debug file, and turns on every category. `SIMSTIM_DEBUG_FILE` does the same |
-| `simstim debug start <host>/<session> [--for 30m] [--only <categories>]`, `debug stop <host>/<session>` | Turns the debug of a running session on, until `debug stop` or the time limit, or off at once |
-| `simstim debug save <host>/<session>` | Saves the last seconds of the session's flight recorder on the host |
-| `simstim debug profile <host>/<session> cpu\|heap\|goroutine [--for 30s]` | Writes a profile of the session's holder on the host. `--for` is for `cpu` only |
-| `simstim debug bundle [<host> \| <host>/<session>] [--ssh]` | Writes one archive of the debug files in the current folder, with private values replaced. Nothing is uploaded |
-| `simstim version`, `completion zsh\|bash\|fish` | Housekeeping |
+| `simstim [flags]` | Run any coding agent on any host, and use it as if it ran here. [Reference](../reference/cli/_index.md) |
+| `simstim agents [flags]` | List the agents, install one on a host, and log in to it. [Reference](../reference/cli/agents.md) |
+| `simstim agents install <agent> [<host>] [flags]` | Install an agent on a host with its official installer. [Reference](../reference/cli/agents_install.md) |
+| `simstim agents login <agent> [<host>] [flags]` | Start an agent's login on a host, or store a subscription token with `--token`. [Reference](../reference/cli/agents_login.md) |
+| `simstim agents ls [flags]` | List the agents in the agent table, with how each one installs. [Reference](../reference/cli/agents_ls.md) |
+| `simstim api [flags]` | Inspect machine-readable output schemas. [Reference](../reference/cli/api.md) |
+| `simstim api schema [<schema>] [flags]` | Print JSON Schemas for machine-readable command output. [Reference](../reference/cli/api_schema.md) |
+| `simstim attach [<host>/<session>\|-] [flags]` | Attach to a session. [Reference](../reference/cli/attach.md) |
+| `simstim completion [flags]` | Print the shell completion script for bash, zsh, fish or PowerShell. [Reference](../reference/cli/completion.md) |
+| `simstim completion bash [flags]` | Print the completion script for bash. [Reference](../reference/cli/completion_bash.md) |
+| `simstim completion fish [flags]` | Print the completion script for fish. [Reference](../reference/cli/completion_fish.md) |
+| `simstim completion powershell [flags]` | Print the completion script for PowerShell. [Reference](../reference/cli/completion_powershell.md) |
+| `simstim completion zsh [flags]` | Print the completion script for zsh. [Reference](../reference/cli/completion_zsh.md) |
+| `simstim config [flags]` | Show the configuration. [Reference](../reference/cli/config.md) |
+| `simstim config check [flags]` | Find mistakes in the config files, each with its file and line. [Reference](../reference/cli/config_check.md) |
+| `simstim config keymap [flags]` | Print the launcher's commands and their keys. [Reference](../reference/cli/config_keymap.md) |
+| `simstim config path [flags]` | Print where the configuration lives. [Reference](../reference/cli/config_path.md) |
+| `simstim cp <source> <destination> [flags]` | Copy files between this computer and a running sandbox. [Reference](../reference/cli/cp.md) |
+| `simstim debug [flags]` | Record why a session goes wrong: debug files, profiles and traces. [Reference](../reference/cli/debug.md) |
+| `simstim debug bundle [<host>\|<host>/<session>] [flags]` | Write one archive of the debug files, with private values replaced. [Reference](../reference/cli/debug_bundle.md) |
+| `simstim debug profile <host>/<session> cpu\|heap\|goroutine [flags]` | Write a profile of the session's process, for go tool pprof. [Reference](../reference/cli/debug_profile.md) |
+| `simstim debug save <host>/<session> [flags]` | Save the session's recent debug record, just after a lag. [Reference](../reference/cli/debug_save.md) |
+| `simstim debug start <host>/<session> [flags]` | Turn on the debug of a running session, for 30 minutes or `--for`. [Reference](../reference/cli/debug_start.md) |
+| `simstim debug stop <host>/<session> [flags]` | Turn off the debug of a session at once. [Reference](../reference/cli/debug_stop.md) |
+| `simstim demo [flags]` | Try the launcher with sample data (nothing connects anywhere). [Reference](../reference/cli/demo.md) |
+| `simstim doctor [flags]` | Check this machine and its terminal. [Reference](../reference/cli/doctor.md) |
+| `simstim doctor keys [flags]` | Show each key as the terminal sends it, and the client's own keys. [Reference](../reference/cli/doctor_keys.md) |
+| `simstim doctor terminal [flags]` | Ask this terminal what it supports: keys, colours and more. [Reference](../reference/cli/doctor_terminal.md) |
+| `simstim exec <host>/<session> [--timeout <duration>] -- <command>… [flags]` | Run one command inside a session's sandbox. [Reference](../reference/cli/exec.md) |
+| `simstim events [<host>\|<host>/<session>] [flags]` | Read recent session events, or follow them as they happen. [Reference](../reference/cli/events.md) |
+| `simstim logs [<host>/<session>\|-] [flags]` | Show or follow a session's host-side logs: process, sandbox and setup. [Reference](../reference/cli/logs.md) |
+| `simstim fork <host>/<session> [flags]` | Copy a sandbox into independent sessions. [Reference](../reference/cli/fork.md) |
+| `simstim forward <host>/<session> [<port>…] [flags]` | Forward chosen session ports, or one laptop port in reverse. [Reference](../reference/cli/forward.md) |
+| `simstim help [<command>] [flags]` | Show the help of a command or a topic. [Reference](../reference/cli/help.md) |
+| `simstim host [flags]` | Add, create, list, test and remove hosts. [Reference](../reference/cli/host.md) |
+| `simstim host add <name> [<ssh-target>] [flags]` | Connect a host: check it, install the helper, prepare it. [Reference](../reference/cli/host_add.md) |
+| `simstim host alerts <host> [flags]` | Show where a host sends alerts, and the last deliveries. [Reference](../reference/cli/host_alerts.md) |
+| `simstim host alerts log <host> [flags]` | Show the host's last alert deliveries, and why any were not sent. [Reference](../reference/cli/host_alerts_log.md) |
+| `simstim host alerts off <host> [flags]` | Turn alerts off on a host: remove its alerts file. [Reference](../reference/cli/host_alerts_off.md) |
+| `simstim host alerts set <host> [flags]` | Choose where a host sends alerts, and which ones. [Reference](../reference/cli/host_alerts_set.md) |
+| `simstim host alerts test <host> [flags]` | Send a test alert to every destination now, and say what each did. [Reference](../reference/cli/host_alerts_test.md) |
+| `simstim host create <provider> [<name>] [flags]` | Make a host with lima, docker or e2b, and connect it. [Reference](../reference/cli/host_create.md) |
+| `simstim host default [<host>] [flags]` | Show or choose the default host for new sessions. [Reference](../reference/cli/host_default.md) |
+| `simstim host doctor <host> [flags]` | Check a host's setup, and with `--fix` fix what it can. [Reference](../reference/cli/host_doctor.md) |
+| `simstim host ls [flags]` | List hosts. [Reference](../reference/cli/host_ls.md) |
+| `simstim host prepare <host> [flags]` | Probe a host, prepare its runtime and test its sandbox wall. [Reference](../reference/cli/host_prepare.md) |
+| `simstim host rekey <host> [flags]` | Replace a host's pinned host key, after you confirm. [Reference](../reference/cli/host_rekey.md) |
+| `simstim host restore <host> [flags]` | Start again the sessions that a host restart stopped. [Reference](../reference/cli/host_restore.md) |
+| `simstim host rm <host> [flags]` | Forget a host, or delete a created machine. [Reference](../reference/cli/host_rm.md) |
+| `simstim host set <host> <key>=<value>... [flags]` | Change a host's settings, such as idle or tier. [Reference](../reference/cli/host_set.md) |
+| `simstim host show <host> [flags]` | Describe a host. [Reference](../reference/cli/host_show.md) |
+| `simstim host start <host> [flags]` | Start the host through its provider or provider script. [Reference](../reference/cli/host_start.md) |
+| `simstim host status <host> [flags]` | Ask the provider or provider script whether the host is running. [Reference](../reference/cli/host_status.md) |
+| `simstim host stop <host> [flags]` | Stop the host through its provider or provider script. [Reference](../reference/cli/host_stop.md) |
+| `simstim host test <host> [flags]` | Check that a host answers, and how fast. [Reference](../reference/cli/host_test.md) |
+| `simstim host upgrade <host> [flags]` | Install this client's helper on a host. [Reference](../reference/cli/host_upgrade.md) |
+| `simstim image [flags]` | List, pull, save and remove microvm root images. [Reference](../reference/cli/image.md) |
+| `simstim image ls [<host>] [flags]` | List a host's prepared images. [Reference](../reference/cli/image_ls.md) |
+| `simstim image pull <ref> <host> [flags]` | Pin an OCI image on this laptop and prepare it on a host. [Reference](../reference/cli/image_pull.md) |
+| `simstim image rm <digest> <host> [flags]` | Remove an image that no session uses. [Reference](../reference/cli/image_rm.md) |
+| `simstim image save <host>/<session> <ref> [flags]` | Save a running microvm's system changes as an image on its host. [Reference](../reference/cli/image_save.md) |
+| `simstim ls [<host>] [flags]` | List sessions on every host, or on one. [Reference](../reference/cli/ls.md) |
+| `simstim mcp [flags]` | Serve the experimental MCP server over stdio. [Reference](../reference/cli/mcp.md) |
+| `simstim new [<host>\|-] [-- <command>…] [flags]` | Start a session on a host, and attach to it. [Reference](../reference/cli/new.md) |
+| `simstim open [<host>/<session>\|-] [flags]` | Open a session in VS Code, Cursor or Zed. [Reference](../reference/cli/open.md) |
+| `simstim policy [flags]` | Read and change sandbox policy at any layer. [Reference](../reference/cli/policy.md) |
+| `simstim policy allow [net] [<target>] [flags]` | Add an allow rule at one policy layer. [Reference](../reference/cli/policy_allow.md) |
+| `simstim policy apply [flags]` | Preview and apply current policy files to running sandboxes. [Reference](../reference/cli/policy_apply.md) |
+| `simstim policy check <target> [flags]` | Explain which rule and layer decides a destination. [Reference](../reference/cli/policy_check.md) |
+| `simstim policy deny [net] <target> [flags]` | Add an deny rule at one policy layer. [Reference](../reference/cli/policy_deny.md) |
+| `simstim policy edit [flags]` | Edit one policy file, check it and preview its live changes. [Reference](../reference/cli/policy_edit.md) |
+| `simstim policy learn <host>/<session> [flags]` | Turn selected observed network destinations into policy rules. [Reference](../reference/cli/policy_learn.md) |
+| `simstim policy lockdown [flags]` | Pause session allowances and refuse unknown network destinations. [Reference](../reference/cli/policy_lockdown.md) |
+| `simstim policy log --in <host>/<session> [flags]` | Read one session's network decisions. [Reference](../reference/cli/policy_log.md) |
+| `simstim policy ls [flags]` | Show the merged policy and each value's layer. [Reference](../reference/cli/policy_ls.md) |
+| `simstim policy refuse <request-ID> [flags]` | Refuse one held network request by its opaque ID. [Reference](../reference/cli/policy_refuse.md) |
+| `simstim policy rm <id or target> [flags]` | Remove a rule from one policy layer. [Reference](../reference/cli/policy_rm.md) |
+| `simstim ports <host>/<session> [flags]` | List the TCP ports a session's processes listen on. [Reference](../reference/cli/ports.md) |
+| `simstim prune [<host>] [flags]` | Remove stopped sessions with no unpulled commits. [Reference](../reference/cli/prune.md) |
+| `simstim pull <host>/<session> [flags]` | Bring a session's branch into the git repository you are in. [Reference](../reference/cli/pull.md) |
+| `simstim rename <host>/<session> <name> [flags]` | Rename a session. [Reference](../reference/cli/rename.md) |
+| `simstim resume <host>/<session> [flags]` | Start a session's agent again after it ended, and attach to it. [Reference](../reference/cli/resume.md) |
+| `simstim rewind <host>/<session> [<n>] [flags]` | List disk checkpoints or return to one. [Reference](../reference/cli/rewind.md) |
+| `simstim rm [<host>/<session>\|-] [flags]` | Delete a session, after a question. [Reference](../reference/cli/rm.md) |
+| `simstim run [flags] <agent> [<argument>…]` | Run an agent on this folder in a session, and attach to it. [Reference](../reference/cli/run.md) |
+| `simstim secret [flags]` | Store secrets in your OS keychain and wire them into config.toml. [Reference](../reference/cli/secret.md) |
+| `simstim secret set <name> [flags]` | Store a secret in your OS keychain and configure `[secrets]`. [Reference](../reference/cli/secret_set.md) |
+| `simstim send <host>/<session> <text> [flags]` | Type text into a session without attaching, then press Enter. [Reference](../reference/cli/send.md) |
+| `simstim setup [flags]` | Set up step by step: a host, its agents, and their logins. [Reference](../reference/cli/setup.md) |
+| `simstim shell [<host>/<session>\|-] [flags]` | Open a shell inside a session's sandbox. [Reference](../reference/cli/shell.md) |
+| `simstim show [<host>/<session>\|-] [flags]` | Describe one session, or print its last screen with `--screen`. [Reference](../reference/cli/show.md) |
+| `simstim ssh-config [flags]` | Prepare the local SSH configuration for sandbox tools. [Reference](../reference/cli/ssh-config.md) |
+| `simstim stop <host>/<session> [flags]` | Stop a sandbox and keep its work and conversation. [Reference](../reference/cli/stop.md) |
+| `simstim upgrade [flags]` | Upgrade the client from a verified release and check hosts. [Reference](../reference/cli/upgrade.md) |
+| `simstim version [flags]` | Print the version. [Reference](../reference/cli/version.md) |
+| `simstim wait [<host>/<session>\|-] --until <state> [flags]` | Wait until a session reaches a state. [Reference](../reference/cli/wait.md) |
 
-**Exit codes:** 0 for success, 1 for a user error, 2 for a host or network error, 3 for a session or host that is not found.
+The table has one row for each current command. `--no-input`, `--no-color`,
+`--debug` and `--debug-file` apply throughout the tree. `SIMSTIM_NO_INPUT` and
+`NO_COLOR` turn questions or colour off too: with input off, a question that
+needs an answer fails with exit code 4, and names the flag that answers it
+([CLI spec, section 6](cli-spec.md#6-prompts-pickers-and-input-c4)). The
+command reference lists their flags and the kept aliases. Hidden old forms warn
+and are not offered by completion.
+
+**Flags** mean one thing everywhere ([the CLI spec, section 10](cli-spec.md#10-flags-c6)). A list takes the flag again or commas, and a size takes a unit. An old form still works for two releases or 12 months, whichever is later, and prints one warning on stderr.
+
+**Exit codes** follow [the CLI spec, section 5](cli-spec.md#5-exit-codes-c2). `simstim help exit-codes` prints them:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | Failed: the command could not do its job, for example because a host did not answer |
+| 2 | Wrong usage: an unknown command, flag or key, a missing argument, or a bad value |
+| 3 | Not found: no host, session or agent of that name |
+| 4 | Needs an answer: a prompt with input off, such as `rm` without `-y` in a script |
+| 5 | Refused by a policy or a tier |
+| 124 | Timed out: a `--timeout` limit ran out, such as `wait` or `send --wait` |
+| 130 | Cancelled |
+
+`exec` returns the exit code of the command that it ran.
 
 ## 7. Config
 
@@ -607,6 +728,8 @@ labels = { provider = "homelab" }
 # provider = { script = "~/.config/simstim/providers/gcp.sh" }
 ```
 
+`simstim config check` finds the mistakes in both files ([CLI spec, section 13](cli-spec.md#13-config-check-c9)). A `config.toml` that does not decode, or cannot be read, stops no command: each one prints one warning with the line, and uses the defaults. The launcher shows the warning as a notice. After an edit in its settings editor that breaks the file, the launcher keeps the settings it had. A `hosts.toml` that does not decode stops each command that reads it, with exit code 2.
+
 ## 8. Not built yet
 
 These parts of the spec are planned, and are not in the current build:
@@ -616,3 +739,21 @@ These parts of the spec are planned, and are not in the current build:
 - the ⧗ mark for hosts with a time limit (GCP IAP, AWS EICE);
 - the disk check in the add-host wizard's test step;
 - editing a host from host details.
+
+Parts of the exit codes are not built yet either. A prompt with input off, such as `host destroy` in a script, reads no answer as no and exits with 130, not 4. Task C4 of [the CLI plan](cli-plan.md) builds that. Until that plan builds policies and tiers, no command exits with 5.
+
+### Held network requests
+
+The policy sheet reads held network requests on its original accepted session
+connection. It keeps the complete bounded snapshot and draws held rows before
+ordinary rules, in yellow, with their opaque IDs. Matching masked labels never
+merge rows. Selection follows an unchanged ID across a refreshed row order.
+A zero-waiter request keeps its original deadline and says it waits for a retry.
+
+On a held row, `o` allows once, `enter` allows for this session, `r` allows for
+this repository, `f` allows for the session's profile, `x` refuses the selected
+opaque request and `ctrl+r` refreshes the complete snapshot. Delete cannot
+remove an ordinary rule through a held row. A failed or stale refresh retains
+visible stale state and blocks actions. Closing the sheet or changing its
+connection retires queued work; a late reply cannot replace another sheet's
+state. Older helpers supply no invented list.

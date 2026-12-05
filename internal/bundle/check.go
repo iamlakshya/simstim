@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"regexp"
 	"strings"
+
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // The last check (decision 0025). After the replacements, the bundle looks
@@ -16,7 +18,7 @@ import (
 // names, fingerprints and addresses.
 
 // placeholderRe matches what the replacements wrote, which the check skips.
-var placeholderRe = regexp.MustCompile(`<(?:host|addr|session|key|folder)-[0-9]+>|<(?:laptop|user|email|fingerprint|ssh-config|known-hosts)>|\(hidden\)`)
+var placeholderRe = regexp.MustCompile(`<(?:host|addr|session|key|folder)-[0-9]+>|<(?:laptop|user|email|fingerprint|ssh-config|known-hosts|secret)>|<secret:[a-z0-9-]+>|\(hidden\)`)
 
 // checkMode says what a check looks at.
 type checkMode int
@@ -40,6 +42,14 @@ func (s *Scrubber) checkPath(str string, fileName bool) string {
 }
 
 func (s *Scrubber) check(b []byte, mode checkMode) string {
+	for _, r := range s.secrets {
+		if len(r.Needle) > 0 && bytes.Contains(b, r.Needle) {
+			return KindSecret
+		}
+	}
+	if redact.HasTokenShape(b) {
+		return KindSecret
+	}
 	low := bytes.ToLower(placeholderRe.ReplaceAll(b, nil))
 	for _, h := range s.homes {
 		lh := bytes.ToLower(h)

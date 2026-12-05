@@ -1,0 +1,38 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Managed machine identifier."
+    },
+    "output": {
+      "type": "string",
+      "description": "Trimmed output from a provider script."
+    },
+    "provider": {
+      "type": "string",
+      "description": "Managed machine provider name."
+    },
+    "state": {
+      "type": "string",
+      "description": "Machine state such as running, stopped, starting or missing."
+    }
+  },
+  "$id": "urn:schema:v1:host_status",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host provider status",
+  "description": "Machine or provider-script status for one host.",
+  "required": [
+    "v",
+    "host"
+  ]
+}

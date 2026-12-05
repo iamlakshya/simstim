@@ -7,8 +7,25 @@ title: "simstim ports"
 List the TCP ports a session's processes listen on.
 
 ```text
-simstim ports <host>/<session>
+simstim ports <host>/<session> [flags]
 ```
+
+Lists the TCP ports a session's processes listen on. Pass `--open` &lt;port&gt; to open the port in your browser at `http://<id>.localhost:<local-port>`. If this laptop is already forwarding that port (from an active attach or forward command), ports `--open` reuses it and exits. Otherwise it forwards the port until you press Ctrl+C.
+
+## Examples
+
+```sh
+simstim ports my-vps/auth-fix
+simstim ports my-vps/auth-fix --json
+simstim ports my-vps/auth-fix --open 3000
+```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--open <port>` | open the forwarded URL for a port in your browser |
 
 ## Flags from the parent command
 
@@ -16,5 +33,7 @@ simstim ports <host>/<session>
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
 
 See [all commands](_index.md).

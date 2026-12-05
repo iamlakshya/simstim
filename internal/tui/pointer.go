@@ -44,6 +44,9 @@ func (m *Model) nthSession(n int) int {
 }
 
 func (m *Model) onClick(msg tea.MouseClickMsg) tea.Cmd {
+	if m.transferInputBlocked() {
+		return nil
+	}
 	mouse := msg.Mouse()
 	if mouse.Button != tea.MouseLeft {
 		return nil
@@ -60,6 +63,17 @@ func (m *Model) onClick(msg tea.MouseClickMsg) tea.Cmd {
 		return nil
 	}
 	i := g.top + mouse.Y - g.listY
+	if m.prompt != nil && m.prompt.mode == promptSearch {
+		rs := m.results()
+		if i < 0 || i >= len(rs) {
+			return nil
+		}
+		if i == m.prompt.sel {
+			return m.openSearchResult(rs[i])
+		}
+		m.prompt.sel = i
+		return nil
+	}
 	if m.screen == scrHosts {
 		vh := m.visibleHosts()
 		if i >= len(vh) {
@@ -111,12 +125,27 @@ func (m *Model) clickModal(x, y int) tea.Cmd {
 }
 
 func (m *Model) onWheel(msg tea.MouseWheelMsg) tea.Cmd {
+	if m.transferInputBlocked() {
+		return nil
+	}
 	key := map[tea.MouseButton]string{tea.MouseWheelUp: "up", tea.MouseWheelDown: "down"}[msg.Mouse().Button]
 	if key == "" {
 		return nil
 	}
 	switch d := m.modal.(type) {
 	case nil:
+		if m.prompt != nil && m.prompt.mode == promptSearch {
+			rs := m.results()
+			if len(rs) == 0 {
+				return nil
+			}
+			if key == "up" {
+				m.prompt.sel = max(m.prompt.sel-1, 0)
+			} else {
+				m.prompt.sel = min(m.prompt.sel+1, len(rs)-1)
+			}
+			return nil
+		}
 		if m.rename == nil && len(m.hosts) > 0 {
 			m.navKey(key)
 		}

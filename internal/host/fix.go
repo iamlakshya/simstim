@@ -2,14 +2,15 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -38,7 +39,15 @@ type fixItem struct {
 // Fixes lists the problems the doctor can fix on this host. With a.Apply it
 // runs the fixes named in a.IDs, and reports how each went.
 func Fixes(a api.FixArgs) []api.Fix {
-	items := findFixes(a)
+	return FixesContext(context.Background(), a)
+}
+
+// FixesContext is Fixes bounded by ctx and per-command deadlines.
+func FixesContext(ctx context.Context, a api.FixArgs) []api.Fix {
+	if ctx.Err() != nil {
+		return nil
+	}
+	items := findFixes(ctx, a)
 	out := make([]api.Fix, 0, len(items))
 	want := map[string]bool{}
 	for _, id := range a.IDs {
@@ -46,7 +55,9 @@ func Fixes(a api.FixArgs) []api.Fix {
 	}
 	for _, it := range items {
 		if a.Apply && want[it.ID] && !it.Manual {
-			if err := it.run(); err != nil {
+			if err := ctx.Err(); err != nil {
+				it.Error = err.Error()
+			} else if err := it.run(); err != nil {
 				it.Error = err.Error()
 			} else {
 				it.Done = true
@@ -57,49 +68,69 @@ func Fixes(a api.FixArgs) []api.Fix {
 	return out
 }
 
-func findFixes(a api.FixArgs) []fixItem {
+func findFixes(ctx context.Context, a api.FixArgs) []fixItem {
 	var out []fixItem
-	if SystemdUser() {
-		out = append(out, lingerFix()...)
-		out = append(out, restoreUnitFix()...)
+	if SystemdUser() { //nolint:contextcheck // SystemdUser uses bounded internal probes
+		out = append(out, lingerFix(ctx)...)
+		out = append(out, restoreUnitFix(ctx)...)
 	}
-	out = append(out, terminfoFix(a.Terminfo["xterm-ghostty"])...)
+	out = append(out, terminfoFixContext(ctx, a.Terminfo["xterm-ghostty"])...)
 	out = append(out, currentLinkFix()...)
-	out = append(out, staleSocketsFix()...)
-	out = append(out, oldHelpersFix()...)
+	out = append(out, staleSocketsFix(ctx)...)
+	out = append(out, oldHelpersFix()...) //nolint:contextcheck // oldHelpersFix uses bounded socket checks
+	out = append(out, oldRuntimeFix(ctx)...)
+	out = append(out, bwrapFixContext(ctx)...)
+	out = append(out, kvmFixContext(ctx)...)
+	out = append(out, nitroFixContext(ctx)...)
 	return out
 }
 
-func lingerFix() []fixItem {
-	if lingerOn() {
+func lingerFix(ctx context.Context) []fixItem {
+	if lingerOnContext(ctx) {
 		return nil
 	}
 	u, err := user.Current()
-	if err != nil {
+	if err != nil || u == nil || strings.TrimSpace(u.Username) == "" {
 		return nil
 	}
 	cmd := "loginctl enable-linger " + u.Username
 	return []fixItem{{Fix: api.Fix{ID: "linger", Problem: "linger is off, so sessions stop when your last login on the host ends",
 		Action: "turn on linger for " + u.Username + " with loginctl, without sudo; if the host needs root for it, the fix says so", Command: cmd},
 		run: func() error {
-			out, err := exec.CommandContext(context.Background(), "loginctl", "enable-linger", u.Username).CombinedOutput()
-			if err == nil && lingerOn() {
+			if err := RecordFootprintContext(ctx, FootprintEntry{Kind: FootprintLinger, Target: u.Username, Before: "off"}); err != nil {
+				return fmt.Errorf("record host footprint before enabling linger: %w", err)
+			}
+			out, err := runBoundedCombinedOutput(ctx, "loginctl", "enable-linger", u.Username)
+			if err == nil && lingerOnContext(ctx) {
 				return nil
 			}
 			return fmt.Errorf("loginctl refused (%s). It needs root on this host: run sudo %s", strings.TrimSpace(string(out)), cmd)
 		}}}
 }
 
-func restoreUnitFix() []fixItem {
+func restoreUnitFix(ctx context.Context) []fixItem {
+	if ctx.Err() != nil {
+		return nil
+	}
+	dir := unitDir()
+	if dir == "" || !filepath.IsAbs(dir) {
+		return nil
+	}
 	home, _ := os.UserHomeDir()
-	path := filepath.Join(home, ".config", "systemd", "user", restoreUnit())
+	path := filepath.Join(dir, restoreUnit())
 	problem := ""
 	if b, err := os.ReadFile(path); err != nil {
 		problem = "the unit that restores sessions after a restart is missing"
 	} else if string(b) != restoreUnitText() {
 		problem = "the unit that restores sessions after a restart is out of date"
-	} else if out, _ := exec.CommandContext(context.Background(), "systemctl", "--user", "is-enabled", restoreUnit()).Output(); strings.TrimSpace(string(out)) != "enabled" {
-		problem = "the unit that restores sessions after a restart is not enabled"
+	} else {
+		out, err := runBoundedOutput(ctx, 4<<10, "systemctl", "--user", "is-enabled", restoreUnit())
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil || strings.TrimSpace(string(out)) != "enabled" {
+			problem = "the unit that restores sessions after a restart is not enabled"
+		}
 	}
 	if problem == "" {
 		return nil
@@ -107,7 +138,7 @@ func restoreUnitFix() []fixItem {
 	return []fixItem{{Fix: api.Fix{ID: "restore-unit", Problem: problem,
 		Action: "write " + homeRel(path, home) + " and enable it", Command: "systemctl --user enable " + restoreUnit()},
 		run: func() error {
-			if c := InstallRestoreUnit(); !c.OK {
+			if c := InstallRestoreUnitContext(ctx); !c.OK {
 				return fmt.Errorf("%s", c.Detail)
 			}
 			return nil
@@ -115,8 +146,12 @@ func restoreUnitFix() []fixItem {
 }
 
 func terminfoFix(src string) []fixItem {
+	return terminfoFixContext(context.Background(), src)
+}
+
+func terminfoFixContext(ctx context.Context, src string) []fixItem {
 	const name = "xterm-ghostty"
-	if HasTerminfo(name) {
+	if HasTerminfoContext(ctx, name) {
 		return nil
 	}
 	f := api.Fix{ID: "terminfo", Problem: "Ghostty's terminfo (" + name + ") is missing, so sessions use xterm-256color and lose some of Ghostty's features"}
@@ -128,7 +163,7 @@ func terminfoFix(src string) []fixItem {
 	}
 	f.Action = "compile this computer's " + name + " entry into ~/.terminfo on the host"
 	f.Command = "tic -x -o ~/.terminfo <the entry>"
-	return []fixItem{{Fix: f, run: func() error { return installTerminfo(src) }}}
+	return []fixItem{{Fix: f, run: func() error { return installTerminfoNamedContext(ctx, name, src) }}}
 }
 
 // helperDirs lists the installed helper versions, newest first.
@@ -195,28 +230,134 @@ func currentLinkFix() []fixItem {
 		}}}
 }
 
-func staleSocketsFix() []fixItem {
-	dir := filepath.Join(paths.RuntimeDir(), "s")
-	entries, _ := os.ReadDir(dir)
-	var stale []string
-	for _, e := range entries {
-		p := filepath.Join(dir, e.Name())
-		if e.Type()&os.ModeSocket == 0 || !strings.HasSuffix(e.Name(), ".sock") {
-			continue
+type staleSocketCandidate struct {
+	path      string
+	sessionID string
+	inode     uint64
+}
+
+func isStaleSocketDialErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
+// staleSocketsFix finds the session sockets (s/) and hook sockets (h/) that
+// nothing answers on.
+func staleSocketsFix(ctx context.Context) []fixItem {
+	if ctx.Err() != nil {
+		return nil
+	}
+	dir := paths.RuntimeDir()
+	var stale []staleSocketCandidate
+	var pathsList []string
+	for _, sub := range []string{"s", "h"} {
+		entries, _ := os.ReadDir(filepath.Join(dir, sub))
+		for _, e := range entries {
+			if ctx.Err() != nil {
+				return nil
+			}
+			p := filepath.Join(dir, sub, e.Name())
+			if e.Type()&os.ModeSocket == 0 || !strings.HasSuffix(e.Name(), ".sock") {
+				continue
+			}
+			fi, lerr := os.Lstat(p)
+			if lerr != nil || fi.Mode()&os.ModeSocket == 0 {
+				continue
+			}
+			d := net.Dialer{Timeout: 300 * time.Millisecond}
+			c, err := d.DialContext(ctx, "unix", p)
+			if err == nil {
+				c.Close()
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			if !isStaleSocketDialErr(err) {
+				continue
+			}
+			sid := strings.TrimSuffix(e.Name(), ".sock")
+			if !validID(sid) {
+				sid = ""
+			}
+			stale = append(stale, staleSocketCandidate{
+				path:      p,
+				sessionID: sid,
+				inode:     fileInode(fi),
+			})
+			pathsList = append(pathsList, p)
 		}
-		d := net.Dialer{Timeout: 300 * time.Millisecond}
-		if c, err := d.DialContext(context.Background(), "unix", p); err == nil {
-			c.Close()
-			continue
-		}
-		stale = append(stale, p)
 	}
 	if len(stale) == 0 {
 		return nil
 	}
 	return []fixItem{{Fix: api.Fix{ID: "sockets", Problem: plural(len(stale), "stale session socket", "stale session sockets") + " with no session behind them, in " + homeRel(dir, ""),
-		Action: "remove them; no running session uses them", Command: "rm " + strings.Join(stale, " ")},
-		run: func() error { return removeAll(stale, os.Remove) }}}
+		Action: "remove them; no running session uses them", Command: "rm " + strings.Join(pathsList, " ")},
+		run: func() error { return removeStaleSockets(ctx, stale) }}}
+}
+
+func removeStaleSockets(ctx context.Context, list []staleSocketCandidate) error {
+	var failed []string
+	for _, cand := range list {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := removeOneStaleSocket(ctx, cand); err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			failed = append(failed, err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%s", strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+func removeOneStaleSocket(ctx context.Context, cand staleSocketCandidate) error {
+	if cand.sessionID != "" {
+		unlock, lerr := lockSessionWaitContext(ctx, cand.sessionID, 500*time.Millisecond)
+		switch {
+		case lerr == nil:
+			defer unlock()
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case isProtoErrorCode(lerr, "not_found") || errors.Is(lerr, os.ErrNotExist):
+			// Orphan socket whose session directory is already gone.
+		default:
+			// Session lifecycle operation is active or unreadable; leave socket untouched.
+			return nil
+		}
+	}
+	fi, err := os.Lstat(cand.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat socket %s: %w", cand.path, err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return nil
+	}
+	if cand.inode != 0 && fileInode(fi) != cand.inode {
+		return nil
+	}
+	d := net.Dialer{Timeout: 300 * time.Millisecond}
+	c, err := d.DialContext(ctx, "unix", cand.path)
+	if err == nil {
+		c.Close()
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !isStaleSocketDialErr(err) {
+		return nil
+	}
+	if err := os.Remove(cand.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove socket %s: %w", cand.path, err)
+	}
+	return nil
 }
 
 func oldHelpersFix() []fixItem {
@@ -257,15 +398,4 @@ func removeAll(list []string, rm func(string) error) error {
 		return fmt.Errorf("%s", strings.Join(failed, "; "))
 	}
 	return nil
-}
-
-// homeRel writes a path under home as ~/…, for the user.
-func homeRel(p, home string) string {
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	if rest, ok := strings.CutPrefix(p, home+"/"); ok && home != "" {
-		return "~/" + rest
-	}
-	return p
 }

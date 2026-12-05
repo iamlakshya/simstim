@@ -55,7 +55,11 @@ func (m *Model) viewFirstRun() string {
 	}
 	lines = append(lines, "")
 	if m.since(m.epoch) >= keysAt || !m.motion {
-		lines = append(lines, center(welcomeLine([]hint{{"enter", "set up"}, {"a", add}, {"ctrl+o", "commands"}, {"?", "keys"}}, m.width-4)))
+		hints := []hint{{"enter", "set up"}}
+		hints = m.appendCmdHint(hints, "host: add", add)
+		hints = m.appendCmdHint(hints, "view: commands", "commands")
+		hints = m.appendCmdHint(hints, "view: shortcuts", "keys")
+		lines = append(lines, center(welcomeLine(hints, m.width-4)))
 	} else {
 		lines = append(lines, "")
 	}

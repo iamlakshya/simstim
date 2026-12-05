@@ -23,6 +23,9 @@ func (s *Sanitizer) Feed(p []byte) []byte {
 // Flush returns any buffered incomplete sequence, unchanged.
 func (s *Sanitizer) Flush() []byte { return s.p.Flush() }
 
+// Pending reports whether an incomplete escape sequence is buffered.
+func (s *Sanitizer) Pending() bool { return s.p.Pending() }
+
 // IsQuery reports whether a token asks the terminal for a reply.
 func IsQuery(t Token) bool {
 	switch t.Kind {
@@ -49,16 +52,7 @@ func IsQuery(t Token) bool {
 		}
 		return false
 	case OSC:
-		// Colour, clipboard, status and pointer queries end with "?".
-		if bytes.HasSuffix(t.Payload, []byte("?")) || bytes.Contains(t.Payload, []byte(";?;")) {
-			return true
-		}
-		// Kitty's notification protocol asks for capabilities with p=? in its metadata.
-		if rest, ok := bytes.CutPrefix(t.Payload, []byte("99;")); ok {
-			meta, _, _ := bytes.Cut(rest, []byte(";"))
-			return bytes.Contains(meta, []byte("p=?"))
-		}
-		return false
+		return isOSCQuery(t.Payload)
 	case DCS:
 		// XTGETTCAP (DCS + q) and DECRQSS (DCS $ q).
 		return bytes.HasPrefix(t.Payload, []byte("+q")) || bytes.HasPrefix(t.Payload, []byte("$q"))
@@ -68,4 +62,70 @@ func IsQuery(t Token) bool {
 	default:
 		return false
 	}
+}
+
+// isOSCQuery reports whether an OSC payload asks the terminal for a reply.
+// Commands that carry arbitrary text (such as titles and notifications) never
+// ask for a reply and are kept unchanged even when their text ends with "?".
+func isOSCQuery(payload []byte) bool {
+	num, rest, ok := bytes.Cut(payload, []byte(";"))
+	if !ok {
+		return false
+	}
+	switch string(num) {
+	case "4", "5":
+		// Palette and special colour queries: idx;val pairs where a value is "?".
+		return oscPairHasQuery(rest)
+	case "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "60", "61":
+		// Dynamic colour queries (10..19) and allowed-operations queries (60..61).
+		return oscFieldHasQuery(rest)
+	case "21":
+		// Kitty colour query: key=? pairs.
+		return oscKVHasQuery(rest)
+	case "22", "50":
+		// Pointer shape (22;?, 22;?name) and font (50;?, 50;?#n) queries.
+		return bytes.HasPrefix(rest, []byte("?"))
+	case "52":
+		// Clipboard query: OSC 52 ; selection ; ?
+		_, data, hasData := bytes.Cut(rest, []byte(";"))
+		return hasData && bytes.Equal(data, []byte("?"))
+	case "99":
+		// Kitty's notification protocol asks for capabilities with p=? in its metadata.
+		meta, _, _ := bytes.Cut(rest, []byte(";"))
+		for part := range bytes.SplitSeq(meta, []byte(":")) {
+			if bytes.Equal(part, []byte("p=?")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func oscFieldHasQuery(rest []byte) bool {
+	for field := range bytes.SplitSeq(rest, []byte(";")) {
+		if bytes.Equal(field, []byte("?")) {
+			return true
+		}
+	}
+	return false
+}
+
+func oscPairHasQuery(rest []byte) bool {
+	i := 0
+	for field := range bytes.SplitSeq(rest, []byte(";")) {
+		if i%2 == 1 && bytes.Equal(field, []byte("?")) {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+func oscKVHasQuery(rest []byte) bool {
+	for field := range bytes.SplitSeq(rest, []byte(";")) {
+		if bytes.HasSuffix(field, []byte("=?")) {
+			return true
+		}
+	}
+	return false
 }

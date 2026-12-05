@@ -3,63 +3,32 @@
 // and the real bridge in the test's own process. Only tests import it.
 //
 // The holders are the test binary itself, started again with the helper's
-// own arguments ("holder <id>", "hook <event>"): a test binary that uses this
-// package calls Main from its TestMain. No systemd is used: holders start
-// detached, as they do in a container.
+// own arguments ("holder <id>", "hook <event>"), and so are the children
+// that run git ("git-op <op>"): a test binary that uses this package calls
+// Main from its TestMain. No systemd is used: holders start detached, as
+// they do in a container, and git runs without a scope.
 package hosttest
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
-	"syscall"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
-
-// Main runs the tests, or acts as the host helper when the binary was
-// started as one: "holder <id>", "hook <event> [args]" or "keytest". Call it
-// from TestMain.
-func Main(m *testing.M) {
-	if len(os.Args) >= 3 {
-		switch os.Args[1] {
-		case "holder":
-			if err := host.RunHolder(os.Args[2]); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			os.Exit(0)
-		case "hook":
-			host.RunHook(os.Args[2], os.Args[3:])
-			os.Exit(0)
-		}
-	}
-	if len(os.Args) == 2 && os.Args[1] == "keytest" {
-		if err := host.KeyTest(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
-	flag.Parse()
-	// Child processes write their coverage where this binary writes its
-	// own, so `go test -cover` counts the code that holders run too.
-	if f := flag.Lookup("test.gocoverdir"); f != nil && f.Value.String() != "" {
-		_ = os.Setenv("GOCOVERDIR", f.Value.String())
-	}
-	os.Exit(m.Run())
-}
 
 // Host is one host's folders, in a temporary place that the test owns.
 type Host struct {
@@ -100,8 +69,25 @@ func New(t testing.TB) *Host {
 	// A data race in a holder is written here, and fails the test. The
 	// race detector's pause at exit would slow every holder down.
 	t.Setenv("GORACE", "log_path="+filepath.Join(root, "race")+" atexit_sleep_ms=0")
+	// Registered before the cleanup below, so they are undone after it: the
+	// cleanup deletes the sessions from outside every session with test hooks active.
+	t.Cleanup(applyTestHooks())
+	outside(t)
 	t.Cleanup(h.cleanup)
 	return h
+}
+
+// outside makes this test's process look, to the helper's own check
+// (host.CheckCaller), like a login shell outside every session, on a host
+// with a systemd user manager, until the test ends. So the tests pass even
+// when they run inside a session's unit. InSession says otherwise.
+func outside(t testing.TB) {
+	uid := os.Getuid()
+	cgroup := fmt.Sprintf("0::/user.slice/user-%d.slice/session-1.scope\n", uid)
+	self, ns := host.SelfCgroup, host.CgroupNamespaces
+	host.SelfCgroup = func() ([]byte, error) { return []byte(cgroup), nil }
+	host.CgroupNamespaces = func() (string, string, error) { return "cgroup:[1]", "cgroup:[1]", nil }
+	t.Cleanup(func() { host.SelfCgroup, host.CgroupNamespaces = self, ns })
 }
 
 // systemPath is a $PATH of the system's folders, and of the folders of the
@@ -120,21 +106,7 @@ func systemPath() string {
 // must fit in about 100 bytes, and t.TempDir's names are long.
 func shortTempDir(t testing.TB) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ht")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(dir) > 60 {
-		_ = os.RemoveAll(dir)
-		if dir, err = os.MkdirTemp("/tmp", "ht"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return testhome.TempDir(t, "ht")
 }
 
 // Install puts a copy of the test binary where the client installs the
@@ -201,30 +173,81 @@ func (h *Host) HolderLog(id string) string {
 // exit, so that none outlives the test and each writes its coverage.
 func (h *Host) cleanup() {
 	entries, _ := os.ReadDir(paths.SessionsDir())
+	manifests := make(map[string]*host.Manifest, len(entries))
+	ids := make([]string, 0, len(entries))
 	for _, e := range entries {
 		id := e.Name()
 		m, err := host.LoadManifest(id)
 		if err != nil {
 			continue
 		}
-		if h.t.Failed() {
-			h.t.Logf("holder log of %s:\n%s", id, h.HolderLog(id))
-		}
-		pid := m.Run.HolderPID
-		if p := livePID(id); p > 0 {
-			pid = p
-		}
-		if _, err := host.Delete(id); err != nil {
-			h.t.Errorf("delete %s: %v", id, err)
-		}
-		if err := Reap(pid, 10*time.Second); err != nil {
-			h.t.Errorf("session %s: %v", id, err)
-		}
+		manifests[id] = m
+		ids = append(ids, id)
 	}
+
+	// Collect failure diagnostics before deleting any session so a primary
+	// session's deleteSandboxChildren never races with reading a child's logs.
+	if h.t.Failed() {
+		h.logFailedSessions(ids, manifests)
+	}
+
+	// Delete only top-level sessions and orphaned children whose parent is not
+	// present; each primary removes its own SandboxOf children inside host.Delete.
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		errs []string
+	)
+	for _, id := range ids {
+		m := manifests[id]
+		if m.SandboxOf != "" && m.SandboxOf != id {
+			if _, hasParent := manifests[m.SandboxOf]; hasParent {
+				continue
+			}
+		}
+		wg.Add(1)
+		go func(id string, holderPID int) {
+			defer wg.Done()
+			pid := holderPID
+			if p := livePID(id); p > 0 {
+				pid = p
+			}
+			if _, err := host.Delete(id); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Sprintf("delete %s: %v", id, err))
+				mu.Unlock()
+			}
+			if err := Reap(pid, 10*time.Second); err != nil {
+				mu.Lock()
+				errs = append(errs, fmt.Sprintf("session %s: %v", id, err))
+				mu.Unlock()
+			}
+		}(id, m.Run.HolderPID)
+	}
+	wg.Wait()
+	for _, msg := range errs {
+		h.t.Error(msg)
+	}
+	reapEnvChildren(h.Root, 5*time.Second)
 	reports, _ := filepath.Glob(filepath.Join(h.Root, "race.*"))
 	for _, r := range reports {
 		b, _ := os.ReadFile(r)
 		h.t.Errorf("a child process found a data race:\n%s", b)
+	}
+}
+
+func (h *Host) logFailedSessions(ids []string, manifests map[string]*host.Manifest) {
+	for _, id := range ids {
+		m := manifests[id]
+		if strings.Contains(m.Status.Reason, "disk_full") {
+			h.t.Errorf("session %s stopped for disk_full: %s", id, m.Status.Reason)
+		}
+		if log := h.HolderLog(id); log != "" {
+			h.t.Logf("holder log of %s:\n%s", id, log)
+		}
+		if b, err := os.ReadFile(paths.SupervisorLog(id)); err == nil && len(b) > 0 {
+			h.t.Logf("supervisor log of %s:\n%s", id, b)
+		}
 	}
 }
 
@@ -252,42 +275,37 @@ func livePID(id string) int {
 	return m.Run.HolderPID
 }
 
-// Reap waits until the process pid has exited, and reaps it when it is a
-// child of this process. After the timeout it kills the process.
-func Reap(pid int, timeout time.Duration) error {
-	if pid <= 0 {
-		return nil
+// OldName gives the session id the name name in its manifest, as a helper
+// before names were checked could: a name that new and rename now refuse,
+// such as one that looks like an ID. It stops the session's holder first,
+// so that no later save of the holder puts the old name back. The session
+// stays, with its agent ended.
+func OldName(t testing.TB, id, name string) {
+	t.Helper()
+	if pid := livePID(id); pid > 0 {
+		_, _ = host.HolderRequest(id, "kill", nil, 3*time.Second)
+		if err := Reap(pid, 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var ws syscall.WaitStatus
-		if _, err := syscall.Wait4(pid, &ws, 0, nil); err == nil || !errors.Is(err, syscall.ECHILD) {
-			return
-		}
-		// Not a child of this process: wait until it is gone.
-		for syscall.Kill(pid, 0) == nil {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-time.After(timeout):
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		return fmt.Errorf("process %d did not exit within %s", pid, timeout)
+	m, err := host.LoadManifest(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Name = name
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// WaitFor polls cond until it is true, or fails the test after timeout.
-func WaitFor(t testing.TB, timeout time.Duration, what string, cond func() bool) {
+// SkipOnGit254 skips a test whose session makes a worktree, or counts the
+// changed files of its repository, when this machine's git is 2.54.x: the
+// helper refuses that git for a step that fires hooks (spec 19.3).
+func SkipOnGit254(t testing.TB) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out after %s waiting for %s", timeout, what)
-		}
-		time.Sleep(20 * time.Millisecond)
+	out, _ := exec.CommandContext(context.Background(), "git", "version").Output()
+	if regexp.MustCompile(`^git version 2\.54(\.|\s|$)`).Match(out) {
+		t.Skip("the helper refuses git 2.54 for a step that fires hooks")
 	}
 }
 
@@ -307,4 +325,17 @@ func (h *Host) Script(name, body string) string {
 		h.t.Fatal(err)
 	}
 	return p
+}
+
+// InSession makes this test's process look, to the helper's own check
+// (host.CheckCaller), like a program in the unit of session id, until the
+// test ends. It overrides New's outside. Holders that the test starts are
+// other processes: they keep their own cgroup.
+func InSession(t testing.TB, id string) {
+	t.Helper()
+	uid := os.Getuid()
+	cgroup := fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/%s/%s\n", uid, uid, brand.Slice, host.UnitName(id))
+	old := host.SelfCgroup
+	host.SelfCgroup = func() ([]byte, error) { return []byte(cgroup), nil }
+	t.Cleanup(func() { host.SelfCgroup = old })
 }
