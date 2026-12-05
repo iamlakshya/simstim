@@ -9,7 +9,7 @@ flowchart LR
     child1("Child session 1\nown ID & branch")
     child2("Child session 2\nown ID & branch")
 
-    cp_op{{"Auto-checkpoint\nsave after each turn"}}
+    cp_op{{"Auto checkpoint\nsave after turn"}}
     snap["Saved checkpoints\n1 to 10 on disk"]
 
     parent -->|pause writes| fork_op

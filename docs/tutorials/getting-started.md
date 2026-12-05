@@ -9,7 +9,8 @@ A few words this page uses:
 - **Host:** a Linux machine you own where agents run (a VPS, a cloud VM, a machine at home, or a Linux VM on an Apple silicon Mac).
 - **Helper (`simstim-host`):** a small program the client installs in your home folder on the host. It opens no network port.
 - **Session:** one terminal program (an agent or a shell) running on a host. It keeps running when you close your laptop or lose Wi-Fi.
-- **Sandbox wall:** isolation around a session (`process`, `gvisor` or `microvm`) so the agent sees only its workspace (`/work`) and cannot read your host home folder or SSH keys.
+- **Sandbox wall:** isolation around a session (`process`, `gvisor` or `microvm`) so the agent sees only its workspace (`/work`) and a pinned OCI image (a standard Linux container filesystem), never your host home folder or SSH keys.
+- **Linger:** a Linux systemd setting (`loginctl enable-linger`) that keeps your user's background services alive after you log out of SSH. `simstim host add` turns it on for you.
 
 ## What you need
 
@@ -144,11 +145,11 @@ New sessions start inside the host's pinned sandbox wall by default (`process`, 
 
 By default, a walled session has full outbound internet and LAN access through the host's egress process (`preset = "open"`, `network.lan = true`), while the host's own interfaces, loopback, link-local, cloud metadata and direct connections to model API hosts stay refused. For untrusted repositories or shared networks, narrow access with `--preset balanced`, `--preset locked`, or `network.lan = false` ([network policy](../how-to/policy.md)).
 
-To start Claude Code directly and attach straight away:
+Once you have wired your Claude subscription or API key ([run a sandboxed agent](sandboxed-agent.md#3-wire-your-subscription-outside-the-sandbox)), you can start Claude Code directly and attach straight away (use `--seed .` from a local git folder, or `--dir ~/src/app --mkdir` on a `process` or `gvisor` host):
 
 <!-- test: help (opens the session) -->
 ```sh
-simstim new my-server --agent claude --memory 512M --dir ~/src/app --mkdir
+simstim new my-server --agent claude --memory 512M --seed .
 ```
 
 ## 4. Attach, detach and come back

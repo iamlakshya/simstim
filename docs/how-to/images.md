@@ -99,8 +99,7 @@ Before keeping a saved image, the host runs four checks:
 - **Memory and disk isolation:** on hosts with a `systemd` user manager, the jailed converter runs in its own `512 MiB` memory-capped scope (`OOMPolicy=kill`, swap off) outside the session's cgroup so saving never OOM-kills a small `512 MiB` microVM. Free memory and disk space are verified before touching the session; insufficient headroom stops early with `image_no_room` while leaving the session running.
 - **Change review:** edits to shell startup files, git configuration or templates, directories on `PATH` or `~/.local/bin`, `systemd` units, cron files, dynamic loader config (`/etc/ld.so.preload`, `/etc/ld.so.conf.d/`) and setuid/setgid binaries are flagged for review. Confirm interactively or pass `--allow-flagged` to keep a flagged image; otherwise the staged image is deleted with `image_flagged`. Unkept staged saves are pruned after one hour.
 
-> [!NOTE]
-> Each agent's `LoginFiles` are omitted at their standard paths so an in-sandbox login does not enter the saved image there. A copy of credentials saved at some other path can still enter the image because the secret scan knows only values from your laptop and the gateway. Treat every saved image as private to its host.
+> **Note:** Each agent's `LoginFiles` are omitted at their standard paths so an in-sandbox login does not enter the saved image there. A copy of credentials saved at some other path can still enter the image because the secret scan knows only values from your laptop and the gateway. Treat every saved image as private to its host.
 
 Saved images stay local to the host that created them. Your laptop pins the saved image's SHA-256 digest and dm-verity root hash in `images.lock` with `host_id` set to that host, marks it `made on <host>` in `image ls`, `show` and the launcher, and refuses to start it on another host (`image_elsewhere`). Pass `--replace` to overwrite an existing saved image name on the same host:
 

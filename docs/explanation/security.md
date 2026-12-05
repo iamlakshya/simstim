@@ -163,7 +163,7 @@ When an agent inside a sandbox fetches a web page or installs a package, it cann
 
 ## The model gateway and where keys live
 
-![Your laptop sends API keys over SSH into the egress gateway's RAM on the trusted side of the host. Inside the sandbox wall, the agent holds only a placeholder and routes traffic over the private link. The gateway adds real keys on /gw/<route>, forwards allowed internet traffic after IP and SNI checks, and refuses direct model CONNECT requests and host, loopback or cloud metadata addresses.](../images/gateway-and-egress.svg)
+![Your laptop sends API keys over SSH into the egress gateway's RAM on the trusted side of the host. Inside the sandbox wall, the agent holds only a placeholder and routes traffic over the private link. The gateway adds real keys on its model route, forwards allowed internet traffic after checking the destination IP and hostname, and refuses direct model connections and host, loopback or cloud metadata addresses.](../images/gateway-and-egress.svg)
 
 Model API hosts (`api.anthropic.com`, `api.openai.com`, `chatgpt.com`) are never allowed for direct `CONNECT`, plain HTTP forwarding, transparent splice or guest DNS, even under `preset = "open"` or an explicit allow rule ([decision 0057](../contributing/decisions/0057-model-gateway-route.md), [isolation spec 7.3](../contributing/isolation-spec.md#73-secrets)). A key planted inside a sandbox cannot contact the provider directly.
 

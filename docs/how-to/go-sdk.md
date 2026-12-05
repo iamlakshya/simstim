@@ -2,8 +2,7 @@
 
 Use the Go SDK (`github.com/iamlakshya/simstim/sdk`) when you want a Go program, internal dashboard or automation tool to list hosts, start sessions, peek at screens or stream live events with typed Go structs instead of shelling out and parsing CLI text. Under the hood, the SDK launches [`simstim api --stdio`](stdio-api.md) as a child process and speaks newline-delimited JSON-RPC 2.0 over stdin and stdout — nothing listens on a network port or Unix socket.
 
-> [!NOTE]
-> The Go SDK (`github.com/iamlakshya/simstim/sdk`) is **v0 (experimental)** ([decision 0066](../contributing/decisions/0066-one-core-thin-adapters.md), [decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0069](../contributing/decisions/0069-stdio-json-rpc-api.md)). Its Go API may change before v1. The wire compatibility guarantee lives in the versioned schemas under `github.com/iamlakshya/simstim/schema`.
+> **Note:** The Go SDK (`github.com/iamlakshya/simstim/sdk`) is **v0 (experimental)** ([decision 0066](../contributing/decisions/0066-one-core-thin-adapters.md), [decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0069](../contributing/decisions/0069-stdio-json-rpc-api.md)). Its Go API may change before v1. The wire compatibility guarantee lives in the versioned schemas under `github.com/iamlakshya/simstim/schema`.
 
 ![Terminal output from a small Go program using the SDK to check supported capabilities and list three saved hosts alongside their sandbox level and trust setting.](../images/howto-go-sdk.svg)
 

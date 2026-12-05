@@ -1,20 +1,20 @@
 flowchart LR
   accTitle: Trust check and setup script execution before an agent starts
-  accDescr: Left to right flow. When starting a session in a repository with .simstim/setup, your laptop checks the SHA-256 hash of the repository scripts against setup-trust.json and asks before running a new or changed script. Once trusted, .worktreeinclude copies regular files, .simstim/setup runs inside the sandbox writing setup.log and a setup_done event, and then the agent starts.
+  accDescr: Left to right flow. When starting a session in a repository that has a setup script, your laptop checks its checksum against your saved trust decisions and asks before running any new or changed script. Once trusted, the setup script runs inside the sandbox, saves its log and then starts the agent.
 
-  laptop(["Your laptop\nSHA-256 trust check"])
+  laptop(["Your laptop\nchecksum trust check"])
 
   subgraph host["Your host"]
     subgraph wall["Sandbox wall"]
-      setup("Setup script\n.simstim/setup")
+      setup("Setup script\nprepares workspace")
       agent[["Agent\nstarts next"]]
-      setup -->|setup_done & setup.log| agent
+      setup -->|Finishes & logs| agent
     end
   end
 
   skip("Skipped\nuntil trusted")
 
-  laptop -->|Trusted hash| setup
+  laptop -->|Trusted| setup
   laptop -->|Declined or changed| skip
 
   classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d

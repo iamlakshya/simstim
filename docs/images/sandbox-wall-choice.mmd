@@ -1,17 +1,15 @@
-flowchart TD
+flowchart LR
   accTitle: How a host's pinned wall floor guards every new session
-  accDescr: Top to bottom decision diagram. host add probes the host and pins its strongest available wall as wall_floor, from microvm down through gvisor and process to none. When you run simstim new, a level at or above the floor starts cleanly; asking for a weaker level or none is refused with exit code 5 unless you pass --downgrade.
+  accDescr: Left to right decision flow. Adding a host checks which isolation walls it supports and pins the strongest one as its floor, from microVM down through gVisor and process to none. When you start a session, any level at or above that floor starts cleanly; asking for a weaker level or no wall is refused unless you explicitly confirm a downgrade.
 
-  probe(["simstim host add\nprobes host & pins wall_floor"])
-  levels["Wall levels (strongest first)\nmicrovm · gvisor · process · none"]
-  check{"Requested level\nvs wall_floor"}
-  allow("Starts walled\nat pinned floor or stronger")
-  deny("Refused (exit 5)\nunless --downgrade passed")
+  probe(["Add host\npins strongest wall"])
+  check{"Requested level\nvs host floor"}
+  allow("Starts walled\nat floor or stronger")
+  deny("Refused\nneeds explicit downgrade")
 
-  probe --> levels
-  levels --> check
+  probe --> check
   check -->|At or above floor| allow
-  check -->|Below floor or none| deny
+  check -->|Weaker or none| deny
 
   classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
   classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23

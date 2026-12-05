@@ -69,7 +69,7 @@ If you have several hosts and no default host, pass `--host` (or `--host auto` t
 simstim run --host my-server claude
 ```
 
-`simstim run claude` starts a walled session at the host's pinned sandbox floor (`process`, `gvisor` or `microvm`), seeds your folder into the sandbox, names the session after the folder (`my-app`), and attaches at once. Name any agent from the [agent table](../reference/agents.md) the same way, such as `simstim run codex` or `simstim run opencode`.
+`simstim run claude` starts a walled session at the host's pinned sandbox floor (`process`, `gvisor` or `microvm`), seeds your folder into the sandbox, names the session after the folder (`my-app`), and attaches at once. Name any agent from the [agent table](../reference/agents.md) the same way, such as `simstim run codex` or `simstim run opencode`. On a small 4 GB host, if you plan to run two sessions at the same time, set `memory = "512M"` (or `"1G"`) under `[sandbox]` in `config.toml`, because `run` takes the host's session ceiling when no cap is set.
 
 To carry an existing local Claude or Codex conversation from this folder into the new walled session and carry on from it, pass `--continue`:
 
@@ -117,12 +117,12 @@ simstim run claude
 
 Running `simstim run claude` again in that folder re-attaches to its remembered session. If the session stopped or Claude exited, it wakes or resumes the same session before attaching.
 
-To start a separate fresh session for the same folder instead of re-attaching, pass `--new` (optionally with `--wall`):
+To start a separate fresh session for the same folder instead of re-attaching, pass `--new` (optionally with `--wall` set to a level at or above the host's floor):
 
 <!-- test: help (starts a new interactive session) -->
 ```sh
 simstim run --new claude
-simstim run --new --wall process claude
+simstim run --new --wall microvm claude
 ```
 
 From any folder, the standard session commands inspect and control the same session:

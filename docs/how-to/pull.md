@@ -18,7 +18,7 @@ Changes: 1 file, +1 -0.
 Next: git diff HEAD...auth-fix
 ```
 
-![Guest init packs /work into a git bundle inside the sandbox; your laptop verifies it into a quarantine ref, runs fsck and a security diff review, and only then updates a local branch or applies edits.](../images/pull-quarantine-review.svg)
+![The sandbox packs workspace commits into a git bundle; your laptop verifies it in an isolated staging area, reviews it for unsafe files or hidden text, and only then updates a local branch or applies edits.](../images/pull-quarantine-review.svg)
 
 `pull` packs the session's branch as a git bundle (with hooks and fsmonitor turned off), streams it over the host's transport under the `sandbox.pull_max` cap (default `512M`, with per-host overrides in `hosts.toml`), checks it with `git bundle verify`, and fetches it into a quarantine ref (`refs/simstim/sessions/<host>/<id>/<branch>`) with `transfer.fsckObjects=true`, `fetch.fsckObjects=true` and `--no-tags`. By default neither working tree changes, and `pull` prints a diffstat and the next command to inspect what came back (`git diff HEAD...<branch>`). If recording the pulled commits on the host fails after the local update succeeds, `pull` reports the completed local change and exits non-zero (`record_pulled_failed`); re-running `pull` records the commits without redoing the local update.
 

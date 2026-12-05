@@ -2,12 +2,11 @@
 
 Use this guide when you are building an editor extension, dashboard or orchestration tool that wants to start sessions, stream live events and receive progress updates through **one** persistent child process — without opening any network port or spawning a new CLI process for every call.
 
-![A parent tool spawns simstim api --stdio as a child process and exchanges newline-delimited JSON-RPC 2.0 requests on stdin and replies plus notifications on stdout, with zero listening ports.](../images/stdio-api-framing.svg)
+![A parent tool starts a local child process and exchanges one JSON request or reply per line over standard input and output, with no listening ports.](../images/stdio-api-framing.svg)
 
 `simstim api --stdio` exposes an experimental **JSON-RPC 2.0** server (a simple request/response protocol over JSON) on standard input (`stdin`) and standard output (`stdout`). Nothing listens on a network port or Unix socket. The server reads one compact JSON object per line on stdin and writes one compact JSON object per line on stdout.
 
-> [!NOTE]
-> The stdio JSON-RPC API is **experimental** ([decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0069](../contributing/decisions/0069-stdio-json-rpc-api.md)). Its methods and stdio-specific result shapes are marked `experimental` in `api.discover` and `simstim api schema`, and may change between releases until promoted to stable.
+> **Note:** The stdio JSON-RPC API is **experimental** ([decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0069](../contributing/decisions/0069-stdio-json-rpc-api.md)). Its methods and stdio-specific result shapes are marked `experimental` in `api.discover` and `simstim api schema`, and may change between releases until promoted to stable.
 
 ## Start the server and discover methods
 

@@ -1,15 +1,15 @@
 flowchart TD
   accTitle: Six policy layers merge into one live egress policy
-  accDescr: Top to bottom stack. Six policy layers merge from broadest to narrowest: built-in presets and refused ranges, all-session config.toml, host settings in hosts.toml, matching repository sections and narrowing .simstim/sandbox.toml, named profiles, and per-session flags or live grants. Locks and deny rules always win before the merged policy swaps atomically into the session egress process.
+  accDescr: Top to bottom stack. Six policy layers merge from broadest to narrowest: built-in presets and refused ranges, global defaults for all sessions, per-host settings, repository rules, named profiles, and per-session flags or live approvals. Locks and deny rules always win before the merged policy swaps atomically into the session's egress gateway.
 
   l1["1. Built-in\npresets and refused ranges"]
-  l2["2. All sessions\nconfig.toml"]
-  l3["3. Host\nhosts.toml"]
-  l4["4. Repository\nconfig.toml + sandbox.toml"]
-  l5["5. Profile\n--profile name"]
-  l6["6. Session\nflags + live grants"]
+  l2["2. All sessions\nglobal defaults"]
+  l3["3. Host\nper-host settings"]
+  l4["4. Repository\nproject rules"]
+  l5["5. Profile\nnamed rule set"]
+  l6["6. Session\nflags + live approvals"]
   locks["Locks and denies\nalways win"]
-  egress{{"Egress process\natomic live swap"}}
+  egress{{"Egress gateway\natomic live swap"}}
 
   l1 --> l2 --> l3 --> l4 --> l5 --> l6 --> egress
   locks -.->|Refuses widening| egress

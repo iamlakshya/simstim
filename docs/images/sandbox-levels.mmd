@@ -1,6 +1,6 @@
 flowchart TD
   accTitle: The four sandbox wall levels from none up to microvm
-  accDescr: Top to bottom stack showing the four wall levels from weakest to strongest. Level 1 is none, which requires explicit downgrade and leaves host home, SSH keys and network open. Level 2 is process using bubblewrap, seccomp and Landlock, sharing the host kernel while hiding host files and adding the egress proxy. Level 3 is gvisor using pinned upstream runsc, adding a user-space kernel to intercept agent syscalls without needing KVM. Level 4 is microvm using Cloud Hypervisor on KVM, running a separate Linux guest kernel with dm-verity verified root images and a hard disk cap.
+  accDescr: Top to bottom stack showing the four wall levels from weakest to strongest. Level 1 is none, which requires explicit downgrade and leaves host home, SSH keys and network open. Level 2 is process using bubblewrap, seccomp and Landlock, sharing the host kernel while hiding host files and adding the egress proxy. Level 3 is gvisor, adding a user-space kernel to intercept agent syscalls without needing KVM. Level 4 is microvm using Cloud Hypervisor on KVM, running a separate Linux guest kernel with a verified read-only root image and a hard disk cap.
 
   subgraph l1["1. none (requires --downgrade)"]
     direction LR
@@ -12,14 +12,14 @@ flowchart TD
     n2("Shared host kernel") --- n2d["Hides host files and\nadds egress proxy"]
   end
 
-  subgraph l3["3. gvisor (pinned upstream runsc)"]
+  subgraph l3["3. gvisor (user-space kernel)"]
     direction LR
     n3("User-space kernel") --- n3d["Intercepts syscalls\nno KVM needed"]
   end
 
   subgraph l4["4. microvm (Cloud Hypervisor on KVM)"]
     direction LR
-    n4("Own Linux kernel") --- n4d["dm-verity rootfs and\nhard disk cap"]
+    n4("Own Linux kernel") --- n4d["Verified root disk and\nhard disk cap"]
   end
 
   l1 --> l2

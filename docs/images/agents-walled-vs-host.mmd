@@ -1,11 +1,11 @@
 flowchart LR
   accTitle: How agents run in walled sandboxes versus unwalled hosts
-  accDescr: Left to right comparison. In a walled session, the host verifies pinned agent releases by SHA-256 in its cache and mounts them read-only at /opt/agents with no host install needed. In an unwalled session, agents install and agents login run the vendor installer and login directly on the host in a watched session.
+  accDescr: Left to right comparison. In a walled session, the host verifies pinned agent releases by SHA-256 in its cache and mounts them read-only inside the sandbox with no host install needed. In an unwalled session, the vendor installer and login run directly on the host in a watched session.
 
   subgraph walled["Walled session (default)"]
     cache{{"Verified cache\nSHA-256 checked"}}
     subgraph wall["Sandbox wall"]
-      opt["/opt/agents\nread-only mount"]
+      opt["Read-only mount\ninside sandbox"]
       wagent[["Pinned agent\nno self-update"]]
       opt --> wagent
     end

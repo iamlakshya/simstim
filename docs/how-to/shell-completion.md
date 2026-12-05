@@ -2,7 +2,7 @@
 
 Use this guide when you want pressing `Tab` in your terminal to finish `simstim` commands, flags, saved host names, cached session addresses, agent names and secret names for you without waiting on SSH.
 
-![Pressing Tab runs simstim completion locally on your laptop, reading hosts.toml, the local session cache, config.toml and built-in tables with zero SSH connections.](../images/shell-completion-sources.svg)
+![Pressing Tab completes commands, saved hosts, cached sessions and flags from local settings on your laptop without opening any SSH connection.](../images/shell-completion-sources.svg)
 
 `simstim` prints a ready-to-use completion script for bash, zsh, fish and PowerShell. If you installed `simstim` from Homebrew or a release package, the completion script may already be in place.
 

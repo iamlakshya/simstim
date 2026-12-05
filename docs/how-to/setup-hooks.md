@@ -2,12 +2,11 @@
 
 Use this guide when every new session in a repository needs the same preparation step — installing dependencies, generating a local config file or starting a test database — automatically before the coding agent begins.
 
-![Before starting an agent, your laptop checks the SHA-256 hash of .simstim/setup against setup-trust.json. Once trusted, .simstim/setup runs inside the sandbox wall, writes setup.log and raises setup_done, and then the agent starts.](../images/setup-hooks-flow.svg)
+![Before starting an agent, your laptop checks that the repository's setup script has not changed since you trusted it; once trusted, the script prepares the sandbox, saves its log and starts the agent.](../images/setup-hooks-flow.svg)
 
 Put an executable script at `.simstim/setup` in your repository. When a session starts in that repository (or in a new worktree or seeded copy of it), `simstim` runs the script inside the session's terminal before the agent, so you can watch its progress when you attach and inspect it later with `simstim logs`.
 
-> [!NOTE]
-> On walled sessions (`process`, `gvisor` and `microvm`), `.simstim/setup` runs inside the sandbox as the user `agent`, under the session's network policy, after the workspace is ready and before the agent starts. Host hooks (`~/.config/simstim/hooks/*`) and `.simstim/stop` run only on unwalled sessions (`--wall none --downgrade`). A repository whose setup needs tools outside the default microVM image should name an image with `--image` or `sandbox.image` ([session images](images.md)).
+> **Note:** On walled sessions (`process`, `gvisor` and `microvm`), `.simstim/setup` runs inside the sandbox as the user `agent`, under the session's network policy, after the workspace is ready and before the agent starts. Host hooks (`~/.config/simstim/hooks/*`) and `.simstim/stop` run only on unwalled sessions (`--wall none --downgrade`). A repository whose setup needs tools outside the default microVM image should name an image with `--image` or `sandbox.image` ([session images](images.md)).
 
 ## Write the script
 

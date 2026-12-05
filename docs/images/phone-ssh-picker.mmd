@@ -1,17 +1,17 @@
 flowchart LR
-  accTitle: Answer a waiting session from your phone over SSH with no relay
-  accDescr: Left to right flow. Your phone opens an SSH app directly to your host and runs simstim-host pick, which shows a plain numbered menu with waiting sessions first. Choosing a number connects over the session's private Unix socket to the running agent inside its sandbox wall. Detaching with Ctrl+\ or Ctrl+] returns to the menu while the session keeps running.
+  accTitle: Answer a waiting session from a phone SSH app without any relay
+  accDescr: Left to right flow. Your phone opens an SSH app directly to your host and opens the numbered session picker, which lists waiting sessions first and connects straight to the running agent inside its sandbox wall. Detaching returns to the menu while the session keeps running.
 
   phone(["Your phone\nSSH app"])
 
   subgraph host["Your host (no phone relay)"]
-    pick{{"simstim-host pick\nnumbered menu"}}
+    pick{{"Session picker\nnumbered menu"}}
     subgraph wall["Sandbox wall"]
       session("Running session\nneeds input first")
       agent[["Agent\nClaude or Codex"]]
       session <-->|Terminal| agent
     end
-    pick <-->|Unix socket| session
+    pick <-->|Private socket| session
   end
 
   phone <-->|Direct SSH| pick

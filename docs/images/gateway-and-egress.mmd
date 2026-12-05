@@ -1,6 +1,6 @@
 flowchart LR
   accTitle: API keys stay outside the sandbox wall in the egress gateway
-  accDescr: Left to right flow. Your laptop sends API keys or subscription tokens over SSH into the egress gateway's memory on the trusted side of the host; keys are never written to host disk or placed inside the wall. Inside the sandbox wall, the agent holds only a placeholder and sends every connection across the private link to the egress gateway. Model API calls to /gw/route get the real key added and go over TLS to the provider. Allowed internet calls are checked for safe IPs and SNI. Direct CONNECT calls to model hosts and any call to the host's own interfaces, loopback or cloud metadata are refused with HTTP 403.
+  accDescr: Left to right flow. Your laptop sends API keys or subscription tokens over SSH into the egress gateway's memory on the trusted side of the host; keys are never written to host disk or placed inside the wall. Inside the sandbox wall, the agent holds only a placeholder and sends every connection across the private link to the egress gateway. Model API calls routed through the gateway get the real key added and go over HTTPS to the provider. Allowed internet calls are checked for safe addresses and hostnames. Direct calls to model providers and any call to the host's own interfaces, loopback or cloud metadata are refused.
 
   laptop(["Your laptop\nsends keys"])
 
@@ -12,16 +12,16 @@ flowchart LR
     gw{{"Egress gateway\nkeys in RAM only"}}
   end
 
-  model["Model API\nTLS + real key"]
-  web["Allowed hosts\nIP and SNI check"]
-  direct["Direct model API\nHTTP 403 refused"]
+  model["Model API\nHTTPS + real key"]
+  web["Allowed hosts\nIP and host check"]
+  direct["Direct model API\nRefused"]
   hostnet["Host, loopback\nand metadata"]
 
   laptop -->|"SSH into RAM"| gw
   agent -->|"All traffic via link"| gw
-  gw -->|"/gw/route + key"| model
+  gw -->|"Gateway route + key"| model
   gw -->|"Policy allows"| web
-  gw -.->|"Direct CONNECT"| direct
+  gw -.->|"Direct call"| direct
   gw -.->|"Always refused"| hostnet
 
   classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d

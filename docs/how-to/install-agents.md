@@ -4,7 +4,7 @@ Use this guide when you want to see which coding agents are ready on a host, ins
 
 Walled sessions (`process`, `gvisor` and `microvm`, the default) do **not** need `agents install`: the host downloads each agent's pinned release, checks its SHA-256 digest and mounts it read-only under `/opt/agents/` ([agents in walled sandboxes](#agents-in-walled-sandboxes)). For unwalled sessions (`--wall none`) or host-side sign-in (`agents login`), `simstim` runs the vendor's own installer or login command in a session you watch. `simstim` never logs in for you and stores no credentials of its own.
 
-![Walled sessions mount verified pinned agent releases read-only under /opt/agents, while unwalled hosts run the vendor installer and login directly on the host.](../images/agents-walled-vs-host.svg)
+![Sandboxed sessions mount verified, pinned agent releases read-only inside the sandbox with no host install needed, while unwalled hosts run the vendor installer directly on the host.](../images/agents-walled-vs-host.svg)
 
 ## See every supported agent
 

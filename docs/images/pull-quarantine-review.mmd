@@ -1,6 +1,6 @@
 flowchart LR
   accTitle: Verified git bundle pull with quarantine and security review
-  accDescr: Left to right flow. Inside the sandbox, guest init packs commits from /work into a git bundle without running host git in the sandbox folder. Your laptop verifies the bundle and fetches it into a quarantine ref with fsck enabled, scans the diff for flagged files, hidden Unicode and leaked secrets, and only then updates a local branch or applies changes to your working tree.
+  accDescr: Left to right flow. Inside the sandbox, commits pack into a git bundle without running host git in the sandbox folder. Your laptop verifies the bundle in a quarantine area, scans the diff for flagged files, hidden Unicode and leaked secrets, and only then updates a local branch or applies changes to your working tree.
 
   subgraph host["Your host"]
     subgraph wall["Sandbox wall"]
@@ -11,7 +11,7 @@ flowchart LR
   end
 
   subgraph laptop["Your laptop"]
-    quar{{"Quarantine ref\nfsck + diff review"}}
+    quar{{"Quarantine check\nverify + diff review"}}
     branch(["Local branch\nor --apply"])
     refused["Stopped if flagged\nor secret found"]
     quar -->|Clean diff| branch

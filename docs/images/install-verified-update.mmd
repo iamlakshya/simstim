@@ -1,8 +1,8 @@
 flowchart LR
   accTitle: Verified client install and host helper update flow
-  accDescr: Left to right flow. Installing or running upgrade fetches a signed release only when you ask, verifies the SSH signature on checksums.txt and the archive SHA-256 checksum on your laptop, replaces the local binary atomically, and updates awake saved hosts over SSH while running sessions keep their current helper.
+  accDescr: Left to right flow. Installing or running upgrade fetches a signed release only when you ask, verifies the SSH signature and SHA-256 checksum on your laptop, replaces the local binary atomically, and updates awake saved hosts over SSH while running sessions keep their current helper.
 
-  release["Signed release\nchecksums.txt + .sig"]
+  release["Signed release\nchecksum & signature"]
   verify{{"Verify on laptop\nssh-keygen + SHA-256"}}
   binary(["Local client\natomic replace"])
 

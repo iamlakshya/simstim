@@ -4,7 +4,7 @@ Use this guide when an agent finishes a turn or asks for approval while your lap
 
 [Decision 0019](../contributing/decisions/0019-alerts-and-hooks.md) and [decision 0067](../contributing/decisions/0067-close-the-dx-gaps.md) explain the design.
 
-![Your phone opens an SSH app directly to your host and runs simstim-host pick, which connects over the session's private Unix socket to the running agent inside its sandbox wall with no relay.](../images/phone-ssh-picker.svg)
+![Your phone opens an SSH app directly to your host and opens the session picker, which connects over the session's private socket to the running agent inside its sandbox wall with no relay.](../images/phone-ssh-picker.svg)
 
 ## Open the session picker
 
@@ -94,15 +94,13 @@ simstim host alerts set my-vps --ntfy https://ntfy.sh/<your-topic> --click off
 
 You can also edit `click = "ssh://..."` directly in `~/.config/simstim/alerts.toml` on the host.
 
-> [!NOTE]
-> The `Click` header is sent to your ntfy server with every alert. If you use a public server such as `ntfy.sh` and do not want your host address or SSH username sent with each notification, pass `--click off` or run your own ntfy server.
+> **Note:** The `Click` header is sent to your ntfy server with every alert. If you use a public server such as `ntfy.sh` and do not want your host address or SSH username sent with each notification, pass `--click off` or run your own ntfy server.
 
 ## Agent phone features inside walled sessions
 
 Claude Code and Codex both offer vendor-hosted phone features. They work differently from `simstim-host pick`.
 
-> [!WARNING]
-> Both Claude Code `/remote-control` and Codex Remote Connections send your prompts, session output and tool approvals through the provider's cloud servers. If you want zero relays in the middle, answer your sessions with `simstim-host pick` over SSH instead.
+> **Warning:** Both Claude Code `/remote-control` and Codex Remote Connections send your prompts, session output and tool approvals through the provider's cloud servers. If you want zero relays in the middle, answer your sessions with `simstim-host pick` over SSH instead.
 
 ### Claude Code `/remote-control`
 

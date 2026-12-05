@@ -1,12 +1,12 @@
 flowchart LR
   accTitle: Shell completion reads only local files on your laptop and never opens SSH connections
-  accDescr: Left to right flow. Pressing Tab invokes the simstim completion helper on your laptop. It reads only local files: hosts.toml for host names, the local session cache for host/session addresses, config.toml for secret and SSH key names, and built-in agent and flag tables. No SSH connection or provider script runs.
+  accDescr: Left to right flow. Pressing Tab invokes shell completion locally on your laptop. It reads only local data: your saved host list, your cached session list, your settings for secret and key names, and built-in agent and flag tables. No SSH connection or provider script runs.
 
   tab(["Press Tab\nbash · zsh · fish · PowerShell"])
-  comp("simstim completion\nlocal files only")
-  hosts["hosts.toml\nsaved hosts"]
-  cache["Session cache\nlast ls list"]
-  cfg["config.toml & built-ins\nagents · secrets · flags"]
+  comp("Local completion\nreads local files only")
+  hosts["Saved hosts\non your laptop"]
+  cache["Session cache\nlast seen list"]
+  cfg["Settings & built-ins\nagents · secrets · flags"]
   noss["No SSH dial\nno passwords or wake"]
 
   tab --> comp

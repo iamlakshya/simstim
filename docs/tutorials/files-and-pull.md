@@ -31,7 +31,7 @@ git commit -q -m "Initial commit"
 printf "Check hello.txt and update the greeting.\n" > notes.md
 ```
 
-Notice `notes.md` is intentionally untracked so you can copy it in separately with `cp` in step 3.
+Notice `notes.md` is intentionally untracked so you can copy it in separately with `cp` in step 3. If `git commit` asks who you are on a new computer, set `git config user.name` and `git config user.email` once and run the commit again.
 
 ## 2. Seed the repository into a walled session
 
@@ -52,7 +52,7 @@ Your laptop working tree and git refs stay untouched; the sandbox gets its own c
 
 ## 3. Copy extra files into the sandbox with `cp`
 
-Send `notes.md` (a file that is not in git) into the session's workspace over SFTP:
+Send `notes.md` (a file that is not in git) into the session's workspace over SFTP (file transfer over SSH):
 
 <!-- test: help (needs the running app-fix session) -->
 ```sh

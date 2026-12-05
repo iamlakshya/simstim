@@ -336,8 +336,11 @@ nav.sidebar ul ul {
 }
 .sl-markdown-content img {
 	display: block;
+	width: auto;
 	max-width: 100%;
+	max-height: 44rem;
 	height: auto;
+	margin-inline: auto;
 	border: 1px solid var(--sl-color-hairline-light);
 	border-radius: 8px;
 }

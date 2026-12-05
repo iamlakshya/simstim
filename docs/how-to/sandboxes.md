@@ -2,7 +2,7 @@
 
 Use this guide when you want to see which isolation wall your Linux host can run, raise or enforce a host's pinned wall floor, keep package caches fast across restarts, or configure microVM options such as memory pause, Docker, disk limits and signed images.
 
-![host add probes a host and pins its strongest wall as wall_floor from microvm down through gvisor and process to none. New sessions start at or above the floor; weaker levels or none are refused with exit code 5 unless you pass --downgrade.](../images/sandbox-wall-choice.svg)
+![Adding a host checks its strongest isolation wall and saves it as a floor; new sessions start at or above that floor, and weaker levels are refused unless you explicitly downgrade.](../images/sandbox-wall-choice.svg)
 
 A **sandbox** runs an agent session behind an isolation wall on a Linux host, so the agent sees only the workspace, pinned root image, bound gateway routes and network destinations that you allow — never your host home folder, SSH keys or raw API keys.
 

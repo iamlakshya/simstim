@@ -1,6 +1,6 @@
 flowchart LR
   accTitle: Drain, restart, verify health and undrain a host safely
-  accDescr: Left to right lifecycle. Setting drain=reboot writes drain.json on the host, which refuses new sandboxes while letting running sessions finish or stop cleanly. Across the reboot, drain stays set while host restore brings eligible sessions back and host doctor checks health. Setting drain=off reopens the host for new sandboxes.
+  accDescr: Left to right lifecycle. Draining a host for a reboot refuses new sandboxes while letting running sessions finish or stop cleanly. Across the reboot, drain stays active while restore brings eligible sessions back and host checks confirm health. Turning drain off reopens the host for new sandboxes.
 
   drain("1. Drain host\ndrain=reboot")
   blocked["New sandboxes\nrefused (draining)"]

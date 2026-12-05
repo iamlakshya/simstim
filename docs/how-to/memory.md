@@ -4,7 +4,7 @@ Use this guide when a session runs out of memory during a heavy build, when you 
 
 Each session has a memory cap. It covers everything the session runs: the agent, its tools, its MCP servers and language servers, and your builds. When a session reaches its cap, the kernel stops its biggest process, normally the agent, and the session shows "out of memory". A [resume](#when-the-cap-stops-an-agent) starts the agent again.
 
-![Host RAM splits into a fixed system reserve and a session pool with no swap; every sandbox start checks admission under place.lock and either fits with its full cap or is refused with no_room.](../images/memory-admission-room.svg)
+![A host keeps some memory for itself and shares the rest among sessions; a new session starts only if its full size fits.](../images/memory-admission-room.svg)
 
 ## What a host gives sessions
 

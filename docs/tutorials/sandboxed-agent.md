@@ -66,6 +66,15 @@ Choose the option for your agent. Neither option puts real credentials inside th
 
 ### Option A: Claude Code with a Claude subscription (`claude setup-token`)
 
+The fastest path on macOS or Linux runs `claude setup-token`, stores the token in your OS keychain, writes `CLAUDE_CODE_OAUTH_TOKEN` to `config.toml` and checks the config in one command:
+
+<!-- test: help (runs claude setup-token locally and writes to the user's keychain) -->
+```sh
+simstim agents login claude --token
+```
+
+If you prefer a password manager such as 1Password, `pass` or Bitwarden (or want to wire the keychain command yourself), follow these four steps instead:
+
 1. On your laptop, generate a long-lived OAuth token with Claude Code's official flow:
 
 <!-- test: skip (interactive vendor command on your laptop) -->
@@ -101,7 +110,7 @@ CLAUDE_CODE_OAUTH_TOKEN = "security find-generic-password -s simstim-claude-oaut
 simstim config check
 ```
 
-Example output:
+Example output once `config.toml` is saved (before creating `config.toml`, the first line prints `none yet`):
 
 ```text
 ~/.config/simstim/config.toml: no problems

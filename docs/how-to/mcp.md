@@ -2,10 +2,9 @@
 
 Use `simstim mcp` when you want an MCP-capable app on your laptop (such as Claude Desktop, Claude Code or Cursor) to list hosts, inspect sessions, read recent screen text, or start and stop walled sessions with explicit confirmation. `simstim mcp` speaks Model Context Protocol (MCP) over standard input and standard output using the official MCP Go SDK, so nothing listens on a network port or Unix socket.
 
-> [!NOTE]
-> The MCP server is **experimental** ([decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0070](../contributing/decisions/0070-mcp-stdio-server.md)). Tool names, arguments and experimental output shapes may change between releases until promoted to stable.
+> **Note:** The MCP server is **experimental** ([decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0070](../contributing/decisions/0070-mcp-stdio-server.md)). Tool names, arguments and experimental output shapes may change between releases until promoted to stable.
 
-![An MCP client on your laptop talks to simstim mcp over stdin and stdout with no listening port; read tools never wake hosts, write tools require explicit confirmation, and widening controls are always refused.](../images/mcp-stdio-boundary.svg)
+![An AI assistant on your laptop talks to the local MCP process over standard input and output with no listening port; read tools never wake hosts, write tools ask for confirmation, and unsafe overrides are always refused.](../images/mcp-stdio-boundary.svg)
 
 ## Connect an MCP client
 

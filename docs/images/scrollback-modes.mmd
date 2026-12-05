@@ -1,6 +1,6 @@
 flowchart LR
   accTitle: Comparing full-screen alternate screen mode with inline scrollback mode
-  accDescr: Left to right comparison. In full-screen mode, an agent draws on your terminal's alternate screen so local scrolling and Cmd+F stay empty while the agent keeps its own transcript. With --inline or inline equals true in config.toml, the agent draws on your terminal's normal screen so every line flows into your terminal's own scrollback.
+  accDescr: Left to right comparison. In full-screen mode, an agent draws on your terminal's alternate screen so local scrolling and Cmd+F stay empty while the agent keeps its own transcript. With --inline or inline mode enabled in your settings, the agent draws on your terminal's normal screen so every line flows into your terminal's own scrollback.
 
   agent[["Agent\nClaude or Codex"]]
   alt("Full-screen (default)\nalternate screen · agent owns history")
