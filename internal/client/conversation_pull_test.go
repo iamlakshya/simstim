@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -128,7 +129,7 @@ func TestUploadAndPullConversationOverSFTP(t *testing.T) {
 	if err != nil || string(gotA) != turn1And2 {
 		t.Fatalf("conv-a.jsonl = (%q, %v), want %q", gotA, err, turn1And2)
 	}
-	if st, err := os.Stat(filepath.Join(localSlugDir, "conv-a.jsonl")); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(filepath.Join(localSlugDir, "conv-a.jsonl")); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("conv-a.jsonl mode = %v (%v), want 0600", st, err)
 	}
 	// Diverged file was preserved without --force.

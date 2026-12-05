@@ -171,7 +171,7 @@ func TestOpenSessionInEditorNoticeShownOnce(t *testing.T) {
 		t.Errorf("launched (%q, %v)", gotBin, gotArgs)
 	}
 	info, err := os.Stat(EditorNoticePath())
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Errorf("notice marker stat = (%v, %v), want mode 0600", info, err)
 	}
 

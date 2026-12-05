@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -222,6 +223,8 @@ func initTestRepo(t *testing.T) (dir string, gitRun func(...string) string, writ
 		}
 	}
 	gitRun("init", "-q", "-b", "main")
+	// Preserve raw CRLF bytes in test commits on Windows, where Git defaults to core.autocrlf=true.
+	gitRun("config", "core.autocrlf", "false")
 	return dir, gitRun, write
 }
 
@@ -235,7 +238,10 @@ func TestReviewGitDiffSubdirectoryAndDiffEdgeCases(t *testing.T) {
 	write("note.txt", []byte("line1\n"))
 	write("bin.dat", []byte("old\x00line\n"))
 	write(".gitattributes", []byte("*.dat -diff\n"))
-	write("star*file.txt", []byte("before\n"))
+	// Windows forbids '*' in filenames, so skip only the glob-metacharacter file case there.
+	if runtime.GOOS != "windows" {
+		write("star*file.txt", []byte("before\n"))
+	}
 	gitRun("add", ".")
 	gitRun("commit", "-q", "-m", "base")
 	base := gitRun("rev-parse", "HEAD")
@@ -244,13 +250,15 @@ func TestReviewGitDiffSubdirectoryAndDiffEdgeCases(t *testing.T) {
 	// - subdirectory review (CI workflow, .gitmodules CR, nested secret)
 	// - color.ui=always + added line beginning with "++ " (patch prefix "+++ ")
 	// - modified binary file (NUL byte + .gitattributes -diff) with secret + hidden text
-	// - filename containing glob metacharacter '*'
+	// - filename containing glob metacharacter '*' (non-Windows)
 	write(".github/workflows/ci.yml", []byte("name: ci\n"))
 	write(".gitmodules", []byte("[submodule \"x\"]\r\n\tpath = x\r\n"))
 	write("sub/leak.txt", []byte("token="+secretVal+"\n"))
 	write("note.txt", []byte("line1\n++ "+secretVal+" \u202e\n"))
 	write("bin.dat", []byte("old\x00line\nnew\x00"+secretVal+"\u200b\n"))
-	write("star*file.txt", []byte("before\n"+secretVal+"\n"))
+	if runtime.GOOS != "windows" {
+		write("star*file.txt", []byte("before\n"+secretVal+"\n"))
+	}
 	gitRun("add", ".")
 	gitRun("commit", "-q", "-m", "edge cases")
 	head := gitRun("rev-parse", "HEAD")
@@ -274,7 +282,7 @@ func TestReviewGitDiffSubdirectoryAndDiffEdgeCases(t *testing.T) {
 		}
 		return false
 	}
-	for _, want := range [][2]string{
+	wants := [][2]string{
 		{".github/workflows/ci.yml", "CI"},
 		{".gitmodules", "gitmodules_cr"},
 		{"sub/leak.txt", "secrets"},
@@ -282,8 +290,11 @@ func TestReviewGitDiffSubdirectoryAndDiffEdgeCases(t *testing.T) {
 		{"note.txt", "hidden text"},
 		{"bin.dat", "secrets"},
 		{"bin.dat", "hidden text"},
-		{"star*file.txt", "secrets"},
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		wants = append(wants, [2]string{"star*file.txt", "secrets"})
+	}
+	for _, want := range wants {
 		if !has(want[0], want[1]) {
 			t.Errorf("missing finding (%q, %q) in %+v", want[0], want[1], res.Findings)
 		}

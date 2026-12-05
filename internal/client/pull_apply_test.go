@@ -36,12 +36,14 @@ func TestStagePullBundleComputesDiffStatAndReviewWithoutMovingBranch(t *testing.
 	remote := t.TempDir()
 	local := t.TempDir()
 	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
 	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("one\ntwo\nthree\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pullTestGit(t, remote, "add", "a.txt")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
 	pullTestGit(t, local, "clone", "-q", remote, ".")
+	pullTestGit(t, local, "config", "core.autocrlf", "false")
 
 	// Make 2 commits + 1 binary file + 1 uncommitted flagged .envrc on remote.
 	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("one\ntwo-changed\nthree\nfour\n"), 0o600); err != nil {
@@ -128,6 +130,7 @@ func TestPullBundleApplyCleanThreeWayMergeAndFlaggedRefusal(t *testing.T) {
 	remote := t.TempDir()
 	local := t.TempDir()
 	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
 	baseShared := strings.Join([]string{
 		"line 1", "line 2", "line 3", "line 4", "line 5",
 		"line 6", "line 7", "line 8", "line 9", "line 10",
@@ -148,6 +151,7 @@ func TestPullBundleApplyCleanThreeWayMergeAndFlaggedRefusal(t *testing.T) {
 	pullTestGit(t, remote, "add", ".")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
 	pullTestGit(t, local, "clone", "-q", remote, ".")
+	pullTestGit(t, local, "config", "core.autocrlf", "false")
 
 	// Laptop makes a non-overlapping commit on top of main (modifying line 1).
 	localShared := strings.Replace(baseShared, "line 1\n", "LOCAL LINE 1\n", 1)
@@ -264,6 +268,7 @@ func TestPullBundleApplyConflictsExitCode1AndListsFiles(t *testing.T) {
 	remote := t.TempDir()
 	local := t.TempDir()
 	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
 	if err := os.MkdirAll(filepath.Join(remote, "dir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +284,7 @@ func TestPullBundleApplyConflictsExitCode1AndListsFiles(t *testing.T) {
 	pullTestGit(t, remote, "add", ".")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
 	pullTestGit(t, local, "clone", "-q", remote, ".")
+	pullTestGit(t, local, "config", "core.autocrlf", "false")
 
 	// 1. Overlapping edits in a.txt and dir/b.txt -> 3-way conflict listing both files.
 	if err := os.WriteFile(filepath.Join(local, "a.txt"), []byte("local a\n"), 0o600); err != nil {

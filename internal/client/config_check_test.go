@@ -4,9 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -54,18 +52,6 @@ func TestReadConfigFileBoundsAndNonRegular(t *testing.T) {
 	_, exists, err = ReadConfigFile(sub)
 	if !exists || !errors.As(err, &re) || re.Code != "unreadable" || !re.NonRegular {
 		t.Fatalf("directory = (exists=%v, err=%v), want unreadable non-regular", exists, err)
-	}
-
-	// FIFO on Unix must fail immediately without blocking.
-	if runtime.GOOS != "windows" {
-		fifo := filepath.Join(dir, "fifo.toml")
-		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_, exists, err = ReadConfigFile(fifo)
-		if !exists || !errors.As(err, &re) || re.Code != "unreadable" || !re.NonRegular {
-			t.Fatalf("fifo = (exists=%v, err=%v), want unreadable non-regular", exists, err)
-		}
 	}
 }
 

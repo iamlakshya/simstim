@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -494,7 +495,7 @@ func TestCopyInStoreRememberSavedForget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat copy-in store: %v", err)
 	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
+	if perm := fi.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Errorf("copy-in store mode = %o, want 0600", perm)
 	}
 	got, err := SavedCopyIn("box", "abcd2345")

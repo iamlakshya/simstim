@@ -122,12 +122,14 @@ func TestPullBundleQuarantineReviewAndFallback(t *testing.T) {
 	remote := t.TempDir()
 	local := t.TempDir()
 	gitc(remote, "init", "-q", "-b", "main")
+	gitc(remote, "config", "core.autocrlf", "false")
 	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gitc(remote, "add", "a.txt")
 	gitc(remote, "commit", "-q", "-m", "base")
 	gitc(local, "clone", "-q", remote, ".")
+	gitc(local, "config", "core.autocrlf", "false")
 
 	// Commit on feature branch plus an unrequested tag (tag must never cross).
 	gitc(remote, "checkout", "-q", "-b", "feature")

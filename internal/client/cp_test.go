@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -96,7 +97,7 @@ func TestCopyFromAndToSFTPFilesAndFolders(t *testing.T) {
 	}
 	// Mode on laptop must be 0644 (guest execute bit does not cross).
 	st, err := os.Stat(filepath.Join(local, "sub", "a.txt"))
-	if err != nil || st.Mode().Perm() != 0o644 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o644) {
 		t.Fatalf("a.txt mode = %v (%v), want 0644", st, err)
 	}
 	// Symlink was never created on laptop.

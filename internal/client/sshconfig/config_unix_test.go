@@ -10,6 +10,10 @@ import (
 	"testing"
 )
 
+func killSelfForTest() {
+	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+}
+
 func TestBoundedReadsRejectFIFOWithoutBlocking(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -123,7 +124,7 @@ func TestWriteRootStepScriptMode0600(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o, want 0600", fi.Mode().Perm())
 	}
 }
@@ -146,6 +147,9 @@ func TestBuildRootScriptIncrementalUndoAndApplied(t *testing.T) {
 	script2, _, _, err := client.BuildRootScript("me", secondSteps, "linger")
 	if err != nil {
 		t.Fatalf("BuildRootScript second: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh execution test runs on Unix")
 	}
 
 	// Both unmodified scripts must pass POSIX sh syntax check.

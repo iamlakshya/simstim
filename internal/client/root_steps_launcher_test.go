@@ -74,11 +74,14 @@ func TestBuildRootScriptRejectsUnknownStepIDs(t *testing.T) {
 }
 
 func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
-	srcDir := t.TempDir()
-	staged := filepath.Join(srcDir, "launch.bin")
 	payload := []byte("#!/bin/sh\necho launcher\n")
-	if err := os.WriteFile(staged, payload, 0o644); err != nil {
-		t.Fatal(err)
+	staged := "/tmp/launch.bin"
+	if runtime.GOOS != "windows" {
+		srcDir := t.TempDir()
+		staged = filepath.Join(srcDir, "launch.bin")
+		if err := os.WriteFile(staged, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sum := sha256.Sum256(payload)
 	shaHex := hex.EncodeToString(sum[:])
@@ -141,11 +144,13 @@ func TestPlanRootStepsSeparateAccountsLauncher(t *testing.T) {
 		t.Fatalf("undo must remove sudoers line before launcher binary and slots:\n%s", plan.UndoScript)
 	}
 	// Both apply and undo scripts must pass POSIX sh syntax check.
-	for name, sc := range map[string]string{"apply": plan.Script, "undo": plan.UndoScript} {
-		cmd := exec.Command("sh", "-n")
-		cmd.Stdin = strings.NewReader(sc)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("sh -n %s failed: %v\n%s\n%s", name, err, out, sc)
+	if runtime.GOOS != "windows" {
+		for name, sc := range map[string]string{"apply": plan.Script, "undo": plan.UndoScript} {
+			cmd := exec.Command("sh", "-n")
+			cmd.Stdin = strings.NewReader(sc)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("sh -n %s failed: %v\n%s\n%s", name, err, out, sc)
+			}
 		}
 	}
 

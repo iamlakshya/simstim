@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,9 @@ func (s *homeShellTransport) Run(ctx context.Context, remote string, stdin io.Re
 func (s *homeShellTransport) ReachHint() string { return "test shell" }
 
 func TestBaselineCaptureSaveLoadAndDiff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX /bin/sh baseline probe test")
+	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, ".bashrc"), []byte("export A=1\n"), 0o600); err != nil {
@@ -147,8 +151,8 @@ func TestBaselineProbeFailsOnUnreadableFileUnitDirOrCrontabError(t *testing.T) {
 	defer cancel()
 
 	t.Run("unreadable bashrc fails instead of empty hash", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root bypasses chmod 000")
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX /bin/sh and chmod 000 semantics")
 		}
 		home := t.TempDir()
 		rc := filepath.Join(home, ".bashrc")
@@ -166,8 +170,8 @@ func TestBaselineProbeFailsOnUnreadableFileUnitDirOrCrontabError(t *testing.T) {
 	})
 
 	t.Run("unreadable systemd user dir fails", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root bypasses chmod 000")
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX /bin/sh and chmod 000 semantics")
 		}
 		home := t.TempDir()
 		unitDir := filepath.Join(home, ".config", "systemd", "user")
@@ -185,6 +189,9 @@ func TestBaselineProbeFailsOnUnreadableFileUnitDirOrCrontabError(t *testing.T) {
 	})
 
 	t.Run("crontab permission error fails while no-crontab and valid crontab succeed", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX /bin/sh crontab shim test")
+		}
 		home := t.TempDir()
 
 		// Denied crontab must fail rather than silently become NONE.

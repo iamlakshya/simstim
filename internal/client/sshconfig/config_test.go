@@ -14,6 +14,26 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
+const fakeSSHModeEnv = "SSHCONFIG_TEST_FAKE_SSH_MODE"
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(fakeSSHModeEnv) {
+	case "exit0":
+		os.Exit(0)
+	case "exit255":
+		os.Exit(255)
+	case "sleep":
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "exit127":
+		os.Exit(127)
+	case "signal":
+		killSelfForTest()
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 func TestHostKeyAndConfigLifecycle(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
@@ -87,57 +107,50 @@ func TestHostKeyAndConfigLifecycle(t *testing.T) {
 
 func TestCheckOpenSSHDetectsVulnerableSSH(t *testing.T) {
 	dir := t.TempDir()
-	// Fake ssh that exits 0 (accepts probe$x) => must be refused.
-	badSSH := filepath.Join(dir, "bad-ssh")
-	if err := os.WriteFile(badSSH, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
+	fakeSSH, err := os.Executable()
+	if err != nil {
+		t.Fatalf("resolve test binary: %v", err)
 	}
-	if err := CheckOpenSSH(context.Background(), badSSH); !errors.Is(err, ErrOldOpenSSH) {
+	// Fake ssh that exits 0 (accepts probe$x) => must be refused.
+	t.Setenv(fakeSSHModeEnv, "exit0")
+	if err := CheckOpenSSH(context.Background(), fakeSSH); !errors.Is(err, ErrOldOpenSSH) {
 		t.Errorf("bad ssh = %v, want ErrOldOpenSSH", err)
 	}
-	// Fake ssh that rejects probe$x with non-zero => must pass.
-	goodSSH := filepath.Join(dir, "good-ssh")
-	if err := os.WriteFile(goodSSH, []byte("#!/bin/sh\nexit 255\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckOpenSSH(context.Background(), goodSSH); err != nil {
+	// Fake ssh that rejects probe$x with exit 255 => must pass.
+	t.Setenv(fakeSSHModeEnv, "exit255")
+	if err := CheckOpenSSH(context.Background(), fakeSSH); err != nil {
 		t.Errorf("good ssh = %v, want nil", err)
 	}
 	// Missing ssh binary must fail rather than passing the probe.
+	t.Setenv(fakeSSHModeEnv, "")
 	if err := CheckOpenSSH(context.Background(), filepath.Join(dir, "missing-ssh")); err == nil || errors.Is(err, ErrOldOpenSSH) {
 		t.Errorf("missing ssh = %v, want launch error", err)
 	}
 	// Cancelled context must fail rather than passing the probe.
+	t.Setenv(fakeSSHModeEnv, "exit255")
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := CheckOpenSSH(cctx, goodSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
+	if err := CheckOpenSSH(cctx, fakeSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
 		t.Errorf("cancelled check = %v, want context error", err)
 	}
 	// Timeout AFTER child starts must fail with DeadlineExceeded, not pass as ExitError.
-	slowSSH := filepath.Join(dir, "slow-ssh")
-	if err := os.WriteFile(slowSSH, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tctx, tcancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	t.Setenv(fakeSSHModeEnv, "sleep")
+	tctx, tcancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer tcancel()
-	if err := CheckOpenSSH(tctx, slowSSH); !errors.Is(err, context.DeadlineExceeded) {
+	if err := CheckOpenSSH(tctx, fakeSSH); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("timed-out running ssh = %v, want context.DeadlineExceeded", err)
 	}
 	// Non-255 crash (for example missing shared library -> exit 127) must fail.
-	crashSSH := filepath.Join(dir, "crash-ssh")
-	if err := os.WriteFile(crashSSH, []byte("#!/bin/sh\nexit 127\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckOpenSSH(context.Background(), crashSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
+	t.Setenv(fakeSSHModeEnv, "exit127")
+	if err := CheckOpenSSH(context.Background(), fakeSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
 		t.Errorf("crashing ssh = %v, want error", err)
 	}
-	// Signal kill must fail rather than passing.
-	sigSSH := filepath.Join(dir, "sig-ssh")
-	if err := os.WriteFile(sigSSH, []byte("#!/bin/sh\nkill -9 $$\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckOpenSSH(context.Background(), sigSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
-		t.Errorf("signal-killed ssh = %v, want error", err)
+	// Signal kill must fail rather than passing (POSIX signal exit status does not exist on Windows).
+	if runtime.GOOS != "windows" {
+		t.Setenv(fakeSSHModeEnv, "signal")
+		if err := CheckOpenSSH(context.Background(), fakeSSH); err == nil || errors.Is(err, ErrOldOpenSSH) {
+			t.Errorf("signal-killed ssh = %v, want error", err)
+		}
 	}
 }
 

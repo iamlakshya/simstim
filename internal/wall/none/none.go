@@ -13,7 +13,6 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/paths"
-	"github.com/iamlakshya/simstim/internal/version"
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
@@ -21,6 +20,15 @@ import (
 const DriverName = api.LevelNone
 
 const savedSpecName = "none-wall.json"
+
+// Spec holds the minimal parameters needed to start guest init in unwalled mode.
+type Spec struct {
+	SessionID string `json:"session_id"`
+	HelperExe string `json:"helper_exe,omitempty"`
+	RunDir    string `json:"run_dir,omitempty"`
+}
+
+var _ wall.Sandbox = (*Sandbox)(nil)
 
 // Driver implements wall.Driver for level None (isolation spec 21.6).
 type Driver struct{}
@@ -31,14 +39,9 @@ func (Driver) Name() string { return DriverName }
 // Level returns wall.None.
 func (Driver) Level() wall.Level { return wall.None }
 
-// Probe passes on every host that runs sessions today (isolation spec 21.6).
+// Probe passes on every Unix host that runs sessions today (isolation spec 21.6).
 func (Driver) Probe(context.Context) wall.Probe {
-	return wall.Probe{
-		Driver:  DriverName,
-		Level:   wall.None,
-		OK:      true,
-		Version: version.Version,
-	}
+	return probeDriver()
 }
 
 // Prepare ensures the session folder exists and records the none driver's spec.

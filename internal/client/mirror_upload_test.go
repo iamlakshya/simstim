@@ -43,7 +43,7 @@ func TestUploadMirrorStageRoundTrip(t *testing.T) {
 	}
 	uploaded := filepath.Join(stageDir, "workspace", "sub", "run.sh")
 	fi, err := os.Stat(uploaded)
-	if err != nil || fi.Mode().Perm()&0o100 == 0 {
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o100 == 0) {
 		t.Fatalf("uploaded run.sh stat=(%v, %v), want executable", fi, err)
 	}
 

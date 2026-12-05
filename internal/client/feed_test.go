@@ -1,3 +1,8 @@
+//go:build !windows
+
+// These tests run the real host side over a local /bin/sh transport, which runs
+// on Linux and macOS only.
+
 package client
 
 import (
