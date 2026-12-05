@@ -409,9 +409,10 @@ func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
 	}
 	st := newIsolatedTestStore(t)
 	ctx := WithStore(context.Background(), st)
+	trustedHost := Host{Name: "box", Trusted: true}
 
 	t.Run("missing_secret_refused", func(t *testing.T) {
-		_, err := FetchImageSaveSecrets(ctx, Settings{}, &Session{Secrets: []string{"MISSING_KEY"}}, false)
+		_, err := FetchImageSaveSecrets(ctx, Settings{}, trustedHost, &Session{Secrets: []string{"MISSING_KEY"}}, false)
 		var ue *UserError
 		if !errors.As(err, &ue) || ue.Code != "image_secret_missing" || ue.Kind != KindRefused {
 			t.Fatalf("missing secret = %+v, want image_secret_missing KindRefused", err)
@@ -422,7 +423,7 @@ func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
 		settings := Settings{
 			Secrets: map[string]any{"BROKEN_KEY": "exit 1"},
 		}
-		_, err := FetchImageSaveSecrets(ctx, settings, &Session{BoundSecrets: []string{"BROKEN_KEY"}}, false)
+		_, err := FetchImageSaveSecrets(ctx, settings, trustedHost, &Session{BoundSecrets: []string{"BROKEN_KEY"}}, false)
 		var ue *UserError
 		if !errors.As(err, &ue) || ue.Code != "secret_command" {
 			t.Fatalf("failing secret = %+v, want secret_command", err)
@@ -430,10 +431,63 @@ func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
 	})
 
 	t.Run("invalid_name_refused", func(t *testing.T) {
-		_, err := FetchImageSaveSecrets(ctx, Settings{}, &Session{ExposedSecrets: []string{"bad-name!"}}, false)
+		_, err := FetchImageSaveSecrets(ctx, Settings{}, trustedHost, &Session{ExposedSecrets: []string{"bad-name!"}}, false)
 		var ue *UserError
 		if !errors.As(err, &ue) || ue.Code != "image_secret_invalid" || ue.Kind != KindRefused {
 			t.Fatalf("invalid secret = %+v, want image_secret_invalid KindRefused", err)
+		}
+	})
+
+	t.Run("untrusted_host_refused_before_running_command", func(t *testing.T) {
+		ranFile := filepath.Join(t.TempDir(), "ran")
+		settings := Settings{
+			Secrets: map[string]any{"API_TOKEN": "touch " + ShellQuote(ranFile) + " && printf tok"},
+		}
+		_, err := FetchImageSaveSecrets(ctx, settings, Host{Name: "box"}, &Session{Secrets: []string{"API_TOKEN"}}, false)
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
+			t.Fatalf("untrusted host = %+v, want grant_refused KindRefused", err)
+		}
+		if _, statErr := os.Stat(ranFile); !os.IsNotExist(statErr) {
+			t.Fatalf("secret command ran on untrusted host (stat err=%v)", statErr)
+		}
+	})
+
+	t.Run("on_hosts_mismatch_refused_before_running_command", func(t *testing.T) {
+		ranFile := filepath.Join(t.TempDir(), "ran")
+		settings := Settings{
+			Secrets: map[string]any{
+				"PROD_TOKEN": map[string]any{
+					"run":      "touch " + ShellQuote(ranFile) + " && printf tok",
+					"on_hosts": []any{"prod"},
+				},
+			},
+		}
+		_, err := FetchImageSaveSecrets(ctx, settings, trustedHost, &Session{BoundSecrets: []string{"PROD_TOKEN"}}, false)
+		var ue *UserError
+		if !errors.As(err, &ue) || ue.Code != "secret_not_here" || ue.Kind != KindRefused {
+			t.Fatalf("on_hosts mismatch = %+v, want secret_not_here KindRefused", err)
+		}
+		if _, statErr := os.Stat(ranFile); !os.IsNotExist(statErr) {
+			t.Fatalf("secret command ran despite on_hosts refusal (stat err=%v)", statErr)
+		}
+	})
+
+	t.Run("untrusted_host_allowed_when_listed_in_on_hosts", func(t *testing.T) {
+		settings := Settings{
+			Secrets: map[string]any{
+				"SCOPED_TOKEN": map[string]any{
+					"run":      "printf '%s' 'scoped-123'",
+					"on_hosts": []any{"box"},
+				},
+			},
+		}
+		got, err := FetchImageSaveSecrets(ctx, settings, Host{Name: "box"}, &Session{ExposedSecrets: []string{"SCOPED_TOKEN"}}, false)
+		if err != nil {
+			t.Fatalf("FetchImageSaveSecrets(on_hosts match): %v", err)
+		}
+		if len(got) != 1 || got["SCOPED_TOKEN"] != "scoped-123" {
+			t.Fatalf("got = %+v, want SCOPED_TOKEN=scoped-123", got)
 		}
 	})
 
@@ -444,7 +498,7 @@ func TestFetchImageSaveSecretsFailsClosed(t *testing.T) {
 				"API_TOKEN":  "printf '%s' 'tok-123'",
 			},
 		}
-		got, err := FetchImageSaveSecrets(ctx, settings, &Session{
+		got, err := FetchImageSaveSecrets(ctx, settings, trustedHost, &Session{
 			Secrets:      []string{"DEPLOY_KEY"},
 			BoundSecrets: []string{"API_TOKEN"},
 		}, false)

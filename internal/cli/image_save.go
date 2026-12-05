@@ -73,7 +73,7 @@ func runImageSave(ctx context.Context, cmd *cobra.Command, f found, ref string, 
 	if err != nil {
 		return err
 	}
-	secrets, err := fetchImageSaveSecrets(ctx, settings, f.s, secretTerminal(cmd))
+	secrets, err := fetchImageSaveSecrets(ctx, settings, f.host, f.s, secretTerminal(cmd))
 	if err != nil {
 		return err
 	}

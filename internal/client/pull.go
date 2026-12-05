@@ -175,9 +175,10 @@ func FetchPullReviewSecrets(ctx context.Context, settings Settings, s *Session) 
 
 // FetchImageSaveSecrets strictly fetches every non-SSH-key secret configured
 // on s so image save can scan the staged filesystem for accidental leaks.
-// Unlike FetchPullReviewSecrets, any missing configuration or fetch failure
-// refuses the save rather than scanning with an incomplete dictionary.
-func FetchImageSaveSecrets(ctx context.Context, settings Settings, s *Session, terminal bool) (map[string]api.Secret, error) {
+// Unlike FetchPullReviewSecrets, any missing configuration, host-grant refusal,
+// or fetch failure refuses the save rather than scanning with an incomplete
+// dictionary or leaking secrets to a forbidden host.
+func FetchImageSaveSecrets(ctx context.Context, settings Settings, h Host, s *Session, terminal bool) (map[string]api.Secret, error) {
 	names := sessionSecretNames(s)
 	if len(names) == 0 {
 		return nil, nil
@@ -211,6 +212,9 @@ func FetchImageSaveSecrets(ctx context.Context, settings Settings, s *Session, t
 	}
 	if len(toFetch) == 0 {
 		return nil, nil
+	}
+	if err := CheckSecretGrant(settings, h, toFetch); err != nil {
+		return nil, err
 	}
 	return FetchSecrets(ctx, settings, toFetch, terminal)
 }

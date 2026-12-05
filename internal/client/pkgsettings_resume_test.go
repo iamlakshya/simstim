@@ -259,4 +259,34 @@ func TestResumeAndResumeSecretsFailClosedOnCorruptConfigAndBadSSHKeys(t *testing
 	if !errors.As(err, &ue) || ue.Kind != KindRefused {
 		t.Fatalf("connWithStore.Resume err = %v, want KindRefused from c.Store on_hosts", err)
 	}
+
+	// (*Conn).SaveImage must enforce the same host trust and c.Store on_hosts
+	// grant gate before sending secrets over RPC.
+	saveConn := &Conn{
+		Host:     Host{Name: "box", Trusted: true},
+		Features: []string{api.FeatureImageSave},
+		Store:    restricted,
+	}
+	_, err = saveConn.SaveImage(context.Background(), api.ImageSaveArgs{
+		ID:      "abcd2345",
+		Ref:     "devtools",
+		Secrets: map[string]api.Secret{"API_KEY": api.Secret("secret")},
+	})
+	ue = nil
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || ue.Kind != KindRefused {
+		t.Fatalf("saveConn.SaveImage(on_hosts) err = %v, want secret_not_here KindRefused", err)
+	}
+	untrustedSaveConn := &Conn{
+		Host:     Host{Name: "box", Trusted: false},
+		Features: []string{api.FeatureImageSave},
+	}
+	_, err = untrustedSaveConn.SaveImage(context.Background(), api.ImageSaveArgs{
+		ID:      "abcd2345",
+		Ref:     "devtools",
+		Secrets: map[string]api.Secret{"API_KEY": api.Secret("secret")},
+	})
+	ue = nil
+	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != KindRefused {
+		t.Fatalf("untrustedSaveConn.SaveImage err = %v, want grant_refused KindRefused", err)
+	}
 }

@@ -24,6 +24,9 @@ func (c *Conn) SaveImage(ctx context.Context, args api.ImageSaveArgs) (api.Image
 	if err := c.needImageSave(); err != nil {
 		return api.ImageSaveResult{}, err
 	}
+	if err := c.requireSecretGrantCtx(ctx, args.Secrets); err != nil {
+		return api.ImageSaveResult{}, err
+	}
 	var out api.ImageSaveResult
 	err := c.Call(ctx, api.OpImageSave, args, &out)
 	return out, err

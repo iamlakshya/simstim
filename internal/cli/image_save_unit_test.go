@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,6 +58,33 @@ func TestRunImageSaveFailsClosedOnBrokenConfig(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "image_secret_missing" || ue.Kind != client.KindRefused {
 		t.Fatalf("runImageSave missing secret = %+v, want image_secret_missing KindRefused", err)
+	}
+
+	// Host trust and on_hosts restrictions must be enforced before running any
+	// secret command or contacting f.conn.
+	ranFile := filepath.Join(isoRoot, "secret-ran")
+	runCmd := strconv.Quote("touch " + client.ShellQuote(ranFile) + " && printf tok")
+	cfg := "[secrets.SHARED_KEY]\nrun = " + runCmd + "\n" +
+		"[secrets.OTHER_ONLY]\nrun = " + runCmd + "\non_hosts = [\"other\"]\n"
+	if err := os.WriteFile(isoStore.SettingsPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.host.Trusted = false
+	f.s.Secrets = []string{"SHARED_KEY"}
+	ue = nil
+	err = runImageSave(ctx, cmd, f, "devtools", false, false, false)
+	if !errors.As(err, &ue) || ue.Code != "grant_refused" || ue.Kind != client.KindRefused {
+		t.Fatalf("runImageSave untrusted host = %+v, want grant_refused KindRefused", err)
+	}
+	f.host.Trusted = true
+	f.s.Secrets = []string{"OTHER_ONLY"}
+	ue = nil
+	err = runImageSave(ctx, cmd, f, "devtools", false, false, false)
+	if !errors.As(err, &ue) || ue.Code != "secret_not_here" || ue.Kind != client.KindRefused {
+		t.Fatalf("runImageSave on_hosts mismatch = %+v, want secret_not_here KindRefused", err)
+	}
+	if _, statErr := os.Stat(ranFile); !os.IsNotExist(statErr) {
+		t.Fatalf("secret command ran despite host grant refusal (stat err=%v)", statErr)
 	}
 }
 
