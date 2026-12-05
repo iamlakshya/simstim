@@ -113,6 +113,8 @@ The source-selection harness (`scripts/test-source-checks.py`) stubs the semanti
 
 ## Images
 
+See [pictures and diagrams](pictures.md) for the site's light and dark palette, the shared Mermaid config (`docs/images/mermaid.json`), consistent diagram shapes, terminal capture sizes and the diagram list.
+
 Screenshots and recordings come from scripts, never by hand. `just screenshots` runs the `demo` command, where nothing connects anywhere, inside `test/ttyshot`:
 
 - the stills in `docs/images/*.svg` come from the shot list in `scripts/screenshots.sh`;

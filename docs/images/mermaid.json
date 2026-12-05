@@ -1,0 +1,33 @@
+{
+  "theme": "base",
+  "look": "classic",
+  "htmlLabels": false,
+  "flowchart": {
+    "curve": "linear",
+    "padding": 20,
+    "nodeSpacing": 44,
+    "rankSpacing": 56
+  },
+  "themeVariables": {
+    "fontFamily": "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif",
+    "fontSize": "15px",
+    "background": "#fbfbfa",
+    "mainBkg": "#ffffff",
+    "primaryColor": "#ffffff",
+    "primaryTextColor": "#16181d",
+    "primaryBorderColor": "#16181d",
+    "secondaryColor": "#fde8de",
+    "secondaryTextColor": "#8a2e08",
+    "secondaryBorderColor": "#c2410c",
+    "tertiaryColor": "#f4f4f2",
+    "tertiaryTextColor": "#16181d",
+    "tertiaryBorderColor": "#d5d7dc",
+    "lineColor": "#5f636c",
+    "textColor": "#16181d",
+    "edgeLabelBackground": "#fbfbfa",
+    "clusterBkg": "#f4f4f2",
+    "clusterBorder": "#d5d7dc",
+    "titleColor": "#16181d"
+  },
+  "themeCSS": ".node rect, .node polygon, .node circle, .node ellipse, .node path { stroke-width: 1.5px; } .cluster rect { stroke-width: 1.25px; rx: 6px; ry: 6px; } .flowchart-link { stroke-width: 1.5px; } .edgeLabel rect { opacity: 1; }"
+}

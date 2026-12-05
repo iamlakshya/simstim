@@ -9,6 +9,7 @@ How the project is built, tested, documented and released. New here? Read [CONTR
 | [Microvm conformance](microvm-conformance.md) | Real platform suites, original timing data, memory budgets and release evidence |
 | [Tracing typing lag](debug-trace.md) | The debug trace: turn it on, copy the host's file, and read where a key waits |
 | [How the docs work](docs.md) | How the docs are organised, generated, checked and published |
+| [Pictures and diagrams](pictures.md) | Visual style guide, shared Mermaid config, terminal captures and the diagram list |
 | [Style](style.md) | Rules for code and for writing |
 | [Code design](code-design.md) | How packages, files, functions and interfaces are shaped: SOLID, DRY and KISS in Go, and code that scales |
 | [Releasing](releasing.md) | Versions, what a release contains, and how to cut and check one |

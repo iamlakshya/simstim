@@ -2,6 +2,8 @@
 
 In about five minutes you will install the client, connect a host, start a walled session, detach from it, and come back to the same screen.
 
+![Your laptop connects over SSH to a bridge on your host, which reaches a persistent session and agent inside a sandbox wall.](../images/laptop-host-session.svg)
+
 You need:
 
 - a Mac or a Linux machine with OpenSSH and `curl`;
