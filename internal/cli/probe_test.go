@@ -116,4 +116,53 @@ func TestRunTerminalProbeRestoreErrorsAndHints(t *testing.T) {
 			t.Fatalf("joined read+restore err = %#v, want joined terminal_failed with stty sane hint", errBoth)
 		}
 	})
+
+	t.Run("cancellation and deadline preserve simultaneous restore failure, hint and exit status", func(t *testing.T) {
+		ios := &IOStreams{In: f, Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}, InTTY: &tty, OutTTY: &tty, ErrTTY: &tty}
+		restoreBoom := errors.New("tcsetattr EIO")
+
+		// Context cancelled + restore failure -> errors.Is both, KindCancelled (130), stty sane hint even when signalled.
+		cctx, cancel := context.WithCancel(context.Background())
+		errCancel := runTerminalProbeWith(cctx, ios, false, baseOps(
+			func(int, *term.State) error { return restoreBoom },
+			func(context.Context, keys.CancelReader, time.Duration) ([]byte, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+		))
+		if !errors.Is(errCancel, context.Canceled) || !errors.Is(errCancel, restoreBoom) {
+			t.Fatalf("cancel+restore err = %#v, want both context.Canceled and restoreBoom", errCancel)
+		}
+		for _, signalled := range []bool{false, true} {
+			var errBuf bytes.Buffer
+			code := printError(&errBuf, errCancel, nil, false, signalled)
+			if code != client.KindCancelled.ExitCode() {
+				t.Fatalf("cancel+restore (signalled=%v) exit code = %d, want %d", signalled, code, client.KindCancelled.ExitCode())
+			}
+			got := errBuf.String()
+			if !strings.Contains(got, "tcsetattr EIO") || !strings.Contains(got, "stty sane") {
+				t.Fatalf("cancel+restore (signalled=%v) output missing restore failure or reset hint:\n%s", signalled, got)
+			}
+		}
+
+		// Deadline exceeded + restore failure -> errors.Is both, KindTimeout (124), stty sane hint.
+		errDeadline := runTerminalProbeWith(context.Background(), ios, false, baseOps(
+			func(int, *term.State) error { return restoreBoom },
+			func(context.Context, keys.CancelReader, time.Duration) ([]byte, error) {
+				return nil, context.DeadlineExceeded
+			},
+		))
+		if !errors.Is(errDeadline, context.DeadlineExceeded) || !errors.Is(errDeadline, restoreBoom) {
+			t.Fatalf("deadline+restore err = %#v, want both context.DeadlineExceeded and restoreBoom", errDeadline)
+		}
+		var errBuf bytes.Buffer
+		code := printError(&errBuf, errDeadline, nil, false, false)
+		if code != client.KindTimeout.ExitCode() {
+			t.Fatalf("deadline+restore exit code = %d, want %d", code, client.KindTimeout.ExitCode())
+		}
+		got := errBuf.String()
+		if !strings.Contains(got, "tcsetattr EIO") || !strings.Contains(got, "stty sane") {
+			t.Fatalf("deadline+restore output missing restore failure or reset hint:\n%s", got)
+		}
+	})
 }

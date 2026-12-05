@@ -88,8 +88,34 @@ func combineProbeRestoreError(primaryErr, restoreErr error) error {
 	if primaryErr == nil {
 		return terminalRestoreError(restoreErr)
 	}
-	if errors.Is(primaryErr, context.Canceled) || errors.Is(primaryErr, context.DeadlineExceeded) {
-		return primaryErr
+	const resetHint = "Run `stty sane` or `reset`, or open a new terminal."
+	if errors.Is(primaryErr, context.Canceled) {
+		return &combinedReportError{
+			rep: report{
+				msg:         "cancelled; could not restore the terminal from raw mode: " + client.CleanLine(restoreErr.Error()),
+				try:         resetHint,
+				fallbackTry: resetHint,
+				code:        "cancelled",
+				kind:        client.KindCancelled,
+				user:        true,
+			},
+			primary:  primaryErr,
+			cleanErr: restoreErr,
+		}
+	}
+	if errors.Is(primaryErr, context.DeadlineExceeded) {
+		return &combinedReportError{
+			rep: report{
+				msg:         "checking the terminal timed out; could not restore the terminal from raw mode: " + client.CleanLine(restoreErr.Error()),
+				try:         resetHint,
+				fallbackTry: resetHint,
+				code:        "probe_timeout",
+				kind:        client.KindTimeout,
+				user:        true,
+			},
+			primary:  primaryErr,
+			cleanErr: restoreErr,
+		}
 	}
 	return joinTerminalRestoreError(primaryErr, restoreErr)
 }
