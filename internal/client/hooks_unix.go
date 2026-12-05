@@ -13,7 +13,11 @@ import (
 	"time"
 )
 
-var waitOwnedPIDUnreapedFn = waitOwnedPIDUnreaped
+var (
+	waitOwnedPIDUnreapedFn         = waitOwnedPIDUnreaped
+	killProcessGroupFn             = func(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
+	ownedProcessGroupDoneOnEPERMFn = ownedProcessGroupDoneOnEPERM
+)
 
 func hookShellCommand(ctx context.Context, run string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/bin/sh", "-c", run)
@@ -98,8 +102,11 @@ func killOwnedProcessGroup(pid int) error {
 	if pid <= 1 || pid == syscall.Getpgrp() {
 		return os.ErrProcessDone
 	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+	if err := killProcessGroupFn(pid); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		if errors.Is(err, syscall.EPERM) && ownedProcessGroupDoneOnEPERMFn(pid) {
 			return os.ErrProcessDone
 		}
 		return fmt.Errorf("kill process group %d: %w", pid, err)
