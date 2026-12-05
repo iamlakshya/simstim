@@ -75,6 +75,17 @@ jobs:
           # repository exists; until then the cask is built into dist/ and
           # not pushed.
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      - name: Check that the draft release has notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view --repo "$GITHUB_REPOSITORY" --json body --jq .body -- "$TAG" > "$RUNNER_TEMP/draft-body.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/draft-body.md"; then
+            echo "release: draft release $TAG has an empty body." >&2
+            echo "Try: check .goreleaser.yaml (changelog.disable must not be true, because GoReleaser skips --release-notes when it is) and scripts/release-notes.sh." >&2
+            exit 1
+          fi
       - name: Build and verify the microvm boot pair and release manifest (spec 20.1)
         env:
           TAG: ${{ github.ref_name }}
