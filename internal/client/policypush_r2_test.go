@@ -572,10 +572,14 @@ func TestPushPolicyHonoursCancelAndPreservesCompletedState(t *testing.T) {
 		cctx, cancel := context.WithCancel(baseCtx)
 		defer cancel()
 
-		// Spawn policyPushSessionConcurrency+1 sessions on one host: s0 succeeds
-		// immediately while the others block until cancel. Seeing the 9th RPC
-		// proves s0 has already completed replaceSessionWithRetry, appended to
-		// updated, and released its session semaphore slot.
+		// Spawn policyPushSessionConcurrency+1 sessions on one host and let the
+		// first PolicyReplace RPC that acquires a semaphore slot succeed while all
+		// remaining RPCs stay blocked until PushPolicyToHostsWithSettings returns.
+		// Choosing the first arriving RPC avoids semaphore starvation when a fixed
+		// session ID happens to queue behind policyPushSessionConcurrency blocked
+		// siblings; seeing the (policyPushSessionConcurrency+1)th RPC still proves
+		// the winner already completed replaceSessionWithRetry, appended to updated,
+		// and released its semaphore slot before cancel fires.
 		totalSessions := policyPushSessionConcurrency + 1
 		sessions := make([]Session, totalSessions)
 		for i := range sessions {
@@ -589,6 +593,10 @@ func TestPushPolicyHonoursCancelAndPreservesCompletedState(t *testing.T) {
 		}
 
 		var seenReplace atomic.Int32
+		var winnerID atomic.Value
+		releaseBlocked := make(chan struct{})
+		defer close(releaseBlocked)
+
 		origDial := dialHostForPolicy
 		t.Cleanup(func() { dialHostForPolicy = origDial })
 		dialHostForPolicy = func(_ context.Context, host Host) (*Conn, error) {
@@ -599,14 +607,18 @@ func TestPushPolicyHonoursCancelAndPreservesCompletedState(t *testing.T) {
 				}
 				var a api.PolicyReplaceArgs
 				_ = json.Unmarshal(req.Args, &a)
-				if a.ID == sessions[0].ID {
-					seenReplace.Add(1)
+				n := int(seenReplace.Add(1))
+				if n == 1 {
+					winnerID.Store(a.ID)
 					return proto.Response{OK: true, Result: json.RawMessage(`{"layers_hash":"newhash"}`)}
 				}
-				if int(seenReplace.Add(1)) == totalSessions {
+				if n == totalSessions {
 					cancel()
 				}
-				<-cctx.Done()
+				// Hold the handler until PushPolicyToHostsWithSettings finishes so the
+				// remaining in-flight calls fail strictly with context.Canceled rather
+				// than racing with a synthetic non-cancel RPC error response.
+				<-releaseBlocked
 				return proto.Response{OK: false, Error: &proto.Error{Code: "cancelled", Message: "cancelled"}}
 			}), nil
 		}
@@ -615,11 +627,17 @@ func TestPushPolicyHonoursCancelAndPreservesCompletedState(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("PushPolicyToHostsWithSettings err = %v, want context.Canceled", err)
 		}
-		if len(res.Updated) != 1 || res.Updated[0].SessionID != sessions[0].ID {
-			t.Fatalf("res.Updated = %+v, want [%s]", res.Updated, sessions[0].ID)
+		wantWinner, _ := winnerID.Load().(string)
+		if wantWinner == "" || len(res.Updated) != 1 || res.Updated[0].SessionID != wantWinner {
+			t.Fatalf("res.Updated = %+v, want [%s]", res.Updated, wantWinner)
 		}
 		if len(res.Failed) != totalSessions-1 {
 			t.Fatalf("len(res.Failed) = %d, want %d", len(res.Failed), totalSessions-1)
+		}
+		for _, f := range res.Failed {
+			if f.Code != "" || !strings.Contains(f.Error, context.Canceled.Error()) {
+				t.Fatalf("cancelled session failure = %+v, want context.Canceled without RPC error code", f)
+			}
 		}
 		pf, err := st.LoadPolicyPending()
 		if err != nil {
