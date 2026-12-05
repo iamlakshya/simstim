@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="854" height="627" viewBox="0 0 854 627">
+<svg xmlns="http://www.w3.org/2000/svg" width="854" height="644" viewBox="0 0 854 644">
 <style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
-<rect width="854" height="627" rx="10" fill="#0B0E14"/>
+<rect width="854" height="644" rx="10" fill="#0B0E14"/>
 <circle cx="22" cy="20" r="6" fill="#FF5F57"/>
 <circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
 <circle cx="62" cy="20" r="6" fill="#28C840"/>
@@ -12,14 +12,14 @@
 <text x="24.0" y="142.0" textLength="806.4" fill="#BFBDB6">--floor pins a weaker sandbox floor than the strongest level found. --images                    </text>
 <text x="24.0" y="159.0" textLength="806.4" fill="#BFBDB6">chooses how sandbox runtime files reach the host: auto (default), host or                       </text>
 <text x="24.0" y="176.0" textLength="806.4" fill="#BFBDB6">laptop. --root-step chooses what to do with optional root setup: run, print or                  </text>
-<text x="24.0" y="193.0" textLength="806.4" fill="#BFBDB6">skip. --separate-accounts includes the optional root-owned slot launcher step,                  </text>
-<text x="24.0" y="210.0" textLength="806.4" fill="#BFBDB6">with one sudo line that allows no arguments.                                                    </text>
-<text x="24.0" y="244.0" textLength="806.4" fill="#BFBDB6">Usage:                                                                                          </text>
-<text x="24.0" y="261.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare &lt;host&gt; [flags]                                                           </text>
-<text x="24.0" y="295.0" textLength="806.4" fill="#BFBDB6">Examples:                                                                                       </text>
-<text x="24.0" y="312.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps                                                                   </text>
-<text x="24.0" y="329.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --root-step print                                                 </text>
-<text x="24.0" y="346.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --separate-accounts --root-step print                             </text>
+<text x="24.0" y="193.0" textLength="806.4" fill="#BFBDB6">skip. --separate-accounts requests the optional root-owned slot launcher step,                  </text>
+<text x="24.0" y="210.0" textLength="806.4" fill="#BFBDB6">with one sudo line that allows no arguments (not available in release builds yet                </text>
+<text x="24.0" y="227.0" textLength="806.4" fill="#BFBDB6">while the launcher waits for an outside security review).                                       </text>
+<text x="24.0" y="261.0" textLength="806.4" fill="#BFBDB6">Usage:                                                                                          </text>
+<text x="24.0" y="278.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare &lt;host&gt; [flags]                                                           </text>
+<text x="24.0" y="312.0" textLength="806.4" fill="#BFBDB6">Examples:                                                                                       </text>
+<text x="24.0" y="329.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps                                                                   </text>
+<text x="24.0" y="346.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --root-step print                                                 </text>
 <text x="24.0" y="363.0" textLength="806.4" fill="#BFBDB6">  simstim host prepare my-vps --images laptop                                                   </text>
 <text x="24.0" y="397.0" textLength="806.4" fill="#BFBDB6">Flags:                                                                                          </text>
 <text x="24.0" y="414.0" textLength="806.4" fill="#BFBDB6">      --floor string        weakest sandbox level to pin: none, process,                        </text>
@@ -29,7 +29,8 @@
 <text x="24.0" y="482.0" textLength="806.4" fill="#BFBDB6">                            or laptop                                                           </text>
 <text x="24.0" y="499.0" textLength="806.4" fill="#BFBDB6">      --root-step string    what to do with optional root steps: run,                           </text>
 <text x="24.0" y="516.0" textLength="806.4" fill="#BFBDB6">                            print or skip                                                       </text>
-<text x="24.0" y="533.0" textLength="806.4" fill="#BFBDB6">      --separate-accounts   include the optional root-owned slot launcher step                  </text>
-<text x="24.0" y="550.0" textLength="806.4" fill="#BFBDB6">  -y, --yes                 prepare without interactive prompts (prints                         </text>
-<text x="24.0" y="567.0" textLength="806.4" fill="#BFBDB6">                            root steps unless --root-step is set)                               </text>
+<text x="24.0" y="533.0" textLength="806.4" fill="#BFBDB6">      --separate-accounts   include the optional root-owned slot launcher                       </text>
+<text x="24.0" y="550.0" textLength="806.4" fill="#BFBDB6">                            step (not available in release builds yet)                          </text>
+<text x="24.0" y="567.0" textLength="806.4" fill="#BFBDB6">  -y, --yes                 prepare without interactive prompts (prints                         </text>
+<text x="24.0" y="584.0" textLength="806.4" fill="#BFBDB6">                            root steps unless --root-step is set)                               </text>
 </svg>

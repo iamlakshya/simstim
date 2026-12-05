@@ -268,8 +268,11 @@ func PlanRootStepsWithOptions(p api.CapProbe, rt api.RuntimeStatus, opts RootSte
 		st, err := LauncherRootStep(plan.User, opts.LauncherSource, opts.LauncherSHA256)
 		if err != nil {
 			return plan, &UserError{
-				Msg:  err.Error(),
-				Hint: fmt.Sprintf("Use a release build that ships %s for this host's architecture, or omit --separate-accounts.", brand.LaunchBinary),
+				Msg: fmt.Sprintf(
+					"separate accounts are not available in this release build (%s ships separately while waiting for an outside security review): %v",
+					brand.LaunchBinary, err,
+				),
+				Hint: "Omit --separate-accounts to prepare this host without separate slot accounts, or build from source with a launcher manifest to test it.",
 				Code: "launcher_unavailable",
 				Kind: KindFailed,
 			}

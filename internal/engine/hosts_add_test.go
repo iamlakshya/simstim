@@ -552,3 +552,28 @@ func TestAddHostWarnsOnAgentChecksAndBaselineErrors(t *testing.T) {
 		t.Fatalf("FromError(combinedPlain) = %+v, want internal preserving plain error", plainEE)
 	}
 }
+
+func TestResolveLauncherRequirementHonestReleaseError(t *testing.T) {
+	t.Parallel()
+	capProbe := api.CapProbe{OS: "linux", Arch: "amd64", User: "dev"}
+	_, _, err := resolveLauncherRequirement(nil, "box", "amd64", capProbe, nil, true)
+	var ee *Error
+	if !errors.As(err, &ee) {
+		t.Fatalf("resolveLauncherRequirement err = %T (%v), want *Error", err, err)
+	}
+	if ee.Code != "launcher_unavailable" || ee.Kind != client.KindFailed {
+		t.Fatalf("err = {Code:%q Kind:%v}, want launcher_unavailable / KindFailed", ee.Code, ee.Kind)
+	}
+	if !strings.Contains(ee.Message, "not available in this release build") ||
+		!strings.Contains(ee.Message, "ships separately") ||
+		!strings.Contains(ee.Message, "outside security review") {
+		t.Fatalf("message = %q, want honest release-build and review explanation", ee.Message)
+	}
+	hint := ee.Try.FormatCLI()
+	if !strings.Contains(hint, "Omit --separate-accounts") || !strings.Contains(hint, "build from source") {
+		t.Fatalf("hint = %q, want actionable omit / build-from-source guidance", hint)
+	}
+	if strings.Contains(hint, "Use a release build that ships") {
+		t.Fatalf("hint = %q, must not direct users to a release build that does not ship the launcher", hint)
+	}
+}

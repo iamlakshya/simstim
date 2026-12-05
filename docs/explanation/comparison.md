@@ -119,7 +119,7 @@ simstim is young, and some things are missing on purpose or not yet built:
 - **No phone or web client.** You need a terminal. An alert can reach your phone ([alerts](../how-to/alerts.md)), and you answer from a terminal or phone SSH app.
 - **No sharing.** A session belongs to one user's account on the host.
 - **You bring the host.** `host add --local` turns an Apple silicon Mac into a host with Lima, and `host create` can make a Lima VM, a Docker test container or an E2B sandbox ([create a host](../how-to/create-a-host.md)); for anything else you need a Linux host with SSH.
-- **Isolation strength depends on the host.** Sessions run in a sandbox by default (`process`, `gvisor` or `microvm`), with separate files, policy-enforced egress and bound secrets outside the wall. Hosts without KVM cannot run microVMs, and all supervisors on one host still run under your login user rather than separate OS accounts unless you opt in to separate accounts ([security model](security.md)).
+- **Isolation strength depends on the host.** Sessions run in a sandbox by default (`process`, `gvisor` or `microvm`), with separate files, policy-enforced egress and bound secrets outside the wall. Hosts without KVM cannot run microVMs, and all supervisors on one host still run under your login user rather than separate OS accounts (optional separate slot accounts are not available in release builds yet while the slot launcher waits for an outside security review; [security model](security.md)).
 - **Young.** The first release, 0.1.0, came out in October 2026.
 
 ## Summary

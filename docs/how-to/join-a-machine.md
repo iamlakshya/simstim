@@ -185,4 +185,4 @@ To remove the host later, run `simstim host rm my-vps` (or `--purge` to remove t
 ## Next steps
 
 - If the machine sits behind home or office NAT, see [reach a host behind NAT](reach-a-host-behind-nat.md).
-- To unlock `microvm` sandboxes or optional separate accounts on the host, see [give a host the root step](give-a-host-the-root-step.md).
+- To unlock `microvm` sandboxes or run other optional one-time root steps on the host, see [give a host the root step](give-a-host-the-root-step.md).

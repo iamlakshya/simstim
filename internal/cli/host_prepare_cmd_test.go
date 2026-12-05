@@ -203,7 +203,11 @@ func TestHostPrepareCommandSeparateAccountsPrint(t *testing.T) {
 		if code == 0 {
 			t.Fatal("host prepare --separate-accounts without launch manifest item succeeded, want failure")
 		}
-		if !strings.Contains(errOut, "no signed slot launcher binary") || !strings.Contains(errOut, "Try:") {
+		if !strings.Contains(errOut, "not available in this release build") ||
+			!strings.Contains(errOut, "outside security review") ||
+			!strings.Contains(errOut, "Try:") ||
+			!strings.Contains(errOut, "Omit --separate-accounts") ||
+			strings.Contains(errOut, "Use a release build that ships") {
 			t.Errorf("unexpected error output:\n%s", errOut)
 		}
 		if _, err := os.Stat(filepath.Join(tmp, brand.Name+"-root-nolaunch.sh")); !os.IsNotExist(err) {

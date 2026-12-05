@@ -563,8 +563,14 @@ func TestPlanRootStepsWithOptionsErrors(t *testing.T) {
 		SeparateAccounts: true,
 	})
 	var ue *client.UserError
-	if !errors.As(err, &ue) || ue.Code != "launcher_unavailable" || ue.Hint == "" {
-		t.Fatalf("missing digest err = %v, want UserError(launcher_unavailable) with hint", err)
+	if !errors.As(err, &ue) || ue.Code != "launcher_unavailable" || ue.Kind != client.KindFailed {
+		t.Fatalf("missing digest err = %v, want UserError(launcher_unavailable, KindFailed)", err)
+	}
+	if !strings.Contains(ue.Msg, "not available in this release build") || !strings.Contains(ue.Msg, "outside security review") {
+		t.Fatalf("missing digest msg = %q, want honest release-build explanation", ue.Msg)
+	}
+	if !strings.Contains(ue.Hint, "Omit --separate-accounts") || strings.Contains(ue.Hint, "Use a release build that ships") {
+		t.Fatalf("missing digest hint = %q, want honest omit/source-build hint", ue.Hint)
 	}
 
 	// Non-Linux OS returns unsupported_os.

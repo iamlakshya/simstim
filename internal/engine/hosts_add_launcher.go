@@ -106,10 +106,13 @@ func resolveLauncherRequirement(conn *client.Conn, hostName, arch string, capPro
 	if !ok {
 		archLabel := displayArchName(arch)
 		return false, api.RuntimeAsset{}, &Error{
-			Code:    "launcher_unavailable",
-			Kind:    client.KindFailed,
-			Message: "no signed slot launcher binary is available in this build's runtime manifest for " + archLabel,
-			Try:     Try{Text: fmt.Sprintf("Use a release build that ships %s for %s, or omit --separate-accounts.", brand.LaunchBinary, archLabel)},
+			Code: "launcher_unavailable",
+			Kind: client.KindFailed,
+			Message: fmt.Sprintf(
+				"separate accounts are not available in this release build (%s for %s ships separately while waiting for an outside security review)",
+				brand.LaunchBinary, archLabel,
+			),
+			Try: Try{Text: "Omit --separate-accounts to prepare this host without separate slot accounts, or build from source with a launcher manifest to test it."},
 		}
 	}
 	if !conn.HasFeature("runtime") {

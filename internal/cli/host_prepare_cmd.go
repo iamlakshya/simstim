@@ -22,11 +22,12 @@ func hostPrepareCmd() *cobra.Command {
 			"--floor pins a weaker sandbox floor than the strongest level found.\n" +
 			"--images chooses how sandbox runtime files reach the host: auto (default),\n" +
 			"host or laptop. --root-step chooses what to do with optional root setup:\n" +
-			"run, print or skip. --separate-accounts includes the optional root-owned\n" +
-			"slot launcher step, with one sudo line that allows no arguments.",
+			"run, print or skip. --separate-accounts requests the optional root-owned\n" +
+			"slot launcher step, with one sudo line that allows no arguments (not\n" +
+			"available in release builds yet while the launcher waits for an outside\n" +
+			"security review).",
 		Example: "  " + brand.Name + " host prepare my-vps\n" +
 			"  " + brand.Name + " host prepare my-vps --root-step print\n" +
-			"  " + brand.Name + " host prepare my-vps --separate-accounts --root-step print\n" +
 			"  " + brand.Name + " host prepare my-vps --images laptop",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -50,7 +51,7 @@ func hostPrepareCmd() *cobra.Command {
 	f.StringVar(&floor, "floor", "", "weakest sandbox level to pin: none, process, gvisor or microvm")
 	addImages(cmd, &imagesMode, "how runtime files reach the host: auto, host or laptop")
 	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
-	f.BoolVar(&separateAccounts, "separate-accounts", false, "include the optional root-owned slot launcher step")
+	f.BoolVar(&separateAccounts, "separate-accounts", false, "include the optional root-owned slot launcher step (not available in release builds yet)")
 	addYes(cmd, &yes, "prepare without interactive prompts (prints root steps unless --root-step is set)")
 	return cmd
 }

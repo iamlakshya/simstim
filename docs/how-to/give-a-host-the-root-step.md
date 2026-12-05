@@ -1,8 +1,8 @@
 # Give a host the root step
 
-Run a one-time root step when a Linux host has hardware or kernel capabilities your ordinary user account cannot quite open yet — such as `/dev/kvm` access for `microvm` sandboxes, Ubuntu's `bubblewrap` AppArmor profile for `process` walls, or optional separate Linux slot accounts for each microVM. Every root step is optional: a host works without one at the strongest sandbox level your user can already run, and every root step leaves a standalone undo script on the host.
+Run a one-time root step when a Linux host has hardware or kernel capabilities your ordinary user account cannot quite open yet — such as `/dev/kvm` access for `microvm` sandboxes, Ubuntu's `bubblewrap` AppArmor profile for `process` walls, or `systemd` linger for surviving SSH logout. Every root step is optional: a host works without one at the strongest sandbox level your user can already run, and every root step leaves a standalone undo script on the host.
 
-![Terminal help for preparing a host, showing options to run, print or skip optional one-time root steps, enable separate sandbox accounts, choose how runtime files download and set the weakest allowed sandbox level.](../images/howto-root-step.svg)
+![Terminal help for preparing a host, showing options to run, print or skip optional one-time root steps, choose how runtime files download and set the weakest allowed sandbox level.](../images/howto-root-step.svg)
 
 ## What a root step never does
 
@@ -69,8 +69,8 @@ How each mode behaves:
 | `kvm-group` | Adds your login user to the `kvm` group (`usermod -aG kvm <user>`) so `/dev/kvm` access survives reboots. | Your user |
 | `userns-apparmor` | Loads Ubuntu's distribution `bwrap-userns-restrict` AppArmor profile when Ubuntu restricts unprivileged user namespaces. | Machine-wide |
 | `linger` | Keeps your `systemd` user manager running after SSH logout (`loginctl enable-linger <user>`). | Your user |
-| `slots` | Optional (`--separate-accounts` only): creates 16 system slot accounts (`simstim-s00`..`simstim-s15`), adds them to `kvm` (plus `/dev/nitro_enclaves` ACL and udev entries when present) and creates the root-owned store and state folders under `/var/lib/simstim`. | Machine-wide |
-| `launcher` | Optional (`--separate-accounts` only): installs the static, signed root-owned slot launcher and one argument-less `sudoers` line. | Your user |
+| `slots` | Optional (`--separate-accounts` only; not available in release builds yet): creates 16 system slot accounts (`simstim-s00`..`simstim-s15`), adds them to `kvm` (plus `/dev/nitro_enclaves` ACL and udev entries when present) and creates the root-owned store and state folders under `/var/lib/simstim`. | Machine-wide |
+| `launcher` | Optional (`--separate-accounts` only; not available in release builds yet): installs the static, signed root-owned slot launcher and one argument-less `sudoers` line. | Your user |
 
 ## Undo a root step
 
@@ -87,7 +87,10 @@ Removing a host with `simstim host rm my-server --purge` also offers to run or p
 
 ## Optional separate accounts (`--separate-accounts`)
 
-By default, a microVM's virtual machine monitor (VMM) runs inside a jail under your own login account. Adding `--separate-accounts` to `host prepare` (or `host add`) includes the optional `slots` and `launcher` steps so every microVM runs under its own dedicated Linux slot account from a read-only runtime store owned by `root` ([decision 0043](../contributing/decisions/0043-separate-accounts-for-sandboxes.md)):
+> [!NOTE]
+> Separate accounts are not available in release builds yet. The slot launcher (`simstim-launch`) ships separately from the client's embedded runtime manifest while waiting for an outside security review, so passing `--separate-accounts` on a release binary fails with `launcher_unavailable`. Leave `--separate-accounts` off for release installs, or build from source with a launcher manifest to test it.
+
+By default, a microVM's virtual machine monitor (VMM) runs inside a jail under your own login account. In a source build wired with a launcher manifest, adding `--separate-accounts` to `host prepare` (or `host add`) includes the optional `slots` and `launcher` steps so every microVM runs under its own dedicated Linux slot account from a read-only runtime store owned by `root` ([decision 0043](../contributing/decisions/0043-separate-accounts-for-sandboxes.md)):
 
 <!-- test: help (needs a saved host) -->
 ```sh
@@ -112,7 +115,7 @@ The trailing `""` instructs `sudo` to reject any command-line argument.
 5. **Signed self-updates verified in Go.** The `update` request replaces `/usr/local/libexec/simstim/launch` only when the release signing key signed `launch-<arch>.json` in the `simstim-launch` SSHSIG namespace (verified in Go via `github.com/hiddeco/sshsig`, never shelling out to `ssh-keygen`), the envelope specifies role `launch`, the current architecture, a strictly newer semantic version and the exact SHA-256 of the uploaded binary. Candidate binaries are never executed before replacement, and any refusal leaves the existing binary untouched.
 6. **Sudoers-first multi-user undo.** Because `slots` applies before `launcher`, `undo.sh` reverses them in order: it removes `/etc/sudoers.d/simstim-<user>` first, then removes `/usr/local/libexec/simstim/launch`, Nitro slot grants, the 16 slot accounts and `/var/lib/simstim/{store,slots,sessions,vms}` only when no other users' `simstim-*` sudoers files remain.
 
-When both `slots` and `launcher` are installed, `host show`, `host prepare` and `show` display the wall level as `microvm (own account)`. Separate accounts remain optional and off by default pending an outside security review.
+When both `slots` and `launcher` are installed from a source build with a launcher manifest, `host show`, `host prepare` and `show` display the wall level as `microvm (own account)`. Separate accounts are not available in release builds yet while the launcher waits for an outside security review.
 
 ## Next steps
 

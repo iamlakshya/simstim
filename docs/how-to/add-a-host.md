@@ -210,6 +210,6 @@ simstim host upgrade my-server --images laptop
 
 ## Next steps
 
-- [Give a host the root step](give-a-host-the-root-step.md) to unlock KVM microVMs or optional separate slot accounts.
+- [Give a host the root step](give-a-host-the-root-step.md) to unlock KVM microVMs, Ubuntu AppArmor user namespaces or linger.
 - [Create a host](create-a-host.md) if you want a local Lima VM, a test container or an E2B cloud sandbox instead of bringing your own SSH server.
 - [Pass secrets safely](secrets.md) to bind API tokens to specific hosts and models.

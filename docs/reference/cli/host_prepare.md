@@ -12,14 +12,13 @@ simstim host prepare <host> [flags]
 
 Probes a saved host's sandbox capabilities, installs or repairs the pinned sandbox runtime files, offers any optional one-time root setup step, pins the host's wall floor and boots a short test sandbox to verify the wall.
 
-`--floor` pins a weaker sandbox floor than the strongest level found. `--images` chooses how sandbox runtime files reach the host: auto (default), host or laptop. `--root-step` chooses what to do with optional root setup: run, print or skip. `--separate-accounts` includes the optional root-owned slot launcher step, with one sudo line that allows no arguments.
+`--floor` pins a weaker sandbox floor than the strongest level found. `--images` chooses how sandbox runtime files reach the host: auto (default), host or laptop. `--root-step` chooses what to do with optional root setup: run, print or skip. `--separate-accounts` requests the optional root-owned slot launcher step, with one sudo line that allows no arguments (not available in release builds yet while the launcher waits for an outside security review).
 
 ## Examples
 
 ```sh
 simstim host prepare my-vps
 simstim host prepare my-vps --root-step print
-simstim host prepare my-vps --separate-accounts --root-step print
 simstim host prepare my-vps --images laptop
 ```
 
@@ -30,7 +29,7 @@ simstim host prepare my-vps --images laptop
 | `--floor <string>` | weakest sandbox level to pin: none, process, gvisor or microvm |
 | `--images <string>` | how runtime files reach the host: auto, host or laptop |
 | `--root-step <string>` | what to do with optional root steps: run, print or skip |
-| `--separate-accounts` | include the optional root-owned slot launcher step |
+| `--separate-accounts` | include the optional root-owned slot launcher step (not available in release builds yet) |
 | `-y`, `--yes` | prepare without interactive prompts (prints root steps unless `--root-step` is set) |
 
 ## Flags from the parent command

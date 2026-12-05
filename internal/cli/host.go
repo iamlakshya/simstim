@@ -49,8 +49,9 @@ func hostAddCmd() *cobra.Command {
 			"while --local defaults to trusted (--trusted=false overrides). --images chooses how\n" +
 			"sandbox runtime files reach the host: auto (default), host or laptop. --root-step\n" +
 			"chooses what to do with optional root setup: run, print or skip. --nitro-slots raises\n" +
-			"the EC2 Nitro PCIe slot budget during root setup. --separate-accounts includes the\n" +
-			"optional root-owned slot launcher step. --account-script print prints a\n" +
+			"the EC2 Nitro PCIe slot budget during root setup. --separate-accounts requests the\n" +
+			"optional root-owned slot launcher step (not available in release builds yet while\n" +
+			"the launcher waits for an outside security review). --account-script print prints a\n" +
 			"reviewable Linux account, sshd drop-in and undo script and exits without connecting.\n" +
 			"--no-sandbox keeps the pre-sandbox flow.\n\n" +
 			"On a Mac, --local sets up this Mac as a host in a pinned Lima VM under your own account,\n" +
@@ -147,7 +148,7 @@ func hostAddCmd() *cobra.Command {
 	addRootStep(cmd, &rootStepMode, "what to do with optional root steps: run, print or skip")
 	f.StringVar(&accountScriptMode, "account-script", "", "print a dedicated Linux account, sshd drop-in and undo script without connecting: print")
 	f.IntVar(&nitroSlots, "nitro-slots", 0, "EC2 Nitro: raise PCIe slot budget during root setup (whole number above 0; donates 128 MiB per 8 extra slots until reboot)")
-	f.BoolVar(&separateAccounts, "separate-accounts", false, "include the optional root-owned slot launcher step")
+	f.BoolVar(&separateAccounts, "separate-accounts", false, "include the optional root-owned slot launcher step (not available in release builds yet)")
 	f.BoolVar(&noSandbox, "no-sandbox", false, "keep the pre-sandbox flow without sandbox prepare")
 	f.BoolVar(&trusted, "trusted", false, "mark the host as trusted (default false for SSH, true for --local; pass --trusted=false to override)")
 	f.BoolVar(&loc.local, "local", false, "set up this Mac as a host in a pinned Lima VM")
