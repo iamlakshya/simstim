@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# The release job's signed-tag gate (decision 0041). The release job runs the
-# copy of this script that main has, never the tagged commit's copy, so a tag
-# cannot bring its own gate. It runs in the job's checkout, before any build
-# step, and fails unless the tag is an annotated tag that a key in
-# .github/tag-signers signed, on a commit that is on main and that the job
-# checked out. The keys come from main too, so a tag cannot bring its own key.
+# The release job's signed-tag gate (decisions 0041 and 0072). The release job
+# runs the copy of this script that main has, never the tagged commit's copy,
+# so a tag cannot bring its own gate. It runs in the job's checkout, before any
+# build step. While .github/tag-signers on main lists no key line, signature
+# verification is deferred with a GitHub Actions notice (decision 0072), while
+# the commit, HEAD and on-main checks still run. As soon as one key line is
+# listed on main, it fails unless the tag is an annotated tag that a listed
+# hardware key signed. The keys come from main too, so a tag cannot bring its
+# own key.
 #
 #   verify-tag.sh <tag>
 #
@@ -86,13 +89,10 @@ qtag=$(quote "$tag")
 qseen=${seen:+$(quote "$seen")}
 retag="git tag -s -f -m $qtag -- $qtag ${qseen:-<the release commit>}, then git push --force origin $(quote "refs/tags/$tag")"
 
-# 4. A lightweight tag has no signature to check.
-if [ "$(git cat-file -t "refs/tags/$tag")" != tag ]; then
-    fail "$tag is a lightweight tag, and a release needs a signed annotated tag." "$retag."
-fi
-
 # 5. The keys come from main, never from the tag. Each line that is not a
-# comment must be a hardware key for git signatures, and nothing more.
+# comment must be a hardware key for git signatures, and nothing more. Read
+# this list before step 4 so an empty list defers signature checks cleanly
+# (decision 0072) while still checking the file and step 7 below.
 dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify-tag.XXXXXX") ||
     fail "cannot make a temporary folder in ${RUNNER_TEMP:-${TMPDIR:-/tmp}}." "run the release job again."
 trap 'rm -rf "$dir"' EXIT
@@ -108,29 +108,42 @@ if [ -n "$bad" ]; then
         "fix the line through a pull request. A key line reads: <email> namespaces=\"git\" sk-ssh-ed25519@openssh.com AAAA... <comment>."
 fi
 
-# 6. A good SSH signature by a key in that file. Git checks the last
-# signature block of the tag. Only an SSH signature counts: git would check
-# any other kind against the runner's own keys, which the project does not
-# choose. Pin gpg.ssh.program so that no git config can replace it.
-kind=$(git cat-file tag "refs/tags/$tag" | grep '^-----BEGIN ' | tail -n 1 || true)
-if [ "$kind" != "-----BEGIN SSH SIGNATURE-----" ] ||
-    ! git -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$dir/signers" \
-        verify-tag "refs/tags/$tag"; then
-    fail "$tag is not signed by a key in .github/tag-signers on main." \
-        "sign it with your key from that file: $retag. If your key is new, add it to the file through a pull request first."
+has_keys=0
+if grep -q -v -E '^[[:space:]]*(#|$)' "$dir/signers"; then
+    has_keys=1
 fi
 
-# 6, continued. A signed tag of an older release, pushed again under this
-# name, names an older commit on main, which step 7 would accept. The tag
-# object keeps the name that it was signed with.
-name=$(git cat-file tag "refs/tags/$tag" | sed -n '1,/^$/s/^tag //p')
-if [ "$name" != "$tag" ]; then
-    fail "$tag is a signed tag made for $name, under another name." \
-        "if you did not push it, delete it and find out who did. Otherwise, to tag the commit that it names now: $retag."
+if [ "$has_keys" -eq 1 ]; then
+    # 4. A lightweight tag has no signature to check.
+    if [ "$(git cat-file -t "refs/tags/$tag")" != tag ]; then
+        fail "$tag is a lightweight tag, and a release needs a signed annotated tag." "$retag."
+    fi
+
+    # 6. A good SSH signature by a key in that file. Git checks the last
+    # signature block of the tag. Only an SSH signature counts: git would check
+    # any other kind against the runner's own keys, which the project does not
+    # choose. Pin gpg.ssh.program so that no git config can replace it.
+    kind=$(git cat-file tag "refs/tags/$tag" | grep '^-----BEGIN ' | tail -n 1 || true)
+    if [ "$kind" != "-----BEGIN SSH SIGNATURE-----" ] ||
+        ! git -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$dir/signers" \
+            verify-tag "refs/tags/$tag"; then
+        fail "$tag is not signed by a key in .github/tag-signers on main." \
+            "sign it with your key from that file: $retag. If your key is new, add it to the file through a pull request first."
+    fi
+
+    # 6, continued. A signed tag of an older release, pushed again under this
+    # name, names an older commit on main, which step 7 would accept. The tag
+    # object keeps the name that it was signed with.
+    name=$(git cat-file tag "refs/tags/$tag" | sed -n '1,/^$/s/^tag //p')
+    if [ "$name" != "$tag" ]; then
+        fail "$tag is a signed tag made for $name, under another name." \
+            "if you did not push it, delete it and find out who did. Otherwise, to tag the commit that it names now: $retag."
+    fi
 fi
 
 # 7. The tag names a commit. The job builds the commit that it checked, and
-# that commit is on main.
+# that commit is on main. This runs whether the signed-tag gate is active or
+# deferred.
 commit=$(git rev-parse --verify -q "refs/tags/$tag^{commit}") ||
     fail "$tag does not name a commit." "tag a commit that is on main."
 if [ "$commit" != "$(git rev-parse HEAD)" ]; then
@@ -139,5 +152,10 @@ if [ "$commit" != "$(git rev-parse HEAD)" ]; then
 fi
 if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
     fail "the commit of $tag is not on main." "tag a commit that is on main."
+fi
+
+if [ "$has_keys" -eq 0 ]; then
+    echo "::notice::the signed-tag gate is deferred until a key is listed in .github/tag-signers on main, decision 0072"
+    exit 0
 fi
 echo "release: $tag is signed by a key in .github/tag-signers on main, and names this job's commit, which is on main."

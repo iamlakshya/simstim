@@ -223,6 +223,13 @@ o switch -q main
 checkout v1.0.4
 grep -qF "$(cut -d' ' -f2 "$work/added.pub")" "$work/job/.github/tag-signers" || die "the branch did not add its key"
 refuse "a tag whose commit adds its own key" v1.0.4 "v1.0.4 is not signed by a key in .github/tag-signers on main."
+o switch -q -c empty-signers main
+echo "# No key is listed yet." >"$work/origin/.github/tag-signers"
+commit "empty the list on a branch"
+o tag v1.0.12
+o switch -q main
+checkout v1.0.12
+refuse "a tag whose commit empties the list" v1.0.12 "v1.0.12 is a lightweight tag, and a release needs a signed annotated tag."
 o switch -q -c own-gate main
 printf '#!/bin/sh\nexit 0\n' >"$work/origin/scripts/verify-tag.sh"
 commit "a gate that passes everything"
@@ -391,14 +398,38 @@ must_fail "a plain key on main's list" 'line 2 of .github/tag-signers on main is
 
 # 14. The gate fetches main again, on its own: a key that main drops after
 # the checkout no longer signs.
-list
+list "$(signer other)"
 must_fail "a key that main dropped after the checkout" "v1.1.0 is not signed by a key in .github/tag-signers on main." \
     alone "$work/gate-plain.sh" v1.1.0
 
-# 15. A list with no keys, as the repository ships it, passes nothing.
-sign listed v1.1.1
+# 15. A list with no keys defers signature verification with a GitHub Actions
+# notice (decision 0072), while still enforcing that the tag names a commit,
+# matches HEAD and is on main.
+deferred_notice="::notice::the signed-tag gate is deferred until a key is listed in .github/tag-signers on main, decision 0072"
+list
+o tag v1.1.1
 checkout v1.1.1
-refuse "a tag when main's list has no keys" v1.1.1 "v1.1.1 is not signed by a key in .github/tag-signers on main."
+pass "a lightweight tag on main when main's list has no keys" v1.1.1
+grep -qxF "$deferred_notice" "$work/out" || die "deferred lightweight tag did not print the notice:"
+o tag -a -m v1.1.6 v1.1.6
+checkout v1.1.6
+pass "an unsigned annotated tag on main when main's list has no keys" v1.1.6
+grep -qxF "$deferred_notice" "$work/out" || die "deferred annotated tag did not print the notice:"
+o switch -q -c side-deferred main
+commit "a side branch while deferred"
+o tag v1.1.7
+o switch -q main
+checkout v1.1.7
+refuse "a tag off main when main's list has no keys" v1.1.7 "the commit of v1.1.7 is not on main."
+o tag v1.1.8
+checkout v1.1.8
+commit "after v1.1.8 checkout"
+o tag -f v1.1.8 >/dev/null
+refuse "a tag that moved after checkout when main's list has no keys" v1.1.8 \
+    "v1.1.8 now names another commit than the one this job checked out."
+o tag -a -m v1.1.9 v1.1.9 'HEAD^{tree}'
+checkout v1.1.8
+refuse "a tag of a tree when main's list has no keys" v1.1.9 "v1.1.9 does not name a commit."
 
 # 16. A key line with no namespace, another namespace, or more options fails.
 list "maintainer@example.com $(cut -d' ' -f1,2 "$work/listed.pub")"
@@ -415,13 +446,24 @@ checkout v1.1.3
 refuse "a certificate authority line" v1.1.3 'line 2 of .github/tag-signers on main is not a hardware key with namespaces="git".'
 
 # 17. The repository's own .github/tag-signers passes the shipped gate's line
-# check: the tag then fails only because no key in it signed the tag.
+# check: with no keys listed yet (decision 0072), a tag on main passes with the
+# deferred notice while a tag off main still fails; once a key is listed, a tag
+# signed by a throwaway key fails only because that key is not in the file.
 cp "$root/.github/tag-signers" "$work/origin/.github/tag-signers"
 commit "the repository's list"
 sign listed v1.1.4
 checkout v1.1.4
-must_fail "a tag against the repository's own list" "v1.1.4 is not signed by a key in .github/tag-signers on main." \
-    alone "$gate" v1.1.4
+if grep -q -v -E '^[[:space:]]*(#|$)' "$root/.github/tag-signers"; then
+    must_fail "a tag against the repository's own list" "v1.1.4 is not signed by a key in .github/tag-signers on main." \
+        alone "$gate" v1.1.4
+else
+    alone "$gate" v1.1.4 >"$work/out" 2>&1 || die "the shipped gate refused v1.1.4 against the repository's own list:"
+    grep -qxF "$deferred_notice" "$work/out" || die "the repository's own list did not print the deferred notice:"
+    echo "test-verify-tag: ok, a tag on main against the repository's own deferred list passes with the notice"
+    checkout v1.1.7
+    must_fail "a tag off main against the repository's own deferred list" "the commit of v1.1.7 is not on main." \
+        alone "$gate" v1.1.7
+fi
 
 # 18. Without .github/tag-signers on main, nothing passes.
 o rm -q .github/tag-signers
