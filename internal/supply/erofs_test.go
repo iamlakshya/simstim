@@ -73,7 +73,8 @@ func TestCheckMkfsErofsBinary(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell test stub requires Unix")
 	}
-	t.Parallel()
+	// Do not call t.Parallel(): writing 0o700 scripts while another parallel
+	// test forks can inherit the write descriptor and trigger ETXTBSY (go#22315).
 
 	dir := t.TempDir()
 	writeStub := func(name, versionOut string) string {

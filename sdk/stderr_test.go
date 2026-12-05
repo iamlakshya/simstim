@@ -19,7 +19,8 @@ func TestOpenUnreadStderrPipeDoesNotHangClose(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell test helper")
 	}
-	t.Parallel()
+	// Do not call t.Parallel(): writing 0o700 scripts while another parallel
+	// test forks can inherit the write descriptor and trigger ETXTBSY (go#22315).
 	stub := filepath.Join(t.TempDir(), "stderr-child.sh")
 	script := "#!/bin/sh\necho 'diagnostic line on stderr' >&2\ncat >/dev/null\n"
 	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {

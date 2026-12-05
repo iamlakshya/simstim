@@ -444,7 +444,8 @@ func TestFatalReadErrorClosesChildStdoutPipePromptly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell test helper")
 	}
-	t.Parallel()
+	// Do not call t.Parallel(): writing 0o700 scripts while another parallel
+	// test forks can inherit the write descriptor and trigger ETXTBSY (go#22315).
 	stub := filepath.Join(t.TempDir(), "oversize-child.sh")
 	// Write a >256 KiB line (larger than Linux's 64 KiB pipe buffer) so the
 	// child blocks in write(1, ...) unless the SDK closes its stdout read pipe.
