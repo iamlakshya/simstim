@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -624,4 +626,50 @@ func TestCallAdmissionBoundedBehindBlockedWriter(t *testing.T) {
 
 	cancel()
 	wg.Wait()
+}
+
+func TestJSONLineSizeRejectsOverflowBeforeAllocation(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name         string
+		payloadLen   int
+		maxLineBytes int
+		wantOK       bool
+		wantSize     int
+	}{
+		{name: "negative_payload", payloadLen: -1, maxLineBytes: 128},
+		{name: "zero_limit", payloadLen: 0, maxLineBytes: 0},
+		{name: "maxint_limit", payloadLen: 10, maxLineBytes: math.MaxInt},
+		{name: "maxint_payload", payloadLen: math.MaxInt, maxLineBytes: DefaultMaxLineBytes},
+		{name: "maxint_both", payloadLen: math.MaxInt, maxLineBytes: math.MaxInt},
+		{name: "exact_limit_leaves_no_room_for_newline", payloadLen: 128, maxLineBytes: 128},
+		{name: "max_valid_payload", payloadLen: 127, maxLineBytes: 128, wantOK: true, wantSize: 128},
+		{name: "largest_safe_boundary", payloadLen: math.MaxInt - 2, maxLineBytes: math.MaxInt - 1, wantOK: true, wantSize: math.MaxInt - 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := jsonLineSize(tc.payloadLen, tc.maxLineBytes)
+			if tc.wantOK {
+				if err != nil || got != tc.wantSize {
+					t.Fatalf("jsonLineSize(%d, %d) = (%d, %v), want (%d, nil)", tc.payloadLen, tc.maxLineBytes, got, err, tc.wantSize)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "Try:") {
+				t.Fatalf("jsonLineSize(%d, %d) = (%d, %v), want error with Try: hint", tc.payloadLen, tc.maxLineBytes, got, err)
+			}
+		})
+	}
+
+	line, err := frameJSONLine([]byte(`{"jsonrpc":"2.0"}`), 18)
+	if err != nil || string(line) != "{\"jsonrpc\":\"2.0\"}\n" {
+		t.Fatalf("frameJSONLine exact fit = (%q, %v)", line, err)
+	}
+	if _, err := frameJSONLine([]byte(`{"jsonrpc":"2.0"}`), 17); err == nil {
+		t.Fatal("frameJSONLine accepted payload with no room for trailing newline")
+	}
+	got, err := readBoundedLine(bufio.NewReader(strings.NewReader("{\"ok\":true}\n")), math.MaxInt)
+	if err != nil || string(got) != `{"ok":true}` {
+		t.Fatalf("readBoundedLine(math.MaxInt) = (%q, %v)", got, err)
+	}
 }

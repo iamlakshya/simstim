@@ -63,7 +63,18 @@ var (
 	patternsOnce       sync.Once
 	patterns           []Pattern
 	errPatterns        error
+	ansiEscapeRe       = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 )
+
+// StripANSI removes terminal CSI and OSC escape sequences from b so escape
+// terminators such as "m" in SGR colour codes cannot hide an adjacent token
+// from word-boundary redaction.
+func StripANSI(b []byte) []byte {
+	if bytes.IndexByte(b, '\x1b') < 0 {
+		return b
+	}
+	return ansiEscapeRe.ReplaceAll(b, nil)
+}
 
 func loadPatternsOnce() ([]Pattern, error) {
 	patternsOnce.Do(func() {

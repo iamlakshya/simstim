@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // validVTFrame reports whether kind is a known shadow terminal protocol frame.
@@ -51,7 +54,9 @@ func clamp32(n int) uint32 {
 	return uint32(min(max(int64(n), 0), math.MaxUint32))
 }
 
-// vtLogWriter passes the child's stderr to the log, a line at a time.
+// vtLogWriter passes the child's stderr to the log, a line at a time,
+// redacting credential token shapes and stripping terminal control characters
+// before writing to holder.log.
 type vtLogWriter struct {
 	log *slog.Logger
 	buf []byte
@@ -64,12 +69,19 @@ func (w *vtLogWriter) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		w.log.Info("shadow terminal stderr", "line", string(w.buf[:i]))
+		w.logLine(w.buf[:i])
 		w.buf = w.buf[i+1:]
 	}
 	if len(w.buf) > 4096 {
-		w.log.Info("shadow terminal stderr", "line", string(w.buf))
+		w.logLine(w.buf)
 		w.buf = nil
 	}
 	return len(p), nil
+}
+
+func (w *vtLogWriter) logLine(raw []byte) {
+	trimmed := bytes.TrimRight(raw, "\r")
+	redacted, _ := redact.TokenShapes(redact.StripANSI(trimmed))
+	cleaned := api.CleanText(string(redacted), len(redacted))
+	w.log.Info("shadow terminal stderr", "line", cleaned)
 }

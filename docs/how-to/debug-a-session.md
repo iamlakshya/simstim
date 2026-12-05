@@ -250,7 +250,7 @@ Manual copies perform no redaction.
 ## What debug mode never records
 
 - Terminal key bytes, agent output bytes, screen contents or `peek` text.
-- Secret values or environment variables (yours or the session's).
+- Secret values or environment variables (yours or the session's). Transport stderr lines recorded under `--debug=net` and shadow-terminal stderr lines written to `holder.log` redact common credential shapes before writing, and transport stderr lines over 16 KiB are omitted rather than cut across a token.
 - Process command lines (records keep only short process names; `holder.log` records the agent binary name and argument count).
 - Raw memory dumps or core files.
 

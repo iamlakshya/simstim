@@ -19,6 +19,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -95,8 +96,9 @@ func StartDebug(o DebugOptions) (string, error) {
 }
 
 const (
-	maxOutsideListBytes     = 1 << 20 // 1 MiB cap for outside.txt
-	maxDebugStderrLineBytes = 16 << 10
+	maxOutsideListBytes        = 1 << 20 // 1 MiB cap for outside.txt
+	maxDebugStderrLineBytes    = 16 << 10
+	oversizedDebugStderrNotice = "[stderr line omitted: exceeds 16 KiB redaction limit]"
 )
 
 // noteOutside adds path to the list of debug files outside the debug
@@ -240,9 +242,9 @@ func stderrLines() io.Writer {
 	return &lineLogger{}
 }
 
-// lineLogger writes each line written to it as a debug line, capping partial
-// lines at maxDebugStderrLineBytes so unterminated stderr output cannot grow
-// memory without bound.
+// lineLogger writes each line written to it as a debug line, redacting
+// well-known credential token shapes before logging and omitting oversized
+// lines (> maxDebugStderrLineBytes) instead of slicing across a secret.
 type lineLogger struct {
 	mu        sync.Mutex
 	buf       []byte
@@ -267,30 +269,35 @@ func (l *lineLogger) Write(p []byte) (int, error) {
 }
 
 func (l *lineLogger) appendCapped(seg []byte) {
-	if len(l.buf) >= maxDebugStderrLineBytes {
-		if len(seg) > 0 {
-			l.truncated = true
-		}
+	if l.truncated {
 		return
 	}
-	room := maxDebugStderrLineBytes - len(l.buf)
-	if len(seg) > room {
-		l.buf = append(l.buf, seg[:room]...)
+	if len(seg) > maxDebugStderrLineBytes-len(l.buf) {
+		// Discard oversized logical lines instead of retaining a prefix that
+		// could slice across a secret and defeat redaction.
 		l.truncated = true
+		l.buf = l.buf[:0]
 		return
 	}
 	l.buf = append(l.buf, seg...)
 }
 
 func (l *lineLogger) flushLine() {
-	line := strings.TrimRight(string(l.buf), "\r")
 	truncated := l.truncated
-	l.buf = l.buf[:0]
-	l.truncated = false
 	if truncated {
-		DebugLog().Debug("stderr", diag.CatKey, diag.CatNet, "truncated", true, "line", line+" ... (truncated)")
+		l.buf = l.buf[:0]
+		l.truncated = false
+		DebugLog().Debug("stderr", diag.CatKey, diag.CatNet, "truncated", true, "line", oversizedDebugStderrNotice)
 		return
 	}
+	raw := bytes.TrimRight(l.buf, "\r")
+	if len(raw) == 0 {
+		l.buf = l.buf[:0]
+		return
+	}
+	redacted, _ := redact.TokenShapes(redact.StripANSI(raw))
+	line := api.CleanText(string(redacted), len(redacted))
+	l.buf = l.buf[:0]
 	if line != "" {
 		DebugLog().Debug("stderr", diag.CatKey, diag.CatNet, "line", line)
 	}

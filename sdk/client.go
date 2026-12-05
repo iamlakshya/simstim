@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -185,8 +186,8 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if opts.MaxLineBytes < 0 {
-		return nil, fmt.Errorf("sdk: MaxLineBytes must be zero or positive, not %d. Try: omit MaxLineBytes or pass a positive byte limit", opts.MaxLineBytes)
+	if err := validateMaxLineBytes(opts.MaxLineBytes); err != nil {
+		return nil, err
 	}
 	bin := strings.TrimSpace(opts.Binary)
 	if bin == "" {
@@ -283,13 +284,23 @@ func NewStreamClient(in io.Reader, out io.WriteCloser, opts StreamOptions) (*Cli
 	if in == nil || out == nil {
 		return nil, errors.New("sdk: in and out streams are required. Try: pass a non-nil reader and WriteCloser")
 	}
-	if opts.MaxLineBytes < 0 {
-		return nil, fmt.Errorf("sdk: MaxLineBytes must be zero or positive, not %d. Try: omit MaxLineBytes or pass a positive byte limit", opts.MaxLineBytes)
+	if err := validateMaxLineBytes(opts.MaxLineBytes); err != nil {
+		return nil, err
 	}
 	c := newClient(in, out, opts.CloseInput, opts.MaxLineBytes, opts.OnProgress)
 	go c.writeLoop()
 	go c.readLoop(context.Background())
 	return c, nil
+}
+
+func validateMaxLineBytes(n int) error {
+	if n < 0 {
+		return fmt.Errorf("sdk: MaxLineBytes must be zero or positive, not %d. Try: omit MaxLineBytes or pass a positive byte limit", n)
+	}
+	if n >= math.MaxInt {
+		return fmt.Errorf("sdk: MaxLineBytes %d is too large. Try: omit MaxLineBytes or pass a limit below %d", n, math.MaxInt)
+	}
+	return nil
 }
 
 func newClient(in io.Reader, out io.WriteCloser, closeInput func() error, maxLineBytes int, onProgress func(schema.APIProgressNotification)) *Client {

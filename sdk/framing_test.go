@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -340,6 +341,20 @@ func TestOutboundOversizedRequestRejectedLocally(t *testing.T) {
 	}
 	if w.len() != 0 {
 		t.Fatalf("oversized request wrote %d bytes to transport, want 0", w.len())
+	}
+}
+
+func TestMaxLineBytesRejectsOverflowLimit(t *testing.T) {
+	t.Parallel()
+	sToCR, sToCW := io.Pipe()
+	defer sToCW.Close()
+	w := &recordingWriteCloser{buf: &bytes.Buffer{}}
+
+	if _, err := sdk.NewStreamClient(sToCR, w, sdk.StreamOptions{MaxLineBytes: math.MaxInt}); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("NewStreamClient(MaxLineBytes=math.MaxInt) err = %v, want error with Try: hint", err)
+	}
+	if _, err := sdk.Open(context.Background(), sdk.Options{MaxLineBytes: math.MaxInt}); err == nil || !strings.Contains(err.Error(), "Try:") {
+		t.Fatalf("Open(MaxLineBytes=math.MaxInt) err = %v, want error with Try: hint", err)
 	}
 }
 

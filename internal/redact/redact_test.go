@@ -158,3 +158,16 @@ func TestTokenShapesDoesNotFailOpenOnPatternLoadError(t *testing.T) {
 	assertPanics("TokenShapes", func() { _, _ = TokenShapes(ghp) })
 	assertPanics("HasTokenShape", func() { _ = HasTokenShape(ghp) })
 }
+
+func TestStripANSIEnablesSGRWrappedTokenRedaction(t *testing.T) {
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	in := []byte("\x1b]0;title\x07\x1b[31m" + ghp + "\x1b[0m")
+	stripped := StripANSI(in)
+	if string(stripped) != ghp {
+		t.Fatalf("StripANSI = %q, want %q", stripped, ghp)
+	}
+	got, n := TokenShapes(stripped)
+	if n != 1 || string(got) != PlaceholderForPattern("github-pat") {
+		t.Fatalf("TokenShapes(StripANSI) = (%q, %d), want (%q, 1)", got, n, PlaceholderForPattern("github-pat"))
+	}
+}

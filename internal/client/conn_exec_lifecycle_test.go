@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -361,5 +363,63 @@ func TestLineLoggerCapsUnterminatedStderrLine(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected truncated=true in flight records, got %+v", recs)
+	}
+}
+
+func TestLineLoggerRedactsSecretsAndOmitsOversizedLines(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	ResetFlightRecorder()
+	dbgPath, err := StartDebug(DebugOptions{Cats: diag.CatsOf([]string{diag.CatNet})})
+	if err != nil {
+		t.Fatalf("StartDebug: %v", err)
+	}
+	t.Cleanup(func() { StopDebug(io.Discard) })
+
+	ghTok := "ghp_" + strings.Repeat("a1B2", 9)
+	antKey := "sk-ant-api03-" + strings.Repeat("c3D4", 22)
+
+	ll := &lineLogger{}
+	// 1. Normal stderr line redacts credential shapes and strips control chars.
+	if _, err := ll.Write([]byte("ssh auth failed: \x1b[31m" + ghTok + "\x1b[0m\n")); err != nil {
+		t.Fatalf("Write normal line: %v", err)
+	}
+	// 2. Oversized line with a token straddling the 16 KiB cap is omitted whole.
+	straddle := strings.Repeat("B", maxDebugStderrLineBytes-10) + antKey + "\n"
+	if _, err := ll.Write([]byte(straddle)); err != nil {
+		t.Fatalf("Write oversized line: %v", err)
+	}
+	StopDebug(io.Discard)
+
+	rawDebug, err := os.ReadFile(dbgPath)
+	if err != nil {
+		t.Fatalf("read debug file: %v", err)
+	}
+	dbgText := string(rawDebug)
+	if strings.Contains(dbgText, ghTok) || strings.Contains(dbgText, antKey) || strings.Contains(dbgText, antKey[:20]) {
+		t.Fatalf("debug file leaked secret or straddling prefix:\n%s", dbgText)
+	}
+	var sawRedacted, sawOmitted bool
+	for _, line := range strings.Split(strings.TrimSpace(dbgText), "\n") {
+		var rec diag.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("decode debug record %q: %v", line, err)
+		}
+		if strings.Contains(rec.Text, redact.PlaceholderForPattern("github-pat")) {
+			sawRedacted = true
+		}
+		if strings.Contains(rec.Text, oversizedDebugStderrNotice) {
+			sawOmitted = true
+		}
+	}
+	if !sawRedacted {
+		t.Fatalf("debug file missing github-pat redaction marker:\n%s", dbgText)
+	}
+	if !sawOmitted {
+		t.Fatalf("debug file missing oversized stderr omission notice:\n%s", dbgText)
+	}
+	for _, r := range FlightRecords(20) {
+		if strings.Contains(r.Text, ghTok) || strings.Contains(r.Text, antKey) || strings.Contains(r.Text, antKey[:20]) {
+			t.Fatalf("flight record leaked secret or straddling prefix: %+v", r)
+		}
 	}
 }

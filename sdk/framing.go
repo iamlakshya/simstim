@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync/atomic"
 	"time"
@@ -62,18 +63,41 @@ func (c *Client) writeLoop() {
 	}
 }
 
+// jsonLineSize checks that payloadLen+1 cannot overflow int and fits within
+// maxLineBytes before allocating a framed JSON-RPC line.
+func jsonLineSize(payloadLen, maxLineBytes int) (int, error) {
+	if payloadLen < 0 || maxLineBytes <= 0 || maxLineBytes > math.MaxInt-1 || payloadLen > math.MaxInt-1 || payloadLen > maxLineBytes-1 {
+		var framed uint64
+		if payloadLen >= 0 {
+			framed = uint64(payloadLen) + 1
+		}
+		return 0, fmt.Errorf("sdk: outbound JSON-RPC message exceeds %d bytes (%d bytes). Try: send a smaller request or increase Options.MaxLineBytes", maxLineBytes, framed)
+	}
+	return payloadLen + 1, nil
+}
+
+func frameJSONLine(raw []byte, maxLineBytes int) ([]byte, error) {
+	size, err := jsonLineSize(len(raw), maxLineBytes)
+	if err != nil {
+		return nil, err
+	}
+	line := make([]byte, size)
+	copy(line, raw)
+	line[len(raw)] = '\n'
+	return line, nil
+}
+
 func (c *Client) writeCancelInline(id json.RawMessage) error {
 	raw, err := json.Marshal(rpcNotification{
 		JSONRPC: jsonRPCVersion,
 		Method:  "$/cancelRequest",
 		Params:  schema.APICancelRequestParams{ID: id},
 	})
-	if err == nil && len(raw)+1 <= c.maxLineBytes {
-		line := make([]byte, len(raw)+1)
-		copy(line, raw)
-		line[len(raw)] = '\n'
-		if _, werr := c.out.Write(line); werr != nil {
-			return fmt.Errorf("write $/cancelRequest: %w", werr)
+	if err == nil {
+		if line, ferr := frameJSONLine(raw, c.maxLineBytes); ferr == nil {
+			if _, werr := c.out.Write(line); werr != nil {
+				return fmt.Errorf("write $/cancelRequest: %w", werr)
+			}
 		}
 	}
 	return nil
@@ -151,12 +175,10 @@ func (c *Client) writeJSON(ctx context.Context, v any, cancelID json.RawMessage)
 	if err != nil {
 		return fmt.Errorf("encode JSON-RPC message: %w", err)
 	}
-	if len(raw)+1 > c.maxLineBytes {
-		return fmt.Errorf("sdk: outbound JSON-RPC message exceeds %d bytes (%d bytes). Try: send a smaller request or increase Options.MaxLineBytes", c.maxLineBytes, len(raw)+1)
+	line, err := frameJSONLine(raw, c.maxLineBytes)
+	if err != nil {
+		return err
 	}
-	line := make([]byte, len(raw)+1)
-	copy(line, raw)
-	line[len(raw)] = '\n'
 
 	state := &atomic.Int32{}
 	req := writeReq{
@@ -213,7 +235,10 @@ func (c *Client) writeJSON(ctx context.Context, v any, cancelID json.RawMessage)
 
 func (c *Client) readLoop(baseCtx context.Context) {
 	defer close(c.readDone)
-	bufSize := min(64<<10, max(16, c.maxLineBytes+1))
+	bufSize := 64 << 10
+	if c.maxLineBytes < bufSize {
+		bufSize = max(16, c.maxLineBytes+1)
+	}
 	reader := bufio.NewReaderSize(c.in, bufSize)
 	for {
 		line, err := readBoundedLine(reader, c.maxLineBytes)
@@ -304,7 +329,7 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	var buf []byte
 	for {
 		chunk, err := r.ReadSlice('\n')
-		if len(buf)+len(chunk) > maxBytes {
+		if maxBytes < len(buf) || len(chunk) > maxBytes-len(buf) {
 			return nil, errLineTooLong
 		}
 		buf = append(buf, chunk...)

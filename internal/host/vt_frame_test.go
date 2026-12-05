@@ -6,8 +6,11 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 func encodedVTFrame(t *testing.T, kind byte, payload []byte) []byte {
@@ -83,5 +86,34 @@ func TestVTRejectedStartupJoinsChildAndWaiters(t *testing.T) {
 	defer v.mu.Unlock()
 	if !c.dead || len(c.waiters) != 0 || v.child != nil {
 		t.Fatal("refused startup retained live state")
+	}
+}
+
+func TestVTLogWriterRedactsSecretsAndCleansControlChars(t *testing.T) {
+	var logs lineLog
+	w := &vtLogWriter{log: logs.logger()}
+	ghTok := "ghp_" + strings.Repeat("a1B2", 9)
+	antKey := "sk-ant-api03-" + strings.Repeat("c3D4", 22)
+
+	// 1. Newline-delimited stderr line must redact SGR-wrapped credential shapes and strip ANSI escapes.
+	_, _ = w.Write([]byte("warn \x1b[31m" + ghTok + "\x1b[0m\n"))
+	// 2. Overflow flush (> 4096 bytes without newline) must also redact credential shapes.
+	_, _ = w.Write([]byte(strings.Repeat("z", 4100) + " key=" + antKey))
+
+	got := logs.get()
+	if len(got) != 2 {
+		t.Fatalf("logged %d lines, want 2: %q", len(got), got)
+	}
+	if strings.Contains(got[0], ghTok) || strings.Contains(got[0], "\x1b") {
+		t.Fatalf("newline log leaked secret or ANSI escape: %q", got[0])
+	}
+	if !strings.Contains(got[0], redact.PlaceholderForPattern("github-pat")) {
+		t.Fatalf("newline log missing github-pat redaction marker: %q", got[0])
+	}
+	if strings.Contains(got[1], antKey) {
+		t.Fatalf("overflow log leaked anthropic key: %.120q", got[1])
+	}
+	if !strings.Contains(got[1], redact.PlaceholderForPattern("anthropic-api-key")) {
+		t.Fatalf("overflow log missing anthropic-api-key redaction marker: %.120q", got[1])
 	}
 }
