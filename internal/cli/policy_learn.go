@@ -141,39 +141,36 @@ func commitAndPushLearnedPolicyRules(
 	chosen resolvedLayer,
 	picked []learnedRule,
 ) ([]schema.PolicyRule, client.PolicyPushResult, error, error) {
+	if st != nil {
+		ctx = client.WithStore(ctx, st)
+	} else {
+		st = client.StoreFromContext(ctx)
+	}
 	unlock, err := client.LockPolicy(ctx)
 	if err != nil {
 		return nil, client.PolicyPushResult{}, nil, err
 	}
 	defer unlock()
 
-	rawSettings, err := st.LoadSettingsRawStrict()
+	targets := make([]string, len(picked))
+	for i, item := range picked {
+		targets[i] = item.Target
+	}
+	ids, _, err := client.AddConfigPolicyDoorRules(ctx, chosen.kind, chosen.name, "allow", api.DefaultPolicyDoor, targets)
 	if err != nil {
 		return nil, client.PolicyPushResult{}, nil, err
 	}
-	for _, item := range picked {
-		if lerr := client.CheckConfigLayerLock(rawSettings, nil, api.LayerKind(chosen.kind), chosen.name, "allow", api.DefaultPolicyDoor, item.Target); lerr != nil {
-			return nil, client.PolicyPushResult{}, nil, lerr
-		}
-	}
-	written := make([]schema.PolicyRule, 0, len(picked))
-	scope := client.PolicyScope{Kind: chosen.kind, Name: chosen.name}
-	for _, item := range picked {
-		id, _, werr := client.AddConfigPolicyDoorRule(ctx, chosen.kind, chosen.name, "allow", api.DefaultPolicyDoor, item.Target)
-		if werr != nil {
-			if len(written) > 0 {
-				_, _ = pushPolicyAfterFileEdit(ctx, st, scope)
-			}
-			return nil, client.PolicyPushResult{}, nil, werr
-		}
-		written = append(written, schema.PolicyRule{
-			ID:     id,
+	written := make([]schema.PolicyRule, len(picked))
+	for i, item := range picked {
+		written[i] = schema.PolicyRule{
+			ID:     ids[i],
 			Action: "allow",
 			Door:   api.DefaultPolicyDoor,
 			Target: item.Target,
 			Layer:  chosen.label(),
-		})
+		}
 	}
+	scope := client.PolicyScope{Kind: chosen.kind, Name: chosen.name}
 	pushRes, pushErr := pushPolicyAfterFileEdit(ctx, st, scope)
 	return written, pushRes, pushErr, nil
 }

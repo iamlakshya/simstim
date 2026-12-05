@@ -127,3 +127,70 @@ func TestRepoOriginPreservesContextCancellation(t *testing.T) {
 		t.Fatalf("RepoOrigin cancelled = %v, want context.Canceled", err)
 	}
 }
+
+func TestAddConfigPolicyDoorRulesAtomicBatch(t *testing.T) {
+	st := newIsolatedTestStore(t)
+	ctx := WithStore(context.Background(), st)
+	if err := os.MkdirAll(st.ConfigDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const initial = "# keep my comment\n[lock.network]\ndeny = [\"locked.example\"]\n[network]\nallow = [\"existing.example\"]\n"
+	if err := os.WriteFile(st.SettingsPath(), []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second target invalid: config.toml stays untouched (no partial write).
+	if _, _, err := AddConfigPolicyDoorRules(ctx, "all", "", "allow", api.DefaultPolicyDoor, []string{"first.example", "not a host!"}); err == nil {
+		t.Fatal("AddConfigPolicyDoorRules accepted batch with invalid target")
+	}
+	if raw, _ := os.ReadFile(st.SettingsPath()); string(raw) != initial {
+		t.Fatalf("invalid batch modified config.toml:\n%s", raw)
+	}
+
+	// Second target denied by [lock]: config.toml stays untouched (no partial write).
+	if _, _, err := AddConfigPolicyDoorRules(ctx, "all", "", "allow", api.DefaultPolicyDoor, []string{"first.example", "locked.example"}); err == nil {
+		t.Fatal("AddConfigPolicyDoorRules accepted batch violating [lock]")
+	}
+	if raw, _ := os.ReadFile(st.SettingsPath()); string(raw) != initial {
+		t.Fatalf("locked batch modified config.toml:\n%s", raw)
+	}
+
+	// Cancelled context: returns context.Canceled and leaves config.toml untouched.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := AddConfigPolicyDoorRules(cctx, "all", "", "allow", api.DefaultPolicyDoor, []string{"first.example", "second.example"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled batch err = %v, want context.Canceled", err)
+	}
+	if raw, _ := os.ReadFile(st.SettingsPath()); string(raw) != initial {
+		t.Fatalf("cancelled batch modified config.toml:\n%s", raw)
+	}
+
+	// Valid batch with duplicate entries commits once, deduplicates, and returns an ID per input target.
+	ids, added, err := AddConfigPolicyDoorRules(ctx, "all", "", "allow", api.DefaultPolicyDoor, []string{"first.example", "second.example", "first.example", "existing.example"})
+	if err != nil {
+		t.Fatalf("AddConfigPolicyDoorRules valid batch: %v", err)
+	}
+	if added != 2 || len(ids) != 4 || ids[0] != ids[2] {
+		t.Fatalf("valid batch = (ids=%v, added=%d), want 4 IDs (0==2) and added=2", ids, added)
+	}
+	s, err := st.LoadSettingsRawStrict()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.Network.Allow, []string{"existing.example", "first.example", "second.example"}) {
+		t.Fatalf("saved allow = %v, want [existing.example first.example second.example]", s.Network.Allow)
+	}
+
+	// Repeating already-present rules skips saving (preserving file bytes).
+	before, err := os.ReadFile(st.SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids2, added2, err := AddConfigPolicyDoorRules(ctx, "all", "", "allow", api.DefaultPolicyDoor, []string{"first.example", "second.example"})
+	if err != nil || added2 != 0 || len(ids2) != 2 {
+		t.Fatalf("idempotent batch = (ids=%v, added=%d, err=%v), want 2 IDs, added=0, nil", ids2, added2, err)
+	}
+	if after, _ := os.ReadFile(st.SettingsPath()); string(after) != string(before) {
+		t.Fatal("idempotent batch rewrote config.toml")
+	}
+}

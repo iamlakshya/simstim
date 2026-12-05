@@ -141,10 +141,45 @@ func TestPolicyLearnSelectionDryRunNoInputAndPolicyEdit(t *testing.T) {
 		t.Errorf("policy edit output missing dry-run preview: out=%q err=%q", editOut, editErr)
 	}
 
-	// 6. commitAndPushLearnedPolicyRules reloads [lock] under LockPolicy before writing.
-	writeConfigFiles(t, "[lock.network]\ndeny = [\"locked-late.example\"]\n", "")
-	if _, _, _, err := commitAndPushLearnedPolicyRules(context.Background(), client.DefaultStore(), resolvedLayer{kind: "all"}, []learnedRule{{Target: "locked-late.example"}}); err == nil {
+	// 6. commitAndPushLearnedPolicyRules writes the whole batch atomically: a
+	// [lock] denial, invalid target, or cancelled context on a multi-rule batch
+	// leaves config.toml completely unchanged (no partial writes).
+	const lockCfg = "[lock.network]\ndeny = [\"locked-late.example\"]\n"
+	writeConfigFiles(t, lockCfg, "")
+	if _, _, _, err := commitAndPushLearnedPolicyRules(
+		context.Background(),
+		client.DefaultStore(),
+		resolvedLayer{kind: "all"},
+		[]learnedRule{{Target: "first-ok.example"}, {Target: "locked-late.example"}},
+	); err == nil {
 		t.Fatal("commitAndPushLearnedPolicyRules ignored [lock] added on disk")
+	}
+	if raw, _ := os.ReadFile(client.SettingsPath()); string(raw) != lockCfg {
+		t.Fatalf("locked multi-rule batch partially wrote config.toml:\n%s", raw)
+	}
+	if _, _, _, err := commitAndPushLearnedPolicyRules(
+		context.Background(),
+		client.DefaultStore(),
+		resolvedLayer{kind: "all"},
+		[]learnedRule{{Target: "first-ok.example"}, {Target: "bad host!"}},
+	); err == nil {
+		t.Fatal("commitAndPushLearnedPolicyRules accepted invalid target in multi-rule batch")
+	}
+	if raw, _ := os.ReadFile(client.SettingsPath()); string(raw) != lockCfg {
+		t.Fatalf("invalid multi-rule batch partially wrote config.toml:\n%s", raw)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, _, err := commitAndPushLearnedPolicyRules(
+		cctx,
+		client.DefaultStore(),
+		resolvedLayer{kind: "all"},
+		[]learnedRule{{Target: "first-ok.example"}, {Target: "second-ok.example"}},
+	); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled commitAndPushLearnedPolicyRules err = %v, want context.Canceled", err)
+	}
+	if raw, _ := os.ReadFile(client.SettingsPath()); string(raw) != lockCfg {
+		t.Fatalf("cancelled multi-rule batch modified config.toml:\n%s", raw)
 	}
 
 	// 7. finishPolicyFilePush preserves independent persistence errors even when Failed is non-empty,

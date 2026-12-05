@@ -27,11 +27,23 @@ func AddConfigPolicyRule(ctx context.Context, layerKind, layerName, action, targ
 // config.toml for layerKind ("all", "repo" or "profile") under an exclusive
 // file lock.
 func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, door, target string) (ruleID string, added bool, err error) {
+	ids, n, err := AddConfigPolicyDoorRules(ctx, layerKind, layerName, action, door, []string{target})
+	if err != nil {
+		return "", false, err
+	}
+	return ids[0], n > 0, nil
+}
+
+// AddConfigPolicyDoorRules writes every target in targets for action and door
+// ("net" or "push") into config.toml for layerKind ("all", "repo" or "profile")
+// in a single atomic save under an exclusive file lock. If any target fails
+// validation or [lock] checks, or saving fails, config.toml is left unchanged.
+func AddConfigPolicyDoorRules(ctx context.Context, layerKind, layerName, action, door string, targets []string) (ruleIDs []string, added int, err error) {
 	if err := ctx.Err(); err != nil {
-		return "", false, stoppedBefore("save the policy", err)
+		return nil, 0, stoppedBefore("save the policy", err)
 	}
 	if action != "allow" && action != "deny" {
-		return "", false, &UserError{
+		return nil, 0, &UserError{
 			Msg:  fmt.Sprintf("unsupported policy action %q", action),
 			Hint: "Use allow or deny.",
 			Code: "bad_value",
@@ -41,41 +53,63 @@ func AddConfigPolicyDoorRule(ctx context.Context, layerKind, layerName, action, 
 	if door == "" {
 		door = api.DefaultPolicyDoor
 	}
-	key, target, err := validateConfigPolicyRule(action, door, target)
-	if err != nil {
-		return "", false, err
+	if door != api.DefaultPolicyDoor && door != string(api.DoorPush) {
+		return nil, 0, &UserError{
+			Msg:  fmt.Sprintf("unsupported policy door %q", door),
+			Hint: "Use net or push.",
+			Code: "bad_value",
+			Kind: KindUsage,
+		}
+	}
+	if len(targets) == 0 {
+		return nil, 0, nil
+	}
+	var key string
+	canonical := make([]string, len(targets))
+	for i, target := range targets {
+		k, canon, verr := validateConfigPolicyRule(action, door, target)
+		if verr != nil {
+			return nil, 0, verr
+		}
+		key = k
+		canonical[i] = canon
 	}
 	unlock, err := lockConfigFile(ctx)
 	if err != nil {
-		return "", false, err
+		return nil, 0, err
 	}
 	defer unlock()
 
 	doc, s, err := storeFromContext(ctx).loadConfigMapStrictWithSettings()
 	if err != nil {
-		return "", false, err
+		return nil, 0, err
 	}
-	if err := CheckConfigLayerLock(s, nil, api.LayerKind(layerKind), layerName, action, door, target); err != nil {
-		return "", false, err
+	for _, target := range canonical {
+		if err := CheckConfigLayerLock(s, nil, api.LayerKind(layerKind), layerName, action, door, target); err != nil {
+			return nil, 0, err
+		}
 	}
 	netTbl, err := ensureLayerNetworkTable(doc, layerKind, layerName)
 	if err != nil {
-		return "", false, err
+		return nil, 0, err
 	}
 	list := stringSliceFromAny(netTbl[key])
-	if !slices.Contains(list, target) {
-		list = append(list, target)
-		added = true
+	ruleIDs = make([]string, len(canonical))
+	for i, target := range canonical {
+		if !slices.Contains(list, target) {
+			list = append(list, target)
+			added++
+		}
+		ruleIDs[i] = api.PolicyRuleID(layerKind, layerName, action, door, target, "")
 	}
-	ruleID = api.PolicyRuleID(layerKind, layerName, action, door, target, "")
-	if !added {
-		return ruleID, false, nil
+	if added == 0 {
+		return ruleIDs, 0, nil
 	}
 	netTbl[key] = list
 	if err := saveConfigMap(ctx, doc); err != nil {
-		return "", false, err
+		return nil, 0, err
 	}
-	return ruleID, true, nil
+	return ruleIDs, added, nil
 }
 
 func validateConfigPolicyRule(action, door, target string) (key, canonical string, err error) {
