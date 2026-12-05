@@ -1,8 +1,37 @@
 # Install an agent on a host
 
-Walled sessions (`process`, `gvisor` and `microvm`) do **not** need `agents install`: they download and verify each agent's pinned release straight into the host's content-addressed artefact store and mount it read-only under `/opt/agents/` ([agents in walled sandboxes](#agents-in-walled-sandboxes)).
+Use this guide when you want to see which coding agents are ready on a host, install an agent for unwalled sessions, or sign into Claude Code or Codex.
 
-For unwalled sessions (`--wall none`) or host-side sign-in (`agents login`), simstim installs an agent with its vendor's own installer in a session on the host, so you see the installer's output and can answer its questions. Then you log in with the agent's own login, in a session. simstim never logs in for you and stores no credentials of its own.
+Walled sessions (`process`, `gvisor` and `microvm`, the default) do **not** need `agents install`: the host downloads each agent's pinned release, checks its SHA-256 digest and mounts it read-only under `/opt/agents/` ([agents in walled sandboxes](#agents-in-walled-sandboxes)). For unwalled sessions (`--wall none`) or host-side sign-in (`agents login`), `simstim` runs the vendor's own installer or login command in a session you watch. `simstim` never logs in for you and stores no credentials of its own.
+
+![Walled sessions mount verified pinned agent releases read-only under /opt/agents, while unwalled hosts run the vendor installer and login directly on the host.](../images/agents-walled-vs-host.svg)
+
+## See every supported agent
+
+List all known agents, their support tier and their vendor install commands without touching any host:
+
+```sh
+simstim agents ls
+```
+
+```text
+claude       Claude Code        first-class  curl -fsSL https://claude.ai/install.sh | bash
+codex        Codex              first-class  curl -fsSL https://chatgpt.com/codex/install.sh | sh
+opencode     opencode           supported    curl -fsSL https://opencode.ai/install | bash
+antigravity  Antigravity CLI    supported    curl -fsSL https://antigravity.google/cli/install.sh | bash
+gemini       Gemini CLI         best-effort  npm install -g @google/gemini-cli
+amp          Amp                best-effort  curl -fsSL https://ampcode.com/install.sh | bash
+cursor       Cursor CLI         best-effort  curl https://cursor.com/install -fsS | bash
+aider        Aider              best-effort  curl -LsSf https://aider.chat/install.sh | sh
+goose        Goose              best-effort  curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash
+copilot      GitHub Copilot CLI best-effort  curl -fsSL https://gh.io/copilot-install | bash
+kiro         Kiro CLI           best-effort  curl -fsSL https://cli.kiro.dev/install | bash
+droid        Factory Droid      best-effort  curl -fsSL https://app.factory.ai/cli | sh
+pi           pi                 best-effort  curl -fsSL https://pi.dev/install.sh | sh
+kimi         Kimi Code          best-effort  curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash
+vibe         Mistral Vibe       best-effort  curl -LsSf https://mistral.ai/vibe/install.sh | bash
+shell        Shell              supported    —
+```
 
 ## Pick them from a checklist
 
@@ -40,7 +69,7 @@ The client:
 3. Starts a session named `install-claude` that runs the command directly on the host (`--wall none`, without needing `--downgrade`, since it installs host binaries; the session still records `!` in `ls`), and attaches to it. Answer the installer's questions there. Detach with `ctrl+\` at any time (or the key set in `attach.detach_key`); the installer keeps running, and `simstim attach my-server/install-claude` brings you back.
 4. When the installer ends, checks the host again and prints the command to log in: `Next, log in: simstim agents login claude my-server`.
 
-With one host, you can leave out the host. With more than one, the command names them and fails. `--host my-server` works too, in place of the second word. `simstim agents ls` lists every agent and its install command, and [the agent reference](../reference/agents.md#install-and-log-in) lists each command's source.
+With one host, you can leave out the host. With more than one, the command names them and fails. `--host my-server` works too, in place of the second word. [The agent reference](../reference/agents.md#install-and-log-in) lists each command's source.
 
 ## Log in
 
@@ -83,7 +112,7 @@ simstim host doctor my-server
 ```text
 Agents:
   ✓ Claude Code        2.1.326, cached
-  ✓ Codex              0.172.0, fetched on first use
+  ✓ Codex              0.172.0, cached
   ✓ opencode           1.19.6, fetched on first use
   ✓ Gemini CLI         0.71.1, fetched on first use
   ✓ Amp                0.0.1795881634-gdb9f00, fetched on first use
@@ -127,3 +156,8 @@ Every walled session (`process`, `gvisor` and `microvm`) runs agents from verifi
 - **Read-only mounts:** process and gVisor walls bind-mount the verified cached binary or extracted package read-only under `/opt/agents/` (with `/opt/agents/bin` first on `PATH`). Microvm sandboxes pack cached pinned agents into one read-only disk image (`images/agents/<sha256>.erofs` with `mkfs.erofs`, or a pure-Go `.img` ext4 fallback when `erofs-utils` is absent) mounted at `/opt/agents`.
 - **No self-updates inside a sandbox:** `/opt/agents` is mounted read-only (`EROFS` on any write), walled sessions disable agent self-updaters (`DISABLE_AUTOUPDATER=1` for Claude Code and `NO_UPDATE_NOTIFIER=1` for Codex), and under `balanced` or `locked` presets updater hosts such as `downloads.claude.ai` stay blocked. Agent pins are checked daily by `scripts/pins-watch.py` and updated with helper releases; running sandboxes keep their current binary or disk until their next start.
 - **Cleanup:** `prune` retains active pinned agent artefacts, the newest agents disk and any disk still named in a non-deleted session's manifest, and deletes older unused ones.
+
+## Next steps
+
+- Bind API keys or your Claude subscription outside the sandbox in [pass secrets](secrets.md).
+- Start a session and attach to it in [work with sessions](sessions.md).

@@ -1,6 +1,15 @@
 # How-to guides
 
-One task per page. New here? Start with [getting started](../tutorials/getting-started.md).
+Each guide solves one task from start to finish, with real command output and a picture of how the pieces fit together. New here? Start with [getting started](../tutorials/getting-started.md), or use the launcher (`simstim`) to browse hosts and sessions once you have added your first host.
+
+![The launcher showing running and waiting sessions on a host.](../images/sessions.svg)
+
+Pick a section below based on what you want to do next:
+
+- **Setting up a new machine?** Start under [Hosts](#hosts) or [Install and remove](#install-and-remove).
+- **Choosing or signing into coding agents?** Look under [Agents](#agents).
+- **Working with files, ports, memory, or network rules?** Look under [Daily work](#daily-work).
+- **Scripting or connecting another tool?** Look under [Your setup](#your-setup).
 
 ## Hosts
 

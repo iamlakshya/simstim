@@ -1,9 +1,11 @@
 # Use the MCP server
 
-`simstim mcp` serves an experimental Model Context Protocol (MCP) server over standard input and standard output using the official MCP Go SDK. Nothing listens on a network port or Unix socket.
+Use `simstim mcp` when you want an MCP-capable app on your laptop (such as Claude Desktop, Claude Code or Cursor) to list hosts, inspect sessions, read recent screen text, or start and stop walled sessions with explicit confirmation. `simstim mcp` speaks Model Context Protocol (MCP) over standard input and standard output using the official MCP Go SDK, so nothing listens on a network port or Unix socket.
 
 > [!NOTE]
 > The MCP server is **experimental** ([decision 0068](../contributing/decisions/0068-api-stability-tiers.md), [decision 0070](../contributing/decisions/0070-mcp-stdio-server.md)). Tool names, arguments and experimental output shapes may change between releases until promoted to stable.
+
+![An MCP client on your laptop talks to simstim mcp over stdin and stdout with no listening port; read tools never wake hosts, write tools require explicit confirmation, and widening controls are always refused.](../images/mcp-stdio-boundary.svg)
 
 ## Connect an MCP client
 
@@ -21,6 +23,22 @@ Configure your MCP host (for example Claude Desktop, Claude Code or Cursor) to s
 ```
 
 When the client connects, `simstim mcp` negotiates MCP over stdin and stdout, advertises every tool with its Draft 2020-12 `outputSchema`, and exits cleanly when the client closes stdin.
+
+## Try a tool call over stdio
+
+You can verify the handshake and a read-only `config_check` call directly on your laptop by sending three JSON-RPC lines to `simstim mcp` (one per line):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"example-client","version":"1.0.0"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"config_check","arguments":{}}}
+```
+
+The server replies with the `initialize` capabilities and instructions, followed by the structured `config_check` result:
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"files\":[{\"exists\":true,\"path\":\"~/.config/simstim/config.toml\"},{\"exists\":true,\"path\":\"~/.config/simstim/hosts.toml\"}],\"findings\":[],\"layers\":[],\"ok\":true,\"v\":1}"}],"structuredContent":{"files":[{"exists":true,"path":"~/.config/simstim/config.toml"},{"exists":true,"path":"~/.config/simstim/hosts.toml"}],"findings":[],"layers":[],"ok":true,"v":1}}}
+```
 
 ## Tools
 
@@ -53,16 +71,16 @@ When confirmation is missing or does not match, the tool returns `isError: true`
 {
   "code": "needs_answer",
   "kind": "needs_answer",
-  "message": "sessions_stop needs explicit confirmation matching \"my-vps/abcd2345\" before stopping the session",
-  "try": "Confirm with the user, then retry sessions_stop with confirm set to \"my-vps/abcd2345\".",
+  "message": "sessions_stop needs explicit confirmation matching \"box/abcd2345\" before stopping the session",
+  "try": "Confirm with the user, then retry sessions_stop with confirm set to \"box/abcd2345\".",
   "exit": 4,
   "data": {
     "question_id": "mcp.sessions_stop.confirm",
     "command": "sessions_stop",
     "field": "confirm",
     "answer_kind": "string",
-    "need": "explicit confirmation matching \"my-vps/abcd2345\" before stopping the session",
-    "target": "my-vps/abcd2345"
+    "need": "explicit confirmation matching \"box/abcd2345\" before stopping the session",
+    "target": "box/abcd2345"
   }
 }
 ```
@@ -77,4 +95,8 @@ Engine, host, validation and policy errors use the same `isError: true` envelope
 - **Attach stays in your terminal.** Live attached terminal bytes never cross MCP. Run `simstim attach <host>/<id>` directly in a terminal to interact with an agent byte for byte.
 - **Escaped stdout and bounded work.** Stdout emits only MCP JSON-RPC frames with terminal-unsafe Unicode characters escaped. Inbound frames are capped at 4 MiB and concurrent tool calls at 16.
 
-For programmatic JSON-RPC automation with live event streaming, see [use the stdio JSON-RPC API](stdio-api.md).
+## Next steps
+
+- For programmatic JSON-RPC automation with live event streaming, see [use the stdio JSON-RPC API](stdio-api.md).
+- To call the stdio API from Go with typed methods, see [use the Go SDK](go-sdk.md).
+- For shell scripts using `--json` and exit codes, see [use in scripts](scripting.md).

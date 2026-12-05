@@ -1,8 +1,10 @@
 # Join a machine from its own keyboard
 
-You can prepare a Linux machine at its own console and add it from your laptop without trust-on-first-use. Your laptop still starts every SSH connection. Nothing on the machine calls out to your laptop or any relay ([decision 0065](../contributing/decisions/0065-join-a-machine-with-openssh.md)).
+Use this guide when you are sitting at a new Linux machine's keyboard (or cloud serial console) and want to add it to your laptop without trusting an unverified SSH key on first connection ("trust on first use"). Your laptop still starts every SSH connection. Nothing on the machine calls out to your laptop or any relay ([decision 0065](../contributing/decisions/0065-join-a-machine-with-openssh.md)).
 
-simstim has no `host invite`, `host join`, `host leave` or `host add --accept` commands. OpenSSH, Tailscale SSH and `host add` cover every step.
+`simstim` has no `host invite`, `host join`, `host leave` or `host add --accept` commands. OpenSSH, Tailscale SSH and `host add` cover every step.
+
+![At the machine's console you read its SSH key fingerprint or run the printed account script, then add it from your laptop with host add --host-key to pin known_hosts and install the helper.](../images/join-machine-console.svg)
 
 ## Option 1: standard OpenSSH (fastest path)
 
@@ -88,7 +90,14 @@ If you want to keep the helper and sessions out of your personal login account o
 simstim host add my-vps --account-script print > simstim-account-my-vps.sh
 ```
 
-The command exits without connecting or editing `hosts.toml`. It prints the shell script on stdout and writes its SHA-256 digest and usage instructions on stderr.
+The command exits without connecting or editing `hosts.toml`. It prints the shell script on stdout and writes its SHA-256 digest and usage instructions on stderr:
+
+```text
+Account setup script for my-vps (account simstim, SHA-256 abb6b18ab7d1).
+  Save it to simstim-account-my-vps.sh, review it, copy it to the machine, and run as root:
+    sudo sh simstim-account-my-vps.sh /path/to/id_ed25519.pub
+  It writes an exact undo script to /var/lib/simstim/account/simstim/undo.sh before changing anything.
+```
 
 - By default, the script prepares an account named `simstim` and writes `/etc/ssh/sshd_config.d/00-simstim.conf`.
 - Pass `<user>@<address>` to choose another non-root account name (for example `simstim host add my-vps worker@203.0.113.10 --account-script print`, which writes `/etc/ssh/sshd_config.d/00-simstim-worker.conf`).
@@ -172,3 +181,8 @@ simstim host doctor my-vps
 ```
 
 To remove the host later, run `simstim host rm my-vps` (or `--purge` to remove the helper and state on the host too), then run `undo.sh` on the machine if you used `--account-script print`.
+
+## Next steps
+
+- If the machine sits behind home or office NAT, see [reach a host behind NAT](reach-a-host-behind-nat.md).
+- To unlock `microvm` sandboxes or optional separate accounts on the host, see [give a host the root step](give-a-host-the-root-step.md).

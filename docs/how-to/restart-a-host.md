@@ -1,6 +1,8 @@
 # Restart a host
 
-Drain a host before a kernel update or maintenance restart so no new sandboxes land on it while you finish or stop running work. Running sessions stay up, and `host restore` brings them back after the restart even while the host is still drained.
+Use this guide before a kernel update, VM resize or maintenance reboot so no new sandboxes start on the host while you wrap up running work. Draining keeps active sessions alive, refuses new sandboxes until you clear the mark, and lets `host restore` bring sessions back after the reboot even while the host is still drained.
+
+![Drain the host with drain=reboot so new sandboxes are refused while running sessions finish, reboot while the drain mark stays on disk, check health with host doctor, then reopen with drain=off.](../images/host-drain-reboot.svg)
 
 ## 1. Drain the host
 
@@ -9,6 +11,10 @@ Set a drain reason on the host:
 <!-- test: help (sets a host setting) -->
 ```sh
 simstim host set my-server drain=reboot
+```
+
+```text
+my-server: draining (reboot).
 ```
 
 This writes `~/.local/state/simstim/drain.json` on the host and appends a record to `~/.local/state/simstim/drain.log`. While the mark is present:
@@ -74,8 +80,17 @@ Clear the drain mark once the host is healthy:
 simstim host set my-server drain=off
 ```
 
+```text
+my-server: drain off.
+```
+
 This removes `drain.json`, logs the undrain in `drain.log`, and allows new sandboxes on `my-server` again.
 
 ## Runtime updates on running sandboxes
 
 When you start a `microvm` or `gvisor` sandbox and the host lacks a small runtime file named by your client's release manifest, the client installs the missing file with one progress line on your own hosts and asks first on shared hosts. Already running sandboxes keep their own runtime until stopped and show `outdated` in `ls`, `show` and the launcher (`exposed` when the older runtime has a known advisory). End them when idle and start new sessions to move onto the updated runtime.
+
+## Next steps
+
+- Bring eligible sessions back automatically after a reboot in [restore after a reboot](restore-after-reboot.md).
+- Check host memory caps and admission after resizing a VM in [give a session more memory](memory.md).

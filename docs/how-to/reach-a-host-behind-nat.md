@@ -1,6 +1,10 @@
 # Reach a host behind NAT
 
-simstim runs no relay, tunnel or rendezvous service ([decision 0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md)). Every SSH host is reached through your own OpenSSH client and machines you own or already use.
+Use this guide when the Linux machine or Mac you want to run sessions on sits behind home or office NAT (with no public IP address) and you want to reach it safely over SSH without handing traffic to a third-party relay.
+
+`simstim` runs no relay, tunnel or rendezvous service ([decision 0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md)). Every SSH host is reached through your own OpenSSH client and machines you own or already use.
+
+![Your laptop connects over your own SSH through Tailscale or Headscale, ProxyJump via a jump host, or a hardened reverse tunnel on your own rendezvous server, with no central relay.](../images/nat-and-two-locations.svg)
 
 Pick the first path below that fits your network. All examples use documentation names (`example.com`, `example-tailnet.ts.net`) and `192.0.2.0/24` addresses.
 
@@ -175,3 +179,17 @@ To check the live link itself — jitter, loss, upload speed, the full `ProxyJum
 ```sh
 simstim host test office-box --samples 50 --speed
 ```
+
+Real output from `host test` shows the resolved SSH path, latency spread and verdict:
+
+```text
+office-box answers: connect 118ms, round trip 4ms
+Path: jump via jump-box
+Samples (50 pings): median 4ms, p95 6ms, max 7ms, loss 0%
+Verdict: steady link.
+```
+
+## Next steps
+
+- Combine a homelab and office machines over Tailscale in [run hosts in two locations](hosts-in-two-locations.md).
+- Pin a machine's SSH key from its own keyboard in [join a machine from its own keyboard](join-a-machine.md).

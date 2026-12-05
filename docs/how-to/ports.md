@@ -1,6 +1,10 @@
 # Open a web server that runs in a session
 
+Use this guide when an agent starts a dev server, preview site or API inside a session on a remote host and you want to open it in your laptop's browser without exposing any port on the host's network.
+
 When an agent starts a dev server on an SSH host, its listening TCP ports are forwarded automatically while you are attached — whether you attached through `run`, `attach`, `new`, `resume`, `shell`, `fork` or the launcher's Enter.
+
+![Your browser opens localhost on your laptop, which SSH forwards to a private mode-0600 Unix socket on the host and over a port stream through the sandbox wall to the dev server.](../images/ports-forwarding.svg)
 
 ## Automatic forwarding while attached
 
@@ -22,7 +26,11 @@ simstim ports my-server/app --open 3000
 simstim forward my-server/app 3000
 ```
 
-`ports` lists the TCP ports the session's processes listen on.
+`ports` lists every TCP listener inside the session's sandbox (marking listeners as `[claimed]` before forwarding and `[granted]` while exposed):
+
+```text
+3000   0.0.0.0          python3 (pid 158) [claimed]
+```
 
 `ports --open <port>` opens your laptop's browser at `http://<id>.localhost:<local-port>`, giving the session its own browser origin so cookies are not shared across local apps. If this laptop is already forwarding that port (from an active attach or `forward` command, including on a fallback local port), `ports --open` reuses the active forward and exits immediately. Otherwise it forwards the port until you press Ctrl+C.
 
@@ -40,3 +48,8 @@ For a walled session, no TCP port opens on the host:
 - The first manual `forward` of a walled session (and any unwalled forward on an untrusted host) prints a browser note: `localhost` shares cookies with other local apps across ports, so use `http://<id>.localhost:<port>` (or `ports --open <port>`) for a separate origin.
 
 `forward` refuses to start when your SSH config has a `RemoteForward` or a `Tunnel` for the host, because either one lets the host reach your laptop. It also refuses `ForkAfterAuthentication yes`, which would keep the forward running after you press Ctrl+C. The error names the line. Remove it from the host's block in your config, then run `forward` again.
+
+## Next steps
+
+- Open the session's workspace in VS Code, Cursor or Zed in [open a session in an editor](editors.md).
+- Control which outbound sites the session can reach in [network policy](policy.md).

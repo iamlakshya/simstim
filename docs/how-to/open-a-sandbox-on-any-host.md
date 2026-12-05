@@ -1,6 +1,8 @@
 # Open a sandbox on any of your hosts
 
-When you have more than one host, `simstim new auto` picks the best host for a new sandbox from live room, cached images and round-trip latency. If the chosen host has no room when the start reaches it, the client moves to the next candidate on its own.
+Use `simstim new auto` when you have more than one host and do not want to check by hand which machine is awake, has the session image cached, and has enough free memory. `new auto` picks the best host from live room, cached images and round-trip latency, and if the chosen host fills up before the start lands, the client moves to the next candidate on its own.
+
+![An explicit host name wins first; otherwise profile or repository rules apply, or new auto ranks eligible hosts by wake state, live room, cached images and latency.](../images/host-routing-and-auto.svg)
 
 ## Pick a host automatically
 
@@ -9,21 +11,18 @@ Pass `auto` in place of a host name:
 <!-- test: help (starts a session) -->
 ```sh
 simstim new auto --agent claude --dir /path/to/repo
-simstim new auto --dry-run
+simstim new auto --memory 512M --dry-run
 simstim new auto --need arch=arm64,gpu --memory 16G --dry-run
 ```
 
-Add `--dry-run` to see which host `new auto` would pick and why, without waking any machine or starting a session:
+Add `--dry-run` to see which host `new auto` would pick and why, without waking any machine or starting a session. On a setup with one `microvm` host and one `gvisor`-only host:
 
 ```text
-Need: 4 GiB, 2 CPUs, microvm, buildpack-deps:trixie-scm@220b9c85
+Need: 512 MiB, 2 CPUs, microvm, docker.io/library/buildpack-deps:trixie-scm@d524aa66
 
-  Host  Level        Room   RTT  Wake   Verdict  Why
-  box   microvm  53.3 GiB   2ms  awake  chosen   awake, image cached, near, most room
-  nuc   microvm     9 GiB  11ms  awake  fits     image not cached
-  mac   microvm     6 GiB   1ms  awake  fits     on battery
-  gpu   —               —     —  paid   skipped  requires --need gpu
-  vps   gvisor     12 GiB  42ms  awake  skipped  only gvisor, need microvm
+  Host  Level       Room    RTT  Wake   Verdict  Why
+  box   microvm  2.8 GiB   18ms  awake  chosen   awake, image cached, most room
+  nuc   gvisor   2.8 GiB   42ms  awake  skipped  only gvisor, need microvm
 
 Would start on box. Nothing was started.
 ```
@@ -136,3 +135,8 @@ Run `simstim config check` to validate both files.
 Before sending `new` to the chosen host, the client records the placement under a lock in `~/.cache/simstim/placements.json`. Parallel `new auto` invocations on your laptop count each other's in-flight memory for 60 seconds, so a burst of sessions spreads cleanly across hosts.
 
 If the chosen host refuses with `no_room`, `busy` or `draining`, the client cancels its local entry, updates its cached facts from the refusal, and tries the next ranked candidate (up to 3 hosts). Every session started with `new auto` records `placed_by = "auto"` and `place_reason` in its manifest, visible in `simstim ls --json` and `simstim show --json`.
+
+## Next steps
+
+- Route specific repositories or profiles to named hosts (and keep secrets on named hosts) in [pick a host with rules](pick-a-host.md).
+- Understand host memory caps and admission in [give a session more memory](memory.md).

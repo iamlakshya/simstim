@@ -1,8 +1,10 @@
 # Control a sandbox's network access
 
-A walled session has no network card and no route to the host or the internet. Every outbound connection and DNS query passes through a per-session egress process on the trusted side of the host.
+Use this guide when you want to tighten which web sites a walled session can reach, approve new hosts on the fly, cap model token or upload budgets, or inspect every outbound decision in the audit log.
 
-The egress process opens no listening TCP or UDP port on the host ([decision 0030](../contributing/decisions/0030-local-sockets-do-not-listen.md)). It receives flows from the sandbox over a private link socket pair, checks each destination against the session's policy, and connects straight to the allowed host ([decision 0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md)).
+A walled session has no network card and no route to the host or the internet. Every outbound connection and DNS query passes through a per-session egress process on the trusted side of the host. The egress process opens no listening TCP or UDP port on the host ([decision 0030](../contributing/decisions/0030-local-sockets-do-not-listen.md)). It receives flows from the sandbox over a private link socket pair, checks each destination against the session's policy, and connects straight to the allowed host ([decision 0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md)).
+
+![Six policy layers merge from broadest to narrowest into one atomic live egress policy while locks and deny rules always win.](../images/policy-layers-and-egress.svg)
 
 ## Presets
 
@@ -165,17 +167,37 @@ Use `simstim policy` to inspect or change rules at any layer (run `simstim help 
 
 - **Inspect the merged policy:** list every effective value, lock and rule with its source layer:
 
+  <!-- test: help (inspects policy rules) -->
   ```sh
   simstim policy ls --in my-vps/auth-fix
   simstim policy ls --host my-vps --repo . --profile untrusted
   ```
 
+  On a configuration with `preset = "balanced"`, `deny = ["pastebin.com"]` and a locked `evil.example`:
+
+  ```text
+  preset: balanced (all)  unknown: deny (built-in)
+
+  Rules (net):
+    gueapu7  deny   pastebin.com                     all
+    gzdk5by  deny   evil.example                     lock:all
+  ```
+
 - **Check which rule decides a destination:** `policy check` runs the same decision code as the egress process, including layer-1 refused address ranges (printing `rule=range`, the reason such as `IPv4 link-local and cloud metadata (RFC 3927)` and `layer=built-in`) and direct gateway-only model API hosts (`rule=gateway:<host>`). Offline checks (`--host`, `--repo`, `--profile`, `--all`) note when an IP address still depends on the host's own network interfaces; pass `--in <host>/<session>` to ask the session's egress process directly:
 
+  <!-- test: help (checks policy decisions) -->
   ```sh
   simstim policy check api.stripe.com --in my-vps/auth-fix
   simstim policy check 169.254.169.254 --host my-vps
   simstim policy check api.stripe.com --host my-vps --repo . --profile untrusted
+  ```
+
+  Real `policy check` answers for a refused metadata address, a direct model host and a preset-allowed registry:
+
+  ```text
+  deny   net 169.254.169.254     rule=range                     layer=built-in  (IPv4 link-local and cloud metadata (RFC 3927))
+  deny   net api.anthropic.com   rule=gateway:api.anthropic.com layer=built-in  (simstim: direct CONNECT to model host api.anthropic.com is not allowed; use the model gateway route. Try: send model requests through the sandbox's gateway base URL instead of direct CONNECT)
+  allow  net registry.npmjs.org  rule=registry.npmjs.org        layer=built-in:preset:balanced (all)
   ```
 
 - **Read a session's decision log:**
@@ -454,7 +476,7 @@ For every non-model host (and excluding allowed `git-receive-pack` pushes to gra
 
 On code hosts and package registries, the egress process enforces embedded service rules from `internal/egress/rules/` (`github.toml`, `npm.toml`, `pypi.toml`, `crates.toml` and `goproxy.toml`) inside intercepted TLS sessions:
 
-- **Git over HTTPS pushes (`*/git-receive-pack`):** pushing is refused by default until you grant a repository with `network.push = ["github.com/owner/repo"]` in `config.toml` (top level, `[profiles.<name>.network]` or `[repos."<name>".network]`) or live on a running session with `simstim policy allow push github.com/owner/repo --in <host>/<session>`. When a push grant is active, the egress process reads the pkt-line ref update list before forwarding the packfile, allowing updates only under `refs/heads/<brand>/<id>/` and refusing default branches, tags, branch deletes (zero new object ID) and malformed framing; allowed pushes to granted repositories are exempt from `network.upload_budget`. You can also use [`simstim pull`](pull.md) to bring commits back to your laptop or [SSH deploy keys](ssh-keys.md) to push over SSH.
+- **Git over HTTPS pushes (`*/git-receive-pack`):** pushing is refused by default until you grant a repository with `network.push = ["github.com/owner/repo"]` in `config.toml` (top level, `[profiles.<name>.network]` or `[repos."<name>".network]`) or live on a running session with `simstim policy allow push github.com/owner/repo --in <host>/<session>`. When a push grant is active, the egress process reads the pkt-line ref update list before forwarding the packfile, allowing updates only under `refs/heads/simstim/<id>/` and refusing default branches, tags, branch deletes (zero new object ID) and malformed framing; allowed pushes to granted repositories are exempt from `network.upload_budget`. You can also use [`simstim pull`](pull.md) to bring commits back to your laptop or [SSH deploy keys](ssh-keys.md) to push over SSH.
 - **Public repository guard:** `simstim policy allow push` checks repository visibility on GitHub and GitLab from your laptop (using `GITHUB_TOKEN` or `GITLAB_TOKEN` from `[secrets]` when configured) and fails closed with `grant_public` (exit code `5`) for public or unverifiable repositories unless you pass `--public`. Remove a push grant with `simstim policy rm <repo-or-id> <layer>` or `simstim policy deny push <repo> --in <host>/<session>`.
 - **GitHub REST and GraphQL:** even with a granted token, the egress process refuses creating or deleting repositories (`POST /user/repos`, `POST /orgs/*/repos`), changing repository visibility or `default_branch` (`PATCH /repos/*/*`), creating or editing gists (`POST /gists`), changing `.github/` files or workflows, registering self-hosted runners, changing collaborators, branch merges and renames, file writes outside the session branch prefix, and restricted GraphQL mutations parsed with `vektah/gqlparser` (`createRepository`, `mergeBranch`, `mergePullRequest`, `updateRepository` visibility, `createCommitOnBranch`, `createRef`, `updateRef`, `updateRefs` and `deleteRef`). Unparsable GraphQL bodies fail closed. An explicit scoped allow rule naming the method and path lifts a static service deny.
 - **Token-minting endpoints and response scanning:** known token-minting endpoints on GitHub, npm, PyPI and crates.io are refused by default. On any host with a bound secret, the egress process asks upstream for uncompressed responses (`Accept-Encoding: identity`), still decodes `gzip` or `deflate` if upstream sends compressed bytes, replaces echoes of known secrets with their sentinels, and replaces newly observed credential-shaped strings (`internal/egress/rules/secrets-patterns.toml`) with opaque in-memory sentinels (`snt_…`) bound to that host while raising a `secret_minted` audit event and alert. Sentinels never cross to other hosts or URLs and are zeroed in memory when the session stops.
@@ -462,3 +484,8 @@ On code hosts and package registries, the egress process enforces embedded servi
 ## Process hardening
 
 On Linux, the egress process clears `PR_SET_DUMPABLE` and sets `RLIMIT_CORE` to 0 at start. If the egress process is killed, new flows fail closed and no second egress process starts.
+
+## Next steps
+
+- Bind API keys and tokens outside the sandbox in [pass secrets](secrets.md).
+- Read the full threat model behind walls, DNS and gateways in [the security model](../explanation/security.md).

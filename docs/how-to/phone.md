@@ -1,18 +1,39 @@
 # Answer from your phone
 
-When an agent asks a question while your laptop is shut, you can answer it from your phone with any SSH app. There is no phone app of ours, no web server on your host and no relay in the middle. Your phone connects over SSH straight to your host and opens the session picker.
+Use this guide when an agent finishes a turn or asks for approval while your laptop is shut and you want to reply from your phone. Any SSH app works: there is no phone app of ours, no web server on your host and no relay in the middle. Your phone connects over SSH straight to your host and opens the session picker.
 
 [Decision 0019](../contributing/decisions/0019-alerts-and-hooks.md) and [decision 0067](../contributing/decisions/0067-close-the-dx-gaps.md) explain the design.
+
+![Your phone opens an SSH app directly to your host and runs simstim-host pick, which connects over the session's private Unix socket to the running agent inside its sandbox wall with no relay.](../images/phone-ssh-picker.svg)
 
 ## Open the session picker
 
 From any SSH app on your phone, connect to your host and run `simstim-host pick`:
 
+<!-- test: skip (runs on the remote host over SSH) -->
 ```sh
 ssh -t my-vps '~/.local/share/simstim/bin/current/simstim-host pick'
 ```
 
-It prints a plain numbered list of your running sessions, sized to fit a 40-column phone screen without colours or escape sequences. Sessions that are waiting for you (`needs input`) appear at the top, so answering an alert is usually `1`.
+It prints a plain numbered list of your running sessions, sized to fit a 40-column phone screen without colours or escape sequences. Sessions that are waiting for you (`needs input`) appear at the top, so answering an alert is usually `1`:
+
+```text
+Sessions on my-vps
+ 1  auth-fix       needs input  12m
+ 2  api-refactor   working      45m
+```
+
+Type `1` and press Enter to attach:
+
+```text
+Attaching to auth-fix. Ctrl+\ detaches.
+```
+
+When you finish answering, press `Ctrl+\` to return to the menu while the agent keeps working:
+
+```text
+Detached. auth-fix keeps running.
+```
 
 - Type a number, session name or ID and press Enter to attach.
 - Pass a session name or ID on the command line to attach straight away (`simstim-host pick auth-fix`).
@@ -26,6 +47,7 @@ It prints a plain numbered list of your running sessions, sized to fit a 40-colu
 
 Some phone keyboards make `Ctrl+\` awkward to type. Pass `--detach-key` to pick a key that sits on your app's shortcut bar, such as `ctrl+]`:
 
+<!-- test: skip (runs on the remote host over SSH) -->
 ```sh
 ssh -t my-vps "~/.local/share/simstim/bin/current/simstim-host pick --detach-key 'ctrl+]'"
 ```
@@ -110,3 +132,8 @@ Codex Remote Connections pairs from the Codex desktop app on macOS or Windows (*
 - **Screen size:** when you type on your phone, the phone becomes the session's leader and the terminal resizes to your phone's width. When you return to your laptop and type, the laptop takes its size back.
 - **Network drops:** if your phone switches networks and SSH drops, the session keeps running on the host. Reconnect and run `simstim-host pick` again to see the current screen.
 - **Image paste:** pasting screenshots (`Ctrl+V`) is handled by the laptop client and is not available inside `pick`.
+
+## Next steps
+
+- Set up push notifications so you hear when a session waits for you in [get alerts](alerts.md).
+- Reach a home or office host from your phone over Tailscale in [reach a host behind NAT](reach-a-host-behind-nat.md).

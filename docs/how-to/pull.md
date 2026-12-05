@@ -1,12 +1,24 @@
 # Bring a session's work to your laptop
 
-When an agent has committed its work on the host, fetch its branch into your own clone of the repository:
+Use `simstim pull` when an agent has committed changes on a host and you want to review them in your local git clone without pushing from the sandbox or running host `git` inside the sandbox's folder.
+
+Fetch the session's branch into your own clone of the repository:
 
 <!-- test: help (needs a session in a repository) -->
 ```sh
 cd ~/src/app
 simstim pull my-server/auth-fix
 ```
+
+A clean pull prints the branch it updated, a diffstat and the exact `git diff` command to review:
+
+```text
+Fetched auth-fix from auth-fix on my-server into auth-fix: 1 commits that your current branch does not have.
+Changes: 1 file, +1 -0.
+Next: git diff HEAD...auth-fix
+```
+
+![Guest init packs /work into a git bundle inside the sandbox; your laptop verifies it into a quarantine ref, runs fsck and a security diff review, and only then updates a local branch or applies edits.](../images/pull-quarantine-review.svg)
 
 `pull` packs the session's branch as a git bundle (with hooks and fsmonitor turned off), streams it over the host's transport under the `sandbox.pull_max` cap (default `512M`, with per-host overrides in `hosts.toml`), checks it with `git bundle verify`, and fetches it into a quarantine ref (`refs/simstim/sessions/<host>/<id>/<branch>`) with `transfer.fsckObjects=true`, `fetch.fsckObjects=true` and `--no-tags`. By default neither working tree changes, and `pull` prints a diffstat and the next command to inspect what came back (`git diff HEAD...<branch>`). If recording the pulled commits on the host fails after the local update succeeds, `pull` reports the completed local change and exits non-zero (`record_pulled_failed`); re-running `pull` records the commits without redoing the local update.
 
@@ -75,3 +87,8 @@ simstim run --sync claude
 `--sync` downloads a pinned Mutagen release (checked by SHA-256), connects over the session's SSH path (`ssh-config` and `ssh-proxy`), and keeps the two folders in live two-way sync while you are attached. It warns once that the agent's writes — including planted files — land in your laptop folder at once. The sync stops automatically when you detach, when the agent exits, or when you run `simstim stop` or `simstim rm`.
 
 Sessions started with `--worktree` work best: each has a branch of its own ([worktrees](worktrees.md)).
+
+## Next steps
+
+- Copy individual files or folders without git in [copy files in and out](copy-files.md).
+- Give each task its own branch and folder in [worktrees](worktrees.md).

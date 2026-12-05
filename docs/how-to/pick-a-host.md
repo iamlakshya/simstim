@@ -1,6 +1,10 @@
 # Pick a host with rules
 
+Use this guide when you want work repositories, personal repositories or profiles to land on the right host automatically — and when you want sensitive tokens to stay off other machines even if you name another host by hand.
+
 You always choose which host runs a session. When you leave the host out of `simstim new`, `simstim run` or the launcher's new-session form, `sandbox.host` rules in `config.toml` pick a host for the repository, the organisation or the profile.
+
+![An explicit host name wins first; otherwise profile or repository rules pick a host or failover list, or hand off to automatic placement.](../images/host-routing-and-auto.svg)
 
 ## The order that picks a host
 
@@ -64,6 +68,12 @@ Check every rule and host name before using them:
 simstim config check
 ```
 
+```text
+~/.config/simstim/config.toml: no problems
+~/.config/simstim/hosts.toml: no problems
+Layers for this folder: built-in -> all -> repo:github.com/acme/*
+```
+
 If a rule names a host that is not in `hosts.toml`, both `config check` and `new` report `host_unknown` and suggest the closest saved name.
 
 ## Keep a secret on specific hosts
@@ -103,3 +113,8 @@ simstim host set mac1 label.location=
 ```
 
 Setting `label.<key>=` with an empty value removes the label. Labels appear in `simstim host ls`, `simstim host show`, `--json` output, the launcher's host details, and the JSON job sent to provider scripts.
+
+## Next steps
+
+- Let `simstim new auto` rank your hosts by live room and cached images in [open a sandbox on any of your hosts](open-a-sandbox-on-any-host.md).
+- Combine a homelab and office Macs over Tailscale in [run hosts in two locations](hosts-in-two-locations.md).

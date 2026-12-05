@@ -1,6 +1,10 @@
 # Give a session more memory
 
+Use this guide when a session runs out of memory during a heavy build, when you want to run several sandboxes on the same host, or when you want to check how much room a host has left.
+
 Each session has a memory cap. It covers everything the session runs: the agent, its tools, its MCP servers and language servers, and your builds. When a session reaches its cap, the kernel stops its biggest process, normally the agent, and the session shows "out of memory". A [resume](#when-the-cap-stops-an-agent) starts the agent again.
+
+![Host RAM splits into a fixed system reserve and a session pool with no swap; every sandbox start checks admission under place.lock and either fits with its full cap or is refused with no_room.](../images/memory-admission-room.svg)
 
 ## What a host gives sessions
 
@@ -16,11 +20,36 @@ A host keeps a reserve of memory for its system, and its sessions share the rest
 
 By default, one session may use all of it, and so may all sessions together. A VM sold as 4 GB has a little less than 4 GiB, so its sessions get about 2.8 GiB. `host add` says what a host gives sessions, and so does `host doctor`:
 
+<!-- test: help (checks a saved host) -->
 ```sh
 simstim host doctor my-server
 ```
 
-The launcher shows what a session uses under the list, such as `2.1 of 2.9 GiB · CPU 40%` (and in its peek sheet). `simstim show <host>/<session>` prints the same `Memory` and `CPU` lines, and `simstim ls --json` and `simstim show --json` include `memory_current`, `memory_max` and `cpu_percent` from the supervisor's and holder's 1-second cgroup readings.
+```text
+  ✓ memory caps            cgroup v2 memory controller is delegated
+  ✓ memory for sessions    sessions may use 2.8 GiB together, and 1.1 GiB is kept for the system. Swap: none, and swap would not give sessions more room
+  ✓ Claude Code memory     its docs ask for 4 GB of RAM: this host has 3.8 GiB, and a session may use 2.8 GiB
+  ✓ Codex memory           its docs ask for 4 GB of RAM: this host has 3.8 GiB, and a session may use 2.8 GiB
+```
+
+To inspect one running session's live memory and CPU usage (updated every second from Linux cgroups), run `simstim show`:
+
+<!-- test: help (describes a running session) -->
+```sh
+simstim show my-server/app
+```
+
+```text
+app on my-server
+  ID              k3v7qa2m
+  Agent           claude
+  State           idle (from quiet)
+  Memory          368 of 512 MiB
+  CPU             1%
+  Sandbox         microvm (image docker.io/library/buildpack-deps:trixie-scm)
+```
+
+The launcher shows the same live reading under the list, such as `2.1 of 2.9 GiB · CPU 40%` (and in its peek sheet). `simstim ls --json` and `simstim show --json` include `memory_current`, `memory_max` and `cpu_percent`.
 
 ## Check that the host fits the agent
 
@@ -134,3 +163,8 @@ When all sessions together reach the host's limit, the kernel stops the biggest 
 A session's memory never goes to swap, so swap does not give sessions more room. Swap on the host still helps the system and your programs outside the sessions. `host doctor` shows the host's swap, and says so. To give sessions more memory, give the host more: resize the VM, then start the sessions again.
 
 Hosts without a systemd user manager, such as a [Docker container](create-a-host.md), run sessions without a cap. So do hosts where systemd cannot cap memory, such as hosts with cgroup v1. The "memory caps" line of `host doctor` says so.
+
+## Next steps
+
+- Spread sessions across several hosts with [open a sandbox on any of your hosts](open-a-sandbox-on-any-host.md).
+- Keep a host from accepting new sandboxes during maintenance in [restart a host](restart-a-host.md).
