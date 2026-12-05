@@ -128,15 +128,19 @@ func TestRenderNotifyServicePreservesStoreSubprocessEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderSystemdUnit: %v", err)
 	}
+	wantSystemdEnv := func(k, v string) string {
+		esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(k + "=" + v)
+		return `Environment="` + esc + `"`
+	}
 	unitText := string(unit)
 	for _, want := range []string{
-		`Environment="` + brand.Env("CONFIG_DIR") + `=` + wantRoots.ConfigDir + `"`,
-		`Environment="` + brand.Env("STATE_DIR") + `=` + wantRoots.StateDir + `"`,
-		`Environment="XDG_STATE_HOME=` + filepath.Dir(wantRoots.StateDir) + `"`,
-		`Environment="` + brand.Env("CACHE_DIR") + `=` + wantRoots.CacheDir + `"`,
-		`Environment="` + brand.Env("RUNTIME_DIR") + `=` + wantRoots.RuntimeDir + `"`,
-		`Environment="HOME=` + wantRoots.HomeDir + `"`,
-		`Environment="PATH=/opt/custom/bin:/usr/bin"`,
+		wantSystemdEnv(brand.Env("CONFIG_DIR"), wantRoots.ConfigDir),
+		wantSystemdEnv(brand.Env("STATE_DIR"), wantRoots.StateDir),
+		wantSystemdEnv("XDG_STATE_HOME", filepath.Dir(wantRoots.StateDir)),
+		wantSystemdEnv(brand.Env("CACHE_DIR"), wantRoots.CacheDir),
+		wantSystemdEnv(brand.Env("RUNTIME_DIR"), wantRoots.RuntimeDir),
+		wantSystemdEnv("HOME", wantRoots.HomeDir),
+		wantSystemdEnv("PATH", "/opt/custom/bin:/usr/bin"),
 	} {
 		if !strings.Contains(unitText, want) {
 			t.Errorf("systemd unit missing %q:\n%s", want, unitText)

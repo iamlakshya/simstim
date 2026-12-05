@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWriteFileOverwritePermissionsAndCleanup(t *testing.T) {
@@ -91,5 +92,59 @@ func TestWriteDirConfinesToRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "pwn.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("outside file was written: stat err = %v", err)
+	}
+}
+
+func TestRenameWithRetry(t *testing.T) {
+	transient := errors.New("access denied")
+	permanent := errors.New("permission permanently denied")
+	isTransient := func(err error) bool { return errors.Is(err, transient) }
+
+	// 1. Succeeds after transient failures.
+	attempts := 0
+	if err := renameWithRetry(func() error {
+		attempts++
+		if attempts < 3 {
+			return transient
+		}
+		return nil
+	}, isTransient, nil, 200*time.Millisecond); err != nil {
+		t.Fatalf("renameWithRetry transient recovery = %v, want nil", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+
+	// 2. Non-transient error fails immediately on first call.
+	attempts = 0
+	if err := renameWithRetry(func() error {
+		attempts++
+		return permanent
+	}, isTransient, nil, 200*time.Millisecond); !errors.Is(err, permanent) {
+		t.Fatalf("renameWithRetry permanent = %v, want %v", err, permanent)
+	}
+	if attempts != 1 {
+		t.Fatalf("permanent attempts = %d, want 1", attempts)
+	}
+
+	// 3. Cancellation stops retries promptly.
+	attempts = 0
+	if err := renameWithRetry(func() error {
+		attempts++
+		return transient
+	}, isTransient, func() error {
+		return context.Canceled
+	}, 200*time.Millisecond); !errors.Is(err, context.Canceled) {
+		t.Fatalf("renameWithRetry cancelled = %v, want context.Canceled", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("cancelled attempts = %d, want 1", attempts)
+	}
+
+	// 4. Exhausted budget returns the last transient error.
+	if err := renameWithRetry(func() error {
+		return transient
+	}, isTransient, nil, 15*time.Millisecond); !errors.Is(err, transient) {
+		t.Fatalf("renameWithRetry exhausted = %v, want %v", err, transient)
 	}
 }

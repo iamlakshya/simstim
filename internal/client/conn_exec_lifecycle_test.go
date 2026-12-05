@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -290,46 +292,92 @@ func TestRunExecStreamPropagatesOutputWriteErrorWithoutDeadlock(t *testing.T) {
 	}
 }
 
-func TestRunExecStreamStopsAndJoinsOpenPollableStdin(t *testing.T) {
-	pr, pw, err := os.Pipe()
+func newLoopbackTCPPair(t *testing.T) (io.ReadCloser, io.WriteCloser) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pr.Close()
-	defer pw.Close()
-
-	s2cR, s2cW := io.Pipe()
-	c2sR, c2sW := io.Pipe()
-	defer c2sR.Close()
-	go func() { _, _ = io.Copy(io.Discard, c2sR) }()
-
-	es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), func() {
-		_ = s2cW.Close()
-		_ = c2sW.Close()
-	}, nil)
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
+	acceptErr := make(chan error, 1)
 	go func() {
-		b, _ := json.Marshal(proto.Ended{ExitCode: 0})
-		_ = proto.NewWriter(s2cW).Write(proto.TEnded, b)
+		c, aerr := ln.Accept()
+		if aerr != nil {
+			acceptErr <- aerr
+			return
+		}
+		accepted <- c
 	}()
-
-	code, err := runExecStream(context.Background(), es, pr, io.Discard, io.Discard)
-	if code != 0 || err != nil {
-		t.Fatalf("runExecStream with open stdin = (%d, %v), want (0, nil)", code, err)
-	}
-
-	// Because the stdin pump was stopped and joined (and its deadline cleared),
-	// bytes written now must still arrive intact on pr without being stolen.
-	want := "next-command-input\n"
-	if _, err := io.WriteString(pw, want); err != nil {
+	pw, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
 		t.Fatal(err)
 	}
-	buf := make([]byte, len(want))
-	if _, err := io.ReadFull(pr, buf); err != nil {
-		t.Fatalf("read after runExecStream failed: %v", err)
+	select {
+	case aerr := <-acceptErr:
+		_ = pw.Close()
+		t.Fatal(aerr)
+	case pr := <-accepted:
+		return pr, pw
 	}
-	if string(buf) != want {
-		t.Fatalf("subsequent read = %q, want %q", buf, want)
+	return nil, nil
+}
+
+func TestRunExecStreamStopsAndJoinsOpenPollableStdin(t *testing.T) {
+	runCheck := func(t *testing.T, pr io.ReadCloser, pw io.WriteCloser) {
+		t.Helper()
+		defer pr.Close()
+		defer pw.Close()
+
+		s2cR, s2cW := io.Pipe()
+		c2sR, c2sW := io.Pipe()
+		defer c2sR.Close()
+		go func() { _, _ = io.Copy(io.Discard, c2sR) }()
+
+		es := newRemoteExecStream(bufio.NewReader(s2cR), proto.NewWriter(c2sW), func() {
+			_ = s2cW.Close()
+			_ = c2sW.Close()
+		}, nil)
+		go func() {
+			b, _ := json.Marshal(proto.Ended{ExitCode: 0})
+			_ = proto.NewWriter(s2cW).Write(proto.TEnded, b)
+		}()
+
+		code, err := runExecStream(context.Background(), es, pr, io.Discard, io.Discard)
+		if code != 0 || err != nil {
+			t.Fatalf("runExecStream with open stdin = (%d, %v), want (0, nil)", code, err)
+		}
+
+		// Because the stdin pump was stopped and joined (and its deadline cleared),
+		// bytes written now must still arrive intact on pr without being stolen.
+		want := "next-command-input\n"
+		if _, err := io.WriteString(pw, want); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(want))
+		if _, err := io.ReadFull(pr, buf); err != nil {
+			t.Fatalf("read after runExecStream failed: %v", err)
+		}
+		if string(buf) != want {
+			t.Fatalf("subsequent read = %q, want %q", buf, want)
+		}
 	}
+
+	if runtime.GOOS != "windows" {
+		t.Run("os_pipe", func(t *testing.T) {
+			pr, pw, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			runCheck(t, pr, pw)
+		})
+	}
+	// On Windows, os.Pipe does not support SetReadDeadline; a loopback TCP conn
+	// exercises the pollable SetReadDeadline stop/join/clear contract on all OSes.
+	t.Run("tcp_conn", func(t *testing.T) {
+		pr, pw := newLoopbackTCPPair(t)
+		runCheck(t, pr, pw)
+	})
 }
 
 func TestLineLoggerCapsUnterminatedStderrLine(t *testing.T) {

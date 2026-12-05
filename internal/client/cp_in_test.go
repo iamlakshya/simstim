@@ -39,8 +39,9 @@ func TestUploadLocalEntriesRefusesSymlinkSwapToSiblingEnv(t *testing.T) {
 	}
 
 	sc := newTestSFTP(t, remote)
+	remoteSFTP := testSFTPPath(remote)
 	var ue *UserError
-	_, _, err = uploadLocalEntries(sc, realBase, remote+"/notes.txt", remote, false, entries, CopyOptions{}.withDefaults())
+	_, _, err = uploadLocalEntries(sc, realBase, remoteSFTP+"/notes.txt", remoteSFTP, false, entries, CopyOptions{}.withDefaults())
 	if !errors.As(err, &ue) || ue.Code != "copy_sensitive" {
 		t.Fatalf("uploadLocalEntries after symlink swap = %v, want copy_sensitive", err)
 	}
@@ -62,7 +63,13 @@ func TestWalkLocalDirEnforcesVisitedDepthAndSkippedCaps(t *testing.T) {
 	}
 	for i := range 300 {
 		name := filepath.Join(symDir, "link-"+strings.Repeat("x", i%10+1)+"-"+string(rune('a'+i%26))+"-"+string(rune('a'+(i/26)%26)))
-		if err := os.Symlink("/etc/passwd", name); err != nil {
+		target := "/etc/passwd"
+		if i == 0 {
+			// Also include a dangling symlink whose parent directory does not
+			// exist on any OS, matching Windows where /etc does not exist.
+			target = filepath.Join(local, "missing-dir", "target")
+		}
+		if err := os.Symlink(target, name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,12 +133,13 @@ func TestUploadLocalEntriesMultiFileByteCapReportsAggregateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc := newTestSFTP(t, remote)
+	remoteSFTP := testSFTPPath(remote)
 	entries := []localEntry{
 		{rootRel: "src/a.txt", remoteRel: "a.txt", size: 60},
 		{rootRel: "src/b.txt", remoteRel: "b.txt", size: 60},
 	}
 	var ue *UserError
-	_, _, err = uploadLocalEntries(sc, realLocal, remote+"/dst", remote, true, entries, CopyOptions{MaxBytes: 100, MaxEntries: 10})
+	_, _, err = uploadLocalEntries(sc, realLocal, remoteSFTP+"/dst", remoteSFTP, true, entries, CopyOptions{MaxBytes: 100, MaxEntries: 10})
 	if !errors.As(err, &ue) || ue.Code != "cp_too_big" {
 		t.Fatalf("uploadLocalEntries over aggregate cap = %v, want cp_too_big", err)
 	}

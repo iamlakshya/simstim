@@ -60,7 +60,7 @@ func TestProbeConversationUnchangedNewerMtimeSkipsPromptLoop(t *testing.T) {
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}
@@ -123,7 +123,7 @@ func TestPullConversationPreservesConcurrentLocalCreationAndModification(t *test
 		Cwd:   canonProject,
 		Wall: &api.WallInfo{
 			Level:          api.LevelProcess,
-			GuestHome:      remoteHome,
+			GuestHome:      testSFTPPath(remoteHome),
 			WorkspaceGuest: canonProject,
 		},
 	}

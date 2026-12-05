@@ -20,6 +20,7 @@ func TestStoreIsolationForEventsFixesForwardsFoldersAndGrants(t *testing.T) {
 	globalCache := filepath.Join(t.TempDir(), "global-cache")
 	globalState := filepath.Join(t.TempDir(), "global-state")
 	t.Setenv("HOME", globalHome)
+	t.Setenv("USERPROFILE", globalHome)
 	t.Setenv("XDG_CONFIG_HOME", globalCfg)
 	t.Setenv("XDG_CACHE_HOME", globalCache)
 	t.Setenv("XDG_STATE_HOME", globalState)

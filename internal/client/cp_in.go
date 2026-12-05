@@ -152,14 +152,6 @@ func walkLocalDir(root *os.Root, baseDir, rootRel, remoteRel string, depth int, 
 			childRemote = remoteRel + "/" + d.Name()
 		}
 		fullLocal := filepath.Join(baseDir, filepath.FromSlash(childRoot))
-		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
-			return &UserError{
-				Msg:  fmt.Sprintf("refused to copy %s: %s", CleanPath(fullLocal), why),
-				Hint: "Remove private files before copying the folder.",
-				Code: "copy_sensitive",
-				Kind: KindRefused,
-			}
-		}
 		fi, err := root.Lstat(childRoot)
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", childRoot, err)
@@ -171,6 +163,14 @@ func walkLocalDir(root *os.Root, baseDir, rootRel, remoteRel string, depth int, 
 		if !fi.IsDir() && !fi.Mode().IsRegular() {
 			budget.addSkipped(skipped, childRemote+" (special file)")
 			return nil
+		}
+		if why := CheckSensitiveLocalPath(fullLocal); why != "" {
+			return &UserError{
+				Msg:  fmt.Sprintf("refused to copy %s: %s", CleanPath(fullLocal), why),
+				Hint: "Remove private files before copying the folder.",
+				Code: "copy_sensitive",
+				Kind: KindRefused,
+			}
 		}
 		if len(*entries)+1 > opt.MaxEntries {
 			return budget.tooBigError()

@@ -52,6 +52,27 @@ func newTestSFTP(t *testing.T, workDir string) *sftp.Client {
 	return sc
 }
 
+// testSFTPPath converts a local temporary directory path into the POSIX-style
+// absolute path expected by pkg/sftp's in-process Server (on Windows,
+// C:\foo\bar becomes /C:/foo/bar so Server.toLocalPath treats it as absolute
+// rather than joining it under workDir).
+func testSFTPPath(p string) string {
+	s := filepath.ToSlash(filepath.Clean(p))
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	return s
+}
+
+func TestTestSFTPPathNormalizesWindowsPaths(t *testing.T) {
+	if got := testSFTPPath("/tmp/a/b"); got != "/tmp/a/b" {
+		t.Fatalf("testSFTPPath(unix) = %q, want /tmp/a/b", got)
+	}
+	if got := testSFTPPath("C:/Users/me/tmp"); got != "/C:/Users/me/tmp" {
+		t.Fatalf("testSFTPPath(windows) = %q, want /C:/Users/me/tmp", got)
+	}
+}
+
 func TestCPNeverImportsTar(t *testing.T) {
 	fset := token.NewFileSet()
 	for _, file := range []string{"cp.go", "cp_in.go", "cp_remote.go", "cp_root.go", "cp_stage.go"} {

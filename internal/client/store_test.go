@@ -67,19 +67,25 @@ func TestStoreExplicitRootsIgnoreProcessEnv(t *testing.T) {
 }
 
 func TestStoreRootsFromEnv(t *testing.T) {
+	base := t.TempDir()
+	wantCfg := filepath.Join(base, "cfg")
+	wantCache := filepath.Join(base, "cache")
+	wantState := filepath.Join(base, "state")
+	wantRun := filepath.Join(base, "run")
+	wantHome := filepath.Join(base, "home")
 	env := map[string]string{
-		"XDG_CONFIG_HOME": "/tmp/cfg",
-		"XDG_CACHE_HOME":  "/tmp/cache",
-		"XDG_STATE_HOME":  "/tmp/state",
-		"XDG_RUNTIME_DIR": "/tmp/run",
+		"XDG_CONFIG_HOME": wantCfg,
+		"XDG_CACHE_HOME":  wantCache,
+		"XDG_STATE_HOME":  wantState,
+		"XDG_RUNTIME_DIR": wantRun,
 		DefaultHostEnv():  "env-box",
 	}
 	s := StoreFromEnv(func(k string) (string, bool) {
 		v, ok := env[k]
 		return v, ok
-	}, "/tmp/home")
+	}, wantHome)
 
-	if filepath.Dir(s.ConfigDir()) != "/tmp/cfg" || filepath.Dir(s.CacheDir()) != "/tmp/cache" || filepath.Dir(s.StateDir()) != "/tmp/state" || filepath.Dir(s.RuntimeDir()) != "/tmp/run" {
+	if filepath.Dir(s.ConfigDir()) != wantCfg || filepath.Dir(s.CacheDir()) != wantCache || filepath.Dir(s.StateDir()) != wantState || filepath.Dir(s.RuntimeDir()) != wantRun {
 		t.Fatalf("unexpected resolved roots: %+v", s.Roots())
 	}
 	if v := s.Getenv(DefaultHostEnv()); v != "env-box" {

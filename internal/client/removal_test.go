@@ -31,21 +31,35 @@ func TestLockHostContentionAndRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LockHost: %v", err)
 	}
+	unlocked := false
+	t.Cleanup(func() {
+		if !unlocked {
+			unlock()
+		}
+	})
 	_, err = client.LockHost(ctx, "box", "host set")
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "host_busy" || !strings.Contains(ue.Msg, "host rm") {
 		t.Fatalf("contended LockHost = %v, want host_busy naming host rm", err)
 	}
 	unlock()
+	unlocked = true
 
 	unlock2, err := client.LockHost(ctx, "box", "host set")
 	if err != nil {
 		t.Fatalf("LockHost after release: %v", err)
 	}
+	unlocked2 := false
+	t.Cleanup(func() {
+		if !unlocked2 {
+			unlock2()
+		}
+	})
 	if _, err := client.DefaultStore().LockHostShared(ctx, "box"); !errors.As(err, &ue) || ue.Code != "host_busy" || !strings.Contains(ue.Msg, "host set") {
 		t.Fatalf("LockHostShared during exclusive lock = %v, want host_busy naming host set", err)
 	}
 	unlock2()
+	unlocked2 = true
 
 	// Multiple shared host locks succeed concurrently and block exclusive LockHost.
 	st := client.DefaultStore()
@@ -255,12 +269,19 @@ func TestRemoveHostLocksReReadsAndReportsAllCleanupErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlocked := false
+	t.Cleanup(func() {
+		if !unlocked {
+			unlock()
+		}
+	})
 	_, err = client.RemoveHost(ctx, "alpha", "launcher")
 	var ue *client.UserError
 	if !errors.As(err, &ue) || ue.Code != "host_busy" || !strings.Contains(ue.Msg, "host set") || ue.Hint == "" {
 		t.Fatalf("locked RemoveHost = %v, want host_busy with hint", err)
 	}
 	unlock()
+	unlocked = true
 
 	// Add gamma concurrently before removing alpha.
 	if err := client.SaveHost(ctx, client.Host{Name: "gamma", SSH: "me@gamma"}); err != nil {

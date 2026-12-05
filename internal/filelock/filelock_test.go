@@ -92,8 +92,16 @@ func TestTryLockFileAndUnlockFile(t *testing.T) {
 	if ok, err := TryLockFile(f1, true); err != nil || !ok {
 		t.Fatalf("TryLockFile(f1, true) = (%v, %v), want (true, nil)", ok, err)
 	}
+	if _, err := f1.WriteString("holder-op\n"); err != nil {
+		t.Fatalf("write lock holder metadata: %v", err)
+	}
 	if ok, err := TryLockFile(f2, true); err != nil || ok {
 		t.Fatalf("contended TryLockFile(f2, true) = (%v, %v), want (false, nil)", ok, err)
+	}
+	buf := make([]byte, 32)
+	n, rerr := f2.ReadAt(buf, 0)
+	if n == 0 || string(buf[:n]) != "holder-op\n" {
+		t.Fatalf("contended ReadAt(0) = (%q, %v), want %q", string(buf[:n]), rerr, "holder-op\n")
 	}
 	if err := UnlockFile(f1); err != nil {
 		t.Fatalf("UnlockFile(f1): %v", err)

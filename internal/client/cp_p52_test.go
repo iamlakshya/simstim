@@ -65,12 +65,12 @@ func TestCPGuestTildeAndAllowedRootsAndSymlinkEscape(t *testing.T) {
 	sc := newTestSFTP(t, workDir)
 	local := t.TempDir()
 	walled := CopyOptions{
-		RemoteHome: filepath.ToSlash(homeDir),
+		RemoteHome: testSFTPPath(homeDir),
 		AllowedRemoteRoots: []string{
-			filepath.ToSlash(filepath.Join(sandbox, "work")),
-			filepath.ToSlash(homeDir),
-			filepath.ToSlash(tmpDir),
-			filepath.ToSlash(mntDir),
+			testSFTPPath(filepath.Join(sandbox, "work")),
+			testSFTPPath(homeDir),
+			testSFTPPath(tmpDir),
+			testSFTPPath(mntDir),
 		},
 	}
 
@@ -114,11 +114,11 @@ func TestCPGuestTildeAndAllowedRootsAndSymlinkEscape(t *testing.T) {
 	}
 
 	// 5. Paths outside the four allowed folders fail with cp_path in both directions.
-	etcPasswd := filepath.ToSlash(filepath.Join(etcDir, "passwd"))
+	etcPasswd := testSFTPPath(filepath.Join(etcDir, "passwd"))
 	if _, err := CopyFromSFTP(sc, etcPasswd, local, walled); !errors.As(err, &ue) || ue.Code != "cp_path" || !strings.Contains(ue.Msg, "/work") {
 		t.Fatalf("CopyFromSFTP(/etc/passwd) = %v, want cp_path naming allowed folders", err)
 	}
-	etcTarget := filepath.ToSlash(filepath.Join(etcDir, "pwn.txt"))
+	etcTarget := testSFTPPath(filepath.Join(etcDir, "pwn.txt"))
 	if _, err := CopyToSFTP(sc, up, etcTarget, walled); !errors.As(err, &ue) || ue.Code != "cp_path" {
 		t.Fatalf("CopyToSFTP(/etc/pwn.txt) = %v, want cp_path", err)
 	}

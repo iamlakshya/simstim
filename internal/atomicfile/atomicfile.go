@@ -8,6 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
+)
+
+const (
+	renameRetryBudget   = 2 * time.Second
+	renameRetryInitial  = time.Millisecond
+	renameRetryMaxDelay = 25 * time.Millisecond
 )
 
 // WriteRoot writes data atomically into root/name using a random sibling
@@ -66,11 +73,37 @@ func WriteRootCancel(root *os.Root, name string, data []byte, perm os.FileMode, 
 			return err
 		}
 	}
-	if err := root.Rename(tmp, name); err != nil {
+	if err := renameWithRetry(func() error { return root.Rename(tmp, name) }, isTransientRenameError, checkCancel, renameRetryBudget); err != nil {
 		return fmt.Errorf("commit %s: %w", name, err)
 	}
 	committed = true
 	return nil
+}
+
+// renameWithRetry retries transient rename errors (such as Windows
+// ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION while another goroutine or
+// process briefly reads the destination) up to budget, aborting immediately
+// if checkCancel returns a non-nil error.
+func renameWithRetry(rename func() error, isTransient func(error) bool, checkCancel func() error, budget time.Duration) error {
+	err := rename()
+	if err == nil || !isTransient(err) {
+		return err
+	}
+	deadline := time.Now().Add(budget)
+	delay := renameRetryInitial
+	for time.Now().Before(deadline) {
+		if checkCancel != nil {
+			if cerr := checkCancel(); cerr != nil {
+				return cerr
+			}
+		}
+		time.Sleep(delay)
+		if err = rename(); err == nil || !isTransient(err) {
+			return err
+		}
+		delay = min(delay*2, renameRetryMaxDelay)
+	}
+	return err
 }
 
 // WriteDir writes data atomically into dir/name via os.Root.
