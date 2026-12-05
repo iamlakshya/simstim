@@ -82,7 +82,7 @@ jobs:
           GUEST_MIRROR_SOURCE: "1"
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq autoconf automake libtool pkg-config zstd
+          sudo apt-get install -y -qq build-essential autoconf automake libtool pkg-config zstd
           mkfs_bin="$(guest/build-erofs.sh "$RUNNER_TEMP/erofs-bin")"
           ver="${TAG#v}"
           mkdir -p build/guest

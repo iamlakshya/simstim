@@ -18,10 +18,15 @@ if [ -x "$out_dir/mkfs.erofs" ] && go run ./cmd/supply check-erofs --mkfs-erofs 
   exit 0
 fi
 
-for tool in tar gcc make autoconf automake libtool pkg-config; do
+libtoolize_bin="libtoolize"
+if [ "$(uname -s)" = "Darwin" ]; then
+  libtoolize_bin="glibtoolize"
+fi
+
+for tool in tar gcc make autoconf automake "$libtoolize_bin" pkg-config; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "build-erofs: missing required build tool '$tool'." >&2
-    echo "Try: install build-essential autoconf automake libtool pkg-config (or run inside the pinned [builder] container)." >&2
+    echo "Try: install build-essential autoconf automake libtool pkg-config (on macOS: brew install autoconf automake libtool pkg-config)." >&2
     exit 1
   fi
 done

@@ -105,4 +105,46 @@ EOF
   cmp -s "$tmp/b1/tools-amd64.erofs.json" "$tmp/b2/tools-amd64.erofs.json"
 fi
 
+# 6. guest/build-erofs.sh checks libtoolize (or glibtoolize on macOS), not libtool.
+fake_bin="$tmp/erofs-tools-bin"
+mkdir -p "$fake_bin"
+for util in dirname mkdir uname mktemp rm; do
+  if util_path="$(command -v "$util" 2>/dev/null)"; then
+    ln -s "$util_path" "$fake_bin/$util"
+  fi
+done
+for tool in tar gcc make autoconf automake pkg-config; do
+  printf '#!/bin/sh\nexit 0\n' > "$fake_bin/$tool"
+  chmod 0755 "$fake_bin/$tool"
+done
+printf '#!/bin/sh\necho "reached-fetch:$*" >&2\nexit 42\n' > "$fake_bin/go"
+chmod 0755 "$fake_bin/go"
+
+bash_bin="$(command -v bash)"
+want_lt="libtoolize"
+if [ "$(uname -s)" = "Darwin" ]; then
+  want_lt="glibtoolize"
+fi
+
+# Without libtoolize/glibtoolize (even if a 'libtool' binary exists), fail with Try: hint.
+printf '#!/bin/sh\nexit 0\n' > "$fake_bin/libtool"
+chmod 0755 "$fake_bin/libtool"
+if out="$(PATH="$fake_bin" "$bash_bin" guest/build-erofs.sh "$tmp/erofs-out" 2>&1)"; then
+  echo "test-repro: expected build-erofs.sh to fail without $want_lt" >&2
+  exit 1
+fi
+echo "$out" | grep -Fq "build-erofs: missing required build tool '${want_lt}'."
+echo "$out" | grep -Fq "Try: install build-essential autoconf automake libtool pkg-config"
+
+# With libtoolize/glibtoolize and NO 'libtool' binary, tool check passes and reaches fetch-erofs.
+rm -f "$fake_bin/libtool"
+printf '#!/bin/sh\nexit 0\n' > "$fake_bin/$want_lt"
+chmod 0755 "$fake_bin/$want_lt"
+rc=0
+out="$(PATH="$fake_bin" "$bash_bin" guest/build-erofs.sh "$tmp/erofs-out" 2>&1)" || rc=$?
+if [ "$rc" -ne 42 ] || ! echo "$out" | grep -Fq "reached-fetch:run ./cmd/supply fetch-erofs"; then
+  echo "test-repro: expected build-erofs.sh to pass tool check with $want_lt only (rc=$rc): $out" >&2
+  exit 1
+fi
+
 echo "test-repro: ok"
