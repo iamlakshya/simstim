@@ -66,7 +66,7 @@ func (t *Tracker) Reset() {
 
 // Feed reads more output.
 func (t *Tracker) Feed(p []byte) {
-	t.p.Feed(p, t.token)
+	t.p.feedTracker(p, t)
 }
 
 // Pending reports whether an incomplete escape sequence is buffered.
@@ -86,43 +86,31 @@ func (t *Tracker) kittySetFlags() *int {
 	return &t.M.KittyMainSetFlags
 }
 
-func (t *Tracker) token(tok Token) {
-	switch tok.Kind {
-	case CSI:
-		t.csiToken(tok)
-	case Esc:
-		t.escToken(tok)
-	case OSC:
-		t.oscToken(tok)
-	default:
-		// Text, DCS and other strings change no mode the tracker keeps.
-	}
-}
-
 // csiToken handles the control sequences that set modes.
 func (t *Tracker) csiToken(tok Token) {
 	m := &t.M
 	plain := len(tok.Intermediate) == 0
+	var buf [8]int
 	switch {
 	case tok.Prefix == '?' && (tok.Final == 'h' || tok.Final == 'l') && plain:
-		t.privateModes(Ints(tok.Params), tok.Final == 'h')
+		t.privateModes(appendInts(buf[:0], tok.Params), tok.Final == 'h')
 	case tok.Prefix == 0 && (tok.Final == 'h' || tok.Final == 'l') && plain:
-		for _, n := range Ints(tok.Params) {
+		for _, n := range appendInts(buf[:0], tok.Params) {
 			if n == 4 {
 				m.Insert = tok.Final == 'h'
 			}
 		}
 	case tok.Final == 'u' && plain:
-		t.kittyKeys(tok.Prefix, Ints(tok.Params))
+		t.kittyKeys(tok.Prefix, appendInts(buf[:0], tok.Params))
 	case tok.Prefix == '>' && (tok.Final == 'm' || tok.Final == 'n'):
-		t.modifyOtherKeys(tok.Final, Ints(tok.Params))
+		t.modifyOtherKeys(tok.Final, appendInts(buf[:0], tok.Params))
 	case tok.Prefix == 0 && tok.Final == 'q' && bytes.Equal(tok.Intermediate, []byte(" ")):
 		m.CursorShape = -1
-		if v := Ints(tok.Params); len(v) > 0 && v[0] > 0 {
+		if v := appendInts(buf[:0], tok.Params); len(v) > 0 && v[0] > 0 {
 			m.CursorShape = v[0]
 		}
 	case tok.Prefix == 0 && tok.Final == 'r' && plain:
-		v := Ints(tok.Params)
+		v := appendInts(buf[:0], tok.Params)
 		m.ScrollTop, m.ScrollBottom = 0, 0
 		if len(v) >= 2 && v[0] > 0 && v[1] > 0 {
 			m.ScrollTop, m.ScrollBottom = v[0], v[1]

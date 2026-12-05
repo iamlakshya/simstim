@@ -2,6 +2,7 @@ package term
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -137,5 +138,65 @@ func TestTrackerKittySetFlagsPerScreen(t *testing.T) {
 	tr.Feed([]byte("\x1b[?1049l\x1b[?1049h"))
 	if tr.M.KittyAltSetFlags != 0 {
 		t.Fatalf("re-entering alt screen kept stale KittyAltSetFlags = %d", tr.M.KittyAltSetFlags)
+	}
+}
+
+func TestTrackerFastPathMatchesParser(t *testing.T) {
+	feedRef := func(tr *Tracker, p []byte) {
+		tr.p.Feed(p, func(tok Token) {
+			switch tok.Kind {
+			case CSI:
+				tr.csiToken(tok)
+			case Esc:
+				tr.escToken(tok)
+			case OSC:
+				tr.oscToken(tok)
+			default:
+			}
+		})
+	}
+
+	stream := []byte(
+		"plain \x1b[38;2;1;2;3m\x1b[1;1H\x1b[2K\x1b[0m" +
+			"\x1b[>1u\x1b[?2004h\x1b[?1000;1006h\x1b[?1049h\x1b[=5u\x1b[>4;2m\x1b[2 q\x1b[3;20r" +
+			"\x1b]0;title\a\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\" +
+			"\x1b]4;1;rgb:11/22/33\x07\x1b]17;rgb:aa/bb/cc\x1b\\" +
+			"\x1bP+q544e\x1b\\\x1b_Ga=q\x1b\\" +
+			"\x1b=\x1b[4h\x1b[12\x1b[?25l\x1b[>4n\x1b[!p\x1b[?2026h\x1b[?2026l\x1b[38;2;1",
+	)
+
+	// 1. Every two-part split matches reference Parser.Feed in Modes and Pending().
+	for cut := range len(stream) + 1 {
+		fast, ref := NewTracker(), NewTracker()
+		fast.Feed(stream[:cut])
+		feedRef(ref, stream[:cut])
+		if fast.Pending() != ref.Pending() || !reflect.DeepEqual(fast.M, ref.M) {
+			t.Fatalf("cut %d prefix mismatch:\nfast=%+v (pending=%v)\nref =%+v (pending=%v)", cut, fast.M, fast.Pending(), ref.M, ref.Pending())
+		}
+		fast.Feed(stream[cut:])
+		feedRef(ref, stream[cut:])
+		if fast.Pending() != ref.Pending() || !reflect.DeepEqual(fast.M, ref.M) {
+			t.Fatalf("cut %d suffix mismatch:\nfast=%+v (pending=%v)\nref =%+v (pending=%v)", cut, fast.M, fast.Pending(), ref.M, ref.Pending())
+		}
+	}
+
+	// 2. One byte at a time matches reference Parser.Feed.
+	fast, ref := NewTracker(), NewTracker()
+	for i := range stream {
+		fast.Feed(stream[i : i+1])
+		feedRef(ref, stream[i:i+1])
+		if fast.Pending() != ref.Pending() || !reflect.DeepEqual(fast.M, ref.M) {
+			t.Fatalf("byte %d mismatch:\nfast=%+v (pending=%v)\nref =%+v (pending=%v)", i, fast.M, fast.Pending(), ref.M, ref.Pending())
+		}
+	}
+
+	// 3. Runaway CSI (> maxSeq) followed by a tracked mode matches reference.
+	runaway := append([]byte("\x1b["), []byte(strings.Repeat("1;", maxSeq/2+4))...)
+	runaway = append(runaway, "\x1b[?2004h"...)
+	fastRun, refRun := NewTracker(), NewTracker()
+	fastRun.Feed(runaway)
+	feedRef(refRun, runaway)
+	if fastRun.Pending() != refRun.Pending() || !reflect.DeepEqual(fastRun.M, refRun.M) {
+		t.Fatalf("runaway mismatch:\nfast=%+v (pending=%v)\nref =%+v (pending=%v)", fastRun.M, fastRun.Pending(), refRun.M, refRun.Pending())
 	}
 }

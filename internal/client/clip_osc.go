@@ -95,6 +95,7 @@ func (r *clipReader) oscNumByte(c byte) {
 		case "52":
 			o.part = osc52Sel
 		case "5522":
+			o.kmeta.reset()
 			o.part = osc5522Meta
 		case "1337":
 			o.part = osc1337Key

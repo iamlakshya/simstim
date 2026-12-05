@@ -168,8 +168,14 @@ func midRune(b []byte) bool {
 // enter moves the parser to state s, and starts an OSC string there.
 func (r *clipReader) enter(s uint8) {
 	if s == vtOSC && r.state != vtOSC {
-		r.osc = oscRead{part: oscNum, num: r.osc.num[:0], buf: r.osc.buf[:0], kmeta: r.osc.kmeta}
-		r.osc.kmeta.reset()
+		o := &r.osc
+		o.part = oscNum
+		o.num = o.num[:0]
+		o.buf = o.buf[:0]
+		o.val = nil
+		o.toBoard = false
+		o.toSel = false
+		o.longSel = false
 	}
 	r.state = s
 }

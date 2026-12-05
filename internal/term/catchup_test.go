@@ -28,6 +28,13 @@ func TestCatchup(t *testing.T) {
 	if string(show) != "abd\x1b[c" || c.Offset != 27 {
 		t.Errorf("straddle: show %q offset %d", show, c.Offset)
 	}
+	// Empty live chunk returns nil without moving Offset; a live gap advances Offset.
+	if show, fresh := c.Feed(27, nil); show != nil || fresh != nil || c.Offset != 27 {
+		t.Errorf("empty live: show=%q fresh=%q offset=%d", show, fresh, c.Offset)
+	}
+	if show, fresh := c.Feed(40, []byte("gap")); string(show) != "gap" || string(fresh) != "gap" || c.Offset != 43 {
+		t.Errorf("live gap: show=%q fresh=%q offset=%d", show, fresh, c.Offset)
+	}
 }
 
 func TestCatchupReconnectPreservesPendingSanitizer(t *testing.T) {

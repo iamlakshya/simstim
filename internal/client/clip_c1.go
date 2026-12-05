@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bytes"
 	"encoding/binary"
 	"unicode/utf8"
 )
@@ -36,31 +35,38 @@ func c1At(b []byte) (c1 bool, n int, ok bool) {
 }
 
 // c1Index is the index of the first C1 control in b, or of a character
-// that the end of b cuts, or -1. Complete UTF-8 without C2 uses bulk checks.
-// Other spans pass ASCII 8 bytes at a time and complete characters one at
-// a time.
+// that the end of b cuts, or -1. It scans in a single pass, skipping ASCII
+// 8 bytes at a time and common valid 2- and 3-byte UTF-8 spans without table
+// lookups, falling back to c1At for C2 (which can encode C1), boundary lead
+// bytes, 4-byte runes, incomplete tails and invalid bytes.
 func c1Index(b []byte) int {
-	// A complete UTF-8 span can encode a C1 control only after C2.
-	// Other valid text needs no per-rune translation check. Keep partial
-	// characters and invalid bytes on the original scanner below.
-	if bytes.IndexByte(b, 0xC2) < 0 && utf8.Valid(b) {
-		return -1
-	}
-	for i := 0; i < len(b); {
-		for i+8 <= len(b) && binary.LittleEndian.Uint64(b[i:])&0x8080808080808080 == 0 {
+	n := len(b)
+	for i := 0; i < n; {
+		for i+8 <= n && binary.LittleEndian.Uint64(b[i:])&0x8080808080808080 == 0 {
 			i += 8
 		}
-		for i < len(b) && b[i] < 0x80 {
+		for i < n && b[i] < 0x80 {
 			i++
 		}
-		if i >= len(b) {
-			break
+		if i >= n {
+			return -1
 		}
-		c1, n, ok := c1At(b[i:])
+		c := b[i]
+		// Valid 3-byte UTF-8 (U+1000..U+CFFF, U+E000..U+FFFF) cannot encode C1.
+		if c >= 0xE1 && c <= 0xEF && c != 0xED && i+3 <= n && b[i+1]&0xC0 == 0x80 && b[i+2]&0xC0 == 0x80 {
+			i += 3
+			continue
+		}
+		// Valid 2-byte UTF-8 above C2 (U+00C0..U+07FF) cannot encode C1.
+		if c >= 0xC3 && c <= 0xDF && i+2 <= n && b[i+1]&0xC0 == 0x80 {
+			i += 2
+			continue
+		}
+		c1, size, ok := c1At(b[i:])
 		if c1 || !ok {
 			return i
 		}
-		i += n
+		i += size
 	}
 	return -1
 }

@@ -33,6 +33,14 @@ func (c *Catchup) Pending() bool { return c.san.Pending() }
 // to write to the terminal, and the frame's new bytes as they came, for a mode
 // tracker. Both are empty when the terminal already shows the whole frame.
 func (c *Catchup) Feed(off int64, data []byte) (show, fresh []byte) {
+	if off >= c.Offset && off >= c.Live && len(c.san.p.buf) == 0 && len(data) > 0 {
+		c.Offset = off + int64(len(data))
+		return data, data
+	}
+	return c.feedSlow(off, data)
+}
+
+func (c *Catchup) feedSlow(off int64, data []byte) (show, fresh []byte) {
 	end := off + int64(len(data))
 	if end <= c.Offset {
 		return nil, nil
