@@ -60,3 +60,17 @@ pin = "codex"
 commit = "3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 verdict = "fixed"
 why = "Affects @openai/codex 0.2.0 to 0.38.0 (fixed in 0.39.0) and Codex IDE Extension <= 0.4.11; the pin is rust-v0.172.0."
+
+[[verdict]]
+advisory = "GHSA-fwj4-72fm-c93g"
+pin = "mutagen"
+commit = "a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf"
+verdict = "fixed"
+why = "Affects < v0.16.6 and < v0.17.1 (fixed on master in 85f59780 and backported to v0.16.6 and v0.17.1); the pin is v0.18.1 (a225ae50), which holds 85f59780, and mutagen project is not used."
+
+[[verdict]]
+advisory = "GHSA-jmp2-wc4p-wfh2"
+pin = "mutagen"
+commit = "a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf"
+verdict = "fixed"
+why = "Affects < v0.16.6 and < v0.17.1 (fixed on master in 3ac6e49e and backported to v0.16.6 and v0.17.1); the pin is v0.18.1 (a225ae50), which holds 3ac6e49e."
