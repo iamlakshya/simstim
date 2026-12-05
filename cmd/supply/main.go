@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall/microvm/vminstall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
@@ -68,6 +69,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
+	if len(args) > 0 && args[0] == jail.ExecSubcommand {
+		return jail.RunExec(args[1:])
+	}
 	return ensureTryHint(dispatch(ctx, args), "check paths, permissions, and run `go run ./cmd/supply --help`")
 }
 
@@ -108,6 +112,8 @@ func dispatch(ctx context.Context, args []string) error {
 		return runVerifyLaunch(args[1:])
 	case "boot-test":
 		return runBootTest(ctx, args[1:])
+	case jail.ExecSubcommand:
+		return jail.RunExec(args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(usageText)
 		return nil

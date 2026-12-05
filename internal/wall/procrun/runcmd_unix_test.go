@@ -4,7 +4,6 @@ package procrun
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestRunCmdStdioKillsDescendantsOnNormalExitAndCancel(t *testing.T) {
@@ -33,12 +34,7 @@ func TestRunCmdStdioKillsDescendantsOnNormalExitAndCancel(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(childPID, syscall.SIGKILL) })
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if kerr := syscall.Kill(childPID, 0); errors.Is(kerr, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testhome.WaitProcessGone(childPID, 500*time.Millisecond) {
+		t.Fatalf("background descendant pid=%d survived RunCmdStdio normal exit", childPID)
 	}
-	t.Fatalf("background descendant pid=%d survived RunCmdStdio normal exit", childPID)
 }

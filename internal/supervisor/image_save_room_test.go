@@ -330,7 +330,7 @@ func TestSupervisorImageSaveConverterScopeAndOOMIsolation(t *testing.T) {
 		t.Skip("converter scope runs on Linux")
 	}
 	helperBin := filepath.Join(t.TempDir(), "host-helper")
-	build := exec.Command("go", "build", "-o", helperBin, "../../cmd/host")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", helperBin, "../../cmd/host")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build host helper: %v\n%s", err, string(out))
 	}

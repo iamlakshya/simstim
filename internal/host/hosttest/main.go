@@ -13,6 +13,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image/imagetest"
+	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/supervisor"
 	"github.com/iamlakshya/simstim/internal/testhome"
 )
@@ -79,6 +80,9 @@ func runHelperSubcommand(args []string) bool {
 	case "wall-init":
 		applyTestHooks()
 		mustRun(guest.RunArgs(args[1:]))
+		return true
+	case jail.ExecSubcommand:
+		mustRun(jail.RunExec(args[1:]))
 		return true
 	case "keytest":
 		if len(args) == 1 {

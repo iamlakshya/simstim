@@ -19,6 +19,7 @@ import (
 	"github.com/muesli/cancelreader"
 
 	"github.com/iamlakshya/simstim/internal/pty"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestRunTokenLoginRealTTYInputCancelsCleanly(t *testing.T) {
@@ -94,14 +95,9 @@ func TestRunTokenLoginKillsProcessGroupDescendants(t *testing.T) {
 	assertDead := func(t *testing.T, pid int) {
 		t.Helper()
 		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
+		if !testhome.WaitProcessGone(pid, 2*time.Second) {
+			t.Fatalf("descendant pid %d still alive after RunTokenLogin returned", pid)
 		}
-		t.Fatalf("descendant pid %d still alive after RunTokenLogin returned", pid)
 	}
 
 	t.Run("kill_group_guards_invalid_and_esrch", func(t *testing.T) {

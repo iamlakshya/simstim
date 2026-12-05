@@ -18,10 +18,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/wall"
 	"github.com/iamlakshya/simstim/internal/wallpins"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 2 && os.Args[1] == jail.ExecSubcommand {
+		if err := jail.RunExec(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func shaHex(b []byte) string {
 	s := sha256.Sum256(b)
@@ -605,6 +617,18 @@ source = { url = "https://example.invalid/chv-src", sha256 = "%s", size = 5 }
 		}
 	})
 
+	t.Run("passes via jail-exec trampoline when bwrap is unavailable", func(t *testing.T) {
+		noBwrap := t.TempDir()
+		if err := os.WriteFile(filepath.Join(noBwrap, "bwrap"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", noBwrap+string(os.PathListSeparator)+os.Getenv("PATH"))
+		relDir, lockPath, _, _ := writeFixture(t, "#!/bin/sh\necho \"self-test ok\" >&2\n")
+		if err := run(context.Background(), []string{"boot-test", "--arch", arch, "--dir", relDir, "--lock", lockPath, "--timeout", "5s"}); err != nil {
+			t.Fatalf("boot-test without bwrap failed: %v", err)
+		}
+	})
+
 	t.Run("fails when self-test ok is missing", func(t *testing.T) {
 		relDir, lockPath, _, _ := writeFixture(t, "#!/bin/sh\necho \"kernel panic\" >&2\n")
 		err := run(context.Background(), []string{"boot-test", "--arch", arch, "--dir", relDir, "--lock", lockPath, "--timeout", "5s"})
@@ -909,5 +933,15 @@ func TestRunFilesystemErrorCarriesSingleTryHint(t *testing.T) {
 	}
 	if strings.Count(err.Error(), "Try:") != 1 {
 		t.Fatalf("err = %q, want exactly one Try: hint", err.Error())
+	}
+}
+
+func TestDispatchHandlesJailExecSubcommand(t *testing.T) {
+	err := dispatch(context.Background(), []string{jail.ExecSubcommand})
+	if err == nil {
+		t.Fatalf("dispatch(%q) succeeded with no flags, want config-fd error", jail.ExecSubcommand)
+	}
+	if strings.Contains(err.Error(), "unknown command") {
+		t.Fatalf("dispatch(%q) returned unknown command error: %v", jail.ExecSubcommand, err)
 	}
 }

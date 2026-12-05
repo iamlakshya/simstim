@@ -5,7 +5,6 @@ package none
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -289,8 +288,8 @@ func TestNoneSandboxKillTerminatesSetsidDescendantAndPostReapIsSafe(t *testing.T
 		_ = syscall.Kill(-descPID, syscall.SIGKILL)
 		_ = syscall.Kill(descPID, syscall.SIGKILL)
 	})
-	if err := syscall.Kill(descPID, 0); err != nil {
-		t.Fatalf("descendant %d not alive before Kill: %v", descPID, err)
+	if !testhome.ProcessAlive(descPID) {
+		t.Fatalf("descendant %d not alive before Kill", descPID)
 	}
 
 	if err := ns.Kill(); err != nil {
@@ -300,8 +299,8 @@ func TestNoneSandboxKillTerminatesSetsidDescendantAndPostReapIsSafe(t *testing.T
 	if got := ns.ChildPID(); got != 0 {
 		t.Fatalf("ChildPID() after reap = %d, want 0", got)
 	}
-	if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("setsid descendant %d survived Sandbox.Kill (kill(0) = %v)", descPID, err)
+	if !testhome.WaitProcessGone(descPID, time.Second) {
+		t.Fatalf("setsid descendant %d survived Sandbox.Kill (kill(0) = %v)", descPID, syscall.Kill(descPID, 0))
 	}
 
 	// Post-reap calls must short-circuit cleanly without signaling recycled PIDs.
@@ -381,15 +380,8 @@ func TestNoneSandboxStopAndKillUnblockWhenDescendantHoldsStderr(t *testing.T) {
 		t.Fatalf("Stop hung for %v with descendant holding stderr", elapsed)
 	}
 	_ = ns.Wait()
-	reapDeadline := time.Now().Add(time.Second)
-	for time.Now().Before(reapDeadline) {
-		if errors.Is(syscall.Kill(descPID, 0), syscall.ESRCH) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err := syscall.Kill(descPID, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("descendant %d survived Stop/Kill (kill(0) = %v)", descPID, err)
+	if !testhome.WaitProcessGone(descPID, time.Second) {
+		t.Fatalf("descendant %d survived Stop/Kill (kill(0) = %v)", descPID, syscall.Kill(descPID, 0))
 	}
 	if err := ns.Destroy(); err != nil {
 		t.Fatalf("Destroy: %v", err)

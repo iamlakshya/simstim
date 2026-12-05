@@ -163,6 +163,12 @@ docker run --rm -v "$PWD":/src -w /src -e PIN_SSHD=1 golang:1.27.4 sh -c \
   'apt-get -qq update && apt-get -qq install -y openssh-server openssh-client >/dev/null && go test -tags="$(sh scripts/go-build-tags.sh)" -run TestRealSSHD ./internal/client/'
 ```
 
+## Dev container
+
+The [dev container](../../.devcontainer/devcontainer.json) sets `"init": true` so PID 1 reaps killed child processes, and `"remoteUser": "vscode"` so permission and privilege-drop checks run as a non-root user. The `Setup` workflow's `devcontainer` job mirrors both settings with `options: --init` and `runuser -u vscode`.
+
+Tests that wait for a killed background child use `testhome.ProcessAlive` and `testhome.WaitProcessGone`, which read `/proc/<pid>/stat` on Linux and treat zombie states (`Z`, `X`, `x`) as gone even in containers started without `--init`. In containers whose seccomp profile blocks `SYS_SECCOMP`, `internal/cli/host_floor_test.go` skips only the `floor=process` assertions while still running the rest of the checks.
+
 ## Coverage
 
 The unit tests must cover at least 70 % of the statements in `internal/`, without the launcher (`internal/tui`, which the golden screens test). CI fails below that. To see the number:

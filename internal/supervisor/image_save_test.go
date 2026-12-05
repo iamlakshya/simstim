@@ -393,7 +393,7 @@ func TestSupervisorImageSaveJailedConverter(t *testing.T) {
 		t.Skip("converter jail runs on Linux")
 	}
 	helperBin := filepath.Join(t.TempDir(), "host-helper")
-	build := exec.Command("go", "build", "-o", helperBin, "../../cmd/host")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", helperBin, "../../cmd/host")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build host helper for jailed converter test: %v\n%s", err, string(out))
 	}

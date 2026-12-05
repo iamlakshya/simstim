@@ -168,6 +168,9 @@ func TestOnboardCreateAndRmGoneUseContextStoreAndLockIdentity(t *testing.T) {
 }
 
 func TestRollbackSessionMachineReportsForgetFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("read-only config directory permission check requires non-root user")
+	}
 	t.Run("rollbackSessionMachine returns cleanup_failed without duplicate printing", func(t *testing.T) {
 		iso := newIsolatedCLIStore(t)
 		provName := "fakeroll-" + strings.ReplaceAll(t.Name(), "/", "-")

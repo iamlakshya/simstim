@@ -3,7 +3,6 @@
 package client
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/schema"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestRunLaptopHooksKillsBackgroundDescendantsUnix(t *testing.T) {
@@ -38,13 +38,8 @@ func TestRunLaptopHooksKillsBackgroundDescendantsUnix(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("invalid child pid %q: %v", string(rawPID), err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !testhome.WaitProcessGone(pid, 2*time.Second) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("background hook child pid %d survived hook completion", pid)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	t.Fatalf("background hook child pid %d survived hook completion", pid)
 }

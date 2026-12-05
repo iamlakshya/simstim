@@ -40,9 +40,10 @@ func TestManagedGitDropsPrivilegesAndUsesCgroupInMicroVM(t *testing.T) {
 		t.Fatalf("CgroupFD = (%v, %d), want (true, 42)", cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD)
 	}
 
-	// Restore real EUID so we can actually run git in a test repo and verify
-	// fallback placement writes the PID to agentCgroupDir/cgroup.procs.
-	currentEUID = oldEUID
+	// Simulate non-root EUID so git runs in the test's temp repo (even when
+	// tests execute as uid 0 in a container) and verify fallback placement
+	// writes the PID to agentCgroupDir/cgroup.procs.
+	currentEUID = func() int { return GuestAgentUID }
 	repoDir, _ := initBundleTestRepo(t, 64)
 	if _, err := r.runManagedGit(context.Background(), repoDir, os.Environ(), "rev-parse", "HEAD"); err != nil {
 		t.Fatalf("runManagedGit(MicroVM): %v", err)

@@ -2,15 +2,15 @@ package hosttest
 
 import (
 	"context"
-	"errors"
 	"io"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestBridgeProcWaitPropagatesHelperError(t *testing.T) {
@@ -124,7 +124,7 @@ func TestTransportRunKillsProcessGroupOnCancel(t *testing.T) {
 	pidStr := strings.TrimSpace(string(out))
 	if pid, perr := strconv.Atoi(pidStr); perr == nil && pid > 1 {
 		WaitFor(t, 2*time.Second, "grandchild exit", func() bool {
-			return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+			return !testhome.ProcessAlive(pid)
 		})
 	}
 }

@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -163,14 +162,9 @@ func TestHolderStopRetiresSurvivingProcessGroupDescendants(t *testing.T) {
 
 	waitPIDGone := func(t *testing.T, pid int) {
 		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
+		if !testhome.WaitProcessGone(pid, 2*time.Second) {
+			t.Fatalf("descendant pid %d survived cleanup: kill(0)=%v", pid, syscall.Kill(pid, 0))
 		}
-		t.Fatalf("descendant pid %d survived cleanup: kill(0)=%v", pid, syscall.Kill(pid, 0))
 	}
 
 	startWithSIGHUPResistantChild := func(t *testing.T, id string, exitImmediately bool) (*Holder, int) {

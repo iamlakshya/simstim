@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestReadTokenRejectsMode0600FIFOWithoutBlocking(t *testing.T) {
@@ -67,14 +68,9 @@ func TestCommandSinkKillsOrphanedChildrenOnErrWaitDelay(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testhome.WaitProcessGone(pid, 500*time.Millisecond) {
+		t.Fatalf("background child pid %d is still alive after commandSink.send returned", pid)
 	}
-	t.Fatalf("background child pid %d is still alive after commandSink.send returned", pid)
 }
 
 func TestCommandSinkKillsDetachedChildBeforeReap(t *testing.T) {
@@ -99,14 +95,9 @@ func TestCommandSinkKillsDetachedChildBeforeReap(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testhome.WaitProcessGone(pid, 500*time.Millisecond) {
+		t.Fatalf("detached background child pid %d survived commandSink.send", pid)
 	}
-	t.Fatalf("detached background child pid %d survived commandSink.send", pid)
 }
 
 func TestUpdateSerializesConcurrentMerges(t *testing.T) {

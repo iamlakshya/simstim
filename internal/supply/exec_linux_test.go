@@ -207,9 +207,12 @@ func TestFSVerityPathInjectedIoctlsAndModeHandling(t *testing.T) {
 		t.Fatalf("mode after EnableFSVerity = %v, %v; want 0444", fi, err)
 	}
 	// Opening for writing after EnableFSVerity must fail (0444 read-only mode).
-	if wf, werr := os.OpenFile(storePath, os.O_WRONLY, 0); werr == nil {
-		_ = wf.Close()
-		t.Fatal("open for writing succeeded on read-only fs-verity store file")
+	// Root bypasses file mode bits via CAP_DAC_OVERRIDE.
+	if os.Geteuid() != 0 {
+		if wf, werr := os.OpenFile(storePath, os.O_WRONLY, 0); werr == nil {
+			_ = wf.Close()
+			t.Fatal("open for writing succeeded on read-only fs-verity store file")
+		}
 	}
 
 	// Unsupported filesystem (ENOTSUP) leaves file intact at finalMode.

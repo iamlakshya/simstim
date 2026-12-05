@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/schema"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func assertOwnedChildReaped(t *testing.T, pidFile string) {
@@ -28,15 +29,10 @@ func assertOwnedChildReaped(t *testing.T, pidFile string) {
 		t.Fatalf("child pid = %q (%v)", string(raw), err)
 	}
 	// Poll briefly for the kernel to finish tearing down the SIGKILLed descendant.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if errors.Is(syscall.Kill(childPID, 0), syscall.ESRCH) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testhome.WaitProcessGone(childPID, 2*time.Second) {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("background descendant pid %d survived runOwnedCmd exit", childPID)
 	}
-	_ = syscall.Kill(childPID, syscall.SIGKILL)
-	t.Fatalf("background descendant pid %d survived runOwnedCmd exit", childPID)
 }
 
 func TestRunOwnedCmdKillsGroupBeforeReapAndGuardsCancel(t *testing.T) {

@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestRunBoundedShellCommandKillsDescendantsOnTimeout(t *testing.T) {
@@ -33,15 +35,10 @@ func TestRunBoundedShellCommandKillsDescendantsOnTimeout(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 
-	// Poll briefly for kernel process reaping after SIGKILL to the process group.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if kerr := syscall.Kill(pid, 0); kerr != nil {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
+	// Poll briefly for kernel process teardown after SIGKILL to the process group.
+	if !testhome.WaitProcessGone(pid, 500*time.Millisecond) {
+		t.Fatalf("descendant pid %d survived runBoundedShellCommand timeout", pid)
 	}
-	t.Fatalf("descendant pid %d survived runBoundedShellCommand timeout", pid)
 }
 
 func TestSSHConfigValuesCapsOutputAndForwardShellSetWaitDelay(t *testing.T) {

@@ -17,6 +17,27 @@ import (
 	"github.com/iamlakshya/simstim/internal/wall"
 )
 
+// processWallBlockedByContainer reports whether the current Linux environment
+// blocks the process wall probe even with a working bwrap on PATH (for example
+// Docker's default seccomp profile blocking SYS_SECCOMP, or a kernel without
+// Landlock).
+func processWallBlockedByContainer() (string, bool) {
+	probes := wall.ProbeDrivers(context.Background(), host.AllWallDrivers())
+	if wall.Best(probes) >= wall.Process {
+		return "", false
+	}
+	for _, p := range probes {
+		if p.Driver != "process" {
+			continue
+		}
+		if p.Facts["seccomp"] == "false" || p.Facts["landlock_abi"] == "0" ||
+			(p.Facts["apparmor_userns"] == "true" && p.Facts["bwrap"] == "/usr/bin/bwrap") {
+			return p.Reason, true
+		}
+	}
+	return "", false
+}
+
 func TestHostSetFloor(t *testing.T) {
 	th := newTestHost(t)
 
@@ -50,6 +71,9 @@ func TestHostSetFloor(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		th.h.Script("bwrap", `[ "$1" = --version ] && echo "bubblewrap 0.11.0"; exit 0`)
 		t.Setenv("PATH", filepath.Join(th.h.Root, "bin")+":"+os.Getenv("PATH"))
+		if reason, blocked := processWallBlockedByContainer(); blocked {
+			t.Skipf("process wall unavailable in this environment: %s", reason)
+		}
 
 		// Confirm re-probing overwrites the stale walls.json cache.
 		msg := okSaid(t, "host", "set", "box", "floor=process")
@@ -74,6 +98,9 @@ func TestHostAddPinsBestFloor(t *testing.T) {
 	th := newTestHost(t)
 	th.h.Script("bwrap", `[ "$1" = --version ] && echo "bubblewrap 0.11.0"; exit 0`)
 	t.Setenv("PATH", filepath.Join(th.h.Root, "bin")+":"+os.Getenv("PATH"))
+	if reason, blocked := processWallBlockedByContainer(); blocked {
+		t.Skipf("process wall unavailable in this environment: %s", reason)
+	}
 	th.h.Install(client.HelperVersion(), "")
 
 	oldBoot := prepareSandboxBoot

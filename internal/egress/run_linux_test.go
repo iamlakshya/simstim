@@ -86,8 +86,10 @@ func TestEgressSubprocessHardeningNoListenAndKill(t *testing.T) {
 	if st.Dumpable != 0 {
 		t.Errorf("child PR_GET_DUMPABLE = %d, want 0", st.Dumpable)
 	}
-	if _, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "fd")); !errors.Is(err, os.ErrPermission) {
-		t.Errorf("reading /proc/%d/fd = %v, want permission denied (PR_SET_DUMPABLE=0)", cmd.Process.Pid, err)
+	if os.Geteuid() != 0 {
+		if _, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "fd")); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("reading /proc/%d/fd = %v, want permission denied (PR_SET_DUMPABLE=0)", cmd.Process.Pid, err)
+		}
 	}
 
 	// 2. Verify an in-process RunOnConn opens zero listening TCP/UDP sockets.

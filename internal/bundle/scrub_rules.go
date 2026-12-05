@@ -191,7 +191,7 @@ func (s *Scrubber) replaceFingerprints(b []byte) []byte {
 
 func (s *Scrubber) replaceEmails(b []byte) []byte {
 	return replaceRe(b, emailRe, func(b []byte, m []int) (string, int, bool) {
-		if notEmail(b[m[0]:m[1]]) {
+		if notEmail(b, m[0], m[1]) {
 			return "", 0, false
 		}
 		s.counts[KindEmail]++
@@ -203,15 +203,51 @@ func (s *Scrubber) replaceEmails(b []byte) []byte {
 // @ and ends in .service: it is a unit, not an email address.
 var unitTypes = []string{"service", "slice", "scope", "socket", "target", "mount", "automount", "timer", "path", "swap", "device"}
 
-// notEmail reports whether a name with an @ is no email address: the name
-// of a systemd unit, or one of OpenSSH's names for a key type, a cipher or
-// an extension, such as those that end in @openssh.com.
-func notEmail(addr []byte) bool {
+// moduleVersionRe matches a Go module version with a pre-release or build
+// suffix (such as v0.0.1-go1.27.4.linux-amd64 in a downloaded Go toolchain
+// cache path), which otherwise looks like an email address to emailRe.
+var moduleVersionRe = regexp.MustCompile(`^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)$`)
+
+// notEmail reports whether the match b[start:end] is no email address: the
+// name of a systemd unit, one of OpenSSH's names ending in @openssh.com, or a
+// Go module path segment pinned to a semantic version (name@v0.0.1-...).
+func notEmail(b []byte, start, end int) bool {
+	addr := b[start:end]
 	if bytes.HasSuffix(bytes.ToLower(addr), []byte("@openssh.com")) {
 		return true
 	}
 	dot := bytes.LastIndexByte(addr, '.')
-	return dot >= 0 && slices.Contains(unitTypes, string(addr[dot+1:]))
+	if dot >= 0 && slices.Contains(unitTypes, string(addr[dot+1:])) {
+		return true
+	}
+	return isModuleVersionPath(b, start, end)
+}
+
+// isModuleVersionPath reports whether b[start:end] sits inside a Go module
+// path segment of the form .../<module>@v<major>.<minor>.<patch>[-+]<suffix>.
+func isModuleVersionPath(b []byte, start, end int) bool {
+	segStart := start
+	for segStart > 0 && (isWordByte(b[segStart-1]) || b[segStart-1] == '!') {
+		segStart--
+	}
+	// Require a single preceding path separator (not a URL scheme like "://").
+	if segStart < 2 || (b[segStart-1] != '/' && b[segStart-1] != '\\') ||
+		b[segStart-2] == '/' || b[segStart-2] == '\\' {
+		return false
+	}
+	at := bytes.IndexByte(b[start:end], '@')
+	if at < 0 {
+		return false
+	}
+	verStart := start + at + 1
+	verEnd := verStart
+	for verEnd < len(b) && (isAlnum(b[verEnd]) || b[verEnd] == '.' || b[verEnd] == '-' || b[verEnd] == '+') {
+		verEnd++
+	}
+	if verEnd < len(b) && b[verEnd] != '/' && b[verEnd] != '\\' && !isBoundary(b[verEnd]) {
+		return false
+	}
+	return moduleVersionRe.Match(b[verStart:verEnd])
 }
 
 // replaceHomes writes each home folder as ~: the ones that s knows, and any

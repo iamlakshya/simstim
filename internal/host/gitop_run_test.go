@@ -77,12 +77,8 @@ func TestGitOpRetiresFilterDescendantsOnNormalCompletion(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 
-	// Give the kernel a short moment to reap the SIGKILLed process group.
-	deadline := time.Now().Add(2 * time.Second)
-	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if syscall.Kill(pid, 0) == nil {
+	// Give the kernel a short moment to tear down the SIGKILLed process group.
+	if !testhome.WaitProcessGone(pid, 2*time.Second) {
 		t.Fatalf("filter background child %d survived normal gitOp completion", pid)
 	}
 }

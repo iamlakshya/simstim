@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 func TestBuildToolsEROFSKillsDescendantsAndEnforcesFallbackTimeout(t *testing.T) {
@@ -44,14 +46,9 @@ func TestBuildToolsEROFSKillsDescendantsAndEnforcesFallbackTimeout(t *testing.T)
 		}
 		t.Cleanup(func() { _ = syscall.Kill(childPID, syscall.SIGKILL) })
 
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			if kerr := syscall.Kill(childPID, 0); errors.Is(kerr, syscall.ESRCH) {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !testhome.WaitProcessGone(childPID, 500*time.Millisecond) {
+			t.Fatalf("descendant pid=%d survived buildToolsEROFS exit", childPID)
 		}
-		t.Fatalf("descendant pid=%d survived buildToolsEROFS exit", childPID)
 	})
 
 	t.Run("deadline-free context uses fallback timeout", func(t *testing.T) {

@@ -427,6 +427,11 @@ func TestSeedStageRetryAfterIncompleteFailureAndRefusesSymlinkIntoGit(t *testing
 
 	// Verify the shared microVM retry loop (dropPrivs=true) also cleans
 	// incomplete .git directories on retry and skips completed repositories.
+	// Simulate non-root EUID so credential drop does not block access to the
+	// test's temp dir when the test process itself runs as uid 0.
+	origEUID := currentEUID
+	currentEUID = func() int { return GuestAgentUID }
+	t.Cleanup(func() { currentEUID = origEUID })
 	destVM := filepath.Join(tmp, "dest-vm")
 	if err := os.MkdirAll(destVM, 0o700); err != nil {
 		t.Fatal(err)

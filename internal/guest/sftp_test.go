@@ -19,6 +19,12 @@ import (
 )
 
 func TestServeSFTPAsAgentPlacesPIDInAgentCgroupAndUnblocksOnCancel(t *testing.T) {
+	// Simulate non-root EUID so credential drop does not block access to the
+	// 0700 test temp dir and stub script when tests execute as uid 0.
+	oldEUID := currentEUID
+	currentEUID = func() int { return GuestAgentUID }
+	t.Cleanup(func() { currentEUID = oldEUID })
+
 	tmp := t.TempDir()
 	cgDir := filepath.Join(tmp, "cgroup-agent")
 	if err := os.MkdirAll(cgDir, 0o755); err != nil {

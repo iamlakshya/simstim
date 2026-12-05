@@ -19,6 +19,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
@@ -199,16 +200,10 @@ func assertPIDGone(t *testing.T, pidFile string) {
 	if err != nil || pid <= 0 {
 		t.Fatalf("invalid pid in %s: %q (%v)", pidFile, string(raw), err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testhome.WaitProcessGone(pid, 2*time.Second) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Fatalf("background descendant pid %d survived stop hook cleanup", pid)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	t.Fatalf("background descendant pid %d survived stop hook cleanup", pid)
 }
 
 func TestStopPropagatesUnitTeardownErrorsWithoutMarkingStopped(t *testing.T) {

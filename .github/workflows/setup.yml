@@ -39,11 +39,22 @@ jobs:
       contents: read
     container:
       image: mcr.microsoft.com/devcontainers/go:2-1.26-bookworm@sha256:2b79ecf3072235dd9bf0074e7dc5c6c9df66e0173cac0ec92a0603e1f14a918a
+      options: --init
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The devcontainer's postCreateCommand
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          scripts/setup.sh
+          chown -R vscode:vscode "$GITHUB_WORKSPACE"
+          if [ -d "${GOPATH:-/go}" ] && ! runuser -u vscode -- test -w "${GOPATH:-/go}"; then
+            chown -R vscode:vscode "${GOPATH:-/go}"
+          fi
+          runuser -u vscode -- env \
+            "HOME=/home/vscode" \
+            "USER=vscode" \
+            "LOGNAME=vscode" \
+            "PATH=$PATH" \
+            "GOPATH=${GOPATH:-/go}" \
+            "GOROOT=${GOROOT:-/usr/local/go}" \
+            bash -c 'cd "$1" && scripts/setup.sh' _ "$GITHUB_WORKSPACE"
