@@ -1,0 +1,31 @@
+flowchart LR
+  accTitle: Inside a host, the bridge is temporary while the supervisor and holder keep the agent alive
+  accDescr: Left to right flow. Your laptop client connects over SSH or provider exec to a temporary bridge on your Linux host. The bridge connects over a private Unix socket to the session's persistent supervisor outside the sandbox wall. Over a multiplexed link, the supervisor reaches the persistent holder inside the sandbox wall. The holder owns the agent's terminal, an 8 MiB output ring and a shadow terminal for screen snapshots. When you disconnect, the bridge ends while the supervisor, holder and agent keep running.
+
+  laptop(["Your laptop\nclient"])
+
+  subgraph host["Your Linux host"]
+    bridge["Bridge\nends on detach"]
+    sup("Supervisor\noutside wall")
+    subgraph wall["Sandbox wall (persists)"]
+      holder("Holder\nowns terminal")
+      agent[["Agent\nClaude / Codex"]]
+      ring["Output ring\n8 MiB buffer"]
+      vt["Shadow terminal\nsnapshots"]
+      holder <-->|Terminal| agent
+      holder -.-> ring
+      holder -.-> vt
+    end
+    bridge <-->|Socket| sup
+    sup <-->|Link| holder
+  end
+
+  laptop <-->|SSH / exec| bridge
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  class laptop laptop
+  class sup,holder session
+  class agent agent
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4
