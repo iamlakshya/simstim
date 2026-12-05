@@ -29,7 +29,8 @@ profiles keep their original refusals. Only the versioned gVisor purpose can
 select its separate bootstrap profile. Legacy stages refuse that purpose.
 
 The virtual guest runs as UID and GID 1000. Its home and runtime tmpfs belong to
-that virtual identity. The [pinned upstream patch](../../third_party/gvisor/README.md)
+that virtual identity. The earlier pinned upstream patch (replaced by upstream
+`runsc` in [decision 0058](decisions/0058-upstream-runsc-gvisor-wall.md))
 supplies the matching Gofer ownership translation and early process-memory
 protection. All companions must be built together and included in the original
 signed release manifest. The one canonical runtime byte validator checks their

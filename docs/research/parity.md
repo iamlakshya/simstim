@@ -48,7 +48,7 @@ Sources: `R/` is the [CLI reference](https://docs.docker.com/reference/cli/sbx/)
 | Reset everything | `sbx reset` signs out and clears all state ([reset](https://docs.docker.com/reference/cli/sbx/reset/)) | `host rm --purge` for one host. No reset of the laptop's config. | Differs |
 | Run one command | `sbx exec`, exit 125 and 127 for the tool's own failures ([exec](https://docs.docker.com/reference/cli/sbx/exec/)) | `exec`, which returns the command's code | Planned (P1.13) |
 | Copy files | `sbx cp`, absolute sandbox paths, no escaping symlinks ([cp](https://docs.docker.com/reference/cli/sbx/cp/)) | `cp` | Planned (P5.2). Its acceptance now names Docker's symlink bug. |
-| Publish ports | `sbx ports NAME -p 8080:3000`, on loopback ([ports](https://docs.docker.com/reference/cli/sbx/ports/)) | `forward`, to the laptop's loopback | Built |
+| Publish ports | `sbx ports NAME -p 8080:3000`, on loopback ([ports](https://docs.docker.com/reference/cli/sbx/port/)) | `forward`, to the laptop's loopback | Built |
 | Sign in | `sbx login`, required ([faq](https://docs.docker.com/ai/sandboxes/faq/)) | No account | Hosted only |
 | Diagnose | `sbx diagnose [--upload]` | `debug bundle`, which writes a local archive and never uploads | Built |
 | Update the CLI | Through Docker Desktop or the package manager | The signed installer or the package manager. No background update check. | Differs |

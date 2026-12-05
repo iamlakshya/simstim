@@ -5,7 +5,7 @@ date: 2026-11-28
 
 # 0059 Bound Codex ChatGPT sign-in through the egress gateway
 
-Extends [0032](0032-secret-values-in-memory-only.md) and [0057](0057-model-gateway-route.md). Answers [question 72](isolation-spec.md#15-open-questions).
+Extends [0032](0032-secret-values-in-memory-only.md) and [0057](0057-model-gateway-route.md). Answers [question 72](../isolation-spec.md#15-open-questions).
 
 ## Context
 

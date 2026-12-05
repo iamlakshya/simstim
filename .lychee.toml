@@ -24,5 +24,7 @@ exclude = [
   "^https?://lists\\.mindrot\\.org",
   "^https?://hackerlinks\\.cc",
   "^https?://pi\\.dev",
+  # Returns Cloudflare 526 (invalid origin TLS certificate).
+  "^https?://ronaldbradford\\.com",
 ]
-exclude_path = ["docs/research/private", "private", "build"]
+exclude_path = ["^docs/research/private(/|$)", "^private(/|$)", "^build(/|$)"]

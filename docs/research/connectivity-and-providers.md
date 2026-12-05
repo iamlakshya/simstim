@@ -608,7 +608,7 @@ Monthly price = hourly × 730, on demand, without VAT, fetched on 15 October 202
 
 Notes:
 
-- **Hetzner repriced on 15 June 2026,** for new orders and rescales ([price adjustment](https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/), checked directly). Examples:
+- **Hetzner repriced on 15 June 2026,** for new orders and rescales (`docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/`, removed upstream; checked directly before removal). Examples:
   - CPX22 rose from €7.99 to €19.49;
   - CPX32 rose from €13.99 to €35.49;
   - CX33 rose from €6.49 to €8.49;

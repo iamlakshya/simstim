@@ -5577,7 +5577,7 @@ runsc --root <SessionDir>/runsc --network=none --directfs=false --ignore-cgroups
 
 Verified end to end on `runsc` `release-20261123.1` in P6.1 step 1.
 
-**Files.** The OCI spec gives the files of a process wall (7.1). These are the session's clone, a fresh home, and the host's system folders read-only. They also include the agent's install folders and `/opt/<name>/bin`. `Spec.Image` stays nil in this plan. An image root waits until gVisor fixes the overlay issue of an EROFS root ([gvisor#13529](https://github.com/google/gvisor/issues/13529)), in a task of its own.
+**Files.** The OCI spec gives the files of a process wall (7.1). These are the session's clone, a fresh home, and the host's system folders read-only. They also include the agent's install folders and `/opt/<name>/bin`. `Spec.Image` stays nil in this plan. An image root waits until gVisor fixes the overlay issue of an EROFS root ([gvisor#13529](https://github.com/gvisor/gvisor/issues/13529)), in a task of its own.
 
 **Probe** (5.1). Linux 5.6 or later, on amd64 or arm64. The pinned `runsc` is in the artefact store with its digest. The namespaces start, directly or through the launcher. A smoke run with the flags above and the command `true` exits 0 within 10 s. The facts are the `runsc` version and `platform=systrap`.
 

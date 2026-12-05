@@ -621,9 +621,6 @@ A new session without a host uses `SIMSTIM_DEFAULT_HOST`, then the saved choice 
 | `simstim host create <provider> [<name>] [flags]` | Make a host with lima, docker or e2b, and connect it. [Reference](../reference/cli/host_create.md) |
 | `simstim host default [<host>] [flags]` | Show or choose the default host for new sessions. [Reference](../reference/cli/host_default.md) |
 | `simstim host doctor <host> [flags]` | Check a host's setup, and with `--fix` fix what it can. [Reference](../reference/cli/host_doctor.md) |
-| `simstim host invite <name> [flags]` | Make a public invite for a machine to prepare itself. [Reference](../reference/cli/host_invite.md) |
-| `simstim host join [flags]` | Prepare this machine from a laptop invite on standard input. [Reference](../reference/cli/host_join.md) |
-| `simstim host leave [flags]` | Undo this machine's original root-owned join ledger. [Reference](../reference/cli/host_leave.md) |
 | `simstim host ls [flags]` | List hosts. [Reference](../reference/cli/host_ls.md) |
 | `simstim host prepare <host> [flags]` | Probe a host, prepare its runtime and test its sandbox wall. [Reference](../reference/cli/host_prepare.md) |
 | `simstim host rekey <host> [flags]` | Replace a host's pinned host key, after you confirm. [Reference](../reference/cli/host_rekey.md) |

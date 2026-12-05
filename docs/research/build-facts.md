@@ -469,7 +469,7 @@ Checked on 10 November 2026. The spec uses these facts in sections 3.2, 19.1 and
 
 **Where the advisories are listed.**
 
-- OSV answers "Vulnerability not found" for GHSA-w9q4, GHSA-jqr7, GHSA-qjfx and GHSA-3r5j ([OSV](https://api.osv.dev/v1/vulns/GHSA-w9q4-5jvv-mcv4)).
+- OSV answers "Vulnerability not found" for GHSA-w9q4, GHSA-jqr7, GHSA-qjfx and GHSA-3r5j (`https://api.osv.dev/v1/vulns/GHSA-w9q4-5jvv-mcv4`).
 - GitHub's global advisory database does not hold them either: `https://api.github.com/advisories/GHSA-w9q4-5jvv-mcv4` answers 404. They have no CVE ID and use the "other" ecosystem, and GitHub reviews advisories only for its listed ecosystems ([about the advisory database](https://docs.github.com/en/code-security/security-advisories/working-with-global-security-advisories-from-the-github-advisory-database/about-the-github-advisory-database)).
 - So no package scanner matches them to a Zig pin.
 - The repository advisory API lists them: `GET /repos/ghostty-org/ghostty/security-advisories?state=published` ([REST docs](https://docs.github.com/en/rest/security-advisories/repository-advisories)). It answered without a token in a test, but a job should send `GITHUB_TOKEN` for the rate limit.
