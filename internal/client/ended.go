@@ -21,7 +21,7 @@ func EndHint(e *proto.Ended, ref string) string {
 	if e == nil || !e.OOM {
 		return ""
 	}
-	return brand.Name + " resume " + ref + "   (--memory-max <size> gives it a bigger cap)"
+	return brand.Name + " resume " + ref + " (--memory-max <size> gives it a bigger cap)"
 }
 
 // SessionEndHint is EndHint for a listed session whose agent has ended: the
@@ -30,16 +30,12 @@ func SessionEndHint(s Session, ref string) string {
 	return EndHint(&proto.Ended{OOM: CapStopped(s)}, ref)
 }
 
-// Ended reports whether a session's agent has ended: it exited, it failed,
-// or its holder was lost. Alive says only that the session's holder
-// answers, and a holder outlives its agent.
+// Ended reports whether a session's agent is not running: it exited, it
+// failed, it was stopped, or its holder was lost. Alive says only that the
+// session's holder answers, and a holder outlives its agent. A live error
+// reported by OSC 7501 or OSC 133 keeps the session running.
 func Ended(s Session) bool {
-	switch s.State {
-	case api.StateExited, api.StateErrored, api.StateLost:
-		return true
-	default:
-		return false
-	}
+	return api.StatusEnded(s.State, s.Source)
 }
 
 // CleanExit reports whether a session's agent exited by itself with code 0,

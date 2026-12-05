@@ -7,8 +7,21 @@ title: "simstim rename"
 Rename a session.
 
 ```text
-simstim rename <host>/<session> <new-name>
+simstim rename <host>/<session> <name> [flags]
 ```
+
+## Examples
+
+```sh
+simstim rename my-vps/auth-fix login-fix
+simstim rename my-vps/auth-fix login-fix --json
+```
+
+## Flags
+
+| Flag | What it does |
+| --- | --- |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
 
 ## Flags from the parent command
 
@@ -16,5 +29,7 @@ simstim rename <host>/<session> <new-name>
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
 
 See [all commands](_index.md).

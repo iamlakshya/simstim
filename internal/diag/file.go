@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // DefaultMax is the size at which a trace file turns over. A busy agent makes
@@ -17,6 +19,10 @@ const DefaultMax = 8 << 20
 
 // queueLen is how many records may wait for the writer before Add drops them.
 const queueLen = 4096
+
+// ErrFileInUse is returned by Open when another writer already holds the trace
+// file open.
+var ErrFileInUse = errors.New("trace file is already in use by another writer")
 
 // File writes records to a file, one JSON object a line, from a goroutine of
 // its own. It turns the file over to the same name with ".1" added at its
@@ -67,31 +73,49 @@ func (t *File) Cats() Cats {
 }
 
 func openAppend(path string) (*os.File, int64, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, 0, fmt.Errorf("open the trace file: %w", err)
-	}
-	// The mode applies to a new file only: make an old one private too.
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return nil, 0, fmt.Errorf("make the trace file private: %w", err)
-	}
-	// While it is open, the turnover of its folder leaves it alone. One
-	// between the open and the lock may have removed it: open it again.
-	markInUse(f)
-	if !samePath(f, path) {
-		f.Close()
-		if f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
+	sawInUse := false
+	for try := range 4 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
 			return nil, 0, fmt.Errorf("open the trace file: %w", err)
 		}
-		markInUse(f)
+		// Hold an exclusive lock for the File's lifetime so only one writer
+		// appends to and rotates this path, and folder pruning leaves it alone.
+		if err := lockExclusive(f); err != nil {
+			if errors.Is(err, ErrFileInUse) {
+				sawInUse = true
+				if try < 3 {
+					// A concurrent prune holds LOCK_EX only briefly while unlinking.
+					time.Sleep(2 * time.Millisecond)
+					if !samePath(f, path) {
+						f.Close()
+						continue
+					}
+				}
+			}
+			f.Close()
+			return nil, 0, fmt.Errorf("open the trace file: %w", err)
+		}
+		if !samePath(f, path) {
+			f.Close()
+			continue
+		}
+		// The mode applies to a new file only: make an old one private too.
+		if err := f.Chmod(0o600); err != nil {
+			f.Close()
+			return nil, 0, fmt.Errorf("make the trace file private: %w", err)
+		}
+		st, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return nil, 0, fmt.Errorf("read the trace file's size: %w", err)
+		}
+		return f, st.Size(), nil
 	}
-	st, err := f.Stat()
-	if err != nil {
-		f.Close()
-		return nil, 0, fmt.Errorf("read the trace file's size: %w", err)
+	if sawInUse || inUse(path) {
+		return nil, 0, fmt.Errorf("open the trace file: %w", ErrFileInUse)
 	}
-	return f, st.Size(), nil
+	return nil, 0, fmt.Errorf("open the trace file: %s was removed while opening", path)
 }
 
 // Add queues r for writing. It never blocks: when the queue is full, it
@@ -193,8 +217,24 @@ func (w *writer) add(r Record) {
 }
 
 // turnOver moves the full file to path+".1", replacing an older one, and
-// starts an empty file.
+// starts an empty file. On Unix, it prepares and exclusively locks the
+// replacement file before linking the old file to path+".1" and atomically
+// renaming the replacement over path, so path never points to a missing or
+// unlocked inode during rotation.
 func (w *writer) turnOver() {
+	w.flush()
+	if w.err != nil {
+		_ = w.close()
+		return
+	}
+	if closeBeforeRename {
+		w.turnOverClosed()
+		return
+	}
+	w.turnOverAtomic()
+}
+
+func (w *writer) turnOverClosed() {
 	if err := w.close(); err != nil {
 		w.err = err
 		return
@@ -210,6 +250,82 @@ func (w *writer) turnOver() {
 	}
 	w.f, w.size = f, size
 	w.bw.Reset(f)
+}
+
+func (w *writer) turnOverAtomic() {
+	old := w.f
+	next, nextPath, err := createLockedReplacement(w.path)
+	if err != nil {
+		_ = w.close()
+		w.err = err
+		return
+	}
+	if err := publishRotatedFiles(w.path, nextPath); err != nil {
+		_ = next.Close()
+		_ = os.Remove(nextPath)
+		_ = w.close()
+		w.err = err
+		return
+	}
+	cerr := old.Close()
+	if cerr != nil && !errors.Is(cerr, os.ErrClosed) {
+		_ = next.Close()
+		w.f = nil
+		w.err = fmt.Errorf("close the trace file: %w", cerr)
+		return
+	}
+	w.f, w.size = next, 0
+	w.bw.Reset(next)
+}
+
+func createLockedReplacement(path string) (*os.File, string, error) {
+	dir := filepath.Dir(path)
+	pattern := "." + filepath.Base(path) + ".next-*"
+	for range 4 {
+		f, err := os.CreateTemp(dir, pattern)
+		if err != nil {
+			return nil, "", fmt.Errorf("turn over the trace file: %w", err)
+		}
+		tmpPath := f.Name()
+		if err := lockExclusive(f); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return nil, "", fmt.Errorf("turn over the trace file: %w", err)
+		}
+		if !samePath(f, tmpPath) {
+			_ = f.Close()
+			continue
+		}
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			return nil, "", fmt.Errorf("make the trace file private: %w", err)
+		}
+		return f, tmpPath, nil
+	}
+	return nil, "", fmt.Errorf("turn over the trace file: replacement for %s was removed while opening", filepath.Base(path))
+}
+
+func publishRotatedFiles(path, nextPath string) error {
+	oldLink := nextPath + ".old"
+	if err := os.Link(path, oldLink); err == nil {
+		if rerr := os.Rename(oldLink, path+".1"); rerr != nil {
+			_ = os.Remove(oldLink)
+			return fmt.Errorf("turn over the trace file: %w", rerr)
+		}
+		if rerr := os.Rename(nextPath, path); rerr != nil {
+			return fmt.Errorf("turn over the trace file: %w", rerr)
+		}
+		return nil
+	}
+	// Filesystems without hard-link support fall back to rename-then-replace.
+	if err := os.Rename(path, path+".1"); err != nil {
+		return fmt.Errorf("turn over the trace file: %w", err)
+	}
+	if err := os.Rename(nextPath, path); err != nil {
+		return fmt.Errorf("turn over the trace file: %w", err)
+	}
+	return nil
 }
 
 func (w *writer) flush() {

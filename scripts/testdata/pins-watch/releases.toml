@@ -1,0 +1,2 @@
+# An agent releases file with its header and no agent pins, for the tests of scripts/pins-watch.py.
+version = 1

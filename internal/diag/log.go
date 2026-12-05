@@ -31,17 +31,26 @@ type Lines struct {
 // that WithAttrs and WithGroup make.
 type lineSink struct {
 	file atomic.Pointer[File]
+	ring atomic.Pointer[Ring]
 
 	mu sync.Mutex // held around the text handler's one write of each line
 	// The current line's, set under mu.
 	to    *File
+	toMem *Ring
 	level slog.Level
 	cat   string
 }
 
 // NewLines returns a Lines with no file.
 func NewLines() *Lines {
+	return NewLinesWithRing(nil)
+}
+
+// NewLinesWithRing returns a Lines that writes debug lines into ring (when
+// non-nil) and into any File attached via SetFile.
+func NewLinesWithRing(ring *Ring) *Lines {
 	s := &lineSink{}
+	s.ring.Store(ring)
 	h := slog.NewTextHandler(s, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: noTimeOrLevel})
 	return &Lines{s: s, h: h}
 }
@@ -56,15 +65,19 @@ func noTimeOrLevel(groups []string, a slog.Attr) slog.Attr {
 // SetFile sends the lines to f from now on, or discards them when f is nil.
 func (l *Lines) SetFile(f *File) { l.s.file.Store(f) }
 
+// SetRing sets the in-memory ring that receives every debug line.
+func (l *Lines) SetRing(r *Ring) { l.s.ring.Store(r) }
+
 // Enabled reports whether a line at level would be written.
 func (l *Lines) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= slog.LevelDebug && l.s.file.Load() != nil
+	return level >= slog.LevelDebug && (l.s.file.Load() != nil || l.s.ring.Load() != nil)
 }
 
-// Handle writes one line, unless its category is off.
+// Handle writes one line, unless its category is off and no ring is attached.
 func (l *Lines) Handle(ctx context.Context, r slog.Record) error {
 	f := l.s.file.Load()
-	if f == nil {
+	ring := l.s.ring.Load()
+	if f == nil && ring == nil {
 		return nil
 	}
 	cat, found := l.cat, false
@@ -77,7 +90,10 @@ func (l *Lines) Handle(ctx context.Context, r slog.Record) error {
 		}
 		return true
 	})
-	if cat != "" && !f.Cats().Has(cat) {
+	if f != nil && cat != "" && !f.Cats().Has(cat) {
+		f = nil
+	}
+	if f == nil && ring == nil {
 		return nil
 	}
 	if found {
@@ -86,7 +102,7 @@ func (l *Lines) Handle(ctx context.Context, r slog.Record) error {
 	}
 	l.s.mu.Lock()
 	defer l.s.mu.Unlock()
-	l.s.to, l.s.level, l.s.cat = f, r.Level, cat
+	l.s.to, l.s.toMem, l.s.level, l.s.cat = f, ring, r.Level, cat
 	if err := l.h.Handle(ctx, r); err != nil {
 		return fmt.Errorf("format a debug line: %w", err)
 	}
@@ -116,10 +132,12 @@ func (l *Lines) WithGroup(name string) slog.Handler {
 // Write takes one line from the text handler, which Handle calls with mu
 // held.
 func (s *lineSink) Write(p []byte) (int, error) {
-	s.to.Add(Record{T: Now(), Cat: s.cat, Ev: EvLog, Level: s.level.String(), Text: strings.TrimSuffix(string(p), "\n")})
+	rec := Record{T: Now(), Cat: s.cat, Ev: EvLog, Level: s.level.String(), Text: strings.TrimSuffix(string(p), "\n")}
+	if s.to != nil {
+		s.to.Add(rec)
+	}
+	if s.toMem != nil {
+		s.toMem.Add(rec)
+	}
 	return len(p), nil
 }
-
-// Discard is a logger that writes nothing: the debug lines of a process
-// whose debug is off.
-var Discard = slog.New(slog.DiscardHandler)

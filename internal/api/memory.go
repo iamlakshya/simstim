@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -17,17 +18,60 @@ const MinMemoryMax = 256 << 20
 // session asked for at its start.
 const MemoryAuto = -1
 
-// MemorySizes lists the forms of a size that ParseMemoryMax takes, for hints.
+// CPUsAuto resets a session's CPU cap to the default on resume.
+const CPUsAuto = -1
+
+// MemorySizes lists the forms of a size that ParseSize and ParseMemoryMax take,
+// for hints.
 const MemorySizes = "512M, 4G, 4Gi, 4GiB, 4GB or 1.5G"
 
 var (
-	// memorySize is a size as systemd reads MemoryMax=: a number and a unit,
-	// K, M, G or T, in powers of 1024. "Gi", "GiB" and "GB" mean the same as
-	// "G".
-	memorySize = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?) ?([kmgt])(?:ib?|b)?$`)
+	// sizeWithUnit matches a non-negative decimal number and a binary unit
+	// suffix (B, K, M, G or T, with optional i/ib/b).
+	sizeWithUnit = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?) ?(b|[kmgt](?:ib?|b)?)$`)
 	// bareNumber is a size without its unit.
 	bareNumber = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
+	// errSizeTooSmall marks a size that comes to less than one byte.
+	errSizeTooSmall = errors.New("less than 1 byte")
 )
+
+// ParseSize reads a size with a unit in powers of 1024, such as "512M", "4Gi",
+// "4GiB" or "1.5G". Case does not matter. A size needs its unit, and must come
+// to at least one byte.
+func ParseSize(v string) (int64, error) {
+	return parseBinarySize(v, false, false)
+}
+
+func parseBinarySize(v string, allowBytesUnit, allowZero bool) (int64, error) {
+	s := strings.ToLower(strings.TrimSpace(v))
+	m := sizeWithUnit.FindStringSubmatch(s)
+	if m == nil || (!allowBytesUnit && m[2] == "b") {
+		if bareNumber.MatchString(s) {
+			return 0, fmt.Errorf("%q has no unit", v)
+		}
+		return 0, fmt.Errorf("%q is not a size", v)
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a size", v)
+	}
+	if n == 0 && allowZero {
+		return 0, nil
+	}
+	var mult float64 = 1
+	if m[2] != "b" {
+		shift := 10 * (strings.IndexByte("kmgt", m[2][0]) + 1)
+		mult = float64(int64(1) << shift)
+	}
+	bytes := n * mult
+	switch {
+	case bytes >= 1<<62:
+		return 0, fmt.Errorf("%q is too big", v)
+	case bytes < 1:
+		return 0, fmt.Errorf("%q is %w", v, errSizeTooSmall)
+	}
+	return int64(bytes), nil
+}
 
 // ParseMemoryMax reads a session's memory cap: "auto" (or nothing) for the
 // host's default, which is 0, or a size such as "512M", "4Gi" or "1.5GiB".
@@ -43,24 +87,35 @@ func ParseMemoryMax(v string) (int64, error) {
 	case "max", "infinity", "inf", "unlimited", "none":
 		return 0, fmt.Errorf("%q is not a size: auto already lets a session use all the memory that the host gives its sessions", v)
 	}
-	m := memorySize.FindStringSubmatch(s)
-	if m == nil {
-		if bareNumber.MatchString(s) {
-			return 0, fmt.Errorf("%q has no unit", v)
-		}
-		return 0, fmt.Errorf("%q is not a size", v)
-	}
-	n, err := strconv.ParseFloat(m[1], 64)
+	bytes, err := ParseSize(v)
 	if err != nil {
-		return 0, fmt.Errorf("%q is not a size", v)
+		if errors.Is(err, errSizeTooSmall) {
+			return 0, fmt.Errorf("%q is below the smallest cap, 256M", v)
+		}
+		return 0, err
 	}
-	shift := 10 * (strings.Index("kmgt", m[2]) + 1)
-	bytes := n * float64(int64(1)<<shift)
-	switch {
-	case bytes >= 1<<62:
-		return 0, fmt.Errorf("%q is too big", v)
-	case bytes < MinMemoryMax:
+	if bytes < MinMemoryMax {
 		return 0, fmt.Errorf("%q is below the smallest cap, 256M", v)
 	}
-	return int64(bytes), nil
+	return bytes, nil
+}
+
+// ParseByteSize parses a positive byte size with a unit (K, M, G or T in powers
+// of 1024, such as "64M", "512M", "10G"). Empty string returns 0. minBytes
+// enforces a lower bound when > 0.
+func ParseByteSize(v string, minBytes int64) (int64, error) {
+	if strings.TrimSpace(v) == "" {
+		return 0, nil
+	}
+	bytes, err := ParseSize(v)
+	if err != nil {
+		if errors.Is(err, errSizeTooSmall) {
+			return 0, fmt.Errorf("%q is below the smallest allowed size", v)
+		}
+		return 0, err
+	}
+	if minBytes > 0 && bytes < minBytes {
+		return 0, fmt.Errorf("%q is below the smallest allowed size", v)
+	}
+	return bytes, nil
 }

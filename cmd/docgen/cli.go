@@ -56,19 +56,26 @@ func cliPages(pages map[string][]byte) error {
 func visible(c *cobra.Command) []*cobra.Command {
 	var out []*cobra.Command
 	for _, sub := range c.Commands() {
-		if sub.IsAvailableCommand() && !sub.IsAdditionalHelpTopicCommand() {
+		// Cobra counts its help command as not available, but the root
+		// help lists it, so the reference does too.
+		if sub.IsAvailableCommand() && !cli.IsTopic(sub) || !c.HasParent() && sub.Name() == "help" {
 			out = append(out, sub)
 		}
 	}
 	return out
 }
 
-// commandPage is one command's page: what it does, its usage, the long
-// help, examples, flags, subcommands and where it sits in the tree.
+// commandPage is one command's page: what it does, its usage, its aliases,
+// the long help, examples, flags, its old names (from cli.OldNames, the
+// table of internal/cli/deprecated.go), subcommands and where it sits in
+// the tree.
 func commandPage(c *cobra.Command) string {
 	var b strings.Builder
 	b.WriteString(prose(sentence(c.Short)) + "\n\n")
 	fmt.Fprintf(&b, "```text\n%s\n```\n\n", c.UseLine())
+	if line := aliasLine(c); line != "" {
+		b.WriteString(line + "\n\n")
+	}
 	if c.Long != "" {
 		b.WriteString(prose(c.Long) + "\n\n")
 	}
@@ -80,6 +87,13 @@ func commandPage(c *cobra.Command) string {
 	}
 	if t := flagTable(c.InheritedFlags()); t != "" {
 		b.WriteString("## Flags from the parent command\n\n" + t + "\n")
+	}
+	if olds := cli.OldNames(shortPath(c)); len(olds) > 0 {
+		b.WriteString("## Old names\n\nThese still work, and print a warning on stderr, until their end.\n\n| Old | New | Works until |\n| --- | --- | --- |\n")
+		for _, o := range olds {
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", plainCell(o.Old), plainCell(o.New), plainCell(o.Until))
+		}
+		b.WriteString("\n")
 	}
 	if subs := visible(c); len(subs) > 0 {
 		b.WriteString("## Commands\n\n| Command | What it does |\n| --- | --- |\n")
@@ -97,8 +111,23 @@ func commandPage(c *cobra.Command) string {
 	return b.String()
 }
 
-// commandsIndex is the commands' index: the bare command, then every
-// command and subcommand in one table, in the order of the tree.
+// aliasLine is the line of a command's kept aliases, each as a user types
+// it, or "" for a command without one.
+func aliasLine(c *cobra.Command) string {
+	if len(c.Aliases) == 0 {
+		return ""
+	}
+	parent := shortPath(c.Parent())
+	names := make([]string, len(c.Aliases))
+	for i, a := range c.Aliases {
+		names[i] = "`" + strings.TrimSpace(parent+" "+a) + "`"
+	}
+	return "**Aliases:** " + strings.Join(names, ", ")
+}
+
+// commandsIndex is the commands' index: the bare command and its examples,
+// then the commands in the groups of the root help, each with its
+// subcommands in the order of the tree, then the help topics.
 func commandsIndex(r *cobra.Command) string {
 	var b strings.Builder
 	b.WriteString(prose(sentence(r.Short)) + "\n\n")
@@ -106,15 +135,38 @@ func commandsIndex(r *cobra.Command) string {
 	if r.Long != "" {
 		b.WriteString(prose(r.Long) + "\n\n")
 	}
-	b.WriteString("## Every command\n\n| Command | What it does |\n| --- | --- |\n")
+	if ex := dedent(r.Example); ex != "" {
+		fmt.Fprintf(&b, "## Examples\n\n```sh\n%s\n```\n\n", ex)
+	}
+	var rows strings.Builder
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
+		fmt.Fprintf(&rows, "| [`%s`](%s) | %s |\n", shortPath(c), pageName(c.CommandPath()), cell(c.Short))
 		for _, sub := range visible(c) {
-			fmt.Fprintf(&b, "| [`%s`](%s) | %s |\n", shortPath(sub), pageName(sub.CommandPath()), cell(sub.Short))
 			walk(sub)
 		}
 	}
-	walk(r)
+	top := map[string]*cobra.Command{}
+	for _, sub := range visible(r) {
+		top[sub.Name()] = sub
+	}
+	for _, g := range cli.HelpGroups() {
+		rows.Reset()
+		for _, name := range g.Commands {
+			if sub, ok := top[name]; ok {
+				walk(sub)
+			}
+		}
+		if rows.Len() > 0 {
+			fmt.Fprintf(&b, "## %s\n\n| Command | What it does |\n| --- | --- |\n%s\n", g.Title, rows.String())
+		}
+	}
+	b.WriteString("## Help topics\n\n| Topic | What it holds |\n| --- | --- |\n")
+	for _, t := range r.Commands() {
+		if cli.IsTopic(t) {
+			fmt.Fprintf(&b, "| [`help %s`](../%s.md) | %s |\n", t.Name(), t.Name(), cell(t.Short))
+		}
+	}
 	if t := flagTable(r.NonInheritedFlags()); t != "" {
 		b.WriteString("\n## Flags\n\n" + t)
 	}
@@ -171,15 +223,64 @@ func shortPath(c *cobra.Command) string {
 
 // prose turns help text into Markdown paragraphs: lines of one paragraph
 // join, flags and commands in it become code, and characters Markdown would
-// read as markup are escaped.
+// read as markup are escaped. Indented command blocks become fenced code
+// blocks, and embedded Markdown headings normalize to level 2 without trailing
+// punctuation so generated pages satisfy Markdown lint.
 func prose(s string) string {
 	blocks := strings.Split(strings.TrimSpace(s), "\n\n")
 	paras := make([]string, 0, len(blocks))
 	for _, p := range blocks {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if isIndentedBlock(p) {
+			paras = append(paras, "```sh\n"+dedent(p)+"\n```")
+			continue
+		}
+		if heading, ok := headingBlock(p); ok {
+			paras = append(paras, "## "+heading)
+			continue
+		}
 		lines := strings.Fields(strings.ReplaceAll(p, "\n", " "))
 		paras = append(paras, inline(strings.Join(lines, " ")))
 	}
 	return strings.Join(paras, "\n\n")
+}
+
+func isIndentedBlock(p string) bool {
+	hasLine := false
+	for _, l := range strings.Split(p, "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		hasLine = true
+		if l[0] != ' ' && l[0] != '\t' {
+			return false
+		}
+	}
+	return hasLine
+}
+
+func headingBlock(p string) (string, bool) {
+	if strings.Contains(p, "\n") {
+		return "", false
+	}
+	t := strings.TrimSpace(p)
+	if !strings.HasPrefix(t, "#") {
+		return "", false
+	}
+	text := strings.TrimSpace(strings.TrimLeft(t, "#"))
+	text = strings.TrimRight(text, ":.")
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
+// plainCell is text for a table cell as it is, with its HTML characters and
+// pipes escaped: an old form that quotes a command is already plain.
+func plainCell(s string) string {
+	return strings.ReplaceAll(escapes.Replace(strings.Join(strings.Fields(s), " ")), "|", "\\|")
 }
 
 // cell is help text inside a table cell.

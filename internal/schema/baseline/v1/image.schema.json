@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "ref": {
+      "type": "string",
+      "description": "OCI image reference."
+    },
+    "digest": {
+      "type": "string",
+      "description": "Pinned manifest list or image digest."
+    },
+    "platform_digest": {
+      "type": "string",
+      "description": "Resolved platform manifest digest."
+    },
+    "arch": {
+      "type": "string",
+      "description": "Target CPU architecture."
+    },
+    "root_hash": {
+      "type": "string",
+      "description": "dm-verity root hash."
+    },
+    "data_blocks": {
+      "type": "integer",
+      "description": "Number of dm-verity data blocks.",
+      "minimum": 0
+    },
+    "size": {
+      "type": "integer",
+      "description": "Image size in bytes."
+    },
+    "converted_at": {
+      "type": "string",
+      "description": "UTC timestamp when the image was converted.",
+      "format": "date-time"
+    },
+    "used_at": {
+      "type": "string",
+      "description": "UTC timestamp when the image was last used.",
+      "format": "date-time"
+    }
+  },
+  "$id": "urn:schema:v1:image",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Session image",
+  "description": "One converted OCI session image record stored on a host.",
+  "required": [
+    "v",
+    "ref",
+    "digest",
+    "platform_digest",
+    "arch",
+    "root_hash",
+    "data_blocks",
+    "size",
+    "converted_at",
+    "used_at"
+  ]
+}

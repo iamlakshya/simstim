@@ -3,23 +3,19 @@ package host
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/api"
-	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -45,50 +41,37 @@ type NewArgs = api.NewArgs
 // SessionInfo is one row of the session list.
 type SessionInfo = api.SessionInfo
 
-const idAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
-
-// NewID makes a short random session ID.
-func NewID() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	out := make([]byte, 8)
-	for i := range b {
-		out[i] = idAlphabet[int(b[i])%len(idAlphabet)]
-	}
-	return string(out)
-}
-
-func newUUID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-func expandHome(p string) string {
-	if p == "" || p == "~" {
-		h, _ := os.UserHomeDir()
-		return h
-	}
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		h, _ := os.UserHomeDir()
-		return filepath.Join(h, rest)
-	}
-	return p
-}
-
 // New starts a session and returns its row.
 func New(a NewArgs) (_ *SessionInfo, err error) {
-	if err := checkMemoryMax(a.MemoryMax); err != nil {
+	if err := checkDrain(a.Wall != "" && a.Wall != "none"); err != nil {
+		return nil, err
+	}
+	if err := checkNewArgs(a); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(a.In) != "" {
+		return SpawnInSandbox(a)
+	}
+	a, repoNotes, err := applyRepoSandboxFile(a)
+	if err != nil {
+		return nil, err
+	}
+	if a.Wall != "" && a.Wall != "none" {
+		if err := checkDrain(true); err != nil {
+			return nil, err
+		}
+		info, err := newWalled(a)
+		return attachSessionNotes(info, repoNotes), err
+	}
+	if err := checkMicroVMOnlyOptions(a); err != nil {
 		return nil, err
 	}
 	argv, kind, agent, known, err := pickAgent(a)
 	if err != nil {
 		return nil, err
 	}
-	cwd := expandHome(a.Cwd)
-	missing, err := checkFolder(cwd, a.Worktree)
+	id := unusedID()
+	cwd, missing, err := resolveNewCwd(id, a)
 	if err != nil {
 		return nil, err
 	}
@@ -100,36 +83,34 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		login = os.Environ()
 	}
-	id := NewID()
+	name := strings.TrimSpace(a.Name)
+	if name == "" {
+		name = folderName(cwd)
+	}
 	// Find the agent before anything is asked or made. A missing agent
 	// leaves nothing behind: no folder, no worktree and no branch.
 	inline := a.Inline && known && len(a.Argv) == 0 && agent.Inline.Has()
 	env, term := sessionEnv(a, id, login, agent, inline)
+	env = applyUserAndIdentityEnv(env, a.Env, id, a.HostName, kind, name, false)
 	argv, hooks, sessionUUID := agentArgv(argv, a, agent, known, inline)
-	if _, err := lookPath(argv[0], envValue(env, "PATH")); err != nil {
-		return nil, UserError("agent_missing", argv[0]+" is not installed on this host", "Install it on the host, then try again.")
+	launchBin := launchProgram(argv, a.InitialArgv)
+	if _, err := lookPath(launchBin, envValue(env, "PATH")); err != nil {
+		return nil, UserError("agent_missing", launchBin+" is not installed on this host", "Install it on the host, then try again.")
 	}
-	if len(missing) > 0 {
-		if !a.MakeFolder {
-			return nil, folderQuestion(cwd)
-		}
-		if err := makeFolders(cwd); err != nil {
-			return nil, err
-		}
-		// A start that fails after this point removes the new folders again.
+	cleanupDir, err := ensureNewCwd(cwd, missing, a)
+	if err != nil {
+		return nil, err
+	}
+	if cleanupDir != nil {
 		defer func() {
 			if err != nil {
-				removeFolders(missing)
+				cleanupDir()
 			}
 		}()
 	}
 	var gi *GitInfo
 	if a.Worktree {
-		n := a.Name
-		if strings.TrimSpace(n) == "" {
-			n = filepath.Base(cwd)
-		}
-		gi, err = makeWorktree(cwd, n, id, a.Base)
+		gi, err = makeWorktree(cwd, worktreeBaseName(a.Name, cwd), id, a.Base)
 		if err != nil {
 			return nil, err
 		}
@@ -139,47 +120,60 @@ func New(a NewArgs) (_ *SessionInfo, err error) {
 	if err != nil {
 		return nil, err
 	}
-	name := strings.TrimSpace(a.Name)
-	if name == "" {
-		name = filepath.Base(cwd)
+	m := buildManifest(a, id, name, cwd, kind, argv, env, term, secrets, gi, sessHooks, agent, known, inline, hooks, sessionUUID)
+	return finishNewSession(a, m, gi, repoNotes)
+}
+
+func finishNewSession(a NewArgs, m *Manifest, gi *GitInfo, repoNotes []string) (*SessionInfo, error) {
+	var (
+		info *SessionInfo
+		err  error
+	)
+	if a.DeferStart {
+		info, err = saveDeferredSession(m)
+	} else {
+		info, err = startSession(m, a.Secrets)
 	}
-	asked := max(a.MemoryMax, 0)
+	if err != nil && gi != nil && !exists(paths.Manifest(m.ID)) {
+		if derr := discardWorktree(gi); derr != nil {
+			err = worktreeStays(err, gi)
+		}
+	}
+	return attachSessionNotes(info, repoNotes), err
+}
+
+func checkNewArgs(a NewArgs) error {
+	if strings.TrimSpace(a.Name) != "" {
+		if err := checkName(a.Name); err != nil {
+			return err
+		}
+	}
+	return checkNewSessionArgs(a)
+}
+
+func buildManifest(a NewArgs, id, name, cwd, kind string, argv, env []string, term string, secrets []string, gi *GitInfo, sessHooks sessionHooks, agent agents.Agent, known, inline bool, hooks []string, sessionUUID string) *Manifest {
+	if name == "" {
+		name = folderName(cwd)
+	}
 	now := time.Now().UTC()
 	m := &Manifest{
 		Schema: 1, ID: id, Name: name, CreatedAt: now, HostVersion: version.Version,
 		Agent: AgentInfo{Kind: kind, Argv: argv},
 		Cwd:   cwd, Env: env,
-		Term:    TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows},
-		Limits:  Limits{MemoryMax: sessionMemoryMax(asked), MemoryAsked: asked},
-		Run:     Runtime{Socket: paths.Socket(id), BootID: BootID()},
-		Status:  Status{State: StateStarting, Since: now},
-		Restart: Restart{Policy: "resume", MaxAttempts: 3},
+		Term: TermInfo{Term: term, Cols: a.Cols, Rows: a.Rows}, Limits: resolveSessionLimits(a.MemoryMax, a.CPUs, a.DiskMax, kind, false),
+		Run: Runtime{Socket: paths.Socket(id), BootID: BootID()}, Status: Status{State: StateStarting, Since: now},
+		Restart: Restart{Policy: "resume", MaxAttempts: 3}, HostName: a.HostName, SandboxName: name, CopyIn: a.CopyIn,
+		Task: strings.TrimSpace(a.Task), RemoveOnExit: a.RemoveOnExit, RemoveWaitAttach: a.RemoveWaitAttach,
+		PlacedBy: strings.TrimSpace(a.PlacedBy), PlaceReason: strings.TrimSpace(a.PlaceReason),
 	}
+	m.Limits.MaxRunSeconds = a.MaxRunSeconds
 	m.Git = gi
 	m.Secrets = secrets
-	m.SetupHook, m.ResumeHook = sessHooks.setup, sessHooks.resume
+	m.SetupHook, m.ResumeHook, m.StopHook, m.SetupHash = sessHooks.setup, sessHooks.resume, sessHooks.stop, sessHooks.hash
 	m.RunHook = m.SetupHook
-	if len(a.Argv) > 0 {
-		// A restore or a resume runs the user's own command again, unless
-		// the agent resumes its own session by ID (resumeArgv).
-		m.Agent.Command = slices.Clone(argv)
-	}
-	if known {
-		m.Agent.ResumeArgv = agent.Resume
-		m.Agent.ContinueArgv = agent.Continue
-		m.Agent.Hooks = hooks
-		if inline {
-			m.Agent.Inline = agent.Inline.Args
-		}
-		// The agent gets the ID only through its command. A command of the
-		// user's own passes it only with the {session_uuid} placeholder, and
-		// a resume by an ID that the agent never got would find nothing.
-		if agent.IDCapture == "choose" && passesID(argv, sessionUUID) {
-			m.Agent.AgentSessionID = sessionUUID
-			m.Agent.IDSource = "chosen"
-		}
-	}
-	return startSession(m, a.Secrets)
+	m.Wall = newNoneWallRecord(a, now)
+	fillAgentManifest(m, a.Argv, argv, a.InitialArgv, agent, known, inline, hooks, sessionUUID)
+	return m
 }
 
 // pickAgent returns the command a new session runs and its kind, and the
@@ -195,39 +189,24 @@ func pickAgent(a NewArgs) (argv []string, kind string, agent agents.Agent, known
 			kind = "custom"
 		}
 	case known:
-		argv = agent.Launch
+		if a.Continue {
+			if !agent.SupportsContinueConversation() {
+				return nil, "", agent, known, UserError("continue_unsupported",
+					agent.Title+" does not support carrying local conversations with --continue",
+					"Start a fresh session without --continue.")
+			}
+			argv = agent.Continue
+		} else {
+			argv = agent.Launch
+		}
 	case a.Agent == "":
-		agent, _ = agents.Find("shell")
-		argv, kind = agent.Launch, "shell"
+		kind = agents.DefaultShell()
+		agent, _ = agents.Find(kind)
+		argv = agent.Launch
 	default:
 		return nil, "", agent, known, UserError("unknown_agent", fmt.Sprintf("unknown agent %q", a.Agent), "Pick one of the listed agents, or pass a command.")
 	}
-	return argv, kind, agent, known, nil
-}
-
-// sessionEnv returns the agent's environment: the login environment, the
-// terminal's identity, the session's own variables and those of the agent's
-// inline mode. It also returns the TERM it chose.
-func sessionEnv(a NewArgs, id string, login []string, agent agents.Agent, inline bool) (env []string, term string) {
-	term = a.Term
-	if !HasTerminfo(term) {
-		term = "xterm-256color"
-	}
-	colorterm := a.ColorTerm
-	if colorterm == "" {
-		colorterm = "truecolor"
-	}
-	extra := map[string]string{
-		"TERM": term, "COLORTERM": colorterm,
-		"TERM_PROGRAM": a.TermProgram, "TERM_PROGRAM_VERSION": a.TermProgramVersion,
-		brand.Env("SESSION"): id, brand.Env("SOCK"): paths.Socket(id),
-	}
-	if inline {
-		for k, v := range agent.Inline.Env {
-			extra[k] = v
-		}
-	}
-	return AgentEnv(login, extra), term
+	return slices.Clone(argv), kind, agent, known, nil
 }
 
 // passesID reports whether the command argv hands the agent the ID id, in
@@ -241,6 +220,9 @@ func passesID(argv []string, id string) bool {
 // the hooks' arguments, and the session UUID it chose for the agent.
 func agentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool) (out, hooks []string, sessionUUID string) {
 	vars := map[string]string{"session_uuid": newUUID()}
+	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 && agentArgsSelectSession(agent, a.AgentArgs) {
+		argv = stripSessionIDFlag(agent, argv)
+	}
 	argv = agents.Expand(argv, vars)
 	for i, s := range argv {
 		if s == "$SHELL" {
@@ -257,36 +239,78 @@ func agentArgv(argv []string, a NewArgs, agent agents.Agent, known, inline bool)
 	if inline {
 		argv = append(argv, agent.Inline.Args...)
 	}
+	if known && len(a.Argv) == 0 && len(a.AgentArgs) > 0 {
+		argv = append(argv, a.AgentArgs...)
+	}
 	return argv, hooks, vars["session_uuid"]
 }
 
-// startSession saves a new session's manifest, starts its holder, hands the
-// holder the secrets and waits for the agent to start. It returns the
-// session's row.
+// startHolder is launchHolder. Tests replace it.
+var startHolder = launchHolder
+
+// startSession saves a new session's manifest, runs host admission for walled
+// sandboxes, starts its holder or supervisor, hands it the secrets and waits
+// for the agent to start. It returns the session's row.
 func startSession(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, error) {
+	return startSessionWithNeed(m, secrets, nil)
+}
+
+func startSessionLocked(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, error) {
+	return startSessionWithNeedLocked(m, secrets, nil)
+}
+
+func startSessionWithNeed(m *Manifest, secrets map[string]api.Secret, need *api.Need) (*SessionInfo, error) {
 	id := m.ID
-	if err := paths.EnsurePrivateDir(paths.SessionDir(id)); err != nil {
+	sessDir := paths.SessionDir(id)
+	_, statErr := os.Stat(sessDir)
+	createdDir := errors.Is(statErr, os.ErrNotExist)
+	if err := paths.EnsurePrivateDir(sessDir); err != nil {
 		return nil, err
 	}
-	if err := m.Save(); err != nil {
+	unlock, err := lockSession(id)
+	if err != nil {
+		if createdDir {
+			_ = removeSessionDir(sessDir)
+		}
 		return nil, err
 	}
-	if err := launchHolder(m); err != nil {
-		return nil, UserError("start_failed", err.Error(), "Check the session log with the host doctor.")
+	defer func() {
+		unlock()
+		if createdDir && !exists(paths.Manifest(id)) {
+			_ = removeSessionDir(sessDir)
+		}
+	}()
+	return startSessionWithNeedLocked(m, secrets, need)
+}
+
+func startSessionWithNeedLocked(m *Manifest, secrets map[string]api.Secret, need *api.Need) (*SessionInfo, error) {
+	id := m.ID
+	if isWalled(m) && m.SandboxOf == "" {
+		if err := admitSandboxWith(m, admitOptions{Verb: "new", Count: 1, Need: need}); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := publishUnwalledManifest(m, false, nil); err != nil {
+			return nil, err
+		}
+	}
+	logSkippedCopies(id, m.Git)
+	if err := startSessionProc(m); err != nil {
+		releaseAdmittedReservation(m, err)
+		return nil, attachStartSessionData(startFailedError(err), m)
 	}
 	if err := deliverSecrets(id, secrets); err != nil {
-		_ = deleteSession(id, &DeleteResult{})
-		return nil, UserError("secrets_failed", "the session could not get its secrets, so it was removed", "Try again.")
+		cleanupFailedSecretsStartLocked(id, m)
+		return nil, secretsFailed(err)
 	}
-	if mm := waitStarted(id, 5*time.Second); mm != nil {
+	if mm := waitStarted(id, waitStartTimeout(m)); mm != nil {
 		if mm.Status.State == StateErrored && mm.Run.AgentPID == 0 {
 			// The holder answered on its socket, as it does before the agent
 			// starts, and then could not start the agent.
-			return nil, UserError("start_failed", mm.Status.Reason, "Check the session log with the host doctor.")
+			return nil, attachStartSessionData(erroredStartError(mm, sessionLogPath(mm), 0), mm)
 		}
-		if mm.Run.Unit == "" && m.Run.Unit != "" {
+		if mm.Run.Unit == "" && m.Run.Unit != "" && !api.StatusEnded(mm.Status.State, mm.Status.Source) {
 			mm.Run.Unit = m.Run.Unit
-			_ = mm.Save()
 		}
 		m = mm
 	}
@@ -296,7 +320,7 @@ func startSession(m *Manifest, secrets map[string]api.Secret) (*SessionInfo, err
 
 func infoFrom(m *Manifest, alive bool) SessionInfo {
 	st := m.Status
-	if !alive && st.State != StateExited && st.State != StateErrored {
+	if !alive && !api.StatusEnded(st.State, st.Source) {
 		st.State = StateLost
 		if m.Run.BootID != "" && m.Run.BootID != BootID() {
 			st.Reason = "the host restarted"
@@ -304,15 +328,29 @@ func infoFrom(m *Manifest, alive bool) SessionInfo {
 			st.Reason = "the session's holder stopped"
 		}
 	}
-	return SessionInfo{
+	var seedRepos []string
+	for _, r := range m.SeedRepos {
+		if r.Name != "" {
+			seedRepos = append(seedRepos, r.Name)
+		}
+	}
+	memCur, cpuPct := sessionResources(m, st.State, st.Source, alive)
+	info := SessionInfo{
 		ID: m.ID, Name: m.Name, Agent: m.Agent.Kind, Cwd: m.Cwd,
 		State: st.State, Source: st.Source, Since: st.Since, Reason: st.Reason, ExitCode: st.ExitCode, Signal: st.Signal, OOM: st.OOM,
 		CreatedAt: m.CreatedAt, LastActivityAt: m.LastActivityAt, LastAttachedAt: m.LastAttachedAt,
-		Alive: alive, Unit: m.Run.Unit, MemoryMax: m.Limits.MemoryMax, MemoryCurrent: memoryCurrent(m.Run.Unit),
+		Alive: alive, Unit: m.Run.Unit, MemoryMax: m.Limits.MemoryMax, MemoryCurrent: memCur, CPUPercent: cpuPct,
+		CPUs: m.Limits.CPUs, DiskMax: m.Limits.DiskMax, SeedRepos: seedRepos, CopiesPending: m.CopiesPending,
 		HostVersion: m.HostVersion, Cols: m.Term.Cols, Rows: m.Term.Rows, MissingSecrets: m.MissingSecrets,
 		Secrets: m.Secrets, FullScreen: st.FullScreen && alive,
-		DebugUntil: debugUntil(m, alive),
+		DebugUntil: debugUntil(m, alive), Usage: m.Usage.Clone(),
+		SandboxOf: m.SandboxOf, ForkOf: m.ForkOf, ForkOfName: m.ForkOfName,
+		Task: m.Task, MaxRunSeconds: m.Limits.MaxRunSeconds, RemoveOnExit: m.RemoveOnExit,
+		LeftOnLaptop: slices.Clone(m.LeftOnLaptop), PlacedBy: m.PlacedBy, PlaceReason: m.PlaceReason,
+		DecoyUsed: m.DecoyUsed, DecoyDetail: m.DecoyDetail,
 	}
+	fillWallInfo(&info, m)
+	return info
 }
 
 // debugUntil is when the session's debug stops by itself, while it is on.
@@ -323,23 +361,13 @@ func debugUntil(m *Manifest, alive bool) *time.Time {
 	return m.DebugUntil
 }
 
-func memoryCurrent(unit string) int64 {
-	if unit == "" {
-		return 0
-	}
-	uid := os.Getuid()
-	p := fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/%s/%s/memory.current", uid, uid, brand.Slice, unit)
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return 0
-	}
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	return n
+func alive(id string) bool {
+	return aliveContext(context.Background(), id)
 }
 
-func alive(id string) bool {
-	d := net.Dialer{Timeout: 300 * time.Millisecond}
-	c, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
+func aliveContext(ctx context.Context, id string) bool {
+	d := net.Dialer{Timeout: time.Second}
+	c, err := d.DialContext(ctx, "unix", paths.Socket(id))
 	if err != nil {
 		return false
 	}
@@ -347,50 +375,91 @@ func alive(id string) bool {
 	return true
 }
 
+const maxListWorkers = 16
+
 // List returns every session on this host, newest first.
 func List() ([]SessionInfo, error) {
-	entries, err := os.ReadDir(paths.SessionsDir())
+	ids, err := listSessionIDs()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []SessionInfo{}, nil
-		}
 		return nil, fmt.Errorf("list the sessions: %w", err)
 	}
-	out := make([]SessionInfo, 0, len(entries))
+	if len(ids) == 0 {
+		return []SessionInfo{}, nil
+	}
+	out := make([]SessionInfo, 0, len(ids))
+	var loadErrs []error
+	workers := min(len(ids), maxListWorkers)
+	jobs := make(chan string)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		id := e.Name()
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			m, err := LoadManifest(id)
-			if err != nil {
-				return
+			for id := range jobs {
+				m, err := LoadManifest(id)
+				if err != nil {
+					if errors.Is(err, os.ErrNotExist) {
+						continue
+					}
+					mu.Lock()
+					loadErrs = append(loadErrs, fmt.Errorf("session %s: %w", id, err))
+					mu.Unlock()
+					continue
+				}
+				info := infoFrom(m, alive(id))
+				mu.Lock()
+				out = append(out, info)
+				mu.Unlock()
 			}
-			info := infoFrom(m, alive(id))
-			mu.Lock()
-			out = append(out, info)
-			mu.Unlock()
 		}()
 	}
+	for _, id := range ids {
+		jobs <- id
+	}
+	close(jobs)
 	wg.Wait()
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(loadErrs) > 0 {
+		sort.Slice(loadErrs, func(i, j int) bool { return loadErrs[i].Error() < loadErrs[j].Error() })
+		return out, UserError("host_unreadable",
+			"cannot read session manifest(s): "+errors.Join(loadErrs...).Error(),
+			"Inspect or remove damaged manifests under "+homeRel(paths.SessionsDir(), "")+", then try again.")
+	}
 	return out, nil
 }
 
 // HolderRequest sends one request to a session's holder.
 func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMessage, error) {
+	return HolderRequestContext(context.Background(), id, op, args, timeout)
+}
+
+// HolderRequestContext is HolderRequest bounded by ctx as well as timeout.
+func HolderRequestContext(ctx context.Context, id, op string, args any, timeout time.Duration) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var rawArgs json.RawMessage
+	if args != nil {
+		var merr error
+		rawArgs, merr = json.Marshal(args)
+		if merr != nil {
+			return nil, fmt.Errorf("encode %s args: %w", op, merr)
+		}
+	}
 	d := net.Dialer{Timeout: timeout}
-	conn, err := d.DialContext(context.Background(), "unix", paths.Socket(id))
+	conn, err := d.DialContext(ctx, "unix", paths.Socket(id))
 	if err != nil {
 		return nil, fmt.Errorf("reach the holder of session %s: %w", id, err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	deadline := time.Now().Add(timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_ = conn.SetDeadline(deadline)
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	defer stopCancel()
 	w := proto.NewWriter(conn)
 	r := bufio.NewReader(conn)
 	if err := w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "bridge"}); err != nil {
@@ -399,10 +468,7 @@ func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMess
 	if f, err := proto.Read(r); err != nil || f.Type != proto.THello {
 		return nil, errors.New("holder did not answer")
 	}
-	req := proto.Request{ID: 1, Op: op}
-	if args != nil {
-		req.Args, _ = json.Marshal(args)
-	}
+	req := proto.Request{ID: 1, Op: op, Args: rawArgs}
 	if err := w.WriteJSON(proto.TRequest, req); err != nil {
 		return nil, err
 	}
@@ -426,69 +492,4 @@ func HolderRequest(id, op string, args any, timeout time.Duration) (json.RawMess
 		}
 		return resp.Result, nil
 	}
-}
-
-// Delete stops a session and removes its files, and its worktree when that loses nothing.
-func Delete(id string) (DeleteResult, error) {
-	var res DeleteResult
-	err := deleteSession(id, &res)
-	return res, err
-}
-
-// DeleteResult says what deleting a session did.
-type DeleteResult = api.DeleteResult
-
-func deleteSession(id string, res *DeleteResult) error {
-	if !validID(id) {
-		return UserError("not_found", "no session "+id, "List sessions to find its ID.")
-	}
-	if _, err := os.Stat(paths.SessionDir(id)); err != nil {
-		return UserError("not_found", "no session "+id, "List sessions to find its ID.")
-	}
-	unlock, err := lockSession(id)
-	if err != nil {
-		return err
-	}
-	// The folder goes, with the lock's file in it, while the lock holds.
-	defer unlock()
-	m, _ := LoadManifest(id)
-	stopHolder(id, m)
-	if m != nil {
-		res.Worktree = removeWorktree(m.Git)
-	}
-	if err := os.RemoveAll(paths.SessionDir(id)); err != nil {
-		return fmt.Errorf("remove the files of session %s: %w", id, err)
-	}
-	res.Deleted = true
-	return nil
-}
-
-// Rename changes a session's name.
-func Rename(id, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return UserError("bad_name", "a name is needed", "")
-	}
-	if alive(id) {
-		_, err := HolderRequest(id, "rename", map[string]string{"name": name}, 2*time.Second)
-		return err
-	}
-	m, err := LoadManifest(id)
-	if err != nil {
-		return UserError("not_found", "no session "+id, "List sessions to find its ID.")
-	}
-	m.Name = name
-	return m.Save()
-}
-
-func validID(id string) bool {
-	if len(id) == 0 || len(id) > 32 {
-		return false
-	}
-	for _, c := range id {
-		if !strings.ContainsRune(idAlphabet, c) {
-			return false
-		}
-	}
-	return true
 }

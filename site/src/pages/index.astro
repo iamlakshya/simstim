@@ -1,16 +1,18 @@
 ---
-// The landing page (decision 0022): a ruled sheet, about 200 words. The
-// hero tells the whole story as a drawing (HeroStory); each section after
-// it is a short heading, at most one line, and a figure. It shares the
-// docs' header, search and footer through StarlightPage. The name comes
-// from the site's title and the rest of the brand from
-// src/generated/brand.json, which cmd/docgen writes from internal/brand, so
-// a rename needs no change here. Everything reads without script; the
-// script adds the live launcher and the copy buttons.
+// The landing page (decision 0022): a ruled engineering sheet written for a
+// newcomer. The hero states what it is, why you would want it, and shows the
+// whole story as a drawing (HeroStory); each section after it pairs plain
+// English with a figure, a three-step walkthrough with real output, or a real
+// terminal recording. It shares the docs' header, search and footer through
+// StarlightPage. The name comes from the site's title and the rest of the
+// brand from src/generated/brand.json, which cmd/docgen writes from
+// internal/brand, so a rename needs no change here. Everything reads without
+// script; the script adds the live launcher and the copy buttons.
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import HeroStory from '../components/landing/HeroStory.astro';
 import Hosts from '../components/landing/Hosts.astro';
 import Marks from '../components/landing/Marks.astro';
+import Sandbox from '../components/landing/Sandbox.astro';
 import brand from '../generated/brand.json';
 import agents from '../generated/agents.json';
 import '../styles/landing.css';
@@ -25,9 +27,63 @@ const to = (path) => base + path;
 const shiftEnter = ['1b', '5b', '31', '33', '3b', '32', '75'];
 const agentNames = agents.filter((a) => a.kind !== 'shell').map((a) => a.title);
 const steps = [
-	{ title: 'Install', cmd: install, label: 'Copy the install command' },
-	{ title: 'Set up', cmd: `${brand.name} setup`, label: 'Copy the setup command' },
-	{ title: 'Start an agent', cmd: `${brand.name} new my-server --agent claude`, label: 'Copy the command' },
+	{
+		title: 'Install the client',
+		note: 'Downloads the signed macOS or Linux binary into ~/.local/bin and checks its signature and SHA-256 checksum.',
+		cmd: install,
+		label: 'Copy the install command',
+	},
+	{
+		title: 'Connect a host',
+		note: 'Guides you through adding a Linux server over your own SSH, or setting up a local Linux VM on this Apple silicon Mac.',
+		cmd: `${brand.name} setup`,
+		label: 'Copy the setup command',
+	},
+	{
+		title: 'Start a sandboxed agent',
+		note: 'Opens a persistent walled session and attaches your terminal to it. Press Ctrl+\\ to detach while the agent keeps working.',
+		cmd: `${brand.name} new my-vps --agent claude`,
+		label: 'Copy the start command',
+	},
+];
+const sampleOutput = [
+	`$ ${brand.name} new my-vps --name auth-fix --memory 512M --detach -- sh -lc 'sleep 120'`,
+	`Started my-vps/jdoq36zh (auth-fix, shell).`,
+	`$ ${brand.name} show my-vps/jdoq36zh`,
+	`auth-fix on my-vps`,
+	`  ID              jdoq36zh`,
+	`  Folder          /work`,
+	`  State           idle (from quiet)`,
+	`  Memory          344 of 512 MiB`,
+	`  Sandbox         microvm (image docker.io/library/buildpack-deps:trixie-scm)`,
+	`  Policy          preset open, unknown deny`,
+	`  Attach          ${brand.name} attach my-vps/jdoq36zh`,
+].join('\n');
+const docsPath = [
+	{
+		step: '1',
+		title: 'Tutorials',
+		href: '/tutorials/',
+		body: 'Learn by doing: install the client, connect a host, run an agent in a sandbox and pull commits home.',
+	},
+	{
+		step: '2',
+		title: 'How-to guides',
+		href: '/how-to/',
+		body: 'One task per page: hosts, sandboxes, network policy, secrets, files, editors, ports and alerts.',
+	},
+	{
+		step: '3',
+		title: 'Concepts',
+		href: '/explanation/',
+		body: 'Understand how sessions survive disconnects, what each wall stops, and how the tool compares.',
+	},
+	{
+		step: '4',
+		title: 'Reference',
+		href: '/reference/',
+		body: 'Look up every command, flag, configuration key, launcher key, agent and exit code.',
+	},
 ];
 ---
 
@@ -38,17 +94,25 @@ const steps = [
 		pagefind: false,
 		landing: true,
 		editUrl: false,
-		head: [{ tag: 'title', content: `${name}: walk away, and your agents keep working` }],
+		head: [
+			{ tag: 'title', content: `${name}: walk away, and your agents keep working` },
+			// The page's Markdown copy, for coding agents: cmd/docgen writes it
+			// from the repository's README.
+			{ tag: 'link', attrs: { rel: 'alternate', type: 'text/markdown', href: to('/index.md') } },
+		],
 	}}
 	hasSidebar={false}
 >
-	<div class="landing" data-landing data-name={name}>
+	<div class="landing" id="_top" tabindex="-1" data-landing data-name={name}>
 		<div class="sheet">
 			<section class="hero" aria-labelledby="hero-title">
 				<div class="hero-text">
 					<h1 id="hero-title">Walk away.<br /> Your agents <em>keep&nbsp;working.</em></h1>
 					<p class="lead">
-						{name} runs Claude Code, Codex or any terminal agent on your own machine, over your own SSH.
+						{name} runs coding agents like Claude Code and Codex inside sandboxes on a Linux server or Mac you already own, while showing their real screen in your own terminal.
+					</p>
+					<p class="hero-why">
+						Close your laptop, change networks or step away: your sessions keep running on your host, your API keys stay outside the sandbox, and nothing phones home.
 					</p>
 					<div class="act">
 						<a class="btn primary" href={to('/tutorials/getting-started/')}>Get started</a>
@@ -61,16 +125,78 @@ const steps = [
 						</div>
 					</div>
 					<p class="pre">
-						Signed releases for macOS and Linux. <a href={to('/how-to/install/')}>Other ways to install</a>.
+						Signed releases for macOS and Linux. <a href={to('/how-to/install/')}>Other ways to install</a> · <a href={to('/tutorials/claude-as-local/')}>Run from a project folder</a>.
 					</p>
 				</div>
 				<HeroStory />
 			</section>
 
+			<section class="cell" aria-labelledby="start-title">
+				<div class="cell-head">
+					<h2 id="start-title">Start in three steps.</h2>
+					<p>Install the client on your laptop, connect a host you own, and launch a walled session.</p>
+					<a class="more" href={to('/tutorials/getting-started/')}>The five-minute tutorial</a>
+				</div>
+				<div class="plate">
+					<div class="panel">
+						<p class="panel-title"><span>your laptop</span><span>three commands</span></p>
+						<ol class="steps">
+							{
+								steps.map((s) => (
+									<li>
+										<div class="step-copy">
+											<h3>{s.title}</h3>
+											<p class="step-note">{s.note}</p>
+										</div>
+										<div class="cmd" data-copy-box>
+											<code data-copy-text tabindex="0">{s.cmd}</code>
+											<button type="button" class="copy" data-copy data-js-only hidden aria-label={s.label}>
+												Copy
+											</button>
+										</div>
+									</li>
+								))
+							}
+						</ol>
+					</div>
+					<div class="panel output-sample">
+						<p class="panel-title"><span>real output</span><span>my-vps · microvm wall</span></p>
+						<pre tabindex="0"><code>{sampleOutput}</code></pre>
+					</div>
+					<Marks />
+				</div>
+			</section>
+
+			<section class="cell" aria-labelledby="recording-title">
+				<div class="cell-head">
+					<h2 id="recording-title">Attach, type, detach. The session stays up.</h2>
+					<p>
+						Press <kbd>enter</kbd> on a session and the agent gets your whole terminal, with no frame or status bar. Press <kbd>Ctrl+\</kbd> to step back out while it keeps working.
+					</p>
+					<a class="more" href={to('/how-to/sessions/')}>Work with sessions</a>
+				</div>
+				<figure class="plate grid" aria-labelledby="recording-cap">
+					<div class="term term-recording">
+						<img
+							src={to('/images/landing-attach.svg')}
+							alt="Terminal recording: opening a host in the launcher, pressing Enter to join a running agent in your full terminal with no extra frame or status bar, typing a prompt, and pressing Ctrl+\ to detach while the session keeps working."
+							width="972"
+							height="576"
+							decoding="async"
+						/>
+					</div>
+					<figcaption id="recording-cap" class="cap">
+						<span>[ recording ]</span> captured from <code>{brand.name} demo</code> with <code>ttyshot</code>. Stands still when reduced motion is on.
+					</figcaption>
+					<Marks />
+				</figure>
+			</section>
+
 			<section class="cell" aria-labelledby="screen-title">
 				<div class="cell-head">
 					<h2 id="screen-title">One screen for every session.</h2>
-					<p>Every agent on every host, and the one that needs you.</p>
+					<p>Run <code>{brand.name}</code> with no arguments to see every agent on every host, and jump straight to the one waiting for you.</p>
+					<a class="more" href={to('/reference/keymap/')}>Launcher keys</a>
 				</div>
 				<figure class="plate grid" aria-labelledby="screen-cap">
 					<div class="term">
@@ -85,10 +211,23 @@ const steps = [
 							/>
 						</div>
 					</div>
-					<figcaption id="screen-cap" class="cap">
-						<span>[ live ]</span> made-up sessions, in this page. Try <kbd>↑</kbd> <kbd>↓</kbd> <kbd>enter</kbd>
-						<kbd>esc</kbd>
+					<figcaption id="screen-cap" class="cap" data-screen-cap>
+						<span data-screen-tag>[ preview ]</span> sample sessions on one host. With script enabled, try <kbd>↑</kbd> <kbd>↓</kbd> <kbd>enter</kbd> <kbd>/</kbd> <kbd>?</kbd> <kbd>esc</kbd> (<kbd>tab</kbd> leaves).
 					</figcaption>
+					<Marks />
+				</figure>
+			</section>
+
+			<section class="cell" aria-labelledby="sandbox-title">
+				<div class="cell-head">
+					<h2 id="sandbox-title">The session is the boundary. Secrets stay outside.</h2>
+					<p>
+						Every session starts behind a sandbox wall — process, gVisor or microVM — so the agent sees only its workspace, never your host files or keys. Outbound access is open by default while your host, cloud metadata and direct model API hosts stay refused; narrow it any time with <code>network.lan = false</code> or <code>sandbox.preset = "balanced"</code>.
+					</p>
+					<a class="more" href={to('/explanation/security/')}>The security model</a>
+				</div>
+				<figure class="plate grid">
+					<Sandbox />
 					<Marks />
 				</figure>
 			</section>
@@ -96,7 +235,9 @@ const steps = [
 			<section class="cell" aria-labelledby="bytes-title">
 				<div class="cell-head">
 					<h2 id="bytes-title">The real screen, not a copy.</h2>
-					<p>Your keys reach the agent byte for byte.</p>
+					<p>
+						Your keys, colours, links and mouse clicks reach the agent byte for byte, with no terminal multiplexer in the way. Even <code>Shift+Enter</code> arrives unchanged, instead of turning into a plain Enter.
+					</p>
 					<a class="more" href={to('/explanation/fidelity/')}>What byte for byte covers</a>
 				</div>
 				<figure class="plate grid" aria-labelledby="bytes-cap">
@@ -127,8 +268,8 @@ const steps = [
 
 			<section class="cell" aria-labelledby="hosts-title">
 				<div class="cell-head">
-					<h2 id="hosts-title">Your machines. Your SSH.</h2>
-					<p>Any Linux host that <code>ssh</code> reaches. No account, no relay, no telemetry.</p>
+					<h2 id="hosts-title">Three kinds of host. Your SSH.</h2>
+					<p>Use a Linux server, this Apple silicon Mac, or another Mac on your network. No hosted account, no relay and no telemetry.</p>
 					<a class="more" href={to('/explanation/how-it-works/')}>How it works</a>
 				</div>
 				<figure class="plate grid">
@@ -137,47 +278,44 @@ const steps = [
 				</figure>
 			</section>
 
-			<section class="cell" aria-labelledby="start-title">
-				<div class="cell-head">
-					<h2 id="start-title">Three commands to a running agent.</h2>
-					<a class="more" href={to('/tutorials/getting-started/')}>The five-minute tutorial</a>
-				</div>
-				<div class="plate">
-					<div class="panel">
-						<p class="panel-title"><span>your laptop</span><span>terminal</span></p>
-						<ol class="steps">
-							{
-								steps.map((s) => (
-									<li>
-										<h3>{s.title}</h3>
-										<div class="cmd" data-copy-box>
-											<code data-copy-text tabindex="0">{s.cmd}</code>
-											<button type="button" class="copy" data-copy data-js-only hidden aria-label={s.label}>
-												Copy
-											</button>
-										</div>
-									</li>
-								))
-							}
-						</ol>
-					</div>
-					<Marks />
-				</div>
-			</section>
-
 			<section class="cell" aria-labelledby="agents-title">
 				<div class="cell-head">
 					<h2 id="agents-title">Use the agent you already have.</h2>
+					<p>Bring your Claude subscription, ChatGPT sign-in or API keys — held in memory outside the wall.</p>
 					<a class="more" href={to('/reference/agents/')}>The agent table</a>
 				</div>
 				<div class="plate">
 					<div class="panel agents">
-						<p class="panel-title"><span>my-server</span><span>agents</span></p>
+						<p class="panel-title"><span>my-vps</span><span>agents</span></p>
 						<ul>
 							{agentNames.map((a) => <li>{a}</li>)}
 							<li class="any">any terminal program</li>
 						</ul>
 					</div>
+					<Marks />
+				</div>
+			</section>
+
+			<section class="cell" aria-labelledby="path-title">
+				<div class="cell-head">
+					<h2 id="path-title">Follow the docs in order, or jump to a task.</h2>
+					<p>Start with a worked tutorial, then pick a task guide, read how it works, or look up a command.</p>
+					<a class="more" href={to('/docs/')}>Docs overview</a>
+				</div>
+				<div class="plate">
+					<ol class="path-grid">
+						{
+							docsPath.map((item) => (
+								<li>
+									<a href={to(item.href)} class="path-card">
+										<span class="path-step">[ {item.step} ]</span>
+										<h3>{item.title}</h3>
+										<p>{item.body}</p>
+									</a>
+								</li>
+							))
+						}
+					</ol>
 					<Marks />
 				</div>
 			</section>

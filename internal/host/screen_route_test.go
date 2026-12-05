@@ -198,3 +198,28 @@ func TestScreenModelMatchesVTWithControlStrings(t *testing.T) {
 	matchesVT(t, pieces, 400, 7)
 	matchesVT(t, pieces, 100, 1)
 }
+
+func TestScreenModelCapsHeldBytesOnDELFlood(t *testing.T) {
+	for _, prefix := range []string{"\x1b", "\x1b[", "\x1b(", "\x1b[?1049"} {
+		t.Run(fmt.Sprintf("single-chunk-%q", prefix), func(t *testing.T) {
+			m := newScreenModel(80, 24)
+			payload := append([]byte(prefix), bytes.Repeat([]byte{0x7f}, 16<<10)...)
+			m.feed(payload)
+			if len(m.rt.held) > screenMaxHeld {
+				t.Fatalf("len(rt.held) = %d, want <= %d", len(m.rt.held), screenMaxHeld)
+			}
+		})
+		t.Run(fmt.Sprintf("byte-by-byte-%q", prefix), func(t *testing.T) {
+			m := newScreenModel(80, 24)
+			for i := range len(prefix) {
+				m.feed([]byte{prefix[i]})
+			}
+			for range 1024 {
+				m.feed([]byte{0x7f})
+				if len(m.rt.held) > screenMaxHeld {
+					t.Fatalf("len(rt.held) = %d, want <= %d", len(m.rt.held), screenMaxHeld)
+				}
+			}
+		})
+	}
+}

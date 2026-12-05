@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -178,14 +179,18 @@ func (m *Model) frameNeed() time.Duration {
 }
 
 // tracing reports whether a trace on screen is still scrolling: some session
-// put out output within the trace's window.
+// visible in the current view put out output within the trace's window.
 func (m *Model) tracing() bool {
-	for _, ev := range m.traces {
-		if n := len(ev); n > 0 && m.since(ev[n-1]) < traceWindow {
-			return true
-		}
+	if m.modal != nil {
+		return false
 	}
-	return false
+	var last time.Time
+	if m.screen == scrSessions && m.prompt == nil && m.cur != "" {
+		last = m.traceIdx.byHost[m.cur]
+	} else {
+		last = m.traceIdx.latest
+	}
+	return !last.IsZero() && m.since(last) < traceWindow
 }
 
 // startTimers keeps one frame tick running while anything moves. Idle screens
@@ -220,8 +225,8 @@ func (m *Model) scan(c *lipgloss.Canvas, x, y, w int) {
 	if smooth {
 		fg, _ := m.colors.resolve(nil, true)
 		base = mix(fg, bg(m), 0.5)
-		hi, _ = m.colors.resolve(colAccent, true)
-		if hi == (rgb{}) {
+		var ok bool
+		if hi, ok = m.colors.resolve(colAccent, true); !ok {
 			hi = fg
 		}
 	}
@@ -345,10 +350,10 @@ func (m *Model) spinner() string {
 	return spinFrames[int(m.since(m.epoch)/spinEvery)%len(spinFrames)]
 }
 
-// lifeFrames is a loop of braille cells running a tiny Game of Life on the
-// cell's eight dots: the glyph of a working session. When the dots die out or
-// freeze, a new random pattern starts.
-var lifeFrames = func() []string {
+// lifeFrames returns a loop of braille cells running a tiny Game of Life on
+// the cell's eight dots: the glyph of a working session. Built lazily on first
+// use so CLI subcommands that never open the launcher do no init work.
+var lifeFrames = sync.OnceValue(func() []string {
 	// The eight dots as a 2×4 grid, wrapping at the edges.
 	bit := [4][2]uint{{0, 3}, {1, 4}, {2, 5}, {6, 7}}
 	alive := func(s uint8, x, y int) bool {
@@ -387,7 +392,7 @@ var lifeFrames = func() []string {
 		s = n
 	}
 	return out
-}()
+})
 
 // working is the glyph of a working session: its own Game of Life, offset by
 // its ID so two sessions never move in step.
@@ -395,10 +400,11 @@ func (m *Model) working(id string) string {
 	if !m.motion {
 		return glyphSpinStill
 	}
+	frames := lifeFrames()
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(id))
-	i := int(m.since(m.epoch)/lifeEvery) + int(h.Sum32()%uint32(len(lifeFrames))) //nolint:gosec // G115: lifeFrames is a short, fixed list
-	return lifeFrames[i%len(lifeFrames)]
+	i := int(m.since(m.epoch)/lifeEvery) + int(h.Sum32()%uint32(len(frames))) //nolint:gosec // G115: lifeFrames is a short, fixed list
+	return frames[i%len(frames)]
 }
 
 // Moving parts.
@@ -420,12 +426,7 @@ func (m *Model) glowing() bool {
 			return h.status == stConnecting
 		}
 	}
-	for _, h := range m.hosts {
-		if h.loaded {
-			return false
-		}
-	}
-	return true // nothing has answered yet
+	return m.loadedHosts == 0 // nothing has answered yet
 }
 
 func (m *Model) noticeMoving() bool {
@@ -456,4 +457,21 @@ func (m *Model) rowAlpha(i int) float64 {
 	}
 	s := m.since(m.revealAt) - time.Duration(i)*revealStep
 	return ease(float64(s) / float64(revealFade))
+}
+
+// needSpin reports whether something on screen moves slowly: a spinner, a
+// working glyph or a breathing dot.
+func (m *Model) needSpin() bool {
+	if b, ok := m.modal.(interface{ busy() bool }); ok && b.busy() {
+		return true
+	}
+	for _, h := range m.hosts {
+		if h.status == stConnecting {
+			return true
+		}
+		if _, anim := m.sessionCounts(h); anim > 0 {
+			return true
+		}
+	}
+	return false
 }

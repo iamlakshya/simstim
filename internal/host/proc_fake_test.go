@@ -16,6 +16,9 @@ import (
 func fakeProc(t *testing.T, files map[string]string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "proc")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, body := range files {
 		p := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {

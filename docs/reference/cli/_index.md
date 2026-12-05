@@ -8,62 +8,156 @@ weight: 1
 Run any coding agent on any host, and use it as if it ran here.
 
 ```text
-simstim
+simstim [flags]
 ```
 
-simstim runs coding agents in sessions on hosts you reach with SSH. Sessions keep running when you leave. Run it with no arguments for the launcher.
+With no command, simstim opens the launcher: one screen of your hosts and their sessions.
 
-## Every command
+## Examples
+
+```sh
+simstim run claude                  # run Claude Code here, in a session
+simstim setup                       # connect a host, step by step
+simstim new my-vps --agent claude   # start an agent, and attach to it
+simstim attach my-vps/auth-fix      # go back to a session
+```
+
+## Sessions
 
 | Command | What it does |
 | --- | --- |
-| [`agents`](agents.md) | List the agents, and install one on a host |
-| [`agents install`](agents_install.md) | Install an agent on a host with its vendor's installer, in a session you can watch |
-| [`agents ls`](agents_ls.md) | List the agents in the agent table, with how each one installs |
-| [`attach`](attach.md) | Attach to a session (detach with Ctrl+\\); - is the last one |
-| [`config`](config.md) | Show the configuration |
-| [`config keymap`](config_keymap.md) | Print every home-screen command and its keys (rebind them under [keymap] in config.toml) |
-| [`config path`](config_path.md) | Print where the configuration lives |
-| [`debug`](debug.md) | Record why a session goes wrong: debug in a running session, profiles and the flight recorder |
-| [`debug bundle`](debug_bundle.md) | Write one local archive of the debug files, with private values replaced, to attach to an issue |
-| [`debug profile`](debug_profile.md) | Write a profile of the session's holder on the host, for go tool pprof |
-| [`debug save`](debug_save.md) | Save the last seconds of the session's flight recorder, just after a lag |
-| [`debug start`](debug_start.md) | Turn on the debug of a running session, for 30 minutes or the time that `--for` gives |
-| [`debug stop`](debug_stop.md) | Turn off the debug of a session at once, and the host side of each traced attach |
-| [`demo`](demo.md) | Try the launcher with sample hosts and sessions (nothing connects anywhere) |
-| [`doctor`](doctor.md) | Check this machine and its terminal |
-| [`doctor keys`](doctor_keys.md) | Show every key as the terminal sends it, and which keys simstim keeps |
-| [`doctor terminal`](doctor_terminal.md) | Ask this terminal what it supports (keys, colours, synchronized output…) |
-| [`flip`](flip.md) | Switch sessions quickly: the session list of every host, then attach |
-| [`forward`](forward.md) | Forward a session's ports to localhost (all of them if none are given) |
+| [`run`](run.md) | Run an agent on this folder in a session, and attach to it |
+| [`new`](new.md) | Start a session on a host, and attach to it |
+| [`attach`](attach.md) | Attach to a session |
+| [`shell`](shell.md) | Open a shell inside a session's sandbox |
+| [`open`](open.md) | Open a session in VS Code, Cursor or Zed |
+| [`exec`](exec.md) | Run one command inside a session's sandbox |
+| [`fork`](fork.md) | Copy a walled session into one or more new sessions |
+| [`rewind`](rewind.md) | Restore a microvm session to a stored disk checkpoint |
+| [`resume`](resume.md) | Start a session's agent again after it ended, and attach to it |
+| [`stop`](stop.md) | Stop a session and keep its state for resume or restore |
+| [`ls`](ls.md) | List sessions on every host, or on one |
+| [`show`](show.md) | Describe a session |
+| [`rm`](rm.md) | Delete a session, after a question |
+| [`rename`](rename.md) | Rename a session |
+| [`send`](send.md) | Type text into a session without attaching, then press Enter |
+| [`wait`](wait.md) | Wait until a session reaches a state |
+| [`ports`](ports.md) | List the TCP ports a session's processes listen on |
+| [`forward`](forward.md) | Forward a session's ports to localhost: all, or those you name |
+| [`pull`](pull.md) | Bring a session's branch into the git repository you are in |
+| [`cp`](cp.md) | Copy files or folders into or out of a session over SFTP |
+| [`prune`](prune.md) | Remove stopped sessions with no unpulled commits |
+| [`events`](events.md) | Show or follow events from sessions and sandboxes |
+| [`logs`](logs.md) | Show or follow a session's host-side logs |
+
+## Policy
+
+| Command | What it does |
+| --- | --- |
+| [`policy`](policy.md) | Read and change sandbox policy at any layer |
+| [`policy allow`](policy_allow.md) | Add an allow rule at one policy layer |
+| [`policy apply`](policy_apply.md) | Preview and apply current policy files to running sandboxes |
+| [`policy check`](policy_check.md) | Show which rule and layer decide a target |
+| [`policy deny`](policy_deny.md) | Add a deny rule at one policy layer |
+| [`policy edit`](policy_edit.md) | Edit one policy file, check it and preview its live changes |
+| [`policy learn`](policy_learn.md) | Turn selected observed network destinations into policy rules |
+| [`policy lockdown`](policy_lockdown.md) | Pause session allowances and refuse unknown network destinations |
+| [`policy log`](policy_log.md) | Show policy decisions from a session's trusted audit log |
+| [`policy ls`](policy_ls.md) | Show the merged policy and each value's layer |
+| [`policy refuse`](policy_refuse.md) | Refuse one held network request by its opaque ID |
+| [`policy rm`](policy_rm.md) | Remove a rule from one policy layer |
+
+## Secrets
+
+| Command | What it does |
+| --- | --- |
+| [`secret`](secret.md) | Store secrets in your OS keychain and wire them into config.toml |
+| [`secret set`](secret_set.md) | Store a secret in your OS keychain and configure [secrets] |
+
+## Hosts
+
+| Command | What it does |
+| --- | --- |
 | [`host`](host.md) | Add, create, list, test and remove hosts |
 | [`host add`](host_add.md) | Connect a host: check it, install the helper, prepare it |
-| [`host alerts`](host_alerts.md) | Show where a host sends alerts about its sessions, and the last deliveries |
+| [`host alerts`](host_alerts.md) | Show where a host sends alerts, and the last deliveries |
 | [`host alerts log`](host_alerts_log.md) | Show the host's last alert deliveries, and why any were not sent |
 | [`host alerts off`](host_alerts_off.md) | Turn alerts off on a host: remove its alerts file |
 | [`host alerts set`](host_alerts_set.md) | Choose where a host sends alerts, and which ones |
 | [`host alerts test`](host_alerts_test.md) | Send a test alert to every destination now, and say what each did |
-| [`host create`](host_create.md) | Make a new host with a provider (lima, docker, e2b), install the helper and connect |
-| [`host destroy`](host_destroy.md) | Delete a host made by `host create`: its VM, container or sandbox, and every session on it |
+| [`host create`](host_create.md) | Make a host with lima, docker or e2b, and connect it |
+| [`host default`](host_default.md) | Show or choose the default host for new sessions |
 | [`host doctor`](host_doctor.md) | Check a host's setup, and with `--fix` fix what it can |
-| [`host idle`](host_idle.md) | Set how long a created host may idle before it stops, for example 30m, or never |
 | [`host ls`](host_ls.md) | List hosts |
-| [`host restore`](host_restore.md) | Start again the sessions a host restart stopped (the host also does this at boot) |
-| [`host rm`](host_rm.md) | Forget a host (its sessions keep running) |
+| [`host prepare`](host_prepare.md) | Probe a host, prepare its runtime and test its sandbox wall |
+| [`host rekey`](host_rekey.md) | Replace a host's pinned SSH host key |
+| [`host restore`](host_restore.md) | Start again the sessions that a host restart stopped |
+| [`host rm`](host_rm.md) | Forget a host, purge it, or delete its created machine |
+| [`host set`](host_set.md) | Change named settings of a host |
+| [`host show`](host_show.md) | Show a host's settings, sandbox levels and status |
 | [`host start`](host_start.md) | Start the host through its provider or provider script |
 | [`host status`](host_status.md) | Ask the provider or provider script whether the host is running |
-| [`host stop`](host_stop.md) | Stop the host through its provider or provider script (a VM's sessions stop too; a sandbox's are paused) |
+| [`host stop`](host_stop.md) | Stop the host through its provider or provider script |
 | [`host test`](host_test.md) | Check that a host answers, and how fast |
-| [`kill`](kill.md) | Stop a session and remove it |
-| [`ls`](ls.md) | List sessions on every host |
-| [`new`](new.md) | Start a session on a host, and attach to it |
-| [`ports`](ports.md) | List the TCP ports a session's processes listen on |
-| [`pull`](pull.md) | Bring a session's branch into the git repository you are in |
-| [`rename`](rename.md) | Rename a session |
-| [`resume`](resume.md) | Start a session's agent again after it ended, and attach to it |
-| [`send`](send.md) | Type text into a session without attaching, then press Enter |
+| [`host upgrade`](host_upgrade.md) | Install or update this client's helper and runtime files on a host |
+
+## Agents
+
+| Command | What it does |
+| --- | --- |
+| [`agents`](agents.md) | List the agents, install one on a host, and log in to it |
+| [`agents install`](agents_install.md) | Install an agent on a host with its official installer |
+| [`agents login`](agents_login.md) | Start an agent's login on a host, or store a subscription token |
+| [`agents ls`](agents_ls.md) | List the agents in the agent table, with how each one installs |
+
+## Images
+
+| Command | What it does |
+| --- | --- |
+| [`image`](image.md) | List, pull, save and remove session images on a host |
+| [`image ls`](image_ls.md) | List the session images stored on a host |
+| [`image pull`](image_pull.md) | Pin an OCI image and pull it onto a host |
+| [`image rm`](image_rm.md) | Remove a stored session image from a host |
+| [`image save`](image_save.md) | Save a running microvm sandbox as a host-local image |
+
+## Setup and help
+
+| Command | What it does |
+| --- | --- |
 | [`setup`](setup.md) | Set up step by step: a host, its agents, and their logins |
+| [`doctor`](doctor.md) | Check this machine and its terminal |
+| [`doctor keys`](doctor_keys.md) | Show each key as the terminal sends it, and the client's own keys |
+| [`doctor terminal`](doctor_terminal.md) | Ask this terminal what it supports: keys, colours and more |
+| [`debug`](debug.md) | Record why a session goes wrong: debug files, profiles and traces |
+| [`debug bundle`](debug_bundle.md) | Write one archive of the debug files, with private values replaced |
+| [`debug profile`](debug_profile.md) | Write a profile of the session's process, for go tool pprof |
+| [`debug save`](debug_save.md) | Save the session's recent debug record, just after a lag |
+| [`debug start`](debug_start.md) | Turn on the debug of a running session, for 30 minutes or `--for` |
+| [`debug stop`](debug_stop.md) | Turn off the debug of a session at once |
+| [`config`](config.md) | Show and check the configuration |
+| [`config check`](config_check.md) | Check the configuration files for mistakes |
+| [`config keymap`](config_keymap.md) | Print the launcher's commands and their keys |
+| [`config path`](config_path.md) | Print where the configuration lives |
+| [`api`](api.md) | Inspect schemas or serve the experimental stdio JSON-RPC API |
+| [`api schema`](api_schema.md) | Print JSON Schemas for machine-readable command output |
+| [`mcp`](mcp.md) | Serve the experimental MCP server over stdio |
+| [`ssh-config`](ssh-config.md) | Set up SSH for editors, scp, sftp and rsync into sessions |
+| [`demo`](demo.md) | Try the launcher with sample data (nothing connects anywhere) |
+| [`upgrade`](upgrade.md) | Upgrade the client from a verified release and check hosts |
 | [`version`](version.md) | Print the version |
+| [`completion`](completion.md) | Generate the autocompletion script for the specified shell |
+| [`completion bash`](completion_bash.md) | Generate the autocompletion script for bash |
+| [`completion fish`](completion_fish.md) | Generate the autocompletion script for fish |
+| [`completion powershell`](completion_powershell.md) | Generate the autocompletion script for powershell |
+| [`completion zsh`](completion_zsh.md) | Generate the autocompletion script for zsh |
+| [`help`](help.md) | Show the help of a command or a topic |
+
+## Help topics
+
+| Topic | What it holds |
+| --- | --- |
+| [`help concepts`](../concepts.md) | The words that this tool uses |
+| [`help exit-codes`](../exit-codes.md) | What each exit code means |
 
 ## Flags
 
@@ -71,3 +165,6 @@ simstim runs coding agents in sessions on hosts you reach with SSH. Sessions kee
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
+| `--version` | version for simstim |

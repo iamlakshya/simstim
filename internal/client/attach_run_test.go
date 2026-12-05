@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	xterm "golang.org/x/term"
+
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
@@ -26,9 +28,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/paths"
 )
-
-// The tests in this binary may start it again as a session's holder.
-func TestMain(m *testing.M) { hosttest.Main(m) }
 
 // rawReady is what the client writes once the terminal is in raw mode: it
 // saves the window title. Keys typed before it would be cooked.
@@ -38,29 +37,54 @@ const rawReady = "\x1b[22;0t"
 const detach = "\x1c"
 
 type attachRun struct {
-	t     *testing.T
-	h     *hosttest.Host
-	ch    client.Host
-	tr    *hosttest.Transport
-	term  *hosttest.Terminal
-	state client.AttachState
+	t      *testing.T
+	h      *hosttest.Host
+	store  *client.Store
+	ch     client.Host
+	tr     *hosttest.Transport
+	term   *hosttest.Terminal
+	state  client.AttachState
+	wall   string
+	rawSeq int
 }
 
 func newAttachRun(t *testing.T) *attachRun {
 	t.Helper()
+	// No test reads the user's clipboard. A missing file is a clipboard
+	// that cannot be read, so the paste guard's hash check alone applies,
+	// unless a test puts text there.
+	t.Setenv(brand.Env("TEST_CLIPBOARD_TEXT"), filepath.Join(t.TempDir(), "no-clipboard"))
 	h := hosttest.New(t)
 	ch, tr := h.ClientHost("box")
-	return &attachRun{t: t, h: h, ch: ch, tr: tr, term: hosttest.NewTerminal(t, 80, 24)}
+	return &attachRun{t: t, h: h, store: client.DefaultStore(), ch: ch, tr: tr, term: hosttest.NewTerminal(t, 80, 24)}
 }
 
 // session starts a session that runs a shell script.
 func (r *attachRun) session(script string) string {
 	r.t.Helper()
-	s, err := host.New(host.NewArgs{Name: "s", Cwd: "~", Argv: []string{"/bin/sh", "-c", script}, Cols: 80, Rows: 24})
+	s, err := host.New(host.NewArgs{Name: "s", Cwd: "~", Argv: []string{"/bin/sh", "-c", script}, Cols: 80, Rows: 24, Wall: r.wall})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	return s.ID
+}
+
+// rawSession starts a session whose shell puts its PTY into raw, no-echo mode
+// and waits for stty to finish before returning. Waiting on a marker file
+// avoids extra bytes on the session's output stream while ensuring keys typed
+// right after rawReady never arrive while the agent's PTY is still in cooked
+// mode (which would echo them or turn Ctrl+\ into SIGQUIT).
+func (r *attachRun) rawSession(script string) string {
+	r.t.Helper()
+	r.rawSeq++
+	ready := filepath.Join(r.h.Home, fmt.Sprintf("raw-ready-%d", r.rawSeq))
+	_ = os.Remove(ready)
+	id := r.session(fmt.Sprintf("stty raw -echo; : > %s; %s", client.ShellQuote(ready), script))
+	hosttest.WaitFor(r.t, 10*time.Second, "the session's PTY to enter raw mode", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
+	return id
 }
 
 type attachEnd struct {
@@ -71,6 +95,9 @@ type attachEnd struct {
 // attach runs client.Attach in the background.
 func (r *attachRun) attach(ctx context.Context, id string, settings client.Settings) chan attachEnd {
 	r.t.Helper()
+	if r.store != nil {
+		ctx = client.WithStore(ctx, r.store)
+	}
 	done := make(chan attachEnd, 1)
 	go func() {
 		res, err := client.Attach(ctx, client.AttachOptions{Host: r.ch, Session: id, Settings: settings, State: &r.state, In: r.term.TTY, Out: r.term.TTY})
@@ -103,6 +130,12 @@ func waitFile(t *testing.T, path, want string) []byte {
 
 func TestAttachIsByteExact(t *testing.T) { checkByteExact(t, newAttachRun(t), nil) }
 
+func TestAttachWalledPlainIsByteExact(t *testing.T) {
+	r := newAttachRun(t)
+	r.wall = "plain"
+	checkByteExact(t, r, nil)
+}
+
 // checkByteExact attaches to a session that prints every byte value and
 // records every key, and checks that both reach the other end unchanged.
 // While attached, it calls during, when it is not nil.
@@ -116,13 +149,14 @@ func checkByteExact(t *testing.T, r *attachRun, during func(id string)) {
 		t.Fatal(err)
 	}
 	keys := filepath.Join(r.h.Home, "keys.bin")
+	_ = os.Remove(keys)
 	typed := "hello\x01\x7f\xc3\xa9 \x1bOA world\r\x00"
-	id := r.session(fmt.Sprintf("stty raw -echo; head -c 1 >/dev/null; cat %s; head -c %d > %s; exec sleep 60", file, len(typed), keys))
+	id := r.rawSession(fmt.Sprintf("head -c 1 >/dev/null; cat %s; head -c %d > %s; exec sleep 60", file, len(typed), keys))
 	done := r.attach(context.Background(), id, client.DefaultSettings())
 	r.term.WaitFor(rawReady)
 	r.term.Type("x")
 	if out := r.term.WaitFor(" END"); !bytes.Contains(out, data) {
-		t.Fatal("the session's bytes changed on the way to the terminal")
+		t.Fatalf("the session's bytes changed on the way to the terminal (%s)", describeByteExactDiff(out, data))
 	}
 	r.term.Type(typed)
 	if got := waitFile(t, keys, "\x00"); string(got) != typed {
@@ -137,16 +171,53 @@ func checkByteExact(t *testing.T, r *attachRun, during func(id string)) {
 		t.Fatalf("detach = %+v, %v", e.res, e.err)
 	}
 	out := r.term.WaitFor("\x1b[23;0t")
-	if bytes.Contains(out, []byte("\x1bc")) {
-		t.Error("RIS (ESC c) reached the terminal")
+	if at := bytes.Index(out, []byte("\x1bc")); at >= 0 {
+		t.Errorf("RIS (ESC c) reached the terminal at offset %d (%q)", at, window(out, at, 16, 16))
 	}
 	// On detach, the modes the session set are undone, and the title put back.
 	if !bytes.HasSuffix(out, []byte("\x1b[23;0t")) {
 		t.Errorf("the terminal was not put back: it ends %q", tail(out))
 	}
 	if !r.state.Valid || r.state.Offset != int64(len(data)) {
-		t.Errorf("state = %+v, want the offset after the data", r.state)
+		t.Errorf("state = %+v, want valid state with offset %d (delta %+d; %s)",
+			r.state, len(data), r.state.Offset-int64(len(data)), describeByteExactDiff(out, data))
 	}
+}
+
+// describeByteExactDiff reports where session output in out diverges from data
+// so a byte-exact failure explains itself without re-running.
+func describeByteExactDiff(out, data []byte) string {
+	// Client attach writes rawReady (\x1b[22;0t) then begin (\x1b[24;1H...\x1b[H)
+	// before forwarding the session's bytes.
+	sessionOut := out
+	if rawAt := bytes.Index(out, []byte(rawReady)); rawAt >= 0 {
+		rest := out[rawAt+len(rawReady):]
+		if homeAt := bytes.Index(rest, []byte("\x1b[H")); homeAt >= 0 {
+			sessionOut = rest[homeAt+len("\x1b[H"):]
+		}
+	}
+	if idx := bytes.Index(sessionOut, data); idx >= 0 {
+		if idx == 0 {
+			return fmt.Sprintf("len(out)=%d len(data)=%d data matched at session offset 0", len(out), len(data))
+		}
+		return fmt.Sprintf("len(out)=%d len(data)=%d data shifted by +%d bytes (unexpected prefix %q)",
+			len(out), len(data), idx, window(sessionOut, 0, 0, min(idx, 32)))
+	}
+	at := 0
+	for at < len(sessionOut) && at < len(data) && sessionOut[at] == data[at] {
+		at++
+	}
+	return fmt.Sprintf("len(out)=%d len(sessionOut)=%d len(data)=%d first diff at offset %d: got %q, want %q",
+		len(out), len(sessionOut), len(data), at, window(sessionOut, at, 16, 24), window(data, at, 16, 24))
+}
+
+func window(b []byte, at, before, after int) []byte {
+	start := max(0, at-before)
+	end := min(len(b), at+after)
+	if start > end {
+		return nil
+	}
+	return b[start:end]
 }
 
 func tail(b []byte) []byte {
@@ -159,7 +230,7 @@ func tail(b []byte) []byte {
 func TestDetachKeyTwiceGoesToTheAgent(t *testing.T) {
 	r := newAttachRun(t)
 	keys := filepath.Join(r.h.Home, "keys.bin")
-	id := r.session("stty raw -echo; head -c 2 > " + keys + "; exec sleep 60")
+	id := r.rawSession("head -c 2 > " + keys + "; exec sleep 60")
 	done := r.attach(context.Background(), id, client.DefaultSettings())
 	r.term.WaitFor(rawReady)
 	r.term.Type(detach + detach)
@@ -210,7 +281,7 @@ func TestAttachSendsALoneEscAtOnce(t *testing.T) {
 
 func TestAttachSeesTheSessionEnd(t *testing.T) {
 	r := newAttachRun(t)
-	id := r.session("stty raw -echo; head -c 1 >/dev/null; printf 'BYE'; exit 5")
+	id := r.rawSession("head -c 1 >/dev/null; printf 'BYE'; exit 5")
 	done := r.attach(context.Background(), id, client.DefaultSettings())
 	r.term.WaitFor(rawReady)
 	r.term.Type("x")
@@ -266,6 +337,34 @@ func TestAttachReplaysWhatTheTerminalMissed(t *testing.T) {
 	if !bytes.Contains(out, []byte("\x1b[?2004h")) {
 		t.Errorf("the session's modes were not put back: %q", out)
 	}
+
+	t.Run("partial CSI on detach requests redraw instead of corrupting replay", func(t *testing.T) {
+		r2 := newAttachRun(t)
+		id2 := r2.session("stty raw -echo; printf 'PRE\\033[38;2;1'; head -c 1 >/dev/null; printf ';2;3mHI'; exec sleep 60")
+		done2 := r2.attach(context.Background(), id2, client.DefaultSettings())
+		r2.term.WaitFor("\x1b[38;2;1")
+		r2.term.Type(detach)
+		if e := r2.end(done2); e.err != nil || !e.res.Detached {
+			t.Fatalf("detach = %+v, %v", e.res, e.err)
+		}
+		if r2.state.Valid {
+			t.Fatalf("state.Valid = true after detaching mid-CSI, want false: %+v", r2.state)
+		}
+		sendAndWait(t, id2, ";2;3mHI")
+		r2.term.Clear()
+		done2 = r2.attach(context.Background(), id2, client.DefaultSettings())
+		out2 := r2.term.WaitFor("HI")
+		r2.term.Type(detach)
+		r2.end(done2)
+		lines, _ := hosttest.Screen(out2, 80, 24)
+		joined := strings.Join(lines, "\n")
+		if strings.Contains(joined, ";2;3m") {
+			t.Fatalf("reattach rendered truncated CSI suffix as literal text:\n%s", joined)
+		}
+		if !strings.Contains(joined, "PREHI") {
+			t.Fatalf("reattach screen did not redraw PREHI cleanly:\n%s", joined)
+		}
+	})
 }
 
 // sendAndWait types a key into the session while no client is attached, and
@@ -310,7 +409,7 @@ func TestAttachRedrawsTheAlternateScreen(t *testing.T) {
 
 func TestAttachReconnectsWithoutAGap(t *testing.T) {
 	r := newAttachRun(t)
-	id := r.session("stty raw -echo; head -c 1 >/dev/null; i=0; while [ $i -lt 80 ]; do i=$((i+1)); printf 'N%d\\n' $i; sleep 0.02; done; exec sleep 60")
+	id := r.rawSession("head -c 1 >/dev/null; i=0; while [ $i -lt 80 ]; do i=$((i+1)); printf 'N%d\\n' $i; sleep 0.02; done; exec sleep 60")
 	done := r.attach(context.Background(), id, client.DefaultSettings())
 	r.term.WaitFor(rawReady)
 	r.term.Type("x")
@@ -475,8 +574,33 @@ func TestAttachFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if _, err := client.Attach(ctx, client.AttachOptions{Host: r.ch, Session: id, Settings: client.DefaultSettings(), In: f, Out: f}); err == nil || !strings.Contains(err.Error(), "raw mode") {
+	if _, err := client.Attach(ctx, client.AttachOptions{Host: r.ch, Session: id, Settings: client.DefaultSettings(), In: f, Out: f}); err == nil || !strings.Contains(err.Error(), "terminal state") {
 		t.Errorf("attach without a terminal = %v", err)
+	}
+	// Terminal restore failure on detach surfaces a UserError with a reset hint
+	// and invalidates replay state.
+	restoreSentinel := errors.New("termios ioctl failed")
+	restoreCalls := 0
+	t.Cleanup(client.SetAttachTermRestore(func(fd int, st *xterm.State) error {
+		restoreCalls++
+		_ = xterm.Restore(fd, st)
+		return restoreSentinel
+	}))
+	done := r.attach(ctx, id, client.DefaultSettings())
+	r.term.WaitFor(rawReady)
+	r.term.Type(detach)
+	e = r.end(done)
+	if !e.res.Detached {
+		t.Fatalf("detach with restore error: res = %+v, want Detached=true", e.res)
+	}
+	if restoreCalls != 1 {
+		t.Fatalf("restoreCalls = %d, want 1", restoreCalls)
+	}
+	if !errors.As(e.err, &ue) || ue.Code != "terminal_restore_failed" || !strings.Contains(ue.Hint, "stty sane") || !errors.Is(e.err, restoreSentinel) {
+		t.Fatalf("attach restore failure err = %v, want terminal_restore_failed UserError wrapping cause with reset hint", e.err)
+	}
+	if r.state.Valid {
+		t.Fatalf("state.Valid = true after terminal restore failure, want false")
 	}
 }
 
@@ -529,6 +653,7 @@ func TestImagePaste(t *testing.T) {
 	if up, _ := os.ReadFile(path); !bytes.HasPrefix(up, []byte("\x89PNG")) {
 		t.Errorf("the agent got %q; the file there holds %q", b, up)
 	}
+	r.term.WaitFor("uploaded clipboard.png (18 bytes)")
 	// With no image on the clipboard, the key goes to the agent.
 	t.Setenv(brand.Env("TEST_CLIPBOARD_IMAGE"), filepath.Join(t.TempDir(), "none.png"))
 	r.term.Type("\x16")
@@ -543,7 +668,7 @@ func TestImagePaste(t *testing.T) {
 // detector saw it close.
 func TestAttachAgainAndAgain(t *testing.T) {
 	r := newAttachRun(t)
-	id := r.session("stty raw -echo; exec cat")
+	id := r.rawSession("exec cat")
 	for i := range 30 {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := r.attach(ctx, id, client.DefaultSettings())

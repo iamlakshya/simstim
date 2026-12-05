@@ -2,11 +2,15 @@ package onboard
 
 import (
 	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,18 +18,22 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/client/hostbinaries"
 	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/version"
 )
 
 // fakeProvider makes machines in memory. With block, Create waits for its
 // context to end, as a slow VM would when the user presses Ctrl+C.
 type fakeProvider struct {
 	name  string
+	caps  provider.Capabilities
 	m     *clienttest.Machine
 	block bool
 }
 
-func (p fakeProvider) Name() string { return p.name }
+func (p fakeProvider) Name() string                        { return p.name }
+func (p fakeProvider) Capabilities() provider.Capabilities { return p.caps }
 
 func (p fakeProvider) Create(ctx context.Context, req provider.Request) (client.Host, error) {
 	fmt.Fprintln(req.Out, "  made a fake machine")
@@ -68,6 +76,7 @@ func TestCreateSavesTheHost(t *testing.T) {
 
 func TestStopDeletesAHalfMadeMachine(t *testing.T) {
 	p := newFake(t, Docker)
+	p.caps = provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}
 	p.block = true
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
@@ -86,6 +95,7 @@ func TestStopDeletesAHalfMadeMachine(t *testing.T) {
 
 func TestStopKeepsAMachineThatWasThere(t *testing.T) {
 	p := newFake(t, Lima)
+	p.caps = provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: "30m"}
 	p.block = true
 	p.m.SetState(client.MachineStopped) // made by someone else, before
 	ctx, cancel := context.WithCancel(context.Background())
@@ -125,11 +135,48 @@ func TestSetIdle(t *testing.T) {
 	if r := tr.Remotes(); len(r) == 0 || !strings.HasSuffix(r[len(r)-1], " idle setup 2h") {
 		t.Fatalf("remotes = %q", r)
 	}
-	if !PowersOffWhenIdle(Lima) || PowersOffWhenIdle(Docker) || PowersOffWhenIdle(E2B) {
-		t.Fatal("only VMs power themselves off")
+	// SetIdle uses the contextual Store's cached helper version rather than
+	// creating an unprimed DefaultStore (which misses fetched helpers).
+	cacheDir := t.TempDir()
+	helperDir := filepath.Join(cacheDir, "helpers", version.Version)
+	if err := os.MkdirAll(helperDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("cached-onboard-idle-helper")
+	if err := os.WriteFile(filepath.Join(helperDir, "host-linux-amd64"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	manifest := hex.EncodeToString(sum[:]) + "  host-linux-amd64\n"
+	if err := os.WriteFile(filepath.Join(helperDir, ".complete"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := client.NewStore(client.Roots{
+		CacheDir:     cacheDir,
+		HostBinaries: hostbinaries.NewStore(embed.FS{}),
+	})
+	if out, err := SetIdle(client.WithStore(context.Background(), st), h); err != nil || out != "powers off when idle" {
+		t.Fatalf("SetIdle(WithStore) = %q, %v", out, err)
+	}
+	wantVer := st.HelperVersion()
+	if wantVer == version.Version {
+		t.Fatalf("contextual Store.HelperVersion() = %q, want digest-suffixed cached version", wantVer)
+	}
+	wantRemote := client.RemoteHelper(wantVer) + " idle setup 2h"
+	if r := tr.Remotes(); len(r) == 0 || r[len(r)-1] != wantRemote {
+		t.Fatalf("SetIdle(WithStore) remote = %q, want %q", r, wantRemote)
+	}
+	vm := fakeProvider{name: Lima, caps: provider.Capabilities{NamedCleanup: true, DefaultTrusted: true, DefaultIdleStop: "30m"}}
+	ctr := fakeProvider{name: Docker, caps: provider.Capabilities{NamedCleanup: true, DefaultTrusted: true}}
+	sb := fakeProvider{name: E2B}
+	if !PowersOffWhenIdle(vm) || PowersOffWhenIdle(ctr) || PowersOffWhenIdle(sb) {
+		t.Fatal("only providers declaring DefaultIdleStop power themselves off")
 	}
 	if _, err := SetIdle(context.Background(), client.Host{Name: "mine"}); err == nil {
 		t.Fatal("a host without a machine has no idle stop")
+	}
+	if _, err := SetIdle(context.Background(), client.Host{Name: "box", Machine: &client.Machine{Provider: "fake-idle", ID: "m-1"}}); err == nil {
+		t.Fatal("SetIdle without IdleStop or provider default should fail instead of hardcoding 30m")
 	}
 }
 
@@ -188,10 +235,34 @@ func TestSystemSSH(t *testing.T) {
 	}
 }
 
+// When the generated SSH config cannot be written, SSHWorks says which
+// folder to fix, and runs no ssh.
+func TestSSHWorksNeedsAConfigFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder that this user cannot write to")
+	}
+	cfg := t.TempDir()
+	if err := os.Chmod(cfg, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cfg, 0o700) })
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("PATH", t.TempDir()) // no ssh at all
+	err := System{}.SSHWorks(context.Background(), "ok")
+	var ue *client.UserError
+	dir := filepath.Join(client.ConfigDir(), "ssh")
+	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "cannot write the SSH config") || !strings.Contains(ue.Hint, dir) {
+		t.Fatalf("err = %v, want a user error whose hint names %s", err, dir)
+	}
+}
+
 func TestSSHWorks(t *testing.T) {
 	bin := t.TempDir()
-	script := "#!/bin/sh\nfor a; do last=$a; done\n" +
-		"case \"$*\" in *BatchMode=yes*' -- ok true') exit 0;; esac\n" +
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	argsLog := filepath.Join(bin, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > " + argsLog + "\n" +
+		"case \"$*\" in *' -- ok true') exit 0;; esac\n" +
 		"echo 'dev@203.0.113.10: Permission denied (publickey).' >&2\nexit 255\n"
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -201,9 +272,29 @@ func TestSSHWorks(t *testing.T) {
 	if err := s.SSHWorks(context.Background(), "ok"); err != nil {
 		t.Fatalf("ok: %v", err)
 	}
+	// It forwards nothing, reads the generated config, and shares no
+	// connection (decision 0034).
+	cfg := filepath.Join(client.ConfigDir(), "ssh", "default")
+	got, _ := os.ReadFile(argsLog)
+	want := "-F " + cfg + " -o BatchMode=yes -o ConnectTimeout=15 -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no" +
+		" -o GSSAPIDelegateCredentials=no -o ClearAllForwardings=yes -o ControlMaster=no -o ControlPath=none -- ok true\n"
+	if string(got) != want {
+		t.Errorf("ssh ran with\n%q, want\n%q", got, want)
+	}
+	if b, err := os.ReadFile(cfg); err != nil || !strings.Contains(string(b), "\nForwardAgent no\nForwardX11 no\nPermitLocalCommand no\nGSSAPIDelegateCredentials no\n") {
+		t.Errorf("the generated config = %q, %v, want the forwarding block", b, err)
+	}
 	err := s.SSHWorks(context.Background(), "dev@203.0.113.10")
 	var ue *client.UserError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "Permission denied (publickey)") || !strings.Contains(ue.Hint, "ssh dev@203.0.113.10") {
+	if !errors.As(err, &ue) || !strings.Contains(ue.Msg, "Permission denied (publickey)") || ue.Hint != "ssh dev@203.0.113.10 (run it yourself to see what it asks)" {
 		t.Fatalf("err = %v", err)
+	}
+	err = s.SSHWorks(context.Background(), "dev@x;y")
+	if !errors.As(err, &ue) || ue.Hint != "ssh 'dev@x;y' (run it yourself to see what it asks)" {
+		t.Fatalf("a target with a ; = %v", err)
+	}
+	err = s.SSHWorks(context.Background(), "-oProxyCommand=sh")
+	if !errors.As(err, &ue) || ue.Hint != "ssh -- -oProxyCommand=sh (run it yourself to see what it asks)" {
+		t.Fatalf("a target with a leading dash = %v", err)
 	}
 }

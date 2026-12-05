@@ -1,0 +1,23 @@
+00:00:20  wall    start    microvm (chv)
+00:00:21  wall    downgraded  process  from microvm
+00:00:22  secret  armed    2 gateway routes
+00:00:23  secret  exposed  OPENAI_API_KEY
+00:00:24  net     allow    example.com:443  CONNECT  (preset:open)
+00:00:24  net     deny     169.254.169.254:80  GET /  link-local and cloud metadata (RFC 3927)
+00:00:25  net     allow    dns example.com  (preset:open)
+00:00:26  model   allow    api.anthropic.com:443  POST /v1/messages  200  1250 tokens  secret=ANTHROPIC_API_KEY  (agent:claude)
+00:00:27  model   deny     api.anthropic.com:443  POST /v1/messages  model budget reached (2000000/2000000 tokens)  (model_budget)
+00:00:28  push    deny     github.com:443  POST /acme/api.git/git-receive-pack  pushing ref "refs/heads/main" is not allowed  (service:receive_pack)
+00:00:29  push    allow    github.com/acme/api  (session rule)
+00:00:30  secret  minted   1 token redacted  api.github.com:443  POST /repos/acme/api/tokens  secret=GITHUB_TOKEN
+00:00:31  pull    pull     14 KiB  head a1b2c3d4e5f6
+00:00:32  pull    pulled   acme/api
+00:00:33  port    grant    port 8080
+00:00:34  port    refuse   port 8080  peer inside session
+00:00:35  ssh     armed    deploy  SHA256:abc
+00:00:36  ssh     sign     deploy  ssh-ed25519  host SHA256:xyz
+00:00:37  exec    run      pytest
+00:00:38  sftp    upload   spec.txt
+00:00:39  wall    fork     c1, c2
+00:00:40  wall    exited   exit 0
+00:00:41  wall    error    signal SIGKILL  exit 137  oom

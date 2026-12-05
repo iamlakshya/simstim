@@ -12,12 +12,14 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/diag"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/ring"
 )
@@ -381,4 +383,46 @@ func TestOOMReasonGivesWayToQuestion(t *testing.T) {
 	if st := h.m.Status; st.State != StateWorking || st.Reason != oomChildReason || !st.OOM {
 		t.Fatalf("working again: %+v", st)
 	}
+}
+
+func TestHost2HolderOOMTasksBoundedAndTracePinned(t *testing.T) {
+	h := newTestHolder(t, "oomt2345")
+	block := make(chan struct{})
+	var running, peak atomic.Int32
+	for range maxOOMSnapshots * 3 {
+		h.startOOMTask(func() {
+			cur := running.Add(1)
+			for {
+				p := peak.Load()
+				if cur <= p || peak.CompareAndSwap(p, cur) {
+					break
+				}
+			}
+			<-block
+			running.Add(-1)
+		})
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for running.Load() < maxOOMSnapshots && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if p := peak.Load(); p > maxOOMSnapshots {
+		t.Fatalf("peak concurrent OOM tasks = %d, want <= %d", p, maxOOMSnapshots)
+	}
+	waitDone := make(chan struct{})
+	go func() {
+		h.waitOOMSnapshots()
+		close(waitDone)
+	}()
+	close(block)
+	select {
+	case <-waitDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("waitOOMSnapshots did not return after tasks finished")
+	}
+
+	// Stopped trace must ignore addTraceRecord without touching tr.f.
+	stopped := &holderTrace{}
+	stopped.stopped.Store(true)
+	addTraceRecord(stopped, diag.Record{Cat: diag.CatMemory, Ev: "oom"})
 }

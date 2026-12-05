@@ -31,9 +31,6 @@ import (
 	"github.com/iamlakshya/simstim/internal/paths"
 )
 
-// The tests in this binary may start it again as a session's holder.
-func TestMain(m *testing.M) { hosttest.Main(m) }
-
 // The private values of the canary test: each must be gone from every
 // file of the bundle.
 const (
@@ -69,7 +66,7 @@ func TestTheBundleHoldsNoCanary(t *testing.T) {
 	t.Setenv("USER", fakeUser)
 	bundle.SetHostname(t, fakeLaptop+".local")
 	ch, _ := h.ClientHost(fakeHost)
-	if err := client.SaveHosts([]client.Host{ch, {Name: "jumpy", SSH: fakeUser + "@jump.example.net:2222"}}); err != nil {
+	if err := client.SaveHosts(context.Background(), []client.Host{ch, {Name: "jumpy", SSH: fakeUser + "@jump.example.net:2222"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := alerts.Save(paths.AlertsConfig(), api.AlertsConfig{Destinations: []api.AlertDestination{
@@ -236,9 +233,7 @@ printf '2026-10-16T18:57:12+0000 `+fakeHost+` kernel: Memory cgroup out of memor
 printf '2026-10-16T18:57:13+0000 `+fakeHost+` kernel: `+unit+` peer `+fakeAddr6+`\n'
 printf '2026-10-16T18:57:14+0000 `+fakeHost+` kernel: another line\n'`)
 	t.Setenv("PATH", filepath.Join(h.Root, "bin")+":"+os.Getenv("PATH"))
-	old := host.JournalAccess
-	host.JournalAccess = func() bool { return true }
-	t.Cleanup(func() { host.JournalAccess = old })
+	t.Cleanup(host.SetJournalAccessForTest(func() bool { return true }))
 	bundle.SetVerboseLog(t, []byte("debug1: Connecting to "+fakeHost+" ["+fakeAddr6+"] port 22.\n"+
 		"debug1: Executing proxy command: exec tunnel --secret "+fakeProxy+"\n"+
 		"debug1: Sending env LC_TOKEN = "+fakeEnv+"\n"+

@@ -1,0 +1,26 @@
+flowchart LR
+  accTitle: Detaching or dropping the link leaves the agent running and reconnect catches you up
+  accDescr: Left to right flow. While attached, raw bytes pass both ways between your terminal and the agent. Pressing Ctrl+backslash or dropping the network puts you offline while the session keeps running on the host. When you reconnect with your last byte offset, the holder checks whether that byte is still in the 8 MiB ring. On a normal screen with the byte still present, the holder replays only the missed bytes with no duplicates. Otherwise, or after detaching from a full-screen app, the shadow terminal redraws the current screen. In both cases you return to live byte-for-byte pass-through.
+
+  attached(["Attached\nraw bytes"])
+  away("Detached or offline\nkeeps running")
+  check{"Last byte still\nin 8 MiB ring?"}
+  replay["Replay missed\nno duplicates"]
+  snapshot["Redraw from\nshadow terminal"]
+  live(["Live again\nbyte for byte"])
+
+  attached -->|"Ctrl+\ or drop"| away
+  away -->|"Reconnect + offset"| check
+  check -->|"Yes, normal screen"| replay
+  check -->|"No, or full screen"| snapshot
+  replay --> live
+  snapshot --> live
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class attached,live laptop
+  class away session
+  class replay ok
+  class snapshot warn

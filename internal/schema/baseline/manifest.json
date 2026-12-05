@@ -1,0 +1,222 @@
+{
+  "baseline": "unreleased",
+  "schemas": [
+    {
+      "name": "error",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/error.schema.json"
+    },
+    {
+      "name": "warning",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/warning.schema.json"
+    },
+    {
+      "name": "session",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/session.schema.json"
+    },
+    {
+      "name": "host_sessions",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/host_sessions.schema.json"
+    },
+    {
+      "name": "count_error",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/count_error.schema.json"
+    },
+    {
+      "name": "fork",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/fork.schema.json"
+    },
+    {
+      "name": "prune_host",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/prune_host.schema.json"
+    },
+    {
+      "name": "event",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array|stream",
+      "file": "v1/event.schema.json"
+    },
+    {
+      "name": "ports",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/ports.schema.json"
+    },
+    {
+      "name": "policy_snapshot",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_snapshot.schema.json"
+    },
+    {
+      "name": "policy_rule",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_rule.schema.json"
+    },
+    {
+      "name": "policy_remove",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_remove.schema.json"
+    },
+    {
+      "name": "policy_decision",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/policy_decision.schema.json"
+    },
+    {
+      "name": "policy_log",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array|stream",
+      "file": "v1/policy_log.schema.json"
+    },
+    {
+      "name": "image",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array|object",
+      "file": "v1/image.schema.json"
+    },
+    {
+      "name": "doctor",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/doctor.schema.json"
+    },
+    {
+      "name": "host",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/host.schema.json"
+    },
+    {
+      "name": "host_show",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_show.schema.json"
+    },
+    {
+      "name": "host_default",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_default.schema.json"
+    },
+    {
+      "name": "host_test",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_test.schema.json"
+    },
+    {
+      "name": "host_upgrade",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_upgrade.schema.json"
+    },
+    {
+      "name": "host_doctor",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_doctor.schema.json"
+    },
+    {
+      "name": "host_restore",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_restore.schema.json"
+    },
+    {
+      "name": "host_status",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_status.schema.json"
+    },
+    {
+      "name": "host_alerts",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/host_alerts.schema.json"
+    },
+    {
+      "name": "alert_log",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/alert_log.schema.json"
+    },
+    {
+      "name": "agent",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/agent.schema.json"
+    },
+    {
+      "name": "keymap",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "array",
+      "file": "v1/keymap.schema.json"
+    },
+    {
+      "name": "config_check",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/config_check.schema.json"
+    },
+    {
+      "name": "version",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/version.schema.json"
+    },
+    {
+      "name": "schema_list",
+      "version": 1,
+      "tier": "stable",
+      "top_level": "object",
+      "file": "v1/schema_list.schema.json"
+    }
+  ]
+}

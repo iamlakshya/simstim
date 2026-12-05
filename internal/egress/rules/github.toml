@@ -1,0 +1,327 @@
+# GitHub service rules (isolation spec 7.2, 8.6).
+# Enforced on api.github.com and github.com unless an explicit scoped allow
+# rule names the method and path. Each entry cites its official source.
+
+name = "github"
+hosts = ["api.github.com", "github.com"]
+
+# Static method+path denies refused unless explicitly granted.
+[[denies]]
+method = "POST"
+path = "/user/repos"
+reason = "creating a repository is not allowed"
+source = "https://docs.github.com/en/rest/repos/repos#create-a-repository-for-the-authenticated-user"
+
+[[denies]]
+method = "POST"
+path = "/orgs/*/repos"
+reason = "creating an organisation repository is not allowed"
+source = "https://docs.github.com/en/rest/repos/repos#create-an-organization-repository"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/generate"
+reason = "creating a repository from a template is not allowed"
+source = "https://docs.github.com/en/rest/repos/repos#create-a-repository-using-a-template"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/forks"
+reason = "forking a repository is not allowed"
+source = "https://docs.github.com/en/rest/repos/forks#create-a-fork"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*"
+reason = "deleting a repository is not allowed"
+source = "https://docs.github.com/en/rest/repos/repos#delete-a-repository"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/transfer"
+reason = "transferring a repository is not allowed"
+source = "https://docs.github.com/en/rest/repos/repos#transfer-a-repository"
+
+[[denies]]
+method = "POST"
+path = "/gists"
+reason = "creating a gist is not allowed"
+source = "https://docs.github.com/en/rest/gists/gists#create-a-gist"
+
+[[denies]]
+method = "PATCH"
+path = "/gists/*"
+reason = "editing a gist is not allowed"
+source = "https://docs.github.com/en/rest/gists/gists#update-a-gist"
+
+[[denies]]
+method = "DELETE"
+path = "/gists/*"
+reason = "deleting a gist is not allowed"
+source = "https://docs.github.com/en/rest/gists/gists#delete-a-gist"
+
+[[denies]]
+method = "PUT"
+path = "/repos/*/*/contents/.github/**"
+reason = "changing .github files or workflows is not allowed"
+source = "https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*/contents/.github/**"
+reason = "deleting .github files or workflows is not allowed"
+source = "https://docs.github.com/en/rest/repos/contents#delete-a-file"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/actions/runners/registration-token"
+reason = "creating a runner registration token is not allowed"
+source = "https://docs.github.com/en/rest/actions/self-hosted-runners#create-a-registration-token-for-a-repository"
+
+[[denies]]
+method = "POST"
+path = "/orgs/*/actions/runners/registration-token"
+reason = "creating an organisation runner registration token is not allowed"
+source = "https://docs.github.com/en/rest/actions/self-hosted-runners#create-a-registration-token-for-an-organization"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/actions/runners/remove-token"
+reason = "creating a runner remove token is not allowed"
+source = "https://docs.github.com/en/rest/actions/self-hosted-runners#create-a-remove-token-for-a-repository"
+
+[[denies]]
+method = "POST"
+path = "/orgs/*/actions/runners/remove-token"
+reason = "creating an organisation runner remove token is not allowed"
+source = "https://docs.github.com/en/rest/actions/self-hosted-runners#create-a-remove-token-for-an-organization"
+
+[[denies]]
+method = "PUT"
+path = "/repos/*/*/collaborators/*"
+reason = "changing repository collaborators is not allowed"
+source = "https://docs.github.com/en/rest/collaborators/collaborators#add-a-repository-collaborator"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*/collaborators/*"
+reason = "removing repository collaborators is not allowed"
+source = "https://docs.github.com/en/rest/collaborators/collaborators#remove-a-repository-collaborator"
+
+[[denies]]
+method = "PUT"
+path = "/orgs/*/teams/*/repos/*/*"
+reason = "changing team repository permissions is not allowed"
+source = "https://docs.github.com/en/rest/teams/teams#add-or-update-team-repository-permissions"
+
+[[denies]]
+method = "DELETE"
+path = "/orgs/*/teams/*/repos/*/*"
+reason = "removing team repository permissions is not allowed"
+source = "https://docs.github.com/en/rest/teams/teams#remove-a-repository-from-a-team"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/keys"
+reason = "adding a deploy key is not allowed"
+source = "https://docs.github.com/en/rest/deploy-keys/deploy-keys#create-a-deploy-key"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*/keys/*"
+reason = "deleting a deploy key is not allowed"
+source = "https://docs.github.com/en/rest/deploy-keys/deploy-keys#delete-a-deploy-key"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/hooks"
+reason = "creating a repository webhook is not allowed"
+source = "https://docs.github.com/en/rest/repos/webhooks#create-a-repository-webhook"
+
+[[denies]]
+method = "PATCH"
+path = "/repos/*/*/hooks/*"
+reason = "editing a repository webhook is not allowed"
+source = "https://docs.github.com/en/rest/repos/webhooks#update-a-repository-webhook"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*/hooks/*"
+reason = "deleting a repository webhook is not allowed"
+source = "https://docs.github.com/en/rest/repos/webhooks#delete-a-repository-webhook"
+
+[[denies]]
+method = "PUT"
+path = "/repos/*/*/actions/secrets/*"
+reason = "modifying repository Actions secrets is not allowed"
+source = "https://docs.github.com/en/rest/actions/secrets#create-or-update-a-repository-secret"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*/actions/secrets/*"
+reason = "deleting repository Actions secrets is not allowed"
+source = "https://docs.github.com/en/rest/actions/secrets#delete-a-repository-secret"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/merges"
+reason = "merging branches through the API is not allowed"
+source = "https://docs.github.com/en/rest/branches/branches#merge-a-branch"
+
+[[denies]]
+method = "PUT"
+path = "/repos/*/*/pulls/*/merge"
+reason = "merging pull requests through the API is not allowed"
+source = "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/merge-upstream"
+reason = "merging upstream branches through the API is not allowed"
+source = "https://docs.github.com/en/rest/branches/branches#sync-a-fork-branch-with-the-upstream-repository"
+
+[[denies]]
+method = "POST"
+path = "/repos/*/*/branches/*/rename"
+reason = "renaming a branch is not allowed"
+source = "https://docs.github.com/en/rest/branches/branches#rename-a-branch"
+
+[[denies]]
+method = "PUT"
+path = "/repos/*/*/branches/*/protection"
+reason = "changing branch protection is not allowed"
+source = "https://docs.github.com/en/rest/branches/branch-protection#update-branch-protection"
+
+[[denies]]
+method = "DELETE"
+path = "/repos/*/*/branches/*/protection"
+reason = "removing branch protection is not allowed"
+source = "https://docs.github.com/en/rest/branches/branch-protection#delete-branch-protection"
+
+# Token-minting and credential-management endpoints (spec 7.2).
+[[mint_denies]]
+method = "POST"
+path = "/app/installations/*/access_tokens"
+reason = "minting a GitHub App installation access token is not allowed"
+source = "https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app"
+
+[[mint_denies]]
+method = "POST"
+path = "/user/keys"
+reason = "adding an SSH key to the account is not allowed"
+source = "https://docs.github.com/en/rest/users/keys#create-a-public-ssh-key-for-the-authenticated-user"
+
+[[mint_denies]]
+method = "POST"
+path = "/user/gpg_keys"
+reason = "adding a GPG key to the account is not allowed"
+source = "https://docs.github.com/en/rest/users/gpg-keys#create-a-gpg-key-for-the-authenticated-user"
+
+[[mint_denies]]
+method = "POST"
+path = "/user/ssh_signing_keys"
+reason = "adding an SSH signing key to the account is not allowed"
+source = "https://docs.github.com/en/rest/users/ssh-signing-keys#create-a-ssh-signing-key-for-the-authenticated-user"
+
+[[mint_denies]]
+method = "POST"
+path = "/login/oauth/access_token"
+reason = "minting an OAuth access token is not allowed"
+source = "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps"
+
+[[mint_denies]]
+method = "POST"
+path = "/login/device/code"
+reason = "starting a device OAuth flow is not allowed"
+source = "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow"
+
+# Restricted GraphQL mutations (checked via vektah/gqlparser).
+[[graphql_denies]]
+mutation = "mergeBranch"
+mode = "deny"
+reason = "merging branches through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#mergebranch"
+
+[[graphql_denies]]
+mutation = "mergePullRequest"
+mode = "deny"
+reason = "merging pull requests through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#mergepullrequest"
+
+[[graphql_denies]]
+mutation = "enablePullRequestAutoMerge"
+mode = "deny"
+reason = "enabling pull request auto-merge through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#enablepullrequestautomerge"
+
+[[graphql_denies]]
+mutation = "createRepository"
+mode = "deny"
+reason = "creating a repository through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#createrepository"
+
+[[graphql_denies]]
+mutation = "deleteRepository"
+mode = "deny"
+reason = "deleting a repository through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#deleterepository"
+
+[[graphql_denies]]
+mutation = "archiveRepository"
+mode = "deny"
+reason = "archiving a repository through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#archiverepository"
+
+[[graphql_denies]]
+mutation = "createBranchProtectionRule"
+mode = "deny"
+reason = "changing branch protection through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#createbranchprotectionrule"
+
+[[graphql_denies]]
+mutation = "updateBranchProtectionRule"
+mode = "deny"
+reason = "changing branch protection through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#updatebranchprotectionrule"
+
+[[graphql_denies]]
+mutation = "deleteBranchProtectionRule"
+mode = "deny"
+reason = "removing branch protection through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#deletebranchprotectionrule"
+
+[[graphql_denies]]
+mutation = "updateRepository"
+mode = "visibility"
+reason = "changing repository visibility through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#updaterepository"
+
+[[graphql_denies]]
+mutation = "createCommitOnBranch"
+mode = "session_branch"
+reason = "committing outside the session's branch prefix is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#createcommitonbranch"
+
+[[graphql_denies]]
+mutation = "createRef"
+mode = "session_ref"
+reason = "creating a ref outside the session's branch prefix is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#createref"
+
+[[graphql_denies]]
+mutation = "updateRefs"
+mode = "session_refs"
+reason = "updating refs outside the session's branch prefix is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#updaterefs"
+
+[[graphql_denies]]
+mutation = "updateRef"
+mode = "session_ref"
+reason = "updating a ref by opaque ID outside the session's branch prefix is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#updateref"
+
+[[graphql_denies]]
+mutation = "deleteRef"
+mode = "session_ref"
+reason = "deleting a ref through GraphQL is not allowed"
+source = "https://docs.github.com/en/graphql/reference/mutations#deleteref"

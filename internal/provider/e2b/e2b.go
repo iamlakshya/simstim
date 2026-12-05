@@ -53,6 +53,46 @@ type Provider struct {
 // Name is "e2b".
 func (Provider) Name() string { return "e2b" }
 
+// Capabilities declares E2B's lifecycle and onboarding defaults.
+func (Provider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{
+		NamedCleanup:   false,
+		DefaultTrusted: false,
+	}
+}
+
+// DescribePlace describes E2B for the guided setup picker.
+func (Provider) DescribePlace(probe provider.PlaceProbe) provider.PlaceInfo {
+	var key string
+	if probe.CredentialSource != nil {
+		key = probe.CredentialSource("e2b")
+	} else {
+		key = KeyFound()
+	}
+	info := provider.PlaceInfo{
+		Title: "A cloud sandbox, with E2B",
+		Ready: key != "",
+		Note:  "key from " + key,
+	}
+	if !info.Ready {
+		info.Note = "no E2B API key found"
+		info.Steps = e2bSteps()
+	}
+	return info
+}
+
+// e2bSteps come from E2B's docs, https://e2b.dev/docs/api-key. Signing up
+// is the user's own step: the setup never makes an account.
+func e2bSteps() []provider.PlaceStep {
+	return []provider.PlaceStep{
+		{Say: "Make an E2B account, then copy an API key from its console: https://console.e2b.dev/?tab=keys"},
+		{Say: "Put the key in your shell's environment, for example in ~/.zshrc:", Run: "export E2B_API_KEY=e2b_your_key"},
+		{Say: "or log in with the E2B CLI:", Run: "e2b auth login"},
+		{Say: "Agents want 2 CPUs and 4 GiB, which belong to an E2B template. Build it once: write `FROM e2bdev/base` into e2b.Dockerfile, then run:",
+			Run: fmt.Sprintf("e2b template create %s --cpu-count 2 --memory-mb 4096", DefaultTemplate)},
+	}
+}
+
 func domain() string {
 	if d := os.Getenv("E2B_DOMAIN"); d != "" {
 		return d
@@ -109,7 +149,7 @@ func lease(s string, def, never time.Duration) time.Duration {
 
 // BuildHint says how to build, once, a template that suits agents.
 func BuildHint(name string) string {
-	return fmt.Sprintf("build one once: write `FROM e2bdev/base` into e2b.Dockerfile, then run `e2b template create %s --cpu-count 2 --memory-mb 4096`", name)
+	return fmt.Sprintf("Build one once: write `FROM e2bdev/base` into e2b.Dockerfile, then run `e2b template create %s --cpu-count 2 --memory-mb 4096`.", name)
 }
 
 // Create checks the template, then makes a sandbox that pauses (with its
@@ -157,10 +197,10 @@ func checkTemplate(ctx context.Context, a *api, name string, out io.Writer) erro
 	}
 	t := findTemplate(list, name)
 	if t == nil {
-		return &client.UserError{Msg: fmt.Sprintf("your E2B team has no template called %q", name), Hint: BuildHint(name)}
+		return &client.UserError{Msg: fmt.Sprintf("your E2B team has no template called %q", name), Hint: BuildHint(name), Code: "template_not_found", Kind: client.KindNotFound}
 	}
 	if t.CPUCount < 2 || t.MemoryMB < 4096 {
-		fmt.Fprintf(out, "  Note: the template %s has %d vCPUs and %d MiB of memory; agents want 2 vCPUs and 4 GiB or more. To fix it, %s.\n",
+		fmt.Fprintf(out, "  Note: the template %s has %d vCPUs and %d MiB of memory; agents want 2 vCPUs and 4 GiB or more. %s\n",
 			name, t.CPUCount, t.MemoryMB, BuildHint(name))
 	}
 	return nil

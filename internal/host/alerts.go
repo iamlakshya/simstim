@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/alerts"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/term"
 )
@@ -22,6 +23,12 @@ type holderAlerts struct {
 // startAlerts starts the session's alert dispatcher and raises started, or
 // restored when restore brought the session back after a host restart.
 func (h *Holder) startAlerts(restored bool) {
+	if h.isGuest() {
+		h.mu.Lock()
+		h.al.agent, h.al.workSince = StateWorking, time.Now()
+		h.mu.Unlock()
+		return
+	}
 	home, _ := os.UserHomeDir()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -38,6 +45,26 @@ func (h *Holder) startAlerts(restored bool) {
 		kind = alerts.Restored
 	}
 	h.al.d.Notify(h.alertEvent(kind))
+	if !restored && h.m.Wall != nil && h.m.Wall.DowngradedFrom != "" {
+		ev := h.alertEvent(alerts.WallDowngraded)
+		ev.Usage = WallDowngradeDetail(h.m.Wall)
+		h.al.d.Notify(ev)
+	}
+}
+
+// WallDowngradeDetail describes a recorded wall downgrade for alerts and logs.
+func WallDowngradeDetail(w *WallRecord) string {
+	if w == nil || w.DowngradedFrom == "" {
+		return ""
+	}
+	lvl := w.Level
+	if lvl == "" {
+		lvl = "none"
+	}
+	if w.DowngradedFrom == "default" || w.DowngradedFrom == "none" {
+		return lvl + ", downgraded"
+	}
+	return lvl + ", below " + w.DowngradedFrom
 }
 
 // The labels that say why a session's agent starts again (startAgain).
@@ -56,6 +83,9 @@ func wasRestored(m *Manifest) bool { return labelSinceStart(m, restoredLabel) }
 // started alert and gets its secrets from the client, as at a new start.
 func wasResumed(m *Manifest) bool { return labelSinceStart(m, resumedLabel) }
 
+// WasResuming reports whether m is starting again from a restore or a resume.
+func WasResuming(m *Manifest) bool { return wasRestored(m) || wasResumed(m) }
+
 // labelSinceStart reports whether the time in the label k comes after the
 // session's last start: startAgain labels a session after the start before.
 func labelSinceStart(m *Manifest, k string) bool {
@@ -73,11 +103,13 @@ func (h *Holder) alertEvent(kind string) alerts.Event {
 // not come here: it sends its own alert (alertMemory). The caller holds h.mu.
 func (h *Holder) alertState(prev, next string) {
 	a := &h.al
-	if a.d == nil {
+	if a.d == nil && !h.isGuest() {
 		return
 	}
 	now := time.Now()
-	a.d.StateChanged()
+	if a.d != nil {
+		a.d.StateChanged()
+	}
 	if prev == StateWorking && !a.workSince.IsZero() {
 		a.worked += now.Sub(a.workSince)
 		a.workSince = time.Time{}
@@ -86,48 +118,66 @@ func (h *Holder) alertState(prev, next string) {
 	case StateWorking:
 		a.workSince = now
 	case StateNeedsInput:
+		detail := h.question()
+		if h.isGuest() {
+			h.emitGuestAlert(alerts.NeedsInput, detail, 0)
+			return
+		}
+		h.recordHolderAlertEvent(api.EventNeedsInput, api.CleanText(detail, 200), nil, "", false, 0)
 		ev := h.alertEvent(alerts.NeedsInput)
-		ev.Detail = h.question()
+		ev.Detail = detail
 		a.d.Notify(ev)
 	case StateIdle:
 		// The dispatcher drops a turn shorter than min_turn.
 		if a.worked > 0 {
-			ev := h.alertEvent(alerts.TurnDone)
-			ev.Turn = a.worked
-			a.d.Notify(ev)
+			if h.isGuest() {
+				h.emitGuestAlert(alerts.TurnDone, "", a.worked)
+			} else {
+				h.recordHolderAlertEvent(api.EventTurnDone, "", nil, "", false, a.worked)
+				ev := h.alertEvent(alerts.TurnDone)
+				ev.Turn = a.worked
+				a.d.Notify(ev)
+			}
 		}
+		a.worked = 0
+	case StateErrored:
 		a.worked = 0
 	}
 }
 
 // question is the detail of needs_input: the agent's message from its hook,
-// or else the bottom of the screen that a rule matched. The dispatcher drops
-// it unless the user turned detail on. The caller holds h.mu.
+// or the bottom of the screen that a rule matched, or a message from OSC 7501.
+// The dispatcher drops it unless the user turned detail on. The caller holds
+// h.mu.
 func (h *Holder) question() string {
 	if h.notifyMsg != "" {
 		return h.notifyMsg
 	}
-	if h.ruleState != StateNeedsInput || h.scr == nil {
-		return ""
-	}
-	var lines []string
-	for _, l := range h.scr.screen().Lines {
-		if l = strings.TrimRight(l, " "); strings.TrimSpace(l) != "" {
-			lines = append(lines, l)
+	if h.ruleState == StateNeedsInput && h.scr != nil {
+		var lines []string
+		for _, l := range h.scr.screen().Lines {
+			if l = strings.TrimRight(l, " "); strings.TrimSpace(l) != "" {
+				lines = append(lines, l)
+			}
 		}
+		if len(lines) > 8 {
+			lines = lines[len(lines)-8:]
+		}
+		s := strings.Join(lines, "\n")
+		if len(s) > 1000 {
+			s = s[len(s)-1000:]
+		}
+		return s
 	}
-	if len(lines) > 8 {
-		lines = lines[len(lines)-8:]
+	if h.osc7501.state == StateNeedsInput {
+		return h.osc7501.reason
 	}
-	s := strings.Join(lines, "\n")
-	if len(s) > 1000 {
-		s = s[len(s)-1000:]
-	}
-	return s
+	return ""
 }
 
 // alertOOM raises oom: the memory cap stopped a process. The caller holds h.mu.
 func (h *Holder) alertOOM() {
+	h.recordHolderAlertEvent(api.EventOOM, "", nil, "", true, 0)
 	if h.al.d != nil {
 		h.al.d.Notify(h.alertEvent(alerts.OOM))
 	}

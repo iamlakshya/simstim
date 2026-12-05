@@ -19,7 +19,12 @@ The launcher's commands and their default keys. Every command is also in the com
 | session: new | `n` |
 | session: new with the form | palette only |
 | session: attach | `enter` |
-| session: preview | `space` |
+| session: shell | `t` |
+| session: open in editor | `o` |
+| session: policy | `p` |
+| session: policy log | palette only |
+| session: peek | `space` |
+| session: stop | palette only |
 | session: rename | `r`, `f2` |
 | session: delete | `d` |
 | session: resume | `u` |
@@ -32,6 +37,7 @@ The launcher's commands and their default keys. Every command is also in the com
 | host: test | palette only |
 | host: reconnect | palette only |
 | host: remove | palette only |
+| policy: lockdown | palette only |
 | view: hosts | palette only |
 | view: all sessions | palette only |
 | view: search | `/` |

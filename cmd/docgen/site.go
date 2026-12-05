@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -50,6 +50,11 @@ How the project is run, what changed, what comes next, and how to help build it.
 | [Code of conduct](../../CODE_OF_CONDUCT.md) | How we treat each other |
 `
 
+// siteDescription is the site's description: Starlight's, which
+// site/astro.config.mjs reads from generated/brand.json, and the quote at
+// the top of llms.txt.
+const siteDescription = brand.DisplayName + " runs Claude Code, Codex or any terminal agent in a sandboxed session on your own Linux server or Mac, and shows you its real screen, byte for byte."
+
 // page is one Markdown file of the repository as a page of the site.
 type page struct {
 	src string // its path in the repository, or "" for a generated page
@@ -71,13 +76,28 @@ type page struct {
 //   - generated/pages.json: every hosted file's path in the repository and
 //     its page, for scripts/check-site-links.py;
 //   - generated/sidebar.json: the three tabs and their sidebars (sitenav.go);
-//   - generated/brand.json and agents.json, for the landing page.
-func sitePages(docs, out, repo string) error {
+//   - generated/brand.json and agents.json, for the landing page and the
+//     site's description;
+//   - ../public/: the images, a Markdown copy of each page, and llms.txt,
+//     which lists the copies for siteURL, the address of this build
+//     (copies.go).
+func sitePages(docs, out, repo, siteURL string) error {
+	if siteURL == "" {
+		return errors.New("-site needs -site-url, the address of this build of the site. Try: scripts/docs-site.sh, which passes it")
+	}
 	content := filepath.Join(out, "content", "docs")
-	for _, dir := range []string{content, filepath.Join(out, "generated"), filepath.Join(out, "..", "public", "images")} {
+	for _, dir := range []string{content, filepath.Join(out, "generated")} {
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("clear %s: %w", dir, err)
 		}
+	}
+	public, err := openPublic(filepath.Join(out, "..", "public"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = public.Close() }()
+	if err := clearCopies(public); err != nil {
+		return err
 	}
 	pages, err := collect(docs)
 	if err != nil {
@@ -91,17 +111,40 @@ func sitePages(docs, out, repo string) error {
 		}
 	}
 	byURL["docs/project"] = "/project/"
-	for _, p := range pages {
-		md := rewriteLinks(p.md, p.src, p.url, byURL, repo)
-		if err := writeFile(filepath.Join(content, p.dst), []byte(withFrontMatter(md, p, repo))); err != nil {
+	// The landing page draws its own content, so the site gets no page from
+	// the repository's README. It is the landing page's Markdown copy: the
+	// file that links to / stand for.
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		return fmt.Errorf("read README.md: %w", err)
+	}
+	all := append([]page{{src: "README.md", url: "/", md: string(readme)}}, pages...)
+	entries := make(map[string]entry, len(all))
+	for _, p := range all {
+		v := viewOf(rewriteLinks(p.md, p.src, p.url, byURL, repo))
+		if v.frontErr != nil {
+			return fmt.Errorf("%s: %w", p.src, v.frontErr)
+		}
+		entries[p.url] = entry{title: v.title, desc: v.effectiveDescription()}
+		if p.dst == "" {
+			continue // the landing page
+		}
+		md, err := withFrontMatter(v, p, repo)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(filepath.Join(content, p.dst), []byte(md)); err != nil {
 			return err
 		}
 	}
-	if err := copyImages(docs, filepath.Join(out, "..", "public", "images")); err != nil {
+	if err := copyImages(docs, public); err != nil {
 		return err
 	}
 	nav, err := sidebar(docs, byURL)
 	if err != nil {
+		return err
+	}
+	if err := writeCopies(public, all, entries, byURL, nav, repo, siteURL); err != nil {
 		return err
 	}
 	return siteData(filepath.Join(out, "generated"), byURL, nav)
@@ -167,68 +210,23 @@ func add(pages *[]page, src, dst, md string) error {
 	return nil
 }
 
-// withFrontMatter gives a page the front matter the site needs: its title,
-// from its first "# " heading, which it removes, since the site prints the
-// title; a description, from its first paragraph; where its source is; and
-// where to suggest a change, unless the page is generated. Front matter the
-// page has already is kept, apart from the Hugo-only weight.
-func withFrontMatter(md string, p page, repo string) string {
-	var keep []string
-	if strings.HasPrefix(md, "---\n") {
-		if end := strings.Index(md[4:], "\n---\n"); end >= 0 {
-			for _, l := range strings.Split(md[4:4+end], "\n") {
-				if !strings.HasPrefix(l, "weight:") {
-					keep = append(keep, l)
-				}
-			}
-			md = md[4+end+5:]
-		}
-	}
-	title, body := splitTitle(md)
-	for _, l := range keep {
-		if strings.HasPrefix(l, "title:") {
-			title = ""
-		}
-	}
-	var fm strings.Builder
-	fm.WriteString("---\n")
-	if title != "" {
-		fm.WriteString("title: " + quote(title) + "\n")
-	}
-	for _, l := range keep {
-		fm.WriteString(l + "\n")
-	}
-	if d := describe(body); d != "" {
-		fm.WriteString("description: " + quote(d) + "\n")
-	}
-	fm.WriteString("srcPath: " + quote(p.src) + "\n")
-	generated := strings.HasPrefix(p.src, "docs/reference/") && p.src != "docs/reference/README.md" || p.src == "docs/project/README.md"
-	if generated {
-		fm.WriteString("editUrl: false\ngenerated: true\n")
-	} else {
-		fm.WriteString("editUrl: " + quote(repo+"/edit/main/"+p.src) + "\n")
-	}
-	fm.WriteString("---\n")
-	return fm.String() + strings.TrimLeft(body, "\n")
-}
-
 // splitTitle takes a page's first "# " heading outside code as its title.
 func splitTitle(md string) (string, string) {
 	var title string
 	var out strings.Builder
-	sc := bufio.NewScanner(strings.NewReader(md))
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	inFence := false
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "```") {
-			inFence = !inFence
-		}
-		if title == "" && !inFence && strings.HasPrefix(line, "# ") {
-			title = strings.TrimSpace(strings.TrimPrefix(line, "# "))
+	var fence fenceState
+	for _, line := range strings.SplitAfter(md, "\n") {
+		if line == "" {
 			continue
 		}
-		out.WriteString(line + "\n")
+		inFence := fence.step(line)
+		trimmedNL := strings.TrimRight(line, "\r\n")
+		if title == "" && !inFence && strings.HasPrefix(trimmedNL, "# ") {
+			title = strings.TrimSpace(strings.TrimPrefix(trimmedNL, "# "))
+			continue
+		}
+		out.WriteString(trimmedNL)
+		out.WriteByte('\n')
 	}
 	return title, out.String()
 }
@@ -244,20 +242,29 @@ func describe(body string) string {
 		text := strings.Join(strings.Fields(para), " ")
 		text = mdLink.ReplaceAllString(text, "$1")
 		text = strings.NewReplacer("`", "", "**", "", "_", "").Replace(text)
-		if len(text) > 200 {
-			if i := strings.Index(text[100:], ". "); i >= 0 && i+101 < 240 {
-				text = text[:i+101]
-			} else {
-				text = text[:197] + "…"
+		runes := []rune(text)
+		if len(runes) > 200 {
+			tail := string(runes[100:])
+			if i := strings.Index(tail, ". "); i >= 0 {
+				cand := string(runes[:100]) + tail[:i+1]
+				if len([]rune(cand)) < 240 {
+					return cand
+				}
 			}
+			return string(runes[:197]) + "…"
 		}
 		return text
 	}
 	return ""
 }
 
-// copyImages copies docs/images into the site's public folder.
-func copyImages(docs, dst string) error {
+// copyImages copies docs/images into the images folder of the site's
+// public folder, which it empties first. A link at images is removed, not
+// followed.
+func copyImages(docs string, public *os.Root) error {
+	if err := public.RemoveAll("images"); err != nil {
+		return fmt.Errorf("clear the images in %s: %w", public.Name(), err)
+	}
 	files, err := filepath.Glob(filepath.Join(docs, "images", "*"))
 	if err != nil {
 		return fmt.Errorf("list the images: %w", err)
@@ -267,7 +274,7 @@ func copyImages(docs, dst string) error {
 		if err != nil {
 			return fmt.Errorf("read %s: %w", f, err)
 		}
-		if err := writeFile(filepath.Join(dst, filepath.Base(f)), b); err != nil {
+		if err := writeIn(public, "images/"+filepath.Base(f), b); err != nil {
 			return err
 		}
 	}
@@ -282,9 +289,14 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 		Support string `json:"support"`
 		Program string `json:"program"`
 	}
-	list := make([]agent, 0, len(agents.Table))
-	for _, a := range agents.Table {
-		list = append(list, agent{Title: a.Title, Kind: a.Kind, Support: string(a.Support), Program: a.Binaries[0]})
+	allAgents := agents.All()
+	list := make([]agent, 0, len(allAgents))
+	for _, a := range allAgents {
+		prog := ""
+		if len(a.Binaries) > 0 {
+			prog = a.Binaries[0]
+		}
+		list = append(list, agent{Title: a.Title, Kind: a.Kind, Support: string(a.Support), Program: prog})
 	}
 	files := map[string]any{
 		"pages":   pages,
@@ -292,7 +304,8 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 		"sidebar": nav,
 		"brand": map[string]string{
 			"name": brand.Name, "displayName": brand.DisplayName, "tagline": brand.Tagline,
-			"hostBinary": brand.HostBinary, "envPrefix": brand.EnvPrefix,
+			"hostBinary": brand.HostBinary, "envPrefix": brand.EnvPrefix(),
+			"description": siteDescription,
 		},
 	}
 	for name, v := range files {
@@ -307,11 +320,149 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 	return nil
 }
 
+// githubAlertTag maps GitHub alert keywords (uppercased) to the Starlight
+// container-directive opener placed after the colon fence.
+var githubAlertTag = map[string]string{
+	"NOTE":      "note",
+	"TIP":       "tip",
+	"IMPORTANT": "note[Important]",
+	"WARNING":   "caution[Warning]",
+	"CAUTION":   "danger[Caution]",
+}
+
+// rewriteAlerts converts GitHub Flavored Markdown alert blockquotes
+// (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`)
+// outside fenced code blocks into Starlight aside container directives so
+// GitHub and the docs site both render them. Markdown copies for llms.txt do
+// not call rewriteAlerts and keep the plain GitHub syntax unchanged.
+func rewriteAlerts(md string) string {
+	lines := strings.SplitAfter(md, "\n")
+	var out strings.Builder
+	var fence fenceState
+	for i := 0; i < len(lines); {
+		line := lines[i]
+		if line == "" {
+			i++
+			continue
+		}
+		if fence.step(line) {
+			out.WriteString(line)
+			i++
+			continue
+		}
+		tag, ok := parseAlertHeader(line)
+		if !ok {
+			out.WriteString(line)
+			i++
+			continue
+		}
+		var body []string
+		j := i + 1
+		for j < len(lines) {
+			if lines[j] == "" {
+				j++
+				continue
+			}
+			stripped, q := stripBlockquoteLine(lines[j])
+			if !q {
+				break
+			}
+			body = append(body, stripped)
+			j++
+		}
+		trimmed := trimBlankLines(body)
+		if len(trimmed) == 0 {
+			for k := i; k < j; k++ {
+				out.WriteString(lines[k])
+			}
+			i = j
+			continue
+		}
+		colons := directiveFence(trimmed)
+		out.WriteString(colons + tag + "\n")
+		for _, b := range trimmed {
+			out.WriteString(b + "\n")
+		}
+		out.WriteString(colons + "\n")
+		i = j
+	}
+	return out.String()
+}
+
+func parseAlertHeader(line string) (string, bool) {
+	body, ok := stripBlockquoteLine(line)
+	if !ok {
+		return "", false
+	}
+	s := strings.TrimSpace(body)
+	if !strings.HasPrefix(s, "[!") || !strings.HasSuffix(s, "]") {
+		return "", false
+	}
+	kind := s[2 : len(s)-1]
+	if strings.ContainsAny(kind, "[] \t") {
+		return "", false
+	}
+	tag, ok := githubAlertTag[strings.ToUpper(kind)]
+	return tag, ok
+}
+
+func stripBlockquoteLine(line string) (string, bool) {
+	s := strings.TrimRight(line, "\r\n")
+	lead := 0
+	for lead < len(s) && s[lead] == ' ' {
+		lead++
+	}
+	if lead > 3 || lead >= len(s) || s[lead] != '>' {
+		return "", false
+	}
+	rest := s[lead+1:]
+	switch {
+	case strings.HasPrefix(rest, " "):
+		rest = rest[1:]
+	case strings.HasPrefix(rest, "\t"):
+		rest = "   " + rest[1:]
+	}
+	return rest, true
+}
+
+func trimBlankLines(lines []string) []string {
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	end := len(lines)
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	return lines[start:end]
+}
+
+func directiveFence(body []string) string {
+	n := 3
+	for _, line := range body {
+		lead := 0
+		for lead < len(line) && line[lead] == ' ' {
+			lead++
+		}
+		if lead > 3 || lead >= len(line) || line[lead] != ':' {
+			continue
+		}
+		run := 0
+		for lead+run < len(line) && line[lead+run] == ':' {
+			run++
+		}
+		if run >= n {
+			n = run + 1
+		}
+	}
+	return strings.Repeat(":", n)
+}
+
 func writeFile(dst string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("make %s: %w", filepath.Dir(dst), err)
 	}
-	if err := os.WriteFile(dst, b, 0o644); err != nil { //nolint:gosec // G703: dst is under the output folder named on the command line
+	if err := os.WriteFile(dst, b, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	return nil

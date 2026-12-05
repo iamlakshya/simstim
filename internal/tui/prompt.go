@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // The prompt line (docs/contributing/ux-spec.md 2.3) sits above the keys. "/" searches the
@@ -25,15 +27,16 @@ const (
 )
 
 type promptState struct {
-	mode     promptMode
-	in       input
-	host     string   // where a new session starts
-	sel      int      // the selected search result
-	folders  []string // the host's completions for the folder being typed
-	asked    string   // the folder prefix last asked for
-	starting bool
-	err      error
-	at       time.Time
+	mode         promptMode
+	in           input
+	host         string                   // where a new session starts
+	hostRuleMeta engine.CandidateRuleMeta // rule-derived failover candidates
+	sel          int                      // the selected search result
+	folders      []string                 // the host's completions for the folder being typed
+	asked        string                   // the folder prefix last asked for
+	starting     bool
+	err          error
+	at           time.Time
 }
 
 func (m *Model) openSearch() tea.Cmd {
@@ -42,12 +45,23 @@ func (m *Model) openSearch() tea.Cmd {
 }
 
 func (m *Model) openQuickStart() tea.Cmd {
-	h := m.newSessionHost()
-	if h == nil {
-		m.backToHosts()
-		return m.toast(toastInfo, "Choose a host, then press n.")
+	t := m.resolveNewSessionTarget()
+	if t.err != nil || t.pending {
+		return m.repoOriginBlockedToast(t)
 	}
-	m.prompt = &promptState{mode: promptNew, host: h.name(), in: newInput("", m.defaultAgent(h)+" ~/folder name"), at: m.now()}
+	if t.auto {
+		d := newSessionDialogAuto(m)
+		if t.meta.Source == "rule" {
+			d.hostReason = t.meta.Reason
+		}
+		m.modal = d
+		return nil
+	}
+	if t.h == nil {
+		m.backToHosts()
+		return m.chooseHostFirstToast()
+	}
+	m.prompt = &promptState{mode: promptNew, host: t.h.name(), hostRuleMeta: t.meta, in: newInput("", m.defaultAgent(t.h)+" ~/folder name"), at: m.now()}
 	return nil
 }
 
@@ -139,24 +153,85 @@ func pathWord(w string) bool {
 	return w != "" && (strings.ContainsAny(w[:1], "~/.") || strings.Contains(w, "/"))
 }
 
-// results are the sessions of every host that match the search, the ones
-// that need you first.
-func (m *Model) results() []sessRow {
-	q := ""
-	if m.prompt != nil {
-		q = strings.TrimSpace(m.prompt.in.value())
+// searchCache stores the filtered, sorted cross-host search results until
+// the query, settings, config validity or host session lists change.
+type searchCache struct {
+	valid         bool
+	queryRunes    []rune
+	settings      uint64
+	configInvalid bool
+	stamps        []rowsHostStamp
+	rows          []sessRow
+	hasWall       bool
+}
+
+func (m *Model) searchCacheValid(raw []rune) bool {
+	c := &m.searchCache
+	if !c.valid || !slices.Equal(c.queryRunes, raw) || c.settings != m.settingsApplied ||
+		c.configInvalid != m.configInvalid || len(c.stamps) != len(m.hosts) {
+		return false
 	}
+	for i, h := range m.hosts {
+		if c.stamps[i] != hostStampOf(h) {
+			return false
+		}
+	}
+	return true
+}
+
+// resultsMeta returns the cached search results and whether any row carries a
+// wall mark so searchView renders in O(visible rows).
+func (m *Model) resultsMeta() (rows []sessRow, hasWall bool) {
+	var raw []rune
+	if m.prompt != nil {
+		raw = m.prompt.in.val
+	}
+	if m.searchCacheValid(raw) {
+		return m.searchCache.rows, m.searchCache.hasWall
+	}
+	q := strings.TrimSpace(string(raw))
 	var out []sessRow
 	for _, h := range m.hosts {
 		_, hostHit := fuzzy(q, h.name())
-		for _, s := range h.sessions {
+		for i, s := range h.sessions {
 			if q == "" || hostHit || matchSession(q, s) {
-				out = append(out, sessRow{kind: rowSession, h: h, s: s})
+				out = append(out, m.makeSessRow(h, s, i, false))
+				if !hasWall && rowHasWall(s) {
+					hasWall = true
+				}
 			}
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].s) < rank(out[j].s) })
-	return out
+	stamps := m.searchCache.stamps[:0]
+	for _, h := range m.hosts {
+		stamps = append(stamps, hostStampOf(h))
+	}
+	m.searchCache.queryRunes = append(m.searchCache.queryRunes[:0], raw...)
+	m.searchCache.valid = true
+	m.searchCache.settings = m.settingsApplied
+	m.searchCache.configInvalid = m.configInvalid
+	m.searchCache.stamps = stamps
+	m.searchCache.rows = out
+	m.searchCache.hasWall = hasWall
+	return out, hasWall
+}
+
+// results are the sessions of every host that match the search, the ones
+// that need you first. Results are cached until the query, settings or host
+// session lists change.
+func (m *Model) results() []sessRow {
+	rows, _ := m.resultsMeta()
+	return rows
+}
+
+// openSearchResult closes the search line, selects r on its host, and attaches.
+func (m *Model) openSearchResult(r sessRow) tea.Cmd {
+	m.prompt = nil
+	m.openHost(r.h)
+	m.sel, m.autoSel = r.key(), false
+	m.syncSel()
+	return m.attachSelected()
 }
 
 func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
@@ -186,12 +261,7 @@ func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 			if p.sel >= len(rs) {
 				return nil
 			}
-			r := rs[p.sel]
-			m.prompt = nil
-			m.openHost(r.h)
-			m.sel, m.autoSel = r.key(), false
-			m.syncSel()
-			return m.attachSelected()
+			return m.openSearchResult(rs[p.sel])
 		}
 		if p.in.key(k) {
 			p.sel = 0
@@ -212,6 +282,10 @@ func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "ctrl+f":
 		d := newSessionDialog(m, h)
+		if p.hostRuleMeta.Source == "rule" {
+			d.hostReason = p.hostRuleMeta.Reason
+			d.hostRuleMeta = p.hostRuleMeta
+		}
 		a := quickArgs(p.in.value(), agentsOn(h), m.defaultAgent(h))
 		for i, c := range d.choices {
 			if c.kind == a.Agent {
@@ -227,7 +301,7 @@ func (m *Model) promptKey(k tea.KeyPressMsg) tea.Cmd {
 		a := quickArgs(p.in.value(), agentsOn(h), m.defaultAgent(h))
 		p.starting, p.err = true, nil
 		m.lastAgent[h.name()] = a.Agent
-		return m.startSession(h, startReq{args: a, attach: ks == "enter", line: p})
+		return m.startSession(h, startReq{args: a, attach: ks == "enter", candidateMeta: p.hostRuleMeta, line: p})
 	}
 	if p.in.key(k) {
 		p.err = nil
@@ -246,8 +320,8 @@ func (m *Model) askFolders() tea.Cmd {
 		return nil
 	}
 	p.asked = word
-	name, c, ctx := h.name(), h.conn, m.ctx
-	return func() tea.Msg {
+	name, c := h.name(), h.conn
+	return m.bgCmd(func(ctx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		res, err := c.Folders(cctx, word)
@@ -255,7 +329,7 @@ func (m *Model) askFolders() tea.Cmd {
 			return nil
 		}
 		return foldersMsg{host: name, prefix: word, res: res, quick: true}
-	}
+	})
 }
 
 // promptLine draws the prompt: the host or "search", the text with its
@@ -263,7 +337,17 @@ func (m *Model) askFolders() tea.Cmd {
 func (m *Model) promptLine(w int) string {
 	p := m.prompt
 	if p == nil {
-		return sFaint.Render(glyphPrompt + " / search every host" + sep + "n start a session")
+		var parts []string
+		if k := m.cmdKey("view: search"); k != "" {
+			parts = append(parts, k+" search every host")
+		}
+		if k := m.cmdKey("session: new"); k != "" {
+			parts = append(parts, k+" start a session")
+		}
+		if len(parts) == 0 {
+			return sFaint.Render(glyphPrompt)
+		}
+		return sFaint.Render(glyphPrompt + " " + strings.Join(parts, sep))
 	}
 	label := "search"
 	if p.mode == promptNew {
@@ -281,7 +365,10 @@ func (m *Model) promptLine(w int) string {
 	}
 	// The cursor sits on the completion's first letter.
 	r := []rune(trunc(g, max(room-cells(p.in.value()), 1)))
-	return lead + trunc(p.in.value(), room-len(r)) + sPlain.Reverse(true).Faint(true).Render(string(r[:1])) + sFaint.Render(string(r[1:]))
+	if len(r) == 0 {
+		return lead + p.in.view(room, true)
+	}
+	return lead + trunc(p.in.value(), max(room-cells(string(r)), 0)) + sPlain.Reverse(true).Faint(true).Render(string(r[:1])) + sFaint.Render(string(r[1:]))
 }
 
 func (m *Model) agentsFor(host string) []string {

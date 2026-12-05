@@ -8,10 +8,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
@@ -20,14 +25,19 @@ const install = "Install Lima (https://lima-vm.io/docs/installation/), then run 
 
 // Defaults for a new VM: small, and a sparse disk.
 const (
-	DefaultCPUs      = 2
-	DefaultMemoryGiB = 4
-	DefaultDiskGiB   = 40
+	DefaultCPUs        = 2
+	DefaultMemoryGiB   = 4
+	DefaultDiskGiB     = 40
+	DefaultMemoryBytes = DefaultMemoryGiB << 30
+	DefaultDiskBytes   = DefaultDiskGiB << 30
 	// Template is Lima's Ubuntu LTS template.
 	Template = "template:ubuntu-lts"
 	// DefaultIdleStop is how long a VM idles before it powers itself off.
 	DefaultIdleStop = "30m"
 )
+
+// goos is the operating system of this computer. Tests change it.
+var goos = runtime.GOOS
 
 // Provider makes Lima VMs.
 type Provider struct{}
@@ -39,16 +49,28 @@ func (Provider) Name() string { return "lima" }
 type instance struct {
 	Name          string `json:"name"`
 	Status        string `json:"status"`
+	Dir           string `json:"dir"`
+	VMType        string `json:"vmType"`
 	SSHConfigFile string `json:"sshConfigFile"`
+	SSHAddress    string `json:"sshAddress"`
 	SSHLocalPort  int    `json:"sshLocalPort"`
 	CPUs          int    `json:"cpus"`
 	Memory        int64  `json:"memory"`
 	Disk          int64  `json:"disk"`
+	Config        *struct {
+		NestedVirtualization *bool `json:"nestedVirtualization"`
+		NetworkOpts          struct {
+			HostLoopback *bool `json:"hostLoopback"`
+		} `json:"networkOpts"`
+		Networks []struct {
+			Lima string `json:"lima"`
+		} `json:"networks"`
+	} `json:"config"`
 }
 
 // find returns the instance called name, or nil when there is none.
 func find(ctx context.Context, name string) (*instance, error) {
-	out, err := provider.Exec(ctx, install, "limactl", "list", "--json")
+	out, err := provider.Exec(ctx, install, limaCommand(), "list", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -78,22 +100,38 @@ func parseList(out []byte, name string) (*instance, error) {
 	return nil, nil
 }
 
-// CreateArgs are the limactl arguments that make the VM. --plain turns off
-// the home-folder mount and the forwarding of every guest port to this
-// machine.
-func CreateArgs(inst string, req provider.Request) []string {
-	cpus, mem, disk := req.CPUs, req.MemoryGiB, req.DiskGiB
+// CreateArgs are the limactl arguments that make the VM on the operating
+// system named system, as runtime.GOOS names it. --plain turns off the
+// home-folder mount and the forwarding of every guest port to this machine.
+// On macOS, --vm-type=vz wins over any vmType in the user's default.yaml so
+// that hostLoopback can close the loopback path, and --nested-virt asks Lima
+// to run Apple's own nesting check when the VM starts.
+func CreateArgs(inst string, req provider.Request, system string) []string {
+	cpus, mem, disk := req.CPUs, req.Memory, req.Disk
 	if cpus <= 0 {
 		cpus = DefaultCPUs
 	}
 	if mem <= 0 {
-		mem = DefaultMemoryGiB
+		mem = DefaultMemoryBytes
 	}
 	if disk <= 0 {
-		disk = DefaultDiskGiB
+		disk = DefaultDiskBytes
 	}
-	return []string{"create", "--tty=false", "--name=" + inst, "--plain",
-		fmt.Sprintf("--cpus=%d", cpus), fmt.Sprintf("--memory=%d", mem), fmt.Sprintf("--disk=%d", disk), Template}
+	args := []string{"create", "--tty=false", "--name=" + inst, "--plain"}
+	if system == "darwin" {
+		args = append(args, "--vm-type=vz", "--set=.networkOpts.hostLoopback = false", "--nested-virt")
+	}
+	args = append(args, provisionSetArg())
+	return append(args, fmt.Sprintf("--cpus=%d", cpus), "--memory="+formatGiB(mem), "--disk="+formatGiB(disk), Template)
+}
+
+// formatGiB writes bytes in GiB for limactl's --memory and --disk flags,
+// which take a floating-point number of GiB. Whole GiB print without a point.
+func formatGiB(bytes int64) string {
+	if bytes%(1<<30) == 0 {
+		return strconv.FormatInt(bytes>>30, 10)
+	}
+	return strconv.FormatFloat(float64(bytes)/float64(1<<30), 'f', -1, 32)
 }
 
 // Create makes and starts the VM, and returns the host that reaches it
@@ -103,27 +141,53 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 	if out == nil {
 		out = io.Discard
 	}
+	if err := checkVersion(ctx); err != nil {
+		return client.Host{}, err
+	}
 	inst := provider.MachineName(req.Name)
+	if err := CheckSocketPath(inst); err != nil {
+		return client.Host{}, err
+	}
 	if in, err := find(ctx, inst); err != nil {
 		return client.Host{}, err
 	} else if in != nil {
-		return client.Host{}, &client.UserError{Msg: "Lima already has an instance called " + inst, Hint: "limactl delete " + inst + "   (if you no longer need it), or choose another name"}
+		return client.Host{}, &client.UserError{Msg: "Lima already has an instance called " + inst, Hint: "Pick another name, or delete the instance with " + quotedLimaCommand() + " delete " + client.ShellQuote(inst) + ".", Code: "instance_exists"}
 	}
-	args := CreateArgs(inst, req)
-	fmt.Fprintf(out, "  Creating the VM: limactl %s\n", strings.Join(args, " "))
-	if _, err := provider.Exec(ctx, install, "limactl", args...); err != nil {
+	if goos != "darwin" {
+		fmt.Fprintf(out, "  ! Lima with QEMU cannot stop %s from reaching this machine's loopback services.\n", req.Name)
+		fmt.Fprintf(out, "    Try: Run untrusted work on a remote host: %s host add.\n", brand.Name)
+	}
+	args := CreateArgs(inst, req, goos)
+	fmt.Fprintf(out, "  Creating the VM: limactl %s\n", shellLine(args))
+	if _, err := provider.Exec(ctx, install, limaCommand(), args...); err != nil {
 		return client.Host{}, err
 	}
-	fmt.Fprintf(out, "  Starting it: limactl start %s\n", inst)
-	if _, err := provider.Exec(ctx, install, "limactl", "start", "--tty=false", inst); err != nil {
-		return client.Host{}, err
+	if goos == "darwin" {
+		if err := checkClosed(ctx, inst); err != nil {
+			return client.Host{}, err
+		}
+	}
+	if discarded, err := startNew(ctx, out, req.Name, inst); err != nil {
+		if discarded {
+			return client.Host{}, err
+		}
+		return client.Host{}, rollbackCreate(ctx, inst, false, err)
+	}
+	autostartMode := ""
+	if req.Autostart != "" && req.Autostart != AutostartOff {
+		var aerr error
+		autostartMode, aerr = EnableAutostart(ctx, out, inst, req.Autostart, req.AutostartExplicit, req.Interactive)
+		if aerr != nil {
+			return client.Host{}, rollbackCreate(ctx, inst, true, aerr)
+		}
 	}
 	in, err := find(ctx, inst)
 	if err != nil {
-		return client.Host{}, err
+		return client.Host{}, rollbackCreate(ctx, inst, autostartMode != "", err)
 	}
 	if in == nil || in.SSHConfigFile == "" {
-		return client.Host{}, fmt.Errorf("limactl did not report the SSH config of %s", inst)
+		err := fmt.Errorf("limactl did not report the SSH config of %s", inst)
+		return client.Host{}, rollbackCreate(ctx, inst, autostartMode != "", err)
 	}
 	idle := req.IdleStop
 	if idle == "" {
@@ -131,8 +195,64 @@ func (Provider) Create(ctx context.Context, req provider.Request) (client.Host, 
 	}
 	return client.Host{
 		Name: req.Name, SSH: sshAlias(inst), SSHConfig: in.SSHConfigFile,
-		Machine: &client.Machine{Provider: "lima", ID: inst, IdleStop: idle},
+		Machine: &client.Machine{Provider: "lima", ID: inst, IdleStop: idle, Autostart: autostartMode},
 	}, nil
+}
+
+// shellLine is args as they would be typed in a shell, for the progress
+// lines.
+func shellLine(args []string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = client.ShellQuote(a)
+	}
+	return strings.Join(q, " ")
+}
+
+// rollbackCreate tears down a half-created VM (and any autostart registration)
+// when Create fails before handing the host over. When ctx is already cancelled,
+// cancellation cleanup belongs to the caller (onboard.Create). Any cleanup
+// error is joined alongside origErr so callers keep the original error type.
+func rollbackCreate(ctx context.Context, inst string, disableAutostart bool, origErr error) error {
+	if ctx.Err() != nil {
+		return origErr
+	}
+	var cleanErrs []error
+	if disableAutostart {
+		if err := DisableAutostart(ctx, inst); err != nil {
+			cleanErrs = append(cleanErrs, err)
+		}
+	}
+	if _, err := provider.Exec(ctx, install, limaCommand(), "delete", "--force", inst); err != nil {
+		cleanErrs = append(cleanErrs, err)
+	}
+	if len(cleanErrs) == 0 {
+		return origErr
+	}
+	return fmt.Errorf("%w (also failed to clean up %s: %w)", origErr, inst, errors.Join(cleanErrs...))
+}
+
+// discard deletes a VM that Create made but cannot hand over, so that no
+// VM is left that no host names. The error says what went wrong, and hint
+// what to try next (an imperative sentence ending with a full stop).
+func discard(ctx context.Context, inst, problem, hint string) error {
+	if _, err := provider.Exec(ctx, install, limaCommand(), "delete", "--force", inst); err != nil {
+		return &client.UserError{
+			Msg:  fmt.Sprintf("%s, and host create could not delete it: %v", problem, err),
+			Hint: "Run " + quotedLimaCommand() + " delete --force " + client.ShellQuote(inst) + ", then " + lowerLead(hint),
+			Code: "lima_vm",
+		}
+	}
+	return &client.UserError{Msg: problem + ", so host create deleted it", Hint: hint, Code: "lima_vm"}
+}
+
+// lowerLead lowercases a leading ASCII capital letter when joining an
+// imperative sentence after ", then ".
+func lowerLead(s string) string {
+	if len(s) > 0 && s[0] >= 'A' && s[0] <= 'Z' {
+		return string(s[0]+'a'-'A') + s[1:]
+	}
+	return s
 }
 
 // sshAlias is the Host that Lima's ssh.config defines for an instance.
@@ -143,11 +263,28 @@ func (Provider) Open(h client.Host) (client.Lifecycle, error) {
 	return &vm{h: h, inst: h.Machine.ID}, nil
 }
 
+// WaitReady waits until h's Lima VM is running and its SSH port answers,
+// returning h with its refreshed SSHConfig path.
+func (Provider) WaitReady(ctx context.Context, h client.Host) (client.Host, error) {
+	if h.Machine == nil || h.Machine.ID == "" {
+		return h, nil
+	}
+	in, err := waitReady(ctx, h.Machine.ID, "")
+	if err != nil {
+		return client.Host{}, err
+	}
+	if in != nil && in.SSHConfigFile != "" {
+		h.SSHConfig = in.SSHConfigFile
+	}
+	return h, nil
+}
+
 type vm struct {
 	h    client.Host
 	inst string
-	// last is what Status last read while the VM was running, so that
+	// mu guards last, which Status updates while the VM is running so that
 	// Transport need not ask again.
+	mu   sync.Mutex
 	last *instance
 }
 
@@ -162,7 +299,9 @@ func (v *vm) Status(ctx context.Context) (string, error) {
 	}
 	st := state(in.Status)
 	if st == client.MachineRunning {
+		v.mu.Lock()
 		v.last = in
+		v.mu.Unlock()
 	}
 	return st, nil
 }
@@ -180,23 +319,25 @@ func state(s string) string {
 
 // Start boots the VM and returns when Lima says SSH works.
 func (v *vm) Start(ctx context.Context) error {
-	_, err := provider.Exec(ctx, install, "limactl", "start", "--tty=false", v.inst)
-	return err
+	return startVM(ctx, v.inst)
 }
 
 // Stop shuts the VM down. Its disk stays.
 func (v *vm) Stop(ctx context.Context) error {
-	_, err := provider.Exec(ctx, install, "limactl", "stop", v.inst)
+	_, err := provider.Exec(ctx, install, limaCommand(), "stop", v.inst)
 	return err
 }
 
-// Destroy deletes the VM and its disk.
+// Destroy unregisters any autostart entry, then deletes the VM and its disk.
 func (v *vm) Destroy(ctx context.Context) error {
+	if err := DisableAutostart(ctx, v.inst); err != nil {
+		return err
+	}
 	in, err := find(ctx, v.inst)
 	if err != nil || in == nil {
 		return err
 	}
-	_, err = provider.Exec(ctx, install, "limactl", "delete", "--force", v.inst)
+	_, err = provider.Exec(ctx, install, limaCommand(), "delete", "--force", v.inst)
 	return err
 }
 
@@ -205,9 +346,15 @@ func (v *vm) Destroy(ctx context.Context) error {
 // because Lima may pick a new local port.
 func (v *vm) Transport(ctx context.Context, interactive bool) (client.Transport, error) {
 	h := v.h
+	v.mu.Lock()
 	in := v.last
+	v.mu.Unlock()
 	if in == nil {
-		in, _ = find(ctx, v.inst)
+		var err error
+		in, err = find(ctx, v.inst)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if in != nil && in.SSHConfigFile != "" {
 		h.SSHConfig = in.SSHConfigFile

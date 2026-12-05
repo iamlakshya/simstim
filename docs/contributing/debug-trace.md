@@ -60,8 +60,8 @@ It prints one line for each step, with the count, p50, p90, p99 and the largest 
 | total: stdin read to echo written | The whole echo, as you see it |
 | host: bridge read to holder read | The hop from the bridge to the holder's socket |
 | host: wait for the lock in input() | The holder's lock, before the key's PTY write |
-| host: holder read to PTY write end | The lock wait and the PTY write together |
-| host: PTY write end to next PTY read | The agent's reply: it reads the key, draws, and writes |
+| host: holder read to PTY write | The lock wait and input work before the PTY write |
+| host: PTY write to next PTY read | The PTY write and the agent's reply: it reads the key, draws, and writes |
 | network: round trip of a key, without the host | The key's round trip minus the time on the host. It needs no clock offset. |
 | network: key sent to bridge read (clock offset) | The way up |
 | network: next PTY read to echo arrived (clock offset) | The way down, with the holder's output path |
@@ -115,7 +115,7 @@ A file keeps the records of the categories that are on. The records about debug 
 | Client | `key` | A `TInput` frame is written | `trace`, `key`, `read`, `n`, `write` |
 | Client | `echo` | The first output after a key is written to the terminal | `trace`, `key`, `recv` (when the frame arrived), `n` |
 | Client | `ping` | A pong arrives | `trace`, `ping`, `rtt`, `host`, `offset` |
-| Host | `key` | The PTY write of a key ends | `trace`, `key`, `n`, `bridge` and `recv` (when the bridge and the holder read it), `wait` |
+| Host | `key` | The PTY write of a key starts | `trace`, `key`, `n`, `bridge` and `recv` (when the bridge and the holder read it), `wait` |
 | Host | `read` | A read of the agent's output returns, before the holder asks for its lock | `n`, `wait`, `hold`, `feed`, and `trace` and `key` on the first read after a key |
 | Host | `tick` | The status tick asks for the lock | `wait`, `hold` |
 | Host | `sample` | Once a second | `mem`: `memory.current`, `memory.peak`, four `memory.stat` counters, `memory.events`, and the `total` of each line of `memory.pressure` and `cpu.pressure`, in ns |

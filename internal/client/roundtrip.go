@@ -44,7 +44,7 @@ func (c *Conn) RoundTrip(ctx context.Context) (time.Duration, error) {
 	if c.noPong.Load() {
 		return c.listTime(ctx)
 	}
-	p, err := c.sendTimedPing()
+	p, err := c.sendTimedPing(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -57,7 +57,7 @@ func (c *Conn) RoundTrip(ctx context.Context) (time.Duration, error) {
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	case <-c.done:
-		return 0, ErrClosed
+		return 0, c.closedErr()
 	case <-wait.C:
 	}
 	// No pong yet: a slow link, or a bridge that does not answer pings.
@@ -86,8 +86,13 @@ func (c *Conn) listTime(ctx context.Context) (time.Duration, error) {
 	return measured(time.Since(start)), nil
 }
 
-// sendTimedPing sends a timed ping that RoundTrip waits for.
-func (c *Conn) sendTimedPing() (timedPing, error) {
+// sendTimedPing sends a timed ping that RoundTrip waits for, honouring ctx
+// cancellation while waiting for the writer turn or if the transport write
+// itself stalls.
+func (c *Conn) sendTimedPing(ctx context.Context) (timedPing, error) {
+	if err := ctx.Err(); err != nil {
+		return timedPing{}, err
+	}
 	p := timedPing{id: c.nextTimedPing.Add(1) | timedPingBit, pong: make(chan time.Time, 1)}
 	c.mu.Lock()
 	if c.err != nil {
@@ -100,11 +105,56 @@ func (c *Conn) sendTimedPing() (timedPing, error) {
 	c.timedPings[p.id] = p.pong
 	c.mu.Unlock()
 	p.sent = time.Now()
-	if err := c.w.Write(proto.TPing, proto.EncodePing(p.id)); err != nil {
+
+	if err := c.writeFrameCtx(ctx, func() error {
+		return c.w.WriteCtx(ctx, proto.TPing, proto.EncodePing(p.id))
+	}); err != nil {
 		c.dropTimedPing(p.id)
-		return timedPing{}, ErrClosed
+		return timedPing{}, err
 	}
 	return p, nil
+}
+
+// writeFrameCtx writes one frame via fn while respecting ctx cancellation and
+// c.done even if the underlying transport write stalls. If ctx expires while
+// the write stays blocked past a brief turn-release grace window, it aborts
+// the wedged transport via abortWrite and joins the writer goroutine before
+// returning.
+func (c *Conn) writeFrameCtx(ctx context.Context, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- fn()
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return c.closedErr()
+		}
+		return nil
+	case <-ctx.Done():
+		// Allow WriteCtx to return cleanly when it was only waiting on the
+		// writer turn; if the underlying transport write itself is stalled,
+		// tear down the wedged pipe so the writer goroutine unblocks and joins.
+		grace := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-writeDone:
+			grace.Stop()
+		case <-grace.C:
+			c.abortWrite()
+			<-writeDone
+		}
+		return ctx.Err()
+	case <-c.done:
+		c.abortWrite()
+		<-writeDone
+		return c.closedErr()
+	}
 }
 
 // dropTimedPing stops waiting for a timed ping's pong.

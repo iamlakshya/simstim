@@ -53,35 +53,52 @@ func laptopValues() Values {
 // name, the jump hosts, the user and the identity files. That runs no
 // connection.
 func (b *builder) configValues(ctx context.Context) {
-	hosts, err := client.LoadHosts()
-	if err != nil {
-		return
-	}
-	for _, h := range hosts {
-		b.vals.Hosts = append(b.vals.Hosts, h.Name, h.SSH)
-		if h.Machine != nil && !strings.Contains(h.Machine.ID, "/") {
-			b.vals.Hosts = append(b.vals.Hosts, h.Machine.ID)
-		}
-		if h.Machine == nil && h.SSH != "" {
-			b.sshValues(ctx, h)
-		}
-	}
+	b.res.Notes = append(b.res.Notes, collectConfigValues(ctx, &b.vals)...)
 }
 
-// sshValues adds the values of `ssh -G` for a host.
 func (b *builder) sshValues(ctx context.Context, h client.Host) {
-	vals, err := (&client.SSH{Host: h}).ConfigValues(ctx)
+	b.res.Notes = append(b.res.Notes, collectSSHValues(ctx, h, &b.vals)...)
+}
+
+func collectConfigValues(ctx context.Context, vals *Values) []string {
+	hosts, err := client.StoreFromContext(ctx).LoadHosts()
 	if err != nil {
-		return
+		return []string{"could not read hosts.toml, so saved host names and SSH values may not be replaced"}
 	}
-	b.vals.Hosts = append(b.vals.Hosts, vals["hostname"]...)
-	b.vals.Users = append(b.vals.Users, vals["user"]...)
-	b.vals.Keys = append(b.vals.Keys, vals["identityfile"]...)
-	for _, j := range vals["proxyjump"] {
-		if j != "none" {
-			b.vals.Hosts = append(b.vals.Hosts, strings.Split(j, ",")...)
+	var notes []string
+	for _, h := range hosts {
+		vals.Hosts = append(vals.Hosts, h.Name, h.SSH)
+		if h.Machine != nil && !strings.Contains(h.Machine.ID, "/") {
+			vals.Hosts = append(vals.Hosts, h.Machine.ID)
+		}
+		if h.Machine == nil && h.SSH != "" {
+			notes = append(notes, collectSSHValues(ctx, h, vals)...)
 		}
 	}
+	return notes
+}
+
+// collectSSHValues adds the values of `ssh -G` for a host. When ssh's answer
+// cannot be read to its end, it adds the values before that point, and a
+// note, as the values after it are not replaced.
+func collectSSHValues(ctx context.Context, h client.Host, dst *Values) []string {
+	vals, err := (&client.SSH{Host: h, Store: client.StoreFromContext(ctx)}).ConfigValues(ctx)
+	if err != nil && vals == nil {
+		return []string{"ssh -G failed for a host, so some of its SSH values may not be replaced"}
+	}
+	var notes []string
+	if err != nil {
+		notes = append(notes, "ssh -G for a host printed more than the bundle reads, so some of its values may not be replaced")
+	}
+	dst.Hosts = append(dst.Hosts, vals["hostname"]...)
+	dst.Users = append(dst.Users, vals["user"]...)
+	dst.Keys = append(dst.Keys, vals["identityfile"]...)
+	for _, j := range vals["proxyjump"] {
+		if j != "none" {
+			dst.Hosts = append(dst.Hosts, strings.Split(j, ",")...)
+		}
+	}
+	return notes
 }
 
 // hostFacts reads what the bundle needs from the host before it writes
@@ -102,9 +119,25 @@ func (b *builder) hostFacts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var sessionSecrets []string
 	for _, s := range sessions {
 		b.vals.Sessions = append(b.vals.Sessions, s.Name)
 		b.vals.Folders = append(b.vals.Folders, s.Cwd)
+		sessionSecrets = append(sessionSecrets, s.Secrets...)
+	}
+	if b.o.Host != nil {
+		settings, warn := client.StoreFromContext(ctx).LoadSettingsChecked()
+		if warn != "" {
+			b.res.Notes = append(b.res.Notes, "could not read config.toml ("+warn+"), so configured secret values may not be replaced")
+		}
+		vals, secWarns, serr := client.ResolveHostSecretValuesWithWarnings(ctx, settings, *b.o.Host, sessionSecrets)
+		if serr != nil {
+			return serr
+		}
+		b.vals.Secrets = append(b.vals.Secrets, vals...)
+		if sw := client.FormatUnresolvedSecretWarning(secWarns); sw != "" {
+			b.res.Notes = append(b.res.Notes, sw)
+		}
 	}
 	var ids []string
 	if b.o.Session != "" {
@@ -113,6 +146,8 @@ func (b *builder) hostFacts(ctx context.Context) error {
 			return err
 		}
 		ids = []string{s.ID}
+		// A hint from here on names the session by its ID (again).
+		b.found = s.ID
 	}
 	if b.col, err = b.conn.DebugCollect(ctx, ids, len(ids) == 0); err != nil {
 		return err
@@ -167,8 +202,12 @@ var sshPaths = []sshPath{
 // known hosts in an ssh -v log, but the usual ones and the client's own: a
 // file kept in a project's folder names the project.
 func hideConfigPaths(log []byte, homes []string) []byte {
+	return hideConfigPathsInDir(log, homes, client.ConfigDir())
+}
+
+func hideConfigPathsInDir(log []byte, homes []string, configDir string) []byte {
 	usual := func(p string, names []string) bool {
-		if strings.HasPrefix(p, "/etc/ssh/") || strings.HasPrefix(p, client.ConfigDir()+"/ssh/") || placeholderRe.MatchString(p) {
+		if strings.HasPrefix(p, "/etc/ssh/") || (configDir != "" && strings.HasPrefix(p, configDir+"/ssh/")) || placeholderRe.MatchString(p) {
 			return true
 		}
 		for _, n := range names {
@@ -196,7 +235,7 @@ var verboseLog = func(ctx context.Context, h client.Host) ([]byte, error) {
 	if h.Machine != nil {
 		return nil, fmt.Errorf("%s is reached through its provider, not SSH", h.Name)
 	}
-	return (&client.SSH{Host: h}).VerboseLog(ctx)
+	return (&client.SSH{Host: h, Store: client.StoreFromContext(ctx)}).VerboseLog(ctx)
 }
 
 // sshFacts runs one ssh -v connection, for host/ssh.log, and adds the
@@ -207,7 +246,7 @@ func (b *builder) sshFacts(ctx context.Context) {
 		b.res.Notes = append(b.res.Notes, "no ssh -v log: "+err.Error())
 		return
 	}
-	b.sshLog = hideConfigPaths(dropSecretLines(log), b.vals.Homes)
+	b.sshLog = hideConfigPathsInDir(dropSecretLines(log), b.vals.Homes, client.StoreFromContext(ctx).ConfigDir())
 	for _, m := range keyRe.FindAllSubmatch(b.sshLog, -1) {
 		b.vals.Keys = append(b.vals.Keys, string(m[1]))
 	}
@@ -217,22 +256,73 @@ func (b *builder) sshFacts(ctx context.Context) {
 // whose names the debug mode gives them, and the debug files outside it
 // that outside.txt lists.
 func (b *builder) laptopFiles(ctx context.Context) error {
-	if err := b.put("laptop/doctor.txt", doctorText()); err != nil { //nolint:contextcheck // doctor's local checks take no context: they read files and run ssh -V
+	st := client.StoreFromContext(ctx)
+	if err := b.put("laptop/doctor.txt", doctorText(st)); err != nil { //nolint:contextcheck // doctor's local checks take no context: they read files and run ssh -V
 		return err
 	}
-	dir := client.DebugDir()
-	entries, _ := os.ReadDir(dir)
+	dir := st.DebugDir()
+	if err := b.laptopDebugFilesWithLimits(ctx, dir, maxHostFiles, maxHostBytes); err != nil {
+		return err
+	}
+	return b.outsideFiles(ctx, dir)
+}
+
+func (b *builder) laptopDebugFilesWithLimits(ctx context.Context, dir string, maxFiles int, maxBytes int64) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			b.res.Notes = append(b.res.Notes, "could not read the laptop debug folder ("+err.Error()+"), so its debug files were left out")
+		}
+		return nil
+	}
+	examined := 0
+	var total int64
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read the laptop's files: %w", err)
 		}
-		if diag.IsDebugName(e.Name()) {
-			if err := b.putFile("laptop/"+e.Name(), filepath.Join(dir, e.Name())); err != nil {
-				return err
-			}
+		if !diag.IsDebugName(e.Name()) {
+			continue
+		}
+		name := "laptop/" + e.Name()
+		p := filepath.Join(dir, e.Name())
+		if examined >= maxFiles {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: p, Why: fmt.Sprintf("the laptop's debug files reached the bundle's limit of %d files", maxFiles)})
+			b.res.Notes = append(b.res.Notes, fmt.Sprintf("laptop debug files reached the bundle's limit of %d files, so later ones were left out", maxFiles))
+			return nil
+		}
+		if total >= maxBytes {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: p, Why: "the laptop's debug files reached the bundle's size limit"})
+			b.res.Notes = append(b.res.Notes, "laptop debug files reached the bundle's size limit, so later ones were left out")
+			return nil
+		}
+		examined++
+		stop, err := b.putLaptopFile(name, p, maxBytes, &total)
+		if err != nil {
+			return err
+		}
+		if stop {
+			return nil
 		}
 	}
-	return b.outsideFiles(ctx, dir)
+	return nil
+}
+
+func (b *builder) putLaptopFile(name, path string, maxBytes int64, total *int64) (bool, error) {
+	rem := maxBytes - *total
+	limit := min(maxFile, rem)
+	data, err := diag.ReadPlain(path, limit)
+	if err != nil {
+		if errors.Is(err, diag.ErrTooLarge) && rem < maxFile {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: "the laptop's debug files reached the bundle's size limit"})
+			b.res.Notes = append(b.res.Notes, "laptop debug files reached the bundle's size limit, so later ones were left out")
+			return true, nil
+		}
+		b.res.Left = append(b.res.Left, Left{Name: name, From: path, Why: readLaptopWhy(err)})
+		return false, nil
+	}
+	*total += int64(len(data))
+	return false, b.put(name, data)
 }
 
 // outsideFiles adds the debug files outside the debug folder that
@@ -241,43 +331,91 @@ func (b *builder) laptopFiles(ctx context.Context) error {
 // start with a record of the debug mode: --debug-file can name a file of
 // the user's own, and the client then adds its records to that file.
 func (b *builder) outsideFiles(ctx context.Context, dir string) error {
-	list, _ := diag.ReadPlain(filepath.Join(dir, diag.OutsideList), 1<<20)
+	return b.outsideFilesWithLimits(ctx, dir, maxHostFiles, maxHostBytes)
+}
+
+func (b *builder) outsideFilesWithLimits(ctx context.Context, dir string, maxFiles int, maxBytes int64) error {
+	list, err := diag.ReadPlain(filepath.Join(dir, diag.OutsideList), 1<<20)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			b.res.Notes = append(b.res.Notes, "could not read outside.txt ("+err.Error()+"), so outside debug files were left out")
+		}
+		return nil
+	}
 	n := 0
+	examined := 0
+	var total int64
+	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(list))
 	for sc.Scan() {
 		p := strings.TrimSpace(sc.Text())
-		if !filepath.IsAbs(p) {
+		if !filepath.IsAbs(p) || seen[p] {
 			continue
 		}
+		seen[p] = true
 		n++
-		for i, q := range []string{p, p + ".1"} {
-			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("read the laptop's files: %w", err)
-			}
-			if _, err := os.Lstat(q); err != nil {
-				continue
-			}
-			name := fmt.Sprintf("laptop/outside/%d.jsonl", n)
-			if i == 1 {
-				name += ".1"
-			}
-			data, why := readLaptop(q)
-			if why == "" && !isRecords(data) {
-				why = "it holds more than records of the debug mode"
-			}
-			// Only whole lines go: what follows the last line break is a
-			// record still being written, or something else.
-			data = data[:bytes.LastIndexByte(data, '\n')+1]
-			if why != "" {
-				b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: why})
-				continue
-			}
-			if err := b.put(name, data); err != nil {
-				return err
-			}
+		stop, err := b.addOutsidePair(ctx, p, n, maxFiles, maxBytes, &examined, &total)
+		if err != nil {
+			return err
+		}
+		if stop {
+			return nil
 		}
 	}
+	if err := sc.Err(); err != nil {
+		b.res.Notes = append(b.res.Notes, "could not read all of outside.txt, so some outside debug files may be left out")
+	}
 	return nil
+}
+
+func (b *builder) addOutsidePair(ctx context.Context, p string, n, maxFiles int, maxBytes int64, examined *int, total *int64) (stop bool, err error) {
+	for i, q := range []string{p, p + ".1"} {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("read the laptop's files: %w", err)
+		}
+		if _, err := os.Lstat(q); err != nil {
+			continue
+		}
+		name := fmt.Sprintf("laptop/outside/%d.jsonl", n)
+		if i == 1 {
+			name += ".1"
+		}
+		if *examined >= maxFiles {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: fmt.Sprintf("the laptop's outside files reached the bundle's limit of %d files", maxFiles)})
+			b.res.Notes = append(b.res.Notes, fmt.Sprintf("outside debug files reached the bundle's limit of %d files, so later ones were left out", maxFiles))
+			return true, nil
+		}
+		if *total >= maxBytes {
+			b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: "the laptop's outside files reached the bundle's size limit"})
+			b.res.Notes = append(b.res.Notes, "outside debug files reached the bundle's size limit, so later ones were left out")
+			return true, nil
+		}
+		*examined++
+		if err := b.addOutsideFile(name, q, maxBytes, total); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (b *builder) addOutsideFile(name, q string, maxBytes int64, total *int64) error {
+	data, why := readLaptop(q)
+	if why == "" && !isRecords(data) {
+		why = "it holds more than records of the debug mode"
+	}
+	// Only whole lines go: what follows the last line break is a
+	// record still being written, or something else.
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
+	if why != "" {
+		b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: why})
+		return nil
+	}
+	if *total+int64(len(data)) > maxBytes {
+		b.res.Left = append(b.res.Left, Left{Name: name, From: q, Why: "the laptop's outside files reached the bundle's size limit"})
+		return nil
+	}
+	*total += int64(len(data))
+	return b.put(name, data)
 }
 
 // isRecords reports whether each whole line of data is a record of the
@@ -302,16 +440,6 @@ func isRecords(data []byte) bool {
 	return len(lines) > 0
 }
 
-// putFile reads a file of the laptop, and puts it in the bundle.
-func (b *builder) putFile(name, path string) error {
-	data, why := readLaptop(path)
-	if why != "" {
-		b.res.Left = append(b.res.Left, Left{Name: name, Why: why})
-		return nil
-	}
-	return b.put(name, data)
-}
-
 // readLaptop reads a file of the laptop, or says why it cannot, without
 // its path: a path can name a project. It reads only a regular file with
 // one name, and follows no link: a link in place of a debug file must not
@@ -319,19 +447,23 @@ func (b *builder) putFile(name, path string) error {
 func readLaptop(path string) ([]byte, string) {
 	data, err := diag.ReadPlain(path, maxFile)
 	if err != nil {
-		for errors.Unwrap(err) != nil {
-			err = errors.Unwrap(err)
-		}
-		return nil, "cannot read it: " + err.Error()
+		return nil, readLaptopWhy(err)
 	}
 	return data, ""
 }
 
+func readLaptopWhy(err error) string {
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	return "cannot read it: " + err.Error()
+}
+
 // doctorText is what `doctor` prints about this computer.
-func doctorText() []byte {
+func doctorText(st *client.Store) []byte {
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "# %s doctor, %s %s\n", brand.Name, brand.Name, version.Version)
-	for _, c := range client.LocalChecks() {
+	for _, c := range st.LocalChecks() {
 		mark := "✓"
 		if !c.OK {
 			mark = "✕"
@@ -341,7 +473,7 @@ func doctorText() []byte {
 			fmt.Fprintf(&out, "  fix: %s\n", c.Fix)
 		}
 	}
-	for _, f := range client.LocalFixes(false, nil) {
+	for _, f := range st.LocalFixes(false, nil) {
 		fmt.Fprintf(&out, "✕ %s\n", f.Problem)
 	}
 	return out.Bytes()

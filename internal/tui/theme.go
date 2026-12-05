@@ -82,6 +82,7 @@ const (
 	spinEvery      = 90 * time.Millisecond
 	refreshEvery   = 2 * time.Second  // the lists, and a ping to each host
 	latencyEvery   = 10 * time.Second // the round trips' numbers change
+	factsEvery     = 10 * time.Second // each online host's sandbox room and facts
 	previewDelay   = 120 * time.Millisecond
 	activityEvery  = 1500 * time.Millisecond
 	toastLife      = 4 * time.Second

@@ -122,16 +122,26 @@ func (f *Flow) Toggle(i int) {
 }
 
 // Choose ticks the agents in a comma-separated list, the value of --agents.
-// "shell", which is always there, and "none" install nothing.
+// Built-in shell rows (which need no install) and "none" install nothing.
 func (f *Flow) Choose(list string) error {
-	for _, k := range strings.Split(list, ",") {
+	for item, k := range strings.Split(list, ",") {
 		k = strings.TrimSpace(k)
-		if k == "" || k == "none" || k == "shell" {
+		if k == "" || k == "none" {
+			continue
+		}
+		if ag, ok := agents.Find(k); ok && ag.IsShell {
 			continue
 		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.Agent.Kind == k })
 		if i < 0 {
-			return &client.UserError{Msg: fmt.Sprintf("there is no agent called %q to install", k), Hint: brand.Name + " agents ls   (the first column names each agent)"}
+			known := make([]string, len(f.Items))
+			for j, it := range f.Items {
+				known[j] = it.Agent.Kind
+			}
+			return &client.UnknownNameError{
+				UserError: &client.UserError{Msg: fmt.Sprintf("there is no agent called %q to install", k), Hint: brand.Name + " agents ls (the first column names each agent)", Code: "agent_not_found", Kind: client.KindNotFound},
+				Name:      k, Known: known, Item: item,
+			}
 		}
 		f.Items[i].Chosen = true
 	}
@@ -168,7 +178,7 @@ func (f *Flow) Start() {
 func (f *Flow) Next() Action {
 	f.Start()
 	if len(f.installs) > 0 {
-		a, _ := agents.Find(f.installs[0])
+		a := f.agent(f.installs[0])
 		return Action{Kind: ActInstall, Agent: a, Args: InstallArgs(a), N: f.installN - len(f.installs) + 1, Of: f.installN}
 	}
 	if f.logins == nil && !f.NoLogin {
@@ -181,11 +191,19 @@ func (f *Flow) Next() Action {
 		f.loginsAt = len(f.logins)
 	}
 	if len(f.logins) > 0 {
-		a, _ := agents.Find(f.logins[0])
+		a := f.agent(f.logins[0])
 		args, _ := LoginArgs(a)
 		return Action{Kind: ActLogin, Agent: a, Args: args, N: f.loginsAt - len(f.logins) + 1, Of: f.loginsAt}
 	}
 	return Action{Kind: ActDone}
+}
+
+func (f *Flow) agent(kind string) agents.Agent {
+	if it := f.item(kind); it.Agent.Kind != "" {
+		return it.Agent
+	}
+	a, _ := agents.Find(kind)
+	return a
 }
 
 // NeedsLogin reports whether an item is installed and ready to start, but
@@ -201,9 +219,10 @@ func NeedsLogin(it Item) bool {
 func (f *Flow) Done(a Action, checks []api.AgentCheck, ended bool) {
 	f.update(checks)
 	it := f.item(a.Agent.Kind)
-	session := f.Host + "/" + a.Args.Name
+	// A command names the session by its ID, or quoted (client.CommandTarget).
+	session := client.CommandTarget(f.Host, a.Args.Name)
 	if a.Session != "" {
-		session = f.Host + "/" + a.Session
+		session = client.CommandTarget(f.Host, a.Session)
 	}
 	switch a.Kind {
 	case ActInstall:
@@ -324,25 +343,41 @@ func (f *Flow) FirstAgent() string {
 // with FirstAgent.
 func (f *Flow) FirstSession() string {
 	if a := f.FirstAgent(); a != "" {
-		return fmt.Sprintf("%s new %s --agent %s", brand.Name, f.Host, a)
+		return fmt.Sprintf("%s run --host %s %s", brand.Name, client.ShellWord(f.Host), a)
 	}
-	return fmt.Sprintf("%s new %s", brand.Name, f.Host)
+	return fmt.Sprintf("%s new %s", brand.Name, client.ShellWord(f.Host))
 }
 
 // InstallArgs start an agent's official installer in a session named
-// install-<agent>, so the user sees its output and can answer it.
+// install-<agent>, so the user sees its output and can answer it. Installers
+// modify host binaries outside any sandbox, so they run at wall "none"
+// recorded as a downgrade without needing --downgrade (cli-spec 12, Q97).
 func InstallArgs(a agents.Agent) client.NewArgs {
-	return client.NewArgs{Name: "install-" + a.Kind, Cwd: "~", Argv: []string{"/bin/sh", "-c", a.Setup.Install}, Setup: api.SetupSkip}
+	return client.NewArgs{
+		Name:      "install-" + a.Kind,
+		Cwd:       "~",
+		Argv:      []string{"/bin/sh", "-c", a.Setup.Install},
+		Setup:     api.SetupSkip,
+		Wall:      api.LevelNone,
+		Downgrade: true,
+	}
 }
 
 // LoginArgs start an agent's own login in a session named login-<agent>. An
 // agent whose first start is its login starts as itself. The product never
-// sees or handles the login.
+// sees or handles the login. Logins modify host credential files outside any
+// sandbox, so they run at wall "none" recorded as a downgrade (cli-spec 12).
 func LoginArgs(a agents.Agent) (client.NewArgs, bool) {
 	if a.Setup == nil || a.Setup.Login == "" {
 		return client.NewArgs{}, false
 	}
-	args := client.NewArgs{Name: "login-" + a.Kind, Cwd: "~", Setup: api.SetupSkip}
+	args := client.NewArgs{
+		Name:      "login-" + a.Kind,
+		Cwd:       "~",
+		Setup:     api.SetupSkip,
+		Wall:      api.LevelNone,
+		Downgrade: true,
+	}
 	if a.Setup.Login == a.Binaries[0] {
 		args.Agent = a.Kind
 	} else {
@@ -351,16 +386,21 @@ func LoginArgs(a agents.Agent) (client.NewArgs, bool) {
 	return args, true
 }
 
-// LoginCommand is the command that starts an agent's own login in a new
-// session on host. An agent whose login is its first start starts as itself.
+// LoginCommand is the command that starts an agent's own login in a session
+// on host, as LoginArgs starts it: agents login
+// (docs/contributing/cli-spec.md 12.3). It is "" for an agent without a
+// login of its own.
 func LoginCommand(host string, a agents.Agent) string {
 	if a.Setup == nil || a.Setup.Login == "" {
 		return ""
 	}
-	if a.Setup.Login == a.Binaries[0] {
-		return fmt.Sprintf("%s new %s --agent %s", brand.Name, host, a.Kind)
-	}
-	return fmt.Sprintf("%s new %s -- %s", brand.Name, host, a.Setup.Login)
+	return fmt.Sprintf("%s agents login %s %s", brand.Name, a.Kind, host)
+}
+
+// InstallCommand is the command that installs an agent on host with its
+// vendor's installer.
+func InstallCommand(host, kind string) string {
+	return fmt.Sprintf("%s agents install %s %s", brand.Name, kind, host)
 }
 
 // Log is what a guided setup changed, in order, so that a stop at any step

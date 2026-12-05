@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -77,6 +79,25 @@ func TestNtfy(t *testing.T) {
 	}
 	if title := r.header.Get("Title"); !strings.Contains(title, "box") {
 		t.Errorf("title = %q", title)
+	}
+	if got := r.header.Get("Click"); got != "" {
+		t.Errorf("Click = %q, want empty when unset", got)
+	}
+}
+
+func TestNtfyClickHeader(t *testing.T) {
+	srv, reqs := server(t)
+	s := newSink(api.AlertDestination{
+		Type:  "ntfy",
+		URL:   srv.URL + "/my-topic",
+		Click: "ssh://me@my-vps:2222",
+	}, sinkEnv{client: NewHTTPClient()})
+	if _, err := s.send(context.Background(), testEvent(NeedsInput)); err != nil {
+		t.Fatal(err)
+	}
+	r := reqs()[0]
+	if got := r.header.Get("Click"); got != "ssh://me@my-vps:2222" {
+		t.Errorf("Click header = %q, want ssh://me@my-vps:2222", got)
 	}
 }
 
@@ -199,6 +220,20 @@ func TestNoRedirectToAnotherHost(t *testing.T) {
 	if len(otherReqs()) != 0 {
 		t.Error("the redirect was followed to another host")
 	}
+
+	// Same host differing only in ASCII case is allowed by CheckRedirect.
+	c := NewHTTPClient()
+	first, _ := http.NewRequest(http.MethodPost, "https://NTFY.Example.COM/a", nil)
+	next, _ := http.NewRequest(http.MethodPost, "https://ntfy.example.com/b", nil)
+	if err := c.CheckRedirect(next, []*http.Request{first}); err != nil {
+		t.Errorf("case-only host redirect refused: %v", err)
+	}
+	// Mixed-case HTTPS downgrade to HTTP must still be refused.
+	downgrade, _ := http.NewRequest(http.MethodPost, "http://ntfy.example.com/b", nil)
+	firstUpper, _ := http.NewRequest(http.MethodPost, "HTTPS://ntfy.example.com/a", nil)
+	if err := c.CheckRedirect(downgrade, []*http.Request{firstUpper}); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Errorf("HTTPS->http downgrade allowed: %v", err)
+	}
 }
 
 func TestCommandSink(t *testing.T) {
@@ -281,5 +316,36 @@ func TestCommandOutputIsCapped(t *testing.T) {
 	}
 	if len(text) > maxOutput+len("…") || !strings.HasSuffix(text, "…") {
 		t.Errorf("output is %d bytes", len(text))
+	}
+}
+
+func TestTruncationPreservesUTF8Boundaries(t *testing.T) {
+	// Target truncates at 57 bytes when len > 60; place 2-byte 'é' across byte 57.
+	run := strings.Repeat("a", 56) + "ééééé"
+	if got := Target(api.AlertDestination{Type: "command", Run: run}); !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("Target produced invalid UTF-8: %q", got)
+	}
+
+	// oneLine truncates at n bytes; place 3-byte '€' across byte 10.
+	line := strings.Repeat("a", 9) + "€€€"
+	if got := oneLine(line, 10); !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+		t.Fatalf("oneLine produced invalid UTF-8: %q", got)
+	}
+
+	// Discord webhook truncates at 1900 bytes; place 2-byte 'é' across byte 1900.
+	srv, reqs := server(t)
+	ev := testEvent(NeedsInput)
+	ev.Summary = strings.Repeat("a", 1899) + "éééé"
+	ev.Detail = ""
+	d := api.AlertDestination{Type: "webhook", URL: srv.URL + "/discord", Format: "discord"}
+	if _, err := newSink(d, sinkEnv{client: NewHTTPClient()}).send(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(reqs()[0].body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(payload["content"]) || strings.ContainsRune(payload["content"], utf8.RuneError) || !strings.HasSuffix(payload["content"], "…") {
+		t.Fatalf("discord content corrupted UTF-8: %q", payload["content"][1890:])
 	}
 }

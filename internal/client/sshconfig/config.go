@@ -1,0 +1,333 @@
+// Package sshconfig manages the laptop's SSH configuration, Ed25519 host key,
+// OpenSSH version check, and session target names for `ssh-config`, `open`,
+// Mutagen sync, and `ssh-proxy` (spec 17.7).
+package sshconfig
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/atomicfile"
+	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/filelock"
+)
+
+const sshConfigLockWait = 10 * time.Second
+
+// TrustNotice is printed by ssh-config (spec 17.7) so users understand the
+// trust boundary of remote editor extensions.
+const TrustNotice = "Note: VS Code and Cursor run an extension host whose remote side can run commands on your laptop by design.\n" +
+	"For a repository you do not trust, use plain ssh, scp or sftp, or your editor's restricted mode."
+
+// ErrOldOpenSSH is returned when the local ssh binary accepts shell characters
+// in a hostname (CVE-2023-51385, fixed in OpenSSH 9.6).
+var ErrOldOpenSSH = errors.New("this ssh passes shell characters in host names to ProxyCommand")
+
+// ErrInvalidProxyCmd is returned by WriteFiles when proxyCmd contains control
+// characters that cannot be written safely to an SSH config directive.
+var ErrInvalidProxyCmd = errors.New("proxy command contains control characters")
+
+// CheckOpenSSH runs `ssh -G` on a hostname containing `$` (CVE-2023-51385).
+// OpenSSH 9.6+ and patched backports reject it with exit code 255.
+func CheckOpenSSH(ctx context.Context, sshBin string) error {
+	if sshBin == "" {
+		sshBin = "ssh"
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	probe := "probe$x.check." + brand.Name
+	cmd := exec.CommandContext(cctx, sshBin, "-G", "-F", os.DevNull, "--", probe)
+	err := cmd.Run()
+	if err == nil {
+		return ErrOldOpenSSH
+	}
+	if cctx.Err() != nil {
+		return fmt.Errorf("run %s to check CVE-2023-51385: %w", sshBin, cctx.Err())
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.Exited() && ee.ExitCode() == 255 {
+		return nil
+	}
+	return fmt.Errorf("run %s to check CVE-2023-51385: %w", sshBin, err)
+}
+
+// ConfigPaths returns the paths under homeDir that ssh-config manages.
+func ConfigPaths(homeDir string) (dir, cfgPath, knownHostsPath, userCfgPath string) {
+	sshDir := filepath.Join(homeDir, ".ssh")
+	dir = filepath.Join(sshDir, brand.Name)
+	cfgPath = filepath.Join(dir, "config")
+	knownHostsPath = filepath.Join(dir, "known_hosts")
+	userCfgPath = filepath.Join(sshDir, "config")
+	return dir, cfgPath, knownHostsPath, userCfgPath
+}
+
+func sshConfigLockPath(homeDir string) string {
+	return filepath.Join(homeDir, ".ssh", "."+brand.Name+"-config.lock")
+}
+
+// IncludeLine is the line added to the top of ~/.ssh/config.
+func IncludeLine() string {
+	return "Include ~/.ssh/" + brand.Name + "/config"
+}
+
+// IsConfigured reports whether ~/.ssh/<name>/config, ~/.ssh/<name>/known_hosts
+// and an unconditional global Include line in ~/.ssh/config are all in place.
+func IsConfigured(homeDir string) bool {
+	if homeDir == "" {
+		return false
+	}
+	_, cfgPath, khPath, userCfg := ConfigPaths(homeDir)
+	if !regularFileExists(cfgPath) || !regularFileExists(khPath) {
+		return false
+	}
+	existing, err := readRegularFileBounded(userCfg, maxSSHConfigBytes)
+	if err != nil {
+		return false
+	}
+	globalFound, _ := scanIncludeScope(string(existing), IncludeLine())
+	return globalFound
+}
+
+func scanIncludeScope(content, includeLine string) (globalFound, anyFound bool) {
+	inScopedBlock := false
+	for _, l := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(l)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		kw := firstKeyword(trimmed)
+		if strings.EqualFold(kw, "host") || strings.EqualFold(kw, "match") {
+			inScopedBlock = true
+			continue
+		}
+		if trimmed == includeLine {
+			anyFound = true
+			if !inScopedBlock {
+				globalFound = true
+			}
+		}
+	}
+	return globalFound, anyFound
+}
+
+func firstKeyword(line string) string {
+	for i, r := range line {
+		if r == ' ' || r == '\t' || r == '=' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func stripIncludeLines(content, includeLine string) (updated string, removed bool) {
+	lines := strings.Split(content, "\n")
+	var kept []string
+	skipBlank := false
+	for _, l := range lines {
+		if strings.TrimSpace(l) == includeLine {
+			removed = true
+			skipBlank = true
+			continue
+		}
+		if skipBlank && strings.TrimSpace(l) == "" {
+			skipBlank = false
+			continue
+		}
+		skipBlank = false
+		kept = append(kept, l)
+	}
+	return strings.Join(kept, "\n"), removed
+}
+
+func regularFileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func renderConfigBlock(safeProxyCmd string) string {
+	return fmt.Sprintf(`# Generated by %[1]s ssh-config. Run "%[1]s ssh-config --remove" to undo.
+Host *.%[1]s
+  ProxyCommand %[2]s ssh-proxy %%n
+  User agent
+  IdentityAgent none
+  IdentityFile /dev/null
+  IdentitiesOnly yes
+  ForwardAgent no
+  ForwardX11 no
+  PermitLocalCommand no
+  ControlMaster no
+  StrictHostKeyChecking yes
+  UserKnownHostsFile ~/.ssh/%[1]s/known_hosts
+`, brand.Name, safeProxyCmd)
+}
+
+func formatProxyCmd(proxyCmd string) (string, error) {
+	for _, r := range proxyCmd {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%w: %q", ErrInvalidProxyCmd, proxyCmd)
+		}
+	}
+	if proxyCmd == "" {
+		return brand.Name, nil
+	}
+	return api.QuoteSSHProxyCommandArg(proxyCmd), nil
+}
+
+// WriteFiles writes ~/.ssh/<name>/config and ~/.ssh/<name>/known_hosts using
+// signer's public key, serialised under the shared SSH config lock. proxyCmd is
+// a raw unquoted executable name or path (defaulting to brand.Name when empty);
+// percent signs and shell characters are escaped automatically for OpenSSH
+// ProxyCommand.
+func WriteFiles(homeDir string, signer ssh.Signer, proxyCmd string) (cfgPath, khPath string, err error) {
+	safeCmd, err := formatProxyCmd(proxyCmd)
+	if err != nil {
+		return "", "", err
+	}
+	dir, cfgPath, khPath, _ := ConfigPaths(homeDir)
+	sshDir := filepath.Dir(dir)
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		return "", "", fmt.Errorf("create %s: %w", sshDir, err)
+	}
+	unlock, err := filelock.Lock(sshConfigLockPath(homeDir), sshConfigLockWait, true)
+	if err != nil {
+		return "", "", fmt.Errorf("lock SSH config: %w", err)
+	}
+	defer unlock()
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", fmt.Errorf("create %s: %w", dir, err)
+	}
+	if err := atomicfile.WriteFile(cfgPath, []byte(renderConfigBlock(safeCmd)), 0o600); err != nil {
+		return "", "", err
+	}
+	if err := atomicfile.WriteFile(khPath, []byte(KnownHostsLine(signer)), 0o600); err != nil {
+		return "", "", err
+	}
+	return cfgPath, khPath, nil
+}
+
+// EnsureInclude inserts the Include line at the top (global scope) of
+// ~/.ssh/config if it is not already present globally. A scoped occurrence
+// inside a Host or Match block is moved to the top. It returns true when the
+// file changed.
+func EnsureInclude(homeDir string) (bool, error) {
+	_, _, _, userCfg := ConfigPaths(homeDir)
+	sshDir := filepath.Dir(userCfg)
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		return false, fmt.Errorf("create %s: %w", sshDir, err)
+	}
+	unlock, err := filelock.Lock(sshConfigLockPath(homeDir), sshConfigLockWait, true)
+	if err != nil {
+		return false, fmt.Errorf("lock SSH config: %w", err)
+	}
+	defer unlock()
+
+	line := IncludeLine()
+	existing, err := readRegularFileBounded(userCfg, maxSSHConfigBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("read %s: %w", userCfg, err)
+	}
+	globalFound, anyFound := scanIncludeScope(string(existing), line)
+	if globalFound {
+		return false, nil
+	}
+	body := string(existing)
+	if anyFound {
+		body, _ = stripIncludeLines(body, line)
+	}
+	var updated string
+	if strings.TrimSpace(body) == "" {
+		updated = line + "\n"
+	} else {
+		updated = line + "\n\n" + body
+	}
+	if err := atomicfile.WriteFile(userCfg, []byte(updated), 0o600); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// AppendBlock appends lines to ~/.ssh/config after a blank line, serialised
+// under the shared SSH config lock and installed atomically with mode 0600.
+func AppendBlock(homeDir, lines string) error {
+	_, _, _, userCfg := ConfigPaths(homeDir)
+	sshDir := filepath.Dir(userCfg)
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", sshDir, err)
+	}
+	unlock, err := filelock.Lock(sshConfigLockPath(homeDir), sshConfigLockWait, true)
+	if err != nil {
+		return fmt.Errorf("lock SSH config: %w", err)
+	}
+	defer unlock()
+
+	existing, err := readRegularFileBounded(userCfg, maxSSHConfigBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", userCfg, err)
+	}
+	lead := ""
+	switch {
+	case len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")):
+		lead = "\n\n"
+	case len(existing) > 0:
+		lead = "\n"
+	}
+	updated := make([]byte, 0, len(existing)+len(lead)+len(lines))
+	updated = append(updated, existing...)
+	updated = append(updated, lead...)
+	updated = append(updated, lines...)
+	if err := atomicfile.WriteFile(userCfg, updated, 0o600); err != nil {
+		return fmt.Errorf("add to %s: %w", userCfg, err)
+	}
+	return nil
+}
+
+// Remove deletes ~/.ssh/<name>/ and removes the Include line from ~/.ssh/config
+// under the shared SSH config lock.
+func Remove(homeDir string) (removedInclude, removedDir bool, err error) {
+	dir, _, _, userCfg := ConfigPaths(homeDir)
+	sshDir := filepath.Dir(dir)
+	if _, statErr := os.Stat(sshDir); errors.Is(statErr, os.ErrNotExist) {
+		return false, false, nil
+	} else if statErr != nil {
+		return false, false, fmt.Errorf("stat %s: %w", sshDir, statErr)
+	}
+	unlock, err := filelock.Lock(sshConfigLockPath(homeDir), sshConfigLockWait, true)
+	if err != nil {
+		return false, false, fmt.Errorf("lock SSH config: %w", err)
+	}
+	defer unlock()
+
+	if _, statErr := os.Stat(dir); statErr == nil {
+		if err := os.RemoveAll(dir); err != nil {
+			return false, false, fmt.Errorf("remove %s: %w", dir, err)
+		}
+		removedDir = true
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return false, false, fmt.Errorf("stat %s: %w", dir, statErr)
+	}
+	existing, rerr := readRegularFileBounded(userCfg, maxSSHConfigBytes)
+	if errors.Is(rerr, os.ErrNotExist) {
+		return false, removedDir, nil
+	}
+	if rerr != nil {
+		return false, removedDir, fmt.Errorf("read %s: %w", userCfg, rerr)
+	}
+	updated, removed := stripIncludeLines(string(existing), IncludeLine())
+	if removed {
+		if err := atomicfile.WriteFile(userCfg, []byte(updated), 0o600); err != nil {
+			return false, removedDir, err
+		}
+	}
+	return removed, removedDir, nil
+}

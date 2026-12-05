@@ -1,0 +1,1298 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "classifier": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Classifier command."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Model classifier endpoint URL."
+        },
+        "judge": {
+          "type": "string",
+          "description": "Classifier judge mode: none, model or command."
+        },
+        "key": {
+          "type": "string",
+          "description": "Secret name for endpoint authentication."
+        },
+        "max_scope": {
+          "type": "string",
+          "description": "Maximum scope a classifier may grant."
+        },
+        "model": {
+          "type": "string",
+          "description": "Classifier model name."
+        },
+        "popularity": {
+          "type": "string",
+          "description": "Popularity signal mode."
+        },
+        "rate": {
+          "type": "integer",
+          "description": "Maximum decisions per minute per session."
+        },
+        "rdap": {
+          "type": "boolean",
+          "description": "Whether RDAP domain-age lookups are enabled."
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Decision timeout duration."
+        },
+        "unsure": {
+          "type": "string",
+          "description": "Fallback action when unsure."
+        }
+      },
+      "description": "Per-host classifier settings."
+    },
+    "error": {
+      "type": "string",
+      "description": "Reachability error when the host did not answer."
+    },
+    "info": {
+      "type": "object",
+      "properties": {
+        "hostname": {
+          "type": "string",
+          "description": "Host system hostname."
+        },
+        "os": {
+          "type": "string",
+          "description": "Host operating system."
+        },
+        "arch": {
+          "type": "string",
+          "description": "Host CPU architecture."
+        },
+        "kernel": {
+          "type": "string",
+          "description": "Host kernel release."
+        },
+        "distro": {
+          "type": "string",
+          "description": "Host distribution description."
+        },
+        "cpus": {
+          "type": "integer",
+          "description": "Host CPU count."
+        },
+        "mem_total": {
+          "type": "integer",
+          "description": "Total host memory in bytes."
+        },
+        "disk_free": {
+          "type": "integer",
+          "description": "Free disk bytes."
+        },
+        "version": {
+          "type": "string",
+          "description": "Running host helper version."
+        },
+        "user": {
+          "type": "string",
+          "description": "Remote account name."
+        },
+        "route": {
+          "type": "string",
+          "description": "Resolved SSH route description."
+        },
+        "agents": {
+          "type": "object",
+          "description": "Installed agent binary paths keyed by kind.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Short check name."
+              },
+              "ok": {
+                "type": "boolean",
+                "description": "Whether the check passed."
+              },
+              "detail": {
+                "type": "string",
+                "description": "Diagnostic detail."
+              },
+              "fix": {
+                "type": "string",
+                "description": "Suggested command or step to resolve a failure."
+              }
+            },
+            "required": [
+              "name",
+              "ok"
+            ]
+          },
+          "description": "Host diagnostic checks."
+        },
+        "memory_max": {
+          "type": "integer",
+          "description": "Default session memory limit in bytes."
+        },
+        "agent_versions": {
+          "type": "object",
+          "description": "Detected agent versions keyed by kind.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "agent_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "Agent kind."
+              },
+              "title": {
+                "type": "string",
+                "description": "Display title."
+              },
+              "support": {
+                "type": "string",
+                "description": "Support level: first-class, supported or best-effort."
+              },
+              "installed": {
+                "type": "boolean",
+                "description": "Whether the agent binary was found."
+              },
+              "path": {
+                "type": "string",
+                "description": "Resolved binary path."
+              },
+              "on_path": {
+                "type": "boolean",
+                "description": "Whether a login shell finds the binary on PATH."
+              },
+              "login": {
+                "type": "string",
+                "description": "Login state: yes, no or unknown."
+              },
+              "login_how": {
+                "type": "string",
+                "description": "How login status was detected."
+              }
+            },
+            "required": [
+              "kind",
+              "title",
+              "support",
+              "installed",
+              "on_path",
+              "login"
+            ]
+          },
+          "description": "Detailed agent install and login checks."
+        },
+        "walls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "driver": {
+                "type": "string",
+                "description": "Wall driver name."
+              },
+              "level": {
+                "type": "string",
+                "description": "Wall isolation level."
+              },
+              "ok": {
+                "type": "boolean",
+                "description": "Whether this wall driver can run now."
+              },
+              "reason": {
+                "type": "string",
+                "description": "Why the driver is unavailable."
+              },
+              "fix": {
+                "type": "string",
+                "description": "Next step to enable this driver."
+              },
+              "version": {
+                "type": "string",
+                "description": "Detected driver or runtime version."
+              },
+              "facts": {
+                "type": "object",
+                "description": "Additional driver probe facts.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "driver",
+              "level",
+              "ok"
+            ]
+          },
+          "description": "Wall driver probe results."
+        },
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "os": {
+              "type": "string",
+              "description": "Host operating system."
+            },
+            "arch": {
+              "type": "string",
+              "description": "Host CPU architecture."
+            },
+            "kernel": {
+              "type": "string",
+              "description": "Host kernel release string."
+            },
+            "distro": {
+              "type": "string",
+              "description": "Host Linux distribution."
+            },
+            "user": {
+              "type": "string",
+              "description": "Remote account name."
+            },
+            "uid": {
+              "type": "integer",
+              "description": "Remote account numeric UID."
+            },
+            "systemd": {
+              "type": "integer",
+              "description": "Systemd major version, or 0 if absent."
+            },
+            "user_manager": {
+              "type": "boolean",
+              "description": "Whether a systemd user manager is reachable."
+            },
+            "linger": {
+              "type": "boolean",
+              "description": "Whether systemd user sessions persist after logout."
+            },
+            "cgroup_v2": {
+              "type": "boolean",
+              "description": "Whether cgroup v2 is active."
+            },
+            "delegated": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Delegated cgroup v2 controllers."
+            },
+            "kvm": {
+              "type": "object",
+              "properties": {
+                "present": {
+                  "type": "boolean",
+                  "description": "Whether /dev/kvm exists."
+                },
+                "usable": {
+                  "type": "boolean",
+                  "description": "Whether the current user can open /dev/kvm."
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "File mode of /dev/kvm."
+                },
+                "group": {
+                  "type": "string",
+                  "description": "Owning group of /dev/kvm."
+                },
+                "acl_user": {
+                  "type": "boolean",
+                  "description": "Whether a per-user ACL grants access."
+                },
+                "in_group": {
+                  "type": "boolean",
+                  "description": "Whether the user belongs to the KVM group in the user database."
+                },
+                "in_group_now": {
+                  "type": "boolean",
+                  "description": "Whether the current process holds the KVM supplementary group."
+                },
+                "in_group_manager": {
+                  "type": "boolean",
+                  "description": "Whether the systemd user manager holds the KVM group."
+                }
+              },
+              "description": "KVM probe results.",
+              "required": [
+                "present",
+                "usable"
+              ]
+            },
+            "cpu_virt": {
+              "type": "string",
+              "description": "Detected CPU virtualisation feature."
+            },
+            "virt": {
+              "type": "string",
+              "description": "Detected hypervisor or container environment."
+            },
+            "nitro": {
+              "type": "object",
+              "properties": {
+                "present": {
+                  "type": "boolean",
+                  "description": "Whether /dev/nitro_enclaves exists."
+                },
+                "usable": {
+                  "type": "boolean",
+                  "description": "Whether the current user can open /dev/nitro_enclaves."
+                },
+                "acl_user": {
+                  "type": "boolean",
+                  "description": "Whether a per-user ACL grants access."
+                },
+                "pools": {
+                  "type": "object",
+                  "description": "Configured Nitro allocator pools.",
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                }
+              },
+              "description": "Nitro Enclaves probe results.",
+              "required": [
+                "present",
+                "usable"
+              ]
+            },
+            "bwrap": {
+              "type": "boolean",
+              "description": "Whether bubblewrap is installed."
+            },
+            "bwrap_path": {
+              "type": "string",
+              "description": "Resolved bubblewrap path."
+            },
+            "bwrap_version": {
+              "type": "string",
+              "description": "Detected bubblewrap version."
+            },
+            "bwrap_apparmor": {
+              "type": "string",
+              "description": "AppArmor status for bubblewrap."
+            },
+            "landlock_abi": {
+              "type": "integer",
+              "description": "Highest supported Landlock ABI version."
+            },
+            "seccomp": {
+              "type": "boolean",
+              "description": "Whether seccomp filtering is supported."
+            },
+            "userns": {
+              "type": "boolean",
+              "description": "Whether unprivileged user namespaces work."
+            },
+            "apparmor_userns": {
+              "type": "boolean",
+              "description": "Whether AppArmor restricts unprivileged user namespaces."
+            },
+            "io_uring_disabled": {
+              "type": "integer",
+              "description": "Value of kernel.io_uring_disabled sysctl."
+            },
+            "vsock_blocked": {
+              "type": "boolean",
+              "description": "Whether AF_VSOCK is blocked."
+            },
+            "subuid": {
+              "type": "boolean",
+              "description": "Whether subordinate UIDs are configured."
+            },
+            "has_setfacl": {
+              "type": "boolean",
+              "description": "Whether setfacl is installed."
+            },
+            "has_newuidmap": {
+              "type": "boolean",
+              "description": "Whether newuidmap is installed."
+            },
+            "sudo": {
+              "type": "boolean",
+              "description": "Whether sudo is installed."
+            },
+            "sudo_passwordless": {
+              "type": "boolean",
+              "description": "Whether passwordless sudo is available."
+            },
+            "disk_free": {
+              "type": "integer",
+              "description": "Free bytes on the state filesystem."
+            },
+            "disk_fs": {
+              "type": "string",
+              "description": "Filesystem type of the state directory."
+            },
+            "reflink": {
+              "type": "boolean",
+              "description": "Whether copy-on-write reflinks are supported."
+            },
+            "mem_total": {
+              "type": "integer",
+              "description": "Total host memory in bytes."
+            },
+            "mem_for_sessions": {
+              "type": "integer",
+              "description": "Memory budget available for sessions in bytes."
+            },
+            "root_steps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional privileged setup steps that unlock stronger walls."
+            },
+            "runtimes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Installed runtime labels."
+            },
+            "release_reachable": {
+              "type": "boolean",
+              "description": "Whether the host can reach release downloads directly."
+            },
+            "started": {
+              "type": "integer",
+              "description": "Number of active sessions during probe."
+            },
+            "walls": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "driver": {
+                    "type": "string",
+                    "description": "Wall driver name."
+                  },
+                  "level": {
+                    "type": "string",
+                    "description": "Wall isolation level."
+                  },
+                  "ok": {
+                    "type": "boolean",
+                    "description": "Whether this wall driver can run now."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Why the driver is unavailable."
+                  },
+                  "fix": {
+                    "type": "string",
+                    "description": "Next step to enable this driver."
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "Detected driver or runtime version."
+                  },
+                  "facts": {
+                    "type": "object",
+                    "description": "Additional driver probe facts.",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "driver",
+                  "level",
+                  "ok"
+                ]
+              },
+              "description": "Per-driver wall probe results."
+            }
+          },
+          "description": "Full sandbox capability probe.",
+          "required": [
+            "os",
+            "arch",
+            "kernel",
+            "distro",
+            "user",
+            "uid",
+            "systemd",
+            "user_manager",
+            "linger",
+            "cgroup_v2",
+            "kvm",
+            "bwrap",
+            "landlock_abi",
+            "seccomp",
+            "userns",
+            "apparmor_userns",
+            "io_uring_disabled",
+            "vsock_blocked",
+            "subuid",
+            "has_setfacl",
+            "has_newuidmap",
+            "sudo",
+            "sudo_passwordless",
+            "disk_free",
+            "reflink",
+            "mem_total",
+            "mem_for_sessions",
+            "started",
+            "walls"
+          ]
+        },
+        "kernel_bugs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Advisory identifier such as a CVE ID."
+              },
+              "name": {
+                "type": "string",
+                "description": "Short advisory name."
+              },
+              "status": {
+                "type": "string",
+                "description": "Evaluation status: affected, maybe, mitigated, fixed or unknown."
+              },
+              "severity": {
+                "type": "string",
+                "description": "Severity level."
+              },
+              "detail": {
+                "type": "string",
+                "description": "Explanation of the match."
+              },
+              "fix": {
+                "type": "string",
+                "description": "Mitigation or upgrade guidance."
+              },
+              "url": {
+                "type": "string",
+                "description": "Reference advisory URL."
+              },
+              "fixed_version": {
+                "type": "string",
+                "description": "First kernel version with the fix."
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ]
+          },
+          "description": "Host kernel advisory evaluations."
+        }
+      },
+      "description": "Live host system info.",
+      "required": [
+        "hostname",
+        "os",
+        "arch",
+        "cpus",
+        "mem_total",
+        "disk_free",
+        "version",
+        "user",
+        "agents",
+        "checks",
+        "memory_max"
+      ]
+    },
+    "labels": {
+      "type": "object",
+      "description": "User-defined host labels.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "lock": {
+      "type": "object",
+      "properties": {
+        "classifier": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "Classifier command."
+            },
+            "endpoint": {
+              "type": "string",
+              "description": "Model classifier endpoint URL."
+            },
+            "judge": {
+              "type": "string",
+              "description": "Classifier judge mode: none, model or command."
+            },
+            "key": {
+              "type": "string",
+              "description": "Secret name for endpoint authentication."
+            },
+            "max_scope": {
+              "type": "string",
+              "description": "Maximum scope a classifier may grant."
+            },
+            "model": {
+              "type": "string",
+              "description": "Classifier model name."
+            },
+            "popularity": {
+              "type": "string",
+              "description": "Popularity signal mode."
+            },
+            "rate": {
+              "type": "integer",
+              "description": "Maximum decisions per minute per session."
+            },
+            "rdap": {
+              "type": "boolean",
+              "description": "Whether RDAP domain-age lookups are enabled."
+            },
+            "timeout": {
+              "type": "string",
+              "description": "Decision timeout duration."
+            },
+            "unsure": {
+              "type": "string",
+              "description": "Fallback action when unsure."
+            }
+          },
+          "description": "Locked classifier settings."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Locked top-level deny rules."
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "deny": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Locked deny list."
+            },
+            "lan": {
+              "type": "boolean",
+              "description": "Locked LAN setting."
+            },
+            "min_release_age": {
+              "type": "string",
+              "description": "Locked minimum release age."
+            },
+            "model_budget": {
+              "type": "integer",
+              "description": "Locked model token budget."
+            },
+            "unknown": {
+              "type": "string",
+              "description": "Locked unknown-destination action."
+            },
+            "upload_budget": {
+              "type": "string",
+              "description": "Locked hourly upload budget."
+            }
+          },
+          "description": "Locked network settings."
+        },
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "docker": {
+              "type": "boolean",
+              "description": "Locked docker setting."
+            },
+            "package_managers": {
+              "type": "string",
+              "description": "Locked package manager mode."
+            },
+            "paste": {
+              "type": "string",
+              "description": "Locked paste mode."
+            },
+            "preset": {
+              "type": "string",
+              "description": "Locked network preset."
+            },
+            "push": {
+              "type": "boolean",
+              "description": "Locked git push setting."
+            },
+            "sudo": {
+              "type": "boolean",
+              "description": "Locked sudo setting."
+            },
+            "system": {
+              "type": "string",
+              "description": "Locked rootfs persistence mode."
+            },
+            "wall": {
+              "type": "string",
+              "description": "Locked wall level."
+            }
+          },
+          "description": "Locked sandbox settings."
+        }
+      },
+      "description": "Per-host policy locks."
+    },
+    "machine": {
+      "type": "object",
+      "properties": {
+        "autostart": {
+          "type": "string",
+          "description": "Autostart mode (boot or login)."
+        },
+        "busy_lease": {
+          "type": "string",
+          "description": "Busy lease duration."
+        },
+        "created": {
+          "type": "string",
+          "description": "Creation timestamp in RFC 3339 format."
+        },
+        "id": {
+          "type": "string",
+          "description": "Provider-specific machine identifier."
+        },
+        "idle_stop": {
+          "type": "string",
+          "description": "Idle stop duration or never."
+        },
+        "image": {
+          "type": "string",
+          "description": "Container image name."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Machine provider name such as lima, docker or e2b."
+        },
+        "stdin": {
+          "type": "string",
+          "description": "Stdin transport mode."
+        },
+        "template": {
+          "type": "string",
+          "description": "Provider template name."
+        },
+        "token_command": {
+          "type": "string",
+          "description": "Command that supplies the provider API token."
+        },
+        "user": {
+          "type": "string",
+          "description": "Remote user account inside the machine."
+        }
+      },
+      "description": "Managed machine details.",
+      "required": [
+        "id",
+        "provider"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "network": {
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Allowed network destinations."
+        },
+        "ask_open": {
+          "type": "string",
+          "description": "How long a held request remains open."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Denied network destinations."
+        },
+        "hold": {
+          "type": "string",
+          "description": "How long flows wait on held requests."
+        },
+        "lan": {
+          "type": "boolean",
+          "description": "Whether LAN ranges are allowed."
+        },
+        "min_release_age": {
+          "type": "string",
+          "description": "Minimum package release age."
+        },
+        "model_budget": {
+          "type": "integer",
+          "description": "Default model token budget."
+        },
+        "model_tools": {
+          "type": "object",
+          "description": "Allowed model server-side tools per host.",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "push": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repositories allowed for git push."
+        },
+        "unknown": {
+          "type": "string",
+          "description": "Action for unknown destinations."
+        },
+        "upload_budget": {
+          "type": "string",
+          "description": "Hourly upload budget."
+        }
+      },
+      "description": "Per-host network overrides."
+    },
+    "prepared": {
+      "type": "object",
+      "properties": {
+        "arch": {
+          "type": "string",
+          "description": "Host CPU architecture."
+        },
+        "level": {
+          "type": "string",
+          "description": "Proven sandbox wall level."
+        },
+        "level_after_root": {
+          "type": "string",
+          "description": "Wall level reachable after optional root setup."
+        },
+        "mem_total": {
+          "type": "integer",
+          "description": "Host total memory in bytes at prepare time."
+        },
+        "prepared_at": {
+          "type": "string",
+          "description": "UTC timestamp of last prepare.",
+          "format": "date-time"
+        },
+        "runtime": {
+          "type": "string",
+          "description": "Installed runtime label."
+        }
+      },
+      "description": "Cached sandbox prepare metadata."
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "type": "string",
+          "description": "Path to the provider script."
+        },
+        "wake_on_attach": {
+          "type": "boolean",
+          "description": "Whether attaching automatically starts the host."
+        }
+      },
+      "description": "Provider script configuration.",
+      "required": [
+        "script"
+      ]
+    },
+    "reachable": {
+      "type": "boolean",
+      "description": "Whether the host answered without waking."
+    },
+    "repos": {
+      "type": "string",
+      "description": "Default repository folder on the host."
+    },
+    "sandbox": {
+      "type": "object",
+      "properties": {
+        "os": {
+          "type": "string",
+          "description": "Host operating system."
+        },
+        "arch": {
+          "type": "string",
+          "description": "Host CPU architecture."
+        },
+        "kernel": {
+          "type": "string",
+          "description": "Host kernel release string."
+        },
+        "distro": {
+          "type": "string",
+          "description": "Host Linux distribution."
+        },
+        "user": {
+          "type": "string",
+          "description": "Remote account name."
+        },
+        "uid": {
+          "type": "integer",
+          "description": "Remote account numeric UID."
+        },
+        "systemd": {
+          "type": "integer",
+          "description": "Systemd major version, or 0 if absent."
+        },
+        "user_manager": {
+          "type": "boolean",
+          "description": "Whether a systemd user manager is reachable."
+        },
+        "linger": {
+          "type": "boolean",
+          "description": "Whether systemd user sessions persist after logout."
+        },
+        "cgroup_v2": {
+          "type": "boolean",
+          "description": "Whether cgroup v2 is active."
+        },
+        "delegated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Delegated cgroup v2 controllers."
+        },
+        "kvm": {
+          "type": "object",
+          "properties": {
+            "present": {
+              "type": "boolean",
+              "description": "Whether /dev/kvm exists."
+            },
+            "usable": {
+              "type": "boolean",
+              "description": "Whether the current user can open /dev/kvm."
+            },
+            "mode": {
+              "type": "string",
+              "description": "File mode of /dev/kvm."
+            },
+            "group": {
+              "type": "string",
+              "description": "Owning group of /dev/kvm."
+            },
+            "acl_user": {
+              "type": "boolean",
+              "description": "Whether a per-user ACL grants access."
+            },
+            "in_group": {
+              "type": "boolean",
+              "description": "Whether the user belongs to the KVM group in the user database."
+            },
+            "in_group_now": {
+              "type": "boolean",
+              "description": "Whether the current process holds the KVM supplementary group."
+            },
+            "in_group_manager": {
+              "type": "boolean",
+              "description": "Whether the systemd user manager holds the KVM group."
+            }
+          },
+          "description": "KVM probe results.",
+          "required": [
+            "present",
+            "usable"
+          ]
+        },
+        "cpu_virt": {
+          "type": "string",
+          "description": "Detected CPU virtualisation feature."
+        },
+        "virt": {
+          "type": "string",
+          "description": "Detected hypervisor or container environment."
+        },
+        "nitro": {
+          "type": "object",
+          "properties": {
+            "present": {
+              "type": "boolean",
+              "description": "Whether /dev/nitro_enclaves exists."
+            },
+            "usable": {
+              "type": "boolean",
+              "description": "Whether the current user can open /dev/nitro_enclaves."
+            },
+            "acl_user": {
+              "type": "boolean",
+              "description": "Whether a per-user ACL grants access."
+            },
+            "pools": {
+              "type": "object",
+              "description": "Configured Nitro allocator pools.",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            }
+          },
+          "description": "Nitro Enclaves probe results.",
+          "required": [
+            "present",
+            "usable"
+          ]
+        },
+        "bwrap": {
+          "type": "boolean",
+          "description": "Whether bubblewrap is installed."
+        },
+        "bwrap_path": {
+          "type": "string",
+          "description": "Resolved bubblewrap path."
+        },
+        "bwrap_version": {
+          "type": "string",
+          "description": "Detected bubblewrap version."
+        },
+        "bwrap_apparmor": {
+          "type": "string",
+          "description": "AppArmor status for bubblewrap."
+        },
+        "landlock_abi": {
+          "type": "integer",
+          "description": "Highest supported Landlock ABI version."
+        },
+        "seccomp": {
+          "type": "boolean",
+          "description": "Whether seccomp filtering is supported."
+        },
+        "userns": {
+          "type": "boolean",
+          "description": "Whether unprivileged user namespaces work."
+        },
+        "apparmor_userns": {
+          "type": "boolean",
+          "description": "Whether AppArmor restricts unprivileged user namespaces."
+        },
+        "io_uring_disabled": {
+          "type": "integer",
+          "description": "Value of kernel.io_uring_disabled sysctl."
+        },
+        "vsock_blocked": {
+          "type": "boolean",
+          "description": "Whether AF_VSOCK is blocked."
+        },
+        "subuid": {
+          "type": "boolean",
+          "description": "Whether subordinate UIDs are configured."
+        },
+        "has_setfacl": {
+          "type": "boolean",
+          "description": "Whether setfacl is installed."
+        },
+        "has_newuidmap": {
+          "type": "boolean",
+          "description": "Whether newuidmap is installed."
+        },
+        "sudo": {
+          "type": "boolean",
+          "description": "Whether sudo is installed."
+        },
+        "sudo_passwordless": {
+          "type": "boolean",
+          "description": "Whether passwordless sudo is available."
+        },
+        "disk_free": {
+          "type": "integer",
+          "description": "Free bytes on the state filesystem."
+        },
+        "disk_fs": {
+          "type": "string",
+          "description": "Filesystem type of the state directory."
+        },
+        "reflink": {
+          "type": "boolean",
+          "description": "Whether copy-on-write reflinks are supported."
+        },
+        "mem_total": {
+          "type": "integer",
+          "description": "Total host memory in bytes."
+        },
+        "mem_for_sessions": {
+          "type": "integer",
+          "description": "Memory budget available for sessions in bytes."
+        },
+        "root_steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional privileged setup steps that unlock stronger walls."
+        },
+        "runtimes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Installed runtime labels."
+        },
+        "release_reachable": {
+          "type": "boolean",
+          "description": "Whether the host can reach release downloads directly."
+        },
+        "started": {
+          "type": "integer",
+          "description": "Number of active sessions during probe."
+        },
+        "walls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "driver": {
+                "type": "string",
+                "description": "Wall driver name."
+              },
+              "level": {
+                "type": "string",
+                "description": "Wall isolation level."
+              },
+              "ok": {
+                "type": "boolean",
+                "description": "Whether this wall driver can run now."
+              },
+              "reason": {
+                "type": "string",
+                "description": "Why the driver is unavailable."
+              },
+              "fix": {
+                "type": "string",
+                "description": "Next step to enable this driver."
+              },
+              "version": {
+                "type": "string",
+                "description": "Detected driver or runtime version."
+              },
+              "facts": {
+                "type": "object",
+                "description": "Additional driver probe facts.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "driver",
+              "level",
+              "ok"
+            ]
+          },
+          "description": "Per-driver wall probe results."
+        }
+      },
+      "description": "Live sandbox capability probe.",
+      "required": [
+        "os",
+        "arch",
+        "kernel",
+        "distro",
+        "user",
+        "uid",
+        "systemd",
+        "user_manager",
+        "linger",
+        "cgroup_v2",
+        "kvm",
+        "bwrap",
+        "landlock_abi",
+        "seccomp",
+        "userns",
+        "apparmor_userns",
+        "io_uring_disabled",
+        "vsock_blocked",
+        "subuid",
+        "has_setfacl",
+        "has_newuidmap",
+        "sudo",
+        "sudo_passwordless",
+        "disk_free",
+        "reflink",
+        "mem_total",
+        "mem_for_sessions",
+        "started",
+        "walls"
+      ]
+    },
+    "sandbox_error": {
+      "type": "string",
+      "description": "Error message when sandbox probing failed."
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Default host secrets."
+    },
+    "session_count": {
+      "type": "integer",
+      "description": "Number of sessions currently listed by the host."
+    },
+    "ssh": {
+      "type": "string",
+      "description": "SSH target alias or user@host[:port]."
+    },
+    "ssh_config": {
+      "type": "string",
+      "description": "Extra SSH configuration file path."
+    },
+    "trusted": {
+      "type": "boolean",
+      "description": "Whether you control root on this host."
+    },
+    "try": {
+      "type": "string",
+      "description": "Suggested next step when the host did not answer."
+    },
+    "wall_floor": {
+      "type": "string",
+      "description": "Weakest sandbox wall level allowed on this host."
+    }
+  },
+  "$id": "urn:schema:v1:host_show",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host details",
+  "description": "Saved host settings combined with live reachability, system info and sandbox probe.",
+  "required": [
+    "v",
+    "name",
+    "reachable",
+    "trusted"
+  ]
+}

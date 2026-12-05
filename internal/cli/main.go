@@ -5,110 +5,140 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/schema"
 	"github.com/iamlakshya/simstim/internal/version"
 )
 
-// Exit codes.
-const (
-	exitUser    = 1
-	exitHost    = 2
-	exitMissing = 3
-)
-
 // Main runs the client with the process's arguments and returns its exit
-// code.
+// code, which comes from the kind of the error (docs/reference/exit-codes.md).
 func Main() int {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	return MainWithIO(os.Args[1:], SystemIOStreams())
+}
+
+// MainWithIO runs the client with explicit arguments and I/O streams and
+// returns its exit code without touching process-global os.Std* (decision 0066).
+func MainWithIO(args []string, ios *IOStreams) int {
+	ios = ios.normalized()
+	if args == nil {
+		args = []string{}
+	}
+	ctx, stop := listen()
 	defer stop()
-	err := Root().ExecuteContext(ctx)
+	client.ResetFlightRecorder()
+	a := defaultApp()
+	root := rootWithAppAndIO(a, ios)
+	if code, handled := tryRunPlugin(ctx, root, args, ios); handled {
+		return code
+	}
+	root.SetArgs(args)
+	cmd, err := root.ExecuteContextC(withIO(withApp(withLine(ctx, args), a), ios))
+	// ctx ends only at a signal.
+	signalled := ctx.Err() != nil
+	recent := client.FlightRecords(flightPrintLimit)
 	if err != nil {
 		client.DebugLog().Warn("the command failed", "err", err)
 	}
 	// The debug files are complete before the process ends.
-	client.StopDebug(os.Stderr)
-	if err != nil {
-		return printError(err)
-	}
-	return 0
+	asJSON := jsonAsked(cmd, args)
+	stopDebug(stderrForIO(ios.ErrOut, asJSON, "debug_incomplete"))
+	return finish(ios.ErrOut, err, cmd, colourAskedIO(cmd, args, ios), signalled, asJSON, recent)
 }
 
-// Root builds the command tree.
-func Root() *cobra.Command {
+// stopDebug ends the client's debug run, and writes any warning on its
+// writer. Tests replace it, to make it warn.
+var stopDebug = client.StopDebug
+
+// Root builds the command tree wired with the default composition root.
+func Root() *cobra.Command { return rootWithAppAndIO(defaultApp(), nil) }
+
+// RootWithIO builds the command tree wired with the default composition root
+// and bound to explicit I/O streams.
+func RootWithIO(ios *IOStreams) *cobra.Command {
+	return rootWithAppAndIO(defaultApp(), ios.normalized())
+}
+
+func rootWithAppAndIO(a *app, ios *IOStreams) *cobra.Command {
 	root := &cobra.Command{
-		Use:           brand.Name,
-		Short:         "Run any coding agent on any host, and use it as if it ran here",
-		Long:          brand.DisplayName + " runs coding agents in sessions on hosts you reach with SSH.\nSessions keep running when you leave. Run it with no arguments for the launcher.",
+		Use:   brand.Name,
+		Short: "Run any coding agent on any host, and use it as if it ran here",
+		// The reference index and the man page print Long. The root help
+		// says the same in its usage line, and leaves Long out.
+		Long:          rootLong,
+		Example:       rootExample(),
 		Version:       fmt.Sprintf("%s (protocol %s)", version.Version, version.Protocol),
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Args:          cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runHome(cmd.Context())
-		},
+		Args:          unknownCommand,
+		RunE:          runRoot,
 	}
-	root.AddCommand(setupCmd(), hostCmd(), newCmd(), lsCmd(), agentsCmd(), attachCmd(), resumeCmd(), flipCmd(), sendCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), doctorCmd(), debugCmd(), configCmd(), demoCmd(), versionCmd())
+	root.AddCommand(setupCmd(), hostCmd(), runCmd(), newCmd(), lsCmd(), showCmd(), agentsCmd(), imageCmd(), policyCmd(), secretCmd(), attachCmd(), shellCmd(), openCmd(), execCmd(), forkCmd(), rewindCmd(), resumeCmd(), stopCmd(), flipCmd(), sendCmd(), waitCmd(), rmCmd(), killCmd(), renameCmd(), portsCmd(), forwardCmd(), pullCmd(), cpCmd(), pruneCmd(), eventsCmd(), logsCmd(), doctorCmd(), debugCmd(), configCmd(), apiCmd(), mcpCmd(), sshConfigCmd(), sshProxyCmd(), mutagenSSHCmd(), mutagenSCPCmd(), demoCmd(), upgradeCmd(), versionCmd())
+	root.AddCommand(topics()...)
+	// Define --version without a short form so Cobra's InitDefaultVersionFlag
+	// never adds -v (cli-spec 10.1). -v stays as a hidden old form.
+	root.Flags().Bool("version", false, "version for "+brand.Name)
+	if oldVersionShort != nil {
+		var oldVersion bool
+		addOldShortBoolFlag(root, "old-version", "v", &oldVersion, oldVersionShort)
+	}
+	addRootFlags(root)
 	addDebugFlags(root)
+	// Cobra adds these two itself when it runs, after guard would have
+	// looked: add them now, so that they get the same errors and help.
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	teach(root)
+	wireCompletions(root)
+	for _, c := range root.Commands() {
+		if c.Name() == "help" {
+			c.Args = helpArgs
+			wrapHelpCmd(c)
+		}
+	}
+	guard(root)
+	attachApp(root, a)
+	attachIO(root, ios)
 	return root
 }
 
+func runRoot(cmd *cobra.Command, _ []string) error {
+	if boolFlag(cmd, "old-version") {
+		warnOld(cmd, oldVersionShort)
+		return outPrintf(cmd, "%s version %s\n", cmd.Name(), cmd.Version)
+	}
+	return runHome(cmd)
+}
+
 func versionCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "version",
-		Short: "Print the version",
-		Args:  cobra.NoArgs,
-		Run: func(*cobra.Command, []string) {
-			fmt.Printf("%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, client.HelperVersion())
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:     "version",
+		Short:   "Print the version",
+		Example: "  " + brand.Name + " version\n  " + brand.Name + " version --json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := context.Background()
+			if cmd != nil && cmd.Context() != nil {
+				ctx = cmd.Context()
+			}
+			helperVer := storeOf(cmd).HelperVersionContext(ctx)
+			if asJSON {
+				return printJSONCmd(cmd, schema.VersionResult{
+					V:        schema.Version,
+					Helper:   helperVer,
+					Protocol: version.Protocol,
+					Version:  version.Version,
+				})
+			}
+			return outPrintf(cmd, "%s %s (protocol %s, host helper %s)\n", brand.Name, version.Version, version.Protocol, helperVer)
 		},
 	}
-}
-
-// printError prints an error with its suggested next step, and returns the exit code.
-func printError(err error) int {
-	var ue *client.UserError
-	red, blue, bold, reset := "\x1b[31m", "\x1b[34m", "\x1b[1m", "\x1b[0m"
-	if os.Getenv("NO_COLOR") != "" || !isTerminal(os.Stderr) {
-		red, blue, bold, reset = "", "", "", ""
-	}
-	if errors.As(err, &ue) {
-		fmt.Fprintf(os.Stderr, "%s%sError:%s %s\n", bold, red, reset, ue.Msg)
-		if ue.Hint != "" {
-			fmt.Fprintf(os.Stderr, "\n%sTry:%s %s\n", blue, reset, ue.Hint)
-		}
-		if ue.Hint != "" && containsAny(ue.Msg, "cannot reach", "connection") {
-			return exitHost
-		}
-		if containsAny(ue.Msg, "no session", "no host") {
-			return exitMissing
-		}
-		return exitUser
-	}
-	if errors.Is(err, client.ErrClosed) {
-		fmt.Fprintf(os.Stderr, "%s%sError:%s the connection to the host closed\n\n%sTry:%s run the command again\n", bold, red, reset, blue, reset)
-		return exitHost
-	}
-	fmt.Fprintf(os.Stderr, "%s%sError:%s %v\n", bold, red, reset, err)
-	return exitUser
-}
-
-func containsAny(s string, subs ...string) bool {
-	for _, x := range subs {
-		if len(x) > 0 && len(s) >= len(x) {
-			for i := 0; i+len(x) <= len(s); i++ {
-				if s[i:i+len(x)] == x {
-					return true
-				}
-			}
-		}
-	}
-	return false
+	addJSON(cmd, &asJSON)
+	return cmd
 }

@@ -23,38 +23,243 @@ import (
 // and whether it is working.
 
 const (
-	traceCells  = 8
-	traceWindow = 32 * time.Second
-	traceKeep   = 40 * time.Second
-	traceSpread = 1.7 // seconds either side of an event
+	traceCells      = 8
+	traceWindow     = 32 * time.Second
+	traceKeep       = 40 * time.Second
+	traceBucket     = 500 * time.Millisecond
+	traceSpread     = 1.7 // seconds either side of an event
+	maxTraceSamples = int(traceKeep/traceBucket) + 2
 )
 
-// noteActivity records, for every listed session, a moment of output.
+// traceIndex tracks the latest trace event per host and overall so animation
+// scheduling stays O(1) without scanning every session's trace history.
+type traceIndex struct {
+	byHost map[string]time.Time
+	latest time.Time
+}
+
+func (ti *traceIndex) setHost(host string, at time.Time) {
+	if at.IsZero() {
+		ti.remove(host)
+		return
+	}
+	if ti.byHost == nil {
+		ti.byHost = make(map[string]time.Time)
+	}
+	ti.byHost[host] = at
+	ti.recomputeLatest()
+}
+
+func (ti *traceIndex) remove(host string) {
+	if ti.byHost == nil {
+		return
+	}
+	delete(ti.byHost, host)
+	ti.recomputeLatest()
+}
+
+func (ti *traceIndex) recomputeLatest() {
+	ti.latest = time.Time{}
+	for _, at := range ti.byHost {
+		if at.After(ti.latest) {
+			ti.latest = at
+		}
+	}
+}
+
+func (m *Model) sessionActivity(host, id string) activity {
+	if byHost := m.activity[host]; byHost != nil {
+		return byHost[id]
+	}
+	return activity{}
+}
+
+func (m *Model) setSessionActivity(host, id string, a activity) {
+	if m.activity == nil {
+		m.activity = map[string]map[string]activity{}
+	}
+	byHost := m.activity[host]
+	if byHost == nil {
+		byHost = map[string]activity{}
+		m.activity[host] = byHost
+	}
+	byHost[id] = a
+}
+
+func (m *Model) setSessionTrace(host, id string, ev []time.Time) {
+	if len(ev) == 0 {
+		if byHost := m.traces[host]; byHost != nil {
+			delete(byHost, id)
+			if len(byHost) == 0 {
+				delete(m.traces, host)
+			}
+		}
+		return
+	}
+	if m.traces == nil {
+		m.traces = map[string]map[string][]time.Time{}
+	}
+	byHost := m.traces[host]
+	if byHost == nil {
+		byHost = map[string][]time.Time{}
+		m.traces[host] = byHost
+	}
+	byHost[id] = ev
+}
+
+func trimTraceSamples(ev []time.Time, now time.Time) []time.Time {
+	drop := 0
+	for drop < len(ev) && now.Sub(ev[drop]) > traceKeep {
+		drop++
+	}
+	if excess := len(ev) - drop - maxTraceSamples; excess > 0 {
+		drop += excess
+	}
+	if drop > 0 {
+		copy(ev, ev[drop:])
+		ev = ev[:len(ev)-drop]
+	}
+	return ev
+}
+
+// seedTraces installs initial per-session traces (used in demo mode) and
+// precomputes per-host aggregate traces and trace index timestamps so View()
+// never sorts or mutates maps.
+func (m *Model) seedTraces(traces map[sessKey][]time.Time) {
+	m.traces = map[string]map[string][]time.Time{}
+	if m.hostTraces == nil {
+		m.hostTraces = map[string][]time.Time{}
+	} else {
+		clear(m.hostTraces)
+	}
+	m.traceIdx = traceIndex{}
+	for k, ev := range traces {
+		if len(ev) > maxTraceSamples {
+			ev = append([]time.Time(nil), ev[len(ev)-maxTraceSamples:]...)
+		}
+		m.setSessionTrace(k.host, k.id, ev)
+	}
+	for host := range m.traces {
+		m.rebuildHostTrace(host)
+	}
+}
+
+// rebuildHostTrace merges all current session traces for host into a bounded,
+// bucketed timeline in m.hostTraces[host] and refreshes traceIdx with the exact
+// latest timestamp so View() stays O(1) per host regardless of session count.
+func (m *Model) rebuildHostTrace(host string) {
+	hostMap := m.traces[host]
+	var latest time.Time
+	for _, ev := range hostMap {
+		if len(ev) == 0 {
+			continue
+		}
+		if last := ev[len(ev)-1]; last.After(latest) {
+			latest = last
+		}
+	}
+	if latest.IsZero() {
+		delete(m.hostTraces, host)
+		m.traceIdx.remove(host)
+		return
+	}
+	cutoff := latest.Add(-traceKeep)
+	seen := make(map[int64]struct{}, maxTraceSamples)
+	buckets := make([]time.Time, 0, maxTraceSamples)
+	for _, ev := range hostMap {
+		for _, e := range ev {
+			if e.Before(cutoff) {
+				continue
+			}
+			b := e.Truncate(traceBucket)
+			ns := b.UnixNano()
+			if _, ok := seen[ns]; ok {
+				continue
+			}
+			seen[ns] = struct{}{}
+			buckets = append(buckets, b)
+		}
+	}
+	sort.Slice(buckets, func(i, j int) bool { return buckets[i].Before(buckets[j]) })
+	if m.hostTraces == nil {
+		m.hostTraces = map[string][]time.Time{}
+	}
+	m.hostTraces[host] = buckets
+	m.traceIdx.setHost(host, latest)
+}
+
+// pruneHostState deletes all trace, activity and cached session-count entries
+// belonging to h in O(1) per host map.
+func (m *Model) pruneHostState(h *hostConn) {
+	if h == nil {
+		return
+	}
+	host := h.name()
+	delete(m.traces, host)
+	delete(m.activity, host)
+	delete(m.hostCounts, h)
+	delete(m.hostTraces, host)
+	m.traceIdx.remove(host)
+}
+
+func nextSessionTrace(ev []time.Time, s client.Session, now time.Time) []time.Time {
+	last := time.Time{}
+	if len(ev) > 0 {
+		last = ev[len(ev)-1]
+	}
+	switch {
+	case !s.LastActivityAt.IsZero():
+		at := s.LastActivityAt
+		if at.After(now) {
+			at = now
+		}
+		if at.After(last) && now.Sub(at) < traceKeep {
+			ev = append(ev, at)
+		}
+	case s.State == api.StateWorking && now.Sub(last) > time.Second:
+		ev = append(ev, now) // no output times from this host: working is enough
+	}
+	return trimTraceSamples(ev, now)
+}
+
+func pruneHostMap[V any](outer map[string]map[string]V, host string, present map[string]struct{}) {
+	byHost := outer[host]
+	if byHost == nil {
+		return
+	}
+	for id := range byHost {
+		if _, ok := present[id]; !ok {
+			delete(byHost, id)
+		}
+	}
+	if len(byHost) == 0 {
+		delete(outer, host)
+	}
+}
+
+// noteActivity records, for every listed session, a moment of output, prunes
+// entries for sessions that have disappeared, and updates the host's aggregate
+// trace.
 func (m *Model) noteActivity(h *hostConn, list []client.Session) {
 	now := m.now()
+	hostName := h.name()
+	present := make(map[string]struct{}, len(list))
 	for _, s := range list {
-		k := sessKey{h.name(), s.ID}
-		ev := m.traces[k]
-		last := time.Time{}
-		if len(ev) > 0 {
-			last = ev[len(ev)-1]
-		}
-		switch {
-		case !s.LastActivityAt.IsZero() && s.LastActivityAt.After(last) && now.Sub(s.LastActivityAt) < traceKeep:
-			ev = append(ev, s.LastActivityAt)
-		case s.LastActivityAt.IsZero() && s.State == api.StateWorking && now.Sub(last) > time.Second:
-			ev = append(ev, now) // no output times from this host: working is enough
-		}
-		for len(ev) > 0 && now.Sub(ev[0]) > traceKeep {
-			ev = ev[1:]
-		}
-		m.traces[k] = ev
+		present[s.ID] = struct{}{}
+		ev := nextSessionTrace(m.traces[hostName][s.ID], s, now)
+		m.setSessionTrace(hostName, s.ID, ev)
 	}
+	pruneHostMap(m.traces, hostName, present)
+	pruneHostMap(m.activity, hostName, present)
+	m.rebuildHostTrace(hostName)
 }
 
 // trace draws a session's signal, traceCells wide.
 func (m *Model) trace(k sessKey, st lipgloss.Style) string {
-	ev := m.traces[k]
+	return m.traceEvents(m.traces[k.host][k.id], st)
+}
+
+func (m *Model) traceEvents(ev []time.Time, st lipgloss.Style) string {
 	now := m.now()
 	dots := traceCells * 2
 	var b strings.Builder
@@ -93,25 +298,39 @@ func (m *Model) readActivity() tea.Cmd {
 	if s == nil || h == nil || !h.online() || ended(*s) || m.modal != nil {
 		return nil
 	}
-	key, c, ctx := sessKey{h.name(), s.ID}, h.conn, m.ctx
-	return func() tea.Msg {
-		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	key, c := sessKey{h.name(), s.ID}, h.conn
+	return m.bgCmd(func(bgCtx context.Context) tea.Msg {
+		cctx, cancel := context.WithTimeout(bgCtx, 5*time.Second)
 		defer cancel()
 		data, cols, rows, err := c.Peek(cctx, key.id, peekBytes)
 		if err != nil {
 			return nil
 		}
 		return activityMsg{key: key, text: activityLine(renderScreen(data, cols, rows))}
-	}
+	})
 }
 
 func (m *Model) onActivity(msg activityMsg) {
-	a := m.activity[msg.key]
+	h := m.hostByName(msg.key.host)
+	if h == nil {
+		return
+	}
+	found := false
+	for _, s := range h.sessions {
+		if s.ID == msg.key.id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	a := m.sessionActivity(msg.key.host, msg.key.id)
 	if msg.text != a.text {
 		a.text, a.at = msg.text, m.now()
 		m.activityAt = a.at
 	}
-	m.activity[msg.key] = a
+	m.setSessionActivity(msg.key.host, msg.key.id, a)
 }
 
 type activity struct {
@@ -132,12 +351,13 @@ func activityLine(s *screenShot) string {
 		return ""
 	}
 	for y := s.bottom; y >= 0 && y < len(s.lines); y-- {
+		// The line is what the session printed: it is cleaned to draw.
 		text := strings.TrimSpace(strings.Map(func(r rune) rune {
 			if r >= 0x2500 && r <= 0x257F { // box drawing
 				return ' '
 			}
 			return r
-		}, s.lines[y].String()))
+		}, client.CleanLine(s.lines[y].String())))
 		text = strings.Join(strings.Fields(text), " ")
 		if text == "" || chrome.MatchString(text) {
 			continue
@@ -153,16 +373,4 @@ func activityLine(s *screenShot) string {
 		}
 	}
 	return ""
-}
-
-type timeList = []time.Time
-
-// mergeTimes joins several lists of moments into one, in order.
-func mergeTimes(lists []timeList) timeList {
-	var out timeList
-	for _, l := range lists {
-		out = append(out, l...)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
-	return out
 }

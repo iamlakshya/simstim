@@ -65,9 +65,13 @@ type holderTrace struct {
 	// pending is the newest key written to the PTY whose next read is not
 	// seen yet, or nil.
 	pending atomic.Pointer[keyRef]
+	// active pins the trace (RLock) while an input/output/tick lockTimes is
+	// in flight so closeTrace waits (Lock) for its record before stopping run.
+	active  sync.RWMutex
+	stopped atomic.Bool
 }
 
-// keyRef names a key whose PTY write ended at at.
+// keyRef names a key whose PTY write started at at.
 type keyRef struct {
 	trace string
 	key   int64
@@ -198,9 +202,13 @@ func (h *Holder) openTrace(cats diag.Cats) *holderTrace {
 	return &holderTrace{f: run.File, run: run, base: "h" + hex.EncodeToString(b[:])}
 }
 
-// closeTrace stops the trace's memory sampler and closes its file.
+// closeTrace stops the trace's memory sampler, waits for any in-flight
+// lockTimes records to be added, and closes its file.
 func (h *Holder) closeTrace(tr *holderTrace, reason string) {
 	h.sampleWhile(tr, false)
+	tr.stopped.Store(true)
+	tr.active.Lock()
+	tr.active.Unlock() //nolint:staticcheck // barrier: drain in-flight RLock holders before closing tr.run
 	if err := tr.run.Stop(reason); err != nil {
 		h.log.Warn("debug trace not written", "err", err)
 	}
@@ -258,17 +266,30 @@ type lockTimes struct {
 	got   int64 // when it got it
 }
 
-// lockTimed takes h.mu. With the trace on, it also notes when it asked for
-// the lock and when it got it.
+// lockTimed takes h.mu. With the trace on, it pins the trace until one of
+// key, read, tick or discard runs, and notes when it asked for and got h.mu.
 func (h *Holder) lockTimed() lockTimes {
 	tr := h.dbg.tr.Load()
 	if tr == nil {
 		h.mu.Lock()
 		return lockTimes{}
 	}
+	tr.active.RLock()
+	if tr.stopped.Load() {
+		tr.active.RUnlock()
+		h.mu.Lock()
+		return lockTimes{}
+	}
 	asked := diag.Now()
 	h.mu.Lock()
 	return lockTimes{tr: tr, asked: asked, got: diag.Now()}
+}
+
+// discard releases the trace pin when a caller returns early without recording.
+func (l lockTimes) discard() {
+	if l.tr != nil {
+		l.tr.active.RUnlock()
+	}
 }
 
 // now is the time with the trace on, and 0 with it off.
@@ -287,13 +308,15 @@ func (l lockTimes) since(t int64) int64 {
 	return diag.Now() - t
 }
 
-// key records a key that c sent, after its PTY write. The caller has
+// key records a key that c sent, just before its PTY write so any echo the
+// write triggers sees this key in pending with at <= read.asked. The caller has
 // released h.mu. While the session's debug traces every client, a client
 // that is not traced gets an ID from the holder.
 func (l lockTimes) key(c *hclient, n int) {
 	if l.tr == nil {
 		return
 	}
+	defer l.tr.active.RUnlock()
 	if l.got-l.asked > int64(lockWaitSave) {
 		l.tr.autoSave("lock")
 	}
@@ -314,13 +337,14 @@ func (l lockTimes) key(c *hclient, n int) {
 
 // read records one read of the agent's output: how long output() waited
 // for h.mu and held it, and the time in the screen model. The first read
-// that returned after a key's PTY write ended names that key. A read that
+// that returned after a key's PTY write started names that key. A read that
 // returned before it, and waited for the lock while input() held it, is
 // not the key's. The caller has released h.mu.
 func (l lockTimes) read(n int, feed int64) {
 	if l.tr == nil {
 		return
 	}
+	defer l.tr.active.RUnlock()
 	r := diag.Record{T: l.asked, Cat: diag.CatAttach, Ev: "read", N: n, Wait: l.got - l.asked, Hold: diag.Now() - l.got, Feed: feed}
 	if k := l.tr.pending.Load(); k != nil && l.asked >= k.at && l.tr.pending.CompareAndSwap(k, nil) {
 		r.Trace, r.Key = k.trace, k.key
@@ -334,6 +358,7 @@ func (l lockTimes) tick() {
 	if l.tr == nil {
 		return
 	}
+	defer l.tr.active.RUnlock()
 	l.tr.f.Add(diag.Record{T: l.asked, Cat: diag.CatAttach, Ev: "tick", Wait: l.got - l.asked, Hold: diag.Now() - l.got})
 }
 

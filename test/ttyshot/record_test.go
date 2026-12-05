@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -32,6 +33,18 @@ func TestAnimatedSVGKeepsEachRowOnce(t *testing.T) {
 	}
 	if !strings.Contains(svg, "prefers-reduced-motion") || !strings.Contains(svg, `class="p p0 l"`) {
 		t.Error("reduced motion does not show the last frame")
+	}
+	if strings.Contains(svg, "g.p{opacity:0;animation:") {
+		t.Errorf("g.p uses animation shorthand, which resets .pN animation-name:\n%s", svg)
+	}
+	for _, want := range []string{
+		"g.p{opacity:0;animation-duration:4.00s;animation-timing-function:steps(1,end);animation-iteration-count:infinite}",
+		"@media (prefers-reduced-motion:reduce){g.p{animation:none}g.l{opacity:1}}",
+		".p0{animation-name:k0}",
+	} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("animated SVG missing %q:\n%s", want, svg)
+		}
 	}
 }
 
@@ -119,5 +132,81 @@ func TestSVGKeepsSplitCharactersWhole(t *testing.T) {
 				t.Errorf("reads %q: the row has no %q: %s", reads, want, row)
 			}
 		}
+	}
+}
+
+func TestRecordingBoundsOutputAndReportsTruncation(t *testing.T) {
+	emu := vt.NewSafeEmulator(20, 2)
+	_, _ = emu.Write([]byte("hi"))
+	var mu sync.Mutex
+	r := startRecording(emu, &mu)
+	r.mu.Lock()
+	r.maxOutBytes = 10
+	r.mu.Unlock()
+
+	r.output([]byte("123456"))
+	r.output([]byte("7890EXTRA"))
+	r.output([]byte("IGNORED"))
+
+	// Wait briefly for at least one sampled frame.
+	time.Sleep(60 * time.Millisecond)
+
+	dir := t.TempDir()
+	svgPath := dir + "/out.svg"
+	castPath := dir + "/out.cast"
+	truncated, err := r.save(svgPath, castPath, 20, 2, 0)
+	if err != nil {
+		t.Fatalf("r.save: %v", err)
+	}
+	if !truncated {
+		t.Fatal("expected truncated=true when output exceeded maxOutBytes")
+	}
+	raw, err := os.ReadFile(castPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "EXTRA") || strings.Contains(string(raw), "IGNORED") {
+		t.Fatalf("cast retained bytes past cap:\n%s", raw)
+	}
+	if !strings.Contains(string(raw), "123456") || !strings.Contains(string(raw), "7890") {
+		t.Fatalf("cast missing bounded prefix:\n%s", raw)
+	}
+}
+
+func TestPieceCSSGuardsNonPositiveDuration(t *testing.T) {
+	frames := []frame{{at: 0, rows: []string{"<text>hi</text>\n"}}}
+	for _, d := range []time.Duration{0, -time.Second} {
+		svg := animatedSVG(frames, d, 10, 2)
+		if strings.Contains(svg, "NaN") || strings.Contains(svg, "Inf") {
+			t.Fatalf("animatedSVG(end=%v) produced invalid CSS:\n%s", d, svg)
+		}
+		pieces := rowPieces(frames, time.Millisecond)
+		css := pieceCSS(pieces, d)
+		if strings.Contains(css, "NaN") || strings.Contains(css, "Inf") {
+			t.Fatalf("pieceCSS(end=%v) produced invalid CSS:\n%s", d, css)
+		}
+	}
+}
+
+func TestSVGIsolatesWideGlyphFromFollowingASCII(t *testing.T) {
+	emu := vt.NewSafeEmulator(10, 1)
+	_, _ = emu.Write([]byte("🔒A"))
+	runs := rowRuns(emu, 0, 10)
+	if len(runs) < 2 {
+		t.Fatalf("rowRuns(\"🔒A\") merged into %d run(s); want separate runs for wide glyph and ASCII", len(runs))
+	}
+	if runs[0].text.String() != "🔒" || runs[0].cells != 2 || !runs[0].isSymbol {
+		t.Fatalf("runs[0] = {text:%q cells:%d isSymbol:%v}, want {text:\"🔒\" cells:2 isSymbol:true}",
+			runs[0].text.String(), runs[0].cells, runs[0].isSymbol)
+	}
+	if !strings.HasPrefix(runs[1].text.String(), "A") || runs[1].x != 2 {
+		t.Fatalf("runs[1] = {x:%d text:%q}, want x=2 starting with 'A'", runs[1].x, runs[1].text.String())
+	}
+	rowSVG := svgRows(emu)[0]
+	if strings.Contains(rowSVG, ">🔒A") {
+		t.Fatalf("svgRows merged wide glyph and following ASCII into one <text>:\n%s", rowSVG)
+	}
+	if !strings.Contains(rowSVG, ">🔒</text>") || !strings.Contains(rowSVG, ">A") {
+		t.Fatalf("svgRows missing isolated wide glyph or ASCII <text>:\n%s", rowSVG)
 	}
 }

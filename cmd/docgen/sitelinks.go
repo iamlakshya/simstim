@@ -27,20 +27,65 @@ var (
 //
 // Links in code blocks and code spans are left alone.
 func rewriteLinks(md, src, url string, pages map[string]string, repo string) string {
-	fix := func(dest string) string { return resolve(dest, src, url, pages, repo) }
-	var out strings.Builder
-	fence := ""
-	for _, line := range strings.SplitAfter(md, "\n") {
-		trimmed := strings.TrimLeft(line, " ")
-		if fence == "" && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
-			fence = trimmed[:3]
-			out.WriteString(line)
-			continue
-		}
-		if fence != "" {
-			if strings.HasPrefix(trimmed, fence) {
-				fence = ""
+	return rewrite(md, func(dest string) string { return resolve(dest, src, url, pages, repo) }, true)
+}
+
+// copyLinks rewrites a page's links for its Markdown copy (copies.go). A
+// link to a file the site hosts goes to that page's copy (copies maps each
+// hosted file to it), as a path relative to this page's copy. Images stay
+// Markdown images. Other links go where rewriteLinks sends them.
+func copyLinks(md, src, url string, copies map[string]string, repo string) string {
+	from := path.Dir(copyURL(url)) // the folder that holds the copy
+	if from != "/" {
+		from += "/"
+	}
+	return rewrite(md, func(dest string) string { return resolve(dest, src, from, copies, repo) }, false)
+}
+
+// fenceState tracks CommonMark fenced code blocks (backtick or tilde fences of
+// length >= 3 with up to 3 leading spaces).
+type fenceState struct {
+	ch byte
+	n  int
+}
+
+func (f *fenceState) step(line string) bool {
+	s := strings.TrimRight(line, "\r\n")
+	lead := 0
+	for lead < len(s) && s[lead] == ' ' {
+		lead++
+	}
+	if lead <= 3 && lead < len(s) {
+		ch := s[lead]
+		if ch == '`' || ch == '~' {
+			run := 0
+			for lead+run < len(s) && s[lead+run] == ch {
+				run++
 			}
+			rest := s[lead+run:]
+			if f.ch == 0 {
+				if run >= 3 && (ch == '~' || !strings.ContainsRune(rest, '`')) {
+					f.ch = ch
+					f.n = run
+					return true
+				}
+			} else if ch == f.ch && run >= f.n && strings.Trim(rest, " \t") == "" {
+				f.ch = 0
+				f.n = 0
+				return true
+			}
+		}
+	}
+	return f.ch != 0
+}
+
+// rewrite gives every link of md outside code the destination that fix
+// returns. With htmlImages, a Markdown image becomes an HTML image.
+func rewrite(md string, fix func(string) string, htmlImages bool) string {
+	var out strings.Builder
+	var fence fenceState
+	for _, line := range strings.SplitAfter(md, "\n") {
+		if fence.step(line) {
 			out.WriteString(line)
 			continue
 		}
@@ -48,15 +93,16 @@ func rewriteLinks(md, src, url string, pages map[string]string, repo string) str
 			out.WriteString(m[1] + fix(m[2]) + m[3] + line[len(strings.TrimRight(line, "\n")):])
 			continue
 		}
-		out.WriteString(rewriteLine(line, fix))
+		out.WriteString(rewriteLine(line, fix, htmlImages))
 	}
 	return out.String()
 }
 
 // rewriteLine rewrites the links of one line of text. A link in a code span
-// is left alone; a link whose text holds a code span, as in
-// [`host add`](host_add.md), is a link.
-func rewriteLine(line string, fix func(string) string) string {
+// is left alone, while a link whose text holds a code span, as in
+// [`host add`](host_add.md), is a link. With htmlImages, an image becomes
+// an HTML image.
+func rewriteLine(line string, fix func(string) string, htmlImages bool) string {
 	spans := codeSpans(line)
 	inCode := func(i int) bool {
 		for _, sp := range spans {
@@ -72,7 +118,7 @@ func rewriteLine(line string, fix func(string) string) string {
 		if inCode(m[0]) {
 			continue
 		}
-		if line[m[0]] == '!' {
+		if htmlImages && line[m[0]] == '!' {
 			// Relative Markdown images are source imports to Astro, not
 			// URLs into public/. HTML keeps the page-relative asset URL,
 			// including when the site is served under a version prefix.

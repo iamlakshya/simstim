@@ -7,34 +7,76 @@ title: "simstim new"
 Start a session on a host, and attach to it.
 
 ```text
-simstim new <host> [-- command…] [flags]
+simstim new [<host>|auto|-] [-- <command>…] [flags]
 ```
+
+Starts a session on a host and attaches to it. Pass a host name, auto to pick the best host from live room, - for the host of the last attached session, `--machine` &lt;provider&gt; to make a provider machine for this session alone, or leave it out to use a matching sandbox.host rule (from `--set`, a profile or a repository section), SIMSTIM_DEFAULT_HOST, the default set with `host default`, or your only non-shared host. Put any command to run after --.
 
 ## Examples
 
 ```sh
+simstim new --agent claude --dir ~/src/app
+simstim new auto --agent claude --dry-run
+simstim new auto --need arch=arm64,gpu --agent claude
+simstim new --machine e2b --agent claude
 simstim new my-vps --agent claude --dir ~/src/app
+simstim new - --agent claude
+simstim new my-vps --agent claude --wall process --dir ~/src/app
 simstim new my-vps --agent claude --dir ~/src/new-app --mkdir
 simstim new my-vps --agent claude --secret ANTHROPIC_API_KEY
-simstim new my-vps --agent claude --memory-max 6G
+simstim new my-vps --agent claude --memory 6G --cpus 2
+simstim new my-vps --agent claude --seed . --copy ~/.claude/skills
+simstim new my-vps --seed . --rm -- make test
+simstim new my-vps --agent claude --count 4 --detach --json
 simstim new my-vps --detach -- htop
+simstim new my-vps --agent claude --detach --json
 ```
 
 ## Flags
 
 | Flag | What it does |
 | --- | --- |
-| `-a`, `--agent <string>` | the agent: claude, codex, opencode, antigravity, gemini, amp, cursor, aider, goose or shell (default: `shell`) |
+| `-a`, `--agent <string>` | the agent: claude, codex, opencode, antigravity, gemini, amp, cursor, aider, goose, copilot, kiro, droid, pi, kimi, vibe or shell (default: `shell`) |
+| `--allow <strings>` | allow a network destination for this session (repeatable, or comma-separated) |
+| `--allow-wake` | with new auto, allow waking a stopped paid host without asking |
 | `--base <string>` | the commit or branch the worktree starts from (default: HEAD) |
+| `--copy <stringArray>` | copy a file or folder from this laptop into the session over SFTP: &lt;laptop&gt;[:&lt;guest&gt;] (repeatable) |
+| `--count <int>` | start this many sessions, named &lt;name&gt;-1 to &lt;name&gt;-&lt;n&gt; (default: `1`) |
+| `--cpus <int>` | cap the session's CPUs through systemd (default: sandbox.cpus in config.toml) |
+| `--deny <strings>` | deny a network destination for this session (repeatable, or comma-separated) |
 | `--detach` | start it without attaching |
-| `-d`, `--dir <string>` | the folder on the host (default: `~`) |
+| `-C`, `--dir <string>` | the folder on the host (default: `~`) |
+| `--docker` | start the image's dockerd on first use inside a microvm (see sandbox.docker in config.toml) |
+| `--downgrade` | allow starting below the host's wall floor or without a sandbox (records a downgrade) |
+| `--dry-run` | with new auto, show which host would be chosen and why without starting anything |
+| `--env <stringArray>` | set a non-secret environment variable: K=V, or K to read from this laptop (repeatable) |
+| `--env-file <stringArray>` | read non-secret K=V or K environment variables from a file on this laptop (repeatable) |
+| `--expose <strings>` | expose a secret from config.toml's [secrets] directly in a walled session's environment (repeatable, or comma-separated) |
+| `--image <string>` | session image reference or digest (default: sandbox.image in config.toml) |
+| `--in <string>` | start this session inside an existing session's sandbox |
+| `--include <stringArray>` | repository file to copy into a clone at seed time (repeatable) |
 | `--inline` | start the agent in its inline mode, so your terminal keeps its scrollback (see agents.inline in config.toml) |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--keep-system` | keep microvm root filesystem changes across stops (default: reset) |
+| `--machine <string>` | make a provider machine for this session and destroy it at rm (e2b) |
+| `--memory <size>` | cap the session's memory: auto, or a size such as 4G (default: sandbox.memory or sessions.memory_max in config.toml) |
 | `--memory-max <size>` | cap the session's memory: auto, or a size such as 4G (default: sessions.memory_max in config.toml) |
 | `--mkdir` | make the folder on the host if it does not exist, without asking |
+| `--mount <stringArray>` | extra host folder mount for this session, as host:guest:ro or host:guest:rw (repeatable) |
 | `-n`, `--name <string>` | a name for the session (default: the folder name) |
-| `--no-setup` | do not run the repository's setup script this time |
-| `--secret <stringArray>` | pass a secret from config.toml's [secrets] into the session's environment (repeatable) |
-| `--setup` | run the repository's setup script this time, whatever your answer for it |
+| `--need <stringArray>` | placement requirement for new auto: feature name, arch=&lt;arch&gt; or tier=shared (repeatable or comma-separated) |
+| `--no-setup-script` | do not run the repository's setup script this time |
+| `--preset <string>` | network preset: locked, balanced or open (default: sandbox.preset in config.toml) |
+| `--profile <string>` | policy profile from [profiles.&lt;name&gt;] in config.toml |
+| `--rm` | remove the session when its program exits, unless commits are not pulled |
+| `--secret <strings>` | pass a secret from config.toml's [secrets] to the session (repeatable, or comma-separated) |
+| `--seed <stringArray>` | seed the session from a git repository on this laptop as a git bundle (repeatable) |
+| `--seed-dirty` | with `--seed`, include uncommitted changes and non-ignored untracked files as one commit |
+| `--set <stringArray>` | override any layer setting for this session, such as network.unknown=deny (repeatable) |
+| `--setup-script` | run the repository's setup script this time, whatever your answer for it |
+| `--ssh-key <strings>` | serve an SSH key from config.toml's [secrets] (kind = "ssh-key") in the sandbox's SSH agent (repeatable, or comma-separated) |
+| `--task <string>` | a short note describing the task for this session |
+| `--wall <string>` | sandbox wall level: auto, process, gvisor, microvm or none (default: sandbox.wall in config.toml) |
 | `-w`, `--worktree` | give the session its own git worktree and branch |
 
 ## Flags from the parent command
@@ -43,5 +85,17 @@ simstim new my-vps --detach -- htop
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
+
+## Old names
+
+These still work, and print a warning on stderr, until their end.
+
+| Old | New | Works until |
+| --- | --- | --- |
+| new -d | new -C | v0.4.0 and 11 November 2027, whichever comes later |
+| --setup | --setup-script | v0.4.0 and 11 November 2027, whichever comes later |
+| --no-setup | --no-setup-script | v0.4.0 and 11 November 2027, whichever comes later |
 
 See [all commands](_index.md).

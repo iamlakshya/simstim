@@ -21,6 +21,11 @@ import (
 const (
 	FlightMinAge   = 10 * time.Second
 	FlightMaxBytes = 8 << 20
+	// CPUMaxBytes caps the in-memory whole-run CPU profile buffer so long
+	// debug runs cannot grow heap usage without bound.
+	CPUMaxBytes = 8 << 20
+	// CPUMaxDuration caps how long a whole-run CPU profile collects samples.
+	CPUMaxDuration = ProfileMax
 )
 
 // AutoSaveEvery is how often a process may save its flight recorder's
@@ -62,15 +67,85 @@ type RuntimeOptions struct {
 // is on: three runtime metrics each second, and as its options ask, a CPU
 // profile of the run and the flight recorder.
 type Runtime struct {
-	f      *File
-	o      RuntimeOptions
-	cancel context.CancelFunc
-	done   chan struct{}
-	cpu    *bytes.Buffer // the CPU profile so far, or nil
-	fr     *trace.FlightRecorder
+	f           *File
+	o           RuntimeOptions
+	cancel      context.CancelFunc
+	done        chan struct{}
+	cpu         *boundedCPUWriter // the bounded CPU profile writer, or nil
+	cpuDone     chan struct{}
+	cpuStopOnce sync.Once
+	fr          *trace.FlightRecorder
 
 	saveMu   sync.Mutex // one save at a time
+	autoMu   sync.Mutex // guards autoDone and autoWG.Add
+	autoDone bool
+	autoWG   sync.WaitGroup
 	lastAuto atomic.Int64
+
+	beforeAutoSave func() // test hook called inside AutoSave goroutine before save
+}
+
+// boundedCPUWriter caps bytes retained from pprof.StartCPUProfile and signals
+// limitHit once the soft limit is reached so watchCPU stops profiling cleanly
+// before the hard cap truncates the gzip stream.
+type boundedCPUWriter struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	softLimit int
+	truncated bool
+	limitHit  chan struct{}
+}
+
+func newBoundedCPUWriter(maxBytes int64) *boundedCPUWriter {
+	limit := CPUMaxBytes
+	if maxBytes > 0 && maxBytes < int64(limit) {
+		limit = int(maxBytes)
+	}
+	soft := limit - 64<<10
+	if soft <= 0 {
+		soft = max(limit/2, 1)
+	}
+	return &boundedCPUWriter{
+		limit:     limit,
+		softLimit: soft,
+		limitHit:  make(chan struct{}, 1),
+	}
+}
+
+func (w *boundedCPUWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	rem := w.limit - w.buf.Len()
+	if rem <= 0 {
+		w.truncated = true
+		w.signalLimit()
+		return len(p), nil
+	}
+	if len(p) > rem {
+		w.buf.Write(p[:rem])
+		w.truncated = true
+		w.signalLimit()
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	if w.buf.Len() >= w.softLimit {
+		w.signalLimit()
+	}
+	return len(p), nil
+}
+
+func (w *boundedCPUWriter) signalLimit() {
+	select {
+	case w.limitHit <- struct{}{}:
+	default:
+	}
+}
+
+func (w *boundedCPUWriter) snapshot() (data []byte, truncated bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Clone(w.buf.Bytes()), w.truncated
 }
 
 // StartRuntime starts recording into f. A part that cannot start, such as a
@@ -78,13 +153,15 @@ type Runtime struct {
 func StartRuntime(f *File, o RuntimeOptions) *Runtime {
 	ctx, cancel := context.WithCancel(context.Background())
 	if o.Log == nil {
-		o.Log = Discard
+		o.Log = slog.New(slog.DiscardHandler)
 	}
 	r := &Runtime{f: f, o: o, cancel: cancel, done: make(chan struct{})}
 	if o.CPU {
-		buf := &bytes.Buffer{}
-		if err := pprof.StartCPUProfile(buf); err == nil {
-			r.cpu = buf
+		bw := newBoundedCPUWriter(o.Max)
+		if err := pprof.StartCPUProfile(bw); err == nil {
+			r.cpu = bw
+			r.cpuDone = make(chan struct{})
+			go r.watchCPU(ctx, bw.limitHit, CPUMaxDuration)
 		} else {
 			o.Log.Warn("no CPU profile of this run", "err", err)
 		}
@@ -104,6 +181,27 @@ func StartRuntime(f *File, o RuntimeOptions) *Runtime {
 	return r
 }
 
+func (r *Runtime) watchCPU(ctx context.Context, limitHit <-chan struct{}, maxDur time.Duration) {
+	defer close(r.cpuDone)
+	timer := time.NewTimer(maxDur)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+		r.stopCPU()
+	case <-limitHit:
+		r.stopCPU()
+	}
+}
+
+func (r *Runtime) stopCPU() {
+	r.cpuStopOnce.Do(func() {
+		if r.cpu != nil {
+			pprof.StopCPUProfile()
+		}
+	})
+}
+
 // Stop stops the metrics and the flight recorder. With CPU in its options,
 // it writes the run's CPU profile and a heap profile.
 func (r *Runtime) Stop() error {
@@ -112,10 +210,22 @@ func (r *Runtime) Stop() error {
 	}
 	r.cancel()
 	<-r.done
+	if r.cpuDone != nil {
+		<-r.cpuDone
+	}
+	r.autoMu.Lock()
+	r.autoDone = true
+	r.autoMu.Unlock()
+	r.autoWG.Wait()
 	var errs []error
 	if r.cpu != nil {
-		pprof.StopCPUProfile()
-		errs = append(errs, r.write(r.o.Prefix+"cpu.pprof", "run", r.cpu.Bytes()))
+		r.stopCPU()
+		data, truncated := r.cpu.snapshot()
+		if truncated {
+			r.o.Log.Warn("CPU profile exceeded byte limit and was omitted", "limit", r.cpu.limit)
+		} else if len(data) > 0 {
+			errs = append(errs, r.write(r.o.Prefix+"cpu.pprof", "run", data))
+		}
 	}
 	if r.o.CPU {
 		var heap bytes.Buffer
@@ -178,8 +288,7 @@ func (r *Runtime) save(reason string, auto bool) (string, error) {
 	if auto {
 		mark = AutoMark
 	}
-	path := FreePath(r.o.Dir, r.o.Prefix+mark+"flight-"+TimeName(time.Now()), ".trace")
-	f, err := CreatePrivate(path)
+	f, path, err := createUniquePrivate(r.o.Dir, r.o.Prefix+mark+"flight-"+TimeName(time.Now()), ".trace")
 	if err != nil {
 		return "", err
 	}
@@ -211,18 +320,41 @@ func (r *Runtime) AutoSave(reason string) {
 	if last != 0 && now-last < int64(AutoSaveEvery) || !r.lastAuto.CompareAndSwap(last, now) {
 		return
 	}
-	go func() { _, _ = r.save(reason, true) }()
+	r.autoMu.Lock()
+	if r.autoDone {
+		r.autoMu.Unlock()
+		return
+	}
+	r.autoWG.Add(1)
+	hook := r.beforeAutoSave
+	r.autoMu.Unlock()
+	go func() {
+		defer r.autoWG.Done()
+		if hook != nil {
+			hook()
+		}
+		_, _ = r.save(reason, true)
+	}()
 }
 
+const maxFreePathAttempts = 10_000
+
 // FreePath is dir/base+ext, or dir/base-2+ext and so on when that exists.
-func FreePath(dir, base, ext string) string {
+// It fails immediately on any filesystem error other than os.ErrNotExist and
+// caps suffix retries at maxFreePathAttempts.
+func FreePath(dir, base, ext string) (string, error) {
 	path := filepath.Join(dir, base+ext)
-	for i := 2; ; i++ {
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			return path
+	for i := 2; i <= maxFreePathAttempts+1; i++ {
+		_, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return path, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("choose a free path in %s: %w", dir, err)
 		}
 		path = filepath.Join(dir, fmt.Sprintf("%s-%d%s", base, i, ext))
 	}
+	return "", fmt.Errorf("choose a free path in %s: no free name after %d attempts", dir, maxFreePathAttempts)
 }
 
 // Profiles that a holder writes on request.
@@ -260,9 +392,17 @@ func WriteProfile(ctx context.Context, kind string, d time.Duration, dir string)
 	default:
 		return "", fmt.Errorf("no profile %q: the profiles are cpu, heap and goroutine", kind)
 	}
-	path := FreePath(dir, kind+"-"+TimeName(time.Now()), ".pprof")
-	if err := WriteFile(path, buf.Bytes()); err != nil {
+	f, path, err := createUniquePrivate(dir, kind+"-"+TimeName(time.Now()), ".pprof")
+	if err != nil {
 		return "", err
+	}
+	_, err = f.Write(buf.Bytes())
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	return path, nil
 }

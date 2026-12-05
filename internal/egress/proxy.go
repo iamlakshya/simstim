@@ -1,0 +1,482 @@
+package egress
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/elazarl/goproxy"
+
+	"github.com/iamlakshya/simstim/internal/egress/classify"
+)
+
+// ServerOptions configures an egress Server.
+type ServerOptions struct {
+	Engine               *Engine
+	Addrs                *AddressPolicy
+	Dialer               *SafeDialer
+	Redactor             *Redactor
+	Secrets              *SecretStore
+	Mint                 *MintRegistry
+	Decoys               *DecoyRegistry
+	Usage                *UsageTracker
+	UploadBudget         *UploadBudget
+	CA                   *SessionCA  // optional override; nil generates a fresh per-session CA in memory
+	UpstreamTLS          *tls.Config // optional test override; production uses verified system roots
+	GatewayRoutes        []GatewayRouteConfig
+	GatewayTLS           *tls.Config          // optional test override; production uses verified system roots
+	RegistryGate         *RegistryGate        // optional pre-built registry gate override
+	RegistryGateOpts     *RegistryGateOptions // optional registry gate configuration override
+	Audit                AuditSink
+	HoldSink             HoldSink
+	HoldClock            HoldClock
+	Holds                *HoldManager
+	DNSMode              DNSMode
+	SNITimeout           time.Duration
+	NonproxyHandler      http.Handler // optional override for relative-path requests; nil mounts Gateway
+	Classifier           *classify.Classifier
+	ClassifierSession    classify.SessionContext
+	Judge                classify.Judge // optional test override for classifier step 4
+	JudgeTLS             *tls.Config    // optional test override for judge model HTTPS calls
+	TransparentJudgeWait time.Duration  // optional test override for transparent 3s judge wait cap
+}
+
+// Server is the egress HTTP CONNECT proxy, plain HTTP forward proxy, model
+// gateway, transparent flow handler and DNS policy responder for one walled
+// session.
+type Server struct {
+	Engine       *Engine
+	Addrs        *AddressPolicy
+	Dialer       *SafeDialer
+	Redactor     *Redactor
+	Secrets      *SecretStore
+	Mint         *MintRegistry
+	Decoys       *DecoyRegistry
+	Usage        *UsageTracker
+	UploadBudget *UploadBudget
+	CA           *SessionCA
+	Holds        *HoldManager
+	Registry     *RegistryGate
+	Gateway      *Gateway
+	DNS          *DNSHandler
+
+	reloadMu          sync.Mutex
+	classifierMu      sync.Mutex
+	classifierPtr     atomic.Pointer[activeClassifier]
+	audit             AuditSink
+	sniTimeout        time.Duration
+	proxy             *goproxy.ProxyHttpServer
+	interceptProxy    *httputil.ReverseProxy
+	flows             *flowTracker
+	grantExpiry       *grantExpiryWatcher
+	judgeKeys         *judgeKeyStore
+	classifierSession classify.SessionContext
+	judgeOverride     classify.Judge
+	judgeTLS          *tls.Config
+	transJudgeWait    time.Duration
+	bodyReadTimeout   time.Duration // optional test override for intercepted body inspection/read timeout
+	drainBodyTimeout  time.Duration // optional test override for refusal body drain timeout
+}
+
+// NewServer builds a Server backed by elazarl/goproxy, crypto/tls SNI checks,
+// safe single-lookup dialing and DNS policy enforcement.
+func NewServer(opts ServerOptions) (*Server, error) {
+	if opts.Engine == nil {
+		return nil, errors.New("egress: ServerOptions.Engine is required. Try: construct an Engine with NewEngine")
+	}
+	addrs := opts.Addrs
+	if addrs == nil {
+		var err error
+		addrs, err = NewAddressPolicy()
+		if err != nil {
+			return nil, err
+		}
+	}
+	opts.Engine.SetAddressPolicy(addrs)
+	dialer := opts.Dialer
+	if dialer == nil {
+		dialer = NewSafeDialer(addrs, opts.Engine)
+	}
+	redactor := opts.Redactor
+	if redactor == nil {
+		redactor = NewRedactor(nil)
+	}
+	secrets := opts.Secrets
+	if secrets == nil {
+		secrets = NewSecretStore()
+	}
+	mint := opts.Mint
+	if mint == nil {
+		var err error
+		mint, err = NewMintRegistry()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if bh := mint.BoundHosts(); len(bh) > 0 {
+		opts.Engine.RegisterBoundHosts(bh)
+	}
+	decoys := initServerDecoys(opts.Decoys, opts.Engine, redactor)
+	usage := opts.Usage
+	if usage == nil {
+		usage = NewUsageTracker()
+	}
+	uploadBudget := opts.UploadBudget
+	if uploadBudget == nil {
+		uploadBudget = NewUploadBudget(opts.Engine.UploadBudget())
+	}
+	ca := opts.CA
+	if ca == nil {
+		var err error
+		ca, err = NewSessionCA()
+		if err != nil {
+			return nil, err
+		}
+	}
+	holds := opts.Holds
+	if holds == nil {
+		holds = NewHoldManager(opts.Engine, HoldOptions{
+			Clock:    opts.HoldClock,
+			OnChange: opts.HoldSink,
+		})
+	}
+	sniTimeout := opts.SNITimeout
+	if sniTimeout <= 0 {
+		sniTimeout = defaultSNITimeout
+	}
+
+	s := &Server{
+		Engine:            opts.Engine,
+		Addrs:             addrs,
+		Dialer:            dialer,
+		Redactor:          redactor,
+		Secrets:           secrets,
+		Mint:              mint,
+		Decoys:            decoys,
+		Usage:             usage,
+		UploadBudget:      uploadBudget,
+		CA:                ca,
+		Holds:             holds,
+		audit:             opts.Audit,
+		sniTimeout:        sniTimeout,
+		flows:             newFlowTracker(),
+		judgeKeys:         &judgeKeyStore{},
+		classifierSession: opts.ClassifierSession,
+		judgeOverride:     opts.Judge,
+		judgeTLS:          opts.JudgeTLS,
+		transJudgeWait:    opts.TransparentJudgeWait,
+	}
+	s.DNS = NewDNSHandler(DNSOptions{
+		Engine: opts.Engine,
+		Addrs:  addrs,
+		Dialer: dialer,
+		Decoys: decoys,
+		Mode:   opts.DNSMode,
+		Audit:  opts.Audit,
+	})
+	nonproxy := opts.NonproxyHandler
+	if nonproxy == nil {
+		routes := opts.GatewayRoutes
+		if len(routes) == 0 {
+			routes = DefaultGatewayRoutes(opts.Engine.snap.Load().agent)
+		}
+		gw, err := NewGateway(GatewayOptions{
+			Engine:    opts.Engine,
+			Dialer:    dialer,
+			Secrets:   secrets,
+			Mint:      mint,
+			Decoys:    decoys,
+			Usage:     usage,
+			Redactor:  redactor,
+			Audit:     opts.Audit,
+			Routes:    routes,
+			TLSConfig: opts.GatewayTLS,
+		})
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.Gateway = gw
+		gw.flows = s.flows
+		nonproxy = gw
+	}
+	s.proxy = s.buildProxy(nonproxy, opts.UpstreamTLS)
+	s.interceptProxy = s.buildInterceptProxy(s.proxy.Tr)
+	if err := s.initRegistryGate(opts); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if err := s.initClassifier(opts); err != nil {
+		s.Close()
+		return nil, err
+	}
+	s.grantExpiry = newGrantExpiryWatcher(opts.Engine, func() { s.CloseDisallowedFlows() })
+	return s, nil
+}
+
+// Close wipes any in-memory bound credentials and per-session CA keys held by
+// the server and releases idle upstream transport connections.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	if s.grantExpiry != nil {
+		s.grantExpiry.close()
+	}
+	if s.flows != nil {
+		s.flows.closeAll()
+	}
+	if s.Gateway != nil {
+		s.Gateway.Close()
+	}
+	if s.Registry != nil {
+		s.Registry.Close()
+	}
+	s.swapClassifier(nil)
+	if s.proxy != nil && s.proxy.Tr != nil {
+		s.proxy.Tr.CloseIdleConnections()
+	}
+	if s.judgeKeys != nil {
+		s.judgeKeys.Close()
+	}
+	if s.Holds != nil {
+		s.Holds.Close()
+	}
+	if s.Secrets != nil {
+		s.Secrets.Close()
+	}
+	if s.Mint != nil {
+		s.Mint.Close()
+	}
+	s.Decoys.Close()
+	if s.CA != nil {
+		s.CA.Close()
+	}
+}
+
+type httpUpgradeTrackerKey struct{}
+
+// httpUpgradeTracker wraps the ResponseWriter for plain-HTTP forward-proxy
+// requests so 101 Switching Protocols upgrades (WebSockets) attach the hijacked
+// client connection to flow eviction and explicitly close both client and
+// upstream connections when goproxy's WebSocket relay exits.
+type httpUpgradeTracker struct {
+	http.ResponseWriter
+	mu           sync.Mutex
+	flow         *activeFlow
+	upgradeBody  io.Closer
+	hijackedConn net.Conn
+}
+
+func httpUpgradeTrackerFrom(ctx context.Context) *httpUpgradeTracker {
+	t, _ := ctx.Value(httpUpgradeTrackerKey{}).(*httpUpgradeTracker)
+	return t
+}
+
+func (t *httpUpgradeTracker) Unwrap() http.ResponseWriter { return t.ResponseWriter }
+
+func (t *httpUpgradeTracker) Flush() {
+	if fl, ok := t.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (t *httpUpgradeTracker) setUpgrade(body io.Closer, flow *activeFlow) {
+	t.mu.Lock()
+	t.upgradeBody = body
+	t.flow = flow
+	conn := t.hijackedConn
+	t.mu.Unlock()
+	if conn != nil && flow != nil {
+		flow.addCloser(conn)
+	}
+}
+
+func (t *httpUpgradeTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := t.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("egress: response writer does not support hijack")
+	}
+	conn, brw, err := hj.Hijack()
+	if err != nil {
+		return nil, nil, fmt.Errorf("egress: hijack response writer: %w", err)
+	}
+	t.mu.Lock()
+	t.hijackedConn = conn
+	flow := t.flow
+	t.mu.Unlock()
+	if flow != nil {
+		flow.addCloser(conn)
+	}
+	return conn, brw, nil
+}
+
+func (t *httpUpgradeTracker) cleanup() {
+	t.mu.Lock()
+	conn := t.hijackedConn
+	body := t.upgradeBody
+	t.hijackedConn = nil
+	t.upgradeBody = nil
+	t.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if body != nil {
+		_ = body.Close()
+	}
+}
+
+// ServeHTTP delegates explicit HTTP proxy and CONNECT requests to goproxy.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r != nil && r.Method != http.MethodConnect && r.URL != nil {
+		if r.URL.IsAbs() {
+			trk := &httpUpgradeTracker{ResponseWriter: w}
+			defer trk.cleanup()
+			r = r.WithContext(context.WithValue(r.Context(), httpUpgradeTrackerKey{}, trk))
+			r, finishBody := s.attachInterceptBodyControl(trk, r, nil)
+			defer finishBody()
+			s.proxy.ServeHTTP(trk, r)
+			return
+		}
+		var finishBody func()
+		r, finishBody = s.attachInterceptBodyControl(w, r, nil)
+		defer finishBody()
+	}
+	s.proxy.ServeHTTP(w, r)
+}
+
+func (s *Server) handleConnect(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
+	normHost, port, err := parseConnectAuthority(host)
+	if err != nil {
+		if why, hit := s.checkDecoyHost(host, 0, string(ModeSplice), http.MethodConnect); hit {
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, why+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: host, Mode: string(ModeSplice), Method: http.MethodConnect,
+			Status: http.StatusBadRequest, Rule: "invalid", Decision: string(ActionDeny), Why: err.Error(),
+		})
+		ctx.Resp = textResponse(ctx.Req, http.StatusBadRequest, err.Error()+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+		return goproxy.RejectConnect, host
+	}
+
+	if why, hit := s.checkDecoyHost(normHost, port, string(ModeSplice), http.MethodConnect); hit {
+		ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, why+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+		return goproxy.RejectConnect, host
+	}
+
+	dec := s.Engine.DecideForFlow(Request{Host: normHost, Port: port, Method: http.MethodConnect})
+	if dec.Action != ActionAllow && s.shouldInterceptDeniedDecoy(normHost, port) {
+		return s.deniedDecoyConnectAction(normHost, port, dec), host
+	}
+	if dec.Action != ActionAllow && dec.Rule == "unknown:classify" {
+		var body string
+		var ok bool
+		dec, body, ok = s.classifyExplicit(ctx.Req.Context(), normHost, port, string(ModeSplice), http.MethodConnect, "")
+		if !ok {
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
+	} else if dec.Action != ActionAllow && dec.Rule == "unknown:ask" && s.Holds != nil {
+		var body string
+		var ok bool
+		dec, body, ok = s.waitExplicitHold(ctx.Req.Context(), normHost, port, string(ModeSplice), http.MethodConnect, "")
+		if !ok {
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
+	}
+	if dec.Action != ActionAllow {
+		body := s.denyBody(normHost, port, dec)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
+			Status: http.StatusForbidden, Rule: dec.Rule, Decision: string(ActionDeny), Why: dec.Why,
+		})
+		ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+		return goproxy.RejectConnect, host
+	}
+	if cl := s.classifier(); cl != nil {
+		cl.MarkReached(normHost)
+	}
+
+	if dec.Mode != ModeIntercept {
+		if used, limit, ok := s.checkUploadBudget(normHost); !ok {
+			body := uploadBudgetMessage(s.Engine.Session(), normHost, used, limit)
+			s.auditUploadBudget(normHost, port, string(ModeSplice), http.MethodConnect, "", 0, 0, used, limit)
+			ctx.Resp = textResponse(ctx.Req, http.StatusForbidden, body+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+			return goproxy.RejectConnect, host
+		}
+	}
+
+	addrs, err := s.Dialer.resolveAndCheck(ctx.Req.Context(), normHost, port, decisionAllowsExplicitIP(dec))
+	if err != nil {
+		status, decision := errHTTPStatus(err)
+		s.emitAudit(AuditEvent{
+			Kind: "net", Host: normHost, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
+			Status: status, Rule: "range", Decision: decision, Why: err.Error(),
+		})
+		ctx.Resp = textResponse(ctx.Req, status, err.Error()+"\n") //nolint:bodyclose // goproxy writes and closes ctx.Resp.Body
+		return goproxy.RejectConnect, host
+	}
+
+	if dec.Mode == ModeIntercept {
+		return &goproxy.ConnectAction{
+			Action: goproxy.ConnectHijack,
+			Hijack: func(req *http.Request, clientConn net.Conn, _ *goproxy.ProxyCtx) {
+				s.hijackInterceptConnect(req.Context(), clientConn, normHost, port, dec, addrs)
+			},
+		}, host
+	}
+
+	return &goproxy.ConnectAction{
+		Action: goproxy.ConnectHijack,
+		Hijack: func(req *http.Request, clientConn net.Conn, _ *goproxy.ProxyCtx) {
+			s.hijackConnect(req.Context(), clientConn, normHost, port, dec, addrs)
+		},
+	}, host
+}
+
+func (s *Server) hijackConnect(ctx context.Context, clientConn net.Conn, host string, port int, dec Decision, addrs []netip.Addr) {
+	defer func() { _ = clientConn.Close() }()
+
+	if port == 443 {
+		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			return
+		}
+		ch, replay, err := PeekClientHello(ctx, clientConn, s.sniTimeout)
+		if err == nil {
+			if _, hit := s.checkDecoyHost(ch.ServerName, port, string(ModeSplice), http.MethodConnect); hit {
+				return
+			}
+			err = CheckClientHello(ch, host)
+		}
+		if err != nil {
+			s.emitAudit(AuditEvent{
+				Kind: "net", Host: host, Port: port, Mode: string(ModeSplice), Method: http.MethodConnect,
+				Status: http.StatusForbidden, Rule: "sni", Decision: string(ActionDeny), Why: err.Error(),
+			})
+			return
+		}
+		s.runSpliceTunnel(ctx, clientConn, addrs, host, port, http.MethodConnect, dec, replay, false)
+		return
+	}
+
+	s.runSpliceTunnel(ctx, clientConn, addrs, host, port, http.MethodConnect, dec, nil, true)
+}
+
+func (s *Server) denyBody(host string, port int, dec Decision) string {
+	if dec.Why != "" && (dec.Rule == "range" || (len(dec.Rule) >= len("gateway:") && dec.Rule[:len("gateway:")] == "gateway:")) {
+		return dec.Why
+	}
+	return s.Engine.DenyHint(host, port)
+}

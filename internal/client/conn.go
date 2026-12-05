@@ -3,8 +3,6 @@ package client
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/version"
@@ -28,6 +27,7 @@ var ErrClosed = errors.New("the connection to the host closed")
 type Conn struct {
 	Host     Host
 	Features []string
+	Store    *Store
 
 	proc   Proc
 	hint   string
@@ -37,11 +37,27 @@ type Conn struct {
 
 	mu      sync.Mutex
 	pending map[uint64]chan proto.Response
-	stream  chan proto.Frame // attach frames: Attached, Output, Ended, Error
-	err     error
+	// uploading holds a token while an upload is on its way, from its first
+	// frame to its answer (uploadTurn). mu guards the field.
+	uploading      chan struct{}
+	stream         chan proto.Frame // attach frames: Attached, Output, Ended, Error
+	err            error
+	wallProbed     bool
+	wallProbes     []api.WallProbe
+	hostArch       string
+	verifiedImages map[string]string
+	leaseErr       error
+	onLeaseErr     func(error)
+	leaseErrCh     chan error
 
-	lastRecv atomic.Int64
-	done     chan struct{}
+	lastRecv       atomic.Int64
+	hostTrusted    atomic.Bool
+	done           chan struct{}
+	bgCancel       context.CancelFunc
+	procCancel     context.CancelFunc
+	wg             sync.WaitGroup
+	closeOnce      sync.Once
+	closeStdinOnce sync.Once
 
 	// RoundTrip's pings (roundtrip.go): those waiting for their pong, under
 	// mu, and whether the bridge answers pings at all.
@@ -62,24 +78,44 @@ var ErrNotInstalled = errors.New("the helper is not installed")
 // A host that a provider made is asked for its state first, and started or
 // resumed when it is stopped, unless ctx comes from WithoutWake.
 func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
+	st := storeFromContext(ctx)
+	hb := st.HostBinaries()
+	if !hb.Embedded() {
+		hb.LoadCached(ctx, version.Version, st.CacheDir())
+	}
 	r, err := routeTo(ctx, h, interactive)
 	if err != nil {
 		return nil, err
 	}
 	c, err := dial(ctx, h, r)
 	var ue *UserError
-	if err != nil && h.Provider != nil && h.Provider.WakeOnAttach && errors.As(err, &ue) && strings.HasPrefix(ue.Msg, "cannot reach") {
+	if err != nil && h.Provider != nil && h.Provider.WakeOnAttach && wakeAllowed(ctx) && errors.As(err, &ue) && strings.HasPrefix(ue.Msg, "cannot reach") {
 		// A stopped cloud host: start it through its provider script, then try again.
 		if werr := wake(ctx, h); werr != nil {
 			return nil, werr
 		}
 		c, err = dial(ctx, h, r)
 	}
-	if !errors.Is(err, ErrNotInstalled) {
+	var outdated helperOutdatedError
+	isOutdated := errors.As(err, &outdated)
+	if !errors.Is(err, ErrNotInstalled) && !isOutdated {
 		return c, err
 	}
-	if _, ferr := FindHost(h.Name); ferr != nil {
-		return nil, &UserError{Msg: fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name), Hint: brand.Name + " host add " + h.Name}
+	if !installAllowed(ctx) {
+		if isOutdated {
+			return nil, helperOutdatedUserError(st.HelperVersionContext(ctx), h.Name, outdated.installed, brand.Name+" host upgrade "+ShellQuote(h.Name))
+		}
+		return nil, &UserError{
+			Msg:  fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name),
+			Hint: brand.Name + " host upgrade " + ShellQuote(h.Name),
+			Code: "helper_missing",
+		}
+	}
+	if _, ferr := st.FindHost(h.Name); ferr != nil {
+		if isOutdated {
+			return nil, helperOutdatedUserError(st.HelperVersionContext(ctx), h.Name, outdated.installed, brand.Name+" host add "+ShellQuote(h.Name))
+		}
+		return nil, &UserError{Msg: fmt.Sprintf("the %s helper is not installed on %s", brand.Name, h.Name), Hint: brand.Name + " host add " + h.Name, Code: "helper_missing"}
 	}
 	p, perr := Probe(ctx, r.t)
 	if perr != nil {
@@ -93,28 +129,46 @@ func Dial(ctx context.Context, h Host, interactive bool) (*Conn, error) {
 	return dial(ctx, h, r)
 }
 
-func dial(ctx context.Context, h Host, rt route) (*Conn, error) {
-	remote := RemoteHelper(HelperVersion()) + " bridge"
-	ka, _ := rt.t.(KeepAliver)
-	if ka != nil {
-		// This transport does not end the bridge when the client goes, so the
-		// bridge ends itself when the pings stop.
-		remote += fmt.Sprintf(" --idle-exit %d", int(BridgeIdleExit.Seconds()))
-	}
-	// The bridge lives as long as the connection, not as long as this dial:
-	// it keeps ctx's values but not its deadline.
-	proc, err := rt.t.Start(context.WithoutCancel(ctx), remote)
+func dial(ctx context.Context, h Host, rt route) (conn *Conn, err error) {
+	started := time.Now()
+	defer func() { recordDialFlight(h.Name, time.Since(started), err) }()
+	idleExit, keepAlive := bridgeKeepAlivePolicy(rt.t)
+	st := storeFromContext(ctx)
+	remote := bridgeCommand(st.HelperVersionContext(ctx), idleExit, helperDigestsFor(st))
+	proc, cancelLife, err := startTransportProc(ctx, rt.t, remote)
 	if err != nil {
 		return nil, err
 	}
 	stdin := proc.Stdin()
-	c := &Conn{Host: h, proc: proc, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
+	// Buffer up to 4,096 attach frames so bursty PTY output cannot stall
+	// readLoop and block RPC replies or keep-alive pongs sharing this bridge,
+	// while keeping attach memory bounded.
+	c := &Conn{Host: h, Store: explicitStoreFromContext(ctx), proc: proc, procCancel: cancelLife, hint: rt.t.ReachHint(), stdin: stdin, w: proto.NewWriter(stdin),
 		pending: map[uint64]chan proto.Response{}, stream: make(chan proto.Frame, 4096), done: make(chan struct{}),
 		tr: newConnTrace(ctx)}
+	stopCancel := context.AfterFunc(ctx, func() {
+		cancelLife()
+		_ = stdin.Close()
+		proc.Kill()
+	})
+	defer stopCancel()
+
+	abortDial := func() {
+		stopCancel()
+		cancelLife()
+		_ = stdin.Close()
+		c.kill()
+		_ = proc.Wait()
+	}
+
 	r := bufio.NewReaderSize(proc.Stdout(), 256<<10)
 	if err := c.w.WriteJSON(proto.THello, proto.Hello{Magic: proto.Magic, Protocol: version.Protocol, Version: version.Version, Role: "client"}); err != nil {
-		c.kill()
-		return nil, c.startError(err)
+		stopCancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			abortDial()
+			return nil, ctxErr
+		}
+		return nil, c.startError(ctx, err)
 	}
 	type res struct {
 		f   proto.Frame
@@ -124,60 +178,67 @@ func dial(ctx context.Context, h Host, rt route) (*Conn, error) {
 	go func() { f, err := proto.Read(r); first <- res{f, err} }()
 	select {
 	case <-ctx.Done():
-		c.kill()
+		abortDial()
+		<-first
 		return nil, ctx.Err()
 	case x := <-first:
 		if x.err != nil {
-			c.kill()
-			return nil, c.startError(x.err)
+			stopCancel()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				abortDial()
+				return nil, ctxErr
+			}
+			return nil, c.startError(ctx, x.err)
 		}
 		if x.f.Type != proto.THello {
-			c.kill()
+			abortDial()
 			return nil, errors.New("unexpected first frame from host")
 		}
 		var hello proto.Hello
 		if err := json.Unmarshal(x.f.Payload, &hello); err != nil {
-			c.kill()
+			abortDial()
 			return nil, fmt.Errorf("read the host's hello: %w", err)
 		}
 		if err := hello.Check(version.Protocol); err != nil {
-			c.kill()
-			return nil, &UserError{Msg: err.Error(), Hint: brand.Name + " host add " + h.Name + "   (reinstalls the helper)"}
+			abortDial()
+			return nil, &UserError{Msg: CleanLine(err.Error()), Hint: brand.Name + " host add " + h.Name + " (reinstalls the helper)", Code: "protocol"}
 		}
 		c.Features = hello.Features
 	}
+	stopCancel()
+	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
+	c.bgCancel = bgCancel
 	c.lastRecv.Store(time.Now().UnixNano())
-	go c.readLoop(r)
-	c.startBridgeDebug(ctx)
+	c.wg.Add(2)
 	go func() {
+		defer c.wg.Done()
+		c.readLoop(r)
+	}()
+	go func() {
+		defer c.wg.Done()
 		_ = proc.Wait()
 		c.fail(ErrClosed)
 	}()
-	if ka != nil {
-		go c.keepAlive(ka.KeepAlive())
+	c.startBridgeDebug(bgCtx)
+	if keepAlive > 0 {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.keepAlive(bgCtx, keepAlive)
+		}()
 	}
 	if l, ok := rt.lc.(Leaser); ok {
-		go keepLease(context.WithoutCancel(ctx), c, l, leasePeriod)
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			keepLease(bgCtx, c, l, leasePeriod)
+		}()
 	}
 	return c, nil
 }
 
-func (c *Conn) startError(err error) error {
-	waitErr := c.proc.Wait()
-	msg := strings.TrimSpace(c.proc.Stderr())
-	if strings.Contains(msg, "No such file") || strings.Contains(msg, "not found") {
-		return ErrNotInstalled
-	}
-	if msg == "" {
-		return err
-	}
-	if lines := strings.Split(msg, "\n"); len(lines) > 3 {
-		msg = strings.Join(lines[len(lines)-3:], "\n")
-	}
-	if errors.Is(waitErr, ErrUnreachable) {
-		return &UserError{Msg: fmt.Sprintf("cannot reach %s: %s", c.Host.Name, msg), Hint: c.hint}
-	}
-	return &UserError{Msg: fmt.Sprintf("the helper on %s did not start: %s", c.Host.Name, msg), Hint: brand.Name + " host doctor " + c.Host.Name}
+func (c *Conn) startError(ctx context.Context, err error) error {
+	return classifyBridgeStartError(ctx, c.Host, c.proc, c.hint, err)
 }
 
 func (c *Conn) readLoop(r *bufio.Reader) {
@@ -191,14 +252,16 @@ func (c *Conn) readLoop(r *bufio.Reader) {
 		switch f.Type {
 		case proto.TResponse:
 			var resp proto.Response
-			if json.Unmarshal(f.Payload, &resp) == nil {
-				c.mu.Lock()
-				ch := c.pending[resp.ID]
-				delete(c.pending, resp.ID)
-				c.mu.Unlock()
-				if ch != nil {
-					ch <- resp
-				}
+			if err := json.Unmarshal(f.Payload, &resp); err != nil {
+				c.fail(fmt.Errorf("decode response frame: %w", err))
+				return
+			}
+			c.mu.Lock()
+			ch := c.pending[resp.ID]
+			delete(c.pending, resp.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- resp
 			}
 		case proto.TPong:
 			c.pong(f.Payload)
@@ -219,29 +282,95 @@ func (c *Conn) readLoop(r *bufio.Reader) {
 
 func (c *Conn) fail(err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.err != nil {
+		c.mu.Unlock()
 		return
 	}
 	c.err = err
-	close(c.done)
+	if c.done != nil {
+		close(c.done)
+	}
 	for id, ch := range c.pending {
 		close(ch)
 		delete(c.pending, id)
 	}
+	cancel := c.bgCancel
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
-func (c *Conn) kill() { c.proc.Kill() }
-
-// Close ends the connection.
-func (c *Conn) Close() {
-	_ = c.stdin.Close()
-	select {
-	case <-c.done:
-	case <-time.After(500 * time.Millisecond):
-		c.kill()
+func (c *Conn) closedErr() error {
+	c.mu.Lock()
+	err := c.err
+	c.mu.Unlock()
+	if err != nil {
+		return err
 	}
+	return ErrClosed
+}
+
+func (c *Conn) closeStdin() {
+	c.closeStdinOnce.Do(func() {
+		if c.stdin != nil {
+			if d, ok := c.stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
+				_ = d.SetWriteDeadline(time.Now())
+			}
+			_ = c.stdin.Close()
+		}
+	})
+}
+
+func (c *Conn) kill() {
+	if c.proc != nil {
+		c.proc.Kill()
+	}
+}
+
+// abortWrite tears down a stalled transport immediately so blocked writes
+// unblock and the attach loop observes Done.
+func (c *Conn) abortWrite() {
+	c.closeStdin()
+	c.kill()
 	c.fail(ErrClosed)
+}
+
+// Close ends the connection and waits for its owned goroutines and child
+// process to finish.
+func (c *Conn) Close() {
+	c.closeOnce.Do(func() {
+		if c.bgCancel != nil {
+			c.bgCancel()
+		}
+		if c.procCancel != nil {
+			c.procCancel()
+		}
+		c.closeStdin()
+		if c.done != nil {
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-c.done:
+			case <-timer.C:
+				c.kill()
+			}
+			timer.Stop()
+		}
+		c.fail(ErrClosed)
+		waitDone := make(chan struct{})
+		go func() {
+			c.wg.Wait()
+			close(waitDone)
+		}()
+		timer := time.NewTimer(500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-waitDone:
+		case <-timer.C:
+			c.kill()
+			<-waitDone
+		}
+	})
 }
 
 // Done is closed when the connection ends.
@@ -258,8 +387,20 @@ func (c *Conn) Ping() error {
 	return c.w.Write(proto.TPing, nil)
 }
 
-// Call sends a request and decodes the result into out.
-func (c *Conn) Call(ctx context.Context, op string, args any, out any) error {
+// requestStage is called at stages of a request: "queued", once Call has
+// looked at ctx and is about to wait for its turn to write, and "upload
+// begin", "upload chunk" and "upload end", before each frame of an upload,
+// and "upload sent", once its frames are out. Tests cancel there.
+var requestStage = func(string) {}
+
+// Call sends a request and decodes the result into out. Every request to
+// the host goes through it, and none goes after ctx has ended: what asked
+// for it has stopped, so the host must not act on it. It then returns
+// ctx's error, and writes nothing: also when ctx ends while the request
+// waits behind another frame (proto.Writer.WriteCtx).
+func (c *Conn) Call(ctx context.Context, op string, args any, out any) (err error) {
+	started := time.Now()
+	defer func() { recordCallFlight(op, time.Since(started), err) }()
 	id := c.nextID.Add(1)
 	req := proto.Request{ID: id, Op: op}
 	if args != nil {
@@ -275,10 +416,18 @@ func (c *Conn) Call(ctx context.Context, op string, args any, out any) error {
 		c.mu.Unlock()
 		return c.err
 	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return err
+	}
 	c.pending[id] = ch
 	c.mu.Unlock()
-	if err := c.w.WriteJSON(proto.TRequest, req); err != nil {
-		return ErrClosed
+	requestStage("queued")
+	if err := c.writeFrameCtx(ctx, func() error {
+		return c.w.WriteJSONCtx(ctx, proto.TRequest, req)
+	}); err != nil {
+		c.drop(id)
+		return err
 	}
 	select {
 	case <-ctx.Done():
@@ -288,11 +437,11 @@ func (c *Conn) Call(ctx context.Context, op string, args any, out any) error {
 		return ctx.Err()
 	case resp, ok := <-ch:
 		if !ok {
-			return ErrClosed
+			return c.closedErr()
 		}
 		if !resp.OK {
 			if resp.Error != nil {
-				return &UserError{Msg: resp.Error.Message, Hint: resp.Error.Hint, Code: resp.Error.Code, Data: resp.Error.Data}
+				return hostErrorOn(c.Host.Name, resp.Error)
 			}
 			return errors.New("the host refused the request")
 		}
@@ -303,6 +452,16 @@ func (c *Conn) Call(ctx context.Context, op string, args any, out any) error {
 		}
 		return nil
 	}
+}
+
+// HasFeature reports whether the host's helper offers a feature.
+func (c *Conn) HasFeature(name string) bool {
+	for _, f := range c.Features {
+		if f == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Stream returns attach frames.
@@ -319,50 +478,14 @@ func (c *Conn) Send(t proto.Type, p []byte) error {
 // SendJSON writes a JSON frame.
 func (c *Conn) SendJSON(t proto.Type, v any) error { return c.w.WriteJSON(t, v) }
 
-// Upload sends a file into a session's paste folder and returns its path on the host.
-func (c *Conn) Upload(ctx context.Context, session, name string, data []byte) (string, error) {
-	id := c.nextID.Add(1)
-	ch := make(chan proto.Response, 1)
+// SendJSONCtx writes a JSON frame, aborting before the write starts if ctx ends.
+func (c *Conn) SendJSONCtx(ctx context.Context, t proto.Type, v any) error {
+	return c.w.WriteJSONCtx(ctx, t, v)
+}
+
+// drop forgets the request id, which will get no answer.
+func (c *Conn) drop(id uint64) {
 	c.mu.Lock()
-	if c.err != nil {
-		c.mu.Unlock()
-		return "", c.err
-	}
-	c.pending[id] = ch
+	delete(c.pending, id)
 	c.mu.Unlock()
-	if err := c.w.WriteJSON(proto.TUploadBegin, proto.UploadBegin{ID: id, Session: session, Name: name, Size: int64(len(data))}); err != nil {
-		return "", ErrClosed
-	}
-	for off := 0; off < len(data); off += 256 << 10 {
-		end := off + 256<<10
-		if end > len(data) {
-			end = len(data)
-		}
-		if err := c.w.Write(proto.TUploadChunk, proto.EncodeChunk(id, data[off:end])); err != nil {
-			return "", ErrClosed
-		}
-	}
-	sum := sha256.Sum256(data)
-	if err := c.w.WriteJSON(proto.TUploadEnd, proto.UploadEnd{ID: id, SHA256: hex.EncodeToString(sum[:])}); err != nil {
-		return "", ErrClosed
-	}
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case resp, ok := <-ch:
-		if !ok {
-			return "", ErrClosed
-		}
-		if !resp.OK {
-			if resp.Error != nil {
-				return "", &UserError{Msg: resp.Error.Message, Hint: resp.Error.Hint}
-			}
-			return "", errors.New("upload failed")
-		}
-		var r proto.UploadResult
-		if err := json.Unmarshal(resp.Result, &r); err != nil {
-			return "", fmt.Errorf("read the answer to an upload: %w", err)
-		}
-		return r.Path, nil
-	}
 }

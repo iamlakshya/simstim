@@ -20,6 +20,9 @@ func TestScrollbackAdvice(t *testing.T) {
 	if !strings.Contains(got[0], "--inline") || !strings.Contains(got[0], "Claude Code") {
 		t.Errorf("claude advice: %q", got[0])
 	}
+	if !strings.Contains(got[0], "Try: Start it with") || !strings.HasSuffix(got[0], ".") {
+		t.Errorf("claude advice hint punctuation/casing: %q", got[0])
+	}
 	if !strings.Contains(got[1], "no inline mode") {
 		t.Errorf("opencode advice: %q", got[1])
 	}

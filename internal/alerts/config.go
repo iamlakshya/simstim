@@ -1,6 +1,8 @@
 package alerts
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -9,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/BurntSushi/toml"
+	"github.com/pelletier/go-toml/v2"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/brand"
@@ -74,16 +76,31 @@ func (s *Settings) takes(i int, kind string) bool {
 // never turns an alert off without a word.
 func Parse(data []byte) (api.AlertsConfig, error) {
 	var c api.AlertsConfig
-	md, err := toml.Decode(string(data), &c)
-	if err != nil {
-		return c, &Error{Msg: "alerts.toml: " + err.Error(), Hint: "Fix the file, or write it again with `" + brand.Name + " host alerts set`."}
-	}
-	if bad := md.Undecoded(); len(bad) > 0 {
-		keys := make([]string, len(bad))
-		for i, k := range bad {
-			keys[i] = k.String()
+	dec := toml.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		var sme *toml.StrictMissingError
+		if errors.As(err, &sme) {
+			keys := make([]string, 0, len(sme.Errors))
+			for _, e := range sme.Errors {
+				k := strings.Join(e.Key(), ".")
+				if line, col := e.Position(); line > 0 {
+					keys = append(keys, fmt.Sprintf("%s (line %d, column %d)", k, line, col))
+				} else {
+					keys = append(keys, k)
+				}
+			}
+			return c, &Error{Msg: "alerts.toml: unknown key " + strings.Join(keys, ", "), Hint: "Check the spelling; docs/how-to/alerts.md lists every key."}
 		}
-		return c, &Error{Msg: "alerts.toml: unknown key " + strings.Join(keys, ", "), Hint: "Check the spelling; docs/how-to/alerts.md lists every key."}
+		var de *toml.DecodeError
+		if errors.As(err, &de) {
+			msg := strings.TrimPrefix(de.Error(), "toml: ")
+			if line, col := de.Position(); line > 0 {
+				msg = fmt.Sprintf("line %d, column %d: %s", line, col, msg)
+			}
+			return c, &Error{Msg: "alerts.toml: " + msg, Hint: "Fix the file, or write it again with `" + brand.Name + " host alerts set`."}
+		}
+		return c, &Error{Msg: "alerts.toml: " + err.Error(), Hint: "Fix the file, or write it again with `" + brand.Name + " host alerts set`."}
 	}
 	return c, nil
 }
@@ -93,7 +110,7 @@ func Check(c api.AlertsConfig) (*Settings, error) {
 	s := &Settings{Events: map[string]bool{}, Delay: DefaultDelay, MinTurn: DefaultMinTurn, QuietWhenTyping: true}
 	events := c.Events
 	if len(events) == 0 {
-		events = DefaultEvents
+		events = DefaultEvents()
 	}
 	if err := checkEvents(events, "events"); err != nil {
 		return nil, err
@@ -129,7 +146,7 @@ func Check(c api.AlertsConfig) (*Settings, error) {
 func checkEvents(events []string, where string) error {
 	for _, k := range events {
 		if !knownKind(k) {
-			return &Error{Msg: fmt.Sprintf("%s: unknown event %q", where, k), Hint: "Use these: " + strings.Join(Kinds, ", ") + "."}
+			return &Error{Msg: fmt.Sprintf("%s: unknown event %q", where, k), Hint: "Use these: " + strings.Join(Kinds(), ", ") + "."}
 		}
 	}
 	return nil
@@ -152,7 +169,7 @@ func checkDestination(i int, d api.AlertDestination) error {
 		return err
 	}
 	set := map[string]bool{"run": d.Run != "", "url": d.URL != "", "token": d.Token != "", "token_file": d.TokenFile != "",
-		"priority": d.Priority != "", "format": d.Format != "", "headers": len(d.Headers) > 0}
+		"priority": d.Priority != "", "click": d.Click != "", "format": d.Format != "", "headers": len(d.Headers) > 0}
 	var allowed []string
 	var err error
 	switch d.Type {
@@ -160,7 +177,7 @@ func checkDestination(i int, d api.AlertDestination) error {
 		allowed = []string{"run"}
 		err = checkRun(d.Run, where)
 	case "ntfy":
-		allowed = []string{"url", "token", "token_file", "priority"}
+		allowed = []string{"url", "token", "token_file", "priority", "click"}
 		err = checkNtfy(d, where)
 	case "webhook":
 		allowed = []string{"url", "format", "headers"}
@@ -204,8 +221,21 @@ func checkNtfy(d api.AlertDestination, where string) error {
 	if strings.ContainsAny(d.Token, "\r\n\x00") {
 		return &Error{Msg: where + ": the token holds a line break", Hint: "Set the token again."}
 	}
-	if d.TokenFile != "" && !filepath.IsAbs(expandHome(d.TokenFile)) {
-		return &Error{Msg: where + ": token_file must be a full path", Hint: "Write it as ~/… or /…."}
+	if d.TokenFile != "" {
+		expanded, err := expandHomeChecked(d.TokenFile)
+		if err != nil {
+			var ae *Error
+			if errors.As(err, &ae) {
+				return &Error{Msg: where + ": " + ae.Msg, Hint: ae.Hint}
+			}
+			return &Error{Msg: where + ": " + err.Error(), Hint: "Use an absolute path or set HOME."}
+		}
+		if !filepath.IsAbs(expanded) {
+			return &Error{Msg: where + ": token_file must be a full path", Hint: "Write it as ~/… or /…."}
+		}
+	}
+	if err := CheckClickURL(d.Click, where); err != nil {
+		return err
 	}
 	switch strings.ToLower(d.Priority) {
 	case "", "1", "2", "3", "4", "5", "min", "low", "default", "high", "max", "urgent":
@@ -214,14 +244,59 @@ func checkNtfy(d api.AlertDestination, where string) error {
 	return &Error{Msg: fmt.Sprintf("%s: unknown priority %q", where, d.Priority), Hint: "Use 1 to 5, or min, low, default, high or urgent."}
 }
 
+// CheckClickURL validates an optional ntfy Click URI, such as ssh://user@host
+// or a mobile SSH app scheme. Embedded passwords and unsafe schemes are refused.
+func CheckClickURL(raw, where string) error {
+	if raw == "" {
+		return nil
+	}
+	hint := "Use a link such as ssh://user@my-vps or https://example.com, with no password or spaces."
+	if len(raw) > maxURL || strings.ContainsAny(raw, "\r\n\x00 \t") {
+		return &Error{Msg: where + ": click link is not valid", Hint: hint}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !validURIScheme(u.Scheme) || (u.Host == "" && u.Opaque == "") {
+		return &Error{Msg: where + ": click link is not a valid URI", Hint: hint}
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "javascript", "data", "file":
+		return &Error{Msg: fmt.Sprintf("%s: click scheme %q is not allowed", where, u.Scheme), Hint: hint}
+	}
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			return &Error{Msg: where + ": click link must not hold a password", Hint: "Remove the password from click; authenticate with SSH keys on your phone."}
+		}
+	}
+	return nil
+}
+
+func validURIScheme(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i, r := range s {
+		alpha := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if i == 0 {
+			if !alpha {
+				return false
+			}
+			continue
+		}
+		if !alpha && (r < '0' || r > '9') && r != '+' && r != '-' && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 func checkWebhook(d api.AlertDestination, where string) error {
 	if err := CheckURL(d.URL, where); err != nil {
 		return err
 	}
 	switch d.Format {
-	case "", "json", "slack", "discord":
+	case "", "json", "slack", "discord", "otlp":
 	default:
-		return &Error{Msg: fmt.Sprintf("%s: unknown format %q", where, d.Format), Hint: "Use json, slack or discord."}
+		return &Error{Msg: fmt.Sprintf("%s: unknown format %q", where, d.Format), Hint: "Use json, slack, discord or otlp."}
 	}
 	if len(d.Headers) > maxHeaders {
 		return &Error{Msg: where + ": too many headers", Hint: fmt.Sprintf("Keep %d at most.", maxHeaders)}
@@ -256,7 +331,7 @@ func CheckURL(raw, where string) error {
 	case "https":
 		return nil
 	case "http":
-		switch u.Hostname() {
+		switch strings.ToLower(u.Hostname()) {
 		case "localhost", "127.0.0.1", "::1":
 			return nil
 		}
@@ -287,11 +362,58 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
-func expandHome(p string) string {
+func expandHomeChecked(p string) (string, error) {
 	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		if h, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(h, rest)
+		h, err := os.UserHomeDir()
+		if err != nil || h == "" {
+			return "", &Error{Msg: "cannot resolve home directory for " + p, Hint: "Use an absolute path or set HOME."}
 		}
+		return filepath.Join(h, rest), nil
 	}
-	return p
+	return p, nil
+}
+
+// Merge adds add's destinations to base, and takes each setting add sets.
+func Merge(base, add api.AlertsConfig) api.AlertsConfig {
+	out := base
+	if len(add.Events) > 0 {
+		out.Events = add.Events
+	}
+	if add.Delay != "" {
+		out.Delay = add.Delay
+	}
+	if add.MinTurn != "" {
+		out.MinTurn = add.MinTurn
+	}
+	if add.Detail != nil {
+		out.Detail = add.Detail
+	}
+	if add.QuietWhenTyping != nil {
+		out.QuietWhenTyping = add.QuietWhenTyping
+	}
+	out.Destinations = append(append([]api.AlertDestination(nil), base.Destinations...), add.Destinations...)
+	return out
+}
+
+// WithDefaults fills in each setting c leaves out, so a reader sees what is
+// in effect.
+func WithDefaults(c api.AlertsConfig) api.AlertsConfig {
+	if len(c.Events) == 0 {
+		c.Events = DefaultEvents()
+	}
+	if c.Delay == "" {
+		c.Delay = DefaultDelay.String()
+	}
+	if c.MinTurn == "" {
+		c.MinTurn = DefaultMinTurn.String()
+	}
+	if c.Detail == nil {
+		off := false
+		c.Detail = &off
+	}
+	if c.QuietWhenTyping == nil {
+		on := true
+		c.QuietWhenTyping = &on
+	}
+	return c
 }

@@ -1,40 +1,30 @@
-# The phone path (experimental)
+# The phone path
 
-**Status:** scaffolded, not launched. It is hidden from the help and from the user docs until the owner launches it ([decision 0019](decisions/0019-alerts-and-hooks.md), roadmap item N4). Do not mention it in the README, the CHANGELOG or `docs/how-to/`.
+**Status:** launched under [decision 0067](decisions/0067-close-the-dx-gaps.md) (DX 4, roadmap item N4; originally scaffolded under [decision 0019](decisions/0019-alerts-and-hooks.md)). See the user guide at [answer from your phone](../how-to/phone.md).
 
 ## What it is
 
-A person who gets an alert on their phone should be able to answer the agent from the phone. Every phone has an SSH app, so the phone path needs no app of ours. The host helper has a hidden command, `pick`:
+A person who gets an alert on their phone can answer the agent from any SSH app, with no app of ours and no new listening port. The host helper provides `pick`:
 
 ```sh
 ssh -t my-vps '~/.local/share/simstim/bin/current/simstim-host pick'
 ```
 
-It lists the user's running sessions as a plain numbered menu, with the name, agent, state and age. It uses no colours and no TUI library, so it works in any terminal and in a 40-column phone screen. The person types a number (or a session's name or ID), and the terminal attaches to that session. Ctrl+\ detaches, and the menu comes back. `q` quits.
+It lists the user's running sessions as a plain numbered menu, with sessions waiting for input (`needs_input`) sorted first so answering an alert is `1`. It uses no colours and no TUI library, so it works in any terminal and in a 40-column phone screen. The user types a number, session name or ID (or passes `[session]` on the command line) to attach. `Ctrl+\` (or the key given to `--detach-key`) detaches back to the menu, double-tapping sends the key itself to the session, and `q` quits.
 
 ## How it works
 
-- `RunPick` (in `internal/host/pick.go`) reads the sessions with `List`, the same as `ls`, and keeps those whose holder runs.
-- The attach talks to the holder's own Unix socket, with the same protocol as the bridge (`internal/proto`). Nothing new listens: sshd is still the only door.
-- `pickPump` (in `internal/host/pick_pump.go`) puts the terminal in raw mode and passes bytes both ways unchanged. Only Ctrl+\ is kept back, found by the same input filter as the client (`internal/keys`), in every encoding. Window size changes go to the holder as resize frames.
+- `RunPickArgs` and `RunPickOptions` (in `internal/host/pick.go`) parse `[session]` and `--detach-key`, read sessions with `List`, keep those whose holder or supervisor runs, and stably sort `needs_input` sessions to the top (`pickable`).
+- The attach talks to the session's Unix socket (`paths.Socket(id)`), using the same protocol (`internal/proto`) for both unwalled holders and walled supervisors. Nothing new listens: sshd is still the only door.
+- `pickPump` (in `internal/host/pick_pump.go`) puts the terminal in raw mode and passes bytes both ways unchanged. Only the detach key is kept back, matched by the same input filter as the client (`internal/keys`) in every encoding. A single press detaches after the double-tap window (`400ms`), and a second press within that window sends the key itself to the session. Window size changes go to the session as resize frames.
 - It asks for a snapshot (`last_offset` −1), as a new client does. Replayed history goes through `term.Catchup`, which the client's attach pump also uses, so old terminal queries are not answered again.
 - On detach it writes the reset sequence from `term.Tracker`, never RIS, so the phone's scrollback stays.
-- At the menu, the terminal is in its normal mode, where Ctrl+\ would send SIGQUIT. `pick` ignores SIGQUIT.
+- At the menu, the terminal is in its normal mode, where `Ctrl+\` would send `SIGQUIT`. `pick` ignores `SIGQUIT`.
+- `host alerts set --ntfy` populates an `ssh://` `click` link from local `ssh -G` for non-loopback SSH hosts (`internal/client/alerts_click.go`), sent in ntfy's `Click` header (`internal/alerts/sink.go`). `--click off` omits it and `--click <uri>` overrides it.
 
 The phone becomes the leader when it types, so the session takes the phone's size, as with any second client. The laptop's client gets the size back when its user types.
 
-## What is missing before a launch
+## Known limits
 
-- A way to get there in one tap: an alert that opens the SSH app on the right command (ntfy's click action can carry an `ssh://` link in some apps).
-- Double-tap Ctrl+\ to send the key itself, as the client does. Phone keyboards may also need another detach key.
-- Image paste and dropped files, which the client does through uploads.
-- Reconnect after the phone's network drops. Today the SSH session ends, and the person runs `pick` again; the session itself keeps running.
-- End-to-end tests. Unit tests cover the menu, the choice parser and the pump against a fake holder (`internal/host/pick_test.go`).
-
-## Try it
-
-Build and install a helper (`just build`, then any client command on the host installs it), then from any terminal:
-
-```sh
-ssh -t <host> '~/.local/share/simstim/bin/current/simstim-host pick'
-```
+- Image paste and dropped files stay in the laptop client (`internal/client`).
+- Reconnect after a phone network drop ends the SSH session; the user runs `pick` again while the session keeps running.

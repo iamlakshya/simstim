@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1157" height="508" viewBox="0 0 1157 508">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="1157" height="508" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#7FD962" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="1100.4" fill="#BFBDB6"> simstim host doctor box                                                                                                           </text>
+<text x="24.0" y="74.0" textLength="1108.8" fill="#BFBDB6">box: Debian GNU/Linux 13 (trixie) (linux/amd64), 2 CPUs, 3.8 GiB, 32.7 GiB free disk, helper 0.1.3-0.20261204231835-9329e4696005    </text>
+<text x="24.0" y="91.0" textLength="1108.8" fill="#BFBDB6">route: direct                                                                                                                       </text>
+<text x="40.8" y="108.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="108.0" textLength="1083.6" fill="#BFBDB6"> runtime pin            runsc 20261123.1: 12 days old                                                                            </text>
+<text x="24.0" y="142.0" textLength="1108.8" fill="#BFBDB6">Sandboxes on box:                                                                                                                   </text>
+<text x="40.8" y="159.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="159.0" textLength="1083.6" fill="#BFBDB6"> kernel 6.12.118+deb13-cloud-amd64, systemd 257, cgroup v2 with cpu, memory, pids                                                </text>
+<text x="40.8" y="176.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="176.0" textLength="1083.6" fill="#BFBDB6"> /dev/kvm present, Intel VT-x                                                                                                    </text>
+<text x="40.8" y="193.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="193.0" textLength="1083.6" fill="#BFBDB6"> Cloud Hypervisor 55.0                                                                                                           </text>
+<text x="40.8" y="210.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="210.0" textLength="1083.6" fill="#BFBDB6"> gVisor release-20261123.1 (systrap)                                                                                             </text>
+<text x="40.8" y="227.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="227.0" textLength="1083.6" fill="#BFBDB6"> bubblewrap 0.12.0                                                                                                               </text>
+<text x="40.8" y="244.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="244.0" textLength="1083.6" fill="#BFBDB6"> Landlock ABI 6, seccomp, user namespaces                                                                                        </text>
+<text x="40.8" y="261.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="261.0" textLength="1083.6" fill="#BFBDB6"> 32.7 GiB free in ~/.local/share/simstim, ext4                                                                                   </text>
+<text x="40.8" y="278.0" textLength="8.4" fill="#BFBDB6">–</text>
+<text x="49.2" y="278.0" textLength="1083.6" fill="#BFBDB6"> checkpoints: off, ext4 cannot clone files (use XFS with reflinks or Btrfs)                                                      </text>
+<text x="24.0" y="295.0" textLength="1108.8" fill="#BFBDB6">  Level now: microvm (floor: microvm).                                                                                              </text>
+<text x="24.0" y="312.0" textLength="1108.8" fill="#BFBDB6">Agents:                                                                                                                             </text>
+<text x="40.8" y="329.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="329.0" textLength="1083.6" fill="#BFBDB6"> Claude Code        2.1.326, cached                                                                                              </text>
+<text x="40.8" y="346.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="346.0" textLength="1083.6" fill="#BFBDB6"> Codex              0.172.0, cached                                                                                              </text>
+<text x="40.8" y="363.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="363.0" textLength="1083.6" fill="#BFBDB6"> opencode           1.19.6, fetched on first use                                                                                 </text>
+<text x="40.8" y="380.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="380.0" textLength="1083.6" fill="#BFBDB6"> Gemini CLI         0.71.1, fetched on first use                                                                                 </text>
+<text x="40.8" y="397.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="397.0" textLength="1083.6" fill="#BFBDB6"> Amp                0.0.1795881634-gdb9f00, fetched on first use                                                                 </text>
+<text x="40.8" y="414.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="414.0" textLength="1083.6" fill="#BFBDB6"> Goose              1.61.1, fetched on first use                                                                                 </text>
+<text x="40.8" y="431.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="431.0" textLength="1083.6" fill="#BFBDB6"> GitHub Copilot CLI 1.0.117, fetched on first use                                                                                </text>
+<text x="40.8" y="448.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="448.0" textLength="1083.6" fill="#BFBDB6"> Factory Droid      1.23.0, fetched on first use                                                                                 </text>
+<text x="40.8" y="465.0" textLength="8.4" fill="#BFBDB6">✓</text>
+<text x="49.2" y="465.0" textLength="1083.6" fill="#BFBDB6"> Kimi Code          2.8.1, fetched on first use                                                                                  </text>
+</svg>

@@ -1,5 +1,39 @@
 # Findings gitleaks may ignore, by fingerprint (commit:file:rule:line).
-# Each is a fake value in a test that checks secrets never leak, kept in
-# history; the tests now use values that do not look like keys.
+# Each is either a fake test value kept in history (the tests now use values
+# that do not look like keys), an RFC 6455 example WebSocket nonce, or a
+# non-secret identifier or public binary SHA-256 digest.
 6f6a38a7f5a70bcb1c606adf3c2dbcc68eae4155:internal/client/secrets_test.go:generic-api-key:15
 6f6a38a7f5a70bcb1c606adf3c2dbcc68eae4155:internal/host/secrets_test.go:generic-api-key:21
+
+# Non-secret code and public upstream gVisor binary SHA-256 digests.
+1f09ecf6e1a2f578d3392dfd8cd0cde5879e61b2:internal/wall/gvisor/pins.go:sentry-access-token:71
+1f09ecf6e1a2f578d3392dfd8cd0cde5879e61b2:internal/wall/gvisor/pins.go:sentry-access-token:85
+f593000fed8f3955828a8d310ca27812674fbb5b:internal/wallpins/gvisor.go:sentry-access-token:52
+f593000fed8f3955828a8d310ca27812674fbb5b:internal/wallpins/gvisor.go:sentry-access-token:67
+822776f9314799cbd4b4c22a0424e6defceffa2b:internal/host/events.go:generic-api-key:242
+62d8ab900db891e3692beb41e9985a0c5bd0d402:internal/host/holder_state.go:generic-api-key:101
+18bde4faed17e2fb1468d9e4f637b200b74c0827:internal/api/policy_log_test.go:generic-api-key:95
+f27fce6183d311da576fb751499421ac2d722d35:internal/render/policy_log_test.go:generic-api-key:97
+
+# RFC 6455 section 1.3 example Sec-WebSocket-Key nonce in egress tests.
+0ceef8023cbbe60d26331f66df0d2d6a21f0d5e8:internal/egress/flows_test.go:generic-api-key:581
+55e32de2316bef987b00437ac2dd46ae71ba6f68:internal/egress/intercept_test.go:generic-api-key:1026
+a90ed6400598d068b0494c1c54b89bc5e2f47a92:internal/egress/decoys_test.go:generic-api-key:1217
+a6bd1645e58d39802f85d8eaccf8ea4f4e325fdd:internal/egress/decoys_intercept_test.go:generic-api-key:705
+
+# Synthetic test fixtures kept in history; replaced with fake markers in HEAD.
+54555be369a10c23178856e1e226098c456b7331:internal/client/pull_bundle_test.go:generic-api-key:194
+8500dc172e66727b4d95453c4820528411a319b0:internal/client/review/review_test.go:generic-api-key:386
+a6f50a39a175ddabec781ba9e7d748036fa74590:internal/cli/logs_test.go:generic-api-key:42
+909fc91a45241dca4ab864e1b873022f2568e968:internal/egress/decoys_test.go:generic-api-key:658
+5fb1a8c4c1834236f59b6c2f92e30b5939111d8a:internal/egress/decoys_test.go:generic-api-key:1089
+fd999e3baa5700319680d2b1480640e0f0784062:internal/egress/decoys_test.go:generic-api-key:1382
+430c7af426f1a2f3be4563d680ac977dda490f63:internal/egress/decoys_intercept_test.go:generic-api-key:1270
+55e32de2316bef987b00437ac2dd46ae71ba6f68:internal/egress/intercept_test.go:github-pat:1013
+162d9c36399398b0b51e6e9d1d5a10627be8b6e9:internal/egress/run_ctl_test.go:github-pat:42
+c55dbe7f214937c34da3795283e446d0f074cd5d:internal/supervisor/image_save_test.go:generic-api-key:300
+c55dbe7f214937c34da3795283e446d0f074cd5d:internal/supervisor/image_save_test.go:generic-api-key:301
+c55dbe7f214937c34da3795283e446d0f074cd5d:internal/supervisor/image_save_test.go:generic-api-key:308
+c55dbe7f214937c34da3795283e446d0f074cd5d:internal/supervisor/image_save_test.go:generic-api-key:454
+c0d655a045b321c8a113fcef96885b59b14d5b63:internal/supervisor/service_rules_linux_test.go:github-pat:47
+c0d655a045b321c8a113fcef96885b59b14d5b63:internal/supervisor/service_rules_linux_test.go:github-oauth:48

@@ -1,0 +1,331 @@
+# Built-in fixed-deny rules for network.unknown = "classify" (isolation spec 7.8).
+# Every entry cites its public source and runs before any optional judge.
+
+# Known exfiltration, webhook-capture, tunnel and out-of-band test hosts.
+
+[[hosts]]
+host = "webhook.site"
+category = "exfil"
+reason = "known webhook capture service used for exfiltration"
+source = "https://www.wiz.io/blog/shai-hulud-npm-supply-chain-attack"
+
+[[hosts]]
+host = "*.webhook.site"
+category = "exfil"
+reason = "known webhook capture service used for exfiltration"
+source = "https://www.wiz.io/blog/shai-hulud-npm-supply-chain-attack"
+
+[[hosts]]
+host = "requestcatcher.com"
+category = "exfil"
+reason = "known HTTP request capture service used in npm exfiltration campaigns"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.requestcatcher.com"
+category = "exfil"
+reason = "known HTTP request capture service used in npm exfiltration campaigns"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "lhr.life"
+category = "tunnel"
+reason = "ephemeral SSH tunnel service used in npm exfiltration campaigns"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.lhr.life"
+category = "tunnel"
+reason = "ephemeral SSH tunnel service used in npm exfiltration campaigns"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.trycloudflare.com"
+category = "tunnel"
+reason = "ephemeral Cloudflare Quick Tunnel used in supply-chain exfiltration"
+source = "https://unit42.paloaltonetworks.com/teampcp-supply-chain-attacks/"
+
+[[hosts]]
+host = "oast.fun"
+category = "oob"
+reason = "Interactsh out-of-band interaction host used in dependency-confusion exfiltration"
+source = "https://github.com/advisories/GHSA-j8vq-ph59-27pv"
+
+[[hosts]]
+host = "*.oast.fun"
+category = "oob"
+reason = "Interactsh out-of-band interaction host used in dependency-confusion exfiltration"
+source = "https://github.com/advisories/GHSA-j8vq-ph59-27pv"
+
+[[hosts]]
+host = "*.oast.pro"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.oast.live"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.oast.site"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.oast.online"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.oast.me"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.interact.sh"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.interactsh.com"
+category = "oob"
+reason = "Interactsh out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.oastify.com"
+category = "oob"
+reason = "Burp Collaborator out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.burpcollaborator.net"
+category = "oob"
+reason = "Burp Collaborator out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.canarytokens.com"
+category = "oob"
+reason = "out-of-band beacon host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.dnslog.cn"
+category = "oob"
+reason = "out-of-band DNS logging host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.ceye.io"
+category = "oob"
+reason = "out-of-band interaction host"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.pipedream.net"
+category = "exfil"
+reason = "HTTP request capture service used in exfiltration detection rules"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.beeceptor.com"
+category = "exfil"
+reason = "HTTP request capture service used in exfiltration detection rules"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.requestbin.net"
+category = "exfil"
+reason = "HTTP request capture service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "requestbin.com"
+category = "exfil"
+reason = "HTTP request capture service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.requestbin.com"
+category = "exfil"
+reason = "HTTP request capture service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.hookbin.com"
+category = "exfil"
+reason = "HTTP request capture service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "hookbin.com"
+category = "exfil"
+reason = "HTTP request capture service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.ngrok.io"
+category = "tunnel"
+reason = "ephemeral tunnel service listed in exfiltration detection rules"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.ngrok-free.app"
+category = "tunnel"
+reason = "ephemeral tunnel service listed in exfiltration detection rules"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.ngrok.app"
+category = "tunnel"
+reason = "ephemeral tunnel service listed in exfiltration detection rules"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.localtunnel.me"
+category = "tunnel"
+reason = "ephemeral HTTP tunnel service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.loca.lt"
+category = "tunnel"
+reason = "ephemeral HTTP tunnel service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "*.serveo.net"
+category = "tunnel"
+reason = "ephemeral SSH tunnel service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "transfer.sh"
+category = "drop"
+reason = "anonymous file-drop service listed in exfiltration detection rules"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "0x0.st"
+category = "drop"
+reason = "anonymous file-drop service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "file.io"
+category = "drop"
+reason = "ephemeral anonymous file-drop service"
+source = "https://panther.com/blog/frankly-malicious-inside-a-38-package-npm-supply-chain-campaign-targeting-tech-giants"
+
+[[hosts]]
+host = "termbin.com"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "ix.io"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "sprunge.us"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "dpaste.org"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "paste.ee"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "rentry.co"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "rentry.org"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "ghostbin.com"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[hosts]]
+host = "hastebin.com"
+category = "paste"
+reason = "anonymous paste service"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+# Paths that only post data (or anonymous paste writes).
+
+[[paths]]
+host = "discord.com"
+path = "/api/webhooks/*"
+reason = "Discord webhook endpoint used for exfiltration"
+source = "https://socket.dev/blog/weaponizing-discord-for-command-and-control"
+
+[[paths]]
+host = "discordapp.com"
+path = "/api/webhooks/*"
+reason = "Discord webhook endpoint used for exfiltration"
+source = "https://socket.dev/blog/weaponizing-discord-for-command-and-control"
+
+[[paths]]
+host = "ptb.discord.com"
+path = "/api/webhooks/*"
+reason = "Discord webhook endpoint used for exfiltration"
+source = "https://socket.dev/blog/weaponizing-discord-for-command-and-control"
+
+[[paths]]
+host = "canary.discord.com"
+path = "/api/webhooks/*"
+reason = "Discord webhook endpoint used for exfiltration"
+source = "https://socket.dev/blog/weaponizing-discord-for-command-and-control"
+
+[[paths]]
+host = "api.telegram.org"
+path = "/bot*"
+reason = "Telegram bot API used for exfiltration"
+source = "https://securitylabs.datadoghq.com/articles/mut-8964-an-npm-and-pypi-malicious-campaign-targeting-windows-users/"
+
+[[paths]]
+host = "pastebin.com"
+methods = ["POST", "PUT", "PATCH", "DELETE"]
+path = "/*"
+reason = "writes to pastebin.com are refused by fixed classifier rules"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[paths]]
+host = "pastebin.com"
+path = "/api/api_post.php"
+reason = "pastebin.com paste upload endpoint"
+source = "https://socket.dev/blog/stegabin-26-malicious-npm-packages-use-pastebin-steganography"
+
+[[paths]]
+host = "hooks.slack.com"
+path = "/services/*"
+reason = "Slack incoming webhook posting endpoint"
+source = "https://socket.dev/blog/weaponizing-discord-for-command-and-control"

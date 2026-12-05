@@ -1,7 +1,6 @@
 package host
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -138,6 +137,7 @@ func (h *Holder) setDebugUntil(until *time.Time) {
 	if err := h.save(&m, false); err != nil {
 		h.log.Warn("manifest not saved", "err", err)
 	}
+	h.emitGuestDebug(until)
 }
 
 // claim marks a profile or a save as running, or fails when one runs.
@@ -173,7 +173,9 @@ func (h *Holder) profile(a api.DebugProfileArgs) (api.DebugFile, *proto.Error) {
 	} else {
 		h.log.Info("writing a profile", "kind", a.Kind) // taken at once
 	}
-	path, err := diag.WriteProfile(context.Background(), a.Kind, d, dir)
+	pctx, cancel := h.lifecycleContext()
+	defer cancel()
+	path, err := diag.WriteProfile(pctx, a.Kind, d, dir)
 	if err != nil {
 		h.log.Warn("profile not written", "kind", a.Kind, "err", err)
 		return api.DebugFile{}, &proto.Error{Code: "profile", Message: "cannot write the profile: " + err.Error(),
@@ -223,7 +225,7 @@ func (h *Holder) wrote(path, reason string) api.DebugFile {
 		size = st.Size()
 	}
 	if tr := h.dbg.tr.Load(); tr != nil && reason != "" {
-		tr.f.Add(diag.Record{T: diag.Now(), Cat: diag.CatRuntime, Ev: diag.EvSave, File: filepath.Base(path), Reason: reason, N: int(size)})
+		addTraceRecord(tr, diag.Record{T: diag.Now(), Cat: diag.CatRuntime, Ev: diag.EvSave, File: filepath.Base(path), Reason: reason, N: int(size)})
 	}
 	h.log.Info("debug file written", "file", filepath.Base(path), "size", size)
 	return api.DebugFile{Path: homeRel(path, ""), Size: size}

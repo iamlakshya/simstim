@@ -2,12 +2,11 @@ package tui
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/client"
 )
 
@@ -48,20 +47,30 @@ func (c *confirm) view(m *Model) string {
 }
 
 func deleteDialog(h *hostConn, s client.Session) *confirm {
-	host := h.name()
-	lines := []string{
-		fmt.Sprintf("This stops %s on %s and removes the session.", s.Agent, host),
-		fmt.Sprintf("The folder %s stays. Unsaved work in the agent is lost.", homePath(h, s.Cwd)),
+	host, d := h.name(), shown(s)
+	name := d.Name
+	if name == "" {
+		name = d.ID
 	}
-	if ended(s) {
-		// Nothing runs that could lose work: say only what goes.
-		lines = []string{
-			fmt.Sprintf("This removes the session from %s.", host),
-			fmt.Sprintf("The folder %s stays.", homePath(h, s.Cwd)),
+	lines := client.DeleteLines(s, host, homePath(h, d.Cwd))
+	if s.SandboxOf == "" {
+		var children []string
+		for _, c := range h.sessions {
+			if c.SandboxOf == s.ID {
+				cd := shown(c)
+				cn := cd.Name
+				if cn == "" {
+					cn = cd.ID
+				}
+				children = append(children, cn)
+			}
+		}
+		if len(children) > 0 {
+			lines = append(lines, fmt.Sprintf("This also destroys the sandbox and %d other session(s): %s.", len(children), strings.Join(children, ", ")))
 		}
 	}
 	return &confirm{
-		title: "Delete " + s.Name + "?", lines: lines, danger: true,
+		title: "Delete " + name + "?", lines: lines, danger: true,
 		yes: hint{"enter", "delete"}, no: hint{"esc", "keep"},
 		run: func(m *Model) tea.Cmd { return m.deleteSession(host, s) },
 	}
@@ -112,44 +121,66 @@ func (d *details) view(m *Model) string {
 		return ""
 	}
 	field := func(k, v string) string { return sFaint.Render(fit(k, labelW)) + trunc(v, cw-labelW) }
-	route := h.host.SSH
-	if h.host.SSHConfig != "" {
-		route += sFaint.Render("  with " + h.host.SSHConfig)
+	det := client.BuildHostDetails(h.host, h.info, len(h.sessions))
+	route := det.Target
+	if r := h.routeText(); r != "" {
+		route += sFaint.Render(" (" + r + ")")
 	}
-	body := []string{"", field("Route", route)}
-	if i := h.info; i != nil {
-		sys := []string{}
-		for _, s := range []string{i.Distro, i.Arch, plural(i.CPUs, "CPU", "CPUs"), fmtSize(i.MemTotal), fmtSize(i.DiskFree) + " free"} {
-			if s != "" && !strings.HasPrefix(s, "0 ") {
-				sys = append(sys, s)
-			}
+	if det.SSHConfig != "" {
+		route += sFaint.Render("  with " + det.SSHConfig)
+	}
+	trusted := "no"
+	if det.Trusted {
+		trusted = "yes"
+	}
+	body := []string{"", field("Route", route), field("Trusted", trusted)}
+	if len(det.Labels) > 0 {
+		body = append(body, field("Labels", strings.Join(det.Labels, ", ")))
+	}
+	if det.WallFloor != "" {
+		body = append(body, field("Floor", det.WallFloor))
+	}
+	if now := hostWallNow(h); now != "" {
+		val := now
+		if det.WallFloor != "" && api.WallLevelRank(now) < api.WallLevelRank(det.WallFloor) {
+			val = sWarning.Render(now + " (below floor " + det.WallFloor + ")")
+		} else if api.WallLevelRank(now) <= api.WallLevelRank(api.LevelProcess) {
+			val = sWarning.Render(now)
 		}
-		var names []string
-		for k := range i.Agents {
-			if v := i.AgentVersions[k]; v != "" {
-				k += " " + v
-			}
-			names = append(names, k)
-		}
-		sort.Strings(names)
+		body = append(body, field("Sandboxes", val))
+	}
+	if det.Reachable {
 		body = append(body,
-			field("System", strings.Join(sys, dot)),
-			field("Helper", brand.HostBinary+" "+i.Version))
+			field("System", det.System),
+			field("Helper", det.Helper))
 		// The agents go on more lines rather than lose their versions.
-		for n, l := range joinWrap(names, cw-labelW) {
+		for n, l := range joinWrap(det.Agents, cw-labelW) {
 			k := ""
 			if n == 0 {
 				k = "Agents"
 			}
 			body = append(body, field(k, l))
 		}
-		body = append(body, field("Limits", fmtSize(i.MemoryMax)+" for sessions"+dot+plural(len(h.sessions), "session", "sessions")))
+		body = append(body, field("Limits", det.Limits))
 	} else {
 		msg, _ := errText(h.err)
 		if msg == "" {
 			msg = "waiting for the host to answer"
 		}
 		body = append(body, field("Status", sFaint.Render(sentence(msg))))
+	}
+	if saved := m.savedImages.OnHost(h.name()); len(saved) > 0 {
+		labeled := make([]string, len(saved))
+		for i, ref := range saved {
+			labeled[i] = ref + " (made on " + h.name() + ")"
+		}
+		for n, l := range joinWrap(labeled, cw-labelW) {
+			k := ""
+			if n == 0 {
+				k = "Images"
+			}
+			body = append(body, field(k, l))
+		}
 	}
 	body = append(body, "")
 	hints := []hint{{"t", "test"}, {"s", "shell"}, {"r", "reconnect"}, {"x", "remove"}, {"esc", "back"}}

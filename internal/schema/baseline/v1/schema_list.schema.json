@@ -1,0 +1,72 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "schemas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Short schema name accepted by api schema."
+          },
+          "title": {
+            "type": "string",
+            "description": "Human-readable schema title."
+          },
+          "version": {
+            "type": "integer",
+            "description": "Current schema version number."
+          },
+          "tier": {
+            "type": "string",
+            "description": "Stability tier (stable or experimental)."
+          },
+          "top_level": {
+            "type": "string",
+            "description": "Top-level CLI encoding: object, array, array|object or array|stream."
+          },
+          "id": {
+            "type": "string",
+            "description": "Canonical JSON Schema $id URI."
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "CLI commands that emit this shape."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Short description of the shape."
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "version",
+          "tier",
+          "top_level",
+          "id",
+          "commands",
+          "summary"
+        ]
+      },
+      "description": "Registered public output schemas."
+    }
+  },
+  "$id": "urn:schema:v1:schema_list",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Schema catalogue",
+  "description": "Index of all registered machine-readable output schemas.",
+  "required": [
+    "v",
+    "schemas"
+  ]
+}

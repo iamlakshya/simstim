@@ -4,11 +4,13 @@ A provider script lets the client start and stop a host, so a cloud VM can sleep
 
 ## Contract
 
-The client runs `script <action>`, with a JSON job on stdin:
+The client runs `script <action>`, with a versioned JSON job on stdin (schema [`provider_job`](../../docs/reference/schemas.md#provider_job), inspect with `<client> api schema provider_job`):
 
 ```json
-{"action": "start", "host": {"name": "gcp-dev", "ssh": "gcp-dev", "labels": {"zone": "europe-west2-b"}}}
+{"v": 1, "action": "start", "host": {"name": "gcp-dev", "ssh": "gcp-dev", "labels": {"zone": "europe-west2-b"}}}
 ```
+
+`host.labels` is omitted when the host has no labels. New fields may appear in later releases; `v` changes only if an existing field changes meaning or goes away.
 
 | Action | Does | Prints |
 | --- | --- | --- |

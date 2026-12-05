@@ -4,32 +4,67 @@
 //
 //	go run ./cmd/docgen                       # docs/reference
 //	go run ./cmd/docgen -man build/man -completions build/completions
-//	go run ./cmd/docgen -site site/src        # the docs site's content
+//	go run ./cmd/docgen -site site/src -site-url https://docs.example.org/dev/
+//
+// The last writes the docs site's content for a build served at that
+// address. scripts/docs-site.sh runs it with the right address.
 package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 func main() {
-	out := flag.String("out", "docs/reference", "where to write the reference pages")
-	man := flag.String("man", "", "also write man pages into this folder")
-	comp := flag.String("completions", "", "also write shell completions into this folder")
-	site := flag.String("site", "", "also write the docs site's pages and data into this folder (the site's src)")
-	flag.Parse()
-	err := run(*out, *man, *comp)
-	if err == nil && *site != "" {
-		err = sitePages("docs", *site, repoURL())
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "docgen:", err)
+	if err := runCLI(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", ensureTryHint(err, "run `go run ./cmd/docgen --help` and check output paths and permissions"))
 		os.Exit(1)
 	}
+}
+
+func runCLI(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("docgen", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	out := fs.String("out", "docs/reference", "where to write the reference pages")
+	man := fs.String("man", "", "also write man pages into this folder")
+	comp := fs.String("completions", "", "also write shell completions into this folder")
+	site := fs.String("site", "", "also write the docs site's pages and data into this folder (the site's src)")
+	siteURL := fs.String("site-url", "", "with -site: the address that this build of the docs site is served at, with its base, for llms.txt")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stdout, "Usage: go run ./cmd/docgen [flags]\n\nFlags:\n")
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return nil
+		}
+		return fmt.Errorf("docgen: %w\n\nTry: go run ./cmd/docgen --help", err)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("docgen: unexpected arguments %v\n\nTry: go run ./cmd/docgen --help", fs.Args())
+	}
+	if err := run(*out, *man, *comp); err != nil {
+		return ensureTryHint(err, "check the repository root and output directory permissions, then rerun `just docs`")
+	}
+	if *site != "" {
+		if err := sitePages("docs", *site, repoURL(), *siteURL); err != nil {
+			return ensureTryHint(err, "check the docs and site directory permissions, then rerun `scripts/docs-site.sh`")
+		}
+	}
+	return nil
+}
+
+func ensureTryHint(err error, fallback string) error {
+	if err == nil || strings.Contains(err.Error(), "Try:") {
+		return err
+	}
+	return fmt.Errorf("%w\n\nTry: %s", err, fallback)
 }
 
 func run(out, man, comp string) error {
@@ -43,7 +78,19 @@ func run(out, man, comp string) error {
 	}
 	pages["config.md"] = cfg
 	pages["keymap.md"] = keymapPage()
-	pages["agents.md"] = agentsPage()
+	agentsMD, err := agentsPage()
+	if err != nil {
+		return err
+	}
+	pages["agents.md"] = agentsMD
+	schemas, err := schemasPage()
+	if err != nil {
+		return err
+	}
+	pages["schemas.md"] = schemas
+	if err := topicPages(pages); err != nil {
+		return err
+	}
 	pages["_index.md"] = indexPage()
 	if err := writeAll(out, pages); err != nil {
 		return err
@@ -113,12 +160,5 @@ func repoURL() string {
 }
 
 func quote(s string) string {
-	b := []byte{'"'}
-	for _, r := range s {
-		if r == '"' || r == '\\' {
-			b = append(b, '\\')
-		}
-		b = append(b, string(r)...)
-	}
-	return string(append(b, '"'))
+	return strconv.Quote(s)
 }

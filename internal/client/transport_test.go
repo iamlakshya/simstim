@@ -13,6 +13,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
+	"github.com/iamlakshya/simstim/internal/testhome"
 )
 
 // fakeSSH puts an ssh on PATH that runs the remote command locally, or
@@ -24,6 +25,7 @@ func fakeSSH(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := `#!/bin/sh
+case " $* " in *" probe.invalid"*) exit 255;; *" -G "*) exit 0;; esac
 for a; do last=$a; done
 case "$*" in *unreachable*) echo "ssh: connect to host unreachable port 22: Connection refused" >&2; exit 255;; esac
 exec sh -c "$last"
@@ -33,7 +35,12 @@ exec sh -c "$last"
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// A short cache, in the tests' own root: a socket's path in it fits.
+	cache, err := os.MkdirTemp(testhome.Root(), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", cache)
 }
 
 func TestSSHTransportRoundTrip(t *testing.T) {
@@ -55,7 +62,7 @@ func TestSSHTransportUnreachable(t *testing.T) {
 	if p.Stderr() == "" {
 		t.Fatal("stderr was not kept")
 	}
-	if got := s.ReachHint(); got != "ssh unreachable   (check that this works first)" {
+	if got := s.ReachHint(); got != "ssh unreachable (check that this works first)" {
 		t.Fatalf("hint = %q", got)
 	}
 }
@@ -78,5 +85,30 @@ func TestDialNotInstalledOverAnyTransport(t *testing.T) {
 	var ue *client.UserError
 	if !errors.As(err, &ue) || !strings.HasSuffix(ue.Hint, " host add "+h.Name) {
 		t.Fatalf("err = %v, want a user error to add the host", err)
+	}
+}
+
+// An interactive ssh shows the user what the host writes to stderr, as it
+// comes, but cleaned: ESC c, an OSC 52 write, a bidirectional override and
+// a zero-width space never reach the terminal, when the command works and
+// when it fails.
+func TestInteractiveStderrIsClean(t *testing.T) {
+	fakeSSH(t)
+	const remote = `printf 'a\033c b\033]52;c;aGk=\007 c\342\200\256d\342\200\213e\nprompt: ' >&2`
+	for _, tail := range []string{"", "; exit 3"} {
+		var errBuf bytes.Buffer
+		ctx := client.WithStreams(context.Background(), client.Streams{Err: &errBuf})
+		s := &client.SSH{Host: client.Host{Name: "box", SSH: "box"}, Interactive: true}
+		_, runErr := s.Run(ctx, remote+tail, nil)
+		got := errBuf.String()
+		if want := "ac b]52;c;aGk= cde\nprompt: "; got != want {
+			t.Errorf("with %q the terminal got %q, want %q", tail, got, want)
+		}
+		if (tail == "") != (runErr == nil) {
+			t.Errorf("with %q: %v", tail, runErr)
+		}
+		if runErr != nil && strings.ContainsAny(runErr.Error(), "\x1b\x07\u202e\u200b") {
+			t.Errorf("the error holds the host's controls: %q", runErr.Error())
+		}
 	}
 }

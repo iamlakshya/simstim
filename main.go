@@ -7,8 +7,10 @@ import (
 	"os"
 
 	"github.com/iamlakshya/simstim/internal/cli"
+	"github.com/iamlakshya/simstim/internal/version"
 )
 
 func main() {
+	version.Resolve()
 	os.Exit(cli.Main())
 }

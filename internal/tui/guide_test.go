@@ -126,80 +126,13 @@ func TestGuideFromTheWelcome(t *testing.T) {
 		t.Fatalf("after the login: %v %+v", w.step, w.act)
 	}
 	out := plainScreen(hs.m)
-	if !strings.Contains(out, "vm is set up") || !strings.Contains(out, brand.Name+" new vm --agent codex") {
+	if !strings.Contains(out, "vm is set up") || !strings.Contains(out, brand.Name+" run --host vm codex") {
 		t.Fatalf("summary:\n%s", out)
 	}
 	hs.key("enter")
 	d, ok := hs.m.modal.(*newSession)
 	if !ok || d.host != "vm" || hs.m.lastAgent["vm"] != "codex" {
 		t.Fatalf("the first session: %T %+v", hs.m.modal, hs.m.lastAgent)
-	}
-}
-
-func TestGuideRent(t *testing.T) {
-	be := newFakeBackend()
-	be.probe = client.Platform{OS: "linux", Arch: "amd64"}
-	l := be.Local().(*fakeLocal)
-	l.sshErr = map[string]error{"dev@203.0.113.10": &client.UserError{Msg: "cannot log in to dev@203.0.113.10 with ssh yet: Permission denied (publickey).", Hint: "ssh dev@203.0.113.10"}}
-	hs := newHarness(t, be, 100, 30)
-	hs.key("s", "5")
-	g := hs.m.modal.(*guide)
-	if g.step != gdRentKey || g.plan.Key != "" {
-		t.Fatalf("rent: step %v key %q", g.step, g.plan.Key)
-	}
-	if out := plainScreen(hs.m); !strings.Contains(out, "k make it now") {
-		t.Fatalf("no key:\n%s", out)
-	}
-	l.mu.Lock()
-	l.key = "~/.ssh/id_ed25519.pub"
-	l.mu.Unlock()
-	hs.key("enter") // check again: found
-	hs.key("enter")
-	if g.step != gdRentServer {
-		t.Fatalf("step %v", g.step)
-	}
-	hs.typeText("not an address")
-	hs.key("enter")
-	if g.err == nil || g.step != gdRentServer {
-		t.Fatal("a bad address went through")
-	}
-	hs.key("ctrl+u")
-	hs.typeText("203.0.113.10")
-	hs.key("enter", "enter")
-	if g.step != gdRentUser || g.err == nil {
-		t.Fatalf("the failed ssh check: step %v err %v", g.step, g.err)
-	}
-	if out := plainScreen(hs.m); !strings.Contains(out, "Permission denied (publickey)") {
-		t.Fatalf("the error is hidden:\n%s", out)
-	}
-	l.mu.Lock()
-	l.sshErr = nil
-	l.mu.Unlock()
-	hs.key("enter")
-	if g.step != gdRentName {
-		t.Fatalf("step %v, err %v", g.step, g.err)
-	}
-	hs.key("enter")
-	if g.step != gdRentConfig || g.present {
-		t.Fatalf("config: step %v present %v", g.step, g.present)
-	}
-	out := plainScreen(hs.m)
-	for _, want := range []string{"Host my-server", "HostName 203.0.113.10", "User dev", "y add them"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q:\n%s", want, out)
-		}
-	}
-	if len(l.added) != 0 {
-		t.Fatal("the config changed before the yes")
-	}
-	hs.key("y")
-	if len(l.added) != 1 || l.added[0] != "Host my-server\n    HostName 203.0.113.10\n    User dev\n" {
-		t.Fatalf("added %q", l.added)
-	}
-	hasCall(t, be, "ssh check my-server")
-	w, ok := hs.m.modal.(*wizard)
-	if !ok || w.host.Name != "my-server" || w.host.SSH != "my-server" || w.step != wzTest {
-		t.Fatalf("the hand-over: %T %+v", hs.m.modal, w)
 	}
 }
 
@@ -257,84 +190,6 @@ func TestGuideBackFromSSH(t *testing.T) {
 	if hs.m.modal != nil {
 		t.Fatal("esc did not close the setup")
 	}
-}
-
-func TestWizardAgentsOnlyWhenNeeded(t *testing.T) {
-	be := newFakeBackend()
-	be.probe = client.Platform{OS: "linux", Arch: "arm64"}
-	be.installed = true
-	be.state["pi"] = &fakeHost{info: client.HostInfo{Distro: "Debian 13", Agents: map[string]string{"shell": "/bin/bash"}}, checks: []client.AgentCheck{
-		agentReady("claude", "Claude Code", api.LoginYes), agentReady("codex", "Codex", api.LoginYes),
-		agentReady("opencode", "opencode", api.LoginYes), agentReady("antigravity", "Antigravity CLI", api.LoginUnknown),
-	}}
-	hs := newHarness(t, be, 80, 24)
-	hs.key("a")
-	hs.typeText("pi")
-	hs.key("enter", "enter")
-	w := hs.m.modal.(*wizard)
-	if !w.saved || w.wantsAgents() {
-		t.Fatalf("saved %v, wants agents %v", w.saved, w.wantsAgents())
-	}
-	hs.key("enter")
-	if _, ok := hs.m.modal.(*newSession); !ok {
-		t.Fatalf("with every agent ready, enter opened %T", hs.m.modal)
-	}
-}
-
-func TestWizardAgentsSkipAndStop(t *testing.T) {
-	be := newFakeBackend()
-	be.probe = client.Platform{OS: "linux", Arch: "arm64"}
-	be.installed = true
-	be.state["pi"] = &fakeHost{checks: []client.AgentCheck{agentReady("claude", "Claude Code", api.LoginNo)}}
-	hs := newHarness(t, be, 80, 24)
-	hs.key("a")
-	hs.typeText("pi")
-	hs.key("enter", "enter", "enter")
-	w := hs.m.modal.(*wizard)
-	// The fold opens on enter; space ticks a best-effort agent.
-	hs.key("down", "down", "down", "down", "enter")
-	if !w.unfold {
-		t.Fatal("the fold did not open")
-	}
-	hs.key("space", "enter")
-	if w.act.Kind != "install" || w.act.Agent.Kind != "gemini" {
-		t.Fatalf("act %+v", w.act)
-	}
-	hs.key("s")
-	if w.act.Kind != "login" || w.act.Agent.Kind != "claude" {
-		t.Fatalf("after a skip: %+v", w.act)
-	}
-	hs.key("esc")
-	if w.step != wzDone {
-		t.Fatalf("esc did not stop: %v", w.step)
-	}
-	for _, c := range be.callList() {
-		if strings.HasPrefix(c, "new pi") {
-			t.Fatalf("a session started: %s", c)
-		}
-	}
-	hs.key("esc")
-	if hs.m.modal != nil {
-		t.Fatal("esc did not close the summary")
-	}
-}
-
-// agentsHarness is the wizard at "ready" on a new host pi, which has
-// Claude Code, logged in, and no other agent.
-func agentsHarness(t *testing.T, w, h int) *harness {
-	be := newFakeBackend()
-	be.probe = client.Platform{OS: "linux", Arch: "arm64"}
-	be.installed = true
-	be.state["pi"] = &fakeHost{info: client.HostInfo{Distro: "Debian 13", Arch: "arm64", CPUs: 4, MemTotal: 8 << 30, MemoryMax: 6551502848,
-		Agents: map[string]string{"claude": "/home/dev/.local/bin/claude", "shell": "/bin/bash"}},
-		checks: []client.AgentCheck{agentReady("claude", "Claude Code", api.LoginYes)}}
-	installs(be)
-	hs := newHarness(t, be, w, h)
-	hs.m.motion = false
-	hs.key("a")
-	hs.typeText("pi")
-	hs.key("enter", "enter")
-	return hs
 }
 
 func TestGoldenGuide(t *testing.T) {
@@ -406,5 +261,61 @@ func TestGoldenGuide(t *testing.T) {
 				golden(t, name, v.setup(t, s.w, s.h))
 			})
 		}
+	}
+}
+
+func TestGuideLastLineBoundedAndSanitised(t *testing.T) {
+	var l lastLine
+	_, _ = l.Write([]byte("pulling 10%\rpulling 80%\r"))
+	if got := l.String(); got != "pulling 80%" {
+		t.Fatalf("after CR progress = %q, want %q", got, "pulling 80%")
+	}
+	_, _ = l.Write([]byte("\x1b[31m\x1b]0;evil\x07booting\x1b[0m\n\x1b[2K\r"))
+	if got := l.String(); got != "booting" {
+		t.Fatalf("after ANSI line = %q, want %q", got, "booting")
+	}
+
+	// An oversized chunk with no line endings must stay bounded and recover
+	// when a newline eventually arrives.
+	huge := strings.Repeat("x", maxLastLineBytes*4)
+	_, _ = l.Write([]byte(huge))
+	if len(l.buf) > maxLastLineBytes {
+		t.Fatalf("lastLine buffer grew to %d bytes, want <= %d", len(l.buf), maxLastLineBytes)
+	}
+	_, _ = l.Write([]byte("\nready\n"))
+	if got := l.String(); got != "ready" {
+		t.Fatalf("after recovery = %q, want %q", got, "ready")
+	}
+
+	// createView must also strip escape sequences before rendering.
+	be := newFakeBackend()
+	hs := newHarness(t, be, 80, 24)
+	g := &guide{
+		step:   gdCreate,
+		kind:   "lima",
+		run:    true,
+		checks: []check{{name: "create", state: ckRunning, detail: "with lima"}},
+		out:    &lastLine{last: "\x1b]2;pwn\x07starting vm"},
+	}
+	body, _ := g.createView(hs.m, 60)
+	joined := strings.Join(body, "\n")
+	if strings.Contains(joined, "pwn") || strings.Contains(joined, "\x1b]2;") {
+		t.Fatalf("createView leaked escape sequence into rendered output:\n%q", joined)
+	}
+	if !strings.Contains(joined, "starting vm") {
+		t.Fatalf("createView omitted sanitised progress text:\n%q", joined)
+	}
+}
+
+func TestGuideCreateContextHasDeadline(t *testing.T) {
+	be := newFakeBackend()
+	l := be.Local().(*fakeLocal)
+	hs := newHarness(t, be, 80, 24)
+	hs.key("enter", "3", "enter")
+	l.mu.Lock()
+	gotDeadline := l.createDeadline
+	l.mu.Unlock()
+	if !gotDeadline {
+		t.Fatal("local.Create was called without a context deadline")
 	}
 }

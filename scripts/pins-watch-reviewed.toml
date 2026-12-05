@@ -1,0 +1,111 @@
+# Verdicts for scripts/pins-watch.py (spec 19.5 of docs/contributing/isolation-spec.md).
+#
+# A person writes a verdict after checking one advisory against one pin by
+# hand. It silences that advisory, or its unread range, for that commit only.
+# When the pin moves to a new commit, the watch checks it again, and an old
+# verdict no longer counts. docs/contributing/releasing.md says when to write one.
+#
+# [[verdict]]
+# advisory = "GHSA-3r5j-c6rj-xq2v"
+# pin = "ghostty"                    # the name in vt/build.zig.zon ("ghostty"), guest/supply.lock or internal/agents/releases.toml
+# commit = "<40 hex>"                # the verdict holds for this commit only
+# verdict = "fixed"                  # "fixed" or "not-affected"
+# why = "The pin holds 44c4c8f5."
+
+[[verdict]]
+advisory = "GHSA-3r3x-6hgg-2m38"
+pin = "cloud-hypervisor"
+commit = "96bd3afd6d618102dcd4ca4782276468bb62f3ab"
+verdict = "fixed"
+why = "Affects <= v54.0 (fixed in v53.1, v54.1 and v55.0); the pin is v55.0 and virtio-pmem is not used."
+
+[[verdict]]
+advisory = "GHSA-f47p-p25q-83rh"
+pin = "cloud-hypervisor"
+commit = "96bd3afd6d618102dcd4ca4782276468bb62f3ab"
+verdict = "fixed"
+why = "Affects v21.0 to v51.1 (fixed in v51.2 and v52.0); the pin is v55.0."
+
+[[verdict]]
+advisory = "GHSA-jmr4-g2hv-mjj6"
+pin = "cloud-hypervisor"
+commit = "96bd3afd6d618102dcd4ca4782276468bb62f3ab"
+verdict = "fixed"
+why = "Affects v34.0 to v50.0 (fixed in v50.1 and v51.0); the pin is v55.0 and every disk uses image_type=raw,backing_files=off."
+
+[[verdict]]
+advisory = "GHSA-g6mw-f26h-4jgp"
+pin = "cloud-hypervisor"
+commit = "96bd3afd6d618102dcd4ca4782276468bb62f3ab"
+verdict = "fixed"
+why = "Affects v30.0 and v31.0 (fixed in v30.1 and v31.1); the pin is v55.0."
+
+[[verdict]]
+advisory = "GHSA-q49m-57vm-c8cc"
+pin = "kata-kernel"
+commit = "f9cbda4d235b345340bf461e4aaba8c89e841d8d"
+verdict = "fixed"
+why = "Affects v0.9.0 to v0.19.0 and v3.4.0 to v3.28.0 (fixed in v3.29.0); the pin is 4.4.0 and only the prebuilt kernel is used."
+
+[[verdict]]
+advisory = "GHSA-989w-4xr2-ww9m"
+pin = "kata-kernel"
+commit = "f9cbda4d235b345340bf461e4aaba8c89e841d8d"
+verdict = "fixed"
+why = "Affects <= v0.15.0 and <= v3.20.0 (fixed in v3.21.0); the pin is 4.4.0 and only the prebuilt kernel is used."
+
+[[verdict]]
+advisory = "GHSA-w5fx-fh39-j5rw"
+pin = "codex"
+commit = "3d86e43b075adeba2193ec5c22ac92f55afd82e6"
+verdict = "fixed"
+why = "Affects @openai/codex 0.2.0 to 0.38.0 (fixed in 0.39.0) and Codex IDE Extension <= 0.4.11; the pin is rust-v0.172.0."
+
+[[verdict]]
+advisory = "GHSA-fwj4-72fm-c93g"
+pin = "mutagen"
+commit = "a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf"
+verdict = "fixed"
+why = "Affects < v0.16.6 and < v0.17.1 (fixed on master in 85f59780 and backported to v0.16.6 and v0.17.1); the pin is v0.18.1 (a225ae50), which holds 85f59780, and mutagen project is not used."
+
+[[verdict]]
+advisory = "GHSA-jmp2-wc4p-wfh2"
+pin = "mutagen"
+commit = "a225ae50aee3d7ebb59139203cb84e8a6a3ff4bf"
+verdict = "fixed"
+why = "Affects < v0.16.6 and < v0.17.1 (fixed on master in 3ac6e49e and backported to v0.16.6 and v0.17.1); the pin is v0.18.1 (a225ae50), which holds 3ac6e49e."
+
+[[verdict]]
+advisory = "CVE-2024-56803"
+pin = "ghostty"
+commit = "0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec"
+verdict = "fixed"
+why = "Fixed in v1.0.1 (3f7c3afa, PR #3908 commit 25a4a89e) and gated off in libghostty-vt (ad27c989), all ancestors of 0fa3d577; OSV mapped 1.0.1 to 108cacb1 (1.0.1-dev)."
+
+[[verdict]]
+advisory = "GHSA-r5pp-p5r8-466r"
+pin = "goose"
+commit = "66a0e6ce7c1cbe7da735779adcbf2035144f2906"
+verdict = "fixed"
+why = "Affects < v1.44.0; pin is v1.61.1 (66a0e6ce). Tag v1.44.0 is on a release branch; main holds the core.fsmonitor=false fix (33a976cf) and removed goose review (e5896a6b)."
+
+[[verdict]]
+advisory = "GHSA-776c-mpj7-jm3r"
+pin = "firecracker"
+commit = "eaf83bb718a559d324613d566eaf776b31a62340"
+verdict = "fixed"
+why = "Affects >= 1.13.0, <= 1.14.3 and 1.15.0 (fixed in v1.14.4 and v1.15.1); pin is v1.18.0 (eaf83bb7), holding the virtio-pci fixes (3872d97e, 2da74a62, dcdcd800, 662a63dc)."
+
+[[verdict]]
+advisory = "GHSA-36j2-f825-qvgc"
+pin = "firecracker"
+commit = "eaf83bb718a559d324613d566eaf776b31a62340"
+verdict = "fixed"
+why = "Affects <= v1.13.1 and v1.14.0 (fixed in v1.13.2 and v1.14.1); pin is v1.18.0 (eaf83bb7), holding jailer fix 39c070a2, and the jailer binary is never extracted or run."
+
+[[verdict]]
+advisory = "GHSA-632h-h47v-g4x4"
+pin = "opencode"
+commit = "f4e363c8295fa90a03dddc451882fffe8fbce357"
+verdict = "fixed"
+why = "Affects >= 1.14.30, fixed in v1.18.22 (PR #44686 commit 2a362361); pin is v1.19.6 (f4e363c8, holding 2a362361; release tags sit on side commits), using the standalone binary."

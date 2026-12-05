@@ -269,3 +269,45 @@ func containsCall(be *fakeBackend, want string) bool {
 	}
 	return false
 }
+
+// nonDebugBackend wraps Backend without implementing debugBackend.
+type nonDebugBackend struct{ Backend }
+
+// nonDebugConn wraps Conn without implementing debugConn.
+type nonDebugConn struct{ Conn }
+
+func TestDebugNonDebugBackendAndUpgradeHint(t *testing.T) {
+	base := newFakeBackend()
+	hs := newHarness(t, base, 80, 24)
+	m := hs.m
+	m.be = nonDebugBackend{Backend: base}
+	m.dbg.own = true
+	m.dbg.until = hs.clock.Add(-time.Second)
+
+	// None of the debug methods may panic when Backend does not implement debugBackend.
+	if cmd := m.onDebugStarted(debugDoneMsg{started: &sessKey{host: "box"}}); cmd != nil {
+		t.Errorf("onDebugStarted on non-debug backend = %v, want nil", cmd)
+	}
+	if cmd := m.debugStop(); cmd != nil {
+		t.Errorf("debugStop on non-debug backend = %v, want nil", cmd)
+	}
+	if cmd := m.debugSave(); cmd != nil {
+		t.Errorf("debugSave on non-debug backend = %v, want nil", cmd)
+	}
+	if cmd := m.debugBundle(); cmd != nil {
+		t.Errorf("debugBundle on non-debug backend = %v, want nil", cmd)
+	}
+	_ = m.onDebugTick()
+
+	// debugConnOf recommends host upgrade with shell-quoted host name.
+	h := &hostConn{
+		host:   client.Host{Name: "my box"},
+		status: stOnline,
+		conn:   nonDebugConn{Conn: &fakeConn{name: "my box", be: base}},
+	}
+	_, err := debugConnOf(h)
+	_, hint := errText(err)
+	if !strings.Contains(hint, "host upgrade 'my box'") || strings.Contains(hint, "host add") {
+		t.Fatalf("debugConnOf hint = %q, want host upgrade with quoted name", hint)
+	}
+}

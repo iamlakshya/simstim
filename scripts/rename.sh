@@ -35,6 +35,9 @@ if [ -n "$newmod" ]; then
     git ls-files '*.go' | xargs sed -i.bak "s#\"$oldmod/#\"$newmod/#g"
     git ls-files '*.go' | sed 's/$/.bak/' | xargs rm -f
     sed -i.bak "s#^MODULE=\"$oldmod\"#MODULE=\"$newmod\"#" install.sh && rm -f install.sh.bak
+    if [ -f .golangci-layers.yml ]; then
+        sed -i.bak "s#${oldmod}/#${newmod}/#g" .golangci-layers.yml && rm -f .golangci-layers.yml.bak
+    fi
 fi
 
 # 3. The docs.

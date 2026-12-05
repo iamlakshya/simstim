@@ -1,0 +1,20 @@
+
+
+
+
+
+                  ⣀⡠⠤⢄⡀   ⣀⣀⣀    ⢀⠤⠒⠊⠉⠉⠉⠑⠢⠤⡀
+              ⢀⡠⠒⠉    ⠈⢑⢔⠉   ⠑⢄⡠⠒⠁       ⣀⢤⣚⣓⣦⣤⣀
+  ── Root step on box ───────────────────── step 5 of 8 ──
+
+    One step needs root on box. It does only this:
+
+      1 kvm-acl     setfacl -m u:me:rw /dev/kvm
+                    open /dev/kvm now · undo: setfacl -…
+      2 kvm-group   usermod -aG kvm me
+                    keep access after a reboot · undo: …
+
+    SHA-256 8963b3f623a2. You type your password into
+    sudo, not into simstim.
+
+    enter run with sudo   esc back

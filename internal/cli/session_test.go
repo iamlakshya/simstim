@@ -36,14 +36,22 @@ func TestStateLabelSaysWhyTheAgentEnded(t *testing.T) {
 		{client.Session{State: api.StateErrored, ExitCode: code(3)}, "errored (exit code 3)"},
 		{client.Session{State: api.StateExited, ExitCode: code(0)}, "exited"},
 		{client.Session{State: api.StateLost, Reason: "the host restarted"}, "lost (the host restarted)"},
+		{client.Session{State: api.StateStopped, Reason: "stopped by request"}, "stopped"},
 		// The memory cap stopped another process: the agent runs on.
 		{client.Session{State: api.StateWorking, OOM: true, Alive: true}, "working"},
 		{client.Session{State: api.StateNeedsInput, Reason: "Run the tests?", Alive: true}, "needs input"},
+		// Live error from OSC 7501 / OSC 133: the session keeps running.
+		{client.Session{State: api.StateErrored, Source: api.SourceOSC7501, Reason: "build failed", Alive: true}, "errored"},
+		{client.Session{State: api.StateErrored, Source: api.SourceOSC133, Reason: "command exited with code 2", Alive: true}, "errored"},
 	}
 	for _, c := range cases {
 		if got := stateLabel(c.s); got != c.want {
 			t.Errorf("stateLabel(%+v) = %q, want %q", c.s, got, c.want)
 		}
+	}
+	liveErr := client.Session{State: api.StateErrored, Source: api.SourceOSC133, Reason: "command exited with code 2", Alive: true}
+	if got := showState(liveErr); got != "errored (from osc133)" {
+		t.Errorf("showState(live osc133 errored) = %q, want %q", got, "errored (from osc133)")
 	}
 }
 
@@ -86,7 +94,9 @@ func TestLsSaysWhyAnAgentEnded(t *testing.T) {
 		out := ok(t, "ls")
 		return want[0].MatchString(out) && want[1].MatchString(out)
 	})
-	failsWithHint(t, "the session crash on box ended (exit code 3)", "resume box/"+crash, "attach", "box/crash")
+	if out := ok(t, "show", "box/crash"); !strings.Contains(out, "errored (exit code 3, from ") {
+		t.Errorf("show box/crash:\n%s", out)
+	}
 }
 
 // attach to an agent that has ended reads like the message at the end of an
@@ -108,12 +118,17 @@ func TestEndedErrorSaysWhatToTry(t *testing.T) {
 	}
 	done := client.Session{ID: "b2", Name: "docs", State: api.StateExited, ExitCode: new(0)}
 	if err := endedError(h, done); !errors.As(err, &ue) || ue.Msg != "the session docs on box ended (exit code 0)" ||
-		!strings.Contains(ue.Hint, "resume box/b2") || !strings.Contains(ue.Hint, "kill box/b2") {
+		!strings.Contains(ue.Hint, "resume box/b2") || !strings.Contains(ue.Hint, "rm box/b2") {
 		t.Fatalf("endedError = %+v", err)
 	}
 	lost := client.Session{ID: "c3", Name: "pair", State: api.StateLost, Reason: "the host restarted"}
 	if err := endedError(h, lost); !errors.As(err, &ue) || ue.Msg != "the session pair on box ended (the host restarted)" ||
-		!strings.Contains(ue.Hint, " resume box/c3   (") || !strings.Contains(ue.Hint, "host restore box --all") {
+		!strings.Contains(ue.Hint, " resume box/c3, or ") || !strings.Contains(ue.Hint, "host restore box --all") {
+		t.Fatalf("endedError = %+v", err)
+	}
+	stopped := client.Session{ID: "d4", Name: "nap", State: api.StateStopped, Reason: "stopped by request"}
+	if err := endedError(h, stopped); !errors.As(err, &ue) || ue.Msg != "the session nap on box is stopped" ||
+		!strings.Contains(ue.Hint, "resume box/d4") || !strings.Contains(ue.Hint, "rm box/d4") {
 		t.Fatalf("endedError = %+v", err)
 	}
 }

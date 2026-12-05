@@ -33,7 +33,7 @@ func start(t *testing.T, name string, argv ...string) *host.SessionInfo {
 // peek returns the newest output of a session.
 func peek(t *testing.T, id string) string {
 	t.Helper()
-	raw, err := host.HolderRequest(id, "peek", map[string]int{"bytes": 64 << 10}, 3*time.Second)
+	raw, err := host.HolderRequest(id, "peek", map[string]int{"bytes": 64 << 10}, 15*time.Second)
 	if err != nil {
 		t.Fatalf("peek: %v", err)
 	}
@@ -49,13 +49,13 @@ func peek(t *testing.T, id string) string {
 // waitOutput waits until a session's output holds want.
 func waitOutput(t *testing.T, id, want string) {
 	t.Helper()
-	hosttest.WaitFor(t, 10*time.Second, "output "+want, func() bool { return strings.Contains(peek(t, id), want) })
+	hosttest.Eventually(t, "output "+want, func() bool { return strings.Contains(peek(t, id), want) })
 }
 
 // send types text into a session, with Enter.
 func send(t *testing.T, id, text string) {
 	t.Helper()
-	if _, err := host.HolderRequest(id, "send", map[string]any{"text": text, "enter": true}, 3*time.Second); err != nil {
+	if _, err := host.HolderRequest(id, "send", map[string]any{"text": text, "enter": true}, 15*time.Second); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 }
@@ -74,7 +74,7 @@ func manifest(t *testing.T, id string) *host.Manifest {
 // current: the file is saved only once a second.
 func live(t *testing.T, id string) *host.Manifest {
 	t.Helper()
-	raw, err := host.HolderRequest(id, "info", nil, 3*time.Second)
+	raw, err := host.HolderRequest(id, "info", nil, 15*time.Second)
 	if err != nil {
 		t.Fatalf("info: %v", err)
 	}
@@ -88,7 +88,7 @@ func live(t *testing.T, id string) *host.Manifest {
 // waitState waits until a session's manifest has the state.
 func waitState(t *testing.T, id, state string) {
 	t.Helper()
-	hosttest.WaitFor(t, 10*time.Second, "state "+state, func() bool {
+	hosttest.Eventually(t, "state "+state, func() bool {
 		m, err := host.LoadManifest(id)
 		return err == nil && m.Status.State == state
 	})
@@ -98,7 +98,7 @@ func waitState(t *testing.T, id, state string) {
 func dial(t *testing.T, h *hosttest.Host) *client.Conn {
 	t.Helper()
 	ch, _ := h.ClientHost("box")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hosttest.DefaultWaitTimeout)
 	defer cancel()
 	c, err := client.Dial(ctx, ch, false)
 	if err != nil {

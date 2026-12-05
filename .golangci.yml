@@ -15,15 +15,18 @@ linters:
     - contextcheck
     - copyloopvar
     - depguard
+    - dupl
     - durationcheck
     - errname
     - errorlint
     - exhaustive
+    - funlen
     - gocognit
     - gocritic
     - gosec
     - intrange
     - misspell
+    - nestif
     - nilerr
     - noctx
     - nolintlint
@@ -44,9 +47,22 @@ linters:
           deny:
             - pkg: "log$"
               desc: use log/slog
+    dupl:
+      # Threshold from decision 0071: catches >=150-token production copy-paste
+      # with zero platform-file false positives.
+      threshold: 150
+    funlen:
+      # Statement count only (decisions 0064 and 0071); stops growth above the
+      # worst non-script logic function without forcing line-count splits.
+      lines: -1
+      statements: 90
     gocognit:
       # The quality bar in docs/contributing/testing.md.
       min-complexity: 30
+    nestif:
+      # Above the production maximum (15) measured in decision 0071; tightened
+      # after review round 3.
+      min-complexity: 16
     exhaustive:
       # A switch with a default case handles the values it does not name.
       default-signifies-exhaustive: true
@@ -62,6 +78,8 @@ linters:
       # Our own packages already return errors with context.
       ignore-package-globs:
         - "*/internal/*"
+        - "*/schema"
+        - "*/sdk"
       # The defaults, plus ctx.Err(): a cancellation is passed on as it is,
       # so callers can test it with errors.Is.
       ignore-sigs:
@@ -88,13 +106,17 @@ linters:
     presets:
       - std-error-handling
     rules:
-      # Tests use math/rand, fake credentials, loose file modes and plain
-      # errors on purpose.
+      # Tests use math/rand, fake credentials, loose file modes, repeated
+      # setup, long end-to-end flows and plain errors on purpose.
       - path: _test\.go
-        linters: [gosec, wrapcheck, noctx, perfsprint, prealloc, gocognit]
+        linters: [gosec, wrapcheck, noctx, perfsprint, prealloc, gocognit, dupl, funlen, nestif]
       # The same for the packages that only tests import.
       - path: internal/.*test/
-        linters: [gosec, wrapcheck]
+        linters: [gosec, wrapcheck, dupl, funlen, nestif]
+      # Account-script builders emit linear POSIX shell-script text; splitting
+      # them by statement count hurts readability (decision 0071).
+      - path: ^internal/client/account_script(_setup)?\.go$
+        linters: [funlen]
       # The docs generator and the test tools write public files for people.
       - path: ^(cmd/docgen|test/)
         linters: [gosec]

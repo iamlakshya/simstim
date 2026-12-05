@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "warning": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Stable warning code."
+        },
+        "message": {
+          "type": "string",
+          "description": "Plain-English warning message."
+        },
+        "new": {
+          "type": "string",
+          "description": "Replacement form for a deprecated command, flag or key."
+        },
+        "old": {
+          "type": "string",
+          "description": "Deprecated form that triggered the warning."
+        },
+        "until_date": {
+          "type": "string",
+          "description": "Earliest removal date in YYYY-MM-DD format."
+        },
+        "until_version": {
+          "type": "string",
+          "description": "Earliest release version that may remove the old form."
+        }
+      },
+      "description": "Structured warning details.",
+      "required": [
+        "code",
+        "message"
+      ]
+    }
+  },
+  "$id": "urn:schema:v1:warning",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Warning line",
+  "description": "One JSON warning or deprecation note line printed on stderr with --json.",
+  "required": [
+    "v",
+    "warning"
+  ]
+}

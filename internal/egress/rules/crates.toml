@@ -1,0 +1,19 @@
+# crates.io service rules (isolation spec 7.2, 8.6).
+# Allows GET and HEAD only; refuses publish, yank and token minting unless an
+# explicit scoped allow rule grants the endpoint.
+
+name = "crates"
+hosts = ["crates.io", "index.crates.io", "static.crates.io"]
+methods = ["GET", "HEAD"]
+
+[[mint_denies]]
+method = "PUT"
+path = "/api/v1/me/tokens"
+reason = "minting a crates.io API token is not allowed"
+source = "https://doc.rust-lang.org/cargo/reference/registry-web-api.html"
+
+[[mint_denies]]
+method = "DELETE"
+path = "/api/v1/me/tokens/*"
+reason = "revoking a crates.io API token is not allowed"
+source = "https://doc.rust-lang.org/cargo/reference/registry-web-api.html"

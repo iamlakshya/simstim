@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "helper": {
+      "type": "string",
+      "description": "Embedded host helper version."
+    },
+    "protocol": {
+      "type": "string",
+      "description": "Bridge wire protocol version."
+    },
+    "version": {
+      "type": "string",
+      "description": "Client release version."
+    }
+  },
+  "$id": "urn:schema:v1:version",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Version info",
+  "description": "Client version, bridge protocol version and embedded helper version.",
+  "required": [
+    "v",
+    "helper",
+    "protocol",
+    "version"
+  ]
+}

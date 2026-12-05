@@ -1,6 +1,8 @@
 package host
 
 import (
+	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -103,7 +105,7 @@ func TestFixesFindAndApply(t *testing.T) {
 
 	done := Fixes(api.FixArgs{Apply: true, IDs: []string{"current-link", "sockets", "old-helpers"}})
 	for _, f := range done {
-		if f.ID != "terminfo" && (!f.Done || f.Error != "") {
+		if f.ID != "terminfo" && f.ID != bwrapFixID && f.ID != kvmFixID && (!f.Done || f.Error != "") {
 			t.Errorf("%s: %+v", f.ID, f)
 		}
 	}
@@ -122,7 +124,7 @@ func TestFixesFindAndApply(t *testing.T) {
 		}
 	}
 	for _, f := range Fixes(api.FixArgs{}) {
-		if f.ID != "terminfo" && f.ID != "linger" && f.ID != "restore-unit" {
+		if f.ID != "terminfo" && f.ID != "linger" && f.ID != "restore-unit" && f.ID != bwrapFixID && f.ID != kvmFixID {
 			t.Errorf("still to fix after the fixes: %+v", f)
 		}
 	}
@@ -160,5 +162,123 @@ func TestTerminfoFix(t *testing.T) {
 	}
 	if !HasTerminfo("xterm-ghostty") {
 		t.Fatal("tic ran, but the entry is not there")
+	}
+}
+
+func TestStaleSocketsFixRespectsCancelAndRechecksIdentity(t *testing.T) {
+	live, stale := fixHome(t)
+
+	// Cancelled context must not classify or unlink live or stale sockets.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := FixesContext(canceled, api.FixArgs{Apply: true, IDs: []string{"sockets"}}); len(got) != 0 {
+		t.Fatalf("FixesContext(canceled) = %+v, want nil", got)
+	}
+	if _, err := os.Stat(paths.Socket(live)); err != nil {
+		t.Fatalf("live socket disappeared after cancelled FixesContext: %v", err)
+	}
+	if got := staleSocketsFix(canceled); len(got) != 0 {
+		t.Fatalf("staleSocketsFix(canceled) = %+v, want nil", got)
+	}
+
+	// Discover stale socket, then replace it with a live listener before apply.
+	items := staleSocketsFix(context.Background())
+	if len(items) != 1 || items[0].ID != "sockets" {
+		t.Fatalf("staleSocketsFix() = %+v, want one sockets fix", items)
+	}
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	revived, err := net.Listen("unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { revived.Close() })
+	if err := items[0].run(); err != nil {
+		t.Fatalf("run() on replaced socket: %v", err)
+	}
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("replaced live socket was removed: %v", err)
+	}
+}
+
+func TestStaleSocketsFixPropagatesCancelWhileLockHeld(t *testing.T) {
+	secretHome(t)
+	sid := NewID()
+	m := &Manifest{Schema: 1, ID: sid, Name: "locked"}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	stale := paths.Socket(sid)
+	if err := paths.EnsurePrivateDir(filepath.Dir(stale)); err != nil {
+		t.Fatal(err)
+	}
+	dead, err := net.Listen("unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead.(*net.UnixListener).SetUnlinkOnClose(false)
+	dead.Close()
+
+	unlock, err := lockSession(sid)
+	if err != nil {
+		t.Fatalf("lockSession: %v", err)
+	}
+	defer unlock()
+
+	// 1. Direct cancellation while the session lock is held returns ctx.Err(), not nil.
+	canceled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if err := removeOneStaleSocket(canceled, staleSocketCandidate{path: stale, sessionID: sid}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("removeOneStaleSocket(canceled, locked) = %v, want context.Canceled", err)
+	}
+
+	// 2. Context expiring while removeStaleSockets waits on the held lock fails
+	// the fix run rather than reporting Done: true.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	items := staleSocketsFix(ctx)
+	if len(items) != 1 || items[0].ID != "sockets" {
+		t.Fatalf("staleSocketsFix() = %+v, want one sockets fix", items)
+	}
+	if err := items[0].run(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sockets fix run() under cancelled lock wait = %v, want context.DeadlineExceeded", err)
+	}
+	if _, serr := os.Stat(stale); serr != nil {
+		t.Fatalf("stale socket disappeared after cancelled lock wait: %v", serr)
+	}
+}
+
+func TestRestoreUnitFixUsesXDGConfigHomeAndContext(t *testing.T) {
+	home := t.TempDir()
+	xdg := filepath.Join(t.TempDir(), "xdg-config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	// Without a restore unit under XDG_CONFIG_HOME, restoreUnitFix points at xdg.
+	items := restoreUnitFix(context.Background())
+	if len(items) != 1 || items[0].ID != "restore-unit" {
+		t.Fatalf("restoreUnitFix() = %+v, want restore-unit", items)
+	}
+	wantUnit := filepath.Join(xdg, "systemd", "user", restoreUnit())
+	if !strings.Contains(items[0].Action, wantUnit) {
+		t.Fatalf("restoreUnitFix Action = %q, want path under XDG_CONFIG_HOME (%s)", items[0].Action, wantUnit)
+	}
+
+	// Cancelled context aborts both discovery and InstallRestoreUnitContext.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := restoreUnitFix(canceled); len(got) != 0 {
+		t.Fatalf("restoreUnitFix(canceled) = %+v, want nil", got)
+	}
+	if c := InstallRestoreUnitContext(canceled); c.OK || !strings.Contains(c.Detail, context.Canceled.Error()) {
+		t.Fatalf("InstallRestoreUnitContext(canceled) = %+v, want cancelled error", c)
+	}
+
+	// Unset HOME and non-absolute XDG_CONFIG_HOME must not inspect relative paths.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "relative-config")
+	if got := restoreUnitFix(context.Background()); len(got) != 0 {
+		t.Fatalf("restoreUnitFix(empty home) = %+v, want nil", got)
 	}
 }

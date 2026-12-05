@@ -10,3 +10,10 @@ type FolderQuestion struct {
 	// Folder is the missing folder on the host: a full path, with ~ expanded.
 	Folder string `json:"folder"`
 }
+
+// FoldersResult is what the new-session dialog completes folders from.
+type FoldersResult struct {
+	Matches []string `json:"matches"`
+	Recent  []string `json:"recent"`
+	Repos   []string `json:"repos"`
+}

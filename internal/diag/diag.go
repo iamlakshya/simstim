@@ -9,14 +9,19 @@
 package diag
 
 import (
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
-// EnvFile is the environment variable that turns on the client's trace. Its
-// value is the path of the file to write.
-var EnvFile = brand.Env("DEBUG_FILE")
+// EnvFile returns the environment variable that turns on the client's trace.
+// Its value is the path of the file to write.
+func EnvFile() string { return brand.Env("DEBUG_FILE") }
+
+// EnvCats returns the environment variable carrying debug categories forwarded
+// from leading `--debug` flags (for example across PATH plugin dispatch).
+func EnvCats() string { return brand.Env("DEBUG") }
 
 // Events that every file may hold, whatever its categories: they are about
 // debug itself.
@@ -158,9 +163,40 @@ type Memory struct {
 }
 
 var (
-	start    = time.Now()
-	startSys = sysMono()
+	monoOnce sync.Once
+	start    time.Time
+	startSys int64
 )
+
+// calibrateMono pairs Go's monotonic clock with CLOCK_MONOTONIC using tight
+// bracketing so an OS preemption between the two reads at startup cannot leave
+// one process permanently offset from another process on the same host.
+func calibrateMono(nowFn func() time.Time, sysFn func() int64) (time.Time, int64) {
+	if perCallMono {
+		return nowFn(), 0
+	}
+	bestT := nowFn()
+	bestSys := sysFn()
+	if bestSys == 0 {
+		return bestT, 0
+	}
+	bestSpan := int64(1<<63 - 1)
+	for range 8 {
+		t0 := nowFn()
+		s := sysFn()
+		t1 := nowFn()
+		span := int64(t1.Sub(t0))
+		if span >= 0 && span < bestSpan {
+			bestSpan = span
+			bestT = t0.Add(time.Duration(span / 2))
+			bestSys = s
+			if span <= int64(time.Microsecond) {
+				break
+			}
+		}
+	}
+	return bestT, bestSys
+}
 
 // Now is the monotonic time in ns. On Linux and macOS it is the system's
 // CLOCK_MONOTONIC, so the bridge and the holder on one host share it. Go's
@@ -169,5 +205,8 @@ func Now() int64 {
 	if perCallMono {
 		return sysMono()
 	}
+	monoOnce.Do(func() {
+		start, startSys = calibrateMono(time.Now, sysMono)
+	})
 	return startSys + int64(time.Since(start))
 }

@@ -132,17 +132,21 @@ func (l *lockedWriter) String() string {
 	return l.b.String()
 }
 
-// Start runs remote on the host over ssh -T, for the bridge.
+// Start runs remote on the host over ssh -T, for the bridge. Through Command,
+// it forwards nothing: no agent, no X11 display and no port.
 func (s *SSH) Start(ctx context.Context, remote string) (Proc, error) {
-	cmd, err := s.Command(ctx, remote, "-T")
+	opts, err := s.checkedCommandOpts(ctx)
 	if err != nil {
 		return nil, err
 	}
+	opts = append(opts, "-T", "-e", "none", "--", s.Host.SSH, remote)
+	cmd := exec.CommandContext(ctx, "ssh", opts...)
+	cmd.WaitDelay = sshWaitDelay
 	// ssh exits with 255 when it could not reach the host.
 	return CommandProc(cmd, func(code int, _ string) bool { return code == 255 })
 }
 
 // ReachHint is the ssh command that should work before anything else does.
 func (s *SSH) ReachHint() string {
-	return fmt.Sprintf("ssh %s   (check that this works first)", s.Host.SSH)
+	return SSHCommand(s.Host.SSH) + " (check that this works first)"
 }

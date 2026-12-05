@@ -1,15 +1,27 @@
-package onboard
+package onboard_test
 
 import (
 	"strings"
 	"testing"
+
+	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/provider/docker"
+	"github.com/iamlakshya/simstim/internal/provider/e2b"
+	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
-func all() []string { return []string{Lima, Docker, E2B} }
+func all() []provider.Provider {
+	return []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}}
+}
+
+func credMap(m map[string]string) func(string) string {
+	return func(p string) string { return m[p] }
+}
 
 func TestPlaces(t *testing.T) {
 	on := map[string]bool{"ssh": true, "docker": true}
-	ps := Places(Probe{GOOS: "darwin", Has: func(n string) bool { return on[n] }, SSHHosts: []string{"atlas", "gcp"}, Providers: all()})
+	ps := onboard.Places(onboard.Probe{GOOS: "darwin", Has: func(n string) bool { return on[n] }, SSHHosts: []string{"atlas", "gcp"}, CredentialSource: credMap(nil), Providers: all()})
 	var order []string
 	for _, p := range ps {
 		order = append(order, p.Kind)
@@ -17,51 +29,51 @@ func TestPlaces(t *testing.T) {
 	if strings.Join(order, " ") != "ssh lima docker e2b rent" {
 		t.Fatalf("order = %v", order)
 	}
-	byKind := map[string]Place{}
+	byKind := map[string]onboard.Place{}
 	for _, p := range ps {
 		byKind[p.Kind] = p
 	}
-	if p := byKind[SSH]; !p.Ready || p.Note != "2 found: atlas, gcp" || len(p.Hosts) != 2 {
+	if p := byKind[onboard.SSH]; !p.Ready || p.Note != "2 found: atlas, gcp" || len(p.Hosts) != 2 {
 		t.Errorf("ssh = %+v", p)
 	}
-	lima := byKind[Lima]
-	if lima.Ready || lima.Note != "limactl is not on your PATH" || !hasRun(lima.Steps, "brew install lima") || hasRun(lima.Steps, "nix-env -i lima") {
-		t.Errorf("lima on a Mac = %+v", lima)
+	limaPlace := byKind[onboard.Lima]
+	if limaPlace.Ready || limaPlace.Note != "limactl is not on your PATH" || !hasRun(limaPlace.Steps, "brew install lima") || hasRun(limaPlace.Steps, "nix-env -i lima") {
+		t.Errorf("lima on a Mac = %+v", limaPlace)
 	}
-	if p := byKind[Docker]; !p.Ready || len(p.Steps) != 0 {
+	if p := byKind[onboard.Docker]; !p.Ready || len(p.Steps) != 0 {
 		t.Errorf("docker = %+v", p)
 	}
-	e2b := byKind[E2B]
-	if e2b.Ready || !hasRun(e2b.Steps, "export E2B_API_KEY=e2b_your_key") || !strings.Contains(e2b.Steps[0].Say, "console.e2b.dev") {
-		t.Errorf("e2b = %+v", e2b)
+	e2bPlace := byKind[onboard.E2B]
+	if e2bPlace.Ready || !hasRun(e2bPlace.Steps, "export E2B_API_KEY=e2b_your_key") || !strings.Contains(e2bPlace.Steps[0].Say, "console.e2b.dev") {
+		t.Errorf("e2b = %+v", e2bPlace)
 	}
-	if p := byKind[Rent]; !p.Ready {
+	if p := byKind[onboard.Rent]; !p.Ready {
 		t.Errorf("rent = %+v", p)
 	}
 
-	linux := Places(Probe{GOOS: "linux", Has: func(string) bool { return false }, E2BKey: "E2B_API_KEY", Providers: all()})
-	l, _ := FindPlace(linux, Lima)
+	linux := onboard.Places(onboard.Probe{GOOS: "linux", Has: func(string) bool { return false }, CredentialSource: credMap(map[string]string{onboard.E2B: "E2B_API_KEY"}), Providers: all()})
+	l, _ := onboard.FindPlace(linux, onboard.Lima)
 	if !hasRun(l.Steps, "nix-env -i lima") || hasRun(l.Steps, "sudo port install lima") {
 		t.Errorf("lima on Linux = %+v", l)
 	}
-	if s, _ := FindPlace(linux, SSH); s.Ready || !hasRun(s.Steps, "sudo apt install openssh-client") {
+	if s, _ := onboard.FindPlace(linux, onboard.SSH); s.Ready || !hasRun(s.Steps, "sudo apt install openssh-client") {
 		t.Errorf("ssh missing on Linux = %+v", s)
 	}
-	if e, _ := FindPlace(linux, E2B); !e.Ready || !strings.Contains(e.Note, "E2B_API_KEY") {
+	if e, _ := onboard.FindPlace(linux, onboard.E2B); !e.Ready || !strings.Contains(e.Note, "E2B_API_KEY") {
 		t.Errorf("e2b with a key = %+v", e)
 	}
 
 	// A build without a provider does not offer it.
-	none := Places(Probe{Has: func(string) bool { return true }})
+	none := onboard.Places(onboard.Probe{Has: func(string) bool { return true }})
 	if len(none) != 2 {
 		t.Fatalf("with no providers: %+v", none)
 	}
-	if _, ok := FindPlace(none, Lima); ok {
+	if _, ok := onboard.FindPlace(none, onboard.Lima); ok {
 		t.Fatal("lima offered without its provider")
 	}
 }
 
-func hasRun(ss []Step, cmd string) bool {
+func hasRun(ss []onboard.Step, cmd string) bool {
 	for _, s := range ss {
 		if s.Run == cmd {
 			return true
@@ -71,7 +83,7 @@ func hasRun(ss []Step, cmd string) bool {
 }
 
 func TestRentPlan(t *testing.T) {
-	r := RentPlan{Addr: "203.0.113.10", User: "agents", Name: "my-server"}
+	r := onboard.RentPlan{Addr: "203.0.113.10", User: "agents", Name: "my-server"}
 	if !strings.Contains(r.KeySteps()[0].Run, "ssh-keygen -t ed25519") {
 		t.Errorf("no key: %+v", r.KeySteps())
 	}
@@ -94,21 +106,21 @@ func TestRentPlan(t *testing.T) {
 	if got := r.ConfigLines(); got != "Host my-server\n    HostName 203.0.113.10\n    User agents\n" {
 		t.Errorf("config lines = %q", got)
 	}
-	if (RentPlan{Addr: "198.51.100.4"}).Login() != "dev@198.51.100.4" {
+	if (onboard.RentPlan{Addr: "198.51.100.4"}).Login() != "dev@198.51.100.4" {
 		t.Error("the default user is not dev")
 	}
 	for s, ok := range map[string]bool{"203.0.113.10": true, "2001:db8::1": true, "vps.example.com": true, "": false, "-oProxyCommand=x": false, "a b": false, "a..b": false} {
-		if ValidAddr(s) != ok {
+		if onboard.ValidAddr(s) != ok {
 			t.Errorf("ValidAddr(%q) = %v", s, !ok)
 		}
 	}
 	for s, ok := range map[string]bool{"dev": true, "_svc": true, "Dev": false, "-x": false, "a b": false} {
-		if ValidUser(s) != ok {
+		if onboard.ValidUser(s) != ok {
 			t.Errorf("ValidUser(%q) = %v", s, !ok)
 		}
 	}
 	for in, want := range map[string]string{"dev@203.0.113.10": "203.0.113.10", "box:2222": "box", "me@vps.example.com:22": "vps.example.com", "atlas": "atlas"} {
-		if got := NameFor(in); got != want {
+		if got := onboard.NameFor(in); got != want {
 			t.Errorf("NameFor(%q) = %q", in, got)
 		}
 	}

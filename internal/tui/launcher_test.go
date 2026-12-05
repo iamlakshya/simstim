@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"image"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
@@ -20,13 +22,13 @@ func TestMemoryOpensWhereYouLeftOff(t *testing.T) {
 	be := labBackend()
 	be.mem = memory{
 		Sessions: map[string][]client.Session{"gcp-dev": be.state["gcp-dev"].sessions},
-		Last:     &lastSession{Host: "gcp-dev", ID: "g1", Name: "bench"},
+		Last:     &lastSession{Host: "gcp-dev", ID: "g6", Name: "bench"},
 	}
 	m := New(context.Background(), be, Options{Now: func() time.Time { return now }})
 	if m.screen != scrSessions || m.cur != "gcp-dev" {
 		t.Fatalf("opened on %v %q, want gcp-dev's sessions", m.screen, m.cur)
 	}
-	if s := m.selected(); s == nil || s.ID != "g1" {
+	if s := m.selected(); s == nil || s.ID != "g6" {
 		t.Fatalf("selected %v before any host answered, want the last session", s)
 	}
 	m.width, m.height = 80, 24
@@ -35,11 +37,11 @@ func TestMemoryOpensWhereYouLeftOff(t *testing.T) {
 	}
 
 	hs := newHarness(t, be, 80, 24)
-	if hs.m.sel != (sessKey{"gcp-dev", "g1"}) {
+	if hs.m.sel != (sessKey{"gcp-dev", "g6"}) {
 		t.Fatalf("after the host answered the selection moved to %v", hs.m.sel)
 	}
 	hs.key("enter")
-	if len(be.attached) != 1 || be.attached[0].Session != "g1" {
+	if len(be.attached) != 1 || be.attached[0].Session != "g6" {
 		t.Fatal("Enter did not take you straight back in")
 	}
 }
@@ -66,7 +68,7 @@ func TestQuickOpen(t *testing.T) {
 		t.Fatalf("3 opened %q", hs.m.cur)
 	}
 	hs.key("1")
-	if len(hs.be.attached) != 1 || hs.be.attached[0].Session != "g1" {
+	if len(hs.be.attached) != 1 || hs.be.attached[0].Session != "g6" {
 		t.Fatalf("1 attached %+v", hs.be.attached)
 	}
 	if !strings.Contains(plainScreen(hs.m), "1 "+glyphSpinStill+" bench") {
@@ -285,7 +287,7 @@ func TestLogoMovesOnlyWithFrames(t *testing.T) {
 
 func TestLifeFrames(t *testing.T) {
 	seen := map[string]bool{}
-	for _, f := range lifeFrames {
+	for _, f := range lifeFrames() {
 		r := []rune(f)
 		if len(r) != 1 || r[0] < 0x2801 || r[0] > 0x28FF {
 			t.Fatalf("frame %q is not a braille cell with dots", f)
@@ -294,6 +296,63 @@ func TestLifeFrames(t *testing.T) {
 	}
 	if len(seen) < 10 {
 		t.Fatalf("only %d different frames", len(seen))
+	}
+}
+
+func TestTracingIsScopedAndO1(t *testing.T) {
+	cur := now
+	m := &Model{
+		now:    func() time.Time { return cur },
+		traces: map[string]map[string][]time.Time{},
+		screen: scrSessions,
+		cur:    "quiet",
+	}
+	m.noteActivity(&hostConn{host: client.Host{Name: "busy"}}, []client.Session{
+		{ID: "s1", State: api.StateWorking, LastActivityAt: cur},
+	})
+	if m.tracing() {
+		t.Fatal("off-screen host trace triggered tracing() on quiet sessions view")
+	}
+	m.cur = "busy"
+	if !m.tracing() {
+		t.Fatal("visible host trace did not trigger tracing()")
+	}
+	m.screen = scrHosts
+	if !m.tracing() {
+		t.Fatal("hosts view did not see active host trace")
+	}
+	cur = cur.Add(traceWindow + time.Second)
+	if m.tracing() {
+		t.Fatal("expired trace still triggered tracing()")
+	}
+}
+
+func TestScanKeepsBlackAccent(t *testing.T) {
+	m := &Model{
+		now:       func() time.Time { return now },
+		epoch:     now,
+		motion:    true,
+		truecolor: true,
+		colors: termColors{
+			fg:   color.RGBA{255, 255, 255, 255},
+			bg:   color.RGBA{200, 200, 200, 255},
+			slot: [16]color.Color{6: color.RGBA{0, 0, 0, 255}},
+		},
+	}
+	// Use a canvas with a line glyph and ensure scan blends toward black, not white fg.
+	c := lipgloss.NewCanvas(10, 1)
+	lipgloss.NewLayer(strings.Repeat("─", 10)).Draw(c, image.Rect(0, 0, 10, 1))
+	m.scan(c, 0, 0, 10)
+	// At lap=0, head = -glowSpread, cell 0 gets noticeable accent weight (k > 0.36).
+	// If pure black accent were misread as unresolved and replaced by white fg,
+	// blended fg would be brighter than base (227,227,227); toward black it is darker.
+	cell := c.CellAt(0, 0)
+	if cell == nil || cell.Style.Fg == nil {
+		t.Fatal("scan did not style line cell")
+	}
+	r, g, b, _ := cell.Style.Fg.RGBA()
+	if r>>8 >= 227 || g>>8 >= 227 || b>>8 >= 227 {
+		t.Fatalf("scan overwrote pure black accent with white fg: got rgb(%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
 }
 
@@ -315,13 +374,13 @@ func TestActivityLine(t *testing.T) {
 }
 
 func TestTraceRisesAndFalls(t *testing.T) {
-	m := &Model{now: func() time.Time { return now }, traces: map[sessKey][]time.Time{}}
+	m := &Model{now: func() time.Time { return now }, traces: map[string]map[string][]time.Time{}}
 	k := sessKey{"h", "s"}
 	flat := ansi.Strip(m.trace(k, sPlain))
 	if flat != strings.Repeat("⣀", traceCells) {
 		t.Fatalf("a quiet session's trace is %q", flat)
 	}
-	m.traces[k] = []time.Time{now.Add(-time.Second), now}
+	m.setSessionTrace(k.host, k.id, []time.Time{now.Add(-time.Second), now})
 	busy := ansi.Strip(m.trace(k, sPlain))
 	if busy == flat || []rune(busy)[traceCells-1] == '⣀' {
 		t.Fatalf("output just now does not raise the end of the trace: %q", busy)

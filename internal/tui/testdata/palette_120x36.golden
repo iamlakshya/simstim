@@ -10,23 +10,23 @@
     ~/src/app · 6.1 of 8 GiB · s4
 
 
-
-
-
-
-
   ── Commands ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     ❯ ses
 
     ▍ New session                                                                                                  n
+      Peek at the screen                                                                                       space
+      Stop session
+      Shell in sandbox                                                                                             t
       Attach session                                                                                           enter
+      Policy                                                                                                       p
       Rename session                                                                                               r
       Delete session                                                                                               d
       Resume session · the agent still runs                                                                        u
-      Peek at the screen                                                                                       space
       All sessions
+      Policy log · only walled sessions have a policy log
       Next waiting session                                                                                         w
+      Open in editor                                                                                               o
       New session, with the form
       Copy attach command                                                                                          y
       Test host

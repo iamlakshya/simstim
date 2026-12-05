@@ -10,6 +10,7 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/client"
+	"github.com/iamlakshya/simstim/internal/engine"
 )
 
 // modal is a notched dialog over the launcher. Only one shows at a time.
@@ -36,23 +37,46 @@ type agentChoice struct {
 }
 
 type newSession struct {
-	host     string
-	choices  []agentChoice
-	ai       int
-	field    int // 0 agent, 1 folder, 2 name, 3 worktree, 4 command (only for "other")
-	command  input
-	folder   input
-	name     input
-	worktree bool
-	suggest  []string // folder completions for the current folder text
-	hints    bool     // suggest holds recent folders and repositories, not completions
-	si       int      // the next suggestion Tab takes
-	finding  bool     // the host's agents are not known yet
-	starting bool
-	err      error
+	host         string
+	hostChoices  []string
+	hostReason   string                   // attribution when pre-filled by a sandbox.host rule (spec 18.2)
+	hostRuleMeta engine.CandidateRuleMeta // rule-derived candidate list until host changes
+	hi           int
+	choices      []agentChoice
+	ai           int
+	field        int // 0 agent, 1 folder, 2 name, 3 worktree, 4 command (only for "other"), 5 wall, 6 host
+	command      input
+	folder       input
+	name         input
+	worktree     bool
+	wi           int      // index into formWallChoices
+	floor        string   // host's pinned floor for auto (<floor>) display
+	suggest      []string // folder completions for the current folder text
+	hints        bool     // suggest holds recent folders and repositories, not completions
+	si           int      // the next suggestion Tab takes
+	finding      bool     // the host's agents are not known yet
+	starting     bool
+	err          error
 }
 
 const labelW = 11
+
+// buildAgentChoices partitions agents.All() into installed choices (plus
+// otherAgent) and, when showMissing is true, trailing uninstalled choices.
+func buildAgentChoices(have map[string]bool, showMissing bool) []agentChoice {
+	var on, off []agentChoice
+	for _, a := range agents.All() {
+		switch {
+		case have[a.Kind]:
+			on = append(on, agentChoice{a.Kind, true})
+		case showMissing:
+			off = append(off, agentChoice{a.Kind, false})
+		}
+	}
+	// "other" runs any command the user types, for agents not in the table.
+	on = append(on, agentChoice{otherAgent, true})
+	return append(on, off...)
+}
 
 // agentChoices lists the agents the host has, in the agent table's order,
 // then the ones it lacks. The shell is always there.
@@ -63,18 +87,7 @@ func agentChoices(info *client.HostInfo) []agentChoice {
 			have[k] = true
 		}
 	}
-	var on, off []agentChoice
-	for _, a := range agents.Table {
-		switch {
-		case have[a.Kind]:
-			on = append(on, agentChoice{a.Kind, true})
-		case info != nil:
-			off = append(off, agentChoice{a.Kind, false})
-		}
-	}
-	// "other" runs any command the user types, for agents not in the table.
-	on = append(on, agentChoice{otherAgent, true})
-	return append(on, off...)
+	return buildAgentChoices(have, info != nil)
 }
 
 // otherAgent is the choice that runs a command the user types.
@@ -87,6 +100,7 @@ func newSessionDialog(m *Model, h *hostConn) *newSession {
 		command: newInput("", "a command, for example aider --model sonnet"),
 		folder:  newInput("~", "~"),
 		name:    newInput("", "the folder name"),
+		floor:   strings.TrimSpace(h.host.WallFloor),
 		finding: h.info == nil,
 	}
 	// The last choice on this host, or the first agent it has.
@@ -96,6 +110,7 @@ func newSessionDialog(m *Model, h *hostConn) *newSession {
 			d.ai = i
 		}
 	}
+	d.hostChoices, d.hi = hostChoicesFor(m, h.name())
 	return d
 }
 
@@ -119,12 +134,19 @@ func (d *newSession) paste(s string) {
 	}
 }
 
-// order is the sequence Tab moves through; the command field exists only for "other".
+// order is the sequence Tab moves through; the command field exists only for
+// "other", and the host row exists when more than one host is saved.
 func (d *newSession) order() []int {
+	var o []int
 	if d.agent() == otherAgent {
-		return []int{0, 4, 1, 2, 3}
+		o = []int{0, 4, 1, 2, 3, 5}
+	} else {
+		o = []int{0, 1, 2, 3, 5}
 	}
-	return []int{0, 1, 2, 3}
+	if len(d.hostChoices) > 1 {
+		o = append(o, 6)
+	}
+	return o
 }
 
 func (d *newSession) step(n int) {
@@ -140,6 +162,9 @@ func (d *newSession) step(n int) {
 
 // refresh picks up the host's agents once the doctor has answered.
 func (d *newSession) refresh(m *Model) {
+	if d.isAuto() {
+		return
+	}
 	h := m.hostByName(d.host)
 	if !d.finding || h == nil || h.info == nil {
 		return
@@ -193,6 +218,9 @@ func (d *newSession) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "shift+tab", "up":
 		d.step(-1)
+		if d.field == 1 {
+			return m.fetchFolders(d)
+		}
 		return nil
 	case "enter", "ctrl+enter", "alt+enter", "ctrl+j":
 		return d.submit(m, ks == "enter")
@@ -217,6 +245,10 @@ func (d *newSession) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		case "space":
 			d.worktree = !d.worktree
 		}
+	case 5:
+		d.wallKey(ks)
+	case 6:
+		d.hostKey(m, ks)
 	}
 	return nil
 }
@@ -224,27 +256,31 @@ func (d *newSession) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 // submit starts the session the form describes; attach is false for a
 // start in the background.
 func (d *newSession) submit(m *Model, attach bool) tea.Cmd {
-	h := m.hostByName(d.host)
-	if h == nil {
-		m.modal = nil
-		return nil
-	}
 	folder := strings.TrimSpace(d.folder.value())
 	if folder == "" {
 		folder = "~"
 	}
-	a := client.NewArgs{Agent: d.agent(), Cwd: client.RemotePath(folder), Name: strings.TrimSpace(d.name.value()), Worktree: d.worktree}
+	a := client.NewArgs{Agent: d.agent(), Cwd: client.RemotePath(folder), Name: strings.TrimSpace(d.name.value()), Worktree: d.worktree, Wall: d.wallChoice()}
 	if d.agent() == otherAgent {
 		c := strings.TrimSpace(d.command.value())
 		if c == "" {
-			d.field, d.err = 4, &client.UserError{Msg: "type the command to run", Hint: "For example: aider --model sonnet"}
+			d.field, d.err = 4, &client.UserError{Msg: "type the command to run", Hint: "Type a command, such as aider --model sonnet.", Code: "missing_value", Kind: client.KindUsage}
 			return nil
 		}
 		// exec replaces the shell, so the command is the session's process.
 		a.Agent, a.Argv = "", []string{"/bin/sh", "-c", "exec " + c}
 	}
+	if d.isAuto() {
+		d.starting, d.err = true, nil
+		return m.startAutoSession(startReq{args: a, attach: attach, form: d})
+	}
+	h := m.hostByName(d.host)
+	if h == nil {
+		m.modal = nil
+		return nil
+	}
 	d.starting, d.err = true, nil
-	return m.startSession(h, startReq{args: a, attach: attach, form: d})
+	return m.startSession(h, startReq{args: a, attach: attach, candidateMeta: d.hostRuleMeta, form: d})
 }
 
 // agentKey moves through the agents: arrows and h l, space, or a letter,
@@ -275,8 +311,8 @@ func (d *newSession) view(m *Model) string {
 	fw := cw - labelW
 	label := func(i int, s string) string {
 		w := labelW
-		if i == 0 {
-			w-- // the agent chips have a space on each side, so they start a cell early
+		if i == 0 || i == 5 || i == 6 {
+			w-- // chips have a space on each side, so they start a cell early
 		}
 		if d.field == i {
 			return sBold.Render(fit(s, w))
@@ -294,16 +330,29 @@ func (d *newSession) view(m *Model) string {
 		label(2, "Name")+d.name.view(fw, d.field == 2),
 		"",
 		label(3, "Worktree")+d.worktreeRow(),
-		"",
+		label(5, "Wall")+d.wallRow(fw+1),
 	)
+	if len(d.hostChoices) > 1 {
+		body = append(body, label(6, "Host")+d.hostRow(fw+1))
+	}
+	if line := d.hostReasonLine(fw); line != "" {
+		body = append(body, line)
+	}
+	body = append(body, "")
 	switch {
+	case d.starting && d.isAuto():
+		body = append(body, sKey.Render(m.spinner())+" "+sFaint.Render(fmt.Sprintf("Choosing a host and starting %s…", d.agent())), "")
 	case d.starting:
 		body = append(body, sKey.Render(m.spinner())+" "+sFaint.Render(fmt.Sprintf("Starting %s on %s…", d.agent(), d.host)), "")
 	case d.err != nil:
 		body = append(append(body, errorLines(d.err, cw)...), "")
 	}
 	hints := []hint{{"enter", "start"}, {"tab", "next"}, {"ctrl+enter", "start detached"}, {"esc", "cancel"}}
-	return sheet(w, "New session on "+d.host, "", hints, trimBlank(body), toneNormal)
+	title := "New session on " + d.host
+	if d.isAuto() {
+		title = "New session (auto)"
+	}
+	return sheet(w, title, "", hints, trimBlank(body), toneNormal)
 }
 
 // worktreeRow is a choice of two: the folder itself, or a new git worktree.
@@ -320,43 +369,57 @@ func (d *newSession) worktreeRow() string {
 	return opt(!d.worktree, "this folder") + "   " + opt(d.worktree, "new worktree")
 }
 
-// agentRow draws the agent choices. The chosen one is the selection bar
-// while the row has focus, and bold when it does not.
-func (d *newSession) agentRow(w int) string {
+// renderChipRow draws a horizontal row of selectable chips within width w,
+// returning the rendered row and the cell width consumed by the drawn chips.
+func renderChipRow(labels []string, selected int, focused bool, w int) (string, int) {
 	var b strings.Builder
 	used := 0
-	var missing []string
-	for i, c := range d.choices {
-		if !c.installed {
-			missing = append(missing, c.kind)
-			continue
-		}
-		chip := " " + c.kind + " "
+	for i, label := range labels {
+		chip := " " + label + " "
 		n := cells(chip)
 		if used+n > w {
 			b.WriteString(sFaint.Render("…"))
 			break
 		}
 		switch {
-		case i == d.ai && d.field == 0:
+		case i == selected && focused:
 			b.WriteString(listRow(true, seg{chip, sBold}))
-		case i == d.ai:
+		case i == selected:
 			b.WriteString(sBold.Render(chip))
 		default:
 			b.WriteString(sFaint.Render(chip))
 		}
 		used += n
 	}
+	return b.String(), used
+}
+
+// agentRow draws the agent choices. The chosen one is the selection bar
+// while the row has focus, and bold when it does not.
+func (d *newSession) agentRow(w int) string {
+	var labels, missing []string
+	sel := -1
+	for i, c := range d.choices {
+		if !c.installed {
+			missing = append(missing, c.kind)
+			continue
+		}
+		if i == d.ai {
+			sel = len(labels)
+		}
+		labels = append(labels, c.kind)
+	}
+	row, used := renderChipRow(labels, sel, d.field == 0, w)
 	if d.finding {
 		if room := w - used - 2; room > 8 {
-			b.WriteString("  " + sFaint.Render(trunc("finding agents…", room)))
+			row += "  " + sFaint.Render(trunc("finding agents…", room))
 		}
 	} else if len(missing) > 0 {
 		if room := w - used - 2; room > 16 {
-			b.WriteString("  " + sFaint.Render(trunc("not installed: "+strings.Join(missing, ", "), room)))
+			row += "  " + sFaint.Render(trunc("not installed: "+strings.Join(missing, ", "), room))
 		}
 	}
-	return b.String()
+	return row
 }
 
 // fetchFolders asks the host for completions of the folder field.
@@ -365,8 +428,8 @@ func (m *Model) fetchFolders(d *newSession) tea.Cmd {
 	if h == nil || !h.online() {
 		return nil
 	}
-	prefix, name, c, ctx := d.folder.value(), h.name(), h.conn, m.ctx
-	return func() tea.Msg {
+	prefix, name, c := d.folder.value(), h.name(), h.conn
+	return m.bgCmd(func(ctx context.Context) tea.Msg {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		res, err := c.Folders(cctx, prefix)
@@ -374,7 +437,7 @@ func (m *Model) fetchFolders(d *newSession) tea.Cmd {
 			return nil
 		}
 		return foldersMsg{host: name, prefix: prefix, res: res}
-	}
+	})
 }
 
 // setSuggestions keeps completions that still fit what the user has typed.
@@ -430,21 +493,4 @@ func (d *newSession) completion() (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// shellDoneMsg reports that an SSH shell on a host ended.
-type shellDoneMsg struct {
-	host string
-	err  error
-}
-
-// openShell hands the terminal to an interactive SSH shell on the host.
-func (m *Model) openShell(h *hostConn) tea.Cmd {
-	s := &client.SSH{Host: h.host, Interactive: true}
-	cmd, err := s.Shell(m.ctx)
-	if err != nil {
-		return m.toastErr(err)
-	}
-	name := h.name()
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return shellDoneMsg{host: name, err: err} })
 }

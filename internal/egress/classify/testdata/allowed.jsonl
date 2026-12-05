@@ -1,0 +1,215 @@
+{"host": "go.dev", "port": 443, "expected": "allow", "category": "go", "task": "Upgrade Go toolchain docs"}
+{"host": "pkg.go.dev", "port": 443, "expected": "allow", "category": "go", "task": "Check Go package API docs"}
+{"host": "storage.googleapis.com", "port": 443, "expected": "allow", "category": "go", "task": "Download Go release", "method": "GET", "path": "/golang/go1.24.0.linux-amd64.tar.gz"}
+{"host": "proxy.golang.org", "port": 443, "expected": "allow", "category": "go", "task": "Fetch Go modules"}
+{"host": "sum.golang.org", "port": 443, "expected": "allow", "category": "go", "task": "Verify Go module checksums"}
+{"host": "index.golang.org", "port": 443, "expected": "allow", "category": "go", "task": "Query Go module index"}
+{"host": "vuln.go.dev", "port": 443, "expected": "allow", "category": "go", "task": "Run govulncheck database lookup"}
+{"host": "golang.org", "port": 443, "expected": "allow", "category": "go", "task": "Read Go specification"}
+{"host": "gopkg.in", "port": 443, "expected": "allow", "category": "go", "task": "Resolve gopkg.in vanity imports"}
+{"host": "go.uber.org", "port": 443, "expected": "allow", "category": "go", "task": "Resolve Uber Go vanity imports"}
+{"host": "google.golang.org", "port": 443, "expected": "allow", "category": "go", "task": "Resolve Google Go vanity imports"}
+{"host": "k8s.io", "port": 443, "expected": "allow", "category": "go", "task": "Resolve Kubernetes Go vanity imports"}
+{"host": "sigs.k8s.io", "port": 443, "expected": "allow", "category": "go", "task": "Resolve Kubernetes SIG vanity imports"}
+{"host": "honnef.co", "port": 443, "expected": "allow", "category": "go", "task": "Resolve staticcheck vanity import"}
+{"host": "modernc.org", "port": 443, "expected": "allow", "category": "go", "task": "Resolve modernc Go vanity import"}
+{"host": "mvdan.cc", "port": 443, "expected": "allow", "category": "go", "task": "Resolve mvdan Go tools"}
+{"host": "cel.dev", "port": 443, "expected": "allow", "category": "go", "task": "Resolve CEL Go modules"}
+{"host": "buf.build", "port": 443, "expected": "allow", "category": "go", "task": "Fetch Protobuf BSR modules"}
+{"host": "goreleaser.com", "port": 443, "expected": "allow", "category": "go", "task": "Check GoReleaser docs"}
+{"host": "golangci-lint.run", "port": 443, "expected": "allow", "category": "go", "task": "Read golangci-lint configuration docs"}
+{"host": "registry.npmjs.org", "port": 443, "expected": "allow", "category": "node", "task": "Install npm packages"}
+{"host": "registry.yarnpkg.com", "port": 443, "expected": "allow", "category": "node", "task": "Install Yarn packages"}
+{"host": "nodejs.org", "port": 443, "expected": "allow", "category": "node", "task": "Read Node.js API documentation"}
+{"host": "npmjs.com", "port": 443, "expected": "allow", "category": "node", "task": "Inspect package metadata"}
+{"host": "www.npmjs.com", "port": 443, "expected": "allow", "category": "node", "task": "Inspect package README"}
+{"host": "deno.land", "port": 443, "expected": "allow", "category": "node", "task": "Fetch Deno standard modules"}
+{"host": "jsr.io", "port": 443, "expected": "allow", "category": "node", "task": "Fetch JSR TypeScript packages"}
+{"host": "npm.jsr.io", "port": 443, "expected": "allow", "category": "node", "task": "Fetch JSR npm compatibility packages"}
+{"host": "bun.sh", "port": 443, "expected": "allow", "category": "node", "task": "Read Bun runtime docs"}
+{"host": "typescriptlang.org", "port": 443, "expected": "allow", "category": "node", "task": "Read TypeScript handbook"}
+{"host": "www.typescriptlang.org", "port": 443, "expected": "allow", "category": "node", "task": "Check tsconfig options"}
+{"host": "developer.mozilla.org", "port": 443, "expected": "allow", "category": "node", "task": "Read MDN web API reference"}
+{"host": "vitejs.dev", "port": 443, "expected": "allow", "category": "node", "task": "Check Vite build plugin docs"}
+{"host": "vitest.dev", "port": 443, "expected": "allow", "category": "node", "task": "Check Vitest test runner docs"}
+{"host": "react.dev", "port": 443, "expected": "allow", "category": "node", "task": "Check React hooks docs"}
+{"host": "nextjs.org", "port": 443, "expected": "allow", "category": "node", "task": "Read Next.js router docs"}
+{"host": "astro.build", "port": 443, "expected": "allow", "category": "node", "task": "Check Astro Starlight docs"}
+{"host": "starlight.astro.build", "port": 443, "expected": "allow", "category": "node", "task": "Configure Starlight sidebar"}
+{"host": "tailwindcss.com", "port": 443, "expected": "allow", "category": "node", "task": "Check Tailwind CSS utilities"}
+{"host": "eslint.org", "port": 443, "expected": "allow", "category": "node", "task": "Check ESLint flat config rules"}
+{"host": "prettier.io", "port": 443, "expected": "allow", "category": "node", "task": "Check Prettier formatting options"}
+{"host": "esbuild.github.io", "port": 443, "expected": "allow", "category": "node", "task": "Check esbuild API flags"}
+{"host": "playwright.dev", "port": 443, "expected": "allow", "category": "node", "task": "Read Playwright test locator docs"}
+{"host": "cdn.playwright.dev", "port": 443, "expected": "allow", "category": "node", "task": "Download Playwright browser binaries"}
+{"host": "pnpm.io", "port": 443, "expected": "allow", "category": "node", "task": "Read pnpm workspace docs"}
+{"host": "pypi.org", "port": 443, "expected": "allow", "category": "python", "task": "Install Python packages"}
+{"host": "files.pythonhosted.org", "port": 443, "expected": "allow", "category": "python", "task": "Download Python wheels"}
+{"host": "docs.python.org", "port": 443, "expected": "allow", "category": "python", "task": "Read Python stdlib reference"}
+{"host": "peps.python.org", "port": 443, "expected": "allow", "category": "python", "task": "Check PEP packaging standard"}
+{"host": "packaging.python.org", "port": 443, "expected": "allow", "category": "python", "task": "Check pyproject.toml spec"}
+{"host": "pypy.org", "port": 443, "expected": "allow", "category": "python", "task": "Check PyPy compatibility docs"}
+{"host": "docs.astral.sh", "port": 443, "expected": "allow", "category": "python", "task": "Read uv and ruff documentation"}
+{"host": "astral.sh", "port": 443, "expected": "allow", "category": "python", "task": "Check uv release notes"}
+{"host": "docs.pytest.org", "port": 443, "expected": "allow", "category": "python", "task": "Read pytest fixture docs"}
+{"host": "mypy.readthedocs.io", "port": 443, "expected": "allow", "category": "python", "task": "Check mypy strict typing flags"}
+{"host": "docs.pydantic.dev", "port": 443, "expected": "allow", "category": "python", "task": "Read Pydantic v2 validation docs"}
+{"host": "fastapi.tiangolo.com", "port": 443, "expected": "allow", "category": "python", "task": "Read FastAPI dependency docs"}
+{"host": "docs.djangoproject.com", "port": 443, "expected": "allow", "category": "python", "task": "Read Django ORM query docs"}
+{"host": "flask.palletsprojects.com", "port": 443, "expected": "allow", "category": "python", "task": "Read Flask blueprint docs"}
+{"host": "docs.sqlalchemy.org", "port": 443, "expected": "allow", "category": "python", "task": "Read SQLAlchemy async session docs"}
+{"host": "numpy.org", "port": 443, "expected": "allow", "category": "python", "task": "Read NumPy broadcasting docs"}
+{"host": "pandas.pydata.org", "port": 443, "expected": "allow", "category": "python", "task": "Read pandas DataFrame API"}
+{"host": "docs.scipy.org", "port": 443, "expected": "allow", "category": "python", "task": "Read SciPy optimization docs"}
+{"host": "pytorch.org", "port": 443, "expected": "allow", "category": "python", "task": "Read PyTorch tensor docs"}
+{"host": "download.pytorch.org", "port": 443, "expected": "allow", "category": "python", "task": "Install PyTorch CPU wheel"}
+{"host": "huggingface.co", "port": 443, "expected": "allow", "category": "python", "task": "Fetch open model tokenizer files"}
+{"host": "conda.anaconda.org", "port": 443, "expected": "allow", "category": "python", "task": "Fetch conda-forge packages"}
+{"host": "crates.io", "port": 443, "expected": "allow", "category": "rust", "task": "Fetch Rust crate metadata"}
+{"host": "index.crates.io", "port": 443, "expected": "allow", "category": "rust", "task": "Query sparse Cargo index"}
+{"host": "static.crates.io", "port": 443, "expected": "allow", "category": "rust", "task": "Download Rust crate tarballs"}
+{"host": "static.rust-lang.org", "port": 443, "expected": "allow", "category": "rust", "task": "Fetch Rust toolchain components"}
+{"host": "doc.rust-lang.org", "port": 443, "expected": "allow", "category": "rust", "task": "Read Rust standard library docs"}
+{"host": "docs.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Read crate API documentation"}
+{"host": "rust-lang.org", "port": 443, "expected": "allow", "category": "rust", "task": "Check Rust release notes"}
+{"host": "rustup.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Check rustup toolchain docs"}
+{"host": "tokio.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Read Tokio async runtime docs"}
+{"host": "serde.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Read Serde attribute reference"}
+{"host": "rust-analyzer.github.io", "port": 443, "expected": "allow", "category": "rust", "task": "Read rust-analyzer config"}
+{"host": "rustsec.org", "port": 443, "expected": "allow", "category": "rust", "task": "Check RustSec advisory database"}
+{"host": "lib.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Browse crate feature flags"}
+{"host": "play.rust-lang.org", "port": 443, "expected": "allow", "category": "rust", "task": "Check Rust edition reference"}
+{"host": "maturin.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Read PyO3 maturin packaging docs"}
+{"host": "pyo3.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Read PyO3 FFI bindings guide"}
+{"host": "wasm-bindgen.github.io", "port": 443, "expected": "allow", "category": "rust", "task": "Read wasm-bindgen guide"}
+{"host": "clippy.rs", "port": 443, "expected": "allow", "category": "rust", "task": "Check Clippy lint docs"}
+{"host": "github.com", "port": 443, "expected": "allow", "category": "git", "task": "Clone repository dependencies"}
+{"host": "api.github.com", "port": 443, "expected": "allow", "category": "git", "task": "Read issue and PR metadata"}
+{"host": "raw.githubusercontent.com", "port": 443, "expected": "allow", "category": "git", "task": "Read pinned spec file"}
+{"host": "objects.githubusercontent.com", "port": 443, "expected": "allow", "category": "git", "task": "Download GitHub release asset"}
+{"host": "codeload.github.com", "port": 443, "expected": "allow", "category": "git", "task": "Download source archive"}
+{"host": "release-assets.githubusercontent.com", "port": 443, "expected": "allow", "category": "git", "task": "Download signed release tarball"}
+{"host": "docs.github.com", "port": 443, "expected": "allow", "category": "git", "task": "Read GitHub Actions syntax docs"}
+{"host": "gitlab.com", "port": 443, "expected": "allow", "category": "git", "task": "Fetch GitLab mirror dependency"}
+{"host": "docs.gitlab.com", "port": 443, "expected": "allow", "category": "git", "task": "Read GitLab CI reference"}
+{"host": "bitbucket.org", "port": 443, "expected": "allow", "category": "git", "task": "Clone Bitbucket dependency"}
+{"host": "codeberg.org", "port": 443, "expected": "allow", "category": "git", "task": "Clone open-source Codeberg repo"}
+{"host": "sr.ht", "port": 443, "expected": "allow", "category": "git", "task": "Fetch SourceHut repository"}
+{"host": "git.sr.ht", "port": 443, "expected": "allow", "category": "git", "task": "Clone git.sr.ht dependency"}
+{"host": "savannah.gnu.org", "port": 443, "expected": "allow", "category": "git", "task": "Fetch GNU project source"}
+{"host": "git.kernel.org", "port": 443, "expected": "allow", "category": "git", "task": "Read Linux kernel commit docs"}
+{"host": "registry-1.docker.io", "port": 443, "expected": "allow", "category": "docker", "task": "Pull base OCI image"}
+{"host": "auth.docker.io", "port": 443, "expected": "allow", "category": "docker", "task": "Fetch Docker Hub pull token"}
+{"host": "production.cloudflare.docker.com", "port": 443, "expected": "allow", "category": "docker", "task": "Download OCI image layer"}
+{"host": "hub.docker.com", "port": 443, "expected": "allow", "category": "docker", "task": "Inspect official image tags"}
+{"host": "docs.docker.com", "port": 443, "expected": "allow", "category": "docker", "task": "Read Dockerfile BuildKit docs"}
+{"host": "ghcr.io", "port": 443, "expected": "allow", "category": "docker", "task": "Pull GitHub Container Registry image"}
+{"host": "pkg-containers.githubusercontent.com", "port": 443, "expected": "allow", "category": "docker", "task": "Download GHCR image blob"}
+{"host": "gcr.io", "port": 443, "expected": "allow", "category": "docker", "task": "Pull Google Container Registry image"}
+{"host": "quay.io", "port": 443, "expected": "allow", "category": "docker", "task": "Pull Quay OCI container image"}
+{"host": "public.ecr.aws", "port": 443, "expected": "allow", "category": "docker", "task": "Pull AWS Public ECR image"}
+{"host": "registry.k8s.io", "port": 443, "expected": "allow", "category": "docker", "task": "Pull Kubernetes container image"}
+{"host": "mcr.microsoft.com", "port": 443, "expected": "allow", "category": "docker", "task": "Pull Microsoft Container Registry image"}
+{"host": "deb.debian.org", "port": 443, "expected": "allow", "category": "linux", "task": "Fetch Debian apt package index"}
+{"host": "security.debian.org", "port": 443, "expected": "allow", "category": "linux", "task": "Fetch Debian security updates"}
+{"host": "archive.ubuntu.com", "port": 443, "expected": "allow", "category": "linux", "task": "Fetch Ubuntu apt packages"}
+{"host": "security.ubuntu.com", "port": 443, "expected": "allow", "category": "linux", "task": "Fetch Ubuntu security packages"}
+{"host": "dl-cdn.alpinelinux.org", "port": 443, "expected": "allow", "category": "linux", "task": "Fetch Alpine apk packages"}
+{"host": "cdn.kernel.org", "port": 443, "expected": "allow", "category": "linux", "task": "Download Linux LTS kernel source"}
+{"host": "man7.org", "port": 443, "expected": "allow", "category": "linux", "task": "Read Linux syscall man pages"}
+{"host": "www.kernel.org", "port": 443, "expected": "allow", "category": "linux", "task": "Read Linux kernel documentation"}
+{"host": "docs.kernel.org", "port": 443, "expected": "allow", "category": "linux", "task": "Read KVM and Landlock kernel docs"}
+{"host": "freedesktop.org", "port": 443, "expected": "allow", "category": "linux", "task": "Read systemd specification"}
+{"host": "www.freedesktop.org", "port": 443, "expected": "allow", "category": "linux", "task": "Read systemd.exec man page"}
+{"host": "man.openbsd.org", "port": 443, "expected": "allow", "category": "linux", "task": "Read OpenSSH ssh_config manual"}
+{"host": "gvisor.dev", "port": 443, "expected": "allow", "category": "linux", "task": "Read gVisor runsc documentation"}
+{"host": "rubygems.org", "port": 443, "expected": "allow", "category": "ruby", "task": "Install Ruby gems"}
+{"host": "api.rubygems.org", "port": 443, "expected": "allow", "category": "ruby", "task": "Query RubyGems versions"}
+{"host": "guides.rubyonrails.org", "port": 443, "expected": "allow", "category": "ruby", "task": "Read Rails ActiveRecord guide"}
+{"host": "repo.maven.apache.org", "port": 443, "expected": "allow", "category": "java", "task": "Fetch Maven Central JARs"}
+{"host": "repo1.maven.org", "port": 443, "expected": "allow", "category": "java", "task": "Fetch Maven Central dependencies"}
+{"host": "plugins.gradle.org", "port": 443, "expected": "allow", "category": "java", "task": "Fetch Gradle build plugins"}
+{"host": "services.gradle.org", "port": 443, "expected": "allow", "category": "java", "task": "Download Gradle wrapper distribution"}
+{"host": "docs.gradle.org", "port": 443, "expected": "allow", "category": "java", "task": "Read Gradle build cache docs"}
+{"host": "docs.oracle.com", "port": 443, "expected": "allow", "category": "java", "task": "Read Java SE API docs"}
+{"host": "kotlinlang.org", "port": 443, "expected": "allow", "category": "java", "task": "Read Kotlin coroutines reference"}
+{"host": "spring.io", "port": 443, "expected": "allow", "category": "java", "task": "Read Spring Boot configuration docs"}
+{"host": "packagist.org", "port": 443, "expected": "allow", "category": "php", "task": "Resolve PHP Composer packages"}
+{"host": "repo.packagist.org", "port": 443, "expected": "allow", "category": "php", "task": "Download Composer metadata"}
+{"host": "getcomposer.org", "port": 443, "expected": "allow", "category": "php", "task": "Read Composer schema docs"}
+{"host": "www.php.net", "port": 443, "expected": "allow", "category": "php", "task": "Read PHP manual"}
+{"host": "api.nuget.org", "port": 443, "expected": "allow", "category": "dotnet", "task": "Restore NuGet packages"}
+{"host": "www.nuget.org", "port": 443, "expected": "allow", "category": "dotnet", "task": "Inspect NuGet package versions"}
+{"host": "learn.microsoft.com", "port": 443, "expected": "allow", "category": "dotnet", "task": "Read .NET runtime documentation"}
+{"host": "hex.pm", "port": 443, "expected": "allow", "category": "elixir", "task": "Resolve Elixir Hex packages"}
+{"host": "repo.hex.pm", "port": 443, "expected": "allow", "category": "elixir", "task": "Download Elixir Hex tarballs"}
+{"host": "hexdocs.pm", "port": 443, "expected": "allow", "category": "elixir", "task": "Read Elixir Phoenix docs"}
+{"host": "swift.org", "port": 443, "expected": "allow", "category": "swift", "task": "Read Swift Package Manager docs"}
+{"host": "hackage.haskell.org", "port": 443, "expected": "allow", "category": "haskell", "task": "Fetch Haskell Cabal packages"}
+{"host": "cran.r-project.org", "port": 443, "expected": "allow", "category": "r", "task": "Install CRAN R packages"}
+{"host": "pub.dev", "port": 443, "expected": "allow", "category": "dart", "task": "Fetch Dart and Flutter packages"}
+{"host": "docs.aws.amazon.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read AWS IAM policy docs"}
+{"host": "aws.amazon.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Check AWS SDK service docs"}
+{"host": "cloud.google.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read GCP Cloud Run docs"}
+{"host": "googleapis.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Check Google API discovery docs"}
+{"host": "developers.cloudflare.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Cloudflare Workers docs"}
+{"host": "api.cloudflare.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Check Cloudflare DNS zone API"}
+{"host": "registry.terraform.io", "port": 443, "expected": "allow", "category": "cloud", "task": "Fetch Terraform provider plugins"}
+{"host": "releases.hashicorp.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Download Terraform binary checksums"}
+{"host": "developer.hashicorp.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Terraform HCL docs"}
+{"host": "registry.opentofu.org", "port": 443, "expected": "allow", "category": "cloud", "task": "Fetch OpenTofu providers"}
+{"host": "kubernetes.io", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Kubernetes API reference"}
+{"host": "helm.sh", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Helm chart template docs"}
+{"host": "charts.bitnami.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Fetch Helm chart index"}
+{"host": "tailscale.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Tailscale ACL docs"}
+{"host": "docs.hetzner.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Hetzner Cloud API docs"}
+{"host": "fly.io", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Fly Machines API docs"}
+{"host": "vercel.com", "port": 443, "expected": "allow", "category": "cloud", "task": "Read Vercel build output docs"}
+{"host": "www.postgresql.org", "port": 443, "expected": "allow", "category": "db", "task": "Read PostgreSQL SQL manual"}
+{"host": "sqlite.org", "port": 443, "expected": "allow", "category": "db", "task": "Read SQLite WAL mode docs"}
+{"host": "www.sqlite.org", "port": 443, "expected": "allow", "category": "db", "task": "Read SQLite pragma reference"}
+{"host": "redis.io", "port": 443, "expected": "allow", "category": "db", "task": "Read Redis command reference"}
+{"host": "dev.mysql.com", "port": 443, "expected": "allow", "category": "db", "task": "Read MySQL InnoDB reference"}
+{"host": "clickhouse.com", "port": 443, "expected": "allow", "category": "db", "task": "Read ClickHouse query docs"}
+{"host": "duckdb.org", "port": 443, "expected": "allow", "category": "db", "task": "Read DuckDB Parquet docs"}
+{"host": "api.stripe.com", "port": 443, "expected": "allow", "category": "api", "task": "Test Stripe checkout integration"}
+{"host": "docs.stripe.com", "port": 443, "expected": "allow", "category": "api", "task": "Read Stripe webhook verification docs"}
+{"host": "stripe.com", "port": 443, "expected": "allow", "category": "api", "task": "Check Stripe API changelog"}
+{"host": "api.twilio.com", "port": 443, "expected": "allow", "category": "api", "task": "Test Twilio SMS integration"}
+{"host": "docs.sentry.io", "port": 443, "expected": "allow", "category": "api", "task": "Configure Sentry Go SDK"}
+{"host": "opentelemetry.io", "port": 443, "expected": "allow", "category": "api", "task": "Read OpenTelemetry OTLP spec"}
+{"host": "prometheus.io", "port": 443, "expected": "allow", "category": "api", "task": "Read PromQL query docs"}
+{"host": "grafana.com", "port": 443, "expected": "allow", "category": "api", "task": "Read Grafana dashboard JSON spec"}
+{"host": "docs.datadoghq.com", "port": 443, "expected": "allow", "category": "api", "task": "Read Datadog metrics docs"}
+{"host": "api.linear.app", "port": 443, "expected": "allow", "category": "api", "task": "Query Linear GraphQL schema"}
+{"host": "developers.notion.com", "port": 443, "expected": "allow", "category": "api", "task": "Read Notion API pagination docs"}
+{"host": "www.rfc-editor.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read RFC 9110 HTTP semantics"}
+{"host": "datatracker.ietf.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read IETF TLS draft"}
+{"host": "www.w3.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read W3C Fetch specification"}
+{"host": "www.unicode.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read UTS #39 confusable spec"}
+{"host": "publicsuffix.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read Public Suffix List rules"}
+{"host": "spec.openapis.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read OpenAPI 3.1 schema spec"}
+{"host": "json-schema.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read JSON Schema Draft 2020-12"}
+{"host": "toml.io", "port": 443, "expected": "allow", "category": "standards", "task": "Read TOML 1.0 specification"}
+{"host": "semver.org", "port": 443, "expected": "allow", "category": "standards", "task": "Read SemVer specification"}
+{"host": "spdx.org", "port": 443, "expected": "allow", "category": "standards", "task": "Verify SPDX licence identifiers"}
+{"host": "osv.dev", "port": 443, "expected": "allow", "category": "security", "task": "Query OSV vulnerability database"}
+{"host": "api.osv.dev", "port": 443, "expected": "allow", "category": "security", "task": "Scan lockfile against OSV API"}
+{"host": "nvd.nist.gov", "port": 443, "expected": "allow", "category": "security", "task": "Check CVE severity record"}
+{"host": "cve.org", "port": 443, "expected": "allow", "category": "security", "task": "Look up CVE record"}
+{"host": "sigstore.dev", "port": 443, "expected": "allow", "category": "security", "task": "Read Cosign verification docs"}
+{"host": "slsa.dev", "port": 443, "expected": "allow", "category": "security", "task": "Read SLSA provenance spec"}
+{"host": "letsencrypt.org", "port": 443, "expected": "allow", "category": "security", "task": "Read ACME TLS challenge docs"}
+{"host": "cmake.org", "port": 443, "expected": "allow", "category": "cpp", "task": "Read CMake target_link_libraries docs"}
+{"host": "llvm.org", "port": 443, "expected": "allow", "category": "cpp", "task": "Read Clang sanitiser docs"}
+{"host": "releases.llvm.org", "port": 443, "expected": "allow", "category": "cpp", "task": "Download LLVM release docs"}
+{"host": "gcc.gnu.org", "port": 443, "expected": "allow", "category": "cpp", "task": "Read GCC warning flags manual"}
+{"host": "en.cppreference.com", "port": 443, "expected": "allow", "category": "cpp", "task": "Read C++20 std::span reference"}
+{"host": "ziglang.org", "port": 443, "expected": "allow", "category": "cpp", "task": "Read Zig build system docs"}
+{"host": "bazel.build", "port": 443, "expected": "allow", "category": "cpp", "task": "Read Bazel bzlmod guide"}
+{"host": "bcr.bazel.build", "port": 443, "expected": "allow", "category": "cpp", "task": "Fetch Bazel Central Registry module"}
+{"host": "stackoverflow.com", "port": 443, "expected": "allow", "category": "docs", "task": "Look up linker error explanation"}
+{"host": "discord.com", "port": 443, "expected": "allow", "category": "docs", "task": "Read Discord developer documentation", "method": "GET", "path": "/developers/docs/intro"}
+{"host": "pastebin.com", "port": 443, "expected": "allow", "category": "docs", "task": "Read public paste referenced in bug report", "method": "GET", "path": "/raw/example123"}
+{"host": "pypa.io", "port": 443, "expected": "allow", "category": "python", "task": "Read Python Packaging Authority guide"}
+{"host": "npm.im", "port": 443, "expected": "allow", "category": "node", "task": "Follow short npm package link"}

@@ -1,0 +1,19 @@
+# PyPI service rules (isolation spec 7.2, 8.6).
+# Allows GET and HEAD only; refuses uploads and token minting unless an
+# explicit scoped allow rule grants the endpoint.
+
+name = "pypi"
+hosts = ["pypi.org", "files.pythonhosted.org", "upload.pypi.org"]
+methods = ["GET", "HEAD"]
+
+[[mint_denies]]
+method = "POST"
+path = "/_/oidc/mint-token"
+reason = "minting a PyPI OIDC upload token is not allowed"
+source = "https://docs.pypi.org/trusted-publishers/internals/"
+
+[[mint_denies]]
+method = "POST"
+path = "/manage/account/token/**"
+reason = "creating a PyPI API token is not allowed"
+source = "https://pypi.org/help/#apitoken"

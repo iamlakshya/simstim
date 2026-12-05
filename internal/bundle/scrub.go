@@ -12,8 +12,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/agents"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/redact"
 )
 
 // The kinds of values that a bundle replaces.
@@ -28,10 +30,11 @@ const (
 	KindEmail   = "email"
 	KindKey     = "key"
 	KindAlert   = "alert"
+	KindSecret  = "secret"
 )
 
 // kinds is the order in which replaced.txt lists the kinds.
-var kinds = []string{KindHost, KindLaptop, KindAddr, KindUser, KindHome, KindSession, KindFolder, KindEmail, KindKey, KindAlert}
+var kinds = []string{KindHost, KindLaptop, KindAddr, KindUser, KindHome, KindSession, KindFolder, KindEmail, KindKey, KindAlert, KindSecret}
 
 // kindText names a kind of value in words: one, with an article, and more.
 var kindText = map[string]struct{ one, a, many string }{
@@ -45,6 +48,7 @@ var kindText = map[string]struct{ one, a, many string }{
 	KindEmail:   {"email address", "an email address", "email addresses"},
 	KindKey:     {"SSH key", "an SSH key", "SSH keys"},
 	KindAlert:   {"value of the alerts file", "a value of the alerts file", "values of the alerts file"},
+	KindSecret:  {"secret or token", "a secret or token", "secrets and tokens"},
 }
 
 // Values are the private values that a bundle knows, and replaces.
@@ -63,6 +67,21 @@ type Values struct {
 	// Keys are the names of SSH keys: identity files, and the text before
 	// a key's type where ssh -v names a key.
 	Keys []string
+	// Secrets are literal secret values resolved on this laptop that must
+	// never appear in the bundle.
+	Secrets []string
+}
+
+// Merge appends every field of other into v.
+func (v *Values) Merge(other Values) {
+	v.Hosts = append(v.Hosts, other.Hosts...)
+	v.Laptop = append(v.Laptop, other.Laptop...)
+	v.Users = append(v.Users, other.Users...)
+	v.Homes = append(v.Homes, other.Homes...)
+	v.Sessions = append(v.Sessions, other.Sessions...)
+	v.Folders = append(v.Folders, other.Folders...)
+	v.Keys = append(v.Keys, other.Keys...)
+	v.Secrets = append(v.Secrets, other.Secrets...)
 }
 
 // genericNames name nobody, so they stay: the users that
@@ -108,12 +127,16 @@ var formatWords = func() map[string]bool {
 // name into a placeholder in every file.
 var productWords = func() map[string]bool {
 	words := map[string]bool{}
-	for _, w := range []string{brand.Name, brand.DisplayName, brand.HostBinary, brand.VTBinary, brand.Slice,
-		"setup", "host", "new", "ls", "agents", "attach", "resume", "flip", "send", "kill", "rename", "ports",
-		"forward", "pull", "doctor", "debug", "config", "demo", "version", "start", "stop", "save", "profile",
-		"bundle", "add", "rm", "test", "status", "create", "destroy", "restore", "idle", "alerts", "keys",
-		"terminal", "keymap", "path", "install", "log", "off", "set", "completion", "help", "delete"} {
+	for _, w := range []string{brand.Name, brand.DisplayName, brand.HostBinary, brand.VTBinary, brand.LaunchBinary, brand.Slice,
+		"setup", "host", "run", "new", "ls", "show", "agents", "image", "policy", "secret", "allow", "deny", "refuse", "apply", "edit", "learn", "lockdown", "attach", "shell", "open", "exec", "fork", "rewind", "resume", "flip", "send", "kill", "rename", "ports",
+		"forward", "pull", "cp", "prune", "events", "logs", "wait", "doctor", "debug", "config", "api", "schema", "mcp", "ssh-config", "ssh-proxy", "mutagen-ssh", "mutagen-scp", "demo", "version", "start", "stop", "save", "profile",
+		"bundle", "add", "prepare", "default", "rm", "rekey", "test", "status", "create", "destroy", "restore", "idle", "upgrade", "alerts", "keys",
+		"terminal", "keymap", "path", "check", "install", "login", "log", "off", "set", "show", "completion", "help", "delete",
+		"bash", "zsh", "fish", "powershell", "concepts", "exit-codes"} {
 		words[strings.ToLower(w)] = true
+	}
+	for _, a := range agents.All() {
+		words[strings.ToLower(a.Kind)] = true
 	}
 	return words
 }()
@@ -133,6 +156,7 @@ func keep(name string) bool {
 // placed is a value and what replaces it.
 type placed struct {
 	value []byte
+	lower []byte
 	ph    string
 	kind  string
 }
@@ -140,27 +164,42 @@ type placed struct {
 // Scrubber replaces the private values in the files of one bundle. One
 // value gets the same placeholder in every file.
 type Scrubber struct {
-	homes    [][]byte          // home folders, longest first
-	homesEsc []*regexp.Regexp  // the same, in a URL's escapes, in any case
-	folders  []placed          // session folders as paths from ~, longest first
-	keys     []placed          // names of SSH keys, longest first
-	phrases  []placed          // names with a boundary inside, such as a space
-	names    map[string]placed // other names, by their lower case
-	inner    []placed          // the names of hosts, the laptop and users, longest first
-	addrs    map[string]string // the addresses met so far, and their placeholders
-	nHosts   int               // the host placeholders given so far
-	counts   map[string]int    // replacements by kind
+	secrets   []redact.Rule     // literal secret values, longest first
+	homes     [][]byte          // home folders, longest first
+	homesEsc  []*regexp.Regexp  // the same, in a URL's escapes, in any case
+	folders   []placed          // session folders as paths from ~, longest first
+	keys      []placed          // names of SSH keys, longest first
+	phrases   []placed          // names with a boundary inside, such as a space
+	phraseSet map[string]placed // distinct phrase values already added, by lower case
+	names     map[string]placed // other names, by their lower case
+	inner     []placed          // the names of hosts, the laptop and users, longest first
+	addrs     map[string]string // the addresses met so far, and their placeholders
+	nHosts    int               // the host placeholders given so far
+	nSessions int               // the session placeholders given so far
+	counts    map[string]int    // replacements by kind
+	ready     bool              // true once NewScrubber finishes its initial sort
 }
 
 // NewScrubber prepares the replacements of v.
 func NewScrubber(v Values) *Scrubber {
-	s := &Scrubber{names: map[string]placed{}, addrs: map[string]string{}, counts: map[string]int{}}
+	s := &Scrubber{
+		secrets:   redact.BuildRules(v.Secrets, redact.Placeholder),
+		phraseSet: map[string]placed{},
+		names:     map[string]placed{},
+		addrs:     map[string]string{},
+		counts:    map[string]int{},
+	}
 	for _, h := range v.Homes {
 		if h = filepath.Clean(h); h != "/" && h != "." {
 			s.homes = append(s.homes, []byte(h))
 		}
 	}
-	sort.SliceStable(s.homes, func(i, j int) bool { return len(s.homes[i]) > len(s.homes[j]) })
+	sort.SliceStable(s.homes, func(i, j int) bool {
+		if len(s.homes[i]) != len(s.homes[j]) {
+			return len(s.homes[i]) > len(s.homes[j])
+		}
+		return string(s.homes[i]) < string(s.homes[j])
+	})
 	s.homes = slices.CompactFunc(s.homes, func(a, b []byte) bool { return string(a) == string(b) })
 	for _, h := range s.homes {
 		s.homesEsc = append(s.homesEsc, regexp.MustCompile(`(?i)`+regexp.QuoteMeta(strings.ReplaceAll(string(h), "/", "%2F"))))
@@ -176,10 +215,15 @@ func NewScrubber(v Values) *Scrubber {
 		s.addTarget(h)
 	}
 	for _, n := range v.Sessions {
-		if !s.known(n) {
-			s.addName(n, fmt.Sprintf("<session-%d>", s.count(KindSession)+1), KindSession)
+		n = strings.TrimSpace(n)
+		if !keep(n) && !s.known(n) {
+			s.nSessions++
+			s.addName(n, fmt.Sprintf("<session-%d>", s.nSessions), KindSession)
 		}
 	}
+	sort.SliceStable(s.phrases, func(i, j int) bool { return len(s.phrases[i].value) > len(s.phrases[j].value) })
+	sort.SliceStable(s.inner, func(i, j int) bool { return len(s.inner[i].value) > len(s.inner[j].value) })
+	s.ready = true
 	s.addFolders(v.Folders)
 	s.addKeys(v.Keys)
 	return s
@@ -187,24 +231,18 @@ func NewScrubber(v Values) *Scrubber {
 
 // known reports whether a name has a placeholder already.
 func (s *Scrubber) known(n string) bool {
-	_, ok := s.names[strings.ToLower(strings.TrimSpace(n))]
-	return ok || slices.ContainsFunc(s.phrases, func(p placed) bool { return string(p.value) == n })
+	l := strings.ToLower(strings.TrimSpace(n))
+	if _, ok := s.names[l]; ok {
+		return true
+	}
+	_, ok := s.phraseSet[l]
+	return ok
 }
 
-// count is how many distinct values of a kind have a placeholder.
-func (s *Scrubber) count(kind string) int {
-	n := 0
-	for _, p := range s.names {
-		if p.kind == kind {
-			n++
-		}
-	}
-	for _, p := range s.phrases {
-		if p.kind == kind {
-			n++
-		}
-	}
-	return n
+// insertLongestFirst inserts p into dst keeping longest values first.
+func insertLongestFirst(dst *[]placed, p placed) {
+	i := sort.Search(len(*dst), func(i int) bool { return len((*dst)[i].value) < len(p.value) })
+	*dst = slices.Insert(*dst, i, p)
 }
 
 // addName gives a name its placeholder, unless it stays or has one.
@@ -213,16 +251,25 @@ func (s *Scrubber) addName(n, ph, kind string) {
 	if keep(n) || s.known(n) {
 		return
 	}
+	l := strings.ToLower(n)
 	if strings.ContainsAny(n, boundaries) {
-		s.phrases = append(s.phrases, placed{[]byte(n), ph, kind})
-		sort.SliceStable(s.phrases, func(i, j int) bool { return len(s.phrases[i].value) > len(s.phrases[j].value) })
+		p := placed{value: []byte(n), lower: []byte(l), ph: ph, kind: kind}
+		s.phraseSet[l] = p
+		if s.ready {
+			insertLongestFirst(&s.phrases, p)
+		} else {
+			s.phrases = append(s.phrases, p)
+		}
 		return
 	}
-	p := placed{[]byte(n), ph, kind}
-	s.names[strings.ToLower(n)] = p
+	p := placed{value: []byte(n), lower: []byte(l), ph: ph, kind: kind}
+	s.names[l] = p
 	if kind == KindHost || kind == KindLaptop || kind == KindUser {
-		s.inner = append(s.inner, p)
-		sort.SliceStable(s.inner, func(i, j int) bool { return len(s.inner[i].value) > len(s.inner[j].value) })
+		if s.ready {
+			insertLongestFirst(&s.inner, p)
+		} else {
+			s.inner = append(s.inner, p)
+		}
 	}
 }
 
@@ -247,7 +294,11 @@ func (s *Scrubber) addTarget(t string) {
 
 // hostPlaceholder is a host's placeholder, given now if it has none.
 func (s *Scrubber) hostPlaceholder(h string) string {
-	if p, ok := s.names[strings.ToLower(h)]; ok {
+	l := strings.ToLower(strings.TrimSpace(h))
+	if p, ok := s.names[l]; ok {
+		return p.ph
+	}
+	if p, ok := s.phraseSet[l]; ok {
 		return p.ph
 	}
 	if keep(h) {
@@ -277,7 +328,7 @@ func (s *Scrubber) addFolders(folders []string) {
 		if inHome {
 			ph = "~/" + ph
 		}
-		s.folders = append(s.folders, placed{[]byte(f), ph, KindFolder})
+		s.folders = append(s.folders, placed{value: []byte(f), ph: ph, kind: KindFolder})
 	}
 	sort.SliceStable(s.folders, func(i, j int) bool { return len(s.folders[i].value) > len(s.folders[j].value) })
 }
@@ -319,11 +370,20 @@ func (s *Scrubber) addKeys(keys []string) {
 		for _, f := range forms {
 			if !have[f] {
 				have[f] = true
-				s.keys = append(s.keys, placed{[]byte(f), ph, KindKey})
+				s.keys = append(s.keys, placed{value: []byte(f), ph: ph, kind: KindKey})
 			}
 		}
 	}
 	sort.SliceStable(s.keys, func(i, j int) bool { return len(s.keys[i].value) > len(s.keys[j].value) })
+}
+
+// Clear wipes literal secret needles held by the scrubber.
+func (s *Scrubber) Clear() {
+	if s == nil {
+		return
+	}
+	redact.ClearRules(s.secrets)
+	s.secrets = nil
 }
 
 // Counts are the replacements so far, by kind, in the order of

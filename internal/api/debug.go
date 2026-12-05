@@ -2,18 +2,11 @@ package api
 
 import "time"
 
-// The debug mode's requests (decision 0025). The bridge serves debug.start
-// and debug.stop for itself when ID is empty, and passes a session's to its
-// holder, with debug.profile and debug.save. It serves debug.collect and
-// debug.read itself, for the bundle.
-const (
-	OpDebugStart   = "debug.start"
-	OpDebugStop    = "debug.stop"
-	OpDebugProfile = "debug.profile"
-	OpDebugSave    = "debug.save"
-	OpDebugCollect = "debug.collect"
-	OpDebugRead    = "debug.read"
-)
+// The debug mode's bridge operation names (OpDebugStart..OpDebugRead, decision
+// 0025) are defined in bridge_ops.go alongside all other bridge ops. The bridge
+// serves OpDebugStart and OpDebugStop for itself when ID is empty, passes a
+// session's requests to its holder (with OpDebugProfile and OpDebugSave), and
+// serves OpDebugCollect and OpDebugRead itself for the bundle.
 
 // FeatureDebug is the feature of a host helper that serves the debug
 // requests. It implies FeatureTrace.

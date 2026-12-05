@@ -1,0 +1,64 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Session identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Session name."
+          },
+          "action": {
+            "type": "string",
+            "description": "Restore outcome: restored, skipped or failed."
+          },
+          "why": {
+            "type": "string",
+            "description": "Explanation of the outcome."
+          },
+          "hint": {
+            "type": "string",
+            "description": "Suggested next step after a failure."
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Command argv used to restore the session."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "action"
+        ]
+      },
+      "description": "Per-session restore results."
+    }
+  },
+  "$id": "urn:schema:v1:host_restore",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host restore result",
+  "description": "Per-session outcomes when restoring sessions stopped by a host restart.",
+  "required": [
+    "v",
+    "host",
+    "results"
+  ]
+}

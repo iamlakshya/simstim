@@ -1,8 +1,11 @@
 package alerts
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -498,7 +501,7 @@ func TestSendNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := SendNow(Options{Path: r.path, Host: "box", Log: r.log, RetryWait: time.Millisecond}, ev)
+	res, err := SendNow(context.Background(), Options{Path: r.path, Host: "box", Log: r.log, RetryWait: time.Millisecond}, ev)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +517,7 @@ func TestSendNow(t *testing.T) {
 		t.Errorf("the log shows a secret: %s", raw)
 	}
 
-	if _, err := SendNow(Options{Path: filepath.Join(t.TempDir(), "none.toml"), Log: r.log}, ev); err == nil || !strings.Contains(err.Error(), "off") {
+	if _, err := SendNow(context.Background(), Options{Path: filepath.Join(t.TempDir(), "none.toml"), Log: r.log}, ev); err == nil || !strings.Contains(err.Error(), "off") {
 		t.Errorf("SendNow with no file = %v", err)
 	}
 	if _, err := TestEvent("nope", ""); err == nil {
@@ -529,5 +532,546 @@ func TestLogRecordsResults(t *testing.T) {
 	entries := r.logged(1)
 	if len(entries) != 1 || entries[0].Event != Failed || entries[0].ID != "abc123" || !strings.HasPrefix(entries[0].Target, "http://127.0.0.1:") {
 		t.Errorf("log = %+v", entries)
+	}
+}
+
+func TestSecretMisuseSkipsRateLimitAndFormatsSummary(t *testing.T) {
+	cfg := "events = [\"secret_misuse\"]\n[[destination]]\ntype = \"webhook\"\nurl = \"URL\"\n"
+	r := newRig(t, cfg, nil)
+	ev1 := r.event(SecretMisuse)
+	ev1.Reason = "decoy aws, sent to sts.amazonaws.com"
+	ev2 := r.event(SecretMisuse)
+	ev2.Reason = "decoy git, sent to github.com"
+
+	// Two immediate secret_misuse alerts within the same minute must both fire
+	// (isolation spec 10.8: secret_misuse skips the once-a-minute limit).
+	r.d.Notify(ev1)
+	got1 := r.expect(SecretMisuse)
+	if !strings.Contains(got1.Summary, "secret misuse") || !strings.Contains(got1.Summary, "decoy aws, sent to sts.amazonaws.com") {
+		t.Fatalf("summary1 = %q", got1.Summary)
+	}
+	r.d.Notify(ev2)
+	got2 := r.expect(SecretMisuse)
+	if !strings.Contains(got2.Summary, "decoy git, sent to github.com") {
+		t.Fatalf("summary2 = %q", got2.Summary)
+	}
+	if _, err := TestEvent(SecretMisuse, ""); err != nil {
+		t.Fatalf("TestEvent(SecretMisuse): %v", err)
+	}
+}
+
+type countingLimiter struct {
+	mu    sync.Mutex
+	calls int
+	delay time.Duration
+	allow bool
+}
+
+func (l *countingLimiter) Allow(time.Time) bool {
+	if l.delay > 0 {
+		time.Sleep(l.delay)
+	}
+	l.mu.Lock()
+	l.calls++
+	allow := l.allow
+	l.mu.Unlock()
+	return allow
+}
+
+func (l *countingLimiter) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.calls
+}
+
+func TestFullWorkQueueDoesNotConsumeHostQuota(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	cfg := strings.ReplaceAll(hookCfg, "URL", srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	lim := &countingLimiter{allow: true}
+	d := New(Options{Path: cfgPath, Host: "box", Clock: newFakeClock(), Limiter: lim, Log: log, RetryWait: time.Millisecond})
+	defer func() {
+		close(release)
+		d.Close(time.Second)
+	}()
+
+	endCode := 1
+	mkEnd := func() Event {
+		return Event{Event: Failed, ExitCode: &endCode, Session: Session{ID: "abc123", Name: "s"}}
+	}
+
+	// First event blocks worker in deliverAll.
+	d.Notify(mkEnd())
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never started first delivery")
+	}
+
+	// Overflow d.work (cap 16) with 25 more end events so at least 9 drop in queue().
+	for range workQueue + 9 {
+		d.Notify(mkEnd())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	dropped := 0
+	for time.Now().Before(deadline) {
+		entries, _ := log.Tail(100)
+		dropped = 0
+		for _, e := range entries {
+			if strings.Contains(e.Skipped, "too many alerts are waiting") {
+				dropped++
+			}
+		}
+		if dropped >= 9 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if dropped < 9 {
+		t.Fatalf("dropped = %d, want at least 9", dropped)
+	}
+	// Limiter.Allow must have been called only once (for the active delivery),
+	// never for the 9+ events dropped on the full queue.
+	if got := lim.count(); got != 1 {
+		t.Fatalf("Limiter.Allow calls while queue full = %d, want 1", got)
+	}
+}
+
+type slowDrainClock struct {
+	fakeClock
+	sleepOnNow time.Duration
+	armed      sync.Mutex
+	on         bool
+}
+
+func (c *slowDrainClock) Now() time.Time {
+	c.armed.Lock()
+	slow := c.on
+	c.armed.Unlock()
+	if slow {
+		time.Sleep(c.sleepOnNow)
+	}
+	return c.fakeClock.Now()
+}
+
+func TestCloseHonoursWaitBudgetDuringDrainAndSlowLimiter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	cfg := strings.ReplaceAll(hookCfg, "URL", srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	clk := &slowDrainClock{
+		fakeClock:  *newFakeClock(),
+		sleepOnNow: 60 * time.Millisecond,
+	}
+	lim := &countingLimiter{allow: true, delay: 250 * time.Millisecond}
+	d := New(Options{Path: cfgPath, Host: "box", Clock: clk, Limiter: lim, Log: log, RetryWait: time.Millisecond})
+
+	endCode := 1
+	// Queue 6 events before enabling slow drain so loop() has a backlog to drain.
+	for range 6 {
+		d.Notify(Event{Event: Failed, ExitCode: &endCode, Session: Session{ID: "abc123", Name: "s"}})
+	}
+	clk.armed.Lock()
+	clk.on = true
+	clk.armed.Unlock()
+
+	start := time.Now()
+	d.Close(40 * time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("Close(40ms) took %s, exceeded wait budget", elapsed)
+	}
+}
+
+type recordingLimiter struct {
+	mu    sync.Mutex
+	times []time.Time
+	inner Limiter
+}
+
+func (l *recordingLimiter) Allow(now time.Time) bool {
+	l.mu.Lock()
+	l.times = append(l.times, now)
+	l.mu.Unlock()
+	return l.inner.Allow(now)
+}
+
+func (l *recordingLimiter) recorded() []time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]time.Time, len(l.times))
+	copy(out, l.times)
+	return out
+}
+
+// A slow delivery must not let a queued event carry a stale enqueue timestamp
+// into the per-session gap or host-wide FileLimiter.
+func TestRateLimitsEvaluatedAtDeliveryTimeAfterSlowDelivery(t *testing.T) {
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	delivered := make(chan Event, 8)
+	var firstOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var ev Event
+		b, _ := io.ReadAll(req.Body)
+		_ = json.Unmarshal(b, &ev)
+		firstOnce.Do(func() {
+			firstStarted <- struct{}{}
+			select {
+			case <-releaseFirst:
+			case <-req.Context().Done():
+			}
+		})
+		delivered <- ev
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	cfg := strings.ReplaceAll(hookCfg, "URL", srv.URL)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	clk := newFakeClock()
+	baseTime := clk.Now()
+	lim := &recordingLimiter{
+		inner: &FileLimiter{Path: filepath.Join(dir, "alerts.rate"), Max: 2, Window: time.Minute},
+	}
+	d := New(Options{Path: cfgPath, Host: "box", Clock: clk, Limiter: lim, Log: log, RetryWait: time.Millisecond})
+	defer func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+		d.Close(time.Second)
+	}()
+
+	// Event 1 blocks worker at t=0.
+	d.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never started first delivery")
+	}
+
+	// OOM #1 is queued at t=0 while worker is blocked.
+	d.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	// Wait briefly so loop() moves OOM #1 into d.work before advancing the clock.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(d.in) > 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	// Simulate a 65-second slow delivery, then release the first delivery.
+	clk.Advance(65 * time.Second)
+	close(releaseFirst)
+
+	// Receive Failed, then OOM #1 (delivered at t=65s).
+	for _, want := range []string{Failed, OOM} {
+		select {
+		case ev := <-delivered:
+			if ev.Event != want {
+				t.Fatalf("delivered %s, want %s", ev.Event, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s", want)
+		}
+	}
+
+	// OOM #2 at t=65s must be suppressed by the 1/min per-session gap because
+	// OOM #1 was actually delivered at t=65s (not t=0s).
+	d.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		entries, _ := log.Tail(100)
+		found := false
+		for _, e := range entries {
+			if strings.Contains(e.Skipped, "this session sent one oom in the last minute") {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("OOM #2 was not suppressed by per-session rate limit after delayed OOM #1")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case ev := <-delivered:
+		t.Fatalf("unexpected delivery after per-session suppression: %+v", ev)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Confirm the host limiter recorded OOM #1 at delivery time (t+65s), not enqueue time (t+0s).
+	gotTimes := lim.recorded()
+	if len(gotTimes) != 2 {
+		t.Fatalf("Limiter.Allow calls = %d (%v), want 2", len(gotTimes), gotTimes)
+	}
+	if !gotTimes[0].Equal(baseTime) || !gotTimes[1].Equal(baseTime.Add(65*time.Second)) {
+		t.Fatalf("Limiter.Allow timestamps = %v, want [%v, %v]", gotTimes, baseTime, baseTime.Add(65*time.Second))
+	}
+}
+
+func TestSendNowHonoursContextCancellation(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(hookCfg, "URL", srv.URL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	ev, err := TestEvent(NeedsInput, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-started:
+			cancel()
+		case <-time.After(5 * time.Second):
+			cancel()
+		}
+	}()
+
+	start := time.Now()
+	res, err := SendNow(ctx, Options{Path: cfgPath, Host: "box", Log: log, RetryWait: time.Millisecond}, ev)
+	if err != nil {
+		t.Fatalf("SendNow returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("SendNow took %s after cancel, want prompt return", elapsed)
+	}
+	if len(res) != 1 || res[0].OK || !strings.Contains(res[0].Error, context.Canceled.Error()) {
+		t.Fatalf("results = %+v, want failed context.Canceled result", res)
+	}
+}
+
+type steppingClock struct {
+	fakeClock
+	step time.Duration
+}
+
+func (c *steppingClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.now
+	c.now = c.now.Add(c.step)
+	return cur
+}
+
+func TestDeliverAllUsesInjectedClock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alerts.toml")
+	if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(hookCfg, "URL", srv.URL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	base := time.Date(2026, 10, 15, 10, 0, 0, 0, time.UTC)
+	clk := &steppingClock{
+		fakeClock: fakeClock{now: base},
+		step:      25 * time.Millisecond,
+	}
+	ev, err := TestEvent(NeedsInput, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := SendNow(context.Background(), Options{Path: cfgPath, Host: "box", Clock: clk, Log: log, RetryWait: time.Millisecond}, ev)
+	if err != nil {
+		t.Fatalf("SendNow: %v", err)
+	}
+	if len(res) != 1 || !res[0].OK {
+		t.Fatalf("results = %+v", res)
+	}
+	// SendNow calls Clock.Now() once for ev.at (base), deliverAll calls it for
+	// start (base+25ms) and doneAt (base+50ms).
+	if res[0].MS != 25 {
+		t.Errorf("res[0].MS = %d, want 25 from injected clock", res[0].MS)
+	}
+	entries, err := log.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTime := base.Add(50 * time.Millisecond)
+	if len(entries) != 1 || !entries[0].Time.Equal(wantTime) || entries[0].MS != 25 {
+		t.Errorf("log entries = %+v, want Time=%v MS=25", entries, wantTime)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestSettingsLogsInitialStatErrorAndDeduplicates(t *testing.T) {
+	dir := t.TempDir()
+	parentFile := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(parentFile, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(parentFile, "alerts.toml")
+	log := &DeliveryLog{Path: filepath.Join(dir, "alerts.log"), Lock: filepath.Join(dir, "alerts.rate")}
+	var logBuf syncBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	clk := newFakeClock()
+
+	d := New(Options{Path: cfgPath, Host: "box", Clock: clk, Logger: logger, Log: log, RetryWait: time.Millisecond})
+	d.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	d.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	d.Close(time.Second)
+
+	entries, err := log.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Event != "config" || entries[0].Error == "" {
+		t.Fatalf("log entries = %+v, want exactly 1 config stat error", entries)
+	}
+	if got := strings.Count(logBuf.String(), "cannot read the alerts file"); got != 1 {
+		t.Fatalf("logger warnings = %d, want 1 (%s)", got, logBuf.String())
+	}
+
+	// Verify stat error state resets after recovery and logs again if the error recurs.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	var logBuf2 syncBuffer
+	log2 := &DeliveryLog{Path: filepath.Join(dir, "alerts2.log"), Lock: filepath.Join(dir, "alerts2.rate")}
+	d2 := New(Options{
+		Path:      cfgPath,
+		Host:      "box",
+		Clock:     clk,
+		Logger:    slog.New(slog.NewTextHandler(&logBuf2, nil)),
+		Log:       log2,
+		Limiter:   &FileLimiter{Path: filepath.Join(dir, "alerts2.rate"), Max: 100, Window: time.Minute},
+		RetryWait: time.Millisecond,
+	})
+	d2.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e, _ := log2.Tail(10)
+		if len(e) >= 1 && e[0].Event == "config" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial stat error was not logged")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := os.Remove(parentFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(parentFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(strings.ReplaceAll(hookCfg, "URL", srv.URL)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2.Notify(Event{Event: Failed, Session: Session{ID: "abc123", Name: "s"}})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		e, _ := log2.Tail(10)
+		if len(e) >= 2 && e[1].Event == Failed && e[1].OK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recovered delivery was not logged")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := os.RemoveAll(parentFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parentFile, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2.Notify(Event{Event: OOM, Session: Session{ID: "abc123", Name: "s"}})
+	d2.Close(time.Second)
+
+	entries2, err := log2.Tail(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgErrors := 0
+	for _, e := range entries2 {
+		if e.Event == "config" && e.Error != "" {
+			cfgErrors++
+		}
+	}
+	if cfgErrors != 2 {
+		t.Fatalf("config error entries = %d (%+v), want 2", cfgErrors, entries2)
+	}
+	if got := strings.Count(logBuf2.String(), "cannot read the alerts file"); got != 2 {
+		t.Fatalf("logger warnings = %d, want 2 (%s)", got, logBuf2.String())
 	}
 }

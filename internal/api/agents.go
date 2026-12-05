@@ -23,4 +23,10 @@ type AgentCheck struct {
 	// host knows.
 	Login    string `json:"login"`
 	LoginHow string `json:"login_how,omitempty"`
+	// PinnedVersion is the agent's pinned release version for walled sessions
+	// on this host's architecture, when one is pinned in releases.toml.
+	PinnedVersion string `json:"pinned_version,omitempty"`
+	// PinnedCached reports whether that pinned release is already verified in
+	// the host's artefact cache (false means fetched on first use).
+	PinnedCached bool `json:"pinned_cached,omitempty"`
 }

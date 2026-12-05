@@ -1,0 +1,36 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                ⣀⡠⠤⢄⡀   ⣀⣀⣀    ⢀⠤⠒⠊⠉⠉⠉⠑⠢⠤⡀
+                                            ⢀⡠⠒⠉    ⠈⢑⢔⠉   ⠑⢄⡠⠒⠁       ⣀⢤⣚⣓⣦⣤⣀
+                                      ⠶⠶⠶⢶⡒⠪⢅⡀     ⢀⠔⠁ ⠑⢄  ⡠⠊⠑⡄     ⢀⠔⡩⠊⠁   ⠈⠉⠛⠓⠶⠶
+                                          ⠈⠑⠢⢌⡑⠢⠤⠤⠒⠁    ⢈⠦⡊   ⠈⠢⢄ ⢀⣔⠕⠊
+                                              ⠈⠒⠢⢄⣀⣀⣀⡠⠤⠒⠁ ⠈⠢⢄⡀ ⣀⡠⠝⠉
+                                                             ⠈⠉
+
+                                                     s i m s t i m
+                                                  jack in to any host
+
+                                 enter set up   a add a host   ctrl+o commands   ? keys
+
+
+  ── Add a host ─────────────────────────────────────────────────────────────────────────────────────── step 4 of 8 ──
+
+    Sandboxes on box
+
+    ✓ probe       process now · microvm after root step 140ms
+    ○ kvm         /dev/kvm present (needs access)
+
+    An optional one-time root step unlocks microvm walls on box.
+
+    enter root step   s skip   esc close

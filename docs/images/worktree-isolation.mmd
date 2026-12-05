@@ -1,0 +1,26 @@
+flowchart LR
+  accTitle: One repository splits into isolated git worktrees for parallel sessions
+  accDescr: Left to right flow. One git repository on your host creates two separate locked worktrees on distinct branches, copying regular files named in .worktreeinclude into each worktree. Each worktree mounts into its own sandbox wall so two agents edit files in parallel without colliding.
+
+  subgraph host["Your host"]
+    repo["Main repository\n~/src/app"]
+    subgraph wallA["Sandbox wall A"]
+      wtA("Worktree auth-fix\nbranch auth-fix")
+      agA[["Agent A\nClaude Code"]]
+      wtA --- agA
+    end
+    subgraph wallB["Sandbox wall B"]
+      wtB("Worktree tests\nbranch tests")
+      agB[["Agent B\nCodex"]]
+      wtB --- agB
+    end
+    repo -->|Locked worktree + copy| wtA
+    repo -->|Locked worktree + copy| wtB
+  end
+
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  class wtA,wtB session
+  class agA,agB agent
+  style wallA fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4
+  style wallB fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

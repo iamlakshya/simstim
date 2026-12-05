@@ -1,0 +1,75 @@
+{
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "description": "Schema version number (1).",
+      "const": 1
+    },
+    "host": {
+      "type": "string",
+      "description": "Saved host name."
+    },
+    "id": {
+      "type": "string",
+      "description": "Session identifier."
+    },
+    "ports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer",
+            "description": "TCP port number."
+          },
+          "address": {
+            "type": "string",
+            "description": "Bound IP address."
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Listening process ID."
+          },
+          "process": {
+            "type": "string",
+            "description": "Listening process name."
+          },
+          "claimed": {
+            "type": "boolean",
+            "description": "Whether reported from inside a sandbox wall."
+          },
+          "granted": {
+            "type": "boolean",
+            "description": "Whether currently granted for forwarding."
+          },
+          "socket": {
+            "type": "string",
+            "description": "Private host Unix socket path while granted."
+          }
+        },
+        "required": [
+          "port",
+          "address",
+          "pid"
+        ]
+      },
+      "description": "Listening TCP ports."
+    },
+    "session": {
+      "type": "string",
+      "description": "Session name."
+    }
+  },
+  "$id": "urn:schema:v1:ports",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Session ports",
+  "description": "TCP ports a session's processes listen on.",
+  "required": [
+    "v",
+    "host",
+    "id",
+    "ports",
+    "session"
+  ]
+}

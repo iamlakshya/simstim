@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/diag"
@@ -32,9 +33,63 @@ import (
 // oomRead is how many processes, the largest by RSS, a snapshot reads in
 // full, and oomTop how many of them, the largest by PSS, go to holder.log.
 const (
-	oomRead = 20
-	oomTop  = 10
+	oomRead         = 20
+	oomTop          = 10
+	maxOOMSnapshots = 4
 )
+
+// addTraceRecord writes r into tr while pinning tr.active so closeTrace waits
+// for this write before stopping tr.run.
+func addTraceRecord(tr *holderTrace, r diag.Record) {
+	if tr == nil {
+		return
+	}
+	tr.active.RLock()
+	if !tr.stopped.Load() {
+		tr.f.Add(r)
+	}
+	tr.active.RUnlock()
+}
+
+// holderOOMTasks tracks and bounds background OOM snapshot goroutines so
+// shutdown waits for them before stopping the debug trace.
+type holderOOMTasks struct {
+	mu      sync.Mutex
+	closed  bool
+	running int
+	wg      sync.WaitGroup
+}
+
+// startOOMTask launches fn in a tracked, concurrency-bounded goroutine owned by
+// h so holder shutdown waits for in-flight OOM scans before closing the trace.
+func (h *Holder) startOOMTask(fn func()) {
+	h.oomTasks.mu.Lock()
+	if h.oomTasks.closed || h.oomTasks.running >= maxOOMSnapshots {
+		h.oomTasks.mu.Unlock()
+		return
+	}
+	h.oomTasks.running++
+	h.oomTasks.wg.Add(1)
+	h.oomTasks.mu.Unlock()
+	go func() {
+		defer func() {
+			h.oomTasks.mu.Lock()
+			h.oomTasks.running--
+			h.oomTasks.mu.Unlock()
+			h.oomTasks.wg.Done()
+		}()
+		fn()
+	}()
+}
+
+// waitOOMSnapshots stops accepting new OOM snapshot tasks and waits for any
+// active snapshots to finish.
+func (h *Holder) waitOOMSnapshots() {
+	h.oomTasks.mu.Lock()
+	h.oomTasks.closed = true
+	h.oomTasks.mu.Unlock()
+	h.oomTasks.wg.Wait()
+}
 
 // procSnap is a snapshot of the processes in the session's unit.
 type procSnap struct {
@@ -48,7 +103,8 @@ type procSnap struct {
 // global. A holder outside its own unit takes no snapshot.
 func (h *Holder) goSnapshot(kills int64) {
 	if dir := h.mem.dir; dir != "" {
-		go h.snapshotOOM(dir, procRoot, kills)
+		proc := procRoot
+		h.startOOMTask(func() { h.snapshotOOM(dir, proc, kills) })
 	}
 }
 
@@ -64,10 +120,10 @@ func (h *Holder) snapshotBefore(on bool) {
 		return
 	}
 	dir, proc := h.mem.dir, procRoot
-	go func() {
+	h.startOOMTask(func() {
 		procs, all := unitProcs(dir, proc)
 		h.dbg.before.Store(&procSnap{t: diag.Now(), procs: procs, all: all})
-	}()
+	})
 }
 
 // snapshotOOM writes the processes of the unit whose cgroup folder is dir:
@@ -93,7 +149,7 @@ func (h *Holder) snapshotOOM(dir, proc string, kills int64) {
 	if before != nil {
 		r.Before, r.BeforeT = before.procs, before.t
 	}
-	tr.f.Add(r)
+	addTraceRecord(tr, r)
 }
 
 // logProcs writes the largest oomTop of procs to log, one line each.

@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/diag"
+	"github.com/iamlakshya/simstim/internal/host/hosttest"
 )
 
 // startRecord reads the run's start record: the first line of a debug file.
@@ -60,7 +62,7 @@ func TestTheDebugFlags(t *testing.T) {
 	failsWithHint(t, "--debug: no category disk", "= form", "--debug=disk", "ls")
 
 	env := filepath.Join(t.TempDir(), "env.jsonl")
-	t.Setenv(diag.EnvFile, env)
+	t.Setenv(diag.EnvFile(), env)
 	ok(t, "ls")
 	if p := stopClientDebug(t); p != env || startRecord(t, p).Cats != diag.CatList {
 		t.Errorf("the variable wrote %s", p)
@@ -70,7 +72,7 @@ func TestTheDebugFlags(t *testing.T) {
 	if p := stopClientDebug(t); p != file || startRecord(t, p).Cats != "memory" {
 		t.Errorf("--debug-file wrote %s", p)
 	}
-	t.Setenv(diag.EnvFile, "")
+	t.Setenv(diag.EnvFile(), "")
 	ok(t, "ls")
 	if client.DebugFile() != nil {
 		t.Error("debug is on with no flag and no variable")
@@ -93,9 +95,9 @@ func TestCompleteCategories(t *testing.T) {
 // another terminal, and refuse what they cannot do.
 func TestTheDebugCommands(t *testing.T) {
 	newTestHost(t)
-	newSession(t, "dbg", "/bin/sh", "-c", "exec sleep 60")
-	out := ok(t, "debug", "start", "box/dbg", "--for", "10m", "--only", "memory,runtime")
-	for _, want := range []string{"Debug is on for dbg on box until ", "(memory, runtime)", "~/.local/state/", "debug stop box/dbg"} {
+	id := newSession(t, "dbg", "/bin/sh", "-c", "exec sleep 60")
+	out := okSaid(t, "debug", "start", "box/dbg", "--for", "10m", "--only", "memory,runtime")
+	for _, want := range []string{"Debug is on for dbg on box until ", "(memory, runtime)", "~/.local/state/", "debug stop box/" + id + "\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("debug start lacks %q:\n%s", want, out)
 		}
@@ -103,19 +105,19 @@ func TestTheDebugCommands(t *testing.T) {
 	if ls := ok(t, "ls", "--json"); !strings.Contains(ls, `"debug_until"`) {
 		t.Errorf("ls --json shows no end: %s", ls)
 	}
-	if out := ok(t, "debug", "save", "box/dbg"); !strings.Contains(out, "Saved the flight recorder of dbg: ~/") {
+	if out := okSaid(t, "debug", "save", "box/dbg"); !strings.Contains(out, "Saved the recent debug record of dbg: ~/") {
 		t.Errorf("debug save = %q", out)
 	}
-	if out := ok(t, "debug", "profile", "box/dbg", "heap"); !strings.Contains(out, "Wrote a heap profile of dbg: ~/") {
+	if out := okSaid(t, "debug", "profile", "box/dbg", "heap"); !strings.Contains(out, "Wrote a heap profile of dbg: ~/") {
 		t.Errorf("debug profile = %q", out)
 	}
-	if out := ok(t, "debug", "profile", "box/dbg", "cpu", "--for", "1s"); !strings.Contains(out, "Wrote a cpu profile") {
+	if out := okSaid(t, "debug", "profile", "box/dbg", "cpu", "--for", "1s"); !strings.Contains(out, "Wrote a cpu profile") {
 		t.Errorf("debug profile cpu = %q", out)
 	}
-	if out := ok(t, "debug", "stop", "box/dbg"); !strings.HasPrefix(out, "Debug is off for dbg on box.") {
+	if out := okSaid(t, "debug", "stop", "box/dbg"); !strings.HasPrefix(out, "Debug is off for dbg on box.") {
 		t.Errorf("debug stop = %q", out)
 	}
-	if out := ok(t, "debug", "stop", "box/dbg"); out != "Debug was not on for dbg on box.\n" {
+	if out := okSaid(t, "debug", "stop", "box/dbg"); out != "Debug was not on for dbg on box.\n" {
 		t.Errorf("a second debug stop = %q", out)
 	}
 	fails(t, "--for is for a cpu profile only", "debug", "profile", "box/dbg", "heap", "--for", "1m")
@@ -124,4 +126,28 @@ func TestTheDebugCommands(t *testing.T) {
 	fails(t, "no profile threads", "debug", "profile", "box/dbg", "threads")
 	fails(t, "is not between 1s and 5m", "debug", "profile", "box/dbg", "cpu", "--for", "10m")
 	failsWithHint(t, "the flight recorder of this session is off", "debug start", "debug", "save", "box/dbg")
+}
+
+func TestBrokenConfigWarnsOnceBeforeOtherCommands(t *testing.T) {
+	hosttest.New(t)
+	writeConfigFiles(t, "[ui]\nmotion = \n", "")
+
+	// A normal command prints one warning on stderr and succeeds with defaults.
+	out, errOut, code := runConfigCheckMain(t, "version")
+	if code != 0 || !strings.Contains(out, brand.Name) {
+		t.Fatalf("version: code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "config.toml has an error on line 2, so its settings are not used") ||
+		!strings.Contains(errOut, brand.Name+" config check") {
+		t.Fatalf("expected broken config warning on stderr, got %q", errOut)
+	}
+
+	// With --json, the warning on stderr is one JSON line.
+	jout, jerr, jcode := runConfigCheckMain(t, "version", "--json")
+	if jcode != 0 || !json.Valid([]byte(jout)) {
+		t.Fatalf("version --json: code=%d stdout=%q stderr=%q", jcode, jout, jerr)
+	}
+	if !json.Valid([]byte(strings.TrimSpace(jerr))) || !strings.Contains(jerr, `"code":"bad_config"`) {
+		t.Fatalf("expected JSON warning line on stderr, got %q", jerr)
+	}
 }

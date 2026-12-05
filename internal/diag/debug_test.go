@@ -352,3 +352,118 @@ func TestHistogramDelta(t *testing.T) {
 		t.Errorf("delta = %d, %d, %d", n, largest, p99)
 	}
 }
+
+func TestFreePathReturnsErrorsAndSuffixesCollisions(t *testing.T) {
+	dir := t.TempDir()
+	p1, err := FreePath(dir, "trace", ".jsonl")
+	if err != nil || p1 != filepath.Join(dir, "trace.jsonl") {
+		t.Fatalf("FreePath(empty) = %q, %v", p1, err)
+	}
+	if err := os.WriteFile(p1, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := FreePath(dir, "trace", ".jsonl")
+	if err != nil || p2 != filepath.Join(dir, "trace-2.jsonl") {
+		t.Fatalf("FreePath(collision) = %q, %v", p2, err)
+	}
+
+	// Regular file passed as dir triggers ENOTDIR instead of spinning forever.
+	notDir := filepath.Join(dir, "regular")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FreePath(notDir, "trace", ".jsonl"); err == nil {
+		t.Fatalf("FreePath(notDir) = %q, nil; want error", got)
+	}
+}
+
+func TestRuntimeStopWaitsForAutoSave(t *testing.T) {
+	dir := t.TempDir()
+	run, err := StartRun(AllCats, RunOptions{
+		Path:    filepath.Join(dir, "autosave.jsonl"),
+		Start:   Record{Side: "client"},
+		Runtime: RuntimeOptions{Dir: dir, Max: FolderMax, Prefix: "autosave-", Flight: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := run.Runtime()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	rt.beforeAutoSave = func() {
+		close(entered)
+		<-release
+	}
+
+	rt.AutoSave("test")
+	<-entered
+
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- run.Stop("exit")
+	}()
+
+	select {
+	case err := <-stopped:
+		t.Fatalf("Stop returned before in-flight AutoSave finished (err=%v)", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(release)
+	if err := <-stopped; err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "autosave-"+AutoMark+"flight-*.trace"))
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 auto-saved trace written before Stop returned, got %v", matches)
+	}
+
+	// AutoSave after Stop must not spawn new saves.
+	rt.lastAuto.Store(0)
+	rt.AutoSave("after-stop")
+	matchesAfter, _ := filepath.Glob(filepath.Join(dir, "autosave-"+AutoMark+"flight-*.trace"))
+	if len(matchesAfter) != 1 {
+		t.Fatalf("AutoSave after Stop wrote extra traces: %v", matchesAfter)
+	}
+}
+
+func TestStartRuntimeBoundsCPUProfileBuffer(t *testing.T) {
+	dir := t.TempDir()
+	f, err := Open(filepath.Join(dir, "cpu-bound.jsonl"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	rt := StartRuntime(f, RuntimeOptions{
+		Dir:    dir,
+		Max:    128,
+		Prefix: "bound-",
+		CPU:    true,
+	})
+	if rt.cpu == nil {
+		t.Skip("CPU profiler already active in test process")
+	}
+	// Burn brief CPU so runtime/pprof emits sample data.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	var acc uint64
+	for time.Now().Before(deadline) {
+		for i := range uint64(10_000) {
+			acc += i * i
+		}
+	}
+	_ = acc
+
+	if err := rt.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	data, truncated := rt.cpu.snapshot()
+	if len(data) > 128 {
+		t.Fatalf("CPU profile buffer grew to %d bytes, want <= 128", len(data))
+	}
+	if truncated {
+		if _, err := os.Stat(filepath.Join(dir, "bound-cpu.pprof")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("truncated CPU profile should not write corrupt cpu.pprof, stat err = %v", err)
+		}
+	}
+}

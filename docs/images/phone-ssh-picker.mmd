@@ -1,0 +1,27 @@
+flowchart LR
+  accTitle: Answer a waiting session from a phone SSH app without any relay
+  accDescr: Left to right flow. Your phone opens an SSH app directly to your host and opens the numbered session picker, which lists waiting sessions first and connects straight to the running agent inside its sandbox wall. Detaching returns to the menu while the session keeps running.
+
+  phone(["Your phone\nSSH app"])
+
+  subgraph host["Your host (no phone relay)"]
+    pick{{"Session picker\nnumbered menu"}}
+    subgraph wall["Sandbox wall"]
+      session("Running session\nneeds input first")
+      agent[["Agent\nClaude or Codex"]]
+      session <-->|Terminal| agent
+    end
+    pick <-->|Private socket| session
+  end
+
+  phone <-->|Direct SSH| pick
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef gateway fill:#f1f1ef,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  class phone laptop
+  class pick gateway
+  class session session
+  class agent agent
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

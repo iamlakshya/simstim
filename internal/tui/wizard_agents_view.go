@@ -74,7 +74,11 @@ func (w *wizard) runView(m *Model, cw int) (string, []string, []hint) {
 	}
 	body = append(body, wrap(text, cw)...)
 	body = append(body, "", "  "+sAccent.Render(trunc(cmd, cw-2)), "")
-	for _, l := range wrap("ctrl+\\ leaves the session running, and comes back here.", cw) {
+	detach := m.settings.Attach.DetachKey
+	if detach == "" {
+		detach = "ctrl+\\"
+	}
+	for _, l := range wrap(detach+" leaves the session running, and comes back here.", cw) {
 		body = append(body, sFaint.Render(l))
 	}
 	hints := []hint{{"enter", "run it"}, {"s", "skip"}, {"esc", "stop"}}
@@ -96,12 +100,18 @@ func (w *wizard) runView(m *Model, cw int) (string, []string, []hint) {
 func (w *wizard) doneView(cw int) ([]string, []hint) {
 	body := []string{""}
 	if w.flow == nil {
+		if warn := w.baselineWarningLines(cw); len(warn) > 0 {
+			body = append(body, warn...)
+		}
 		return body, []hint{{"esc", "close"}}
 	}
 	for _, it := range w.flow.Shown() {
 		body = append(body, lineRow(w.flow.Line(it.Agent.Kind), cw)...)
 	}
 	body = append(body, "", sBold.Render("Start your first session:"), "  "+sAccent.Render(trunc(w.flow.FirstSession(), cw-2)))
+	if warn := w.baselineWarningLines(cw); len(warn) > 0 {
+		body = append(append(body, ""), warn...)
+	}
 	return body, []hint{{"enter", "start a session"}, {"esc", "close"}}
 }
 

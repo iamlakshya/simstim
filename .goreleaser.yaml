@@ -6,9 +6,9 @@ before:
   hooks:
     - go mod tidy -diff
     # The client embeds the host helpers, so build them first.
-    - sh -c 'for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X {{ .Env.MODULE }}/internal/version.Version={{ .Version }}" -o internal/client/helpers/host-linux-$arch ./cmd/host; done'
-    # The shadow terminal (Zig 0.16), embedded next to the host helpers.
-    - sh -c 'cd vt && zig build linux && cd .. && for arch in amd64 arm64; do cp vt/zig-out/linux/shadow-vt-$arch internal/client/helpers/vt-linux-$arch; done'
+    - sh -c 'for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X {{ .Env.MODULE }}/internal/version.Version={{ .Version }}" -o internal/client/hostbinaries/host-linux-$arch ./cmd/host; done'
+    # The shadow terminal (Zig 0.17), embedded next to the host helpers.
+    - sh -c 'cd vt && zig build linux && cd .. && for arch in amd64 arm64; do cp vt/zig-out/linux/shadow-vt-$arch internal/client/hostbinaries/vt-linux-$arch; done'
     # Man pages and shell completions, from the command tree.
     - go run ./cmd/docgen -out build/reference -man build/man -completions build/completions
 
@@ -16,6 +16,16 @@ builds:
   - id: host
     main: ./cmd/host
     binary: "{{ .Env.APP_NAME }}-host"
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X {{ .Env.MODULE }}/internal/version.Version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  - id: launch
+    main: ./cmd/launch
+    binary: "{{ .Env.APP_NAME }}-launch"
     env: [CGO_ENABLED=0]
     goos: [linux]
     goarch: [amd64, arm64]
@@ -40,15 +50,15 @@ archives:
     name_template: "{{ .Env.APP_NAME }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files: [LICENSE, NOTICE, README.md, build/man/*, build/completions/*]
   # The host helpers and shadow terminals the client embeds, for a client
-  # built with go install, which fetches this bundle (internal/client/helpers).
+  # built with go install, which fetches this bundle (internal/client/hostbinaries).
   - id: helpers
     meta: true
     formats: [tar.gz]
     name_template: "helpers_{{ .Version }}"
     files:
-      - src: internal/client/helpers/host-linux-*
+      - src: internal/client/hostbinaries/host-linux-*
         strip_parent: true
-      - src: internal/client/helpers/vt-linux-*
+      - src: internal/client/hostbinaries/vt-linux-*
         strip_parent: true
   - id: host
     ids: [host]
@@ -66,17 +76,6 @@ sboms:
 # --release-notes), not from commit messages.
 changelog:
   disable: true
-
-# Keyless signature of the checksums: anyone can check every archive with
-#   cosign verify-blob --bundle checksums.txt.sigstore.json \
-#     --certificate-identity-regexp 'https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/v.*' \
-#     --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
-signs:
-  - cmd: cosign
-    artifacts: checksum
-    signature: "${artifact}.sigstore.json"
-    args: ["sign-blob", "--bundle=${signature}", "--yes", "${artifact}"]
-    output: true
 
 release:
   draft: true

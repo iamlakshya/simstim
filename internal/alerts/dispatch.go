@@ -101,30 +101,36 @@ const (
 // file. Its methods never block the caller: events wait in small queues, and
 // an event that finds its queue full is dropped.
 type Dispatcher struct {
-	o    Options
-	in   chan Event
-	work chan job
-	quit chan struct{}
-	done chan struct{} // closed when the last delivery has ended
+	o        Options
+	in       chan Event
+	work     chan job
+	quit     chan struct{}
+	loopDone chan struct{} // closed when loop has drained d.in and exited
+	done     chan struct{} // closed when the last delivery has ended
+	cancel   context.CancelFunc
 
 	gen   atomic.Uint64 // counts the session's state changes
 	typed atomic.Int64  // when a person last typed, in Unix nanoseconds
 	muted atomic.Bool
 
 	// Only the loop goroutine touches these.
-	set    *Settings
-	sinks  []sink
-	stamp  fileStamp
-	loaded bool
+	set     *Settings
+	sinks   []sink
+	stamp   fileStamp
+	loaded  bool
+	statErr string
+
+	// Only the worker goroutine touches sent.
+	sent map[string]time.Time // when each kind last went out
 
 	mu      sync.Mutex
 	closed  bool
-	sent    map[string]time.Time // when each kind last went out
-	pending func() bool          // stops the waiting needs_input
+	pending func() bool // stops the waiting needs_input
 }
 
 type job struct {
 	ev    Event
+	end   bool
 	set   *Settings
 	sinks []sink
 }
@@ -139,10 +145,14 @@ func (s fileStamp) same(t fileStamp) bool { return s.mod.Equal(t.mod) && s.size 
 // New starts a dispatcher. Close stops it.
 func New(o Options) *Dispatcher {
 	o.fill()
-	d := &Dispatcher{o: o, in: make(chan Event, inQueue), work: make(chan job, workQueue),
-		quit: make(chan struct{}), done: make(chan struct{}), sent: map[string]time.Time{}}
-	go d.loop()
-	go d.worker()
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Dispatcher{
+		o: o, in: make(chan Event, inQueue), work: make(chan job, workQueue),
+		quit: make(chan struct{}), loopDone: make(chan struct{}), done: make(chan struct{}),
+		cancel: cancel, sent: map[string]time.Time{},
+	}
+	go d.loop(ctx)
+	go d.worker(ctx)
 	return d
 }
 
@@ -176,45 +186,85 @@ func (d *Dispatcher) TypedAt() time.Time {
 	return time.Time{}
 }
 
-// Close drops every new event, and waits up to wait for deliveries under way.
+// Close drops every new event, drains immediate events already queued before
+// Close, cancels any waiting needs_input delay, and waits up to wait in total
+// for draining and deliveries under way. Work exceeding the budget is
+// cancelled.
 func (d *Dispatcher) Close(wait time.Duration) {
 	if d.muted.Swap(true) {
 		return
 	}
+	if wait < 0 {
+		wait = 0
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	defer d.cancel()
+
 	close(d.quit)
+	select {
+	case <-d.loopDone:
+	case <-timer.C:
+		d.cancel()
+		d.closeWork()
+		return
+	}
+	d.closeWork()
+	select {
+	case <-d.done:
+	case <-timer.C:
+		d.cancel()
+	}
+}
+
+func (d *Dispatcher) closeWork() {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
 	d.closed = true
 	if d.pending != nil {
 		d.pending()
 	}
 	close(d.work)
-	d.mu.Unlock()
-	select {
-	case <-d.done:
-	case <-time.After(wait):
-	}
 }
 
-func (d *Dispatcher) loop() {
+func (d *Dispatcher) loop(ctx context.Context) {
+	defer close(d.loopDone)
 	for {
 		select {
 		case ev := <-d.in:
-			d.handle(ev)
+			d.handle(ctx, ev, false)
 		case <-d.quit:
-			return
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				select {
+				case ev := <-d.in:
+					d.handle(ctx, ev, true)
+				default:
+					return
+				}
+			}
 		}
 	}
 }
 
 // handle decides what to do with one event: drop it, hold it for the delay,
-// or send it.
-func (d *Dispatcher) handle(ev Event) {
-	set, sinks := d.settings()
+// or send it. When draining is true (during Close), immediate events still go
+// out and delayed needs_input events are dropped rather than arming a timer.
+func (d *Dispatcher) handle(ctx context.Context, ev Event, draining bool) {
+	set, sinks := d.settings(ctx)
 	if set == nil || !set.wants(ev.Event) || (ev.Event == TurnDone && ev.Turn < set.MinTurn) {
 		return
 	}
 	if ev.Event != NeedsInput || set.Delay <= 0 {
-		d.fire(ev, set, sinks)
+		d.fire(ctx, ev, set, sinks, true)
+		return
+	}
+	if draining {
 		return
 	}
 	d.mu.Lock()
@@ -225,53 +275,43 @@ func (d *Dispatcher) handle(ev Event) {
 	if d.pending != nil {
 		d.pending() // a newer needs_input replaces the waiting one
 	}
-	d.pending = d.o.Clock.AfterFunc(set.Delay, func() { d.fire(ev, set, sinks) })
+	d.pending = d.o.Clock.AfterFunc(set.Delay, func() { d.fire(ctx, ev, set, sinks, false) })
 }
 
 // fire applies the noise rules, then queues the event for delivery.
-func (d *Dispatcher) fire(ev Event, set *Settings, sinks []sink) {
-	if d.muted.Load() {
+func (d *Dispatcher) fire(ctx context.Context, ev Event, set *Settings, sinks []sink, immediate bool) {
+	if !immediate && d.muted.Load() {
 		return
 	}
 	if why := d.stale(ev, set); why != "" {
-		d.skip(ev, why)
+		d.skip(ctx, ev, why)
 		return
 	}
 	if why := d.queue(ev, set, sinks); why != "" {
-		d.skip(ev, why)
+		d.skip(ctx, ev, why)
 	}
 }
 
-// queue applies the limits, then queues ev for delivery. It says why ev
-// did not go out, or nothing when it went out or the dispatcher is closed.
-// The session's minute for a kind starts only when an event of the kind
-// goes out, so an event that the host's limit or a full queue drops does
-// not hold back the next one. It holds d.mu throughout, so two events of
-// one kind cannot both pass the check.
+// queue places ev on the worker queue for rate limiting and delivery. It says
+// why ev could not be queued, or nothing when it was queued or the dispatcher
+// is closed.
 //
-// A session's end is outside the session's minute (decision 0026): the
-// minute never holds an end back, and an end does not start it. Each run
-// ends once, and restore and resume start a new run in a new holder, so
-// each end is new. The host's limit still counts an end.
+// Both the per-session minute and the host-wide limit are evaluated once in
+// worker at delivery time, so slow deliveries never record stale enqueue
+// timestamps and dropped events never consume quota. A session's end is
+// outside the session's minute (decision 0026): the minute never holds an end
+// back, and an end does not start it. Each run ends once, and restore and
+// resume start a new run in a new holder, so each end is new. The host's limit
+// still counts an end.
 func (d *Dispatcher) queue(ev Event, set *Settings, sinks []sink) string {
-	now := d.o.Clock.Now()
+	end := ev.ends() || ev.Event == LinkSilent || ev.Event == SecretMisuse
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
 		return ""
 	}
-	end := ev.ends()
-	if last, ok := d.sent[ev.Event]; ok && !end && now.Sub(last) < sessionGap {
-		return "this session sent one " + ev.Event + " in the last minute"
-	}
-	if !d.o.Limiter.Allow(now) {
-		return fmt.Sprintf("the host sent %d alerts in the last minute", HostLimit)
-	}
 	select {
-	case d.work <- job{ev: prepare(ev, d.o.Host, set), set: set, sinks: sinks}:
-		if !end {
-			d.sent[ev.Event] = now
-		}
+	case d.work <- job{ev: prepare(ev, d.o.Host, set), end: end, set: set, sinks: sinks}:
 		return ""
 	default:
 		return "too many alerts are waiting to go out"
@@ -292,24 +332,52 @@ func (d *Dispatcher) stale(ev Event, set *Settings) string {
 	return ""
 }
 
-func (d *Dispatcher) worker() {
+func (d *Dispatcher) worker(ctx context.Context) {
 	defer close(d.done)
 	for j := range d.work {
-		deliverAll(&d.o, j.ev, j.set, j.sinks, false)
+		if ctx.Err() != nil {
+			return
+		}
+		now := d.o.Clock.Now()
+		if last, ok := d.sent[j.ev.Event]; ok && !j.end && now.Sub(last) < sessionGap {
+			d.skip(ctx, j.ev, "this session sent one "+j.ev.Event+" in the last minute")
+			continue
+		}
+		if !d.o.Limiter.Allow(now) {
+			if ctx.Err() != nil {
+				return
+			}
+			d.skip(ctx, j.ev, fmt.Sprintf("the host sent %d alerts in the last minute", HostLimit))
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if !j.end {
+			d.sent[j.ev.Event] = now
+		}
+		deliverAll(ctx, &d.o, j.ev, j.set, j.sinks, false)
 	}
 }
 
 // settings returns the alerts file's settings, read again when the file
 // changed. It returns nil when alerts are off.
-func (d *Dispatcher) settings() (*Settings, []sink) {
+func (d *Dispatcher) settings(ctx context.Context) (*Settings, []sink) {
 	st, err := os.Stat(d.o.Path)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) && d.loaded {
-			d.o.Logger.Warn("alerts are off: cannot read the alerts file", "error", err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			if msg := err.Error(); msg != d.statErr {
+				d.statErr = msg
+				d.o.Logger.Warn("alerts are off: cannot read the alerts file", "error", err)
+				_ = d.o.Log.AppendContext(ctx, api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: "config", Error: msg})
+			}
+		} else {
+			d.statErr = ""
 		}
 		d.set, d.sinks, d.loaded = nil, nil, false
 		return nil, nil
 	}
+	d.statErr = ""
 	stamp := fileStamp{mod: st.ModTime(), size: st.Size()}
 	if d.loaded && stamp.same(d.stamp) {
 		return d.set, d.sinks
@@ -320,7 +388,7 @@ func (d *Dispatcher) settings() (*Settings, []sink) {
 		d.set, d.sinks = nil, nil
 		if err != nil {
 			d.o.Logger.Warn("alerts are off: the alerts file is not valid", "error", err)
-			_ = d.o.Log.Append(api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: "config", Error: err.Error()})
+			_ = d.o.Log.AppendContext(ctx, api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: "config", Error: err.Error()})
 		}
 		return nil, nil
 	}
@@ -329,9 +397,9 @@ func (d *Dispatcher) settings() (*Settings, []sink) {
 }
 
 // skip records an event that was not sent, and why.
-func (d *Dispatcher) skip(ev Event, why string) {
+func (d *Dispatcher) skip(ctx context.Context, ev Event, why string) {
 	d.o.Logger.Info("alert not sent", "event", ev.Event, "why", why)
-	_ = d.o.Log.Append(api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID, Skipped: why})
+	_ = d.o.Log.AppendContext(ctx, api.AlertLogEntry{Time: d.o.Clock.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID, Skipped: why})
 }
 
 // prepare fills in what destinations see: the version, host, time and summary.
@@ -344,6 +412,7 @@ func prepare(ev Event, host string, set *Settings) Event {
 	}
 	if !set.Detail {
 		ev.Detail = ""
+		ev.DetailFrom = ""
 	}
 	ev.Summary = summary(ev)
 	return ev
@@ -351,7 +420,7 @@ func prepare(ev Event, host string, set *Settings) Event {
 
 // deliverAll sends ev to each destination that takes it (to every one when
 // all is true), all at once, and logs each result.
-func deliverAll(o *Options, ev Event, set *Settings, sinks []sink, all bool) []api.AlertResult {
+func deliverAll(parentCtx context.Context, o *Options, ev Event, set *Settings, sinks []sink, all bool) []api.AlertResult {
 	results := make([]*api.AlertResult, len(set.Destinations))
 	var wg sync.WaitGroup
 	for i, dst := range set.Destinations {
@@ -361,18 +430,21 @@ func deliverAll(o *Options, ev Event, set *Settings, sinks []sink, all bool) []a
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			start := time.Now()
-			ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)
+			start := o.Clock.Now()
+			ctx, cancel := context.WithTimeout(parentCtx, deliverTimeout)
 			out, err := deliver(ctx, sinks[i], ev, o.RetryWait)
 			cancel()
-			r := &api.AlertResult{Type: dst.Type, Target: Target(dst), OK: err == nil, MS: time.Since(start).Milliseconds()}
+			doneAt := o.Clock.Now()
+			r := &api.AlertResult{Type: dst.Type, Target: Target(dst), OK: err == nil, MS: doneAt.Sub(start).Milliseconds()}
 			if err != nil {
 				r.Error = err.Error()
 				o.Logger.Warn("alert not delivered", "event", ev.Event, "type", r.Type, "target", r.Target, "error", r.Error)
 			}
 			results[i] = r
-			_ = o.Log.Append(api.AlertLogEntry{Time: time.Now().UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID,
-				Type: r.Type, Target: r.Target, OK: r.OK, Error: r.Error, MS: r.MS, Output: out})
+			if parentCtx.Err() == nil {
+				_ = o.Log.AppendContext(parentCtx, api.AlertLogEntry{Time: doneAt.UTC(), Event: ev.Event, Session: ev.Session.Name, ID: ev.Session.ID,
+					Type: r.Type, Target: r.Target, OK: r.OK, Error: r.Error, MS: r.MS, Output: out})
+			}
 		}()
 	}
 	wg.Wait()
@@ -387,7 +459,7 @@ func deliverAll(o *Options, ev Event, set *Settings, sinks []sink, all bool) []a
 
 // SendNow sends ev to every destination in the alerts file at once, whatever
 // their events, and ignores the delay and the limits. The test command uses it.
-func SendNow(o Options, ev Event) ([]api.AlertResult, error) {
+func SendNow(ctx context.Context, o Options, ev Event) ([]api.AlertResult, error) {
 	o.fill()
 	set, err := Load(o.Path)
 	if err != nil {
@@ -402,5 +474,5 @@ func SendNow(o Options, ev Event) ([]api.AlertResult, error) {
 	}
 	ev.at = o.Clock.Now()
 	ev = prepare(ev, o.Host, set)
-	return deliverAll(&o, ev, set, o.sinks(set), true), nil
+	return deliverAll(ctx, &o, ev, set, o.sinks(set), true), nil
 }

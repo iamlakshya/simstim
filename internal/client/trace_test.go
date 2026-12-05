@@ -217,8 +217,8 @@ func TestDebugToAFileItCannotWrite(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	_, err := StartDebug(DebugOptions{Cats: diag.AllCats, File: filepath.Join(t.TempDir(), "no", "such", "trace.jsonl")})
 	var ue *UserError
-	if !errors.As(err, &ue) || !strings.Contains(ue.Hint, diag.EnvFile) || !strings.Contains(ue.Hint, "--debug-file") {
-		t.Fatalf("err = %v, want a hint that names --debug-file and %s", err, diag.EnvFile)
+	if !errors.As(err, &ue) || !strings.Contains(ue.Hint, diag.EnvFile()) || !strings.Contains(ue.Hint, "--debug-file") {
+		t.Fatalf("err = %v, want a hint that names --debug-file and %s", err, diag.EnvFile())
 	}
 	if DebugFile() != nil {
 		t.Fatal("debug is on after a failed start")

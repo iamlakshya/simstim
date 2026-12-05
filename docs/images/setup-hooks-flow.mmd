@@ -1,0 +1,28 @@
+flowchart LR
+  accTitle: Trust check and setup script execution before an agent starts
+  accDescr: Left to right flow. When starting a session in a repository that has a setup script, your laptop checks its checksum against your saved trust decisions and asks before running any new or changed script. Once trusted, the setup script runs inside the sandbox, saves its log and then starts the agent.
+
+  laptop(["Your laptop\nchecksum trust check"])
+
+  subgraph host["Your host"]
+    subgraph wall["Sandbox wall"]
+      setup("Setup script\nprepares workspace")
+      agent[["Agent\nstarts next"]]
+      setup -->|Finishes & logs| agent
+    end
+  end
+
+  skip("Skipped\nuntil trusted")
+
+  laptop -->|Trusted| setup
+  laptop -->|Declined or changed| skip
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef warn fill:#fdf0dc,stroke:#b86a00,color:#7a4600
+  class laptop laptop
+  class setup session
+  class agent agent
+  class skip warn
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4

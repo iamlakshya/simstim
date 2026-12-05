@@ -1,65 +1,58 @@
 package tui
 
-import (
-	"strings"
+import "github.com/iamlakshya/simstim/internal/keymap"
 
-	"github.com/iamlakshya/simstim/internal/client"
-)
+// bindDefaultCommands orders launcher command handlers and populates their
+// default key bindings from keymap.DefaultCommands, keeping keymap as the sole
+// source of truth for command names, order and defaults.
+func bindDefaultCommands(specs []*command) []*command {
+	byName := make(map[string]*command, len(specs))
+	for _, c := range specs {
+		byName[c.name()] = c
+	}
+	defs := keymap.DefaultCommands()
+	out := make([]*command, 0, len(defs))
+	for _, def := range defs {
+		c, ok := byName[def.Command]
+		if !ok {
+			panic("tui: missing command handler for " + def.Command)
+		}
+		delete(byName, def.Command)
+		if len(def.Keys) > 0 {
+			c.keys = make([]binding, len(def.Keys))
+			for i, k := range def.Keys {
+				c.keys[i] = binding{key: k, where: c.defaultScope}
+			}
+		}
+		out = append(out, c)
+	}
+	for name := range byName {
+		panic("tui: command handler not in keymap.DefaultCommands: " + name)
+	}
+	return out
+}
 
 // withKeymap applies the user's [keymap] settings to the registry. A command's
-// new keys keep the scope of its first default key.
+// new keys keep its default scope. A retired command name applies when the
+// current name is not set.
 func withKeymap(cmds []*command, km map[string]any) []*command {
 	for _, c := range cmds {
-		v, ok := km[c.name()]
+		v, ok := keymap.Lookup(km, c.name())
 		if !ok {
 			continue
 		}
-		var keys []string
-		switch x := v.(type) {
-		case string:
-			if x != "" {
-				keys = []string{x}
-			}
-		case []any:
-			for _, k := range x {
-				if s, ok := k.(string); ok && s != "" {
-					keys = append(keys, s)
-				}
-			}
-		case bool:
-			// false unbinds; true keeps the defaults
-			if x {
-				continue
-			}
+		keys, keep := keymap.ParseKeys(v)
+		if keep {
+			continue
 		}
-		where := anywhere
+		where := c.defaultScope
 		if len(c.keys) > 0 {
 			where = c.keys[0].where
 		}
 		c.keys = nil
 		for _, k := range keys {
-			c.keys = append(c.keys, binding{key: strings.ToLower(k), where: where})
+			c.keys = append(c.keys, binding{key: k, where: where})
 		}
 	}
 	return cmds
-}
-
-// KeyEntry is one line of the effective keymap.
-type KeyEntry struct {
-	Command string   `json:"command"`
-	Keys    []string `json:"keys"`
-}
-
-// Keymap returns the effective keymap for the given settings.
-func Keymap(s client.Settings) []KeyEntry {
-	cmds := withKeymap(registry(), s.Keymap)
-	out := make([]KeyEntry, 0, len(cmds))
-	for _, c := range cmds {
-		e := KeyEntry{Command: c.name()}
-		for _, b := range c.keys {
-			e.Keys = append(e.Keys, b.key)
-		}
-		out = append(out, e)
-	}
-	return out
 }

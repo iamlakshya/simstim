@@ -111,7 +111,7 @@ func TestFlowInstallsThenLogins(t *testing.T) {
 	if got := log.Lines(); !slices.Equal(got, want) {
 		t.Fatalf("log = %q, want %q", got, want)
 	}
-	if got := f.FirstSession(); got != brand.Name+" new box --agent claude" {
+	if got := f.FirstSession(); got != brand.Name+" run --host box claude" {
 		t.Fatalf("first session = %q", got)
 	}
 	var shown []string
@@ -144,7 +144,7 @@ func TestFlowSkipStopAndNoLogin(t *testing.T) {
 	if a := g.Next(); a.Kind != ActDone {
 		t.Fatalf("NoLogin offered %+v", a)
 	}
-	if got := g.FirstSession(); got != brand.Name+" new box --agent claude" {
+	if got := g.FirstSession(); got != brand.Name+" run --host box claude" {
 		t.Fatalf("first session = %q", got)
 	}
 	if got := NewFlow("box", nil, nil).FirstSession(); got != brand.Name+" new box" {
@@ -170,8 +170,17 @@ func TestInstallAndLoginArgs(t *testing.T) {
 	if _, ok := LoginArgs(aider); ok {
 		t.Fatal("aider has no login command")
 	}
-	if got := LoginCommand("box", agy); got != brand.Name+" new box --agent antigravity" {
+	if got := LoginCommand("box", agy); got != brand.Name+" agents login antigravity box" {
 		t.Fatalf("login command = %q", got)
+	}
+	if got := LoginCommand("box", claude); got != brand.Name+" agents login claude box" {
+		t.Fatalf("claude login command = %q", got)
+	}
+	if got := LoginCommand("box", aider); got != "" {
+		t.Fatalf("aider login command = %q", got)
+	}
+	if got := InstallCommand("box", "claude"); got != brand.Name+" agents install claude box" {
+		t.Fatalf("install command = %q", got)
 	}
 }
 
@@ -180,11 +189,12 @@ func TestDescribe(t *testing.T) {
 		c          api.AgentCheck
 		mark, want string
 	}{
-		{api.AgentCheck{Kind: "gemini", Title: "Gemini CLI"}, "✕", "agents install gemini --host box"},
+		{api.AgentCheck{Kind: "gemini", Title: "Gemini CLI"}, "✕", "agents install gemini box"},
 		{api.AgentCheck{Kind: "opencode", Title: "opencode", Installed: true, Path: "/home/dev/.opencode/bin/opencode"}, "✕", `export PATH="/home/dev/.opencode/bin:$PATH"`},
+		{api.AgentCheck{Kind: "opencode", Title: "opencode", Installed: true, Path: "/home/dev/o'connor/$(id)/opencode"}, "✕", "printf '%s\\n'"},
 		{ready("claude", "Claude Code", api.LoginYes), "✓", ""},
-		{ready("codex", "Codex", api.LoginNo), "!", "new box -- codex login --device-auth"},
-		{ready("antigravity", "Antigravity CLI", api.LoginUnknown), "?", "if it asks you to log in"},
+		{ready("codex", "Codex", api.LoginNo), "!", "agents login codex box"},
+		{ready("antigravity", "Antigravity CLI", api.LoginUnknown), "?", "if it asks you to log in: " + brand.Name + " agents login antigravity box"},
 		{ready("aider", "Aider", api.LoginNo), "!", "--secret ANTHROPIC_API_KEY"},
 	}
 	for _, tc := range cases {
@@ -192,5 +202,123 @@ func TestDescribe(t *testing.T) {
 		if l.Mark != tc.mark || !strings.Contains(l.Try, tc.want) || l.Short == "" {
 			t.Errorf("%s: %+v, want mark %s and a try with %q", tc.c.Kind, l, tc.mark, tc.want)
 		}
+	}
+}
+
+func TestIsWalledFloor(t *testing.T) {
+	for _, tc := range []struct {
+		floor string
+		want  bool
+	}{
+		{"", false},
+		{"none", false},
+		{" NONE ", false},
+		{"process", true},
+		{"gvisor", true},
+		{"microvm", true},
+		{" GVisor ", true},
+		{"bogus", false},
+	} {
+		if got := IsWalledFloor(tc.floor); got != tc.want {
+			t.Errorf("IsWalledFloor(%q) = %v, want %v", tc.floor, got, tc.want)
+		}
+	}
+}
+
+func TestHostAgentsWalledAndUnwalled(t *testing.T) {
+	claude, _ := agents.Find("claude")
+	codex, _ := agents.Find("codex")
+	gemini, _ := agents.Find("gemini")
+
+	var wantPinned int
+	for _, a := range agents.All() {
+		if a.Release != nil {
+			if _, ok := a.Release.AssetFor("linux", "amd64"); ok {
+				wantPinned++
+			}
+		}
+	}
+
+	// Walled floors report every pinned release from releases.toml as ready,
+	// cached or fetched on first use, with zero agents install Try hints.
+	for _, floor := range []string{api.LevelProcess, api.LevelGVisor, api.LevelMicroVM} {
+		rep := HostAgents("hb", floor, "amd64", []api.AgentCheck{
+			{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: claude.Release.Version, PinnedCached: true},
+			{Kind: "codex", Title: "Codex", Installed: false, PinnedVersion: codex.Release.Version + "\x1b[2J", PinnedCached: false},
+			{Kind: "gemini", Title: "Gemini CLI", Installed: false, PinnedVersion: gemini.Release.Version, PinnedCached: true},
+		})
+		if !rep.Walled || rep.Floor != floor {
+			t.Fatalf("%s: report = Walled:%v Floor:%q", floor, rep.Walled, rep.Floor)
+		}
+		if len(rep.Lines) != wantPinned {
+			t.Fatalf("%s: got %d pinned lines, want %d: %+v", floor, len(rep.Lines), wantPinned, rep.Lines)
+		}
+		byKind := map[string]Line{}
+		for _, l := range rep.Lines {
+			byKind[l.Kind] = l
+			if l.Mark != "✓" || l.Try != "" {
+				t.Errorf("%s/%s: unexpected line %+v (want ✓ and empty Try)", floor, l.Kind, l)
+			}
+			if strings.ContainsAny(l.State, "\x1b\x07") {
+				t.Errorf("%s/%s: uncleaned state %q", floor, l.Kind, l.State)
+			}
+		}
+		if byKind["claude"].State != claude.Release.Version+", cached" {
+			t.Errorf("%s claude = %q", floor, byKind["claude"].State)
+		}
+		if byKind["gemini"].State != gemini.Release.Version+", cached" {
+			t.Errorf("%s gemini = %q", floor, byKind["gemini"].State)
+		}
+		if byKind["opencode"].State == "" || !strings.HasSuffix(byKind["opencode"].State, ", fetched on first use") {
+			t.Errorf("%s opencode (older helper fallback) = %q", floor, byKind["opencode"].State)
+		}
+		if got := rep.FirstSession("hb"); got != brand.Name+" run --host hb claude" {
+			t.Errorf("%s FirstSession = %q", floor, got)
+		}
+		if got := rep.FirstSession("my box"); got != brand.Name+" run --host 'my box' claude" {
+			t.Errorf("%s FirstSession quoted = %q", floor, got)
+		}
+	}
+
+	// Unsupported arch reports no pinned agents for that arch.
+	if rep := HostAgents("hb", api.LevelGVisor, "riscv64", nil); !rep.Walled || len(rep.Lines) != 0 {
+		t.Errorf("riscv64 pinned report = %+v, want walled with 0 lines", rep)
+	}
+
+	// Unwalled floors keep host-install checks and Try hints, and omit
+	// best-effort agents that were only cached for walled sessions.
+	for _, floor := range []string{"", api.LevelNone} {
+		rep := HostAgents("box", floor, "amd64", []api.AgentCheck{
+			{Kind: "claude", Title: "Claude Code", Installed: false, PinnedVersion: claude.Release.Version, PinnedCached: false},
+			{Kind: "gemini", Title: "Gemini CLI", Installed: false, PinnedVersion: gemini.Release.Version, PinnedCached: true},
+		})
+		if rep.Walled {
+			t.Fatalf("%q: unexpectedly walled", floor)
+		}
+		if len(rep.Lines) != 1 || rep.Lines[0].Kind != "claude" || rep.Lines[0].Mark != "✕" || !strings.Contains(rep.Lines[0].Try, "agents install claude box") {
+			t.Fatalf("%q: lines = %+v", floor, rep.Lines)
+		}
+	}
+}
+
+func TestFlowNextUsesFlowItemAgent(t *testing.T) {
+	f := NewFlow("box", nil, nil)
+	for i := range f.Items {
+		if f.Items[i].Agent.Kind == "codex" {
+			f.Items[i].Agent.Setup.Install = "echo local-codex-installer"
+			f.Toggle(i)
+		}
+	}
+	a := f.Next()
+	if a.Kind != ActInstall || a.Agent.Kind != "codex" {
+		t.Fatalf("Next() = %+v, want install codex", a)
+	}
+	if want := []string{"/bin/sh", "-c", "echo local-codex-installer"}; !slices.Equal(a.Args.Argv, want) {
+		t.Fatalf("Args.Argv = %q, want %q", a.Args.Argv, want)
+	}
+	// The package-wide agent catalogue must remain unmodified.
+	codex, ok := agents.Find("codex")
+	if !ok || codex.Setup.Install == "echo local-codex-installer" {
+		t.Fatalf("global codex.Setup.Install was mutated: %q", codex.Setup.Install)
 	}
 }

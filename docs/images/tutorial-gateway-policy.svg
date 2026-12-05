@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="888" height="338" viewBox="0 0 888 338">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="888" height="338" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="831.6" fill="#BFBDB6"> simstim config check                                                                              </text>
+<text x="24.0" y="74.0" textLength="840.0" fill="#BFBDB6">~/.config/simstim/config.toml: none yet                                                             </text>
+<text x="24.0" y="91.0" textLength="840.0" fill="#BFBDB6">~/.config/simstim/hosts.toml: no problems                                                           </text>
+<text x="24.0" y="108.0" textLength="840.0" fill="#BFBDB6">Layers for this folder: built-in -&gt; all                                                             </text>
+<text x="24.0" y="125.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="125.0" textLength="831.6" fill="#BFBDB6"> simstim exec my-server/sub-check -- id                                                            </text>
+<text x="24.0" y="142.0" textLength="840.0" fill="#BFBDB6">uid=1000(agent) gid=1000(agent) groups=1000(agent)                                                  </text>
+<text x="24.0" y="159.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="159.0" textLength="831.6" fill="#BFBDB6"> simstim policy ls --in my-server/sub-check                                                        </text>
+<text x="24.0" y="176.0" textLength="840.0" fill="#BFBDB6">wall: microvm (host-floor)  preset: open (built-in)  unknown: deny (built-in)                       </text>
+<text x="24.0" y="210.0" textLength="840.0" fill="#BFBDB6">Rules (net):                                                                                        </text>
+<text x="24.0" y="227.0" textLength="840.0" fill="#BFBDB6">  gkfmarx  deny   api.anthropic.com                built-in:gateway                                 </text>
+<text x="24.0" y="244.0" textLength="840.0" fill="#BFBDB6">  gozz7sb  deny   api.openai.com                   built-in:gateway                                 </text>
+<text x="24.0" y="261.0" textLength="840.0" fill="#BFBDB6">  g3mticp  deny   chatgpt.com                      built-in:gateway                                 </text>
+<text x="24.0" y="278.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+</svg>

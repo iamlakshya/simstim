@@ -1,0 +1,31 @@
+# npm registry service rules (isolation spec 7.2, 8.6).
+# Allows GET and HEAD only; refuses publish, unpublish, dist-tag and token
+# minting unless an explicit scoped allow rule grants the endpoint.
+
+name = "npm"
+hosts = ["registry.npmjs.org"]
+methods = ["GET", "HEAD"]
+
+[[mint_denies]]
+method = "POST"
+path = "/-/npm/v1/tokens"
+reason = "minting an npm token is not allowed"
+source = "https://docs.npmjs.com/cli/v12/commands/npm-token"
+
+[[mint_denies]]
+method = "DELETE"
+path = "/-/npm/v1/tokens/**"
+reason = "revoking or rotating an npm token is not allowed"
+source = "https://docs.npmjs.com/cli/v12/commands/npm-token"
+
+[[mint_denies]]
+method = "PUT"
+path = "/-/user/**"
+reason = "creating or logging into an npm user session is not allowed"
+source = "https://docs.npmjs.com/cli/v12/commands/npm-login"
+
+[[mint_denies]]
+method = "POST"
+path = "/-/v1/login"
+reason = "creating an npm login token is not allowed"
+source = "https://docs.npmjs.com/cli/v12/commands/npm-login"

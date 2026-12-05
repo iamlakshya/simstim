@@ -1,6 +1,8 @@
 package host
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,8 +27,6 @@ import (
 // attach and detach, and the size of each upload, until debug.stop or the
 // end of the connection. A session's requests go to its holder.
 
-func init() { Features = append(Features, api.FeatureDebug) }
-
 // holderWait is how long the bridge waits for a holder's answer to a debug
 // request, beyond a CPU profile's own time.
 const holderWait = 10 * time.Second
@@ -47,7 +47,8 @@ type pendingRequest struct {
 	start int64
 }
 
-// liveBridges are the bridges that serve now, for stopBridgesDebug.
+// liveBridges are the bridges that serve now, for stopBridgesDebug and
+// reclaimBridgesUploads.
 var liveBridges sync.Map
 
 // stopBridgesDebug ends the debug of every bridge in this process, before
@@ -61,11 +62,11 @@ func stopBridgesDebug(reason string) {
 
 // serve handles one request in its own goroutine. While the bridge's debug
 // is on, the reply records the request's name and how long it took.
-func (b *bridge) serve(req proto.Request) {
+func (b *bridge) serve(ctx context.Context, req proto.Request) {
 	if b.dbg.run.Load() != nil {
 		b.dbg.pending.Store(req.ID, pendingRequest{op: req.Op, start: diag.Now()})
 	}
-	b.handle(req)
+	b.handle(ctx, req)
 }
 
 // noteReply records the request that id answers, before the reply goes,
@@ -92,10 +93,10 @@ func (b *bridge) note(op string, n int) {
 
 // handleDebug serves the debug requests. It reports whether it knew the
 // request.
-func (b *bridge) handleDebug(req proto.Request) bool {
+func (b *bridge) handleDebug(ctx context.Context, req proto.Request) bool {
 	switch req.Op {
 	case api.OpDebugCollect, api.OpDebugRead:
-		b.handleBundle(req)
+		b.handleBundle(ctx, req)
 		return true
 	case api.OpDebugStart, api.OpDebugStop, api.OpDebugProfile, api.OpDebugSave:
 	default:
@@ -105,12 +106,11 @@ func (b *bridge) handleDebug(req proto.Request) bool {
 		ID      string `json:"id"`
 		Seconds int    `json:"seconds"`
 	}
-	if len(req.Args) > 0 && json.Unmarshal(req.Args, &a) != nil {
-		b.reply(req.ID, nil, badDebugArgs())
+	if !b.decodeOptionalArgs(req, &a) {
 		return true
 	}
 	if a.ID == "" && (req.Op == api.OpDebugStart || req.Op == api.OpDebugStop) {
-		v, err := b.ownDebug(req)
+		v, err := b.ownDebug(req) //nolint:contextcheck // debug.start runtime tracing outlives the request
 		b.reply(req.ID, v, err)
 		return true
 	}
@@ -127,7 +127,7 @@ func (b *bridge) handleDebug(req proto.Request) bool {
 		wait += min(d, diag.ProfileMax)
 	}
 	b.log.Debug("debug request", "op", req.Op, "session", a.ID)
-	res, err := HolderRequest(a.ID, req.Op, req.Args, wait)
+	res, err := HolderRequestContext(ctx, a.ID, req.Op, req.Args, wait)
 	b.reply(req.ID, res, err)
 	return true
 }
@@ -139,7 +139,11 @@ func (b *bridge) ownDebug(req proto.Request) (api.DebugState, error) {
 		return api.DebugState{}, nil
 	}
 	var a api.DebugStartArgs
-	_ = json.Unmarshal(req.Args, &a)
+	if len(bytes.TrimSpace(req.Args)) > 0 {
+		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return api.DebugState{}, UserError("bad_request", "the "+req.Op+" request is not valid JSON", "Update the client.")
+		}
+	}
 	cats := diag.CatsOf(a.Categories) & diag.BridgeCats
 	b.dbg.mu.Lock()
 	defer b.dbg.mu.Unlock()
@@ -168,7 +172,10 @@ func (b *bridge) startDebug(cats diag.Cats) (*diag.Run, error) {
 		return nil, err
 	}
 	now := time.Now()
-	path := diag.FreePath(dir, fmt.Sprintf("bridge-%s-%d", diag.TimeName(now), os.Getpid()), ".jsonl")
+	path, err := diag.FreePath(dir, fmt.Sprintf("bridge-%s-%d", diag.TimeName(now), os.Getpid()), ".jsonl")
+	if err != nil {
+		return nil, err
+	}
 	prefix := strings.TrimSuffix(filepath.Base(path), ".jsonl") + "-"
 	run, err := diag.StartRun(cats, diag.RunOptions{
 		Path:    path,

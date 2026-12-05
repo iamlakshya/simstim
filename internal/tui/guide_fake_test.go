@@ -8,22 +8,28 @@ import (
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/provider"
+	"github.com/iamlakshya/simstim/internal/provider/docker"
+	"github.com/iamlakshya/simstim/internal/provider/e2b"
+	"github.com/iamlakshya/simstim/internal/provider/lima"
 )
 
 // fakeLocal is the guided setup's computer: what is installed, the SSH key
 // and config, and the machines a provider makes. It records each change.
 type fakeLocal struct {
-	mu        sync.Mutex
-	be        *fakeBackend
-	has       map[string]bool // programs on PATH
-	e2bKey    string
-	sshHosts  []string
-	key       string
-	sshErr    map[string]error // ssh targets that do not work yet
-	added     []string         // lines added to ~/.ssh/config
-	created   []string
-	createErr error
-	block     bool // Create waits for its context to end
+	mu             sync.Mutex
+	be             *fakeBackend
+	has            map[string]bool // programs on PATH
+	e2bKey         string
+	sshHosts       []string
+	key            string
+	sshErr         map[string]error // ssh targets that do not work yet
+	added          []string         // lines added to ~/.ssh/config
+	addErr         error
+	created        []string
+	createErr      error
+	createDeadline bool // Create saw a context deadline
+	block          bool // Create waits for its context to end
 }
 
 func (b *fakeBackend) Local() onboard.Local {
@@ -42,9 +48,18 @@ func (l *fakeLocal) Places() []onboard.Place {
 	for k, v := range l.has {
 		has[k] = v
 	}
+	e2bKey := l.e2bKey
 	return onboard.Places(onboard.Probe{
-		GOOS: "darwin", Has: func(n string) bool { return has[n] }, SSHHosts: l.sshHosts, E2BKey: l.e2bKey,
-		Providers: []string{onboard.Lima, onboard.Docker, onboard.E2B},
+		GOOS:     "darwin",
+		Has:      func(n string) bool { return has[n] },
+		SSHHosts: l.sshHosts,
+		CredentialSource: func(name string) string {
+			if name == onboard.E2B {
+				return e2bKey
+			}
+			return ""
+		},
+		Providers: []provider.Provider{lima.Provider{}, docker.Provider{}, e2b.Provider{}},
 	})
 }
 
@@ -69,6 +84,9 @@ func (l *fakeLocal) AddSSHHost(lines string) error {
 	l.be.record("ssh config add %q", lines)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.addErr != nil {
+		return l.addErr
+	}
 	l.added = append(l.added, lines)
 	return nil
 }
@@ -84,6 +102,7 @@ func (l *fakeLocal) Create(ctx context.Context, kind, name string, out io.Writer
 	l.be.record("create %s %s", kind, name)
 	fmt.Fprintf(out, "  made a %s machine\n", kind)
 	l.mu.Lock()
+	_, l.createDeadline = ctx.Deadline()
 	err, block := l.createErr, l.block
 	l.created = append(l.created, kind+" "+name)
 	l.mu.Unlock()
@@ -104,6 +123,8 @@ func (l *fakeLocal) Create(ctx context.Context, kind, name string, out io.Writer
 	l.be.mu.Unlock()
 	return h, nil
 }
+
+func (l *fakeLocal) PowersOffWhenIdle(kind string) bool { return kind == onboard.Lima }
 
 func (l *fakeLocal) SetIdle(_ context.Context, h client.Host) (string, error) {
 	l.be.record("idle %s", h.Name)

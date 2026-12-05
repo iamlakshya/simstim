@@ -7,20 +7,48 @@ title: "simstim host add"
 Connect a host: check it, install the helper, prepare it.
 
 ```text
-simstim host add <name> [ssh-target] [flags]
+simstim host add [<name>] [<ssh-target>] [flags]
 ```
 
-Connect a host. The ssh target is a Host from your SSH config, or user@host. It defaults to the name. `--ssh-config` adds an extra SSH config file, for example a repo's own.
+Connect a host, pin its SSH host key, install the helper and prepare it for sandboxes. The ssh target is a Host from your SSH config, or user@host. It defaults to the name. `--ssh-config` adds an extra SSH config file, for example a repo's own. `--host-key` pins the host key with the given SHA256 fingerprint instead of asking OpenSSH. `--trusted` marks the host as trusted (you control root on it); SSH hosts default to untrusted, while `--local` defaults to trusted (`--trusted=false` overrides). `--images` chooses how sandbox runtime files reach the host: auto (default), host or laptop. `--root-step` chooses what to do with optional root setup: run, print or skip. `--nitro-slots` raises the EC2 Nitro PCIe slot budget during root setup. `--separate-accounts` requests the optional root-owned slot launcher step (not available in release builds yet while the launcher waits for an outside security review). `--account-script` print prints a reviewable Linux account, sshd drop-in and undo script and exits without connecting. `--no-sandbox` keeps the pre-sandbox flow.
+
+On a Mac, `--local` sets up this Mac as a host in a pinned Lima VM under your own account, started automatically with limactl autostart.
+
+## Examples
+
+```sh
+simstim host add my-vps
+simstim host add my-vps dev@203.0.113.10
+simstim host add my-vps dev@203.0.113.10 --host-key SHA256:… --trusted
+simstim host add my-vps --account-script print
+simstim host add --local
+```
 
 ## Flags
 
 | Flag | What it does |
 | --- | --- |
-| `--label <string>` | labels, for example provider=gcp,region=eu |
+| `--account-script <string>` | print a dedicated Linux account, sshd drop-in and undo script without connecting: print |
+| `--autostart <string>` | `--local`: start VM automatically: boot, login or off (default boot) |
+| `--cpus <int>` | `--local`: VM CPUs (default: under half of this Mac) |
+| `--disk <size>` | `--local`: VM disk size, such as 40G (sparse, default 40G) |
+| `--floor <string>` | weakest sandbox level to pin: none, process, gvisor or microvm |
+| `--host-key <string>` | pin the host key with this SHA256 fingerprint (SHA256:…) |
+| `--idle-stop <string>` | `--local`: idle power-off time, or never (default never) |
+| `--images <string>` | how runtime files reach the host: auto, host or laptop |
+| `--json` | print JSON for scripts, and ask nothing (see docs/how-to/scripting.md) |
+| `--label <strings>` | labels, for example provider=gcp,region=eu |
+| `--local` | set up this Mac as a host in a pinned Lima VM |
+| `--memory <size>` | `--local`: VM memory size, such as 8G (default: under half of this Mac) |
+| `--nitro-slots <int>` | EC2 Nitro: raise PCIe slot budget during root setup (whole number above 0; donates 128 MiB per 8 extra slots until reboot) |
+| `--no-sandbox` | keep the pre-sandbox flow without sandbox prepare |
 | `--provider-script <string>` | a script that starts and stops the host (see examples/providers) |
+| `--root-step <string>` | what to do with optional root steps: run, print or skip |
+| `--separate-accounts` | include the optional root-owned slot launcher step (not available in release builds yet) |
 | `--ssh-config <string>` | an extra SSH config file to include |
+| `--trusted` | mark the host as trusted (default false for SSH, true for `--local`; pass `--trusted=false` to override) |
 | `--wake` | start the host through its provider script when it does not answer |
-| `-y`, `--yes` | install the helper without asking |
+| `-y`, `--yes` | install the helper without asking, pin an unknown host key on first use, and offer no agents to install |
 
 ## Flags from the parent command
 
@@ -28,5 +56,7 @@ Connect a host. The ssh target is a Host from your SSH config, or user@host. It 
 | --- | --- |
 | `--debug[=<categories>]` | turn on the debug mode, with every category, or with the categories listed: attach, net, memory, launcher, runtime. A list binds only in the = form, such as `--debug=net` |
 | `--debug-file <file>` | write the client's debug records to this file. On its own, it turns on every category (SIMSTIM_DEBUG_FILE does the same) |
+| `--no-color` | print no colour (NO_COLOR does the same) |
+| `--no-input` | ask nothing: a question that needs an answer fails with exit code 4, and names the flag that answers it (SIMSTIM_NO_INPUT=1 does the same) |
 
 Part of [`host`](host.md): add, create, list, test and remove hosts.

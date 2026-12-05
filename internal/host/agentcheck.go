@@ -3,10 +3,12 @@ package host
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -19,17 +21,26 @@ import (
 const loginStatusTimeout = 10 * time.Second
 
 // AgentChecks reports, for each agent the host checks at setup, whether it is
-// installed, whether a login shell finds it, and whether it is logged in. An
-// agent that is not checked by default is reported when it is installed.
+// installed, whether a login shell finds it, whether it is logged in, and
+// whether its pinned release for walled sessions is cached in the host
+// artefact store. An agent that is not checked by default is reported when it
+// is installed on the host or cached as a pinned release.
 func AgentChecks() []api.AgentCheck {
-	login, err := LoginEnv(15 * time.Second)
-	if err != nil {
+	return AgentChecksContext(context.Background())
+}
+
+// AgentChecksContext is AgentChecks bounded by ctx as well as per-command timeouts.
+func AgentChecksContext(ctx context.Context) []api.AgentCheck {
+	login, loginErr := LoginEnvContext(ctx, 15*time.Second)
+	if loginErr != nil {
 		login = os.Environ()
 	}
 	home, _ := os.UserHomeDir()
+	arch := runtime.GOARCH
+	cachedPinned := cachedPinnedByKind(arch)
 	var list []agents.Agent
-	for _, a := range agents.Table {
-		if a.Setup != nil {
+	for _, a := range agents.All() {
+		if a.Setup != nil || a.Release != nil {
 			list = append(list, a)
 		}
 	}
@@ -39,22 +50,54 @@ func AgentChecks() []api.AgentCheck {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = checkAgent(a, login, home)
+			c := checkAgentContext(ctx, a, login, home, loginErr)
+			applyPinnedCheck(&c, a, arch, cachedPinned)
+			out[i] = c
 		}()
 	}
 	wg.Wait()
 	kept := out[:0]
 	for i, c := range out {
-		if list[i].Checked() || c.Installed {
+		if list[i].Checked() || c.Installed || c.PinnedCached {
 			kept = append(kept, c)
 		}
 	}
 	return kept
 }
 
+func cachedPinnedByKind(arch string) map[string]bool {
+	cached := CachedPinnedAgents(arch)
+	if len(cached) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(cached))
+	for _, pa := range cached {
+		out[pa.Kind] = true
+	}
+	return out
+}
+
+func applyPinnedCheck(c *api.AgentCheck, a agents.Agent, arch string, cached map[string]bool) {
+	if a.Release == nil {
+		return
+	}
+	if _, ok := a.Release.AssetFor("linux", arch); !ok {
+		return
+	}
+	c.PinnedVersion = a.Release.Version
+	c.PinnedCached = cached[a.Kind]
+}
+
 // checkAgent checks one agent against the login shell's environment.
 func checkAgent(a agents.Agent, login []string, home string) api.AgentCheck {
+	return checkAgentContext(context.Background(), a, login, home, nil)
+}
+
+func checkAgentContext(ctx context.Context, a agents.Agent, login []string, home string, loginErr error) api.AgentCheck {
 	c := api.AgentCheck{Kind: a.Kind, Title: a.Title, Support: string(a.Support), Login: api.LoginUnknown}
+	if a.Setup == nil {
+		return c
+	}
 	path := envValue(login, "PATH")
 	for _, b := range a.Binaries {
 		if p, err := lookPath(b, path); err == nil {
@@ -72,16 +115,22 @@ func checkAgent(a agents.Agent, login []string, home string) api.AgentCheck {
 		}
 	}
 	if !c.Installed {
+		if loginErr != nil {
+			c.LoginHow = "login shell environment unavailable (" + loginErr.Error() + "); checked process environment"
+		}
 		return c
 	}
-	c.Login, c.LoginHow = loginState(*a.Setup, c.Path, login, home)
+	c.Login, c.LoginHow = loginState(ctx, *a.Setup, c.Path, login, home)
+	if loginErr != nil {
+		c.LoginHow += " (login shell fallback: " + loginErr.Error() + ")"
+	}
 	return c
 }
 
 // loginState decides whether an agent is logged in, from the strongest sign
 // to the weakest: a variable that logs it in, its own status command, then
 // its credential files. It returns the state and how it knows.
-func loginState(s agents.Setup, bin string, env []string, home string) (string, string) {
+func loginState(ctx context.Context, s agents.Setup, bin string, env []string, home string) (string, string) {
 	for _, k := range s.LoginEnv {
 		if envValue(env, k) != "" {
 			return api.LoginYes, k + " is set in the login shell"
@@ -90,7 +139,7 @@ func loginState(s agents.Setup, bin string, env []string, home string) (string, 
 	if len(s.LoginStatus) > 0 {
 		// The agent's own answer wins. Any other exit code (an older
 		// version without the command, a crash, a timeout) falls through.
-		switch runStatus(s.LoginStatus, bin, env) {
+		switch runStatus(ctx, s.LoginStatus, bin, env) {
 		case 0:
 			return api.LoginYes, "`" + strings.Join(s.LoginStatus, " ") + "` says so"
 		case 1:
@@ -98,7 +147,7 @@ func loginState(s agents.Setup, bin string, env []string, home string) (string, 
 		}
 	}
 	for _, f := range s.LoginFiles {
-		if _, err := os.Stat(agents.HomePath(f, home)); err == nil {
+		if loginPathExists(f, home) {
 			return api.LoginYes, "found " + f
 		}
 	}
@@ -108,14 +157,28 @@ func loginState(s agents.Setup, bin string, env []string, home string) (string, 
 	return api.LoginUnknown, "the agent has no status command or credentials file to read"
 }
 
+func loginPathExists(f, home string) bool {
+	st, err := os.Stat(agents.HomePath(f, home))
+	if err != nil {
+		return false
+	}
+	if strings.HasSuffix(f, "/") {
+		return st.IsDir()
+	}
+	return !st.IsDir()
+}
+
 // runStatus runs an agent's status command with the program at bin, and
 // returns its exit code, or -1 when it did not run or timed out. Its output
 // is thrown away: it can name the account or show part of a key.
-func runStatus(argv []string, bin string, env []string) int {
-	ctx, cancel := context.WithTimeout(context.Background(), loginStatusTimeout)
+func runStatus(parentCtx context.Context, argv []string, bin string, env []string) int {
+	ctx, cancel := context.WithTimeout(parentCtx, loginStatusTimeout)
 	defer cancel()
 	cmd := agentCmd(ctx, bin, argv[1:], env)
 	cmd.Args[0] = argv[0]
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	cmd.WaitDelay = defaultCmdWait
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return -1
@@ -156,6 +219,11 @@ var versionNumber = regexp.MustCompile(`\d+(\.\d+)+([-+][0-9A-Za-z.-]+)?`)
 // all at once, and returns them by kind. A program that fails, takes too
 // long or prints no version is left out.
 func AgentVersions(bins map[string]string, env []string) map[string]string {
+	return AgentVersionsContext(context.Background(), bins, env)
+}
+
+// AgentVersionsContext is AgentVersions bounded by ctx.
+func AgentVersionsContext(ctx context.Context, bins map[string]string, env []string) map[string]string {
 	out := make(map[string]string, len(bins))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -163,7 +231,7 @@ func AgentVersions(bins map[string]string, env []string) map[string]string {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if v := agentVersion(bin, env); v != "" {
+			if v := agentVersion(ctx, bin, env); v != "" {
 				mu.Lock()
 				out[kind] = v
 				mu.Unlock()
@@ -176,18 +244,21 @@ func AgentVersions(bins map[string]string, env []string) map[string]string {
 
 // agentVersion runs `bin --version` and returns the version on the first
 // line it prints, or "" when there is none.
-func agentVersion(bin string, env []string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), versionTimeout)
+func agentVersion(parentCtx context.Context, bin string, env []string) string {
+	ctx, cancel := context.WithTimeout(parentCtx, versionTimeout)
 	defer cancel()
 	cmd := agentCmd(ctx, bin, []string{"--version"}, env)
 	// A child that keeps the output open must not hold up the doctor.
-	cmd.WaitDelay = time.Second
-	b, err := cmd.Output()
+	cmd.WaitDelay = defaultCmdWait
+	out := newCappedBuffer(64<<10, nil)
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	err := cmd.Run()
 	// ErrWaitDelay means the program succeeded, but left a child holding
 	// its output open: what it printed is still its version.
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return ""
 	}
-	first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	first, _, _ := strings.Cut(strings.TrimSpace(string(out.Bytes())), "\n")
 	return versionNumber.FindString(first)
 }

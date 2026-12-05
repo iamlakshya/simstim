@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -8,9 +9,16 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
+)
+
+const (
+	guideCreateTimeout = 15 * time.Minute
+	maxLastLineBytes   = 4 << 10
 )
 
 // The guided setup (docs/contributing/ux-spec.md 2.12): where agents will
@@ -45,33 +53,48 @@ type guide struct {
 	err     error
 	note    string
 
-	run     bool
-	seq     int
-	cancel  context.CancelFunc
-	done    chan struct{} // closed when a create has finished, clean-up included
-	out     *lastLine     // the provider's progress
-	pending string        // a place to choose once the probe answers
+	run      bool
+	stopping bool
+	seq      int
+	cancel   context.CancelFunc
+	done     chan struct{} // closed when a create has finished, clean-up included
+	creation *guideCreate
+	out      *lastLine // the provider's progress
+	pending  string    // a place to choose once the probe answers
 }
 
 // Guided setup results.
 type (
 	placesMsg struct {
+		scope  guideScope
 		places []onboard.Place
 		choose string
 	}
 	createdMsg struct {
-		seq  int
-		host client.Host
-		err  error
-		took time.Duration
+		scope guideScope
+		run   *guideCreate
+		host  client.Host
+		err   error
+		took  time.Duration
 	}
-	rentKeyMsg   struct{ key string }
+	rentKeyMsg struct {
+		scope guideScope
+		key   string
+		err   error
+	}
 	rentCheckMsg struct {
-		seq  int
-		err  error
-		took time.Duration
+		scope guideScope
+		err   error
+		took  time.Duration
 	}
-	rentNameMsg struct{ present bool }
+	rentNameMsg struct {
+		scope   guideScope
+		present bool
+	}
+	rentConfigAddedMsg struct {
+		scope guideScope
+		err   error
+	}
 )
 
 // openGuide opens the guided setup on "where will agents run?".
@@ -84,8 +107,12 @@ func (m *Model) openGuide() tea.Cmd {
 func (g *guide) busy() bool { return g.run }
 
 func (g *guide) paste(s string) {
-	if g.typing() {
+	if !g.run && g.typing() {
+		before := g.in.value()
 		g.in.insert(s)
+		if g.in.value() != before {
+			g.seq++
+		}
 	}
 }
 
@@ -102,29 +129,37 @@ func (g *guide) typing() bool {
 
 // probe reads where agents can run, then chooses choose if it is ready.
 func (g *guide) probe(m *Model, choose string) tea.Cmd {
-	local := m.be.Local()
-	return func() tea.Msg { return placesMsg{places: local.Places(), choose: choose} }
-}
-
-func (g *guide) begin(m *Model) (context.Context, int) {
-	g.halt()
-	g.run, g.err = true, nil
-	ctx, cancel := context.WithCancel(m.ctx)
-	g.cancel = cancel
-	return ctx, g.seq
-}
-
-// halt stops a running step, and waits for a create to clean up after
-// itself, so quitting leaves no half-made machine.
-func (g *guide) halt() {
-	g.seq++
-	g.run = false
-	if g.cancel != nil {
-		g.cancel()
-		g.cancel = nil
+	if g.run || g.step != gdWhere {
+		return nil
 	}
+	scope := g.nextScope()
+	local := m.be.Local()
+	return m.bgCmd(func(context.Context) tea.Msg { return placesMsg{scope: scope, places: local.Places(), choose: choose} })
+}
+
+func (g *guide) begin(m *Model) (context.Context, guideScope) {
+	m.stopGuide(g)
+	g.run, g.err = true, nil
+	ctx, cancel := context.WithCancel(m.backgroundContext())
+	g.cancel = cancel
+	return ctx, g.scope()
+}
+
+// halt stops a running step, and waits up to guideHaltWait for a create to
+// clean up after itself, so quitting leaves no half-made machine without
+// hanging indefinitely on a wedged provider.
+func (g *guide) halt() { g.haltWait(guideHaltWait) }
+
+func (g *guide) haltWait(wait time.Duration) {
+	g.seq++
+	g.finishOp()
+	g.stopping = false
 	if g.done != nil {
-		<-g.done
+		if g.creation != nil {
+			g.creation.stopAndWait(wait)
+		} else {
+			waitDone(g.done, wait)
+		}
 		g.done = nil
 	}
 }
@@ -155,7 +190,7 @@ func (g *guide) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 		if ks == "enter" {
 			addr := strings.TrimSpace(g.in.value())
 			if !onboard.ValidAddr(addr) {
-				g.err = &client.UserError{Msg: "type the server's address", Hint: "An IP address or a DNS name, as the provider's console shows it."}
+				g.err = &client.UserError{Msg: "type the server's address", Hint: "Type its IP address or DNS name, as the provider's console shows it.", Code: "missing_value", Kind: client.KindUsage}
 				return nil
 			}
 			g.plan.Addr, g.err = addr, nil
@@ -173,7 +208,11 @@ func (g *guide) key(m *Model, k tea.KeyPressMsg) tea.Cmd {
 	case gdRentConfig:
 		return g.configKey(m, ks)
 	}
+	before := g.in.value()
 	if g.typing() && g.in.key(k) {
+		if g.in.value() != before {
+			g.seq++
+		}
 		g.err = nil
 		if g.step == gdRentUser {
 			g.checks = nil
@@ -193,9 +232,14 @@ func (g *guide) userOr() string {
 // running create is stopped first, and its clean-up shows.
 func (g *guide) back(m *Model) tea.Cmd {
 	if g.step == gdCreate && g.run {
+		g.stopping = true
 		if g.cancel != nil {
 			g.cancel()
 			g.cancel = nil
+		}
+		if g.creation != nil && !g.creation.requestStop() {
+			g.interrupted()
+			return nil
 		}
 		g.note = "Stopping, and deleting what was begun…"
 		return nil
@@ -221,6 +265,7 @@ func (g *guide) back(m *Model) tea.Cmd {
 }
 
 func (g *guide) whereKey(m *Model, ks string) tea.Cmd {
+	before := g.sel
 	n := len(g.places)
 	switch ks {
 	case "up", "k":
@@ -239,6 +284,9 @@ func (g *guide) whereKey(m *Model, ks string) tea.Cmd {
 			return g.choose(m, g.places[g.sel])
 		}
 	}
+	if g.sel != before {
+		g.seq++
+	}
 	g.err = nil
 	return nil
 }
@@ -249,11 +297,12 @@ func (g *guide) choose(m *Model, p onboard.Place) tea.Cmd {
 	if !p.Ready {
 		if g.pending == p.Kind {
 			g.pending = ""
-			g.err = &client.UserError{Msg: p.Title + " is not ready yet: " + p.Note, Hint: "Do the steps above, then press enter again."}
+			g.err = &client.UserError{Msg: p.Title + " is not ready yet: " + p.Note, Hint: "Do the steps above, then press enter again.", Code: "not_ready"}
 			return nil
 		}
 		return g.probe(m, p.Kind)
 	}
+	g.seq++
 	g.pending, g.err, g.kind = "", nil, p.Kind
 	switch p.Kind {
 	case onboard.SSH:
@@ -271,6 +320,10 @@ func (g *guide) choose(m *Model, p onboard.Place) tea.Cmd {
 }
 
 func (g *guide) onPlaces(m *Model, msg placesMsg) tea.Cmd {
+	if !g.owns(msg.scope) || g.step != gdWhere || g.run {
+		return nil
+	}
+	g.seq++
 	g.places = msg.places
 	g.sel = min(g.sel, max(len(g.places)-1, 0))
 	if msg.choose == "" {
@@ -292,40 +345,60 @@ func (g *guide) create(m *Model) tea.Cmd {
 	}
 	switch {
 	case !client.ValidHostName(name):
-		g.err = &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", name), Hint: "Use letters, digits, dots, dashes and underscores."}
+		g.err = &client.UserError{Msg: fmt.Sprintf("%q cannot name a host", name), Hint: "Use letters, digits, dots, dashes and underscores.", Code: "bad_name", Kind: client.KindUsage}
 		return nil
 	case m.hostByName(name) != nil:
-		g.err = &client.UserError{Msg: "there is already a host named " + name, Hint: "Pick another name."}
+		g.err = &client.UserError{Msg: "there is already a host named " + name, Hint: "Pick another name.", Code: "host_exists"}
 		return nil
 	}
 	g.step, g.note = gdCreate, ""
 	g.checks = []check{{name: "create", state: ckRunning, detail: "with " + g.kind}}
-	ctx, seq := g.begin(m)
-	done := make(chan struct{})
-	g.done, g.out = done, &lastLine{}
+	ctx, scope := g.begin(m)
+	run := &guideCreate{done: make(chan struct{})}
+	g.creation, g.done, g.out = run, run.done, &lastLine{}
 	local, kind, out, clock := m.be.Local(), g.kind, g.out, m.now
-	return func() tea.Msg {
-		defer close(done)
+	return m.bgCmdFrom(ctx, func(ctx context.Context) tea.Msg {
+		if !run.start() {
+			return nil
+		}
+		defer run.end()
+		cctx, cancel := context.WithTimeout(ctx, guideCreateTimeout)
+		defer cancel()
 		start := clock()
-		h, err := local.Create(ctx, kind, name, out)
-		return createdMsg{seq: seq, host: h, err: err, took: clock().Sub(start)}
-	}
+		h, err := local.Create(cctx, kind, name, out)
+		msg := createdMsg{scope: scope, run: run, host: h, err: err, took: clock().Sub(start)}
+		run.complete(msg)
+		return msg
+	})
 }
 
 func (g *guide) onCreated(m *Model, msg createdMsg) tea.Cmd {
-	if g.done != nil {
-		g.done = nil // the command has finished
-	}
-	if msg.seq != g.seq {
+	if !g.owns(msg.scope) || g.step != gdCreate || !g.run {
 		return nil
 	}
-	g.run, g.cancel, g.note = false, nil, ""
+	if g.done != nil {
+		select {
+		case <-g.done:
+		default:
+			return nil
+		}
+	}
+	g.seq++
+	g.done = nil
+	g.creation = nil
+	stopped := g.stopping
+	g.finishOp()
+	g.stopping, g.note = false, ""
 	if msg.err != nil {
 		g.checks[0].state = ckFailed
 		g.err = msg.err
 		return nil
 	}
-	// The wizard connects it: creating it was the user's yes to the helper.
+	if stopped {
+		m.modal = nil
+		m.rememberCreatedHost(msg.host)
+		return m.toastNext(toastInfo, fmt.Sprintf("Created %s. The host is saved.", msg.host.Name), brand.Name+" setup --host="+msg.host.Name+" (continues setup)")
+	}
 	w := newWizard()
 	w.guided, w.made = true, true
 	w.host = msg.host
@@ -343,11 +416,16 @@ func (g *guide) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 	case createdMsg:
 		return g.onCreated(m, msg)
 	case rentKeyMsg:
-		g.plan.Key = msg.key
-		return nil
+		return g.onRentKey(msg)
 	case rentCheckMsg:
 		return g.onRentCheck(m, msg)
+	case rentConfigAddedMsg:
+		return g.onRentConfigAdded(m, msg)
 	case rentNameMsg:
+		if !g.owns(msg.scope) || g.step != gdRentName || g.run {
+			return nil
+		}
+		g.seq++
 		g.present, g.asked = msg.present, false
 		g.step, g.checks, g.note = gdRentConfig, nil, ""
 		return nil
@@ -357,26 +435,48 @@ func (g *guide) onMsg(m *Model, msg tea.Msg) tea.Cmd {
 
 // lastLine keeps the last line a provider wrote, for the sheet to show.
 type lastLine struct {
-	mu   sync.Mutex
-	buf  string
-	last string
+	mu    sync.Mutex
+	buf   []byte
+	trunc bool
+	last  string
 }
 
 func (l *lastLine) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.buf += string(p)
-	for {
-		i := strings.IndexByte(l.buf, '\n')
+	rem := p
+	for len(rem) > 0 {
+		i := bytes.IndexAny(rem, "\r\n")
 		if i < 0 {
+			l.appendBounded(rem)
 			break
 		}
-		if s := strings.TrimSpace(l.buf[:i]); s != "" {
+		l.appendBounded(rem[:i])
+		if s := strings.TrimSpace(client.CleanLine(ansi.Strip(string(l.buf)))); s != "" {
 			l.last = s
 		}
-		l.buf = l.buf[i+1:]
+		l.buf = l.buf[:0]
+		l.trunc = false
+		rem = rem[i+1:]
 	}
 	return len(p), nil
+}
+
+func (l *lastLine) appendBounded(p []byte) {
+	if l.trunc || len(p) == 0 {
+		return
+	}
+	room := maxLastLineBytes - len(l.buf)
+	if room <= 0 {
+		l.trunc = true
+		return
+	}
+	if len(p) > room {
+		l.buf = append(l.buf, p[:room]...)
+		l.trunc = true
+		return
+	}
+	l.buf = append(l.buf, p...)
 }
 
 func (l *lastLine) String() string {

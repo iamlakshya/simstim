@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
+	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/onboard"
+	"github.com/iamlakshya/simstim/internal/render"
 )
 
 func (w *wizard) view(m *Model) string {
@@ -29,6 +31,11 @@ func (w *wizard) view(m *Model) string {
 		title = fmt.Sprintf("Install %s on %s?", brand.HostBinary, w.host.Name)
 		body = w.installView(m, cw)
 		hints = []hint{{"enter", "install"}, {"esc", "back"}}
+	case wzSandboxes:
+		body, hints = w.sandboxesView(m, cw)
+	case wzRootStep:
+		title = "Root step on " + w.host.Name
+		body, hints = w.rootStepView(cw)
 	case wzReady:
 		body = w.readyView(m, cw)
 		hints = []hint{{"enter", "start a session"}, {"esc", "close"}}
@@ -97,12 +104,29 @@ func (w *wizard) whereView(cw int) ([]string, []hint) {
 	} else if len(w.known) > 0 {
 		body = append(body, strings.Repeat(" ", lw)+sFaint.Render(trunc("Nothing in your SSH config matches.", fw)))
 	}
+	rootAnswer := "no (untrusted)"
+	if w.trusted {
+		rootAnswer = "yes (trusted)"
+	}
+	rootVal := sPlain.Render(rootAnswer)
+	if w.field == 3 {
+		rootVal = sBold.Render(rootAnswer)
+	}
+	if cells(rootAnswer+"  space to toggle") <= fw {
+		rootVal += sFaint.Render("  space to toggle")
+	}
 	body = append(body,
 		label(1, "Name")+w.in[1].view(fw, w.field == 1),
 		label(2, "SSH config")+w.in[2].view(fw, w.field == 2),
+		"",
+		sFaint.Render(trunc("Do you control root on this host?", cw)),
+		label(3, "Control root")+rootVal,
 	)
 	hints := []hint{{"↑↓", "pick from SSH config"}, {"tab", "next field"}, {"enter", "test"}, {"esc", "cancel"}}
-	if w.field != 0 {
+	switch w.field {
+	case 3:
+		hints[0] = hint{"space", "toggle"}
+	case 1, 2:
 		hints[0] = hint{"↑↓", "field"}
 	}
 	return body, hints
@@ -163,23 +187,61 @@ func (w *wizard) readyView(m *Model, cw int) []string {
 	}
 	i := w.info
 	var names []string
-	for k := range i.Agents {
-		names = append(names, k)
+	arch := i.Arch
+	if arch == "" && w.host.Prepared != nil {
+		arch = w.host.Prepared.Arch
 	}
-	sort.Strings(names)
+	if rep := onboard.HostAgents(w.host.Name, w.host.WallFloor, arch, nil); rep.Walled {
+		for _, l := range rep.Lines {
+			names = append(names, l.Kind)
+		}
+	} else {
+		for k := range i.Agents {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+	}
 	field := func(k, v string) string { return "  " + sFaint.Render(fit(k, 8)) + trunc(v, cw-10) }
 	sys := []string{}
-	for _, s := range []string{i.Distro, i.Arch, plural(i.CPUs, "CPU", "CPUs"), fmtSize(i.MemTotal)} {
+	for _, s := range []string{i.Distro, i.Arch, plural(i.CPUs, "CPU", "CPUs"), render.FormatBytes(i.MemTotal)} {
 		if s != "" && !strings.HasPrefix(s, "0 ") {
 			sys = append(sys, s)
 		}
 	}
-	return append(body,
+	headline := sSuccess.Render(glyphOK) + " " + sBold.Render(w.host.Name+" is ready.")
+	if w.sandboxAttempted && !w.sandboxVerified {
+		headline = sWarning.Render("!") + " " + sBold.Render(w.host.Name+" is saved (sandbox wall not ready yet).")
+	}
+	body = append(body,
 		"",
-		sSuccess.Render(glyphOK)+" "+sBold.Render(w.host.Name+" is ready."),
+		headline,
 		"",
 		field("Agents", strings.Join(names, dot)),
 		field("System", strings.Join(sys, dot)),
-		field("Limits", fmtSize(i.MemoryMax)+" for sessions"),
+		field("Limits", render.FormatBytes(i.MemoryMax)+" for sessions"),
 	)
+	if w.host.WallFloor != "" {
+		body = append(body, field("Floor", w.host.WallFloor))
+	}
+	if warn := w.baselineWarningLines(cw); len(warn) > 0 {
+		body = append(append(body, ""), warn...)
+	}
+	return body
+}
+
+func (w *wizard) baselineWarningLines(cw int) []string {
+	if w.hasBaseline || w.baselineWarn == "" {
+		return nil
+	}
+	msg := sentence(client.CleanLine(w.baselineWarn))
+	hint := fmt.Sprintf("Run %s to record a home baseline before using %s host rm --purge.", w.hostAddCmd(), brand.Name)
+	var out []string
+	for i, l := range wrap(msg, cw-2) {
+		lead := "  "
+		if i == 0 {
+			lead = sWarning.Render("!") + " "
+		}
+		out = append(out, lead+sPlain.Render(l))
+	}
+	return append(out, nextLines(hint, cw)...)
 }

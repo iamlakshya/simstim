@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,7 +12,7 @@ import (
 )
 
 // Machine records the VM, container or sandbox that `host create` made for a
-// host. `host destroy` deletes it.
+// host. `host rm --destroy` deletes it.
 type Machine struct {
 	// Provider names the provider that made the machine: "lima", "docker"
 	// or "e2b".
@@ -33,6 +33,10 @@ type Machine struct {
 	// A Lima VM powers itself off (30m by default; it needs passwordless
 	// sudo). An E2B sandbox pauses when its lease runs out (15m by default).
 	IdleStop string `toml:"idle_stop,omitempty"`
+	// Autostart says when a local Lima VM on macOS starts by itself through
+	// `limactl autostart`: "boot" (at system boot), "login" (when you log in),
+	// or empty (off).
+	Autostart string `toml:"autostart,omitempty" json:"-"`
 	// BusyLease sets how long an E2B sandbox keeps running after the last
 	// client goes, while a session is working (60m by default).
 	BusyLease string `toml:"busy_lease,omitempty"`
@@ -44,6 +48,21 @@ type Machine struct {
 	// chunk, the default) or "stream" (one long request; not yet proved on
 	// E2B's servers).
 	Stdin string `toml:"stdin,omitempty"`
+	// Created records when `host create` made this machine (RFC3339Nano UTC),
+	// so two machines of the same host and provider ID can be told apart.
+	Created string `toml:"created,omitempty" json:"-"`
+	// Session names the session when `new --machine <provider>` made this
+	// machine for one session. `rm` destroys the machine and forgets the host
+	// when that session ends.
+	Session string `toml:"session,omitempty"`
+	// SessionID records the stable session ID once the initial start succeeds.
+	SessionID string `toml:"session_id,omitempty"`
+}
+
+// IsSessionMachine reports whether h is a per-session provider machine created
+// by `new --machine <provider>` (isolation spec 21.8).
+func (h Host) IsSessionMachine() bool {
+	return h.Machine != nil && strings.TrimSpace(h.Machine.Session) != ""
 }
 
 // Machine states, as a Lifecycle reports them.
@@ -86,108 +105,92 @@ var (
 	providers   = map[string]func(Host) (Lifecycle, error){}
 )
 
-// RegisterProvider makes a provider's machines reachable by name. The command
-// tree registers each package under internal/provider.
+// MachineOpener opens the lifecycle of a provider-managed host.
+type MachineOpener func(Host) (Lifecycle, error)
+
+type machineOpenerKey struct{}
+
+// WithMachineOpener returns a copy of ctx that opens provider-managed machines
+// through open before falling back to the legacy global registry. The
+// composition root attaches the engine's opener here so production code needs
+// no init() registration (decision 0066).
+func WithMachineOpener(ctx context.Context, open MachineOpener) context.Context {
+	if open == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, machineOpenerKey{}, open)
+}
+
+func machineOpenerFromContext(ctx context.Context) MachineOpener {
+	if ctx == nil {
+		return nil
+	}
+	open, _ := ctx.Value(machineOpenerKey{}).(MachineOpener)
+	return open
+}
+
+func isUnknownProviderErr(err error) bool {
+	var ue *UserError
+	if errors.As(err, &ue) && ue.Code == "unknown_provider" {
+		return true
+	}
+	var coded interface{ ErrorCode() string }
+	return errors.As(err, &coded) && coded.ErrorCode() == "unknown_provider"
+}
+
+// RegisterProvider makes a provider's machines reachable by name in the legacy
+// global registry. Production code passes providers through engine.Deps and
+// WithMachineOpener instead of calling this from init().
 func RegisterProvider(name string, open func(Host) (Lifecycle, error)) {
 	providersMu.Lock()
 	defer providersMu.Unlock()
 	providers[name] = open
 }
 
-// OpenMachine returns the lifecycle of the machine behind h.
+func notCreatedHostError(name string) *UserError {
+	return &UserError{
+		Msg:  name + " was not made by `host create`",
+		Hint: brand.Name + " host rm " + hostHintArg(name) + " (forgets a host you added)",
+		Code: "not_created",
+		Kind: KindUsage,
+	}
+}
+
+func hostHintArg(name string) string {
+	if ValidHostName(name) {
+		return ShellQuote(name)
+	}
+	return "<host>"
+}
+
+// OpenMachineContext returns the lifecycle of the machine behind h, consulting
+// any MachineOpener attached to ctx before the legacy global registry.
+func OpenMachineContext(ctx context.Context, h Host) (Lifecycle, error) {
+	if h.Machine == nil {
+		return nil, notCreatedHostError(h.Name)
+	}
+	if open := machineOpenerFromContext(ctx); open != nil {
+		lc, err := open(h)
+		if err == nil || !isUnknownProviderErr(err) {
+			return lc, err
+		}
+	}
+	return OpenMachine(h)
+}
+
+// OpenMachine returns the lifecycle of the machine behind h from the legacy
+// global registry.
 func OpenMachine(h Host) (Lifecycle, error) {
 	if h.Machine == nil {
-		return nil, &UserError{Msg: h.Name + " was not made by `host create`", Hint: brand.Name + " host rm " + h.Name + "   (forgets a host you added)"}
+		return nil, notCreatedHostError(h.Name)
 	}
 	providersMu.RLock()
 	open := providers[h.Machine.Provider]
 	providersMu.RUnlock()
 	if open == nil {
-		return nil, &UserError{Msg: fmt.Sprintf("%s was made by the %q provider, which this build does not know", h.Name, h.Machine.Provider), Hint: brand.Name + " update"}
+		return nil, &UserError{Msg: fmt.Sprintf("%s was made by the %q provider, which this build does not know", h.Name, h.Machine.Provider), Hint: "Install a release of " + brand.Name + " that knows the provider.", Code: "unknown_provider"}
 	}
 	return open(h)
-}
-
-// ForgetHost removes a host from hosts.toml, and its generated SSH config.
-func ForgetHost(name string) error {
-	hosts, err := LoadHosts()
-	if err != nil {
-		return err
-	}
-	out := hosts[:0]
-	found := false
-	for _, h := range hosts {
-		if h.Name == name {
-			found = true
-			continue
-		}
-		out = append(out, h)
-	}
-	if !found {
-		return &UserError{Msg: fmt.Sprintf("no host named %q", name), Hint: brand.Name + " host ls"}
-	}
-	if err := SaveHosts(out); err != nil {
-		return err
-	}
-	if err := os.Remove(wrapperPath(Host{Name: name})); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the generated SSH config: %w", err)
-	}
-	return nil
-}
-
-// Target says how h is reached, for messages: its SSH target, or its
-// provider and machine.
-func (h Host) Target() string {
-	if h.Machine != nil && h.SSH == "" {
-		return h.Machine.Provider + " " + h.Machine.ID
-	}
-	return h.SSH
-}
-
-type noWakeKey struct{}
-
-// WithoutWake returns a context in which Dial does not start a stopped
-// machine, but says that it is stopped. The launcher uses it for the
-// connections it opens by itself.
-func WithoutWake(ctx context.Context) context.Context {
-	return context.WithValue(ctx, noWakeKey{}, true)
-}
-
-func wakeAllowed(ctx context.Context) bool {
-	v, _ := ctx.Value(noWakeKey{}).(bool)
-	return !v
-}
-
-// route is how to reach a host: its transport, and the lifecycle of its
-// machine when a provider made it.
-type route struct {
-	t  Transport
-	lc Lifecycle
-}
-
-func routeTo(ctx context.Context, h Host, interactive bool) (route, error) {
-	if h.Machine == nil {
-		return route{t: &SSH{Host: h, Interactive: interactive}}, nil
-	}
-	lc, err := OpenMachine(h)
-	if err != nil {
-		return route{}, err
-	}
-	if err := ensureRunning(ctx, h, lc); err != nil {
-		return route{}, err
-	}
-	t, err := lc.Transport(ctx, interactive)
-	if err != nil {
-		return route{}, err
-	}
-	return route{t: t, lc: lc}, nil
-}
-
-// HostTransport returns the transport to h. A machine that a provider made
-// is started first if it is stopped.
-func HostTransport(ctx context.Context, h Host, interactive bool) (Transport, error) {
-	r, err := routeTo(ctx, h, interactive)
-	return r.t, err
 }
 
 // ensureRunning asks the provider for the machine's state first, and starts
@@ -203,44 +206,59 @@ func ensureRunning(ctx context.Context, h Host, lc Lifecycle) error {
 	case MachineMissing:
 		return &UserError{
 			Msg:  fmt.Sprintf("the %s machine of %s (%s) is gone", h.Machine.Provider, h.Name, h.Machine.ID),
-			Hint: brand.Name + " host destroy " + h.Name + "   (forgets it)",
+			Hint: brand.Name + " host rm " + hostHintArg(h.Name) + " --destroy (forgets it)",
+			Code: "machine_gone",
 		}
 	}
 	if !wakeAllowed(ctx) {
-		return &UserError{Msg: fmt.Sprintf("%s is %s", h.Name, st), Hint: brand.Name + " host start " + h.Name + "   (or attach to one of its sessions)"}
+		return &UserError{Msg: fmt.Sprintf("%s is %s", h.Name, st), Hint: brand.Name + " host start " + hostHintArg(h.Name) + " (an attach to one of its sessions starts it too)", Code: "host_stopped"}
 	}
 	if st != MachineStarting {
 		if err := lc.Start(ctx); err != nil {
 			return err
 		}
 	}
-	(&SSH{Host: h}).ExitMaster(ctx)
+	(&SSH{Host: h, Store: explicitStoreFromContext(ctx)}).ExitMaster(ctx)
 	return waitReady(ctx, h, lc, 4*time.Minute)
 }
 
 // waitReady waits until a command runs on the machine.
 func waitReady(ctx context.Context, h Host, lc Lifecycle, limit time.Duration) error {
-	deadline := time.Now().Add(limit)
+	wctx, wcancel := context.WithTimeout(ctx, limit)
+	defer wcancel()
 	var last error
-	for time.Now().Before(deadline) {
-		t, err := lc.Transport(ctx, false)
+	for wctx.Err() == nil {
+		t, err := lc.Transport(wctx, false)
 		if err == nil {
-			pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			pctx, cancel := context.WithTimeout(wctx, 20*time.Second)
 			_, err = t.Run(pctx, "true", nil)
 			cancel()
 		}
-		if err == nil {
+		if err == nil && wctx.Err() == nil {
 			return nil
 		}
-		last = err
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		if err != nil {
+			last = err
 		}
+		if wctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-wctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if last == nil {
+		last = wctx.Err()
 	}
 	return &UserError{
 		Msg:  fmt.Sprintf("%s did not answer within %s of starting: %v", h.Name, limit, last),
-		Hint: brand.Name + " host status " + h.Name,
+		Hint: brand.Name + " host status " + hostHintArg(h.Name),
+		Code: "start_timeout",
 	}
 }
