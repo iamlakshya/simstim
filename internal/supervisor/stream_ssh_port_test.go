@@ -66,14 +66,7 @@ func TestSupervisorIdleStopHeldBySSHOpen(t *testing.T) {
 
 	// Closing the SSH presence lets idle_stop fire cleanly.
 	_ = presence.Close()
-	select {
-	case err := <-supDone:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not idle-stop after ssh.open closed")
-	}
+	waitSupervisorDone(t, supDone, "supervisor to idle-stop after ssh.open closed")
 	lm, err := host.LoadManifest(id)
 	if err != nil {
 		t.Fatalf("load manifest: %v", err)

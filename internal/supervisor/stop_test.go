@@ -45,14 +45,7 @@ func TestStopRequestTransitionsToStoppedAndKeepsNoScreen(t *testing.T) {
 		t.Fatalf("unexpected stop reply: %s", res)
 	}
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit after stop request")
-	}
+	waitSupervisorDone(t, done, "supervisor to exit after stop request")
 
 	m, err := host.LoadManifest(id)
 	if err != nil {
@@ -92,11 +85,7 @@ func TestIdleStopOffByDefaultAndStopsWhenConfigured(t *testing.T) {
 		case <-time.After(250 * time.Millisecond):
 		}
 		_, _ = host.HolderRequest(id, "stop", nil, 3*time.Second)
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not exit after stop request")
-		}
+		waitSupervisorDone(t, done, "supervisor to exit after stop request")
 	})
 
 	t.Run("stops idle session when configured", func(t *testing.T) {
@@ -116,14 +105,7 @@ func TestIdleStopOffByDefaultAndStopsWhenConfigured(t *testing.T) {
 		// Transition guest to idle with no attached clients -> supervisor stops.
 		_ = ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "status", Session: id, State: host.StateIdle, Source: "hook"})
 
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("RunWith returned error: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not stop idle session after IdleStop")
-		}
+		waitSupervisorDone(t, done, "supervisor to stop idle session after IdleStop")
 
 		m, err := host.LoadManifest(id)
 		if err != nil {
@@ -189,14 +171,7 @@ func TestMicroVMSparseDiskIgnoresApparentSizeButStopsOnLowFreeSpace(t *testing.T
 
 	// Now drop host free space below 5% -> must stop with disk_full and StateStopped.
 	close(lowSpace)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("microvm supervisor did not stop on <5% host free space")
-	}
+	waitSupervisorDone(t, done, "microvm supervisor to stop on <5% host free space")
 
 	m2, err := host.LoadManifest(id)
 	if err != nil {
@@ -215,7 +190,7 @@ func startFakeGuestLinkWithSpawn(t *testing.T, sb *fakeSandbox) *proto.Writer {
 	t.Helper()
 	sess := link.New(sb.guestConn, link.Guest, link.Options{})
 	t.Cleanup(func() { _ = sess.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hosttest.DefaultWaitTimeout)
 	defer cancel()
 	ctl, err := sess.Accept(ctx)
 	if err != nil {
@@ -254,6 +229,8 @@ func startFakeGuestLinkWithSpawn(t *testing.T, sb *fakeSandbox) *proto.Writer {
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
 			case "stop":
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+				_ = ctl.Close()
+				sb.exitGuest(supervisor.Exit{})
 				return
 			}
 		}
@@ -315,14 +292,7 @@ func TestStopAndIdleStopUpdateChildSessionManifests(t *testing.T) {
 				}
 			}
 
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("RunWith returned error: %v", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("supervisor did not exit after %s", tc.name)
-			}
+			waitSupervisorDone(t, done, "supervisor to exit after "+tc.name)
 
 			for _, id := range []string{pID, cID} {
 				m, err := host.LoadManifest(id)
@@ -416,14 +386,7 @@ func TestRemoveOnExitKeptSessionFinalizesChildren(t *testing.T) {
 	// Primary agent exits cleanly with no client attached -> triggers stopKindRemoveOnExit.
 	_ = ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "ended", Session: pID, ExitCode: 0})
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit on remove_on_exit")
-	}
+	waitSupervisorDone(t, done, "supervisor to exit on remove_on_exit")
 
 	for _, id := range []string{pID, cID} {
 		m, err := host.LoadManifest(id)

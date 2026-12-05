@@ -40,6 +40,7 @@ type fakeSandbox struct {
 	guestConn net.Conn
 	hostConn  net.Conn
 	done      chan struct{}
+	exitOnce  sync.Once
 	once      sync.Once
 	mu        sync.Mutex
 	exit      supervisor.Exit
@@ -74,14 +75,20 @@ func (f *fakeSandbox) Stop(context.Context, time.Duration) error {
 func (f *fakeSandbox) Kill() error {
 	return f.killWith(supervisor.Exit{})
 }
-func (f *fakeSandbox) killWith(ex supervisor.Exit) error {
-	f.once.Do(func() {
+func (f *fakeSandbox) exitGuest(ex supervisor.Exit) {
+	f.exitOnce.Do(func() {
 		f.mu.Lock()
 		f.exit = ex
 		f.mu.Unlock()
 		_ = f.guestConn.Close()
-		_ = f.hostConn.Close()
 		close(f.done)
+	})
+}
+
+func (f *fakeSandbox) killWith(ex supervisor.Exit) error {
+	f.exitGuest(ex)
+	f.once.Do(func() {
+		_ = f.hostConn.Close()
 	})
 	return nil
 }
@@ -146,6 +153,11 @@ func startFakeGuestLink(t *testing.T, sb *fakeSandbox) (*link.Session, *proto.Wr
 				var req proto.Request
 				if json.Unmarshal(f.Payload, &req) == nil && req.Op == "stop" {
 					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+					// Flush the stop reply and exit the guest end just as wall-init does
+					// so finishStopReq sees the clean exit instead of waiting StopGrace+2s
+					// to escalate to Stop/Kill.
+					_ = ctl.Close()
+					sb.exitGuest(supervisor.Exit{})
 					return
 				}
 			}
@@ -221,7 +233,7 @@ func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervi
 		_ = sb.Kill()
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
+		case <-time.After(hosttest.DefaultWaitTimeout):
 			t.Errorf("supervisor %s did not exit in cleanup", id)
 		}
 		if reason := diskFullReason(id); reason != "" && (t.Failed() || !callerSetDisk) {
@@ -232,6 +244,20 @@ func runSupervisorBG(t *testing.T, id string, sb supervisor.Sandbox, opt supervi
 		_ = os.RemoveAll(paths.SessionDir(id))
 	})
 	return done
+}
+
+// waitSupervisorDone waits up to hosttest.DefaultWaitTimeout for RunWith to
+// return on done, failing the test if it times out or returns a non-nil error.
+func waitSupervisorDone(t *testing.T, done <-chan error, what string) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RunWith returned error (%s): %v", what, err)
+		}
+	case <-time.After(hosttest.DefaultWaitTimeout):
+		t.Fatalf("timed out after %s waiting for %s", hosttest.DefaultWaitTimeout, what)
+	}
 }
 
 // waitSupervisorRunning waits until supervisor id has started its agent and

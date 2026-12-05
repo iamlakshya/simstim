@@ -41,14 +41,7 @@ func TestDiskMaxStopsSandboxWithDiskFull(t *testing.T) {
 	})
 	startFakeGuestLink(t, sb)
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not stop on disk_max breach")
-	}
+	waitSupervisorDone(t, done, "supervisor to stop on disk_max breach")
 
 	aud, err := os.ReadFile(paths.AuditLog(id))
 	if err != nil {
@@ -75,14 +68,7 @@ func TestLowFreeSpaceStopsSandboxWithDiskFull(t *testing.T) {
 	})
 	startFakeGuestLink(t, sb)
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not stop on <5% host free space")
-	}
+	waitSupervisorDone(t, done, "supervisor to stop on <5% host free space")
 
 	aud, err := os.ReadFile(paths.AuditLog(id))
 	if err != nil {

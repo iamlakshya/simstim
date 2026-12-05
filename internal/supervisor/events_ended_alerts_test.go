@@ -112,14 +112,7 @@ func TestWalledGuestEndedEventDoesNotAlertOrSuppressSandboxExit(t *testing.T) {
 	// Now end the sandbox unexpectedly: finishSandboxExit must still emit the
 	// trusted failed alert (it must NOT be suppressed by alertedEnd).
 	_ = sb.killWith(supervisor.Exit{Code: 137, Signal: "killed"})
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("supervisor exited with error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit after sandbox crash")
-	}
+	waitSupervisorDone(t, done, "supervisor to exit after sandbox crash")
 
 	hosttest.WaitFor(t, 5*time.Second, "trusted failed alert delivered", func() bool {
 		mu.Lock()
@@ -232,14 +225,7 @@ func TestRemoveOnExitAlertsKeptVsRemoved(t *testing.T) {
 		if err := ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "ended", Session: id, ExitCode: 0}); err != nil {
 			t.Fatalf("write ended: %v", err)
 		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("supervisor exit: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not exit on remove_on_exit with unpulled commits")
-		}
+		waitSupervisorDone(t, done, "supervisor to exit on remove_on_exit with unpulled commits")
 
 		lm, err := host.LoadManifest(id)
 		if err != nil {
@@ -360,14 +346,7 @@ func TestRemoveOnExitAlertsKeptVsRemoved(t *testing.T) {
 		if err := ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "ended", Session: id, ExitCode: 0}); err != nil {
 			t.Fatalf("write ended: %v", err)
 		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("supervisor exit: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not exit on removed session")
-		}
+		waitSupervisorDone(t, done, "supervisor to exit on removed session")
 
 		if _, err := os.Stat(paths.SessionDir(id)); !os.IsNotExist(err) {
 			t.Fatalf("session dir still exists after remove_on_exit: %v", err)

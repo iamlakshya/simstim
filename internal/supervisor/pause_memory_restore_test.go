@@ -214,14 +214,7 @@ func TestSupervisorMemoryRestorePreservesIdleStatusAndReTriggersIdleStop(t *test
 	})
 
 	// With StateIdle preserved (and no further guest status events), idle_stop must fire again.
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("idle_stop did not fire again after restoring an idle session")
-	}
+	waitSupervisorDone(t, done, "idle_stop to fire again after restoring an idle session")
 	if sb.pauseCalls.Load() != 1 || !host.HasMemorySnapshot(id) {
 		t.Fatalf("expected second idle memory pause; pauseCalls=%d hasSnap=%v", sb.pauseCalls.Load(), host.HasMemorySnapshot(id))
 	}

@@ -50,14 +50,7 @@ func TestSupervisorStopKeepMemoryAndRestore(t *testing.T) {
 		t.Fatalf("unexpected stop reply: %s", raw)
 	}
 
-	select {
-	case err := <-done1:
-		if err != nil {
-			t.Fatalf("RunWith 1 returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor 1 did not exit after pause with memory")
-	}
+	waitSupervisorDone(t, done1, "supervisor 1 to exit after pause with memory")
 
 	if !fg1.hasOp("prepare_pause") {
 		t.Fatal("guest did not receive prepare_pause")
@@ -186,14 +179,7 @@ func TestSupervisorIdleStopKeepsMemoryByDefaultAndRespectsOptOut(t *testing.T) {
 		})
 		fg := startFakeMemoryGuest(t, sb.fakeSandbox, "start", guest.ResumedHolder{})
 		_ = fg.ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "status", Session: id, State: host.StateIdle, Source: "hook"})
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("RunWith returned error: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not idle-pause with memory")
-		}
+		waitSupervisorDone(t, done, "supervisor to idle-pause with memory")
 		m, err := host.LoadManifest(id)
 		if err != nil {
 			t.Fatal(err)
@@ -223,14 +209,7 @@ func TestSupervisorIdleStopKeepsMemoryByDefaultAndRespectsOptOut(t *testing.T) {
 		})
 		fg := startFakeMemoryGuest(t, sb.fakeSandbox, "start", guest.ResumedHolder{})
 		_ = fg.ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "status", Session: id, State: host.StateIdle, Source: "hook"})
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("RunWith returned error: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not cold idle-stop")
-		}
+		waitSupervisorDone(t, done, "supervisor to cold idle-stop")
 		if sb.pauseCalls.Load() != 0 || host.HasMemorySnapshot(id) {
 			t.Fatalf("idle_keep_memory=false unexpectedly saved memory (pauseCalls=%d)", sb.pauseCalls.Load())
 		}
@@ -256,14 +235,7 @@ func TestSupervisorIdleStopKeepsMemoryByDefaultAndRespectsOptOut(t *testing.T) {
 		})
 		fg := startFakeMemoryGuest(t, sb.fakeSandbox, "start", guest.ResumedHolder{})
 		_ = fg.ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "status", Session: id, State: host.StateIdle, Source: "hook"})
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("RunWith returned error: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("supervisor did not fall back to cold idle-stop")
-		}
+		waitSupervisorDone(t, done, "supervisor to fall back to cold idle-stop")
 		if host.HasMemorySnapshot(id) {
 			t.Fatal("low-disk idle fallback unexpectedly created a snapshot")
 		}
@@ -380,14 +352,7 @@ func TestSupervisorPauseSnapshotSuppressesHeartbeatDiskIdleAndMaxRun(t *testing.
 	if !strings.Contains(string(raw), `"memory_kept":true`) {
 		t.Fatalf("unexpected stop reply: %s", raw)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunWith returned error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit after pause")
-	}
+	waitSupervisorDone(t, done, "supervisor to exit after pause")
 
 	m, err := host.LoadManifest(id)
 	if err != nil || m.Wall == nil || !m.Wall.MemoryKept {
