@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="888" height="406" viewBox="0 0 888 406">
+<style>text{font-family:"JetBrains Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:14px;white-space:pre}</style>
+<rect width="888" height="406" rx="10" fill="#0B0E14"/>
+<circle cx="22" cy="20" r="6" fill="#FF5F57"/>
+<circle cx="42" cy="20" r="6" fill="#FEBC2E"/>
+<circle cx="62" cy="20" r="6" fill="#28C840"/>
+<text x="24.0" y="57.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="57.0" textLength="831.6" fill="#BFBDB6"> simstim cp ./notes.md my-server/app-fix:notes.md                                                  </text>
+<text x="24.0" y="74.0" textLength="840.0" fill="#BFBDB6">Copied 1 file (41 bytes) to app-fix on my-server.                                                   </text>
+<text x="24.0" y="91.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="91.0" textLength="831.6" fill="#BFBDB6"> simstim cp my-server/app-fix:summary.md .                                                         </text>
+<text x="24.0" y="108.0" textLength="840.0" fill="#BFBDB6">Copied 1 file (42 bytes) from app-fix on my-server.                                                 </text>
+<text x="24.0" y="125.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="125.0" textLength="831.6" fill="#BFBDB6"> simstim pull my-server/app-fix                                                                    </text>
+<text x="24.0" y="142.0" textLength="840.0" fill="#BFBDB6">Fetched fix/greeting from app-fix on my-server into fix/greeting: 1 commits that your current branch</text>
+<text x="24.0" y="159.0" textLength="840.0" fill="#BFBDB6"> does not have.                                                                                     </text>
+<text x="24.0" y="176.0" textLength="840.0" fill="#BFBDB6">Changes: 1 file, +1 -0.                                                                             </text>
+<text x="24.0" y="193.0" textLength="840.0" fill="#BFBDB6">The session has 2 files with uncommitted changes; they stay on the host until they are committed the</text>
+<text x="24.0" y="210.0" textLength="840.0" fill="#BFBDB6">re.                                                                                                 </text>
+<text x="24.0" y="227.0" textLength="840.0" fill="#BFBDB6">Next: git diff HEAD...fix/greeting                                                                  </text>
+<text x="24.0" y="244.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+<text x="32.4" y="244.0" textLength="831.6" fill="#BFBDB6"> git diff HEAD...fix/greeting                                                                      </text>
+<text x="24.0" y="261.0" textLength="285.6" fill="#BFBDB6" font-weight="bold">diff --git a/hello.txt b/hello.txt</text>
+<text x="24.0" y="278.0" textLength="243.6" fill="#BFBDB6" font-weight="bold">index ce01362..9e2e064 100644</text>
+<text x="24.0" y="295.0" textLength="126.0" fill="#BFBDB6" font-weight="bold">--- a/hello.txt</text>
+<text x="24.0" y="312.0" textLength="126.0" fill="#BFBDB6" font-weight="bold">+++ b/hello.txt</text>
+<text x="24.0" y="329.0" textLength="109.2" fill="#90E1C6">@@ -1 +1,2 @@</text>
+<text x="24.0" y="346.0" textLength="840.0" fill="#BFBDB6"> hello                                                                                              </text>
+<text x="24.0" y="363.0" textLength="159.6" fill="#7FD962">+hello from sandbox</text>
+<text x="24.0" y="380.0" textLength="8.4" fill="#90E1C6" font-weight="bold">$</text>
+</svg>

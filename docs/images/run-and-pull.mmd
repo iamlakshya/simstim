@@ -1,0 +1,30 @@
+flowchart LR
+  accTitle: Run sends a local repository copy into a walled session and pull fetches commits back
+  accDescr: Left to right flow. Your laptop starts in a local repository and sends a copy into a persistent session inside a sandbox wall on your host. The agent edits files and commits on a branch inside the wall. When you pull, the sandbox packs a git bundle and sends it to your laptop, where it is checked for safety before updating a local branch without touching your working tree.
+
+  laptop(["Your laptop\nlocal repository"])
+
+  subgraph host["Your host"]
+    subgraph wall["Sandbox wall"]
+      session("Session\nisolated copy")
+      agent[["Agent\ncommits on branch"]]
+      session <-->|Terminal| agent
+    end
+  end
+
+  verify["Pull on laptop\nverify & review"]
+  branch(["Local branch\nworking tree safe"])
+
+  laptop -->|Send copy| session
+  agent -->|Git bundle| verify
+  verify --> branch
+
+  classDef laptop fill:#ffffff,stroke:#16181d,color:#16181d
+  classDef session fill:#fde8de,stroke:#c2410c,color:#8a2e08
+  classDef agent fill:#ffffff,stroke:#c2410c,color:#16181d
+  classDef ok fill:#e6f2e4,stroke:#2e7a33,color:#1f5c23
+  class laptop,branch laptop
+  class session session
+  class agent agent
+  class verify ok
+  style wall fill:#fbfbfa,stroke:#5f636c,stroke-dasharray:5 4
