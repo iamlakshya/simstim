@@ -12,7 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org): `MAJOR.MINOR.PATCH`.
 
 ## What a release contains
 
-Every release is built by `.github/workflows/release.yml` from a tag that a maintainer signed ([the signed-tag gate](#the-signed-tag-gate)), with nothing cached:
+Every release is built by `.github/workflows/release.yml` from a tag on `main` checked by [the signed-tag gate](#the-signed-tag-gate) (signature checks are deferred until a hardware key is listed, [decision 0072](decisions/0072-defer-the-signed-tag-gate.md)), with nothing cached:
 
 | File | What it is |
 | --- | --- |
@@ -65,10 +65,10 @@ In `.github/workflows/release.yml`, the release job builds pinned `erofs-utils` 
 ## Steps to release
 
 1. Make sure `main` is green in CI and the end-to-end tests pass (`just e2e`).
-2. Make sure that `.github/tag-signers` on `main` lists your tag key ([set up your tag key](#set-up-your-tag-key)).
+2. The signed-tag gate is currently deferred until the first key is listed in `.github/tag-signers` on `main` ([decision 0072](decisions/0072-defer-the-signed-tag-gate.md)). Once a key is listed there, make sure your tag key is in that file ([set up your tag key](#set-up-your-tag-key)).
 3. Remove each old name whose end has passed: its row in `internal/cli/deprecated.go`, and the code that keeps the old form working. Add an old command name to the synonyms in `internal/cli/errors.go`, so that a user who types it gets "Did you mean" ([CLI spec, section 3](cli-spec.md#3-old-names-and-warnings-c5-c6-c7)). Add an old flag to `flagSynonyms` in the same file. When this release adds a warning, set the release's day in `releaseDays` in the same file: the 12 months of its old forms start that day. Then refresh the stored release schemas with `go run ./cmd/schemacheck -update -release vX.Y.Z` (pass `-allow-breaking` only when removing a schema version whose deprecation window has passed) and run `just docs`, because each reference page lists its old names with their end.
 4. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, and add a new empty `## [Unreleased]` above it. The release notes are taken from this section (`scripts/release-notes.sh`), so write them for users and keep the section well under GitHub's 125,000-character release body limit (`scripts/release-notes.sh` truncates at 120,000 characters and links to `CHANGELOG.md` if a section still exceeds it).
-5. Commit ("Release X.Y.Z") on a branch, open a pull request, and merge it when CI passes: `main` takes changes only through a pull request ([decision 0023](decisions/0023-protect-main.md)). Then sign a tag on the merged commit with your tag key, check it, and push it. Touch the key when it asks:
+5. Commit ("Release X.Y.Z") on a branch, open a pull request, and merge it when CI passes: `main` takes changes only through a pull request ([decision 0023](decisions/0023-protect-main.md)). Then tag the merged commit and push it. While `.github/tag-signers` lists no key, make an annotated tag (`git tag -a vX.Y.Z -m "X.Y.Z"`). Once a hardware key is listed in `.github/tag-signers`, sign the tag with your key, check it, and push it (touch the key when it asks):
 
    ```sh
    git switch main && git pull --ff-only
@@ -95,15 +95,20 @@ In `.github/workflows/release.yml`, the release job builds pinned `erofs-utils` 
 
 ## The signed-tag gate
 
-The release job builds only from a tag that a maintainer signed with a key from the list on `main` ([decision 0041](decisions/0041-a-signed-tag-release-gate.md)). Right after the checkout, the job fetches `main` and runs `main`'s copy of `scripts/verify-tag.sh`, before any build step. It never runs the tagged commit's copy, so a tag cannot bring its own gate. Any failure stops the job there. Both fetches use no token, on purpose. This repository is public, and a token in the gate would be one more secret that a tag's run can reach. A private fork must give the gate's fetch a read-only token, and remove it before the build. The script does these checks, in this order:
+The release job runs `main`'s copy of `scripts/verify-tag.sh` right after the checkout, before any build step ([decisions 0041](decisions/0041-a-signed-tag-release-gate.md) and [0072](decisions/0072-defer-the-signed-tag-gate.md)). It never runs the tagged commit's copy, so a tag cannot bring its own gate. Any failure stops the job there. Both fetches use no token, on purpose. This repository is public, and a token in the gate would be one more secret that a tag's run can reach. A private fork must give the gate's fetch a read-only token, and remove it before the build.
+
+The hardware-key signature check is currently deferred because `.github/tag-signers` on `main` lists no key yet ([decision 0072](decisions/0072-defer-the-signed-tag-gate.md)). While the file lists no key, the gate prints a GitHub Actions notice and still requires that the tag names the commit this job checked out and that the commit is on `main`. Merging a pull request that adds the first hardware key line to `.github/tag-signers` turns signature enforcement on automatically.
+
+The script runs these checks, in this order:
 
 1. The tag's name does not start with `-`, and the runner has git 2.34 or later and OpenSSH 8.8 or later.
 2. It fetches `main` and the tag again.
-3. The tag is an annotated tag, not a lightweight one.
-4. It reads `.github/tag-signers` from `main`, never from the tag, so a tag cannot bring its own key. Each line that is not a comment must be a hardware key with `namespaces="git"`.
-5. The tag's last signature block is an SSH signature, and `git verify-tag` finds a good signature by a key in that file.
-6. The signed tag was made for this name, not for an older release.
-7. The tag names a commit, the same commit that the job checked out, and that commit is on `main`.
+3. It reads `.github/tag-signers` from `main`, never from the tag, so a tag cannot bring its own key or empty the list. Each line that is not a comment must be a hardware key with `namespaces="git"`.
+4. When `.github/tag-signers` lists at least one key:
+   - The tag is an annotated tag, not a lightweight one.
+   - The tag's last signature block is an SSH signature, and `git verify-tag` finds a good signature by a key in that file.
+   - The signed tag was made for this name, not for an older release.
+5. The tag names a commit, the same commit that the job checked out, and that commit is on `main`. When `.github/tag-signers` lists no key yet, the script prints the `decision 0072` notice here and passes.
 
 The checkout is pinned at v6.0.2 or later, as [spec 20.7](isolation-spec.md#207-a-signed-tag-release-gate-p44) asks. The gate fetches the tag again, so it does not rely on the checkout's copy.
 
@@ -112,6 +117,8 @@ GoReleaser then builds the tag that the gate checked. The job sets `GORELEASER_C
 `scripts/test-verify-tag.sh` tests each case in a temporary repository, with throwaway keys. It runs the gate's step as `release.yml` has it. `just test` and CI's `test` job run it. Never push a tag to test the gate.
 
 ### Set up your tag key
+
+The signed-tag gate is currently deferred ([decision 0072](decisions/0072-defer-the-signed-tag-gate.md)). Merging a pull request that adds the first hardware key line to `.github/tag-signers` turns it on.
 
 Each maintainer signs release tags with a hardware key, which needs a touch for each signature. The release job needs only the public key. You need OpenSSH 8.8 or later and git 2.34 or later. The steps use a key file of its own, `~/.ssh/id_ed25519_sk_tags`, so that they do not overwrite a key you have.
 
@@ -148,8 +155,8 @@ Each maintainer signs release tags with a hardware key, which needs a touch for 
    echo "you@example.com namespaces=\"git\" $(cut -d' ' -f1,2 ~/.ssh/id_ed25519_sk_tags.pub)" >> .github/tag-signers
    ```
 
-6. For the first key, delete the comment "No key is listed yet" and the line after it from the file.
-7. Open a pull request to `main` with the file.
+6. For the first key, delete the comment "No key is listed yet" and the lines after it from the file.
+7. Open a pull request to `main` with the file. Merging this pull request turns the signed-tag gate on.
 
 A key counts only after its pull request merges. To retire a key, remove its line the same way.
 
@@ -162,9 +169,9 @@ On a tag push, the release job checks out the tagged commit. The workflow file p
 
 The gate needs three repository settings, which the owner sets once. The gate does not check them:
 
-- **A tag ruleset** on `refs/tags/v*` that lets only the owner create, move or delete those tags.
-- **Branch protection on `main`**, so that commits reach it only through reviewed pull requests ([decision 0023](decisions/0023-protect-main.md)).
-- **The `release` environment**, which holds the release secrets. Only the gated release job names it, so a workflow from before the gate reads an empty release key.
+- **A tag ruleset** on `refs/tags/v*` that lets only the owner's account create, move or delete those tags (in place).
+- **Branch protection on `main`**, so that commits reach it only through pull requests ([decision 0023](decisions/0023-protect-main.md), in place).
+- **The `release` environment**, restricted to `v*` tags (in place), which holds the release secrets once `RELEASE_SSH_KEY` is rotated into it. Until that rotation happens, `RELEASE_SSH_KEY` still lives in the repository's secrets (deferred alongside [decision 0072](decisions/0072-defer-the-signed-tag-gate.md)).
 
 With all three, only the owner's account can push a release tag, and only reviewed commits reach `main`. The check that the tagged commit is on `main` catches a tag on an unreviewed branch by mistake. It does not stop a person who can change the workflow in the tagged commit.
 
@@ -172,31 +179,30 @@ A tag on a commit from before the gate still runs. It makes a draft release with
 
 ### Set up the release environment
 
-Until you do this, the gated job reads the release key from the repository's secrets, and so can a workflow from before the gate. A stolen token could push a branch made from a commit before the gate, change only Go code, and tag it. That commit's `release.yml` would then sign the build with the release key. Only a key that old workflows cannot read closes this.
+The `release` environment (restricted to `v*` tags) now exists, but rotating `RELEASE_SSH_KEY` out of the repository's secrets is deferred. Until you run this rotation, the gated job reads the release key from the repository's secrets, and so can a workflow from before the gate. A stolen token could push a branch made from a commit before the gate, change only Go code, and tag it. That commit's `release.yml` would then sign the build with the release key. Only a key that old workflows cannot read closes this.
 
 The release key exists only as the secret `RELEASE_SSH_KEY` ([decision 0017](decisions/0017-release-signatures.md)), and GitHub never shows a secret again. So the move is a rotation to a new key. It has two steps, so that `install.sh` and the client can always check the latest release.
 
 **Step A: list both keys, and release with the new one.**
 
-1. In the repository's **Settings**, open **Environments**, and make an environment named `release`.
-2. Under **Deployment branches and tags**, choose **Selected branches and tags**, and add a tag rule for `v*`.
-3. Make the new release key in the git-ignored `private/` folder. The private key never enters the checkout's tracked tree:
+1. Confirm that the `release` environment under **Settings → Environments** restricts **Deployment branches and tags** to `v*` tags (already set).
+2. Make the new release key in the git-ignored `private/` folder. The private key never enters the checkout's tracked tree:
 
    ```sh
    mkdir -p private
    ssh-keygen -t ed25519 -N '' -C release -f private/release-key
    ```
 
-4. Store it as the `release` environment's secret `RELEASE_SSH_KEY`, and delete the private key at once, before any pull request. The `&&` deletes it only when the upload worked. If the upload fails, the key stays: run the command again.
+3. Store it as the `release` environment's secret `RELEASE_SSH_KEY`, and delete the private key at once, before any pull request. The `&&` deletes it only when the upload worked. If the upload fails, the key stays: run the command again.
 
    ```sh
    gh secret set RELEASE_SSH_KEY --env release < private/release-key && rm private/release-key
    ```
 
-5. Delete `RELEASE_SSH_KEY` from the repository's secrets, under **Settings**, then **Secrets and variables**, then **Actions**. A workflow from before the gate then reads an empty key.
-6. In one pull request, add the new public key from `private/release-key.pub` as a second `release` line, beside the old one. It goes in `.github/release-signers`, in `RELEASE_SIGNERS` in `install.sh`, and in `Signers` in `internal/release/release.go`. A test keeps the three lists equal. Merge it. A release before this merges fails safely, because the job checks its signature against `.github/release-signers`.
-7. Publish the next release as usual. The environment's key signs it. Both keys are listed, so `install.sh` and the client accept the older releases and the new one. Say in its notes that a new key signs it, as 0017 asks.
-8. When the tap repository exists, add `HOMEBREW_TAP_TOKEN` to the `release` environment, never to the repository.
+4. Delete `RELEASE_SSH_KEY` from the repository's secrets, under **Settings**, then **Secrets and variables**, then **Actions**. A workflow from before the gate then reads an empty key.
+5. In one pull request, add the new public key from `private/release-key.pub` as a second `release` line, beside the old one. It goes in `.github/release-signers`, in `RELEASE_SIGNERS` in `install.sh`, and in `Signers` in `internal/release/release.go`. A test keeps the three lists equal. Merge it. A release before this merges fails safely, because the job checks its signature against `.github/release-signers`.
+6. Publish the next release as usual. The environment's key signs it. Both keys are listed, so `install.sh` and the client accept the older releases and the new one. Say in its notes that a new key signs it, as 0017 asks.
+7. When the tap repository exists, add `HOMEBREW_TAP_TOKEN` to the `release` environment, never to the repository.
 
 **Step B: drop the old key.** After that release is published, a later pull request removes the old key's line from the same three places. Then delete `private/release-key.pub`. From then on, `install.sh` accepts only releases signed by the new key. A release from before the rotation needs the old key, as 0017 says.
 

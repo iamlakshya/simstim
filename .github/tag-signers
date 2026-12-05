@@ -1,6 +1,6 @@
-# The keys that may sign a release tag (decision 0041). The release job reads
-# this file from main, never from the tag, and builds only from an annotated
-# tag that one of these keys signed (scripts/verify-tag.sh).
+# The keys that may sign a release tag (decisions 0041 and 0072). The release
+# job reads this file from main, never from the tag, and builds only from an
+# annotated tag that one of these keys signed (scripts/verify-tag.sh).
 #
 # One line for each maintainer's key, in the allowed signers format of
 # ssh-keygen, with the namespace "git":
@@ -13,5 +13,7 @@
 # Check a tag by hand, before you push it:
 #   git -c gpg.ssh.allowedSignersFile=.github/tag-signers verify-tag vX.Y.Z
 #
-# No key is listed yet. Until the owner adds the line of their hardware key,
-# the release job refuses every tag.
+# No key is listed yet, so the signed-tag gate is deferred (decision 0072):
+# the release job prints a notice and still checks that the tagged commit is
+# on main and matches the checkout. Adding the first key line through a pull
+# request to main turns the signed-tag gate on.
