@@ -4,16 +4,66 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/provider"
 )
+
+// startFakeSSH starts a loopback TCP listener that drops the first rejectFirst
+// connections without sending a banner (simulating Lima's hostagent forwarding
+// before guest sshd is ready) and writes an SSH banner to subsequent ones.
+func startFakeSSH(t *testing.T, rejectFirst int32) (port int, hits *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits = &atomic.Int32{}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			n := hits.Add(1)
+			if n > rejectFirst {
+				_, _ = c.Write([]byte("SSH-2.0-OpenSSH_test\r\n"))
+			}
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		wg.Wait()
+	})
+	return ln.Addr().(*net.TCPAddr).Port, hits
+}
+
+// closedLoopbackPort returns a loopback TCP port that refuses connections.
+func closedLoopbackPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
 
 // autostartFakeLimactl handles list/create/start/stop/delete/autostart for macOS autostart tests.
 const autostartFakeLimactl = `#!/bin/sh
@@ -26,7 +76,18 @@ list)
     [ -f "$f" ] || continue
     i=${f##*/inst-}
     st=$(cat "$f")
-    printf '{"name":"%s","status":"%s","dir":"%s/dir-%s","vmType":"vz","sshConfigFile":"%s/ssh-%s","config":{"networkOpts":{"hostLoopback":false},"nestedVirtualization":false}}\n' "$i" "$st" "$FAKE_DIR" "$i" "$FAKE_DIR" "$i"
+    port=${FAKE_SSH_PORT:-0}
+    if [ -f "$FAKE_DIR/port-$i" ]; then
+      port=$(cat "$FAKE_DIR/port-$i")
+    fi
+    if [ "$st" = Running ] && [ -f "$FAKE_DIR/delay-port-$i" ]; then
+      # First Running list after boot autostart reports the refused port, then switches
+      # to the live port so tests cover Connection refused -> ready recovery.
+      next=$(cat "$FAKE_DIR/delay-port-$i")
+      mv "$FAKE_DIR/delay-port-$i" "$FAKE_DIR/port-$i"
+      [ -f "$FAKE_DIR/ssh-$i" ] && printf 'Host lima-%s\n  Port %s\n' "$i" "$next" > "$FAKE_DIR/ssh-$i"
+    fi
+    printf '{"name":"%s","status":"%s","dir":"%s/dir-%s","vmType":"vz","sshAddress":"127.0.0.1","sshLocalPort":%s,"sshConfigFile":"%s/ssh-%s","config":{"networkOpts":{"hostLoopback":false},"nestedVirtualization":false}}\n' "$i" "$st" "$FAKE_DIR" "$i" "$port" "$FAKE_DIR" "$i"
   done ;;
 create)
   inst=""
@@ -87,6 +148,9 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 	t.Setenv("DAEMON_DIR", daemonDir)
 	t.Setenv("AGENT_DIR", agentDir)
 
+	sshPort, sshHits := startFakeSSH(t, 1)
+	t.Setenv("FAKE_SSH_PORT", strconv.Itoa(sshPort))
+
 	origOS := goos
 	origDaemon, origAgent := daemonPlistDir, agentPlistDir
 	origSudo, origPoll := sudoAvailable, bootWaitPoll
@@ -128,13 +192,16 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 		t.Error("failed autostart left orphan VM behind")
 	}
 
-	// 2. Implicit boot without sudo -> falls back to login LaunchAgent, prints boot command.
+	// 2. Implicit boot without sudo -> falls back to login LaunchAgent, waits for SSH, prints boot command.
 	var out bytes.Buffer
 	hLogin, err := p.Create(ctx, provider.Request{
 		Name: "maclogin", Autostart: AutostartBoot, AutostartExplicit: false, Out: &out,
 	})
 	if err != nil {
 		t.Fatalf("Create fallback to login: %v", err)
+	}
+	if sshHits.Load() < 2 {
+		t.Errorf("login autostart did not retry until SSH banner answered (hits=%d)", sshHits.Load())
 	}
 	if hLogin.Machine.Autostart != AutostartLogin {
 		t.Fatalf("Autostart = %q, want login", hLogin.Machine.Autostart)
@@ -157,13 +224,39 @@ func TestAutostartLifecycleAndDoctorCheck(t *testing.T) {
 		t.Error("Destroy left LaunchAgent plist behind")
 	}
 
-	// 3. Boot with sudo available -> stops VM, enables boot LaunchDaemon, waits for Running.
+	// 3. Boot with sudo available -> stops VM, enables boot LaunchDaemon, waits through
+	// Connection refused and pre-banner EOF until SSH answers.
 	sudoAvailable = func(context.Context) bool { return true }
+	bootPort, bootHits := startFakeSSH(t, 1)
+	refusedPort := closedLoopbackPort(t)
+	bootInst := provider.MachineName("macboot")
+	if err := os.WriteFile(filepath.Join(root, "port-"+bootInst), []byte(strconv.Itoa(refusedPort)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "delay-port-"+bootInst), []byte(strconv.Itoa(bootPort)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ssh-"+bootInst), []byte(fmt.Sprintf("Host lima-%s\n  Port %d\n", bootInst, refusedPort)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	hBoot, err := p.Create(ctx, provider.Request{
 		Name: "macboot", Autostart: AutostartBoot, AutostartExplicit: true,
 	})
 	if err != nil {
 		t.Fatalf("Create boot: %v", err)
+	}
+	if bootHits.Load() < 2 {
+		t.Errorf("boot autostart did not wait for SSH banner after refused port + EOF (hits=%d)", bootHits.Load())
+	}
+	// Provider.WaitReady confirms SSH answers and refreshes SSHConfig.
+	stale := hBoot
+	stale.SSHConfig = ""
+	readyHost, err := p.WaitReady(ctx, stale)
+	if err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	if readyHost.SSHConfig != hBoot.SSHConfig {
+		t.Errorf("WaitReady SSHConfig = %q, want %q", readyHost.SSHConfig, hBoot.SSHConfig)
 	}
 	if hBoot.Machine.Autostart != AutostartBoot || autostartState(hBoot.Machine.ID) != AutostartBoot {
 		t.Fatalf("boot state = %q / %q", hBoot.Machine.Autostart, autostartState(hBoot.Machine.ID))
@@ -261,22 +354,94 @@ func TestWaitRunningBoundsHungList(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	origTimeout, origPoll := bootWaitTimeout, bootWaitPoll
+	origTimeout, origPoll, origProbe := bootWaitTimeout, bootWaitPoll, sshProbeTimeout
 	bootWaitTimeout = 150 * time.Millisecond
 	bootWaitPoll = 10 * time.Millisecond
+	sshProbeTimeout = 40 * time.Millisecond
 	t.Cleanup(func() {
-		bootWaitTimeout, bootWaitPoll = origTimeout, origPoll
+		bootWaitTimeout, bootWaitPoll, sshProbeTimeout = origTimeout, origPoll, origProbe
 	})
 
 	start := time.Now()
-	err := waitRunning(context.Background(), "hung-vm")
+	_, err := waitReady(context.Background(), "hung-vm", "after enabling autostart")
 	elapsed := time.Since(start)
 	var ue *client.UserError
-	if !errors.As(err, &ue) || ue.Code != "lima_autostart" {
-		t.Fatalf("waitRunning = %+v, want lima_autostart", err)
+	if !errors.As(err, &ue) || ue.Code != "lima_autostart" || ue.Hint == "" {
+		t.Fatalf("waitReady(hung list) = %+v, want lima_autostart with Try hint", err)
 	}
 	if elapsed > 2*time.Second {
-		t.Fatalf("waitRunning took %v, did not bound stuck limactl list", elapsed)
+		t.Fatalf("waitReady took %v, did not bound stuck limactl list", elapsed)
+	}
+
+	// Running VM whose SSH port refuses connections -> times out with lima_autostart + Try hint.
+	refusedPort := closedLoopbackPort(t)
+	refusedScript := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = list ]; then printf '{\"name\":\"refused-vm\",\"status\":\"Running\",\"sshAddress\":\"127.0.0.1\",\"sshLocalPort\":%d,\"sshConfigFile\":\"/tmp/nonexistent-ssh-cfg\"}\\n'; fi\n", refusedPort)
+	if err := os.WriteFile(filepath.Join(binDir, "limactl"), []byte(refusedScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = waitReady(context.Background(), "refused-vm", "after enabling autostart")
+	if !errors.As(err, &ue) || ue.Code != "lima_autostart" || !strings.Contains(ue.Msg, "SSH") || ue.Hint == "" {
+		t.Fatalf("waitReady(refused SSH) = %+v, want lima_autostart mentioning SSH with Try hint", err)
+	}
+
+	// Running VM whose SSH port accepts TCP but never sends a banner -> bounded timeout + Try hint.
+	silentLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var silentWG sync.WaitGroup
+	var accepted []net.Conn
+	var accMu sync.Mutex
+	silentWG.Add(1)
+	go func() {
+		defer silentWG.Done()
+		for {
+			c, aerr := silentLn.Accept()
+			if aerr != nil {
+				return
+			}
+			accMu.Lock()
+			accepted = append(accepted, c)
+			accMu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = silentLn.Close()
+		silentWG.Wait()
+		accMu.Lock()
+		for _, c := range accepted {
+			_ = c.Close()
+		}
+		accMu.Unlock()
+	})
+	silentPort := silentLn.Addr().(*net.TCPAddr).Port
+	silentScript := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = list ]; then printf '{\"name\":\"silent-vm\",\"status\":\"Running\",\"sshAddress\":\"127.0.0.1\",\"sshLocalPort\":%d,\"sshConfigFile\":\"/tmp/nonexistent-ssh-cfg\"}\\n'; fi\n", silentPort)
+	if err := os.WriteFile(filepath.Join(binDir, "limactl"), []byte(silentScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	_, err = waitReady(context.Background(), "silent-vm", "after enabling autostart")
+	if !errors.As(err, &ue) || ue.Code != "lima_autostart" || !strings.Contains(ue.Msg, "SSH") || ue.Hint == "" {
+		t.Fatalf("waitReady(silent SSH) = %+v, want lima_autostart mentioning SSH with Try hint", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("waitReady(silent SSH) took %v, did not bound hung banner read", time.Since(start))
+	}
+
+	// Stale ssh.config port blocks readiness until ssh.config matches sshLocalPort.
+	livePort, _ := startFakeSSH(t, 0)
+	staleCfg := filepath.Join(t.TempDir(), "ssh.config")
+	if err := os.WriteFile(staleCfg, []byte(fmt.Sprintf("Host lima-stale-vm\n  Port %d\n", refusedPort)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sshConfigPortMatch(staleCfg, livePort) {
+		t.Fatalf("sshConfigPortMatch returned true for stale port %d vs live port %d", refusedPort, livePort)
+	}
+	if err := os.WriteFile(staleCfg, []byte(fmt.Sprintf("Host lima-stale-vm\n  Port %d\n", livePort)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !sshConfigPortMatch(staleCfg, livePort) {
+		t.Fatalf("sshConfigPortMatch returned false after ssh.config matched port %d", livePort)
 	}
 }
 

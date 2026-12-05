@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
 	"github.com/iamlakshya/simstim/internal/client/clienttest"
 	"github.com/iamlakshya/simstim/internal/provider"
@@ -16,13 +18,16 @@ import (
 )
 
 type captureLocalProvider struct {
-	got provider.Request
-	m   *clienttest.Machine
+	got         provider.Request
+	m           *clienttest.Machine
+	createCalls int
+	waitReady   func(context.Context, client.Host) (client.Host, error)
 }
 
 func (p *captureLocalProvider) Name() string { return "fake" }
 
 func (p *captureLocalProvider) Create(_ context.Context, req provider.Request) (client.Host, error) {
+	p.createCalls++
 	p.got = req
 	id := provider.MachineName(req.Name)
 	return client.Host{
@@ -38,6 +43,25 @@ func (p *captureLocalProvider) Create(_ context.Context, req provider.Request) (
 }
 
 func (p *captureLocalProvider) Open(client.Host) (client.Lifecycle, error) { return p.m, nil }
+
+func (p *captureLocalProvider) WaitReady(ctx context.Context, h client.Host) (client.Host, error) {
+	if p.waitReady != nil {
+		return p.waitReady(ctx, h)
+	}
+	return h, nil
+}
+
+type failingTransport struct {
+	client.Transport
+	runErr error
+}
+
+func (f *failingTransport) Run(ctx context.Context, remote string, stdin io.Reader) ([]byte, error) {
+	if f.runErr != nil {
+		return nil, f.runErr
+	}
+	return f.Transport.Run(ctx, remote, stdin)
+}
 
 func TestHostAddLocalValidation(t *testing.T) {
 	newTestHost(t)
@@ -126,6 +150,121 @@ func TestHostAddLocalCreatesAndConnects(t *testing.T) {
 	}
 	if !strings.Contains(out, "Sandboxes on mac:") {
 		t.Errorf("stderr lacks Sandboxes block:\n%s", out)
+	}
+}
+
+func TestHostAddLocalResumesHalfDoneSetup(t *testing.T) {
+	m, tr := withFake(t, nil)
+	tr.Features = []string{"sandbox"}
+	tr.Answers = map[string]any{
+		"sandbox.probe": api.CapProbe{
+			OS:           "linux",
+			Arch:         "arm64",
+			Kernel:       "6.12.0",
+			Bwrap:        true,
+			BwrapVersion: "0.11.0",
+			LandlockABI:  4,
+			Seccomp:      true,
+			UserNS:       true,
+			Walls:        []api.WallProbe{{Driver: "process", Level: "process", OK: true, Version: "0.11.0"}},
+		},
+	}
+	waitReadyCalled := false
+	cp := &captureLocalProvider{
+		m: m,
+		waitReady: func(_ context.Context, h client.Host) (client.Host, error) {
+			waitReadyCalled = true
+			h.SSHConfig = "/refreshed/lima/ssh.config"
+			return h, nil
+		},
+	}
+
+	origCheck, origSizing, origPin, origProv := checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider
+	t.Cleanup(func() {
+		checkLocalMac, localMacSizing, ensurePinnedLima, localMacProvider = origCheck, origSizing, origPin, origProv
+	})
+	checkLocalMac = func(context.Context) error { return nil }
+	localMacSizing = func(context.Context) (int, int, error) { return 2, 4, nil }
+	ensurePinnedLima = func(context.Context, io.Writer) (string, error) { return "/fake/lima/2.3.0/bin/limactl", nil }
+	localMacProvider = func() provider.Provider { return cp }
+
+	// 1. First run creates the VM and saves mac in hosts.toml, then fails to reach SSH.
+	ft := &failingTransport{
+		Transport: tr,
+		runErr:    errors.New("ssh: connect to host 127.0.0.1 port 53980: Connection refused"),
+	}
+	m.T = ft
+	gotErr, code := lineErr(t, "host", "add", "mac", "--local", "--trusted=false", "--yes")
+	if code == 0 {
+		t.Fatal("first host add --local succeeded despite unreachable SSH")
+	}
+	wantHint := brand.Name + " host add mac --local, or " + brand.Name + " host rm mac --destroy"
+	for _, want := range []string{"mac was created, but setting it up failed:", wantHint} {
+		if !strings.Contains(gotErr, want) {
+			t.Errorf("first failure missing %q:\n%s", want, gotErr)
+		}
+	}
+	if cp.createCalls != 1 {
+		t.Fatalf("createCalls = %d, want 1", cp.createCalls)
+	}
+	half, err := client.FindHost("mac")
+	if err != nil {
+		t.Fatalf("FindHost(mac) after half-done setup: %v", err)
+	}
+	if half.WallFloor != "" || half.Prepared != nil || half.Trusted {
+		t.Fatalf("half-done saved host = %+v, want empty floor/Prepared and Trusted=false", half)
+	}
+
+	// 2. Re-running the hinted command wakes a stopped VM, waits for SSH, skips Create,
+	// preserves Trusted=false, and finishes setup cleanly.
+	ft.runErr = nil
+	if err := m.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	out := okSaid(t, "host", "add", "mac", "--local", "--label", "place=desk", "--yes")
+	if cp.createCalls != 1 {
+		t.Fatalf("resume called Create again (createCalls=%d)", cp.createCalls)
+	}
+	if !waitReadyCalled {
+		t.Error("resume did not call WaitReady on provider")
+	}
+	if !slices.Contains(m.Calls(), "start") {
+		t.Errorf("resume did not start stopped VM (calls=%v)", m.Calls())
+	}
+	if !strings.Contains(out, "Resuming setup for mac") || !strings.Contains(out, "Added this Mac as mac in ") {
+		t.Errorf("resume output unexpected:\n%s", out)
+	}
+	done, err := client.FindHost("mac")
+	if err != nil {
+		t.Fatalf("FindHost(mac) after resume: %v", err)
+	}
+	if done.WallFloor != "process" || done.Prepared == nil || done.Trusted || done.Labels["place"] != "desk" || done.SSHConfig != "/refreshed/lima/ssh.config" {
+		t.Errorf("resumed host = %+v", done)
+	}
+
+	// 3. Conflicting non-local host still fails with host_exists and a --local hint.
+	if err := client.SaveHost(context.Background(), client.Host{Name: "plainbox", SSH: "me@plainbox.example"}); err != nil {
+		t.Fatal(err)
+	}
+	gotExist, code := lineErr(t, "host", "add", "plainbox", "--local", "--yes")
+	if code == 0 || !strings.Contains(gotExist, "there is already a host called plainbox") || !strings.Contains(gotExist, brand.Name+" host add --local <another-name>") {
+		t.Fatalf("existing SSH host = (%d, %q)", code, gotExist)
+	}
+
+	// 4. Saved local host whose VM was deleted reports machine_missing with recovery hint.
+	goneM := clienttest.NewMachine(client.MachineMissing, tr)
+	cp.m = goneM
+	goneID := provider.MachineName("gone")
+	if err := client.SaveHost(context.Background(), client.Host{
+		Name:    "gone",
+		SSH:     "lima-" + goneID,
+		Machine: &client.Machine{Provider: "fake", ID: goneID, IdleStop: "never"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotGone, code := lineErr(t, "host", "add", "gone", "--local", "--yes")
+	if code == 0 || !strings.Contains(gotGone, "machine "+goneID+" is missing") || !strings.Contains(gotGone, brand.Name+" host rm gone") {
+		t.Fatalf("missing machine = (%d, %q)", code, gotGone)
 	}
 }
 

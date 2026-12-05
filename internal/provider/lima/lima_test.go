@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/client"
@@ -545,11 +546,16 @@ func TestCreateRollsBackOnStartCleanupFailureAndFinalLookupErrors(t *testing.T) 
 			agentDir := t.TempDir()
 			t.Setenv("FAKE_AGENT_DIR", agentDir)
 			oldAgent, oldDaemon := agentPlistDir, daemonPlistDir
+			oldTimeout, oldPoll := bootWaitTimeout, bootWaitPoll
 			agentPlistDir = func() (string, error) { return agentDir, nil }
 			daemonPlistDir = func() string { return t.TempDir() }
+			bootWaitTimeout = 80 * time.Millisecond
+			bootWaitPoll = 10 * time.Millisecond
 			t.Cleanup(func() {
 				agentPlistDir = oldAgent
 				daemonPlistDir = oldDaemon
+				bootWaitTimeout = oldTimeout
+				bootWaitPoll = oldPoll
 			})
 
 			_, err := Provider{}.Create(context.Background(), provider.Request{Name: "dev", Autostart: AutostartLogin})

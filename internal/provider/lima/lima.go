@@ -52,6 +52,7 @@ type instance struct {
 	Dir           string `json:"dir"`
 	VMType        string `json:"vmType"`
 	SSHConfigFile string `json:"sshConfigFile"`
+	SSHAddress    string `json:"sshAddress"`
 	SSHLocalPort  int    `json:"sshLocalPort"`
 	CPUs          int    `json:"cpus"`
 	Memory        int64  `json:"memory"`
@@ -260,6 +261,22 @@ func sshAlias(inst string) string { return "lima-" + inst }
 // Open returns the lifecycle of a VM this provider made.
 func (Provider) Open(h client.Host) (client.Lifecycle, error) {
 	return &vm{h: h, inst: h.Machine.ID}, nil
+}
+
+// WaitReady waits until h's Lima VM is running and its SSH port answers,
+// returning h with its refreshed SSHConfig path.
+func (Provider) WaitReady(ctx context.Context, h client.Host) (client.Host, error) {
+	if h.Machine == nil || h.Machine.ID == "" {
+		return h, nil
+	}
+	in, err := waitReady(ctx, h.Machine.ID, "")
+	if err != nil {
+		return client.Host{}, err
+	}
+	if in != nil && in.SSHConfigFile != "" {
+		h.SSHConfig = in.SSHConfigFile
+	}
+	return h, nil
 }
 
 type vm struct {

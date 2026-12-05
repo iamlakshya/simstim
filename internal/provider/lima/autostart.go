@@ -1,13 +1,18 @@
 package lima
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
@@ -24,13 +29,15 @@ const (
 	AutostartName = "autostart"
 )
 
-// Test hooks for launchd plist locations and sudo availability.
+// Test hooks for launchd plist locations, sudo availability and SSH readiness.
 var (
 	daemonPlistDir  = func() string { return "/Library/LaunchDaemons" }
 	agentPlistDir   = defaultAgentPlistDir
 	sudoAvailable   = checkSudoNonInteractive
 	bootWaitTimeout = 2 * time.Minute
 	bootWaitPoll    = time.Second
+	sshProbeTimeout = 2 * time.Second
+	probeSSHReady   = probeSSH
 )
 
 func defaultAgentPlistDir() (string, error) {
@@ -136,7 +143,8 @@ func EnableAutostart(ctx context.Context, out io.Writer, inst, mode string, expl
 				Code: "lima_autostart",
 			}
 		}
-		if err := waitRunning(ctx, inst); err != nil {
+		fmt.Fprintf(out, "  Waiting for %s SSH…\n", inst)
+		if _, err := waitReady(ctx, inst, "after enabling autostart"); err != nil {
 			return "", err
 		}
 		fmt.Fprintf(out, "  ✓ autostart: starts at boot (LaunchDaemon via limactl autostart)\n")
@@ -150,6 +158,9 @@ func EnableAutostart(ctx context.Context, out io.Writer, inst, mode string, expl
 			Hint: fmt.Sprintf("Run %s autostart enable --condition=login --keep-alive %s.", client.ShellQuote(bin), client.ShellQuote(inst)),
 			Code: "lima_autostart",
 		}
+	}
+	if _, err := waitReady(ctx, inst, "after enabling autostart"); err != nil {
+		return "", err
 	}
 	fmt.Fprintf(out, "  ✓ autostart: starts at login (LaunchAgent via limactl autostart)\n")
 	return AutostartLogin, nil
@@ -271,36 +282,123 @@ func runAutostart(ctx context.Context, out io.Writer, bin string, interactive bo
 	return nil
 }
 
-func waitRunning(ctx context.Context, inst string) error {
+func waitReady(ctx context.Context, inst, after string) (*instance, error) {
 	wctx, cancel := context.WithTimeout(ctx, bootWaitTimeout)
 	defer cancel()
+	var (
+		sawRunning bool
+		lastErr    error
+	)
 	for {
 		in, err := find(wctx, inst)
 		if err == nil && in != nil && state(in.Status) == client.MachineRunning {
-			return nil
+			sawRunning = true
+			switch {
+			case in.SSHConfigFile == "":
+				lastErr = errors.New("no SSH config reported yet")
+			case in.SSHLocalPort <= 0:
+				lastErr = errors.New("no SSH port reported yet")
+			case !sshConfigPortMatch(in.SSHConfigFile, in.SSHLocalPort):
+				lastErr = fmt.Errorf("SSH config does not list port %d yet", in.SSHLocalPort)
+			default:
+				if perr := probeSSHReady(wctx, in.SSHAddress, in.SSHLocalPort); perr == nil {
+					return in, nil
+				} else if lastErr == nil || !errors.Is(perr, context.DeadlineExceeded) {
+					lastErr = perr
+				}
+			}
 		}
 		if wctx.Err() != nil {
-			return waitRunningTimeoutErr(ctx, inst)
+			return nil, waitReadyTimeoutErr(ctx, inst, after, sawRunning, lastErr)
 		}
 		timer := time.NewTimer(bootWaitPoll)
 		select {
 		case <-wctx.Done():
 			timer.Stop()
-			return waitRunningTimeoutErr(ctx, inst)
+			return nil, waitReadyTimeoutErr(ctx, inst, after, sawRunning, lastErr)
 		case <-timer.C:
 		}
 	}
 }
 
-func waitRunningTimeoutErr(ctx context.Context, inst string) error {
+func waitReadyTimeoutErr(ctx context.Context, inst, after string, sawRunning bool, lastErr error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("wait for %s to start: %w", inst, ctx.Err())
 	}
+	suffix := ""
+	if after != "" {
+		suffix = " " + after
+	}
+	msg := inst + " did not come back up" + suffix
+	if sawRunning {
+		msg = inst + " did not answer on SSH" + suffix
+		if lastErr != nil {
+			msg = fmt.Sprintf("%s (%v)", msg, lastErr)
+		}
+	}
 	return &client.UserError{
-		Msg:  inst + " did not come back up after enabling autostart",
-		Hint: fmt.Sprintf("Run %s list to check the VM state.", quotedLimaCommand()),
+		Msg:  msg,
+		Hint: fmt.Sprintf("Run %s list to check the VM state, then try again.", quotedLimaCommand()),
 		Code: "lima_autostart",
 	}
+}
+
+// probeSSH dials Lima's forwarded SSH port and waits for sshd's "SSH-" banner.
+// Checking the banner (not just TCP connect) proves guest sshd is accepting
+// connections, not only that Lima's hostagent is listening on loopback.
+func probeSSH(ctx context.Context, addr string, port int) error {
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	if port <= 0 {
+		return errors.New("no SSH port reported yet")
+	}
+	pctx, cancel := context.WithTimeout(ctx, sshProbeTimeout)
+	defer cancel()
+	d := &net.Dialer{Timeout: sshProbeTimeout}
+	conn, err := d.DialContext(pctx, "tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
+	if err != nil {
+		return fmt.Errorf("dial SSH: %w", err)
+	}
+	defer conn.Close()
+	if deadline, ok := pctx.Deadline(); ok {
+		_ = conn.SetReadDeadline(deadline)
+	}
+	stop := context.AfterFunc(pctx, func() { _ = conn.Close() })
+	defer stop()
+	var banner [4]byte
+	if _, err := io.ReadFull(conn, banner[:]); err != nil {
+		return fmt.Errorf("read SSH banner: %w", err)
+	}
+	if string(banner[:]) != "SSH-" {
+		return fmt.Errorf("unexpected banner %q on SSH port %d", string(banner[:]), port)
+	}
+	return nil
+}
+
+// sshConfigPortMatch reports whether cfgPath is either not yet on disk or
+// already names port in a Port directive. If Lima reports a new SSHLocalPort
+// before rewriting ssh.config, waitReady keeps polling until ssh.config matches.
+func sshConfigPortMatch(cfgPath string, port int) bool {
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return false
+	}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	sawPort := false
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "Port") {
+			sawPort = true
+			if p, err := strconv.Atoi(fields[1]); err == nil && p == port {
+				return true
+			}
+		}
+	}
+	return !sawPort
 }
 
 func checkSudoNonInteractive(ctx context.Context) bool {
