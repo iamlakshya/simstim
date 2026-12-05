@@ -128,8 +128,7 @@ func TestPullBundleQuarantineReviewAndFallback(t *testing.T) {
 	}
 	gitc(remote, "add", "a.txt")
 	gitc(remote, "commit", "-q", "-m", "base")
-	gitc(local, "clone", "-q", remote, ".")
-	gitc(local, "config", "core.autocrlf", "false")
+	gitc(local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// Commit on feature branch plus an unrequested tag (tag must never cross).
 	gitc(remote, "checkout", "-q", "-b", "feature")

@@ -342,6 +342,9 @@ func PullLegacySSH(ctx context.Context, h Host, s *Session, opt PullBundleOption
 }
 
 func runLegacySSHFetch(ctx context.Context, localRepo, sshCmd, remoteURL, refspec, hostName, sshTarget string, maxBytes int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	fetchCtx, cancelFetch := context.WithCancel(ctx)
 	defer cancelFetch()
 

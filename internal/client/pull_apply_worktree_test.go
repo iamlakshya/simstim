@@ -24,12 +24,13 @@ func TestAllowForceIfLastQuarantineSurvivesDeclinedStage(t *testing.T) {
 	remote := t.TempDir()
 	local := t.TempDir()
 	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
 	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("base\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pullTestGit(t, remote, "add", "a.txt")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
-	pullTestGit(t, local, "clone", "-q", remote, ".")
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	tr := &fakeDirtyBundleTransport{repoDir: remote, branch: "main"}
 	h := Host{Name: "box"}
@@ -118,6 +119,7 @@ func TestPullDiffStatAndApplyIgnorePorcelainGitConfig(t *testing.T) {
 	remote := t.TempDir()
 	local := t.TempDir()
 	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
 	if err := os.MkdirAll(filepath.Join(remote, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +131,7 @@ func TestPullDiffStatAndApplyIgnorePorcelainGitConfig(t *testing.T) {
 	}
 	pullTestGit(t, remote, "add", ".")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
-	pullTestGit(t, local, "clone", "-q", remote, ".")
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// Configure hostile porcelain diff settings in local repo's .git/config.
 	pullTestGit(t, local, "config", "diff.noprefix", "true")
@@ -198,6 +200,7 @@ func TestPullBundleApplyUnstagedAndStagedLocalEdits(t *testing.T) {
 	remote := t.TempDir()
 	local := t.TempDir()
 	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
 	baseF := strings.Join([]string{
 		"line 1", "line 2", "line 3", "line 4", "line 5",
 		"line 6", "line 7", "line 8", "line 9", "line 10",
@@ -213,7 +216,7 @@ func TestPullBundleApplyUnstagedAndStagedLocalEdits(t *testing.T) {
 	}
 	pullTestGit(t, remote, "add", ".")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
-	pullTestGit(t, local, "clone", "-q", remote, ".")
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// Session edits line 10 of f.txt, edits a.txt, and adds other.txt.
 	remoteF := strings.Replace(baseF, "line 10\n", "SESSION LINE 10\n", 1)

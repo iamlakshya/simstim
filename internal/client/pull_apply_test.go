@@ -42,8 +42,7 @@ func TestStagePullBundleComputesDiffStatAndReviewWithoutMovingBranch(t *testing.
 	}
 	pullTestGit(t, remote, "add", "a.txt")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
-	pullTestGit(t, local, "clone", "-q", remote, ".")
-	pullTestGit(t, local, "config", "core.autocrlf", "false")
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// Make 2 commits + 1 binary file + 1 uncommitted flagged .envrc on remote.
 	if err := os.WriteFile(filepath.Join(remote, "a.txt"), []byte("one\ntwo-changed\nthree\nfour\n"), 0o600); err != nil {
@@ -150,8 +149,7 @@ func TestPullBundleApplyCleanThreeWayMergeAndFlaggedRefusal(t *testing.T) {
 	}
 	pullTestGit(t, remote, "add", ".")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
-	pullTestGit(t, local, "clone", "-q", remote, ".")
-	pullTestGit(t, local, "config", "core.autocrlf", "false")
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// Laptop makes a non-overlapping commit on top of main (modifying line 1).
 	localShared := strings.Replace(baseShared, "line 1\n", "LOCAL LINE 1\n", 1)
@@ -283,8 +281,7 @@ func TestPullBundleApplyConflictsExitCode1AndListsFiles(t *testing.T) {
 	}
 	pullTestGit(t, remote, "add", ".")
 	pullTestGit(t, remote, "commit", "-q", "-m", "base")
-	pullTestGit(t, local, "clone", "-q", remote, ".")
-	pullTestGit(t, local, "config", "core.autocrlf", "false")
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// 1. Overlapping edits in a.txt and dir/b.txt -> 3-way conflict listing both files.
 	if err := os.WriteFile(filepath.Join(local, "a.txt"), []byte("local a\n"), 0o600); err != nil {
@@ -407,5 +404,89 @@ func TestParseDiffNumstatZAndApplyConflictPaths(t *testing.T) {
 	}}
 	if got := rev.FlaggedCount(); got != 2 {
 		t.Fatalf("FlaggedCount() = %d, want 2", got)
+	}
+}
+
+// PullBundleOn --apply follows the laptop repo's core.autocrlf setting (just
+// like git apply/merge), so a Windows laptop with core.autocrlf=true and CRLF
+// working-tree files merges cleanly without false apply_dirty errors and keeps
+// CRLF in the working tree while staging LF in the index.
+func TestPullBundleApplyHonoursCoreAutoCRLFTrue(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	remote := t.TempDir()
+	local := t.TempDir()
+	pullTestGit(t, remote, "init", "-q", "-b", "main")
+	pullTestGit(t, remote, "config", "core.autocrlf", "false")
+	baseShared := strings.Join([]string{
+		"line 1", "line 2", "line 3", "line 4", "line 5",
+		"line 6", "line 7", "line 8", "line 9", "line 10",
+		"line 11", "line 12", "line 13", "line 14", "line 15",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(remote, "shared.txt"), []byte(baseShared), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remote, "drop.txt"), []byte("bye\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pullTestGit(t, remote, "add", ".")
+	pullTestGit(t, remote, "commit", "-q", "-m", "base")
+
+	// Simulate a Windows laptop clone where core.autocrlf=true writes CRLF to disk.
+	pullTestGit(t, local, "clone", "-q", "-c", "core.autocrlf=true", remote, ".")
+	if gotDrop, err := os.ReadFile(filepath.Join(local, "drop.txt")); err != nil || string(gotDrop) != "bye\r\n" {
+		t.Fatalf("cloned drop.txt with core.autocrlf=true = %q (%v), want CRLF", gotDrop, err)
+	}
+
+	// Laptop commits a non-overlapping CRLF edit on line 1.
+	localShared := strings.ReplaceAll(strings.Replace(baseShared, "line 1\n", "LOCAL LINE 1\n", 1), "\n", "\r\n")
+	if err := os.WriteFile(filepath.Join(local, "shared.txt"), []byte(localShared), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pullTestGit(t, local, "add", "shared.txt")
+	pullTestGit(t, local, "commit", "-q", "-m", "local crlf edit")
+
+	// Linux session commits LF changes: edits line 15, deletes drop.txt, adds new.txt.
+	remoteShared := strings.Replace(baseShared, "line 15\n", "SESSION LINE 15\n", 1)
+	if err := os.WriteFile(filepath.Join(remote, "shared.txt"), []byte(remoteShared), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(remote, "drop.txt")); err != nil {
+		t.Fatal(err)
+	}
+	pullTestGit(t, remote, "add", "-A")
+	pullTestGit(t, remote, "commit", "-q", "-m", "session lf edit")
+	if err := os.WriteFile(filepath.Join(remote, "new.txt"), []byte("dirty new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := &fakeDirtyBundleTransport{repoDir: remote, branch: "main"}
+	res, err := PullBundleOn(context.Background(), tr, Host{Name: "box"}, &Session{ID: "abcd2345", Name: "crlf-test"}, PullBundleOptions{
+		LocalRepo:    local,
+		Apply:        true,
+		IncludeDirty: true,
+	})
+	if err != nil {
+		t.Fatalf("PullBundleOn --apply under core.autocrlf=true: %v", err)
+	}
+	if !res.Applied || res.NothingNew {
+		t.Fatalf("res = %+v, want Applied=true NothingNew=false", res)
+	}
+	gotShared, err := os.ReadFile(filepath.Join(local, "shared.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotShared), "LOCAL LINE 1\r\n") || !strings.Contains(string(gotShared), "SESSION LINE 15\r\n") {
+		t.Fatalf("merged shared.txt under core.autocrlf=true = %q, want both edits with CRLF", gotShared)
+	}
+	if _, err := os.Stat(filepath.Join(local, "drop.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("drop.txt was not deleted under core.autocrlf=true: %v", err)
+	}
+	if gotNew, err := os.ReadFile(filepath.Join(local, "new.txt")); err != nil || string(gotNew) != "dirty new\r\n" {
+		t.Fatalf("new.txt under core.autocrlf=true = %q (%v), want CRLF", gotNew, err)
+	}
+	if unstaged := pullTestGit(t, local, "diff", "--name-only"); unstaged != "" {
+		t.Fatalf("applied changes left unstaged CRLF diff: %q", unstaged)
 	}
 }

@@ -315,6 +315,11 @@ func TestPullLocalAndVerifyPreserveCancellation(t *testing.T) {
 	if err := runLegacySSHFetch(cctx, dir, "ssh", "box:/repo", "+refs/heads/a:refs/test/q", "box", "box", DefaultPullMaxBytes); !errors.Is(err, context.Canceled) {
 		t.Fatalf("runLegacySSHFetch cancelled = %v, want context.Canceled", err)
 	}
+	dctx, dcancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer dcancel()
+	if err := runLegacySSHFetch(dctx, dir, "ssh", "box:/repo", "+refs/heads/a:refs/test/q", "box", "box", DefaultPullMaxBytes); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("runLegacySSHFetch expired = %v, want context.DeadlineExceeded", err)
+	}
 }
 
 func TestBuildApplyConflictErrorQuotesQRef(t *testing.T) {

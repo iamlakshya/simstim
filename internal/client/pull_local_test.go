@@ -204,12 +204,13 @@ func TestPullBundleIncludeDirtyProbeAndQuarantineForce(t *testing.T) {
 
 	remote := t.TempDir()
 	gitc(remote, "init", "-q", "-b", "main")
+	gitc(remote, "config", "core.autocrlf", "false")
 	_ = os.WriteFile(filepath.Join(remote, "a.txt"), []byte("v1\n"), 0o600)
 	gitc(remote, "add", "a.txt")
 	gitc(remote, "commit", "-q", "-m", "base")
 
 	local := t.TempDir()
-	gitc(local, "clone", "-q", remote, ".")
+	gitc(local, "clone", "-q", "-c", "core.autocrlf=false", remote, ".")
 
 	// Add 1 commit + 1 dirty edit + 1 untracked file on remote.
 	_ = os.WriteFile(filepath.Join(remote, "committed.txt"), []byte("c1\n"), 0o600)

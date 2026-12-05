@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +22,9 @@ func TestAgentLoginAllowlistProbeAndDelete(t *testing.T) {
 	}
 	if _, err := client.ValidateAgentLoginFiles([]string{"~/.claude/../../etc/passwd"}); err == nil {
 		t.Fatal("ValidateAgentLoginFiles accepted traversal path")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("homeShellTransport executes remote Linux /bin/sh commands locally; command generation is tested cross-platform in TestAgentLoginProbeAndDeleteCommands")
 	}
 
 	home := t.TempDir()
@@ -64,6 +68,9 @@ func TestAgentLoginAllowlistProbeAndDelete(t *testing.T) {
 }
 
 func TestAgentLoginDirectorySymlinkNotTraversed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("homeShellTransport executes remote Linux /bin/sh commands locally; symlink-safe command generation is tested cross-platform in TestAgentLoginProbeAndDeleteCommands")
+	}
 	home := t.TempDir()
 	targetDir := t.TempDir()
 	targetFile := filepath.Join(targetDir, "keep.txt")
@@ -103,6 +110,78 @@ func TestAgentLoginDirectorySymlinkNotTraversed(t *testing.T) {
 	got, err := os.ReadFile(targetFile)
 	if err != nil || string(got) != "precious" {
 		t.Fatalf("symlink target file = %q (err=%v), want untouched %q", got, err, "precious")
+	}
+}
+
+type stubLoginTransport struct {
+	cmds []string
+	out  []byte
+}
+
+func (s *stubLoginTransport) Run(_ context.Context, remote string, _ io.Reader) ([]byte, error) {
+	s.cmds = append(s.cmds, remote)
+	return s.out, nil
+}
+
+func (s *stubLoginTransport) Start(context.Context, string) (client.Proc, error) {
+	return nil, os.ErrInvalid
+}
+
+func (s *stubLoginTransport) ReachHint() string { return "stub" }
+
+func TestAgentLoginProbeAndDeleteCommands(t *testing.T) {
+	ctx := context.Background()
+	probeTr := &stubLoginTransport{
+		out: []byte("~/.config/anthropic/\r\n~/.claude/.credentials.json\n"),
+	}
+	found, err := client.ProbeAgentLoginFiles(ctx, probeTr)
+	if err != nil {
+		t.Fatalf("ProbeAgentLoginFiles: %v", err)
+	}
+	wantFound := []string{"~/.claude/.credentials.json", "~/.config/anthropic/"}
+	if !slices.Equal(found, wantFound) {
+		t.Fatalf("ProbeAgentLoginFiles = %v, want %v", found, wantFound)
+	}
+	if len(probeTr.cmds) != 1 {
+		t.Fatalf("probe cmd count = %d, want 1", len(probeTr.cmds))
+	}
+	probeCmd := probeTr.cmds[0]
+	if strings.Contains(strings.ReplaceAll(probeCmd, `'%s\n'`, ""), `\`) {
+		t.Fatalf("probe command leaked backslash: %s", probeCmd)
+	}
+	for _, wantSub := range []string{
+		`[ ! -L "$HOME/"'.claude/.credentials.json' ] && [ -f "$HOME/"'.claude/.credentials.json' ]`,
+		`[ ! -L "$HOME/"'.config/anthropic' ] && [ -d "$HOME/"'.config/anthropic' ]`,
+	} {
+		if !strings.Contains(probeCmd, wantSub) {
+			t.Fatalf("probe command missing %s:\n%s", wantSub, probeCmd)
+		}
+	}
+
+	// Untrusted host returning a path outside the allowlist must be refused.
+	badTr := &stubLoginTransport{out: []byte("~/.ssh/id_ed25519\n")}
+	if _, err := client.ProbeAgentLoginFiles(ctx, badTr); err == nil {
+		t.Fatal("ProbeAgentLoginFiles accepted unallowlisted path from host")
+	}
+
+	// DeleteAgentLoginFiles must separate file/dir commands, strip trailing "/"
+	// so rm -rf never traverses a directory symlink, and never emit backslashes.
+	delTr := &stubLoginTransport{}
+	if err := client.DeleteAgentLoginFiles(ctx, delTr, wantFound); err != nil {
+		t.Fatalf("DeleteAgentLoginFiles: %v", err)
+	}
+	if len(delTr.cmds) != 1 {
+		t.Fatalf("delete cmd count = %d, want 1", len(delTr.cmds))
+	}
+	wantDel := `rm -f -- "$HOME/"'.claude/.credentials.json' && rm -rf -- "$HOME/"'.config/anthropic'`
+	if delTr.cmds[0] != wantDel {
+		t.Fatalf("delete command = %q, want %q", delTr.cmds[0], wantDel)
+	}
+	if err := client.DeleteAgentLoginFiles(ctx, delTr, []string{"~/.ssh/id_ed25519"}); err == nil {
+		t.Fatal("DeleteAgentLoginFiles accepted unallowlisted path")
+	}
+	if len(delTr.cmds) != 1 {
+		t.Fatalf("refused DeleteAgentLoginFiles still invoked transport: %v", delTr.cmds)
 	}
 }
 

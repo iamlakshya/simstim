@@ -144,59 +144,63 @@ func TestPlanRootStepsKVMAndAppArmor(t *testing.T) {
 		!strings.Contains(planMicro.UndoScript, apparmor.RunscProfilePath(brand.Name+"-runsc")) {
 		t.Fatalf("runsc-apparmor script/undo missing pinned profile pieces:\nscript:\n%s\nundo:\n%s", planMicro.Script, planMicro.UndoScript)
 	}
-	for name, sc := range map[string]string{"apply": planMicro.Script, "undo": planMicro.UndoScript} {
-		cmd := exec.Command("sh", "-n")
-		cmd.Stdin = strings.NewReader(sc)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("sh -n failed for runsc-apparmor %s: %v\n%s\n%s", name, err, out, sc)
+	if runtime.GOOS != "windows" {
+		// Generated root-step scripts target Linux hosts via /bin/sh; local
+		// execution with sh, install, mktemp and PATH shims requires Unix.
+		for name, sc := range map[string]string{"apply": planMicro.Script, "undo": planMicro.UndoScript} {
+			cmd := exec.Command("sh", "-n")
+			cmd.Stdin = strings.NewReader(sc)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("sh -n failed for runsc-apparmor %s: %v\n%s\n%s", name, err, out, sc)
+			}
 		}
-	}
 
-	// Execute runsc-apparmor against a fake getent/apparmor_parser/etc tree and
-	// verify the written profile matches apparmor.RunscProfile byte-for-byte.
-	aaRoot := t.TempDir()
-	aaDir := filepath.Join(aaRoot, "apparmor.d")
-	aaBin := filepath.Join(aaRoot, "bin")
-	if err := os.MkdirAll(aaBin, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	aaLog := filepath.Join(aaRoot, "aa.log")
-	if err := os.WriteFile(filepath.Join(aaBin, "getent"), []byte("#!/bin/sh\necho 'user:x:501:501::/home/user.linux:/bin/bash'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(aaBin, "apparmor_parser"), []byte("#!/bin/sh\necho \"$*\" >> "+client.SingleQuotePOSIX(aaLog)+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rewriteAA := func(sc string) string {
-		sc = strings.ReplaceAll(sc, "/var/lib/"+brand.Name, filepath.Join(aaRoot, brand.Name))
-		sc = strings.ReplaceAll(sc, "/etc/apparmor.d", aaDir)
-		sc = strings.ReplaceAll(sc, "install -d -m 0755 -o root -g root", "install -d -m 0755")
-		sc = strings.ReplaceAll(sc, "chown root:root ", "true ")
-		return sc
-	}
-	runAA := exec.Command("sh")
-	runAA.Env = append(os.Environ(), "PATH="+aaBin+":"+os.Getenv("PATH"))
-	runAA.Stdin = strings.NewReader(rewriteAA(planMicro.Script))
-	if out, err := runAA.CombinedOutput(); err != nil {
-		t.Fatalf("runsc-apparmor apply failed: %v\n%s", err, out)
-	}
-	gotProf, err := os.ReadFile(filepath.Join(aaDir, brand.Name+"-runsc"))
-	if err != nil {
-		t.Fatalf("read written runsc profile: %v", err)
-	}
-	wantRunsc := "/home/user.linux/.local/share/" + brand.Name + "/artefacts/runtime/" + wallpins.GVisorRuntimeArtifactName + "/runsc"
-	wantProf := apparmor.RunscProfile(brand.Name+"-runsc", wantRunsc)
-	if string(gotProf) != wantProf {
-		t.Fatalf("written runsc profile =\n%q\nwant:\n%q", string(gotProf), wantProf)
-	}
-	undoAA := exec.Command("sh")
-	undoAA.Env = append(os.Environ(), "PATH="+aaBin+":"+os.Getenv("PATH"))
-	undoAA.Stdin = strings.NewReader(rewriteAA(planMicro.UndoScript))
-	if out, err := undoAA.CombinedOutput(); err != nil {
-		t.Fatalf("runsc-apparmor undo failed: %v\n%s", err, out)
-	}
-	if _, err := os.Stat(filepath.Join(aaDir, brand.Name+"-runsc")); !os.IsNotExist(err) {
-		t.Fatalf("undo did not remove runsc profile: %v", err)
+		// Execute runsc-apparmor against a fake getent/apparmor_parser/etc tree and
+		// verify the written profile matches apparmor.RunscProfile byte-for-byte.
+		aaRoot := t.TempDir()
+		aaDir := filepath.Join(aaRoot, "apparmor.d")
+		aaBin := filepath.Join(aaRoot, "bin")
+		if err := os.MkdirAll(aaBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		aaLog := filepath.Join(aaRoot, "aa.log")
+		if err := os.WriteFile(filepath.Join(aaBin, "getent"), []byte("#!/bin/sh\necho 'user:x:501:501::/home/user.linux:/bin/bash'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(aaBin, "apparmor_parser"), []byte("#!/bin/sh\necho \"$*\" >> "+client.SingleQuotePOSIX(aaLog)+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rewriteAA := func(sc string) string {
+			sc = strings.ReplaceAll(sc, "/var/lib/"+brand.Name, filepath.Join(aaRoot, brand.Name))
+			sc = strings.ReplaceAll(sc, "/etc/apparmor.d", aaDir)
+			sc = strings.ReplaceAll(sc, "install -d -m 0755 -o root -g root", "install -d -m 0755")
+			sc = strings.ReplaceAll(sc, "chown root:root ", "true ")
+			return sc
+		}
+		runAA := exec.Command("sh")
+		runAA.Env = append(os.Environ(), "PATH="+aaBin+":"+os.Getenv("PATH"))
+		runAA.Stdin = strings.NewReader(rewriteAA(planMicro.Script))
+		if out, err := runAA.CombinedOutput(); err != nil {
+			t.Fatalf("runsc-apparmor apply failed: %v\n%s", err, out)
+		}
+		gotProf, err := os.ReadFile(filepath.Join(aaDir, brand.Name+"-runsc"))
+		if err != nil {
+			t.Fatalf("read written runsc profile: %v", err)
+		}
+		wantRunsc := "/home/user.linux/.local/share/" + brand.Name + "/artefacts/runtime/" + wallpins.GVisorRuntimeArtifactName + "/runsc"
+		wantProf := apparmor.RunscProfile(brand.Name+"-runsc", wantRunsc)
+		if string(gotProf) != wantProf {
+			t.Fatalf("written runsc profile =\n%q\nwant:\n%q", string(gotProf), wantProf)
+		}
+		undoAA := exec.Command("sh")
+		undoAA.Env = append(os.Environ(), "PATH="+aaBin+":"+os.Getenv("PATH"))
+		undoAA.Stdin = strings.NewReader(rewriteAA(planMicro.UndoScript))
+		if out, err := undoAA.CombinedOutput(); err != nil {
+			t.Fatalf("runsc-apparmor undo failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(filepath.Join(aaDir, brand.Name+"-runsc")); !os.IsNotExist(err) {
+			t.Fatalf("undo did not remove runsc profile: %v", err)
+		}
 	}
 
 	// Already applied runsc-apparmor is omitted unless the profile is stale.
