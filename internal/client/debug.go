@@ -291,7 +291,7 @@ func (l *lineLogger) flushLine() {
 		l.buf = l.buf[:0]
 		return
 	}
-	redacted, _ := redact.TokenShapes(redact.StripANSI(raw))
+	redacted := redact.RedactTokenShapes(raw)
 	line := api.CleanText(string(redacted), len(redacted))
 	l.buf = l.buf[:0]
 	if line != "" {

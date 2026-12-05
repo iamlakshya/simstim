@@ -81,7 +81,7 @@ func (w *vtLogWriter) Write(p []byte) (int, error) {
 
 func (w *vtLogWriter) logLine(raw []byte) {
 	trimmed := bytes.TrimRight(raw, "\r")
-	redacted, _ := redact.TokenShapes(redact.StripANSI(trimmed))
+	redacted := redact.RedactTokenShapes(trimmed)
 	cleaned := api.CleanText(string(redacted), len(redacted))
 	w.log.Info("shadow terminal stderr", "line", cleaned)
 }

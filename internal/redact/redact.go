@@ -164,6 +164,19 @@ func TokenShapes(b []byte) ([]byte, int) {
 	return out, n
 }
 
+// RedactTokenShapes strips terminal ANSI escape sequences from b and replaces
+// every match of the embedded secrets-patterns.toml rules with <secret:<id>>,
+// returning the redacted bytes.
+//
+// Keep "Redact" in the name and keep a single return value: CodeQL's
+// go/clear-text-logging query recognises single-return callees whose name
+// contains "redact" as ObfuscatorCall barriers (and does not read
+// models-as-data barrierModel entries for clear-text logging).
+func RedactTokenShapes(b []byte) []byte {
+	out, _ := TokenShapes(StripANSI(b))
+	return out
+}
+
 // HasTokenShapeChecked reports whether b matches any credential token shape in
 // secrets-patterns.toml, returning any error loading the embedded rules.
 func HasTokenShapeChecked(b []byte) (bool, error) {

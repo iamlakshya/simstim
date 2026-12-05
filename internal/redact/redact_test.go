@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -156,6 +157,7 @@ func TestTokenShapesDoesNotFailOpenOnPatternLoadError(t *testing.T) {
 		fn()
 	}
 	assertPanics("TokenShapes", func() { _, _ = TokenShapes(ghp) })
+	assertPanics("RedactTokenShapes", func() { _ = RedactTokenShapes(ghp) })
 	assertPanics("HasTokenShape", func() { _ = HasTokenShape(ghp) })
 }
 
@@ -169,5 +171,38 @@ func TestStripANSIEnablesSGRWrappedTokenRedaction(t *testing.T) {
 	got, n := TokenShapes(stripped)
 	if n != 1 || string(got) != PlaceholderForPattern("github-pat") {
 		t.Fatalf("TokenShapes(StripANSI) = (%q, %d), want (%q, 1)", got, n, PlaceholderForPattern("github-pat"))
+	}
+}
+
+func TestRedactTokenShapesMatchesTokenShapesStripANSI(t *testing.T) {
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	ant := "sk-ant-" + "api03-" + strings.Repeat("Ab12_cd34-", 8) + "Ab12_cd34X"
+	antOAuth := "sk-ant-" + "oat01-" + strings.Repeat("xY98_zW76-", 2) + "xY98_zW76Z"
+
+	cases := []struct {
+		name string
+		in   []byte
+	}{
+		{name: "nil", in: nil},
+		{name: "empty", in: []byte{}},
+		{name: "plain_text", in: []byte("ssh: connect to host example.invalid port 22: Connection refused")},
+		{name: "ansi_without_secret", in: []byte("\x1b[33mwarning:\x1b[0m retrying")},
+		{name: "sgr_wrapped_github_pat", in: []byte("auth failed: \x1b[31m" + ghp + "\x1b[0m")},
+		{name: "osc_and_multiple_secrets", in: []byte("\x1b]0;term\x07key=" + ant + " \x1b[1;32moauth=" + antOAuth + "\x1b[0m")},
+		{name: "all_three_secrets", in: []byte("gh=" + ghp + ", ant=" + ant + ", oat=" + antOAuth)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactTokenShapes(tc.in)
+			want, _ := TokenShapes(StripANSI(tc.in))
+			if !bytes.Equal(got, want) {
+				t.Fatalf("RedactTokenShapes(%q) = %q, want %q", tc.in, got, want)
+			}
+			for _, secret := range []string{ghp, ant, antOAuth} {
+				if bytes.Contains(got, []byte(secret)) {
+					t.Errorf("RedactTokenShapes leaked raw secret %q in %q", secret, got)
+				}
+			}
+		})
 	}
 }
