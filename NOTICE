@@ -36,6 +36,14 @@ licence and the files it appears in.
   (https://github.com/ossf/malicious-packages) via OSV, licensed under the
   Apache License, Version 2.0.
 
+- internal/supply/sigstore/trusted_root.json: Sigstore public-good TUF
+  trusted root target (https://github.com/sigstore/root-signing,
+  https://tuf-repo-cdn.sigstore.dev/targets/trusted_root.json), retrieved
+  2026-11-30 (SHA-256
+  6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66),
+  Copyright The Sigstore Authors, licensed under the Apache License,
+  Version 2.0.
+
 The docs site (site/) ships these, unchanged or cut down by scripts/site-vendor.sh:
 - site/assets/vendor/three/: three.js 0.186.1 (https://threejs.org),
   Copyright 2010-2026 three.js authors, licensed under the MIT License.

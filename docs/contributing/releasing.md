@@ -85,6 +85,14 @@ In `.github/workflows/release.yml`, the release job builds pinned `erofs-utils` 
    sha256sum -c --ignore-missing checksums.txt
    ```
 
+8. Refresh the published docs site by dispatching the `Docs` workflow on `main`:
+
+   ```sh
+   gh workflow run docs.yml --ref main
+   ```
+
+   Publishing a draft release does not start `.github/workflows/docs.yml` on purpose. A `release` event runs on the tag ref rather than `main`, so the `main`-only `github-pages` environment rejects it, `pages` would be skipped or race `main` in a separate concurrency group, and `scripts/pages-assemble.sh` would build `/dev/` from the tag instead of `main`. Dispatching on `main` rebuilds `/` for the new release, unpacks its `docs-site.tar.gz` into `/vX.Y/`, keeps `/dev/` on `main`, and updates `versions.json`. (If you skip this step, the next push to `main` or the Monday schedule picks up the release.)
+
 ## The signed-tag gate
 
 The release job builds only from a tag that a maintainer signed with a key from the list on `main` ([decision 0041](decisions/0041-a-signed-tag-release-gate.md)). Right after the checkout, the job fetches `main` and runs `main`'s copy of `scripts/verify-tag.sh`, before any build step. It never runs the tagged commit's copy, so a tag cannot bring its own gate. Any failure stops the job there. Both fetches use no token, on purpose. This repository is public, and a token in the gate would be one more secret that a tag's run can reach. A private fork must give the gate's fetch a read-only token, and remove it before the build. The script does these checks, in this order:
