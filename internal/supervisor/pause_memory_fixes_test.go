@@ -147,6 +147,11 @@ func startStubRollbackGuest(t *testing.T, sb *stubRollbackSandbox, failCancelPau
 				} else {
 					_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
 				}
+			case "stop":
+				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+				_ = ctl.Close()
+				_ = sb.Kill()
+				return
 			default:
 				_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
 			}
@@ -442,6 +447,11 @@ func TestPreparePauseAmbiguousErrorSendsCancelPause(t *testing.T) {
 						} else {
 							_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
 						}
+					case "stop":
+						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+						_ = ctl.Close()
+						_ = sb.Kill()
+						return
 					default:
 						_ = w.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
 					}

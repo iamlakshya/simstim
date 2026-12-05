@@ -92,14 +92,7 @@ func TestMaxRunStopsSandboxAndDeliversOTLPAlert(t *testing.T) {
 	})
 	startFakeGuestLink(t, sb)
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("supervisor exited with error: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("sandbox did not stop on max_run within 10s")
-	}
+	waitSupervisorDone(t, done, "sandbox to stop on max_run")
 
 	loaded, err := host.LoadManifest(id)
 	if err != nil {
@@ -276,11 +269,7 @@ func TestRemoveWaitAttachDefersAutoStopUntilAttach(t *testing.T) {
 			t.Fatalf("session dir deleted before first attach: %v", err)
 		}
 		_ = sb.killWith(supervisor.Exit{Code: 0})
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("supervisor did not exit after sandbox exit")
-		}
+		waitSupervisorDone(t, done, "supervisor to exit after sandbox exit")
 	})
 
 	t.Run("detached_remove_on_exit_deletes_immediately", func(t *testing.T) {
@@ -304,14 +293,7 @@ func TestRemoveWaitAttachDefersAutoStopUntilAttach(t *testing.T) {
 		if err := ctlW.WriteJSON(proto.TEvent, guest.Event{Type: "ended", Session: id, ExitCode: 0}); err != nil {
 			t.Fatalf("write ended: %v", err)
 		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("supervisor exit: %v", err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("supervisor did not stop on detached remove_on_exit")
-		}
+		waitSupervisorDone(t, done, "supervisor to stop on detached remove_on_exit")
 		if _, err := os.Stat(paths.SessionDir(id)); !os.IsNotExist(err) {
 			t.Fatalf("session dir still exists after detached remove_on_exit: %v", err)
 		}
@@ -389,14 +371,7 @@ func TestHostStopWalledSandboxEmitsSandboxStopped(t *testing.T) {
 	if res.AlreadyStopped || res.Session.State != host.StateStopped {
 		t.Fatalf("host.Stop result = %+v, want stopped", res)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("supervisor exit: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("supervisor did not exit after host.Stop")
-	}
+	waitSupervisorDone(t, done, "supervisor to exit after host.Stop")
 
 	// Verify OTLP alert received sandbox_stopped with reason="stop".
 	hosttest.WaitFor(t, 5*time.Second, "OTLP sandbox_stopped alert on host.Stop", func() bool {

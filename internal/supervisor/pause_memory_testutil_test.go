@@ -15,9 +15,11 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/guest"
 	"github.com/iamlakshya/simstim/internal/host"
+	"github.com/iamlakshya/simstim/internal/host/hosttest"
 	"github.com/iamlakshya/simstim/internal/link"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
+	"github.com/iamlakshya/simstim/internal/supervisor"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
 )
 
@@ -122,7 +124,7 @@ func startFakeMemoryGuest(t *testing.T, sb *fakeSandbox, expectFirstOp string, r
 	t.Helper()
 	sess := link.New(sb.guestConn, link.Guest, link.Options{})
 	t.Cleanup(func() { _ = sess.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hosttest.DefaultWaitTimeout)
 	defer cancel()
 	ctl, err := sess.Accept(ctx)
 	if err != nil {
@@ -163,8 +165,13 @@ func startFakeMemoryGuest(t *testing.T, sb *fakeSandbox, expectFirstOp string, r
 			case "prepare_pause":
 				res, _ := json.Marshal(guest.PauseResp{Frozen: true})
 				_ = fg.ctlW.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
-			case "cancel_pause", "stop":
+			case "cancel_pause":
 				_ = fg.ctlW.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+			case "stop":
+				_ = fg.ctlW.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)})
+				_ = ctl.Close()
+				sb.exitGuest(supervisor.Exit{})
+				return
 			case "resume":
 				res, _ := json.Marshal(guest.ResumeResp{Holders: []guest.ResumedHolder{fg.resumeHolder}})
 				_ = fg.ctlW.WriteJSON(proto.TResponse, proto.Response{ID: req.ID, OK: true, Result: res})
@@ -178,7 +185,7 @@ func startFakeMemoryGuest(t *testing.T, sb *fakeSandbox, expectFirstOp string, r
 		if expectFirstOp != "" && op != expectFirstOp {
 			t.Fatalf("first ctl op = %q, want %q", op, expectFirstOp)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(hosttest.DefaultWaitTimeout):
 		t.Fatalf("timed out waiting for first ctl op %q", expectFirstOp)
 	}
 	return fg
