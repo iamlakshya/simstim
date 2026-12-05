@@ -28,6 +28,7 @@ When: **Day 1** tasks make the first working product (the daily-use path). **Lat
 - **The microVM wall, checked on a real Linux host (28 November 2026).** One host command installs the pinned Cloud Hypervisor and kernel, and one client command pulls a pinned base image. A microVM session runs on its own kernel, behind the same egress policy, with copying, stop, resume from its kept disk, and removal all working.
 - **Milestone M1 is met with real accounts (28 November 2026).** From the owner's Mac to a Debian 13 host, Claude Code with the owner's Claude subscription and Codex with a ChatGPT sign-in each answered from behind the process wall, through the model gateway. The sandbox never held either login.
 - **Full network by default (28 November 2026, decision 0060).** A new sandbox reaches any public host and the local network. The host's own addresses, cloud metadata and direct model API hosts stay refused, and each session stays apart from the host and from other sessions. Checked on a real host.
+- **Milestone M2, a Mac as a host (5 December 2026).** On a Mac mini, `host add --local` made a Lima VM (Linux 7.0), installed the pinned runtimes and booted a test microVM in under a second. After the one-time root step, a microVM session started, ran commands and was removed, and `host rm --destroy` left nothing behind on the Mac. The same run checks the `memfd` fixes for newer kernels, which deny executing a `memfd` inside `bwrap`.
 
 ## Every task
 
