@@ -309,14 +309,18 @@ func recordPulledResult(ctx context.Context, cmd *cobra.Command, h client.Host, 
 	if rerr == nil {
 		return nil
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(rerr, context.Canceled) {
-		return rerr
-	}
 	if !jsonOn(cmd) {
 		printPullBundleResult(ioOf(cmd).ErrOut, h, s, res, includeDirty, apply)
+	}
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(rerr, context.Canceled) {
+		cause := rerr
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cause = ctx.Err()
+		}
+		return recordPulledCancelError(cmd, h, s, res, apply, cause, rerr) //nolint:contextcheck // its Try: line parses a command line, which builds the command tree and runs nothing
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return recordPulledTimeoutError(cmd, h, s, res, apply, ctx.Err(), rerr) //nolint:contextcheck // its Try: line parses a command line, which builds the command tree and runs nothing
 	}
 	return recordPulledError(cmd, h, s, res, apply, rerr) //nolint:contextcheck // its Try: line parses a command line, which builds the command tree and runs nothing
 }
@@ -337,8 +341,8 @@ func recordPulledOnHost(ctx context.Context, h client.Host, conn *client.Conn, s
 	return c.RecordPulled(rctx, sessionID, []string{commitHead})
 }
 
-func recordPulledError(cmd *cobra.Command, h client.Host, s *client.Session, res client.PullBundleResult, apply bool, err error) error {
-	done := "the commits are already in your local repository"
+func recordPulledDoneAndHint(cmd *cobra.Command, h client.Host, s *client.Session, res client.PullBundleResult, apply bool) (done, hint string) {
+	done = "the commits are already in your local repository"
 	switch {
 	case !res.NothingNew && apply:
 		done = "applied changes to your working tree"
@@ -351,15 +355,52 @@ func recordPulledError(cmd *cobra.Command, h client.Host, s *client.Session, res
 	if cmd != nil && cmd.Parent() != nil {
 		retryCmd = tryAddress(cmd, h.Name, s.ID)
 	}
-	hint := retryCmd
+	hint = retryCmd
 	if retryCmd != lsOf(h.Name) {
 		hint = fmt.Sprintf("Run %s again once %s answers so it records the pulled commits.", retryCmd, shown(h.Name))
 	}
+	return done, hint
+}
+
+func recordPulledError(cmd *cobra.Command, h client.Host, s *client.Session, res client.PullBundleResult, apply bool, err error) error {
+	done, hint := recordPulledDoneAndHint(cmd, h, s, res, apply)
 	return &client.UserError{
 		Msg:  fmt.Sprintf("%s, but could not mark commits as pulled on %s: %s", done, shown(h.Name), client.CleanLine(err.Error())),
 		Hint: hint,
 		Code: "record_pulled_failed",
 		Kind: client.KindFailed,
+	}
+}
+
+func recordPulledCancelError(cmd *cobra.Command, h client.Host, s *client.Session, res client.PullBundleResult, apply bool, cause, rerr error) error {
+	done, hint := recordPulledDoneAndHint(cmd, h, s, res, apply)
+	return &combinedReportError{
+		rep: report{
+			msg:         fmt.Sprintf("%s, but cancelled before marking commits as pulled on %s", done, shown(h.Name)),
+			try:         hint,
+			fallbackTry: hint,
+			code:        "cancelled",
+			kind:        client.KindCancelled,
+			user:        true,
+		},
+		primary:  cause,
+		cleanErr: rerr,
+	}
+}
+
+func recordPulledTimeoutError(cmd *cobra.Command, h client.Host, s *client.Session, res client.PullBundleResult, apply bool, cause, rerr error) error {
+	done, hint := recordPulledDoneAndHint(cmd, h, s, res, apply)
+	return &combinedReportError{
+		rep: report{
+			msg:         fmt.Sprintf("%s, but timed out before marking commits as pulled on %s", done, shown(h.Name)),
+			try:         hint,
+			fallbackTry: hint,
+			code:        "pull_record_timeout",
+			kind:        client.KindTimeout,
+			user:        true,
+		},
+		primary:  cause,
+		cleanErr: rerr,
 	}
 }
 

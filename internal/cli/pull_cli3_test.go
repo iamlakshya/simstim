@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -231,6 +232,80 @@ func TestPullTransferTimeoutAndRecordPulledRetryHint(t *testing.T) {
 		err := cmd.Execute()
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled pull err = %v, want context.Canceled (not not_a_repo)", err)
+		}
+	})
+
+	t.Run("cancellation and timeout during recordPulled preserve completed pull report and retry hint", func(t *testing.T) {
+		origRecord := recordPulled
+		t.Cleanup(func() { recordPulled = origRecord })
+
+		h := client.Host{Name: "box"}
+		s := &client.Session{ID: "abcd2345", Name: "work"}
+		res := client.PullBundleResult{
+			Branch:     "feature",
+			Into:       "feature",
+			CommitHead: "0123456789abcdef0123456789abcdef01234567",
+		}
+		wantCmd := brand.Name + " pull box/abcd2345 --repo api --apply"
+
+		// 1. Cancellation during recordPulled prints completed pull output, preserves
+		// context.Canceled, exits 130 (even when signalled), and keeps partial-success + retry hint.
+		root := Root()
+		cmd, _, err := root.Find([]string{"pull"})
+		if err != nil {
+			t.Fatalf("Find(pull): %v", err)
+		}
+		var errOut bytes.Buffer
+		attachIO(cmd, &IOStreams{Out: &bytes.Buffer{}, ErrOut: &errOut})
+		cctx, cancel := context.WithCancel(withLine(context.Background(), []string{"pull", "box/work", "--repo", "api", "--apply"}))
+		cmd.SetContext(cctx)
+		recordPulled = func(context.Context, client.Host, *client.Conn, string, string) error {
+			cancel()
+			return context.Canceled
+		}
+		rerr := recordPulledResult(cctx, cmd, h, nil, s, res, false, true)
+		if !errors.Is(rerr, context.Canceled) {
+			t.Fatalf("cancelled recordPulledResult err = %#v, want context.Canceled", rerr)
+		}
+		if !strings.Contains(errOut.String(), "Applied feature from work on box to the working tree.") {
+			t.Fatalf("cancelled recordPulledResult omitted completed pull report: %q", errOut.String())
+		}
+		for _, signalled := range []bool{false, true} {
+			var rendered bytes.Buffer
+			code := printError(&rendered, rerr, cmd, false, signalled)
+			if code != client.KindCancelled.ExitCode() {
+				t.Fatalf("cancelled recordPulled (signalled=%v) exit = %d, want %d", signalled, code, client.KindCancelled.ExitCode())
+			}
+			got := rendered.String()
+			if !strings.Contains(got, "applied changes to your working tree") || !strings.Contains(got, wantCmd) {
+				t.Fatalf("cancelled recordPulled (signalled=%v) output missing partial-success or retry hint:\n%s", signalled, got)
+			}
+		}
+
+		// 2. Outer deadline exceeded during recordPulled prints completed pull report,
+		// preserves context.DeadlineExceeded, exits 124, and keeps partial-success + retry hint.
+		errOut.Reset()
+		dctx, dcancel := context.WithDeadline(withLine(context.Background(), []string{"pull", "box/work", "--repo", "api"}), time.Now().Add(-time.Second))
+		defer dcancel()
+		cmd.SetContext(dctx)
+		recordPulled = func(context.Context, client.Host, *client.Conn, string, string) error {
+			return context.DeadlineExceeded
+		}
+		terr := recordPulledResult(dctx, cmd, h, nil, s, res, false, false)
+		if !errors.Is(terr, context.DeadlineExceeded) {
+			t.Fatalf("timed-out recordPulledResult err = %#v, want context.DeadlineExceeded", terr)
+		}
+		if !strings.Contains(errOut.String(), "Fetched feature from work on box into feature") {
+			t.Fatalf("timed-out recordPulledResult omitted completed pull report: %q", errOut.String())
+		}
+		var rendered bytes.Buffer
+		code := printError(&rendered, terr, cmd, false, false)
+		if code != client.KindTimeout.ExitCode() {
+			t.Fatalf("timed-out recordPulled exit = %d, want %d", code, client.KindTimeout.ExitCode())
+		}
+		got := rendered.String()
+		if !strings.Contains(got, "updated local branch feature") || !strings.Contains(got, brand.Name+" pull box/abcd2345 --repo api") {
+			t.Fatalf("timed-out recordPulled output missing partial-success or retry hint:\n%s", got)
 		}
 	})
 }
