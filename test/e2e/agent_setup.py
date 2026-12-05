@@ -18,11 +18,15 @@ def run(c):
     tmp = tempfile.mkdtemp(prefix="e2e-setup-")
     cfg = os.path.join(tmp, "config", c.NAME)
     os.makedirs(cfg)
-    real = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), c.NAME, "hosts.toml")
-    shutil.copy(real, cfg)
+    real_dir = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), c.NAME)
+    shutil.copy(os.path.join(real_dir, "hosts.toml"), cfg)
+    pin = os.path.join(real_dir, "ssh", "known_hosts-" + c.HOST)
+    if os.path.exists(pin):
+        os.makedirs(os.path.join(cfg, "ssh"), exist_ok=True)
+        shutil.copy(pin, os.path.join(cfg, "ssh"))
     token = "e2e-" + secrets.token_hex(16)
     with open(os.path.join(cfg, "config.toml"), "w") as f:
-        f.write('[secrets]\nE2E_TOKEN = "printf \'%%s\\\\n\' %s"\n' % token)
+        f.write('[secrets.E2E_TOKEN]\ncommand = "printf \'%%s\\\\n\' %s"\non_hosts = [%s]\n' % (token, json.dumps(c.HOST)))
     envx = dict(os.environ, **c.env)
     envx.update(XDG_CONFIG_HOME=os.path.join(tmp, "config"), XDG_STATE_HOME=os.path.join(tmp, "state"))
     created = []
@@ -85,7 +89,9 @@ def agent_checks(c, envx, created):
 
 
 def secret_checks(c, envx, token, created):
-    sid, r = new(c, envx, "--name", "e2e-secret", "--secret", "E2E_TOKEN", "--detach", "--", "/bin/sh", "-c", "sleep 600")
+    uflags = c.unwalled_flags() if hasattr(c, "unwalled_flags") else ()
+    mem = ("--memory", c.MEMORY) if hasattr(c, "MEMORY") and c.MEMORY else ()
+    sid, r = new(c, envx, "--name", "e2e-secret", "--secret", "E2E_TOKEN", "--detach", *mem, *uflags, "--", "/bin/sh", "-c", "sleep 600")
     if not c.ok(sid, "secrets: new --secret starts a session (%s)" % (r.stdout + r.stderr).strip()):
         return
     created.append(sid)

@@ -69,6 +69,10 @@ def write_configs(c, h, tmp, sock):
     os.makedirs(cfg)
     with open(os.path.join(cfg, "hosts.toml"), "w") as f:
         f.write("[[host]]\nname = %s\nssh = %s\nssh_config = %s\n" % (toml_str(c.HOST), toml_str(h["ssh"]), toml_str(fwd)))
+    real_pin = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), c.NAME, "ssh", "known_hosts-" + c.HOST)
+    if os.path.exists(real_pin):
+        os.makedirs(os.path.join(cfg, "ssh"), exist_ok=True)
+        shutil.copy(real_pin, os.path.join(cfg, "ssh"))
     plain = os.path.join(tmp, "plain.conf")
     with open(plain, "w") as f:
         for p in (fwd, os.path.expanduser("~/.ssh/config"), "/etc/ssh/ssh_config"):
@@ -83,12 +87,12 @@ MARK = "__E2E_SOCK__"
 PROBE = "exec \"$SHELL\" -l -i -c 'printf \"%s%%s%s\" \"${SSH_AUTH_SOCK:-}\"'" % (MARK, MARK)
 
 
-def probe_sock(plain, target, agent):
+def probe_sock(plain, target, agent, pin_opts=()):
     """SSH_AUTH_SOCK in a login shell on the host, through plain ssh with the
     plain config, on a connection of its own. Only agent forwarding varies:
     agent is "no", or None to leave it to the config. Returns (value, None),
     or (None, why) when the probe could not tell."""
-    argv = ["ssh", "-F", plain, "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+    argv = ["ssh", "-F", plain, "-o", "BatchMode=yes", *pin_opts, "-o", "ControlMaster=no", "-o", "ControlPath=none",
             "-o", "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o", "GSSAPIDelegateCredentials=no",
             "-o", "ClearAllForwardings=yes", "-T"]
     if agent:
@@ -214,10 +218,11 @@ def forwarding(c):
         plain = write_configs(c, h, tmp, sock)
         out, tried = "", True
         try:
-            r = subprocess.run([c.cli, "new", c.HOST, "--name", name, "--detach", "--", "/bin/sh", "-c", "sleep 600"],
+            r = subprocess.run([c.cli, "new", c.HOST, "--name", name, "--wall", "none", "--downgrade",
+                                "--memory", "512M", "--detach", "--", "/bin/sh", "-c", "sleep 600"],
                                env=envx, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
             out = (r.stdout + r.stderr).strip()
-            m = re.search(r"Started [^/]+/(\w+)", r.stdout)
+            m = re.search(r"Started [^/]+/(\w+)", out)
             sid = m.group(1) if m else None
         except subprocess.TimeoutExpired:
             out = "new took more than 120 s"
@@ -231,8 +236,16 @@ def forwarding(c):
         # The same config without the client's hardening forwards the agent.
         # A host whose login sets SSH_AUTH_SOCK itself sets it without
         # forwarding too.
-        forwarded, why1 = probe_sock(plain, h["ssh"], None)
-        own, why2 = probe_sock(plain, h["ssh"], "no")
+        pin_file = os.path.join(tmp, "config", c.NAME, "ssh", "known_hosts-" + c.HOST)
+        pin_opts = (
+            "-o", "HostKeyAlias=" + c.NAME + "-" + c.HOST,
+            "-o", "UserKnownHostsFile=" + pin_file,
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", "GlobalKnownHostsFile=none",
+            "-o", "CheckHostIP=no",
+        ) if os.path.exists(pin_file) else ()
+        forwarded, why1 = probe_sock(plain, h["ssh"], None, pin_opts)
+        own, why2 = probe_sock(plain, h["ssh"], "no", pin_opts)
         if why1 or why2:
             print("SKIP forwarding: the plain ssh probe could not tell (%s)" % (why1 or why2))
             return
@@ -313,7 +326,8 @@ def drain(c):
 
         # While drained, a new walled sandbox start must fail with "draining".
         try:
-            code, out, err = run_cmd([c.cli, "new", c.HOST, "--wall", "process", "--name", name, "--detach",
+            code, out, err = run_cmd([c.cli, "new", c.HOST, "--wall", "process", "--downgrade",
+                                      "--memory", "512M", "--name", name, "--detach",
                                       "--", "/bin/sh", "-c", "sleep 60"], envx, 60)
         except subprocess.TimeoutExpired:
             c.ok(False, "drain: new while drained took more than 60 s")

@@ -57,15 +57,18 @@ def probe_line(c, b):
     b's socket with python3, or prints the marker RAW-NONE without it. The
     shell builds each marker, so the echo of the typed line holds none."""
     sock = c.NAME.upper() + "_HOOK_SOCK"
-    return ("if command -v python3 >/dev/null; then echo %s | base64 -d | python3 - \"${%s%%/h/*}/s/%s.sock\"; "
+    # Unwalled supervisor sessions place hook sockets under <run>/g/<id>/hook.sock
+    # while legacy holders use <run>/h/<id>.sock; strip either to reach <run>/s/<b>.sock.
+    return ("if command -v python3 >/dev/null; then d=\"${%s%%/h/*}\"; d=\"${d%%/g/*}\"; "
+            "echo %s | base64 -d | python3 - \"$d/s/%s.sock\"; "
             "else printf 'RAW-%%s\\n' NONE; fi; echo RAWDONE-$((40+2))\r"
-            % (base64.b64encode(raw_probe(c.NAME)).decode(), sock, b)).encode()
+            % (sock, base64.b64encode(raw_probe(c.NAME)).decode(), b)).encode()
 
 
 def probe_answers(buf):
     """The markers that the probe printed: the output lines that hold only
     RAW- and a word, never the echo of the typed line."""
-    return [m.decode() for m in re.findall(rb"(?m)^RAW-([A-Za-z_]+)\r?$", buf)]
+    return [m.decode() for m in re.findall(rb"(?m)(?:^|\r)RAW-([A-Za-z_]+)\r?$", buf)]
 
 
 def probe_step(c, t, b):
@@ -112,12 +115,13 @@ def run(c):
         checks(c, created)
     finally:
         for s in created:
-            subprocess.run([c.cli, "kill", c.HOST + "/" + s], capture_output=True)
+            subprocess.run([c.cli, "rm", c.HOST + "/" + s, "-y"], capture_output=True)
 
 
 def checks(c, created):
-    a = c.start("e2e-sock-a", *c.BASH_I)
-    b = c.start("e2e-sock-b", "/bin/sh", "-c", "sleep 600")
+    uflags = c.unwalled_flags() if hasattr(c, "unwalled_flags") else ()
+    a = c.start("e2e-sock-a", *c.BASH_I, flags=uflags)
+    b = c.start("e2e-sock-b", "/bin/sh", "-c", "sleep 600", flags=uflags)
     created += [s for s in (a, b) if s]
     if not c.ok(a and b, "sockets: two sessions start"):
         return
@@ -151,8 +155,9 @@ def checks(c, created):
     # 3. A hook in the first session that names the second session's hook
     #    socket is refused. The first session's own hook is taken.
     hook = c.NAME.upper() + "_HOOK_SOCK"
-    t.send(("env %s=\"${%s%%/*}/%s.sock\" %s hook notification '{\"message\":\"e2e-cross-hook\"}'\r"
-            % (hook, hook, b, c.HELPER)).encode())
+    t.send(("case \"$%s\" in */g/*) x=\"${%s%%/g/*}/g/%s/hook.sock\";; *) x=\"${%s%%/*}/%s.sock\";; esac; "
+            "env %s=\"$x\" %s hook notification '{\"message\":\"e2e-cross-hook\"}'\r"
+            % (hook, hook, b, hook, b, hook, c.HELPER)).encode())
     t.send(("%s hook notification '{\"message\":\"e2e-own-hook\"}'; echo HOOKS-$((40+2))\r" % c.HELPER).encode())
     c.ok(t.wait_for(rb"HOOKS-42", 30), "sockets: the hooks ran")
     t.send(b"\x1c")
