@@ -190,12 +190,148 @@ func TestSitePages(t *testing.T) {
 	if got, want := strings.Join(docLabels, ","), "Overview,Get started,Guides,Concepts,Help"; got != want {
 		t.Errorf("Docs sidebar order = %q, want %q", got, want)
 	}
-	page, _ := os.ReadFile(filepath.Join(out, "content", "docs", "how-to", "install.md"))
+	installPage, _ := os.ReadFile(filepath.Join(out, "content", "docs", "how-to", "install.md"))
 	for _, want := range []string{"srcPath: \"docs/how-to/install.md\"\n", "editUrl: \"https://github.com/o/r/edit/main/docs/how-to/install.md\"\n", "](../../contributing/releasing/#checking-a-release)"} {
-		if !strings.Contains(string(page), want) {
-			t.Errorf("install.md has no %q:\n%.400s", want, page)
+		if !strings.Contains(string(installPage), want) {
+			t.Errorf("install.md has no %q:\n%.400s", want, installPage)
 		}
 	}
+	editorsSite, err := os.ReadFile(filepath.Join(out, "content", "docs", "how-to", "editors.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(editorsSite), ":::caution[Warning]\n") || !strings.Contains(string(editorsSite), "](../copy-files/)") || strings.Contains(string(editorsSite), "[!WARNING]") {
+		t.Errorf("editors.md site page did not convert GitHub warning alert to Starlight aside:\n%s", editorsSite)
+	}
+	editorsCopy, err := os.ReadFile(filepath.Join(out, "..", "public", "how-to", "editors.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(editorsCopy), "> [!WARNING]\n") || strings.Contains(string(editorsCopy), ":::caution") {
+		t.Errorf("editors.md Markdown copy should keep plain GitHub alert syntax:\n%s", editorsCopy)
+	}
+
+	t.Run("GitHub alert blockquotes convert to Starlight asides", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			in   string
+			want string
+		}{
+			{
+				name: "all five alert kinds and case insensitivity",
+				in: strings.Join([]string{
+					"> [!NOTE]",
+					"> First note.",
+					"",
+					"> [!tip]",
+					"> Helpful tip.",
+					"",
+					"> [!IMPORTANT]",
+					"> Key fact.",
+					"",
+					"> [!WARNING]",
+					"> Watch out.",
+					"",
+					"> [!CAUTION]",
+					"> High risk.",
+					"",
+				}, "\n"),
+				want: strings.Join([]string{
+					":::note",
+					"First note.",
+					":::",
+					"",
+					":::tip",
+					"Helpful tip.",
+					":::",
+					"",
+					":::note[Important]",
+					"Key fact.",
+					":::",
+					"",
+					":::caution[Warning]",
+					"Watch out.",
+					":::",
+					"",
+					":::danger[Caution]",
+					"High risk.",
+					":::",
+					"",
+				}, "\n"),
+			},
+			{
+				name: "multi-paragraph body and fenced code inside alert",
+				in:   "> [!TIP]\n>\n> First paragraph.\n>\n> ```sh\n> echo hi\n> ```\n",
+				want: ":::tip\nFirst paragraph.\n\n```sh\necho hi\n```\n:::\n",
+			},
+			{
+				name: "inner colon fence widens outer directive fence",
+				in:   "> [!NOTE]\n> Literal colons:\n>\n> :::\n> inner\n> :::\n",
+				want: "::::note\nLiteral colons:\n\n:::\ninner\n:::\n::::\n",
+			},
+			{
+				name: "leaves fenced code, nested quotes, empty markers and non-alerts untouched",
+				in: strings.Join([]string{
+					"```md",
+					"> [!NOTE]",
+					"> Inside code fence.",
+					"```",
+					"",
+					">> [!NOTE]",
+					">> Nested quote.",
+					"",
+					"> [!NOTE] trailing text",
+					"> Not an alert.",
+					"",
+					"> [!UNKNOWN]",
+					"> Unknown kind.",
+					"",
+					"> [!NOTE]",
+					"",
+					"> Plain quote.",
+					"",
+				}, "\n"),
+				want: strings.Join([]string{
+					"```md",
+					"> [!NOTE]",
+					"> Inside code fence.",
+					"```",
+					"",
+					">> [!NOTE]",
+					">> Nested quote.",
+					"",
+					"> [!NOTE] trailing text",
+					"> Not an alert.",
+					"",
+					"> [!UNKNOWN]",
+					"> Unknown kind.",
+					"",
+					"> [!NOTE]",
+					"",
+					"> Plain quote.",
+					"",
+				}, "\n"),
+			},
+		} {
+			if got := rewriteAlerts(tc.in); got != tc.want {
+				t.Errorf("%s:\ngot:\n%s\nwant:\n%s", tc.name, got, tc.want)
+			}
+		}
+
+		// A leading multi-paragraph alert must not become the page description.
+		src := "# Example\n\n> [!WARNING]\n> First warning paragraph.\n>\n> Second warning paragraph.\n\nReal intro paragraph.\n"
+		v := viewOf(src)
+		if got := v.effectiveDescription(); got != "Real intro paragraph." {
+			t.Fatalf("effectiveDescription with leading alert = %q, want %q", got, "Real intro paragraph.")
+		}
+		rendered, err := withFrontMatter(v, page{src: "docs/how-to/x.md", url: "/how-to/x/"}, "https://github.com/o/r")
+		if err != nil {
+			t.Fatalf("withFrontMatter: %v", err)
+		}
+		if !strings.Contains(rendered, `description: "Real intro paragraph."`) || !strings.Contains(rendered, ":::caution[Warning]\nFirst warning paragraph.\n\nSecond warning paragraph.\n:::\n") {
+			t.Errorf("withFrontMatter with leading alert:\n%s", rendered)
+		}
+	})
 }
 
 func TestCheckSidebarRejectsUnlistedPage(t *testing.T) {

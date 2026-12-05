@@ -40,6 +40,7 @@ To change a reference page, change the code or its comment, then run `just docs`
 
 - each `README.md` becomes its folder's page, each page's first heading its title, and its first paragraph its description;
 - every link between two hosted files becomes a link to that page on the site, relative, so it works under any base (`/dev/`, `/v1.2/`). Markdown images become HTML images with relative URLs to the copied public assets, so Astro does not treat them as source imports. A link to any other file, such as code or a script, goes to its source on GitHub;
+- GitHub alert blockquotes (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` and `> [!CAUTION]`) outside fenced code blocks become Starlight aside directives (`:::note`, `:::tip`, `:::note[Important]`, `:::caution[Warning]` and `:::danger[Caution]`), while Markdown copies for `llms.txt` keep the plain GitHub syntax;
 - the community files at the root of the repository (`CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` and the rest) become pages of the Project tab.
 
 It also writes `site/src/generated/`: `pages.json`, which maps each hosted file to its page; `sidebar.json`, the tabs; and `brand.json` and `agents.json` for the landing page and the site's description. `just docs-check` fails if a built page links to GitHub for a page the site hosts (`scripts/check-site-links.py`).

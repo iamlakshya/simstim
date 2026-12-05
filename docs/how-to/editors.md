@@ -78,7 +78,8 @@ When a session uses a restricted network policy (`balanced` or `locked`), tell y
 - **VS Code and Cursor:** set `"remote.SSH.localServerDownload": "always"` in your user settings.
 - **Zed:** enable `upload_binary_over_ssh` in your Zed settings.
 
-> **Warning:** VS Code and Cursor run a remote extension host whose remote side can run commands on your laptop by design. For a repository you do not trust, use plain `ssh`, `scp`, `sftp` or [`simstim cp`](copy-files.md), or open the editor in restricted mode.
+> [!WARNING]
+> VS Code and Cursor run a remote extension host whose remote side can run commands on your laptop by design. For a repository you do not trust, use plain `ssh`, `scp`, `sftp` or [`simstim cp`](copy-files.md), or open the editor in restricted mode.
 
 ## Next steps
 

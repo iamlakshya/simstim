@@ -136,7 +136,7 @@ func withFrontMatter(v view, p page, repo string) (string, error) {
 		return "", fmt.Errorf("%s: close front matter encoder: %w", p.src, err)
 	}
 	fm.WriteString("---\n")
-	return fm.String() + strings.TrimLeft(v.body, "\n"), nil
+	return fm.String() + strings.TrimLeft(rewriteAlerts(v.body), "\n"), nil
 }
 
 func mergeHeadYAML(root *yaml.Node, url string) error {

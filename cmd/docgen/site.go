@@ -320,6 +320,144 @@ func siteData(dir string, pages map[string]string, nav []tab) error {
 	return nil
 }
 
+// githubAlertTag maps GitHub alert keywords (uppercased) to the Starlight
+// container-directive opener placed after the colon fence.
+var githubAlertTag = map[string]string{
+	"NOTE":      "note",
+	"TIP":       "tip",
+	"IMPORTANT": "note[Important]",
+	"WARNING":   "caution[Warning]",
+	"CAUTION":   "danger[Caution]",
+}
+
+// rewriteAlerts converts GitHub Flavored Markdown alert blockquotes
+// (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`)
+// outside fenced code blocks into Starlight aside container directives so
+// GitHub and the docs site both render them. Markdown copies for llms.txt do
+// not call rewriteAlerts and keep the plain GitHub syntax unchanged.
+func rewriteAlerts(md string) string {
+	lines := strings.SplitAfter(md, "\n")
+	var out strings.Builder
+	var fence fenceState
+	for i := 0; i < len(lines); {
+		line := lines[i]
+		if line == "" {
+			i++
+			continue
+		}
+		if fence.step(line) {
+			out.WriteString(line)
+			i++
+			continue
+		}
+		tag, ok := parseAlertHeader(line)
+		if !ok {
+			out.WriteString(line)
+			i++
+			continue
+		}
+		var body []string
+		j := i + 1
+		for j < len(lines) {
+			if lines[j] == "" {
+				j++
+				continue
+			}
+			stripped, q := stripBlockquoteLine(lines[j])
+			if !q {
+				break
+			}
+			body = append(body, stripped)
+			j++
+		}
+		trimmed := trimBlankLines(body)
+		if len(trimmed) == 0 {
+			for k := i; k < j; k++ {
+				out.WriteString(lines[k])
+			}
+			i = j
+			continue
+		}
+		colons := directiveFence(trimmed)
+		out.WriteString(colons + tag + "\n")
+		for _, b := range trimmed {
+			out.WriteString(b + "\n")
+		}
+		out.WriteString(colons + "\n")
+		i = j
+	}
+	return out.String()
+}
+
+func parseAlertHeader(line string) (string, bool) {
+	body, ok := stripBlockquoteLine(line)
+	if !ok {
+		return "", false
+	}
+	s := strings.TrimSpace(body)
+	if !strings.HasPrefix(s, "[!") || !strings.HasSuffix(s, "]") {
+		return "", false
+	}
+	kind := s[2 : len(s)-1]
+	if strings.ContainsAny(kind, "[] \t") {
+		return "", false
+	}
+	tag, ok := githubAlertTag[strings.ToUpper(kind)]
+	return tag, ok
+}
+
+func stripBlockquoteLine(line string) (string, bool) {
+	s := strings.TrimRight(line, "\r\n")
+	lead := 0
+	for lead < len(s) && s[lead] == ' ' {
+		lead++
+	}
+	if lead > 3 || lead >= len(s) || s[lead] != '>' {
+		return "", false
+	}
+	rest := s[lead+1:]
+	switch {
+	case strings.HasPrefix(rest, " "):
+		rest = rest[1:]
+	case strings.HasPrefix(rest, "\t"):
+		rest = "   " + rest[1:]
+	}
+	return rest, true
+}
+
+func trimBlankLines(lines []string) []string {
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	end := len(lines)
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	return lines[start:end]
+}
+
+func directiveFence(body []string) string {
+	n := 3
+	for _, line := range body {
+		lead := 0
+		for lead < len(line) && line[lead] == ' ' {
+			lead++
+		}
+		if lead > 3 || lead >= len(line) || line[lead] != ':' {
+			continue
+		}
+		run := 0
+		for lead+run < len(line) && line[lead+run] == ':' {
+			run++
+		}
+		if run >= n {
+			n = run + 1
+		}
+	}
+	return strings.Repeat(":", n)
+}
+
 func writeFile(dst string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("make %s: %w", filepath.Dir(dst), err)
