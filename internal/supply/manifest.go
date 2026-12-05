@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -85,6 +86,22 @@ func VMMAssetName(name, version, arch string) string {
 // VMMRemoteAssetName returns the mirrored ch-remote binary filename for arch.
 func VMMRemoteAssetName(version, arch string) string {
 	return fmt.Sprintf("ch-remote-%s-linux-%s", version, arch)
+}
+
+// VMMSourceAssetName returns the mirrored VMM source archive filename. When the
+// upstream URL basename already starts with "<name>-" (for example
+// cloud-hypervisor-v55.0.tar.xz), it is kept; otherwise "<name>-" is prefixed
+// so tag archives such as v1.18.0.tar.gz mirror as firecracker-v1.18.0.tar.gz.
+func VMMSourceAssetName(name, rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	base := path.Base(strings.TrimRight(s, "/"))
+	if name == "" || strings.HasPrefix(base, name+"-") {
+		return base
+	}
+	return name + "-" + base
 }
 
 // BuildManifestOptions configures BuildReleaseManifest.

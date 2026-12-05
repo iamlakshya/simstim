@@ -112,6 +112,8 @@ jobs:
             linux-*.tar.xz \
             cloud-hypervisor-*-linux-* ch-remote-*-linux-* \
             cloud-hypervisor-*.tar.xz \
+            firecracker-*-linux-* \
+            firecracker-*.tar.gz \
             "${APP_NAME}-launch-linux-amd64" "${APP_NAME}-launch-linux-arm64" \
             launch-amd64.json launch-arm64.json \
             release-manifest.json) >> dist/checksums.txt
@@ -126,6 +128,8 @@ jobs:
             build/guest/cloud-hypervisor-*-linux-* \
             build/guest/ch-remote-*-linux-* \
             build/guest/cloud-hypervisor-*.tar.xz \
+            build/guest/firecracker-*-linux-* \
+            build/guest/firecracker-*.tar.gz \
             "build/guest/${APP_NAME}-launch-linux-amd64" \
             "build/guest/${APP_NAME}-launch-linux-arm64" \
             build/guest/launch-amd64.json \
@@ -176,7 +180,7 @@ jobs:
           site="https://${site#*://}"
           scripts/docs-site.sh "$TAG" "${site%/}/$minor/"
           tar -czf dist/docs-site.tar.gz -C build/site/public .
-          gh release upload "$TAG" dist/docs-site.tar.gz
+          gh release upload "$TAG" dist/docs-site.tar.gz --clobber
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt

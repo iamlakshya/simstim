@@ -945,3 +945,99 @@ func TestDispatchHandlesJailExecSubcommand(t *testing.T) {
 		t.Fatalf("dispatch(%q) returned unknown command error: %v", jail.ExecSubcommand, err)
 	}
 }
+
+func TestMirrorVMMSourceNamingPrefixesTagArchive(t *testing.T) {
+	vmmBytes := []byte("fake-fc-bin")
+	srcBytes := []byte("fake-fc-source")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fc":
+			_, _ = w.Write(vmmBytes)
+		case "/archive/refs/tags/v1.18.0.tar.gz":
+			_, _ = w.Write(srcBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	prev := supplyHTTPClient
+	supplyHTTPClient = func() *http.Client { return srv.Client() }
+	t.Cleanup(func() { supplyHTTPClient = prev })
+
+	tmp := t.TempDir()
+	lockPath := filepath.Join(tmp, "supply.lock")
+	lockText := fmt.Sprintf(`version = 1
+[[pin]]
+name = "kata-kernel"
+repo = "kata-containers/kata-containers"
+ref = "4.4.0"
+commit = "%s"
+watch = "github"
+tag = "{version}"
+[[pin]]
+name = "firecracker"
+repo = "firecracker-microvm/firecracker"
+ref = "v1.18.0"
+commit = "%s"
+watch = "github"
+tag = "v{version}"
+[[pin]]
+name = "erofs-utils"
+repo = "erofs/erofs-utils"
+ref = "v1.9.4"
+commit = "%s"
+watch = "github"
+tag = "v{version}"
+[builder]
+image = "docker.io/library/debian@sha256:%s"
+[erofs_utils]
+version = "1.9.4"
+licence = "MIT"
+url = "https://example.invalid/erofs-utils-1.9.4.tar.gz"
+sha256 = "%s"
+size = 1
+[kernel]
+source = "kata-containers"
+kata_version = "4.4.0"
+version = "6.18.62"
+licence = "GPL-2.0-only"
+archive_member = "./vmlinux"
+config_member = "./config"
+source_tarball = { url = "https://example.invalid/linux-6.18.62.tar.xz", sha256 = "%s", size = 1 }
+amd64 = { url = "https://example.invalid/kata.tar.zst", archive_sha256 = "%s", archive_size = 1, sha256 = "%s", size = 1, config_sha256 = "%s", config_size = 1 }
+arm64 = { url = "https://example.invalid/kata.tar.zst", archive_sha256 = "%s", archive_size = 1, sha256 = "%s", size = 1, config_sha256 = "%s", config_size = 1 }
+[[vmm]]
+name = "firecracker"
+version = "1.18.0"
+advisory_floor = "1.17.0"
+licence = "Apache-2.0"
+host_kernel = "5.10,6.1,6.18"
+amd64 = { url = "%s/fc", sha256 = "%s", size = %d }
+arm64 = { url = "%s/fc", sha256 = "%s", size = %d }
+source = { url = "%s/archive/refs/tags/v1.18.0.tar.gz", sha256 = "%s", size = %d }
+`,
+		strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40),
+		strings.Repeat("d", 64),
+		strings.Repeat("e", 64), strings.Repeat("f", 64),
+		strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64),
+		strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64),
+		srv.URL, shaHex(vmmBytes), len(vmmBytes),
+		srv.URL, shaHex(vmmBytes), len(vmmBytes),
+		srv.URL, shaHex(srcBytes), len(srcBytes),
+	)
+	if err := os.WriteFile(lockPath, []byte(lockText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(tmp, "out")
+	if err := run(context.Background(), []string{"mirror-vmm", "--lock", lockPath, "--arch", "amd64", "--out", outDir, "--source"}); err != nil {
+		t.Fatalf("mirror-vmm: %v", err)
+	}
+	wantSrc := filepath.Join(outDir, "firecracker-v1.18.0.tar.gz")
+	if _, err := os.Stat(wantSrc); err != nil {
+		t.Fatalf("expected prefixed source archive %s: %v", wantSrc, err)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "v1.18.0.tar.gz")); err == nil {
+		t.Fatal("unexpected unprefixed v1.18.0.tar.gz written")
+	}
+}

@@ -181,7 +181,7 @@ func runMirrorVMM(ctx context.Context, args []string) error {
 			fmt.Printf("supply: mirrored %s %s (%s)\n", v.Name, v.Version, arch)
 		}
 		if *withSource {
-			srcDst := filepath.Join(*outDir, filepath.Base(v.Source.URL))
+			srcDst := filepath.Join(*outDir, supply.VMMSourceAssetName(v.Name, v.Source.URL))
 			if err := ensureVerifiedAsset(ctx, hc, v.Source, srcDst, 0o444); err != nil {
 				return err
 			}

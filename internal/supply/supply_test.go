@@ -387,3 +387,30 @@ func TestBuildAndVerifyReleaseManifest(t *testing.T) {
 		t.Fatalf("buildLaunchItem(require=false, missing envelope) = %v, want error with Try:", err)
 	}
 }
+
+func TestVMMSourceAssetName(t *testing.T) {
+	cases := []struct {
+		name, rawURL, want string
+	}{
+		{
+			name:   "cloud-hypervisor",
+			rawURL: "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-v55.0.tar.xz",
+			want:   "cloud-hypervisor-v55.0.tar.xz",
+		},
+		{
+			name:   "firecracker",
+			rawURL: "https://github.com/firecracker-microvm/firecracker/archive/refs/tags/v1.18.0.tar.gz",
+			want:   "firecracker-v1.18.0.tar.gz",
+		},
+		{
+			name:   "firecracker",
+			rawURL: "https://example.invalid/firecracker-v1.18.0.tar.gz?download=1",
+			want:   "firecracker-v1.18.0.tar.gz",
+		},
+	}
+	for _, tc := range cases {
+		if got := VMMSourceAssetName(tc.name, tc.rawURL); got != tc.want {
+			t.Errorf("VMMSourceAssetName(%q, %q) = %q, want %q", tc.name, tc.rawURL, got, tc.want)
+		}
+	}
+}

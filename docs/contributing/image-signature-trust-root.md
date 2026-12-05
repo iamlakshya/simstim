@@ -44,18 +44,15 @@ that initial root during a normal release refresh.
 4. Run the offline verifier's tests with the pinned Go toolchain:
 
    ```sh
-   (
-       cd tools/imageverify
-       go test -tags=http2legacy -mod=readonly ./...
-   )
+   go test -race -count=1 ./internal/supply/sigstore/...
    just test lint
    just docs-check
    ```
 
-   Both the root module and `tools/imageverify` use the pinned Go 1.27.4
-   toolchain from `go.mod`, with `sigstore-go` v1.4.0 in `tools/imageverify`.
-   Run these checks in CI for the release change. A failing recorded signature
-   stops the refresh; do not disable identity, log or timestamp checks.
+   The root module uses the pinned Go 1.27.4 toolchain from `go.mod`, with
+   `sigstore-go` v1.4.0 in `internal/supply/sigstore`. Run these checks in CI
+   for the release change. A failing recorded signature stops the refresh; do
+   not disable identity, log or timestamp checks.
 
 The release carries the root through the client binary. The client binds its
 accepted signature cache to the exact root bytes, identity and issuer. A root
