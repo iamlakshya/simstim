@@ -324,7 +324,7 @@ func TestDecoysQuietWithLocalTools(t *testing.T) {
 func TestDecoyRedactHostMultiByteUnicode(t *testing.T) {
 	reg := NewDecoyRegistry()
 	t.Cleanup(reg.Close)
-	const awsKey = "AKIATESTDECOYKEY1234"
+	const awsKey = "FAKEAWSDECOYTESTKEY"
 	reg.Register([]DecoyTripwire{
 		{Name: "aws", Values: []string{awsKey}, Hosts: []string{"sts.amazonaws.com"}},
 	})
@@ -481,7 +481,7 @@ func TestDecoyBodyPeekErrorsFailClosedAndPreservePrefix(t *testing.T) {
 func TestDecoyCheckRequestMultiContentEncoding(t *testing.T) {
 	reg := NewDecoyRegistry()
 	defer reg.Close()
-	secret := "AKIAIOSFODNN7DECOY99"
+	secret := "fake-aws-decoy-for-tests"
 	reg.Register([]DecoyTripwire{{Name: "aws", Values: []string{secret}}})
 
 	gzipBytes := func(in []byte) []byte {
@@ -544,12 +544,12 @@ func TestDecoyCheckRequestMultiContentEncoding(t *testing.T) {
 func TestDecoyRedactSplitCheckRequestHostAndZlibDeflate(t *testing.T) {
 	reg := NewDecoyRegistry()
 	defer reg.Close()
-	rawKey := "AKIA1234567890ABCDEF"
+	rawKey := "FAKEAWSDECOYTESTVALUE"
 	reg.Register([]DecoyTripwire{{Name: "aws", Values: []string{rawKey}}})
 
 	// T0656 #2: RedactHost must redact dot-split raw and base64 decoys,
 	// including with multi-byte Unicode prefixes.
-	splitRaw := "İ.akia1234.567890abcdef.evil.example"
+	splitRaw := "İ.fakeawsd.ecoytestvalue.evil.example"
 	if got := reg.RedactHost(splitRaw); got != "İ.[DECOY_AWS].evil.example" {
 		t.Fatalf("RedactHost(dot-split raw) = %q, want %q", got, "İ.[DECOY_AWS].evil.example")
 	}
@@ -565,7 +565,7 @@ func TestDecoyRedactSplitCheckRequestHostAndZlibDeflate(t *testing.T) {
 	// T0656 #3: CheckRequest must catch lowercased and dot-split hostnames.
 	for _, rawURL := range []string{
 		"http://" + strings.ToLower(rawKey) + ".evil.example:80/ping",
-		"http://akia1234.567890abcdef.evil.example/ping",
+		"http://fakeawsd.ecoytestvalue.evil.example/ping",
 		"http://" + splitB64 + "/ping",
 	} {
 		req, err := http.NewRequest(http.MethodGet, rawURL, nil)

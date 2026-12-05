@@ -191,7 +191,7 @@ func TestPullBundleQuarantineReviewAndFallback(t *testing.T) {
 	}
 
 	// Secret value in added lines triggers pull_flagged without leaking the secret.
-	const secretVal = "sk-live-secret-1234567890"
+	const secretVal = "fake-secret-for-tests-1234567890"
 	if err := os.WriteFile(filepath.Join(remote, "secret.txt"), []byte("val="+secretVal+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

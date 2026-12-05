@@ -42,7 +42,7 @@ func TestDispatchCtlArmSecretsAtomicOnInvalidHost(t *testing.T) {
 				Header: "Authorization",
 				Format: "Bearer {value}",
 				Hosts:  []string{"bad host with spaces!"},
-				Value:  api.Secret("ghp_badhostvalue123456789012345678901234"),
+				Value:  api.Secret("fake-badhost-secret-for-tests"),
 			},
 		},
 	})

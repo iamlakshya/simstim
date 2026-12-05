@@ -581,7 +581,7 @@ func TestInterceptedSSEUploadAndIdleWebSocketCloseOnPolicyChange(t *testing.T) {
 	if err := wsTLS.Handshake(); err != nil {
 		t.Fatalf("ws TLS handshake: %v", err)
 	}
-	_, _ = io.WriteString(wsTLS, "GET /ws HTTP/1.1\r\nHost: stream.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+	_, _ = io.WriteString(wsTLS, "GET /ws HTTP/1.1\r\nHost: stream.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: "+testWebSocketKey+"\r\nSec-WebSocket-Version: 13\r\n\r\n")
 	wsBR := bufio.NewReader(wsTLS)
 	wsStatus, err := wsBR.ReadString('\n')
 	if err != nil || !strings.Contains(wsStatus, "101") {

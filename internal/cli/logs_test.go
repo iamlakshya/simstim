@@ -37,12 +37,13 @@ func TestLogsValidationSnapshotJSONAndRedaction(t *testing.T) {
 	}
 
 	// Write an alerts file on the fake host so redaction is exercised end-to-end.
+	const testAlertToken = "fake-alert-token-for-tests"
 	alertsPath := filepath.Join(th.h.Home, ".config", brand.Name, "alerts.toml")
 	if err := alerts.Save(alertsPath, api.AlertsConfig{
 		Destinations: []api.AlertDestination{{
 			Type:  "ntfy",
 			URL:   "https://ntfy.example.com/private-chan",
-			Token: "tk_secret_98765",
+			Token: testAlertToken,
 		}},
 	}); err != nil {
 		t.Fatal(err)
@@ -73,7 +74,7 @@ func TestLogsValidationSnapshotJSONAndRedaction(t *testing.T) {
 
 	if err := os.WriteFile(filepath.Join(sessDir, "holder.log"), []byte(
 		"time="+tOld+" level=INFO msg=\"old holder event\"\n"+
-			"time="+t1+" level=WARN msg=\"alert retry\" token=\"tk_secret_98765\" detail=\""+hostile+"\"\n",
+			"time="+t1+" level=WARN msg=\"alert retry\" token=\""+testAlertToken+"\" detail=\""+hostile+"\"\n",
 	), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestLogsValidationSnapshotJSONAndRedaction(t *testing.T) {
 	// Plain text merges all three sources, cleans hostile bytes, and redacts alert tokens.
 	out := ok(t, "logs", "box/auth-fix")
 	noHostBits(t, "logs", out)
-	if strings.Contains(out, "tk_secret_98765") {
+	if strings.Contains(out, testAlertToken) {
 		t.Errorf("logs leaked alert token:\n%s", out)
 	}
 	for _, want := range []string{"holder", "old holder event", "alert retry", "supervisor", "sandbox started", "wall=process", "setup", "installing tools"} {
@@ -108,7 +109,7 @@ func TestLogsValidationSnapshotJSONAndRedaction(t *testing.T) {
 
 	// --json validates against the session_log schema and never leaks tokens.
 	rawJSON := okJSON(t, "logs", "box/auth-fix", "--since", "30m", "--json")
-	if strings.Contains(rawJSON, "tk_secret_98765") {
+	if strings.Contains(rawJSON, testAlertToken) {
 		t.Errorf("logs --json leaked alert token:\n%s", rawJSON)
 	}
 	if err := schema.ValidateCLIOutput("session_log", []byte(rawJSON)); err != nil {

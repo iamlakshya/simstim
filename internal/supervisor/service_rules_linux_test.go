@@ -45,9 +45,9 @@ func TestSupervisorProcessWallServiceRulesAndMintedSecretLive(t *testing.T) {
 	const (
 		sessID         = "p25l2345"
 		boundSentinel  = "snt_0123456789abcdef0123456789abcdef"
-		boundRealToken = "ghp_BoundSeedToken0123456789abcdef012345"
-		mintedToken    = "gho_MintedGzipTok0123456789abcdef0123456"
+		boundRealToken = "fake-bound-seed-token-for-tests"
 	)
+	mintedToken := "gho_" + strings.Repeat("Mint", 9) // 36 chars after gho_
 
 	tmp := t.TempDir()
 	runDir := testhome.TempDir(t, "sr")

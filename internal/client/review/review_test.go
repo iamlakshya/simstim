@@ -300,7 +300,7 @@ func TestReviewGitDiffLargeFlaggedFileAndLargePreimage(t *testing.T) {
 	base := gitRun("rev-parse", "HEAD")
 
 	// Shrink both files below MaxScanSize and add a large workflow file.
-	const secretVal = "SHRUNKSECRET987654"
+	const secretVal = "fake-shrunk-secret-for-tests"
 	write("shrunk.txt", []byte("small "+secretVal+"\n"))
 	write("package.json", []byte(`{"name":"x","scripts":{"test":"ok"}}`))
 	write(".github/workflows/big.yml", bytes.Repeat([]byte("#\n"), MaxScanSize/2+100))

@@ -1010,7 +1010,7 @@ func TestBoundHostInterceptWebSocketUpgradeAndSSE(t *testing.T) {
 
 	sentinel, err := h.egressSrv.Mint.RegisterBoundHost(
 		[]string{"bound.example"}, "tok", "Authorization", "Bearer %s",
-		"ghp_1234567890abcdef1234567890abcdef1234",
+		"fake-bound-token-for-tests",
 	)
 	if err != nil {
 		t.Fatalf("RegisterBoundHost: %v", err)
@@ -1023,7 +1023,7 @@ func TestBoundHostInterceptWebSocketUpgradeAndSSE(t *testing.T) {
 	wsConn := dialInterceptTLS(t, proxyAddr, "bound.example:443", "bound.example", h.egressSrv.CA.CertPool(), []string{"http/1.1"})
 	defer func() { _ = wsConn.Close() }()
 	_ = wsConn.SetDeadline(time.Now().Add(2 * time.Second))
-	_, err = fmt.Fprintf(wsConn, "GET /ws HTTP/1.1\r\nHost: bound.example\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", sentinel)
+	_, err = fmt.Fprintf(wsConn, "GET /ws HTTP/1.1\r\nHost: bound.example\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", sentinel, testWebSocketKey)
 	if err != nil {
 		t.Fatalf("write ws request: %v", err)
 	}

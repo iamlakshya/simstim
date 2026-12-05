@@ -286,6 +286,7 @@ func TestSupervisorImageSaveKeepDropAndAudit(t *testing.T) {
 }
 
 func TestSupervisorImageSaveBlocksSecretSentinelAndDecoyValue(t *testing.T) {
+	const testSecret = "fake-image-secret-for-tests"
 	cases := []struct {
 		name      string
 		fileBody  string
@@ -297,17 +298,17 @@ func TestSupervisorImageSaveBlocksSecretSentinelAndDecoyValue(t *testing.T) {
 	}{
 		{
 			name:     "raw_secret",
-			fileBody: "key=sk-live-secret-abcdef123456\n",
-			secrets:  map[string]api.Secret{"ANTHROPIC_API_KEY": "sk-live-secret-abcdef123456"},
+			fileBody: "key=" + testSecret + "\n",
+			secrets:  map[string]api.Secret{"ANTHROPIC_API_KEY": testSecret},
 			wantName: "ANTHROPIC_API_KEY",
-			rawVal:   "sk-live-secret-abcdef123456",
+			rawVal:   testSecret,
 		},
 		{
 			name:     "base64_offset_1_secret",
-			fileBody: base64.StdEncoding.EncodeToString([]byte("Xsk-live-secret-abcdef123456Y")),
-			secrets:  map[string]api.Secret{"ANTHROPIC_API_KEY": "sk-live-secret-abcdef123456"},
+			fileBody: base64.StdEncoding.EncodeToString([]byte("X" + testSecret + "Y")),
+			secrets:  map[string]api.Secret{"ANTHROPIC_API_KEY": testSecret},
 			wantName: "ANTHROPIC_API_KEY",
-			rawVal:   "sk-live-secret-abcdef123456",
+			rawVal:   testSecret,
 		},
 		{
 			name:      "sentinel_in_guest_file",
@@ -451,7 +452,7 @@ func TestSupervisorImageSaveJailedConverter(t *testing.T) {
 		storeDir := paths.ImagesDir()
 		t.Cleanup(func() { _ = image.RemoveTree(storeDir) })
 
-		const secretVal = "sk-live-stalling-secret-987654321"
+		const secretVal = "fake-stalling-secret-for-tests"
 		var partial bytes.Buffer
 		tw := tar.NewWriter(&partial)
 		body := "token=" + secretVal + "\n"
