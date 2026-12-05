@@ -2,16 +2,56 @@
 
 How the client, the host helper, the supervisor, the egress process, the isolation walls and the shadow terminal fit together, and how a session flows from start to reboot. The decisions behind it are in [the decision records](../contributing/decisions/README.md).
 
+## When to read this page
+
+If you are new to simstim, start with [how it works](how-it-works.md) for the plain-English overview first. Come to this page when you want the exact processes, sockets, wire frames, systemd units, file layouts and lifecycle steps behind a session.
+
 ## 1. The picture
 
-![The local client connects to a bridge over SSH or provider exec. A persistent holder owns the agent's PTY, output ring and shadow terminal inside a session that survives disconnects.](../images/architecture.svg)
+![Inside a host, the bridge ends when you disconnect while the supervisor outside the wall and the holder, 8 MiB output ring and shadow terminal inside the wall keep the agent alive.](../images/session-and-holder.svg)
 
-The client runs in your local terminal. It opens one bridge process on the host over SSH or a provider's exec transport (section 8). The bridge connects to sessions through private Unix sockets (`$XDG_RUNTIME_DIR/simstim/s/<id>.sock`).
+The client runs in your local terminal. It opens one temporary bridge process on the host over SSH or a provider's exec transport (section 8). The bridge connects to sessions through private Unix sockets (`$XDG_RUNTIME_DIR/simstim/s/<id>.sock`).
 
-- **Walled sessions (the default):** the session's systemd user unit runs a trusted **supervisor** (`simstim-host supervise <id>`) and a per-session **egress process** (`simstim-host egress <id>`) outside the wall, joined by one multiplexed link (`internal/link`) to **guest init** (`simstim-host wall-init`) inside the wall (`process`, `gvisor` or `microvm`). Inside the wall, the **holder** owns the agent's PTY, an 8 MiB output ring, a status engine and the **shadow terminal** child (`simstim-vt`). A single sandbox can also hold child sessions (`shell`, `new --in`) sharing one supervisor, one egress process and one link, each with its own holder inside the wall and session socket outside.
+- **Walled sessions (the default):** the session's systemd user unit runs a trusted **supervisor** (`simstim-host supervise <id>`) and a per-session **egress process** (`simstim-host egress <id>`) outside the wall, joined by one multiplexed link (`internal/link`) to **guest init** (`simstim-host wall-init`) inside the wall (`process`, `gvisor` or `microvm`). Inside the wall, the **holder** owns the agent's PTY (pseudo-terminal), an 8 MiB output ring, a status engine and the **shadow terminal** child (`simstim-vt`). A single sandbox can also hold child sessions (`shell`, `new --in`) sharing one supervisor, one egress process and one link, each with its own holder inside the wall and session socket outside.
 - **Unwalled sessions (`--wall none --downgrade`):** every new unwalled session runs on the same supervisor, `internal/link` and guest init (`simstim-host wall-init --wall none`) path through the `none` driver (`internal/wall/none`), with no namespaces, no Landlock or seccomp filter and no egress process. Already-running unwalled sessions started by an older helper keep their direct holder until they end, and `restore` after a reboot moves them onto the supervisor path.
 
 There is no daemon on the laptop and no central daemon on the host. Each session (or sandbox) is its own unit. The bridge lives only while a client is connected.
+
+### Trace one real session across these layers
+
+This real output from the current build maps the boxes in the diagram to the fields you see on screen when starting and inspecting a microVM session:
+
+```sh
+simstim new box --detach --memory 512M --name demo-walk -- sh -c 'sleep 300'
+simstim show box/p5uzph3f
+```
+
+```text
+demo-walk on box
+  ID              p5uzph3f
+  Agent           shell
+  Folder          /work
+  State           working (from start)
+  Since           5 Dec 2026 02:23
+  Created         5 Dec 2026 02:23
+  Unit            simstim-s-p5uzph3f.service
+  Memory          341 of 512 MiB
+  CPU             48%
+  Host helper     v0.1.2-1035-gfe5c82ddd
+  Size            80×24
+  Sandbox         microvm (image docker.io/library/buildpack-deps:trixie-scm)
+  Image digest    sha256:7a8e8efa733d02ed2cf13e2bcc9c249941bf3dd750e043043c734b770404b341
+  Checkpoints     off, ext4 cannot clone files
+  Policy          preset open, unknown deny
+  Policy layers   built-in:gateway
+  Policy rules    0 allow, 3 deny
+  Attach          simstim attach box/p5uzph3f
+```
+
+- **Unit** (`simstim-s-p5uzph3f.service`) is the systemd user service hosting `simstim-host supervise p5uzph3f` and its memory cap (`512 MiB`).
+- **Sandbox** (`microvm`) and **Image digest** identify the Cloud Hypervisor wall driver (`internal/wall/chv`) and the `dm-verity`-verified rootfs mounted inside the guest.
+- **Policy** (`preset open`, `built-in:gateway`, `3 deny`) comes from the per-session `egress` process outside the wall.
+- **Attach** opens a fresh short-lived `bridge`, dials `$XDG_RUNTIME_DIR/simstim/s/p5uzph3f.sock`, and streams bytes over the `holder` channel of `internal/link`.
 
 ## 2. Components
 
@@ -110,6 +150,8 @@ A walled session splits the helper into a trusted side outside the wall and an u
 
 Four wall drivers are built (plus the test-only `plain` driver):
 
+![The four sandbox wall levels stacked from none up to process, gVisor and microVM, showing what each layer isolates and stops.](../images/sandbox-levels.svg)
+
 | Driver | Level | How it builds the wall |
 | --- | --- | --- |
 | `none` (`internal/wall/none`) | `none` | Runs `simstim-host wall-init --wall none` as a child of the supervisor in the session's unit over a socket pair on fd 3, with no namespaces, no Landlock or seccomp filter and no egress process. Guest sockets live in `$XDG_RUNTIME_DIR/simstim/g/<id>/` (mode `0700`), the host's login environment and exposed secrets pass unchanged, and paste, hooks, alerts and `shell` flow through the supervisor. |
@@ -120,6 +162,8 @@ Four wall drivers are built (plus the test-only `plain` driver):
 Pinned runtime digests and Ubuntu's bubblewrap AppArmor setup hints live in the pure standard-library leaf package `internal/wallpins`, shared by the client and the host wall drivers so the client binary never links the wall drivers or `internal/jail` ([0066](../contributing/decisions/0066-one-core-thin-adapters.md)).
 
 **Egress process (`internal/egress`):** started by the supervisor over an inherited Unix socket pair (`PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`). Built on `elazarl/goproxy` and Go's `httputil.ReverseProxy`, it enforces the flat deny-wins policy — defaulting to `sandbox.preset = "open"` with `network.lan = true` ([0060](../contributing/decisions/0060-full-network-by-default.md)), or narrowed with `network.lan = false`, `balanced`, `locked` or explicit denies — held requests and live approvals (`internal/egress/hold.go`, up to 128 open holds per session, pausing `ask` after five refusals in ten minutes) with `internal/grant` Public Suffix List and IDN checks, `SafeDialer` single-lookup address checks (always refusing loopback, link-local, cloud metadata including `fd00:ec2::254`, synthetic DNS `198.18/15`, transition prefixes and the host's own interface addresses read via `net.Interfaces` at start and refreshed on `policy.reload`/`policy.replace` and every 60 s), SNI verification and ECH refusal, `real` and `synthetic` (`198.18.0.0/15`) DNS answers via `golang.org/x/net/dns/dnsmessage`, plain-HTTP `/gw/<route>` model gateway routes with `ModelGuard`, in-memory `SecretStore` (plus Codex ChatGPT refresh on `/gw/chatgpt`), token counting and `model_budget`, selective TLS interception with an ephemeral in-memory ECDSA P-256 `SessionCA` and canonical anti-smuggling checks for registries, object stores and method/path rules (skipping `splice.toml`), `upload_budget` (`16M`/host/hour), and redacted JSON audit events ([0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md), [0032](../contributing/decisions/0032-secret-values-in-memory-only.md), [0038](../contributing/decisions/0038-tls-interception-on-the-trusted-side.md), [0057](../contributing/decisions/0057-model-gateway-route.md), [0059](../contributing/decisions/0059-codex-chatgpt-gateway.md)).
+
+![Your laptop sends API keys over SSH into the egress gateway's RAM on the trusted side of the host. Inside the sandbox wall, the agent holds only a placeholder and routes traffic over the private link. The gateway adds real keys on /gw/<route>, forwards allowed internet traffic after IP and SNI checks, and refuses direct model CONNECT requests and host, loopback or cloud metadata addresses.](../images/gateway-and-egress.svg)
 
 ### 2.6 Jails and how they differ from walls
 
@@ -139,6 +183,8 @@ A **jail** (`internal/jail`) confines a single trusted-side command that handles
 When unprivileged user namespaces are unavailable (for example on Ubuntu 24.04 before loading `bwrap-userns-restrict`), `jail.Userns()` probes a real tmpfs mount inside a user namespace rather than reading a sysctl. `jail.Command` then confines the command through `simstim-host jail-exec` using `PR_SET_NO_NEW_PRIVS`, `PR_SET_DUMPABLE=0`, Landlock and seccomp, and refuses the jail if the kernel's Landlock ABI is below 3.
 
 ## 3. Flows
+
+![A session moves from simstim new into running, pauses to stopped with zero RAM while keeping /work on disk, wakes with resume or attach, splits with fork, or ends as exited. Only simstim rm deletes /work and session state.](../images/session-lifecycle.svg)
 
 ### 3.1 Add a host
 
@@ -177,6 +223,8 @@ When unprivileged user namespaces are unavailable (for example on Ubuntu 24.04 b
 5. Without `--detach` (and without `-- <command>` off a terminal), the client attaches at once (3.3). Without a terminal, `new <host> -- <command>` runs `<command>` via `exec`, removes the session if `--rm` is set and no unpulled commits remain, and exits with `<command>`'s code.
 
 ### 3.3 Attach
+
+![While attached, raw bytes pass both ways. Detaching or dropping the link leaves the session running; reconnecting replays missed bytes from the 8 MiB ring or redraws the screen from the shadow terminal.](../images/attach-detach-reconnect.svg)
 
 1. If the host or session is `stopped`, `attach` wakes it on demand. If the agent has ended, `attach` asks whether to restart it (`--restart` answers yes).
 2. The client sends `attach{cols, rows, xpx, ypx, client_id, caps, last_offset}`. It sends no offset (−1) when the session was on the alternate screen at the last detach: detach left that screen (3.4), and the terminal threw its cells away ([0028](../contributing/decisions/0028-redraw-the-alternate-screen.md)). A reconnect inside one attach (3.5) never leaves it, and keeps its offset.
@@ -346,6 +394,8 @@ The security model has its own page: [security model](security.md).
 
 A host is anything simstim can run one command on and talk to over its stdin and stdout. Most hosts are SSH hosts you add yourself. `host add --local` turns an Apple silicon Mac into a host through pinned Lima, and `host create` makes a host with a provider ([0013](../contributing/decisions/0013-host-providers.md); [create a host](../how-to/create-a-host.md), [use a Mac as a host](../how-to/a-mac-as-a-host.md)).
 
+![Your laptop connects over your own SSH with pinned host keys to three kinds of host: a Linux server, a remote Mac with a pinned Lima Linux VM, or this Apple silicon Mac set up with host add --local.](../images/kinds-of-host.svg)
+
 ### 8.1 The transport seam
 
 The helper's protocol needs only a two-way, binary-safe byte stream to one process. The client gets one from a `Transport` (`internal/client/transport.go`): start a remote command, then a stdin writer, a stdout reader and a wait. Bootstrap, SHA-256 verification, `hello`, `pull` bundles and `internal/link` streaming run over any transport unchanged.
@@ -399,3 +449,10 @@ Under [decision 0053](../contributing/decisions/0053-rebuild-with-open-source-pa
 | Herdr | Apache-2.0 | The managed SSH config and banner skipping. Remote install with consent. The reconnect ladder and wake detection. The image paste bridge. The resume table and hooks. The agent detection manifests. Safe file writes. The pane environment clean-up. Exact files are listed in [the Herdr note](../research/herdr.md#83-modules-worth-borrowing). |
 | Amp | Proprietary | **Patterns only, clean-room.** No code, prompts or assets. See [UX](../contributing/ux-spec.md). |
 | VS Code Remote, Zed | — | The login-shell environment resolution. Uploading a versioned server over SSH. |
+
+## Next steps
+
+- Read the plain-English overview first if you want a lighter introduction: [how it works](how-it-works.md).
+- Inspect the threat model and wall guarantees in detail: [security model](security.md).
+- Check what byte-for-byte terminal pass-through guarantees: [the fidelity contract](fidelity.md).
+- Browse the recorded architectural decisions: [decision records](../contributing/decisions/README.md).

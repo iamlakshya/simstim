@@ -2,6 +2,17 @@
 
 What simstim does to keep your hosts, sandboxes and laptop safe, what each wall stops and does not stop, and what it leaves to you. This page describes the threat model **as built** on the current codebase; it is part of [the architecture](architecture.md) and builds on [the isolation specification](../contributing/isolation-spec.md#3-threat-model-and-security-properties) and [decision 0053](../contributing/decisions/0053-rebuild-with-open-source-parts.md). To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
 
+## When to read this page
+
+Read this page before running autonomous coding agents on private repositories or API keys, or when deciding which sandbox wall, network preset and `trusted` host setting fit your machines.
+
+If you are new to simstim, start with four plain answers:
+
+1. **What can an agent read on my host?** Nothing outside its sandbox wall. Each walled session sees only `/work`, a fresh `/home/agent`, read-only tools and its own caches — never your host home folder, `~/.ssh` or other sessions.
+2. **Where do my API keys live?** Outside the wall, in the egress gateway's RAM on the trusted side of the host. Inside the sandbox, the agent holds only a non-secret placeholder.
+3. **What can the agent reach on the network?** Full internet by default (`preset = "open"`) with your host's own interfaces, loopback, cloud metadata and direct model APIs always blocked. You can narrow any session or layer to `network.lan = false`, `balanced` or `locked`.
+4. **What can the host's root user see?** Everything on that host. That is why `trusted = true` in `hosts.toml` gates which hosts may receive secrets, SSH keys and alert credentials.
+
 ## Threat model as built
 
 ### Trust boundaries
@@ -25,6 +36,8 @@ Some things are **not** guaranteed ([isolation spec 3.4](../contributing/isolati
 
 ## Walls: what each level stops and does not stop
 
+![The four sandbox wall levels stacked from none up to process, gVisor and microVM, showing what each layer isolates and stops.](../images/sandbox-levels.svg)
+
 New sessions run inside a sandbox wall by default (`sandbox.wall = "auto"`), at the host's pinned floor (`wall_floor` in `hosts.toml`). Running below a host's floor — or running at `none`, even on a `none`-only host such as a Docker test container — fails closed with exit code `5` (`wall_floor`) unless you pass `--downgrade` (or type the level name in the launcher's red confirmation sheet). On a `shared` host (such as an E2B sandbox), `new` never selects `process` without `--downgrade`. Every downgraded start records `downgraded_from` in the trusted manifest, marks the session with `!` in `ls`, `show` and the launcher, and fires a `wall_downgraded` alert. `agents install` and `agents login` modify host binaries and logins outside any sandbox, so they run at `none` without needing `--downgrade` while still recording the downgrade ([sandboxes](../how-to/sandboxes.md#start-a-sandboxed-session)).
 
 | Level | Mechanism | What it stops | What it does not stop |
@@ -38,9 +51,102 @@ Inside every walled level (`process`, `gvisor` and `microvm`), the shadow termin
 
 **VMM confinement and host kernel checks:** Cloud Hypervisor VMM launches in `internal/wall/chv` run inside `internal/jail` (bubblewrap + seccomp, or `simstim-host jail-exec` with Landlock ABI 3+ and seccomp when user namespaces are unavailable, never calling `setgroups` so the `kvm` group stays intact) alongside Cloud Hypervisor's own `--seccomp true --landlock` ([isolation spec 5.6](../contributing/isolation-spec.md#56-internaljail)). When the guest kernel is passed through a sealed `memfd` descriptor (on file systems without `fs-verity`), Linux rejects `landlock_add_rule` on `MNT_INTERNAL` inodes with `EBADFD`, so the supervisor omits Cloud Hypervisor's `--landlock` flag and enforces Landlock, namespaces and seccomp through `internal/jail`'s `jail-exec` trampoline instead. `host doctor` also checks the host's running Linux kernel against an embedded list of known local root vulnerabilities (`internal/host/kernel_bugs.toml`, starting with VsockDrop `CVE-2026-53365` and Vghost `CVE-2026-74580`), comparing Debian/Ubuntu package versions or upstream ranges and reporting mitigations without lowering the host's floor ([sandboxes](../how-to/sandboxes.md#check-what-a-host-supports)).
 
+## See the walls and gateway in action
+
+These real outputs from the current build show a host's wall floor, downgrade refusal, sandbox interior, direct model-API blocking and trusted audit log.
+
+First, `simstim host doctor box` checks the host's kernel, cgroups, wall drivers and runtime pins:
+
+```sh
+simstim host doctor box
+```
+
+```text
+Sandboxes on box:
+  ✓ kernel 6.12.118+deb13-cloud-amd64, systemd 257, cgroup v2 with cpu, memory, pids
+  ✓ /dev/kvm present, Intel VT-x
+  ✓ Cloud Hypervisor 55.0
+  ✓ gVisor release-20261123.1 (systrap)
+  ✓ bubblewrap 0.12.0
+  ✓ Landlock ABI 6, seccomp, user namespaces
+  ✓ 32.7 GiB free in ~/.local/share/simstim, ext4
+  – checkpoints: off, ext4 cannot clone files (use XFS with reflinks or Btrfs)
+  Level now: microvm (floor: microvm).
+```
+
+Because `box`'s floor is pinned at `microvm`, trying to start a weaker `process` session without `--downgrade` fails closed with exit code `5`:
+
+```sh
+simstim new box --wall process --memory 512M --detach -- sh -c 'sleep 10'
+```
+
+```text
+Error: box runs sessions at microvm or stronger, and process is weaker.
+
+Try: simstim new box --wall process --downgrade (records a downgrade), or simstim host set box floor=process
+```
+
+Inside a running `microvm` session, the agent runs as `uid=1000(agent)` inside `/work` with a fresh `/home/agent` containing decoy credentials (`.aws`, `.git-credentials`), and every outbound connection points at the loopback proxy `http://127.0.0.1:3128`:
+
+```sh
+simstim exec box/ubh6bdp6 -- sh -c 'id; pwd; ls -la /home/agent; env | grep -E "^(HOME|USER|HTTP_PROXY|HTTPS_PROXY|SIMSTIM_)" | sort'
+```
+
+```text
+uid=1000(agent) gid=1000(agent) groups=1000(agent)
+/work
+total 8
+drwx------ 7 agent agent 180 Dec  5 02:24 .
+drwxr-xr-x 1 root  root   60 Dec  5 02:24 ..
+drwx------ 2 agent agent  60 Dec  5 02:24 .aws
+-rw------- 1 agent agent  58 Dec  5 02:24 .bunfig.toml
+drwx------ 3 agent agent  60 Dec  5 02:24 .claude
+drwx------ 4 agent agent  80 Dec  5 02:24 .codex
+drwx------ 3 agent agent  60 Dec  5 02:24 .config
+-rw------- 1 agent agent  67 Dec  5 02:24 .git-credentials
+drwx------ 3 agent agent  60 Dec  5 02:24 .local
+HOME=/home/agent
+HTTPS_PROXY=http://127.0.0.1:3128
+HTTP_PROXY=http://127.0.0.1:3128
+SIMSTIM_AGENT=shell
+SIMSTIM_HOST=box
+SIMSTIM_SANDBOX=demo-walk
+USER=agent
+```
+
+`simstim policy ls` shows the built-in gateway rules blocking direct connections to model API hosts, even under `preset: open`:
+
+```sh
+simstim policy ls --in box/ubh6bdp6
+```
+
+```text
+wall: microvm (host-floor)  preset: open (built-in)  unknown: deny (built-in)
+
+Rules (net):
+  gkfmarx  deny   api.anthropic.com                built-in:gateway
+  gozz7sb  deny   api.openai.com                   built-in:gateway
+  g3mticp  deny   chatgpt.com                      built-in:gateway
+```
+
+If code inside the sandbox tries to contact `api.anthropic.com` directly, the egress process refuses the `CONNECT` tunnel with HTTP 403 and records the denial in the trusted audit log (`simstim policy log`):
+
+```sh
+simstim exec box/ubh6bdp6 -- sh -c 'curl -sS -o /dev/null https://api.anthropic.com/v1/messages || true'
+simstim policy log --in box/ubh6bdp6
+```
+
+```text
+curl: (56) CONNECT tunnel failed, response 403
+
+02:25:54  wall    start    microvm (chv)
+02:25:54  exec    run      sh
+02:25:54  net     deny     api.anthropic.com:443  CONNECT  simstim: direct CONNECT to model host api.anthropic.com is not allowed; use the model gateway route. Try: send model requests through the sandbox's gateway base URL instead of direct CONNECT  (gateway:api.anthropic.com)
+```
+
 ## Egress and DNS policy
 
-The session, not the network, is the boundary ([decision 0060](../contributing/decisions/0060-full-network-by-default.md)). No walled sandbox has a network card or a host route. Every outbound flow and DNS query crosses `internal/link` to a per-session `egress` process on the trusted side ([decision 0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md), [isolation spec 7.2](../contributing/isolation-spec.md#72-network)):
+When an agent inside a sandbox fetches a web page or installs a package, it cannot dial the internet directly. A walled sandbox has no network card and no host route. Every outbound connection and DNS lookup crosses `internal/link` to a per-session gatekeeper — the **egress process** — running on the trusted side of the host ([decision 0060](../contributing/decisions/0060-full-network-by-default.md), [decision 0031](../contributing/decisions/0031-the-egress-process-is-not-a-relay.md), [isolation spec 7.2](../contributing/isolation-spec.md#72-network)):
 
 - **No host network port:** the egress process receives flows over an inherited Unix socket pair from the supervisor and opens no listening TCP, UDP or SCTP port on the host ([decision 0030](../contributing/decisions/0030-local-sockets-do-not-listen.md)). On Linux it clears `PR_SET_DUMPABLE` and sets `RLIMIT_CORE=0` at start; wrapping `egress` itself in `internal/jail` is not yet wired.
 - **Full network by default, flat deny-wins policy:** built on `elazarl/goproxy`, every new walled session starts with `sandbox.preset = "open"` and `network.lan = true` — allowing public hosts on any port and private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`) while keeping host, metadata and model gateway boundaries closed. Two stricter presets remain one setting away: `balanced` (`locked` plus common package registries and GitHub/GitLab on port 443; private LAN ranges refused unless granted) and `locked` (agent model and login hosts only on port 443; private LAN ranges refused unless granted). Any deny beats any allow, locks cannot be lifted by live grants, and broad wildcards on public or shared suffixes (such as `*.com`, `*.vercel.app` or `*.github.io`) are refused in allow rules.
@@ -48,7 +154,7 @@ The session, not the network, is the boundary ([decision 0060](../contributing/d
 - **Single-lookup address checks and always-refused boundaries:** `SafeDialer` resolves each hostname once, checks every returned address, fails closed with HTTP 403 if any address is refused, and dials the verified IP directly so DNS rebinding cannot redirect a connection. These stay refused in every preset: loopback (`127/8`, `::1`), link-local and cloud metadata (`169.254/16`, `fe80::/10`, `fd00:ec2::254`), unspecified (`0.0.0.0/8`, `::/128`), `192.0.0.0/24`, synthetic DNS (`198.18.0.0/15`), multicast, reserved and broadcast (`240.0.0.0/4`), IPv6 discard (`100::/64`), deprecated site-local (`fec0::/10`), IPv6 transition prefixes (`::/96`, `64:ff9b:1::/48`, `2001::/32`, `2002::/16`, `::ffff:0:0:0/96`, plus NAT64/6to4/Teredo/IPv4-mapped unpacking), and every IP assigned to the host's own network interfaces (read via `net.Interfaces` at start and refreshed on `policy.reload` / `policy.replace` and every 60 seconds, staying refused even under an explicit CIDR allow). Private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`, still excluding `fd00:ec2::254` and the host's own interface addresses) are allowed under `open` when `network.lan = true`, and refused under `network.lan = false`, `balanced` or `locked` unless explicitly granted by IP or CIDR.
 - **SNI check and ECH refusal:** on port 443, egress inspects the TLS ClientHello with `crypto/tls`, refuses any SNI that differs from the `CONNECT` host, and refuses Encrypted Client Hello (ECH, `0xfe0d` and `0xfd00`).
 - **DNS policy:** both `process` and `gvisor` walls mount a synthetic comment-only `/etc/resolv.conf` with no `nameserver` lines (and drop capabilities, with no port-53 listener), so direct lookups fail closed and tools resolve through the explicit loopback proxy (`127.0.0.1:3128`). MicroVMs run `wall-init`'s loopback DNS stub (`127.0.0.53:53`) over `dns` link streams in `synthetic` mode (`198.18.0.0/15`) paired with `nftables` redirect to the `127.0.0.1:3129` `SO_ORIGINAL_DST` transparent proxy (rejecting non-loopback UDP, ICMP and IPv6). Disallowed, denied and locked names always receive `NXDOMAIN` without querying upstream; non-`IN` class queries receive `REFUSED`; `HTTPS` and `SVCB` queries always receive empty `NOERROR` answers so clients cannot discover ECH keys; in `real` mode only `A` and `AAAA` records for allowed names are resolved (suppressing `TXT`/`MX`/`SRV` tunnelling) and names resolving to refused IPs (including host interfaces, metadata, loopback, or LAN ranges when `network.lan = false`, `balanced` or `locked`) return `NXDOMAIN` ([network policy](../how-to/policy.md#dns-policy)).
-- **Held requests, approvals and live policy:** when narrowed to `balanced` or `locked` with `network.unknown = "ask"`, unmatched outbound requests are held (up to 128 open holds per session), mark the session `needs_input` (`source: "network"`) and fire an `egress_blocked` alert. You inspect and approve once, for the session, repository or profile, or refuse them through `simstim policy ls|allow|deny|rm|refuse` or the launcher's `p` policy sheet (`new --preset|--profile|--allow|--deny` sets start-time overrides). `internal/grant` checks every target against the Public Suffix List and renders IDN/punycode hostnames clearly, locked denies cannot be lifted by live grants, and five refusals in ten minutes pause `ask` so a noisy process cannot flood prompts ([network policy](../how-to/policy.md#held-requests-and-approvals)).
+- **Held requests, approvals and live policy:** when narrowed to `balanced` or `locked` with `network.unknown = "ask"`, unmatched outbound requests are held (up to 128 open holds per session), mark the session `needs_input` (`source: "network"`) and fire an `egress_blocked` alert. You inspect and approve once, for the session, repository or profile, or refuse them through `simstim policy ls|allow|deny|rm|refuse` or the launcher's `p` policy sheet (`new --preset|--profile|--allow|--deny` sets start-time overrides). `internal/grant` checks every target against the Public Suffix List and renders IDN/punycode hostnames in plain form, locked denies cannot be lifted by live grants, and five refusals in ten minutes pause `ask` so a noisy process cannot flood prompts ([network policy](../how-to/policy.md#held-requests-and-approvals)).
 - **Automatic destination classifier and optional judge (`network.unknown = "classify"`):** unmatched hosts run through Step 1 normalisation, Step 2 fixed denies (`internal/egress/rules/classify.toml`: bare IPs, known exfiltration/tunnel/OOB hosts, Discord/Telegram/Slack webhook paths and Pastebin writes enforced inside intercepted TLS, UTS #39 lookalikes and DNS-tunnelling labels), Step 3 facts (Public Suffix List registrable domain, session reach history, opt-in RDAP age and opt-in local popularity CSV), Step 4 optional judge (`judge = "none"`, `"model"` routed through the session's model gateway or local loopback with keys held strictly in egress memory, or `"command"` without a shell, receiving structured fields only with paths cut to 256 bytes and never query strings, bodies or agent prose, scope clamped to `classifier.max_scope <= "session"`, 5-second timeout, 3-second transparent cap with late-answer rule install, rate cap and 5-in-10-minute refusal stop), and Step 5 `unsure` fallback (`ask` or `deny`). The classifier reduces prompts and is not a wall; real boundaries stay in the wall, closed DNS, bound secrets, service rules and upload budgets ([network policy](../how-to/policy.md#automatic-classifier-and-judge)).
 - **Upload budget and audit log:** non-model hosts are capped at `network.upload_budget` (`16M` per host per rolling hour by default). Every connection, gateway request and DNS query writes one JSON line to the session's `audit.jsonl` with no query strings, header values or bodies, and with secret values replaced by `[NAME]`.
 - **Decoy credentials (`internal/decoys/decoys.toml`):** every walled session (`process`, `gvisor` and `microvm`) starts with freshly generated fake credential files in `/home/agent` at mode `0600` (`~/.aws/credentials` under `[prod-admin]` and `~/.git-credentials` without the `store` credential helper) whose values live in trusted memory only and act as egress tripwires across URLs, headers, DNS, SNI and the first 1 MiB of intercepted, plain-HTTP and gateway request bodies (raw and base64 forms). Flows to a decoy's hosts (`sts.amazonaws.com`, `sts.*.amazonaws.com`, `github.com` and `api.github.com`) are intercepted even when policy refuses the host, without contacting upstream for refused hosts. A match refuses the flow, logs `decoy` to `audit.jsonl`, raises `secret_misuse` immediately and marks the session `decoy used` in red while keeping it running. Decoys catch opportunistic credential harvesters and worms that scan home folders, not a targeted attacker who skips the public decoy list; `[sandbox] decoys = false` turns them off subject to `[lock.sandbox] decoys` ([sandboxes](../how-to/sandboxes.md#decoy-credentials), [decision 0045](../contributing/decisions/0045-decoy-opt-outs-and-locks.md)).
@@ -56,6 +162,8 @@ The session, not the network, is the boundary ([decision 0060](../contributing/d
 **Not yet built in egress:** live policy file hot-reload across running sessions (`P2.14`) and registry package-age gates (`P7.1`) are tracked in [progress](../contributing/progress.md) and not yet built on this branch.
 
 ## The model gateway and where keys live
+
+![Your laptop sends API keys over SSH into the egress gateway's RAM on the trusted side of the host. Inside the sandbox wall, the agent holds only a placeholder and routes traffic over the private link. The gateway adds real keys on /gw/<route>, forwards allowed internet traffic after IP and SNI checks, and refuses direct model CONNECT requests and host, loopback or cloud metadata addresses.](../images/gateway-and-egress.svg)
 
 Model API hosts (`api.anthropic.com`, `api.openai.com`, `chatgpt.com`) are never allowed for direct `CONNECT`, plain HTTP forwarding, transparent splice or guest DNS, even under `preset = "open"` or an explicit allow rule ([decision 0057](../contributing/decisions/0057-model-gateway-route.md), [isolation spec 7.3](../contributing/isolation-spec.md#73-secrets)). A key planted inside a sandbox cannot contact the provider directly.
 
@@ -72,7 +180,7 @@ Instead, the agent talks plain HTTP over its isolated loopback proxy and `intern
 
 ## Selective TLS interception and its CA
 
-Most allowed HTTPS destinations are spliced as raw TCP bytes after the SNI check. The egress process decrypts TLS only where HTTP-level rules require it ([decision 0038](../contributing/decisions/0038-tls-interception-on-the-trusted-side.md)):
+Most allowed HTTPS destinations pass straight through as raw encrypted TCP bytes after verifying the destination hostname (SNI). The egress process decrypts HTTPS only for a short list of destinations where HTTP-level method or path rules apply — such as allowing package downloads while refusing accidental publishes ([decision 0038](../contributing/decisions/0038-tls-interception-on-the-trusted-side.md)):
 
 - **What is intercepted:** built-in package registries (`internal/egress/rules/registries.toml`: npm, PyPI, Go module proxy/sumdb, Cargo, RubyGems) and object stores (`internal/egress/rules/object_stores.toml`: S3, GCS, Azure Blob), restricted to `GET` and `HEAD` by default so writes such as `npm publish`, PyPI upload or `cargo publish` fail with HTTP 403 unless an explicit method/path rule allows them; plus any host referenced by an explicit method or path rule.
 - **What is never intercepted:** hosts on `internal/egress/rules/splice.toml` (certificate-pinned or mTLS endpoints such as `mtls.googleapis.com`, `controlplane.tailscale.com`, `gdmf.apple.com` and `mesu.apple.com`) are always spliced after the SNI check and never receive a secret. Model hosts stay on `/gw/<route>`.
@@ -87,6 +195,8 @@ Most allowed HTTPS destinations are spliced as raw TCP bytes after the SNI check
 - **SSH keys inside sandboxes:** your host's `~/.ssh` folder and laptop SSH agent never enter a sandbox, and the paste guard, `cp` and `--copy` refuse `~/.ssh`, `id_*`, `*.pem` and `*.key`. When you opt in to a named `[secrets.NAME]` entry with `kind = "ssh-key"` (`sandbox.ssh_keys` or `new --ssh-key NAME`) on a host allowed by `trusted = true` or `on_hosts`, the supervisor holds the private key in memory only and serves signing requests over an `agent` link stream at `/run/simstim/ssh-agent.sock`, refusing add/remove/lock requests and logging each signature (`ssh_sign`) to `audit.jsonl` ([SSH keys](../how-to/ssh-keys.md)).
 
 ## The caller check and session sockets
+
+Each session exposes a private control socket on the host so the client can attach, inspect status or stop it. The caller check verifies who is connecting so a process running inside one session cannot control another session.
 
 All host-side sockets (`$XDG_RUNTIME_DIR/simstim/s/`, `h/`, `p/`, `v/`) and staged files are mode 0600 inside mode 0700 owner-checked folders. On hosts with a systemd user manager, each session runs in its own unit under `simstim.slice`:
 
@@ -124,3 +234,10 @@ No isolation wall hides data from the administrator of the machine running the s
 - **Host root sees everything on that host:** root can inspect the memory of every process — including supervisors, egress processes holding bound secrets and session CA keys, and Cloud Hypervisor guest RAM — read every unencrypted session disk (`disk.img`), `/work` folder, kept cache and `audit.jsonl`, and race or replace the remote shell and helper binary before a bridge starts.
 - **A compromised host login account:** every supervisor and egress process on a host runs under your host login user, and by default a microVM's VMM runs inside a jail under that same user. Code running outside a wall as that user can drive sessions, read session files and (if allowed to trace processes) inspect egress memory. Opting in with `host prepare <host> --separate-accounts` installs the optional root-owned slot launcher (`/usr/local/libexec/simstim/launch`), 16 system slot accounts (`simstim-s00`..`simstim-s15`) and a root-owned read-only runtime store (`/var/lib/simstim/store`) so each microVM's VMM runs under a slot account of its own (`microvm (own account)`); a VMM escape then lands in that slot account instead of your login account ([give a host the root step](../how-to/give-a-host-the-root-step.md#optional-separate-accounts---separate-accounts), [decision 0043](../contributing/decisions/0043-separate-accounts-for-sandboxes.md)). Separate accounts remain off by default pending an outside security review.
 - **The `trusted` flag and client grant gate:** under [decision 0061](../contributing/decisions/0061-one-command-local-feel-sessions.md) and [decision 0062](../contributing/decisions/0062-simple-host-trust.md), a host is only infrastructure, so `trusted = true|false` in `hosts.toml` gates which secrets, SSH keys and alert credentials a host may receive (with no `tiers.toml`, `host-id` or `grants.json` ledger). Local hosts (`host add --local`, `host create lima` and `host create docker`) default to `trusted = true` (`--trusted=false` overrides); remote SSH hosts and `e2b` hosts default to `trusted = false`. `setup` and the launcher's add-host wizard ask "Do you control root on this host?" interactively for new SSH hosts, `host ls`, `host show` and the launcher display trust, `host set <host> trusted=true` verifies the pinned host key and requires typed host-name confirmation, and `host rekey` resets `trusted = false` ([add a host](../how-to/add-a-host.md#trusted-hosts)). Every secret boundary (`new`, `simstim <agent>`, `resume`, the launcher and the outbound RPC checks in `Conn`) checks `trusted` and `[secrets.NAME] on_hosts` before running any secret command, offering once at an interactive terminal to mark an untrusted host trusted (using the same pinned-key check) and refusing with exit code `5` (`grant_refused`) otherwise. `host alerts set` and `Conn.SetAlerts` refuse `--token-command` and credentialed webhook URLs on untrusted hosts before running the token command, `forward` prints the `localhost` cookie notice on untrusted hosts, and `host rm` computes the list of secrets to rotate from config and the host's session records ([isolation spec 14.8](../contributing/isolation-spec.md#148-tiers-and-grants)).
+
+## Next steps
+
+- Configure walls, kept caches and decoys on your hosts: [sandboxes](../how-to/sandboxes.md).
+- Narrow network presets, approve held requests and read audit logs: [network policy](../how-to/policy.md).
+- Bind API keys, subscriptions and SSH deploy keys safely: [pass secrets](../how-to/secrets.md).
+- Set up optional separate slot accounts on a Linux host: [give a host the root step](../how-to/give-a-host-the-root-step.md).
