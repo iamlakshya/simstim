@@ -277,6 +277,7 @@ The pins watch (`.github/workflows/pins-watch.yml`) checks these pins every day.
 | --- | --- |
 | The Ghostty commit | The URL of the `ghostty` dependency in `vt/build.zig.zon`, in the form `…/archive/<commit>.tar.gz` |
 | Each guest pin | A `[[pin]]` entry of `guest/supply.lock`, with its name, repository, tag and commit |
+| Each walled agent pin | An `[[agent]]` entry of `internal/agents/releases.toml`, with its version, hashes and repository commit or npm package |
 
 For each pin on GitHub, `scripts/pins-watch.py`, with its code in `scripts/pinswatch/`, first checks that the pin's commit is in its repository. Then it reads the repository's own advisories. When a range names commits, the script asks GitHub's compare API whether the pin holds each fix. When a range names release versions, the script finds the release tags, and asks whether the pin holds a patched release. It also asks OSV about every pin by its commit. A pin with `watch = "osv"` gets the OSV check only. The daily run also runs govulncheck for the Go toolchain of `go.mod` and the modules.
 
