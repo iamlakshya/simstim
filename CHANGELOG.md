@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **Release workflow draft notes.** Stopped disabling GoReleaser's changelog pipe (excluding commits instead so `--release-notes` from `CHANGELOG.md` reaches the draft release) and added a step that fails the release job if the draft body is empty ([releasing](docs/contributing/releasing.md#steps-to-release)).
+
 ## [0.2.0] - 2026-12-05
 
 This release runs every new coding-agent session in a sandbox by default and adds one-command local-feel sessions with `simstim run`. It brings process, gVisor and microVM walls on Linux, bound secrets and subscription logins through an egress model gateway, a cleaner command-line interface with JSON schemas, and experimental stdio JSON-RPC, Go SDK and MCP integrations. Every commit-level note from this cycle lives in [the full 0.2.0 changelog details](docs/contributing/changelog-0-2-0.md).

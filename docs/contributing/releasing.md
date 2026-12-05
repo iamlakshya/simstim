@@ -77,7 +77,7 @@ In `.github/workflows/release.yml`, the release job builds pinned `erofs-utils` 
    git push origin vX.Y.Z
    ```
 
-6. The release workflow checks the tag, then builds, signs and uploads a **draft** release. Check its files and notes, then publish it.
+6. The release workflow checks the tag, then builds, signs and uploads a **draft** release (failing if the draft's notes body comes out empty). Check its files and notes, then publish it.
 7. Check one archive by hand:
 
    ```sh

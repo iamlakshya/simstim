@@ -73,9 +73,14 @@ sboms:
   - artifacts: archive
 
 # The notes come from CHANGELOG.md (scripts/release-notes.sh, passed with
-# --release-notes), not from commit messages.
+# --release-notes), not from commit messages. Do not set disable: true:
+# GoReleaser skips the changelog pipe before reading --release-notes, which
+# leaves the draft body empty. Excluding every commit keeps git log entries
+# out of the notes if --release-notes is omitted.
 changelog:
-  disable: true
+  filters:
+    exclude:
+      - ".*"
 
 release:
   draft: true
