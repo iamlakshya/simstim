@@ -254,7 +254,23 @@ func (e *Engine) prepareHostSandboxes(ctx context.Context, s client.Transport, c
 	}
 	out.Level = nowLevel
 	h.WallFloor = targetLevel
-	return e.runAddTestBoot(ctx, *conn, h, capProbe, installedRT, plan, manifest, arch, targetLevel, probeRefreshErr != nil, out, req.PrepareSandbox, obs), nil
+	return e.runAddTestBoot(ctx, addTestBootArgs{
+		transport:      s,
+		conn:           conn,
+		host:           h,
+		capProbe:       capProbe,
+		rtStatus:       installedRT,
+		plan:           plan,
+		rootOpts:       rootOpts,
+		manifest:       manifest,
+		arch:           arch,
+		requestedFloor: requestedFloor,
+		targetLevel:    targetLevel,
+		probeStale:     probeRefreshErr != nil,
+		req:            req,
+		rpcTimeout:     rpcTimeout,
+		out:            out,
+	}, obs)
 }
 
 func refreshProbeAfterRootStep(ctx context.Context, conn *client.Conn, hostName string, capProbe api.CapProbe, rtStatus api.RuntimeStatus, plan client.RootStepPlan, rootOpts client.RootStepOptions, rpcTimeout time.Duration, obs Observer) (api.CapProbe, client.RootStepPlan, error) {
@@ -320,47 +336,57 @@ func resolveAddWallFloor(hostName, requestedFloor string, capProbe api.CapProbe,
 	return wantName, nowLevel, afterRoot, nil
 }
 
-func (e *Engine) runAddTestBoot(
-	ctx context.Context,
-	conn *client.Conn,
-	h *client.Host,
-	capProbe api.CapProbe,
-	rtStatus api.RuntimeStatus,
-	plan client.RootStepPlan,
-	manifest api.RuntimeManifest,
-	arch, targetLevel string,
-	probeStale bool,
-	out AddHostPrepareResult,
-	prepareFn func(ctx context.Context, conn *client.Conn, a api.PrepareArgs) (api.PrepareResult, error),
-	obs Observer,
-) AddHostPrepareResult {
+type addTestBootArgs struct {
+	transport      client.Transport
+	conn           **client.Conn
+	host           *client.Host
+	capProbe       api.CapProbe
+	rtStatus       api.RuntimeStatus
+	plan           client.RootStepPlan
+	rootOpts       client.RootStepOptions
+	manifest       api.RuntimeManifest
+	arch           string
+	requestedFloor string
+	targetLevel    string
+	probeStale     bool
+	req            AddHostRequest
+	rpcTimeout     time.Duration
+	out            AddHostPrepareResult
+}
+
+func runSingleTestBoot(ctx context.Context, conn *client.Conn, level string, prepareFn func(ctx context.Context, conn *client.Conn, a api.PrepareArgs) (api.PrepareResult, error)) (api.PrepareResult, error) {
+	pctx, pcancel := context.WithTimeout(ctx, 90*time.Second)
+	defer pcancel()
+	return prepareFn(pctx, conn, api.PrepareArgs{Level: level})
+}
+
+func (e *Engine) runAddTestBoot(ctx context.Context, a addTestBootArgs, obs Observer) (AddHostPrepareResult, error) {
 	in := SandboxPrepareInput{
-		Probe:          capProbe,
-		RuntimeStatus:  rtStatus,
-		RuntimeLabel:   strings.TrimSpace(manifest.Runtime),
-		Arch:           arch,
-		RootPlan:       plan,
-		RequestedFloor: targetLevel,
-		ProbeStale:     probeStale,
-		PrepareFeature: conn.HasFeature(api.FeaturePrepare),
+		Probe:          a.capProbe,
+		RuntimeStatus:  a.rtStatus,
+		RuntimeLabel:   strings.TrimSpace(a.manifest.Runtime),
+		Arch:           a.arch,
+		RootPlan:       a.plan,
+		RequestedFloor: a.targetLevel,
+		ProbeStale:     a.probeStale,
+		PrepareFeature: (*a.conn).HasFeature(api.FeaturePrepare),
 		PreparedAt:     e.clock().UTC(),
 	}
 	dec := DecideSandboxPrepare(in)
-	out.Arch = dec.Arch
+	a.out.Arch = dec.Arch
 	if !dec.NeedBoot {
-		out.Floor = dec.WallFloor
-		h.Prepared = dec.Prepared
-		return out
+		a.out.Floor = dec.WallFloor
+		a.host.Prepared = dec.Prepared
+		return a.out, nil
 	}
 
+	prepareFn := a.req.PrepareSandbox
 	if prepareFn == nil {
-		prepareFn = func(ctx context.Context, conn *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
-			return conn.Prepare(ctx, a)
+		prepareFn = func(ctx context.Context, conn *client.Conn, args api.PrepareArgs) (api.PrepareResult, error) {
+			return conn.Prepare(ctx, args)
 		}
 	}
-	pctx, pcancel := context.WithTimeout(ctx, 90*time.Second)
-	prepRes, perr := prepareFn(pctx, conn, api.PrepareArgs{Level: dec.Target})
-	pcancel()
+	prepRes, perr := runSingleTestBoot(ctx, *a.conn, dec.Target, prepareFn)
 	in.PreparedAt = e.clock().UTC()
 	if perr != nil {
 		obs.Step(Step{
@@ -368,14 +394,20 @@ func (e *Engine) runAddTestBoot(
 			State:  StepFailed,
 			Detail: map[string]any{"level": dec.Target, "err": perr},
 		})
+		// When the caller did not pin an explicit --floor, try weaker walled
+		// levels (never none) and offer the root step that unlocks the next
+		// level (such as runsc-apparmor for gvisor) before giving up.
+		if a.requestedFloor == "" && api.WallLevelRank(dec.Target) > api.WallLevelRank(api.LevelProcess) {
+			return e.runAddTestBootFallback(ctx, a, dec.Target, prepareFn, obs)
+		}
 		in.BootErr = perr
 		dec = DecideSandboxPrepare(in)
 		// A failed test boot pins no floor; the host is still saved (spec 14.3).
-		h.WallFloor = dec.WallFloor
-		h.Prepared = dec.Prepared
-		out.BootFailed = dec.BootFailed
-		out.Floor = dec.WallFloor
-		return out
+		a.host.WallFloor = dec.WallFloor
+		a.host.Prepared = dec.Prepared
+		a.out.BootFailed = dec.BootFailed
+		a.out.Floor = dec.WallFloor
+		return a.out, nil
 	}
 	prepRes = client.CleanPrepareResult(prepRes)
 	obs.Step(Step{
@@ -388,7 +420,67 @@ func (e *Engine) runAddTestBoot(
 	})
 	in.BootResult = &prepRes
 	dec = DecideSandboxPrepare(in)
-	out.Floor = dec.WallFloor
-	h.Prepared = dec.Prepared
-	return out
+	a.out.Floor = dec.WallFloor
+	a.host.Prepared = dec.Prepared
+	return a.out, nil
+}
+
+func (e *Engine) runAddTestBootFallback(
+	ctx context.Context,
+	a addTestBootArgs,
+	failedLevel string,
+	prepareFn func(ctx context.Context, conn *client.Conn, a api.PrepareArgs) (api.PrepareResult, error),
+	obs Observer,
+) (AddHostPrepareResult, error) {
+	if a.out.RootStep == "" && a.req.RootStepMode != "skip" {
+		if fbPlan, ok := FallbackRootStepPlan(a.capProbe, a.rtStatus, a.plan, failedLevel); ok {
+			applied, rootMode, rootScript, rerr := e.handleAddRootStep(ctx, a.transport, a.conn, a.host, a.capProbe, fbPlan, a.req, obs)
+			if rerr != nil {
+				return a.out, rerr
+			}
+			a.out.RootStep = rootMode
+			a.out.RootStepScript = rootScript
+			if applied && !fbPlan.NeedsReboot {
+				a.capProbe, a.plan, _ = refreshProbeAfterRootStep(ctx, *a.conn, a.host.Name, a.capProbe, a.rtStatus, fbPlan, a.rootOpts, a.rpcTimeout, obs)
+				a.out.MemForSessions = a.capProbe.MemForSessions
+			}
+		}
+	}
+	shared := client.IsSharedHost(*a.host)
+	for _, lvl := range api.ReadyWalledLevelsBelow(a.capProbe, a.rtStatus, failedLevel) {
+		if shared && api.WallLevelRank(lvl) < api.WallLevelRank(api.LevelGVisor) {
+			continue
+		}
+		prepRes, perr := runSingleTestBoot(ctx, *a.conn, lvl, prepareFn)
+		if perr != nil {
+			obs.Step(Step{
+				ID:     "host.test_boot",
+				State:  StepFailed,
+				Detail: map[string]any{"level": lvl, "err": perr},
+			})
+			continue
+		}
+		prepRes = client.CleanPrepareResult(prepRes)
+		obs.Step(Step{
+			ID:    "host.test_boot",
+			State: StepDone,
+			Detail: map[string]any{
+				"level":   lvl,
+				"boot_ms": prepRes.BootMS,
+			},
+		})
+		afterRoot := fallbackAfterRootLevel(lvl, a.plan)
+		a.host.WallFloor = lvl
+		a.host.Prepared = BuildHostPreparedRecord(lvl, afterRoot, a.capProbe, strings.TrimSpace(a.manifest.Runtime), a.arch, &prepRes, e.clock().UTC())
+		a.out.Level = lvl
+		a.out.Floor = lvl
+		a.out.BootFailed = false
+		a.out.Arch = firstNonEmpty(a.host.Prepared.Arch, a.out.Arch)
+		return a.out, nil
+	}
+	a.host.WallFloor = ""
+	a.host.Prepared = nil
+	a.out.BootFailed = true
+	a.out.Floor = ""
+	return a.out, nil
 }

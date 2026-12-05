@@ -6,9 +6,11 @@ import (
 	"strings"
 
 	"github.com/iamlakshya/simstim/internal/api"
+	"github.com/iamlakshya/simstim/internal/apparmor"
 	"github.com/iamlakshya/simstim/internal/brand"
 	"github.com/iamlakshya/simstim/internal/supply/digest"
 	"github.com/iamlakshya/simstim/internal/supply/launch"
+	"github.com/iamlakshya/simstim/internal/wallpins"
 )
 
 // RootStepOptions selects optional root-step phases beyond the default probe
@@ -34,7 +36,7 @@ type RootStepOptions struct {
 func allowedRootStepID(id string) bool {
 	switch id {
 	case "kvm-acl", "kvm-group", "linger", "delegate-io", "subuid",
-		"userns-apparmor", "io-uring-off", "vsock-modules",
+		"userns-apparmor", "runsc-apparmor", "io-uring-off", "vsock-modules",
 		"nitro-acl", "nitro-udev", "nitro-slots",
 		"launcher", "slots":
 		return true
@@ -238,12 +240,7 @@ func PlanRootStepsWithOptions(p api.CapProbe, rt api.RuntimeStatus, opts RootSte
 	if unlocked == now && nitroUnlocked != now {
 		unlocked = nitroUnlocked
 	}
-	if !p.UserNS && p.UserNSRestricted && !applied["userns-apparmor"] {
-		steps = append(steps, usernsAppArmorStep())
-		if unlocked == now {
-			unlocked = pickUnlockedLevel(now, afterWithRT, afterProbe)
-		}
-	}
+	steps, unlocked = appendAppArmorRootSteps(steps, p, rt, plan.User, applied, now, unlocked, afterWithRT, afterProbe)
 	if p.UserManager && !p.Linger && !applied["linger"] {
 		steps = append(steps, RootStepItem{
 			ID:      "linger",
@@ -317,4 +314,111 @@ func validLauncherSourcePath(p string) bool {
 		}
 	}
 	return true
+}
+
+func appendAppArmorRootSteps(steps []RootStepItem, p api.CapProbe, rt api.RuntimeStatus, user string, applied map[string]bool, now, unlocked, afterWithRT, afterProbe string) ([]RootStepItem, string) {
+	if !p.UserNS && p.UserNSRestricted && !applied["userns-apparmor"] {
+		steps = append(steps, usernsAppArmorStep())
+		if unlocked == now {
+			unlocked = pickUnlockedLevel(now, afterWithRT, afterProbe)
+		}
+	}
+	if blocked, stale := gvisorBlockedByAppArmor(p, rt); blocked && (!applied["runsc-apparmor"] || stale) {
+		steps = append(steps, runscAppArmorStep(user))
+		if api.WallLevelRank(api.LevelGVisor) > api.WallLevelRank(unlocked) {
+			unlocked = api.LevelGVisor
+		}
+	}
+	return steps, unlocked
+}
+
+func gvisorBlockedByAppArmor(p api.CapProbe, rt api.RuntimeStatus) (blocked, stale bool) {
+	for _, w := range p.Walls {
+		if w.Level != api.LevelGVisor {
+			continue
+		}
+		if w.OK || w.Facts["runsc_apparmor"] == "allowed" {
+			return false, false
+		}
+		if w.Facts["runsc_apparmor"] == "blocked" {
+			return true, w.Facts["runsc_apparmor_profile"] == "stale"
+		}
+		if (p.UserNSRestricted || w.Facts["apparmor_userns"] == "true") &&
+			strings.Contains(strings.ToLower(w.Reason), "apparmor") {
+			return true, w.Facts["runsc_apparmor_profile"] == "stale"
+		}
+	}
+	if p.UserNSRestricted && runtimeStatusHasGVisor(p, rt) {
+		return true, false
+	}
+	return false, false
+}
+
+func runtimeStatusHasGVisor(p api.CapProbe, rt api.RuntimeStatus) bool {
+	if p.Kernel != "" {
+		maj, minVal, ok := api.ParseKernelMajorMinor(p.Kernel)
+		if !ok || maj < 5 || (maj == 5 && minVal < 6) {
+			return false
+		}
+	}
+	for _, it := range rt.Items {
+		if it.Kind != "gvisor" {
+			continue
+		}
+		if it.Arch != "" && p.Arch != "" && it.Arch != p.Arch {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// runscAppArmorStep builds the root step that installs and loads the minimal
+// AppArmor 4.0 profile allowing pinned runsc to create user namespaces on
+// Ubuntu 24.04+ hosts (isolation spec 14.4.3). It derives the runsc path on
+// the host from the validated username and pinned release constant so remote
+// probe text never enters the generated root script.
+func runscAppArmorStep(user string) RootStepItem {
+	profileName := brand.Name + "-runsc"
+	profilePath := apparmor.RunscProfilePath(profileName)
+	relRunsc := ".local/share/" + brand.Name + "/artefacts/runtime/" + wallpins.GVisorRuntimeArtifactName + "/runsc"
+	qUser := SingleQuotePOSIX(user)
+	qProfileName := SingleQuotePOSIX(profileName)
+	qProfilePath := SingleQuotePOSIX(profilePath)
+	qProfileTmpl := SingleQuotePOSIX(profilePath + ".XXXXXX")
+	qRelRunsc := SingleQuotePOSIX(relRunsc)
+
+	cmd := strings.Join([]string{
+		"(",
+		`  _aa_tmp=""`,
+		`  _aa_cleanup() { if [ -n "$_aa_tmp" ]; then rm -f -- "$_aa_tmp"; fi; }`,
+		"  trap _aa_cleanup EXIT",
+		fmt.Sprintf("  _aa_home=$(getent passwd %s 2>/dev/null | cut -d: -f6 || true)", qUser),
+		fmt.Sprintf("  if [ -z \"$_aa_home\" ]; then _aa_home=$(awk -F: -v u=%s '$1 == u { print $6; exit }' /etc/passwd); fi", qUser),
+		`  _aa_home="${_aa_home%/}"`,
+		`  case "$_aa_home" in`,
+		"    /*) ;;",
+		"    *) exit 1 ;;",
+		"  esac",
+		`  _aa_runsc="${_aa_home}/"` + qRelRunsc,
+		`  case "$_aa_runsc" in`,
+		"    *[!a-zA-Z0-9/._:+-]*) exit 1 ;;",
+		"  esac",
+		fmt.Sprintf("  if [ -L /etc/apparmor.d ] || [ -L %s ]; then exit 1; fi", qProfilePath),
+		"  install -d -m 0755 -o root -g root /etc/apparmor.d",
+		fmt.Sprintf("  _aa_tmp=$(mktemp %s)", qProfileTmpl),
+		fmt.Sprintf(`  printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile %%s %%s flags=(unconfined) {\n  userns,\n}\n' %s "$_aa_runsc" > "$_aa_tmp"`, qProfileName),
+		`  chown root:root "$_aa_tmp" && chmod 0644 "$_aa_tmp" && mv -f "$_aa_tmp" ` + qProfilePath,
+		`  _aa_tmp=""`,
+		"  apparmor_parser -r " + qProfilePath,
+		")",
+	}, "\n")
+	undo := fmt.Sprintf("if [ -f %s ]; then apparmor_parser -R %s && rm -f -- %s; fi", qProfilePath, qProfilePath, qProfilePath)
+	return RootStepItem{
+		ID:          "runsc-apparmor",
+		Command:     cmd,
+		Why:         "load an AppArmor profile for pinned runsc so gVisor walls work.",
+		Undo:        undo,
+		MachineWide: true,
+	}
 }

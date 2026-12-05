@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/egress"
@@ -18,6 +20,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/image"
 	"github.com/iamlakshya/simstim/internal/paths"
+	"github.com/iamlakshya/simstim/internal/redact"
 	"github.com/iamlakshya/simstim/internal/supply"
 	"github.com/iamlakshya/simstim/internal/testhome"
 	"github.com/iamlakshya/simstim/internal/wall/chv"
@@ -359,5 +362,89 @@ func TestApplyStartRequestRuntimePinsOverridesBundle(t *testing.T) {
 	}
 	if gotFCKern == nil || gotFCKern.SHA256 != wantKernSHA || gotFCKern.HostName != "fcbox" {
 		t.Fatalf("gotFCKern = %+v, want kernel override", gotFCKern)
+	}
+}
+
+type bootFailSandbox struct {
+	stderr string
+	exit   Exit
+	exited bool
+}
+
+func (*bootFailSandbox) Start(context.Context) (net.Conn, error) {
+	return nil, errors.New("not called")
+}
+func (*bootFailSandbox) Stop(context.Context, time.Duration) error { return nil }
+func (*bootFailSandbox) Kill() error                               { return nil }
+func (b *bootFailSandbox) Wait() Exit                              { return b.exit }
+func (*bootFailSandbox) Destroy() error                            { return nil }
+func (b *bootFailSandbox) Stderr() string                          { return b.stderr }
+func (b *bootFailSandbox) ExitStatus() (Exit, bool)                { return b.exit, b.exited }
+
+func TestFinishBootFailureLogsVMMStderrAndExitStatus(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", testhome.TempDir(t, "rt"))
+	id := "vmfail01"
+	m := &host.Manifest{
+		Schema: 1,
+		ID:     id,
+		Name:   "vm-fail",
+		Agent:  host.AgentInfo{Kind: "shell", Argv: []string{"true"}},
+		Wall:   &host.WallRecord{Level: "microvm", Driver: chv.DriverName},
+	}
+	if err := m.Save(); err != nil {
+		t.Fatal(err)
+	}
+	lf, err := host.OpenRotatingLog(paths.SupervisorLog(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rawSecret = "super-secret-boot-token-8888"
+	sb := &bootFailSandbox{
+		stderr: "Error: jail-exec: exec /proc/self/fd/3: permission denied\nsecret=" + rawSecret + "\n",
+		exit:   Exit{Code: 1},
+		exited: true,
+	}
+	s := &Supervisor{
+		id:          id,
+		m:           m,
+		sb:          sb,
+		log:         host.NewSessionLogger(lf),
+		secretRules: redact.BuildRules([]string{rawSecret}, redact.Placeholder),
+	}
+	bootErr := errors.New("sandbox_boot: the VMM exited or failed to boot (exit code 1: " + rawSecret + "): the VMM exited before guest init answered. Try: run host doctor or check supervisor.log")
+	_ = s.finishBootFailure(bootErr)
+	_ = lf.Close()
+
+	rawLog, err := os.ReadFile(paths.SupervisorLog(id))
+	if err != nil {
+		t.Fatalf("read supervisor.log: %v", err)
+	}
+	logText := string(rawLog)
+	if strings.Contains(logText, rawSecret) {
+		t.Fatalf("supervisor.log leaked secret:\n%s", logText)
+	}
+	for _, want := range []string{
+		`msg="sandbox start failed"`,
+		"vmm_exit_code=1",
+		"vmm_stderr=",
+		"jail-exec: exec /proc/self/fd/3: permission denied",
+		"supervisor.log",
+	} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("supervisor.log missing %q:\n%s", want, logText)
+		}
+	}
+	reloaded, err := host.LoadManifest(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(reloaded.Status.Reason, rawSecret) {
+		t.Fatalf("manifest reason leaked secret: %q", reloaded.Status.Reason)
+	}
+	if !strings.Contains(reloaded.Status.Reason, "exit code 1") || !strings.Contains(reloaded.Status.Reason, "supervisor.log") {
+		t.Fatalf("manifest reason = %q, want exit code 1 and supervisor.log hint", reloaded.Status.Reason)
 	}
 }

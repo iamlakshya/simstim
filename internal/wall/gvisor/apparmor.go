@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/iamlakshya/simstim/internal/apparmor"
 	"github.com/iamlakshya/simstim/internal/brand"
 )
 
@@ -16,7 +17,7 @@ func AppArmorProfileName() string {
 // AppArmorProfilePath returns the installed AppArmor profile path under
 // /etc/apparmor.d/.
 func AppArmorProfilePath() string {
-	return "/etc/apparmor.d/" + AppArmorProfileName()
+	return apparmor.RunscProfilePath(AppArmorProfileName())
 }
 
 // AppArmorProfile returns the minimal Ubuntu AppArmor 4.0 profile allowing the
@@ -29,10 +30,7 @@ func AppArmorProfilePath() string {
 // profile scoped to the SHA-256-verified static runsc binary grants only userns
 // creation to that binary.
 func AppArmorProfile(runscPath string) string {
-	return fmt.Sprintf(
-		"abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile %s %s flags=(unconfined) {\n  userns,\n}\n",
-		AppArmorProfileName(), appArmorAttachPath(runscPath),
-	)
+	return apparmor.RunscProfile(AppArmorProfileName(), runscPath)
 }
 
 // AppArmorFixCmd returns a single sudo command that installs and loads the
@@ -51,35 +49,6 @@ func AppArmorFixCmd(runscPath string) string {
 	)
 }
 
-func appArmorAttachPath(runscPath string) string {
-	clean := strings.Map(func(r rune) rune {
-		if r == 0 || r == '\r' || r == '\n' {
-			return -1
-		}
-		return r
-	}, runscPath)
-	needsQuote := clean == ""
-	for i := range len(clean) {
-		if !isPlainAppArmorPathByte(clean[i]) {
-			needsQuote = true
-			break
-		}
-	}
-	if !needsQuote {
-		return clean
-	}
-	escaped := strings.ReplaceAll(clean, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	return `"` + escaped + `"`
-}
-
-func isPlainAppArmorPathByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') ||
-		(c >= 'A' && c <= 'Z') ||
-		(c >= '0' && c <= '9') ||
-		c == '/' || c == '_' || c == '.' || c == ':' || c == '+' || c == '-'
-}
-
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -88,6 +57,6 @@ func profileMatchesRunsc(profileText, runscPath string) bool {
 	if profileText == "" || runscPath == "" {
 		return false
 	}
-	header := "profile " + AppArmorProfileName() + " " + appArmorAttachPath(runscPath) + " "
+	header := "profile " + AppArmorProfileName() + " " + apparmor.RunscAttachPath(runscPath) + " "
 	return strings.Contains(profileText, header)
 }

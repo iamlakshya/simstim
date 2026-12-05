@@ -18,6 +18,7 @@ import (
 	"github.com/iamlakshya/simstim/internal/api"
 	"github.com/iamlakshya/simstim/internal/host"
 	"github.com/iamlakshya/simstim/internal/host/hosttest"
+	"github.com/iamlakshya/simstim/internal/jail"
 	"github.com/iamlakshya/simstim/internal/paths"
 	"github.com/iamlakshya/simstim/internal/proto"
 	"github.com/iamlakshya/simstim/internal/supervisor"
@@ -159,6 +160,12 @@ func TestRunCLIErrorHintFormatting(t *testing.T) {
 	writeCLIError(&stderr, errors.New("plain failure"))
 	if !strings.Contains(stderr.String(), "Error: plain failure\n\nTry: ") {
 		t.Fatalf("plain error stderr = %q, want fallback Try hint", stderr.String())
+	}
+
+	stderr.Reset()
+	writeCLIErrorFor(&stderr, jail.ExecSubcommand, errors.New("jail-exec: exec /proc/self/fd/3: permission denied"))
+	if got := stderr.String(); got != "Error: jail-exec: exec /proc/self/fd/3: permission denied\n" {
+		t.Fatalf("jail-exec stderr = %q, must not append --help fallback hint", got)
 	}
 }
 

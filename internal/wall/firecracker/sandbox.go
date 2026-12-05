@@ -267,9 +267,9 @@ func (s *Sandbox) Start(ctx context.Context) (net.Conn, error) {
 			_ = s.Kill()
 		}
 		if detail := microvm.StartFailureDetail(stderr.String(), s.proc.ExitIf(exitedEarly)); detail != "" {
-			return nil, fmt.Errorf("sandbox_boot: Firecracker exited or failed to boot (%s): %w. Try: run host doctor", detail, err)
+			return nil, fmt.Errorf("sandbox_boot: Firecracker exited or failed to boot (%s): %w. Try: run host doctor or check supervisor.log", detail, err)
 		}
-		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor", err)
+		return nil, fmt.Errorf("sandbox_boot: %w. Try: run host doctor or check supervisor.log", err)
 	}
 	s.mu.Lock()
 	s.vsockReply = reply
@@ -345,6 +345,9 @@ func (s *Sandbox) Abilities() wall.Abilities {
 
 // Stderr returns the capped (64 KiB) VMM stderr tail captured during the run.
 func (s *Sandbox) Stderr() string { return s.proc.Stderr() }
+
+// ExitStatus returns Firecracker's exit status and true once it has exited.
+func (s *Sandbox) ExitStatus() (wall.Exit, bool) { return s.proc.ExitStatus() }
 
 // VsockReply returns the handshake reply line received on CONNECT.
 func (s *Sandbox) VsockReply() string {

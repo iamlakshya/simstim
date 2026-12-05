@@ -152,6 +152,9 @@ func erroredStartError(m *Manifest, logPath string, from int64) *proto.Error {
 	if m != nil && m.Status.Source == "digest_mismatch" {
 		return UserError("digest_mismatch", msg, hostUpgradeHint(m))
 	}
+	if before, after, ok := strings.Cut(msg, ". Try: "); ok && before != "" && after != "" {
+		return UserError("start_failed", before, after)
+	}
 	return UserError("start_failed", msg, "Check the session log with the host doctor.")
 }
 

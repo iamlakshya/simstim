@@ -161,6 +161,12 @@ func TestSandboxEarlyExitAndKillAfterExit(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "sandbox_boot") {
 		t.Fatalf("Start = %v, want sandbox_boot error", err)
 	}
+	if !strings.Contains(err.Error(), "exit code 2") || !strings.Contains(err.Error(), "vmm fatal error") || !strings.Contains(err.Error(), "supervisor.log") {
+		t.Fatalf("Start = %q, want exit code 2, stderr line, and supervisor.log hint", err.Error())
+	}
+	if ex, ok := sb.ExitStatus(); !ok || ex.Code != 2 {
+		t.Fatalf("ExitStatus = (%+v, %v), want (code 2, true)", ex, ok)
+	}
 	ex := sb.Wait()
 	if ex.Code != 2 {
 		t.Fatalf("Wait = %+v, want exit code 2", ex)

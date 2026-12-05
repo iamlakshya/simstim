@@ -114,21 +114,39 @@ func runCLI(args []string, stderr io.Writer) int {
 		return 1
 	}
 	if err := run(args[1:]); err != nil {
-		writeCLIError(stderr, err)
+		writeCLIErrorFor(stderr, args[0], err)
 		return 1
 	}
 	return 0
 }
 
 func writeCLIError(stderr io.Writer, err error) {
+	writeCLIErrorFor(stderr, "", err)
+}
+
+func writeCLIErrorFor(stderr io.Writer, cmdName string, err error) {
 	fmt.Fprintf(stderr, "Error: %v\n", err)
 	var pe *proto.Error
 	if errors.As(err, &pe) && pe.Hint != "" {
 		fmt.Fprintf(stderr, "\nTry: %s\n", pe.Hint)
 		return
 	}
+	if isInternalSubcommand(cmdName) {
+		return
+	}
 	if !strings.Contains(err.Error(), "Try:") {
 		fmt.Fprintf(stderr, "\nTry: %s --help\n", brand.HostBinary)
+	}
+}
+
+func isInternalSubcommand(name string) bool {
+	switch name {
+	case jail.ExecSubcommand, "holder", "supervise", "wall-init", "wall-sftp",
+		"egress", "git-op", "image-save-convert", "sftp", "ssh-exec",
+		"dial-port", "proxy-connect", "pull-bundle":
+		return true
+	default:
+		return false
 	}
 }
 

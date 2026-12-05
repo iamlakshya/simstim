@@ -192,9 +192,37 @@ func (s *Supervisor) cleanupFailedBoot() {
 	}
 }
 
+func (s *Supervisor) logBootFailure(err error) {
+	if s.log == nil {
+		return
+	}
+	cleanErr := s.redactText(err.Error())
+	attrs := []any{"err", cleanErr}
+	if s.id != "" {
+		attrs = append(attrs, "log", paths.SupervisorLog(s.id))
+	}
+	if s.sb != nil {
+		if exiter, ok := s.sb.(interface{ ExitStatus() (Exit, bool) }); ok {
+			if ex, exited := exiter.ExitStatus(); exited {
+				if ex.Signal != "" {
+					attrs = append(attrs, "vmm_signal", ex.Signal)
+				} else {
+					attrs = append(attrs, "vmm_exit_code", ex.Code)
+				}
+			}
+		}
+		if sr, ok := s.sb.(interface{ Stderr() string }); ok {
+			if raw := strings.TrimSpace(sr.Stderr()); raw != "" {
+				attrs = append(attrs, "vmm_stderr", tailUTF8(s.redactText(raw), maxLoggedVMMStderrBytes))
+			}
+		}
+	}
+	s.log.Error("sandbox start failed", attrs...)
+}
+
 func (s *Supervisor) finishBootFailure(err error) error {
-	s.log.Error("sandbox start failed", "err", err)
-	code, source, reason := 127, "", api.CleanText(err.Error(), maxDetailRunes)
+	s.logBootFailure(err)
+	code, source, reason := 127, "", startErrorReason(s.redactText(err.Error()))
 	if varDM := (*supply.DigestMismatchError)(nil); errors.As(err, &varDM) {
 		source, reason = supply.CodeDigestMismatch, api.CleanText(varDM.Msg, maxDetailRunes)
 	}

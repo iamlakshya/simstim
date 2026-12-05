@@ -122,3 +122,50 @@ func DecideSandboxPrepare(in SandboxPrepareInput) SandboxPrepareDecision {
 	dec.NeedBoot = true
 	return dec
 }
+
+// FallbackRootStepPlan reports whether plan contains a root step that can
+// unlock a walled level strictly weaker than failedLevel and strictly stronger
+// than the best walled level already ready below failedLevel.
+func FallbackRootStepPlan(capProbe api.CapProbe, rtStatus api.RuntimeStatus, plan client.RootStepPlan, failedLevel string) (client.RootStepPlan, bool) {
+	if len(plan.Steps) == 0 {
+		return client.RootStepPlan{}, false
+	}
+	bestBelow := bestReadyWalledBelow(capProbe, rtStatus, failedLevel)
+	unlocks := ""
+	switch {
+	case failedLevel == api.LevelMicroVM && bestBelow != api.LevelGVisor && planHasStep(plan, "runsc-apparmor"):
+		unlocks = api.LevelGVisor
+	case bestBelow == api.LevelNone && planHasStep(plan, "userns-apparmor"):
+		unlocks = api.LevelProcess
+	}
+	if unlocks == "" || api.WallLevelRank(unlocks) <= api.WallLevelRank(bestBelow) {
+		return client.RootStepPlan{}, false
+	}
+	fb := plan
+	fb.NowLevel = bestBelow
+	fb.UnlocksLevel = unlocks
+	return fb, true
+}
+
+func bestReadyWalledBelow(capProbe api.CapProbe, rtStatus api.RuntimeStatus, ceiling string) string {
+	if levels := api.ReadyWalledLevelsBelow(capProbe, rtStatus, ceiling); len(levels) > 0 {
+		return levels[0]
+	}
+	return api.LevelNone
+}
+
+func planHasStep(plan client.RootStepPlan, id string) bool {
+	for _, st := range plan.Steps {
+		if st.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func fallbackAfterRootLevel(pinnedLevel string, plan client.RootStepPlan) string {
+	if pinnedLevel == api.LevelProcess && planHasStep(plan, "runsc-apparmor") {
+		return api.LevelGVisor
+	}
+	return pinnedLevel
+}

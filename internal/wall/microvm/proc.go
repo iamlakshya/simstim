@@ -167,6 +167,19 @@ func (p *VMMProcess) Wait() wall.Exit {
 	return p.exit
 }
 
+// ExitStatus returns the recorded exit status and true once the VMM has been
+// reaped, or a zero Exit and false while it is still running.
+func (p *VMMProcess) ExitStatus() (wall.Exit, bool) {
+	select {
+	case <-p.done:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.exit, true
+	default:
+		return wall.Exit{}, false
+	}
+}
+
 // ExitIf returns the recorded exit status when exited is true, else zero Exit.
 func (p *VMMProcess) ExitIf(exited bool) wall.Exit {
 	if !exited {
@@ -188,12 +201,28 @@ func (p *VMMProcess) Stderr() string {
 	return tb.String()
 }
 
-// StartFailureDetail summarises why a VMM failed to boot from its stderr tail
-// or exit status.
+const (
+	maxFailureDetailLines = 3
+	maxFailureDetailRunes = 320
+)
+
+// StartFailureDetail summarises why a VMM failed to boot from its exit status
+// and stderr tail. Trailing pure "Try:" footer lines are skipped when earlier
+// stderr lines carry the actual diagnostic error.
 func StartFailureDetail(stderrText string, ex wall.Exit) string {
-	if line := LastNonEmptyLine(stderrText); line != "" {
-		return line
+	exitPart := formatExitDetail(ex)
+	stderrPart := summariseFailureStderr(stderrText)
+	switch {
+	case exitPart != "" && stderrPart != "":
+		return exitPart + ": " + stderrPart
+	case stderrPart != "":
+		return stderrPart
+	default:
+		return exitPart
 	}
+}
+
+func formatExitDetail(ex wall.Exit) string {
 	if ex.Signal != "" {
 		return "signal " + ex.Signal
 	}
@@ -201,6 +230,37 @@ func StartFailureDetail(stderrText string, ex wall.Exit) string {
 		return fmt.Sprintf("exit code %d", ex.Code)
 	}
 	return ""
+}
+
+func summariseFailureStderr(s string) string {
+	rawLines := strings.Split(s, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		if t := strings.TrimSpace(line); t != "" {
+			lines = append(lines, t)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	for len(lines) > 1 && strings.HasPrefix(lines[len(lines)-1], "Try:") {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) > maxFailureDetailLines {
+		lines = lines[len(lines)-maxFailureDetailLines:]
+	}
+	return truncateFailureRunes(strings.Join(lines, "; "), maxFailureDetailRunes)
+}
+
+func truncateFailureRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes-1]) + "…"
 }
 
 // LastNonEmptyLine returns the final non-blank trimmed line in s.

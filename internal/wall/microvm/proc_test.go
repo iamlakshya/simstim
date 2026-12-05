@@ -160,13 +160,36 @@ func TestWaitPollAndStartFailureDetail(t *testing.T) {
 	if got := LastNonEmptyLine("first\n  second  \n\n"); got != "second" {
 		t.Fatalf("LastNonEmptyLine = %q, want second", got)
 	}
-	if got := StartFailureDetail("err line\n", wall.Exit{Code: 2}); got != "err line" {
-		t.Fatalf("StartFailureDetail(stderr) = %q, want err line", got)
+	if got := StartFailureDetail("err line\n", wall.Exit{Code: 2}); got != "exit code 2: err line" {
+		t.Fatalf("StartFailureDetail(stderr+code) = %q, want exit code 2: err line", got)
+	}
+	if got := StartFailureDetail("err line\n", wall.Exit{}); got != "err line" {
+		t.Fatalf("StartFailureDetail(stderr only) = %q, want err line", got)
+	}
+	if got := StartFailureDetail("Error: jail-exec: exec /proc/self/fd/3: permission denied\n\nTry: host-bin --help\n", wall.Exit{Code: 1}); got != "exit code 1: Error: jail-exec: exec /proc/self/fd/3: permission denied" {
+		t.Fatalf("StartFailureDetail(trailing Try) = %q, want real error without Try footer", got)
+	}
+	if got := StartFailureDetail("line1\nline2\nline3\nline4\n", wall.Exit{Signal: "killed"}); got != "signal killed: line2; line3; line4" {
+		t.Fatalf("StartFailureDetail(multi-line+signal) = %q, want signal killed: line2; line3; line4", got)
 	}
 	if got := StartFailureDetail("", wall.Exit{Signal: "killed"}); got != "signal killed" {
 		t.Fatalf("StartFailureDetail(signal) = %q, want signal killed", got)
 	}
 	if got := StartFailureDetail("", wall.Exit{Code: 7}); got != "exit code 7" {
 		t.Fatalf("StartFailureDetail(code) = %q, want exit code 7", got)
+	}
+
+	p := NewVMMProcess()
+	if _, ok := p.ExitStatus(); ok {
+		t.Fatal("ExitStatus reported exited before Attach")
+	}
+	cmd := exec.Command("/bin/sh", "-c", "exit 3")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start exit 3: %v", err)
+	}
+	p.Attach(cmd, NewTailBuffer(256))
+	_ = p.Wait()
+	if ex, ok := p.ExitStatus(); !ok || ex.Code != 3 {
+		t.Fatalf("ExitStatus = (%+v, %v), want (code 3, true)", ex, ok)
 	}
 }

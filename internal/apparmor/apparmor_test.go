@@ -55,6 +55,22 @@ func TestCommandsAndProvisionScript(t *testing.T) {
 			t.Fatalf("sh -n rejected UbuntuProvisionScript: %v\n%s", err, out)
 		}
 	}
+
+	if got := RunscProfilePath("demo-runsc"); got != "/etc/apparmor.d/demo-runsc" {
+		t.Errorf("RunscProfilePath = %q, want /etc/apparmor.d/demo-runsc", got)
+	}
+	if got := RunscAttachPath("/home/user.linux/.local/share/demo/runsc"); got != "/home/user.linux/.local/share/demo/runsc" {
+		t.Errorf("RunscAttachPath(plain) = %q", got)
+	}
+	if got := RunscAttachPath("/home/user dir/\"runsc\"\n"); got != `"/home/user dir/\"runsc\""` {
+		t.Errorf("RunscAttachPath(quoted) = %q", got)
+	}
+	prof := RunscProfile("demo-runsc", "/home/u/.local/share/demo/runsc")
+	for _, want := range []string{"abi <abi/4.0>,", "profile demo-runsc /home/u/.local/share/demo/runsc flags=(unconfined)", "userns,"} {
+		if !strings.Contains(prof, want) {
+			t.Errorf("RunscProfile missing %q:\n%s", want, prof)
+		}
+	}
 }
 
 func TestLeafPackageImportsOnlyStdlib(t *testing.T) {

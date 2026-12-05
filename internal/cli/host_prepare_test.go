@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -307,6 +308,269 @@ func TestHostAddPrepareFailedBootPinsNoFloor(t *testing.T) {
 	if saved.Prepared != nil {
 		t.Errorf("failed test boot wrote Prepared = %+v, want nil", saved.Prepared)
 	}
+
+	nestedProbe := api.CapProbe{
+		OS: "linux", Arch: "arm64", Kernel: "7.0.0-38-generic",
+		User: "user", UserManager: true, Linger: true,
+		Sudo: true, SudoPasswordless: true,
+		KVM:   api.KVM{Present: true, Usable: true},
+		Bwrap: true, BwrapVersion: "0.11.0", LandlockABI: 6, Seccomp: true, UserNS: true, UserNSRestricted: true,
+		Walls: []api.WallProbe{
+			{Driver: "chv", Level: api.LevelMicroVM, Version: "55.0", OK: true},
+			{
+				Driver: "gvisor", Level: api.LevelGVisor, OK: false,
+				Reason: "Ubuntu's AppArmor user-namespace restriction blocks runsc (kernel.apparmor_restrict_unprivileged_userns = 1)",
+				Facts:  map[string]string{"apparmor_userns": "true", "runsc": "/home/user.linux/runsc", "runsc_apparmor": "blocked"},
+			},
+			{Driver: "process", Level: api.LevelProcess, Version: "0.11.0", OK: true},
+		},
+	}
+	nestedGVisorReadyProbe := nestedProbe
+	nestedGVisorReadyProbe.Walls = []api.WallProbe{
+		{Driver: "chv", Level: api.LevelMicroVM, Version: "55.0", OK: true},
+		{Driver: "gvisor", Level: api.LevelGVisor, Version: "release-20261123.1", OK: true, Facts: map[string]string{"runsc_apparmor": "allowed"}},
+		{Driver: "process", Level: api.LevelProcess, Version: "0.11.0", OK: true},
+	}
+
+	t.Run("microvm failure falls back to process and prints runsc-apparmor unlocking gvisor", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Chdir(tmp)
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{"sandbox.probe": nestedProbe}
+		var tried []string
+		prevBoot := prepareSandboxBoot
+		prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			tried = append(tried, a.Level)
+			if a.Level == api.LevelMicroVM {
+				return api.PrepareResult{}, &proto.Error{Code: api.CodeSandboxBoot, Message: "the VMM exited (exit code 1: jail-exec failed)"}
+			}
+			return api.PrepareResult{Level: a.Level, Driver: "process", BootMS: 120, Arch: "arm64"}, nil
+		}
+		t.Cleanup(func() { prepareSandboxBoot = prevBoot })
+
+		h := client.Host{Name: "vm1", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-vm1"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(context.Background(), quietPrompts(), h, hostAddOpts{installYes: true, skipAgents: true})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(fallback process): %v\n%s", err, out)
+		}
+		if strings.Join(tried, ",") != "microvm,process" {
+			t.Fatalf("boot levels tried = %v, want [microvm process]", tried)
+		}
+		saved, err := client.FindHost("vm1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.WallFloor != api.LevelProcess {
+			t.Fatalf("WallFloor = %q, want process", saved.WallFloor)
+		}
+		if saved.Prepared == nil || saved.Prepared.Level != api.LevelProcess || saved.Prepared.LevelAfterRoot != api.LevelGVisor {
+			t.Fatalf("Prepared = %+v, want Level=process LevelAfterRoot=gvisor", saved.Prepared)
+		}
+		sc, err := os.ReadFile(filepath.Join(tmp, brand.Name+"-root-vm1.sh"))
+		if err != nil {
+			t.Fatalf("expected printed runsc-apparmor root script: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(sc), "runsc-apparmor") {
+			t.Fatalf("printed root script missing runsc-apparmor:\n%s", string(sc))
+		}
+		if !strings.Contains(out, "Floor: process") {
+			t.Errorf("summary missing Floor: process:\n%s", out)
+		}
+	})
+
+	t.Run("--root-step run includes runsc-apparmor when microvm probed OK and falls back to gvisor", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{"sandbox.probe": nestedProbe}
+		ranRunscStep := false
+		tr.OnRun = func(remote string) {
+			if strings.Contains(remote, "runsc-apparmor") {
+				ranRunscStep = true
+			}
+		}
+		tr.OnRequest = func(op string) {
+			if op == "sandbox.probe" && ranRunscStep {
+				tr.SetAnswer("sandbox.probe", nestedGVisorReadyProbe)
+			}
+		}
+		var tried []string
+		prevBoot := prepareSandboxBoot
+		prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			tried = append(tried, a.Level)
+			if a.Level == api.LevelMicroVM {
+				return api.PrepareResult{}, &proto.Error{Code: api.CodeSandboxBoot, Message: "the VMM exited"}
+			}
+			return api.PrepareResult{Level: a.Level, Driver: "gvisor", BootMS: 220, Arch: "arm64"}, nil
+		}
+		t.Cleanup(func() { prepareSandboxBoot = prevBoot })
+
+		h := client.Host{Name: "vm2", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-vm2"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(context.Background(), quietPrompts(), h, hostAddOpts{rootStepMode: "run", installYes: true, skipAgents: true})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(runsc root step): %v\n%s", err, out)
+		}
+		if !ranRunscStep {
+			t.Fatalf("expected --root-step run to apply runsc-apparmor:\n%s", out)
+		}
+		if strings.Join(tried, ",") != "microvm,gvisor" {
+			t.Fatalf("boot levels tried = %v, want [microvm gvisor]", tried)
+		}
+		saved, err := client.FindHost("vm2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.WallFloor != api.LevelGVisor || saved.Prepared == nil || saved.Prepared.Level != api.LevelGVisor {
+			t.Fatalf("saved = %+v, want WallFloor=gvisor and Prepared.Level=gvisor", saved)
+		}
+	})
+
+	t.Run("explicit --floor microvm never silently downgrades on failed test boot", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{"sandbox.probe": nestedGVisorReadyProbe}
+		var tried []string
+		prevBoot := prepareSandboxBoot
+		prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			tried = append(tried, a.Level)
+			return api.PrepareResult{}, &proto.Error{Code: api.CodeSandboxBoot, Message: "the VMM exited"}
+		}
+		t.Cleanup(func() { prepareSandboxBoot = prevBoot })
+
+		h := client.Host{Name: "pinned", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-pinned"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(context.Background(), quietPrompts(), h, hostAddOpts{requestedFloor: api.LevelMicroVM, installYes: true, skipAgents: true})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(explicit floor): %v\n%s", err, out)
+		}
+		if strings.Join(tried, ",") != "microvm" {
+			t.Fatalf("explicit --floor microvm tried %v, must not fall back", tried)
+		}
+		saved, err := client.FindHost("pinned")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.WallFloor != "" || saved.Prepared != nil {
+			t.Fatalf("explicit --floor microvm failure pinned %q / %+v, want empty floor", saved.WallFloor, saved.Prepared)
+		}
+	})
+
+	t.Run("fallback never downgrades to none when all walled levels fail", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{"sandbox.probe": nestedGVisorReadyProbe}
+		var tried []string
+		prevBoot := prepareSandboxBoot
+		prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			tried = append(tried, a.Level)
+			return api.PrepareResult{}, &proto.Error{Code: api.CodeSandboxBoot, Message: a.Level + " failed"}
+		}
+		t.Cleanup(func() { prepareSandboxBoot = prevBoot })
+
+		h := client.Host{Name: "allfail", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-allfail"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(context.Background(), quietPrompts(), h, hostAddOpts{installYes: true, skipAgents: true})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(all fail): %v\n%s", err, out)
+		}
+		if strings.Join(tried, ",") != "microvm,gvisor,process" {
+			t.Fatalf("boot levels tried = %v, want [microvm gvisor process] and never none", tried)
+		}
+		saved, err := client.FindHost("allfail")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.WallFloor != "" || saved.Prepared != nil {
+			t.Fatalf("all-failed boot pinned %q / %+v, want empty floor", saved.WallFloor, saved.Prepared)
+		}
+	})
+
+	t.Run("interactive microvm failure offers runsc-apparmor and upgrades fallback to gvisor", func(t *testing.T) {
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{"sandbox.probe": nestedProbe}
+		ranRunscStep := false
+		tr.OnRun = func(remote string) {
+			if strings.Contains(remote, "runsc-apparmor") {
+				ranRunscStep = true
+			}
+		}
+		tr.OnRequest = func(op string) {
+			if op == "sandbox.probe" && ranRunscStep {
+				tr.SetAnswer("sandbox.probe", nestedGVisorReadyProbe)
+			}
+		}
+		var tried []string
+		prevBoot := prepareSandboxBoot
+		prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			tried = append(tried, a.Level)
+			if a.Level == api.LevelMicroVM {
+				return api.PrepareResult{}, &proto.Error{Code: api.CodeSandboxBoot, Message: "the VMM exited"}
+			}
+			return api.PrepareResult{Level: a.Level, Driver: "gvisor", BootMS: 210, Arch: "arm64"}, nil
+		}
+		t.Cleanup(func() { prepareSandboxBoot = prevBoot })
+
+		pr := &prompter{in: strings.NewReader("y\n"), out: io.Discard, on: true}
+		h := client.Host{Name: "vm3", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-vm3"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(context.Background(), pr, h, hostAddOpts{skipAgents: true})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(interactive fallback): %v\n%s", err, out)
+		}
+		if !ranRunscStep {
+			t.Fatalf("interactive fallback did not run runsc-apparmor:\n%s", out)
+		}
+		if strings.Join(tried, ",") != "microvm,gvisor" {
+			t.Fatalf("boot levels tried = %v, want [microvm gvisor]", tried)
+		}
+		saved, err := client.FindHost("vm3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.WallFloor != api.LevelGVisor || saved.Prepared == nil || saved.Prepared.Level != api.LevelGVisor {
+			t.Fatalf("saved = %+v, want WallFloor=gvisor", saved)
+		}
+	})
+
+	t.Run("--root-step print includes runsc-apparmor even when microvm probes OK and boots", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Chdir(tmp)
+		_, tr := withFake(t, nil)
+		tr.Features = []string{"sandbox", api.FeaturePrepare}
+		tr.Answers = map[string]any{"sandbox.probe": nestedProbe}
+		prevBoot := prepareSandboxBoot
+		prepareSandboxBoot = func(_ context.Context, _ *client.Conn, a api.PrepareArgs) (api.PrepareResult, error) {
+			return api.PrepareResult{Level: a.Level, Driver: "chv", BootMS: 350, Arch: "arm64"}, nil
+		}
+		t.Cleanup(func() { prepareSandboxBoot = prevBoot })
+
+		h := client.Host{Name: "vm4", Trusted: true, Machine: &client.Machine{Provider: "fake", ID: "fake-vm4"}}
+		out, err := said(t, func() error {
+			return addHostWithOptions(context.Background(), quietPrompts(), h, hostAddOpts{rootStepMode: "print", installYes: true, skipAgents: true})
+		})
+		if err != nil {
+			t.Fatalf("addHostWithOptions(print runsc): %v\n%s", err, out)
+		}
+		sc, err := os.ReadFile(filepath.Join(tmp, brand.Name+"-root-vm4.sh"))
+		if err != nil {
+			t.Fatalf("expected printed runsc-apparmor root script: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(sc), "runsc-apparmor") {
+			t.Fatalf("printed root script missing runsc-apparmor:\n%s", string(sc))
+		}
+		saved, err := client.FindHost("vm4")
+		if err != nil || saved.WallFloor != api.LevelMicroVM {
+			t.Fatalf("saved = %+v (err=%v), want WallFloor=microvm", saved, err)
+		}
+	})
 }
 
 func TestHostAddPrepareRootStepPrintAndRun(t *testing.T) {

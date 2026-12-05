@@ -108,7 +108,7 @@ type RuntimeStatus struct {
 // give after its root or package setup step (isolation spec 14.3).
 func LevelsFor(p CapProbe, r RuntimeStatus) (now, afterRoot string) {
 	vmm := hasMatchingRuntime(p, r, "vmm")
-	gvisor := hasMatchingRuntime(p, r, "gvisor") && kernelAtLeast(p.Kernel, 5, 6)
+	gvisor := hasMatchingRuntime(p, r, "gvisor") && kernelAtLeast5(p.Kernel, 6)
 
 	now = LevelNone
 	switch {
@@ -124,12 +124,28 @@ func LevelsFor(p CapProbe, r RuntimeStatus) (now, afterRoot string) {
 	switch {
 	case (p.KVM.Present || (p.Nitro != nil && p.Nitro.Present)) && vmm:
 		afterRoot = strongerLevel(afterRoot, LevelMicroVM)
-	case gvisor && (p.UserNS || p.UserNSRestricted):
+	case gvisorReadyAfterSetup(p, gvisor):
 		afterRoot = strongerLevel(afterRoot, LevelGVisor)
 	case processReadyAfterSetup(p):
 		afterRoot = strongerLevel(afterRoot, LevelProcess)
 	}
 	return now, afterRoot
+}
+
+// ReadyWalledLevelsBelow returns every walled level strictly weaker than
+// ceiling that is immediately ready according to p and r, ordered from
+// strongest to weakest. It never returns LevelNone.
+func ReadyWalledLevelsBelow(p CapProbe, r RuntimeStatus, ceiling string) []string {
+	ceilRank := WallLevelRank(CanonicalWallLevel(ceiling))
+	gvisor := hasMatchingRuntime(p, r, "gvisor") && kernelAtLeast5(p.Kernel, 6)
+	var out []string
+	if ceilRank > WallLevelRank(LevelGVisor) && gvisorReadyNow(p, gvisor) {
+		out = append(out, LevelGVisor)
+	}
+	if ceilRank > WallLevelRank(LevelProcess) && processReadyNow(p) {
+		out = append(out, LevelProcess)
+	}
+	return out
 }
 
 func hasOKWall(walls []WallProbe, level string) bool {
@@ -164,6 +180,18 @@ func gvisorReadyNow(p CapProbe, gvisor bool) bool {
 	return p.UserNS && gvisor
 }
 
+func gvisorReadyAfterSetup(p CapProbe, gvisor bool) bool {
+	if gvisorReadyNow(p, gvisor) {
+		return true
+	}
+	for _, w := range p.Walls {
+		if w.Level == LevelGVisor && !w.OK && w.Facts["runsc_apparmor"] == "blocked" {
+			return true
+		}
+	}
+	return gvisor && (p.UserNS || p.UserNSRestricted)
+}
+
 func processReadyNow(p CapProbe) bool {
 	if hasWallLevel(p.Walls, LevelProcess) {
 		return hasOKWall(p.Walls, LevelProcess)
@@ -171,7 +199,7 @@ func processReadyNow(p CapProbe) bool {
 	if p.OS != "" && p.OS != "linux" {
 		return false
 	}
-	if p.Kernel != "" && !kernelAtLeast(p.Kernel, 5, 13) {
+	if p.Kernel != "" && !kernelAtLeast5(p.Kernel, 13) {
 		return false
 	}
 	return p.Bwrap && p.UserNS && p.LandlockABI >= 1 && p.Seccomp
@@ -184,7 +212,7 @@ func processReadyAfterSetup(p CapProbe) bool {
 	if p.OS != "" && p.OS != "linux" {
 		return false
 	}
-	if p.Kernel != "" && !kernelAtLeast(p.Kernel, 5, 13) {
+	if p.Kernel != "" && !kernelAtLeast5(p.Kernel, 13) {
 		return false
 	}
 	if p.LandlockABI < 1 || !p.Seccomp {
@@ -252,12 +280,12 @@ func parseLeadingInt(s string) (int, bool) {
 	return v, true
 }
 
-func kernelAtLeast(release string, wantMajor, wantMinor int) bool {
+func kernelAtLeast5(release string, wantMinor int) bool {
 	maj, minVal, ok := ParseKernelMajorMinor(release)
 	if !ok {
 		return false
 	}
-	return maj > wantMajor || (maj == wantMajor && minVal >= wantMinor)
+	return maj > 5 || (maj == 5 && minVal >= wantMinor)
 }
 
 func kernelMatches(release, constraint string) bool {
